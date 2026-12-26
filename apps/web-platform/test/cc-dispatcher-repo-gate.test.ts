@@ -124,6 +124,7 @@ import {
   __resetDispatcherForTests,
 } from "@/server/cc-dispatcher";
 import { RepoNotReadyError } from "@/server/repo-readiness";
+import { parseWSMessage } from "@/lib/ws-zod-schemas";
 import { AgentSessionsPausedError } from "@/server/agent-shim-enforcement";
 import { InstallationNotBoundSessionError } from "@/server/workspace-binding-gate";
 import { INSTALLATION_NOT_BOUND_SESSION_MESSAGE } from "@/server/github/installation-errors";
@@ -323,8 +324,11 @@ describe("cc-dispatcher repo-readiness gate — dispatch catch (#5394)", () => {
         type: "error",
         message:
           "Agent sessions are paused because of a problem on our side. No agent ran, and your work is safe. Please try again later.",
+        errorCode: "agent_sessions_paused",
       },
     ]);
+    // The browser drops a frame its schema rejects, so the frame as sent must parse.
+    expect(parseWSMessage(errorFrames(sendToClient)[0])).toMatchObject({ ok: true });
     expect(onSessionIdPersisted).not.toHaveBeenCalledWith(null);
     expect(dispatchMirrorCalls()).toHaveLength(0);
     // The conversation is closed as failed, and only if no other writer has moved it on.

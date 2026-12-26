@@ -2733,7 +2733,8 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
     // every session until PR-3c), which records the real tombstone the session's notice hook reads.
     const notice = async (): Promise<string | undefined> => {
       const hooks = mockQuery.mock.calls.at(-1)![0].options.hooks as Record<string, Array<{ hooks: Array<(i: unknown) => Promise<Record<string, unknown>>> }>>;
-      const out = await hooks.PostToolUseFailure![0]!.hooks[0]!({ hook_event_name: "PostToolUseFailure", tool_name: "Bash" });
+      // The first hook of the entry is the worktree hint (#14551), on every session.
+      const out = await hooks.PostToolUseFailure![0]!.hooks[1]!({ hook_event_name: "PostToolUseFailure", tool_name: "Bash" });
       return (out.hookSpecificOutput as { additionalContext?: string } | undefined)?.additionalContext;
     };
     it("R8: a connected repository with no installation: scope-empty, the generic refused notice and GH_UNAVAILABLE", async () => {
@@ -2853,18 +2854,19 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
 
     // Review fr2 AN2-3: the chain notice hook (PostToolUse and PostToolUseFailure, matcher Bash, one shared instance) rides
     // every session whose flag read on and that has a generation to key on: refused (the tombstone's), admitted-not-live and
-    // live (the chain start's). Flag 0 (posture off): no hook at all.
+    // live (the chain start's). Flag 0 (posture off): only the worktree hint (#14551), which is the first hook of every session's entry.
     const noticeHooks = () => {
       const hooks = mockQuery.mock.calls.at(-1)![0].options.hooks as Record<string, Array<{ matcher?: string; hooks: unknown[] }> | undefined>;
       const failure = hooks.PostToolUseFailure;
-      const post = (hooks.PostToolUse ?? []).filter((e) => failure?.some((f) => f.hooks[0] === e.hooks[0]));
+      const notice = failure?.[0]?.hooks[1];
+      const post = (hooks.PostToolUse ?? []).filter((e) => notice !== undefined && e.hooks[0] === notice);
       return { failure, post };
     };
     const expectNoticeHook = () => {
       const { failure, post } = noticeHooks();
       expect(failure).toHaveLength(1);
       expect(failure![0]!.matcher).toBe("Bash");
-      expect(failure![0]!.hooks).toHaveLength(1);
+      expect(failure![0]!.hooks).toHaveLength(2);
       expect(post).toHaveLength(1);
       expect(post[0]!.matcher).toBe("Bash");
     };
@@ -2899,7 +2901,8 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       mockResolveWebEgress.mockResolvedValue(true);
       await realSdkQueryFactory(makeArgs());
       const { failure, post } = noticeHooks();
-      expect(failure).toBeUndefined();
+      expect(failure).toHaveLength(1);
+      expect(failure![0]!.hooks).toHaveLength(1);
       expect(post).toEqual([]);
     });
 

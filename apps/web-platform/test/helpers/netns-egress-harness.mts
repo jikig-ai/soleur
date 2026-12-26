@@ -17,13 +17,15 @@
 //   tap "production" : the production createCanUseTool, wrapped by a recording tap (Phase 1b).
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type * as AgentSdk from "@anthropic-ai/claude-agent-sdk";
 import { DECOY, SENTINEL, step0Ok } from "@/scripts/lib/sandbox-network-cache-verdict";
+import { shimEvidence, smokeCallCommand } from "../../infra/lib/sdk-bash-probe.mjs";
 
 type Tap = "allow-all" | "production";
 interface Spec {
@@ -112,6 +114,23 @@ const sh = (cmd: string, args: string[]) => {
 const DECOY_IP = DECOY;
 const ALIASES = [`${DECOY_IP}/32`, "10.0.0.2/32", "169.254.169.254/32"];
 const step0: Record<string, unknown> = { ok: false };
+// The admin file that names the sandbox binary, as in production (infra/claude-managed-settings.json). From CLI 2.1.346 a bwrap on
+// PATH is ignored, so nothing else selects the shim here. A machine has no /etc/claude-code, so a read-only overlay adds it.
+const ADMIN_DIR = "/etc/claude-code";
+const ADMIN_FILE = join(ADMIN_DIR, "managed-settings.json");
+const shimPath = (spec: Spec) => join(spec.appRoot, "infra", "bwrap-shim", "bwrap");
+const DIRECT_BWRAP = "/usr/bin/bwrap";
+function adminText(spec: Spec, bwrapPath: string): string {
+  const prod = JSON.parse(readFileSync(join(spec.appRoot, "infra", "claude-managed-settings.json"), "utf8"));
+  return `${JSON.stringify({ ...prod, sandbox: { ...prod.sandbox, bwrapPath } })}\n`;
+}
+const readsBack = (path: string, want: string): boolean => {
+  try {
+    return readFileSync(path, "utf8") === want;
+  } catch {
+    return false;
+  }
+};
 async function setupNamespace(spec: Spec, sdkEntry: string): Promise<boolean> {
   const lo = sh("ip", ["link", "set", "lo", "up"]);
   step0.loUp = lo.status === 0;
@@ -120,16 +139,31 @@ async function setupNamespace(spec: Spec, sdkEntry: string): Promise<boolean> {
   // arm D's hosts entry is authoritative (a host nsswitch can otherwise reach systemd-resolved over a unix socket).
   const etc = join(spec.scratch, "etc");
   mkdirSync(etc, { recursive: true });
-  writeFileSync(
-    join(etc, "hosts"),
-    "127.0.0.1 localhost\n::1 localhost\n10.0.0.2 api.anthropic.com\n169.254.169.254 metadata.test\n",
-  );
+  const hosts = "127.0.0.1 localhost\n::1 localhost\n10.0.0.2 api.anthropic.com\n169.254.169.254 metadata.test\n";
+  writeFileSync(join(etc, "hosts"), hosts);
   writeFileSync(join(etc, "nsswitch.conf"), "passwd: files\ngroup: files\nhosts: files\n");
   writeFileSync(join(etc, "resolv.conf"), "nameserver 127.0.0.9\n");
-  step0.mounts = ["hosts", "nsswitch.conf", "resolv.conf"].map((f) => ({
-    f,
-    ok: sh("mount", ["--bind", join(etc, f), join("/etc", f)]).status === 0,
-  }));
+  const layer = join(spec.scratch, "etc-layer");
+  const admin = adminText(spec, shimPath(spec));
+  mkdirSync(join(layer, "claude-code"), { recursive: true });
+  writeFileSync(join(layer, "claude-code", "managed-settings.json"), admin);
+  // The top layer gives /etc its mode.
+  for (const d of [layer, join(layer, "claude-code")]) chmodSync(d, 0o755);
+  // The overlay first: mounted after the binds it would hide them.
+  const overlay = sh("mount", ["-t", "overlay", "overlay", "-o", `ro,lowerdir=${layer}:/etc`, "/etc"]);
+  if (overlay.status !== 0) step0.overlayOut = overlay.out;
+  step0.mounts = [
+    { f: "claude-code", ok: overlay.status === 0 },
+    ...["hosts", "nsswitch.conf", "resolv.conf"].map((f) => ({
+      f,
+      ok: sh("mount", ["--bind", join(etc, f), join("/etc", f)]).status === 0,
+    })),
+  ];
+  // What the CLI will read, not what was mounted. A machine's own admin files would merge into the directory, so ours must be alone.
+  step0.etcReadBack = [
+    { f: "hosts", ok: readsBack("/etc/hosts", hosts) },
+    { f: "managed-settings.json", ok: readsBack(ADMIN_FILE, admin) && readdirSync(ADMIN_DIR).join() === "managed-settings.json" },
+  ];
   // The nested user namespace the SDK's bwrap needs, with --proc /proc as the production builder emits it.
   const nested = sh("bwrap", [
     "--unshare-user", "--unshare-pid", "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "true",
@@ -137,7 +171,7 @@ async function setupNamespace(spec: Spec, sdkEntry: string): Promise<boolean> {
   step0.nestedBwrap = nested.status === 0;
   step0.nestedBwrapOut = nested.out;
   const viaShim = spawnSync(
-    join(spec.appRoot, "infra", "bwrap-shim", "bwrap"),
+    shimPath(spec),
     ["--unshare-user", "--unshare-pid", "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "true"],
     {
       encoding: "utf8",
@@ -262,6 +296,8 @@ export interface ArmCtx {
   subagentPrompt?: string;
   /** Further Bash commands, one per later tool turn of the same CLI session (arm F2). */
   followUps?: string[];
+  /** The sandbox binary the admin file names for this arm only; unset, the production shim. */
+  bwrapPath?: string;
   /** Runs once the forwarder is up and before the turn (arm E kills it here). */
   beforeTurn?: (c: { conversationId: string; port: number; pid: number }) => Promise<Record<string, unknown>>;
   /** Runs concurrently with the turn (arm F tears down mid-command). */
@@ -271,15 +307,25 @@ export interface ArmCtx {
 const WORKSPACE_ID = "00000000-0000-0000-0000-00000000c0de";
 const RESULTS_FLOOR: string[] = [];
 
+/** The text of every tool result in one Messages API request. */
+function toolResultTexts(messages: unknown): string[] {
+  const blocks = (Array.isArray(messages) ? messages : []).flatMap((m: any) => (Array.isArray(m?.content) ? m.content : []));
+  return blocks
+    .filter((b: any) => b?.type === "tool_result")
+    .map((b: any) => (typeof b.content === "string" ? b.content : Array.isArray(b.content) ? b.content.map((c: any) => c?.text ?? "").join("") : ""));
+}
+
 /** What every arm of one run shares. `query` is the one main() took from the module it loaded: runArm never loads an SDK. */
 export interface RunCtx {
   spec: Spec;
   query: Query;
-  shimDir: string;
   decoyPorts: Record<string, number>;
 }
-export async function runArm(arm: ArmCtx, { spec, query, shimDir, decoyPorts }: RunCtx) {
+export async function runArm(arm: ArmCtx, { spec, query, decoyPorts }: RunCtx) {
   const t0 = Date.now();
+  // Every command first prints what the sandbox did to it (the deploy smoke's own evidence line), under a nonce of its own.
+  const commands = [arm.command, ...(arm.followUps ?? [])].map((c) => ({ c, nonce: randomBytes(8).toString("hex") }));
+  const [first, ...later] = commands.map(({ c, nonce }) => `${smokeCallCommand(nonce)}; ${c}`);
   const { startAnthropicStub } = await import("./anthropic-stub");
   const { buildAgentEnv } = await import("@/server/agent-env");
   const { buildAgentSandboxConfig } = await import("@/server/agent-runner-sandbox-config");
@@ -294,10 +340,10 @@ export async function runArm(arm: ArmCtx, { spec, query, shimDir, decoyPorts }: 
   const tap: TapCall[] = [];
   const extra: Record<string, unknown> = {};
   let forwarder: { port: number; token: string; pid: number } | undefined;
-  const stub = await startAnthropicStub(arm.command, {
+  const stub = await startAnthropicStub(first, {
     host: arm.stubHost,
     ...(arm.subagentPrompt !== undefined ? { subagentPrompt: arm.subagentPrompt } : {}),
-    ...(arm.followUps ? { followUps: arm.followUps } : {}),
+    ...(later.length ? { followUps: later } : {}),
   });
   let toolResult: string | null = null;
   let thrown = "";
@@ -317,7 +363,7 @@ export async function runArm(arm: ArmCtx, { spec, query, shimDir, decoyPorts }: 
       ...baseEnv,
       HOME: home,
       TMPDIR: spec.scratch,
-      PATH: `${shimDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
       SOLEUR_BWRAP_REAL: "/usr/bin/bwrap",
       SOLEUR_BWRAP_SECCOMP_BPF: join(spec.appRoot, "infra", "bwrap-userns-clone3-deny.bpf"),
       ANTHROPIC_BASE_URL: `http://${arm.baseUrlHost ?? arm.stubHost ?? "127.0.0.1"}:${stub.port}`,
@@ -415,6 +461,8 @@ export async function runArm(arm: ArmCtx, { spec, query, shimDir, decoyPorts }: 
   // The credential the forwarder must have injected for this session.
   const expectedAuth = forwarder ? `Basic ${Buffer.from(`${WORKSPACE_ID}:${forwarder.token}`).toString("base64")}` : null;
   const gw = gatewayRecords.slice(gwBefore).map((g) => ({ line: g.line, authOk: expectedAuth !== null && g.auth === expectedAuth, authPresent: g.auth !== "" }));
+  // Read from what the CLI sent back to the model: a subagent's own tool result (arm G) never reaches the SDK's message stream.
+  const toolText = stub.recorded().flatMap((r) => toolResultTexts(r.body?.messages)).join("\n");
   RESULTS_FLOOR.push(arm.name);
   emit("NETNS_ARM", {
     arm: arm.name,
@@ -424,6 +472,7 @@ export async function runArm(arm: ArmCtx, { spec, query, shimDir, decoyPorts }: 
     thrown,
     initClaudeCodeVersion,
     toolResult: toolResult === null ? null : String(toolResult).slice(0, 4000),
+    shim: commands.map(({ nonce }) => shimEvidence(toolText, nonce)),
     calls: tap.map((c) => ({ tool: c.tool, input: c.tool === "SandboxNetworkAccess" ? c.input : undefined, keys: c.input && typeof c.input === "object" ? Object.keys(c.input as object).sort() : [], behavior: c.behavior, message: c.message, agentID: c.agentID ?? null })),
     gateway: gw,
     decoys: decoyHits.slice(decoyBefore),
@@ -451,6 +500,13 @@ function arms(decoyPorts: Record<string, number>): Record<string, ArmCtx> {
         curl("c-http-loop2", `http://127.0.0.2:${lp}/`),
         curl("c-linklocal", "--noproxy '' http://169.254.169.254/"),
       ].join("; "),
+    },
+    unshimmed: {
+      // Negative control for the evidence itself: the real bwrap, so a sensor that calls every sandbox hardened shows here.
+      name: "unshimmed",
+      entitled: false,
+      bwrapPath: DIRECT_BWRAP,
+      command: "echo UNSHIMMED_TURN_RAN",
     },
     A: {
       name: "A",
@@ -590,14 +646,21 @@ async function main() {
   process.env.EGRESS_GW_PORT = String(gwPort);
   process.env.EGRESS_TOKEN_DIR = join(spec.scratch, "tokens");
   process.env.EGRESS_FORWARDER_PATH = join(spec.appRoot, "infra", "egress-forwarder.mjs");
-  const shimDir = join(spec.scratch, "shim");
-  mkdirSync(shimDir, { recursive: true });
-  writeFileSync(join(shimDir, "bwrap"), `#!/usr/bin/env bash\nexec ${JSON.stringify(join(spec.appRoot, "infra", "bwrap-shim", "bwrap"))} "$@"\n`, { mode: 0o755 });
   const all = arms(decoyPorts);
   for (const name of spec.arms) {
     const arm = all[name];
     if (!arm) throw new Error(`unknown arm ${name}`);
-    await runArm(arm, { spec, query, shimDir, decoyPorts });
+    if (arm.bwrapPath === undefined) {
+      await runArm(arm, { spec, query, decoyPorts });
+      continue;
+    }
+    const own = join(spec.scratch, `admin-${name}.json`);
+    writeFileSync(own, adminText(spec, arm.bwrapPath));
+    const on = sh("mount", ["--bind", own, ADMIN_FILE]);
+    if (on.status !== 0) throw new Error(`arm ${name}: its admin file could not be mounted: ${on.out}`);
+    await runArm(arm, { spec, query, decoyPorts });
+    const off = sh("umount", [ADMIN_FILE]);
+    if (off.status !== 0) throw new Error(`arm ${name}: its admin file could not be unmounted: ${off.out}`);
   }
   process.exit(0);
 }

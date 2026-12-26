@@ -58,7 +58,7 @@ assert_sdk_bash_smoke() {
         && "$(sbs_count "$d/logger.txt" 'SDK_BASH_SMOKE: verdict=pass')" == 1 && "$(grep -cE 'SDK_BASH_SMOKE: verdict=pass .* image_tag=v[0-9]+\.[0-9]+\.[0-9]+ elapsed_s=[0-9]+$' "$d/logger.txt")" == 1 && "$(sbs_count "$d/logger.txt" 'SANDBOX_CANARY_FAIL')" == 0 && "$(sbs_sentry_events "$d/sentry.txt" '.tags.op == "sandbox-canary"')" == 0 ]] && echo 0 || echo 1)" \
     "state: $(cat "$d/sb-state.json" 2>/dev/null)"
   local smoke_line swap_line faith_line
-  smoke_line=$(printf '%s\n' "$out" | { grep -n "SDK Bash smoke (non-blocking)" || true; } | sed -n '1p' | cut -d: -f1)
+  smoke_line=$(printf '%s\n' "$out" | { grep -n "SDK Bash smoke" || true; } | sed -n '1p' | cut -d: -f1)
   swap_line=$(printf '%s\n' "$out" | { grep -n "$swap_msg" || true; } | sed -n '1p' | cut -d: -f1)
   faith_line=$(printf '%s\n' "$out" | { grep -n "Faithful sandbox canary (non-blocking)" || true; } | sed -n '1p' | cut -d: -f1)
   sbs_check "SBS-1c" "the smoke runs after the faithful canary and before the prod swap" \
@@ -102,16 +102,27 @@ assert_sdk_bash_smoke() {
   sbs_check "SBS-2d" "the bounded DIAG bundle follows the page (every row carries trigger=sdk_smoke)" \
     "$([[ -n "$pg" && -n "$dg" && "$pg" -lt "$dg" && "$(grep -F 'SOLEUR_CANARY_SANDBOX_DIAG:' "$d/logger.txt" | grep -vc 'trigger=sdk_smoke' || true)" == 0 ]] && echo 0 || echo 1)" "page=$pg diag=$dg"
   # SBS-2e/2f: at least one Bash call ran without isolation. The line is the probe's own (pinned to its output by
-  # test/sdk-bash-probe-parity.test.ts); it takes the same page and soak reset, and still does not block the deploy.
-  local d2s
+  # test/sdk-bash-probe-parity.test.ts); it takes the same page and soak reset, and does not block a deploy while the gate is disarmed.
+  # Rows whose result depends on SDK_BASH_GATE_ARMED run one of two copies of ci-deploy.sh, one per value, never the shipped file: so
+  # arming the gate is a change of that one line and of no row here.
+  local d2s gate_dir gate_value disarmed armed
   d2s=$(mktemp -d)
+  gate_dir=$(mktemp -d)
+  assert_fixture_dir "$gate_dir"
+  for gate_value in 0 1; do
+    mkdir "$gate_dir/$gate_value"
+    cp "$(dirname "$DEPLOY_SCRIPT")/sdk-bash-verdict.sh" "$gate_dir/$gate_value/sdk-bash-verdict.sh"
+    sed -E "s/^(readonly SDK_BASH_GATE_ARMED=)[01]\$/\\1$gate_value/" "$DEPLOY_SCRIPT" > "$gate_dir/$gate_value/ci-deploy.sh"
+  done
+  disarmed="DEPLOY_SCRIPT='$gate_dir/0/ci-deploy.sh'"
+  armed="DEPLOY_SCRIPT='$gate_dir/1/ci-deploy.sh'"
   run_sbs_deploy "export SDK_BASH_SMOKE_STATE_FILE=\"$d2s/sb.json\"" >/dev/null 2>&1 || true
   sbs_check "SBS-2e/precondition" "the ledger holds one green before the bypass" \
     "$([[ "$(sbs_jq "$d2s/sb.json" '.consecutive_pass')" == 1 ]] && echo 0 || echo 1)" "state: $(cat "$d2s/sb.json" 2>/dev/null)"
   local bypass_line='SDK_BASH_RESULT {"verdict":"sdk_bash_smoke_failed","reason":"shim_bypassed userns_denied=0 proc_pid_count=7","coverage":"replay_only"}'
-  out=$(run_sbs_deploy "export SDK_BASH_SMOKE_STATE_FILE=\"$d2s/sb.json\"; export MOCK_SMOKE_OUT='$bypass_line'") && rc=0 || rc=$?
+  out=$(run_sbs_deploy "$disarmed; export SDK_BASH_SMOKE_STATE_FILE=\"$d2s/sb.json\"; export MOCK_SMOKE_OUT='$bypass_line'") && rc=0 || rc=$?
   d=$(sbs_dir "$out")
-  sbs_check "SBS-2e" "a bypassed shim is recorded as sdk_bash_smoke_failed with both fields, resets the soak, and the deploy still swaps" \
+  sbs_check "SBS-2e" "disarmed: a bypassed shim is recorded as sdk_bash_smoke_failed with both fields, resets the soak, and the deploy still swaps" \
     "$([[ "$rc" -eq 0 && "$out" == *"$swap_msg"* && "$(sbs_jq "$d2s/sb.json" '[.verdict,.reason,.coverage,.consecutive_pass,.consecutive_infra_error]|@tsv')" == $'sdk_bash_smoke_failed\tshim_bypassed userns_denied=0 proc_pid_count=7\treplay_only\t0\t0' ]] && echo 0 || echo 1)" \
     "rc=$rc state: $(cat "$d2s/sb.json" 2>/dev/null)"
   sbs_check "SBS-2f" "a bypassed shim pages with exactly one row in the alert's shape" \
@@ -369,7 +380,7 @@ PY2
   out=$(run_sbs_deploy "export SDK_BASH_SMOKE_STATE_FILE=/nonexistent-sbs-dir/sb.json") && rc=0 || rc=$?
   d=$(sbs_dir "$out")
   sbs_check "SBS-8a" "an unwritable ledger reports smoke_infra_error ledger_write_failed (never a pass), writes no file, logs the failure, and the deploy continues" \
-    "$([[ "$rc" -eq 0 && "$out" == *"$swap_msg"* && "$out" == *"SDK Bash smoke (non-blocking): verdict=smoke_infra_error reason=ledger_write_failed"* && ! -e /nonexistent-sbs-dir/sb.json \
+    "$([[ "$rc" -eq 0 && "$out" == *"$swap_msg"* && "$out" == *"SDK Bash smoke: verdict=smoke_infra_error reason=ledger_write_failed"* && ! -e /nonexistent-sbs-dir/sb.json \
         && "$(sbs_count "$d/logger.txt" 'SDK_BASH_SMOKE: ledger_write_failed')" == 1 ]] && echo 0 || echo 1)"
   out=$(run_sbs_deploy "export SDK_BASH_SMOKE_STATE_FILE=/nonexistent-sbs-dir/sb.json; export MOCK_SMOKE_OUT='SDK_BASH_RESULT {\"verdict\":\"sdk_bash_smoke_failed\",\"reason\":\"boom\",\"coverage\":\"sdk_wrapper_shim_prodtuple\"}'") && rc=0 || rc=$?
   d=$(sbs_dir "$out")
@@ -518,6 +529,62 @@ PY2
     "$([[ "$(grep -A1 'state\.dispatched = true;' "$probe_src" | grep -c 'SDK_BASH_DISPATCHED' || true)" -ge 1 \
         && "$(grep -cF 'SDK_BASH_DISPATCHED' "$verdict_lib" || true)" -ge 1 \
         && "$(awk '/^run_sdk_bash_smoke\(\) \{/{f=1} f{print} f&&/^\}/{exit}' "$DEPLOY_SCRIPT" | grep -cF 'sdk_bash_map_result' || true)" -ge 1 ]] && echo 0 || echo 1)"
+  # SBS-13: the deploy gate for a bypassed shim, on the two copies made for SBS-2e. Disarmed, every row says what an armed gate would
+  # have done and nothing is blocked; armed, only a bypass is blocked.
+  local bypass_out="export MOCK_SMOKE_OUT='$bypass_line'" gate_case gate_want gate_env
+  sbs_check "SBS-13a" "the gate is one readonly constant, 0 or 1, with no environment override; the disarmed and the armed copy differ in that line only" \
+    "$([[ "$(grep -cE '^readonly SDK_BASH_GATE_ARMED=[01]$' "$DEPLOY_SCRIPT" || true)" == 1 && "$(grep -cE 'SDK_BASH_GATE_ARMED[:=?+-]' "$DEPLOY_SCRIPT" || true)" == 1 \
+        && "$({ diff "$gate_dir/0/ci-deploy.sh" "$gate_dir/1/ci-deploy.sh" || true; } | grep '^[<>]' || true)" == $'< readonly SDK_BASH_GATE_ARMED=0\n> readonly SDK_BASH_GATE_ARMED=1' ]] && echo 0 || echo 1)"
+  gate_row() { { grep -F 'SDK_BASH_SMOKE: verdict=' "$1/logger.txt" || true; } | sed -n 's/.* coverage=[^ ]* \(gate_armed=[01] would_block=[01]\) image_tag=.*/\1/p'; }
+  # One case per verdict class: <name>|<would_block>|<extra env>. Disarmed AND armed, only shim_bypassed may ever block.
+  local -a gate_cases=(
+    "pass|0|:"
+    "shim_bypassed|1|$bypass_out"
+    "other_failure|0|export MOCK_SMOKE_OUT='SDK_BASH_RESULT {\"verdict\":\"sdk_bash_smoke_failed\",\"reason\":\"apply-seccomp: shim_bypassed is quoted here\",\"coverage\":\"sdk_wrapper_shim_prodtuple\"}'"
+    "infra_error|0|export MOCK_SMOKE_PROBE_ABSENT=1"
+    "infra_error_naming_the_reason|0|export MOCK_SMOKE_OUT='SDK_BASH_RESULT {\"verdict\":\"smoke_infra_error\",\"reason\":\"shim_bypassed\",\"coverage\":\"replay_only\"}'"
+    "bypass_other_fields|1|export MOCK_SMOKE_OUT='SDK_BASH_RESULT {\"verdict\":\"sdk_bash_smoke_failed\",\"reason\":\"shim_bypassed userns_denied=1 proc_pid_count=1\",\"coverage\":\"sdk_wrapper_shim_prodtuple\"}'"
+    "bypass_ledger_write_failed|1|export SDK_BASH_SMOKE_STATE_FILE=/nonexistent-sbs-dir/sb.json; $bypass_out"
+  )
+  for gate_case in "${gate_cases[@]}"; do
+    gate_want="${gate_case#*|}"; gate_env="${gate_want#*|}"; gate_want="${gate_want%%|*}"; gate_case="${gate_case%%|*}"
+    out=$(run_sbs_deploy "$disarmed; $gate_env") && rc=0 || rc=$?
+    d=$(sbs_dir "$out")
+    sbs_check "SBS-13b/$gate_case" "disarmed: the deploy swaps and the row says gate_armed=0 would_block=$gate_want" \
+      "$([[ "$rc" -eq 0 && "$out" == *"$swap_msg"* && "$(gate_row "$d")" == "gate_armed=0 would_block=$gate_want" && "$(sbs_count "$d/logger.txt" 'canary_shim_bypassed')" == 0 ]] && echo 0 || echo 1)" \
+      "rc=$rc row=[$(gate_row "$d")]"
+    out=$(run_sbs_deploy "$armed; $gate_env") && rc=0 || rc=$?
+    d=$(sbs_dir "$out")
+    if [[ "$gate_want" == 1 ]]; then
+      sbs_check "SBS-13c/$gate_case" "armed: no swap, exit 1, DEPLOY_ROLLBACK reason=canary_shim_bypassed, and the page says the deploy was blocked" \
+        "$([[ "$rc" -eq 1 && "$out" != *"$swap_msg"* && "$(gate_row "$d")" == "gate_armed=1 would_block=1" \
+            && "$(sbs_count "$d/logger.txt" '(reason=canary_shim_bypassed), keeping previous version')" == 1 \
+            && "$(sbs_count "$d/logger.txt" '(op=sandbox-canary; deploy BLOCKED, the previous container still serves)')" == 1 \
+            && "$(sbs_sentry_events "$d/sentry.txt" '.tags.op == "sandbox-canary" and (.message | endswith("deploy BLOCKED, the previous container still serves"))')" == 1 \
+            && "$(grep -c 'NOT rolled back\|never gated' "$d/sentry.txt" || true)" == 0 ]] && echo 0 || echo 1)" \
+        "rc=$rc row=[$(gate_row "$d")] $({ grep -F 'DEPLOY_ROLLBACK' "$d/logger.txt" || true; } | head -n 1)"
+    else
+      sbs_check "SBS-13c/$gate_case" "armed: this verdict does not block; the deploy swaps" \
+        "$([[ "$rc" -eq 0 && "$out" == *"$swap_msg"* && "$(gate_row "$d")" == "gate_armed=1 would_block=0" && "$(sbs_count "$d/logger.txt" 'deploy BLOCKED')" == 0 ]] && echo 0 || echo 1)" \
+        "rc=$rc row=[$(gate_row "$d")]"
+    fi
+  done
+  # A retry of the same bad image is blocked again: the decision is read from this run's verdict, never from the ledger.
+  local d13
+  d13=$(mktemp -d)
+  run_sbs_deploy "$armed; export SDK_BASH_SMOKE_STATE_FILE=\"$d13/sb.json\"; $bypass_out" >/dev/null 2>&1 || true
+  out=$(run_sbs_deploy "$armed; export SDK_BASH_SMOKE_STATE_FILE=\"$d13/sb.json\"; $bypass_out") && rc=0 || rc=$?
+  sbs_check "SBS-13d" "armed: a second deploy of the same bypassing image is blocked too" \
+    "$([[ "$rc" -eq 1 && "$out" != *"$swap_msg"* ]] && echo 0 || echo 1)" "rc=$rc"
+  # ... and the good image after it is not: a recorded bypass must not outlive its deploy.
+  out=$(run_sbs_deploy "$armed; export SDK_BASH_SMOKE_STATE_FILE=\"$d13/sb.json\"") && rc=0 || rc=$?
+  sbs_check "SBS-13e" "armed: the next good image swaps although the ledger still holds the bypass" \
+    "$([[ "$rc" -eq 0 && "$out" == *"$swap_msg"* ]] && echo 0 || echo 1)" "rc=$rc"
+  out=$(run_sbs_deploy "$armed; export SANDBOX_CANARY_STATE_FILE=\"$d13/shared.json\"; export SDK_BASH_SMOKE_STATE_FILE=\"$d13/shared.json\"; $bypass_out") && rc=0 || rc=$?
+  d=$(sbs_dir "$out")
+  sbs_check "SBS-13f" "armed with an aliased ledger: the smoke is skipped, no row is written, and the script neither aborts nor blocks" \
+    "$([[ "$rc" -eq 0 && "$out" == *"$swap_msg"* && "$(sbs_count "$d/logger.txt" 'SDK_BASH_SMOKE: verdict=')" == 0 ]] && echo 0 || echo 1)" "rc=$rc"
+  rm -rf "$gate_dir" "$d13"
   rm -rf "$d2" "$d6" "$d7" "$d8" "$d9s" "$d11"
 }
 

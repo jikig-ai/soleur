@@ -51,6 +51,7 @@ const EXPECTED_OVERRIDES: Record<string, string> = {
   DISABLE_AUTOUPDATER: "1",
   DISABLE_TELEMETRY: "1",
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+  CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "20",
   // Plugin Stop hook `unkept-promise-hook.sh` is operator-CLI vocabulary; the web
   // Concierge loads the plugin's hooks.json, so it must opt out (ADR-093 amendment).
   SOLEUR_DISABLE_UNKEPT_PROMISE_HOOK: "1",
@@ -126,6 +127,13 @@ describe("buildAgentEnv", () => {
     const env = buildAgentEnv({ value: "sk-ant-test", scheme: "api_key" });
     for (const [key, value] of Object.entries(EXPECTED_OVERRIDES)) {
       expect(env[key]).toBe(value);
+    }
+  });
+
+  test("at most 20 subagents run at once for both schemes, and an ambient value loses (#14551)", () => {
+    vi.stubEnv("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "64");
+    for (const credential of [{ value: "sk-ant-test", scheme: "api_key" }, { value: "oauth-test", scheme: "oauth_token" }] as const) {
+      expect(buildAgentEnv(credential).CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS).toBe("20");
     }
   });
 

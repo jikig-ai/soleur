@@ -3,16 +3,24 @@
 //
 // One payload, two ends of a single faithfulness pipeline (ADR-079 hybrid):
 //
-//   --capture  (CI only, PR3, creds-gated): put a bwrap-intercepting shim on
-//              PATH, import the REAL `buildAgentSandboxConfig`, feed that exact
-//              options object into the SDK `query()`, run one no-op Bash op so
-//              the SDK builds+spawns its real split-unshare bwrap argv, then
-//              snapshot the SETUP argv to the committed fixture. The argv is a
-//              pure function of (SDK version, sandbox config) — both in-tree —
-//              so re-capture on any change keeps the fixture from going stale.
+//   --capture  (creds-gated, only in the throwaway container started by
+//              scripts/sandbox-canary-verify-in-image.sh): there
+//              scripts/lib/in-image-bwrap-recorder.sh has removed the real
+//              bwrap and written an admin file (/etc/claude-code/
+//              managed-settings.json) that names a recorder as the CLI's sandbox
+//              binary; a bwrap on PATH is not used. `captureRecorder()` checks
+//              this before a model turn. Then import the REAL
+//              `buildAgentSandboxConfig`, feed that exact options object into the
+//              SDK `query()`, run one no-op Bash op per session (one without web
+//              access, one with) and write two fixtures:
+//              infra/sandbox-canary-argv.json (the SETUP argv that --replay runs)
+//              and infra/sandbox-captured-calls.json (every sandbox call of both
+//              sessions, read by tests only). Re-capture on any change of the SDK
+//              version or the sandbox config.
 //
-//   --verify   (CI, PR3): re-capture and byte-diff against the committed
-//              fixture; non-zero on drift (forces the dev to commit the refresh).
+//   --verify   (CI, same container): re-capture and byte-diff against both
+//              committed fixtures; non-zero on drift (forces the dev to commit
+//              the refresh).
 //
 //   --replay   (DEFAULT, deploy-time, PR2): read the committed fixture and run
 //              `bwrap <captured-setup-argv> -- true` INSIDE the running canary
@@ -30,7 +38,6 @@
 
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync,
   closeSync,
   existsSync,
   mkdirSync,
@@ -41,6 +48,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -51,6 +59,8 @@ const DEFAULT_FIXTURE_URL = new URL(
   "../infra/sandbox-canary-argv.json",
   import.meta.url,
 );
+// Every sandbox call of one captured session, read by tests only (production replays DEFAULT_FIXTURE_URL and never this file).
+const CAPTURED_CALLS_URL = new URL("../infra/sandbox-captured-calls.json", import.meta.url);
 const DEFAULT_OUTER_FIXTURE_URL = new URL(
   "../infra/agent-outer-wrap-argv.json",
   import.meta.url,
@@ -674,8 +684,7 @@ export function runArgsFdTransportProbe(setupArgv) {
 // GH-hosted ubuntu-latest runner `/tmp` is a real directory (not a symlink like
 // macOS `/private/var` or `$RUNNER_TEMP`), so a fixed `/tmp`-rooted path is
 // realpath-stable and the captured argv is byte-reproducible for `--verify`.
-// SECURITY (review #5913 L2): unlike the shim dir (`mkdtemp`, unpredictable),
-// this root is GUESSABLE, and cleanup `rmSync`s it recursively. That is safe
+// SECURITY (review #5913 L2): this root is GUESSABLE, and cleanup `rmSync`s it recursively. That is safe
 // ONLY on a single-tenant, ephemeral runner (no second local user to pre-seed a
 // `/tmp/soleur-sandbox-canary` symlink). If `--capture`/`--verify` ever runs on a
 // shared or self-hosted runner, switch this to a per-run `mkdtemp` base and
@@ -686,7 +695,7 @@ const CANARY_ROOT_BASE = "/tmp";
 // A constant UUID for the own workspace so the captured argv never embeds a
 // mktemp-random token (the byte-reproducibility crux). Valid v4 shape so it
 // passes any UUID id-guard the SDK/config might apply.
-const CANARY_WORKSPACE_UUID = "00000000-0000-4000-8000-0000000000ca";
+const CANARY_WORKSPACE_UUID = "00000000-0000-4000-8000-0000000000a1";
 // The single new predicate over `validateFixture` (which already checks
 // array/non-empty/all-strings): a real bwrap SETUP argv carries a userns unshare.
 const UNSHARE_TOKEN_RE = /^--unshare-/;
@@ -795,11 +804,15 @@ export const CANARY_BRIDGE_SPAWN_PLACEHOLDER = "${CANARY_BRIDGE_SPAWN}";
 // proxy credential printed by `env` can land in a transcript). Derived from the CLI
 // config dir (default `$HOME/.claude`), so without a placeholder the host_path census throws.
 export const CANARY_TRANSCRIPTS_PLACEHOLDER = "${CANARY_TRANSCRIPTS}";
-// #12026: claude-code 2.1.311 / SDK 0.3.311 (still 2.1.321 / 0.3.321, 2026-11-10 capture) covers `$HOME/.claude/seed-admin` (the private git directories of cloud-session
+// #12026: claude-code 2.1.311 / SDK 0.3.311 and later (2.1.354 / 0.3.354 measured 2026-12-25) covers `$HOME/.claude/seed-admin` (the private git directories of cloud-session
 // uploads, "managed by Claude Code") with a `--tmpfs` in its captured per-command argv. Like the transcripts dir above, and unlike
 // bridge-spawn (HOME-only), the bundle derives it from the CLI config dir (default `$HOME/.claude`; `CLAUDE_CONFIG_DIR` would move it;
 // the app's sessions and the canary never set it, only the runtime probe sets it for its own scratch child), so without a placeholder the host_path census throws.
 export const CANARY_SEED_ADMIN_PLACEHOLDER = "${CANARY_SEED_ADMIN}";
+// #14551: claude-code 2.1.354 / SDK 0.3.354 covers two more directories of the CLI config dir the same way. One placeholder stands for
+// the config dir and the list of names is closed, so a directory that a later CLI adds still throws in the host_path census.
+export const CANARY_CLI_STATE_PLACEHOLDER = "${CANARY_CLI_STATE}";
+const CLI_STATE_DIRS = Object.freeze(["daemon", "file-history"]);
 
 // bwrap option arities for the projection parser. `null` = classify as a
 // bind-like 2-arg (src, dest). An unrecognized `--option` throws (fail loud →
@@ -899,11 +912,11 @@ export function isDeterministicConstPath(p) {
  * against the pre-#5874 profile, ADR-079 §2d proof obligation).
  *
  * @param {string[]} rawArgv
- * @param {{ wsRoot: string, c4StagingRoot?: string, bridgeSpawnRoot?: string, transcriptsRoot?: string, seedAdminRoot?: string }} opts - the realpath'd hermetic own-workspace path, the capture's C4 staging root (#8623), and the capture's SDK-internal bridge-spawn root (#9614).
+ * @param {{ wsRoot: string, c4StagingRoot?: string, bridgeSpawnRoot?: string, transcriptsRoot?: string, seedAdminRoot?: string, cliStateRoot?: string }} opts - the realpath'd hermetic own-workspace path, the capture's C4 staging root (#8623), and the capture's SDK-internal bridge-spawn root (#9614).
  * @returns {{ bwrapSetupArgv: string[], prepDirs: string[],
  *   dropped: { setenv: number, hostBind: number, randomSocket: number, randomEmptyDirBind: number } }}
  */
-export function normalizeCapturedArgv(rawArgv, { wsRoot, c4StagingRoot, bridgeSpawnRoot, transcriptsRoot, seedAdminRoot }) {
+export function normalizeCapturedArgv(rawArgv, { wsRoot, c4StagingRoot, bridgeSpawnRoot, transcriptsRoot, seedAdminRoot, cliStateRoot }) {
   const norm = (p) => {
     if (typeof p !== "string") return p;
     // A `..` segment inside a mapped subpath would survive the host_path
@@ -933,6 +946,9 @@ export function normalizeCapturedArgv(rawArgv, { wsRoot, c4StagingRoot, bridgeSp
     if (seedAdminRoot && (p === seedAdminRoot || p.startsWith(`${seedAdminRoot}/`))) {
       return checkNoTraversal(CANARY_SEED_ADMIN_PLACEHOLDER + p.slice(seedAdminRoot.length));
     }
+    if (cliStateRoot && CLI_STATE_DIRS.some((d) => p === `${cliStateRoot}/${d}` || p.startsWith(`${cliStateRoot}/${d}/`))) {
+      return checkNoTraversal(CANARY_CLI_STATE_PLACEHOLDER + p.slice(cliStateRoot.length));
+    }
     return p;
   };
   const isWs = (p) =>
@@ -957,8 +973,10 @@ export function normalizeCapturedArgv(rawArgv, { wsRoot, c4StagingRoot, bridgeSp
     } else if (tok === "--setenv" || tok === "--setenv-try") {
       dropped.setenv += 1;
       i += 3; // NAME VALUE
-    } else if (tok === "--args") {
-      i += 2; // FD — never persisted; parseShimSetupArgv already resolved it
+    } else if (tok === "--args" || tok === "--sync-fd" || tok === "--info-fd") {
+      // FD — never persisted. parseShimSetupArgv already resolved --args. The other two (from CLI 2.1.354, #14551) name pipes to the
+      // running CLI and isolate nothing; at replay nobody opened them, and bwrap exits 1 on a closed --info-fd.
+      i += 2;
     } else if (BWRAP_ONE_ARG_PATH.has(tok)) {
       const n = norm(rawArgv[i + 1]);
       out.push(tok, n);
@@ -1075,10 +1093,10 @@ export function normalizeCapturedArgv(rawArgv, { wsRoot, c4StagingRoot, bridgeSp
  * Applied to `bwrapSetupArgv` AND `prepDirs` before the bwrap spawn.
  *
  * @param {string[]} argv
- * @param {{ ws: string, empty: string, c4Staging?: string, bridgeSpawn?: string, transcripts?: string, seedAdmin?: string }} paths
+ * @param {{ ws: string, empty: string, c4Staging?: string, bridgeSpawn?: string, transcripts?: string, seedAdmin?: string, cliState?: string }} paths
  * @returns {string[]}
  */
-export function substituteCanonicalArgv(argv, { ws, empty, c4Staging, bridgeSpawn, transcripts, seedAdmin }) {
+export function substituteCanonicalArgv(argv, { ws, empty, c4Staging, bridgeSpawn, transcripts, seedAdmin, cliState }) {
   return argv.map((t) => {
     if (typeof t !== "string") return t;
     let out = t.split(CANARY_WS_PLACEHOLDER).join(ws).split(CANARY_EMPTY_PLACEHOLDER).join(empty);
@@ -1086,6 +1104,7 @@ export function substituteCanonicalArgv(argv, { ws, empty, c4Staging, bridgeSpaw
     if (bridgeSpawn !== undefined) out = out.split(CANARY_BRIDGE_SPAWN_PLACEHOLDER).join(bridgeSpawn);
     if (transcripts !== undefined) out = out.split(CANARY_TRANSCRIPTS_PLACEHOLDER).join(transcripts);
     if (seedAdmin !== undefined) out = out.split(CANARY_SEED_ADMIN_PLACEHOLDER).join(seedAdmin);
+    if (cliState !== undefined) out = out.split(CANARY_CLI_STATE_PLACEHOLDER).join(cliState);
     return out;
   });
 }
@@ -1132,6 +1151,129 @@ export function argvSecretRejection(argv, secretValue, opts = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// Captured calls (infra/sandbox-captured-calls.json). The canonical fixture above drops what cannot be replayed; this
+// projection keeps EVERY option of the argv the CLI passed and of the argv our shim passed on, so a test can read the complete mount
+// table. Only values are replaced: paths of the capture host and random names by a placeholder, each `--setenv` value by a marker.
+
+export const DROPPED_VALUE = "<DROPPED>";
+const CALL_FD_OPTS = new Set(["--add-seccomp-fd", "--sync-fd", "--info-fd"]);
+const CALL_RANDOM_NAMES = [
+  [/\/claude-(http|socks)-[0-9a-f]+\.sock$/, "/claude-$1-<RANDOM>.sock"],
+  [/\/claude-settings-[0-9a-f]+\.json$/, "/claude-settings-<RANDOM>.json"],
+  [/\/claude-empty-[A-Za-z0-9]+$/, "/claude-empty-<RANDOM>"],
+  [/\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?=\/|$)/, "/<SESSION>"],
+];
+
+/** One bwrap setup argv as rows of [option, ...values]. Throws on an option of unknown arity: guessing would hide a mount. */
+export function bwrapOptionRows(setupArgv) {
+  const rows = [];
+  for (let i = 0; i < setupArgv.length; ) {
+    const tok = setupArgv[i];
+    const values =
+      BWRAP_ZERO_ARG.has(tok) || /^--unshare-/.test(tok) || tok === "--version" ? 0
+      : BWRAP_ONE_ARG_PATH.has(tok) || BWRAP_ONE_ARG_OPAQUE.has(tok) ? 1
+      : BWRAP_TWO_ARG_BIND.has(tok) || tok === "--setenv" ? 2
+      : -1;
+    if (values < 0 || i + values >= setupArgv.length) {
+      throw new Error(`captured call: option '${tok}' is unknown or cut short — refusing to project (projection error)`);
+    }
+    rows.push(setupArgv.slice(i, i + values + 1));
+    i += values + 1;
+  }
+  return rows;
+}
+
+function projectRow([opt, ...values], roots) {
+  if (opt === "--setenv") return [opt, values[0], DROPPED_VALUE];
+  if (CALL_FD_OPTS.has(opt)) return [opt, "<FD>"];
+  if (!BWRAP_ONE_ARG_PATH.has(opt) && !BWRAP_TWO_ARG_BIND.has(opt)) return [opt, ...values];
+  return [opt, ...values.map((value) => {
+    let out = value;
+    const root = roots.find(([dir]) => out === dir || out.startsWith(`${dir}/`));
+    if (root) out = root[1] + out.slice(root[0].length);
+    for (const [re, name] of CALL_RANDOM_NAMES) out = out.replace(re, name);
+    if (/[0-9a-f]{12}/.test(out.replaceAll(CANARY_WORKSPACE_UUID, ""))) {
+      throw new Error(`captured call: a random name is left in the value of ${opt} — refusing to project (projection error)`);
+    }
+    return out;
+  })];
+}
+
+/**
+ * The CLI's own check whether bubblewrap may create a user namespace. It runs once, only on a host whose kernel restricts them
+ * (`kernel.apparmor_restrict_unprivileged_userns`: Ubuntu, so CI but not every workstation), and sandboxes nothing. From 2.1.354 the
+ * CLI also runs a second form when it is root, as in the capture. Matched whole: a call that differs in any option is captured.
+ */
+export function isUsernsSelfTest(vendor) {
+  return /^--unshare-user (?:--unshare-net|--userns-block-fd 0 --info-fd 2) --dev-bind \/ \/ (?:-- )?(?:\/usr)?\/bin\/true$/.test(vendor.join(" "));
+}
+
+/** What the command part starts, in order: each proxy bridge and the scripted command. Never its text. */
+function commandMarkers(command) {
+  return [...command.join("\n").matchAll(new RegExp(`LISTEN:(3128|1080)\\b|${CAPTURE_MARKER}`, "g"))].map((m) =>
+    m[1] ? `bridge-${m[1]}` : "user-command",
+  );
+}
+
+/**
+ * @param {{ vendor: string[], passed: string[] | null }} call
+ * @param {[string, string][]} roots - [path on the capture host, placeholder]
+ */
+export function projectCapturedCall({ vendor, passed }, roots) {
+  const ordered = [...roots].sort((a, b) => b[0].length - a[0].length);
+  const setup = (argv) => bwrapOptionRows(parseShimSetupArgv(argv)).map((row) => projectRow(row, ordered));
+  const command = (argv) => argv.slice(parseShimSetupArgv(argv).length + 1);
+  if (passed && JSON.stringify(command(passed)) !== JSON.stringify(command(vendor))) {
+    throw new Error("captured call: the shim changed the command part — refusing to project (projection error)");
+  }
+  return { command: commandMarkers(command(vendor)), vendor: setup(vendor), passed: passed && setup(passed) };
+}
+
+/** Why the projected calls may not be written, or null. `raw` are the same calls unprojected: their secrets must not reappear. */
+export function capturedCallsRejection(projected, raw, apiKey) {
+  const text = JSON.stringify(projected);
+  if (apiKey && text.includes(apiKey)) return "secret_scrub:literal_key_value";
+  if (/:\/\/[^/\s"]*@/.test(text)) return "secret_scrub:url_userinfo";
+  for (const { vendor, passed } of projected) {
+    if ([...vendor, ...(passed ?? [])].some((row) => row[0] === "--setenv" && row[2] !== DROPPED_VALUE)) {
+      return "secret_scrub:setenv_value";
+    }
+  }
+  for (const { vendor } of raw) {
+    for (let i = 0; i < vendor.length; i++) {
+      if (vendor[i] !== "--setenv") continue;
+      const value = vendor[i + 2] ?? "";
+      const secrets = [...value.matchAll(/:\/\/([^/\s@]*)@/g)].flatMap((m) => [m[1], ...m[1].split(":")]);
+      if (SECRET_ENV_NAME_RE.test(vendor[i + 1])) secrets.push(value);
+      if (secrets.some((v) => v && text.includes(v))) return "secret_scrub:setenv_secret";
+    }
+  }
+  return null;
+}
+
+/** The lines only one side has, `-` committed and `+` fresh, at most `max`: what a stale capture prints. Both sides are projected. */
+export function staleLines(committed, fresh, max = 40) {
+  const count = (text) => {
+    const n = new Map();
+    for (const line of text.split("\n").map((l) => l.trim().replace(/,$/, ""))) n.set(line, (n.get(line) ?? 0) + 1);
+    return n;
+  };
+  const [a, b] = [count(committed), count(fresh)];
+  const only = (x, y, sign) => [...x].filter(([line, n]) => n > (y.get(line) ?? 0)).map(([line, n]) => `${sign} ${n - (y.get(line) ?? 0)}x ${line}`);
+  const all = [...only(a, b, "-"), ...only(b, a, "+")];
+  return all.length > max ? [...all.slice(0, max), `... ${all.length - max} more`] : all;
+}
+
+/** One option per line, so a changed mount is one changed line. */
+export function formatCapturedCalls({ runs, ...head }) {
+  const rows = (list) => (list ? `[\n${list.map((r) => `          ${JSON.stringify(r)}`).join(",\n")}\n        ]` : "null");
+  const call = (c) =>
+    `      {\n        "command": ${JSON.stringify(c.command)},\n        "vendor": ${rows(c.vendor)},\n        "passed": ${rows(c.passed)}\n      }`;
+  const run = (r) => `    {\n      "allowWebEgress": ${r.allowWebEgress},\n      "calls": [\n${r.calls.map(call).join(",\n")}\n      ]\n    }`;
+  return `${JSON.stringify(head, null, 2).slice(0, -2)},\n  "runs": [\n${runs.map(run).join(",\n")}\n  ]\n}\n`;
+}
+
+// ---------------------------------------------------------------------------
 // Runtime orchestration (side-effecting; not covered by the pure unit tests).
 // ---------------------------------------------------------------------------
 
@@ -1173,6 +1315,7 @@ function runReplay(fixtureUrl) {
     const bridgeSpawn = mkdtempSync(join(tmpdir(), "canary-replay-bridge-spawn-"));
     const transcripts = mkdtempSync(join(tmpdir(), "canary-replay-transcripts-"));
     const seedAdmin = mkdtempSync(join(tmpdir(), "canary-replay-seed-admin-"));
+    const cliState = mkdtempSync(join(tmpdir(), "canary-replay-cli-state-"));
     replayFixture = {
       ...fixture,
       bwrapSetupArgv: substituteCanonicalArgv(fixture.bwrapSetupArgv, {
@@ -1182,8 +1325,9 @@ function runReplay(fixtureUrl) {
         bridgeSpawn,
         transcripts,
         seedAdmin,
+        cliState,
       }),
-      prepDirs: substituteCanonicalArgv(fixture.prepDirs, { ws, empty, c4Staging, bridgeSpawn, transcripts, seedAdmin }),
+      prepDirs: substituteCanonicalArgv(fixture.prepDirs, { ws, empty, c4Staging, bridgeSpawn, transcripts, seedAdmin, cliState }),
     };
     // A placeholder this replay does not know would reach bwrap as a literal
     // path — say so instead of spawning.
@@ -1564,89 +1708,130 @@ const ATTEMPT_TIMEOUT_MS = 120_000; // per attempt; end-to-end ceiling N×this.
 // Cheapest model that reliably issues one Bash tool call. Verified against the
 // claude-api reference at implementation time (#5913); moved to the Haiku 5.5 id ($0.10/$0.50
 // per MTok up to 100K prompt tokens) in the 0.3.311 bump (#12026); the SDK bundle has known it
-// since 0.3.293. The turn OUTPUT is irrelevant — the shim execs
-// nothing; the SDK need only build+spawn bwrap once. Disclosed per-SDK-bump-PR
-// API cost: one short Haiku turn, creds-gated, never on routine deploys.
+// since 0.3.293. The turn OUTPUT is irrelevant: the recorders run nothing. Disclosed per-SDK-bump-PR
+// API cost: two short Haiku turns (one session without web access, one with), creds-gated, never on routine deploys.
 const CAPTURE_MODEL = "claude-haiku-5-5";
 // A maximally-directive no-op so the model acts instead of reasoning.
+const CAPTURE_MARKER = "SOLEUR_CAPTURE_RAN";
+export const CAPTURE_COMMAND = `echo ${CAPTURE_MARKER}`;
 const CAPTURE_PROMPT =
-  "Run the Bash command `true` exactly once and then stop. Do not explain, do not run anything else.";
+  `Run the Bash command \`${CAPTURE_COMMAND}\` exactly once and then stop. Do not explain, do not run anything else.`;
 
-const SHIM_SOURCE = `#!/usr/bin/env node
-// bwrap-intercepting shim (#5913). Records ONLY argv (never process.env) to the
-// capture file, then exit 0 — it does NOT exec the model-chosen command tail
-// (no model-provided code runs in the creds-bearing job; security-sentinel P2).
-const fs = require("fs");
-const argv = process.argv.slice(2);
-// The SDK PROBES bwrap availability with \`bwrap --version\` (and refuses to
-// build the sandbox — failIfUnavailable — if the probe looks broken). Answer it
-// like the real binary so the probe passes and the SDK proceeds to the real
-// SETUP spawn we want to capture. (A version-only invocation carries no setup
-// argv, so nothing to record.)
-if (argv.length === 1 && argv[0] === "--version") {
-  process.stdout.write("bubblewrap 0.11.1\\n");
-  process.exit(0);
-}
-const rec = { argv };
-// bwrap may pass setup args via \`--args FD\` (NUL-separated on a pipe fd)
-// rather than argv; capture that stream too so the setup argv is never missed.
-const ai = argv.indexOf("--args");
-if (ai !== -1 && argv[ai + 1] != null) {
-  try { rec.argsFd = fs.readFileSync(Number(argv[ai + 1]), "utf8"); }
-  catch (e) { rec.argsFdError = String((e && e.message) || e); }
-}
-try { fs.appendFileSync(process.env.SOLEUR_CANARY_CAPTURE_FILE, JSON.stringify(rec) + "\\n"); }
-catch { /* best-effort; a missing capture file surfaces as no-bwrap downstream */ }
-process.exit(0);
-`;
+// Where scripts/lib/in-image-bwrap-recorder.sh puts the two recorders, and the admin file it writes. This script ships in the
+// production image, so it only READS them.
+export const CAPTURE_ROOT = "/opt/soleur-capture";
+export const CAPTURE_ADMIN_FILE = "/etc/claude-code/managed-settings.json";
+export const CAPTURE_ADMIN_FILE_TEXT = `{"sandbox":{"bwrapPath":"${CAPTURE_ROOT}/bwrap"}}\n`;
 
 /**
- * Read the shim's recorded invocations and return each parsed SETUP argv.
- * Prefers the `--args`-FD stream (NUL-separated) when the SDK used it.
+ * Session options that let a model run ONE exact command and nothing else. `tools` takes every other tool away, and both the hook
+ * and the callback refuse any other command: the CLI approves a read-only command without asking `canUseTool`, so the hook, which
+ * sees every call, is the one that decides.
  */
-function readCapturedInvocations(captureFile) {
-  let raw;
-  try {
-    raw = readFileSync(captureFile, "utf8");
-  } catch {
-    return [];
-  }
-  const invocations = [];
-  for (const line of raw.split("\n")) {
-    if (!line.trim()) continue;
-    let rec;
-    try {
-      rec = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    let argv = Array.isArray(rec.argv) ? rec.argv : [];
-    if (typeof rec.argsFd === "string" && rec.argsFd.length > 0) {
-      argv = rec.argsFd.split("\0").filter((t) => t.length > 0);
-    }
-    invocations.push(parseShimSetupArgv(argv));
-  }
-  return invocations;
+export function onlyCommand(command) {
+  const allowed = (name, input) =>
+    name === "Bash" && input?.command === command && !input.dangerouslyDisableSandbox && !input.run_in_background;
+  const refusal = "Only the scripted command may run here.";
+  return {
+    tools: ["Bash"],
+    canUseTool: async (name, input) =>
+      allowed(name, input) ? { behavior: "allow", updatedInput: { command } } : { behavior: "deny", message: refusal },
+    hooks: {
+      PreToolUse: [
+        {
+          hooks: [
+            async (call) =>
+              allowed(call.tool_name, call.tool_input)
+                ? {}
+                : {
+                    hookSpecificOutput: {
+                      hookEventName: "PreToolUse",
+                      permissionDecision: "deny",
+                      permissionDecisionReason: refusal,
+                    },
+                  },
+          ],
+        },
+      ],
+    },
+  };
 }
 
+const nulTokens = (file) => readFileSync(file, "utf8").split("\0").slice(0, -1);
+
 /**
- * Drive the real SDK against the real sandbox config with a bwrap-intercepting
- * PATH shim, retrying under a per-attempt wall-clock timeout until a valid
- * `--unshare-user` SETUP argv is captured. Returns a discriminated result; the
- * caller decides whether to write the committed fixture (`--capture`) or
- * byte-diff it (`--verify`). All hermetic state is cleaned up in `finally`.
+ * The recorders of a capture container. `problem()` says why a model turn must not start here, or null; `calls()` returns every call
+ * so far: `vendor` is the argv the CLI passed, `passed` the argv the shim handed to bubblewrap's stand-in (null = the shim refused),
+ * `env` the one recorded variable, when the installer was asked for it.
+ */
+export function captureRecorder({
+  root = CAPTURE_ROOT,
+  adminFile = CAPTURE_ADMIN_FILE,
+  systemBinDirs = ["/usr/bin", "/usr/local/bin", "/bin"],
+  path = process.env.PATH ?? "",
+} = {}) {
+  const records = join(root, "records");
+  const readOr = (file, fallback) => (existsSync(file) ? readFileSync(file, "utf8") : fallback);
+  return {
+    problem() {
+      for (const dir of new Set([...systemBinDirs, ...path.split(":").filter(Boolean)])) {
+        if (existsSync(join(dir, "bwrap"))) return "real_bwrap_present";
+      }
+      if (readOr(adminFile, null) !== CAPTURE_ADMIN_FILE_TEXT) return "admin_file";
+      for (const name of ["bwrap", "bwrap-real"]) {
+        const st = statSync(join(root, name), { throwIfNoEntry: false });
+        if (!st?.isFile() || (st.mode & 0o111) === 0) return "recorder_missing";
+      }
+      return existsSync(records) ? null : "recorder_missing";
+    },
+    clear() {
+      for (const f of readdirSync(records)) rmSync(join(records, f), { force: true });
+    },
+    refused: () => readOr(join(records, "refused"), "").split("\n")[0] || null,
+    calls: () =>
+      readdirSync(records)
+        .filter((f) => f.endsWith(".vendor"))
+        .map((f) => {
+          const base = join(records, f.slice(0, -".vendor".length));
+          return {
+            vendor: nulTokens(`${base}.vendor`),
+            passed: existsSync(`${base}.passed`) ? nulTokens(`${base}.passed`) : null,
+            env: readOr(`${base}.env`, null),
+          };
+        }),
+  };
+}
+
+/** Does this call run the scripted command (its marker stands after the `--` boundary)? */
+const runsCaptureCommand = ({ vendor }) => {
+  const boundary = vendor.indexOf("--");
+  return boundary >= 0 && vendor.slice(boundary + 1).some((t) => t.includes(CAPTURE_MARKER));
+};
+
+/**
+ * Drive the real SDK against the real sandbox config, with recorders in place of bubblewrap, retrying under a per-attempt wall-clock
+ * timeout until the scripted command was recorded. The session runs to its end, so every sandbox call it makes is in `calls`. The
+ * caller decides whether to write the committed fixtures (`--capture`) or byte-diff them (`--verify`). All hermetic state is cleaned
+ * up in `finally`.
  *
- * Returns the RAW SETUP argv (unprojected) + the hermetic `wsRoot`; the caller
- * runs the secret-scrub then `normalizeCapturedArgv` (CTO Option A). The raw
- * argv is NOT written anywhere (it carries host paths + env forwarding).
+ * `recorder.problem()` is asked BEFORE the SDK is loaded: beside a real key, a missing recorder means a real sandbox could start.
+ * test/sandbox-credential-deny-argv.test.ts passes a recorder of its own (the test wrapper of the real-SDK suites, a local stand-in
+ * for the API and no key).
  *
- * @returns {Promise<{ ok: true, rawSetupArgv: string[], wsRoot: string, c4StagingRoot: string, bridgeSpawnRoot: string, transcriptsRoot: string, seedAdminRoot: string, sdkVersion: string, sdkPackage: string }
+ * Returns the RAW calls and SETUP argv (unprojected) + the hermetic `wsRoot`; the caller runs the secret-scrub and the projection
+ * (CTO Option A). The raw argv is NOT written anywhere (it carries host paths + env forwarding).
+ *
+ * @returns {Promise<{ ok: true, calls: { vendor: string[], passed: string[] | null }[], rawSetupArgv: string[], wsRoot: string, c4StagingRoot: string, bridgeSpawnRoot: string, transcriptsRoot: string, seedAdminRoot: string, cliStateRoot: string, sdkVersion: string, sdkPackage: string }
  *                  | { ok: false, reason: string }>}
  */
 export async function doCapture({
   attempts = CAPTURE_ATTEMPTS,
   attemptTimeoutMs = ATTEMPT_TIMEOUT_MS,
+  allowWebEgress = false,
+  recorder = captureRecorder(),
 } = {}) {
+  const problem = recorder.problem();
+  if (problem) return { ok: false, reason: `capture_preflight:${problem}` };
   const SDK_PACKAGE = "@anthropic-ai/claude-agent-sdk";
   // Lazy import so the config's heavy static graph never loads on the creds-free
   // replay path (unit test sandbox-canary.test.ts asserts this stays lazy).
@@ -1666,9 +1851,6 @@ export async function doCapture({
   })();
 
   const { root, ownWorkspacePath } = computeCanaryPaths();
-  const shimDir = mkdtempSync(join(tmpdir(), "soleur-canary-shim-"));
-  const captureFile = join(shimDir, "captured-argv.jsonl");
-  const prevPath = process.env.PATH;
   const prevWorkspacesRoot = process.env.WORKSPACES_ROOT;
   const prevWorktreeRoot = process.env.WORKTREE_ROOT;
   const prevC4Staging = process.env.C4_RENDER_STAGING_ROOT;
@@ -1692,6 +1874,7 @@ export async function doCapture({
   const transcriptsRoot = join(homedir(), ".claude", "projects");
   // #12026: the bundled CLI (2.1.311+) covers the config-dir `seed-admin` (default `$HOME/.claude/seed-admin`) with a --tmpfs; same no-realpath expression.
   const seedAdminRoot = join(homedir(), ".claude", "seed-admin");
+  const cliStateRoot = join(homedir(), ".claude"); // #14551: the directories in CLI_STATE_DIRS, from 2.1.354
 
   try {
     process.env.C4_RENDER_STAGING_ROOT = c4StagingDir;
@@ -1705,20 +1888,14 @@ export async function doCapture({
     process.env.WORKSPACES_ROOT = resolvedRoot;
     process.env.WORKTREE_ROOT = worktreeRootDir;
 
-    // bwrap shim FIRST on PATH (mktemp -d 0700 — a predictable /tmp shim path
-    // is a pre-seeding/symlink vector; security-sentinel).
-    chmodSync(shimDir, 0o700);
-    const shimPath = join(shimDir, "bwrap");
-    writeFileSync(shimPath, SHIM_SOURCE, { mode: 0o700 });
-    process.env.PATH = `${shimDir}:${prevPath ?? ""}`;
-    process.env.SOLEUR_CANARY_CAPTURE_FILE = captureFile;
-
-    const sandbox = buildAgentSandboxConfig(resolvedOwn);
+    const sandbox = buildAgentSandboxConfig(resolvedOwn, { allowWebEgress });
 
     let lastReason = "capture_no_bwrap:no_tool_call";
     for (let attempt = 1; attempt <= attempts; attempt++) {
+      recorder.clear();
       const controller = new AbortController();
       let timedOut = false;
+      let threw = false;
       const timer = setTimeout(() => {
         timedOut = true;
         controller.abort();
@@ -1728,36 +1905,24 @@ export async function doCapture({
           prompt: CAPTURE_PROMPT,
           options: {
             model: CAPTURE_MODEL,
-            maxTurns: 2,
+            maxTurns: 3,
             // NOT "bypassPermissions": that maps to --dangerously-skip-permissions,
             // which claude.exe REFUSES under root ("cannot be used with root/sudo
-            // privileges") — and the capture runs as root in CI/in-image. The
-            // `canUseTool` force-allow below already allows the one Bash op (the
-            // sandbox config no longer auto-allows it, #10054), so "default" is
-            // sufficient and root-compatible (#5913 in-image capture fix).
+            // privileges") — and the capture runs as root in CI/in-image. "default" is
+            // sufficient and root-compatible (#5913 in-image capture fix): `onlyCommand`
+            // below allows the one Bash command.
             permissionMode: "default",
             cwd: resolvedOwn,
-            allowedTools: ["Bash"],
             sandbox,
             abortController: controller,
-            // Force-allow so the model acts; the shim exits 0 so no command runs.
-            canUseTool: async (_name, input) => ({
-              behavior: "allow",
-              updatedInput: input,
-            }),
+            ...onlyCommand(CAPTURE_COMMAND),
           },
         });
         for await (const _msg of q) {
-          void _msg;
-          // Early-out the moment a sandbox SETUP spawn is observed.
-          if (selectSandboxSetupArgv(readCapturedInvocations(captureFile))) {
-            break;
-          }
+          void _msg; // to the end: a later call must be recorded too
         }
       } catch (err) {
-        lastReason = timedOut
-          ? "capture_no_bwrap:timeout"
-          : `capture_no_bwrap:query_threw`;
+        threw = true;
         process.stderr.write(
           `sandbox-canary: capture attempt ${attempt} error: ${err?.message ?? err}\n`,
         );
@@ -1765,32 +1930,36 @@ export async function doCapture({
         clearTimeout(timer);
       }
 
+      const refused = recorder.refused?.();
+      if (refused) return { ok: false, reason: `capture_refused:${refused}` };
+      const calls = recorder.calls();
       const setupArgv = selectSandboxSetupArgv(
-        readCapturedInvocations(captureFile),
+        calls.filter(runsCaptureCommand).map((c) => parseShimSetupArgv(c.vendor)),
       );
       const outcome = assessCaptureOutcome({
         captureFilePresent: setupArgv != null,
         setupArgv,
       });
-      if (outcome.captured) {
+      // A session cut short may have made calls that are not recorded, so only one that ended by itself counts.
+      if (outcome.captured && !timedOut && !threw) {
         return {
           ok: true,
+          calls,
           rawSetupArgv: setupArgv,
           wsRoot: resolvedOwn,
           c4StagingRoot: c4StagingDir,
           bridgeSpawnRoot,
           transcriptsRoot,
           seedAdminRoot,
+          cliStateRoot,
           sdkVersion,
           sdkPackage: SDK_PACKAGE,
         };
       }
-      lastReason = outcome.reason;
+      lastReason = timedOut ? "capture_no_bwrap:timeout" : threw ? "capture_no_bwrap:query_threw" : outcome.reason;
     }
     return { ok: false, reason: lastReason };
   } finally {
-    if (prevPath === undefined) delete process.env.PATH;
-    else process.env.PATH = prevPath;
     if (prevWorkspacesRoot === undefined) delete process.env.WORKSPACES_ROOT;
     else process.env.WORKSPACES_ROOT = prevWorkspacesRoot;
     if (prevWorktreeRoot === undefined) delete process.env.WORKTREE_ROOT;
@@ -1807,14 +1976,7 @@ export async function doCapture({
     } catch {
       /* best-effort */
     }
-    delete process.env.SOLEUR_CANARY_CAPTURE_FILE;
-    // Remove the shim bin/, hermetic root, and capture file. ANTHROPIC_API_KEY
-    // was env-only throughout — never a CLI arg, never a temp file.
-    try {
-      rmSync(shimDir, { recursive: true, force: true });
-    } catch {
-      /* best-effort */
-    }
+    // ANTHROPIC_API_KEY was env-only throughout — never a CLI arg, never a temp file.
     try {
       rmSync(root, { recursive: true, force: true });
     } catch {
@@ -1850,10 +2012,12 @@ async function runCapture(fixtureUrl, { verify = false } = {}) {
   }
 
   let result;
+  let webResult;
   try {
     result = await doCapture();
+    webResult = result.ok ? await doCapture({ allowWebEgress: true }) : result;
   } catch (err) {
-    // Top-level catch (query()/import throw, shim-write error): route through a
+    // Top-level catch (query()/import throw): route through a
     // structured verdict so the in-surface probe fires on EVERY path.
     emitVerdict({
       verdict: "canary_infra_error",
@@ -1863,9 +2027,9 @@ async function runCapture(fixtureUrl, { verify = false } = {}) {
     return EXIT_CAPTURE_MECH_FAIL;
   }
 
-  if (!result.ok) {
+  if (!result.ok || !webResult.ok) {
     // capture mechanism gave up (no bwrap / timeout / query threw) — NON-fixture.
-    emitVerdict({ verdict: "canary_infra_error", reason: result.reason });
+    emitVerdict({ verdict: "canary_infra_error", reason: (result.ok ? webResult : result).reason });
     return EXIT_CAPTURE_MECH_FAIL;
   }
 
@@ -1882,6 +2046,39 @@ async function runCapture(fixtureUrl, { verify = false } = {}) {
     return EXIT_CAPTURE_MECH_FAIL;
   }
 
+  const runs = [];
+  for (const [allowWebEgress, r] of [[false, result], [true, webResult]]) {
+    const roots = [
+      [r.wsRoot, CANARY_WS_PLACEHOLDER],
+      [r.c4StagingRoot, CANARY_C4_STAGING_PLACEHOLDER],
+      [homedir(), "${HOME}"],
+    ];
+    let calls;
+    try {
+      calls = r.calls.filter((c) => !isUsernsSelfTest(c.vendor)).map((c) => projectCapturedCall(c, roots));
+    } catch (err) {
+      emitVerdict({ verdict: "canary_infra_error", reason: "projection_error:captured_call" });
+      process.stderr.write(`sandbox-canary: ${err?.message ?? err}\n`);
+      return EXIT_CAPTURE_MECH_FAIL;
+    }
+    const rejection = capturedCallsRejection(calls, r.calls, apiKey);
+    if (rejection) {
+      emitVerdict({ verdict: "canary_infra_error", reason: `calls_${rejection}` });
+      return EXIT_CAPTURE_MECH_FAIL;
+    }
+    // How often the CLI asks for the version varies, so equal calls are kept once, in a fixed order.
+    const unique = [...new Map(calls.map((c) => [JSON.stringify(c), c])).entries()].sort(([a], [b]) => (a < b ? -1 : 1));
+    runs.push({ allowWebEgress, calls: unique.map(([, c]) => c) });
+  }
+  const capturedCalls = {
+    _comment:
+      "Every sandbox call of a real SDK session (scripts/sandbox-canary.mjs --capture, in the deploy base image), without and with web access. `vendor` is what the CLI passed to our shim, `passed` what the shim handed to bubblewrap; `command` lists only what the command part starts, in order. Values of --setenv are dropped. Read by tests, never replayed. MUST NOT be hand-authored.",
+    schema: "captured-calls-v1",
+    sdkPackage: result.sdkPackage,
+    sdkVersion: result.sdkVersion,
+    runs,
+  };
+
   // Canonical projection (CTO Option A): drop env-forwarding + random/host paths,
   // normalize the ws root, keep the seccomp-relevant structure. This is what
   // makes the committed fixture byte-reproducible AND replayable off-host.
@@ -1893,6 +2090,7 @@ async function runCapture(fixtureUrl, { verify = false } = {}) {
       bridgeSpawnRoot: result.bridgeSpawnRoot,
       transcriptsRoot: result.transcriptsRoot,
       seedAdminRoot: result.seedAdminRoot,
+      cliStateRoot: result.cliStateRoot,
     });
   } catch (err) {
     // Unrecognized bwrap option → SDK argv shape changed; fail loud (ack-fallback).
@@ -1952,12 +2150,22 @@ async function runCapture(fixtureUrl, { verify = false } = {}) {
       bwrapSetupArgv: captured.bwrapSetupArgv,
       prepDirs: captured.prepDirs,
     });
-    if (a !== b) {
+    let committedRuns = null;
+    let committedText = "";
+    try {
+      committedText = readFileSync(CAPTURED_CALLS_URL, "utf8");
+      committedRuns = JSON.parse(committedText).runs;
+    } catch {
+      /* absent or unreadable: drift below */
+    }
+    const stale = a !== b ? "sandbox-canary-argv.json" : JSON.stringify(committedRuns) !== JSON.stringify(runs) ? "sandbox-captured-calls.json" : null;
+    if (stale) {
+      const lines = a !== b ? staleLines(JSON.stringify(JSON.parse(a), null, 1), JSON.stringify(JSON.parse(b), null, 1)) : staleLines(committedText, formatCapturedCalls(capturedCalls));
+      process.stderr.write(`sandbox-canary: ${stale} differs from a fresh capture (- committed, + fresh)\n${lines.join("\n")}\n`);
       emitVerdict({
         verdict: "canary_infra_error",
         reason: "argv_drift",
-        message:
-          "committed sandbox-canary-argv.json is stale — re-run --capture and commit the refreshed argv",
+        message: `committed ${stale} is stale — re-run --capture and commit both refreshed files`,
       });
       return 1; // drift blocks (the always-on deterministic gate).
     }
@@ -1965,11 +2173,15 @@ async function runCapture(fixtureUrl, { verify = false } = {}) {
     return 0;
   }
 
-  // --capture: write the committed fixture atomically (temp + rename).
-  const fixturePath = fileURLToPath(fixtureUrl);
-  const tmpPath = `${fixturePath}.tmp`;
-  writeFileSync(tmpPath, `${JSON.stringify(captured, null, 2)}\n`);
-  renameSync(tmpPath, fixturePath);
+  // --capture: write each committed fixture atomically (temp + rename).
+  for (const [url, text] of [
+    [fixtureUrl, `${JSON.stringify(captured, null, 2)}\n`],
+    [CAPTURED_CALLS_URL, formatCapturedCalls(capturedCalls)],
+  ]) {
+    const fixturePath = fileURLToPath(url);
+    writeFileSync(`${fixturePath}.tmp`, text);
+    renameSync(`${fixturePath}.tmp`, fixturePath);
+  }
   emitVerdict({
     verdict: "captured",
     reason: "ok",

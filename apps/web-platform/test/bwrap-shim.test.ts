@@ -1339,7 +1339,9 @@ describe("bwrap PATH shim (#8752)", () => {
         .replaceAll("${CANARY_C4_STAGING}", r.root)
         .replaceAll("${CANARY_BRIDGE_SPAWN}", r.root)
         .replaceAll("${CANARY_TRANSCRIPTS}", r.root)
-        .replaceAll("${CANARY_SEED_ADMIN}", r.root),
+        .replaceAll("${CANARY_SEED_ADMIN}", r.root)
+        .replaceAll("${CANARY_CLI_STATE}/daemon", r.root)
+        .replaceAll("${CANARY_CLI_STATE}/file-history", r.root),
     );
     try {
       const res = spawnSync(SHIM, [...setup, "--", "/usr/bin/true"], {

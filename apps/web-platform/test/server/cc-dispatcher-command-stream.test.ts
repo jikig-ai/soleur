@@ -140,7 +140,7 @@ function createMockQuery() {
     ...(iter as unknown as Query),
     close: () => finish(),
     interrupt: vi.fn(async () => undefined),
-    setPermissionMode: vi.fn(async () => {}),
+    setPermissionMode: vi.fn(async () => undefined),
     setModel: vi.fn(async () => {}),
     setMaxThinkingTokens: vi.fn(async () => {}),
     applyFlagSettings: vi.fn(async () => {}),

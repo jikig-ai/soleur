@@ -1,6 +1,6 @@
 # Engine contract probe transcript
 
-engine: @pen.dev/cli@0.3.13 probed 2026-12-03
+engine: @pen.dev/cli@0.3.13 probed 2026-12-25
 scope: engine and adapter cases
 result: all cases passed (145 passed)
 
@@ -9,7 +9,7 @@ Credential, `$HOME`, absolute paths, UUIDs (including a document `fileToken`) an
 ```text
 PASS pen status reports Active for the credential (fail-open engine guard)
 PASS installed @pen.dev/cli version equals the check_deps.sh pin
-RECORD @anthropic-ai/claude-agent-sdk overridden version(s) in committed pen-cli lockfile: 0.3.321
+RECORD @anthropic-ai/claude-agent-sdk overridden version(s) in committed pen-cli lockfile: 0.3.354
 RECORD brace-expansion overridden version(s) in committed pen-cli lockfile: 5.0.13, 5.1.2
 RECORD cross-spawn overridden version(s) in committed pen-cli lockfile: 7.1.2
 RECORD minimatch overridden version(s) in committed pen-cli lockfile: 11.0.10
@@ -140,7 +140,7 @@ RECORD files the engine wrote under HOME in a session: none
 PASS no file the engine wrote under HOME contains a form of the canary credential
 PASS positive control: this probe's own redactor removes the canary in all three forms
 RECORD lockfile packages declaring an install script (skipped by --ignore-scripts): @google/genai, protobufjs
-RECORD install method: npm 11.21.3 ci --ignore-scripts rc=0 in 6 s; node v26.12.0
+RECORD install method: npm 11.21.3 ci --ignore-scripts rc=0 in 20 s; node v26.15.1
 PASS npm ci --ignore-scripts from the committed lockfile succeeds
 PASS npm ci left the lockfile byte-identical
 PASS the --ignore-scripts install holds the pinned engine version
@@ -187,6 +187,7 @@ RECORD acceptance app ui concierge activity trail.pen: disk=4 loaded=4
 RECORD acceptance app ui inbox bulk archive.pen: disk=2 loaded=2
 RECORD acceptance app ui session completion inline.pen: disk=2 loaded=2
 RECORD acceptance approvals approval request.pen: disk=14 loaded=14
+RECORD acceptance approvals credential vend approval.pen: disk=10 loaded=10
 RECORD acceptance approvals founder approval cards.pen: disk=9 loaded=9
 RECORD acceptance auth otp code step wireframe.pen: disk=2 loaded=2
 RECORD acceptance billing subscription management.pen: disk=4 loaded=4
@@ -197,6 +198,7 @@ RECORD acceptance brand brand x banner.pen: disk=1 loaded=1
 RECORD acceptance brand solar radiance 2026 05 05 solar radiance mockups.pen: disk=1 loaded=1
 RECORD acceptance byok cost tracking cost tracking wireframes.pen: disk=5 loaded=5
 RECORD acceptance byok cost tracking workflow cost breakdown.pen: disk=7 loaded=7
+RECORD acceptance chat git data unavailable notice.pen: disk=5 loaded=5
 RECORD acceptance chat new conversation rail affordance.pen: disk=5 loaded=5
 RECORD acceptance chat reasoning narration.pen: disk=3 loaded=3
 RECORD acceptance chat reconnect resume states.pen: disk=1 loaded=1
@@ -228,6 +230,13 @@ RECORD acceptance domain leaders agent identity badges.pen: disk=7 loaded=7
 RECORD acceptance domain leaders named domain leaders.pen: disk=7 loaded=7
 RECORD acceptance engineering c4 code viewer zoom syntax.pen: disk=1 loaded=1
 RECORD acceptance engineering c4 stale banner resurrection.pen: disk=1 loaded=1
+RECORD acceptance hosted opencode openrouter connection and managed onboarding delta 2026 12 18.pen: disk=11 loaded=11
+RECORD acceptance hosted opencode openrouter connection and managed onboarding delta v2.pen: disk=18 loaded=18
+RECORD acceptance hosted opencode openrouter connection and managed onboarding.pen: disk=11 loaded=11
+RECORD acceptance icp realignment design partner application.pen: disk=7 loaded=7
+RECORD acceptance icp realignment homepage hero ai engineering department.pen: disk=2 loaded=2
+RECORD acceptance icp realignment partner approval card.pen: disk=5 loaded=5
+RECORD acceptance icp realignment partner mode home.pen: disk=4 loaded=4
 RECORD acceptance inbox command center.pen: disk=4 loaded=4
 RECORD acceptance inbox conversation state status badge interactions.pen: disk=6 loaded=6
 RECORD acceptance inbox dashboard inbox.pen: disk=5 loaded=5
@@ -242,6 +251,7 @@ RECORD acceptance kb viewer kb doc viewer share chat fixes.pen: disk=3 loaded=3
 RECORD acceptance kb viewer kb viewer wireframes.pen: disk=3 loaded=3
 RECORD acceptance kb viewer shared document diagram render.pen: disk=5 loaded=5
 RECORD acceptance kb kb sidebar resize handle bar.pen: disk=5 loaded=5
+RECORD acceptance legal wave 3a legal hub and sub processors.pen: disk=4 loaded=4
 RECORD acceptance marketing homepage fanout demo 9577.pen: disk=4 loaded=4
 RECORD acceptance marketing homepage hero trust 9579.pen: disk=12 loaded=12
 RECORD acceptance marketing learn nav go deeper rail.pen: disk=2 loaded=2
@@ -258,12 +268,14 @@ RECORD acceptance navigation sidebar band reorder fold.pen: disk=6 loaded=6
 RECORD acceptance navigation single nav rail.pen: disk=7 loaded=7
 RECORD acceptance navigation workspace logo upload.pen: disk=4 loaded=4
 RECORD acceptance notifications notification permission prompt.pen: disk=4 loaded=4
+RECORD acceptance onboarding connect repo installation not bound connect repo installation not bound.pen: disk=4 loaded=4
 RECORD acceptance onboarding connect repo.pen: disk=2 loaded=2
 RECORD acceptance onboarding guided tour.pen: disk=9 loaded=9
 RECORD acceptance onboarding onboarding walkthrough.pen: disk=3 loaded=3
 RECORD acceptance post connect sync post connect sync wireframes.pen: disk=3 loaded=3
 RECORD acceptance pricing pricing page v2 wireframes.pen: disk=0 loaded=0
 RECORD acceptance product concierge autonomous toggle.pen: disk=1 loaded=1
+RECORD acceptance pwa pwa install app placement wireframes.pen: disk=4 loaded=4
 RECORD acceptance releases releases page.pen: disk=4 loaded=4
 RECORD acceptance routines routines management.pen: disk=13 loaded=13
 RECORD acceptance routines run status lifecycle.pen: disk=3 loaded=3
@@ -276,6 +288,7 @@ RECORD acceptance settings egress audit log.pen: disk=29 loaded=29
 RECORD acceptance settings general workspace identity relocation.pen: disk=1 loaded=1
 RECORD acceptance settings kb reconnect affordance.pen: disk=2 loaded=2
 RECORD acceptance settings kb sync held commits.pen: disk=16 loaded=16
+RECORD acceptance settings not eligible reconnect banner.pen: disk=4 loaded=4
 RECORD acceptance settings subscription token removal and key invalid chat.pen: disk=7 loaded=7
 RECORD acceptance shared document cta banner visibility states.pen: disk=8 loaded=8
 RECORD acceptance shared document cta banner waitlist.pen: disk=5 loaded=5
@@ -294,7 +307,7 @@ RECORD acceptance workstream creator attribution.pen: disk=2 loaded=2
 RECORD acceptance workstream workstream filter bar.pen: disk=3 loaded=3
 RECORD acceptance workstream workstream issue crud.pen: disk=29 loaded=29
 RECORD acceptance workstream workstream kanban.pen: disk=5 loaded=5
-RECORD load-fidelity acceptance summary: 113 committed design .pen files, 113 parse as documents, 113 load faithfully, 0 refused by the engine, 0 load with fewer top-level nodes, 76 s
+RECORD load-fidelity acceptance summary: 126 committed design .pen files, 126 parse as documents, 126 load faithfully, 0 refused by the engine, 0 load with fewer top-level nodes, 190 s
 PASS acceptance: every committed file was evaluated
 PASS acceptance (ruling 6): no committed design .pen loads with fewer top-level nodes than on disk
 PASS acceptance: the committed files the engine refuses to open are exactly the pinned set

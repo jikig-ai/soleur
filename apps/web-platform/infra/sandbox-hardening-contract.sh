@@ -39,6 +39,37 @@ check() { # check <label> <count> <minimum>
   esac
 }
 
+absent() { # absent <label> <pattern> <path>...: no path may contain the pattern
+  local label="$1" pattern="$2" rc=0 hits path
+  shift 2
+  for path in "$@"; do
+    if [ ! -e "$path" ]; then
+      echo "sandbox-hardening-contract: FAIL $label (missing path ${path#"$root"/})"
+      fail=1
+      return 0
+    fi
+  done
+  hits="$(grep -rIlE --exclude=sandbox-hardening-contract.sh -- "$pattern" "$@")" || rc=$?
+  # 1 = searched and found nothing. Anything above is an unreadable path or a broken pattern, never "clean".
+  if [ "$rc" -gt 1 ] || [ -n "$hits" ]; then
+    echo "sandbox-hardening-contract: FAIL $label (grep rc=$rc, in: $(printf '%s' "$hits" | tr '\n' ' '))"
+    fail=1
+  fi
+}
+
+# --- #14551: the deploy gate for a bypassed shim exists and reports itself ---
+deploy="$app/infra/ci-deploy.sh"
+if need_file "$deploy"; then
+  check "deploy gate constant for a bypassed shim" \
+    "$(grep -cE '^readonly SDK_BASH_GATE_ARMED=[01]$' "$deploy" || true)" 1
+  check "smoke row says what the gate did (gate_armed, would_block)" \
+    "$(grep -cF 'gate_armed=$SDK_BASH_GATE_ARMED would_block=$SDK_BASH_GATE_WOULD_BLOCK' "$deploy" || true)" 1
+fi
+# The test wrapper can start the system bwrap WITHOUT the shim. It must never reach an image or a host.
+absent "test bwrap wrapper stays out of the image and the server" \
+  'bwrap-test-wrapper|test-bwrap-wrapper|SOLEUR_TEST_BWRAP_' \
+  "$app/Dockerfile" "$app/.dockerignore" "$app/server" "$app/infra"
+
 # --- #9723/#10032: the shim neutralizes procfs mounts at /proc + re-homes --
 shim="$app/infra/bwrap-shim/bwrap"
 if need_file "$shim"; then

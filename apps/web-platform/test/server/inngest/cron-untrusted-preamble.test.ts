@@ -88,7 +88,7 @@ describe("cron spawns pass the github preamble as a system-prompt append", () =>
   ];
 
   it.each(BRANCHES)("%s: --append-system-prompt <preamble> sits before the prompt", async (_n, runId) => {
-    const argv = await captureArgv({ flags: ["--print", "--max-turns", "5", "--"], prompt: "do the thing", runId });
+    const argv = await captureArgv({ flags: ["--print", "--model", "test-model", "--max-turns", "5", "--"], prompt: "do the thing", runId });
     const i = argv.indexOf("--append-system-prompt");
     expect(i).toBeGreaterThanOrEqual(0);
     expect(argv[i + 1]).toBe(UNTRUSTED_PREAMBLES.github);
@@ -99,14 +99,14 @@ describe("cron spawns pass the github preamble as a system-prompt append", () =>
   });
 
   it.each(BRANCHES)("%s: the prompt argument is byte-identical and still last", async (_n, runId) => {
-    const argv = await captureArgv({ flags: ["--print", "--"], prompt: "do the thing", runId });
+    const argv = await captureArgv({ flags: ["--print", "--model", "test-model", "--"], prompt: "do the thing", runId });
     expect(argv[argv.length - 1]).toBe("do the thing");
     expect(argv.filter((a) => a === "do the thing")).toHaveLength(1);
   });
 
   it.each(BRANCHES)("%s: a /soleur: slash-command prompt stays command-shaped and last", async (_n, runId) => {
     const prompt = "/soleur:fix-issue 42 --exclude-label ux-audit";
-    const argv = await captureArgv({ flags: ["--print", "--"], prompt, runId });
+    const argv = await captureArgv({ flags: ["--print", "--model", "test-model", "--"], prompt, runId });
     expect(argv[argv.length - 1]).toBe(prompt);
     expect(argv[argv.length - 1].startsWith("/")).toBe(true);
   });
@@ -128,7 +128,7 @@ describe("cron spawns pass the github preamble as a system-prompt append", () =>
 
   it("a differently shaped flags array (allowedTools form) still gets exactly one append", async () => {
     const argv = await captureArgv({
-      flags: ["--print", "--allowedTools", "Bash(gh issue view:*),Read", "--max-turns", "3", "--"],
+      flags: ["--print", "--model", "test-model", "--allowedTools", "Bash(gh issue view:*),Read", "--max-turns", "3", "--"],
       prompt: "x",
     });
     expect(argv.filter((a) => a === "--append-system-prompt")).toHaveLength(1);

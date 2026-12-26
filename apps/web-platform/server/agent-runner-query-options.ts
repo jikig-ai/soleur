@@ -57,6 +57,7 @@ import { createContextQueriesHook } from "./context-queries-hook";
 import { createPhaseSurfaceHook } from "./phase-surface-hook";
 import { createGhBashFramingHook, createUntrustedContentHook } from "./untrusted-content";
 import { createGitLockMarkerHook } from "./git-lock-marker-telemetry";
+import { createWorktreeEnterHintHook, createWorktreeToolGuardHook } from "./worktree-tools";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("agent-query-options");
@@ -356,6 +357,7 @@ export function buildAgentQueryOptions(
   const sanitizeFn = subagentOverride?.sanitizer ?? defaultSubagentSanitize;
   const extraLogFields = subagentOverride?.extraLogFields ?? {};
   const logMessage = subagentOverride?.logMessage ?? "Subagent started";
+  const worktreeEnterHint = createWorktreeEnterHintHook(args.workspacePath);
 
   // Loaded-gun guard, computed ONCE (Slice A + Slice B). Both factories source
   // args.pluginPath from getPluginPath() (an absolute /app/ platform path).
@@ -531,6 +533,8 @@ export function buildAgentQueryOptions(
         ...(args.toolAttemptPreToolUseHook
           ? [{ hooks: [args.toolAttemptPreToolUseHook] }]
           : []),
+        // #14551: deny-only. `EnterWorktree({name})` never reaches canUseTool, so the verdict runs here too.
+        { matcher: "EnterWorktree|ExitWorktree", hooks: [createWorktreeToolGuardHook(args.workspacePath)] },
       ],
       // Defense-in-depth: log subagent spawns for audit visibility.
       // If a future SDK version stops routing subagent tool calls
@@ -571,7 +575,9 @@ export function buildAgentQueryOptions(
       //     runs parallel matching hooks and delivers both values. Only the cc-soleur-go
       //     Concierge router opts in.
       PostToolUse: [
-        { matcher: "Bash", hooks: [createGitLockMarkerHook(args.workspacePath)] },
+        // The second hook (#14551) names the EnterWorktree call that helps after a git command failed on the read-only
+        // .git/worktrees. Additive only.
+        { matcher: "Bash", hooks: [createGitLockMarkerHook(args.workspacePath), worktreeEnterHint] },
         // #11076 / ADR-287 addendum — static data-only framing note after read-style `gh` commands
         // run through Bash. A SEPARATE entry (the git-lock entry above is untouched), under the same
         // predicate as the WebFetch hook below. Annotate-only: it never rewrites output.
@@ -605,7 +611,10 @@ export function buildAgentQueryOptions(
         ...(args.egressChainNoticeHook ? [{ matcher: "Bash", hooks: [args.egressChainNoticeHook] }] : []),
       ],
       // #11637 PR-3b2 (F1): a git or gh that failed because the chain died still reaches the notice. Same shared instance.
-      ...(args.egressChainNoticeHook ? { PostToolUseFailure: [{ matcher: "Bash", hooks: [args.egressChainNoticeHook] }] } : {}),
+      // #14551: the worktree hint is needed there too, on every session.
+      PostToolUseFailure: [
+        { matcher: "Bash", hooks: [worktreeEnterHint, ...(args.egressChainNoticeHook ? [args.egressChainNoticeHook] : [])] },
+      ],
     },
     canUseTool: args.canUseTool,
   };

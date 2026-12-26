@@ -213,7 +213,7 @@ ct_rc=0
 # isolation payload that defines `pass`, the interpose installer, and the
 # Dockerfile that establishes the file-cap posture. A change to any of those
 # silently retunes the mechanism without tripping the gate.
-grep -qE 'apps/web-platform/(Dockerfile|server/agent-runner-sandbox-config\.ts|server/agent-auth-env-vars\.ts|server/c4-staging-root\.ts|server/agent-outer-wrap\.ts|server/agent-runner-query-options\.ts|scripts/sandbox-canary\.mjs|scripts/sandbox-canary-verify-in-image\.sh|scripts/tenant-isolation-inner-probe\.sh|infra/sandbox-canary-argv\.json|infra/agent-outer-wrap-argv\.json)' <<<"$CHANGED" || ct_rc=$?
+grep -qE 'apps/web-platform/(Dockerfile|server/agent-runner-sandbox-config\.ts|server/agent-auth-env-vars\.ts|server/c4-staging-root\.ts|server/agent-outer-wrap\.ts|server/agent-runner-query-options\.ts|scripts/sandbox-canary\.mjs|scripts/sandbox-canary-verify-in-image\.sh|scripts/lib/in-image-bwrap-recorder\.sh|infra/bwrap-shim/bwrap|scripts/tenant-isolation-inner-probe\.sh|infra/sandbox-canary-argv\.json|infra/sandbox-captured-calls\.json|infra/agent-outer-wrap-argv\.json)' <<<"$CHANGED" || ct_rc=$?
 if (( ct_rc != 1 )); then
   capture_trigger=1
 fi
@@ -221,12 +221,10 @@ fi
 require_capture_ack=0
 if [[ "$capture_trigger" -eq 1 ]]; then
   if [[ -n "${ANTHROPIC_API_KEY:-}" ]]; then
-    VERIFY_CMD="${SDK_GATE_VERIFY_CMD:-SANDBOX_CANARY_CAPTURE=1 bun apps/web-platform/scripts/sandbox-canary.mjs --verify apps/web-platform/infra/sandbox-canary-argv.json}"
-    # stderr is deliberately NOT discarded. Under the CI override (ci.yml sets
-    # SDK_GATE_VERIFY_CMD to sandbox-canary-verify-in-image.sh) the in-image copy
-    # prints "FATAL: in-image copy failed" there on a truncated tree (#7007); the
-    # DEFAULT command on the line above runs sandbox-canary.mjs directly and never
-    # reaches that copy, so locally there is nothing new to see. `$( )` captures
+    VERIFY_CMD="${SDK_GATE_VERIFY_CMD:-bash apps/web-platform/scripts/sandbox-canary-verify-in-image.sh}"
+    # The default is the command ci.yml sets: a capture works only in that container.
+    # stderr is deliberately NOT discarded: the in-image copy prints "FATAL:
+    # in-image copy failed" there on a truncated tree (#7007). `$( )` captures
     # stdout only, so letting stderr through cannot pollute the verdict.
     # Pinned by T15 in sdk-bump-sandbox-gate.test.sh — every other arm's VERIFY_CMD
     # is silent on stderr, so without T15 re-adding `2>/dev/null` stays green.
@@ -235,7 +233,7 @@ if [[ "$capture_trigger" -eq 1 ]]; then
     v_verdict="$(printf '%s' "$verdict_json" | jq -r '.verdict // ""' 2>/dev/null || echo "")"
     v_reason="$(printf '%s' "$verdict_json" | jq -r '.reason // ""' 2>/dev/null || echo "")"
     if [[ "$v_reason" == "argv_drift" ]]; then
-      echo "::error::sdk-bump-gate: sandbox-canary-argv.json is STALE vs a fresh SDK capture (argv_drift). Re-run --capture and commit the refreshed canonical argv."
+      echo "::error::sdk-bump-gate: a committed capture (infra/sandbox-canary-argv.json or infra/sandbox-captured-calls.json) is STALE vs a fresh SDK capture (argv_drift; the lines above name the file and the difference). Re-run --capture and commit both refreshed files."
       fail=1
     elif [[ "$v_verdict" == "smoke_fail" ]]; then
       # #5863 T3.6: the vendored CLI failed to launch inside the real outer

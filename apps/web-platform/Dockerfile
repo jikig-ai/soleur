@@ -91,7 +91,7 @@ FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7
 # Install Claude Code CLI (needed by Agent SDK)
 # KEEP IN SYNC with the `@anthropic-ai/claude-code` pin in package.json: the
 # CLI carries a bundled per-model table, and a model ID absent from it silently
-# falls back to half the max_tokens (measured 64000 → 32000 on #6934), so a
+# gets 32000 max_tokens instead of 128000 (re-measured 2026-12-23, #6934), so a
 # stale pin degrades whichever cron resolves this copy. This was skewed at
 # 2.1.79 vs package.json's 2.1.197 until #6934. The crons spawn the package.json
 # copy (/app/node_modules/.bin/claude, installed by `npm ci` below); this global
@@ -100,7 +100,7 @@ FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7
 # pins agree and that the installed bundle knows every tier model id.
 # No `--before` on this line: the tree is the package plus its exact-pinned platform
 # packages and nothing floating, asserted offline in claude-cli-pin-knows-models.test.ts.
-RUN npm install -g @anthropic-ai/claude-code@2.1.321
+RUN npm install -g @anthropic-ai/claude-code@2.1.354
 
 # LikeC4 CLI for runtime diagram re-render after a Code-tab Save (#4964).
 # Global install (NOT a package.json dep) — same pattern as the line above —
@@ -335,6 +335,13 @@ ENV BUILD_SHA=$BUILD_SHA
 # Production dependencies only
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
+
+# The global CLI is installed without a lockfile, so nothing checks what npm served. `npm ci` did check the project's copy, and both
+# must be the same binary (#14551). A missing file fails too. Run by test/claude-pin-lockstep.test.ts.
+RUN set -eu; \
+    locked="$(sha256sum < /app/node_modules/.bin/claude)"; \
+    global="$(sha256sum < /usr/local/bin/claude)"; \
+    [ "$locked" = "$global" ] || { echo "the global claude is not the binary in package-lock.json" >&2; exit 1; }
 
 # Build-time assertion that lazy-imported runtime deps resolve in the runner image's
 # node_modules. Catches future regressions where a Dockerfile edit (npm prune, prod

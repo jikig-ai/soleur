@@ -1026,7 +1026,7 @@ and lifecycle progression.
 
 ```text
 Resume prompt (copy-paste after /clear):
-soleur:work <plan-path>. Branch: feat-<name>. Worktree: .worktrees/feat-<name>/. Issue: #<number>. PR: #<pr-number>. Plan reviewed, implementation next.
+soleur:work <plan-path>. Branch: feat-<name>. Worktree: <worktree-path>. Issue: #<number>. PR: #<pr-number>. Plan reviewed, implementation next.
 ```
 
 Render the `soleur:<skill>` entry as the active harness's **operator-typed form** per `formatSkillInvocation` (`plugins/soleur/lib/harness.ts`) before printing — the operator types it into a fresh session where no routing contract is in context; no agent reads it.

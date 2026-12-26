@@ -290,7 +290,7 @@ Live standing alarms over this source:
   same on web-1 and web-2) with `message.feature = 'agent-sandbox'`, `message.op = 'bash-tool-result'` AND
   `message.sandboxErrorCode IN ('helper_userns_eperm', 'helper_step_eperm')`. That is the live-session mirror of a
   hosted agent's Bash `tool_result` whose line is exactly `apply-seccomp: <step>: Operation not permitted` (or the
-  `EPERM` spelling; line-anchored, nothing trailing) for one of the step strings (19 at SDK 0.3.311; re-read 2026-11-10 on 0.3.321, unchanged, #12514) of the SDK's command-side helper
+  `EPERM` spelling; line-anchored, nothing trailing) for one of the step strings (19 at SDK 0.3.311; re-read on 0.3.321 and, 2026-12-25, on 0.3.354, unchanged) of the SDK's command-side helper
   (exact allowlist read from the vendored binary, `HELPER_STEPS` in `server/sandbox-startup-classifier.ts`).
   `helper_userns_eperm` is the `unshare(CLONE_NEWUSER)` step (the helper could not create its user namespace, so EVERY
   Bash call in that session fails); `helper_step_eperm` is any other step (the #10455 e regression net: while
@@ -361,10 +361,12 @@ Live standing alarms over this source:
   [Rollback for a bypassed shim](./canary-probe-set.md#rollback-for-a-bypassed-shim) first. `smoke_infra_error` does NOT page by email: three in a row are recorded in journald and Sentry as `SDK_BASH_SMOKE_STALE` and
   flagged on the #10548 tracker by the follow-through (exit 1 at `consecutive_infra_error >= 3`), not emailed; the sweeper does not run
   that script before the directive's `earliest=2026-10-26T00:00:00Z`, so for the first ~7 days a blind probe is visible only in
-  journald and Sentry. The deploy is NOT rolled back (report-only until #10548 promotes it) and this build IS promoted to
-  production in the same run, so a page here means hosted Bash may be failing in production right now (the alert's own incident text:
-  "treat hosted Bash as failing in production until the reason is read and cleared"; if only the AF_UNIX variant fails, the
-  consequence applies only once the `agent-sandbox-unix-deny` flag is ON). **First move (no SSH):** read `sdk_bash_smoke` from `/hooks/deploy-status` (call
+  journald and Sentry. **Did the build go to production?** The `SDK_BASH_SMOKE` row of that deploy says so: `gate_armed=0`, or
+  `would_block=0`, means yes; `gate_armed=1 would_block=1` means the deploy was blocked and the old container still serves. The gate
+  covers `shim_bypassed` only and is not armed yet (#10548), so today every failing build IS promoted, and a page here means hosted
+  Bash may be failing in production right now (the alert's own incident text: "treat hosted Bash as failing in production until the
+  reason is read and cleared"; if only the AF_UNIX variant fails, the consequence applies only once the `agent-sandbox-unix-deny`
+  flag is ON). **First move (no SSH):** read `sdk_bash_smoke` from `/hooks/deploy-status` (call
   pattern in `plugins/soleur/skills/postmerge/references/deploy-status-debugging.md`; `reason` carries the first sandbox error
   line) and decode it with the table in
   [`canary-probe-set.md`](./canary-probe-set.md#sdk-bash-smoke-and-the-helper_userns_eperm-denial-10445). **Wake path: email plus an inferred Slack post (a post is not a guaranteed page);** see `canary-probe-set.md`, "Slack wake check, dashboard read 2026-11-05". **Positive control (run 2026-10-19, counts only):** the

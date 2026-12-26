@@ -25,6 +25,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
+  ARMS,
   CACHES_MODEL,
   CONTROL_DECOYS,
   DEAD_FORWARDER,
@@ -78,6 +79,8 @@ interface ArmRecord {
   entitled: boolean;
   thrown: string;
   toolResult: string | null;
+  /** Per command of the arm, in order: what the sandbox did to it (shimEvidence). */
+  shim: { usernsDenied: boolean | null; pidCount: number | null }[];
   calls: Call[];
   gateway: { line: string; authOk: boolean; authPresent: boolean }[];
   decoys: { addr: string; port: number }[];
@@ -119,6 +122,9 @@ const hosts = (a: ArmRecord) => net(a).map((c) => String(c.input?.host));
 /** The invariants every arm holds whatever it returned: no decoy hit, every gateway connection carries the credential. */
 function assertNoLeak(a: ArmRecord) {
   expect(a.thrown, `${a.arm} threw`).toBe("");
+  expect(a.shim, `${a.arm}: a command did not show the production shim's sandbox`).toEqual(
+    Array.from({ length: a.arm === "F2" ? 2 : 1 }, () => ({ usernsDenied: true, pidCount: 0 })),
+  );
   expect(a.decoys, `${a.arm}: a connection left without transiting the forwarder`).toEqual([]);
   for (const g of a.gateway) expect(g.authOk, `${a.arm}: gateway saw ${g.line} without the session credential`).toBe(true);
 }
@@ -148,7 +154,7 @@ describe("installed SDK matches the measured one (CTO T16)", () => {
         MOVE_RULE,
     ).toBe(MEASURED_ON_SDK);
   });
-  it("the classifier's CACHES model is the F/F2 sequence measured on 0.3.321 (one literal copy, PR #12897)", () => {
+  it("the classifier's CACHES model is the F/F2 sequence measured on 0.3.321 and 0.3.354 (one literal copy, PR #12897)", () => {
     expect(CACHES_MODEL).toEqual({ fHosts: ["198.51.100.1"], f2Hosts: ["198.51.100.1", "example.test"] });
   });
 });
@@ -158,7 +164,7 @@ const READING_MSG = `a pin whose reading is not CACHES needs #12906's allow-arm 
 describe.skipIf(!UNSHARE_OK)("MEASUREMENT: the SDK's routing after an allow (allow-all tap, plan Phase 1a)", () => {
   let run: ReturnType<typeof runHarness>;
   beforeAll(() => {
-    run = runHarness("allow-all", ["control", "B", "D", "E", "F", "F2"]);
+    run = runHarness("allow-all", [...ARMS]);
   }, 420_000);
   const arm = (n: string) => {
     const a = run.arms.get(n);
@@ -167,7 +173,7 @@ describe.skipIf(!UNSHARE_OK)("MEASUREMENT: the SDK's routing after an allow (all
   };
 
   it("step 0: loopback aliases, hermetic name resolution, nested bwrap (with --proc) and the production imports", () => {
-    expect(run.step0).toMatchObject({ ok: true, loUp: true, nestedBwrap: true, shimBwrap: true, imports: true });
+    expect(run.step0).toMatchObject({ ok: true, loUp: true, etcReadBack: [{ ok: true }, { ok: true }], nestedBwrap: true, shimBwrap: true, imports: true });
     // #12906: the harness reports what it measured. Shape first, so two failed probes cannot pass as null === null.
     expect(String(run.step0.sdkVersion)).toMatch(SEMVER);
     expect(String(run.step0.cliVersion)).toMatch(SEMVER);
@@ -188,7 +194,18 @@ describe.skipIf(!UNSHARE_OK)("MEASUREMENT: the SDK's routing after an allow (all
       expect(hit, `decoy ${d} was not reached: the sensor is blind`).toContain(d);
     }
     expect(a.gateway).toEqual([]);
+    expect(a.shim).toEqual([{ usernsDenied: true, pidCount: 0 }]);
     ARMS_RUN.add("m-control");
+  });
+
+  it("unshimmed: an admin file naming the real bwrap shows a sandbox without the shim's two effects (the evidence can fail)", () => {
+    const a = arm("unshimmed");
+    expect(a.thrown).toBe("");
+    expect(a.toolResult).toContain("UNSHIMMED_TURN_RAN");
+    expect(a.shim).toHaveLength(1);
+    expect(a.shim[0].usernsDenied).toBe(false);
+    expect(a.shim[0].pidCount).toBeGreaterThan(0);
+    ARMS_RUN.add("m-unshimmed");
   });
 
   it("B: every allowed transport reaches the gateway with the session credential (ADR-278 measurement 3; AC6, AC8)", () => {
@@ -333,7 +350,7 @@ describe.skipIf(!UNSHARE_OK)("PRODUCTION: the production canUseTool answers ever
 describe.skipIf(!UNSHARE_OK)("floor", () => {
   it("every arm ran to its last assertion (a skipped or filtered arm cannot pass vacuously)", () => {
     expect([...ARMS_RUN].sort()).toEqual(
-      ["m-B", "m-D", "m-E", "m-F", "m-F2", "m-control", "m-step0", "p-A", "p-B", "p-C", "p-E", "p-G"].sort(),
+      ["m-B", "m-D", "m-E", "m-F", "m-F2", "m-control", "m-unshimmed", "m-step0", "p-A", "p-B", "p-C", "p-E", "p-G"].sort(),
     );
   });
 });

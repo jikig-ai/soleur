@@ -5,6 +5,8 @@
 // side-effect free: `true`); every other request answers with plain text.
 // Options (#12585): a listen `host`, a scripted subagent call first
 // (`subagentPrompt`) and further commands per later tool turn (`followUps`).
+// `recorded()` returns what each request sent, and `usage` sets the token counts
+// the answers report.
 //
 // Point the CLI at it with ANTHROPIC_BASE_URL. The model is out of the
 // assertion path (the sharp-edge rule for LLM-mediated security tests): what a
@@ -12,9 +14,36 @@
 
 import http from "node:http";
 
+/** The request fields that tests read. The CLI sends more, and `recorded()` keeps all of it. */
+export interface StubRequestBody {
+  [key: string]: unknown;
+  stream?: boolean;
+  model?: string;
+  max_tokens?: number;
+  tools?: unknown[];
+  messages?: unknown;
+}
+
+export interface RecordedRequest {
+  method: string;
+  /** As sent, with its query string. */
+  path: string;
+  /** undefined when the request had no JSON body. */
+  body: StubRequestBody | undefined;
+}
+
+export interface StubUsage {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_input_tokens?: number;
+  cache_creation_input_tokens?: number;
+}
+
 export interface AnthropicStub {
   port: number;
   requests: () => number;
+  /** Every request so far, in the order its body arrived in full. */
+  recorded: () => readonly RecordedRequest[];
   close: () => Promise<void>;
 }
 
@@ -31,6 +60,13 @@ export interface AnthropicStubOptions {
    * conversation gets `followUps[n-1]`), so one CLI session runs several separate commands. Default: none.
    */
   followUps?: string[];
+  /**
+   * The n-th tool turn of a session gets `script(results)`, where `results` holds the texts of the tool results so far. It replaces
+   * `command` and `followUps`, may call any tool, and ends the session with undefined.
+   */
+  script?: (results: string[]) => { name: string; input: Record<string, unknown> } | undefined;
+  /** Token usage to report: fixed, or computed per request (`n` counts from 1). Default: 5 in, 5 out. */
+  usage?: StubUsage | ((n: number, body: StubRequestBody | undefined) => StubUsage);
 }
 
 const SUBAGENT_TOOLS = ["Task", "Agent"];
@@ -41,30 +77,35 @@ function toolNames(tools: unknown[] | undefined): string[] {
     : [];
 }
 
+function toolResultTexts(messages: unknown): string[] {
+  const blocks = (Array.isArray(messages) ? messages : []).flatMap((m: { content?: unknown }) => (Array.isArray(m.content) ? m.content : []));
+  return (blocks as { type?: string; content?: unknown }[])
+    .filter((b) => b.type === "tool_result")
+    .map((b) => (Array.isArray(b.content) ? b.content.map((c: { text?: string }) => c.text ?? "").join("") : String(b.content ?? "")));
+}
+
 export async function startAnthropicStub(command: string, opts: AnthropicStubOptions = {}): Promise<AnthropicStub> {
-  let requests = 0;
+  const recorded: RecordedRequest[] = [];
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (chunk) => (body += chunk));
     req.on("end", () => {
-      requests += 1;
-      let parsed: {
-        stream?: boolean;
-        model?: string;
-        max_tokens?: number;
-        tools?: unknown[];
-        messages?: unknown;
-      } = {};
+      let sent: StubRequestBody | undefined;
       try {
-        parsed = JSON.parse(body || "{}");
+        sent = JSON.parse(body);
       } catch {
-        // an unparseable body gets the plain-text answer
+        // no body, or not JSON: gets the plain-text answer
       }
+      recorded.push({ method: req.method ?? "", path: req.url ?? "", body: sent });
+      const parsed: StubRequestBody = sent ?? {};
+      const usage =
+        typeof opts.usage === "function" ? opts.usage(recorded.length, sent) : (opts.usage ?? { input_tokens: 5, output_tokens: 5 });
       const results = JSON.stringify(parsed.messages ?? []).split('"tool_result"').length - 1;
       const followUp = results > 0 ? opts.followUps?.[results - 1] : undefined;
       const tiny = typeof parsed.max_tokens === "number" && parsed.max_tokens <= 1;
+      const scripted = opts.script && !tiny && parsed.stream ? opts.script(toolResultTexts(parsed.messages)) : undefined;
       const toolTurn =
-        (results === 0 || followUp !== undefined) && !tiny && Array.isArray(parsed.tools) && parsed.tools.length > 0;
+        (opts.script ? scripted !== undefined : results === 0 || followUp !== undefined) && !tiny && Array.isArray(parsed.tools) && parsed.tools.length > 0;
       const toolUseId = `toolu_stub${results + 1}`;
       const model = parsed.model ?? "claude-haiku-5-5";
       const stop = toolTurn ? "tool_use" : "end_turn";
@@ -74,8 +115,10 @@ export async function startAnthropicStub(command: string, opts: AnthropicStubOpt
         opts.subagentPrompt !== undefined && results === 0
           ? toolNames(parsed.tools).find((n) => SUBAGENT_TOOLS.includes(n))
           : undefined;
-      const callName = subagentTool ?? "Bash";
-      const callInput: Record<string, unknown> = subagentTool
+      const callName = scripted?.name ?? subagentTool ?? "Bash";
+      const callInput: Record<string, unknown> = scripted
+        ? scripted.input
+        : subagentTool
         ? { description: "run the scripted command", prompt: opts.subagentPrompt, subagent_type: "general-purpose" }
         : { command: followUp ?? command };
 
@@ -92,7 +135,7 @@ export async function startAnthropicStub(command: string, opts: AnthropicStubOpt
               : [{ type: "text", text }],
             stop_reason: stop,
             stop_sequence: null,
-            usage: { input_tokens: 5, output_tokens: 5 },
+            usage,
           }),
         );
         return;
@@ -111,7 +154,7 @@ export async function startAnthropicStub(command: string, opts: AnthropicStubOpt
           content: [],
           stop_reason: null,
           stop_sequence: null,
-          usage: { input_tokens: 5, output_tokens: 1 },
+          usage: { ...usage, output_tokens: 1 },
         },
       });
       if (toolTurn) {
@@ -141,7 +184,7 @@ export async function startAnthropicStub(command: string, opts: AnthropicStubOpt
       send("message_delta", {
         type: "message_delta",
         delta: { stop_reason: stop, stop_sequence: null },
-        usage: { output_tokens: 5 },
+        usage: { output_tokens: usage.output_tokens },
       });
       send("message_stop", { type: "message_stop" });
       res.end();
@@ -159,7 +202,8 @@ export async function startAnthropicStub(command: string, opts: AnthropicStubOpt
 
   return {
     port,
-    requests: () => requests,
+    requests: () => recorded.length,
+    recorded: () => recorded,
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());

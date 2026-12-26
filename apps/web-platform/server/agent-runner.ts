@@ -3011,8 +3011,7 @@ are the requirements to implement.`;
         },
         "agent sessions paused: refused session",
       );
-      // No errorCode yet: a tab opened before this release drops a frame whose code it does not know (lib/types.ts, #14551).
-      sendToClient(userId, { type: "error", message: sanitizeErrorForClient(err) });
+      sendToClient(userId, { type: "error", message: sanitizeErrorForClient(err), errorCode: "agent_sessions_paused" });
       await updateConversationStatusIfActive(userId, conversationId, "failed").catch((statusErr) => {
         log.error({ err: statusErr, conversationId }, "Failed to mark conversation as failed");
       });

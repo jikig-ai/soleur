@@ -51,10 +51,10 @@ import { checkSeccompAgreement } from "@/server/agent-sandbox-seccomp";
 import { AGENT_SESSION_TMP_ROOT, agentSessionTmpDir } from "@/server/agent-session-tmp";
 import { classifyBashSandboxFailure } from "@/server/sandbox-startup-classifier";
 import { startAnthropicStub, type AnthropicStub } from "./helpers/anthropic-stub";
+import { BwrapLog, realSandboxReady } from "./helpers/bwrap-log";
 import { pointCliAtStub, scrubAmbientCliEnv } from "./helpers/hermetic-cli-env";
 
 const APP_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const BWRAP_SHIM = join(APP_ROOT, "infra", "bwrap-shim", "bwrap");
 const BWRAP_BPF = join(APP_ROOT, "infra", "bwrap-userns-clone3-deny.bpf");
 const BWRAP_BPF_UNIXDENY = join(APP_ROOT, "infra", "bwrap-userns-clone3-unixdeny.bpf");
 
@@ -63,21 +63,7 @@ const DECOY_KEY = "decoy-api-key-sentinel";
 
 const HELPER_EPERM = "apply-seccomp: unshare(CLONE_NEWUSER): Operation not permitted";
 
-const BWRAP_OK =
-  process.platform === "linux" &&
-  spawnSync("bwrap", ["--unshare-user", "--unshare-pid", "--ro-bind", "/", "/", "--", "true"], {
-    stdio: "ignore",
-    timeout: 15_000,
-  }).status === 0;
-const SOCAT_OK =
-  process.platform === "linux" && spawnSync("sh", ["-c", "command -v socat"], { stdio: "ignore" }).status === 0;
-const SANDBOX_OK = BWRAP_OK && SOCAT_OK;
-if (process.platform === "linux" && !SANDBOX_OK && process.env.C4_BWRAP_REQUIRED) {
-  throw new Error(
-    `C4_BWRAP_REQUIRED is set but the sandbox cannot run here (bwrap usable: ${BWRAP_OK}, socat on PATH: ${SOCAT_OK}). ` +
-      "apt-get install bubblewrap socat && sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 (Ubuntu)",
-  );
-}
+const SANDBOX_OK = realSandboxReady("sandbox-wrapped-command-runtime");
 
 interface ToolResult {
   content: string;
@@ -194,46 +180,14 @@ describe.skipIf(!SANDBOX_OK)("a hosted Bash call through the real SDK, the produ
   let root: string;
   let own: string;
   let home: string;
-  let shimDir: string;
-  let shimLog: string;
-  const savedPath = process.env.PATH;
-
-  const spawns = (): string[][] => {
-    // The log does not exist until the first recorded spawn.
-    let raw = "";
-    try {
-      raw = readFileSync(shimLog, "utf8");
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-    }
-    return raw
-      .split("\0\0")
-      .filter(Boolean)
-      .map((call) => call.split("\0").filter(Boolean));
-  };
-  /** The spawn(s) whose command part (after the `--` boundary) runs the scripted command. */
-  const commandSpawns = (marker: string): string[][] =>
-    spawns().filter((toks) => {
-      const boundary = toks.indexOf("--");
-      return boundary >= 0 && toks.slice(boundary + 1).some((t) => t.includes(marker));
-    });
+  let log: BwrapLog;
 
   beforeAll(async () => {
     root = realpathSync(mkdtempSync(join(tmpdir(), "sbx-wrapcmd-")));
     own = join(root, "00000000-0000-0000-0000-000000000001");
     mkdirSync(own);
     home = realpathSync(mkdtempSync(join(tmpdir(), "sbx-wrapcmd-home-")));
-    shimDir = realpathSync(mkdtempSync(join(tmpdir(), "sbx-wrapcmd-shim-")));
-    shimLog = join(shimDir, "calls.log");
-    // The wrapper records each invocation, then execs the REAL shim (the interception chain, not a look-alike).
-    writeFileSync(
-      join(shimDir, "bwrap"),
-      `#!/usr/bin/env bash\n` +
-        `printf '%s\\0' "$@" >> ${JSON.stringify(shimLog)}\n` +
-        `printf '\\0' >> ${JSON.stringify(shimLog)}\n` +
-        `exec ${JSON.stringify(BWRAP_SHIM)} "$@"\n`,
-    );
-    spawnSync("chmod", ["+x", join(shimDir, "bwrap")], { stdio: "ignore" });
+    log = new BwrapLog();
     stub = await startAnthropicStub("echo WRAPCMD_OK_10445");
     scrubAmbientCliEnv();
     pointCliAtStub(stub.port, home, "decoy-api-key-sentinel");
@@ -241,13 +195,14 @@ describe.skipIf(!SANDBOX_OK)("a hosted Bash call through the real SDK, the produ
     vi.stubEnv("C4_RENDER_STAGING_ROOT", `${root}-c4-staging`);
     vi.stubEnv("SOLEUR_BWRAP_REAL", "/usr/bin/bwrap");
     vi.stubEnv("SOLEUR_BWRAP_SECCOMP_BPF", BWRAP_BPF);
-    vi.stubEnv("PATH", `${shimDir}:${savedPath ?? "/usr/bin:/bin"}`);
+    vi.stubEnv("SOLEUR_TEST_BWRAP_LOG", log.dir);
   });
 
   afterAll(async () => {
     vi.unstubAllEnvs();
     await stub?.close();
-    for (const dir of [root, root && `${root}-c4-staging`, home, shimDir]) {
+    log?.dispose();
+    for (const dir of [root, root && `${root}-c4-staging`, home]) {
       if (!dir) continue;
       try {
         rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
@@ -260,11 +215,10 @@ describe.skipIf(!SANDBOX_OK)("a hosted Bash call through the real SDK, the produ
   it("CONTROL: with the knob off the command is wrapped in apply-seccomp and dies with the helper's EPERM (the RCA reproduction)", async () => {
     const prod = buildAgentSandboxConfig(own) as { network: Record<string, unknown> };
     const control = { ...prod, network: { ...prod.network, allowAllUnixSockets: false } };
-    const before = commandSpawns("WRAPCMD_OK_10445").length;
+    log.clear();
     const result = await runBash({ stubPort: stub!.port, home, cwd: own, sandbox: control });
 
-    const wrapped = commandSpawns("WRAPCMD_OK_10445").slice(before);
-    expect(wrapped.length, "the scripted command never reached a bwrap spawn").toBeGreaterThan(0);
+    const wrapped = log.expectRan("WRAPCMD_OK_10445").map((c) => c.argv);
     expect(
       wrapped.some((toks) => toks.some((t) => t.includes("apply-seccomp"))),
       "knob off: the command spawn should carry the apply-seccomp wrapper",
@@ -281,18 +235,17 @@ describe.skipIf(!SANDBOX_OK)("a hosted Bash call through the real SDK, the produ
   }, 180_000);
 
   it("TREATMENT: the production config runs the command with no apply-seccomp wrapper and returns its stdout", async () => {
-    const before = commandSpawns("WRAPCMD_OK_10445").length;
+    log.clear();
     const result = await runBash({ stubPort: stub!.port, home, cwd: own, sandbox: buildAgentSandboxConfig(own) });
 
-    const wrapped = commandSpawns("WRAPCMD_OK_10445").slice(before);
-    expect(wrapped.length, "the scripted command never reached a bwrap spawn").toBeGreaterThan(0);
+    const wrapped = log.expectRan("WRAPCMD_OK_10445").map((c) => c.argv);
     for (const toks of wrapped) {
-      expect(toks.filter((t) => t.includes("apply-seccomp")), "the production config still wraps the command").toEqual([]);
+      expect(toks.some((t) => t.includes("apply-seccomp")), "the production config still wraps the command").toBe(false);
       // Abstract-namespace unix sockets are bounded only by the per-command network namespace; the vendored
       // builder emits --unshare-net whenever it restricts the network, independent of allowAllUnixSockets.
       const boundary = toks.indexOf("--");
       expect(boundary, "no -- boundary in the command spawn").toBeGreaterThan(0);
-      expect(toks.slice(0, boundary), "the command spawn lost --unshare-net").toContain("--unshare-net");
+      expect(toks.slice(0, boundary).includes("--unshare-net"), "the command spawn lost --unshare-net").toBe(true);
     }
     expect(result, "no Bash tool_result came back").not.toBeNull();
     expect(result!.isError).toBe(false);
@@ -318,7 +271,8 @@ describe.skipIf(!SANDBOX_OK)("G2: a second tenant's Bash cannot use a sibling se
   let rootA: string;
   let rootB: string;
   let home: string;
-  let shimDir: string;
+  // One record directory per session: each tenant must have gone through the shim, not only the first.
+  let logs: { a: BwrapLog; b: BwrapLog };
   // #10455 (PR 1a): per-run synthesized markers for the content A's real CLI persists. promptNeedle rides A's user prompt,
   // toolNeedle is printed by A's scripted Bash call; neither is a secret. B must not be able to read either anywhere.
   let promptNeedle: string;
@@ -327,7 +281,6 @@ describe.skipIf(!SANDBOX_OK)("G2: a second tenant's Bash cannot use a sibling se
   let probeSockets: string[] = [];
   // Host /tmp canaries (B searches the host /tmp), removed after each test.
   const tmpCanaries: string[] = [];
-  const savedPath = process.env.PATH;
 
   // Runs inside B's sandbox. For every pathname socket in the shared dir it sends a CONNECT with (1) no
   // credential, (2) a wrong credential and (3) B's own proxy credential, and prints the status line.
@@ -367,7 +320,7 @@ describe.skipIf(!SANDBOX_OK)("G2: a second tenant's Bash cannot use a sibling se
       `ns=0; for sp in ${probeSockets.map((x) => `'${x}'`).join(" ")}; do ns=$((ns+1)); [ -e "$sp" ] && echo SOCK_VISIBLE=$sp; done; echo SOCK_CHECKED=$ns`,
       // Which of the CLI's other persisted files B can read at all (names only, ids collapsed): the residual surface the content
       // markers above cannot see (session metadata, keys, shell snapshots, account state). No depth cap; files, sockets and symlinks.
-      `echo HOME_READABLE=$(find "$HOME/.claude" "$HOME/.claude.json" \\( -type f -o -type s -o -type l \\) -readable 2>/dev/null | sed "s|$HOME/||; s|sessions/[0-9]*\\.[0-9a-f]\\{64\\}\\.key|sessions/<pid>.<hash>.key|; s|sessions/[0-9]*\\.json|sessions/<pid>.json|; s|snapshot-bash-[0-9]*-[a-z0-9]*\\.sh|snapshot-bash-<ts>-<id>.sh|; s|backup\\.[0-9]*|backup.<ts>|; s|\\(plugins/store/cc-plugin-.*_builtin-\\)[0-9a-f]*\\.json|\\1<hash>.json|" | sort -u | tr '\\n' ,)`,
+      `echo HOME_READABLE=$(find "$HOME/.claude" "$HOME/.claude.json" \\( -type f -o -type s -o -type l \\) -readable 2>/dev/null | sed "s|$HOME/||; s|sessions/[0-9]*\\.[0-9a-f]\\{64\\}\\.key|sessions/<pid>.<hash>.key|; s|sessions/[0-9]*\\.json|sessions/<pid>.json|; s|sessions/[0-9]*\\.[0-9]*\\.[^/]*-pid-[0-9]*-\\.sandboxed|sessions/<pid>.<start>.<host>.sandboxed|; s|snapshot-bash-[a-z0-9]*\\.sh|snapshot-bash-<id>.sh|; s|backup\\.[0-9]*|backup.<ts>|; s|\\(plugins/store/cc-plugin-.*_builtin-\\)[0-9a-f]*\\.json|\\1<hash>.json|" | sort -u | tr '\\n' ,)`,
       `echo SESSION_TMP_ROOT_ENTRIES=$(ls -A ${AGENT_SESSION_TMP_ROOT} 2>/dev/null | grep -c .)`,
       `lc=$(printf '%s' "$needle" | sed 's/%3D/=/g')`,
       `for s in $([ -n "$hits" ] && echo ${dir}/*.sock); do [ -S "$s" ] || continue; b=$(basename "$s")`,
@@ -389,11 +342,9 @@ describe.skipIf(!SANDBOX_OK)("G2: a second tenant's Bash cannot use a sibling se
     rootA = realpathSync(mkdtempSync(join(tmpdir(), "sbx-g2a-")));
     rootB = realpathSync(mkdtempSync(join(tmpdir(), "sbx-g2b-")));
     home = realpathSync(mkdtempSync(join(tmpdir(), "sbx-g2-home-")));
-    shimDir = realpathSync(mkdtempSync(join(tmpdir(), "sbx-g2-shim-")));
+    logs = { a: new BwrapLog(), b: new BwrapLog() };
     mkdirSync(join(rootA, "00000000-0000-0000-0000-00000000000a"));
     mkdirSync(join(rootB, "00000000-0000-0000-0000-00000000000b"));
-    writeFileSync(join(shimDir, "bwrap"), `#!/usr/bin/env bash\nexec ${JSON.stringify(BWRAP_SHIM)} "$@"\n`);
-    spawnSync("chmod", ["+x", join(shimDir, "bwrap")], { stdio: "ignore" });
     promptNeedle = `PROMPTNEEDLE${randomBytes(6).toString("hex")}`;
     toolNeedle = `TOOLNEEDLE${randomBytes(6).toString("hex")}`;
     probeSockets = [];
@@ -408,14 +359,15 @@ describe.skipIf(!SANDBOX_OK)("G2: a second tenant's Bash cannot use a sibling se
     writeFileSync(join(shared, "probe.sh"), probeScript(shared, "NO_NEEDLE_YET"));
     vi.stubEnv("SOLEUR_BWRAP_REAL", "/usr/bin/bwrap");
     vi.stubEnv("SOLEUR_BWRAP_SECCOMP_BPF", BWRAP_BPF);
-    vi.stubEnv("PATH", `${shimDir}:${savedPath ?? "/usr/bin:/bin"}`);
   });
 
   afterEach(async () => {
     vi.unstubAllEnvs();
     await stubA?.close();
     await stubB?.close();
-    for (const dir of [shared, rootA, rootB, home, shimDir, agentSessionTmpDir(IDS.a), agentSessionTmpDir(IDS.b), ...tmpCanaries.splice(0)]) {
+    logs?.a.dispose();
+    logs?.b.dispose();
+    for (const dir of [shared, rootA, rootB, home, agentSessionTmpDir(IDS.a), agentSessionTmpDir(IDS.b), ...tmpCanaries.splice(0)]) {
       if (!dir) continue;
       try {
         rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
@@ -428,6 +380,7 @@ describe.skipIf(!SANDBOX_OK)("G2: a second tenant's Bash cannot use a sibling se
   const IDS = { a: "00000000-0000-0000-0000-00000000000a", b: "00000000-0000-0000-0000-00000000000b" };
   const tenantEnv = (id: string, perTenantTmp: boolean): Record<string, string> => ({
     TMPDIR: shared,
+    SOLEUR_TEST_BWRAP_LOG: (id === IDS.a ? logs.a : logs.b).dir,
     // The production env builder, not a hand-set value: the control arm omits the option (the pre-fix shared CLI temp).
     ...(perTenantTmp
       ? { CLAUDE_CODE_TMPDIR: buildAgentEnv({ value: "decoy", scheme: "api_key" }, {}, { claudeTmpDir: agentSessionTmpDir(id) }).CLAUDE_CODE_TMPDIR! }
@@ -563,6 +516,8 @@ describe.skipIf(!SANDBOX_OK)("G2: a second tenant's Bash cannot use a sibling se
         sandbox: sandboxB,
         env: tenantEnv(IDS.b, perTenantTmp),
       });
+      logs.a.expectRan(toolNeedle);
+      logs.b.expectRan("probe.sh");
       expect(result, "B's probe returned no tool_result").not.toBeNull();
       const out = result!.content;
       const probes = [...out.matchAll(/^PROBE (\S+) (tokenless|wrong|own) \[(.*)\]$/gm)].map((m) => ({
@@ -607,7 +562,10 @@ describe.skipIf(!SANDBOX_OK)("G2: a second tenant's Bash cannot use a sibling se
         ".claude.json",
         ".claude/sessions/<pid>.<hash>.key",
         ".claude/sessions/<pid>.json",
-        ".claude/shell-snapshots/snapshot-bash-<ts>-<id>.sh",
+        // From claude-code 2.1.354 (reviewed 2026-12-24, ADR-075 addendum): the NUL-separated list of paths the session's sandbox may write. It names
+        // the writing tenant's workspace path, which sessions/<pid>.json already holds. No credential, prompt or tool output; content-scanned below.
+        ".claude/sessions/<pid>.<start>.<host>.sandboxed",
+        ".claude/shell-snapshots/snapshot-bash-<id>.sh",
       ];
       // `plugins/store/cc-plugin-agents-md_builtin-<hash>.json` (claude-code 2.1.311 / SDK 0.3.311, reviewed 2026-11-04; the same
       // name at 2.1.321 / 0.3.321, 2026-11-10, this suite green, content not re-reviewed): a 92-byte
@@ -754,8 +712,7 @@ describe.skipIf(!SANDBOX_OK || !PERL_OK)("the AF_UNIX-deny variant through the r
   let root: string;
   let own: string;
   let home: string;
-  let shimDir: string;
-  const savedPath = process.env.PATH;
+  let log: BwrapLog;
 
   // One script, printed line by line; the tool_result is parsed. `curl` is optional (CURL_OK).
   const PROBE =
@@ -774,9 +731,7 @@ describe.skipIf(!SANDBOX_OK || !PERL_OK)("the AF_UNIX-deny variant through the r
     own = join(root, "00000000-0000-0000-0000-000000000001");
     mkdirSync(own);
     home = realpathSync(mkdtempSync(join(tmpdir(), "sbx-unixdeny-home-")));
-    shimDir = realpathSync(mkdtempSync(join(tmpdir(), "sbx-unixdeny-shim-")));
-    writeFileSync(join(shimDir, "bwrap"), `#!/usr/bin/env bash\nexec ${JSON.stringify(BWRAP_SHIM)} "$@"\n`);
-    spawnSync("chmod", ["+x", join(shimDir, "bwrap")], { stdio: "ignore" });
+    log = new BwrapLog();
     stub = await startAnthropicStub(PROBE);
     scrubAmbientCliEnv();
     pointCliAtStub(stub.port, home, "decoy-api-key-sentinel");
@@ -786,13 +741,14 @@ describe.skipIf(!SANDBOX_OK || !PERL_OK)("the AF_UNIX-deny variant through the r
     // The ambient selector (the base artifact) and the variant path the repo checkout provides (no /app here).
     vi.stubEnv("SOLEUR_BWRAP_SECCOMP_BPF", BWRAP_BPF);
     vi.stubEnv("SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY", BWRAP_BPF_UNIXDENY);
-    vi.stubEnv("PATH", `${shimDir}:${savedPath ?? "/usr/bin:/bin"}`);
+    vi.stubEnv("SOLEUR_TEST_BWRAP_LOG", log.dir);
   });
 
   afterAll(async () => {
     vi.unstubAllEnvs();
     await stub?.close();
-    for (const dir of [root, root && `${root}-c4-staging`, home, shimDir]) {
+    log?.dispose();
+    for (const dir of [root, root && `${root}-c4-staging`, home]) {
       if (!dir) continue;
       try {
         rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
@@ -812,6 +768,7 @@ describe.skipIf(!SANDBOX_OK || !PERL_OK)("the AF_UNIX-deny variant through the r
     });
     const sandbox = buildAgentSandboxConfig(own, { allowGithubEgress: session.egress, sandboxUnixDeny: session.flag });
     expect(checkSeccompAgreement(env, sandbox), `${label}: env and sandbox must agree`).toBeNull();
+    log.clear();
     const result = await runBash({
       stubPort: stub!.port,
       home,
@@ -820,6 +777,7 @@ describe.skipIf(!SANDBOX_OK || !PERL_OK)("the AF_UNIX-deny variant through the r
       // buildAgentEnv's selector (when it sets one) beats the ambient stub; otherwise the ambient base applies.
       env: env.SOLEUR_BWRAP_SECCOMP_BPF ? { SOLEUR_BWRAP_SECCOMP_BPF: env.SOLEUR_BWRAP_SECCOMP_BPF } : {},
     });
+    log.expectRan("VARIANT_BASH_OK");
     VARIANT_ARMS_RUN.add(label);
     expect(result, `${label}: no Bash tool_result came back`).not.toBeNull();
     return { result: result!, env };

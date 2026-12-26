@@ -365,90 +365,12 @@ else
 fi
 echo
 
-echo "[2b] pinned claude-code CLI knows the tier models (FLAG-ONLY)"
-# The `claude` CLI carries a BUNDLED per-model table. A model ID absent from it
-# is treated exactly like a garbage ID: the CLI silently falls back to HALF the
-# max_tokens (measured 64000 -> 32000, #6934), degrading every cron that passes
-# --model. This is invisible to the model-ID sweep, to tsc, and to the suite —
-# the argv is well-formed and the run succeeds. Grep the installed bundle when
-# present; absence of node_modules is UNKNOWN, never a pass.
-#
-# WHAT IS MEASURED: the INSTALLED tree, which is not necessarily the PIN. The
-# model table ships in the platform binary (@anthropic-ai/claude-code-linux-x64),
-# fetched by the stub's postinstall — the npm tarball for @anthropic-ai/claude-code
-# is a ~23 kB launcher that contains no model ids at all, so only an installed
-# (or separately unpacked platform) tree can answer this question.
-#
-# A stale node_modules therefore reports DRIFT against ids the PIN actually
-# knows. Observed 2026-09-03: node_modules held 2.1.142 while package.json
-# pinned 2.1.219, and this check reported `claude-opus-5` and `claude-sonnet-5`
-# ABSENT — both are present in 2.1.219. A false DRIFT here costs a needless
-# dependency bump; the same skew in the other direction (node_modules NEWER
-# than the pin) would report a false PASS, which is worse. So state the two
-# versions and refuse to call a mismatch a measurement of the pin.
-# SCOPE IS LOAD-BEARING: probe the PLATFORM BINARY, never the @anthropic-ai
-# scope. Measured 2026-09-03 in this repo: `claude-agent-sdk` and
-# `claude-agent-sdk-linux-x64` BOTH contain `claude-sonnet-5`, so a scope-wide
-# grep answers "ok present in the pinned CLI bundle" from the AGENT SDK while
-# claude-code lacks the id entirely — a false PASS on the exact #6934
-# degradation this check exists to catch. Read the version from the same
-# package we grep, or the printed version labels a measurement of a different
-# package (the stub carries no model ids, so its version is not the subject).
-_cli_pkg="$ROOT/apps/web-platform/node_modules/@anthropic-ai/claude-code-linux-x64"
-_cli_dir="$_cli_pkg"
-_cli_pinned="$(grep -oE '"@anthropic-ai/claude-code"[[:space:]]*:[[:space:]]*"[^"]+"' \
-  "$ROOT/apps/web-platform/package.json" 2>/dev/null | grep -oE '[0-9][^"]*' | head -1 || true)"
-_cli_installed="$(grep -oE '"version"[[:space:]]*:[[:space:]]*"[^"]+"' \
-  "$_cli_pkg/package.json" 2>/dev/null \
-  | head -1 | grep -oE '[0-9][^"]*' || true)"
-# Every arm names what it measured. The `elif` MUST require _cli_installed:
-# guarding on _cli_pinned alone printed "matches the package.json pin" on a
-# tree with no install at all (reproduced on a root carrying only
-# package.json), immediately above the UNKNOWN line that contradicts it — a
-# pass-shaped claim over a channel that was never read, which is the
-# absent-vs-could-not-look conflation collect_config_hits exists to prevent.
-if [[ -n "$_cli_pinned" && -n "$_cli_installed" && "$_cli_pinned" != "$_cli_installed" ]]; then
-  echo "    NOTE: measuring INSTALLED ${_cli_installed}, but package.json pins ${_cli_pinned}."
-  echo "          Findings below describe the installed tree, NOT the pin — reinstall before trusting them."
-elif [[ -n "$_cli_pinned" && -n "$_cli_installed" ]]; then
-  echo "    measuring installed tree @ ${_cli_installed} (matches the package.json pin)."
-elif [[ -n "$_cli_pinned" ]]; then
-  echo "    pin: ${_cli_pinned} / installed: (none) — comparison UNKNOWN, not a match."
-else
-  echo "    pin: UNKNOWN (could not read @anthropic-ai/claude-code from apps/web-platform/package.json)."
-fi
-if [[ -d "$_cli_dir" ]]; then
-  # `fable` included: the alternation must cover every tier that can appear in
-  # the scanned registries, or the one model whose id the pin lacks is the one
-  # model never checked. (Fable reaches Soleur as the harness `model: fable`
-  # ALIAS today, so no fable literal is in these files yet — this closes the
-  # gap for the launch where one lands.)
-  for _m in $(grep -ohE '"claude-(opus|sonnet|haiku|fable)-[0-9a-z-]+"' \
-                "$ROOT/apps/web-platform/server/inngest/model-tiers.ts" \
-                "$ROOT/apps/web-platform/server/inngest/leader-prompts/constants.ts" 2>/dev/null \
-              | tr -d '"' | sort -u); do
-    # -a: the linux-x64 CLI is a compiled binary; a text-mode grep silently
-    # reports zero hits for EVERY id, including known-good ones (a null result
-    # that reads exactly like a real one).
-    # Anchored on the SAME boundary as everything else: a fixed-string probe is
-    # unanchored on both sides, so a bundle carrying only `claude-opus-5-20260101`
-    # answered "ok present" for `claude-opus-5` AND for the bare tier
-    # `claude-opus` (measured). That is this PR's own prefix-shadowing class in
-    # the PRESENCE direction — a tier whose id the pin genuinely lacks reports
-    # green whenever any longer id sharing its prefix is in the blob.
-    # Left-anchored too (#8603), matching the CI twin
-    # apps/web-platform/test/server/inngest/claude-cli-pin-knows-models.test.ts:
-    # an id present only inside a longer token (the Bedrock provider form
-    # `us.anthropic.<id>`) is not an entry the model table resolves.
-    if grep -raqE "(^|[^0-9A-Za-z.-])${_m}${ID_BOUNDARY}" "$_cli_dir" 2>/dev/null; then
-      echo "    ok      $_m present in the pinned CLI bundle"
-    else
-      echo "    DRIFT   $_m ABSENT from ${_cli_pkg##*/} @ ${_cli_installed:-unknown} — bump @anthropic-ai/claude-code"
-    fi
-  done
-else
-  echo "    UNKNOWN (${_cli_pkg#"$ROOT"/} absent) — NOT a pass; run after install."
-fi
+echo "[2b] pinned Claude binaries know the current models (NOT MEASURED HERE)"
+# An id missing from the binary's bundled model table gets 32000 tokens instead of 128000 and a guessed effort, with a
+# successful run (#6934). From 2.1.346 the bundle is bytecode, so no grep can answer this; the test runs both pinned
+# binaries against a local stand-in for the API and reads what they send.
+echo "    not measured here. Run, after npm ci in apps/web-platform:"
+echo "      node_modules/.bin/vitest run test/server/inngest/claude-cli-pin-knows-models.test.ts"
 echo
 
 echo "[3] pricing + tier-map + dormant work (FLAG-ONLY)"
@@ -463,8 +385,8 @@ echo "    against Devin slugs Soleur references (no TIER_MAPS.devin row by desig
 echo "  - thinking-API shape: the REQUEST side sets no thinking params, but the CLI applies each"
 echo "    model row's default_effort: re-decide AUDIT_EFFORT (apps/web-platform/server/inngest/"
 echo "    model-tiers.ts) and update REVIEWED_DEFAULT_EFFORT in claude-cli-pin-knows-models.test.ts (#8603);"
-echo "    for a new fable alias target, re-review the ADR-083 consult effort and update REVIEWED_ADVISOR_EFFORT"
-echo "    in the same file (its keys must equal the AUTOFIX_PAIRS fable targets, #12514)."
+echo "    for a new fable alias target, re-review the ADR-083 consult effort first (#12514), and record what each"
+echo "    alias resolves to on the new pin in REVIEWED_ALIASES in the same file."
 echo "    The RESPONSE side is NOT inert: a thinking-by-default model puts a thinking block"
 echo "    FIRST, so any reader indexing a fixed content position silently returns empty"
 echo "    and the model's answer is billed and discarded (#8392)."

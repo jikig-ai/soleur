@@ -97,7 +97,7 @@ function run(
     loadPlugin: false,
     spawnCwd,
     installationToken: "ghs_FAKEtoken0123456789ABCDEFghijklmnop",
-    flags: opts.flags ?? ["--print", "--"],
+    flags: opts.flags ?? ["--print", "--model", "test-model", "--"],
     prompt: opts.prompt ?? "ignored",
     maxTurnDurationMs: 10_000,
     cronName,
@@ -208,7 +208,7 @@ describe("spawnClaudeEval single-flight — #8611 Guard 1", () => {
 describe("spawnClaudeEval budget ceiling — #8611 Fix 3", () => {
   it("passes --max-budget-usd with the cron's own CLAUDE_BUDGET_USD value, once, before the trailing --", async () => {
     const { spawnCwd, counter } = installFakeClaude(20);
-    await run(spawnCwd, CRON_Y, RUN_A, { flags: ["--print", "--allowedTools", "Read", "--"] });
+    await run(spawnCwd, CRON_Y, RUN_A, { flags: ["--print", "--model", "test-model", "--allowedTools", "Read", "--"] });
     const [argv] = argvs(counter);
     const i = argv!.indexOf("--max-budget-usd");
     expect(i).toBeGreaterThanOrEqual(0);

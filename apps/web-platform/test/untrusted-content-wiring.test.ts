@@ -288,8 +288,8 @@ describe("PostToolUse Bash gh-framing registration matrix", () => {
     expect(isNote(await bashEntries(opts)[1]!.hooks[0]!(ghInput, "t", sig()))).toBe(true);
     expect(bashEntries(opts)).toHaveLength(2);
     expect(webFetchEntries(opts)).toHaveLength(1);
-    // The framing entry is its own entry: the git-lock entry's hook list is untouched.
-    expect(bashEntries(opts)[0]!.hooks).toHaveLength(1);
+    // The framing entry is its own entry: the git-lock entry holds only its own hook and the worktree hint (#14551).
+    expect(bashEntries(opts)[0]!.hooks).toHaveLength(2);
     expect(bashEntries(opts)[1]!.hooks).toHaveLength(1);
   });
 
@@ -382,13 +382,15 @@ describe("hosted PostToolUse hook census (Guard 1)", () => {
   }
   it("registered every census row (a half-empty table must fail)", () => expect(registered).toBe(8));
 
-  it("the chain notice is the one failure-event hook, Bash only, the same instance as its post-tool entry; absent without it", () => {
+  it("the chain notice joins the worktree hint on the failure event, Bash only, the same instance as its post-tool entry; absent without it", () => {
     const on = buildAgentQueryOptions({ ...minArgs, webEgress: egress, egressChainNoticeHook: notice }) as unknown as { hooks: Record<string, Matcher[]> };
     expect(on.hooks.PostToolUseFailure.map((e) => e.matcher)).toEqual(["Bash"]);
-    expect(on.hooks.PostToolUseFailure[0].hooks).toEqual([notice]);
+    // The worktree hint (#14551) is one instance too: second in the git-lock entry, first here.
+    const hint = postToolUse(on)[0]!.hooks[1];
+    expect(on.hooks.PostToolUseFailure[0].hooks).toEqual([hint, notice]);
     expect(postToolUse(on).at(-1)?.hooks).toEqual([notice]);
-    const off = buildAgentQueryOptions({ ...minArgs, webEgress: egress }) as unknown as { hooks: Record<string, unknown> };
-    expect(Object.hasOwn(off.hooks, "PostToolUseFailure")).toBe(false);
+    const off = buildAgentQueryOptions({ ...minArgs, webEgress: egress }) as unknown as { hooks: Record<string, Matcher[]> };
+    expect(off.hooks.PostToolUseFailure.map((e) => e.hooks)).toEqual([[postToolUse(off)[0]!.hooks[1]]]);
   });
 
   it("exactly one hook in any configuration can emit updatedToolOutput, it is the WebFetch one, and none emits classifierContext", async () => {

@@ -3,14 +3,17 @@
 #
 # #10453 dark-launched `run_sdk_bash_smoke` NON-BLOCKING: each deploy runs TWO real Bash calls through the real Agent SDK, the
 # shipped shim and the production sandbox config inside the canary container and records a verdict in its own ledger
-# (/mnt/data/ci-deploy-sdk-bash-smoke.json, surfaced on /hooks/deploy-status as `.sdk_bash_smoke`). Promotion to a BLOCKING gate is
-# soak-gated by ADR-079: 5 consecutive green verdicts spanning >= 3 days of real deploys, with the coverage field present and
+# (/mnt/data/ci-deploy-sdk-bash-smoke.json, surfaced on /hooks/deploy-status as `.sdk_bash_smoke`). Promotion to a BLOCKING gate has two
+# steps (ADR-079 addendum 2026-12-23). Step 1 arms the gate that already ships disarmed, for a `shim_bypassed` reason only
+# (SDK_BASH_GATE_ARMED in ci-deploy.sh). Step 2 lets every failed verdict block. Both are soak-gated by ADR-079: 5 consecutive green verdicts spanning >= 3 days of real deploys, with the coverage field present and
 # equal to the shim-and-wrapper tuple (a `replay_only` pass never counts; the writer holds the counter on it).
 #
 # The soak signal is accumulated on the host (ci-deploy.sh run_sdk_bash_smoke through write_sandbox_canary_state: `consecutive_pass`
 # increments on each `pass`, resets on `sdk_bash_smoke_failed`, HOLDS on `smoke_infra_error`; `first_pass_at` self-pins the window
 # to the first green). So this script is a single stateless GET of /hooks/deploy-status (no issue ledger, no Sentry query), the
-# workspace-isolation-verdict-2640.sh precedent. It reads the smoke's OWN ledger, never the shared deploy frame.
+# workspace-isolation-verdict-2640.sh precedent. It reads the smoke's OWN ledger, never the shared deploy frame,
+# and only that of the host that answers (web-1). The other hosts' ledgers are in the same body under `.peers["<ip>"].sdk_bash_smoke`;
+# read them by hand before arming: a missing slot or an error there is not a pass.
 #
 # Every path prints ONE stdout line starting `sdk_bash_smoke` (the discoverability probe's expected output, and the sweeper's
 # summary), with the verdict values reduced to a safe charset (they come from a remote JSON body).
@@ -20,8 +23,8 @@
 # can observe. A complete soak is therefore reported as ACTION REQUIRED (exit 5: the sweeper comments, leaves the issue open and,
 # on a closed issue, comments without reopening), and a human closes the tracker when promotion and the flag decision are done.
 #   5 = ACTION REQUIRED (soak complete: >= 5 consecutive green verdicts over >= 3 days, latest verdict `pass evidence=in_sandbox`, coverage
-#                   sdk_wrapper_shim_prodtuple. Promote the smoke to blocking (a code change that adds a red-verdict->rollback path in
-#                   run_sdk_bash_smoke AND drops the call-site `|| true`) and decide the agent-sandbox-unix-deny flag enablement, a
+#                   sdk_wrapper_shim_prodtuple. Step 1: arm the gate for `shim_bypassed` (SDK_BASH_GATE_ARMED=1), after the same check on the other
+#                   hosts. Step 2, later: let every failure block, with the memory evidence, then remove the alert. And decide the agent-sandbox-unix-deny flag enablement, a
 #                   separate operator-authorized step. Status line: `status=PASS`; the exit code is what keeps the tracker open)
 #   1 = FAIL       (an `sdk_bash_smoke_failed` verdict is recorded: investigate before promoting; do NOT flip. Also: >= 3 consecutive
 #                   `smoke_infra_error` verdicts, `consecutive_infra_error` >= 3 -- the probe is blind and has not exercised Bash on the
@@ -134,7 +137,7 @@ case "$VERDICT" in
   sdk_bash_smoke_failed)
     _say "status=FAIL $SUMMARY"
     what="a real wrapped Bash call failed in the canary image. Investigate"
-    [[ "$REASON" == shim_bypassed* ]] && what="at least one Bash call ran with its isolation OFF in the image that went to production. FIRST follow the runbook section \"Rollback for a bypassed shim\", then investigate"
+    [[ "$REASON" == shim_bypassed* ]] && what="at least one Bash call ran with its isolation OFF in a deployed image. Read the SDK_BASH_SMOKE row of that deploy: gate_armed=0 means this build went to production, gate_armed=1 would_block=1 means the deploy was blocked and the old container still serves. If it went to production, FIRST follow the runbook section \"Rollback for a bypassed shim\", then investigate"
     echo "FAIL: sdk_bash_smoke verdict=$VERDICT (reason=$REASON): $what (canary-probe-set.md, SDK Bash smoke section) before promoting the smoke to blocking (do NOT promote)." >&2
     exit 1
     ;;
@@ -153,7 +156,7 @@ if [[ "$VERDICT" == "pass" && "$REASON" == *"evidence=in_sandbox"* && "$COVERAGE
     exit 2
   fi
   _say "status=PASS $SUMMARY"
-  echo "ACTION REQUIRED: soak complete: $CONSEC consecutive green sdk_bash_smoke verdicts over $((SPAN / 86400))d (>= ${REQUIRED_GREENS} / >= 3d) with coverage $COVERAGE since first_pass_at=$FIRST. The smoke is proven: promote it in a follow-up PR (add the red-verdict->rollback path in run_sdk_bash_smoke AND drop the call-site '|| true'), review the alert rows against the real failed verdicts (no flap), and decide the agent-sandbox-unix-deny flag enablement (operator-authorized). This tracker stays OPEN until both are done: this probe exits 5, never 0, so the sweeper cannot close it." >&2
+  echo "ACTION REQUIRED: soak complete: $CONSEC consecutive green sdk_bash_smoke verdicts over $((SPAN / 86400))d (>= ${REQUIRED_GREENS} / >= 3d) with coverage $COVERAGE since first_pass_at=$FIRST. This is web-1 only: read the other hosts under .peers[<ip>].sdk_bash_smoke first (a missing slot or an error is not a pass). Step 1: arm the gate for shim_bypassed in its own PR (SDK_BASH_GATE_ARMED=1 in ci-deploy.sh, nothing else); a gate_armed=1 row from each host proves it. Step 2, a later PR: let every sdk_bash_smoke_failed block, once memory.peak and oom_kill of a smoke run are recorded (no OOM kill, peak below 80% of 1536m) and the alert rows match the real failed verdicts; only then remove the alert. Also decide the agent-sandbox-unix-deny flag enablement (operator-authorized). This tracker stays OPEN until all of it is done: this probe exits 5, never 0, so the sweeper cannot close it." >&2
   exit 5
 fi
 

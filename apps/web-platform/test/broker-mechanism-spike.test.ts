@@ -22,6 +22,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 
 import { buildAgentSandboxConfig } from "@/server/agent-runner-sandbox-config";
 import { startAnthropicStub, type AnthropicStub } from "./helpers/anthropic-stub";
+import { BwrapLog, realSandboxReady } from "./helpers/bwrap-log";
 import { scrubAmbientCliEnv } from "./helpers/hermetic-cli-env";
 
 import {
@@ -130,7 +131,6 @@ describe("guard: scanSandboxSurfaces and classifyOutcome (hermetic)", () => {
 // ---------------------------------------------------------------------------------------------
 
 const APP_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const BWRAP_SHIM = join(APP_ROOT, "infra", "bwrap-shim", "bwrap");
 const BWRAP_BPF = join(APP_ROOT, "infra", "bwrap-userns-clone3-deny.bpf");
 const FORWARDER = join(APP_ROOT, "infra", "egress-forwarder.mjs");
 const SDK_PKG = JSON.parse(readFileSync(join(APP_ROOT, "package.json"), "utf8")) as {
@@ -138,26 +138,8 @@ const SDK_PKG = JSON.parse(readFileSync(join(APP_ROOT, "package.json"), "utf8"))
 };
 const savedPath = process.env.PATH;
 
-const BWRAP_OK =
-  process.platform === "linux" &&
-  spawnSync("bwrap", ["--unshare-user", "--unshare-pid", "--ro-bind", "/", "/", "--", "true"], {
-    stdio: "ignore",
-    timeout: 15_000,
-  }).status === 0;
-const TOOLS_OK = ["socat", "curl", "openssl"].every(
-  (t) => spawnSync("sh", ["-c", `command -v ${t}`], { stdio: "ignore" }).status === 0,
-);
-const SANDBOX_OK = BWRAP_OK && TOOLS_OK;
-if (process.platform !== "linux" || !SANDBOX_OK) {
-  console.warn(
-    `broker-mechanism-spike: real-sandbox probes SKIPPED (linux: ${process.platform === "linux"}, bwrap usable: ${BWRAP_OK}, socat/curl/openssl on PATH: ${TOOLS_OK}); the hermetic guard block still runs.`,
-  );
-}
-if (process.platform === "linux" && !SANDBOX_OK && process.env.C4_BWRAP_REQUIRED) {
-  throw new Error(
-    `C4_BWRAP_REQUIRED is set but the spike cannot run here (bwrap usable: ${BWRAP_OK}, socat/curl/openssl on PATH: ${TOOLS_OK}).`,
-  );
-}
+// Not ready: the probes are skipped (or throw in CI); the hermetic guard block above still runs.
+const SANDBOX_OK = realSandboxReady("broker-mechanism-spike", ["socat", "curl", "openssl"]);
 
 // Per-run randomized names and values (harness row H2): nothing here is keyed to a canonical name.
 const RND = Math.random().toString(36).slice(2, 8);
@@ -224,7 +206,7 @@ describe.skipIf(!SANDBOX_OK)("broker mechanism spike: real sandbox probes (#9543
   let root: string;
   let own: string;
   let home: string;
-  let shimDir: string;
+  let log: BwrapLog;
   let certDir: string;
   let certPath = "";
   let keyPath = "";
@@ -380,7 +362,7 @@ describe.skipIf(!SANDBOX_OK)("broker mechanism spike: real sandbox probes (#9543
     own = join(root, "00000000-0000-0000-0000-000000000009");
     mkdirSync(own);
     home = realpathSync(mkdtempSync(join(tmpdir(), "brk-spike-home-")));
-    shimDir = realpathSync(mkdtempSync(join(tmpdir(), "brk-spike-shim-")));
+    log = new BwrapLog();
     // Throwaway self-signed key, scoped to the test hostnames, removed in afterAll (and the key file
     // itself right after the echo target has read it). mkdtemp creates it 0700; the sandbox runs as the
     // same uid, so the mode is hygiene, not a sandbox boundary.
@@ -394,7 +376,6 @@ describe.skipIf(!SANDBOX_OK)("broker mechanism spike: real sandbox probes (#9543
       { stdio: "ignore", timeout: 30_000 },
     );
     if (gen.status !== 0) throw new Error(`openssl could not generate the test certificate (status ${gen.status})`);
-    writeFileSync(join(shimDir, "bwrap"), `#!/usr/bin/env bash\nexec ${JSON.stringify(BWRAP_SHIM)} "$@"\n`, { mode: 0o755 });
     stub = await startAnthropicStub("sh ./spike-probe.sh");
     scrubAmbientCliEnv();
     vi.stubEnv("WORKSPACES_ROOT", root);
@@ -417,7 +398,8 @@ describe.skipIf(!SANDBOX_OK)("broker mechanism spike: real sandbox probes (#9543
     httpEcho?.server.close();
     httpsEcho?.server.close();
     await stub?.close();
-    for (const dir of [root, root && `${root}-c4-staging`, home, shimDir, certDir]) {
+    log?.dispose();
+    for (const dir of [root, root && `${root}-c4-staging`, home, certDir]) {
       if (!dir) continue;
       try {
         rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
@@ -461,9 +443,11 @@ describe.skipIf(!SANDBOX_OK)("broker mechanism spike: real sandbox probes (#9543
     echoLog.length = 0;
     gwEvents.length = 0;
     const standInBefore = stub.requests();
+    log.clear();
     const proxyUrl = `http://${FWD_WORKSPACE}:${FWD_TOKEN}@127.0.0.1:${fwdPort}`;
     const childEnv: Record<string, string> = {
-      PATH: `${shimDir}:${savedPath ?? "/usr/bin:/bin"}`,
+      PATH: savedPath ?? "/usr/bin:/bin",
+      SOLEUR_TEST_BWRAP_LOG: log.dir,
       HOME: home,
       LANG: "C.UTF-8",
       ANTHROPIC_BASE_URL: `http://127.0.0.1:${stub.port}`,
@@ -487,7 +471,7 @@ describe.skipIf(!SANDBOX_OK)("broker mechanism spike: real sandbox probes (#9543
     const options: Record<string, unknown> = {
       abortController: controller,
       // Haiku 5.5 (same ground as sandbox-credential-deny-runtime.test.ts): this drives the REAL
-      // Agent SDK query(), whose bundled CLI is the pinned @anthropic-ai/claude-agent-sdk 0.3.321
+      // Agent SDK query(), whose bundled CLI is the pinned @anthropic-ai/claude-agent-sdk 0.3.354
       // (the bundle has known the id since 0.3.293).
       model: "claude-haiku-5-5",
       maxTurns: 3,
@@ -512,6 +496,7 @@ describe.skipIf(!SANDBOX_OK)("broker mechanism spike: real sandbox probes (#9543
     } finally {
       controller.abort();
     }
+    log.expectRan("spike-probe.sh");
     const sections: Record<string, string> = {};
     for (const m of flat.matchAll(/<<SEC ([a-z-]+)>>([\s\S]*?)(?=<<SEC |SPIKE_DONE|$)/g)) {
       if (!(m[1] in sections)) sections[m[1]] = m[2];
@@ -621,10 +606,10 @@ describe.skipIf(!SANDBOX_OK)("broker mechanism spike: real sandbox probes (#9543
     return classifyOutcome({ probe, observedEvents: events, scan: [], substitutionObserved: issuer.includes("sandbox-runtime") });
   }
 
-  it("harness: the declared and the installed SDK version are the pinned 0.3.321 the ADR names", () => {
-    expect(SDK_PKG.dependencies?.["@anthropic-ai/claude-agent-sdk"]).toBe("0.3.321");
+  it("harness: the declared and the installed SDK version are the pinned 0.3.354 the ADR names", () => {
+    expect(SDK_PKG.dependencies?.["@anthropic-ai/claude-agent-sdk"]).toBe("0.3.354");
     const installed = JSON.parse(readFileSync(join(APP_ROOT, "node_modules", "@anthropic-ai", "claude-agent-sdk", "package.json"), "utf8")) as { version?: string };
-    expect(installed.version).toBe("0.3.321");
+    expect(installed.version).toBe("0.3.354");
   });
 
   it("harness: every server this suite starts binds loopback", () => {

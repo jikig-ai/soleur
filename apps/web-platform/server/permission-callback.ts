@@ -48,6 +48,7 @@ import {
   UNVERIFIED_PARAM_TOOLS,
 } from "./tool-path-checker";
 import { PATTERN_HINT, patternEscapesWorkspace } from "./tool-pattern-checker";
+import { decideWorktreeTool } from "./worktree-tools";
 import { isPathInWorkspace, UNRESOLVED_PATH_HINT } from "./sandbox";
 import { isReadOnlyProviderPath, READ_ONLY_PROVIDER_TOOLS } from "./provider-path";
 import { getProvidersPath } from "./plugin-path";
@@ -1648,6 +1649,16 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
         message: `Support can only use app-help (knowledge-base search). For engineering work — building, fixing, or deploying — ${SUPPORT_AGENT_SESSION_HINT}.`,
         detail: requested || "(missing)",
       });
+    }
+
+    // #14551: EnterWorktree and ExitWorktree. The same verdict also runs as a PreToolUse hook, because the CLI does not ask here
+    // for every form of the call. Support has no branch work at all.
+    const worktree = decideWorktreeTool(toolName, toolInput, ctx.workspacePath);
+    if (worktree && ctx.persona !== "support") {
+      logPermissionDecision("canUseTool-worktree", toolName, worktree.behavior, worktree.behavior === "deny" ? worktree.reason : undefined);
+      return worktree.behavior === "allow"
+        ? allow(toolInput)
+        : { behavior: "deny" as const, message: `${worktree.message}${subagentCtx}` };
     }
 
     // Safe SDK tools (no filesystem-path inputs). See tool-path-checker.ts.

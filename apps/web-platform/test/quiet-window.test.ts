@@ -207,9 +207,10 @@ describe("newAgentSessionsRefused: synthetic exemption disabled (zero bypass)", 
 });
 
 describe("QUIET_WINDOW_MESSAGE", () => {
-  it("is a maintenance message that tells the user existing work is safe and to retry", () => {
-    expect(QUIET_WINDOW_MESSAGE).toMatch(/maintenance/i);
-    expect(QUIET_WINDOW_MESSAGE).toMatch(/try again/i);
+  it("tells the user existing work is safe and to retry, and promises no duration", () => {
+    expect(QUIET_WINDOW_MESSAGE).toMatch(/existing work is safe/i);
+    expect(QUIET_WINDOW_MESSAGE).toMatch(/try again later/i);
+    expect(QUIET_WINDOW_MESSAGE).not.toMatch(/minute|hour|short/i);
   });
 });
 

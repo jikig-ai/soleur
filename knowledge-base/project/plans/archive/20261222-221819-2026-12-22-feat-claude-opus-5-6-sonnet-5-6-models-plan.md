@@ -511,3 +511,8 @@ No C4 change. Checked against `model.c4`, `views.c4` and `spec.c4` by listing ev
 
 **Status:** reviewed (by the planner)
 **Assessment:** prices are unchanged. Sonnet 5.6 may cost about 10% more per task; the cron fleet row in `expenses.md` is $516 a month across models, so PR 2 re-reads it after two weeks.
+
+## Addendum: 2026-12-23 (#14551)
+
+- **"Accepted window".** Reverting the change is not the only way out. The runbook (`canary-probe-set.md`, "Rollback for a bypassed shim") also has a case where the fix is to redeploy `main`.
+- **Task 2.7.** The owner approved the comparison spend on 2026-12-22: at most about $15.30 (#14563).

@@ -499,3 +499,7 @@ API, but neither exercises the must-ask lane's hook-then-`canUseTool` ordering f
 reads its first run. By this ADR's rule that run cannot discharge a Flip criterion without a `build_sha` match
 against the deployed build. Until it is read green, the lane is unverified at the new pin. No other part of this
 ADR changes.
+
+## Addendum 2026-12-25 (#14551): SDK / bundled-CLI bump to 0.3.354 / 2.1.354
+
+Re-eval criterion 1 ("any SDK, bundled-CLI or sandbox-option bump lands") **fires again**. Before the merge, 495 commands, the destroy cases among them, ran on both pins through the production options and the real permission callback with a stub API: the same callback calls, cards and denials for every command. The paid `scheduled-real-sdk-ask-probe` on the merge commit measures the lane with a real model. By this ADR's rule that run cannot discharge a Flip criterion without a `build_sha` match against the deployed build. Until it is read green, the lane is unverified at the new pin.

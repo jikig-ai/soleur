@@ -233,6 +233,9 @@ WORKTREE_DIR=""
 _VALIDATED_SHARED_PHYS=""
 _VALIDATED_WORKTREE_DIR_PHYS=""
 _VALIDATED_CHILD_PHYS=""
+# Parent of the worktrees below SHARED_ROOT. _use_worktree_parent_of changes it to .claude/worktrees.
+_WT_PARENT=".worktrees"
+_WT_ADOPTING=false
 _SELFHEAL_FAILED=false
 _SELFHEAL_DEGRADED=false
 _SELFHEAL_REASON=""
@@ -878,6 +881,41 @@ _pin_shared_mainworktree() {
   return 0
 }
 
+# --- Read-only worktree admin directory: see the block above _WT_ENTER_REQUIRED_RC. Defined here because
+# the refusal below runs before the rest of this file is read.
+# EnterWorktree refuses a second worktree in one session, and the shell cannot leave the first one.
+_WT_EXIT_FIRST='If this session already works in a worktree, call ExitWorktree with {"action": "keep"} first.'
+
+# True only when a directory cannot be created under $1 because the file system is read-only.
+# Any other failure is "no": the normal path then runs and reports its own error.
+_dir_is_readonly() {
+  local probe
+  if probe="$(LC_ALL=C mktemp -d "$1/.soleur-probe.XXXXXX" 2>&1)"; then
+    rmdir "$probe" 2>/dev/null || true
+    return 1
+  fi
+  [[ "$probe" == *"Read-only file system"* ]]
+}
+
+# Is `<git-common-dir>/worktrees` read-only? A repository without worktrees has no such directory;
+# creating it is the probe then.
+_worktree_admin_readonly() {
+  local common admin err
+  common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  admin="$common/worktrees"
+  if [[ ! -d "$admin" ]]; then
+    if err="$(LC_ALL=C mkdir "$admin" 2>&1)"; then
+      rmdir "$admin" 2>/dev/null || true
+      return 1
+    fi
+    if [[ ! -d "$admin" ]]; then
+      [[ "$err" == *"Read-only file system"* ]]
+      return
+    fi
+  fi
+  _dir_is_readonly "$admin"
+}
+
 # Emit path-free unresolved-root telemetry marker + CPO-aligned path-free stdout
 # remedy + detailed stderr.
 _emit_root_unresolved() {
@@ -891,7 +929,26 @@ _emit_root_unresolved() {
   echo "SOLEUR_WORKTREE_ROOT_UNRESOLVED reason=$reason_safe verb=$verb_safe mode=$mode"
   case "$reason" in
     mainworktree-unpinned)
-      echo "Remedy: non-bare linked worktree has no pinned main checkout (common after upgrade or raw git worktree add / external worktree creation); run 'git config soleur.mainworktree <abs-path-to-main-checkout>', run worktree-manager create once from the main checkout, or if .git/config is masked/read-only run commands from the main checkout."
+      if _worktree_admin_readonly; then
+        case "$verb_raw" in
+          create|feature|feat|switch|go)
+            echo "Remedy: $_WT_EXIT_FIRST Then run the same command from the main checkout."
+            ;;
+          adopt)
+            echo "Remedy: run 'adopt <branch> <create|feature> <main-checkout>' here again. The last argument is the absolute path of this repository's main checkout."
+            ;;
+          copy-env|env)
+            echo "Remedy: run 'adopt <branch> create <main-checkout>' here instead. It copies the environment files too."
+            ;;
+          *)
+            # In degraded mode the verb still runs, so there is nothing to remedy.
+            [[ "$mode" != "refused" ]] \
+              || echo "Remedy: '$verb_safe' works only from the main checkout. To go on working in this worktree, it is not needed."
+            ;;
+        esac
+      else
+        echo "Remedy: non-bare linked worktree has no pinned main checkout (common after upgrade or raw git worktree add / external worktree creation); run 'git config soleur.mainworktree <abs-path-to-main-checkout>', run worktree-manager create once from the main checkout, or if .git/config is masked/read-only run commands from the main checkout."
+      fi
       ;;
     mainworktree-pin-invalid)
       echo "Remedy: soleur.mainworktree in shared git config does not point to this repository's main checkout; update it with 'git config soleur.mainworktree <abs-path-to-main-checkout>'."
@@ -951,7 +1008,7 @@ _validate_shared_worktree_dir() {
   fi
   _strip_trailing_slashes_to_var "$WORKTREE_DIR"
   w_clean="$_STRIPPED_PATH"
-  if [[ "$w_clean" != "$s_phys/.worktrees" ]]; then
+  if [[ "$w_clean" != "$s_phys/$_WT_PARENT" ]]; then
     _emit_containment_refused worktree-dir-mismatch "$op" "$w_clean"
     return 1
   fi
@@ -969,13 +1026,13 @@ _validate_shared_worktree_dir() {
       _emit_containment_refused worktree-dir-mountpoint "$op" "$w_clean"
       return 1
     fi
-    if ! w_phys="$(_canon_existing_dir "$w_clean")" || [[ "$w_phys" != "$s_phys/.worktrees" ]]; then
+    if ! w_phys="$(_canon_existing_dir "$w_clean")" || [[ "$w_phys" != "$s_phys/$_WT_PARENT" ]]; then
       _emit_containment_refused worktree-dir-canon-mismatch "$op" "$w_clean"
       return 1
     fi
   fi
   _VALIDATED_SHARED_PHYS="$s_phys"
-  _VALIDATED_WORKTREE_DIR_PHYS="$s_phys/.worktrees"
+  _VALIDATED_WORKTREE_DIR_PHYS="$s_phys/$_WT_PARENT"
   return 0
 }
 
@@ -1026,7 +1083,9 @@ _validate_worktree_child_path() {
       _emit_containment_refused candidate-not-dir "$op" "$c_clean"
       return 1
     fi
-    if _is_mountpoint_node "$c_clean"; then
+    # The sandbox binds the directory a session works in, so an adopted worktree is a mountpoint there.
+    # The check protects recursive deletion, and adopt deletes nothing.
+    if [[ "$_WT_ADOPTING" != "true" ]] && _is_mountpoint_node "$c_clean"; then
       _emit_containment_refused candidate-mountpoint "$op" "$c_clean"
       return 1
     fi
@@ -1393,7 +1452,9 @@ if [[ "$SHARED_ROOT_STATE" != "resolved" && ( "${BASH_SOURCE[0]}" == "${0}" || "
         _emit_root_unresolved "$_INIT_CLI_VERB" degraded
       fi
       ;;
-    draft-pr)
+    draft-pr|adopt|create|feature|feat)
+      # create and feature refuse by themselves, after a check that needs their argument (_inside_worktree_of).
+      # adopt takes the main checkout as an argument and validates it as the pin is validated.
       # draft-pr operates strictly on LOCAL_ROOT (current branch + remote/gh); it never reads or
       # writes SHARED_ROOT, .worktrees/, .gitignore, or .env*. Allow it on unpinned/invalid-pin
       # linked worktrees when LOCAL_ROOT is valid, while still failing closed on git-discovery faults.
@@ -1406,6 +1467,11 @@ if [[ "$SHARED_ROOT_STATE" != "resolved" && ( "${BASH_SOURCE[0]}" == "${0}" || "
       ;;
     *)
       if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+        # No cleanup can finish in this sandbox, so a session inside a worktree need not leave it to be told that.
+        if [[ "$_INIT_CLI_VERB" =~ ^(cleanup|clean|cleanup-merged)$ ]] && _worktree_admin_readonly; then
+          echo "SOLEUR_WORKTREE_CLEANUP_SKIPPED reason=admin-readonly"
+          exit 0
+        fi
         _emit_root_unresolved "$_INIT_CLI_VERB" refused
       fi
       exit 1
@@ -2189,6 +2255,335 @@ _acquire_worktree_lease() {
   return 0
 }
 
+# ---------------------------------------------------------------------------
+# Read-only worktree admin directory (ADR-099 addendum, #14551)
+#
+# From CLI 2.1.323 the Claude Code sandbox mounts `<git-common-dir>/worktrees` read-only. In there
+# `git worktree add` always fails, and so does a commit in a worktree that the session did not start
+# in or enter. The built-in EnterWorktree tool does both from outside the sandbox. So the script
+# prepares the branch, prints SOLEUR_WORKTREE_ENTER_REQUIRED and exits 75; `adopt` finishes the job
+# from inside. The STATE is probed, never a version: this script also runs with older CLIs and
+# outside any sandbox, where nothing changes.
+# ---------------------------------------------------------------------------
+_WT_ENTER_REQUIRED_RC=75
+
+# Is the admin directory of the existing worktree $1 read-only, i.e. would a commit in it fail?
+_worktree_needs_enter() {
+  local git_dir
+  git_dir="$(git -C "$1" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || return 1
+  _dir_is_readonly "$git_dir"
+}
+
+# Print the path of the registered worktree that holds branch $1. Returns 1 when there is none.
+_worktree_path_of_branch() {
+  local rec path="" found=""
+  local -a _recs=()
+  _read_output _recs '' git worktree list --porcelain -z 2>/dev/null || return 1
+  for rec in "${_recs[@]}"; do
+    case "$rec" in
+      "worktree "*) path="${rec#worktree }" ;;
+      "branch refs/heads/$1") found="$path"; break ;;
+    esac
+  done
+  [[ -n "$found" ]] || return 1
+  printf '%s' "$found"
+}
+
+# Set _LINKED_WORKTREES to the physical paths of the registered worktrees that exist, and _LINKED_BRANCHES to
+# their branches (empty when detached). git lists the main checkout first, and not always with its real path
+# (--separate-git-dir), so it is left out by position.
+_load_linked_worktrees() {
+  local rec path="" seen=0
+  local -a _recs=()
+  _LINKED_WORKTREES=()
+  _LINKED_BRANCHES=()
+  _read_output _recs '' git worktree list --porcelain -z 2>/dev/null || return 1
+  for rec in "${_recs[@]}"; do
+    case "$rec" in
+      "worktree "*)
+        seen=$((seen + 1))
+        path=""
+        if (( seen > 1 )) && path="$(_canon_existing_dir "${rec#worktree }")"; then
+          _LINKED_WORKTREES+=("$path")
+          _LINKED_BRANCHES+=("")
+        fi
+        ;;
+      "branch refs/heads/"*)
+        [[ -z "$path" ]] || _LINKED_BRANCHES[-1]="${rec#branch refs/heads/}"
+        ;;
+    esac
+  done
+}
+
+# Print the path of the linked worktree that holds branch $1, else, unless $2 is "branch", of the one whose
+# directory has that name. Returns 1 when there is none.
+_find_linked_worktree() {
+  local i name
+  _load_linked_worktrees || return 1
+  for i in "${!_LINKED_WORKTREES[@]}"; do
+    if [[ "${_LINKED_BRANCHES[$i]}" == "$1" ]]; then
+      printf '%s' "${_LINKED_WORKTREES[$i]}"
+      return 0
+    fi
+  done
+  [[ "${2:-}" != "branch" ]] || return 1
+  name="$(_safe_worktree_name "$1")"
+  for i in "${!_LINKED_WORKTREES[@]}"; do
+    if [[ "${_LINKED_WORKTREES[$i]##*/}" == "$name" ]]; then
+      printf '%s' "${_LINKED_WORKTREES[$i]}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# The containment checks compare a path with one parent directory. Make that .claude/worktrees when $1 is in it.
+_use_worktree_parent_of() {
+  if [[ "$1" == "$SHARED_ROOT/.claude/worktrees/"* ]]; then
+    _WT_PARENT=".claude/worktrees"
+  fi
+  WORKTREE_DIR="$SHARED_ROOT/$_WT_PARENT"
+}
+
+# Hand over to EnterWorktree and stop. $1 "name" or "path", $2 its value, $3 the branch, $4 what
+# `adopt` has to do ("create" or "feature"), or empty when the worktree is already set up.
+_exit_enter_required() {
+  local kind="$1" value="$2" branch="$3" adopt_kind="$4" step=4
+  # The main checkout names itself in the shared config where it can, so that later commands in
+  # the linked worktree find it. Where it cannot, `adopt` gets it as an argument.
+  _pin_shared_mainworktree
+  # A path is printed as it is, minus control characters: EnterWorktree needs the exact one.
+  value="${value//[[:cntrl:]]/_}"
+  echo "SOLEUR_WORKTREE_ENTER_REQUIRED $kind=$value branch=$(_sanitize_marker_field "$branch")"
+  echo "This session's sandbox keeps .git/worktrees read-only, so git cannot do this step. Next:"
+  echo "  1. $_WT_EXIT_FIRST"
+  # EnterWorktree refuses a worktree that is the shell's current directory.
+  printf '  2. In Bash, go to the workspace root: cd %q\n' "$SHARED_ROOT"
+  echo "  3. Call the EnterWorktree tool with {\"$kind\": \"$value\"}"
+  if [[ -n "$adopt_kind" ]]; then
+    printf '  4. In Bash: bash %q --yes adopt %q %s %q\n' \
+      "$SCRIPT_DIR/worktree-manager.sh" "$branch" "$adopt_kind" "$SHARED_ROOT"
+    step=5
+  fi
+  echo "  $step. Work in the directory that EnterWorktree printed. Do not commit on the main checkout."
+  exit "$_WT_ENTER_REQUIRED_RC"
+}
+
+# True when the server of a hosted session lets EnterWorktree into $1: directly in one of the two directories, and an
+# absolute path in its .git file (apps/web-platform/server/worktree-tools.ts).
+_hosted_can_enter() {
+  case "$(dirname -- "$1")" in
+    "$SHARED_ROOT/.worktrees" | "$SHARED_ROOT/.claude/worktrees") ;;
+    *) return 1 ;;
+  esac
+  [[ -f "$1/.git" && "$(head -c 9 -- "$1/.git")" == "gitdir: /" ]]
+}
+
+# Hand over to a worktree that exists already. $1 path, $2 branch, $3 adopt kind or empty, $4 lease call site.
+_handover_to_path() {
+  local key
+  key="$(basename -- "$1")"
+  echo "Worktree already exists: ${1//[[:cntrl:]]/_}"
+  # Read before this call takes the lease. Without the lease library every worktree reads as leased.
+  if [[ "$_SS_LIB_MISSING" != "true" ]] && is_lease_active "$key"; then
+    echo "Warning: it has an active lease, so another session may be working there. If that was not you, check with 'git status' there before you change files."
+  fi
+  _acquire_worktree_lease "$key" "$4" notrap || true
+  if ! _hosted_can_enter "$1"; then
+    echo "Note: a hosted session cannot enter this worktree. If step 3 is refused, nothing is lost: create a worktree under a new name with this script, run 'git merge $(printf %q "$2")' in it and copy the uncommitted files from the path above."
+  fi
+  _exit_enter_required path "$1" "$2" "$3"
+}
+
+# True when the main checkout is unknown but this session is already in the linked worktree that holds branch $1.
+# Nothing is left to do then. $2 lease call site.
+_inside_worktree_of() {
+  [[ "$SHARED_ROOT_STATE" != "resolved" && -n "$LOCAL_ROOT" && -n "$1" ]] || return 1
+  [[ "$(git symbolic-ref --quiet --short HEAD 2>/dev/null)" == "$1" ]] || return 1
+  echo "Worktree already exists: $LOCAL_ROOT (this session is in it)"
+  _acquire_worktree_lease "$(basename -- "$LOCAL_ROOT")" "$2" notrap || true
+}
+
+# True when a linked worktree other than $2 holds branch $1; names it. Exits when the main checkout holds it.
+# $3 lease call site.
+_held_elsewhere() {
+  local path
+  if [[ "$IS_BARE" != "true" && ! -d "$2" ]] \
+    && [[ "$(git -C "$SHARED_ROOT" symbolic-ref --quiet --short HEAD 2>/dev/null)" == "$1" ]]; then
+    echo -e "${RED}Error: '$1' is checked out in the main checkout: $SHARED_ROOT. Switch that to another branch first, or use another name.${NC}" >&2
+    exit 1
+  fi
+  path="$(_find_linked_worktree "$1" branch)" || return 1
+  [[ "$path" != "$2" ]] || return 1
+  echo -e "${YELLOW}Worktree already exists: $path${NC}"
+  if [[ "$path" == "$LOCAL_ROOT" ]]; then
+    echo "This session is in it."
+  else
+    echo -e "${BLUE}cd $path${NC}"
+  fi
+  _acquire_worktree_lease "$(basename -- "$path")" "$3" notrap || true
+}
+
+# A worktree that exists already but cannot be committed in from here. Returns when there is none.
+# $1 branch, $2 adopt kind.
+_handover_existing() {
+  local branch="$1" path
+  if path="$(_worktree_path_of_branch "$branch")" && _worktree_needs_enter "$path"; then
+    _handover_to_path "$path" "$branch" "" enter-reentry
+  fi
+  # Entered before, but not adopted: EnterWorktree's own branch is still checked out there.
+  if path="$(_worktree_path_of_branch "worktree-$branch")" \
+    && [[ "$(basename -- "$path")" == "$branch" ]]; then
+    if _worktree_needs_enter "$path"; then
+      _handover_to_path "$path" "$branch" "$2" enter-reentry
+    fi
+    # This session is in it: only `adopt` is left to do.
+    if [[ "$path" == "$LOCAL_ROOT" ]]; then
+      adopt_worktree "$branch" "$2" "$SHARED_ROOT"
+      exit 0
+    fi
+  fi
+}
+
+# Hide the pattern $1 from `git status` through info/exclude. A changed .gitignore in the main checkout
+# would stop later pulls there.
+_exclude_locally() {
+  local common file
+  common="$(git rev-parse --path-format=absolute --git-common-dir)" || return 1
+  case "$common" in /?*) ;; *) return 1 ;; esac
+  file="$common/info/exclude"
+  [[ ! -L "$common/info" && ! -L "$file" && ( ! -e "$file" || -f "$file" ) ]] || return 1
+  if grep -qxF -- "$1" "$file" 2>/dev/null; then
+    return 0
+  fi
+  mkdir -p -- "$common/info" || return 1
+  if [[ -s "$file" && -n "$(tail -c 1 -- "$file")" ]]; then
+    echo >> "$file" || return 1
+  fi
+  printf '%s\n' "$1" >> "$file"
+}
+
+# A new worktree. $1 branch, $2 the branch it starts from, $3 adopt kind.
+_handover_new() {
+  local branch="$1" BASE_REF TRACK_FLAG ahead
+  # EnterWorktree accepts these characters and at most 64 of them. A slash is legal there but nests
+  # the directory, and the lease and cleanup look up its last part only.
+  if [[ ! "$branch" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+    echo -e "${RED}Error: '$branch' cannot be used here: this sandbox needs a name of at most 64 letters, digits, dots, dashes and underscores. Use a shorter name without a slash, for example 'fix-login'.${NC}" >&2
+    exit 1
+  fi
+  if ! git -C "$SHARED_ROOT" check-ignore -q ".claude/worktrees/$branch" 2>/dev/null; then
+    _exclude_locally '.claude/worktrees/' \
+      || headless_or_stderr warn "could not add .claude/worktrees/ to .git/info/exclude; it will show as untracked"
+  fi
+  resolve_base_ref "$2"
+  _acquire_worktree_lease "$branch" "$3" trap || true
+  # heal_stale_branch ran before this and deletes a branch without commits of its own. So a branch that is
+  # still here normally holds work: keep it, and say so.
+  if git show-ref --verify --quiet "refs/heads/$branch"; then
+    ahead="$(git rev-list --count "$BASE_REF..refs/heads/$branch" 2>/dev/null)" || ahead="an unknown number of"
+    echo "Branch '$branch' already exists and is $ahead commit(s) ahead of $BASE_REF. It is used as it is; '$2' is not used as its base."
+  else
+    # --no-track: see fetch_origin_branch_base.
+    git branch --no-track -- "$branch" "$BASE_REF"
+  fi
+  _exit_enter_required name "$branch" "$branch" "$3"
+}
+
+# Finish a worktree that EnterWorktree created: put it on the prepared branch, then furnish it the
+# way create and feature do. Runs inside that worktree.
+# $1 branch, $2 "create" or "feature", $3 the main checkout (needed when the shared config names none).
+adopt_worktree() {
+  local branch="${1:-}" kind="${2:-create}" main_arg="${3:-}" common current placeholder main_phys extra ref
+  local -a known=()
+  if [[ -z "$branch" || "$branch" == -* || ( "$kind" != "create" && "$kind" != "feature" ) ]]; then
+    echo -e "${RED}Usage: worktree-manager.sh adopt <branch> [create|feature] [main-checkout]${NC}" >&2
+    exit 1
+  fi
+  if [[ -z "$LOCAL_ROOT" || "$LOCAL_ROOT" == "$SHARED_ROOT" ]]; then
+    echo -e "${RED}Error: adopt runs inside the worktree that EnterWorktree created, not in the main checkout.${NC}" >&2
+    exit 1
+  fi
+  if [[ "$SHARED_ROOT_STATE" != "resolved" ]]; then
+    common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || common=""
+    if ! common="$(_canon_existing_dir "$common")" \
+      || ! main_phys="$(_validate_mainworktree_pin "$main_arg" "$common" "$LOCAL_ROOT")"; then
+      _emit_root_unresolved adopt refused
+      exit 1
+    fi
+    SHARED_ROOT="$main_phys"
+    SHARED_ROOT_KIND="main-checkout"
+    SHARED_ROOT_STATE="resolved"
+  fi
+  _use_worktree_parent_of "$LOCAL_ROOT"
+  _WT_ADOPTING=true
+  _validate_worktree_child_path adopt "$LOCAL_ROOT" existing || exit 1
+
+  current="$(git symbolic-ref --quiet --short HEAD || true)"
+  placeholder="worktree-$(basename -- "$LOCAL_ROOT")"
+  if ! git show-ref --verify --quiet "refs/heads/$branch"; then
+    if [[ "$current" != "$placeholder" || "$placeholder" != "worktree-$branch" ]]; then
+      echo -e "${RED}Error: branch '$branch' does not exist. Run create or feature first.${NC}" >&2
+      exit 1
+    fi
+    # EnterWorktree was called before create or feature: the branch starts where that worktree is.
+    git branch --no-track -- "$branch" "refs/heads/$placeholder"
+    echo "Created '$branch' from '$placeholder'."
+  fi
+  if [[ "$current" != "$branch" ]]; then
+    # Only EnterWorktree's own branch may be replaced: any other one is somebody's work.
+    if [[ "$current" != "$placeholder" ]]; then
+      echo -e "${RED}Refusing: $LOCAL_ROOT holds branch '${current:-detached}', not '$placeholder'.${NC}" >&2
+      exit 1
+    fi
+    # Commits made before adopt must not stay behind on the placeholder. Only the default branch counts as a
+    # place that has them: a push under any other name does not bring them to the prepared branch.
+    # What the placeholder started from is not such a commit. Only a reflog entry that says so names it: that
+    # entry can be expired or missing, and then the oldest one is the user's own first commit.
+    for ref in "refs/heads/$branch" refs/remotes/origin/HEAD refs/remotes/origin/main refs/remotes/origin/master; do
+      if git rev-parse --verify --quiet "$ref^{commit}" >/dev/null; then known+=("$ref"); fi
+    done
+    ref="$(git log -g --format='%H %gs' "refs/heads/$placeholder" 2>/dev/null | tail -n 1)" || ref=""
+    if [[ "$ref" == *" branch: Created from "* || "$ref" == *" branch: Reset to "* ]]; then ref="${ref%% *}"; else ref=""; fi
+    [[ -z "$ref" ]] || known+=("$ref")
+    extra="$(git rev-list --count "refs/heads/$placeholder" --not "${known[@]}")"
+    if (( extra > 0 )); then
+      if ! git merge-base --is-ancestor "refs/heads/$branch" "refs/heads/$placeholder"; then
+        echo -e "${RED}Refusing: '$placeholder' has $extra commit(s) that '$branch' does not have, and '$branch' has moved on. Nothing was changed.${NC}" >&2
+        echo "Commit your open changes, run 'git switch --no-overwrite-ignore $branch' and 'git merge $placeholder' here, then run adopt again." >&2
+        exit 1
+      fi
+      # Moving the branch before the switch leaves every file as it is. git refuses when another worktree holds it.
+      git branch --no-track -f -- "$branch" "refs/heads/$placeholder"
+      echo "Moved $extra commit(s) from '$placeholder' to '$branch'."
+    fi
+    # An ignored file of the user that the prepared branch tracks stops the switch instead of being replaced.
+    git switch --no-overwrite-ignore "$branch"
+    # -d, not -D: git keeps a placeholder that it does not see as merged.
+    git branch -d -- "$placeholder" >/dev/null 2>&1 || true
+  fi
+  _acquire_worktree_lease "$(basename -- "$LOCAL_ROOT")" adopt notrap || true
+  if ! ensure_worktree_identity "$LOCAL_ROOT"; then
+    echo -e "${RED}Cannot finish worktree — git identity could not be set (see SOLEUR_GIT_LOCK_IDENTITY_WEDGED above).${NC}" >&2
+    exit 1
+  fi
+  if [[ "$kind" == "feature" ]]; then
+    _furnish_feature_worktree "$LOCAL_ROOT" "$branch"
+  else
+    _furnish_worktree "$LOCAL_ROOT"
+  fi
+  echo -e "${GREEN}✓ Worktree ready: $LOCAL_ROOT on $branch${NC}"
+}
+
+# Environment files and dependencies. $1 worktree path.
+_furnish_worktree() {
+  # In a sandbox an environment file can be masked; the worktree is usable without it.
+  if ! copy_env_files "$1" && [[ "$_WT_ADOPTING" != "true" ]]; then
+    exit 1
+  fi
+  install_deps "$1"
+}
+
 # Resolve the base ref to use for `git worktree add` based on whether the
 # operator passed --update-local-main. Sets globals BASE_REF and TRACK_FLAG.
 # Used by create_worktree() and create_for_feature() — both call sites need
@@ -2287,7 +2682,7 @@ copy_env_files() {
     fi
   done
 
-  local copied=0
+  local copied=0 backup n
   for env_file in "${env_files[@]}"; do
     # Revalidate worktree containment immediately before each copy.
     _validate_worktree_child_path copy-env "$worktree_path" existing || return 1
@@ -2313,11 +2708,32 @@ copy_env_files() {
     fi
 
     if [[ -f "$dest" ]]; then
-      echo -e "  ${YELLOW}⚠️  $env_file already exists, backing up to ${env_file}.backup${NC}"
-      cp -- "$dest" "${dest}.backup"
+      if cmp -s -- "$source" "$dest"; then
+        echo -e "  ${GREEN}✓ $env_file is already the same${NC}"
+        continue
+      fi
+      # Never replace a backup that holds something else: it can be the only copy.
+      backup="${dest}.backup"
+      n=0
+      while [[ -e "$backup" || -L "$backup" ]] && ! cmp -s -- "$dest" "$backup"; do
+        n=$((n + 1))
+        backup="${dest}.backup.$n"
+      done
+      if [[ -L "$backup" ]]; then
+        _emit_containment_refused env-symlink-or-nonregular copy-env "$backup"
+        return 1
+      fi
+      # A backup holds secrets like its original, and a project's .gitignore often names only `.env`.
+      if ! git -C "$_VALIDATED_CHILD_PHYS" check-ignore -q -- "${backup##*/}" 2>/dev/null; then
+        _exclude_locally '.env*.backup*' \
+          || headless_or_stderr warn "could not add .env*.backup* to .git/info/exclude; do not commit ${backup##*/}"
+      fi
+      echo -e "  ${YELLOW}⚠️  $env_file already exists, backing up to ${backup##*/}${NC}"
+      # `set -e` is off here: every caller runs this function in a condition.
+      cp -- "$dest" "$backup" || return 1
     fi
 
-    cp -- "$source" "$dest"
+    cp -- "$source" "$dest" || return 1
     echo -e "  ${GREEN}✓ Copied $env_file${NC}"
     copied=$((copied + 1))
   done
@@ -2797,6 +3213,9 @@ heal_stale_branch() {
 
 # Create a new worktree
 create_worktree() {
+  if _inside_worktree_of "${1:-}" create-reentry; then
+    return 0
+  fi
   _require_resolved_shared_root create || exit 1
   local branch_name="${1:-}"
   local from_branch="${2:-main}"
@@ -2825,6 +3244,11 @@ create_worktree() {
   # or heal_stale_branch touch anything on disk.
   _validate_worktree_child_path create "$worktree_path" creatable || exit 1
   worktree_path="$_VALIDATED_CHILD_PHYS"
+
+  _handover_existing "$branch_name" create
+  if _held_elsewhere "$branch_name" "$worktree_path" create-reentry; then
+    return 0
+  fi
 
   # Check if worktree already exists
   if [[ -d "$worktree_path" ]]; then
@@ -2886,6 +3310,10 @@ create_worktree() {
   _validate_worktree_child_path create "$worktree_path" creatable || exit 1
   worktree_path="$_VALIDATED_CHILD_PHYS"
 
+  if _worktree_admin_readonly; then
+    _handover_new "$branch_name" "$from_branch" create
+  fi
+
   # Create worktree directory and update shared-root .gitignore
   mkdir -p -- "$_VALIDATED_WORKTREE_DIR_PHYS"
   ensure_gitignore || exit 1
@@ -2923,11 +3351,7 @@ create_worktree() {
     exit 1
   fi
 
-  # Copy environment files
-  copy_env_files "$worktree_path" || exit 1
-
-  # Install dependencies
-  install_deps "$worktree_path"
+  _furnish_worktree "$worktree_path"
 
   echo -e "${GREEN}✓ Worktree created successfully!${NC}"
   echo -e "${BLUE}Worktree leased; release on session exit.${NC}"
@@ -2937,9 +3361,46 @@ create_worktree() {
   echo ""
 }
 
+# Spec directory, environment files, dependencies and first push of a feature worktree. Shared by
+# create_for_feature and adopt_worktree. $1 worktree path, $2 branch.
+_furnish_feature_worktree() {
+  local worktree_path="$1" branch_name="$2" safe_branch spec_dir
+  safe_branch="$(_safe_worktree_name "$branch_name")"
+
+  # Create spec directory inside the worktree so it's tracked on the feature branch
+  if [[ -d "$worktree_path/knowledge-base" && ! -L "$worktree_path/knowledge-base" ]]; then
+    _validate_worktree_child_path feature "$worktree_path" existing || exit 1
+    worktree_path="$_VALIDATED_CHILD_PHYS"
+    spec_dir="$worktree_path/knowledge-base/project/specs/$safe_branch"
+    if ! _has_symlink_or_mountpoint_under "$worktree_path" "knowledge-base/project/specs/$safe_branch"; then
+      mkdir -p -- "$spec_dir"
+      echo -e "${GREEN}Created spec directory: $spec_dir${NC}"
+    else
+      _emit_containment_refused candidate-symlink feature "$spec_dir"
+      exit 1
+    fi
+  fi
+
+  _furnish_worktree "$worktree_path"
+
+  local push_ok=true
+  if ! git -C "$worktree_path" push -u origin "$branch_name" 2>/dev/null; then
+    push_ok=false
+  elif [[ -z "$(git -C "$worktree_path" ls-remote --heads origin "$branch_name" 2>/dev/null)" ]]; then
+    push_ok=false
+  fi
+  if [[ "$push_ok" == "false" ]]; then
+    echo "SOLEUR_FEATURE_PUSH_FAILED branch=$branch_name"
+    headless_or_stderr warn "git push -u origin $branch_name failed; branch is local-only and may be reaped after the lease expires. Run \`git push -u origin $branch_name\` once network is available."
+  fi
+}
+
 # Create a worktree for a feature with spec directory
 # Simplified version: no prompts, just creates everything
 create_for_feature() {
+  if _inside_worktree_of "feat-${1:-}" feature-reentry; then
+    return 0
+  fi
   _require_resolved_shared_root feature || exit 1
   local name="${1:-}"
   local from_branch="${2:-main}"
@@ -2969,6 +3430,11 @@ create_for_feature() {
   worktree_path="$_VALIDATED_CHILD_PHYS"
   local spec_dir="$worktree_path/knowledge-base/project/specs/$safe_branch"
 
+  _handover_existing "$branch_name" feature
+  if _held_elsewhere "$branch_name" "$worktree_path" feature-reentry; then
+    return 0
+  fi
+
   # Check if worktree already exists
   if [[ -d "$worktree_path" ]]; then
     echo -e "${YELLOW}Worktree already exists: $worktree_path${NC}"
@@ -2996,6 +3462,10 @@ create_for_feature() {
   _validate_worktree_child_path feature "$worktree_path" creatable || exit 1
   worktree_path="$_VALIDATED_CHILD_PHYS"
   spec_dir="$worktree_path/knowledge-base/project/specs/$safe_branch"
+
+  if _worktree_admin_readonly; then
+    _handover_new "$branch_name" "$from_branch" feature
+  fi
 
   # Ensure directories exist
   mkdir -p -- "$_VALIDATED_WORKTREE_DIR_PHYS"
@@ -3040,36 +3510,7 @@ create_for_feature() {
     exit 1
   fi
 
-  # Create spec directory inside the worktree so it's tracked on the feature branch
-  if [[ -d "$worktree_path/knowledge-base" && ! -L "$worktree_path/knowledge-base" ]]; then
-    _validate_worktree_child_path feature "$worktree_path" existing || exit 1
-    worktree_path="$_VALIDATED_CHILD_PHYS"
-    spec_dir="$worktree_path/knowledge-base/project/specs/$safe_branch"
-    if ! _has_symlink_or_mountpoint_under "$worktree_path" "knowledge-base/project/specs/$safe_branch"; then
-      mkdir -p -- "$spec_dir"
-      echo -e "${GREEN}Created spec directory: $spec_dir${NC}"
-    else
-      _emit_containment_refused candidate-symlink feature "$spec_dir"
-      exit 1
-    fi
-  fi
-
-  # Copy environment files
-  copy_env_files "$worktree_path" || exit 1
-
-  # Install dependencies
-  install_deps "$worktree_path"
-
-  local push_ok=true
-  if ! git -C "$worktree_path" push -u origin "$branch_name" 2>/dev/null; then
-    push_ok=false
-  elif [[ -z "$(git -C "$worktree_path" ls-remote --heads origin "$branch_name" 2>/dev/null)" ]]; then
-    push_ok=false
-  fi
-  if [[ "$push_ok" == "false" ]]; then
-    echo "SOLEUR_FEATURE_PUSH_FAILED branch=$branch_name"
-    headless_or_stderr warn "git push -u origin $branch_name failed; branch is local-only and may be reaped after the lease expires. Run \`git push -u origin $branch_name\` once network is available."
-  fi
+  _furnish_feature_worktree "$worktree_path" "$branch_name"
 
   echo ""
   echo -e "${GREEN}Feature setup complete!${NC}"
@@ -3103,10 +3544,8 @@ list_worktrees() {
   _validate_shared_worktree_dir list || return 1
 
   local count=0
-  if [[ ! -d "$_VALIDATED_WORKTREE_DIR_PHYS" ]]; then
-    echo -e "${YELLOW}No worktrees found${NC}"
-  else
-    local worktree_path worktree_name wt_branch wt_phys
+  local worktree_path worktree_name wt_branch wt_phys
+  if [[ -d "$_VALIDATED_WORKTREE_DIR_PHYS" ]]; then
     for worktree_path in "$_VALIDATED_WORKTREE_DIR_PHYS"/*; do
       [[ -e "$worktree_path" || -L "$worktree_path" ]] || continue
       if [[ -L "$worktree_path" ]]; then
@@ -3127,13 +3566,27 @@ list_worktrees() {
         fi
       fi
     done
+  fi
 
-    if [[ $count -eq 0 ]]; then
-      echo -e "${YELLOW}No worktrees found${NC}"
+  # Worktrees that git knows in any other place, with their path.
+  _load_linked_worktrees || headless_or_stderr warn "'git worktree list' failed; only .worktrees is listed"
+  for worktree_path in "${_LINKED_WORKTREES[@]}"; do
+    [[ "${worktree_path%/*}" != "$_VALIDATED_WORKTREE_DIR_PHYS" ]] || continue
+    count=$((count + 1))
+    worktree_name="$(basename -- "$worktree_path")"
+    wt_branch="$(git -C "$worktree_path" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")"
+    if [[ "$LOCAL_ROOT" == "$worktree_path" ]]; then
+      echo -e "${GREEN}✓ $worktree_name${NC} (current) → branch: $wt_branch ($worktree_path)"
     else
-      echo ""
-      echo -e "${BLUE}Total: $count worktree(s)${NC}"
+      echo -e "  $worktree_name → branch: $wt_branch ($worktree_path)"
     fi
+  done
+
+  if [[ $count -eq 0 ]]; then
+    echo -e "${YELLOW}No worktrees found${NC}"
+  else
+    echo ""
+    echo -e "${BLUE}Total: $count worktree(s)${NC}"
   fi
 
   echo ""
@@ -3198,18 +3651,23 @@ switch_worktree() {
     fi
     worktree_path="$_leg_phys"
     _legacy_nested=true
-    headless_or_stderr warn "entering LEGACY NESTED worktree at $worktree_path — migrate it per git-worktree SKILL.md §Sharp Edges; it is invisible to list/copy-env until moved"
+    headless_or_stderr warn "entering LEGACY NESTED worktree at $worktree_path — migrate it per git-worktree SKILL.md §Sharp Edges; copy-env refuses it until moved"
   fi
 
   if [[ "$_legacy_nested" != "true" ]]; then
-    if [[ ! -e "$worktree_path" && ! -L "$worktree_path" ]]; then
+    if [[ -e "$worktree_path" || -L "$worktree_path" ]]; then
+      _validate_worktree_child_path switch "$worktree_path" existing || exit 1
+      worktree_path="$_VALIDATED_CHILD_PHYS"
+    elif ! worktree_path="$(_find_linked_worktree "$worktree_name")"; then
       echo -e "${RED}Error: Worktree not found: $worktree_name${NC}"
       echo ""
       list_worktrees
       exit 1
     fi
-    _validate_worktree_child_path switch "$worktree_path" existing || exit 1
-    worktree_path="$_VALIDATED_CHILD_PHYS"
+  fi
+
+  if _worktree_needs_enter "$worktree_path"; then
+    _handover_to_path "$worktree_path" "$(git -C "$worktree_path" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)" "" switch
   fi
 
   _acquire_worktree_lease "$(basename -- "$worktree_path")" switch notrap || true
@@ -3228,7 +3686,7 @@ copy_env_to_worktree() {
 
   if [[ -z "$worktree_name" ]]; then
     # Detect current worktree via canonical physical LOCAL_ROOT (works from subdirs too).
-    if [[ -n "$LOCAL_ROOT" && "$LOCAL_ROOT" == "$_VALIDATED_WORKTREE_DIR_PHYS/"* ]]; then
+    if [[ "$LOCAL_ROOT" == "$_VALIDATED_WORKTREE_DIR_PHYS/"* || "$LOCAL_ROOT" == "$SHARED_ROOT/.claude/worktrees/"* ]]; then
       worktree_path="$LOCAL_ROOT"
       worktree_name="$(basename -- "$worktree_path")"
       echo -e "${BLUE}Detected current worktree: $worktree_name${NC}"
@@ -3241,13 +3699,15 @@ copy_env_to_worktree() {
   else
     worktree_path="$_VALIDATED_WORKTREE_DIR_PHYS/$(_safe_worktree_name "$worktree_name")"
 
-    if [[ ! -e "$worktree_path" && ! -L "$worktree_path" ]]; then
+    if [[ ! -e "$worktree_path" && ! -L "$worktree_path" ]] \
+      && ! worktree_path="$(_find_linked_worktree "$worktree_name")"; then
       echo -e "${RED}Error: Worktree not found: $worktree_name${NC}"
       list_worktrees
       return 1
     fi
   fi
 
+  _use_worktree_parent_of "$worktree_path"
   copy_env_files "$worktree_path" || return 1
   echo ""
 }
@@ -3259,6 +3719,13 @@ cleanup_worktrees() {
 
   if [[ ! -d "$_VALIDATED_WORKTREE_DIR_PHYS" ]]; then
     echo -e "${YELLOW}No worktrees to clean up${NC}"
+    return 0
+  fi
+
+  # Every arm below ends in `git worktree remove`, which cannot finish in this sandbox but may have
+  # deleted files or archived specs by then. So skip before the first write.
+  if _worktree_admin_readonly; then
+    echo "SOLEUR_WORKTREE_CLEANUP_SKIPPED reason=admin-readonly"
     return 0
   fi
 
@@ -4100,6 +4567,14 @@ cleanup_merged_worktrees() {
   sweep_orphan_scratch_dirs \
     || headless_or_stderr warn "cleanup-merged: tmp sweep returned non-zero; continuing"
 
+  # The reap below ends in `git worktree remove`, which cannot finish in this sandbox but may have deleted
+  # files or archived specs by then. So skip before the first write in the repository. The lease sweep, the
+  # fetch and the /tmp and process cleanup further down are skipped with it.
+  if _worktree_admin_readonly; then
+    echo "SOLEUR_WORKTREE_CLEANUP_SKIPPED reason=admin-readonly"
+    return 0
+  fi
+
   # Serialize concurrent cleanup-merged invocations across sibling sessions.
   # 5s is the operator-perception threshold; longer waits in headless mode
   # are invisible. Skip (don't fail) when contended — the holder will
@@ -4331,6 +4806,11 @@ cleanup_merged_worktrees() {
       if { [[ -n "$LOCAL_ROOT" && -n "$_wt_phys" && "$LOCAL_ROOT" == "$_wt_phys" ]]; } \
         || [[ "$PWD" == "$_wt_clean" || "$PWD" == "$_wt_clean/"* ]]; then
         echo "(skip) $branch - currently active; keeping"
+        continue
+      fi
+      # EnterWorktree owns that directory. This loop removes worktrees in .worktrees only.
+      if [[ "$_wt_phys" == "$_VALIDATED_SHARED_PHYS/.claude/worktrees/"* ]]; then
+        echo "(skip) $branch - cleanup-merged does not remove worktrees in .claude/worktrees: $_wt_phys"
         continue
       fi
     fi
@@ -5365,6 +5845,9 @@ main() {
     feature|feat)
       create_for_feature "${2:-}" "${3:-}"
       ;;
+    adopt)
+      adopt_worktree "${2:-}" "${3:-}" "${4:-}"
+      ;;
     list|ls)
       list_worktrees
       ;;
@@ -5446,6 +5929,13 @@ Commands:
   feature | feat <name> [from-branch] Create worktree for feature with spec directory
                                       (creates feat-<name> branch; the worktree dir and spec dir
                                        use the SLUG of it — every / becomes -, identical otherwise)
+                                      In a sandbox that keeps .git/worktrees read-only, both
+                                      print SOLEUR_WORKTREE_ENTER_REQUIRED with the next steps
+                                      and exit 75
+  adopt <branch> [create|feature] [main-checkout]
+                                      Finish a worktree that the EnterWorktree tool created:
+                                      switch it to the branch, copy .env files, install
+                                      dependencies (run inside that worktree)
   list | ls                           List all worktrees
   switch | go [name]                  Switch to worktree
   copy-env | env [name]               Copy .env files from main repo to worktree

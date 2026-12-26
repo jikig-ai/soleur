@@ -348,6 +348,15 @@ describe("<FailedState> installation_not_bound", () => {
     });
   });
 
+  test("the pause page promises no duration and says that existing work is safe", () => {
+    const { container } = render(<FailedState onRetry={vi.fn()} errorCode={QUIET_WINDOW_CODE} />);
+
+    expect(screen.getByRole("heading", { name: "Soleur isn't starting new projects right now" })).toBeInTheDocument();
+    expect(container).toHaveTextContent("Nothing was created or changed, and your existing work is safe.");
+    expect(container).toHaveTextContent("Please try again later.");
+    expect(container).not.toHaveTextContent(/minute|brief|short|soon|moment/i);
+  });
+
   test.each([
     [QUIET_WINDOW_CODE, "Try Again"],
     [REPO_ACCESS_DENIED_CODE, "Choose a different repository"],

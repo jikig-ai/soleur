@@ -260,3 +260,9 @@ when the source checkout carries it. The same regeneration now records seven pen
 `@earendil-works/pi-coding-agent › brace-expansion` 5.0.13. The refreshed engine-contract probe evidence records 145 passing
 checks on 2026-12-03, including the design-tool cases that were quota-blocked in the 2026-11-10 run; that green run closes the
 open condition recorded there.
+
+**Addendum 2026-12-25 (#14551): the SDK override moves to 0.3.354.** It moves together with the hosted image's pin. The
+three-day release-age floor had lapsed when both lockfiles were regenerated, so no override was used and no `.npmrc` changed. Only
+Claude packages moved. `engine-contract-probe.sh` ran twice on 2026-12-25 against the new lockfile. The first run passed 127 checks and
+then stopped with a tooling error (a file that a design call should have saved was missing; cause not established, the host was under
+load). The second run is green: 145 passing checks, `PROBE OK`.

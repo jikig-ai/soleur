@@ -104,7 +104,7 @@ export class HostGitRefusedError extends Error {
 
 /**
  * True iff `st` (MUST come from `lstatSync`, never `statSync`) is a 0-byte plain regular single-link file:
- * the exact inert anchor vendored Claude CLI (`@anthropic-ai/claude-agent-sdk` 0.3.321) pre-creates at
+ * the exact inert anchor vendored Claude CLI (`@anthropic-ai/claude-agent-sdk` 0.3.321, still so on 0.3.354) pre-creates at
  * `.git/objects/info/alternates` for Linux bwrap `--ro-bind`. Rejects symlinks, directories, FIFOs/sockets/devices,
  * non-empty files (even 1 byte), and hardlinks (`nlink !== 1`, which could mutate the same inode from another link).
  */

@@ -3,7 +3,7 @@
   "status": "captured",
   "schema": "canonical-bwrap-v1",
   "sdkPackage": "@anthropic-ai/claude-agent-sdk",
-  "sdkVersion": "0.3.321",
+  "sdkVersion": "0.3.354",
   "bwrapSetupArgv": [
     "--new-session",
     "--die-with-parent",
@@ -35,6 +35,8 @@
     "--tmpfs",
     "/sys",
     "--tmpfs",
+    "/tmp/cc-daemon-0",
+    "--tmpfs",
     "/tmp/soleur-sandbox-canary",
     "--bind",
     "${CANARY_WS}",
@@ -54,6 +56,10 @@
     "/tmp/.cs",
     "--tmpfs",
     "${CANARY_SEED_ADMIN}",
+    "--tmpfs",
+    "${CANARY_CLI_STATE}/daemon",
+    "--tmpfs",
+    "${CANARY_CLI_STATE}/file-history",
     "--tmpfs",
     "${CANARY_BRIDGE_SPAWN}",
     "--tmpfs",
@@ -153,7 +159,10 @@
     "${CANARY_TRANSCRIPTS}",
     "${CANARY_SEED_ADMIN}",
     "${CANARY_WS}/.claude",
+    "${CANARY_CLI_STATE}/daemon",
+    "${CANARY_CLI_STATE}/file-history",
     "${CANARY_WS}/.claude/.cc-writes",
+    "/tmp/cc-daemon-0",
     "/tmp/soleur-sandbox-canary",
     "/tmp/soleur-sandbox-canary-worktrees",
     "/tmp/cc-socks",
@@ -164,7 +173,7 @@
   ],
   "droppedForDeterminism": {
     "setenv": 26,
-    "hostBind": 7,
+    "hostBind": 9,
     "randomSocket": 1,
     "randomEmptyDirBind": 0
   }

@@ -156,6 +156,46 @@ describe("soleur-go-runner — emits onToolProgress heartbeat (server layer 1)",
     expect(mockReportSilentFallback).not.toHaveBeenCalled();
   });
 
+  // From CLI 2.1.354 a hook that runs for 30 s or more sends `tool_progress` too, named after the hook (#14551).
+  it("a hook heartbeat is emitted like a tool's, and never re-arms the absolute ceiling", async () => {
+    vi.setSystemTime(0);
+    const mock = createMockQuery();
+    const runner = createSoleurGoRunner({
+      queryFactory: () => mock.query,
+      now: () => Date.now(),
+      wallClockTriggerMs: 10_000,
+      maxTurnDurationMs: 25_000,
+    });
+    const events = makeEvents();
+    await runner.dispatch({
+      persona: "command_center",
+      conversationId: "conv-1",
+      userId: "u1",
+      userMessage: "commit this",
+      currentRouting: { kind: "soleur_go_pending" },
+      events,
+      persistActiveWorkflow: vi.fn().mockResolvedValue(undefined),
+    });
+    mock.emit(makeAssistant({ content: [{ type: "tool_use", id: "toolu_h", name: "Bash", input: { command: "git commit" } }] }));
+    await flushMicrotasks();
+
+    // 24 s of heartbeats: longer than two idle windows, shorter than the ceiling.
+    for (let i = 1; i <= 3; i++) {
+      await vi.advanceTimersByTimeAsync(8_000);
+      mock.emit({ ...makeToolProgress(`hook-PreToolUse-toolu_h-heartbeat-${i}`, 8 * i), tool_name: "PreToolUse" } as SDKMessage);
+      await flushMicrotasks();
+    }
+    expect(events._progress.map((p) => [p.toolUseId, p.toolName])).toEqual(
+      [1, 2, 3].map((i) => [`hook-PreToolUse-toolu_h-heartbeat-${i}`, "PreToolUse"]),
+    );
+    expect(events._ended).toEqual([]);
+    expect(mockReportSilentFallback).not.toHaveBeenCalled();
+
+    // The ceiling is counted from the first tool call, so one more second ends the turn although the last heartbeat is fresh.
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(events._ended.map((e) => e.status)).toEqual(["runner_runaway"]);
+  });
+
   // Test #4 — a malformed `tool_progress` (missing `tool_use_id`) is dropped
   // by the runtime shape-guard (no emit + a `tool-progress-shape` Sentry
   // mirror), BUT the watchdog re-arm STILL fires. POSITIVE CONTROL: the
@@ -337,6 +377,27 @@ describe("cc-dispatcher — forwards tool_progress WS message (server layer 2)",
     // with no `tool_input` falls to FALLBACK_LABELS.Read ("Reading file…").
     expect(frame.toolName).not.toBe("Read");
     expect(frame.toolName).toBe("Reading file…");
+  });
+
+  it("a hook heartbeat goes out with a generic label, never with the hook's name (#14551)", async () => {
+    let captured: CapturedEvents | undefined;
+    __setCcRunnerForTests(makeStubCcRunner({ onDispatch: (events) => (captured = events) }));
+    const sendToClient = vi.fn().mockReturnValue(true);
+    await dispatchSoleurGo({
+      persona: "command_center",
+      userId: "u-tp",
+      conversationId: "conv-hook",
+      userMessage: "commit this",
+      currentRouting: { kind: "soleur_go_pending" },
+      sendToClient,
+      persistActiveWorkflow: vi.fn().mockResolvedValue(undefined),
+    });
+    await flushMicrotasks();
+    captured!.onToolProgress!({ toolUseId: "hook-PreToolUse-toolu_h-heartbeat-1", toolName: "PreToolUse", elapsedSeconds: 30 });
+
+    const frames = captureToolProgressFrames(sendToClient);
+    expect(frames.map((f) => [f.toolUseId, f.elapsedSeconds])).toEqual([["hook-PreToolUse-toolu_h-heartbeat-1", 30]]);
+    expect(frames[0]!.toolName).toBe("Working…");
   });
 
   // Test #3 — debounce: ≤1 forward per 5s per toolUseId. CLOCK-DRIVE: the
