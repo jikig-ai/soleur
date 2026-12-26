@@ -61,6 +61,7 @@ taken back. Paths are under `apps/web-platform/test/`. AC 3 asks for this list i
 | The Git LFS API never forwards (CTO, 2026-12-26) | 3 of 3 | `credential-broker/classify.test.ts` "a GET on the Git LFS API never forwards" and "a page that only has `info/lfs` in its path still forwards" |
 | The reply an LFS client can read (CTO N2) | 3 of 3 | `credential-broker/intercept.test.ts`, `credential-broker/conformance/run.test.ts` |
 | An inbox title that leaves its signed deck row | 3 of 3 | `approval/copy-deck.test.ts` "credential vend inbox titles equal their copy deck rows" |
+| `lfs-get` ends when GitHub answers 401 (a revoked token) | 1 of 1, live | `lfs-get-through-chain` of `infra/egress-chain/session-rows.ts`: 1 request, 51 without the fix |
 | `lfs-get` writes only below an absolute git directory | 1 of 1 | `infra/lfs-get.test.ts` "writes nothing when git answers ..." |
 
 The LFS battery ran again on 2026-12-26 after the host restarted. One mutation survived (the reply shape of a request refused at
