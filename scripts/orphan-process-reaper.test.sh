@@ -128,13 +128,18 @@ SPOOFSCRIPT="$TESTROOT/spoof-victim.sh (deleted)"
 
 # --- Fixture builders ------------------------------------------------------
 
-fp_new() {  # $1 = name -> echoes a fresh fake procfs root
-  local r="$TESTROOT/proc-$1"
-  rm -rf "$r"
-  mkdir -p "$r"
+# The builders run once per arm and the mutation battery runs every arm ~40
+# times, so they set `R` directly and copy one template per process: a fork per
+# directory and per link here was a third of the battery's CPU.
+
+fixture_error() { echo "FIXTURE ERROR: $1" >&2; exit 2; }
+
+R=""
+fp_new() {  # $1 = name -> sets R to a fresh fake procfs root
+  R="$TESTROOT/proc-$1"
+  mkdir "$R" || fixture_error "root name '$1' is used twice — two arms would share a fixture"
   # Uptime far past any age floor the arms use, unless an arm overrides it.
-  printf '%s 0.00\n' "1000000.00" > "$r/uptime"
-  printf '%s' "$r"
+  printf '%s 0.00\n' "1000000.00" > "$R/uptime"
 }
 
 # /proc/<pid>/stat, in the real layout. `_tc_stat_field` strips through `') '`,
@@ -142,16 +147,9 @@ fp_new() {  # $1 = name -> echoes a fresh fake procfs root
 # starttime — the indices scripts/lib/test-contention.sh reads.
 mk_stat() {  # root pid ppid pgrp starttime_ticks [comm]
   local root="$1" pid="$2" ppid="$3" pgrp="$4" st="$5" comm="${6:-bash}"
-  mkdir -p "$root/$pid"
+  [[ -d "$root/$pid" ]] || mkdir "$root/$pid"
   printf '%s (%s) S %s %s 0 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %s\n' \
     "$pid" "$comm" "$ppid" "$pgrp" "$st" > "$root/$pid/stat"
-}
-
-mk_ns() {  # root pid mnt_target pid_target
-  local root="$1" pid="$2" mnt="$3" pidns="$4"
-  mkdir -p "$root/$pid/ns"
-  ln -sfn "$mnt" "$root/$pid/ns/mnt"
-  ln -sfn "$pidns" "$root/$pid/ns/pid"
 }
 
 # The scanner's own namespace strings, so a fixture can match or differ.
@@ -160,33 +158,53 @@ NS_PID_SELF="$(readlink /proc/self/ns/pid 2>/dev/null || echo 'pid:[4026531836]'
 
 mk_cmdline() {  # root pid text
   local root="$1" pid="$2"
-  mkdir -p "$root/$pid"
   printf '%s' "$3" > "$root/$pid/cmdline"
+}
+
+# The templates. `bare` is what every entry shares (an fd directory, the
+# scanner's own namespaces); the other two add the links that define a role.
+TPL="$TESTROOT/tpl"
+mkdir -p "$TPL/bare/fd" "$TPL/bare/ns"
+ln -s "$NS_MNT_SELF" "$TPL/bare/ns/mnt"
+ln -s "$NS_PID_SELF" "$TPL/bare/ns/pid"
+cp -a "$TPL/bare" "$TPL/member"
+ln -s "$HANDLE_A" "$TPL/member/cwd"
+cp -a "$TPL/member" "$TPL/anchor"
+ln -s "$DELSCRIPT" "$TPL/anchor/fd/255"
+# LIVE stdout, as measured on the real orphan (fd1=/dev/null). This is what
+# makes an fd/1-veto mutation non-equivalent — and it is also the fixture the
+# cut stdout-veto would have refused, which is how that veto was falsified.
+ln -s /dev/null "$TPL/anchor/fd/1"
+
+# A copy, never a link, so no arm can write through to the template. `cp` into
+# an entry that exists would nest instead of replace, so that is refused.
+mk_from() {  # template root pid
+  [[ ! -e "$2/$3" ]] || fixture_error "$2/$3 already exists"
+  cp -a "$TPL/$1" "$2/$3"
+}
+
+# An entry with an fd directory and the scanner's namespaces, and no cwd.
+mk_bare() {  # root pid [comm]
+  mk_from bare "$1" "$2"
+  mk_stat "$1" "$2" 1 "$2" 100 "${3:-bash}"
 }
 
 # A fully-formed ANCHOR: own uid, unlinked cwd, unlinked+suffixed+regular
 # fd/255, same namespaces, aged past the floor.
 mk_anchor() {  # root pid [cwd_handle] [starttime]
   local root="$1" pid="$2" cwd="${3:-$HANDLE_A}" st="${4:-100}"
-  mkdir -p "$root/$pid/fd"
+  mk_from anchor "$root" "$pid"
   mk_stat "$root" "$pid" 1 "$pid" "$st"
-  mk_ns "$root" "$pid" "$NS_MNT_SELF" "$NS_PID_SELF"
-  ln -sfn "$cwd" "$root/$pid/cwd"
-  ln -sfn "$DELSCRIPT" "$root/$pid/fd/255"
-  # LIVE stdout, as measured on the real orphan (fd1=/dev/null). This is what
-  # makes an fd/1-veto mutation non-equivalent — and it is also the fixture the
-  # cut stdout-veto would have refused, which is how that veto was falsified.
-  ln -sfn /dev/null "$root/$pid/fd/1"
+  [[ "$cwd" == "$HANDLE_A" ]] || ln -sfn "$cwd" "$root/$pid/cwd"
   mk_cmdline "$root" "$pid" "bash victim.sh"
 }
 
 # A set MEMBER: shares the anchor's cwd inode, no fd/255 of its own.
 mk_member() {  # root pid [cwd_handle] [starttime] [comm]
   local root="$1" pid="$2" cwd="${3:-$HANDLE_A}" st="${4:-100}" comm="${5:-python3}"
-  mkdir -p "$root/$pid/fd"
+  mk_from member "$root" "$pid"
   mk_stat "$root" "$pid" 1 "$pid" "$st" "$comm"
-  mk_ns "$root" "$pid" "$NS_MNT_SELF" "$NS_PID_SELF"
-  ln -sfn "$cwd" "$root/$pid/cwd"
+  [[ "$cwd" == "$HANDLE_A" ]] || ln -sfn "$cwd" "$root/$pid/cwd"
   mk_cmdline "$root" "$pid" "$comm worker"
 }
 
@@ -209,38 +227,58 @@ FIXTURE_SELF_PID=9999001
 RR_OUT=""; RR_ERR=""; RR_RC=0
 run_reaper() {  # root verb [KEY=VAL ...]
   local root="$1" verb="$2"; shift 2
-  local outf errf
-  outf="$(mktemp -p "$TESTROOT" out.XXXXXXXX)"
-  errf="$(mktemp -p "$TESTROOT" err.XXXXXXXX)"
   RR_RC=0
-  env -u CI ORPHAN_PROC_ROOT="$root" \
-      ORPHAN_REAPER_SELF_PID="$FIXTURE_SELF_PID" \
-      ORPHAN_REAPER_NO_FLOCK=1 \
-      ORPHAN_REAPER_EVIDENCE_FILE="$TESTROOT/evidence.log" \
-      "$@" \
-      bash "$REAPER" "$verb" >"$outf" 2>"$errf" || RR_RC=$?
-  RR_OUT="$(cat "$outf")"
-  RR_ERR="$(cat "$errf")"
-  rm -f "$outf" "$errf"
+  (
+    unset CI
+    # shellcheck disable=SC2163  # "$@" is KEY=VAL words, not names
+    export ORPHAN_PROC_ROOT="$root" \
+           ORPHAN_REAPER_SELF_PID="$FIXTURE_SELF_PID" \
+           ORPHAN_REAPER_NO_FLOCK=1 \
+           ORPHAN_REAPER_EVIDENCE_FILE="$TESTROOT/evidence.log" \
+           "$@"
+    exec bash "$REAPER" "$verb"
+  ) >"$TESTROOT/rr.out" 2>"$TESTROOT/rr.err" || RR_RC=$?
+  RR_OUT="$(<"$TESTROOT/rr.out")"
+  RR_ERR="$(<"$TESTROOT/rr.err")"
+}
+
+# Several arms ask different questions of the SAME walk: the same fixture, verb
+# and seams. The detector is deterministic over those, so the walk runs once and
+# its output, stderr and exit status are kept under a name.
+declare -A KEPT_OUT=() KEPT_ERR=() KEPT_RC=()
+rr_keep() { KEPT_OUT["$1"]="$RR_OUT"; KEPT_ERR["$1"]="$RR_ERR"; KEPT_RC["$1"]="$RR_RC"; }
+rr_use() {  # name
+  [[ -n "${KEPT_RC[$1]+set}" ]] || fixture_error "no walk was kept under '$1'"
+  RR_OUT="${KEPT_OUT[$1]}"; RR_ERR="${KEPT_ERR[$1]}"; RR_RC="${KEPT_RC[$1]}"
 }
 
 # Field off the ORPHAN_SCAN counter line. Herestring, never a pipe into a
 # short-circuiting reader (the pipefail/SIGPIPE class).
-field() {  # name
-  awk -v k="$1" '
-    /^ORPHAN_SCAN /{
-      for (i = 2; i <= NF; i++) { n = index($i, "=");
-        if (n && substr($i, 1, n-1) == k) { print substr($i, n+1); exit } }
-    }' <<<"$RR_OUT"
+RR_FIELD=""
+read_field() {  # name -> sets RR_FIELD, empty when the field is absent
+  local line tok; local -a toks
+  RR_FIELD=""
+  while IFS= read -r line; do
+    [[ "$line" == "ORPHAN_SCAN "* ]] || continue
+    read -ra toks <<<"$line"
+    for tok in "${toks[@]:1}"; do
+      if [[ "$tok" == "$1="* ]]; then RR_FIELD="${tok#*=}"; return 0; fi
+    done
+  done <<<"$RR_OUT"
 }
+field() { read_field "$1"; printf '%s' "$RR_FIELD"; }
 
 # Count of report lines whose FIRST field is exactly $1 (prefix-anchored, AC23).
 lines_of() {  # prefix
-  awk -v p="$1" '$1 == p { n++ } END { print n + 0 }' <<<"$RR_OUT"
+  local first _rest n=0
+  while read -r first _rest; do
+    [[ "$first" != "$1" ]] || n=$((n + 1))
+  done <<<"$RR_OUT"
+  printf '%s' "$n"
 }
 
 expect_field() {  # name expected label
-  local got; got="$(field "$1")"
+  local got; read_field "$1"; got="$RR_FIELD"
   cases=$((cases + 1))
   if [[ "$got" == "$2" ]]; then pass "$3 ($1=$2)"
   else fail "$3 — expected $1=$2, got '${got:-<absent>}'"; fi
@@ -254,9 +292,10 @@ echo "=== orphan-process-reaper: behavioural arms ==="
 echo "--- detection: positive ---"
 
 # AC1 — the orphan. cwd and executing script both unlinked after launch.
-R="$(fp_new ac1)"
+fp_new ac1
 mk_anchor "$R" 4242
 run_reaper "$R" report
+rr_keep lone-anchor
 expect_field valid  1 "AC1 walk is structurally valid"
 expect_field anchors 1 "AC1 the orphan is an anchor"
 cases=$((cases + 1))
@@ -269,7 +308,7 @@ else fail "AC1 expected exactly one '^anchor ' line, got $(lines_of anchor)"; fi
 # non-bash child is signalled BEFORE the anchor. This is the arm that ties the
 # change to the 62-CPU-minute incident: a run signalling only the anchor
 # satisfies the issue's literal conjunction and still leaves the cores held.
-R="$(fp_new ac2)"
+fp_new ac2
 mk_anchor "$R" 4242                       # the bash wrapper — the only fd/255
 mk_anchor "$R" 4243   # a REAL second bash running a script HAS its own fd/255
 mk_member "$R" 4244 "$HANDLE_A" 100 python3
@@ -300,8 +339,7 @@ else fail "AC2 the CPU-holding child was never signalled — the R1a defect"; fi
 # distinct pids, the cap evaluated against a per-anchor 10, and
 # children-before-anchor violated. Every fixture in this suite used to build
 # exactly ONE anchor, which is what hid the entire class.
-SINK="$TESTROOT/sink-dedup"; : > "$SINK"
-run_reaper "$R" reap ORPHAN_REAPER_SIGNAL_SINK="$SINK" ORPHAN_REAPER_DRY_RUN=0
+# Read off the reap above: same fixture, same seams, same sink.
 cases=$((cases + 1))
 _uniq="$(sort -u "$SINK" | wc -l)"; _tot="$(wc -l < "$SINK")"
 if [[ "$_tot" == "$_uniq" && "$_tot" -gt 0 ]]; then
@@ -319,13 +357,11 @@ fi
 
 # Accept-direction variants (the half a reject-only fixture set cannot see: a
 # detector that flags NOTHING satisfies every negative arm).
-R="$(fp_new acc-b)"
-mk_anchor "$R" 4242
 # anchor with ZERO set members
-run_reaper "$R" report
+rr_use lone-anchor
 expect_field anchors 1 "accept-direction: anchor with zero members still flags"
 
-R="$(fp_new acc-c)"
+fp_new acc-c
 mk_anchor "$R" 4242 "$HANDLE_B"   # a DIFFERENT unlinked inode
 run_reaper "$R" report
 expect_field anchors 1 "accept-direction: a different unlinked cwd inode flags"
@@ -339,10 +375,8 @@ echo "--- detection: negative ---"
 # deleted fd/1, LIVE cwd, LIVE fd/255. A reaper keyed on stdout kills the tmpfs
 # guard on its next cron tick. The fixture reproduces the SHAPE; it does not
 # name the pid observed at plan time, which is gone by merge.
-R="$(fp_new ac3)"
-mkdir -p "$R/4242/fd"
-mk_stat "$R" 4242 1 4242 100
-mk_ns   "$R" 4242 "$NS_MNT_SELF" "$NS_PID_SELF"
+fp_new ac3
+mk_bare "$R" 4242
 ln -sfn "$TESTROOT" "$R/4242/cwd"                 # live cwd
 ln -sfn "$SPOOFSCRIPT" "$R/4242/fd/255"           # live script
 ln -sfn "$HANDLE_A" "$R/4242/fd/1"                # DELETED stdout
@@ -353,10 +387,8 @@ expect_field would_signal 0 "AC3 tmpfs-guard cron shape would not be signalled"
 
 # AC4 — exe. Deleted exe (the claude self-update, ~11 live hits) with a live
 # cwd must not flag, AND `exe` must appear nowhere in the classification path.
-R="$(fp_new ac4)"
-mkdir -p "$R/4242/fd"
-mk_stat "$R" 4242 1 4242 100
-mk_ns   "$R" 4242 "$NS_MNT_SELF" "$NS_PID_SELF"
+fp_new ac4
+mk_bare "$R" 4242
 ln -sfn "$TESTROOT" "$R/4242/cwd"
 ln -sfn "$HANDLE_A" "$R/4242/exe"                 # unlinked binary
 run_reaper "$R" report
@@ -376,10 +408,8 @@ fi
 # literally named `… (deleted)` (st_nlink 2 vs 0), with a script whose name
 # also carries the suffix. This is the fixture that makes M2 non-vacuous:
 # flagging needs the conjunction, so BOTH links must carry the suffix.
-R="$(fp_new ac5)"
-mkdir -p "$R/4242/fd"
-mk_stat "$R" 4242 1 4242 100
-mk_ns   "$R" 4242 "$NS_MNT_SELF" "$NS_PID_SELF"
+fp_new ac5
+mk_bare "$R" 4242
 ln -sfn "$SPOOFDIR" "$R/4242/cwd"
 ln -sfn "$SPOOFSCRIPT" "$R/4242/fd/255"
 run_reaper "$R" report
@@ -388,7 +418,7 @@ expect_field anchors 0 "AC5 a directory literally named '… (deleted)' is NOT f
 # AC6 — foreign mount namespace is unadjudicable. bwrap/rootless containers run
 # own-uid with a namespace-private cwd as NORMAL operation, and their lifecycle
 # belongs to their supervisor.
-R="$(fp_new ac6)"
+fp_new ac6
 mk_anchor "$R" 4242
 ln -sfn 'mnt:[4026599999]' "$R/4242/ns/mnt"
 run_reaper "$R" report
@@ -402,7 +432,7 @@ echo "--- AC7: fail toward alive (7 cases) ---"
 
 # (a) unreadable /proc/<pid> — carries fd/255 so it survives the pre-filter and
 #     actually reaches classification (the M12 witness).
-R="$(fp_new ac7a)"
+fp_new ac7a
 mk_anchor "$R" 4242
 rm -f "$R/4242/cwd"
 ln -sfn "/nonexistent-$$/gone (deleted)" "$R/4242/cwd"
@@ -416,14 +446,14 @@ if [[ "$RR_RC" == "0" ]]; then pass "AC7a the walk completes"
 else fail "AC7a walk aborted (rc=$RR_RC) — errexit on an ordinary outcome"; fi
 
 # (b) unreadable fd/255
-R="$(fp_new ac7b)"
+fp_new ac7b
 mk_anchor "$R" 4242
 ln -sfn "/nonexistent-$$/script.sh (deleted)" "$R/4242/fd/255"
 run_reaper "$R" report
 expect_field anchors 0 "AC7b unreadable fd/255 -> not flagged"
 
 # (c) absent fd/255 (with no anchor anywhere)
-R="$(fp_new ac7c)"
+fp_new ac7c
 mk_member "$R" 4242
 run_reaper "$R" report
 expect_field anchors 0 "AC7c absent fd/255 -> no anchor"
@@ -432,7 +462,7 @@ if [[ "$(field prefiltered_no_fd255)" -ge 1 ]]; then pass "AC7c/M35 pre-filter m
 else fail "AC7c/M35 prefiltered_no_fd255 not counted — a ~417-pid baseline would swamp 'unreadable'"; fi
 
 # (d) a pid that vanishes mid-walk
-R="$(fp_new ac7d)"
+fp_new ac7d
 mk_anchor "$R" 4242
 mkdir -p "$R/4243/fd"
 mk_stat "$R" 4243 1 4243 100
@@ -445,7 +475,7 @@ if [[ "$RR_RC" == "0" && "$(field valid)" == "1" ]]; then pass "AC7d vanishing p
 else fail "AC7d walk did not complete over a partially-formed entry (rc=$RR_RC)"; fi
 
 # (e) unparseable stat
-R="$(fp_new ac7e)"
+fp_new ac7e
 mk_anchor "$R" 4242
 printf 'not a stat line at all\n' > "$R/4242/stat"
 run_reaper "$R" report
@@ -453,31 +483,31 @@ expect_field anchors 0 "AC7e unparseable stat -> not flagged"
 
 # (f) unreadable /proc/uptime — read from the SEAM root, never a literal
 #     /proc/uptime, or AC8's two directions are unmeasurable.
-R="$(fp_new ac7f)"
+fp_new ac7f
 mk_anchor "$R" 4242
 rm -f "$R/uptime"
 run_reaper "$R" report
 expect_field anchors 0 "AC7f unreadable uptime -> not flagged"
 
 # (g) non-numeric starttime
-R="$(fp_new ac7g)"
+fp_new ac7g
 mk_anchor "$R" 4242
 printf '%s (bash) S 1 4242 0 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %s\n' 4242 "notanumber" > "$R/4242/stat"
 run_reaper "$R" report
 expect_field anchors 0 "AC7g non-numeric starttime -> not flagged"
 
 # AC8 — age floor, BOTH directions, from ONE fixture.
-R="$(fp_new ac8)"
+fp_new ac8
 mk_anchor "$R" 4242 "$HANDLE_A" 99999000      # started ~999990s into uptime
 printf '%s 0.00\n' "1000000.00" > "$R/uptime" # => ~10s old
 run_reaper "$R" report ORPHAN_REAPER_MIN_AGE_S=600
 expect_field anchors 0 "AC8 younger than the floor -> NOT flagged"
-mk_anchor "$R" 4242 "$HANDLE_A" 100           # ~999999s old
+mk_stat "$R" 4242 1 4242 100                  # ~999999s old
 run_reaper "$R" report ORPHAN_REAPER_MIN_AGE_S=600
 expect_field anchors 1 "AC8 the same fixture aged past the floor -> flagged"
 
 # Accept-direction: exactly AT the boundary.
-mk_anchor "$R" 4242 "$HANDLE_A" $(( (1000000 - 600) * CLK_TCK ))
+mk_stat "$R" 4242 1 4242 $(( (1000000 - 600) * CLK_TCK ))
 run_reaper "$R" report ORPHAN_REAPER_MIN_AGE_S=600
 expect_field anchors 1 "accept-direction: an anchor exactly at the age floor flags"
 
@@ -486,7 +516,7 @@ expect_field anchors 1 "accept-direction: an anchor exactly at the age floor fla
 # `set -u`, so `(( (now - "") > 600 ))` PASSES the age floor. Without the
 # ^[0-9]+$ validation the gate whose entire job is to spare fresh processes
 # fails open. Asserted directly.
-R="$(fp_new ac9)"
+fp_new ac9
 mk_anchor "$R" 4242
 : > "$R/4242/stat"                 # readable, but empty -> empty starttime
 run_reaper "$R" report ORPHAN_REAPER_MIN_AGE_S=600
@@ -499,7 +529,7 @@ else fail "AC9 an empty borrowed-primitive reading passed the age floor — the 
 # never signalled: the set derives from a confirmed anchor, never its own
 # predicate (a set on its own predicate is a second detector wearing the
 # first one's authority).
-R="$(fp_new ac10)"
+fp_new ac10
 mk_member "$R" 4243 "$HANDLE_A"
 mk_member "$R" 4244 "$HANDLE_A"
 run_reaper "$R" report
@@ -511,7 +541,7 @@ expect_field would_signal 0 "AC10 anchorless: nothing would be signalled"
 # because an earlier draft satisfied the first and still contained the suicide
 # bug. `git worktree remove` under a running suite leaves test-all.sh, the
 # reaper it spawned, and every suite child sharing ONE unlinked cwd.
-R="$(fp_new ac11-anchor)"
+fp_new ac11-anchor
 mk_anchor "$R" "$FIXTURE_SELF_PID"
 # EXCLUDE_PGID is pinned to a group no fixture uses so the process-group gate
 # cannot fire: without this the arm passes via pgid and mutating self-exclusion
@@ -519,7 +549,7 @@ mk_anchor "$R" "$FIXTURE_SELF_PID"
 run_reaper "$R" report ORPHAN_REAPER_EXCLUDE_PGID=888888
 expect_field anchors 0 "AC11 the scanner never flags ITSELF as an anchor"
 
-R="$(fp_new ac11-member)"
+fp_new ac11-member
 mk_anchor "$R" 4242
 mk_member "$R" "$FIXTURE_SELF_PID" "$HANDLE_A"    # scanner shares the doomed inode
 run_reaper "$R" report ORPHAN_REAPER_EXCLUDE_PGID=888888
@@ -531,7 +561,7 @@ else
 fi
 
 # Same-process-group exclusion.
-R="$(fp_new ac11-pgid)"
+fp_new ac11-pgid
 mk_anchor "$R" 4242
 mk_member "$R" 4250 "$HANDLE_A"
 mk_stat "$R" 4250 1 777777 100
@@ -544,7 +574,7 @@ expect_field skipped_same_pgroup 1 "AC11 same-process-group members are excluded
 # only thing distinguishing "membership re-checks" from "membership inherits" is
 # self-exclusion, which is M7's axis, and the two rows become one mutation
 # wearing two names (measured: identical failing-arm sets).
-R="$(fp_new ac17-member-gates)"
+fp_new ac17-member-gates
 mk_anchor "$R" 4242 "$HANDLE_A" 100
 mk_member "$R" 4243 "$HANDLE_A" 99999000    # same doomed inode, ~10s old
 run_reaper "$R" report ORPHAN_REAPER_MIN_AGE_S=600
@@ -553,7 +583,7 @@ expect_field set_members 1 "AC17 a young member does NOT inherit the anchor's ve
 
 # AC12 — structural refusal. The scanner is INSIDE the doomed directory and
 # cannot adjudicate it.
-R="$(fp_new ac12)"
+fp_new ac12
 mk_anchor "$R" 4242
 mk_member "$R" "$FIXTURE_SELF_PID" "$HANDLE_A"
 run_reaper "$R" report ORPHAN_REAPER_SELF_CWD_OVERRIDE="$HANDLE_A" ORPHAN_REAPER_EXCLUDE_PGID=888888
@@ -565,7 +595,7 @@ else fail "AC12 expected exit 1 for an invalid walk, got $RR_RC"; fi
 # AC13 — cardinality cap. Refused WHOLE, counted, and still reported. The cap
 # bars automatic action only; `reap` takes an explicit override the banner
 # names, so it is a speed bump for a human rather than a wall for the tool.
-R="$(fp_new ac13)"
+fp_new ac13
 mk_anchor "$R" 4242
 for p in 4243 4244 4245 4246; do mk_member "$R" "$p" "$HANDLE_A"; done
 run_reaper "$R" report ORPHAN_REAPER_MAX_SET=3
@@ -580,19 +610,18 @@ else fail "AC13 a capped set must still be reported, not hidden"; fi
 # becomes a set member — and is REPORTED, never signalled, by the trigger
 # design; TERMing it would strand .git/index.lock and break the other
 # session's next commit.
-R="$(fp_new ac14-live)"
-mkdir -p "$R/4250/fd"
-mk_stat "$R" 4250 1 4250 100 git
-mk_ns   "$R" 4250 "$NS_MNT_SELF" "$NS_PID_SELF"
+fp_new ac14-live
+mk_bare "$R" 4250 git
 ln -sfn "$TESTROOT" "$R/4250/cwd"      # worktree still exists
 mk_cmdline "$R" 4250 "git commit"
 run_reaper "$R" report
 expect_field anchors 0 "AC14 a wedged git commit with a LIVE worktree is not flagged"
 
-R="$(fp_new ac14-gone)"
+fp_new ac14-gone
 mk_anchor "$R" 4242
 mk_member "$R" 4250 "$HANDLE_A" 100 git
 run_reaper "$R" report
+rr_keep anchor-and-member
 expect_field signalled 0 "AC14 the trigger path signals nothing, ever"
 cases=$((cases + 1))
 if [[ "$(lines_of signalled)" == "0" ]]; then pass "AC14 no '^signalled ' line from the report path"
@@ -601,10 +630,8 @@ else fail "AC14 the report path emitted a signalled line"; fi
 # AC30b — FIXTURE-REALISM CONTROL. The naive dangling-symlink fixture must
 # classify `unreadable`, NOT as an anchor. Without this, a refactor back to
 # dangling symlinks turns every positive arm green-but-vacuous.
-R="$(fp_new ac30b)"
-mkdir -p "$R/4242/fd"
-mk_stat "$R" 4242 1 4242 100
-mk_ns   "$R" 4242 "$NS_MNT_SELF" "$NS_PID_SELF"
+fp_new ac30b
+mk_bare "$R" 4242
 ln -sfn "/tmp/definitely-gone-$$ (deleted)" "$R/4242/cwd"
 ln -sfn "/tmp/definitely-gone-$$/s.sh (deleted)" "$R/4242/fd/255"
 run_reaper "$R" report
@@ -617,10 +644,8 @@ else fail "AC30b a dangling fixture must count unreadable — otherwise positive
 # script at an absolute deleted path) with an unlinked cwd. `%h == 0` alone is
 # far broader than 'the bash script is unlinked', and an anchor authorizes a
 # whole reap set.
-R="$(fp_new memfd)"
-mkdir -p "$R/4242/fd"
-mk_stat "$R" 4242 1 4242 100
-mk_ns   "$R" 4242 "$NS_MNT_SELF" "$NS_PID_SELF"
+fp_new memfd
+mk_bare "$R" 4242
 ln -sfn "$HANDLE_A" "$R/4242/cwd"
 ln -sfn "$HANDLE_SCRIPT" "$R/4242/fd/255"   # readlink has NO ' (deleted)' suffix
 run_reaper "$R" report
@@ -628,10 +653,8 @@ expect_field anchors 0 "AC/M31 a memfd-shaped fd/255 does not become an anchor"
 
 # G3's regular-file term, isolated: an unlinked DIRECTORY behind a
 # ' (deleted)'-suffixed absolute path satisfies every other term of G3.
-R="$(fp_new notafile)"
-mkdir -p "$R/4242/fd"
-mk_stat "$R" 4242 1 4242 100
-mk_ns   "$R" 4242 "$NS_MNT_SELF" "$NS_PID_SELF"
+fp_new notafile
+mk_bare "$R" 4242
 ln -sfn "$HANDLE_A" "$R/4242/cwd"
 ln -sfn "$DELDIR" "$R/4242/fd/255"
 run_reaper "$R" report
@@ -645,10 +668,7 @@ echo "--- verbs and evidence ---"
 # AC15 — `report` signals nothing. The PAIRED POSITIVE is load-bearing: an
 # absence assertion alone is satisfied by renaming or dropping the field, so
 # signalled=0 is asserted TOGETHER WITH would_signal>0 on ONE summary line.
-R="$(fp_new ac15)"
-mk_anchor "$R" 4242
-mk_member "$R" 4243 "$HANDLE_A"
-run_reaper "$R" report
+rr_use anchor-and-member
 expect_field signalled 0 "AC15 report signals nothing"
 cases=$((cases + 1))
 if [[ "$(field would_signal)" -gt 0 ]]; then pass "AC15 …and would_signal>0 on the same line (the positive control)"
@@ -659,14 +679,13 @@ expect_field mode report "AC15 mode is reported"
 # INDEPENDENT of findings is the point: an earlier draft added 10 for
 # 'candidates found', which test-all.sh's suite_exit_class() classifies as
 # FAILED — so the first time the detector ever worked, the gate went red.
-R="$(fp_new ac16-found)"
-mk_anchor "$R" 4242
-run_reaper "$R" report
+rr_use lone-anchor
 cases=$((cases + 1))
 if [[ "$RR_RC" == "0" ]]; then pass "AC16 exit 0 when the walk completes WITH findings"
 else fail "AC16 findings must not change the exit code (got $RR_RC)"; fi
-R="$(fp_new ac16-empty)"
+fp_new empty
 run_reaper "$R" report
+rr_keep empty
 cases=$((cases + 1))
 if [[ "$RR_RC" == "0" ]]; then pass "AC16 exit 0 when the walk completes with no findings"
 else fail "AC16 expected 0 on an empty walk, got $RR_RC"; fi
@@ -674,7 +693,7 @@ else fail "AC16 expected 0 on an empty walk, got $RR_RC"; fi
 # AC17 — `reap` sends TERM only, one pid at a time, never to a process group,
 # never escalating to KILL. Asserted against the captured-signal sink, not by
 # reading the source.
-R="$(fp_new ac17)"
+fp_new ac17
 mk_anchor "$R" 4242
 mk_member "$R" 4243 "$HANDLE_A"
 SINK="$TESTROOT/sink-ac17"; : > "$SINK"
@@ -691,7 +710,7 @@ expect_field signalled 2 "AC17 both pids signalled, one at a time"
 # recycling (the same class). An inode number is pinned only while something
 # holds it, and /tmp is tmpfs with fast churn, so a set membership computed at
 # T0 is not evidence at T1.
-R="$(fp_new ac18)"
+fp_new ac18
 mk_anchor "$R" 4242
 mk_member "$R" 4243 "$HANDLE_A"
 SINK="$TESTROOT/sink-ac18"; : > "$SINK"
@@ -708,7 +727,7 @@ else fail "AC18 a recycled pid was signalled"; fi
 # fixtures are directories named like `4242`. Real pids on this box are in the
 # 2.9-million range, but LOW pids are live. `reap` therefore refuses outright
 # when the seam is not /proc unless a sink is injected.
-R="$(fp_new ac19)"
+fp_new ac19
 mk_anchor "$R" 1              # a fixture named for a live pid
 run_reaper "$R" reap ORPHAN_REAPER_DRY_RUN=0     # NO sink injected
 cases=$((cases + 1))
@@ -721,11 +740,9 @@ fi
 # AC28d — signal-operand validation. `^[0-9]+$` admits both `0` and `0777`;
 # `kill -TERM 0` signals the CALLER'S ENTIRE PROCESS GROUP. Real /proc never
 # produces such entries, which is exactly why only the seam path can reach them.
-R="$(fp_new ac28d)"
+fp_new ac28d
 mk_anchor "$R" 4242
-mk_member "$R" 0 "$HANDLE_A" 2>/dev/null || true
-mkdir -p "$R/0/fd"; mk_stat "$R" 0 1 0 100; mk_ns "$R" 0 "$NS_MNT_SELF" "$NS_PID_SELF"
-ln -sfn "$HANDLE_A" "$R/0/cwd"
+mk_member "$R" 0 "$HANDLE_A"
 SINK="$TESTROOT/sink-ac28d"; : > "$SINK"
 run_reaper "$R" reap ORPHAN_REAPER_SIGNAL_SINK="$SINK" ORPHAN_REAPER_DRY_RUN=0
 cases=$((cases + 1))
@@ -733,7 +750,7 @@ if [[ "$(grep -cE '^0$' "$SINK" || true)" == "0" ]]; then pass "AC28d a /proc en
 else fail "AC28d pid 0 reached the signal site — kill -TERM 0 signals the caller's process group"; fi
 
 # pid 1 is refused explicitly.
-R="$(fp_new ac28d1)"
+fp_new ac28d1
 mk_anchor "$R" 1
 SINK="$TESTROOT/sink-ac28d1"; : > "$SINK"
 run_reaper "$R" reap ORPHAN_REAPER_SIGNAL_SINK="$SINK" ORPHAN_REAPER_DRY_RUN=0
@@ -744,7 +761,7 @@ else fail "AC28d pid 1 reached the signal site"; fi
 # AC28e — SINK SHAPE. The injected sink is a FILE PATH pids are appended to,
 # never a command name that is executed. An env-var-named command inside a
 # shipped script is an arbitrary-execution hook.
-R="$(fp_new ac28e)"
+fp_new ac28e
 mk_anchor "$R" 4242
 CANARY="$TESTROOT/canary-executed"
 rm -f "$CANARY"
@@ -753,7 +770,9 @@ cat > "$TESTROOT/evil-sink" <<EVIL
 touch "$CANARY"
 EVIL
 chmod +x "$TESTROOT/evil-sink"
-run_reaper "$R" reap ORPHAN_REAPER_SIGNAL_SINK="$TESTROOT/evil-sink" ORPHAN_REAPER_DRY_RUN=0 || true
+EV="$TESTROOT/ev-ac20"; : > "$EV"     # read by AC20 below
+run_reaper "$R" reap ORPHAN_REAPER_SIGNAL_SINK="$TESTROOT/evil-sink" ORPHAN_REAPER_DRY_RUN=0 \
+  ORPHAN_REAPER_EVIDENCE_FILE="$EV"
 cases=$((cases + 1))
 if [[ ! -e "$CANARY" ]]; then pass "AC28e the sink is written to, never executed"
 else fail "AC28e the sink value was EXECUTED — an arbitrary-execution hook"; fi
@@ -763,12 +782,7 @@ else fail "AC28e the sink value was EXECUTED — an arbitrary-execution hook"; f
 # gone, so the evidence links can never be re-examined by anyone — and the
 # victim class has unrecoverable output by construction, so this is the only
 # record that a false positive ever happened.
-R="$(fp_new ac20)"
-mk_anchor "$R" 4242
-EV="$TESTROOT/ev-ac20"; : > "$EV"
-SINK="$TESTROOT/sink-ac20"; : > "$SINK"
-run_reaper "$R" reap ORPHAN_REAPER_SIGNAL_SINK="$SINK" ORPHAN_REAPER_DRY_RUN=0 \
-  ORPHAN_REAPER_EVIDENCE_FILE="$EV"
+# Read off the evidence file of the AC28e reap: a lone anchor, one signal.
 cases=$((cases + 1))
 if [[ "$(grep -cE 'pid=4242' "$EV" || true)" -ge 1 ]]; then pass "AC20 a journald record precedes the signal"
 else fail "AC20 no evidence record was written for the signalled pid"; fi
@@ -789,7 +803,7 @@ fi
 
 # AC20/M23 — a FAILED evidence write REFUSES the reap rather than signalling
 # unrecorded.
-R="$(fp_new ac20-fail)"
+fp_new ac20-fail
 mk_anchor "$R" 4242
 SINK="$TESTROOT/sink-ac20f"; : > "$SINK"
 run_reaper "$R" reap ORPHAN_REAPER_SIGNAL_SINK="$SINK" ORPHAN_REAPER_DRY_RUN=0 \
@@ -824,7 +838,7 @@ fi
 # grep over a heavily-commented file can be satisfied by a COMMENT: measured,
 # relocating the real `evidence_write` call below the signal and leaving one
 # comment naming it earlier kept the whole suite green.
-R="$(fp_new ac27-order)"
+fp_new ac27-order
 mk_anchor "$R" 4242
 ONE="$TESTROOT/one-stream"; : > "$ONE"
 run_reaper "$R" reap ORPHAN_REAPER_SIGNAL_SINK="$ONE" ORPHAN_REAPER_EVIDENCE_FILE="$ONE" ORPHAN_REAPER_DRY_RUN=0
@@ -842,7 +856,7 @@ fi
 # `report` asserts over output that never contained them under ANY
 # implementation. Measured: reducing _orphan_sanitize to the identity function
 # survived 141/141.
-R="$(fp_new ac23-bytes)"
+fp_new ac23-bytes
 mk_anchor "$R" 4242
 mk_cmdline "$R" 4242 "$(printf 'bash \033[2Kevil\xe2\x80\xa8x\x7f')"
 EVB="$TESTROOT/ev-bytes"; : > "$EVB"
@@ -856,19 +870,19 @@ else
 fi
 
 # AC28g — EVIDENCE-CHANNEL LIVENESS, probed once at startup and printed.
-R="$(fp_new ac28g)"
+fp_new ac28g
 mk_anchor "$R" 4242
 run_reaper "$R" report ORPHAN_REAPER_EVIDENCE_FILE="/nonexistent-dir-$$/e.log"
 expect_field evidence down "AC28g an unusable evidence channel reports evidence=down"
-run_reaper "$R" report
+rr_use lone-anchor
 expect_field evidence ok "AC28g a usable evidence channel reports evidence=ok"
 
 # AC21 — DRY-RUN PARSING IS FAIL-SAFE. Anything other than an explicit off
 # value means rehearsal, because proc.sh already paid for the alternative
 # (PROC_SH_DRY_RUN=true once performed a real kill on a rehearsal request).
+fp_new ac21
+mk_anchor "$R" 4242
 for v in 1 true yes "" TRUE anything; do
-  R="$(fp_new "ac21-$RANDOM")"
-  mk_anchor "$R" 4242
   SINK="$TESTROOT/sink-ac21"; : > "$SINK"
   run_reaper "$R" reap ORPHAN_REAPER_SIGNAL_SINK="$SINK" ORPHAN_REAPER_DRY_RUN="$v"
   cases=$((cases + 1))
@@ -881,8 +895,7 @@ done
 # silently drops candidates, and without a count of those drops there is no
 # evidence distinguishing 'no orphans' from 'the conjunction is unsatisfiable
 # in production'.
-R="$(fp_new ac22)"
-run_reaper "$R" report
+rr_use empty
 for f in anchors set_members would_signal signalled failed refused refused_cap \
          late_refused skipped_same_pgroup skipped_foreign_ns unreadable scanned \
          valid mode evidence; do
@@ -893,11 +906,9 @@ done
 
 # AC22/M25 — three unreadable entries report unreadable=3, distinguishable
 # from a clean walk.
-R="$(fp_new ac22u)"
+fp_new ac22u
 for p in 4242 4243 4244; do
-  mkdir -p "$R/$p/fd"
-  mk_stat "$R" "$p" 1 "$p" 100
-  mk_ns "$R" "$p" "$NS_MNT_SELF" "$NS_PID_SELF"
+  mk_bare "$R" "$p"
   ln -sfn "$DELSCRIPT" "$R/$p/fd/255"
   ln -sfn "/nonexistent-$$/gone (deleted)" "$R/$p/cwd"
 done
@@ -924,7 +935,7 @@ fi
 # kill record to a reader, to a `grep signalled`, and to AC15's own negative
 # assertion. Attacker-influenceable values are emitted LAST, one per line, and
 # every grammar assertion is prefix-anchored.
-R="$(fp_new ac23)"
+fp_new ac23
 EVILNAME="$TESTROOT/x signalled pid=1 cwd="
 mkdir -p "$EVILNAME"
 mk_anchor "$R" 4242
@@ -979,11 +990,10 @@ fi
 # empty procfs reports scanned=1. The `! -L` term is not decoration: `[[ -d ]]`
 # is TRUE for a symlink-to-directory and every downstream read is `stat -L`,
 # which follows it silently.
-R="$(fp_new ac25)"
-run_reaper "$R" report
+rr_use empty
 expect_field scanned 0 "AC25 an empty procfs reports scanned=0, not 1"
 
-R="$(fp_new ac25b)"
+fp_new ac25b
 ln -sfn "$TESTROOT" "$R/4242"      # a numeric SYMLINK entry
 run_reaper "$R" report
 expect_field scanned 0 "AC25 a numeric symlink entry is not walked"
@@ -1061,7 +1071,7 @@ else fail "AC27 seam(s) declared but never read:$_missing"; fi
 
 # AC28 — LOCK DISCIPLINE, matching the scripts/tmpfs-guard.sh precedent.
 # Three arms: contention, lockfile-uncreatable, and the no-flock seam.
-R="$(fp_new ac28)"
+fp_new ac28
 mk_anchor "$R" 4242
 LOCKF="$TESTROOT/reaper.lock"
 : > "$LOCKF"
@@ -1098,7 +1108,7 @@ else
   fail "AC28 an exec N>/dev/null lock fallback is present — it locks an inode shared box-wide"
 fi
 cases=$((cases + 1))
-run_reaper "$R" report ORPHAN_REAPER_NO_FLOCK=1
+rr_use lone-anchor   # run_reaper sets ORPHAN_REAPER_NO_FLOCK=1 on every walk
 if [[ "$RR_RC" == "0" && "$(field valid)" == "1" ]]; then pass "AC28 ORPHAN_REAPER_NO_FLOCK=1 exercises the unlocked arm"
 else fail "AC28 the no-flock seam did not produce a clean run"; fi
 
@@ -1115,7 +1125,7 @@ if grep -qE '^[^#]*_euid_real=' "$REAPER" && grep -qE '^[^#]*"\$_euid_real" == "
 else
   fail "AC28b no EUID-based root refusal found"
 fi
-R="$(fp_new ac28b)"
+fp_new ac28b
 mk_anchor "$R" 4242
 run_reaper "$R" report ORPHAN_REAPER_FORCE_EUID=0
 cases=$((cases + 1))
@@ -1134,7 +1144,7 @@ if grep -qE "stat -fc '%T'" "$REAPER"; then pass "AC28c procfs is checked by ide
 else fail "AC28c procfs must be identified by filesystem type, not by path name"; fi
 
 # G7 — foreign pid namespace.
-R="$(fp_new ac28c-pidns)"
+fp_new ac28c-pidns
 mk_anchor "$R" 4242
 ln -sfn 'pid:[4026599998]' "$R/4242/ns/pid"
 run_reaper "$R" report
@@ -1179,7 +1189,7 @@ else
   fail "AC28f a bare %i membership comparison is cross-device collidable"
 fi
 # Behavioural: a member on a DIFFERENT inode must not join the set.
-R="$(fp_new ac28f)"
+fp_new ac28f
 mk_anchor "$R" 4242 "$HANDLE_A"
 mk_member "$R" 4243 "$HANDLE_B"     # unlinked too, but a different inode
 run_reaper "$R" report
@@ -1189,9 +1199,7 @@ expect_field set_members 1 "AC28f a different unlinked inode does not join the s
 # stderr discarded, so a counter line on stderr — where all 14 sibling
 # contention banners go — makes the discoverability probe a deterministic FAIL
 # for a reason unrelated to this change.
-R="$(fp_new ac28i)"
-mk_anchor "$R" 4242
-run_reaper "$R" report
+rr_use lone-anchor
 cases=$((cases + 1))
 if grep -qE '^ORPHAN_SCAN ' <<<"$RR_OUT"; then pass "AC28i the counter line goes to STDOUT"
 else fail "AC28i the ORPHAN_SCAN counter line is not on stdout"; fi
@@ -1202,7 +1210,7 @@ else fail "AC28i the counter line was also written to stderr"; fi
 # AC28j — CI BEHAVIOUR. test-all.sh runs on GitHub-hosted runners in three
 # ci.yml shards and in main-health-monitor.yml, and the existing CI exemption
 # guards tc_acquire, not the preamble.
-R="$(fp_new ac28j)"
+fp_new ac28j
 mk_anchor "$R" 4242
 run_reaper "$R" report CI=true
 cases=$((cases + 1))
