@@ -213,6 +213,36 @@ describe("S1a Guard 2 — OCI device-node rejection & non-tmpfs block-storage gu
     expect(() =>
       validateOciConfigNoDevices({
         ...base,
+        mounts: [
+          ...base.mounts,
+          { destination: "/", type: "bind", source: "/data/s1a-fake", options: ["rbind", "ro", "nodev"] },
+        ],
+      }),
+    ).toThrow(DeviceNodeRejectedError);
+
+    expect(() =>
+      validateOciConfigNoDevices({
+        ...base,
+        mounts: [
+          ...base.mounts,
+          { destination: "/dev/", type: "tmpfs", source: "tmpfs", options: ["nodev"] },
+        ],
+      }),
+    ).toThrow(DeviceNodeRejectedError);
+
+    expect(() =>
+      validateOciConfigNoDevices({
+        ...base,
+        mounts: [
+          ...base.mounts,
+          { destination: "/rel", type: "bind", source: "./link-to-dev", options: ["rbind", "ro", "nodev"] },
+        ],
+      }),
+    ).toThrow(DeviceNodeRejectedError);
+
+    expect(() =>
+      validateOciConfigNoDevices({
+        ...base,
         process: {
           ...base.process,
           capabilities: { ...base.process.capabilities, permitted: ["CAP_MKNOD"] },

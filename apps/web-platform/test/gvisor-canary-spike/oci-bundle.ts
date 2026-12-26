@@ -175,13 +175,36 @@ export function validateOciConfigNoDevices(config: OciConfig): void {
   for (const mount of config.mounts ?? []) {
     const rawDest = mount.destination;
     const destNorm = path.posix.normalize(rawDest);
-    if (!rawDest.startsWith("/") || destNorm !== rawDest || rawDest.split("/").includes("..")) {
-      throw new DeviceNodeRejectedError(`mount destination must be an absolute canonical POSIX path: ${rawDest}`);
+    if (
+      !rawDest.startsWith("/") ||
+      rawDest === "/" ||
+      rawDest.endsWith("/") ||
+      destNorm !== rawDest ||
+      rawDest.split("/").includes("..")
+    ) {
+      throw new DeviceNodeRejectedError(
+        `mount destination must be a non-root canonical absolute POSIX path without trailing slash: ${rawDest}`,
+      );
     }
 
-    const srcNorm = path.posix.normalize(mount.source);
+    const rawSrc = mount.source;
+    const srcNorm = path.posix.normalize(rawSrc);
     const opts = mount.options ?? [];
     const bind = isBindMount(mount);
+
+    if (bind) {
+      if (
+        !rawSrc.startsWith("/") ||
+        rawSrc === "/" ||
+        rawSrc.endsWith("/") ||
+        srcNorm !== rawSrc ||
+        rawSrc.split("/").includes("..")
+      ) {
+        throw new DeviceNodeRejectedError(
+          `bind mount source must be a non-root canonical absolute POSIX path without trailing slash: ${rawSrc}`,
+        );
+      }
+    }
 
     if (mount.type === "devtmpfs") {
       throw new DeviceNodeRejectedError(`devtmpfs mount is forbidden (${destNorm})`);
