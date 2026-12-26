@@ -1610,7 +1610,7 @@ const OPERATOR_APPLIED_EXCLUSIONS = new Set<string>([
   //   #6649 publishes its `.key` into `github_actions_secret.workspaces_luks_boot_token`
   //   (workspaces-luks.tf) and adds an explicit `-target` for BOTH to the DEFAULT allow-list, so it
   //   is now a CI-PUBLISHED token (the #5566 rule: a token feeding a github_actions_secret MUST be
-  //   targeted, never excluded — mirroring web_arm_write, which is in neither exclusion set).
+  //   targeted, never excluded — like web_arm_write, in neither exclusion set).
   //   Excluding it would desensitize the default-apply coverage assertion for its `-target` line. The
   //   web-1 host ALSO reads it directly from `prd_workspaces_luks` at unlock time; publishing does not
   //   change the CWE-522 container-boundary rationale (see workspaces-luks.tf + OPERATOR_APPLIED_TOKEN_EXCLUSIONS).
@@ -1779,10 +1779,10 @@ const OPERATOR_APPLIED_TOKEN_EXCLUSIONS = new Set<string>([
   // It was an operator-applied-host-token (same class as git_data), but #6649 publishes its `.key`
   // into github_actions_secret.workspaces_luks_boot_token (workspaces-luks.tf) so the cutover/verify
   // workflows can deliver it host-side over the SSH bridge. Per the #5566 rule below, a token that
-  // feeds a github_actions_secret MUST be CI-targeted, never excluded — so it is now explicitly
-  // `-target`ed in apply-web-platform-infra.yml's DEFAULT allow-list (mirroring the web_arm_write
-  // precedent). web-1 still ALSO reads prd_workspaces_luks directly via the same token at unlock
-  // time; publishing it does not change the CWE-522 container-boundary rationale in workspaces-luks.tf.
+  // feeds a github_actions_secret MUST be CI-targeted, never excluded — so it is now
+  // `-target`ed in apply-web-platform-infra.yml's DEFAULT allow-list (like web_arm_write).
+  // web-1 also reads prd_workspaces_luks directly via the same token at unlock; this
+  // does not change the CWE-522 container-boundary rationale in workspaces-luks.tf.
   // #6122 (ADR-096) — minted into the ISOLATED `soleur-registry` project's `prd` root config
   // (TF-created via doppler_project.registry in the operator full apply; its own root holds ONLY
   // the two ZOT tokens — true cross-project isolation, NOT the leaky `prd_registry` branch config
