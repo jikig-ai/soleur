@@ -16,7 +16,8 @@
  *   outcomes reads the verdict's `outcome`, never the status.
  * - `passthrough` -> REJECT with the core's `internalReply({ host, method, requestTarget })`: the router sends only inject-host
  *   tunnels, and tunnel-less requests (F105), to the injector, so a passthrough here means the router and the core disagree,
- *   and the request must not reach the credential stage (F88).
+ *   and the request must not reach the credential stage (F88). This, an unknown outcome and an `inject` for a host that is
+ *   not bound send the fault `reply-guard`.
  * - A `decide()` that rejects or throws, or an outcome this adapter does not know -> REJECT with the core's
  *   `internalReply({ host, method, requestTarget })` (F88, F103); the catch also sends the fault `handler-catch` (PR-3b2). The adapter renders no reply of its own: every reply the
  *   client sees is the core's (the fault is carried by reason `internal`, not by the status). The three fields are the raw
@@ -123,7 +124,7 @@ export async function handleTransformRequest(
       case "inject": {
         const bound = normalizeHost(req.host);
         // The core injects on a bound inject host only; this keeps the stand-in off any other host if that ever changes.
-        if (bound.kind !== "inject") return internalRejection(msg);
+        if (bound.kind !== "inject") return disagreement(msg, fault);
         const headers = withoutHeaders(msg.request?.headers, [...verdict.stripHeaders, AUTHORIZATION]);
         headers[AUTHORIZATION] = { values: [standInAuthorization(bound.host, credentialStandIn)] };
         const { bytes } = await req.body();
@@ -150,11 +151,11 @@ export async function handleTransformRequest(
         return reject(verdict.reply);
       case "passthrough":
         // The router sends a non-inject tunnel past the injector, so one that arrives here is a fault, never forwarded.
-        return internalRejection(msg);
+        return disagreement(msg, fault);
       default:
         // Exhaustive at build time; a value outside the type is still refused at run time.
         verdict satisfies never;
-        return internalRejection(msg);
+        return disagreement(msg, fault);
     }
   } catch {
     // F103 (PR-3b2): the hook has no Sentry (AC-L3); the fault notice crosses the channel and the dispatcher reports it
@@ -162,6 +163,12 @@ export async function handleTransformRequest(
     safeFault(fault, "handler-catch");
     return internalRejection(msg);
   }
+}
+
+/** A verdict this adapter cannot carry out: refused, and reported, since only a defect on our side leads here. */
+function disagreement(msg: TransformRequestRequest, fault: HookFaultSink): TransformRequestResponse {
+  safeFault(fault, "reply-guard");
+  return internalRejection(msg);
 }
 
 function safeFault(fault: HookFaultSink, op: HookFaultOp): void {

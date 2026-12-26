@@ -298,6 +298,21 @@ describe("handleTransformRequest, PR-3b2", () => {
     expect(faults).toEqual(["handler-catch"]);
   });
 
+  // Review of PR #14745 (OBS-5): each of these means the core and the adapter disagree, so it must not refuse in silence.
+  it.each([
+    ["a passthrough", { outcome: "passthrough" }, "api.github.com"],
+    ["an outcome the adapter does not know", { outcome: "allow" }, "api.github.com"],
+    ["an inject for a host that is not bound", inject(), "example.test"],
+  ])("%s -> REJECT internal and fault{op: reply-guard}", async (_n, verdict, host) => {
+    const faults: string[] = [];
+    const m = msg({ Host: { values: [host] } });
+    m.context = { sni: host, tunnel: { target: `${host}:443` } };
+    m.request = { ...m.request, host };
+    const res = await handle(fake(verdict as BrokerVerdict), m, (op) => faults.push(op));
+    expect(res.action).toBe(TransformAction.TRANSFORM_ACTION_REJECT);
+    expect(faults).toEqual(["reply-guard"]);
+  });
+
   it("F103: a throwing fault sink changes no answer", async () => {
     const res = await handle(fake(() => Promise.reject(new Error("boom"))), msg(), () => {
       throw new Error("sink down");

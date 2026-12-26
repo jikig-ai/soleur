@@ -391,8 +391,9 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   `in_flight_cap_hits` on the chain end line.
 - **`hook-fault`** (tag `fault_op`, one of `handler-catch`, `uncaught`, `reply-guard`, `header-strip-empty`,
   `connect-refused`, `server-bind`; fingerprint `["egress-chain-hook-fault", <fault_op>]`). A fault notice from the hook.
-  It carries no message and no stack by design. `reply-guard`: the hook refused its own answer, because the action was unknown
-  or an allowed request came without a rewritten request. `header-strip-empty`: a forwarded read had no header left once the
+  It carries no message and no stack by design. `reply-guard`: the hook refused its own answer, because the action was unknown,
+  an allowed request came without a rewritten request, or the verdict was one the hook cannot carry out (a passthrough, an
+  unknown outcome, or a token for a host outside the four). `header-strip-empty`: a forwarded read had no header left once the
   identity headers were removed. The request was refused in both cases. Each chain reports a fault op at most once per 5 minutes; the rest are
   counted in `hook_faults_suppressed` on the chain's end line (`SOLEUR_EGRESS_CHAIN_DEAD`, `token-expiry` or
   `chain-ended`). Those end lines are warn level, so they reach Better Stack, whenever `hook_faults_suppressed` or
