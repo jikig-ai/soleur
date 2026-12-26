@@ -3,7 +3,7 @@ title: "Tasks: show the body of a GitHub write on the credential broker's approv
 lane: cross-domain
 issue: 13872
 branch: feat-one-shot-13872-vend-card-write-body
-plan: knowledge-base/project/plans/2026-12-26-feat-credential-broker-vend-card-write-body-plan.md
+plan: knowledge-base/project/plans/archive/20261226-185219-2026-12-26-feat-credential-broker-vend-card-write-body-plan.md
 ---
 
 # Tasks: vend card write body (#13872)
@@ -55,8 +55,8 @@ The plan is the source; each task names its section. Rulings are in `decision-ch
 
 ## 6. Gates (Phase 6)
 
-- [ ] 6.1 The affected gate, the pre-ready checks, the ratchet lane and any workflow-consumer suites it selects; CI's required `test` check on the pushed head.
-- [ ] 6.2 `egress-chain-measure.yml` green on the reviewed head.
+- [ ] 6.1 The affected gate, the pre-ready checks, the ratchet lane and any workflow-consumer suites it selects; CI's required `test` check on the pushed head. *(CI half: the run on the merged head is recorded in the PR body, because a push to tick this box would cancel it.)*
+- [ ] 6.2 `egress-chain-measure.yml` green on the reviewed head. *(CI half: the run on the merged head is recorded in the PR body, because a push to tick this box would cancel it.)*
 - [x] 6.3 CLO attestation on the reviewed head.
 - [x] 6.4 Read-only flag check: 0 in dev and prd, zero overrides.
 - [x] 6.5 Add the pre-flag-on items to #13946 (T15, T16, T20, T29 with P11 as a blocker, L10, L11, L12, and T22 if it applies).

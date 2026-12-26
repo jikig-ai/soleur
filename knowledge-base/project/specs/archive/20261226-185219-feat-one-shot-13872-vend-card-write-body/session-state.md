@@ -2,7 +2,7 @@
 
 ## Plan Phase
 
-- Plan file: knowledge-base/project/plans/2026-12-26-feat-credential-broker-vend-card-write-body-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261226-185219-2026-12-26-feat-credential-broker-vend-card-write-body-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-13872-vend-card-write-body-20261226T140820Z
 - cto_spawns=0 after planning (54 rulings recorded during planning, none pending)

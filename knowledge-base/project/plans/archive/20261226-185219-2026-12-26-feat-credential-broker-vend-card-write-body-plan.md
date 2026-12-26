@@ -113,7 +113,7 @@ Open, recorded on #13946: after a Deny, the same content can be asked again at o
 
 ## Rulings
 
-All are rows of `knowledge-base/project/specs/feat-one-shot-13872-vend-card-write-body/decision-challenges.md`. No operator question is open.
+All are rows of `knowledge-base/project/specs/archive/20261226-185219-feat-one-shot-13872-vend-card-write-body/decision-challenges.md`. No operator question is open.
 
 - **CLO (L1-L13), 2026-12-26; L1-L9 taken before the design was fixed.** Storing the text in `canonical_action` for kind `rest`, moving it from the hook to the dispatcher, and showing it to an Owner or the verified requester are permitted. Retention: 30 days after the terminal state, cleared at once for the requester's rows on account erasure, backups as today. Conditions: one stored copy (the exact text), at most 128 KiB, a refused body leaves only a closed-set reason, inert text only, notice `b11-v2`, memo addendum, attestation, and the no-leak test. No full DPIA for state B.
 - **CTO (T1-T30), 2026-12-26.** Field shape, refusal instead of fallback, 64 KiB, decoded closed member set, bounded box, wire shape, ADR addenda, one PR, no production write. T16-T30 amend earlier rows after plan review and the deepen pass; the later row wins.
@@ -551,24 +551,24 @@ No new store and no new connection: the text joins `approval_request` in Supabas
 
 ### Functional
 
-- [ ] AC1. A pull request card and a comment card show every member of the request body by name, on the chat card (`approval-vend-card.test.tsx`) and on the landing page (`approval-landing.test.tsx`).
-- [ ] AC2. `fields.body` is required on `rest`, refused on `git-push`, and refused unless its sha256 equals `body_sha256`; a stored row with a changed body reads `unverifiable`, also when its outer hash is recomputed (`canonical-vend.test.ts`, `reattach-vend-row.test.ts`).
-- [ ] AC3. Changing any one member of the body changes the rendered card inside the `VendBody` region (`vend-view-completeness.test.tsx`, with a pinned member count).
-- [ ] AC4. Every row of the Refusals table refuses with its reason and subreason, with zero approval reads, RPCs, rows and cards (`classify`, `intercept` and `channel-deps` tests).
-- [ ] AC5. The cap holds at 65,536 bytes and refuses 65,537 in the classifier and in the schema, without parsing the oversized text (a spy on `JSON.parse`); the worst-case body at the cap crosses the channel and the channel stays open.
-- [ ] AC6. Component test: the size line is always present, outside the box and correct (one long line, 500 blank lines then text, singular forms), the whole text is in the DOM, and the box has its role, label, tab stop and height classes. Browser check of Phase 3: the box is bounded, scrolls to its last line by keyboard at 390 px and desktop, and nothing overflows sideways.
-- [ ] AC7. HTML, markdown, link and image text creates no element and no request; bidi, zero-width, control and every other default-ignorable character shows as a code (all code points walked in `approval-card-state.test.ts`).
-- [ ] AC8. Description absent, empty and the word "none" render as three different structures; an unset Draft or Let maintainers edit says "Not set. GitHub decides."; an empty comment says so; text typed to equal a fixed sentence renders in the box. The account helper shows when `head` contains `:` and not otherwise; the pull-request sentence shows on pull requests only.
-- [ ] AC9. A pending `rest` view without `vend.body` draws no Approve on either layout, keeps Deny, and says why; a stored REST row without a body reads `unverifiable` with no Approve; a `git-push` view never carries `vend.body`; a tool-call card renders and approves as before; the missing-content card follows P8 in each combination with `broker_off`, approving unavailable and stale.
-- [ ] AC10. A viewer who is neither Owner nor requester receives no content (`reattach-redaction.test.ts`); one failing row does not stop the cards after it (`reattach-vend-row.test.ts`).
+- [x] AC1. A pull request card and a comment card show every member of the request body by name, on the chat card (`approval-vend-card.test.tsx`) and on the landing page (`approval-landing.test.tsx`).
+- [x] AC2. `fields.body` is required on `rest`, refused on `git-push`, and refused unless its sha256 equals `body_sha256`; a stored row with a changed body reads `unverifiable`, also when its outer hash is recomputed (`canonical-vend.test.ts`, `reattach-vend-row.test.ts`).
+- [x] AC3. Changing any one member of the body changes the rendered card inside the `VendBody` region (`vend-view-completeness.test.tsx`, with a pinned member count).
+- [x] AC4. Every row of the Refusals table refuses with its reason and subreason, with zero approval reads, RPCs, rows and cards (`classify`, `intercept` and `channel-deps` tests).
+- [x] AC5. The cap holds at 65,536 bytes and refuses 65,537 in the classifier and in the schema, without parsing the oversized text (a spy on `JSON.parse`); the worst-case body at the cap crosses the channel and the channel stays open.
+- [x] AC6. Component test: the size line is always present, outside the box and correct (one long line, 500 blank lines then text, singular forms), the whole text is in the DOM, and the box has its role, label, tab stop and height classes. Browser check of Phase 3: the box is bounded, scrolls to its last line by keyboard at 390 px and desktop, and nothing overflows sideways.
+- [x] AC7. HTML, markdown, link and image text creates no element and no request; bidi, zero-width, control and every other default-ignorable character shows as a code (all code points walked in `approval-card-state.test.ts`).
+- [x] AC8. Description absent, empty and the word "none" render as three different structures; an unset Draft or Let maintainers edit says "Not set. GitHub decides."; an empty comment says so; text typed to equal a fixed sentence renders in the box. The account helper shows when `head` contains `:` and not otherwise; the pull-request sentence shows on pull requests only.
+- [x] AC9. A pending `rest` view without `vend.body` draws no Approve on either layout, keeps Deny, and says why; a stored REST row without a body reads `unverifiable` with no Approve; a `git-push` view never carries `vend.body`; a tool-call card renders and approves as before; the missing-content card follows P8 in each combination with `broker_off`, approving unavailable and stale.
+- [x] AC10. A viewer who is neither Owner nor requester receives no content (`reattach-redaction.test.ts`); one failing row does not stop the cards after it (`reattach-vend-row.test.ts`).
 
 ### Non-functional
 
-- [ ] AC11. The no-leak test passes with its positive control; sweep and account erasure clear a row that holds a body.
-- [ ] AC12. Every existing string is unchanged: `git diff -U0 origin/main...HEAD -- apps/web-platform/lib/approval-copy.ts | grep -E '^-' | grep -vE '^--- (a/|/dev/null)'` prints nothing, and the existing agent-text pins in `vend-agent-text.test.ts` pass unedited. Every new string equals its copy deck row (`copy-deck.test.ts`), and #13618 has a comment that lists them.
-- [ ] AC13. Each of the eleven Guard 1 and five Guard 2 mutations went red; every live battery row G1-CV, G1-VC and those anchored in `reattach.ts` is still killed; `verdicts-87db69acd1.ts` has no diff.
-- [ ] AC14. Notice `b11-v2`, `B11_NOTICE_VERSION` and the pin test agree; the DPIA memo has its new section and markers; ADR-309, ADR-325 and C4 are amended and `c4-code-syntax.test.ts` and `c4-render.test.ts` pass; `git diff --name-only origin/main...HEAD -- docs/legal plugins .github apps/web-platform/supabase/migrations` prints nothing.
-- [ ] AC15. The PR body records: flag 0 in dev and prd with zero overrides, the inbox figure, the green `egress-chain-measure.yml` run on the reviewed head, the CLO attestation, the reload note for open tabs, that live tool-call cards now mark 3,741 more invisible characters, the items added to #13946 and #13618, and `Closes #13872`, `Ref #11637`, `Ref #13618`.
+- [ ] AC11. The no-leak test passes with its positive control; sweep and account erasure clear a row that holds a body. *(CI half: the run on the merged head is recorded in the PR body, because a push to tick this box would cancel it.)*
+- [x] AC12. Every existing string is unchanged: `git diff -U0 origin/main...HEAD -- apps/web-platform/lib/approval-copy.ts | grep -E '^-' | grep -vE '^--- (a/|/dev/null)'` prints nothing, and the existing agent-text pins in `vend-agent-text.test.ts` pass unedited. Every new string equals its copy deck row (`copy-deck.test.ts`), and #13618 has a comment that lists them.
+- [x] AC13. Each of the eleven Guard 1 and five Guard 2 mutations went red; every live battery row G1-CV, G1-VC and those anchored in `reattach.ts` is still killed; `verdicts-87db69acd1.ts` has no diff.
+- [x] AC14. Notice `b11-v2`, `B11_NOTICE_VERSION` and the pin test agree; the DPIA memo has its new section and markers; ADR-309, ADR-325 and C4 are amended and `c4-code-syntax.test.ts` and `c4-render.test.ts` pass; `git diff --name-only origin/main...HEAD -- docs/legal plugins .github apps/web-platform/supabase/migrations` prints nothing.
+- [ ] AC15. The PR body records: flag 0 in dev and prd with zero overrides, the inbox figure, the green `egress-chain-measure.yml` run on the reviewed head, the CLO attestation, the reload note for open tabs, that live tool-call cards now mark 3,741 more invisible characters, the items added to #13946 and #13618, and `Closes #13872`, `Ref #11637`, `Ref #13618`. *(CI half: the run on the merged head is recorded in the PR body, because a push to tick this box would cancel it.)*
 
 ## Test Scenarios
 
@@ -605,7 +605,7 @@ No new store and no new connection: the text joins `approval_request` in Supabas
 
 ## References
 
-- Rulings: `knowledge-base/project/specs/feat-one-shot-13872-vend-card-write-body/decision-challenges.md`
+- Rulings: `knowledge-base/project/specs/archive/20261226-185219-feat-one-shot-13872-vend-card-write-body/decision-challenges.md`
 - Card contract: `knowledge-base/product/design/approvals/credential-vend-copy-deck.md`, `credential-vend-approval.pen`
 - ADR-309, ADR-311, ADR-325; DPIA memo sections 2, 6, 7, 12, 15, 16
 - PR #13848 (PR-3b1), #13948 (PR-3c); drafts #14745 (PR-3e), #14747 (this)

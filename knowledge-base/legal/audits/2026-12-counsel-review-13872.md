@@ -19,7 +19,7 @@ re_evaluation_triggers: "1. a later commit in PR #14747 changes the legal texts,
 
 Internal CLO-agent attestation. It is draft material, not legal advice, and no outside counsel has reviewed it.
 
-**Scope.** The approval record of a GitHub REST write (create a pull request, or comment on an issue or pull request) now keeps the exact text of the request body, and the approval card shows it. The review read the legal diff and the code it describes at the reviewed head, against rulings L1 to L15 (`knowledge-base/project/specs/feat-one-shot-13872-vend-card-write-body/decision-challenges.md`). No test was run and GitHub was not queried.
+**Scope.** The approval record of a GitHub REST write (create a pull request, or comment on an issue or pull request) now keeps the exact text of the request body, and the approval card shows it. The review read the legal diff and the code it describes at the reviewed head, against rulings L1 to L15 (`knowledge-base/project/specs/archive/20261226-185219-feat-one-shot-13872-vend-card-write-body/decision-challenges.md`). No test was run and GitHub was not queried.
 
 ## Artifact 1 — DPIA memo, section 17 and its markers
 
