@@ -126,7 +126,10 @@ printf '%s\n' "$*" >> "$BJL_FX/journalctl.calls"
 # SIGPIPE's disposition as journalctl sees it (systemd services start with it ignored; a lookup that relies on sed's q
 # then reads to the end of the journal).
 # Read with builtins: awk and other tools set their own SIGPIPE handling and would report that instead.
-while read -r k v; do [[ "$k" == SigIgn: ]] && printf '%s\n' "$v" >> "$BJL_FX/journalctl.sigign"; done < /proc/$$/status
+# One read into a variable: /proc rebuilds the file on every read, so a line-by-line loop can lose SigIgn (#14555).
+st=""; { st="$(</proc/$$/status)"; } 2>/dev/null
+sig=""; while read -r k v; do [[ "$k" == SigIgn: ]] && sig="$v"; done <<< "$st"
+printf '%s\n' "${sig:-unknown}" >> "$BJL_FX/journalctl.sigign"
 emit_from() { # <mode: at|after|all> <cursor>: print whole entries from the fixture journal
   awk -v mode="$1" -v want="$2" '
     function seq(c,   m) { if (match(c, /;i=[0-9a-f]+;/)) return strtonum("0x" substr(c, RSTART + 3, RLENGTH - 4)); return -1 }
@@ -461,16 +464,33 @@ reset_fx; printf '%s\n' "$BOOT_A" > "$STATE/boot_id"; printf '%s\n' "$(cur 1)" >
 eq "gap: a lookup that answers nothing (exit 0, the journal rotated empty) is a gap" "$RC/$(events | cut -d' ' -f1-2)" "0/gap since=$(ts_of 1)"
 
 echo "=== journalctl gets SIGPIPE back under a service's ignored SIGPIPE ==="
-pipe_ok() { # 0 when every journalctl call saw SIGPIPE not ignored
-  [[ -s "$FX/journalctl.sigign" ]] || return 1
-  local m
-  while read -r m; do (( (16#$m & 0x1000) == 0 )) || return 1; done < "$FX/journalctl.sigign"
+pipe_state() { # one word per recorded journalctl call, in order: default, ignored or unknown
+  local m out=""
+  while read -r m; do
+    if ! [[ "$m" =~ ^[0-9a-f]{16}$ ]]; then out+="unknown "
+    elif (( 16#$m & 0x1000 )); then out+="ignored "
+    else out+="default "; fi
+  done 2>/dev/null < "$FX/journalctl.sigign"
+  printf '%s' "${out% }"
 }
+# 0 when both calls were seen with SIGPIPE at its default. Two calls: a stored cursor and an unchanged boot id.
+pipe_ok() { [[ "$(pipe_state)" == "default default" ]]; }
 reset_fx; ent 1 ssh "$(acc)"; ent 3 ssh "$(acc)"; printf '%s\n' "$BOOT_A" > "$STATE/boot_id"; printf '%s\n' "$(cur 1)" > "$STATE/cursor"
 BJL_IGNPIPE=1 run_bjl
 eq "ignored SIGPIPE: the run still posts the entry" "$RC/$(events | cut -d' ' -f1-2)" "0/accept src=$SRC"
 eq "ignored SIGPIPE: both journalctl calls (lookup and read) ran" "$(grep -c . "$FX/journalctl.sigign")" "2"
 ok "ignored SIGPIPE: each journalctl call has SIGPIPE at its default (sed's q ends the lookup)" "$(pipe_ok; echo $?)"
+# The check itself, on synthesized records (#14555): a lost record must never read as a clean run.
+pipe_rec() { reset_fx; [[ $# -eq 0 ]] || printf '%s\n' "$@" > "$FX/journalctl.sigign"; pipe_ok 2>/dev/null; } # <mask...>
+PIPE_CLEAN=0000000000000000
+ok "SIGPIPE check: two clean records pass" "$(pipe_rec "$PIPE_CLEAN" "$PIPE_CLEAN"; echo $?)"
+ok "SIGPIPE check: another ignored signal is not SIGPIPE" "$(pipe_rec 0000000000000004 0000000000000004; echo $?)"
+no "SIGPIPE check: one clean record (the other was lost) fails" "$(pipe_rec "$PIPE_CLEAN"; echo $?)"
+no "SIGPIPE check: SIGPIPE ignored in the second record, with another signal, fails" "$(pipe_rec "$PIPE_CLEAN" 0000000000001004; echo $?)"
+no "SIGPIPE check: a mask the recorder could not read fails" "$(pipe_rec "$PIPE_CLEAN" unknown; echo $?)"
+no "SIGPIPE check: three records (an unmodelled extra call) fail" "$(pipe_rec "$PIPE_CLEAN" "$PIPE_CLEAN" "$PIPE_CLEAN"; echo $?)"
+no "SIGPIPE check: no record at all fails" "$(pipe_rec; echo $?)"
+no "the recorder does not read /proc line by line (#14555)" "$(grep -qE 'done *< */proc/' "$STUBS/journalctl"; echo $?)"
 
 echo "=== start: once per boot ==="
 reset_fx; ent 1 ssh "$(acc)"; printf '%s\n' "$BOOT_B" > "$STATE/boot_id"; printf '%s\n' "$(cur 1)" > "$STATE/cursor"
@@ -650,7 +670,9 @@ mut_row "alive never posted" '(( EPOCHSECONDS - last >= 3600 ))' '(( 0 ))' row_a
 mut_row "a delivered post does not record last_post" 'then save last_post "$EPOCHSECONDS" || :; return 0; fi' 'then return 0; fi' row_alive
 mut_row "a cut final line read as a field" 'while IFS= read -r l; do' 'while IFS= read -r l || [[ -n "$l" ]]; do' row_cut_read
 mut_row "the cursor lookup inherits an ignored SIGPIPE" 'found="$(timeout -k 2 5 env --default-signal=PIPE journalctl' 'found="$(timeout -k 2 5 env journalctl' row_pipe
+eq "the lookup mutant changed only the lookup" "$(pipe_state)" "ignored default"
 mut_row "the journal read inherits an ignored SIGPIPE" 'timeout -k 2 5 env --default-signal=PIPE journalctl "${args[@]}"' 'timeout -k 2 5 env journalctl "${args[@]}"' row_pipe
+eq "the read mutant changed only the read" "$(pipe_state)" "default ignored"
 mut_row "sshd selected by its unit (misses session-N.scope)" 'args=(_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session _EXE=/usr/lib/openssh/sshd-auth' 'args=(_SYSTEMD_UNIT=ssh.service' row_session
 mut_row "the mapper drops OpenSSH 10.2p1 sshd-auth" '  [[ "$E_EXE" =~ ^/usr/(sbin/sshd|lib/openssh/sshd-(session|auth))$ ]] || { printf skip; return; }' '  [[ "$E_EXE" =~ ^/usr/(sbin/sshd|lib/openssh/sshd-session)$ ]] || { printf skip; return; }' row_sshd_auth
 mut_row "the mapper admits any executable" '  [[ "$E_EXE" =~ ^/usr/(sbin/sshd|lib/openssh/sshd-(session|auth))$ ]] || { printf skip; return; }' '  :' row_exe_gate
@@ -664,7 +686,7 @@ eq "no real-emitter run was refused by the modelled-argv stubs" "$(cat "$WORK/re
 
 echo
 # MIN_CASES is the measured count; a `-lt` floor (only a removed assertion trips it), moved up by hand when rows are added.
-MIN_CASES=178
+MIN_CASES=188
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion-jump-log: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1

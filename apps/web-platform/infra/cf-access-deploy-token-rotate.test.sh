@@ -591,7 +591,7 @@ MINT="$(mutant noquit "s/(trap '' INT TERM HUP) QUIT (PIPE)/\$1 \$2/")"
 [[ -f "$MINT" ]] || { printf '[FATAL] mutant noquit did not land\n' >&2; exit 2; }
 # bash 5.3 ignores SIGQUIT at startup in a non-interactive shell, so there only the trap-free default holds and the
 # mutant cannot die of QUIT; the row runs wherever the shell lets QUIT through (CI's bash) and is a counted skip otherwise.
-qmask="$(bash -c 'while read -r k v; do [[ $k == SigIgn: ]] && echo "$v"; done </proc/$$/status; :')"
+qmask="$(bash -c 'while read -r k v; do [[ $k == SigIgn: ]] && echo "$v"; done <<< "$(</proc/$$/status)"; :')"
 new_case mut-noquit
 if (( (16#${qmask:-0} & 4) != 0 )); then
   ok "mutant whose trap omits QUIT: skipped, this bash ($BASH_VERSION) ignores SIGQUIT at startup so the row cannot discriminate here"
