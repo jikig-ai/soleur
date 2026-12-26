@@ -95,7 +95,7 @@ to the restricted Jikigai-managed key.
   Inngest function). Per-turn `anthropic.messages.create` calls under
   the operator's BYOK lease. 5 action classes: `engineering.pr_review_pending`,
   `engineering.ci_failed`, `triage.p0p1_issue`, `security.cve_alert`,
-  `knowledge.kb_drift`.
+  `knowledge.kb_drift`. **[Amended 2026-12-25 (Ref #14420, #13980 — conditioned on merge; void if unmerged):** `security.cve_alert` is retired from `LEADER_PROMPTS` (`server/inngest/leader-prompts/index.ts`), leaving 4 active leader action classes (`engineering.pr_review_pending`, `engineering.ci_failed`, `triage.p0p1_issue`, `knowledge.kb_drift`).**]**
 - **PA-27** — Email-triage summarization (#5103,
   `feat-operator-inbox-delegation`). One `messages.create` call per
   **non-statutory** inbound email to `ops@soleur.ai`, under the
@@ -178,7 +178,7 @@ to the restricted Jikigai-managed key.
 Soleur's TOMs that bound Anthropic-side risk under PA-22:
 
 - Per-turn BYOK lease (ALS-scoped; cannot escape).
-- $2.00 per-spawn cost ceiling + 8-turn backstop (ADR-041).
+- $2.60 per-spawn best-effort cost threshold (`PER_SPAWN_COST_CEILING_CENTS = 260`, raised from $2.00 in #5849) + 8-turn backstop (`LEADER_MAX_TURNS = 8`, ADR-041) — stops new turns on subsequent checks; not a hard provider-side billing cap (already-dispatched, in-flight, and late-reported Anthropic API usage remains billed directly to the operator's BYOK key per Terms & Conditions §3a.5).
 - PII-scrub at prompt assembly (email redaction; control-char strip).
 - Prompt caching ON (`cache_control: ephemeral`) reduces cost AND
   reduces the per-call payload sent to Anthropic post-warm-cache.

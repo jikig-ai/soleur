@@ -3,7 +3,7 @@
  * agent-writable `.git/config`, an inherited `GIT_DIR` and a planted `commondir` cannot change what the gate displays.
  *
  * Real git builds the fixtures and is the oracle for the differential tests; the reader itself is asserted to spawn nothing
- * (a spawn counter over `child_process`) and to import only `node:fs` / `node:path` (a content test).
+ * (a spawn counter over `child_process`) and to import only `node:fs`, `node:path` and the realpath leaf (a content test).
  */
 import { execFileSync } from "node:child_process";
 import {
@@ -478,10 +478,11 @@ describe("workspace-head.ts: module boundary", () => {
   const src = readFileSync(join(__dirname, "../../server/approval/workspace-head.ts"), "utf8");
   const code = stripComments(src);
 
-  test("imports only node:fs and node:path (so decide-boundary and the dependency rules stay satisfied)", () => {
-    const specs = [...code.matchAll(/\bfrom\s*(["'])([^"']+)\1/g)].map((m) => m[2]);
-    expect(specs.length).toBeGreaterThan(0);
-    for (const s of specs) expect(["node:fs", "node:path"], s).toContain(s);
+  test("imports only node:fs, node:path and the realpath leaf, which imports no more (so decide-boundary and the dependency rules stay satisfied)", () => {
+    const specsOf = (text: string) => [...text.matchAll(/\bfrom\s*(["'])([^"']+)\1/g)].map((m) => m[2]);
+    expect(specsOf(code).sort()).toEqual(["../kernel-realpath.mjs", "node:fs", "node:path"]);
+    const leaf = readFileSync(join(__dirname, "../../server/kernel-realpath.mjs"), "utf8");
+    expect(specsOf(leaf).sort()).toEqual(["node:fs", "node:path"]);
     expect(code).not.toMatch(/import\s*\(/);
     expect(code).not.toMatch(/^\s*import\s*["']/m); // a side-effect import (`import "node:child_process"`) has no `from`
     expect(code).not.toMatch(/\brequire\s*\(/);

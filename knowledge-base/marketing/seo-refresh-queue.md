@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-13
-last_reviewed: 2026-12-13
+last_updated: 2026-12-25
+last_reviewed: 2026-12-25
 review_cadence: monthly
 owner: CMO
 depends_on:
@@ -20,7 +20,7 @@ This document tracks pages that need SEO updates, new pages that should be creat
 
 > **[2026-12-12 Wave 0 queue move — Ref #13980]** Every topic row without a `generated_date` across Priority 2 and all three `Stale Comparison Pages Flagged for Regeneration` sections was moved verbatim to `knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md`. Those rows stay deferred until the Phase 2+ vision content resumes; do not copy them back.
 
-> **[2026-12-13 Wave 2b — content queue resumed, Ref #13980]** The Wave 0 hold is lifted. New topics come from `## Segment B Topics` below, which the content generator selects first. Every row targets the Segment B reader (a non-technical founder who already has a SaaS, pre-revenue or early revenue) and follows `brand-guide.md`: no public Soleur price, no banned claims, and every capability paired with its control (founder approval, a founder-set spending cap, human review during beta, founder ownership of code and accounts). New comparison rows should target the Segment B Tier 0 alternatives (agencies and freelancers, fractional CTOs, DIY AI builders, Devin/Cofounder, Cursor); Company-as-a-Service comparisons are Phase 2+ vision topics and are not queued here.
+> **[2026-12-13 Wave 2b — content queue resumed, Ref #13980]** The Wave 0 hold is lifted. New topics come from `## Segment B Topics` below, which the content generator selects first. Every row targets the Segment B reader (a non-technical founder who already has a SaaS, pre-revenue or early revenue) and follows `brand-guide.md`: no public Soleur price, no banned claims, and every capability paired with its control (founder approval before production releases, upfront estimates and a founder-set monthly spending limit that pauses new work with the running-work/provider-billing caveat, human review during beta, founder ownership of code and accounts). New comparison rows should target the Segment B Tier 0 alternatives (agencies and freelancers, fractional CTOs, DIY AI builders, Devin/Cofounder, Cursor); Company-as-a-Service comparisons are Phase 2+ vision topics and are not queued here.
 
 ---
 
@@ -38,7 +38,7 @@ Founder-problem topics for the Segment B beachhead, drawn from the pillars in `c
 | **Four Approvals Every Non-Technical Founder Should Keep When Delegating Engineering** | approve AI code changes before shipping, delegate engineering non-technical founder, AI engineering safety controls | Informational | P1 | Queued (Wave 2b). Pillar 3. Angle: the decisions that stay with the founder (scope, feature and fix plans, extra spend, infrastructure accounts) and how to keep them without reading code. |
 | **How to Keep Your SaaS Running Without a CTO** | keep SaaS running without a CTO, maintain SaaS without hiring engineers, SaaS maintenance non-technical founder | Informational | P1 | Queued (Wave 2b). Pillar 2. Angle: the routine work that keeps a live SaaS healthy (updates, bug fixes, error alerts, backups) and the options for covering it. Response times are Mon–Fri, CET business hours during beta; never promise round-the-clock cover. |
 | **Your First Business Customer Sent a Security Questionnaire. How to Answer Honestly Without Overclaiming.** | SaaS security questionnaire, answer security questionnaire non-technical founder, first customer security review | Informational | P2 | Queued (Wave 2b). Pillar 1. Angle: what the questions mean, how to gather real evidence for each answer, and when to say "not yet". Never claim a certification or legal compliance; Soleur identifies technical readiness gaps only. |
-| **Keeping Control of Your Engineering Budget: Why Hard Spending Caps Matter More Than Hourly Rates** | how to control software agency costs, predictable SaaS engineering budget, AI coding cost overrun | Commercial | P2 | Queued (Wave 2b). Pillar 2. Angle: agency overruns and surprise metered AI bills vs. upfront estimates and a founder-set monthly hard cap with no automatic overage. No Soleur price. |
+| **Keeping Control of Your Engineering Budget: Why Upfront Estimates and Spending Limits Matter More Than Hourly Rates** | how to control software agency costs, predictable SaaS engineering budget, AI coding cost overrun | Commercial | P2 | Queued (Wave 2b). Pillar 2. Angle: agency overruns and surprise metered AI bills vs. upfront plain-language estimates, a founder-set monthly spending limit that pauses starting new work once reached (work already running still finishes), and setting spend limits inside any provider accounts billed directly. No Soleur price. |
 | **What Happens When You Leave Your Engineering Partner? Your Code, Cloud, and Offboarding Checklist** | leave software agency, engineering partner offboarding checklist, who owns my SaaS code | Informational | P2 | Queued (Wave 2b). Pillar 3. Angle: making sure the GitHub repo, cloud, domain and credentials are founder-owned from day one, and how a clean handover works. |
 
 ---

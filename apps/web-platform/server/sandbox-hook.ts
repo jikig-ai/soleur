@@ -2,12 +2,12 @@ import type {
   HookCallback,
   PreToolUseHookInput,
 } from "@anthropic-ai/claude-agent-sdk";
-import { isPathInWorkspace } from "./sandbox";
+import { isPathInWorkspace, UNRESOLVED_PATH_HINT } from "./sandbox";
 import { isReadOnlyProviderPath, READ_ONLY_PROVIDER_TOOLS } from "./provider-path";
 import { getProvidersPath } from "./plugin-path";
 import { containsSensitiveEnvAccess } from "./bash-sandbox";
 import { isFileTool, pathFieldsEscape } from "./tool-path-checker";
-import { patternEscapesWorkspace } from "./tool-pattern-checker";
+import { PATTERN_HINT, patternEscapesWorkspace } from "./tool-pattern-checker";
 import { logPermissionDecision } from "./permission-log";
 import {
   createGitCarrierDenyReporter,
@@ -63,15 +63,17 @@ export function createSandboxHook(
           "deny",
           patternEscapes ? "glob pattern outside workspace" : "file path outside workspace",
         );
+        const hint = patternEscapes ? PATTERN_HINT : UNRESOLVED_PATH_HINT;
         return {
           systemMessage:
             "File access outside the workspace is not permitted. " +
-            "All file operations must target paths within the user workspace.",
+            "All file operations must target paths within the user workspace. " +
+            hint,
           hookSpecificOutput: {
             hookEventName: "PreToolUse" as const,
             permissionDecision: "deny" as const,
             permissionDecisionReason:
-              "Access denied: file path outside workspace boundary",
+              `Access denied: file path outside workspace boundary. ${hint}`,
           },
         };
       }

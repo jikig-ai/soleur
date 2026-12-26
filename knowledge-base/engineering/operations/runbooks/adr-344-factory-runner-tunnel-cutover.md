@@ -60,7 +60,7 @@ named that exact command in the session. A menu answer is not authorization (`hr
 Each stage is one full-plan apply of the whole root through `runner-apply.sh` (§3.0). **[Superseded 2026-12-20
 (#14326):** the earlier rule that every plan passes both variables with `-var`. The stage now comes only from the
 committed tfvars. `runner-apply.sh` refuses a checkout whose copy differs from `origin/main`, and Guard 1 refuses any
-change list that is not the committed set, so a plan cannot fall back to `none` silently. The §5 and §7.1 to §7.2
+change list that is not the committed set, so a plan cannot fall back to `none` silently. The §7.1 to §7.2
 commands that still pass `-var runner_stage=` predate this; see the note at the top of §7.**]**
 
 ## 1. Topology (built by #14326, provisioned by §3)
@@ -146,8 +146,8 @@ doppler secrets get HCLOUD_TOKEN_FACTORY -p soleur-infra-privileged -c prd --pla
    `preflight FAIL: <type> at <location> available=<value>` and stops before any write (§3.0).**]**
 
    ```bash
-   doppler run -p soleur -c prd_terraform --only-secrets CF_API_TOKEN_DNS_EDIT,BETTERSTACK_API_TOKEN,BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- \
-     doppler run -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/runner-apply.sh --preflight none
+   doppler run --no-fallback -p soleur -c prd_terraform --only-secrets CF_API_TOKEN_DNS_EDIT,BETTERSTACK_API_TOKEN,BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- \
+     doppler run --no-fallback -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/runner-apply.sh --preflight none
    ```
 
    On a FAIL before A1, change `runner_server_type` or `runner_location` (EU set only) in the A1 tfvars PR. After A1
@@ -164,7 +164,7 @@ doppler secrets get HCLOUD_TOKEN_FACTORY -p soleur-infra-privileged -c prd --pla
    `fight_mode = false` on `cloudflare_bot_management.soleur_ai`. `Gate:` the live value is `false`:
 
    ```bash
-   doppler run -p soleur -c prd_terraform -- bash -c 'printf "Authorization: Bearer %s\n" "$CF_API_TOKEN_BOT_MANAGEMENT"' \
+   doppler run --no-fallback -p soleur -c prd_terraform -- bash -c 'printf "Authorization: Bearer %s\n" "$CF_API_TOKEN_BOT_MANAGEMENT"' \
      | curl -fsS -H @- https://api.cloudflare.com/client/v4/zones/951ce525552201ec6c696b24251abed7/bot_management \
      | jq -e '.result.fight_mode == false'
    ```
@@ -179,7 +179,7 @@ doppler secrets get HCLOUD_TOKEN_FACTORY -p soleur-infra-privileged -c prd --pla
    added here.**]**
 
    ```bash
-   doppler run -p soleur-infra-privileged -c prd -- bash -c 'printf "Authorization: Bearer %s\n" "$CF_FACTORY_API_TOKEN"' \
+   doppler run --no-fallback -p soleur-infra-privileged -c prd -- bash -c 'printf "Authorization: Bearer %s\n" "$CF_FACTORY_API_TOKEN"' \
      | curl -fsS -H @- https://api.cloudflare.com/client/v4/accounts/66d4f93f7397f196544e9fe84c3557c2/alerting/v3/policies \
      | jq -e '[.result[] | select(.alert_type == "expiring_service_token_alert" and .enabled)] | length >= 1'
    ```
@@ -221,7 +221,7 @@ evidence for the runner. Each item below is false as of 2026-12-17; the runbook 
 | (v) | Closed `source` enum on `workflow_tenant_erased_cancelled`: `worker_precheck`, `runner_dispatch_410`, `runner_reconcile_410`, `commit_tombstone` (CTO F5-2) | The enum is in `telemetry.ts` with a test; without it a `workflow_tenant_erased_cancelled` event cannot be attributed to the runner | #14327 |
 | (vi) | Reconcile-410 `tenant_erased` mapping in the Worker, and the runner's tombstone-before-purge obligation (CTO F5-2) | A reconcile 410 with `code: "tenant_erased"` commits `cancelled` / `tenant_erased` in tests only when the Worker's own tombstone (`isTenantErased`) confirms, and `probe_error` otherwise (ADR-352 D10); a dispatch `410` the tombstone does not confirm commits `failed` (the dispatch rule in ADR-344 §2.3.1) | #14326 |
 | (vii) | Runner-host cloudflared and runner-service journald ship to Better Stack, each `SyslogIdentifier` in the Vector allowlist with its drift fixture, credential-shape scrubbed (design: ADR-352 D12 Logs) | A test marker emitted on the runner host is returned by `scripts/betterstack-query.sh` | #14326 |
-| (viii) | `runner_bridge_config_refused`, `dispatch_failed` (reason `unexpected_status` or `redispatch_unexpected_status`), `dispatch_runner_erased_unconfirmed` and `workflow_tenant_erased_cancelled` reach an alert routed to a person (a Worker `tail_consumer` -> Sentry, or a Workers Observability alert); the read token used in [Diagnosis (no SSH)](#diagnosis-no-ssh) has Workers Observability read scope | A synthetic refusal produces a delivered alert | #14327 |
+| (viii) | `runner_bridge_config_refused`, `dispatch_failed` (reason `unexpected_status` or `redispatch_unexpected_status`), `dispatch_runner_erased_unconfirmed`, `workflow_tenant_erased_cancelled` and (added 2026-12-25, #14460) `runner_purge_unacknowledged` reach an alert routed to a person (a Worker `tail_consumer` -> Sentry, or a Workers Observability alert). For `runner_purge_unacknowledged`, only `storedResult=runner-acknowledged` is the lower-urgency case (`instanceResult` says what the instance saw, not what the receipt reads); the read token used in [Diagnosis (no SSH)](#diagnosis-no-ssh) has Workers Observability read scope | A synthetic refusal produces a delivered alert | #14327 |
 | (ix) | In `hetzner_tunnel` mode the Worker refuses dispatch for any tenantId outside `tenant-staging-*` with a named reason that alerts | A non-synthetic tenantId is refused | #14327 |
 
 **[Updated 2026-12-20 (#14326, PR #14442):** the five #14326 rows are built in code, and each `Gate:` predicate is
@@ -237,11 +237,16 @@ The #14327 rows are unchanged.**]**
 **Tenant admission precondition.** Apply B, every §6 run, and all runner traffic until production authorization admit
 synthetic `tenant-staging-*` tenants only. A customer tenant's repository must not be cloned onto this host while PA-42
 is not live. Admission for customer tenants stays refused until PA-42 is LIVE and the production-authorization PR
-merges.
+merges. All tenants share the runner's 8 callback send slots (ADR-352, addendum of 2026-12-25), so that PR also decides
+a per-tenant share of them before it admits customer tenants.
 
 Also required before §7 R-compromise can complete step 8: an accepted-callback signal. Today the Worker emits only
 `callback_refusal` for `/v1/callbacks/stage` (no accepted-callback event), so #14327 adds an accepted-callback event
 carrying `runId` and the suspect-marking mechanism. `Gate:` the event name appears in `telemetry.ts` with a test.
+
+**[Added 2026-12-26 (#14460):** the conditional R2 write of the purge receipt has only run against test buckets, and
+Apply 0 does not exercise it. It is no precondition: no purge runs before the flip of §5. §6 item 6 checks it
+after the flip, before any customer tenant is admitted.**]**
 
 ## 3. Apply A: runner bring-up (Apply 0, A1, A2, A3)
 
@@ -270,41 +275,65 @@ later. Whether to split the attended session across merges or hold one session o
 ### 3.0 Shared wrappers and the apply rule
 
 The agent's Bash tool keeps no shell state, so every invocation that calls one of these functions includes the
-definitions at its top. `factory_tf` mirrors the Tier-B credential provenance in `apps/factory-orchestrator/README.md`
-(`soleur-infra-privileged/prd` outer, read-only `soleur/dev` inner with `--preserve-env`, never `soleur/prd`). From
-Apply 0 on it is for **read-only** commands only (`output`, `state list`, `show`):
+definitions at its top. `factory_tf` is for **read-only** commands, and it refuses every command it does not list. It
+drops every environment variable that is not on its keep list, so Terraform gets the AWS state keys and no other
+credential, and a caller's `TF_*` settings have no effect. Terraform also ignores `~/.terraformrc`. The one write to the
+state is the `errored.tfstate` recovery below. Every `doppler run` in this runbook passes `--no-fallback`, because the CLI
+otherwise writes an encrypted copy of the config to disk:
 
 ```bash
 RUNNER_DOPPLER_PROJECT=soleur-factory-runner   # fixed by #14326 (ADR-352 D2); its only environment and config is stg
 
 factory_tf() {
-  doppler run -p soleur-infra-privileged -c prd -- bash -c '
-    export AWS_ACCESS_KEY_ID="$TF_STATE_AWS_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$TF_STATE_AWS_SECRET_ACCESS_KEY"
-    export TF_VAR_cf_factory_api_token="$CF_FACTORY_API_TOKEN" TF_VAR_doppler_token_tf="$DOPPLER_TOKEN_TF"
-    export TF_VAR_hcloud_token_factory="$HCLOUD_TOKEN_FACTORY"
-    exec env -u DOPPLER_TOKEN doppler run -p soleur -c dev \
-      --preserve-env=AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,TF_VAR_cf_factory_api_token,TF_VAR_doppler_token_tf,TF_VAR_hcloud_token_factory \
-      -- bash -c '"'"'export TF_VAR_factory_supabase_url="$NEXT_PUBLIC_SUPABASE_URL" TF_VAR_factory_supabase_service_role_key="$SUPABASE_SERVICE_ROLE_KEY"; exec terraform -chdir=apps/factory-orchestrator/infra "$@"'"'"' _ "$@"
+  case "$*" in
+    "init -input=false -lockfile=readonly" | output | "output "* | "state list" | "state list "* | "show "*) : ;;
+    "init -reconfigure -input=false -lockfile=readonly") : ;; # the backend repair below; it moves no state
+    "state push errored.tfstate") : ;; # recovery only, under its own authorization hold
+    *) printf 'factory_tf: refused: %s\n' "$*" >&2; return 64 ;;
+  esac
+  doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY -- bash -c '
+    keep=" HOME PATH LC_ALL AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY TF_WORKSPACE TF_CLI_CONFIG_FILE "
+    export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}"
+    export TF_WORKSPACE=default TF_CLI_CONFIG_FILE=/dev/null
+    for n in $(compgen -e); do case "$keep" in *" $n "*) : ;; *) unset "$n" ;; esac; done
+    exec terraform -chdir=apps/factory-orchestrator/infra "$@"
   ' _ "$@"
 }
 
 # The only apply path (F24). The outer run supplies the Tier-B credentials; the script makes the inner soleur/dev run.
 runner_apply() {
-  doppler run -p soleur -c prd_terraform --only-secrets CF_API_TOKEN_DNS_EDIT,BETTERSTACK_API_TOKEN,BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- \
-    doppler run -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/runner-apply.sh "$@"
+  doppler run --no-fallback -p soleur -c prd_terraform --only-secrets CF_API_TOKEN_DNS_EDIT,BETTERSTACK_API_TOKEN,BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- \
+    doppler run --no-fallback -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/runner-apply.sh "$@"
 }
 
 # Service tokens on the runner config: a count, and a revoke of every token that proves none is left.
 runner_tokens_count() {
-  doppler run -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh --count
+  doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets DOPPLER_TOKEN_TF -- apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh --count
 }
 runner_tokens_revoke_all() {
-  doppler run -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh --revoke-all
+  doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets DOPPLER_TOKEN_TF -- apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh --revoke-all
 }
 ```
 
 The `runner_tokens` and `jq 'length'` helpers that §7.2 cites are replaced by `runner_tokens_count`: a reading of
 `0` there means the same as `runner_tokens | jq 'length'` printing `0`.
+
+**Once per fresh checkout**, initialize the root before the first run. A bare `terraform init` has no backend
+credentials, and it can rewrite the lock file, which `runner-apply.sh` then refuses:
+
+```bash
+factory_tf init -input=false -lockfile=readonly
+```
+
+**The state backend.** `infra/.terraform/` holds the backend that the last `init` saved, and Terraform uses that one.
+If it is not the backend that `main.tf` names, `runner-apply.sh` refuses. This repairs it. It saves the committed backend
+again and moves no state:
+
+```bash
+factory_tf init -reconfigure -input=false -lockfile=readonly
+```
+
+`factory_tf` does not compare the backend itself. After such a refusal, run the repair before any `state` command.
 
 `runner-apply.sh` has three forms (its header is the contract):
 
@@ -313,35 +342,132 @@ The `runner_tokens` and `jq 'length'` helpers that §7.2 cites are replaced by `
   contract skew. The DNS and heartbeat checks follow the stage's real preconditions: the runner DNS record must be
   absent before `none`, `access` and `host` (A2 creates it) and must be the proxied tunnel CNAME for every set that
   runs with the host already deployed. The heartbeat is required from A1 on, never for Apply 0, where the line reads
-  `preflight skip: heartbeat ... required from A1 on (F23)`. It runs no Terraform. Its only writes are a disposable `factory-runner-preflight-<utc>` tunnel and
-  Doppler project, each created and then deleted. It ends `preflight passed`, or it exits 1 before any write.
-- `runner_apply <set>` plans only. It prints the change list and the delete count and runs Guard 1
-  (`runner-plan-shape.sh` against the committed `runner-expected-sets.json`). Then it prints
-  `reviewed plan saved: <path> (apply with: runner-apply.sh <set> --apply <path>)`.
-- `runner_apply <set> --apply <path>` applies only a plan that this script saved, after Guard 1 passes again. For a
-  plan that deletes or replaces the server, it first pauses the heartbeat (`create-betterstack-source.sh --pause`;
-  it refuses to apply if the pause fails), then stops the server (Hetzner shutdown and a bounded poll for `off`).
+  `preflight skip: heartbeat ... required from A1 on (F23)`. When the tunnel record must exist, it runs one
+  `terraform output` with the AWS state keys; it runs no other Terraform. The checks of rule 1 come first. After them,
+  its only writes are a disposable `factory-runner-preflight-<utc>` tunnel and Doppler project, each created and then
+  deleted. It ends `preflight passed`, or it exits non-zero and the sequence stops.
+- `runner_apply <set>` plans only. It passes the gates below, prints the change list and the delete count, and runs
+  Guard 1 (`runner-plan-shape.sh` against the committed `runner-expected-sets.json`). Then it prints
+  `reviewed plan saved: <path>` with the full command that applies it. A run that fails deletes its plan.
+- `runner_apply <set> --apply <path>` applies only a plan that this script saved on the app tree that `origin/main`
+  holds now; otherwise it says "re-plan" and names the old plan directory to remove. A saved plan holds credentials, so
+  also remove one that you will not apply; the plan run prints the `rm` command. The gates and Guard 1 run again. It also
+  refuses a plan that does not hold the current credential values, and names the variable. The two Supabase values are
+  only checked for presence, so re-plan after a rotation of the `soleur/dev` key. For a plan that deletes or replaces the server, it then pauses the
+  heartbeat (`create-betterstack-source.sh --pause`; it refuses to apply if the pause fails) and stops the server
+  (Hetzner shutdown and a bounded poll for `off`).
   After a replace it prints the re-arm step; after a removal it prints that the heartbeat stays paused.
   For a set that creates the server (`host`, `host-replace`, `generation-rotation`, `callback-rotation`), it mints the
   runner config's read token into memory and checks that the token reads the A1 secrets. Then it re-plans with the
   token and applies only when the change list equals the reviewed one. After the apply it polls the boot markers and
   counts the tokens.
 
+The gates of a plan or `--apply` run, in order. Each one refuses with a named cause:
+
+- **Tree.** `apps/factory-orchestrator` is byte for byte what `origin/main` holds, with no untracked or ignored file
+  except `infra/.terraform/`. Move a file it names out of the checkout; do not delete it. The check runs again around
+  each plan and right before the host change and the apply.
+- **State backend.** The backend saved in `infra/.terraform/` is the one that `main.tf` names. This is part of the tree
+  check. The repair is above.
+- **Stage.** The set matches the committed `runner_stage`. `generation-rotation` and `callback-rotation` need `tunnel_up`,
+  because they update secrets that exist only at that stage. `host-replace` runs at `host` or `tunnel_up`.
+- **Credentials.** Everything this set needs is present; a missing one is named and the script exits 10. `set_creds` in
+  `runner-apply.sh` decides which set gets which credential.
+- **Static window.** `terraform fmt -check -recursive` and `main.test.sh --guard-only` pass. This takes 10 to 30 s.
+
+The static window also compares the runner's base-image digest with `apps/web-platform/Dockerfile`. A digest bump there
+without the matching `runner_base_image_digest` default in `runner-variables.tf` therefore blocks every set. The remedy
+is a reviewed PR that brings the default into line. There is no bypass flag. Token revocation does not use this wrapper,
+so `runner_tokens_revoke_all` still works.
+
+**After a failed apply, stop.** Some of the change list may already be applied. Do not retry, and do not run a rollback
+set: Guard 1 admits only the exact committed set, so it refuses both. Keep what the script prints: the errors with the
+start of their detail (at most 60 lines), and the last lines about the server. It then deletes its logs and plans. Push
+`errored.tfstate` first if it exists (below). Then read what exists with `factory_tf state list`, and get an engineering
+ruling on the stage's tracking issue before the next command.
+
+- **The host.** For a set that deletes or replaces the server, the script shuts the server down before the apply. After a
+  failure the server may be off or removed, and it does not start by itself. If the script says that nothing was applied,
+  fix the cause, then re-plan and apply the same set again. Or the owner authorizes powering the server on (Hetzner API
+  `POST /v1/servers/<id>/actions/poweron`; the `quiesce:` line names the id).
+- **The heartbeat.** If the script said that the heartbeat is paused, or was asked to pause, treat it as paused: nothing
+  re-arms it. Re-arm it only once a host's heartbeat is `ok`, with the command that the script printed.
+- **The minted read token.** The script revokes it by itself only while the apply has not started. After that it keeps
+  the token and prints its slug, because a server that this run created reads its secrets with it. Never run
+  `--revoke-others` after a failed apply: a host that still runs may use one of the other tokens. Revoke the printed slug
+  only if no server from this run exists. Check that in the state and in the printed lines about the server, after the
+  `errored.tfstate` push. For a set that replaces the server, compare the server id in the state with the id in the
+  `quiesce:` line; the same id is the old server:
+
+  ```bash
+  factory_tf show -json | jq -r '.values.root_module.resources[] | select(.address == "hcloud_server.factory_runner[0]") | .values.id'
+  ```
+
+  ```bash
+  doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets DOPPLER_TOKEN_TF -- \
+    apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh --revoke-slug '<slug printed by the script>'
+  ```
+
+  Authorization hold: the `--revoke-slug` command above revokes a credential. The agent runs it only after the owner names
+  this exact command in the session.
+- **A host without its volume attachment.** `host-replace` also replaces `hcloud_volume_attachment.factory_runner_state[0]`,
+  so Guard 1 refuses it when that attachment does not exist. A host whose attachment failed needs a ruling.
+
+**Signals.** The script waits for the running command before it cleans up, and a closed terminal does not stop an apply.
+Ctrl-C also reaches Terraform, which then stops early. The script says which of the two happened: `COMPLETED`, or
+`did not complete`, which you treat as a failed apply.
+
+**Run time.** An `--apply` that creates the server can take about 30 minutes, because it waits up to 20 minutes for the
+first boot. Run every `--apply` in the background, so that no time limit of a tool stops it, and wait for its exit code.
+
+**A killed run.** A run that ends without its cleanup leaves its plan directories. The next `--apply` of that plan refuses
+and names the minted slug if it can read one. Terraform can outlive the script, and the state has no lock: first make sure
+that no `runner-apply.sh` and no `terraform` process of that run is left. Read `apply.log` in every
+`$XDG_RUNTIME_DIR/factory-runner-apply/plan.*` directory. For a set that creates the server, it is not in the directory of
+the reviewed plan but in a second one, which no message names. Do not copy its resource ids: one of them is the tunnel
+secret. Then follow "After a failed apply" above, and remove the directories last, because they hold credentials.
+
+**`errored.tfstate`.** If a failed apply could not upload its state, Terraform leaves it in
+`apps/factory-orchestrator/infra/errored.tfstate`. That file can be the only record of what the apply created, and it
+holds secret values. Do not delete it. Every run refuses while it exists. Push it, never with `-force`, then read the
+state back:
+
+```bash
+factory_tf state push errored.tfstate
+factory_tf state list
+```
+
+Authorization hold: the `state push` above overwrites the remote state of the root. The agent runs it only after the
+owner names this exact command in the session.
+
+Remove the file only after the push succeeded and the list shows the resources of the failed apply. Then follow "After
+a failed apply" above:
+
+```bash
+shred -u apps/factory-orchestrator/infra/errored.tfstate
+```
+
 Rules for every run:
 
 1. **The committed stage is the stage.** The script fetches `origin/main` and refuses unless the checkout's
-   `runner.auto.tfvars` equals `origin/main`'s, and unless the set matches the committed `runner_stage`. It never
-   takes `-var runner_*` and never takes `-target`. A stage change or rollback step is therefore a reviewed tfvars PR
+   `apps/factory-orchestrator` equals it, and unless the set matches the committed `runner_stage`. It never takes
+   `-var runner_*` and never takes `-target`. A stage change or rollback step is therefore a reviewed tfvars PR
    that merges before its attended apply.
 2. **No `--dispatch-mode` before #14327.** The script passes that flag to Terraform as `-var factory_dispatch_mode=`,
-   and the variable does not exist until #14327 adds it, so the plan would fail.
+   and the variable does not exist until #14327 adds it, so the plan would fail. §5 is its first use.
 3. **`steady` for everything else (F24).** From A1 on, every apply of this root that is not a runner stage step goes
    through `runner_apply steady`, Gate 2 Worker deploys included. Its committed set allows zero changes to any
    runner-owned address and prints the others. A merged edit to `runner-cloud-init.yml`, the commit SHA, the digest
-   or `WORKER_ORIGIN` therefore cannot replace the host outside an attended, quiesced host-stage run. A bare
-   `factory_tf apply` is never run.
-4. **Environment.** `XDG_RUNTIME_DIR` points at a tmpfs directory (the plan is written there), and no `TF_LOG*`
-   variable is set (provider logs carry the token-bearing `user_data` in cleartext; the script refuses).
+   or `WORKER_ORIGIN` therefore cannot replace the host outside an attended, quiesced host-stage run. No other
+   apply path exists, except the pre-A1 rollback in §3.1.
+4. **Environment.** `XDG_RUNTIME_DIR` is on a tmpfs (the plan is written there; the script checks the file system type),
+   and no `TF_LOG*` variable is set (provider logs carry the token-bearing `user_data` in cleartext; the script refuses).
+   The script drops `SSH_AUTH_SOCK`, so `git fetch origin main` must work without an SSH agent. Check it once per machine:
+
+   ```bash
+   env -u SSH_AUTH_SOCK git fetch origin main
+   ```
+
 5. **The heartbeat is paused before the host goes away.** `runner-apply.sh` pauses it itself before any set that
    deletes or replaces the server (`rollback-host-to-access`, `host-replace`, `generation-rotation`,
    `callback-rotation`), because the replace window of about 5 to 10 minutes exceeds the 180 s grace. After a replace,
@@ -349,8 +475,8 @@ Rules for every run:
    which takes the host's secrets away before any `runner_apply` run, pauses it by hand:
 
    ```bash
-   doppler run -p soleur -c prd_terraform --only-secrets BETTERSTACK_API_TOKEN -- \
-     doppler run -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/create-betterstack-source.sh --pause
+   doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_API_TOKEN -- \
+     doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets DOPPLER_TOKEN_TF -- apps/factory-orchestrator/infra/scripts/create-betterstack-source.sh --pause
    ```
 
 6. **Drain precondition (#14327 inherits).** Before #14327 the runner holds no work, and the quiesce inside
@@ -360,6 +486,12 @@ Rules for every run:
 
 Each stage's change list must equal its committed expected set, and the delete count must be `0` unless the set is a
 rollback whose expected set names the deletions. Guard 1 enforces this; any refusal stops the sequence.
+
+**A Worker change between a stage PR and its apply.** The plan then holds the stage's rows and an update of a Worker
+bundle. The stage set refuses the Worker row, and `steady` refuses the runner rows, so no set admits the plan. To avoid
+this, run `runner_apply steady` before you merge a stage PR, and apply what it lists. If it has happened, merge a PR that
+restores the previous values in `runner.auto.tfvars`, apply the Worker change with `runner_apply steady`, then land the
+stage PR again.
 
 ### 3.1 Preflight and Apply 0
 
@@ -372,6 +504,9 @@ bun apps/factory-orchestrator/worker/scripts/build-worker.ts --check
 runner_apply --preflight none
 runner_apply none
 ```
+
+Run `build-worker.ts --check` here even though the wrapper runs the static window: the window skips bundle parity when
+`bun` is not on its PATH.
 
 Expected: `build-worker.ts --check` exits 0, every preflight line reads `preflight ok:` except the heartbeat line,
 which reads `preflight skip:`, and the last reads `preflight passed`. The change list is the committed `none` set: in-place updates of
@@ -390,18 +525,45 @@ Verify Apply 0 (read-only): Diagnosis (no SSH) step 1 prints `staging_sink`, and
 signed sink 202:
 
 ```bash
-doppler run -p soleur -c dev_factory_staging -- bun apps/factory-orchestrator/worker/scripts/live-staging-smoke.ts --live
+doppler run --no-fallback -p soleur -c dev_factory_staging -- bun apps/factory-orchestrator/worker/scripts/live-staging-smoke.ts --live
 ```
 
 **Rollback of PR #14442.** Both arms were rehearsed offline on 2026-12-20 in scratch copies of the tree. `<squash>` is
 the merge's squash commit.
 
 - **Before A1** (only Apply 0 has run, so state holds only `terraform_data.runner_guard[0]` and
-  `cloudflare_workflow.runner_purge` from this PR): merge `git revert <squash>` as a PR. The revert also removes
-  `runner-apply.sh` and the Guard 1 table, so this one apply uses the pre-#14326 form. Run
-  `factory_tf plan -input=false -out=<tmpfs dir>/revert.tfplan`, read the change list with
-  `factory_tf show -json <plan> | jq -r '.resource_changes[] | select(.change.actions != ["no-op"]) | "\(.change.actions | join(",")) \(.address)"'`,
-  and apply with `factory_tf apply <plan>` only when that list is exactly the expected plan: deletes of
+  `cloudflare_workflow.runner_purge` from this PR): merge `git revert <squash>` as a PR. Later PRs that touch the same
+  files are reverted first, newest first. The #14501 guards PR is one of them. This lists them:
+
+  ```bash
+  git log --oneline <squash>..origin/main -- apps/factory-orchestrator apps/factory-runner
+  ```
+
+  The revert also removes `runner-apply.sh` and the Guard 1 table, so this one apply runs without the wrapper. It uses
+  the function below. Terraform gets the credentials that the reverted root needs and no others, and it always uses the
+  `default` workspace. Use it in this arm only:
+
+  ```bash
+  factory_tf_pre_a1() {
+    doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY,CF_FACTORY_API_TOKEN,DOPPLER_TOKEN_TF -- bash -c '
+      keep="HOME PATH LC_ALL AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY TF_WORKSPACE TF_CLI_CONFIG_FILE TF_VAR_cf_factory_api_token TF_VAR_doppler_token_tf"
+      export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}"
+      export TF_VAR_cf_factory_api_token="${CF_FACTORY_API_TOKEN:?}" TF_VAR_doppler_token_tf="${DOPPLER_TOKEN_TF:?}"
+      export TF_WORKSPACE=default TF_CLI_CONFIG_FILE=/dev/null
+      for n in $(compgen -e); do case " $keep " in *" $n "*) : ;; *) unset "$n" ;; esac; done
+      exec doppler run --no-fallback -p soleur -c dev --only-secrets NEXT_PUBLIC_SUPABASE_URL,SUPABASE_SERVICE_ROLE_KEY \
+        --preserve-env="${keep// /,}" \
+        -- bash -c '"'"'export TF_VAR_factory_supabase_url="${NEXT_PUBLIC_SUPABASE_URL:?}" TF_VAR_factory_supabase_service_role_key="${SUPABASE_SERVICE_ROLE_KEY:?}"
+          unset NEXT_PUBLIC_SUPABASE_URL SUPABASE_SERVICE_ROLE_KEY ${!DOPPLER_@}
+          exec terraform -chdir=apps/factory-orchestrator/infra "$@"'"'"' _ "$@"
+    ' _ "$@"
+  }
+  ```
+
+  In a checkout of the merged revert, run `factory_tf init -input=false -lockfile=readonly` (§3.0), then
+  `factory_tf_pre_a1 plan -input=false -out=<tmpfs dir>/revert.tfplan`. Read the change list with
+  `factory_tf show -json <plan> | jq -r '.resource_changes[] | select(.change.actions != ["no-op"]) | "\(.change.actions | join(",")) \(.address)"'`.
+  Apply with `factory_tf_pre_a1 apply <plan>` only when that list is exactly the expected plan: deletes of
   `terraform_data.runner_guard[0]` and `cloudflare_workflow.runner_purge`, and in-place updates of both
   `cloudflare_workers_script` bundles. No `prevent_destroy` resource is in state yet, so the plan cannot stop on one.
   The same Apply 0 authorization hold applies.
@@ -418,33 +580,29 @@ the merge's squash commit.
      `RCS_GUARD3_EXPECTED_NODES` in `tests/runner-closed-sets.sh`.
   4. Rebuild both bundles. Run the worker suite and `build-worker.ts --check`. Adjust
      `apps/factory-runner/test/worker-runner.integration.test.ts`, which imports the Worker.
-  5. Apply through `runner_apply steady`. Expected plan: delete `cloudflare_workflow.runner_purge` and in-place
-     updates of both bundles. These addresses are outside `runner_owned`, so `steady` admits them. The runner
-     resources stay unchanged, and with the old Worker nothing dispatches to the host. To retire the host after that,
-     follow §7.3.
+  5. In `scripts/runner-plan-shape.sh`, drop `cloudflare_workflow.runner_purge` from `OBLIGATIONS` and drop both
+     `DEEP_ALLOW` triples, which name the workflow and the Worker binding that step 2 removes. Keep
+     `cloudflare_workflow` in `NONRUNNER_TYPES`: `cloudflare_workflow.factory_run` still uses that type. Update the
+     rows that pin these values in `scripts/runner-scripts.test.sh` and `tests/runner-closed-sets.sh`.
+  6. Run `main.test.sh` and `runner-scripts.test.sh` and fix any pin they still report.
+  7. After the PR merges, apply it with the committed set `revert-worker`. Do not use `steady`: it refuses to delete
+     `cloudflare_workflow.runner_purge`. The set touches no runner-owned address, so it runs at any committed stage:
 
-  **[Corrected 2026-12-21 (#14326, review fix ARE-1):** step 5 is wrong. `steady` refuses that plan, for two
-  reasons. First, `cloudflare_workflow.runner_purge` is the one `OBLIGATIONS` row in `scripts/runner-plan-shape.sh`,
-  and `steady` admits only an `update` or `create` of an obligation, never a delete. Second, once `worker.tf` no
-  longer declares a `cloudflare_workflow`, the `NONRUNNER_TYPES` drift row in `scripts/runner-scripts.test.sh` forces
-  that type out of the allowlist, so `steady` also refuses the delete row by type. The guard fails closed, so
-  nothing unsafe is applied, but the revert has no committed Guard 1 set. As in §7.3, the revert PR adds its own set.
-  The same PR, on top of steps 1 to 4, also does the following:
-  - In `runner-expected-sets.json`, add the set `revert-worker`, exactly: `cloudflare_workflow.runner_purge`
-    `["delete"]`, `cloudflare_workers_script.factory_dispatch_sink` `["update"]` and
-    `cloudflare_workers_script.factory_orchestrator` `["update"]`.
-  - Add `revert-worker` to `SETS` and the header set list in `scripts/runner-apply.sh`, with no `want` stage row:
-    the set touches no runner-owned address, so it runs at whatever stage is committed. Add it to `want_sets` in
-    `tests/runner-closed-sets.sh`.
-  - In `scripts/runner-plan-shape.sh`, drop `cloudflare_workflow.runner_purge` from `OBLIGATIONS`, drop
-    `cloudflare_workflow` from `NONRUNNER_TYPES`, and drop the `cloudflare_workflow.runner_purge` triple from
-    `DEEP_ALLOW`. Update the rows that pin them: the `NONRUNNER_TYPES` drift row in `runner-scripts.test.sh` and the
-    obligation rows in `tests/runner-closed-sets.sh`.
-  - Run `main.test.sh` and `runner-scripts.test.sh` and fix any pin they still report.
+     ```bash
+     runner_apply --preflight revert-worker
+     runner_apply revert-worker
+     ```
 
-  After the PR merges, step 5 is: run `runner_apply revert-worker`, then `runner_apply revert-worker --apply <path
-  printed by the plan>`. The plan must match the `revert-worker` set exactly. The Apply 0 authorization hold applies.
-  Later Worker deploys go through `runner_apply steady` again.**]**
+     Expected set (committed `revert-worker`): the delete of `cloudflare_workflow.runner_purge`, and in-place updates
+     of `cloudflare_workers_script.factory_dispatch_sink` and `cloudflare_workers_script.factory_orchestrator`.
+
+     ```bash
+     runner_apply revert-worker --apply '<path printed by the plan>'
+     ```
+
+     The Apply 0 authorization hold applies to this command. The runner resources stay unchanged, and with the old
+     Worker nothing dispatches to the host. To retire the host after that, follow §7.3. Later Worker deploys go through
+     `runner_apply steady` again.
 
 ### 3.2 A1: Access app, policy and service token, plus the unstaged volume and Doppler project
 
@@ -483,8 +641,8 @@ Terraform-owned heartbeat; it refuses to create the heartbeat. It writes `BETTER
 identifier and the heartbeat id, never a token:
 
 ```bash
-doppler run -p soleur -c prd_terraform --only-secrets BETTERSTACK_API_TOKEN -- \
-  doppler run -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/create-betterstack-source.sh
+doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_API_TOKEN -- \
+  doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets DOPPLER_TOKEN_TF -- apps/factory-orchestrator/infra/scripts/create-betterstack-source.sh
 ```
 
 Authorization hold: the command above creates a Better Stack log source and writes two secrets. The agent runs it
@@ -494,7 +652,7 @@ Verify A1 (read-only). The hostname has no DNS record until A2, so A1 is verifie
 probes run after A2 (§3.3), before any connector exists:
 
 ```bash
-doppler run -p soleur-infra-privileged -c prd -- bash -c 'printf "Authorization: Bearer %s\n" "$CF_FACTORY_API_TOKEN"' \
+doppler run --no-fallback -p soleur-infra-privileged -c prd -- bash -c 'printf "Authorization: Bearer %s\n" "$CF_FACTORY_API_TOKEN"' \
   | curl -fsS -H @- "https://api.cloudflare.com/client/v4/accounts/66d4f93f7397f196544e9fe84c3557c2/access/apps" \
   | jq -e '[.result[] | select(.domain == "factory-runner-staging.soleur.ai" and .service_auth_401_redirect == true)] | length == 1'
 ```
@@ -589,7 +747,8 @@ proxied CNAME to `<runner_tunnel_id>.cfargotunnel.com`. The `user_data` of `hclo
 rendered template. Once `runner_heartbeat` rows arrive, open the one-line follow-up that unpauses the heartbeat-rows
 alert of the alerts PR.
 
-A2 rollback, on any failed check: merge a tfvars PR lowering `runner_stage` to `"access"`, then run
+A2 rollback, on any failed check after an A2 apply that succeeded in full (after a failed or partial apply, stop as §3.0
+says): merge a tfvars PR lowering `runner_stage` to `"access"`, then run
 `runner_apply rollback-host-to-access` and its `--apply` under the same hold. The `--apply` pauses the heartbeat
 before it removes the host (§3.0 rule 5). Its committed set
 deletes exactly the A2 resources and never the volume.
@@ -616,9 +775,12 @@ Authorization hold: the A3 apply above makes the runner reachable through the tu
 owner names this exact command in the session.
 
 The secret wait: the host's `factory-runner-secrets` unit polls every 60 s and logs a `secrets_waiting` marker until
-the three names appear, then starts the runner and `cloudflared`. After the apply, the script counts the tokens and
-revokes the others once a `runner_heartbeat` row has arrived. `Gate:` exactly one service token remains on the runner
-config once the heartbeat is `ok`:
+the three names appear, then starts the runner and `cloudflared`. After the apply, the script counts the read tokens. It
+revokes none at this stage, because `tunnel_up` mints none. If more than one is live, it prints a `pending revoke` line
+with the `--revoke-others <slug>` command. The slug to keep is the one printed by the
+run that created the server now in the state, also if that run ended as a failed apply that a ruling completed. Run that
+command once the heartbeat is `ok`; it revokes credentials, so the agent runs it only after the owner names it in the
+session. `Gate:` exactly one service token then remains on the runner config:
 
 ```bash
 runner_tokens_count
@@ -632,7 +794,7 @@ Verify A3 (read-only):
 
    ```bash
    TUNNEL_ID=$(factory_tf output -raw runner_tunnel_id)
-   doppler run -p soleur-infra-privileged -c prd -- bash -c 'printf "Authorization: Bearer %s\n" "$CF_FACTORY_API_TOKEN"' \
+   doppler run --no-fallback -p soleur-infra-privileged -c prd -- bash -c 'printf "Authorization: Bearer %s\n" "$CF_FACTORY_API_TOKEN"' \
      | curl -fsS -H @- "https://api.cloudflare.com/client/v4/accounts/66d4f93f7397f196544e9fe84c3557c2/cfd_tunnel/${TUNNEL_ID}/connections" \
      | jq -e '[.result[].conns[]?] | length >= 1'
    ```
@@ -641,7 +803,7 @@ Verify A3 (read-only):
    `invalid_signature`) and `probe=2 http=401|403 verdict=ok` (the Access edge), exit 0:
 
    ```bash
-   doppler run -p soleur -c dev_factory_staging -- apps/factory-orchestrator/infra/scripts/runner-access-jwt-probe.sh
+   doppler run --no-fallback -p soleur -c dev_factory_staging -- apps/factory-orchestrator/infra/scripts/runner-access-jwt-probe.sh
    ```
 
 3. Both §3.3 paired probes still return Access 401 or 403 with a running connector.
@@ -651,16 +813,16 @@ Verify A3 (read-only):
    `syslog_identifier` is that emitter:
 
    ```bash
-   doppler run -p soleur -c prd_terraform -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh
+   doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh
    ```
 
 5. The runner smoke and DR drill, on synthetic tenants only. Each exits 0. `FACTORY_RUNNER_TUNNEL_URL` is not a
    Doppler secret before #14327, so it is passed inline:
 
    ```bash
-   doppler run -p soleur -c dev_factory_staging -- env FACTORY_RUNNER_TUNNEL_URL=https://factory-runner-staging.soleur.ai/v1/dispatch \
+   doppler run --no-fallback -p soleur -c dev_factory_staging -- env FACTORY_RUNNER_TUNNEL_URL=https://factory-runner-staging.soleur.ai/v1/dispatch \
      bun apps/factory-orchestrator/worker/scripts/live-staging-smoke.ts --target runner --live
-   doppler run -p soleur -c dev_factory_staging -- env FACTORY_RUNNER_TUNNEL_URL=https://factory-runner-staging.soleur.ai/v1/dispatch \
+   doppler run --no-fallback -p soleur -c dev_factory_staging -- env FACTORY_RUNNER_TUNNEL_URL=https://factory-runner-staging.soleur.ai/v1/dispatch \
      bun apps/factory-orchestrator/worker/scripts/live-runner-dr-drill.ts --live
    ```
 
@@ -686,8 +848,9 @@ rows since the arm.
 
 Then flip the three runner rows of `knowledge-base/operations/expenses.md` from `approved-not-billing` to `active`.
 
-A failed check stops the sequence. The rollback is a tfvars PR lowering `runner_stage` to `"host"`, then
-`runner_apply rollback-tunnel_up-to-host` and its `--apply`, which deletes exactly the three A3 secrets.
+A failed check stops the sequence. After an A3 apply that succeeded in full, the rollback is a tfvars PR lowering `runner_stage` to `"host"`, then
+`runner_apply rollback-tunnel_up-to-host` and its `--apply`, which deletes exactly the three A3 secrets. After a failed
+or partial A3 apply, stop as §3.0 says.
 
 ## 4. Drain gate
 
@@ -720,26 +883,44 @@ Apply B changes five bindings on `cloudflare_workers_script.factory_orchestrator
 `FACTORY_RUNNER_RECONCILE_URL` stays unbound: `resolveRunnerBridgeConfig` derives `<dispatch origin>/v1/reconcile` and
 refuses a reconcile origin that differs from the dispatch origin.
 
-Pre-checks (read-only), all on the apply checkout:
+Apply B goes through `runner_apply steady` with `--dispatch-mode` (§3.0). It cannot run before #14327 merges two things:
+
+- the `factory_dispatch_mode` variable, which `--dispatch-mode` sets;
+- the allowlist entries for each `worker.tf` reference to a runner-defined value, in both `runner-plan-shape.sh` and
+  `tests/runner-closed-sets.sh` (ADR-352, "Apply B (#14327) (ARC-2)"). Without them, `steady` and the static window
+  refuse the new bindings.
+
+`runner_stage = "tunnel_up"` is committed (§3.4). Pre-checks (read-only) and the plan, all on the apply checkout:
 
 ```bash
 bun apps/factory-orchestrator/worker/scripts/build-worker.ts --check
-factory_tf plan -var runner_stage=tunnel_up -var factory_dispatch_mode=hetzner_tunnel -out=b.tfplan
-plan_changes b.tfplan; plan_deletes b.tfplan
+runner_apply steady --dispatch-mode hetzner_tunnel
+```
+
+Expected set: an in-place update of `cloudflare_workers_script.factory_orchestrator` only, and a delete count of `0`.
+`steady` admits other non-runner changes and prints them, so read the list: any other row stops the step. Then check
+that the plan carries the local bundle:
+
+```bash
+PLAN='<path printed by the plan>'
 LOCAL=$(sha256sum apps/factory-orchestrator/worker/dist/index.js | cut -d' ' -f1)
-PLANNED=$(factory_tf show -json b.tfplan | jq -r '.resource_changes[] | select(.address == "cloudflare_workers_script.factory_orchestrator") | .change.after.content_sha256')
+PLANNED=$(factory_tf show -json "$PLAN" | jq -r '.resource_changes[] | select(.address == "cloudflare_workers_script.factory_orchestrator") | .change.after.content_sha256')
 test "$LOCAL" = "$PLANNED" && echo bundle-match
 ```
 
-Expected set: an in-place update of `cloudflare_workers_script.factory_orchestrator` only, and `bundle-match` printed.
-The drain gate (§4) holds at the time of the apply, and §2.2 item 8 is true for the bundle in `dist/index.js`.
+`bundle-match` must be printed. The drain gate (§4) holds at the time of the apply, and §2.2 item 8 is true for the
+bundle in `dist/index.js`.
 
 ```bash
-factory_tf apply b.tfplan
+runner_apply steady --dispatch-mode hetzner_tunnel --apply '<path printed by the plan>'
 ```
 
 Authorization hold: the Apply B command above moves staging dispatch onto the runner. The agent runs it only after the
 owner names this exact command in the session, and only with the drain-gate reading from §4 recorded on #14327.
+
+From Apply B on, every plan of this root that is not a §7 mode flip passes `--dispatch-mode hetzner_tunnel`, until
+#14327 commits the mode. Without the flag Terraform uses the default, `staging_sink`, and the plan moves dispatch back to
+the sink.
 
 Tenant admission: synthetic `tenant-staging-*` tenants only (Tenant admission precondition, §2.3).
 
@@ -770,6 +951,12 @@ query in [Diagnosis (no SSH)](#diagnosis-no-ssh) step 2 and asserts on the retur
 6. **Synthetic mid-stage erasure.** Erase a synthetic tenant while its stage runs; the runner's signed purge `200`
    reports `workspacesDeleted` of at least 1, and a reconcile for that `opKey` then answers signed `410`
    `tenant_erased` (ADR-352 D10: the `erased_tenants` row wins over the deleted `ops` row).
+   **[Added 2026-12-26 (#14460):** then check the conditional R2 write of the purge receipt. Wait until the Diagnosis
+   step 2 query returns `runner_purge_acknowledged` for the tenant, repeat its signed erase request, and wait for the
+   second event. Use a `tenant-staging-dr-*` tenant: the erase check refuses other new names. `Gate:` the first erase
+   creates `v1/erased-tenants/<tenantIdHash>.runner-receipt.json`, the second replaces it (its `lastAt` is later), and
+   each erase has its own `runner_purge_acknowledged`. This proves that R2 accepts both conditions (absent, same etag),
+   not that it refuses one that does not hold.**]**
 7. **PQC probe** on the runner hostname:
 
    ```bash
@@ -791,6 +978,12 @@ reviewed tfvars PR plus the matching `runner-apply.sh` set (§3.0), and `-var fa
 committed sets that replace them are `rollback-tunnel_up-to-host`, `rollback-host-to-access`, `rollback-access-to-none`
 and, for §7.2 step 2, `callback-rotation`, which moves the callback secret, its Doppler copy and the host in one plan.
 #14327 rewrites §7.1 and §7.2 with the mode variable. §7.3 is already rewritten.**]**
+
+**[Updated 2026-12-23 (#14501):** `callback-rotation` needs `runner_stage = "tunnel_up"` committed (§3.0), not the `host`
+stage that §7.2 step 2 names, and Guard 1 admits only its exact changes. After step 1 rotated the tunnel secret, the plan
+also updates `doppler_secret.runner_tunnel_token[0]`, so Guard 1 refuses the set. Step 2 then needs a committed set that
+holds that update too, in a reviewed PR (#14327 rewrites §7.2). Any set that replaces the host destroys its disk, so take
+the step 5 snapshot first.**]**
 
 Rollback to the sink is available only while the sink exists: never after #14327 retires it, and never after
 2027-03-06, whichever comes first. From then on the halt state is a refusing mode (#14327 scope). Rollback is always an
@@ -959,12 +1152,15 @@ code PR (step 5) plus its attended run, and each completed step is a safe resume
    `--apply <path>`. Then confirm that only the host-lifetime secrets remain, names only (read-only):
 
    ```bash
-   doppler run -p soleur-infra-privileged -c prd -- bash -c 'set -euo pipefail; export DOPPLER_TOKEN="$DOPPLER_TOKEN_TF"
+   doppler run --no-fallback -p soleur-infra-privileged -c prd -- bash -c 'set -euo pipefail; export DOPPLER_TOKEN="$DOPPLER_TOKEN_TF"
      doppler secrets -p "$1" -c stg --only-names --json' _ "${RUNNER_DOPPLER_PROJECT:?}" | jq -r 'keys[]'
    ```
 
    Expected: `DOPPLER_*` names plus `RUNNER_LUKS_KEY`, `BETTERSTACK_INGEST_TOKEN` and `BETTERSTACK_HEARTBEAT_URL`,
    nothing else.
+
+   Bring-up from this point needs a new committed set in a reviewed PR. The `access` set also creates the five unstaged
+   resources (§3.2), which still exist here, so Guard 1 refuses it.
 5. **Decommission** (due within 30 days of step 3). It removes the volume, the LUKS key, the runner Doppler project,
    the Better Stack source and the heartbeat:
    1. The off-Terraform half pauses the heartbeat first, then deletes the log source `soleur-factory-runner-stg`,
@@ -972,8 +1168,8 @@ code PR (step 5) plus its attended run, and each completed step is a safe resume
       heartbeat, which is Terraform-owned (F23):
 
       ```bash
-      doppler run -p soleur -c prd_terraform --only-secrets BETTERSTACK_API_TOKEN -- \
-        doppler run -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/runner-decommission-offtf.sh --confirm soleur-factory-runner-stg
+      doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_API_TOKEN -- \
+        doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets DOPPLER_TOKEN_TF -- apps/factory-orchestrator/infra/scripts/runner-decommission-offtf.sh --confirm soleur-factory-runner-stg
       ```
 
    2. Code PR 1 sets `delete_protection = false` on `hcloud_volume.factory_runner_state` in `runner-volume.tf`. It
@@ -988,14 +1184,17 @@ code PR (step 5) plus its attended run, and each completed step is a safe resume
       It KEEPS the `-target` line of every resource it deletes in `apply-web-platform-infra.yml`: a bare `-target` on
       an address with no configuration plans its destroy, while without it Terraform plans "No changes" and leaves the
       resource in state. The destroy guard counts those deletes, so the merge commit carries a line containing exactly
-      `[ack-destroy]`, which acks every delete the apply's plan counts. So the PR must delete nothing else, and the
-      operator confirms that the deletes the apply reports are exactly `betteruptime_heartbeat.factory_runner_stg`
-      (plus the two log alerts, once part 2 has added them). A follow-up PR drops those `-target` lines only after
+      `[ack-destroy]`, which acks every delete the apply's plan counts. The control before the merge is therefore that
+      the PR deletes nothing else: its review checks that the diff removes only the resources named above. The merge
+      starts the apply, so nothing after it can stop a wrong delete. After the apply, read its log and confirm that it
+      destroyed exactly `betteruptime_heartbeat.factory_runner_stg` (plus the two log alerts, once part 2 has added
+      them). Any other destroyed address is an incident: restore it by a PR. A follow-up PR drops those `-target` lines only after
       that apply logs `Destruction complete` for each. The three expense rows become `retired`.
 
    No committed Guard 1 set covers the applies of code PRs 1 and 2 today: `steady` allows no runner-owned change,
    and no `decommission-*` set exists in `runner-expected-sets.json` or in `runner-apply.sh`'s set list. Each of the
-   two code PRs therefore also adds its own expected set and set name, and the apply uses that set.
+   two code PRs therefore also adds its own expected set, set name and credential row (`set_creds` and its suite table),
+   and the apply uses that set.
 
 Authorization hold for §7.3: each apply and each script run above deletes runner resources. The agent runs each only
 after the owner names that exact command in the session.
@@ -1021,14 +1220,15 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
    `soleur/dev_factory_staging`:
 
    ```bash
-   doppler run -p soleur -c dev_factory_staging -- bash -c 'curl -fsS "$WORKER_ORIGIN/health"' | jq -r '.dispatchMode'
+   doppler run --no-fallback -p soleur -c dev_factory_staging -- bash -c 'curl -fsS "$WORKER_ORIGIN/health"' | jq -r '.dispatchMode'
    ```
 
 2. **Workers Observability telemetry query API** for `runner_bridge_config_refused`, `dispatch_failed`,
    `dispatch_410_unparseable_body`, `dispatch_runner_erased_unconfirmed` and `workflow_tenant_erased_cancelled`, and
    (added 2026-12-20, #14326) `dispatch_response_signature_invalid`, `reconcile_response_signature_invalid`,
    `dispatch_runner_busy_exhausted`, `dispatch_attempt_in_flight`, `timeout_ms_exceeds_hetzner_tunnel_cap`,
-   `runner_purge_acknowledged` and `runner_purge_unacknowledged`. Worker
+   `runner_purge_acknowledged`, `runner_purge_unacknowledged` and (added 2026-12-25, #14460)
+   `runner_purge_receipt_conflict`. Worker
    events reach Cloudflare Workers Logs only (no `tail_consumer`, logpush or DSN in `worker.tf`), so this API is the read
    path; assert on the returned `reason`, never read a dashboard:
 
@@ -1037,17 +1237,22 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
    to=$(( $(date +%s) * 1000 )); from=$(( to - 3600000 ))
    for ev in runner_bridge_config_refused dispatch_failed dispatch_410_unparseable_body dispatch_runner_erased_unconfirmed workflow_tenant_erased_cancelled \
      dispatch_response_signature_invalid reconcile_response_signature_invalid dispatch_runner_busy_exhausted dispatch_attempt_in_flight \
-     timeout_ms_exceeds_hetzner_tunnel_cap runner_purge_acknowledged runner_purge_unacknowledged; do
+     timeout_ms_exceeds_hetzner_tunnel_cap runner_purge_acknowledged runner_purge_unacknowledged runner_purge_receipt_conflict; do
      jq -n --arg ev "$ev" --argjson from "$from" --argjson to "$to" '{
        queryId: "factory-runner-cutover", view: "events", limit: 100,
        timeframe: {from: $from, to: $to},
-       parameters: {filterCombination: "and", filters: [
-         {key: "$metadata.service", operation: "eq", type: "string", value: "soleur-factory-orchestrator-staging"},
-         {key: "event", operation: "eq", type: "string", value: $ev}]}}' > "$obs_query"
-     doppler run -p soleur-infra-privileged -c prd -- bash -c 'printf "Authorization: Bearer %s\nContent-Type: application/json\n" "$CF_FACTORY_API_TOKEN"' \
+       parameters: {needle: {value: $ev}, filterCombination: "and", filters: [
+         {key: "$metadata.service", operation: "eq", type: "string", value: "soleur-factory-orchestrator-staging"}]}}' > "$obs_query"
+     doppler run --no-fallback -p soleur-infra-privileged -c prd -- bash -c 'printf "Authorization: Bearer %s\nContent-Type: application/json\n" "$CF_FACTORY_API_TOKEN"' \
        | curl -fsS -H @- -X POST --data-binary @"$obs_query" \
            https://api.cloudflare.com/client/v4/accounts/66d4f93f7397f196544e9fe84c3557c2/workers/observability/telemetry/query \
-       | jq -r --arg ev "$ev" '[.. | objects | select(.event? == $ev) | .reason // "none"] | "\($ev): \(length) event(s), reasons \(unique)"'
+       | jq -r --arg ev "$ev" '
+           if .success != true then error("query failed: \(.errors | tojson)") else .result.events.events end
+           | length as $n
+           | [.[]?.source | if type == "string" then (fromjson? // empty) else . end
+           | objects | select((.tags? | objects | .event?) == $ev)
+           | "\(.tags.reason // "none") \(.extra // {} | tojson)"]
+           | "\($ev): \(length) event(s) in \($n) returned row(s), \(group_by(.) | map("\(length)x \(.[0])"))"'
    done
    rm -f "$obs_query"
    ```
@@ -1066,12 +1271,24 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
    runner's claim as false) or `tombstone_unavailable` (no tombstone dependency wired). A
    `dispatch_response_signature_invalid` or `reconcile_response_signature_invalid` event is a runner response whose
    `runner-to-worker-response` signature failed (forged, replayed, or a secret mismatch after a rotation). A
-   `runner_purge_unacknowledged` event means `RunnerPurgeWorkflow` gave up after 23 h 30 min without a verified
-   signed purge `200`; the R2 receipt `v1/erased-tenants/<tenantIdHash>.runner-receipt.json` then reads
-   `result=runner-unacknowledged`. The other new events are named for their cause: a busy runner past the retry
+   `runner_purge_unacknowledged` event with reason `deadline_exceeded` means `RunnerPurgeWorkflow` gave up after
+   23 h 30 min without a verified signed purge `200`; other reasons have other causes. When the event carries
+   `storedResult`, the R2 receipt `v1/erased-tenants/<tenantIdHash>.runner-receipt.json` reads that value, which can be
+   `runner-acknowledged` from an earlier instance of the same erase. Reason `acknowledged_before_erase` means the
+   acknowledged purge started before the current erase, so that erase has no acknowledgement: repeat the signed erase
+   request, which schedules the next `purge-<tenantIdHash>-rN` instance because this one has finished. Without
+   `storedResult` (`purge_workflow_threw`, `reschedule_cap_exhausted`, a parameter refusal) the event says nothing about
+   the receipt: read the R2 object. An acknowledged receipt counts for the current erase only if its `lastAt` is not
+   before `erasedAtIso` in `v1/erased-tenants/<tenantIdHash>.tombstone`; without a readable tombstone it proves nothing.
+   One `runner_purge_receipt_conflict` is a harmless race that the step retries. Repeated ones for one `tenantIdHash`
+   mean that R2 does not accept the condition that `mode` names: `create` (no object yet) or `replace` (same etag). The other new events are named for their cause: a busy runner past the retry
    budget, an attempt already in flight, and a stage timeout above the tunnel cap. The request body shape and filter keys follow the Cloudflare Workers Observability API
    reference and were not exercised against the live API on 2026-12-17; precondition (viii) pins this call in a
-   committed script.
+   committed script. **[Updated 2026-12-26 (#14460):** Workers Logs nest the event name and `reason` under `tags`, so
+   the request searches for the name with `needle` (full text over all fields) and `jq` keeps the exact matches. `needle`
+   was not tried live either: until precondition (viii) is met, "0 event(s)" is no proof that the event did not
+   fire. Many returned rows with 0 events mean that `jq` did not find the event name where it looks. The output holds
+   `runId` and `tenantIdHash`: do not post it publicly.**]**
 
 3. **Cloudflare API tunnel-connections endpoint** for the runner tunnel: the §3.3 command. An empty `conns` list with
    the host running means cloudflared cannot read its token (check step 4) or the tunnel secret was rotated.
@@ -1099,7 +1316,7 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
    needed), then keep only the `systemd` identifier in jq:
 
    ```bash
-   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --table <RUNNER_BS_TABLE> --since 1h \
+   doppler run --no-fallback -p soleur -c prd_terraform -- scripts/betterstack-query.sh --table <RUNNER_BS_TABLE> --since 1h \
      --grep 'Failed' --grep 'failed' --grep 'Main process exited' --limit 200 \
      | jq -r '.raw | fromjson | select(.syslog_identifier == "systemd") | "\(.unit) \(.message)"'
    ```
@@ -1107,10 +1324,10 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
    The kept PID-1 window is PRIORITY 0-5, so the NOTICE (5) row "Main process exited ... FAILURE" ships too.**]**
 
    ```bash
-   doppler run -p soleur -c prd_terraform -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh
-   doppler run -p soleur -c prd_terraform -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh \
+   doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh
+   doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh \
      --event factory-runner-boot=event=boot --event factory-runner-secrets=event=secrets_latched --since 1h
-   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --table <RUNNER_BS_TABLE> --since 1h \
+   doppler run --no-fallback -p soleur -c prd_terraform -- scripts/betterstack-query.sh --table <RUNNER_BS_TABLE> --since 1h \
      --grep factory-runner-luks --grep factory-runner-secrets --grep factory-runner-boot --limit 200 \
      | jq -r '.raw | fromjson | "\(.syslog_identifier) \(.message)"'
    ```
@@ -1127,6 +1344,19 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
    `fresh_store` and `clock_synced` values. A Bot Fight Mode challenge shows as an Access-looking 403 with no runner log
    line; re-run the §2.2 item 4 check. An expired Access token shows the same way; re-run the §2.2 item 5 check.
 
+   Abandoned and retried callbacks (added 2026-12-26, #14460):
+
+   ```bash
+   doppler run --no-fallback -p soleur -c prd_terraform -- scripts/betterstack-query.sh --table <RUNNER_BS_TABLE> --since 1h \
+     --grep callback_abandoned --grep callback_retry --limit 200 \
+     | jq -r '.raw | fromjson | select(.syslog_identifier == "factory-runner") | .message'
+   ```
+
+   `callback_retry` is sampled: one delivery logs its 1st and every 20th retry per reason. `callback_abandoned` is not.
+   Its reason `deadline_passed_unsent` means that this delivery sent nothing; one before a restart or a re-send may have.
+   `deadline_passed` means that this delivery sent at least once, or that a restart found the deadline already passed.
+   `http_409`, `http_404`, `http_410`, `http_400` and `http_413` are the Worker's answer.
+
    **[Updated 2026-12-21 (#14326, review fix AN-1):** the failed-beat line does not tell the whole story for two
    state-store signals. Read both from Better Stack:
 
@@ -1136,7 +1366,7 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
    | `invariant_violation` `reason: "state_mount_lost"` | The sentinel vanished under an open store: the volume was unmounted or the LUKS mapping dropped. The runner aborted its in-process stages and deliveries and closed the store. It answers `store: "unmounted"` until a remount reopens the store and reruns startup recovery. | The `factory-runner` log line only. The next failed beat shows `store=unmounted`. Check `factory-runner-luks` rows in the same window. |
 
    ```bash
-   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --table <RUNNER_BS_TABLE> --since 1h \
+   doppler run --no-fallback -p soleur -c prd_terraform -- scripts/betterstack-query.sh --table <RUNNER_BS_TABLE> --since 1h \
      --grep state_mount_ --limit 200 \
      | jq -r '.raw | fromjson | select(.syslog_identifier == "factory-runner") | .message'
    ```

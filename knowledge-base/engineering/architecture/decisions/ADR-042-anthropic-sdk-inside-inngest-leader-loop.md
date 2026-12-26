@@ -176,3 +176,11 @@ All Anthropic calls use `cache_control: { type: "ephemeral" }` markers on the sy
   - `2026-05-24-token-cache-margin-vs-consumer-budget-envelope.md` (I2 envelope inequality)
   - `2026-05-19-inngest-substrate-five-bug-cascade.md` (smoke-test dev Inngest)
   - `2026-05-12-pr-a1-implementation-and-multi-reviewer-convergence.md` (onText cumulative — out of scope for v1 non-streaming)
+
+## Amendment — 2026-12-25 (#14514)
+
+Reconciles stale per-spawn ceiling figures and spend-limit semantics recorded in the original 2026-05-25 text (OD-08 / `#14514`):
+
+1. **Per-spawn cost ceiling SSOT (`$2.00` → `$2.60`):** The `$2.00` figure in `## Context` and `### I1` (step 2, `turn-${n}-precheck-cost-ceiling`) is superseded. The live per-spawn ceiling was raised to `$2.60` in `#5849` (anchored to `ADR-041`) and extracted in `#14514` to the zero-import shared module `apps/web-platform/lib/leader-loop-constants.ts` (`PER_SPAWN_COST_CEILING_CENTS = 260`), re-exported by `apps/web-platform/server/inngest/leader-prompts/constants.ts` so both server enforcement and client UI copy (`components/dashboard/failure-reason-copy.ts`) share one single source of truth.
+2. **Stop-subsequent-turns enforcement semantics:** `turn-${n}-cap-check` and `turn-${n}-precheck-cost-ceiling` run **before** dispatching turn `n` against previously persisted `audit_byok_use` rows. Once either the rolling 1-hour BYOK spend limit (`ADR-041`) or the `$2.60` per-spawn ceiling is reached, Soleur stops starting subsequent turns — it cannot abort a turn already dispatched to Anthropic. The turn that trips the ceiling (or any turn already in progress when an operator clicks Stop) completes and bills directly to the customer's Anthropic account.
+3. **Cache-aware recording vs. provider billing authority (`## Consequences → Positive → Cache-correct`):** The note that dashboard cost reads `"match Anthropic Console"` specifically describes fixing the ~90% cache-read under-count by persisting `cache_read_input_tokens` and `cache_creation_input_tokens`. It is not a guarantee of exact invoice parity: Soleur displays recorded spend for completed SDK responses, whereas the Anthropic Console and invoice remain the billing source of truth (excluding in-flight turns, direct non-Soleur key usage, unpriced models, transient write drops, and late provider adjustments or taxes).

@@ -47,7 +47,9 @@ Brand-survival threshold for PR-H: `single-user incident`. The webhook + Inngest
 - Webhook 4xx/5xx surface lives behind Better Stack monitors (paid-tier gated via `var.betterstack_paid_tier`); free-tier paths fall back to Sentry mirror per `cq-silent-fallback-must-mirror-to-sentry`.
 - Operator owns the GitHub App creation step at `https://github.com/settings/apps/new` (single manual gate per `hr-never-label-any-step-as-manual-without`; deferred-automation issue tracks future Terraform-provider availability).
 - `audit_github_token_use` ledger gives Art. 5(2) accountability for every installation-token use; the `record_github_token_use` `SECURITY DEFINER` RPC is the sole write path.
+<!-- lint-infra-ignore start: 2026-12-25 (#14421) — historical May 2026 consequence superseded for Terraform random_id replacement, Doppler sync, and redeploy by .github/workflows/key-rotate.yml and scripts/key-rotate.sh (ADR-317; GitHub App webhook-secret alignment stays owner_step_pending) -->
 - Webhook secret is `random_id`-derived in Terraform (rotation = `terraform apply -replace=random_id.github_webhook_secret`); the 4 operator-supplied App secrets carry `lifecycle.ignore_changes = [value]` to keep ad-hoc dashboard rotations from causing Terraform plan churn.
+<!-- lint-infra-ignore end -->
 
 ## Amendment 2026-06-30 — drop-before-dedup reorder (WAL reduction)
 
@@ -65,3 +67,8 @@ The Decision above states the route "mirrors the Stripe webhook's 8-step orderin
 The surviving invariant is "INSERT strictly before side-effect dispatch." Do NOT "restore Stripe ordering parity" by moving the INSERT back to second — that re-introduces the 63%-WAL regression. See plan `knowledge-base/project/plans/2026-06-30-fix-webhook-dedup-drop-before-insert-plan.md` and the route header at `apps/web-platform/app/api/webhooks/github/route.ts`.
 
 **Behavioral note.** One intentional behavioral change falls out of the reorder: a no-grant (`isGranted` = false) non-push event no longer writes a dedup row, so if the founder later grants the scope, a GitHub redelivery of that `delivery_id` WILL dispatch. This is strictly more correct — the signal is delivered once consent exists — and is never a double-dispatch, since the no-grant path never dispatched in the first place.
+
+## Amendment 2026-12-25 — automated webhook-secret rotation & advisory routine retirement (#14421, Ref #14420)
+
+- **Automated webhook-secret rotation (ADR-317, #14421):** The Terraform `random_id` replacement, Doppler sync, and web-platform redeploy steps for webhook-secret rotation are automated via `.github/workflows/key-rotate.yml` and `scripts/key-rotate.sh`, superseding the historical `terraform apply -replace=random_id.github_webhook_secret` consequence bullet above. GitHub App-side webhook-secret alignment remains an explicit `owner_step_pending` handoff (`scripts/ops-github-app-webhook-align.sh` / `scripts/bootstrap-customer-github-app.sh --stage webhook-align`).
+- **Dual-App ingress split & advisory routine retirement (ADR-350, Ref #14420):** Customer webhook ingress moved to `/api/webhooks/github-customer` (`soleur-customer` subscribes only to `issues`, `pull_request`, `push`, and `workflow_run`), while `/api/webhooks/github` verifies and drops all ops deliveries. The inactive `repository_advisory` and `secret_scanning_alert` (`security.cve_alert`) dispatch and leader-prompt routines are retired in code and fail-closed at `POST /api/scope-grants/grant` (`410 action_class_retired`) and `isDenied()` / `isGranted()`, pending explicit owner scope approval to close `#14420`.

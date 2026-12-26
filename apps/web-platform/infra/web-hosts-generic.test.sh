@@ -173,9 +173,8 @@ eq "ungated: a second ungated host fails the condition" "$CON_OUT" 'false'
 W1D='"web-1"={location="hel1",private_ip="10.0.1.10",lb_weight=0,luks_monitor_profile="primary"}'
 con 'local.web_lb_ungated_ok' -var "web_hosts={${W1D},${W2},${W3P}}"
 eq "ungated: a swap (primary drained, standby web-3 at weight 1) fails the condition" "$CON_OUT" 'false'
-# The rows above all put every singleton role on web-1, so these separate "is the primary" from "is web-1",
-# "is the jump host" (local.jump_holder, web-1) and "is the first key" (review: an alias predicate survived
-# the three rows above).
+# The rows above all keep the primary role on web-1, so these separate "is the primary" from "is web-1" and
+# "is the first key" (review: an alias predicate survived the three rows above).
 W1J0='"web-1"={location="hel1",private_ip="10.0.1.10",lb_weight=0}'
 W1J1='"web-1"={location="hel1",private_ip="10.0.1.10",lb_weight=1}'
 W3R1='"web-3"={location="hel1",private_ip="10.0.1.12",server_type="cpx22",lb_weight=1,luks_monitor_profile="primary"}'
@@ -185,7 +184,7 @@ eq "ungated: no host outside the gate (primary drained, web-2 gated) passes the 
 con 'local.web_lb_ungated_ok' -var "web_hosts={${W1J0},${W2},${W3R1}}"
 eq "ungated: the primary role moved to web-3, serving ungated, passes (a deliberate role move, CTO ruling)" "$CON_OUT" 'true'
 con 'local.web_lb_ungated_ok' -var "web_hosts={${W1J1},${W2},${W3R0}}"
-eq "ungated: the jump host serving ungated while web-3 is the primary fails the condition" "$CON_OUT" 'false'
+eq "ungated: web-1 serving ungated while web-3 is the primary fails the condition" "$CON_OUT" 'false'
 # The precondition is what turns that condition into a refusal; console cannot evaluate resource lifecycle, so pin it.
 eq "ungated: the GA pool's precondition is the ungated-host condition" \
   "$(awk '/^resource "cloudflare_load_balancer_pool" "web_1"/,/^}/' "$LB" | grep -cE '^[[:space:]]*condition[[:space:]]*=[[:space:]]*local\.web_lb_ungated_ok[[:space:]]*$')" 1
@@ -307,9 +306,8 @@ if [[ "$NCOPIES" -lt "$MIN_COPIES" ]]; then
 fi
 eq "parity: every workflow WEB_HOST_PRIVATE_IPS copy equals the list derived from var.web_hosts ($NCOPIES copies)" \
   "$(printf '%s\n' "$COPIES" | sort -u | paste -sd'|' -)" "$DERIVED_IPS"
-# The singular WEB_HOST_PRIVATE_IP copies are the /mnt/data and git-data operations target (web-1), distinct from
-# local.jump_holder once J-b2 flips the jump role to bastion. Pin them to the generator's web-1 row so
-# WEB_HOST_PRIVATE_IP parity no longer breaks when J-b2 flips local.jump_holder to bastion (#13764).
+# The singular WEB_HOST_PRIVATE_IP copies are the /mnt/data and git-data operations target (web-1), whichever host
+# local.jump_holder names. Pin them to the generator's web-1 row, not to local.jump_ip (#13764).
 GEN_TARGETS="$(bash "$GEN" --print-web-targets)" || harness "write-ssh-config.sh --print-web-targets failed"
 GEN_WEB1_IP="$(awk -v k=web-1 '$1 == k { print $2; exit }' <<<"$GEN_TARGETS")"
 [[ -n "${GEN_WEB1_IP:-}" ]] || harness "write-ssh-config.sh --print-web-targets did not yield a web-1 private IP"

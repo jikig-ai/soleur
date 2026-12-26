@@ -6,7 +6,7 @@
 
 import { useCallback, useState } from "react";
 import { ApprovalRequestCard, type ApprovalDecideReply } from "@/components/chat/approval-request-card";
-import { formatExpiryDateTimeTz } from "@/lib/approval-copy";
+import { APPROVAL_STATE_COPY, formatExpiryDateTimeTz } from "@/lib/approval-copy";
 import { sendApprovalDecision } from "@/lib/approval-decide-client";
 import type { ApprovalCardView, ApprovalDecideOutcomeWire, ApprovalDecisionWire, ApprovalWireStatus } from "@/lib/types";
 
@@ -30,6 +30,7 @@ export function ApprovalLanding({
   requester,
   actionSha256,
   canApprove = true,
+  withoutCommit = false,
 }: {
   approvalId: string;
   view: ApprovalCardView | null;
@@ -50,6 +51,8 @@ export function ApprovalLanding({
    * vend row's workspace. Approve is then not drawn (frame 03D) and an approved row says it can't be used right now (03E).
    */
   canApprove?: boolean;
+  /** A workflow request saved before approvals covered a commit (#14595): read only while it is approved and unused, when it can only be revoked or expire. */
+  withoutCommit?: boolean;
 }) {
   const [row, setRow] = useState(initial);
   const [outcome, setOutcome] = useState<ApprovalDecideOutcomeWire | undefined>(undefined);
@@ -107,6 +110,8 @@ export function ApprovalLanding({
       decidedLabel={decidedLabel}
       actionSha256={actionSha256}
       canApprove={canApprove}
+      approvalUnusable={withoutCommit}
+      approvalUnusableLine={withoutCommit ? APPROVAL_STATE_COPY.approvedNoCommitLine : undefined}
       onDecide={onDecide}
     />
   );

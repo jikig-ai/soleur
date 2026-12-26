@@ -70,6 +70,7 @@ export const EXPECTED_CRON_FUNCTIONS: string[] = [
   "cron-nag-4216-readiness",
   "cron-oauth-probe",
   "cron-plausible-goals",
+  "cron-repo-binding-recheck",
   "cron-review-reminder",
   "cron-roadmap-review",
   "cron-rule-prune",

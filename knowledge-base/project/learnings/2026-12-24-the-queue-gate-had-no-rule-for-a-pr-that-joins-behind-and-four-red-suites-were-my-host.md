@@ -53,7 +53,7 @@ and turned green. For the last two only the mechanism was shown:
 displaced. The rulings answered with new steps: run the repair again, then dispatch the workflow (rows R3, A3, A5, V-2 and V-3
 of that PR's `decision-challenges.md`). Three rounds of rulings and fixes built on those steps. The first escalated panel then found that
 `apply-web-platform-infra-red-run.md` already owns that state. Its "Re-running" section is the only way to a new apply,
-and it exists because an unreviewed dispatch was removed from the alert text earlier (#13223). Rows W-1 to W-3 withdrew the
+and #13223 made it a reviewed route when it took the unreviewed dispatch out of the alert text. Rows W-1 to W-3 withdrew the
 steps and put a pointer in their place.
 
 ## Key Insight

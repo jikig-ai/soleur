@@ -22,13 +22,27 @@ import {
 import { GitHubApiError, type GithubGetOpts } from "./github-api";
 import { hardenReadResult } from "./github-read-sanitize";
 import { SAFE_SEGMENT_RE } from "./resolve-protected-branches";
-import { triggerWorkflow, type createRateLimiter } from "./trigger-workflow";
+import { triggerWorkflow, type RateLimiter, type TriggerOutcome } from "./trigger-workflow";
+import { resolveWorkflowRefCommit } from "./workflow-ref";
 import { pushBranch } from "./push-branch";
-import { checkGrant, grantRefusalResponse, reportGrantRefused, type ExecutionGrants } from "./approval/grants";
+import {
+  APPROVAL_ABORTED_SPENT_DENY,
+  checkGrant,
+  grantRefusalResponse,
+  reportGrantRefused,
+  WORKFLOW_APPROVAL_SPENT,
+  WORKFLOW_APPROVAL_SPENT_CHECK_CONNECTION,
+  WORKFLOW_APPROVAL_SPENT_CORRECT_FIRST,
+  WORKFLOW_CHECK_RUNS,
+  WORKFLOW_GRANT_MISSING_MESSAGE,
+  type ExecutionGrants,
+  type GrantRefusedDetail,
+} from "./approval/grants";
+import { reportApprovalOp } from "./approval/ops";
 import { validateBranchFormat } from "./branch-validation";
 import { untrustedRowsResponse, type UntrustedSource } from "./untrusted-content";
-import { GITHUB_PUSH_BRANCH_TOOL } from "./approval/tools";
-import { TOOL_INPUT_CAPS, WORKFLOW_INPUTS_LIMIT, workflowInputsSchema } from "./approval/canonical";
+import { GITHUB_PUSH_BRANCH_TOOL, GITHUB_TRIGGER_WORKFLOW_TOOL } from "./approval/tools";
+import { TOOL_INPUT_CAPS, WORKFLOW_INPUTS_LIMIT, workflowInputsSchema, WorkflowRefError } from "./approval/canonical";
 
 const PR_CAPS = TOOL_INPUT_CAPS.mcp__soleur_platform__create_pull_request;
 
@@ -38,13 +52,15 @@ interface BuildGithubToolsOpts {
   repo: string;
   defaultBranch: string;
   workspacePath: string;
-  workflowRateLimiter: ReturnType<typeof createRateLimiter>;
+  workflowRateLimiter: RateLimiter;
   /**
    * #4672 per-session execution grants (shared by closure with the approval gate). REQUIRED, so a forgotten wiring is a
    * compile error. Once the approval flow ran in this session, a push without a matching grant is refused and the
    * approved commit is what gets pushed. An instance that never becomes enforcing (flag never on) = legacy behaviour.
    */
   grants: ExecutionGrants;
+  /** The session's signal, checked just before the start is prepared; the token mint follows (#14595). */
+  sessionSignal: AbortSignal;
 }
 
 /**
@@ -487,8 +503,109 @@ export function buildGithubReadTools(opts: BuildGithubReadHardenedOpts): BuildGi
   return { tools, toolNames: GITHUB_READ_TOOL_NAMES.map((n) => `mcp__soleur_platform__${n}`) };
 }
 
+const errorText = (text: string): ToolTextResponse => ({ content: [{ type: "text", text }], isError: true });
+
+// Workflow starts that did not happen. On the approval path an ending that says the approval is spent follows.
+const WORKFLOW_LIMIT_REACHED = "The limit of workflow starts for this turn is reached, so nothing was started.";
+const WORKFLOW_NOT_SENT = "The start request could not be sent, so nothing was started.";
+const WORKFLOW_REFUSED =
+  "GitHub did not accept the start request, so nothing was started. The repository may have been renamed or moved. The user can check the GitHub connection in Settings.";
+const WORKFLOW_NOT_ACCEPTED =
+  "GitHub refused the start, so nothing was started. The workflow may not exist on this branch or tag, may not allow manual starts, or may not accept these inputs.";
+const WORKFLOW_NO_ACCESS =
+  "GitHub refused the start because of access or a rate limit, so nothing was started. The user can check the GitHub connection in Settings or try later.";
+const WORKFLOW_OUTCOME_UNKNOWN = `The workflow may or may not have started. ${WORKFLOW_CHECK_RUNS}`;
+const WORKFLOW_APPROVAL_USED = "The approval is used: another start needs a new one.";
+const WORKFLOW_SESSION_ENDED =
+  "The session ended before the workflow was started, so nothing was started. Do not retry unless the user asks.";
+
+/** What happened, and what is left of an approval after it. */
+function notStartedText(o: Extract<TriggerOutcome, { kind: "not_started" }>): [text: string, ending: string] {
+  if (o.cause === "not_sent") return [WORKFLOW_NOT_SENT, WORKFLOW_APPROVAL_SPENT];
+  if (o.status === 404 || o.status === 422) return [WORKFLOW_NOT_ACCEPTED, WORKFLOW_APPROVAL_SPENT_CORRECT_FIRST];
+  if (o.status === 401 || o.status === 403 || o.status === 429) return [WORKFLOW_NO_ACCESS, WORKFLOW_APPROVAL_SPENT];
+  return [WORKFLOW_REFUSED, WORKFLOW_APPROVAL_SPENT_CHECK_CONNECTION];
+}
+
+/**
+ * The handler of `github_trigger_workflow` (#14595). With an approval the order is: grant, session limit, second read of the
+ * branch or tag, session, start. The commit compared is the one in the consumed grant, never tool input. Every exit without
+ * a start gives the session slot back; an unknown outcome keeps it. The outcomes report themselves.
+ */
+async function startWorkflow(
+  o: BuildGithubToolsOpts,
+  args: { workflow_id: number; ref: string; inputs?: Record<string, string> },
+): Promise<ToolTextResponse> {
+  const { installationId, owner, repo, sessionSignal: signal } = o;
+  const toolName = GITHUB_TRIGGER_WORKFLOW_TOOL;
+  const grant = checkGrant(o.grants, toolName, args);
+  if (grant.kind === "refuse") return grantRefusalResponse("grant_missing", WORKFLOW_GRANT_MISSING_MESSAGE);
+
+  // The refusal report is the only record that an approval was used and nothing ran, so it says whose.
+  const workspaceId = grant.kind === "granted" ? grant.binding.workspaceId : undefined;
+  const refuse = (reason: "ref_moved" | "ref_unverified", detail: GrantRefusedDetail, cause: unknown = null): ToolTextResponse => {
+    reportGrantRefused(toolName, reason, cause, detail, workspaceId);
+    return grantRefusalResponse(reason);
+  };
+  const approvedCommit = grant.kind === "granted" ? grant.binding.headSha : undefined;
+  // The schema prevents this state. Without the check the comparison below would say the name moved, which would be untrue.
+  if (grant.kind === "granted" && !approvedCommit) return refuse("ref_unverified", { code: "no_commit" });
+
+  const withEnding = (text: string, ending: string) => errorText(approvedCommit ? `${text} ${ending}` : text);
+  const sessionEnded = (): ToolTextResponse => {
+    if (!approvedCommit) {
+      reportApprovalOp("workflowNotStarted", null, { toolName, extra: { cause: "session_ended", path: "legacy" } });
+      return errorText(WORKFLOW_SESSION_ENDED);
+    }
+    reportApprovalOp("consumedAborted", null, { toolName, workspaceId, extra: { path: "handler" } });
+    return errorText(APPROVAL_ABORTED_SPENT_DENY);
+  };
+
+  const release = o.workflowRateLimiter.reserve();
+  if (!release) {
+    reportApprovalOp("workflowNotStarted", null, {
+      toolName,
+      workspaceId,
+      extra: { cause: "session_limit", path: approvedCommit ? "grant" : "legacy" },
+    });
+    return withEnding(WORKFLOW_LIMIT_REACHED, WORKFLOW_APPROVAL_SPENT);
+  }
+  let charged = false;
+  try {
+    if (approvedCommit) {
+      let current: string;
+      try {
+        current = await resolveWorkflowRefCommit({ installationId, owner, repo, ref: args.ref, signal });
+      } catch (err) {
+        if (!(err instanceof WorkflowRefError)) return refuse("ref_unverified", { stage: "unexpected" }, err);
+        const { code, stage, status } = err;
+        if (code === "aborted") return sessionEnded();
+        if (code === "ref_not_found" || code === "ref_ambiguous") return refuse("ref_moved", { code });
+        return refuse("ref_unverified", { code, ...(stage ? { stage } : {}), ...(status === undefined ? {} : { status }) });
+      }
+      if (current !== approvedCommit) return refuse("ref_moved", { code: "moved" });
+    }
+    if (signal.aborted) return sessionEnded();
+
+    // Charged from here: only an outcome that says nothing was started gives the slot back.
+    charged = true;
+    const outcome = await triggerWorkflow({
+      installationId, owner, repo, approvedCommit, workspaceId,
+      workflowId: args.workflow_id, ref: args.ref, inputs: args.inputs,
+    });
+    if (outcome.kind === "not_started") {
+      charged = false;
+      return withEnding(...notStartedText(outcome));
+    }
+    if (outcome.kind === "unknown") return withEnding(WORKFLOW_OUTCOME_UNKNOWN, WORKFLOW_APPROVAL_USED);
+    return { content: [{ type: "text", text: JSON.stringify(outcome.result, null, 2) }] };
+  } finally {
+    if (!charged) release();
+  }
+}
+
 export function buildGithubTools(opts: BuildGithubToolsOpts): BuildGithubToolsResult {
-  const { installationId, owner, repo, defaultBranch, workspacePath, workflowRateLimiter, grants } = opts;
+  const { installationId, owner, repo, defaultBranch, workspacePath, grants } = opts;
 
   const createPr = tool(
     "create_pull_request",
@@ -545,19 +662,15 @@ export function buildGithubTools(opts: BuildGithubToolsOpts): BuildGithubToolsRe
   const triggerWf = tool(
     "github_trigger_workflow",
     "Trigger a workflow_dispatch event on the connected repository. " +
-      "Requires the workspace Owner's approval. Rate limited to 10 triggers per session. " +
-      "Use github_read_ci_status first to find workflow IDs.",
+      "Requires the workspace Owner's approval. Rate limited to 10 triggers per turn. " +
+      "Use github_read_ci_status first to find workflow IDs. " +
+      "If an earlier start has no recorded result, read the workflow's runs before asking again.",
     {
       workflow_id: z.number().describe("The workflow ID to trigger (from github_read_ci_status)"),
-      ref: z.string().max(TOOL_INPUT_CAPS.mcp__soleur_platform__github_trigger_workflow.ref).describe("Git ref to run the workflow on (branch name or tag)"),
+      ref: z.string().max(TOOL_INPUT_CAPS.mcp__soleur_platform__github_trigger_workflow.ref).describe("Where to run the workflow: a short branch or tag name, for example main; not a path that starts with refs/, heads/ or tags/, and not a commit"),
       inputs: workflowInputsSchema.optional().describe(`Optional workflow_dispatch inputs (refused over ${WORKFLOW_INPUTS_LIMIT})`),
     },
-    async (args): Promise<ToolTextResponse> => wrapToolHandler("Error triggering workflow", () =>
-      triggerWorkflow(
-        installationId, owner, repo,
-        args.workflow_id, args.ref, workflowRateLimiter, args.inputs,
-      ),
-    ),
+    async (args): Promise<ToolTextResponse> => startWorkflow(opts, args),
   );
 
   const pushBr = buildGithubPushBranchTool({

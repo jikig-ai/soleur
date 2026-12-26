@@ -98,7 +98,7 @@ describe("D11 sweeper", () => {
     await waitFor(() => t.runner.callbackDeliveries.size === 0, "delivery settled");
     expect(t.transport.sent).toEqual([]);
     expect(store.getOps({ opKey: "run-stuck:implement", executionEpoch: 1, stageAttempt: 1 })?.callbackState).toBe("abandoned");
-    expect(t.logs.entries().filter((e) => e["event"] === "callback_abandoned").map((e) => e["reason"])).toEqual(["deadline_passed"]);
+    expect(t.logs.entries().filter((e) => e["event"] === "callback_abandoned").map((e) => e["reason"])).toEqual(["deadline_passed_unsent"]);
   });
 
   test("ops rows are deleted 30 days after completion (strict boundary)", async () => {

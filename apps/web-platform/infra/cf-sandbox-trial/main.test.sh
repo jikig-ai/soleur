@@ -122,6 +122,15 @@ else
   ok "zero operator emails in trial Terraform and Worker source"
 fi
 
+STRIPPED_DEPLOY="$(sed 's/#.*$//' "$INFRA_DIR/main.tf" "$TRIAL_WF")"
+if ! grep -qiE 'wrangler[^[:cntrl:]]*delete' <<<"$STRIPPED_DEPLOY" \
+   && grep -qF 'inventory.mjs --teardown' "$TRIAL_WF" \
+   && grep -qF "node \"\$INVENTORY_SCRIPT\" --teardown" "$INFRA_DIR/main.tf"; then
+  ok "direct REST teardown wired via inventory.mjs --teardown (zero wrangler delete KV probe)"
+else
+  bad "main.tf or cf-sandbox-trial.yml missing inventory.mjs --teardown wiring or still invokes wrangler delete"
+fi
+
 # --- 5. Offline Node unit tests ----------------------------------------------
 if node --test "$INFRA_DIR/worker/test/trial.test.mjs"; then
   ok "worker/test/trial.test.mjs"

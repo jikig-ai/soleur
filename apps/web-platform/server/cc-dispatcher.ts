@@ -4042,6 +4042,7 @@ export const realSdkQueryFactory: QueryFactory = async (
       workspaceId: activeWorkspaceId,
       repoSlug: connectedRepoSlug,
       workspacePath,
+      installationId: effectiveInstallationId,
       grants: approvalGrants,
     }),
     // cc never answers an approval-required tool from the in-memory review card: no verdict from the flow means deny.

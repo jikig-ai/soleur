@@ -123,6 +123,21 @@ describe("isPathInWorkspace symlink defense", () => {
     ).toBe(false);
   });
 
+  test("denies a path through more symlinks than the kernel follows", () => {
+    // Two chains of 30 links in one path: each is fine alone, and the kernel stops at 40 in all.
+    const chain = (dir: string, target: string) => {
+      for (let i = 0; i < 30; i++) fs.symlinkSync(i === 0 ? target : `c${i - 1}`, path.join(dir, `c${i}`));
+      return "c29";
+    };
+    const sub = path.join(tmpWorkspace, "subdir");
+    fs.mkdirSync(path.join(sub, "inner"));
+    const outer = path.join(tmpWorkspace, chain(tmpWorkspace, "subdir"));
+    const inner = chain(sub, "inner");
+    expect(isPathInWorkspace(path.join(outer, "new.md"), tmpWorkspace)).toBe(true);
+    expect(isPathInWorkspace(path.join(outer, inner), tmpWorkspace)).toBe(false);
+    expect(isPathInWorkspace(path.join(outer, inner, "new.md"), tmpWorkspace)).toBe(false);
+  });
+
   test("denies chained symlinks escaping workspace", () => {
     const link1 = path.join(tmpWorkspace, "chain-a");
     const link2 = path.join(tmpWorkspace, "chain-b");
@@ -154,6 +169,7 @@ describe("isPathInWorkspace symlink defense", () => {
   test("denies dangling symlink pointing outside workspace", () => {
     const linkPath = path.join(tmpWorkspace, "dangling");
     fs.symlinkSync("/nonexistent/outside/target", linkPath);
+    expect(isPathInWorkspace(linkPath, tmpWorkspace)).toBe(false);
     expect(
       isPathInWorkspace(path.join(linkPath, "file.txt"), tmpWorkspace),
     ).toBe(false);

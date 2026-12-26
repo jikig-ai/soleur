@@ -47,9 +47,9 @@ import {
   pathFieldsEscape,
   UNVERIFIED_PARAM_TOOLS,
 } from "./tool-path-checker";
-import { patternEscapesWorkspace } from "./tool-pattern-checker";
+import { PATTERN_HINT, patternEscapesWorkspace } from "./tool-pattern-checker";
 import { decideWorktreeTool } from "./worktree-tools";
-import { isPathInWorkspace } from "./sandbox";
+import { isPathInWorkspace, UNRESOLVED_PATH_HINT } from "./sandbox";
 import { isReadOnlyProviderPath, READ_ONLY_PROVIDER_TOOLS } from "./provider-path";
 import { getProvidersPath } from "./plugin-path";
 import {
@@ -734,7 +734,7 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
         );
         return {
           behavior: "deny" as const,
-          message: `Access denied: outside workspace${subagentCtx}`,
+          message: `Access denied: outside workspace${subagentCtx}. ${patternEscapes ? PATTERN_HINT : UNRESOLVED_PATH_HINT}`,
         };
       }
       if (

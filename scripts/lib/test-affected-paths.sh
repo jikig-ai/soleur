@@ -6254,8 +6254,9 @@ AFFECTED_APPS_FACTORY_RUNNER_HOST_HOST_TEST_SH_PATHS=(
 # files and runner-cloud-init.yml as data.
 AFFECTED_APPS_FACTORY_ORCHESTRATOR_INFRA_SCRIPTS_RUNNER_SCRIPTS_TEST_SH_PATHS=(
   "apps/factory-orchestrator/infra/"
-  "apps/web-platform/infra/factory-runner-heartbeat.tf"  # runner-scripts.test.sh reads it (F23 name check, #14504)
+  "glob:apps/web-platform/infra/*.tf"  # runner-scripts.test.sh reads every one (F23: the heartbeat name is declared once, #14504)
   "apps/web-platform/infra/arm-heartbeats.sh"  # runner-scripts.test.sh runs it (F23 arm check, #14504)
+  ".github/actions/infra-credentials/action.yml"  # runner-scripts.test.sh compares the DOPPLER_TOKEN_TF stand-in with it (#14460)
   "scripts/lib/test-affected-paths.sh"
 )
 
@@ -6419,5 +6420,24 @@ AFFECTED_TESTS_SCRIPTS_WEB1_MGMT_FAILOVER_WORKFLOW_PATHS=(
   "scripts/lib/command-manifest.py"
   "tests/scripts/lib/web1-mgmt-failover-gate.sh"
   "tests/scripts/test-web1-mgmt-failover-workflow.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-hostkey-gate.sh (Ref #14081, Vehicle 5 host-key automation & containment prerequisite)
+AFFECTED_TESTS_SCRIPTS_WEB1_HOSTKEY_GATE_PATHS=(
+  "tests/scripts/lib/web1-hostkey-gate.sh"
+  "scripts/lib/command-manifest.py"
+  ".github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh"
+  "apps/web-platform/infra/"
+  "tests/scripts/test-web1-hostkey-gate.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-hostkey-workflow.sh (Ref #14081, Vehicle 5 host-key automation & containment prerequisite)
+AFFECTED_TESTS_SCRIPTS_WEB1_HOSTKEY_WORKFLOW_PATHS=(
+  ".github/workflows/web1-hostkey-capture.yml"
+  "scripts/lib/command-manifest.py"
+  "tests/scripts/lib/web1-hostkey-gate.sh"
+  "tests/scripts/test-web1-hostkey-workflow.sh"
   "scripts/lib/test-affected-paths.sh"
 )

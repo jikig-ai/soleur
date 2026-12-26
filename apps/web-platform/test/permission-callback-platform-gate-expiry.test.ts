@@ -42,7 +42,7 @@ const EXPIRED_DENY = `The approval request expired before it was answered, so th
 const REJECTED_DENY = `User rejected the action. Do not retry unless the user asks. ${TELL_USER}`;
 const NON_INTERACTIVE_DENY = "This action needs interactive approval and is not available in background sync. Do not retry.";
 const TOO_MANY_DENY =
-  "Too many approvals are already waiting or being prepared in this session, so this action was not performed. Do not retry on your own. Tell the user that a place opens when one of them is answered, declined, times out or ends without a card (some can only be decided by a workspace Owner), then ask whether to retry. If a workspace Owner already approved this exact action, this refusal did not use that approval: until it expires or is withdrawn, it applies when the action is repeated with identical arguments (for a push, also the same commit).";
+  "Too many approvals are already waiting or being prepared in this session, so this action was not performed. Do not retry on your own. Tell the user that a place opens when one of them is answered, declined, times out or ends without a card (some can only be decided by a workspace Owner), then ask whether to retry. If a workspace Owner already approved this exact action, this refusal did not use that approval: until it expires or is withdrawn, it applies when the action is repeated with identical arguments (for a push or a workflow start, also the same commit).";
 /** A gate that never settles: the card stays open until the test releases it some other way (or never). */
 const HANG = () => new Promise<string>(() => {});
 

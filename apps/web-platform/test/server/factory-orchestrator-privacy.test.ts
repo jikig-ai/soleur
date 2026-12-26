@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { createHmac, createHash } from "node:crypto";
+import { createHmac, createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
@@ -13,9 +13,71 @@ import {
   exportFactoryTenantManifest,
   resolveFactoryPrivacyConfig,
 } from "../../server/factory-orchestrator-privacy";
+import { stripComments } from "../approval/source-scan";
+
+vi.mock("node:crypto", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:crypto")>();
+  return { ...actual, randomUUID: vi.fn(actual.randomUUID) };
+});
 
 const WORKER_ORIGIN = "https://soleur-factory-orchestrator-staging.soleur.workers.dev";
 const PRIVACY_SECRET = "privacy-hmac-secret-test-32-chars-minimum";
+const REPO_ROOT = path.resolve(__dirname, "../../../..");
+
+type Uuid = ReturnType<typeof randomUUID>;
+
+function isUuid(value: string): value is Uuid {
+  return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+}
+
+/** The live lines of a TypeScript source: comments are blanked by the TypeScript parser. */
+function liveLines(source: string): string[] {
+  return stripComments(source, "source.ts")
+    .split("\n")
+    .map((line) => line.trim());
+}
+
+/**
+ * Every live line that starts with `export const <name> =`. Comparing the whole list with the one
+ * expected line fails on a looser live line, in this or another form, even when a commented-out copy
+ * still holds the right one, which a substring match does not (#14501 CV4-1).
+ */
+function exportConstLines(source: string, name: string): string[] {
+  return liveLines(source).filter((line) => line.startsWith(`export const ${name} =`));
+}
+
+/**
+ * For each live line that uses the privacy domain, the first `direction:` line after it, or the line
+ * itself when it is not the plain `domain: PRIVACY_HMAC_DOMAIN,`.
+ */
+function privacyDirectionLines(source: string): Array<string | undefined> {
+  const lines = liveLines(source);
+  return lines.flatMap((line, i) => {
+    if (!/\bPRIVACY_HMAC_DOMAIN\b/.test(line) || line.startsWith("export const PRIVACY_HMAC_DOMAIN =")) return [];
+    return [line === "domain: PRIVACY_HMAC_DOMAIN," ? lines.slice(i + 1).find((next) => next.startsWith("direction:")) : line];
+  });
+}
+
+/** The sorted members of the `new Set([…]);` after `anchor`, which must hold double-quoted strings only. */
+function extractQuotedLiterals(source: string, anchor: string): string[] {
+  const live = stripComments(source, "source.ts");
+  const idx = live.indexOf(anchor);
+  expect(idx).toBeGreaterThan(-1);
+  const start = live.indexOf("[", idx);
+  expect(start).toBeGreaterThan(idx);
+  const members = /^\[((?:\s*"[^"]+",)+)\s*\]\);/.exec(live.slice(start))?.[1];
+  expect(members).toBeDefined();
+  return Array.from(members!.matchAll(/"([^"]+)"/g), (m) => m[1]!).sort();
+}
+
+/** Whether `contracts.ts` imports the shared pattern and declares none of its own. */
+function usesSharedSegmentRe(source: string): boolean {
+  const live = stripComments(source, "source.ts");
+  return (
+    /import \{[^}]*\bSEGMENT_ID_RE,[^}]*\} from "\.\.\/\.\.\/contract\/runner-wire\.ts";/.test(live) &&
+    !/(?:const|let|var)\s+SEGMENT_ID_RE\b/.test(live)
+  );
+}
 
 describe("factory-orchestrator-privacy 3-state config gating", () => {
   afterEach(() => {
@@ -154,6 +216,77 @@ describe("eraseFactoryTenant", () => {
     expect(res.status).toBe("erased");
     expect(attempts).toBe(3);
     expect(new Set(nonces).size).toBe(3);
+  });
+
+  test("the signed erase request equals the shared golden vector (openssl value)", async () => {
+    const fixture = JSON.parse(
+      readFileSync(
+        path.join(REPO_ROOT, "apps/factory-orchestrator/contract/fixtures/canonical-hmac-golden-vectors.json"),
+        "utf8",
+      ),
+    ) as { readonly vectors: ReadonlyArray<Record<string, unknown>> };
+    const privacyVectors = fixture.vectors.filter((v) => v["domain"] === PRIVACY_HMAC_DOMAIN);
+    expect(privacyVectors.map((v) => v["id"])).toEqual(["privacy-erase-01"]);
+    const field = (name: string): string => {
+      const value = privacyVectors[0]?.[name];
+      if (typeof value !== "string") throw new Error(`privacy-erase-01: ${name} is not a string`);
+      return value;
+    };
+    const nonce = field("nonce");
+    if (!isUuid(nonce)) throw new Error("privacy-erase-01: nonce is not a UUID");
+    const tenantId = /^\/v1\/privacy\/tenants\/([^/]+)\/erase$/.exec(field("path"))?.[1] ?? "";
+
+    vi.stubEnv("FACTORY_ORCHESTRATOR_URL", WORKER_ORIGIN);
+    vi.stubEnv("PRIVACY_HMAC_SECRET", field("hmacMaterial"));
+    const mockedUuid = vi.mocked(randomUUID);
+    mockedUuid.mockClear();
+    mockedUuid.mockReturnValueOnce(nonce);
+    const fetcher = vi.fn(async (_url: string, _init?: RequestInit) =>
+      new Response(
+        JSON.stringify({
+          status: "erased",
+          tenantId,
+          deletedCount: 0,
+          pagesScanned: 1,
+          verifiedEmpty: true,
+          tombstoneInstalled: true,
+          tombstoneExpiresAtIso: "2027-01-15T00:00:00.000Z",
+          cancelledRunCount: 0,
+          postgresRowsDeleted: 0,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+
+    const res = await eraseFactoryTenant(tenantId, {
+      fetcher,
+      retryDelayMs: 0,
+      nowMs: () => Number(field("timestampSec")) * 1000,
+    });
+    expect(res.status).toBe("erased");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(mockedUuid).toHaveBeenCalledTimes(1);
+    const [url, init] = fetcher.mock.calls[0]!;
+    const headers = new Headers(init?.headers);
+    expect({
+      url,
+      method: init?.method,
+      timestampSec: headers.get("x-soleur-timestamp"),
+      nonce: headers.get("x-soleur-nonce"),
+      opKey: headers.get("soleur-op-key"),
+      executionEpoch: headers.get("x-soleur-execution-epoch"),
+      body: init?.body,
+      signature: headers.get("x-soleur-signature"),
+    }).toEqual({
+      url: `${WORKER_ORIGIN}${field("path")}`,
+      method: field("method"),
+      timestampSec: field("timestampSec"),
+      nonce,
+      opKey: field("opKey"),
+      executionEpoch: field("executionEpoch"),
+      body: field("body"),
+      signature: field("expectedHex"),
+    });
   });
 
   test("fails closed if 503 art17_purge_incomplete persists past retry budget, does not retry 401, and refuses malformed 200 or private/prod SSRF hosts", async () => {
@@ -379,41 +512,77 @@ describe("exportFactoryTenantManifest & buildFactoryOrchestratorDsarArtifact", (
   });
 
   test("cross-package parity: protocol constants match Worker index.ts and contracts.ts verbatim", () => {
-    const repoRoot = path.resolve(__dirname, "../../../..");
     const workerIndex = readFileSync(
-      path.join(repoRoot, "apps/factory-orchestrator/worker/src/index.ts"),
+      path.join(REPO_ROOT, "apps/factory-orchestrator/worker/src/index.ts"),
       "utf8",
     );
     const workerContracts = readFileSync(
-      path.join(repoRoot, "apps/factory-orchestrator/worker/src/contracts.ts"),
+      path.join(REPO_ROOT, "apps/factory-orchestrator/worker/src/contracts.ts"),
       "utf8",
     );
-    expect(workerIndex).toContain(`export const PRIVACY_HMAC_DOMAIN = "${PRIVACY_HMAC_DOMAIN}"`);
-    expect(workerIndex).toContain(`direction: "${PRIVACY_HMAC_DIRECTION}"`);
+    const domainLine = `export const PRIVACY_HMAC_DOMAIN = "${PRIVACY_HMAC_DOMAIN}";`;
+    const directionLine = `direction: "${PRIVACY_HMAC_DIRECTION}",`;
+    expect(exportConstLines(workerIndex, "PRIVACY_HMAC_DOMAIN")).toEqual([domainLine]);
+    // index.ts signs three directions, so the line is read from the call that uses the privacy domain.
+    expect(privacyDirectionLines(workerIndex)).toEqual([directionLine]);
     // ADR-352 D4: the Worker's SEGMENT_ID_RE is defined once in the shared runner contract and
     // imported (then re-exported) by contracts.ts, so the literal is pinned where it lives and the
     // import is pinned at the consumer.
     const runnerWire = readFileSync(
-      path.join(repoRoot, "apps/factory-orchestrator/contract/runner-wire.ts"),
+      path.join(REPO_ROOT, "apps/factory-orchestrator/contract/runner-wire.ts"),
       "utf8",
     );
-    expect(runnerWire).toContain(`export const SEGMENT_ID_RE = ${SEGMENT_ID_RE.toString()};`);
-    expect(workerContracts).toMatch(/import \{[^}]*\bSEGMENT_ID_RE,[^}]*\} from "\.\.\/\.\.\/contract\/runner-wire\.ts";/);
-    expect(workerContracts).not.toMatch(/(?:const|let|var)\s+SEGMENT_ID_RE\s*=/);
-    const extractQuotedLiterals = (src: string, anchor: string): string[] => {
-      const idx = src.indexOf(anchor);
-      expect(idx).toBeGreaterThan(-1);
-      const start = src.indexOf("[", idx);
-      const end = src.indexOf("]", start);
-      expect(start).toBeGreaterThan(idx);
-      expect(end).toBeGreaterThan(start);
-      return Array.from(src.slice(start, end).matchAll(/"([^"]+)"/g), (m) => m[1]!).sort();
+    const segmentLine = `export const SEGMENT_ID_RE = ${SEGMENT_ID_RE.toString()};`;
+    expect(exportConstLines(runnerWire, "SEGMENT_ID_RE")).toEqual([segmentLine]);
+    // Self-check: a right line kept only in a comment, above a looser live one of any form, is not accepted.
+    const edited = (source: string, from: string, to: string): string => {
+      const out = source.replace(from, () => to);
+      expect(out).not.toBe(source);
+      return out;
     };
+    const looserSegment = "export const SEGMENT_ID_RE = /^.*$/;";
+    const looserDomain = 'export const PRIVACY_HMAC_DOMAIN = "soleur-factory/v1";';
+    const parityCases = [
+      { source: runnerWire, name: "SEGMENT_ID_RE", right: segmentLine, looser: looserSegment },
+      { source: workerIndex, name: "PRIVACY_HMAC_DOMAIN", right: domainLine, looser: looserDomain },
+    ];
+    for (const { source, name, right, looser } of parityCases) {
+      const lineComment = edited(source, right, `// ${right}\n${looser}`);
+      expect(exportConstLines(lineComment, name)).toEqual([looser]);
+      const blockComment = edited(source, right, `/*\n${right}\n*/\n${looser}`);
+      expect(exportConstLines(blockComment, name)).toEqual([looser]);
+      const annotated = edited(source, right, `/*\n${right}\n*/\n${looser.replace(" =", ": unknown =")}`);
+      expect(exportConstLines(annotated, name)).toEqual([]);
+    }
+    const looserDirection = 'direction: "worker-to-do",';
+    for (const comment of [`// ${directionLine}`, `/*\n${directionLine}\n*/`]) {
+      const directionEdit = edited(workerIndex, directionLine, `${comment}\n${looserDirection}`);
+      // The right line at another call site does not stand in for the privacy one.
+      expect(privacyDirectionLines(`${directionEdit}\nf({\n${directionLine}\n});`)).toEqual([looserDirection]);
+    }
+    const oneLineCall = "f({ domain: PRIVACY_HMAC_DOMAIN, direction: \"worker-to-do\" });";
+    expect(privacyDirectionLines(`${workerIndex}\n${oneLineCall}`)).toEqual([directionLine, oneLineCall]);
+    expect(usesSharedSegmentRe(workerContracts)).toBe(true);
+    const commentedImport = edited(workerContracts, "  SEGMENT_ID_RE,\n", "  // SEGMENT_ID_RE,\n");
+    expect(usesSharedSegmentRe(commentedImport)).toBe(false);
+    expect(usesSharedSegmentRe(`${workerContracts}\nconst SEGMENT_ID_RE: RegExp = /^.*$/;`)).toBe(false);
     expect(extractQuotedLiterals(workerContracts, "const ALLOWED_RETENTION_CLASSES")).toEqual(
       [...FACTORY_RETENTION_CLASSES].sort(),
     );
     expect(extractQuotedLiterals(workerContracts, "export const PRODUCTION_FORBIDDEN_HOSTS")).toEqual(
       [...PRODUCTION_FORBIDDEN_HOSTS].sort(),
     );
+    const hostOff = edited(workerContracts, '  "ssh.soleur.ai",\n', '  // "ssh.soleur.ai",\n');
+    expect(extractQuotedLiterals(hostOff, "export const PRODUCTION_FORBIDDEN_HOSTS")).not.toContain("ssh.soleur.ai");
+    // Self-check: a member the literal scan cannot read is refused, not skipped.
+    const lastHost = '  "deploy-bridge.soleur.ai",\n]);';
+    for (const tail of [
+      `  "deploy-bridge.soleur.ai",\n  ...EXTRA,\n]);`,
+      `  "deploy-bridge.soleur.ai",\n  'x.soleur.ai',\n]);`,
+      `  "deploy-bridge.soleur.ai",\n].concat(EXTRA));`,
+    ]) {
+      const extended = edited(workerContracts, lastHost, tail);
+      expect(() => extractQuotedLiterals(extended, "export const PRODUCTION_FORBIDDEN_HOSTS")).toThrow();
+    }
   });
 });

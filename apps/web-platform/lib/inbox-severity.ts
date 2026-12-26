@@ -136,6 +136,31 @@ export function deriveEmailSeverity(row: EmailTriageItem): InboxItemSeverity {
   return isStatutoryEmail(row) ? "action_required" : "info";
 }
 
+function hasControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * Same-origin relative path validator shared by client render (`buildInboxDeepLink`)
+ * and server emit/dispatch (`notifyInboxItem`, `dispatchInboxPush`). Rejects
+ * non-strings, protocol-relative `//host`, backslash-relative `/\host`, ASCII
+ * control characters, whitespace, and HTML attribute/tag delimiters (`"`, `'`, `<`, `>`).
+ */
+export function isSafeRelativePath(path: unknown): path is string {
+  return (
+    typeof path === "string" &&
+    path.startsWith("/") &&
+    !path.startsWith("//") &&
+    !path.startsWith("/\\") &&
+    !hasControlChar(path) &&
+    !/["'<>\s]/.test(path)
+  );
+}
+
 /**
  * Deep link built from source_ref ids AT RENDER (never a stored URL). Returns
  * null when the target does not exist yet (a source whose child hasn't shipped)
@@ -153,11 +178,9 @@ export function buildInboxDeepLink(
     }
     case "system": {
       // A system item may carry an explicit same-origin relative path; else it
-      // lands on the dashboard. Reject protocol-relative `//host` (open-redirect
-      // via router.push) — `startsWith("/")` alone would accept it.
+      // lands on the dashboard.
       const path = sourceRef?.path;
-      if (path && path.startsWith("/") && !path.startsWith("//")) return path;
-      return "/dashboard";
+      return isSafeRelativePath(path) ? path : "/dashboard";
     }
     case "approval_required": {
       // The id is interpolated into a path, so it must be exactly a UUID (never a free string from a stored ref).

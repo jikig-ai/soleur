@@ -1,8 +1,9 @@
-# Closes #6369. Read/write Doppler service token for the no-SSH cutover-flip writes in
-# `.github/workflows/cutover-inngest.yml`. As of #9927 item 8 the verbs that consume it are
-# `op=rollback` and `op=resume` ONLY: `op=arm`, `op=reflush` and `op=luks-cutover` were retired
-# (their flags are terminal `done`) and the inherited-done preflight moved to the read-only
-# DOPPLER_TOKEN_INNGEST_FLIP_READ (inngest-flip-read-token.tf). The paragraphs below describe the
+# Closes #6369. Read/write Doppler service token, minted for the no-SSH cutover-flip writes in
+# `.github/workflows/cutover-inngest.yml`. NO WORKFLOW READS IT since #14686:
+# `op=rollback` and `op=resume` write with `inngest_cutover_write` (below in this file),
+# `op=arm`, `op=reflush` and `op=luks-cutover` were retired by #9927 item 8 (their flags are terminal
+# `done`), and the inherited-done preflight reads with the read-only DOPPLER_TOKEN_INNGEST_FLIP_READ
+# (inngest-flip-read-token.tf). Its revoke is the next PR of #12158. The paragraphs below describe the
 # original design; where they name a retired verb, read it as history.
 # op=arm (retired) performed the three arm-flip writes on `soleur-inngest/prd`
 # (INNGEST_POSTGRES_URI, INNGEST_HEARTBEAT_URL, then INNGEST_CUTOVER_FLIP=armed LAST)
@@ -22,12 +23,12 @@
 # revoked post-cutover — see the runbook lifecycle step + Rotation below.
 #
 # Distinct from the host-boot token `doppler_service_token.inngest` ("inngest-boot"):
-# different name ("inngest-cutover-arm") and consumer (CI vs the host cloud-init). Both are
-# read/write on soleur-inngest/prd as of #6178 — the host-boot token gained write so the
-# flip FSM can advance INNGEST_CUTOVER_FLIP on-host (inngest-cutover-flip.sh:flag_set) — so
-# the tokens no longer differ by ACCESS, only by name+consumer. This is the FIRST CI-consumed
-# read/write token into the isolated soleur-inngest project; the host-boot token is the
-# host-consumed one. CI can now WRITE soleur-inngest/prd (ADR-100 Decision 6b).
+# different name ("inngest-cutover-arm"), consumer (CI vs the host cloud-init) and access: the
+# host-boot token has been READ-ONLY since the replace of 2026-11-11 (run 43115757996). Three
+# read/write service tokens exist on this config: `inngest_arm_write` (this one), `inngest_cutover_write`
+# (CI, below) and `inngest_flip` (on-host, inngest-host.tf; the flip FSM advances INNGEST_CUTOVER_FLIP
+# with it). This was the FIRST CI-consumed read/write token into the isolated soleur-inngest project
+# (ADR-100 Decision 6b).
 #
 # By-reference project/config (NOT the soleur-inngest / prd string literals): this builds
 # the Terraform dependency edge onto doppler_project.inngest + doppler_environment.inngest_prd,
@@ -39,23 +40,18 @@
 # transitive-edge concern: doppler_service_token.inngest, by-reference; NOT
 # doppler_service_token.write, which is a string-literal token with zero edges.)
 #
-# Rotation / revoke: `terraform apply -replace=doppler_service_token.inngest_arm_write` mints
-# a new key AND (because this file deliberately omits `lifecycle.ignore_changes =
-# [plaintext_value]` on the env secret below) propagates it to the consumer in the SAME apply.
-# The old key is orphaned but still valid — revoke it via `doppler configs tokens revoke`.
-# Post-cutover, `-replace` + revoke is the mechanism that closes the standing-read-handle
-# blast radius (runbook § Cutover — post-cutover token revoke).
+# Rotation / revoke: Do not rotate it. The revoke is the next PR of #12158: it closes the
+# standing-read-handle blast radius described above.
 #
 # State storage: `.key` is Computed + Sensitive per the Doppler provider; the value lands in
 # the R2-backed encrypted `terraform.tfstate` on create and CANNOT be re-read from the Doppler
-# API (same posture as doppler_service_token.write / .inngest / .registry). State-loss recovery
-# is `-replace` (mints a new token, orphans the old one — revoke manually).
+# API (same posture as doppler_service_token.write / .inngest / .registry).
 #
 # Human ack (D5/C4): a workflow_dispatch alone is only repo `actions:write` — weaker than the
 # Doppler-console credentials the manual arm-write required. The `inngest-cutover` GitHub
 # Environment (below) carries a REQUIRED-REVIEWER protection rule, and the op=rollback / op=resume
 # jobs declare `environment: inngest-cutover`, so the run is held in "Waiting" for reviewer
-# approval BEFORE any step executes — that approval IS the human ack. (The token itself is a
+# approval BEFORE any step executes — that approval IS the human ack. (This token is a
 # repo-level github_actions_secret, not an environment secret, because the TF App cannot write
 # environment secrets — see the resource comment below; the reviewer gate lives on the JOB, so
 # the ack holds regardless.) There is no interactive pre-write value confirmation, by design
@@ -72,7 +68,7 @@ resource "doppler_service_token" "inngest_arm_write" {
 
 # GitHub Environment with a required-reviewer protection rule (D5/C4). The op=rollback and
 # op=resume jobs gate on `environment: inngest-cutover`; the reviewer (the operator) must
-# approve each dispatch before the environment secret below resolves. reviewers.users takes
+# approve each dispatch before the environment's secrets resolve. reviewers.users takes
 # numeric GitHub user IDs — 54279 = @deruelle (the operator/founder).
 resource "github_repository_environment" "inngest_cutover" {
   repository  = "soleur"
@@ -111,7 +107,7 @@ resource "github_repository_environment_deployment_policy" "inngest_cutover_main
   branch_pattern = "main"
 }
 
-# The write token published as a REPO-level github_actions_secret. It was originally an ENVIRONMENT
+# The arm token published as a REPO-level github_actions_secret. It was originally an ENVIRONMENT
 # secret (github_actions_environment_secret) so it would resolve ONLY in a job that passed the
 # inngest-cutover reviewer gate — but the TF GitHub App lacks permission to write ENVIRONMENT
 # secrets: the first apply failed 403 "Resource not accessible by integration" on
@@ -124,11 +120,8 @@ resource "github_repository_environment_deployment_policy" "inngest_cutover_main
 # exposure class as doppler_token_write, an equally read/write Doppler token).
 #
 # CONSUMERS — keep this list current; the bound stated here is only as true as the list.
-#   1. cutover-inngest.yml — conditional injection for `op == 'rollback' || 'resume'` ONLY (#9927
-#      item 8 retired arm, reflush and luks-cutover), and those jobs declare
-#      `environment: inngest-cutover`, so they hold for the reviewer. These two are the live
-#      break-glass verbs once INNGEST_CUTOVER_FLIP is `done`, which is why this token is not yet
-#      revocable: a replacement write-credential design is tracked on the #9927 follow-up.
+#   1. (RETIRED by #12158, consumer PR) cutover-inngest.yml — conditional injection for
+#      `op == 'rollback' || 'resume'`. Those two verbs write with DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE.
 #   2. (RETIRED by #8285 PR B) apply-web-platform-infra.yml, job `inngest_backstop_retire` (converted
 #      from `inngest_volume_recut` by #8285) — unconditional injection, but that job declared
 #      `environment: inngest-cutover`, so the human ack gated it. The job no longer exists; the item
@@ -140,20 +133,15 @@ resource "github_repository_environment_deployment_policy" "inngest_cutover_main
 #      2026-09-17 addition and the 2026-09-23 #8209 / ADR-241 D2 note that the job declares
 #      `environment: infra-privileged`) are superseded by the retirement.
 #
-# The remaining residual is consumer 1: a read/WRITE credential on the whole soleur-inngest/prd config
-# that is readable by every workflow, bounded by the reviewer gate on the two verbs that use it.
-# RE-EVAL TRIGGER: a replacement write-credential design for rollback/resume, after which this token
-# is revoked by its owner (not by CI).
+# No consumer is left. The residual is the credential itself: any workflow on a pushed branch can still
+# read the repo secret with no reviewer, and the key also sits in Terraform state that pull-request jobs
+# can read. The revoke is the next step, on the owner's go.
 #
 # NOT THE SAME THING as doppler_service_token.inngest_flip (inngest-host.tf), whose name now sits
 # close to FLIP_READ in the eye: that one is the ON-HOST read/WRITE flip credential, written to
 # /etc/default/inngest-flip and consumed as an EnvironmentFile only by inngest-cutover-flip.service, and it is NEVER published
 # to a github_actions_secret. DOPPLER_TOKEN_INNGEST_FLIP_READ is the CI-side READ token that replaced
 # this token for the preflight (former consumer 3).
-#
-# Upgrade back to an environment secret if the App is later granted
-# environment-secret write. NO lifecycle.ignore_changes → a `-replace` rotation of the token
-# propagates the new key here in the same apply (do NOT add ignore_changes = [plaintext_value]).
 resource "github_actions_secret" "doppler_token_inngest_arm" {
   repository      = "soleur"
   secret_name     = "DOPPLER_TOKEN_INNGEST_ARM"
@@ -175,19 +163,21 @@ resource "github_actions_secret" "doppler_token_inngest_arm" {
 # rollback and resume ops consume that environment secret (cutover-inngest.yml), narrowing
 # delivery from a repo secret resolvable on any pushed branch to a gated environment secret.
 #
-# The arm token above is NOT touched: it stays the live credential until the #12158 step-4
-# revoke change removes it, its secret, their two -target lines and the export step (the
-# owner-gated destroy then applies). This file is never deleted whole — it also defines the
+# The arm token above stays minted and published until the revoke PR. That PR removes the two
+# resource blocks and keeps both `-target` lines, so that its acknowledged apply plans the destroy. A
+# later cleanup PR removes the lines once the destroy is proven. This file is never deleted whole — it also defines the
 # inngest_cutover environment that still gates op=backup, rollback, resume and archive-stale-apps
 # (#12742: gated with no credential step of its own; its write rides the deploy-channel webhook trio).
 #
-# Rotation / staleness: `terraform apply -replace=doppler_service_token.inngest_cutover_write`
-# mints a new key and LEAVES THE ENVIRONMENT SECRET STALE — after a -replace, re-run the relay
-# script before re-dispatching op=rollback or op=resume. The workflow's write-token freshness
-# check refuses with verdict=write_token_stale until then (fail closed; the runbook records
-# the order: replace, then re-run the relay). Revoke of THIS token: remove this resource, its
-# -target line in apply-web-platform-infra.yml, the credential step in cutover-inngest.yml and
-# the census name, then an owner-gated destroy (or `doppler configs tokens revoke`) plus
+# Rotation / staleness: `terraform apply -replace=doppler_service_token.inngest_cutover_write
+# -target=doppler_service_token.inngest_cutover_write` (never without `-target`: that plans the whole
+# root and can replace the host) mints a new key and LEAVES THE ENVIRONMENT SECRET STALE. After a
+# deliberate -replace, re-run the relay script before re-dispatching op=rollback or op=resume; until then
+# the workflow's write-token check refuses, fail closed, with verdict=write_token_stale (empty or rejected
+# by Doppler) or verdict=write_token_unverified (the read could not tell). For a refusal nobody caused,
+# follow "Recovery order" in the runbook inngest-server.md: replacing the token is its LAST step. Revoke of THIS token: remove this resource,
+# the credential step in cutover-inngest.yml and the census name, keep its -target line in
+# apply-web-platform-infra.yml until the destroy is proven, then an owner-gated destroy (or `doppler configs tokens revoke`) plus
 # `gh secret delete DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE --env inngest-cutover` — record date
 # and evidence on #12158. Revisit coverage: follow-through tracker #12738 and
 # scripts/followthroughs/inngest-write-token-revisit-12738.sh (the arm-token probe keeps
