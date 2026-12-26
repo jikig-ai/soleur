@@ -33,6 +33,7 @@ run_health_dir: .soleur/runs/feat-one-shot-14586-preflight-dr2-staleness-2026122
 - constraint: Every production act needs my typed go naming the exact command.
 - constraint: hold 14414 until the epic is done; leftovers of the posts PR stay as comments on 11450; keep the 9051 dev-database rows (14440); web-3 may run alongside web-1 for a while (12869).
 - constraint: 12867 closes only when the five conditions in its comment of 2026-12-26 11:34 UTC hold.
+- ci-is-the-gate: shall we rely on Ci given the machine is contended?
 
 ## Work Phase
 - constraint (brief): a live agy session owns worktree `feat-13777-registry-2604-and-probe` and its uncommitted files; not touched.
@@ -51,3 +52,8 @@ run_health_dir: .soleur/runs/feat-one-shot-14586-preflight-dr2-staleness-2026122
 - Fix round 2 (the same 5 seats on `ba2721f5cd`): every earlier finding closed, no P1; 1 P2 (test stub) and 1 P3 (check order) fixed; 1 P3 (`it_jlog_flowing` after a reboot) recorded on #14586.
 - Verification pass (1 seat on `28a78a72a5`): no P1 or P2. 2 P3 recorded on #14586 instead of fixed, because a fix after this pass needs another panel: the wording for a cancelled waiting run, and a reader test row for a newest start line.
 - cto_spawns=2 is the cap; no further CTO spawn in this run.
+
+## Ship Phase
+
+- The full `scripts/jump-flip-preflight.test.sh` run (task 3.1) is proven by CI's heavy shard on the ready PR, not by a local run.
+- Path filters checked: the merge starts no release, deploy or infra apply.
