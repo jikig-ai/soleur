@@ -1,7 +1,7 @@
 # Session State
 
 ## Plan Phase
-- Plan file: knowledge-base/project/plans/2026-12-25-fix-session-end-otp-expired-unsaved-git-data-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261226-023925-2026-12-25-fix-session-end-otp-expired-unsaved-git-data-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-14696-session-end-otp-expired-20261225T210817Z
 
@@ -175,3 +175,9 @@ Declined: HIST-1 (later rulings widened D5) and HIST-2 (same as FQ5). The filing
 - constraint: Hold 14414.
 - constraint: 9051 is still wanted, so its leftover test-database rows stay.
 - constraint: One epic step per session, this session is 14696 only.
+
+## Ship Phase 5.5 (2026-12-26)
+- Counsel review: the CLO agent discharged #14696; audit in `knowledge-base/legal/audits/2026-12-counsel-review-14696.md`.
+- Advisor check: two possible gaps, both dismissed by reading the code. `writeGitDataMarker` catches its own errors, so one failed marker cannot stop the shutdown loop. The other two places that throw `GitDataAuthorizationError` are the restore fetch and the export fetch, not the save.
+- Net issue flow: +5, overridden with one reason per issue in the PR body. #14718 carries the priority question for the owner.
+- Post-incident report: not required. The scan of the PR body and plan found no signal; the two failed saves were our own check sessions for #12867, and the working copies stayed on the servers.

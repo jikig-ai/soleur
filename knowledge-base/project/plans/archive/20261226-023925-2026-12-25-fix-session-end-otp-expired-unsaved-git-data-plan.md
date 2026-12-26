@@ -498,7 +498,7 @@ modeled, no edge describes how a tenant token is minted, and no access relations
 
 **Status:** reviewed
 **Assessment:** The CTO agent's rulings of 2026-12-25 are recorded in
-`knowledge-base/project/specs/feat-one-shot-14696-session-end-otp-expired/decision-challenges.md`. The shared remint, the single
+`knowledge-base/project/specs/archive/20261226-023925-feat-one-shot-14696-session-end-otp-expired/decision-challenges.md`. The shared remint, the single
 mint retry and the save retry were confirmed. Two first rulings were replaced after review found new code evidence: the early marker,
 and stopping on any tombstone. Dissent on record: the single retry narrows the cross-server collision without removing it; only a
 mint that does not use the shared link token would.

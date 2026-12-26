@@ -1,6 +1,6 @@
 # Decisions: #14696, session-end save lost to `otp_expired`
 
-Evidence for every row is in the plan: `knowledge-base/project/plans/2026-12-25-fix-session-end-otp-expired-unsaved-git-data-plan.md`.
+Evidence for every row is in the plan: `knowledge-base/project/plans/archive/20261226-023925-2026-12-25-fix-session-end-otp-expired-unsaved-git-data-plan.md`.
 
 ## Decision Classes
 
