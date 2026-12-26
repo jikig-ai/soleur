@@ -19,6 +19,8 @@ lane: cross-domain
 
 - The race fix became one suite-wide default plus a run-time check, instead of two exports.
 - The post-mortem closes as a whole, on the deploy and 24 h read, not on the preflight count.
+- The keeper run on the merge commit grades the old branch head, so the closeout updates #14398 first and reads a later run.
+- The merge also starts a production release; the typed go must cover it.
 - New ledger text must avoid IP addresses, which another suite counts.
 
 ## Overview
@@ -36,7 +38,7 @@ This PR (A) gives every drive in the suite a private default path and adds one g
 - **Ledger evidence re-read from both logs.** Runs 51797731211 and 51798996386 (`main`, success, 2026-12-25): `target=jump`, `web-1`, `web-2`, `git-data`, each `hostkey=ok kex=sntrup761x25519-sha512@openssh.com`, `verdict=PASS targets=4 ok=4`, `holder=bastion`.
 - **Which flip.** J-b2 (#14048) flipped the jump on 2026-12-14 and was drained; the flip these runs measure is J-d (#14397, `c54d17168b`, 2026-12-25). The old ledger text names only J-b2, so the new text must name J-d.
 - **Precedent wording:** the three rows promoted in #14583 (`Verified live ... jump-dial-probe.yml run <id> (<time>, holder=..., verdict=...) measured target=... kex=...`).
-- **Ledger readers:** `scripts/lint-encryption-posture.py`, `scripts/probe-pqc-compliance.sh`, and line- or match-count pins in `tests/scripts/test-no-tofu-ssh.sh`, `tests/scripts/test-infra-privileged-tier-census.sh` and `web-hosts-generic.test.sh`. No generated document renders the ledger. A scratch copy with the three edits passes the linter (`30 stores, 37 connections, 0 failing checks`).
+- **Ledger readers:** `scripts/lint-encryption-posture.py`, `scripts/probe-pqc-compliance.sh`, `apps/web-platform/test/seo-config-rules.test.ts`, `apps/web-platform/infra/inngest-replace-preflight.test.sh`, and line- or match-count pins in `tests/scripts/test-no-tofu-ssh.sh`, `tests/scripts/test-infra-privileged-tier-census.sh` and `web-hosts-generic.test.sh`. No generated document renders the ledger. A scratch copy with the three edits passes the linter (`30 stores, 37 connections, 0 failing checks`).
 - **Learnings applied:** ledger text has tripped the IP ratchet in `web-hosts-generic.test.sh` before (`learnings/2026-12-04-a-precondition-that-lives-in-a-comment-does-not-gate-a-dispatch.md`), so the new text names hosts, not addresses. Judge mutations by exit code (`learnings/2026-08-09-my-tests-pinned-a-constant-by-indexing-it-and-my-mutants-read-as-survivors.md`).
 - **Property List.** (1) No drive in the verify suite reads or writes a response file outside its own temp directory. (2) The ledger states what was measured, with no expiring exception for a closed gap. (3) No record points at #12867 as open work once it closes.
 - **Cut List.** A new row in the mutation battery (a full extra suite run; the floor and the row already red on every tested mutation). A `mktemp` default in the script (the red-gate alert step reads the fixed path).
@@ -44,7 +46,7 @@ This PR (A) gives every drive in the suite a private default path and adds one g
 
 ## User-Brand Impact
 
-- **If this lands broken, the user experiences:** nothing directly. A wrong edit reds a required CI check and holds back fixes, including the standby drain PR.
+- **If this lands broken, the user experiences:** nothing directly; the merge does redeploy the app image, with no app code change. A wrong edit reds a required CI check and holds back fixes, including the standby drain PR.
 - **If this leaks, the user's data is exposed via:** no path. The suite uses stub credentials; the ledger and post-mortem carry only run ids and algorithm names.
 - **Brand-survival threshold:** `none`
 - **Threshold decision (challengeable):** test, ledger text and post-mortem text only; no code that runs on a host changes.
@@ -65,7 +67,7 @@ No files to create.
 Shape ruled by the CTO (decision D1): one suite-wide default plus a run-time check, in place of an export in each of the two cases. Write the check first and see it red, then add the default.
 
 1. Beside the suite-wide exports just above `mkstubs`: `export STUB_PATH_LOG="$I_TMP/path.log"`.
-2. In the curl stub, directly after its argument loop and before any `exit 64`:
+2. In the curl stub, directly after its argument loop, before `cfg=""` (the loop's own `exit 64` runs earlier and writes no file):
 
    ```bash
    printf '%s\n' "$out" >> "${STUB_PATH_LOG:?}"
@@ -93,7 +95,7 @@ The file's own condition for `resolved` is met (decision D2), so close the whole
 
 1. Repeat that read once before writing. If it does not show the same, leave `status: ongoing`, set only the row, and say why.
 2. Frontmatter: `status: resolved`; `recovery_at: "2026-12-13T20:08:10Z (verified 2026-12-14T20:08:10Z)"`; `incident_window` ends at 2026-12-13T20:08:10Z.
-3. `## Status`, end time, duration (11 d 20 h 8 min from the recorded start) and `## Recovery verification`: state the facts above. Add one line: two session ends on 2026-12-25 failed to save on an expired sign-in token, a separate fault (#14696, closed).
+3. In `## Versions of Components`, replace `(merge SHA recorded upon landing)` with `(merge commit bec67378e1)`. `## Status`, end time, duration (11 d 20 h 8 min from the recorded start) and `## Recovery verification`: state the facts above. Add one line: two session ends on 2026-12-25 failed to save on an expired sign-in token, a separate fault (#14696, closed).
 4. The #12867 row: `done 2026-12-14 (git_data_replication_success=1 on web-1 and web-2 and a clean 24 h after the #14088 deploy; J-b2 merged as #14048 and verified; saved work read on both servers again 2026-12-25)`. Rows in this folder use `done <date> (<evidence>)`, and the action-items gate checks only the issue cell.
 5. The #14110 row stays `open`; that issue is open.
 
@@ -215,21 +217,24 @@ None. No open `code-review` issue names any of the three files.
 - [ ] AC3. The four matrix rows and the two harness rows give the results listed, judged by exit code and named row, in scratch copies.
 - [ ] AC4. `infra-config-verify.sh` is unchanged against `origin/main`.
 - [ ] AC5. `python3 scripts/lint-encryption-posture.py` ends in `0 failing checks -> PASS`; the two rows read `hybrid-sntrup` without `pqc_exception`; the baked-credentials exception reads `#9421`; no `tracking_issue` in the ledger reads `#12867`; the rehearsal row is unchanged.
-- [ ] AC6. Green: `scripts/lint-encryption-posture.test.sh`, `plugins/soleur/test/pqc-provider-probe.test.sh`, `tests/scripts/test-no-tofu-ssh.sh`, `tests/scripts/test-infra-privileged-tier-census.sh`, `apps/web-platform/infra/web-hosts-generic.test.sh`, `scripts/guard-vacuity-floor.test.sh`, `plugins/soleur/test/fixture-relative-assert.test.sh`. Run these in parallel.
-- [ ] AC7. `bash plugins/soleur/skills/ship/scripts/ship-pir-action-items-gate.sh <the post-mortem>` exits 0; the file has no `ongoing` or `Pending` left, and its #14110 row still reads `open`.
+- [ ] AC6. Green: `scripts/lint-encryption-posture.test.sh`, `plugins/soleur/test/pqc-provider-probe.test.sh`, `tests/scripts/test-no-tofu-ssh.sh`, `tests/scripts/test-infra-privileged-tier-census.sh`, `apps/web-platform/infra/web-hosts-generic.test.sh`, `apps/web-platform/infra/inngest-replace-preflight.test.sh`, `apps/web-platform/test/seo-config-rules.test.ts` (vitest), `scripts/guard-vacuity-floor.test.sh`, `plugins/soleur/test/fixture-relative-assert.test.sh`. Run these in parallel.
+- [ ] AC7. `bash plugins/soleur/skills/ship/scripts/ship-pir-action-items-gate.sh <the post-mortem>` exits 0; `grep -niE 'ongoing|pending|recorded upon landing' <the post-mortem>` prints nothing, and its #14110 row still reads `open`.
 - [ ] AC8. The PR body has `Ref #12867`, `Ref #14701`, `Ref #9421` and no closing keyword for any of them.
 - [ ] AC9. The affected gate and CI's required `test` check are green on the pushed head.
 
 ### Merge
 
-Operator-authorizes: merging PR #14729. The merge starts the push-run of `apply-web-platform-infra.yml`. Stop at merge-ready and ask for the typed go naming the exact command.
+Operator-authorizes: merging PR #14729. The merge starts two production workflows: the push-run of `apply-web-platform-infra.yml`, and `web-platform-release.yml`, which builds and then deploys to web-1 and web-2 because its path filter covers `apps/web-platform/infra/`. The typed go covers both. Stop at merge-ready and ask for the typed go naming the exact command.
 
 ### Post-merge (run by the parent session, not this PR)
 
-1. Read the `apply-web-platform-infra.yml` push-run for the merge commit. Expected: success with no resource change.
-2. `gh run list --workflow jump-drain-keeper.yml --branch main -L 1 --json databaseId,headSha,conclusion`: wait for a success at or after the merge commit. If it is red, read the detail line and stop here.
-3. Close #14701 with that run's link.
-4. Close #12867 by hand with the evidence: both Done-when lines met, the keeper run, the merged PR.
+1. Read both runs for the merge commit: `apply-web-platform-infra.yml` (expected: success, no resource change) and `web-platform-release.yml` (expected: success through `deploy` and `verify-peer-deploy`).
+2. Get a keeper run that grades the fixed code. The keeper checks #14398's current head first and updates the branch only after a pass, so its run on the merge commit still grades a head without this fix, and a red result never updates it.
+   - Read the keeper run for the merge commit. If it prints `action=updated`, go on. If it is red only on the old race, run `gh pr update-branch 14398` once. On any other red, stop and read the detail line.
+   - Check that the branch holds the fix: `gh api repos/jikig-ai/soleur/compare/<merge-sha>...<head-sha> --jq .status` prints `ahead`.
+   - Wait for that head's checks to go green, then take the next successful keeper run (the next push to `main`, or a dispatch of `jump-drain-keeper.yml` if none comes).
+3. Close #14701 with the link to that last run.
+4. Close #12867 by hand with the evidence: both Done-when lines met, the keeper run from step 2, the merged PR.
 5. Tick step 3 on #9421.
 6. #14398 stays open as the way back. Never merge it here.
 
