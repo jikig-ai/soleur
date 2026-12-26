@@ -39,7 +39,7 @@ Plan: `knowledge-base/project/plans/2026-12-26-feat-credential-broker-pr3e-read-
 
 ## 5. LFS, release files, npm host, logs (E9, E10, E12, N1 to N3, N13)
 
-- [ ] 5.1 `lfs-batch` route, body parser, path pattern, JSON refusals
+- [x] 5.1 `lfs-batch` route, body parser, path pattern, JSON refusals
 - [x] 5.2 `BROKER_LIVE_UNCREDENTIALED_DOMAINS`; census permit table
 - [ ] 5.3 `infra/lfs-get.sh` with its tests; `Dockerfile` step (off PATH); image check in `runner-build`; `test/dockerfile-git-lfs.test.ts`
 - [ ] 5.4 Session and driver rows, flipped refusals included; pinned row-id lists in `main()`
