@@ -458,7 +458,7 @@ second_lacks_threat() {
   compliant_guard 2 "lacks it"
 }
 D22="$WORK/ts22"; mk_plan_dir "$D22" || exit 2
-P22="knowledge-base/project/plans/field-plan.md"
+P22="knowledge-base/project/plans/fixture-plan.md"
 write_plan "$D22/$P22" second_lacks_threat
 assert_case "TS-22 explicit path: a SECOND guard without the field fails" 1 "Guard 2 — lacks it: no usable '$TM'" "$D22" "$P22"
 

@@ -66,6 +66,12 @@ Two defects in one PR, in two test tools:
    documented form. **Prevention:** send gate output to a file and read the verdict line.
 10. **`npx markdownlint-cli2` reported errors that the repository's lint does not.** Recovery: `bash scripts/markdown-lint.sh`.
     **Prevention:** use the repository's wrapper.
+11. **The lint markers added for error 6 made the `ci-is-the-gate` line unreadable.** `battery-owed.sh` ignores the whole constraints
+    section when it holds an HTML comment marker. Recovery: the hold line was reworded and the markers removed. **Prevention:** after any
+    edit to that section, run `battery-owed.sh --token-only` and read its reason.
+12. **A new test line set a bare `knowledge-base/project/plans/...` path, and `test-affected-kb-consumers.test.sh` charged another suite
+    with reading it.** Recovery: the test plan was renamed so that its path contains `fixture`. **Prevention:** run that guard as soon
+    as a `*.test.sh` gains such a path, not only before ready.
 
 ## Tags
 
