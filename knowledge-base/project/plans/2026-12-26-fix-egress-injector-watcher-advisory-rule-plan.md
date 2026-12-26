@@ -521,10 +521,10 @@ description there stays accurate, there is no new actor or access relationship, 
       pair equals the rule's result on the live list read at the same time (0 and 2 on 2026-12-26); and that every
       `cve_*` field is a number unless a `status=` line explains it. A failed conclusion is the expected result. #14436 stays open.
 - [ ] AC12: #14436 carries one comment that says this PR did not move the pin and lists the review follow-ups that
-      belong to later PRs. At the re-pin: tie `mirror_tag` to `digest`, and if we build the image ourselves, use a
-      base that names its operating system, because a scratch base always reads `distro_unknown`. With the alert:
-      the routing note in `cron-monitor-alerts.tf`, its comment in `cron-monitors.tf` and the parity test that pins the
-      text. In `scripts/image-cve-scan.sh`: count fixable unknown severity and refuse a two-document report.
+      belong to later PRs. At the re-pin: tie `mirror_tag` to `digest`; compare `cve_gating_binary` with a scan of the old
+      pin; and if we build the image ourselves on a base other than Alpine, extend the classifier, because a scratch
+      base reads `distro_unknown` and other package types read as unclassified. With the alert: the routing note in
+      `cron-monitor-alerts.tf` (it names #13946), its comment in `cron-monitors.tf` and the parity test that pins the text. In `scripts/image-cve-scan.sh`: count fixable unknown severity and refuse a two-document report.
 
 ## Test Scenarios
 
@@ -549,8 +549,8 @@ python3 scripts/lint-cve-safe-status.py
 
 - **Conflict with #14682.** Both edit the lines around `MIN_TESTS`. The second to merge keeps
   both comments, runs the suite, and sets the floor to the number it reports.
-- **A scan that names no operating system no longer reads as clean.** If Grype cannot identify the image's operating system it can return no
-  rows with exit 0. The plan first left this older gap to an issue comment; the review panel asked for the fix here,
+- **A scan that names no operating system no longer reads as clean.** If Grype cannot identify the image's operating system it leaves out that
+  system's advisories, so the counts read too low, or zero, with exit 0. The plan first left this older gap to an issue comment; the review panel asked for the fix here,
   and `scripts/image-cve-scan.sh` already refuses that case. The watcher now fails with `status=distro_unknown`.
 - **No check on the package an entry names.** Ruled out by the CTO agent. An entry for a sibling package with its
   own lower version line would be compared with our pin. Both live entries are for the module we pin.

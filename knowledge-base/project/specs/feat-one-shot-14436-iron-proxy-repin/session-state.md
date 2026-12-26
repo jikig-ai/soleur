@@ -58,9 +58,9 @@ Eight seats returned: 0 P1 from the seven graded seats, and a map of 15 uncovere
 | One platform of a two-platform image is scanned | structural | not changed: we ship only the amd64 binary, and the runner is amd64 |
 | Database age | structural | not changed: Grype refuses an old database by default |
 | An empty advisory list reads as clean (0 of 0) | structural | not changed: a project without advisories is a valid answer, and `ghsa_published_count=0` shows the drop from 2 |
-| The scanner loses the binary's rows while the base packages remain | structural | not changed: no count tells that from a clean binary; a re-pin compares `cve_gating_binary` with a scan of the old pin |
+| The scanner loses the binary's rows while the base packages remain | structural | not changed: no count tells that from a clean binary; comparing `cve_gating_binary` with a scan of the old pin is on the re-pin list for #14436 (AC12) |
 | One-line workflow edits that skip the script | structural | not changed: outside this diff, and the workflow file is reviewed like any code |
-| A filter in front of the counters is invisible | structural | fixed: the total comes straight from `.matches` |
+| A filter in front of the counters is invisible | structural | fixed for the scan: the total comes straight from `.matches`. Not for advisories: an extra filter there needs an edit to this script, and the known edits are in the mutation list |
 | Third copy of the binary path | architecture, pattern | not changed: plan Cut List, a moved path makes rows unclassified and fails |
 | "Now run daily" and unsourced figures in the addendum | history | fixed |
 | `image-cve-scan.sh` accepts a two-document report | pattern | later PR, same list on #14436 |
@@ -78,3 +78,10 @@ Eight seats returned: 0 P1 from the seven graded seats, and a map of 15 uncovere
 - Fixed in the records: this table (seven missing rows), the plan's heading, phase 3, Guard 3, failure modes, AC2, AC12.
 - Not changed: `distro_unknown` prints no counts. Partial counts would read as a real scan.
 - Result: 277 assertions, 0 failed. 71 of 71 mutations caught, control green.
+
+### Verification pass (code quality and security on `fc07875740`): 0 P1, 0 P2, 6 P3
+
+- Both seats report no wrong verdict and no leak. The three saved real scans give the same output as before the change.
+- Corrected in the records only: three rows of this table, the plan's risk note and AC12.
+- Not changed: only the start of `withdrawn_at` is checked as a date, so a damaged date from GitHub's API could still take
+  an advisory out. The field is documented as a date or null, and the script before this PR accepted any value.
