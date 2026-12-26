@@ -18,6 +18,9 @@
 //     --> stub upstream (TLS leaf for the four inject hosts; `git http-backend` for github.com, JSON for the rest;
 //         logs whether the decoy credential arrived)
 //
+// The `replace-*` rows and `upgrade-relay` (PR-3e, CTO E5 to E7, M1) render the secrets stage as server/egress-chain.ts does since
+// PR-3e: the hook writes a stand-in, and the token replaces it on listed paths only.
+//
 // Usage: premise-probe.mjs --binary <path> --work <empty dir> [--rows a,b,...] [--out <results.json>]
 // Every row prints one line `PREMISE_PROBE row=<id> verdict=<pass|fail|recorded> ...` and the JSON results carry the
 // observations. Exit 0 when every selected row matches its expectation (the behaviour measured and ruled on
@@ -32,6 +35,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync
 import http2 from "node:http2";
 import net from "node:net";
 import { dirname, isAbsolute, join } from "node:path";
+import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -272,6 +276,7 @@ function parseHead(head) {
 const S = {
   work: null,
   decoy: null,
+  standIn: null,
   upstreamCred: null,
   ports: {},
   hookMode: "continue",
@@ -281,6 +286,8 @@ const S = {
   hookOpenStreams: new Set(),
   hookStreamEvents: [],
   upstreamReqs: [],
+  /** Bytes the upstream received on a connection after it answered 101. */
+  upgradedBytes: "",
   forwarderConnects: [],
   frontConnects: [],
   frontPeekOnly: false,
@@ -291,6 +298,7 @@ function resetRecords() {
   S.hookCalls = [];
   S.hookStreamEvents = [];
   S.upstreamReqs = [];
+  S.upgradedBytes = "";
   S.forwarderConnects = [];
   S.frontConnects = [];
 }
@@ -385,6 +393,12 @@ function answer(stream, mode, req) {
       for (const [k, v] of Object.entries(req.headers)) if (!["x-probe-drop", "idempotency-key"].includes(k.toLowerCase())) kept[k] = v;
       return reply(stream, encodeTransformResponse({ action: ACTION.CONTINUE, modified: { method: req.method, url: req.url, host: req.host, headers: kept } }));
     }
+    case "write-stand-in": // the adapter's `inject`: the hook's own Authorization, in the host's format, holding the stand-in
+    case "forward": { // the adapter's `forward`: no Authorization at all
+      const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => k.toLowerCase() !== "authorization"));
+      if (mode === "write-stand-in") headers.Authorization = [req.host === "github.com" ? `Basic ${Buffer.from(`x-access-token:${S.standIn}`).toString("base64")}` : `token ${S.standIn}`];
+      return reply(stream, encodeTransformResponse({ action: ACTION.CONTINUE, modified: { method: req.method, url: req.url, host: req.host, headers } }));
+    }
     default:
       return grpcError(stream, 2);
   }
@@ -403,7 +417,7 @@ function startUpstream(certs, gitRoot, fixture) {
       S.upstreamReqs.push({
         host: req.headers[":authority"] ?? req.headers.host, method: req.method, url: req.url, bodyBytes: body.length,
         authorizationCount: req.rawHeaders.filter((h, i) => i % 2 === 0 && h.toLowerCase() === "authorization").length,
-        credentialed: auth !== null && carriesDecoy(auth), authValue: auth === null ? null : carriesDecoy(auth) ? "decoy" : "other",
+        credentialed: auth !== null && carriesDecoy(auth), carriesStandIn: auth !== null && (auth.includes(S.standIn) || auth.includes(Buffer.from(`x-access-token:${S.standIn}`).toString("base64"))), authValue: auth === null ? null : carriesDecoy(auth) ? "decoy" : "other",
         headerNames: Object.keys(req.headers).filter((k) => !k.startsWith(":")), httpVersion: req.httpVersion, probeDrop: req.headers["x-probe-drop"] ?? null, idempotencyKey: req.headers["idempotency-key"] ?? null,
       });
       const host = String(req.headers[":authority"] ?? req.headers.host ?? "").replace(/:443$/, "");
@@ -412,6 +426,14 @@ function startUpstream(certs, gitRoot, fixture) {
       if (req.url.startsWith("/graphql")) return res.end(JSON.stringify({ data: { repository: { name: "r" } } }));
       return res.end(JSON.stringify({ full_name: "o/r", name: "r", login: "probe" }));
     });
+  });
+  // HTTP/1.1 only: switches protocols, then keeps every later byte (the `upgrade-relay` row).
+  server.on("upgrade", (req, socket, head) => {
+    S.upstreamReqs.push({ host: req.headers.host, method: req.method, url: req.url, upgrade: true });
+    S.upgradedBytes += head.toString("latin1");
+    socket.on("data", (d) => (S.upgradedBytes += d.toString("latin1")));
+    socket.on("error", () => {});
+    socket.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n");
   });
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
 }
@@ -553,6 +575,17 @@ function startFront() {
 function yamlList(xs) {
   return `[${xs.map((x) => JSON.stringify(x)).join(", ")}]`;
 }
+/** The secrets stage in `replace` mode. `rules` are [host, methods, paths]; paths null leaves the key out. */
+function replaceSecrets(o) {
+  return `        - source:
+            type: file
+            path: ${JSON.stringify(o.decoyFile)}
+          replace:
+            proxy_value: ${JSON.stringify(S.standIn)}
+            match_headers: ["Authorization"]
+          rules:
+${o.replaceRules.map(([host, methods, paths]) => `            - host: ${JSON.stringify(host)}\n              methods: ${yamlList(methods)}\n${paths === null ? "" : `              paths: ${yamlList(paths)}\n`}`).join("")}`;
+}
 function renderConfig(o) {
   const secretsSource = (path) => `            type: file\n            path: ${JSON.stringify(path)}\n${o.secretTtl ? `            ttl: ${JSON.stringify(o.secretTtl)}\n` : ""}`;
   return `# rendered by premise-probe.mjs (test only)
@@ -587,11 +620,11 @@ transforms:
         key: ${JSON.stringify(o.hookClientKey)}
   - name: allowlist
     config:
-      domains: ${yamlList(INJECT_HOSTS)}
+      domains: ${yamlList(o.allowlist ?? INJECT_HOSTS)}
   - name: secrets
     config:
       secrets:
-        - source:
+${o.replaceRules ? replaceSecrets(o) : `        - source:
 ${secretsSource(o.decoyFile)}          inject:
             header: "Authorization"
             formatter: 'Basic {{ base64 "x-access-token:" .Value }}'
@@ -609,7 +642,7 @@ ${secretsSource(o.decoyFile)}          inject:
               methods: [GET, HEAD, POST, PUT, PATCH, DELETE]
             - host: "codeload.github.com"
               methods: [GET, HEAD, POST, PUT, PATCH, DELETE]
-log:
+`}log:
   level: "info"
 `;
 }
@@ -1193,10 +1226,141 @@ ROWS["bwrap-dev-shm"] = async () => {
 };
 const r0 = (r) => r.rc;
 
+// ── PR-3e: the secrets stage in `replace` mode, with production's path rules ──────────────────────────────────
+/** What server/egress-chain.ts's secretsPathRules renders for the repository `o/r` with id 1. */
+const PATH_RULES = [
+  ["api.github.com", ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"], ["/repos/o/r/*"]],
+  ["api.github.com", ["GET", "HEAD"], ["/repositories/1/*"]],
+  ["codeload.github.com", ["GET", "HEAD"], ["/o/r/*"]],
+  ["github.com", ["GET", "POST"], ["/o/r", "/o/r.git"].flatMap((r) => ["info/refs", "git-upload-pack", "git-receive-pack", "info/lfs/objects/batch"].map((leg) => `${r}/${leg}`))],
+];
+const POST = ["-X", "POST", "-H", "Content-Type: application/octet-stream", "--data", "0000"];
+/** Runs every case ([url, curl args]) under one hook mode and one set of rules: what the one upstream request carried. */
+async function replaceCases(binary, certs, { mode, rules, cases }) {
+  const inj = await startInjector(binary, certs, { replaceRules: rules });
+  S.hookMode = mode;
+  try {
+    const observed = {};
+    for (const [name, [url, args = []]] of Object.entries(cases)) {
+      resetRecords();
+      const c = await curl(certs, url, args);
+      const reqs = S.upstreamReqs;
+      observed[name] = reqs.length === 1 ? (reqs[0].credentialed ? (reqs[0].carriesStandIn ? "token+stand-in" : "token") : reqs[0].carriesStandIn ? "stand-in" : reqs[0].authValue === null ? "none" : "other") : `${reqs.length} upstream requests, status ${c.status}`;
+    }
+    return observed;
+  } finally {
+    S.hookMode = "continue";
+    await inj.stop();
+  }
+}
+const sameFor = (cases, value) => Object.fromEntries(Object.keys(cases).map((k) => [k, value]));
+const compare = (expected, observed) => ({ verdict: JSON.stringify(expected) === JSON.stringify(observed) ? "pass" : "fail", expected, observed });
+
+const OWN_PATHS = {
+  "api-repos": ["https://api.github.com/repos/o/r/issues?per_page=1"],
+  "api-repos-write": ["https://api.github.com/repos/o/r/pulls", POST],
+  "api-repositories-id": ["https://api.github.com/repositories/1/issues?page=2"],
+  codeload: ["https://codeload.github.com/o/r/legacy.tar.gz/refs/heads/main"],
+  "git-info-refs": ["https://github.com/o/r.git/info/refs?service=git-upload-pack"],
+  "git-info-refs-bare": ["https://github.com/o/r/info/refs?service=git-upload-pack"],
+  "git-upload-pack": ["https://github.com/o/r.git/git-upload-pack", POST],
+  "git-receive-pack": ["https://github.com/o/r.git/git-receive-pack", POST],
+  "git-lfs-batch": ["https://github.com/o/r.git/info/lfs/objects/batch", POST],
+};
+const OTHER_PATHS = {
+  "foreign-api": ["https://api.github.com/repos/other/pub"],
+  "foreign-prefix": ["https://api.github.com/repos/o/rr/issues"],
+  "foreign-id": ["https://api.github.com/repositories/2/issues"],
+  "leading-zero-id": ["https://api.github.com/repositories/01/issues"],
+  "id-write": ["https://api.github.com/repositories/1/issues/1", ["-X", "PATCH", "--data", "{}"]],
+  "no-repository": ["https://api.github.com/user"],
+  "foreign-codeload": ["https://codeload.github.com/other/pub/legacy.tar.gz/main"],
+  "foreign-clone": ["https://github.com/other/pub.git/git-upload-pack", POST],
+  "own-lfs-locks": ["https://github.com/o/r.git/info/lfs/locks"],
+  "own-page": ["https://github.com/o/r/blob/main/README"],
+  uploads: ["https://uploads.github.com/repos/o/r/releases/1/assets?name=a", POST],
+};
+
+// E5, E6: the stand-in the hook writes becomes the token on every listed path, once per pattern and in both header formats.
+ROWS["replace-own-paths"] = async (b, c) => compare(sameFor(OWN_PATHS, "token"), await replaceCases(b, c, { mode: "write-stand-in", rules: PATH_RULES, cases: OWN_PATHS }));
+// The second bound: were the hook to write the stand-in where it must not, the token would still not follow it.
+ROWS["replace-other-paths"] = async (b, c) => compare(sameFor(OTHER_PATHS, "stand-in"), await replaceCases(b, c, { mode: "write-stand-in", rules: PATH_RULES, cases: OTHER_PATHS }));
+// Guard 1, the first bound: with no stand-in in the request nothing is attached, not even on a listed path. The percent-encoded
+// spelling is why this bound is needed: the binary decodes a path before it compares it, and sends it as it came.
+ROWS["replace-forward-carries-nothing"] = async (b, c) => {
+  const cases = { ...OTHER_PATHS, "listed-path": OWN_PATHS["api-repos"], "percent-encoded-own": ["https://api.github.com/repos/o/%72/issues", ["-H", "Authorization: token agent-typed"]] };
+  const encoded = { "percent-encoded-own": ["https://api.github.com/repos/o/%72/issues"] };
+  const observed = { forward: await replaceCases(b, c, { mode: "forward", rules: PATH_RULES, cases }), standInWritten: await replaceCases(b, c, { mode: "write-stand-in", rules: PATH_RULES, cases: encoded }) };
+  return compare({ forward: sameFor(cases, "none"), standInWritten: { "percent-encoded-own": "token" } }, observed);
+};
+// Why an empty path list may never be rendered: the binary reads it, and a missing one, as every path.
+ROWS["replace-empty-paths"] = async (b, c) => {
+  const cases = { "foreign-api": OTHER_PATHS["foreign-api"] };
+  const run = (paths) => replaceCases(b, c, { mode: "write-stand-in", rules: [["api.github.com", ["GET"], paths]], cases });
+  return compare({ emptyList: { "foreign-api": "token" }, noKey: { "foreign-api": "token" } }, { emptyList: await run([]), noKey: await run(null) });
+};
+// M1: what the binary does with an upgrade the hook lets through. Later bytes reach the upstream with no hook call, and the binary
+// dials the upstream itself, past `upstream_proxy`: no forwarder, so no egress gateway either. The core refuses every upgrade for
+// this reason (session row `upgrade-pipelined`). The host is the stub upstream on localhost, because that dial would otherwise
+// leave this machine.
+ROWS["upgrade-relay"] = async (binary, certs) => {
+  const inj = await startInjector(binary, certs, { replaceRules: PATH_RULES, allowlist: ["localhost"] });
+  S.hookMode = "forward";
+  try {
+    resetRecords();
+    const host = `localhost:${S.ports.upstream}`;
+    const later = `GET /repos/other/unjudged HTTP/1.1\r\nHost: ${host}\r\n\r\n`;
+    const reply = await new Promise((resolve, reject) => {
+      const sock = net.connect(S.ports.front, "127.0.0.1", () => sock.write(`CONNECT ${host} HTTP/1.1\r\nHost: ${host}\r\n\r\n`));
+      sock.on("error", reject);
+      readHead(sock).then(() => {
+        const session = tls.connect({ socket: sock, servername: "localhost", ca: readFileSync(certs.sessionCaCert), ALPNProtocols: ["http/1.1"] });
+        let text = "";
+        let sent = false;
+        session.on("error", () => {});
+        session.on("data", (d) => {
+          text += d.toString("latin1");
+          if (!sent && text.includes(" 101 ")) {
+            sent = true;
+            session.write(later);
+          }
+        });
+        session.once("secureConnect", () => session.write(`GET /repos/other/pub HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: probe\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n`));
+        setTimeout(() => {
+          session.destroy();
+          resolve(text);
+        }, 3000);
+      }, reject);
+    });
+    const observed = { status: Number(/^HTTP\/1\.1 (\d{3})/.exec(reply)?.[1] ?? 0), hookCalls: S.hookCalls.filter((h) => h.method !== "CONNECT").length, laterBytesReachedUpstream: S.upgradedBytes.includes("/repos/other/unjudged"), forwarderConnects: S.forwarderConnects.length };
+    return compare({ status: 101, hookCalls: 1, laterBytesReachedUpstream: true, forwarderConnects: 0 }, observed);
+  } finally {
+    S.hookMode = "continue";
+    await inj.stop();
+  }
+};
+
 const ORDER = ["tunnel-listen-unix-socket", "control-continue-injects", "unspecified-empty", "grpc-internal", "grpc-unavailable", "grpc-deadline-exceeded",
   "mid-call-reset", "mtls-failure", "oversize-reply", "never-answering-hook", "transform-error-status", "reject-status-0", "modified-request-header-drop",
   "body-cap-plus-one", "host-header", "connect-shape", "measured-uris", "large-response", "secrets-file-reread", "forwarder-sees-no-credential", "upstream-proxy-credential", "sni-before-tls",
-  "injector-rss", "injector-audit-log", "bwrap-dev-shm"];
+  "injector-rss", "injector-audit-log", "bwrap-dev-shm",
+  "replace-own-paths", "replace-other-paths", "replace-forward-carries-nothing", "replace-empty-paths", "upgrade-relay"];
+/** The ids once more, as one literal: a row dropped from `ROWS` and from the order together still fails the run (PR-3e). */
+const PINNED_ROWS = `
+tunnel-listen-unix-socket control-continue-injects unspecified-empty grpc-internal grpc-unavailable grpc-deadline-exceeded
+mid-call-reset mtls-failure oversize-reply never-answering-hook transform-error-status reject-status-0 modified-request-header-drop
+body-cap-plus-one host-header connect-shape measured-uris large-response secrets-file-reread forwarder-sees-no-credential upstream-proxy-credential sni-before-tls
+injector-rss injector-audit-log bwrap-dev-shm
+replace-own-paths replace-other-paths replace-forward-carries-nothing replace-empty-paths upgrade-relay
+`.trim().split(/\s+/);
+
+/** Why the rows cannot be trusted to all run, or null: the order, the defined rows and the pinned ids must be the same set, each once. */
+function orderProblem(defined, order, pinned) {
+  if (JSON.stringify(order) !== JSON.stringify(pinned)) return `ORDER differs from PINNED_ROWS: ${[...order.filter((r) => !pinned.includes(r)), ...pinned.filter((r) => !order.includes(r))].join(",") || "the order"}`;
+  if (new Set(order).size !== order.length) return "a row is in ORDER twice";
+  const missing = [...order.filter((r) => !defined.includes(r)), ...defined.filter((r) => !order.includes(r))];
+  return missing.length ? `ORDER and the defined rows differ: ${missing.join(",")}` : null;
+}
 
 // ── main ─────────────────────────────────────────────────────────────────────────────────────────────────────
 async function main() {
@@ -1204,6 +1368,11 @@ async function main() {
   if (!args) {
     console.error("usage: premise-probe.mjs --binary <path> --work <empty dir> [--rows a,b] [--out results.json]");
     return 64;
+  }
+  const problem = orderProblem(Object.keys(ROWS), ORDER, PINNED_ROWS);
+  if (problem) {
+    console.error(`premise-probe: ${problem}`);
+    return 2;
   }
   const rows = args.rows ?? ORDER;
   const unknown = rows.filter((r) => !ROWS[r]);
@@ -1222,6 +1391,7 @@ async function main() {
     return 64;
   }
   S.decoy = `probedecoy_${randomBytes(18).toString("hex")}`;
+  S.standIn = `soleur-stand-in-${randomBytes(16).toString("hex")}`;
   S.upstreamCred = randomBytes(18).toString("hex");
   for (const d of ["home", "gh", "gitfx", "certs", "git"]) mkdirSync(join(S.work, d), { recursive: true, mode: 0o700 });
 
@@ -1231,7 +1401,7 @@ async function main() {
   await mintRoot(join(cd, "hook-server-root"), "probe hook server root");
   await mintRoot(join(cd, "hook-client-root"), "probe hook client root");
   await mintRoot(join(cd, "wrong-root"), "probe wrong root");
-  await mintLeaf(join(cd, "upstream-root"), join(cd, "upstream"), "github.com", INJECT_HOSTS.map((h) => `DNS:${h}`).join(","), "serverAuth");
+  await mintLeaf(join(cd, "upstream-root"), join(cd, "upstream"), "github.com", [...INJECT_HOSTS, "localhost"].map((h) => `DNS:${h}`).join(","), "serverAuth");
   await mintLeaf(join(cd, "hook-server-root"), join(cd, "hook-server"), "localhost", "DNS:localhost", "serverAuth");
   await mintLeaf(join(cd, "hook-client-root"), join(cd, "hook-client"), "probe-conversation", "DNS:probe-conversation", "clientAuth");
   await mintLeaf(join(cd, "wrong-root"), join(cd, "wrong-client"), "probe-conversation", "DNS:probe-conversation", "clientAuth");
@@ -1268,7 +1438,9 @@ async function main() {
     }
     results.rows[id] = r;
     console.log(`PREMISE_PROBE row=${id} verdict=${r.verdict}${r.verdict === "error" ? ` error=${short(r.error).slice(0, 200)}` : ""}`);
-    if (r.verdict === "fail") worst = Math.max(worst, 1);
+    // A row that measured nothing is not a pass where every row is required (the workflow sets the variable).
+    const unmeasured = ["skipped", "inconclusive"].includes(r.verdict) && process.env.EGRESS_MEASURE_REQUIRE_REAL === "1";
+    if (r.verdict === "fail" || unmeasured) worst = Math.max(worst, 1);
     if (r.verdict === "error") worst = 2;
   }
   results.finishedAt = new Date().toISOString();
