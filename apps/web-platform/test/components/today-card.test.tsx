@@ -172,7 +172,26 @@ describe("TodayCard — CVE / secret-scan render (AC6 & #14716)", () => {
     );
   });
 
-  it("falls back cleanly on unparseable CVE preview and never leaks email addresses", () => {
+  it("redacts email addresses inside parens-format CVE headers before rendering", () => {
+    render(
+      <TodayCard
+        {...baseProps}
+        source="github"
+        sourceRef="cve-email-leak"
+        owningDomain="security"
+        urgency="high"
+        draftPreview="alice@example.com (high): leaked body"
+      />,
+    );
+    expect(screen.getByTestId("cve-id")).toHaveTextContent("[redacted-email]");
+    expect(screen.getByTestId("cve-id").textContent).not.toContain(
+      "alice@example.com",
+    );
+    expect(screen.getByTestId("severity-badge")).toHaveTextContent("high");
+    expect(screen.queryByTestId("draft-preview-body")).not.toBeInTheDocument();
+  });
+
+  it("falls back to <unknown id> / <unknown severity> on genuinely unparseable CVE preview", () => {
     render(
       <TodayCard
         {...baseProps}
@@ -180,10 +199,14 @@ describe("TodayCard — CVE / secret-scan render (AC6 & #14716)", () => {
         sourceRef="cve-unknown"
         owningDomain="security"
         urgency="high"
-        draftPreview="alice@example.com (high): leaked body"
+        draftPreview="unstructured alert body alice@example.com"
       />,
     );
-    expect(screen.getByTestId("cve-id").textContent).not.toContain(
+    expect(screen.getByTestId("cve-id")).toHaveTextContent("<unknown id>");
+    expect(screen.getByTestId("severity-badge")).toHaveTextContent(
+      "<unknown severity>",
+    );
+    expect(screen.getByTestId("today-card-cve").textContent).not.toContain(
       "alice@example.com",
     );
     expect(screen.queryByTestId("draft-preview-body")).not.toBeInTheDocument();

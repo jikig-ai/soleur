@@ -705,6 +705,7 @@ describe("RetiredGitHubAlertCard onClick (#14716)", () => {
       const calls = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls;
       expect(calls).toHaveLength(1);
       expect(calls[0][0]).toBe("/api/dashboard/today/msg-cve-1/discard");
+      expect(calls[0][1]).toEqual(expect.objectContaining({ method: "POST" }));
       expect(calls.some((c) => String(c[0]).endsWith("/send"))).toBe(false);
     },
   );

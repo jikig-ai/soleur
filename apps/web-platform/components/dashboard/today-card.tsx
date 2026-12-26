@@ -169,6 +169,51 @@ async function failureCopy(
   return { copy: `${verb} failed (${res.status})`, handled: false };
 }
 
+// Shared optimistic-archive /discard flow for cards whose archive action is
+// independent of useActionSend (KbDriftCard digest + RetiredGitHubAlertCard).
+// Keeps AbortSignal.timeout so a hung POST is actively aborted at the watchdog.
+function useOptimisticDiscard({
+  id,
+  verb,
+  alreadyApprovedCopy,
+}: {
+  id: string;
+  verb: "Discard" | "Dismiss";
+  alreadyApprovedCopy?: string;
+}) {
+  const [archived, setArchived] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const refreshToday = useRefreshToday();
+
+  const { run: onDiscard, pending: isPending } = usePendingAction(async () => {
+    setArchived(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/dashboard/today/${id}/discard`, {
+        method: "POST",
+        signal: AbortSignal.timeout(PENDING_WATCHDOG_MS),
+      });
+      if (res.status === 200) {
+        refreshToday(id);
+      } else {
+        setArchived(false);
+        const { copy, handled } = await failureCopy(
+          res,
+          verb,
+          alreadyApprovedCopy,
+        );
+        setError(copy);
+        if (handled) refreshToday();
+      }
+    } catch {
+      setArchived(false);
+      setError(`${verb} failed — network error`);
+    }
+  });
+
+  return { archived, error, isPending, onDiscard };
+}
+
 export function TodayCard(props: TodayCardProps) {
   if (props.source === "kb-drift") return <KbDriftCard {...props} />;
   if (props.source === "github") {
@@ -201,38 +246,12 @@ function KbDriftCard({
   const { onSend, isPending, error, acknowledged, artifactUrl, degraded } =
     useActionSend({ messageId: id, denyReasonCopy: DENY_REASON_COPY });
 
-  const [archived, setArchived] = useState(false);
-  const [dismissError, setDismissError] = useState<string | null>(null);
-  const refreshToday = useRefreshToday();
-
-  // Keep AbortSignal.timeout: the hook releases the flag on watchdog but does
-  // not abort the zombie fetch — the signal bound is what kills the flight.
-  // asyncFn never throws; failures revert the optimistic archive + set error.
-  const { run: onDismiss, pending: isDismissing } = usePendingAction(
-    async () => {
-      setArchived(true);
-      setDismissError(null);
-      try {
-        const res = await fetch(`/api/dashboard/today/${id}/discard`, {
-          method: "POST",
-          // feat-ui-action-feedback: bound the flight — a hung POST would
-          // hold pending until the 30s watchdog; the abort bound kills it.
-          signal: AbortSignal.timeout(PENDING_WATCHDOG_MS),
-        });
-        if (res.status === 200) {
-          refreshToday(id);
-        } else {
-          setArchived(false);
-          const { copy, handled } = await failureCopy(res, "Dismiss");
-          setDismissError(copy);
-          if (handled) refreshToday();
-        }
-      } catch {
-        setArchived(false);
-        setDismissError("Dismiss failed — network error");
-      }
-    },
-  );
+  const {
+    archived,
+    error: dismissError,
+    isPending: isDismissing,
+    onDiscard: onDismiss,
+  } = useOptimisticDiscard({ id, verb: "Dismiss" });
 
   if (archived) return null;
 
@@ -315,40 +334,20 @@ function RetiredGitHubAlertCard({
   draftPreview,
   urgency,
 }: TodayCardProps) {
-  const [archived, setArchived] = useState(false);
-  const [discardError, setDiscardError] = useState<string | null>(null);
-  const refreshToday = useRefreshToday();
-  const parsed = parseCveHeader(draftPreview);
-
-  const { run: onDiscard, pending: isDiscarding } = usePendingAction(
-    async () => {
-      setArchived(true);
-      setDiscardError(null);
-      try {
-        const res = await fetch(`/api/dashboard/today/${id}/discard`, {
-          method: "POST",
-          signal: AbortSignal.timeout(PENDING_WATCHDOG_MS),
-        });
-        if (res.status === 200) {
-          refreshToday(id);
-        } else {
-          setArchived(false);
-          const { copy, handled } = await failureCopy(
-            res,
-            "Discard",
-            ALREADY_APPROVED_RETIRED_DISCARD_COPY,
-          );
-          setDiscardError(copy);
-          if (handled) refreshToday();
-        }
-      } catch {
-        setArchived(false);
-        setDiscardError("Discard failed — network error");
-      }
-    },
-  );
+  const {
+    archived,
+    error: discardError,
+    isPending: isDiscarding,
+    onDiscard,
+  } = useOptimisticDiscard({
+    id,
+    verb: "Discard",
+    alreadyApprovedCopy: ALREADY_APPROVED_RETIRED_DISCARD_COPY,
+  });
 
   if (archived) return null;
+
+  const parsed = parseCveHeader(draftPreview);
 
   return (
     <article

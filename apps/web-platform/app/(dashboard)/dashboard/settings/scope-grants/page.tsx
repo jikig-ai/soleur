@@ -22,6 +22,7 @@ import { BashAutonomousToggle } from "@/components/settings/bash-autonomous-togg
 import { DebugModeToggle } from "@/components/settings/debug-mode-toggle";
 import { WebEgressToggle } from "@/components/settings/web-egress-toggle";
 import { loadEgressCardState } from "@/server/egress-audit-read";
+import { reportSilentFallback } from "@/server/observability";
 import { resolveBashAutonomous } from "@/server/resolve-bash-autonomous";
 import { resolveDebugMode } from "@/server/resolve-debug-mode";
 import { resolveWebEgress } from "@/server/resolve-web-egress";
@@ -30,6 +31,12 @@ import { resolveCurrentWorkspaceId } from "@/server/workspace-resolver";
 import { GH_DISCLOSURE, PUSH_DISCLOSURE } from "@/lib/web-egress-disclosure";
 
 export const dynamic = "force-dynamic";
+
+interface RawGrantRow {
+  action_class: string;
+  tier: ActionClassTier;
+  granted_at: string;
+}
 
 interface ActiveGrant {
   action_class: ActionClass;
@@ -126,17 +133,33 @@ export default async function ScopeGrantsPage() {
   // pattern (re-grant revokes previous) means at most one active row per
   // (founder_id, action_class), but defend against the invariant being
   // violated by future migrations: take the most recent if multiple.
+  // Narrow unknown DB action_class strings at ingestion and mirror to Sentry
+  // (cq-silent-fallback-must-mirror-to-sentry) so an un-revocable active row
+  // during partial deploy / schema drift surfaces loudly instead of hiding.
   const activeByClass = new Map<ActionClass, ActiveGrant>();
-  for (const r of (rows ?? []) as ActiveGrant[]) {
+  for (const r of (rows ?? []) as RawGrantRow[]) {
+    if (!isKnownActionClass(r.action_class)) {
+      reportSilentFallback(null, {
+        feature: "scope-grants",
+        op: "partition-active-grants",
+        message:
+          "Unknown action_class in active scope_grants row — partial deploy or schema drift",
+        extra: { actionClass: r.action_class },
+      });
+      continue;
+    }
     if (!activeByClass.has(r.action_class)) {
-      activeByClass.set(r.action_class, r);
+      activeByClass.set(r.action_class, {
+        action_class: r.action_class,
+        tier: r.tier,
+        granted_at: r.granted_at,
+      });
     }
   }
 
   let activeGrantableCount = 0;
   const retiredActiveGrants: ActiveGrant[] = [];
   for (const grant of activeByClass.values()) {
-    if (!isKnownActionClass(grant.action_class)) continue;
     if (isRetiredActionClass(grant.action_class)) {
       retiredActiveGrants.push(grant);
     } else {

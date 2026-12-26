@@ -116,8 +116,11 @@ describe("ACTION_CLASS_COPY content shape", () => {
 
   test("humanTitle('security.cve_alert') remains intact for historical WORM audit rows without warnSilentFallback (#14716)", () => {
     const warnSpy = vi.spyOn(clientObservability, "warnSilentFallback");
-    expect(humanTitle("security.cve_alert")).toBe("CVE security alert");
-    expect(warnSpy).not.toHaveBeenCalled();
-    warnSpy.mockRestore();
+    try {
+      expect(humanTitle("security.cve_alert")).toBe("CVE security alert");
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

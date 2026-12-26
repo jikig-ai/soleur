@@ -31,6 +31,14 @@ import type {
 
 const RETIRED_GRANT_ERROR_COPY =
   "This action class is retired and can no longer be authorized.";
+const TIMEOUT_ERROR_COPY = "Request timed out — please try again.";
+
+function formatFetchError(e: unknown): string {
+  if (e instanceof Error && e.name === "TimeoutError") {
+    return TIMEOUT_ERROR_COPY;
+  }
+  return e instanceof Error ? e.message : "Network error";
+}
 
 interface Props {
   actionClass: ActionClass;
@@ -74,7 +82,7 @@ export function ScopeGrantRow({
     const wasClean = selectedTier === committedTier;
     setCommittedTier(currentTier);
     if (wasClean) setSelectedTier(currentTier);
-    if (currentTier !== null) setJustRevoked(false);
+    setJustRevoked(false);
   }
 
   // One shared flag for grant/revoke — a pending write disables the whole
@@ -111,7 +119,7 @@ export function ScopeGrantRow({
           setAcked(false);
           router.refresh();
         } catch (e) {
-          setError(e instanceof Error ? e.message : "Network error");
+          setError(formatFetchError(e));
           setSelectedTier(committedTier);
           setAcked(false);
         }
@@ -137,7 +145,7 @@ export function ScopeGrantRow({
         if (isRetired) setJustRevoked(true);
         router.refresh();
       } catch (e) {
-        setError(e instanceof Error ? e.message : "Network error");
+        setError(formatFetchError(e));
       }
     },
   );
@@ -163,25 +171,25 @@ export function ScopeGrantRow({
 
   const copy = ACTION_CLASS_COPY[actionClass];
 
-  // Fail closed for retired classes with no historical grant.
-  if (isRetired && !committedTier && !justRevoked) {
-    return null;
-  }
+  if (isRetired) {
+    // Transient confirmation while router.refresh() removes the retired section.
+    if (justRevoked) {
+      return (
+        <div
+          role="status"
+          className="rounded-none border border-soleur-border-default bg-soleur-bg-surface-1 p-4 text-sm text-soleur-text-secondary"
+        >
+          Revoked — updating…
+        </div>
+      );
+    }
 
-  // Transient confirmation while router.refresh() removes the retired section.
-  if (isRetired && justRevoked) {
-    return (
-      <div
-        role="status"
-        className="rounded-none border border-soleur-border-default bg-soleur-bg-surface-1 p-4 text-sm text-soleur-text-secondary"
-      >
-        Revoked — updating…
-      </div>
-    );
-  }
+    // Fail closed for retired classes with no historical grant.
+    if (!committedTier) {
+      return null;
+    }
 
-  // Revoke-only card for pre-existing unrevoked historical grants on a retired class.
-  if (isRetired && committedTier) {
+    // Revoke-only card for pre-existing unrevoked historical grants on a retired class.
     const parsed = grantedAt ? new Date(grantedAt) : null;
     const formattedDate =
       parsed && !Number.isNaN(parsed.getTime())
@@ -203,7 +211,10 @@ export function ScopeGrantRow({
             <p className="mt-1 text-sm text-soleur-text-secondary">
               {copy.description}
             </p>
-            <p className="mt-1 text-xs text-soleur-text-muted">
+            <p
+              suppressHydrationWarning
+              className="mt-1 text-xs text-soleur-text-muted"
+            >
               {formattedDate
                 ? `Retired — inactive (historical grant recorded ${formattedDate})`
                 : "Retired — inactive (historical grant)"}
@@ -220,6 +231,7 @@ export function ScopeGrantRow({
             loading={isPending}
             loadingLabel="Revoking"
             aria-label={`Revoke ${copy.title}`}
+            aria-describedby={error ? `${actionClass}-error` : undefined}
             className="min-h-[44px] shrink-0 rounded-none text-xs"
           >
             Revoke

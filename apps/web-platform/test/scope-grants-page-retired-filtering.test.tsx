@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
     granted_at: string;
   }>,
   ScopeGrantRow: vi.fn((_props: Record<string, unknown>) => null),
+  reportSilentFallback: vi.fn(),
   Noop: () => null,
 }));
 
@@ -44,6 +45,9 @@ vi.mock("@/server/egress-audit-read", () => ({
     collection: "unknown" as const,
     workspaceId: "ws-1",
   }),
+}));
+vi.mock("@/server/observability", () => ({
+  reportSilentFallback: h.reportSilentFallback,
 }));
 vi.mock("@/server/workspace-resolver", () => ({
   resolveCurrentWorkspaceId: async () => "ws-1",
@@ -108,7 +112,7 @@ beforeEach(() => {
 });
 
 describe("ScopeGrantsPage retired security.cve_alert filtering (#14716)", () => {
-  it("Partner #1 (0 grants): omits Security section, omits Retired action classes, passes no security.cve_alert row, shows No grants yet", async () => {
+  it("Partner #1 (0 grants): renders all 7 active categories & 15 active rows, omits Security and Retired action classes, shows No grants yet", async () => {
     const tree = (await ScopeGrantsPage()) as ReactElement;
     const rows = collectAllByType(tree, h.ScopeGrantRow);
     const classes = rows.map(
@@ -119,7 +123,11 @@ describe("ScopeGrantsPage retired security.cve_alert filtering (#14716)", () => 
     );
     const fullText = collectText(tree);
 
+    expect(rows).toHaveLength(15);
+    expect(classes).toContain("finance.payment_failed");
     expect(classes).not.toContain("security.cve_alert");
+    expect(headings).toContain("Money");
+    expect(headings).toContain("Engineering");
     expect(headings).not.toContain("Security");
     expect(headings).not.toContain("Retired action classes");
     expect(fullText).toContain("No grants yet");
@@ -146,6 +154,8 @@ describe("ScopeGrantsPage retired security.cve_alert filtering (#14716)", () => 
     );
     const fullText = collectText(tree);
 
+    expect(rows).toHaveLength(16);
+    expect(headings).toContain("Money");
     expect(headings).not.toContain("Security");
     expect(headings).toContain("Retired action classes");
     expect(cveRows).toHaveLength(1);
@@ -163,7 +173,7 @@ describe("ScopeGrantsPage retired security.cve_alert filtering (#14716)", () => 
     );
   });
 
-  it("Mixed grants (1 active non-retired + 1 retired security.cve_alert): hides No grants yet, renders Retired action classes, omits Security", async () => {
+  it("Mixed grants (1 active non-retired + 1 retired security.cve_alert): passes active grant props, hides No grants yet, renders Retired action classes once, omits Security", async () => {
     h.scopeGrantRowsData = [
       {
         action_class: "finance.payment_failed",
@@ -178,13 +188,59 @@ describe("ScopeGrantsPage retired security.cve_alert filtering (#14716)", () => 
     ];
 
     const tree = (await ScopeGrantsPage()) as ReactElement;
+    const rows = collectAllByType(tree, h.ScopeGrantRow);
+    const financeRows = rows.filter(
+      (r) =>
+        (r.props as Record<string, unknown>).actionClass ===
+        "finance.payment_failed",
+    );
+    const cveRows = rows.filter(
+      (r) =>
+        (r.props as Record<string, unknown>).actionClass ===
+        "security.cve_alert",
+    );
     const headings = collectAllByType(tree, "h2").map((el) =>
       collectText(el).trim(),
     );
     const fullText = collectText(tree);
 
+    expect(financeRows).toHaveLength(1);
+    expect((financeRows[0].props as Record<string, unknown>).currentTier).toBe(
+      "draft_one_click",
+    );
+    expect(cveRows).toHaveLength(1);
+    expect(headings).toContain("Money");
     expect(headings).not.toContain("Security");
     expect(headings).toContain("Retired action classes");
     expect(fullText).not.toContain("No grants yet");
+  });
+
+  it("Unknown/corrupt action_class row is dropped at ingestion, mirrored via reportSilentFallback, and keeps No grants yet visible", async () => {
+    h.scopeGrantRowsData = [
+      {
+        action_class: "unknown.corrupt_class",
+        tier: "draft_one_click",
+        granted_at: "2026-06-01T00:00:00Z",
+      },
+    ];
+
+    const tree = (await ScopeGrantsPage()) as ReactElement;
+    const rows = collectAllByType(tree, h.ScopeGrantRow);
+    const headings = collectAllByType(tree, "h2").map((el) =>
+      collectText(el).trim(),
+    );
+    const fullText = collectText(tree);
+
+    expect(rows).toHaveLength(15);
+    expect(headings).not.toContain("Retired action classes");
+    expect(fullText).toContain("No grants yet");
+    expect(h.reportSilentFallback).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({
+        feature: "scope-grants",
+        op: "partition-active-grants",
+        extra: { actionClass: "unknown.corrupt_class" },
+      }),
+    );
   });
 });

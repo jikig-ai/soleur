@@ -338,7 +338,7 @@ describe("ScopeGrantRow — retired security.cve_alert & 410 handling (#14716)",
     expect(mockRefresh).not.toHaveBeenCalled();
   });
 
-  test("syncs committedTier when currentTier prop updates across router.refresh", () => {
+  test("syncs committedTier and selectedTier on clean rerender while preserving dirty radio selection", () => {
     const { rerender } = render(
       <ScopeGrantRow
         actionClass="finance.payment_failed"
@@ -356,5 +356,81 @@ describe("ScopeGrantRow — retired security.cve_alert & 410 handling (#14716)",
       />,
     );
     expect(screen.getByText(/Active at/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole("radio", { name: /draft, one click/i }),
+    ).toBeChecked();
+
+    // User makes a dirty selection before a server refresh updates currentTier.
+    fireEvent.click(screen.getByRole("radio", { name: /approve every time/i }));
+    expect(
+      screen.getByRole("radio", { name: /approve every time/i }),
+    ).toBeChecked();
+
+    rerender(
+      <ScopeGrantRow
+        actionClass="finance.payment_failed"
+        currentTier="auto"
+        grantedAt="2026-06-02T00:00:00Z"
+      />,
+    );
+    expect(
+      screen.getByRole("radio", { name: /approve every time/i }),
+    ).toBeChecked();
+  });
+
+  test("maps TimeoutError to plain-language timeout copy instead of raw DOMException message", async () => {
+    const timeoutErr = new DOMException("signal timed out", "TimeoutError");
+    (global.fetch as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      timeoutErr,
+    );
+
+    render(
+      <ScopeGrantRow
+        actionClass="security.cve_alert"
+        currentTier="draft_one_click"
+        grantedAt="2026-05-19T00:00:00Z"
+      />,
+    );
+    const revokeBtn = screen.getByRole("button", {
+      name: "Revoke CVE security alert",
+    });
+    fireEvent.click(revokeBtn);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Request timed out — please try again.");
+    expect(alert).not.toHaveTextContent("signal timed out");
+    expect(revokeBtn).toHaveAttribute(
+      "aria-describedby",
+      "security.cve_alert-error",
+    );
+  });
+
+  test("retired row clears transient Revoked state and returns null when currentTier updates to null", async () => {
+    (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({}),
+    });
+
+    const { container, rerender } = render(
+      <ScopeGrantRow
+        actionClass="security.cve_alert"
+        currentTier="draft_one_click"
+        grantedAt="2026-05-19T00:00:00Z"
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Revoke CVE security alert" }),
+    );
+    await screen.findByRole("status");
+
+    rerender(
+      <ScopeGrantRow
+        actionClass="security.cve_alert"
+        currentTier={null}
+        grantedAt={null}
+      />,
+    );
+    expect(container.firstChild).toBeNull();
   });
 });
