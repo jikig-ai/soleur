@@ -1668,9 +1668,10 @@ and never run `break-glass-apply.sh` from a checkout older than it: either can c
 and the repo secret `DOPPLER_TOKEN_INNGEST_ARM` again, and a create needs no `[ack-destroy]`. The command further down looks
 for the flip-read secret only. To see whether the arm token is back, run the two reads in "Removal of the arm token"
 (`inngest-server.md`). Both items are there until the merge apply of #14722 has logged 2 destroyed, and that is no reason to
-act. If either is there after that, follow the recovery below with these changes: use the two arm reads wherever it says to
-run the command, and count the token as gone only when both reads are clean. The PR restores both arm `-target` lines, if the
-cleanup PR has removed them. If state does not hold an item, remove it by hand, each on its own owner go: the secret
+act (if that apply ended without it, follow § Re-running in `apply-web-platform-infra-red-run.md`). If either is there after that, follow the recovery below with these changes: use the two arm reads wherever it says to
+run the command, and count the token as gone only when both reads are clean. The PR restores both arm `-target` lines and the
+`A12-arm-token` exemption for the secret's line, if the cleanup PR has removed them;
+otherwise it changes another file on a push path, or no apply starts. If state does not hold an item, remove it by hand, each on its own owner go: the secret
 `DOPPLER_TOKEN_INNGEST_ARM` at GitHub, and the token `inngest-cutover-arm` at Doppler, by its slug.
 
 **PR 2's merge apply deleted the repo secret** on 2026-12-24 (run 51562837430), and a follow-up PR removed its `-target`

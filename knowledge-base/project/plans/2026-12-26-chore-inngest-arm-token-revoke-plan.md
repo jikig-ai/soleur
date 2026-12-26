@@ -276,8 +276,9 @@ Run with `export PU_TIERB=0` for every local suite: Tier B of `cloud-init-innges
   read/write token again, so it needs its own operator go. Also reopen #12229 with its `follow-through` label. After the cleanup PR, the revert must also restore both `-target` lines. Reverting only the blocks leaves the preflight suite red.
 - **The consumer PR #14686 cannot be reverted on its own:** its secret is gone. The old step would export an empty value, and `A12-arm-token` would be red.
 - `op=rollback` and `op=resume` use another token, so no recovery step should need this rollback.
-- **Something else was deleted too:** there is no general way back, so take the list to the CTO agent first. Only a plain DNS record or rule whose block can simply return goes back by a PR, on its own operator go (a create needs no ack).
-  - The apex record of the website: never by `git revert` (`dns.tf` forbids it); use `apps/web-platform/infra/generate-apex-rollback-pr.sh`.
+- **Something else was deleted too:** there is no general way back, so take the list to the CTO agent first. A plain DNS record or rule (the website's apex record included) comes back in one of two ways, on its own operator go; a create needs no ack.
+  - Its block is still in config: the next apply creates it again. Get one through "Re-running" in `apply-web-platform-infra-red-run.md`.
+  - Its block is gone: a PR that only puts the block back as it was. For the apex, do not use `generate-apex-rollback-pr.sh` and do not revert the Pages cutover commit: both move the site back to GitHub Pages.
   - Servers and tunnels: the apply refuses to create them.
   - Tokens, keys and stores: a new one does not have the old value or content.
 
@@ -436,7 +437,7 @@ One open issue names a file of this plan: #13854 (`terraform-target-parity.test.
 - **If this lands broken, the user experiences:** nothing, if only the two intended items go, because no workflow reads them. The one ack covers every pending delete this apply can reach, so a merge at the wrong moment could also delete,
   for example, a DNS record: the website stops loading or our email stops arriving. The apply does not target the Inngest host directly, and a host replace is refused even with the ack. The Redis volume is behind `prevent_destroy` and Hetzner's delete protection.
 - **If this leaks, the user's data is exposed via:** the arm token as it is today. Anyone who can push a branch can read and change the Inngest config with it (disk passphrase, database connection string, signing keys). The connection string gives read and write
-  access to the Inngest database, and the passphrase opens the disk that holds users' prompts and agent output. This PR closes that path from the merge apply on. It does not undo an earlier read: the passphrase, the connection string and the signing keys are not rotated. A new passphrase or signing key would land in the same readable state, and a new connection string could be read with the service-token keys held there. So until #14331, rotating stops only someone who has since lost push access; the question goes on that issue. The other
+  access to the Inngest database, and the passphrase opens the disk that holds users' prompts and agent output. This PR closes that path from the merge apply on. It does not undo an earlier read: the passphrase, the connection string and the signing keys are not rotated. A new passphrase or signing key would land in the same readable state, and a new connection string could be read with the service-token keys held there. So until #14331, rotating stops only someone who holds an old value and cannot push a branch; the question goes on that issue. The other
   known path, Terraform state readable from pull-request jobs, stays open until #14331. The change prints no secret value.
 - **Brand-survival threshold:** `single-user incident`, as for the previous destroy PR (#14562).
 
