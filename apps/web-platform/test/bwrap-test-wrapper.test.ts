@@ -1,6 +1,6 @@
 // The real-SDK suites prove that their command ran through OUR bwrap shim (test/helpers/bwrap-log.ts). This file proves the proof: the
 // wrapper records and starts what it says, the installer never touches a person's machine, CI installs it wherever the suites run, and
-// every file under test/, scripts/ and infra/ that names the SDK package in code, or starts a `claude` binary, has a row here.
+// every file under test/, scripts/ and infra/ that names the SDK package in code, or starts a `claude` binary, has a row in helpers/real-sdk-files.ts.
 //
 // What the census cannot see:
 //   - a suite that reaches the SDK only through a module of server/, lib/ or app/ (test/sdk-query-sites.test.ts lists those modules) or
@@ -19,6 +19,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { BwrapLog, TEST_BWRAP, wrapperProblem } from "./helpers/bwrap-log";
+import { REAL_SDK_FILES } from "./helpers/real-sdk-files";
 
 const APP_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = join(APP_ROOT, "..", "..");
@@ -232,65 +233,8 @@ describe("CI installs the wrapper before it runs the suites", () => {
  * - unshimmed: it starts a session without either; `why` says what makes that right.
  * - no session: it names the package or the binary and starts no session; `why` says what it does with the name.
  */
-type Class = "wrapper" | "own admin file" | "unshimmed" | "no session";
-/** A new file that starts the real SDK goes here, normally as "wrapper". Every class but the first two needs its reason. */
-const REAL_SDK_FILES: Record<string, { class: Class; why?: string }> = {
-  "test/agent-sandbox-credential-deny-behavioural.test.ts": { class: "wrapper" },
-  "test/broker-mechanism-spike.test.ts": { class: "wrapper" },
-  "test/sandbox-credential-deny-argv.test.ts": { class: "wrapper" },
-  "test/sandbox-credential-deny-runtime.test.ts": { class: "wrapper" },
-  "test/sandbox-isolation.test.ts": { class: "wrapper" },
-  "test/sandbox-proc-mask-runtime.test.ts": { class: "wrapper" },
-  "test/sandbox-wrapped-command-runtime.test.ts": { class: "wrapper" },
-  "test/worktree-enter-sandbox.test.ts": { class: "wrapper" },
-  "scripts/plugin-root-sandbox-propagation-probe.mjs": { class: "own admin file" },
-  "scripts/remeasure-sdk-sandbox-network-cache.sh": { class: "own admin file" },
-  "scripts/sandbox-canary.mjs": { class: "own admin file" },
-  "test/helpers/netns-egress-harness.mts": { class: "own admin file" },
-  "test/sandbox-capture.test.ts": { class: "own admin file", why: "unit rows of the capture and of the plugin-root probe, on a stand-in SDK" },
-  "test/sandbox-network-access-runtime.test.ts": { class: "own admin file" },
-  "test/sandbox-network-cache-verdict.test.ts": { class: "own admin file", why: "unit rows of the harness: they load a stand-in SDK" },
-  "scripts/dev-probe-approval-gate.ts": { class: "unshimmed", why: "a developer's probe of the approval callback, run by hand" },
-  "scripts/dev-probe-destroy-ask.ts": { class: "unshimmed", why: "a developer's probe of the approval callback, run by hand" },
-  "scripts/spike/cache-control-forwarding.ts": { class: "unshimmed", why: "measures request fields; it runs no Bash" },
-  "test/canusertool-caching.test.ts": { class: "unshimmed", why: "asks for Read only: Bash is disallowed" },
-  "test/model-relay-cli-traffic.test.ts": { class: "unshimmed", why: "watches where the CLI connects; the stub answers with text, so no Bash runs" },
-  "test/infra/egress-chain/sdk-sandbox-driver.mts": { class: "unshimmed", why: "measures the egress chain, not the sandbox's masks" },
-  "test/agent-auth-cli-contract.test.ts": { class: "unshimmed", why: "reads the CLI's answer to a refused login: no model turn, so no Bash runs" },
-  "test/server/inngest/claude-cli-pin-knows-models.test.ts": { class: "unshimmed", why: "reads which model the CLI asks for; the stub answers with text, so no Bash runs" },
-  "infra/lib/sdk-bash-probe.mjs": {
-    class: "own admin file",
-    why: "runs in the production image, whose admin file names the shim; its verdict passes only when every call shows the shim's effect from inside the sandbox (shimEvidence)",
-  },
-  "scripts/sandbox-canary-verify-in-image.sh": { class: "own admin file", why: "starts the capture after scripts/lib/in-image-bwrap-recorder.sh" },
-  "scripts/real-sdk-ask-probe.sh": { class: "unshimmed", why: "starts scripts/dev-probe-destroy-ask.ts, which has its own row" },
-  "scripts/sdk-bump-sandbox-gate.sh": { class: "own admin file", why: "starts the capture, which stops unless its recorders are in place" },
-  "infra/cf-sandbox-trial/worker/src/probes.mjs": { class: "no session", why: "asks the CLI for its version" },
-  "scripts/real-sdk-ask-probe.test.sh": { class: "no session", why: "writes a lockfile fixture" },
-  "scripts/sdk-bump-sandbox-gate.test.sh": { class: "no session", why: "writes a lockfile fixture" },
-  "test/agent-sandbox-seccomp-selector.test.ts": { class: "no session", why: "searches the sources for the name" },
-  "test/approval-guard1-mutation.test.sh": { class: "no session", why: "rewrites an import line in a copy" },
-  "test/approval/decide-boundary.test.ts": { class: "no session", why: "searches import graphs for the name" },
-  "test/claude-pin-lockstep.test.ts": { class: "no session", why: "compares versions; stand-in binaries print them" },
-  "test/dockerfile-vitest-version-pin.test.ts": { class: "no session", why: "reads the package list" },
-  "test/egress-audit-agent-surface-absence.test.ts": { class: "no session", why: "searches the sources for the name" },
-  "test/helpers/vendored-bwrap-tail.ts": { class: "no session", why: "reads the bytes of the vendored binaries" },
-  "test/model-relay-wiring.test.ts": { class: "no session", why: "keeps the real module but replaces `query`" },
-  "test/plugin-pretooluse-hooks-web-parity.test.ts": { class: "no session", why: "source text for its own detector" },
-  "test/remeasure-sdk-sandbox-network-cache.test.sh": { class: "no session", why: "runs the script on a stand-in SDK, harness and binary" },
-  "test/remote-query-spike/boundary-guard.test.ts": { class: "no session", why: "source text for its own detector" },
-  "test/sandbox-canary.test.ts": { class: "no session", why: "compares the pin with the fixture; its live arm runs bwrap itself, without the SDK" },
-  "test/sandbox-startup-classifier.test.ts": { class: "no session", why: "reads the bytes of the vendored binaries" },
-  "test/sandbox-vendored-argv-tail.test.ts": { class: "no session", why: "reads the bytes of the vendored binaries" },
-  "test/sdk-query-sites.test.ts": { class: "no session", why: "searches the sources for the name" },
-  "test/server/cron-no-byok-lease-sweep.test.ts": { class: "no session", why: "source text for its own detector" },
-  "test/server/inngest/cron-bug-fixer.test.ts": { class: "no session", why: "`spawn` is mocked" },
-  "test/server/inngest/cron-claude-eval-mcp-flags.test.ts": { class: "no session", why: "`spawn` is mocked" },
-  "test/server/inngest/cron-claude-eval-substrate-exit.test.ts": { class: "no session", why: "starts a stand-in binary" },
-  "test/server/inngest/execution-placement.test.ts": { class: "no session", why: "source text for its own detector" },
-};
 
-const SELF = "test/bwrap-test-wrapper.test.ts";
+const SELF = ["test/bwrap-test-wrapper.test.ts", "test/helpers/real-sdk-files.ts"];
 const PKG = String.raw`["'\`]@anthropic-ai/claude-agent-sdk(?:/[\w./-]+)?["'\`]`;
 const NAMES_SDK = /@anthropic-ai\/claude-agent-sdk|["'`]claude-agent-sdk/;
 const MOCKS_SDK = new RegExp(String.raw`vi\.(?:do)?[mM]ock\(\s*${PKG}`);
@@ -343,7 +287,7 @@ function sources(dir: string): string[] {
 }
 
 describe("census of the files that name the real SDK or CLI", () => {
-  const all = ["test", "scripts", "infra"].flatMap(sources).filter((p) => p !== SELF);
+  const all = ["test", "scripts", "infra"].flatMap(sources).filter((p) => !SELF.includes(p));
 
   it("lists every one of them, and nothing else", () => {
     expect(all.length).toBeGreaterThan(500);
