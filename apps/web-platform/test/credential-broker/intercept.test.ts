@@ -547,7 +547,7 @@ describe("textCtx.read follows the method on every refusal (#13871, CTO G3)", ()
   /** Each refusal site: steps 1-2 (host spelling), 3 (override query and header), 4 (the flag gate), 5 (classify). */
   const SITES: ReadonlyArray<[string, string, string, Array<[string, string]>, "flag-off" | null, string, string | undefined]> = [
     ["host-spelling", "api.github.com:8443", "/repos/acme/widgets/issues", [], null, "not-allowlisted", "host-spelling"],
-    ["a _method query", "api.github.com", "/search/code?q=payment_method", [], null, "invalid-action", "method-override"],
+    ["a _method query", "api.github.com", "/search/code?payment_method=1", [], null, "invalid-action", "method-override"],
     ["an override header", "api.github.com", "/repos/acme/widgets/issues", [["X-HTTP-Method-Override", "DELETE"]], null, "invalid-action", "method-override"],
     ["the flag gate", "api.github.com", "/repos/acme/widgets/issues", [], "flag-off", "flag-off", "off"],
     // The three classify refusals a GET or HEAD can still get, on hosts where a read does not forward (PR-3e, CTO E1, E2).
@@ -598,7 +598,7 @@ describe("textCtx.read follows the method on every refusal (#13871, CTO G3)", ()
   it("the read and write texts differ where the cause is named (control: the context reaches the text)", async () => {
     const texts = async (method: string) => {
       const { d } = writeDeps();
-      const v = await createInterceptor(d, SESSION, CAPS).decide(asRequest(spec(method, "api.github.com", "/search/code?q=payment_method")));
+      const v = await createInterceptor(d, SESSION, CAPS).decide(asRequest(spec(method, "api.github.com", "/search/code?payment_method=1")));
       return (v as { reply: { body: string } }).reply.body;
     };
     const get = await texts("GET");

@@ -181,42 +181,85 @@ describe("isMethodOverrideQuery (AC-A8)", () => {
     "a=1&x-method-override=PATCH",
     "x-http-method=PUT",
   ])("%j is an override", (q) => {
-    expect(isMethodOverrideQuery(q)).toBe(true);
+    for (const method of ["POST", "PATCH", "get", ""]) expect(isMethodOverrideQuery(q, method), method).toBe(true);
+    // PR-3e (CTO E13, CLO L2): on a read only a value may hold the word, and of this list only `a=_method` does.
+    for (const method of ["GET", "HEAD"]) expect(isMethodOverrideQuery(q, method), method).toBe(q !== "a=_method");
+  });
+
+  // PR-3e (CTO E13; CLO L2.3, L2.4): a server takes an override from a parameter's name, never from its value.
+  it.each([
+    "_method=x",
+    "x[_method]=x",
+    "%5Fmethod=x",
+    "a%3D_method=DELETE",
+    "q=1%26_method=DELETE",
+    "q=1%26x_method=DELETE",
+    "q=a%26_method%3DDELETE",
+    "q=a%3B_method%3Dx",
+    "a=1&x_method=x",
+    "%255Fmethod=x",
+    "a%253D_method=DELETE",
+    "q=1%2526_method=DELETE",
+    "_meth%EF%BB%BFod=x",
+    "_meth%E2%80%8Bod=x",
+    "a%3D_meth%E2%80%8Bod=x",
+    "a%3D%E2%80%8B_me%EF%BB%BFthod=x",
+    "payment_method=1",
+    "q=x&_method",
+  ])("a GET or HEAD with %j, the word in a key, is an override", (q) => {
+    for (const method of ["GET", "HEAD", "POST"]) expect(isMethodOverrideQuery(q, method), method).toBe(true);
+  });
+
+  it.each([
+    "q=payment_method",
+    "ref=fix/request_method",
+    "ref=fix%2Frequest_method",
+    "path=app/models/payment_method.rb",
+    "q=REQUEST_METHOD+repo:acme/widgets",
+    "q=%5Fmethod",
+    "q=a=_method",
+    "q=_meth%E2%80%8Bod",
+    "a%3Db=_method",
+    "per_page=1&q=x_method&page=2",
+  ])("a GET or HEAD with %j, the word in a value only, passes; any other method is still refused", (q) => {
+    for (const method of ["GET", "HEAD"]) expect(isMethodOverrideQuery(q, method), method).toBe(false);
+    for (const method of ["POST", "PUT", "PATCH", "DELETE", "get", "Head", "GET "]) expect(isMethodOverrideQuery(q, method), method).toBe(true);
   });
 
   it.each(["per_page=100&page=2", "state=open&sort=updated", "method=GET", "q=methodology", "service=git-upload-pack", "ref=feat%2Fx", ""])(
     "%j passes",
     (q) => {
-      expect(isMethodOverrideQuery(q)).toBe(false);
+      for (const method of ["GET", "HEAD", "POST"]) expect(isMethodOverrideQuery(q, method), method).toBe(false);
     },
   );
 
   // CLO counsel review of #13848 (C1): the refusal set may only grow. A word-for-word copy of the e3e5bfe310 reading (one
   // TextDecoder per escape run, which drops a byte-order mark opening the run) is the floor: whatever it refuses, HEAD refuses.
+  // PR-3e (CLO L2.5) allows one exception, on a GET or HEAD: `_method` in values only, under every reading. The test computes
+  // it with its own copy of the rule, so a wider exception in classify.ts reds.
+  const readWith = (decode: (s: string) => string) => (q: string): string => {
+    let s = q.replace(/\+/g, " ");
+    for (let i = 0; i < 8; i++) {
+      const d = decode(s);
+      if (d === s) break;
+      s = d;
+    }
+    return s.normalize("NFKC").toLowerCase();
+  };
+  const legacyRead = readWith(legacyDecodePercent);
+  const newerRead = readWith(decodePercent);
+  const bareRead = (q: string): string => newerRead(q).replace(INVISIBLE_CHARS, "");
+  const key = (part: string): string => part.split("=")[0] ?? "";
+  const prefixed = (form: string): boolean => form.split(/[&;]/).some((part) => /^[^a-z0-9]+method(?![a-z0-9_])/.test(key(part)));
+  const refusedBy = (read: (q: string) => string, q: string): boolean => read(q).includes("_method") || prefixed(read(q));
+  const legacyRefuses = (q: string): boolean => refusedBy(legacyRead, q);
+  const newerRefuses = (q: string): boolean => refusedBy(newerRead, q) || refusedBy(bareRead, q);
+  const onlyInValues = (q: string): boolean =>
+    [legacyRead, newerRead, bareRead].every(
+      (read) => !prefixed(read(q)) && !read(q).split(/[&;]/).some((part) => key(part).includes("_method")) && !q.split(/[&;]/).some((part) => read(key(part)).includes("_method")),
+    );
+
   it("refuses every query the e3e5bfe310 version refused (differential, targeted corpus)", () => {
-    const legacyRefuses = (q: string): boolean => {
-      let s = q.replace(/\+/g, " ");
-      for (let i = 0; i < 8; i++) {
-        const d = legacyDecodePercent(s);
-        if (d === s) break;
-        s = d;
-      }
-      s = s.normalize("NFKC").toLowerCase();
-      return s.includes("_method") || s.split(/[&;]/).some((part) => /^[^a-z0-9]+method(?![a-z0-9_])/.test(part.split("=")[0] ?? ""));
-    };
-    // The two newer readings, copied here so the corpus can show it reaches what only the legacy reading refuses.
-    const newerRefuses = (q: string): boolean => {
-      let s = q.replace(/\+/g, " ");
-      for (let i = 0; i < 8; i++) {
-        const d = decodePercent(s);
-        if (d === s) break;
-        s = d;
-      }
-      s = s.normalize("NFKC").toLowerCase();
-      return [s, s.replace(INVISIBLE_CHARS, "")].some(
-        (f) => f.includes("_method") || f.split(/[&;]/).some((part) => /^[^a-z0-9]+method(?![a-z0-9_])/.test(part.split("=")[0] ?? "")),
-      );
-    };
     // `%` alone as a prefix splices across rounds: `%%EF%BB%BF5Fmethod` is `_method` only once the mark is dropped.
     const prefixes = ["", "%", "%E2%80%8B", "%C2%AD", "%E2%81%A0", "%E2%80%8F", "-", "_", "%EF%BB%BF"];
     const inserts = ["", "%EF%BB%BF", "%EF%BB%BF%EF%BB%BF", "%25EF%25BB%25BF", "%41%EF%BB%BF", "%E2%80%8B"];
@@ -234,17 +277,40 @@ describe("isMethodOverrideQuery (AC-A8)", () => {
               if (!legacyRefuses(q)) continue;
               legacyRefused++;
               if (!newerRefuses(q)) legacyOnly++;
-              if (!isMethodOverrideQuery(q)) lost.push(q);
+              if (!isMethodOverrideQuery(q, "POST") || (!isMethodOverrideQuery(q, "GET") && !onlyInValues(q))) lost.push(q);
             }
     expect(legacyRefused).toBeGreaterThan(1000); // the corpus exercises the floor, not an empty set
     // ... and reaches queries ONLY the legacy reading refuses, so deleting that reading from classify.ts reds this test.
     expect(legacyOnly).toBeGreaterThan(100);
     expect(lost.slice(0, 5)).toEqual([]);
   });
+
+  // The corpus above puts the word in a key only. These prefixes put it behind a value, a decoded `&` and a decoded `=`.
+  it.each(["a=", "q=1%26", "a%3D"])("a GET or HEAD behind %j: excused exactly when the word is in values only (differential)", (outer) => {
+    const wrong: string[] = [];
+    let excused = 0;
+    let refused = 0;
+    for (const mid of ["", "b=", "%62%3D"])
+      for (const p of ["_", "%5F", "%255F", "x_", "-", "%E2%80%8B_", "%EF%BB%BF_", "_%EF%BB%BF"])
+        for (let cut = 0; cut <= "method".length; cut++)
+          for (const ins of ["", "%EF%BB%BF", "%25EF%25BB%25BF", "%E2%80%8B"])
+            for (const t of ["", "x", "=1", "%3D1", "&a=1", "&x_method=1", "%26_method"]) {
+              const q = `${outer}${mid}${p}${"method".slice(0, cut)}${ins}${"method".slice(cut)}${t}`;
+              if (!legacyRefuses(q) && !newerRefuses(q)) continue;
+              const excuse = onlyInValues(q);
+              if (excuse) excused++;
+              else refused++;
+              for (const method of ["GET", "HEAD"]) if (isMethodOverrideQuery(q, method) === excuse) wrong.push(`${method} ${q}`);
+              if (!isMethodOverrideQuery(q, "POST")) wrong.push(`POST ${q}`);
+            }
+    expect(wrong.slice(0, 5)).toEqual([]);
+    expect(excused).toBeGreaterThan(200);
+    expect(refused).toBeGreaterThan(200);
+  });
 });
 
 describe("structuralRefusal (step 3: request-target, method-override, content-type)", () => {
-  const s = (requestTarget: string, headers: Headers = []) => structuralRefusal({ requestTarget, headers });
+  const s = (requestTarget: string, headers: Headers = [], method = "POST") => structuralRefusal({ method, requestTarget, headers });
   const MO = { reason: "invalid-action", subreason: "method-override" };
 
   it("a canonical request with no override passes", () => {
@@ -273,6 +339,16 @@ describe("structuralRefusal (step 3: request-target, method-override, content-ty
   it("a `_method` query is method-override", () => {
     expect(s("/repos/acme/widgets/pulls?_method=PUT")).toEqual(MO);
     expect(s("/repos/acme/widgets/pulls?x%5B_method%5D=PUT")).toEqual(MO);
+    expect(s("/repos/acme/widgets/pulls?x%5B_method%5D=PUT", [], "GET")).toEqual(MO);
+  });
+
+  it("`_method` in a query value refuses a write only; an override header refuses a read too", () => {
+    const search = "/search/code?q=payment_method";
+    expect(s(search)).toEqual(MO);
+    for (const method of ["GET", "HEAD"]) {
+      expect(s(search, [], method)).toBeNull();
+      expect(s(search, [["X-HTTP-Method-Override", "DELETE"]], method)).toEqual(MO);
+    }
   });
 
   it("a Content-Type value with a comma (merged duplicates) is content-type", () => {
@@ -447,6 +523,8 @@ describe("classifyRequest: /repositories/<id>", () => {
     const max = Number.MAX_SAFE_INTEGER;
     expect(classify({ requestTarget: `/repositories/${max}` }, ALLOWED, [max])).toEqual({ outcome: "inject", class: "read" });
     expect(classify({ requestTarget: `/repositories/${max - 1}` }, ALLOWED, [max])).toEqual(FORWARD);
+    // Past the safe range two ids share one number: compared as text, never as numbers.
+    expect(classify({ requestTarget: "/repositories/9007199254740993" }, ALLOWED, [max + 1])).toEqual(FORWARD);
   });
 
   it.each([`0${OWN_ID}`, `+${OWN_ID}`, `${OWN_ID}.0`, "4.242e3", "0x1092", `%34242`, `${OWN_ID}%20`, `${OWN_ID}abc`])("%s is not the own id: no token", (id) => {

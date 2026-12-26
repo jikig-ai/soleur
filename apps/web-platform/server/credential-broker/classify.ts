@@ -4,7 +4,7 @@
  * environment, no transport type: `intercept.ts` calls them in its fixed order.
  *
  *   step 1-2  `bindHost`           passthrough, `host-spelling`, `host-mismatch`, or the one bound inject host
- *   step 3    `structuralRefusal`  `request-target`, `method-override` (headers and every `_method` query spelling), a comma
+ *   step 3    `structuralRefusal`  `request-target`, `method-override` (headers and every spelling of a `_method` query), a comma
  *                                  in `Content-Type` (merged duplicates). Body cap, framing and the credential stand-in are
  *                                  `intercept.ts`'s
  *   step 5    `classifyRequest`    GraphQL, the allowlist, the per-host templates, AC-B14, the class-keyed encoding check
@@ -111,23 +111,41 @@ export function bindHost(req: Pick<InterceptedRequest, "host" | "connectTarget" 
  *    space splitting the name must not hide it);
  * 3. the same pipeline over `decodePercentRunsLegacy`, the floor (CLO counsel condition C1): whatever the pre-review decoder
  *    refused stays refused (`%E2%80%8Bme%EF%BB%BFthod` is a prefixed `method` only once a run's opening mark is dropped).
- * A reading shows an override when it contains `_method` anywhere (bracketed, a key suffix or prefix, a value), has a key
- * that is `method` after one or more non-alphanumeric characters (canonical.ts's CTO F53 rule), or has a key named after an
+ * A reading shows an override when it contains `_method` anywhere (bracketed, a key suffix or prefix, a value; on a GET or
+ * HEAD in a key only, see `keyHoldsMethod`), has a key that is `method` after one or more non-alphanumeric characters (canonical.ts's CTO F53 rule), or has a key named after an
  * override header (escalated review of #13848). A plain `method=` key passes. The readings run cheapest first, and the
  * request-target is capped at MAX_REQUEST_TARGET_CHARS, which bounds the floor's per-run decoding.
  */
-export function isMethodOverrideQuery(query: string): boolean {
-  const s = readQuery(query, decodePercent);
-  return showsOverride(s) || showsOverride(s.replace(INVISIBLE_CHARS, "")) || showsOverride(readQuery(query, decodePercentRunsLegacy));
+export function isMethodOverrideQuery(query: string, method: string): boolean {
+  const keysOnly = method === "GET" || method === "HEAD";
+  return QUERY_READINGS.some((read) => showsOverride(query, read, keysOnly));
 }
+
+const QUERY_READINGS: ReadonlyArray<(text: string) => string> = [
+  (text) => readQuery(text, decodePercent),
+  (text) => readQuery(text, decodePercent).replace(INVISIBLE_CHARS, ""),
+  (text) => readQuery(text, decodePercentRunsLegacy),
+];
+
+/** A query part's key: what stands before its first `=`. */
+const queryKey = (part: string): string => part.split("=")[0] ?? "";
+
+/**
+ * Whether a key holds `_method` (PR-3e; CTO E13, CLO L2: a server takes an override from a parameter's name, not its value).
+ * Keys are found both ways: in the decoded text, and in the raw query, each key then decoded. So an encoded `&`, `;` or `=`
+ * hides the word under neither order of splitting and decoding.
+ */
+const keyHoldsMethod = (query: string, form: string, read: (text: string) => string): boolean =>
+  form.split(/[&;]/).some((part) => queryKey(part).includes("_method")) || query.split(/[&;]/).some((part) => read(queryKey(part)).includes("_method"));
 
 const OVERRIDE_QUERY_KEYS: ReadonlySet<string> = new Set(METHOD_OVERRIDE_HEADERS);
 
-/** The override test over one reading of a query (see `isMethodOverrideQuery`). */
-function showsOverride(form: string): boolean {
-  if (form.includes("_method")) return true;
+/** The override test over one reading of a query (see `isMethodOverrideQuery`). `keysOnly`: a value may hold `_method`. */
+function showsOverride(query: string, read: (text: string) => string, keysOnly: boolean): boolean {
+  const form = read(query);
+  if (form.includes("_method") && (!keysOnly || keyHoldsMethod(query, form, read))) return true;
   return form.split(/[&;]/).some((part) => {
-    const key = part.split("=")[0] ?? "";
+    const key = queryKey(part);
     return /^[^a-z0-9]+method(?![a-z0-9_])/.test(key) || OVERRIDE_QUERY_KEYS.has(normalizeHeaderName(key));
   });
 }
@@ -165,12 +183,12 @@ export type StructuralRefusal = { reason: "invalid-action"; subreason: Extract<I
  * (names normalized), a `_method` query, a `Content-Type` value containing a comma. Null when none applies. The interceptor
  * runs its own body-cap, framing and stand-in checks alongside, all before any RPC.
  */
-export function structuralRefusal(req: Pick<InterceptedRequest, "requestTarget" | "headers">): StructuralRefusal | null {
+export function structuralRefusal(req: Pick<InterceptedRequest, "method" | "requestTarget" | "headers">): StructuralRefusal | null {
   const target = parseRequestTarget(req.requestTarget);
   if (target === null) return { reason: "invalid-action", subreason: "request-target" };
   const overrides = new Set<string>(METHOD_OVERRIDE_HEADERS);
   if (req.headers.some(([n]) => overrides.has(normalizeHeaderName(n)))) return { reason: "invalid-action", subreason: "method-override" };
-  if (target.query !== null && isMethodOverrideQuery(target.query)) return { reason: "invalid-action", subreason: "method-override" };
+  if (target.query !== null && isMethodOverrideQuery(target.query, req.method)) return { reason: "invalid-action", subreason: "method-override" };
   if (headerValues(req.headers, "content-type").some((v) => v.includes(","))) return { reason: "invalid-action", subreason: "content-type" };
   return null;
 }

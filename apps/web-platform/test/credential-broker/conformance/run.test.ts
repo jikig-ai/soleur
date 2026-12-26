@@ -472,6 +472,18 @@ describe("the table and its registry (Guard 9)", () => {
     expect(checked).toContain("cloudflare:12k"); // anti-vacuity: WHATWG Fetch cannot express valueless header keys
   });
 
+  // PR-3e, CTO O5: the row above only fails there. What it does instead: refuse, and send nothing.
+  it("the cloudflare harness refuses every forward the table expects, and sends nothing upstream", async () => {
+    const forwards = CASES.filter((r) => r.requires.every((c) => c === "forward" || declared(cloudflareHarness)[c]) && r.expected.some((o) => o.outcome === "forward"));
+    expect(forwards.length).toBeGreaterThanOrEqual(20);
+    for (const row of forwards) {
+      const observed = await cloudflareHarness.run(inputOf(row));
+      expect(observed.length, row.id).toBe(row.expected.length);
+      for (const [i, want] of row.expected.entries())
+        if (want.outcome === "forward") expect(observed[i], `${row.id}[${i}]`).toMatchObject({ outcome: "deny", reason: "internal", upstreamCalled: false, credentialAttached: false, standInAtUpstream: false });
+    }
+  });
+
   it("control: a constant-deny interceptor fails at least 30 rows (the table discriminates)", async () => {
     const constantDeny: CreateInterceptor = () => ({
       decide: async () => ({ outcome: "deny", reason: "internal", reply: { status: 403, contentType: "text/plain", body: "denied\n" } }),

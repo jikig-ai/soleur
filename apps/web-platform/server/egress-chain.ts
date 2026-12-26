@@ -1474,7 +1474,10 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
         // `child_level`, never `level`: a second `level` key would shadow pino's numeric one, and the sink's warn filter reads
         // the last duplicate (A1).
         const fields = { feature: "egress-chain", op: "child-line", session: conversationId, generation, stream: name, child_level: line.level, host: line.host, status: line.status, method: line.method };
-        if (line.level === "warn" || line.level === "warning" || line.level === "error" || line.level === "fatal") log.warn(fields, "egress chain child line");
+        // A 401 from an inject host is logged at warn (CTO N10): the only production sign of a token swap that stopped
+        // working. A sign, not proof: an anonymous read of `/user` gets 401 too.
+        const refusedByGithub = line.status === 401 && line.host !== undefined && line.host !== "other";
+        if (refusedByGithub || line.level === "warn" || line.level === "warning" || line.level === "error" || line.level === "fatal") log.warn(fields, "egress chain child line");
         else log.debug(fields, "egress chain child line");
       });
     }

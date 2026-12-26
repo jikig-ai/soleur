@@ -34,8 +34,8 @@ Plan: `knowledge-base/project/plans/2026-12-26-feat-credential-broker-pr3e-read-
 
 ## 4. `_method` (E13, L2)
 
-- [ ] 4.1 Failing rows and the wider differential generator
-- [ ] 4.2 `isMethodOverrideQuery(query, method)`
+- [x] 4.1 Failing rows and the wider differential generator
+- [x] 4.2 `isMethodOverrideQuery(query, method)`
 
 ## 5. LFS, release files, npm host, logs (E9, E10, E12, N1 to N3, N13)
 
@@ -48,7 +48,7 @@ Plan: `knowledge-base/project/plans/2026-12-26-feat-credential-broker-pr3e-read-
 
 - [x] 6.1 Factory rows for every case
 - [x] 6.2 `refusedStage`, `OPEN`, `uncredentialedGithubReads`, `allowGithubEgress`
-- [ ] 6.3 `line-scrub.ts`: nested `audit` fields; 401 at warn in `egress-chain.ts` (Guard 6)
+- [x] 6.3 `line-scrub.ts`: nested `audit` fields; 401 at warn in `egress-chain.ts` (Guard 6)
 - [ ] 6.4 Session rows for refused, open sessions; the added checks in `bwrap-chain-dir`
 
 ## 7. Texts (Q1 to Q12, #13618 part 1)

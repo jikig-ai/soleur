@@ -1233,6 +1233,24 @@ describe("B-3: the hook's stdout and stderr reach the logger only through the li
     for (const l of lines) expect(Object.keys(l.obj).sort()).toEqual(expect.arrayContaining(["feature", "generation", "op", "session", "stream"]));
   });
 
+  // PR-3e (CTO N10, CLO K6.1; Guard 6): the injector logs every request at info, in a nested `audit` object. A 401 from an
+  // inject host is the only production sign of a broken token swap.
+  it("a 401 from an inject host is logged at warn, whatever level the child gave it; no other status and no other host is", async () => {
+    await live();
+    logged.length = 0;
+    const send = (host: string, status_code: number) => world.hook.stdout.write(`${JSON.stringify({ level: "INFO", msg: "request", audit: { host, method: "GET", path: "/p", status_code } })}\n`);
+    for (const host of GITHUB_INJECT_HOSTS) send(host, 401);
+    send("example.test", 401);
+    for (const status of [200, 400, 403, 404, 500]) send("api.github.com", status);
+    for (let i = 0; i < 12; i++) await new Promise((r) => process.nextTick(r));
+    const lines = logged.filter((l) => l.obj.op === "child-line");
+    expect(lines.map((l) => [l.level, l.obj.child_level, l.obj.host, l.obj.status])).toEqual([
+      ...GITHUB_INJECT_HOSTS.map((host) => ["warn", "info", host, 401]),
+      ["debug", "info", "other", 401],
+      ...[200, 400, 403, 404, 500].map((status) => ["debug", "info", "api.github.com", status]),
+    ]);
+  });
+
   it("the chain module reads no child output raw (no resume-and-forget, no data handler of its own)", () => {
     const src = readFileSync(join(__dirname, "..", "server", "egress-chain.ts"), "utf8");
     expect(src).not.toMatch(/\.stdout\?*\.(on|resume|pipe)\(|\.stderr\?*\.(on|resume|pipe)\(/);

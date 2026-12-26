@@ -1156,14 +1156,14 @@ const ROWS: ConformanceRow[] = [
       ["49d", "a write with no repository (POST /user/repos)", restWrite({ target: "/user/repos", body: utf8('{"name":"synthesized"}') })],
     ] as const
   ).map(([id, what, r]) => row(id, `no repository in the bytes: ${what}`, [], one(r), [deny("not-allowlisted", "no-repository", { rpc: GATE })])),
-  // `_method` anywhere in the query, values included, is refused at step 3 as before (the decodePercentRunsLegacy floor, counsel
-  // C1); a GET or HEAD gets the P-a read text. The four reads #13871 lists, then a GET carrying an override header.
+  // `_method` in a query value no longer refuses a GET or HEAD (PR-3e, CTO E13, CLO L2): the four reads #13871 lists. In a key,
+  // or beside an override header, it is refused as before, with the P-a read text (49i; 52a, 52b).
+  row("49e", "`_method` in a value: gh search code payment_method", ["forward"], one(apiRead({ target: "/search/code?q=payment_method" })), [forwarded()]),
+  row("49f", "`_method` in a value: a search for REQUEST_METHOD limited with repo:", ["forward"], one(apiRead({ target: `/search/code?q=REQUEST_METHOD+repo:${REPO}` })), [forwarded()]),
+  row("49g", "`_method` in a value: a contents read on a branch named fix/request_method", [], one(apiRead({ method: "HEAD", target: `/repos/${REPO}/contents/README.md?ref=fix/request_method` })), [readInject()]),
+  row("49h", "`_method` in a value: a commits read with path app/models/payment_method.rb", [], one(apiRead({ target: `/repos/${REPO}/commits?path=app/models/payment_method.rb` })), [readInject()]),
   ...(
     [
-      ["49e", "gh search code payment_method", apiRead({ target: "/search/code?q=payment_method" })],
-      ["49f", "a search for REQUEST_METHOD limited with repo:", apiRead({ target: `/search/code?q=REQUEST_METHOD+repo:${REPO}` })],
-      ["49g", "a contents read on a branch named fix/request_method", apiRead({ method: "HEAD", target: `/repos/${REPO}/contents/README.md?ref=fix/request_method` })],
-      ["49h", "a commits read with path app/models/payment_method.rb", apiRead({ target: `/repos/${REPO}/commits?path=app/models/payment_method.rb` })],
       ["49i", "a GET carrying X-HTTP-Method-Override", apiRead({ headers: [["X-HTTP-Method-Override", "GET"]] })],
     ] as const
   ).map(([id, what, r]) => row(id, `method override on a read: ${what}`, [], one(r), [deny("invalid-action", "method-override", { ctx: { read: true } })])),
@@ -1252,6 +1252,13 @@ const ROWS: ConformanceRow[] = [
     ] as const
   ).map(([id, what, target]) => row(id, `forward: ${what}`, ["forward"], one(apiRead({ target })), [forwarded()])),
   row("51f", "own id: PATCH is refused", [], one(restWrite({ method: "PATCH", target: `/repositories/${OWN_REPOSITORY_ID}` })), [deny("not-allowlisted", "no-repository", { rpc: GATE })]),
+
+  // --- PR-3e: `_method` in a key, on a read and on a write (CTO E13; CLO L2) ---------------------------------------------------
+  row("52a", "a GET whose value holds an encoded `&_method=`", [], one(apiRead({ target: "/search/code?q=1%26_method=DELETE" })), [deny("invalid-action", "method-override", { ctx: { read: true } })]),
+  row("52b", "an own-repository GET whose key holds an encoded `=_method`", [], one(apiRead({ target: `/repos/${REPO}/issues?a%3D_method=DELETE` })), [
+    deny("invalid-action", "method-override", { ctx: { read: true } }),
+  ]),
+  row("52c", "a write with `_method` in a value is refused as before", [], one(restWrite({ target: `${PULLS}?q=payment_method` })), [deny("invalid-action", "method-override")]),
 ];
 
 export const CASES: readonly ConformanceRow[] = Object.freeze(ROWS);

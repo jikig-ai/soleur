@@ -1,7 +1,7 @@
 // #11637 (#13871; CLO L1, L13; PR-3e Guard 3): no conformance row's verdict moves unless `PR3E_CHANGES` lists its old and its new
 // verdict. Two frozen tables hold every row main had: 87db69acd1 (the PR-3b1 merge) and ce197d96cf (the rows added since).
 // `run.test.ts` holds both harnesses to `cases.ts`; this file holds `cases.ts` to the frozen tables. The CLO reads the map row
-// by row in the PR-3e attestation: each entry is a read that was refused and now goes on without the token.
+// by row in the PR-3e attestation: each entry is a read that was refused and now goes on, without the token but for `TO_INJECT`.
 import { describe, expect, it } from "vitest";
 
 import { CASES, type ConformanceRow } from "./cases";
@@ -20,6 +20,11 @@ const refused = (reason: string, subreason: string | null): readonly FrozenVerdi
 /** Sent upstream with no credential, no approval read or written. */
 const FORWARDED: readonly FrozenVerdict[] = [["forward", null, null, null, null, false, true, 0, 0]];
 
+/** An own-repository read, injected on the gate's answer: no approval read or written. */
+const READ: readonly FrozenVerdict[] = [["inject", null, null, "read", null, true, true, 0, 0]];
+/** The two own-repository reads refused only for a query value containing `_method` (CLO L2). No other row may turn into an inject. */
+const TO_INJECT: readonly string[] = ["49g", "49h"];
+
 /** Every verdict PR-3e changes, whole and exact. A row that is not here, or does not match its entry, reds. */
 const PR3E_CHANGES: Readonly<Record<string, Change>> = Object.freeze({
   "10a": { from: refused("not-allowlisted", "outside-allowlist"), to: FORWARDED },
@@ -29,6 +34,10 @@ const PR3E_CHANGES: Readonly<Record<string, Change>> = Object.freeze({
   "49a": { from: refused("not-allowlisted", "no-repository"), to: FORWARDED },
   "49b": { from: refused("not-allowlisted", "no-repository"), to: FORWARDED },
   "49c": { from: refused("not-allowlisted", "no-repository"), to: FORWARDED },
+  "49e": { from: refused("invalid-action", "method-override"), to: FORWARDED },
+  "49f": { from: refused("invalid-action", "method-override"), to: FORWARDED },
+  "49g": { from: refused("invalid-action", "method-override"), to: READ },
+  "49h": { from: refused("invalid-action", "method-override"), to: READ },
   "49j": { from: refused("unclassified", null), to: FORWARDED },
   "49k": { from: refused("unclassified", null), to: FORWARDED },
 });
@@ -38,7 +47,7 @@ const NEW_ROWS: readonly string[] = [
   ...["40f", "40g", "40h"],
   ...["50a", "50b", "50c", "50d", "50e", "50f", "50g", "50h", "50i", "50j", "50k", "50l"],
   ...["50m", "50n", "50o", "50p", "50q", "50r", "50s", "50t", "50u", "50v", "50w", "50x"],
-  ...["51a", "51b", "51c", "51d", "51e", "51f"],
+  ...["51a", "51b", "51c", "51d", "51e", "51f", "52a", "52b", "52c"],
 ];
 
 const tuple = (o: ConformanceRow["expected"][number]): FrozenVerdict => [
@@ -93,10 +102,10 @@ describe("every changed conformance verdict is listed (CLO L1, L13; PR-3e Guard 
     expect(drift(CASES)).toEqual([]);
   });
 
-  it("a listed change only ever turns a refusal into a read without the token: never into an inject", () => {
+  it("a listed change only ever turns a refusal into a read without the token, or into an own-repository read for the two `_method` rows", () => {
     for (const [id, { from, to }] of Object.entries(PR3E_CHANGES)) {
       expect(from.map((v) => v[0]), id).toEqual(from.map(() => "deny"));
-      expect(to.map((v) => [v[0], v[5]]), id).toEqual(to.map(() => ["forward", false]));
+      expect(to.map((v) => [v[0], v[5]]), id).toEqual(to.map(() => (TO_INJECT.includes(id) ? ["inject", true] : ["forward", false])));
     }
   });
 
