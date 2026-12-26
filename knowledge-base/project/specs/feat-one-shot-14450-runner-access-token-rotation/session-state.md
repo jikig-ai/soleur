@@ -74,3 +74,9 @@
 - class=repair-table row that reads absent evidence round=1 class-fix=landed run-time-binding=n/a
 - CI on fd08f9f506 (run 51978726399): red only on the credential census, fixture-relative-assert and grep-q-pipe-guard; all three fixed in 7d1b5734ad and green locally.
 - Not changed: TS-2 (pre-existing: the give-up event never names the cause of the last failed attempt).
+
+### Verification pass (1 seat, c179ef0250)
+- 0 P1, 0 P2, 3 P3. No fix is open; the full CI run 51991794938 on that head is green.
+- VER-1 to VER-3 (wording of cutover §3.4 and of part 5, rows 2 and 6) are not changed here: they go to the rehearsal PR, the first user of that text, through a comment on #14503.
+- The ratchet lane has not run: the harness refused its launcher (it holds an `rm`), which needs the owner's approval. It is owed before ready.
+- Correction to the round-1 table: the killed-run row is the third row, after the refusal row.
