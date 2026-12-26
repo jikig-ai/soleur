@@ -473,15 +473,21 @@ pipe_state() { # one word per recorded journalctl call, in order: default, ignor
   done 2>/dev/null < "$FX/journalctl.sigign"
   printf '%s' "${out% }"
 }
-# 0 when both calls were seen with SIGPIPE at its default. Two calls: a stored cursor and an unchanged boot id.
+# 0 when both calls were seen with SIGPIPE at its default. Two calls: the fixture stores a cursor, so the emitter looks
+# it up and then reads.
 pipe_ok() { [[ "$(pipe_state)" == "default default" ]]; }
 reset_fx; ent 1 ssh "$(acc)"; ent 3 ssh "$(acc)"; printf '%s\n' "$BOOT_A" > "$STATE/boot_id"; printf '%s\n' "$(cur 1)" > "$STATE/cursor"
 BJL_IGNPIPE=1 run_bjl
 eq "ignored SIGPIPE: the run still posts the entry" "$RC/$(events | cut -d' ' -f1-2)" "0/accept src=$SRC"
 eq "ignored SIGPIPE: both journalctl calls (lookup and read) ran" "$(grep -c . "$FX/journalctl.sigign")" "2"
-ok "ignored SIGPIPE: each journalctl call has SIGPIPE at its default (sed's q ends the lookup)" "$(pipe_ok; echo $?)"
+eq "ignored SIGPIPE: each journalctl call has SIGPIPE at its default (sed's q ends the lookup)" "$(pipe_state)" "default default"
+# The run above takes one path through the emitter. This row covers a call on any other branch, or by absolute path.
+eq "every journalctl call in the emitter restores SIGPIPE (shielded calls / mentions; the third is the error text)" \
+  "$(grep -v '^ *#' "$SUT" | grep -o ' env --default-signal=PIPE journalctl ' | wc -l | tr -d ' ')/$(grep -v '^ *#' "$SUT" | grep -o journalctl | wc -l | tr -d ' ')" "2/3"
 # The check itself, on synthesized records (#14555): a lost record must never read as a clean run.
-pipe_rec() { reset_fx; [[ $# -eq 0 ]] || printf '%s\n' "$@" > "$FX/journalctl.sigign"; pipe_ok 2>/dev/null; } # <mask...>
+pipe_rec() { # <mask...>: judge these records; none = no record file
+  reset_fx; [[ $# -eq 0 ]] || printf '%s\n' "$@" > "$FX/journalctl.sigign"; pipe_ok
+}
 PIPE_CLEAN=0000000000000000
 ok "SIGPIPE check: two clean records pass" "$(pipe_rec "$PIPE_CLEAN" "$PIPE_CLEAN"; echo $?)"
 ok "SIGPIPE check: another ignored signal is not SIGPIPE" "$(pipe_rec 0000000000000004 0000000000000004; echo $?)"
@@ -490,7 +496,9 @@ no "SIGPIPE check: SIGPIPE ignored in the second record, with another signal, fa
 no "SIGPIPE check: a mask the recorder could not read fails" "$(pipe_rec "$PIPE_CLEAN" unknown; echo $?)"
 no "SIGPIPE check: three records (an unmodelled extra call) fail" "$(pipe_rec "$PIPE_CLEAN" "$PIPE_CLEAN" "$PIPE_CLEAN"; echo $?)"
 no "SIGPIPE check: no record at all fails" "$(pipe_rec; echo $?)"
-no "the recorder does not read /proc line by line (#14555)" "$(grep -qE 'done *< */proc/' "$STUBS/journalctl"; echo $?)"
+# Whole lines, so another way to read /proc, or a clean mask in place of "unknown", is red without needing the race.
+eq "the recorder reads /proc once, into a variable, and records a lost mask as unknown (#14555)" \
+  "$(grep -cxF 'st=""; { st="$(</proc/$$/status)"; } 2>/dev/null' "$STUBS/journalctl")/$(grep -v '^ *#' "$STUBS/journalctl" | grep -c /proc/)/$(grep -cxF 'printf '"'%s\n'"' "${sig:-unknown}" >> "$BJL_FX/journalctl.sigign"' "$STUBS/journalctl")" "1/1/1"
 
 echo "=== start: once per boot ==="
 reset_fx; ent 1 ssh "$(acc)"; printf '%s\n' "$BOOT_B" > "$STATE/boot_id"; printf '%s\n' "$(cur 1)" > "$STATE/cursor"
@@ -576,6 +584,7 @@ echo "=== the selected MESSAGE_IDs, checked against systemd's own catalog (not a
 # The journalctl stub pins the IDs by copying them, so an ID wrong in both the emitter and the stub passes every row
 # above (review of #13671: the OOM-killer ID shipped as "Suppressed"). The catalog is a source neither file writes.
 CATALOG=/usr/lib/systemd/catalog/systemd.catalog
+skipped=0 # rows this host cannot run; counted as cases, so a skip leaves no room under the floor to delete other rows
 cat_subject() { awk -v id="-- $1" '$0 == id { f = 1; next } f && /^Subject: / { sub(/^Subject: /, ""); print; exit }' "$CATALOG"; }
 if [[ -r "$CATALOG" ]]; then
   ids="$(grep -m1 '^args=(_EXE=' "$SUT" | grep -oE 'MESSAGE_ID=[0-9a-f]{32}' | cut -d= -f2 | tr '\n' ' ')"
@@ -587,6 +596,7 @@ elif [[ -n "${CI:-}" ]]; then
   fail "systemd catalog unreadable at $CATALOG on CI: the MESSAGE_ID cross-check cannot run"; cases=$((cases + 1))
 else
   printf '  SKIP: no systemd catalog at %s (the MESSAGE_ID cross-check runs on CI)\n' "$CATALOG"
+  skipped=3; cases=$((cases + skipped))
 fi
 
 echo "=== mutation rows: each edit to a copy of the emitter must break the row that names its property ==="
@@ -686,18 +696,18 @@ eq "no real-emitter run was refused by the modelled-argv stubs" "$(cat "$WORK/re
 
 echo
 # MIN_CASES is the measured count; a `-lt` floor (only a removed assertion trips it), moved up by hand when rows are added.
-MIN_CASES=188
+MIN_CASES=192
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion-jump-log: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1
 fi
-if [[ $((passes + fails)) -ne "$cases" ]]; then
-  printf 'bastion-jump-log: FAIL (accounting: passes+fails=%d != cases=%d; a verdict helper was neutered)\n' "$((passes + fails))" "$cases" >&2
+if [[ $((passes + fails + skipped)) -ne "$cases" ]]; then
+  printf 'bastion-jump-log: FAIL (accounting: passes+fails+skipped=%d != cases=%d; a verdict helper was neutered)\n' "$((passes + fails + skipped))" "$cases" >&2
   exit 1
 fi
 if [[ "$fails" -gt 0 ]]; then
   printf 'bastion-jump-log: FAIL (%d of %d assertions failed)\n' "$fails" "$cases" >&2
   exit 1
 fi
-printf '%d assertions passed\n' "$cases"
+printf '%d assertions passed, %d skipped\n' "$passes" "$skipped"
 printf 'bastion-jump-log: PASS\n'
