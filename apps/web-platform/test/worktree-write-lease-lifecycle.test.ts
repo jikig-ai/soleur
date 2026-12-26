@@ -162,4 +162,32 @@ describe("acquireAndHoldWorktreeLease (#5274 PR B steps 7-9)", () => {
     await older!.release();
     expect(releases()).toBe(1);
   });
+
+  it("release() compares workspace ids without regard to case", async () => {
+    const older = await acquireAndHoldWorktreeLease("WS", "primary", "h1", vi.fn());
+    await acquireAndHoldWorktreeLease("ws", "primary", "h1", vi.fn());
+    await older!.release();
+    expect(releases()).toBe(0);
+  });
+
+  // The custom server bundle and the Next.js bundle each load their own copy of this module in one Node process.
+  it("two copies of the module share the held leases: no early release, and one drain frees both", async () => {
+    vi.resetModules();
+    const other = await import("@/server/worktree-write-lease");
+    expect(other.acquireAndHoldWorktreeLease).not.toBe(acquireAndHoldWorktreeLease);
+
+    const here = await acquireAndHoldWorktreeLease("ws", "primary", "h1", vi.fn());
+    const there = await other.acquireAndHoldWorktreeLease("ws", "primary", "h1", vi.fn());
+    expect(__test_only__.heldLeaseCount()).toBe(2); // a second token counter would hand out the first one's token
+
+    await here!.release();
+    expect(releases()).toBe(0);
+    await there!.release();
+    expect(releases()).toBe(1);
+
+    await acquireAndHoldWorktreeLease("ws", "primary", "h1", vi.fn());
+    await other.releaseAllHeldLeases();
+    expect(releases()).toBe(2);
+    expect(__test_only__.heldLeaseCount()).toBe(0);
+  });
 });

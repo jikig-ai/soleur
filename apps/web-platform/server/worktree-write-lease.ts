@@ -500,14 +500,26 @@ export interface HeldWorktreeLease {
 // removes only its own entry; the drain still covers every live handle.
 export type HeldLeaseToken = number;
 
-const heldLeases = new Map<HeldLeaseToken, HeldWorktreeLease>();
-let heldLeaseSeq = 0;
+// Anchored on globalThis via Symbol.for, as in `agent-session-registry.ts` (#14696): the first sync after a repo setup
+// runs in the Next.js bundle's copy of this module, chats and SIGTERM in the custom server's. The token counter is
+// shared with the map: two counters over one map would hand out the same token twice.
+const HELD_LEASES_KEY = Symbol.for("soleur.heldWorktreeLeases");
+interface HeldLeasesState {
+  leases: Map<HeldLeaseToken, HeldWorktreeLease>;
+  seq: number;
+}
+const heldLeasesGlobals = globalThis as typeof globalThis & { [HELD_LEASES_KEY]?: HeldLeasesState };
+const heldLeasesState = (heldLeasesGlobals[HELD_LEASES_KEY] ??= {
+  leases: new Map<HeldLeaseToken, HeldWorktreeLease>(),
+  seq: 0,
+});
+const heldLeases = heldLeasesState.leases;
 
 /** Record a held lease (call after a successful acquire). Returns a unique token
  *  the caller passes to {@link unregisterHeldLease} so it removes ONLY its own
  *  entry — never a coexisting same-workspace handle's (F3). */
 export function registerHeldLease(lease: HeldWorktreeLease): HeldLeaseToken {
-  const token: HeldLeaseToken = ++heldLeaseSeq;
+  const token: HeldLeaseToken = ++heldLeasesState.seq;
   heldLeases.set(token, lease);
   return token;
 }
@@ -527,19 +539,19 @@ export function unregisterHeldLease(token: HeldLeaseToken): void {
   heldLeases.delete(token);
 }
 
-/** Whether another live handle on this host holds the same lease row at the same generation. */
+/**
+ * Whether another live handle on this host holds the same lease row at the same generation. It cannot see a handle whose
+ * acquire has not returned yet: a release in that round trip still frees the row, and the new handle's next heartbeat
+ * (at most 50 s later) takes it back.
+ */
 function holdsSameLease(lease: HeldWorktreeLease): boolean {
-  for (const l of heldLeases.values()) {
-    if (
-      l.workspaceId === lease.workspaceId &&
+  return [...heldLeases.values()].some(
+    (l) =>
+      l.workspaceId.toLowerCase() === lease.workspaceId.toLowerCase() &&
       l.worktreeId === lease.worktreeId &&
       l.hostId === lease.hostId &&
-      l.leaseGeneration === lease.leaseGeneration
-    ) {
-      return true;
-    }
-  }
-  return false;
+      l.leaseGeneration === lease.leaseGeneration,
+  );
 }
 
 /** #5817 F5 — per-release timeout for the SIGTERM drain. Without it, a single
@@ -649,8 +661,8 @@ export async function acquireAndHoldWorktreeLease(
   const lease = await acquireWorktreeLease(workspaceId, worktreeId, hostId);
   if (!lease) return null;
   const { leaseGeneration } = lease;
-  const held: HeldWorktreeLease = { workspaceId, worktreeId, hostId, leaseGeneration };
-  const heldToken = registerHeldLease(held);
+  const leaseRow: HeldWorktreeLease = { workspaceId, worktreeId, hostId, leaseGeneration };
+  const heldToken = registerHeldLease(leaseRow);
 
   // Settled on the FIRST of {release, observed-loss}; both transitions are
   // idempotent and mutually exclusive thereafter.
@@ -662,9 +674,9 @@ export async function acquireAndHoldWorktreeLease(
       worktreeId,
       hostId,
       leaseGeneration,
-    ).then((stillHeld) => {
+    ).then((held) => {
       if (settled) return;
-      if (stillHeld) {
+      if (held) {
         consecutiveMisses = 0; // a single good beat clears a transient blip
         return;
       }
@@ -687,7 +699,7 @@ export async function acquireAndHoldWorktreeLease(
       unregisterHeldLease(heldToken);
       // #14696 — a same-host re-acquire keeps the row and its generation, and a session end that waits for a token retry
       // releases late. Freeing the row now would end the reopened session's live lease; its own release frees it.
-      if (holdsSameLease(held)) return;
+      if (holdsSameLease(leaseRow)) return;
       await releaseWorktreeLease(workspaceId, worktreeId, hostId, leaseGeneration);
     },
     detach: (): void => {

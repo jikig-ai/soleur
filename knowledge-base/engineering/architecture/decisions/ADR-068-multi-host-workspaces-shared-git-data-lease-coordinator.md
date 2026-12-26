@@ -1760,9 +1760,17 @@ This addendum settles the placement gap flagged at the end of the 2026-12-02 add
 - **In-container `/internal/readyz` enforcement (`R-PR3-PROD-ENFORCE`).** `apps/web-platform/server/readiness.ts` adds four booleans to `ReadinessResponse["checks"]` — `worktrees_on_luks`, `worktrees_writable`, `transcripts_on_luks`, and `transcripts_writable` — probing raw `WORKTREE_ROOT` (never `workspaceEffectiveRoot()`, so a false `GIT_DATA_STORE_ENABLED` cannot mask an unmounted worktree root), `$HOME/.claude`, and `$HOME/.claude/projects` fresh on every call using `lstatSync` (symlink-rejecting, same `st_dev` as `WORKSPACES_ROOT`) and `O_EXCL` write+unlink probes (guarding `unlinkSync` on `created` against `EEXIST`). Enforcement is unconditional in `NODE_ENV=production`, independent of `GIT_DATA_STORE_ENABLED` (superseding PR-3a `Q6`'s `GIT_DATA_STORE_ENABLED` gate). Compatibility with `web-2` (`workspaces_populated=false`, HTTP 503 with all four LUKS booleans `true`) is preserved: `ci-deploy.sh`'s `worktrees_luks_canary_check` inspects the four booleans directly, and the rate-limited (15 min) `workspaces-luks` / `workspaces-luks-drift` Sentry drift mirror stays silent when all four LUKS checks pass. At boot, `verifyWorkspacesMountOnce` emits a single warn-level `worktrees_luks_probe` log line (`enforced=1|0`, `host`, and all six booleans) to Better Stack via Vector Source 3 (`app_container`).
 - **DSAR export temp dir continuity and posture-ledger follow-up.** The DSAR store-fetch temp directory `<raw WORKTREE_ROOT>/.dsar-export-<workspace_id>-<uuid>` (`server/dsar-workspace-source.ts`, CLO L7) rides the LUKS `WORKTREE_ROOT` bind mount automatically with zero DSAR code changes. Docs PR-C updates legal disclosures and `encryption-posture-ledger.json` only after production verification confirms `WORKTREES_LUKS_CANARY: ok` and `worktrees_luks_probe enforced=1` (all four booleans `true`, zero `workspaces-luks-drift` Sentry events) on both web hosts.
 
-## Addendum — 2026-12-25 (#14696): only the last handle for a lease generation releases the row
+## Addendum — 2026-12-25 (#14696): the save retries its authorization, and only the last lease handle releases the row
 
 A same-host re-acquire keeps the row and its generation, so two handles in one process can hold the same lease. A handle's
 `release()` now frees the row only when no other live handle in the process holds the same workspace, worktree, host and
-generation. Before, a session end that finished late could end the lease of a chat reopened meanwhile. The SIGTERM drain
-(`releaseAllHeldLeases`) is unchanged.
+generation. Before, a session end that finished late could end the lease of a chat reopened meanwhile. A handle whose acquire has not
+returned yet is not seen; its next heartbeat takes the row back.
+
+A session-end save whose token mint fails checks its membership again after about 1 s and 4 s, before it takes the worktree chain or
+a replication slot (ADR-033, 2026-12-25). When the process ends by SIGTERM or a crash before a save is authorized, the save gets its
+backup-pending marker and page at once.
+
+The held leases, the saves being authorized, the marker epochs and the worktree chains are one set per process on `globalThis`,
+because the custom server and the Next.js bundle each load their own copy of the modules. The SIGTERM drain
+(`releaseAllHeldLeases`) therefore frees the leases of both.

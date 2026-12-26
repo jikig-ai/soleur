@@ -22,7 +22,7 @@ run_health_dir: .soleur/runs/feat-one-shot-14696-session-end-otp-expired-2026122
 ### Components Invoked
 - soleur:plan, soleur:gdpr-gate, soleur:plan-review, soleur:deepen-plan; CTO, CPO and CLO agents; nine research and review agents.
 
-cto_spawns=0 (main context; the planning subagent's CTO rulings are in decision-challenges.md)
+cto_spawns=1 (one agent, asked again once on a dissent; main context, review rulings of 2026-12-26; the planning subagent's CTO rulings are in decision-challenges.md)
 
 ## Work Phase
 
@@ -64,6 +64,49 @@ The controls passed: 12 (4 cases), 14, 16c, "any other error" of 5 and the case-
 
 ### Follow-up issues
 #14711 (erasure race, due 2027-01-25), #14712, #14713, #14714, #14715, and a comment on #14619.
+
+## Review Phase
+
+Panel at `394af8fba1`: 15 of 15 seats returned, 0 P1. A coverage consult added one finding. The CTO agent ruled 14 forks and the CLO agent one (rows R1 to R5.10 and L2 of `decision-challenges.md`).
+
+### Dedup ledger
+
+| Raw findings | Canonical defect | Seats | Fix |
+|---|---|---|---|
+| PR-1, NX-1 | K1 token cache per bundle, so one server still voids its own token | pattern-recognition, nextjs | R1, inline |
+| PR-2, NX-2, NX-3 | K2 save and lease state per bundle | pattern-recognition, nextjs | R2, inline |
+| DI-1, UI-1, CQ1, AS-1, AS-2, SEC-5, TS-1, S-6, F4 | K3 the shutdown registry covers the wrong part of a save | data-integrity, user-impact, code-quality, architecture, security, typescript, simplicity, test-design | R3, inline |
+| PERF-1, PERF-4 | K4 no deadline on a mint | performance | R4 and R4b, inline |
+| CQ2, SEC-1, PERF-5 | K5 the intent-row comment names a hook that is no longer live | code-quality, security, performance | inline |
+| F1, SEC-4 | K6 no test for a denied shared remint | test-design, security | inline |
+| F2, F3, F5, F6 | K7 missing tests: `sub` on the retry, erasure then a good mint, the 4 s wait, link failures | test-design | inline |
+| OBS-1, AN-1, AN-3, OBS-4 | K8 AC13 query and observability rows | observability, agent-native | inline (plan) |
+| OBS-2, PR-7 | K9 the outage runbook does not explain a shutdown page | observability, pattern-recognition | R5.5, inline |
+| UI-2 | K10 a crash while a save waits | user-impact | R5.2, inline |
+| OBS-5 | K11 a failed tombstone read can end a live user's save | observability | R5.7 and L2, inline |
+| TS-2, DI-3, AS-3, CQ4 | K12 release while a sibling acquire is in flight | typescript, data-integrity, architecture, code-quality | R5.1, stated |
+| AS-4, PERF-2, PERF-3 | K13 the retry holds the turn and spends verifies | architecture, performance | R5.8, accepted |
+| DI-2 | K14 marker for a member removed in the same second | data-integrity | R5.3, accepted |
+| S-1, S-2, S-3, S-4, S-5, S-7, PR-8, CQ7 | K15 retry code can be smaller | simplicity, pattern-recognition, code-quality | R5.9, inline |
+| PR-4, OBS-7 | K16 rate limit and missing-jti failures without a name | pattern-recognition, observability | inline |
+| PR-5, TS-3, TS-4, UI-3 | K17 small code points: id case, null payload, parameter type, check order | pattern-recognition, typescript, user-impact | inline |
+| SEC-3, OBS-3 | K18 no security tag on a wrong `sub` | security, observability | R5.6, inline |
+| OBS-6, AS-6 | K19 the shutdown count includes unmarked saves | observability, architecture | inline |
+| PR-6, HG-1, HG-2, AS-5, CQ3, CQ5, CQ6, CQ8 | K20 comments, ADRs and PR text | pattern-recognition, git-history, architecture, code-quality | inline |
+| consult, PR-3, SEC-2 | K21 a mint or its retry voids an emailed code; stale address | consult, pattern-recognition, security | R5.10; #14714 updated |
+| DI-4, AN-2 | K22 residuals of an aborted deletion and of a prompt built during the wait | data-integrity, agent-native | #14712 and #14715 updated |
+| F7 | K23 the fake ignores intent rows | test-design | rejected: the live hook (079) does not read them either |
+| F8, F9 | K24 test placement and numbered titles | test-design | declined: the numbers map to the plan's scenarios |
+
+dedup: 58 -> 24. Structural roll-up: K1 and K2 are one cause (module state in two bundles); K3, K10 and K19 are one cause (what "waiting" means at process end).
+
+Found by the lead while fixing: `sentry-git-data-unavailable-alert-op-contract.test.ts` counts the paging call sites and had been red since `e9a088f28f`. Fixed; it now also counts the callers of the once-per-save wrapper.
+
+### Checks of the review fixes
+- 25 mutants of the fixes (before R4b), one test file each: 25 killed.
+- Every unit and repo-wide test file that touches the changed modules: 202 files, 3,975 tests pass. 14 of them timed out while the machine was overloaded (load 55 to 73) and passed in a second run of their 10 files.
+- Typecheck and lint: 0 errors.
+- R4b on dissent: the simplicity reviewer refused to co-sign a filing for the two unbounded lookups, and the CTO agent agreed. Fixed here, nothing filed.
 
 ## Operator Constraints
 

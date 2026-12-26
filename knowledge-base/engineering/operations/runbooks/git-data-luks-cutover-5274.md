@@ -2657,7 +2657,8 @@ Each step reads one named signal; none relies on a signal a later step re-fires.
    the first 1024 landed, the rest go out on the next save), a membership check that could not answer at session end
    (a Supabase blip: the save was refused and the backup marker written), a replication queue shed, a refused
    replication, a fresh clone that found more than 256 rescue heads (none fetched), a fresh clone whose rescue-heads
-   fetch failed, and a session-end save that found more than 256 store-only heads (none fetched). Read the companion
+   fetch failed, a session-end save that found more than 256 store-only heads (none fetched), and a deploy or crash
+   while a save was being authorized (#14696; it has no `write-deny` line). Read the companion
    line in Better Stack to tell them apart:
 
    ```bash
@@ -2669,9 +2670,12 @@ Each step reads one named signal; none relies on a signal a later step re-fires.
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'rescue heads over cap'
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'rescue heads fetch failed'
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'too many store-only heads'
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'git-data-shutdown-waiting-saves' --grep 'git-data-mint-retry'
    ```
 
-   Five of these can fire while storage is up, so the card stays and the page is sent, but it is not an outage:
+   Six of these can fire while storage is up, so the card stays and the page is sent, but it is not an outage:
+   `git-data-shutdown-waiting-saves` with a `count` above 0 at the page's time (the process went down before a save was
+   authorized; storage was not reached),
    `git-data push backlog` (the save worked, it was only too large for one pass; Sentry
    `feature:worktree_lease op:git_data_push_backlog`), `authorization indeterminate` (the membership check, not the
    store, failed; Sentry `feature:git-data-authz op:write-deny` with `extra.reason=indeterminate`; the same check also

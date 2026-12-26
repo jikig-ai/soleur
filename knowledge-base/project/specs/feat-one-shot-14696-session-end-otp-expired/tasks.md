@@ -35,6 +35,7 @@ The plan holds the design, the scenarios and the acceptance criteria. Task numbe
 - [x] 4.2 Pass 1 s and 4 s with 25% jitter from `replicateToGitData`.
 - [x] 4.3 Add the registry of saves with a failed mint and `failWaitingSavesForShutdown()`; call it in `server/index.ts` before `abortAllSessions()`.
 - [x] 4.4 Add the tombstone reader; read the baseline once at the start; stop only if it appeared, before each marker write and before `provisionGitDataRepo`.
+- [x] 4.6 Review rulings R1 to R5.10, R4b and L2 (`decision-challenges.md`): state shared by both bundles, 20 s mint deadline, shutdown and crash marking, failed tombstone reads.
 - [x] 4.5 Skip the database release in `release()` while a sibling handle holds the same lease and generation.
 
 ## Phase 5: Records and checks

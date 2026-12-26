@@ -40,7 +40,7 @@ import { assertSafeWorktreeId } from "./worktree-write-lease";
 // gates both directions. Imported for call-time use only — the two modules form a
 // runtime-safe ESM cycle (git-data-client → gitDataRemoteUrl/assertSafeWorkspaceId
 // here; here → checkGitDataMembership there); neither is referenced at module-eval.
-import { checkGitDataMembership, GitDataAuthorizationError } from "./git-data-client";
+import { checkGitDataMembership, GitDataAuthorizationError, type GitDataMembership } from "./git-data-client";
 import {
   createFreshRescueBranch,
   FULL_SHA_RE,
@@ -843,11 +843,33 @@ function storeMovedOr(err: unknown): unknown {
     : err;
 }
 
+/**
+ * What the saves of one PROCESS share (#14696). Anchored on globalThis via Symbol.for, as in `agent-session-registry.ts`:
+ * the first sync after a repo setup saves in the Next.js bundle's copy of this module, chats and SIGTERM run in the custom
+ * server's. (The replication slots above stay per copy: each copy may use GIT_DATA_MAX_CONCURRENT.)
+ */
+const SAVE_STATE_KEY = Symbol.for("soleur.gitDataSaveState");
+interface GitDataSaveState {
+  /** Saves whose membership check has not answered yet: see {@link failWaitingSavesForShutdown}. */
+  authorizingSaves: Set<OpenSave>;
+  /** The process is going down: no save may start another wait. Read it here every time, never through a copy. */
+  shutdown: boolean;
+  backupPendingEpochs: Map<string, number>;
+  worktreeChains: Map<string, Promise<void>>;
+}
+const saveGlobals = globalThis as typeof globalThis & { [SAVE_STATE_KEY]?: GitDataSaveState };
+const saveState = (saveGlobals[SAVE_STATE_KEY] ??= {
+  authorizingSaves: new Set<OpenSave>(),
+  shutdown: false,
+  backupPendingEpochs: new Map<string, number>(),
+  worktreeChains: new Map<string, Promise<void>>(),
+});
+
 // Serialization per `${workspaceId}:${worktreeId}` (CTO V2 (6)): an IN-PROCESS keyed promise chain, so no second call
 // in THIS process moves the user's namespace between this call's check and its push. It does not order calls on other
 // hosts (a late push of a previous lease holder): the per-ref lease of step 2 is what catches those (review D2).
 // `withWorkspacePermissionLock` is deliberately NOT used: it would be held across network I/O.
-const worktreeChains = new Map<string, Promise<void>>();
+const worktreeChains = saveState.worktreeChains;
 
 function worktreeKey(workspaceId: string, worktreeId: string): string {
   return `${workspaceId}:${worktreeId}`;
@@ -858,7 +880,7 @@ function worktreeKey(workspaceId: string, worktreeId: string): string {
 // this call listed its refs (an indeterminate first membership check, which runs outside the chain, or a chain-timeout
 // shed) must keep its marker, or a redeploy reaps commits the store never received. In-process, the same scope as
 // withWorktreeChain. Entries are never deleted: one number per key that ever failed, bounded by users on the host.
-const backupPendingEpochs = new Map<string, number>();
+const backupPendingEpochs = saveState.backupPendingEpochs;
 
 /** One running save, from its first membership check until it settles (#14696). */
 interface OpenSave {
@@ -867,26 +889,28 @@ interface OpenSave {
   readonly userId: string;
   /**
    * Whether the erasure tombstone was there when the save started, read ONCE and never per retry. Such a tombstone can
-   * belong to a live user (an account deletion that failed after writing it), whose saves must go on.
+   * belong to a live user (an account deletion that failed after writing it), whose saves must go on. A failed read
+   * counts as "was there" for the same reason (CLO ruling 2026-12-26; the cost is recorded in #14711).
    */
   readonly erasedAtStart: boolean;
   /** This save has sent its `git-data-unavailable` page. */
   paged: boolean;
 }
 
-/** Saves whose first token mint failed: they have no marker yet, so a shutdown must write it for them. */
-const waitingSaves = new Set<OpenSave>();
-let saveShutdown = false;
-
-/** Test seam: the shutdown flag and the registry are per process. */
+/** Test seam: the save state is per process. */
 export function __resetSaveShutdownForTest(): void {
-  saveShutdown = false;
-  waitingSaves.clear();
+  saveState.shutdown = false;
+  saveState.authorizingSaves.clear();
 }
 
-/** The waits between a save's three membership checks: 1 s and 4 s, each ±25% so two servers do not retry in step. */
-function mintRetryDelaysMs(): number[] {
-  return [1_000, 4_000].map((ms) => ms * (0.75 + Math.random() * 0.5));
+/**
+ * The waits between a save's three membership checks: 1 s and 4 s, each ±25% so two servers do not retry in step. No
+ * further check after the third, nor once the process is going down.
+ */
+function saveMintRetryDelayMs(check: number): number | undefined {
+  const baseMs = [1_000, 4_000][check - 1];
+  if (baseMs === undefined || saveState.shutdown) return undefined;
+  return baseMs * (0.75 + Math.random() * 0.5);
 }
 
 /**
@@ -894,7 +918,7 @@ function mintRetryDelaysMs(): number[] {
  * must not put anything back: no marker, no store repository. Covers an erasure run by THIS host only.
  */
 function erasedDuringSave(save: OpenSave, at: "marker" | "provision"): boolean {
-  if (save.erasedAtStart || !hasWorkspaceErasureTombstone(save.workspaceId)) return false;
+  if (save.erasedAtStart || hasWorkspaceErasureTombstone(save.workspaceId) !== true) return false;
   log.warn(
     { op: "git-data-save-erased-workspace", workspaceIdHash: hashUserId(save.workspaceId), at },
     "git-data save stopped: the workspace was erased while the save was running",
@@ -909,24 +933,28 @@ function pageUnavailable(save: OpenSave, reason: Parameters<typeof reportGitData
   reportGitDataUnavailable({ reason, phase: "session_end", userId: save.userId });
 }
 
-/** The save could not be authorized: keep the working copy (marker) and page, unless the workspace was erased. */
-function failUnauthorizedSave(save: OpenSave): void {
-  if (erasedDuringSave(save, "marker")) return;
+/**
+ * The save could not be authorized: keep the working copy (marker) and page, unless the workspace was erased. Returns
+ * whether it did.
+ */
+function failUnauthorizedSave(save: OpenSave): boolean {
+  if (erasedDuringSave(save, "marker")) return false;
   writeBackupPending(save.workspaceId, save.worktreeId);
   pageUnavailable(save, "other");
+  return true;
 }
 
 /**
- * SIGTERM (server/index.ts): a save that waits for its next token has written nothing yet, and the process may exit
- * before it does. Mark and page each one now, synchronously, and let no save start another wait. A marked save that
- * still completes clears its marker as usual. Returns how many were marked. Never throws.
+ * The process is going down (SIGTERM or a crash, server/index.ts). A save whose membership check has not answered has
+ * written nothing and still has its whole push ahead. Mark and page each one now, synchronously, and let no save start
+ * another wait. One that still completes clears its marker; its page stands. A save that is already pushing is left
+ * alone (#14713). Returns how many were marked. Never throws.
  */
 export function failWaitingSavesForShutdown(): number {
-  saveShutdown = true;
-  const pending = [...waitingSaves];
-  waitingSaves.clear();
-  for (const save of pending) failUnauthorizedSave(save);
-  return pending.length;
+  saveState.shutdown = true;
+  const pending = [...saveState.authorizingSaves];
+  saveState.authorizingSaves.clear();
+  return pending.filter(failUnauthorizedSave).length;
 }
 
 /** The ONLY backup-pending write: bumps the epoch first, so even a write that throws still blocks a sibling's clear. */
@@ -1378,7 +1406,8 @@ function withoutRawIds(err: unknown, ids: string[]): unknown {
  * would bring it back. But the marker is also what keeps the redeploy reap from deleting this workspace's working copy,
  * the only copy of the unsaved work (CTO D1), so the re-check is three-state: only a definite non-member skips the
  * write; an indeterminate answer (a Supabase blip) writes it. A workspace erased on this host since the save started
- * skips it too (#14696), checked after the re-check's await. The page is sent either way.
+ * skips it too (#14696), checked after the re-check's await. The page is sent either way, also for an erased
+ * workspace: here a push or a queue failed, which says something about the store.
  */
 async function markBackupPending(save: OpenSave): Promise<void> {
   const { workspaceId, worktreeId, userId } = save;
@@ -1430,7 +1459,7 @@ async function shedReplication(save: OpenSave, queue: "slot" | "worktree"): Prom
   };
 }
 
-export async function replicateToGitData(params: {
+interface ReplicateToGitDataParams {
   workspacePath: string;
   workspaceId: string;
   /**
@@ -1451,7 +1480,9 @@ export async function replicateToGitData(params: {
    * cc-dispatcher) already thread the session userId.
    */
   userId: string;
-}): Promise<GitDataReplicationOutcome> {
+}
+
+export async function replicateToGitData(params: ReplicateToGitDataParams): Promise<GitDataReplicationOutcome> {
   if (!isGitDataStoreEnabled()) return { status: "disabled" };
   const { workspaceId, worktreeId, userId } = params;
   assertSafeWorkspaceId(workspaceId);
@@ -1460,21 +1491,9 @@ export async function replicateToGitData(params: {
     workspaceId,
     worktreeId,
     userId,
-    erasedAtStart: hasWorkspaceErasureTombstone(workspaceId),
+    erasedAtStart: hasWorkspaceErasureTombstone(workspaceId) !== false,
     paged: false,
   };
-  try {
-    return await authorizeAndReplicate(params, save);
-  } finally {
-    waitingSaves.delete(save);
-  }
-}
-
-async function authorizeAndReplicate(
-  params: Parameters<typeof replicateToGitData>[0],
-  save: OpenSave,
-): Promise<GitDataReplicationOutcome> {
-  const { workspaceId, worktreeId, userId } = params;
 
   // D2 write-boundary sentinel — authorize BEFORE any provision/remote/push so a
   // cross-tenant write never touches the transport. Fail-closed: a non-member,
@@ -1485,20 +1504,22 @@ async function authorizeAndReplicate(
   // (fix round 2, data-integrity DISSENT-V4) Three-state, like markBackupPending: an INDETERMINATE answer (a Supabase
   // blip) still refuses the push, but first writes backup-pending and pages, because the marker is what keeps a
   // redeploy from deleting the only copy of this session's work (CTO D1). Only a DEFINITE non-member skips the marker.
-  // (#14696) A failed token mint is retried, because "later" does not exist on this path: a mint on the other server or an
-  // emailed code can void this one's token. The wait is here, before the chain and the slot, so a waiting save holds
-  // neither; its lease keeps its heartbeat. No marker is written while it waits, so the card never shows an unfinished
-  // state: `failWaitingSavesForShutdown` writes it if the process goes down first.
-  const membership = await checkGitDataMembership({
-    userId,
-    workspaceId,
-    op: "write",
-    mintRetry: {
-      delaysMs: mintRetryDelaysMs(),
-      onFirstFailure: () => void waitingSaves.add(save),
-      shouldStop: () => saveShutdown,
-    },
-  });
+  // (#14696) A failed token mint is retried, because "later" does not exist on this path: another mint or an emailed code
+  // can void this one's token. The wait is here, before the chain and the slot, so a waiting save holds neither; its
+  // lease keeps its heartbeat. No marker is written while it waits, so the card never shows an unfinished state:
+  // `failWaitingSavesForShutdown` writes it if the process goes down first.
+  saveState.authorizingSaves.add(save);
+  let membership: GitDataMembership;
+  try {
+    membership = await checkGitDataMembership({
+      userId,
+      workspaceId,
+      op: "write",
+      mintRetryDelayMs: saveMintRetryDelayMs,
+    });
+  } finally {
+    saveState.authorizingSaves.delete(save);
+  }
   if (membership !== "member") {
     if (membership === "indeterminate") failUnauthorizedSave(save);
     throw new GitDataAuthorizationError(
@@ -1520,7 +1541,7 @@ async function authorizeAndReplicate(
 }
 
 async function replicateUnderChain(
-  params: Parameters<typeof replicateToGitData>[0],
+  params: ReplicateToGitDataParams,
   save: OpenSave,
 ): Promise<GitDataReplicationOutcome> {
   const { workspacePath, workspaceId, worktreeId, leaseGeneration, userId } = params;

@@ -26,6 +26,27 @@ export const mintRateExceeded = () => fakeAuthError("mint_rate_exceeded");
 export const intentUserGone = () => ({ code: "23503", message: "violates foreign key constraint" });
 export const userNotFound = () => fakeAuthError("User not found", "user_not_found", 404);
 
+/** An RPC that never answers. Like postgrest-js, it answers `{ error }` when its abort signal fires. */
+const hungRpc = () => {
+  let abort!: (answer: RpcAnswer) => void;
+  const pending = new Promise<RpcAnswer>((resolve) => {
+    abort = resolve;
+  });
+  return Object.assign(pending, {
+    abortSignal(signal: AbortSignal) {
+      signal.addEventListener("abort", () => abort({ data: null, error: { message: "synthetic timeout" } }));
+      return pending;
+    },
+  });
+};
+
+/** `AbortSignal.timeout` runs on a native timer; put it on the test's fake clock. Undone by `vi.restoreAllMocks`. */
+export const fakeAbortTimeout = (ms: number): AbortSignal => {
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
+};
+
 type Step = "intent" | "link" | "verify" | "accepted";
 type RpcAnswer = { data: unknown; error: unknown };
 
@@ -49,6 +70,11 @@ class FakeGoTrue {
   /** The `sub` baked into a token, when it must differ from the user it was asked for. */
   subOverride: ((userId: string) => string) | null = null;
   getUserError: FakeAuthError | null = null;
+  linkError: FakeAuthError | null = null;
+  /** RPCs that never answer. */
+  hung = new Set<"is_jti_denied" | "is_workspace_member">();
+  /** Returned as the access token instead of a real one. */
+  jwtOverride: string | null = null;
   /** `is_workspace_member` answers, in order; the last one repeats. */
   membership: RpcAnswer[] = [{ data: true, error: null }];
   membershipChecks = 0;
@@ -61,7 +87,7 @@ class FakeGoTrue {
   private verifyErrors = new Map<number, FakeAuthError>();
   private everyVerifyError: FakeAuthError | null = null;
   private intentErrors = new Map<number, { code: string; message: string }>();
-  private holds = new Map<number, Promise<void>>();
+  private holds = new Map<string, Promise<void>>();
   private seq = 0;
 
   reset(): void {
@@ -83,9 +109,16 @@ class FakeGoTrue {
   }
   /** Hold the given `verifyOtp` call until the returned function runs. */
   holdVerify(verifyNumber: number): () => void {
+    return this.hold(`verify-${verifyNumber}`);
+  }
+  /** Hold the given intent upsert until the returned function runs. */
+  holdIntent(intentNumber: number): () => void {
+    return this.hold(`intent-${intentNumber}`);
+  }
+  private hold(step: string): () => void {
     let release!: () => void;
     this.holds.set(
-      verifyNumber,
+      step,
       new Promise<void>((resolve) => {
         release = resolve;
       }),
@@ -111,7 +144,7 @@ class FakeGoTrue {
     const n = ++this.verifies;
     this.steps.push("verify");
     await Promise.resolve();
-    await this.holds.get(n);
+    await this.holds.get(`verify-${n}`);
     const scripted = this.verifyErrors.get(n) ?? this.everyVerifyError;
     if (scripted) return { data: { session: null }, error: scripted };
     const owner = [...this.live].find(([, token]) => token === token_hash)?.[0];
@@ -122,7 +155,7 @@ class FakeGoTrue {
     }
     this.live.delete(owner);
     this.steps.push("accepted");
-    return { data: { session: { access_token: this.issueJwt(owner) } }, error: null };
+    return { data: { session: { access_token: this.jwtOverride ?? this.issueJwt(owner) } }, error: null };
   }
 
   /** Both service clients: the shared one and the throw-away one used for `verifyOtp`. */
@@ -133,13 +166,17 @@ class FakeGoTrue {
           const n = ++this.intents;
           this.steps.push("intent");
           await Promise.resolve();
+          await this.holds.get(`intent-${n}`);
           return { data: null, error: this.intentErrors.get(n) ?? null };
         },
       }),
-      rpc: async (fn: string, args: Record<string, unknown>): Promise<RpcAnswer> => {
-        await Promise.resolve();
-        if (fn === "is_jti_denied") return { data: this.denied.has(String(args.p_jti)), error: null };
-        return { data: null, error: { message: `unexpected rpc ${fn}` } };
+      rpc: (fn: string, args: Record<string, unknown>): Promise<RpcAnswer> => {
+        if (fn === "is_jti_denied" && this.hung.has(fn)) return hungRpc();
+        return (async () => {
+          await Promise.resolve();
+          if (fn === "is_jti_denied") return { data: this.denied.has(String(args.p_jti)), error: null };
+          return { data: null, error: { message: `unexpected rpc ${fn}` } };
+        })();
       },
       auth: {
         admin: {
@@ -152,6 +189,7 @@ class FakeGoTrue {
           generateLink: async ({ email }: { email: string }) => {
             this.links += 1;
             this.steps.push("link");
+            if (this.linkError) return { data: null, error: this.linkError };
             const token = this.newToken(email.slice(0, -EMAIL_SUFFIX.length));
             await Promise.resolve();
             return { data: { properties: { hashed_token: token } }, error: null };
@@ -175,12 +213,18 @@ class FakeGoTrue {
     return {
       jti: claims.jti,
       from: (_table: string) => query,
-      rpc: async (fn: string): Promise<RpcAnswer> => {
-        await Promise.resolve();
-        if (fn !== "is_workspace_member") return { data: null, error: { message: `unexpected rpc ${fn}` } };
-        const answer = this.membership[Math.min(this.membershipChecks, this.membership.length - 1)]!;
-        this.membershipChecks += 1;
-        return answer;
+      rpc: (fn: string): Promise<RpcAnswer> => {
+        if (fn === "is_workspace_member" && this.hung.has(fn)) {
+          this.membershipChecks += 1;
+          return hungRpc();
+        }
+        return (async () => {
+          await Promise.resolve();
+          if (fn !== "is_workspace_member") return { data: null, error: { message: `unexpected rpc ${fn}` } };
+          const answer = this.membership[Math.min(this.membershipChecks, this.membership.length - 1)]!;
+          this.membershipChecks += 1;
+          return answer;
+        })();
       },
     };
   }

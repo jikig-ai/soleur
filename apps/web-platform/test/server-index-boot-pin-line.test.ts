@@ -20,6 +20,7 @@ const h = vi.hoisted(() => ({
     return 2;
   }),
   logWarn: vi.fn(),
+  installCrashHandlers: vi.fn((_opts?: { onFatal?: () => void }) => {}),
   denyFlush: vi.fn(() => {
     h.order.push("denyFlush");
   }),
@@ -118,7 +119,7 @@ vi.mock("../server/logger", () => {
   const child = () => ({ info: vi.fn(), warn: h.logWarn, error: vi.fn(), debug: vi.fn(), child });
   return { createChildLogger: child, default: child() };
 });
-vi.mock("../server/crash-handlers", () => ({ installCrashHandlers: vi.fn() }));
+vi.mock("../server/crash-handlers", () => ({ installCrashHandlers: h.installCrashHandlers }));
 vi.mock("../server/plugin-mount-check", () => ({ verifyPluginMountOnce: vi.fn() }));
 vi.mock("../server/single-replica-assertion", () => ({
   // First call in the boot callback: proves the callback ran at all.
@@ -212,7 +213,7 @@ describe("server/index.ts boot — git-data host-key pin line (#7226 AC16)", () 
       expect(h.order.indexOf("denyFlush")).toBeGreaterThan(-1);
       expect(h.order.indexOf("denyFlush")).toBeLessThan(h.order.indexOf("sentryFlush"));
 
-      // #14696 — saves waiting for a token retry are marked and paged once, before any session is aborted, and the count
+      // #14696 — saves without a token yet are marked and paged once, before any session is aborted, and the count
       // is logged.
       expect(h.failWaitingSaves).toHaveBeenCalledTimes(1);
       expect(h.order.indexOf("abortAllSessions")).toBeGreaterThan(-1);
@@ -221,6 +222,10 @@ describe("server/index.ts boot — git-data host-key pin line (#7226 AC16)", () 
         expect.objectContaining({ op: "git-data-shutdown-waiting-saves", count: 2 }),
         expect.any(String),
       );
+
+      // A crash records them too.
+      h.installCrashHandlers.mock.calls[0]![0]!.onFatal!();
+      expect(h.failWaitingSaves).toHaveBeenCalledTimes(2);
     } finally {
       exit.mockRestore();
     }

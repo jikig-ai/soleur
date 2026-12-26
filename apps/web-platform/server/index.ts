@@ -91,12 +91,25 @@ import { reportSilentFallback } from "@/server/observability";
 
 const log = createChildLogger("startup");
 
+/**
+ * #14696 — a session-end save that has no sign-in token yet has recorded nothing. The process is about to end (SIGTERM, or
+ * a crash), so write its marker and page now. Synchronous. The count is logged even at 0, so "none waiting" reads
+ * differently from "never reached".
+ */
+function recordUnauthorizedSaves(): void {
+  const count = failWaitingSavesForShutdown();
+  log.warn(
+    { feature: "git-data-replication", op: "git-data-shutdown-waiting-saves", count },
+    "git-data saves waiting for a token at shutdown",
+  );
+}
+
 // #5417 — attribute crash-driven restarts. Installed at module scope (before any
 // async server setup that could itself throw) so a fatal at any point is
 // captured to Sentry and turned into a clean process.exit(1) restart instead of
 // an un-attributable churn. sentry.server.config.ts disables Sentry's auto
 // OnUncaughtException/OnUnhandledRejection integrations so these report once.
-installCrashHandlers();
+installCrashHandlers({ onFatal: recordUnauthorizedSaves });
 
 // #14404 (CTO T43): OPENCODE_BROKER_ENCRYPTION_KEY belongs EXCLUSIVELY to the
 // sibling `soleur-opencode-broker` container (UID 1002:1002). Fail closed at
@@ -537,14 +550,7 @@ app.prepare().then(() => {
     stopDsarExportTempReaper();
     // ── #13364 per-host Art. 17 loops: stop (end)
 
-    // #14696 — a session-end save that waits for a new token has recorded nothing yet. Write its marker and page now, before
-    // anything below can end the process. Synchronous; the count is logged even at 0, so "none waiting" reads
-    // differently from "never reached".
-    const waitingSaves = failWaitingSavesForShutdown();
-    log.warn(
-      { feature: "git-data-replication", op: "git-data-shutdown-waiting-saves", count: waitingSaves },
-      "git-data saves waiting for a token at shutdown",
-    );
+    recordUnauthorizedSaves(); // before anything below can end the process
 
     // Abort all active agent sessions first — stops API credit consumption
     // and triggers the catch block which updates conversation status to "failed".

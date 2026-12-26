@@ -4,8 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // `generateLink` voids the first one's token and its `verifyOtp` answers `otp_expired`. The real `tenant.ts` runs here
 // against a fake that behaves the same way (test/helpers/fake-gotrue-one-token.ts).
 //
-// Each test uses its own user id: the module's email cache has no reset.
-
 const obs = vi.hoisted(() => ({ mirror: vi.fn(), mirrorWarn: vi.fn() }));
 vi.mock("@/server/observability", () => ({
   mirrorWithDebounce: obs.mirror,
@@ -31,7 +29,7 @@ import {
   mintFounderJwt,
   RuntimeAuthError,
 } from "@/lib/supabase/tenant";
-import { fakeAuthError, gotrue, intentUserGone, rateLimited } from "../helpers/fake-gotrue-one-token";
+import { fakeAbortTimeout, fakeAuthError, gotrue, intentUserGone, rateLimited } from "../helpers/fake-gotrue-one-token";
 
 let userSeq = 0;
 const newUser = () => `00000000-0000-4000-9000-${String(++userSeq).padStart(12, "0")}`;
@@ -112,6 +110,116 @@ describe("getFreshTenantClient — one remint per user (#14696)", () => {
 
     await expect(getFreshTenantClient(user)).resolves.toBeDefined();
     expect(gotrue.links).toBe(2);
+  });
+
+  it("6. nobody gets a shared remint whose own token is denied", async () => {
+    const user = newUser();
+    await getFreshTenantClient(user);
+    vi.advanceTimersByTime(STALE_MS);
+    gotrue.denyIssued = true;
+
+    const all = Promise.all([1, 2, 3].map(() => outcome(getFreshTenantClient(user))));
+    await vi.advanceTimersByTimeAsync(50);
+
+    for (const r of await all) expect(r.error).toMatchObject({ cause: "denied_jti" });
+  });
+});
+
+// The custom server bundle and the Next.js bundle each load their own copy of tenant.ts in one Node process.
+describe("two copies of the module in one process (#14696)", () => {
+  const secondCopy = async () => {
+    vi.resetModules();
+    const copy = await import("@/lib/supabase/tenant");
+    expect(copy.getFreshTenantClient).not.toBe(getFreshTenantClient);
+    return copy;
+  };
+
+  it("17. callers in both copies share one mint", async () => {
+    const other = await secondCopy();
+    const user = newUser();
+
+    const all = Promise.all([outcome(getFreshTenantClient(user)), outcome(other.getFreshTenantClient(user))]);
+    await vi.advanceTimersByTimeAsync(10);
+    const results = await all;
+
+    expect(results.map((r) => r.error)).toEqual([undefined, undefined]);
+    expect(gotrue.links).toBe(1);
+    expect(jtiOf(results[1]!.value)).toBe(jtiOf(results[0]!.value));
+  });
+
+  it("18. a failure created in one copy is a RuntimeAuthError in the other, with its cause and detail", async () => {
+    const other = await secondCopy();
+    const user = newUser();
+    gotrue.replaceBeforeEveryVerify = true;
+
+    const all = Promise.all([outcome(getFreshTenantClient(user)), outcome(other.getFreshTenantClient(user))]);
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    for (const { error } of await all) {
+      expect(error instanceof RuntimeAuthError).toBe(true);
+      expect(error instanceof other.RuntimeAuthError).toBe(true);
+      expect(error).toMatchObject({ cause: "jwt_mint", mintFailure: "otp_expired" });
+    }
+    for (const value of [new Error("x"), null, undefined, "jwt_mint", { cause: "jwt_mint" }]) {
+      expect((value as unknown) instanceof RuntimeAuthError).toBe(false);
+    }
+  });
+});
+
+describe("getFreshTenantClient — a mint that never answers (#14696)", () => {
+  it("19. rejects every caller at 20 s, and the next call mints again; the late answer changes nothing", async () => {
+    const user = newUser();
+    const releaseFirst = gotrue.holdVerify(1);
+
+    const all = Promise.all([1, 2, 3].map(() => outcome(getFreshTenantClient(user))));
+    let settled = false;
+    void all.then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(19_990);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(20);
+
+    for (const { error } of await all) {
+      expect(error).toMatchObject({ name: "RuntimeAuthError", cause: "jwt_mint" });
+      expect(error?.mintFailure).toBeUndefined();
+    }
+    expect(gotrue.links).toBe(1);
+    expect(opsOf(obs.mirror)).toEqual(["mint.deadline_exceeded"]);
+
+    const next = jtiOf(await getFreshTenantClient(user));
+    releaseFirst();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(jtiOf(await getFreshTenantClient(user))).toBe(next);
+  });
+
+  it("19. an abandoned mint sends no link", async () => {
+    const releaseIntent = gotrue.holdIntent(1);
+    const minting = outcome(getFreshTenantClient(newUser()));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect((await minting).error).toMatchObject({ cause: "jwt_mint" });
+
+    releaseIntent();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(gotrue.links).toBe(0);
+  });
+
+  it("19. a deny lookup that never answers: the caller gets its client after 10 s, and it is reported", async () => {
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(fakeAbortTimeout);
+    gotrue.hung.add("is_jti_denied");
+    let settled = false;
+    const run = outcome(getFreshTenantClient(newUser()));
+    void run.then(() => (settled = true));
+
+    await vi.advanceTimersByTimeAsync(9_990);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(20);
+
+    expect(jtiOf((await run).value)).toBe(gotrue.issued[0]);
+    expect(opsOf(obs.mirror)).toEqual(["is_jti_denied.error"]);
+  });
+
+  it("19. control: a mint that answers in time leaves no timer behind", async () => {
+    await getFreshTenantClient(newUser());
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
@@ -211,6 +319,35 @@ describe("mintFounderJwt — one retry when its token was replaced (#14696)", ()
     gotrue.subOverride = null;
     await mintFounderJwt(user);
     expect(gotrue.getUserCalls).toEqual([user, user]);
+  });
+
+  it("7. never returns another user's token from the retry either", async () => {
+    const other = newUser();
+    gotrue.subOverride = () => other;
+    gotrue.replaceTokenBefore(1);
+
+    const minting = outcome(mintFounderJwt(newUser()));
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect((await minting).error).toMatchObject({ name: "RuntimeAuthError", cause: "jwt_mint" });
+    expect(gotrue.links).toBe(2);
+    expect(opsOf(obs.mirror)).toEqual(["mint.sub_mismatch"]);
+  });
+
+  it.each([
+    ["the email lookup", () => void (gotrue.getUserError = rateLimited()), "mint.get_user_error"],
+    ["generateLink", () => void (gotrue.linkError = rateLimited()), "mint.generate_link_error"],
+  ])("20. the per-IP limit on %s is named, so no caller retries it", async (_name, script, op) => {
+    script();
+    const { error } = await outcome(mintFounderJwt(newUser()));
+    expect(error).toMatchObject({ cause: "jwt_mint", mintFailure: "over_request_rate_limit" });
+    expect(opsOf(obs.mirror)).toEqual([op]);
+  });
+
+  it("21. a token whose payload is JSON null is an auth failure, not a TypeError", async () => {
+    gotrue.jwtOverride = `x.${Buffer.from("null").toString("base64url")}.x`;
+    const { error } = await outcome(mintFounderJwt(newUser()));
+    expect(error).toMatchObject({ name: "RuntimeAuthError", cause: "jwt_mint" });
   });
 
   it("7. control: a sub that differs only in case is the same user", async () => {

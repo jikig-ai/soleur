@@ -5,7 +5,7 @@
 // SSH and git transports, and the local git listing. The markers are real files under a temporary WORKTREE_ROOT, and the
 // writes are counted, because a save that succeeds clears its marker: the end state alone proves nothing.
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -77,13 +77,18 @@ vi.mock("@/server/logger", () => {
 
 import { _resetTenantCache, _setVerifyOtpRetryConfigForTest, getFreshTenantClient } from "@/lib/supabase/tenant";
 import { getCurrentRepoUrl } from "@/server/current-repo-url";
-import { hasGitDataMarker, writeWorkspaceErasureTombstone } from "@/server/git-data-markers";
+import {
+  GIT_DATA_ERASURE_TOMBSTONE_DIRNAME,
+  gitDataMarkerRoot,
+  hasGitDataMarker,
+  writeWorkspaceErasureTombstone,
+} from "@/server/git-data-markers";
 import {
   __resetSaveShutdownForTest,
   failWaitingSavesForShutdown,
   replicateToGitData,
 } from "@/server/git-data-replication";
-import { gotrue, intentUserGone, mintRateExceeded, rateLimited, userNotFound } from "./helpers/fake-gotrue-one-token";
+import { fakeAbortTimeout, gotrue, intentUserGone, mintRateExceeded, rateLimited, userNotFound } from "./helpers/fake-gotrue-one-token";
 
 const STALE_MS = 151_000;
 /** Past both waits of a save (1 s and 4 s, each up to 25% longer). */
@@ -96,7 +101,7 @@ interface Save {
   userId: string;
   workspaceId: string;
 }
-/** Ids no other test uses: the tenant module's email cache and the replication module's epochs have no reset. */
+/** Ids no other test uses: the replication module's epochs have no reset. */
 const newSave = (): Save => {
   const n = String(++seq).padStart(12, "0");
   return { userId: `00000000-0000-4000-a000-${n}`, workspaceId: `00000000-0000-4000-b000-${n}` };
@@ -126,6 +131,19 @@ const denyReports = () =>
   spies.report.mock.calls.map((c) => c[1] as { op?: string; extra?: object }).filter((o) => o.op === "write-deny");
 const warned = (op: string) =>
   spies.logWarn.mock.calls.map((c) => c[0] as Record<string, unknown>).filter((o) => o?.op === op);
+
+/** The first push hangs until the returned function runs; everything else answers at once. */
+const holdFirstPush = (): (() => void) => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  spies.transport.mockImplementation(async (args: string[]) => {
+    if (args[0] === "push" && pushes() === 1) await held;
+    return Buffer.from("");
+  });
+  return release;
+};
 
 /** Advance 1 ms at a time until `reached`. Bounded. */
 const stepUntil = async (reached: () => boolean) => {
@@ -223,6 +241,57 @@ describe("session-end save — a replaced sign-in token (#14696)", () => {
     expect(JSON.stringify(spies.logWarn.mock.calls)).not.toContain(s.userId);
   });
 
+  it("10. the second wait is 4 s", async () => {
+    const s = newSave();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    gotrue.replaceTokenBefore(1, 2, 3, 4);
+    let waitStartedAt = Number.NaN;
+    spies.logWarn.mockImplementation((o: { op?: string }) => {
+      if (o.op === "git-data-mint-retry") waitStartedAt = Date.now();
+    });
+
+    const run = settle(save(s));
+    await vi.advanceTimersByTimeAsync(800);
+    expect(gotrue.links).toBe(4);
+    await vi.advanceTimersByTimeAsync(waitStartedAt + 2_999 - Date.now());
+    expect(gotrue.links).toBe(4);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(gotrue.links).toBe(5);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await run).toEqual({ status: "replicated" });
+  });
+
+  it("10. a mint that never answers costs one check, not the save", async () => {
+    const s = newSave();
+    gotrue.holdVerify(1);
+
+    const run = settle(save(s));
+    await vi.advanceTimersByTimeAsync(20_000 + PAST_ALL_WAITS_MS);
+
+    expect(await run).toEqual({ status: "replicated" });
+    expect(gotrue.links).toBe(2);
+    expect(spies.markerWrite).not.toHaveBeenCalled();
+    expect(spies.page).not.toHaveBeenCalled();
+  });
+
+  it("11. a membership lookup that never answers: refused after 10 s, with one check, the marker and one page", async () => {
+    const s = newSave();
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(fakeAbortTimeout);
+    gotrue.hung.add("is_workspace_member");
+
+    const run = track(save(s));
+    await vi.advanceTimersByTimeAsync(9_990);
+    expect(run.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(20);
+
+    expect(run.done).toBe(true);
+    expect((await run.result).error).toMatchObject({ reason: "indeterminate" });
+    expect(gotrue.membershipChecks).toBe(1);
+    expect(hasMarker(s)).toBe(true);
+    expect(spies.page).toHaveBeenCalledTimes(1);
+    expect(denyReports()).toHaveLength(1);
+  });
+
   it("11. a mint that always fails: 3 checks, then the marker, one page and one report", async () => {
     const s = newSave();
     gotrue.replaceBeforeEveryVerify = true;
@@ -243,6 +312,7 @@ describe("session-end save — a replaced sign-in token (#14696)", () => {
     ["rotation", () => gotrue.failEveryVerify(mintRateExceeded()), 1],
     ["denied_jti", () => void (gotrue.denyIssued = true), 1],
     ["over_request_rate_limit", () => gotrue.failEveryVerify(rateLimited()), 1],
+    ["over_request_rate_limit on generateLink", () => void (gotrue.linkError = rateLimited()), 1],
   ])("12. control: %s gets one check and no wait", async (_name, script, links) => {
     const s = newSave();
     script();
@@ -301,35 +371,108 @@ describe("session-end save — a replaced sign-in token (#14696)", () => {
   });
 });
 
-describe("session-end save — shutdown while saves wait (#14696)", () => {
-  it("13. marks and pages only the save whose mint had already failed, once", async () => {
-    const waiting = newSave();
-    const firstMint = newSave();
-    gotrue.replaceTokenBefore(1, 2);
-    const waitingRun = track(save(waiting));
-    await stepUntil(() => gotrue.expired === 2);
-    const releaseFirstMint = gotrue.holdVerify(3);
-    const firstMintRun = track(save(firstMint));
-    await stepUntil(() => gotrue.verifies === 3);
+describe("session-end save — the process goes down before the save is authorized (#14696)", () => {
+  it.each([
+    ["during its first mint", async () => {
+      gotrue.holdVerify(1);
+      return () => gotrue.verifies === 1;
+    }],
+    ["during the mint's own retry wait", async () => {
+      _setVerifyOtpRetryConfigForTest({ maxRetries: 3, baseDelayMs: 500 });
+      gotrue.replaceTokenBefore(1);
+      return () => gotrue.expired === 1;
+    }],
+    ["during the save's wait", async () => {
+      gotrue.replaceTokenBefore(1, 2);
+      return () => warned("git-data-mint-retry").length === 1;
+    }],
+  ])("13. %s: marked and paged once", async (_name, script) => {
+    const s = newSave();
+    const reached = await script();
+    void settle(save(s));
+    await stepUntil(reached);
+    expect(reached()).toBe(true);
 
     expect(failWaitingSavesForShutdown()).toBe(1);
-    expect(hasMarker(waiting)).toBe(true);
-    expect(hasMarker(firstMint)).toBe(false);
+    expect(hasMarker(s)).toBe(true);
     expect(spies.page).toHaveBeenCalledTimes(1);
-    expect(spies.page).toHaveBeenCalledWith({ reason: "other", phase: "session_end", userId: waiting.userId });
+    expect(spies.page).toHaveBeenCalledWith({ reason: "other", phase: "session_end", userId: s.userId });
     expect(failWaitingSavesForShutdown()).toBe(0);
-
-    // The marked save's next mint fails too: straight to the final failure, and no second page.
-    gotrue.replaceTokenBefore(4, 5);
-    await vi.advanceTimersByTimeAsync(PAST_ALL_WAITS_MS);
-    expect((await waitingRun.result).error).toMatchObject({ reason: "indeterminate" });
-    expect(gotrue.verifies).toBe(5);
     expect(spies.page).toHaveBeenCalledTimes(1);
+  });
 
-    releaseFirstMint();
+  it("13. a marked save whose next mint fails too: straight to the final failure, and no second page", async () => {
+    const s = newSave();
+    gotrue.replaceBeforeEveryVerify = true;
+    const run = track(save(s));
+    await stepUntil(() => warned("git-data-mint-retry").length === 1);
+    failWaitingSavesForShutdown();
+
+    await vi.advanceTimersByTimeAsync(1_300);
+    expect(run.done).toBe(true);
+    expect((await run.result).error).toMatchObject({ reason: "indeterminate" });
+    expect(gotrue.links).toBe(4); // 2 checks, not 3
+    expect(spies.page).toHaveBeenCalledTimes(1);
+  });
+
+  it("13. a save that is already pushing is left alone, also after a recovered mint", async () => {
+    const s = newSave();
+    gotrue.replaceTokenBefore(1, 2);
+    const releasePush = holdFirstPush();
+    const run = settle(save(s));
+    await vi.advanceTimersByTimeAsync(1_300);
+    expect(pushes()).toBe(1);
+
+    expect(failWaitingSavesForShutdown()).toBe(0);
+    expect(spies.markerWrite).not.toHaveBeenCalled();
+    expect(spies.page).not.toHaveBeenCalled();
+
+    releasePush();
     await vi.advanceTimersByTimeAsync(10);
-    expect(await firstMintRun.result).toEqual({ status: "replicated" });
-    expect(hasMarker(firstMint)).toBe(false);
+    expect(await run).toEqual({ status: "replicated" });
+  });
+
+  it("13. a settled save is forgotten", async () => {
+    const s = newSave();
+    gotrue.replaceTokenBefore(1, 2);
+    const run = settle(save(s));
+    await vi.advanceTimersByTimeAsync(PAST_ALL_WAITS_MS);
+    await run;
+    expect(failWaitingSavesForShutdown()).toBe(0);
+    expect(spies.page).not.toHaveBeenCalled();
+  });
+
+  it("13. an erased workspace is not marked, paged or counted", async () => {
+    const s = newSave();
+    gotrue.holdVerify(1);
+    void settle(save(s));
+    await stepUntil(() => gotrue.verifies === 1);
+    writeWorkspaceErasureTombstone(s.workspaceId);
+
+    expect(failWaitingSavesForShutdown()).toBe(0);
+    expect(spies.markerWrite).not.toHaveBeenCalled();
+    expect(spies.page).not.toHaveBeenCalled();
+  });
+
+  it("13. the marker survives a sibling save that finishes its push afterwards", async () => {
+    const s = newSave();
+    const releasePush = holdFirstPush();
+    const pushing = settle(save(s));
+    await vi.advanceTimersByTimeAsync(10);
+    vi.advanceTimersByTime(STALE_MS);
+    gotrue.replaceTokenBefore(2, 3);
+    const waiting = settle(save(s));
+    await stepUntil(() => warned("git-data-mint-retry").length === 1);
+    expect(failWaitingSavesForShutdown()).toBe(1);
+
+    releasePush();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await pushing).toEqual({ status: "replicated" });
+    expect(hasMarker(s)).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(PAST_ALL_WAITS_MS);
+    expect(await waiting).toEqual({ status: "replicated" });
+    expect(hasMarker(s)).toBe(false);
   });
 
   it("13. a marked save that still completes clears its marker", async () => {
@@ -406,6 +549,55 @@ describe("session-end save — workspace erased meanwhile (#14696)", () => {
     expect(warned("git-data-save-erased-workspace")).toEqual([expect.objectContaining({ at: "marker" })]);
   });
 
+  it("16b. a tombstone that appears during the wait: a good mint does not bring the store repository back", async () => {
+    const s = newSave();
+    gotrue.replaceTokenBefore(1, 2);
+
+    const run = settle(save(s));
+    await stepUntil(() => gotrue.expired === 2);
+    writeWorkspaceErasureTombstone(s.workspaceId);
+    await vi.advanceTimersByTimeAsync(PAST_ALL_WAITS_MS);
+
+    expect((await run).error).toMatchObject({ name: "GitDataAuthorizationError", reason: "not-member" });
+    expect(spies.provision).not.toHaveBeenCalled();
+    expect(pushes()).toBe(0);
+  });
+
+  // An unreadable tombstone directory (here: a file in its place) must never cost a live user a save (CLO ruling L2).
+  const breakTombstoneReads = () => {
+    const path = join(gitDataMarkerRoot(), GIT_DATA_ERASURE_TOMBSTONE_DIRNAME);
+    mkdirSync(gitDataMarkerRoot(), { recursive: true });
+    writeFileSync(path, "");
+    return () => rmSync(path);
+  };
+
+  it("16d. a tombstone read that fails at the start counts as an old tombstone: the save goes on, and it is reported", async () => {
+    const s = newSave();
+    const repair = breakTombstoneReads();
+    gotrue.replaceTokenBefore(1, 2);
+
+    const run = settle(save(s));
+    await stepUntil(() => gotrue.expired === 2);
+    repair();
+    writeWorkspaceErasureTombstone(s.workspaceId);
+    await vi.advanceTimersByTimeAsync(PAST_ALL_WAITS_MS);
+
+    expect(await run).toEqual({ status: "replicated" });
+    expect(spies.report.mock.calls.map((c) => (c[1] as { op: string }).op)).toEqual(["workspace-erasure-tombstone-read"]);
+  });
+
+  it("16d. a tombstone read that fails later does not stop the save", async () => {
+    const s = newSave();
+    gotrue.replaceTokenBefore(1, 2);
+
+    const run = settle(save(s));
+    await stepUntil(() => gotrue.expired === 2);
+    breakTombstoneReads();
+    await vi.advanceTimersByTimeAsync(PAST_ALL_WAITS_MS);
+
+    expect(await run).toEqual({ status: "replicated" });
+  });
+
   it("16c. control: a tombstone from before the save started does not stop it", async () => {
     const s = newSave();
     writeWorkspaceErasureTombstone(s.workspaceId);
@@ -415,5 +607,59 @@ describe("session-end save — workspace erased meanwhile (#14696)", () => {
 
     expect(await run).toEqual({ status: "replicated" });
     expect(pushes()).toBe(1);
+  });
+});
+
+// The first sync after a repo setup saves in the Next.js bundle's copy of this module; chats and SIGTERM run in the
+// custom server's copy.
+describe("session-end save — two copies of the module in one process (#14696)", () => {
+  const secondCopy = async () => {
+    vi.resetModules();
+    const copy = await import("@/server/git-data-replication");
+    expect(copy.replicateToGitData).not.toBe(replicateToGitData);
+    return copy;
+  };
+
+  it("22. a shutdown in one copy marks the other copy's save and stops its next wait", async () => {
+    const other = await secondCopy();
+    const s = newSave();
+    gotrue.replaceBeforeEveryVerify = true;
+    const run = track(save(s));
+    await stepUntil(() => warned("git-data-mint-retry").length === 1);
+
+    expect(other.failWaitingSavesForShutdown()).toBe(1);
+    expect(hasMarker(s)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_300);
+    expect(run.done).toBe(true);
+    expect(gotrue.links).toBe(4);
+    expect(spies.page).toHaveBeenCalledTimes(1);
+  });
+
+  it("22. a marker written by one copy survives a push that finishes in the other", async () => {
+    const other = await secondCopy();
+    const s = newSave();
+    await getFreshTenantClient(s.userId);
+    const releasePush = holdFirstPush();
+    const pushing = settle(
+      other.replicateToGitData({
+        workspacePath: "/synthetic/workspace",
+        workspaceId: s.workspaceId,
+        worktreeId: s.userId,
+        leaseGeneration: 7,
+        userId: s.userId,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(10);
+    expect(pushes()).toBe(1);
+    vi.advanceTimersByTime(STALE_MS);
+    gotrue.replaceTokenBefore(2, 3);
+    void settle(save(s));
+    await stepUntil(() => warned("git-data-mint-retry").length === 1);
+    expect(failWaitingSavesForShutdown()).toBe(1);
+
+    releasePush();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await pushing).toEqual({ status: "replicated" });
+    expect(hasMarker(s)).toBe(true);
   });
 });
