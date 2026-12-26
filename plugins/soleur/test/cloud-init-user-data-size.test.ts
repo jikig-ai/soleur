@@ -3066,7 +3066,14 @@ describe("registry host Ubuntu 26.04 image and sshd reload contract (#13777)", (
       return m?.[1] === targetPath;
     });
     if (startIdx === -1) return null;
-    const contentIdx = writeLines.findIndex((l, i) => i > startIdx && /^[ \t]+content:\s*\|/.test(l));
+    let contentIdx = -1;
+    for (let i = startIdx + 1; i < writeLines.length; i++) {
+      if (/^[ \t]*-[ \t]+/.test(writeLines[i])) break;
+      if (/^[ \t]+content:\s*\|/.test(writeLines[i])) {
+        contentIdx = i;
+        break;
+      }
+    }
     if (contentIdx === -1) return null;
     const contentKeyIndent = writeLines[contentIdx].indexOf("content:");
     const unitBody: string[] = [];
@@ -3184,8 +3191,9 @@ describe("registry host Ubuntu 26.04 image and sshd reload contract (#13777)", (
     expect(res.errors).toEqual([]);
     expect(res.ok).toBe(true);
 
-    // Mutant 1: removing `- cron` from packages: (even if `- cron` exists elsewhere) must fail.
-    const noCronPkg = src.replace(/^[ \t]*-[ \t]+cron(?:[ \t]+#.*)?$/m, "") + "\n# - cron\n";
+    // Mutant 1: removing `- cron` from packages: while placing an uncommented `- cron` in runcmd: must fail.
+    const noCronPkg = src.replace(/^[ \t]*-[ \t]+cron(?:[ \t]+#.*)?$/m, "") + "\n  - cron\n";
+    expect(noCronPkg).not.toBe(src);
     expect(checkRegistryCronAndMountOrdering(noCronPkg).ok).toBe(false);
 
     // Mutant 2: commenting out or suffix-mangling var-lib-zot.mount must fail.
@@ -3199,10 +3207,12 @@ describe("registry host Ubuntu 26.04 image and sshd reload contract (#13777)", (
       expect(checkRegistryCronAndMountOrdering(mutated).ok).toBe(false);
     }
 
-    // Mutant 3: misplacing Before=var-lib-zot.mount into [Service] must fail.
-    const wrongSection = src
-      .replace(/^[ \t]*Before=var-lib-zot\.mount\n/m, "")
-      .replace("[Service]\n", "[Service]\n      Before=var-lib-zot.mount\n");
+    // Mutant 3: moving Before=var-lib-zot.mount into registry-luks-open.service's own [Service] section must fail.
+    const wrongSection = src.replace(
+      "      Before=var-lib-zot.mount\n\n      [Service]\n",
+      "\n      [Service]\n      Before=var-lib-zot.mount\n",
+    );
+    expect(wrongSection).not.toBe(src);
     expect(checkRegistryCronAndMountOrdering(wrongSection).ok).toBe(false);
   });
 });
