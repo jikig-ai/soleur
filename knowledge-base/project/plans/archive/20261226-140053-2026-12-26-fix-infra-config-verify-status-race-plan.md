@@ -220,7 +220,7 @@ Operator-authorizes: merging PR #14729. The merge starts two production workflow
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** CTO rulings on the guard shape (D1), the post-mortem scope (D2) and the ledger clause (D3) are in `knowledge-base/project/specs/feat-one-shot-12867-infra-config-verify-race/decision-challenges.md`. No user interface, legal text, money or data processing is touched.
+**Assessment:** CTO rulings on the guard shape (D1), the post-mortem scope (D2) and the ledger clause (D3) are in `knowledge-base/project/specs/archive/20261226-140053-feat-one-shot-12867-infra-config-verify-race/decision-challenges.md`. No user interface, legal text, money or data processing is touched.
 
 ## Test Scenarios
 

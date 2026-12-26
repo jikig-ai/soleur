@@ -2,7 +2,7 @@
 
 ## Plan Phase
 
-- Plan file: knowledge-base/project/plans/2026-12-26-fix-infra-config-verify-status-race-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261226-140053-2026-12-26-fix-infra-config-verify-status-race-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-12867-infra-config-verify-race-20261226T091427Z
 
@@ -67,3 +67,5 @@ Not taken here: the `reevaluate_when` text of the two connection rows and an ADR
 - Preflight at ca07fbea52: no failure. The plan's discoverability command printed `1` in the sandbox; dev and prod use different databases; no founder-stated check exists.
 - Formatter and linter gate: PASS for both projects.
 - Technical-ruling gate: PASS after rows D4 and D6 were put in the required shape; the rulings did not change.
+- Scoped advisor check: complete for its scope, nothing blocking. Three notes, not taken: I14's proof rows ran in scratch copies only, the stub writes its path log before it drains stdin (unreachable while the variable is exported for the whole suite), and the floor equals the full count, so a future conditional row must lower it.
+- The affected gate was not run again after 45af19b4fa. Later commits change only Markdown. CI's `test` check at ready decides.

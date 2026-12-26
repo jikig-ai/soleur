@@ -1,6 +1,6 @@
 ---
 lane: cross-domain
-plan: knowledge-base/project/plans/2026-12-26-fix-infra-config-verify-status-race-plan.md
+plan: knowledge-base/project/plans/archive/20261226-140053-2026-12-26-fix-infra-config-verify-status-race-plan.md
 ---
 
 # Tasks: PR #14729
