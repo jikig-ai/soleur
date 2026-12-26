@@ -7,4 +7,4 @@
 - [x] Update `knowledge-base/operations/expenses.md` with `D7-02b` `approved-not-billing` row (`verify_by=2027-02-28`, `owner=cfo`)
 - [x] Author `knowledge-base/legal/audits/2026-12-26-d7-02b-french-counsel-retention-pack.md` (Part A outbound-sanitized + Part B internal governance & disposition intake)
 - [x] Run verification checks (expenses linter + tests, outbound hygiene & redaction, frozen-file invariance, markdownlint, `technical-ruling-gate.sh`)
-- [ ] Run multi-seat review, fix any findings, run compound, archive KB artifacts, and ship PR `#14767` through CI, merge, and postmerge
+- [x] Run multi-seat review, fix any findings, run compound, archive KB artifacts, and ship PR `#14767` through CI, merge, and postmerge
