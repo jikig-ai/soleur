@@ -32,6 +32,7 @@ const POINTER = `version https://git-lfs.github.com/spec/v1\noid sha256:${OID}\n
 const FAKE_GIT_LFS = `#!/bin/sh
 set -eu
 echo "$*" >>"$FAKE_LFS_CALLS"
+echo "askpass=[\${GIT_ASKPASS-unset}] prompt=[\${GIT_TERMINAL_PROMPT-unset}] helper=[$(git config --get-all credential.helper | tail -n 1)]" >"$FAKE_LFS_CALLS.login"
 [ "$1" = smudge ]
 pointer=$(cat)
 oid=$(printf '%s\\n' "$pointer" | sed -n 's/^oid sha256://p')
@@ -246,6 +247,19 @@ describe("lfs-get", () => {
     expect(r.stderr).toBe("lfs-get: not available in this conversation\n");
     expect(existsSync(calls())).toBe(false);
     expect(existsSync(lfsFiles())).toBe(false);
+  });
+
+  it("gives the client no way to log in again after a 401, whatever the session or the repository configures", () => {
+    const helper = "!echo username=synthetic; echo password=synthetic; :";
+    git(repo, "config", "credential.helper", helper);
+    git(repo, "config", "core.askPass", "/synthetic/askpass");
+    const r = spawnSync("sh", [SCRIPT, OID, SIZE, "png"], {
+      cwd: repo,
+      env: { ...scriptEnv({}), GIT_ASKPASS: "/synthetic/askpass", SSH_ASKPASS: "/synthetic/askpass", GIT_TERMINAL_PROMPT: "1" },
+      encoding: "utf8",
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(`${calls()}.login`, "utf8")).toBe("askpass=[] prompt=[0] helper=[]\n");
   });
 
   it.each<[string | undefined, string]>([

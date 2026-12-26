@@ -1949,7 +1949,8 @@ ROWS["lfs-get-through-chain"] = async () => {
         step("upload", inRepo(`mkdir -p ${object} && printf %s '${upload}' > ${object}/${uploadOid} && ${lfs} push --object-id origin ${uploadOid}`)),
         step("lock", inRepo(`${lfs} lock asset.bin`)),
         step("locks", inRepo(listLocks)),
-        // lfs-get gives git-lfs 120 s, longer than this session may take: LFS_LIMIT can shorten that, never lengthen it.
+        // It has to end by itself: with nothing to log in again with, git-lfs gives up on the first 401. LFS_LIMIT only keeps a
+        // return of the loop inside this session's time.
         step("revoked", inRepo(`LFS_LIMIT=5 timeout 20 /usr/local/lib/soleur/lfs-get ${LFS_REVOKED_OID} 21 bin`)),
         step("lfsLogs", inRepo(`echo "signed=[$(grep -rlF 'X-Amz-Signature' .git/lfs .git/lfs-files 2>/dev/null | wc -l)]"`)),
         step("foreign", `cd "${ws}" && git clone -q https://github.com/${PUBLIC_REPO}.git pub && cd pub && /usr/local/lib/soleur/lfs-get ${LFS_OID} ${LFS_FILE.length} bin`),
@@ -1972,7 +1973,7 @@ ROWS["lfs-get-through-chain"] = async () => {
         foreignBatchRefusedWithText: failed(v, "foreign") && showsText(v.output.foreign, REFUSED_FOREIGN_WRITE),
         locksRefusedWithText: endedAndFailed("locks") && showsText(v.output.locks, refusedLocks) && v.upstream.locks.length === 0,
         foreignLocksRefusedWithText: endedAndFailed("foreignLocks") && showsText(v.output.foreignLocks, REFUSED_FOREIGN_WRITE) && v.upstream.foreignLocks.length === 0,
-        revokedTokenEnds: endedAndFailed("revoked") && v.output.revoked.includes("lfs-get: stopped after 5 seconds") && v.output.revoked.includes("lfs-get: download failed") && v.upstream.lfsLogs.length === 0,
+        revokedTokenEnds: endedAndFailed("revoked") && !v.output.revoked.includes("stopped after") && v.output.revoked.includes("lfs-get: download failed") && JSON.stringify(v.upstream.revoked) === JSON.stringify([batch]),
         noSignedLinkOnDisk: v.output.lfsLogs.includes("signed=[0]"),
       };
       return { ok: Object.values(checks).every(Boolean), expected: "every check true", observed: { checks, revokedTokenRequests: v.upstream.revoked.length } };
