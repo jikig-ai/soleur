@@ -36,7 +36,7 @@ in the same plan and the same apply. No second apply is needed. The transcript, 
 
 **One point cannot be proven offline.** Cloudflare's reference for the `PUT` that a bump sends lists no `client_secret`
 in the answer. If the answer omits it, Terraform reports success and keeps the old secret. The wrapper therefore
-compares the secret before and after, and the runbook adds one rehearsal at `access` before #14327 binds the token.
+compares the secret before and after, and the runbook adds one rehearsal between A1 and A2.
 Until that rehearsal, the path is "unproven live".
 
 Nothing here is provisioned. This PR runs no apply and no plan against real state.
@@ -120,8 +120,8 @@ No community skill covers this. Functional discovery found only generic rotation
 | P1 | The runner token's secret can be changed by one reviewed PR and one attended apply | `token-rotation` set, `SETS`, stage and preflight arms | nothing |
 | P2 | A plan that lowers or keeps the version is not admitted as a rotation | version rule in `runner-plan-shape.sh` | nothing (case H) |
 | P3 | A rotation that changed nothing is not reported as a success | secret comparison after the apply | nothing (cases E, F) |
-| P4 | A consumer added later cannot be left out of the set unnoticed | static guard derived from `client_secret` references | Guard 1 catches it only at the attended plan |
-| P5 | The result of an apply survives a closed terminal | result file | nothing (HUP is ignored, output is lost) |
+| P4 | A reader of the secret added later is not left out of the set unnoticed | a two-row pin whose refusal text names the rule | `scan_root` and the closed `doppler_secret` set refuse a new reader today; Guard 1 refuses it at the attended plan |
+| P5 | The outcome of an apply survives a closed terminal | result file | nothing (HUP is ignored, output is lost) |
 | P6 | The mode a reviewer approved is the mode that is applied | mode comparison of the two plans | nothing |
 | P7 | A revoke never relies on a heartbeat of the previous host | `--since` in the printed commands | the automatic path already passes it |
 | P8 | An erase that lands during a purge attempt gets its own purge | next attempt inside the same instance | a repeated signed erase, by hand |
@@ -135,14 +135,18 @@ No community skill covers this. Functional discovery found only generic rotation
   row (case D), and PR review covers the rest.
 - A static "both or neither" rule: `terraform validate` enforces it.
 - Comparing the `doppler_secret` value in state: in case G the state showed the new value although Doppler refused it.
-- Following `client_secret` through locals in the static guard.
+- A static guard derived from the `client_secret` references: the closed sets already refuse a new reader (P4).
+- Printing or judging the expiry in `runner-plan-shape.sh`: the static rule on the literal runs before every plan and apply.
+- Keyed lines in the result file: the copied `say` and `die` lines already carry the slug and the outcome.
+- `rollback-access-to-none` as the repair of case E: §7.3 step 4 of the cutover runbook records that Guard 1 refuses `access`
+  on the way back up, because the five unstaged resources still exist.
 
 ### Research reconciliation
 
 | Claim in the request | Reality | Plan response |
 |---|---|---|
 | "a literal client_secret_version = 1" at A1 | fails `terraform validate` without the expiry; the default is 1 | neither attribute until the first bump, with the procedure as a comment (CTO ruling, D1) |
-| Issue text: "re-writes the runner Access client credentials to the Worker secrets" | the Worker has no runner binding; the holders are two Doppler secrets, and only one moves | two rows; the derived guard forces the third with #14327 |
+| Issue text: "re-writes the runner Access client credentials to the Worker secrets" | the Worker has no runner binding; the holders are two Doppler secrets, and only one moves | two rows; the third is a written precondition on #14327 |
 | "no new attempt ... needs a new erasure cycle" (#14460) | repeating the erase within the cycle works: the tombstone keeps `erasedAtIso` and the next instance starts later | the instance now retries by itself; the runbook row stays for the case that it gives up |
 | SHIP-3: "A briefly held state lock fails the apply" | the backend has no lock | flag added as asked, with a comment that says it is inert today |
 
@@ -153,19 +157,24 @@ Rulings by the CTO agent on 2026-12-26, recorded in
 
 - **D1.** `runner-access.tf` carries neither attribute at A1. The A1 request then equals the one that the sibling token
   `factory_staging_dispatch` already proved live. When present, both attributes are literals.
-- **D2.** The set has two `update` rows. It is admitted at `access`, `host` and `tunnel_up`, and refused at `none`.
-- **D3.** The version rule lives in `runner-plan-shape.sh`, the one script that judges both the plan and the `--apply`
-  run. It prints the expiry of the previous secret and says when it is already past. It does not refuse a past expiry,
-  because a leaked secret needs one.
+- **D2.** The set has two `update` rows, pinned literally in the static test. It is admitted at `access`, `host` and
+  `tunnel_up`, and refused at `none`.
+- **D3.** The version rule lives in `runner-plan-shape.sh`, the one script that judges both the plan and the `--apply` run.
+  The expiry is checked only as a literal in the static test. A past expiry is allowed, because a leaked secret needs one.
 - **D4.** After the apply the wrapper compares the token's secret in the state with the one in the reviewed plan. It exits 1
-  when they are equal, or when either cannot be read.
+  when they are equal, or when either cannot be read. It also exits 1 when the token is disabled or expired.
 - **D5.** Repair for F and G is another bump in a new PR. An unchanged secret after a clean first apply is case E: do not
-  bump again, and build a replace set.
+  bump again, and build a replace set. No other repair of E exists.
 - **D6.** After `acknowledged_before_erase` the instance falls through to its existing backoff and deadline.
 - **D7.** An acknowledged event for a receipt that this instance did not write carries `tenantIdHash`, the stored
   `attempts` and `receipt: "earlier"`, and nothing else.
-- **D8.** The result file is one new file per `--apply` run, never overwritten and never deleted by the script.
+- **D8.** The result file is one new file per `--apply` run, never overwritten and never deleted by the script. It holds the
+  copied `say` and `die` lines and a last `exit=<rc>` line.
 - **D9.** SHIP-3 gets `-lock-timeout=5m`. The CTO recommended cutting it; the owner's scope lists it.
+- **D12.** The rehearsal has its own PR between A1 and A2 and uses a past expiry. Case E blocks A3, because the JWT probe of A3
+  reads this pair.
+- **D13.** For a leaked secret, `POST .../rotate` under its own hold is the documented fast path, unproven live here. The bump PR
+  repairs state and Doppler afterwards.
 
 ## Implementation Phases
 
@@ -195,21 +204,22 @@ Work test-first: each phase writes its rows, sees them fail, then changes the co
 3. `runner-plan-shape.sh`, after the pair comparison and before `ADMITTED`: when the compared pairs hold
    `cloudflare_zero_trust_access_service_token.factory_runner[0]` with `update`, require that
    `.change.before.client_secret_version` and `.change.after.client_secret_version` are both numbers and that `after` is
-   the larger. Otherwise refuse and print the two numbers. Require a string in
-   `.change.after.previous_client_secret_expires_at`. Print it, and say so if it is not after now. The rule keys on the
-   address, not on the set name, so it also binds any set that later holds this row. Correct the header sentence that says
-   the script prints only addresses and verbs, and add the set to the header list.
+   the larger. Otherwise refuse and print the two numbers. The rule keys on the address, not on the set name, so it also
+   binds any set that later holds this row. Correct the header: the script prints addresses, verbs and these two version
+   numbers, never a secret. Add the set to the header list.
 4. `tests/runner-closed-sets.sh`:
    - add the set to `want_sets` and to the baseline loop;
    - derive the baseline loop's names from the JSON (every set except `steady`), so that a new set cannot miss its row;
    - static rule on the token block: `client_secret_version`, if present, is an integer literal, and
-     `previous_client_secret_expires_at`, if present, is a quoted UTC timestamp literal. A computed date would plan a
+     `previous_client_secret_expires_at`, if present, is a quoted `YYYY-MM-DDTHH:MM:SSZ` literal. A computed date would plan a
      change on every run, and `steady` would refuse every apply;
-   - static rule on the set: its addresses equal the token plus every resource of the root whose body references
-     `cloudflare_zero_trust_access_service_token.factory_runner[0].client_secret`, matched as a whole attribute name so
-     that `client_secret_version` does not count. The instance key follows from whether the resource has `count`;
-   - the mutation rows of the Guard Contract.
-5. The baseline fixture of `token-rotation` needs the two versions and the expiry. Build it from the captured row shape:
+   - a pin: `token-rotation` equals its two literal rows. The refusal text says that each new reader of the token's
+     `client_secret` joins this set, and that #14327 adds the Worker row;
+   - the mutation rows of the Guard Contract. The two new rules are one function over (root text, sets) with its own mutation
+     table, because `MUT` edits only `runner-*.tf` and `scan_root` never sees the sets. Each row asserts the message of its own
+     rule, since another rule can also be red.
+5. Neither fixture builder emits `before` or `after` today: `rcs_plan_from_set` in the closed-set test and `plan_json` in
+   `runner-scripts.test.sh` (also behind `make_plan`). Both add the captured fields to a token row with `update`:
 
    ```json
    {"address": "cloudflare_zero_trust_access_service_token.factory_runner[0]", "mode": "managed",
@@ -226,14 +236,16 @@ Work test-first: each phase writes its rows, sees them fail, then changes the co
    - `preflight`: join the `steady | revert-worker` arm, because the DNS record depends on the stage.
    - `set_creds` and `need_creds` need no edit: the stage decides the DNS token, and no Better Stack credential is needed.
      The matrix rows prove it.
-2. Add `secret_changed` and call it in the final `case "$SET"` after the signal check. It pipes
-   `factory_tf show -json` of the state into `jq`, with the reviewed `plan.json` as a second input, and prints one word:
-   `changed`, `unchanged` or `unreadable`. No value reaches a file, an argument list or the output.
-   - `changed`: say that the secret in state differs from the previous one, and that the edge has not been probed.
-   - `unchanged`: `die 1` with "the apply COMPLETED, but the client secret did not change", and the runbook section.
-   - `unreadable` (missing, null or empty on either side, or a failing `show`): `die 1` with "the apply COMPLETED, but the
-     client secret could not be checked".
-   - A signal that skips the check: the `COMPLETED` text in `cleanup` adds "the client secret was not checked".
+2. Add `check_rotated_token` and call it in the final `case "$SET"` after the signal check. It pipes
+   `factory_tf show -json` of the state into `jq`, with the path of the reviewed `plan.json` as a second input, and prints
+   words only. No value reaches a file, an argument list or the output. It gives two separate results.
+   - The secret, as one line that holds `secret=changed`, `secret=unchanged` or `secret=unreadable`. `unreadable` covers a
+     missing, null or empty value on either side and a failing `show`. For the last two words: `die 1` with "the apply
+     COMPLETED, but the client secret did not change" or "... could not be checked", and the runbook section.
+   - The token: `die 1` unless `enabled` is true and `expires_at` is after now. Compare UTC strings of the fixed form, so no
+     `jq` date function can exit 5. A missing or malformed value counts as a failure. Cloudflare disables a token that is
+     reported as leaked, and a rotation does not enable it again. The secret line is printed first, so it is never lost.
+   - A signal that skips the check: the `COMPLETED` text in `cleanup` adds `secret=not_checked` for this set.
 3. `runner-scripts.test.sh`:
    - matrix rows, one per admitted stage:
 
@@ -243,10 +255,11 @@ Work test-first: each phase writes its rows, sees them fail, then changes the co
      token-rotation tunnel_up true hetzner dns - - tunnel need
      ```
 
-   - the Terraform stub accepts `show -json` without a plan file and answers with a state fixture; it keeps refusing any
-     other form;
-   - rows: refused at `none`; planned at `access`; applied with a changed secret; `unchanged`; `unreadable`; a failing
-     state `show`; TERM during the apply; and one row that greps the whole output for the fixture secrets and finds none.
+   - the Terraform stub accepts `show -json` without a plan file and keeps refusing any other form. It serves the old state
+     until the stub apply has run and the new state after that; a state `show` does not advance the plan counter `show.n`.
+     Without this order a check that runs too early would pass;
+   - rows: refused at `none`; planned at `access`; applied with a changed secret; `unchanged`; `unreadable`; a failing state
+     `show`; token disabled; token expired; `enabled` missing; TERM during the apply.
 
 ### Phase 3: the carried wrapper items (P5, P6, P7)
 
@@ -260,35 +273,44 @@ Work test-first: each phase writes its rows, sees them fail, then changes the co
 3. **SHIP-1.** Keep the reviewed plan's `.variables.factory_dispatch_mode.value` beside `REVIEWED`, and refuse the minted
    re-plan when its value differs, before Guard 1 on the re-plan. An absent variable is a value of its own (`null`), so
    today's plans pass. Rows: `staging_sink` against `hetzner_tunnel` is refused and the new slug is revoked; set against
-   absent is refused; equal values pass.
-4. **SHIP-2.** For `--apply` only, after the argument and tree checks and before the mint, create
-   `$WORK_ROOT/result.<UTC>.<set>.<random>` with `mktemp` (mode 0600). Refuse the run if that fails. Then:
-   - print its path once;
-   - `say` and `die` also append their line to it. `tf_errors`, the server lines and every log stay out;
-   - add keyed lines: `set=`, `plan_tree=`, `started=`, `minted_slug=`, `apply=started|completed|failed`,
-     `revoke=done|pending|failed|not_needed`, `secret=changed|unchanged|unreadable|not_checked`, and `exit=<rc>` as the
-     last line of `cleanup`;
-   - a file without an `exit=` line means that the run was killed.
-   Rows: a completed host apply holds the slug, `apply=completed` and `exit=0`; a run whose stderr is closed after HUP
-   still leaves the full file; a failed apply holds `apply=failed`; a SIGKILL leaves no `exit=` line; no fixture secret
-   appears in any result file; a plan-only run creates no file; two runs leave two files.
+   absent is refused; equal values pass. The filter of `plan_json` reaches only the rows, so edit `.variables` after it, as
+   `pv_fixture` does.
+4. **SHIP-2.** For `--apply` only, create `$WORK_ROOT/result.<UTC>.<set>.<random>` with `mktemp` (mode 0600) directly before
+   `trap cleanup EXIT`, and refuse the run if that fails. Every refusal above that point exits without a file, so a file
+   without its last line always means a killed run. `RESULT_FILE=""` stands beside `say`; an empty value writes nothing.
+   - Print the path once. The first line names the set and `APP_TREE`; `apply_saved` says "apply of set <set> started <START>".
+   - `say` and `die` append their line to the file first and write stderr second. With a closed pipe the reverse order loses
+     the message. `tf_errors`, the server lines and every log stay out.
+   - `cleanup` appends `exit=<rc>` as the last line.
+   - `apply_saved` ignores PIPE together with HUP, and PIPE stays ignored to the end of the run. Otherwise a closed stderr can
+     end a rotation before its check while the file reads as a success. Check that `exit_on_signals` does not undo this.
+   Rows: a completed host apply (slug, "applied set", `exit=0`); a rotation whose stderr is a really closed pipe (the file holds
+   `secret=changed` and `exit=0`); a failed apply, asserted in the existing failed-apply row; a SIGKILL (no `exit=` line); a
+   plan-only run and an early refusal (no file); one row that greps all output and result files for the fixture secrets.
 5. **SHIP-3.** `factory_tf apply -input=false -no-color -lock-timeout=5m "$1/plan.tfplan"`, with a comment that
-   `use_lockfile = false` makes it inert today. Update the stub's exact argument check in the same commit.
+   `use_lockfile = false` makes it inert today. In the same commit the stub expects five arguments with the
+   plan in `$5`, and the `on_signal` hook reads `$5` instead of `$4`. Without that the INT and TERM rows fail.
 6. Raise `RS_MIN_CASES`, `RCS_MIN_STATIC` and `RCS_MIN_TOTAL` to the counts that the suites print at the end. The rule in
    the file is zero slack.
 
 ### Phase 4: the purge Workflow (P8)
 
 1. `worker/test/runner-purge-workflow.test.ts` first:
-   - T4: with a script of one early acknowledgement and then `ACK`, the instance ends `runner-acknowledged` with 2
-     attempts, the receipt is acknowledged, and no `runner_purge_unacknowledged` event is emitted;
-   - give-up: with an early acknowledgement and a deadline that allows no second attempt, there is one error event with
-     reason `acknowledged_before_erase` and the result is `runner-unacknowledged`;
+   - T4, both `seeded` cases: with a script of one early acknowledgement and then `ACK`, the instance ends
+     `runner-acknowledged` with 2 attempts, the receipt is acknowledged, and no `runner_purge_unacknowledged` event is emitted;
+   - give-up, both `seeded` cases: with an early acknowledgement and a deadline that allows no second attempt, there is one error
+     event with reason `acknowledged_before_erase` and the result is `runner-unacknowledged`. The receipt and event assertions
+     of the old T4 (`attempts: 1`, `storedResult: "runner-unacknowledged"`) move here;
    - early acknowledgement, then 503 until the deadline: reason `deadline_exceeded`;
-   - replay: a second run of the same instance makes no further purge call and stores the same receipt;
+   - "T4: a replay keeps the start of the acknowledged attempt" changes meaning: with `[ACK, ACK]` and a refused put, the second
+     run makes one further call (2 in total); the memoised `purge-receipt-1` reads `runner-unacknowledged` with
+     `lastAt: NOW_ISO`, and the final receipt is acknowledged with a `lastAt` after the erase;
+   - a finished instance that runs again makes no call and leaves the receipt unchanged;
    - an acknowledged receipt of the current cycle that this instance did not write: the event is exactly
-     `{ tenantIdHash, attempts: <stored>, receipt: "earlier" }`;
-   - a throw after an early acknowledgement: the final catch does not claim `instanceResult: "runner-acknowledged"`.
+     `{ tenantIdHash, attempts: 4, receipt: "earlier" }`. Seed it with `attempts: 4` from inside the purge call, after the new
+     tombstone, because `receiptOf` always says 1 and would hide the wrong count;
+   - `step.sleep("purge-backoff-1")` rejects after an early acknowledgement: the event of the final catch has no
+     `instanceResult` key.
 2. `worker/src/runner-purge-workflow.ts`:
    - the `writeReceipt` port returns `{ result, attempts, lastAt }`. `writeRunnerPurgeReceipt` already returns all three;
    - `finish` takes the step name. An acknowledged attempt `i` writes in `purge-receipt-<i>`; the final write keeps
@@ -297,9 +319,10 @@ Work test-first: each phase writes its rows, sees them fail, then changes the co
      and fall through to the existing backoff. Do not prefix that reason with `deadline_exceeded:`;
    - when `stored.lastAt !== lastAtIso`, emit the reduced event of D7;
    - header (V-2): "An acknowledged instance emits the event of the receipt as stored. An instance that gives up always
-     emits `runner_purge_unacknowledged`; `storedResult` says what the receipt reads." Add one sentence on the new attempt.
-3. `apps/factory-runner/test/worker-runner.integration.test.ts`: its `writeReceipt` double returns the three fields. The
-   assertions on `attempts` and `erasedOps` stay.
+     emits `runner_purge_unacknowledged`; `storedResult` says what the receipt reads. The final catch emits it without
+     `storedResult`. An unacknowledged receipt can be interim while the instance retries."
+3. `apps/factory-runner/test/worker-runner.integration.test.ts`: its `writeReceipt` double returns the three fields,
+   with `lastAt: r.lastAtIso`; any other value takes the "earlier" path. The assertions on `attempts` and `erasedOps` stay.
 4. Rebuild and check: `bun apps/factory-orchestrator/worker/scripts/build-worker.ts`, then the same with `--check`.
    Commit the bundle in the same commit as the source. It is not deployed by this PR.
 
@@ -307,31 +330,54 @@ Work test-first: each phase writes its rows, sees them fail, then changes the co
 
 1. `cloudflare-service-token-rotation.md`, section "Factory runner token": replace the **Rotation** bullet with the
    procedure below, and correct the sentence that `client_secret_version` is missing. State that the path is unproven live.
-   1. **Which change.** A renewal near expiry is `POST /refresh`, which keeps the secret and plans no change. A rotation
-      replaces the secret. A rotation is not proven to move `expires_at`, so read it afterwards.
-   2. **Before the PR.** Run `runner_apply steady` and apply what it lists. A merged, unapplied bump blocks every other set.
-   3. **The PR.** In one commit set `client_secret_version` to the next integer and `previous_client_secret_expires_at` to a
-      UTC literal. Choose an overlap that covers the merge, the apply and the restart of each holder. For a leaked secret use a
-      past time; whether the API takes it in the same request is unproven, so check it. Until then, §7.2 of the cutover
-      runbook (delete the token) is the proven way to end access at once.
-   4. **The apply.** `runner_apply --preflight token-rotation`, `runner_apply token-rotation`, then
-      `--apply <path>` under the authorization hold. The wrapper says `secret=changed`.
-   5. **Verify.** At `access` there is no hostname, so the state comparison is the only check. From A3 on, run
-      `runner-access-jwt-probe.sh` as well.
-   6. **Repair table.** Failed apply (F), failed Doppler write (G): bump again in a new PR; this is the engineering ruling
-      that §3.0 of the cutover runbook asks for. Clean first apply with an unchanged secret (E): do not bump again; treat the
-      Doppler pair as dying at the committed expiry; build a replace set, or use `rollback-access-to-none` and back up.
-   7. **Never:** Cloudflare's `/rotate` endpoint; removing the attributes while the token exists; lowering the version.
-      After a teardown, the PR that creates the token again starts with neither attribute.
+   1. **Which change.** A renewal near expiry is `POST .../refresh`, which keeps the secret and plans no change. A rotation
+      replaces the secret and is not proven to move `expires_at`. Expired token: refresh, then rotate. Disabled token: rotate,
+      then enable it through the API. Refresh and enable each run under their own hold; the request for enable is unverified.
+      Never remove the attributes while the token exists and never lower an applied version. After a teardown, the PR that
+      creates the token again starts with neither attribute.
+   2. **The PR.** First run `runner_apply steady` and apply what it lists; skip this for a repair, because `steady` refuses then.
+      In one commit set `client_secret_version` to the next integer and `previous_client_secret_expires_at` to a UTC literal.
+      The overlap covers the merge, the apply, the restart of each holder and one repair cycle; a repair bump may end the old
+      secret at once. A merged, unapplied bump blocks every other set, so apply it next. A bump that was never applied may be
+      reverted; the next one then uses a higher version.
+   3. **Apply and verify.** Confirm that the committed expiry is ahead, except for a leak or the rehearsal. Run
+      `runner_apply token-rotation`, then `--apply <path>` under the authorization hold. No `--preflight`: it creates a
+      disposable tunnel and project and tests nothing of a token write. From Apply B on, until the mode is committed, pass
+      `--dispatch-mode hetzner_tunnel` on both runs. Success is `secret=changed` and `exit=0`. At `access` there is no hostname,
+      so that is the only check. From A3 on, run `runner-access-jwt-probe.sh` as well.
+   4. **Leaked secret.** Under its own hold, `POST .../access/service_tokens/{token_id}/rotate` with body `{}`, the answer
+      discarded (it holds the new secret) and status 200 required. Cloudflare documents that the old secret then ends at once;
+      this is unproven live here. Then merge a bump PR that raises the version by **2** with a past expiry, because it is not
+      documented whether the endpoint moves the API's version counter. The holders fail until that apply. On any other status,
+      treat the old secret as live and go straight to the bump PR with a past expiry. Do not delete the token: no set admits the
+      create that would follow. Use §7.2 of the cutover runbook only when the host or the HMAC secret is suspected as well.
+      Outside a leak, never call `/rotate`.
+   5. **Repair table.**
+
+      | What you see | Do |
+      |---|---|
+      | a 4xx on the token | nothing rotated: fix the cause, then apply the same version |
+      | apply failed for another reason (F, G) | bump again in a new PR, same set |
+      | killed run, no `exit=` line, `secret=unreadable` or `not_checked` | "A killed run" in §3.0 of the cutover runbook, then bump again |
+      | `secret=unchanged`, and an earlier apply of this version was attempted, or a rotation has printed `changed` before | bump again |
+      | `secret=unchanged` on the first clean apply (E) | do not bump again; the stored pair ends at the committed expiry; build a replace set |
+      | `secret=changed`, token disabled or expired | the remedies of part 1 |
+
 2. `adr-344-factory-runner-tunnel-cutover.md`:
-   - §3.0: the new set in the gate list; the result file (path, keys, meaning of a missing `exit=` line, lost at reboot);
-     the "After a failed apply" paragraph points to the repair table for `token-rotation`;
-   - §3.2: a **Rehearse one rotation** step after A1, with its authorization hold and its `Gate:` (`secret=changed`);
-   - §5: Apply B requires that rehearsal, and the PR of #14327 adds the Worker row to `token-rotation`;
+   - §3.0: the new set in the gate list; the result file (path, contents, meaning of a missing `exit=` line, lost at reboot or
+     when the last login session ends); the "After a failed apply" paragraph points to the repair table for `token-rotation`;
+   - §3 table and §3.2: a **Rehearsal** row between A1 and A2, with its own PR (version 2 and a past expiry), applied before the
+     A2 PR merges, because no set admits both changes at once. Its `Gate:` is `secret=changed` and `exit=0`. Case E blocks A3,
+     not A2. If the API refuses the past expiry, bump again with a near one and record that `/rotate` is the only immediate
+     way to end the old secret. Correct the count of bring-up PRs in the same section;
+   - §5: Apply B requires the rehearsal, and the PR of #14327 adds the Worker row to `token-rotation`;
    - §6 item 6 (V-3): use an unused `tenant-staging-dr-*` tenant; read the receipt and note its `lastAt` before the second
      erase; the #14327 drill variant (tooling (iv)) provides the commands that read the R2 object and send one signed erase;
-   - "Diagnosis" step 2: `acknowledged_before_erase` now means that the instance also had no later acknowledged attempt
-     before it gave up. The remedy, a repeated signed erase, stays. Add `receipt: "earlier"`.
+   - §7.2 step 3: note that a deleted token leaves a create that no set admits;
+   - "Diagnosis" step 2: `acknowledged_before_erase` now means that the instance reached its deadline directly after such an
+     attempt. `deadline_exceeded` now means "without an acknowledgement that covers the current erase", which can follow an early
+     acknowledgement. The remedy for both is a repeated signed erase, until the reschedule cap (`reschedule_cap_exhausted`).
+     Add `receipt: "earlier"`.
 3. `ADR-352`: correct the V-1 sentence in the 2026-12-25 addendum, and add an addendum of 2026-12-26 (below).
 4. `runner-access.tf` header, `main.tf` and other comments that list the sets: read each and add the set where the list
    claims to be complete.
@@ -344,7 +390,9 @@ Work test-first: each phase writes its rows, sees them fail, then changes the co
    Terraform version of each result. CI runs the full battery with 1.10.5.
 2. Run `terraform validate` with the bumped form (version 2 and an expiry) in a scratch copy, not in the tree.
 3. Push, keep the draft, run the review. Review seats run no `gh`, `doppler` or `ssh`.
-4. Post to #14501 and #14460 which items landed, and to #14327 the two preconditions (rehearsal, Worker row). For SHIP-3
+4. Post to #14501 and #14460 which items landed, and to #14327 the preconditions: the rehearsal; the Worker
+   row in `token-rotation`; `runner-plan-shape.sh` refuses a changed `FACTORY_DISPATCH_MODE` binding in every named set that is
+   not a mode flip (`callback-rotation` already has a Worker row); the stranded create after §7.2 step 3. For SHIP-3
    say that no lock exists on this backend today.
 5. Apply the merge gate.
 
@@ -443,11 +491,14 @@ error_reporting:
 
 failure_modes:
   - mode: "a rotation applies and the secret did not change (cases E, F)"
-    detection: "secret comparison after the apply; result file line secret=unchanged"
+    detection: "secret comparison after the apply; result file line with secret=unchanged"
     alert_route: "exit code 1 to the attending session"
   - mode: "the token rotated and the Doppler write failed (case G)"
-    detection: "terraform apply fails; result file line apply=failed"
+    detection: "terraform apply fails; the result file holds the failure text and exit=1"
     alert_route: "exit code 1 to the attending session; repair table in the rotation runbook"
+  - mode: "the token is disabled or expired although the secret changed"
+    detection: "enabled and expires_at from the state after the apply"
+    alert_route: "exit code 1 to the attending session"
   - mode: "the terminal closes during an apply"
     detection: "result file; a missing exit= line means the run was killed"
     alert_route: "read by the next session from the work directory"
@@ -500,12 +551,14 @@ in_transit:
 ### ADR
 
 Amend ADR-352 (no new ADR). Addendum 2026-12-26 (#14450) records: the `token-rotation` set, its stages and its version
-rule; the check after the apply and why success alone is not evidence; the evidence limits and the rehearsal before
-#14327; the replace set as the rejected alternative with its trigger; the result file (D8); the new purge attempt (D6) as
-an amendment of A10. In the 2026-12-25 addendum, the V-1 sentence becomes: "An acknowledgement of a purge that started
-before the current erase is never stored as an acknowledgement. Unless the receipt of the current cycle is already
-acknowledged, the instance purges again within its deadline; the event has reason `acknowledged_before_erase` if it gives
-up there." The last clause differs from the issue's text because D6 changes the behaviour.
+rule; the check after the apply and why success alone is not evidence; the evidence limits and the rehearsal; the replace
+set as the rejected alternative with its trigger; the result file (D8); the new purge attempt (D6) as an amendment of A10.
+In the 2026-12-25 addendum, the V-1 sentence becomes: "An acknowledgement of a purge that started
+before the erase that the receipt write reads is not stored as an acknowledgement. Unless the receipt of the current cycle is
+already acknowledged, the instance purges again within its deadline. The event has reason `acknowledged_before_erase` if the
+instance reaches the deadline directly after such an attempt; later failures give their own reason. An erase that lands after
+the tombstone read is not covered: compare `lastAt` with `erasedAtIso`." It differs from the issue's text because D6 changes the
+behaviour, and because the store has that small window today.
 
 ### C4 views
 
@@ -530,67 +583,65 @@ out of scope; its boundary is the reviewed PR and the attended apply.
 set, and the token's secret version rises.
 
 **Assembly.** Every non-no-op row of `resource_changes` in the saved plan, compared by address and actions with one set of
-`runner-expected-sets.json`, plus the version and expiry of the token row. The single chokepoint is
-`runner-plan-shape.sh`, which `runner-apply.sh` calls on the plan run, on `--apply` and on a minted re-plan.
+`runner-expected-sets.json`, plus the two versions of the token row. The single chokepoint is `runner-plan-shape.sh`, which
+`runner-apply.sh` calls on the plan run, on `--apply` and on a minted re-plan. The existing rows G1m2b, G1m3, G1m7 and G1s2
+prove the pair comparison itself; the rows below cover what is new.
 
 **Mutation matrix:**
 
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | drop the Doppler row (cases D and G) | RED |
-| 2 | add a third update, `doppler_secret.runner_worker_access_client_id[0]` | RED |
-| 3 | version 2 to 1 with both rows present (case H) | RED |
-| 4 | version 2 to 2 with both rows present | RED |
-| 5 | version missing or a string on either side | RED |
-| 6 | expiry missing or null after the change | RED |
-| 7 | token row as `["create","delete"]` | RED |
-| 8 | own dispatch: every row is `no-op`, so zero pairs are compared | RED |
-| 9 | the same rotation plan judged as `steady` | RED |
-| 10 | must pass, not the canonical row: version 2 to 4, expiry in the past, extra computed keys, reversed row order | PASS |
-| 11 | harness: a sandbox copy of the script without the version rule admits row 3, so the row's fixture separates the two | RED |
+| 2 | version 2 to 1 with both rows present (case H) | RED |
+| 3 | version 2 to 2 with both rows present | RED |
+| 4 | version missing or a string on either side | RED |
+| 5 | own dispatch: every row is `no-op`, so zero pairs are compared | RED |
+| 6 | must pass, not the canonical row: version 2 to 4, extra computed keys, reversed row order | PASS |
 
 ### Guard 2 — static rules in `tests/runner-closed-sets.sh`
 
-**Property.** The committed set names every resource that reads the token's client secret, and the rotation attributes are
-literals.
+**Property.** The committed set holds its two literal rows, and the rotation attributes are literals.
 
-**Assembly.** All resource blocks of all `*.tf` files of the root, with comments stripped, read by the parser that the file
-already uses; the `token-rotation` rows of the JSON; the token block's two attributes. References through a local are
-not followed; Guard 1 refuses such a plan at the attended run.
+**Assembly.** The `token-rotation` rows of the JSON; the two attributes in the body of the token block, with comments stripped by
+the parser that the file already uses. A new reader of the secret is refused by the existing rules `scan_root` and the closed
+`doppler_secret` set.
 
 **Mutation matrix:**
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | a `secret_text` binding in `worker.tf` references `client_secret` and the set is unchanged | RED |
-| 2 | a second `doppler_secret` with `count` references it after a compliant first | RED |
-| 3 | the set loses its Doppler row | RED |
-| 4 | the set gains `doppler_secret.runner_worker_access_client_id[0]`, which reads only `client_id` | RED |
-| 5 | `previous_client_secret_expires_at = timeadd(timestamp(), "24h")` | RED |
-| 6 | `client_secret_version = var.runner_secret_generation` | RED |
-| 7 | own dispatch: the reference pattern matches nothing (token renamed), so the derived set is only the token | RED |
-| 8 | must pass, not the canonical tree: version 3 with a UTC literal, and a comment that names `client_secret` | PASS |
-| 9 | harness: a set in the JSON without a baseline row in R5 | RED |
+| 1 | the set loses its Doppler row | RED |
+| 2 | the set gains `doppler_secret.runner_worker_access_client_id[0]` | RED |
+| 3 | `previous_client_secret_expires_at = timeadd(timestamp(), "24h")` | RED |
+| 4 | the expiry is a quoted date with an offset | RED |
+| 5 | `client_secret_version = var.runner_secret_generation` | RED |
+| 6 | own dispatch: the token block is not found (renamed), so no attribute is read | RED |
+| 7 | must pass, not the canonical tree: version 3 with a UTC literal, and a comment that names `timestamp()` | PASS |
 
-### Guard 3 — the secret comparison after the apply
+The derived baseline loop also asserts that it ran one baseline for each name in `want_sets` except `steady`.
+
+### Guard 3 — the check after the apply
 
 **Property.** `runner-apply.sh token-rotation --apply` exits 0 only if the token's client secret in the state after the
-apply differs from the one before it.
+apply differs from the one before it, and the token is enabled and not expired.
 
-**Assembly.** The reviewed plan's `.change.before.client_secret` of the token row; the state's `client_secret` read by
-`factory_tf show -json` after the apply; the one `case "$SET"` arm after `apply_saved`; the signal exit before it.
+**Assembly.** The reviewed plan's `.change.before.client_secret` of the token row; `client_secret`, `enabled` and `expires_at` of
+the same address in the state, read by `factory_tf show -json` after the apply; the one `case "$SET"` arm after `apply_saved`;
+the signal exit before it.
 
 **Mutation matrix:**
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | the state fixture keeps the old secret (cases E and F) | RED |
-| 2 | the state fixture has no `client_secret`, or an empty one | RED |
+| 1 | the state keeps the old secret (cases E and F) | RED |
+| 2 | the state has no `client_secret`, or an empty one | RED |
 | 3 | the state `show` fails | RED |
-| 4 | own dispatch: the arm for `token-rotation` is removed, so the check never runs | RED |
-| 5 | the check moves before `apply_saved`, so it reads the state before the change | RED |
+| 4 | own dispatch: the arm for `token-rotation` is removed, so the check never runs and row 1 exits 0 | RED |
+| 5 | the check moves before `apply_saved`: the stub still serves the old state, so a good rotation fails | RED |
 | 6 | a second token in the state (`factory_staging_dispatch`) has a changed secret and the runner token does not | RED |
-| 7 | must pass: a changed secret, with other resources in the state in another order | PASS |
+| 7 | changed secret, `enabled` false or missing | RED |
+| 8 | changed secret, `expires_at` in the past or malformed | RED |
+| 9 | must pass: a changed secret, with other resources in the state in another order | PASS |
 
 ### Guard 4 — the dispatch mode of the minted re-plan
 
@@ -605,9 +656,8 @@ apply differs from the one before it.
 |---|---|---|
 | 1 | reviewed `staging_sink`, re-plan `hetzner_tunnel` | RED |
 | 2 | reviewed value set, re-plan without the variable | RED |
-| 3 | own dispatch: the comparison is deleted and the change lists are equal | RED |
+| 3 | own dispatch: the comparison is deleted, and row 1 with equal change lists is applied | RED |
 | 4 | must pass: the variable is absent in both plans (today) | PASS |
-| 5 | must pass: `hetzner_tunnel` in both | PASS |
 
 ## Alternative Approaches Considered
 
@@ -645,7 +695,7 @@ apply differs from the one before it.
 | Version rule in `runner-plan-shape.sh` | — | inferred — justification: case H plans the same pairs as a rotation, so the set alone would admit a version decrease |
 | Phase 2, `runner-apply.sh`, `runner-scripts.test.sh` | ask 2 and ask 5 | asked |
 | Rehearsal step in the cutover runbook | ask 5 | asked |
-| Derived static set guard | "for example whether client_id or a Worker binding also moves" | asked |
+| Static pin of the set's rows | "for example whether client_id or a Worker binding also moves" | asked |
 | Baseline loop derived from the JSON | — | inferred — justification: the list is hard-coded, so a new set misses its Guard 1 baseline without a red row |
 | Phase 3, `mint-runner-read-token.sh` text | ask 9 ("Review the texts of `mint-runner-read-token.sh` with them" in the issue) | asked |
 | Phase 4, the purge Workflow, its test, the bundle | asks 7 and 8 | asked |
@@ -663,23 +713,24 @@ apply differs from the one before it.
 
 ### Pre-merge (PR)
 
-- [ ] AC1. `runner-expected-sets.json` holds `token-rotation` with exactly the two update rows, and Guard 1 rows 1 to 11 and
-      Guard 2 rows 1 to 9 behave as the matrices say in `main.test.sh`.
+- [ ] AC1. `runner-expected-sets.json` holds `token-rotation` with exactly the two update rows, and Guard 1 rows 1 to 6 and
+      Guard 2 rows 1 to 7 behave as the matrices say in `main.test.sh`.
 - [ ] AC2. `runner-access.tf` sets neither `client_secret_version` nor `previous_client_secret_expires_at`; its comment
       names both and the procedure.
 - [ ] AC3. `runner-apply.sh token-rotation` is refused at stage `none` and planned at `access`, `host` and `tunnel_up`
       with exactly the credentials of its matrix rows.
-- [ ] AC4. Guard 3 rows 1 to 7 behave as stated, and no fixture secret appears in any output or result file.
+- [ ] AC4. Guard 3 rows 1 to 9 behave as stated, and no fixture secret appears in any output or result file.
 - [ ] AC5. AS-19: both `pending revoke` texts carry a `--since` with the apply start (`since_ok` rows).
 - [ ] AC6. TDE-2: the changed row goes red when `START="$(utc_now)"` is deleted from a sandbox copy, and the number of
       rows that it contributes is unchanged.
-- [ ] AC7. SHIP-1: Guard 4 rows 1 to 5 behave as stated; rows 1 and 2 revoke the new slug.
-- [ ] AC8. SHIP-2: the six result-file rows of Phase 3 item 4 pass.
+- [ ] AC7. SHIP-1: Guard 4 rows 1 to 4 behave as stated; rows 1 and 2 revoke the new slug.
+- [ ] AC8. SHIP-2: the result-file rows of Phase 3 item 4 pass, the closed-pipe row included.
 - [ ] AC9. SHIP-3: the apply call carries `-lock-timeout=5m` before the plan path, with the comment on `use_lockfile`.
 - [ ] AC10. The purge tests of Phase 4 item 1 pass, and `build-worker.ts --check` exits 0 on the committed bundle.
 - [ ] AC11. V-1, V-2 and V-3 are in the ADR, the source header and the runbook.
-- [ ] AC12. The rotation runbook holds the seven parts of Phase 5 item 1, says "unproven live", and no longer says that no
-      in-place path exists. The cutover runbook holds the rehearsal with its hold and the two Apply B preconditions.
+- [ ] AC12. The rotation runbook holds the five parts of Phase 5 item 1, says "unproven live", and no longer says that no
+      in-place path exists. The cutover runbook holds the rehearsal row with its hold and gate,
+      and the Apply B preconditions.
 - [ ] AC13. `RS_MIN_CASES`, `RCS_MIN_STATIC` and `RCS_MIN_TOTAL` equal the counts that the final runs print.
 - [ ] AC14. CI is green with Terraform 1.10.5. The PR body has `Closes #14450`, `Ref #14460`, `Ref #14501`, `Ref #14503`.
 - [ ] AC15. PR #14706 is merged and `main` is merged into this branch before the PR is marked ready.
@@ -692,10 +743,10 @@ No apply follows from this merge. The rehearsal belongs to the A1 session under 
 
 ## Test Scenarios
 
-- Given stage `access` and a merged bump to version 2, when the plan runs, then the set is admitted and the expiry printed.
+- Given stage `access` and a merged bump to version 2, when the plan runs, then the set is admitted.
 - Given a merged removal of the attributes after version 2, when the plan runs, then it is refused with "2" and "1".
 - Given an apply that succeeds and a state that keeps the old secret, when the wrapper ends, then it exits 1, says
-  COMPLETED, and the result file reads `secret=unchanged`.
+  COMPLETED, and the result file holds `secret=unchanged` and `exit=1`.
 - Given a host apply with a closed terminal, when it ends, then the result file names the new slug and the exit code.
 - Given an erase that lands while a purge attempt is on the wire, when that attempt is acknowledged, then the instance
   purges again and the stored receipt is acknowledged with a `lastAt` after the erase.
@@ -704,12 +755,14 @@ No apply follows from this merge. The rehearsal belongs to the A1 session under 
 
 | Risk | Answer |
 |---|---|
-| The real `PUT` returns no `client_secret` (case E) | exit 1 from the comparison; rehearsal at `access`; replace set as the next step |
+| The real `PUT` returns no `client_secret` (case E) | exit 1 from the comparison; rehearsal before A2; replace set as the next step |
+| The rehearsal's past expiry ends the old secret and case E leaves no valid pair | nothing uses the pair before A3; E blocks A3 |
+| An erase lands between the tombstone read and the receipt put | existing window of the store, stated in V-1 and in the ADR; not closed here |
 | The suite grows while its duration row is a floor row | merge gate on #14706; the new rows reuse the existing stubs |
-| A merged bump blocks other sets | runbook: `steady` first, then the bump, applied at once |
+| A merged bump blocks other sets | runbook: `steady` first, then the bump, applied at once; an unapplied bump may be reverted |
 | The new purge attempt loops | it uses the existing backoff and deadline; results and start times are memoised |
 | `say` writes a secret into the result file | `say` never prints a value today; one row greps every result file for every fixture secret |
-| The result file vanishes with the tmpfs | stated in the runbook; `mint-runner-read-token.sh --count` stays the fallback |
+| The result file vanishes with the login session | stated in the runbook; `mint-runner-read-token.sh --count` stays the fallback |
 
 ## Out of Scope
 
