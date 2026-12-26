@@ -178,7 +178,10 @@ write_files:
       # Ordered after systemd-remount-fs so ensure_mount's /etc/fstab rewrite and mkdir -p
       # cannot land on a still-read-only root on boot >=2 (#10217).
       After=systemd-remount-fs.service
-      Before=inngest-redis.service local-fs.target
+      # Ordered before mnt-data.mount too: fstab `nofail` omits Before=local-fs.target on the
+      # generated mount unit, so without this PID 1 can race mnt-data.mount against ensure_mount()
+      # in both directions as soon as luksOpen brings up /dev/mapper/inngest-redis (Ref #13777).
+      Before=inngest-redis.service local-fs.target mnt-data.mount
       # SKIP-VS-FAIL (#9939). Both EnvironmentFile= paths are runcmd writes late in first boot:
       # /etc/default/inngest-doppler before the LUKS stage and /etc/default/inngest-luks inside
       # it. A stage abort — or any pull-in before those writes — must SKIP this unit (one
@@ -297,7 +300,7 @@ write_files:
       # mountpoint to be mounted FROM $1 (source-congruent, checked through findmnt+readlink -f
       # like the stage's mounted_from): a stale generated mnt-*.mount can hold a wrong-source
       # mount — a mountpoint match alone is not convergence, so that state is umounted and
-      # converged here, never no-op'd (this unit is Before=local-fs.target; nothing holds it).
+      # converged here, never no-op'd (this unit is Before=local-fs.target mnt-data.mount; nothing holds it).
       # Otherwise write the fstab line with the stage's fstab_set semantics (replace the
       # mountpoint's lines, assert exactly one) installed ATOMICALLY via same-dir rename — a
       # mid-write death must never leave /etc/fstab truncated (inngest-luks-cutover.sh
@@ -345,8 +348,19 @@ write_files:
         systemctl daemon-reload || fail reopen_fstab 1 n/a "daemon-reload after the fstab install failed"
         if [ "$_em_mount" -eq 1 ]; then
           mkdir -p "$2" || fail reopen_mount 1 n/a "mkdir -p $2 failed"
-          mount "$2" || fail reopen_mount 1 n/a "mount $2 failed"
-          emit reopen_mount 0 n/a "$1 mounted at $2 via fstab"
+          _em_rc=0; mount "$2" || _em_rc=$?
+          if [ "$_em_rc" -eq 0 ]; then
+            emit reopen_mount 0 n/a "$1 mounted at $2 via fstab"
+          else
+            _em_src="$(findmnt -no SOURCE "$2" 2>/dev/null | tail -1)" || _em_src=""
+            _em_rs="$(readlink -f -- "$_em_src" 2>/dev/null)" || _em_rs=""
+            _em_rw="$(readlink -f -- "$1" 2>/dev/null)" || _em_rw=""
+            if [ "$_em_rc" -eq 32 ] && mountpoint -q "$2" && [ -n "$_em_src" ] && [ -z "$${_em_src##/*}" ] && [ -n "$_em_rs" ] && [ -n "$_em_rw" ] && [ "$_em_rs" = "$_em_rw" ] && [ -w "$2" ]; then
+              emit reopen_mount 0 n/a "$1 already mounted at $2 (raced)"
+            else
+              fail reopen_mount "$_em_rc" n/a "mount $2 failed rc=$_em_rc top=$${_em_src:-unmounted}"
+            fi
+          fi
         else
           emit reopen_mount 0 n/a "$1 already mounted at $2 — fstab line healed"
         fi
