@@ -48,5 +48,6 @@ run_health_dir: .soleur/runs/feat-one-shot-14586-preflight-dr2-staleness-2026122
 - Panel of 7 seats on `f8b6950ff2`: 1 P1 (raised by four seats: jump use between the live boot and its first arm run read `ok`), 7 other P2, the rest P3.
 - All fixed in this PR except the two pre-existing gaps ruled to #14586 (web-2 replace, cancelled bastion replace).
 - Fix round 1 (5 seats on `3425084d47`): the first P1 closed; 1 new P1 (a bastion reboot in the last hour was not seen) and 5 more P2, all fixed. Left as they are, all needing a malformed GitHub answer: a repeated jobs page, a short runs list.
-- Fix round 2 (the same 5 seats on `ba2721f5cd`): every earlier finding closed, no P1; 1 P2 (test stub) and 1 P3 (check order) fixed.
+- Fix round 2 (the same 5 seats on `ba2721f5cd`): every earlier finding closed, no P1; 1 P2 (test stub) and 1 P3 (check order) fixed; 1 P3 (`it_jlog_flowing` after a reboot) recorded on #14586.
+- Verification pass (1 seat on `28a78a72a5`): no P1 or P2. 2 P3 recorded on #14586 instead of fixed, because a fix after this pass needs another panel: the wording for a cancelled waiting run, and a reader test row for a newest start line.
 - cto_spawns=2 is the cap; no further CTO spawn in this run.
