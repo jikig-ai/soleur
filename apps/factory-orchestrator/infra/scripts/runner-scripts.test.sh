@@ -137,6 +137,8 @@ for a in "\$@"; do
 done
 exec /usr/bin/git "\$@"
 EOF
+# mktemp for the wrapper: fails for the result file only, when $T/state/mktemp.fail exists.
+printf '#!/bin/bash\ncase "$*" in */result.*) [ ! -f "%s" ] || exit 1 ;; esac\nexec /usr/bin/mktemp "$@"\n' "$T/state/mktemp.fail" >"$T/recbin/mktemp"
 chmod +x "$T/recbin"/*
 
 # --- stubs ---------------------------------------------------------------------------------------------------
@@ -233,12 +235,16 @@ case "\$1" in
     done
     echo 'Plan: synthetic' ;;
   show)
-    [ "\$2" = -json ] && [ -f "\$3" ] || exit 64
+    if [ "\$#|\$2" = '2|-json' ]; then # the state: the old one until an apply has completed, so a check that runs too early sees it
+      f="$T/tf/state.old.json"; [ ! -f "$T/state/applied.log" ] || f="$T/tf/state.new.json"
+      cat "\$f"; exit
+    fi
+    [ "\$#|\$2" = '3|-json' ] && [ -f "\$3" ] || exit 64
     n="\$(cat "$T/state/show.n" 2>/dev/null || echo 0)"; n=\$((n + 1)); echo "\$n" >"$T/state/show.n"
     f="$T/tf/show.json"; [ ! -f "$T/tf/show.\$n.json" ] || f="$T/tf/show.\$n.json"
     jq -s '.[1] + {variables: (.[0] + (.[1].variables // {}))}' "\$3" "\$f" ;;
   apply)
-    [ "\$#|\$2|\$3" = '4|-input=false|-no-color' ] && [ -f "\$4" ] && [[ "\$4" == "$T/xdg/factory-runner-apply/plan."*/plan.tfplan ]] \\
+    [ "\$#|\$2|\$3|\$4" = '5|-input=false|-no-color|-lock-timeout=5m' ] && [ -f "\$5" ] && [[ "\$5" == "$T/xdg/factory-runner-apply/plan."*/plan.tfplan ]] \\
       || { echo "terraform stub: apply takes exactly one saved plan" >&2; exit 64; }
     if [ -f "$T/state/apply.fail" ]; then
       printf 'Error: synthetic apply failure\n\n  with hcloud_server.factory_runner[0],\n  on runner-host.tf line 1\n\nsynthetic detail: no capacity\n'; exit 1
@@ -254,11 +260,17 @@ EOF
 chmod +x "$STUB"/*
 
 reset_state() { rm -rf "$T/state" "$T/tf"; mkdir -p "$T/state" "$T/tf"; : >"$T/state/argv.log"; : >"$T/state/requests.log"; : >"$T/state/order.log"; }
+# What provider 5.30.0 plans for a version bump of the runner's Access token (captured 2026-12-26, item-3-evidence.md of #14450).
+RUNNER_TOKEN='cloudflare_zero_trust_access_service_token.factory_runner[0]'
+BUMP='{before: {client_secret_version: 1, previous_client_secret_expires_at: null, client_secret: "FAKE-SECRET-1"},
+  after: {client_secret_version: 2, previous_client_secret_expires_at: "2027-11-01T00:00:00Z"},
+  after_unknown: {client_secret: true, enabled: true, expires_at: true}}'
 plan_json() { # $1 set, [$2 jq filter], [$3 read-token value] - a synthesized show -json for that set
   # The stub adds every other variable from the plan file; the read token is the fixture's own.
   jq --arg s "$1" --arg tok "${3:-UNMINTED}" "{format_version: \"1.2\", terraform_version: \"1.17.3\",
     variables: {runner_doppler_read_token: {value: \$tok}},
-    resource_changes: ([.sets[\$s][] | {address, mode: \"managed\", change: {actions}}] | ${2:-.})}" "$INFRA_DIR/runner-expected-sets.json"
+    resource_changes: ([.sets[\$s][] | {address, mode: \"managed\", change: {actions}}
+      | if .address == \"$RUNNER_TOKEN\" and .change.actions == [\"update\"] then .change += $BUMP else . end] | ${2:-.})}" "$INFRA_DIR/runner-expected-sets.json"
 }
 
 # =========================== mint-runner-read-token.sh ===========================
@@ -343,8 +355,8 @@ check "mint: --revoke-others with a slug not on the config revokes nothing" "[ $
 
 # =========================== runner-apply.sh ===========================
 APPLY="$SB/scripts/runner-apply.sh"
-# A suite started in the background can inherit an ignored SIGINT, which no trap can undo.
-apply_env=(env --default-signal=HUP,INT,TERM XDG_RUNTIME_DIR="$T/xdg" HOME="$T" CF_FACTORY_API_TOKEN="$SYN_CF_TOKEN" DOPPLER_TOKEN_TF="$SYN_TF_TOKEN"
+# A suite started in the background can inherit an ignored SIGINT or SIGPIPE, which no trap can undo.
+apply_env=(env --default-signal=HUP,INT,TERM,PIPE XDG_RUNTIME_DIR="$T/xdg" HOME="$T" CF_FACTORY_API_TOKEN="$SYN_CF_TOKEN" DOPPLER_TOKEN_TF="$SYN_TF_TOKEN"
   TF_STATE_AWS_ACCESS_KEY_ID=SYNTHETICAKID TF_STATE_AWS_SECRET_ACCESS_KEY=SYNTHETICsecretAccessKey000
   HCLOUD_TOKEN_FACTORY="$SYN_HCLOUD_TOKEN" CF_API_TOKEN_DNS_EDIT="$SYN_DNS_TOKEN" BETTERSTACK_API_TOKEN="$SYN_BS_TOKEN"
   BETTERSTACK_QUERY_HOST=eu-central-1a-connect.betterstackdata.com BETTERSTACK_QUERY_USERNAME=u BETTERSTACK_QUERY_PASSWORD=SYNTHETICpw
@@ -628,9 +640,31 @@ make_plan() { # <set> [<fixture filter>]: a reviewed plan for the set; PLANFILE 
   reset_state; pf_routes 1 tunnel
   plan_json "$1" "${2:-.}" >"$T/tf/show.json"
 }
-run_apply() { # <args...>: sets rc and out
+run_apply() { # <args...>: sets rc and out, and leaves only the result file of this run
+  rm -f "$RESULTS"/result.*
   rc=0; out="$("${apply_env[@]}" bash "$APPLY" "$@" 2>&1)" || rc=$?
+  collect
   [ -z "${RST_DEBUG:-}" ] || printf '%s\n' "$out" >&2
+}
+RESULTS="$T/xdg/factory-runner-apply"
+collect() { { printf '%s\n' "$out"; cat "$RESULTS"/result.* 2>/dev/null; } >>"$T/collected.log"; } # everything a run told someone
+results() { find "$RESULTS" -maxdepth 1 -name 'result.*' 2>/dev/null | wc -l; }
+recorded() { grep -qF -- "$1" "$RESULTS"/result.* 2>/dev/null; }
+ended() { [ "$(results)" -eq 1 ] && [ "$(tail -n 1 "$RESULTS"/result.*)" = "exit=$1" ]; } # <code>: one result file with that last line
+run_piped() { # <args...>: run_apply with stderr on a pipe whose reader ends when a hook runs $CLOSE_PIPE
+  rm -f "$RESULTS"/result.* "$T/fifo"; mkfifo "$T/fifo"
+  { while [ ! -e "$T/state/pipe.close" ]; do IFS= read -r -t 0.1 line && printf '%s\n' "$line"; done; exec <&-; : >"$T/state/pipe.closed"; } <"$T/fifo" >"$T/state/piped" &
+  rc=0; "${apply_env[@]}" bash "$APPLY" "$@" 2>"$T/fifo" || rc=$?
+  : >"$T/state/pipe.close"; wait "$!"
+  out="$(cat "$T/state/piped")"; collect
+}
+CLOSE_PIPE=": >'$T/state/pipe.close'; for i in {1..100}; do [ ! -e '$T/state/pipe.closed' ] || break; sleep 0.1; done"
+edited_copy() { # <sed expression>: the wrapper with one edit beside copies of the other scripts, where the tree check does not look; COPY names it
+  rm -rf "$SB/.terraform"; mkdir -p "$SB/.terraform/lib"
+  cp "$SB/scripts"/*.sh "$SB/.terraform/"; cp "$SB/scripts/lib/runner-http.sh" "$SB/.terraform/lib/"
+  COPY="$SB/.terraform/runner-apply.sh"
+  sed -i "$1" "$COPY"
+  ! cmp -s "$SB/scripts/runner-apply.sh" "$COPY" || bad "edited_copy: the edit missed: $1"
 }
 refused() { # <needle>: the last run_apply exited 1 with that text
   [ "$rc" -eq 1 ] && grep -qF -- "$1" <<<"$out"
@@ -803,6 +837,9 @@ tunnel_up tunnel_up true hetzner dns - - tunnel need
 rollback-tunnel_up-to-host host true hetzner dns - - tunnel need
 rollback-host-to-access access true hetzner dns pause - tunnel need
 rollback-access-to-none none true hetzner - - - absent need
+token-rotation access true hetzner - - - absent need
+token-rotation host true hetzner dns - - tunnel need
+token-rotation tunnel_up true hetzner dns - - tunnel need
 steady none false - - - - absent skip
 steady none true hetzner - - - absent skip
 steady access true hetzner - - - absent need
@@ -991,11 +1028,14 @@ rc=0; out="$("${apply_env[@]}" BETTERSTACK_API_TOKEN= bash "$APPLY" host-replace
 check "matrix: host-replace --apply without BETTERSTACK_API_TOKEN is refused by name before terraform" "[ $rc -eq 10 ] && grep -qF 'no-credential (BETTERSTACK_API_TOKEN)' <<<\"\$out\" && [ ! -s '$T/state/order.log' ]"
 echo 1 >"$T/state/window.rc"
 run_apply host --apply "$PLANFILE"
+check "result file: a refusal before the run is armed leaves none" "[ $rc -eq 1 ] && [ \$(results) -eq 0 ]"
 check "window: a failing window stops --apply before show and the mint" "refused 'the static window' && ! grep -qE '^(show|http)' '$T/state/order.log'"
 reset_state; host_routes 200; plan_json host >"$T/tf/show.1.json"; plan_json host . "$SYN_READ_TOKEN" >"$T/tf/show.2.json"
 run_apply host --apply "$PLANFILE"
 order="$(sed -e 's|^http	POST .*/tokens$|mint|' "$T/state/order.log" | cut -f1 | grep -v '^http$' | tr '\n' ' ')"
 check "window: a minted apply runs fmt, window, show, mint, plan, show, apply in that order [$order]" "[ $rc -eq 0 ] && [ '$order' = 'fmt window show mint plan show apply ' ]"
+check "result file: a completed host apply leaves one 0600 file with the set, the tree, the start, the slug and the exit code" \
+  "ended 0 && [ \"\$(stat -c %a \"$RESULTS\"/result.*)\" = 600 ] && head -n 1 \"$RESULTS\"/result.* | grep -qE 'set host on app tree [0-9a-f]{40}' && recorded 'apply of set host started 2' && recorded 'minted the read token slug $SYN_SLUG' && recorded 'applied set host' && [ \$(grep -cF \"$RESULTS/result.\" <<<\"\$out\") -eq 1 ]"
 check "matrix: the minted re-plan adds the read token; both shows and the apply see the AWS pair only" "names_ok plan '$(plan_env hetzner dns read)' && names_ok show '$aws_env' && names_ok apply '$aws_env'"
 make_plan host; host_routes 200
 sed -i "s|'POST https://api.doppler.com/v3/configs/config/tokens') |&echo '# edit' >>'$SB/worker.tf'; |" "$T/routes.sh"
@@ -1013,16 +1053,64 @@ check "token: a minted re-plan that differs from the reviewed plan is refused be
 make_minted . 'map(if .address == "hcloud_server.factory_runner[0]" then .change.importing = {id: "777"} else . end)'
 run_apply host --apply "$PLANFILE"
 check "plan binding: Guard 1 runs on the minted re-plan too, and the new slug is revoked" "refused 'Guard 1 refused the minted re-plan' && revoked && ! grep -q '^apply' '$T/state/order.log'"
+# The dispatch mode is a variable, so no pair of the change list shows it (SHIP-1).
+make_modes() { # <mode of the reviewed plan> <mode of the minted re-plan>, as JSON, or - for a plan without the variable
+  local n=0 m
+  make_minted
+  for m in "$1" "$2"; do
+    n=$((n + 1)); [ "$m" != - ] || continue
+    jq --argjson m "$m" '.variables.factory_dispatch_mode = {value: $m}' "$T/tf/show.$n.json" >"$T/tf/edit.json" && mv "$T/tf/edit.json" "$T/tf/show.$n.json"
+  done
+}
+for spec in '"staging_sink" "hetzner_tunnel" another mode' '"staging_sink" - no mode' '- "hetzner_tunnel" a mode that the reviewed plan does not hold'; do
+  read -r a b why <<<"$spec"
+  make_modes "$a" "$b"
+  run_apply host --apply "$PLANFILE"
+  check "dispatch mode: a minted re-plan with $why is refused before the apply and the new slug is revoked" \
+    "refused 'the minted re-plan has another factory_dispatch_mode than the reviewed plan' && revoked && ! grep -q '^apply' '$T/state/order.log'"
+done
+make_modes '"hetzner_tunnel"' '"hetzner_tunnel"'
+run_apply host --apply "$PLANFILE"
+check "dispatch mode: must pass, equal modes are applied (no mode in either plan: every other minted row)" "[ $rc -eq 0 ] && [ -f '$T/state/applied.log' ]"
+make_modes '"staging_sink"' '"hetzner_tunnel"'; edited_copy '/another factory_dispatch_mode/d'
+APPLY="$COPY" run_apply host --apply "$PLANFILE"
+check "dispatch mode: control, without the comparison the other mode is applied" "[ $rc -eq 0 ] && [ -f '$T/state/applied.log' ]"
+rm -rf "$SB/.terraform"
+# curl that ends before its status line leaves the body, with the secrets, where the status is read.
+make_minted; host_routes ''
+run_apply host --apply "$PLANFILE"
+check "token: a download answer without a status is refused as no-status, and the body is not printed" \
+  "refused 'rejected by the Doppler download API (no-status)' && revoked && ! said synthetic-luks && ! recorded synthetic-luks"
+# --- the result file when nobody reads the output any more (SHIP-2) ---
+make_minted; echo "$CLOSE_PIPE" >"$T/state/on-show"
+jq '.resource_changes = .resource_changes[1:]' "$T/tf/show.1.json" >"$T/tf/edit.json" && mv "$T/tf/edit.json" "$T/tf/show.1.json"
+run_piped host --apply "$PLANFILE"
+check "result file: a pipe that closes before a refusal ends the run with 141; the file holds the refusal and nothing was written" \
+  "[ $rc -eq 141 ] && ended 141 && recorded 'Guard 1 refused the reviewed plan' && ! said 'Guard 1 refused' && no_write"
+make_minted; echo "$CLOSE_PIPE" >"$T/state/on-apply"
+run_piped host --apply "$PLANFILE"
+check "result file: a pipe that closes during a host apply does not stop the run; the file holds the pending revoke and exit 0" \
+  "[ $rc -eq 0 ] && ended 0 && recorded 'applied set host' && recorded 'pending revoke' && ! said 'applied set host'"
+make_minted; echo "kill -KILL \"\$(cat '$T/state/wrapper.pid')\"; exit 1" >"$T/state/on-apply"
+run_apply host --apply "$PLANFILE" 2>/dev/null
+check "result file: a killed run leaves the start of its apply and no exit line" \
+  "[ $rc -eq 137 ] && [ \$(results) -eq 1 ] && recorded 'apply of set host started 2' && ! grep -q '^exit=' \"$RESULTS\"/result.*"
+drop_plans
+make_minted; : >"$T/state/mktemp.fail"
+run_apply host --apply "$PLANFILE"
+check "result file: a file that cannot be created refuses the run before any write and keeps the reviewed plan" \
+  "refused 'the result file of this run could not be created' && no_write && [ -f '$PLANFILE' ] && [ \$(results) -eq 0 ]"
+drop_plans
 # From the start of the apply on, a new server may hold the token: it is kept, with the command that revokes it (D8).
 kept() { ! revoked && said "the minted read token (slug $SYN_SLUG) was NOT revoked" && said "$MINT_CMD --revoke-slug $SYN_SLUG" && said 'the apply of set host did not complete'; }
 make_minted; : >"$T/state/apply.fail"
 printf '%s\n' "echo 'hcloud_firewall.factory_runner[0]: Creating...'" "echo 'hcloud_server.factory_runner[0]: Creation complete after 9s [id=777]'" >"$T/state/on-apply"
 run_apply host --apply "$PLANFILE"
 check "token: a server-creating apply that fails after it started keeps the minted token and prints the slug and the server lines of the log" \
-  "refused 'terraform apply failed: do not retry or roll back' && kept && said 'hcloud_server.factory_runner[0]: Creation complete after 9s [id=777]' && ! said 'hcloud_firewall.factory_runner[0]:'"
+  "refused 'terraform apply failed: do not retry or roll back' && ended 1 && recorded 'terraform apply failed' && recorded 'was NOT revoked' && ! recorded 'Creation complete' && kept && said 'hcloud_server.factory_runner[0]: Creation complete after 9s [id=777]' && ! said 'hcloud_firewall.factory_runner[0]:'"
 for sig in 'INT 130' 'TERM 143'; do
   s="${sig% *}" code="${sig#* }"
-  on_signal="kill -$s \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.5; [ ! -f \"\$4\" ] || echo stub-ended >>'$T/state/order.log'"
+  on_signal="kill -$s \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.5; [ ! -f \"\$5\" ] || echo stub-ended >>'$T/state/order.log'"
   make_minted; echo "$on_signal" >"$T/state/on-apply"
   run_apply host --apply "$PLANFILE"
   check "signals: $s during an apply that completes waits for terraform, says COMPLETED, keeps the token and names the pending revoke" \
@@ -1081,8 +1169,22 @@ sed -i "s|{\"tokens\":\[|&{\"slug\":\"$SYN_OLD_SLUG\"},|" "$T/routes.sh" # the o
 replace_plan | jq ". + $PRIOR" >"$T/tf/show.1.json"; replace_plan "$SYN_READ_TOKEN" | jq ". + $PRIOR" >"$T/tf/show.2.json"
 run_apply host-replace --apply "$PLANFILE"
 check "apply: the checks after a host replace count no heartbeat sent before the old host was off" \
-  "[ $rc -eq 0 ] && said 'server 777 is off' && said 'pending revoke' && ! revoked && since_ok shutdown.at '--event factory-runner-heartbeat'"
+  "[ $rc -eq 0 ] && said 'server 777 is off' && said 'pending revoke' && ! revoked && since_ok shutdown.at '--event factory-runner-heartbeat' && since_ok shutdown.at probe_cannot_answer"
 check "apply: the re-arm step counts only heartbeats sent after the apply" "since_ok apply.at 're-arm: once the new host'"
+replace_run() { # a reviewed host replace that marks its shutdown request, ready for --apply
+  make_plan host-replace; quiesce_routes "$(now_mark shutdown.at)"
+  replace_plan | jq ". + $PRIOR" >"$T/tf/show.1.json"; replace_plan "$SYN_READ_TOKEN" | jq ". + $PRIOR" >"$T/tf/show.2.json"
+}
+replace_run; sed -i "s|{\"tokens\":\[|&{\"slug\":\"$SYN_OLD_SLUG\"},|" "$T/routes.sh"
+# shellcheck disable=SC2016 # literal text of the script
+edited_copy '/^  START="$(utc_now)"$/d'
+APPLY="$COPY" run_apply host-replace --apply "$PLANFILE"
+check "apply: control, without the recorded start the checks after a host replace name no start time (TDE-2)" "said probe_cannot_answer && ! since_ok shutdown.at probe_cannot_answer"
+rm -rf "$SB/.terraform"
+replace_run; echo "kill -TERM \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.3" >"$T/state/on-apply"
+run_apply host-replace --apply "$PLANFILE"
+check "signals: the pending revoke of a stopped run names the heartbeat check with the start of its apply (AS-19)" \
+  "[ $rc -eq 143 ] && since_ok shutdown.at 'pending revoke: once' && since_ok shutdown.at '--revoke-others $SYN_SLUG'"
 # What each child script receives: a copy of the wrapper beside shims that log the credential names and run the real script.
 make_plan host-replace; replace_plan >"$T/tf/show.1.json"; replace_plan "$SYN_READ_TOKEN" >"$T/tf/show.2.json"
 mkdir -p "$SB/.terraform/lib"; cp "$SB/scripts/runner-apply.sh" "$SB/scripts/runner-plan-shape.sh" "$SB/.terraform/"; cp "$SB/scripts/lib/runner-http.sh" "$SB/.terraform/lib/"
@@ -1103,6 +1205,8 @@ for s in generation-rotation callback-rotation; do # both update secrets that ex
   reset_state; run_apply "$s"
   check "stage: $s is refused while host is the committed stage" "refused 'set $s needs runner_stage = \"tunnel_up\" committed (found \"host\")' && [ ! -s '$T/state/order.log' ]"
 done
+reset_state; plan_json token-rotation >"$T/tf/show.json"; run_apply token-rotation
+check "stage: set token-rotation is accepted at host, and a plan-only run leaves no result file" "[ $rc -eq 0 ] && said 'reviewed plan saved' && [ \$(results) -eq 0 ]"
 drop_plans
 
 # --- committed stage values and the revert-worker set (ARC-1) ---
@@ -1143,7 +1247,7 @@ check "revert-worker: preflight at stage tunnel_up requires the proxied tunnel C
 make_plan tunnel_up
 run_apply tunnel_up --apply "$PLANFILE"
 check "tunnel_up: --apply applies the reviewed plan and reports the live read tokens" "[ $rc -eq 0 ] && [ -f '$T/state/applied.log' ] && said 'read tokens on soleur-factory-runner/stg: 1'"
-for s in host-replace generation-rotation; do
+for s in host-replace generation-rotation token-rotation; do
   reset_state; plan_json "$s" >"$T/tf/show.json"; run_apply "$s"
   check "stage: set $s is accepted at tunnel_up" "[ $rc -eq 0 ] && said 'reviewed plan saved'"
 done
@@ -1160,9 +1264,71 @@ check "revert-worker: the exact set is admitted at stage none" "[ $rc -eq 0 ] &&
 reset_state; plan_json revert-worker 'map(select(.change.actions != ["delete"]))' >"$T/tf/show.json"
 run_apply revert-worker
 check "revert-worker: a plan that keeps the purge workflow is refused" "refused 'Guard 1 refused'"
+reset_state; run_apply token-rotation
+check "stage: token-rotation is refused while none is the committed stage" "refused 'set token-rotation needs an Access stage committed (found \"none\")' && [ ! -s '$T/state/order.log' ]"
 write_tfvars access null; git_commit_push rows-access3; drop_plans
 reset_state; run_apply host-replace
 check "stage: host-replace is refused while access is the committed stage" "refused 'set host-replace needs a host stage committed' && [ ! -s '$T/state/order.log' ]"
+
+# --- the check after an in-place rotation of the runner's Access token (#14450, Guard 3) ---
+# Terraform reports success also when the token's API keeps the old secret, so only the state after the apply proves a rotation.
+state_json() { # <client secret as JSON>, [<jq edit of the token's values>], [<edit of the resource list>]: the state with a sibling token
+  jq -n "{format_version: \"1.0\", values: {root_module: {resources: ([
+    {address: \"cloudflare_zero_trust_access_service_token.factory_staging_dispatch\", values: {client_secret: \"FAKE-SIBLING-1\", enabled: true, expires_at: \"2099-01-01T00:00:00Z\"}},
+    {address: \"$RUNNER_TOKEN\", values: ({client_secret: $1, client_secret_version: 2, enabled: true, expires_at: \"2099-01-01T00:00:00Z\"} | ${2:-.})},
+    {address: \"doppler_secret.runner_worker_access_client_secret[0]\", values: {value: \"FAKE-SECRET-2\"}}] | ${3:-.})}}}"
+}
+make_rotation() { # <state_json args>: a reviewed rotation, ready for --apply; the state after the apply is built from the arguments
+  make_plan token-rotation
+  state_json '"FAKE-SECRET-1"' >"$T/tf/state.old.json"; state_json "$@" >"$T/tf/state.new.json"
+}
+rotate() { run_apply token-rotation --apply "$PLANFILE"; }
+applied_once() { [ "$(wc -l <"$T/state/applied.log" 2>/dev/null)" = 1 ]; }
+no_secret_shown() { ! said FAKE-S && ! recorded FAKE-S; }
+rot_fails() { # <secret word> <text>: the apply ran, the run exits 1 with both, and no secret is shown
+  refused "$2" && said "secret=$1" && said 'the apply COMPLETED' && applied_once && ended 1 && recorded "secret=$1" && recorded "$2" && no_secret_shown
+}
+make_rotation '"FAKE-SECRET-2"' . reverse; rotate
+check "rotation: must pass, a changed secret of a live token exits 0 and the result file says so" "[ $rc -eq 0 ] && said secret=changed && applied_once && ended 0 && recorded secret=changed && no_secret_shown"
+make_rotation '"FAKE-SECRET-1"'; rotate
+check "rotation: an apply that kept the old secret exits 1" "rot_fails unchanged 'but the client secret did not change'"
+make_rotation '"FAKE-SECRET-1"' . '.[0].values.client_secret = "FAKE-SIBLING-2"'; rotate
+check "rotation: the changed secret of another token does not count" "rot_fails unchanged 'but the client secret did not change'"
+for spec in 'null|no secret' '""|an empty secret'; do
+  make_rotation "${spec%%|*}"; rotate
+  check "rotation: a state with ${spec#*|} exits 1" "rot_fails absent 'but the state holds no client secret'"
+done
+make_rotation '"FAKE-SECRET-2"' . 'map(select(.address | contains("factory_runner[0]") | not))'; rotate
+check "rotation: a state without the token exits 1" "rot_fails absent 'but the state holds no client secret'"
+make_rotation '"FAKE-SECRET-2"'; echo '[ "$#" -ne 2 ] || exit 1' >"$T/state/on-show"; rotate
+check "rotation: a state that cannot be read exits 1" "rot_fails unreadable 'but the client secret could not be checked'"
+make_rotation '"FAKE-SECRET-2"'; plan_json token-rotation 'map(del(.change.before.client_secret))' >"$T/tf/show.json"; rotate
+check "rotation: a reviewed plan without the earlier secret exits 1, never changed" "rot_fails unreadable 'but the client secret could not be checked'"
+for spec in '.enabled = false|a disabled token' 'del(.enabled)|a token without enabled' '.expires_at = "2020-01-01T00:00:00Z"|an expired token' \
+  '.expires_at = "soon"|a token with a malformed expiry' 'del(.expires_at)|a token without an expiry'; do
+  make_rotation '"FAKE-SECRET-2"' "${spec%%|*}"; rotate
+  check "rotation: a changed secret of ${spec#*|} exits 1 and still says that the secret changed" "rot_fails changed 'but the token is not live'"
+done
+make_rotation '"FAKE-SECRET-2"'; echo "kill -TERM \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.3" >"$T/state/on-apply"; rotate
+check "rotation: TERM during the apply does not skip the check" "[ $rc -eq 143 ] && said secret=changed && applied_once && ended 143"
+make_rotation '"FAKE-SECRET-2"'; echo "$CLOSE_PIPE" >"$T/state/on-apply"
+run_piped token-rotation --apply "$PLANFILE"
+check "rotation: a pipe that closes during the apply leaves the outcome in the result file" "[ $rc -eq 0 ] && ended 0 && recorded secret=changed && recorded 'applied set token-rotation' && ! said secret="
+make_rotation '"FAKE-SECRET-1"'; edited_copy '/^\[ "\$SET" != token-rotation \] || check_rotated_token /d'
+APPLY="$COPY" rotate
+check "rotation: control, without the call an apply that kept the old secret exits 0" "[ $rc -eq 0 ] && applied_once"
+make_rotation '"FAKE-SECRET-2"'
+edited_copy '/^\[ "\$SET" != token-rotation \] || check_rotated_token /{h;d};/^apply_saved "\$REVIEW_DIR"$/i check_rotated_token "$REVIEW_DIR/plan.json"'
+APPLY="$COPY" rotate
+check "rotation: control, a check before the apply refuses a good rotation" "refused 'but the client secret did not change' && [ ! -f '$T/state/applied.log' ]"
+rm -rf "$SB/.terraform"; drop_plans
+col_bad=""
+for v in "$SYN_TF_TOKEN" "$SYN_READ_TOKEN" "$SYN_BS_TOKEN" "$SYN_CF_TOKEN" "$SYN_HCLOUD_TOKEN" "$SYN_DNS_TOKEN" SYNTHETICpw SYNTHETICsecretAccessKey000 \
+  synthetic-service-role synthetic-luks FAKE-SECRET FAKE-SIBLING; do
+  ! grep -qF -- "$v" "$T/collected.log" || col_bad="$col_bad ${v:0:16}"
+done
+col_n="$(grep -c '^exit=' "$T/collected.log")"
+check "result file: no fixture secret is in any output or result file of these runs [$col_n runs with a result file;$col_bad]" "[ $col_n -ge 60 ] && [ -z '$col_bad' ]"
 
 # --- what the operator is told: revoke branch and printed commands (AN2-1, AN2-2, PE2-3, CQ2-2, PR-04) ---
 tr_run() { # <probe rc> <count, or fail> <slug>: token_count_and_revoke alone, with stub probe and mint
@@ -1190,6 +1356,8 @@ check "revoke: a count that is not a number is reported, nothing revoked" "grep 
 out="$(tr_run 0 fail "$SYN_SLUG")"
 check "revoke: a failed count prints the count command and the pending revoke of the given slug, nothing revoked" \
   "said '--count failed' && said '$MINT_CMD --revoke-others $SYN_SLUG' && ! said minted-call"
+check "revoke: that pending revoke names the heartbeat check with the start of the apply (AS-19)" \
+  "grep -F 'pending revoke' <<<\"\$out\" | grep -qF -- 'runner-observability-probe.sh --event factory-runner-heartbeat=event=runner_heartbeat --since 2026-12-20T12:00:00Z'"
 pf_bad="$(grep -vE '^[[:space:]]*#|^(PROBE|MINT|APPLY)_FORM=|^(MINT|OBS|BSS|SHAPE)=|^usage\(\)' "$SCRIPT_DIR/runner-apply.sh" \
   | grep -nE '(runner-observability-probe|mint-runner-read-token|runner-apply)\.sh +(--(event|revoke|apply|since)|\$SET)' || :)"
 check "printed commands: every probe, mint and apply command is printed through its full-form constant [$pf_bad]" "[ -z \"\$pf_bad\" ]"
@@ -2152,7 +2320,7 @@ check "affected paths: this suite is selected by every *.tf of apps/web-platform
 
 # Case-count floor (TD-10): the measured count; an early return or a skipped block that drops rows goes red here.
 # Raise with every added row (slack is attack budget). 262 -> 288: the two F23 heartbeat rows and their 24 fixture rows (#14504).
-RS_MIN_CASES=492
+RS_MIN_CASES=534
 if [ $((pass + fail)) -lt "$RS_MIN_CASES" ]; then
   printf 'GUARD FAIL: runner-scripts.test.sh ran %d cases, expected >= %d\n' "$((pass + fail))" "$RS_MIN_CASES" >&2
   exit 1

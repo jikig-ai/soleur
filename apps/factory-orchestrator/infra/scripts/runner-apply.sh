@@ -15,13 +15,17 @@
 #                                                    it mints the read token, checks it, re-plans with it and
 #                                                    applies that plan only if its change set equals the
 #                                                    reviewed one; every other set applies <planfile> itself.
-#   <set>: none access host tunnel_up steady host-replace generation-rotation callback-rotation
+#   <set>: none access host tunnel_up steady host-replace generation-rotation callback-rotation token-rotation
 #          rollback-tunnel_up-to-host rollback-host-to-access rollback-access-to-none revert-worker
 #
 # Every invocation fetches origin/main and refuses unless apps/factory-orchestrator is byte-for-byte what it holds,
 # with no stray file (tree_check), so stage values come ONLY from the committed runner.auto.tfvars (F11). A plan or
 # apply then runs the static window (static_window) before Terraform. No -var runner_*, no -target, ever.
 # Which credential a set hands to Terraform is decided in one place, set_creds.
+#
+# RESULT FILE. An --apply run also writes each of its own lines, and never a value or a log, to the 0600 file
+# result.<UTC>.<set>.<random> in the tmpfs directory. Its last line is `exit=<code>`; a file without one means that the
+# run was killed. The file goes away with the login session.
 #
 # Invocation (the outer run supplies the Tier-B credentials; the inner soleur/dev run is made here):
 #   doppler run --no-fallback -p soleur -c prd_terraform --only-secrets CF_API_TOKEN_DNS_EDIT,BETTERSTACK_API_TOKEN,BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- \
@@ -33,8 +37,9 @@
 #
 # Exit: 0 ok | 1 refused by a check, or failed | 2 the HTTP helper is missing or a directory path is unsafe |
 #       10 missing credential | 64 usage or a refused environment or input | 78 xtrace with a credential |
-#       129, 130 or 143 stopped by HUP, INT or TERM, once the running command has ended. During an apply HUP is
-#       ignored, and after INT or TERM the output says whether the apply COMPLETED or did not complete.
+#       129, 130 or 143 stopped by HUP, INT or TERM, once the running command has ended | 141 the output pipe closed
+#       before the apply. During an apply HUP and a closed pipe are ignored, and after INT or TERM the output says
+#       whether the apply COMPLETED or did not complete.
 set -uo pipefail
 
 # Unconditional: the script ACQUIRES a credential at runtime (the minted host read token), which is empty when
@@ -106,14 +111,19 @@ SOLEUR_ZONE_ID=951ce525552201ec6c696b24251abed7 # = local.soleur_zone_id
 RUNNER_HOSTNAME=factory-runner-staging.soleur.ai
 SERVER_ADDR='hcloud_server.factory_runner[0]'
 ATTACH_ADDR='hcloud_volume_attachment.factory_runner_state[0]'
+TOKEN_ADDR='cloudflare_zero_trust_access_service_token.factory_runner[0]'
 QUIESCE_POLLS="${RUNNER_APPLY_QUIESCE_POLLS:-36}" # x 5 s
 BOOT_POLLS="${RUNNER_APPLY_BOOT_POLLS:-40}"       # x 30 s
 
-die() { printf 'runner-apply: %s\n' "$2" >&2; exit "$1"; }
-say() { printf 'runner-apply: %s\n' "$*" >&2; }
+RESULT_FILE="" # set for an --apply run; the file is written before stderr, which can be a closed pipe
+say() {
+  [ -z "$RESULT_FILE" ] || printf 'runner-apply: %s\n' "$*" >>"$RESULT_FILE"
+  printf 'runner-apply: %s\n' "$*" >&2
+}
+die() { say "$2"; exit "$1"; }
 usage() { die 64 'usage: runner-apply.sh --preflight <stage> | <set> [--dispatch-mode staging_sink|hetzner_tunnel] [--apply <planfile>]'; }
 
-SETS=" none access host tunnel_up steady host-replace generation-rotation callback-rotation rollback-tunnel_up-to-host rollback-host-to-access rollback-access-to-none revert-worker "
+SETS=" none access host tunnel_up steady host-replace generation-rotation callback-rotation token-rotation rollback-tunnel_up-to-host rollback-host-to-access rollback-access-to-none revert-worker "
 SERVER_CREATING=" host host-replace generation-rotation callback-rotation "
 
 PREFLIGHT=0 SET="" DISPATCH_MODE="" APPLY_PLAN=""
@@ -296,6 +306,7 @@ stage_check() {
     host-replace:*) die 1 "refused: set $SET needs a host stage committed" ;;
     # Both rotate secrets that runner-tunnel-up.tf creates at tunnel_up only.
     generation-rotation:* | callback-rotation:*) die 1 "refused: set $SET needs runner_stage = \"tunnel_up\" committed (found \"$STAGE\")" ;;
+    token-rotation:none) die 1 "refused: set $SET needs an Access stage committed (found \"$STAGE\")" ;;
   esac
   if [ -n "$COMMIT" ]; then
     git_ro merge-base --is-ancestor "$COMMIT" "$MAIN_SHA" 2>/dev/null || die 1 'refused: runner_commit_sha is not an ancestor of origin/main (F20)'
@@ -326,7 +337,7 @@ preflight() {
   case "$SET" in
     none | access | host | rollback-access-to-none) dns_want=absent ;;
     tunnel_up | host-replace | generation-rotation | callback-rotation | rollback-tunnel_up-to-host | rollback-host-to-access) dns_want=tunnel ;;
-    steady | revert-worker) case "$STAGE" in host | tunnel_up) dns_want=tunnel ;; *) dns_want=absent ;; esac ;;
+    steady | revert-worker | token-rotation) case "$STAGE" in host | tunnel_up) dns_want=tunnel ;; *) dns_want=absent ;; esac ;;
     *) die 1 "refused: preflight has no DNS rule for set $SET" ;;
   esac
   need CF_FACTORY_API_TOKEN DOPPLER_TOKEN_TF CF_API_TOKEN_DNS_EDIT
@@ -516,14 +527,18 @@ apply_saved() { # $1 plan directory
   tree_check
   before_host_change "$1/plan.json"
   tree_check
-  trap '' HUP # a closed terminal must not kill Terraform between two resources (the child inherits this)
+  # A closed terminal or pipe must not kill Terraform between two resources (the child inherits this). PIPE stays ignored
+  # to the end of the run, so the checks after the apply still reach the result file.
+  trap '' HUP PIPE
   # INT and TERM are recorded, not obeyed, until the result is known: an exit here would lose it. Terraform itself
   # still gets a Ctrl-C and then stops early.
   trap 'SIGNALLED=130' INT
   trap 'SIGNALLED=143' TERM
   START="$(utc_now)"
   APPLY_STARTED=1
-  if factory_tf apply -input=false -no-color "$1/plan.tfplan" >"$1/apply.log" 2>&1; then
+  say "apply of set $SET started $START"
+  # -lock-timeout does nothing today: main.tf sets use_lockfile = false, so the backend takes no lock (#14501, SHIP-3).
+  if factory_tf apply -input=false -no-color -lock-timeout=5m "$1/plan.tfplan" >"$1/apply.log" 2>&1; then
     # After a signal, exit code 0 alone does not prove that nothing was skipped.
     if [ "$SIGNALLED" -eq 0 ] || grep -q '^Apply complete!' "$1/apply.log"; then APPLIED=1; return 0; fi
   fi
@@ -532,6 +547,32 @@ apply_saved() { # $1 plan directory
   say 'terraform apply failed: do not retry or roll back; see runbook section 3.0'
   [ "$SIGNALLED" -eq 0 ] || exit "$SIGNALLED"
   exit 1
+}
+# Terraform reports success also when the API keeps the old client secret, so only the state after the apply proves a
+# rotation (#14450). Values go from pipe and file into jq and only fixed words come out; a jq error can quote a value, so
+# both stderr streams are dropped.
+check_rotated_token() { # $1 reviewed plan.json; runs before exit_on_signals, so a signal cannot skip it
+  local answer secret repair='see "Factory runner token" in the runbook cloudflare-service-token-rotation.md'
+  # shellcheck disable=SC2016 # jq variables
+  answer="$(factory_tf show -json 2>/dev/null | "$JQ" -r --arg a "$TOKEN_ADDR" --arg now "$(utc_now)" --slurpfile plan "$1" '
+    def filled: type == "string" and length > 0;
+    first(.values.root_module.resources[]? | select(.address == $a) | .values) // {}
+    | .client_secret as $new
+    | first($plan[0].resource_changes[]? | select(.address == $a) | .change.before.client_secret) as $old
+    | (if ($new | filled | not) then "absent" elif ($old | filled | not) then "unreadable" elif $new == $old then "unchanged" else "changed" end)
+      + (if .enabled == true and (.expires_at | type == "string" and test("^[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(:[0-9]{2}){2}([.][0-9]+)?Z$") and .[0:19] > $now[0:19])
+         then " live" else " dead" end)' 2>/dev/null)" || answer=""
+  secret="${answer% *}"
+  case "$secret" in changed | unchanged | absent) : ;; *) secret=unreadable ;; esac
+  say "secret=$secret"
+  case "$secret" in
+    changed) : ;;
+    unchanged) die 1 "the apply COMPLETED, but the client secret did not change; $repair" ;;
+    absent) die 1 "the apply COMPLETED, but the state holds no client secret; $repair" ;;
+    *) die 1 "the apply COMPLETED, but the client secret could not be checked; $repair" ;;
+  esac
+  [ "${answer#* }" = live ] || die 1 "the apply COMPLETED, but the token is not live (disabled, expired, or not readable in the state); $repair"
+  say 'the token is enabled and not expired'
 }
 creates_server_with_sentinel() { creates_server "$1" && "$JQ" -e '(.variables.runner_doppler_read_token.value // "UNMINTED") == "UNMINTED"' "$1" >/dev/null; }
 
@@ -579,7 +620,7 @@ obs_cannot_answer() { # $1 boot|revoke  $2 since: one named line for a probe rc 
 token_count_and_revoke() { # $1 new slug (may be empty), $2 apply start (ISO-8601 UTC)
   local count
   local pending=""
-  [ -z "$1" ] || pending="; pending revoke: once the host's heartbeat is ok (AP-027), run $MINT_FORM --revoke-others $1"
+  [ -z "$1" ] || pending="; pending revoke: once the host's heartbeat is ok ($PROBE_FORM --event factory-runner-heartbeat=event=runner_heartbeat --since $2; AP-027), run $MINT_FORM --revoke-others $1"
   count="$(DOPPLER_TOKEN_TF="${DOPPLER_TOKEN_TF:-}" /bin/bash "$MINT" --count)" || { say "token count unavailable (mint-runner-read-token.sh --count failed); count again with $MINT_FORM --count$pending"; return 0; }
   say "read tokens on soleur-factory-runner/stg: $count"
   [[ "$count" =~ ^[0-9]+$ ]] || { say "token count unavailable (mint-runner-read-token.sh --count printed no number); count again with $MINT_FORM --count$pending"; return 0; }
@@ -675,7 +716,7 @@ cleanup() {
   if [ "$APPLIED" -eq 1 ]; then
     if [ "$rc" -gt 128 ]; then
       say "the apply of set $SET COMPLETED; the signal stopped only the checks after it"
-      [ -z "$NEW_SLUG" ] || say "pending revoke: once the host's heartbeat is ok (AP-027), run $MINT_FORM --revoke-others $NEW_SLUG"
+      [ -z "$NEW_SLUG" ] || say "pending revoke: once the host's heartbeat is ok ($PROBE_FORM --event factory-runner-heartbeat=event=runner_heartbeat --since $START; AP-027), run $MINT_FORM --revoke-others $NEW_SLUG"
     fi
   else
     if [ "$APPLY_STARTED" -eq 1 ]; then
@@ -698,12 +739,20 @@ cleanup() {
       DOPPLER_TOKEN_TF="${DOPPLER_TOKEN_TF:-}" /bin/bash "$MINT" --revoke-slug "$NEW_SLUG" || say "could not revoke the just-minted slug $NEW_SLUG; run $MINT_FORM --revoke-slug $NEW_SLUG"
     fi
   fi
+  printf 'exit=%s\n' "$rc" >>"$RESULT_FILE"
   exit "$rc"
 }
+assert_fixture_dir "$WORK_ROOT"
+RESULT_FILE="$(mktemp "$WORK_ROOT/result.$(date -u +%Y%m%dT%H%M%SZ).$SET.XXXXXX")" \
+  || die 1 'refused: the result file of this run could not be created; nothing applied'
 trap cleanup EXIT
+trap 'exit 141' PIPE # without it a closed pipe ends the run while cleanup reads status 0
+say "set $SET on app tree $APP_TREE; result file: $RESULT_FILE"
 show_plan "$REVIEW_DIR" 'terraform show -json of the reviewed plan failed'
 /bin/bash "$SHAPE" "$REVIEW_DIR/plan.json" "$SET" || die 1 "Guard 1 refused the reviewed plan for set $SET"
 REVIEWED="$(changes "$REVIEW_DIR/plan.json")"
+mode_of() { "$JQ" -c '.variables.factory_dispatch_mode.value' "$1"; } # null when the plan does not hold it
+REVIEWED_MODE="$(mode_of "$REVIEW_DIR/plan.json")"
 
 if [ "$SERVER_CREATING" != "${SERVER_CREATING/ $SET /}" ] && creates_server "$REVIEW_DIR/plan.json"; then
   # 1. mint (old token kept), value on fd 3 into memory only
@@ -714,7 +763,9 @@ if [ "$SERVER_CREATING" != "${SERVER_CREATING/ $SET /}" ] && creates_server "$RE
   say "minted the read token slug $NEW_SLUG"
   # 2. the token can read the A1 secrets (names and presence only)
   r="$(http READ_TOKEN GET 'https://api.doppler.com/v3/configs/config/secrets/download?format=json&secrets=RUNNER_LUKS_KEY,BETTERSTACK_INGEST_TOKEN,BETTERSTACK_HEARTBEAT_URL')"
-  [ "$(st "$r")" = 200 ] || die 1 "the minted token was rejected by the Doppler download API ($(st "$r"))"
+  s="$(st "$r")"
+  [[ "$s" =~ ^[0-9]{3}$ ]] || s=no-status # a request that ends early leaves the body, with its secrets, in the last line
+  [ "$s" = 200 ] || die 1 "the minted token was rejected by the Doppler download API ($s)"
   for s in RUNNER_LUKS_KEY BETTERSTACK_INGEST_TOKEN BETTERSTACK_HEARTBEAT_URL; do
     if bd "$r" | "$JQ" -e --arg k "$s" 'has($k) and (.[$k] | length > 0)' >/dev/null 2>&1; then say "token check: $s present"; else unset r; die 1 "token check: $s missing on soleur-factory-runner/stg"; fi
   done
@@ -724,6 +775,7 @@ if [ "$SERVER_CREATING" != "${SERVER_CREATING/ $SET /}" ] && creates_server "$RE
   APPLY_DIR="$PLAN_DIR"
   plan_into "$APPLY_DIR"
   [ "$(changes "$APPLY_DIR/plan.json")" = "$REVIEWED" ] || die 1 'refused: the minted re-plan differs from the reviewed plan'
+  [ "$(mode_of "$APPLY_DIR/plan.json")" = "$REVIEWED_MODE" ] || die 1 'refused: the minted re-plan has another factory_dispatch_mode than the reviewed plan; pass the same --dispatch-mode to both runs'
   /bin/bash "$SHAPE" "$APPLY_DIR/plan.json" "$SET" || die 1 'Guard 1 refused the minted re-plan'
   creates_server_with_sentinel "$APPLY_DIR/plan.json" && die 1 'refused: the re-plan still creates the server with the UNMINTED sentinel'
   # 4. apply the saved re-plan at once
@@ -742,6 +794,7 @@ fi
 creates_server_with_sentinel "$REVIEW_DIR/plan.json" && die 1 'refused: this plan creates the server with the UNMINTED sentinel'
 apply_saved "$REVIEW_DIR"
 say "applied set $SET"
+[ "$SET" != token-rotation ] || check_rotated_token "$REVIEW_DIR/plan.json"
 rearm_note "$REVIEW_DIR/plan.json"
 exit_on_signals
 [ "$SIGNALLED" -eq 0 ] || exit "$SIGNALLED"

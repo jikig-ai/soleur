@@ -59,8 +59,8 @@ RCS_DIR="$INFRA_DIR/tests"
 # Case-count floors (TD-10): rows this file adds to the sourced counters, checked before the --guard-only return and at
 # the end. Measured counts; raise with every added row (slack is attack budget).
 RCS_CASES_START=$((pass + fail))
-RCS_MIN_STATIC=163
-RCS_MIN_TOTAL=218
+RCS_MIN_STATIC=172
+RCS_MIN_TOTAL=235
 # Canonical fixture-dir guard (byte-identical to every tracked copy; fixture-relative-assert P1a).
 assert_fixture_dir() {
   case "${1-}" in

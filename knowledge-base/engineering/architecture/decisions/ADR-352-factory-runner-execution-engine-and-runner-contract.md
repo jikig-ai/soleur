@@ -802,7 +802,8 @@ repository ADR convention. Read each "will" and "PLANNED" in the design text thr
   that is not a runner stage step uses the `steady` set, which admits no change to any runner-owned address. Bare
   `factory_tf apply` is retired. `runner-plan-shape.sh` compares each saved plan with one committed set of
   `runner-expected-sets.json` (Guard 1): `none` (Apply 0), `access` (A1), `host` (A2), `tunnel_up` (A3), `steady`,
-  `host-replace`, `generation-rotation`, `callback-rotation` and the three rollback steps.
+  `host-replace`, `generation-rotation`, `callback-rotation` and the three rollback steps. [**Added 2026-12-26
+  (#14450):** `token-rotation`, see the 2026-12-26 addendum.]
 - **Stage contents as built.** Apply 0 updates both Worker bundles and creates `cloudflare_workflow.runner_purge` and
   `terraform_data.runner_guard[0]`. A1 creates the Access application, policy and service token,
   `random_password.runner_dispatch_hmac_secret` and its three Worker-side copies, plus the unstaged Doppler project and
@@ -1098,6 +1099,7 @@ stays accidental regression.
   that run may have left a server that holds its token.
 - **Rotation sets (D10).** `generation-rotation` and `callback-rotation` are refused unless the committed stage is
   `tunnel_up`, because they update secrets that exist only there. `host-replace` runs at `host` and `tunnel_up`.
+  [**Added 2026-12-26 (#14450):** `token-rotation` is a further set, see the 2026-12-26 addendum.]
 - **#14500.** The stage-scoped exports half is done. The root split keeps its trigger and its dissent condition.
 - **`revert-worker` (ARC-1)** is now a committed set, so the runbook's post-A1 Worker revert has a Guard 1 row and a DNS
   preflight rule. The plan-shape allowlist edits (`OBLIGATIONS`, `DEEP_ALLOW`) stay in the revert PR.
@@ -1115,8 +1117,12 @@ stays accidental regression.
 
 - **Amends A10 (D10 Purge): the receipt.** `lastAt` is the start of the last purge attempt. An acknowledged receipt
   stands within its erasure cycle, that is, while the tombstone's `erasedAtIso <= lastAt`. An acknowledgement of a purge
-  that started before the current erase is stored as `runner-unacknowledged`, and the event has reason
-  `acknowledged_before_erase`. Without a readable tombstone or receipt the new write wins, because losing an
+  that started before the erase that the receipt write reads is not stored as an acknowledgement. Unless the receipt of
+  the current cycle is already acknowledged, the instance purges again within its deadline. The event has reason
+  `acknowledged_before_erase` if the instance reaches the deadline directly after such an attempt; later failures give
+  their own reason. An erase that lands after the tombstone read is not covered: compare `lastAt` with `erasedAtIso`.
+  [**Corrected 2026-12-26 (#14460):** this sentence said that such an acknowledgement is always stored as
+  `runner-unacknowledged`; the retry is new, see the 2026-12-26 addendum.] Without a readable tombstone or receipt the new write wins, because losing an
   acknowledgement is safe and hiding an unacknowledged erase is not. Receipt writes are conditional on the etag that was
   read. A refused one emits `runner_purge_receipt_conflict`, and the Workflow step retries and reads again.
   `runner_purge_unacknowledged` can therefore fire while the receipt reads `runner-acknowledged`; its `storedResult`,
@@ -1137,6 +1143,42 @@ stays accidental regression.
 **Known limit.** The conditional R2 write is untested against live R2 until the first erase after #14327 binds the
 runner purge URL; Apply 0 does not exercise it. The cutover runbook (§6 item 6) then erases one staging tenant
 twice: one write creates the receipt, one replaces it. That R2 refuses a condition that does not hold stays untested.
+
+## Addendum — 2026-12-26 (#14450, #14460, #14501): token rotation, purge retry and result file
+
+Built, not applied. The CTO rulings D1 to D15 are in the spec's `decision-challenges.md`, the offline evidence in its
+`item-3-evidence.md` (`knowledge-base/project/specs/feat-one-shot-14450-runner-access-token-rotation/`, later archived).
+
+- **Amends A14 (D14 Infra shape): the set `token-rotation`.** It holds exactly two updates:
+  `cloudflare_zero_trust_access_service_token.factory_runner[0]` and
+  `doppler_secret.runner_worker_access_client_secret[0]`. It runs at the stages `access`, `host` and `tunnel_up`.
+  `runner-plan-shape.sh` admits it only when `client_secret_version` rises, because removing the attributes plans the
+  same two rows. From #14327 on the Worker script joins the set, because its new binding reads the secret.
+- **No version attribute at A1.** `runner-access.tf` sets neither `client_secret_version` nor
+  `previous_client_secret_expires_at`: the provider refuses one without the other, and a first token has no previous
+  secret. The first bump adds both as literals. This departs from the text of #14450, which asked for a literal 1.
+- **What was measured offline** (Cloudflare provider 5.30.0, Doppler provider 1.24.0, Terraform 1.10.5 and 1.17.3, a
+  local stand-in of both APIs): a bump makes `client_secret` unknown at plan time, so one plan holds both rows and one
+  apply writes both.
+- **Success of the apply is no evidence.** If the API answers without the new secret, Terraform keeps the old one in the
+  state and in Doppler, reports success, and the next plan is clean. After the apply, `runner-apply.sh` therefore
+  compares the secret in the state with the one in the reviewed plan, prints `secret=changed`, `unchanged`, `absent` or
+  `unreadable`, and exits 1 for all but the first. It also refuses a token that is disabled or expired.
+- **Rejected for now: a set that replaces the token.** A replacement changes the client id as well and has no overlap for
+  the holders. Trigger: the rehearsal, or a later first clean apply, ends with `secret=unchanged` or `secret=absent`.
+- **Result file and apply checks.** Each `--apply` run writes its own lines to one new 0600 file in the tmpfs directory,
+  with `exit=<code>` as the last line. A closed output pipe does not stop an apply. The second plan of a set that mints
+  a token must hold the `factory_dispatch_mode` of the reviewed one. `-lock-timeout=5m` is set, but does nothing while
+  `main.tf` sets `use_lockfile = false`: this backend has no lock.
+- **Amends A10 (D10 Purge): a new attempt after an early acknowledgement.** An acknowledged purge that started before the
+  current erase no longer ends the instance. It purges again with its normal backoff until its deadline. An
+  acknowledged event for a receipt that the instance did not write carries `tenantIdHash`, the stored `attempts` and
+  `receipt: "earlier"`, and no counts.
+
+**Known limits.** The rotation is unproven live until the rehearsal between A1 and A2 (cutover runbook §3.2). Not provable
+offline: the real answer to the update, whether a rotation moves `expires_at`, whether the API accepts a past expiry in
+the same request, and whether the token of the root may do it. The procedure and its repair table are in
+`knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md`.
 
 ## References
 

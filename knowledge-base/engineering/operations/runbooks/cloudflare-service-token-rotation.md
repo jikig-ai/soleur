@@ -404,12 +404,80 @@ only from the runner's A1 stage
   "expiring_service_token_alert"`) in `apps/web-platform/infra/tunnel.tf` sits on the Soleur account and is
   account-wide there, so it covers this token as well. No policy was added in the factory root. The gate is the
   cutover runbook §2.2 item 5 read, and after A1 the token's `expires_at` must be more than 30 days out.
-- **Rotation:** no in-place rotation path exists in PR #14442. The resource has no `client_secret_version`, and no
-  `runner-apply.sh` set covers a token-only change. Do not use Cloudflare's `/rotate` endpoint. As with
-  `registry_push` above, state would keep the old secret, the Doppler holders would stay stale, and from #14327 on the
-  Worker would be refused at the edge. Before the token's first expiry (8760 h after A1), a code PR adds
-  `client_secret_version` and a Guard 1 set for its bump. Until that PR lands, renewing the token means the
-  `rollback-access-to-none` path and back up, which the cutover runbook §7.3 orders.
+- **Rotation (#14450):** in place, through the Guard 1 set `token-rotation` of `runner-apply.sh`. The procedure is
+  below. It is **unproven live**: it was tested only against a local stand-in of both APIs, until the rehearsal between A1
+  and A2 (cutover runbook §3) has passed.
+
+### Rotate the factory runner token
+
+**1. Which change you need.**
+
+- **A renewal near the expiry** is `POST /accounts/{account_id}/access/service_tokens/{token_id}/refresh`. It keeps the
+  secret, moves `expires_at` and plans no change.
+- **A rotation** replaces the secret. It is not proven to move `expires_at`.
+- **An expired token:** refresh it, then rotate it. **A disabled token:** rotate it, then enable it through the API (the
+  request for that is unverified). Refresh and enable each run under their own authorization hold.
+- Never remove `client_secret_version` and `previous_client_secret_expires_at` while the token exists, and never lower an
+  applied version: both send a new rotation. After a teardown, the PR that creates the token again starts without them.
+
+**2. The PR.** First run `runner_apply steady` and apply what it lists. Skip this for a repair or a leak, because `steady`
+can refuse then. In `runner-access.tf`, set both attributes in one commit, as literals (the provider refuses one without
+the other):
+
+- `client_secret_version`: the next integer. The token starts at 1 without the attribute, so the first bump is 2.
+- `previous_client_secret_expires_at`: a UTC time such as `"2027-03-01T12:00:00Z"`, until which the old secret also works.
+  The overlap covers the merge, the apply, the restart of each holder and one repair. A repair bump may end the old secret
+  at once with a time in the past.
+
+A merged bump that is not applied blocks every other set, so apply it next. A bump that was never applied may be reverted;
+the next one then uses a higher version.
+
+**3. Apply and verify.** Confirm that the committed expiry is still ahead (not for a leak or the rehearsal). Then:
+
+```bash
+runner_apply token-rotation
+runner_apply token-rotation --apply '<path printed by the plan>'
+```
+
+Authorization hold: the `--apply` command above replaces a live credential. The agent runs it only after the owner names
+this exact command in the session.
+
+- Do not run `--preflight` for it: that creates a disposable tunnel and project and tests nothing of a token write.
+- From Apply B on, until the mode is committed, pass `--dispatch-mode hetzner_tunnel` on both runs.
+- Guard 1 admits exactly two updates, the token and `doppler_secret.runner_worker_access_client_secret[0]`, and only a
+  version that rises. From #14327 on the Worker script joins them.
+- Success is `secret=changed` and `exit=0`. Terraform reports success also when the API keeps the old secret, so the script
+  compares the secret in the state with the one in the reviewed plan. It prints only the word, never a value. It also
+  refuses a token that is disabled or expired.
+- At stage `access` there is no hostname, so that is the only check. From A3 on, also run `runner-access-jwt-probe.sh`.
+
+**4. A leaked secret.** Close the source first. If the leak came from the state, a saved plan or `dev_factory_staging`, the
+dispatch HMAC secret lies beside this one: treat it as leaked too and use §7.2 of the cutover runbook. Otherwise call
+`POST /accounts/{account_id}/access/service_tokens/{token_id}/rotate` with the body `{}`. Discard the answer, because it
+holds the new secret, and require status 200.
+
+Authorization hold: the `/rotate` request above ends a live credential. The agent runs it only after the owner names the
+exact command in the session.
+
+- Cloudflare documents that the old secret then ends at once. This is unproven live here. After a timeout or a 5xx, call it
+  once more. After any other result, treat the old secret as live.
+- Then merge and apply a PR that raises the version by **2**, with an expiry in the past. It is not documented whether the
+  endpoint moves the version counter of the API. The holders fail until that apply.
+- Access sessions that were already issued can last 15 more minutes (`session_duration`). Revoke the tokens of the
+  application, or wait, before the leak counts as contained.
+- Do not delete the token: no set admits the create that would follow.
+- Outside a leak, never call `/rotate`: the state and the Doppler holders would keep the old secret.
+
+**5. When it does not end with `secret=changed` and `exit=0`.**
+
+| What you see | What to do |
+|---|---|
+| a 4xx answer on the token | nothing was rotated: fix the cause, then apply the same version |
+| the apply failed for another reason | bump again in a new PR and apply the same set |
+| a killed run, no `exit=` line, or `secret=unreadable` | follow "A killed run" in §3.0 of the cutover runbook, then bump again |
+| `secret=unchanged`, and an earlier apply of this version was attempted, or a rotation has printed `secret=changed` before | bump again |
+| `secret=unchanged` on the first clean apply, or `secret=absent` | do not bump again: the API may not return the new secret at all. The stored pair works until the committed expiry. Build a set that replaces the token (ADR-352, addendum 2026-12-26) |
+| `secret=changed`, but the token is disabled or expired | the remedies of part 1 |
 
 **`CF_API_TOKEN_DNS_EDIT` has a second consumer (#14326).** The factory root manages its one DNS record,
 `cloudflare_dns_record.factory_runner[0]` (`factory-runner-staging.soleur.ai`), through a `cloudflare.dns` provider
