@@ -5,9 +5,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { countOutstandingActionRequired, mergeAndRank, type InboxItemRowData } from "@/lib/inbox-severity";
-import { canonicalizeAction } from "@/server/approval/canonical";
+import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
 import { computeActionHash } from "@/server/approval/hash-key";
 import { enrichApprovalInboxRows } from "@/server/approval/inbox-enrich";
+import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
+import { restVend } from "../helpers/vend-rest-fixture";
 import { APPROVAL_ID, CONVERSATION_ID, SAMPLES, TOOLS, WORKSPACE_ID, withoutCommit } from "./fixtures";
 
 const mockPush = vi.fn();
@@ -243,6 +245,35 @@ describe("enrichApprovalInboxRows (GET /api/inbox)", () => {
     const { c, inFn } = client([]);
     expect(await enrichApprovalInboxRows(c, [other])).toEqual([other]);
     expect(inFn).not.toHaveBeenCalled();
+  });
+
+  // #13872 (CTO T22): every stored action is verified again on each inbox load, and a REST action now holds up to 64 KiB of
+  // JSON. A full page (100 rows) of the slowest bodies. The bound only catches a cost that stops being linear.
+  it("a full page of REST requests at the body cap is enriched in bounded time", { timeout: 60_000 }, async () => {
+    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const rows: InboxItemRowData[] = [];
+    const data: unknown[] = [];
+    for (let i = 1; i <= 100; i++) {
+      const prefix = `{"body":"${i} `;
+      const { fields, bodyBytes } = restVend({ bodyText: `${prefix}${'\\"'.repeat(Math.floor((65_536 - prefix.length - 2) / 2))}"}` });
+      expect(bodyBytes).toBeGreaterThan(65_500);
+      const action = canonicalizeVendAction("rest", "api.github.com", fields);
+      const hash = computeActionHash({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action });
+      data.push(stored({ id: id(i), tool_name: CREDENTIAL_VEND_TOOL, canonical_action: action, action_sha256: hash }));
+      rows.push(row({ id: id(1000 + i), source_ref: { approvalId: id(i), conversationId: CONVERSATION_ID } }));
+    }
+    const { c } = client(data);
+    let out: Awaited<ReturnType<typeof enrichApprovalInboxRows>> = [];
+    let ms = Infinity;
+    // Best of up to three: a busy host may slow one run, a quadratic scan slows them all.
+    for (let run = 0; run < 3 && ms >= 10_000; run++) {
+      const started = performance.now();
+      out = await enrichApprovalInboxRows(c, rows);
+      ms = performance.now() - started;
+    }
+    if (process.env.INBOX_COST_REPORT) process.stderr.write(`INBOX_COST_MS=${Math.round(ms)}\n`);
+    expect(out.filter((r) => r.title !== STATIC_TITLE)).toHaveLength(100);
+    expect(ms).toBeLessThan(10_000);
   });
 
   it("asks only for the ids the rows point at (one batched read)", async () => {

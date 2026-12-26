@@ -173,7 +173,7 @@ views {
     title "Credential broker — flag-on GitHub request path (dynamic)"
     description "Cold-dispatch B-1/B-11 admission, chain spawn, and one request from sandboxed git or gh to a GitHub inject host in a brokerLive session, including create-vend approval card emission (ADR-325 amendments 2026-12-11 and 2026-12-15, ADR-278 addendum 2026-12-11)."
 
-    platform.webapp.api -> platform.infra.supabase "Cold dispatch (flag & web access ON): check_credential_broker_b1_admission RPC (B-1 workspace/personnel/repo allowlists + B-11 notice b11-v1)"
+    platform.webapp.api -> platform.infra.supabase "Cold dispatch (flag & web access ON): check_credential_broker_b1_admission RPC (B-1 workspace/personnel/repo allowlists + B-11 notice b11-v2)"
     platform.webapp.api <- platform.infra.supabase "Admit (or closed-set refusal; zero DB reads when flag or web access is off)"
     platform.engine.claude -> platform.webapp.egressForwarder "CONNECT github.com:443 with the session credential"
     platform.webapp.egressForwarder -> platform.webapp.egressInjector "Armed inject route: CONNECT to the tunnel listener with the router-only credential"

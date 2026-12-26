@@ -4,4 +4,4 @@
  * `notice_version` of `knowledge-base/legal/notices/credential-broker-b11-internal-notice.md` and to migration 202's
  * SQL `CHECK` regex (`^b11-v[0-9]+(\.[0-9]+)?$`). Postgres stores only this version token, never notice prose.
  */
-export const B11_NOTICE_VERSION = "b11-v1" as const;
+export const B11_NOTICE_VERSION = "b11-v2" as const;

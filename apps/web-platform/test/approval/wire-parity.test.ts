@@ -18,7 +18,9 @@ import { DECIDE_OUTCOMES } from "@/server/approval/decide";
 import { parseWSMessage } from "@/lib/ws-zod-schemas";
 import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
 import { renderApprovalView } from "@/server/approval/render";
+import { VEND_CARD_COPY } from "@/lib/approval-copy";
 import { SAMPLES } from "./fixtures";
+import { restVend } from "../helpers/vend-rest-fixture";
 
 const ID = "00000000-0000-4000-8000-000000000006";
 const sorted = (a: readonly string[]) => [...a].sort();
@@ -204,7 +206,7 @@ describe("approval_request wire: the credential vend view", () => {
     }),
   );
   const rest = renderApprovalView(
-    canonicalizeVendAction("rest", "api.github.com", { method: "POST", repository: "o/r", path: "/repos/o/r/issues/1/comments", query: "", body_sha256: "c".repeat(64) }),
+    canonicalizeVendAction("rest", "api.github.com", restVend({ repository: "o/r" }).fields),
   );
 
   test("a git-push and a REST vend view parse", () => {
@@ -214,5 +216,64 @@ describe("approval_request wire: the credential vend view", () => {
 
   test("the vend view stays strict: an unknown key inside it is rejected", () => {
     expect(parseWSMessage(vendFrame({ ...push, vend: { ...push.vend, extra: 1 } })).ok).toBe(false);
+  });
+
+  // #13872: the content of a REST write, `vend.body`.
+  const pr = renderApprovalView(
+    canonicalizeVendAction("rest", "api.github.com", restVend({ endpoint: "pull-request", repository: "o/r", bodyText: '{"title":"T","head":"u:h","base":"b","draft":true,"body":"x\\ny"}' }).fields),
+  );
+  const withBody = (body: unknown) => vendFrame({ ...pr, vend: { ...pr.vend, body } });
+
+  test("a text at the 64 KiB cap crosses the wire whole", () => {
+    const long = `${"x".repeat(65_536 - '{"body":""}'.length - 4)} end`;
+    const view = renderApprovalView(canonicalizeVendAction("rest", "api.github.com", restVend({ repository: "o/r", bodyText: JSON.stringify({ body: long }) }).fields));
+    const parsed = parseWSMessage(JSON.parse(JSON.stringify(vendFrame(view))));
+    const entry = parsed.ok ? (parsed.msg as unknown as { view: typeof view }).view.vend?.body?.entries[0] : undefined;
+    expect(entry?.text === long).toBe(true); // a boolean: a failure must not print 64 KiB
+  });
+
+  test("a REST view carries its content and the client receives it unchanged; a push view has no such key", () => {
+    const parsed = parseWSMessage(JSON.parse(JSON.stringify(vendFrame(pr))));
+    expect(parsed.ok).toBe(true);
+    expect(parsed.ok && (parsed.msg as { view: unknown }).view).toEqual(pr);
+    expect(pr.vend?.body).toEqual({
+      endpoint: "pull-request",
+      entries: [
+        { kind: "line", label: "Title", text: "T", helper: null },
+        { kind: "line", label: "From branch", text: "u:h", helper: VEND_CARD_COPY.bodyBlock.headOwner },
+        { kind: "line", label: "Into branch", text: "b", helper: null },
+        { kind: "line", label: "Draft", text: "Yes", helper: null },
+        { kind: "note", label: "Let maintainers edit", text: VEND_CARD_COPY.bodyBlock.notSet },
+        { kind: "box", label: "Description", text: "x\ny", helper: VEND_CARD_COPY.bodyBlock.size(2, 3) },
+      ],
+    });
+    expect(push.vend).not.toHaveProperty("body");
+  });
+
+  test("the content is strict: its keys, its kinds and at least one entry", () => {
+    const entry = { kind: "line", label: "Title", text: "T", helper: null };
+    expect(parseWSMessage(withBody({ endpoint: "issue-comment", entries: [entry] })).ok).toBe(true);
+    for (const body of [
+      { endpoint: "issue-comment", entries: [] },
+      { endpoint: "gist", entries: [entry] },
+      { endpoint: "issue-comment", entries: [entry], extra: 1 },
+      { endpoint: "issue-comment", entries: [{ ...entry, extra: 1 }] },
+      { endpoint: "issue-comment", entries: [{ ...entry, kind: "html" }] },
+      { endpoint: "issue-comment", entries: [{ ...entry, kind: "box" }] }, // a box always has its size line
+      { endpoint: "issue-comment", entries: [{ ...entry, kind: "note" }] }, // a note has no helper
+      null,
+    ]) {
+      expect(parseWSMessage(withBody(body)).ok, JSON.stringify(body)).toBe(false);
+    }
+  });
+
+  // T12: a schema refusal would drop the whole card; the card itself hides Approve instead.
+  test("a REST view without content still parses", () => {
+    const { body: _body, ...vend } = pr.vend as NonNullable<typeof pr.vend>;
+    expect(parseWSMessage(vendFrame({ ...pr, vend })).ok).toBe(true);
+  });
+
+  test("the content is not copied into the plain field list", () => {
+    expect(JSON.stringify(pr.fields)).not.toContain("u:h");
   });
 });
