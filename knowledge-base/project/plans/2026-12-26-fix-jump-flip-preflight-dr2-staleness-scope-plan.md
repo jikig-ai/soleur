@@ -108,9 +108,9 @@ The ok evidence gains `; no git-data apply since` after `equal`. `emit` cuts evi
 
 ### Guard 1 — dr2 episode scope
 
-**Property.** Every start, end and window dr2 uses comes from a recorded line with the newest PASS line's server and boot, and any jump event outside those windows reads `bad`.
+**Property.** Every end and window dr2 uses comes from a recorded line with the newest PASS line's server and boot, and any jump event of that boot outside those windows reads `bad`, from the boot itself on (amended at review, see `## Review amendments`).
 
-**Assembly.** One chokepoint, `scope`, read by `first` (the `--since`), `last` (the one-hour wait) and `win` (the windows). No other read of `ARM_LINES` remains in `it_dr2`.
+**Assembly.** One chokepoint, `scope`, read by `first` (the `--since`; removed at review), `last` (the one-hour wait) and `win` (the windows). No other read of `ARM_LINES` remains in `it_dr2`.
 
 **Mutation matrix.** Each edit must turn a row red.
 
@@ -245,3 +245,15 @@ None.
 - **Follow-up, recorded on #14586 rather than fixed here (CTO):** `_arm_load` re-derives every recorded line from its run's logs. The 2026-12-12 run's logs expire about 2027-03-12, after which both items read `unverified` for good. Direction: re-derive only the lines with the newest PASS line's server and boot. Due 2027-03-01.
 
 The change adds no architecture decision, infrastructure, data store, personal-data path or server code, so those sections are omitted.
+
+## Review amendments (2026-12-26)
+
+Where the text above differs, this section and the script win. Rulings are in `decision-challenges.md`.
+
+- **dr2 starts at the boot.** The first version read from 60 s before the first recorded arm run, so a jump between the boot and that arm read `ok`. `--since` is now one second after the live boot's `start` line, and `first` is gone. Measured read-only: boot `d95c20a47c3c` from its start to 2026-12-23T12:00Z reads `jump-use reason=none`, 26 events, all inside its two windows.
+- **Before the start line.** `start` is posted by the log's first successful post, so it can come late. `_live_load` keeps this boot's lines up to it: an event there is `bad`, a refused sshd or unknown line `unverified`. A refused kernel line or a gap does not block.
+- **`GD_Q` prints every apply first**, then errors on a short answer (`total_count`), a missing job or a job without exactly one apply step, so the order of attempts no longer matters.
+- **Messages** say "record a new arm run" instead of "re-dispatch", and use commas (`emit` turns `;` into `_`).
+- **The workflow pin** reads every workflow file and the resources that depend on git-data's host.
+- **Tests:** 81 assertions in the block (floor 833); 16 more one-edit mutants, all red.
+- **Left to #14586, before the next re-flip:** a web-2 replace or create after the arm, and a cancelled bastion replace.

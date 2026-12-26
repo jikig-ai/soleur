@@ -7,12 +7,12 @@ run_health_dir: .soleur/runs/feat-one-shot-14586-preflight-dr2-staleness-2026122
 - Plan file: knowledge-base/project/plans/2026-12-26-fix-jump-flip-preflight-dr2-staleness-scope-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-14586-preflight-dr2-staleness-20261226T200215Z
-- cto_spawns=1
+- cto_spawns=2
 
 ### Errors
 
 - The baseline run of scripts/jump-flip-preflight.test.sh was stopped after 10 minutes (519 passes, no real failure; the floor is 752).
-- The trial merge with #14706 is an acceptance criterion, not yet run.
+- The trial merge with #14706 is an acceptance criterion (run in the work phase: no conflict).
 
 ### Decisions
 
@@ -42,3 +42,9 @@ run_health_dir: .soleur/runs/feat-one-shot-14586-preflight-dr2-staleness-2026122
 - Rows seen red on the old script (45 failures), green after the edit; 23 of 23 one-edit mutants red.
 - Live read-only check of `_gd_apply_since`: bad with run 51995699590 for 2026-12-23T10:02:04Z, bad with run 51029882749 for 2026-12-22T10:10:00Z, ok for 2026-12-26T19:23:00Z.
 - Trial merge with #14706's head (`a930b9c2a8`): no conflict.
+
+## Review Phase
+
+- Panel of 7 seats on `f8b6950ff2`: 1 P1 (raised by four seats: jump use between the live boot and its first arm run read `ok`), 7 other P2, the rest P3.
+- All fixed in this PR except the two pre-existing gaps ruled to #14586 (web-2 replace, cancelled bastion replace).
+- cto_spawns=2 is the cap; no further CTO spawn in this run.
