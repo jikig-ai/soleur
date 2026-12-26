@@ -10,7 +10,7 @@ signed_off_at: 2026-12-26
 signed_off_by: "CLO agent (attestation authority for the Soleur-as-tenant-zero v1 posture; the operator retains an optional veto). Not outside counsel."
 reviewed_head: "9bea176db009c3c95a990a3ddb0fd0342dea9454"
 merge_base: "7ca8c0b3b93b75ff68b69200914ce6ab28dfdc64"
-disposition: "DISCHARGED for the merge of PR #14705 (void if unmerged). Two residuals stay open in #14711, due 2027-01-25."
+disposition: "DISCHARGED for the merge of PR #14705 (void if unmerged), provided the PR body states that the retries widen the race on another server. Two residuals stay open in #14711, due 2027-01-25."
 brand_survival_threshold: single-user incident
 re_evaluation_triggers: "1. #14711 passes 2027-01-25, or closes without its cure, OR 2. a marker gains content, or a new reader, OR 3. a later commit in PR #14705 changes the register entry, the 'What stays open' section, or the erasure checks in git-data-replication.ts, OR 4. an erasure request from a person whose marker or repository copy came back, OR 5. external counsel: the first arms-length user in a shared workspace, a data subject outside the EEA, or a customer in a regulated industry"
 ---
@@ -50,7 +50,7 @@ Read from the copy of the live body supplied for this review. Both CLO bullets a
 
 - "If a session's last save ... failed and no later save succeeded, a redeploy keeps that workspace's working copy": still true. The new shutdown write is one more way to record such a save.
 - Co-members keep a shared workspace after one member's account deletion (Privacy Policy Section 4.16): still true.
-- The repository copy "is not treated as deleted until the repository store confirms its removal": still true. The texts do not say that a confirmed copy can come back in a rare race. That race is older than this PR, which narrows it. #14711 covers the cure and any change to Data Protection Disclosure Section 2.3(ai).
+- The repository copy "is not treated as deleted until the repository store confirms its removal": still true. The texts do not say that a confirmed copy can come back in a rare race. That race is older than this PR. The PR narrows it on the server that runs the erasure, when the tombstone appears while the save runs. On another server it widens it: a save whose first token mint failed used to stop, and can now go on, normally about 5 s later and at worst about 95 s. #14711 covers the cure and any change to Data Protection Disclosure Section 2.3(ai).
 - No reviewed passage says that the per-user markers are deleted, so none is made false.
 
 **Verdict:** no change needed. `TC_VERSION` is unchanged.
@@ -59,8 +59,8 @@ Read from the copy of the live body supplied for this review. Both CLO bullets a
 
 - **Lawful basis.** Unchanged: PA-2 rests on Art. 6(1)(b). Saving a user's work, and keeping the only copy when a save fails, is part of the service.
 - **Consent.** Not relied on, and not needed: nothing new is collected or stored on a user's device.
-- **Art. 6(1)(f) balancing.** Not needed for the save or the marker. The new log lines and pages fall under PA-8 and its existing balancing: they carry a hashed user id, a cause and counts, and no content.
-- **Retention.** A returned marker has no automatic end. This review claims no lawful basis for keeping it after an erasure. It is an accepted defect with a due date (Art. 5(1)(e), Art. 17), not a retention rule. The kept working copy belongs to the remaining members.
+- **Art. 6(1)(f) balancing.** Not needed for the save or the marker. The new log lines and pages fall under PA-8 and its existing balancing: they carry at most a hashed user id, a hashed workspace id, a cause or stage, and counts, and no content.
+- **Retention.** A returned `backup-pending` marker has no automatic end. A returned `overlay-pending` marker normally goes with the next redeploy, unless that redeploy keeps the workspace's marker directory. This review claims no lawful basis for keeping either after an erasure. Each is an accepted defect with a due date (Art. 5(1)(e), Art. 17), not a retention rule. The kept working copy belongs to the remaining members.
 - **Security (Art. 32).** Improved: a token that belongs to another user is now refused (`mint.sub_mismatch`), and a user who no longer exists is refused as a non-member.
 
 ## Ship conditions
@@ -70,7 +70,7 @@ Read from the copy of the live body supplied for this review. Both CLO bullets a
 | L1 | Tombstone baseline read once, at the start | Met: `erasedAtStart` in `replicateToGitData` |
 | L1 | Checked again immediately before provisioning | Met: `erasedDuringSave(save, "provision")` stands before `provisionGitDataRepo` |
 | L1 | #14711 is P1, due 2027-01-25, and names both open cases | Met in the local issue text; see the limit below |
-| L1 | No claim that the same server is fully covered | Met: PR body and `erasedDuringSave` docblock |
+| L1 | No claim that the same server is fully covered | Met: the PR body names cases that stay open on the same server |
 | L2 | Only an error other than "absent" counts, and it is reported | Met: `hasWorkspaceErasureTombstone` |
 | L2 | A test covers it | Met: the two 16d tests in `git-data-session-end-mint-retry.test.ts` |
 | L2 | #14711 and the PR body carry it | Met; same limit |
@@ -80,10 +80,12 @@ Read from the copy of the live body supplied for this review. Both CLO bullets a
 
 **Limit.** GitHub was not queried. #14711 was read from the run's local issue text, and its priority label was not checked. `git-data-session-end-mint-retry`, `tenant-jwt-overlap` and `crash-handlers` tests were run at the reviewed head: 81 passed.
 
+**L1 after the correction of 2026-12-26.** L1 and the discharge stand, provided the PR body states that the retries widen the race on another server. The ruling accepted a save that re-creates the store from another server, and did not rest on that race getting narrower. The retries let more saves reach that same case, a save whose user is already gone when it asks for authorization is refused on every server, and the cure that #14711 requires covers all hosts.
+
 ## Notes, not blocking
 
-- **N1 — PR body, second CLO bullet.** "The same happened before this change, without a shutdown, when" can read as cured. Better: "The same still happens without a shutdown, as before this change, when".
-- **N2 — #14711.** By code reading, one more narrow case exists on the same server: a repository creation already in flight when the tombstone is written can land after the store removal. Add it to the issue. The cure it requires covers it.
+- **N1 — PR body, second CLO bullet.** "The same happened before this change, without a shutdown, when" can read as cured. Better: "The same still happens without a shutdown, as before this change, when". Applied after the review; checked in the local copy of the PR body.
+- **N2 — #14711.** By code reading, one more narrow case exists on the same server: a repository creation already in flight when the tombstone is written can land after the store removal. The cure it requires covers it. Reported as added to #14711 after the review; not checked here, because the local issue text does not show it.
 
 ## Sign-off
 

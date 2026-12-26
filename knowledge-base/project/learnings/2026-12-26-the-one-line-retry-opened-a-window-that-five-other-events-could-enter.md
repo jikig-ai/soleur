@@ -25,8 +25,8 @@ voids the first token and its `verifyOtp` answers `otp_expired`. The session-end
 
 ## Key Insight
 
-The retry was a few lines. Most of the review rounds were about what can happen **while the save waits**, which could not happen when
-it failed at once:
+The retry was a few lines. Most of the review rounds were about what can happen **while the save waits**. Some of it could
+already happen during a save; the wait made it more likely and forced an answer:
 
 1. The process gets SIGTERM or crashes: the save must be marked and paged before it is lost.
 2. The workspace is erased or the member removed: a late write puts back what the erasure deleted.
