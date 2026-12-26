@@ -16,15 +16,36 @@ brand_survival_threshold: none
 
 Spec lacks valid lane: defaulted to cross-domain (TR2 fail-closed).
 
+## Enhancement Summary
+
+Deepened on 2026-12-26 with four review agents (test design, architecture, security, simplicity). They changed the plan as follows:
+
+1. **Two lost checks restored.** `worktree-manager-bare` row M1 now runs the suite's real ending, not a copy of the floor block. In `generator`, the secret-scan-only install keeps `gitleaks`.
+2. **The patch is smaller:** 20 files, +169/-63. `R2_WORLD`, `RLF_ENUM`, the birth-readiness code move, the rewritten fake-server helpers in `r2-state-move`, and `changed-path-readers` are gone. Every suite the cuts touch was run again and passes.
+3. **The regenerate step can no longer acknowledge an unlisted suite.** `--allow-growth` runs only if a check on the saved refusal passes.
+4. **Guard rows that could not go red** were removed or given the fixture they need.
+5. **The shell-trace lint is unchanged in what it finds:** no difference over about 288,700 mutated scripts and 36 hand-made ones.
+
 ## Overview
+
 
 The committed suite prices are from 2026-12-14. Eleven light suites have since grown past the ADR-312 drift gate, the heavy group is over its total, and a full re-price is refused. So the 12 light legs are packed on wrong prices, and the slowest leg decides how long a merge-queue run takes.
 
 Most of that growth is waste, not coverage. The largest case: `argv-bearer-sweep` really sleeps 240 s per run. This plan makes the grown suites faster, prices the branch's own code from its own dispatch runs, and lands a full regeneration of both groups.
 
-Replaying nine merge-queue runs on the new packing puts the slowest light leg's suite time at a median 1458 s, against 2045 s today. That is about 590 s less, of which about 390 s comes from rebalancing alone. The suite savings in that replay are inferred from local CPU ratios, not measured on a runner.
+Replaying nine merge-queue runs on the new packing puts the slowest light leg's suite time at a median 1458 s, against 2045 s today. That is about 590 s less, of which about 390 s comes from rebalancing alone. The suite savings in that replay are inferred from local CPU ratios, not measured on a runner, and it used the patch before review trimmed it (under 1% difference in total).
 
 This does not reach the 300 s target of #14345. It is one step.
+
+**Terms.**
+
+- *Price:* a suite's committed time in `scripts/suite-durations*.tsv`. *Floor price:* the 1.7 s given to a suite with no measurement.
+- *Light and heavy legs:* the 12 and 3 parallel CI jobs that run the script suites. The *leg spread* is the slowest leg minus the fastest.
+- *Drift gate* (ADR-312): refuses a regeneration if a suite is over 1.5x its old price and more than 10 s slower, or if a group's total grows over 10%. `--allow-growth` accepts everything it refused in that write.
+- *G2:* `scripts/test-all-corpus-weight-budget.test.sh`; no suite may be priced over 600 s without an exemption row.
+- *Fast tier:* the always-on suites, at most 10 s each. *Consumer census:* the suites that read workflow files, at most 450 s together.
+- *`--pr-gated`:* a suite that a pull request runs only if it touches that suite's files.
+- *S:* the one frozen commit that all pricing runs use.
 
 ## Research Insights
 
@@ -39,14 +60,15 @@ This does not reach the 300 s target of #14345. It is one step.
 - P1. Both groups' committed prices come from serial runs of the code that lands, with no suite at the floor price.
 - P2. The drift gate, G2, the fast-tier budget and the consumer census all pass, with no cap, bound, exemption cap or timeout raised.
 - P3. Every suite made faster reports the same rows and verdicts as before.
-- P4. Each acknowledged growth is real new coverage, named before the numbers were seen.
+- P4. Each acknowledged growth is real new coverage, on a list committed before the pricing runs.
 - P5. The leg spread is recorded in the runbook.
 
 **Cut List.**
 
 - `--rows` split of the registry battery (P2): stubs plus stop at first FAIL already take it to about 300 s.
-- `--rows` splits of `argv-bearer-sweep` and `pre-push-ratchet-lane` (P2): the first is not needed; a split does not help the 10% total check, only a speed-up does.
+- `--rows` splits of `argv-bearer-sweep` and `pre-push-ratchet-lane` (P2): not needed. A split adds set-up cost to each part and removes no work; the speed-ups remove the work.
 - A new exemption row for `test-all-infra-coverage-notice`: it is under the cap.
+- Cut after review, because no check needs them: `R2_WORLD` in `infra-credentials` (no gain over the C YAML loader: 118 against 128 CPU s locally, 342 before), `RLF_ENUM` in the fence, the birth-readiness code move, `changed-path-readers` (2 s), and the `any_needle` and `urllib` rewrites in `r2-state-move`.
 - A generator option that checks the event and commit of a `--timings-dir`: the checks run by hand in this PR and are written into ADR-240.
 
 **What was measured.**
@@ -61,29 +83,28 @@ This does not reach the 300 s target of #14345. It is one step.
 | `test-all-fast-tier-budget` | red: three always-on labels over 10 s: `worktree-manager-bare` 26.5 s, `lint-workflow-errexit-capture` 10.8 s, `lint-shell-trace-credential-refusal-repo` 10.3 s |
 | `workflow-consumer-suites --census-check` | red: 603 s over the 450 s budget (444 s on today's table) |
 
-- *Prototypes.* All are in one patch, [speedups.patch](../specs/feat-one-shot-14478-full-shard-reprice/prototypes/speedups.patch) (21 files, +292/-139). It applies to HEAD. Row labels were compared before and after for every suite and are identical, apart from random temp paths.
+- *Prototypes.* All are in one patch, [speedups.patch](../specs/feat-one-shot-14478-full-shard-reprice/prototypes/speedups.patch) (20 files, +169/-63). It applies to HEAD. Row labels were compared before and after for every suite and are identical, apart from random temp paths and hashes; Phase 1 repeats that for the trimmed patch.
 
 | Suite | Fresh price | Expected in CI | Refused above | What was slow, and the change |
 |---|---|---|---|---|
 | `registry-gate-mutation-battery` | 1114 s | ~300 s | 600 s cap | Each of 78 mutants reruns a whole suite. Cheaper stubs (2.2-2.6x), and stop at the first FAIL |
 | `argv-bearer-sweep` | 476 s | 120-190 s | 340 s | Three real `sleep 60/10/10` runs since #14073. Stub `sleep` and assert the waits; two per-line `grep` forks become bash matches |
-| `git-data-birth-readiness-gate` | 243 s | ~115 s | 219 s | Four harness mutants each rerun the suite. Stop at the failure count the row requires |
-| `ready-ratchet-lane-fence` | 192 s | ~105 s | 132 s | 86 s of waiting. Count polls instead of sleeping; share one enumeration |
+| `git-data-birth-readiness-gate` | 243 s | ~170 s | 219 s | Four harness mutants each rerun the suite. Stop at the first FAIL |
+| `ready-ratchet-lane-fence` | 192 s | ~106 s | 132 s | 86 s of waiting. Count polls instead of sleeping |
 | `pre-push-ratchet-lane` | 185 s | 150-165 s | 162 s | Copy a template repo; fake clock for three 7 s sleeps. May still trip |
-| `infra-credentials-loader` | 116 s | ~78 s | 112 s | C YAML loader; 11 mutants name the one case that catches them |
+| `infra-credentials-loader` | 116 s | 40-80 s | 112 s | C YAML loader |
 | `pr-fanout-ledger` | 113 s | ~28 s | 61 s | C YAML loader (128 workflows parsed about 37 times) |
-| `r2-state-move` | 95 s | ~78 s | 42 s | Precompile the fake `curl`; one `grep` per check. Will still trip |
+| `r2-state-move` | 95 s | 55-80 s | 42 s | Compile the fake `curl` once per suite, not once per request. Will still trip |
 | `git-data-root-token-census` | 61 s | ~12 s | 52 s | C YAML loader |
 | `lint-encryption-posture` | 43 s | ~34 s | 36 s | Scan only the file that holds the mutation marker. May still trip |
-| `worktree-manager-bare` | 26.5 s | ~9 s | 10 s (always-on) | One row reran the whole suite twice; reuse the counts |
-| `verification-scaffold/generator` | 24 s | ~13 s | 19.7 s | Five setup-only installs skip the `gitleaks` scan |
+| `worktree-manager-bare` | 26.5 s | ~9 s | 10 s (always-on) | One row reran the whole suite twice; reuse the counts and run only the real ending |
+| `verification-scaffold/generator` | 24 s | ~15 s | 19.7 s | Four setup-only installs skip the `gitleaks` scan |
 | `lint-workflow-errexit-capture` | 10.8 s | ~5 s | 10 s (always-on) | C YAML loader |
-| `lint-shell-trace-credential-refusal` | 10.3 s | ~6 s | 10 s (always-on) | Cheap string checks before regexes; 470 raw findings identical over 2,489 files |
+| `lint-shell-trace-credential-refusal-repo` | 10.3 s | ~6 s | 10 s (always-on) | Three cheap string checks before regexes; same output on the whole tree |
 | `git-data-wipe-wedge` | 38 s | ~17 s | census | C YAML loader (98 s to 42 s locally) |
 | `lint-workflow-local-action-checkout` | 17 s | ~8 s | census | C YAML loader (43 s to 20 s locally) |
-| `changed-path-readers` | 26 s | ~24 s | census | C YAML loader, small gain |
 
-"Expected in CI" is the fresh median scaled by the local CPU or wall ratio. None of it ran on a runner. Modelled totals: light 16,733 s to about 15,950 s (about 1330 s per leg), heavy 2068 s to about 1270 s, census about 434 s of 450 s.
+"Expected in CI" is the fresh median scaled by the local CPU or wall ratio. None of it ran on a runner. Modelled totals: light 16,733 s to about 16,000 s (a mean of about 1335 s per leg; the 1458 s in the Overview is the slowest leg), heavy 2068 s to about 1270 s, census about 436 s of 450 s.
 
 - *Registry battery verdicts.* With stubs only, and with stubs plus stop at first FAIL: 74 caught, 0 survived, 4 documented-unreachable of 78, and the per-label verdict lists are identical. One earlier run under load 45-60 scored E07 as caught because the suite hit its 300 s timeout; the faster suite moves that further away.
 - *Runner speed is bimodal*, about 1.5-1.9x between runs, so the pricing window is fixed before its numbers are read.
@@ -99,12 +120,8 @@ This does not reach the 300 s target of #14345. It is one step.
 
 1. `git fetch origin main && git merge origin/main`.
 2. `git apply --index knowledge-base/project/specs/feat-one-shot-14478-full-shard-reprice/prototypes/speedups.patch`, then `git rm` the `prototypes/` directory. The patch holds no file-mode changes; check `git diff --cached --summary` shows none. If a hunk no longer applies, redo that change by hand from the table above.
-3. Apply the review conditions the patch does not yet meet:
-   - `infra-credentials.test.sh`: `unset R2_WORLD` at suite start, so the baseline runs every world.
-   - `ready-ratchet-lane-fence.test.sh`: clear an inherited `RLF_ENUM` at the start of the driver, not in its mutant children.
-   - `generator.test.sh`: the comment must cite `verification-scaffold/test/bite-proof.test.sh` as the owner of the secret-scan proof.
-   - Tests for the tunnel waits already require `60 10 10`; keep that row.
-4. Aim for a predicted CI price of 8.8 s or less for `worktree-manager-bare`. Its remaining cost is `git` start-up spread over 141 rows.
+3. In `scripts/lint-shell-trace-credential-refusal.test.sh`, add the two fixtures Guard 4 needs.
+4. Commit the acknowledgement list to the runbook entry: `r2-state-move`, `pre-push-ratchet-lane`, `lint-encryption-posture`. It is fixed from here on.
 5. Run each changed suite once, two at a time, and compare its sorted row labels with `origin/main`. Then run `.claude/hooks/grep-q-pipe-guard.test.sh`, `plugins/soleur/test/fixture-relative-assert.test.sh`, `scripts/guard-vacuity-floor.test.sh` and `plugins/soleur/scripts/scan-ancestor-signal-helpers.test.sh` (all four passed on the prototype).
 6. Produce the one-off proofs in the Guard Contract and paste them in the PR.
 
@@ -117,12 +134,12 @@ This does not reach the 300 s target of #14345. It is one step.
 
 ### Phase 3: freeze S and price
 
-1. Merge `origin/main`, finish every suite edit, and commit the acknowledgement list to the runbook entry: `r2-state-move`, `pre-push-ratchet-lane`, `lint-encryption-posture`. Push. That commit is **S**. Push nothing else until the fifth run is dispatched, because `--ref <branch>` runs the branch head.
+1. Merge `origin/main`, finish every suite edit and push. That commit is **S**. Keep the PR a draft with auto-merge off until Phase 4 is pushed. Push nothing else until five runs have qualified, because `--ref <branch>` runs the branch head and a replacement run must still be S.
 2. Dispatch five runs, writing down each run id. Keep one run going per workflow at a time:
 
 ```bash
 gh workflow run ci.yml -R jikig-ai/soleur --ref feat-one-shot-14478-full-shard-reprice
-# second lane, only when no other monitor dry run is running or pending (a third one cancels the pending one):
+# second lane, only when no other monitor dry run is running or pending (a third run cancels the pending one, in either workflow):
 gh run list -R jikig-ai/soleur --workflow main-health-monitor.yml -L 5 --json databaseId,status,headBranch
 gh workflow run main-health-monitor.yml -R jikig-ai/soleur --ref feat-one-shot-14478-full-shard-reprice -f dry_run=true
 ```
@@ -138,18 +155,24 @@ find "$W/r$RUN" -name suite-timings.tsv | wc -l     # 15
 ```
 
 4. The window is the first five runs that qualify. Never drop one for being slow. Replace a failed run at most twice; if this PR's code caused the failure, fix it and start again with a new S.
-5. `git fetch origin main && git merge origin/main`, then regenerate, refusal first:
+5. Merge main and commit the merge, because the drift gate compares with `git merge-base HEAD origin/main`. Then regenerate in one shell call, refusal first:
 
 ```bash
-DIRS=(--timings-dir "$W/r$R1" --timings-dir "$W/r$R2" --timings-dir "$W/r$R3" --timings-dir "$W/r$R4" --timings-dir "$W/r$R5")
-python3 scripts/regenerate-shard-manifest.py --group heavy "${DIRS[@]}" --write
-python3 scripts/regenerate-shard-manifest.py "${DIRS[@]}" --write      # save the refusal
-python3 scripts/regenerate-shard-manifest.py "${DIRS[@]}" --allow-growth --write
+W=<download dir>; DIRS=()
+for r in <the qualifying run ids>; do DIRS+=(--timings-dir "$W/r$r"); done
+LISTED="'(plugins/soleur/test/r2-state-move\.test\.sh|scripts/pre-push-ratchet-lane|scripts/lint-encryption-posture)':"
+python3 scripts/regenerate-shard-manifest.py --group heavy "${DIRS[@]}" --write || exit 1
+python3 scripts/regenerate-shard-manifest.py "${DIRS[@]}" --write 2>"$W/light-refusal.txt"; rc=$?
+cat "$W/light-refusal.txt"
+if [ "$rc" -eq 2 ] && grep -q 'weight drift refusal' "$W/light-refusal.txt" &&
+   ! grep -E 'per-suite drift|total measured weight' "$W/light-refusal.txt" | grep -qvE "$LISTED"; then
+  python3 scripts/regenerate-shard-manifest.py "${DIRS[@]}" --allow-growth --write
+fi
 ```
 
-Use `--allow-growth` only if every refused row is on the list of three. It acknowledges everything in the write, so one unlisted row, or a total over 10%, means: make that suite faster and take a new window. Both summaries must say `0 at floor`, except for suites that landed on main after S, which the commit message names.
+The check on the refusal was tried on today's timings: it stops on the eight refused rows and passes on the three listed ones. A refused `--write` left the tables untouched. The heavy write never gets `--allow-growth`; no heavy suite is on the list. An unlisted row, or a total over 10%, means: make that suite faster and take a new window. Both summaries must say `0 at floor`, except for suites that landed on main after S, which the commit message names.
 
-6. After S this PR may change only tables, ledgers, census rows, always-on selection with its pins, and docs. Any other edit to a suite or the script it tests voids the window.
+6. After S this PR may change only tables, ledgers, census rows, always-on selection with its pins, and docs. Any other edit by this PR to a suite or the script it tests voids the window. A suite that main changes after S keeps its price from S: that is accepted, listed in the commit message, and the same lag every re-price has.
 
 **Fallbacks.**
 
@@ -157,18 +180,17 @@ Use `--allow-growth` only if every refused row is on the list of three. It ackno
 |---|---|
 | The runner pool is busy | One lane, or wait. Three qualifying runs is the minimum |
 | Fewer than three runs qualify | Ship Phase 1 with `Ref #14478`, keep the issue and the registry exemption row, re-price later from merge-queue runs |
-| #14682 or another table edit lands on main first | Take main's version of the tables (`git checkout origin/main -- <table>`), then rerun step 5 on the same runs. #14682's one-line change to `argv-bearer-sweep/05` does not void the window |
-| Main adds a suite after S | It is priced at the floor; name it in the commit message |
+| #14682 or another table edit lands on main first (common: 41 commits touched the light table since 2026-12-14) | Take main's version of the tables (`git checkout origin/main -- <table>`), `git add` them, `git commit --no-edit`, then rerun step 5 on the same runs. Repeat until merged. #14682's one-line change to `argv-bearer-sweep/05` does not void the window |
+| Main adds a suite after S | It is priced at the floor; name it in the commit message. If main gave it an `estimate` row, put that row back after the write, because the floor would hide up to 280 s |
 
 ### Phase 4: reconcile what reads the tables
 
 1. Delete the `tests/scripts/registry-gate-mutation-battery` row from `scripts/suite-weight-exemptions.tsv` in the commit that carries its new price. G2 also fails on a row that is no longer needed. Leave the two infra rows alone.
 2. Fast tier: if `worktree-manager-bare` still prices over 10 s, move it from `ALWAYS_ON_SUITES` to edge-selection, with declared edges for the worktree-manager files and the suite itself, a WITHDRAWN line in `scripts/always-on-justifications.tsv`, and updated count pins. If one of the two lints is still over, make it faster and take a new window.
-3. Census: run `bash scripts/workflow-consumer-suites.sh --census-check`. If it is still over 450 s or over the 142 s wall limit, move the heaviest `live-tree` row that is not `--pr-gated` to `exclude` with `cost: <ms> ms, CI runs it`, one at a time. Update the old 147806 ms cost of `test-git-data-birth-readiness-gate.sh`. Return `lint-shell-trace-credential-refusal` to `census` if it fits.
-4. Record `test-all-infra-coverage-notice`'s new price; nothing to fix.
-5. Runbook: add a Measured history entry with S, the five run ids, both totals, per-leg predictions and spread, rows moved, each refused row with its reason, and the ledger changes. Correct the registry leg's time in Current topology.
-6. Amend ADR-240 (below).
-7. Run the consumers listed in the table above, plus G2, the fast tier and the census.
+3. Census: run `bash scripts/workflow-consumer-suites.sh --census-check`. If it is still over 450 s or over the 142 s wall limit, move the heaviest `live-tree` row that is not `--pr-gated` to `exclude` with `cost: <ms> ms, CI runs it`, one at a time. Never move `pr-fanout-ledger.test.sh`: row L1 of `workflow-consumer-suites.test.sh` requires it.
+4. Runbook: add a Measured history entry with S, the five run ids, both totals, per-leg predictions and spread, rows moved, each refused row with its reason, and the ledger changes. For each listed row give both factors, growth in assertions and growth in price, so a reader can see what coverage does not explain. Correct the "Heavy legs" list in Current topology: with the registry battery at about 300 s, `battery-tag-authorship-mutations` probably moves to leg 1.
+5. Amend ADR-240 (below).
+6. Run the consumers listed in the table above, plus G2, the fast tier, the census, and these further readers of the tables: `scripts/workflow-consumer-suites.test.sh`, `scripts/pre-push-ratchet-lane.test.sh`, `plugins/soleur/test/main-health-monitor-workflow.test.sh`, `scripts/followthroughs/debug-probe-residue-budget-13882.test.sh`, `scripts/followthroughs/registry-clientip-alert-7530.test.sh`, and `plugins/soleur/test/scripts-shard-totality-mutations.sh` (its CI job does not block a merge, so read its result).
 
 ## Files to Edit
 
@@ -184,13 +206,12 @@ Use `--allow-growth` only if every refused row is on the list of three. It ackno
 - `plugins/soleur/test/pr-fanout-ledger.test.sh`
 - `plugins/soleur/test/r2-state-move.test.sh`
 - `plugins/soleur/test/ready-ratchet-lane-fence.test.sh`
-- `plugins/soleur/test/changed-path-readers.test.sh`
 - `plugins/soleur/test/worktree-manager-bare-in-dotgit-layout.test.sh`
 - `plugins/soleur/skills/verification-scaffold/test/generator.test.sh`
 - `.github/actions/infra-credentials/infra-credentials.test.sh`
 - `scripts/pre-push-ratchet-lane.test.sh`
 - `scripts/lint-encryption-posture.test.sh`
-- `scripts/lint-shell-trace-credential-refusal.py`
+- `scripts/lint-shell-trace-credential-refusal.py`, `scripts/lint-shell-trace-credential-refusal.test.sh`
 - `scripts/lint-workflow-errexit-capture.py`
 - `scripts/lint-workflow-local-action-checkout.py`
 - `scripts/suite-durations.tsv`, `scripts/suite-shard-legs.tsv`, `scripts/suite-durations-heavy.tsv`, `scripts/suite-shard-legs-heavy.tsv` (generated)
@@ -233,25 +254,26 @@ No C4 impact. Checked in `model.c4`, `views.c4` and `spec.c4`: the people (found
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | Make the stop in `fail()` exit 0 instead of 1 | RED: mutants report SURVIVED |
-| 2 | Make `run_suite` return without running the suite | RED: every mutant survives, or the dispatch floor of 78 trips |
-| 3 | Stop at the first `pass` as well as the first `fail` | RED: caught rows report SURVIVED |
-| 4 | Drop the second of two failures a birth-readiness row requires (`SOLEUR_RUNG2_MUTANT_STOP_AT` fixed at 1) | RED: the row's required count is not reached |
-| 5 | Remove `_PROBING` around the birth-readiness self-tests | RED: the mutant stops inside a self-test |
+| 2 | Make `run_suite` return without running the suite | RED: every mutant reports SURVIVED |
+| 3 | Stop with exit 0 at the first `pass` as well | RED: caught rows report SURVIVED |
+| 4 | Remove `_PROBING` around the birth-readiness self-tests | RED: the mutant stops inside a self-test, before its own row |
 
-Must pass: an `expect_survive` mutant, which has no FAIL, still runs all 123 or 63 assertions. Harness row: an inherited `REGISTRY_SUITE_STOP_ON_FIRST_FAIL=1` in a normal run of either suite still exits non-zero on a failure. Proof for the PR: the per-label verdict lists with the flag on and off are identical (74/0/4 of 78). Anchor: the dispatch floor and the per-label list from `origin/main`.
+Must pass: a mutant that is expected to survive has no FAIL, so its suite runs to the end; read the assertion counts (123 restore, 63 pull-path) from its log. An inherited `REGISTRY_SUITE_STOP_ON_FIRST_FAIL=1` in a normal run of either suite still exits non-zero on a failure. Proof for the PR: the per-label verdict lists with the flag on and off are identical (74/0/4 of 78). Anchor: the dispatch floor and the per-label list from `origin/main`.
+
+Accepted change: a birth-readiness mutant that records one failure and then aborts used to fail its row for lack of a summary line; it now passes.
 
 ### Guard 2 — tunnel verification waits
 
 **Property.** `verify-tunnel-ingress-origin.sh` waits 60 s, then 10 s twice, on its success path.
 
-**Assembly.** Every wait goes through the `sleep` command, which the suite's stub directory shadows for all `vt_run` rows. `v1-ok` reads the recorded list.
+**Assembly.** `argv-bearer-sweep` runs this script in its `vt_run` rows. Every wait goes through the `sleep` command, which the suite's stub directory shadows for all of them. `v1-ok` reads the recorded list.
 
 **Mutation matrix:**
 
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | Change the script's `sleep 60` to `sleep 6` (done in the prototype) | RED on `v1-ok` |
-| 2 | Delete the second `sleep 10` | RED on `v1-ok` |
+| 2 | Skip the wait after the second read as well (`-eq 3` to `-ge 2`) | RED on `v1-ok` |
 | 3 | Add a fourth `sleep` after the first three | RED on `v1-ok` |
 | 4 | Delete the stub's write to `sleeps`, so nothing is recorded | RED on `v1-ok`: the list is empty |
 
@@ -261,38 +283,65 @@ Must pass: a comment in the script that mentions another number of seconds. Befo
 
 **Property.** A mutant row that skips repeated work still goes red for the defect it names, and green on the unmutated code.
 
-**Assembly.** Four sites: `R2_WORLD` in `infra-credentials.test.sh`, `RLF_ENUM` and the `sleep` stub in `ready-ratchet-lane-fence.test.sh`, row M1 in `worktree-manager-bare-in-dotgit-layout.test.sh`, and `_make_mutated_overlay` in `lint-encryption-posture.test.sh`. There is no shared chokepoint, so each has its own row.
+**Assembly.** Four sites: the `sleep` stub in `ready-ratchet-lane-fence.test.sh`, row M1 in `worktree-manager-bare-in-dotgit-layout.test.sh`, `_make_mutated_overlay` in `lint-encryption-posture.test.sh`, and `run_gen_setup` in `generator.test.sh`. There is no shared chokepoint, so each has its own row.
 
 **Mutation matrix:**
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | Misspell one row's `R2_WORLD` | RED: scored SURVIVED |
-| 2 | Export `R2_WORLD=absent` before the suite starts | no effect: the baseline still runs every world |
-| 3 | Remove the poll cap in the fence's wait loop (GU15) | RED: the stub kills the loop after 60 calls, and the count is wrong |
-| 4 | Export a stale `RLF_ENUM` before the suite starts | no effect: the driver enumerates again |
-| 5 | Really delete Case 23 from the worktree suite, once, and paste the output | RED: the assertion floor trips |
-| 6 | Move the Case 23 counter lines so its count is 0 | RED: M1 requires a count above 0 |
-| 7 | Rename an encryption-posture mutation marker so no file matches | RED: the overlay reports no matched file |
+| 1 | Remove the poll cap in the fence's wait loop | RED on row GU15: the stub kills the loop after 60 calls, and the count is wrong |
+| 2 | Wrap the assertion floor of the worktree suite in `if false` | RED on M1 (done in the prototype; by reading, the version before review would have passed) |
+| 3 | Move the Case 23 counter lines so its count is 0 | RED: M1 requires a count above 0 |
+| 4 | Really delete Case 23 from the worktree suite, once, and paste the output | RED: the assertion floor trips |
+| 5 | Rename an encryption-posture mutation marker so no file matches | RED: the overlay reports no matched file |
+| 6 | Make the secret-scan hook need a file that only another guard writes | RED on `neverci`, which installs secret-scan alone and keeps `gitleaks` |
 
-Must pass: the fence's unmutated wait records exactly 29 polls. Condition: `RLF_ENUM` is safe only while no fence mutant edits `test-all.sh`; say so in its comment.
+Must pass: the fence's unmutated wait records exactly 29 polls, and an install with and without `gitleaks` on the path writes identical files.
 
 ### Guard 4 — shell-trace credential lint
 
 **Property.** The lint reports the same findings as before the added early exits.
 
-**Assembly.** `scripts/lint-shell-trace-credential-refusal.py`: `strip_comment`, `strip_trailing_comment`, `_curl_commands`, `check_rule_d` and `_heredoc_body_lines` each gain one cheap test before an existing regex.
+**Assembly.** `scripts/lint-shell-trace-credential-refusal.py`: `strip_trailing_comment`, `_curl_commands` and `_heredoc_body_lines` each gain one cheap string test before an existing regex. Each tests for text the regex cannot match without.
 
 **Mutation matrix:**
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | Test for `"curl "` with a space instead of `"curl"` | RED in the lint's own suite |
-| 2 | Test for `"<<-"` instead of `"<<"` | RED in the lint's own suite |
-| 3 | Return early from `check_rule_d` after its first variable | RED: a second unpinned variable is missed |
+| 1 | Test for `"curl "` with a space instead of `"curl"` | RED on a new fixture: `curl` followed by a tab |
+| 2 | Test for `"<<-"` instead of `"<<"` | RED on a new fixture: a plain `<<EOF` heredoc whose body holds the text of a finding |
+| 3 | Test for `" #"` instead of `"#"` | RED on an existing or new fixture: a comment after a tab |
 | 4 | Make `main` scan no files | RED: the suite's file-count floor |
 
-Must pass: a file whose only `curl` is inside a comment. If the suite does not already go red on rows 1 to 3, add the missing fixture. Proof for the PR: raw findings before and after are identical over the tracked tree (470 findings, 2,489 files in the prototype).
+Must pass: a file whose only `curl` is inside a comment. No fixture covers rows 1 and 2 today, so both are added. Proof for the PR: the lint's output on the whole tree is byte-identical before and after.
+
+## Observability
+
+No running service changes. The signal is the predicted and measured leg time.
+
+```yaml
+liveness_signal:
+  what: "the weekly ci-shard-balance-watch and wallclock-p90-watch reports on merge-queue legs"
+  cadence: weekly
+  alert_target: "GitHub issue opened by the watch workflow"
+  configured_in: scripts/watch-shard-balance-11564.sh, scripts/watch-wallclock-p90-11774.sh
+error_reporting:
+  destination: "the CI job log; G2, the fast-tier budget and the consumer census fail the required test check"
+  fail_loud: "regenerate-shard-manifest.py exits 2 and names each refused row"
+failure_modes:
+  - mode: "a suite grows again past 1.5x its price"
+    detection: "drift gate on the next regeneration, and the weekly balance watch"
+    alert_route: "watch issue"
+  - mode: "a sped-up suite is slower on runners than predicted"
+    detection: "--drift-report on the first five merge-queue runs (AC14)"
+    alert_route: "comment on #11556"
+logs:
+  where: "suite-timings-scripts-* artifacts of each ci.yml run"
+  retention: "the repository's artifact retention"
+discoverability_test:
+  command: python3 scripts/regenerate-shard-manifest.py --durations scripts/suite-durations.tsv
+  expected_output: "spread:"
+```
 
 ## User-Brand Impact
 
@@ -309,14 +358,14 @@ Must pass: a file whose only `curl` is inside a comment. If the suite does not a
 | # | User ask (verbatim) | Plan item | Status |
 |---|---|---|---|
 | 1 | "a full regen (--write) of BOTH light and heavy lands" | Phase 3 | mapped |
-| 2 | "G2 (scripts/test-all-corpus-weight-budget.test.sh) green" | Phase 4 step 7 | mapped |
+| 2 | "G2 (scripts/test-all-corpus-weight-budget.test.sh) green" | Phase 4 step 6 | mapped |
 | 3 | "#11679's exemption row reconciled" | Phase 4 step 1 | mapped |
-| 4 | "the leg spread recorded in the runbook" | Phase 4 step 5 | mapped |
-| 5 | "make suites faster or split them; --allow-growth only for growth that is real new coverage, each one recorded with its reason" | Phase 1, Phase 3 steps 1 and 5 | mapped |
+| 4 | "the leg spread recorded in the runbook" | Phase 4 step 4 | mapped |
+| 5 | "make suites faster or split them; --allow-growth only for growth that is real new coverage, each one recorded with its reason" | Phase 1, Phase 3 step 5 | mapped |
 | 6 | "Work out how one PR can land a correct full regen of both groups" | Phase 3 | mapped |
 | 7 | "Plan for regenerate-never-hand-merge if it lands first" | Phase 3 fallbacks | mapped |
 | 8 | "Every speed-up must keep each suite's coverage: same rows/assertions, with a count or tiling proof" | Phase 1 step 5, Guard Contract | mapped |
-| 9 | "`test-all-infra-coverage-notice` is under 600 s" [issue #14478] | Phase 4 step 4 | mapped |
+| 9 | "`test-all-infra-coverage-notice` is under 600 s" [issue #14478] | AC10 | mapped |
 | 10 | "comment before and after numbers on #11556 using the commands in #14345" | Post-merge | mapped |
 
 ### Plan-Item Provenance
@@ -326,14 +375,14 @@ Must pass: a file whose only `curl` is inside a comment. If the suite does not a
 | Phases 1, 3 and 4 | asks 1-9 | asked |
 | Phase 2 trial dispatch | — | inferred — justification: no speed-up has run on a CI runner, and a miss found after S costs a whole window |
 | Fast-tier lints and `worktree-manager-bare` | — | inferred — justification: the fast-tier budget goes red on the re-priced tables, so ask 1 cannot land without it |
-| Census rows, `git-data-wipe-wedge`, `changed-path-readers`, `lint-workflow-local-action-checkout` | — | inferred — justification: the census budget goes red on the re-priced tables |
+| Census rows, `git-data-wipe-wedge`, `lint-workflow-local-action-checkout` | — | inferred — justification: the census budget goes red on the re-priced tables |
 | T-C4 isolation | — | inferred — justification: safety; the suite being edited deletes other sessions' files when run locally |
 | ADR-240 amendment | — | inferred — justification: the ADR names the allowed price sources, and this PR uses a new one |
 
 ### Split Assessment
 
 - Subsystems touched: 5 — `.github`, `knowledge-base`, `plugins/soleur`, `scripts`, `tests`
-- Planned files: 29 (33 with the demotion) | Estimated changed lines: about 430 by hand, plus generated tables
+- Planned files: 29 (33 with the demotion) | Estimated changed lines: about 250 by hand, plus generated tables
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: split — speed-ups first, re-price second. Declined by the brief: "One PR for this issue only".
 
@@ -341,15 +390,15 @@ Must pass: a file whose only `curl` is inside a comment. If the suite does not a
 
 ### Pre-merge (PR)
 
-- [ ] AC1. `python3 scripts/regenerate-shard-manifest.py` with the five recorded `--timings-dir` inputs and `--write` was run for both groups; both table headers name those runs, and both summaries say `0 at floor` apart from suites named in the commit message.
+- [ ] AC1. `python3 scripts/regenerate-shard-manifest.py` with the qualifying runs as `--timings-dir` inputs (five; at least three) and `--write` was run for both groups; both table headers name those runs, and both summaries say `0 at floor` apart from suites named in the commit message.
 - [ ] AC2. Each pricing run has head commit S, event `workflow_dispatch`, 15 of 15 shard legs successful and `jobs=1` in every file. The PR body lists S and the run ids.
 - [ ] AC3. `bash scripts/test-all-corpus-weight-budget.test.sh` passes, and `grep -c '^tests/scripts/registry-gate-mutation-battery' scripts/suite-weight-exemptions.tsv` prints 0.
-- [ ] AC4. The saved refusal output names only rows among `r2-state-move`, `pre-push-ratchet-lane` and `lint-encryption-posture`, and the runbook gives each one's reason.
+- [ ] AC4. The saved refusal output, pasted in the PR body, names only rows among `r2-state-move`, `pre-push-ratchet-lane` and `lint-encryption-posture`, and the runbook gives each one's reason.
 - [ ] AC5. `bash scripts/test-all-fast-tier-budget.test.sh` and `bash scripts/workflow-consumer-suites.sh --census-check` pass.
 - [ ] AC6. `git diff origin/main` raises no cap, bound, timeout or exemption cap: `CORPUS_SUITE_CAP_MS`, `LOCAL_FAST_CAP_MS`, `LOCAL_FAST_TOTAL_CAP_MS`, `CENSUS_BUDGET_MS`, `CENSUS_WALL_MS`, `_suite_budget_ms`, `timeout 300`.
 - [ ] AC7. For every suite in the table, the sorted row labels before and after are identical apart from temp paths, and no floor or expected count was lowered. The counts are in the PR body.
 - [ ] AC8. Registry battery: 74 caught, 0 survived, 4 documented-unreachable, 78 dispatched, with per-label verdicts identical with the flag on and off.
-- [ ] AC9. The one-off proofs in Guards 1 to 4 are in the PR body: the real deletion of Case 23, identical files installed with and without `gitleaks`, and identical raw findings from the shell-trace lint.
+- [ ] AC9. The one-off proofs in Guards 1 to 4 are in the PR body: the real deletion of Case 23, the same files installed with and without `gitleaks`, and byte-identical output from the shell-trace lint.
 - [ ] AC10. `test-all-infra-coverage-notice` prices under 600000 ms with no exemption row.
 - [ ] AC11. The runbook entry records per-leg predictions and the spread for both groups; ADR-240 carries the amendment; `prototypes/` is gone.
 - [ ] AC12. The PR body has `Closes #14478`, `Ref #11556`, `Ref #14345`, `Ref #11679`, and the PR's own required checks are green.
@@ -360,7 +409,7 @@ All of these run from the command line, by the agent that ships the PR.
 
 - [ ] AC13. Comment on #11556 with before and after numbers from the two commands in #14345. Before: merge-queue `ci.yml`, 53 successful runs since 2026-12-23, p50 2427 s, p90 2978 s. After: at least five merge-queue runs that started after the merge, with the count stated. Tick an epic box only if that lever is fully done.
 - [ ] AC14. `python3 scripts/regenerate-shard-manifest.py --drift-report` on the first five merge-queue runs. A price that misses is a new finding, not a reason to edit a row by hand.
-- [ ] AC15. File the follow-up for 13 light and 2 heavy legs, with `Ref #11556`: same 15 runners, about 100 s less per light leg by the model (1362 s to 1257 s on the fresh table).
+- [ ] AC15. File the follow-up for 13 light and 2 heavy legs, with `Ref #11556`: same 15 runners, about 100 s less per light leg by the model (a mean of 1335 s to 1230 s).
 
 ## Domain Review
 
@@ -373,18 +422,14 @@ All of these run from the command line, by the agent that ships the PR.
 
 ## Test Scenarios
 
-- The generator refuses a window that includes a `jobs=2` file. Existing behaviour, covered by `regenerate-shard-manifest.test.sh`.
-- The exemption row is kept after the battery drops under 600 s: G2 fails.
-- PR #14682 lands between S and the regen: the tables are taken from main and regenerated, and its removed `fr-s2-probe` rows do not come back.
+The Guard Contract holds the scenarios for the changed suites. The generator's own behaviour is covered by `scripts/regenerate-shard-manifest.test.sh`, which passes on fresh tables (239 of 239).
 
 ## Risks and Sharp Edges
 
-- **The CI figures are inferred.** The trial dispatch in Phase 2 is there to find a miss before five runs are spent.
 - **Time.** Each run takes 40 to 50 minutes. Five take about 2 to 2.5 hours on two lanes, about 4 on one, and they share the runner pool with the merge queue.
-- **Two rows sit close to the line.** `pre-push-ratchet-lane` (150-165 s against 162) and `lint-encryption-posture` (34 s against 36) are on the list because their coverage grew: assertion floors 304 to 386 and 394 to 468. `r2-state-move` went from 1343 to 2893 in `b6a9003d69`. Check all three counts with `git log` before writing the reasons.
-- **The shell-trace lint is a live security control.** Review that file as security code.
-- **`cleanup_runaway_processes` is not covered by any test.** That gap was there before; note it in the PR.
+- **Two rows sit close to the line.** `pre-push-ratchet-lane` (150-165 s against 162) and `lint-encryption-posture` (34 s against 36) are on the list because their coverage grew: assertion floors 304 to 386 and 394 to 468. The floor of `r2-state-move` went from 1343 to 2893 in `b6a9003d69`. All three were checked in git. They explain 1.27x, 1.19x and 2.15x of growth, less than the 1.7x, 1.8x and 3.4x in price; the speed-ups are meant to remove the rest.
+- **The shell-trace lint is a live security control.** Review that file as security code. The security review found nothing it stops catching.
+- **The C YAML loader differs in rare cases.** It accepts a tab after a colon, reads an empty `!` tag as an empty string, and rejects `{a:}`. All 142 YAML files under `.github` load the same in both. Mention it in the PR.
+- **T-C4 was the only test that ran `cleanup_claude_tmp` and `cleanup_runaway_processes`**, by accident and against the real machine. After the isolation nothing runs them. Note it in the PR.
 - **Running the old `worktree-manager-bare` suite locally** deletes files outside its sandbox. Run it only after Phase 1 step 2.
 - **A full `/tmp`** broke several runs during planning. Check `df -h /tmp` before running suites in parallel.
-- **File modes.** Some prototype files lost their executable bit in scratch. The committed patch has no mode lines; keep it that way.
-- A plan whose `## User-Brand Impact` section is empty or has no threshold fails `deepen-plan` Phase 4.6.

@@ -1,7 +1,7 @@
-diff --git i/.github/actions/infra-credentials/infra-credentials.test.sh w/.github/actions/infra-credentials/infra-credentials.test.sh
-index b6ef11db20..031924600f 100755
---- i/.github/actions/infra-credentials/infra-credentials.test.sh
-+++ w/.github/actions/infra-credentials/infra-credentials.test.sh
+diff --git a/.github/actions/infra-credentials/infra-credentials.test.sh b/.github/actions/infra-credentials/infra-credentials.test.sh
+index b6ef11db20..2a25b8ce31 100755
+--- a/.github/actions/infra-credentials/infra-credentials.test.sh
++++ b/.github/actions/infra-credentials/infra-credentials.test.sh
 @@ -2583,7 +2583,8 @@ PY
  p_s4() { # <shell-launch-smoke.yml> — PR-only, secretless, plant -> one fixture -> plain-bash control
    python3 -I - "$1" <<'PY'
@@ -21,75 +21,18 @@ index b6ef11db20..031924600f 100755
      except Exception:
          continue
      for _jn, j in (wd.get("jobs") or {}).items():
-@@ -4265,6 +4266,8 @@ p_r2i_8() { # not opted in: always withheld, never reads the isolated project; a
-     'del(.CF_API_TOKEN_R2_SOLEUR) + {CF_API_TOKEN_R2: "\n", UNRELATED_EMPTY_FIXTURE: ""}|nl-only|CF_API_TOKEN_R2|' \
-     'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {"CF_API_TOKEN_R2.X": "r2-dot-fixture"}|dot|CF_API_TOKEN_R2?X|r2-dot-fixture'; do
-     IFS='|' read -r filter world want fix must <<<"$spec"
-+    # A mutant names the ONE world that catches it (R2_WORLD); an unknown name runs nothing and is scored SURVIVED.
-+    [[ -z "${R2_WORLD:-}" || "$world" == "$R2_WORLD" ]] || continue
-     r2_run false "$(r2_payload "$filter")"
-     [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[$world] rc=$LOADER_RC"; return 1; }
-     said "r2_account_tokens=withheld doppler_token_tf=" || { R2_WHY="[$world] no r2_account_tokens=withheld doppler_token_tf="; return 1; }
-@@ -4761,29 +4764,29 @@ r2_mutant "(G2.3) isolated download stderr to the log"  r2iso    's/ 2>"\$r2_err
- r2_mutant "(G2.5) unexpected_keys names only the first" r2iso    's/^(\s*r2_unexpected=.*) \| paste -sd, -\)"$/$1 | head -1)"/' p_r2i_5
- # (#13623, after R2-O4) Guard 1 of the broad-copy follow-up: the names-only r2_broad_copy_present warning.
- # Registered here, after p_r2i_7 and p_r2i_8 are defined (r2_mutant refuses an undefined predicate).
--r2_mutant "(w2) broad-copy match case-sensitive"        tierb    's/select\(\(ascii_upcase \| contains\(\$stem\)\) and/select(contains(\$stem) and/' p_r2i_8
--r2_mutant "(w3) broad-copy warning names only the first" tierb   's/^(\s*\| tr -c .*) \| paste -sd, -\)"$/$1 | head -1)"/' p_r2i_8
--r2_mutant "(w4) broad-copy warning only on opt-in"      tierb    's/^(\s*)\[\[ -z "\$r2_broad_present" \]\] \|\|/$1\[\[ -z "\$r2_broad_present" || "\$r2_opted" != true \]\] ||/' p_r2i_8
--r2_mutant "(w5) broad-copy warning prints the value"    tierb    's/ and \$p\[\.\] != ""\)\x27 \\$/ and \$p[.] != "") | \$p[.]\x27 \\/' p_r2i_8
--r2_mutant "(w6) broad-copy warning counts an empty value" tierb  's/ and \$p\[\.\] != ""\)\x27/)\x27/' p_r2i_8
-+R2_WORLD=lower r2_mutant "(w2) broad-copy match case-sensitive"        tierb    's/select\(\(ascii_upcase \| contains\(\$stem\)\) and/select(contains(\$stem) and/' p_r2i_8
-+R2_WORLD=present r2_mutant "(w3) broad-copy warning names only the first" tierb   's/^(\s*\| tr -c .*) \| paste -sd, -\)"$/$1 | head -1)"/' p_r2i_8
-+R2_WORLD=present r2_mutant "(w4) broad-copy warning only on opt-in"      tierb    's/^(\s*)\[\[ -z "\$r2_broad_present" \]\] \|\|/$1\[\[ -z "\$r2_broad_present" || "\$r2_opted" != true \]\] ||/' p_r2i_8
-+R2_WORLD=present r2_mutant "(w5) broad-copy warning prints the value"    tierb    's/ and \$p\[\.\] != ""\)\x27 \\$/ and \$p[.] != "") | \$p[.]\x27 \\/' p_r2i_8
-+R2_WORLD=mixed r2_mutant "(w6) broad-copy warning counts an empty value" tierb  's/ and \$p\[\.\] != ""\)\x27/)\x27/' p_r2i_8
- r2_mutant "(w7) broad-copy warning always on opt-in"    tierb    's/^(\s*)\[\[ -z "\$r2_broad_present" \]\] \|\|/$1\[\[ -z "\$r2_broad_present" && "\$r2_opted" != true \]\] ||/' p_r2i_7
- r2_mutant "(w9) alias exclusion case-sensitive again"   tierb    's/\(\.key \| ascii_upcase \| contains\(\$stem\) \| not\)/(.key | contains(\$stem) | not)/' p_r2i_7
- # (#13623 Q7) The stem rule at its three other sites, each back to the two exact names, and the exclusion by prefix.
--r2_mutant "(w10) export skip back to the exact names"   tierb    's/^(\s*)\[\[ "\$\{k\^\^\}" == \*"\$R2_NAME_STEM"\* \]\] && continue$/$1\[\[ " \$\{R2_NAMES[*]\} " == *" \$\{k^^\} "* \]\] && continue/' p_r2i_8
-+R2_WORLD=renamed r2_mutant "(w10) export skip back to the exact names"   tierb    's/^(\s*)\[\[ "\$\{k\^\^\}" == \*"\$R2_NAME_STEM"\* \]\] && continue$/$1\[\[ " \$\{R2_NAMES[*]\} " == *" \$\{k^^\} "* \]\] && continue/' p_r2i_8
- r2_mutant "(w11) alias exclusion back to the exact names" tierb  's/\(\.key \| ascii_upcase \| contains\(\$stem\) \| not\)/(.key | ascii_upcase | IN("CF_API_TOKEN_R2_SOLEUR", "CF_API_TOKEN_R2") | not)/' p_r2i_7
- r2_mutant "(w12) compared set back to the exact names"  tierb    's/select\(\.key \| ascii_upcase \| contains\(\$stem\)\) \| \.value/select(.key | IN("CF_API_TOKEN_R2_SOLEUR", "CF_API_TOKEN_R2")) | .value/' p_r2_13
- r2_mutant "(w13) alias exclusion by prefix"             tierb    's/\| contains\(\$stem\) \| not\)/| startswith("CF_API_TOKEN_R2") | not)/' p_r2_10
- # (#13623 review round 2) The narrow arm's twin of w10; the stem's last character; the compared set by
- # prefix; the self-check deleted; an empty value let into the compared set.
- r2_mutant "(w10n) narrow export skip back to the exact names" narrow 's/^(\s*)\[\[ "\$\{k\^\^\}" == \*"\$R2_NAME_STEM"\* \]\] && continue$/$1\[\[ " \$\{R2_NAMES[*]\} " == *" \$\{k^^\} "* \]\] && continue/' p_r2_5
--r2_mutant "(w14) stem truncated to CF_API_TOKEN_R"      inputs   's/^(\s*readonly R2_NAME_STEM=)CF_API_TOKEN_R2$/$1CF_API_TOKEN_R/' p_r2i_8
-+R2_WORLD=absent r2_mutant "(w14) stem truncated to CF_API_TOKEN_R"      inputs   's/^(\s*readonly R2_NAME_STEM=)CF_API_TOKEN_R2$/$1CF_API_TOKEN_R/' p_r2i_8
- r2_mutant "(w15) compared set by prefix"                tierb    's/select\(\.key \| ascii_upcase \| contains\(\$stem\)\) \| \.value/select(.key | ascii_upcase | startswith(\$stem)) | .value/' p_r2_13
- r2_mutant "(sd1) stem self-check deleted"               inputs   's/^(\s*)for r2n in "\$\{R2_NAMES\[@\]\}"; do \[\[ "\$r2n" == \*"\$R2_NAME_STEM"\* \]\] \|\| r2_refuse_stem_drift; done$/$1:/' p_r2_14
- # (#13623 review round 3) The self-check over R2_NAMES[0] only; the stem's first character dropped.
- r2_mutant "(sd2) stem self-check reads only R2_NAMES[0]" inputs  's/^(\s*for r2n in ")\$\{R2_NAMES\[@\]\}("; do \[\[ "\$r2n" == \*"\$R2_NAME_STEM"\* \]\] \|\| r2_refuse_stem_drift; done)$/$1\${R2_NAMES[0]}$2/' p_r2_14
--r2_mutant "(w14l) stem front truncated to F_API_TOKEN_R2" inputs 's/^(\s*readonly R2_NAME_STEM=)CF_API_TOKEN_R2$/$1F_API_TOKEN_R2/' p_r2i_8
--r2_mutant "(w16) compared set keeps empty values"       tierb    's/ \| select\(\. != ""\)(\)\) as \$vals)$/$1/' p_r2i_8
--r2_mutant "(w17) warning names left unsanitised"        tierb    's/^(\s*)\| tr -c .A-Za-z0-9_\\n. .\?. (\| paste -sd, -\)"$)/$1$2/' p_r2i_8
-+R2_WORLD=absent r2_mutant "(w14l) stem front truncated to F_API_TOKEN_R2" inputs 's/^(\s*readonly R2_NAME_STEM=)CF_API_TOKEN_R2$/$1F_API_TOKEN_R2/' p_r2i_8
-+R2_WORLD=empty r2_mutant "(w16) compared set keeps empty values"       tierb    's/ \| select\(\. != ""\)(\)\) as \$vals)$/$1/' p_r2i_8
-+R2_WORLD=dot r2_mutant "(w17) warning names left unsanitised"        tierb    's/^(\s*)\| tr -c .A-Za-z0-9_\\n. .\?. (\| paste -sd, -\)"$)/$1$2/' p_r2i_8
- # (#13909) one mutant per trailing-newline normalisation: nl1/nl2 in r2_aliased, nl3/nl4 in the alias_names
- # helper dtf_aliased calls (#12158: shared with the inngest flip-read alias check; dtf.7 still owns them).
- r2_mutant "(nl1) alias candidate compared raw"          tierb    's/and \(\(\.value \| sub\("\\n\+\$"; ""\)\) as \$v/and (.value as \$v/' p_r2i_19
-@@ -4793,7 +4796,7 @@ dtf_mutant "(nl4) DOPPLER_TOKEN_TF alias candidate compared raw" tierb 's/\(\(\.
- # (#13909 post-final-panel) nl5: every normalisation strips one newline, not all (4 lines: both r2_aliased
- # lines and both alias_names lines, #12158); ord1/ord2: the empty filter runs before the normalisation, or not at all.
- MUT_LINES=4 r2_mutant "(nl5) one trailing newline stripped, not all" tierb 's/"\\n\+\$"/"\\n\$"/g' p_r2i_19
--r2_mutant "(ord1) R2 compared set filtered before normalising" tierb 's/map\(sub\("\\n\+\$"; ""\) \| select\(\. != ""\)\)/map(select(. != "") | sub("\\n+\$"; ""))/' p_r2i_8
-+R2_WORLD=nl-only r2_mutant "(ord1) R2 compared set filtered before normalising" tierb 's/map\(sub\("\\n\+\$"; ""\) \| select\(\. != ""\)\)/map(select(. != "") | sub("\\n+\$"; ""))/' p_r2i_8
- dtf_mutant "(ord2) DOPPLER_TOKEN_TF empty filter deleted" tierb 's/ \| select\(\. != ""\)\] as \$refs/] as \$refs/' p_dtf_7
- # Guard 3 #2, #3, #4, #6.
- dtf_mutant "(G3.2) DOPPLER_TOKEN_TF skip case-sensitive" tierb   's/"\$\{k\^\^\}" == "\$DTF_NAME"/"\$k" == "\$DTF_NAME"/' p_dtf_8
-diff --git i/plugins/soleur/skills/verification-scaffold/test/generator.test.sh w/plugins/soleur/skills/verification-scaffold/test/generator.test.sh
-index 63f07c10fb..529d3d0ffe 100755
---- i/plugins/soleur/skills/verification-scaffold/test/generator.test.sh
-+++ w/plugins/soleur/skills/verification-scaffold/test/generator.test.sh
-@@ -56,6 +56,17 @@ run_gen() { # run_gen <repo> <args...> -> rc (never aborts the suite)
+diff --git a/plugins/soleur/skills/verification-scaffold/test/generator.test.sh b/plugins/soleur/skills/verification-scaffold/test/generator.test.sh
+index 63f07c10fb..ec661e2394 100755
+--- a/plugins/soleur/skills/verification-scaffold/test/generator.test.sh
++++ b/plugins/soleur/skills/verification-scaffold/test/generator.test.sh
+@@ -56,6 +56,18 @@ run_gen() { # run_gen <repo> <args...> -> rc (never aborts the suite)
    printf '%s' "$rc"
  }
  
 +# Setup-only installs (rows whose subject is --uninstall / merge / doc refresh): same generator, same
 +# emitted files, but gitleaks is off PATH so bite_secret_scan takes its own documented SKIP arm. The
-+# secret-scan bite-proof itself is asserted by the full advisory and enforce installs above.
++# secret-scan bite-proof runs in the full installs above, on secret-scan alone in `neverci` below (which
++# must keep gitleaks: it is the only install without the other guards' files), and in bite-proof.test.sh.
 +_NOGL="$TMPROOT/nogl-bin"; mkdir -p "$_NOGL"
 +for tool in bash git awk sed grep mkdir rm rmdir mv cp chmod cat tr wc head tail dirname basename uname mktemp printf env date \
 +            node jq python3 find sort diff cmp cut tee touch ls ln stat readlink realpath id sleep xargs uniq comm; do
@@ -101,7 +44,7 @@ index 63f07c10fb..529d3d0ffe 100755
  run_gen_out() { # run_gen_out <repo> <args...> -> "rc|stdout"
    local root="$1"; shift
    local rc=0 out
-@@ -264,7 +275,7 @@ fi
+@@ -264,7 +276,7 @@ fi
  
  # --- --uninstall secret-scan: strip only its job from the shared workflow --------
  FX="$(mkrepo jobstrip)"; assert_fixture_dir "$FX"
@@ -110,16 +53,7 @@ index 63f07c10fb..529d3d0ffe 100755
  [[ "$RC" == "0" ]] || fail "secret-scan+orphan-test install failed rc=$RC"
  OUT="$(run_gen_out "$FX" --uninstall secret-scan)"
  if [[ "${OUT%%|*}" == "0" && "${OUT#*|}" == *job-stripped* \
-@@ -285,7 +296,7 @@ fi
- 
- # --- --uninstall of a never-installed ci guard: no phantom job-strip (#10759) -----
- FX="$(mkrepo neverci)"; assert_fixture_dir "$FX"
--RC="$(run_gen "$FX" --guards secret-scan --headless)"
-+RC="$(run_gen_setup "$FX" --guards secret-scan --headless)"
- [[ "$RC" == "0" ]] || fail "secret-scan-only install failed rc=$RC"
- OUT="$(run_gen_out "$FX" --uninstall orphan-test)"
- if [[ "${OUT%%|*}" == "0" && "${OUT#*|}" == *"not installed"* && "${OUT#*|}" != *"job-stripped"* ]]; then
-@@ -345,7 +356,7 @@ fi
+@@ -345,7 +357,7 @@ fi
  
  # --- incremental merge into existing scaffold-owned verification-gates.yml (CTO Ruling 6)
  FX="$(mkrepo incmerge)"; assert_fixture_dir "$FX"
@@ -128,7 +62,7 @@ index 63f07c10fb..529d3d0ffe 100755
  [[ "$RC" == "0" ]] || fail "4-guard baseline install failed rc=$RC"
  WF="$FX/.github/workflows/verification-gates.yml"
  # Simulate user promoting orphan-test and customizing RUNNER_GLOBS
-@@ -416,7 +427,7 @@ RC="$(run_gen "$FX" --guards pqc-crypto-lint --headless)"
+@@ -416,7 +428,7 @@ RC="$(run_gen "$FX" --guards pqc-crypto-lint --headless)"
  
  # --- --uninstall with missing end: marker fails closed without truncating workflow
  FX="$(mkrepo truncwf)"; assert_fixture_dir "$FX"
@@ -137,7 +71,7 @@ index 63f07c10fb..529d3d0ffe 100755
  [[ "$RC" == "0" ]] || fail "truncwf install failed rc=$RC"
  WF="$FX/.github/workflows/verification-gates.yml"
  grep -vF '# verification-scaffold:end:secret-scan' "$WF" > "$TMPROOT/wf-noend" && mv "$TMPROOT/wf-noend" "$WF"
-@@ -448,7 +459,7 @@ fi
+@@ -448,7 +460,7 @@ fi
  
  # --- shared workflow uninstall with trailing whitespace/comment on end: marker + custom .gitleaks.toml
  FX="$(mkrepo pqcuninstall)"; assert_fixture_dir "$FX"
@@ -146,23 +80,10 @@ index 63f07c10fb..529d3d0ffe 100755
  [[ "$RC" == "0" ]] || fail "secret-scan+pqc-crypto-lint install failed rc=$RC"
  printf '# user-customized gitleaks\n' >> "$FX/.gitleaks.toml"
  WF="$FX/.github/workflows/verification-gates.yml"
-diff --git i/plugins/soleur/test/changed-path-readers.test.sh w/plugins/soleur/test/changed-path-readers.test.sh
-index 8c391db77e..6178b57cc5 100644
---- i/plugins/soleur/test/changed-path-readers.test.sh
-+++ w/plugins/soleur/test/changed-path-readers.test.sh
-@@ -1056,7 +1056,7 @@ n = 0
- for line in manifest.splitlines():
-     key, wf, job, sid = line.split("\t")
-     if wf not in docs:
--        docs[wf] = yaml.safe_load(open(os.path.join(wf_dir, wf)))
-+        docs[wf] = yaml.load(open(os.path.join(wf_dir, wf)), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
-     steps = (docs[wf].get("jobs", {}).get(job) or {}).get("steps") or []
-     hit = [s for s in steps if s.get("id") == sid]
-     if len(hit) != 1:
-diff --git i/plugins/soleur/test/pr-fanout-ledger.test.sh w/plugins/soleur/test/pr-fanout-ledger.test.sh
+diff --git a/plugins/soleur/test/pr-fanout-ledger.test.sh b/plugins/soleur/test/pr-fanout-ledger.test.sh
 index f5563b9de4..d2f69e70cb 100644
---- i/plugins/soleur/test/pr-fanout-ledger.test.sh
-+++ w/plugins/soleur/test/pr-fanout-ledger.test.sh
+--- a/plugins/soleur/test/pr-fanout-ledger.test.sh
++++ b/plugins/soleur/test/pr-fanout-ledger.test.sh
 @@ -144,6 +144,7 @@ GROUP_SHAPES=""
  enumerate() { # <dir> -> TSV on stdout
    PR_FANOUT_ENUM_DIR="$1" PR_FANOUT_GHA_LIB="$GHA_LIB_DIR" python3 - <<'PY'
@@ -221,91 +142,20 @@ index f5563b9de4..d2f69e70cb 100644
  c = "github.event_name != 'pull_request' && "
  # Empty when the real if: no longer carries the conjunct: the row then FAILs, never passes.
  print(v.replace(c, "", 1) + " || github.event_name != 'pull_request'" if isinstance(v, str) and c in v else "")
-diff --git i/plugins/soleur/test/r2-state-move.test.sh w/plugins/soleur/test/r2-state-move.test.sh
-index 5f1beafb87..cad028dd2a 100644
---- i/plugins/soleur/test/r2-state-move.test.sh
-+++ w/plugins/soleur/test/r2-state-move.test.sh
-@@ -219,12 +219,25 @@ read -r -d '' FAKE_CURL_SRC <<'PY' || true
- #!/usr/bin/python3 -I
- # Fake R2 for plugins/soleur/test/r2-state-move.test.sh, generated per run. STATE is baked in
- # because the wrapper calls curl under `env -i`: no environment variable reaches this process.
--import base64, hashlib, json, os, re, sys, time, urllib.parse
--from email.utils import formatdate
-+import binascii, hashlib, json, os, re, sys, time
+diff --git a/plugins/soleur/test/r2-state-move.test.sh b/plugins/soleur/test/r2-state-move.test.sh
+index 5f1beafb87..c48daa3e68 100644
+--- a/plugins/soleur/test/r2-state-move.test.sh
++++ b/plugins/soleur/test/r2-state-move.test.sh
+@@ -222,7 +222,7 @@ read -r -d '' FAKE_CURL_SRC <<'PY' || true
+ import base64, hashlib, json, os, re, sys, time, urllib.parse
+ from email.utils import formatdate
  
 -STATE = "@@STATE@@"
 +STATE = sys.modules["__main__"].STATE
  argv = sys.argv[1:]
  
-+DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
-+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-+
-+# urllib.parse.quote(k, safe="") and its inverse, without importing urllib
-+def quote(k):
-+    return "".join(c if re.match(r"[A-Za-z0-9_.~-]", c) else "".join("%%%02X" % b for b in c.encode()) for c in k)
-+
-+def unquote(n):
-+    return re.sub(rb"%([0-9A-F]{2})", lambda m: bytes([int(m.group(1), 16)]), n.encode()).decode()
-+
-+def http_date(ts):
-+    g = time.gmtime(ts)
-+    return "%s, %02d %s %04d %02d:%02d:%02d GMT" % (DAYS[g.tm_wday], g.tm_mday, MONTHS[g.tm_mon - 1], g.tm_year, g.tm_hour, g.tm_min, g.tm_sec)
-+
  def append(name, obj):
-     with open(os.path.join(STATE, name), "a", encoding="utf-8") as fh:
-         fh.write(json.dumps(obj) + "\n")
-@@ -444,7 +457,7 @@ ov = ovs[count - 1] if count - 1 < len(ovs) and isinstance(ovs[count - 1], dict)
- # Shared runs: a per-key override list ("GET:soleur:<key>") counts that key's requests only and is
- # merged over the per-kind one.
- if GROUP != "privileged" and okey is not None:
--    kpath = os.path.join(cdir, ("%s_%s_" % (kind, side)) + urllib.parse.quote(okey, safe=""))
-+    kpath = os.path.join(cdir, ("%s_%s_" % (kind, side)) + quote(okey))
-     kcount = 1
-     if os.path.exists(kpath):
-         with open(kpath) as fh:
-@@ -458,7 +471,7 @@ if GROUP != "privileged" and okey is not None:
- if GROUP == "privileged":
-     store = os.path.join(STATE, "store", side + ".obj")
- elif okey is not None:
--    store = os.path.join(STATE, "store", side, urllib.parse.quote(okey, safe=""))
-+    store = os.path.join(STATE, "store", side, quote(okey))
- else:
-     store = os.path.join(STATE, "store", side, "-no-object-")
- 
-@@ -474,7 +487,7 @@ body = b""
- rh = []
- now = time.time() + sc.get("date_offset", 0) + ov.get("date_offset", 0)
- if not ov.get("no_date"):
--    rh.append(("Date", formatdate(now, usegmt=True)))
-+    rh.append(("Date", http_date(now)))
- rh.append(("x-amz-request-id", "fake-%d" % count))
- die_mid = False
- auth_ok = ident == sc["expect"][side]
-@@ -508,12 +521,12 @@ def listing_shared(ov):
-     if "raw" in ov:
-         return ov["raw"].encode()
-     d = os.path.join(STATE, "store", side)
--    keys = {urllib.parse.unquote(n) for n in os.listdir(d)} if os.path.isdir(d) else set()
-+    keys = {unquote(n) for n in os.listdir(d)} if os.path.isdir(d) else set()
-     keys |= set(ov.get("extra_keys", []))
-     keys -= set(ov.get("drop_keys", []))
-     rows = []
-     for k in sorted(keys):
--        p = os.path.join(d, urllib.parse.quote(k, safe=""))
-+        p = os.path.join(d, quote(k))
-         if os.path.exists(p):
-             with open(p, "rb") as fh:
-                 b = fh.read()
-@@ -580,7 +593,7 @@ if status == 200:
-                 body = b
-     elif kind == "PUT":
-         if sc.get("md5_check", True):
--            want = base64.b64encode(hashlib.md5(received).digest()).decode()
-+            want = binascii.b2a_base64(hashlib.md5(received).digest(), newline=False).decode()
-             if hdrs["content-md5"] != want:
-                 refuse("content-md5-value")
-         if os.path.exists(store):
-@@ -662,12 +675,13 @@ PY
+@@ -662,7 +662,8 @@ PY
  make_tools() {
    local t="$RUN/tools" s="$RUN/r2" tool
    assert_fixture_dir "$t"
@@ -315,13 +165,7 @@ index 5f1beafb87..cad028dd2a 100644
    chmod +x "$t/curl"
    for tool in jq sha256sum md5sum tee base64 wc; do
      {
-       printf '#!/bin/bash\n'
--      printf 'if /usr/bin/grep -qa %s /proc/$$/environ; then printf "LEAK %%s\\n" %s >>%q; fi\n' "$FXP" "$tool" "$s/shim.log"
-+      printf 'while IFS= read -r -d "" e; do if [[ "$e" == *%s* ]]; then printf "LEAK %%s\\n" %s >>%q; break; fi; done </proc/$$/environ\n' "$FXP" "$tool" "$s/shim.log"
-       if [[ "$tool" == tee ]]; then
-         printf 'printf "tee %%s\\n" "$*" >>%q\n' "$s/shim.log"
-         # tee-fail: stream everything, then report the status a SIGPIPE-killed tee would.
-@@ -686,6 +700,12 @@ make_tools() {
+@@ -686,6 +687,12 @@ make_tools() {
    done
  }
  
@@ -334,80 +178,10 @@ index 5f1beafb87..cad028dd2a 100644
  RUN_N=0
  RUN=""
  # new_run <label> <mode> [scenario JSON merged over the defaults]
-@@ -817,6 +837,19 @@ out_has() { [[ $'\n'"$W_OUT"$'\n' == *$'\n'"$1"$'\n'* ]]; }
- assert_out() { if out_has "$1"; then assert_eq 0 0 "$2"; else assert_eq "$1" "$W_OUT" "$2"; fi; }
- assert_not_out() { if out_has "$1"; then assert_eq "absent: $1" "$W_OUT" "$2"; else assert_eq 0 0 "$2"; fi; }
- 
-+# any_needle <array name> [-r] <file>...: false only when grep read every file (absent ones aside) and found no needle, so a
-+# grep error falls through to the per-needle loop. grep -F takes the needles as one newline-separated list.
-+any_needle() {
-+  local -n _needles="$1"
-+  local rc=0 list
-+  shift
-+  printf -v list '%s\n' "${_needles[@]}"
-+  local -a files=(); local a
-+  for a in "$@"; do [[ "$a" == -r || -e "$a" ]] && files+=("$a"); done
-+  grep -qF -e "${list%$'\n'}" "${files[@]}" || rc=$?
-+  [[ "$rc" != 1 ]]
-+}
-+
- # post_run: the per-run invariants (H4, rows 5, 23, 29, 30, 31, 47, and the shim env check).
- post_run() {
-   local mode="$1" f s hits="" n rc
-@@ -827,28 +860,28 @@ post_run() {
-     inv_ok
-   fi
-   # Row 5: no credential substring in stdout, stderr, recorded argv or shim logs.
--  for s in "${CRED_NEEDLES[@]}"; do
-+  if any_needle CRED_NEEDLES "$RUN/out" "$RUN/err" "$RUN/r2/requests.jsonl" "$RUN/r2/refusals.log" "$RUN/r2/shim.log"; then for s in "${CRED_NEEDLES[@]}"; do
-     for f in "$RUN/out" "$RUN/err" "$RUN/r2/requests.jsonl" "$RUN/r2/refusals.log" "$RUN/r2/shim.log"; do
-       [[ -f "$f" ]] || continue
-       if grep -qF -- "$s" "$f"; then hits+=" ${f##*/}"; fi
-     done
--  done
-+  done; fi
-   inv "$(tv -z "$hits")" "5: no credential substring in stdout/stderr/argv" "$hits"
-   # Row 31: no state canary and no error-body canary in stdout or stderr.
-   hits=""
--  for s in "${CANARIES[@]}"; do
-+  if any_needle CANARIES "$RUN/out" "$RUN/err"; then for s in "${CANARIES[@]}"; do
-     for f in "$RUN/out" "$RUN/err"; do
-       if grep -qF -- "$s" "$f"; then hits+=" ${f##*/}:${s:0:9}"; fi
-     done
--  done
-+  done; fi
-   inv "$(tv -z "$hits")" "31: no canary in stdout/stderr" "$hits"
-   # Row 30: object bytes never reach disk on the wrapper's side.
-   hits=""
--  for s in "${CANARIES[@]}"; do
-+  if any_needle CANARIES -r "$RUN/tmp" "$RUN/cwd" "$RUN/home"; then for s in "${CANARIES[@]}"; do
-     rc=0
-     grep -rqF -- "$s" "$RUN/tmp" "$RUN/cwd" "$RUN/home" || rc=$?
-     if [[ "$rc" == 0 ]]; then hits+=" ${s:0:9}"; fi
--  done
-+  done; fi
-   inv "$(tv -z "$hits")" "30: no object sentinel under TMPDIR, cwd or HOME" "$hits"
-   hits=""
-   if [[ -f "$RUN/r2/shim.log" ]]; then
-@@ -887,11 +920,12 @@ post_run() {
-     # G12/G13/G25: no key name (root, excluded or native), tenant canary or pii canary in stdout or
-     # stderr; keys are printed by index only, and the index is always ^[0-9]{1,3}$.
-     hits=""
--    for s in "${S_COPY[@]}" "${S_EXCL[@]}" "${S_NATIVE[@]}" "$TENANT_CANARY" "$PII_CANARY"; do
-+    S_NEEDLES=("${S_COPY[@]}" "${S_EXCL[@]}" "${S_NATIVE[@]}" "$TENANT_CANARY" "$PII_CANARY")
-+    if any_needle S_NEEDLES "$RUN/out" "$RUN/err"; then for s in "${S_NEEDLES[@]}"; do
-       for f in "$RUN/out" "$RUN/err"; do
-         if grep -qF -- "$s" "$f"; then hits+=" ${f##*/}:$s"; fi
-       done
--    done
-+    done; fi
-     inv "$(tv -z "$hits")" "G12/G13: no key name, tenant canary or pii canary in stdout/stderr" "$hits"
-     hits="$(grep -oE 'index=[^ ]*' "$RUN/out" | grep -vE '^index=[0-9]{1,3}$' || true)"
-     inv "$(tv -z "$hits")" "G13: every printed index matches ^[0-9]{1,3}$" "$hits"
-diff --git i/plugins/soleur/test/ready-ratchet-lane-fence.test.sh w/plugins/soleur/test/ready-ratchet-lane-fence.test.sh
-index 765a6d5770..6d64a4a697 100644
---- i/plugins/soleur/test/ready-ratchet-lane-fence.test.sh
-+++ w/plugins/soleur/test/ready-ratchet-lane-fence.test.sh
+diff --git a/plugins/soleur/test/ready-ratchet-lane-fence.test.sh b/plugins/soleur/test/ready-ratchet-lane-fence.test.sh
+index 765a6d5770..1741ba70af 100644
+--- a/plugins/soleur/test/ready-ratchet-lane-fence.test.sh
++++ b/plugins/soleur/test/ready-ratchet-lane-fence.test.sh
 @@ -91,7 +91,13 @@ mk_bin() {  # <dir> <with-setsid: 1|0>
      ln -s "$p" "$d/$t" || return 1
    done
@@ -423,44 +197,10 @@ index 765a6d5770..6d64a4a697 100644
    # argv-exact: a call whose argv differs from the modelled one by any flag exits 64 and is logged to refused. The
    # workflow file name is spelled split ('ci.y''ml') so this suite names no workflow file to the pipe guard's producer join.
    cat > "$d/gh" <<'GH'
-@@ -772,11 +778,17 @@ if (( EXTRACT_OK )); then
-   }
-   # enum_argvs: every SUITE_COMMAND argv (fields 3..N, space-joined) the real runner registers, in every group.
-   enum_argvs() {
--    local grp e
-+    local grp e rc=0 d="$WORK/enum-groups"
-+    local -a pids=()
-+    assert_fixture_dir "$d"; rm -rf "$d"; mkdir -p "$d" || return 1
-     for grp in scripts bun webplat infra scripts-heavy; do
--      e="$(cd "$REPO_ROOT" && env -u SCRIPTS_SHARD -u TEST_GROUP SOLEUR_TEST_FORCE_ALL=1 "$REAL_TIMEOUT" 120 bash scripts/test-all.sh --enumerate-commands "$grp" 2>/dev/null)" \
--        || { echo "ENUM_FAILED group=$grp"; return 1; }
--      awk -F'\t' '$1 == "SUITE_COMMAND" { s = $3; for (i = 4; i <= NF; i++) s = s " " $i; print s }' <<<"$e"
-+      (cd "$REPO_ROOT" && exec env -u SCRIPTS_SHARD -u TEST_GROUP SOLEUR_TEST_FORCE_ALL=1 "$REAL_TIMEOUT" 120 bash scripts/test-all.sh --enumerate-commands "$grp" > "$d/$grp" 2>/dev/null) &
-+      pids+=("$grp:$!")
-+    done
-+    for e in "${pids[@]}"; do wait "${e##*:}" || { echo "ENUM_FAILED group=${e%%:*}"; rc=1; }; done
-+    (( rc == 0 )) || return 1
-+    for grp in scripts bun webplat infra scripts-heavy; do
-+      awk -F'\t' '$1 == "SUITE_COMMAND" { s = $3; for (i = 4; i <= NF; i++) s = s " " $i; print s }' "$d/$grp"
-     done
-   }
-   if want G-A1; then R="$WORK/row-ga1"; mkdir -p "$R"
-@@ -793,7 +805,10 @@ if (( EXTRACT_OK )); then
-     rc=$?; OUT="$(cat "$BLK/guards.sh")"; row "G-W1 the guards block is indented, holds no git diff --quiet origin/main...HEAD and does not open with OUT=\$(mktemp) (R11/W16t untouched)" $rc; fi
-   if want G-P1; then R="$WORK/row-gp1"; mkdir -p "$R"
-     ROWS="$(bash "$WRAPPER" --print-rows 2>&1)"; prc=$?
--    enum_argvs > "$R/enum"; erc=$?; ok=1; k=0
-+    # The registrations do not depend on what a wrapper mutant changes: the driver's enumeration serves its mutation runs.
-+    if [[ -n "${RLF_ENUM:-}" && -s "$RLF_ENUM" ]]; then cp "$RLF_ENUM" "$R/enum"; erc=$?
-+    else enum_argvs > "$R/enum"; erc=$?; [[ -n "$ONLY" || "$erc" != 0 ]] || { export RLF_ENUM="$WORK/enum.driver"; cp "$R/enum" "$RLF_ENUM"; }; fi
-+    ok=1; k=0
-     [[ "$prc" == 0 && "$erc" == 0 && -n "$ROWS" ]] && grep -q '[^[:space:]]' "$R/enum" || ok=0
-     while IFS='|' read -r gn ga; do
-       [[ -n "$gn" ]] || continue; k=$((k + 1))
-diff --git i/plugins/soleur/test/worktree-manager-bare-in-dotgit-layout.test.sh w/plugins/soleur/test/worktree-manager-bare-in-dotgit-layout.test.sh
-index 716eeba2d6..bb43451bfd 100644
---- i/plugins/soleur/test/worktree-manager-bare-in-dotgit-layout.test.sh
-+++ w/plugins/soleur/test/worktree-manager-bare-in-dotgit-layout.test.sh
+diff --git a/plugins/soleur/test/worktree-manager-bare-in-dotgit-layout.test.sh b/plugins/soleur/test/worktree-manager-bare-in-dotgit-layout.test.sh
+index 716eeba2d6..20d822e1ec 100644
+--- a/plugins/soleur/test/worktree-manager-bare-in-dotgit-layout.test.sh
++++ b/plugins/soleur/test/worktree-manager-bare-in-dotgit-layout.test.sh
 @@ -94,6 +94,9 @@ echo "=== worktree-manager.sh — bare-repo-in-.git layout (#7394) ==="
  echo ""
  
@@ -498,7 +238,7 @@ index 716eeba2d6..bb43451bfd 100644
  C31_M1_RC=$?
  set -e
  CASES=$((CASES + 1))
-@@ -1728,27 +1733,24 @@ C38_SELF_ASSERTIONS=7
+@@ -1728,27 +1733,25 @@ C38_SELF_ASSERTIONS=7
  C38_ORIG_FLOOR="$(grep -oP '^MIN_ASSERTIONS=\K[0-9]+' "$THIS_SUITE" || true)"
  C38_INNER_FLOOR=$((C38_ORIG_FLOOR - C38_SELF_ASSERTIONS))
  C38_ORIG_TEST_DIR="$(dirname -- "$THIS_SUITE")"
@@ -512,11 +252,12 @@ index 716eeba2d6..bb43451bfd 100644
 -  echo "  FAIL: M1 mutation did not modify suite copy"
 -  CASES=$((CASES + 1)); FAIL=$((FAIL + 1))
 +# The cases above ARE the base suite, already run by this process: reuse their count instead of
-+# running the whole file twice more. The floor block itself is extracted and executed.
++# running the whole file twice more. The real ending (floor, accounting check, print_results) runs whole,
++# so a floor that is wrapped, skipped or moved after print_results goes red here.
 +C38_BASE_TOTAL=$((PASS + FAIL)); C38_BASE_FAIL=$FAIL
-+_c38_floor() { # <total> -- run the real floor block at <total> assertions
-+  { printf 'PASS=%s FAIL=0 CASES=%s\n' "$1" "$1"
-+    sed -n '/^MIN_ASSERTIONS=/,/^fi$/p' "$THIS_SUITE" | sed "s/^MIN_ASSERTIONS=.*/MIN_ASSERTIONS=${C38_INNER_FLOOR}/"
++_c38_floor() { # <total> -- run everything after CASE38-END at <total> assertions
++  { printf 'set -euo pipefail\nsource "%s/test-helpers.sh"\nPASS=%s FAIL=0 CASES=%s\n' "$C38_ORIG_TEST_DIR" "$1" "$1"
++    sed '1,/^# CASE38-END$/d' "$THIS_SUITE" | sed "s/^MIN_ASSERTIONS=.*/MIN_ASSERTIONS=${C38_INNER_FLOOR}/"
 +  } > "$C38_MUT/floor.sh"
 +  bash "$C38_MUT/floor.sh" 2>&1
 +}
@@ -543,10 +284,10 @@ index 716eeba2d6..bb43451bfd 100644
  fi
  
  # M2: Restoring 5dd8c2c */.git suffix-strip fallback makes real CLI `create` leak into decoy/.worktrees
-diff --git i/scripts/lint-encryption-posture.test.sh w/scripts/lint-encryption-posture.test.sh
+diff --git a/scripts/lint-encryption-posture.test.sh b/scripts/lint-encryption-posture.test.sh
 index 5733334854..73f5df9169 100644
---- i/scripts/lint-encryption-posture.test.sh
-+++ w/scripts/lint-encryption-posture.test.sh
+--- a/scripts/lint-encryption-posture.test.sh
++++ b/scripts/lint-encryption-posture.test.sh
 @@ -736,8 +736,12 @@ _make_mutated_overlay() {
    mkdir -p "$pkg_dst"
    cp "$SUT_PKG_DIR"/*.py "$pkg_dst/"
@@ -562,34 +303,20 @@ index 5733334854..73f5df9169 100644
      if [[ "$mode" == "marker" ]]; then
        if grep -qF "# MUTATION-TARGET: ${spec} start" "$f"; then
          if ! grep -qF "# MUTATION-TARGET: ${spec} end" "$f"; then
-diff --git i/scripts/lint-shell-trace-credential-refusal.py w/scripts/lint-shell-trace-credential-refusal.py
-index 2edf0a0bd0..dbf5218d39 100755
---- i/scripts/lint-shell-trace-credential-refusal.py
-+++ w/scripts/lint-shell-trace-credential-refusal.py
-@@ -168,6 +168,8 @@ def strip_comment(line: str) -> str:
-     """Drop a full-line comment. Deliberately conservative: a naive `#` strip
-     breaks `${VAR#prefix}` and `${VAR##*/}`, which are common in these scripts,
-     so only a line whose first non-space char is `#` is removed."""
-+    if "#" not in line:
-+        return line
-     return "" if line.lstrip().startswith("#") else line
- 
- 
-@@ -665,6 +667,13 @@ def strip_trailing_comment(line: str) -> str:
+diff --git a/scripts/lint-shell-trace-credential-refusal.py b/scripts/lint-shell-trace-credential-refusal.py
+index 2edf0a0bd0..d9f76cb287 100755
+--- a/scripts/lint-shell-trace-credential-refusal.py
++++ b/scripts/lint-shell-trace-credential-refusal.py
+@@ -665,7 +665,7 @@ def strip_trailing_comment(line: str) -> str:
      quoted argument (a fragment URL, a colour literal) is preserved; `${VAR#...}`
      is preserved because it is not preceded by whitespace or line-start.
      """
-+    if "#" not in line:
-+        return line
-+    return _strip_trailing_comment_cached(line)
-+
-+
-+@functools.lru_cache(maxsize=1 << 16)
-+def _strip_trailing_comment_cached(line: str) -> str:
-     return TRAILING_COMMENT.sub("", line)
+-    return TRAILING_COMMENT.sub("", line)
++    return TRAILING_COMMENT.sub("", line) if "#" in line else line
  
  
-@@ -680,7 +689,7 @@ def _curl_commands(lines: list[str]) -> list[tuple[int, str]]:
+ def _curl_commands(lines: list[str]) -> list[tuple[int, str]]:
+@@ -680,7 +680,7 @@ def _curl_commands(lines: list[str]) -> list[tuple[int, str]]:
      out: list[tuple[int, str]] = []
      for i, raw in enumerate(lines):
          line = strip_trailing_comment(strip_comment(raw))
@@ -598,25 +325,7 @@ index 2edf0a0bd0..dbf5218d39 100755
              continue
          # Walk back over the pipeline feeding this curl (bounded: 4 lines).
          start = i
-@@ -1068,6 +1077,8 @@ def check_rule_d(rel: str, lines: list[str], preamble_at: int | None) -> list[st
-         # Destination pin: only when the URL comes from an env-settable variable.
-         dest_vars = _destination_vars(cmd)
-         for var in set(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", cmd)):
-+            if var not in dest_vars:
-+                continue
-             v = re.escape(var)
-             # THREE env-settable spellings, not one. The `: "${VAR:=default}"`
-             # form is what scripts/betterstack-ingest-probe.sh uses -- so the limb
-@@ -1095,8 +1106,6 @@ def check_rule_d(rel: str, lines: list[str], preamble_at: int | None) -> list[st
-             # only, which is #7873's exact shape.
-             if not re.search(env_settable, body, re.M) and assigned_anywhere:
-                 continue
--            if var not in dest_vars:
--                continue
-             if not _adjudicated(var, body):
-                 out.append(
-                     f"{rel}:{lineno + 1}: credentialed curl sends to ${var}, which is "
-@@ -1434,6 +1443,9 @@ def _heredoc_body_lines(lines: list[str]) -> set[int]:
+@@ -1434,6 +1434,9 @@ def _heredoc_body_lines(lines: list[str]) -> set[int]:
      i = 0
      while i < len(lines):
          raw = lines[i]
@@ -626,10 +335,10 @@ index 2edf0a0bd0..dbf5218d39 100755
          opener = "" if raw.lstrip().startswith("#") else strip_trailing_comment(raw)
          m = _HEREDOC_OPEN.search(opener)
          if not m or _HEREDOC_TO_FILE.search(opener):
-diff --git i/scripts/lint-workflow-errexit-capture.py w/scripts/lint-workflow-errexit-capture.py
+diff --git a/scripts/lint-workflow-errexit-capture.py b/scripts/lint-workflow-errexit-capture.py
 index ccc82178de..3d5a8d457b 100755
---- i/scripts/lint-workflow-errexit-capture.py
-+++ w/scripts/lint-workflow-errexit-capture.py
+--- a/scripts/lint-workflow-errexit-capture.py
++++ b/scripts/lint-workflow-errexit-capture.py
 @@ -439,7 +439,7 @@ def iter_run_steps(path: str):
      with open(path, "r", encoding="utf-8") as fh:
          raw = fh.read()
@@ -639,10 +348,10 @@ index ccc82178de..3d5a8d457b 100755
      except Exception as exc:
          raise ValueError(str(exc).replace("\n", " "))
      if node is None:
-diff --git i/scripts/lint-workflow-local-action-checkout.py w/scripts/lint-workflow-local-action-checkout.py
+diff --git a/scripts/lint-workflow-local-action-checkout.py b/scripts/lint-workflow-local-action-checkout.py
 index 68884ee9b2..4d26ba7b41 100755
---- i/scripts/lint-workflow-local-action-checkout.py
-+++ w/scripts/lint-workflow-local-action-checkout.py
+--- a/scripts/lint-workflow-local-action-checkout.py
++++ b/scripts/lint-workflow-local-action-checkout.py
 @@ -153,7 +153,7 @@ def usage_error(msg: str) -> int:
  def load(path: Path):
      """Parse one YAML file; any failure is a usage/parse error naming the file."""
@@ -661,10 +370,10 @@ index 68884ee9b2..4d26ba7b41 100755
              except (OSError, UnicodeDecodeError, RecursionError, yaml.YAMLError):
                  doc = None  # unreadable: the non-mapping guard below skips it
              runs = doc.get("runs") if isinstance(doc, dict) else None
-diff --git i/scripts/pre-push-ratchet-lane.test.sh w/scripts/pre-push-ratchet-lane.test.sh
+diff --git a/scripts/pre-push-ratchet-lane.test.sh b/scripts/pre-push-ratchet-lane.test.sh
 index 82e8f2e333..a25cc98852 100644
---- i/scripts/pre-push-ratchet-lane.test.sh
-+++ w/scripts/pre-push-ratchet-lane.test.sh
+--- a/scripts/pre-push-ratchet-lane.test.sh
++++ b/scripts/pre-push-ratchet-lane.test.sh
 @@ -84,6 +84,24 @@ g() { git -C "$1" -c user.email=suite@example.com -c user.name=suite "${@:2}"; }
  new_fixture() {
    local d="$TESTROOT/$1"
@@ -763,10 +472,10 @@ index 82e8f2e333..a25cc98852 100644
  stub "$FD/pass.sh" 'exit 0'
  write_members "$FD/members.txt" <<EOF
  red|fast|bash $FD/red.sh
-diff --git i/tests/scripts/argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh w/tests/scripts/argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh
+diff --git a/tests/scripts/argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh b/tests/scripts/argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh
 index 3b10594ee6..a68034578e 100644
---- i/tests/scripts/argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh
-+++ w/tests/scripts/argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh
+--- a/tests/scripts/argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh
++++ b/tests/scripts/argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh
 @@ -700,8 +700,13 @@ case "${1:-} ${2:-} ${3:-}" in
    *) exit 1 ;;
  esac
@@ -791,10 +500,10 @@ index 3b10594ee6..a68034578e 100644
  [[ ! -e "$ROWS/v1-ok/shim/unexpected" && ! -e "$ROWS/v1-ok/shim/unmodelled" ]] || v_bad+=" stub-called"
  if [[ -z "$v_bad" ]]; then row "verify-tunnel-ingress-origin: the Cloudflare read carries the bearer on stdin; the deploy-status read carries the HMAC + CF Access id + CF Access secret as three stdin headers in order; no credential in any argv" ok
  else row "verify-tunnel-ingress-origin: the Cloudflare read carries the bearer on stdin; the deploy-status read carries the HMAC + CF Access id + CF Access secret as three stdin headers in order; no credential in any argv" fail "$v_bad"; fi
-diff --git i/tests/scripts/argv-bearer-sweep/02-s2a-hmac.sh w/tests/scripts/argv-bearer-sweep/02-s2a-hmac.sh
+diff --git a/tests/scripts/argv-bearer-sweep/02-s2a-hmac.sh b/tests/scripts/argv-bearer-sweep/02-s2a-hmac.sh
 index 8867dc97b8..2efdee4e99 100644
---- i/tests/scripts/argv-bearer-sweep/02-s2a-hmac.sh
-+++ w/tests/scripts/argv-bearer-sweep/02-s2a-hmac.sh
+--- a/tests/scripts/argv-bearer-sweep/02-s2a-hmac.sh
++++ b/tests/scripts/argv-bearer-sweep/02-s2a-hmac.sh
 @@ -106,7 +106,7 @@ hm_audit() {
    mapfile -t L < "$f"
    for n in "${!L[@]}"; do
@@ -804,10 +513,10 @@ index 8867dc97b8..2efdee4e99 100644
      i=$((i + 1)); shape=0
      # the assigned variable and the fail-safe fallback `|| VAR=""` (an empty WEBHOOK_SECRET or a missing python3 must leave VAR empty so
      # _sig_curl's _bearer_ok refuses with the marker, instead of `set -e` aborting the whole script at the assignment, mute)
-diff --git i/tests/scripts/argv-bearer-sweep/04-s3-workflow.sh w/tests/scripts/argv-bearer-sweep/04-s3-workflow.sh
+diff --git a/tests/scripts/argv-bearer-sweep/04-s3-workflow.sh b/tests/scripts/argv-bearer-sweep/04-s3-workflow.sh
 index b65ec9e69f..ad95ce1599 100644
---- i/tests/scripts/argv-bearer-sweep/04-s3-workflow.sh
-+++ w/tests/scripts/argv-bearer-sweep/04-s3-workflow.sh
+--- a/tests/scripts/argv-bearer-sweep/04-s3-workflow.sh
++++ b/tests/scripts/argv-bearer-sweep/04-s3-workflow.sh
 @@ -175,7 +175,8 @@ S3_D3_RE='(2|&)> *(/dev/null|&-)|>& *(/dev/null|-)|> */dev/null +2>&1'
  S3_D5_RE='(\[\[? [^]]*(-eq|-ne|==|!=|=) *"?2"? *\]\]?|\(\([^)]*(==|!=|-eq|-ne) *2([^0-9A-Za-z_]|$)[^)]*\)\)|case .*(\$\?|\$\{?[A-Za-z_]*[rR][cC]))'
  s3_d2_hit() { grep -qiE -- "$S3_D2_RE" <<<"$1"; }
@@ -818,10 +527,10 @@ index b65ec9e69f..ad95ce1599 100644
  S3_PRED_BAD=""
  s3_pred_check() { # <predicate> <HIT|MISS> <line>
    local want="$2" got=MISS
-diff --git i/tests/scripts/test-git-data-birth-readiness-gate.sh w/tests/scripts/test-git-data-birth-readiness-gate.sh
-index 2e9f98dd1d..bbab42ac63 100755
---- i/tests/scripts/test-git-data-birth-readiness-gate.sh
-+++ w/tests/scripts/test-git-data-birth-readiness-gate.sh
+diff --git a/tests/scripts/test-git-data-birth-readiness-gate.sh b/tests/scripts/test-git-data-birth-readiness-gate.sh
+index 2e9f98dd1d..3ea6a5a721 100755
+--- a/tests/scripts/test-git-data-birth-readiness-gate.sh
++++ b/tests/scripts/test-git-data-birth-readiness-gate.sh
 @@ -214,10 +214,16 @@ pass() { passes=$((passes + 1)); printf '  ok   %s\n' "$1"; }
  # The ledger length is asserted against the counter too: deleting just the append leaves an
  # accurate FAIL line printed and rc=0 (measured on the sibling suite).
@@ -831,74 +540,15 @@ index 2e9f98dd1d..bbab42ac63 100755
    FAILURES+=("$1")
    fails=$((fails + 1))
    printf '  FAIL %s\n' "$1"; printf '       rc=%s\n' "${2:-?}"; printf '       out=%s\n' "${3:-}"
-+  if [[ -n "${SOLEUR_RUNG2_SUITE_MUTANT:-}" && "$BASH_SUBSHELL" -eq 0 && -z "${_PROBING:-}" \
-+        && "$fails" -ge "${SOLEUR_RUNG2_MUTANT_STOP_AT:-1}" ]]; then
++  # A harness mutant (mutate_suite) needs one failure: stop there. A self-test's deliberate failure does not count.
++  if [[ -n "${SOLEUR_RUNG2_SUITE_MUTANT:-}" && "$BASH_SUBSHELL" -eq 0 && -z "${_PROBING:-}" ]]; then
 +    printf '\n=== %d passed, %d failed ===\n\n' "$passes" "$fails"
 +    exit 1
 +  fi
  }
  
  # shellcheck source=/dev/null
-@@ -244,6 +250,49 @@ check() {
- 
- printf '\n=== git-data-birth-readiness-gate ===\n\n'
- 
-+_il_dir="$TMP/il"; mkdir -p "$_il_dir"; assert_fixture_dir "$_il_dir"
-+# _il_fix <name> <module-body-lines...> — a git-data.tf whose userdata module call carries the lines
-+_il_fix() {
-+  local f="$_il_dir/$1.tf"; shift
-+  { printf 'module "git_data_userdata" {\n  source = "./modules/git-data-userdata"\n'; printf '%s\n' "$@"; printf '  git_data_luks_volume_id = hcloud_volume.git_data_luks.id\n}\n'; } > "$f"
-+  printf '%s' "$f"
-+}
-+# _il_chk <name> <want_rc> <needle> <file> [forbidden-substring] — the verdict, its text, and (optionally)
-+# that a given value never reaches the output (the log is public).
-+_il_chk() {
-+  local name="$1" want="$2" needle="$3" f="$4" forbid="${5:-}" out rc=0
-+  out="$(git_data_plaintext_id_interlock "$f" 2>&1)" || rc=$?
-+  if [[ "$rc" -eq "$want" && "$out" == *"$needle"* ]] && { [[ -z "$forbid" ]] || [[ "$out" != *"$forbid"* ]]; }; then
-+    pass "$name"
-+  else
-+    fail "$name (want rc=$want containing '$needle'${forbid:+, never '$forbid'})" "$rc" "$out"
-+  fi
-+}
-+
-+# _il_chk SELF-TEST — the probe the helper shipped without. _il_chk OWNS a verdict (it compares, then calls
-+# pass or fail), so a helper whose condition is `if true` still moves a counter on every call and every
-+# IL* row below stays green. Drive it with a deliberately WRONG expectation (the destroyed id cannot PASS)
-+# and require that it FAILED; then unwind the counters and the ledger so the floor stays exact. The
-+# observation is reported through an ordinary row, so the M0d harness row below sees it go red.
-+_il_chk_self_test() {
-+  local _p0=$passes _f0=$fails _l0=${#FAILURES[@]} _f1 _l1
-+  _PROBING=1
-+  _il_chk "__selftest" 0 "PASS" "$_il_dir/selftest-bad.tf" >/dev/null 2>&1
-+  _f1=$fails; _l1=${#FAILURES[@]}
-+  _PROBING=""
-+  passes=$_p0; fails=$_f0
-+  while [[ "${#FAILURES[@]}" -gt "$_l0" ]]; do unset "FAILURES[$(( ${#FAILURES[@]} - 1 ))]"; done
-+  FAILURES=("${FAILURES[@]+"${FAILURES[@]}"}")
-+  if [[ "$_f1" -eq $((_f0 + 1)) && "$_l1" -eq $((_l0 + 1)) ]]; then
-+    pass "ILS _il_chk can FAIL: driven with a wrong expectation it recorded a failure (counters unwound)"
-+  else
-+    fail "ILS _il_chk cannot FAIL — every IL* row below would pass vacuously" "n/a" "fails ${_f0} -> ${_f1}, ledger ${_l0} -> ${_l1}"
-+  fi
-+}
-+printf 'module "git_data_userdata" {\n  git_data_volume_id = "106867358"\n}\n' > "$_il_dir/selftest-bad.tf"
-+_il_chk_self_test
-+
-+
- # ── HOLD: today's shape — an emitter-less template ────────────────────────────────
- cat > "$TMP/no-emitter.yml" <<'YML'
- #cloud-config
-@@ -970,7 +1019,7 @@ mutate_suite() {
-     return
-   fi
-   # SOLEUR_RUNG2_SUITE_MUTANT breaks the recursion: the mutant must not re-enter this battery.
--  out="$(SOLEUR_RUNG2_SUITE_MUTANT=1 SOLEUR_SUITE_ROOT_OVERRIDE="$ROOT" bash "$mutated" 2>&1)"; rc=$?
-+  out="$(SOLEUR_RUNG2_SUITE_MUTANT=1 SOLEUR_RUNG2_MUTANT_STOP_AT="$expect_fails" SOLEUR_SUITE_ROOT_OVERRIDE="$ROOT" bash "$mutated" 2>&1)"; rc=$?
-   got="$(printf '%s\n' "$out" | sed -n 's/^=== [0-9]* passed, \([0-9]*\) failed ===$/\1/p' | tail -1)"
-   if [[ -n "$got" && "$got" -ge "$expect_fails" ]]; then
-     pass "$label (harness row: the mutant reports ${got} failure(s), floor ${expect_fails})"
-@@ -1498,10 +1547,12 @@ _am_self_test() {
+@@ -1498,10 +1504,12 @@ _am_self_test() {
    # reject. Costs one extra gate call (~1s) on a path that runs once.
    local _probe_out _probe_rc
    _probe_out="$(git_data_authorization_map_gate "$_d/cloud-init-git-data.yml" 2>&1)"; _probe_rc=$?
@@ -911,7 +561,7 @@ index 2e9f98dd1d..bbab42ac63 100755
    passes="$_p"; fails="$_f"; FAILURES=("${FAILURES[@]:0:$_n}")
    if [[ "$_after_pass" -ne $((_p + 1)) ]]; then
      printf '  FAIL _am SELF-TEST: the accept branch did not record a pass — every _am arm is vacuous.\n'
-@@ -2163,6 +2214,7 @@ _er_self_test() {
+@@ -2163,6 +2171,7 @@ _er_self_test() {
    local _k
    for _k in "${!_FAM[@]}"; do _FAM_SAVE[$_k]="${_FAM[$_k]}"; done
  
@@ -919,7 +569,7 @@ index 2e9f98dd1d..bbab42ac63 100755
    _FAM[__selftest]=1
    # Output is suppressed: this drives fail() deliberately, and a FAIL line in the transcript
    # that the unwind then erases from the counters is a transcript that disagrees with itself.
-@@ -2172,6 +2224,7 @@ _er_self_test() {
+@@ -2172,6 +2181,7 @@ _er_self_test() {
    local _p2=$passes _f2=$fails _l2=${#FAILURES[@]}
  
    # Unwind.
@@ -927,56 +577,21 @@ index 2e9f98dd1d..bbab42ac63 100755
    passes=$_p0; fails=$_f0
    while [[ "${#FAILURES[@]}" -gt "$_l0" ]]; do unset "FAILURES[$(( ${#FAILURES[@]} - 1 ))]"; done
    FAILURES=("${FAILURES[@]+"${FAILURES[@]}"}")
-@@ -3255,45 +3308,6 @@ mutate_suite "M0c: an evidence writer that ignores the Sentry verdict argument r
- # depend on which of the two PRs has merged). The verdict is: empty literal => PASS; anything else,
- # including every shape the extractor cannot read with confidence => ABORT. An extractor that finds
- # nothing must ABORT, never PASS (rows IL3*).
--_il_dir="$TMP/il"; mkdir -p "$_il_dir"; assert_fixture_dir "$_il_dir"
--# _il_fix <name> <module-body-lines...> — a git-data.tf whose userdata module call carries the lines
--_il_fix() {
--  local f="$_il_dir/$1.tf"; shift
--  { printf 'module "git_data_userdata" {\n  source = "./modules/git-data-userdata"\n'; printf '%s\n' "$@"; printf '  git_data_luks_volume_id = hcloud_volume.git_data_luks.id\n}\n'; } > "$f"
--  printf '%s' "$f"
--}
--# _il_chk <name> <want_rc> <needle> <file> [forbidden-substring] — the verdict, its text, and (optionally)
--# that a given value never reaches the output (the log is public).
--_il_chk() {
--  local name="$1" want="$2" needle="$3" f="$4" forbid="${5:-}" out rc=0
--  out="$(git_data_plaintext_id_interlock "$f" 2>&1)" || rc=$?
--  if [[ "$rc" -eq "$want" && "$out" == *"$needle"* ]] && { [[ -z "$forbid" ]] || [[ "$out" != *"$forbid"* ]]; }; then
--    pass "$name"
--  else
--    fail "$name (want rc=$want containing '$needle'${forbid:+, never '$forbid'})" "$rc" "$out"
--  fi
--}
--
--# _il_chk SELF-TEST — the probe the helper shipped without. _il_chk OWNS a verdict (it compares, then calls
--# pass or fail), so a helper whose condition is `if true` still moves a counter on every call and every
--# IL* row below stays green. Drive it with a deliberately WRONG expectation (the destroyed id cannot PASS)
--# and require that it FAILED; then unwind the counters and the ledger so the floor stays exact. The
--# observation is reported through an ordinary row, so the M0d harness row below sees it go red.
--_il_chk_self_test() {
--  local _p0=$passes _f0=$fails _l0=${#FAILURES[@]} _f1 _l1
--  _il_chk "__selftest" 0 "PASS" "$_il_dir/selftest-bad.tf" >/dev/null 2>&1
--  _f1=$fails; _l1=${#FAILURES[@]}
--  passes=$_p0; fails=$_f0
--  while [[ "${#FAILURES[@]}" -gt "$_l0" ]]; do unset "FAILURES[$(( ${#FAILURES[@]} - 1 ))]"; done
--  FAILURES=("${FAILURES[@]+"${FAILURES[@]}"}")
--  if [[ "$_f1" -eq $((_f0 + 1)) && "$_l1" -eq $((_l0 + 1)) ]]; then
--    pass "ILS _il_chk can FAIL: driven with a wrong expectation it recorded a failure (counters unwound)"
--  else
--    fail "ILS _il_chk cannot FAIL — every IL* row below would pass vacuously" "n/a" "fails ${_f0} -> ${_f1}, ledger ${_l0} -> ${_l1}"
--  fi
--}
--printf 'module "git_data_userdata" {\n  git_data_volume_id = "106867358"\n}\n' > "$_il_dir/selftest-bad.tf"
--_il_chk_self_test
- 
- # --- must PASS (the canonical and every non-canonical shape of the same property) ---
- _IL_OK="$(_il_fix ok '  git_data_volume_id      = ""')"
-diff --git i/tests/scripts/test-git-data-root-token-census.sh w/tests/scripts/test-git-data-root-token-census.sh
+@@ -3281,8 +3291,10 @@ _il_chk() {
+ # observation is reported through an ordinary row, so the M0d harness row below sees it go red.
+ _il_chk_self_test() {
+   local _p0=$passes _f0=$fails _l0=${#FAILURES[@]} _f1 _l1
++  _PROBING=1
+   _il_chk "__selftest" 0 "PASS" "$_il_dir/selftest-bad.tf" >/dev/null 2>&1
+   _f1=$fails; _l1=${#FAILURES[@]}
++  _PROBING=""
+   passes=$_p0; fails=$_f0
+   while [[ "${#FAILURES[@]}" -gt "$_l0" ]]; do unset "FAILURES[$(( ${#FAILURES[@]} - 1 ))]"; done
+   FAILURES=("${FAILURES[@]+"${FAILURES[@]}"}")
+diff --git a/tests/scripts/test-git-data-root-token-census.sh b/tests/scripts/test-git-data-root-token-census.sh
 index ffd9c96dfd..fd29ed3d4f 100755
---- i/tests/scripts/test-git-data-root-token-census.sh
-+++ w/tests/scripts/test-git-data-root-token-census.sh
+--- a/tests/scripts/test-git-data-root-token-census.sh
++++ b/tests/scripts/test-git-data-root-token-census.sh
 @@ -86,7 +86,7 @@ REF = re.compile(r"secrets\s*\.\s*" + NAME + r"(?![A-Za-z0-9_])", re.I)
  def mentions(text):
      return NAME in text or bool(REF.search(text))
@@ -986,10 +601,10 @@ index ffd9c96dfd..fd29ed3d4f 100755
      pass
  _G3StrLoader.yaml_implicit_resolvers = {
      ch: [(tag, rx) for tag, rx in rs if tag != "tag:yaml.org,2002:bool"]
-diff --git i/tests/scripts/test-git-data-wipe-wedge.sh w/tests/scripts/test-git-data-wipe-wedge.sh
+diff --git a/tests/scripts/test-git-data-wipe-wedge.sh b/tests/scripts/test-git-data-wipe-wedge.sh
 index 2821643af4..59381d3d55 100644
---- i/tests/scripts/test-git-data-wipe-wedge.sh
-+++ w/tests/scripts/test-git-data-wipe-wedge.sh
+--- a/tests/scripts/test-git-data-wipe-wedge.sh
++++ b/tests/scripts/test-git-data-wipe-wedge.sh
 @@ -312,7 +312,7 @@ records, errors, inline_n = [], [], 0
  for f in files:
      try:
@@ -999,10 +614,10 @@ index 2821643af4..59381d3d55 100644
      except Exception as e:  # an unparseable workflow is a finding, never a skip
          errors.append("%s: %s" % (f, type(e).__name__))
          continue
-diff --git i/tests/scripts/test-registry-gate-mutation-battery.sh w/tests/scripts/test-registry-gate-mutation-battery.sh
+diff --git a/tests/scripts/test-registry-gate-mutation-battery.sh b/tests/scripts/test-registry-gate-mutation-battery.sh
 index 22be3524c1..cb3687b9e9 100755
---- i/tests/scripts/test-registry-gate-mutation-battery.sh
-+++ w/tests/scripts/test-registry-gate-mutation-battery.sh
+--- a/tests/scripts/test-registry-gate-mutation-battery.sh
++++ b/tests/scripts/test-registry-gate-mutation-battery.sh
 @@ -122,7 +122,9 @@ run_suite() { # $1 = gate|engine ; echoes nothing, returns the suite's rc
    # and an unbounded battery would hang on exactly the mutation whose whole point is that a hang
    # is the failure mode. `timeout` returns 124, which is non-zero, so a hang reads as CAUGHT.
@@ -1014,10 +629,10 @@ index 22be3524c1..cb3687b9e9 100755
  }
  
  # ── PRE-FLIGHT: every anchor must resolve to exactly one match, checked BEFORE any dispatch. ──
-diff --git i/tests/scripts/test-registry-pull-path-health.sh w/tests/scripts/test-registry-pull-path-health.sh
+diff --git a/tests/scripts/test-registry-pull-path-health.sh b/tests/scripts/test-registry-pull-path-health.sh
 index e3502cf495..01bce05050 100644
---- i/tests/scripts/test-registry-pull-path-health.sh
-+++ w/tests/scripts/test-registry-pull-path-health.sh
+--- a/tests/scripts/test-registry-pull-path-health.sh
++++ b/tests/scripts/test-registry-pull-path-health.sh
 @@ -52,6 +52,8 @@ pass() { passes=$((passes + 1)); printf '  ok   %s\n' "$1"; }
  fail() {
    fails=$((fails + 1))
@@ -1027,10 +642,10 @@ index e3502cf495..01bce05050 100644
  }
  
  WP="jikig-ai/soleur-web-platform"
-diff --git i/tests/scripts/test-registry-restore-from-ghcr.sh w/tests/scripts/test-registry-restore-from-ghcr.sh
+diff --git a/tests/scripts/test-registry-restore-from-ghcr.sh b/tests/scripts/test-registry-restore-from-ghcr.sh
 index 8e31ae4a51..7af44b6ac0 100644
---- i/tests/scripts/test-registry-restore-from-ghcr.sh
-+++ w/tests/scripts/test-registry-restore-from-ghcr.sh
+--- a/tests/scripts/test-registry-restore-from-ghcr.sh
++++ b/tests/scripts/test-registry-restore-from-ghcr.sh
 @@ -44,6 +44,8 @@ pass() { passes=$((passes + 1)); printf '  ok   %s\n' "$1"; }
  fail() {
    fails=$((fails + 1))
