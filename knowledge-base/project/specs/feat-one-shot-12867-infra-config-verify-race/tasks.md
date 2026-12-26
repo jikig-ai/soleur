@@ -29,7 +29,7 @@ Spec lacks valid `lane:` (no spec.md): defaulted to cross-domain (TR2 fail-close
 
 ## Phase 4: verify
 
-- [ ] 4.1 In parallel: `infra-config-repush-mutation.test.sh` (about 7 minutes in CI) and the suites in AC6.
+- [x] 4.1 In parallel: `infra-config-repush-mutation.test.sh` (about 7 minutes in CI) and the suites in AC6.
 - [ ] 4.2 The affected gate, then CI's required `test` check on the pushed head.
 - [x] 4.3 PR body: `Ref #12867`, `Ref #14701`, `Ref #9421`, no closing keyword.
 - [ ] 4.4 Stop at merge-ready; the merge needs the owner's typed go naming the exact command; it starts the infra push-run and a production release.
