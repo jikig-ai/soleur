@@ -358,6 +358,8 @@ interface ChainRuntime {
   /** Per fault op: when this chain last reported it to Sentry, and how many it suppressed since (CTO R6). */
   hookFaultReportedAt: Map<HookFaultOp, number>;
   hookFaultsSuppressed: Map<HookFaultOp, number>;
+  /** Per inject host and method: when this chain last logged GitHub's 401 at warn (CTO, review of PR #14745). */
+  github401LoggedAt: Map<string, number>;
   /** Per request type: whether this chain logged a dep timeout, and how many later ones it counted (CTO fix-round R6). */
   depTimeoutLogged: Set<HookRequestType>;
   depTimeouts: Map<HookRequestType, number>;
@@ -765,6 +767,15 @@ function reportHookFault(rec: ChainRecord, rt: ChainRuntime, op: HookFaultOp): v
     `${rec.conversationId}:${rec.generation}`,
     `egress-chain-hook-fault:${op}`,
   );
+}
+
+/** Whether this chain's next 401 for a host and method goes out at warn: once per `MIRROR_DEBOUNCE_MS`, as a client can loop. */
+function github401IsDue(rt: ChainRuntime, key: string): boolean {
+  const now = Date.now();
+  const last = rt.github401LoggedAt.get(key);
+  if (last !== undefined && now - last < MIRROR_DEBOUNCE_MS) return false;
+  rt.github401LoggedAt.set(key, now);
+  return true;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -1361,6 +1372,7 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
     routeLatched: false,
     hookFaultReportedAt: new Map(),
     hookFaultsSuppressed: new Map(),
+    github401LoggedAt: new Map(),
     depTimeoutLogged: new Set(),
     depTimeouts: new Map(),
     inFlightRequests: 0,
@@ -1475,9 +1487,10 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
         // the last duplicate (A1).
         const fields = { feature: "egress-chain", op: "child-line", session: conversationId, generation, stream: name, child_level: line.level, host: line.host, status: line.status, method: line.method };
         // A 401 from an inject host is logged at warn (CTO N10): the only production sign of a token swap that stopped
-        // working. A sign, not proof: an anonymous read of `/user` gets 401 too.
+        // working. A sign, not proof: an anonymous read of `/user` gets 401 too. Bounded: a client in a loop writes one per try.
         const refusedByGithub = line.status === 401 && line.host !== undefined && line.host !== "other";
-        if (refusedByGithub || line.level === "warn" || line.level === "warning" || line.level === "error" || line.level === "fatal") log.warn(fields, "egress chain child line");
+        const warned = line.level === "warn" || line.level === "warning" || line.level === "error" || line.level === "fatal";
+        if (warned || (refusedByGithub && github401IsDue(rt, `${line.host} ${line.method}`))) log.warn(fields, "egress chain child line");
         else log.debug(fields, "egress chain child line");
       });
     }

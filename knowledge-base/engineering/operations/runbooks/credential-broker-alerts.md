@@ -216,7 +216,7 @@ here, GitHub's shared limit for anonymous reads included (CTO N10).
 ## GitHub answered 401
 
 **Layer:** Better Stack only, the `egress chain child line` with `status` 401 (see "Child lines" above). No alert rule reads
-it. Look here when an agent reports that GitHub rejects its own repository, or after a release that changes the injector.
+it. A session writes at most one such line per host and method in 5 minutes, so a count is no number of requests. Look here when an agent reports that GitHub rejects its own repository, or after a release that changes the injector.
 
 ```bash
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 6h --limit 1000 --grep 'egress chain child line' \

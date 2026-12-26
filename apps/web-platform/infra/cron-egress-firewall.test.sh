@@ -462,7 +462,6 @@ else
   FAIL=$((FAIL + 1)); echo "  FAIL: the web-peer accept pins drifted (rule text, var.web_hosts parity, order, or sibling/shadow rules)"
 fi
 RELAY_MUT_OK=1; relay_pins_ok "$LOADER" || RELAY_MUT_OK=0   # the unmutated loader must be green first, or a red mutant proves nothing
-RELAY_FULL='add rule ip filter SOLEUR-EGRESS ip daddr { 10.0.1.10, 10.0.1.11 } tcp dport 8443 accept comment "soleur-egress: web peer session-proxy relay (#12167)"'
 relay_mut() {   # relay_mut <name> <python-free sed script on the loader copy>; the pins must go RED and the copy must differ
   sed -E "$2" "$LOADER" > "$SUITE_SCRATCH/loader-relay-mut.sh"
   if cmp -s "$LOADER" "$SUITE_SCRATCH/loader-relay-mut.sh" || relay_pins_ok "$SUITE_SCRATCH/loader-relay-mut.sh"; then RELAY_MUT_OK=0; echo "        not caught: $1"; fi

@@ -571,6 +571,12 @@ failure_modes:
   - mode: "forwarded reads hit GitHub's shared anonymous limit"
     detection: "in-surface, to the agent only: GitHub's own 403 or 429 text reaches the command and the prompt explains it. Production logs do not keep that line, because it stays at debug"
     alert_route: "none, stated on purpose (N10); recorded on #13946 for a decision before flag-on"
+  - mode: "a read of the session's own private repository is sent without the credential on the API host (a renamed repository, a compare with owner:branch), and GitHub answers 404"
+    detection: "in-surface, to the agent only: the prompt says when a 404 is no proof. The line stays at debug, and a forward writes no vend line"
+    alert_route: "none, stated on purpose; recorded on #13946 with the N10 item"
+  - mode: "lfs-get fails in the sandbox: its time limit, a 403 or 429 on the batch, a storage error, a checksum mismatch, a broken binary"
+    detection: "in-surface, to the agent only: the script's own message. A hook refusal and a 401 on the batch have their usual lines"
+    alert_route: "none, stated on purpose (CTO, 2026-12-26); a blocking item on #13946 before any flag-on, because a marker needs a PostToolUseFailure hook and a CLO record"
 logs:
   where: "container stdout to Better Stack through the existing log shipper; no new field (DPIA trigger r3; K8)"
   retention: "90 days"

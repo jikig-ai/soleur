@@ -345,7 +345,7 @@ function isLfsContentType(headers: Headers): boolean {
   return values.length === 1 && /^application\/vnd\.git-lfs\+json(?:\s*;\s*charset=utf-8)?$/.test(values[0].trim().toLowerCase());
 }
 
-const LFS_BATCH_KEYS: ReadonlySet<string> = new Set(["operation", "transfers", "ref", "objects", "hash_algo"]);
+const LFS_BATCH_KEYS: readonly string[] = ["operation", "transfers", "ref", "objects", "hash_algo"];
 const LFS_BATCH_MAX_OBJECTS = 1000;
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -369,7 +369,7 @@ function isLfsDownloadBatch(body: Uint8Array): boolean {
   } catch {
     return false;
   }
-  if (!isPlainObject(parsed) || !Object.keys(parsed).every((k) => LFS_BATCH_KEYS.has(k)) || parsed.operation !== "download") return false;
+  if (!isPlainObject(parsed) || !hasOnly(parsed, LFS_BATCH_KEYS) || parsed.operation !== "download") return false;
   const { objects, ref } = parsed;
   if (!Array.isArray(objects) || objects.length === 0 || objects.length > LFS_BATCH_MAX_OBJECTS || !objects.every(isLfsObject)) return false;
   return ref === undefined || ref === null || (isPlainObject(ref) && hasOnly(ref, ["name"]) && typeof ref.name === "string");

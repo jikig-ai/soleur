@@ -12,7 +12,12 @@
 5. PR #14747 (issue #13872) changes the same notice and memo first: see `session-state.md`, "Merge of PR #14747".
 6. Conformance row 53h changed after the plan ruling: an own repository's Git LFS lock list is refused, no longer forwarded
    (CTO, 2026-12-26). Rows 53j (another repository's lock list, refused) and 53k (a page, forwarded) are new. It only refuses more.
-7. "About one hour" for a Git LFS link is not measured.
+7. After the review (CTO, 2026-12-26) the code refuses more, with no frozen verdict changed: a read with the token carries no
+   body (rows 54a to 54d), an address that never forwards does not depend on a readable name (54e), GraphQL is refused in an
+   escaped spelling (54f), and the client's cookie, proxy credential and one-time code are dropped on an `inject` too (23d).
+8. The findings of the review's legal seat (L1 to L12) and of its data seat (DI-1): put to the CLO as one batch before the
+   attestation.
+9. "About one hour" for a Git LFS link is not measured.
 
 ## Compared with the code
 
