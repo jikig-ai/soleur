@@ -397,12 +397,15 @@ function forwardOr(refusal: Deny, input: ClassifyInput): Classification {
 const GIT_ENDPOINTS: ReadonlySet<string> = new Set(["info/refs", "git-upload-pack", "git-receive-pack"]);
 
 /**
- * Whether a request that matched no route could still be a push in another spelling: a git endpoint, decoded, without the exact
- * fetch query. Receive-pack never forwards (PR-3e, CLO L1 condition 4).
+ * Whether a request that matched no route keeps its refusal instead of being forwarded, read from its decoded path after the
+ * repository. A git endpoint without the exact fetch query could be a push in another spelling: receive-pack never forwards
+ * (PR-3e, CLO L1 condition 4). On the Git LFS API (listing locks is a GET) GitHub answers a request without a credential 401,
+ * and git-lfs asks again without end (CTO, 2026-12-26).
  */
-function mayBePush(host: GithubInjectHost, target: RequestTarget): boolean {
+function neverForwards(host: GithubInjectHost, target: RequestTarget): boolean {
+  if (host !== GITHUB_HOST) return false;
   const tail = decodePercent(target.segments.slice(2).join("/")).toLowerCase().replace(/\/$/, "");
-  return host === GITHUB_HOST && GIT_ENDPOINTS.has(tail) && target.query !== "service=git-upload-pack";
+  return tail.startsWith("info/lfs/") || (GIT_ENDPOINTS.has(tail) && target.query !== "service=git-upload-pack");
 }
 
 /** The checks of the upload-pack POST, the same for an own repository's and any other's: its refusal, or its decoded bytes. */
@@ -454,8 +457,8 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
       return read.outcome === "deny" ? read : { ...read, outcome: "forward", class: "read" };
     }
     const outside = deny(cls, "not-allowlisted", "outside-allowlist");
-    const push = match.route === "receive-pack-advert" || (match.route === "unmatched" && mayBePush(input.host, target));
-    return push ? outside : forwardOr(outside, input);
+    const refused = match.route === "receive-pack-advert" || (match.route === "unmatched" && neverForwards(input.host, target));
+    return refused ? outside : forwardOr(outside, input);
   }
   const encoding = contentEncoding(input.headers);
   switch (match.route) {
@@ -515,7 +518,7 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
     case "unmatched": {
       // PR-3e (CTO E3): an own page, source archive or release file on github.com, none of which takes the session's token.
       const refusal = deny(cls, "unclassified");
-      return input.host === GITHUB_HOST && !mayBePush(input.host, target) ? forwardOr(refusal, input) : refusal;
+      return input.host === GITHUB_HOST && !neverForwards(input.host, target) ? forwardOr(refusal, input) : refusal;
     }
   }
 }

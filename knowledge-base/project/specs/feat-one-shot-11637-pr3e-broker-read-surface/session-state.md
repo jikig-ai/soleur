@@ -38,3 +38,5 @@ It will probably reach main first. When it does, on the merge here:
 - The DPIA memo's section 17 is theirs; ours becomes section 18, with every pointer to it (notice, ADR-325, attestation).
 - Two Agent rows (`body-too-large, body-over-card-cap`; `invalid-action, body-not-showable`) and card rows for the REST body arrive signed by the CPO only: the copywriter signs them here before #13618 part 1 is ticked.
 - Conflicts: `classify.ts`, `intercept.ts`, `vend-agent-text.ts`, `approval-copy.ts`, ADR-325, `credential-broker-alerts.md`, the freeze list.
+
+cto_spawns=1 (Git LFS lock listing, 2026-12-26)

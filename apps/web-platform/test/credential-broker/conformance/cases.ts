@@ -1280,7 +1280,12 @@ const ROWS: ConformanceRow[] = [
       ["53g", "a new lock", lfsBatch({ target: `/${REPO}.git/info/lfs/locks`, body: utf8('{"path":"a.bin"}') }), "unclassified", null],
     ] as const
   ).map(([id, what, r, reason, sub]) => row(id, `Git LFS on an own repository: ${what}`, [], one(r), [deny(reason, sub, { host: GH, lfs: true, rpc: GATE })])),
-  row("53h", "an own repository's Git LFS lock list", ["forward"], one(req({ host: GH, target: `/${REPO}.git/info/lfs/locks` })), [forwarded()]),
+  // Forwarded, GitHub's 401 makes git-lfs ask again without end (CTO, 2026-12-26).
+  row("53h", "an own repository's Git LFS lock list", [], one(req({ host: GH, target: `/${REPO}.git/info/lfs/locks` })), [deny("unclassified", null, { host: GH, lfs: true, rpc: GATE, ctx: { read: true } })]),
+  row("53j", "another repository's Git LFS lock list", [], one(req({ host: GH, target: "/other/repo.git/info/lfs/locks?limit=1" })), [
+    deny("not-allowlisted", "outside-allowlist", { host: GH, lfs: true, rpc: GATE, ctx: { read: true } }),
+  ]),
+  row("53k", "an own page with `info/lfs` further down its path", ["forward"], one(req({ host: GH, target: `/${REPO}/blob/main/info/lfs/x` })), [forwarded()]),
   row("53i", "flag off: a Git LFS batch is refused in the LFS client's form", [], one(lfsBatch(), { flag: [FLAG_OFF] }), [deny("flag-off", "off", { host: GH, lfs: true, rpc: rpc({ flag: 1 }) })]),
 ];
 

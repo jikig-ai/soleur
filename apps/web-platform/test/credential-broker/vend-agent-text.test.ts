@@ -547,7 +547,7 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
 
   it("the live section carries the seven Git LFS points (CPO Q11, CTO O2) and the GraphQL commands", () => {
     const t = BROKER_LIVE_PROMPT_ADDENDUM;
-    for (const s of [`\`${LFS_GET}\``, "`version https://git-lfs`", "delete that copy", "100 MB", "Without an answer, do not download", "`git lfs install`, `git lfs pull` or `git lfs smudge`", "Uploads and lock changes are refused", "Listing locks is sent without a credential and may fail"]) expect(t).toContain(s);
+    for (const s of [`\`${LFS_GET}\``, "`version https://git-lfs`", "delete that copy", "100 MB", "Without an answer, do not download", "`git lfs install`, `git lfs pull` or `git lfs smudge`", "Uploads, lock changes and listing locks are refused with a Soleur message"]) expect(t).toContain(s);
     for (const c of ["gh pr create", "gh pr view", "gh pr list", "gh issue view", "gh issue list", "gh repo clone"]) expect(t).toContain(`\`${c}\``);
     expect(t).toContain("public repositories included");
   });

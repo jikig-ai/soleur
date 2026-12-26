@@ -871,8 +871,18 @@ describe("classifyRequest: the Git LFS download batch (PR-3e; CTO E9, O3; CLO L4
     expect(raw(body, { host: API_HOST }).outcome).toBe("deny");
   });
 
-  it("the lock list goes on without the credential, like any other read with no rule", () => {
-    expect(classify({ host: GITHUB_HOST, requestTarget: "/acme/widgets.git/info/lfs/locks" })).toEqual(FORWARD);
+  // A forward has no credential, so GitHub answers 401 and git-lfs asks again without end (CTO, 2026-12-26).
+  it.each(["GET", "HEAD"])("a %s on the Git LFS API never forwards", (method) => {
+    for (const tail of ["info/lfs/locks", "info/lfs/locks?limit=1", "info/lfs/locks?service=git-upload-pack", "info/lfs/locks/verify", "in%66o/lfs/locks", "INFO/lfs/locks", "info/lfs/objects/batch"]) {
+      for (const own of ["acme/widgets.git", "Acme/widgets"]) expect(classify({ host: GITHUB_HOST, method, requestTarget: `/${own}/${tail}` }), tail).toEqual(REFUSED);
+      expect(classify({ host: GITHUB_HOST, method, requestTarget: `/victim/r.git/${tail}` }), tail).toEqual({ ...deny("not-allowlisted", "outside-allowlist"), class: "unknown" });
+    }
+    // An encoded slash is refused earlier, by the request-target check.
+    expect(classify({ host: GITHUB_HOST, method, requestTarget: "/victim/r.git/info%2Flfs/locks" }).outcome).toBe("deny");
+  });
+
+  it("a page that only has `info/lfs` in its path still forwards", () => {
+    for (const requestTarget of ["/acme/widgets/blob/main/info/lfs/x", "/other/repo/tree/main/info/lfs", "/info/lfs/locks", "/acme/widgets/info/lfsx"]) expect(classify({ host: GITHUB_HOST, requestTarget }), requestTarget).toEqual(FORWARD);
   });
 });
 

@@ -10,7 +10,9 @@
 4. L1.4 applied over CTO E3: a git endpoint without the exact upload-pack query keeps its refusal (`decision-challenges.md`,
    "E3 against L1.4: git endpoints in another spelling").
 5. PR #14747 (issue #13872) changes the same notice and memo first: see `session-state.md`, "Merge of PR #14747".
-6. "About one hour" for a Git LFS link is not measured.
+6. Conformance row 53h changed after the plan ruling: an own repository's Git LFS lock list is refused, no longer forwarded
+   (CTO, 2026-12-26). Rows 53j (another repository's lock list, refused) and 53k (a page, forwarded) are new. It only refuses more.
+7. "About one hour" for a Git LFS link is not measured.
 
 ## Compared with the code
 
