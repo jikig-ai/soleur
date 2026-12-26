@@ -46,6 +46,7 @@ CANONICAL_PHASES = frozenset({
 SANCTIONED_COMMAND_KINDS = frozenset({
     "terraform_saved_plan_apply",
     "readback_verify",
+    "hostkey_verify",
 })
 
 FORBIDDEN_INPUT_KEYS = frozenset({
@@ -97,6 +98,13 @@ CANONICAL_MGMT_WORKFLOW = ".github/workflows/web1-mgmt-failover.yml"
 CANONICAL_BASTION_SSH_SERVICE = "ssh://10.0.1.70:22"
 CANONICAL_WEB2_DEPLOY_SERVICE = "https://10.0.1.11:9443"
 CANONICAL_DEPLOY_CA_POOL = "/etc/soleur/webhook-tls-ca.pem"
+
+# Canonical host-key automation & containment constants (Ref #14081, Vehicle #5).
+CANONICAL_HOSTKEY_WORKFLOW = ".github/workflows/web1-hostkey-capture.yml"
+CANONICAL_HOSTKEY_PIN_PATH = "apps/web-platform/infra/web-1-ssh-host-key.pub"
+SHA256_SSH_FP_RE = re.compile(r"\ASHA256:[A-Za-z0-9+/]{43}\Z")
+CANONICAL_WEB1_PROVISIONER_COUNT = 28
+CANONICAL_WEB2_PROVISIONER_COUNT = 10
 
 
 class ManifestError(Exception):
@@ -737,6 +745,125 @@ def check_semantic_allowlist(manifest: dict[str, Any]) -> None:
         if inputs["target_host"] != "web-2":
             raise ManifestError("semantic_allowlist", "MGMT_FALLBACK target_host must be 'web-2'")
         _require_public_or_test_ipv4(inputs["target_ipv4"], "semantic_allowlist", "MGMT_FALLBACK target_ipv4")
+    elif phase in {"HOSTKEY_PREP", "HOSTKEY_CAPTURE"}:
+        if cmd["workflow"] != CANONICAL_HOSTKEY_WORKFLOW:
+            raise ManifestError("semantic_allowlist", f"{phase} workflow must be {CANONICAL_HOSTKEY_WORKFLOW}")
+        if cmd["kind"] != "hostkey_verify":
+            raise ManifestError("semantic_allowlist", f"{phase} requires command.kind == 'hostkey_verify'")
+        if targets != [] or cmd["saved_plan_sha256"] is not None:
+            raise ManifestError(
+                "semantic_allowlist",
+                f"{phase} requires empty targets and saved_plan_sha256=null",
+            )
+        if cmd["secret_refs"] != []:
+            raise ManifestError("semantic_allowlist", f"{phase} requires empty secret_refs (AP-024 read-only)")
+        if phase == "HOSTKEY_PREP":
+            if ident["identity_phase"] != "existing" or ident["new_server_id"] is not None:
+                raise ManifestError(
+                    "semantic_allowlist",
+                    "HOSTKEY_PREP requires identity_phase == 'existing' and new_server_id == null",
+                )
+            if manifest["prior_attestation_sha256"] is not None:
+                raise ManifestError(
+                    "semantic_allowlist",
+                    "HOSTKEY_PREP requires prior_attestation_sha256 == null",
+                )
+            want_keys = {
+                "stage",
+                "pin_path",
+                "allow_tofu",
+                "expected_web1_provisioners",
+                "expected_web2_provisioners",
+            }
+            if set(inputs.keys()) != want_keys:
+                raise ManifestError(
+                    "semantic_allowlist",
+                    f"HOSTKEY_PREP inputs must be exactly {sorted(want_keys)}",
+                )
+            if inputs["stage"] != "prep_containment_check":
+                raise ManifestError("semantic_allowlist", "HOSTKEY_PREP stage must be 'prep_containment_check'")
+        else:
+            if ident["identity_phase"] != "post_create" or ident["new_server_id"] is None:
+                raise ManifestError(
+                    "semantic_allowlist",
+                    "HOSTKEY_CAPTURE requires identity_phase == 'post_create' and non-null new_server_id",
+                )
+            if manifest["prior_attestation_sha256"] is None:
+                raise ManifestError(
+                    "semantic_allowlist",
+                    "HOSTKEY_CAPTURE requires non-null prior_attestation_sha256",
+                )
+            if (
+                ident["rendered_template_sha256"] is None
+                or ident["app_image_digest"] is None
+                or ident["hetzner_image_id"] is None
+            ):
+                raise ManifestError(
+                    "semantic_allowlist",
+                    "HOSTKEY_CAPTURE requires non-null rendered_template_sha256, app_image_digest, and hetzner_image_id",
+                )
+            want_keys = {
+                "stage",
+                "pin_path",
+                "pin_pr_number",
+                "expected_fingerprint_sha256",
+                "admin_ips_vantage_ipv4",
+                "web2_identity_sha256",
+                "allow_tofu",
+                "expected_web1_provisioners",
+                "expected_web2_provisioners",
+            }
+            if set(inputs.keys()) != want_keys:
+                raise ManifestError(
+                    "semantic_allowlist",
+                    f"HOSTKEY_CAPTURE inputs must be exactly {sorted(want_keys)}",
+                )
+            if inputs["stage"] not in {"post_r_pin_verify", "post_r_parity_verify"}:
+                raise ManifestError(
+                    "semantic_allowlist",
+                    "HOSTKEY_CAPTURE stage must be 'post_r_pin_verify' or 'post_r_parity_verify'",
+                )
+            _require_safe_int(inputs["pin_pr_number"], "HOSTKEY_CAPTURE pin_pr_number", minimum=1)
+            _require_regex(
+                inputs["expected_fingerprint_sha256"],
+                SHA256_SSH_FP_RE,
+                "semantic_allowlist",
+                "HOSTKEY_CAPTURE expected_fingerprint_sha256",
+            )
+            _require_public_or_test_ipv4(
+                inputs["admin_ips_vantage_ipv4"],
+                "semantic_allowlist",
+                "HOSTKEY_CAPTURE admin_ips_vantage_ipv4",
+            )
+            _require_regex(
+                inputs["web2_identity_sha256"],
+                HEX64_RE,
+                "semantic_allowlist",
+                "HOSTKEY_CAPTURE web2_identity_sha256",
+            )
+        if inputs["pin_path"] != CANONICAL_HOSTKEY_PIN_PATH:
+            raise ManifestError(
+                "semantic_allowlist",
+                f"{phase} pin_path must be {CANONICAL_HOSTKEY_PIN_PATH}",
+            )
+        if inputs["allow_tofu"] is not False:
+            raise ManifestError("semantic_allowlist", f"{phase} allow_tofu must be literal boolean false")
+        if (
+            type(inputs["expected_web1_provisioners"]) is not int
+            or inputs["expected_web1_provisioners"] != CANONICAL_WEB1_PROVISIONER_COUNT
+        ):
+            raise ManifestError(
+                "semantic_allowlist",
+                f"{phase} expected_web1_provisioners must be {CANONICAL_WEB1_PROVISIONER_COUNT}",
+            )
+        if (
+            type(inputs["expected_web2_provisioners"]) is not int
+            or inputs["expected_web2_provisioners"] != CANONICAL_WEB2_PROVISIONER_COUNT
+        ):
+            raise ManifestError(
+                "semantic_allowlist",
+                f"{phase} expected_web2_provisioners must be {CANONICAL_WEB2_PROVISIONER_COUNT}",
+            )
     else:
         raise ManifestError(
             "semantic_allowlist",
@@ -776,6 +903,9 @@ def main(argv: list[str]) -> int:
     p_gr.add_argument("--commit-sha", default=None)
     p_gr.add_argument("--workflow-sha256", default=None)
     p_gr.add_argument("--eligibility-file", default=None)
+    p_gr.add_argument("--attestation-file", default=None)
+    p_gr.add_argument("--evidence-file", default=None)
+    p_gr.add_argument("--web2-identity-file", default=None)
     p_gr.add_argument("--graded-plan-sha256", default=None)
     p_gr.add_argument("--applied-plan-sha256", default=None)
     p_gr.add_argument("--now", default=None)
@@ -871,6 +1001,82 @@ def main(argv: list[str]) -> int:
                     raise ManifestError(
                         "eligibility_hash_mismatch",
                         f"sha256(jcs(eligibility)) {elig_sha} != evidence_bundle.bundle_sha256 {want_bundle_sha}",
+                    )
+            if args.attestation_file is not None:
+                att_parsed = strict_parse_bytes(_read_bytes(args.attestation_file))
+                att = validate_attestation(att_parsed)
+                att_sha = hashlib.sha256(jcs_canonicalize(att)).hexdigest()
+                want_att_sha = manifest["prior_attestation_sha256"]
+                if want_att_sha is None or att_sha != want_att_sha:
+                    raise ManifestError(
+                        "attestation_hash_mismatch",
+                        f"sha256(jcs(attestation)) {att_sha} != prior_attestation_sha256 {want_att_sha!r}",
+                    )
+                ident = manifest["identity"]
+                mismatches: list[str] = []
+                if att["new_server_id"] != ident["new_server_id"]:
+                    mismatches.append("new_server_id")
+                if att["config_merge_sha"] != ident["config_sha"]:
+                    mismatches.append("config_merge_sha")
+                if att["rendered_template_sha256"] != ident["rendered_template_sha256"]:
+                    mismatches.append("rendered_template_sha256")
+                if att["app_image_digest"] != ident["app_image_digest"]:
+                    mismatches.append("app_image_digest")
+                if att["new_hetzner_image_id"] != ident["hetzner_image_id"]:
+                    mismatches.append("new_hetzner_image_id")
+                if att["provider_pins"] != ident["provider_pins"]:
+                    mismatches.append("provider_pins")
+                if manifest["phase"] == "HOSTKEY_CAPTURE":
+                    if att["host_name"] not in {'web-1', 'soleur-web-1'}:
+                        mismatches.append("host_name")
+                    if att["primary_ip"]["address"] != manifest["command"]["inputs"]["admin_ips_vantage_ipv4"]:
+                        mismatches.append("primary_ip.address")
+                if mismatches:
+                    raise ManifestError(
+                        "attestation_identity_mismatch",
+                        f"attestation fields disagree with manifest: {', '.join(mismatches)}",
+                    )
+            if args.evidence_file is not None:
+                ev_parsed = strict_parse_bytes(_read_bytes(args.evidence_file))
+                ev_sha = hashlib.sha256(jcs_canonicalize(ev_parsed)).hexdigest()
+                want_ev_sha = manifest["evidence_bundle"]["bundle_sha256"]
+                if ev_sha != want_ev_sha:
+                    raise ManifestError(
+                        "evidence_hash_mismatch",
+                        f"sha256(jcs(evidence)) {ev_sha} != evidence_bundle.bundle_sha256 {want_ev_sha}",
+                    )
+                if manifest["phase"] == "HOSTKEY_CAPTURE":
+                    if type(ev_parsed) is not dict:
+                        raise ManifestError(
+                            "evidence_manifest_mismatch",
+                            "HOSTKEY_CAPTURE evidence must be an object",
+                        )
+                    hk_in = manifest["command"]["inputs"]
+                    off_ev = ev_parsed.get("offhost_emission")
+                    adm_ev = ev_parsed.get("admin_ips_comparison")
+                    pr_ev = ev_parsed.get("pin_pr")
+                    if (
+                        type(off_ev) is not dict
+                        or type(adm_ev) is not dict
+                        or type(pr_ev) is not dict
+                        or off_ev.get("fingerprint_sha256") != hk_in["expected_fingerprint_sha256"]
+                        or adm_ev.get("fingerprint_sha256") != hk_in["expected_fingerprint_sha256"]
+                        or adm_ev.get("target_ipv4") != hk_in["admin_ips_vantage_ipv4"]
+                        or pr_ev.get("pr_body_fingerprint_sha256") != hk_in["expected_fingerprint_sha256"]
+                        or pr_ev.get("pr_number") != hk_in["pin_pr_number"]
+                    ):
+                        raise ManifestError(
+                            "evidence_manifest_mismatch",
+                            "HOSTKEY_CAPTURE evidence fingerprint, vantage IPv4, or pin_pr_number disagrees with manifest inputs",
+                        )
+            if args.web2_identity_file is not None:
+                w2_parsed = strict_parse_bytes(_read_bytes(args.web2_identity_file))
+                w2_sha = hashlib.sha256(jcs_canonicalize(w2_parsed)).hexdigest()
+                want_w2_sha = manifest["command"]["inputs"].get("web2_identity_sha256")
+                if want_w2_sha is None or w2_sha != want_w2_sha:
+                    raise ManifestError(
+                        "web2_identity_hash_mismatch",
+                        f"sha256(jcs(web2_identity)) {w2_sha} != command.inputs.web2_identity_sha256 {want_w2_sha!r}",
                     )
 
             if args.graded_plan_sha256 is not None or args.applied_plan_sha256 is not None:
