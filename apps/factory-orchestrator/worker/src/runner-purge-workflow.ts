@@ -14,9 +14,10 @@
  * It writes the receipt `v1/erased-tenants/<hash>.runner-receipt.json` and emits
  * `runner_purge_acknowledged` or `runner_purge_unacknowledged`. The instance's own result and the
  * stored one can differ: the receipt keeps an acknowledgement within its erasure cycle, and an
- * acknowledged purge that started before the current erase is stored as unacknowledged and emits
- * `runner_purge_unacknowledged` with reason `acknowledged_before_erase`. So that event carries
- * `storedResult` whenever the receipt was written or read back. The final catch emits it too, without
+ * acknowledged purge that started before the current erase is never stored as an acknowledgement. The
+ * events follow the receipt as stored: `runner_purge_unacknowledged` then has reason
+ * `acknowledged_before_erase`, and it carries `storedResult` whenever the receipt was written or read
+ * back. The final catch emits it too, without
  * `storedResult`, so an instance that throws is never silent.
  */
 

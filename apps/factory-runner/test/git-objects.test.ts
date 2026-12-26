@@ -7,6 +7,7 @@ import {
   chmodSync,
   existsSync,
   linkSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -16,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { UTF8_ENCODER } from "../../factory-orchestrator/contract/bytes.ts";
 import {
@@ -141,7 +142,10 @@ describe("pure-JS git object writer (FR-1, T3)", () => {
       expect(statSync(join(gitDir, "refs", "heads", "main")).mode & 0o777).toBe(0o600);
     });
 
-    test("T11: an object write that fails part way leaves no target and no temp file, and a retry succeeds", () => {
+    test.each<[string, string | null]>([
+      ["no target", null],
+      ["the old target", "old bytes\n"],
+    ])("T11: an object write that fails part way leaves %s and no temp file, and a retry succeeds", (_name, old) => {
       const gitDir = join(freshDir(), ".git");
       initGitDir(gitDir);
       const content = randomBytes(64 * 1024);
@@ -149,6 +153,10 @@ describe("pure-JS git object writer (FR-1, T3)", () => {
       writeFileSync(contentPath, content);
       const id = hashObject("blob", content);
       const target = join(gitDir, "objects", id.slice(0, 2), id.slice(2));
+      if (old !== null) {
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, old);
+      }
       const code = `
         import { readFileSync } from "node:fs";
         const { writeLooseObject } = await import(process.env.T11_MODULE);
@@ -173,7 +181,8 @@ describe("pure-JS git object writer (FR-1, T3)", () => {
         },
       });
       expect({ stdout: res.stdout.trim(), status: res.status }).toEqual({ stdout: "EFBIG", status: 0 });
-      expect(existsSync(target)).toBe(false);
+      expect(existsSync(target) ? readFileSync(target, "utf8") : null).toBe(old);
+      expect(existsSync(dirname(target)) ? readdirSync(dirname(target)) : []).toEqual(old === null ? [] : [id.slice(2)]);
       expect(readdirSync(gitDir).sort()).toEqual(["HEAD", "config", "objects", "refs"]);
       expect(writeLooseObject(gitDir, "blob", content)).toBe(id);
       git(["fsck", "--strict", "--no-dangling", "--full"], { gitDir });

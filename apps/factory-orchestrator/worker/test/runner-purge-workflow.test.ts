@@ -240,7 +240,7 @@ describe("DI-4: the receipt keeps an acknowledgement within its erasure cycle", 
   });
 
   test.each([["no receipt of the new cycle", false], ["an unacknowledged receipt of the new cycle", true]])(
-    "T4: an acknowledgement of a purge that started before the current erase is stored as unacknowledged (%s)",
+    "T4: an acknowledgement of a purge that started before the current erase is not stored as one (%s)",
     async (_name, seeded) => {
       const h = await harness([
         async () => {
@@ -283,7 +283,11 @@ describe("DI-4: the receipt keeps an acknowledgement within its erasure cycle", 
     h.clock.advanceMs(120_000);
     await h.wf.run(h.params, h.step);
     expect(h.calls()).toBe(1);
-    expect(await readReceipt(h.bucket, h.hash)).toMatchObject({ result: "runner-unacknowledged", lastAt: NOW_ISO });
+    expect(await readReceipt(h.bucket, h.hash)).toMatchObject({
+      result: "runner-unacknowledged",
+      firstAt: NOW_ISO,
+      lastAt: NOW_ISO,
+    });
   });
 
   test("T4: a second attempt that starts after the current erase is stored as acknowledged", async () => {

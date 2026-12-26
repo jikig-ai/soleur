@@ -139,7 +139,7 @@ describe("D5 callback answer table", () => {
     let slept = 0;
     for (const ms of sleeps.slice(0, -1)) {
       expect(ms).toBeGreaterThanOrEqual(CALLBACK_BACKOFF_MIN_MS);
-      // D5 2-60 s cadence until the delivery has failed for the escalation window.
+      // D5 2-60 s cadence until the escalation window after stage completion, which is when this delivery starts.
       expect(ms).toBeLessThanOrEqual(slept < CALLBACK_BACKOFF_ESCALATE_AFTER_MS ? CALLBACK_BACKOFF_MAX_MS : CALLBACK_BACKOFF_PERSISTENT_MAX_MS);
       slept += ms;
     }
@@ -466,6 +466,18 @@ describe("PERF-1: send slots", () => {
     h.wire.sends[1]!.answer(202);
     await waitFor(() => h.wire.sends.length === 10, "both remaining waiters sent");
     expect(h.wire.sends.slice(8).map((s) => s.opKey).sort()).toEqual([op(9), op(11)].sort());
+    await h.deliveries.shutdown();
+  });
+
+  test("T17: aborting a tenant settles both its sending and its waiting delivery", async () => {
+    const h = await setup();
+    const [sending] = await fill(h, 1, 8);
+    h.deliveries.enqueue(seed(h.t, 9, { tenantIdHash: sending!.tenantIdHash }));
+    const done = h.deliveries.abortTenant(sending!.tenantIdHash);
+    expect(done.length).toBe(2);
+    expect(await settlesSoon(Promise.all(done))).toBe(true);
+    expect(h.wire.active()).toBe(7);
+    expect(h.wire.sends.length).toBe(8);
     await h.deliveries.shutdown();
   });
 

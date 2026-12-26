@@ -43,7 +43,7 @@ interface GoldenVector {
 
 const CONTRACT_DIR = resolve(import.meta.dir, "..", "..", "factory-orchestrator", "contract");
 const FIXTURE_PATH = join(CONTRACT_DIR, "fixtures", "canonical-hmac-golden-vectors.json");
-/** Exact committed count (Guard 5 row 2): adding or removing a vector changes it in the same diff. */
+/** Exact committed count (Guard 5 row 2). The Worker's golden test also pins the ids. */
 const VECTOR_COUNT = 18;
 const fixture = JSON.parse(readFileSync(FIXTURE_PATH, "utf8")) as { readonly vectors: ReadonlyArray<GoldenVector> };
 

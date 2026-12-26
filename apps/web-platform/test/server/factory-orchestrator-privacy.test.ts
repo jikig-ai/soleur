@@ -46,24 +46,28 @@ function exportConstLines(source: string, name: string): string[] {
   return liveLines(source).filter((line) => line.startsWith(`export const ${name} =`));
 }
 
-/** For each call that signs with the privacy domain, the first live `direction:` line after it. */
+/**
+ * For each live line that uses the privacy domain, the first `direction:` line after it, or the line
+ * itself when it is not the plain `domain: PRIVACY_HMAC_DOMAIN,`.
+ */
 function privacyDirectionLines(source: string): Array<string | undefined> {
   const lines = liveLines(source);
-  return lines.flatMap((line, i) =>
-    line === "domain: PRIVACY_HMAC_DOMAIN," ? [lines.slice(i + 1).find((next) => next.startsWith("direction:"))] : [],
-  );
+  return lines.flatMap((line, i) => {
+    if (!/\bPRIVACY_HMAC_DOMAIN\b/.test(line) || line.startsWith("export const PRIVACY_HMAC_DOMAIN =")) return [];
+    return [line === "domain: PRIVACY_HMAC_DOMAIN," ? lines.slice(i + 1).find((next) => next.startsWith("direction:")) : line];
+  });
 }
 
-/** The sorted live quoted literals of the first array after `anchor`. */
+/** The sorted members of the `new Set([…]);` after `anchor`, which must hold double-quoted strings only. */
 function extractQuotedLiterals(source: string, anchor: string): string[] {
   const live = stripComments(source, "source.ts");
   const idx = live.indexOf(anchor);
   expect(idx).toBeGreaterThan(-1);
   const start = live.indexOf("[", idx);
-  const end = live.indexOf("]", start);
   expect(start).toBeGreaterThan(idx);
-  expect(end).toBeGreaterThan(start);
-  return Array.from(live.slice(start, end).matchAll(/"([^"]+)"/g), (m) => m[1]!).sort();
+  const members = /^\[((?:\s*"[^"]+",)+)\s*\]\);/.exec(live.slice(start))?.[1];
+  expect(members).toBeDefined();
+  return Array.from(members!.matchAll(/"([^"]+)"/g), (m) => m[1]!).sort();
 }
 
 /** Whether `contracts.ts` imports the shared pattern and declares none of its own. */
@@ -556,6 +560,8 @@ describe("exportFactoryTenantManifest & buildFactoryOrchestratorDsarArtifact", (
       // The right line at another call site does not stand in for the privacy one.
       expect(privacyDirectionLines(`${directionEdit}\nf({\n${directionLine}\n});`)).toEqual([looserDirection]);
     }
+    const oneLineCall = "f({ domain: PRIVACY_HMAC_DOMAIN, direction: \"worker-to-do\" });";
+    expect(privacyDirectionLines(`${workerIndex}\n${oneLineCall}`)).toEqual([directionLine, oneLineCall]);
     expect(usesSharedSegmentRe(workerContracts)).toBe(true);
     const commentedImport = edited(workerContracts, "  SEGMENT_ID_RE,\n", "  // SEGMENT_ID_RE,\n");
     expect(usesSharedSegmentRe(commentedImport)).toBe(false);
@@ -568,5 +574,15 @@ describe("exportFactoryTenantManifest & buildFactoryOrchestratorDsarArtifact", (
     );
     const hostOff = edited(workerContracts, '  "ssh.soleur.ai",\n', '  // "ssh.soleur.ai",\n');
     expect(extractQuotedLiterals(hostOff, "export const PRODUCTION_FORBIDDEN_HOSTS")).not.toContain("ssh.soleur.ai");
+    // Self-check: a member the literal scan cannot read is refused, not skipped.
+    const lastHost = '  "deploy-bridge.soleur.ai",\n]);';
+    for (const tail of [
+      `  "deploy-bridge.soleur.ai",\n  ...EXTRA,\n]);`,
+      `  "deploy-bridge.soleur.ai",\n  'x.soleur.ai',\n]);`,
+      `  "deploy-bridge.soleur.ai",\n].concat(EXTRA));`,
+    ]) {
+      const extended = edited(workerContracts, lastHost, tail);
+      expect(() => extractQuotedLiterals(extended, "export const PRODUCTION_FORBIDDEN_HOSTS")).toThrow();
+    }
   });
 });

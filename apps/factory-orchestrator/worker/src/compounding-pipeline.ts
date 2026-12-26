@@ -161,7 +161,7 @@ export interface RunnerPurgeReceipt {
   /** Earliest instance start seen in this erasure cycle (ISO 8601). */
   readonly firstAt: string;
   /**
-   * Start of the last purge attempt (ISO 8601). The receipt says something about an erase only when
+   * Start of the last purge attempt, or of the instance when it made none (ISO 8601). The receipt says something about an erase only when
    * this is not before the `erasedAtIso` of the tenant's tombstone.
    */
   readonly lastAt: string;
@@ -571,7 +571,7 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
    *   by `runner-unacknowledged`.
    * - A purge that started before the current erase never replaces a receipt of the current cycle.
    * - An acknowledgement of a purge that started before the current erase says nothing about that
-   *   erase, so it is stored as `runner-unacknowledged`.
+   *   erase, so a new receipt from it says `runner-unacknowledged`.
    * - Without a readable cycle start, or over an unreadable receipt, the new write wins: losing an
    *   acknowledgement is safe, hiding an unacknowledged erase is not.
    *

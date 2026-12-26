@@ -87,3 +87,30 @@ Class ledger (P2 findings on guard tests):
 - class=tsconfig-window (SE-6 to SE-8) round=1 class-fix=landed run-time-binding=yes, recursive listing, closed key set
 - class=parity-reads-comments (SE-9 to SE-12) round=1 class-fix=landed run-time-binding=yes, the TypeScript parser blanks comments before every parity read
 - class=single-element-tests (TDR-1 to TDR-3) round=1 class-fix=landed run-time-binding=n/a
+
+### Fix round 1 (13 seats on daf45a084d..1d86c15a27)
+
+13 of 13 seats reported: 0 P1, 1 P2, 27 P3. dedup: 28 raw -> 20 unique. Every first-round finding is closed for its class except
+AS-1 (now AS-7) and SE-5 (now SE-13).
+
+| raw finding | canonical defect | reporting seat(s) | planned fix commit |
+|---|---|---|---|
+| AS-7 (P2) | Live receipt check listed as a precondition that only holds after Apply B | architecture | fix round 1 commit |
+| AS-8, SEC-3, O-9, DIG-5 | That check passes if R2 ignores the condition; not stated | architecture, security, observability, data-integrity | fix round 1 commit |
+| AS-9 | The check does not say how to send the second erase | architecture | fix round 1 commit |
+| AS-10, O-8 (part) | Callback query splits the first form from its description | architecture, observability | fix round 1 commit |
+| O-6 | Query output cannot show repeats per tenant hash | observability | fix round 1 commit |
+| O-7 | A failed query prints like "nothing found" | observability | fix round 1 commit |
+| O-8, D-1 | `deadline_passed` not explained | observability, git-history | fix round 1 commit |
+| CQ-6, FR1-PRS-2, DIG-6 | Text says an older acknowledgement is always stored as unacknowledged | code-quality, pattern, data-integrity | fix round 1 commit |
+| CQ-7, SE-14 | Import scan header claims too much | code-quality, structural-enumeration | fix round 1 commit |
+| CQ-8 | `lastAt` doc omits the case without an attempt | code-quality | fix round 1 commit |
+| TS-R3, FR1-PRS-1 | One native R2 stub returns no etag | typescript, pattern | fix round 1 commit |
+| TS-R4 | `hangingTransport` has no return type | typescript | fix round 1 commit |
+| R1 | Ruling Q10 says "without a parser" | simplicity | fix round 1 commit |
+| T-1 | Stale comment in the backoff test | git-history | fix round 1 commit |
+| M-1 | Commit message omits two changes | git-history | named in the fix round 1 commit message |
+| TDR-9, TDR-10, TDR-11 | `firstAt` on replay, old target after a failed write, two deliveries of one tenant untested | test-design | fix round 1 commit |
+| SE-13, SE-15 | Swapped vector keeps the count; list members and calls in another form unread | structural-enumeration | fix round 1 commit |
+
+- class=live-check-order (AS-7) round=1 class-fix=landed run-time-binding=n/a

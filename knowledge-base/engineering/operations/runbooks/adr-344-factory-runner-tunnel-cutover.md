@@ -244,11 +244,9 @@ Also required before §7 R-compromise can complete step 8: an accepted-callback 
 `callback_refusal` for `/v1/callbacks/stage` (no accepted-callback event), so #14327 adds an accepted-callback event
 carrying `runId` and the suspect-marking mechanism. `Gate:` the event name appears in `telemetry.ts` with a test.
 
-**[Added 2026-12-25 (#14460):** the purge receipt is written with a conditional R2 put that has only run against test
-buckets. Apply 0 does not exercise it, because no purge runs before #14327 binds the runner purge URL. After that bind
-and before any customer tenant is admitted, erase one synthetic `tenant-staging-*` tenant twice, the second time after
-its first purge instance finished. `Gate:` the first erase creates `v1/erased-tenants/<tenantIdHash>.runner-receipt.json`,
-the second replaces it (its `lastAt` is later), and neither emits `runner_purge_receipt_conflict`.**]**
+**[Added 2026-12-26 (#14460):** the conditional R2 write of the purge receipt has only run against test buckets, and
+Apply 0 does not exercise it. It is no precondition: no purge runs before the flip of §5. §6 item 6 checks it
+after the flip, before any customer tenant is admitted.**]**
 
 ## 3. Apply A: runner bring-up (Apply 0, A1, A2, A3)
 
@@ -953,6 +951,12 @@ query in [Diagnosis (no SSH)](#diagnosis-no-ssh) step 2 and asserts on the retur
 6. **Synthetic mid-stage erasure.** Erase a synthetic tenant while its stage runs; the runner's signed purge `200`
    reports `workspacesDeleted` of at least 1, and a reconcile for that `opKey` then answers signed `410`
    `tenant_erased` (ADR-352 D10: the `erased_tenants` row wins over the deleted `ops` row).
+   **[Added 2026-12-26 (#14460):** then check the conditional R2 write of the purge receipt. Wait until the Diagnosis
+   step 2 query returns `runner_purge_acknowledged` for the tenant, repeat its signed erase request, and wait for the
+   second event. Use a `tenant-staging-dr-*` tenant: the erase check refuses other new names. `Gate:` the first erase
+   creates `v1/erased-tenants/<tenantIdHash>.runner-receipt.json`, the second replaces it (its `lastAt` is later), and
+   each erase has its own `runner_purge_acknowledged`. This proves that R2 accepts both conditions (absent, same etag),
+   not that it refuses one that does not hold.**]**
 7. **PQC probe** on the runner hostname:
 
    ```bash
@@ -1242,10 +1246,13 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
      doppler run --no-fallback -p soleur-infra-privileged -c prd -- bash -c 'printf "Authorization: Bearer %s\nContent-Type: application/json\n" "$CF_FACTORY_API_TOKEN"' \
        | curl -fsS -H @- -X POST --data-binary @"$obs_query" \
            https://api.cloudflare.com/client/v4/accounts/66d4f93f7397f196544e9fe84c3557c2/workers/observability/telemetry/query \
-       | jq -r --arg ev "$ev" '[.result.events.events[]?.source | if type == "string" then (fromjson? // empty) else . end
+       | jq -r --arg ev "$ev" '
+           if .success != true then error("query failed: \(.errors | tojson)") else .result.events.events end
+           | length as $n
+           | [.[]?.source | if type == "string" then (fromjson? // empty) else . end
            | objects | select((.tags? | objects | .event?) == $ev)
            | "\(.tags.reason // "none") \(.extra // {} | tojson)"]
-           | "\($ev): \(length) event(s), \(unique)"'
+           | "\($ev): \(length) event(s) in \($n) returned row(s), \(group_by(.) | map("\(length)x \(.[0])"))"'
    done
    rm -f "$obs_query"
    ```
@@ -1273,14 +1280,15 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
    `storedResult` (`purge_workflow_threw`, `reschedule_cap_exhausted`, a parameter refusal) the event says nothing about
    the receipt: read the R2 object. An acknowledged receipt counts for the current erase only if its `lastAt` is not
    before `erasedAtIso` in `v1/erased-tenants/<tenantIdHash>.tombstone`; without a readable tombstone it proves nothing.
-   One `runner_purge_receipt_conflict` is a harmless race that the step retries. Repeated ones with `mode=create` for one
-   `tenantIdHash` mean that R2 does not honour the create condition. The other new events are named for their cause: a busy runner past the retry
+   One `runner_purge_receipt_conflict` is a harmless race that the step retries. Repeated ones for one `tenantIdHash`
+   mean that R2 does not accept the condition that `mode` names: `create` (no object yet) or `replace` (same etag). The other new events are named for their cause: a busy runner past the retry
    budget, an attempt already in flight, and a stage timeout above the tunnel cap. The request body shape and filter keys follow the Cloudflare Workers Observability API
    reference and were not exercised against the live API on 2026-12-17; precondition (viii) pins this call in a
    committed script. **[Updated 2026-12-26 (#14460):** Workers Logs nest the event name and `reason` under `tags`, so
    the request searches for the name with `needle` (full text over all fields) and `jq` keeps the exact matches. `needle`
    was not tried live either: until precondition (viii) is met, "0 event(s)" is no proof that the event did not
-   fire.**]**
+   fire. Many returned rows with 0 events mean that `jq` did not find the event name where it looks. The output holds
+   `runId` and `tenantIdHash`: do not post it publicly.**]**
 
 3. **Cloudflare API tunnel-connections endpoint** for the runner tunnel: the §3.3 command. An empty `conns` list with
    the host running means cloudflared cannot read its token (check step 4) or the tunnel secret was rotated.
@@ -1324,18 +1332,6 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
      | jq -r '.raw | fromjson | "\(.syslog_identifier) \(.message)"'
    ```
 
-   Abandoned and retried callbacks (added 2026-12-26, #14460):
-
-   ```bash
-   doppler run --no-fallback -p soleur -c prd_terraform -- scripts/betterstack-query.sh --table <RUNNER_BS_TABLE> --since 1h \
-     --grep callback_abandoned --grep callback_retry --limit 200 \
-     | jq -r '.raw | fromjson | select(.syslog_identifier == "factory-runner") | .message'
-   ```
-
-   `callback_retry` is sampled: one delivery logs its 1st and every 20th retry per reason. `callback_abandoned` is not.
-   Its reason `deadline_passed_unsent` means that this delivery sent nothing; one before a restart or a re-send may have.
-   `http_409`, `http_404`, `http_410`, `http_400` and `http_413` are the Worker's answer.
-
    The first form reads the three default selectors: `runner_heartbeat`, `sweeper_run` and cloudflared's
    `"required":true` configuration line, the only observable sign that origin Access is enforced. Each `--event
    <emitter>=<needle>` selector counts a row only when its decoded `syslog_identifier` equals the emitter (#8875), and
@@ -1347,6 +1343,19 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
    started or the host has no egress). The heartbeat's failed-beat line carries `/health`'s `store`, `secrets`,
    `fresh_store` and `clock_synced` values. A Bot Fight Mode challenge shows as an Access-looking 403 with no runner log
    line; re-run the §2.2 item 4 check. An expired Access token shows the same way; re-run the §2.2 item 5 check.
+
+   Abandoned and retried callbacks (added 2026-12-26, #14460):
+
+   ```bash
+   doppler run --no-fallback -p soleur -c prd_terraform -- scripts/betterstack-query.sh --table <RUNNER_BS_TABLE> --since 1h \
+     --grep callback_abandoned --grep callback_retry --limit 200 \
+     | jq -r '.raw | fromjson | select(.syslog_identifier == "factory-runner") | .message'
+   ```
+
+   `callback_retry` is sampled: one delivery logs its 1st and every 20th retry per reason. `callback_abandoned` is not.
+   Its reason `deadline_passed_unsent` means that this delivery sent nothing; one before a restart or a re-send may have.
+   `deadline_passed` means that this delivery sent at least once, or that a restart found the deadline already passed.
+   `http_409`, `http_404`, `http_410`, `http_400` and `http_413` are the Worker's answer.
 
    **[Updated 2026-12-21 (#14326, review fix AN-1):** the failed-beat line does not tell the whole story for two
    state-store signals. Read both from Better Stack:

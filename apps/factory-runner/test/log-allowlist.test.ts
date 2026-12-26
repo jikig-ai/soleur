@@ -46,9 +46,10 @@ const importParser = new Bun.Transpiler({ loader: "ts" });
  * `createRequire(` are offenders by themselves.
  *
  * Two scans feed the list. The lexical one takes the string after any `from`, `import` or
- * `import(`, so it sees type-only imports and also reads comments. Bun's parser finds every runtime
- * import whatever its layout. Not seen: a type-only import with a comment between `from` and its
- * string, and code loaded by other means (`process.getBuiltinModule`, a renamed `createRequire`,
+ * `import(`, so it sees type-only imports and also reads comments. Bun's parser finds the imports it
+ * keeps, whatever their layout. Not seen: an import of types only, `import { type A }` included, with
+ * a comment between `from` and its string; `import` with a comment before its `(` and no plain
+ * literal; code loaded by other means (`process.getBuiltinModule`, a renamed `createRequire`,
  * `new Worker`).
  */
 function scanImports(file: string, text: string): { readonly specifiers: number; readonly offenders: string[] } {

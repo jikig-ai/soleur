@@ -43,8 +43,12 @@ interface GoldenVector {
 }
 
 const FIXTURE_PATH = join(import.meta.dir, "..", "..", "contract", "fixtures", "canonical-hmac-golden-vectors.json");
-/** Exact committed vector count (Guard 5 row 2): adding or removing a vector changes this in the same diff. */
-const VECTOR_COUNT = 18;
+/** The committed vector ids (Guard 5 row 2): adding, removing or swapping a vector changes this in the same diff. */
+const VECTOR_IDS: ReadonlyArray<string> = [
+  "w2r-01", "w2r-02", "r2w-01", "r2w-02", "w2d-01", "w2d-02",
+  "c2w-01", "c2w-02", "cg-w2r-01", "cg-r2w-01", "cg-w2d-01", "cg-c2w-01",
+  "cg-r2wr-01", "r2wr-01", "r2wr-02", "purge-req-01", "purge-200-01", "privacy-erase-01",
+];
 /** ADR-352 D4 credential-path minimum: the runner refuses any secret shorter than this. */
 const CREDENTIAL_GRADE_MIN_BYTES = MIN_RUNNER_SECRET_BYTES;
 const fixture = JSON.parse(readFileSync(FIXTURE_PATH, "utf8")) as {
@@ -78,8 +82,8 @@ describe("Guard 4: canonical HMAC golden vectors (Test 13)", () => {
   test("fixture shape: provenance, >=1 vector, structural rules (timestamp, pairwise-distinct fields, domain recorded)", () => {
     expect(typeof fixture._provenance["expectedHexGenerator"]).toBe("string");
     expect(String(fixture._provenance["expectedHexGenerator"])).toContain("openssl dgst -sha256 -hmac");
-    expect(fixture.vectors.length).toBe(VECTOR_COUNT);
-    expect(new Set(fixture.vectors.map((v) => v.id)).size).toBe(fixture.vectors.length);
+    expect(fixture.vectors.map((v) => v.id)).toEqual([...VECTOR_IDS]);
+    expect(new Set(VECTOR_IDS).size).toBe(VECTOR_IDS.length);
     for (const v of fixture.vectors) {
       // Closed set of domains: one privacy vector, everything else on the default domain.
       expect(v.domain).toBe(v.id === "privacy-erase-01" ? DOCUMENTED_PRIVACY_DOMAIN : DOCUMENTED_DEFAULT_DOMAIN);

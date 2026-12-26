@@ -683,7 +683,7 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
       get: async (k) => {
         const val = rawObjects.get(k);
         if (val === undefined) return null;
-        return { key: k, size: val.length, uploaded: new Date(clock.nowMs()), text: async () => val };
+        return { key: k, etag: "e", size: val.length, uploaded: new Date(clock.nowMs()), text: async () => val };
       },
       delete: async (keys) => {
         for (const k of Array.isArray(keys) ? keys : [keys]) rawObjects.delete(k);

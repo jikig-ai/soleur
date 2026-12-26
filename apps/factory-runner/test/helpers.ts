@@ -202,8 +202,17 @@ export class FakeTransport {
   };
 }
 
+export interface HangingTransport {
+  readonly transport: CallbackTransport;
+  /** Every send so far, in order. */
+  readonly sends: ReadonlyArray<{ readonly opKey: string; readonly answer: (status: number) => void }>;
+  /** Sends in flight now, and the most there have been. */
+  readonly active: () => number;
+  readonly peak: () => number;
+}
+
 /** A transport whose sends hang until answered; an aborted one rejects, as `node:https` does. */
-export function hangingTransport() {
+export function hangingTransport(): HangingTransport {
   const sends: Array<{ readonly opKey: string; readonly answer: (status: number) => void }> = [];
   let active = 0;
   let peak = 0;
