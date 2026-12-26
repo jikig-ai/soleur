@@ -175,7 +175,8 @@ S3_D3_RE='(2|&)> *(/dev/null|&-)|>& *(/dev/null|-)|> */dev/null +2>&1'
 S3_D5_RE='(\[\[? [^]]*(-eq|-ne|==|!=|=) *"?2"? *\]\]?|\(\([^)]*(==|!=|-eq|-ne) *2([^0-9A-Za-z_]|$)[^)]*\)\)|case .*(\$\?|\$\{?[A-Za-z_]*[rR][cC]))'
 s3_d2_hit() { grep -qiE -- "$S3_D2_RE" <<<"$1"; }
 s3_d3_hit() { grep -qE -- "$S3_D3_RE" <<<"$1"; }
-s3_d5_hit() { grep -qE -- "$S3_D5_RE" <<<"$1" && grep -qE '(_RC|rc|\$\?)' <<<"$1" && ! grep -q 'exit 2' <<<"$1"; }
+S3_D5_RC_RE='(_RC|rc|\$\?)'
+s3_d5_hit() { [[ "$1" =~ $S3_D5_RE && "$1" =~ $S3_D5_RC_RE && "$1" != *'exit 2'* ]]; }   # in-process: the D5 sweep judges every line of every converted step
 S3_PRED_BAD=""
 s3_pred_check() { # <predicate> <HIT|MISS> <line>
   local want="$2" got=MISS
