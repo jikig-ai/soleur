@@ -20,6 +20,7 @@ import { reportApprovalOp } from "@/server/approval/ops";
 import { isVerifiedRequester } from "@/server/approval/card-visibility";
 import { createRequesterLabeler } from "@/server/approval/requester-label";
 import { readStoredApproval, type StoredApprovalRowWithRequester } from "@/server/approval/view-model";
+import { isSupersededWorkflowAction } from "@/server/approval/superseded";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { isVendFlagReadFailure, resolveVendGate } from "@/server/approval/vend-gate";
 import { ApprovalLanding } from "@/components/approvals/approval-landing";
@@ -53,10 +54,11 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
   const read = readStoredApproval(row);
   if (read.kind === "unverifiable") {
     // Fail closed (no Approve/Deny below), and never silently (CTO F62): a key fault is the gate's own alert; any other cause
-    // means the stored action no longer re-hashes to the bound one. Ids and the cause token only.
+    // means the stored action no longer re-hashes to the bound one, except `superseded` (#14595), which is no fault. Ids and the
+    // cause token only.
     if (read.cause === "key-unavailable") {
       reportApprovalOp("keyUnavailable", null, { approvalId: id, userId: user.id, toolName: row.tool_name, extra: { code: "key_unavailable", stage: "landing" } });
-    } else {
+    } else if (read.cause !== "superseded") {
       reportApprovalOp("landingUnverifiable", null, { approvalId: id, userId: user.id, toolName: row.tool_name, extra: { cause: read.cause } });
     }
   }
@@ -119,6 +121,7 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
           // The echo is for a vend row only, and only once its stored action verified against the bound hash.
           actionSha256={vend ? row.action_sha256 : undefined}
           canApprove={canApprove}
+          withoutCommit={read.kind === "ok" && isSupersededWorkflowAction(read.action)}
           view={read.kind === "ok" ? read.view : null}
           requestCount={requestCount}
           requester={requester}

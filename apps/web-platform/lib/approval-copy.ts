@@ -56,7 +56,7 @@ export const APPROVAL_COPY = {
   revokeTooLate: "Your revoke came too late: your agent had already used this approval",
   revoke: "Revoke approval",
   revokedTitle: "Approval revoked",
-  /** The inbox line. The card uses `approvedThenExpired`: there the agent can have been waiting, and another Owner can have approved. */
+  /** The inbox line, but not for a push or a workflow start, whose repeat can be another request. The card uses `approvedThenExpired`: there the agent can have been waiting, and another Owner can have approved. */
   approvedNeverAsked: "You approved this, but your agent never asked again",
   approvedThenExpired: "This was approved, but it expired before your agent used it",
   resolvedNothing: "This request ran nothing. Saved for your agent. Asking again with the same arguments is allowed.",
@@ -111,6 +111,9 @@ export const APPROVAL_STATE_COPY = {
   /** Approved row that can never be consumed: ask the Owner to revoke it or let it expire, then start a new request. */
   approvedUnusableLine:
     "Workspace membership or roles changed after it was approved, so your agent cannot use it. Ask a workspace Owner to revoke it, or wait for it to expire, then start a new request.",
+  /** A workflow request approved before approvals covered a commit (#14595): no agent call can use it. */
+  approvedNoCommitLine:
+    "This approval does not cover a commit, so this version of Soleur does not accept it. To start the workflow, ask your agent again; that needs a new approval.",
   /** Variant of `approvedLateLine` with no wait duration, for a page that cannot see the agent's wait. */
   approvedLateNeutralLine: "Saved for your agent. Asking again with the same arguments is allowed.",
   /** Pending sub-line for a page that cannot tell whether the agent is still inside its wait. */
