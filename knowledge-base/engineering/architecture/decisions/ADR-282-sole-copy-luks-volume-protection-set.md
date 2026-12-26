@@ -732,5 +732,5 @@ Appended; the status stays `accepted`, and the only edits above are the two date
 
 - **One reader and one writer of the passphrase fewer.** The remaining writers of the Doppler copy are `inngest-cutover-write`, `DOPPLER_TOKEN_TF`, any holder of `DOPPLER_TOKEN_INFRA_PRIVILEGED` until #13790, and `inngest-flip`.
 - **State still holds keys.** Four service tokens on this config keep their `.key` in Tier-A-readable state (#14331).
-- **The D2 deviation.** The deviation of 2026-11-05 stood for the arm token only since 2026-12-22, so it ends with it.
+- **The D2 deviation.** Since PR 2 of #12158 the arm token is the only token that the 2026-11-05 deviation still covers, so the deviation ends with that token.
 - **No rotation.** The passphrase is not rotated, and the revoke does not undo an earlier read of it.

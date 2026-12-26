@@ -17,7 +17,8 @@
 #   `.key` (no `self.`, provisioner or connection either), and in no other .tf or .tf.json file of the repository does
 #   the secret's name or the output's name appear (another root can read an output through terraform_remote_state).
 #   The sibling rule: no `github_actions_*` resource may directly name a token or generated key value declared in the web
-#   root's .tf files with `project = doppler_project.inngest.*`. No .tf or .tf.json file may name `inngest_arm_write` (#12158).
+#   root's .tf files with `project = doppler_project.inngest.*`. No .tf or .tf.json file may name the
+#   retired arm token by any of its names: `inngest_arm_write`, `doppler_token_inngest_arm` (any case), "inngest-cutover-arm" (#12158).
 #   Whole-line comments are dropped first; .tf.json is read as it is.
 #
 # SCOPE (read before trusting a green): the wiring and scan checks name the SPELLINGS this repo can produce today
@@ -40,7 +41,7 @@
 # project written as a quoted template; the block after a one-line resource
 # that holds a quoted `#`, `//` or `/*` inside `${...}` or is followed by a `/*` comment; a block that is not at column 0; a
 # project given through `doppler_environment`; a `doppler_service_account_token`; a value that arrives in a `var.`. The list
-# names the known shapes and is not complete. Top-level .claude, .soleur and .worktrees folders are not scanned at all.
+# names the known shapes and is not complete. For the arm names: a \u escape in .tf.json, a suffixed or new name. Top-level .claude, .soleur and .worktrees folders are not scanned at all.
 # Not seen by the "sets a GitHub secret" check: folded YAML, the environment-secrets REST path, a pipe before the name.
 #
 # Harness conventions: code-edit rows run as MUTANTS (copy, sed the copy, assert the edit LANDED on the
@@ -431,8 +432,9 @@ for p, t in sorted(wide.items()):
         continue
     for typ, nm, body in BLOCK.findall(t):
         if typ.startswith("github_actions_") and names(body): v("opener-published")
-# The bare name, so that a declaration counts too: the apply workflow still targets this address, and a block that came back would be created (#12158).
-arm = re.compile(r"(?<![\w-])inngest_arm_write(?![\w-])")
+# Every name of the retired arm token, bare, so that a declaration counts too: the apply workflow still targets both addresses, so a block
+# that came back would be created, and a `removed` block would turn the planned destroy into a forget (#12158).
+arm = re.compile(r"(?i)(?<![\w-])(?:inngest_arm_write|doppler_token_inngest_arm|inngest-cutover-arm)(?![\w-])")
 if any(arm.search(t) for t in wide.values()): v("arm-key-elsewhere")
 PYT
 }
@@ -931,16 +933,36 @@ resource "github_actions_secret" "doppler_token_inngest_arm" {
 EOF
   MUTANTS_RUN=$((MUTANTS_RUN + 1)); need_only "$(im_viol)" $'VIOL:opener-published\nVIOL:arm-key-elsewhere' "G3 m38: both removed blocks back in the file they came from -> RED"
   cp "$SANDBOX/arm.keep" "$im/inngest-arm-write-token.tf"
-  im_row apps/web-platform/infra/zz-arm.tf 'VIOL:arm-key-elsewhere' "G3 m61: the token block alone, declared in a new file -> RED" <<'EOF'
+  im_row infra/zz-other/zz-arm.tf 'VIOL:arm-key-elsewhere' "G3 m61: the token block alone, by its label, in another Terraform root -> RED" <<'EOF'
 resource "doppler_service_token" "inngest_arm_write" {
+  project = doppler_project.inngest.name
+  config  = doppler_environment.inngest_prd.slug
+  name    = "zz"
+  access  = "read/write"
+}
+EOF
+  im_row apps/web-platform/infra/zz-sub/zz-arm.tf.json 'VIOL:arm-key-elsewhere' "G3 m62: the token block alone, in a .tf.json file of a subfolder -> RED" <<'EOF'
+{"resource":{"doppler_service_token":{"inngest_arm_write":{"project":"x"}}}}
+EOF
+  im_row apps/web-platform/infra/zz-arm.tf 'VIOL:arm-key-elsewhere' "G3 m63: a removed block that would forget the secret instead of destroying it -> RED" <<'EOF'
+removed {
+  from = github_actions_secret.doppler_token_inngest_arm
+  lifecycle { destroy = false }
+}
+EOF
+  im_row apps/web-platform/infra/zz-arm.tf 'VIOL:arm-key-elsewhere' "G3 m64: the secret name published under another label -> RED" <<'EOF'
+resource "github_actions_secret" "zz" {
+  secret_name     = "DOPPLER_TOKEN_INNGEST_ARM"
+  plaintext_value = var.zz
+}
+EOF
+  im_row apps/web-platform/infra/zz-arm.tf 'VIOL:arm-key-elsewhere' "G3 m65: the Doppler token name under another label -> RED" <<'EOF'
+resource "doppler_service_token" "zz" {
   project = doppler_project.inngest.name
   config  = doppler_environment.inngest_prd.slug
   name    = "inngest-cutover-arm"
   access  = "read/write"
 }
-EOF
-  im_row apps/web-platform/infra/zz-arm.tf.json 'VIOL:arm-key-elsewhere' "G3 m62: the token block alone, declared in a .tf.json file -> RED" <<'EOF'
-{"resource":{"doppler_service_token":{"inngest_arm_write":{"project":"x"}}}}
 EOF
   im_row apps/web-platform/infra/zz-bin.tf 'VIOL:tf-scan-failed' "G3 m35: a .tf file the scan cannot read -> RED, not silently clean" < <(printf '\377\376 not utf-8\n')
   im_row apps/web-platform/infra/zz-prose.tf '' "G3 harness: comments naming the token, the output and the secret stay GREEN" <<'EOF'
@@ -967,12 +989,12 @@ TOTAL=$((passes + fails))
 printf '\n== %d passed, %d failed (%d assertions, %d stubbed executions in the control, %d mutants)\n' "$passes" "$fails" "$TOTAL" "$CONTROL_ROWS" "$MUTANTS_RUN"
 # Anti-vacuity floors, reported with printf + exit so a neutered pass()/fail() cannot hide them.
 # Measured 2026-12-26 (#12158 revoke PR). Raise both in the edit that adds a row.
-MIN_ASSERTIONS=125
+MIN_ASSERTIONS=128
 if [ "$passes" -lt "$MIN_ASSERTIONS" ]; then
   printf 'FAIL: assertion floor: only %d assertions passed, floor %d\n' "$passes" "$MIN_ASSERTIONS" >&2
   exit 1
 fi
-MIN_MUTANTS=115
+MIN_MUTANTS=118
 if [ "$fails" -eq 0 ] && [ "$MUTANTS_RUN" -lt "$MIN_MUTANTS" ]; then
   printf 'FAIL: assertion floor: only %d mutants ran, floor %d\n' "$MUTANTS_RUN" "$MIN_MUTANTS" >&2
   exit 1

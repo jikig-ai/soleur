@@ -1664,8 +1664,10 @@ needs no `[ack-destroy]`. An old host-replace run reads an empty secret, and its
 re-running the apply. Dispatch a fresh run from `main` instead.
 
 **The same holds for the Inngest arm token (2026-12-26, #14722).** Never re-run an apply run from before the merge of #14722,
-and never run `break-glass-apply.sh` from a checkout older than it: either would create `doppler_service_token.inngest_arm_write`
-and the repo secret `DOPPLER_TOKEN_INNGEST_ARM` again, and a create needs no `[ack-destroy]`.
+and never run `break-glass-apply.sh` from a checkout older than it: either can create `doppler_service_token.inngest_arm_write`
+and the repo secret `DOPPLER_TOKEN_INNGEST_ARM` again, and a create needs no `[ack-destroy]`. The command further down looks
+for the flip-read secret only. To see whether the arm token is back, run the two reads in "Removal of the arm token"
+(`inngest-server.md`). If either item is there, the recovery below applies to both addresses.
 
 **PR 2's merge apply deleted the repo secret** on 2026-12-24 (run 51562837430), and a follow-up PR removed its `-target`
 line and its census `INTENDED_DESTROYS` entry. If an old run creates it again, no alert names it. The 12-hour drift check
@@ -1712,8 +1714,7 @@ says `withheld` for a live and a dead value alike. Run `verify` after any apply 
 replaces `doppler_service_token.inngest_flip_read`. Owner-side whole-config
 `doppler run --name-transformer tf-var` processes carry an unused `TF_VAR_` copy. The token's `.key`
 stays in Tier-A-readable state until #14331. The read/write arm token (repo secret `DOPPLER_TOKEN_INNGEST_ARM`) was removed
-from config by #14722, whose merge apply destroys it; the proof is the record on #12158, and until that apply has logged 2
-destroyed the token is live.
+from config by #14722; for whether it is live, see "Removal of the arm token" in `inngest-server.md`.
 
 **Who can read `soleur-infra-privileged/prd` (finding A6, recorded 2026-12-22 from code and GitHub
 names).** Each of these can read the seeded key at the Doppler level:

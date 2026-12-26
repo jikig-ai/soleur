@@ -52,7 +52,7 @@
 resource "doppler_service_token" "inngest_flip_read" {
   project = doppler_project.inngest.name         # by-reference (builds the dep edge; NOT a bare string literal)
   config  = doppler_environment.inngest_prd.slug # by-reference (NOT "prd")
-  name    = "inngest-ci-flip-read"               # distinct from inngest-boot, inngest-cutover-arm and the on-host inngest-flip
+  name    = "inngest-ci-flip-read"               # distinct from inngest-boot, inngest-cutover-write and the on-host inngest-flip
   access  = "read"
 }
 

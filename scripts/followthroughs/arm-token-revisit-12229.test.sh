@@ -136,9 +136,9 @@ case_real_tree() {
   CASES=$((CASES + 1))
   # The probe against the real tracked files. #14722 removed the blocks and kept both -target lines, so it still
   # exits 5; the cleanup PR of #12158 removes the lines and retires this suite (RETIREMENT note in the probe).
-  expect "real tree: blocks gone, both -target lines still in the workflow" "$PROBE" REAL 5 "ACTION REQUIRED"
+  expect "real tree: both -target lines still in the workflow" "$PROBE" REAL 5 "ACTION REQUIRED"
   grep -qF 'token -target line: 1, secret -target line: 1, resource declaration: 0' <<<"$OUT" \
-    && ok "real tree: both -target lines matched, no resource declaration left" || bad "real tree: member counts differ: $OUT"
+    && ok "real tree: both -target lines matched, no token block in the file the probe reads" || bad "real tree: member counts differ: $OUT"
 }
 case_exit_set() {
   CASES=$((CASES + 1))

@@ -346,8 +346,8 @@ at the time of retirement). **Still in force:** `op=rollback` and `op=resume` st
 replace, above) and `op=rollback` is the only documented re-enable of the web scheduler. Since #9927
 step D2-2 both write with `DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE`. Since #14686
 (#12158) no workflow exports the read/write arm token (repo secret
-`DOPPLER_TOKEN_INNGEST_ARM`, `doppler_service_token.inngest_arm_write`). #14722 removed both from config, and its
-merge apply destroys them. The proof is the record on #12158; until that apply has logged 2 destroyed, the token is live.
+`DOPPLER_TOKEN_INNGEST_ARM`, `doppler_service_token.inngest_arm_write`). #14722 removed both from config; see
+"Removal of the arm token" below for whether they are live.
 
 **A re-cutover, or a deliberate second FLUSHALL, now needs a reviewed re-introduction of the
 verb**, that is a revert of the #9927 item 8 retirement PR (and with it the G1 to G6 gate sequences
@@ -360,7 +360,13 @@ terminal and has no CI exit. There is still no SSH anywhere in this path.
 **Removal of the arm token** (2026-12-26). #14722 deletes `doppler_service_token.inngest_arm_write` and its repo secret
 from config and keeps both arm `-target` lines, so that its merge apply plans the two destroys. The proof is the record on
 #12158; until that apply has logged 2 destroyed, the token is live. A later cleanup PR removes the `-target` lines and the
-#12229 probe. `op=rollback` and `op=resume` have their own write credential and do not depend on any of this.
+#12229 probe. `op=rollback` and `op=resume` have their own write credential and do not depend on any of this. To see the
+present state, read both names (names only, no value is printed; no output, or an error, means the read failed):
+
+```bash
+gh secret list --repo jikig-ai/soleur --json name --jq '[.[]|select(.name=="DOPPLER_TOKEN_INNGEST_ARM")]|length'   # 0 = the secret is gone
+doppler configs tokens -p soleur-inngest -c prd --json | jq -r '.[].name' | sort   # gone = no inngest-cutover-arm, while inngest-cutover-write is listed
+```
 
 *Dated note, 2026-11-13 (#9927 step D2-2):* the replacement exists. `op=rollback` and `op=resume`
 now write with `DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE`, an `inngest-cutover` **environment** secret
@@ -4194,9 +4200,8 @@ ADR-100, amendment 2026-09-14.
    > still owner-reserved (#12229).
    > **Superseded 2026-12-25 (#12158, consumer PR #14686):** no workflow exports or reads the arm token any more.
    > **Superseded 2026-12-26 (#12158, #14722), as to the revoke and the recipe that stood here:** #14722 removed the
-   > token and its repo secret from config, and its merge apply destroys both. The proof is the record on #12158; until that
-   > apply has logged 2 destroyed, the token is live. The old recipe is deleted: with no block in config a `-replace` has no
-   > target, and the command as written would plan the whole root. There is nothing to run here.
+   > token and its repo secret from config (see "Removal of the arm token" above for whether they are live). The old recipe is
+   > deleted, because the command as written would plan the whole root.
 
 4. **App-repoint (2.4).** Merge the `INNGEST_BASE_URL` → `http://10.0.1.40:8288` change — all four
    places: `ci-deploy.sh` canary + prod sites, `cloud-init.yml`, and the watchdog's

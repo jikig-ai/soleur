@@ -2423,7 +2423,7 @@ check("G7c: each narrow D11 project is declared (%s; #9294 adds the second, #136
 #                  TF-seeds the env secret from a sibling file the narrow-file limb never
 #                  inspects. This is deliberately NOT a blanket repo ban: repo-level
 #                  `github_actions_secret` is the legitimate publication shape elsewhere
-#                  (anthropic-ci-key.tf, cf-pages.tf, inngest-arm-write-token.tf).
+#                  (anthropic-ci-key.tf, cf-pages.tf, web-arm-write-token.tf).
 # The `.tf.json` twin of the seed limb lives in the refusal loop above: the JSON spelling is
 # the same bypass the block parser cannot see. G7_DC_SEED and g7_bad_gha are defined there so
 # that loop feeds this row's bucket; G7_GHA stays here next to the limbs that match on it.

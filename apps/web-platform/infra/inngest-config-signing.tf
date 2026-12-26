@@ -6,8 +6,8 @@
 # separate promotion) ship a FRESH bundle, and the monotonic version gate does nothing against a
 # fresh forgery. Mirrors github_repository_environment.inngest_cutover (inngest-arm-write-token.tf).
 #
-# No environment SECRET is attached (the TF GitHub App cannot write environment secrets — see the
-# inngest-cutover note): the workflow authenticates with the built-in GITHUB_TOKEN (GHCR push),
+# No environment SECRET is attached (the TF GitHub App cannot write environment secrets — see "THE 403
+# PRECEDENT" in inngest-arm-write-token.tf): the workflow authenticates with the built-in GITHUB_TOKEN (GHCR push),
 # the OIDC id-token (keyless cosign), and the repo-level DOPPLER_TOKEN_PRD secret (zot bridge).
 # The required-reviewer HUMAN-ACK is enforced purely by the JOB declaring this environment.
 #

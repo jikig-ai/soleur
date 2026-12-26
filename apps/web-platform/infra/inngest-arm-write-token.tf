@@ -3,16 +3,13 @@
 # The file name is historical: it was written for the arm token.
 #
 # HISTORY OF THE ARM TOKEN (Closes #6369; ADR-100 Decision 6b; dated, not a description of today).
-#   2026-07-12  `inngest_arm_write` was the first CI-consumed read/write token into this config. It was minted
-#               for the no-SSH cutover writes of `op=arm` in `.github/workflows/cutover-inngest.yml`, and
-#               published as the repo secret DOPPLER_TOKEN_INNGEST_ARM.
-#   #9927 item 8  `op=arm`, `op=reflush` and `op=luks-cutover` were retired; the inherited-done preflight moved
-#               to a read-only token (inngest-flip-read-token.tf).
-#   #14686      Its last reader moved to `inngest_cutover_write` (below).
-#   #14722      Both blocks were removed from config. The merge apply of that PR destroys them, because their
-#               `-target` lines are still in apply-web-platform-infra.yml; the proof is the record on #12158.
-#               Until that apply has logged 2 destroyed, the token is live. A later cleanup PR removes the lines.
-# Do not declare `inngest_arm_write` again: inngest-host-replace-preflight.test.sh refuses the name in every .tf file.
+#   2026-07-12  Declared (#6372) for the no-SSH writes of `op=arm` in cutover-inngest.yml, and published as the repo
+#               secret DOPPLER_TOKEN_INNGEST_ARM. The post-mortem of 2026-09-03 dates the token itself 2026-07-24.
+#   2026-11-16  `op=rollback` and `op=resume`, its last users, moved to `inngest_cutover_write` below (#12735).
+#   2026-12-26  The idle export of the secret was deleted (#14686), then both blocks left config (#14722). The merge
+#               apply of #14722 destroys them; the proof is the record on #12158. Until that apply has logged
+#               2 destroyed, the token is live.
+# Do not declare it again: inngest-host-replace-preflight.test.sh refuses its Terraform, secret and Doppler names.
 #
 # Blast radius: `access = "read/write"` on `soleur-inngest/prd` ONLY. This project is ISOLATED: a separate
 # Doppler root-config project (`doppler_project.inngest`, inngest-host.tf) with no config-inheritance path to
@@ -40,14 +37,15 @@
 #
 # State storage: `.key` is Computed + Sensitive per the Doppler provider; the value lands in
 # the R2-backed encrypted `terraform.tfstate` on create and CANNOT be re-read from the Doppler
-# API (same posture as doppler_service_token.write / .inngest / .registry).
+# API (same posture as doppler_service_token.inngest / .registry). Pull-request jobs can read that state, so the
+# keys of this file are branch-readable there until #14331, whatever gates the GitHub secret.
 #
 # Human ack (D5/C4): a workflow_dispatch alone is only repo `actions:write`. The `inngest-cutover` GitHub
 # Environment (below) carries a REQUIRED-REVIEWER protection rule, and the op=rollback / op=resume
 # jobs declare `environment: inngest-cutover`, so the run is held in "Waiting" for reviewer
 # approval BEFORE any step executes — that approval IS the human ack. The write token reaches those jobs
-# as a secret OF that environment, which an owner-gated relay writes (see the token below), so no other
-# job can read it from GitHub. There is no interactive pre-write value confirmation, by design
+# as a secret OF that environment, which an owner-gated relay writes (see the token below), so only
+# a run that binds this environment can resolve it from GitHub. There is no interactive pre-write value confirmation, by design
 # (AC-NOBODY forbids echoing the values).
 #
 # autonomy-considered: provider-mint-applied (App auth + doppler_service_token + github environment).
@@ -108,7 +106,7 @@ resource "github_repository_environment_deployment_policy" "inngest_cutover_main
 #
 # THE 403 PRECEDENT. The Terraform GitHub App cannot write ENVIRONMENT secrets: the first apply of the arm token
 # failed 403 "Resource not accessible by integration" on `environments/inngest-cutover/secrets/public-key`. It can
-# write repo secrets (`github_actions_secret.doppler_token_write` applies cleanly under the same App), and a repo
+# write repo secrets (`github_actions_secret.doppler_token_web_arm` applies cleanly under the same App), and a repo
 # secret is readable by a workflow on any pushed branch. Hence the relay here, and repo secrets elsewhere in this root.
 #
 # This file is never deleted whole — it also defines the
@@ -131,7 +129,7 @@ resource "github_repository_environment_deployment_policy" "inngest_cutover_main
 resource "doppler_service_token" "inngest_cutover_write" {
   project = doppler_project.inngest.name         # by-reference (builds the dep edge; NOT a bare string literal)
   config  = doppler_environment.inngest_prd.slug # by-reference (NOT "prd")
-  name    = "inngest-cutover-write"              # distinct from "inngest-cutover-arm"
+  name    = "inngest-cutover-write"
   access  = "read/write"
 }
 

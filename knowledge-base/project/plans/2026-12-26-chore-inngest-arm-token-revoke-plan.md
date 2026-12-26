@@ -213,7 +213,10 @@ Run with `export PU_TIERB=0` for every local suite: Tier B of `cloud-init-innges
 
 1. Archive the plan and spec, merge `main` and push. Let the draft's CI and the Terraform plan job finish (`test` stays red, because a draft skips five heavy job families), and run `scripts/test-all.sh --affected` to its end on this head.
 2. Read that plan. This branch may add exactly the two deletes. The PR job covers the whole root, so it also lists `main`'s standing drift: compare with the newest drift report. Any other new delete stops the work.
-   The ack also releases standing deletes, so for every standing delete, replacement or reboot-forcing update, show that the merge apply cannot reach it: it is outside the `-target` sets of both stages and nothing targeted depends on it. Otherwise stop.
+   Both lists count only with their `Plan:` line; without it they were cut off, so stop. The PR plan does not refresh, so live drift is only in the drift report: find it by items 3 and 4 of "Re-running" in `apply-web-platform-infra-red-run.md`.
+   Nine other targeted addresses have no block, and the same ack would delete any that is still in state, so look for each by name: `doppler_secret.ghcr_minter_doppler_token`, `.ghcr_read_token`, `.ghcr_read_user`, `.zot_heartbeat_url_prd`,
+   `doppler_service_token.ghcr_minter`, `doppler_project_member_service_account.token_drift`, `doppler_service_account.token_drift`, `doppler_service_account_token.token_drift`, `github_actions_secret.doppler_token_drift`.
+   The ack also releases standing deletes, so for every standing delete, replacement, reboot-forcing update or nested-block removal (a rule, ingress, include or list item that goes away in an in-place update), show that the merge apply cannot reach it: it is outside the `-target` sets of both stages and nothing targeted depends on it. Otherwise stop.
 3. Add an empty commit. Its subject is ordinary. Its body cites the SHA and run of steps 1 and 2, lists the two addresses, and has `[ack-destroy]` alone on a line. Push it. Then ask for a **first typed go** on
    `gh pr ready 14722`: a hold is recorded for this branch, and the merge hook refuses a ready run without a go, too. It cannot be skipped, because the `test` check of a draft is red by design. This go merges nothing. Afterwards wait for the required checks on
    this head and record its SHA. Push nothing more.
@@ -242,7 +245,7 @@ Run with `export PU_TIERB=0` for every local suite: Tier B of `cloud-init-innges
    >
    > **Not fixed by this:** anything already read with the token stays known, because no password is changed. A second way to read these secrets stays open until #14331.
    >
-   > **Checked:** the plan for this PR adds exactly these two deletes, and I checked that no other pending delete is within its reach. The merge approves every delete pending at that moment, so I check again right before it.
+   > **Checked:** the plan for this PR adds exactly these two deletes, and I checked that no other pending delete is within its reach. The merge approves every delete pending at that moment, so I check again right before it. If that check were wrong, the website or our email could stop until it is put back. The merge also starts a normal app release.
    >
    > To go ahead, reply here with exactly the line below, without the quote marks around it. Do not run it yourself: I repeat the checks, then run it. If the PR changes, I will ask you again.
    >
@@ -250,19 +253,19 @@ Run with `export PU_TIERB=0` for every local suite: Tier B of `cloud-init-innges
 
 **Phase 5. After the merge.**
 
-1. Check that the push carried one commit and that the apply is in progress, not pending. If it carried more, do not cancel a running apply: read the destroy list of every apply the push started and report any delete the go did not name.
+1. Check that the push carried one commit and that the apply is in progress, not pending: `gh run list --repo jikig-ai/soleur --workflow apply-web-platform-infra.yml --branch main --event push --limit 3 --json databaseId,status,headSha`. If it carried more, do not cancel a running apply: read the destroy list of every apply the push started and report any delete the go did not name.
    Merge or dispatch nothing into the group until it has ended.
 2. In the step `Terraform plan (allow-list, non-SSH resources only)` the plan must read `0 to add, 0 to change, 2 to destroy`. The log group "Acked destroy" must name exactly the two addresses, and the apply
-   must end `2 destroyed`. If the count is not 2, take the list from the plan output above that group, because the group leaves out replacements. The later SSH stage must read "No changes". **A wrong number may already be applied**: stop other infra merges and take the list to the operator.
+   must end `2 destroyed` (`gh run view <id> --repo jikig-ai/soleur --log | grep -E 'Plan:|will be destroyed|Apply complete'`). If the count is not 2, take the list from the plan output above that group, because the group leaves out replacements and nested-block removals. The later SSH stage must read "No changes"; if it was skipped, follow "Re-running". **A wrong number may already be applied**: stop other infra merges and take the list to the operator.
 3. Read both names at the providers. A failed read is not a pass:
 
    ```bash
    gh secret list --repo jikig-ai/soleur --json name --jq '[.[]|select(.name=="DOPPLER_TOKEN_INNGEST_ARM")]|length'          # 0
    doppler configs tokens -p soleur-inngest -c prd --json | jq -r '.[].name' | sort   # no inngest-cutover-arm; inngest-cutover-write is listed
    ```
-4. Check that `mint-inngest-bootstrap-tag.yml` decided `noop` (its path filter `inngest*` matches this PR).
+4. Check that `mint-inngest-bootstrap-tag.yml` decided `noop` (its path filter `inngest*` matches this PR): step `Decide`, `result=`. On `would-mint`, report it and dispatch nothing.
 5. Record run, counts and both reads on #12158, with the cleanup PR as the next step. This record is what the conditional texts wait for. Then tell the operator in one plain message: both items are gone (or which one survived), nothing else was
-   deleted, and the cleanup PR is next. If a wrong delete was applied, that message first says what users can no longer do.
+   deleted, and the cleanup PR is next. Also note on #14331 that the values this token could read (see User-Brand Impact) are not rotated, so that the question is asked when that issue lands. If a wrong delete was applied, that message first says what users can no longer do.
 6. Close #12229 as completed, before 2027-01-08: first remove its `follow-through` label, then close it with a link to the record. The sweeper looks at closed trackers for 14 days, and the probe exits 5 until the
    cleanup PR, so with the label it would post "still in config".
 
@@ -270,9 +273,10 @@ Run with `export PU_TIERB=0` for every local suite: Tier B of `cloud-init-innges
 
 - **Before the merge:** close the PR. Nothing has changed.
 - **After the apply:** the old key cannot come back. Reverting this whole PR creates a **new** token and secret under the same names. A create needs no ack, but it publishes a branch-readable
-  read/write token again, so it needs its own operator go. After the cleanup PR, the revert must also restore both `-target` lines. Reverting only the blocks leaves the preflight suite red.
+  read/write token again, so it needs its own operator go. Also reopen #12229 with its `follow-through` label. After the cleanup PR, the revert must also restore both `-target` lines. Reverting only the blocks leaves the preflight suite red.
 - **The consumer PR #14686 cannot be reverted on its own:** its secret is gone. The old step would export an empty value, and `A12-arm-token` would be red.
 - `op=rollback` and `op=resume` use another token, so no recovery step should need this rollback.
+- **Something else was deleted too:** put it back by reverting the PR that removed its block, on its own operator go (a create needs no ack), DNS and firewall first. The apply refuses to create a tunnel, so a deleted tunnel goes to the CTO agent first.
 
 **If the apply is displaced, fails or stops half way.** Never press Re-run and never dispatch. The only way to a new apply is "Re-running" in `apply-web-platform-infra-red-run.md`. First its heartbeat line, because a failed
 apply can leave a monitor armed. Then read what survived, with the two reads of Phase 5, step 3. A fix PR must change a file on this workflow's push paths, or it starts no apply, and its go also names the drift run id. A `manual-rerun` always halts while either item survives.
@@ -283,6 +287,8 @@ apply can leave a monitor armed. Then read what survived, with the two reads of 
 | Token only | The likely half state: Terraform deletes the secret first, because it depends on the token | The same |
 | Secret only | Not expected. The secret holds a dead key | The same |
 | None | The revoke is done. The run may not be: follow "Re-running" for the rest | No ack |
+
+If a fix PR finishes the job, no single apply logs 2 destroyed, so that PR also changes the texts that wait for "2 destroyed" to name its own apply.
 
 ## Observability
 
@@ -427,7 +433,7 @@ One open issue names a file of this plan: #13854 (`terraform-target-parity.test.
 - **If this lands broken, the user experiences:** nothing, if only the two intended items go, because no workflow reads them. The one ack covers every pending delete this apply can reach, so a merge at the wrong moment could also delete,
   for example, a DNS record: the website stops loading or our email stops arriving. The apply does not target the Inngest host directly, and a host replace is refused even with the ack. The Redis volume is behind `prevent_destroy` and Hetzner's delete protection.
 - **If this leaks, the user's data is exposed via:** the arm token as it is today. Anyone who can push a branch can read and change the Inngest config with it (disk passphrase, database connection string, signing keys). The connection string gives read and write
-  access to the Inngest database, and the passphrase opens the disk that holds users' prompts and agent output. This PR closes that path from the merge apply on. It does not undo an earlier read: neither the passphrase nor the connection string is rotated. The other
+  access to the Inngest database, and the passphrase opens the disk that holds users' prompts and agent output. This PR closes that path from the merge apply on. It does not undo an earlier read: the passphrase, the connection string and the signing keys are not rotated. A new value would land in the same readable state, so rotating before #14331 gains nothing; the question goes on that issue. The other
   known path, Terraform state readable from pull-request jobs, stays open until #14331. The change prints no secret value.
 - **Brand-survival threshold:** `single-user incident`, as for the previous destroy PR (#14562).
 
@@ -516,7 +522,7 @@ removing a credential. This is not a finding that the token was never misused.
 1. `git grep -nE '^[^#]*(inngest_arm_write|doppler_token_inngest_arm)' -- '*.tf'` prints nothing. `git diff origin/main -- '*.tf'`, with comment lines dropped, removes only the two blocks.
 2. The command in `discoverability_test` prints `2`. `.github/` has no diff against `main`.
 3. `test-infra-privileged-tier-census.sh` passes with 973 assertions and 383 mutants, and lists `g4-15-protected-in-intended-destroys` as RED. If `main` has moved the floors, the net change of this PR is still 0.
-4. `inngest-host-replace-preflight.test.sh` passes with 125 assertions, 115 mutants and 19 control rows, and both floors say so.
+4. `inngest-host-replace-preflight.test.sh` passes with 128 assertions, 118 mutants and 19 control rows, and both floors say so (125 and 115 before the review; m63 to m65 were added by it).
 5. `arm-token-revisit-12229.test.sh` passes with 39 assertions. The probe script has no diff.
 6. Guard 2, rows 4 and 5, were run once by hand and went red; the output is in the PR.
 7. `git diff origin/main` on the three ADR files only adds lines at the end of each. The ADR-241 entry says that the cleanup PR silences the #12229 probe.
@@ -524,7 +530,7 @@ removing a credential. This is not a finding that the token was never misused.
 9. `render-c4-model.sh` leaves no diff, and `c4-count-parity.test.sh` passes.
 10. The posture lint and its suite pass in CI. The register and ledger sentences match the CLO text exactly.
 11. All required checks are green on the approved head, and that head's commit body has `[ack-destroy]` alone on a line: `git log -1 --format=%b | grep -cx '\[ack-destroy\]'` prints `1`.
-12. The PR plan adds exactly the two deletes to `main`'s standing drift, and every standing destructive entry is shown to be out of the merge apply's reach.
+12. The PR plan adds exactly the two deletes to `main`'s standing drift, and every standing destructive entry (nested-block removals included) is shown to be out of the merge apply's reach.
 13. The four `apply` jobs of Phase 4 step 4 are at `success`, and the queue read is recorded on the PR.
 14. The operator typed two goes: one for leaving draft, one with the exact merge command and SHA.
 
@@ -563,3 +569,11 @@ removing a credential. This is not a finding that the token was never misused.
 - The word "exactly 2" is checked by a reader, not by the workflow.
 - Suites time out on this host when other sessions run theirs. Repeat a red or cut-off run before treating it as a finding.
 - A plan whose `## User-Brand Impact` section is empty or lacks the threshold fails `deepen-plan` Phase 4.6.
+
+## Review Changes (2026-12-26)
+
+The panel at `7d9ef5d9d7` found no P1. What it changed, where it differs from the text above:
+
+- **Re-add check:** it judged one name, `inngest_arm_write`. The second address, a `removed` block for it, the secret name and the Doppler token name all passed. It now judges every name of the token, with rows m63 to m65 (128 assertions, 118 mutants). This widens ruling T4b; it takes nothing back.
+- **Records:** whether the token is live, with the two reads, has one home: "Removal of the arm token" in `inngest-server.md`. The other runbooks point to it.
+- **Not changed:** the 973 floor note stays, as planned. The guard gaps that `main` already had are in their own issue.

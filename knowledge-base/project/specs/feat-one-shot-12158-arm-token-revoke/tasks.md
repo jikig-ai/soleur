@@ -19,7 +19,8 @@ Plan: `knowledge-base/project/plans/2026-12-26-chore-inngest-arm-token-revoke-pl
 - [x] 3.2 Files 16 to 18: one dated entry each, at the end.
 - [x] 3.3 Files 19 and 20: edit `model.c4`, then `render-c4-model.sh` and `c4-count-parity.test.sh`.
 - [x] 3.4 Files 21 and 22: the CLO's exact sentences.
-- [ ] 3.5 PR body, as in the plan's `## PR Body`.
+- [x] 3.5 PR body, as in the plan's `## PR Body`.
+- [x] 3.6 Review fixes: every name of the token in the re-add check (rows m63 to m65, floors 128 and 118), one home for the live reads, corrected header history.
 
 ## 4. Before the merge (plan Phase 4)
 - [ ] 4.1 Review, archive plan and spec, merge `main`; draft CI and the plan job done; `scripts/test-all.sh --affected` green on this head.
