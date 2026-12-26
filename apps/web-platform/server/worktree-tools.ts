@@ -126,11 +126,30 @@ export function decideWorktreeTool(toolName: string, toolInput: unknown, workspa
   return { behavior: "allow" };
 }
 
+/**
+ * Without a path the tool works in the repository of the session's current directory. `decideWorktreeTool` looks at the workspace's
+ * own, so the two must be the same. Only the hook knows the directory.
+ */
+function outsideRoot(input: PreToolUseHookInput, workspacePath: string): WorktreeToolDecision | null {
+  const { path: given } = (input.tool_input ?? {}) as Record<string, unknown>;
+  if (input.tool_name !== "EnterWorktree" || (given !== undefined && given !== null && given !== "")) return null;
+  try {
+    if (kernelRealpathSync(input.cwd) === kernelRealpathSync(workspacePath)) return null;
+  } catch {
+    // no directory, or one that is gone: refuse like any other
+  }
+  return deny(
+    "worktree-cwd",
+    `EnterWorktree makes a new worktree only from the workspace root. Run \`cd ${JSON.stringify(workspacePath)}\` in Bash, then call it again.`,
+  );
+}
+
 /** Deny-only: an allowed call gets no decision, so that every other check still applies. */
 export function createWorktreeToolGuardHook(workspacePath: string): HookCallback {
   return async (input) => {
     const i = input as PreToolUseHookInput;
-    const decision = decideWorktreeTool(i.tool_name, i.tool_input, workspacePath);
+    const verdict = decideWorktreeTool(i.tool_name, i.tool_input, workspacePath);
+    const decision = verdict?.behavior === "allow" ? (outsideRoot(i, workspacePath) ?? verdict) : verdict;
     if (decision?.behavior !== "deny") return { continue: true };
     logPermissionDecision("worktree-tool-hook", i.tool_name, "deny", decision.reason);
     return {

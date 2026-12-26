@@ -150,7 +150,7 @@ describe("the two worktree tools", () => {
     expect(decideWorktreeTool(tool, args, ws)?.behavior).toBe(want);
     // Both enforcement points give the same verdict, and the hook never says "allow".
     expect((await callback()(tool, args as Record<string, unknown>, opts))?.behavior).toBe(want);
-    const out = await createWorktreeToolGuardHook(ws)({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: args } as HookInput, "t", signal());
+    const out = await createWorktreeToolGuardHook(ws)({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: args, cwd: ws } as HookInput, "t", signal());
     if (want === "allow") expect(out).toEqual({ continue: true });
     else expect(out).toMatchObject({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" } });
   });
@@ -161,6 +161,21 @@ describe("the two worktree tools", () => {
     expect(decideWorktreeTool("EnterWorktree", { name: "feat-c" }, own)?.behavior).toBe("allow");
     fs.symlinkSync(path.join(base, "other"), path.join(own, ".claude", "worktrees"));
     for (const input of [{ name: "feat-c" }, {}]) expect(decideWorktreeTool("EnterWorktree", input, own)?.behavior).toBe("deny");
+  });
+
+  it("makes a new worktree only from the workspace root, because the tool works in the repository of the current directory", async () => {
+    const guard = async (cwd: unknown, tool_input: unknown) =>
+      createWorktreeToolGuardHook(ws)({ hook_event_name: "PreToolUse", tool_name: "EnterWorktree", tool_input, cwd } as HookInput, "t", signal());
+    for (const cwd of [at(".worktrees", "clone"), at(".worktrees", "feat-a"), at("gone"), "", undefined]) {
+      for (const input of [{ name: "feat-c" }, { name: "feat-b" }, {}]) {
+        const out = (await guard(cwd, input)) as { hookSpecificOutput?: { permissionDecision: string; permissionDecisionReason: string } };
+        expect(out.hookSpecificOutput?.permissionDecision).toBe("deny");
+        expect(out.hookSpecificOutput?.permissionDecisionReason).toContain(`cd ${JSON.stringify(ws)}`);
+      }
+    }
+    expect(await guard(ws, { name: "feat-c" })).toEqual({ continue: true });
+    // A path is absolute and checked as such, so the directory does not matter.
+    expect(await guard(at(".worktrees", "clone"), { path: at(".worktrees", "feat-a") })).toEqual({ continue: true });
   });
 
   it("leaves every other tool alone", async () => {

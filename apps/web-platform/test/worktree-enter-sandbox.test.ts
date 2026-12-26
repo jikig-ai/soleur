@@ -231,6 +231,22 @@ describe.skipIf(!SANDBOX_OK)("feature work in a hosted session (#14551)", () => 
     expect(git(ws, "log", "--format=%s", "main")).toBe("one");
   }, 180_000);
 
+  // The hook sees the shell's current directory, so a `cd` counts in both directions.
+  it("a new worktree is made from the workspace root only", async () => {
+    mkdirSync(join(ws, "sub"));
+    const { results } = await session([
+      bash("cd sub && pwd"),
+      enter('{"name":"from-sub"}'),
+      bash(`cd ${JSON.stringify(ws)}`),
+      enter('{"name":"from-root"}'),
+      bash("git branch --show-current"),
+    ]);
+    expect(results[0]).toContain(join(ws, "sub"));
+    expect(results[1]).toContain("only from the workspace root");
+    expect(existsSync(join(ws, ".claude", "worktrees", "from-sub"))).toBe(false);
+    expect(results[4], results.join("\n---\n").slice(-1500)).toContain("worktree-from-root");
+  }, 120_000);
+
   it("a worktree outside the workspace is refused", async () => {
     const outside = join(root, "outside");
     git(ws, "worktree", "add", "-q", outside, "-b", "outside");
