@@ -14,6 +14,7 @@ import {
   buildS1aOciConfig,
   DeviceNodeRejectedError,
   EXT4_SUPER_MAGIC,
+  materializeOciBundle,
   RAMFS_MAGIC,
   TMPFS_MAGIC,
   TmpfsBenchmarkTrapError,
@@ -29,13 +30,15 @@ import {
   normalizeRunscArch,
   RUNSC_PIN,
   RunscPinVerificationError,
+  verifyInstalledRunscBinary,
 } from "./runsc-pin";
 
 describe("S1a Guard 2 — runsc supply-chain pin & CVE-2026-96812 provenance", () => {
-  it("pins release-20261226.0 past CVE-2026-96812 commit 573a9e73cf844f9196cbdf776d6a98836b5c0f5c", () => {
+  it("pins release-20261226.0 and x86_64 binary SHA-256 past CVE-2026-96812 commit 573a9e73cf844f9196cbdf776d6a98836b5c0f5c", () => {
     expect(RUNSC_PIN.releaseTag).toBe("release-20261226.0");
     expect(RUNSC_PIN.cve202696812FixCommit).toBe("573a9e73cf844f9196cbdf776d6a98836b5c0f5c");
     expect(RUNSC_PIN.commitsAheadOfFix).toBeGreaterThan(0);
+    expect(RUNSC_PIN.binarySha256.x86_64).toMatch(/^[0-9a-f]{64}$/);
 
     const x64 = getPinnedAsset("x86_64", "zstd");
     expect(x64.sha256).toMatch(/^[0-9a-f]{64}$/);
@@ -47,7 +50,7 @@ describe("S1a Guard 2 — runsc supply-chain pin & CVE-2026-96812 provenance", (
     expect(normalizeRunscArch("arm64")).toBe("aarch64");
   });
 
-  it("Mutation 1 (RED): rejects mismatched SHA-256 digest and unsupported architectures fail-closed", () => {
+  it("Mutation 1 (RED): rejects mismatched SHA-256, unsupported arch, and -dirty version suffix fail-closed", () => {
     const sampleBuf = Buffer.from("s1a-pinned-binary-fixture", "utf8");
     const realHash = computeBufferSha256(sampleBuf);
     expect(() => assertSha256Match(realHash, realHash, "fixture")).not.toThrow();
@@ -60,12 +63,47 @@ describe("S1a Guard 2 — runsc supply-chain pin & CVE-2026-96812 provenance", (
     expect(() => assertRunscVersionOutput("runsc version release-20260101.0\nspec: 1.2.1")).toThrow(
       RunscPinVerificationError,
     );
+    expect(() =>
+      assertRunscVersionOutput("runsc version release-20261226.0-dirty\nspec: 1.2.1"),
+    ).toThrow(RunscPinVerificationError);
     expect(assertRunscVersionOutput("runsc version release-20261226.0\nspec: 1.2.1")).toBe(
       "release-20261226.0",
     );
   });
 
-  it("computes deterministic file SHA-256 and fails closed on missing files", () => {
+  it("Mutation 1b (RED): verifyInstalledRunscBinary checks binary SHA-256 BEFORE executing the binary", () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "s1a-preexec-pin-"));
+    try {
+      const markerFile = path.join(scratch, "executed.marker");
+      const fakeBin = path.join(scratch, "fake-runsc");
+      fs.writeFileSync(
+        fakeBin,
+        `#!/bin/sh\necho executed > "${markerFile}"\necho "runsc version ${RUNSC_PIN.releaseTag}"\n`,
+        { mode: 0o755 },
+      );
+
+      // Tampered/unpinned binary must throw SHA256_MISMATCH without ever executing fakeBin.
+      expect(() =>
+        verifyInstalledRunscBinary({ binaryPath: fakeBin, arch: "x86_64" }),
+      ).toThrow(RunscPinVerificationError);
+      expect(fs.existsSync(markerFile)).toBe(false);
+
+      // When expectedBinarySha256 explicitly matches the fixture, it verifies and runs cleanly.
+      const matchingSha = computeFileSha256(fakeBin);
+      const verified = verifyInstalledRunscBinary({
+        binaryPath: fakeBin,
+        arch: "x86_64",
+        expectedBinarySha256: matchingSha,
+      });
+      expect(verified.pinVerified).toBe(true);
+      expect(verified.releaseTag).toBe(RUNSC_PIN.releaseTag);
+      expect(fs.existsSync(markerFile)).toBe(true);
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it("computes deterministic file SHA-256 and fails closed on missing files or directories", () => {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "s1a-pin-test-"));
     try {
       const target = path.join(scratch, "sample.bin");
@@ -75,6 +113,7 @@ describe("S1a Guard 2 — runsc supply-chain pin & CVE-2026-96812 provenance", (
       expect(() => computeFileSha256(path.join(scratch, "absent.bin"))).toThrow(
         RunscPinVerificationError,
       );
+      expect(() => computeFileSha256(scratch)).toThrow(RunscPinVerificationError);
     } finally {
       fs.rmSync(scratch, { recursive: true, force: true });
     }
@@ -90,44 +129,133 @@ describe("S1a Guard 2 — OCI device-node rejection & non-tmpfs block-storage gu
       existingHostPathCheck: (p) => p === "/usr" || p === "/lib" || p === "/bin",
     });
 
-  it("produces a hardened OCI config with zero linux.devices, noNewPrivileges, and readonly rootfs", () => {
+  it("Mutation 4 (PASS): produces hardened OCI config with zero linux.devices, empty caps, noNewPrivileges, and readonly rootfs", () => {
     const cfg = buildCleanConfig();
     expect(cfg.linux.devices).toEqual([]);
     expect(cfg.process.noNewPrivileges).toBe(true);
     expect(cfg.root.readonly).toBe(true);
+    expect(cfg.process.capabilities.bounding).toEqual([]);
     expect(() => validateOciConfigNoDevices(cfg)).not.toThrow();
   });
 
-  it("Mutation 2 (RED): rejects /dev/cuse or any device node in linux.devices or bind mounts", () => {
+  it("Mutation 2 (RED): rejects /dev/cuse, type:none+rbind, devtmpfs, source:/, missing nodev, caps, and non-canonical paths", () => {
     const base = buildCleanConfig();
 
-    const withCuseDevice: OciConfig = {
-      ...base,
-      linux: {
-        ...base.linux,
-        devices: [{ type: "c", path: "/dev/cuse", major: 10, minor: 203 }],
-      },
-    };
-    expect(() => validateOciConfigNoDevices(withCuseDevice)).toThrow(DeviceNodeRejectedError);
+    expect(() =>
+      validateOciConfigNoDevices({
+        ...base,
+        linux: {
+          ...base.linux,
+          devices: [{ type: "c", path: "/dev/cuse", major: 10, minor: 203 }],
+        },
+      }),
+    ).toThrow(DeviceNodeRejectedError);
 
-    const withHostDevBind: OciConfig = {
-      ...base,
-      mounts: [
-        ...base.mounts,
-        { destination: "/dev/cuse", type: "bind", source: "/dev/cuse", options: ["bind"] },
-      ],
-    };
-    expect(() => validateOciConfigNoDevices(withHostDevBind)).toThrow(DeviceNodeRejectedError);
+    expect(() =>
+      validateOciConfigNoDevices({
+        ...base,
+        mounts: [
+          ...base.mounts,
+          { destination: "/dev/cuse", type: "bind", source: "/dev/cuse", options: ["bind"] },
+        ],
+      }),
+    ).toThrow(DeviceNodeRejectedError);
 
-    const withDevOptionOnWorkspace: OciConfig = {
-      ...base,
-      mounts: base.mounts.map((m) =>
-        m.destination === "/workspace" ? { ...m, options: ["rbind", "rw", "dev"] } : m,
-      ),
-    };
-    expect(() => validateOciConfigNoDevices(withDevOptionOnWorkspace)).toThrow(
-      DeviceNodeRejectedError,
-    );
+    expect(() =>
+      validateOciConfigNoDevices({
+        ...base,
+        mounts: [
+          ...base.mounts,
+          { destination: "/host-dev", type: "none", source: "/dev", options: ["rbind", "nodev"] },
+        ],
+      }),
+    ).toThrow(DeviceNodeRejectedError);
+
+    expect(() =>
+      validateOciConfigNoDevices({
+        ...base,
+        mounts: [
+          ...base.mounts,
+          { destination: "/host-root", type: "bind", source: "/", options: ["rbind", "ro", "nodev"] },
+        ],
+      }),
+    ).toThrow(DeviceNodeRejectedError);
+
+    expect(() =>
+      validateOciConfigNoDevices({
+        ...base,
+        mounts: [
+          ...base.mounts,
+          { destination: "/alt-dev", type: "devtmpfs", source: "devtmpfs", options: ["nodev"] },
+        ],
+      }),
+    ).toThrow(DeviceNodeRejectedError);
+
+    expect(() =>
+      validateOciConfigNoDevices({
+        ...base,
+        mounts: base.mounts.map((m) =>
+          m.destination === "/workspace" ? { ...m, options: ["rbind", "rw"] } : m,
+        ),
+      }),
+    ).toThrow(DeviceNodeRejectedError);
+
+    expect(() =>
+      validateOciConfigNoDevices({
+        ...base,
+        mounts: [
+          ...base.mounts,
+          { destination: "/workspace/../etc", type: "tmpfs", source: "tmpfs", options: ["nodev"] },
+        ],
+      }),
+    ).toThrow(DeviceNodeRejectedError);
+
+    expect(() =>
+      validateOciConfigNoDevices({
+        ...base,
+        process: {
+          ...base.process,
+          capabilities: { ...base.process.capabilities, permitted: ["CAP_MKNOD"] },
+        },
+      }),
+    ).toThrow(DeviceNodeRejectedError);
+
+    expect(() =>
+      buildS1aOciConfig({
+        args: ["/usr/bin/node", "-v"],
+        workspaceHostDir: "/data/s1a-fake-workspace",
+        workspaceContainerDir: "/dev",
+        statfsTypeReader: () => EXT4_SUPER_MAGIC,
+        existingHostPathCheck: () => false,
+      }),
+    ).toThrow(DeviceNodeRejectedError);
+  });
+
+  it("Mutation 2b (RED): materializeOciBundle rejects bind sources symlinking into /dev", () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "s1a-oci-sym-"));
+    try {
+      const symlinkToDevNull = path.join(scratch, "sneaky-dev");
+      fs.symlinkSync("/dev/null", symlinkToDevNull);
+      const bundleDir = path.join(scratch, "bundle");
+      const base = buildCleanConfig();
+      const withSymlinkBind: OciConfig = {
+        ...base,
+        mounts: [
+          ...base.mounts,
+          {
+            destination: "/sneaky",
+            type: "bind",
+            source: symlinkToDevNull,
+            options: ["rbind", "ro", "nodev"],
+          },
+        ],
+      };
+      expect(() => materializeOciBundle(bundleDir, withSymlinkBind)).toThrow(
+        DeviceNodeRejectedError,
+      );
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
   });
 
   it("Mutation 3 (RED): rejects TMPFS_MAGIC and RAMFS_MAGIC fail-closed, accepts ext4/btrfs", () => {
@@ -149,7 +277,7 @@ describe("S1a Guard 2 — OCI device-node rejection & non-tmpfs block-storage gu
     });
   });
 
-  it("Mutation 4 (RED): rejects buildS1aOciConfig when noNewPrivileges or root.readonly is weakened", () => {
+  it("Mutation 4b (RED): rejects noNewPrivileges=false or root.readonly=false", () => {
     const base = buildCleanConfig();
     expect(() =>
       validateOciConfigNoDevices({

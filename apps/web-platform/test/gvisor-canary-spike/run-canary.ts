@@ -12,29 +12,18 @@
  * Strictly quarantined under `apps/web-platform/test/gvisor-canary-spike/`.
  * Zero production imports, zero real credentials, zero host mutations.
  */
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import {
   startMockAnthropicSseServer,
   SYNTHETIC_DECOY_API_KEY,
 } from "./mock-anthropic-sse";
-import {
-  assertBlockBackedFilesystem,
-  buildS1aOciConfig,
-  materializeOciBundle,
-} from "./oci-bundle";
+import { assertBlockBackedFilesystem } from "./oci-bundle";
 import { RUNSC_PIN, verifyInstalledRunscBinary } from "./runsc-pin";
-import {
-  runBareProcess,
-  runInRunscSandbox,
-  sampleProcessTreeMemoryKiB,
-  sampleRunscContainerMemoryKiB,
-  type ProcessMemorySample,
-} from "./runsc-runner";
+import { runBareProcess, runInRunscSandbox } from "./runsc-runner";
 import {
   buildOpenCloseIoScript,
   buildSyscallAndDeviceProbeScript,
@@ -169,10 +158,25 @@ function buildBareEnvRecord(envList: readonly string[], homeDir: string): NodeJS
   return out;
 }
 
+function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+function parseElapsedMs(stdout: string): number | null {
+  try {
+    const parsed = JSON.parse(stdout.trim()) as { elapsedMs?: unknown };
+    return typeof parsed.elapsedMs === "number" && Number.isFinite(parsed.elapsedMs)
+      ? parsed.elapsedMs
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Runs a single streaming-delta turn through the real `claude` CLI (either bare or inside `runsc`),
- * reading stdout incrementally so per-delta delivery latency (`receivedEpochMs - emittedEpochMs`)
- * is measured accurately on the shared host clock.
+ * delegating process lifecycle, timeout reaping, and memory sampling to `runBareProcess` /
+ * `runInRunscSandbox` while reading stdout incrementally on the shared host clock.
  */
 async function runStreamingClaudeTurn(opts: {
   readonly mode: "bare" | "runsc";
@@ -211,10 +215,7 @@ async function runStreamingClaudeTurn(opts: {
     "Emit S1a streaming benchmark deltas",
   ];
 
-  const started = performance.now();
   const deltaLatenciesMs: number[] = [];
-  const stderrChunks: Buffer[] = [];
-  const memSamples: ProcessMemorySample[] = [];
   let lineBuf = "";
 
   const processChunk = (chunk: Buffer): void => {
@@ -239,144 +240,56 @@ async function runStreamingClaudeTurn(opts: {
         path.join(bareHome, ".claude"),
         opts.nodeBinDir,
       );
-      const exitCode = await new Promise<number>((resolve) => {
-        const child = spawn(opts.claudeBin, claudeArgs, {
-          cwd: opts.workspaceHostDir,
-          env: buildBareEnvRecord(envList, bareHome),
-          stdio: ["ignore", "pipe", "pipe"],
-        });
-        child.stdout?.on("data", processChunk);
-        child.stderr?.on("data", (c: Buffer) => stderrChunks.push(c));
-
-        let sampleTimer: NodeJS.Timeout | undefined;
-        if (opts.sampleMemory && child.pid) {
-          const pid = child.pid;
-          sampleTimer = setInterval(() => {
-            memSamples.push(sampleProcessTreeMemoryKiB(pid));
-          }, 50);
-          sampleTimer.unref();
-        }
-        const killTimer = setTimeout(() => child.kill("SIGKILL"), 45_000);
-        killTimer.unref();
-
-        child.on("close", (code) => {
-          clearTimeout(killTimer);
-          if (sampleTimer) clearInterval(sampleTimer);
-          resolve(code ?? 1);
-        });
-        child.on("error", () => {
-          clearTimeout(killTimer);
-          if (sampleTimer) clearInterval(sampleTimer);
-          resolve(127);
-        });
+      const res = await runBareProcess({
+        command: opts.claudeBin,
+        args: claudeArgs,
+        cwd: opts.workspaceHostDir,
+        env: buildBareEnvRecord(envList, bareHome),
+        timeoutMs: 45_000,
+        sampleMemoryIntervalMs: opts.sampleMemory ? 50 : undefined,
+        onStdoutChunk: processChunk,
       });
-
-      const nonZeroMem = memSamples.map((s) => s.effectiveMemKiB).filter((v) => v > 0).sort((a, b) => a - b);
-      const steadyMemMiB = nonZeroMem.length > 0 ? nonZeroMem[Math.floor(nonZeroMem.length / 2)] / 1024 : 0;
-      const peakMemMiB = memSamples.reduce((m, s) => Math.max(m, s.effectiveMemKiB), 0) / 1024;
-      const rawSummedPeakHwmMiB = memSamples.reduce((m, s) => Math.max(m, s.totalHwmKiB), 0) / 1024;
       return {
-        exitCode,
-        durationMs: performance.now() - started,
+        exitCode: res.exitCode,
+        durationMs: res.durationMs,
         deltaLatenciesMs,
-        stderr: Buffer.concat(stderrChunks).toString("utf8"),
-        steadyMemMiB,
-        peakMemMiB,
-        rawSummedPeakHwmMiB,
+        stderr: res.stderr,
+        steadyMemMiB: res.steadyMemMiB,
+        peakMemMiB: res.peakMemMiB,
+        rawSummedPeakHwmMiB: res.peakHwmMiB,
       };
     } finally {
-      fs.rmSync(bareHome, { recursive: true, force: true });
-    }
-  }
-
-  // runsc mode
-  const containerId = `s1a-stream-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-  const runDir = fs.mkdtempSync(path.join(opts.scratchParentDir, `${containerId}-`));
-  const bundleDir = path.join(runDir, "bundle");
-  const stateRootDir = path.join(runDir, "state");
-  fs.mkdirSync(bundleDir, { recursive: true });
-  fs.mkdirSync(stateRootDir, { recursive: true });
-
-  try {
-    const envList = buildClaudeEnv(opts.mockBaseUrl, "/home/sandbox/.claude", opts.nodeBinDir);
-    const config = buildS1aOciConfig({
-      args: [opts.claudeBin, ...claudeArgs],
-      workspaceHostDir: opts.workspaceHostDir,
-      env: envList,
-      extraReadOnlyBinds: opts.extraRoBinds,
-      networkMode: "host",
-    });
-    materializeOciBundle(bundleDir, config);
-
-    const runscArgs = [
-      `--root=${stateRootDir}`,
-      "--platform=systrap",
-      "--rootless",
-      "--ignore-cgroups",
-      `--directfs=${opts.directfs ? "true" : "false"}`,
-      "--network=host",
-      "run",
-      `--bundle=${bundleDir}`,
-      containerId,
-    ];
-
-    const exitCode = await new Promise<number>((resolve) => {
-      const child = spawn(opts.runscBinaryPath, runscArgs, {
-        cwd: bundleDir,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      child.stdout?.on("data", processChunk);
-      child.stderr?.on("data", (c: Buffer) => stderrChunks.push(c));
-
-      let sampleTimer: NodeJS.Timeout | undefined;
-      if (opts.sampleMemory && child.pid) {
-        const pid = child.pid;
-        sampleTimer = setInterval(() => {
-          memSamples.push(sampleRunscContainerMemoryKiB(pid, containerId));
-        }, 50);
-        sampleTimer.unref();
+      try {
+        fs.rmSync(bareHome, { recursive: true, force: true });
+      } catch {
+        /* best-effort cleanup */
       }
-      const killTimer = setTimeout(() => child.kill("SIGKILL"), 60_000);
-      killTimer.unref();
-
-      child.on("close", (code) => {
-        clearTimeout(killTimer);
-        if (sampleTimer) clearInterval(sampleTimer);
-        resolve(code ?? 1);
-      });
-      child.on("error", () => {
-        clearTimeout(killTimer);
-        if (sampleTimer) clearInterval(sampleTimer);
-        resolve(127);
-      });
-    });
-
-    const nonZeroMem = memSamples.map((s) => s.effectiveMemKiB).filter((v) => v > 0).sort((a, b) => a - b);
-    const steadyMemMiB = nonZeroMem.length > 0 ? nonZeroMem[Math.floor(nonZeroMem.length / 2)] / 1024 : 0;
-    const peakMemMiB = memSamples.reduce((m, s) => Math.max(m, s.effectiveMemKiB), 0) / 1024;
-    const rawSummedPeakHwmMiB = memSamples.reduce((m, s) => Math.max(m, s.totalHwmKiB), 0) / 1024;
-
-    return {
-      exitCode,
-      durationMs: performance.now() - started,
-      deltaLatenciesMs,
-      stderr: Buffer.concat(stderrChunks).toString("utf8"),
-      steadyMemMiB,
-      peakMemMiB,
-      rawSummedPeakHwmMiB,
-    };
-  } finally {
-    try {
-      execFileSync(
-        opts.runscBinaryPath,
-        [`--root=${stateRootDir}`, "--platform=systrap", "--rootless", "--ignore-cgroups", "delete", "--force", containerId],
-        { stdio: "ignore", timeout: 3_000 },
-      );
-    } catch {
-      /* already exited */
     }
-    fs.rmSync(runDir, { recursive: true, force: true });
   }
+
+  const res = await runInRunscSandbox({
+    runscBinaryPath: opts.runscBinaryPath,
+    scratchParentDir: opts.scratchParentDir,
+    directfs: opts.directfs,
+    networkMode: "host",
+    workspaceHostDir: opts.workspaceHostDir,
+    args: [opts.claudeBin, ...claudeArgs],
+    env: buildClaudeEnv(opts.mockBaseUrl, "/home/sandbox/.claude", opts.nodeBinDir),
+    extraReadOnlyBinds: opts.extraRoBinds,
+    timeoutMs: 60_000,
+    sampleMemoryIntervalMs: opts.sampleMemory ? 50 : undefined,
+    onStdoutChunk: processChunk,
+  });
+
+  return {
+    exitCode: res.exitCode,
+    durationMs: res.durationMs,
+    deltaLatenciesMs,
+    stderr: res.stderr,
+    steadyMemMiB: res.steadyMemMiB,
+    peakMemMiB: res.peakMemMiB,
+    rawSummedPeakHwmMiB: res.peakHwmMiB,
+  };
 }
 
 async function main(): Promise<void> {
@@ -465,17 +378,23 @@ async function main(): Promise<void> {
     const coldRunscSamples: number[] = [];
     const coldWs = path.join(runRoot, "ws-cold");
     fs.mkdirSync(coldWs, { recursive: true });
-    const coldCmd = `"${bins.nodeBin}" -e "process.stdout.write(process.version)" && "${bins.claudeBin}" --version`;
+    const coldShArgs = [
+      "-c",
+      '"$1" -e "process.stdout.write(process.version)" && "$2" --version',
+      "sh",
+      bins.nodeBin,
+      bins.claudeBin,
+    ];
 
     for (let i = 0; i < 10; i += 1) {
       const bare = await runBareProcess({
         command: "/bin/sh",
-        args: ["-c", coldCmd],
+        args: coldShArgs,
         cwd: coldWs,
         env: { ...process.env, PATH: `${nodeBinDir}:${process.env.PATH ?? ""}` },
       });
-      if (bare.exitCode !== 0) allWorkloadsPassed = false;
-      coldBareSamples.push(bare.durationMs);
+      if (bare.exitCode === 0) coldBareSamples.push(bare.durationMs);
+      else allWorkloadsPassed = false;
 
       const rs = await runInRunscSandbox({
         runscBinaryPath: verifiedRunsc.binaryPath,
@@ -483,13 +402,13 @@ async function main(): Promise<void> {
         directfs: true,
         networkMode: "none",
         workspaceHostDir: coldWs,
-        args: ["/bin/sh", "-c", coldCmd],
+        args: ["/bin/sh", ...coldShArgs],
         env: [pathEnv],
         extraReadOnlyBinds: baseExtraRo,
       });
       inspectEnosys(rs.stderr);
-      if (rs.exitCode !== 0) allWorkloadsPassed = false;
-      coldRunscSamples.push(rs.durationMs);
+      if (rs.exitCode === 0) coldRunscSamples.push(rs.durationMs);
+      else allWorkloadsPassed = false;
     }
 
     // Helper script that times an in-sandbox child command (eliminating runsc boot overhead from file-I/O ratios).
@@ -519,7 +438,7 @@ async function main(): Promise<void> {
     const runGitCloneTrial = async (
       arm: "bare" | "directfs" | "gofer",
       idx: number,
-    ): Promise<{ readonly pureMs: number; readonly wallMs: number }> => {
+    ): Promise<{ readonly pureMs: number; readonly wallMs: number } | null> => {
       const ws = path.join(runRoot, `ws-git-${arm}-${idx}`);
       fs.mkdirSync(ws, { recursive: true });
       try {
@@ -528,15 +447,21 @@ async function main(): Promise<void> {
           for (const [k, v] of Object.entries(process.env)) {
             if (!k.startsWith("GIT_")) cleanEnv[k] = v;
           }
+          cleanEnv.GIT_CONFIG_GLOBAL = "/dev/null";
+          cleanEnv.GIT_CONFIG_NOSYSTEM = "1";
           const res = await runBareProcess({
             command: bins.nodeBin,
             args: [timedExecScriptPath, bins.gitBin, "clone", "--no-hardlinks", gitFixture.bareRepoDir, path.join(ws, "cloned")],
             cwd: ws,
             env: cleanEnv,
           });
-          if (res.exitCode !== 0) allWorkloadsPassed = false;
-          const parsed = JSON.parse(res.stdout.trim()) as { elapsedMs: number };
-          return { pureMs: parsed.elapsedMs, wallMs: res.durationMs };
+          const elapsed = res.exitCode === 0 ? parseElapsedMs(res.stdout) : null;
+          if (elapsed === null) {
+            allWorkloadsPassed = false;
+            console.error(`[S1a-2 bare] failed (rc=${res.exitCode}): ${res.stderr}`);
+            return null;
+          }
+          return { pureMs: elapsed, wallMs: res.durationMs };
         }
         const res = await runInRunscSandbox({
           runscBinaryPath: verifiedRunsc.binaryPath,
@@ -545,30 +470,35 @@ async function main(): Promise<void> {
           networkMode: "none",
           workspaceHostDir: ws,
           args: [bins.nodeBin, timedExecScriptPath, bins.gitBin, "clone", "--no-hardlinks", gitFixture.bareRepoDir, "/workspace/cloned"],
-          env: [pathEnv],
+          env: [pathEnv, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"],
           extraReadOnlyBinds: baseExtraRo,
         });
         inspectEnosys(res.stderr);
-        if (res.exitCode !== 0) {
+        const elapsed = res.exitCode === 0 ? parseElapsedMs(res.stdout) : null;
+        if (elapsed === null) {
           allWorkloadsPassed = false;
-          console.error(`[S1a-2 ${arm}] failed: ${res.stderr}`);
-          return { pureMs: res.durationMs, wallMs: res.durationMs };
+          console.error(`[S1a-2 ${arm}] failed (rc=${res.exitCode}): ${res.stderr}`);
+          return null;
         }
-        const parsed = JSON.parse(res.stdout.trim()) as { elapsedMs: number };
-        return { pureMs: parsed.elapsedMs, wallMs: res.durationMs };
+        return { pureMs: elapsed, wallMs: res.durationMs };
       } finally {
         fs.rmSync(ws, { recursive: true, force: true });
       }
     };
 
     for (let i = 0; i < 5; i += 1) {
-      gitBare.push((await runGitCloneTrial("bare", i)).pureMs);
+      const b = await runGitCloneTrial("bare", i);
+      if (b !== null) gitBare.push(b.pureMs);
       const d = await runGitCloneTrial("directfs", i);
-      gitDirectfs.push(d.pureMs);
-      gitDirectfsWall.push(d.wallMs);
+      if (d !== null) {
+        gitDirectfs.push(d.pureMs);
+        gitDirectfsWall.push(d.wallMs);
+      }
       const g = await runGitCloneTrial("gofer", i);
-      gitGofer.push(g.pureMs);
-      gitGoferWall.push(g.wallMs);
+      if (g !== null) {
+        gitGofer.push(g.pureMs);
+        gitGoferWall.push(g.wallMs);
+      }
     }
 
     // ---- S1a-3: npm install --offline (24 packages / 576 files, N=5 across bare, directfs, gofer) ----
@@ -577,7 +507,7 @@ async function main(): Promise<void> {
     const npmDirectfs: number[] = [];
     const npmGofer: number[] = [];
 
-    const runNpmTrial = async (arm: "bare" | "directfs" | "gofer", idx: number): Promise<number> => {
+    const runNpmTrial = async (arm: "bare" | "directfs" | "gofer", idx: number): Promise<number | null> => {
       const ws = path.join(runRoot, `ws-npm-${arm}-${idx}`);
       fs.cpSync(npmFixture.fixtureDir, ws, { recursive: true });
       const cacheDir = path.join(ws, ".npm-cache");
@@ -603,13 +533,13 @@ async function main(): Promise<void> {
             env: { ...process.env, PATH: `${nodeBinDir}:${process.env.PATH ?? ""}`, HOME: ws },
             timeoutMs: 90_000,
           });
-          if (res.exitCode !== 0) {
+          const elapsed = res.exitCode === 0 ? parseElapsedMs(res.stdout) : null;
+          if (elapsed === null) {
             allWorkloadsPassed = false;
-            console.error(`[S1a-3 bare] failed: ${res.stderr}`);
-            return res.durationMs;
+            console.error(`[S1a-3 bare] failed (rc=${res.exitCode}): ${res.stderr}`);
+            return null;
           }
-          const parsed = JSON.parse(res.stdout.trim()) as { elapsedMs: number };
-          return parsed.elapsedMs;
+          return elapsed;
         }
         const runscNpmArgs = bins.npmCliJs
           ? [bins.nodeBin, timedExecScriptPath, bins.nodeBin, bins.npmCliJs, ...npmArgs]
@@ -626,22 +556,25 @@ async function main(): Promise<void> {
           timeoutMs: 90_000,
         });
         inspectEnosys(res.stderr);
-        if (res.exitCode !== 0) {
+        const elapsed = res.exitCode === 0 ? parseElapsedMs(res.stdout) : null;
+        if (elapsed === null) {
           allWorkloadsPassed = false;
-          console.error(`[S1a-3 ${arm}] failed: ${res.stderr}`);
-          return res.durationMs;
+          console.error(`[S1a-3 ${arm}] failed (rc=${res.exitCode}): ${res.stderr}`);
+          return null;
         }
-        const parsed = JSON.parse(res.stdout.trim()) as { elapsedMs: number };
-        return parsed.elapsedMs;
+        return elapsed;
       } finally {
         fs.rmSync(ws, { recursive: true, force: true });
       }
     };
 
     for (let i = 0; i < 5; i += 1) {
-      npmBare.push(await runNpmTrial("bare", i));
-      npmDirectfs.push(await runNpmTrial("directfs", i));
-      npmGofer.push(await runNpmTrial("gofer", i));
+      const b = await runNpmTrial("bare", i);
+      if (b !== null) npmBare.push(b);
+      const d = await runNpmTrial("directfs", i);
+      if (d !== null) npmDirectfs.push(d);
+      const g = await runNpmTrial("gofer", i);
+      if (g !== null) npmGofer.push(g);
     }
 
     // ---- S1a-4: 2,000-file open/close/stat/read/write + recursive walk (N=5) ----
@@ -650,7 +583,7 @@ async function main(): Promise<void> {
     const ioDirectfs: number[] = [];
     const ioGofer: number[] = [];
 
-    const runIoTrial = async (arm: "bare" | "directfs" | "gofer", idx: number): Promise<number> => {
+    const runIoTrial = async (arm: "bare" | "directfs" | "gofer", idx: number): Promise<number | null> => {
       const ws = path.join(runRoot, `ws-io-${arm}-${idx}`);
       fs.mkdirSync(ws, { recursive: true });
       try {
@@ -660,9 +593,13 @@ async function main(): Promise<void> {
             args: [ioScriptPath],
             cwd: ws,
           });
-          if (res.exitCode !== 0) allWorkloadsPassed = false;
-          const parsed = JSON.parse(res.stdout.trim()) as { elapsedMs: number };
-          return parsed.elapsedMs;
+          const elapsed = res.exitCode === 0 ? parseElapsedMs(res.stdout) : null;
+          if (elapsed === null) {
+            allWorkloadsPassed = false;
+            console.error(`[S1a-4 bare] failed (rc=${res.exitCode}): ${res.stderr}`);
+            return null;
+          }
+          return elapsed;
         }
         const res = await runInRunscSandbox({
           runscBinaryPath: verifiedRunsc.binaryPath,
@@ -675,22 +612,25 @@ async function main(): Promise<void> {
           extraReadOnlyBinds: baseExtraRo,
         });
         inspectEnosys(res.stderr);
-        if (res.exitCode !== 0) {
+        const elapsed = res.exitCode === 0 ? parseElapsedMs(res.stdout) : null;
+        if (elapsed === null) {
           allWorkloadsPassed = false;
-          console.error(`[S1a-4 ${arm}] failed: ${res.stderr}`);
-          return res.durationMs;
+          console.error(`[S1a-4 ${arm}] failed (rc=${res.exitCode}): ${res.stderr}`);
+          return null;
         }
-        const parsed = JSON.parse(res.stdout.trim()) as { elapsedMs: number };
-        return parsed.elapsedMs;
+        return elapsed;
       } finally {
         fs.rmSync(ws, { recursive: true, force: true });
       }
     };
 
     for (let i = 0; i < 5; i += 1) {
-      ioBare.push(await runIoTrial("bare", i));
-      ioDirectfs.push(await runIoTrial("directfs", i));
-      ioGofer.push(await runIoTrial("gofer", i));
+      const b = await runIoTrial("bare", i);
+      if (b !== null) ioBare.push(b);
+      const d = await runIoTrial("directfs", i);
+      if (d !== null) ioDirectfs.push(d);
+      const g = await runIoTrial("gofer", i);
+      if (g !== null) ioGofer.push(g);
     }
 
     // ---- S1a-5: Tool-call round-trip latency (N=10 real claude CLI Bash tool calls) ----
@@ -703,8 +643,9 @@ async function main(): Promise<void> {
     const runToolTurn = async (arm: "bare" | "runsc", idx: number): Promise<number> => {
       mockServer.resetMetrics();
       const targetFile = arm === "bare" ? path.join(toolWs, `tool-${idx}.txt`) : `/workspace/tool-${idx}.txt`;
+      const quotedTarget = shellSingleQuote(targetFile);
       mockServer.setMode("tool_roundtrip", {
-        toolCommand: `printf "S1A_TOOL_OK:%s" "$(uname -r)" > "${targetFile}" && cat "${targetFile}"`,
+        toolCommand: `printf "S1A_TOOL_OK:%s" "$(uname -r)" > ${quotedTarget} && cat ${quotedTarget}`,
       });
       const claudeArgs = [
         "--print",
@@ -885,11 +826,11 @@ async function main(): Promise<void> {
       fs.writeFileSync(path.join(ws, "tenant-secret.txt"), ownSentinel, "utf8");
       const script = [
         "set -eu",
-        `test "$(cat /workspace/tenant-secret.txt)" = "${ownSentinel}"`,
-        `"${bins.gitBin}" clone --no-hardlinks "${gitFixture.bareRepoDir}" /workspace/repo >/dev/null 2>&1`,
-        `"${bins.nodeBin}" -e 'const fs=require("node:fs"); for(let i=0;i<200;i++){fs.writeFileSync("/workspace/c-"+i+".txt","ok"); fs.readFileSync("/workspace/c-"+i+".txt");}'`,
-        `"${bins.claudeBin}" --print --bare --output-format stream-json --verbose --permission-mode dontAsk --allowedTools Bash,Read,Write --no-session-persistence --model claude-sonnet-4-6 "concurrent check" >/dev/null`,
-        `cat /workspace/tenant-secret.txt`,
+        'test "$(cat /workspace/tenant-secret.txt)" = "$1"',
+        '"$2" clone --no-hardlinks "$3" /workspace/repo >/dev/null 2>&1',
+        '"$4" -e \'const fs=require("node:fs"); for(let i=0;i<200;i++){fs.writeFileSync("/workspace/c-"+i+".txt","ok"); fs.readFileSync("/workspace/c-"+i+".txt");}\'',
+        '"$5" --print --bare --output-format stream-json --verbose --permission-mode dontAsk --allowedTools Bash,Read,Write --no-session-persistence --model claude-sonnet-4-6 "concurrent check" >/dev/null',
+        "cat /workspace/tenant-secret.txt",
       ].join("\n");
 
       try {
@@ -899,7 +840,17 @@ async function main(): Promise<void> {
           directfs: true,
           networkMode: "host",
           workspaceHostDir: ws,
-          args: ["/bin/sh", "-c", script],
+          args: [
+            "/bin/sh",
+            "-c",
+            script,
+            "sh",
+            ownSentinel,
+            bins.gitBin,
+            gitFixture.bareRepoDir,
+            bins.nodeBin,
+            bins.claudeBin,
+          ],
           env: buildClaudeEnv(mockServer.baseUrl, "/home/sandbox/.claude", nodeBinDir),
           extraReadOnlyBinds: baseExtraRo,
           timeoutMs: 90_000,
@@ -985,7 +936,7 @@ async function main(): Promise<void> {
         allWorkloadsPassed,
       },
       s1a10SecurityPin: {
-        sha256Verified: Boolean(verifiedRunsc.archiveSha256 || verifiedRunsc.binarySha256),
+        sha256Verified: verifiedRunsc.pinVerified,
         ociDevicesStripped: true,
         cuseOpenBlocked: probeJson.cuseOpenBlocked,
         mknodBlocked: probeJson.mknodBlocked,

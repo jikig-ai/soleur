@@ -11,6 +11,9 @@ import type { AddressInfo } from "node:net";
 /** Synthetic decoy key used exclusively with the local mock server (never a real credential). */
 export const SYNTHETIC_DECOY_API_KEY = "sk-ant-s1a-synthetic-decoy-0000000000000000";
 
+/** Hard cap on request bodies accepted by the local synthetic mock server (1 MiB). */
+export const MAX_MOCK_REQUEST_BODY_BYTES = 1024 * 1024;
+
 /** Allowlisted paths matching ADR-354 (`MODEL_RELAY_PATHS`). */
 const ALLOWED_MODEL_PATHS = new Set<string>(["/v1/messages", "/v1/messages/count_tokens"]);
 
@@ -55,12 +58,41 @@ interface ParsedMessageRequest {
   }[];
 }
 
-function readRequestBody(req: IncomingMessage): Promise<string> {
+class PayloadTooLargeError extends Error {
+  constructor() {
+    super(`Mock request body exceeded ${MAX_MOCK_REQUEST_BODY_BYTES} bytes`);
+    this.name = "PayloadTooLargeError";
+  }
+}
+
+function readRequestBody(req: IncomingMessage, maxBytes = MAX_MOCK_REQUEST_BODY_BYTES): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    req.on("error", reject);
+    let totalBytes = 0;
+    let done = false;
+
+    const fail = (err: Error): void => {
+      if (done) return;
+      done = true;
+      reject(err);
+    };
+
+    req.on("data", (chunk: Buffer) => {
+      if (done) return;
+      totalBytes += chunk.length;
+      if (totalBytes > maxBytes) {
+        fail(new PayloadTooLargeError());
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (done) return;
+      done = true;
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    });
+    req.on("aborted", () => fail(new Error("request aborted")));
+    req.on("error", (err) => fail(err));
   });
 }
 
@@ -98,6 +130,7 @@ export async function startMockAnthropicSseServer(
   let options: MockAnthropicServerOptions = { ...initialOpts };
   let requestCount = 0;
   let messageSeq = 0;
+  let closing = false;
   const emissions: StreamingDeltaEmission[] = [];
   const toolRoundtrips: ToolRoundtripRecord[] = [];
   let activeToolRoundtrip: {
@@ -107,17 +140,24 @@ export async function startMockAnthropicSseServer(
     toolResultSnippet: string | null;
   } | null = null;
 
-  const activeTimers = new Set<NodeJS.Timeout>();
+  const activeCancelers = new Set<() => void>();
 
-  const scheduleDelay = (ms: number): Promise<void> =>
-    new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
-        activeTimers.delete(timer);
+  const scheduleDelay = (ms: number): Promise<void> => {
+    if (closing) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        activeCancelers.delete(finish);
         resolve();
-      }, ms);
+      };
+      const timer = setTimeout(finish, ms);
       timer.unref();
-      activeTimers.add(timer);
+      activeCancelers.add(finish);
     });
+  };
 
   const server: Server = http.createServer((req, res) => {
     void (async () => {
@@ -127,18 +167,60 @@ export async function startMockAnthropicSseServer(
       if (req.method !== "POST" || !ALLOWED_MODEL_PATHS.has(pathname)) {
         res.statusCode = 404;
         res.setHeader("content-type", "application/json");
-        res.end(JSON.stringify({ type: "error", error: { type: "not_found_error", message: "Path not allowlisted" } }));
+        res.end(
+          JSON.stringify({
+            type: "error",
+            error: { type: "not_found_error", message: "Path not allowlisted" },
+          }),
+        );
         return;
       }
 
-      const rawBody = await readRequestBody(req);
+      // Fail-closed defense against accidental real-key leakage: if x-api-key is supplied, require the synthetic decoy.
+      const apiKeyHeader = req.headers["x-api-key"];
+      if (typeof apiKeyHeader === "string" && apiKeyHeader !== SYNTHETIC_DECOY_API_KEY) {
+        res.statusCode = 403;
+        res.setHeader("content-type", "application/json");
+        res.end(
+          JSON.stringify({
+            type: "error",
+            error: { type: "permission_error", message: "Non-decoy API key rejected by S1a synthetic mock" },
+          }),
+        );
+        return;
+      }
+
+      let rawBody: string;
+      try {
+        rawBody = await readRequestBody(req);
+      } catch (err) {
+        if (err instanceof PayloadTooLargeError) {
+          res.statusCode = 413;
+          res.setHeader("content-type", "application/json");
+          res.end(
+            JSON.stringify({
+              type: "error",
+              error: { type: "invalid_request_error", message: "Payload too large" },
+            }),
+          );
+          req.destroy();
+          return;
+        }
+        return;
+      }
+
       let parsed: ParsedMessageRequest = {};
       try {
         parsed = JSON.parse(rawBody) as ParsedMessageRequest;
       } catch {
         res.statusCode = 400;
         res.setHeader("content-type", "application/json");
-        res.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "Invalid JSON" } }));
+        res.end(
+          JSON.stringify({
+            type: "error",
+            error: { type: "invalid_request_error", message: "Invalid JSON" },
+          }),
+        );
         return;
       }
 
@@ -303,7 +385,7 @@ export async function startMockAnthropicSseServer(
       });
 
       for (let i = 0; i < deltaCount; i += 1) {
-        if (res.destroyed || res.writableEnded) break;
+        if (closing || res.destroyed || res.writableEnded) break;
         const emittedEpochMs = Date.now();
         const token = `[D${i}:${emittedEpochMs}] `;
         emissions.push({ index: i, emittedEpochMs, token });
@@ -318,13 +400,15 @@ export async function startMockAnthropicSseServer(
       }
 
       if (!res.destroyed && !res.writableEnded) {
-        writeSseEvent(res, "content_block_stop", { type: "content_block_stop", index: 0 });
-        writeSseEvent(res, "message_delta", {
-          type: "message_delta",
-          delta: { stop_reason: "end_turn", stop_sequence: null },
-          usage: { output_tokens: deltaCount },
-        });
-        writeSseEvent(res, "message_stop", { type: "message_stop" });
+        if (!closing) {
+          writeSseEvent(res, "content_block_stop", { type: "content_block_stop", index: 0 });
+          writeSseEvent(res, "message_delta", {
+            type: "message_delta",
+            delta: { stop_reason: "end_turn", stop_sequence: null },
+            usage: { output_tokens: deltaCount },
+          });
+          writeSseEvent(res, "message_stop", { type: "message_stop" });
+        }
         res.end();
       }
     })().catch(() => {
@@ -371,13 +455,16 @@ export async function startMockAnthropicSseServer(
       requestCount = 0;
     },
     async close() {
-      for (const timer of activeTimers) {
-        clearTimeout(timer);
+      closing = true;
+      for (const cancel of [...activeCancelers]) {
+        cancel();
       }
-      activeTimers.clear();
-      await new Promise<void>((resolve) => {
+      activeCancelers.clear();
+      const closePromise = new Promise<void>((resolve) => {
         server.close(() => resolve());
       });
+      server.closeAllConnections?.();
+      await closePromise;
     },
   };
 }

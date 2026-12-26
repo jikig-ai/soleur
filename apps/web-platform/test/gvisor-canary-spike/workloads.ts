@@ -46,9 +46,12 @@ export function buildSyntheticTgz(files: readonly { readonly name: string; reado
   const blocks: Buffer[] = [];
 
   for (const file of files) {
+    if (Buffer.byteLength(file.name, "utf8") > 100) {
+      throw new RangeError(`Tar entry name exceeds 100-byte ustar limit: ${file.name}`);
+    }
     const data = Buffer.from(file.content, "utf8");
     const header = Buffer.alloc(512, 0);
-    header.write(file.name, 0, Math.min(file.name.length, 100), "utf8");
+    header.write(file.name, 0, Buffer.byteLength(file.name, "utf8"), "utf8");
     header.write("0000644\0", 100, 8, "ascii");
     header.write("0000000\0", 108, 8, "ascii");
     header.write("0000000\0", 116, 8, "ascii");
@@ -106,6 +109,8 @@ export function createRepresentativeBareGitFixture(
   cleanEnv.GIT_AUTHOR_EMAIL = "s1a-canary@example.invalid";
   cleanEnv.GIT_COMMITTER_NAME = "s1a-canary";
   cleanEnv.GIT_COMMITTER_EMAIL = "s1a-canary@example.invalid";
+  cleanEnv.GIT_CONFIG_GLOBAL = "/dev/null";
+  cleanEnv.GIT_CONFIG_NOSYSTEM = "1";
 
   const git = (args: string[], cwd: string): void => {
     execFileSync("git", args, { cwd, env: cleanEnv, stdio: "pipe", timeout: 30_000 });
@@ -414,6 +419,7 @@ export function evaluateS1aResults(m: S1aMeasuredInputs): S1aOverallVerdict {
   // S1a-1: Cold start (p95 <= 1,500 ms, max <= 3,000 ms, delta vs bare <= 1,200 ms)
   const coldDelta = m.s1a1ColdStart.runscDirectfs.p95Ms - m.s1a1ColdStart.bare.p95Ms;
   const s1a1Pass =
+    m.s1a1ColdStart.bare.count >= 10 &&
     m.s1a1ColdStart.runscDirectfs.count >= 10 &&
     m.s1a1ColdStart.runscDirectfs.p95Ms <= 1500 &&
     m.s1a1ColdStart.runscDirectfs.maxMs <= 3000 &&
@@ -435,10 +441,12 @@ export function evaluateS1aResults(m: S1aMeasuredInputs): S1aOverallVerdict {
   const gitRatio = safeRatio(m.s1a2GitClone.runscDirectfs.p95Ms, m.s1a2GitClone.bare.p95Ms);
   const gitGoferRatio = safeRatio(m.s1a2GitClone.runscGofer.p95Ms, m.s1a2GitClone.bare.p95Ms);
   const s1a2Pass =
+    m.s1a2GitClone.bare.count >= 5 &&
     m.s1a2GitClone.runscDirectfs.count >= 5 &&
     gitRatio <= 4.0 &&
     m.s1a2GitClone.runscDirectfs.p95Ms <= 8000;
   const s1a2GoferPass =
+    m.s1a2GitClone.bare.count >= 5 &&
     m.s1a2GitClone.runscGofer.count >= 5 &&
     gitGoferRatio <= 4.0 &&
     m.s1a2GitClone.runscGofer.p95Ms <= 8000;
@@ -456,10 +464,12 @@ export function evaluateS1aResults(m: S1aMeasuredInputs): S1aOverallVerdict {
   const npmRatio = safeRatio(m.s1a3NpmInstall.runscDirectfs.p95Ms, m.s1a3NpmInstall.bare.p95Ms);
   const npmGoferRatio = safeRatio(m.s1a3NpmInstall.runscGofer.p95Ms, m.s1a3NpmInstall.bare.p95Ms);
   const s1a3Pass =
+    m.s1a3NpmInstall.bare.count >= 5 &&
     m.s1a3NpmInstall.runscDirectfs.count >= 5 &&
     npmRatio <= 5.0 &&
     m.s1a3NpmInstall.runscDirectfs.p95Ms <= 15000;
   const s1a3GoferPass =
+    m.s1a3NpmInstall.bare.count >= 5 &&
     m.s1a3NpmInstall.runscGofer.count >= 5 &&
     npmGoferRatio <= 5.0 &&
     m.s1a3NpmInstall.runscGofer.p95Ms <= 15000;
@@ -477,10 +487,12 @@ export function evaluateS1aResults(m: S1aMeasuredInputs): S1aOverallVerdict {
   const ioRatio = safeRatio(m.s1a4OpenCloseIo.runscDirectfs.p95Ms, m.s1a4OpenCloseIo.bare.p95Ms);
   const ioGoferRatio = safeRatio(m.s1a4OpenCloseIo.runscGofer.p95Ms, m.s1a4OpenCloseIo.bare.p95Ms);
   const s1a4Pass =
+    m.s1a4OpenCloseIo.bare.count >= 5 &&
     m.s1a4OpenCloseIo.runscDirectfs.count >= 5 &&
     ioRatio <= 10.0 &&
     m.s1a4OpenCloseIo.runscDirectfs.p95Ms <= 5000;
   const s1a4GoferPass =
+    m.s1a4OpenCloseIo.bare.count >= 5 &&
     m.s1a4OpenCloseIo.runscGofer.count >= 5 &&
     ioGoferRatio <= 10.0 &&
     m.s1a4OpenCloseIo.runscGofer.p95Ms <= 5000;
@@ -501,6 +513,7 @@ export function evaluateS1aResults(m: S1aMeasuredInputs): S1aOverallVerdict {
     m.s1a5ToolRoundtrip.bare.p95Ms,
   );
   const s1a5Pass =
+    m.s1a5ToolRoundtrip.bare.count >= 10 &&
     m.s1a5ToolRoundtrip.runscDirectfs.count >= 10 &&
     toolDelta <= 250 &&
     toolRatio <= 2.5;
@@ -516,6 +529,7 @@ export function evaluateS1aResults(m: S1aMeasuredInputs): S1aOverallVerdict {
   // S1a-6: Streaming-delta latency (incremental p95 <= 25 ms, total local mock p95 <= 50 ms)
   const streamDelta = m.s1a6StreamingDelta.runscDirectfs.p95Ms - m.s1a6StreamingDelta.bare.p95Ms;
   const s1a6Pass =
+    m.s1a6StreamingDelta.bare.count >= 250 &&
     m.s1a6StreamingDelta.runscDirectfs.count >= 250 &&
     streamDelta <= 25 &&
     m.s1a6StreamingDelta.runscDirectfs.p95Ms <= 50;
@@ -530,21 +544,27 @@ export function evaluateS1aResults(m: S1aMeasuredInputs): S1aOverallVerdict {
   });
 
   // S1a-7: Memory (incremental steady <= 128 MiB, incremental peak <= 256 MiB, total peak <= 512 MiB)
-  const steadyInc = Math.max(0, m.s1a7Memory.runscSteadyMiB - m.s1a7Memory.bareSteadyMiB);
-  const peakInc = Math.max(0, m.s1a7Memory.runscPeakMiB - m.s1a7Memory.barePeakMiB);
+  const rawSteadyDelta = m.s1a7Memory.runscSteadyMiB - m.s1a7Memory.bareSteadyMiB;
+  const steadyInc = Math.max(0, rawSteadyDelta);
+  const rawPeakDelta = m.s1a7Memory.runscPeakMiB - m.s1a7Memory.barePeakMiB;
+  const peakInc = Math.max(0, rawPeakDelta);
   const s1a7Pass =
+    m.s1a7Memory.bareSteadyMiB > 0 &&
+    m.s1a7Memory.barePeakMiB > 0 &&
+    m.s1a7Memory.runscSteadyMiB > 0 &&
     m.s1a7Memory.runscPeakMiB > 0 &&
     steadyInc <= 128 &&
     peakInc <= 256 &&
     m.s1a7Memory.runscPeakMiB <= 512;
   const s1a7Tight =
     s1a7Pass && (steadyInc > 102.4 || peakInc > 204.8 || m.s1a7Memory.runscPeakMiB > 409.6);
+  const signedSteady = `${rawSteadyDelta >= 0 ? "+" : ""}${rawSteadyDelta.toFixed(1)}`;
   criteria.push({
     id: "S1a-7",
     passed: s1a7Pass,
     isF2Gate: false,
     tightMarginWarning: s1a7Tight,
-    summary: `totalPeak=${m.s1a7Memory.runscPeakMiB.toFixed(1)}MiB (<=512), steadyInc=${steadyInc.toFixed(1)}MiB (<=128), peakInc=${peakInc.toFixed(1)}MiB (<=256)`,
+    summary: `totalPeak=${m.s1a7Memory.runscPeakMiB.toFixed(1)}MiB (<=512), steadyInc=${steadyInc.toFixed(1)}MiB (raw ${signedSteady}MiB, <=128), peakInc=${peakInc.toFixed(1)}MiB (<=256)`,
   });
 
   // S1a-8: N=4 concurrent sandboxes (100% completion, 0 crashes, 0 leaks, wall-clock <= 2.5x single)

@@ -1,6 +1,6 @@
 /**
  * Stage 0 Spike S1a (#9843, Epic #9842, ADR-355) — Rootless `runsc --platform=systrap`
- * Runner & `/proc/<pid>/status` (`VmRSS`/`VmHWM`) Process-Tree Memory Sampler.
+ * Runner & `/proc/<pid>/status` Non-Double-Counted Memory Sampler.
  *
  * Strictly quarantined under `apps/web-platform/test/gvisor-canary-spike/`.
  * Zero production imports, zero real credentials, zero host mutations.
@@ -14,11 +14,11 @@ import { buildS1aOciConfig, materializeOciBundle, type BuildS1aOciConfigOptions 
 
 export interface ProcessMemorySample {
   /**
-   * Non-double-counted physical RAM upper bound (KiB):
-   * `sum(RssAnon) + sum(nonStubRssFile) + max(RssShmem)` across container PIDs.
+   * Non-double-counted physical RAM approximation (KiB):
+   * `sum(RssAnon) + sum(max RssFile per executable) + max(RssShmem)` across live container PIDs.
    * Under gVisor `systrap`, stub child processes have `PR_SET_DUMPABLE=0` (`smaps_rollup` EACCES)
    * and `mmap` the sentry's single shared guest `memfd` (`RssShmem`); counting `max(RssShmem)` once
-   * plus every process's private `RssAnon` prevents N× stub over-counting.
+   * plus every process's private `RssAnon` and per-executable max `RssFile` prevents N× stub over-counting.
    */
   readonly effectiveMemKiB: number;
   /** Raw summed `VmRSS:` (observational — over-counts shared `memfd` pages across systrap stub processes). */
@@ -80,45 +80,47 @@ export function parseProcStatusMemoryKiB(statusText: string): ParsedProcStatusMe
 }
 
 /**
- * Parses `Pss:` (Proportional Set Size, in KiB) from Linux `/proc/<pid>/smaps_rollup`.
+ * Pure, order-independent tree memory accumulator exported for unit testing.
+ * Takes `max(RssFile)` per executable key (`exeKey` or `Name:`) so PID iteration order
+ * can never drop a larger process's file-backed mappings behind a smaller sibling.
  */
-export function parseSmapsRollupPssKiB(rollupText: string): number {
-  const pssMatch = rollupText.match(/^Pss:\s+(\d+)\s+kB/m);
-  const pssKiB = pssMatch ? Number.parseInt(pssMatch[1], 10) : 0;
-  return Number.isFinite(pssKiB) ? pssKiB : 0;
-}
-
-function accumulateTreeMemory(
+export function accumulateTreeMemory(
   pids: readonly number[],
   statusCache: ReadonlyMap<number, string>,
+  exeKeyByPid?: ReadonlyMap<number, string>,
 ): ProcessMemorySample {
   let totalRssKiB = 0;
   let totalHwmKiB = 0;
   let totalAnonKiB = 0;
-  let totalFileKiB = 0;
   let maxShmemKiB = 0;
   let sawDetailedRss = false;
-  const seenExecFileNames = new Set<string>();
+  let liveCount = 0;
+  const maxFileByKey = new Map<string, number>();
 
   for (const pid of pids) {
     const statusText = statusCache.get(pid);
     if (statusText === undefined) continue;
+    liveCount += 1;
     const mem = parseProcStatusMemoryKiB(statusText);
     totalRssKiB += mem.rssKiB;
     totalHwmKiB += mem.hwmKiB;
     if (mem.rssAnonKiB > 0 || mem.rssFileKiB > 0 || mem.rssShmemKiB > 0) {
       sawDetailedRss = true;
       totalAnonKiB += mem.rssAnonKiB;
-      // Deduplicate shared executable text (`RssFile`) across identical sibling binaries (e.g. systrap stubs).
-      const fileKey = mem.name || String(pid);
-      if (!seenExecFileNames.has(fileKey)) {
-        seenExecFileNames.add(fileKey);
-        totalFileKiB += mem.rssFileKiB;
+      const fileKey = exeKeyByPid?.get(pid) || mem.name || String(pid);
+      const prevFile = maxFileByKey.get(fileKey) ?? 0;
+      if (mem.rssFileKiB > prevFile) {
+        maxFileByKey.set(fileKey, mem.rssFileKiB);
       }
       if (mem.rssShmemKiB > maxShmemKiB) {
         maxShmemKiB = mem.rssShmemKiB;
       }
     }
+  }
+
+  let totalFileKiB = 0;
+  for (const v of maxFileByKey.values()) {
+    totalFileKiB += v;
   }
 
   const effectiveMemKiB = sawDetailedRss
@@ -129,12 +131,20 @@ function accumulateTreeMemory(
     effectiveMemKiB,
     totalRssKiB,
     totalHwmKiB,
-    processCount: pids.length,
+    processCount: liveCount,
   };
 }
 
+function readExeKey(pid: number): string | undefined {
+  try {
+    return fs.readlinkSync(`/proc/${pid}/exe`);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Walks `/proc` to find `rootPid` plus all descendant processes and sums `VmRSS` & `VmHWM`.
+ * Walks `/proc` to find `rootPid` plus all descendant processes and computes memory usage.
  * Fails open on vanished PIDs (normal race during process exit).
  */
 export function sampleProcessTreeMemoryKiB(rootPid: number): ProcessMemorySample {
@@ -182,12 +192,18 @@ export function sampleProcessTreeMemoryKiB(rootPid: number): ProcessMemorySample
     }
   }
 
-  return accumulateTreeMemory([...visited], statusCache);
+  const exeKeyByPid = new Map<number, string>();
+  for (const pid of visited) {
+    const key = readExeKey(pid);
+    if (key) exeKeyByPid.set(pid, key);
+  }
+
+  return accumulateTreeMemory([...visited], statusCache, exeKeyByPid);
 }
 
 /**
- * Also collects any detached `runsc-sandbox` / `runsc-gofer` processes matching `containerId`
- * via `/proc/<pid>/cmdline`, because `runsc run` spawns the sentry/gofer under the state root.
+ * Collects `rootPid`, all descendants, and any detached `runsc-sandbox` / `runsc-gofer` processes
+ * matching `containerId` via `/proc/<pid>/cmdline`.
  */
 export function sampleRunscContainerMemoryKiB(rootPid: number, containerId: string): ProcessMemorySample {
   const treePids = new Set<number>([rootPid]);
@@ -244,7 +260,13 @@ export function sampleRunscContainerMemoryKiB(rootPid: number, containerId: stri
     }
   }
 
-  return accumulateTreeMemory([...visited], statusCache);
+  const exeKeyByPid = new Map<number, string>();
+  for (const pid of visited) {
+    const key = readExeKey(pid);
+    if (key) exeKeyByPid.set(pid, key);
+  }
+
+  return accumulateTreeMemory([...visited], statusCache, exeKeyByPid);
 }
 
 function summarizeSamples(samples: readonly ProcessMemorySample[]): {
@@ -289,6 +311,20 @@ export interface BareRunOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly timeoutMs?: number;
   readonly sampleMemoryIntervalMs?: number;
+  readonly onStdoutChunk?: (chunk: Buffer) => void;
+}
+
+function killProcessGroupBestEffort(pid: number | undefined): void {
+  if (!pid) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      /* already exited */
+    }
+  }
 }
 
 export async function runBareProcess(opts: BareRunOptions): Promise<SandboxExecutionResult> {
@@ -299,6 +335,7 @@ export async function runBareProcess(opts: BareRunOptions): Promise<SandboxExecu
     const child = spawn(opts.command, [...opts.args], {
       cwd: opts.cwd,
       env: opts.env ?? process.env,
+      detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
 
@@ -306,8 +343,12 @@ export async function runBareProcess(opts: BareRunOptions): Promise<SandboxExecu
     const stderrChunks: Buffer[] = [];
     const samples: ProcessMemorySample[] = [];
     let timedOut = false;
+    let settled = false;
 
-    child.stdout?.on("data", (c: Buffer) => stdoutChunks.push(c));
+    child.stdout?.on("data", (c: Buffer) => {
+      if (opts.onStdoutChunk) opts.onStdoutChunk(c);
+      else stdoutChunks.push(c);
+    });
     child.stderr?.on("data", (c: Buffer) => stderrChunks.push(c));
 
     let sampleTimer: NodeJS.Timeout | undefined;
@@ -319,13 +360,9 @@ export async function runBareProcess(opts: BareRunOptions): Promise<SandboxExecu
       sampleTimer.unref();
     }
 
-    const killTimer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGKILL");
-    }, timeoutMs);
-    killTimer.unref();
-
     const finish = (exitCode: number, signal: NodeJS.Signals | null): void => {
+      if (settled) return;
+      settled = true;
       clearTimeout(killTimer);
       if (sampleTimer) clearInterval(sampleTimer);
       const durationMs = performance.now() - started;
@@ -346,6 +383,12 @@ export async function runBareProcess(opts: BareRunOptions): Promise<SandboxExecu
       });
     };
 
+    const killTimer = setTimeout(() => {
+      timedOut = true;
+      killProcessGroupBestEffort(child.pid);
+    }, timeoutMs);
+    killTimer.unref();
+
     child.on("error", (err) => {
       stderrChunks.push(Buffer.from(String(err)));
       finish(127, null);
@@ -363,9 +406,10 @@ export interface RunscRunOptions extends BuildS1aOciConfigOptions {
   readonly directfs: boolean;
   readonly timeoutMs?: number;
   readonly sampleMemoryIntervalMs?: number;
+  readonly onStdoutChunk?: (chunk: Buffer) => void;
 }
 
-function bestEffortDeleteRunscContainer(
+export function bestEffortDeleteRunscContainer(
   runscBinaryPath: string,
   stateRootDir: string,
   containerId: string,
@@ -437,8 +481,12 @@ export async function runInRunscSandbox(opts: RunscRunOptions): Promise<SandboxE
       const stderrChunks: Buffer[] = [];
       const samples: ProcessMemorySample[] = [];
       let timedOut = false;
+      let settled = false;
 
-      child.stdout?.on("data", (c: Buffer) => stdoutChunks.push(c));
+      child.stdout?.on("data", (c: Buffer) => {
+        if (opts.onStdoutChunk) opts.onStdoutChunk(c);
+        else stdoutChunks.push(c);
+      });
       child.stderr?.on("data", (c: Buffer) => stderrChunks.push(c));
 
       let sampleTimer: NodeJS.Timeout | undefined;
@@ -450,14 +498,9 @@ export async function runInRunscSandbox(opts: RunscRunOptions): Promise<SandboxE
         sampleTimer.unref();
       }
 
-      const killTimer = setTimeout(() => {
-        timedOut = true;
-        child?.kill("SIGKILL");
-        bestEffortDeleteRunscContainer(opts.runscBinaryPath, stateRootDir, containerId);
-      }, timeoutMs);
-      killTimer.unref();
-
       const finish = (exitCode: number, signal: NodeJS.Signals | null): void => {
+        if (settled) return;
+        settled = true;
         clearTimeout(killTimer);
         if (sampleTimer) clearInterval(sampleTimer);
         const durationMs = performance.now() - started;
@@ -477,6 +520,13 @@ export async function runInRunscSandbox(opts: RunscRunOptions): Promise<SandboxE
           timedOut,
         });
       };
+
+      const killTimer = setTimeout(() => {
+        timedOut = true;
+        bestEffortDeleteRunscContainer(opts.runscBinaryPath, stateRootDir, containerId);
+        child?.kill("SIGKILL");
+      }, timeoutMs);
+      killTimer.unref();
 
       child.on("error", (err) => {
         stderrChunks.push(Buffer.from(String(err)));

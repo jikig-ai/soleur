@@ -127,10 +127,22 @@ export function assertBlockBackedFilesystem(
   return { fsMagic, fsName: describeFsMagic(fsMagic) };
 }
 
+function isBindMount(mount: OciMount): boolean {
+  const opts = mount.options ?? [];
+  return mount.type === "bind" || opts.includes("bind") || opts.includes("rbind");
+}
+
+function isForbiddenHostDeviceSource(posixPath: string): boolean {
+  const norm = path.posix.normalize(posixPath);
+  return norm === "/" || norm === "/dev" || norm.startsWith("/dev/");
+}
+
 /**
  * Pure structural validator (Guard 2): ensures an OCI config carries zero
- * host/image-supplied device nodes, never exposes `/dev/cuse` or host `/dev/*`,
- * enforces `noNewPrivileges`, and mounts only safe non-device filesystems.
+ * host/image-supplied device nodes, never exposes `/dev/cuse` or host `/dev/*` or `/`,
+ * rejects `devtmpfs`, requires `nodev` on all non-`/dev` mounts, requires canonical
+ * absolute mount destinations, enforces `noNewPrivileges`, empty capabilities, and
+ * `root.readonly === true`.
  */
 export function validateOciConfigNoDevices(config: OciConfig): void {
   if (!Array.isArray(config.linux?.devices) || config.linux.devices.length > 0) {
@@ -147,22 +159,58 @@ export function validateOciConfigNoDevices(config: OciConfig): void {
     throw new DeviceNodeRejectedError("root.readonly must be true");
   }
 
-  for (const mount of config.mounts ?? []) {
-    const destNorm = path.posix.normalize(mount.destination);
-    const srcNorm = path.posix.normalize(mount.source);
+  const caps = config.process?.capabilities;
+  const capSets = [
+    caps?.bounding,
+    caps?.effective,
+    caps?.inheritable,
+    caps?.permitted,
+    caps?.ambient,
+  ];
+  if (capSets.some((arr) => !Array.isArray(arr) || arr.length > 0)) {
+    throw new DeviceNodeRejectedError("all process.capabilities sets must be empty (CAP_MKNOD forbidden)");
+  }
 
+  let devTmpfsCount = 0;
+  for (const mount of config.mounts ?? []) {
+    const rawDest = mount.destination;
+    const destNorm = path.posix.normalize(rawDest);
+    if (!rawDest.startsWith("/") || destNorm !== rawDest || rawDest.split("/").includes("..")) {
+      throw new DeviceNodeRejectedError(`mount destination must be an absolute canonical POSIX path: ${rawDest}`);
+    }
+
+    const srcNorm = path.posix.normalize(mount.source);
+    const opts = mount.options ?? [];
+    const bind = isBindMount(mount);
+
+    if (mount.type === "devtmpfs") {
+      throw new DeviceNodeRejectedError(`devtmpfs mount is forbidden (${destNorm})`);
+    }
     if (destNorm === "/dev/cuse" || srcNorm === "/dev/cuse") {
       throw new DeviceNodeRejectedError(`explicit /dev/cuse mount is forbidden (${srcNorm} -> ${destNorm})`);
     }
+    if (bind && isForbiddenHostDeviceSource(srcNorm)) {
+      throw new DeviceNodeRejectedError(`host / or /dev bind source is forbidden (${srcNorm} -> ${destNorm})`);
+    }
     if (srcNorm === "/dev" || srcNorm.startsWith("/dev/")) {
-      throw new DeviceNodeRejectedError(`host /dev bind mount is forbidden (${srcNorm} -> ${destNorm})`);
+      throw new DeviceNodeRejectedError(`host /dev mount source is forbidden (${srcNorm} -> ${destNorm})`);
     }
-    if (destNorm.startsWith("/dev/") && mount.type === "bind") {
-      throw new DeviceNodeRejectedError(`bind mount inside /dev is forbidden (${srcNorm} -> ${destNorm})`);
+    if ((destNorm === "/dev" || destNorm.startsWith("/dev/")) && bind) {
+      throw new DeviceNodeRejectedError(`bind mount at or under /dev is forbidden (${srcNorm} -> ${destNorm})`);
     }
-    const opts = mount.options ?? [];
-    if (opts.includes("dev") && destNorm !== "/dev") {
-      throw new DeviceNodeRejectedError(`mount option "dev" is forbidden on ${destNorm}`);
+
+    if (destNorm === "/dev") {
+      if (mount.type !== "tmpfs" || bind) {
+        throw new DeviceNodeRejectedError(`/dev must be a non-bind tmpfs mount (found type=${mount.type})`);
+      }
+      devTmpfsCount += 1;
+      if (devTmpfsCount > 1) {
+        throw new DeviceNodeRejectedError("duplicate /dev mount is forbidden");
+      }
+    } else {
+      if (opts.includes("dev") || !opts.includes("nodev")) {
+        throw new DeviceNodeRejectedError(`non-/dev mount ${destNorm} must include "nodev" and omit "dev"`);
+      }
     }
   }
 }
@@ -177,7 +225,6 @@ export interface BuildS1aOciConfigOptions {
   readonly extraReadWriteBinds?: readonly { readonly source: string; readonly destination: string }[];
   readonly networkMode?: "none" | "host";
   readonly statfsTypeReader?: StatfsTypeReader;
-  readonly skipBlockStorageCheck?: boolean;
   readonly existingHostPathCheck?: (p: string) => boolean;
 }
 
@@ -201,6 +248,7 @@ const DEFAULT_RO_SYSTEM_PATHS: readonly string[] = [
 
 /**
  * Builds a hardened rootless OCI `config.json` for `runsc --platform=systrap`.
+ * - Always verifies `workspaceHostDir` is on real block-backed storage (fail-closed `statfs`).
  * - Bind-mounts only the session's own block-backed host workspace at `/workspace`.
  * - Bind-mounts host runtime/Node/`claude` paths read-only (`ro`, `nodev`, `nosuid`).
  * - Provides sandbox-private `/proc`, `/dev` (tmpfs), `/sys` (ro), `/tmp` (tmpfs), and `/home/sandbox` (tmpfs).
@@ -208,9 +256,7 @@ const DEFAULT_RO_SYSTEM_PATHS: readonly string[] = [
  */
 export function buildS1aOciConfig(opts: BuildS1aOciConfigOptions): OciConfig {
   const workspaceHostDir = path.resolve(opts.workspaceHostDir);
-  if (!opts.skipBlockStorageCheck) {
-    assertBlockBackedFilesystem(workspaceHostDir, opts.statfsTypeReader);
-  }
+  assertBlockBackedFilesystem(workspaceHostDir, opts.statfsTypeReader);
 
   const workspaceContainerDir = opts.workspaceContainerDir ?? "/workspace";
   const pathExists = opts.existingHostPathCheck ?? ((p: string) => fs.existsSync(p));
@@ -250,6 +296,12 @@ export function buildS1aOciConfig(opts: BuildS1aOciConfigOptions): OciConfig {
   ];
 
   const seenDestinations = new Set<string>(mounts.map((m) => m.destination));
+  if (seenDestinations.has(workspaceContainerDir)) {
+    throw new DeviceNodeRejectedError(
+      `workspaceContainerDir collides with reserved mount destination: ${workspaceContainerDir}`,
+    );
+  }
+
   const roCandidates = [...DEFAULT_RO_SYSTEM_PATHS, ...(opts.extraReadOnlyBinds ?? [])];
 
   for (const rawCandidate of roCandidates) {
@@ -336,35 +388,60 @@ export function buildS1aOciConfig(opts: BuildS1aOciConfigOptions): OciConfig {
   return config;
 }
 
+function assertNoDeviceNodesInTree(dirPath: string): void {
+  if (!fs.existsSync(dirPath)) return;
+  for (const entry of fs.readdirSync(dirPath)) {
+    const full = path.join(dirPath, entry);
+    const st = fs.lstatSync(full);
+    if (st.isCharacterDevice() || st.isBlockDevice()) {
+      throw new DeviceNodeRejectedError(`pre-existing device node inside rootfs: ${full}`);
+    }
+    if (st.isDirectory()) {
+      assertNoDeviceNodesInTree(full);
+    }
+  }
+}
+
 /**
  * Materializes the minimal read-only rootfs skeleton and `config.json` inside `bundleDir`.
- * Rejects any device nodes inside `rootfs/` if pre-existing.
+ * Rejects any pre-existing device nodes inside `rootfs/`, any path traversal outside `rootfs/`,
+ * and any bind source (including resolved symlink targets) pointing to a device node, `/`, or `/dev/*`.
  */
 export function materializeOciBundle(bundleDir: string, config: OciConfig): string {
   validateOciConfigNoDevices(config);
-  const rootfsDir = path.join(bundleDir, "rootfs");
+  const rootfsDir = path.resolve(bundleDir, "rootfs");
   fs.mkdirSync(rootfsDir, { recursive: true });
+  assertNoDeviceNodesInTree(rootfsDir);
 
   for (const mount of config.mounts) {
     const relDest = mount.destination.replace(/^\/+/, "");
     if (!relDest) continue;
-    const targetPath = path.join(rootfsDir, relDest);
+    const targetPath = path.resolve(rootfsDir, relDest);
+    const relCheck = path.relative(rootfsDir, targetPath);
+    if (relCheck.startsWith("..") || path.isAbsolute(relCheck)) {
+      throw new DeviceNodeRejectedError(
+        `mount destination escapes bundle rootfs: ${mount.destination}`,
+      );
+    }
 
-    if (mount.type === "bind" && fs.existsSync(mount.source)) {
-      const stat = fs.lstatSync(mount.source);
-      if (stat.isCharacterDevice() || stat.isBlockDevice()) {
+    if (isBindMount(mount) && fs.existsSync(mount.source)) {
+      const lstat = fs.lstatSync(mount.source);
+      if (lstat.isCharacterDevice() || lstat.isBlockDevice()) {
         throw new DeviceNodeRejectedError(`bind source is a device node: ${mount.source}`);
       }
-      if (stat.isSymbolicLink()) {
-        // Resolve symlink target to determine file vs directory mountpoint stub.
-        const realStat = fs.statSync(mount.source);
-        if (realStat.isDirectory()) {
-          fs.mkdirSync(targetPath, { recursive: true });
-        } else {
-          fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-          fs.writeFileSync(targetPath, "");
-        }
-      } else if (stat.isDirectory()) {
+      const realSrc = fs.realpathSync(mount.source);
+      if (isForbiddenHostDeviceSource(realSrc)) {
+        throw new DeviceNodeRejectedError(
+          `resolved bind source targets forbidden host device path: ${mount.source} -> ${realSrc}`,
+        );
+      }
+      const realStat = fs.statSync(realSrc);
+      if (realStat.isCharacterDevice() || realStat.isBlockDevice()) {
+        throw new DeviceNodeRejectedError(
+          `resolved bind source is a device node: ${mount.source} -> ${realSrc}`,
+        );
+      }
+      if (realStat.isDirectory()) {
         fs.mkdirSync(targetPath, { recursive: true });
       } else {
         fs.mkdirSync(path.dirname(targetPath), { recursive: true });

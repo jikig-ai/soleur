@@ -65,7 +65,7 @@ Meanwhile, cluster-scale placement (`ADR-068`) is designed-but-dark (lease + ses
   - **Flip Fact F2:** Managed sandbox platform contingency becomes primary only if **S4 (`#9846`) passes** (loop + tools prove remotable) **AND S1a (`#9843`) fails** its file-I/O gate — AND the managed-platform trial + CLO gates are satisfied. (Arm D Cloudflare Sandbox completed 2026-12-25 with Decision 3's gate undischarged due to missing RFC 5280 Name Constraints and unmeasured C3/EU/unit-cost items; Approach A under `#11637` remains primary.)
   - **Widened S3 (`#9845`):** Credential brokering is widened to generic per-host egress credential injection at the hop (`#11637` Approach A interface carries into `#9842`), while Anthropic-key custody, JWT-refresh, and gVisor carrier re-measurement (criteria 1, 5, and 6 of `ADR-325` Decision 1) remain owed in `#9845`.
   - **Pass-2 Stage-0 Scope:** S0 (`#9859`) compares Arm A (bespoke supervisor + `runsc`), Arm B (`k3s + agent-sandbox + gVisor`), Arm C (`k3s + agent-sandbox + Kata/Cloud Hypervisor` on KVM bare metal), and completed Arm D (Cloudflare contingency), plus conditional Arm E (`#10536` SPACE evidence-only), paired with S1a (`#9843`), S1b (`#9863`), S9 (`#9864`), S10 (`#9865`), S11 (`#9866`), and S12 (`#9867`).
-  - **EU / Managed Posture:** EU-only hosting on Hetzner remains default; negotiable only when an `ADR-325` flip fact holds, the managed-platform gate passes, and all CLO gates (`#9853` DPIA trigger `t3`, signed DPA, sub-processor list, TIA, T-1 successor, published copy updates) are met.
+  - **EU / Managed Posture:** EU-only hosting on Hetzner remains default; negotiable only when an `ADR-325` flip fact holds, the managed-platform gate passes, and all CLO gates (`#9853` DPIA trigger `t3`, EEA contracting entity / transfer mechanism, signed DPA, sub-processor list, TIA, T-1 successor, published copy updates) are met.
 - **`ADR-354` (`ADR-354-agent-model-traffic-goes-through-a-loopback-relay.md`):**
   - `apps/web-platform/server/model-relay.ts` currently binds `127.0.0.1` inside the web process and passes caller credentials through in HTTP headers (holding no credential itself), setting `CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING=1` and `CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS=180000`.
   - A sandboxed executor running in its own network namespace **cannot** dial the web container's `127.0.0.1` loopback listener, and forwarding raw caller credentials through the sandbox violates G5 (Anthropic key never enters the sandbox). Stage 1 therefore requires S3 (`#9845`) to bridge the sandbox network namespace to a hop-side relay that swaps an opaque `credentialHandle` for the real `api_key` or `oauth_token` outside the sandbox. S4 prototypes the opaque `credentialHandle` control-plane boundary against a stubbed relay and carries the `ADR-354` custom-base-URL env invariants in `executor-query.ts`.
@@ -77,7 +77,7 @@ Meanwhile, cluster-scale placement (`ADR-068`) is designed-but-dark (lease + ses
 | **Option 1 (Primary): Per-session gVisor (`runsc`, `systrap`) behind runtime-neutral `RemoteQuery` + host supervisor (Arm A or B)** | Separate userspace kernel, procfs, netns, IPC per session; works on Hetzner Cloud (no nested KVM) | High — `RemoteQuery` protocol is transport- and runtime-neutral | Moderate — split `realSdkQueryFactory` + thin supervisor or `agent-sandbox` | S4 (`#9846`) + S1a (`#9843`) + S0 (`#9859`) |
 | **Option 2 (Hardware-Isolated Contender): Per-session Kata Containers (Cloud Hypervisor) + `k3s + agent-sandbox` (Arm C)** | Hardware microVM boundary (KVM bare metal, e.g., Hetzner Robot AX42) | High — identical `RemoteQuery` protocol over framed TLS 1.3 mTLS | Higher ops surface (KVM bare-metal provisioning S11, warm-pool vs LUKS S9) | S4 (`#9846`) + S1b (`#9863`) + S9–S12 |
 | **Option 3 (Conditional Fallback — TR5/NG10): Hardened shared-kernel per-session subprocess launcher** | Dedicated OS process + namespaces + seccomp + UID isolation; shared host kernel | High — identical `RemoteQuery` protocol over inherited fd-3 socketpair | Lowest infra complexity; carries documented shared-kernel residual | Invoked **only** if S1a and S1b both fail their file-I/O or ops gates |
-| **Option 4 (Contingency — `ADR-325` Decision 3): Managed sandbox platform (e.g., Cloudflare Sandbox)** | Vendor Firecracker microVM | Low — vendor-specific runtime & egress bindings | Adds loop/tool remoting, additive spend, US-importer CLO gates | Currently **blocked**: Arm D failed C9 Name Constraints and left C3/EU/cost unmeasured; no flip fact holds |
+| **Option 4 (Contingency — `ADR-325` Decision 3): Managed sandbox platform (e.g., Cloudflare Sandbox)** | Vendor Firecracker microVM | Low — vendor-specific runtime & egress bindings | Adds loop/tool remoting, additive spend, US-importer CLO gates | Currently **blocked** despite Flip Fact F2 firing (S4 PASS + S1a `S1a-2` FAIL): Arm D failed C9 Name Constraints and left C3/EU/cost unmeasured, and CLO gates remain unmet |
 
 ## Decision
 
@@ -201,19 +201,19 @@ Adversaries: **(A1)** malicious tenant or prompt-injected agent with full tool u
   - `ADR-354` `model-relay.ts` currently passes credentials through on `127.0.0.1`; Stage 1 cannot claim "Anthropic key never enters the sandbox" until S3 (`#9845`) lands hop-side credential swap for both `api_key` and `oauth_token` schemes.
   - `handleCcCloseQuery` workspace replication requires an explicit executor quiesce/exit barrier after `RemoteQuery.close()` so a dying executor cannot mutate files mid-replication.
 - **Neutral:**
-  - Zero production files, container images, Terraform roots, or C4 diagrams change in Stage-0 Spike S4.
+  - Zero production files, container images, Terraform roots, or C4 diagrams change in Stage-0 Spikes S4 (`#9846`) and S1a (`#9843`).
 
 ## Cost Impacts
 
-- **Stage-0 Spike S4 (`#9846`):** **$0.00** incremental cloud or vendor spend. All S4 prototype code and benchmarks execute locally and on existing GitHub Actions CI runners using synthetic fixtures.
+- **Stage-0 Spikes S4 (`#9846`) and S1a (`#9843`):** **$0.00** incremental cloud or vendor spend. All S4 and S1a prototype/canary harness code, offline unit/guard tests, and live `runsc` `systrap` measurements executed locally and on existing GitHub Actions CI runners using synthetic fixtures (per CTO Ruling T2, `2026-12-26`).
 - **Downstream Stage-0 / Stage-1 Cost Preview (Uncommitted, Gated Separately):**
-  - S1a (`#9843`) requires a short-lived throwaway Hetzner Cloud EU `cpx32`.
+  - If gVisor is revisited after S1b (`#9863`), S2 (`#9844`) requires a short-lived throwaway Hetzner Cloud EU `cpx32` for target-host conformance verification.
   - S1b / S0 Arm C (`#9863` / `#9859`) requires one KVM-capable EU node (e.g., Hetzner Robot AX42 at EUR 97.30/month + EUR 49 setup) only if authorized when S1b runs.
   - No new paid vendor or sub-processor is introduced by this ADR.
 
 ## NFR Impacts
 
-Assessed against the NFR register (`knowledge-base/engineering/architecture/nfr-register.md`) for Stage-0 Spike S4 and projected Stage-1 adoption. **No production NFR changes status in this Stage-0 PR** (test/prototype code and `status: proposed` ADR only):
+Assessed against the NFR register (`knowledge-base/engineering/architecture/nfr-register.md`) for Stage-0 Spikes S4 (`#9846`) / S1a (`#9843`) and projected Stage-1 adoption. **No production NFR changes status in Stage 0** (quarantined test/spike code and `status: proposed` ADR only):
 
 - **`NFR-001` (Logging) & `NFR-033` (Unified Logging Format):** Stage 1 will emit structured executor lifecycle, crash-classification, and approval-latency telemetry (`SOLEUR_EXECUTOR_*`) to Sentry/Better Stack without logging secrets or message bodies. S4 verifies zero plaintext secret leakage across wire logs and `init` payloads.
 - **`NFR-007` (Circuit Breaker):** `RemoteQuery` enforces bounded credit flow control (`64 frames / 4 MiB`), fail-closed `ProtocolBackpressureViolationError` fuse, `handshakeTimeoutMs`, `exitFlushGraceMs`, and immediate pending-gate cancellation (`<= 500 ms`) on executor death.

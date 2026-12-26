@@ -27,6 +27,8 @@ export interface RunscReleasePin {
   readonly cve202696812FixCommit: string;
   readonly cve202696812FixSubject: string;
   readonly commitsAheadOfFix: number;
+  /** Pinned extracted `runsc` ELF binary SHA-256 digests verified prior to execution. */
+  readonly binarySha256: Readonly<Partial<Record<SupportedRunscArch, string>>>;
   readonly assets: Readonly<Record<string, RunscReleaseAsset>>;
 }
 
@@ -41,6 +43,9 @@ export const RUNSC_PIN: RunscReleasePin = {
   cve202696812FixCommit: "573a9e73cf844f9196cbdf776d6a98836b5c0f5c",
   cve202696812FixSubject: "gofer: dispatch device special file opens to the sentry",
   commitsAheadOfFix: 2798,
+  binarySha256: {
+    x86_64: "06e29aac4d74d9f23d68b3c1c23a760e62b78446908b8d8ef3620130a026eeb4",
+  },
   assets: {
     "x86_64:zstd": {
       arch: "x86_64",
@@ -119,25 +124,40 @@ export function computeBufferSha256(buf: Uint8Array): string {
 }
 
 export function computeFileSha256(filePath: string): string {
-  if (!fs.existsSync(filePath)) {
+  let fd: number;
+  try {
+    fd = fs.openSync(filePath, "r");
+  } catch {
     throw new RunscPinVerificationError(
       "BINARY_UNREADABLE",
-      `Expected pinned file does not exist: ${filePath}`,
+      `Unable to open pinned file for SHA-256 verification: ${filePath}`,
     );
   }
-  const hash = createHash("sha256");
-  const fd = fs.openSync(filePath, "r");
   try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) {
+      throw new RunscPinVerificationError(
+        "BINARY_UNREADABLE",
+        `Expected regular file for SHA-256 verification: ${filePath}`,
+      );
+    }
+    const hash = createHash("sha256");
     const chunk = Buffer.allocUnsafe(64 * 1024);
     for (;;) {
       const n = fs.readSync(fd, chunk, 0, chunk.length, null);
       if (n <= 0) break;
       hash.update(chunk.subarray(0, n));
     }
+    return hash.digest("hex");
+  } catch (err) {
+    if (err instanceof RunscPinVerificationError) throw err;
+    throw new RunscPinVerificationError(
+      "BINARY_UNREADABLE",
+      `Failed reading file during SHA-256 verification: ${filePath}`,
+    );
   } finally {
     fs.closeSync(fd);
   }
-  return hash.digest("hex");
 }
 
 export function assertSha256Match(actualHex: string, expectedHex: string, label: string): void {
@@ -162,11 +182,15 @@ export function verifyArchiveFileSha256(
   return asset;
 }
 
+/**
+ * Parses and strictly matches the full release tag token on the `runsc version <tag>` line,
+ * rejecting suffixed/dirty builds (e.g. `release-20261226.0-dirty`).
+ */
 export function assertRunscVersionOutput(
   versionOutput: string,
   expectedTag: string = RUNSC_PIN.releaseTag,
 ): string {
-  const match = versionOutput.match(/runsc version\s+(release-[0-9]{8}\.[0-9]+)/);
+  const match = versionOutput.match(/^runsc version\s+(\S+)\s*$/m);
   if (!match) {
     throw new RunscPinVerificationError(
       "VERSION_MISMATCH",
@@ -188,24 +212,38 @@ export interface VerifiedRunscBinary {
   readonly binarySha256: string;
   readonly releaseTag: string;
   readonly archiveSha256?: string;
+  /** True strictly when the binary digest matched `RUNSC_PIN.binarySha256[arch]` prior to exec. */
+  readonly pinVerified: boolean;
 }
 
 /**
- * Verifies an existing `runsc` binary (and optional source tarball) against `RUNSC_PIN`.
- * Fail-closed: throws `RunscPinVerificationError` if version tag or archive digest drifts.
+ * Verifies an existing `runsc` binary (and optional source tarball) against `RUNSC_PIN`
+ * BEFORE executing `runsc --version`.
+ * Fail-closed: refuses to execute any binary whose SHA-256 does not match `RUNSC_PIN.binarySha256[arch]`.
  */
 export function verifyInstalledRunscBinary(opts: {
   readonly binaryPath: string;
   readonly archivePath?: string;
   readonly arch?: SupportedRunscArch;
   readonly format?: SupportedArchiveFormat;
+  readonly expectedBinarySha256?: string;
 }): VerifiedRunscBinary {
   const binaryPath = path.resolve(opts.binaryPath);
+  const arch = opts.arch ?? normalizeRunscArch(process.arch);
+  const expectedBinarySha = opts.expectedBinarySha256 ?? RUNSC_PIN.binarySha256[arch];
+  if (!expectedBinarySha) {
+    throw new RunscPinVerificationError(
+      "UNSUPPORTED_ARCH",
+      `No pinned extracted runsc binary SHA-256 configured for ${arch} (${RUNSC_PIN.releaseTag})`,
+    );
+  }
+
+  // Verify the binary digest BEFORE invoking execFileSync(binaryPath, ...).
   const binarySha256 = computeFileSha256(binaryPath);
+  assertSha256Match(binarySha256, expectedBinarySha, `runsc (${arch})`);
 
   let archiveSha256: string | undefined;
   if (opts.archivePath) {
-    const arch = opts.arch ?? normalizeRunscArch(process.arch);
     const asset = verifyArchiveFileSha256(opts.archivePath, arch, opts.format ?? "zstd");
     archiveSha256 = asset.sha256;
   }
@@ -229,5 +267,6 @@ export function verifyInstalledRunscBinary(opts: {
     binarySha256,
     releaseTag,
     archiveSha256,
+    pinVerified: true,
   };
 }

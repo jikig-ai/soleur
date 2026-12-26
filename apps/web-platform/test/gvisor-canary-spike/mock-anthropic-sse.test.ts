@@ -1,15 +1,17 @@
 /**
  * Stage 0 Spike S1a (#9843, Epic #9842, ADR-355) — Offline Unit Suite for
- * Synthetic Anthropic Messages SSE Mock Server, Fixtures, & CTO T1 Threshold Evaluator.
+ * Synthetic Anthropic Messages SSE Mock Server, Fixtures, Memory Accounting,
+ * & CTO T1/T2/T3 Threshold Evaluator.
  *
  * Always-on, 100% offline, zero `runsc` binary dependency, finishes in < 3 s.
  */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { startMockAnthropicSseServer, SYNTHETIC_DECOY_API_KEY } from "./mock-anthropic-sse";
-import { parseProcStatusMemoryKiB, parseSmapsRollupPssKiB } from "./runsc-runner";
+import { accumulateTreeMemory, parseProcStatusMemoryKiB } from "./runsc-runner";
 import {
   buildSyntheticTgz,
   computeLatencySummary,
@@ -104,7 +106,7 @@ describe("S1a synthetic Anthropic Messages SSE mock server", () => {
       const body = await resp.text();
       expect(srv.getEmissions().length).toBe(50);
 
-      // Simulate claude stream-json emitting stream_event deltas + end-of-turn assistant/result summaries.
+      // Simulate claude stream-json emitting stream_event deltas + end-of-turn assistant summary.
       const streamLines = srv.getEmissions().map((e) =>
         JSON.stringify({
           type: "stream_event",
@@ -126,6 +128,63 @@ describe("S1a synthetic Anthropic Messages SSE mock server", () => {
     } finally {
       await srv.close();
     }
+  });
+
+  it("rejects non-decoy x-api-key (403) and oversized bodies > 1 MiB (413)", async () => {
+    const srv = await startMockAnthropicSseServer("streaming_delta", {
+      deltaCount: 2,
+      deltaIntervalMs: 0,
+    });
+    try {
+      const realKeyAttempt = await fetch(`${srv.baseUrl}/v1/messages`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": "sk-ant-not-the-decoy-key",
+        },
+        body: JSON.stringify({ model: "claude-sonnet-4-6", messages: [] }),
+      });
+      expect(realKeyAttempt.status).toBe(403);
+
+      const hugeBody = "x".repeat(1024 * 1024 + 64);
+      const tooBig = await fetch(`${srv.baseUrl}/v1/messages`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": SYNTHETIC_DECOY_API_KEY,
+        },
+        body: hugeBody,
+      });
+      expect(tooBig.status).toBe(413);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it("closes promptly (< 500 ms) without deadlocking when a client is mid-stream", async () => {
+    const srv = await startMockAnthropicSseServer("streaming_delta", {
+      deltaCount: 20,
+      deltaIntervalMs: 250,
+    });
+    const controller = new AbortController();
+    const fetchPromise = fetch(`${srv.baseUrl}/v1/messages`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": SYNTHETIC_DECOY_API_KEY,
+      },
+      body: JSON.stringify({ model: "claude-sonnet-4-6", stream: true, messages: [] }),
+      signal: controller.signal,
+    }).catch(() => null);
+
+    // Wait briefly so the server enters the paced delta loop, then close server mid-stream.
+    await new Promise((r) => setTimeout(r, 40));
+    const t0 = Date.now();
+    await srv.close();
+    const closeElapsedMs = Date.now() - t0;
+    controller.abort();
+    await fetchPromise;
+    expect(closeElapsedMs).toBeLessThan(500);
   });
 
   it("drives deterministic tool_use -> tool_result round-trips and records server-side latency", async () => {
@@ -174,27 +233,70 @@ describe("S1a synthetic Anthropic Messages SSE mock server", () => {
   });
 });
 
-describe("S1a fixtures, memory parser, & CTO T1/T2/T3 threshold evaluator", () => {
-  it("parses Linux /proc/<pid>/status VmRSS/VmHWM/RssAnon/RssShmem and smaps_rollup Pss cleanly", () => {
-    const sample =
-      "Name:\tgvisor_sentry\nPPid:\t1234\nVmHWM:\t  131072 kB\nVmRSS:\t   98304 kB\nRssAnon:\t  10000 kB\nRssFile:\t   2000 kB\nRssShmem:\t  86304 kB\n";
-    expect(parseProcStatusMemoryKiB(sample)).toEqual({
+describe("S1a fixtures, memory accumulator, & CTO T1/T2/T3 threshold evaluator", () => {
+  it("parses /proc/<pid>/status and accumulates systrap stub memory order-independently without memfd double-counting", () => {
+    const sentryStatus =
+      "Name:\tgvisor_sentry\nPPid:\t100\nVmHWM:\t  131072 kB\nVmRSS:\t  100000 kB\nRssAnon:\t  10000 kB\nRssFile:\t   2000 kB\nRssShmem:\t  88000 kB\n";
+    const stubStatus =
+      "Name:\tgvisor_sentry\nPPid:\t101\nVmHWM:\t  120000 kB\nVmRSS:\t   92000 kB\nRssAnon:\t   1000 kB\nRssFile:\t   5000 kB\nRssShmem:\t  86000 kB\n";
+    const goferStatus =
+      "Name:\trunsc-gofer\nPPid:\t100\nVmHWM:\t   20000 kB\nVmRSS:\t   15000 kB\nRssAnon:\t   7000 kB\nRssFile:\t   8000 kB\nRssShmem:\t      0 kB\n";
+
+    expect(parseProcStatusMemoryKiB(sentryStatus)).toEqual({
       name: "gvisor_sentry",
-      rssKiB: 98304,
+      rssKiB: 100000,
       hwmKiB: 131072,
       rssAnonKiB: 10000,
       rssFileKiB: 2000,
-      rssShmemKiB: 86304,
+      rssShmemKiB: 88000,
     });
-    const rollup = "Rss:\t  140000 kB\nPss:\t   68347 kB\nShared_Dirty:\t63004 kB\n";
-    expect(parseSmapsRollupPssKiB(rollup)).toBe(68347);
+
+    const statusCache = new Map<number, string>([
+      [101, sentryStatus],
+      [102, stubStatus],
+      [103, goferStatus],
+    ]);
+    const exeKeys = new Map<number, string>([
+      [101, "/usr/local/bin/runsc"],
+      [102, "/usr/local/bin/runsc"],
+      [103, "/usr/local/bin/runsc-gofer"],
+    ]);
+
+    // PID 999 missing from statusCache must not increment processCount.
+    const fwd = accumulateTreeMemory([101, 102, 103, 999], statusCache, exeKeys);
+    const rev = accumulateTreeMemory([103, 102, 101, 999], statusCache, exeKeys);
+    expect(fwd).toEqual(rev);
+    expect(fwd.processCount).toBe(3);
+    // sum(RssAnon) = 10000 + 1000 + 7000 = 18000
+    // sum(max RssFile per exe) = max(2000, 5000) + 8000 = 13000
+    // max(RssShmem) = max(88000, 86000, 0) = 88000
+    // effectiveMemKiB = 18000 + 13000 + 88000 = 119000
+    expect(fwd.effectiveMemKiB).toBe(119000);
+    expect(fwd.totalRssKiB).toBe(207000);
   });
 
-  it("builds deterministic offline git & npm fixtures", () => {
+  it("builds valid ustar tarballs, enforces 100-byte name limit, and builds offline git & npm fixtures", () => {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "s1a-fix-unit-"));
     try {
-      const tgz = buildSyntheticTgz([{ name: "package/index.js", content: "module.exports = 1;\n" }]);
-      expect(tgz.length).toBeGreaterThan(32);
+      const content = "module.exports = 42;\n";
+      const tgz = buildSyntheticTgz([{ name: "package/index.js", content }]);
+      const tar = zlib.gunzipSync(tgz);
+      expect(tar.subarray(257, 262).toString("ascii")).toBe("ustar");
+      expect(tar.subarray(0, 16).toString("utf8")).toBe("package/index.js");
+      expect(tar.subarray(512, 512 + content.length).toString("utf8")).toBe(content);
+
+      // Verify POSIX ustar header checksum matches stored octal checksum.
+      const storedOctal = tar.subarray(148, 154).toString("ascii").trim();
+      let recomputed = 0;
+      for (let i = 0; i < 512; i += 1) {
+        recomputed += i >= 148 && i < 156 ? 0x20 : tar[i];
+      }
+      expect(Number.parseInt(storedOctal, 8)).toBe(recomputed);
+
+      // > 100 UTF-8 byte entry name must fail closed with RangeError.
+      expect(() =>
+        buildSyntheticTgz([{ name: `package/${"a".repeat(95)}.js`, content: "x" }]),
+      ).toThrow(RangeError);
 
       const npmFix = createOfflineNpmFixture(scratch, 20, 25);
       expect(npmFix.packageCount).toBe(20);
@@ -208,7 +310,7 @@ describe("S1a fixtures, memory parser, & CTO T1/T2/T3 threshold evaluator", () =
     }
   });
 
-  it("computes percentiles and evaluates CTO T1/T2/T3 pass, Flip Fact F2 trigger, and non-F2 failure accurately", () => {
+  it("evaluates CTO T1/T2/T3 pass, Flip Fact F2 triggers, tight-margin warnings, gofer eligibility, and sample-count floors", () => {
     const summary = computeLatencySummary([10, 20, 30, 40, 50, 60, 70, 80, 90, 100]);
     expect(summary.p50Ms).toBe(50);
     expect(summary.p95Ms).toBe(100);
@@ -217,26 +319,71 @@ describe("S1a fixtures, memory parser, & CTO T1/T2/T3 threshold evaluator", () =
     expect(passVerdict.overallPassed).toBe(true);
     expect(passVerdict.flipFactF2Fired).toBe(false);
     expect(passVerdict.goferDefaultEligible).toBe(true);
+    expect(passVerdict.tightMarginCriteria).toEqual([]);
 
-    // File-I/O breach (S1a-4 > 10x) -> FAIL + Flip Fact F2 FIRES
+    // File-I/O breach (S1a-4 > 10x) -> FAIL + Flip Fact F2 FIRES + gofer ineligible when slow
     const ioFail = makePassingInputs();
     const f2Verdict = evaluateS1aResults({
       ...ioFail,
       s1a4OpenCloseIo: {
         ...ioFail.s1a4OpenCloseIo,
         runscDirectfs: { count: 5, minMs: 1400, p50Ms: 1500, p95Ms: 1600, maxMs: 1700, meanMs: 1520 },
+        runscGofer: { count: 5, minMs: 2400, p50Ms: 2500, p95Ms: 2600, maxMs: 2700, meanMs: 2520 },
       },
     });
     expect(f2Verdict.overallPassed).toBe(false);
     expect(f2Verdict.flipFactF2Fired).toBe(true);
+    expect(f2Verdict.goferDefaultEligible).toBe(false);
 
-    // Non-F2 memory breach (S1a-7 peak > 512 MiB) -> FAIL, Flip Fact F2 does NOT fire
-    const memFail = makePassingInputs();
-    const nonF2Verdict = evaluateS1aResults({
-      ...memFail,
-      s1a7Memory: { ...memFail.s1a7Memory, runscPeakMiB: 600 },
+    // S1a-9 syscall compat breach -> FAIL + Flip Fact F2 FIRES
+    const s1a9Fail = evaluateS1aResults({
+      ...makePassingInputs(),
+      s1a9SyscallCompat: { isGvisorKernel: true, unhandledEnosysCount: 1, allWorkloadsPassed: true },
     });
-    expect(nonF2Verdict.overallPassed).toBe(false);
-    expect(nonF2Verdict.flipFactF2Fired).toBe(false);
+    expect(s1a9Fail.overallPassed).toBe(false);
+    expect(s1a9Fail.flipFactF2Fired).toBe(true);
+
+    // S1a-10 security pin fail -> hard FAIL, non-F2
+    const s1a10Fail = evaluateS1aResults({
+      ...makePassingInputs(),
+      s1a10SecurityPin: { ...makePassingInputs().s1a10SecurityPin, sha256Verified: false },
+    });
+    expect(s1a10Fail.overallPassed).toBe(false);
+    expect(s1a10Fail.flipFactF2Fired).toBe(false);
+
+    // Non-F2 memory breach (S1a-7 peak > 512 MiB or zero bare memory) -> FAIL, non-F2
+    const memFail = evaluateS1aResults({
+      ...makePassingInputs(),
+      s1a7Memory: { ...makePassingInputs().s1a7Memory, runscPeakMiB: 600 },
+    });
+    expect(memFail.overallPassed).toBe(false);
+    expect(memFail.flipFactF2Fired).toBe(false);
+
+    const zeroMemFail = evaluateS1aResults({
+      ...makePassingInputs(),
+      s1a7Memory: { ...makePassingInputs().s1a7Memory, barePeakMiB: 0 },
+    });
+    expect(zeroMemFail.criteria.find((c) => c.id === "S1a-7")?.passed).toBe(false);
+
+    // Bare sample count below floor (S1a-2 bare.count < 5) must fail S1a-2
+    const bareFloorFail = evaluateS1aResults({
+      ...makePassingInputs(),
+      s1a2GitClone: {
+        ...makePassingInputs().s1a2GitClone,
+        bare: { count: 2, minMs: 200, p50Ms: 250, p95Ms: 300, maxMs: 310, meanMs: 255 },
+      },
+    });
+    expect(bareFloorFail.criteria.find((c) => c.id === "S1a-2")?.passed).toBe(false);
+
+    // Tight margin (< 20% headroom on S1a-1 p95 = 1300 ms <= 1500 ms) flags tightMarginCriteria
+    const tightVerdict = evaluateS1aResults({
+      ...makePassingInputs(),
+      s1a1ColdStart: {
+        ...makePassingInputs().s1a1ColdStart,
+        runscDirectfs: { count: 10, minMs: 1100, p50Ms: 1200, p95Ms: 1300, maxMs: 1400, meanMs: 1210 },
+      },
+    });
+    expect(tightVerdict.overallPassed).toBe(true);
+    expect(tightVerdict.tightMarginCriteria).toContain("S1a-1");
   });
 });
