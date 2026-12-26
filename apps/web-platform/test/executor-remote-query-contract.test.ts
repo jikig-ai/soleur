@@ -37,7 +37,7 @@ describe("executor-remote-query-contract (Guard 1 secret-free wire boundary)", (
     expect(CONTROL_TO_EXECUTOR_TYPES).toEqual([
       "init",
       "user_message",
-      "approval_decision",
+      "gate_decision",
       "tool_rpc_result",
       "ack_posture",
       "jwt_refresh",
@@ -46,7 +46,7 @@ describe("executor-remote-query-contract (Guard 1 secret-free wire boundary)", (
     ]);
     expect(EXECUTOR_TO_CONTROL_TYPES).toEqual([
       "sdk_message",
-      "approval_request",
+      "gate_request",
       "tool_rpc",
       "telemetry",
       "session_id",
@@ -76,7 +76,7 @@ describe("executor-remote-query-contract (Guard 1 secret-free wire boundary)", (
       },
       {
         protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
-        type: "approval_decision",
+        type: "gate_decision",
         requestId: "req-1",
         gateKind: "review_gate",
         decision: "allow",
@@ -145,7 +145,7 @@ describe("executor-remote-query-contract (Guard 1 secret-free wire boundary)", (
       },
       {
         protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
-        type: "approval_request",
+        type: "gate_request",
         requestId: "req-2",
         gateKind: "broker_approval",
         toolName: "Bash",
@@ -214,7 +214,7 @@ describe("executor-remote-query-contract (Guard 1 secret-free wire boundary)", (
 
     const withSecretValueInOutbound: ControlToExecutorMessage = {
       protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
-      type: "approval_decision",
+      type: "gate_decision",
       requestId: "req-secret",
       gateKind: "review_gate",
       decision: "allow",

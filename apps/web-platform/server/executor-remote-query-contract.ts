@@ -14,7 +14,7 @@ export const EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION = "executor.remote-query.v1"
 export const CONTROL_TO_EXECUTOR_TYPES = Object.freeze([
   "init",
   "user_message",
-  "approval_decision",
+  "gate_decision",
   "tool_rpc_result",
   "ack_posture",
   "jwt_refresh",
@@ -24,7 +24,7 @@ export const CONTROL_TO_EXECUTOR_TYPES = Object.freeze([
 
 export const EXECUTOR_TO_CONTROL_TYPES = Object.freeze([
   "sdk_message",
-  "approval_request",
+  "gate_request",
   "tool_rpc",
   "telemetry",
   "session_id",
@@ -89,9 +89,9 @@ export type RemoteQueryUserMessage = {
   readonly text: string;
 };
 
-export type RemoteQueryApprovalDecisionMessage = {
+export type RemoteQueryGateDecisionMessage = {
   readonly protocolVersion: typeof EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION;
-  readonly type: "approval_decision";
+  readonly type: "gate_decision";
   readonly requestId: string;
   readonly gateKind: RemoteQueryGateKind;
   readonly decision: RemoteQueryApprovalDecision;
@@ -144,7 +144,7 @@ export type RemoteQueryCloseMessage = {
 export type ControlToExecutorMessage =
   | RemoteQueryInitMessage
   | RemoteQueryUserMessage
-  | RemoteQueryApprovalDecisionMessage
+  | RemoteQueryGateDecisionMessage
   | RemoteQueryToolRpcResultMessage
   | RemoteQueryAckPostureMessage
   | RemoteQueryJwtRefreshMessage
@@ -158,9 +158,9 @@ export type RemoteQuerySdkMessage = {
   readonly payload: Readonly<Record<string, unknown>>;
 };
 
-export type RemoteQueryApprovalRequestMessage = {
+export type RemoteQueryGateRequestMessage = {
   readonly protocolVersion: typeof EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION;
-  readonly type: "approval_request";
+  readonly type: "gate_request";
   readonly requestId: string;
   readonly gateKind: RemoteQueryGateKind;
   readonly toolName: string;
@@ -205,7 +205,7 @@ export type RemoteQueryExitMessage = {
 
 export type ExecutorToControlMessage =
   | RemoteQuerySdkMessage
-  | RemoteQueryApprovalRequestMessage
+  | RemoteQueryGateRequestMessage
   | RemoteQueryToolRpcMessage
   | RemoteQueryTelemetryMessage
   | RemoteQuerySessionIdMessage
@@ -557,7 +557,7 @@ export function parseControlToExecutorMessage(input: unknown): ParseResult<Contr
       };
       return { ok: true, message };
     }
-    case "approval_decision": {
+    case "gate_decision": {
       const unknownKey = checkAllowedKeys(safe, [
         "protocolVersion",
         "type",
@@ -573,17 +573,17 @@ export function parseControlToExecutorMessage(input: unknown): ParseResult<Contr
         !isOneOf(safe.gateKind, REMOTE_QUERY_GATE_KINDS) ||
         !isOneOf(safe.decision, REMOTE_QUERY_APPROVAL_DECISIONS)
       ) {
-        return fail("invalid_field_type", "Invalid approval_decision fields");
+        return fail("invalid_field_type", "Invalid gate_decision fields");
       }
       if (safe.reason !== undefined && typeof safe.reason !== "string") {
-        return fail("invalid_field_type", "approval_decision.reason must be string");
+        return fail("invalid_field_type", "gate_decision.reason must be string");
       }
       if (safe.metadata !== undefined && !isPlainRecord(safe.metadata)) {
-        return fail("invalid_field_type", "approval_decision.metadata must be plain object");
+        return fail("invalid_field_type", "gate_decision.metadata must be plain object");
       }
-      const message: RemoteQueryApprovalDecisionMessage = {
+      const message: RemoteQueryGateDecisionMessage = {
         protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
-        type: "approval_decision",
+        type: "gate_decision",
         requestId: safe.requestId,
         gateKind: safe.gateKind,
         decision: safe.decision,
@@ -743,7 +743,7 @@ export function parseExecutorToControlMessage(input: unknown): ParseResult<Execu
       };
       return { ok: true, message };
     }
-    case "approval_request": {
+    case "gate_request": {
       const unknownKey = checkAllowedKeys(safe, [
         "protocolVersion",
         "type",
@@ -761,11 +761,11 @@ export function parseExecutorToControlMessage(input: unknown): ParseResult<Execu
         !isNonEmptyString(safe.summary) ||
         !isFiniteNonNegativeInt(safe.deadlineMs)
       ) {
-        return fail("invalid_field_type", "Invalid approval_request fields");
+        return fail("invalid_field_type", "Invalid gate_request fields");
       }
-      const message: RemoteQueryApprovalRequestMessage = {
+      const message: RemoteQueryGateRequestMessage = {
         protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
-        type: "approval_request",
+        type: "gate_request",
         requestId: safe.requestId,
         gateKind: safe.gateKind,
         toolName: safe.toolName,
