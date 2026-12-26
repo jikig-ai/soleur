@@ -57,6 +57,9 @@ on:
       - "apps/web-platform/server/egress-forwarder.ts"
       - "apps/web-platform/server/egress-adapters/iron-proxy/**"
       - "apps/web-platform/server/credential-broker/**"
+      # The rows compute the vend approval hash with these two.
+      - "apps/web-platform/server/approval/canonical.ts"
+      - "apps/web-platform/server/approval/tools.ts"
       # Review B1 / PR-3d3a: the session rows take the client trust/proxy env, sandbox config, network arm, and held-line builder from production.
       - "apps/web-platform/server/agent-env.ts"
       - "apps/web-platform/server/agent-runner-sandbox-config.ts"

@@ -190,6 +190,13 @@ async function goneWithin(pid: number, ms = 3_000): Promise<boolean> {
   return true;
 }
 
+/** Signal one process. A pid of 0 (a chain that never started) would signal this harness's whole process group, and a negative
+ *  one some other group, so anything but a real pid throws (#14571). */
+function signalPid(pid: number, signal: NodeJS.Signals): void {
+  if (!Number.isInteger(pid) || pid <= 1) throw new Error(`session-rows: refusing to signal pid ${pid}`);
+  process.kill(pid, signal);
+}
+
 // ── TLS stub upstream ───────────────────────────────────────────────────────────────────────────────────────
 function startUpstream(gitRoot: string, fixture: string): Promise<http2.Http2SecureServer> {
   const server = http2.createSecureServer(
@@ -470,13 +477,14 @@ async function startChain(label: string, o: { repositories: string[]; tokenRepos
       channel,
     },
     {
-      mint: (async (_id: number, opts: { allowlist: readonly string[] }) => ({
+      // Checked against the real mint's type: keep it uncast, so a changed signature fails the type check and not the rows (#14571).
+      mint: async (_kind, _installationId, opts) => ({
         token: decoy,
         expiresAt: Date.now() + 3_600_000,
         repositorySelection: "selected" as const,
         repositories: opts.allowlist.map((fullName, i) => ({ id: i + 1, fullName })),
-        permissions: BROKER_TOKEN_PERMISSIONS,
-      })) as never,
+        permissions: opts.permissions,
+      }),
       revoke: async () => {},
     },
   );
@@ -1016,7 +1024,7 @@ ROWS["hook-killed-latch"] = async () => {
   try {
     if (!c.ok) return { verdict: "error", error: `chain did not start: ${c.stage}` };
     resetRecords();
-    process.kill(c.hookPid, "SIGKILL");
+    signalPid(c.hookPid, "SIGKILL");
     let st = egressChainStatus(c.conversationId);
     for (let i = 0; i < 50 && st?.state !== "ended"; i++) {
       await sleep(100);
@@ -1052,7 +1060,7 @@ ROWS["hook-hung-watchdog"] = async () => {
   try {
     if (!c.ok) return { verdict: "error", error: `chain did not start: ${c.stage}` };
     resetRecords();
-    process.kill(c.hookPid, "SIGSTOP");
+    signalPid(c.hookPid, "SIGSTOP");
     const t0 = now();
     const r = await curl(c, "https://api.github.com/repos/o/r", ["-H", `Authorization: token ${c.standIn}`], 30);
     let st = egressChainStatus(c.conversationId);
@@ -1067,9 +1075,9 @@ ROWS["hook-hung-watchdog"] = async () => {
     return { verdict: verdict(ok), expected: { status: "not 200", credentialedUpstream: 0, state: "ended", stage: "probe-timeout", hookGone: true, injectorGone: true }, observed };
   } finally {
     try {
-      process.kill(c.hookPid, "SIGKILL");
+      signalPid(c.hookPid, "SIGKILL");
     } catch {
-      // Already gone.
+      // Already gone, or never started (the row has already reported that as an error).
     }
     endChain(c);
   }
