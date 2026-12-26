@@ -147,7 +147,7 @@ describe("executor-remote-query-contract (Guard 1 secret-free wire boundary)", (
         protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
         type: "approval_request",
         requestId: "req-2",
-        gateKind: "credential_vend",
+        gateKind: "broker_approval",
         toolName: "Bash",
         summary: "git push origin feat-branch",
         deadlineMs: 60_000,

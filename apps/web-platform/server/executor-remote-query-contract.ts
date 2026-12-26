@@ -37,7 +37,7 @@ export const REMOTE_QUERY_GATE_KINDS = Object.freeze([
   "review_gate",
   "disclosure",
   "cost_cap",
-  "credential_vend",
+  "broker_approval",
 ] as const);
 export const REMOTE_QUERY_APPROVAL_DECISIONS = Object.freeze([
   "allow",
