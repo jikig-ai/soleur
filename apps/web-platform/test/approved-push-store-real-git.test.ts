@@ -83,6 +83,34 @@ describe.skipIf(!HAS_PROC_FD)("approved push from the private store (real git)",
   /** Everything `rev` refers to in `repo`. */
   const closureOf = (repo: string, rev: string): string[] =>
     git(repo, "rev-list", "--objects", "--no-object-names", rev).split("\n").sort();
+  /** The remedy of the `object_closure_incomplete` text, word for word; the fetch comes from the caller. */
+  const moveOnto = (how: "rebase" | "cherry-pick"): string => {
+    writeFileSync(join(ws, "one.txt"), "an edit that was not committed yet");
+    const mine = commit("late.txt");
+    if (how === "rebase") git(ws, "rebase", "-q", "FETCH_HEAD");
+    else {
+      git(ws, "switch", "-q", "-c", "again", "FETCH_HEAD");
+      git(ws, "cherry-pick", `${mine}~1`, mine);
+    }
+    return git(ws, "rev-parse", "HEAD");
+  };
+  /** Somebody else's commit on `main` of `repo`, after the workspace was cloned. */
+  const upstreamMoves = (repo: string): void => {
+    const other = join(fx.base, "other");
+    git(repo, "config", "receive.denyCurrentBranch", "ignore");
+    git(fx.base, "clone", "-q", "-b", "main", repo, other);
+    writeFileSync(join(other, "upstream.txt"), "changed upstream");
+    git(other, "add", ".");
+    git(other, "commit", "-q", "-m", "upstream");
+    git(other, "push", "-q", "origin", "HEAD:refs/heads/main");
+  };
+  /** The work of both sides is in the pushed branch. */
+  const expectBothSides = (repo: string, mine: string): void => {
+    const show = (f: string) => git(repo, "show", `refs/heads/feat-x:${f}`);
+    expect([show("upstream.txt"), show(mine), show("late.txt"), show("one.txt")]).toEqual([
+      "changed upstream", mine, "late.txt", "an edit that was not committed yet",
+    ]);
+  };
   const looseFile = (id: string): string => join(objects, id.slice(0, 2), id.slice(2));
 
   /** The new form: prepare, `between`, push. */
@@ -256,26 +284,22 @@ describe.skipIf(!HAS_PROC_FD)("approved push from the private store (real git)",
       git(ws, "fetch", "-q", "origin", "main");
       expect(await pushSealed({ to: target })).toEqual(refused);
       expect(existsSync(lost)).toBe(false);
+      upstreamMoves(origin);
       git(ws, "fetch", "-q", "--refetch", "--no-filter", "origin", "main");
       expect(existsSync(lost)).toBe(true); // the fetch brought it back, not the new commit
-      git(ws, "reset", "-q", "FETCH_HEAD");
-      git(ws, "add", ".");
-      git(ws, "commit", "-q", "-m", "again");
+      const again = moveOnto("rebase");
       expect(existsSync(join(ws, ".git", "shallow"))).toBe(true);
-      expect(await pushSealed({ to: target, sha: git(ws, "rev-parse", "HEAD") })).toEqual({ ok: true });
-      expect(git(target, "show", "refs/heads/feat-x:three.txt")).toBe("three.txt");
+      expect(await pushSealed({ to: target, sha: again })).toEqual({ ok: true });
+      expectBothSides(target, "three.txt");
     }, 60_000);
-    test("the remedy that the chat names works: fetch the current branch, commit the changes again on top, push", async () => {
+    test("the remedy that the chat names works: fetch the current branch, move the commits onto it, push; a change made upstream meanwhile survives", async () => {
       git(ws, "push", "-q", remote, `${sha}~1:refs/heads/main`);
-      rmSync(looseFile(git(ws, "rev-parse", `${sha}:two.txt`)));
+      rmSync(looseFile(git(ws, "rev-parse", `${sha}:one.txt`)));
       expect(await pushSealed()).toEqual({ ok: false, reason: "object_closure_incomplete" });
+      upstreamMoves(remote);
       git(ws, "fetch", "-q", "--refetch", "--no-filter", remote, "main");
-      git(ws, "reset", "-q", "FETCH_HEAD");
-      git(ws, "add", ".");
-      git(ws, "commit", "-q", "-m", "again");
-      const again = git(ws, "rev-parse", "HEAD");
-      expect(await pushSealed({ sha: again })).toEqual({ ok: true });
-      expect(git(remote, "show", "refs/heads/feat-x:two.txt")).toBe("two.txt");
+      expect(await pushSealed({ sha: moveOnto("cherry-pick") })).toEqual({ ok: true });
+      expectBothSides(remote, "two.txt");
     }, 60_000);
     test("the remedy that the chat names works in a partial clone, whose stored filter a plain --refetch would apply again", async () => {
       commit("one.txt", "a second version, so that the first one is in no checkout");
@@ -289,16 +313,12 @@ describe.skipIf(!HAS_PROC_FD)("approved push from the private store (real git)",
       git(fx.base, "clone", "-q", "--bare", origin, target);
       const refused = { ok: false, reason: "object_closure_incomplete" };
       expect(await pushSealed({ to: target })).toEqual(refused);
-      const again = (...how: string[]): string => {
-        git(ws, "fetch", "-q", "--refetch", ...how, "origin", "main");
-        git(ws, "reset", "-q", "FETCH_HEAD");
-        git(ws, "add", ".");
-        git(ws, "commit", "-q", "-m", "again");
-        return git(ws, "rev-parse", "HEAD");
-      };
-      expect(await pushSealed({ to: target, sha: again() })).toEqual(refused);
-      expect(await pushSealed({ to: target, sha: again("--no-filter") })).toEqual({ ok: true });
-      expect(git(target, "show", "refs/heads/feat-x:three.txt")).toBe("three.txt");
+      upstreamMoves(origin);
+      git(ws, "fetch", "-q", "--refetch", "origin", "main");
+      expect(await pushSealed({ to: target, sha: moveOnto("rebase") })).toEqual(refused);
+      git(ws, "fetch", "-q", "--refetch", "--no-filter", "origin", "main");
+      expect(await pushSealed({ to: target, sha: git(ws, "rev-parse", "HEAD") })).toEqual({ ok: true });
+      expectBothSides(target, "three.txt");
     }, 60_000);
     test("a parent commit that is absent is object_closure_incomplete", async () => {
       rmSync(looseFile(git(ws, "rev-parse", `${sha}~1`)));

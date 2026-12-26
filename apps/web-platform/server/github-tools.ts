@@ -31,6 +31,7 @@ import {
   APPROVED_COMMIT_UNAVAILABLE_MESSAGE,
   checkGrant,
   grantRefusalResponse,
+  REPO_CHANGED_NEXT_STEP,
   reportGrantRefused,
   WORKFLOW_APPROVAL_SPENT,
   WORKFLOW_APPROVAL_SPENT_CHECK_CONNECTION,
@@ -183,13 +184,9 @@ const ENDED_BECAUSE: Readonly<Record<ApprovedPushEndedBy, string>> = {
   shutdown: "",
 };
 
-/** A conversation stays with the repository it started with, so another approval in it would be spent for nothing. */
-const START_NEW_CONVERSATION =
-  "Do not ask for another approval in this conversation. Ask the user to check the repository connection in Settings and to start a new conversation.";
-
 function endedText(endedBy: ApprovedPushEndedBy): string {
   const stopped = `The push was stopped before it started${ENDED_BECAUSE[endedBy]}.`;
-  return endedBy === "repo_disconnected" ? `${stopped} ${notStartedEnding(true)} ${START_NEW_CONVERSATION}` : `${stopped} ${notStartedEnding(false)}`;
+  return endedBy === "repo_disconnected" ? `${stopped} ${notStartedEnding(true)} ${REPO_CHANGED_NEXT_STEP}` : `${stopped} ${notStartedEnding(false)}`;
 }
 
 /** Exactly the fields of the context: the other options never reach `pushBranch` twice. */

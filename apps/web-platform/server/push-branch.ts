@@ -17,6 +17,7 @@
 import { execFileSync } from "child_process";
 
 import { COMMIT_SHA_RE } from "./approval/canonical";
+import { REPO_CHANGED_NEXT_STEP } from "./approval/grants";
 import { HEX40 } from "./approval/workspace-head";
 import {
   APPROVED_PUSH_LIMITS,
@@ -126,8 +127,11 @@ const PUSH_CUT_OFF_MESSAGE = "cc-push: the server stopped during the approved pu
 const count = (n: number): string => n.toLocaleString("en-US");
 const SERVER_PROBLEM_TEXT =
   "The push could not be prepared because of a problem on the server. Ask the user whether to try once more. If it fails again, they should contact support.";
+const QUEUE_TIMEOUT_TEXT = "The server is busy with other pushes. The user can try again in a few minutes.";
+const PREPARE_TIMEOUT_TEXT =
+  "Preparing the push took too long. Ask the user whether to try once more. If it fails again, they should contact support.";
 const TOO_LARGE_FOR_TIME_TEXT =
-  "Preparing the push took too long because the workspace repository is too large for it. Trying again will not help.";
+  "Preparing the push took too long because the workspace repository is too large for it. Trying again will not help. Tell the user to contact support.";
 const UNUSABLE_GIT_DIR_TEXT =
   "The git directory of this workspace is in a form that the server cannot push from. Trying again will not help. Tell the user to contact support.";
 const PUSH_TIMED_OUT_TEXT =
@@ -135,7 +139,7 @@ const PUSH_TIMED_OUT_TEXT =
 
 /**
  * Refusals whose text itself says what to do about another approval. The general sentence ("another push needs a new approval") would
- * contradict it and could cost the Owner one more.
+ * contradict it and could cost the Owner one more. One text of `prepare_timeout` does so too, see `refusalText`.
  */
 const OWN_NEXT_STEP: ReadonlySet<ApprovedPushRefusalReason> = new Set<ApprovedPushRefusalReason>([
   "git_dir_not_plain",
@@ -153,23 +157,28 @@ const REFUSAL_TEXTS: Readonly<Record<Exclude<ApprovedPushRefusalReason, "prepare
   object_store_redirect: UNUSABLE_GIT_DIR_TEXT,
   shallow_invalid: UNUSABLE_GIT_DIR_TEXT,
   object_closure_incomplete:
-    "The workspace repository does not hold everything the approved commit refers to, so this commit cannot be pushed. To fix it, run git fetch --refetch --no-filter origin <branch> for the branch the work is based on, commit the changes again on top of it, then ask the user whether to request a new approval. If the push is refused again for this reason, do not ask for another approval. Tell the user to contact support.",
+    "The workspace repository does not hold everything the approved commit refers to, so this commit cannot be pushed. To fix it, first commit the uncommitted changes that belong to the work. Then run git fetch --refetch --no-filter origin <branch> for the branch the work is based on, move your commits onto FETCH_HEAD with git rebase or git cherry-pick, not with git reset, and ask the user whether to request a new approval. If the fetch fails or the commits cannot be moved, or if the push is refused again for this reason, do not ask for another approval. Tell the user what failed, and to start a new conversation or contact support.",
   object_store_too_large: `The workspace repository is over the limits for a push from here (${APPROVED_PUSH_LIMITS.maxBytes / 1024 ** 3} GB, ${count(APPROVED_PUSH_LIMITS.maxEntries)} files or ${count(APPROVED_PUSH_LIMITS.maxObjects)} objects in its git store). If it has very many small files, running git gc in the workspace can help. If the repository itself is larger than this, trying again will not help.`,
   disk_reserve: "The server is short of disk space right now. The user can try again later.",
   object_import_failed:
     "The server could not read or store everything the approved commit needs. This can be a problem on the server or a damaged file in the workspace repository. Ask the user whether to try once more. If it fails again, they should contact support.",
   setup_failed: SERVER_PROBLEM_TEXT,
   env_path_unsafe: SERVER_PROBLEM_TEXT,
-  repo_changed:
-    "The repository connected to this workspace changed after this conversation started or after the approval. Do not ask for another approval in this conversation. Ask the user to check the repository connection in Settings and to start a new conversation.",
+  repo_changed: `The repository connected to this workspace changed after this conversation started or after the approval. ${REPO_CHANGED_NEXT_STEP}`,
   repo_unverified: "The repository connection of this workspace could not be confirmed. The user can try again in a few minutes.",
 };
 
-function refusalText({ reason, stage }: ApprovedPushRefusal, overHalf: boolean): string | undefined {
-  if (reason !== "prepare_timeout") return REFUSAL_TEXTS[reason];
-  if (stage === "queue") return "The server is busy with other pushes. The user can try again in a few minutes.";
-  if (overHalf && stage !== "repo_check") return TOO_LARGE_FOR_TIME_TEXT;
-  return "Preparing the push took too long. Ask the user whether to try once more. If it fails again, they should contact support.";
+/** `ownNextStep`: see `ApprovedPushNotStartedError`. A timeout has three texts, so its reason alone cannot say it. */
+interface RefusalText {
+  readonly text: string | undefined;
+  readonly ownNextStep: boolean;
+}
+
+function refusalText({ reason, stage }: ApprovedPushRefusal, overHalf: boolean): RefusalText {
+  if (reason !== "prepare_timeout") return { text: REFUSAL_TEXTS[reason], ownNextStep: OWN_NEXT_STEP.has(reason) };
+  if (stage === "queue") return { text: QUEUE_TIMEOUT_TEXT, ownNextStep: false };
+  if (overHalf && stage !== "repo_check") return { text: TOO_LARGE_FOR_TIME_TEXT, ownNextStep: true };
+  return { text: PREPARE_TIMEOUT_TEXT, ownNextStep: false };
 }
 
 /**
@@ -393,13 +402,13 @@ function settleNotStarted(err: unknown, run: ApprovedPushRun | undefined): { rea
   const refusal = failure instanceof ApprovedPushRefusal ? failure : new ApprovedPushRefusal("setup_failed", errnoCode(failure) ?? "unknown");
   // Only a timeout has a stage: every other reason already says where it comes from.
   reportRefusal(refusal.reason, refusal.stage, refusal.detail);
-  const text = refusalText(refusal, run?.overHalf ?? false);
+  const { text, ownNextStep } = refusalText(refusal, run?.overHalf ?? false);
   return {
     outcome: { outcome: "refused", reason: refusal.reason, detail: refusal.detail, stage: refusal.stage ?? at },
     error:
       text === undefined
         ? new ApprovedCommitUnavailableError("The approved commit is not available")
-        : new ApprovedPushNotStartedError(text, OWN_NEXT_STEP.has(refusal.reason)),
+        : new ApprovedPushNotStartedError(text, ownNextStep),
   };
 }
 

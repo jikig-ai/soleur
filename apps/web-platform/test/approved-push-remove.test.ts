@@ -17,6 +17,8 @@ const h = vi.hoisted(() => ({
   calls: [] as unknown[][],
   /** One entry per launch, in order; `undefined` or a missing entry is the real `rm`. */
   launches: [] as Array<((...a: [string, readonly string[], object]) => unknown) | undefined>,
+  /** In place of the last look at the disk; `undefined` is the real one. */
+  rmdir: undefined as undefined | (() => Promise<void>),
 }));
 const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
 vi.mock("node:child_process", async (importOriginal) => {
@@ -26,6 +28,11 @@ vi.mock("node:child_process", async (importOriginal) => {
     return (h.launches.shift() ?? real.spawn)(...a);
   };
   return { ...real, spawn, default: { ...real, spawn } };
+});
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  const rmdir = (path: string) => (h.rmdir ? h.rmdir() : real.rmdir(path));
+  return { ...real, rmdir, default: { ...real, rmdir } };
 });
 
 import { removeTree } from "../server/approved-push-remove";
@@ -56,6 +63,7 @@ describe("removeTree", () => {
     base = mkdtempSync(join(tmpdir(), "approved-push-remove-"));
     h.calls.length = 0;
     h.launches.length = 0;
+    h.rmdir = undefined;
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -125,8 +133,10 @@ describe("removeTree", () => {
     ["something else", "ENOTEMPTY"],
   ])("%s is %s, and no word of it leaves the function", async (stderr, want) => {
     h.launches.push(failing(stderr), failing(stderr));
-    const err = await removeTree(seed("one")).catch((e: unknown) => e as NodeJS.ErrnoException);
+    const dir = seed("one");
+    const err = await removeTree(dir).catch((e: unknown) => e as NodeJS.ErrnoException);
     expect(err?.code).toBe(want);
+    expect(JSON.stringify([err?.message, err?.path])).not.toContain(dir);
     expect(err?.message).not.toMatch(/cannot remove|something else/);
   });
 
@@ -135,6 +145,12 @@ describe("removeTree", () => {
     h.launches.push(loud, loud);
     expect(await code(removeTree(seed("one")))).toBe("ENOTEMPTY");
     expect(existsSync(join(base, "ran-to-its-end"))).toBe(true);
+  });
+
+  test("only the first 4096 characters are kept: a reason that comes later is not read", async () => {
+    const late = instead("/bin/sh", "-c", "head -c 4096 /dev/zero | tr '\\0' x >&2; printf ': Permission denied\\n' >&2; exit 1");
+    h.launches.push(late, late);
+    expect(await code(removeTree(seed("one")))).toBe("ENOTEMPTY");
   });
 
   test("an `rm` that cannot be started keeps the errno of the start, whether it is thrown or reported", async () => {
@@ -166,7 +182,9 @@ describe("removeTree", () => {
     const { child, killed } = silentChild();
     h.launches.push(() => child);
     let settled = false;
-    const p = code(removeTree(seed("one"))).finally(() => (settled = true));
+    const dir = seed("one");
+    const p = code(removeTree(dir)).finally(() => (settled = true));
+    rmSync(dir, { recursive: true }); // a look at the disk would now say "removed"; there is none, it may be what hangs
     await vi.advanceTimersByTimeAsync(59_999);
     expect(killed).toEqual([]);
     await vi.advanceTimersByTimeAsync(2_000);
@@ -175,6 +193,51 @@ describe("removeTree", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(await p).toBe("ETIMEDOUT");
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test("an `rm` that ends well at the very moment of the limit has removed the tree", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { child } = silentChild();
+    h.launches.push(() => child);
+    const p = code(removeTree(seed("one")));
+    await vi.advanceTimersByTimeAsync(60_000);
+    child.emit("close", 0, null);
+    expect(await p).toBe("removed");
+  });
+
+  describe("the last look at the disk does not answer", () => {
+    const why = new Error("ended");
+    /** Two starts fail, and then the look hangs. */
+    const hang = (signal?: AbortSignal) => {
+      const missing = () => {
+        throw new Error("spawn"); // no errno: the look decides the code
+      };
+      h.launches.push(missing, missing);
+      const looked = new Promise<void>((seen) => {
+        h.rmdir = () => {
+          seen();
+          return new Promise(() => {});
+        };
+      });
+      const p = removeTree(seed("one"), signal).catch((e: unknown) => e);
+      return { p, looked };
+    };
+    test("it is waited for 2 seconds: ETIMEDOUT", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { p, looked } = hang();
+      await vi.advanceTimersByTimeAsync(200);
+      await looked;
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await p).toMatchObject({ code: "ETIMEDOUT" });
+      expect(vi.getTimerCount()).toBe(0);
+    });
+    test("an abort ends the wait at once, with the signal's reason", async () => {
+      const ac = new AbortController();
+      const { p, looked } = hang(ac.signal);
+      await looked;
+      ac.abort(why);
+      expect(await p).toBe(why);
+    });
   });
 
   test("with a signal there is no time limit of its own; an abort kills it and rejects at once with the signal's reason", async () => {

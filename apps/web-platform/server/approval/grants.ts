@@ -134,6 +134,9 @@ export const WORKSPACE_CHANGED_MESSAGE =
   "The active workspace changed after the approval was granted, so the action was NOT performed. Do not retry in this conversation. Tell the user, and ask them to start a new conversation in the intended workspace if they still want it done.";
 export const APPROVED_COMMIT_UNAVAILABLE_MESSAGE =
   "The commit the Owner approved is not available in the workspace, so the push was NOT performed, and the Owner's approval is spent. Do not retry in this conversation. Tell the user, and ask them to start a new conversation if they still want it pushed.";
+/** A conversation stays with the repository it started with, so another approval in it would be spent for nothing. */
+export const REPO_CHANGED_NEXT_STEP =
+  "Do not ask for another approval in this conversation. Ask the user to check the repository connection in Settings and to start a new conversation.";
 /** The abort landed AFTER the approval was consumed: the request is no longer saved, it is spent. The gate and the workflow handler use it; a push that was ended has its own text. */
 export const APPROVAL_ABORTED_SPENT_DENY =
   "The session ended after the approval was used but before the action ran, so the action was not performed and that approval is spent. Do not retry unless the user asks; the action needs a new approval.";

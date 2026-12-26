@@ -21,7 +21,7 @@ import { removeApprovedPushRunDir } from "./approved-push-store";
 import { errnoCode } from "./errno-code";
 import { approvedPushRoot, parseApprovedPushRunName } from "./git-hardened-env";
 
-/** The longest possible run is about 12 minutes (queue, preparation, token, push); a test compares it with the limits. */
+/** The longest possible run is about 14 minutes: queue, preparation, token and push (12; a test compares them with the limits), then the removal. */
 const MAX_AGE_MS = 30 * 60_000;
 export const APPROVED_PUSH_REAPER_INTERVAL_MS = 15 * 60_000;
 

@@ -83,6 +83,7 @@ import {
   beginApprovedPushShutdown,
   endApprovedPushRuns,
   liveApprovedPushRuns,
+  type ApprovedPushPhase,
   type ApprovedPushRun,
 } from "../server/approved-push-runs";
 import type { ConnectedRepoCheck } from "../server/connected-repo-revalidate";
@@ -351,7 +352,7 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       [
         "object_closure_incomplete",
         "push:128",
-        /git fetch --refetch --no-filter origin <branch>.*commit the changes again on top of it, then ask the user whether to request a new approval.*refused again for this reason, do not ask for another approval.*contact support/,
+        /first commit .*git fetch --refetch --no-filter origin <branch> .*onto FETCH_HEAD with git rebase or git cherry-pick, not with git reset, and ask the user whether to request a new approval\. If the fetch fails or the commits cannot be moved, or if the push is refused again for this reason, do not ask for another approval\. .*contact support/,
       ],
       ["object_store_too_large", undefined, /\(2 GB, 250,000 files or [\d,]+ objects in its git store\).*git gc.*trying again will not help/],
       ["disk_reserve", "ENOSPC", /short of disk space.*try again later/],
@@ -375,8 +376,8 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
 
     test.each([
       ["queue", false, /busy with other pushes.*few minutes/],
-      ["copy", true, /too large for it\. Trying again will not help/],
-      ["import", true, /too large for it\. Trying again will not help/],
+      ["copy", true, /too large for it\. Trying again will not help\. Tell the user to contact support\.$/],
+      ["import", true, /too large for it\. Trying again will not help\. Tell the user to contact support\.$/],
       ["import", false, /took too long\. .*once more.*contact support/],
       ["repo_check", true, /took too long\. .*once more.*contact support/],
     ] as const)("prepare_timeout in %s (over half of a limit: %s)", async (stage, overHalf, text) => {
@@ -428,20 +429,21 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
 
   describe("the whole answer of the tool gives one instruction about another approval", () => {
     /** The real tool on the real `pushBranch`; what the agent reads. */
-    const answer = async (): Promise<string> => {
+    const answer = async (input: { branch: string; force: boolean } = { branch: "feat-x", force: false }): Promise<string> => {
       const grants = new ExecutionGrants();
       grants.enforcing = true;
-      putGrant(grants, GITHUB_PUSH_BRANCH_TOOL_FQN, { branch: "feat-x" }, { workspaceId: fx.workspaceId, headSha: sha });
+      putGrant(grants, GITHUB_PUSH_BRANCH_TOOL_FQN, input, { workspaceId: fx.workspaceId, headSha: sha });
       const tool = buildGithubPushBranchTool({
         installationId: 1, owner: "o", repo: "r", defaultBranch: "main", workspacePath: work, grants, requireGrant: true, ...ids(), checkRepo,
       }) as unknown as { handler: (a: object) => Promise<{ isError?: true; content: Array<{ text: string }> }> };
-      const res = await tool.handler({ branch: "feat-x", force: false });
+      const res = await tool.handler(input);
       expect(res.isError).toBe(true);
       return res.content[0]!.text;
     };
-    const refuse = (reason: ApprovedPushRefusalReason) => () => {
-      h.prepare = async () => {
-        throw new ApprovedPushRefusal(reason, undefined, reason === "prepare_timeout" ? "import" : undefined);
+    const refuse = (reason: ApprovedPushRefusalReason, stage?: ApprovedPushPhase, overHalf = false) => () => {
+      h.prepare = async (run) => {
+        (run as ApprovedPushRun).overHalf = overHalf;
+        throw new ApprovedPushRefusal(reason, undefined, stage);
       };
     };
     const refuseMint = (cause: PushMintFailure) => () => {
@@ -470,7 +472,9 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       lease_lost: false, shutdown: false,
     };
     const rows = [
-      ...(Object.entries(REFUSALS) as Array<[ApprovedPushRefusalReason, boolean]>).map(([k, own]) => [k, own, refuse(k)] as const),
+      ...(Object.entries(REFUSALS) as Array<[ApprovedPushRefusalReason, boolean]>).map(([k, own]) => [k, own, refuse(k, k === "prepare_timeout" ? "import" : undefined)] as const),
+      ["prepare_timeout in the queue", false, refuse("prepare_timeout", "queue")] as const,
+      ["prepare_timeout over half of a limit", true, refuse("prepare_timeout", "import", true)] as const,
       ...(Object.entries(MINTS) as Array<[PushMintFailure, boolean]>).map(([k, own]) => [`token ${k}`, own, refuseMint(k)] as const),
       ...(Object.entries(ENDS) as Array<[ApprovedPushEndedBy, boolean]>).map(([k, own]) => [`ended by ${k}`, own, end(k)] as const),
     ];
@@ -479,9 +483,28 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       const text = await answer();
       expect(text.split(PUSH_NOT_STARTED_APPROVAL_SPENT)).toHaveLength(2);
       expect(text.includes(PUSH_AGAIN_ONLY_IF_ASKED)).toBe(!own);
-      const forbids = /Do not (?:retry|ask for another approval) in this conversation|then ask the user whether to request a new approval|form that the server cannot push from/;
-      expect(forbids.test(text)).toBe(own);
+      const before = text.split(PUSH_NOT_STARTED_APPROVAL_SPENT)[0];
+      if (own) expect(text).toMatch(/Do not retry in this conversation|do not ask for another approval|Trying again will not help\. Tell the user to contact support\./i);
+      else expect(before).not.toMatch(/approval/i); // only the general sentence speaks about it
       expect(text).not.toMatch(/may or may not/);
+    });
+    test.each([
+      ["stop", ", because the user pressed Stop."],
+      ["session_end", "."],
+      ["account_erased", "."],
+      ["workspace_erased", "."],
+      ["shutdown", "."],
+    ] as const)("ended by %s: names a cause only when the user can recognise it", async (endedBy, cause) => {
+      end(endedBy)();
+      expect(await answer()).toContain(`The push was stopped before it started${cause} ${PUSH_NOT_STARTED_APPROVAL_SPENT}`);
+    });
+    test.each([
+      ["a protected branch", { branch: "main", force: false }, /feature branch instead/],
+      ["a forced push", { branch: "feat-x", force: true }, /regular push/],
+    ])("%s: what to change in the input, and the general sentence has the last word", async (_n, input, advice) => {
+      const text = await answer(input);
+      expect(text).toMatch(advice);
+      expect(text.trimEnd().endsWith(PUSH_AGAIN_ONLY_IF_ASKED)).toBe(true);
     });
   });
 

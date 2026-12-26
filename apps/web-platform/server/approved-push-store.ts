@@ -206,14 +206,20 @@ const READ_MAX_BYTES = 1024 * 1024;
 
 /**
  * `rev-parse --verify --quiet <sha>^{commit}`. Exit 1 is git's answer for "no such commit"; `^{commit}` also accepts a tag object, so the
- * printed sha must be the approved one. Any other ending says nothing about the commit. `choom` and `prlimit` also exit 1 when they
- * cannot start git, and this is the first child of a run: a command that needs no object tells the two apart.
+ * printed sha must be the approved one. Any other ending says nothing about the commit. This is the first child of a run, so a launcher
+ * that cannot start git shows here: `choom` and `prlimit` exit 126 or 127 when they cannot run the next program, and 1 when they fail
+ * themselves. For that 1 a command that needs no object tells them apart from git.
  */
 async function assertCommit(git: PreparationGit, gitDir: string, sha: string): Promise<void> {
   const r = await git.read(gitDir, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]);
   if (r.ending.ok && r.stdout.trim() === sha) return;
-  if (!r.ending.ok && r.ending.code === 1 && !(await git.read(gitDir, ["cat-file", "--batch-check"])).ending.ok) {
-    throw new ApprovedPushRefusal("setup_failed", "launcher");
+  if (!r.ending.ok) {
+    const { code, word } = r.ending;
+    if (word === "spawn" || code === 126 || code === 127) throw new ApprovedPushRefusal("setup_failed", `launcher:${word}`);
+    if (code === 1) {
+      const { ending } = await git.read(gitDir, ["cat-file", "--batch-check"]);
+      if (!ending.ok) throw new ApprovedPushRefusal("setup_failed", `launcher:${ending.word}`);
+    }
   }
   if (r.ending.ok || r.ending.code === 1) throw new ApprovedPushRefusal("commit_absent");
   throw new ApprovedPushRefusal("object_import_failed", `commit:${r.ending.word}`);

@@ -194,23 +194,48 @@ describe("the timer", () => {
   });
 });
 
+test("a directory that its run removed after the listing is no failure", async () => {
+  const all = [seed(`run-${WS}-${RUN(1)}`, 31), seed(`run-${WS}-${RUN(2)}`, 31)];
+  h.removal = async () => {
+    for (const dir of all) rmSync(dir, { recursive: true, force: true });
+  };
+  await runApprovedPushReaperOnce();
+  expect(h.removals).toHaveLength(1);
+  expect(lines.join("")).toContain("removed=1 errors=0 ");
+  expect(h.report).not.toHaveBeenCalled();
+});
+
 describe("shutdown", () => {
   test("waits for a run that is ending, and removes the directory of one that does not settle in time", async () => {
     const ending = beginApprovedPushRun({ userId: "u1", conversationId: "c1", workspaceId: WS });
     const stuck = beginApprovedPushRun({ userId: "u2", conversationId: "c2", workspaceId: WS.replace("ab", "ac") });
     stuck.markPushStarted();
     const dir = seed(`run-${stuck.workspaceId}-${stuck.id}`, 0);
-    ending.signal.addEventListener("abort", () => ending.finish());
-    beginApprovedPushShutdown();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    ending.signal.addEventListener("abort", () => setTimeout(() => ending.finish(), 20));
+    beginApprovedPushShutdown();
     const done = finishApprovedPushShutdown(400);
     await vi.advanceTimersByTimeAsync(399);
-    expect(h.removals).toEqual([]); // it still waits for the other run
+    expect(h.removals).toEqual([]); // one run has ended, and it still waits for the other
     await vi.advanceTimersByTimeAsync(1);
     expect(h.removals).toEqual([dir]);
     vi.useRealTimers();
     await done;
     expect(existsSync(dir)).toBe(false);
+  });
+
+  test("returns as soon as the last run has ended", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const run = beginApprovedPushRun({ userId: "u1", conversationId: "c1", workspaceId: WS });
+    run.signal.addEventListener("abort", () => setTimeout(() => run.finish(), 20));
+    beginApprovedPushShutdown();
+    let done = false;
+    const p = finishApprovedPushShutdown(400).then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(19);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toBe(true);
+    await p;
   });
 
   test("returns at once without a run", async () => {

@@ -633,6 +633,18 @@ describe("census: gitWithInstallationAuth calls, push-verb tokens and the KB pul
     const own = stripComments(readFileSync(join(APP, "server/push-branch.ts"), "utf8"));
     expect(own.match(/\bpushBranch\b/g)).toHaveLength(1);
     expect(own).toMatch(/^export async function pushBranch\(/m);
+    const exported = [...own.matchAll(/^export (?:async )?(?:const|class|function|interface|type) (\w+)/gm)].map((m) => m[1]);
+    expect(exported.sort()).toEqual([
+      "ApprovedCommitUnavailableError",
+      "ApprovedPushContext",
+      "ApprovedPushNotStartedError",
+      "PROTECTED_BRANCHES",
+      "PushBranchOptions",
+      "PushResult",
+      "pushBranch",
+      "rejectProtectedBranch",
+    ]);
+    expect(own.match(/\bexport\b/g), "an export in another form").toHaveLength(exported.length);
   });
 
   test("no non-test file outside server/ can reach gitWithInstallationAuth (D19(2))", () => {

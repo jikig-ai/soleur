@@ -214,11 +214,20 @@ describe.skipIf(!HAS_PROC_FD)("preparation of the private store", () => {
   });
   test("exit 1 of a launcher that never starts git is not `absent`", async () => {
     Object.assign(script, { "rev-parse": { code: 1 }, "cat-file": { code: 1 } });
-    expect(await refusal()).toBe("setup_failed/launcher");
+    expect(await refusal()).toBe("setup_failed/launcher:1");
     expect(calls.map((c) => [c.cmd, c.dir, c.stdin])).toEqual([
       [CHOOM_BIN, "stage.git", ""],
       [CHOOM_BIN, "stage.git", ""],
     ]);
+  });
+  test.each([
+    ["choom is missing", { error: true }, "spawn"],
+    ["the next program is missing", { code: 127 }, "127"],
+    ["the next program may not run", { code: 126 }, "126"],
+  ])("a launcher that cannot start git (%s) is a problem of the server, not of the workspace", async (_n, exit, word) => {
+    script["rev-parse"] = exit;
+    expect(await refusal()).toBe(`setup_failed/launcher:${word}`);
+    expect(calls).toHaveLength(1);
   });
   test("a sha that resolves to another commit is commit_absent", async () => {
     script["rev-parse"] = { stdout: `${S1}\n` };
@@ -426,13 +435,14 @@ describe.skipIf(!HAS_PROC_FD)("preparation of the private store", () => {
       if (!/\.(?:tsx?|mts|mjs)$/.test(f)) continue;
       const src = readFileSync(join(dir, f), "utf8");
       if (!src.includes("SEALED_PUSH_STORE_BRAND")) continue; // stripping every file is what takes the time
-      const n = (stripComments(src).match(/\[SEALED_PUSH_STORE_BRAND\]/g) ?? []).length;
-      if (stripComments(src).includes("SEALED_PUSH_STORE_BRAND")) named[f] = n;
+      const n = stripComments(src).match(/\bSEALED_PUSH_STORE_BRAND\b/g)?.length;
+      if (n) named[f] = n; // the bare name: an alias or another way to attach it counts too
     }
     // git-hardened-env.ts declares it, for the type and for the shape check; the one object that carries it is made in the store module.
-    expect(Object.keys(named).sort()).toEqual(["approved-push-store.ts", "git-hardened-env.ts"]);
-    expect(named["approved-push-store.ts"]).toBe(1);
-    expect(named["git-hardened-env.ts"]).toBe(2); // the field of the type, and the check that reads it: no second maker there either
+    expect(named).toEqual({
+      "approved-push-store.ts": 2, // the import and the one object
+      "git-hardened-env.ts": 3, // the declaration, the field of the type, and the check that reads it
+    });
   });
 
   test("the push root lies under a root the agent's sandbox is denied, with the variable set and unset, and a file tool cannot reach a run", () => {
