@@ -237,6 +237,40 @@ describe("decide() never rejects", () => {
     );
     expect(v).toMatchObject({ outcome: "deny", reason: "body-too-large" });
   });
+
+  // #13872 (CLO L10): a REST write the transport already cut never reaches classify, so step 3 names the card's own cap.
+  describe("a REST write whose body the transport cut or that is over the cap", () => {
+    const restWrite = (bytes: Uint8Array, complete: boolean, over: Record<string, unknown> = {}) => ({
+      ...request(() => Promise.resolve({ bytes, complete })),
+      host: "api.github.com",
+      method: "POST",
+      requestTarget: "/repos/acme/widgets/issues/7/comments",
+      ...over,
+    });
+    const run = async (req: ReturnType<typeof restWrite>) => {
+      const d = deps();
+      const v = await createInterceptor(d, session, { connect: false, sni: false, duplicateHeaders: false }).decide(req as never);
+      return { v, logged: d.refused.mock.calls[0][0] as Record<string, unknown> };
+    };
+    it.each([
+      ["over the 3 MiB transport cap", VEND_BODY_CAP_BYTES + 1, true],
+      ["cut at the transport cap", VEND_BODY_CAP_BYTES, false],
+      ["cut just past 64 KiB", 65_537, false],
+    ])("%s is body-over-card-cap", async (_n, size, complete) => {
+      const { v, logged } = await run(restWrite(new Uint8Array(size), complete));
+      expect(v).toMatchObject({ outcome: "deny", reason: "body-too-large", subreason: "body-over-card-cap" });
+      expect(logged).toMatchObject({ reason: "body-too-large", subreason: "body-over-card-cap" });
+    });
+    it.each([
+      ["a small body that could not be read", 65_536, false, {}],
+      ["another POST on the API host", VEND_BODY_CAP_BYTES + 1, true, { requestTarget: "/repos/acme/widgets/issues" }],
+      ["a push", VEND_BODY_CAP_BYTES + 1, true, { host: "github.com", headers: [["Host", "github.com"]], requestTarget: "/acme/widgets.git/git-receive-pack" }],
+    ])("%s keeps no subreason", async (_n, size, complete, over) => {
+      const { v, logged } = await run(restWrite(new Uint8Array(size), complete, over));
+      expect(v).toMatchObject({ outcome: "deny", reason: "body-too-large" });
+      expect(logged.subreason ?? null).toBeNull();
+    });
+  });
 });
 
 // CTO 2026-12-11 (AC-B4, Phase 10): the gate's flag and web-access re-reads each have a 5 s core deadline. The injector sets no
@@ -418,7 +452,8 @@ describe("the fast_forward cache (AC-B21; review #13848 userimpact F-UI-4, perf 
 });
 
 describe("the create's answers and the core's internal refusals are told apart (review #13848 obs P2-3, P2-4; pattern F-p2)", () => {
-  const PR_BODY = new Uint8Array(Buffer.from('{"title":"Synthesized"}'));
+  const PR_TEXT = '{"title":"Synthesized","head":"feat/x","base":"main"}';
+  const PR_BODY = new Uint8Array(Buffer.from(PR_TEXT));
   const restWrite: RequestSpec = {
     method: "POST",
     host: "api.github.com",
@@ -448,6 +483,7 @@ describe("the create's answers and the core's internal refusals are told apart (
       path: "/repos/acme/widgets/pulls",
       query: "",
       body_sha256: createHash("sha256").update(PR_BODY).digest("hex"),
+      body: PR_TEXT,
     });
     const hash = computeActionHashWithKey({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: BINDING.workspaceId, conversationId: BINDING.conversationId, action }, KEY);
     const row = {
@@ -563,7 +599,7 @@ describe("textCtx.read follows the method on every refusal (#13871, CTO G3)", ()
 
   it("a pending reply's context carries read too (a POST write: false)", async () => {
     const { d } = writeDeps();
-    const body = new Uint8Array(Buffer.from('{"title":"Synthesized"}'));
+    const body = new Uint8Array(Buffer.from('{"title":"Synthesized","head":"feat/x","base":"main"}'));
     const v = await createInterceptor(d, SESSION, CAPS).decide(
       asRequest({ ...spec("POST", "api.github.com", "/repos/acme/widgets/pulls", [["Content-Type", "application/json"], ["Content-Length", String(body.length)]]), body }),
     );
@@ -599,7 +635,8 @@ describe("Guard 7: one revocation budget per request, and the worst-case decisio
   const hang = <T,>() => new Promise<T>(() => {});
   /** A dep that answers `v` `ms` after it is called. */
   const after = <T,>(ms: number, v: T) => () => new Promise<T>((r) => setTimeout(() => r(v), ms));
-  const PR_BODY = new Uint8Array(Buffer.from('{"title":"Synthesized Guard 7"}'));
+  const PR_TEXT = '{"title":"Synthesized Guard 7","head":"feat/x","base":"main"}';
+  const PR_BODY = new Uint8Array(Buffer.from(PR_TEXT));
   const restWrite: RequestSpec = {
     method: "POST",
     host: "api.github.com",
@@ -618,6 +655,7 @@ describe("Guard 7: one revocation budget per request, and the worst-case decisio
       path: "/repos/acme/widgets/pulls",
       query: "",
       body_sha256: createHash("sha256").update(PR_BODY).digest("hex"),
+      body: PR_TEXT,
     });
     const hash = computeActionHashWithKey({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: BINDING.workspaceId, conversationId: BINDING.conversationId, action }, KEY);
     const row = {

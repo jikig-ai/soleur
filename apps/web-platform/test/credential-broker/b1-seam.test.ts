@@ -161,7 +161,7 @@ describe("the production seam delegates to b1-store with closed refusal conditio
       workspaceId: WS,
       requesterUserId: USER,
       repositories: ["acme/widgets"],
-      expectedNoticeVersion: "b11-v1",
+      expectedNoticeVersion: "b11-v2",
     });
   });
 

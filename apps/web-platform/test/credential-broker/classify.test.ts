@@ -2,7 +2,7 @@
 // repositories, shas and packs only.
 import { createHash } from "node:crypto";
 import { deflateRawSync, gzipSync } from "node:zlib";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   bindHost,
@@ -450,6 +450,7 @@ describe("classifyRequest: reads (rows 1, 24, 37, 43)", () => {
 
 describe("classifyRequest: REST writes (AC-B14, rows 2, 18, 37)", () => {
   const BODY = enc('{"title":"t","head":"feat","base":"main"}');
+  const COMMENT = enc('{"body":"hello"}');
   const write = (over: Partial<ClassifyInput> = {}) => classify({ method: "POST", requestTarget: "/repos/acme/widgets/pulls", headers: JSON_CT, body: BODY, ...over });
 
   it("an allowlisted endpoint with one application/json is a rest write with its canonical fields", () => {
@@ -464,15 +465,17 @@ describe("classifyRequest: REST writes (AC-B14, rows 2, 18, 37)", () => {
         path: "/repos/acme/widgets/pulls",
         query: "",
         body_sha256: createHash("sha256").update(BODY).digest("hex"),
+        body: '{"title":"t","head":"feat","base":"main"}',
       },
     });
-    expect(write({ requestTarget: "/repos/acme/widgets/issues/42/comments" })).toMatchObject({ class: "rest", fields: { path: "/repos/acme/widgets/issues/42/comments" } });
+    expect(write({ requestTarget: "/repos/acme/widgets/issues/42/comments", body: COMMENT })).toMatchObject({ class: "rest", fields: { path: "/repos/acme/widgets/issues/42/comments" } });
   });
 
   it.each([
     ["application/json; charset=utf-8"],
     ["Application/JSON"],
     ["application/json;charset=\"utf-8\""],
+    ["application/json \t; \tCharset=UTF-8"],
   ])("Content-Type %j is accepted", (ct) => {
     expect(write({ headers: [["Content-Type", ct]] })).toMatchObject({ outcome: "write", class: "rest" });
   });
@@ -486,8 +489,57 @@ describe("classifyRequest: REST writes (AC-B14, rows 2, 18, 37)", () => {
     ["vendor json", [["Content-Type", "application/vnd.github+json"]]],
     ["json with another charset", [["Content-Type", "application/json; charset=latin1"]]],
     ["json suffix", [["Content-Type", "application/jsonx"]]],
+    // #13872 (CTO T27): exactly the header and the value the card's content was read under; nothing another reader could fold.
+    ["one underscore spelling", [["Content_Type", "application/json"]]],
+    ["a name with a trailing space", [["Content-Type ", "application/json"]]],
+    ["an unbalanced charset quote", [["Content-Type", 'application/json; charset="utf-8']]],
+    ["a vertical tab before the parameter", [["Content-Type", "application/json\u000b;charset=utf-8"]]],
+    ["a no-break space at the end", [["Content-Type", "application/json\u00a0"]]],
+    ["a second parameter", [["Content-Type", "application/json; charset=utf-8; boundary=x"]]],
   ] as Array<[string, Headers]>)("Content-Type %s is content-type", (_n, headers) => {
     expect(write({ headers })).toEqual({ ...deny("invalid-action", "content-type"), class: "rest" });
+  });
+
+  // #13872: only a body the Owner's card can show whole is a write.
+  const padded = (bytes: number) => enc(`{"body":"${"a".repeat(bytes - 11)}"}`);
+  const commentWrite = (body: Uint8Array) => write({ requestTarget: "/repos/acme/widgets/issues/42/comments", body });
+
+  it("a body of exactly 64 KiB is a write that carries its exact text; one byte more is body-over-card-cap, unparsed", () => {
+    const at = padded(65_536);
+    expect(at.length).toBe(65_536);
+    const out = commentWrite(at);
+    expect(out).toMatchObject({ outcome: "write", class: "rest", bodyBytes: 65_536 });
+    expect(out.outcome === "write" && out.class === "rest" ? out.fields.body : null).toBe(new TextDecoder().decode(at));
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      expect(commentWrite(padded(65_537))).toEqual({ ...deny("body-too-large", "body-over-card-cap"), class: "rest" });
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("the cap counts bytes, not characters", () => {
+    const body = new TextEncoder().encode(`{"body":"${"é".repeat(32_763)}"}`);
+    expect(body.length).toBe(65_537);
+    expect(commentWrite(body)).toEqual({ ...deny("body-too-large", "body-over-card-cap"), class: "rest" });
+  });
+
+  it.each([
+    ["an empty body", enc("")],
+    ["not JSON", enc("title=t")],
+    ["an array", enc("[]")],
+    ["a bad UTF-8 byte inside a string", new Uint8Array([...enc('{"body":"a'), 0xff, ...enc('"}')])],
+    ["a byte order mark", new Uint8Array([0xef, 0xbb, 0xbf, ...enc('{"body":"a"}')])],
+    ["a member sent twice", enc('{"body":"a","body":"b"}')],
+    ["an unknown member", enc('{"body":"a","labels":["x"]}')],
+    ["a pull request body on a comment", BODY],
+  ])("%s is body-not-showable", (_n, body) => {
+    expect(commentWrite(body)).toEqual({ ...deny("invalid-action", "body-not-showable"), class: "rest" });
+  });
+
+  it("a comment body on a pull request is body-not-showable", () => {
+    expect(write({ body: COMMENT })).toEqual({ ...deny("invalid-action", "body-not-showable"), class: "rest" });
   });
 
   it.each([["gzip"], ["identity, gzip"], ["br"], ["x-gzip"]])("Content-Encoding %j on a REST write is encoding", (ce) => {
@@ -513,7 +565,7 @@ describe("classifyRequest: REST writes (AC-B14, rows 2, 18, 37)", () => {
   // Review of #13848 (quality P2-b, CTO R5): the owner and repo segments are matched and hashed lowercased; the repository field
   // and the empty query are unchanged. (The forwarded request-target is the carrier's, never rewritten: conformance row 48a.)
   it("a mixed-case owner/repo write is a write whose hashed path lowercases only those two segments", () => {
-    const out = write({ requestTarget: "/repos/Acme/Widgets/issues/7/comments" });
+    const out = write({ requestTarget: "/repos/Acme/Widgets/issues/7/comments", body: COMMENT });
     expect(out).toMatchObject({ outcome: "write", class: "rest", repository: "acme/widgets" });
     expect(out.outcome === "write" && out.class === "rest" ? out.fields : null).toMatchObject({ path: "/repos/acme/widgets/issues/7/comments", query: "", repository: "acme/widgets" });
   });

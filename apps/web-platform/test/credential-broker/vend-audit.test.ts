@@ -151,6 +151,8 @@ describe("the PR-3b1 widening of the closed sets", () => {
     "too-many-updates", "push-option", "receive-pack",
     // #11637 PR-3b2 (#13871, CTO G1): a request naming no repository, told apart from outside-allowlist.
     "no-repository",
+    "body-over-card-cap",
+    "body-not-showable",
   ];
 
   it("exports exactly the interceptor's subreasons", () => {

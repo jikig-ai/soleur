@@ -19,6 +19,7 @@ import { parseWSMessage } from "@/lib/ws-zod-schemas";
 import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
 import { renderApprovalView } from "@/server/approval/render";
 import { SAMPLES } from "./fixtures";
+import { restVend } from "../helpers/vend-rest-fixture";
 
 const ID = "00000000-0000-4000-8000-000000000006";
 const sorted = (a: readonly string[]) => [...a].sort();
@@ -204,7 +205,7 @@ describe("approval_request wire: the credential vend view", () => {
     }),
   );
   const rest = renderApprovalView(
-    canonicalizeVendAction("rest", "api.github.com", { method: "POST", repository: "o/r", path: "/repos/o/r/issues/1/comments", query: "", body_sha256: "c".repeat(64) }),
+    canonicalizeVendAction("rest", "api.github.com", restVend({ repository: "o/r" }).fields),
   );
 
   test("a git-push and a REST vend view parse", () => {

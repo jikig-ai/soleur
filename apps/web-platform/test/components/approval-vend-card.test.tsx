@@ -10,6 +10,7 @@ import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/ca
 import { renderApprovalView } from "@/server/approval/render";
 import { VEND_CARD_COPY, formatExpiryDateTimeTz } from "@/lib/approval-copy";
 import { SAMPLES, TOOLS } from "../approval/fixtures";
+import { restVend } from "../helpers/vend-rest-fixture";
 
 const APPROVAL_ID = "00000000-0000-4000-8000-000000000006";
 const NOW = Date.parse("2026-10-28T10:00:00Z");
@@ -30,14 +31,7 @@ const push = (over: Record<string, unknown> = {}) =>
   );
 const rest = (over: Record<string, unknown> = {}) =>
   renderApprovalView(
-    canonicalizeVendAction("rest", "api.github.com", {
-      method: "POST",
-      repository: "example-org/site",
-      path: "/repos/example-org/site/pulls",
-      query: "",
-      body_sha256: "9c".repeat(32),
-      ...over,
-    }),
+    canonicalizeVendAction("rest", "api.github.com", { ...restVend({ endpoint: "pull-request", repository: "example-org/site" }).fields, ...over }),
   );
 
 function props(over: Partial<ApprovalRequestCardProps> = {}): ApprovalRequestCardProps {

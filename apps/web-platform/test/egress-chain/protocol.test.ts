@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { APPROVAL_STATUSES } from "@/server/approval/service";
+import { VEND_REST_BODY_CAP_BYTES } from "@/server/approval/vend-rest-body";
 import { VEND_AUDIT_KEYS, VEND_FLAG_SUBREASONS, VEND_SUBREASONS } from "@/server/credential-broker/vend-audit-keys";
 import {
   CHANNEL_APPROVAL_STATUSES,
@@ -186,6 +187,10 @@ describe("frames", () => {
     expect(() =>
       encodeFrame({ v, type: "createVend", id: 1, request: { kind: "rest", host: "api.github.com", fields: { blob: "y".repeat(MAX_FRAME_BYTES) }, bodyBytes: 1 } }),
     ).toThrow(ChannelProtocolError);
+  });
+
+  it("a REST body at the card's cap always fits: JSON in a JSON frame at most doubles (#13872)", () => {
+    expect(2 * VEND_REST_BODY_CAP_BYTES + 8 * 1024).toBeLessThanOrEqual(MAX_FRAME_BYTES);
   });
 });
 

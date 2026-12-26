@@ -106,7 +106,7 @@ export const CHANNEL_SUBREASONS = Object.freeze([
   ...(["key-unavailable", "method-mismatch", "list-failed", "list-timeout", "consume-timeout", "create-timeout", "requester-mismatch", "bad_payload", "create-mismatch"] as const),
   ...(["22023", "42501", "P0001"] as const).map((c) => `create-refused:${c}` as const),
   ...(["host-mismatch", "host-spelling", "method-override", "content-type", "encoding", "outside-allowlist", "flag-off", "web-off", "placeholder-position", "framing", "request-target"] as const),
-  ...(["web-read-failed", "body-shape", "pending-no-id", "create-outcome", "exception", "hash-divergence", "stand-in", "too-many-updates", "push-option", "receive-pack", "no-repository"] as const),
+  ...(["web-read-failed", "body-shape", "pending-no-id", "create-outcome", "exception", "hash-divergence", "stand-in", "too-many-updates", "push-option", "receive-pack", "no-repository", "body-over-card-cap", "body-not-showable"] as const),
   ...RPC_CODES.flatMap((c) => [`list-failed:${c}` as const, `rpc_error:${c}` as const]),
 ] as const satisfies readonly CreateSubreason[]);
 

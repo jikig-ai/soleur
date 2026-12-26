@@ -15,16 +15,17 @@ import {
   canonicalizeAction,
   canonicalizeVendAction,
   handlerArgsKey,
+  isVendRestEndpoint,
   VEND_REST_ENDPOINTS,
   type VendCanonicalAction,
 } from "@/server/approval/canonical";
 import { computeActionHash } from "@/server/approval/hash-key";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { CONVERSATION_ID, SHA40, TOOLS, WORKSPACE_ID } from "./fixtures";
+import { COMMENT_BODY_TEXT, restVend } from "../helpers/vend-rest-fixture";
 
 const ZERO40 = "0".repeat(40);
 const SHA40_B = "b82d4f3b82d4f3b82d4f3b82d4f3b82d4f3b82d4";
-const BODY_SHA = "3f".repeat(32);
 
 const gitPush = () => ({
   repository: "example-org/example-repo",
@@ -32,12 +33,11 @@ const gitPush = () => ({
   capabilities: ["report-status", "side-band-64k"],
   push_options: [] as string[],
 });
-const rest = () => ({
-  method: "POST",
-  repository: "example-org/example-repo",
-  path: "/repos/example-org/example-repo/pulls",
-  query: "",
-  body_sha256: BODY_SHA,
+const rest = () => restVend({ endpoint: "pull-request" }).fields;
+/** The `rest` fields for a path, with the body its endpoint takes, so only the path can be what refuses (#13872). */
+const restAt = (path: string, repository = "example-org/example-repo") => ({
+  ...restVend({ endpoint: path.includes("comments") ? "issue-comment" : "pull-request", repository }).fields,
+  path,
 });
 const P = "/repos/example-org/example-repo";
 
@@ -69,10 +69,10 @@ describe("canonicalizeVendAction: the two vend kinds", () => {
     expect(a.fields).toEqual({ kind: "git-push", host: "github.com", ...gitPush() });
   });
 
-  it("rest builds the action with method, host, repository, path, query and body_sha256 (no body field)", () => {
+  it("rest builds the action with method, host, repository, path, query, body_sha256 and the exact body text (#13872)", () => {
     const a = canonicalizeVendAction("rest", "api.github.com", rest());
     expect(a.fields).toEqual({ kind: "rest", host: "api.github.com", ...rest() });
-    expect(Object.keys(a.fields)).not.toContain("body");
+    expect(a.fields.body).toBe(restVend({ endpoint: "pull-request" }).bytes.toString("utf8"));
   });
 
   it.each([
@@ -93,7 +93,7 @@ describe("canonicalizeVendAction: the two vend kinds", () => {
     expect(canonicalizeVendAction("git-push", "github.com", f).fields.updates).toHaveLength(100);
     const repository = `${"o".repeat(39)}/${"r".repeat(100)}`;
     const path = `/repos/${repository}/issues/9999999999/comments`;
-    expect(canonicalizeVendAction("rest", "api.github.com", { ...rest(), repository, path }).fields.path).toBe(path);
+    expect(canonicalizeVendAction("rest", "api.github.com", restAt(path, repository)).fields.path).toBe(path);
   });
 
   it("an all-zero old or new sha (create / delete) and a 64-hex sha are accepted", () => {
@@ -140,15 +140,18 @@ describe("canonicalizeVendAction: every field mutation flips the hash", () => {
     expect(hashOf(build())).not.toBe(base);
   });
 
-  // method, host and query each have one accepted value (CTO F52), so they have no mutation.
+  // method, host and query each have one accepted value (CTO F52), so they have no mutation. `body` and `body_sha256` change
+  // together or the action is refused (#13872). A comment's path needs a comment's body, so it is compared with its own base.
+  const commentBase = hashOf(canonicalizeVendAction("rest", "api.github.com", restAt(`${P}/issues/1/comments`)));
   const restMutations: Array<[string, () => VendCanonicalAction]> = [
-    ["repository", () => canonicalizeVendAction("rest", "api.github.com", { ...rest(), repository: "example-org/other-repo", path: "/repos/example-org/other-repo/pulls" })],
-    ["path", () => canonicalizeVendAction("rest", "api.github.com", { ...rest(), path: `${P}/issues/1/comments` })],
-    ["path: the issue number", () => canonicalizeVendAction("rest", "api.github.com", { ...rest(), path: `${P}/issues/2/comments` })],
-    ["body_sha256", () => canonicalizeVendAction("rest", "api.github.com", { ...rest(), body_sha256: "4a".repeat(32) })],
+    ["repository", () => canonicalizeVendAction("rest", "api.github.com", restVend({ endpoint: "pull-request", repository: "example-org/other-repo" }).fields)],
+    ["path", () => canonicalizeVendAction("rest", "api.github.com", restAt(`${P}/issues/1/comments`))],
+    ["path: the issue number", () => canonicalizeVendAction("rest", "api.github.com", restAt(`${P}/issues/2/comments`))],
+    ["body and body_sha256", () => canonicalizeVendAction("rest", "api.github.com", restVend({ endpoint: "pull-request", bodyText: rest().body.replace("Fix", "fix") }).fields)],
   ];
   it.each(restMutations)("rest: %s", (_name, build) => {
     expect(hashOf(build())).not.toBe(restBase);
+    if (_name === "path: the issue number") expect(hashOf(build())).not.toBe(commentBase);
   });
 
   it("the same action hashes the same (determinism control, so the flips above are not noise)", () => {
@@ -189,7 +192,7 @@ describe("canonicalizeVendAction: refusals (ApprovalCanonicalError only)", () =>
   // CTO F52: POST is the only method, on both endpoints.
   it.each(["PUT", "PATCH", "DELETE"])("rest: the method %s throws", (method) => {
     for (const path of [`${P}/pulls`, `${P}/issues/1/comments`]) {
-      expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...rest(), method, path }), "invalid_input");
+      expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...restAt(path), method }), "invalid_input");
     }
   });
 
@@ -203,9 +206,60 @@ describe("canonicalizeVendAction: refusals (ApprovalCanonicalError only)", () =>
     }
   });
 
-  it("a body field throws in both kinds (only body_sha256 binds the body)", () => {
-    expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...rest(), body: "{\"title\":\"x\"}" }), "invalid_input");
+  it("a body field is required on rest and throws on git-push (#13872)", () => {
+    const { body: _b, ...noBody } = rest();
+    expectCode(() => canonicalizeVendAction("rest", "api.github.com", noBody), "invalid_input");
+    for (const body of [undefined, null, 7, { title: "x" }]) expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...rest(), body }), "invalid_input");
     expectCode(() => canonicalizeVendAction("git-push", "github.com", { ...gitPush(), body: "pack" }), "invalid_input");
+  });
+
+  // #13872: each row breaks exactly one rule. The sha256 always matches the text except in the first two, so nothing else refuses.
+  describe("rest: the shown body is the bound body", () => {
+    const comment = (bodyText: string) => () => canonicalizeVendAction("rest", "api.github.com", restVend({ bodyText }).fields);
+
+    it("a valid body under another body's fingerprint throws", () => {
+      const other = restVend({ endpoint: "pull-request", bodyText: '{"title":"Other","head":"feat/login","base":"main"}' }).fields;
+      expect(canonicalizeVendAction("rest", "api.github.com", other).fields.body).toBe(other.body);
+      expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...rest(), body: other.body }), "invalid_input");
+    });
+    it("one changed character throws", () => {
+      expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...rest(), body: rest().body.replace("login form", "Login form") }), "invalid_input");
+    });
+    it.each([
+      ["a member the card has no row for", '{"body":"a","labels":"x"}'],
+      ["a member sent twice", '{"body":"shown","body":"sent"}'],
+      ["a member sent twice under an escaped spelling", '{"body":"shown","\\u0062ody":"sent"}'],
+      ["a U+0000 escape", '{"body":"a\\u0000b"}'],
+      ["an unpaired surrogate escape", '{"body":"a\\ud800b"}'],
+      ["text that is not JSON", "hello"],
+      ["a missing required member", "{}"],
+    ])("%s throws, although its fingerprint is right", (_n, bodyText) => {
+      expectCode(comment(bodyText), "invalid_input");
+    });
+    it("a comment body on the pull request endpoint throws", () => {
+      expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...rest(), ...pick(restVend({ bodyText: COMMENT_BODY_TEXT }).fields) }), "invalid_input");
+    });
+    it("the cap is 65,536 bytes, not characters; over it nothing is parsed", () => {
+      const at = `{"body":"${"a".repeat(65_525)}"}`;
+      expect(comment(at)().fields.body).toBe(at);
+      const over = `{"body":"${"\u00e9".repeat(32_763)}"}`;
+      expect(over.length).toBeLessThan(65_536);
+      expect(Buffer.byteLength(over)).toBe(65_537);
+      const parse = vi.spyOn(JSON, "parse");
+      try {
+        expectCode(comment(over), "invalid_input");
+        expect(parse).not.toHaveBeenCalled();
+      } finally {
+        parse.mockRestore();
+      }
+    });
+    it("the same members with other white space are another action (T29)", () => {
+      const a = comment('{"body":"a"}')();
+      const b = comment('{"body": "a"}')();
+      vi.stubEnv("SENTRY_USERID_PEPPER", "synthesized-pepper-not-a-secret");
+      expect(hashOf(a)).not.toBe(hashOf(b));
+    });
+    const pick = ({ body, body_sha256 }: { body: string; body_sha256: string }) => ({ body, body_sha256 });
   });
 
   it("missing fields, an empty update list, a bad sha, a bad body_sha256 and a non-object throw", () => {
@@ -214,8 +268,8 @@ describe("canonicalizeVendAction: refusals (ApprovalCanonicalError only)", () =>
     expectCode(() => canonicalizeVendAction("git-push", "github.com", { ...gitPush(), updates: [] }), "invalid_input");
     expectCode(() => canonicalizeVendAction("git-push", "github.com", { ...gitPush(), updates: [{ ref: "refs/heads/x", old: "abc", new: SHA40 }] }), "invalid_input");
     expectCode(() => canonicalizeVendAction("git-push", "github.com", { ...gitPush(), updates: [{ ref: "refs/heads/x", old: ZERO40, new: SHA40.toUpperCase() }] }), "invalid_input");
-    expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...rest(), body_sha256: BODY_SHA.toUpperCase() }), "invalid_input");
-    expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...rest(), body_sha256: "3f".repeat(31) }), "invalid_input");
+    expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...rest(), body_sha256: rest().body_sha256.toUpperCase() }), "invalid_input");
+    expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...rest(), body_sha256: rest().body_sha256.slice(2) }), "invalid_input");
     for (const bad of [null, undefined, "x", 1, [gitPush()]]) {
       expectCode(() => canonicalizeVendAction("git-push", "github.com", bad), "invalid_input");
     }
@@ -264,17 +318,19 @@ describe("canonicalizeVendAction: refusals (ApprovalCanonicalError only)", () =>
     ["an absolute URL", `https://api.github.com${P}/pulls`],
     ["empty", ""],
   ])("rest: a path that is %s throws", (_n, path) => {
-    expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...rest(), path }), "invalid_input");
+    expectCode(() => canonicalizeVendAction("rest", "api.github.com", restAt(path)), "invalid_input");
+    // Asked directly too: past a widened matcher the body rule could still refuse, and hide it.
+    expect(isVendRestEndpoint("POST", path, "example-org/example-repo")).toBe(false);
   });
 
   it("rest: a path that is a dotted repository with the dot swapped throws (the repository is matched literally)", () => {
-    const dotted = { ...rest(), repository: "example-org/web.app", path: "/repos/example-org/web.app/pulls" };
+    const dotted = restVend({ endpoint: "pull-request", repository: "example-org/web.app" }).fields;
     expect(canonicalizeVendAction("rest", "api.github.com", dotted).fields.path).toBe("/repos/example-org/web.app/pulls");
     expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...dotted, path: "/repos/example-org/webxapp/pulls" }), "invalid_input");
   });
 
   it.each([`${P}/pulls`, `${P}/issues/1/comments`, `${P}/issues/42/comments`, `${P}/issues/9999999999/comments`])("rest: must-pass endpoint %s", (path) => {
-    expect(canonicalizeVendAction("rest", "api.github.com", { ...rest(), path }).fields.path).toBe(path);
+    expect(canonicalizeVendAction("rest", "api.github.com", restAt(path)).fields.path).toBe(path);
   });
 
   it.each(["Example-Org/example-repo", "example-org", "example-org/", "/example-repo", "example-org/..", "example-org/.", "example-org/a/b", "-org/repo", "example-org/a b", `example-org/${"r".repeat(101)}`])(
@@ -382,10 +438,10 @@ describe("computeActionHash over a vend action", () => {
 
   it("two actions whose text differs at equal length hash differently", () => {
     const push = (ref: string) => canonicalizeVendAction("git-push", "github.com", { ...gitPush(), updates: [{ ref, old: ZERO40, new: SHA40 }] });
-    const restAt = (path: string) => canonicalizeVendAction("rest", "api.github.com", { ...rest(), path });
+    const comment = (path: string) => canonicalizeVendAction("rest", "api.github.com", restAt(path));
     for (const [a, b] of [
       [push("refs/heads/feature-x"), push("refs/heads/feature-y")],
-      [restAt(`${P}/issues/1/comments`), restAt(`${P}/issues/2/comments`)],
+      [comment(`${P}/issues/1/comments`), comment(`${P}/issues/2/comments`)],
     ]) {
       expect(canonicalJson(a).length).toBe(canonicalJson(b).length);
       expect(hashOf(a)).not.toBe(hashOf(b));

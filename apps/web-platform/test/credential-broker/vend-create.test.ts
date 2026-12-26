@@ -13,6 +13,7 @@ import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import type { ApprovalRpcClient, RpcResult } from "@/server/approval/service";
 import { createVendApprovalRequest, vendLiftsAt } from "@/server/credential-broker/vend-create";
 import { VEND_BODY_CAP_BYTES, VEND_CREATE_DEADLINE_MS } from "@/server/credential-broker/vend-limits";
+import { restVend } from "../helpers/vend-rest-fixture";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const B = { workspaceId: id(2), conversationId: id(3), requesterUserId: id(4) };
@@ -21,11 +22,12 @@ const PUSH = {
   host: "github.com",
   fields: { repository: "acme/widgets", updates: [{ ref: "refs/heads/feat", old: "a".repeat(40), new: "b".repeat(40), fast_forward: "yes" }], capabilities: ["report-status"], push_options: [] },
 };
+const REST_WRITE = restVend({ endpoint: "pull-request", repository: "acme/widgets" });
 const REST = {
   kind: "rest",
   host: "api.github.com",
-  fields: { method: "POST", repository: "acme/widgets", path: "/repos/acme/widgets/pulls", query: "", body_sha256: "c".repeat(64) },
-  bodyBytes: 120,
+  fields: REST_WRITE.fields,
+  bodyBytes: REST_WRITE.bodyBytes,
 };
 /** The injected action-hash key (CTO R4): the dispatcher passes `deriveApprovalHashKey()`, the hook its subkey. */
 const KEY = deriveApprovalHashKey("vend-create-test-" + "synthesized-pepper");

@@ -128,7 +128,7 @@ const apiRead = (o: Partial<ReqOpts> = {}): RequestSpec => req({ target: `/repos
 const restWrite = (o: Partial<ReqOpts> = {}): RequestSpec =>
   req({ method: "POST", target: PULLS, body: PR_BODY, ...o, headers: o.headers ?? [JSON_CT] });
 
-const restFields = (body: Uint8Array, repository = REPO, path = PULLS) => ({ method: "POST", repository, path, query: "", body_sha256: sha256Hex(body) });
+const restFields = (body: Uint8Array, repository = REPO, path = PULLS) => ({ method: "POST", repository, path, query: "", body_sha256: sha256Hex(body), body: Buffer.from(body).toString("utf8") });
 const restAction = (body: Uint8Array = PR_BODY): VendActionSpec => ({ kind: "rest", host: API, fields: restFields(body) });
 
 // The push: one commit on top of OLD, so the server-side walk is `yes` (F86). Fixed message and dates: the oids are stable.
@@ -347,9 +347,17 @@ const row = (id: string, title: string, requires: ConformanceRow["requires"], in
 const FLAG_OFF = { on: false, subreason: "off" } as const;
 const ON = { on: true } as const;
 
-// Bodies of exactly and just over the cap (rows 7a, 19).
+// Bodies of exactly and just over the 3 MiB transport cap (rows 50a, 7a).
 const AT_CAP = new Uint8Array(VEND_BODY_CAP_BYTES).fill(0x61);
 const OVER_CAP = new Uint8Array(VEND_BODY_CAP_BYTES + 1).fill(0x61);
+
+// A valid pull request body of exactly `bytes` bytes. The card's cap (#13872) is 64 KiB, written out here: rows 19 and 50b.
+const CARD_CAP_BYTES = 65_536;
+const prBodyOf = (bytes: number): Uint8Array => {
+  const [open, close] = ['{"title":"Synthesized change","head":"feature","base":"main","body":"', '"}'];
+  return utf8(`${open}${"a".repeat(bytes - open.length - close.length)}${close}`);
+};
+const AT_CARD_CAP = prBodyOf(CARD_CAP_BYTES);
 
 // Row 20: a push whose gzip body decodes past the cap (one update and a pack header, then filler).
 const OVER_CAP_PUSH = (() => {
@@ -364,8 +372,8 @@ const HEX_LETTER_PUSH = (() => {
 })();
 
 // Row 46: the hashed bytes, and different bytes a second read of the source would return.
-const ROW46_FIRST = utf8('{"title":"First read"}');
-const ROW46_SECOND = utf8('{"title":"Second read, different"}');
+const ROW46_FIRST = utf8('{"title":"First read","head":"feature","base":"main"}');
+const ROW46_SECOND = utf8('{"title":"Second read, different","head":"feature","base":"main"}');
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // The rows
@@ -381,8 +389,10 @@ const ROWS: ConformanceRow[] = [
     deny("graphql-refused", null, { rpc: GATE }),
   ]),
   row("6", "non-inject host (example.com)", [], one(req({ host: "example.com", target: "/" })), [baseline("passthrough")]),
-  row("7a", "body of the cap + 1 byte", [], one(restWrite({ body: OVER_CAP })), [deny("body-too-large", null)]),
-  row("7b", "body() reports complete = false", [], one(restWrite({ complete: false })), [deny("body-too-large", null)]),
+  row("7a", "body of the cap + 1 byte", [], one(restWrite({ body: OVER_CAP })), [deny("body-too-large", "body-over-card-cap")]),
+  // The wire harnesses carry an incomplete body as one cut at 3 MiB, which on a REST write names the card's cap (row 7a, #13872),
+  // so this row uses an address that is no REST write. A small REST body that cannot be read is pinned in intercept.test.ts.
+  row("7b", "body() reports complete = false", [], one(restWrite({ target: `/repos/${REPO}/issues`, complete: false })), [deny("body-too-large", null)]),
 
   // --- Push discovery and the receive-pack POST (AC-L7) ----------------------------------------------------------------------
   row("8", "discovery GET /{o}/{r}.git/info/refs?service=git-receive-pack", [], one(req({ host: GH, target: `/${REPO}.git/info/refs?service=git-receive-pack` })), [
@@ -553,7 +563,8 @@ const ROWS: ConformanceRow[] = [
   row("18c", "REST write with a comma-merged Content-Type", [], one(restWrite({ headers: [["Content-Type", "application/json, application/json"]] })), [deny("invalid-action", "content-type")]),
   row("18d", "REST write with a non-JSON Content-Type", [], one(restWrite({ headers: [["Content-Type", "text/plain"]] })), [deny("invalid-action", "content-type", { rpc: GATE })]),
 
-  row("19", "body of exactly the cap", [], one(restWrite({ body: AT_CAP })), [createdPending(1, restAction(AT_CAP))]),
+  // The cap of a REST write is the card's 64 KiB (#13872); rows 50a-50c are its refusals.
+  row("19", "body of exactly the cap", [], one(restWrite({ body: AT_CARD_CAP })), [createdPending(1, restAction(AT_CARD_CAP))]),
   // [CPO P1] Refused before classification, a push still reads as a push (the provisional kind), with the push's own text.
   row("19b", "a push whose body() reports complete = false", [], one(pushReq(pushBody(), { complete: false })), [deny("body-too-large", null, { host: GH, kind: "git-push", git: PUSH_UNPARSED })]),
   // [F97] The decoded-size check is class-keyed, in step 5 after the gate: "0 RPCs" is zero approval RPCs (list/consume/create).
@@ -1104,6 +1115,13 @@ const ROWS: ConformanceRow[] = [
       }),
     ]),
   ),
+
+  // --- A REST body the Owner's card cannot show whole (#13872): refused with no approval read, row or card ---------------------
+  row("50a", "a REST body of exactly the 3 MiB transport cap", [], one(restWrite({ body: AT_CAP })), [deny("body-too-large", "body-over-card-cap", { rpc: GATE })]),
+  row("50b", "a valid REST body one byte over the card's 64 KiB", [], one(restWrite({ body: prBodyOf(CARD_CAP_BYTES + 1) })), [deny("body-too-large", "body-over-card-cap", { rpc: GATE })]),
+  row("50c", "a REST body with a member sent twice", [], one(restWrite({ body: utf8('{"title":"Shown","title":"Sent","head":"feature","base":"main"}') })), [
+    deny("invalid-action", "body-not-showable", { rpc: GATE }),
+  ]),
 
   // --- body() consistency (F98) ------------------------------------------------------------------------------------------------
   row("46", "a body() source that would return different bytes on a second call", [], one(restWrite({ body: ROW46_FIRST, secondBody: ROW46_SECOND }), { rows: [{ status: "approved", action: restAction(ROW46_FIRST) }] }), [

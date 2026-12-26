@@ -20,7 +20,8 @@ import { createHash } from "node:crypto";
 import { crc32, inflateRawSync } from "node:zlib";
 import type { CarrierCapabilities, InterceptedRequest } from "./intercept-contract";
 import { decodePercent, INVISIBLE_CHARS, matchPolicy, normalizeHost, parseRequestTarget, type PolicyRoute, type RequestTarget } from "./egress-policy";
-import { VEND_PUSH_MAX_UPDATES } from "@/server/approval/canonical";
+import { VEND_PUSH_MAX_UPDATES, vendRestTemplate } from "@/server/approval/canonical";
+import { decodeVendRestBody, parseVendRestBody, VEND_REST_BODY_CAP_BYTES } from "@/server/approval/vend-rest-body";
 import { parseReceivePackRequest, type ReceivePackRequest } from "./receive-pack";
 import type { GithubInjectHost } from "./inject-hosts";
 import type { VEND_INTERCEPT_SUBREASONS, VendReason } from "./vend-audit-keys";
@@ -234,6 +235,8 @@ export interface RestFields {
   path: string;
   query: "";
   body_sha256: string;
+  /** The exact text of the request body (#13872): what the Owner's card shows and `body_sha256` names. */
+  body: string;
 }
 
 export type Classification =
@@ -255,7 +258,7 @@ export type Classification =
       outcome: "deny";
       class: AuditClass;
       reason: Extract<VendReason, "graphql-refused" | "not-allowlisted" | "unclassified" | "invalid-action" | "body-too-large">;
-      subreason?: Extract<InterceptSubreason, "outside-allowlist" | "no-repository" | "content-type" | "encoding" | "request-target" | "too-many-updates" | "push-option" | "receive-pack">;
+      subreason?: Extract<InterceptSubreason, "outside-allowlist" | "no-repository" | "content-type" | "encoding" | "request-target" | "too-many-updates" | "push-option" | "receive-pack" | "body-over-card-cap" | "body-not-showable">;
       /** A receive-pack body that parsed and is refused anyway: its ref names go in the git reply's `ng` lines (CTO R1). */
       push?: ReceivePackRequest;
     };
@@ -282,10 +285,14 @@ function contentEncoding(headers: Headers): "identity" | "gzip" | "invalid" {
   return values[0] === "identity" ? "identity" : values[0] === "gzip" ? "gzip" : "invalid";
 }
 
-/** AC-B14: exactly one `Content-Type`, `application/json` with at most `charset=utf-8` (what `gh` sends). */
+/**
+ * AC-B14: exactly one `Content-Type`, `application/json` with at most `charset=utf-8` (what `gh` sends). CTO T27 (#13872): the
+ * card shows the body as UTF-8 JSON, so the header must say so to every reader. It is counted by folded name and then
+ * accepted only under its own name (`content_type` is refused), and only spaces and tabs may surround the parameter.
+ */
 function isJsonContentType(headers: Headers): boolean {
-  const values = headerValues(headers, "content-type");
-  return values.length === 1 && /^application\/json(?:\s*;\s*charset="?utf-8"?)?$/.test(values[0].trim().toLowerCase());
+  const sent = headers.filter(([n]) => normalizeHeaderName(n) === "content-type");
+  return sent.length === 1 && sent[0][0].toLowerCase() === "content-type" && /^application\/json(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?$/i.test(sent[0][1]);
 }
 
 function isUploadPackContentType(headers: Headers): boolean {
@@ -373,13 +380,19 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
     case "rest-write": {
       if (!isJsonContentType(input.headers)) return deny(cls, "invalid-action", "content-type");
       if (encoding !== "identity") return deny(cls, "invalid-action", "encoding");
+      // #13872: one approval covers only a body the Owner's card shows whole, so anything else is refused before any approval
+      // read. The cap is checked first: nothing over it is decoded or parsed.
+      if (input.body.length > VEND_REST_BODY_CAP_BYTES) return deny(cls, "body-too-large", "body-over-card-cap");
+      const template = vendRestTemplate(input.method, match.path, repository);
+      const body = decodeVendRestBody(input.body);
+      if (template === null || body === null || parseVendRestBody(template, body) === null) return deny(cls, "invalid-action", "body-not-showable");
       const body_sha256 = createHash("sha256").update(input.body).digest("hex");
       return {
         outcome: "write",
         class: "rest",
         repository,
         // CTO R5: the path as matched, owner and repo segments lowercased; the forwarded request-target is untouched.
-        fields: { method: input.method, repository, path: match.path, query: "", body_sha256 },
+        fields: { method: input.method, repository, path: match.path, query: "", body_sha256, body },
         bodyBytes: input.body.length,
       };
     }

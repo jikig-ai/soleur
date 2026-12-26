@@ -166,6 +166,8 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
       ],
     ),
     ["body-too-large, push", "body-too-large", {}, ["push"]],
+    ["body-too-large, body-over-card-cap (#13872, 2026-12-26)", "body-too-large", { subreason: "body-over-card-cap" }, ["request"]],
+    ["invalid-action, body-not-showable (#13872, 2026-12-26)", "invalid-action", { subreason: "body-not-showable" }, ["request"]],
     ["approval-unavailable, hash-divergence (CPO P4)", "approval-unavailable", { subreason: "hash-divergence" }, ["push", "request"]],
     ["invalid-action, too-many-updates (push; CPO P6)", "invalid-action", { subreason: "too-many-updates" }, ["push"]],
     // CPO P-d (#11637 PR-3b2): the dead chain's 503 body; the deck keeps the old row marked superseded (listed below).
