@@ -212,13 +212,13 @@ None. No open `code-review` issue names any of the three files.
 
 ### Pre-merge (PR)
 
-- [ ] AC1. With a loop started by the check itself truncating `/tmp/infra-config-status-response.txt`, `bash apps/web-platform/infra/infra-config-verify.test.sh` prints `57 passed, 0 failed` and exits 0.
+- [x] AC1. With a loop started by the check itself truncating `/tmp/infra-config-status-response.txt`, `bash apps/web-platform/infra/infra-config-verify.test.sh` prints `57 passed, 0 failed` and exits 0.
 - [ ] AC2. `bash apps/web-platform/infra/infra-config-repush-mutation.test.sh` exits 0 with every row as expected (about 7 minutes in CI).
-- [ ] AC3. The four matrix rows and the two harness rows give the results listed, judged by exit code and named row, in scratch copies.
-- [ ] AC4. `infra-config-verify.sh` is unchanged against `origin/main`.
-- [ ] AC5. `python3 scripts/lint-encryption-posture.py` ends in `0 failing checks -> PASS`; the two rows read `hybrid-sntrup` without `pqc_exception`; the baked-credentials exception reads `#9421`; no `tracking_issue` in the ledger reads `#12867`; the rehearsal row is unchanged.
+- [x] AC3. The four matrix rows and the two harness rows give the results listed, judged by exit code and named row, in scratch copies.
+- [x] AC4. `infra-config-verify.sh` is unchanged against `origin/main`.
+- [x] AC5. `python3 scripts/lint-encryption-posture.py` ends in `0 failing checks -> PASS`; the two rows read `hybrid-sntrup` without `pqc_exception`; the baked-credentials exception reads `#9421`; no `tracking_issue` in the ledger reads `#12867`; the rehearsal row is unchanged.
 - [ ] AC6. Green: `scripts/lint-encryption-posture.test.sh`, `plugins/soleur/test/pqc-provider-probe.test.sh`, `tests/scripts/test-no-tofu-ssh.sh`, `tests/scripts/test-infra-privileged-tier-census.sh`, `apps/web-platform/infra/web-hosts-generic.test.sh`, `apps/web-platform/infra/inngest-replace-preflight.test.sh`, `apps/web-platform/test/seo-config-rules.test.ts` (vitest), `scripts/guard-vacuity-floor.test.sh`, `plugins/soleur/test/fixture-relative-assert.test.sh`. Run these in parallel.
-- [ ] AC7. `bash plugins/soleur/skills/ship/scripts/ship-pir-action-items-gate.sh <the post-mortem>` exits 0; `grep -niE 'ongoing|pending|recorded upon landing' <the post-mortem>` prints nothing, and its #14110 row still reads `open`.
+- [x] AC7. `bash plugins/soleur/skills/ship/scripts/ship-pir-action-items-gate.sh <the post-mortem>` exits 0; `grep -niE 'ongoing|pending|recorded upon landing' <the post-mortem>` prints nothing, and its #14110 row still reads `open`.
 - [ ] AC8. The PR body has `Ref #12867`, `Ref #14701`, `Ref #9421` and no closing keyword for any of them.
 - [ ] AC9. The affected gate and CI's required `test` check are green on the pushed head.
 

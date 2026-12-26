@@ -562,10 +562,10 @@
     "defends_against": "nothing at rest; there is no user data on this disk to protect",
     "does_not_defend": "a seized or RMA'd root disk, or any root on the host (user_data is readable from the metadata endpoint), yields the host private key, the Sentry DSNs (including bastion-identity), the heartbeat URL (which can only send beats or a /fail for that one monitor), the Logs token (which can only write rows, forged bastion kernel/jump rows included, to the bastion-only source), and — from #12867 C-b activation — the Cloudflare tunnel token (which allows registering a connector to the management-plane tunnel; the */15 connector census alerts on count > 2, while a rogue connector replacing a down bastion connector still reads count=2 until client_id attribution runs); a reader of main-root Terraform state reads the host private key, the heartbeat URL, the tunnel token, and the bastion-identity Sentry DSN (via data.terraform_remote_state.sentry) in clear",
     "disclosed_as": "not-publicly-claimed",
-    "live_verification": "unavailable:no read of the at-rest files from outside the host; since #12867 PR B (effective from its post-merge bastion-host-replace; until then the live host keeps sshd masked) sshd listens only for the soleur-jump account's port forwarding from the connector holder's private address (zero-rule Hetzner firewall, closed nft input chain) and no client exists until the jump PR; the replace boot trail's ssh_hostkey and ssh_listen breadcrumbs before fresh_boot_ready are the boot-time evidence (they replace the step 2a 'sshd masked' text); born 2026-11-28 (bastion-host-create run 46196464336)",
+    "live_verification": "unavailable:no read of the at-rest files from outside the host; since #12867 PR B (effective from its post-merge bastion-host-replace; until then the live host keeps sshd masked) sshd listens only for the soleur-jump account's port forwarding from the connector holders' private addresses (zero-rule Hetzner firewall, closed nft input chain) and, since the jump moved to the bastion (#14397, 2026-12-25), its client is CI's SSH jump, arriving through the tunnel connectors on web-2 and the bastion; the replace boot trail's ssh_hostkey and ssh_listen breadcrumbs before fresh_boot_ready are the boot-time evidence (they replace the step 2a 'sshd masked' text); born 2026-11-28 (bastion-host-create run 46196464336)",
     "exception": {
      "justification": "the bastion root disk holds no user data; LUKS would need an unlock secret at boot on a host whose only secrets are its own host key, the write-only Sentry DSNs (including bastion-identity), one heartbeat URL, one write-only Logs ingest token, and (under #12867 C-b) the Cloudflare tunnel token (already baked on web-2 at rest in hcloud_server.web[\"web-2\"].user_data / web-2 host root disk and r2.terraform_state_backend), so it would move the plaintext rather than remove it",
-     "tracking_issue": "#12867",
+     "tracking_issue": "#9421",
      "reevaluate_when": "the bastion stores anything beyond the OS, journald, its host key, the Sentry DSNs, the Better Stack heartbeat URL, the bastion-only Logs ingest token, and the Cloudflare tunnel token (the last four accepted here; for example any tenant credential or user data)",
      "expires_on": "2027-02-15"
     },
@@ -927,14 +927,8 @@
     "does_not_defend": "the client is .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh (#12867 J-a): its bastion holder row pins the Terraform-minted key committed as apps/web-platform/infra/bastion-ssh-host-key.pub (StrictHostKeyChecking yes, host-key alias `bastion`, ED25519 only, never trust-on-first-use), and J-b1's rehearsal jump block reuses the same pin settings; a stolen CI private key used from the connector holder's address",
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
-    "pqc_kex": "classical-exception",
-    "pqc_evidence": "On-host bastion_kex_proof verified live on 2026-12-17 via apply-web-platform-infra.yml bastion-host-replace run 50142777254 at 17e35e35a1 (hcloud_server.bastion 181097155 -> 181384015, apps/web-platform/infra/bastion-cloud-init.yml 01-hardening.conf pinning sntrup761x25519-sha512@openssh.com ahead of classical EC fallback and apps/web-platform/infra/bastion-hostkey-proof.sh fail-closed kex_not_pq gate enforced by ssh.service ExecStartPre; #13771 / #13989). Per CTO ruling on ADR-343 C1 wire proof boundary, remains classical-exception (retargeted to #12867) until J-b2 flips local.jump_holder to bastion in apps/web-platform/infra/tunnel.tf (reversible to web-1 via J-c) and post-flip live jump-dial-probe.yml wire-verifies holder=bastion.",
-    "pqc_exception": {
-     "justification": "On-host bastion_kex_proof passed on bastion-host-replace run 50142777254 (#13771 / #13989), and J-b2 (#12867) flips local.jump_holder to bastion in tunnel.tf (reversible to web-1 via J-c); remains classical-exception per ADR-343 C1 CTO ruling until post-flip live jump-dial-probe.yml wire-verifies holder=bastion.",
-     "tracking_issue": "#12867",
-     "reevaluate_when": "after J-b2 (#12867) merges and post-flip live jump-dial-probe.yml wire-verifies holder=bastion, or expires_on is reached",
-     "expires_on": "2027-03-06"
-    }
+    "pqc_kex": "hybrid-sntrup",
+    "pqc_evidence": "Verified live on 2026-12-25 (#13771, ADR-343 C1), after J-d (#14397) set local.jump_holder to bastion in apps/web-platform/infra/tunnel.tf: jump-dial-probe.yml runs 51797731211 (2026-12-25T14:13:04Z) and 51798996386 (2026-12-25T14:23:15Z), both holder=bastion verdict=PASS targets=4 ok=4, measured target=jump hostkey=ok kex=sntrup761x25519-sha512@openssh.com. Enforced on the host by the bastion_kex_proof gate (kex_not_pq fails closed, ssh.service ExecStartPre) since bastion-host-replace run 50142777254."
    }
   },
   {
@@ -965,14 +959,8 @@
     "does_not_defend": "a compromised bastion root dropping or delaying the relay (it cannot read it); the destination's own host key and forced commands decide access",
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
-    "pqc_kex": "classical-exception",
-    "pqc_evidence": "On-host bastion_kex_proof verified live on 2026-12-17 via bastion-host-replace run 50142777254, and destination hybrid-PQ-first KexAlgorithms verified live on web-2 (replace run 49906764724) and git-data (replace run 51278584567; jump-dial-probe.yml run 51304301838 on 2026-12-23T10:01:20Z measured sntrup761x25519-sha512@openssh.com under holder=web-1; #13771 / #13989). Per CTO ruling on ADR-343 C1 wire proof boundary, remains classical-exception (retargeted to #12867) until J-b2 flips local.jump_holder to bastion in apps/web-platform/infra/tunnel.tf (reversible to web-1 via J-c) and post-flip live jump-dial-probe.yml wire-verifies forwarded targets through holder=bastion.",
-    "pqc_exception": {
-     "justification": "On-host bastion_kex_proof (run 50142777254) and destination web-2/git-data hybrid-PQ KEX (run 51304301838 under holder=web-1) are verified (#13771 / #13989), and J-b2 (#12867) flips local.jump_holder to bastion in tunnel.tf (reversible to web-1 via J-c); remains classical-exception per ADR-343 C1 CTO ruling until post-flip live jump-dial-probe.yml wire-verifies forwarded targets through holder=bastion.",
-     "tracking_issue": "#12867",
-     "reevaluate_when": "after J-b2 (#12867) merges and post-flip live jump-dial-probe.yml wire-verifies forwarded targets through holder=bastion, or expires_on is reached",
-     "expires_on": "2027-03-06"
-    }
+    "pqc_kex": "hybrid-sntrup",
+    "pqc_evidence": "Verified live on 2026-12-25 (#13771, ADR-343 C1), after J-d (#14397) set local.jump_holder to bastion in apps/web-platform/infra/tunnel.tf: jump-dial-probe.yml runs 51797731211 (2026-12-25T14:13:04Z) and 51798996386 (2026-12-25T14:23:15Z), both holder=bastion verdict=PASS targets=4 ok=4, measured target=web-1, target=web-2 and target=git-data through the bastion, each kex=sntrup761x25519-sha512@openssh.com. Scope: OpenSSH clients. Terraform's Go SSH client over the same forward is the separate vendor-blocked row for the Terraform connection blocks."
    }
   },
   {

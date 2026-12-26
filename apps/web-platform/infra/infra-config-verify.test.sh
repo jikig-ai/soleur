@@ -566,6 +566,7 @@ for a in "$@"; do
   esac
   prev="$a"
 done
+printf '%s\n' "$out" >> "${STUB_PATH_LOG:?}"
 cfg=""
 [[ "$have_cfg" -eq 1 ]] && cfg="$(cat)"
 while IFS= read -r line; do
@@ -683,6 +684,10 @@ export WEBHOOK_DEPLOY_SECRET="stub-webhook-key" CF_ACCESS_CLIENT_ID="stub-cf-id-
 # The domain base is the workflow-exported derivation now (#13006 review): the drive env carries a
 # sentinel so the URL-host assertions prove env-consumption rather than a hardcoded or store-read host.
 export APP_DOMAIN_BASE="example.test"
+# The curl stub records every path a drive polls into; row I14 reads it.
+export STUB_PATH_LOG="$I_TMP/path.log"
+# Suite-wide default, so no drive falls back to the script's fixed /tmp path (I14).
+export INFRA_CONFIG_STATUS_RESPONSE="$I_TMP/status-default.json"
 
 mkstubs
 STALE="$I_TMP/stale.json"; MOVED="$I_TMP/moved.json"
@@ -1077,6 +1082,17 @@ if mkframe 1000 "$STALE" && mkframe 3000 "$MOVED"; then
       fail "#9294 I13/$gone: rc=$rc13 named=$(grep -cF "Tier-B loader exported no $gone" "$l13" || true) curl-called=$([[ -e "$I_TMP/curl13-$gone" ]] && echo yes || echo no)"
     fi
   done
+  # --- I14 (#12867): every drive polls into this run's own temp directory ---
+  # The script's default is a fixed /tmp path that production reads on purpose. A drive that inherits it shares
+  # one file with every other copy of this suite, and the mutation battery runs this suite again in the same
+  # CI shard. Last row on purpose: it judges the paths of every drive above.
+  if [[ -s "$STUB_PATH_LOG" ]] && ! grep -qvF "$I_TMP/" "$STUB_PATH_LOG"; then
+    pass "#12867 I14: every request wrote its response under this run's own temp directory"
+  elif [[ ! -s "$STUB_PATH_LOG" ]]; then
+    fail "#12867 I14: the curl stub recorded no response path, so nothing was checked"
+  else
+    fail "#12867 I14: a drive polls into a shared file: $(grep -vF "$I_TMP/" "$STUB_PATH_LOG" | sort -u | tr '\n' ' ')"
+  fi
 else
   fail "#7104 AC17: could not build fixtures from the live FILE_MAP — the integration cases are vacuous"
 fi
@@ -1095,6 +1111,7 @@ fi
 # 48 -> 52 (round 2): the scanner-independent interpreter-word pin (a direct grep row over the real file, plus three mutants the
 # scanner cannot see: `X=1 perl -e`, `K=1 python -c`, a `$(printf '' | K=1 perl ...)` stage).
 # 52 -> 55 (#9294): I13, one fail-closed row per trio name the Tier-B loader did not export (no prd_terraform fallback).
+# 55 -> 57 (#12867): I14, plus one row the floor had not counted; 57 is the full count.
 echo ""
 echo "  $PASS passed, $FAIL failed"
 close_stdout_capture
@@ -1149,7 +1166,7 @@ else
   exit 1
 fi
 
-VERIFY_MIN_ASSERTIONS=55
+VERIFY_MIN_ASSERTIONS=57
 if [[ "$PASS" -lt "$VERIFY_MIN_ASSERTIONS" ]]; then
   printf '  FAIL: assertion-count floor: only %d assertions ran, expected >= %d — arms were deleted or skipped\n' \
     "$PASS" "$VERIFY_MIN_ASSERTIONS" >&2
