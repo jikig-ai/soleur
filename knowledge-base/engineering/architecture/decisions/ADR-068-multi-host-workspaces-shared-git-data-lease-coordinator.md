@@ -1771,9 +1771,9 @@ A session-end save whose token mint fails checks its membership again after abou
 a replication slot (ADR-033, 2026-12-25). When the process ends by SIGTERM or a crash, each save that is still being authorized or
 queued, or whose push failed and whose membership re-check is pending, gets its backup-pending marker and page at once. A save that
 has begun its store check or push gets none, and neither does a save that starts after the signal, such as those the shutdown's own
-drain starts (#14713). A save whose workspace is erased on the same server before it provisions the
-store stops there, with no marker or page, and the shutdown skips it too. One that times out in a queue or fails later writes no
-marker but still pages.
+drain starts (#14713). A save whose workspace is erased on the same server while it runs, before
+it provisions the store, stops there, with no marker or page, and the shutdown skips it too. One that times out in a queue or
+fails later writes no marker but still pages. An erasure from before the save started changes nothing.
 
 The held leases, the saves not yet pushed, the marker epochs and the worktree chains are one set per process on `globalThis`,
 because the custom server and the Next.js bundle each load their own copy of the modules. The SIGTERM drain

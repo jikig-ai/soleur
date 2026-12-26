@@ -167,6 +167,7 @@ Declined: HIST-1 (later rulings widened D5) and HIST-2 (same as FQ5). The filing
 - AS4-1, CQF-1, UI-10 and DI-10 are one defect: the new ADR-068 sentence said an erased workspace's save never pages and never provisions. Fixed inline.
 - HIST-3 (the shutdown sends no page for an erased workspace, R5.4 leaves the page) is declined: R5.4 covers a failed push or queue wait, a storage signal. A save stopped by the end of the process says nothing about storage.
 - `fix-round-cap: capped escalations=2 cap=2 source=tally shas=8007a27a48,56b696df06 post_cap=0`, so the ADR fix gets one verification seat.
+- That seat (`46a97dac60`, 0/0/1) found VF-1: the new sentence had lost "while it runs". Fixed; the same seat checks the fix.
 
 ## Operator Constraints
 
