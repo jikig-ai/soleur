@@ -147,3 +147,12 @@ Accepted limit: a change between the check and the tool's own use is not seen (A
 - DIG-U1: class=sibling shapes round=5 class-fix=landed run-time-binding=yes — the row runs `adopt` with a `cp` that fails for backups
 
 Left, all P3: PERF-3, CQ14, CQ15, UI-14, R4, PERF-2 (follow-up).
+
+### Verification seat after the cap (head `032f3238e4`)
+
+One seat, P1 0, P2 0, P3 4, by reading. Left:
+
+- V-1: the note names `HEAD` for a detached worktree.
+- V-2: an ignored backup no longer keeps a merged worktree from being cleaned up. The edited `.env` beside it never did.
+- V-3: `adopt` finishes without the environment file when a copy fails. That is on purpose: the file can be masked in a sandbox, and the user's version stays.
+- V-4: the check on the second copy has no row of its own.

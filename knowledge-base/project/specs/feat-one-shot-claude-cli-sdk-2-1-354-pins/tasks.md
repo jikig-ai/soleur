@@ -78,7 +78,7 @@ The plan holds the detail and the pass conditions. `Ref #14551`, never `Closes`.
 
 ## 11. Merge and after
 
-- [ ] 11.1 Affected test gate locally; CI's required `test` check on the pushed head
+- [x] 11.1 Affected test gate locally; CI's required `test` check on the pushed head
 - [ ] 11.2 Read back the live PR body: override heading, evidence, `Ref #14551`
 - [x] 11.3 Both "Operator Holds" lines cleared; no auto-merge before that
 - [ ] 11.4 Script hash, smoke rows and runtime rows for both hosts; must-ask probe; marketplace canary; comment on #14551
