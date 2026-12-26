@@ -314,6 +314,18 @@ RUN node /tmp/providers-bake/sync-providers.mjs hydrate \
     && chmod -R a+rX,a-w /usr/local/share/soleur/providers \
     && rm -rf /tmp/providers-bake
 
+# git-lfs for /usr/local/lib/soleur/lfs-get only (PR-3e of #11637). It stays off PATH so sessions without the broker do
+# not change. Debian's postinst writes a required `filter.lfs` to the system config; with the binary off PATH that
+# filter breaks every checkout of a repository that uses LFS, so the build fails if any `filter.*` is left.
+# Runs after the last apt step, so nothing later can put either back. Guarded by test/dockerfile-git-lfs.test.ts.
+RUN apt-get update && apt-get install -y --no-install-recommends git-lfs && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /usr/local/lib/soleur/git-lfs && mv /usr/bin/git-lfs /usr/local/lib/soleur/git-lfs/git-lfs \
+    && { git config --system --remove-section filter.lfs || true; } \
+    && [ -z "$(git config --system --get-regexp '^filter\.')" ] && [ -z "$(git config --global --get-regexp '^filter\.')" ] \
+    && ! command -v git-lfs && test -s /usr/share/doc/git-lfs/copyright \
+    && /usr/local/lib/soleur/git-lfs/git-lfs version | grep -q '^git-lfs/3\.6\.1 '
+COPY --chmod=0755 infra/lfs-get.sh /usr/local/lib/soleur/lfs-get
+
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
