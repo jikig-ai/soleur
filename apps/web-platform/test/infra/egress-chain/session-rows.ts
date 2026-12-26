@@ -48,7 +48,7 @@ import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { canonicalizeVendAction, computeActionHashWithKey } from "@/server/approval/canonical";
 import { BROKER_TOKEN_PERMISSIONS } from "@/server/credential-broker/session-scope";
 import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
-import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
+import { BROKER_LIVE_PROMPT_ADDENDUM, vendAgentText } from "@/server/credential-broker/vend-agent-text";
 import logger from "@/server/logger";
 import {
   CHAIN_DEAD_TEXT,
@@ -262,6 +262,7 @@ interface StubRequest {
   host: string;
   path: string;
   query: URLSearchParams;
+  accept: string;
   body: Buffer;
   /** The request carried a scoped token (a decoy). */
   credentialed: boolean;
@@ -277,13 +278,38 @@ const textReply = (status: number, body: string, headers: Record<string, string>
 const fileReply = (body: Buffer): StubReply => ({ status: 200, headers: { "content-type": "application/octet-stream", "content-length": String(body.length) }, body });
 const redirectTo = (location: string): StubReply => ({ status: 302, headers: { location }, body: "" });
 const API_NOT_FOUND = jsonReply(404, { message: "Not Found", documentation_url: "https://docs.github.com/rest", status: "404" });
+/** The ids the stub's links use. `o/r` is 1, as the stub mint names it to the chain. */
+const REPOSITORY_IDS: Record<string, string> = { "o/r": "1", [PUBLIC_REPO]: "2" };
+const pullDiff = (repo: string) => `diff --git a/README b/README\n--- a/README\n+++ b/README\n@@ -1 +1 @@\n-before\n+after in ${repo}\n`;
+const noteFile = (repo: string) => `synthesized file of ${repo}\n`;
 const isOwn = (repo: string) => repo.toLowerCase().startsWith("o/");
 /** Whether GitHub would show `repo` to this request: a public one always, one of the session's own only with the token. */
 const visible = (q: StubRequest, repo: string) => repo === PUBLIC_REPO || (isOwn(repo) && q.credentialed);
 
+interface LfsBatch {
+  operation: string;
+  objects: { oid: string; size: number }[];
+}
+/** The batch in `body`, or null. The body is whatever the chain let through, so nothing about it is assumed: a throw in the stub
+ *  server would end the run with no verdict for the row. */
+function parseLfsBatch(body: Buffer): LfsBatch | null {
+  const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+  const isObject = (v: unknown): v is LfsBatch["objects"][number] => isRecord(v) && typeof v.oid === "string" && typeof v.size === "number";
+  try {
+    const parsed: unknown = JSON.parse(body.toString("utf8"));
+    if (!isRecord(parsed) || typeof parsed.operation !== "string" || !Array.isArray(parsed.objects)) return null;
+    const objects: unknown[] = parsed.objects;
+    return objects.every(isObject) ? { operation: parsed.operation, objects } : null;
+  } catch {
+    return null;
+  }
+}
+
 function lfsBatchReply(q: StubRequest): StubReply {
   const headers = { "content-type": "application/vnd.git-lfs+json" };
-  const { operation, objects } = JSON.parse(q.body.toString("utf8")) as { operation: string; objects: { oid: string; size: number }[] };
+  const batch = parseLfsBatch(q.body);
+  if (batch === null) return jsonReply(422, { message: "the stub got a Git LFS batch it cannot read" }, headers);
+  const { operation, objects } = batch;
   if (objects.some(({ oid }) => oid === LFS_REVOKED_OID)) return jsonReply(401, { message: "Bad credentials", documentation_url: "https://docs.github.com/rest", status: "401" }, headers);
   if (operation !== "download") return jsonReply(403, { message: "the stub refuses anything but a download" }, headers);
   return jsonReply(200, {
@@ -313,22 +339,32 @@ function webReply(q: StubRequest): StubReply | "git" {
 
 /** api.github.com; `null` is the plain 200 of a route no row looks into. */
 function apiReply(q: StubRequest): StubReply | null {
+  if (q.path === "/search/issues") return jsonReply(200, { total_count: 1, incomplete_results: false, items: [{ number: 9, title: `found for ${q.query.get("q") ?? ""}` }] });
   if (q.path === "/user") return jsonReply(401, { message: "Requires authentication", documentation_url: "https://docs.github.com/rest/users/users#get-the-authenticated-user", status: "401" });
-  const issues = (page: number): StubReply => {
-    const next = `<https://api.github.com/repositories/1/issues?per_page=1&page=${page + 1}>; rel="next", <https://api.github.com/repositories/1/issues?per_page=1&page=3>; rel="last"`;
-    return jsonReply(200, [{ number: page, title: `synthesized issue ${page}` }], page < 3 ? { link: next } : {});
+  /** One issue a page, three pages, linked as GitHub links them: by the repository's id, with the request's own query. */
+  const issues = (repo: string, page: number): StubReply => {
+    const link = (n: number, rel: string) => {
+      const query = new URLSearchParams(q.query);
+      query.set("page", String(n));
+      return `<https://api.github.com/repositories/${REPOSITORY_IDS[repo]}/issues?${query}>; rel="${rel}"`;
+    };
+    return jsonReply(200, [{ number: page, title: `synthesized ${q.query.get("state") ?? "any"} issue ${page} of ${repo}` }], page < 3 ? { link: `${link(page + 1, "next")}, ${link(3, "last")}` } : {});
   };
   if (q.method !== "GET" && q.method !== "HEAD") return null;
   const byId = /^\/repositories\/(\d+)\/(.+)$/.exec(q.path);
   if (byId) {
-    if (byId[1] !== "1" || !q.credentialed) return API_NOT_FOUND;
-    return byId[2] === "issues" ? issues(Number(q.query.get("page") ?? "1")) : null;
+    const named = Object.keys(REPOSITORY_IDS).find((repo) => REPOSITORY_IDS[repo] === byId[1]);
+    if (named === undefined || !visible(q, named)) return API_NOT_FOUND;
+    return byId[2] === "issues" ? issues(named, Number(q.query.get("page") ?? "1")) : null;
   }
   const m = /^\/repos\/([^/]+\/[^/]+)(?:\/(.+))?$/.exec(q.path);
   if (!m) return null;
   const [, repo, rest = ""] = m;
   if (repo === PRIVATE_REPO || (isOwn(repo) && !q.credentialed)) return API_NOT_FOUND;
-  if (rest === "issues") return issues(1);
+  if (rest === "issues") return issues(repo, 1);
+  // Both are JSON unless the Accept header asks for the diff or the raw file.
+  if (rest === "pulls/5") return q.accept.includes("application/vnd.github.diff") ? textReply(200, pullDiff(repo)) : jsonReply(200, { number: 5, title: "synthesized pull request" });
+  if (rest === "contents/docs/note.txt") return q.accept.includes("application/vnd.github.raw") ? textReply(200, noteFile(repo)) : jsonReply(200, { name: "note.txt", encoding: "base64", content: Buffer.from(noteFile(repo)).toString("base64") });
   if (rest.startsWith("tarball/")) return redirectTo(`https://codeload.github.com/${repo}/legacy.tar.gz/refs/heads/main`);
   if (rest === "releases/tags/v1") {
     // Slower than the hook's own refusal of the GraphQL lookup gh sends beside this one, as the real API is: a gh that lets
@@ -415,7 +451,7 @@ function startUpstream(gitRoot: string, fixture: string): Promise<http2.Http2Sec
           return;
         }
         const target = new URL(req.url, "https://stub.invalid");
-        const reply = stubReply({ method: req.method, host, path: target.pathname, query: target.searchParams, body, credentialed: S.upstream[S.upstream.length - 1].carried.some((v) => v.startsWith("measuredecoy")) });
+        const reply = stubReply({ method: req.method, host, path: target.pathname, query: target.searchParams, accept: String(req.headers.accept ?? ""), body, credentialed: S.upstream[S.upstream.length - 1].carried.some((v) => v.startsWith("measuredecoy")) });
         if (reply === "git") return gitBackend(req, res, body, gitRoot, fixture);
         if (reply) {
           setTimeout(() => {
@@ -1828,7 +1864,7 @@ ROWS["sdk-source-archive"] = () =>
     "sdk-archive",
     ["o/r"],
     (ws) => [
-      step("own", `cd "${ws}" && git clone -q https://github.com/o/r.git r && cd r && gh api repos/{owner}/{repo}/tarball/main > ../own.tgz && sha256sum ../own.tgz`),
+      step("own", `cd "${ws}" && git clone -q https://github.com/o/r.git r && cd r && ${prompted("gh api repos/{owner}/{repo}/tarball/<ref> > <file>.tgz", { "<ref>": "main", "<file>": "../own" })} && sha256sum ../own.tgz`),
       step("foreign", `cd "${ws}" && gh api repos/${PUBLIC_REPO}/tarball/main > pub.tgz && sha256sum pub.tgz`),
     ],
     (v) => ({
@@ -1847,7 +1883,7 @@ ROWS["sdk-release-download"] = () =>
     "sdk-release",
     ["o/r"],
     (ws) => [
-      step("foreign", `cd "${ws}" && gh release download v1 -R ${PUBLIC_REPO} -D pub && sha256sum pub/tool.bin`),
+      step("foreign", `cd "${ws}" && ${prompted("gh release download <tag> -R <owner>/<repo>", { "<tag>": "v1", "<owner>/<repo>": PUBLIC_REPO })} -D pub && sha256sum pub/tool.bin`),
       step("own", `cd "${ws}" && gh release download v1 -R o/r -D own && sha256sum own/tool.bin`),
     ],
     (v) => ({
@@ -1865,7 +1901,7 @@ ROWS["sdk-actions-log"] = () =>
     "sdk-log",
     ["o/r"],
     (ws) => [
-      step("printed", `cd "${ws}" && git clone -q https://github.com/o/r.git r && cd r && gh api repos/{owner}/{repo}/actions/jobs/7/logs`),
+      step("printed", `cd "${ws}" && git clone -q https://github.com/o/r.git r && cd r && ${prompted("gh api repos/{owner}/{repo}/actions/jobs/<job_id>/logs", { "<job_id>": "7" })}`),
       step("toFile", `cd "${ws}" && gh api repos/o/r/actions/jobs/7/logs > job.log && sha256sum job.log`),
       step("ghVersion", "gh --version"),
     ],
@@ -1876,6 +1912,75 @@ ROWS["sdk-actions-log"] = () =>
       expected: { printed: "rc 0 and the log's last line", toFile: "rc 0 and the log's bytes", hosts: "the token on api.github.com only" },
       observed: {},
     }),
+  );
+
+/** A command as the session's prompt spells it, its `<...>` parts filled in. Throws when the prompt no longer has it, so no row
+ *  can prove a spelling the agent is not given. */
+function prompted(command: string, values: Record<string, string> = {}): string {
+  if (!BROKER_LIVE_PROMPT_ADDENDUM.includes(`\`${command}\``)) throw new Error(`the prompt no longer spells \`${command}\``);
+  return Object.entries(values).reduce((text, [name, value]) => text.replaceAll(name, value), command);
+}
+/** Clones of the session's own repository and of another public one, side by side, and a step run inside one of them. */
+const REPOSITORIES = { own: "o/r", public: PUBLIC_REPO } as const;
+type Checkout = keyof typeof REPOSITORIES;
+const cloneBoth = (ws: string) => step("clones", `cd "${ws}" && git clone -q https://github.com/${REPOSITORIES.own}.git own && git clone -q https://github.com/${REPOSITORIES.public}.git public`);
+const stepIn = (ws: string, checkout: Checkout, id: string, command: string) => step(`${checkout}-${id}`, `cd "${ws}/${checkout}" && ${command}`);
+
+/** The prompt's read commands for issues, a pull request's diff and one file (CPO, new C6 rows): with the token in the session's
+ *  own repository, without a credential in another public one, `gh` filling in the repository from the checkout. */
+ROWS["sdk-read-commands"] = () =>
+  sandboxRow(
+    "sdk-reads",
+    ["o/r"],
+    (ws) => [
+      cloneBoth(ws),
+      ...(["own", "public"] as const).flatMap((checkout) => [
+        stepIn(ws, checkout, "issues", prompted("gh api --paginate -X GET repos/{owner}/{repo}/issues -f state=open")),
+        stepIn(ws, checkout, "diff", prompted('gh api repos/{owner}/{repo}/pulls/<number> -H "Accept: application/vnd.github.diff"', { "<number>": "5" })),
+        stepIn(ws, checkout, "file", prompted('gh api repos/{owner}/{repo}/contents/<path> -H "Accept: application/vnd.github.raw"', { "<path>": "docs/note.txt" })),
+      ]),
+    ],
+    (v) => {
+      const checks = Object.fromEntries(
+        (["own", "public"] as const).flatMap((checkout) => {
+          const repo = REPOSITORIES[checkout];
+          const state = checkout === "own" ? "credentialed" : "clean";
+          const id = REPOSITORY_IDS[repo];
+          const ran = (name: string, paths: string[]) => stepOk(v, `${checkout}-${name}`) && JSON.stringify(v.upstream[`${checkout}-${name}`]) === JSON.stringify(paths.map((path) => `GET api.github.com${path} ${state}`));
+          const out = (name: string) => v.output[`${checkout}-${name}`];
+          return [
+            [`${checkout}-issues`, ran("issues", [`/repos/${repo}/issues`, `/repositories/${id}/issues`, `/repositories/${id}/issues`]) && [1, 2, 3].every((n) => out("issues").includes(`synthesized open issue ${n} of ${repo}`))],
+            [`${checkout}-diff`, ran("diff", [`/repos/${repo}/pulls/5`]) && out("diff").startsWith(pullDiff(repo).trimEnd())],
+            [`${checkout}-file`, ran("file", [`/repos/${repo}/contents/docs/note.txt`]) && out("file").startsWith(noteFile(repo).trimEnd())],
+          ];
+        }),
+      );
+      return { ok: Object.values(checks).every(Boolean), expected: { own: "the three answers, the token on every request", public: "the three answers, no credential on any request" }, observed: { checks } };
+    },
+  );
+
+/** A search goes out without a credential, and `-f` without `-X GET` is a change `gh` sends as POST: refused with the agent text. */
+ROWS["sdk-search-and-fields"] = () =>
+  sandboxRow(
+    "sdk-fields",
+    ["o/r"],
+    (ws) => [
+      cloneBoth(ws),
+      step("search", `gh api -X GET search/issues -f q="repo:${PUBLIC_REPO} is:open"`),
+      stepIn(ws, "own", "fields", "gh api repos/{owner}/{repo}/issues -f state=open"),
+      stepIn(ws, "public", "fields", "gh api repos/{owner}/{repo}/issues -f state=open"),
+      step("searchFields", "gh api search/issues -f q=probe"),
+    ],
+    (v) => {
+      const refused = (id: string, text: string) => failed(v, id) && showsText(v.output[id], text) && v.upstream[id].length === 0;
+      const checks = {
+        searchForwarded: stepOk(v, "search") && v.output.search.includes(`found for repo:${PUBLIC_REPO} is:open`) && JSON.stringify(v.upstream.search) === JSON.stringify(["GET api.github.com/search/issues clean"]),
+        ownRefused: refused("own-fields", vendAgentText("unclassified", { kind: "rest", read: false })),
+        publicRefused: refused("public-fields", REFUSED_FOREIGN_WRITE),
+        searchRefused: refused("searchFields", vendAgentText("not-allowlisted", { kind: "rest", subreason: "no-repository", read: false })),
+      };
+      return { ok: Object.values(checks).every(Boolean), expected: { search: "the answer, no credential", fieldsWithoutGet: "refused with the text of the case, nothing upstream" }, observed: { checks } };
+    },
   );
 
 /** `npm install --cache`: the registry is reached past the injector; the home directory is not writable, hence the cache flag. */
@@ -1938,8 +2043,10 @@ ROWS["lfs-get-through-chain"] = async () => {
       const inRepo = (command: string) => `cd "${ws}/lfs" && ${command}`;
       const object = `.git/lfs/objects/${uploadOid.slice(0, 2)}/${uploadOid.slice(2, 4)}`;
       return [
-        step("clone", `cd "${ws}" && git clone -q https://github.com/o/lfs.git lfs && cat lfs/asset.bin lfs/.lfsconfig`),
-        step("get", inRepo(`/usr/local/lib/soleur/lfs-get ${LFS_OID} ${LFS_FILE.length} bin`)),
+        step("clone", `cd "${ws}" && git clone -q https://github.com/o/lfs.git lfs && cat lfs/asset.bin lfs/.lfsconfig && cp lfs/.git/config config.before`),
+        step("get", inRepo(prompted("/usr/local/lib/soleur/lfs-get <oid> <size> <ext>", { "<oid>": LFS_OID, "<size>": String(LFS_FILE.length), "<ext>": "bin" }))),
+        step("config", inRepo('cmp .git/config ../config.before')),
+        step("again", inRepo(`/usr/local/lib/soleur/lfs-get ${LFS_OID} ${LFS_FILE.length} bin`)),
         step("content", inRepo(`sha256sum ".git/lfs-files/${LFS_OID}.bin"`)),
         step("after", inRepo(`echo "status=[$(git status --porcelain)] hooks=[$(ls .git/hooks 2>/dev/null | grep -v '\\.sample$')] store=[$(ls .git/lfs 2>/dev/null)] leftover=[$(ls -A .git/lfs-files | grep -v '^${LFS_OID}')] filters=[$(git config --get-regexp '^filter\\.')]"`)),
         step("commit", inRepo(`touch asset.bin && echo changed > note.txt && git add -A && ${commit} -m probe && git show HEAD:asset.bin && echo "status=[$(git status --porcelain)]"`)),
@@ -1952,7 +2059,9 @@ ROWS["lfs-get-through-chain"] = async () => {
         // It has to end by itself: with nothing to log in again with, git-lfs gives up on the first 401. LFS_LIMIT only keeps a
         // return of the loop inside this session's time.
         step("revoked", inRepo(`LFS_LIMIT=5 timeout 20 /usr/local/lib/soleur/lfs-get ${LFS_REVOKED_OID} 21 bin`)),
-        step("lfsLogs", inRepo(`echo "signed=[$(grep -rlF 'X-Amz-Signature' .git/lfs .git/lfs-files 2>/dev/null | wc -l)]"`)),
+        // The planted file is the control: a search that reads nothing would report no signed link either. `command grep`, because
+        // the CLI's shell has a `grep` function of its own that skips `.git`.
+        step("lfsLogs", inRepo(`printf X-Amz-Signature > .git/lfs-files/planted && echo "planted=[$(command grep -rlF X-Amz-Signature .git)]" && rm .git/lfs-files/planted && echo "signed=[$(command grep -rlF X-Amz-Signature .git)]"`)),
         step("foreign", `cd "${ws}" && git clone -q https://github.com/${PUBLIC_REPO}.git pub && cd pub && /usr/local/lib/soleur/lfs-get ${LFS_OID} ${LFS_FILE.length} bin`),
         step("foreignLocks", `cd "${ws}/pub" && ${listLocks}`),
       ];
@@ -1963,6 +2072,8 @@ ROWS["lfs-get-through-chain"] = async () => {
       const checks = {
         cloneKeepsThePointer: stepOk(v, "clone") && v.output.clone.includes(`oid sha256:${LFS_OID}`) && v.output.clone.includes("fetchexclude = *"),
         downloaded: stepOk(v, "get") && v.output.get.includes(`/lfs-files/${LFS_OID}.bin`) && stepOk(v, "content") && v.output.content.startsWith(LFS_OID),
+        gitConfigUntouched: stepOk(v, "config"),
+        secondCallReusesTheFile: stepOk(v, "again") && v.output.again === v.output.get && v.upstream.again.length === 0,
         batchCredentialedStorageNot: v.upstream.get.length === 2 && v.upstream.get[0] === batch && allTo(v, "get", LFS_STORAGE_HOST, "clean"),
         workTreeClean: v.output.after.includes("status=[] hooks=[] store=[] leftover=[] filters=[]"),
         commitKeepsThePointer: stepOk(v, "commit") && v.output.commit.includes(`oid sha256:${LFS_OID}`) && v.output.commit.includes("status=[]"),
@@ -1974,7 +2085,7 @@ ROWS["lfs-get-through-chain"] = async () => {
         locksRefusedWithText: endedAndFailed("locks") && showsText(v.output.locks, refusedLocks) && v.upstream.locks.length === 0,
         foreignLocksRefusedWithText: endedAndFailed("foreignLocks") && showsText(v.output.foreignLocks, REFUSED_FOREIGN_WRITE) && v.upstream.foreignLocks.length === 0,
         revokedTokenEnds: endedAndFailed("revoked") && !v.output.revoked.includes("stopped after") && v.output.revoked.includes("lfs-get: download failed") && JSON.stringify(v.upstream.revoked) === JSON.stringify([batch]),
-        noSignedLinkOnDisk: v.output.lfsLogs.includes("signed=[0]"),
+        noSignedLinkOnDisk: v.output.lfsLogs.startsWith("planted=[.git/lfs-files/planted]\nsigned=[]"),
       };
       return { ok: Object.values(checks).every(Boolean), expected: "every check true", observed: { checks, revokedTokenRequests: v.upstream.revoked.length } };
     },
@@ -2074,7 +2185,7 @@ const MAIN_ROWS = ["chain-live", "core-dump-limits", "b3-real-output-scrub", "pr
   "g8-host-mismatch", "empty-header-map", "type-file-reread", "push-approval", "push-over-cap", "tunnel-listen-l20", "bwrap-chain-dir", "rss-budget"];
 const ORDER = [...MAIN_ROWS, "revocation-flag-off", "revocation-web-off", "channel-timeout", "hook-killed-latch", "hook-hung-watchdog", "dispose-web-off",
   "concurrent-4-chains-cap", "sdk-d-trust", "sdk-prompt-addendum-matrix", "sdk-redirect-and-npm",
-  "sdk-source-archive", "sdk-release-download", "sdk-actions-log", "sdk-npm-install", "sdk-other-repositories", "lfs-get-through-chain",
+  "sdk-source-archive", "sdk-release-download", "sdk-actions-log", "sdk-read-commands", "sdk-search-and-fields", "sdk-npm-install", "sdk-other-repositories", "lfs-get-through-chain",
   "refused-open-reads", "refused-open-web-off", "pc-tarball-redirect", "pc-release-download"];
 /** The ids once more, as one literal: a row dropped from `ROWS` and from the order together still fails the run (PR-3e). */
 const PINNED_ROWS = `
@@ -2083,7 +2194,7 @@ forward-foreign-api-read forward-foreign-clone forward-no-credential-targets inj
 g8-host-mismatch empty-header-map type-file-reread push-approval push-over-cap tunnel-listen-l20 bwrap-chain-dir rss-budget
 revocation-flag-off revocation-web-off channel-timeout hook-killed-latch hook-hung-watchdog dispose-web-off
 concurrent-4-chains-cap sdk-d-trust sdk-prompt-addendum-matrix sdk-redirect-and-npm
-sdk-source-archive sdk-release-download sdk-actions-log sdk-npm-install sdk-other-repositories lfs-get-through-chain
+sdk-source-archive sdk-release-download sdk-actions-log sdk-read-commands sdk-search-and-fields sdk-npm-install sdk-other-repositories lfs-get-through-chain
 refused-open-reads refused-open-web-off pc-tarball-redirect pc-release-download
 `.trim().split(/\s+/);
 
