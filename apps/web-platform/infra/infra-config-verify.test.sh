@@ -1086,7 +1086,7 @@ if mkframe 1000 "$STALE" && mkframe 3000 "$MOVED"; then
   # The script's default is a fixed /tmp path that production reads on purpose. A drive that inherits it shares
   # one file with every other copy of this suite, and the mutation battery runs this suite again in the same
   # CI shard. Last row on purpose: it judges every request above. A drive that stops before curl (I12, I13) logs
-  # nothing here; the suite-wide default is what keeps its path private.
+  # nothing here, so this row cannot see a shared path that such a drive sets itself.
   # A good path is $I_TMP/ plus one file name, so a `..` or a nested path is reported too.
   stray=""
   if [[ -s "$STUB_PATH_LOG" ]]; then
@@ -1096,7 +1096,7 @@ if mkframe 1000 "$STALE" && mkframe 3000 "$MOVED"; then
   if [[ ! -s "$STUB_PATH_LOG" ]]; then
     fail "#12867 I14: the curl stub recorded no response path, so nothing was checked"
   elif [[ -n "$stray" ]]; then
-    fail "#12867 I14: a request wrote outside this run's own temp directory: $stray"
+    fail "#12867 I14: a response path is not a file directly in this run's own temp directory: $stray"
   else
     pass "#12867 I14: every request wrote its response under this run's own temp directory"
   fi

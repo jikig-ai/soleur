@@ -13,7 +13,7 @@ Spec lacks valid `lane:` (no spec.md): defaulted to cross-domain (TR2 fail-close
 - [x] 1.2 Add row I14 after I13. Run the suite: I14 red, naming the fixed `/tmp` path.
 - [x] 1.3 Export the suite-wide `INFRA_CONFIG_STATUS_RESPONSE` default. Floor 55 to 57 with its history line.
 - [x] 1.4 Run the suite under a concurrent truncating writer: 57 passed, 0 failed.
-- [x] 1.5 Run the four matrix rows and two harness rows in scratch copies, judged by exit code and named row.
+- [x] 1.5 Run the six matrix rows (two added in review) and two harness rows in scratch copies, judged by exit code and named row.
 
 ## Phase 2: ledger (`scripts/encryption-posture-ledger.json`)
 

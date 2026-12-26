@@ -27,7 +27,7 @@ run_health_dir: .soleur/runs/feat-one-shot-12867-infra-config-verify-race-202612
 
 ## Work Phase
 - Implementation commit: d757ca8a31 (the three planned files plus the spec records).
-- AC1: 57 passed, 0 failed with a loop truncating the shared file. AC3: matrix rows 1-4 and both harness rows as planned.
+- AC1: 57 passed, 0 failed with a loop truncating the shared file. AC3: matrix rows 1-4 and both harness rows as planned; rows 5-6, added with the review fix, turn I14 red with rc 1 and the control gives 57/0.
 - Mutation battery: 40/40 rows. All nine AC6 suites passed at ca261ab2e1 (`guard-vacuity-floor`: 32/32, uncapped).
 - LOCAL_SUITES_DEFERRED reason=host-load load=35.47 mem=6674: the affected gate was not run at work exit; it stays owed at ship Phase 4.
 
@@ -42,3 +42,8 @@ Panel of 7 at ca261ab2e1: 0 P1, 5 raw P2. The scan gate was ok.
 | Q2, Q3, Q4, S1, S3 | spec files disagree or lack a result | code-quality-analyst, code-simplicity-reviewer | ledger commit |
 | H-1 | not a defect: GitHub gives 19:51:15Z as the merge time of #14088 | git-history-analyzer | none |
 | F3, F4, F5, TD-3, A5, A6, H-4, H-6, H-7, S2 | optional or older than this PR | several | none in this PR |
+
+### Fix round 1 (six targeted seats at b3a7e4cf25)
+0 P1, 0 standing P2. Every first-panel finding this PR took on is closed. The history seat's P2 on merge times is not a defect: the commit date is when a PR was queued, and GitHub gives the merge itself.
+Fixed after it, text only: the I14 comment and message, plan leftovers, the jump history in the post-mortem.
+Not taken here: the `reevaluate_when` text of the two connection rows and an ADR-343 addendum for D6 (both noted on #12867), an awk failure inside I14 stopping the suite without naming the row, and older items A5, A6, F3-F5, TD-1, TD-3.

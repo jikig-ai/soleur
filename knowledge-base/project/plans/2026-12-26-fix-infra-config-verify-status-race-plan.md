@@ -23,7 +23,7 @@ lane: cross-domain
 - The merge also starts a production release; the typed go must cover it.
 - New ledger text must avoid IP addresses, which another suite counts.
 
-> **Changed 2026-12-26, during review.** #14398 merged at 10:53:12Z and put `local.jump_holder` back on `web-1`. The two connection-row changes (Phase 2 steps 1-2) are withdrawn, the keeper steps are gone, and #12867 stays open (decisions D3, D4 and D6). Text above and below that calls #14398 open records the state at planning time.
+> **Changed 2026-12-26, during review.** #14398 merged at 10:53:12Z and put `local.jump_holder` back on `web-1`. So the two connection-row changes are withdrawn (D6), the credentials row is worded against `local.jump_holder` (D3), #14701 is closed (D7) and #12867 stays open (D4). The title, item (B), Phase 2 steps 1-2, Ask Mapping row 4 and any text that calls #14398 or #14701 open record the state at planning time.
 
 ## Overview
 
@@ -88,7 +88,7 @@ Edit the text in place; do not re-serialise the JSON. Steps 1 and 2 are **withdr
 
 1. `jump client -> bastion sshd (...)`: `pqc_kex` to `hybrid-sntrup`, drop `pqc_exception`, and set `pqc_evidence` to: verified live on 2026-12-25 after J-d (#14397) set `local.jump_holder` to bastion; both runs with times, `holder=bastion verdict=PASS targets=4 ok=4`; `target=jump hostkey=ok kex=sntrup761x25519-sha512@openssh.com`.
 2. `bastion soleur-jump forward -> web hosts and git-data tcp/22 (...)`: same change, citing `web-1`, `web-2` and `git-data`, and saying that Terraform's Go SSH client over this forward is the separate `vendor-blocked` row.
-3. `bastion.baked_credentials_on_host`: `exception.tracking_issue` from `#12867` to `#9421`. In its `live_verification`, the clause "no client exists until the jump PR" is no longer true; replace it with: since the jump moved to the bastion (#14397, 2026-12-25), its client is CI's SSH jump, arriving through the tunnel connectors on web-2 and the bastion. "The connector holder's private address" becomes "the connector holders' private addresses". Nothing else in the row changes (decision D3).
+3. `bastion.baked_credentials_on_host`: `exception.tracking_issue` from `#12867` to `#9421`. In its `live_verification`, the clause "no client exists until the jump PR" is no longer true; replace it with text that names the client for either value of `local.jump_holder` (the exact sentence is in the ledger row). "The connector holder's private address" becomes "the connector holders' private addresses". Nothing else in the row changes (decision D3).
 4. Leave the via-web-2 rehearsal row as it is (#12871 owns it). New text must not contain an IP address, a proxy directive or a `-W`/`-L` dial, which other suites count.
 
 ### Phase 3: the post-mortem (item D)
@@ -109,7 +109,7 @@ Do not cite the preflight's `ok=20` as the 24 h proof: it ran under 17 h after t
 
 **Property.** Every request the suite makes writes its response to a file under this run's own temp directory.
 
-**Assembly.** The chokepoint is the stubbed `curl`: the script has one request site, and that request writes the response file. Drive sites are `drive`, `drive_pass2`, I3, I3b, the argv case, I8, I8b and the I8c loop. One path is outside it: a refused credential (I12) truncates the file and exits before the request. The suite-wide default covers that path, since no drive starts without it.
+**Assembly.** The chokepoint is the stubbed `curl`: the script has one request site, and that request writes the response file. Drive sites are `drive`, `drive_pass2`, I3, I3b, the argv case, I8, I8b and the I8c loop. One path is outside it: a refused credential (I12) truncates the file and exits before the request. I14 cannot see that path. The I12 drives set a private path through `drive`, and a drive that sets none gets the private default; a refused drive that names a shared path itself would go unseen.
 
 **Mutation matrix** (all run in scratch copies)
 
@@ -134,7 +134,7 @@ The change adds no production signal and no host code. The existing signal is th
 liveness_signal:
   what: Jump Drain Keeper run conclusion on main
   cadence: every push to main
-  alert_target: GitHub issue 14701 (action-required)
+  alert_target: the action-required GitHub issue the keeper opens (the keeper is inert while the jump is on web-1)
   configured_in: .github/workflows/jump-drain-keeper.yml
 error_reporting:
   destination: GitHub Actions job log and the keeper issue
@@ -196,7 +196,7 @@ None. No open `code-review` issue names any of the three files.
 
 - [x] AC1. With a loop started by the check itself truncating `/tmp/infra-config-status-response.txt`, `bash apps/web-platform/infra/infra-config-verify.test.sh` prints `57 passed, 0 failed` and exits 0.
 - [x] AC2. `bash apps/web-platform/infra/infra-config-repush-mutation.test.sh` exits 0 with every row as expected (about 7 minutes in CI).
-- [x] AC3. The four matrix rows and the two harness rows give the results listed, judged by exit code and named row, in scratch copies.
+- [x] AC3. The six matrix rows and the two harness rows give the results listed, judged by exit code and named row, in scratch copies.
 - [x] AC4. `infra-config-verify.sh` is unchanged against `origin/main`.
 - [x] AC5. `python3 scripts/lint-encryption-posture.py` ends in `0 failing checks -> PASS`; the baked-credentials exception reads `#9421`; only the two bastion connection rows read `#12867`, unchanged from `main`; the rehearsal row is unchanged.
 - [ ] AC6. Green: `scripts/lint-encryption-posture.test.sh`, `plugins/soleur/test/pqc-provider-probe.test.sh`, `tests/scripts/test-no-tofu-ssh.sh`, `tests/scripts/test-infra-privileged-tier-census.sh`, `apps/web-platform/infra/web-hosts-generic.test.sh`, `apps/web-platform/infra/inngest-replace-preflight.test.sh`, `apps/web-platform/test/seo-config-rules.test.ts` (vitest), `scripts/guard-vacuity-floor.test.sh`, `plugins/soleur/test/fixture-relative-assert.test.sh`. Run these in parallel.
