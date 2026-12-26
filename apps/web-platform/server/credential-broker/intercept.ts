@@ -19,9 +19,9 @@
  *   5. Classification (`classify.ts`), which decodes a gzip upload-pack or push body once. Then, before any approval read and
  *      before any inject (review of #13848, CTO R6; F104 as amended): the stand-in in those decoded bytes is
  *      `placeholder-position`. Any `Content-Encoding` classify did not decode never gets here: classify's one encoding reader
- *      (`contentEncoding`) refuses it first (`invalid-action` / `encoding`; simplicity S4). A read of the session's own
- *      repositories and push discovery inject with no approval; any other read goes on without a credential (`forward`, PR-3e:
- *      no approval, no audit line); a write goes to `decideVend` unchanged ("the only allow is a consumed approval"); `no-approval`
+ *      (`contentEncoding`) refuses it first (`invalid-action` / `encoding`; simplicity S4). `classifyRequest`
+ *      says whether a read injects, goes on without a credential (`forward`, PR-3e) or is refused. Neither of the first two needs
+ *      an approval, and a forward writes no audit line; a write goes to `decideVend` unchanged ("the only allow is a consumed approval"); `no-approval`
  *      becomes `deps.createVend` and `pending`, unless the create's conflict answers an APPROVED row (the lookup and the
  *      create hashed differently): `approval-unavailable` / `hash-divergence` (CTO R4).
  *

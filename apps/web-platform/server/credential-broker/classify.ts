@@ -15,7 +15,7 @@
  * `POST` of a download. A request matching
  * a write template (a REST write, or a receive-pack `POST` carrying ref updates) takes the write path. A read outside the
  * session's repositories, or an own github.com one with no template, goes on without the credential (`forward`; PR-3e, CTO E1
- * to E3); any other request is refused, never written. Every refusal's reason is a `VEND_REASONS` member and its subreason a
+ * to E3) unless `forwardOr` refuses it; any other request is refused, never written. Every refusal's reason is a `VEND_REASONS` member and its subreason a
  * `VEND_INTERCEPT_SUBREASONS` one.
  */
 import { createHash } from "node:crypto";
@@ -385,9 +385,10 @@ function onAllowlist(repository: string, repositories: readonly string[]): boole
 /** A gzip body that did not decode within the cap (F104: one rule for the upload-pack POST and a push). */
 const gzipFailure = (tooLarge: boolean, cls: AuditClass): Deny => (tooLarge ? deny(cls, "body-too-large") : deny(cls, "invalid-action", "encoding"));
 
-/** A github.com path after its first two segments, as a server that decodes, folds case and drops one trailing slash reads it. */
-const gitTail = (target: RequestTarget): string => decodePercent(target.segments.slice(2).join("/")).toLowerCase().replace(/\/$/, "");
-const isGitLfsTail = (tail: string): boolean => /^info\/lfs(?:\/|$)/.test(tail);
+/** A github.com path as a server that decodes, folds case and drops one trailing slash reads it. */
+const readPath = (target: RequestTarget): string => decodePercent(`/${target.segments.join("/")}`).toLowerCase().replace(/\/$/, "");
+/** Git's pack endpoints and the Git LFS API (group 1): behind at most two segments, or three when the last one ends in `.git`. */
+const GIT_ENDPOINT = /^(?:\/[^/]+){0,2}(?:\/[^/]+\.git)?\/(?:git-(?:receive|upload)-pack|(info\/lfs(?:\/.*)?))$/s;
 
 /**
  * Whether a request is on a repository's Git LFS API, so its refusal is written for the LFS client (CTO N2). A request-target
@@ -396,19 +397,21 @@ const isGitLfsTail = (tail: string): boolean => /^info\/lfs(?:\/|$)/.test(tail);
 export function isGitLfsTarget(host: GithubInjectHost | null, requestTarget: unknown): boolean {
   if (host !== GITHUB_HOST || typeof requestTarget !== "string") return false;
   const target = parseRequestTarget(requestTarget);
-  return target === null ? (requestTarget.split("?")[0] ?? "").includes("/info/lfs/") : isGitLfsTail(gitTail(target));
+  return target === null ? (requestTarget.split("?")[0] ?? "").includes("/info/lfs/") : GIT_ENDPOINT.exec(readPath(target))?.[1] !== undefined;
 }
 
 /**
  * Whether a github.com address keeps its refusal instead of being forwarded, whatever repository it names or fails to name
- * (CTO, review of PR #14745). Git's own endpoints, except the exact address of fetch discovery: anything else there could be
- * a push in another spelling, and receive-pack never forwards (PR-3e, CLO L1 condition 4). And the Git LFS API: GitHub
- * answers a request without a credential 401 there (listing locks is a GET), and git-lfs asks again without end.
+ * (CTO, review of PR #14745, row 6 as amended). Discovery (`info/refs`, at any depth) without exactly the query of a fetch: it
+ * could be a push in another spelling, and receive-pack never forwards (PR-3e, CLO L1 condition 4). Git's pack endpoints, which
+ * no GET reads. And the Git LFS API: GitHub answers a request without a credential 401 there (listing locks is a GET), and
+ * git-lfs asks again without end. Deeper in a repository's pages, a file or folder that only has the name of a pack or Git LFS
+ * endpoint is a page and still forwards.
  */
 function neverForwards(host: GithubInjectHost, target: RequestTarget): boolean {
   if (host !== GITHUB_HOST) return false;
-  const tail = gitTail(target);
-  return isGitLfsTail(tail) || tail === "git-receive-pack" || tail === "git-upload-pack" || (tail === "info/refs" && target.query !== "service=git-upload-pack");
+  const path = readPath(target);
+  return path.endsWith("/info/refs") ? target.query !== "service=git-upload-pack" : GIT_ENDPOINT.test(path);
 }
 
 /**
@@ -423,12 +426,12 @@ function forwardOr(refusal: Deny, input: ClassifyInput, target: RequestTarget): 
 }
 
 /**
- * A GET or HEAD that gets the token: identity only (F104), and no body, which no client sends and a server could read as a
- * method override (CTO, review of PR #14745).
+ * A GET or HEAD that gets the token: identity only (F104), and no body: a server could read one as a method override (CTO,
+ * review of PR #14745). `gh api -X GET --input` does send one, and the refusal's text names the retry without it.
  */
 function injectRead(input: ClassifyInput, cls: "read" | "push-discovery", repository?: string): Classification {
   if (contentEncoding(input.headers) !== "identity") return deny(cls, "invalid-action", "encoding");
-  return input.body.length === 0 ? { outcome: "inject", class: cls, ...(repository === undefined ? {} : { repository }) } : deny(cls, "unclassified");
+  return input.body.length === 0 ? { outcome: "inject", class: cls, repository } : deny(cls, "unclassified");
 }
 
 /** The checks of the upload-pack POST, the same for an own repository's and any other's: its refusal, or its decoded bytes. */

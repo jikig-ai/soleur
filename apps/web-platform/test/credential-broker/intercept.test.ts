@@ -119,6 +119,9 @@ describe("what an adapter imports from intercept.ts (F83)", () => {
     // The same predicate as the refusal's (`isGitLfsTarget`): a page is a page, an escaped letter hides nothing.
     expect(internalReply({ host: "github.com", method: "GET", requestTarget: "/acme/widgets/blob/main/info/lfs/x" }).contentType).toBe("text/plain");
     expect(internalReply({ host: "github.com", method: "GET", requestTarget: "/acme/widgets.git/info/%6cfs/locks" }).contentType).toBe("application/vnd.git-lfs+json");
+    // Git's pack endpoints share the refusal rule with the LFS API, not its reply: a browser or `git` reads plain text.
+    for (const endpoint of ["git-receive-pack", "git-upload-pack"])
+      expect(internalReply({ host: "github.com", method: "GET", requestTarget: `/acme/widgets.git/${endpoint}` }).contentType, endpoint).toBe("text/plain");
     // A target that does not parse is read as sent.
     expect(internalReply({ host: "github.com", method: "GET", requestTarget: "/acme/widgets.git//info/lfs/locks" }).contentType).toBe("application/vnd.git-lfs+json");
     expect(internalReply({ host: "codeload.github.com", method: "GET", requestTarget: "/acme/widgets/info/lfs/x" }).contentType).toBe("text/plain");

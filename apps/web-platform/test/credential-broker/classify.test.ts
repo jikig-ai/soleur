@@ -482,15 +482,57 @@ describe("classifyRequest: forward", () => {
     "/git-upload-pack?service=git-receive-pack",
     "/info/lfs",
     "/info/lfs/locks",
-  ])("git's own endpoint %j never forwards, for any repository", (tail) => {
+  ])("the git or Git LFS address %j never forwards, for any repository", (tail) => {
     for (const method of ["GET", "HEAD"]) {
       expect(classify({ host: GITHUB_HOST, method, requestTarget: `/victim/r.git${tail}` })).toMatchObject(deny("not-allowlisted", "outside-allowlist"));
-      // A name the policy cannot read is no way around it: escaped, with a character no owner has, or starting with a dash.
+      // A name the policy cannot read is no way around it: escaped, with a character the policy's owner rule does not take, or starting with a dash.
       for (const name of ["ac%6de/widgets.git", "acme/wid%67ets.git", "jane_corp/app.git", "-oth/app.git"]) {
         expect(classify({ host: GITHUB_HOST, method, requestTarget: `/${name}${tail}` }), name).toEqual({ ...deny("not-allowlisted", "no-repository"), class: "unknown" });
       }
       expect(classify({ host: GITHUB_HOST, method, requestTarget: `/acme/widgets.git${tail}` }).outcome, method).not.toBe("forward");
     }
+  });
+
+  // CTO, row 6 as amended on 2026-12-26: not only right behind two segments. The reason is the one the path had: its first two
+  // segments are read as a repository.
+  it.each([
+    ["/x.git/info/refs?service=git-receive-pack", "no-repository"],
+    ["/info/refs?service=git-receive-pack", "outside-allowlist"],
+    ["/info/refs", "outside-allowlist"],
+    ["/git-receive-pack", "no-repository"],
+    ["/git-upload-pack", "no-repository"],
+    ["/x/git-receive-pack", "outside-allowlist"],
+    ["/x.git/info/%72efs?service=git-receive-pack", "no-repository"],
+    ["/x.git/info/lfs/locks", "no-repository"],
+    ["/info/lfs/locks", "outside-allowlist"],
+    ["/a/b/c.git/info/refs?service=git-receive-pack", "outside-allowlist"],
+    ["/a/b/c.git/info/refs", "outside-allowlist"],
+    ["/a/b/c/info/refs?service=git-receive-pack", "outside-allowlist"],
+    ["/a/b/c/d.git/info/refs?service=git%2Dreceive-pack", "outside-allowlist"],
+    ["/a/b/c.git/git-receive-pack", "outside-allowlist"],
+    ["/a/b/c.g%69t/git-receive-pack", "outside-allowlist"],
+    ["/a/b/c.git/info/lfs/locks", "outside-allowlist"],
+    ["/a/b/c.git/info/lfs/a%0Ab", "outside-allowlist"],
+    // The accepted cost: a page of a file at that path. GitHub refuses it as an old git request, unless it has another query.
+    ["/o/r/blob/main/info/refs", "outside-allowlist"],
+    ["/o/r/blob/main/info/refs?plain=1", "outside-allowlist"],
+  ])("%s never forwards, though no repository stands right before it", (requestTarget, subreason) => {
+    for (const method of ["GET", "HEAD"]) expect(classify({ host: GITHUB_HOST, method, requestTarget }), method).toMatchObject(deny("not-allowlisted", subreason));
+  });
+
+  it.each([
+    "/x.git/info/refs?service=git-upload-pack",
+    "/a/b/c.git/info/refs?service=git-upload-pack",
+    "/o/r/blob/main/git-receive-pack",
+    "/o/r/raw/main/git-receive-pack",
+    "/o/r/tree/git-receive-pack",
+    "/o/r/tree/main/info/lfs",
+    "/o/r/blob/main/info/lfs/x",
+    "/o/r/info/lfsx",
+    "/o/r/blob/main/t/x.git/HEAD",
+    "/o/r/blob/main/t/x.git/git-receive-pack",
+  ])("%s still forwards: the exact fetch address, or a page", (requestTarget) => {
+    for (const method of ["GET", "HEAD"]) expect(classify({ host: GITHUB_HOST, method, requestTarget }), method).toEqual(FORWARD);
   });
 
   it.each(["GET", "HEAD", "POST"])("%s of GraphQL is refused in every spelling", (method) => {
@@ -885,7 +927,7 @@ describe("classifyRequest: the Git LFS download batch (PR-3e; CTO E9, O3; CLO L4
     expect(raw(new Uint8Array(Buffer.from(text, "utf8").map((b) => (b === 0x7e ? 0xff : b))))).toEqual(REFUSED);
   });
 
-  // O3: what the client's JSON writer escapes in a legal branch name, and no other backslash.
+  // O3: what the client's JSON writer escapes in a branch name, and no other backslash.
   it.each(["\\u0026", "\\u003c", "\\u003e", "\\u2028", "\\u2029"])("the escape %s in a branch name passes", (escape) => {
     expect(raw(JSON.stringify(BODY).replace("heads/main", `heads/a${escape}b`))).toEqual(INJECT);
   });
@@ -922,7 +964,7 @@ describe("classifyRequest: the Git LFS download batch (PR-3e; CTO E9, O3; CLO L4
   });
 
   it("a page that only has `info/lfs` in its path still forwards", () => {
-    for (const requestTarget of ["/acme/widgets/blob/main/info/lfs/x", "/other/repo/tree/main/info/lfs", "/info/lfs/locks", "/acme/widgets/info/lfsx"]) expect(classify({ host: GITHUB_HOST, requestTarget }), requestTarget).toEqual(FORWARD);
+    for (const requestTarget of ["/acme/widgets/blob/main/info/lfs/x", "/other/repo/tree/main/info/lfs", "/acme/widgets/info/lfsx"]) expect(classify({ host: GITHUB_HOST, requestTarget }), requestTarget).toEqual(FORWARD);
   });
 });
 
