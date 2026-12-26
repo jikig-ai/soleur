@@ -132,3 +132,11 @@ Second escalated panel on `e242ba813f` (16 of 16 seats, range `a34941b71d..e242b
 | GH2-1, ESC2-S1 | exit 1 of a launcher in the completeness check | git-history-analyzer, general-purpose (structural) | #14751 |
 
 Class ledger: `class=a remedy that was not followed word for word round=5 class-fix=landed run-time-binding=yes - the text no longer changes the workspace: after a fetch that repairs the store the approved commit is complete, and six tests on real git run the two commands`.
+
+Verification of the P1 fix on `eea22343ed` (one seat, data-integrity-guardian, fresh context): 0 P1, 0 P2, 3 P3. DI-12 is closed: in 90 damage cases no file, index, HEAD or ref changed, and in all 27 cases where both commands succeeded the approved commit was pushed unchanged. Then: `fix-round-cap: capped escalations=2 cap=2 source=tally shas=dd38c6c443,57c8091ab8 post_cap=1`; no P1 is left, so the review stops here.
+
+| raw finding | canonical defect key | reporting seat(s) | fix commit |
+|---|---|---|---|
+| CV-1, CV-2 | `git fsck` checks the whole repository, not the approved commit: rare needless stops, and rare cases that cost one more approval | data-integrity-guardian | #14751 |
+| CV-3 | the fetch can start git's own cleanup of old unreachable objects | data-integrity-guardian | #14751 |
+| lead | ADR (e) still described the former remedy | lead | this commit |
