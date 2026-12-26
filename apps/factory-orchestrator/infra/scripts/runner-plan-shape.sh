@@ -8,6 +8,7 @@
 #   none access host tunnel_up                     the forward stage transitions (Apply 0, A1, A2, A3)
 #   steady                                         every other apply from A1 on (CTO ruling F24)
 #   host-replace generation-rotation callback-rotation
+#   token-rotation                                 a new secret for the runner Access token (#14450)
 #   rollback-tunnel_up-to-host rollback-host-to-access rollback-access-to-none
 #   revert-worker                                  a revert of the Worker change of Apply 0 (runbook 3.1)
 #
@@ -19,6 +20,8 @@
 #     any other, so an action Terraform adds later is refused by default;
 #   - a named set admits the plan only when its pairs equal the set's pairs exactly; every set but
 #     steady must compare at least one pair (vacuity, Guard 1 row 2);
+#   - a set that updates the runner's Access token admits the plan only when client_secret_version rises: a lower
+#     version plans the same pairs as a rotation (#14450);
 #   - steady admits the plan only when no pair touches a runner_owned resource (any instance key), and no
 #     pair deletes or replaces a runner OBLIGATION resource (below; an update or a create is allowed);
 #   - steady also judges every non-no-op, non-read row by VALUE, not by HCL spelling (round-2 SB-1/SB-2,
@@ -63,7 +66,7 @@
 # the runner's) through paths no plan row or reference shows. Its boundary is a reviewed PR plus an attended
 # credentialed plan through scripts/runner-apply.sh; the root split (ruling (g)) is due before any unattended one.
 # The plan JSON embeds sensitive values (user_data, HMAC secrets) in cleartext, so this script prints
-# only addresses and action verbs, never a value.
+# only addresses, action verbs and the token's two client_secret_version numbers, never another value.
 #
 # Exit: 0 admitted | 1 refused (or unparseable) | 64 usage.
 set -euo pipefail
@@ -81,6 +84,8 @@ SETS_FILE="$SCRIPT_DIR/../runner-expected-sets.json"
 # workflow, ungated by ruling (T7/F6/F19), so it is in no stage set; a delete or replace of it drops in-flight purge
 # instances, so steady refuses one (review SA-A2). An update (a new script version) stays admitted.
 OBLIGATIONS='cloudflare_workflow.runner_purge'
+# The runner's Access service token (runner-access.tf): the row whose update is a rotation of its client secret.
+TOKEN_ADDR='cloudflare_zero_trust_access_service_token.factory_runner[0]'
 # The runner's Doppler project (runner-variables.tf local.runner_doppler_project; runner-scripts.test.sh pins parity).
 RUNNER_PROJECT='soleur-factory-runner'
 # Steady type allowlist: exactly the `resource "<type>"` headers of the root's non-runner *.tf files (access, dispatch-sink,
@@ -272,6 +277,16 @@ if [[ "$actual" != "$expected" ]]; then
     [[ -n "$line" ]] && printf 'runner-plan-shape: missing: %s\n' "${line/$'\t'/ }" >&2
   done < <(LC_ALL=C comm -13 <(printf '%s\n' "$actual") <(printf '%s\n' "$expected"))
   refuse "the plan's (address, actions) pairs differ from the committed set"
+fi
+
+# Token rotation (#14450). The rule reads the address, not the set name, so it binds every set that holds this row. A
+# version that is not a number is refused and never printed.
+if grep -Fqx -- "$TOKEN_ADDR"$'\tupdate' <<<"$actual"; then
+  versions="$(jq -r --arg a "$TOKEN_ADDR" 'def shown: if type == "number" then tostring else "not-a-number" end;
+    .resource_changes[] | select(.address == $a) | .change | .before.client_secret_version as $b | .after.client_secret_version as $n
+    | "\(if ($b | type) == "number" and ($n | type) == "number" and $n > $b then "rises" else "refused" end) \($b | shown) to \($n | shown)"' "$PLAN" 2>/dev/null)" \
+    || refuse "the token's client_secret_version could not be read from the plan"
+  [[ "$versions" == "rises "* ]] || refuse "the token's client_secret_version must rise: ${versions#refused }"
 fi
 
 # An empty committed set is a valid admission (0 pairs), and grep -c exits 1 on zero matches.
