@@ -171,3 +171,14 @@ Neither result carries over, because the merge changed files outside `knowledge-
 | Reviewer | Date | Channel | Sign-off | Comment |
 |---|---|---|---|---|
 | CLO agent (Soleur-as-tenant-zero v1; not outside counsel) | 2026-12-26 | re-check after a merge of `main`, PR #14747 | Yes | DISCHARGED for the merge of PR #14747, subject to the four conditions above; both CI runs pending |
+
+## Second re-check, 2026-12-26: one import line in `canonical.ts`
+
+Ruled by the CLO agent, under condition 1 of "Accepted head, from this entry on".
+
+**Result: no conclusion changes. DISCHARGED stands. The new baseline is `7539f608fad9e4a8d3186a74e8faf5e2f0c1f521`.** In conditions 1 and 3 above, read it in place of `32b4866442ae74aa1e04b59d80ed614e2fd9fcfc`; conditions 2 and 4 are unchanged.
+
+- **The change.** Outside `knowledge-base/`, only `apps/web-platform/server/approval/canonical.ts` differs from the old baseline. The `node:crypto` import is split in two, and `isVendRestWrite` calls `createHash` under the alias `bodyDigest`. It is the same function on the same input, so the stored text, the `body_sha256` check, the readers and the removal paths are as attested.
+- **CI on the previous head, `f1faf5b125208cf112fef0303383f8cc15e8856b`** (read by the CLO agent with `gh run view`): "RLS authz fuzz" 52002031435 and "Egress chain measure" 52002031465 both ended in success, every job included, `session-rows` too. That head has the code of the old baseline. The results do not carry over, because the new baseline changes a file outside `knowledge-base/`.
+- **Both runs are pending on `7539f608fad9e4a8d3186a74e8faf5e2f0c1f521`,** and condition 3 needs both green.
+- **Relied on the lead for, not checked:** the type check (exit 0), 3860 passing tests in 82 files, and mutation row G1-K3 killed again.
