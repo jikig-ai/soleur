@@ -777,7 +777,7 @@ If the plan's deliverable **includes a guard** — a guard, gate, lint, drift-ch
 
 5. **Anchor** — when the guard compares a STORED value (a hash, manifest row, count floor) to the thing it protects, name what OUTSIDE the commit must also move for a weakening to pass: a merge-base diff, an independently reviewed registry, or a WORM ack. If one diff can edit both the value and the thing, the guard proves consistency, not integrity; and a `>= N` floor survives any substitution that keeps N, so pair it with set identity. **Why:** #8175 — see `knowledge-base/project/learnings/best-practices/2026-09-14-a-registry-that-carries-its-own-hash-certifies-itself.md`.
 
-6. **Threat model.** `accidental drift` or `deliberate evasion`, before the first panel. Under accidental drift, name the evasions you accept; do not chase them. Any other hole is a matrix row, or needs a CTO/operator ruling, a narrowed Property and a linked issue. **Why:** #14530.
+6. **Threat model.** `accidental drift` or `deliberate evasion`, before the first panel. If accidental drift fits, name the evasions you accept; do not chase them. Any other hole is a matrix row, or needs a CTO/operator ruling, a narrowed Property and a linked issue. **Why:** #14530.
 
 **Write the matrix BEFORE the guard.** A matrix derived from finished code tests the code that exists; a matrix derived from the design tests the property. This ordering is the whole point of the gate.
 

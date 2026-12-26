@@ -127,7 +127,7 @@ printf '%s\n' "$*" >> "$BJL_FX/journalctl.calls"
 # then reads to the end of the journal).
 # Read with builtins: awk and other tools set their own SIGPIPE handling and would report that instead.
 # One read into a variable: /proc rebuilds the file on every read, so a line-by-line loop can lose SigIgn
-# (#14555; measured with the file forced to change: 37 of 3000 records lost, and none with one read).
+# (#14555; measured in PR #14764: 26 to 42 of 3000 such reads lost it, and none with one read).
 st=""; { st="$(</proc/$$/status)"; } 2>/dev/null
 sig=""; while read -r k v; do [[ "$k" == SigIgn: ]] && sig="$v"; done <<< "$st"
 printf '%s\n' "${sig:-unknown}" >> "$BJL_FX/journalctl.sigign"
@@ -483,8 +483,8 @@ eq "ignored SIGPIPE: the run still posts the entry" "$RC/$(events | cut -d' ' -f
 eq "ignored SIGPIPE: both journalctl calls (lookup and read) ran" "$(grep -c . "$FX/journalctl.sigign")" "2"
 eq "ignored SIGPIPE: each journalctl call has SIGPIPE at its default (sed's q ends the lookup)" "$(pipe_state)" "default default"
 # The run above takes one path through the emitter. This row covers a call on any other branch, or by absolute path.
-eq "every journalctl call in the emitter restores SIGPIPE (shielded calls / other mentions, its error text aside)" \
-  "$(grep -v '^ *#' "$SUT" | grep -o ' env --default-signal=PIPE journalctl ' | wc -l | tr -d ' ')/$(grep -v '^ *#' "$SUT" | sed 's/ env --default-signal=PIPE journalctl / /g; s/bastion-jump-log: journalctl exited//' | grep -c journalctl)" "2/0"
+eq "every journalctl call in the emitter restores SIGPIPE (shielded calls / other mentions, its error text aside / sourced files)" \
+  "$(grep -v '^ *#' "$SUT" | grep -o ' env --default-signal=PIPE journalctl ' | wc -l | tr -d ' ')/$(grep -v '^ *#' "$SUT" | sed 's/ env --default-signal=PIPE journalctl / /g; s/bastion-jump-log: journalctl exited//' | grep -c journalctl)/$(grep -cE '(^|[;&|]) *(source|\.) ' "$SUT")" "2/0/0"
 # The check itself, on synthesized records (#14555): a lost record must never read as a clean run.
 pipe_rec() { # <mask...>: judge these records; none = no record file
   reset_fx; [[ $# -eq 0 ]] || printf '%s\n' "$@" > "$FX/journalctl.sigign"; pipe_ok

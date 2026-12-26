@@ -86,6 +86,39 @@ dedup: 37 raw (36 new findings from nine seats, plus GH-1 from the panel) -> 16 
 | GH-1 | comment-without-source | git-history | bastion |
 | GH-4, GH-5 | dropped-wording | git-history | plan item 6, review line |
 
+## Fix round 2 (26034423bc..cd7f0cee85, 10 seats, 0 P1)
+
+class=silent-parser-accept round=3 class-fix=landed run-time-binding=yes (TS-38b and TS-40 red before the change, TS-39b red with the old pattern put back; MB-13 and MB-14 delete each check; eight one-clause mutants each turn a row red) feeders=lint-guard-contract.test.sh; the sweep in test-all.sh (1,095 plans with a contract, no verdict changed)
+
+dedup: 29 raw (nine seats) -> 14 unique. All fixes go in the commit after this round, and the verification pass reads it.
+
+| raw finding | canonical defect key | reporting seat(s) | fix |
+|---|---|---|---|
+| CQ-9, U-1 (P2), F2-1, SEC-12, AN-12 (P3) | wrapped-placeholder-then-prose-passes | code-quality, structural, simplicity, security, agent-native | lint, TS-38b |
+| SEC-11 (P2) | unfilled-matrix-rows-count | security | lint (`MUT:unfilled`), TS-40, MB-14 |
+| GH-1 (P2) | measurement-without-source | git-history | the section below, the comment, the PR body |
+| AN-9, FR2-PAT-2, F2-3, CQ-10 | hint-omits-causes | agent-native, pattern, simplicity, code-quality | lint message |
+| FR2-PAT-3, F2-2, CQ-13, TD-5 | every-clause-claim-false | pattern, simplicity, code-quality, test-design | TS-30.16 to TS-30.19; the claim is narrowed |
+| CQ-11 | less-than-value-refused | code-quality | lint, TS-39b |
+| CQ-12, SEC-13 (T3 part), U-3 | residual-wider-than-ruling | code-quality, security, structural | row T3 marks the lead's reading; the misspelled label falls under T2 |
+| ARCH-9 | ruling-sentence-source | architecture | row T3 now quotes the CTO's reply of 21:01 UTC word for word |
+| AN-11, FR2-PAT-1, SEC-13 (T4 part) | t4-row-narrower-than-step-4 | agent-native, pattern, security | row T4 |
+| ARCH-7, AN-10 | template-and-message-omit-ruling | architecture, agent-native | templates, lint message |
+| ARCH-8 | adr-and-item-6-silences | architecture | ADR-180, plan item 6 |
+| U-4 | guard-1-names-no-evasions | structural | plan; a sourced file is now red |
+| U-2 | lone-hyphen-then-text | structural | not taken: text under an empty label is the value, and a lone separator is empty |
+| GH-4 (P3), GH-5 | dropped-rationale | git-history | ADR-180 |
+
+## Measurement: lost SigIgn reads (#14555)
+
+Source of the figures in the recorder's comment and the PR body. A bash loop read `/proc/$$/status` 3,000 times line by line (`while read -r k v; do ...; done < /proc/$$/status`) and 3,000 times in one read (`st="$(</proc/$$/status)"`), and counted the reads without a `SigIgn:` line. To force the file to change, a second process queued 1,200 blocked real-time signals to itself and drained them, in a loop: that moves the digit count of the `SigQ` line, which stands above `SigIgn`.
+
+| run (2026-12-26) | lost line by line | lost with one read |
+|---|---|---|
+| first measurement, forced | 37 of 3,000 | 0 |
+| repeated, forced | 26 of 3,000 | 0 |
+| repeated, on the busy machine without forcing | 42 of 3,000 | 0 |
+
 ## Operator Constraints
 
 - constraint: prepare and verify only (issue 14503): no terraform apply, no plan against real state, no Hetzner resources, no Doppler secret reads without the explicit per-command go of the operator.
