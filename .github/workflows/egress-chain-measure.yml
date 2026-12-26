@@ -252,8 +252,8 @@ jobs:
           set -euo pipefail
           out_file="$RUNNER_TEMP/memory-peak-container.out"
           docker run --rm --memory 4096m --ulimit core=0 \
-            -v "$PWD/apps/web-platform/test/infra/egress-chain/memory-peak-container.mjs:/tmp/memory-peak-container.mjs:ro" \
-            --entrypoint node egress-chain-measure:runner /tmp/memory-peak-container.mjs | tee "$out_file"
+            -v "$PWD/apps/web-platform/test/infra/egress-chain:/tmp/egress-chain:ro" \
+            --entrypoint node egress-chain-measure:runner /tmp/egress-chain/memory-peak-container.mjs | tee "$out_file"
           summary_line="$(grep '^EGRESS_CHAIN_MEASURE row=memory-peak-container ' "$out_file" | tail -n 1 || true)"
           if [[ -z "$summary_line" ]]; then
             echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=memory-peak-container missing structured summary line"

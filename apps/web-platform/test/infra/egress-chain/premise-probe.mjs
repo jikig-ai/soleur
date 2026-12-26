@@ -575,7 +575,7 @@ function startFront() {
 function yamlList(xs) {
   return `[${xs.map((x) => JSON.stringify(x)).join(", ")}]`;
 }
-/** The secrets stage in `replace` mode. `rules` are [host, methods, paths]; paths null leaves the key out. */
+/** The secrets stage in `replace` mode. A rule is `{ host, methods, paths }`; without `paths` the key is left out. */
 function replaceSecrets(o) {
   return `        - source:
             type: file
@@ -584,7 +584,7 @@ function replaceSecrets(o) {
             proxy_value: ${JSON.stringify(S.standIn)}
             match_headers: ["Authorization"]
           rules:
-${o.replaceRules.map(([host, methods, paths]) => `            - host: ${JSON.stringify(host)}\n              methods: ${yamlList(methods)}\n${paths === null ? "" : `              paths: ${yamlList(paths)}\n`}`).join("")}`;
+${o.replaceRules.map(({ host, methods, paths }) => `            - host: ${JSON.stringify(host)}\n              methods: ${yamlList(methods)}\n${paths === undefined ? "" : `              paths: ${yamlList(paths)}\n`}`).join("")}`;
 }
 function renderConfig(o) {
   const secretsSource = (path) => `            type: file\n            path: ${JSON.stringify(path)}\n${o.secretTtl ? `            ttl: ${JSON.stringify(o.secretTtl)}\n` : ""}`;
@@ -1227,13 +1227,8 @@ ROWS["bwrap-dev-shm"] = async () => {
 const r0 = (r) => r.rc;
 
 // ── PR-3e: the secrets stage in `replace` mode, with production's path rules ──────────────────────────────────
-/** What server/egress-chain.ts's secretsPathRules renders for the repository `o/r` with id 1. */
-const PATH_RULES = [
-  ["api.github.com", ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"], ["/repos/o/r/*"]],
-  ["api.github.com", ["GET", "HEAD"], ["/repositories/1/*"]],
-  ["codeload.github.com", ["GET", "HEAD"], ["/o/r/*"]],
-  ["github.com", ["GET", "POST"], ["/o/r", "/o/r.git"].flatMap((r) => ["info/refs", "git-upload-pack", "git-receive-pack", "info/lfs/objects/batch"].map((leg) => `${r}/${leg}`))],
-];
+/** What secretsPathRules renders for the repository `o/r` with id 1; egress-chain.test.ts holds the file to it (CTO, 2026-12-26). */
+const PATH_RULES = JSON.parse(readFileSync(join(HERE, "path-rules.json"), "utf8"));
 const POST = ["-X", "POST", "-H", "Content-Type: application/octet-stream", "--data", "0000"];
 /** Runs every case ([url, curl args]) under one hook mode and one set of rules: what the one upstream request carried. */
 async function replaceCases(binary, certs, { mode, rules, cases }) {
@@ -1296,8 +1291,42 @@ ROWS["replace-forward-carries-nothing"] = async (b, c) => {
 // Why an empty path list may never be rendered: the binary reads it, and a missing one, as every path.
 ROWS["replace-empty-paths"] = async (b, c) => {
   const cases = { "foreign-api": OTHER_PATHS["foreign-api"] };
-  const run = (paths) => replaceCases(b, c, { mode: "write-stand-in", rules: [["api.github.com", ["GET"], paths]], cases });
-  return compare({ emptyList: { "foreign-api": "token" }, noKey: { "foreign-api": "token" } }, { emptyList: await run([]), noKey: await run(null) });
+  const run = (paths) => replaceCases(b, c, { mode: "write-stand-in", rules: [{ host: "api.github.com", methods: ["GET"], paths }], cases });
+  return compare({ emptyList: { "foreign-api": "token" }, noKey: { "foreign-api": "token" } }, { emptyList: await run([]), noKey: await run(undefined) });
+};
+// How the binary compares a host it is sent in another spelling (CTO, 2026-12-26). The core reads the same request with case and
+// `:443` folded, so a binary that stops folding, or starts to accept a `Host` that is not the tunnel's, must show here.
+ROWS["replace-host-spelling"] = async (binary, certs) => {
+  const inj = await startInjector(binary, certs, { replaceRules: PATH_RULES });
+  S.hookMode = "write-stand-in";
+  const send = (sni, host) =>
+    new Promise((resolve, reject) => {
+      const sock = net.connect(S.ports.front, "127.0.0.1", () => sock.write(`CONNECT ${sni}:443 HTTP/1.1\r\nHost: ${sni}:443\r\n\r\n`));
+      sock.on("error", reject);
+      readHead(sock).then(() => {
+        const session = tls.connect({ socket: sock, servername: sni, ca: readFileSync(certs.sessionCaCert), ALPNProtocols: ["http/1.1"] });
+        let text = "";
+        session.on("error", reject);
+        session.on("data", (d) => (text += d.toString("latin1")));
+        session.on("close", () => resolve(Number(/^HTTP\/1\.1 (\d{3})/.exec(text)?.[1] ?? 0)));
+        session.once("secureConnect", () => session.write(`GET /repos/o/r/issues HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: probe\r\nConnection: close\r\n\r\n`));
+        setTimeout(() => session.destroy(), 5000);
+      }, reject);
+    });
+  const upper = "API.GITHUB.COM";
+  const cases = { "host-with-443": ["api.github.com", "api.github.com:443"], "both-uppercase": [upper, upper], "host-uppercase": ["api.github.com", upper], "host-trailing-dot": ["api.github.com", "api.github.com."] };
+  try {
+    const observed = {};
+    for (const [name, [sni, host]] of Object.entries(cases)) {
+      resetRecords();
+      const status = await send(sni, host);
+      observed[name] = `${status}, ${S.upstreamReqs.length === 0 ? "nothing upstream" : S.upstreamReqs.map((r) => (r.credentialed && !r.carriesStandIn ? "token" : "no token")).join("+")}`;
+    }
+    return compare({ "host-with-443": "200, token", "both-uppercase": "200, token", "host-uppercase": "400, nothing upstream", "host-trailing-dot": "400, nothing upstream" }, observed);
+  } finally {
+    S.hookMode = "continue";
+    await inj.stop();
+  }
 };
 // M1: what the binary does with an upgrade the hook lets through. Later bytes reach the upstream with no hook call, and the binary
 // dials the upstream itself, past `upstream_proxy`: no forwarder, so no egress gateway either. The core refuses every upgrade for
@@ -1344,14 +1373,14 @@ const ORDER = ["tunnel-listen-unix-socket", "control-continue-injects", "unspeci
   "mid-call-reset", "mtls-failure", "oversize-reply", "never-answering-hook", "transform-error-status", "reject-status-0", "modified-request-header-drop",
   "body-cap-plus-one", "host-header", "connect-shape", "measured-uris", "large-response", "secrets-file-reread", "forwarder-sees-no-credential", "upstream-proxy-credential", "sni-before-tls",
   "injector-rss", "injector-audit-log", "bwrap-dev-shm",
-  "replace-own-paths", "replace-other-paths", "replace-forward-carries-nothing", "replace-empty-paths", "upgrade-relay"];
+  "replace-own-paths", "replace-other-paths", "replace-forward-carries-nothing", "replace-empty-paths", "replace-host-spelling", "upgrade-relay"];
 /** The ids once more, as one literal: a row dropped from `ROWS` and from the order together still fails the run (PR-3e). */
 const PINNED_ROWS = `
 tunnel-listen-unix-socket control-continue-injects unspecified-empty grpc-internal grpc-unavailable grpc-deadline-exceeded
 mid-call-reset mtls-failure oversize-reply never-answering-hook transform-error-status reject-status-0 modified-request-header-drop
 body-cap-plus-one host-header connect-shape measured-uris large-response secrets-file-reread forwarder-sees-no-credential upstream-proxy-credential sni-before-tls
 injector-rss injector-audit-log bwrap-dev-shm
-replace-own-paths replace-other-paths replace-forward-carries-nothing replace-empty-paths upgrade-relay
+replace-own-paths replace-other-paths replace-forward-carries-nothing replace-empty-paths replace-host-spelling upgrade-relay
 `.trim().split(/\s+/);
 
 /** Why the rows cannot be trusted to all run, or null: the order, the defined rows and the pinned ids must be the same set, each once. */

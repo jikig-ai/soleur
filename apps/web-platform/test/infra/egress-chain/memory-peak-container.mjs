@@ -7,8 +7,8 @@
  * the production `runner` image (`egress-chain-measure:runner`, which omits devDependencies):
  *
  *   docker run --rm --memory 4096m --ulimit core=0 \
- *     -v "$PWD/apps/web-platform/test/infra/egress-chain/memory-peak-container.mjs:/tmp/memory-peak-container.mjs:ro" \
- *     --entrypoint node egress-chain-measure:runner /tmp/memory-peak-container.mjs
+ *     -v "$PWD/apps/web-platform/test/infra/egress-chain:/tmp/egress-chain:ro" \
+ *     --entrypoint node egress-chain-measure:runner /tmp/egress-chain/memory-peak-container.mjs
  *
  * Uses the image's baked production artifacts:
  *   - /app/bin/egress-injector
@@ -26,8 +26,9 @@ import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import https from "node:https";
 import net from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import tls from "node:tls";
+import { fileURLToPath } from "node:url";
 
 const EGRESS_CHAIN_ROOT = "/dev/shm/soleur-egress-chain";
 const EGRESS_INJECTOR_PATH = "/app/bin/egress-injector";
@@ -41,7 +42,6 @@ const CONTAINER_LIMIT_BYTES = 4096 * 1024 * 1024;
 const R16_FOUR_CHAIN_SHARE_MIB = 1024;
 const VEND_BODY_CAP_BYTES = 3 * 1024 * 1024;
 const UPSTREAM_DENY_CIDRS = ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"];
-const SECRET_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
 const CGROUP_MEMORY_PEAK_PATH = "/sys/fs/cgroup/memory.peak";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -228,14 +228,8 @@ function renderInjectorConfig(o) {
   const q = (s) => JSON.stringify(String(s));
   const qList = (xs) => `[${xs.map((x) => q(x)).join(", ")}]`;
   const f = (name) => q(join(o.dir, name));
-  // The one repository of the handshake below, as server/egress-chain.ts's secretsPathRules renders it.
-  const git = ["/o/r", "/o/r.git"].flatMap((r) => [`${r}/info/refs`, `${r}/git-upload-pack`, `${r}/git-receive-pack`, `${r}/info/lfs/objects/batch`]);
-  const rules = [
-    ["api.github.com", SECRET_METHODS, ["/repos/o/r/*"]],
-    ["api.github.com", ["GET", "HEAD"], ["/repositories/1/*"]],
-    ["codeload.github.com", ["GET", "HEAD"], ["/o/r/*"]],
-    ["github.com", ["GET", "POST"], git],
-  ];
+  // What production renders for the one repository of the handshake below; egress-chain.test.ts holds the file to it.
+  const rules = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "path-rules.json"), "utf8"));
   return [
     "dns:",
     "  enabled: false",
@@ -279,7 +273,7 @@ function renderInjectorConfig(o) {
     `            proxy_value: ${q(o.credentialStandIn)}`,
     '            match_headers: ["Authorization"]',
     "          rules:",
-    ...rules.flatMap(([host, methods, paths]) => [`            - host: ${q(host)}`, `              methods: ${qList(methods)}`, `              paths: ${qList(paths)}`]),
+    ...rules.flatMap(({ host, methods, paths }) => [`            - host: ${q(host)}`, `              methods: ${qList(methods)}`, `              paths: ${qList(paths)}`]),
     "log:",
     '  level: "info"',
     "",
