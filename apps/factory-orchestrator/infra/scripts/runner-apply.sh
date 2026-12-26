@@ -25,7 +25,8 @@
 #
 # RESULT FILE. An --apply run also writes each of its own lines, and never a value or a log, to the 0600 file
 # result.<UTC>.<set>.<random> in the tmpfs directory. Its last line is `exit=<code>`; a file without one means that the
-# run was killed. The file goes away with the login session.
+# run was killed or still runs. A run refused before it takes the reviewed plan writes no file. The file goes away with
+# the login session.
 #
 # Invocation (the outer run supplies the Tier-B credentials; the inner soleur/dev run is made here):
 #   doppler run --no-fallback -p soleur -c prd_terraform --only-secrets CF_API_TOKEN_DNS_EDIT,BETTERSTACK_API_TOKEN,BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- \
@@ -161,6 +162,7 @@ need() {
 
 # The whole runnable form of every command this script prints (one constant each, used on every line that prints one).
 PROBE_FORM='doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh'
+HEARTBEAT_CHECK="$PROBE_FORM --event factory-runner-heartbeat=event=runner_heartbeat --since"
 MINT_FORM='doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets DOPPLER_TOKEN_TF -- apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh'
 APPLY_FORM='doppler run --no-fallback -p soleur -c prd_terraform --only-secrets CF_API_TOKEN_DNS_EDIT,BETTERSTACK_API_TOKEN,BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- doppler run --no-fallback -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/runner-apply.sh'
 
@@ -493,9 +495,9 @@ rearm_note() { # $1 plan.json. Only a heartbeat from now on counts: a host updat
   [ "$HOST_REMOVED" -eq 1 ] || return 0
   since="$(utc_now)"
   if updates_server "$1"; then
-    say "re-arm: once the host's heartbeat is ok again after the in-place update ($PROBE_FORM --event factory-runner-heartbeat=event=runner_heartbeat --since $since), re-arm soleur-factory-runner-stg with $REARM_FORM"
+    say "re-arm: once the host's heartbeat is ok again after the in-place update ($HEARTBEAT_CHECK $since), re-arm soleur-factory-runner-stg with $REARM_FORM"
   elif creates_server "$1"; then
-    say "re-arm: once the new host's heartbeat is ok ($PROBE_FORM --event factory-runner-heartbeat=event=runner_heartbeat --since $since), re-arm soleur-factory-runner-stg with $REARM_FORM"
+    say "re-arm: once the new host's heartbeat is ok ($HEARTBEAT_CHECK $since), re-arm soleur-factory-runner-stg with $REARM_FORM"
   else
     say 'heartbeat stays paused: this set removed the host and created none'
   fi
@@ -552,7 +554,7 @@ apply_saved() { # $1 plan directory
 # rotation (#14450). Values go from pipe and file into jq and only fixed words come out; a jq error can quote a value, so
 # both stderr streams are dropped.
 check_rotated_token() { # $1 reviewed plan.json; runs before exit_on_signals, so a signal cannot skip it
-  local answer secret repair='see "Factory runner token" in the runbook cloudflare-service-token-rotation.md'
+  local answer secret why='' repair='see "Factory runner token" in the runbook cloudflare-service-token-rotation.md'
   # shellcheck disable=SC2016 # jq variables
   answer="$(factory_tf show -json 2>/dev/null | "$JQ" -r --arg a "$TOKEN_ADDR" --arg now "$(utc_now)" --slurpfile plan "$1" '
     def filled: type == "string" and length > 0;
@@ -563,16 +565,15 @@ check_rotated_token() { # $1 reviewed plan.json; runs before exit_on_signals, so
       + (if .enabled == true and (.expires_at | type == "string" and test("^[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(:[0-9]{2}){2}([.][0-9]+)?Z$") and .[0:19] > $now[0:19])
          then " live" else " dead" end)' 2>/dev/null)" || answer=""
   secret="${answer% *}"
-  case "$secret" in changed | unchanged | absent) : ;; *) secret=unreadable ;; esac
-  say "secret=$secret"
   case "$secret" in
     changed) : ;;
-    unchanged) die 1 "the apply COMPLETED, but the client secret did not change; $repair" ;;
-    absent) die 1 "the apply COMPLETED, but the state holds no client secret; $repair" ;;
-    *) die 1 "the apply COMPLETED, but the client secret could not be checked; $repair" ;;
+    unchanged) why='the client secret did not change' ;;
+    absent) why='the state holds no client secret' ;;
+    *) secret=unreadable why='the client secret could not be checked' ;;
   esac
+  say "secret=$secret"
+  [ -z "$why" ] || die 1 "the apply COMPLETED, but $why; $repair"
   [ "${answer#* }" = live ] || die 1 "the apply COMPLETED, but the token is not live (disabled, expired, or not readable in the state); $repair"
-  say 'the token is enabled and not expired'
 }
 creates_server_with_sentinel() { creates_server "$1" && "$JQ" -e '(.variables.runner_doppler_read_token.value // "UNMINTED") == "UNMINTED"' "$1" >/dev/null; }
 
@@ -620,7 +621,7 @@ obs_cannot_answer() { # $1 boot|revoke  $2 since: one named line for a probe rc 
 token_count_and_revoke() { # $1 new slug (may be empty), $2 apply start (ISO-8601 UTC)
   local count
   local pending=""
-  [ -z "$1" ] || pending="; pending revoke: once the host's heartbeat is ok ($PROBE_FORM --event factory-runner-heartbeat=event=runner_heartbeat --since $2; AP-027), run $MINT_FORM --revoke-others $1"
+  [ -z "$1" ] || pending="; pending revoke: once the host's heartbeat is ok ($HEARTBEAT_CHECK $2; AP-027), run $MINT_FORM --revoke-others $1"
   count="$(DOPPLER_TOKEN_TF="${DOPPLER_TOKEN_TF:-}" /bin/bash "$MINT" --count)" || { say "token count unavailable (mint-runner-read-token.sh --count failed); count again with $MINT_FORM --count$pending"; return 0; }
   say "read tokens on soleur-factory-runner/stg: $count"
   [[ "$count" =~ ^[0-9]+$ ]] || { say "token count unavailable (mint-runner-read-token.sh --count printed no number); count again with $MINT_FORM --count$pending"; return 0; }
@@ -715,13 +716,13 @@ cleanup() {
   done
   if [ "$APPLIED" -eq 1 ]; then
     if [ "$rc" -gt 128 ]; then
-      say "the apply of set $SET COMPLETED; the signal stopped only the checks after it"
-      [ -z "$NEW_SLUG" ] || say "pending revoke: once the host's heartbeat is ok ($PROBE_FORM --event factory-runner-heartbeat=event=runner_heartbeat --since $START; AP-027), run $MINT_FORM --revoke-others $NEW_SLUG"
+      say "the apply of set $SET COMPLETED, then a signal ended the run"
+      [ -z "$NEW_SLUG" ] || say "pending revoke: once the host's heartbeat is ok ($HEARTBEAT_CHECK $START; AP-027), run $MINT_FORM --revoke-others $NEW_SLUG"
     fi
   else
     if [ "$APPLY_STARTED" -eq 1 ]; then
       say "the apply of set $SET did not complete: stop, and follow \"After a failed apply\" in runbook section 3.0"
-      if [ -n "$server" ]; then say 'what this apply reported about the server:'; printf '%s\n' "$server" >&2; fi
+      if [ -n "$server" ]; then say 'what this apply reported about the server (on the terminal only, never in the result file):'; printf '%s\n' "$server" >&2; fi
     fi
     # A failed pause, quiesce or apply can leave the heartbeat paused: say so, with the re-arm step (CQ-05b).
     if [ "$HOST_REMOVED" -eq 1 ]; then
@@ -731,7 +732,7 @@ cleanup() {
       elif [ "$HOST_STOPPED" -eq 1 ]; then
         say 'the server was shut down before the apply: it may be off or removed, and will not start by itself'
       fi
-      say "only once a host's heartbeat is ok ($PROBE_FORM --event factory-runner-heartbeat=event=runner_heartbeat --since $(utc_now)), re-arm it with $REARM_FORM"
+      say "only once a host's heartbeat is ok ($HEARTBEAT_CHECK $(utc_now)), re-arm it with $REARM_FORM"
     fi
     if [ -n "$NEW_SLUG" ] && [ "$APPLY_STARTED" -eq 1 ]; then
       say "the minted read token (slug $NEW_SLUG) was NOT revoked: a server this apply created reads its secrets with it. Do not run --revoke-others. Push infra/errored.tfstate first if it exists; then, only if the state and the lines above show no server from this run, run $MINT_FORM --revoke-slug $NEW_SLUG"
@@ -764,7 +765,6 @@ if [ "$SERVER_CREATING" != "${SERVER_CREATING/ $SET /}" ] && creates_server "$RE
   # 2. the token can read the A1 secrets (names and presence only)
   r="$(http READ_TOKEN GET 'https://api.doppler.com/v3/configs/config/secrets/download?format=json&secrets=RUNNER_LUKS_KEY,BETTERSTACK_INGEST_TOKEN,BETTERSTACK_HEARTBEAT_URL')"
   s="$(st "$r")"
-  [[ "$s" =~ ^[0-9]{3}$ ]] || s=no-status # a request that ends early leaves the body, with its secrets, in the last line
   [ "$s" = 200 ] || die 1 "the minted token was rejected by the Doppler download API ($s)"
   for s in RUNNER_LUKS_KEY BETTERSTACK_INGEST_TOKEN BETTERSTACK_HEARTBEAT_URL; do
     if bd "$r" | "$JQ" -e --arg k "$s" 'has($k) and (.[$k] | length > 0)' >/dev/null 2>&1; then say "token check: $s present"; else unset r; die 1 "token check: $s missing on soleur-factory-runner/stg"; fi

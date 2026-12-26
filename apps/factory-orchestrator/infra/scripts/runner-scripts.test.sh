@@ -1035,7 +1035,7 @@ run_apply host --apply "$PLANFILE"
 order="$(sed -e 's|^http	POST .*/tokens$|mint|' "$T/state/order.log" | cut -f1 | grep -v '^http$' | tr '\n' ' ')"
 check "window: a minted apply runs fmt, window, show, mint, plan, show, apply in that order [$order]" "[ $rc -eq 0 ] && [ '$order' = 'fmt window show mint plan show apply ' ]"
 check "result file: a completed host apply leaves one 0600 file with the set, the tree, the start, the slug and the exit code" \
-  "ended 0 && [ \"\$(stat -c %a \"$RESULTS\"/result.*)\" = 600 ] && head -n 1 \"$RESULTS\"/result.* | grep -qE 'set host on app tree [0-9a-f]{40}' && recorded 'apply of set host started 2' && recorded 'minted the read token slug $SYN_SLUG' && recorded 'applied set host' && [ \$(grep -cF \"$RESULTS/result.\" <<<\"\$out\") -eq 1 ]"
+  "ended 0 && [ \"\$(stat -c %a \"$RESULTS\"/result.*)\" = 600 ] && [ -f \"\$(echo \"$RESULTS\"/result.20*Z.host.??????)\" ] && head -n 1 \"$RESULTS\"/result.* | grep -qE 'set host on app tree [0-9a-f]{40}' && recorded 'apply of set host started 2' && recorded 'minted the read token slug $SYN_SLUG' && recorded 'applied set host' && [ \$(grep -cF \"$RESULTS/result.\" <<<\"\$out\") -eq 1 ]"
 check "matrix: the minted re-plan adds the read token; both shows and the apply see the AWS pair only" "names_ok plan '$(plan_env hetzner dns read)' && names_ok show '$aws_env' && names_ok apply '$aws_env'"
 make_plan host; host_routes 200
 sed -i "s|'POST https://api.doppler.com/v3/configs/config/tokens') |&echo '# edit' >>'$SB/worker.tf'; |" "$T/routes.sh"
@@ -1164,17 +1164,16 @@ printf '%s\n' "[ \"\$1\" = apply ] || exit 0" "echo 'random_id.runner_tunnel_sec
 run_apply host --apply "$PLANFILE"
 check "apply failure: the end of a log without an error is printed without resource ids" "[ $rc -eq 1 ] && said 'random_id.runner_tunnel_secret[0]: Refreshing state... [id=withheld]' && said 'Creation complete [id=withheld]' && ! said SYNTHETICtunnel"
 # AP-027: a heartbeat of the replaced host must not count as the new host's.
-make_plan host-replace; quiesce_routes "$(now_mark shutdown.at)"; now_mark apply.at >"$T/state/on-apply"
-sed -i "s|{\"tokens\":\[|&{\"slug\":\"$SYN_OLD_SLUG\"},|" "$T/routes.sh" # the old host's token is still live
-replace_plan | jq ". + $PRIOR" >"$T/tf/show.1.json"; replace_plan "$SYN_READ_TOKEN" | jq ". + $PRIOR" >"$T/tf/show.2.json"
-run_apply host-replace --apply "$PLANFILE"
-check "apply: the checks after a host replace count no heartbeat sent before the old host was off" \
-  "[ $rc -eq 0 ] && said 'server 777 is off' && said 'pending revoke' && ! revoked && since_ok shutdown.at '--event factory-runner-heartbeat' && since_ok shutdown.at probe_cannot_answer"
-check "apply: the re-arm step counts only heartbeats sent after the apply" "since_ok apply.at 're-arm: once the new host'"
 replace_run() { # a reviewed host replace that marks its shutdown request, ready for --apply
   make_plan host-replace; quiesce_routes "$(now_mark shutdown.at)"
   replace_plan | jq ". + $PRIOR" >"$T/tf/show.1.json"; replace_plan "$SYN_READ_TOKEN" | jq ". + $PRIOR" >"$T/tf/show.2.json"
 }
+replace_run; now_mark apply.at >"$T/state/on-apply"
+sed -i "s|{\"tokens\":\[|&{\"slug\":\"$SYN_OLD_SLUG\"},|" "$T/routes.sh" # the old host's token is still live
+run_apply host-replace --apply "$PLANFILE"
+check "apply: the checks after a host replace count no heartbeat sent before the old host was off" \
+  "[ $rc -eq 0 ] && said 'server 777 is off' && said 'pending revoke' && ! revoked && since_ok shutdown.at '--event factory-runner-heartbeat' && since_ok shutdown.at probe_cannot_answer"
+check "apply: the re-arm step counts only heartbeats sent after the apply" "since_ok apply.at 're-arm: once the new host'"
 replace_run; sed -i "s|{\"tokens\":\[|&{\"slug\":\"$SYN_OLD_SLUG\"},|" "$T/routes.sh"
 # shellcheck disable=SC2016 # literal text of the script
 edited_copy '/^  START="$(utc_now)"$/d'
@@ -1183,8 +1182,9 @@ check "apply: control, without the recorded start the checks after a host replac
 rm -rf "$SB/.terraform"
 replace_run; echo "kill -TERM \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.3" >"$T/state/on-apply"
 run_apply host-replace --apply "$PLANFILE"
+started="$(sed -n 's/.*apply of set host-replace started //p' <<<"$out")"
 check "signals: the pending revoke of a stopped run names the heartbeat check with the start of its apply (AS-19)" \
-  "[ $rc -eq 143 ] && since_ok shutdown.at 'pending revoke: once' && since_ok shutdown.at '--revoke-others $SYN_SLUG'"
+  "[ $rc -eq 143 ] && [ -n '$started' ] && since_ok shutdown.at 'pending revoke: once' && grep -F 'pending revoke: once' <<<\"\$out\" | grep -F -- '--revoke-others $SYN_SLUG' | grep -qF -- 'runner-observability-probe.sh --event factory-runner-heartbeat=event=runner_heartbeat --since $started; '"
 # What each child script receives: a copy of the wrapper beside shims that log the credential names and run the real script.
 make_plan host-replace; replace_plan >"$T/tf/show.1.json"; replace_plan "$SYN_READ_TOKEN" >"$T/tf/show.2.json"
 mkdir -p "$SB/.terraform/lib"; cp "$SB/scripts/runner-apply.sh" "$SB/scripts/runner-plan-shape.sh" "$SB/.terraform/"; cp "$SB/scripts/lib/runner-http.sh" "$SB/.terraform/lib/"
@@ -1279,14 +1279,19 @@ state_json() { # <client secret as JSON>, [<jq edit of the token's values>], [<e
     {address: \"doppler_secret.runner_worker_access_client_secret[0]\", values: {value: \"FAKE-SECRET-2\"}}] | ${3:-.})}}}"
 }
 make_rotation() { # <state_json args>: a reviewed rotation, ready for --apply; the state after the apply is built from the arguments
-  make_plan token-rotation
+  if [ -d "$T/rotation-plan" ]; then # every row reviews the same plan of the same tree, so one plan-only run serves them all
+    reset_state; pf_routes 1 tunnel; plan_json token-rotation >"$T/tf/show.json"
+    cp -a "$T/rotation-plan" "$(dirname "$PLANFILE")"
+  else
+    make_plan token-rotation; cp -a "$(dirname "$PLANFILE")" "$T/rotation-plan"
+  fi
   state_json '"FAKE-SECRET-1"' >"$T/tf/state.old.json"; state_json "$@" >"$T/tf/state.new.json"
 }
 rotate() { run_apply token-rotation --apply "$PLANFILE"; }
 applied_once() { [ "$(wc -l <"$T/state/applied.log" 2>/dev/null)" = 1 ]; }
 no_secret_shown() { ! said FAKE-S && ! recorded FAKE-S; }
 rot_fails() { # <secret word> <text>: the apply ran, the run exits 1 with both, and no secret is shown
-  refused "$2" && said "secret=$1" && said 'the apply COMPLETED' && applied_once && ended 1 && recorded "secret=$1" && recorded "$2" && no_secret_shown
+  refused "$2" && said "secret=$1" && said 'the apply COMPLETED' && applied_once && ended 1 && recorded "secret=$1" && recorded "$2" && recorded 'see "Factory runner token" in the runbook' && no_secret_shown
 }
 make_rotation '"FAKE-SECRET-2"' . reverse; rotate
 check "rotation: must pass, a changed secret of a live token exits 0 and the result file says so" "[ $rc -eq 0 ] && said secret=changed && applied_once && ended 0 && recorded secret=changed && no_secret_shown"
@@ -1302,6 +1307,8 @@ make_rotation '"FAKE-SECRET-2"' . 'map(select(.address | contains("factory_runne
 check "rotation: a state without the token exits 1" "rot_fails absent 'but the state holds no client secret'"
 make_rotation '"FAKE-SECRET-2"'; echo '[ "$#" -ne 2 ] || exit 1' >"$T/state/on-show"; rotate
 check "rotation: a state that cannot be read exits 1" "rot_fails unreadable 'but the client secret could not be checked'"
+make_rotation '"FAKE-SECRET-2"'; echo "[ \"\$#\" -ne 2 ] || { cat '$T/tf/state.new.json'; exit 1; }" >"$T/state/on-show"; rotate
+check "rotation: a complete state from a show that then fails exits 1, never changed" "rot_fails unreadable 'but the client secret could not be checked'"
 make_rotation '"FAKE-SECRET-2"'; plan_json token-rotation 'map(del(.change.before.client_secret))' >"$T/tf/show.json"; rotate
 check "rotation: a reviewed plan without the earlier secret exits 1, never changed" "rot_fails unreadable 'but the client secret could not be checked'"
 for spec in '.enabled = false|a disabled token' 'del(.enabled)|a token without enabled' '.expires_at = "2020-01-01T00:00:00Z"|an expired token' \
@@ -1336,7 +1343,7 @@ tr_run() { # <probe rc> <count, or fail> <slug>: token_count_and_revoke alone, w
   printf '#!/bin/bash\n[ "$1" = --count ] && { echo "%s"; exit %s; }\nprintf "minted-call %%s\\n" "$*" >&2\n' "$2" "$([ "$2" = fail ] && echo 1 || echo 0)" >"$T/tr-mint.sh"
   bash -uc 'OBS="$1" MINT="$2"
     say() { printf "runner-apply: %s\n" "$*" >&2; }
-    eval "$(sed -n "/^PROBE_FORM=/p; /^MINT_FORM=/p; /^obs_probe() {/,/^}/p; /^obs_cannot_answer() {/,/^}/p; /^token_count_and_revoke() {/,/^}/p" "$3")"
+    eval "$(sed -n "/^PROBE_FORM=/p; /^HEARTBEAT_CHECK=/p; /^MINT_FORM=/p; /^obs_probe() {/,/^}/p; /^obs_cannot_answer() {/,/^}/p; /^token_count_and_revoke() {/,/^}/p" "$3")"
     token_count_and_revoke "$4" 2026-12-20T12:00:00Z' tr "$T/tr-obs.sh" "$T/tr-mint.sh" "$SB/scripts/runner-apply.sh" "$3" 2>&1
 }
 out="$(tr_run 0 2 "$SYN_SLUG")"
@@ -2320,7 +2327,7 @@ check "affected paths: this suite is selected by every *.tf of apps/web-platform
 
 # Case-count floor (TD-10): the measured count; an early return or a skipped block that drops rows goes red here.
 # Raise with every added row (slack is attack budget). 262 -> 288: the two F23 heartbeat rows and their 24 fixture rows (#14504).
-RS_MIN_CASES=534
+RS_MIN_CASES=535
 if [ $((pass + fail)) -lt "$RS_MIN_CASES" ]; then
   printf 'GUARD FAIL: runner-scripts.test.sh ran %d cases, expected >= %d\n' "$((pass + fail))" "$RS_MIN_CASES" >&2
   exit 1

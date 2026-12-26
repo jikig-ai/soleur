@@ -20,8 +20,9 @@
 #     any other, so an action Terraform adds later is refused by default;
 #   - a named set admits the plan only when its pairs equal the set's pairs exactly; every set but
 #     steady must compare at least one pair (vacuity, Guard 1 row 2);
-#   - a set that updates the runner's Access token admits the plan only when client_secret_version rises: a lower
-#     version plans the same pairs as a rotation (#14450);
+#   - a set that updates the runner's Access token admits the plan only when client_secret_version rises (a lower
+#     version plans the same pairs as a rotation) and no other known attribute of the token or of its Doppler secret
+#     changes, because no caller prints attributes (#14450);
 #   - steady admits the plan only when no pair touches a runner_owned resource (any instance key), and no
 #     pair deletes or replaces a runner OBLIGATION resource (below; an update or a create is allowed);
 #   - steady also judges every non-no-op, non-read row by VALUE, not by HCL spelling (round-2 SB-1/SB-2,
@@ -66,7 +67,7 @@
 # the runner's) through paths no plan row or reference shows. Its boundary is a reviewed PR plus an attended
 # credentialed plan through scripts/runner-apply.sh; the root split (ruling (g)) is due before any unattended one.
 # The plan JSON embeds sensitive values (user_data, HMAC secrets) in cleartext, so this script prints
-# only addresses, action verbs and the token's two client_secret_version numbers, never another value.
+# only addresses, action verbs, attribute names and the token's two client_secret_version numbers, never another value.
 #
 # Exit: 0 admitted | 1 refused (or unparseable) | 64 usage.
 set -euo pipefail
@@ -86,6 +87,7 @@ SETS_FILE="$SCRIPT_DIR/../runner-expected-sets.json"
 OBLIGATIONS='cloudflare_workflow.runner_purge'
 # The runner's Access service token (runner-access.tf): the row whose update is a rotation of its client secret.
 TOKEN_ADDR='cloudflare_zero_trust_access_service_token.factory_runner[0]'
+TOKEN_SECRET_ADDR='doppler_secret.runner_worker_access_client_secret[0]'
 # The runner's Doppler project (runner-variables.tf local.runner_doppler_project; runner-scripts.test.sh pins parity).
 RUNNER_PROJECT='soleur-factory-runner'
 # Steady type allowlist: exactly the `resource "<type>"` headers of the root's non-runner *.tf files (access, dispatch-sink,
@@ -287,6 +289,13 @@ if grep -Fqx -- "$TOKEN_ADDR"$'\tupdate' <<<"$actual"; then
     | "\(if ($b | type) == "number" and ($n | type) == "number" and $n > $b then "rises" else "refused" end) \($b | shown) to \($n | shown)"' "$PLAN" 2>/dev/null)" \
     || refuse "the token's client_secret_version could not be read from the plan"
   [[ "$versions" == "rises "* ]] || refuse "the token's client_secret_version must rise: ${versions#refused }"
+  # Prints attribute names, never values; a jq error can quote a value, so its stderr is dropped.
+  others="$(jq -r --arg a "$TOKEN_ADDR" --arg d "$TOKEN_SECRET_ADDR" '.resource_changes[] | select(.address == $a or .address == $d)
+    | .address as $at | .change | (.before // {}) as $b | (.after // {}) as $n | (.after_unknown // {}) as $u
+    | ($b + $n | keys[]) | select($u[.] != true and $b[.] != $n[.])
+    | select($at != $a or (. != "client_secret_version" and . != "previous_client_secret_expires_at")) | "\($at) \(.)"' "$PLAN" 2>/dev/null)" \
+    || refuse "the attributes that this rotation changes could not be read from the plan"
+  [[ -z "$others" ]] || refuse "a rotation changes only the secret, its version and its expiry, not: ${others//$'\n'/, }"
 fi
 
 # An empty committed set is a valid admission (0 pairs), and grep -c exits 1 on zero matches.

@@ -15,7 +15,7 @@
 #       REAL locked hcloud and cloudflare providers (mock_provider never runs configure);
 #   R4  runner-cloud-init.yml rendered at both arms (UNMINTED sentinel, synthetic token), parsed
 #       with python3 -I yaml.safe_load, closed top-level keys, runcmd census, base64gzip cap;
-#   R5  Guard 1: scripts/runner-plan-shape.sh against synthetic plan JSON (mutation rows 1-4, 6-9, t1-t6)
+#   R5  Guard 1: scripts/runner-plan-shape.sh against synthetic plan JSON (mutation rows 1-4, 6-9, t1-t10)
 #       and a real `terraform show -json` of a mocked root (row 5);
 #   R6  pins: T2 base-digest parity with apps/web-platform/Dockerfile, F20 commit ancestry.
 # R2-R5 need terraform (and network or a warm plugin cache for init); they run unless --guard-only.
@@ -59,8 +59,8 @@ RCS_DIR="$INFRA_DIR/tests"
 # Case-count floors (TD-10): rows this file adds to the sourced counters, checked before the --guard-only return and at
 # the end. Measured counts; raise with every added row (slack is attack budget).
 RCS_CASES_START=$((pass + fail))
-RCS_MIN_STATIC=172
-RCS_MIN_TOTAL=235
+RCS_MIN_STATIC=173
+RCS_MIN_TOTAL=240
 # Canonical fixture-dir guard (byte-identical to every tracked copy; fixture-relative-assert P1a).
 assert_fixture_dir() {
   case "${1-}" in
@@ -520,6 +520,10 @@ def scan_rotation(text, sets):
     if sorted(sets.get("token-rotation", []), key=lambda r: r["address"]) != TOKEN_ROTATION_ROWS:
         v.append("token-rotation must hold exactly the two rows of TOKEN_ROTATION_ROWS; each new reader of the runner "
                  "token's client_secret joins the set and that constant (#14327 adds the Worker row)")
+    # runner-apply.sh compares the secret before and after only for token-rotation.
+    for name in sorted(sets):
+        if name != "token-rotation" and any(r["address"] == TOKEN_ROTATION_ROWS[0]["address"] and "update" in r["actions"] for r in sets[name]):
+            v.append(f"{name} updates the runner token: only token-rotation may, because only its apply checks that the secret changed")
     bodies = [b for k, l, b in top_blocks(text) if k == "resource" and l == TOKEN_LABELS]
     if len(bodies) != 1:
         v.append(f"the runner token block was found {len(bodies)} times, so its rotation attributes were not read")
@@ -1268,6 +1272,8 @@ for label, text, sets, expect in (
     ("G2m6_token_action_becomes_a_replace", tok_with(""),
      rot_with([{**r, "actions": ["create", "delete"]} if r["address"].startswith("cloudflare_") else r for r in rot_rows]), "token-rotation must hold exactly"),
     ("G2m7_token_block_renamed", access_text.replace(TOKEN_HEADER, TOKEN_HEADER.replace('"factory_runner"', '"factory_runner_2"')), rot_sets, "was found 0 times"),
+    ("G2m9_another_set_updates_the_token", tok_with(""), {**rot_sets, "generation-rotation": rot_sets["generation-rotation"] + rot_rows[:1]},
+     "generation-rotation updates the runner token"),
     ("G2m8_must_pass_version_3_and_a_comment_naming_timestamp", tok_with("  # never timestamp()\n  client_secret_version = 3\n" + UTC), rot_sets, None),
 ):
     got = scan_rotation(text, sets)
@@ -1751,7 +1757,10 @@ rcs_plan_from_set token-rotation "$(rcs_bump null 2)" >"$RCS_PLANS/t4a.json"
 rcs_shape_case "G1t4a_no_version_before" token-rotation "$RCS_PLANS/t4a.json" RED 'client_secret_version must rise: not-a-number to 2'
 rcs_plan_from_set token-rotation "$(rcs_bump 1 '"2"')" >"$RCS_PLANS/t4b.json"
 rcs_shape_case "G1t4b_version_after_is_a_string" token-rotation "$RCS_PLANS/t4b.json" RED 'client_secret_version must rise: 1 to not-a-number'
-rcs_plan_from_set token-rotation "$(rcs_bump 2 4) | map(.change.after_unknown.name = true) | reverse" >"$RCS_PLANS/t6.json"
+rcs_secret() { # $1 jq edit of the Doppler row's change, which starts as the provider plans it: a filter
+  printf 'map(if .address == "doppler_secret.runner_worker_access_client_secret[0]" then .change += {before: {name: "FACTORY_RUNNER_ACCESS_CLIENT_SECRET", value: "FAKE-SECRET-1", computed: "FAKE-SECRET-1", visibility: "masked"}, after: {name: "FACTORY_RUNNER_ACCESS_CLIENT_SECRET", visibility: "masked"}, after_unknown: {value: true, computed: true}} | .change |= (%s) else . end)' "$1"
+}
+rcs_plan_from_set token-rotation "$(rcs_bump 2 4) | $(rcs_secret .) | map(.change.after_unknown.name = true) | reverse" >"$RCS_PLANS/t6.json"
 rcs_shape_case "G1t6_two_versions_up_more_computed_keys_reversed_rows" token-rotation "$RCS_PLANS/t6.json" PASS
 # The rule keys on the address, not on the set name: a table whose host set also holds the token update.
 mkdir -p "$RCS_WORK/rot/scripts"
@@ -1762,6 +1771,19 @@ RCS_SHAPE_REAL="$RCS_SHAPE"
 RCS_SHAPE="$RCS_WORK/rot/scripts/runner-plan-shape.sh"
 rcs_shape_case "G1t5_another_set_that_holds_the_token_update" host "$RCS_PLANS/t5.json" RED 'client_secret_version must rise: 2 to 1'
 RCS_SHAPE="$RCS_SHAPE_REAL"
+# The pairs and the version alone would admit a plan that also changes another attribute, which no caller prints.
+rcs_plan_from_set token-rotation 'map(if .change.before then .change.before.duration = "8760h" | .change.after.duration = "1h" else . end)' >"$RCS_PLANS/t7.json"
+rcs_shape_case "G1t7_rotation_also_changes_the_duration" token-rotation "$RCS_PLANS/t7.json" RED "not: $RCS_TOKEN duration"
+rcs_plan_from_set token-rotation "$(rcs_secret '.after.visibility = "unmasked" | .after.value = "FAKE-SECRET-9" | del(.after_unknown.value)')" >"$RCS_PLANS/t8.json"
+rcs_shape_case "G1t8_doppler_row_also_changes_its_visibility" token-rotation "$RCS_PLANS/t8.json" RED \
+  'not: doppler_secret.runner_worker_access_client_secret[0] value, doppler_secret.runner_worker_access_client_secret[0] visibility'
+rcs_plan_from_set token-rotation "$(rcs_secret '.after = "FAKE-SECRET-9"')" >"$RCS_PLANS/t9.json"
+rcs_shape_case "G1t9_doppler_row_that_cannot_be_read" token-rotation "$RCS_PLANS/t9.json" RED 'could not be read from the plan'
+if grep -q 'not: ' "$RCS_PLANS/G1t8_doppler_row_also_changes_its_visibility.out" && ! grep -l 'FAKE-SECRET' "$RCS_PLANS"/*.out >&2; then
+  ok "runner: Guard 1 G1t10_no_verdict_holds_a_value"
+else
+  bad "runner: Guard 1 G1t10: a verdict holds a value of the plan"
+fi
 printf 'not json\n' >"$RCS_PLANS/m10.json"
 rcs_shape_case "G1m10_unparseable_plan" host "$RCS_PLANS/m10.json" RED
 jq -n '{format_version: "1.2", configuration: {root_module: {resources: []}}, resource_changes: [{address: "cloudflare_workers_script.factory_orchestrator", mode: "managed", type: "cloudflare_workers_script", change: {actions: ["update"]}}, {address: "hcloud_server.factory_runner[0]", mode: "managed", type: "hcloud_server", change: {actions: ["no-op"]}}]}' >"$RCS_PLANS/s1.json"
