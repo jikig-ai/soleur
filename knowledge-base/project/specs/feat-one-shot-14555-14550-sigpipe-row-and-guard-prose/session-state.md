@@ -135,12 +135,7 @@ Source of the figures in the recorder's comment and the PR body. A bash loop rea
 
 ## Operator Constraints
 
-<!-- lint-infra-ignore start: the quoted hold forbids these steps -->
-
-- constraint: prepare and verify only (issue 14503): no terraform apply, no plan against real state, no Hetzner resources, no Doppler secret reads without the explicit per-command go of the operator.
-
-<!-- lint-infra-ignore end -->
-
+- constraint: issue 14503, prepare and verify only: no terraform apply, no plan against real state, no Hetzner resources, no Doppler secret reads; each such command needs its own explicit go in chat.
 - constraint: keep local runs light (systemd-run, 2 cores, 4 GB); never drop a test to save time.
 - constraint: run the ratchet lane only through the launcher in ship's ready-run-wait.md; run scripts/battery-tag-authorship.test.sh before marking the PR ready; post Review-Evidence in the machine format.
 - constraint: technical forks go to soleur:engineering:cto; review seats run no gh, doppler or ssh; issues 14440 and 14327 are out of scope.
