@@ -34,8 +34,21 @@ Placeholders are in `{braces}`. Text in backticks renders in a code font. Rules 
 | Card | REST, field label + helper: Request | Request. The action (method chip) and the GitHub address it changes, exactly as your agent will send them. |
 | Card | REST, method chip helper | POST creates something new: a pull request or a comment. |
 | Card | REST, field label + helper: Query | Query. Extra details added to the address. |
-| Card | REST, Body | Not shown. Your approval covers only a body with this fingerprint: |
+| Card | REST, Body (superseded in use by the "REST content (#13872)" rows, 2026-12-26: the card now shows the content; the string stays in the file, unused) | Not shown. Your approval covers only a body with this fingerprint: |
 | Card | REST, Body footnote | A different body needs a new approval. |
+| Card + landing | REST content (#13872), heading | What your agent asked to post |
+| Card + landing | REST content (#13872), introduction | Written by your agent and shown as plain text. A hidden character appears as a code such as <U+200B>. Anyone who can open this repository on GitHub can read what is posted there. |
+| Card + landing | REST content (#13872), pull request scope (pull requests only) | This approval covers opening the pull request only. It does not review the changes on the branch, and the branch can still change. |
+| Card + landing | REST content (#13872), pull request field labels | Title / From branch / Into branch / Draft / Let maintainers edit / Description |
+| Card + landing | REST content (#13872), comment field label | Comment |
+| Card + landing | REST content (#13872), a setting's value (Draft, Let maintainers edit) | Yes / No / Not set. GitHub decides. |
+| Card + landing | REST content (#13872), From branch helper, only when the value contains a colon | The part before the colon is the GitHub account or organization this branch comes from. |
+| Card + landing | REST content (#13872), description not in the request | No description in this request. |
+| Card + landing | REST content (#13872), description empty | The description is included but empty. |
+| Card + landing | REST content (#13872), comment empty | The comment is empty. |
+| Card + landing | REST content (#13872), size line under the box (1 line, 1 character in the singular) | {n} lines, {m} characters in total. If the text is longer than the box, scroll inside it to read the rest. |
+| Card + landing | REST content (#13872), fingerprint helper (under the hash) | An approval covers only a body with the fingerprint above. |
+| Card + landing | REST content (#13872), content missing from the card (no Approve, Deny only) | This card can't show what your agent asked to post, so it can't be approved here. Reload to try again. If this message stays, let the request expire and ask your agent again. |
 | Card | Pending, info line (git push) | If you approve, your GitHub access can be used once, for these exact branch changes, in this conversation only. |
 | Card | Pending, info line (REST) | If you approve, your GitHub access can be used once, for this exact request, in this conversation only. |
 | Card | Pending, footer hint (git push / REST) | One-time · these exact branch changes / One-time · this exact request |

@@ -138,7 +138,7 @@ describe("revealInvisible (cq-regex-unicode-separators-escape-only)", () => {
   });
 
   it("leaves neighbours of the ranges alone, and never touches visible text (emoji, CJK, accents)", () => {
-    for (const cp of [0x202f, 0x2065, 0x061b, 0x061d, 0x00ac, 0x00ae, 0x180f, 0x0020, 0x00a0, 0x2800 - 1, 0x2801, 0x034e, 0x0350, 0x115e, 0x1161, 0x3163, 0x3165, 0xff9f, 0xffa1, 0xfefe, 0xe007f + 1, 0xdfff + 1]) {
+    for (const cp of [0x202f, 0x061b, 0x061d, 0x00ac, 0x00ae, 0x1810, 0x0020, 0x00a0, 0x2800 - 1, 0x2801, 0x034e, 0x0350, 0x115e, 0x1161, 0x3163, 0x3165, 0xff9f, 0xffa1, 0xfefe, 0xe1000, 0xdfff + 1]) {
       expect(revealInvisible(`a${ch(cp)}b`), `U+${cp.toString(16)}`).toBe(`a${ch(cp)}b`);
     }
     expect(revealInvisible(ch(0x1f600) + "caf\u00e9")).toBe(ch(0x1f600) + "caf\u00e9");
@@ -159,6 +159,28 @@ describe("revealInvisible (cq-regex-unicode-separators-escape-only)", () => {
       const hex = cp.toString(16).toUpperCase().padStart(4, "0");
       expect(revealInvisible(`a${ch(cp)}b`), `U+${hex}`).toBe(`a<U+${hex}>b`);
     }
+  });
+
+  it("reveals every default-ignorable code point of Unicode, unassigned ones too (#13872, T25), and no letter, mark that shows, digit or punctuation", () => {
+    const ignorable = /\p{Default_Ignorable_Code_Point}/u;
+    const visible = /[\p{L}\p{N}\p{P}\p{S}\p{Zs}]/u;
+    // Blank although their category says otherwise: the braille blank is a symbol.
+    const blankSymbols = new Set([0x2800]);
+    const missed: string[] = [];
+    const mangled: string[] = [];
+    let walked = 0;
+    for (let cp = 0; cp <= 0x10ffff; cp++) {
+      if (cp >= 0xd800 && cp <= 0xdfff) continue;
+      const c = ch(cp);
+      const revealed = revealInvisible(c) !== c;
+      if (ignorable.test(c)) {
+        walked += 1;
+        if (!revealed) missed.push(cp.toString(16));
+      } else if (revealed && visible.test(c) && !blankSymbols.has(cp)) mangled.push(cp.toString(16));
+    }
+    expect(walked).toBeGreaterThan(4_000);
+    expect(missed).toEqual([]);
+    expect(mangled).toEqual([]);
   });
 
   it("never mangles ordinary text: letters, digits, spaces, tabs, newlines and CRLF pass through unchanged", () => {

@@ -47,6 +47,8 @@ import {
   type ApprovalCardState,
 } from "@/lib/approval-card-state";
 import type {
+  ApprovalCardVendBody,
+  ApprovalCardVendBodyEntry,
   ApprovalCardVendView,
   ApprovalCardView,
   ApprovalCardViewSpan,
@@ -389,13 +391,80 @@ function VendRow({ row }: { row: ApprovalCardVendView["rows"][number] }) {
   );
 }
 
-function VendBoundBlock({ vend }: { vend: ApprovalCardVendView }) {
+/** Branch names use the code font, as in the push card, where l, I and 1 differ. */
+const VEND_BODY_CODE_LABELS: ReadonlySet<string> = new Set([VEND_CARD_COPY.label.prHead, VEND_CARD_COPY.label.prBase]);
+
+/** One member of a REST write's body. The agent's text is a React text node with hidden characters made visible: never markup, never a link. */
+function VendBodyEntry({ entry }: { entry: ApprovalCardVendBodyEntry }) {
+  const wrap = "whitespace-pre-wrap [overflow-wrap:anywhere]";
+  return (
+    <div className="contents">
+      <dt className="pt-0.5 text-[11px] font-medium uppercase tracking-[0.14em] text-soleur-text-muted">{entry.label}</dt>
+      <dd className="m-0 min-w-0">
+        {entry.kind === "note" ? (
+          <p data-testid="vend-body-note" className="text-sm text-soleur-text-muted">
+            {entry.text}
+          </p>
+        ) : entry.kind === "line" ? (
+          // Its own clipped block with its own direction: stacked marks or right-to-left text cannot paint over another row.
+          <p dir="auto" className={`min-w-0 overflow-hidden text-sm text-soleur-text-primary ${VEND_BODY_CODE_LABELS.has(entry.label) ? "font-mono" : "font-medium"} ${wrap}`}>
+            {revealInvisible(entry.text)}
+          </p>
+        ) : (
+          // Always bounded and always a tab stop: how long the text is must not depend on a guess about its layout. The size
+          // line under it says how much there is, so a text that starts with blank lines cannot look short.
+          <div
+            role="region"
+            aria-label={entry.label}
+            tabIndex={0}
+            className={`max-h-[min(18rem,50dvh)] overflow-y-auto rounded-lg border border-soleur-border-default bg-soleur-bg-surface-2/70 px-3 py-2.5 text-sm leading-relaxed text-soleur-text-primary ${wrap}`}
+          >
+            {revealInvisible(entry.text)}
+          </div>
+        )}
+        {entry.kind !== "note" && entry.helper && <p className="mt-1 text-xs text-soleur-text-muted">{entry.helper}</p>}
+      </dd>
+    </div>
+  );
+}
+
+/** What a REST write posts (#13872), last in the bound area: the text is the last thing the Owner reads before the buttons. */
+function VendBody({ body }: { body: ApprovalCardVendBody }) {
+  return (
+    <div data-testid="vend-body" className="mt-4 border-t border-soleur-border-default pt-4">
+      <h4 className="text-sm font-medium text-soleur-accent-gold-text">{VEND_CARD_COPY.bodyBlock.heading}</h4>
+      <p className="mt-1 text-xs text-soleur-text-secondary">{VEND_CARD_COPY.bodyBlock.intro}</p>
+      {body.endpoint === "pull-request" && <p className="mt-1 text-xs text-soleur-text-secondary">{VEND_CARD_COPY.bodyBlock.prScope}</p>}
+      <dl className="mt-3 grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-[8rem_1fr]">
+        {body.entries.map((e, i) => (
+          <VendBodyEntry key={i} entry={e} />
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+function VendBoundBlock({ vend, contentMissing }: { vend: ApprovalCardVendView; contentMissing: boolean }) {
+  return (
+    <div data-testid="approval-bound-block" className="mt-3 rounded-lg border border-soleur-border-default bg-soleur-bg-base/60 p-3 md:p-4">
+      <VendBoundRows vend={vend} />
+      {vend.body && <VendBody body={vend.body} />}
+      {contentMissing && (
+        <p data-testid="vend-body-missing" className="mt-4 flex items-start gap-2 border-t border-soleur-border-default pt-4 text-sm text-soleur-text-primary">
+          <span className="text-amber-400">
+            <Icon name="warn" className="mt-0.5 h-4 w-4" />
+          </span>
+          <span className="min-w-0">{VEND_CARD_COPY.bodyBlock.missing}</span>
+        </p>
+      )}
+    </div>
+  );
+}
+
+function VendBoundRows({ vend }: { vend: ApprovalCardVendView }) {
   // Frame 06 order: a push shows Repository and Host, then the branch changes, then the rest; a request has no changes.
   return (
-    <dl
-      data-testid="approval-bound-block"
-      className="mt-3 grid grid-cols-1 gap-x-4 gap-y-3 rounded-lg border border-soleur-border-default bg-soleur-bg-base/60 p-3 sm:grid-cols-[8rem_1fr] md:p-4"
-    >
+    <dl className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-[8rem_1fr]">
       {vend.rows.slice(0, 2).map((r, i) => (
         <VendRow key={`a${i}`} row={r} />
       ))}
@@ -499,7 +568,10 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
   const brokerOff = vend !== undefined && decideOutcome === "broker_off" && state === "pending_owner";
   // AC-B16: the landing page knew at render that approving is unavailable (frames 03D, 03E).
   const approveUnavailable = vend !== undefined && !canApprove;
-  const approveHidden = brokerOff || approveUnavailable;
+  // #13872 (CTO T12, CPO P8): a pending REST card that did not get the content it asks about. Nobody can approve what the card
+  // does not show, so Approve and its promises go, Deny stays, and the bound block says why.
+  const contentMissing = vend !== undefined && vend.kind === "rest" && vend.body === undefined && (state === "pending_owner" || state === "pending_member");
+  const approveHidden = brokerOff || approveUnavailable || contentMissing;
   const decidable = isDecidable(state, viewerRole) && view !== null;
   const revocable = isRevocable(state, status, viewerRole) && view !== null;
   const pendingState = state === "pending_owner" || state === "pending_member";
@@ -665,6 +737,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
         // alert showing (frames 03C, 03C-L) there is no info line at all (CPO 2026-12-11): it promises what Approve would do.
         if (brokerOff) infoLine = null;
         else if (approveUnavailable) infoLine = VEND_CARD_COPY.brokerOff.pendingNote(what);
+        else if (contentMissing) infoLine = null;
         break;
       case "denied":
         infoLine = VEND_CARD_COPY.deniedLine(what);
@@ -687,6 +760,15 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
       infoIcon = "warn";
     }
   }
+
+  // AC-B16 (frame 03C): the out-of-date alert's slot and amber tokens; title and body read together. With the content missing it
+  // goes below the bound block, so the reason for this card comes first (P8).
+  const brokerOffAlert = brokerOff && vend && (
+    <div role="alert" data-testid="vend-broker-off" className="mt-3 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2.5">
+      <p className="text-sm font-medium text-amber-300">{VEND_CARD_COPY.brokerOff.title}</p>
+      <p className="mt-1 text-sm text-soleur-text-primary">{VEND_CARD_COPY.brokerOff.body(vend.what)}</p>
+    </div>
+  );
 
   // A withheld card can still be handed a non-pending status: reattach skips approved rows for such a viewer, but the gate
   // also emits `approval_status` to the proposing user (gate-flow `emitStatus`) after a reattach redacted that user's card. Say nothing about the agent,
@@ -804,17 +886,13 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
         </div>
       )}
 
-      {brokerOff && vend && (
-        // AC-B16 (frame 03C): the out-of-date alert's slot and amber tokens; title and body read together.
-        <div role="alert" data-testid="vend-broker-off" className="mt-3 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2.5">
-          <p className="text-sm font-medium text-amber-300">{VEND_CARD_COPY.brokerOff.title}</p>
-          <p className="mt-1 text-sm text-soleur-text-primary">{VEND_CARD_COPY.brokerOff.body(vend.what)}</p>
-        </div>
-      )}
+      {!contentMissing && brokerOffAlert}
 
       {vend && state === "pending_owner" && <VendWarnings vend={vend} />}
 
-      {view && (vend ? <VendBoundBlock vend={vend} /> : <BoundBlock view={view} />)}
+      {view && (vend ? <VendBoundBlock vend={vend} contentMissing={contentMissing} /> : <BoundBlock view={view} />)}
+
+      {contentMissing && brokerOffAlert}
 
       {infoLine && (
         <p data-testid="approval-info" className="mt-3 flex items-start gap-2 text-sm text-soleur-text-primary">
@@ -855,7 +933,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
             >
               {view.denyLabel}
             </Button>
-            {approveHidden ? null : stale ? (
+            {brokerOff || approveUnavailable ? null : stale ? (
               // Approve returns only after a reload shows the current request (copy deck, 409 row).
               <Button
                 variant="gold"
@@ -867,7 +945,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
               >
                 {VEND_CARD_COPY.stale.reload}
               </Button>
-            ) : (
+            ) : contentMissing ? null : (
               <Button
                 variant="gold"
                 type="button"

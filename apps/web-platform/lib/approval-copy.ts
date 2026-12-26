@@ -190,6 +190,13 @@ export const VEND_CARD_COPY = {
     request: "Request",
     query: "Query",
     body: "Body",
+    prTitle: "Title",
+    prHead: "From branch",
+    prBase: "Into branch",
+    prDraft: "Draft",
+    prMaintainerEdits: "Let maintainers edit",
+    prDescription: "Description",
+    comment: "Comment",
   },
   helper: {
     repository: "The project on GitHub this change goes into.",
@@ -203,6 +210,28 @@ export const VEND_CARD_COPY = {
     query: "Extra details added to the address.",
     body: "Not shown. Your approval covers only a body with this fingerprint:",
     bodyFootnote: "A different body needs a new approval.",
+    bodyFingerprint: "An approval covers only a body with the fingerprint above.",
+  },
+  /**
+   * #13872: the content of a REST write, shown whole under the bound rows. Copy deck rows "REST content (#13872)" (pinned by
+   * test/approval/copy-deck.test.ts). `intro` must never say that only people who can open the repository can read it (CLO L13).
+   */
+  bodyBlock: {
+    heading: "What your agent asked to post",
+    intro:
+      "Written by your agent and shown as plain text. A hidden character appears as a code such as <U+200B>. Anyone who can open this repository on GitHub can read what is posted there.",
+    prScope: "This approval covers opening the pull request only. It does not review the changes on the branch, and the branch can still change.",
+    yes: "Yes",
+    no: "No",
+    notSet: "Not set. GitHub decides.",
+    descriptionAbsent: "No description in this request.",
+    descriptionEmpty: "The description is included but empty.",
+    commentEmpty: "The comment is empty.",
+    size: (lines: number, chars: number) =>
+      `${lines} ${lines === 1 ? "line" : "lines"}, ${chars} ${chars === 1 ? "character" : "characters"} in total. If the text is longer than the box, scroll inside it to read the rest.`,
+    headOwner: "The part before the colon is the GitHub account or organization this branch comes from.",
+    missing:
+      "This card can't show what your agent asked to post, so it can't be approved here. Reload to try again. If this message stays, let the request expire and ask your agent again.",
   },
   chip: { updates: "UPDATES BRANCH", creates: "CREATES BRANCH", deletes: "DELETES BRANCH", forcePush: "FORCE-PUSH" },
   none: "none",
