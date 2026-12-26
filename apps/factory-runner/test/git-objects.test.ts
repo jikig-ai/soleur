@@ -2,12 +2,33 @@ import "./no-network.ts";
 
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { UTF8_ENCODER } from "../../factory-orchestrator/contract/bytes.ts";
-import { encodeCommit, encodeTree, hashObject, type GitTreeEntry } from "../src/engine/git-objects.ts";
+import {
+  encodeCommit,
+  encodeTree,
+  hashObject,
+  initGitDir,
+  writeBranchRef,
+  writeLooseObject,
+  type GitTreeEntry,
+} from "../src/engine/git-objects.ts";
 import { SYNTHETIC_COMMIT_MESSAGE, SYNTHETIC_FILE_NAME, SyntheticEngine, writeSyntheticRepo } from "../src/engine/synthetic.ts";
 
 const gitAvailable = spawnSync("git", ["--version"], { encoding: "utf8" }).status === 0;
@@ -105,6 +126,69 @@ describe("pure-JS git object writer (FR-1, T3)", () => {
       expect(git(["cat-file", "-t", headSha], { gitDir }).trim()).toBe("commit");
     });
 
+    test("T10: a truncated object left at the target path is replaced by a retry", () => {
+      const ws = freshDir();
+      const opKey = "run-d:implement";
+      const headSha = writeSyntheticRepo(ws, opKey);
+      const gitDir = join(ws, "repo", ".git");
+      const blob = hashObject("blob", UTF8_ENCODER.encode(`${opKey}\n`));
+      const target = join(gitDir, "objects", blob.slice(0, 2), blob.slice(2));
+      chmodSync(target, 0o600);
+      truncateSync(target, 5);
+      expect(() => git(["fsck", "--strict", "--full"], { gitDir })).toThrow();
+      expect(writeSyntheticRepo(ws, opKey)).toBe(headSha);
+      git(["fsck", "--strict", "--no-dangling", "--full"], { gitDir });
+      expect(statSync(target).mode & 0o777).toBe(0o400);
+      expect(statSync(join(gitDir, "refs", "heads", "main")).mode & 0o777).toBe(0o600);
+    });
+
+    test.each<[string, string | null]>([
+      ["no target", null],
+      ["the old target", "old bytes\n"],
+    ])("T11: an object write that fails part way leaves %s and no temp file, and a retry succeeds", (_name, old) => {
+      const gitDir = join(freshDir(), ".git");
+      initGitDir(gitDir);
+      const content = randomBytes(64 * 1024);
+      const contentPath = join(scratch, "t11-content");
+      writeFileSync(contentPath, content);
+      const id = hashObject("blob", content);
+      const target = join(gitDir, "objects", id.slice(0, 2), id.slice(2));
+      if (old !== null) {
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, old);
+      }
+      const code = `
+        import { readFileSync } from "node:fs";
+        const { writeLooseObject } = await import(process.env.T11_MODULE);
+        try {
+          writeLooseObject(process.env.T11_GIT_DIR, "blob", readFileSync(process.env.T11_CONTENT));
+          console.log("written");
+        } catch (err) {
+          console.log(err.code);
+        }`;
+      // A 4 KiB file size limit with SIGXFSZ ignored: write(2) stores 4 KiB, then fails with EFBIG.
+      const res = spawnSync("bash", ["-c", 'trap "" XFSZ; ulimit -f 4; exec "$T11_BUN" -e "$T11_CODE"'], {
+        encoding: "utf8",
+        timeout: 20_000,
+        env: {
+          PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+          HOME: scratch,
+          T11_BUN: process.execPath,
+          T11_CODE: code,
+          T11_MODULE: join(import.meta.dir, "..", "src", "engine", "git-objects.ts"),
+          T11_GIT_DIR: gitDir,
+          T11_CONTENT: contentPath,
+        },
+      });
+      expect({ stdout: res.stdout.trim(), status: res.status }).toEqual({ stdout: "EFBIG", status: 0 });
+      expect(existsSync(target) ? readFileSync(target, "utf8") : null).toBe(old);
+      expect(existsSync(dirname(target)) ? readdirSync(dirname(target)) : []).toEqual(old === null ? [] : [id.slice(2)]);
+      expect(readdirSync(gitDir).sort()).toEqual(["HEAD", "config", "objects", "refs"]);
+      expect(writeLooseObject(gitDir, "blob", content)).toBe(id);
+      git(["fsck", "--strict", "--no-dangling", "--full"], { gitDir });
+      expect(git(["cat-file", "-s", id], { gitDir }).trim()).toBe(String(content.byteLength));
+    });
+
     test("encodeTree with a subtree and odd names matches git mktree", () => {
       const ref = freshDir();
       git(["init", "--quiet", "--bare", ref]);
@@ -123,6 +207,24 @@ describe("pure-JS git object writer (FR-1, T3)", () => {
       );
       expect(viaJs).toBe(viaGit);
     });
+  });
+
+  test.each(["refs/heads/main", "HEAD", "config"])("T12: a rewrite of %s replaces the file and never changes the old bytes in place", (name) => {
+    const gitDir = join(freshDir(), ".git");
+    initGitDir(gitDir);
+    writeBranchRef(gitDir, "main", "1".repeat(40));
+    const target = join(gitDir, name);
+    const old = `old bytes of ${name}\n`;
+    writeFileSync(target, old);
+    // A hard link stands in for a reader that opened the old file: it shares its inode. It does not show
+    // a moment without the target (an unlink before the rename), which no assertion here would see.
+    const oldInode = join(gitDir, "..", "old");
+    linkSync(target, oldInode);
+    initGitDir(gitDir);
+    writeBranchRef(gitDir, "main", "2".repeat(40));
+    expect(readFileSync(oldInode, "utf8")).toBe(old);
+    expect(readFileSync(target, "utf8")).not.toBe(old);
+    expect(statSync(target).mode & 0o777).toBe(0o600);
   });
 
   test("encodeCommit and encodeTree refuse malformed input", () => {

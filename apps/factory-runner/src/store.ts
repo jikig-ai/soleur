@@ -494,9 +494,9 @@ export class RunnerStore {
     return this.stmt("SELECT * FROM ops WHERE state = 'running' AND created_ms < ?").all(beforeMs).map(decodeOpsRow);
   }
 
-  /** Every row whose callback is `pending`. */
+  /** Every row whose callback is `pending`, earliest deadline first (recovery sends in this order). */
   pendingCallbackRows(): OpsRow[] {
-    return this.stmt("SELECT * FROM ops WHERE callback_state = 'pending'").all().map(decodeOpsRow);
+    return this.stmt("SELECT * FROM ops WHERE callback_state = 'pending' ORDER BY deadline_ms").all().map(decodeOpsRow);
   }
 
   /**
