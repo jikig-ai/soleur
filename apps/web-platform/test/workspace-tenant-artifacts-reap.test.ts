@@ -139,6 +139,70 @@ describe("reapWorkspaceTenantArtifacts", () => {
     for (const p of kept) expect(existsSync(p), p).toBe(true);
   });
 
+  describe("private copies of approved pushes (#14597)", () => {
+    const RUN2 = "0f0e0d0c-1111-4222-8333-555555555555";
+    const seedRun = (name: string) => seedDir(join(wtRoot, ".soleur-push", name));
+
+    test("removes every `run-<id>-*` of this workspace, also one that was set aside; leaves another workspace's and a lookalike", async () => {
+      const gone = [seedRun(`run-${ID}-${EXPORT_UUID}`), seedRun(`run-${ID}-${RUN2}`), seedRun(`run-${ID}-${RUN2}.orphaned-1764633600000`)];
+      const kept = [seedRun(`run-${OTHER}-${EXPORT_UUID}`), seedRun(`run-${ID}-notauuid`)];
+      const { reapWorkspaceTenantArtifacts } = await import("../server/workspace");
+      await reapWorkspaceTenantArtifacts(ID);
+      for (const p of gone) expect(existsSync(p), p).toBe(false);
+      for (const p of kept) expect(existsSync(p), p).toBe(true);
+    });
+
+    test("ends a preparing run and waits for a started one before its directory goes; another workspace's run goes on", async () => {
+      const { reapWorkspaceTenantArtifacts } = await import("../server/workspace");
+      const { beginApprovedPushRun } = await import("../server/approved-push-runs");
+      const run = (userId: string, workspaceId: string) => beginApprovedPushRun({ userId, conversationId: "c", workspaceId });
+      const [preparing, started, other] = [run("u1", ID), run("u2", ID), run("u3", OTHER)];
+      started.markPushStarted();
+      const dirs = [preparing, started].map((r) => seedRun(`run-${ID}-${r.id}`));
+      let stillThere: boolean[] = [];
+      preparing.signal.addEventListener("abort", () => preparing.finish());
+      setTimeout(() => {
+        stillThere = dirs.map((d) => existsSync(d));
+        started.finish();
+      }, 150);
+      await reapWorkspaceTenantArtifacts(ID);
+      expect(preparing.ended?.endedBy).toBe("workspace_erased");
+      expect(started.ended).toBeUndefined();
+      expect(stillThere).toEqual([true, true]);
+      for (const d of dirs) expect(existsSync(d), d).toBe(false);
+      expect(other.ended).toBeUndefined();
+      other.finish();
+    });
+
+    test("a run that does not settle before the deadline makes the erasure fail under the approved-push label, so it is tried again", async () => {
+      const { reapWorkspaceTenantArtifacts, WorkspaceReapError, REAP_DEADLINE_MS } = await import("../server/workspace");
+      const { beginApprovedPushRun } = await import("../server/approved-push-runs");
+      const stuck = beginApprovedPushRun({ userId: "u1", conversationId: "c", workspaceId: ID });
+      stuck.markPushStarted();
+      const realNow = Date.now;
+      let calls = 0;
+      // Every read of the clock is one whole deadline later than the one before.
+      const now = vi.spyOn(Date, "now").mockImplementation(() => realNow() + calls++ * (REAP_DEADLINE_MS + 1));
+      try {
+        const err = await reapWorkspaceTenantArtifacts(ID).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(WorkspaceReapError);
+        expect((err as InstanceType<typeof WorkspaceReapError>).failures).toContainEqual({ root: "approved-push", kind: "timeout" });
+      } finally {
+        now.mockRestore();
+        stuck.finish();
+      }
+    });
+
+    test("a linked push root is unlinked and nothing behind it is touched", async () => {
+      const outside = seedDir(join(sandbox, "outside", `run-${ID}-${EXPORT_UUID}`));
+      symlinkSync(join(sandbox, "outside"), join(wtRoot, ".soleur-push"));
+      const { reapWorkspaceTenantArtifacts } = await import("../server/workspace");
+      await reapWorkspaceTenantArtifacts(ID);
+      expect(() => lstatSync(join(wtRoot, ".soleur-push"))).toThrow();
+      expect(existsSync(outside)).toBe(true);
+    });
+  });
+
   test("deleteWorkspace (repo/disconnect, a live user) stays tree-only: transcripts and export temp dirs survive", async () => {
     const tree = seedDir(join(wsRoot, ID));
     const t1 = seedDir(join(projects, slug(join(wsRoot, ID))));

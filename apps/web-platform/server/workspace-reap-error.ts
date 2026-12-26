@@ -13,8 +13,9 @@ export const WORKSPACE_TREE_ERASURE_OP = "workspace-tree-erasure";
 
 /** Which leg of the reap failed. `resolver` = a tenant root could not be resolved.
  *  `transcripts` / `dsar-export` = the session-transcript and export-temp legs of
- *  `reapWorkspaceTenantArtifacts` (#13364); `deleteWorkspace` never emits them. */
-export type ReapFailureRoot = ReapRootLabel | "resolver" | "transcripts" | "dsar-export";
+ *  `reapWorkspaceTenantArtifacts` (#13364), `approved-push` = the private copies of approved pushes (#14597);
+ *  `deleteWorkspace` never emits them. */
+export type ReapFailureRoot = ReapRootLabel | "resolver" | "transcripts" | "dsar-export" | "approved-push";
 
 /**
  * Why. `moved-aside`: the tree was only RENAMED to `<id>.orphaned-<ts>` (still on

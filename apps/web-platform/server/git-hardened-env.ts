@@ -268,6 +268,14 @@ export function approvedPushRunName(workspaceId: string, runId: string): string 
   return `run-${ws}-${run}`;
 }
 
+const RUN_ENTRY = new RegExp(`^run-(${UUID})-(${UUID})(?:\\.orphaned-\\d{10,16})?$`);
+
+/** The inverse of {@link approvedPushRunName}, also for a directory that a failed removal set aside (`.orphaned-<ms>`). */
+export function parseApprovedPushRunName(name: string): { readonly workspaceId: string; readonly runId: string } | undefined {
+  const m = RUN_ENTRY.exec(name);
+  return m?.[1] && m[2] ? { workspaceId: m[1], runId: m[2] } : undefined;
+}
+
 /** True for `<approvedPushRoot()>/run-<uuid>-<uuid>/<one of leaves>`, spelled exactly like that. */
 function isRunSubdirectory(p: unknown, leaves: readonly string[]): p is string {
   if (typeof p !== "string" || !isSafeGitPath(p) || !isCanonicalPath(p)) return false;

@@ -429,7 +429,7 @@ d_c7e="$WT_WORK/reap-backup-pending"
 g7e="$d_c7e/mnt/worktrees/prod-${RECENT_TS}-1"
 mkdir -p "$g7e/worktrees/.soleur-markers/ws-a" "$g7e/worktrees/.soleur-markers/ws-b" \
          "$g7e/worktrees/ws-a" "$g7e/worktrees/ws-b" "$g7e/worktrees/ws-c" \
-         "$g7e/worktrees/.dsar-export-ws-a-0001" "$g7e/claude/projects/-var-lib-soleur-worktrees-ws-b" \
+         "$g7e/worktrees/.dsar-export-ws-a-0001" "$g7e/worktrees/.soleur-push/run-a-b/push.git" "$g7e/claude/projects/-var-lib-soleur-worktrees-ws-b" \
          "$d_c7e/mnt/worktrees/canary-${RECENT_TS}-2/worktrees/.soleur-markers/ws-b" \
          "$d_c7e/mnt/worktrees/first-boot/worktrees/ws-c"
 printf 'm\n' > "$g7e/worktrees/.soleur-markers/ws-a/backup-pending-0a1b"
@@ -442,12 +442,12 @@ assert_ok "7e. except-mode reap RETAINS a generation with <gen>/worktrees/.soleu
     [[ "$1" -eq 0 ]] \
     && [[ -f "$4/prod-$5-1/worktrees/.soleur-markers/ws-a/backup-pending-0a1b" ]] \
     && [[ -d "$4/prod-20261210T000000Z-5" ]] \
-    && [[ "$2" == *"retained_count=1 pruned_count=5 retained=prod-$5-1:marked"* ]] \
-    && [[ "$2" == *"WORKTREES_LUKS: reason=generation_retained_backup_pending level=warning"*"pruned_count=5 stale_count=0"* ]] \
+    && [[ "$2" == *"retained_count=1 pruned_count=6 retained=prod-$5-1:marked"* ]] \
+    && [[ "$2" == *"WORKTREES_LUKS: reason=generation_retained_backup_pending level=warning"*"pruned_count=6 stale_count=0"* ]] \
     && printf "%s\n" "$3" | jq -e "select(.tags.reason == \"generation_retained_backup_pending\") | .level == \"warning\" and .tags.op == \"workspaces-luks-drift\"" >/dev/null
   ' _ "$REAPX_RC" "$REAPX_LOG" "$REAPX_SENTRY" "$REAPX_ROOT" "$RECENT_TS"
 
-assert_ok "7e2. (CLO M1) the retained generation keeps ONLY the marked ws and its marker dir: no claude dir, no unmarked ws (ws-b, ws-c), no marker dir of ws-b, no .dsar-export-*" \
+assert_ok "7e2. (CLO M1) the retained generation keeps ONLY the marked ws and its marker dir: no claude dir, no unmarked ws (ws-b, ws-c), no marker dir of ws-b, no .dsar-export-*, no .soleur-push (#14597)" \
   bash -c '
     g="$1"
     [[ -f "$g/worktrees/ws-a/unsaved.txt" && -d "$g/worktrees/.soleur-markers/ws-a" ]] \
@@ -463,7 +463,7 @@ assert_ok "7f. except-mode reap still deletes unmarked generations (no marker di
   bash -c '
     [[ "$1" -eq 0 ]] \
     && [[ ! -e "$3/canary-$4-2" && ! -e "$3/first-boot" ]] \
-    && [[ "$2" =~ WORKTREES_REAP:\ mode=except\ target=prod-20261210T000000Z-5\ reaped_count=2\ freed_bytes=[0-9]+\ retained_count=1\ pruned_count=5 ]]
+    && [[ "$2" =~ WORKTREES_REAP:\ mode=except\ target=prod-20261210T000000Z-5\ reaped_count=2\ freed_bytes=[0-9]+\ retained_count=1\ pruned_count=6 ]]
   ' _ "$REAPX_RC" "$REAPX_LOG" "$REAPX_ROOT" "$RECENT_TS"
 
 # Probe failure. Per ws: a `find` that errors (shadowed in the reap container's PATH) keeps THAT ws and its marker
@@ -503,21 +503,21 @@ d_c7i="$WT_WORK/reap-probe-failed-alone"
 g7i="$d_c7i/mnt/worktrees/prod-${RECENT_TS}-8"
 g7i_wf="$d_c7i/mnt/worktrees/canary-${RECENT_TS}-9"
 mkdir -p "$g7i/claude/projects/-var-lib-soleur-worktrees-ws-p" "$g7i/worktrees/ws-p" "$g7i/worktrees/ws-q" \
-         "$g7i/worktrees/.dsar-export-ws-p-0001" "$g7i_wf/claude/projects"
+         "$g7i/worktrees/.dsar-export-ws-p-0001" "$g7i/worktrees/.soleur-push/run-a-b/push.git" "$g7i_wf/claude/projects"
 printf 'w\n' > "$g7i/worktrees/ws-p/unsaved.txt"
 printf 'r\n' > "$g7i/claude/projects/-var-lib-soleur-worktrees-ws-p/s.jsonl"
 printf 'x\n' > "$g7i/stray"
 printf 'not-a-dir\n' > "$g7i/worktrees/.soleur-markers"
 printf 'not-a-dir\n' > "$g7i_wf/worktrees"
 reap_except_fixture "$d_c7i"
-assert_ok "7i. (CLO G1) a probe_failed generation has no claude, no other top-level entry and no .dsar-export-*; its working copies and .soleur-markers are intact; a non-directory worktrees is kept; pruned_count=4; generation_retained_backup_pending at level=error (journald + Sentry)" \
+assert_ok "7i. (CLO G1) a probe_failed generation has no claude, no other top-level entry, no .dsar-export-* and no .soleur-push (#14597); its working copies and .soleur-markers are intact; a non-directory worktrees is kept; pruned_count=5; generation_retained_backup_pending at level=error (journald + Sentry)" \
   bash -c '
     [[ "$1" -eq 0 ]] \
     && [[ -f "$4/worktrees/ws-p/unsaved.txt" && -d "$4/worktrees/ws-q" && -f "$4/worktrees/.soleur-markers" ]] \
-    && [[ ! -e "$4/claude" && ! -e "$4/stray" && -z "$(find "$4" -name ".dsar-export-*")" ]] \
+    && [[ ! -e "$4/claude" && ! -e "$4/stray" && ! -e "$4/worktrees/.soleur-push" && -z "$(find "$4" -name ".dsar-export-*")" ]] \
     && [[ "$(ls -A "$4")" == "worktrees" ]] \
     && [[ "$(ls -A "$5")" == "worktrees" && -f "$5/worktrees" ]] \
-    && [[ "$2" == *"reaped_count=0 freed_bytes="*" retained_count=2 pruned_count=4 "* ]] \
+    && [[ "$2" == *"reaped_count=0 freed_bytes="*" retained_count=2 pruned_count=5 "* ]] \
     && [[ "$2" == *"$(basename "$4"):probe_failed"* && "$2" == *"$(basename "$5"):probe_failed"* ]] \
     && [[ "$2" == *"WORKTREES_LUKS: reason=generation_retained_backup_pending level=error"* ]] \
     && printf "%s\n" "$3" | jq -e "select(.tags.reason == \"generation_retained_backup_pending\") | .level == \"error\"" >/dev/null
