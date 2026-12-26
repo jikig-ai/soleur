@@ -221,6 +221,9 @@ after any App settings change):
   `gh api --paginate /orgs/jikig-ai/installations --jq '.installations[] |
   select(.app_slug == "soleur-ai") | {id, repository_selection}'`.
   Expected: `{"id": 122213433, "repository_selection": "all"}`.
+- `jikig-ai/mu1-fixture` also has a public fork, `jikig-ai/mu1-fixture-fork`, with one synthetic commit. It was made by hand-run
+  script for the FR-S2 probe (#13946), which is retired. The fork is kept on purpose; nothing here uses it, and it is not in
+  Terraform.
 - Credential provenance after #9995: `dev_scheduled` carries the
   least-privilege **`soleur-ci-fixture`** App (`GITHUB_APP_ID` +
   `GITHUB_APP_PRIVATE_KEY` + `MU1_FIXTURE_INSTALLATION_ID` — the fixture
