@@ -1,0 +1,420 @@
+# web1-hostkey-capture — sanctioned manual-only host-key automation & containment
+# verification workflow (Ref #14081, Vehicle #5).
+#
+# Non-destructive prerequisite vehicle: workflow_dispatch ONLY (zero push, schedule, PR, or
+# workflow_run triggers). Operationalizes CTO conflict ruling Item 10, CTO follow-up Items 6 & 8,
+# and AP-024 credential/step separation:
+#   - `preview` holds ZERO write/apply/dispatch/host-key-write credentials (no environment, no
+#     secrets), uses its own per-run concurrency group, validates soleur.command_manifest.v1 via
+#     RFC 8785 (JCS) with --expected-kind hostkey_verify + evidence/attestation/web2 bindings,
+#     grades host-key chronology/containment/28-10 parity offline, shreds RUNNER_TEMP scratch
+#     files on exit, and always emits VERDICT=PASS|HOLD.
+#   - `verify` runs under reviewer-gated `environment: web-platform-infra-apply` with strictly
+#     read-only permissions (contents: read, pull-requests: read, actions: read), ZERO secrets.*,
+#     ZERO Terraform, ZERO SSH dials/TOFU, and its own per-run concurrency group. It independently
+#     re-grades the manifest, checks refs/heads/main + run_attempt == 1 + verbatim
+#     confirm_manifest_sha256, queries read-only GitHub API for continuous release/apply
+#     exclusion (all non-completed statuses + freeze-window completed runs) and live pin-PR
+#     single-file/base/SHA/check-run/ancestry containment, runs full chronology/parity grading,
+#     and shreds all scratch files in if: always().
+
+name: Web-1 Host-Key Automation & Containment (Manual Gated)
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: "Host-key verification phase: HOSTKEY_PREP or HOSTKEY_CAPTURE"
+        required: true
+        type: choice
+        options:
+          - HOSTKEY_PREP
+          - HOSTKEY_CAPTURE
+      mode:
+        description: "Execution mode: preview (credential-free grade) or verify (reviewer-gated read-only API check)"
+        required: true
+        default: preview
+        type: choice
+        options:
+          - preview
+          - verify
+      manifest_json:
+        description: "soleur.command_manifest.v1 JSON document (command.kind=hostkey_verify)"
+        required: true
+        type: string
+      confirm_manifest_sha256:
+        description: "Required for verify: exact 64-hex command_manifest_sha256 from preview"
+        required: false
+        default: ""
+        type: string
+      attestation_json:
+        description: "Required for HOSTKEY_CAPTURE: read-only soleur.identity_attestation.v1 JSON"
+        required: false
+        default: ""
+        type: string
+      evidence_json:
+        description: "Host-key chronology, containment, and parity evidence JSON bound to evidence_bundle.bundle_sha256"
+        required: true
+        type: string
+      web2_identity_json:
+        description: "Required for HOSTKEY_CAPTURE: web-2 identity anti-substitution reference JSON bound to command.inputs.web2_identity_sha256"
+        required: false
+        default: ""
+        type: string
+      reason:
+        description: "Operator audit reason for this dispatch"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: web1-hostkey-capture-preview-${{ github.run_id }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    outputs:
+      verdict: ${{ steps.grade.outputs.verdict }}
+      manifest_sha256: ${{ steps.grade.outputs.manifest_sha256 }}
+      valid_until: ${{ steps.grade.outputs.valid_until }}
+      preview_run_id: ${{ steps.grade.outputs.preview_run_id }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Grade host-key manifest & offline chronology (read-only AP-024 preview)
+        id: grade
+        env:
+          PHASE: ${{ inputs.phase }}
+          MANIFEST_JSON: ${{ inputs.manifest_json }}
+          ATTESTATION_JSON: ${{ inputs.attestation_json }}
+          EVIDENCE_JSON: ${{ inputs.evidence_json }}
+          WEB2_IDENTITY_JSON: ${{ inputs.web2_identity_json }}
+          REASON: ${{ inputs.reason }}
+          RUN_ID: ${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          case "$-" in *x*) echo "::error::refusing xtrace"; exit 78 ;; esac
+          set -euo pipefail
+          umask 077
+          {
+            echo "verdict=HOLD"
+            echo "manifest_sha256="
+            echo "valid_until="
+            echo "preview_run_id=${RUN_ID}"
+          } >> "$GITHUB_OUTPUT"
+
+          emit_hold() {
+            local why="$1"
+            echo "VERDICT=HOLD mode=preview phase=${PHASE} reason=${why} preview_run_id=${RUN_ID}"
+            {
+              echo "## Web-1 Host-Key Automation — Preview HOLD (\`${PHASE}\`, \`${why}\`)"
+              echo "- \`preview_run_id\`: \`${RUN_ID}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+
+          clean_reason="$(printf '%s' "$REASON" | tr -d '\r\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+          if [[ -z "$clean_reason" ]]; then
+            echo "::error::reason input must be non-blank"
+            emit_hold "blank_reason"
+          fi
+
+          work="$(mktemp -d "${RUNNER_TEMP}/web1-hostkey-preview.XXXXXX")"
+          trap 'find "$work" -type f -exec shred -u {} + 2>/dev/null || true; rm -rf -- "$work"' EXIT
+          printf '%s' "$MANIFEST_JSON" > "$work/manifest.json"
+          printf '%s' "$EVIDENCE_JSON" > "$work/evidence.json"
+          wf_sha="$(sha256sum .github/workflows/web1-hostkey-capture.yml | awk '{print $1}')"
+
+          manifest_sha=""
+          if ! manifest_sha="$(python3 -I scripts/lib/command-manifest.py digest "$work/manifest.json")"; then
+            emit_hold "manifest_digest_failed"
+          fi
+
+          grade_args=(
+            --expected-sha256 "$manifest_sha"
+            --phase "$PHASE"
+            --expected-kind hostkey_verify
+            --commit-sha "$COMMIT_SHA"
+            --workflow-sha256 "$wf_sha"
+            --evidence-file "$work/evidence.json"
+          )
+
+          if [[ "$PHASE" == "HOSTKEY_CAPTURE" ]]; then
+            if [[ -z "$ATTESTATION_JSON" || -z "$WEB2_IDENTITY_JSON" ]]; then
+              echo "::error::HOSTKEY_CAPTURE requires attestation_json and web2_identity_json"
+              emit_hold "missing_capture_inputs"
+            fi
+            printf '%s' "$ATTESTATION_JSON" > "$work/attestation.json"
+            printf '%s' "$WEB2_IDENTITY_JSON" > "$work/web2_identity.json"
+            grade_args+=(--attestation-file "$work/attestation.json" --web2-identity-file "$work/web2_identity.json")
+          fi
+
+          grade_out=""
+          if ! grade_out="$(python3 -I scripts/lib/command-manifest.py grade "$work/manifest.json" "${grade_args[@]}")"; then
+            emit_hold "manifest_grade_failed"
+          fi
+          valid_until="$(printf '%s\n' "$grade_out" | sed -n 's/.*valid_until=\([^ ]*\).*/\1/p')"
+
+          # Validate committed pin shape via web1-hostkey-gate.sh (delegates to canonical pin writer + H1 parity)
+          # shellcheck source=tests/scripts/lib/web1-hostkey-gate.sh
+          source tests/scripts/lib/web1-hostkey-gate.sh
+          if ! web1_hostkey_verify_committed_pin apps/web-platform/infra/web-1-ssh-host-key.pub >/dev/null; then
+            emit_hold "committed_pin_invalid"
+          fi
+
+          if [[ "$PHASE" == "HOSTKEY_PREP" ]]; then
+            if ! web1_hostkey_verify_prep_evidence "$work/evidence.json" >/dev/null; then
+              emit_hold "prep_evidence_invalid"
+            fi
+            if ! web1_hostkey_derive_provisioner_census apps/web-platform/infra >/dev/null; then
+              emit_hold "provisioner_census_failed"
+            fi
+          else
+            stage="$(jq -r '.command.inputs.stage' "$work/manifest.json")"
+            exp_fp="$(jq -r '.command.inputs.expected_fingerprint_sha256' "$work/manifest.json")"
+            pin_pr_num="$(jq -r '.command.inputs.pin_pr_number' "$work/manifest.json")"
+            collected_at="$(jq -r '.evidence_bundle.collected_at' "$work/manifest.json")"
+            if ! web1_hostkey_grade_chronology "$work/evidence.json" "$work/attestation.json" apps/web-platform/infra/web-1-ssh-host-key.pub "$work/web2_identity.json" apps/web-platform/infra "$stage" "$exp_fp" "$pin_pr_num" "$collected_at" >/dev/null; then
+              emit_hold "chronology_grade_failed"
+            fi
+          fi
+
+          {
+            echo "verdict=PASS"
+            echo "manifest_sha256=${manifest_sha}"
+            echo "valid_until=${valid_until}"
+          } >> "$GITHUB_OUTPUT"
+          echo "VERDICT=PASS mode=preview phase=${PHASE} command_manifest_sha256=${manifest_sha} valid_until=${valid_until} preview_run_id=${RUN_ID}"
+          {
+            echo "## Web-1 Host-Key Automation — Preview PASS (\`${PHASE}\`)"
+            echo "- \`command_manifest_sha256\`: \`${manifest_sha}\`"
+            echo "- \`valid_until\`: \`${valid_until}\`"
+            echo "- \`preview_run_id\`: \`${RUN_ID}\`"
+            echo "- \`reason\`: ${clean_reason}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  verify:
+    needs: [preview]
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'verify' && needs.preview.outputs.verdict == 'PASS'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: web-platform-infra-apply
+    concurrency:
+      group: web1-hostkey-capture-verify-${{ github.run_id }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Independently verify approval, ref, attempt-1, and manifest digest
+        id: verify_manifest
+        env:
+          PHASE: ${{ inputs.phase }}
+          MANIFEST_JSON: ${{ inputs.manifest_json }}
+          CONFIRM_MANIFEST_SHA256: ${{ inputs.confirm_manifest_sha256 }}
+          ATTESTATION_JSON: ${{ inputs.attestation_json }}
+          EVIDENCE_JSON: ${{ inputs.evidence_json }}
+          WEB2_IDENTITY_JSON: ${{ inputs.web2_identity_json }}
+          REASON: ${{ inputs.reason }}
+          PREVIEW_VERDICT: ${{ needs.preview.outputs.verdict }}
+          PREVIEW_MANIFEST_SHA256: ${{ needs.preview.outputs.manifest_sha256 }}
+          PREVIEW_RUN_ID: ${{ needs.preview.outputs.preview_run_id }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          GITHUB_REF_NAME_FULL: ${{ github.ref }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          case "$-" in *x*) echo "::error::refusing xtrace"; exit 78 ;; esac
+          set -euo pipefail
+          umask 077
+
+          work="$(mktemp -d "${RUNNER_TEMP}/web1-hostkey-verify.XXXXXX")"
+          chmod 700 "$work"
+          echo "work_dir=${work}" >> "$GITHUB_OUTPUT"
+
+          clean_reason="$(printf '%s' "$REASON" | tr -d '\r\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+          if [[ -z "$clean_reason" ]]; then
+            echo "::error::reason input must be non-blank"
+            exit 1
+          fi
+          if [[ "$GITHUB_REF_NAME_FULL" != "refs/heads/main" ]]; then
+            echo "::error::verify requires refs/heads/main (got ${GITHUB_REF_NAME_FULL})"
+            exit 1
+          fi
+          if [[ "$RUN_ATTEMPT" != "1" ]]; then
+            echo "::error::verify refuses reruns (run_attempt=${RUN_ATTEMPT}; fresh attempt-1 manifest required)"
+            exit 1
+          fi
+          if [[ "$PREVIEW_VERDICT" != "PASS" || "$PREVIEW_RUN_ID" != "$RUN_ID" ]]; then
+            echo "::error::preview verdict/run_id mismatch"
+            exit 1
+          fi
+          if [[ ! "$CONFIRM_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ || "$CONFIRM_MANIFEST_SHA256" != "$PREVIEW_MANIFEST_SHA256" ]]; then
+            echo "::error::confirm_manifest_sha256 does not match preview command_manifest_sha256"
+            exit 1
+          fi
+
+          printf '%s' "$MANIFEST_JSON" > "$work/manifest.json"
+          printf '%s' "$EVIDENCE_JSON" > "$work/evidence.json"
+          wf_sha="$(sha256sum .github/workflows/web1-hostkey-capture.yml | awk '{print $1}')"
+
+          grade_args=(
+            --expected-sha256 "$CONFIRM_MANIFEST_SHA256"
+            --phase "$PHASE"
+            --expected-kind hostkey_verify
+            --commit-sha "$COMMIT_SHA"
+            --workflow-sha256 "$wf_sha"
+            --evidence-file "$work/evidence.json"
+          )
+          if [[ "$PHASE" == "HOSTKEY_CAPTURE" ]]; then
+            printf '%s' "$ATTESTATION_JSON" > "$work/attestation.json"
+            printf '%s' "$WEB2_IDENTITY_JSON" > "$work/web2_identity.json"
+            grade_args+=(--attestation-file "$work/attestation.json" --web2-identity-file "$work/web2_identity.json")
+          fi
+
+          python3 -I scripts/lib/command-manifest.py grade "$work/manifest.json" "${grade_args[@]}"
+          echo "manifest_sha256=${CONFIRM_MANIFEST_SHA256}" >> "$GITHUB_OUTPUT"
+
+      - name: Read-only GitHub API containment, 28/10 census, and chronology verification
+        id: verify_containment
+        env:
+          PHASE: ${{ inputs.phase }}
+          WORK_DIR: ${{ steps.verify_manifest.outputs.work_dir }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          case "$-" in *x*) echo "::error::refusing xtrace"; exit 78 ;; esac
+          set -euo pipefail
+          umask 077
+
+          # Read-only GitHub API query verifying zero non-completed (in_progress/queued/waiting/pending/requested) runs
+          # Query each web-platform-release.yml trigger arm explicitly (G8 disambiguation + full 100-run window per arm)
+          for EVENT_ARM in push workflow_run workflow_dispatch; do
+            if ! gh api "repos/${REPO}/actions/workflows/web-platform-release.yml/runs?event=${EVENT_ARM}&per_page=100" > "${WORK_DIR}/rel_${EVENT_ARM}_runs.json" 2>/dev/null; then
+              echo "::error::read-only GitHub API query failed for web-platform-release.yml ${EVENT_ARM} runs"
+              exit 1
+            fi
+          done
+          if ! gh api "repos/${REPO}/actions/workflows/apply-web-platform-infra.yml/runs?per_page=100" > "${WORK_DIR}/app_runs.json" 2>/dev/null; then
+            echo "::error::read-only GitHub API query failed for apply-web-platform-infra.yml runs"
+            exit 1
+          fi
+          jq -s '[(.[0].workflow_runs // [])[], (.[1].workflow_runs // [])[], (.[2].workflow_runs // [])[], (.[3].workflow_runs // [])[]]' \
+            "${WORK_DIR}/rel_push_runs.json" "${WORK_DIR}/rel_workflow_run_runs.json" "${WORK_DIR}/rel_workflow_dispatch_runs.json" "${WORK_DIR}/app_runs.json" \
+            > "${WORK_DIR}/combined_runs.json"
+
+          non_completed="$(jq '[.[] | select(.status != "completed")] | length' "${WORK_DIR}/combined_runs.json")"
+          if [[ "$non_completed" != "0" ]]; then
+            echo "::error::overlapping non-completed release or infra-apply run(s) detected during freeze (count=${non_completed})"
+            exit 1
+          fi
+
+          # shellcheck source=tests/scripts/lib/web1-hostkey-gate.sh
+          source tests/scripts/lib/web1-hostkey-gate.sh
+          web1_hostkey_verify_committed_pin apps/web-platform/infra/web-1-ssh-host-key.pub >/dev/null
+
+          if [[ "$PHASE" == "HOSTKEY_PREP" ]]; then
+            web1_hostkey_verify_prep_evidence "${WORK_DIR}/evidence.json" >/dev/null
+            web1_hostkey_derive_provisioner_census apps/web-platform/infra >/dev/null
+            echo "verdict=VERIFIED" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          stage="$(jq -r '.command.inputs.stage' "${WORK_DIR}/manifest.json")"
+          exp_fp="$(jq -r '.command.inputs.expected_fingerprint_sha256' "${WORK_DIR}/manifest.json")"
+          pin_pr_num="$(jq -r '.command.inputs.pin_pr_number' "${WORK_DIR}/manifest.json")"
+          collected_at="$(jq -r '.evidence_bundle.collected_at' "${WORK_DIR}/manifest.json")"
+          if [[ ! "$pin_pr_num" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::invalid pin_pr_number in manifest"
+            exit 1
+          fi
+
+          if ! gh api "repos/${REPO}/pulls/${pin_pr_num}" > "${WORK_DIR}/live_pr.json" 2>/dev/null; then
+            echo "::error::read-only GitHub API query failed for pin PR #${pin_pr_num}"
+            exit 1
+          fi
+          if ! gh api "repos/${REPO}/pulls/${pin_pr_num}/files?per_page=100" > "${WORK_DIR}/live_files.json" 2>/dev/null; then
+            echo "::error::read-only GitHub API query failed for pin PR #${pin_pr_num} files"
+            exit 1
+          fi
+          live_head_sha="$(jq -r '.head.sha // ""' "${WORK_DIR}/live_pr.json")"
+          live_merge_sha="$(jq -r '.merge_commit_sha // ""' "${WORK_DIR}/live_pr.json")"
+          if [[ ! "$live_head_sha" =~ ^[0-9a-f]{40}$ || ! "$live_merge_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::live pin PR #${pin_pr_num} missing valid 40-hex head or merge commit SHA"
+            exit 1
+          fi
+          if ! gh api --paginate "repos/${REPO}/commits/${live_head_sha}/check-runs?per_page=100" --jq '.check_runs' 2>/dev/null | jq -s 'add // []' > "${WORK_DIR}/live_checks.json" 2>/dev/null; then
+            echo "::error::read-only GitHub API query failed for pin PR #${pin_pr_num} check-runs"
+            exit 1
+          fi
+          if ! gh api "repos/${REPO}/compare/${live_merge_sha}...${COMMIT_SHA}" --jq '{status}' > "${WORK_DIR}/live_compare.json" 2>/dev/null; then
+            echo "::error::read-only GitHub API compare failed for pin PR merge commit ancestry"
+            exit 1
+          fi
+
+          web1_hostkey_verify_live_pin_pr_readback \
+            "${WORK_DIR}/live_pr.json" \
+            "${WORK_DIR}/live_files.json" \
+            "${WORK_DIR}/live_checks.json" \
+            "${WORK_DIR}/live_compare.json" \
+            "${WORK_DIR}/combined_runs.json" \
+            "${WORK_DIR}/evidence.json" \
+            "$exp_fp" \
+            "$pin_pr_num"
+
+          web1_hostkey_grade_chronology \
+            "${WORK_DIR}/evidence.json" \
+            "${WORK_DIR}/attestation.json" \
+            apps/web-platform/infra/web-1-ssh-host-key.pub \
+            "${WORK_DIR}/web2_identity.json" \
+            apps/web-platform/infra \
+            "$stage" \
+            "$exp_fp" \
+            "$pin_pr_num" \
+            "$collected_at"
+
+          echo "verdict=VERIFIED" >> "$GITHUB_OUTPUT"
+
+      - name: Shred scratch files and emit final VERDICT
+        id: cleanup_and_verdict
+        if: always()
+        env:
+          PHASE: ${{ inputs.phase }}
+          WORK_DIR: ${{ steps.verify_manifest.outputs.work_dir }}
+          MANIFEST_SHA: ${{ steps.verify_manifest.outputs.manifest_sha256 }}
+          CONTAINMENT_OUTCOME: ${{ steps.verify_containment.outcome }}
+          CONTAINMENT_VERDICT: ${{ steps.verify_containment.outputs.verdict }}
+          REASON: ${{ inputs.reason }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          case "$-" in *x*) echo "::error::refusing xtrace"; exit 78 ;; esac
+          set -euo pipefail
+          if [[ -n "${WORK_DIR:-}" && -d "${WORK_DIR}" ]]; then
+            find "${WORK_DIR}" -type f -exec shred -u {} + 2>/dev/null || true
+            rm -rf -- "${WORK_DIR}"
+          fi
+          final="HOLD"
+          if [[ "$CONTAINMENT_OUTCOME" == "success" && "$CONTAINMENT_VERDICT" == "VERIFIED" ]]; then
+            final="VERIFIED"
+          fi
+          clean_reason="$(printf '%s' "${REASON:-}" | tr -d '\r\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+          echo "VERDICT=${final} mode=verify phase=${PHASE} run_id=${RUN_ID} command_manifest_sha256=${MANIFEST_SHA:-none}"
+          {
+            echo "## Web-1 Host-Key Automation — Verify ${final} (\`${PHASE}\`)"
+            echo "- \`run_id\`: \`${RUN_ID}\`"
+            echo "- \`command_manifest_sha256\`: \`${MANIFEST_SHA:-none}\`"
+            echo "- \`reason\`: ${clean_reason:-none}"
+          } >> "$GITHUB_STEP_SUMMARY"

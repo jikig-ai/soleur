@@ -1,5 +1,7 @@
 import "./no-network.ts";
 
+import { createHash } from "node:crypto";
+
 import type {
   HealthSignal,
   RunState,
@@ -782,6 +784,19 @@ export class FakeR2Bucket implements R2BucketLike {
     return { key, size };
   }
 
+  /** Conditional put: `etag` must equal the stored one; `null` writes only when the key is absent. */
+  async putIfUnchanged(key: string, value: string, etag: string | null): Promise<boolean> {
+    const stored = this.objects.get(key);
+    if ((stored === undefined ? null : FakeR2Bucket.etagOf(stored.body)) !== etag) return false;
+    await this.put(key, value);
+    return true;
+  }
+
+  /** Content-derived, like R2's etag: the same bytes give the same value. */
+  private static etagOf(body: string): string {
+    return createHash("sha256").update(body, "utf8").digest("hex");
+  }
+
   async get(key: string): Promise<R2ObjectLike | null> {
     const entry = this.objects.get(key);
     if (entry === undefined) return null;
@@ -789,6 +804,7 @@ export class FakeR2Bucket implements R2BucketLike {
       key,
       size: entry.size,
       uploaded: new Date(entry.uploadedMs),
+      etag: FakeR2Bucket.etagOf(entry.body),
       text: async () => entry.body,
     };
   }

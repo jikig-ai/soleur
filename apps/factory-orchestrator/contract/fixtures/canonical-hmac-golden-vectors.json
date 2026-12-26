@@ -1,6 +1,6 @@
 {
   "_provenance": {
-    "purpose": "Language-neutral golden vectors for the ADR-344 / ADR-352 9-field canonical HMAC; the Worker suite and the #14326 runner suite test against this one file (apps/factory-orchestrator/contract/fixtures/).",
+    "purpose": "Language-neutral golden vectors for the ADR-344 / ADR-352 9-field canonical HMAC; the Worker suite, the #14326 runner suite and web-platform's privacy client test (apps/web-platform/test/server/factory-orchestrator-privacy.test.ts) test against this one file (apps/factory-orchestrator/contract/fixtures/).",
     "canonicalFieldOrder": [
       "domain",
       "direction",
@@ -325,6 +325,24 @@
       "hmacMaterial": "golden-credential-grade-material-purge-200-01-00",
       "canonicalInput": "soleur-factory/v1\nrunner-to-worker-response\nPOST\n/v1/purge\n1797465708\nnonce-golden-purge-01\npurge:e73361c819334f68a02b272cafe600220ff8ede3c9f128b8790d434f66b2583f\n0\na6de23b8da3e21970ff34f738a20aa03423fa093ecfec3fc349e868cf2b939ae",
       "expectedHex": "1d139fba4e597a43f43c97062c4c0912253af16852053ac8481621a5611a0fba",
+      "credentialGrade": true
+    },
+    {
+      "id": "privacy-erase-01",
+      "omitDomainInCall": false,
+      "domain": "soleur-factory/v1/privacy",
+      "direction": "control-plane-to-worker",
+      "method": "POST",
+      "path": "/v1/privacy/tenants/tenant-staging-golden-privacy/erase",
+      "timestampSec": "1797465710",
+      "nonce": "5b0f8a1e-3c2d-4e6f-9a7b-1d2c3e4f5a6b",
+      "opKey": "erase:5b0f8a1e-3c2d-4e6f-9a7b-1d2c3e4f5a6b",
+      "executionEpoch": "0",
+      "body": "{}",
+      "bodySha256Hex": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "hmacMaterial": "golden-credential-grade-material-privacy-erase-1",
+      "canonicalInput": "soleur-factory/v1/privacy\ncontrol-plane-to-worker\nPOST\n/v1/privacy/tenants/tenant-staging-golden-privacy/erase\n1797465710\n5b0f8a1e-3c2d-4e6f-9a7b-1d2c3e4f5a6b\nerase:5b0f8a1e-3c2d-4e6f-9a7b-1d2c3e4f5a6b\n0\n44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "expectedHex": "3b10fe26677ea01cb1a465fb40e390e97bf0efcb4e9966c1db9f0232fa82291f",
       "credentialGrade": true
     }
   ]
