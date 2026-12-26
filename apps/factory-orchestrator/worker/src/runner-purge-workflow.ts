@@ -183,7 +183,7 @@ export class RunnerPurgeWorkflow {
         const backoffMs = runnerPurgeBackoffMs(i);
         // Replay-stable deadline: memoized start plus the loop's own sleeps.
         if (firstAtMs + sleptMs + backoffMs > params.deadlineMs) {
-          if (outcome.kind !== "acknowledged") lastReason = `deadline_exceeded:${lastReason}`;
+          if (outcome.kind !== "acknowledged") lastReason = "deadline_exceeded";
           break;
         }
         await step.sleep(`purge-backoff-${i}`, backoffMs);
@@ -194,7 +194,7 @@ export class RunnerPurgeWorkflow {
       this.telemetry.emit({
         event: "runner_purge_unacknowledged",
         level: "error",
-        reason: lastReason.startsWith("deadline_exceeded") ? "deadline_exceeded" : lastReason,
+        reason: lastReason,
         surface: "runner_purge",
         extra: { tenantIdHash: params.tenantIdHash, attempts, storedResult: stored.result },
       });

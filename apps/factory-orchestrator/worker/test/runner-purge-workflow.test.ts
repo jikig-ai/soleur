@@ -37,6 +37,8 @@ const NOW_ISO = "2026-12-20T12:00:00.000Z";
 const TENANT = "tenant-purge-001";
 
 const ACK: RunnerPurgeCallResult = { kind: "acknowledged", erasedOps: 1, workspacesDeleted: 1 };
+/** A repeated purge finds nothing left to delete. */
+const ACK_AGAIN: RunnerPurgeCallResult = { kind: "acknowledged", erasedOps: 0, workspacesDeleted: 0 };
 
 type ScriptEntry = RunnerPurgeCallResult | "throw" | (() => Promise<RunnerPurgeCallResult>);
 
@@ -254,14 +256,15 @@ describe("DI-4: the receipt keeps an acknowledgement within its erasure cycle", 
   test.each(newCycleCases)(
     "T4: after an acknowledgement of a purge that started before the current erase, the instance purges again (%s)",
     async (_name, seeded) => {
-      const h = await harness([async () => earlyAck(h, unackedSeed(h.hash, seeded))(), ACK]);
+      const h = await harness([async () => earlyAck(h, unackedSeed(h.hash, seeded))(), ACK_AGAIN]);
       expect(await h.wf.run(h.params, h.step)).toEqual({ result: "runner-acknowledged", attempts: 2 });
       const receipt = await readReceipt(h.bucket, h.hash);
       expect(receipt).toMatchObject({ result: "runner-acknowledged", attempts: 2 });
       expect(Date.parse(String(receipt?.["lastAt"]))).toBeGreaterThan(Date.parse(at(1)));
       expect(eventsOf(h, "runner_purge_unacknowledged")).toEqual([]);
-      expect(eventsOf(h, "runner_purge_acknowledged").map((e) => e.extra)).toEqual([
-        { tenantIdHash: h.hash, attempts: 2, erasedOps: 1, workspacesDeleted: 1 },
+      // The counts are those of the last attempt, not of the one that came too early.
+      expect(eventsOf(h, "runner_purge_acknowledged").map((e) => [e.level, e.extra])).toEqual([
+        ["info", { tenantIdHash: h.hash, attempts: 2, erasedOps: 0, workspacesDeleted: 0 }],
       ]);
     },
   );
@@ -295,6 +298,21 @@ describe("DI-4: the receipt keeps an acknowledgement within its erasure cycle", 
     expect(eventsOf(h, "runner_purge_unacknowledged").map((e) => e.reason)).toEqual(["deadline_exceeded"]);
   });
 
+  test("T4: the backoffs after early acknowledgements count against the deadline", async () => {
+    const plain = await harness([]);
+    const { attempts } = await plain.wf.run(plain.params, plain.step);
+    // Every attempt meets a newer erase; more entries than attempts, so only the deadline can end the loop.
+    const h = await harness(
+      Array.from({ length: attempts + 20 }, () => async () => {
+        h.clock.advanceMs(1);
+        await seedTombstone(h.bucket, h.hash, new Date(h.clock.nowMs()).toISOString());
+        return ACK;
+      }),
+    );
+    expect(await h.wf.run(h.params, h.step)).toEqual({ result: "runner-unacknowledged", attempts });
+    expect(eventsOf(h, "runner_purge_unacknowledged").map((e) => e.reason)).toEqual(["acknowledged_before_erase"]);
+  });
+
   test("T4: a finished instance that runs again makes no call and leaves the receipt unchanged", async () => {
     const h = await harness([async () => earlyAck(h)(), ACK]);
     const first = await h.wf.run(h.params, h.step);
@@ -307,15 +325,15 @@ describe("DI-4: the receipt keeps an acknowledgement within its erasure cycle", 
     expect(await rawReceipt(h.bucket, h.hash)).toBe(receipt);
   });
 
-  test("T4: an acknowledged receipt that another instance wrote gives the reduced event", async () => {
-    // attempts 4, so the instance's own count (1) cannot pass for the stored one.
+  // 4: the instance's own count (1) cannot pass for the stored one. 1: an equal count does not make the receipt its own.
+  test.each([4, 1])("T4: an acknowledged receipt that another instance wrote gives the reduced event (attempts %d)", async (attempts) => {
     const h = await harness([
-      async () => earlyAck(h, { ...receiptOf(h.hash, "runner-acknowledged", at(1), at(1)), attempts: 4 })(),
+      async () => earlyAck(h, { ...receiptOf(h.hash, "runner-acknowledged", at(1), at(1)), attempts })(),
     ]);
     expect(await h.wf.run(h.params, h.step)).toEqual({ result: "runner-acknowledged", attempts: 1 });
     expect(eventsOf(h, "runner_purge_unacknowledged")).toEqual([]);
-    expect(eventsOf(h, "runner_purge_acknowledged").map((e) => e.extra)).toEqual([
-      { tenantIdHash: h.hash, attempts: 4, receipt: "earlier" },
+    expect(eventsOf(h, "runner_purge_acknowledged").map((e) => [e.level, e.extra])).toEqual([
+      ["info", { tenantIdHash: h.hash, attempts, receipt: "earlier" }],
     ]);
   });
 
