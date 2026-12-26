@@ -4,15 +4,15 @@ Plan: `knowledge-base/project/plans/2026-12-26-feat-credential-broker-pr3e-read-
 
 ## 0. Preconditions
 
-- [ ] 0.1 Merge `origin/main`; re-check #14744, #14436 and #14747 for overlap
-- [ ] 0.2 Read the ten ruling files and ADR-325's last three amendments
-- [ ] 0.3 Record the green state of the suites this plan edits and of their neighbours
+- [x] 0.1 Merge `origin/main`; re-check #14744, #14436 and #14747 for overlap (merged at 562982a84a; all three open on 2026-12-26; merge again before ship)
+- [x] 0.2 Read the ten ruling files and ADR-325's last three amendments
+- [x] 0.3 Record the green state of the suites this plan edits and of their neighbours (2026-12-26, 562982a84a: 60 files, 3,223 tests; `transport-boundary` scan 3 timed out once at host load 44 and passed alone, 71 of 71)
 - [ ] 0.4 Capture flag-off prompt, environment and domains from the merge base (AC 11)
 
 ## 1. Upgrade gap (M1)
 
-- [ ] 1.1 Failing core, conformance and probe rows
-- [ ] 1.2 `framingFault` refuses an upgrade request
+- [x] 1.1 Failing conformance rows 40f to 40h, run by all three harnesses; the session row is written with 2.8, because #14744 edits the same file
+- [x] 1.2 `framingFault` refuses an upgrade request
 
 ## 2. Token by stand-in, bounded by path (E5 to E7, N7 to N9)
 

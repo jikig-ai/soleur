@@ -885,6 +885,10 @@ const ROWS: ConformanceRow[] = [
       ["40c", "Content-Length different from the body length", restWrite({ contentLength: false, headers: [JSON_CT, ["Content-Length", String(PR_BODY.length + 1)]] }), []],
       ["40d", "Transfer-Encoding: gzip, chunked", restWrite({ contentLength: false, headers: [JSON_CT, ["Transfer-Encoding", "gzip, chunked"]] }), []],
       ["40e", "Connection: content-length", restWrite({ headers: [JSON_CT, ["Connection", "keep-alive, content-length"]] }), []],
+      // PR-3e M1: after a 101 the injector stops reading requests, so later bytes would reach GitHub unjudged.
+      ["40f", "an Upgrade header on a read", req({ target: PULLS, headers: [["Connection", "Upgrade"], ["Upgrade", "websocket"]] }), []],
+      ["40g", "an Upgrade header without a Connection token", restWrite({ headers: [JSON_CT, ["Upgrade", "h2c"]] }), []],
+      ["40h", "upgrade as a Connection token without an Upgrade header", req({ target: PULLS, headers: [["Connection", "keep-alive, Upgrade"]] }), []],
     ] as const
   ).map(([id, what, r, requires]) => row(id, `framing: ${what}`, requires, one(r), [deny("invalid-action", "framing")])),
 

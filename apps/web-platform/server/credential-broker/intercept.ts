@@ -180,17 +180,22 @@ export function internalReply(req: { host?: string | null; method?: string | nul
 // Step 3: framing and the credential stand-in
 // ---------------------------------------------------------------------------------------------------------------------------
 
-/** Headers a `Connection` list must never name: dropping one hop-by-hop would change how the body or the host is read. */
-const FRAMING_HEADERS = new Set(["host", "content-type", "content-encoding", "content-length", "transfer-encoding"]);
+/**
+ * What a `Connection` list must never name: a header whose hop-by-hop removal would change how the body or the host is read,
+ * or `upgrade`, which takes the connection out of HTTP (PR-3e M1; see `framingFault`).
+ */
+const FRAMING_CONNECTION_TOKENS = new Set(["host", "content-type", "content-encoding", "content-length", "transfer-encoding", "upgrade"]);
 const CONTENT_LENGTH = /^(?:0|[1-9][0-9]{0,15})$/;
 
 /**
  * Whether the request's framing is anything but exactly one of: identity with a `Content-Length` equal to the body length (or
- * none, for a carrier that frames by stream end), or `Transfer-Encoding: chunked` alone with no `Content-Length`.
+ * none, for a carrier that frames by stream end), or `Transfer-Encoding: chunked` alone with no `Content-Length`. An upgrade
+ * request (an `Upgrade` header, or `upgrade` in `Connection`) is a fault too: once a carrier switches protocols it relays the
+ * connection's later bytes without asking for a verdict, so one judged request would let any number through (PR-3e M1).
  */
 function framingFault(headers: InterceptedRequest["headers"], bodyLength: number): boolean {
   const connection = headerValues(headers, "connection").flatMap((v) => v.split(",").map((t) => t.trim().toLowerCase()));
-  if (connection.some((t) => FRAMING_HEADERS.has(t))) return true;
+  if (connection.some((t) => FRAMING_CONNECTION_TOKENS.has(t)) || headerValues(headers, "upgrade").length > 0) return true;
   const te = headerValues(headers, "transfer-encoding");
   const cl = headerValues(headers, "content-length");
   if (te.length > 0) return !(te.length === 1 && te[0].trim().toLowerCase() === "chunked" && cl.length === 0);
