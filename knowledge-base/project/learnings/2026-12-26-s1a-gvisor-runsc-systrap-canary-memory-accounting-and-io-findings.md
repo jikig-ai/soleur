@@ -1,0 +1,56 @@
+---
+title: "S1a gVisor runsc systrap Canary — Memory Accounting, Event-Loop Isolation, & Real-Workload Benchmarking Learnings"
+date: 2026-12-26
+category: performance-and-isolation
+module: apps/web-platform/test/gvisor-canary-spike
+epic: 9842
+issue: 9843
+adr: ADR-355-tenant-sandboxed-executor-topology.md
+tags:
+  - gvisor
+  - runsc
+  - systrap
+  - benchmarking
+  - security-guards
+  - stage-0-spike
+---
+
+# Learning: S1a gVisor `runsc` `systrap` Canary — Memory Accounting, Event-Loop Isolation, & Real-Workload Benchmarking
+
+## Problem
+
+While executing Stage 0 Spike S1a (`#9843`, Epic `#9842`, `ADR-355`) to benchmark rootless `runsc` (`release-20261226.0`, `--platform=systrap`) against bare native Linux on the real Node + `claude` CLI (`2.1.321`) + `git` + `npm` workload over dm-crypt `ext4` block storage, four subtle instrumentation traps initially distorted measurements by up to 10×–40×:
+
+1. **`systrap` stub process memory 10× over-counting (`S1a-7`):** `runsc --platform=systrap` spawns ~9–12 child stub processes (`[gvisor_sentry]`) that all `mmap` the sentry's single shared guest `memfd` (`RssShmem`) while setting `PR_SET_DUMPABLE=0` (causing `/proc/<stub-pid>/smaps_rollup` to return `EACCES` to unprivileged readers). Naively summing `VmHWM` or falling back to `VmRSS` across container PIDs over-counted physical RAM at `2,484.5 MiB` instead of the true `199.8 MiB`.
+2. **Synchronous `/proc` polling polluting the mock SSE server's Node event loop (`S1a-6`):** Running a 50 ms synchronous `/proc` walk inside the same Node process hosting the loopback mock Anthropic SSE server stalled SSE emission timers by 70–150 ms, manufacturing fake `78 ms` bare / `202 ms` `runsc` streaming-delta latency.
+3. **`claude --output-format stream-json --verbose --include-partial-messages` triple-counting deltas (`S1a-6`):** `claude` emits three JSON frames containing delta text per turn (`stream_event` -> `content_block_delta`, final `assistant`, and final `result`). Regex-scanning raw stdout without parsing `parsed.type === "stream_event"` tripled sample counts (750 instead of 250) and added full-turn duration to the tail.
+4. **Rootless container UID 0 & `mise` shims (`S1a-3`, `S1a-5`, `S1a-10`):** `claude --dangerously-skip-permissions` refuses UID 0 inside a rootless user namespace; `mise`'s `npm` shim is a bash script that fails when passed to `node`; and gVisor synthesizes an in-sentry virtual `/dev/fuse` inside its `devtmpfs` even with `linux.devices: []`.
+
+## Solution
+
+1. **Order-independent non-double-counted `/proc/<pid>/status` memory accounting (`runsc-runner.ts`):** Compute `sum(RssAnon) + sum(max RssFile per executable) + max(RssShmem)` across live container PIDs from world-readable `/proc/<pid>/status` (never blocked by `PR_SET_DUMPABLE=0`), while reporting raw summed `VmHWM` observationally. Verified true `runsc` peak = `199.8 MiB` (`+31.2 MiB` over bare `168.6 MiB`).
+2. **Decoupled measurement phases (`run-canary.ts`):** Run `S1a-6` streaming-delta latency with `sampleMemory: false` (zero synchronous `/proc` walks on the SSE server's event loop), restoring true `p50 = 1 ms / p95 = 5 ms` bare latency vs. `p50 = 2 ms / p95 = 39 ms` (`+34 ms`) `runsc` latency. Run `S1a-7` memory sampling in its own dedicated turns.
+3. **Strict `stream_event` JSON delta parser (`workloads.ts`):** Parse each stdout line as JSON and extract `[D<seq>:<epochMs>]` tokens strictly when `parsed.type === "stream_event" && parsed.event?.type === "content_block_delta"`.
+4. **Pure in-sandbox I/O timing + rootless-safe CLI flags (`run-canary.ts`):** Measure `S1a-2`/`S1a-3` via an in-sandbox `timed-exec.cjs` wrapper so `runsc` boot latency does not contaminate file-I/O slowdown ratios; resolve `npm-cli.js` directly instead of the `mise` bash shim; invoke `claude` with `--permission-mode dontAsk --allowedTools Bash,Read,Write`; and separate gVisor's virtual `/dev/fuse` observation from forbidden host devices (`/dev/cuse`, `sda*`, `nvme*`, `dm-*`, `kvm`, `loop*`).
+5. **Pre-exec SHA-256 pinning & fail-closed OCI guards (`runsc-pin.ts`, `oci-bundle.ts`):** Verify the extracted `runsc` ELF binary SHA-256 (`fstatSync(fd).isFile()` on the open fd) **before** invoking `execFileSync(binaryPath, ["--version"])`, anchor `/^runsc version\s+(\S+)\s*$/m` to reject `-dirty` builds, and reject root `/`, trailing-slash destinations, relative bind sources, `type: "none"` + `rbind`, `devtmpfs`, missing `nodev`, non-empty capabilities, and symlinks resolving into `/dev`.
+
+## Key Insight
+
+Benchmarking userspace-kernel sandboxes (`gVisor` `systrap`, and upcoming `S1b` Kata Containers) requires measuring the exact production I/O path (block-backed `ext4` host bind, never `/tmp` `tmpfs`), isolating timing loops from synchronous `/proc` inspection on the same event loop, and separating shared guest `memfd` (`RssShmem`) from per-process private pages (`RssAnon`). Applying those disciplines yielded an honest, reproducible `S1a` verdict (`8/10` pass, `2/10` fail: `S1a-2` `git clone` `5.34x > 4.0x` [abs `976 ms`] and `S1a-6` streaming tail `+34 ms > 25 ms`; `ADR-325` Flip Fact F2 FIRES; `--directfs=false` gofer `28.5x`/`16.3x` ineligible) that cleanly routes Epic `#9842` to **S1b (`#9863` Kata Containers / Cloud Hypervisor)** without moving pre-run goalposts.
+
+## Session Errors
+
+1. **Worktree `npm ci` 300s timeout during `worktree-manager.sh create`** — *Cause:* Concurrent sibling worktree `tsc` CPU/IO load stalled `npm ci`. *Recovery:* Removed partial `node_modules` and ran `npm ci --prefer-offline --no-audit --no-fund` cleanly (26s). **Prevention:** Use `--prefer-offline --no-audit --no-fund` when hydrating worktree dependencies under concurrent workspace load.
+2. **`runsc --platform=systrap --rootless do` failed with cgroup `permission denied` (`rc=128`)** — *Cause:* Unprivileged rootless `runsc` cannot write `/sys/fs/cgroup/cgroup.subtree_control`. *Recovery:* Added `--ignore-cgroups` for unprivileged Stage-0 rootless runs (production cgroups remain owned by `S2 #9844` / `ADR-161`). **Prevention:** Always include `--ignore-cgroups` in rootless `runsc` CLI invocations when running outside systemd user delegation.
+3. **`runsc spec --rootless` failed (`flag provided but not defined: -rootless`)** — *Cause:* `--rootless` is a top-level `runsc` flag (`runsc --rootless spec`), not a subcommand flag. *Recovery:* Moved `--rootless` before the subcommand. **Prevention:** Place all global `runsc` flags (`--root`, `--platform`, `--rootless`, `--ignore-cgroups`, `--directfs`, `--network`) strictly before the subcommand (`run`/`spec`/`kill`/`delete`).
+4. **First `boundary-guard.test.ts` run failed 7/7 + `tsc` errors** — *Cause:* Assumed `apps/web-platform/test/approval/source-scan.ts` helper signatures instead of reading `test/remote-query-spike/boundary-guard.test.ts` first. *Recovery:* Read the existing spike boundary guard and aligned exact `codeTree`/`moduleEdges`/`stripComments`/`overlay` signatures. **Prevention:** Always read an existing consumer of `source-scan.ts` before writing a new AST boundary guard.
+5. **First live canary failed `S1a-3` (`mise` `npm` shim bash script) and `S1a-5` (`claude --dangerously-skip-permissions` refused rootless UID 0)** — *Cause:* `node <npm-shim>` tried to parse a bash script as JS, and `claude` blocks `--dangerously-skip-permissions` when `geteuid() === 0`. *Recovery:* Resolved `npm-cli.js` directly and switched to `--permission-mode dontAsk --allowedTools Bash,Read,Write`. **Prevention:** Resolve the underlying `.js` entrypoint when invoking Node-packaged CLIs via `node`, and use `--permission-mode dontAsk --allowedTools ...` for non-interactive headless `claude` inside rootless UID 0 sandboxes (reuse in S1b Kata `#9863`).
+6. **Second live canary suffered 4 instrumentation bugs (`stream-json` triple-counting, `systrap` `memfd` 10× double-count, virtual `/dev/fuse` false fail, and `runsc` boot included in `S1a-2`)** — *Cause:* Raw-line regex scanning, naive `VmHWM` summation, conflating gVisor's synthetic `/dev/fuse` with host device exposure, and outer wall-clock timing. *Recovery:* Added strict JSON `stream_event` filtering, `timed-exec.cjs` in-sandbox timing, explicit `forbiddenDevEntries` regex, and `/proc/<pid>/status` breakdown. **Prevention:** For all sandbox spikes (including S1b `#9863`), time I/O inside the sandbox via `timed-exec.cjs`, parse `stream_event` JSON strictly, and verify `/dev` entries against an explicit host-device deny pattern.
+7. **Third live canary hit `smaps_rollup` `EACCES` on `PR_SET_DUMPABLE=0` stubs AND `/proc` polling stalling the mock SSE server's event loop** — *Cause:* Systrap stubs disallow `smaps_rollup` reads, and synchronous `fs.readdirSync("/proc")` loops every 50 ms inside the mock HTTP server process delayed SSE chunk timers by 70–150 ms. *Recovery:* Switched to world-readable `/proc/<pid>/status` (`RssAnon + max RssFile per exe + max RssShmem`) and decoupled `S1a-6` (`sampleMemory: false`) from dedicated `S1a-7` memory turns. **Prevention:** Never run synchronous `/proc` scans on the same Node event loop that serves latency-sensitive mock SSE streams; measure streaming latency and memory in separate turns.
+8. **`npm run typecheck` failed with 4 TypeScript errors (`NODE_ENV` required on `NodeJS.ProcessEnv` + missing `peakMemMiB`/`steadyMemMiB`)** — *Cause:* `next/types/global.d.ts` widens `NodeJS.ProcessEnv` to require `NODE_ENV`, and `SandboxExecutionResult` was updated in one branch without the other. *Recovery:* Seeded `NODE_ENV: process.env.NODE_ENV` and unified both runners (`tsc --noEmit` exited 0). **Prevention:** Initialize custom `NodeJS.ProcessEnv` records with `{ NODE_ENV: process.env.NODE_ENV }` and run `npm run typecheck` immediately after changing shared result interfaces.
+9. **Review passes caught `boundary-guard.test.ts` self-matching its own `EVASIVE_LOADER_RE` mutation strings and `oci-bundle.ts` allowing `destination: "/"` / trailing slashes / relative bind sources** — *Cause:* Dynamically scanning `*.test.ts` applied `EVASIVE_LOADER_RE` to the guard's own mutation fixtures, and `materializeOciBundle` short-circuited `if (!relDest) continue;` before validating bind sources. *Recovery:* Excluded only `SELF_GUARD_FILE` from `EVASIVE_LOADER_RE` (keeping `moduleEdges` enforced on all test files), rejected root/trailing-slash destinations and relative bind sources fail-closed in `validateOciConfigNoDevices`, and added RED tests. **Prevention:** Test boundary validators against root (`"/"`), trailing-slash, relative-path, and self-referential test-fixture edge cases in Mutation Matrix suites.
+10. **Plugin script path assumptions (`$CLAUDE_PLUGIN_ROOT/scripts/` vs `$CLAUDE_PLUGIN_ROOT/skills/<skill>/scripts/`)** — *Cause:* Invoked `prepush-secret-scan.sh`, `review-scan-gate.sh`, and `technical-ruling-gate.sh` under top-level `scripts/` without checking their owning skill subdirectory first. *Recovery:* Located exact paths under `skills/<skill>/scripts/` and executed cleanly. **Prevention:** Resolve skill-owned helper scripts under `${CLAUDE_PLUGIN_ROOT}/skills/<skill>/scripts/` (or verify existence via `test -f` before chaining commands).
+
+## Tags
+category: performance-and-isolation
+module: apps/web-platform/test/gvisor-canary-spike
