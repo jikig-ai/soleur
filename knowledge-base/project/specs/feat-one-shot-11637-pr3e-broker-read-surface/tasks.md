@@ -53,7 +53,7 @@ Plan: `knowledge-base/project/plans/2026-12-26-feat-credential-broker-pr3e-read-
 
 ## 7. Texts (Q1 to Q12, #13618 part 1)
 
-- [ ] 7.1 Command check with a minimum count; driver calls `isBashCommandBlocked`
+- [ ] 7.1 (unit part done; the driver call comes with the session rows) Command check with a minimum count; driver calls `isBashCommandBlocked`
 - [x] 7.2 Texts per the final CPO table and round 3; notice hook `publicReads`
 - [x] 7.3 Copy deck rows
 - [x] 7.4 Copywriter sign-off on every non-superseded row
