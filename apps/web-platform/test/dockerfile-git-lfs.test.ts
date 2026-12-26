@@ -66,13 +66,14 @@ function runInstall(state: PackageState = {}) {
   );
   const [install] = installs;
   if (install === undefined) throw new Error("the runner stage has no git-lfs install step");
-  const body = install.slice("RUN ".length).replace(/(?<=\s)\/(?=usr\/|var\/)/g, `${root}/`);
+  const body = install.slice("RUN ".length).replace(/(?<=\s)\/(?=usr\/|var\/)/g, '"$FIXTURE_ROOT"/');
   return spawnSync("/bin/sh", ["-c", body], {
     cwd: root,
     // The host's own /usr/bin stays off PATH: a CI runner ships git-lfs there.
     env: {
       PATH: [at("tools"), at("usr/local/bin"), at("usr/bin")].join(":"),
       HOME: at("root"),
+      FIXTURE_ROOT: root,
       NODE_ENV: "test",
       GIT_CONFIG_SYSTEM: at("etc/gitconfig"),
       GIT_CONFIG_GLOBAL: at("root/gitconfig"),

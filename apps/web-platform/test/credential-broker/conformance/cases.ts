@@ -1278,7 +1278,7 @@ const ROWS: ConformanceRow[] = [
   ...(
     [
       ["53c", "an upload batch", lfsBatch({ body: utf8(LFS_BODY.replace("download", "upload")) }), "unclassified", null],
-      ["53d", "a batch with a second `operation`", lfsBatch({ body: utf8(LFS_BODY.replace("{", '{"operation":"upload",')) }), "unclassified", null],
+      ["53d", "a batch with a second `operation`", lfsBatch({ body: utf8(`{"operation":"upload",${LFS_BODY.slice(1)}`) }), "unclassified", null],
       ["53e", "a batch sent as plain JSON", lfsBatch({ headers: [JSON_CT] }), "invalid-action", "content-type"],
       ["53f", "a gzip batch", lfsBatch({ headers: [LFS_CT, GZIP_CE], body: gz(utf8(LFS_BODY)) }), "invalid-action", "encoding"],
       ["53g", "a new lock", lfsBatch({ target: `/${REPO}.git/info/lfs/locks`, body: utf8('{"path":"a.bin"}') }), "unclassified", null],
