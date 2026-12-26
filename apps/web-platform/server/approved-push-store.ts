@@ -160,21 +160,16 @@ class PreparationGit {
       else signal.addEventListener("abort", onAbort, { once: true });
     });
     const allEnded = Promise.all(children.map((c) => c.ended));
-    // It reads the endings itself: whichever of the two wins the race below, a failure is a failure.
-    const outcome = allEnded.then((endings) => {
-      const index = endings.findIndex((e) => !e.ok);
-      const ending = endings[index];
-      return ending === undefined ? undefined : { index, ending };
+    // Settles on the first failure, or when all have ended well: a failure is always resolved before "all have ended".
+    const outcome = new Promise<{ readonly index: number; readonly ending: Ending } | undefined>((resolve) => {
+      const seen = children.map(async (c, index) => {
+        const ending = await c.ended;
+        if (!ending.ok) resolve({ index, ending });
+      });
+      void Promise.all(seen).then(() => resolve(undefined));
     });
     try {
-      const firstFailure = new Promise<{ index: number; ending: Ending }>((resolve) => {
-        children.forEach((c, index) => {
-          void c.ended.then((ending) => {
-            if (!ending.ok) resolve({ index, ending });
-          });
-        });
-      });
-      const first = await Promise.race([firstFailure, outcome, aborted]);
+      const first = await Promise.race([outcome, aborted]);
       if (first === undefined) return undefined;
       if (first !== "aborted") for (const c of children) c.process.kill("SIGKILL");
       await this.atMost(allEnded);
@@ -211,11 +206,15 @@ const READ_MAX_BYTES = 1024 * 1024;
 
 /**
  * `rev-parse --verify --quiet <sha>^{commit}`. Exit 1 is git's answer for "no such commit"; `^{commit}` also accepts a tag object, so the
- * printed sha must be the approved one. Any other ending says nothing about the commit.
+ * printed sha must be the approved one. Any other ending says nothing about the commit. `choom` and `prlimit` also exit 1 when they
+ * cannot start git, and this is the first child of a run: a command that needs no object tells the two apart.
  */
 async function assertCommit(git: PreparationGit, gitDir: string, sha: string): Promise<void> {
   const r = await git.read(gitDir, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]);
   if (r.ending.ok && r.stdout.trim() === sha) return;
+  if (!r.ending.ok && r.ending.code === 1 && !(await git.read(gitDir, ["cat-file", "--batch-check"])).ending.ok) {
+    throw new ApprovedPushRefusal("setup_failed", "launcher");
+  }
   if (r.ending.ok || r.ending.code === 1) throw new ApprovedPushRefusal("commit_absent");
   throw new ApprovedPushRefusal("object_import_failed", `commit:${r.ending.word}`);
 }

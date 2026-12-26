@@ -46,7 +46,7 @@ export interface WorkspaceStore {
   close(): void;
 }
 
-/** What was read from the store so far. When a limit refuses, it includes the entry or file that went over it. */
+/** What was read from the store so far. When a limit refuses, it includes the entry or file that went over it, but not the objects of a refused pack. */
 export interface CopyUse {
   readonly bytes: number;
   readonly entries: number;

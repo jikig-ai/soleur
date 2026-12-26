@@ -24,8 +24,8 @@ import { hardenReadResult } from "./github-read-sanitize";
 import { SAFE_SEGMENT_RE } from "./resolve-protected-branches";
 import { triggerWorkflow, type RateLimiter, type TriggerOutcome } from "./trigger-workflow";
 import { resolveWorkflowRefCommit } from "./workflow-ref";
-import type { ApprovedPushEndedBy } from "./approved-push-runs";
-import { pushBranch, type ApprovedPushContext } from "./push-branch";
+import type { ApprovedPushEndedBy, ApprovedPushEndedError } from "./approved-push-runs";
+import { pushBranch, type ApprovedPushContext, type ApprovedPushNotStartedError } from "./push-branch";
 import {
   APPROVAL_ABORTED_SPENT_DENY,
   APPROVED_COMMIT_UNAVAILABLE_MESSAGE,
@@ -107,7 +107,13 @@ export const PUSH_FAILED_APPROVAL_SPENT =
 
 /** Appended (strict cc path only) to every failure before the push child started, an ended run included. Static, like the one above. */
 export const PUSH_NOT_STARTED_APPROVAL_SPENT =
-  "Nothing was pushed. The Owner's approval for this push is spent, although the card still says this was released to you. Tell the user both in plain words. Another push needs a new approval. Do not call this tool again unless the user asks.";
+  "Nothing was pushed. The Owner's approval for this push is spent, although the card still says this was released to you. Tell the user both in plain words.";
+
+/** Follows it, unless the text before it already says what to do about another approval. */
+export const PUSH_AGAIN_ONLY_IF_ASKED = "Another push needs a new approval. Do not call this tool again unless the user asks.";
+
+const notStartedEnding = (ownNextStep: boolean): string =>
+  ownNextStep ? PUSH_NOT_STARTED_APPROVAL_SPENT : `${PUSH_NOT_STARTED_APPROVAL_SPENT} ${PUSH_AGAIN_ONLY_IF_ASKED}`;
 
 /** The soleur_platform FQN of the approval-gated push tool (the gate, the tier map and the cc registrar key on it). */
 export const GITHUB_PUSH_BRANCH_TOOL_FQN = GITHUB_PUSH_BRANCH_TOOL;
@@ -165,20 +171,26 @@ async function wrapToolHandler<T>(
 const wrapGithubRead = <T>(errorPrefix: string, fn: () => Promise<T>): Promise<ToolTextResponse> =>
   wrapToolHandler(errorPrefix, fn, true, "github");
 
-/** What the handler reads from an `ApprovedPushEndedError` (matched by name, like the other two errors of `push-branch.ts`). */
-interface EndedPush {
-  readonly endedBy: ApprovedPushEndedBy;
-  readonly phase: string;
-  readonly closeReason?: string;
-}
-
-/** What the user can recognise as the reason. The other causes say nothing: the user would not see the text, or cannot act on it. */
-const ENDED_BECAUSE: Partial<Record<ApprovedPushEndedBy, string>> = {
+/** What the user can recognise as the reason. The empty ones say nothing: the user would not see the text, or cannot act on it. */
+const ENDED_BECAUSE: Readonly<Record<ApprovedPushEndedBy, string>> = {
   stop: ", because the user pressed Stop",
   repo_disconnected: ", because the repository was disconnected from this workspace",
   member_change: ", because the user's access to this workspace changed",
   lease_lost: ", because this session lost its hold on the workspace",
+  session_end: "",
+  account_erased: "",
+  workspace_erased: "",
+  shutdown: "",
 };
+
+/** A conversation stays with the repository it started with, so another approval in it would be spent for nothing. */
+const START_NEW_CONVERSATION =
+  "Do not ask for another approval in this conversation. Ask the user to check the repository connection in Settings and to start a new conversation.";
+
+function endedText(endedBy: ApprovedPushEndedBy): string {
+  const stopped = `The push was stopped before it started${ENDED_BECAUSE[endedBy]}.`;
+  return endedBy === "repo_disconnected" ? `${stopped} ${notStartedEnding(true)} ${START_NEW_CONVERSATION}` : `${stopped} ${notStartedEnding(false)}`;
+}
 
 /** Exactly the fields of the context: the other options never reach `pushBranch` twice. */
 function approvedContext({ userId, conversationId, workspaceId, checkRepo }: ApprovedPushToolOpts): ApprovedPushContext {
@@ -218,8 +230,8 @@ export function buildGithubPushBranchTool(opts: BuildGithubPushBranchToolOpts): 
         return grantRefusalResponse("commit_mismatch");
       }
       let commitUnavailable = false;
-      let notStarted = false;
-      let ended: EndedPush | undefined;
+      let notStarted: ApprovedPushNotStartedError | undefined;
+      let ended: ApprovedPushEndedError | undefined;
       const result = await wrapToolHandler("Error pushing branch", async () => {
         try {
           const pushed = await pushBranch({
@@ -239,11 +251,11 @@ export function buildGithubPushBranchTool(opts: BuildGithubPushBranchToolOpts): 
           // and not whatever HEAD is by now; without one (the legacy path) the shape is unchanged.
           return grant.kind === "granted" ? { ...pushed, commit: grant.binding.headSha } : pushed;
         } catch (err) {
-          // By name, not instanceof: the class lives in push-branch.ts and a module double of it must not break the refusal.
+          // By name, not instanceof (hence the casts): a module double of push-branch.ts must not break the refusal.
           const name = err instanceof Error ? err.name : "";
           if (name === "ApprovedCommitUnavailableError") commitUnavailable = true;
-          if (name === "ApprovedPushNotStartedError") notStarted = true;
-          if (name === "ApprovedPushEndedError") ended = err as EndedPush;
+          if (name === "ApprovedPushNotStartedError") notStarted = err as ApprovedPushNotStartedError;
+          if (name === "ApprovedPushEndedError") ended = err as ApprovedPushEndedError;
           throw err;
         }
       }, /* pretty */ false);
@@ -254,19 +266,19 @@ export function buildGithubPushBranchTool(opts: BuildGithubPushBranchToolOpts): 
           toolName,
           extra: { path: "handler", ended_by: endedBy, phase, ...(closeReason ? { close_reason: closeReason } : {}) },
         });
-        return errorText(`The push was stopped before it started${ENDED_BECAUSE[endedBy] ?? ""}. ${PUSH_NOT_STARTED_APPROVAL_SPENT}`);
+        return errorText(endedText(endedBy));
       }
       if (commitUnavailable) {
         reportGrantRefused(toolName, "commit_unavailable");
         return requireGrant
-          ? grantRefusalResponse("commit_unavailable", `${APPROVED_COMMIT_UNAVAILABLE_MESSAGE} ${PUSH_NOT_STARTED_APPROVAL_SPENT}`)
+          ? grantRefusalResponse("commit_unavailable", `${APPROVED_COMMIT_UNAVAILABLE_MESSAGE} ${notStartedEnding(true)}`)
           : grantRefusalResponse("commit_unavailable");
       }
       // The approval was consumed before the handler ran: say so on a failure, strict (cc) path only. An error that does not say the
       // push had not started gets the careful ending.
       if (requireGrant && result.isError) {
         const original = result.content.find((b) => b.type === "text")?.text ?? "";
-        return { ...result, content: [{ type: "text", text: `${original}\n${notStarted ? PUSH_NOT_STARTED_APPROVAL_SPENT : PUSH_FAILED_APPROVAL_SPENT}` }] };
+        return { ...result, content: [{ type: "text", text: `${original}\n${notStarted ? notStartedEnding(notStarted.ownNextStep) : PUSH_FAILED_APPROVAL_SPENT}` }] };
       }
       return result;
     },

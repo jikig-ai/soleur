@@ -30,7 +30,7 @@ import {
 import { prepareApprovedPushStore, removeApprovedPushRunDir } from "./approved-push-store";
 import { validateBranchFormat } from "./branch-validation";
 import type { ConnectedRepoCheck } from "./connected-repo-revalidate";
-import { errnoCode } from "./errno-code";
+import { errnoCode, errorClass } from "./errno-code";
 import { PushMintError, gitWithInstallationAuth, type PushMintFailure } from "./git-auth";
 import { AGENT_AUTHOR_EMAIL, AGENT_AUTHOR_NAME } from "./agent-git-identity";
 import { reportDisposeFailed } from "./git-isolated-dispose";
@@ -97,7 +97,11 @@ export class ApprovedCommitUnavailableError extends Error {
  * any other error of an approved push the outcome is unknown.
  */
 export class ApprovedPushNotStartedError extends Error {
-  constructor(message: string) {
+  /** @param ownNextStep - the message itself says what to do about another approval, so the handler adds no general sentence about it */
+  constructor(
+    message: string,
+    readonly ownNextStep = false,
+  ) {
     super(message);
     this.name = "ApprovedPushNotStartedError";
   }
@@ -129,6 +133,18 @@ const UNUSABLE_GIT_DIR_TEXT =
 const PUSH_TIMED_OUT_TEXT =
   "Git push failed: the push timed out and the branch MAY HAVE been pushed to the remote. Ask the user to check the remote branch before asking for a new approval.";
 
+/**
+ * Refusals whose text itself says what to do about another approval. The general sentence ("another push needs a new approval") would
+ * contradict it and could cost the Owner one more.
+ */
+const OWN_NEXT_STEP: ReadonlySet<ApprovedPushRefusalReason> = new Set<ApprovedPushRefusalReason>([
+  "git_dir_not_plain",
+  "object_store_redirect",
+  "shallow_invalid",
+  "object_closure_incomplete",
+  "repo_changed",
+]);
+
 /** What the chat says for a refusal. `undefined`: the approved commit is not available in the workspace (the terminal refusal). */
 const REFUSAL_TEXTS: Readonly<Record<Exclude<ApprovedPushRefusalReason, "prepare_timeout">, string | undefined>> = {
   sha_invalid: undefined,
@@ -137,10 +153,11 @@ const REFUSAL_TEXTS: Readonly<Record<Exclude<ApprovedPushRefusalReason, "prepare
   object_store_redirect: UNUSABLE_GIT_DIR_TEXT,
   shallow_invalid: UNUSABLE_GIT_DIR_TEXT,
   object_closure_incomplete:
-    "The workspace repository does not hold everything the approved commit refers to, so this commit cannot be pushed. To fix it, run git fetch --refetch origin <branch> for the branch the work is based on, commit the changes again on top of it, and ask for a new approval. If the push is refused again for this reason, do not ask for another approval. Tell the user to contact support.",
+    "The workspace repository does not hold everything the approved commit refers to, so this commit cannot be pushed. To fix it, run git fetch --refetch --no-filter origin <branch> for the branch the work is based on, commit the changes again on top of it, then ask the user whether to request a new approval. If the push is refused again for this reason, do not ask for another approval. Tell the user to contact support.",
   object_store_too_large: `The workspace repository is over the limits for a push from here (${APPROVED_PUSH_LIMITS.maxBytes / 1024 ** 3} GB, ${count(APPROVED_PUSH_LIMITS.maxEntries)} files or ${count(APPROVED_PUSH_LIMITS.maxObjects)} objects in its git store). If it has very many small files, running git gc in the workspace can help. If the repository itself is larger than this, trying again will not help.`,
   disk_reserve: "The server is short of disk space right now. The user can try again later.",
-  object_import_failed: SERVER_PROBLEM_TEXT,
+  object_import_failed:
+    "The server could not read or store everything the approved commit needs. This can be a problem on the server or a damaged file in the workspace repository. Ask the user whether to try once more. If it fails again, they should contact support.",
   setup_failed: SERVER_PROBLEM_TEXT,
   env_path_unsafe: SERVER_PROBLEM_TEXT,
   repo_changed:
@@ -155,15 +172,24 @@ function refusalText({ reason, stage }: ApprovedPushRefusal, overHalf: boolean):
   return "Preparing the push took too long. Ask the user whether to try once more. If it fails again, they should contact support.";
 }
 
+/**
+ * GitHub answers so for an installation that was removed or suspended, and a 403 also when it throttles: the status does not tell them
+ * apart. An app that was connected again has a new installation, and this conversation stays with the former one.
+ */
+const NO_ACCESS_TEXT =
+  "GitHub refused the server access to this repository. Ask the user to check the GitHub connection in Settings. If they had to connect it again, they should start a new conversation. If the connection looks right, they can try again in a few minutes.";
+const GITHUB_UNREACHABLE_TEXT = "The server could not get access to GitHub for this push. The user can try again in a few minutes.";
+
 /** What the chat says when the token request failed. */
-function mintFailedText(reason: PushMintFailure): string {
-  // GitHub answers so for an installation that was removed or suspended: waiting does not help, the user has to look.
-  if (reason === "http_403" || reason === "http_404") {
-    return "GitHub refused the server access to this repository. Ask the user to check the GitHub connection in Settings before asking for a new approval.";
-  }
-  if (reason === "http_401") return SERVER_PROBLEM_TEXT; // the server's own key was refused
-  return "The server could not get access to GitHub for this push. The user can try again in a few minutes.";
-}
+const MINT_FAILED_TEXTS: Readonly<Record<PushMintFailure, string>> = {
+  http_401: SERVER_PROBLEM_TEXT, // the server's own key was refused
+  http_403: NO_ACCESS_TEXT,
+  http_404: NO_ACCESS_TEXT,
+  http_5xx: GITHUB_UNREACHABLE_TEXT,
+  network: GITHUB_UNREACHABLE_TEXT,
+  timeout: GITHUB_UNREACHABLE_TEXT,
+  other: GITHUB_UNREACHABLE_TEXT,
+};
 
 /** `input_invalid`: a branch name or a force flag that is never pushed. It has its own text and no run. */
 type RefusalReason = ApprovedPushRefusalReason | "input_invalid";
@@ -327,7 +353,7 @@ async function untilEnded<T>(run: ApprovedPushRun, p: Promise<T>): Promise<T> {
 /** The repository the Owner approved the push for must still be the connected one. A read that does not answer is tried once more. */
 async function assertRepoStillConnected(run: ApprovedPushRun, checkRepo: ApprovedPushContext["checkRepo"]): Promise<void> {
   const read = (): Promise<ConnectedRepoCheck> =>
-    untilEnded(run, Promise.resolve().then(checkRepo).catch((): ConnectedRepoCheck => ({ verdict: "unverifiable", cause: "threw" })));
+    untilEnded(run, Promise.resolve().then(checkRepo).catch((err: unknown): ConnectedRepoCheck => ({ verdict: "unverifiable", cause: `threw:${errorClass(err)}` })));
   run.phase = "repo_check";
   let check = await read();
   if (check.verdict === "unverifiable") {
@@ -361,7 +387,7 @@ function settleNotStarted(err: unknown, run: ApprovedPushRun | undefined): { rea
     reportPushFailed("mint_failed", failure.reason);
     return {
       outcome: { outcome: "push_failed", class: "mint_failed", detail: failure.reason, stage: at },
-      error: new ApprovedPushNotStartedError(mintFailedText(failure.reason)),
+      error: new ApprovedPushNotStartedError(MINT_FAILED_TEXTS[failure.reason]),
     };
   }
   const refusal = failure instanceof ApprovedPushRefusal ? failure : new ApprovedPushRefusal("setup_failed", errnoCode(failure) ?? "unknown");
@@ -370,7 +396,10 @@ function settleNotStarted(err: unknown, run: ApprovedPushRun | undefined): { rea
   const text = refusalText(refusal, run?.overHalf ?? false);
   return {
     outcome: { outcome: "refused", reason: refusal.reason, detail: refusal.detail, stage: refusal.stage ?? at },
-    error: text === undefined ? new ApprovedCommitUnavailableError("The approved commit is not available") : new ApprovedPushNotStartedError(text),
+    error:
+      text === undefined
+        ? new ApprovedCommitUnavailableError("The approved commit is not available")
+        : new ApprovedPushNotStartedError(text, OWN_NEXT_STEP.has(refusal.reason)),
   };
 }
 

@@ -4,7 +4,7 @@
  * test replaces it (`h.prepare`) to end the preparation in a chosen way. The real transport and the content properties are in
  * approved-push-store-real-git.test.ts.
  */
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi, type Mock } from "vitest";
 import { execFileSync as realExec } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -76,6 +76,8 @@ vi.mock("../server/approved-push-store", async (importOriginal) => {
 import {
   APPROVED_PUSH_LIMITS,
   ApprovedPushRefusal,
+  type ApprovedPushEndedBy,
+  type ApprovedPushRefusalReason,
   __resetApprovedPushRunsForTests,
   beginApprovedPushRun,
   beginApprovedPushShutdown,
@@ -83,7 +85,10 @@ import {
   liveApprovedPushRuns,
   type ApprovedPushRun,
 } from "../server/approved-push-runs";
-import { PushMintError } from "../server/git-auth";
+import type { ConnectedRepoCheck } from "../server/connected-repo-revalidate";
+import { PushMintError, type PushMintFailure } from "../server/git-auth";
+import { ExecutionGrants, putGrant } from "../server/approval/grants";
+import { GITHUB_PUSH_BRANCH_TOOL_FQN, PUSH_AGAIN_ONLY_IF_ASKED, PUSH_NOT_STARTED_APPROVAL_SPENT, buildGithubPushBranchTool } from "../server/github-tools";
 import { ApprovedCommitUnavailableError, pushBranch } from "../server/push-branch";
 
 const git = (cwd: string, ...args: string[]): string =>
@@ -123,7 +128,7 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
   let fx: ApprovedPushFixture;
   let work: string;
   let sha: string;
-  let checkRepo: ReturnType<typeof vi.fn>;
+  let checkRepo: Mock<() => Promise<ConnectedRepoCheck>>;
   let lines: string[];
   const ids = () => ({ userId: "user-1", conversationId: "conv-1", workspaceId: fx.workspaceId });
 
@@ -346,11 +351,11 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       [
         "object_closure_incomplete",
         "push:128",
-        /git fetch --refetch origin <branch>.*commit the changes again on top of it.*new approval.*refused again for this reason, do not ask for another approval.*contact support/,
+        /git fetch --refetch --no-filter origin <branch>.*commit the changes again on top of it, then ask the user whether to request a new approval.*refused again for this reason, do not ask for another approval.*contact support/,
       ],
       ["object_store_too_large", undefined, /\(2 GB, 250,000 files or [\d,]+ objects in its git store\).*git gc.*trying again will not help/],
       ["disk_reserve", "ENOSPC", /short of disk space.*try again later/],
-      ["object_import_failed", "pack:128", /problem on the server.*once more.*contact support/],
+      ["object_import_failed", "pack:128", /could not read or store everything.*problem on the server or a damaged file in the workspace.*once more.*contact support/],
       ["setup_failed", "EACCES", /problem on the server.*once more.*contact support/],
       ["env_path_unsafe", undefined, /problem on the server.*once more.*contact support/],
     ] as const)("%s", async (reason, detail, text) => {
@@ -400,9 +405,9 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
     });
 
     test.each([
-      // Waiting does not bring back an installation that was removed or suspended, and the user cannot repair the server's own key.
-      ["http_403", /GitHub refused.*check the GitHub connection in Settings before asking for a new approval/],
-      ["http_404", /GitHub refused.*check the GitHub connection in Settings before asking for a new approval/],
+      // The status does not tell a removed installation from throttling, so the text names both ways out. The user cannot repair the server's own key.
+      ["http_403", /GitHub refused.*connection in Settings\. If they had to connect it again, they should start a new conversation\. If the connection looks right, they can try again in a few minutes/],
+      ["http_404", /GitHub refused.*connection in Settings\. If they had to connect it again, they should start a new conversation\. If the connection looks right, they can try again in a few minutes/],
       ["http_401", /problem on the server.*once more.*contact support/],
       ["http_5xx", /could not get access to GitHub.*few minutes/],
       ["network", /could not get access to GitHub.*few minutes/],
@@ -418,6 +423,65 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       expect(reports()).toEqual([failedReport("mint_failed", cause)]);
       expect(lines[1]).toContain(`outcome=push_failed class=mint_failed detail=${cause} stage=mint`);
       expect(fx.runDirs()).toEqual([]);
+    });
+  });
+
+  describe("the whole answer of the tool gives one instruction about another approval", () => {
+    /** The real tool on the real `pushBranch`; what the agent reads. */
+    const answer = async (): Promise<string> => {
+      const grants = new ExecutionGrants();
+      grants.enforcing = true;
+      putGrant(grants, GITHUB_PUSH_BRANCH_TOOL_FQN, { branch: "feat-x" }, { workspaceId: fx.workspaceId, headSha: sha });
+      const tool = buildGithubPushBranchTool({
+        installationId: 1, owner: "o", repo: "r", defaultBranch: "main", workspacePath: work, grants, requireGrant: true, ...ids(), checkRepo,
+      }) as unknown as { handler: (a: object) => Promise<{ isError?: true; content: Array<{ text: string }> }> };
+      const res = await tool.handler({ branch: "feat-x", force: false });
+      expect(res.isError).toBe(true);
+      return res.content[0]!.text;
+    };
+    const refuse = (reason: ApprovedPushRefusalReason) => () => {
+      h.prepare = async () => {
+        throw new ApprovedPushRefusal(reason, undefined, reason === "prepare_timeout" ? "import" : undefined);
+      };
+    };
+    const refuseMint = (cause: PushMintFailure) => () => {
+      h.prepare = quickStore;
+      h.mintImpl = async () => {
+        throw new PushMintError(cause);
+      };
+    };
+    const end = (endedBy: ApprovedPushEndedBy) => () => {
+      h.prepare = async () => {
+        endApprovedPushRuns({ userId: "user-1" }, { endedBy });
+        throw new Error("the run was ended");
+      };
+    };
+    // `true`: the text has its own instruction, and the general one would contradict it. Every value of each union has a row.
+    const REFUSALS: Record<ApprovedPushRefusalReason, boolean> = {
+      sha_invalid: true, commit_absent: true, git_dir_not_plain: true, object_store_redirect: true, shallow_invalid: true,
+      object_closure_incomplete: true, repo_changed: true, object_store_too_large: false, disk_reserve: false, object_import_failed: false,
+      setup_failed: false, env_path_unsafe: false, repo_unverified: false, prepare_timeout: false,
+    };
+    const MINTS: Record<PushMintFailure, boolean> = {
+      http_401: false, http_403: false, http_404: false, http_5xx: false, network: false, timeout: false, other: false,
+    };
+    const ENDS: Record<ApprovedPushEndedBy, boolean> = {
+      stop: false, session_end: false, account_erased: false, member_change: false, repo_disconnected: true, workspace_erased: false,
+      lease_lost: false, shutdown: false,
+    };
+    const rows = [
+      ...(Object.entries(REFUSALS) as Array<[ApprovedPushRefusalReason, boolean]>).map(([k, own]) => [k, own, refuse(k)] as const),
+      ...(Object.entries(MINTS) as Array<[PushMintFailure, boolean]>).map(([k, own]) => [`token ${k}`, own, refuseMint(k)] as const),
+      ...(Object.entries(ENDS) as Array<[ApprovedPushEndedBy, boolean]>).map(([k, own]) => [`ended by ${k}`, own, end(k)] as const),
+    ];
+    test.each(rows)("%s (own instruction: %s)", async (_n, own, arrange) => {
+      arrange();
+      const text = await answer();
+      expect(text.split(PUSH_NOT_STARTED_APPROVAL_SPENT)).toHaveLength(2);
+      expect(text.includes(PUSH_AGAIN_ONLY_IF_ASKED)).toBe(!own);
+      const forbids = /Do not (?:retry|ask for another approval) in this conversation|then ask the user whether to request a new approval|form that the server cannot push from/;
+      expect(forbids.test(text)).toBe(own);
+      expect(text).not.toMatch(/may or may not/);
     });
   });
 
@@ -522,7 +586,7 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       await expect(pushBranch(hardenedOpts())).resolves.toMatchObject({ pushed: true });
     });
 
-    test("during the copy: no directory and no descriptor stays", async () => {
+    test("while the run directory exists: no directory and no descriptor stays", async () => {
       const { promise, resolve } = Promise.withResolvers<void>();
       const p = caught();
       const poll = setInterval(() => {

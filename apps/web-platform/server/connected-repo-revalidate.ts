@@ -9,6 +9,7 @@
  * `unverifiable`. The two reads run in series: the second then uses the tenant client the first one minted.
  */
 import { readCurrentRepoUrlResult } from "./current-repo-url";
+import { errorClass, type ErrorClass } from "./errno-code";
 import { parseConnectedRepo } from "./github-repo-parse";
 import { resolveInstallationId } from "./resolve-installation-id";
 import { RESOLVE_TIMEOUT_MS } from "./resolve-protected-branches";
@@ -23,7 +24,7 @@ export interface ConnectedRepoTarget {
 }
 
 /** Why nothing was confirmed. Closed: it goes into an event. */
-export type RepoUnverifiableCause = "degraded" | "timeout" | "installation_null" | "threw";
+export type RepoUnverifiableCause = "degraded" | "timeout" | "installation_null" | `threw:${ErrorClass}`;
 
 export type ConnectedRepoCheck =
   | { readonly verdict: "current" }
@@ -58,8 +59,8 @@ async function boundedCheck(t: ConnectedRepoTarget): Promise<ConnectedRepoCheck>
 export async function checkConnectedRepo(t: ConnectedRepoTarget): Promise<ConnectedRepoCheck> {
   try {
     return await boundedCheck(t);
-  } catch {
-    return { verdict: "unverifiable", cause: "threw" };
+  } catch (err) {
+    return { verdict: "unverifiable", cause: `threw:${errorClass(err)}` };
   }
 }
 

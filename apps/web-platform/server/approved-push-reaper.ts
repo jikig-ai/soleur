@@ -89,8 +89,8 @@ export async function runApprovedPushReaperOnce(): Promise<void> {
         await removeTree(path);
         removed++;
       } catch (err) {
-        // Gone in the meantime: the run removed it itself.
-        if (errnoCode(err) !== "ENOENT") failed(err);
+        // Gone before the look at its age: the run removed it itself. An ENOENT of the removal means that `rm` is missing.
+        if (errnoCode(err) !== "ENOENT" || (err as NodeJS.ErrnoException).syscall !== "lstat") failed(err);
       }
     }
   } catch (err) {

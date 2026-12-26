@@ -37,7 +37,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import ts from "typescript";
 import { describe, expect, test } from "vitest";
-import { callSites, censusSource, parseSource, resolveSpecifier } from "./approval/source-scan";
+import { callSites, censusSource, parseSource, resolveSpecifier, stripComments } from "./approval/source-scan";
 
 const APP = join(__dirname, "..");
 const IDENT = "gitWithInstallationAuth";
@@ -622,13 +622,17 @@ describe("census: gitWithInstallationAuth calls, push-verb tokens and the KB pul
       const file = relative(APP, abs);
       const src = readFileSync(abs, "utf8");
       if (file === "server/push-branch.ts" || !src.includes("push-branch")) continue; // the AST below decides; this only skips the parse
-      for (const h of censusSource(src, file, "pushBranch", ["server/push-branch"])) if (h.kind === "id") uses.push(`${file} ${h.role}`);
-      // A namespace, dynamic or whole-module edge would reach it without naming it.
       for (const h of censusSource(src, file, "pushBranch", ["server/push-branch"])) {
-        if (h.kind === "edge" && !["import", "type-import"].includes(h.role)) uses.push(`${file} edge:${h.role}`);
+        if (h.kind === "id") uses.push(`${file} ${h.role}`);
+        // A namespace, dynamic or whole-module edge would reach it without naming it.
+        else if (!["import", "type-import"].includes(h.role)) uses.push(`${file} edge:${h.role}`);
       }
     }
     expect(uses.sort()).toEqual(["server/github-tools.ts call", "server/github-tools.ts import"]);
+    // In its own module the name stands once, where it is declared: no second way in is exported there.
+    const own = stripComments(readFileSync(join(APP, "server/push-branch.ts"), "utf8"));
+    expect(own.match(/\bpushBranch\b/g)).toHaveLength(1);
+    expect(own).toMatch(/^export async function pushBranch\(/m);
   });
 
   test("no non-test file outside server/ can reach gitWithInstallationAuth (D19(2))", () => {

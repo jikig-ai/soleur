@@ -9,6 +9,19 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { stripComments } from "./approval/source-scan";
+
+/** The real removal; a test reads its arguments, or replaces it. */
+const h = vi.hoisted(() => ({ removals: [] as unknown[][], removal: undefined as undefined | ((path: string, signal?: AbortSignal) => Promise<void>) }));
+vi.mock("../server/approved-push-remove", async (importOriginal) => {
+  const { removeTree } = await importOriginal<typeof import("../server/approved-push-remove")>();
+  return {
+    removeTree: (...a: Parameters<typeof removeTree>) => {
+      h.removals.push(a);
+      return (h.removal ?? removeTree)(...a);
+    },
+  };
+});
+
 import {
   APPROVED_PUSH_LIMITS,
   __resetApprovedPushRunsForTests,
@@ -93,6 +106,8 @@ describe.skipIf(!HAS_PROC_FD)("preparation of the private store", () => {
     writeFileSync(join(fx.ws, ".git", "objects", "aa", "b".repeat(38)), "x");
     run = beginApprovedPushRun({ userId: "u", conversationId: "c", workspaceId: fx.workspaceId });
     calls = [];
+    h.removals.length = 0;
+    h.removal = undefined;
     script = { "rev-parse": { stdout: `${SHA}\n` } };
   });
   afterEach(async () => {
@@ -197,6 +212,14 @@ describe.skipIf(!HAS_PROC_FD)("preparation of the private store", () => {
     script["rev-parse"] = { code: 1 };
     expect(await refusal()).toBe("commit_absent");
   });
+  test("exit 1 of a launcher that never starts git is not `absent`", async () => {
+    Object.assign(script, { "rev-parse": { code: 1 }, "cat-file": { code: 1 } });
+    expect(await refusal()).toBe("setup_failed/launcher");
+    expect(calls.map((c) => [c.cmd, c.dir, c.stdin])).toEqual([
+      [CHOOM_BIN, "stage.git", ""],
+      [CHOOM_BIN, "stage.git", ""],
+    ]);
+  });
   test("a sha that resolves to another commit is commit_absent", async () => {
     script["rev-parse"] = { stdout: `${S1}\n` };
     expect(await refusal()).toBe("commit_absent");
@@ -292,6 +315,23 @@ describe.skipIf(!HAS_PROC_FD)("preparation of the private store", () => {
     expect(fx.runDirs()).toHaveLength(1); // the caller removes it
   });
 
+  test("the removal of stage.git takes the run's signal, the one of the run directory does not", async () => {
+    await prepare();
+    const dir = join(fx.pushRoot, `run-${fx.workspaceId}-${run.id}`);
+    expect(h.removals).toEqual([[join(dir, "stage.git"), run.signal]]);
+    await removeApprovedPushRunDir(run);
+    expect(h.removals.slice(1)).toEqual([[dir]]);
+  });
+
+  test("a run that is ended while stage.git is removed gets no store", async () => {
+    h.removal = async (_path, signal) => {
+      endApprovedPushRuns({ userId: "u" }, { endedBy: "stop" });
+      signal?.throwIfAborted();
+    };
+    await expect(prepare()).rejects.toMatchObject({ name: "ApprovedPushEndedError", endedBy: "stop", phase: "closure" });
+    expect(order().at(-1)).toBe("rev-list@push.git");
+  });
+
   test("push.git names no other object store: no alternates file of either kind", async () => {
     const store = await prepare();
     for (const f of ["alternates", "http-alternates"]) expect(existsSync(join(store.gitDir, "objects", "info", f)), f).toBe(false);
@@ -342,8 +382,9 @@ describe.skipIf(!HAS_PROC_FD)("preparation of the private store", () => {
     });
     test("a limit that is more than half used is noted, also when the copy itself is cut off", async () => {
       const end = (what: string) => void (what === "objects/aa" && endApprovedPushRuns({ userId: "u" }, { endedBy: "stop" }));
-      await prepare({ limits: { maxEntries: 3 }, beforeOpen: end }).catch(() => {});
+      await expect(prepare({ limits: { maxEntries: 3 }, beforeOpen: end })).rejects.toMatchObject({ endedBy: "stop", phase: "copy" });
       expect(run.overHalf).toBe(true);
+      expect(await openDescriptorsUnder(fx.base)).toEqual([]);
     });
     test("a limit that is more than half used is noted for the timeout text", async () => {
       await prepare({ limits: { maxObjects: 2 } });
@@ -391,6 +432,7 @@ describe.skipIf(!HAS_PROC_FD)("preparation of the private store", () => {
     // git-hardened-env.ts declares it, for the type and for the shape check; the one object that carries it is made in the store module.
     expect(Object.keys(named).sort()).toEqual(["approved-push-store.ts", "git-hardened-env.ts"]);
     expect(named["approved-push-store.ts"]).toBe(1);
+    expect(named["git-hardened-env.ts"]).toBe(2); // the field of the type, and the check that reads it: no second maker there either
   });
 
   test("the push root lies under a root the agent's sandbox is denied, with the variable set and unset, and a file tool cannot reach a run", () => {

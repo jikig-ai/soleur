@@ -22,7 +22,7 @@ import { isWorkspaceBeingReaped } from "./workspace-reap-guard";
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
 
-/** Every bound of an approved push, in one place. The tests import it; `PrepareOverrides` lowers single values there. */
+/** The limits of an approved push that the tests and the records refer to. The tests import it; `PrepareOverrides` lowers single values there. */
 export const APPROVED_PUSH_LIMITS = {
   /** Bytes read from the workspace store (an object found loose and packed counts twice). */
   maxBytes: 2 * GIB,
@@ -36,7 +36,7 @@ export const APPROVED_PUSH_LIMITS = {
   checkpointBytes: 64 * MIB,
   /** `prlimit --data` of every git child that has no token. */
   childDataBytes: 512 * MIB,
-  /** Added to the copied bytes for `index-pack --max-input-size` (a delta may be stored whole). */
+  /** Added to the copied bytes for `index-pack --max-input-size` (a delta may be stored whole) and for the free space a run promises. */
   importSlackBytes: 512 * MIB,
   /** From the first open of the workspace to the repository check, in all. */
   prepareMs: 240_000,
@@ -129,7 +129,7 @@ class Run {
   readonly userId: string;
   readonly conversationId: string;
   readonly workspaceId: string;
-  /** Bytes and objects copied so far, for the log line. */
+  /** Bytes and objects found in the workspace's store so far, for the log line and the promised bytes. */
   copiedBytes = 0;
   copiedObjects = 0;
   /** A size limit was more than half used: a timeout then says that trying again will not help. */

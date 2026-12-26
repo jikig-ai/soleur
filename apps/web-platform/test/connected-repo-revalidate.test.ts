@@ -36,7 +36,8 @@ describe("checkConnectedRepo", () => {
   test.each([
     ["degraded", () => h.url.mockResolvedValue({ url: null, degraded: true })],
     ["installation_null", () => h.installation.mockResolvedValue(null)],
-    ["threw", () => h.url.mockRejectedValue(new Error("db"))],
+    ["threw:Error", () => h.url.mockRejectedValue(new Error("db"))],
+    ["threw:TypeError", () => h.installation.mockRejectedValue(new TypeError("fetch failed"))],
   ])("a read that does not answer is unverifiable (%s)", async (cause, blip) => {
     blip();
     expect(await checkConnectedRepo(target)).toEqual({ verdict: "unverifiable", cause });

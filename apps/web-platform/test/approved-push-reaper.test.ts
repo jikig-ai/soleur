@@ -7,7 +7,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ report: vi.fn() }));
+const h = vi.hoisted(() => ({ report: vi.fn(), removals: [] as string[], removal: undefined as undefined | (() => Promise<void>) }));
+/** The real removal; a test reads which paths it got, or replaces it. */
+vi.mock("../server/approved-push-remove", async (importOriginal) => {
+  const { removeTree } = await importOriginal<typeof import("../server/approved-push-remove")>();
+  return {
+    removeTree: (...a: Parameters<typeof removeTree>) => {
+      h.removals.push(a[0]);
+      return h.removal ? h.removal() : removeTree(...a);
+    },
+  };
+});
 vi.mock("@/server/observability", () => ({ reportSilentFallback: h.report }));
 
 import {
@@ -46,6 +56,8 @@ beforeEach(() => {
   process.env.WORKTREE_ROOT = base;
   __resetApprovedPushRunsForTests();
   h.report.mockClear();
+  h.removals.length = 0;
+  h.removal = undefined;
   lines = [];
   vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
     lines.push(String(chunk));
@@ -128,6 +140,17 @@ describe("one pass", () => {
   });
 });
 
+describe("a removal that fails", () => {
+  test.each(["EACCES", "ETIMEDOUT", "ENOENT"])("%s is counted and named in the event; ENOENT means that `rm` is missing", async (code) => {
+    seed(`run-${WS}-${RUN(1)}`, 31);
+    h.removal = async () => {
+      throw Object.assign(new Error("x"), { code });
+    };
+    await runApprovedPushReaperOnce();
+    expect(h.report.mock.calls[0]![1]).toMatchObject({ extra: { removed: 0, errors: 1, code } });
+  });
+});
+
 describe("the timer", () => {
   test("one pass at start, one every 15 minutes; a second start is a no-op; stop ends it", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -177,11 +200,15 @@ describe("shutdown", () => {
     const stuck = beginApprovedPushRun({ userId: "u2", conversationId: "c2", workspaceId: WS.replace("ab", "ac") });
     stuck.markPushStarted();
     const dir = seed(`run-${stuck.workspaceId}-${stuck.id}`, 0);
-    ending.signal.addEventListener("abort", () => setTimeout(() => ending.finish(), 20));
+    ending.signal.addEventListener("abort", () => ending.finish());
     beginApprovedPushShutdown();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const done = finishApprovedPushShutdown(400);
-    await ending.settled;
-    expect(existsSync(dir)).toBe(true); // it still waits for the other run
+    await vi.advanceTimersByTimeAsync(399);
+    expect(h.removals).toEqual([]); // it still waits for the other run
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.removals).toEqual([dir]);
+    vi.useRealTimers();
     await done;
     expect(existsSync(dir)).toBe(false);
   });

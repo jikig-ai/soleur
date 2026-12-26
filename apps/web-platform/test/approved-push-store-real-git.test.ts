@@ -256,7 +256,7 @@ describe.skipIf(!HAS_PROC_FD)("approved push from the private store (real git)",
       git(ws, "fetch", "-q", "origin", "main");
       expect(await pushSealed({ to: target })).toEqual(refused);
       expect(existsSync(lost)).toBe(false);
-      git(ws, "fetch", "-q", "--refetch", "origin", "main");
+      git(ws, "fetch", "-q", "--refetch", "--no-filter", "origin", "main");
       expect(existsSync(lost)).toBe(true); // the fetch brought it back, not the new commit
       git(ws, "reset", "-q", "FETCH_HEAD");
       git(ws, "add", ".");
@@ -269,13 +269,36 @@ describe.skipIf(!HAS_PROC_FD)("approved push from the private store (real git)",
       git(ws, "push", "-q", remote, `${sha}~1:refs/heads/main`);
       rmSync(looseFile(git(ws, "rev-parse", `${sha}:two.txt`)));
       expect(await pushSealed()).toEqual({ ok: false, reason: "object_closure_incomplete" });
-      git(ws, "fetch", "-q", "--refetch", remote, "main");
+      git(ws, "fetch", "-q", "--refetch", "--no-filter", remote, "main");
       git(ws, "reset", "-q", "FETCH_HEAD");
       git(ws, "add", ".");
       git(ws, "commit", "-q", "-m", "again");
       const again = git(ws, "rev-parse", "HEAD");
       expect(await pushSealed({ sha: again })).toEqual({ ok: true });
       expect(git(remote, "show", "refs/heads/feat-x:two.txt")).toBe("two.txt");
+    }, 60_000);
+    test("the remedy that the chat names works in a partial clone, whose stored filter a plain --refetch would apply again", async () => {
+      commit("one.txt", "a second version, so that the first one is in no checkout");
+      const origin = join(fx.base, "origin");
+      git(fx.base, "clone", "-q", ws, origin);
+      git(origin, "config", "uploadpack.allowFilter", "true");
+      rmSync(ws, { recursive: true });
+      git(fx.base, "clone", "-q", "--filter=blob:none", `file://${origin}`, ws);
+      sha = commit("three.txt");
+      const target = join(fx.base, "target.git");
+      git(fx.base, "clone", "-q", "--bare", origin, target);
+      const refused = { ok: false, reason: "object_closure_incomplete" };
+      expect(await pushSealed({ to: target })).toEqual(refused);
+      const again = (...how: string[]): string => {
+        git(ws, "fetch", "-q", "--refetch", ...how, "origin", "main");
+        git(ws, "reset", "-q", "FETCH_HEAD");
+        git(ws, "add", ".");
+        git(ws, "commit", "-q", "-m", "again");
+        return git(ws, "rev-parse", "HEAD");
+      };
+      expect(await pushSealed({ to: target, sha: again() })).toEqual(refused);
+      expect(await pushSealed({ to: target, sha: again("--no-filter") })).toEqual({ ok: true });
+      expect(git(target, "show", "refs/heads/feat-x:three.txt")).toBe("three.txt");
     }, 60_000);
     test("a parent commit that is absent is object_closure_incomplete", async () => {
       rmSync(looseFile(git(ws, "rev-parse", `${sha}~1`)));

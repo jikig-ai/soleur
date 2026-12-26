@@ -136,7 +136,7 @@ set -uo pipefail
 WALL_BUDGET_S=3000
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO="$(cd "$APP/../.." && pwd)"
-DECLARED_TOTAL=541
+DECLARED_TOTAL=543
 ROWS_UNIT=rows
 # shellcheck source=scripts/lib/rows-range.sh
 source "$REPO/scripts/lib/rows-range.sh"
@@ -1002,7 +1002,7 @@ M("G1-APS13-stage-directory-accepted-as-a-store", HENV, E('!isRunSubdirectory(v.
 M("G1-APS14-token-minted-before-the-handle-check", GAUTH, E("    assertSealedPushStore(sealed.store);\n", '    await generateInstallationToken("customer", installationId);\n    assertSealedPushStore(sealed.store);\n'), T_GAH, ["a bad handle, a present but undefined key, both forms, a cwd or a signal of the caller refuse before the mint"])
 M("G1-APS15-byte-limit-lifted", PCOPY, E("      if (bytes + st.size > opts.maxBytes) {", "      if (false) {"), T_PCOPY, ["the byte limit and the entry limit are object_store_too_large"])
 M("G1-APS16-reserve-ignores-the-other-copy", PSTORE, E("freeBytes(root) - promisedApprovedPushBytes()", "freeBytes(root) - run.promisedBytes"), T_PSTORE, ["free space: what another running copy still has to import counts"])
-M("G1-APS17-incomplete-and-import-texts-swapped", PUSH, [E("  object_closure_incomplete:\n", "  object_import_failed:\n"), E("  object_import_failed: SERVER", "  object_closure_incomplete: SERVER")], T_HARD, ["nothing pushed object_closure_incomplete", "nothing pushed object_import_failed"])
+M("G1-APS17-incomplete-and-import-texts-swapped", PUSH, [E("  object_closure_incomplete:\n", "  object_import_failed:\n"), E('  object_import_failed:\n    "The server could', '  object_closure_incomplete:\n    "The server could')], T_HARD, ["nothing pushed object_closure_incomplete", "nothing pushed object_import_failed"])
 M("G1-APS18a-nothing-removed-after-a-failed-preparation", PUSH, E("        await removeApprovedPushRunDir(run);\n", "        if (run.pushStarted) await removeApprovedPushRunDir(run);\n"), T_HARD, ["the commit is not in the store"])
 M("G1-APS18b-nothing-removed-after-the-push", PUSH, E("        await removeApprovedPushRunDir(run);\n", "        if (!run.pushStarted) await removeApprovedPushRunDir(run);\n"), T_HARD, ["it exists while the push runs, and is gone after a failed push whose text is path-stripped"])
 M("G1-APS19-repository-not-checked-again", PUSH, E("      await assertRepoStillConnected(current, approved.checkRepo);\n", ""), T_HARD, ["changed: refused at once, no token", "unverifiable twice: refused with the closed cause, no token"])
@@ -1012,7 +1012,7 @@ M("G1-APS22-registry-in-a-module-variable", PRUNS, E("(g[RUNS_KEY] ??= {", "({")
 M("G1-APS23-second-pack-listing-removed", PCOPY, E('    opts.beforeOpen?.("objects/pack again");\n    await copyDir("pack", PACK_NAME);\n', '    opts.beforeOpen?.("objects/pack again");\n'), T_PCOPY, ["a repack between the loose pass and the end: the new pack is copied by the second listing"])
 M("G1-APS24-approved-push-uses-the-previous-form", PUSH, E("sealed: { store, signal: current.signal, onStart: () => current.markPushStarted() }", 'hardened: (await import("./git-isolated-push-dir")).createIsolatedPushDir(workspacePath)'), T_HARD, ["pushes the handle's commit from the private store with the run's signal, and reads the connection before the token"])
 M("G1-APS25-unverifiable-repository-still-pushes", PUSH, E('  if (check.verdict === "current") return;\n', '  if (check.verdict !== "changed") return;\n'), T_HARD, ["unverifiable twice: refused with the closed cause, no token"])
-M("G1-APS26a-early-failure-says-may-or-may-not", GHT, E("${notStarted ? PUSH_NOT_STARTED_APPROVAL_SPENT : PUSH_FAILED_APPROVAL_SPENT}", "${PUSH_FAILED_APPROVAL_SPENT}"), T_PUSHG, ["a failure before the push started: its own text, then 'nothing was pushed', never 'may or may not'"])
+M("G1-APS26a-early-failure-says-may-or-may-not", GHT, E("${notStarted ? notStartedEnding(notStarted.ownNextStep) : PUSH_FAILED_APPROVAL_SPENT}", "${PUSH_FAILED_APPROVAL_SPENT}"), T_PUSHG, ["a failure before the push started: its own text, then 'nothing was pushed', never 'may or may not'"])
 M("G1-APS26b-started-is-set-before-the-mint", GAUTH, [E("    sealed?.onStart();\n", ""), E("  const sealedScriptPath = sealed ?", "  sealed?.onStart();\n  const sealedScriptPath = sealed ?")], T_GAH, ["`started` is set after the mint and before the child, with nothing in between"])
 M("G1-APS26c-end-event-during-the-mint-ignored", GAUTH, E("await mintForSealedPush(installationId, sealed.signal)", "await mintForSealedPush(installationId, new AbortController().signal)"), T_GAH, ["an end during the token request stops the call at once, also when the request does not listen"])
 M("G1-APS27a-one-workspace-takes-both-places", PRUNS, E("(r.workspaceId === this.workspaceId || r.userId === this.userId)", "r.userId === this.userId"), T_PRUNS, ["one workspace takes one place, and its second run does not block the one behind it"])
@@ -1058,13 +1058,15 @@ M("G1-APS46-unusable-git-directory-reads-as-commit-unavailable", PUSH, E("  obje
 M("G1-APS47-dispatcher-does-not-read-the-connection", CCD, E("            checkConnectedRepo({ userId: args.userId, workspaceId: activeWorkspaceId, owner, repo, installationId }),\n", '            Promise.resolve({ verdict: "current" as const }),\n'), T_RF, ["the registrar receives the gate's identity and the SAME installation the tool is closed over"])
 M("G1-APS48-end-event-carries-the-workspace-id", GHT, E('          toolName,\n          extra: { path: "handler", ended_by: endedBy,', '          toolName,\n          workspaceId: opts.workspaceId,\n          extra: { path: "handler", ended_by: endedBy,'), T_PUSHG, ["a stop ended the push: a text that says so, and exactly one consumedAborted event without any id"])
 M("G1-APS49-run-directory-removed-in-the-server-process", PSTORE, E("  if (dir !== undefined) await removeTree(dir);\n", "  if (dir !== undefined) rmSync(dir, { recursive: true, force: true });\n"), T_PREM, ["no module of the approved push removes a tree in the server process"])
-M("G1-APS50-github-refusal-reads-as-try-again", PUSH, E('  if (reason === "http_403" || reason === "http_404") {', '  if (reason === "http_404") {'), T_HARD, ["the token request fails (http_403)"])
+M("G1-APS50-github-refusal-reads-as-try-again", PUSH, E("  http_403: NO_ACCESS_TEXT,\n", "  http_403: GITHUB_UNREACHABLE_TEXT,\n"), T_HARD, ["the token request fails (http_403)"])
 M("G1-APS51-refused-input-is-not-reported", PUSH, E('      reportRefusal("input_invalid");\n', ""), T_HARD, ["is refused before a run exists, as 'not started'"])
 M("G1-APS52-process-exits-before-the-directories-are-gone", INDEX, E("    await approvedPushesGone;\n", "    void approvedPushesGone;\n"), T_INDEX, K_BOOT, blast=1.0)
 M("G1-APE10-role-change-does-not-end-the-push", WMEM, E("    abortAllWorkspaceMemberSessions(args.workspaceId, args.targetUserId);\n", ""), T_MRPC, ["a role change ends the member's sessions and preparing pushes in this workspace; a refused one ends nothing"])
 M("G1-APE11-removal-of-a-member-does-not-end-the-push", WMEM, E("    abortAllWorkspaceMemberSessions(args.workspaceId, args.inviteeUserId);\n", ""), T_MRPC, ["a removal ends the removed member's sessions and preparing pushes in this workspace; a refused one ends nothing"])
 M("G1-APE12-ownership-transfer-does-not-end-the-push", WMEM, E("    abortAllWorkspaceMemberSessions(args.workspaceId, args.callerUserId);\n", ""), T_TOWN, ["a transfer ends the former owner's sessions and preparing pushes in this workspace; a refused one ends nothing"])
 M("G1-APR10-erasure-skips-a-copy-set-aside-twice", HENV, E("(?:\\\\.orphaned-\\\\d{10,16})*$`", "(?:\\\\.orphaned-\\\\d{10,16})?$`"), T_WTA, ["removes every `run-<id>-*` of this workspace, also one "])
+M("G1-APS53-removal-of-the-first-directory-ignores-the-end-of-the-run", PSTORE, E("  await removeTree(stage, run.signal);\n", "  await removeTree(stage);\n"), T_PSTORE, ["the removal of stage.git takes the run's signal, the one of the run directory does not"])
+M("G1-APR11-shutdown-removes-under-a-running-push", PREAP, E("  await within(Promise.all(runs.map((r) => r.settled)));\n", ""), T_PREAP, ["waits for a run that is ending, and removes the directory of one that does not settle in time"])
 json.dump(TABLE, open(sys.argv[1], "w"))
 PYTBL
 rc=$?
@@ -1391,11 +1393,11 @@ python3 "$PROBE_PY" "$CAN/commented.ts" "$CAN/commented.json" > "$CAN/commented.
 check "harness row (probe-comment): anchors that exist only in comments are reported MISSING by the static probe checker" grep -q 'MISSING probe: a case where canUseTool was never invoked is the BYPASS verdict' "$CAN/commented.log"
 
 assert_fixture_dir "$SB"
-# 541 rows today (the review of #14597 added 23: G1-APS34..APS52, APE10..APE12, APR10, and re-anchored ISO22, ISO24, ISO36, ISO47, ISO76, APS7, APS10, APS15, APS17, APS29, APR3; before it, 518: #14597 added 55: G1-APS1..APS33, APE1..APE9, APR1..APR9, the approved push from a private copy; deleted 3 whose guard is gone or has an APS row now, G1-ISO4, ISO5, ISO37; and re-anchored X9, RG3, HD2..HD4, HD11, HD12 and 27 ISO rows, of which HD11, ISO38 and ISO39 hold the same property in its new place; before it, 466: #14595 added 26: G1-WR1..WR26, a workflow start bound to its commit, and re-anchored C11, GD11, 8e, D2d, DB3, GR3; before it, 440: #11534 PR 1 added 8: G1-CAP5..CAP7, G1-C14 and G1-PC3..PC6, the session slot reservation and the input caps, and re-anchored CAP3, CAP4, C12, GD18, LO7; before it, 432: review of #13848 added 1: G1-K10, the all-zero key; #11637 PR-3b1 added 1: G1-K9, the injected key length; before it, 430: #11534 added 8: G1-RPC1..2 and G199-1..6, the RPC adapter, migration 199 and verify/199's ordered LIKE; before it, 422:
+# 543 rows today (fix round 1 of #14597 added 2: G1-APS53, APR11, and re-anchored APS17, APS26a, APS50; before it, 541: the review of #14597 added 23: G1-APS34..APS52, APE10..APE12, APR10, and re-anchored ISO22, ISO24, ISO36, ISO47, ISO76, APS7, APS10, APS15, APS17, APS29, APR3; before it, 518: #14597 added 55: G1-APS1..APS33, APE1..APE9, APR1..APR9, the approved push from a private copy; deleted 3 whose guard is gone or has an APS row now, G1-ISO4, ISO5, ISO37; and re-anchored X9, RG3, HD2..HD4, HD11, HD12 and 27 ISO rows, of which HD11, ISO38 and ISO39 hold the same property in its new place; before it, 466: #14595 added 26: G1-WR1..WR26, a workflow start bound to its commit, and re-anchored C11, GD11, 8e, D2d, DB3, GR3; before it, 440: #11534 PR 1 added 8: G1-CAP5..CAP7, G1-C14 and G1-PC3..PC6, the session slot reservation and the input caps, and re-anchored CAP3, CAP4, C12, GD18, LO7; before it, 432: review of #13848 added 1: G1-K10, the all-zero key; #11637 PR-3b1 added 1: G1-K9, the injected key length; before it, 430: #11534 added 8: G1-RPC1..2 and G199-1..6, the RPC adapter, migration 199 and verify/199's ordered LIKE; before it, 422:
 # the test-design seat added G1-VC5 and G1-CV23; before it, 420: the review's CTO F54-F57/F60 rulings re-anchored G198-ST1, ST2, G2-2, replaced G2-3 (no tool-name argument
 # any more) and added 7: G198-ST3, ST4, PS1 and G1-VC1..VC4; before it, 413: CTO F52 retired 6: G1-CV5..CV9 and G1-CV15, with the generic REST path and query validators, and added 7:
 # G1-CV16..CV22, the VEND_REST_ENDPOINTS allowlist; before it, 412: #11637 PR-3a task 5.3 added 15: G1-CV1..G1-CV15, the vend builder, the audit validator and the RPC-code list; before it, 397: #11637 PR-3a added 23: G198-*, migration 198's functions and Guards 1-2; before it, 374: #11637 added 1: G1-7g, the credential vend name re-tiered to gated; before it, 373: #12704 fix round 4 added 2: G1-ISO78, G1-ISO79 on the isolated runner; before it, 371: #12597 added 15: G1-LO1..G1-LO15, the legacy runner's Owner check (review added LO11..LO15 and re-anchored LO4, LO7, LO10, G1-7e, G1-7f, G1-GR4, G1-GR5); before it, 356 (the 9b isolated-push change deleted 2 and added 38: G1-ISO1..ISO25, G1-WH1..WH10, G1-GD29, G1-GD30 and the ISO7b equivalent; review round 1 added 34: G1-ISO26..ISO57, G1-WH11, G1-WH12; review round 2 added 23: G1-ISO58..ISO77, G1-WH13..WH15, with G1-ISO27 and G1-HD8 re-anchored); the floor is the count. The verdict classes are pinned too (below, full run only).)
-MIN_MUTANTS=541
+MIN_MUTANTS=543
 TOTAL="$(jq 'length' "$MUTANTS")"
 if [ "$TOTAL" -lt "$MIN_MUTANTS" ]; then printf 'HALT: mutant table has %s rows, floor %s: a truncated table is vacuous\n' "$TOTAL" "$MIN_MUTANTS"; exit 1; fi
 if [ "$TOTAL" != "$DECLARED_TOTAL" ]; then printf 'HALT: mutant table has %s rows but DECLARED_TOTAL is %s — rows arms cannot tile an unaccounted table\n' "$TOTAL" "$DECLARED_TOTAL" >&2; exit 2; fi
@@ -1423,7 +1425,7 @@ if [ "$actual_eq_ids" != "$expected_eq_ids" ] || [ "$actual_resid_ids" != "$expe
   exit 2
 fi
 MUST_KILL_ROWS=$((DECLARED_TOTAL - ${#EQUIVALENT_IDS[@]} - ${#RESIDUAL_IDS[@]}))
-if [ "$MUST_KILL_ROWS" != 535 ]; then printf 'HALT: must-kill census is %s, expected 535\n' "$MUST_KILL_ROWS" >&2; exit 2; fi
+if [ "$MUST_KILL_ROWS" != 537 ]; then printf 'HALT: must-kill census is %s, expected 537\n' "$MUST_KILL_ROWS" >&2; exit 2; fi
 declare -A IS_EQUIVALENT_ROW=() IS_RESIDUAL_ROW=()
 for class_id in "${EQUIVALENT_IDS[@]}"; do IS_EQUIVALENT_ROW["$class_id"]=1; done
 for class_id in "${RESIDUAL_IDS[@]}"; do IS_RESIDUAL_ROW["$class_id"]=1; done
@@ -1459,7 +1461,7 @@ declare -A FLOOR=(
   ["test/approval/execution-grant-handlers.test.ts"]=10
   ["test/server/ws-handler-approval.test.ts"]=75
   ["test/build-allowed-tools-census.test.ts"]=47
-  ["test/github-tools-push-grant.test.ts"]=25
+  ["test/github-tools-push-grant.test.ts"]=26
   ["test/push-branch-pinned.test.ts"]=4
   ["test/approval/gate-deps.test.ts"]=46
   ["test/approval/approval-ops-real-sink.test.ts"]=13
@@ -1470,20 +1472,20 @@ declare -A FLOOR=(
   ["test/approval/permission-callback-gated-branch.test.ts"]=3
   ["test/cc-dispatcher-real-factory.test.ts"]=190
   ["test/cc-github-push.test.ts"]=61
-  ["test/push-branch-hardened.test.ts"]=93
+  ["test/push-branch-hardened.test.ts"]=122
   ["test/git-auth-hardened-env.test.ts"]=66
   ["test/git-auth-hardened.test.ts"]=10
   ["test/git-isolated-push-dir.test.ts"]=59
   ["test/approved-push-copy.test.ts"]=26  # #14597: rows G1-APS1..5, 15, 23, 37, 42 and ISO38
-  ["test/approved-push-store.test.ts"]=41  # #14597: rows G1-APS7..11, 16, 29, 30, 34, 36, 39..41, 43 and ISO39..41, ISO73
+  ["test/approved-push-store.test.ts"]=44  # #14597: rows G1-APS7..11, 16, 29, 30, 34, 36, 39..41, 43, 53 and ISO39..41, ISO73
   ["test/approved-push-runs.test.ts"]=23  # #14597: rows G1-APS22, 27a, 27b, 31, 32, APE4, APE6, APR8
-  ["test/approved-push-reaper.test.ts"]=9  # #14597: rows G1-APR1..4
+  ["test/approved-push-reaper.test.ts"]=12  # #14597: rows G1-APR1..4, 11
   ["test/cc-dispatcher-checkpoint-on-disconnect.test.ts"]=12  # #14597: rows G1-APE2, APE3
   ["test/abort-workspace-member-sessions.test.ts"]=14  # #14597: rows G1-APE5, APE9
   ["test/server-index-boot-pin-line.test.ts"]=1  # #14597: rows G1-APS33, 52, APE8 (one test drives the whole boot and shutdown)
   ["test/workspace-tenant-artifacts-reap.test.ts"]=11  # #14597: rows G1-APR5..7, APR10
   ["test/ci-deploy-marker-literal-parity.test.ts"]=8  # #14597: row G1-APR9
-  ["test/approved-push-remove.test.ts"]=5  # #14597: row G1-APS49
+  ["test/approved-push-remove.test.ts"]=16  # #14597: row G1-APS49
   ["test/census-git-push-sites.test.ts"]=12  # #14597: row G1-APS38
   ["test/server/member-rpc-caller-override-wrapper.test.ts"]=8  # #14597: rows G1-APE10, APE11
   ["test/server/transfer-ownership-wrapper.test.ts"]=7  # #14597: row G1-APE12
@@ -1570,7 +1572,7 @@ RANGE_MUST_KILL_EXPECT=$((RANGE_SELECTED_EXPECT - RANGE_EQUIV_EXPECT - RANGE_RES
 if [ "$ROWS_HI" = 0 ]; then EXPECTED_ROWS=$DECLARED_TOTAL; else EXPECTED_ROWS=$((ROWS_HI - ROWS_LO + 1)); fi
 if [ "$RANGE_SELECTED_EXPECT" != "$EXPECTED_ROWS" ]; then printf 'HALT: parsed rows bounds expect %s rows but ordinal intersection found %s\n' "$EXPECTED_ROWS" "$RANGE_SELECTED_EXPECT" >&2; exit 2; fi
 CHECKS_BEFORE_MUTANTS=$CHECKED
-MIN_UNCONDITIONAL_CHECKS=620
+MIN_UNCONDITIONAL_CHECKS=622
 if [ "$CHECKS_BEFORE_MUTANTS" -lt "$MIN_UNCONDITIONAL_CHECKS" ]; then
   printf '[FATAL] unconditional assertion base: only %s checks ran before the mutant loop, floor %s: the control base is vacuous\n' "$CHECKS_BEFORE_MUTANTS" "$MIN_UNCONDITIONAL_CHECKS" >&2
   exit 1
@@ -1679,7 +1681,7 @@ if [ "$_seen_rows_flag" = 1 ]; then
 else
   EXPECT_EQUIV=4
   EXPECT_RESID=2
-  MIN_KILLED=535
+  MIN_KILLED=537
   if [ "$SURVIVED_EQ" != "$EXPECT_EQUIV" ] || [ "$SURVIVED_RES" != "$EXPECT_RESID" ] || [ "$KILLED" -lt "$MIN_KILLED" ]; then
     printf '[FATAL] verdict classes: killed=%s (floor %s) equivalent=%s (expected %s) residual=%s (expected %s)\n' "$KILLED" "$MIN_KILLED" "$SURVIVED_EQ" "$EXPECT_EQUIV" "$SURVIVED_RES" "$EXPECT_RESID" >&2
     exit 1
@@ -1687,8 +1689,8 @@ else
 fi
 
 # Anti-vacuity: the floor is a literal directly above its `if`, and reported by printf + exit, never through ok/bad.
-# 1163 = 620 checks before the mutant loop (19 harness + 65 control files + 535 rows with a named detector + harness row b;
-# a rows arm prints it as unconditional-check-base=620) + 541 mutants + 2 after the loop
+# 1167 = 622 checks before the mutant loop (19 harness + 65 control files + 537 rows with a named detector + harness row b;
+# a rows arm prints it as unconditional-check-base=622) + 543 mutants + 2 after the loop
 # (tracked-status, harness row c). Rows arms enforce that base as MIN_UNCONDITIONAL_CHECKS and then exact range accounting below.
 # Keep MIN_CHECKS directly above a standalone `if` inside the unflagged branch: guard-vacuity-floor slices
 # that pair into an executable mutant, while an `elif` or separated threshold is unconstructible.
@@ -1700,7 +1702,7 @@ if [ "$_seen_rows_flag" = 1 ]; then
     exit 1
   fi
 else
-  MIN_CHECKS=1163
+  MIN_CHECKS=1167
   if [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
     printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
     exit 1

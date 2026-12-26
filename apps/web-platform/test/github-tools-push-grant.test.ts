@@ -30,7 +30,7 @@ vi.mock("@/server/github-app", () => ({}));
 vi.mock("@/server/trigger-workflow", () => ({ triggerWorkflow: vi.fn() }));
 vi.mock("@/server/push-branch", () => ({ pushBranch: m.pushBranch }));
 
-import { buildGithubPushBranchTool, buildGithubTools, GITHUB_PUSH_BRANCH_TOOL_FQN, PUSH_FAILED_APPROVAL_SPENT, PUSH_NOT_STARTED_APPROVAL_SPENT } from "@/server/github-tools";
+import { buildGithubPushBranchTool, buildGithubTools, GITHUB_PUSH_BRANCH_TOOL_FQN, PUSH_AGAIN_ONLY_IF_ASKED, PUSH_FAILED_APPROVAL_SPENT, PUSH_NOT_STARTED_APPROVAL_SPENT } from "@/server/github-tools";
 import {
   APPROVED_COMMIT_UNAVAILABLE_MESSAGE,
   ExecutionGrants,
@@ -303,10 +303,16 @@ describe("buildGithubPushBranchTool (requireGrant: true, the cc registration)", 
     m.pushBranch.mockRejectedValueOnce(named("ApprovedPushNotStartedError", "The server is short of disk space right now."));
     const res = await granted().handler({ branch: "feat-x", force: false });
     expect(res.isError).toBe(true);
-    expect(res.content[0].text).toBe(`Error pushing branch: The server is short of disk space right now.\n${PUSH_NOT_STARTED_APPROVAL_SPENT}`);
-    expect(PUSH_NOT_STARTED_APPROVAL_SPENT).toMatch(/^Nothing was pushed\. .*spent, although the card still says this was released to you\..*new approval\. Do not call this tool again unless the user asks\.$/);
+    expect(res.content[0].text).toBe(`Error pushing branch: The server is short of disk space right now.\n${PUSH_NOT_STARTED_APPROVAL_SPENT} ${PUSH_AGAIN_ONLY_IF_ASKED}`);
+    expect(PUSH_NOT_STARTED_APPROVAL_SPENT).toMatch(/^Nothing was pushed\. .*spent, although the card still says this was released to you\. Tell the user both in plain words\.$/);
     expect(PUSH_NOT_STARTED_APPROVAL_SPENT).not.toMatch(/may or may not/);
     expect(m.reportApprovalOp).not.toHaveBeenCalled();
+  });
+
+  it("a text that says itself what to do about another approval is not followed by the general sentence", async () => {
+    m.pushBranch.mockRejectedValueOnce(named("ApprovedPushNotStartedError", "The repository changed.", { ownNextStep: true }));
+    const res = await granted().handler({ branch: "feat-x", force: false });
+    expect(res.content[0].text).toBe(`Error pushing branch: The repository changed.\n${PUSH_NOT_STARTED_APPROVAL_SPENT}`);
   });
 
   it.each([
@@ -316,6 +322,7 @@ describe("buildGithubPushBranchTool (requireGrant: true, the cc registration)", 
       { endedBy: "repo_disconnected", phase: "copy" },
       { path: "handler", ended_by: "repo_disconnected", phase: "copy" },
       ", because the repository was disconnected from this workspace",
+      "Do not ask for another approval in this conversation. Ask the user to check the repository connection in Settings and to start a new conversation.",
     ],
     [
       "a change of access",
@@ -335,12 +342,12 @@ describe("buildGithubPushBranchTool (requireGrant: true, the cc registration)", 
       { path: "handler", ended_by: "session_end", phase: "mint", close_reason: "idle" },
       "",
     ],
-  ])("%s ended the push: a text that says so, and exactly one consumedAborted event without any id", async (_n, fields, extra, because) => {
+  ])("%s ended the push: a text that says so, and exactly one consumedAborted event without any id", async (_n, fields, extra, because, next = PUSH_AGAIN_ONLY_IF_ASKED) => {
     m.pushBranch.mockRejectedValueOnce(named("ApprovedPushEndedError", "ended", fields));
     const res = await granted().handler({ branch: "feat-x", force: false });
     expect(res).toMatchObject({
       isError: true,
-      content: [{ text: `The push was stopped before it started${because}. ${PUSH_NOT_STARTED_APPROVAL_SPENT}` }],
+      content: [{ text: `The push was stopped before it started${because}. ${PUSH_NOT_STARTED_APPROVAL_SPENT} ${next}` }],
     });
     expect(m.reportApprovalOp.mock.calls).toStrictEqual([["consumedAborted", null, { toolName: PUSH, extra }]]);
     expect(m.reportGrantRefused).not.toHaveBeenCalled();
