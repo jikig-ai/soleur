@@ -103,6 +103,33 @@ Rulings: `knowledge-base/project/specs/archive/*feat-one-shot-14252-test-jobs-2-
 (R1, C1-C3, S3, D1). The `ci.yml` flip was tried twice and not merged
 (ADR-238, amendments of 2026-12-24 and 2026-12-25).
 
+**Amended 2026-12-26 (#14478):** a PR that changes what suites cost may price
+from its own branch. The runs the generator fetches by default measured the
+code before the PR, so a PR that makes suites faster would land prices for
+code it has just replaced.
+
+- **Source.** `workflow_dispatch` runs of one frozen commit S on the PR's
+  branch, passed with `--timings-dir`. Normally five runs, never fewer than
+  three. `ci.yml` and `main-health-monitor.yml` both serve, because both run
+  the scripts legs one suite at a time.
+- **Checks on each run, made before its prices are read.** Head commit S,
+  event `workflow_dispatch`, every light and heavy scripts leg `success`, one
+  timing artifact per leg. The window is the first runs that qualify. A run is
+  never dropped for being slow.
+- **After S** the PR may change only the tables, their ledgers and docs. Any
+  other edit to a suite, or to a script it tests, voids the window.
+- **The generator does not enforce this.** It checks that a window is serial.
+  It does not check the commit or the event of a `--timings-dir`. So the commit
+  that carries the tables must name S, the run ids and the generator's output.
+
+Rejected alternatives:
+
+- **Price from the default population.** It measured the old code.
+- **Price from `pull_request` runs.** Gated batteries decline there unless the
+  diff touches them, and a declined suite has no price.
+- **Re-price in a second PR after the first lands.** The legs would run
+  unbalanced in between, on prices the first PR had made wrong.
+
 ## Context
 
 ADR-238's carve-out + K=5 cut the worst `test-scripts*` leg from 31–39 min

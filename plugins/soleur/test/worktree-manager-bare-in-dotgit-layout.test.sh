@@ -69,7 +69,8 @@ TEST_SUITE_FILE="$SCRIPT_DIR/$(basename -- "${BASH_SOURCE[0]}")"
 # incident-sandbox cleanup over an existing EXIT trap, whereas a trap installed
 # afterwards replaces it and leaks the sandbox on every direct run (#8659). The
 # `:-` guard keeps it a no-op if the suite exits before TMP is allocated.
-trap '[[ -z "${TMP:-}" ]] || { chmod -R u+w "$TMP" 2>/dev/null || true; rm -rf "$TMP"; }' EXIT
+EARLY_PID=""
+trap '[[ -z "$EARLY_PID" ]] || { kill "$EARLY_PID" 2>/dev/null || true; wait "$EARLY_PID" 2>/dev/null || true; }; [[ -z "${TMP:-}" ]] || { chmod -R u+w "$TMP" 2>/dev/null || true; rm -rf "$TMP"; }' EXIT
 
 source "$SCRIPT_DIR/test-helpers.sh"
 SCRIPT="$SCRIPT_DIR/../skills/git-worktree/scripts/worktree-manager.sh"
@@ -222,6 +223,13 @@ source "$SCRIPT"
 _SAVED_GIT_ROOT="$GIT_ROOT"
 restore_root() { GIT_ROOT="$_SAVED_GIT_ROOT"; }
 
+# ---------------------------------------------------------------------------------
+# Cases 1-26 run in a background subshell while this shell runs cases 27-37 (not indented). Every case builds
+# its own directories under $TMP and no case reads the other half's. Case 38 runs after both. The subshell
+# counts from zero and writes its counts as its LAST act, so a half that dies, is killed or stops early
+# leaves no tally and the suite aborts at the join.
+(
+PASS=0; FAIL=0; SKIPPED=0; CASES=0
 # ---------------------------------------------------------------------------------
 echo "Case 1: [R8] a row-3 POISONED worktree — require_working_tree SUCCEEDS from inside it"
 # Attributed to PHASE 5 (detection-time self-heal), NOT to ensure_bare_config: the
@@ -1145,6 +1153,10 @@ else
   printf '%s\n' "$C26_N2_LINK_OUT" | sed 's/^/    /'; FAIL=$((FAIL + 1))
 fi
 
+echo "$PASS $FAIL $SKIPPED $CASES ${C23_ASSERTIONS:-0}" > "$TMP/early.tally"
+) > "$TMP/early.out" 2>&1 &
+EARLY_PID=$!
+
 # ---------------------------------------------------------------------------------
 echo "Case 27: [T-L5] Spaces, glob chars [a*b], and symlinked parent above S_phys"
 C27_REAL="$TMP/c27-real/dir with [a*b] space/repo"
@@ -1720,6 +1732,18 @@ else
   echo "  FAIL: T-O1 list with .worktrees/ mislabeled ownership (rc=$C37_WITH_WT_RC)"
   printf '%s\n' "$C37_WITH_WT" | sed 's/^/    /'; FAIL=$((FAIL + 1))
 fi
+
+# The join: cases 1-26 are printed and counted here.
+early_rc=0; wait "$EARLY_PID" || early_rc=$?
+EARLY_PID=""
+cat "$TMP/early.out"
+early_tally="$(cat "$TMP/early.tally" 2>/dev/null || true)"
+if (( early_rc != 0 )) || [[ ! "$early_tally" =~ ^([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)$ ]]; then
+  printf '\n[FATAL] cases 1-26 did not run to their end (rc=%s, tally "%s").\n' "$early_rc" "$early_tally" >&2
+  exit 1
+fi
+PASS=$((PASS + BASH_REMATCH[1])); FAIL=$((FAIL + BASH_REMATCH[2])); SKIPPED=$((SKIPPED + BASH_REMATCH[3]))
+CASES=$((CASES + BASH_REMATCH[4])); C23_ASSERTIONS="${BASH_REMATCH[5]}"
 
 # CASE38-START
 # ---------------------------------------------------------------------------------

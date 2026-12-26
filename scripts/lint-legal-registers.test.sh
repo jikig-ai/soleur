@@ -64,9 +64,8 @@ ccla_fixture() {
   printf -- '%s\n' "$3" > "$1/apps/cla-evidence/roster/ccla-roster.json" || return 2
 }
 
-mkcorpus() {
-  local d
-  d="$(mktemp -d "$SANDBOX_ROOT/case.XXXXXXXX")" || return 2
+build_corpus() {
+  local d="$SANDBOX_ROOT/template"
   mkdir -p "$d/scripts" "$d/knowledge-base/legal/audits" \
            "$d/knowledge-base/engineering/operations/post-mortems" || return 2
   cp "$GUARD" "$d/scripts/lint-legal-registers.sh" || return 2
@@ -136,8 +135,19 @@ s = re.sub(r'OUT_OF_SCOPE_ROW="[^"]*"',
 assert s != _b, "OUT_OF_SCOPE_ROW rewrite did not land"
 io.open(p, "w", encoding="utf-8").write(s)
 PY
-  ( cd "$d" && git init -q -b main . && git config user.email t@t && git config user.name t \
+  ( cd "$d" && git init -q --template= -b main . && git config user.email t@t && git config user.name t \
       && git add -A && git commit -qm fixture ) >/dev/null 2>&1 || return 2
+}
+build_corpus || { echo "::error::corpus setup failed" >&2; exit 2; }
+# The corpus is built once; every case gets its own full copy (no links into the template, so no case
+# can see another's edits). TEMPLATE_SUM is compared again at the end: a case that wrote to the template
+# fails the suite.
+template_sum() { ( cd "$SANDBOX_ROOT/template" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum ) | sha256sum; }
+TEMPLATE_SUM="$(template_sum)"
+mkcorpus() {
+  local d
+  d="$(mktemp -d "$SANDBOX_ROOT/case.XXXXXXXX")" || return 2
+  cp -a "$SANDBOX_ROOT/template/." "$d" || return 2
   printf '%s' "$d"
 }
 
@@ -608,7 +618,7 @@ fi
 # n_orgs=2 joined=0 missing=0 -> both join assertions PASS over rows nobody read.
 D="$(mkcorpus)" || exit 2
 ccla_fixture "$D" "| CCLA-0009 | Synthetic SARL | $HASH_A | $HASH_A | yes | 2099-01-01 | |" '{"schema_version":"1.0","organizations":[5,{"record_ref":"CCLA-0009","executed_instrument_sha256":"'"$HASH_A"'"}]}'
-r="$(run_in "$D")"; _m="$(run_msg "$D")"
+r="$(run_out "$D")"; _m="$(<"$LINT_OUT")"
 if [[ "$r" == "1" ]] && grep -qE 'could not be projected|read only .* of .* coverage-map rows' <<<"$_m"; then
   pass "(f) a roster jq CAN length but CANNOT project is a refusal, not agreement (the process-substitution fail-open)"
 else
@@ -618,7 +628,7 @@ fi
 # `.organizations` not an array must refuse, not render as "0 organisations".
 D="$(mkcorpus)" || exit 2
 ccla_fixture "$D" "| CCLA-0001 | Synthetic SARL | $HASH_A | $HASH_A | yes | 2099-01-01 | |" '{"schema_version":"1.0","organizations":"not-an-array"}'
-r="$(run_in "$D")"; _m="$(run_msg "$D")"
+r="$(run_out "$D")"; _m="$(<"$LINT_OUT")"
 if [[ "$r" == "1" ]] && grep -q 'not an array' <<<"$_m"; then
   pass "(f) .organizations that is not an array REFUSES rather than reporting NOT YET EXERCISED"
 else
@@ -630,7 +640,7 @@ fi
 D="$(mkcorpus)" || exit 2
 ccla_fixture "$D" "| CCLA-0001 | Synthetic SARL | $HASH_A | $HASH_A | yes | 2099-01-01 | |" \
   '{"schema_version":"1.0","organizations":[{"record_ref":"CCLA-0001","executed_instrument_sha256":"'"$HASH_A"'"},{"record_ref":"CCLA-0001","executed_instrument_sha256":"'"$HASH_A"'"}]}'
-r="$(run_in "$D")"; _m="$(run_msg "$D")"
+r="$(run_out "$D")"; _m="$(<"$LINT_OUT")"
 if [[ "$r" == "1" ]] && grep -q 'duplicated record_ref(s) in the coverage map' <<<"$_m"; then
   pass "(f) two coverage-map rows claiming ONE executed instrument are rejected"
 else
@@ -642,7 +652,7 @@ fi
 D="$(mkcorpus)" || exit 2
 ccla_fixture "$D" "| CCLA-0001 | Synthetic SARL | $HASH_A | $HASH_A | yes | 2099-01-01 | |" "$(roster_one CCLA-0001 "$HASH_A")"
 sed -i 's/^## Register$/### Register/' "$D/knowledge-base/legal/ccla-register.md"
-r="$(run_in "$D")"; _m="$(run_msg "$D")"
+r="$(run_out "$D")"; _m="$(<"$LINT_OUT")"
 if [[ "$r" == "1" ]] && grep -q 'parsed to ZERO rows' <<<"$_m" && ! grep -q 'add the missing row' <<<"$_m"; then
   pass "(f) a broken register heading is reported as a PARSER fault, and does not tell the operator to add rows"
 else
@@ -727,5 +737,7 @@ if [[ $checks -lt $MIN_ASSERTIONS ]]; then
     "$checks" "$MIN_ASSERTIONS" >&2
   exit 1
 fi
+[[ "$(template_sum)" == "$TEMPLATE_SUM" ]] \
+  || { echo "::error::a case wrote to the shared corpus template" >&2; exit 1; }
 [[ $fails -eq 0 ]] || exit 1
 echo "=== lint-legal-registers.test.sh: all assertions passed ==="

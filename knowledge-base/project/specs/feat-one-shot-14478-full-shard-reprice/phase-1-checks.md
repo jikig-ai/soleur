@@ -34,6 +34,62 @@ durations. The labels are identical except for text that depends on the environm
 - the failure count printed by birth-readiness row M0c (11 against 1), because the mutant now stops at
   its first FAIL. The floor in that row is 1.
 
+## Trial dispatch
+
+Run 51931029361, commit `8b642eee41`, all 15 legs green. It is not part of the pricing window.
+
+| Suite | Median before | Trial |
+|---|---|---|
+| registry-gate-mutation-battery | 1114 s | 188 s |
+| argv-bearer-sweep | 476 s | 122 s |
+| git-data-birth-readiness-gate | 243 s | 109 s |
+| ready-ratchet-lane-fence | 192 s | 98 s |
+| pre-push-ratchet-lane | 185 s | 141 s |
+| infra-credentials-loader | 116 s | 67 s |
+| pr-fanout-ledger | 113 s | 16 s |
+| r2-state-move | 95 s | 115 s (no gain visible on this runner) |
+| git-data-root-token-census | 61 s | 5 s |
+| lint-encryption-posture | 43 s | 36 s |
+
+`pr-fanout-ledger` at 16 s shows the C YAML loader is present on the runners. The whole light group
+measured 16230 s and heavy 1166 s. `test-all-infra-coverage-notice` measured 203 s.
+
+The trial's drift gate refused two suites: `r2-state-move`, which is on the list, and
+`sync-pr-behind.test.sh` (115 s to 199 s), which is not. Over ten runs `sync-pr-behind` has a median of
+about 169 s against a refusal line of 173 s. `jump-flip-preflight` crossed the 600 s cap in 3 of 10
+runs. `dev-ledger-parity`, `operator-9321-stages` and `bastion-host-replace-workflow` have medians within
+10% of their refusal lines. A refusal costs a whole new window, so all of these were made faster before S.
+
+## Second round of speed-ups
+
+Seven more suites, each run on this branch after the change and compared with the trial run's CI log. Local
+wall times come from a shared, loaded host, so they show direction only; the second trial prices them.
+
+| Suite | Rows before | Rows after | Main cost removed |
+|---|---|---|---|
+| jump-flip-preflight | 752 assertions | 752 | one process per stub call, pure-Python YAML loading; independent rows run up to 4 at a time |
+| sync-pr-behind | 301 | 301 | an origin and clone built per row, now copied from two checksummed templates |
+| operator-9321-stages | 120 | 120 | the tier census's own mutation matrix, which is a registered suite already |
+| dev-ledger-parity | 257 | 257 | two independent halves ran one after the other; several processes per scanned file |
+| bastion-host-replace-workflow | 616 | 616 | each mutation row replayed steps its check does not read |
+| lint-legal-registers | same labels | same labels | a corpus and git repository built per case, now one checksummed template |
+| worktree-manager-bare-in-dotgit-layout | 140 | 140 | cases 1 to 26 and 27 to 37 ran one after the other |
+
+Label differences: two `jump-flip-preflight` rows print a live call count, and one `dev-ledger-parity`
+label reads 29 keyword rows instead of 28, because a backslash row was added.
+
+Three scripts under test changed, for speed only:
+
+- `jump-flip-preflight.sh`: stdout, stderr and exit code identical over all 487 acts of the suite.
+- `lint-legal-registers.sh`: identical over the suite's 120 guard runs and on the real registers.
+- `dev-ledger-reconcile.sh --scan-down`: identical over every migration and 11 edge files. Outside those
+  inputs, an unreadable file no longer prints grep's extra line, and a bare name starting with `-` works.
+
+Breakages made by hand, all red: a template copy that still points at the template, a row that writes to a
+template, a row whose subshell dies, rows sharing one fixture, a half that is killed, stops early or
+leaves a malformed count, a census that dies before its verdict, and a harmless mutant (reported as
+survived). Turning off the backslash check of `--scan-down` was green at first; the added row makes it red.
+
 ## One-off proofs
 
 Each ran in a scratch clone.

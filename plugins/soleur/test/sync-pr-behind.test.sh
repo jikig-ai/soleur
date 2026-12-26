@@ -64,10 +64,9 @@ assert_in_fixture() {
   [[ "$PWD" == "$want" ]] || { echo "FATAL: fixture cd failed, refusing to run against $PWD" >&2; exit 97; }
 }
 
-make_pair() {
+build_pair() {
   local d="$1"
   assert_fixture_dir "$d"
-  git_fixture_env "$d" || return 1
   git init -q --bare "$d/origin.git"
   git clone -q "file://$d/origin.git" "$d/work"
   git -C "$d/work" config user.email t@t
@@ -84,7 +83,50 @@ make_pair() {
   # the temp tree so a run cannot fetch/merge/push the live worktree.
   mkdir -p "$d/work/plugins/soleur/scripts"
   cp "$SUT" "$d/work/plugins/soleur/scripts/sync-pr-behind.sh"
+  # Fixtures live for one row: no background maintenance, no fsync.
+  local r
+  for r in "$d/origin.git" "$d/work"; do
+    assert_fixture_dir "$r"
+    git -C "$r" config maintenance.auto false; git -C "$r" config receive.autogc false; git -C "$r" config core.fsync none
+  done
 }
+
+# Rows copy one of two templates, each built once (#14478): `plain` (build_pair) and `ahead` (plain, then `advance_main <dir> h extra`,
+# without the second clone). A copy is its own origin and clone: copy_pair repoints the clone's remote, so a row's push lands in the
+# row's origin.git, and tpl_check (end of the suite) fails the run if any row wrote to a template.
+TPL_ROOT=""; GQL_STUB=""; RULES_STUB=""; CHECKS_STUB=""   # the stub texts, each read once by its install_* function
+tpl_sum() { ( cd "$TPL_ROOT/$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum ) | cksum; }
+tpl_build() {  # <plain|ahead>
+  local t
+  [[ -n "$TPL_ROOT" ]] || { TPL_ROOT="$(mktemp -d "$TMPDIR/sync-behind-tpl.XXXXXXXX")"; FIXTURES+=("$TPL_ROOT"); }
+  assert_fixture_dir "$TPL_ROOT"
+  t="$TPL_ROOT/$1"; assert_fixture_dir "$t"
+  mkdir "$t"
+  if [[ "$1" == ahead ]]; then
+    copy_pair plain "$t"; advance_main "$t" h extra; rm -rf "$t/mainwt"
+    [[ "$(git -C "$t/origin.git" rev-list --count feat..main)" == 1 ]] || { echo "FATAL: the ahead template is not one commit ahead" >&2; exit 97; }
+  else build_pair "$t"; fi
+  tpl_sum "$1" > "$TPL_ROOT/$1.sum"
+}
+copy_pair() {  # <plain|ahead> <dir>
+  local t d="$2" cfg
+  assert_fixture_dir "$d"
+  [[ -n "$TPL_ROOT" && -s "$TPL_ROOT/$1.sum" ]] || tpl_build "$1"
+  t="$TPL_ROOT/$1"
+  cp -a "$t/origin.git" "$t/work" "$d/"
+  cfg="$(<"$d/work/.git/config")"
+  [[ "$cfg" == *"url = file://$t/origin.git"* ]] || { echo "FATAL: the $1 template's remote is not its own origin" >&2; exit 97; }
+  printf '%s\n' "${cfg//"file://$t/origin.git"/"file://$d/origin.git"}" > "$d/work/.git/config"
+}
+tpl_check() {
+  local k
+  for k in plain ahead; do
+    [[ -s "$TPL_ROOT/$k.sum" && "$(tpl_sum "$k")" == "$(<"$TPL_ROOT/$k.sum")" ]] \
+      || { echo "FATAL: the $k fixture template changed during the run: a row wrote outside its own copy" >&2; exit 97; }
+  done
+}
+make_pair() { assert_fixture_dir "$1"; git_fixture_env "$1" || return 1; copy_pair plain "$1"; }
+make_pair_ahead() { assert_fixture_dir "$1"; git_fixture_env "$1" || return 1; copy_pair ahead "$1"; }   # make_pair + advance_main <dir> h extra
 
 # `gh api graphql` stub (#9454). It behaves like gh: serves the RAW GraphQL body for the PR in
 # gql-pr, keeps only the PR fields the QUERY names (GitHub returns exactly the requested
@@ -105,12 +147,12 @@ make_pair() {
 install_gql() {  # <bin> <mode> [pr]
   local bin="$1" mode="$2" pr="${3:-1}"
   assert_fixture_dir "$bin"
-  mkdir -p "$bin"
+  [[ -d "$bin" ]] || mkdir -p "$bin"
   printf '%s\n' "$mode" > "$bin/gql-mode"; printf '%s\n' "$pr" > "$bin/gql-pr"
-  cat > "$bin/gql-stub" <<'STUB'
+  [[ -n "$GQL_STUB" ]] || IFS= read -r -d '' GQL_STUB <<'STUB' || true
 #!/usr/bin/env bash
-d="$(cd "$(dirname "$0")" && pwd)"
-mode="$(cat "$d/gql-mode")"
+d="${0%/*}"
+mode="$(<"$d/gql-mode")"
 n=""; q=""; jqx=""; prev=""
 for a in "$@"; do
   case "$prev" in
@@ -121,7 +163,7 @@ for a in "$@"; do
   prev="$a"
 done
 echo "$*" >> "$d/gql-calls"; printf '%s\n' "$q" > "$d/gql-query"; printf '%s\n' "$n" >> "$d/gql-number"; printf '%s\n' "$jqx" > "$d/gql-jq"
-cnt=$(( $(cat "$d/gql-count" 2>/dev/null || echo 0) + 1 )); echo "$cnt" > "$d/gql-count"
+cnt=0; [[ ! -e "$d/gql-count" ]] || cnt="$(<"$d/gql-count")"; cnt=$((cnt + 1)); echo "$cnt" > "$d/gql-count"
 case "$mode" in
   flaky)    if [[ "$cnt" -eq 1 ]]; then echo "gh: HTTP 502 from fixture (graphql)" >&2; exit 1; fi; mode=notqueued ;;
   gqlfail)  echo "gh: HTTP 502 from fixture (graphql)" >&2; exit 1 ;;
@@ -129,7 +171,7 @@ case "$mode" in
   hang)     exec sleep 8 ;;
   empty)    exit 0 ;;
 esac
-if [[ "$n" != "$(cat "$d/gql-pr")" ]]; then
+if [[ "$n" != "$(<"$d/gql-pr")" ]]; then
   echo "GraphQL: Could not resolve to a PullRequest with the number of $n. (repository.pullRequest)" >&2; exit 1
 fi
 body=""; pr=""
@@ -160,10 +202,11 @@ if [[ -z "$body" ]]; then
   # nested `mergeQueueEntry { state }` and keep a top-level `state` the query no longer asks for.
   # The queue position is NESTED in `mergeQueueEntry { … }`, so it is read BEFORE the strip below: a query whose
   # entry selection lacks `position` gets an entry without it (a GREEN that forgets the field reads `pos=-`).
-  mqe="$(printf '%s' "$q" | tr '\n' ' ' | sed -nE 's/.*mergeQueueEntry *\{([^{}]*)\}.*/\1/p')"
+  ql="${q//$'\n'/ }"; mqe=""; re_mqe='mergeQueueEntry *\{([^{}]*)\}'; if [[ "$ql" =~ $re_mqe ]]; then mqe="${BASH_REMATCH[1]}"; fi
   [[ "$mqe" =~ (^|[^A-Za-z_])position([^A-Za-z_]|$) ]] || pr="$(jq -c 'if (.mergeQueueEntry | type) == "object" then del(.mergeQueueEntry.position) else . end' <<<"$pr")"
-  tops=" $(printf '%s' "$q" | tr '\n' ' ' | sed -E 's/.*pullRequest\(number: \$number\) *\{//') "
-  while :; do t2="$(sed -E 's/\{[^{}]*\}//g' <<<"$tops")"; [[ "$t2" == "$tops" ]] && break; tops="$t2"; done
+  re_sel='pullRequest\(number: \$number\) *\{(.*)$'; [[ ! "$ql" =~ $re_sel ]] || ql="${BASH_REMATCH[1]}"
+  tops=" $ql "; re_nest='\{[^{}]*\}'
+  while [[ "$tops" =~ $re_nest ]]; do tops="${tops/"${BASH_REMATCH[0]}"/}"; done
   for f in isInMergeQueue mergeQueueEntry state autoMergeRequest timelineItems commits; do
     [[ "$tops" =~ (^|[^A-Za-z_])${f}([^A-Za-z_]|$) ]] || pr="$(jq -c "del(.$f)" <<<"$pr")"
   done
@@ -174,7 +217,7 @@ if ! out="$(printf '%s' "$body" | jq -r "$jqx" 2>"$d/jq-err")"; then
 fi
 printf '%s\n' "$out"
 STUB
-  chmod +x "$bin/gql-stub"
+  printf '%s' "$GQL_STUB" > "$bin/gql-stub"   # run through `bash`, so no mode bit
 }
 queue_arm() { printf '%s' 'exec bash "$(dirname "$0")/gql-stub" "$@"'; }
 
@@ -195,23 +238,22 @@ queue_arm() { printf '%s' 'exec bash "$(dirname "$0")/gql-stub" "$@"'; }
 install_rules() {  # <bin> <mode>
   local bin="$1" mode="$2"
   assert_fixture_dir "$bin"
-  mkdir -p "$bin"
+  [[ -d "$bin" ]] || mkdir -p "$bin"
   printf '%s\n' "$mode" > "$bin/rules-mode"
   printf '%s\n' "${QRULES_BRANCH:-main}" > "$bin/rules-branch"
   : > "$bin/rules-refusals"
-  rm -f "$bin/rules-ignore-branch"; if [[ -n "${QRULES_IGNORE_BRANCH:-}" ]]; then printf '1\n' > "$bin/rules-ignore-branch"; fi
-  cat > "$bin/rules-stub" <<'STUB'
+  [[ ! -e "$bin/rules-ignore-branch" ]] || rm -f "$bin/rules-ignore-branch"; if [[ -n "${QRULES_IGNORE_BRANCH:-}" ]]; then printf '1\n' > "$bin/rules-ignore-branch"; fi
+  [[ -n "$RULES_STUB" ]] || IFS= read -r -d '' RULES_STUB <<'STUB' || true
 #!/usr/bin/env bash
-d="$(cd "$(dirname "$0")" && pwd)"
+d="${0%/*}"
 echo "$*" >> "$d/rules-calls"
-mode="$(cat "$d/rules-mode")"
+mode="$(<"$d/rules-mode")"
 jqx=""; prev=""
 for a in "$@"; do [[ "$prev" == --jq ]] && jqx="$a"; prev="$a"; done
-cnt="$(wc -l < "$d/rules-calls" | tr -d ' ')"
 rp="${2:-}"
 if [[ "$rp" =~ ^repos/[^/]+/[^/]+/rules/branches/([^?]+)\?per_page=100$ ]]; then rbr="${BASH_REMATCH[1]//\%2F//}"
 else echo "unparseable rules path: $rp" >> "$d/rules-refusals"; echo "gh: refused by the rules fixture (unparseable path): $rp" >&2; exit 64; fi
-if [[ ! -s "$d/rules-ignore-branch" && "$rbr" != "$(cat "$d/rules-branch")" ]]; then mode=none; fi
+if [[ ! -s "$d/rules-ignore-branch" && "$rbr" != "$(<"$d/rules-branch")" ]]; then mode=none; fi
 case "$mode" in
   fail)    echo "gh: HTTP 502 from fixture (rules)" >&2; exit 1 ;;
   empty)   exit 0 ;;
@@ -219,7 +261,7 @@ case "$mode" in
   hang)    exec sleep 5 ;;
   numfail) echo 0; exit 1 ;;
   ctl)     printf '\033[31m[pr-behind-sync] kind=forged rc=0 \342\200\224 injected\nsecond line\n' >&2; exit 1 ;;
-  flip)    if [[ "$cnt" -le 1 ]]; then mode=none; else mode=queue; fi ;;
+  flip)    cnt="$(wc -l < "$d/rules-calls" | tr -d ' ')"; if [[ "$cnt" -le 1 ]]; then mode=none; else mode=queue; fi ;;
 esac
 RSC='{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"}]}}'
 RSC2='{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"},{"context":"lint"}]}}'
@@ -238,7 +280,7 @@ esac
 if [[ -z "$jqx" ]]; then printf '%s\n' "$body"; exit 0; fi
 printf '%s' "$body" | jq -r "$jqx"
 STUB
-  chmod +x "$bin/rules-stub"
+  printf '%s' "$RULES_STUB" > "$bin/rules-stub"   # run through `bash`, so no mode bit
 }
 
 # `ci-head-verdict.sh required <pr>` stub (#13602 item 6: the standalone held-green arm reads the resolver, never the rollup). hold_setup
@@ -250,14 +292,14 @@ STUB
 install_checks() {  # <bin> <mode>
   local bin="$1" mode="$2"
   assert_fixture_dir "$bin"
-  mkdir -p "$bin"
+  [[ -d "$bin" ]] || mkdir -p "$bin"
   printf '%s\n' "$mode" > "$bin/checks-mode"
-  cat > "$bin/checks-stub" <<'STUB'
+  [[ -n "$CHECKS_STUB" ]] || IFS= read -r -d '' CHECKS_STUB <<'STUB' || true
 #!/usr/bin/env bash
-d="$(cd "$(dirname "$0")" && pwd)"
+d="${0%/*}"
 echo "$*" >> "$d/checks-calls"
 m() { printf 'SOLEUR_CI_REQUIRED_SET state=%s pr=%s sha=0123abc required=%s reason=%s absent=%s pending=[] failed=%s\n' "$@"; }
-case "$(cat "$d/checks-mode")" in
+case "$(<"$d/checks-mode")" in
   fail)    m error "$2" - api-error - -; exit 3 ;;
   green)   m complete "$2" 1 all-green '[]' '[]' ;;
   red)     m failed "$2" 1 failed '[]' '["test"]' ;;
@@ -268,7 +310,8 @@ case "$(cat "$d/checks-mode")" in
   *)       m absent "$2" 1 absent '["test"]' '[]' ;;
 esac
 STUB
-  chmod +x "$bin/checks-stub"
+  assert_fixture_dir "$bin"
+  printf '%s' "$CHECKS_STUB" > "$bin/checks-stub"   # run through `bash`, so no mode bit
 }
 # hold_setup <dir> <QHOLD: rec | bad | lib | ""> — the session-hold side of a fixture: `lib` copies session-state.sh beside the copied SUT
 # (where the SUT looks for it), `rec` also records a hold for the fixture branch through the real CLI, from inside the worktree, and
@@ -303,10 +346,10 @@ install_git_shim() {  # <bin>
   assert_fixture_dir "$bin"
   real="$(command -v git)"
   [[ "$real" == /* ]] || { echo "FATAL: git did not resolve to an absolute path" >&2; exit 97; }
-  mkdir -p "$bin"
+  [[ -d "$bin" ]] || mkdir -p "$bin"
   cat > "$bin/git" <<EOF
 #!/usr/bin/env bash
-echo "\$*" >> "\$(cd "\$(dirname "\$0")" && pwd)/git-calls"
+echo "\$*" >> "\${0%/*}/git-calls"
 exec "$real" "\$@"
 EOF
   chmod +x "$bin/git"
@@ -330,13 +373,13 @@ EOF
 install_gh() {
   local bin="$1" first_state="$2" later_state="${3:-OPEN CLEAN}" head="${4:-feat}" mode="${5:-ok}" queue="${6:-notqueued}"
   assert_fixture_dir "$bin"
-  mkdir -p "$bin"
+  [[ -d "$bin" ]] || mkdir -p "$bin"
   install_gql "$bin" "$queue" "${QPR:-1}"
   install_rules "$bin" none
   install_checks "$bin" "${QCHECKS:-none}"
   printf '%s\n' "0" > "$bin/gh-n"
   printf '%s\n' "${QBASE-main}" > "$bin/pr-base"
-  rm -f "$bin/head-legacy"; if [[ -n "${QHEAD_LEGACY:-}" ]]; then printf '1\n' > "$bin/head-legacy"; fi
+  [[ ! -e "$bin/head-legacy" ]] || rm -f "$bin/head-legacy"; if [[ -n "${QHEAD_LEGACY:-}" ]]; then printf '1\n' > "$bin/head-legacy"; fi
   printf '%s\n' "${QHINT:-}" > "$bin/hint-mode"; : > "$bin/hint-count"
   cat > "$bin/gh" <<EOF
 #!/usr/bin/env bash
@@ -583,7 +626,7 @@ rm -rf "$OUTSIDE"
 install_gh_forbidden() {
   local bin="$1" queue="${2:-notqueued}"
   assert_fixture_dir "$bin"
-  mkdir -p "$bin"
+  [[ -d "$bin" ]] || mkdir -p "$bin"
   install_gql "$bin" "$queue" "${QPR:-1}"
   cat > "$bin/gh" <<EOF
 #!/usr/bin/env bash
@@ -637,8 +680,7 @@ no_gh() { ! grep -q 'UNEXPECTED gh call' "$1/out" "$1/err"; }
 # --- step success: merge + push, rc 0, no tagged line --------------------------
 S_OK="$(mktemp -d "$TMPDIR/sync-step-ok.XXXXXXXX")"
 FIXTURES+=("$S_OK")
-make_pair "$S_OK"
-advance_main "$S_OK" h extra
+make_pair_ahead "$S_OK"
 install_gh_forbidden "$S_OK/bin"
 before="$(git -C "$S_OK/work" rev-parse HEAD)"
 run_step "$S_OK"; rc=$?
@@ -728,8 +770,7 @@ rm -rf "$S_IP"
 # --- step on a detached HEAD: rc 9, nothing fetched or moved ---------------------
 S_DH="$(mktemp -d "$TMPDIR/sync-step-detached.XXXXXXXX")"
 FIXTURES+=("$S_DH")
-make_pair "$S_DH"
-advance_main "$S_DH" h extra
+make_pair_ahead "$S_DH"
 git -C "$S_DH/work" checkout -q --detach
 install_gh_forbidden "$S_DH/bin"
 before="$(git -C "$S_DH/work" rev-parse HEAD)"
@@ -746,8 +787,7 @@ rm -rf "$S_DH"
 # --- step push rejected: rc 7, local merge commit retained -----------------------
 S_PR="$(mktemp -d "$TMPDIR/sync-step-push.XXXXXXXX")"
 FIXTURES+=("$S_PR")
-make_pair "$S_PR"
-advance_main "$S_PR" h extra
+make_pair_ahead "$S_PR"
 printf '#!/bin/sh\necho "pre-receive: rejected by fixture" >&2\nexit 1\n' > "$S_PR/origin.git/hooks/pre-receive"
 chmod +x "$S_PR/origin.git/hooks/pre-receive"
 install_gh_forbidden "$S_PR/bin"
@@ -767,8 +807,7 @@ rm -rf "$S_PR"
 for seq in CHERRY_PICK_HEAD REVERT_HEAD; do
   S_SQ="$(mktemp -d "$TMPDIR/sync-step-seq.XXXXXXXX")"
   FIXTURES+=("$S_SQ")
-  make_pair "$S_SQ"
-  advance_main "$S_SQ" h extra
+  make_pair_ahead "$S_SQ"
   git -C "$S_SQ/work" rev-parse HEAD > "$S_SQ/work/.git/$seq"
   install_gh_forbidden "$S_SQ/bin"
   before="$(git -C "$S_SQ/work" rev-parse HEAD)"
@@ -788,8 +827,7 @@ done
 # (token-bearing on https remotes) and push the real result lines out of `tail -2`.
 S_TR="$(mktemp -d "$TMPDIR/sync-step-trace.XXXXXXXX")"
 FIXTURES+=("$S_TR")
-make_pair "$S_TR"
-advance_main "$S_TR" h extra
+make_pair_ahead "$S_TR"
 install_gh_forbidden "$S_TR/bin"
 ( cd "$S_TR/work" && assert_in_fixture "$S_TR/work" \
     && GIT_CURL_VERBOSE=1 GIT_TRACE=1 GIT_TRACE_PACKET=1 GIT_TRACE_CURL=1 GIT_TRACE2=1 \
@@ -859,8 +897,7 @@ rm -rf "$S_NO"
 # --- step merge not committed by a pre-merge-commit hook: rc 6, honest message (S6) --
 S_HK="$(mktemp -d "$TMPDIR/sync-step-hook.XXXXXXXX")"
 FIXTURES+=("$S_HK")
-make_pair "$S_HK"
-advance_main "$S_HK" h extra
+make_pair_ahead "$S_HK"
 printf '#!/bin/sh\nexit 1\n' > "$S_HK/work/.git/hooks/pre-merge-commit"; chmod +x "$S_HK/work/.git/hooks/pre-merge-commit"
 install_gh_forbidden "$S_HK/bin"
 before="$(git -C "$S_HK/work" rev-parse HEAD)"
@@ -888,8 +925,7 @@ run_loop() {
 # --- standalone: PR head branch != current branch → rc 12, nothing touched (S9) ----
 L_WB="$(mktemp -d "$TMPDIR/sync-loop-wrongbranch.XXXXXXXX")"
 FIXTURES+=("$L_WB")
-make_pair "$L_WB"
-advance_main "$L_WB" h extra
+make_pair_ahead "$L_WB"
 install_gh "$L_WB/bin" "OPEN BEHIND" "OPEN CLEAN" "some-other-branch"
 before="$(git -C "$L_WB/work" rev-parse HEAD)"
 run_loop "$L_WB"; rc=$?
@@ -906,8 +942,7 @@ rm -rf "$L_WB"
 # --- standalone: still BEHIND after the attempt budget → rc 8 (T3) -------------------
 L_EX="$(mktemp -d "$TMPDIR/sync-loop-exhausted.XXXXXXXX")"
 FIXTURES+=("$L_EX")
-make_pair "$L_EX"
-advance_main "$L_EX" h extra
+make_pair_ahead "$L_EX"
 install_gh "$L_EX/bin" "OPEN BEHIND" "OPEN BEHIND"
 run_loop "$L_EX"; rc=$?
 if [[ "$rc" -eq 8 ]] && grep -q '^\[pr-behind-sync\] kind=exhausted rc=8 — BEHIND still present after 1 sync' "$L_EX/out" \
@@ -946,8 +981,7 @@ queue_case() {
   local label="$1" mode="$2" qmode="$3" want_rc="$4" want_re="$5" want_moved="$6" want_reads="${7:-1}" d rc before after remote_before remote_after moved pushed_line reads
   d="$(mktemp -d "$TMPDIR/sync-queue.XXXXXXXX")"
   FIXTURES+=("$d")
-  make_pair "$d"
-  advance_main "$d" h extra
+  make_pair_ahead "$d"
   export QPR="$QUEUE_PR"
   if [[ "$mode" == step ]]; then install_gh_forbidden "$d/bin" "$qmode"; else install_gh "$d/bin" "OPEN BEHIND" "OPEN CLEAN" feat ok "$qmode"; fi
   before="$(git -C "$d/work" rev-parse HEAD)"
@@ -1011,14 +1045,14 @@ if [[ "$t_hang" -le 6 ]]; then pass "hung queue read bounded by the timeout wrap
 # dq_run <dir> <queue-mode> — one --step tick against the dir's persistent stub and worktree.
 dq_run() { printf '%s\n' "$2" > "$1/bin/gql-mode"; QPR="$QUEUE_PR" run_step "$1"; DQ_RC=$?; collect "$1/out" "$1/err"; }
 DQ="$(mktemp -d "$TMPDIR/sync-dequeue.XXXXXXXX")"; FIXTURES+=("$DQ")
-make_pair "$DQ"; advance_main "$DQ" h extra
+make_pair_ahead "$DQ"
 QPR="$QUEUE_PR" install_gh_forbidden "$DQ/bin" notqueued
 dq_head="$(git -C "$DQ/work" rev-parse HEAD)"; dq_remote="$(git -C "$DQ/work" ls-remote --heads origin feat | cut -f1)"
 dq_unmoved() { [[ "$(git -C "$DQ/work" rev-parse HEAD)" == "$dq_head" && "$(git -C "$DQ/work" ls-remote --heads origin feat | cut -f1)" == "$dq_remote" ]]; }
 # tick 0: never queued, auto-merge disarmed → NOT a dequeue (no marker); syncs as before. (Run on a
 # throwaway copy of the state: the sync would move HEAD, so assert on the rc and the absence of kind=dequeued.)
 DQ0="$(mktemp -d "$TMPDIR/sync-dequeue0.XXXXXXXX")"; FIXTURES+=("$DQ0")
-make_pair "$DQ0"; advance_main "$DQ0" h extra; QPR="$QUEUE_PR" install_gh_forbidden "$DQ0/bin" dequeued
+make_pair_ahead "$DQ0"; QPR="$QUEUE_PR" install_gh_forbidden "$DQ0/bin" dequeued
 dq_run "$DQ0" dequeued
 if [[ "$DQ_RC" -eq 0 ]] && ! grep -q 'kind=dequeued' "$DQ0/out"; then pass "dequeue: a disarmed, never-queued BEHIND PR is not a dequeue — synced as before (no marker)"; else fail "dequeue control: rc=$DQ_RC out=$(tr '\n' ' ' < "$DQ0/out")"; fi
 rm -rf "$DQ0"
@@ -1043,7 +1077,7 @@ rm -rf "$DQ"
 # dequeued it and it re-enqueues itself" (that reading survives only with neither a marker nor a removal event).
 dq_pair() {  # <name> <mode-after-queued> → leaves DQ set to a fresh dir after the queued tick
   DQ="$(mktemp -d "$TMPDIR/sync-dequeue-$1.XXXXXXXX")"; FIXTURES+=("$DQ")
-  make_pair "$DQ"; advance_main "$DQ" h extra; QPR="$QUEUE_PR" install_gh_forbidden "$DQ/bin" queued
+  make_pair_ahead "$DQ"; QPR="$QUEUE_PR" install_gh_forbidden "$DQ/bin" queued
   dq_head="$(git -C "$DQ/work" rev-parse HEAD)"; dq_remote="$(git -C "$DQ/work" ls-remote --heads origin feat | cut -f1)"
   dq_run "$DQ" queued; dq_run "$DQ" "$2"
 }
@@ -1070,7 +1104,7 @@ rm -rf "$DQ"
 dq_removal() {  # <name> <mode> <want-rc> <want-regex> [forbid-regex]
   local name="$1" mode="$2" want_rc="$3" want_re="$4" forbid="${5:-}"
   DQ="$(mktemp -d "$TMPDIR/sync-dequeue-$name.XXXXXXXX")"; FIXTURES+=("$DQ")
-  make_pair "$DQ"; advance_main "$DQ" h extra; QPR="$QUEUE_PR" install_gh_forbidden "$DQ/bin" "$mode"
+  make_pair_ahead "$DQ"; QPR="$QUEUE_PR" install_gh_forbidden "$DQ/bin" "$mode"
   dq_head="$(git -C "$DQ/work" rev-parse HEAD)"; dq_remote="$(git -C "$DQ/work" ls-remote --heads origin feat | cut -f1)"
   dq_run "$DQ" "$mode"
   if [[ "$DQ_RC" -eq "$want_rc" ]] && grep -qE "$want_re" "$DQ/out" && { [[ -z "$forbid" ]] || ! grep -qE "$forbid" "$DQ/out"; }; then
@@ -1265,14 +1299,19 @@ rm -rf "$QD"
 # "no push" is asserted from the log of every git call, never inferred.
 # =============================================================================
 export PR_QUEUE_REPO=o/r
+# pair_refs <dir> — the clone's HEAD and refs/remotes/origin/main, and the origin's own feat branch (what ls-remote would answer).
+pair_refs() {
+  assert_fixture_dir "$1"
+  git -C "$1/work" rev-parse --verify HEAD && git -C "$1/work" rev-parse --verify refs/remotes/origin/main && git -C "$1/origin.git" rev-parse --verify refs/heads/feat \
+    || { echo "FATAL: pair_refs: a ref is missing in $1" >&2; exit 97; }
+}
 # qw_run <rules-mode> <gql-mode> <state1> <state2> [loop args…] — one loop run in a fresh fixture. Leaves the fixture in
 # QW_D, the exit code in QW_RC, the moved flag (HEAD, origin/feat or origin/main changed) in QW_MOVED. QW_SUT overrides the
 # script under test (the in-suite mutant rows).
 qw_run() {
-  local rmode="$1" gmode="$2" s1="$3" s2="$4" h r m; shift 4
+  local rmode="$1" gmode="$2" s1="$3" s2="$4" refs; shift 4
   QW_D="$(mktemp -d "$TMPDIR/sync-qw.XXXXXXXX")"; FIXTURES+=("$QW_D")
-  make_pair "$QW_D"
-  advance_main "$QW_D" h extra
+  make_pair_ahead "$QW_D"
   if [[ -n "${QW_SUT:-}" ]]; then cp "$QW_SUT" "$QW_D/work/plugins/soleur/scripts/sync-pr-behind.sh"; fi
   export QPR="$QUEUE_PR"
   install_gh "$QW_D/bin" "$s1" "$s2" "${QHEAD:-feat}" "${QGHMODE:-ok}" "$gmode"
@@ -1280,14 +1319,11 @@ qw_run() {
   hold_setup "$QW_D" "${QHOLD:-}"
   install_git_shim "$QW_D/bin"
   if [[ -n "${QSHIMS:-}" ]]; then install_char_shims "$QW_D/bin"; fi
-  h="$(git -C "$QW_D/work" rev-parse HEAD)"
-  r="$(git -C "$QW_D/work" ls-remote --heads origin feat | cut -f1)"
-  m="$(git -C "$QW_D/work" rev-parse refs/remotes/origin/main)"
+  refs="$(pair_refs "$QW_D")" || exit 97
   run_loop "$QW_D" "$@"; QW_RC=$?
   unset QPR QBASE QRULES_BRANCH QHEAD_LEGACY QSHIMS QRULES_IGNORE_BRANCH QHEAD QGHMODE QHINT QHOLD QCHECKS
   QW_MOVED=no
-  [[ "$h" == "$(git -C "$QW_D/work" rev-parse HEAD)" && "$r" == "$(git -C "$QW_D/work" ls-remote --heads origin feat | cut -f1)" \
-     && "$m" == "$(git -C "$QW_D/work" rev-parse refs/remotes/origin/main)" ]] || QW_MOVED=yes
+  [[ "$refs" == "$(pair_refs "$QW_D")" ]] || QW_MOVED=yes
   collect "$QW_D/out" "$QW_D/err"
 }
 # Predicates grep the log FILE directly (a pipe into `grep -q` takes SIGPIPE under pipefail and fails open on a negation).
@@ -1404,7 +1440,7 @@ qw_done
 # --step --fence is the Phase 7 fence's call: the fence owns the queue decision and its expiry, so the script does not second-guess
 # it. It still syncs on a queue repo, and makes NO gh call besides the queue read (the forbidden stub logs every other argv).
 R8="$(mktemp -d "$TMPDIR/sync-qw-step.XXXXXXXX")"; FIXTURES+=("$R8")
-make_pair "$R8"; advance_main "$R8" h extra
+make_pair_ahead "$R8"
 export QPR="$QUEUE_PR"; install_gh_forbidden "$R8/bin" notqueued; unset QPR
 before="$(git -C "$R8/work" rev-parse HEAD)"
 QPR="$QUEUE_PR" run_step "$R8"; rc=$?
@@ -1455,7 +1491,7 @@ argv_rc() {  # <args…> → prints rc; stdout/stderr land in $NOWT/out,err (cwd
 install_gh_wait() {
   local bin="$1" gmode="$2" pv="$3" rmode="${4:-none}"
   assert_fixture_dir "$bin"
-  mkdir -p "$bin"
+  [[ -d "$bin" ]] || mkdir -p "$bin"
   install_gql "$bin" "$gmode" "${QPR:-1}"
   install_rules "$bin" "$rmode"
   install_checks "$bin" "${QCHECKS:-none}"
@@ -1463,14 +1499,14 @@ install_gh_wait() {
   printf '%s\n' "${QBASE-main}" > "$bin/pr-base"
   cat > "$bin/gh" <<'STUB'
 #!/usr/bin/env bash
-d="$(cd "$(dirname "$0")" && pwd)"
+d="${0%/*}"
 echo "$*" >> "$d/wait-calls"
 case "$1 $2" in "api graphql") exec bash "$d/gql-stub" "$@" ;; esac
 case "$*" in *rules/branches/*) exec bash "$d/rules-stub" "$@" ;; esac
 if [[ "$1 $2" == "pr view" ]]; then
   case "$*" in *headRefName*) echo feat; exit 0 ;; esac
-  if [[ "$3" != "$(cat "$d/gql-pr")" ]]; then echo "gh: Could not resolve to a PullRequest with the number of $3." >&2; exit 1; fi
-  mode="$(cat "$d/pr-view-mode")"
+  if [[ "$3" != "$(<"$d/gql-pr")" ]]; then echo "gh: Could not resolve to a PullRequest with the number of $3." >&2; exit 1; fi
+  mode="$(<"$d/pr-view-mode")"
   jqx=""; jf=""; prev=""
   for a in "$@"; do
     case "$prev" in --jq) jqx="$a" ;; --json) jf="$a" ;; esac
@@ -1507,10 +1543,9 @@ STUB
 # follow it: `--fence` is the fence's call); wait = `--queue-wait` from a directory that is NOT a repository; wait_in = the
 # same inside the worktree (FW_MARKER=1 pre-seeds the seen-queued marker).
 fw_run() {
-  local runner="$1" gmode="$2" pv="$3" rmode="$4" h r m sut; shift 4
+  local runner="$1" gmode="$2" pv="$3" rmode="$4" refs sut; shift 4
   QW_D="$(mktemp -d "$TMPDIR/sync-fw.XXXXXXXX")"; FIXTURES+=("$QW_D")
-  make_pair "$QW_D"
-  advance_main "$QW_D" h extra
+  make_pair_ahead "$QW_D"
   if [[ -n "${QW_SUT:-}" ]]; then cp "$QW_SUT" "$QW_D/work/plugins/soleur/scripts/sync-pr-behind.sh"; fi
   sut="$QW_D/work/plugins/soleur/scripts/sync-pr-behind.sh"
   export QPR="$QUEUE_PR"
@@ -1519,9 +1554,7 @@ fw_run() {
   install_git_shim "$QW_D/bin"
   if [[ -n "${QSHIMS:-}" ]]; then install_char_shims "$QW_D/bin"; fi
   if [[ "${FW_MARKER:-}" == 1 ]]; then touch "$QW_D/work/.git/pr-queue-seen-$QUEUE_PR"; fi
-  h="$(git -C "$QW_D/work" rev-parse HEAD)"
-  r="$(git -C "$QW_D/work" ls-remote --heads origin feat | cut -f1)"
-  m="$(git -C "$QW_D/work" rev-parse refs/remotes/origin/main)"
+  refs="$(pair_refs "$QW_D")" || exit 97
   case "$runner" in
     bare) run_step_bare "$QW_D" "$@" ;;
     wait) mkdir -p "$QW_D/outside"
@@ -1532,8 +1565,7 @@ fw_run() {
   QW_RC=$?
   unset QPR QBASE QRULES_BRANCH QHEAD_LEGACY QSHIMS QRULES_IGNORE_BRANCH QHOLD QCHECKS
   QW_MOVED=no
-  [[ "$h" == "$(git -C "$QW_D/work" rev-parse HEAD)" && "$r" == "$(git -C "$QW_D/work" ls-remote --heads origin feat | cut -f1)" \
-     && "$m" == "$(git -C "$QW_D/work" rev-parse refs/remotes/origin/main)" ]] || QW_MOVED=yes
+  [[ "$refs" == "$(pair_refs "$QW_D")" ]] || QW_MOVED=yes
   collect "$QW_D/out" "$QW_D/err"
 }
 fw_n() { local c; c="$(grep -cE -e "$1" "$QW_D/bin/wait-calls" 2>/dev/null || true)"; echo "${c:-0}"; }   # wait-calls lines matching <regex>
@@ -1952,7 +1984,7 @@ fi
 install_char_shims() {  # <bin>
   local bin="$1" rec
   assert_fixture_dir "$bin"
-  mkdir -p "$bin"
+  [[ -d "$bin" ]] || mkdir -p "$bin"
   : > "$bin/shim-calls"
   rec='echo "timeout $3 $site" >> "$(cd "$(dirname "$0")" && pwd)/shim-calls"'
   if [[ -n "${QSHIM_NOREC:-}" ]]; then rec=':'; fi
@@ -2787,6 +2819,7 @@ else
   fail "tag shape: $ntag lines (want >= 30), $kinds kinds (want >= 15); malformed: $(head -3 <<<"$badshape" | tr '\n' '|'); on stderr: $(head -3 <<<"$onerr" | tr '\n' '|')"
 fi
 
+tpl_check
 echo "=== $PASS passed, $FAIL failed ==="
 # The pin is an exact equality, not a floor: a row that silently stops running moves the count as surely as one added. 231 rows of #10832 plus the
 # 36 row ids of the #10948 review fold-in (9 rows N3c N5e N13 N14 N15 N16 N17 N18 N19; 26 mutants G1-15..17, G3-1..8, G4-1/2, G5-1..3, G6-1..6, G7-1/2,

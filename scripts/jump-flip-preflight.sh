@@ -223,7 +223,7 @@ direct, callers, trig = {}, {}, {}
 for p in sorted(glob.glob(os.path.join(wfdir, "*.yml")) + glob.glob(os.path.join(wfdir, "*.yaml"))):
     name = os.path.basename(p)
     try:
-        with open(p) as fh: d = yaml.safe_load(fh)
+        with open(p) as fh: d = yaml.load(fh, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     except Exception:
         print("unparseable: " + name, file=sys.stderr); sys.exit(4)
     if not isinstance(d, dict): continue
@@ -512,7 +512,7 @@ _reh_job() { # <repo> <job id> <tmp>: one log read (bounded retry via _job_log_f
   if ! _job_log_fetch "$1" "$2" "$f" "$3/rv"; then
     : > "$3/rv/$2.err"; rm -f "$f"; return 0
   fi
-  v="$(grep -aoE 'SKIP \(loud\): bastion-runcmd-rehearsal:|bastion-runcmd-rehearsal: (PASS|FAIL|SKIP|PARTIAL)' "$f" | tail -n 1)"
+  v="$(grep -aoE 'SKIP \(loud\): bastion-runcmd-rehearsal:|bastion-runcmd-rehearsal: (PASS|FAIL|SKIP|PARTIAL)' "$f")"; v="${v##*$'\n'}"
   case "$v" in *loud*) v=SKIP ;; "") v=NONE ;; *) v="${v##* }" ;; esac
   a="$(grep -ac 'with the archive probe failing' "$f")"
   printf '%s\t%s\t%s\n' "$2" "$v" "${a:-0}" > "$3/rv/$2.v"; rm -f "$f"
@@ -540,6 +540,10 @@ _reh_runs() { # <repo> <run id> <tmp>: the run's concluded rehearsal jobs (3 rou
   : > "$3/rj/$2.err"
 }
 REH=""; REH_OUT=""
+# one worker bash per REH_BATCH ids, not per id (PAR workers at a time either way); it fails when any of its ids does
+REH_BATCH=4
+# shellcheck disable=SC2016  # the worker expands these
+REH_EACH='f=$1 r=$2 t=$3 rc=0; shift 3; for i; do "$f" "$r" "$i" "$t" || rc=1; done; exit "$rc"'
 _reh_load() { # sets REH (ok or err:<why>) and REH_OUT (the metrics line); once per run
   [[ -n "$REH" ]] && return 0
   REH="err:the runs list is unreadable"
@@ -561,13 +565,13 @@ _reh_load() { # sets REH (ok or err:<why>) and REH_OUT (the metrics line); once 
   sort -u -o "$ids" "$ids"
   grep -q . "$ids" || { REH="err:no runs in the window"; return 0; }
   awk -F'\t' '!(NF == 3 && $1 ~ /^[0-9]+$/ && $2 ~ /^[a-z_]+$/ && $3 != "") { b = 1 } END { exit !b }' "$ids" && { REH="err:a run row is malformed"; return 0; }
-  ( export PAR JFP_RETRY_SLEEP && export -f _reh_runs && cut -f1 "$ids" | sort -u | xargs -P "$PAR" -I{} bash -c '_reh_runs "$1" "$2" "$3"' _ "$REPO" {} "$TMPD" ) \
+  ( export PAR JFP_RETRY_SLEEP && export -f _reh_runs && cut -f1 "$ids" | sort -u | xargs -P "$PAR" -n "$REH_BATCH" bash -c "$REH_EACH" _ _reh_runs "$REPO" "$TMPD" ) \
     || { REH="err:the rehearsal run-jobs worker pool failed"; return 0; }
   if compgen -G "$TMPD/rj/*.err" > /dev/null; then REH="err:the jobs of $(find "$TMPD/rj" -name '*.err' | wc -l | tr -d ' ') run(s) are unreadable"; return 0; fi
   find "$TMPD/rj" -maxdepth 1 -type f ! -name '*.tmp' ! -name '*.err' -exec cat {} + 2> /dev/null | awk -F'\t' 'NF == 5 && !seen[$1 FS $3]++' > "$TMPD/reh.jobs"
   [[ -s "$TMPD/reh.jobs" ]] || { REH="err:no bastion-boot-rehearsal executions in the window"; return 0; }
   awk -F'\t' '!(NF == 5 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/) { b = 1 } END { exit !b }' "$TMPD/reh.jobs" && { REH="err:a rehearsal job row is malformed"; return 0; }
-  ( export PAR JFP_RETRY_SLEEP && export -f _job_log_fetch _reh_job && cut -f2 "$TMPD/reh.jobs" | xargs -P "$PAR" -I{} bash -c '_reh_job "$1" "$2" "$3"' _ "$REPO" {} "$TMPD" ) \
+  ( export PAR JFP_RETRY_SLEEP && export -f _job_log_fetch _reh_job && cut -f2 "$TMPD/reh.jobs" | xargs -P "$PAR" -n "$REH_BATCH" bash -c "$REH_EACH" _ _reh_job "$REPO" "$TMPD" ) \
     || { REH="err:the rehearsal job-logs worker pool failed"; return 0; }
   if compgen -G "$TMPD/rv/*.err" > /dev/null; then REH="err:$(find "$TMPD/rv" -name '*.err' | wc -l | tr -d ' ') job log(s) are unreadable"; return 0; fi
   REH_OUT="$(python3 -I - "$TMPD/reh.jobs" "$TMPD/rv" "$WINDOW_START" "$EPISODE_MAX_S" "$ids" 2> /dev/null <<'PY'

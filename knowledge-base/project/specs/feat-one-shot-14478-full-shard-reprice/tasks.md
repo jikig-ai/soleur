@@ -16,7 +16,7 @@ Plan: [2026-12-25-ci-full-shard-reprice-plan.md](../../plans/2026-12-25-ci-full-
 
 ## Phase 2: trial dispatch
 
-- [ ] 2.1 Push and dispatch `ci.yml` once; dry-run the generator on it
+- [x] 2.1 Push and dispatch `ci.yml` once; dry-run the generator on it
 - [ ] 2.2 Confirm the C YAML loader on the runners and the expected prices; fix any unlisted refusal
 
 ## Phase 3: freeze S and price
