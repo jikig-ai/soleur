@@ -8,7 +8,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { VEND_REASONS, VEND_RPC_CODES, safeVendFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
+import { VEND_REASONS, VEND_RPC_CODES, VEND_SUBREASONS, safeVendFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
 import { VEND_AGENT_TEXT, vendAgentText, vendCreateRefusalReason, type VendAgentTextContext } from "@/server/credential-broker/vend-agent-text";
 import { stripComments } from "../approval/source-scan";
 
@@ -241,24 +241,7 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
 // entry, for both kinds and every context branch that picks a text, is printable ASCII (0x20-0x7E) only. Card, email and
 // legal texts render as UTF-8 and are out of scope.
 describe("every agent text is printable ASCII (CPO P7)", () => {
-  const SUBREASONS = [
-    undefined,
-    "outside-allowlist",
-    "host-spelling",
-    "read-failed",
-    "fell-back",
-    "off",
-    "no-workspace",
-    "web-read-failed",
-    "web-off",
-    "flag-off",
-    "hash-divergence",
-    "too-many-updates",
-    "push-option",
-    "receive-pack",
-    "method-override",
-    "no-repository",
-  ];
+  const SUBREASONS = [undefined, ...VEND_SUBREASONS];
   const CONTEXTS: VendAgentTextContext[] = [
     {},
     { read: true },
@@ -409,7 +392,7 @@ describe("review rulings (CPO P2, P8, P9, P10)", () => {
   it("P2: every text that names `github_push_branch` names it only if it is in the tool list", () => {
     for (const reason of VEND_REASONS) {
       for (const kind of ["git-push", "rest"] as const) {
-        for (const subreason of [undefined, "off", "outside-allowlist", "host-spelling", "no-repository", "hash-divergence", "web-off", "flag-off", "method-override", "too-many-updates"]) {
+        for (const subreason of [undefined, ...VEND_SUBREASONS]) {
           for (const extra of [{}, { read: true }, { read: false }, { webAccessSeenOn: false }]) {
             const t = vendAgentText(reason, { kind, subreason, ...extra });
             if (t.includes("github_push_branch")) expect(t, `${reason} ${subreason}`).toMatch(/`github_push_branch` platform tool if it is in your tool list/);

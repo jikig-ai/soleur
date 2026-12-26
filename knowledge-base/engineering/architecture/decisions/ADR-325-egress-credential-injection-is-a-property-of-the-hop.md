@@ -271,7 +271,7 @@ Takes effect on the merge of PR #14747; describes production only from the first
 
 1. **From the hook to the dispatcher only.** For a REST write the per-class fields of `createVend` include `body`, the exact text of the request, at most 64 KiB. Nothing carries it back: list-live, consume and every reply hold ids, status and hashes. The request set, its framing, the 64-request cap and the hook's keys are unchanged, so memo trigger r9 does not fire. The largest text, escaped, was driven through the real frame codec and the channel stays open.
 2. **Why it must cross.** The dispatcher builds the row and the Owner's card from its own canonical action. Without the text the card could show only a fingerprint. The binding is ADR-309, addendum 2026-12-26.
-3. **Refused in the hook.** A body the card cannot show whole is refused before any request to the dispatcher (`body-over-card-cap`, `body-not-showable`). A REST write needs exactly one header named `Content-Type`, with the value `application/json` and at most `charset=utf-8`, because the card reads the body as UTF-8 JSON.
+3. **Refused in the hook.** A body the card cannot show whole is refused in the hook, before any approval read and before `createVend` (`body-over-card-cap`, `body-not-showable`). A REST write needs exactly one header named `Content-Type`, with the value `application/json` and at most `charset=utf-8`, because the card reads the body as UTF-8 JSON.
 4. **Notice.** `B11_NOTICE_VERSION` is `b11-v2`.
 
 ## Measured outcome — Cloudflare trial

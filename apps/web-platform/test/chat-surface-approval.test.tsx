@@ -13,6 +13,7 @@ import { APPROVAL_COPY, APPROVAL_STATE_COPY } from "@/lib/approval-copy";
 import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
 import { renderApprovalView } from "@/server/approval/render";
 import { SAMPLES, TOOLS } from "./approval/fixtures";
+import { restVend } from "./helpers/vend-rest-fixture";
 
 let wsReturn = createWebSocketMock();
 
@@ -115,6 +116,14 @@ describe("approval card in the thread", () => {
     expect(link.getAttribute("rel")).toBe("noopener noreferrer");
     expect((screen.getByRole("button", { name: "Deny" }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByTestId("notification-prompt")).toBeNull();
+  });
+
+  it("a REST vend card keeps the content of the write on its way to the card (#13872)", async () => {
+    const action = canonicalizeVendAction("rest", "api.github.com", restVend().fields);
+    const { unmount } = await renderStreaming([userMsg, card(ID1, { toolName: action.tool, view: renderApprovalView(action), actionSha256: "ab".repeat(32) })]);
+    expect(screen.getByTestId("vend-body").textContent).toContain("Looks good to me.");
+    expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
+    unmount();
   });
 
   it("a vend card sends the shown hash with Approve, and never with Deny", async () => {

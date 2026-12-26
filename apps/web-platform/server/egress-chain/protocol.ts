@@ -38,7 +38,7 @@ export const CHANNEL_REQUEST_TIMEOUT_MS = 30_000;
  */
 export const CHANNEL_DEP_DEADLINE_MS = 25_000;
 
-/** One frame's cap, newline excluded. Over it the channel closes (a vend's `fields` and a live-row list are far smaller). */
+/** One frame's cap, newline excluded. Over it the channel closes (a live-row list is far smaller; a REST write's `fields` stay under it because the body is capped, `VEND_REST_BODY_CAP_BYTES`). */
 export const MAX_FRAME_BYTES = 256 * 1024;
 
 /**

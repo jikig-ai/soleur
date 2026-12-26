@@ -171,6 +171,28 @@ const created = async (_fn: string, args?: Record<string, unknown>): Promise<Rpc
   },
   error: null,
 });
+/** One POST to the pull request endpoint, through the real interceptor over these deps. */
+function decide(deps: ReturnType<typeof channel>["deps"], text: string, contentType: string) {
+  const body = new TextEncoder().encode(text);
+  return createInterceptor(
+    { ...deps, now: () => Date.now(), randomId: () => id(20), actionHashKey: () => deriveApprovalHashKey(PEPPER) } as never,
+    { binding: { sessionId: SESSION, workspaceId: WS, conversationId: CONV, requesterUserId: USER }, repositories: [REPO], credentialStandIn: STAND_IN },
+    CORE_CAPABILITIES,
+  ).decide({
+    method: "POST",
+    connectTarget: "api.github.com:443",
+    sni: "api.github.com",
+    host: "api.github.com",
+    requestTarget: `/repos/${REPO}/pulls`,
+    headers: [
+      ["Host", "api.github.com"],
+      ["Authorization", `Bearer ${STAND_IN}`],
+      ["Content-Type", contentType],
+      ["Content-Length", String(body.length)],
+    ],
+    body: async () => ({ bytes: body, complete: true }),
+  } as never);
+}
 const settle = () => new Promise((r) => setTimeout(r, 20));
 
 describe("the text of a REST write reaches the row and the card, and nothing else (#13872)", () => {
@@ -263,25 +285,7 @@ describe("the text of a REST write reaches the row and the card, and nothing els
     ["another content type", BODY, "text/plain", "content-type"],
   ])("a refused body, %s: no approval read, no row, no card, and the reply and the audit line do not quote it", async (_name, text, contentType, subreason) => {
     const { deps, calls, sent } = channel(created);
-    const body = new TextEncoder().encode(text);
-    const verdict = await createInterceptor(
-      { ...deps, now: () => Date.now(), randomId: () => id(20) } as never,
-      { binding: { sessionId: SESSION, workspaceId: WS, conversationId: CONV, requesterUserId: USER }, repositories: [REPO], credentialStandIn: STAND_IN },
-      CORE_CAPABILITIES,
-    ).decide({
-      method: "POST",
-      connectTarget: "api.github.com:443",
-      sni: "api.github.com",
-      host: "api.github.com",
-      requestTarget: `/repos/${REPO}/pulls`,
-      headers: [
-        ["Host", "api.github.com"],
-        ["Authorization", `Bearer ${STAND_IN}`],
-        ["Content-Type", contentType],
-        ["Content-Length", String(body.length)],
-      ],
-      body: async () => ({ bytes: body, complete: true }),
-    } as never);
+    const verdict = await decide(deps, text, contentType);
     await settle();
     expect(JSON.stringify(verdict)).toContain(subreason);
     expect(JSON.stringify(verdict)).not.toContain(MARK);
@@ -290,6 +294,17 @@ describe("the text of a REST write reaches the row and the card, and nothing els
     const seen = await observed();
     expect(seen).toContain(subreason); // the refusal is reported under its own subreason
     expect(seen).not.toContain(MARK);
+  });
+
+  it("an accepted write through the interceptor: one card, and neither the agent's reply nor the logs quote it", async () => {
+    // The hook first asks for the live approvals (none), then creates one.
+    const { deps, sent } = channel(async (fn, args) => (fn === "create_vend_approval_request" ? created(fn, args) : { data: [], error: null }));
+    const verdict = await decide(deps, BODY, json);
+    await settle();
+    expect(sent).toHaveLength(1);
+    expect(JSON.stringify(verdict)).toContain("pending");
+    expect(JSON.stringify(verdict)).not.toContain(MARK);
+    expect(await observed()).not.toContain(MARK);
   });
 
   it("the rows the hook receives never hold the action", async () => {

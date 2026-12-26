@@ -12,7 +12,7 @@ import { cleanup, render } from "@testing-library/react";
 import { ApprovalRequestCard } from "@/components/chat/approval-request-card";
 import { canonicalizeVendAction, type VendCanonicalAction } from "@/server/approval/canonical";
 import { renderApprovalView } from "@/server/approval/render";
-import { parseVendRestBody } from "@/server/approval/vend-rest-body";
+import { parseVendRestBody, vendRestMemberNames } from "@/server/approval/vend-rest-body";
 import { VEND_CARD_COPY } from "@/lib/approval-copy";
 import { restVend } from "../helpers/vend-rest-fixture";
 
@@ -172,6 +172,9 @@ describe("rest: each member of the body changes the body block, under its own la
     expect(parsed).not.toBeNull();
     expect(Object.keys(parsed as object).filter((k) => k !== "endpoint")).toHaveLength(6);
     expect(Object.keys(JSON.parse(MAXIMAL_PR)).sort()).toEqual(Object.keys(PR_MEMBERS).sort());
+    // The parser's own lists: a member it learns to accept fails here until the card shows it.
+    expect(vendRestMemberNames("/repos/{repo}/pulls").sort()).toEqual(Object.keys(PR_MEMBERS).sort());
+    expect(vendRestMemberNames("/repos/{repo}/issues/{n}/comments")).toEqual(["body"]);
   });
 
   it.each(Object.entries(PR_MEMBERS))("%s", (member, [label, literal, shown]) => {

@@ -173,7 +173,7 @@ export function hasNewerPendingRequest(messages: ReadonlyArray<BannerMessage>, i
 // ranges. The combining and variation-selector ranges sit in their own single-range classes: ESLint's
 // no-misleading-character-class rejects a combining character that follows another member of the SAME class.
 const INVISIBLE_RE =
-  /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Zl}\p{Zp}\u202A-\u202E\u2066-\u2069\u061C\u200B-\u200F\u2060-\u2064\u00AD\u180E\uFEFF\u115F\u1160\u3164\uFFA0\u2800]|[\u{E0000}-\u{E007F}]|[\uFE00-\uFE0F]|[\u{E0100}-\u{E01EF}]|[\u180B-\u180D]|[\u034F]|(?![\t\n]|\r\n)\p{Cc}/gu;
+  /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Zl}\p{Zp}\u202A-\u202E\u2066-\u2069\u061C\u200B-\u200F\u2060-\u2064\u00AD\u180E\uFEFF\u115F\u1160\u3164\uFFA0\u2800\u{1D159}\u{13441}\u{13442}]|[\u{E0000}-\u{E007F}]|[\uFE00-\uFE0F]|[\u{E0100}-\u{E01EF}]|[\u180B-\u180D]|[\u034F]|(?![\t\n]|\r\n)\p{Cc}/gu;
 
 /**
  * Replace invisible direction/zero-width controls with a visible `<U+XXXX>` marker; everything else is untouched. The

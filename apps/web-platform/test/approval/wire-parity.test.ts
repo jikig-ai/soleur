@@ -224,6 +224,14 @@ describe("approval_request wire: the credential vend view", () => {
   );
   const withBody = (body: unknown) => vendFrame({ ...pr, vend: { ...pr.vend, body } });
 
+  test("a text at the 64 KiB cap crosses the wire whole", () => {
+    const long = `${"x".repeat(65_536 - '{"body":""}'.length - 4)} end`;
+    const view = renderApprovalView(canonicalizeVendAction("rest", "api.github.com", restVend({ repository: "o/r", bodyText: JSON.stringify({ body: long }) }).fields));
+    const parsed = parseWSMessage(JSON.parse(JSON.stringify(vendFrame(view))));
+    const entry = parsed.ok ? (parsed.msg as unknown as { view: typeof view }).view.vend?.body?.entries[0] : undefined;
+    expect(entry?.text === long).toBe(true); // a boolean: a failure must not print 64 KiB
+  });
+
   test("a REST view carries its content and the client receives it unchanged; a push view has no such key", () => {
     const parsed = parseWSMessage(JSON.parse(JSON.stringify(vendFrame(pr))));
     expect(parsed.ok).toBe(true);

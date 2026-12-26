@@ -154,6 +154,7 @@ describe("revealInvisible (cq-regex-unicode-separators-escape-only)", () => {
       0x115f, 0x1160, 0x3164, 0xffa0, // Hangul fillers
       0x180b, 0x180c, 0x180d, // Mongolian free variation selectors
       0x2800, // braille blank
+      0x1d159, 0x13441, 0x13442, // null notehead, Egyptian full and half blank
     ];
     for (const cp of cps) {
       const hex = cp.toString(16).toUpperCase().padStart(4, "0");
@@ -164,8 +165,8 @@ describe("revealInvisible (cq-regex-unicode-separators-escape-only)", () => {
   it("reveals every default-ignorable code point of Unicode, unassigned ones too (#13872, T25), and no letter, mark that shows, digit or punctuation", () => {
     const ignorable = /\p{Default_Ignorable_Code_Point}/u;
     const visible = /[\p{L}\p{N}\p{P}\p{S}\p{Zs}]/u;
-    // Blank although their category says otherwise: the braille blank is a symbol.
-    const blankSymbols = new Set([0x2800]);
+    // Blank although their category says otherwise: the braille blank and the null notehead are symbols, the Egyptian blanks letters.
+    const blankSymbols = new Set([0x2800, 0x1d159, 0x13441, 0x13442]);
     const missed: string[] = [];
     const mangled: string[] = [];
     let walked = 0;

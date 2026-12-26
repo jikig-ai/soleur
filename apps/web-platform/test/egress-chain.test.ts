@@ -108,8 +108,9 @@ import {
   type HookMessage,
 } from "@/server/egress-chain/protocol";
 import { mintScopedInstallationToken, revokeInstallationToken, ScopedMintError } from "@/server/github-app";
-import { mirrorWithDebounce, reportSilentFallback } from "@/server/observability";
+import { mirrorWithDebounce, reportSilentFallback, warnSilentFallback } from "@/server/observability";
 import { PRLIMIT_BIN } from "@/server/prlimit-bin";
+import { restVend } from "./helpers/vend-rest-fixture";
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // The injected world
@@ -961,6 +962,27 @@ describe("the channel's dispatcher side (G13, memo item 8)", () => {
       { v: 1, type: "error.res", id: 4 },
     ]);
     expect(JSON.stringify(world.hook.channel.fromDispatcher)).not.toContain("10.0.1.5");
+  });
+
+  it("a REST write's text reaches createVend and no log line, Sentry call or reply: on success, on a throw that quotes it, and past the deadline (#13872)", async () => {
+    const mark = "zqdispatchmarker";
+    const text = `{"body":"${mark}"}`;
+    const f = restVend({ bodyText: text });
+    const request = { kind: "rest" as const, host: "api.github.com", fields: f.fields, bodyBytes: f.bodyBytes };
+    const createVend = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, reason: "cap", capScope: "conversation" })
+      .mockRejectedValueOnce(Object.assign(new Error(`cannot save ${text}`), { code: "57014", details: text }))
+      .mockReturnValueOnce(new Promise<never>(() => {}));
+    await live(world, { channel: channelDeps({ createVend }) });
+    for (const id of [21, 22, 23]) world.hook.channel.emitFromHook({ v: 1, type: "createVend", id, request });
+    await vi.advanceTimersByTimeAsync(CHANNEL_DEP_DEADLINE_MS + 1);
+    expect(createVend.mock.calls.map(([r]) => r.fields.body)).toEqual([text, text, text]); // control: the text did cross
+    expect(replies().map((m) => m.type)).toEqual(["createVend.res", "error.res", "error.res"]);
+    const sinks = [world.hook.channel.fromDispatcher, logged, serialized];
+    for (const fn of [reportSilentFallback, mirrorWithDebounce, warnSilentFallback]) sinks.push(vi.mocked(fn).mock.calls.flat().map((a) => (a instanceof Error ? `${a.message} ${a.stack}` : a)) as never);
+    expect(JSON.stringify(sinks)).not.toContain(mark);
+    expect(logged.some((l) => JSON.stringify(l).includes("createVend"))).toBe(true); // control: the slow call was logged
   });
 
   it("audit notices go to the injected emitters; a fault op is reported as a tag with no text", async () => {

@@ -9,8 +9,11 @@ import { ApprovalRequestCard, type ApprovalRequestCardProps } from "@/components
 import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
 import { renderApprovalView } from "@/server/approval/render";
 import { VEND_CARD_COPY, formatExpiryDateTimeTz } from "@/lib/approval-copy";
+import { warnSilentFallback } from "@/lib/client-observability";
 import { SAMPLES, TOOLS } from "../approval/fixtures";
 import { COMMENT_BODY_TEXT, PR_BODY_TEXT, restVend, type VendRestFixtureEndpoint } from "../helpers/vend-rest-fixture";
+
+vi.mock("@/lib/client-observability", () => ({ warnSilentFallback: vi.fn(), reportSilentFallback: vi.fn() }));
 
 const APPROVAL_ID = "00000000-0000-4000-8000-000000000006";
 const NOW = Date.parse("2026-10-28T10:00:00Z");
@@ -456,7 +459,15 @@ describe("the body of a REST write (#13872)", () => {
     const b = box(L.comment);
     expect(b.textContent).not.toContain("in total");
     expect(b.nextElementSibling?.textContent).toBe(C.size(lines, chars));
-    expect(b.textContent?.replace(/<U\+[0-9A-F]+>/g, "?").length).toBeGreaterThanOrEqual(chars);
+    expect(document.getElementById(b.getAttribute("aria-describedby") ?? "")).toBe(b.nextElementSibling);
+    expect(b.textContent === (JSON.parse(json) as string).replace("\u200b", "<U+200B>")).toBe(true);
+  });
+
+  it("a text at the 64 KiB cap is shown whole, to its last word", () => {
+    const end = " the last words";
+    const long = "x".repeat(65_536 - '{"body":""}'.length - end.length) + end;
+    show(comment(JSON.stringify(long)));
+    expect(box(L.comment).textContent === long).toBe(true); // a boolean: a failure must not print 64 KiB
   });
 
   it("the size line has singular forms", () => {
@@ -495,6 +506,17 @@ describe("the body of a REST write (#13872)", () => {
     expect(box(L.comment).textContent).toBe("a<U+202E>b<U+200B>c<U+3164>d\ue000e<U+001B>f\tg\nh\r\ni");
   });
 
+  it("hidden characters in a pull request title show as codes too", () => {
+    show(rest({ bodyText: '{"title":"a\\u202eb\\u200bc","head":"a","base":"b"}' }));
+    expect(cell(L.prTitle).textContent).toBe("a<U+202E>b<U+200B>c");
+  });
+
+  it("branch names are in the code font, the title is not", () => {
+    show(pr(""));
+    const font = (label: string) => (cell(label).firstElementChild as HTMLElement).className.includes("font-mono");
+    expect([font(L.prHead), font(L.prBase), font(L.prTitle)]).toEqual([true, true, false]);
+  });
+
   it("a requester who is not an Owner reads the same content and gets no buttons", () => {
     show(pr(',"body":"Adds a check."'), { viewerRole: "member" });
     expect(box(L.prDescription).textContent).toBe("Adds a check.");
@@ -530,11 +552,25 @@ describe("the body of a REST write (#13872)", () => {
       expect(missing().textContent).toBe(C.missing);
       expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
       expect(screen.queryByTestId("approval-info")).toBeNull();
+      expect(screen.queryByTestId("approval-subline")).toBeNull(); // "exactly what is shown below" would be false
       expect(text()).not.toContain(VEND_CARD_COPY.singleUse.request);
       expect(text()).not.toContain(C.heading);
       fireEvent.click(screen.getByRole("button", { name: "Deny" }));
       await waitFor(() => expect(onDecide).toHaveBeenCalledTimes(1));
       expect(onDecide.mock.calls[0]).toEqual(["deny"]);
+    });
+    it("is reported once per approval, without an id or a text; a complete card and a push report nothing", () => {
+      const p = (over: Partial<ApprovalRequestCardProps>) => <ApprovalRequestCard {...props(over)} />;
+      vi.mocked(warnSilentFallback).mockClear();
+      render(p({ view: rest() })).unmount();
+      render(p({ view: push() })).unmount();
+      expect(warnSilentFallback).not.toHaveBeenCalled();
+      const missingView = view();
+      const again = render(p({ view: missingView }));
+      again.rerender(p({ view: { ...missingView }, requestCount: 2 }));
+      expect(vi.mocked(warnSilentFallback).mock.calls).toEqual([
+        [null, { feature: "approval-queue", op: "approval-card-content-missing", message: expect.stringContaining("without its content") }],
+      ]);
     });
     it("with broker_off: the alert is below the sentence, once", () => {
       show(view(), { decideOutcome: "broker_off" });

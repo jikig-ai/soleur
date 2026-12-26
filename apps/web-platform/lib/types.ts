@@ -362,8 +362,8 @@ export interface ApprovalCardViewSpan {
 }
 
 /**
- * One member of a REST write's JSON body (#13872). `line` and `box` carry text the agent wrote; `note` is fixed server text
- * only, so typed text can never look like one. A box's `helper` is its size line.
+ * One member of a REST write's JSON body (#13872). `line` carries text the agent wrote, or Yes or No for a setting it
+ * sent; `box` carries text the agent wrote; `note` is fixed server text only, so typed text can never look like one. A box's `helper` is its size line.
  */
 export type ApprovalCardVendBodyEntry =
   | { kind: "line"; label: string; text: string; helper: string | null }

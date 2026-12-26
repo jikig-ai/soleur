@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 
 import { decodeVendRestBody, isStorable, parseVendRestBody, VEND_REST_BODY_CAP_BYTES } from "@/server/approval/vend-rest-body";
-import type { VendRestTemplate } from "@/server/approval/canonical";
+import { VEND_REF_MAX_BYTES, type VendRestTemplate } from "@/server/approval/canonical";
 
 const PULLS = "/repos/{repo}/pulls" satisfies VendRestTemplate;
 const COMMENTS = "/repos/{repo}/issues/{n}/comments" satisfies VendRestTemplate;
@@ -61,6 +61,9 @@ describe("a pull request", () => {
     ["a member in another case", `{${REQUIRED},"Draft":true}`],
     ["a __proto__ member", `{${REQUIRED},"__proto__":"x"}`],
     ["an empty title", '{"title":"","head":"a","base":"b"}'],
+    ["a title of spaces", '{"title":"  ","head":"a","base":"b"}'],
+    ["a title of no-break spaces", '{"title":"\u00a0","head":"a","base":"b"}'],
+    ["a title of ideographic spaces", '{"title":"\\u3000","head":"a","base":"b"}'],
     ["a title of 257 code points", `{"title":"${"😀".repeat(257)}","head":"a","base":"b"}`],
     ["a line feed in the title", '{"title":"a\\nb","head":"a","base":"b"}'],
     ["a C1 control in the title", '{"title":"a\\u0085b","head":"a","base":"b"}'],
@@ -75,6 +78,12 @@ describe("a pull request", () => {
     ["a line feed at the end of the base", '{"title":"T","head":"a","base":"main\\n"}'],
   ])("%s is refused", (_name, text) => {
     expect(parseVendRestBody(PULLS, text)).toBeNull();
+  });
+
+  it("a branch name has the length limit of a push's ref", () => {
+    const at = (n: number) => parseVendRestBody(PULLS, `{"title":"T","head":"${"a".repeat(n)}","base":"b"}`);
+    expect(at(VEND_REF_MAX_BYTES)).not.toBeNull();
+    expect(at(VEND_REF_MAX_BYTES + 1)).toBeNull();
   });
 });
 

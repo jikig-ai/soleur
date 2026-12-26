@@ -19,7 +19,10 @@ export type VendRestBody =
   | { endpoint: "pull-request"; title: string; head: string; base: string; body?: string; draft?: boolean; maintainerCanModify?: boolean }
   | { endpoint: "issue-comment"; body: string };
 
-/** Whether every string (keys too) can be saved: `jsonb` holds neither U+0000 nor an unpaired surrogate. */
+/**
+ * Whether every string (keys too) is free of U+0000 and unpaired surrogates. The card cannot show either exactly, and UTF-8
+ * turns an unpaired surrogate into U+FFFD, so two different texts would have one sha256.
+ */
 export function isStorable(v: unknown): boolean {
   if (typeof v === "string") return !v.includes("\u0000") && v.isWellFormed();
   if (typeof v !== "object" || v === null) return true;
@@ -28,17 +31,22 @@ export function isStorable(v: unknown): boolean {
 
 const isText = (v: unknown): boolean => typeof v === "string";
 const isFlag = (v: unknown): boolean => typeof v === "boolean";
-/** One line of 1 to 256 code points. */
-const isTitle = (v: unknown): boolean => typeof v === "string" && v !== "" && [...v].length <= 256 && !/\p{Cc}/u.test(v);
+/** One line of 1 to 256 code points, not only white space: a blank title would look like a lost value on the card. */
+const isTitle = (v: unknown): boolean => typeof v === "string" && /\S/u.test(v) && [...v].length <= 256 && !/\p{Cc}/u.test(v);
 /** Printable ASCII without a space, the rule a push's ref already has: no look-alike branch name reaches the card. */
 const isBranch = (v: unknown): boolean => typeof v === "string" && /^[\x21-\x7e]{1,255}$/.test(v);
 
-interface Member {
+interface Member<K extends string = string> {
   /** The name in `VendRestBody`. */
-  as: string;
+  as: K;
   required: boolean;
   ok: (v: unknown) => boolean;
 }
+
+/** The table of one endpoint: every member it accepts has a field in `VendRestBody`, and `vendBody` must show every field. */
+type Table<E extends VendRestBody["endpoint"]> = E extends unknown
+  ? { endpoint: E; members: Record<string, Member<Exclude<keyof Extract<VendRestBody, { endpoint: E }> & string, "endpoint">>> }
+  : never;
 
 /** The members each endpoint may carry. `satisfies` makes an endpoint of `VEND_REST_ENDPOINTS` without a table a compile error. */
 const BODIES = {
@@ -57,7 +65,10 @@ const BODIES = {
     endpoint: "issue-comment",
     members: { body: { as: "body", required: true, ok: isText } },
   },
-} satisfies Record<VendRestTemplate, { endpoint: VendRestBody["endpoint"]; members: Record<string, Member> }>;
+} satisfies Record<VendRestTemplate, Table<VendRestBody["endpoint"]>>;
+
+/** The member names of an endpoint, for the test that every accepted member has a place on the card. */
+export const vendRestMemberNames = (template: VendRestTemplate): string[] => Object.keys(BODIES[template].members);
 
 /** The exact text, or null when the bytes are not UTF-8. A byte order mark is kept, so the parser refuses it. */
 export function decodeVendRestBody(bytes: Uint8Array): string | null {
@@ -82,12 +93,12 @@ function countMembers(text: string): number {
 
 /**
  * The members of the body, or null for anything the card could not show whole: not a JSON object, a member that is unknown,
- * missing, sent twice (escaped spellings included) or of the wrong type, text that cannot be stored, or a template without a
+ * missing, sent twice (escaped spellings included) or of the wrong type, text `isStorable` refuses, or a template without a
  * table. The caller checks `VEND_REST_BODY_CAP_BYTES` first.
  */
 export function parseVendRestBody(template: VendRestTemplate, text: string): VendRestBody | null {
   if (!Object.hasOwn(BODIES, template)) return null;
-  const { endpoint, members } = BODIES[template] as { endpoint: VendRestBody["endpoint"]; members: Record<string, Member> };
+  const { endpoint, members }: { endpoint: VendRestBody["endpoint"]; members: Record<string, Member> } = BODIES[template];
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -101,5 +112,6 @@ export function parseVendRestBody(template: VendRestTemplate, text: string): Ven
   if (!names.every((name) => Object.hasOwn(members, name) && members[name].ok(sent[name]))) return null;
   if (!Object.entries(members).every(([name, m]) => !m.required || Object.hasOwn(sent, name))) return null;
   if (countMembers(text) !== names.length || !isStorable(sent)) return null;
+  // The cast is what `Table` guarantees: each name is a field of this endpoint, and `ok` checked its value.
   return { endpoint, ...Object.fromEntries(names.map((name) => [members[name].as, sent[name]])) } as VendRestBody;
 }

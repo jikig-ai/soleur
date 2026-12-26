@@ -294,7 +294,7 @@ const textBox = (label: string, text: string): ApprovalCardVendBodyEntry => ({
 
 /**
  * The content of a REST write, from the hashed body text through the one parser the classifier and the schema use (#13872).
- * Every member GitHub would read has an entry, also one that was not sent. A body the parser refuses cannot be in a hashed
+ * Every member the parser accepts has an entry, also one that was not sent. A body the parser refuses cannot be in a hashed
  * action; if one ever is, this throws a fixed message, so no card is shown and no body text reaches a log.
  */
 function vendBody(method: string, path: string, repository: string, text: string): ApprovalCardVendBody {
@@ -308,19 +308,21 @@ function vendBody(method: string, path: string, repository: string, text: string
   }
   const line = (label: string, value: string, helper: string | null = null): ApprovalCardVendBodyEntry => ({ kind: "line", label, text: value, helper });
   const flag = (label: string, v: boolean | undefined) => (v === undefined ? note(label, B.notSet) : line(label, v ? B.yes : B.no));
+  const { endpoint, title, head, base, body: description, draft, maintainerCanModify, ...unshown } = body;
+  unshown satisfies Record<string, never>; // a field added to `VendRestBody` without an entry below fails the build
   return {
-    endpoint: body.endpoint,
+    endpoint,
     entries: [
-      line(L.prTitle, body.title),
-      line(L.prHead, body.head, body.head.includes(":") ? B.headOwner : null),
-      line(L.prBase, body.base),
-      flag(L.prDraft, body.draft),
-      flag(L.prMaintainerEdits, body.maintainerCanModify),
-      body.body === undefined
+      line(L.prTitle, title),
+      line(L.prHead, head, head.includes(":") ? B.headOwner : null),
+      line(L.prBase, base),
+      flag(L.prDraft, draft),
+      flag(L.prMaintainerEdits, maintainerCanModify),
+      description === undefined
         ? note(L.prDescription, B.descriptionAbsent)
-        : body.body === ""
+        : description === ""
           ? note(L.prDescription, B.descriptionEmpty)
-          : textBox(L.prDescription, body.body),
+          : textBox(L.prDescription, description),
     ],
   };
 }

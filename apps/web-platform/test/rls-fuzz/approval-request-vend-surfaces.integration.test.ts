@@ -611,7 +611,7 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
           const out = await createVendApprovalRequest(
             txClient(t),
             { workspaceId: c.ws, conversationId, requesterUserId },
-            { kind: "rest", host: "api.github.com", fields: f.fields },
+            { kind: "rest", host: "api.github.com", fields: f.fields, bodyBytes: f.bodyBytes },
             () => deriveApprovalHashKey(),
           );
           expect(out).toMatchObject({ ok: true, created: true });

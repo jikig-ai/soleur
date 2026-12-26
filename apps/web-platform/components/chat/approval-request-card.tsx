@@ -22,7 +22,7 @@
 //     to Deny. The landing page can also know it at render (`canApprove` false): no Approve, and an approved row says it
 //     can't be used right now. A tool-call card is never affected.
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { usePendingAction } from "@/hooks/use-pending-action";
 import {
@@ -36,6 +36,7 @@ import {
   formatExpiryDateTimeTz,
 } from "@/lib/approval-copy";
 import { approvalSignInPath } from "@/lib/approval-decide-client";
+import { warnSilentFallback } from "@/lib/client-observability";
 import {
   BLOCK_VISIBLE_LINES,
   deriveApprovalCardState,
@@ -397,6 +398,9 @@ const VEND_BODY_CODE_LABELS: ReadonlySet<string> = new Set([VEND_CARD_COPY.label
 /** One member of a REST write's body. The agent's text is a React text node with hidden characters made visible: never markup, never a link. */
 function VendBodyEntry({ entry }: { entry: ApprovalCardVendBodyEntry }) {
   const wrap = "whitespace-pre-wrap [overflow-wrap:anywhere]";
+  const helperId = useId();
+  // Up to 64 KiB of text: marked once, not again on every tick of the card's clock.
+  const shown = useMemo(() => revealInvisible(entry.text), [entry.text]);
   return (
     <div className="contents">
       <dt className="pt-0.5 text-[11px] font-medium uppercase tracking-[0.14em] text-soleur-text-muted">{entry.label}</dt>
@@ -408,7 +412,7 @@ function VendBodyEntry({ entry }: { entry: ApprovalCardVendBodyEntry }) {
         ) : entry.kind === "line" ? (
           // Its own clipped block with its own direction: stacked marks or right-to-left text cannot paint over another row.
           <p dir="auto" className={`min-w-0 overflow-hidden text-sm text-soleur-text-primary ${VEND_BODY_CODE_LABELS.has(entry.label) ? "font-mono" : "font-medium"} ${wrap}`}>
-            {revealInvisible(entry.text)}
+            {shown}
           </p>
         ) : (
           // Always bounded and always a tab stop: how long the text is must not depend on a guess about its layout. The size
@@ -416,13 +420,18 @@ function VendBodyEntry({ entry }: { entry: ApprovalCardVendBodyEntry }) {
           <div
             role="region"
             aria-label={entry.label}
+            aria-describedby={helperId}
             tabIndex={0}
             className={`max-h-[min(18rem,50dvh)] overflow-y-auto rounded-lg border border-soleur-border-default bg-soleur-bg-surface-2/70 px-3 py-2.5 text-sm leading-relaxed text-soleur-text-primary ${wrap}`}
           >
-            {revealInvisible(entry.text)}
+            {shown}
           </div>
         )}
-        {entry.kind !== "note" && entry.helper && <p className="mt-1 text-xs text-soleur-text-muted">{entry.helper}</p>}
+        {entry.kind !== "note" && entry.helper && (
+          <p id={helperId} className="mt-1 text-xs text-soleur-text-muted">
+            {entry.helper}
+          </p>
+        )}
       </dd>
     </div>
   );
@@ -570,11 +579,21 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
   const approveUnavailable = vend !== undefined && !canApprove;
   // #13872 (CTO T12, CPO P8): a pending REST card that did not get the content it asks about. Nobody can approve what the card
   // does not show, so Approve and its promises go, Deny stays, and the bound block says why.
-  const contentMissing = vend !== undefined && vend.kind === "rest" && vend.body === undefined && (state === "pending_owner" || state === "pending_member");
+  const pendingState = state === "pending_owner" || state === "pending_member";
+  const contentMissing = vend !== undefined && vend.kind === "rest" && vend.body === undefined && pendingState;
   const approveHidden = brokerOff || approveUnavailable || contentMissing;
   const decidable = isDecidable(state, viewerRole) && view !== null;
   const revocable = isRevocable(state, status, viewerRole) && view !== null;
-  const pendingState = state === "pending_owner" || state === "pending_member";
+
+  // The frame was valid and the card is safe, so no other layer can see this state. No id and no text is sent.
+  useEffect(() => {
+    if (!contentMissing) return;
+    warnSilentFallback(null, {
+      feature: "approval-queue",
+      op: "approval-card-content-missing",
+      message: "Approval card: a pending GitHub request arrived without its content, so it cannot be approved",
+    });
+  }, [contentMissing, approvalId]);
 
   // The countdown re-renders every 30 s. SSR and the first client render can disagree by a tick: the chip opts out of
   // the hydration warning (it is a clock, not content).
@@ -867,7 +886,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
         <h3 id={titleId} className="mt-3 text-lg font-medium text-soleur-text-primary [overflow-wrap:anywhere]">
           {vendTitle && vend ? <Spans spans={vend.title} /> : title}
         </h3>
-        {vendTitle && vend && (
+        {vendTitle && vend && !contentMissing && (
           <p data-testid="approval-subline" className="mt-1 text-sm text-soleur-text-secondary">
             {vend.subLine}
           </p>

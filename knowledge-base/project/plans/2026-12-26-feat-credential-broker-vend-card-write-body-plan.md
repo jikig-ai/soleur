@@ -237,7 +237,7 @@ Code, under `apps/web-platform/`:
 
 Tests, under `apps/web-platform/test/`:
 
-- `approval/`: `canonical-vend.test.ts`, `vend-view-completeness.test.tsx`, `wire-parity.test.ts`, `vend-card-emit.test.ts`, `copy-deck.test.ts`, `render-sink-scan.test.ts` (readers of `fields.body`), `hash-key.test.ts`, `landing-page.test.tsx`, `approval-card-state.test.ts` (every default-ignorable code point is marked), `reattach-vend-row.test.ts`, `reattach-redaction.test.ts`, `inbox-surfaces.test.tsx` (cost)
+- `approval/`: `canonical-vend.test.ts`, `vend-view-completeness.test.tsx`, `wire-parity.test.ts`, `vend-card-emit.test.ts`, `copy-deck.test.ts`, `render-sink-scan.test.ts`, `hash-key.test.ts`, `landing-page.test.tsx`, `approval-card-state.test.ts` (every default-ignorable code point is marked), `reattach-vend-row.test.ts`, `reattach-redaction.test.ts`, `inbox-surfaces.test.tsx` (cost)
 - `ws-boundary.test.tsx` (a malformed frame with the marker)
 - `components/`: `approval-vend-card.test.tsx`, `approval-landing.test.tsx`
 - `credential-broker/`: `classify.test.ts`, `intercept.test.ts`, `vend-create.test.ts`, `vend-decision.test.ts`, `vend-agent-text.test.ts`, `vend-audit.test.ts` (pins the subreason list), `channel-deps.test.ts`, `session-scope.test.ts`, `dark-boundary.test.ts` and `transport-boundary.test.ts` (leaf pins), `b1-seam.test.ts`, `b11-notice-version.test.ts` (its drift row hard-codes `b11-v2`; it becomes `b11-v3`)
@@ -375,7 +375,9 @@ Artifact and vector pairs for `soleur:engineering:review:user-impact-reviewer`:
 - chat card, long text cut without saying so: the size line and the box tests
 - landing page, content missing: the T12 guard
 - refusal the Owner never hears about: the two new agent texts tell the user on the first refusal. The existing text for an unreadable small body does not, and names the wrong size; it is recorded, not changed here (L10, AC12)
-- text in telemetry: `vend-body-no-leak.test.ts`
+- text in telemetry: `vend-body-no-leak.test.ts`, and `egress-chain.test.ts` for the dispatcher hop
+- the text read from another workspace: Owner-only SELECT under RLS and `canSeeAction`; a second Owner of the same workspace may read it, as the legal record says
+- what the posted text sets off on GitHub (`@mentions`, `Closes #N`, slash commands): out of scope here. The Owner sees that text whole before approving
 - text in the inbox row or a notification: the same test
 
 CPO sign-off: given at plan time with conditions C1-C6 (P1).
@@ -406,7 +408,7 @@ failure_modes:
     detection: "the approval-reattach-failed Sentry event, and the landing page's cannot-be-shown text"
     alert_route: "none; Sentry event only"
   - mode: "the card has no content to show"
-    detection: "the vend card emit failure event; the card itself draws no Approve and says so"
+    detection: "the approval-card-content-missing Sentry event from the browser (corrected in review, T32); the card itself draws no Approve and says so"
     alert_route: "none; Sentry event only"
 logs:
   where: "pino to Better Stack through the existing pipeline; never the body or its size"
@@ -424,7 +426,7 @@ In-surface probe for the blind surface (the per-session hook): the refusal is em
 
 **Property.** No vend REST action can be hashed, stored, read back or rendered unless its `body` is the exact text of the bytes behind `body_sha256` and every member of it is on the card.
 
-**Assembly.** The chokepoint is the `rest` arm of `VEND_SCHEMA`, reached by `canonicalizeVendAction` (hook and dispatcher) and by `isHashableAction` (every `computeActionHash` and `readStoredApproval` call). The second chokepoint is `renderVendView`, the only builder of `vend.body`, reading the same parser. Any third reader of `fields.body` is a defect; `render-sink-scan.test.ts` gains a source scan for readers of the field.
+**Assembly.** The chokepoint is the `rest` arm of `VEND_SCHEMA`, reached by `canonicalizeVendAction` (hook and dispatcher) and by `isHashableAction` (every `computeActionHash` and `readStoredApproval` call). The second chokepoint is `renderVendView`, the only builder of `vend.body`, reading the same parser. Any third reader of `fields.body` is a defect; no source scan is built for it (cut in review, T35): a name scan misses destructuring, and the sinks are tested instead (`vend-body-no-leak.test.ts`, and `egress-chain.test.ts` for the dispatcher hop).
 
 **Threat model.** Accidental drift by a later edit. Someone who edits the guard and its test together is out of scope.
 

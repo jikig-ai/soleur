@@ -12,6 +12,7 @@ import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/ca
 import { computeActionHash } from "@/server/approval/hash-key";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { APPROVAL_COPY, APPROVAL_STATE_COPY, VEND_CARD_COPY, formatExpiryDateTimeTz } from "@/lib/approval-copy";
+import { restVend } from "../helpers/vend-rest-fixture";
 import {
   APPROVAL_ID,
   CONVERSATION_ID,
@@ -377,6 +378,17 @@ describe("approving unavailable while the broker is off (AC-B16)", () => {
     expect(screen.getByTestId("approval-info").textContent).toBe(VEND_CARD_COPY.brokerOff.pendingNote("push"));
     expect(h.brokerFlag).toHaveBeenCalledWith({ workspaceId: WORKSPACE_ID });
     expect(h.report).not.toHaveBeenCalled();
+  });
+
+  it("a stored REST write: the page shows its content and Approve (#13872)", async () => {
+    const a = canonicalizeVendAction("rest", "api.github.com", restVend({ endpoint: "pull-request" }).fields);
+    h.row.value = vendRow({
+      canonical_action: a,
+      action_sha256: computeActionHash({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action: a }),
+    });
+    render(await run());
+    expect(screen.getByTestId("vend-body").textContent).toContain("Adds the missing check.");
+    expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
   });
 
   it("flag on, pending: Approve is drawn", async () => {
