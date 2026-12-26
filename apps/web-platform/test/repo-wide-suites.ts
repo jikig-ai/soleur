@@ -36,6 +36,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/approval/copy-deck.test.ts",
   "test/approval/gate-deps.test.ts",
   "test/approval/workspace-head.test.ts",
+  "test/approved-push-store-real-git.test.ts",
   "test/build-allowed-tools-census.test.ts",
   "test/c4-canonical-mirror.test.ts",
   "test/c4-config-name-parity.test.ts",

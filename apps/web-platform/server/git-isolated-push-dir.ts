@@ -36,13 +36,14 @@ import {
   writeFileSync,
   type Dirent,
 } from "node:fs";
-import { basename, dirname, isAbsolute, join, sep } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 import { HEX40, readSmallRegularFile, SmallFileError } from "./approval/workspace-head";
-import { AGENT_SESSION_TMP_ROOT } from "./agent-session-tmp";
-import { ISOLATED_PUSH_DIR_BRAND, isSafeGitPath, isUnder, type IsolatedPushDir } from "./git-hardened-env";
-import { WORKTREE_ROOT_DEFAULT } from "./worktree-root-default";
+import { agentWritableRoots, envPathsAreSafe, underAny } from "./git-env-paths";
+import { ISOLATED_PUSH_DIR_BRAND, isSafeGitPath, type IsolatedPushDir } from "./git-hardened-env";
 import { isInertSandboxAlternatesAnchor } from "./host-git";
+
+export { agentWritableRoots };
 
 export type IsolatedPushDirReason =
   | "git_dir_not_plain"
@@ -79,7 +80,6 @@ export interface IsolatedPushDirLimits {
 }
 const SHALLOW_MAX_BYTES = 64 * 1024;
 const SOLEUR_PUSH_ROOT = ".soleur-push";
-const WORKSPACES_ROOT_DEFAULT = "/workspaces";
 const FAN_OUT = /^[0-9a-f]{2}$/;
 
 /**
@@ -102,68 +102,9 @@ const ISOLATED_CONFIG = [
   "",
 ].join("\n");
 
-/**
- * Resolve through symlinks: the path itself when it exists, else its deepest existing ancestor plus the missing tail (a missing
- * leaf under a symlinked directory still lands where the link points, and the agent could create it).
- */
-function resolveIfExists(p: string): string {
-  const tail: string[] = [];
-  let probe = p;
-  for (;;) {
-    try {
-      return tail.length === 0 ? realpathSync(probe) : join(realpathSync(probe), ...tail.reverse());
-    } catch {
-      const parent = dirname(probe);
-      if (parent === probe) return p;
-      tail.push(basename(probe));
-      probe = parent;
-    }
-  }
-}
-
-/**
- * The ONE list of directories the agent can write (or that hold other tenants' trees), used for BOTH the `HOME` placement check
- * and the `PATH` / `SSL_CERT_*` check: the resolved workspace, the forwarded `TMPDIR`, the CLI session tmp root, the workspaces
- * root and the worktree root. The sandbox's own set is `workspaceTenantDenyRoots()` (server/workspace-resolver.ts); importing that
- * module pulls in the error reporter, so this mirrors its two environment variables and the workspaces default (the worktree
- * default is imported from the shared leaf ./worktree-root-default, which imports nothing). A test pins it ONE WAY only:
- * the mirror must contain every root `workspaceTenantDenyRoots()` returns (a third sandbox root fails the test; a stale extra root
- * in the mirror does not), and it covers two environment settings. The mirror also differs on a bad value: the sandbox function
- * throws for a root of "/" or a relative root, while the mirror skips "/" (a root of "/" would put everything under it) and keeps
- * a relative one. Each root is listed as written and, when it exists, resolved.
- */
-export function agentWritableRoots(ws: string): string[] {
-  const raw = [
-    ws,
-    AGENT_SESSION_TMP_ROOT,
-    process.env.WORKSPACES_ROOT || WORKSPACES_ROOT_DEFAULT,
-    process.env.WORKTREE_ROOT || WORKTREE_ROOT_DEFAULT,
-  ];
-  if (process.env.TMPDIR && isAbsolute(process.env.TMPDIR)) raw.push(process.env.TMPDIR);
-  const out = new Set<string>();
-  for (const r of raw) {
-    const trimmed = r.length > 1 ? r.replace(/\/+$/, "") : r;
-    if (trimmed === "" || trimmed === sep) continue; // a root of "/" would put everything under it; it is never a tenant root
-    out.add(trimmed);
-    out.add(resolveIfExists(trimmed));
-  }
-  return [...out];
-}
-
-/** True when `path`, as written or resolved through symlinks, is at or under any of `roots`. */
-function underAny(path: string, roots: readonly string[]): boolean {
-  const resolved = resolveIfExists(path);
-  return roots.some((root) => isUnder(resolved, root) || isUnder(path, root));
-}
-
 /** Step 3 (no write): the child resolves `PATH`, `SSL_CERT_FILE` and `SSL_CERT_DIR` from the environment it is given. */
 function assertEnvPathsSafe(roots: readonly string[]): void {
-  const candidates: string[] = [];
-  for (const entry of (process.env.PATH ?? "").split(":")) if (entry && isAbsolute(entry)) candidates.push(entry);
-  for (const v of [process.env.SSL_CERT_FILE, process.env.SSL_CERT_DIR]) if (v && isAbsolute(v)) candidates.push(v);
-  for (const c of candidates) {
-    if (underAny(c, roots)) throw new IsolatedPushDirRefusal("env_path_unsafe");
-  }
+  if (!envPathsAreSafe(roots)) throw new IsolatedPushDirRefusal("env_path_unsafe");
 }
 
 type EntryKind = "file" | "dir" | "other" | "gone";

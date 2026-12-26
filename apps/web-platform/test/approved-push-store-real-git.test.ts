@@ -1,0 +1,374 @@
+/**
+ * #14597, with the real git binary and local bare remotes: what an approved push sends is fixed before the token is requested.
+ * Each property has a control arm that runs the PREVIOUS form (`createIsolatedPushDir`, the workspace store as an alternate) on the
+ * same fixture and must show the difference, or a control that the undamaged fixture pushes.
+ *
+ * Synthesized data only. Every git child of the code under test is async; the fixture's own git calls are synchronous.
+ */
+import { execFile, execFileSync } from "node:child_process";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { gitFixtureEnv } from "./helpers/git-fixture-env";
+import { HAS_PROC_FD, makeApprovedPushFixture, openDescriptorsUnder, type ApprovedPushFixture } from "./helpers/approved-push-fixture";
+
+const h = vi.hoisted(() => ({ mint: vi.fn(async () => ["ghs", "_", "a".repeat(40)].join("")) }));
+vi.mock("../server/github-app", () => ({ generateInstallationToken: h.mint }));
+vi.mock("../server/logger", () => ({ createChildLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
+// The production clamp is `https`. The local bare remotes need the file transport, so it is widened on the RESULT of the real builders.
+vi.mock("../server/git-hardened-env", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../server/git-hardened-env")>();
+  const widen = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...env, GIT_ALLOW_PROTOCOL: "https:file" });
+  return {
+    ...actual,
+    buildSealedPushEnv: (...a: Parameters<typeof actual.buildSealedPushEnv>) => widen(actual.buildSealedPushEnv(...a)),
+    buildIsolatedGitEnv: (...a: Parameters<typeof actual.buildIsolatedGitEnv>) => widen(actual.buildIsolatedGitEnv(...a)),
+  };
+});
+
+import { __resetApprovedPushRunsForTests, beginApprovedPushRun } from "../server/approved-push-runs";
+import { prepareApprovedPushStore, removeApprovedPushRunDir, type PrepareOverrides } from "../server/approved-push-store";
+import { gitWithInstallationAuth } from "../server/git-auth";
+import { createIsolatedPushDir } from "../server/git-isolated-push-dir";
+
+const git = (cwd: string, ...args: string[]): string =>
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], {
+    cwd,
+    stdio: "pipe",
+    encoding: "utf8",
+    env: gitFixtureEnv(cwd),
+    maxBuffer: 64 * 1024 * 1024,
+  }).trim();
+
+interface Outcome {
+  readonly ok: boolean;
+  readonly reason?: string;
+}
+
+describe.skipIf(!HAS_PROC_FD)("approved push from the private store (real git)", () => {
+  let fx: ApprovedPushFixture;
+  let ws: string;
+  let objects: string;
+  let remote: string;
+  let sha: string;
+  let savedHome: string | undefined;
+
+  const commit = (name: string, body: string | Buffer = name): string => {
+    writeFileSync(join(ws, name), body);
+    git(ws, "add", ".");
+    git(ws, "commit", "-q", "-m", name);
+    return git(ws, "rev-parse", "HEAD");
+  };
+  const bareRemote = (name: string): string => {
+    const at = join(fx.base, name);
+    git(fx.base, "init", "-q", "--bare", at);
+    return at;
+  };
+  const idsOf = (repo: string): string[] =>
+    git(repo, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)").split("\n").filter(Boolean).sort();
+  /** Everything `rev` refers to in `repo`. */
+  const closureOf = (repo: string, rev: string): string[] =>
+    git(repo, "rev-list", "--objects", "--no-object-names", rev).split("\n").sort();
+  const looseFile = (id: string): string => join(objects, id.slice(0, 2), id.slice(2));
+
+  /** The new form: prepare, `between`, push. */
+  async function pushSealed(
+    opts: { sha?: string; to?: string; overrides?: PrepareOverrides; between?: (gitDir: string) => void | Promise<void> } = {},
+  ): Promise<Outcome> {
+    const commitSha = opts.sha ?? sha;
+    const run = beginApprovedPushRun({ userId: "u", conversationId: "c", workspaceId: fx.workspaceId });
+    try {
+      await run.waitForPlace();
+      const store = await prepareApprovedPushStore(run, { workspacePath: ws, commitSha }, opts.overrides);
+      await opts.between?.(store.gitDir);
+      await gitWithInstallationAuth(["push", opts.to ?? remote, `${store.commitSha}:refs/heads/feat-x`], 1, {
+        timeout: 60_000,
+        sealed: { store, signal: run.signal, onStart: () => run.markPushStarted() },
+      });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, reason: (err as { reason?: string }).reason ?? "push" };
+    } finally {
+      await removeApprovedPushRunDir(run);
+      run.finish();
+      expect(fx.runDirs() ?? []).toEqual([]);
+    }
+  }
+
+  /** The previous form, for the control arms. */
+  async function pushPrevious(opts: { to?: string; between?: () => void } = {}): Promise<Outcome> {
+    let dir;
+    try {
+      dir = createIsolatedPushDir(ws);
+      opts.between?.();
+      await gitWithInstallationAuth(["push", opts.to ?? remote, `${sha}:refs/heads/feat-x`], 1, { hardened: dir, timeout: 60_000 });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, reason: (err as { reason?: string }).reason ?? "push" };
+    } finally {
+      dir?.dispose();
+    }
+  }
+
+  beforeEach(() => {
+    __resetApprovedPushRunsForTests();
+    h.mint.mockClear();
+    fx = makeApprovedPushFixture();
+    savedHome = process.env.HOME;
+    mkdirSync(join(fx.base, "home"));
+    process.env.HOME = join(fx.base, "home"); // the previous form puts its directory there
+    ws = fx.ws;
+    objects = join(ws, ".git", "objects");
+    git(fx.base, "init", "-q", "-b", "main", ws);
+    commit("one.txt");
+    sha = commit("two.txt");
+    remote = bareRemote("remote.git");
+  });
+  afterEach(() => {
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+    fx.cleanup();
+  });
+
+  describe("AC1: the workspace store changes after the store was sealed", () => {
+    /** The workspace store replaced by one in which an object of the approved commit has other bytes. */
+    const replaceStore = (): void => {
+      const blob = git(ws, "rev-parse", `${sha}:two.txt`);
+      const other = git(ws, "hash-object", "-w", "--no-filters", join(ws, "one.txt"));
+      renameSync(objects, `${objects}-old`);
+      cpSync(`${objects}-old`, objects, { recursive: true });
+      chmodSync(looseFile(blob), 0o600);
+      cpSync(looseFile(other), looseFile(blob));
+    };
+    const removeStore = (): void => rmSync(objects, { recursive: true });
+
+    test.each([
+      ["replaced", replaceStore],
+      ["removed", removeStore],
+    ])("%s: the push sends exactly the objects of the approved commit", async (_n, change) => {
+      const want = closureOf(ws, sha);
+      expect(await pushSealed({ between: change })).toEqual({ ok: true });
+      expect(git(remote, "rev-parse", "refs/heads/feat-x")).toBe(sha);
+      expect(idsOf(remote)).toEqual(want);
+      git(remote, "fsck", "--full", "--strict");
+    }, 60_000);
+
+    test.each([
+      ["replaced", replaceStore],
+      ["removed", removeStore],
+    ])("control, %s: the previous form does not survive it, and without the change it pushes", async (_n, change) => {
+      expect(await pushPrevious({ to: bareRemote("control.git") })).toEqual({ ok: true });
+      expect((await pushPrevious({ between: change })).ok).toBe(false);
+    }, 60_000);
+  });
+
+  test("AC3: the token-bearing child sees no workspace path: arguments, environment, cwd and files of push.git", async () => {
+    const wrapperDir = join(fx.base, "bin");
+    const record = join(fx.base, "seen.json");
+    const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8", env: { PATH: process.env.PATH ?? "" } as never }).trim();
+    mkdirSync(wrapperDir);
+    writeFileSync(
+      join(wrapperDir, "git"),
+      `#!/bin/sh\nif [ -n "$GIT_INSTALLATION_TOKEN" ]; then { printf '%s\\n' "$@"; env; pwd; cat config HEAD; ls -R .; } >> '${record}'; fi\nexec '${real}' "$@"\n`,
+    );
+    chmodSync(join(wrapperDir, "git"), 0o755);
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${wrapperDir}:${savedPath}`;
+    try {
+      expect(await pushSealed()).toEqual({ ok: true });
+    } finally {
+      process.env.PATH = savedPath;
+    }
+    const seen = readFileSync(record, "utf8");
+    expect(seen).toContain("GIT_INSTALLATION_TOKEN="); // it is the token-bearing child that was recorded
+    expect(seen).not.toContain(fx.workspacesRoot);
+    expect(seen).not.toContain("GIT_ALTERNATE_OBJECT_DIRECTORIES");
+  }, 60_000);
+
+  describe("AC4: damaged content ends before the token", () => {
+    const expectRefused = async (reason: string): Promise<void> => {
+      expect(await pushSealed()).toEqual({ ok: false, reason });
+      expect(h.mint).not.toHaveBeenCalled();
+      expect(idsOf(remote)).toEqual([]);
+    };
+    test("a blob whose bytes do not match its name is object_import_failed or missing from the closure, never pushed", async () => {
+      const [victim, other] = [git(ws, "rev-parse", `${sha}:two.txt`), git(ws, "rev-parse", `${sha}:one.txt`)];
+      chmodSync(looseFile(victim), 0o600);
+      cpSync(looseFile(other), looseFile(victim));
+      await expectRefused("object_closure_incomplete");
+    }, 60_000);
+    test("a blob that cannot be read is object_import_failed", async () => {
+      const victim = looseFile(git(ws, "rev-parse", `${sha}:two.txt`));
+      chmodSync(victim, 0o600);
+      writeFileSync(victim, "not zlib");
+      await expectRefused("object_import_failed");
+    }, 60_000);
+    test("a referenced blob that is absent is object_closure_incomplete", async () => {
+      rmSync(looseFile(git(ws, "rev-parse", `${sha}:two.txt`)));
+      await expectRefused("object_closure_incomplete");
+    }, 60_000);
+    test("a parent commit that is absent is object_closure_incomplete", async () => {
+      rmSync(looseFile(git(ws, "rev-parse", `${sha}~1`)));
+      await expectRefused("object_closure_incomplete");
+    }, 60_000);
+    test("a planted shallow file does not hide the absent parent of the approved commit from the remote", async () => {
+      rmSync(looseFile(git(ws, "rev-parse", `${sha}~1`)));
+      writeFileSync(join(ws, ".git", "shallow"), `${sha}\n`);
+      // The store is complete down to the recorded boundary; the remote, which lacks the parent, refuses it.
+      expect((await pushSealed()).ok).toBe(false);
+      expect(() => git(remote, "rev-parse", "--verify", "refs/heads/feat-x")).toThrow();
+    }, 60_000);
+    test("a tag object instead of a commit is commit_absent", async () => {
+      git(ws, "tag", "-a", "-m", "t", "v1");
+      expect(await pushSealed({ sha: git(ws, "rev-parse", "v1") })).toEqual({ ok: false, reason: "commit_absent" });
+    }, 60_000);
+    test("control: the same fixture without damage pushes", async () => {
+      expect(await pushSealed()).toEqual({ ok: true });
+    }, 60_000);
+  });
+
+  describe("AC2: a change while the copy runs", () => {
+    test("`.git` replaced by another repository: the original content is pushed, and nothing of the other", async () => {
+      const want = closureOf(ws, sha);
+      const other = join(fx.base, "other");
+      git(fx.base, "init", "-q", "-b", "main", other);
+      writeFileSync(join(other, "secret.txt"), "from the other repository");
+      git(other, "add", ".");
+      git(other, "commit", "-q", "-m", "other");
+      let done = false;
+      const beforeOpen = (what: string): void => {
+        if (what !== "objects" || done) return;
+        done = true;
+        renameSync(join(ws, ".git"), join(ws, ".git-old"));
+        cpSync(join(other, ".git"), join(ws, ".git"), { recursive: true });
+      };
+      expect(await pushSealed({ overrides: { beforeOpen } })).toEqual({ ok: true });
+      expect(done).toBe(true);
+      expect(idsOf(remote)).toEqual(want);
+    }, 60_000);
+
+    test.each([
+      ["objects", "objects"],
+      ["a two-digit directory", "loose"],
+      ["pack", "objects/pack"],
+    ])("%s replaced by a link to the same content is object_store_redirect", async (_n, which) => {
+      const what = which === "loose" ? `objects/${sha.slice(0, 2)}` : which;
+      let done = false;
+      const beforeOpen = (w: string): void => {
+        if (w !== what || done) return;
+        done = true;
+        const at = join(ws, ".git", what);
+        renameSync(at, join(ws, "moved"));
+        symlinkSync(join(ws, "moved"), at);
+      };
+      expect(await pushSealed({ overrides: { beforeOpen } })).toEqual({ ok: false, reason: "object_store_redirect" });
+      expect(done).toBe(true);
+      expect(h.mint).not.toHaveBeenCalled();
+    }, 60_000);
+  });
+
+  describe("AC5: what could be pushed before still pushes", () => {
+    const sharedBody = (): Buffer => Buffer.from(Array.from({ length: 4000 }, (_x, i) => `line ${i} ${(i * 7919) % 104729}\n`).join(""));
+
+    test("a shallow clone with new loose commits, while the remote moved ahead", async () => {
+      const origin = join(fx.base, "origin");
+      git(fx.base, "clone", "-q", ws, origin);
+      rmSync(ws, { recursive: true });
+      git(fx.base, "clone", "-q", "--depth", "1", `file://${origin}`, ws);
+      const boundary = git(ws, "rev-parse", "HEAD");
+      expect(existsSync(join(ws, ".git", "shallow"))).toBe(true);
+      sha = commit("three.txt");
+      writeFileSync(join(origin, "ahead.txt"), "ahead");
+      git(origin, "add", ".");
+      git(origin, "commit", "-q", "-m", "ahead");
+      const target = join(fx.base, "target.git");
+      git(fx.base, "clone", "-q", "--bare", origin, target);
+      expect(await pushSealed({ to: target })).toEqual({ ok: true });
+      expect(git(target, "rev-parse", "refs/heads/feat-x~1")).toBe(boundary);
+      git(target, "fsck", "--full", "--strict");
+    }, 60_000);
+
+    test("a shallow file with a line that is not in the store does not stop the push", async () => {
+      writeFileSync(join(ws, ".git", "shallow"), `${"1".repeat(40)}\n`);
+      expect(await pushSealed()).toEqual({ ok: true });
+    }, 60_000);
+
+    test("a fully packed store with unreachable leftovers sends only the approved commit's objects", async () => {
+      const want = closureOf(ws, sha);
+      git(ws, "checkout", "-q", "-b", "left");
+      commit("leftover.txt");
+      git(ws, "checkout", "-q", "main");
+      git(ws, "branch", "-q", "-D", "left");
+      git(ws, "repack", "-q", "-a", "-d", "-k");
+      expect(await pushSealed()).toEqual({ ok: true });
+      expect(idsOf(remote)).toEqual(want);
+    }, 60_000);
+
+    test.each(["objects/pack", "objects/*", "objects/pack again"])(
+      "a repack at %s, also when no ref points to the approved commit",
+      async (point) => {
+        git(ws, "checkout", "-q", "--detach", `${sha}~1`);
+        git(ws, "branch", "-q", "-D", "main");
+        writeFileSync(join(ws, "x.txt"), "x");
+        git(ws, "add", ".");
+        git(ws, "commit", "-q", "-m", "elsewhere");
+        let done = false;
+        const beforeOpen = (w: string): void => {
+          if (w !== point || done) return;
+          done = true;
+          git(ws, "repack", "-q", "-A", "-d");
+          // What `-A` left out of the pack stays loose; the loose copies of what it packed go, as a gc would do.
+          git(ws, "prune-packed", "-q");
+        };
+        expect(await pushSealed({ overrides: { beforeOpen } })).toEqual({ ok: true });
+        expect(done).toBe(true);
+        expect(git(remote, "rev-parse", "refs/heads/feat-x")).toBe(sha);
+        git(remote, "fsck", "--full", "--strict");
+      },
+      60_000,
+    );
+
+    test("a store whose objects are deltas imports at the normal memory limit and is refused at a small one", async () => {
+      const body = sharedBody();
+      commit("big.txt", body);
+      sha = commit("big.txt", Buffer.concat([body, Buffer.from("one more line\n")]));
+      git(ws, "repack", "-q", "-a", "-d", "-f", "--depth=10", "--window=10");
+      expect(await pushSealed({ overrides: { limits: { childDataBytes: 1024 * 1024 } } })).toMatchObject({ ok: false, reason: "object_import_failed" });
+      expect(await pushSealed()).toEqual({ ok: true });
+    }, 60_000);
+  });
+
+  test("AC8: after success and after a refusal no descriptor into the fixture stays open", async () => {
+    expect(await pushSealed()).toEqual({ ok: true });
+    rmSync(looseFile(git(ws, "rev-parse", `${sha}:two.txt`)));
+    expect((await pushSealed()).ok).toBe(false);
+    expect(await openDescriptorsUnder(fx.base)).toEqual([]);
+    expect(readdirSync(fx.pushRoot)).toEqual([]);
+  }, 60_000);
+
+  test("the children of the preparation really run under the memory limit", async () => {
+    const seen: string[] = [];
+    const { spawn } = await import("node:child_process");
+    const probe = await new Promise<string>((resolve, reject) => {
+      execFile("/usr/bin/prlimit", ["--data=536870912", "sh", "-c", "cat /proc/self/limits"], (e, out) => (e ? reject(e) : resolve(out)));
+    });
+    expect(probe).toMatch(/Max data size\s+536870912\s+536870912/);
+    const spy = ((cmd: string, args: readonly string[], o: object) => {
+      seen.push(`${cmd} ${args[0]} ${args[1]}`);
+      return spawn(cmd, args as string[], o);
+    }) as never;
+    expect(await pushSealed({ overrides: { spawn: spy } })).toEqual({ ok: true });
+    expect(new Set(seen)).toEqual(new Set(["/usr/bin/prlimit --data=536870912 git"]));
+  }, 60_000);
+});

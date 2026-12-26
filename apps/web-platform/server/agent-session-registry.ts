@@ -30,6 +30,7 @@
 import type { AgentSession } from "./review-gate";
 import { SessionAbortError, type AbortKind } from "./abort-classifier";
 import { reportSilentFallback } from "./observability";
+import { endApprovedPushRuns, type ApprovedPushEndedBy } from "./approved-push-runs";
 
 // Anchor process-local maps on globalThis via Symbol.for so the custom server
 // bundle (`dist/server/index.cjs`) and Next.js App Router bundle (`.next/server/**`)
@@ -310,8 +311,9 @@ export function abortSession(
   return aborted;
 }
 
-/** Abort every session for a user. Called during account deletion. */
+/** Abort every session for a user. Called during account deletion. Also ends the user's approved pushes that have not started. */
 export function abortAllUserSessions(userId: string): void {
+  endApprovedPushRuns({ userId }, { endedBy: "account_erased" });
   const prefix = `${userId}:`;
   for (const [key, session] of activeSessions) {
     if (key.startsWith(prefix)) {
@@ -444,6 +446,8 @@ export function abortAllWorkspaceMemberSessions(
   workspaceId: string,
   userId: string,
 ): void {
+  // Before the early return: a run is matched on user AND workspace, whatever the user's connection is bound to by now (#14597).
+  endApprovedPushRuns({ userId, workspaceId }, { endedBy: "member_change" });
   if (userWorkspaces.get(userId) !== workspaceId) return;
   const prefix = `${userId}:`;
   for (const [key, session] of activeSessions) {
@@ -467,7 +471,11 @@ export function abortAllWorkspaceMemberSessions(
  * sibling function's binding semantics. Reuses the `workspace_membership_revoked`
  * abort kind (the client-observable effect — an interrupted turn — is identical).
  */
-export function abortAllSessionsForWorkspace(workspaceId: string): void {
+export function abortAllSessionsForWorkspace(
+  workspaceId: string,
+  endedBy: Extract<ApprovedPushEndedBy, "repo_disconnected" | "workspace_erased"> = "repo_disconnected",
+): void {
+  endApprovedPushRuns({ workspaceId }, { endedBy });
   for (const [key, session] of activeSessions) {
     const sessionUserId = key.split(":")[0];
     if (userWorkspaces.get(sessionUserId) === workspaceId) {
