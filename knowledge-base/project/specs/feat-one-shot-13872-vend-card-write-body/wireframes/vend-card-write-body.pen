@@ -9,7 +9,7 @@
       "name": "A Vend card write body - pull request, Owner pending, chat",
       "clip": true,
       "width": 1360,
-      "height": 1561,
+      "height": 1582,
       "fill": "#0A0A0A",
       "children": [
         {
@@ -733,19 +733,6 @@
                               "children": [
                                 {
                                   "type": "text",
-                                  "id": "qXEaD",
-                                  "name": "fingerprint helper",
-                                  "fill": "#A3A3A3",
-                                  "textGrowth": "fixed-width",
-                                  "width": "fill_container",
-                                  "content": "Shown in full below. Your approval covers only a body with this fingerprint:",
-                                  "lineHeight": 1.45,
-                                  "fontFamily": "Inter",
-                                  "fontSize": 13,
-                                  "fontWeight": "normal"
-                                },
-                                {
-                                  "type": "text",
                                   "id": "q8KJ2",
                                   "name": "sha256 line 1",
                                   "fill": "#F5F5F5",
@@ -767,6 +754,19 @@
                                   "content": "        3ed011aefb9dd46d586afc2c28ac83e7",
                                   "lineHeight": 1.45,
                                   "fontFamily": "JetBrains Mono",
+                                  "fontSize": 12.5,
+                                  "fontWeight": "normal"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "qXEaD",
+                                  "name": "fingerprint helper",
+                                  "fill": "#8A8A8A",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "An approval covers only a body with the fingerprint above.",
+                                  "lineHeight": 1.45,
+                                  "fontFamily": "Inter",
                                   "fontSize": 12.5,
                                   "fontWeight": "normal"
                                 },
@@ -824,6 +824,19 @@
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
                               "content": "Written by your agent and shown as plain text. A hidden character appears as a code such as <U+200B>. Anyone who can open this repository on GitHub can read what is posted there.",
+                              "lineHeight": 1.45,
+                              "fontFamily": "Inter",
+                              "fontSize": 12.5,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "KziYM",
+                              "name": "Pull request scope note",
+                              "fill": "#A3A3A3",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "This approval covers opening the pull request only. It does not review the changes on the branch, and the branch can still change.",
                               "lineHeight": 1.45,
                               "fontFamily": "Inter",
                               "fontSize": 12.5,
@@ -1061,7 +1074,7 @@
                                   "fill": "#F5F5F5",
                                   "textGrowth": "fixed-width",
                                   "width": "fill_container",
-                                  "content": "yes",
+                                  "content": "Yes",
                                   "lineHeight": 1.45,
                                   "fontFamily": "Inter",
                                   "fontSize": 14,
@@ -1201,34 +1214,6 @@
                                       "fontFamily": "Inter",
                                       "fontSize": 14,
                                       "fontWeight": "normal"
-                                    },
-                                    {
-                                      "type": "rectangle",
-                                      "id": "v8eL6w",
-                                      "x": 1,
-                                      "y": 248,
-                                      "name": "Fade: more text below",
-                                      "fill": {
-                                        "type": "gradient",
-                                        "gradientType": "linear",
-                                        "enabled": true,
-                                        "rotation": 180,
-                                        "size": {
-                                          "height": 1
-                                        },
-                                        "colors": [
-                                          {
-                                            "color": "#15151500",
-                                            "position": 0
-                                          },
-                                          {
-                                            "color": "#151515E6",
-                                            "position": 1
-                                          }
-                                        ]
-                                      },
-                                      "width": 678,
-                                      "height": 39
                                     },
                                     {
                                       "type": "rectangle",
@@ -1540,7 +1525,7 @@
                   "fill": "#A3A3A3",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "At most 288 px high (18rem). The last visible line is cut, a fade covers the lower edge, and the scrollbar is always drawn.",
+                  "content": "At most 288 px high (18rem). The last visible line is cut and the scrollbar is always drawn.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 13,
@@ -1622,7 +1607,7 @@
                   "fill": "#A3A3A3",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Same row, same hash and same footnote. Only the helper text above the hash is new.",
+                  "content": "Same row, same hash and same footnote. Only the helper text under the hash is new.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 13,
@@ -1642,7 +1627,7 @@
       "name": "B Vend card write body - long comment, landing page",
       "clip": true,
       "width": 1112,
-      "height": 1419,
+      "height": 1399,
       "fill": "#0A0A0A",
       "children": [
         {
@@ -2244,19 +2229,6 @@
                           "children": [
                             {
                               "type": "text",
-                              "id": "h2QYG",
-                              "name": "fingerprint helper",
-                              "fill": "#A3A3A3",
-                              "textGrowth": "fixed-width",
-                              "width": "fill_container",
-                              "content": "Shown in full below. Your approval covers only a body with this fingerprint:",
-                              "lineHeight": 1.45,
-                              "fontFamily": "Inter",
-                              "fontSize": 13,
-                              "fontWeight": "normal"
-                            },
-                            {
-                              "type": "text",
                               "id": "aMq8f",
                               "name": "sha256 line 1",
                               "fill": "#F5F5F5",
@@ -2278,6 +2250,19 @@
                               "content": "        71e6a9043fd28bc5106e7d93b4f8a21c",
                               "lineHeight": 1.45,
                               "fontFamily": "JetBrains Mono",
+                              "fontSize": 12.5,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "h2QYG",
+                              "name": "fingerprint helper",
+                              "fill": "#8A8A8A",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "An approval covers only a body with the fingerprint above.",
+                              "lineHeight": 1.45,
+                              "fontFamily": "Inter",
                               "fontSize": 12.5,
                               "fontWeight": "normal"
                             },
@@ -2412,34 +2397,6 @@
                                   "fontFamily": "Inter",
                                   "fontSize": 14,
                                   "fontWeight": "normal"
-                                },
-                                {
-                                  "type": "rectangle",
-                                  "id": "SZSkX",
-                                  "x": 1,
-                                  "y": 248,
-                                  "name": "Fade: more text below",
-                                  "fill": {
-                                    "type": "gradient",
-                                    "gradientType": "linear",
-                                    "enabled": true,
-                                    "rotation": 180,
-                                    "size": {
-                                      "height": 1
-                                    },
-                                    "colors": [
-                                      {
-                                        "color": "#15151500",
-                                        "position": 0
-                                      },
-                                      {
-                                        "color": "#151515E6",
-                                        "position": 1
-                                      }
-                                    ]
-                                  },
-                                  "width": 430,
-                                  "height": 39
                                 },
                                 {
                                   "type": "rectangle",
@@ -2807,7 +2764,7 @@
       "name": "C Vend card write body - hidden characters shown",
       "clip": true,
       "width": 1360,
-      "height": 1253,
+      "height": 1252,
       "fill": "#0A0A0A",
       "children": [
         {
@@ -3531,19 +3488,6 @@
                               "children": [
                                 {
                                   "type": "text",
-                                  "id": "RjTnS",
-                                  "name": "fingerprint helper",
-                                  "fill": "#A3A3A3",
-                                  "textGrowth": "fixed-width",
-                                  "width": "fill_container",
-                                  "content": "Shown in full below. Your approval covers only a body with this fingerprint:",
-                                  "lineHeight": 1.45,
-                                  "fontFamily": "Inter",
-                                  "fontSize": 13,
-                                  "fontWeight": "normal"
-                                },
-                                {
-                                  "type": "text",
                                   "id": "aKEiX",
                                   "name": "sha256 line 1",
                                   "fill": "#F5F5F5",
@@ -3565,6 +3509,19 @@
                                   "content": "        f7ba4af238ec64d3f06656c930b88890",
                                   "lineHeight": 1.45,
                                   "fontFamily": "JetBrains Mono",
+                                  "fontSize": 12.5,
+                                  "fontWeight": "normal"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "RjTnS",
+                                  "name": "fingerprint helper",
+                                  "fill": "#8A8A8A",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "An approval covers only a body with the fingerprint above.",
+                                  "lineHeight": 1.45,
+                                  "fontFamily": "Inter",
                                   "fontSize": 12.5,
                                   "fontWeight": "normal"
                                 },
@@ -3989,7 +3946,7 @@
                   "fill": "#A3A3A3",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "The box shrinks to fit: no fade and no scrollbar. The size line stays.",
+                  "content": "The box shrinks to fit, with no scrollbar. The size line stays.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 13,
@@ -4623,19 +4580,6 @@
                               "children": [
                                 {
                                   "type": "text",
-                                  "id": "dS9d0",
-                                  "name": "fingerprint helper",
-                                  "fill": "#A3A3A3",
-                                  "textGrowth": "fixed-width",
-                                  "width": "fill_container",
-                                  "content": "Shown in full below. Your approval covers only a body with this fingerprint:",
-                                  "lineHeight": 1.45,
-                                  "fontFamily": "Inter",
-                                  "fontSize": 13,
-                                  "fontWeight": "normal"
-                                },
-                                {
-                                  "type": "text",
                                   "id": "WLYfE",
                                   "name": "sha256 line 1",
                                   "fill": "#F5F5F5",
@@ -4657,6 +4601,19 @@
                                   "content": "        c53a850f3beaf57b96caa127f8f47048",
                                   "lineHeight": 1.45,
                                   "fontFamily": "JetBrains Mono",
+                                  "fontSize": 12.5,
+                                  "fontWeight": "normal"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "dS9d0",
+                                  "name": "fingerprint helper",
+                                  "fill": "#8A8A8A",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "An approval covers only a body with the fingerprint above.",
+                                  "lineHeight": 1.45,
+                                  "fontFamily": "Inter",
                                   "fontSize": 12.5,
                                   "fontWeight": "normal"
                                 },
@@ -4714,6 +4671,19 @@
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
                               "content": "Written by your agent and shown as plain text. A hidden character appears as a code such as <U+200B>. Anyone who can open this repository on GitHub can read what is posted there.",
+                              "lineHeight": 1.45,
+                              "fontFamily": "Inter",
+                              "fontSize": 12.5,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "t9JXy",
+                              "name": "Pull request scope note",
+                              "fill": "#A3A3A3",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "This approval covers opening the pull request only. It does not review the changes on the branch, and the branch can still change.",
                               "lineHeight": 1.45,
                               "fontFamily": "Inter",
                               "fontSize": 12.5,
@@ -5808,19 +5778,6 @@
                               "children": [
                                 {
                                   "type": "text",
-                                  "id": "j4nYrY",
-                                  "name": "fingerprint helper",
-                                  "fill": "#A3A3A3",
-                                  "textGrowth": "fixed-width",
-                                  "width": "fill_container",
-                                  "content": "Shown in full below. Your approval covers only a body with this fingerprint:",
-                                  "lineHeight": 1.45,
-                                  "fontFamily": "Inter",
-                                  "fontSize": 13,
-                                  "fontWeight": "normal"
-                                },
-                                {
-                                  "type": "text",
                                   "id": "tS7yb",
                                   "name": "sha256 line 1",
                                   "fill": "#F5F5F5",
@@ -5842,6 +5799,19 @@
                                   "content": "        571c95224218621eaecdbbdacf648621",
                                   "lineHeight": 1.45,
                                   "fontFamily": "JetBrains Mono",
+                                  "fontSize": 12.5,
+                                  "fontWeight": "normal"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "j4nYrY",
+                                  "name": "fingerprint helper",
+                                  "fill": "#8A8A8A",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "An approval covers only a body with the fingerprint above.",
+                                  "lineHeight": 1.45,
+                                  "fontFamily": "Inter",
                                   "fontSize": 12.5,
                                   "fontWeight": "normal"
                                 },
@@ -5899,6 +5869,19 @@
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
                               "content": "Written by your agent and shown as plain text. A hidden character appears as a code such as <U+200B>. Anyone who can open this repository on GitHub can read what is posted there.",
+                              "lineHeight": 1.45,
+                              "fontFamily": "Inter",
+                              "fontSize": 12.5,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "l7sUt",
+                              "name": "Pull request scope note",
+                              "fill": "#A3A3A3",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "This approval covers opening the pull request only. It does not review the changes on the branch, and the branch can still change.",
                               "lineHeight": 1.45,
                               "fontFamily": "Inter",
                               "fontSize": 12.5,
@@ -6993,19 +6976,6 @@
                               "children": [
                                 {
                                   "type": "text",
-                                  "id": "QfoLH",
-                                  "name": "fingerprint helper",
-                                  "fill": "#A3A3A3",
-                                  "textGrowth": "fixed-width",
-                                  "width": "fill_container",
-                                  "content": "Shown in full below. Your approval covers only a body with this fingerprint:",
-                                  "lineHeight": 1.45,
-                                  "fontFamily": "Inter",
-                                  "fontSize": 13,
-                                  "fontWeight": "normal"
-                                },
-                                {
-                                  "type": "text",
                                   "id": "Gyyzj",
                                   "name": "sha256 line 1",
                                   "fill": "#F5F5F5",
@@ -7027,6 +6997,19 @@
                                   "content": "        49c38ecabc67ec61395daff59a7b04ac",
                                   "lineHeight": 1.45,
                                   "fontFamily": "JetBrains Mono",
+                                  "fontSize": 12.5,
+                                  "fontWeight": "normal"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "QfoLH",
+                                  "name": "fingerprint helper",
+                                  "fill": "#8A8A8A",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "An approval covers only a body with the fingerprint above.",
+                                  "lineHeight": 1.45,
+                                  "fontFamily": "Inter",
                                   "fontSize": 12.5,
                                   "fontWeight": "normal"
                                 },
@@ -7084,6 +7067,19 @@
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
                               "content": "Written by your agent and shown as plain text. A hidden character appears as a code such as <U+200B>. Anyone who can open this repository on GitHub can read what is posted there.",
+                              "lineHeight": 1.45,
+                              "fontFamily": "Inter",
+                              "fontSize": 12.5,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "z70MD",
+                              "name": "Pull request scope note",
+                              "fill": "#A3A3A3",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "This approval covers opening the pull request only. It does not review the changes on the branch, and the branch can still change.",
                               "lineHeight": 1.45,
                               "fontFamily": "Inter",
                               "fontSize": 12.5,
@@ -8250,19 +8246,6 @@
                               "children": [
                                 {
                                   "type": "text",
-                                  "id": "b7bwN",
-                                  "name": "fingerprint helper",
-                                  "fill": "#A3A3A3",
-                                  "textGrowth": "fixed-width",
-                                  "width": "fill_container",
-                                  "content": "Shown in full below. Your approval covers only a body with this fingerprint:",
-                                  "lineHeight": 1.45,
-                                  "fontFamily": "Inter",
-                                  "fontSize": 13,
-                                  "fontWeight": "normal"
-                                },
-                                {
-                                  "type": "text",
                                   "id": "Nkn8A",
                                   "name": "sha256",
                                   "fill": "#F5F5F5",
@@ -8298,6 +8281,19 @@
                                   "lineHeight": 1.45,
                                   "fontFamily": "JetBrains Mono",
                                   "fontSize": 12,
+                                  "fontWeight": "normal"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "b7bwN",
+                                  "name": "fingerprint helper",
+                                  "fill": "#8A8A8A",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "An approval covers only a body with the fingerprint above.",
+                                  "lineHeight": 1.45,
+                                  "fontFamily": "Inter",
+                                  "fontSize": 12.5,
                                   "fontWeight": "normal"
                                 },
                                 {
@@ -8354,6 +8350,19 @@
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
                               "content": "Written by your agent and shown as plain text. A hidden character appears as a code such as <U+200B>. Anyone who can open this repository on GitHub can read what is posted there.",
+                              "lineHeight": 1.45,
+                              "fontFamily": "Inter",
+                              "fontSize": 12.5,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "hmMSU",
+                              "name": "Pull request scope note",
+                              "fill": "#A3A3A3",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "This approval covers opening the pull request only. It does not review the changes on the branch, and the branch can still change.",
                               "lineHeight": 1.45,
                               "fontFamily": "Inter",
                               "fontSize": 12.5,
@@ -8571,7 +8580,7 @@
                                   "fill": "#F5F5F5",
                                   "textGrowth": "fixed-width",
                                   "width": "fill_container",
-                                  "content": "yes",
+                                  "content": "Yes",
                                   "lineHeight": 1.45,
                                   "fontFamily": "Inter",
                                   "fontSize": 14,
@@ -8701,34 +8710,6 @@
                                       "fontFamily": "Inter",
                                       "fontSize": 14,
                                       "fontWeight": "normal"
-                                    },
-                                    {
-                                      "type": "rectangle",
-                                      "id": "WL35F",
-                                      "x": 1,
-                                      "y": 248,
-                                      "name": "Fade: more text below",
-                                      "fill": {
-                                        "type": "gradient",
-                                        "gradientType": "linear",
-                                        "enabled": true,
-                                        "rotation": 180,
-                                        "size": {
-                                          "height": 1
-                                        },
-                                        "colors": [
-                                          {
-                                            "color": "#15151500",
-                                            "position": 0
-                                          },
-                                          {
-                                            "color": "#151515E6",
-                                            "position": 1
-                                          }
-                                        ]
-                                      },
-                                      "width": 284,
-                                      "height": 39
                                     },
                                     {
                                       "type": "rectangle",
@@ -8908,7 +8889,7 @@
       "name": "F Vend card write body - requester who is not an Owner",
       "clip": true,
       "width": 1360,
-      "height": 1479,
+      "height": 1500,
       "fill": "#0A0A0A",
       "children": [
         {
@@ -9557,19 +9538,6 @@
                               "children": [
                                 {
                                   "type": "text",
-                                  "id": "j7bejA",
-                                  "name": "fingerprint helper",
-                                  "fill": "#A3A3A3",
-                                  "textGrowth": "fixed-width",
-                                  "width": "fill_container",
-                                  "content": "Shown in full below. Your approval covers only a body with this fingerprint:",
-                                  "lineHeight": 1.45,
-                                  "fontFamily": "Inter",
-                                  "fontSize": 13,
-                                  "fontWeight": "normal"
-                                },
-                                {
-                                  "type": "text",
                                   "id": "QGsiu",
                                   "name": "sha256 line 1",
                                   "fill": "#F5F5F5",
@@ -9591,6 +9559,19 @@
                                   "content": "        3ed011aefb9dd46d586afc2c28ac83e7",
                                   "lineHeight": 1.45,
                                   "fontFamily": "JetBrains Mono",
+                                  "fontSize": 12.5,
+                                  "fontWeight": "normal"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "j7bejA",
+                                  "name": "fingerprint helper",
+                                  "fill": "#8A8A8A",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "An approval covers only a body with the fingerprint above.",
+                                  "lineHeight": 1.45,
+                                  "fontFamily": "Inter",
                                   "fontSize": 12.5,
                                   "fontWeight": "normal"
                                 },
@@ -9648,6 +9629,19 @@
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
                               "content": "Written by your agent and shown as plain text. A hidden character appears as a code such as <U+200B>. Anyone who can open this repository on GitHub can read what is posted there.",
+                              "lineHeight": 1.45,
+                              "fontFamily": "Inter",
+                              "fontSize": 12.5,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "KLUy5",
+                              "name": "Pull request scope note",
+                              "fill": "#A3A3A3",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "This approval covers opening the pull request only. It does not review the changes on the branch, and the branch can still change.",
                               "lineHeight": 1.45,
                               "fontFamily": "Inter",
                               "fontSize": 12.5,
@@ -9885,7 +9879,7 @@
                                   "fill": "#F5F5F5",
                                   "textGrowth": "fixed-width",
                                   "width": "fill_container",
-                                  "content": "yes",
+                                  "content": "Yes",
                                   "lineHeight": 1.45,
                                   "fontFamily": "Inter",
                                   "fontSize": 14,
@@ -10025,34 +10019,6 @@
                                       "fontFamily": "Inter",
                                       "fontSize": 14,
                                       "fontWeight": "normal"
-                                    },
-                                    {
-                                      "type": "rectangle",
-                                      "id": "fEHqi",
-                                      "x": 1,
-                                      "y": 248,
-                                      "name": "Fade: more text below",
-                                      "fill": {
-                                        "type": "gradient",
-                                        "gradientType": "linear",
-                                        "enabled": true,
-                                        "rotation": 180,
-                                        "size": {
-                                          "height": 1
-                                        },
-                                        "colors": [
-                                          {
-                                            "color": "#15151500",
-                                            "position": 0
-                                          },
-                                          {
-                                            "color": "#151515E6",
-                                            "position": 1
-                                          }
-                                        ]
-                                      },
-                                      "width": 678,
-                                      "height": 39
                                     },
                                     {
                                       "type": "rectangle",
@@ -10280,6 +10246,722 @@
                   "fontFamily": "Inter",
                   "fontSize": 13,
                   "fontWeight": "normal"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "b6Nbd",
+      "x": 8246,
+      "y": 0,
+      "name": "G Vend card write body - comment, content missing, Deny only",
+      "clip": true,
+      "width": 720,
+      "fill": "#0A0A0A",
+      "padding": 40,
+      "children": [
+        {
+          "type": "frame",
+          "id": "rB0mK",
+          "name": "Vend card",
+          "width": "fill_container",
+          "fill": "#C9A96214",
+          "cornerRadius": 14,
+          "stroke": "#C9A962",
+          "strokeWidth": 2,
+          "layout": "vertical",
+          "gap": 14,
+          "padding": 22,
+          "children": [
+            {
+              "type": "frame",
+              "id": "hcYry",
+              "name": "Header",
+              "width": "fill_container",
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "xWOYL",
+                  "name": "Badge",
+                  "fill": "#C9A962",
+                  "cornerRadius": 6,
+                  "gap": 6,
+                  "padding": [
+                    4,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "JeaRu",
+                      "name": "Badge text",
+                      "fill": "#1A1612",
+                      "content": "APPROVAL NEEDED",
+                      "lineHeight": 1.45,
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "600",
+                      "letterSpacing": 1.8
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "BT8SG",
+                  "name": "Expiry",
+                  "fill": "#FBBF241F",
+                  "cornerRadius": 6,
+                  "stroke": "#FBBF2459",
+                  "strokeWidth": 1,
+                  "gap": 6,
+                  "padding": [
+                    3,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "WSP3t",
+                      "name": "icon timer",
+                      "width": 14,
+                      "height": 14,
+                      "icon": "timer",
+                      "library": "lucide",
+                      "fill": "#FBBF24"
+                    },
+                    {
+                      "type": "text",
+                      "id": "yBsme",
+                      "name": "Expiry text",
+                      "fill": "#FBBF24",
+                      "content": "Expires in 52m",
+                      "lineHeight": 1.45,
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "500"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "M7SO6",
+              "name": "Requester",
+              "fill": "#A3A3A3",
+              "content": "Requested by you",
+              "lineHeight": 1.45,
+              "fontFamily": "Inter",
+              "fontSize": 13.5,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "frame",
+              "id": "yWKW8",
+              "name": "Title",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 4,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "fdObh",
+                  "name": "Title line",
+                  "gap": 7,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "ioSBu",
+                      "name": "Create",
+                      "fill": "#F5F5F5",
+                      "content": "Create",
+                      "lineHeight": 1.45,
+                      "fontFamily": "Inter",
+                      "fontSize": 19,
+                      "fontWeight": "500"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "BaPF0",
+                      "name": "code",
+                      "fill": "#1E1E1E",
+                      "cornerRadius": 5,
+                      "padding": [
+                        1,
+                        6
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "CrXSz",
+                          "name": "path",
+                          "fill": "#F5F5F5",
+                          "content": "/repos/jikig-ai/soleur-site/issues/412/comments",
+                          "lineHeight": 1.45,
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 17,
+                          "fontWeight": "500"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "ZeXIX",
+                  "name": "Title line",
+                  "gap": 7,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "byJIL",
+                      "name": "in repository",
+                      "fill": "#F5F5F5",
+                      "content": "in jikig-ai/soleur-site",
+                      "lineHeight": 1.45,
+                      "fontFamily": "Inter",
+                      "fontSize": 19,
+                      "fontWeight": "500"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "h7R3eF",
+              "name": "Sub-line",
+              "fill": "#A3A3A3",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Your agent is asking to use the GitHub access you connected to Soleur once, for exactly what is shown below.",
+              "lineHeight": 1.45,
+              "fontFamily": "Inter",
+              "fontSize": 14,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "frame",
+              "id": "MOpjy",
+              "name": "Bound block",
+              "width": "fill_container",
+              "fill": "#0A0A0AB3",
+              "cornerRadius": 10,
+              "stroke": "#2A2A2A",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 16,
+              "padding": 18,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "O4Vci",
+                  "name": "Row Request",
+                  "width": "fill_container",
+                  "gap": 16,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "bbwyj",
+                      "name": "dt",
+                      "width": 132,
+                      "padding": [
+                        2,
+                        0,
+                        0,
+                        0
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "doPg5",
+                          "name": "label Request",
+                          "fill": "#8A8A8A",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "REQUEST",
+                          "lineHeight": 1.45,
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "500",
+                          "letterSpacing": 1.6
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "o3FS4",
+                      "name": "dd",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 4,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "pjKZa",
+                          "name": "method + path",
+                          "width": "fill_container",
+                          "gap": 8,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "ZtlmK",
+                              "name": "chip POST",
+                              "fill": "#1E1E1E",
+                              "cornerRadius": 5,
+                              "stroke": "#2A2A2A",
+                              "strokeWidth": 1,
+                              "padding": [
+                                2,
+                                8
+                              ],
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "V8wF1G",
+                                  "name": "POST",
+                                  "fill": "#C9A962",
+                                  "content": "POST",
+                                  "lineHeight": 1.45,
+                                  "fontFamily": "Inter",
+                                  "fontSize": 12,
+                                  "fontWeight": "600",
+                                  "letterSpacing": 1
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "QlVRe",
+                              "name": "path",
+                              "fill": "#F5F5F5",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "/repos/jikig-ai/soleur-site/issues/412/comments",
+                              "lineHeight": 1.45,
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 13.5,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "N8OIs",
+                          "name": "helper",
+                          "fill": "#8A8A8A",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "The action (method chip) and the GitHub address it changes, exactly as your agent will send them.",
+                          "lineHeight": 1.45,
+                          "fontFamily": "Inter",
+                          "fontSize": 12.5,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "text",
+                          "id": "QE0L7",
+                          "name": "helper",
+                          "fill": "#8A8A8A",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "POST creates something new: a pull request or a comment.",
+                          "lineHeight": 1.45,
+                          "fontFamily": "Inter",
+                          "fontSize": 12.5,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "yjdV6",
+                  "name": "Row Host",
+                  "width": "fill_container",
+                  "gap": 16,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "I5Kgh",
+                      "name": "dt",
+                      "width": 132,
+                      "padding": [
+                        2,
+                        0,
+                        0,
+                        0
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "INaak",
+                          "name": "label Host",
+                          "fill": "#8A8A8A",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "HOST",
+                          "lineHeight": 1.45,
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "500",
+                          "letterSpacing": 1.6
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "n5Mbp",
+                      "name": "dd",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "qakrm",
+                          "name": "host",
+                          "fill": "#F5F5F5",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "api.github.com",
+                          "lineHeight": 1.45,
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 13.5,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "od2wB",
+                  "name": "Row Repository",
+                  "width": "fill_container",
+                  "gap": 16,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "RsyVF",
+                      "name": "dt",
+                      "width": 132,
+                      "padding": [
+                        2,
+                        0,
+                        0,
+                        0
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "pfXBa",
+                          "name": "label Repository",
+                          "fill": "#8A8A8A",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "REPOSITORY",
+                          "lineHeight": 1.45,
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "500",
+                          "letterSpacing": 1.6
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "f6T6FB",
+                      "name": "dd",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "tb7oX",
+                          "name": "repository",
+                          "fill": "#F5F5F5",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "jikig-ai/soleur-site",
+                          "lineHeight": 1.45,
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 13.5,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "EapjZ",
+                  "name": "Row Query",
+                  "width": "fill_container",
+                  "gap": 16,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "HVwB1",
+                      "name": "dt",
+                      "width": 132,
+                      "padding": [
+                        2,
+                        0,
+                        0,
+                        0
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "U3X7VB",
+                          "name": "label Query",
+                          "fill": "#8A8A8A",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "QUERY",
+                          "lineHeight": 1.45,
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "500",
+                          "letterSpacing": 1.6
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "JJSqq",
+                      "name": "dd",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "CX3P3",
+                          "name": "query",
+                          "fill": "#F5F5F5",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "none",
+                          "lineHeight": 1.45,
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 13.5,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "text",
+                          "id": "I0b8K",
+                          "name": "helper",
+                          "fill": "#8A8A8A",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Extra details added to the address.",
+                          "lineHeight": 1.45,
+                          "fontFamily": "Inter",
+                          "fontSize": 12.5,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "KfVqT",
+                  "name": "Row Body",
+                  "width": "fill_container",
+                  "gap": 16,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "Gmy9B",
+                      "name": "dt",
+                      "width": 132,
+                      "padding": [
+                        2,
+                        0,
+                        0,
+                        0
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "T3GfIE",
+                          "name": "label Body",
+                          "fill": "#8A8A8A",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "BODY",
+                          "lineHeight": 1.45,
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "500",
+                          "letterSpacing": 1.6
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "Q2OlqD",
+                      "name": "dd",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "S1scr",
+                          "name": "sha256 line 1",
+                          "fill": "#F5F5F5",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "sha256  0d6f04511eb497f087067a1916ca4a6c",
+                          "lineHeight": 1.45,
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 12.5,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "text",
+                          "id": "C7WBJU",
+                          "name": "sha256 line 2",
+                          "fill": "#F5F5F5",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "        f7ba4af238ec64d3f06656c930b88890",
+                          "lineHeight": 1.45,
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 12.5,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "text",
+                          "id": "rnJTc",
+                          "name": "fingerprint helper",
+                          "fill": "#8A8A8A",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "An approval covers only a body with the fingerprint above.",
+                          "lineHeight": 1.45,
+                          "fontFamily": "Inter",
+                          "fontSize": 12.5,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "text",
+                          "id": "msmet",
+                          "name": "helper",
+                          "fill": "#8A8A8A",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "A different body needs a new approval.",
+                          "lineHeight": 1.45,
+                          "fontFamily": "Inter",
+                          "fontSize": 12.5,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "rectangle",
+                  "id": "uJoh1",
+                  "name": "Divider",
+                  "fill": "#2A2A2A",
+                  "width": "fill_container",
+                  "height": 1
+                },
+                {
+                  "type": "frame",
+                  "id": "U0Qcj",
+                  "name": "Content missing",
+                  "width": "fill_container",
+                  "gap": 10,
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "IO8zE",
+                      "name": "icon warning",
+                      "width": 16,
+                      "height": 16,
+                      "icon": "triangle-alert",
+                      "library": "lucide",
+                      "fill": "#FBBF24"
+                    },
+                    {
+                      "type": "text",
+                      "id": "qxCuD",
+                      "name": "Content missing text",
+                      "fill": "#F5F5F5",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "This card can't show what your agent asked to post, so it can't be approved here. Reload to try again. If this message stays, let the request expire and ask your agent again.",
+                      "lineHeight": 1.45,
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "Ukupj",
+              "name": "Actions (chat)",
+              "width": "fill_container",
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "Ozybq",
+                  "name": "Buttons",
+                  "gap": 12,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "DBGdo",
+                      "name": "Button Deny",
+                      "fill": "#0A0A0A",
+                      "cornerRadius": 8,
+                      "stroke": "#2A2A2A",
+                      "strokeWidth": 1,
+                      "padding": [
+                        10,
+                        20
+                      ],
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "vtacX",
+                          "name": "label",
+                          "fill": "#F5F5F5",
+                          "content": "Deny",
+                          "lineHeight": 1.45,
+                          "fontFamily": "Inter",
+                          "fontSize": 15,
+                          "fontWeight": "500"
+                        }
+                      ]
+                    }
+                  ]
                 }
               ]
             }
