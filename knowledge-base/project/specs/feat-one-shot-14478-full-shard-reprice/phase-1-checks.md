@@ -90,6 +90,31 @@ template, a row whose subshell dies, rows sharing one fixture, a half that is ki
 leaves a malformed count, a census that dies before its verdict, and a harmless mutant (reported as
 survived). Turning off the backslash check of `--scan-down` was green at first; the added row makes it red.
 
+## Second trial dispatch
+
+Run 51963697314, commit `a930b9c2a8`, all 15 legs green. Not part of the pricing window. This run's
+runners were about 5% slower than the median of eleven runs.
+
+| Suite | Trial 1 | Trial 2 |
+|---|---|---|
+| jump-flip-preflight | 638 s | 254 s |
+| bastion-host-replace-workflow | 234 s | 87 s |
+| sync-pr-behind | 199 s | 84 s |
+| operator-9321-stages | 113 s | 52 s |
+| dev-ledger-parity | 50 s | 29 s |
+| lint-legal-registers-unit | 10.6 s | 3.4 s |
+| worktree-manager-bare-in-dotgit-layout | 10.1 s | 6.5 s |
+
+Heavy: legs 254 to 310 s, spread 55 s. Light: legs 1359 to 1422 s, spread 63 s.
+
+Refused on this single run: `r2-state-move` and `lint-encryption-posture` (both listed), plus
+`admin-merge-ready-wiring`, `operator-agent-runnable`, `orphan-process-reaper-mutations` and
+`cf-account-migration-scope`. The first two of those four have eleven-run medians of 21 s and 19 s,
+under their lines of 26 s and 25 s, so a five-run median does not refuse them. The last two stepped up
+four runs ago and sit within 10% of their lines, as does `cloudflare-readonly` (median 394 s, line
+433 s), so these three are made faster before S. The fast tier was over on
+`lint-supabase-deprecated-endpoints-unit` (10.3 s) and the census total was 475 s against 450 s.
+
 ## One-off proofs
 
 Each ran in a scratch clone.
