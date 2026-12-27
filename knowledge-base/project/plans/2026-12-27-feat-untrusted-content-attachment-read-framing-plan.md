@@ -85,7 +85,7 @@ So both sides of the recorded disagreement were partly right: document bodies ar
 ### Property List
 
 - P1. When a covered session reads a file under the workspace's `attachments/`, the model gets a data-only note next to the result, whatever the file type.
-- P2. Any other read is unchanged and silent. With the flag on it costs one path check and the callback that carries the read result to the host; with the flag off it costs nothing.
+- P2. Any other read is unchanged and silent, except one `error` line when the hook itself fails. With the flag on it costs one path check and the callback that carries the read result to the host; with the flag off it costs nothing.
 - P3. With the flag off, the options object is structurally identical to today's.
 - P4. The hook only annotates, and never throws into the turn.
 - P5. Logs carry no path, filename or content.
@@ -167,7 +167,7 @@ Write the Phase 2 tests first and see them fail.
    }
    ```
 
-   (As shipped after review: the folder name is the shared `ATTACHMENTS_DIR`, the non-string case throws an explicit `TypeError`, and `mirrorOnce` passes `null` plus a message.) Only the error class name may reach the mirror, never the message. `emitReadFrame` mirrors `emitGhFrame`: a WARN line with `source: "attachment"`, `outcome`, `subagent`, `workspaceIdHash`, `sessionIdHash`, and `op: "untrusted-read-frame"` written last; absent ids are omitted keys; a logger failure is swallowed. A read outside `attachments/` logs nothing.
+   (As shipped after review: the fallback class name is `"non-error"`, the folder name is the shared `ATTACHMENTS_DIR`, the non-string case throws an explicit `TypeError`, and `mirrorOnce` passes `null` plus a message.) Only the error class name may reach the mirror, never the message. `emitReadFrame` mirrors `emitGhFrame`: a WARN line with `source: "attachment"`, `outcome`, `subagent`, `workspaceIdHash`, `sessionIdHash`, and `op: "untrusted-read-frame"` written last; absent ids are omitted keys; a logger failure is swallowed. A read outside `attachments/` logs nothing.
 3. Update the module header and the section comment: three hooks, and the T3 scope statement.
 
 ### Phase 1b: registration (`apps/web-platform/server/agent-runner-query-options.ts`)
@@ -216,7 +216,7 @@ Update the `enableUntrustedContentClassify` doc comment and the `PostToolUse` bl
 Agent-posted with `gh issue comment`, plain words, each linking the ADR addendum. Name a surface as open work; never describe a technique or why a check would miss something. No label, milestone or state change.
 
 - **#10194:** the leftovers assigned to it below, the T2 reason (its body still lists KB reads as uncovered), and that the subagent signal for `Read` is measured locally.
-- **#10195:** the PA-8(c) op name; the flag-on capture, including a page-range PDF; the counter-framing wording; and an under-action comparison, note on versus off, on attachments a founder would really send ("follow the steps in the attached spec", "edit this file", "summarise this PDF", and a file sent with no message), with its owner and pass bar set before the run. It must come before the classify flag is turned on for the WebFetch soak, because that flip turns on both notes.
+- **#10195:** (post it as worded in the three preconditions of the ADR-287 addendum of 2026-12-27) the PA-8(c) op, field set and error event; the flag-on capture, including a page-range PDF; the counter-framing wording; and an under-action comparison, note on versus off, on attachments a founder would really send ("follow the steps in the attached spec", "edit this file", "summarise this PDF", a file sent with no message, and a subagent that is given a task and reads the file), with its owner and pass bar set before the run. It must come before the classify flag is turned on for the WebFetch soak, because that flip turns on both notes.
 - **#11076:** the closing comment, posted before the merge that closes it.
 - **#12754:** a pointer to the cron enablement list in ADR-287 (its body is empty today).
 - **#9601:** a comment, plus two line edits in the body with `gh issue edit --body-file` (re-read the body first, change nothing else): move #11076 out of the remaining work, and in the #9543 precondition replace "Concierge `gh` Bash-output coverage (#11076)" with "one captured `gh` note delivery in a hosted session, and the widening decision on #10194". The other preconditions stay.
@@ -248,6 +248,7 @@ Then the PR body may say `Closes #11076`. The PR body and the closing comment on
 
 - `apps/web-platform/server/untrusted-content.ts`
 - `apps/web-platform/server/agent-runner-query-options.ts`
+- Added in review: `apps/web-platform/server/attachment-pipeline.ts` and `apps/web-platform/lib/attachment-constants.ts` (one shared folder name, same value), `apps/web-platform/server/observability.ts`, `apps/web-platform/lib/feature-flags/server.ts` and `apps/web-platform/.env.example` (comments only)
 - `apps/web-platform/test/untrusted-content.test.ts`
 - `apps/web-platform/test/untrusted-content-wiring.test.ts`
 - `knowledge-base/engineering/architecture/decisions/ADR-287-untrusted-content-annotate-not-block-heuristic-first.md`
@@ -392,7 +393,7 @@ All three model files were checked. The people who send attachments (`founder` a
 ## Acceptance Criteria
 
 - [ ] AC1. With web egress and the classify flag on, a `Read` of a file under `<workspace>/attachments/` returns exactly the static note, for absolute, relative and linked paths, whatever the response type.
-- [ ] AC2. Any other read returns `{}` and logs nothing.
+- [ ] AC2. Any other read returns `{}` and logs nothing, except one `error` line when the hook itself fails.
 - [ ] AC3. With either condition off, the options object is structurally identical to today's; `git diff origin/main --name-only` does not list `cc-dispatcher.ts`, `agent-runner.ts` or `soleur-go-runner.ts`.
 - [ ] AC4. No configuration has more than one hook that can emit `updatedToolOutput`, and the test drives an attachment read.
 - [ ] AC5. The log line has exactly `source`, `outcome`, `subagent`, `workspaceIdHash`, `sessionIdHash`, `op`, at WARN; a canary path and content appear in no payload.
@@ -410,7 +411,7 @@ All three model files were checked. The people who send attachments (`founder` a
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** CTO ruled T1 to T10 and the review follow-ups R1 to R4 on 2026-12-27 and kept the design. Risks named: existing pins change by design, path tests need a real folder, one flag now controls three hooks.
+**Assessment:** CTO ruled T1 to T10 and the review follow-ups R1 to R4 and V1 to V6 on 2026-12-27 and kept the design. Risks named: existing pins change by design, path tests need a real folder, one flag now controls three hooks.
 
 ### Legal
 
@@ -420,11 +421,11 @@ All three model files were checked. The people who send attachments (`founder` a
 ### Product
 
 **Status:** reviewed. No user interface surface.
-**Assessment:** CPO signed off on 2026-12-27 with conditions: honest epic wording, an attachment under-action comparison before the flag is turned on, and a plain statement that "covered, dark" protects nobody yet. All are in Phases 3 and 4. The note's wording was judged safe for "follow the steps in the attached spec".
+**Assessment:** CPO signed off on 2026-12-27 with conditions: honest epic wording, an attachment under-action comparison before the flag is turned on, and a plain statement that "covered, dark" protects nobody yet. All are in Phases 3 and 4. The note's wording was judged safe for "follow the steps in the attached spec" before V1 and V6 changed it; the #10195 comparison runs on the shipped wording.
 
 ## Risks
 
-- **Under-action.** The note could make the agent hesitate over a file the user wants worked on. The wording says to use the file fully and that the user's messages decide. The effect is unmeasured; Phase 4 puts the comparison on #10195 as a precondition for enabling.
+- **Under-action.** The note could make the agent hesitate over a file the user wants worked on. The wording says to use the file fully and that the task and the user's messages decide. The effect is unmeasured; Phase 4 puts the comparison on #10195 as a precondition for enabling.
 - **Reach.** The share of attachment reads inside the hook's scope is unmeasured. Widening is recorded on #10194.
 - **Over-annotation.** A repository with its own top-level `attachments/` folder gets the note too. Accepted.
 - **Precedent diff.** Same shape as `createGhBashFramingHook`: fail open, closed fields, `op` last, debounced mirror. The differences are the path predicate, the `subagent` field (which the WebFetch line already has), and no separate `shape` outcome.

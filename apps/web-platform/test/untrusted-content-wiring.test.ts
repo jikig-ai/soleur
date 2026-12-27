@@ -1,7 +1,7 @@
 // Registration matrix for the WebFetch untrusted-content hook (#4671, ADR-287): flag-state x
 // session-type, exact matcher string, single output rewriter, dispatcher forwarding.
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHmac } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -67,6 +67,11 @@ const minArgs = {
 const egress = { workspaceId: "w", token: "t", port: 1 };
 
 type Matcher = { matcher: string; hooks: Array<(i: unknown, id: string | undefined, o: { signal: AbortSignal }) => Promise<Record<string, unknown>>> };
+// One test stubs SOLEUR_PLUGIN_PATH; undo it even when an assertion fails.
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
 const postToolUse = (opts: unknown) => ((opts as { hooks: { PostToolUse: Matcher[] } }).hooks.PostToolUse);
 const webFetchEntries = (opts: unknown) => postToolUse(opts).filter((e) => e.matcher === "WebFetch");
 
@@ -463,13 +468,12 @@ describe("hosted PostToolUse hook census (Guard 1)", () => {
       { webEgress: egress, enableUntrustedContentClassify: true, enableUntrustedContentWrap: true, egressChainNoticeHook: notice },
     ];
     vi.stubEnv("SOLEUR_PLUGIN_PATH", join(__dirname, "../../../plugins/soleur"));
-    let driven = 0;
-    const sizes: number[] = [];
     for (const cfg of configs) {
       const rewriters: string[] = [];
       const readOutputs: unknown[] = [];
       const answered = new Set<unknown>();
-      for (const entry of postToolUse(buildAgentQueryOptions({ ...minArgs, ...cfg }))) {
+      const entries = postToolUse(buildAgentQueryOptions({ ...minArgs, ...cfg }));
+      for (const entry of entries) {
         for (const h of entry.hooks) {
           for (const input of [webFetchInput, ghInput, readInput, skillInput, phaseSkillInput, readOnlyGitInput]) {
             let out: Record<string, unknown>;
@@ -478,7 +482,6 @@ describe("hosted PostToolUse hook census (Guard 1)", () => {
             } catch {
               out = { THREW: true }; // a throwing hook is a finding, never "not a rewriter"
             }
-            driven++;
             expect(out, `${entry.matcher} hook threw`).not.toHaveProperty("THREW");
             const s = JSON.stringify(out);
             if (s !== "{}") answered.add(h);
@@ -490,12 +493,11 @@ describe("hosted PostToolUse hook census (Guard 1)", () => {
       }
       expect(rewriters).toEqual(["WebFetch"]);
       expect(readOutputs).toEqual([ATTACHMENT_NOTE]); // the attachment read really drove the Read hook
-      sizes.push(answered.size);
+      // Every hook answered at least one input, except the git-lock hook (it only logs) and the chain
+      // notice (it needs a live chain; its own suite covers its output).
+      const all = entries.flatMap((e) => e.hooks);
+      expect(all.filter((h) => !answered.has(h))).toEqual([all[0], ...("egressChainNoticeHook" in cfg ? [notice] : [])]);
     }
-    vi.unstubAllEnvs();
-    // WebFetch, gh note, Read note and worktree hint; plus both Skill hooks where they are registered.
-    expect(sizes).toEqual([4, 6, 4]);
-    expect(driven).toBeGreaterThanOrEqual(3 * 6 * 4);
   });
 
   it("same input, both Bash entries: the framing hook adds the note and the git-lock hook adds nothing (no duplicated output)", async () => {

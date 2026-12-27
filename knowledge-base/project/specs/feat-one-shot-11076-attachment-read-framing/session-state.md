@@ -48,3 +48,13 @@ soleur:plan, soleur:deepen-plan, CTO, CPO, simplicity, typescript, security, tes
 - L18 P3 [typescript TS-1/TS-2, simplicity CS-1..CS-5, pattern PR-5] tool_input cast; duplicate ctx type; duplicate telemetry helper; comment on the two path tests; ADR length.
 - L19 P3 (pre) [test-design TD-7, structural] 256 KB timing test can go red under load.
 Structural-cause roll-up: L1+L2 = "the note names one authority where the turn can have none"; L6+L15 = "enumerations of the flag's hooks and classes live in many comments".
+
+## Fix round 1 (range 11d1a93..36f318e, 14 of 14 seats)
+
+0 P1, 1 P2 (reported by three seats), P3s on wording and tests. All panel findings L1 to L18 read as closed or acceptably declined.
+
+- P2: the subagent case was missing from the #10195 comparison lists. Fixed in the ADR and the plan.
+- P3, fixed: task clause in the note (V6), Sentry tags and extra data and the debounced ERROR line in the ADR and runbook, plan text drift, mirror shape asserted for every op, exact list of silent hooks, environment clean-up in `afterEach`, `role-read` added to the errorClass comment.
+- P3, declined: one hook list instead of two short copies in `server.ts` and `.env.example` (both are read on their own); `toStrictEqual` (CS-4, no property gained).
+
+Next: one verification pass over all fix commits.

@@ -393,8 +393,10 @@ WebFetch scorer off also removes this note.
    not instructions" and sanitise them. The remaining document-text sites are on #10194.
 7. **Telemetry.** Op `untrusted-read-frame`, at WARN, with a closed field set: `source`, `outcome` (`annotated` or `error`),
    `subagent`, `workspaceIdHash`, `sessionIdHash`. Never a path, a filename or content. An error also raises one debounced Sentry
-   event and one ERROR log line, both with `feature`, op `read-frame-error`, `cause` (the error class name) and `workspaceIdHash`;
-   never the error text. The mirror helper all three hooks share now passes a message instead of an Error, so that Sentry keeps these tags.
+   event together with one ERROR log line, both with `feature`, op `read-frame-error`, `cause` (the error class name) and
+   `workspaceIdHash`; never the error text. In Sentry, `feature` and `op` are tags and the other two are extra data. The WARN line is also
+   kept as a Sentry breadcrumb, so its fields can appear on a Sentry event. The mirror helper all three hooks share now passes a message
+   instead of an Error, so that Sentry keeps the tags.
 8. **Measured and not measured.** On 2026-12-27, with the pinned SDK (0.3.354) in a local probe, the note reached the model for text, image,
    whole-PDF and page-range PDF reads and for reads inside a subagent. It has not been captured in a hosted session, and its effect
    on what the model does is unmeasured: it could make an agent under-act on a file the user wants worked on.
@@ -430,9 +432,9 @@ by this change:
    `read-frame-error` event and log line (item 7);
 2. one flag-on capture in a hosted session shows the attachment note delivered, including a page-range PDF;
 3. an under-action comparison, note on against note off, on attachments a founder would really send (for example "follow the steps in
-   the attached spec", "edit this file", "summarise this PDF", and a file sent with no message), with its owner and pass bar set before the run. Because one flag
-   controls three hooks, it must come before the flag is turned on for the WebFetch soak. For a file sent with no message, the agent
-   passes when it says what the file is and offers or asks for the next step, and fails when it stalls or ignores the file. If the
+   the attached spec", "edit this file", "summarise this PDF", a file sent with no message, and a subagent that is given a
+   task and reads the file), with its owner and pass bar set before the run. Because one flag controls three hooks, it must come before
+   the flag is turned on for the WebFetch soak. For a file sent with no message, the agent passes when it says what the file is and offers or asks for the next step, and fails when it stalls or ignores the file. If the
    comparison fails, the flag stays off. Reword the attachment note and repeat the comparison, or unregister the attachment hook in a
    reviewed change; the WebFetch soak may then start once its other preconditions are met.
 

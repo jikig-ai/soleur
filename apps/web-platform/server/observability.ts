@@ -551,7 +551,8 @@ export function infoSilentFallback(
  *   `untrusted-content-gh-frame-shape`, `untrusted-content-gh-frame-error`,
  *   `untrusted-content-read-frame-error` (dedup key is the
  *   `workspaceId` (or "unknown"), an in-process token, NOT a userId; metadata-only
- *   `extra`), and `untrusted-content-flag-unresolved` (dedup key is the userId).
+ *   `extra`), and `untrusted-content-role-read` and `untrusted-content-flag-unresolved`
+ *   (dedup key is the userId).
  * - `crash-handlers` family (#11772): `client-abort` (warn-level via
  *   `mirrorWarnWithDebounce`; dedup key is the constant `crash-handlers`, an
  *   in-process token, NOT a userId). The trigger is an unauthenticated inbound

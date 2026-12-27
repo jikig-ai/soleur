@@ -1937,7 +1937,8 @@ One WARN line per annotated read of a file in the workspace's `attachments/` fol
 the same flag and web-egress condition as the `gh` note above. Fields, under `.message` in the stored row: `op`, `source` (always `attachment`),
 `outcome` (`annotated` or `error`), `subagent`, `workspaceIdHash`, `sessionIdHash`; never a path or content. `annotated` means the hook returned a
 note, not that the model saw it. An `error` line can come from any `Read`, because the hook can fail before it knows the path; it comes with a
-debounced Sentry event and an ERROR log line (both op `read-frame-error`, with the error class name and `workspaceIdHash`).
+Sentry event and an ERROR log line, debounced together, so repeated failures give several WARN lines but one pair (both op
+`read-frame-error`, with the error class name and `workspaceIdHash`; find the ERROR line with `--grep read-frame-error`).
 
 Read: the query above with `--grep untrusted-read-frame`; it returns the newest 100 rows unless `--limit` is given. With the flag off (the default)
 zero lines is the expected state. With the flag on, zero lines is NOT an all-clear: it cannot tell "no attachment was read" from "the note is not
