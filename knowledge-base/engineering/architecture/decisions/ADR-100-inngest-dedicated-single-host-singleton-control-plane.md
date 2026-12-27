@@ -127,7 +127,8 @@ the three load-bearing unknowns this ADR fixes:**
 `10.0.1.40`, `cax11` ARM64) on a distinct non-prod Postgres backend until cutover; remove it
 from web cloud-init.** The following sub-decisions are fixed by this ADR:
 
-1. **Fan-out mechanism — single stable `--sdk-url`, VIP at N>1.** At cutover only web-1 serves
+1. **Fan-out mechanism — single stable `--sdk-url`, VIP at N>1.** (The VIP is superseded: see the amendment of 2026-11-13
+   below and the 2026-12-27 note in the 2026-11-10 addendum.) At cutover only web-1 serves
    (web-2 at LB weight 0), so the dedicated host runs a **single** `--sdk-url` to the active web
    backend's private interface (the degenerate, no-flap case of the route-once mechanism). When
    web-2 is pooled (Phase 4.2, separate work), migrate to a single stable `--sdk-url` at a

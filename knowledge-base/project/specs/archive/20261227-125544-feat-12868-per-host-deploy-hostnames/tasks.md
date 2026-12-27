@@ -22,7 +22,7 @@ Every merge and dispatch waits for the owner's typed go on the exact command.
 - [ ] 1.1 Failing tests for Guard 2
 - [ ] 1.2 Bastion origins for every roster host, and `DEPLOY_ORIGIN`
 - [ ] 1.3 Probe start rule
-- [ ] 1.4 `tunnel_connector_degraded` stage and its Sentry rule
+- [ ] 1.4 `tunnel_origin_probe` and `tunnel_connector_degraded` events, the Sentry rule (live on merge) and the runbook
 - [ ] 1.5 Stricter replace route
 - [ ] 1.6 After the merge: replace rehearsal, then the real replace, then the after-read
 
@@ -35,15 +35,16 @@ Every merge and dispatch waits for the owner's typed go on the exact command.
 
 - [ ] 2.1 Failing tests for Guards 3 and 4
 - [ ] 2.2 Access apps and policies, DNS, ingress, `-target` lines
-- [ ] 2.3 Access create rule and failover gate update
+- [ ] 2.3 Access create rule, static binding rows for every per-host pair, and failover gate update
 - [ ] 2.4 Live verification rows, C4 edge, encryption ledger
-- [ ] 2.5 After the merge: `host_id` and 403 checks on each hostname
+- [ ] 2.5 After the merge: `host_id` on each hostname, and a refusal that carries Access's own header (a bare 403 is a failure)
 
 ## PR 3 — releases per host
 
 - [ ] 3.1 Failing tests for Guards 1 and 5
-- [ ] 3.2 `web-hosts.lock` and the shared dispatch helper
-- [ ] 3.3 Per-host release jobs
+- [ ] 3.2 `running_version` in `deploy-status`, `web-hosts.lock` with weights, and the shared dispatch helper
+- [ ] 3.3 Per-host release jobs and the outcome email
 - [ ] 3.4 `track.sh`, `key-rotate.sh` and the two Inngest senders (#14362, #14363, #14364)
-- [ ] 3.5 Empty `access_birth_addrs`
-- [ ] 3.6 After the merge: one release verified on both hosts
+- [ ] 3.5 `mode=serve` refuses a version mismatch (C6)
+- [ ] 3.6 Empty `access_birth_addrs`
+- [ ] 3.7 After the merge: one release verified on both hosts
