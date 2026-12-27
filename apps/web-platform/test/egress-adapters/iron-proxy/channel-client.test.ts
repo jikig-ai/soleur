@@ -8,6 +8,7 @@ import { VEND_CONSUME_DEADLINE_MS, VEND_CREATE_DEADLINE_MS, VEND_FLAG_READ_DEADL
 import { createHookChannel, CHANNEL_REQUEST_TIMEOUT_MS } from "@/server/egress-adapters/iron-proxy/channel-client";
 import { IRON_PROXY_CAPABILITIES } from "@/server/egress-adapters/iron-proxy/handler";
 import { CHANNEL_PROTOCOL_VERSION as v, encodeFrame, HookMessageSchema, type DispatcherMessage, type HookMessage } from "@/server/egress-chain/protocol";
+import { restVend } from "../../helpers/vend-rest-fixture";
 
 const U = (n: number) => `0000000${n}-0000-4000-8000-00000000000${n}`;
 const SUBKEY = Buffer.alloc(32, 9);
@@ -163,6 +164,18 @@ describe("fail closed", () => {
     const n = sent.length;
     ch.fault("uncaught");
     expect(sent.length).toBe(n);
+  });
+  it("the REST body that grows most in a frame crosses at the card's cap, whole, and the channel stays open (#13872)", async () => {
+    const { ch, sent, reply } = harness();
+    // Every byte of an escaped quote is escaped again in the frame: the worst case of a valid 64 KiB JSON body.
+    const pad = 65_536 - '{"body":""}'.length;
+    const write = restVend({ bodyText: `{"body":"${'\\"'.repeat(Math.floor(pad / 2))}${"a".repeat(pad % 2)}"}` });
+    expect(write.bodyBytes).toBe(65_536);
+    const p = ch.deps(HANDSHAKE).createVend({ kind: "rest", host: "api.github.com", fields: write.fields, bodyBytes: write.bodyBytes });
+    expect(sent.at(-1)).toMatchObject({ type: "createVend", request: { fields: { body: write.fields.body } } });
+    expect(ch.failed).toBe(false);
+    reply({ v, type: "createVend.res", id: lastId(sent), outcome: { ok: false, reason: "cap", capScope: "conversation" } });
+    expect(await p).toEqual({ ok: false, reason: "cap", capScope: "conversation" });
   });
   it("a request the schema refuses is never written: it rejects, and the channel stays up", async () => {
     // A raw writer that accepts anything, so only the channel's own validation can keep the frame off the wire.

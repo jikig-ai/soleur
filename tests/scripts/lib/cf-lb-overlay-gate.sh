@@ -902,3 +902,381 @@ cf_lb_gate_ga_pool_update() {
       ;;
   esac
 }
+
+# cf_lb_gate_web1_replacement_transition <plan_json> <transition_phase> <evidence_json> [prior_bundles_json]
+# Opt-in Cloudflare Load Balancer transition gate for immutable web-1 replacement
+# (Ref #14081, Phase 3.4). Leaves all existing cf-lb-overlay-gate functions untouched.
+# Calls plan_gate_assert_readable + plan_gate_assert_classifiable, and strictly grades
+# ONLY Q3, LB_REPOINT, and RESTORE pool-only updates against fresh B1/B3/B4 evidence.
+cf_lb_gate_web1_replacement_transition() {
+  case "$-" in *x*) echo "::error::cf-lb-web1-transition gate: xtrace enabled — refusing to run under set -x" >&2; return 78 ;; esac
+  local plan_json="${1:-}" transition_phase="${2:-}" evidence_json="${3:-}" prior_bundles_json="${4:-}"
+  local w1='web-1' out="" rc=0
+
+  plan_gate_assert_readable "cf_lb_gate_web1_replacement_transition" "$plan_json" || return 1
+  plan_gate_assert_classifiable "cf_lb_gate_web1_replacement_transition" "$plan_json" || return 1
+
+  case "$transition_phase" in
+    Q3 | LB_REPOINT | RESTORE) ;;
+    *)
+      echo "::error::cf-lb-web1-transition gate: unsupported transition_phase '${transition_phase}' (allowed: Q3, LB_REPOINT, RESTORE). NOTHING applied." >&2
+      return 1
+      ;;
+  esac
+
+  if [[ -z "$evidence_json" || ! -f "$evidence_json" || ! -r "$evidence_json" ]]; then
+    echo "::error::cf-lb-web1-transition gate[${transition_phase}]: evidence JSON '${evidence_json}' missing or unreadable. NOTHING applied." >&2
+    return 1
+  fi
+  if [[ -n "$prior_bundles_json" && ( ! -f "$prior_bundles_json" || ! -r "$prior_bundles_json" ) ]]; then
+    echo "::error::cf-lb-web1-transition gate[${transition_phase}]: prior_bundles JSON '${prior_bundles_json}' missing or unreadable. NOTHING applied." >&2
+    return 1
+  fi
+
+  out=$(python3 -I - "$plan_json" "$transition_phase" "$evidence_json" "$w1" "$prior_bundles_json" <<'PY'
+import datetime, ipaddress, json, re, sys
+
+plan_path, phase, ev_path, w1, prior_path = sys.argv[1:6]
+
+def abort(msg):
+    print("FAIL " + msg)
+    sys.exit(0)
+
+def no_dup_pairs(pairs):
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise ValueError(f"duplicate JSON key {k!r}")
+        d[k] = v
+    return d
+
+def reject_const(c):
+    raise ValueError(f"non-finite JSON constant {c!r}")
+
+def load_single_obj(path, label):
+    try:
+        raw_bytes = open(path, "rb").read()
+    except OSError as exc:
+        abort(f"cannot read {label} {path}: {exc}")
+    if raw_bytes.startswith(b"\xef\xbb\xbf"):
+        abort(f"UTF-8 BOM rejected in {label}")
+    try:
+        raw = raw_bytes.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as exc:
+        abort(f"invalid UTF-8 in {label}: {exc}")
+    s = raw.strip()
+    if not s:
+        abort(f"{label} is empty")
+    dec = json.JSONDecoder(object_pairs_hook=no_dup_pairs, parse_constant=reject_const)
+    try:
+        obj, end = dec.raw_decode(s)
+    except (json.JSONDecodeError, ValueError) as exc:
+        abort(f"invalid JSON in {label}: {exc}")
+    if s[end:].strip():
+        abort(f"trailing data after JSON document in {label}")
+    if not isinstance(obj, dict):
+        abort(f"{label} top-level must be a JSON object")
+    return obj
+
+ISO_UTC_RE = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|\+00:00)\Z")
+HEX64_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+
+def parse_iso_utc(val, field):
+    if type(val) is not str or not ISO_UTC_RE.fullmatch(val):
+        abort(f"stale/invalid {field}: must be strict ISO-8601 UTC timestamp")
+    norm = val[:-1] + "+00:00" if val.endswith("Z") else val
+    try:
+        dt = datetime.datetime.fromisoformat(norm)
+    except ValueError:
+        abort(f"stale/invalid {field}: invalid calendar timestamp")
+    if dt.tzinfo is None:
+        abort(f"stale/invalid {field}: missing UTC timezone")
+    return dt.astimezone(datetime.timezone.utc)
+
+def valid_ipv4(val):
+    if type(val) is not str or not val:
+        return False
+    try:
+        ipaddress.IPv4Address(val)
+        return True
+    except ValueError:
+        return False
+
+def is_num_eq(val, target):
+    return type(val) in (int, float) and type(val) is not bool and val == target
+
+def has_true_leaf(obj):
+    if obj is True:
+        return True
+    if isinstance(obj, dict):
+        return any(has_true_leaf(v) for v in obj.values())
+    if isinstance(obj, list):
+        return any(has_true_leaf(v) for v in obj)
+    return False
+
+plan = load_single_obj(plan_path, "plan")
+ev = load_single_obj(ev_path, "evidence")
+
+# --- Evidence freshness & boundary contract ---
+if type(ev.get("bundle_id")) is not str or not ev["bundle_id"].strip():
+    abort("evidence missing non-empty bundle_id")
+if type(ev.get("bundle_sha256")) is not str or not HEX64_RE.fullmatch(ev["bundle_sha256"]):
+    abort("evidence bundle_sha256 must be 64 lowercase hex chars")
+
+prior_ids = set()
+prior_shas = set()
+
+def collect_prior_refs(src_obj, label, require_any):
+    found = False
+    if "prior_bundle_ids" in src_obj:
+        found = True
+        pids = src_obj["prior_bundle_ids"]
+        if not isinstance(pids, list) or not all(type(x) is str and bool(x.strip()) for x in pids):
+            abort(f"{label}.prior_bundle_ids must be a list of non-empty strings")
+        prior_ids.update(pids)
+    if "prior_bundle_sha256s" in src_obj:
+        found = True
+        pshas = src_obj["prior_bundle_sha256s"]
+        if not isinstance(pshas, list) or not all(type(x) is str and bool(HEX64_RE.fullmatch(x)) for x in pshas):
+            abort(f"{label}.prior_bundle_sha256s must be a list of 64 lowercase hex strings")
+        prior_shas.update(pshas)
+    if require_any:
+        if "bundle_id" in src_obj:
+            found = True
+            bid = src_obj["bundle_id"]
+            if type(bid) is not str or not bid.strip():
+                abort(f"{label}.bundle_id must be a non-empty string")
+            prior_ids.add(bid)
+        if "bundle_sha256" in src_obj:
+            found = True
+            bsha = src_obj["bundle_sha256"]
+            if type(bsha) is not str or not HEX64_RE.fullmatch(bsha):
+                abort(f"{label}.bundle_sha256 must be 64 lowercase hex chars")
+            prior_shas.add(bsha)
+        if not found:
+            abort(f"{label} must carry prior_bundle_ids, prior_bundle_sha256s, bundle_id, or bundle_sha256")
+
+collect_prior_refs(ev, "evidence", False)
+if prior_path:
+    prior_obj = load_single_obj(prior_path, "prior_bundles")
+    collect_prior_refs(prior_obj, "prior_bundles", True)
+
+if ev["bundle_id"] in prior_ids:
+    abort("evidence bundle_id reuses a prior bundle_id (boundary non-reuse)")
+if ev["bundle_sha256"] in prior_shas:
+    abort("evidence bundle_sha256 reuses a prior bundle_sha256 (boundary non-reuse)")
+
+if "stale" in ev:
+    if type(ev["stale"]) is not bool:
+        abort("evidence.stale must be boolean")
+    if ev["stale"] is True:
+        abort("evidence is stale (stale=true)")
+
+collected_at = parse_iso_utc(ev.get("collected_at"), "collected_at")
+valid_until = parse_iso_utc(ev.get("valid_until"), "valid_until")
+if collected_at >= valid_until:
+    abort("evidence is stale: collected_at must be strictly before valid_until")
+if (valid_until - collected_at) > datetime.timedelta(hours=24):
+    abort("evidence is stale: TTL exceeds 24h maximum")
+now_dt = datetime.datetime.now(datetime.timezone.utc)
+if collected_at > now_dt + datetime.timedelta(minutes=5):
+    abort("evidence is stale: collected_at is in the future")
+if now_dt >= valid_until:
+    abort("evidence is stale: valid_until has expired")
+
+want_boundary = {"Q3": "B1", "LB_REPOINT": "B3", "RESTORE": "B4"}[phase]
+if ev.get("boundary") != want_boundary:
+    abort(f"evidence boundary={ev.get('boundary')!r} != required {want_boundary!r} for {phase}")
+if ev.get("sole_target") != phase:
+    abort(f"evidence sole_target={ev.get('sole_target')!r} != required {phase!r} (boundary non-reuse)")
+if "lb_disabled" in ev and ev["lb_disabled"] is not False:
+    abort("evidence lb_disabled must be boolean false")
+
+if phase == "Q3":
+    if ev.get("fallback_target") != "web-2":
+        abort(f"Q3 requires pre-Q retained fallback_target='web-2', got {ev.get('fallback_target')!r}")
+    if ev.get("fallback_healthy") is not True:
+        abort("Q3 requires pre-Q healthy retained web-2 fallback (fallback_healthy=true)")
+    if ev.get("web2_eligible") is not True:
+        abort("Q3 requires web-2 complete serve-gate eligibility (web2_eligible=true)")
+elif phase == "LB_REPOINT":
+    old_ev_ip = ev.get("old_web1_ipv4")
+    w2_ev_ip = ev.get("web2_ipv4")
+    new_ev_ip = ev.get("new_web1_ipv4")
+    if not (valid_ipv4(old_ev_ip) and valid_ipv4(w2_ev_ip) and valid_ipv4(new_ev_ip)):
+        abort("LB_REPOINT requires valid IPv4 old_web1_ipv4, web2_ipv4, and new_web1_ipv4")
+    if len({old_ev_ip, w2_ev_ip, new_ev_ip}) != 3:
+        abort(f"LB_REPOINT requires new_web1_ipv4 ({new_ev_ip}) distinct from old_web1_ipv4 ({old_ev_ip}) and web2_ipv4 ({w2_ev_ip})")
+    if ev.get("fallback_healthy") is not True:
+        abort("LB_REPOINT requires healthy retained web-2 fallback (fallback_healthy=true)")
+    if ev.get("fallback_target") != "web-2":
+        abort(f"LB_REPOINT requires fallback_target='web-2', got {ev.get('fallback_target')!r}")
+    fb_ip = ev.get("fallback_ipv4")
+    if not valid_ipv4(fb_ip) or fb_ip == old_ev_ip or fb_ip != w2_ev_ip:
+        abort(f"LB_REPOINT requires fallback_ipv4={w2_ev_ip} (got {fb_ip!r}; must target web-2, never destroyed {old_ev_ip})")
+    if ev.get("fallback_uses_stale_apex") is not False:
+        abort(f"LB_REPOINT requires fallback_uses_stale_apex=false (got {ev.get('fallback_uses_stale_apex')!r}; refuses stale-apex fallback targeting destroyed old IP)")
+    if ev.get("active_lb_precedence_proven") is not True:
+        abort("LB_REPOINT requires active_lb_precedence_proven=true")
+    if ev.get("lb_disabled") is not False:
+        abort("LB_REPOINT requires active-LB precedence proven without LB disable (lb_disabled=false)")
+elif phase == "RESTORE":
+    if ev.get("post_r_roster_boot_join_verified") is not True:
+        abort("RESTORE requires post_r_roster_boot_join_verified=true")
+    if ev.get("new_web1_readonly_eligible") is not True:
+        abort("RESTORE requires new_web1_readonly_eligible=true")
+    if ev.get("post_apex_censuses_ok") is not True:
+        abort("RESTORE requires post_apex_censuses_ok=true")
+
+# --- Plan grading ---
+rcs = plan.get("resource_changes") or []
+pool_addr = "cloudflare_load_balancer_pool.web_1[0]"
+lb_addr = "cloudflare_load_balancer.app[0]"
+w1_srv_addr = "hcloud_server.web[" + json.dumps(w1) + "]"
+w2_srv_addr = 'hcloud_server.web["web-2"]'
+
+def marker_present(val):
+    return val is not None and val is not False and val != ""
+
+for entry in rcs:
+    chg = entry.get("change") or {}
+    if (
+        marker_present(entry.get("previous_address"))
+        or marker_present(entry.get("moved"))
+        or marker_present(entry.get("deposed"))
+        or marker_present(chg.get("importing"))
+        or marker_present(entry.get("importing"))
+    ):
+        abort(f"entry {entry.get('address')!r} carries a state move, import, or deposed marker")
+
+changes = [e for e in rcs if (e.get("change") or {}).get("actions") not in (["no-op"], ["read"])]
+bad_changes = [
+    f"{e.get('address', '<no address>')}({'+'.join((e.get('change') or {}).get('actions', []))})"
+    for e in changes
+    if e.get("address") != pool_addr or (e.get("change") or {}).get("actions") != ["update"]
+]
+if bad_changes:
+    abort(f"{len(bad_changes)} change(s) outside pool-only update of {pool_addr} ({', '.join(bad_changes)})")
+
+pool_entries = [e for e in rcs if e.get("address") == pool_addr]
+if len(pool_entries) != 1 or (pool_entries[0].get("change") or {}).get("actions") != ["update"]:
+    abort(f"expected exactly 1 update entry for {pool_addr}, got {len(pool_entries)}")
+
+# Verify no-op LB if present is not disabled or misconfigured with session affinity.
+for e in rcs:
+    if e.get("address") == lb_addr:
+        la = (e.get("change") or {}).get("after") or {}
+        if "enabled" in la and (la["enabled"] is not True):
+            abort(f"{lb_addr} enabled is {la['enabled']!r}, must be true")
+        if "proxied" in la and (la["proxied"] is not True):
+            abort(f"{lb_addr} proxied is {la['proxied']!r}, must be true")
+        if "session_affinity" in la and la["session_affinity"] != "none":
+            abort(f"{lb_addr} session_affinity is {la['session_affinity']!r}, must be 'none'")
+
+def server_ip(addr):
+    ips = [
+        ((e.get("change") or {}).get("after") or {}).get("ipv4_address")
+        for e in rcs
+        if e.get("address") == addr
+    ]
+    ips = [ip for ip in ips if valid_ipv4(ip)]
+    return ips[0] if ips else ""
+
+plan_w1_ip = server_ip(w1_srv_addr)
+plan_w2_ip = server_ip(w2_srv_addr)
+
+# Resolve expected origin IPs and weights per phase.
+ev_w2_ip = ev.get("web2_ipv4") if valid_ipv4(ev.get("web2_ipv4")) else ""
+if plan_w2_ip and ev_w2_ip and plan_w2_ip != ev_w2_ip:
+    abort(f"web-2 IP mismatch between plan ({plan_w2_ip}) and evidence ({ev_w2_ip})")
+want_w2_ip = plan_w2_ip or ev_w2_ip
+if not want_w2_ip:
+    abort("cannot resolve web-2 IPv4 address from plan or evidence")
+
+if phase == "Q3":
+    ev_old_ip = ev.get("old_web1_ipv4") if valid_ipv4(ev.get("old_web1_ipv4")) else ""
+    if plan_w1_ip and ev_old_ip and plan_w1_ip != ev_old_ip:
+        abort(f"old {w1} IP mismatch between plan ({plan_w1_ip}) and evidence ({ev_old_ip})")
+    want_w1_ip = plan_w1_ip or ev_old_ip
+    if not want_w1_ip or want_w1_ip == want_w2_ip:
+        abort(f"cannot resolve distinct old {w1} IPv4 address")
+    want_w1_w, want_w2_w = 0, 1
+elif phase == "LB_REPOINT":
+    want_w1_ip = ev["new_web1_ipv4"]
+    if plan_w1_ip and plan_w1_ip != want_w1_ip:
+        abort(f"plan {w1_srv_addr} ipv4_address ({plan_w1_ip}) != attested new_web1_ipv4 ({want_w1_ip})")
+    want_w1_w, want_w2_w = 0, 1
+else:  # RESTORE
+    ev_new_ip = ev.get("new_web1_ipv4") if valid_ipv4(ev.get("new_web1_ipv4")) else ""
+    if plan_w1_ip and ev_new_ip and plan_w1_ip != ev_new_ip:
+        abort(f"new {w1} IP mismatch between plan ({plan_w1_ip}) and evidence ({ev_new_ip})")
+    want_w1_ip = plan_w1_ip or ev_new_ip
+    if not want_w1_ip or want_w1_ip == want_w2_ip:
+        abort(f"cannot resolve distinct new {w1} IPv4 address")
+    ev_old_ip = ev.get("old_web1_ipv4") if valid_ipv4(ev.get("old_web1_ipv4")) else ""
+    if ev_old_ip and want_w1_ip == ev_old_ip:
+        abort(f"RESTORE target {w1} IP ({want_w1_ip}) equals destroyed old_web1_ipv4")
+    want_w1_w, want_w2_w = 1, 0
+
+p_chg = pool_entries[0]["change"]
+p_after = p_chg.get("after")
+if not isinstance(p_after, dict):
+    abort(f"{pool_addr} change.after must be an object")
+if p_after.get("enabled") is not True:
+    abort(f"pool {pool_addr} after.enabled must be boolean true (got {p_after.get('enabled')!r})")
+if "monitor" in p_after and not p_after["monitor"]:
+    abort(f"pool {pool_addr} after.monitor cannot be empty or null")
+
+p_unk = p_chg.get("after_unknown")
+if p_unk is not None and p_unk is not False:
+    if not isinstance(p_unk, dict):
+        abort(f"pool {pool_addr} carries non-object after_unknown ({type(p_unk).__name__})")
+    for k, v in p_unk.items():
+        if k in ("id", "created_on", "modified_on"):
+            continue
+        if has_true_leaf(v):
+            abort(f"pool {pool_addr} leaves {k} unknown")
+
+origins = p_after.get("origins")
+if not isinstance(origins, list) or len(origins) != 2:
+    abort(f"pool {pool_addr} must hold exactly 2 origins (zero origin removals), got {len(origins) if isinstance(origins, list) else type(origins).__name__}")
+
+by_name = {}
+seen_addrs = set()
+for o in origins:
+    if not isinstance(o, dict):
+        abort("pool origin entry must be an object")
+    oname = o.get("name")
+    oaddr = o.get("address")
+    if type(oname) is not str or oname in by_name:
+        abort(f"invalid or duplicate origin name {oname!r}")
+    if not valid_ipv4(oaddr) or oaddr in seen_addrs:
+        abort(f"invalid or duplicate origin address {oaddr!r}")
+    if o.get("enabled") is not True:
+        abort(f"origin {oname!r} enabled must be boolean true (got {o.get('enabled')!r})")
+    by_name[oname] = o
+    seen_addrs.add(oaddr)
+
+if set(by_name.keys()) != {w1, "web-2"}:
+    abort(f"pool origin names must be {{{w1}, web-2}}, got {sorted(by_name.keys())}")
+
+o1 = by_name[w1]
+o2 = by_name["web-2"]
+if o1["address"] != want_w1_ip:
+    abort(f"{w1} origin address {o1['address']!r} != expected {want_w1_ip!r}")
+if o2["address"] != want_w2_ip:
+    abort(f"web-2 origin address {o2['address']!r} != expected {want_w2_ip!r}")
+if not is_num_eq(o1.get("weight"), want_w1_w) or not is_num_eq(o2.get("weight"), want_w2_w):
+    abort(f"pool origin weights {{{w1}:{o1.get('weight')!r}, web-2:{o2.get('weight')!r}}} != expected {{{w1}:{want_w1_w}, web-2:{want_w2_w}}}")
+
+print(f"PASS boundary={want_boundary}, origins={{{w1}:{want_w1_ip}@{want_w1_w},web-2:{want_w2_ip}@{want_w2_w}}}")
+PY
+  ) || rc=$?
+
+  if [[ "$rc" -ne 0 || "$out" != "PASS "* || "$out" == *$'\n'* ]]; then
+    echo "::error::cf-lb-web1-transition gate[${transition_phase}]: ${out#FAIL }. NOTHING applied." >&2
+    return 1
+  fi
+  echo "cf-lb-overlay gate[web1-replacement:${transition_phase}]: pool-only update graded (${out#PASS }) — pass"
+  return 0
+}
