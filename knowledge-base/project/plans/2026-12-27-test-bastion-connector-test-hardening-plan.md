@@ -385,7 +385,8 @@ the guard now refuses an id sent inside it. On the power-off route any refusal l
 `action-required` issue: the safe side, because the old server is already gone.
 **If this leaks, the user's data is exposed via:** no new vector. The guard's tokens still travel only through `bc_curl`'s stdin
 config, and test tokens are synthesized.
-**Brand-survival threshold:** aggregate pattern
+
+- **Brand-survival threshold:** aggregate pattern
 
 ## Domain Review
 
@@ -639,19 +640,26 @@ type, or through another function that calls one of the two.
 
 ### Pre-merge (PR)
 
-- [ ] `git diff --name-only origin/main...HEAD` lists only the ten files in `## Files to Edit`, plus `knowledge-base/` files.
-- [ ] `git diff origin/main...HEAD -- apps/web-platform/infra/bastion-connector.sh apps/web-platform/infra/bastion-cloud-init.yml apps/web-platform/infra/bastion.tf apps/web-platform/infra/bastion-connector-origins.lock` is empty.
+- [x] `git diff --name-only origin/main...HEAD` lists only the ten files in `## Files to Edit`, plus `knowledge-base/` files.
+- [x] `git diff origin/main...HEAD -- apps/web-platform/infra/bastion-connector.sh apps/web-platform/infra/bastion-cloud-init.yml apps/web-platform/infra/bastion.tf apps/web-platform/infra/bastion-connector-origins.lock` is empty.
 - [ ] These suites pass locally at their raised floors: `bastion.test.sh`, `bastion-connector.test.sh`, `test-bastion-host-replace-gate.sh`, `tunnel-connector-census.test.sh`, `scripts/jump-flip-preflight.test.sh` (unchanged, still one Sentry request on a 200) and `scripts/sentry-events-dataset-pins.test.sh`.
-- [ ] The `bastion-boot-rehearsal` CI job passes and its C1 row used the exact probe detail.
+- [x] The `bastion-boot-rehearsal` CI job passes and its C1 row used the exact probe detail.
 - [ ] Every mutation row in `## Guard Contract` exists in a suite (or is a harness check there) and is reported as caught.
-- [ ] `infra-validation.yml` runs the changed tftest and passes.
-- [ ] `grep -c 'r_f824' tests/scripts/test-bastion-host-replace-gate.sh` prints `0`, and G4-M2 is still caught by `r_f823`.
-- [ ] `bash scripts/lint-orphan-test-suites.sh` passes with the new affected-path entries.
-- [ ] `web-hosts-generic.test.sh` passes with `IP_CEIL` unchanged.
+- [x] `infra-validation.yml` runs the changed tftest and passes.
+- [x] `grep -c 'r_f824' tests/scripts/test-bastion-host-replace-gate.sh` prints `0`, and G4-M2 is still caught by `r_f823`.
+- [x] `bash scripts/lint-orphan-test-suites.sh` passes with the new affected-path entries.
+- [x] `web-hosts-generic.test.sh` passes with `IP_CEIL` unchanged.
 - [ ] The PR body has the Item Table, says no live bastion bytes change, states both merge effects, and says `Ref #13918`.
 - [ ] The deferred comment is on #13918 and linked from #12868.
 - [ ] Before the merge: the newest push run of `apply-web-platform-infra.yml` succeeded, reports "No changes", and covers the latest infra commit on `main`.
 - [ ] The operator's typed go for the merge is recorded (`## Operator Holds`).
+
+**Evidence (2026-12-27, commit `7ffec81a13`, the last commit that changes code).** The owner chose CI over this contended machine, so the
+checked boxes rest on CI run 52128793955 (`bastion-boot-rehearsal` 255 assertions, `validate (apps/web-platform/infra)`, and
+`deploy-script-tests` 1 to 3 of 4, which include `bastion.test.sh` and `bastion-connector.test.sh`) and on local runs of
+the smaller suites. Leg 4 of 4 is red only on `cloudflared-pin-staleness.test.sh`, which is also red on `main` (#14782). Two boxes stay
+open: `scripts/jump-flip-preflight.test.sh` has no result yet, because CI skips `test-scripts` on drafts, and two Guard 2 mutants
+were caught in a scratch copy only, not by a suite.
 
 ### Post-merge
 
