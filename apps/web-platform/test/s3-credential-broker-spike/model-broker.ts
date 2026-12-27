@@ -158,20 +158,15 @@ function countRawHeader(rawHeaders: readonly string[], targetLower: string): num
   return count;
 }
 
-function filterForwardableHeaders(
-  headers: IncomingHttpHeaders,
-  mode: "request" | "response",
-): OutgoingHttpHeaders {
+function filterForwardableRequestHeaders(headers: IncomingHttpHeaders): OutgoingHttpHeaders {
   const connTokens = new Set(
     String(headers.connection ?? "")
       .split(",")
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean),
   );
-  const allowlist =
-    mode === "request" ? ALLOWED_REQUEST_HEADER_NAMES : ALLOWED_RESPONSE_HEADER_NAMES;
   const entries: Array<[string, string | string[]]> = [];
-  for (const canonicalName of allowlist) {
+  for (const canonicalName of ALLOWED_REQUEST_HEADER_NAMES) {
     if (HOP_BY_HOP.has(canonicalName) || connTokens.has(canonicalName)) continue;
     if (!Object.prototype.hasOwnProperty.call(headers, canonicalName)) continue;
     const v = headers[canonicalName];
@@ -180,6 +175,39 @@ function filterForwardableHeaders(
     }
   }
   return Object.fromEntries(entries);
+}
+
+function writeForwardableResponseHeaders(
+  res: ServerResponse,
+  status: number,
+  headers: IncomingHttpHeaders,
+): void {
+  const connTokens = new Set(
+    String(headers.connection ?? "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const applied: string[] = [];
+  try {
+    for (const canonicalName of ALLOWED_RESPONSE_HEADER_NAMES) {
+      if (HOP_BY_HOP.has(canonicalName) || connTokens.has(canonicalName)) continue;
+      if (!Object.prototype.hasOwnProperty.call(headers, canonicalName)) continue;
+      const v = headers[canonicalName];
+      if (v !== undefined) {
+        res.setHeader(canonicalName, v);
+        applied.push(canonicalName);
+      }
+    }
+    res.writeHead(status);
+  } catch (err) {
+    if (!res.headersSent) {
+      for (const name of applied) {
+        res.removeHeader(name);
+      }
+    }
+    throw err;
+  }
 }
 
 function sendJsonError(res: ServerResponse, status: number, type: string, message: string): void {
@@ -317,7 +345,7 @@ export async function startAnthropicModelBroker(
 
     // Build upstream headers: strict allowlist strips x-api-key and authorization, then inject ONLY session decoy.
     const upstreamHeaders: OutgoingHttpHeaders = {
-      ...filterForwardableHeaders(req.headers, "request"),
+      ...filterForwardableRequestHeaders(req.headers),
       host: upstream.host,
     };
     if (cfg.authScheme === "api_key") {
@@ -353,7 +381,7 @@ export async function startAnthropicModelBroker(
       }
 
       try {
-        res.writeHead(upstreamStatus ?? 502, filterForwardableHeaders(reply.headers, "response"));
+        writeForwardableResponseHeaders(res, upstreamStatus ?? 502, reply.headers);
       } catch {
         out.destroy();
         return;
