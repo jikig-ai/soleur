@@ -14,8 +14,12 @@ the private keys of eight eMudhra (emSign) intermediate CA certificates are
 compromised; cloudflared `>= 2026.10.2` removes them from the trusted set. Every
 CI bridge run downloads the pinned `cloudflared-linux-amd64` release binary and
 sha256-verifies it before opening the tunnel — a stale pin re-ships the
-vulnerable client to the management plane. Treat every row below as
-load-bearing.
+vulnerable client to the management plane. **Go toolchain co-invariant (#13770,
+ADR-343):** any pinned release MUST also be built with **Go >= 1.24** (`2026.10.4`
+ships on Go 1.27.3), which enables `X25519MLKEM768` by default in `crypto/tls` for
+`cloudflared access tcp` (which rejects `--post-quantum`) and supports strict hybrid
+PQ mode (`TUNNEL_POST_QUANTUM=true`) on the `web-2` `cloudflared tunnel run`
+connector. Treat every row below as load-bearing.
 
 | Field | Value |
 |---|---|
@@ -113,7 +117,20 @@ moved, use the bump procedure below instead.
    (`terraform-target-parity.test.ts`, Guard 1) discovers them; do not restate
    the file list here. Both `e.g.` claim comments in the two composite actions
    move with the bump (claim register above).
-5. **Re-stamp `Capture date (UTC)` + the `Pinned version` header row**, then run
+5. **Update the two `.deb` install pairs outside `.github/`** — `cloud-init.yml`'s
+   `CLOUDFLARED_VERSION`/`CLOUDFLARED_SHA256` and the bastion template's
+   `bastion-connector.sh install <version> <deb-sha256>` line in
+   `bastion-cloud-init.yml`. Both carry the `.deb` sha, not the binary's; the
+   staleness test's parity rows hold them to this sidecar. **The bastion takes a
+   bump only through a bastion replace** (#12867, plan F4): the line is part of its
+   user data, read once at first boot. While the bastion is a connector holder
+   (`tunnel_connector_holders` names `bastion`), a bump to that line is a
+   `bastion-host-replace.yml` run, planned like any other bastion replace; until
+   that run lands, the tunnel connector census's version check flags the bastion's
+   connector if it falls below the advisory floor. While the bastion is not a
+   holder, the line sits inside the template's connector block and the bump does
+   not change its render.
+6. **Re-stamp `Capture date (UTC)` + the `Pinned version` header row**, then run
    `bash apps/web-platform/infra/cloudflared-pin-staleness.test.sh` — it must
    exit 0 — and `bash scripts/cloudflared-compliance-probe.sh` — it must print
    `PINS_OK`.

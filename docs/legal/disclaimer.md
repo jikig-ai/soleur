@@ -7,13 +7,13 @@ generated-date: 2026-02-20
 
 # Disclaimer / Limitation of Liability
 
-**Soleur -- Company-as-a-Service Platform**
+**Soleur -- AI Engineering Department**
 
 **Effective Date:** February 20, 2026
 
-**Last Updated:** September 13, 2026 *(Section 2.3 now discloses that generated legal documents may incorporate text derived from third-party template libraries; the absolute "not prepared by licensed attorneys" claim was replaced with a review-status denial that stays true under vendored substrates.)* Previous: August 11, 2026 *(Section 3.1 no longer excludes direct damages. Section 3.2's cap is now the greater of what you paid us or EUR 100, replacing a cap of zero that assumed the platform is free — it is not, for Web Platform subscribers. Both now match Terms Section 11.)* Previous: August 9, 2026 *(Scope clarification added 9 August 2026: the distinction between plugin-local and operator-assisted processing was previously implicit, which left these sections reading as statements about every configuration.)* Previous: March 2, 2026
+**Last Updated:** December 13, 2026 *(Updated the subtitle and opening scope sentence to align with the AI Engineering Department offer led by a persistent AI CTO for SaaS founders across the Web Platform and harness-neutral Plugin, replacing prior multi-department platform wording. **Clarifying product-description update only; no change to warranty disclaimers or liability caps.**)* Previous: September 13, 2026 *(Section 2.3 now discloses that generated legal documents may incorporate text derived from third-party template libraries; the absolute "not prepared by licensed attorneys" claim was replaced with a review-status denial that stays true under vendored substrates.)* Previous: August 11, 2026 *(Section 3.1 no longer excludes direct damages. Section 3.2's cap is now the greater of what you paid us or EUR 100, replacing a cap of zero that assumed the platform is free — it is not, for Web Platform subscribers. Both now match Terms Section 11.)* Previous: August 9, 2026 *(Scope clarification added 9 August 2026: the distinction between plugin-local and operator-assisted processing was previously implicit, which left these sections reading as statements about every configuration.)* Previous: March 2, 2026
 
-This Disclaimer / Limitation of Liability ("Disclaimer") governs your use of Soleur, a Company-as-a-Service platform provided as a source-available plugin for supported AI coding CLIs (including Claude Code, Grok Build, Codex, and Devin CLI) (the "Platform," "Software," or "Service"), operated by Jikigai ("we," "us," or "our"). By accessing or using the Platform, you acknowledge that you have read, understood, and agree to be bound by this Disclaimer.
+This Disclaimer / Limitation of Liability ("Disclaimer") governs your use of Soleur, an AI Engineering Department platform (led by a persistent AI CTO for SaaS founders) provided through the Soleur Web Platform and as a source-available plugin for supported AI coding CLIs (including Claude Code, Grok Build, Codex, and Devin CLI) (the "Platform," "Software," or "Service"), operated by Jikigai ("we," "us," or "our"). By accessing or using the Platform, you acknowledge that you have read, understood, and agree to be bound by this Disclaimer.
 
 ---
 

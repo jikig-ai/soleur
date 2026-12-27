@@ -18,7 +18,7 @@
 # does not honour `lint-trap-ownership: ok`, so annotating a new site still shows up here and
 # raising a value is a deliberate act that needs a reason in the PR body.
 rule-d: 0
-rule-e: 6
+rule-e: 7
 # 5 -> 6 (2026-10-20, #7376): the two new members are PLANTED guard-violation
 # fixtures inside run-registered-suites.test.sh's T12 tmpns sweep (viol-tmp:
 # `mktemp -d /tmp/fixed.XXXX`, viol-p-tmp: `mktemp -p /tmp`) — literal lines in
@@ -26,3 +26,8 @@ rule-e: 6
 # `lint-trap-ownership: ok planted guard-violation fixture`; the census counts
 # population regardless of the escape. Bounded: the files live under $TMP and
 # are reaped by the suite's EXIT trap.
+# 6 -> 7 (2026-11-29, #12906): remeasure-sdk-sandbox-network-cache.test.sh, real-kernel
+# containment row (two lines, one file). The run under test mounts a private /tmp, so the
+# fixture must sit outside /tmp and the scratch root must sit inside it, whatever TMPDIR is;
+# the scratch path also has to fit a 107-byte unix socket name. Bounded: both directories
+# are removed at the end of the row and by the suite's EXIT trap.

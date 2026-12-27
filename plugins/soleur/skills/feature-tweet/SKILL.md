@@ -88,7 +88,7 @@ Follow `knowledge-base/marketing/brand-guide.md` → `### X/Twitter` and its
 - **Bluesky shape + limit:** a **single post**, **300 characters total** for the
   whole `## Bluesky` section. The publisher (`post_bluesky`) posts the entire
   section as ONE Bluesky post — it does NOT split a numbered thread (no
-  `extract_tweets` equivalent), and truncates the section at 300 chars. So write
+  `extract_tweets` equivalent), and refuses a section over 300 chars. So write
   one self-contained post; do NOT use `2/`/`3/` prefixes here. Adapt the copy to
   Bluesky — do NOT clone the X hook verbatim: Bluesky carries no hashtags
   (brand-guide `### Bluesky`). Lead the same one buyer benefit in plainer register.
@@ -156,13 +156,15 @@ On non-zero exit, **delete the file** (`rm -f <file>`) and abort — leave no
 partial draft. This is the field/heading gate; the Liquid linter validates
 neither.
 
-## Step 7 — Lint (Liquid markers)
+## Step 7 — Lint (Liquid markers, Bluesky length)
 
 ```bash
 bash scripts/lint-distribution-content.sh <file>
 ```
 
-On non-zero exit, delete the file and abort.
+If it reports the Bluesky length, shorten that post and run it again. Exit 2
+means it could not check the file, markers included: keep it and report that. On any other non-zero
+exit, delete the file and abort.
 
 ## Output
 

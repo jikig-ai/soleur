@@ -402,6 +402,9 @@ module "git_data_userdata" {
   # (#7226) The HOST key. private_key_openssh, never private_key_pem (PKCS#8 for ED25519).
   host_ssh_ed25519_private_key = tls_private_key.git_data_host_ssh.private_key_openssh
   host_ssh_ed25519_public_key  = trimspace(tls_private_key.git_data_host_ssh.public_key_openssh)
+  # (B-2, #13890) The keyward label this host enrolls and unlocks under. rehearsal.tf passes
+  # "rehearsal" (an identity divergence on the rung-2 allowlist).
+  keyward_label = "prd"
 }
 
 # (#8189, ADR-220) The git-data root key, minted in its OWN root (git-data-root-key/) so the
@@ -421,7 +424,7 @@ resource "hcloud_server" "git_data" {
   # cax11 pin made this host unbornable (#6570).
   server_type = var.git_data_server_type
   location    = var.location
-  image       = "ubuntu-24.04"
+  image       = "ubuntu-26.04"
   keep_disk   = true
   # Default key plus the root key (#8189). hcloud_ssh_keys ids are numbers; ssh_keys is
   # list(string). Create-time only — ignore_changes below keeps the live host inert.
@@ -432,8 +435,11 @@ resource "hcloud_server" "git_data" {
   # `apt-get install git` in the bootstrap would fail. INGRESS on the public
   # interface is denied by hcloud_firewall.git_data below; transport is private-
   # net only.
+  # (keyward B-2, #13890) ipv4 is the managed primary IP (git-data-primary-ip.tf), so the
+  # address keyward's prd window pins survives a replace. Lands only through the replace.
   public_net {
     ipv4_enabled = true
+    ipv4         = hcloud_primary_ip.git_data_v4.id
     ipv6_enabled = true
   }
 
@@ -675,9 +681,9 @@ resource "betteruptime_heartbeat" "git_data_host_prd" {
 # try to create it and Doppler would answer 400 "Name is already in use" on every merge. With
 # literals an absent config makes THIS write fail loudly instead. The config name sits in a local
 # (still a plain string, no resource address) because the token-drift inventory test treats every
-# `config = "<name>"` attribute as a config the drift scan must reach, and `prd_git_data` is not in
-# that inventory today (adding it means minting a drift read token, which is the owner's credential
-# change, not this PR's). The URL is not in user_data, so
+# `config = "<name>"` attribute as a config the drift scan must reach, and `prd_git_data` has been
+# in that inventory since #11857 (its drift read token deliberately has NO depends_on edge to
+# `doppler_config.git_data_prd`, which stays a per-merge exclusion). The URL is not in user_data, so
 # the rung-2 rehearsal render carries no production monitor and a rehearsal host (whose scratch
 # config lacks this secret by construction) cannot ping it. It rides the per-merge -target list
 # beside git_data_prd and is refused by the git-data birth route (GIT_DATA_BIRTH_REFUSED).

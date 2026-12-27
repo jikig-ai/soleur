@@ -45,6 +45,14 @@ vi.mock("@/server/observability", () => ({
   reportSilentFallback: mockReportSilentFallback,
 }));
 
+// (#13891, CLO L1) the removed member's host-only git-data markers in this workspace
+const { mockRemoveMarkers } = vi.hoisted(() => ({
+  mockRemoveMarkers: vi.fn((..._a: unknown[]) => ({ failed: 0 })),
+}));
+vi.mock("@/server/git-data-markers", () => ({
+  removeUserGitDataMarkers: (...a: unknown[]) => mockRemoveMarkers(...a),
+}));
+
 import {
   removeWorkspaceMember,
   updateWorkspaceMemberRole,
@@ -62,6 +70,26 @@ beforeEach(() => {
 });
 
 describe("removeWorkspaceMember wrapper", () => {
+  test("(#13891, CLO L1) a successful removal removes the member's git-data markers in THIS workspace only", async () => {
+    mockRemoveMarkers.mockReturnValue({ failed: 0 });
+    const result = await removeWorkspaceMember({ callerUserId: CALLER_ID, workspaceId: WORKSPACE_ID, inviteeUserId: TARGET_ID });
+    expect(result).toEqual({ ok: true });
+    expect(mockRemoveMarkers.mock.calls).toEqual([[TARGET_ID, WORKSPACE_ID]]);
+  });
+
+  test("(#13891) a refused removal removes no marker", async () => {
+    mockRpc.mockResolvedValue({ data: null, error: { message: "not workspace owner" } });
+    await removeWorkspaceMember({ callerUserId: CALLER_ID, workspaceId: WORKSPACE_ID, inviteeUserId: TARGET_ID });
+    expect(mockRemoveMarkers).not.toHaveBeenCalled();
+  });
+
+  // The report (8-hex prefix and count only) is made inside removeUserGitDataMarkers: test/git-data-markers.test.ts.
+  test("(#13891) a failed marker removal never fails the removal", async () => {
+    mockRemoveMarkers.mockReturnValue({ failed: 1 });
+    const result = await removeWorkspaceMember({ callerUserId: CALLER_ID, workspaceId: WORKSPACE_ID, inviteeUserId: TARGET_ID });
+    expect(result).toEqual({ ok: true });
+  });
+
   test("forwards p_caller_user_id to the remove_workspace_member RPC payload", async () => {
     const result = await removeWorkspaceMember({
       callerUserId: CALLER_ID,

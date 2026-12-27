@@ -6,6 +6,10 @@ import { Button } from "@/components/ui/button";
 import { usePendingAction } from "@/hooks/use-pending-action";
 import { reportSilentFallback } from "@/lib/client-observability";
 
+/** Answers of the invitation service that the banner shows and nobody has to look into: the session ended;
+ *  no such invitation, or it expired; already answered, already a member, or withdrawn (C10 of #14616). */
+const EXPECTED_ANSWERS = new Set([401, 404, 409]);
+
 interface PendingInviteBannerProps {
   invitationId: string;
   inviterName: string;
@@ -65,10 +69,12 @@ export function PendingInviteBanner({
         window.location.assign("/dashboard/settings/team");
         return;
       }
-      reportSilentFallback(
-        new Error(`accept-invite returned ${res.status}`),
-        { feature: "workspace-invitations", op: "accept" },
-      );
+      if (!EXPECTED_ANSWERS.has(res.status)) {
+        reportSilentFallback(
+          new Error(`accept-invite returned ${res.status}`),
+          { feature: "workspace-invitations", op: "accept" },
+        );
+      }
       setActionError(`Couldn't accept the invite (${res.status}) — try again.`);
     },
   );
@@ -95,10 +101,12 @@ export function PendingInviteBanner({
         setDismissed(true);
         router.refresh();
       } else {
-        reportSilentFallback(
-          new Error(`decline-invite returned ${res.status}`),
-          { feature: "workspace-invitations", op: "decline" },
-        );
+        if (!EXPECTED_ANSWERS.has(res.status)) {
+          reportSilentFallback(
+            new Error(`decline-invite returned ${res.status}`),
+            { feature: "workspace-invitations", op: "decline" },
+          );
+        }
         setActionError(`Couldn't decline the invite (${res.status}) — try again.`);
       }
     },

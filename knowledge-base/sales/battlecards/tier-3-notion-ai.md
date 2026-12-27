@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-06-02
+last_updated: 2026-12-12
 last_reviewed: 2026-06-02
 review_cadence: monthly
 owner: CRO
@@ -11,6 +11,10 @@ convergence_risk: Medium-High
 ---
 
 # Battlecard: Notion AI (Custom Agents)
+
+> **[2026-12-12 Phase 2+ vision competitor — NOT used for Segment B deals (#13980)]** Soleur's active beachhead is **Segment B (Your AI Engineering Department, led by a persistent AI CTO, for non-technical founders with an existing SaaS)**. Notion AI Custom Agents is tracked strictly for Soleur's **Phase 2+ Company-as-a-Service vision** and is not part of active Segment B deal cycles. Body text below (including legacy Soleur license/pricing/agent-count phrasing) is frozen pre-realignment CaaS copy retained as historical context — do not cite live; for current Soleur facts see `brand-guide.md` and `pricing-strategy.md`.
+
+> **[2026-12-01 Staleness note]** Competitor figures on this card were last verified 2026-05-30 (paywall live May 4) and must be re-checked before use in a live deal.
 
 > **[2026-06-02 Review note]** Pricing status advanced past the beta window (per `knowledge-base/product/competitive-intelligence.md`, 2026-05-30 scan): the free Custom Agents beta **ended May 3, 2026**, and **credit-based pricing has been live since May 4**. Figures restated to past/active tense; the May-4 paywall transition is now an acquisition-monitoring window (watch whether agent seats drop post-paywall).
 
@@ -89,4 +93,4 @@ Review monthly. Notion is the highest convergence risk in Tier 3. Monitor closel
 
 ---
 
-_Updated: 2026-06-02. Source: competitive-intelligence.md (2026-05-30)._
+_Updated: 2026-12-01 (staleness note; no competitor facts re-verified). Prior: 2026-06-02. Source: competitive-intelligence.md (2026-05-30)._

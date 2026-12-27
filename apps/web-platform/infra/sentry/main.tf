@@ -2,11 +2,12 @@
 # state key so this root and the main web-platform root never share locks
 # (R2 has no S3 conditional writes; use_lockfile = false).
 terraform {
+  # #13199 P4: Soleur account (ADR-329 amendment)
   backend "s3" {
     bucket                      = "soleur-terraform-state"
     key                         = "web-platform/sentry/terraform.tfstate"
     region                      = "auto"
-    endpoints                   = { s3 = "https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com" }
+    endpoints                   = { s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }
     skip_credentials_validation = true
     skip_requesting_account_id  = true
     skip_metadata_api_check     = true

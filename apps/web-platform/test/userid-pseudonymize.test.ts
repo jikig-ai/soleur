@@ -83,6 +83,32 @@ describe("renameUserIdToHash (top-level walker)", () => {
   it("returns an empty object unchanged", () => {
     expect(renameUserIdToHash({})).toEqual({});
   });
+
+  it("renames top-level actorUserId / actor_user_id and credentialOwnerUserId / credential_owner_user_id with preset preservation", () => {
+    const out = renameUserIdToHash({
+      actorUserId: "u1",
+      credential_owner_user_id: "u2",
+      op: "test",
+    });
+    expect(out).toEqual({
+      actorUserIdHash: GOLDEN_U1_HASH,
+      credentialOwnerUserIdHash: expectedHashFor("u2"),
+      op: "test",
+    });
+    expect(out).not.toHaveProperty("actorUserId");
+    expect(out).not.toHaveProperty("credential_owner_user_id");
+
+    const preserved = renameUserIdToHash({
+      actor_user_id: "u1",
+      actorUserIdHash: "preset-actor-hash",
+      credentialOwnerUserId: "u2",
+      credentialOwnerUserIdHash: "preset-owner-hash",
+    });
+    expect(preserved).toEqual({
+      actorUserIdHash: "preset-actor-hash",
+      credentialOwnerUserIdHash: "preset-owner-hash",
+    });
+  });
 });
 
 describe("consistency with observability.hashUserId", () => {

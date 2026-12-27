@@ -211,8 +211,9 @@ assert "deploy_pipeline_fix block is non-empty" "[[ -n \"\$DPF_BLOCK\" ]]"
 # Anchored on the depends_on ASSIGNMENT, not a bare mention of the name: the identifier also
 # appears in prose comments in this file, and a bare grep would pass against a deleted edge.
 # shellcheck disable=SC2034  # consumed via `eval "$condition"` in assert()
-DPF_DEPENDS=$(printf '%s\n' "$DPF_BLOCK" \
-  | awk '/^[[:space:]]*depends_on[[:space:]]*=[[:space:]]*\[/{f=1} f{print} f && /\]/{exit}')
+# A here-string, not `printf | awk`: awk exits at the list's closing bracket, and a printf still writing
+# the ~16 KB block then dies of SIGPIPE, which pipefail turns into a run-aborting RED (#13382 CI).
+DPF_DEPENDS=$(awk '/^[[:space:]]*depends_on[[:space:]]*=[[:space:]]*\[/{f=1} f{print} f && /\]/{exit}' <<<"$DPF_BLOCK")
 assert "deploy_pipeline_fix declares a depends_on list" "[[ -n \"\$DPF_DEPENDS\" ]]"
 assert "the list names terraform_data.infra_config_handler_bootstrap" \
   "printf '%s' \"\$DPF_DEPENDS\" | grep -cE 'terraform_data\\.infra_config_handler_bootstrap' >/dev/null"

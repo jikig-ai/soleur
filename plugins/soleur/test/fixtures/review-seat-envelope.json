@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Bash",
+  "agent_type": "soleur:engineering:review:code-simplicity-reviewer",
+  "agent_id": "a0000000000000000",
+  "tool_input": {
+    "command": "echo SEATAFTER"
+  }
+}

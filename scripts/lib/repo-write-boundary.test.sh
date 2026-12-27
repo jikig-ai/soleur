@@ -429,6 +429,7 @@ sb="$TMP_ROOT/nolib"; mkdir -p "$sb/lib"
 cp "$RUNNER" "$sb/test-all.sh"
 cp "$REPO_ROOT/scripts/lib/test-relevance-paths.sh" "$sb/lib/" 2>/dev/null
 cp "$REPO_ROOT/scripts/lib/test-contention.sh" "$sb/lib/" 2>/dev/null
+cp "$REPO_ROOT/scripts/lib/infra-triggers.sh" "$sb/lib/" 2>/dev/null
 # deliberately do NOT copy repo-write-boundary.sh
 # rc captured from the RUNNER, not from a `| head` pipeline (which is what `$?` after a pipe
 # reports, and which is always 0). TC_LOCK_TIMEOUT is pinned low: if the above-tc_acquire
@@ -452,7 +453,7 @@ fi
 ck
 stale="$TMP_ROOT/stalelib"; mkdir -p "$stale/lib"
 cp "$RUNNER" "$stale/test-all.sh"
-for f in test-relevance-paths.sh test-contention.sh; do cp "$REPO_ROOT/scripts/lib/$f" "$stale/lib/" 2>/dev/null; done
+for f in test-relevance-paths.sh test-contention.sh infra-triggers.sh; do cp "$REPO_ROOT/scripts/lib/$f" "$stale/lib/" 2>/dev/null; done
 printf '%s\n' '#!/usr/bin/env bash' '_repo_state() { git rev-parse HEAD; }' > "$stale/lib/repo-write-boundary.sh"
 stale_raw="$TMP_ROOT/stale.out"
 ( cd "$REPO_ROOT" && TC_LOCK_TIMEOUT=5 timeout 60 bash "$stale/test-all.sh" >"$stale_raw" 2>&1 </dev/null )

@@ -1,7 +1,7 @@
 /**
  * Location-bearing patterns on file tools that have no `path` parameter for them.
  *
- * `extractToolPath` (tool-path-checker.ts) only sees file_path / path / notebook_path, and both
+ * The path fields (file_path / path / notebook_path) are judged by `pathFieldsEscape` (tool-path-checker.ts), and both
  * hooks let an EMPTY path through ("defaults to the workspace"). Glob's `pattern` is a location
  * too: the bundled CLI treats a pattern that starts with a literal `/` as an absolute search root
  * and lets it win over `path`, so `/var/lib/soleur/egress-tokens/*` lists any directory in the
@@ -23,6 +23,9 @@
 
 /** tool name -> the input field holding a glob (a location), not a content regex. Keys must be in FILE_TOOLS. */
 const GLOB_FIELD: Readonly<Record<string, string>> = { Glob: "pattern", Grep: "glob" };
+
+/** The way out that a refusal of a pattern names. */
+export const PATTERN_HINT = "A pattern must be relative and without `..`; give the directory in `path`.";
 
 /** No legitimate glob is this long; failing closed also bounds the work on a pathological input. */
 const MAX_GLOB_LENGTH = 4096;

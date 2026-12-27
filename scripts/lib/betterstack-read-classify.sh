@@ -49,7 +49,8 @@
 # `source-not-in-connection` is new rather than inherited, and #8178's own history
 # demands it. Better Stack answers HTTP 500 `CLUSTER_DOESNT_EXIST` when the SQL API
 # CONNECTION does not cover the source. A connection does not cover sources created after
-# it (#7867, resolved 2026-09-09), and that is exactly what failed #8178's poll: the
+# it (#7867, resolved 2026-09-09; NOT observed on 2026-12-03, where an older connection read a new
+# source after a few minutes, see the ADR-192 amendment), and that is exactly what failed #8178's poll: the
 # repository secrets held the 2026-06-01 connection and the git-data source is from
 # 2026-09-03. It is a READ-PATH fault, the reader's credential scope, and never a statement
 # about the producer. (ADR-192 first read it as "the source has never stored a row"; its

@@ -30,6 +30,16 @@
 # Env: SENTRY_INGEST_DOMAIN / SENTRY_PROJECT_ID / SENTRY_PUBLIC_KEY (Sentry emit skipped if any
 # is unset); INFRA_CONFIG_ALERT_RUN_URL / INFRA_CONFIG_ALERT_SHA (context); GH_TOKEN for `gh`.
 
+# Refuse under xtrace (#7797): -x would print the Sentry curl, whose header expands
+# SENTRY_PUBLIC_KEY (GH_TOKEN is only read by gh from the environment, never expanded here).
+# `return` ends a `source` without killing the workflow step; `exit` covers direct execution.
+case "$-" in
+  *x*)
+    printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2
+    return 78 2>/dev/null || exit 78
+    ;;
+esac
+
 infra_config_red_alert() {
   # $1 = one-line technical detail.
   # $2 = "reachable" | "unreachable" | "ungraded" | "recovered" | "repush_failed".
@@ -127,7 +137,15 @@ infra_config_red_alert() {
   # the post-re-push path that is the state with no fallback.
   [[ "$reach" == "unreachable" ]] && action_required=1
 
-  if [[ -n "${SENTRY_INGEST_DOMAIN:-}" && -n "${SENTRY_PROJECT_ID:-}" && -n "${SENTRY_PUBLIC_KEY:-}" ]]; then
+  # Destination pin (#13331, the Rule D shape of apps/web-platform/infra/ci-deploy.sh): the key is
+  # forwarded to "https://${SENTRY_INGEST_DOMAIN}/api/${SENTRY_PROJECT_ID}/store/", and both halves
+  # are env-settable. A value outside the shape Sentry issues skips the emit (fail-open: the GitHub
+  # issue below still files) instead of sending the key to an arbitrary host.
+  if [[ -n "${SENTRY_INGEST_DOMAIN:-}" ]] && ! [[ "$SENTRY_INGEST_DOMAIN" =~ ^o[0-9]+\.ingest\.(de\.|us\.)?sentry\.io$ ]]; then
+    echo "::warning::infra-config-red: SENTRY_INGEST_DOMAIN is not a Sentry ingest host; Sentry event skipped"
+  elif [[ -n "${SENTRY_PROJECT_ID:-}" ]] && ! [[ "$SENTRY_PROJECT_ID" =~ ^[0-9]+$ ]]; then
+    echo "::warning::infra-config-red: SENTRY_PROJECT_ID is not numeric; Sentry event skipped"
+  elif [[ -n "${SENTRY_INGEST_DOMAIN:-}" && -n "${SENTRY_PROJECT_ID:-}" && -n "${SENTRY_PUBLIC_KEY:-}" ]]; then
     local payload=""
     payload="$(jq -n --arg d "$detail" --arg op "$op" \
       --arg lvl "$sentry_level" --arg pfx "$msg_prefix" \
@@ -136,7 +154,7 @@ infra_config_red_alert() {
         tags: {feature: "infra-config", op: $op},
         extra: {detail: $d}}' 2>/dev/null || true)"
     if [[ -n "$payload" ]]; then
-      curl -s -o /dev/null --max-time 10 -X POST \
+      curl --disable --noproxy '*' -s -o /dev/null --max-time 10 -X POST \
         "https://${SENTRY_INGEST_DOMAIN}/api/${SENTRY_PROJECT_ID}/store/" \
         -H "Content-Type: application/json" \
         -H "X-Sentry-Auth: Sentry sentry_version=7, sentry_key=${SENTRY_PUBLIC_KEY}" \
@@ -257,8 +275,21 @@ EOF
   return 0
 }
 
-# Direct-exec convenience:
-# `infra-config-red-alert.sh "<detail>" [reachable|unreachable|ungraded|recovered|repush_failed]`.
+# Direct execution writes only under --apply (#13331): a bare invocation -- by a person, or by an
+# agent executing every path a data file lists -- must not file an issue or post to Sentry. The
+# workflow SOURCES this file and calls infra_config_red_alert directly, so the gate lives here, outside the
+# function, and the sourced path is unchanged.
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-  infra_config_red_alert "${1:-}" "${2:-reachable}"
+  USAGE="usage: infra-config-red-alert.sh --apply <detail> [reachable|unreachable|ungraded|recovered|repush_failed]
+  Files (or comments on) a GitHub alert issue and posts a Sentry event. Without --apply it writes
+  nothing and exits 64 (--help alone prints this and exits 0). The workflow sources this file;
+  direct execution is for a person only."
+  if [[ "${1:-}" == --apply && $# -ge 2 && $# -le 3 && -n "${2}" && "${2}" != -* \
+        && " reachable unreachable ungraded recovered repush_failed " == *" ${3:-reachable} "* ]]; then
+    infra_config_red_alert "${2}" "${3:-reachable}"
+  elif [[ $# -eq 1 && ( "${1}" == -h || "${1}" == --help ) ]]; then
+    printf '%s\n' "$USAGE"; exit 0
+  else
+    printf '%s\n' "$USAGE" >&2; exit 64
+  fi
 fi

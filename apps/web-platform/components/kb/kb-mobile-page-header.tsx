@@ -22,9 +22,12 @@ export function KbMobilePageHeader({
   showBack,
   /** `true` for the shared fullWidth block, which also renders at md+. */
   hideOnDesktop = false,
+  /** #14429 — renders the amber "Not enabled" pill matching wireframe frame h2oFw. */
+  notEligible = false,
 }: {
   showBack: boolean;
   hideOnDesktop?: boolean;
+  notEligible?: boolean;
 }) {
   return (
     <header
@@ -44,9 +47,14 @@ export function KbMobilePageHeader({
       )}
       {/* The band's mobile section title is suppressed for KB, so this is the
           single "Knowledge Base" title on mobile (#4915 P2-4). */}
-      <h1 className="text-sm font-medium text-soleur-text-primary">
+      <h1 className="min-w-0 truncate text-sm font-medium text-soleur-text-primary">
         Knowledge Base
       </h1>
+      {notEligible && (
+        <span className="ml-auto shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900 dark:bg-amber-900/50 dark:text-amber-400">
+          Not enabled
+        </span>
+      )}
     </header>
   );
 }

@@ -12,8 +12,8 @@ export function EmptyState() {
           <span className="text-soleur-text-secondary">One Message Changes That.</span>
         </h1>
         <p className="mb-6 text-sm leading-relaxed text-soleur-text-secondary">
-          Start a conversation and your AI organization gets to work — producing
-          plans, specs, brand guides, and competitive analyses that appear here
+          Start a conversation and your AI Engineering Department gets to work —
+          producing plans, architecture notes, and fixes that appear here
           automatically.
         </p>
         <NavLink

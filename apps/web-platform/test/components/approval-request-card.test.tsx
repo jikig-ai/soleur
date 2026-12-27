@@ -7,7 +7,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { ApprovalRequestCard, APPROVAL_DECIDE_REPLY_TIMEOUT_MS, type ApprovalRequestCardProps } from "@/components/chat/approval-request-card";
+import { ApprovalRequestCard, type ApprovalRequestCardProps } from "@/components/chat/approval-request-card";
+import { APPROVAL_STATE_COPY } from "@/lib/approval-copy";
 import { canonicalizeAction } from "@/server/approval/canonical";
 import { renderApprovalView } from "@/server/approval/render";
 import { SAMPLES, TOOLS } from "../approval/fixtures";
@@ -105,11 +106,22 @@ describe("pending, non-owner (wireframe 05)", () => {
 });
 
 describe("resolved states (wireframe 04)", () => {
+  it("expired after approval: only an Owner is told about the inbox item, because only an Owner has one", () => {
+    const { rerender } = render(<ApprovalRequestCard {...props({ status: "expired", expiredAfterApproval: true })} />);
+    expect(card().textContent).toContain("This appears in your inbox");
+    rerender(<ApprovalRequestCard {...props({ status: "expired", expiredAfterApproval: true, viewerRole: "member" })} />);
+    expect(state()).toBe("expired_after_approval");
+    expect(card().textContent).not.toContain("inbox");
+    expect(card().textContent).toContain("This request expired and ran nothing.");
+  });
+
   const cases: Array<[string, Partial<ApprovalRequestCardProps>, string, RegExp]> = [
     ["released (consumed)", { status: "consumed", agentWaiting: false }, "released", /Released, your agent is continuing/],
     ["denied (04E)", { status: "rejected" }, "denied", /You denied this email/],
+    ["denied by somebody else", { status: "rejected", decidedByViewer: false }, "denied", /^This email was denied$/],
     ["expired unanswered (04F)", { status: "expired" }, "expired", /Nobody decided in time/],
-    ["expired after approval (04H)", { status: "expired", expiredAfterApproval: true }, "expired_after_approval", /You approved this, but your agent never asked again/],
+    ["expired after approval (04H)", { status: "expired", expiredAfterApproval: true }, "expired_after_approval", /This was approved, but it expired before your agent used it/],
+    ["expired after another Owner approved", { status: "expired", expiredAfterApproval: true, decideOutcome: "already_decided" }, "expired_after_approval", /This was approved, but it expired/],
     ["already decided (04I)", { status: "approved", decideOutcome: "conflict" }, "already_decided", /Already decided/],
     ["already decided by another Owner", { status: "approved", decideOutcome: "already_decided" }, "already_decided", /Already decided by another Owner/],
     ["revoked", { status: "rejected", decideOutcome: "revoked" }, "revoked", /Approval revoked/],
@@ -240,7 +252,8 @@ describe("deciding (fail closed)", () => {
   });
 
   it("locks both buttons while the decision is in flight and shows 'Approving…' with no optimistic state", async () => {
-    const onDecide = vi.fn(() => true);
+    let finish: (ok: boolean) => void = () => {};
+    const onDecide = vi.fn(() => new Promise<boolean>((r) => (finish = r)));
     render(<ApprovalRequestCard {...props({ onDecide })} />);
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
@@ -250,6 +263,8 @@ describe("deciding (fail closed)", () => {
     expect(approve.getAttribute("aria-busy")).toBe("true");
     expect((screen.getByRole("button", { name: "Deny" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText("Recording your decision…")).toBeTruthy();
+    // React ties later transitions to an unfinished one, also across tests: end it.
+    await act(async () => finish(true));
   });
 
   it("a double click sends one decision", async () => {
@@ -274,6 +289,60 @@ describe("deciding (fail closed)", () => {
     expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("the sign-in line goes when the next decision starts, and a failure then shows its own line", async () => {
+    const onDecide = vi.fn<(d: string) => "signed_out" | false>().mockReturnValueOnce("signed_out").mockReturnValueOnce(false).mockReturnValueOnce("signed_out").mockImplementationOnce(() => {
+      throw new Error("no answer");
+    });
+    render(<ApprovalRequestCard {...props({ onDecide })} />);
+    const approve = () =>
+      act(async () => {
+        const button = screen.getByRole("button", { name: "Approve" });
+        button.focus();
+        fireEvent.click(button);
+      });
+    await approve();
+    expect(screen.getByTestId("approval-decide-error").textContent).toContain("Your last click was not recorded.");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Approve" }));
+    await approve();
+    expect(screen.getByTestId("approval-decide-error").textContent).toBe(APPROVAL_STATE_COPY.decideFailed);
+    expect(screen.queryByRole("link", { name: /Sign in again/ })).toBeNull();
+    // The same when the next decision throws: nobody knows whether that one was recorded.
+    await approve();
+    expect(screen.getByRole("link", { name: /Sign in again/ })).toBeTruthy();
+    await approve();
+    expect(screen.getByTestId("approval-decide-error").textContent).toBe(APPROVAL_STATE_COPY.decideFailed);
+  });
+
+  it("Revoke is the busy button only for a Revoke, not while an Approve that settled the card is still open", async () => {
+    let finish: (ok: boolean) => void = () => {};
+    const onDecide = () => new Promise<boolean>((r) => (finish = r));
+    const busy = () => screen.getAllByRole("button").filter((b) => b.getAttribute("aria-busy") === "true").length;
+    const { rerender } = render(<ApprovalRequestCard {...props({ onDecide })} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    });
+    rerender(<ApprovalRequestCard {...props({ onDecide, status: "approved", decideOutcome: "decided" })} />);
+    expect(screen.getByRole("button", { name: "Revoke approval" })).toBeTruthy();
+    expect(busy()).toBe(0);
+    await act(async () => finish(true));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Revoke approval" }));
+    });
+    expect(busy()).toBe(1);
+    await act(async () => finish(true));
+  });
+
+  it("Deny in flight: Deny is the busy button, Approve is only disabled", async () => {
+    let finish: (ok: boolean) => void = () => {};
+    render(<ApprovalRequestCard {...props({ onDecide: () => new Promise<boolean>((r) => (finish = r)) })} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    });
+    expect(screen.getAllByRole("button").filter((b) => b.getAttribute("aria-busy") === "true").map((b) => b.textContent)).toEqual([expect.stringMatching(/^Deny/)]);
+    expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => finish(true));
+  });
+
   it("a thrown onDecide is the same static error (never the error message)", async () => {
     const onDecide = vi.fn(() => {
       throw new Error("secret internal detail");
@@ -286,22 +355,44 @@ describe("deciding (fail closed)", () => {
     expect(state()).toBe("pending_owner");
   });
 
-  it("a reply that never arrives ends in the static error after the reply timeout (no hang, no approved state)", async () => {
-    vi.useFakeTimers();
-    const onDecide = vi.fn(() => true);
-    render(<ApprovalRequestCard {...props({ onDecide })} />);
+  // #14596: a true result means the answer is already applied, so nothing is left to wait for.
+  it("is never locked without a request in flight: a settled send whose card did not change unlocks at once, with no error", async () => {
+    render(<ApprovalRequestCard {...props({ onDecide: vi.fn(async () => true) })} />);
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     });
+    expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Deny" }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByTestId("approval-decide-error")).toBeNull();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(APPROVAL_DECIDE_REPLY_TIMEOUT_MS + 200);
-    });
-    expect(screen.getByTestId("approval-decide-error")).toBeTruthy();
-    expect(state()).toBe("pending_owner");
   });
 
-  it("a reply that lands BEFORE the wait starts is not missed (async onDecide that settles the card itself)", async () => {
+  it("the error line goes when the card changes after the failed send, and stays while it does not", async () => {
+    const onDecide = vi.fn(async () => false);
+    const { rerender } = render(<ApprovalRequestCard {...props({ onDecide })} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    });
+    rerender(<ApprovalRequestCard {...props({ onDecide, requestCount: 2 })} />);
+    expect(screen.getByTestId("approval-decide-error")).toBeTruthy();
+    rerender(<ApprovalRequestCard {...props({ onDecide, status: "consumed", agentWaiting: false })} />);
+    expect(state()).toBe("released");
+    expect(screen.queryByTestId("approval-decide-error")).toBeNull();
+  });
+
+  it("a send that fails after the agent's own frame settled the card shows no error line", async () => {
+    let finish: (ok: boolean) => void = () => {};
+    const onDecide = vi.fn(() => new Promise<boolean>((r) => (finish = r)));
+    const { rerender } = render(<ApprovalRequestCard {...props({ onDecide })} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    });
+    rerender(<ApprovalRequestCard {...props({ onDecide, status: "consumed", agentWaiting: false })} />);
+    await act(async () => finish(false));
+    expect(state()).toBe("released");
+    expect(screen.queryByTestId("approval-decide-error")).toBeNull();
+  });
+
+  it("an async onDecide that settles the card itself ends in the settled state, with no error", async () => {
     let setProps: (p: Partial<ApprovalRequestCardProps>) => void = () => {};
     function Harness() {
       const [over, set] = useState<Partial<ApprovalRequestCardProps>>({});
@@ -420,5 +511,169 @@ describe("accessibility", () => {
     const g = screen.getByRole("group");
     expect(g.getAttribute("aria-labelledby")).toBe(screen.getByRole("heading").id);
     expect(g.getAttribute("aria-busy")).toBe("false");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// #9601: the requester line on the Owner card, and the withheld (redacted) member card.
+// ---------------------------------------------------------------------------------------------------------------------
+describe("requester line on the Owner card (#9601)", () => {
+  const line = () => screen.getByTestId("approval-requester");
+
+  it.each([
+    ["jane@example.com", "Requested by jane@example.com"],
+    ["you", "Requested by you"],
+    ["a workspace member", "Requested by a workspace member"],
+  ])("renders the label %s as '%s'", (requester, text) => {
+    render(<ApprovalRequestCard {...props({ requester })} />);
+    expect(state()).toBe("pending_owner");
+    expect(line().textContent).toBe(text);
+  });
+
+  it("no requester prop: no requester line at all (a failed lookup omits the key, it never invents one)", () => {
+    render(<ApprovalRequestCard {...props()} />);
+    expect(screen.queryByTestId("approval-requester")).toBeNull();
+  });
+
+  it("the label is a plain text node: no link, no mailto, no markup", () => {
+    render(<ApprovalRequestCard {...props({ requester: "jane@example.com" })} />);
+    expect(card().querySelector('a[href^="mailto:"]')).toBeNull();
+    expect(line().querySelector("a")).toBeNull();
+    const { unmount } = render(<ApprovalRequestCard {...props({ requester: "<b>x</b>@example.com" })} />);
+    expect(screen.getAllByTestId("approval-requester").some((el) => el.textContent === "Requested by <b>x</b>@example.com")).toBe(true);
+    expect(document.querySelector("b")).toBeNull();
+    unmount();
+  });
+
+  it("a right-to-left override in the label is made visible, not obeyed", () => {
+    render(<ApprovalRequestCard {...props({ requester: "jane‮evil@example.com" })} />);
+    expect(line().textContent).toContain("<U+202E>");
+    expect(line().textContent).not.toContain("‮");
+  });
+
+  it("a 254-character address wraps (the wrap classes are on the label) and is never truncated", () => {
+    const long = `${"a".repeat(254 - "@example.com".length)}@example.com`;
+    render(<ApprovalRequestCard {...props({ requester: long })} />);
+    expect(line().textContent).toContain(long);
+    const wrapEl = line().querySelector("span") ?? line();
+    expect(`${line().className} ${wrapEl.className}`).toContain("[overflow-wrap:anywhere]");
+    expect(`${line().className} ${wrapEl.className}`).toContain("min-w-0");
+    expect(`${line().className} ${wrapEl.className}`).not.toMatch(/truncate|text-ellipsis|line-clamp/);
+  });
+
+  it("the line sits outside the aria-live region and above the title", () => {
+    render(<ApprovalRequestCard {...props({ requester: "jane@example.com" })} />);
+    expect(line().closest("[aria-live]")).toBeNull();
+    const heading = screen.getByRole("heading");
+    expect(line().compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("the landing layout shows the same line", () => {
+    render(<ApprovalRequestCard {...props({ layout: "landing", requester: "jane@example.com", agentWaiting: false })} />);
+    expect(line().textContent).toBe("Requested by jane@example.com");
+  });
+
+  it("a scrubbed Owner card (details removed) hides the requester line", () => {
+    render(<ApprovalRequestCard {...props({ view: null, requester: "jane@example.com" })} />);
+    expect(state()).toBe("details_removed");
+    expect(screen.queryByTestId("approval-requester")).toBeNull();
+  });
+
+  it("an Owner card with a label keeps Approve and Deny", () => {
+    render(<ApprovalRequestCard {...props({ requester: "jane@example.com" })} />);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
+  });
+});
+
+describe("withheld member card (#9601)", () => {
+  const WAITING = "An action in this conversation is waiting for an Owner's approval.";
+  const withheld = (over: Partial<ApprovalRequestCardProps> = {}) => props({ view: null, viewerRole: "member", ...over });
+
+  it("pending: the waiting copy, no bound block, no buttons, never 'Details removed'", () => {
+    render(<ApprovalRequestCard {...withheld()} />);
+    expect(state()).toBe("pending_member");
+    expect(screen.getByRole("heading").textContent).toBe(WAITING);
+    expect(screen.queryByTestId("approval-bound-block")).toBeNull();
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(card().textContent).not.toMatch(/Details removed/i);
+    expect(screen.queryByTestId("approval-requester")).toBeNull();
+  });
+
+  it("pending: keeps the countdown and the member role line (time, not action text)", () => {
+    render(<ApprovalRequestCard {...withheld()} />);
+    expect(screen.getByTestId("approval-expiry").textContent).toContain("Expires in 23h 41m");
+    expect(screen.getByTestId("approval-member-role").textContent).toContain("only they can decide");
+  });
+
+  it("the newer-request banner never renders on a withheld card (two redacted cards share a tool name)", () => {
+    render(<ApprovalRequestCard {...withheld({ newerRequestExists: true })} />);
+    expect(screen.queryByTestId("approval-newer-banner")).toBeNull();
+  });
+
+  it("the requester member keeps the full bound block and reads 'You requested this. Waiting for an Owner's approval.'", () => {
+    const v = view();
+    render(<ApprovalRequestCard {...props({ viewerRole: "member", view: v, requester: "you" })} />);
+    expect(state()).toBe("pending_member");
+    expect(screen.getByRole("heading").textContent).toBe("You requested this. Waiting for an Owner's approval.");
+    for (const f of v.fields) expect(screen.getByTestId("approval-bound-block").textContent).toContain(f.value);
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+  });
+
+  it("a member with a full view and no label keeps the existing wording", () => {
+    render(<ApprovalRequestCard {...props({ viewerRole: "member", view: view() })} />);
+    expect(screen.getByRole("heading").textContent).toBe("Waiting for the workspace Owner");
+  });
+
+  // Defensive: the server never sends a non-pending status to a withheld card, but if one arrives the card must not
+  // state anything the viewer cannot see (no bound block) and must not speak of "your agent" or "continuing".
+  it.each([
+    ["consumed", { status: "consumed" as const, agentWaiting: false }],
+    ["approved, agent waiting", { status: "approved" as const, agentWaiting: true }],
+    ["approved, agent gone", { status: "approved" as const, agentWaiting: false }],
+    ["rejected", { status: "rejected" as const }],
+    ["expired", { status: "expired" as const }],
+    ["expired after approval", { status: "expired" as const, expiredAfterApproval: true }],
+    ["revoked", { status: "rejected" as const, revoked: true }],
+  ])("a withheld card handed a non-pending status (%s) shows no bound block and no agent claims", (_n, over) => {
+    render(<ApprovalRequestCard {...withheld(over)} />);
+    expect(screen.queryByTestId("approval-bound-block")).toBeNull();
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    const text = card().textContent ?? "";
+    expect(text).not.toMatch(/your agent/i);
+    expect(text).not.toMatch(/continuing/i);
+    expect(text).not.toMatch(/Details removed/i);
+    expect(text).not.toMatch(/\b(sent|executed|delivered)\b|\bran\b/i);
+    expect(text).not.toContain("email"); // the generic noun is 'request'
+  });
+});
+
+describe("a member card never shows the requester line and only the literal you reads as 'You requested this' (#9601)", () => {
+  const OWN = "You requested this. Waiting for an Owner's approval.";
+
+  it("member + full view + requester 'you': the existing member title with the own-request wording, and NO approval-requester line", () => {
+    render(<ApprovalRequestCard {...props({ viewerRole: "member", view: view(), requester: "you" })} />);
+    expect(screen.queryByTestId("approval-requester")).toBeNull();
+    expect(screen.getByRole("heading").textContent).toBe(OWN);
+  });
+
+  it("member + full view + requester 'jane@example.com': no line, and the card does not claim 'You requested this'", () => {
+    render(<ApprovalRequestCard {...props({ viewerRole: "member", view: view(), requester: "jane@example.com" })} />);
+    expect(screen.queryByTestId("approval-requester")).toBeNull();
+    expect(card().textContent).not.toContain("You requested this");
+    expect(card().textContent).not.toContain("jane@example.com");
+    expect(screen.getByRole("heading").textContent).toBe("Waiting for the workspace Owner");
+  });
+
+  it("a withheld member card with a non-'you' requester reads as withheld, never as 'You requested this'", () => {
+    render(<ApprovalRequestCard {...props({ viewerRole: "member", view: null, requester: "a workspace member" })} />);
+    expect(card().textContent).not.toContain("You requested this");
+    expect(screen.queryByTestId("approval-requester")).toBeNull();
+    expect(screen.getByRole("heading").textContent).toBe("An action in this conversation is waiting for an Owner's approval.");
+  });
+
+  it("a requester string that merely contains 'you' is not the literal (strict equality)", () => {
+    render(<ApprovalRequestCard {...props({ viewerRole: "member", view: view(), requester: "you@example.com" })} />);
+    expect(card().textContent).not.toContain("You requested this");
   });
 });

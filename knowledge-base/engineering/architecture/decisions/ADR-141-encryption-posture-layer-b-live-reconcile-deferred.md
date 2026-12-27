@@ -3,7 +3,7 @@ title: Encryption-posture Layer B live reconcile is deferred until a host emitte
 status: adopting
 date: 2026-07-24
 related: [6902, 6588]
-related_adrs: [ADR-140-encryption-posture-as-a-design-time-default, ADR-117, ADR-033-inngest-cron-functions-invoke-claude-code-via-child-process-spawn, ADR-123, ADR-126]
+related_adrs: [ADR-140-encryption-posture-as-a-design-time-default, ADR-117, ADR-033-inngest-cron-functions-invoke-claude-code-via-child-process-spawn, ADR-123, ADR-126, ADR-343-post-quantum-cryptography-triage-claimability-and-ledger-contract]
 blockers: [6894, 6897]  # 6895 superseded 2026-09-19 (#8386): closed on PR #6926's design merge, never shipped an emitter. 8386 DISCHARGED 2026-09-20: the emitter landed (e193d7b8b), a registry-host replace delivered it (run 35489418603), and hcloud_volume.registry flipped to `available` with the floor at 2 — see the Addendum.
 brand_survival_threshold: aggregate pattern
 ---
@@ -165,3 +165,8 @@ consequence, not the trigger.
 The deferred vendor-side `store_luks != yes` alert does NOT discharge Decision 1 — an alert pages
 on a host's self-report, while Decision 1 reconciles the ledger's CLAIM against that signal and
 rides `scheduled-terraform-drift.yml` (ADR-033 single-substrate).
+
+## Addendum — 2026-12-08 (#13767): PQC Wave 0 architectural contract and Wave 1 live-probe handoff
+
+Amended by [ADR-343](./ADR-343-post-quantum-cryptography-triage-claimability-and-ledger-contract.md) (Wave 0 of Epic `#13780`).
+Following this ADR's `live_coverage_floor` precedent for additive optional top-level keys on `schema_version: 1`, Wave 0 adds optional `asymmetric_primitives[]` and `providers[]` arrays to the ledger while keeping Layer A 100% hermetic and offline. Live runtime PQC verification (weekly TLS/SSH KEX probing across `providers[]` and owned endpoints, plus `verify_by` and live guest-LUKS cipher probes) stays explicitly outside Layer A and is handed off to Wave 1 (`#13768`) and Wave 1.5 (`#13772`).

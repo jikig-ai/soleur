@@ -5,11 +5,14 @@
 # knowledge-base/project/plans/2026-09-27-fix-luks-monitor-host-timer-never-installed-plan.md
 # (§Guard Contract).
 #
-#   Guard 1 — logtail_exploration_alert.luks_monitor_host_timer_dark (betterstack-logs-alerts.tf):
-#     the predicate counts ONLY the host unit's own `OK:` rows (_SYSTEMD_UNIT=luks-monitor.service),
-#     so the verify job's SSH-driven rows can never keep it quiet — that masking is how the timer
-#     stayed dark for nine weeks. Silence must page (treat_as_zero, lower_than 1) and the window must
-#     cover a legitimate 24h30m gap between two timer runs.
+#   Guard 1 — betteruptime_heartbeat.luks_monitor_host_timer (uptime-alerts.tf, #11631): the
+#     host timer's dead-man is an archive-fed Better Stack heartbeat (period 3600, grace 7200, born
+#     paused, ignore_changes = [paused]) fed hourly by scripts/deadman-heartbeat-feeder.sh. It
+#     REPLACED the once-a-day logs alert luks_monitor_host_timer_dark, which read `Current value: 0`
+#     through 33 healthy nights; that alert and its exploration must stay ABSENT, and no logs
+#     exploration other than the dead-man FIRE alert may read the luks-monitor tag. The predicate
+#     (identifier, unit, OK needle, host) and its mutants moved to
+#     apps/web-platform/test/infra/deadman-heartbeat-feeder.test.sh with the feeder that runs it.
 #   Guard 2 — terraform_data.luks_monitor_install (workspaces-luks.tf): every delivered file is a
 #     trigger operand, the destinations match the cutover tail's, the SSH apply targets it, and the
 #     one probe kick is non-blocking and comes after the timer is armed and asserted.
@@ -30,7 +33,56 @@
 # Mutation rows live at the bottom. They mutate COPIES and re-run this file against them through
 # the LMI_* overrides, so tracked files are never written. rc 1 = the mutation was caught; rc 2 = a
 # broken instrument, never counted as a catch.
+#
+# The 76 rows are split across two registered suites so neither outgrows the runner's per-suite
+# bound (#13349, #13796, #14339). This file runs the G1+G2 rows (32); luks-monitor-install-g34.test.sh
+# runs it with --rows=g34 for the G3+G4 rows (44), on another shard leg, and confirms from its output
+# that the G3+G4 half ran. The checker stays in this
+# one file. A slow suite is made faster or split, never given a larger bound (operator policy P1,
+# 2026-12-17; plugins/soleur/skills/test-fix-loop/references/determinism-checklist.md).
 set -uo pipefail
+
+# Row selection comes ONLY from the argument, never from an inherited variable, so a stray env
+# cannot silently empty a half. Inner runs take no argument and run no rows.
+[[ $# -le 1 ]] || { printf '[FATAL] at most one argument (--rows=g34)\n' >&2; exit 2; }
+_lmi_argv="${1:-}"
+case "$_lmi_argv" in
+  "") _lmi_rows=g12 ;;
+  --rows=g34) _lmi_rows=g34 ;;
+  *) printf '[FATAL] unknown argument %s (want none, or --rows=g34)\n' "$1" >&2; exit 2 ;;
+esac
+# The argument this process was STARTED with, read from the kernel's copy of its argv. `set --`,
+# `set -u --`, `set -`, `eval set --` and `shift`, indented or not, move "$1" only, not that copy. The
+# partition verdict and the floor compare against it, so an edit that moves the selection cannot move
+# the expectation with it. Not covered (deliberate edits): an `exec` of this file with new arguments,
+# which restarts it with a new argv, and a BASH_ARGV0 assignment, which changes the "$0" matched below. Prints the argument after the script path, or nothing.
+# Without /proc (not Linux) it falls back to the argument as given, and CI, which always has /proc,
+# refuses that fallback.
+_lmi_started_with() {
+  local -a av=()
+  local a i
+  if [[ ! -r "/proc/$$/cmdline" ]]; then
+    [[ "${CI:-}" != true && "${GITHUB_ACTIONS:-}" != true ]] || return 1
+    printf '%s' "$_lmi_argv"
+    return 0
+  fi
+  while IFS= read -r -d '' a; do av+=("$a"); done <"/proc/$$/cmdline"
+  for ((i = 0; i < ${#av[@]}; i++)); do
+    if [[ "${av[i]}" == "$0" ]]; then
+      printf '%s' "${av[i + 1]:-}"
+      return 0
+    fi
+  done
+  return 1
+}
+# An inner run is one this file spawned: LMI_MUTANT then names the outer run's scratch dir, which holds
+# a .outer marker. Any other LMI_MUTANT under CI (a workflow env, $GITHUB_ENV, BASH_ENV, a sourced
+# file) would turn the outer run into an inner one that runs no mutation rows and still passes its
+# floor, so it is refused here, at start-up (a value assigned later in this file is not checked). Locally, LMI_MUTANT=1 still runs the checks alone.
+if [[ -n "${LMI_MUTANT:-}" && ! -f "${LMI_MUTANT}/.outer" && ( "${CI:-}" == true || "${GITHUB_ACTIONS:-}" == true ) ]]; then
+  printf '[FATAL] LMI_MUTANT=%s is set under CI, but no outer run of this file spawned this one; it would skip every mutation row\n' "$LMI_MUTANT" >&2
+  exit 2
+fi
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -38,6 +90,7 @@ REPO="$(cd "$DIR/../../.." && pwd)"
 SELF="$DIR/$(basename "${BASH_SOURCE[0]}")"
 export LMI_LUKS_TF="${LMI_LUKS_TF:-$DIR/workspaces-luks.tf}"
 export LMI_ALERTS_TF="${LMI_ALERTS_TF:-$DIR/betterstack-logs-alerts.tf}"
+export LMI_UPTIME_TF="${LMI_UPTIME_TF:-$DIR/uptime-alerts.tf}"
 export LMI_WF="${LMI_WF:-$REPO/.github/workflows/apply-web-platform-infra.yml}"
 export LMI_MONITOR_SH="${LMI_MONITOR_SH:-$DIR/luks-monitor.sh}"
 export LMI_CUTOVER_SH="${LMI_CUTOVER_SH:-$DIR/workspaces-cutover.sh}"
@@ -77,7 +130,7 @@ pass=$_p0; fail=$_f0; FAILED=()
 
 command -v python3 >/dev/null 2>&1 || { printf '[FATAL] python3 missing\n' >&2; exit 2; }
 python3 -c 'import yaml' 2>/dev/null || { printf '[FATAL] python3 yaml module missing\n' >&2; exit 2; }
-for f in "$LMI_LUKS_TF" "$LMI_ALERTS_TF" "$LMI_WF" "$LMI_MONITOR_SH" "$LMI_CUTOVER_SH" "$LMI_INNGEST_TF" "$LMI_RUNBOOK"; do
+for f in "$LMI_LUKS_TF" "$LMI_ALERTS_TF" "$LMI_UPTIME_TF" "$LMI_WF" "$LMI_MONITOR_SH" "$LMI_CUTOVER_SH" "$LMI_INNGEST_TF" "$LMI_RUNBOOK"; do
   [ -r "$f" ] || { printf '[FATAL] unreadable: %s\n' "$f" >&2; exit 2; }
 done
 
@@ -105,6 +158,9 @@ def strip(src):
     # Remove # and // comments outside double-quoted strings, line by line.
     res = []
     for line in src.splitlines():
+        # Fast path, exact: with no "#" and no "//" the loop below keeps every character.
+        if "#" not in line and "//" not in line:
+            res.append(line); continue
         buf, q, i = [], False, 0
         while i < len(line):
             ch = line[i]
@@ -116,11 +172,16 @@ def strip(src):
         res.append("".join(buf))
     return "\n".join(res)
 
+_BRACE = re.compile(r'[{}]')
 def balanced(src, start):
     # src[start-1] is the opening "{"; return the body up to its matching "}".
-    depth, i = 1, start
-    while i < len(src) and depth:
-        depth += {"{": 1, "}": -1}.get(src[i], 0); i += 1
+    # Same depth arithmetic as a char-by-char walk, visiting only braces; unbalanced input still
+    # returns src[start:len(src) - 1].
+    depth, i = 1, len(src)
+    for m in _BRACE.finditer(src, start):
+        depth += 1 if m.group() == "{" else -1
+        if not depth:
+            i = m.end(); break
     return src[start:i - 1]
 
 def block(src, kind, name):
@@ -213,18 +274,25 @@ luks_raw = open(E["LMI_LUKS_TF"]).read()
 luks = strip(luks_raw)
 alerts_raw = open(E["LMI_ALERTS_TF"]).read()
 alerts = strip(alerts_raw)
+uptime_raw = open(E["LMI_UPTIME_TF"]).read()
+uptime = strip(uptime_raw)
 monitor = open(E["LMI_MONITOR_SH"]).read()
 cutover = open(E["LMI_CUTOVER_SH"]).read()
-wf = yaml.safe_load(open(E["LMI_WF"]))
+# CSafeLoader (libyaml) parses this 6k-line workflow ~30x faster than SafeLoader and yields an
+# equal object; a runner without libyaml falls back to SafeLoader, and the NOTE line says which ran.
+_yaml_loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+print("NOTE\tyaml loader=%s" % _yaml_loader.__name__, file=sys.stderr)
+wf = yaml.load(open(E["LMI_WF"]), Loader=_yaml_loader)
 jobs = wf.get("jobs") or {}
 
-# ─────────────────────────────── Guard 1 — the liveness alert ───────────────────────────────
+# ─────────────────────────────── Guard 1 — the liveness heartbeat ───────────────────────────────
 # Every .tf in the root, not only the alerts file: a luks-monitor exploration placed elsewhere is in
 # the assembly too. The alerts file and workspaces-luks.tf are read through their LMI_* copies.
 def tf_text(path):
     b = os.path.basename(path)
     if os.path.abspath(os.path.dirname(path)) == os.path.abspath(E["LMI_INFRA_DIR"]):
         if b == "betterstack-logs-alerts.tf": return alerts_raw
+        if b == "uptime-alerts.tf": return uptime_raw
         if b == "workspaces-luks.tf": return luks_raw
     return open(path).read()
 root_tf = sorted(os.path.join(E["LMI_INFRA_DIR"], f) for f in os.listdir(E["LMI_INFRA_DIR"]) if f.endswith(".tf"))
@@ -233,21 +301,9 @@ if E.get("LMI_EXTRA_TF"):
 all_tf_raw = "\n".join(tf_text(p) for p in root_tf)
 LOCAL_LISTS.update(local_lists(strip(all_tf_raw)))
 sql_locals = dict(re.findall(r'(?ms)^\s*([a-z0-9_]+)_sql\s*=\s*<<-SQL\n(.*?)\n\s*SQL\s*$', all_tf_raw))
-UNIT = "JSONExtractString(raw,'_SYSTEMD_UNIT')='luks-monitor.service'"
-EXPECTED = {
-    "dt BETWEEN {{start_time}} AND {{end_time}}",
-    "JSONExtractString(raw,'SYSLOG_IDENTIFIER')='luks-monitor'",
-    UNIT,
-    "JSONExtractString(raw,'message') LIKE '%OK: /mnt/data is LUKS-backed%'",
-    "JSONExtractString(raw,'host_name')='soleur-web-platform'",
-}
-
 def norm(s):
     s = " ".join(s.split())
     return re.sub(r'\s*([(),=])\s*', r'\1', s)
-
-EXPECTED = {norm(x) for x in EXPECTED}
-UNIT = norm(UNIT)
 
 def conjuncts(where):
     parts, depth, cur, toks = [], 0, [], re.split(r'(\s+AND\s+|[()])', where)
@@ -268,14 +324,6 @@ def conjuncts(where):
         else:
             merged.append(p.strip())
     return [norm(p) for p in merged]
-
-def predicate_ok(sql):
-    flat = " ".join(sql.split())
-    m = re.fullmatch(r'SELECT toDateTime\(\{\{end_time\}\}\) AS time, count\(\*\) AS value FROM \{\{source\}\} WHERE (.*)', flat)
-    if not m:
-        return False, "head is not the count-per-window shape: " + flat[:120]
-    cs = conjuncts(m.group(1))
-    return (len(cs) == len(EXPECTED) and set(cs) == EXPECTED), cs
 
 explorations = []
 for p_ in root_tf:
@@ -313,73 +361,66 @@ for name, body, ref, sql in [x for x in luks_explorations if x[0] == DEADMAN_EXP
           dm is not None and set(conjuncts(dm.group(1))) == DEADMAN_EXPECTED and len(conjuncts(dm.group(1))) == len(DEADMAN_EXPECTED),
           conjuncts(dm.group(1)) if dm else flat[:160])
 luks_explorations = [x for x in luks_explorations if x[0] != DEADMAN_EXPLORATION]
-for name, body, ref, sql in luks_explorations:
-    check("G1: exploration %s reads its SQL from a *_sql local (whitespace-collapsed)" % name, ref is not None and sql is not None,
-          attr(body, "sql_query"))
-    if sql is not None:
-        good, detail = predicate_ok(sql)
-        check("G1: exploration %s's predicate is exactly identifier AND unit AND OK-needle AND window (no OR, no negation)" % name,
-              good, detail)
-        check("G1: exploration %s keeps the host-unit conjunct (the verify job's rows must never satisfy it)" % name,
-              UNIT in (conjuncts(" ".join(sql.split()).split(" WHERE ", 1)[1]) if " WHERE " in " ".join(sql.split()) else []))
+# #11631 — after the retirement NO other exploration may read the luks-monitor tag: the host timer's
+# liveness is the heartbeat below, and a second once-a-day logs alert would repeat the always-red
+# state. The predicate and its mutants live in deadman-heartbeat-feeder.test.sh.
+check("G1: no logs exploration other than the dead-man fire alert reads the luks-monitor tag (retired alert stays gone)",
+      len(luks_explorations) == 0, [n for n, *_ in luks_explorations])
+for kind in ("logtail_exploration", "logtail_exploration_alert"):
+    check("G1: %s.luks_monitor_host_timer_dark is ABSENT from every root .tf (retired by #11631)" % kind,
+          re.search(r'(?m)^resource\s+"%s"\s+"luks_monitor_host_timer_dark"' % kind, strip(all_tf_raw)) is None)
 
-dark = block(alerts, "logtail_exploration", "luks_monitor_host_timer_dark")
-check("G1: logtail_exploration.luks_monitor_host_timer_dark exists", dark is not None)
-if dark:
-    check("G1: it reads local.luks_monitor_host_timer_sql",
-          re.search(r'local\.luks_monitor_host_timer_sql\b', attr(dark, "sql_query") or "") is not None, attr(dark, "sql_query"))
-    vb = re.search(r'variable\s*\{([^}]*)\}', dark)
-    vbody = vb.group(1) if vb else ""
-    check("G1: its source variable is the prd Vector source (not another source)",
-          re.search(r'(?m)^\s*values\s*=\s*\[\s*local\.vector_prd_source_id\s*\]\s*$', vbody) is not None, vbody)
-    check("G1: its name is soleur-luks-monitor-host-timer-dark-prd",
-          attr(dark, "name") == '"soleur-luks-monitor-host-timer-dark-prd"', attr(dark, "name"))
+hb = block(uptime, "betteruptime_heartbeat", "luks_monitor_host_timer")
+check("G1: betteruptime_heartbeat.luks_monitor_host_timer exists (exact header)", hb is not None)
+if hb:
+    h = top_level(hb)
+    check("G1: its name is soleur-luks-monitor-host-timer-prd",
+          h.get("name") == '"soleur-luks-monitor-host-timer-prd"', h.get("name"))
+    check("G1: period = 3600 (the feeder's hourly cadence)", h.get("period") == "3600", h.get("period"))
+    check("G1: grace = 7200 (one lost watchdog slot must not page a healthy host; page threshold 10800 s)",
+          h.get("grace") == "7200", h.get("grace"))
+    check("G1: paused = true (born paused; the owner arms it)", h.get("paused") == "true", h.get("paused"))
+    lc = re.search(r'lifecycle\s*\{([^}]*)\}', hb)
+    check("G1: lifecycle ignore_changes = [paused] (an out-of-band unpause survives the next apply)",
+          lc is not None and re.search(r'(?m)^\s*ignore_changes\s*=\s*\[\s*paused\s*\]\s*$', lc.group(1)) is not None,
+          lc.group(1) if lc else None)
+    check("G1: policy_id is gated on var.betterstack_paid_tier",
+          h.get("policy_id") == "var.betterstack_paid_tier ? betteruptime_policy.uptime[0].id : null", h.get("policy_id"))
+    check("G1: email = true", h.get("email") == "true", h.get("email"))
 
-needle_in_sh = re.search(r'(?m)^\s*log "OK: /mnt/data is LUKS-backed \(', monitor) is not None
-check("G1: luks-monitor.sh still logs the exact OK needle the predicate matches", needle_in_sh)
-
-al = block(alerts, "logtail_exploration_alert", "luks_monitor_host_timer_dark")
-check("G1: logtail_exploration_alert.luks_monitor_host_timer_dark exists", al is not None)
-if al:
-    a = top_level(al)
-    check("G1: the alert watches ITS OWN exploration",
-          a.get("exploration_id") == "logtail_exploration.luks_monitor_host_timer_dark.id", a.get("exploration_id"))
-    check("G1: threshold alert, lower_than 1 (zero rows pages)",
-          a.get("alert_type") == '"threshold"' and a.get("operator") == '"lower_than"' and a.get("value") == "1",
-          (a.get("alert_type"), a.get("operator"), a.get("value")))
-    check("G1: on_missing_data = treat_as_zero (silence FIRES)", a.get("on_missing_data") == '"treat_as_zero"', a.get("on_missing_data"))
-    check("G1: paused = false", a.get("paused") == "false", a.get("paused"))
-    check("G1: email = true", a.get("email") == "true", a.get("email"))
-    try:
-        qp, cp, ck = int(a.get("query_period", "x")), int(a.get("confirmation_period", "0")), int(a.get("check_period", "x"))
-    except ValueError:
-        qp = cp = ck = -1
-    check("G1: query_period + confirmation_period covers a legitimate 24h30m (88200 s) gap between two timer runs",
-          qp >= 86400 and qp + cp >= 88200, (qp, cp))
-    check("G1: and pages within about 28 h of the last passing run (query_period + confirmation_period <= 100800)",
-          0 < qp + cp <= 100800, (qp, cp))
-    check("G1: the alert's name is soleur-luks-monitor-host-timer-dark-prd",
-          a.get("name") == '"soleur-luks-monitor-host-timer-dark-prd"', a.get("name"))
-    md = re.search(r'metadata\s*=\s*\{([^}]*)\}', al)
-    check("G1: incident_cause and metadata.runbook both carry the runbook URL local",
-          "${local.luks_monitor_runbook_url}" in (a.get("incident_cause") or "")
-          and md is not None and re.search(r'runbook\s*=\s*local\.luks_monitor_runbook_url\b', md.group(1)) is not None)
-    check("G1: evaluated at least hourly (check_period <= 3600)", 0 < ck <= 3600, ck)
-    um = re.search(r'luks_monitor_runbook_url\s*=\s*"([^"]+)"', alerts_raw)
-    frag = um.group(1).rsplit("#", 1)[1] if um and "#" in um.group(1) else None
-    def gh_anchor(h):
-        return re.sub(r'\s', "-", re.sub(r'[^\w\- ]', "", h.strip().lower()))
-    heads = [gh_anchor(m.group(1)) for m in re.finditer(r'(?m)^#{1,6}\s+(.+?)\s*$', open(E["LMI_RUNBOOK"]).read())]
-    check("G1: the runbook URL's fragment is a real heading anchor in the cutover runbook",
-          frag is not None and frag in heads, frag)
-    check("G1: the runbook URL names that runbook file",
-          um is not None and um.group(1).split("#")[0].endswith("/" + os.path.relpath(E["LMI_RUNBOOK"], E["LMI_REPO"])), um.group(1) if um else None)
+# The runbook anchor the other docs link to (inngest-server.md, betterstack-log-query.md, the cutover
+# runbook's own cross-references) must still resolve: the heading was kept when the alert was retired.
+def gh_anchor(h):
+    return re.sub(r'\s', "-", re.sub(r'[^\w\- ]', "", h.strip().lower()))
+heads = [gh_anchor(m.group(1)) for m in re.finditer(r'(?m)^#{1,6}\s+(.+?)\s*$', open(E["LMI_RUNBOOK"]).read())]
+check("G1: the runbook fragment host-timer-liveness-alert-8706 is a real heading anchor in the cutover runbook",
+      "host-timer-liveness-alert-8706" in heads)
 
 apply_job = jobs.get("apply") or {}
 main_runs = [str(s.get("run", "")) for s in apply_job.get("steps") or [] if "-target=logtail_exploration" in str(s.get("run", ""))]
-for t in ("logtail_exploration.luks_monitor_host_timer_dark", "logtail_exploration_alert.luks_monitor_host_timer_dark"):
+# The heartbeat is created by the same MAIN plan. The retired destroy targets were REMOVED by #11672 once the
+# destroys had applied (run 41239555181): a bare -target on an address with no configuration plans a DELETE, so a
+# re-added line is stale at best. The absence check also requires the MAIN plan to have been extracted at all, and
+# matches the quoted and space-separated spellings terraform accepts, not only `-target=addr`.
+for t in ("betteruptime_heartbeat.luks_monitor_host_timer",):
     check("G1: the push-triggered apply job's MAIN plan targets %s" % t,
           any(re.search(r'(?m)^\s*-target=%s(\s*\\)?\s*$' % re.escape(t), r) for r in main_runs))
+for t in ("logtail_exploration.luks_monitor_host_timer_dark", "logtail_exploration_alert.luks_monitor_host_timer_dark"):
+    check("G1: the MAIN plan no longer targets the retired destroy target %s (removed by #11672)" % t,
+          bool(main_runs) and not any(re.search(r'-target[=\s]+["\']?%s' % re.escape(t), r) for r in main_runs))
+
+# One list, two readers (#11631 review, #11672): the retired destroy rows are gone from the census's
+# INTENDED_DESTROYS (tests/scripts/test-infra-privileged-tier-census.sh) as well as from the workflow, and
+# betterstack-alert-structure.test.sh reads its own copy from there. A target kept in one and not the other is a
+# destroy one guard allows and the other refuses; this row pins the luks pair absent from the census, and requires
+# the dict to have been extracted (non-empty) so a failed read cannot pass as absent.
+_census_path = os.path.join(E["LMI_REPO"], "tests/scripts/test-infra-privileged-tier-census.sh")
+_census_src = open(_census_path).read() if os.path.isfile(_census_path) else ""
+_census_block = _census_src.split("INTENDED_DESTROYS = {", 1)[-1].split("\n}", 1)[0] if "INTENDED_DESTROYS = {" in _census_src else ""
+_census_active = "\n".join(l for l in _census_block.splitlines() if not l.lstrip().startswith("#"))
+check("G1: the census's INTENDED_DESTROYS no longer carries the retired luks destroy rows (one list, not two)",
+      bool(_census_active.strip())
+      and re.search(r'(?m)^\s*"logtail_exploration(?:_alert)?\.luks_monitor_host_timer_dark"\s*:', _census_active) is None)
 
 # Row 10: nothing else starts the unit. Its rows would carry _SYSTEMD_UNIT=luks-monitor.service
 # and mask a dark timer exactly as the verify job's rows did.
@@ -410,6 +451,10 @@ for p in scan:
         else:
             lines = open(p, errors="replace").read().splitlines()
     except OSError:
+        continue
+    # Exact skip: START, DEP and BUS all require the literal "luks-monitor" on the matched line, and
+    # dropping a comment or strip() only removes characters, so a file without it cannot match.
+    if not any("luks-monitor" in l for l in lines):
         continue
     for n, line in enumerate(lines, 1):
         # Only FULL-line comments are dropped: a `#` later on a line (a quoted "#x", a URL) must not
@@ -1074,9 +1119,19 @@ if [[ -z "${LMI_MUTANT:-}" ]]; then
   MUT="$SCRATCH/mut"
   mkdir -p "$MUT"
   assert_fixture_dir "$MUT"
+  : > "$MUT/.outer"
+  # sel_ok <label>: is this row in the selected half? Keyed on the label's G<n>- prefix only.
+  sel_ok() {
+    case "${1%%-*}:$_lmi_rows" in
+      G1:g12|G2:g12|G3:g34|G4:g34) return 0 ;;
+      G1:*|G2:*|G3:*|G4:*) return 1 ;;
+      *) no "partition: row '$1' has no G1-G4 prefix, so neither half would run it"; return 1 ;;
+    esac
+  }
   # mutate <label> <want-rc> <env-var> <source> <python replace expr on s>
   mutate() {
     local label="$1" want="$2" var="$3" src="$4" expr="$5" copy got
+    if ! sel_ok "$label"; then mut_skipped=$((mut_skipped + 1)); return 0; fi
     copy="$MUT/$(basename "$src").$RANDOM$RANDOM"
     if ! MUT_SRC="$src" MUT_DST="$copy" MUT_EXPR="$expr" python3 - <<'PY'
 import os, sys
@@ -1090,7 +1145,7 @@ PY
       no "mutation $label: could not be applied (instrument)"; return
     fi
     got=0
-    env "$var=$copy" LMI_MUTANT=1 bash "$SELF" >"$copy.log" 2>&1 || got=$?
+    env "$var=$copy" LMI_MUTANT="$MUT" bash "$SELF" >"$copy.log" 2>&1 || got=$?
     grade "$label" "$want" "$got" "$copy.log"
   }
   # A caught mutation is rc 1 AND the named check's own [FAIL] line; rc alone would credit any
@@ -1099,6 +1154,7 @@ PY
     local label="$1" want="$2" got="$3" log="$4" key exp
     key="${label%% *}"; exp="${EXPECT_FAIL[$key]:-}"
     mut_rows=$((mut_rows + 1))
+    ran_g[${label%%-*}]=$(( ${ran_g[${label%%-*}]:-0} + 1 ))
     if [[ "$got" != "$want" ]]; then
       no "mutation $label: want rc $want, got $got (log $(tail -3 "$log" | tr '\n' ' '))"; return
     fi
@@ -1117,21 +1173,21 @@ PY
   # extra-file rows: <label> <want> <env-var> <content>
   extra() {
     local label="$1" want="$2" var="$3" content="$4" f got
+    if ! sel_ok "$label"; then mut_skipped=$((mut_skipped + 1)); return 0; fi
     f="$MUT/extra.$RANDOM$RANDOM${5:-.yml}"
     printf '%s\n' "$content" > "$f"
     got=0
-    env "$var=$f" LMI_MUTANT=1 bash "$SELF" >"$f.log" 2>&1 || got=$?
+    env "$var=$f" LMI_MUTANT="$MUT" bash "$SELF" >"$f.log" 2>&1 || got=$?
     grade "$label" "$want" "$got" "$f.log"
   }
   declare -A EXPECT_FAIL=(
-    [G1-1]="keeps the host-unit conjunct" [G1-2]="on_missing_data = treat_as_zero"
-    [G1-4]="covers a legitimate 24h30m" [G1-5a]="predicate is exactly" [G1-5b]="still logs the exact OK needle"
-    [G1-6]="predicate is exactly" [G1-6b]="predicate is exactly" [G1-7]="exploration luks_monitor_extra"
-    [G1-8]="MAIN plan targets logtail_exploration_alert" [G1-9]="watches ITS OWN exploration"
-    [G1-10]="exactly one line anywhere starts" [G1-11]="predicate is exactly" [G1-12]="pages within about 28 h"
-    [G1-13]="incident_cause and metadata.runbook" [G1-14]="exactly one line anywhere starts"
-    [G1-15]="exactly one line anywhere starts" [G1-16]="reads its SQL from a *_sql local"
-    [G1-17]="fragment is a real heading anchor" [G1-H1]="reads its SQL from a *_sql local"
+    [G1-2]="paused = true" [G1-4]="grace = 7200"
+    [G1-7]="no logs exploration other than" [G1-8]="MAIN plan targets betteruptime_heartbeat"
+    [G1-9]="ABSENT from every root" [G1-10]="exactly one line anywhere starts"
+    [G1-12]="period = 3600" [G1-13]="lifecycle ignore_changes"
+    [G1-14]="exactly one line anywhere starts" [G1-15]="exactly one line anywhere starts"
+    [G1-16]="no logs exploration other than" [G1-17]="fragment host-timer-liveness-alert-8706"
+    [G1-18]="no longer targets the retired destroy target" [G1-19]="policy_id is gated"
     [G2-1]="file() trigger operands" [G2-2]="file() trigger operands" [G2-4]="the kick comes after"
     [G2-7]="arming string occurs exactly once" [G2-8]="install destinations equal"
     [G2-9]="exactly one start of luks-monitor.service" [G2-10]="luks_monitor_install exists"
@@ -1159,19 +1215,28 @@ PY
   )
   # Rows whose named check must be the ONLY failure: the edit is invisible to every other row.
   declare -A EXPECT_ONLY=([G4-H1]=1 [G4-26]=1 [G4-27]=1)
-  mut_rows=0
-  A="$LMI_ALERTS_TF"; T="$LMI_LUKS_TF"; W="$LMI_WF"
+  mut_rows=0; mut_skipped=0
+  declare -A ran_g=()
+  A="$LMI_ALERTS_TF"; T="$LMI_LUKS_TF"; W="$LMI_WF"; U="$LMI_UPTIME_TF"
   ARM_LINE="systemctl enable --now luks-monitor.timer"
   SHOW_LINE="systemctl show -p LoadState,UnitFileState,ActiveState,NextElapseUSecRealtime,LastTriggerUSec luks-monitor.timer --no-pager || true"
-  UNITC="      AND JSONExtractString(raw, '_SYSTEMD_UNIT') = 'luks-monitor.service'\n"
   # Guard 1
-  mutate "G1-1 drop the host-unit conjunct" 1 LMI_ALERTS_TF "$A" "s.replace(\"$UNITC\", '', 1)"
-  mutate "G1-2 on_missing_data no longer treat_as_zero" 1 LMI_ALERTS_TF "$A" "re.sub(r'(luks_monitor_host_timer_dark\" \{(?:.|\n)*?on_missing_data\s*=\s*)\"treat_as_zero\"', r'\1\"keep_last_value\"', s, 1)"
-  mutate "G1-4 query_period 86400 with confirmation 0" 1 LMI_ALERTS_TF "$A" "s.replace('query_period        = 97200', 'query_period        = 86400', 1)"
-  mutate "G1-5a reword the needle in the SQL only" 1 LMI_ALERTS_TF "$A" "s.replace(\"'%OK: /mnt/data is LUKS-backed%'\", \"'%OK: /mnt/data is encrypted%'\", 1)"
-  mutate "G1-5b reword the OK line in luks-monitor.sh only" 1 LMI_MONITOR_SH "$LMI_MONITOR_SH" "s.replace('log \"OK: /mnt/data is LUKS-backed (', 'log \"OK: /mnt/data is encrypted (', 1)"
-  mutate "G1-6 join the unit conjunct with OR" 1 LMI_ALERTS_TF "$A" "s.replace(\"      AND JSONExtractString(raw, '_SYSTEMD_UNIT') = 'luks-monitor.service'\", \"      OR JSONExtractString(raw, '_SYSTEMD_UNIT') = 'luks-monitor.service'\", 1)"
-  mutate "G1-6b negate the unit conjunct" 1 LMI_ALERTS_TF "$A" "s.replace(\"'_SYSTEMD_UNIT') = 'luks-monitor.service'\", \"'_SYSTEMD_UNIT') != 'luks-monitor.service'\", 1)"
+  HBH='resource "betteruptime_heartbeat" "luks_monitor_host_timer" \{'
+  mutate "G1-2 the heartbeat is born unpaused" 1 LMI_UPTIME_TF "$U" "re.sub(r'($HBH(?:.|\n)*?)paused    = true', r'\1paused    = false', s, 1)"
+  mutate "G1-4 grace back to 3600 (one lost slot would page a healthy host)" 1 LMI_UPTIME_TF "$U" "re.sub(r'($HBH(?:.|\n)*?)grace  = 7200', r'\1grace  = 3600', s, 1)"
+  mutate "G1-12 period 86400" 1 LMI_UPTIME_TF "$U" "re.sub(r'($HBH(?:.|\n)*?)period = 3600', r'\1period = 86400', s, 1)"
+  mutate "G1-13 ignore_changes dropped (an unpause would be reverted)" 1 LMI_UPTIME_TF "$U" "re.sub(r'($HBH(?:.|\n)*?)ignore_changes = \[paused\]', r'\1ignore_changes = []', s, 1)"
+  mutate "G1-19 the policy gate dropped" 1 LMI_UPTIME_TF "$U" "re.sub(r'($HBH(?:.|\n)*?)policy_id = var.betterstack_paid_tier \? betteruptime_policy.uptime\[0\].id : null', r'\1policy_id = null', s, 1)"
+  mutate "G1-8 heartbeat target dropped from the MAIN plan" 1 LMI_WF "$W" "re.sub(r'(?m)^\s*-target=betteruptime_heartbeat\.luks_monitor_host_timer \\\\\n', '', s, 1)"
+  mutate "G1-18 a retired destroy target re-added to the MAIN plan (quoted spelling)" 1 LMI_WF "$W" "s.replace('              -target=logtail_exploration_alert.claude_cost_daily_burn \\\\\n', '              -target=logtail_exploration_alert.claude_cost_daily_burn \\\\\n              -target=\"logtail_exploration_alert.luks_monitor_host_timer_dark\" \\\\\n', 1)"
+  mutate "G1-9 the retired exploration re-added" 1 LMI_ALERTS_TF "$A" "$(cat <<'X'
+s + '''
+resource "logtail_exploration" "luks_monitor_host_timer_dark" {
+  name = "x"
+}
+'''
+X
+)"
   mutate "G1-7 a second luks-monitor exploration lacking the unit conjunct" 1 LMI_ALERTS_TF "$A" "s + '''
 locals {
   luks_monitor_extra_sql = <<-SQL
@@ -1188,11 +1253,8 @@ resource \"logtail_exploration\" \"luks_monitor_extra\" {
   }
 }
 '''"
-  mutate "G1-8 alert target dropped from the MAIN plan" 1 LMI_WF "$W" "re.sub(r'(?m)^\s*-target=logtail_exploration_alert\.luks_monitor_host_timer_dark \\\\\n', '', s, 1)"
-  mutate "G1-9 the alert watches another exploration" 1 LMI_ALERTS_TF "$A" "s.replace('exploration_id = logtail_exploration.luks_monitor_host_timer_dark.id', 'exploration_id = logtail_exploration.claude_cost_capture_dark.id', 1)"
   extra "G1-10 a second starter of luks-monitor.service" 1 LMI_EXTRA_SCAN "      - run: ssh web-1 systemctl start luks-monitor.service"
-  mutate "G1-H1 the SQL local renamed away (extractor finds nothing)" 1 LMI_ALERTS_TF "$A" "s.replace('  luks_monitor_host_timer_sql = <<-SQL', '  luks_monitor_host_timer_sqlx = <<-SQL', 1)"
-  mutate "G1-H2 conjuncts reordered and reflowed (must PASS)" 0 LMI_ALERTS_TF "$A" "s.replace(\"      AND JSONExtractString(raw, 'SYSLOG_IDENTIFIER') = 'luks-monitor'\n$UNITC\", \"      AND JSONExtractString( raw,'_SYSTEMD_UNIT' )   =   'luks-monitor.service'\n      AND JSONExtractString(raw, 'SYSLOG_IDENTIFIER') = 'luks-monitor'\n\", 1)"
+  mutate "G1-H3 heartbeat attributes reordered (must PASS)" 0 LMI_UPTIME_TF "$U" "re.sub(r'($HBH\n)  name   = (\"soleur-luks-monitor-host-timer-prd\")\n  period = 3600\n  grace  = 7200\n', r'\1  grace  = 7200\n  period = 3600\n  name   = \2\n', s, 1)"
   # Guard 2
   mutate "G2-1 the timer is no longer a trigger operand" 1 LMI_LUKS_TF "$T" "s.replace('    file(\"\${path.module}/luks-monitor.timer\"),\n', '', 1)"
   mutate "G2-2 a fifth, unhashed file provisioner" 1 LMI_LUKS_TF "$T" "s.replace('    destination = \"/etc/systemd/system/luks-monitor.timer\"\n  }\n', '    destination = \"/etc/systemd/system/luks-monitor.timer\"\n  }\n  provisioner \"file\" {\n    source      = \"\${path.module}/luks-monitor-token-refresh.sh\"\n    destination = \"/usr/local/bin/x\"\n  }\n', 1)"
@@ -1219,15 +1281,6 @@ resource \"logtail_exploration\" \"luks_monitor_extra\" {
   }
 }' .tf
   # Review round (2026-09-27): rows for every guard added after the first panel.
-  mutate "G1-11 drop the host_name conjunct (web-2 rows would count)" 1 LMI_ALERTS_TF "$A" "$(cat <<'X'
-s.replace("      AND JSONExtractString(raw, 'host_name') = 'soleur-web-platform'\n", '', 1)
-X
-)"
-  mutate "G1-12 a 10-day window (pages far too late)" 1 LMI_ALERTS_TF "$A" "s.replace('query_period        = 97200', 'query_period        = 864000', 1)"
-  mutate "G1-13 the incident text loses the runbook link" 1 LMI_ALERTS_TF "$A" "$(cat <<'X'
-s.replace(' Runbook: ${local.luks_monitor_runbook_url}"', ' Runbook: see the cutover runbook"', 1)
-X
-)"
   extra "G1-14 a suffixless starter (systemctl start luks-monitor)" 1 LMI_EXTRA_SCAN "      - run: ssh web-1 systemctl start luks-monitor"
   extra "G1-15 a unit that Wants= the service" 1 LMI_EXTRA_SCAN $'[Unit]\nWants=luks-monitor.service' .service
   extra "G1-16 a luks exploration elsewhere with inline SQL" 1 LMI_EXTRA_TF 'resource "logtail_exploration" "rogue_luks" {
@@ -1356,22 +1409,98 @@ X
   mutate "G4-27 apt-config proxy key appended (no deny row sees it; only the pin)" 1 LMI_LUKS_TF "$T" "s.replace('apt-config shell AR Unattended-Upgrade::Automatic-Reboot 2>', 'apt-config shell AR Unattended-Upgrade::Automatic-Reboot P Acquire::http::Proxy 2>', 1)"
   mutate "G4-P1 the dead-man unit renamed in workspaces-cutover.sh only" 1 LMI_CUTOVER_SH "$LMI_CUTOVER_SH" "re.sub(r'--unit=workspaces-luks-deadman\\b', '--unit=workspaces-luks-deadman-v2', s, 1)"
   mutate "G4-P2 the state print names another dead-man service" 1 LMI_LUKS_TF "$T" "s.replace('workspaces-luks-deadman.timer workspaces-luks-deadman.service --no-pager', 'workspaces-luks-deadman.timer workspaces-luks-deadman-old.service --no-pager', 1)"
-  # A deleted row must not pass silently: 20 Guard 1 + 17 Guard 2 + 14 Guard 3 + 30 Guard 4 rows.
-  MUT_ROWS_EXPECTED=81
-  if [[ "$mut_rows" -ne "$MUT_ROWS_EXPECTED" ]]; then
-    printf 'FAIL - %s mutation rows ran, expected %s\n' "$mut_rows" "$MUT_ROWS_EXPECTED"
-    exit 1
+  # Exact partition (three verdicts). A deleted row must not pass silently: 15 Guard 1 + 17 Guard 2
+  # rows run here, 14 Guard 3 + 30 Guard 4 rows run under --rows=g34. The first verdict counts the rows
+  # that actually RAN, per guard, against the half the ARGUMENT asked for, so an edit to the selection
+  # (a case arm, a reassignment after it, sel_ok) that runs the wrong rows reds here, not only a
+  # deleted row. Every row reaches mutate() or extra() and is either run or skipped, so run + skipped
+  # is always all 76.
+  MUT_ROWS_TOTAL=76
+  # The expectation reads the argument the process was started with (_lmi_started_with, from the
+  # kernel's argv), never "$1" or the variable the selection reads, so one edit cannot move both sides.
+  if ! _lmi_start="$(_lmi_started_with)"; then
+    _lmi_want="(argv unreadable)"
+  elif [[ "$_lmi_start" == --rows=g34 ]]; then
+    _lmi_want="G1=0 G2=0 G3=14 G4=30"
+  else
+    _lmi_want="G1=15 G2=17 G3=0 G4=0"
+  fi
+  _lmi_got="G1=${ran_g[G1]:-0} G2=${ran_g[G2]:-0} G3=${ran_g[G3]:-0} G4=${ran_g[G4]:-0}"
+  if [[ "$_lmi_got" == "$_lmi_want" ]]; then
+    ok "partition: the rows that ran are exactly the '${_lmi_start:-<no argument>}' half ($_lmi_got)"
+  else
+    no "partition: the '${_lmi_start:-<no argument>}' half ran $_lmi_got, want $_lmi_want"
+  fi
+  if [[ $((mut_rows + mut_skipped)) -eq "$MUT_ROWS_TOTAL" ]]; then
+    ok "partition: run + skipped rows = $MUT_ROWS_TOTAL"
+  else
+    no "partition: run $mut_rows + skipped $mut_skipped rows != $MUT_ROWS_TOTAL"
+  fi
+  bad_keys=""
+  for k in "${!EXPECT_FAIL[@]}"; do
+    case "${k%%-*}" in G1|G2|G3|G4) ;; *) bad_keys+=" $k" ;; esac
+  done
+  if [[ -z "$bad_keys" ]]; then
+    ok "partition: every EXPECT_FAIL key belongs to exactly one half (G1/G2 or G3/G4)"
+  else
+    no "partition: EXPECT_FAIL keys in no half:$bad_keys"
+  fi
+  # The G3+G4 half exists only because the sibling wrapper runs it. Discovery is `find *.test.sh` and a
+  # stale shard row degrades rather than fails, so a deleted, renamed or re-pointed wrapper would drop
+  # 44 rows from CI while both counts above stay green (CTO review ruling 2026-12-17, #13796). Both
+  # halves assert the wrapper: it exists, runs this file with its
+  # half argument, and holds a shard-leg row distinct from this file's (P2: the halves run in parallel).
+  # The wrapper's whole code body is pinned, not two of its lines: an `exit 0` above the run keeps
+  # any line-presence check green while the wrapper runs nothing and the runner grades it PASS.
+  _lmi_wrap="$DIR/luks-monitor-install-g34.test.sh"
+  _lmi_wrap_want="$(cat <<'WRAP'
+set -uo pipefail
+main="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/luks-monitor-install.test.sh"
+[[ -r "$main" ]] || { printf 'FAIL - %s is missing or unreadable; the G3+G4 rows did not run\n' "$main"; exit 2; }
+out="$(mktemp "${TMPDIR:-/tmp}/lmi-g34.XXXXXX")" || { printf 'FAIL - mktemp failed; the G3+G4 rows did not run\n'; exit 2; }
+trap 'rm -f "$out"' EXIT
+bash "$main" --rows=g34 2>&1 | tee "$out"
+rc="${PIPESTATUS[0]}"
+[[ "$rc" -eq 0 ]] || { printf 'FAIL - %s --rows=g34 exited %s\n' "$main" "$rc"; exit "$rc"; }
+want="[ok] partition: the rows that ran are exactly the '--rows=g34' half (G1=0 G2=0 G3=14 G4=30)"
+grep -qxF -- "$want" "$out" || { printf 'FAIL - %s passed without running the G3+G4 rows (no line: %s)\n' "$main" "$want"; exit 1; }
+WRAP
+)"
+  _lmi_wrap_got="$(grep -vE '^[[:space:]]*(#|$)' "$_lmi_wrap" 2>/dev/null)"
+  if [[ -n "$_lmi_wrap_got" && "$_lmi_wrap_got" == "$_lmi_wrap_want" ]]; then
+    ok "split: the g34 wrapper's code is exactly the run of this file with --rows=g34 and its G3+G4 check"
+  else
+    no "split: luks-monitor-install-g34.test.sh is missing or its code changed — the G3+G4 rows may not run in CI (want only the pinned body)"
+  fi
+  # The CI refusal of a stray LMI_MUTANT is all that stops a workflow-set value from turning an outer
+  # run into a row-less inner one, so it is exercised: a value naming no outer run must exit 2, named.
+  _lmi_ref_rc=0
+  _lmi_ref_out="$(CI=true LMI_MUTANT="$MUT/no-outer-run" bash "$SELF" 2>&1)" || _lmi_ref_rc=$?
+  if [[ "$_lmi_ref_rc" -eq 2 && "$_lmi_ref_out" == *"no outer run of this file spawned this one"* ]]; then
+    ok "split: under CI an LMI_MUTANT that names no outer run is refused (rc 2)"
+  else
+    no "split: under CI a stray LMI_MUTANT was not refused (rc $_lmi_ref_rc) — it would skip every mutation row"
+  fi
+  _lmi_legs="$DIR/suite-shard-legs.tsv"
+  _lmi_leg_main="$(awk -F'\t' '$1=="apps/web-platform/infra/luks-monitor-install.test.sh"{print $2}' "$_lmi_legs" 2>/dev/null)"
+  _lmi_leg_g34="$(awk -F'\t' '$1=="apps/web-platform/infra/luks-monitor-install-g34.test.sh"{print $2}' "$_lmi_legs" 2>/dev/null)"
+  if [[ "$_lmi_leg_main" =~ ^[0-9]+$ && "$_lmi_leg_g34" =~ ^[0-9]+$ && "$_lmi_leg_main" != "$_lmi_leg_g34" ]]; then
+    ok "split: the halves are pinned to different shard legs ($_lmi_leg_main, $_lmi_leg_g34)"
+  else
+    no "split: suite-shard-legs.tsv must pin both halves to different legs (main='$_lmi_leg_main' g34='$_lmi_leg_g34')"
   fi
 fi
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
+[[ "$(_lmi_started_with)" != --rows=g34 ]] || _lmi_half_rows=44
 
-# Anti-vacuity floor. The threshold sits on the line directly above its `if`. It is EXACT: 118 is the
-# measured inner-run (LMI_MUTANT=1) assertion count, and the outer run adds the 81 mutation rows
-# (MUT_ROWS_EXPECTED), so deleting any one check, not only a whole block, trips it. Adding a check
-# means raising 118 here.
+# Anti-vacuity floor. The threshold sits on the line directly above its `if`. It is EXACT: 111 is the
+# measured inner-run assertion count, and the outer run adds the mutation rows its argument asks for
+# (32, or 44 under --rows=g34) plus the 3 partition and 3 split verdicts, so deleting any one check, not
+# only a whole block, trips it. Adding a check means raising 111 here.
 _lmi_mut_floor="${LMI_MUTANT:+0}"
-MIN_ASSERTIONS=$((118 + ${_lmi_mut_floor:-81}))
+_lmi_outer_floor=$((${_lmi_half_rows:-32} + 6))
+MIN_ASSERTIONS=$((111 + ${_lmi_mut_floor:-$_lmi_outer_floor}))
 if [[ "$pass" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FAIL - only %s assertions passed (floor %s) — a block stopped running\n' "$pass" "$MIN_ASSERTIONS"
   exit 1

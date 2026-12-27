@@ -30,6 +30,12 @@ vi.mock("child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("child_process")>()),
   execFileSync: (...args: unknown[]) => execFileSyncMock(...args),
 }));
+// The pre-push check's local listing (#13891 review D6) runs through the shared async runner: one local branch, so the
+// replication reaches its push.
+vi.mock("@/server/workspace-local-git", () => ({
+  runWorkspaceLocalGit: async (args: string[]) =>
+    Buffer.from(args.includes("refs/heads") ? `${"a".repeat(40)}  refs/heads/main\n` : ""),
+}));
 
 import { fetchFromGitData } from "@/server/git-data-client";
 import {
@@ -62,8 +68,9 @@ describe("docker-format key env -> the transport helpers receive the multi-line 
 
   it("fetchFromGitData (git-data-client) passes the normalised TRANSPORT key", async () => {
     await fetchFromGitData({ userId: USER, workspaceId: WS, worktreeId: WT, workspacePath: "/tmp/ws" });
-    expect(gitTransport).toHaveBeenCalledTimes(1);
-    expect(gitTransport.mock.calls[0][1]).toBe(KEY);
+    // the overlay fetch, then the rescue-heads listing (review D3(b)); both carry the key
+    expect(gitTransport).toHaveBeenCalledTimes(2);
+    for (const c of gitTransport.mock.calls) expect(c[1]).toBe(KEY);
   });
 
   it("provisionGitDataRepo passes the normalised PROVISION key", async () => {

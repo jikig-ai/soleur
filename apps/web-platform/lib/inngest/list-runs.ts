@@ -22,7 +22,9 @@
 // (`signkey-prod-<sha256>`), never the raw key — the hop to the dedicated
 // inngest host is plain HTTP on the private network (scripts/
 // encryption-posture-ledger.json, the app<->inngest connections[] row).
-// Server-side dual acceptance verified at inngest v1.45.1
+// Since the 2026-10-26 flip that hop (leg 1) is TLS to 10.0.1.40:8443: ledger
+// row 'web-platform app (web hosts) -> dedicated inngest host'.
+// Server-side dual acceptance verified at inngest v1.53.0
 // (pkg/authn/signing_key_strategy.go `HandleSigningKey` compares the presented
 // key against both the plaintext and hashed forms of the trusted key), and the
 // SDK itself sends the hashed form on its own server-bound calls

@@ -90,7 +90,7 @@ A good answer names the hand-off, says what survives it, and shows the practice 
 
 For the technical write-up, see [how we built the check and moved the tests onto an honest rehearsal](https://github.com/jikig-ai/soleur/pull/11278).
 
-And if you are the one person running the whole company, with no time to audit every alarm yourself, that is the problem Soleur exists for. Your AI team checks its own work, writes down what it learns, and gets better at telling a real pass from a rehearsal. [Join the waitlist](https://soleur.ai/pricing/#waitlist).
+And if you are the one person running the whole company, with no time to audit every alarm yourself, that is the problem Soleur exists for. Your AI team checks its own work, writes down what it learns, and gets better at telling a real pass from a rehearsal. [Get beta updates](https://soleur.ai/#beta-updates).
 
 ## Frequently Asked Questions
 

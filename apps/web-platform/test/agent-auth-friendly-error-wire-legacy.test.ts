@@ -129,7 +129,7 @@ vi.mock("../server/domain-leaders", () => {
 });
 vi.mock("../server/domain-router", () => ({ routeMessage: vi.fn() }));
 vi.mock("../server/session-sync", () => ({
-  syncPull: vi.fn(),
+  syncPull: vi.fn(async () => ({ heldFiles: 0, onRecovered: 0, pullReason: null, checkedAt: null })),
   syncPush: vi.fn(),
 }));
 vi.mock("../server/github-api", () => ({
@@ -144,13 +144,17 @@ vi.mock("../server/service-tools", () => ({
 }));
 vi.mock("../server/observability", () => ({
   reportSilentFallback: vi.fn(),
+  hashUserId: vi.fn(() => "hashed"),
   reportSilentFallbackWarning: vi.fn(),
   warnSilentFallback: vi.fn(),
   mirrorWarnWithDebounce: vi.fn(),
+  mirrorWithDebounce: vi.fn(),
 }));
 vi.mock("../server/agent-prefill-guard", () => ({
   applyPrefillGuard: mockApplyPrefillGuard,
 }));
+// Real; one row lets it pass in production to reach the relay check behind it.
+vi.mock("../server/agent-shim-enforcement", { spy: true });
 // The diagnostic's authMode resolver pulls the Supabase graph; stub it (the real resolver has its own test).
 vi.mock("../server/agent-auth-mode", () => ({ makeAuthModeResolver: mockMakeAuthModeResolver }));
 // #11591: these cases pin the subscription (oauth_token) copy and scheme, so the lease's mode resolver is
@@ -166,7 +170,8 @@ import { startAgentSession } from "../server/agent-runner";
 import { reportSilentFallback } from "../server/observability";
 import * as Sentry from "@sentry/nextjs";
 import { ByokLeaseError } from "../server/byok-lease";
-import { authFailureCopy } from "../server/agent-auth-user-message";
+import { AgentSessionsPausedError, assertShimEnforced } from "../server/agent-shim-enforcement";
+import { authFailureCopy, authModeUnresolvedFrame } from "../server/agent-auth-user-message";
 import {
   PROBE_UNAVAILABLE_WARNING,
   __resetAgentAuthDedupeForTests,
@@ -214,6 +219,26 @@ const stream = (text: string) => [
   cliAssistant(text),
   { type: "result", session_id: "sess-1" },
 ];
+
+/** Payloads of every `conversations` update from here on. */
+function recordConversationUpdates(): { payload: unknown; onlyIf: unknown }[] {
+  const writes: { payload: unknown; onlyIf: unknown }[] = [];
+  const base = mockFrom.getMockImplementation()!;
+  mockFrom.mockImplementation((table: string) => {
+    const chain = base(table);
+    if (table !== "conversations") return chain;
+    const update = (payload: unknown) => {
+      const write = { payload, onlyIf: undefined as unknown };
+      writes.push(write);
+      const query = chain.update(payload);
+      const guard = query.in.getMockImplementation() ?? (() => query);
+      query.in.mockImplementation((column: string, values: unknown) => ((write.onlyIf = [column, values]), guard(column, values)));
+      return query;
+    };
+    return { ...chain, update };
+  });
+  return writes;
+}
 
 const sent = () => mockSendToClient.mock.calls.map((c) => c[1] as { type: string; [k: string]: unknown });
 
@@ -329,6 +354,89 @@ describe("legacy runner — friendly CLI auth-failure reply (#11086)", () => {
     expect(mockLogError).not.toHaveBeenCalled();
   });
 
+  // #11599 — an unresolvable authentication mode gets its own typed frame (not the key_invalid "Update key" card), and the
+  // lease's own event is the only one: the call-site mirror and the ERROR log are skipped.
+  test.each(["auth_mode_unresolved", "auth_mode_unavailable"] as const)(
+    "a %s lease refusal sends the typed frame, adds no Sentry capture and no ERROR log",
+    async (cause) => {
+      mockQuery.mockImplementation(() => {
+        throw new ByokLeaseError(cause, "Authentication unavailable; retry shortly", cause === "auth_mode_unresolved" ? "unbound" : "read_failed");
+      });
+      await startAgentSession(USER, `conv-${cause}`, "cpo", "session-s");
+      expect(sent().filter((f) => f.type === "error")).toEqual([authModeUnresolvedFrame(cause)]);
+      expect(vi.mocked(Sentry.captureException)).not.toHaveBeenCalled();
+      expect(mockLogError).not.toHaveBeenCalled();
+    },
+  );
+
+  test("a paused-sessions refusal sends one plain error frame, adds no Sentry capture and no ERROR log", async () => {
+    mockQuery.mockImplementation(() => {
+      throw new AgentSessionsPausedError("owner");
+    });
+    const statusWrites = recordConversationUpdates();
+    await startAgentSession(USER, "conv-paused", "cpo", "session-s");
+    // "error" is this harness's mocked sanitizer; the real copy is pinned in agent-shim-enforcement.test.ts.
+    expect(sent().filter((f) => f.type === "error")).toEqual([
+      { type: "error", message: "error" },
+    ]);
+    // The user can send again: the conversation is closed as failed and its concurrency slot is free.
+    // Only if no other writer has moved it on.
+    expect(statusWrites.at(-1)).toMatchObject({ payload: { status: "failed" }, onlyIf: ["status", ["active"]] });
+    expect(mockRpc.mock.calls.filter(([name]) => name === "release_conversation_slot")).toEqual([
+      ["release_conversation_slot", { p_user_id: USER, p_conversation_id: "conv-paused" }],
+    ]);
+    expect(vi.mocked(Sentry.captureException)).not.toHaveBeenCalled();
+    expect(mockLogError).not.toHaveBeenCalled();
+    expect(mockLogWarn).toHaveBeenCalledWith(
+      expect.objectContaining({ op: "agent-sessions-paused-gate", check: "owner" }),
+      expect.any(String),
+    );
+  });
+
+  test("in production the gate refuses before the key lease and the session setup", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      await startAgentSession(USER, "conv-early", "cpo", "session-s");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(sent().filter((f) => f.type === "error")).toEqual([
+      { type: "error", message: "error" },
+    ]);
+    expect(mockMakeConversationAuthModeResolver).not.toHaveBeenCalled();
+    expect(mockQuery).not.toHaveBeenCalled();
+    // Control: the same call outside production does reach both.
+    streamOf(stream(CLI_TEXT));
+    await startAgentSession(USER, "conv-early-control", "cpo", "session-s");
+    expect(mockMakeConversationAuthModeResolver).toHaveBeenCalled();
+    expect(mockQuery).toHaveBeenCalled();
+  });
+
+  test("in production a relay that is down refuses at the same point", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.mocked(assertShimEnforced).mockImplementationOnce(() => {});
+    try {
+      await startAgentSession(USER, "conv-relay", "cpo", "session-s");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(mockLogWarn).toHaveBeenCalledWith(
+      expect.objectContaining({ op: "agent-sessions-paused-gate", check: "model_relay" }),
+      expect.any(String),
+    );
+    expect(mockMakeConversationAuthModeResolver).not.toHaveBeenCalled();
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+
+  test("positive control for the skip: a non-lease error in the same harness IS captured and logged", async () => {
+    mockQuery.mockImplementation(() => {
+      throw new Error("boom");
+    });
+    await startAgentSession(USER, "conv-liveness", "cpo", "session-s");
+    expect(vi.mocked(Sentry.captureException)).toHaveBeenCalledTimes(1);
+    expect(mockLogError).toHaveBeenCalledTimes(1);
+  });
+
   test("any other error keeps the generic path (sanitized text, mapped code, no scheme)", async () => {
     mockQuery.mockImplementation(() => {
       throw new ByokLeaseError("fetch_failed", "boom");
@@ -337,6 +445,7 @@ describe("legacy runner — friendly CLI auth-failure reply (#11086)", () => {
     const errors = sent().filter((f) => f.type === "error");
     expect(errors).toHaveLength(1);
     expect(errors[0].message).toBe("error"); // the mocked sanitizer
+    expect(errors[0].errorCode).toBe("key_invalid");
     expect("credentialScheme" in errors[0]).toBe(false);
     // Positive control for the skip above: any other lease cause IS captured.
     expect(vi.mocked(Sentry.captureException)).toHaveBeenCalledTimes(1);

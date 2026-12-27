@@ -91,10 +91,11 @@ Workflow stages are skills, invocable directly or via `/soleur:go`:
 
 | Component | Count | Description |
 |-----------|-------|-------------|
-| [Agents](./components/agents.md) | 61 | AI agents for specialized tasks |
-| [Commands](./components/commands.md) | 3 | Slash commands for entry points |
-| [Skills](./components/skills.md) | 55 | Specialized capabilities |
+| [Agents](./components/agents.md) | 67 | AI agents for specialized tasks |
+| [Commands](./components/commands.md) | 4 | Slash commands for entry points |
+| [Skills](./components/skills.md) | 105 | Specialized capabilities |
 | [Knowledge Base](./components/knowledge-base.md) | 1 | Documentation system |
+| [Web Platform](./components/web-platform.md) | 1 | Next.js Command Center app |
 
 Each component has detailed documentation in [components/](./components/) covering its purpose, available items, usage patterns, and conventions. See individual component docs for full reference.
 
@@ -122,8 +123,7 @@ soleur/
       sales/                # CRO, deal architect, outbound, pipeline
       support/              # CCO, community manager, ticket triage
     commands/               # Slash commands
-      soleur/               # Core workflow commands (go, sync, help)
-    skills/                 # Specialized capabilities (60+ skills)
+    skills/                 # Specialized capabilities (105 skills)
     .claude-plugin/         # Plugin manifest
   docs/                     # Documentation and legal content
     legal/                  # Legal documents (ToS, privacy, GDPR, CLA)
@@ -147,11 +147,11 @@ Every solved problem contributes to the knowledge base. Future similar problems 
 
 Agents are organized by domain first, then by function. Each business domain has a domain leader (C-level agent) that orchestrates specialists:
 
-- **Engineering** (27): CTO + review, design, discovery, infra, research, workflow agents
+- **Engineering** (31): CTO + review, design, discovery, infra, research, workflow agents
 - **Finance** (4): CFO + budget, revenue, reporting agents
 - **Legal** (3): CLO + compliance auditor, document generator
-- **Marketing** (11): CMO + brand, SEO, content, conversion, paid, pricing, retention agents
-- **Operations** (4): COO + ops advisor, research, provisioner
+- **Marketing** (12): CMO + brand, SEO, content, conversion, paid, pricing, retention agents
+- **Operations** (5): COO + ops advisor, research, provisioner
 - **Product** (5): CPO + business validator, competitive intel, spec flow, UX design
 - **Sales** (4): CRO + deal architect, outbound, pipeline
 - **Support** (3): CCO + community manager, ticket triage
@@ -159,6 +159,10 @@ Agents are organized by domain first, then by function. Each business domain has
 ### Knowledge-Base Lifecycle
 
 Knowledge artifacts follow a lifecycle: **create** during brainstorm/plan, **use** during work/review, **consolidate** into project docs during compound, and **archive** to `*/archive/` directories after the feature ships. The project documentation (constitution.md, component docs, README.md) serves as the single source of truth -- individual brainstorms, plans, and specs are working documents that get archived once their insights are distilled.
+
+### Merged Is Not Production-Enabled
+
+A merged engine adapter is not a production-enabled provider. Hosted OpenCode remains flag-off and synthetic-only until route-specific qualification and shared production gates pass. Stage-1 PR B adds the constrained atomic non-secret model-config writer (`opencode-model-config.ts`), deterministic network-free validation decoy (`opencode-broker-decoy.ts`), synthetic `opencode-openrouter-byok` `UNVERIFIED` route, legacy Claude injection exclusion (`LEGACY_EXCLUDED_SERVICE_ENV_VARS`), and pure-leaf `rolloutHidden` Connected Services UI guard (`CONNECTED_SERVICES_UI_PROVIDERS`, CTO T46). Reuse its route-configuration, sandbox/egress, settings, and route-decision audit interfaces rather than creating provider-specific custody or telemetry stacks; legacy env-shape tenant-credential leasing (`opencode-credential-provider.ts`) is custody/synthetic comparison evidence only, and production provider enablement uses broker-only validation and decryption over the reviewed `opencode.broker.v1` boundary. See [Web Platform](./components/web-platform.md) and [ADR-349](../engineering/architecture/decisions/ADR-349-opencode-vendor-neutral-sandbox-engine.md).
 
 ### Convention Over Configuration
 
@@ -188,5 +192,6 @@ claude plugin install soleur@soleur-marketplace
 - [Commands](./components/commands.md) - Slash command reference
 - [Skills](./components/skills.md) - Specialized capabilities
 - [Knowledge Base](./components/knowledge-base.md) - Documentation system structure
+- [Web Platform](./components/web-platform.md) - Next.js Command Center app
 - [Plugin README](../../plugins/soleur/README.md) - Full component reference
 - [Installation](../../README.md) - Setup instructions

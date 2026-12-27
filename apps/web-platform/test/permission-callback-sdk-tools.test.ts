@@ -60,13 +60,16 @@ const {
   mockBuildGateMessage: vi.fn(() => "Permission needed"),
 }));
 
-vi.mock("../server/tool-path-checker", () => ({
+vi.mock("../server/tool-path-checker", async (importOriginal) => ({
+  // Keep the real exports (pathFieldsEscape judges every path field); override only the seams this suite drives.
+  ...(await importOriginal<typeof import("../server/tool-path-checker")>()),
   UNVERIFIED_PARAM_TOOLS: [] as readonly string[],
   extractToolPath: mockExtractToolPath,
   isFileTool: mockIsFileTool,
   isSafeTool: mockIsSafeTool,
 }));
 vi.mock("../server/sandbox", () => ({
+  UNRESOLVED_PATH_HINT: "hint",
   isPathInWorkspace: mockIsPathInWorkspace,
 }));
 vi.mock("../server/tool-tiers", () => ({
@@ -353,6 +356,7 @@ describe("Edit/Write/NotebookEdit workspace containment (Stage 2.11)", () => {
     const canUseTool = createCanUseTool(buildContext());
     const result = await canUseTool(tool, input, sdkOptions());
     assertDeny(result);
+    expect(result).toMatchObject({ message: expect.stringContaining("A pattern must be relative") });
   });
 
   test("Glob with a relative pattern and no path → allow", async () => {

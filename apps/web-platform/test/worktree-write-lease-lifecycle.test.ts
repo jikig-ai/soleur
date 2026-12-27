@@ -135,4 +135,59 @@ describe("acquireAndHoldWorktreeLease (#5274 PR B steps 7-9)", () => {
     await handle!.release();
     expect(rpcNames().filter((n) => n === "release_worktree_lease").length).toBe(0);
   });
+
+  // #14696 — a session end that waits for a token retry can release late, after the same user reopened the chat on this
+  // host. The reopened session keeps the row and its generation, so the old handle's release would end a live lease.
+  const releases = () => rpcNames().filter((n) => n === "release_worktree_lease").length;
+
+  it("release() leaves the row alone while another handle here holds the same lease; the last one frees it", async () => {
+    const older = await acquireAndHoldWorktreeLease("ws", "primary", "h1", vi.fn());
+    const newer = await acquireAndHoldWorktreeLease("ws", "primary", "h1", vi.fn());
+
+    await older!.release();
+    expect(releases()).toBe(0);
+    expect(__test_only__.heldLeaseCount()).toBe(1);
+
+    await newer!.release();
+    expect(releases()).toBe(1);
+    expect(__test_only__.heldLeaseCount()).toBe(0);
+  });
+
+  it("release() still frees the row when the other live handle has another generation or worktree", async () => {
+    const older = await acquireAndHoldWorktreeLease("ws", "primary", "h1", vi.fn());
+    await acquireAndHoldWorktreeLease("ws", "other", "h1", vi.fn());
+    acquireResult.value = { data: [{ host_id: "h1", lease_generation: 8 }], error: null };
+    await acquireAndHoldWorktreeLease("ws", "primary", "h1", vi.fn());
+
+    await older!.release();
+    expect(releases()).toBe(1);
+  });
+
+  it("release() compares workspace ids without regard to case", async () => {
+    const older = await acquireAndHoldWorktreeLease("WS", "primary", "h1", vi.fn());
+    await acquireAndHoldWorktreeLease("ws", "primary", "h1", vi.fn());
+    await older!.release();
+    expect(releases()).toBe(0);
+  });
+
+  // The custom server bundle and the Next.js bundle each load their own copy of this module in one Node process.
+  it("two copies of the module share the held leases: no early release, and one drain frees both", async () => {
+    vi.resetModules();
+    const other = await import("@/server/worktree-write-lease");
+    expect(other.acquireAndHoldWorktreeLease).not.toBe(acquireAndHoldWorktreeLease);
+
+    const here = await acquireAndHoldWorktreeLease("ws", "primary", "h1", vi.fn());
+    const there = await other.acquireAndHoldWorktreeLease("ws", "primary", "h1", vi.fn());
+    expect(__test_only__.heldLeaseCount()).toBe(2); // a second token counter would hand out the first one's token
+
+    await here!.release();
+    expect(releases()).toBe(0);
+    await there!.release();
+    expect(releases()).toBe(1);
+
+    await acquireAndHoldWorktreeLease("ws", "primary", "h1", vi.fn());
+    await other.releaseAllHeldLeases();
+    expect(releases()).toBe(2);
+    expect(__test_only__.heldLeaseCount()).toBe(0);
+  });
 });

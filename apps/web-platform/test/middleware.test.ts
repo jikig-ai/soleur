@@ -81,12 +81,30 @@ describe("middleware path routing", () => {
       expect(isPublicPath("/api")).toBe(false);
     });
 
+    test("/api/apply is public (cross-origin Beta Tester application intake, route-gated)", () => {
+      expect(PUBLIC_PATHS).toContain("/api/apply");
+      expect(isPublicPath("/api/apply")).toBe(true);
+      expect(isPublicPath("/api/apply-admin")).toBe(false);
+      expect(isPublicPath("/api")).toBe(false);
+    });
+
     test("/api/internal/schedule-reminder is public (Bearer-gated by route, not Supabase)", () => {
       // Same class as trigger-cron: secret-gated, cookieless operator/agent
       // caller. Without this, Supabase middleware 307→/login before the route's
       // own timingSafeEqual gate runs. The bare /api/internal parent stays
       // private (narrow exact path — no /api/internal session-bypass).
       expect(isPublicPath("/api/internal/schedule-reminder")).toBe(true);
+      expect(isPublicPath("/api/internal")).toBe(false);
+    });
+
+    test("/api/internal/home-census is public (Bearer-gated by route, not Supabase)", () => {
+      // Secret-gated, cookieless operator caller (same class as trigger-cron). Without
+      // PUBLIC_PATHS membership Supabase middleware 307s it to /login before the route's own
+      // gate runs. Exact entry only: a sibling or sub-path is not session-bypassed by prefix,
+      // and the bare /api/internal parent stays private.
+      expect(PUBLIC_PATHS).toContain("/api/internal/home-census");
+      expect(isPublicPath("/api/internal/home-census")).toBe(true);
+      expect(isPublicPath("/api/internal/home-census-x")).toBe(false);
       expect(isPublicPath("/api/internal")).toBe(false);
     });
 
@@ -107,6 +125,16 @@ describe("middleware path routing", () => {
       // production while every route-level test stays green (#4017 class).
       expect(PUBLIC_PATHS).toContain("/api/internal/cohort");
       expect(isPublicPath("/api/internal/cohort")).toBe(true);
+      expect(isPublicPath("/api/internal")).toBe(false);
+    });
+
+    test("/api/internal/legal-acceptance/<key> is public and no sibling is (Bearer-gated by route, #12011 PR-D)", () => {
+      // The ship hold evaluator carries no session cookie. Without PUBLIC_PATHS membership the middleware 307s it to
+      // /login before the route's own token gate runs (learning 2026-06-01). A prefix entry (dynamic [key] segment); every
+      // handler under it must check the bearer first (verify-route-census.test.ts). A look-alike sibling is not covered.
+      expect(PUBLIC_PATHS).toContain("/api/internal/legal-acceptance");
+      expect(isPublicPath("/api/internal/legal-acceptance/terms-update")).toBe(true);
+      expect(isPublicPath("/api/internal/legal-acceptance-foo")).toBe(false);
       expect(isPublicPath("/api/internal")).toBe(false);
     });
 
@@ -685,5 +713,19 @@ describe("Server-Timing stage emission (authenticated passthroughs)", () => {
     const timing = res.headers.get("server-timing") ?? "";
     expect(timing).toMatch(/mw-revoke;dur=[0-9.]+;desc=hit/);
     expect(timing).toMatch(/mw-tc;dur=[0-9.]+;desc=hit/);
+  });
+});
+
+describe("T43 customer webhook middleware reachability", () => {
+  test("unsigned cookie-less POST passes middleware straight through (200 + x-middleware-next), never a login redirect or getUser", async () => {
+    const request = makeAuthRequest("/api/webhooks/github-customer", {
+      method: "POST",
+    });
+
+    const middlewareResponse = await middleware(request);
+    expect(middlewareResponse.status).toBe(200);
+    expect(middlewareResponse.headers.get("x-middleware-next")).toBe("1");
+    expect(middlewareResponse.headers.get("location")).toBeNull();
+    expect(mockGetUser).not.toHaveBeenCalled();
   });
 });

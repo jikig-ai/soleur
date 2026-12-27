@@ -109,7 +109,7 @@ vi.mock("../server/domain-leaders", () => {
   return { DOMAIN_LEADERS: leaders, ROUTABLE_DOMAIN_LEADERS: leaders };
 });
 vi.mock("../server/domain-router", () => ({ routeMessage: vi.fn() }));
-vi.mock("../server/session-sync", () => ({ syncPull: vi.fn(), syncPush: vi.fn() }));
+vi.mock("../server/session-sync", () => ({ syncPull: vi.fn(async () => ({ heldFiles: 0, onRecovered: 0, pullReason: null, checkedAt: null })), syncPush: vi.fn() }));
 vi.mock("../server/github-api", () => ({
   githubApiGet: vi.fn().mockResolvedValue({ default_branch: "main" }),
   githubApiGetText: vi.fn().mockResolvedValue(""),
@@ -127,6 +127,16 @@ vi.mock("../server/observability", () => ({
 
 vi.mock("../server/leader-document-resolver", () => ({
   resolveLeaderDocumentContext: resolveLeaderDocumentContextSpy,
+}));
+
+vi.mock("../server/workspace-binding-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/workspace-binding-gate")>()),
+  assertActiveWorkspaceBound: vi.fn(async () => {}),
+}));
+
+vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/github/customer-bindings")>()),
+  assertCustomerInstallationBound: vi.fn(async () => {}),
 }));
 
 import { startAgentSession } from "../server/agent-runner";

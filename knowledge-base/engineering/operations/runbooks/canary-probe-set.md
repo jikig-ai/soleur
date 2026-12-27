@@ -40,6 +40,7 @@ spot.
 | 3 | `apps/web-platform/infra/canary-bundle-claim-check.sh` fetches the deployed login chunk and asserts the inlined Supabase JWT has canonical claims (`iss=supabase`, `role=anon`, ref shape) | inlined build-arg corruption (the #3007 regression class) — runs without a browser, catches what Layer 1 cannot see | enforced |
 | 4 | GitHub App key check (#8609), after the bwrap probes and last before promotion: the env-file holds exactly one `GITHUB_APP_PRIVATE_KEY` line that is not `EVICTED_SEE_ADR_241`, then `docker exec soleur-web-platform-canary /bin/sh -c '… exec /usr/bin/env -i PATH=… GITHUB_APP_ID=… GITHUB_APP_PRIVATE_KEY=… /usr/local/bin/node /app/scripts/github-app-key-probe.mjs'` (only those two variables reach an absolute-path node, so no `prd`-set `PATH`/`NODE_*`/`LD_*`/proxy/CA variable picks the interpreter or hooks TLS) prints exactly one of `github_app_key_probe=ok`, `github_app_key_probe=transport`, or `github_app_key_probe=rejected reason=<no_app_id\|unparseable_key\|http_401\|http_404\|wrong_app\|http_other>` | a missing, evicted, wrong or other-App key reaching production (`reason=canary_github_app_key_missing` / `canary_github_app_key_rejected`); `transport` and an absent script (rc 127) promote, each with a Sentry warning | enforced |
 | 5 | Inngest link TLS layer (#10136, ADR-294), **only while `INNGEST_LINK_TLS` is on or `pending`**: five checks inside the canary container (an https `INNGEST_BASE_URL` in `docker inspect`; one in-container fetch of the URL the container was handed; a real in-container `inngest.send` of `soleur.tls-canary.ping`; a CA-withheld negative control; a non-empty registry over https) | a container that was handed https but cannot complete a verified handshake (empty or wrong CA file, missing `:8443` egress accept, Node not trusting the pinned certificate) — invisible to a host-side `curl --cacert`, which proves neither container egress nor Node trust | **adopting — enforced from the first flag-on deploy** |
+| 6 | Weight-free KB semantic canary probe (#13311, ADR-337; promoted per CTO Ruling T2 after #13455 72h soak): `docker exec soleur-web-platform-canary env -i PATH=/usr/local/bin:/usr/bin:/bin node /app/scripts/kb-semantic-canary-probe.mjs` verifies baked ONNX model SHA256 integrity, `@huggingface/transformers` module resolution, and `node:sqlite` FTS5 without loading weights (`<15 MiB` RSS) | corrupted/missing baked model weights, broken `@huggingface/transformers` resolution, or broken `node:sqlite` FTS5 before swap (`reason=canary_kb_semantic_probe_failed`); `probe_absent` (`pre_rc != 0`) and `#4941` infra exit codes (`124/125/126/127/137/143` -> `verdict=infra_error`) stay non-blocking | **enforced — promoted post-#13455** |
 
 Layer 1 is the cheapest broad-coverage gate. Layer 2 is the ONLY layer
 that exercises the production browser environment — including webpack's
@@ -147,6 +148,17 @@ chose the legacy link (flag absent): the default path is the old `http://10.0.1.
    (item 4) and, per host, the `class=resolved` and `class=canary_ok` rows (see the per-host flip read in [inngest-server.md](inngest-server.md)).
 7. **A broken gate blocks ordinary releases while the flag is on** (the resolver fails the deploy rather than downgrade to http).
    Rollback: `inngest-link-flip.yml` with `action=off`, then a redeploy.
+
+### Registered: the KB semantic canary probe (Layer 6, #13311, ADR-337)
+
+1. **Where:** `run_kb_semantic_canary_probe` in `apps/web-platform/infra/ci-deploy.sh`, called in its own `CANARY_HEALTHY` gate block strictly after `inngest_link_canary_check` and strictly before non-blocking `run_sdk_bash_smoke || true`. Runs only against `soleur-web-platform-canary` under `env -i PATH=/usr/local/bin:/usr/bin:/bin` and closes flock FD `200>&-` with a `15s` default `timeout` (`KB_SEMANTIC_CANARY_PROBE_TIMEOUT`).
+2. **Verdicts and blocking rules:**
+   - `verdict=ok rc=0 blocking=true detail=...` — exit `0` (exit-code classification only; Node 22 `node:sqlite` `ExperimentalWarning` on stderr does not fail the gate). Deploy promotes.
+   - `verdict=probe_absent pre_rc=<N> non_blocking=true` — in-container `test -f /app/scripts/kb-semantic-canary-probe.mjs` exited non-zero (e.g. rollback to a pre-Stage-3 image). Skips `node` and promotes cleanly.
+   - `verdict=infra_error rc=<N> non_blocking=true detail=...` — probe exited with one of the `#4941` infrastructure exit codes (`124` timeout, `125` docker daemon error, `126` not executable, `127` command not found, `137` SIGKILL/OOM killer, `143` SIGTERM). Non-blocking so transient host/daemon hiccups never falsely roll back a healthy deploy.
+   - `verdict=fail rc=<N> blocking=true detail=...` — any other non-zero exit sets `CANARY_FAIL_REASON="canary_kb_semantic_probe_failed"`, returns `1`, tears down only `soleur-web-platform-canary`, skips `run_sdk_bash_smoke`, logs `DEPLOY_ROLLBACK: ... (reason=canary_kb_semantic_probe_failed)`, writes `exit_code=1` + `reason=canary_kb_semantic_probe_failed` via `final_write_state`, and exits `1` (previous prod container keeps serving).
+3. **No-SSH triage:** Check the failing `web-platform-release.yml` run for `reason=canary_kb_semantic_probe_failed` and inspect the sanitized `detail=` JSON per host via `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 2h --grep KB_SEMANTIC_CANARY_PROBE | jq -r '. as $r | .raw | fromjson? | select(.SYSLOG_IDENTIFIER == "ci-deploy") | "\($r.dt) \(.host_name) \(.message)"'`.
+4. **Tests:** `ci-deploy.test.sh` rows `KB-1..KB-9` (`ci-deploy-test-07-relay-hostkey-footer.sh`, `MOCK_KB_SEMANTIC_PROBE_*` in `ci-deploy-test-01-bootstrap-and-mocks.sh`).
 
 ## Removing a probe
 
@@ -396,7 +408,7 @@ A green `sandbox_canary` therefore certifies the bwrap setup only; it is NOT evi
 
 **How the smoke is decoded (implemented, #10453).** `sdk_bash_smoke` is a separate object in `/hooks/deploy-status` (read it with the
 call pattern in `plugins/soleur/skills/postmerge/references/deploy-status-debugging.md`, no SSH): `verdict`, `reason`, `coverage`,
-`consecutive_pass`, `first_pass_at`, `consecutive_infra_error`, `checked_at`. It runs ONE real Bash command
+`consecutive_pass`, `first_pass_at`, `consecutive_infra_error`, `checked_at`. It runs TWO real Bash commands, each with its own nonce
 (`echo SDK_SMOKE_$(printf %s '<per-run nonce>' | tr 0-9a-f a-f0-9)`: the tool_result must carry the TRANSFORMED nonce, so a result that
 only quotes the command text cannot pass) end to end through the SDK's own wrapper path and the shipped shim, inside the CANARY container
 (never the live prod container), under `/usr/bin/env -i` with an explicit allowlist, a decoy `ANTHROPIC_API_KEY` and the container's real
@@ -406,7 +418,7 @@ and reads the container's real `HOME`, capped at 20 s (`SDK_BASH_SMOKE_PREEXEC_T
 The smoke's total time is therefore bounded by `SDK_BASH_SMOKE_PREEXEC_TIMEOUT` + `SDK_BASH_SMOKE_TIMEOUT` (170 s by default), plus the
 bounded DIAG bundle after a failure page. The probe (`infra/lib/sdk-bash-probe.mjs`, `SMOKE=1`)
 computes its own verdict: `pass` requires the transformed nonce echoed in the real tool_result, a non-error result and coverage
-`sdk_wrapper_shim_prodtuple` (the shim on `PATH`, a sock_filter-sized artifact at the pinned path). **Coverage means the shim on PATH,
+`sdk_wrapper_shim_prodtuple` (the shim's effect seen from inside the sandbox by both calls, a sock_filter-sized artifact at the pinned path). **Coverage means the shim was in force,
 the pinned `buildAgentSandboxConfig` literal and the variant artifact under the no-egress shape. It does not cover the SDK child env,
 query options, the outer-wrap spawn, or the flag-OFF base.** The smoke workspace is also a `mkdtemp` under `/tmp`, not a path under
 the denied `/workspaces` root, so the production mount shape (tmpfs-mask of the denied workspaces root, then a re-bind of the session's
@@ -419,11 +431,13 @@ runs in the canary as `run_workspace_isolation_probe`, and `test/sandbox-wrapped
 
 | `verdict` / `reason` | Meaning | First move |
 |---|---|---|
-| `pass` | A real wrapped Bash command ran green through the shim and its nonce came back. `coverage` is `sdk_wrapper_shim_prodtuple`: a verdict without that field certifies nothing about the wrapper | None. Promotion needs 5 green verdicts over at least 3 days (ADR-079, tracker #10548) |
-| `sdk_bash_smoke_failed` | Bash WAS dispatched and no verified nonce came back: an error result, a clean result without the nonce (`no_nonce`), a thrown SDK error (`dispatched_then_error`, or `sandbox required but unavailable` even before dispatch), no tool_result (`dispatched_no_tool_result`), a hang (`hung_after_dispatch`), the host cap firing AFTER the probe printed `SDK_BASH_DISPATCHED` (`host_timeout_150s`), or any other non-zero `docker exec` rc whose output already carries the `SDK_BASH_DISPATCHED` LINE (`probe_rc_<N>_after_dispatch`: Bash was handed to the SDK, so a death after that is the #10445 shape, not an infra hiccup; the marker, not the rc, decides, 124 included), EXCEPT rc 137 and 143 (SIGKILL / SIGTERM: the OOM killer, a container stop or a deploy-side signal), which are `smoke_infra_error` / `probe_killed_rc_<N>` (see the infra row). Signature-independent: a new error wording cannot go silent. A journald row `SANDBOX_CANARY_FAIL: verdict=sandbox_broken reason=sdk_bash_smoke_failed: <detail> ... (op=sandbox-canary; ...)` pages `faithful_canary_sandbox_broken` (one row per failed deploy) and a Sentry event (`op=sandbox-canary`, level error) is posted | Read `reason` (the first sandbox error line, scrubbed) and the `SOLEUR_CANARY_SANDBOX_DIAG` rows with `trigger=sdk_smoke` that follow the page. `apply-seccomp: unshare(CLONE_NEWUSER): Operation not permitted` is this incident: confirm `network.allowAllUnixSockets` is still set and that no SDK bump changed the helper-selection condition (`vendored-bwrap-tail` tests). Do NOT carve a `CLONE_NEWUSER` exception in the filter: a seccomp filter cannot key on the caller, so it re-opens nested userns for every sandboxed process (undoes #8752) |
+| `pass` | A real wrapped Bash command ran green through the shim and its nonce came back. `coverage` is `sdk_wrapper_shim_prodtuple`: a verdict without that field certifies nothing about the wrapper. `reason` is `ok evidence=in_sandbox`: both calls showed the shim's effect. A bare `ok` comes from an image older than that evidence | None. PR #14533 restarted this count with a new ledger stamp (`sdk-bash-smoke-shim`): until the first deploy after it, deploy-status reads `unknown` / `foreign_ledger_stamp`, which is expected. Promotion needs 5 green verdicts over at least 3 days (ADR-079, tracker #10548) |
+| `sdk_bash_smoke_failed` | Bash WAS dispatched and no verified nonce came back: an error result, a clean result without the nonce (`no_nonce`), a thrown SDK error (`dispatched_then_error`, or `sandbox required but unavailable` even before dispatch), no tool_result (`dispatched_no_tool_result`), a hang (`hung_after_dispatch`), the host cap firing AFTER the probe printed `SDK_BASH_DISPATCHED` (`host_timeout_150s`), or any other non-zero `docker exec` rc whose output already carries the `SDK_BASH_DISPATCHED` LINE (`probe_rc_<N>_after_dispatch`: Bash was handed to the SDK, so a death after that is the #10445 shape, not an infra hiccup; the marker, not the rc, decides, 124 included), EXCEPT rc 137 and 143 (SIGKILL / SIGTERM: the OOM killer, a container stop or a deploy-side signal), which are `smoke_infra_error` / `probe_killed_rc_<N>` (see the infra row). Signature-independent: a new error wording cannot go silent. A journald row `SANDBOX_CANARY_FAIL: verdict=sandbox_broken reason=sdk_bash_smoke_failed: <detail> ... (op=sandbox-canary; ...)` pages `faithful_canary_sandbox_broken` (one row per failed deploy and host) and a Sentry event (`op=sandbox-canary`, level error) is posted | Read `reason` (the first sandbox error line, scrubbed) and the `SOLEUR_CANARY_SANDBOX_DIAG` rows with `trigger=sdk_smoke` that follow the page. `apply-seccomp: unshare(CLONE_NEWUSER): Operation not permitted` is this incident: confirm `network.allowAllUnixSockets` is still set and that no SDK bump changed the helper-selection condition (`vendored-bwrap-tail` tests). Do NOT carve a `CLONE_NEWUSER` exception in the filter: a seccomp filter cannot key on the caller, so it re-opens nested userns for every sandboxed process (undoes #8752) |
 | `smoke_infra_error` / `probe_absent` | The ONE pre-exec (`test -f <probe> \|\| exit 66; printf %s "$HOME"`, capped at `SDK_BASH_SMOKE_PREEXEC_TIMEOUT`, 20 s) answered rc 66, and ONLY rc 66 is `probe_absent`: the probe file is missing in the canary image (an image that predates the probe, or a Dockerfile/`.dockerignore` regression). Every other non-zero pre-exec rc is a different row: `preflight_rc_<N>` (docker's own 125/126/127, a missing canary container answering 1, ...; docker's first scrubbed stderr line follows the colon), and the cap's 124 is `host_timeout_before_dispatch: preflight` (a wedged daemon, before Bash could be dispatched) | New script with an old image is expected once. Persistent: check the Dockerfile COPY of `infra/lib/sdk-bash-probe.mjs` and its `.dockerignore` bang (`test/sdk-bash-probe-parity.test.ts` pins both) |
+| `sdk_bash_smoke_failed` / `shim_bypassed userns_denied=<0\|1\|unknown> proc_pid_count=<n\|unknown>` | At least one real Bash call ran with its isolation OFF (the other may also have failed): it showed, from inside the sandbox, that nested user namespaces are allowed (`userns_denied=0`) or that `/proc` lists processes (`proc_pid_count` above 0). Pages like every `sdk_bash_smoke_failed` | **Follow [Rollback for a bypassed shim](#rollback-for-a-bypassed-shim) now**, before diagnosing: the deploy smoke does not block, so the bypassed build is already serving. Two causes, told apart by what the release changed: the CLI started the system `bwrap` instead of our shim (both fields bad; look at the CLI pin and the settings file), or the shim ran with a broken filter or `/proc` mask (often one field bad; look at `infra/bwrap-shim/bwrap` and the `.bpf` artifacts). Check whether `/etc/claude-code/managed-settings.json` still names `/usr/local/bin/bwrap` in the new image (`apps/web-platform/Dockerfile` asserts it at build time) and whether a CLI bump changed how `sandbox.bwrapPath` is read (`infra/sandbox-masked-proc-docker.test.sh`, settings arms) |
+| `smoke_infra_error` / `shim_evidence_missing call=<n> fields=<userns,proc>` | Bash ran, but that call did not produce the evidence (no `unshare` in the image, or no `/proc`). Never read as hardened | No page; holds the soak. Run the docker suite against the image's base to see which command is missing |
 | `smoke_infra_error` / `preflight_rc_<n>`, `docker_exec_rc_125\|126\|127`, `probe_rc_<n>`, `probe_killed_rc_137\|143`, `no_result_line`, `container_home_unresolved`, `nonce_unavailable`, `host_timeout_before_dispatch`, `sdk_module_unavailable`, `stub_server_failed`, `nonce_missing_or_malformed` | The smoke itself could not run or print a verdict (daemon trouble, node missing, the pre-exec failing with a non-66 rc, the probe crashed BEFORE printing `SDK_BASH_DISPATCHED`, no `SDK_BASH_RESULT` line, no `/dev/urandom` nonce, or the 150 s host cap firing before the probe printed `SDK_BASH_DISPATCHED`). `probe_killed_rc_137\|143` is the one row where the marker WAS printed: the probe was SIGKILLed / SIGTERMed after dispatch (the OOM killer, a container stop, a deploy-side signal), which says nothing about Bash, so it holds the soak instead of paging. Otherwise Bash was never dispatched (any other non-zero rc AFTER that marker line is `sdk_bash_smoke_failed`, above) | No signal; holds the soak and never pages. The reason carries docker's first stderr line |
-| `smoke_infra_error` / `coverage_replay_only` | A pass-shaped result whose coverage was not the shim-and-wrapper tuple (the shim is not the `bwrap` on `PATH`, or the artifact is missing/unreadable). A HOLD: `consecutive_pass` does not move | Treat as not-yet-proven; inspect `probeAgentSandboxHardening` (`op=sandbox-hardening-selfprobe`) and the faithful canary's hardening verdicts |
+| `smoke_infra_error` / `coverage_replay_only` | A pass-shaped result whose coverage was not the shim-and-wrapper tuple (the seccomp artifact is missing or unreadable, or the masked dirs were not all there). A HOLD: `consecutive_pass` does not move | Treat as not-yet-proven; inspect `probeAgentSandboxHardening` (`op=sandbox-hardening-selfprobe`) and the faithful canary's hardening verdicts |
 | `smoke_infra_error` / `ledger_write_failed` | The verdict could not be recorded (the `/mnt/data` ledger is unwritable, read-back mismatch). Never reported as a pass; a real FAILURE still pages. A failed write ALSO emits the stale warning at once (`SDK_BASH_SMOKE_STALE`, prior counter + 1) with its own wording, "SDK smoke ledger write failed (consecutive_infra_error not advanced)" (the counter did not advance in the ledger, so it is not reported as "N deploys in a row"), because a ledger that cannot be written cannot accumulate the counter that would otherwise raise it. A `sdk_bash_smoke_failed` verdict whose write failed tries to DELETE the stale ledger so an old `consecutive_pass` cannot keep reading as a soak this failure should have reset, but only a record that carries the smoke's own ledger stamp and is older than this run (`checked_at` < the run's start), and only when the ledger directory is writable: the `rm` needs the permission whose absence usually broke the write. When the directory is not writable the old record survives and the next pass can read its stale counters; the page and the stale warning still fire | Check `/mnt/data` space and ownership via the deploy-status fields; the journald row `SDK_BASH_SMOKE: ledger_write_failed` names the file |
 
 **The stale warning.** `smoke_infra_error` never pages by email, so a dead probe needs another consumer. At three consecutive infra
@@ -436,8 +450,8 @@ follow-through (`scripts/followthroughs/sdk-bash-smoke-verdict-10548.sh`) reads 
 directive carries `earliest=2026-10-26T00:00:00Z`, and the sweeper does not run the script before that date, so until then a blind probe
 is visible only in journald and Sentry (and in `/hooks/deploy-status` for anyone who reads it).
 
-**No-SSH reads.** (1) `/hooks/deploy-status` `.sdk_bash_smoke`; (2) journald rows `SDK_BASH_SMOKE: verdict=... reason=... coverage=...`
-(one per deploy, the `ci-deploy` tag) through the Better Stack query in
+**No-SSH reads.** (1) `/hooks/deploy-status` `.sdk_bash_smoke`; (2) journald rows `SDK_BASH_SMOKE: verdict=... reason=... coverage=... image_tag=... elapsed_s=...`
+(one per deploy and host, the `ci-deploy` tag; `elapsed_s` is the whole smoke including the pre-exec, at most about 170 s) through the Better Stack query in
 [`betterstack-log-query.md`](./betterstack-log-query.md#standing-alarms-over-this-source-log-content-recurrence-alarms); (3) the soak
 verdict, which needs the signing secret and the Cloudflare Access pair (`WEBHOOK_DEPLOY_SECRET`, `CF_ACCESS_CLIENT_ID`,
 `CF_ACCESS_CLIENT_SECRET`, the three names in the script header and in the #10548 directive):
@@ -449,7 +463,7 @@ doppler run -p soleur -c prd_terraform -- bash scripts/followthroughs/sdk-bash-s
 It prints ONE line starting `sdk_bash_smoke` and reads the HMAC-signed, Cloudflare-Access-gated deploy-status request (the response is not
 signed). Exit codes (per the sweeper contract, `scripts/sweep-followthroughs.sh`): **it never exits 0**, because exit 0 would make the
 sweeper CLOSE the tracker and #10548 also tracks the promotion itself and the operator-authorized flag decision, which no script can observe.
-`5` = ACTION REQUIRED (soak complete: at least 5 consecutive green verdicts over at least 3 days, latest verdict `pass`, coverage
+`5` = ACTION REQUIRED (soak complete: at least 5 consecutive green verdicts over at least 3 days, latest verdict `pass` with `evidence=in_sandbox`, coverage
 `sdk_wrapper_shim_prodtuple`; the sweeper treats 5 as notify-only: it comments, leaves the issue open, and on an already-closed issue
 comments without reopening), `1` = FAIL (a recorded `sdk_bash_smoke_failed`, OR `consecutive_infra_error >= 3`, the stale escalation above),
 `2` = TRANSIENT (unreachable endpoint, soak not complete, 1-2 infra errors, a pass without full coverage, a non-numeric counter, or a
@@ -481,25 +495,39 @@ kill-switch needs explicit CTO acknowledgement and a time box; it is not a routi
 
 **Which helper step failed, and what the tenant sees (#10455 c, e).** The helper embedded in the vendored `claude` binary
 prints `apply-seccomp: <step>: <strerror>` on a failing step. Measured on `claude-agent-sdk` 0.3.284 (the same 17 strings
-are in `claude-code` 2.1.293): 16 `<step>` literals plus the errno-less `observe sendmsg failed`. Runtime order,
+are in `claude-code` 2.1.293; 21 strings at 0.3.311, see the 2026-11-04 note below): 16 `<step>` literals plus the errno-less `observe sendmsg failed`. Runtime order,
 recorded 2026-10-19 with an `LD_PRELOAD` interposer around the helper (not recalled from source):
 `unshare(CLONE_NEWPID|CLONE_NEWNS)` attempt, `unshare(CLONE_NEWUSER)`, `write /proc/self/setgroups`, `write
 /proc/self/uid_map`, `write /proc/self/gid_map`, `unshare(CLONE_NEWPID|CLONE_NEWNS) after userns`, `fork` (the PID-namespace
 init), then in the init `prctl(PR_SET_DUMPABLE)`, `mount(MS_PRIVATE)`, `mount(/proc)`, `prctl(PR_CAP_AMBIENT_CLEAR_ALL)`,
 `fork(worker)`; the worker then runs `prctl(PR_SET_NO_NEW_PRIVS)`, `prctl(PR_SET_SECCOMP)`, `execvp`; both waiting
-processes print `waitpid` AFTER the tenant command ran. All 16 are classified (`helper_userns_eperm` for the userns step,
-`helper_step_eperm` for the rest) and page `agent_sandbox_bash_denial`. The 15 steps before the tenant command
+processes print `waitpid` AFTER the tenant command ran. All 16 (at 0.3.284) are classified (`helper_userns_eperm` for the userns step,
+`helper_step_eperm` for the rest) and page `agent_sandbox_bash_denial`. The pre-command steps (15 at 0.3.284, 18 at 0.3.311; see the 2026-11-04 note below)
 (`HELPER_STEPS_PRE_COMMAND`: everything above up to and including `execvp`) can trigger the tenant notice; only `waitpid`
 (`HELPER_STEPS_POST_COMMAND`), which prints after the command ran, never does. (CTO ruling 2026-10-19: widened from the 11 steps
 before `fork(worker)`, because the measured order runs `fork(worker)`, both `prctl` steps and `execvp` before the tenant command;
 flip `execvp` out to make it 14 only if a measured argv shows the helper execs the tenant argv directly.) A test re-reads the binary's strings and reds when this list and the binary disagree in either direction, so an SDK
 bump that adds a step surfaces in CI rather than as an unclassified line.
 
+> **Re-measured 2026-11-04 (#12026; SDK 0.3.311 / CLI 2.1.311, one shared binary).** The helper is now the `claude` binary itself,
+> entered by `argv0=apply-seccomp` through `/proc/self/fd/3`. The pool holds 21 strings: 19 `<step>` literals (the 16 above plus
+> `prctl(PR_SET_NO_NEW_PRIVS, stub)`, `prctl(PR_SET_SECCOMP, stub)` and `prctl(PR_SET_SECCOMP, namespaces)`) and 2 errno-less lines
+> (`observe sendmsg failed` and a non-fatal `could not set user.max_user_namespaces (%s); ...` warning). An `LD_PRELOAD` interposer
+> run on 2026-11-04 shows, per process, all three new `prctl` steps before the `execvp` of the tenant command (the outer process applies the stub
+> pair to itself after the init `fork`; the worker applies a second filter next to the existing one), so the pre-command set is 18 and
+> `waitpid` stays the only post-command step. The text above describes 0.3.284 / 2.1.293 and is kept as the dated record; inline parentheticals marked 0.3.311 were added on 2026-11-04. The two outer-process `stub` prctl steps run concurrently with the init, so their order relative to the command's output is not measured; they are classified pre-command because the notice only fires on a single-line tool_result.
+
+> **Re-read 2026-11-10 (#12514; SDK 0.3.321 / CLI 2.1.321, one shared binary).** The step counts above were re-read from the
+> 0.3.321 binary and are unchanged: the same 21 helper strings (19 `<step>` literals plus the 2 errno-less lines), so the
+> pre-command set stays 18 and `waitpid` the only post-command step. The bridge anchors are unchanged too (`allowAllUnixSockets:` 12,
+> `network.allowAllUnixSockets` 4, `TCP6-LISTEN:${` 1). Source: `knowledge-base/project/specs/archive/20261110-145948-feat-one-shot-12514-claude-code-cli-fable-bump/phase-r-evidence.md`
+> row 1.8. The `LD_PRELOAD` runtime order was not re-run on 0.3.321.
+
 In autonomous sessions the streamed `command_stream` text of a Bash result that is, as a whole, ONE error-flagged
 pre-exec sandbox line is replaced by: "Platform notice: command execution
 is temporarily unavailable on our side. This is a platform issue, not a problem with your project." The rewrite needs that single
 line to START with `bwrap:` plus a space (and carry EPERM / `Operation not permitted`), or to be an exact-allowlisted `apply-seccomp: <step>:
-Operation not permitted` line for one of the 15 pre-command steps (any classified helper step except `waitpid`); a line that merely
+Operation not permitted` line for one of the pre-command steps (18 at 0.3.311) (any classified helper step except `waitpid`); a line that merely
 CONTAINS "bwrap" (`rm: cannot remove 'bwrap': Operation not permitted`) is never rewritten. The mirror event is
 emitted first from the raw output. The SDK-visible tool_result is not rewritable, so the model still sees the raw line and a
 system-prompt directive (`BASH_UNAVAILABLE_PROMPT_DIRECTIVE`) tells it not to echo it, to retry the same command ONCE only
@@ -523,8 +551,7 @@ line-anchored, nothing trailing), is debounced per user (keyed with the error co
 keep one incident open, suppressing new pages (see the alert's entry in `betterstack-log-query.md`; mitigation tracked
 in #10455). The same forgery can reach the tenant notice: the notice requires the SDK's error flag, a single non-blank
 line and a pre-command helper step, but a command that ran and exited non-zero can print that line. That residual is accepted, which
-is why the notice does not claim the command did not run. The deploy-time smoke (#10453), not tenant text, is the authoritative signal; the email only prompts the check above. The wake path for both alerts is email-only on
-the Better Stack free tier until the ADR-260 Slack integration is verified.
+is why the notice does not claim the command did not run. The deploy-time smoke (#10453), not tenant text, is the authoritative signal; the alert only prompts the check above. Wake path for both alerts: email plus an inferred Slack post (a post is not a guaranteed page); see **Slack wake check, dashboard read 2026-11-05** below.
 
 **Slack wake check, run 2026-10-19 (#10455 d), read-only.** Two reads with the read-only token (Doppler `soleur/prd_terraform`,
 `BETTERSTACK_API_TOKEN_READONLY`; counts and flags only, nothing written):
@@ -546,6 +573,21 @@ doppler run -p soleur -c prd_terraform -- bash -c 'printf "Authorization: Bearer
 
 What an agent cannot establish is whether the dashboard routes team alerts to the connected Slack workspace; that is a
 property of the dashboard integration settings, not of anything this repository applies, and it stays open on #10455.
+
+**Slack wake check, dashboard read 2026-11-05 (#10455 item 4).** This supersedes the 2026-10-19 conclusion above that nothing here
+claims Slack wakes. It was read from the Better Stack dashboard (the 2026-10-19 API reads could not show it). **Observed:** the Slack integration is connected (Incidents product, single-channel mode,
+channel `#error-found`, workspace Soleur.ai), and the incident for the Logs alert `soleur-egress-gw-probe-fail-prd` (2026-11-04) shows
+Slack posts on its timeline at incident start and at auto-resolve, next to the email sends. **Inferred:** the integration is account-wide
+and the Logs alerts take a team-level escalation target (the 2026-10-19 read above shows one on all 17 alerts at that date;
+`betterstack-logs-alerts.tf` sets `team_name = "Your team"` on the free tier), so Logs-alert
+incidents reach Slack, including `agent_sandbox_bash_denial` and `faithful_canary_sandbox_broken`, which were not separately observed.
+**Flags (this finding changes none):** those two alerts carry `email = true` with `push`, `call`, `sms` and `critical_alert` false and no
+escalation policy in `betterstack-logs-alerts.tf` (other Logs alerts in that file also arm `push`); the Slack post comes from the
+Incidents integration, not from an alert flag.
+**Limits:** a Slack post is not proof of a phone push or a read (a push depends on the Slack client's notification settings; the
+2026-10-22 heartbeat incidents were posted to the channel and still went unseen, ADR-298), and Logs-alert escalation policies stay gated
+off on the free tier (`var.betterstack_paid_tier`). To repeat the check, read the timeline of a recent Logs-alert incident in the
+dashboard.
 
 ## Tenant-visible: no-egress AF_UNIX deny (#10455 a), runtime flag `agent-sandbox-unix-deny`
 
@@ -646,7 +688,7 @@ agent-sandbox-unix-deny prd off`, operator-authorized). The flip reaches new que
 
 ## Runtime Bash synthetic (#10455 b, ADR-079 addendum 2026-10-22)
 
-One real wrapped Bash call, every 15 minutes, in the RUNNING web container on each web host; a per-host Better Stack heartbeat
+One run of the same probe (two real wrapped Bash calls), every 15 minutes, in the RUNNING web container on each web host; a per-host Better Stack heartbeat
 (`soleur-web-bash-synthetic-<host>`, period 900 s, grace 1800 s) is pinged only on a verified pass. It exists because the deploy smoke above sees
 only a sandbox that is broken AT deploy (#10445 lasted ten days between deploys).
 
@@ -656,14 +698,15 @@ only a sandbox that is broken AT deploy (#10445 lasted ten days between deploys)
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1h --grep web-bash-synthetic
 ```
 
-Expected on a healthy host: `SOLEUR_WEB_BASH_SYNTHETIC verdict=pass reason=ok … consecutive_no_ping=0`, one row per run per host
+Expected on a healthy host: `SOLEUR_WEB_BASH_SYNTHETIC verdict=pass reason=ok … consecutive_no_ping=0 elapsed_s=<n> container=<id> detail=ok evidence=in_sandbox`, one row per run per host
 (`host_name` tells web-1 from web-2). The heartbeat itself is in Better Stack Uptime, which pages by email when it goes missing.
 
 | Signal | Meaning | What to do |
 |---|---|---|
 | heartbeat missing, journal rows under `web-bash-synthetic` but NONE carrying a `SOLEUR_WEB_BASH_SYNTHETIC` marker | the unit starts and dies BEFORE the script's first journal line: a Doppler/token failure (`doppler run`'s stderr ships under the tag, systemd's `Failed with result` row ships from the `systemd` identifier), a missing or unreadable `/etc/default/web-bash-synthetic`, or the xtrace refusal (exit 78) | read the stderr rows for the cause; fix the Doppler secret or the env file (a web-1 token rotation re-fires the installer; web-2's derived file only changes on a host replacement) |
 | heartbeat missing, no journal rows at all | the DETECTOR is dead: timer stopped, host dark, or Vector broken | check host health first (web uptime monitors and the host's own Vector rows). A STOPPED timer is not restarted by re-running apply (the installer's `triggers_replace` hashes the four delivered files plus, on web-1, the token): a merge that changes any of `web-bash-synthetic.{sh,service,timer}` or `sdk-bash-verdict.sh` re-fires `systemctl enable --now` on both hosts, and so does a `-replace` rotation of the probe token on web-1. Only if neither is possible is host access the last resort |
-| `/fail` incident, `verdict=fail` | Bash was dispatched and no verified nonce came back: the #10445 shape. `detail=` carries the probe's reason | treat as a sandbox outage; compare with the `agent_sandbox_bash_denial` alert and the deploy smoke ledger |
+| `/fail` incident, `detail=shim_bypassed userns_denied=… proc_pid_count=…` | At least one Bash call ran with its isolation OFF: one tenant's command could read another session's process environment, or the server's own. Not an outage; nothing else will look broken | [Rollback for a bypassed shim](#rollback-for-a-bypassed-shim), now |
+| `/fail` incident, `verdict=fail`, any other `detail=` | Bash was dispatched and no verified nonce came back: the #10445 shape. `detail=` carries the probe's reason | treat as a sandbox outage; compare with the `agent_sandbox_bash_denial` alert and the deploy smoke ledger |
 | `verdict=no_ping reason=deploy_lock` | a deploy holds the lock; normal for the length of a deploy | none unless `consecutive_no_ping` keeps climbing |
 | `reason=container_down` (`detail=container not found` or `container not running`) / `container_restarted` | no container, or it was replaced or stopped during the run (a deploy swap) | none for one run; persistent means the web container is down. A dark docker DAEMON is NOT this row: it journals `infra_error detail=docker_inspect_rc_1: …` |
 | `reason=memory_pressure` | the container's memory is at or above 70 % of its cap (sampled at the start and again right before the probe exec; the detail names the stage); the run did not exec into it. The probe tree adds 172-293 MB of cgroup memory, see the ADR addendum | investigate the container memory, not the synthetic |
@@ -676,7 +719,7 @@ Expected on a healthy host: `SOLEUR_WEB_BASH_SYNTHETIC verdict=pass reason=ok �
 | `verdict=fail`, `detail=host_timeout_<N>s` | Bash hung after dispatch; N is the cap that fired (150 only when the host cap fired, else the in-container 130) | treat as a sandbox outage |
 | `reason=host_timeout_before_dispatch` | docker stalled or node did not start before Bash was handed to the SDK | a daemon-level problem, not a Bash result |
 | `reason=infra_error`, `detail=probe_killed_rc_137` / `_143`, or `cli_child_killed: …` from the probe | the probe exec was killed after dispatch (the kernel OOM killer, a container stop, a deploy signal); this is not a Bash result, so it does not page `/fail` | with `memory_pressure*` rows around it, treat as memory; alone, look for a deploy or container restart at that minute |
-| `reason=infra_error`, `detail=…` | everything else that is not a claim: docker error, bad selector output, unreadable lock table, replay-only coverage | read `detail=` |
+| `reason=infra_error`, `detail=…` | everything else that is not a claim: docker error, bad selector output, unreadable lock table, replay-only coverage, `shim_evidence_missing` (Bash ran but could not measure the shim) | read `detail=` |
 | `reason=no_heartbeat_url` | the per-host URL secret or key name is missing or malformed (a `SOLEUR_CREDENTIAL_REFUSED script=web-bash-synthetic` row says which). The key name must be `WEB_BASH_SYNTHETIC_URL_<HOST>`, and the URL is pinned to `https://uptime.betterstack.com/api/v1/heartbeat/<token>` with no query: if Better Stack ever changes its heartbeat host this unit goes dark until the pin in `web-bash-synthetic.sh` is updated | fix the Doppler secret or the env file |
 | `[wbs] WARN: heartbeat ping FAILED (ok\|fail, url_present=yes)` next to `verdict=pass` or `verdict=fail` | the verdict is good but BOTH curl attempts to Better Stack failed (egress, a revoked or 404 heartbeat URL, Better Stack down). The beat will go dark in about 45 minutes even though the sandbox is healthy, and a real `/fail` would not have reached anyone | check Better Stack reachability and that the heartbeat still exists (`arm-heartbeats.sh --status soleur-web-bash-synthetic-<host>`); do not read the missing beat as a sandbox outage while this row is present |
 
@@ -762,7 +805,7 @@ the symlink and foreign-owned cases above).
 - Email delivery after the rule matches is not proven by firing a production event; the proven chain is forced failure, tagged emit, live rule with an
   email action (`scripts/masked-dir-alert-discoverability.sh` prints `MASKED_DIR_ALERT_PATH_OK` for the committed half).
 - **#10548 soak.** The soak reads the DEPLOY-time ledger (`.sdk_bash_smoke.coverage`, read by `scripts/followthroughs/sdk-bash-smoke-verdict-10548.sh`).
-  This change does not touch the deploy mode of the probe or that ledger, so the soak clock does not restart and the flag `agent-sandbox-unix-deny`
+  The masked-dir change (#10892) does not touch the deploy mode of the probe or that ledger, so it does not restart the soak clock, and the flag `agent-sandbox-unix-deny`
   stays an operator-typed step (ADR-236).
 
 **Rollback (PR-B).** Revert the squash commit (`git revert --no-commit <sha>`, then a normal PR). Simulated on 2026-10-23 by reverting the branch's whole commit range in a scratch worktree: it applies with no conflicts. Effects of the revert: the Sentry rule `masked-dir-precreate-failed` is destroyed on the next infra apply (the destroy guard will ask for an ack), the synthetic returns to counting dirs without creating them (`masks_missing=3` on a quiet container again), the apt fixture helper goes back to a private cache per container. Dirs the probe already created persist and are harmless.
@@ -773,6 +816,93 @@ host, and an unlanded beat is a `::warning::` that is not a fault on its own. Th
 carrying the probe's resolver is not running yet; `verdict=pass` means the synthetic is healthy and the window was missed. A beat that stays paused is
 watched by the twice-daily `heartbeat-live-reconcile` job (its `fed-but-paused` class) and by `arm-heartbeats.sh --status`; no post-merge check does.
 Manual arming: `arm-heartbeats.sh --status soleur-web-bash-synthetic-<host>` for the id, then `--arm-one soleur-web-bash-synthetic-<host> --id <id>`.
+
+## Rollback for a bypassed shim
+
+For `shim_bypassed` in the deploy smoke or the runtime synthetic: hosted Bash ran without its isolation, and sessions keep starting until you act. If the fix is a revert of PR #14533, keep a copy of this section: the revert removes it.
+
+**Who.** An agent may run every read here and prepare the revert PR. The owner runs both flag changes in their own terminal (the script refuses an agent, also with approval). Merging the revert and dispatching a release change production: the owner does it, or approves the exact command.
+
+**Which case?** Do step 1 first, then read the synthetic's rows for the affected host (`host_name`): `doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 14d --limit 5000 --grep web-bash-synthetic`. `container=` is the running container; it changes with every deploy and survives a restart. Look only at rows with the SAME `container=` as the failing row:
+
+| An earlier row has `evidence=in_sandbox` and the same `selector=` as the failing row | Case | Step 3 |
+|---|---|---|
+| yes | this filter worked in this container, so something changed inside it: treat it as an intrusion | redeploy `main`, do not revert |
+| no, or only the deploy smoke failed, or the rows have no `container=` | the image is wrong | revert the change |
+
+Changing the flag `agent-sandbox-unix-deny` is never the fix, also when the bypass began with a change of it: every session with network access uses the base filter whatever the flag says, and open conversations keep the filter they started with.
+
+All other steps apply in both cases.
+
+1. **Stop new sessions.** Owner: `bash plugins/soleur/skills/flag-set-role/scripts/flip.sh new-sessions-paused prd on`. It takes effect without a deploy; proof is `new_sessions_paused=1` for each host in `doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 10m --grep new_sessions_paused`. Running sessions are not stopped, but it shortens the drain in step 3. If the image is wrong, `agent_sessions_live=0` in the same rows means nobody is exposed on that host any more. For an intrusion it means nothing: only replacing the container ends that. Users read the maintenance text ("try again in a few minutes"); the rollback takes longer than that. Scheduled jobs and the PDF chapter router do not read this flag.
+2. **Find the change** (wrong image only). `doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 14d --limit 1000 --grep 'SDK_BASH_SMOKE: verdict='` lists one row per deploy and host. The change is between the last `reason=ok evidence=in_sandbox` and the first `shim_bypassed`: `git log web-<good image_tag>..web-<bad image_tag>`. If every smoke row passed, the smoke did not see the fault, because it always tests the unix-deny filter: take the deploy that started the failing `container=`. Rows from before PR #14533 have no `image_tag` and no evidence. If no row carries the evidence, the change is PR #14533 or the CLI pin: read the `claude-code` pin in `apps/web-platform/Dockerfile`. From 2.1.346 on, revert the pin and NOT PR #14533, because only its settings file makes that CLI use the shim.
+3. **Deploy.** No workflow deploys a chosen older tag. To revert, merge a revert PR; the merge releases and deploys. To redeploy `main`, `gh workflow run web-platform-release.yml --ref main -f bump_type=patch`. After CI and the image build, each host's old container keeps running until its sessions and scheduled jobs end, for at most 70 minutes (`CRON_DRAIN_TIMEOUT`). The hosts go one after the other, so the last one can take twice that.
+4. **Confirm on each host**, then the owner turns the pause off with the command in step 1 and `off`. Needed: a synthetic row with `verdict=pass`, `evidence=in_sandbox` and a NEW `container=`. The deploy's own smoke row is not enough: it is written before the old container stops. `reason=deploy_lock` rows in between are normal. After a revert of PR #14533 itself the rows have neither field. `verdict=pass` then proves only that the old container is gone, because it could not pass. For the isolation, also read `.sandbox_canary.verdict` on `/hooks/deploy-status`: it must be `pass` for that deploy.
+5. **Assess.** Open an incident with `soleur:incident`. Sessions in the window shared a host without isolation, so another session or the server could be read. The logs cannot rule that out (only warnings and errors are shipped), so treat what was in reach as read:
+   - The server's own secrets, above all `SUPABASE_SERVICE_ROLE_KEY`, which reads every user's data, and `BYOK_ENCRYPTION_KEY`, which with it decrypts EVERY founder's stored API key, not only those with a session in the window. The owner rotates them, as in [`secret-scanning.md`](../secret-scanning.md); the section "`BYOK_ENCRYPTION_KEY` — WORST CASE" covers the stored keys.
+   - The founders' API keys. Only a founder can replace their own: the incident decides whom to tell.
+
+   The rows used above stay in Better Stack for 90 days. The container's own files are lost with the redeploy; do not delay it for them.
+
+## Sentry rule `shim-not-enforced`: agent sessions are paused
+
+**What it means.** The production server refuses every Claude agent session on a container whose `/etc/claude-code/managed-settings.json` is not exactly the root-owned file the image bakes (`server/agent-shim-enforcement.ts`). Users read "Agent sessions are paused because of a problem on our side. No agent ran, and your work is safe. Please try again later." Background syncs are skipped and do not run later by themselves. NOT refused: OpenCode sessions, which do not use the Claude CLI, and the scheduled jobs and PDF chapter router, which run without the tenant sandbox. The check value `model_relay` is a different fault with the same effect: the relay that carries model traffic (`server/model-relay.ts`, ADR-354) is not listening. That one also stops the PDF chapter router, which the faults of the settings file do not.
+
+**Read it.** The event has `feature=agent-sandbox`, `op=shim-not-enforced`, and `extra.phase` = `boot` or `refusal` (at most one refusal event per fault and 5 minutes, so the event count is not the number of refused users). A `boot` event can come from a canary container that never served anyone. Each fault is its own Sentry issue, and the tag `check` names it:
+
+```bash
+doppler run -p soleur -c prd -- scripts/sentry-issue.sh --latest-event <issue-id>
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1h --grep agent-sessions-paused-gate   # one row per refused session and per skipped background sync (feature=repo-setup)
+```
+
+| `check` | Failed property |
+|---|---|
+| `unreadable` | the file or its directory is missing or cannot be examined |
+| `content` | the JSON is not exactly `{"sandbox":{"bwrapPath":"/usr/local/bin/bwrap"}}` |
+| `owner` | the file or its directory does not belong to root, user or group |
+| `mode` | the file is not a regular read-only file (a symbolic link counts), the directory is a symbolic link or writable by its group or others, or the server's own user can write either |
+| `extra_dir` | `/etc/claude-code/managed-settings.d` exists, whose files would override ours |
+| `shim_binary` | boot only, and sessions are NOT refused. Either no executable file is at `/usr/local/bin/bwrap`, and Bash calls fail; or one is there that is not our shim, and **Bash runs without isolation**. Until you know which, follow [Rollback for a bypassed shim](#rollback-for-a-bypassed-shim) |
+| `model_relay` | the server process has no listener for model traffic on `127.0.0.1`. On a `boot` event `extra.err` says why |
+
+**`shim_binary`:** follow its row above; the rest of this section is for the other values.
+
+**`model_relay`:** the table under "Where did it start?" does not apply, because no file is involved. This finds the rows named here, for a window that reaches back past the last server start: `doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 14d --limit 5000 --grep shim-not-enforced --grep SOLEUR_MODEL_RELAY`. The relay starts once, with the server process. A `refusal` within seconds of a container start, with no `boot` event, is a session that arrived before the listener was up; it heals by itself. With a `boot` event and a `boot` row in Better Stack, redeploy `main` as in step 3 above (owner's approval). If it returns after that, revert the change as in step 3. A `boot` event without a row came from a canary that never served anyone: check that production's own start then wrote `SOLEUR_MODEL_RELAY state=listening`. A later `refusal` without a `boot` event is not expected; redeploy too, and open an issue.
+
+**The relay runs, but model calls fail.** Sessions are not paused. Sentry gets a warning with `op=model-relay-upstream` (no alert rule, at most one per kind and 5 minutes); Better Stack has a row per call, and one more with `op=model-relay-upstream` for each warning. `SOLEUR_MODEL_RELAY state=listening` is written once per server start.
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1h --limit 200 --grep model-relay
+```
+
+| Row | Meaning |
+|---|---|
+| `upstream request failed` with a `code` | no answer: the API could not be reached from this host, or dropped the connection first |
+| `refused an invalid upstream reply` with a `status` | the API, or something between it and the host, sent a reply that is no answer to a model call |
+| `upstream reply cut short` with a `status` | the connection ended in the middle of a reply. The user may have an incomplete answer, with an error message below it |
+| none | the API answered with an error status (401, 429, 529), which the relay passes on without a row, or went silent until the CLI gave up |
+
+A few rows of the first two kinds are normal, because the CLI retries those calls. If rows continue, check the API's status page and the host's outgoing traffic first: a redeploy does not repair a fault outside the server.
+
+**Where did it start?** List both kinds of row, for a window that reaches back past the host's last deploy:
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 14d --limit 5000 --grep shim-not-enforced --grep 'CRON_DRAIN: waited'
+```
+
+`CRON_DRAIN: waited` is written just before a host swaps its container. If that deploy then failed, there was no swap: use the row before it. A host that never had a deploy has none: use its first `boot` row as the swap. If 5000 rows come back, the oldest are missing: use a shorter `--since`.
+
+| Rows on the host | Case | What to do |
+|---|---|---|
+| no `boot` row; the `boot` event is only in Sentry | a canary, whose logs are not shipped. The deploy continues, so production is next | revert the change as in step 3 above, unless that release run failed; then fix the image |
+| a `boot` row within minutes after the last swap | the image in production is wrong | revert the change as in step 3 above |
+| `refusal` rows, or a later `boot` row (a restart), but no `boot` row after the last swap | something changed a root-owned path in the running container. A single `unreadable` is harmless and heals at the next session | any other value: treat it as an intrusion. Open an incident with `soleur:incident`, redeploy `main` as in step 3 above (owner's approval), and assess the keys as in step 5 above |
+
+**Recovered when** the new container sends no `boot` row and a user's session starts. No new `agent-sessions-paused-gate` rows alone proves nothing: they appear only when someone tries, and background syncs write none while `new-sessions-paused` is on.
+
+**Limit.** The check runs until it passes once per server process, then not again: a file changed after the first good session is not refused. The synthetic above sees its effect within 15 minutes.
+
+**Afterwards** resolve the Sentry issue; never archive it, because an archived issue silences the next event of the same fault.
 
 ## Outer-wrap canary - RETIRED 2026-10-19 (#10454)
 

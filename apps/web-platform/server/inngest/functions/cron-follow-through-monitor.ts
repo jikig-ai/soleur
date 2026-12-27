@@ -96,6 +96,7 @@ import {
 export { KILL_ESCALATION_MS } from "./_cron-claude-eval-substrate";
 import { EXECUTION_MODEL } from "@/server/inngest/model-tiers";
 import { CLAUDE_EVAL_THROTTLE } from "@/server/inngest/cron-budgets";
+import { CRON_GIT_CONFIG_PIN } from "@/server/host-git";
 
 // Inlined verbatim from .github/workflows/scheduled-follow-through.yml lines
 // 73-145, with three idempotency guards (A/B/C) added for Inngest replay
@@ -113,15 +114,16 @@ predicates and SLA status.
 
 ## Instructions
 
-1. List open follow-through issues:
-   ${"`"}gh issue list --label follow-through --state open --json number,title,body,createdAt,author${"`"}
+1. List open follow-through issues (the listing is explicitly bounded at 200 —
+   #8593: an unbounded \`gh issue list\` silently truncates at the default page cap):
+   ${"`"}gh issue list --label follow-through --state open --limit 200 --json number,title,body,createdAt,author${"`"}
 
    An issue whose body carries a ${"`"}soleur:followthrough${"`"} directive is
    SWEEPER-OWNED: ${"`"}scripts/sweep-followthroughs.sh${"`"} polls it daily on its own
    cadence, with its own body format and its own close semantics. Mark those
    issues as you list them — step 3 treats them differently.
 
-   ${"`"}gh issue list --label follow-through --state open --json number,title,body,createdAt,author --jq '[.[] | . + {sweeperOwned: (((.body // "") | test("soleur:followthrough")))}]'${"`"}
+   ${"`"}gh issue list --label follow-through --state open --limit 200 --json number,title,body,createdAt,author --jq '[.[] | . + {sweeperOwned: (((.body // "") | test("soleur:followthrough")))}]'${"`"}
 
    WHAT SWEEPER-OWNED CHANGES, AND WHAT IT DOES NOT. It removes exactly the two
    CLOSING transitions and nothing else. The conflict between the two systems is
@@ -347,6 +349,7 @@ function buildSpawnEnv(installationToken: string): NodeJS.ProcessEnv {
     // load-bearing at-source fix for this inline-spawn cron (it makes no MCP
     // dial). Keep-blocked, not allowlisted (ADR-052 2026-06-29 amendment).
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    ...CRON_GIT_CONFIG_PIN,
   };
 }
 
@@ -550,6 +553,7 @@ export async function cronFollowThroughMonitorHandler({
   // No ephemeral workspace: the child runs in the server process cwd, exactly as the inline spawn did.
   const result = await step.run("claude-eval", (): Promise<SpawnResult> =>
     spawnClaudeEval({
+      loadPlugin: false, // #12824 — no plugin loaded; only CRON_PLUGIN_LOADERS crons may pass true
       spawnCwd: process.cwd(),
       installationToken,
       flags: CLAUDE_CODE_FLAGS,

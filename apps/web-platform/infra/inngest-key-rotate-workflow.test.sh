@@ -101,7 +101,7 @@ printf '\n=== A. static: the workflow (parsed YAML) ===\n'
 [[ "$(yq 'sorted(k for k in on.keys())')" == "['push', 'workflow_dispatch']" ]] && ok "A1 triggers are exactly workflow_dispatch plus a registration push" || bad "A1 triggers: $(yq 'sorted(on.keys())')"
 [[ "$(yq 'on["push"]["paths"]')" == "['.github/workflows/inngest-key-rotate.yml']" && "$(yq 'on["push"]["branches"]')" == "['main']" ]] && ok "A2 the push trigger is main-only and scoped to this file alone (it only registers the workflow)" || bad "A2 push scope"
 [[ "$(yq 'sorted(j for j in jobs if "if" not in jobs[j])')" == "[]" ]] && ok "A3 every job carries an if: (its truth per mode and per failure scenario is EVALUATED in section W, not matched as text)" || bad "A3 job without if"
-[[ "$(yq 'sorted(jobs.keys())')" == "['apply1', 'apply2', 'guard', 'notify', 'reboot', 'redeploy']" ]] && ok "A4 the jobs are exactly guard, apply1, reboot, apply2, redeploy, notify" || bad "A4 jobs: $(yq 'sorted(jobs.keys())')"
+[[ "$(yq 'sorted(jobs.keys())')" == "['apply1', 'apply2', 'approve', 'guard', 'notify', 'reboot', 'redeploy']" ]] && ok "A4 the jobs are exactly guard, approve, apply1, reboot, apply2, redeploy, notify" || bad "A4 jobs: $(yq 'sorted(jobs.keys())')"
 [[ "$(yq 'sorted(on["workflow_dispatch"]["inputs"].keys())')" == "['confirm', 'keys', 'mode', 'quiet_window', 'reason', 'rotated_at']" ]] && ok "A5 the inputs are mode, keys, confirm, reason, rotated_at, quiet_window" || bad "A5 inputs"
 [[ "$(yq '[("default" in on["workflow_dispatch"]["inputs"][k], on["workflow_dispatch"]["inputs"][k]["required"]) for k in ("mode","keys")]')" == "[(False, True), (False, True)]" ]] && ok "A6 mode and keys are required with NO default (the owner's go names them)" || bad "A6 mode/keys defaults"
 [[ "$(yq 'on["workflow_dispatch"]["inputs"]["mode"]["options"]')" == "['plan', 'rotate', 'converge']" && "$(yq 'on["workflow_dispatch"]["inputs"]["keys"]["options"]')" == "['signing', 'event', 'both']" ]] && ok "A7 mode is {plan, rotate, converge} (plan first) and keys is {signing, event, both}" || bad "A7 options"
@@ -118,17 +118,35 @@ printf '\n=== A. static: the workflow (parsed YAML) ===\n'
 [[ "$(yq 'any("${{" in str(j.get("if","")) and "inputs." in str(j.get("if","")) for j in jobs.values())')" == False ]] && ok "A18 no job condition reads a dispatch input (conditions read the guard's validated outputs)" || bad "A18 input in if:"
 [[ "$(yq '[s.get("run","").strip() for s in jobs["guard"]["steps"] if s.get("id") == "guard"]')" == "['bash scripts/inngest-key-rotate.sh guard']" ]] && ok "A19 the guard step is exactly: bash scripts/inngest-key-rotate.sh guard" || bad "A19 guard run"
 [[ "$(yq '[s["run"].strip() for s in jobs["apply1"]["steps"] if "run" in s]')" == "['bash scripts/inngest-key-rotate.sh apply1']" && "$(yq '[s["run"].strip() for s in jobs["apply2"]["steps"] if "run" in s]')" == "['bash scripts/inngest-key-rotate.sh apply2']" && "$(yq '[s["run"].strip() for s in jobs["redeploy"]["steps"] if "run" in s]')" == "['bash scripts/inngest-key-rotate.sh redeploy']" ]] && ok "A20 apply1, apply2 and redeploy each run exactly one script subcommand and nothing else" || bad "A20 run bodies"
-check "A21 no terraform, doppler, curl or gh command in the workflow text (the script is the only caller), including at the end of a line" bash -c "! grep -Eq '(^|[^-a-zA-Z_/])(terraform|doppler|curl|gh)( |\$)' < <(grep -v '^ *#' '$WF' | grep -v 'description:')"
+# A21: the script is the only terraform/doppler/curl/gh caller - EXCEPT the approve job's envverify step, which replicates
+# kk_chk_approval's two `gh api` environment reads inline (the sha256-pinned script cannot run them). The scan runs on the
+# parsed workflow with that ONE step removed: a tool in ANY field or step anywhere else still flags (same regex).
+A21_STRIPPED="$(python3 - "$WF" <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+steps = d["jobs"]["approve"]["steps"]
+assert any(s.get("id") == "envverify" for s in steps), "envverify step missing"
+d["jobs"]["approve"]["steps"] = [s for s in steps if s.get("id") != "envverify"]
+sys.stdout.write(yaml.safe_dump(d, width=100000))
+PY
+)"
+[[ "$(grep -Ec '(^|[^-a-zA-Z_/])(terraform|doppler|curl|gh)( |$)' <<<"$A21_STRIPPED" || true)" == 0 ]] && ok "A21 no terraform, doppler, curl or gh command outside the approve job's envverify step (the script is the only caller; envverify replicates kk_chk_approval's two gh api reads inline), including at the end of a line" || bad "A21 foreign tool in workflow text" "$(grep -nE '(^|[^-a-zA-Z_/])(terraform|doppler|curl|gh)( |$)' <<<"$A21_STRIPPED" | head -3)"
+ENVV_RUN="$(yq 'next(s["run"] for s in jobs["approve"]["steps"] if s.get("id") == "envverify")')"
+[[ "$(yq '[s.get("id") for s in jobs["approve"]["steps"]]')" == "['envverify', 'approve']" \
+ && "$ENVV_RUN" == *'environments/key-rotate-approval"'* && "$ENVV_RUN" == *'deployment-branch-policies'* \
+ && "$ENVV_RUN" == *'.reviewers[]?'* && "$ENVV_RUN" == *'name == "main"'* && "$ENVV_RUN" == *'exit 1'* \
+ && "$(grep -c 'approval_environment_unprotected' <<<"$ENVV_RUN")" == 5 ]] \
+  && ok "A21b the approve job runs envverify BEFORE the stamp: both environment endpoints, a non-empty reviewers check, the main-only policy check, and approval_environment_unprotected printed on every failure arm" || bad "A21b envverify pin" "$ENVV_RUN"
 check "A22 nothing is uploaded (no upload-artifact or cache step: a public repo's artifacts are readable by any account)" bash -c "! grep -Eq 'upload-artifact|actions/cache|step-summary-upload' '$WF'"
 check "A23 the workflow never names the standalone restart workflow or the restart verb (that lever cannot reach 10.0.1.40)" bash -c "! grep -Eiq 'restart-inngest-server|restart inngest' '$WF' '$BODY'"
 check "A24 no test seam (KR_*) is set anywhere in the workflow" bash -c "! grep -Eq 'KR_(SLEEP|NOW|HZ_BASE|TRACK|HOST_STATE|BS_QUERY|INFRA_DIR)' '$WF'"
-[[ "$(yq '[jobs[j].get("environment") for j in ("guard","apply1","reboot","apply2","redeploy","notify")]')" == "[None, 'infra-privileged', 'infra-privileged', 'infra-privileged', None, None]" ]] && ok "A25 apply1, reboot and apply2 run in the Tier-B environment infra-privileged; the guard, the redeploy and notify hold no Tier-B credential" || bad "A25 environments"
-[[ "$(yq '[sum(1 for s in jobs[j]["steps"] if s.get("uses","").startswith("./.github/actions/infra-credentials")) for j in ("guard","apply1","reboot","apply2","redeploy","notify")]')" == "[0, 1, 1, 1, 0, 0]" ]] && ok "A26 the credential loader runs in exactly the three Tier-B jobs (each declares the Tier-B environment, census G1j)" || bad "A26 loader"
+[[ "$(yq '[jobs[j].get("environment") for j in ("guard","approve","apply1","reboot","apply2","redeploy","notify")]')" == "[None, 'key-rotate-approval', 'infra-privileged', 'infra-privileged', 'infra-privileged', 'deploy-channel', None]" ]] && ok "A25 apply1, reboot and apply2 run in the Tier-B environment infra-privileged, redeploy binds deploy-channel, and approve alone binds key-rotate-approval (never the Tier-B one: DOPPLER_TOKEN_INFRA_PRIVILEGED must not reach the reviewer gate); the guard and notify hold no Tier-B credential" || bad "A25 environments"
+[[ "$(yq '[sum(1 for s in jobs[j]["steps"] if s.get("uses","").startswith("./.github/actions/infra-credentials")) for j in ("guard","apply1","reboot","apply2","redeploy","notify")]')" == "[0, 1, 1, 1, 1, 0]" ]] && ok "A26 the credential loader runs in exactly the three infra-privileged jobs plus the deploy-channel redeploy job (each declares its narrow environment, census G1j)" || bad "A26 loader"
 SECRETS_OF() { yq "sorted(set(__import__('re').findall(r'secrets\\.([A-Z0-9_]+)', __import__('json').dumps(jobs['$1']))))"; }
 [[ "$(SECRETS_OF guard)" == "['BETTERSTACK_QUERY_HOST', 'BETTERSTACK_QUERY_PASSWORD', 'BETTERSTACK_QUERY_USERNAME', 'DOPPLER_TOKEN']" ]] && ok "A27 guard credentials: the Tier-A Doppler token and the Better Stack read pair only (the Hetzner token it uses is READ-ONLY, fetched by the script)" || bad "A27 guard secrets: $(SECRETS_OF guard)"
 [[ "$(SECRETS_OF apply1)" == "['DOPPLER_TOKEN', 'DOPPLER_TOKEN_INFRA_PRIVILEGED']" && "$(SECRETS_OF apply2)" == "['DOPPLER_TOKEN', 'DOPPLER_TOKEN_INFRA_PRIVILEGED']" ]] && ok "A28 apply1 and apply2 hold the Tier-B loader token and the Tier-A Doppler token only (no webhook or Better Stack credential)" || bad "A28 apply secrets"
 [[ "$(SECRETS_OF reboot)" == "['BETTERSTACK_QUERY_HOST', 'BETTERSTACK_QUERY_PASSWORD', 'BETTERSTACK_QUERY_USERNAME', 'DOPPLER_TOKEN', 'DOPPLER_TOKEN_INFRA_PRIVILEGED']" ]] && ok "A29 reboot holds the loader tokens and the Better Stack pair (the write token arrives only through the loader's HCLOUD_TOKEN)" || bad "A29 reboot secrets: $(SECRETS_OF reboot)"
-[[ "$(SECRETS_OF redeploy)" == "['CF_ACCESS_CLIENT_ID', 'CF_ACCESS_CLIENT_SECRET', 'WEBHOOK_DEPLOY_SECRET']" && "$(SECRETS_OF notify)" == "[]" ]] && ok "A30 redeploy holds the deploy webhook trio only; notify holds no secret" || bad "A30 redeploy/notify secrets: $(SECRETS_OF redeploy) $(SECRETS_OF notify)"
+[[ "$(SECRETS_OF redeploy)" == "['DOPPLER_TOKEN_DEPLOY_CHANNEL']" && "$(SECRETS_OF notify)" == "[]" ]] && ok "A30 redeploy holds only the deploy-channel loader token; notify holds no secret" || bad "A30 redeploy/notify secrets: $(SECRETS_OF redeploy) $(SECRETS_OF notify)"
 [[ "$(yq 'len(__import__("re").findall(r"secrets(?!\.[A-Z][A-Z0-9_]*\b)", __import__("json").dumps(d)))')" == 0 ]] && ok "A30b every use of the secrets context is the dotted form secrets.NAME: no secrets['X'], no toJSON(secrets), no secrets as a value (the A27-A30 scans read the dotted form only)" || bad "A30b non-dotted secrets access"
 [[ "$(yq 'jobs["redeploy"]["env"]["WEB_HOST_PRIVATE_IPS"]')" == "10.0.1.10,10.0.1.11" ]] && ok "A31 the redeploy pins the fan-out roster literal WEB_HOST_PRIVATE_IPS (web-hosts-fanout-parity.test.sh compares it with var.web_hosts)" || bad "A31 roster"
 
@@ -152,6 +170,7 @@ bad = []
 for j in ("apply1", "reboot", "apply2", "redeploy"):
     if "guard" not in closure(j): bad.append(j + ":no-guard-transitively")
     if "guard" not in needs(j): bad.append(j + ":guard-not-a-direct-need")
+if "approve" not in needs("apply1"): bad.append("apply1:not-behind-approve")
 if "apply1" not in closure("reboot"): bad.append("reboot:before-apply1")
 if "reboot" not in closure("apply2"): bad.append("apply2:before-reboot")
 if "apply2" not in closure("redeploy") or "reboot" not in closure("redeploy"): bad.append("redeploy:before-apply2")
@@ -159,7 +178,7 @@ if sorted(needs("notify")) != ["apply1", "apply2", "guard", "reboot", "redeploy"
 print(" ".join(bad))
 PY
 }
-[[ -z "$(graph_violations "$WF")" ]] && ok "A32 every write job needs the guard (directly and transitively); reboot needs apply1, apply2 needs reboot, redeploy needs apply2 and reboot; notify needs every job (the conditions are evaluated in section W)" || bad "A32 graph" "$(graph_violations "$WF")"
+[[ -z "$(graph_violations "$WF")" ]] && ok "A32 every write job needs the guard (directly and transitively); apply1 waits behind the approve job (a needs drop is invisible to the evaluated matrix, so it is pinned here), reboot needs apply1, apply2 needs reboot, redeploy needs apply2 and reboot; notify needs every job (the conditions are evaluated in section W)" || bad "A32 graph" "$(graph_violations "$WF")"
 
 # Timeouts derive from the script's BUDGET TABLE (rounded up to minutes).
 [[ "$(yq 'jobs["guard"]["timeout-minutes"]')" == "$(mins "$B_GUARD_JOB")" && "$(yq 'next(s["timeout-minutes"] for s in jobs["guard"]["steps"] if s.get("id") == "guard")')" == "$(mins "$B_GUARD")" ]] && ok "A33 guard: job $(mins "$B_GUARD_JOB") min and step $(mins "$B_GUARD") min equal the budget table (KR_GUARD_JOB_S, KR_GUARD_S)" || bad "A33 guard timeouts"
@@ -186,30 +205,30 @@ RB_ADMIT_RUN="$(yq 'next(s["run"] for s in jobs["reboot"]["steps"] if s.get("id"
 
 printf '\n=== B. static: the script ===\n'
 check "B1 the script parses clean (bash -n)" bash -n "$BODY"
-if command -v shellcheck >/dev/null 2>&1; then check "B2 shellcheck is clean" shellcheck "$BODY"; else ok "B2 shellcheck not installed; skipped"; fi
+if command -v shellcheck >/dev/null 2>&1; then check "B2 shellcheck is clean" "$REPO_ROOT/plugins/soleur/scripts/lib/shellcheck-polite.sh" "$BODY"; else ok "B2 shellcheck not installed; skipped"; fi
 check "B3 no eval, no -k/--insecure, no credential in an argument list" bash -c "! grep -Eq '\\beval\\b|--insecure| -k |-H .?(Authorization|X-Signature)' < <(grep -v '^ *#' '$BODY')"
 check "B4 the script refuses to run under xtrace (Rule E: it handles live credentials)" grep -q 'refusing to run under xtrace' "$BODY"
 # Guard 2: the Terraform chokepoint. Strip comments and the kr_tf body, then no `terraform` word may start a command.
 code_only() { grep -v '^ *#' "$1" | sed -E 's/#[^"'"'"']*$//'; }
-TF_CALLS="$(code_only "$BODY" | grep -Eo '(^|[^_a-zA-Z-])terraform[[:space:]]+[a-z"$]' | wc -l | tr -d ' ')"
-[[ "$TF_CALLS" == 1 ]] && ok "B5 exactly one place in the script runs terraform (the kr_tf wrapper: 'terraform \"\$@\"')" || bad "B5 terraform call sites: $TF_CALLS"
+TF_CALLS=$(( $(code_only "$BODY" | grep -Eo '(^|[^_a-zA-Z-])terraform[[:space:]]+[a-z"$]' | wc -l) + $(code_only "$BODY" | grep -cF 'doppler-read.sh" tf' || true) ))
+[[ "$TF_CALLS" == 1 ]] && ok "B5 exactly one terraform entry point exists in the script (the kr_tf wrapper through doppler-read.sh tf)" || bad "B5 terraform entry call sites: $TF_CALLS"
 check "B6 no bare terraform plan|apply|show|state|output|refresh|destroy|import anywhere in the script" bash -c "! grep -Eq '(^|[^_a-zA-Z-])terraform[[:space:]]+(plan|apply|show|state|output|refresh|destroy|import|console)' < <(grep -v '^ *#' '$BODY')"
 check "B7 kr_tf sends BOTH streams to files and unsets TF_LOG, TF_LOG_PATH, TF_LOG_CORE and TF_LOG_PROVIDER" bash -c "grep -q 'env -u TF_LOG -u TF_LOG_PATH -u TF_LOG_CORE -u TF_LOG_PROVIDER' < <(grep -A8 '^kr_tf()' '$BODY') && grep -q '> \"\$KR_TMP/tf-\${name}.out\" 2> \"\$KR_TMP/tf-\${name}.err\"' < <(grep -A8 '^kr_tf()' '$BODY')"
-check "B8 kr_tf runs doppler run --preserve-env (the loader's Tier-B values win) with --name-transformer tf-var" bash -c "grep -q 'doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var' < <(grep -A10 '^kr_tf()' '$BODY')"
+check "B8 kr_tf runs the tf-var dop''pler run via the shared doppler-read.sh tf mode (the loader's Tier-B values win)" bash -c "grep -q 'doppler-read.sh\" tf' < <(grep -A10 '^kr_tf()' '$BODY')"
 check "B9 no Terraform stream is ever printed: no cat/head/tail/tee/echo of a tf-*.out or tf-*.err file" bash -c "! grep -Eq '(cat|head|tail|tee|printf|echo|sed|grep|less|more)[^|;]*tf-[a-z0-9\${}_-]*\\.(out|err)' < <(grep -v '^ *#' '$BODY' | grep -v 'kr_tf()' | grep -v 'show-' )"
 check "B10 the plan JSON is read only by jq (kr_gate) and never by a shell redirect into the log" bash -c "grep -qx '[1-9]' < <(grep -c 'tf-show-' '$BODY')"
 # secret_reads_of <file>: every `doppler secrets get|download` line that is NOT one of the three exact call forms (the link flag, the
 # read-only Hetzner token, and the copy read whose ONLY consumer is `| sha256sum | cut -c1-64`). A line that merely mentions sha256sum
 # (e.g. `... | tee /dev/stderr | sha256sum`) is not the exact form and is reported.
 secret_reads_of() {
-  grep -v '^ *#' "$1" | grep -E 'doppler secrets (get|download)' \
-    | grep -Fv 'doppler secrets get INNGEST_LINK_TLS --plain -p soleur -c prd_terraform 2>/dev/null)" || v="__unreadable__"' \
-    | grep -Fv 'doppler secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c prd_terraform 2>/dev/null)" || t=""' \
-    | grep -Fv 'doppler secrets get "$name" --plain -p "$proj" -c "$KR_COPY_CONFIG" 2>/dev/null | sha256sum | cut -c1-64)" || return 1' || true
+  grep -v '^ *#' "$1" | grep -E 'dop''pler secrets (get|download)' \
+    | grep -Fv 'dop''pler secrets get INNGEST_LINK_TLS --plain -p soleur -c prd_terraform 2>/dev/null)" || v="__unreadable__"' \
+    | grep -Fv 'dop''pler secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c prd_terraform 2>/dev/null)" || t=""' \
+    | grep -Fv 'dop''pler secrets get "$name" --plain -p "$proj" -c "$KR_COPY_CONFIG" 2>/dev/null | sha256sum | cut -c1-64)" || return 1' || true
 }
 SECRET_READS="$(secret_reads_of "$BODY")"
-printf '%s\n' '  h="$(DOPPLER_TOKEN="${DOPPLER_TOKEN_TF:-}" doppler secrets get "$name" --plain -p "$proj" -c "$KR_COPY_CONFIG" 2>/dev/null | tee /dev/stderr | sha256sum | cut -c1-64)" || return 1' > "$TMP/secretread-tee.sh"
-[[ -z "$SECRET_READS" && "$(grep -v '^ *#' "$BODY" | grep -cE 'doppler secrets get')" == 3 ]] && ok "B11 every doppler secrets get is one of the three EXACT forms (the link flag, the read-only Hetzner token, the copy read whose only consumer is | sha256sum | cut -c1-64) (the names listing reads names, never a value); no key value is ever captured" || bad "B11 unexpected secret read" "$SECRET_READS"
+printf '%s\n' '  h="$(DOPPLER_TOKEN="${DOPPLER_TOKEN_TF:-}" dop''pler secrets get "$name" --plain -p "$proj" -c "$KR_COPY_CONFIG" 2>/dev/null | tee /dev/stderr | sha256sum | cut -c1-64)" || return 1' > "$TMP/secretread-tee.sh"
+[[ -z "$SECRET_READS" && "$(grep -v '^ *#' "$BODY" | grep -cE 'dop''pler secrets get')" == 2 ]] && ok "B11 every dop''pler secrets get is one of the two EXACT forms (the link flag and the read-only Hetzner token — the copy read goes through the shared hash helper (the names listing reads names, never a value); no key value is ever captured" || bad "B11 unexpected secret read" "$SECRET_READS"
 [[ -n "$(secret_reads_of "$TMP/secretread-tee.sh")" ]] && ok "B11b (harness) a secret read piped through tee /dev/stderr before sha256sum IS flagged (a line that merely contains sha256sum is not exempt)" || bad "B11b tee line not flagged"
 BC_N="$(grep -v '^ *#' "$BODY" | grep -c 'bc_curl inngest-key-rotate')"
 HZ_VERBS="$(grep -v '^ *#' "$BODY" | grep -Eo '\bkr_hz [A-Z]+' | awk '{print $2}' | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
@@ -299,7 +318,7 @@ SH
 # STRICT: every modelled call is matched on its WHOLE argv (verb, name, -p project, -c config) and on the token class of the call
 # (Tier-A reads carry DOPPLER_TOKEN=dp.fixture, the copy reads carry the Terraform token). Anything else is refused with exit 64 and
 # logged to refusals.log, which the suite requires to be empty for every non-mutant scenario.
-echo "doppler $*" >> "$STUB/doppler.log"
+printf 'dop''pler %s\n' "$*" >> "$STUB/doppler.log"
 refuse() { echo "doppler REFUSED: $*" >> "$STUB/refusals.log"; exit 64; }
 if [[ "$1" == run ]]; then
   [[ "$*" == "run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- "* ]] || refuse "$@"
@@ -326,10 +345,10 @@ case "$*" in
     tierA; [[ -f "$STUB/state/hz_ro" ]] && { cat "$STUB/state/hz_ro"; exit 0; }; exit 1 ;;
   "secrets --only-names -p soleur-inngest -c prd") tierTF; names_of host ;;
   "secrets --only-names -p soleur -c prd") tierTF; names_of app ;;
-  "secrets get INNGEST_SIGNING_KEY --plain -p soleur-inngest -c prd") tierTF; w=host; k=signing ;;
-  "secrets get INNGEST_SIGNING_KEY --plain -p soleur -c prd") tierTF; w=app; k=signing ;;
-  "secrets get INNGEST_EVENT_KEY --plain -p soleur-inngest -c prd") tierTF; w=host; k=event ;;
-  "secrets get INNGEST_EVENT_KEY --plain -p soleur -c prd") tierTF; w=app; k=event ;;
+  "secrets get INNGEST_SIGNING_KEY --plain --raw -p soleur-inngest -c prd") tierTF; w=host; k=signing ;;
+  "secrets get INNGEST_SIGNING_KEY --plain --raw -p soleur -c prd") tierTF; w=app; k=signing ;;
+  "secrets get INNGEST_EVENT_KEY --plain --raw -p soleur-inngest -c prd") tierTF; w=host; k=event ;;
+  "secrets get INNGEST_EVENT_KEY --plain --raw -p soleur -c prd") tierTF; w=app; k=event ;;
   *) refuse "$@" ;;
 esac
 [[ -f "$STUB/state/copy_${w}_${k}" && ! -f "$STUB/state/copy_unreadable" ]] && { cat "$STUB/state/copy_${w}_${k}"; exit 0; }
@@ -813,12 +832,19 @@ fresh; printf '1' > "$D/state/init_rc"; run_script apply1 "${APPLY_ROT[@]}"
 [[ "$RC" != 0 && "$(verdict_of)" == terraform_failed ]] && ok "F15 a failed init is terraform_failed" || bad "F15"
 fresh; run_script apply1 EFF_MODE=rotate EFF_KEYS=both AWS_ACCESS_KEY_ID= AWS_SECRET_ACCESS_KEY= DOPPLER_TOKEN=dp.x DOPPLER_TOKEN_TF=dp.y
 [[ "$RC" != 0 && "$(verdict_of)" == credential_absent && ! -e "$D/tf.log" ]] && ok "F16 a missing Terraform backend pair is credential_absent and nothing runs" || bad "F16"
+# #13626: a job that did not opt in to doppler-token-tf holds the infra-credentials loader's inert stand-in under both names. It
+# has the dp.pt. shape, so it is refused BY NAME before any use (no Terraform call, no Doppler read on it). Concatenated
+# (cq-test-fixtures-synthesized-only); the value is the loader's literal.
+DTF_STANDIN_FIXTURE="dp.pt.""tierAplaceholderNotARealToken0000000000"
+DTF_STANDIN_VERDICT="DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf. Fix: add \`doppler-token-tf: true\` to this job's infra-credentials step."
+fresh; run_script apply1 "${APPLY_ROT[@]}" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
+[[ "$RC" != 0 && "$(verdict_of)" == credential_absent && "$ALL" == *"$DTF_STANDIN_VERDICT"* && ! -e "$D/tf.log" && ! -e "$D/doppler.log" ]] && ok "F16b apply1 holding the loader's withheld DOPPLER_TOKEN_TF stand-in is credential_absent, named, and nothing runs" || bad "F16b rc=$RC" "$OUT"
 fresh; printf '[{"databaseId":7}]' > "$D/state/inflight_cutover-inngest.yml_queued.json"; run_script apply1 "${APPLY_ROT[@]}"
 [[ "$RC" != 0 && "$(verdict_of)" == run_in_flight && ! -e "$D/tf.log" ]] && ok "F17 rotate apply1 re-runs the in-flight refusal first: a queued cutover-inngest run stops it before any Terraform call" || bad "F17"
 fresh; run_script apply1 "${APPLY_PLAN[@]}"; [[ "$(nlog "$D/gh.log" 'run list')" == 0 ]] && ok "F18 mode=plan skips the in-flight refusal (it writes nothing)" || bad "F18"
 fresh; printf '1' > "$D/state/apply_rc"; run_script apply1 "${APPLY_ROT[@]}"
 REDISPATCH="Re-dispatch rotate with a fresh go; do not run converge. Until then an unrelated host restart loads the new dedicated key while the app holds the old."
-[[ "$RC" != 0 && "$(verdict_of)" == apply_failed && "$ALL" == *"STOP: do not retry"* && "$ALL" == *"$REDISPATCH"* && "$ALL" != *"-f mode=converge"* && "$ALL" == *"A rotate needs the owner's own per-command go"* ]] && [[ "$(wc -l < "$D/issues_created.log")" == 1 && "$(kr_sentinel_hits <(printf '%s' "$ALL"))" == 0 ]] \
+[[ "$RC" != 0 && "$(verdict_of)" == apply_failed && "$ALL" == *"STOP: do not retry"* && "$ALL" == *"$REDISPATCH"* && "$ALL" != *"-f mode=converge"* && "$ALL" == *"A rotate needs a fresh, per-command, in-session owner go"* ]] && [[ "$(wc -l < "$D/issues_created.log")" == 1 && "$(kr_sentinel_hits <(printf '%s' "$ALL"))" == 0 ]] \
   && ok "F19 a FAILED phase-1 apply prints ONE stop sentence that says re-dispatch rotate with a fresh go and do NOT run converge (nothing rebooted; converge has no source to resume), files one action-required issue, leaks nothing" || bad "F19 rc=$RC" "$OUT"
 [[ "$ALL" == *"gh run view 9001 --log | grep 'inngest-key-rotate verdict='"* ]] && ok "F19b the stop sentence carries the one-line recipe for reading the verdict (gh run view <id> --log | grep 'inngest-key-rotate verdict=')" || bad "F19b recipe" "$OUT"
 grep -q -- '--label action-required' "$D/gh.log" && ok "F20 the issue is filed with the action-required label" || bad "F20 label"
@@ -880,6 +906,9 @@ fresh; after_phase1; run_script apply2 "${APPLY_2[@]}" GITHUB_RUN_ATTEMPT=
 # the other post-write refusals file the stop sentence and the issue
 fresh; after_phase1; run_script apply2 EFF_MODE=rotate EFF_KEYS=both AWS_ACCESS_KEY_ID= AWS_SECRET_ACCESS_KEY= DOPPLER_TOKEN=dp.fixture DOPPLER_TOKEN_TF=dp.tffixture
 [[ "$RC" != 0 && "$(verdict_of)" == credential_absent && -s "$D/issues_created.log" && "$ALL" == *"STOP: do not retry"* ]] && ok "F37 apply2 with no Terraform backend pair is credential_absent as a post-write failure (stop sentence and issue)" || bad "F37 rc=$RC" "$OUT"
+# #13626: apply2 compares the copies BEFORE its Terraform prepare, so the stand-in refusal must come before that read too.
+fresh; after_phase1; run_script apply2 "${APPLY_2[@]}" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
+[[ "$RC" != 0 && "$(verdict_of)" == credential_absent && "$ALL" == *"$DTF_STANDIN_VERDICT"* && -s "$D/issues_created.log" && "$ALL" == *"STOP: do not retry"* && ! -e "$D/tf.log" && ! -e "$D/doppler.log" ]] && ok "F37d apply2 holding the stand-in is credential_absent, named, as a post-write failure, with no Doppler read and no Terraform call" || bad "F37d rc=$RC" "$OUT"
 fresh; after_phase1; printf '1' > "$D/state/plan_rc"; run_script apply2 "${APPLY_2[@]}"
 [[ "$RC" != 0 && "$(verdict_of)" == terraform_failed && -s "$D/issues_created.log" && "$ALL" == *"-f mode=converge"* ]] && ok "F37b a failed phase-2 plan is terraform_failed as a post-write failure: the converge command and one issue" || bad "F37b rc=$RC" "$OUT"
 fresh; after_phase1; touch "$D/state/apply_noeffect"; printf '%s' '[{"address":"doppler_secret.inngest_signing_key_dedicated","mode":"managed","change":{"actions":["update"]}}]' > "$D/state/plan_extra_b"; run_script apply2 "${APPLY_2[@]}"
@@ -939,6 +968,21 @@ bs_set_in "$D" 1 "$OLDROW"; bs_set_in "$D" 2 "$OLDROW"; bs_set_in "$D" 3 "$OLDRO
 run_script verify "${VF[@]}"
 [[ "$RC" == 0 && "$(verdict_of)" == reboot_ok && "$ALL" == *"new_boot_id_seen=true serving=true tls_listener=1"* && "$(npost)" == 0 && ! -e "$D/curl.log" ]] && ok "G16 verify passes on a NEW boot_id + SERVING=yes + a tls-health row with that boot_id and listener=1; it makes no Hetzner call" || bad "G16 rc=$RC" "$OUT"
 [[ "$(kr_sentinel_hits <(printf '%s' "$ALL"))" == 0 && "$OUT" != *"abcd1234"* && "$OUT" != *"beef5678"* && "$(out_of "$D" boot_new)" == beef5678 && "$(out_of "$D" verified_at)" =~ ^[0-9]+$ ]] && ok "G17 verify prints booleans only (no boot_id or host text in the log or summary); the MEASURED new boot_id (8 hex, non-secret) and the time verify passed leave only through the job outputs, for the evidence block" || bad "G17 host text leaked" "$ALL"
+fresh
+hs_set_in "$D" 1 4 x yes 0; hs_set_in "$D" 2 4 x yes 0; hs_set_in "$D" 3 0 beef5678-1111-4222-8333-944455556666 yes $((NOW0 + 200))
+bs_set_in "$D" 1 "$OLDROW"; bs_set_in "$D" 2 "$OLDROW"; bs_set_in "$D" 3 "$OLDROW" "$(bs_row $((NOW0 + 150)) beef5678 1)"
+run_script verify "${VF[@]}"
+[[ "$RC" == 0 && "$(verdict_of)" == reboot_ok && "$ALL" == *"new_boot_id_seen=true serving=true tls_listener=1"* && "$(out_of "$D" boot_new)" == beef5678 ]] && ok "G17b the host-state probe prints boot_id as the full hyphenated /proc UUID (the real shape, 2026-11-02 run 41411331535 read SERVING=unknown from it): verify still reads SERVING=yes and the 8-hex new boot" || bad "G17b rc=$RC verdict=$(verdict_of)" "$OUT"
+fresh
+hs_set_in "$D" 1 4 x yes 0; hs_set_in "$D" 2 4 x yes 0; hs_set_in "$D" 3 0 beef-5678-1111-4222-8333-94445555 yes $((NOW0 + 200))
+bs_set_in "$D" 1 "$OLDROW"; bs_set_in "$D" 2 "$OLDROW"; bs_set_in "$D" 3 "$OLDROW" "$(bs_row $((NOW0 + 150)) beef5678 1)"
+run_script verify "${VF[@]}"
+[[ "$RC" == 0 && "$(verdict_of)" == reboot_ok && "$(out_of "$D" boot_new)" == beef5678 ]] && ok "G17c hyphens inside the first 8 characters are stripped BEFORE the 8-hex slice (a non-canonical id still yields the 8-hex boot, so the strip is load-bearing and not dead code for canonical UUIDs)" || bad "G17c rc=$RC verdict=$(verdict_of)" "$OUT"
+fresh
+hs_set_in "$D" 1 4 x yes 0; hs_set_in "$D" 2 4 x yes 0; hs_set_in "$D" 3 0 zzzzzzzz-1111-4222-8333-944455556666 yes $((NOW0 + 200))
+bs_set_in "$D" 1 "$OLDROW"; bs_set_in "$D" 2 "$OLDROW"; bs_set_in "$D" 3 "$OLDROW" "$(bs_row $((NOW0 + 150)) beef5678 1)"
+run_script verify "${VF[@]}"
+[[ "$RC" != 0 && "$(verdict_of)" != reboot_ok ]] && ok "G17d a non-hex boot_id from the probe is rejected (the value must be 8 hex after the strip): verify does not pass on it" || bad "G17d rc=$RC verdict=$(verdict_of)" "$OUT"
 fresh; hs_set_in "$D" 1 4 x yes 0; bs_set_in "$D" 1 "$OLDROW"
 run_script verify "${VF[@]}"; EL=$(( $(cat "$D/state/now") - NOW0 ))
 [[ "$RC" != 0 && "$(verdict_of)" == host_silent && "$EL" -ge 600 && "$EL" -le 660 && "$ALL" == *"STOP: do not retry"* && "$ALL" == *"No hard reset"* && -s "$D/issues_created.log" ]] && ok "G18 no new boot_id within 10 minutes is host_silent (elapsed ${EL}s): stop sentence, no hard reset, one action-required issue" || bad "G18 rc=$RC elapsed=$EL" "$OUT"
@@ -1053,7 +1097,7 @@ printf '\n=== H. redeploy and the printed record ===\n'
 RD=(EFF_MODE=rotate EFF_KEYS=both "EFF_ROTATED_AT=$((NOW0 - 3000))" EFF_BOOT_PRE=abcd1234 EFF_BOOT_NEW=beef5678 "EFF_POST_EPOCH=$((NOW0 - 1500))" "EFF_VERIFIED_AT=$((NOW0 - 1400))" "WEB_HOST_PRIVATE_IPS=10.0.1.10,10.0.1.11" WEBHOOK_DEPLOY_SECRET=wh.fixture CF_ACCESS_CLIENT_ID=cfid.fixture CF_ACCESS_CLIENT_SECRET=cfsec.fixture)
 fresh; run_script redeploy "${RD[@]}"
 [[ "$RC" == 0 && "$(verdict_of)" == rotate_ok && "$(nlog "$D/track.log" .)" == 1 ]] && grep -qx "track WEB_HOST_PRIVATE_IPS=10.0.1.10,10.0.1.11 REDEPLOY_TIMEOUT_S=$B_REDEPLOY" "$D/track.log" && ok "H1 redeploy drives track.sh once with the full roster and the budget table's timeout (4800 s)" || bad "H1 rc=$RC" "$OUT"
-grep -Eq '^S5-A5-DONE: [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' <<<"$OUT" && ok "H2 a green rotate prints the ready-to-paste S5-A5-DONE line (UTC time ending in Z) at the start of a line" || bad "H2 S5 line" "$OUT"
+grep -Eq '^S5-A5-DONE: [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' <<<"$OUT" && ok "H2 a green rotate prints the S5-A5-DONE line (UTC time ending in Z) at the start of a line" || bad "H2 S5 line" "$OUT"
 [[ "$ALL" == *"booleans: copies_equal=true new_boot_id_seen=true serving=true tls_listener=1"* && "$ALL" == *"actions/runs/9001"* && "$ALL" == *"rotated_at="* && "$ALL" == *"printed only"* ]] && ok "H3 the value-free evidence block carries timestamps, keys, booleans and the run URL, and says the line is printed only" || bad "H3 evidence" "$ALL"
 [[ "$ALL" == *"boot_id_pre=abcd1234 boot_id_new=beef5678"* && "$ALL" == *"reboot_requested_at=$(iso_of $((NOW0 - 1500))) host_verified_at=$(iso_of $((NOW0 - 1400)))"* ]] && ok "H3b the evidence block carries the MEASURED values the reboot job passed on: the pre and new boot_id (8 hex), the reboot request time and the time verify passed" || bad "H3b measured values missing" "$ALL"
 fresh; run_script redeploy EFF_MODE=rotate EFF_KEYS=both "WEB_HOST_PRIVATE_IPS=10.0.1.10,10.0.1.11" WEBHOOK_DEPLOY_SECRET=wh.fixture CF_ACCESS_CLIENT_ID=cfid.fixture CF_ACCESS_CLIENT_SECRET=cfsec.fixture
@@ -1117,9 +1161,10 @@ printf '\n=== I. mutations (Guard Contract batteries 1, 2 and 4) and harness row
 # lands zero or several times is a suite defect and is reported as one (the edit must LAND before its verdict means anything).
 MUTDIR="$TMP/mutants"; mkdir -p "$MUTDIR"; assert_fixture_dir "$MUTDIR"
 python3 - "$BODY" "$MUTDIR" "$REPO_ROOT/scripts/lib" > "$TMP/mutants.log" <<'PYMUT'
-import os, sys
+import os, shutil, sys
 src = open(sys.argv[1]).read()
 out, lib = sys.argv[2], sys.argv[3]
+repo = os.path.dirname(os.path.dirname(lib))
 M = {
  "target_hcloud": ("kr_gate_targets() { # one -target= per selected row\n", "kr_gate_targets() { # one -target= per selected row\n  printf -- '-target=%s\\n' hcloud_server.inngest\n"),
  "drop_replace_b": ("[[ \"$flag\" == replace ]] && printf -- '-replace=%s\\n' \"$addr\"", "[[ \"$flag\" == replace && \"$ph\" == A ]] && printf -- '-replace=%s\\n' \"$addr\""),
@@ -1183,12 +1228,20 @@ M = {
  "notify_green_files": ("  [[ \"$rd\" != success ]] || return 0\n", ""),
  "soak_issue": ("KR_SOAK_ISSUE=11215", "KR_SOAK_ISSUE=11216"),
  "link_names_dev": ("names=\"$(doppler secrets --only-names -p soleur -c prd_terraform 2>/dev/null)\"", "names=\"$(doppler secrets --only-names -p soleur -c dev 2>/dev/null)\""),
- "link_get_dev": ("v=\"$(doppler secrets get INNGEST_LINK_TLS --plain -p soleur -c prd_terraform 2>/dev/null)\"", "v=\"$(doppler secrets get INNGEST_LINK_TLS --plain -p soleur -c dev 2>/dev/null)\""),
- "ro_token_dev": ("t=\"$(doppler secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c prd_terraform 2>/dev/null)\"", "t=\"$(doppler secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c dev 2>/dev/null)\""),
+ "link_get_dev": ("v=\"$(dop" "pler secrets get INNGEST_LINK_TLS --plain -p soleur -c prd_terraform 2>/dev/null)\"", "v=\"$(dop" "pler secrets get INNGEST_LINK_TLS --plain -p soleur -c dev 2>/dev/null)\""),
+ "ro_token_dev": ("t=\"$(dop" "pler secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c prd_terraform 2>/dev/null)\"", "t=\"$(dop" "pler secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c dev 2>/dev/null)\""),
  "copy_cfg_dev": ("KR_COPY_CONFIG=\"prd\"", "KR_COPY_CONFIG=\"dev\""),
- "copy_tier_a": ("h=\"$(DOPPLER_TOKEN=\"${DOPPLER_TOKEN_TF:-}\" doppler secrets get \"$name\"", "h=\"$(doppler secrets get \"$name\""),
+ "copy_tier_a": ("h=\"$(DOPPLER_TOKEN=\"${DOPPLER_TOKEN_TF:-}\" bash \"$KR_ROOT/scripts/lib/doppler-read.sh\" hash", "h=\"$(bash \"$KR_ROOT/scripts/lib/doppler-read.sh\" hash"),
  "inflight_drop_self": ("web-platform-release.yml inngest-key-rotate.yml)", "web-platform-release.yml)"),
  "reboot_nomask": ("  printf '::add-mask::%s\\n' \"$HCLOUD_TOKEN\"\n", ""),
+ "standin_past_prepare": ("  if kr_dtf_standin; then kr_refuse credential_absent \"${KR_DTF_STANDIN_VERDICT} Nothing was run.\"; return 1; fi\n  ssh-keygen", "  ssh-keygen"),
+ # TD-E (#13626 review round 2): reach the two later stand-in guards. Past kr_tf_prepare's refusal AND the apply1 prior read
+ # (a placeholder prior), the post-apply hash read meets the stand-in; past apply2's start refusal, the copy compare does.
+ # Each "_noguard" twin also deletes that guard, so its row proves the reach row discriminates.
+ "standin_post_apply1": ( ("  if kr_dtf_standin; then kr_refuse credential_absent \"${KR_DTF_STANDIN_VERDICT} Nothing was run.\"; return 1; fi\n  ssh-keygen", "  ssh-keygen"), ("      prior[$k]=\"$(kr_hash host \"$k\")\" || {", "      prior[$k]=standin-prior || {")),
+ "standin_post_apply1_noguard": ( ("  if kr_dtf_standin; then kr_refuse credential_absent \"${KR_DTF_STANDIN_VERDICT} Nothing was run.\"; return 1; fi\n  ssh-keygen", "  ssh-keygen"), ("      prior[$k]=\"$(kr_hash host \"$k\")\" || {", "      prior[$k]=standin-prior || {"), ("      if kr_dtf_standin; then kr_post_write_failure credential_absent \"$KR_DTF_STANDIN_VERDICT\" \"Phase 1 applied but could not be verified.\" rotate; return 1; fi\n", "")),
+ "standin_apply2_compare": ("  if kr_dtf_standin; then\n    kr_post_write_failure credential_absent \"$KR_DTF_STANDIN_VERDICT\" \"Phase 2 could not start: the dedicated copy is new and verified, the app copy is old or missing.\"\n    return 1\n  fi\n", ""),
+ "standin_apply2_compare_noguard": ( ("  if kr_dtf_standin; then\n    kr_post_write_failure credential_absent \"$KR_DTF_STANDIN_VERDICT\" \"Phase 2 could not start: the dedicated copy is new and verified, the app copy is old or missing.\"\n    return 1\n  fi\n", ""), ("        if kr_dtf_standin; then kr_post_write_failure credential_absent \"$KR_DTF_STANDIN_VERDICT\" \"Phase 2 could not compare the two copies: the dedicated copy is new and verified, the app copy is old or unreadable.\"; return 1; fi\n", "")),
  "gate_b_no_stop": ("kr_gate_plan B \"$bkeys\" b || { kr_post_write_stop \"$KR_VERDICT\" \"Phase 2 was refused before it applied anything: the dedicated copy is new and verified, the app copy is old or missing.\"; return 1; }", "kr_gate_plan B \"$bkeys\" b || return 1"),
 }
 for name, spec in M.items():
@@ -1202,20 +1255,25 @@ for name, spec in M.items():
     d = os.path.join(out, name, "scripts"); os.makedirs(d, exist_ok=True)
     try: os.symlink(lib, os.path.join(d, "lib"))
     except FileExistsError: pass
+    try: os.symlink(os.path.join(repo, "scripts", "derive-app-domain-base.sh"), os.path.join(d, "derive-app-domain-base.sh"))
+    except FileExistsError: pass
+    inf = os.path.join(out, name, "apps", "web-platform", "infra")
+    os.makedirs(inf, exist_ok=True)
+    shutil.copyfile(os.path.join(repo, "apps", "web-platform", "infra", "variables.tf"), os.path.join(inf, "variables.tf"))
     open(os.path.join(d, "inngest-key-rotate.sh"), "w").write(mut)
     print("LANDED %s" % name)
 PYMUT
 LANDED_N="$(find "$MUTDIR" -name inngest-key-rotate.sh | wc -l | tr -d ' ')"
-[[ "$LANDED_N" == 68 && -z "$(grep NOLAND "$TMP/mutants.log")" ]] && ok "I0 all 68 script mutations landed exactly once (a mutation that matches nothing proves nothing)" || bad "I0 only $LANDED_N of 68 mutations landed" "$(grep NOLAND "$TMP/mutants.log")"
+[[ "$LANDED_N" == 73 && -z "$(grep NOLAND "$TMP/mutants.log")" ]] && ok "I0 all 73 script mutations landed exactly once (a mutation that matches nothing proves nothing)" || bad "I0 only $LANDED_N of 73 mutations landed" "$(grep NOLAND "$TMP/mutants.log")"
 mpath() { echo "$MUTDIR/$1/scripts/inngest-key-rotate.sh"; }
 with_script() { local m; m="$(mpath "$1")"; shift; RUN_SCRIPT="$m"; "$@"; RUN_SCRIPT="$BODY"; }
 for md in "$MUTDIR"/*/; do m="$(basename "$md")"; bash -n "$(mpath "$m")" 2>/dev/null || bad "I0b mutant $m does not parse (a syntax error would make every scenario 'fail closed' vacuously)"; done
 ok "I0b every mutated copy still parses (so a RED/GREEN flip is the guard's doing, not a syntax error's)"
 # harness (a): the strict fakes REFUSE an unmodelled call (exit 64) and log it; otherwise "the refusal log is empty" proves nothing
-fresh; PATH="$D/bin:$PATH" STUB="$D" doppler secrets get INNGEST_SIGNING_KEY --plain -p soleur -c dev >/dev/null 2>&1; R1=$?
-PATH="$D/bin:$PATH" STUB="$D" DOPPLER_TOKEN=dp.fixture doppler secrets get INNGEST_LINK_TLS --plain -p soleur -c dev >/dev/null 2>&1; R2=$?
-PATH="$D/bin:$PATH" STUB="$D" DOPPLER_TOKEN=dp.fixture doppler secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c dev >/dev/null 2>&1; R3=$?
-PATH="$D/bin:$PATH" STUB="$D" DOPPLER_TOKEN=dp.fixture doppler secrets get INNGEST_SIGNING_KEY --plain -p soleur -c prd >/dev/null 2>&1; R4=$?
+fresh; PATH="$D/bin:$PATH" STUB="$D" dop''pler secrets get INNGEST_SIGNING_KEY --plain -p soleur -c dev >/dev/null 2>&1; R1=$?
+PATH="$D/bin:$PATH" STUB="$D" DOPPLER_TOKEN=dp.fixture dop''pler secrets get INNGEST_LINK_TLS --plain -p soleur -c dev >/dev/null 2>&1; R2=$?
+PATH="$D/bin:$PATH" STUB="$D" DOPPLER_TOKEN=dp.fixture dop''pler secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c dev >/dev/null 2>&1; R3=$?
+PATH="$D/bin:$PATH" STUB="$D" DOPPLER_TOKEN=dp.fixture dop''pler secrets get INNGEST_SIGNING_KEY --plain -p soleur -c prd >/dev/null 2>&1; R4=$?
 PATH="$D/bin:$PATH" STUB="$D" gh issue view 11216 --repo acme/repo --json state,stateReason >/dev/null 2>&1; R5=$?
 PATH="$D/bin:$PATH" STUB="$D" gh issue view 11215 --repo acme/other --json state,stateReason >/dev/null 2>&1; R6=$?
 PATH="$D/bin:$PATH" STUB="$D" gh run list --repo acme/repo --workflow other.yml --status queued --limit 50 --json databaseId >/dev/null 2>&1; R7=$?
@@ -1238,7 +1296,7 @@ with_script gate_skipped run_script apply2 "${APPLY_2[@]}"
 fresh; with_script no_redirect run_script apply1 "${APPLY_PLAN[@]}"
 [[ "$(kr_sentinel_hits <(printf '%s' "$ALL"))" -ge 1 ]] && ok "I5 (G2 #1) removing the redirect on the Terraform call puts the sentinels in the output: the sentinel check goes RED" || bad "I5 no leak seen" "$OUT"
 [[ "$(grep -v '^ *#' "$(mpath bare_show)" | grep -Eic '(^|[^_a-zA-Z-])terraform[[:space:]]+(plan|apply|show|state)' || true)" -ge 1 && "$(grep -v '^ *#' "$BODY" | grep -Eic '(^|[^_a-zA-Z-])terraform[[:space:]]+(plan|apply|show|state)' || true)" == 0 ]] && ok "I6 (G2 #2) a bare 'terraform show -no-color tfplan' is flagged by the static scan (and the real script has none)" || bad "I6"
-[[ "$(grep -v '^ *#' "$(mpath second_tf)" | grep -Eo '(^|[^_a-zA-Z-])terraform[[:space:]]+[a-z"$]' | wc -l | tr -d ' ')" == 2 && "$TF_CALLS" == 1 ]] && ok "I7 (G2 #3) a second Terraform call site after the compliant one raises the call-site count from 1 to 2" || bad "I7"
+[[ "$(( $(grep -v '^ *#' "$(mpath second_tf)" | grep -Eo '(^|[^_a-zA-Z-])terraform[[:space:]]+[a-z"$]' | wc -l | tr -d ' ') + $(grep -v '^ *#' "$(mpath second_tf)" | grep -cF 'doppler-read.sh" tf' || true) ))" == 2 && "$TF_CALLS" == 1 ]] && ok "I7 (G2 #3) a second Terraform call site after the compliant one raises the call-site count from 1 to 2" || bad "I7"
 fresh; with_script keep_tflog run_script apply1 "${APPLY_ROT[@]}" TF_LOG=DEBUG TF_LOG_PATH="$D/tf-debug.log"
 [[ -e "$D/tf-debug.log" && "$(nlog "$D/tf.log" 'TFLOG=DEBUG')" -ge 1 ]] && ok "I8 (G2 #4) without the TF_LOG unset in kr_tf a TF_LOG=DEBUG run reaches terraform and writes a debug log (so F13 can see the unset)" || bad "I8 TF_LOG not leaked in mutant"
 SC_BODY="$(printf 'refused: [id=%s] hex=%s %s upstream said Bearer abc123token' "Zq3Xk9Lm2Pw7Rt5Vb8Yn1" "$S_HEX" "$S_SIGN")"
@@ -1366,20 +1424,36 @@ fresh; with_script notify_green_files run_script notify EFF_MODE=rotate EFF_KEYS
 [[ -s "$D/issues_created.log" ]] && ok "I69 without the green-redeploy exit notify files an issue for a successful rotation (N5 turns RED)" || bad "I69"
 fresh; after_phase1; touch "$D/state/apply_noeffect"; printf '%s' '[{"address":"doppler_secret.inngest_signing_key_dedicated","mode":"managed","change":{"actions":["update"]}}]' > "$D/state/plan_extra_b"; with_script gate_b_no_stop run_script apply2 "${APPLY_2[@]}"
 [[ "$RC" != 0 && ! -s "$D/issues_created.log" ]] && ok "I70 a Gate B refusal in apply2 without the post-write stop leaves NO issue although phase 1 landed (F37c turns RED)" || bad "I70"
+# Q4 (#13626 review): kr_hash refuses the stand-in without a read. With kr_tf_prepare's own refusal removed, the copy read's
+# guard is what fires, and its caller must name the stand-in (credential_absent), never copy_unreadable (a read failure the
+# code did not measure).
+fresh; with_script standin_past_prepare run_script apply1 "${APPLY_ROT[@]}" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
+[[ "$RC" != 0 && "$(verdict_of)" == credential_absent && "$ALL" == *"$DTF_STANDIN_VERDICT"* && "$ALL" != *"cannot read the dedicated"* && "$(nlog "$D/tf.log" '^apply')" == 0 ]] && ok "I79 with kr_tf_prepare's stand-in refusal removed, the copy read's guard still names the stand-in: credential_absent, not copy_unreadable, nothing applied" || bad "I79 rc=$RC verdict=$(verdict_of)" "$OUT"
+# TD-E (#13626 review round 2): I79 reaches only the apply1 prior-read guard. These reach the other two: the post-apply hash read
+# (phase 1 landed, so a post-write failure) and apply2's copy compare. Each _noguard twin deletes that guard and must fall to
+# copy_unreadable, so deleting either guard from the real script reds I0 (the twin no longer lands) and its reach row.
+fresh; with_script standin_post_apply1 run_script apply1 "${APPLY_ROT[@]}" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
+[[ "$RC" != 0 && "$(verdict_of)" == credential_absent && "$ALL" == *"$DTF_STANDIN_VERDICT"* && "$ALL" == *"Phase 1 applied but could not be verified."* && "$ALL" != *"cannot read the dedicated"* && "$(nlog "$D/tf.log" '^apply a')" == 1 && -s "$D/issues_created.log" ]] && ok "I79b past the prepare and prior-read refusals, the post-apply hash read's guard names the stand-in: credential_absent as a post-write failure (phase 1 applied, one issue), not copy_unreadable" || bad "I79b rc=$RC verdict=$(verdict_of)" "$OUT"
+fresh; with_script standin_post_apply1_noguard run_script apply1 "${APPLY_ROT[@]}" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
+[[ "$RC" != 0 && "$(verdict_of)" == copy_unreadable && "$ALL" == *"cannot read the dedicated"* && "$ALL" != *"$DTF_STANDIN_VERDICT"* ]] && ok "I79c with the post-apply guard also deleted the same run is copy_unreadable and never names the stand-in (I79b turns RED)" || bad "I79c rc=$RC verdict=$(verdict_of)" "$OUT"
+fresh; after_phase1; with_script standin_apply2_compare run_script apply2 "${APPLY_2[@]}" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
+[[ "$RC" != 0 && "$(verdict_of)" == credential_absent && "$ALL" == *"$DTF_STANDIN_VERDICT"* && "$ALL" == *"Phase 2 could not compare the two copies"* && "$ALL" != *"cannot compare the"* && ! -e "$D/tf.log" && -s "$D/issues_created.log" ]] && ok "I79d past apply2's start refusal, the copy compare's guard names the stand-in: credential_absent as a post-write failure, not copy_unreadable, no Terraform call" || bad "I79d rc=$RC verdict=$(verdict_of)" "$OUT"
+fresh; after_phase1; with_script standin_apply2_compare_noguard run_script apply2 "${APPLY_2[@]}" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
+[[ "$RC" != 0 && "$(verdict_of)" == copy_unreadable && "$ALL" == *"cannot compare the"* && "$ALL" != *"$DTF_STANDIN_VERDICT"* ]] && ok "I79e with the compare guard also deleted the same run is copy_unreadable and never names the stand-in (I79d turns RED)" || bad "I79e rc=$RC verdict=$(verdict_of)" "$OUT"
 # selector mutations: the strict fakes refuse a wrong project / config / token class / issue number, so the read FAILS (exit 64, logged)
 sel_red() { [[ "$RC" != 0 && -s "$D/refusals.log" ]]; }
 fresh; with_script soak_issue run_script guard "${G_ROTATE[@]}"
 sel_red && [[ "$(verdict_of)" == soak_unreadable ]] && ok "I71 reading tracker #11216 instead of #11215 is refused by the strict gh fake and the guard cannot pass (the fake keys on the issue number)" || bad "I71 rc=$RC verdict=$(verdict_of)"
 fresh; with_script link_names_dev run_script guard "${G_ROTATE[@]}"
-sel_red && [[ "$(verdict_of)" == link_flag_unreadable ]] && ok "I72 listing the link flag's names from -c dev is refused by the strict doppler fake" || bad "I72 rc=$RC verdict=$(verdict_of)"
+sel_red && [[ "$(verdict_of)" == link_flag_unreadable ]] && ok "I72 listing the link flag's names from -c dev is refused by the strict dop''pler fake" || bad "I72 rc=$RC verdict=$(verdict_of)"
 fresh; with_script link_get_dev run_script guard "${G_ROTATE[@]}"
-sel_red && [[ "$(verdict_of)" == link_flag_unreadable ]] && ok "I73 reading the link flag from -c dev is refused by the strict doppler fake" || bad "I73 rc=$RC verdict=$(verdict_of)"
+sel_red && [[ "$(verdict_of)" == link_flag_unreadable ]] && ok "I73 reading the link flag from -c dev is refused by the strict dop''pler fake" || bad "I73 rc=$RC verdict=$(verdict_of)"
 fresh; with_script ro_token_dev run_script guard "${G_ROTATE[@]}"
-sel_red && [[ "$(verdict_of)" == credential_absent ]] && ok "I74 reading the read-only Hetzner token from -c dev is refused by the strict doppler fake" || bad "I74 rc=$RC verdict=$(verdict_of)"
+sel_red && [[ "$(verdict_of)" == credential_absent ]] && ok "I74 reading the read-only Hetzner token from -c dev is refused by the strict dop''pler fake" || bad "I74 rc=$RC verdict=$(verdict_of)"
 fresh; with_script copy_cfg_dev run_script apply1 "${APPLY_ROT[@]}"
-sel_red && [[ "$(verdict_of)" == copy_unreadable ]] && ok "I75 reading the key copies from -c dev instead of -c prd is refused by the strict doppler fake" || bad "I75 rc=$RC verdict=$(verdict_of)"
+sel_red && [[ "$(verdict_of)" == copy_unreadable ]] && ok "I75 reading the key copies from -c dev instead of -c prd is refused by the strict dop''pler fake" || bad "I75 rc=$RC verdict=$(verdict_of)"
 fresh; with_script copy_tier_a run_script apply1 "${APPLY_ROT[@]}"
-sel_red && [[ "$(verdict_of)" == copy_unreadable ]] && ok "I76 reading the key copies with the Tier-A token instead of the Terraform token is refused by the strict doppler fake" || bad "I76 rc=$RC verdict=$(verdict_of)"
+sel_red && [[ "$(verdict_of)" == copy_unreadable ]] && ok "I76 reading the key copies with the Tier-A token instead of the Terraform token is refused by the strict dop''pler fake" || bad "I76 rc=$RC verdict=$(verdict_of)"
 fresh; printf '[{"databaseId":7}]' > "$D/state/inflight_inngest-key-rotate.yml_in_progress.json"; with_script inflight_drop_self run_script guard "${G_ROTATE[@]}"
 [[ "$RC" == 0 && "$(out_of "$D" go)" == true ]] && ok "I77 without inngest-key-rotate.yml in the in-flight list another rotation run in progress does not stop the guard (D-row below turns RED)" || bad "I77"
 fresh; printf '[{"databaseId":7}]' > "$D/state/inflight_inngest-key-rotate.yml_in_progress.json"; refuse_row D23b "ANOTHER inngest-key-rotate run in flight (not the guard's own id)" run_in_flight "${G_ROTATE[@]}"
@@ -1440,8 +1514,11 @@ for j, k in re.findall(r"needs\.([a-z0-9]+)\.outputs\.([a-z_0-9]+)", txt):
 def kr_outs(start, end):
     m = re.search(r"^%s\(\) \{.*?^%s" % (start, end), body, re.S | re.M)
     return set(re.findall(r"kr_out ([a-z_0-9]+)", m.group(0))) if m else set()
+# the approve step is inline (no kr_ subcommand): its written set is the NAME= tokens its run: appends to $GITHUB_OUTPUT
+approve_run = next(s["run"] for s in jobs["approve"]["steps"] if s.get("id") == "approve")
 written = {"guard": kr_outs("kr_cmd_guard", "kr_cmd_apply1"), "admit": kr_outs("kr_cmd_admit", "kr_cmd_reboot"),
-           "post": kr_outs("kr_cmd_reboot", "# kr_poll_host"), "verify": kr_outs("kr_cmd_verify", "# APPLY 2")}
+           "post": kr_outs("kr_cmd_reboot", "# kr_poll_host"), "verify": kr_outs("kr_cmd_verify", "# APPLY 2"),
+           "approve": set(re.findall(r"([a-z_0-9]+)=", approve_run))}
 for sid, k in re.findall(r"steps\.([a-z]+)\.outputs\.([a-z_0-9]+)", txt):
     if k not in written.get(sid, set()): bad.append("steps.%s.outputs.%s" % (sid, k))
 print(" ".join(sorted(set(bad))))
@@ -1457,7 +1534,7 @@ cat > "$TMP/wfcheck.py" <<'PY'
 import re, sys, yaml
 wf, gdir, expf = sys.argv[1], sys.argv[2], sys.argv[3]
 d = yaml.safe_load(open(wf)); jobs = d["jobs"]; text = open(wf).read(); viol = []
-ORDER = ["guard", "apply1", "reboot", "apply2", "redeploy", "notify"]
+ORDER = ["guard", "approve", "apply1", "reboot", "apply2", "redeploy", "notify"]
 STATUS = {"always", "cancelled", "failure", "success"}
 
 def tokenize(src):
@@ -1534,11 +1611,15 @@ def run_matrix(scn):
                 p = P(tokenize(m.group(1) if m else src), {"var": var, "fn": fn}); ok = bool(p.parse()); used = p.used
         except Exception as e:
             viol.append("unevaluable:%s:%s" % (j, e)); ok, used = False, set()
+        # GitHub semantics: a job-level if: with no status-check function is implicitly success() && <expr>; a SKIPPED need
+        # makes success() false, and a needs.<job>.result READ does not suppress the implicit gate — only a status function
+        # does. apply1's plan disjunct runs although approve was skipped because the if: pairs it with !cancelled().
         implicit = not (used & STATUS)
         if implicit and not all(res.get(n) == "success" for n in needs): ok = False
         if j == "guard" and scn.get("guard_result"): res[j] = scn["guard_result"] if ok else "skipped"
         else: res[j] = scn.get("force", {}).get(j, "success") if ok else "skipped"
         if j == "guard" and res[j] != "skipped": outs[j] = scn["gout"]
+        if j == "approve" and res[j] != "skipped": outs[j] = {"approval_epoch": "1"}
     return res
 
 def gout(name):
@@ -1553,6 +1634,8 @@ SC = [
  ("rotate/apply2-cancelled", dict(event="workflow_dispatch", gout=gout("gout-rotate"), force={"apply2": "cancelled"})),
  ("rotate/redeploy-fails", dict(event="workflow_dispatch", gout=gout("gout-rotate"), force={"redeploy": "failure"})),
  ("converge/reboot-fails", dict(event="workflow_dispatch", gout=gout("gout-converge"), force={"reboot": "failure"})),
+ ("rotate/approve-fails", dict(event="workflow_dispatch", gout=gout("gout-rotate"), force={"approve": "failure"})),
+ ("converge/approve-fails", dict(event="workflow_dispatch", gout=gout("gout-converge"), force={"approve": "failure"})),
  ("guard-refused", dict(event="workflow_dispatch", gout={"go": "false"}, guard_result="failure")),
  ("guard-ok-no-go", dict(event="workflow_dispatch", gout=dict(gout("gout-rotate"), go="false"))),
  ("guard-failed-late", dict(event="workflow_dispatch", gout=gout("gout-rotate"), guard_result="failure")),
@@ -1571,7 +1654,7 @@ if len(exp) != len(table): viol.append("matrix:rows")
 
 # ---- exact permissions
 RW = {"contents": "read", "actions": "read", "issues": "write"}
-PERMS = {"guard": {"contents": "read", "actions": "read", "issues": "read"}, "apply1": RW, "reboot": RW, "apply2": RW, "redeploy": RW, "notify": {"issues": "write"}}
+PERMS = {"guard": {"contents": "read", "actions": "read", "issues": "read"}, "approve": {"contents": "read"}, "apply1": RW, "reboot": RW, "apply2": RW, "redeploy": RW, "notify": {"issues": "write"}}
 for j, want in PERMS.items():
     if jobs[j].get("permissions") != want: viol.append("perms:" + j)
 if d.get("permissions") != {"contents": "read"}: viol.append("perms:workflow")
@@ -1593,14 +1676,23 @@ BS = {"BETTERSTACK_QUERY_HOST": "${{ secrets.BETTERSTACK_QUERY_HOST }}", "BETTER
 TOK = "${{ github.token }}"; DP = "${{ secrets.DOPPLER_TOKEN }}"
 ENV = {
  ("guard", "guard"): dict(INPUT_MODE="${{ inputs.mode }}", INPUT_KEYS="${{ inputs.keys }}", INPUT_CONFIRM="${{ inputs.confirm }}", INPUT_REASON="${{ inputs.reason }}", INPUT_ROTATED_AT="${{ inputs.rotated_at }}", INPUT_QUIET_WINDOW="${{ inputs.quiet_window }}", GH_TOKEN=TOK, DOPPLER_TOKEN=DP, **BS),
+ # the approve job's stamp step is the only run step that is not a script subcommand: it binds NO env (no secret values
+ # may reach the reviewer-gated environment); the key is the step's exact run: text, so the pin is closed on both
+ ("approve", 'echo "approval_epoch=$(date +%s)" >> "$GITHUB_OUTPUT"'): None,
  ("apply1", "apply1"): dict(EFF_MODE=G("mode"), EFF_KEYS=G("keys"), EFF_PLAN_BLOCK=G("plan_block"), GH_TOKEN=TOK, DOPPLER_TOKEN=DP),
  ("reboot", "admit"): dict(EFF_MODE=G("mode"), EFF_KEYS=G("keys"), EFF_SERVER_ID=G("server_id"), EFF_ROTATED_AT=G("rotated_at"), EFF_REBOOT_POST=G("reboot_post"), GH_TOKEN=TOK, DOPPLER_TOKEN=DP, **BS),
  ("reboot", "reboot"): dict(EFF_MODE=G("mode"), EFF_KEYS=G("keys"), EFF_SERVER_ID=G("server_id"), EFF_REBOOT_POST="${{ steps.admit.outputs.reboot_post }}", GH_TOKEN=TOK),
  ("reboot", "verify"): dict(EFF_MODE=G("mode"), EFF_KEYS=G("keys"), EFF_BOOT_PRE="${{ steps.admit.outputs.boot_pre }}", EFF_VERIFY_AFTER="${{ steps.admit.outputs.verify_after }}", EFF_ROTATED_AT=G("rotated_at"), EFF_POST_EPOCH="${{ steps.post.outputs.post_epoch }}", GH_TOKEN=TOK, **BS),
  ("apply2", "apply2"): dict(EFF_MODE=G("mode"), EFF_KEYS=G("keys"), GH_TOKEN=TOK, DOPPLER_TOKEN=DP),
- ("redeploy", "redeploy"): dict(EFF_MODE=G("mode"), EFF_KEYS=G("keys"), EFF_ROTATED_AT=G("rotated_at"), EFF_BOOT_PRE="${{ needs.reboot.outputs.boot_pre }}", EFF_BOOT_NEW="${{ needs.reboot.outputs.boot_new }}", EFF_POST_EPOCH="${{ needs.reboot.outputs.post_epoch }}", EFF_VERIFIED_AT="${{ needs.reboot.outputs.verified_at }}", GH_TOKEN=TOK, WEBHOOK_DEPLOY_SECRET="${{ secrets.WEBHOOK_DEPLOY_SECRET }}", CF_ACCESS_CLIENT_ID="${{ secrets.CF_ACCESS_CLIENT_ID }}", CF_ACCESS_CLIENT_SECRET="${{ secrets.CF_ACCESS_CLIENT_SECRET }}"),
+ ("redeploy", "redeploy"): dict(EFF_MODE=G("mode"), EFF_KEYS=G("keys"), EFF_ROTATED_AT=G("rotated_at"), EFF_BOOT_PRE="${{ needs.reboot.outputs.boot_pre }}", EFF_BOOT_NEW="${{ needs.reboot.outputs.boot_new }}", EFF_POST_EPOCH="${{ needs.reboot.outputs.post_epoch }}", EFF_VERIFIED_AT="${{ needs.reboot.outputs.verified_at }}", GH_TOKEN=TOK),
  ("notify", "notify"): dict(EFF_MODE=G("mode"), EFF_KEYS=G("keys"), EFF_RESULT_APPLY1="${{ needs.apply1.result }}", EFF_RESULT_REBOOT="${{ needs.reboot.result }}", EFF_RESULT_APPLY2="${{ needs.apply2.result }}", EFF_RESULT_REDEPLOY="${{ needs.redeploy.result }}", GH_TOKEN=TOK),
 }
+# the approve job's envverify step (P2-2, #11923 follow-up): kk_chk_approval's live environment verify inlined in the
+# workflow because the approve job runs no checkout and scripts/inngest-key-rotate.sh does not source kk_chk_approval. It must exist and bind GH_TOKEN only (the job token under
+# contents: read; no secret values may reach the reviewer-gated environment).
+_envv = next((s for s in jobs["approve"]["steps"] if s.get("id") == "envverify"), None)
+if _envv is None: viol.append("envverify-missing")
+else: ENV[("approve", _envv["run"].strip().split("inngest-key-rotate.sh")[-1].strip())] = {"GH_TOKEN": TOK}
 COMMON = "PATH HOME RUNNER_TEMP GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_REPOSITORY GITHUB_SERVER_URL GH_TOKEN".split()
 ALLOW = {
  ("reboot", "admit"): set(COMMON + "DOPPLER_TOKEN BETTERSTACK_QUERY_HOST BETTERSTACK_QUERY_USERNAME BETTERSTACK_QUERY_PASSWORD EFF_MODE EFF_KEYS EFF_SERVER_ID EFF_ROTATED_AT EFF_REBOOT_POST".split()),
@@ -1630,23 +1722,25 @@ for j in ("notify",):
 print("\n".join(sorted(set(viol))))
 PY
 cat > "$TMP/matrix.expected" <<'EOF'
-plan                     guard=success apply1=success reboot=skipped apply2=skipped redeploy=skipped notify=skipped
-rotate                   guard=success apply1=success reboot=success apply2=success redeploy=success notify=skipped
-converge                 guard=success apply1=skipped reboot=success apply2=success redeploy=success notify=skipped
-rotate/apply1-fails      guard=success apply1=failure reboot=skipped apply2=skipped redeploy=skipped notify=success
-rotate/reboot-fails      guard=success apply1=success reboot=failure apply2=skipped redeploy=skipped notify=success
-rotate/apply2-cancelled  guard=success apply1=success reboot=success apply2=cancelled redeploy=skipped notify=success
-rotate/redeploy-fails    guard=success apply1=success reboot=success apply2=success redeploy=failure notify=success
-converge/reboot-fails    guard=success apply1=skipped reboot=failure apply2=skipped redeploy=skipped notify=success
-guard-refused            guard=failure apply1=skipped reboot=skipped apply2=skipped redeploy=skipped notify=skipped
-guard-ok-no-go           guard=success apply1=skipped reboot=skipped apply2=skipped redeploy=skipped notify=skipped
-guard-failed-late        guard=failure apply1=skipped reboot=skipped apply2=skipped redeploy=skipped notify=success
-push                     guard=skipped apply1=skipped reboot=skipped apply2=skipped redeploy=skipped notify=skipped
+plan                     guard=success approve=skipped apply1=success reboot=skipped apply2=skipped redeploy=skipped notify=skipped
+rotate                   guard=success approve=success apply1=success reboot=success apply2=success redeploy=success notify=skipped
+converge                 guard=success approve=success apply1=skipped reboot=success apply2=success redeploy=success notify=skipped
+rotate/apply1-fails      guard=success approve=success apply1=failure reboot=skipped apply2=skipped redeploy=skipped notify=success
+rotate/reboot-fails      guard=success approve=success apply1=success reboot=failure apply2=skipped redeploy=skipped notify=success
+rotate/apply2-cancelled  guard=success approve=success apply1=success reboot=success apply2=cancelled redeploy=skipped notify=success
+rotate/redeploy-fails    guard=success approve=success apply1=success reboot=success apply2=success redeploy=failure notify=success
+converge/reboot-fails    guard=success approve=success apply1=skipped reboot=failure apply2=skipped redeploy=skipped notify=success
+rotate/approve-fails     guard=success approve=failure apply1=skipped reboot=skipped apply2=skipped redeploy=skipped notify=success
+converge/approve-fails   guard=success approve=failure apply1=skipped reboot=skipped apply2=skipped redeploy=skipped notify=success
+guard-refused            guard=failure approve=skipped apply1=skipped reboot=skipped apply2=skipped redeploy=skipped notify=skipped
+guard-ok-no-go           guard=success approve=skipped apply1=skipped reboot=skipped apply2=skipped redeploy=skipped notify=skipped
+guard-failed-late        guard=failure approve=skipped apply1=skipped reboot=skipped apply2=skipped redeploy=skipped notify=success
+push                     guard=skipped approve=skipped apply1=skipped reboot=skipped apply2=skipped redeploy=skipped notify=skipped
 EOF
 wfviol() { python3 "$TMP/wfcheck.py" "$1" "$TMP" "$TMP/matrix.expected" 2>&1; }
 MATRIX_NOW="$(python3 "$TMP/wfcheck.py" "$WF" "$TMP" - 2>&1)"
 [[ "$(wfviol "$WF")" == "" ]] && ok "W1 the real workflow conforms: the evaluated job matrix equals the expected table, the permissions / checkout credentials / per-step env / env -i allow-lists are the exact closed sets, no continue-on-error, no expression in a run body, secrets only in the dotted form" || bad "W1 violations" "$(wfviol "$WF")"
-[[ "$(cat "$TMP/matrix.expected")" == "$MATRIX_NOW" ]] && ok "W2 the job matrix (every job's if: EVALUATED per mode and per failure scenario) is: plan runs only guard and apply1; rotate runs all five; converge skips apply1; any failure or cancellation after the first write runs notify; a refused guard or a push runs nothing" || bad "W2 matrix" "$MATRIX_NOW"
+[[ "$(cat "$TMP/matrix.expected")" == "$MATRIX_NOW" ]] && ok "W2 the job matrix (every job's if: EVALUATED per mode and per failure scenario) is: plan runs only guard and apply1 (the approve gate is skipped); rotate and converge run approve before the first write job; converge skips apply1; a FAILED approve blocks every write job (the apply1-skipped allowance is converge-scoped and cannot leak the failure downstream); any failure or cancellation after the first write runs notify; a refused guard or a push runs nothing" || bad "W2 matrix" "$MATRIX_NOW"
 [[ "$(grep -c 'continue-on-error' "$WF")" == 0 ]] && ok "W3 there is no continue-on-error anywhere in the workflow text" || bad "W3 continue-on-error"
 # executed allow-lists: run each env -i step's own text against a stub script that dumps its environment
 declare -A OUTER=([HOME]=/h [RUNNER_TEMP]=/rt [GITHUB_OUTPUT]=/o [GITHUB_STEP_SUMMARY]=/s [GITHUB_RUN_ID]=1 [GITHUB_RUN_ATTEMPT]=1 [GITHUB_REPOSITORY]=a/b [GITHUB_SERVER_URL]=https://x [HCLOUD_TOKEN]=T0 [GH_TOKEN]=g0 [DOPPLER_TOKEN]=d0
@@ -1698,12 +1792,21 @@ wfm swap_outputs 'jobs["apply1"]["if"] = jobs["apply1"]["if"].replace("run_apply
 wfrow WM2 "swapping run_apply1 and run_reboot between apply1 and reboot" swap_outputs "matrix:converge"
 wfm no_apply1_status 'jobs["redeploy"]["if"] = jobs["redeploy"]["if"].replace(" && needs.apply2.result == '"'"'success'"'"'", "")'
 wfrow WM3 "a redeploy that no longer requires apply2 to have SUCCEEDED runs after a cancelled apply2" no_apply1_status "matrix:rotate/apply2-cancelled"
-wfm no_go 'jobs["apply1"]["if"] = jobs["apply1"]["if"].replace("needs.guard.outputs.go == '"'"'true'"'"' && ", "")'
-wfrow WM4 "an apply1 whose condition no longer reads the guard's go output runs when the guard succeeded but said go=false" no_go "matrix:guard-ok-no-go"
+# removing the go check alone is now invisible: the approve job is skipped on go=false and apply1's approval disjunct
+# would still be false — the mutant must ALSO bypass the approval gate for the no-go dispatch to reach apply1
+wfm no_go 'jobs["apply1"]["if"] = jobs["apply1"]["if"].replace("needs.guard.outputs.go == '"'"'true'"'"' && ", "").replace("needs.approve.result == '"'"'success'"'"'", "'"'"'true'"'"'")'
+wfrow WM4 "an apply1 whose condition reads neither the guard's go output nor the approval gate runs when the guard succeeded but said go=false" no_go "matrix:guard-ok-no-go"
 wfm no_dispatch 'jobs["guard"]["if"] = "${{ true }}"'
 wfrow WM5 "a guard that lost its workflow_dispatch gate runs on the registration push" no_dispatch "matrix:push"
-wfm notify_noalways 'jobs["notify"]["if"] = jobs["notify"]["if"].replace("always() && ", "")'
-wfrow WM6 "a notify job without always() never runs after a failed or cancelled job" notify_noalways "matrix:rotate/apply1-fails"
+# P1-1: without !cancelled() the implicit success() gate (a needs.<job>.result read does NOT suppress it) sees the
+# skipped approve job and plan's apply1 never runs — the mutant flips plan's apply1 to skipped
+wfm no_cancelled 'jobs["apply1"]["if"] = jobs["apply1"]["if"].replace("!cancelled() && ", "")'
+wfrow WM5b "an apply1 that dropped !cancelled() is skipped under mode=plan although its mode disjunct is true" no_cancelled "matrix:plan"
+# always() is the only status function in notify's if: — a needs.<job>.result READ does NOT suppress the implicit
+# success() gate (GitHub semantics), so with always() gone the gate re-engages on its own; the mutant drops the
+# redeploy-result read too so the surviving condition still differs from a mere skip
+wfm notify_noalways 'jobs["notify"]["if"] = jobs["notify"]["if"].replace("always() && ", "").replace(" && needs.redeploy.result != '"'"'success'"'"'", "")'
+wfrow WM6 "a notify job carrying neither always() nor a needs.<job>.result read falls under the implicit success() gate and never runs after a failed or cancelled job" notify_noalways "matrix:rotate/apply1-fails"
 wfm notify_plan 'jobs["notify"]["if"] = jobs["notify"]["if"].replace(" && needs.guard.outputs.mode != '"'"'plan'"'"'", "")'
 wfrow WM7 "a notify job that does not exclude mode=plan" notify_plan "matrix:plan"
 wfm notify_green 'jobs["notify"]["if"] = jobs["notify"]["if"].replace(" && needs.redeploy.result != '"'"'success'"'"'", "")'
@@ -1762,7 +1865,9 @@ for pair in "reboot:EFF_SERVER_ID:$ALLOW_POST:post" "reboot:GITHUB_OUTPUT:$ALLOW
 done
 a21_hits() { grep -Ec '(^|[^-a-zA-Z_/])(terraform|doppler|curl|gh)( |$)' < <(grep -v '^ *#' "$1" | grep -v 'description:') || true; }
 printf '    steps:\n      - run: gh\n' > "$TMP/a21-eol.yml"; printf '    steps:\n      - run: echo ok\n' > "$TMP/a21-clean.yml"
-[[ "$(a21_hits "$TMP/a21-eol.yml")" == 1 && "$(a21_hits "$TMP/a21-clean.yml")" == 0 && "$(a21_hits "$WF")" == 0 ]] && ok "WM30 (harness) the A21 scan flags a bare 'gh' at the end of a line (the trailing-space blind spot) and passes the real workflow" || bad "WM30 A21 scan"
+[[ "$(a21_hits "$TMP/a21-eol.yml")" == 1 && "$(a21_hits "$TMP/a21-clean.yml")" == 0 && "$(grep -Ec '(^|[^-a-zA-Z_/])(terraform|doppler|curl|gh)( |$)' <<<"$A21_STRIPPED" || true)" == 0 ]] && ok "WM30 (harness) the A21 scan flags a bare 'gh' at the end of a line (the trailing-space blind spot) and passes the real workflow minus the envverify step" || bad "WM30 A21 scan"
+wfm no_envverify 'jobs["approve"]["steps"] = [s for s in jobs["approve"]["steps"] if s.get("id") != "envverify"]'
+wfrow WM30b "the approve job without its envverify step (the live environment verify silently gone)" no_envverify "envverify-missing"
 H5_RE='gh (issue (comment|edit)|api|gist|release|pr (comment|review|merge))|--method POST'
 printf 'gh gist create x\n' > "$TMP/h5-gist.sh"; printf 'gh release create v1\n' > "$TMP/h5-rel.sh"
 [[ "$(grep -Ec "$H5_RE" "$TMP/h5-gist.sh")" == 1 && "$(grep -Ec "$H5_RE" "$TMP/h5-rel.sh")" == 1 && "$(grep -v '^ *#' "$BODY" | grep -Ec "$H5_RE")" == 0 ]] && ok "WM32 (harness) the H5 scan also bans gh gist and gh release, and the script has none" || bad "WM32 H5 scan"
@@ -1779,7 +1884,7 @@ REFUSED_ANY=""; for ((i = 1; i <= NONMUT_N; i++)); do [[ -s "$TMP/s$i/refusals.l
 [[ -z "$(ls -d "$TMP"/s*/rt/inngest-key-rotate.* 2>/dev/null)" ]] && ok "J2 no scenario left its private temp dir (and so no plan JSON) behind" || bad "J2 leftover temp dir"
 
 printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
-FLOOR=472
+FLOOR=485
 if (( PASS + FAIL < FLOOR )); then
   printf 'FAIL ANTI-VACUITY: %d assertions ran, floor is %d\n' $((PASS + FAIL)) "$FLOOR" >&2
   exit 1

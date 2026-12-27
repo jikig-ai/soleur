@@ -234,7 +234,7 @@ fi
 # there made every zot bump a comment-only edit that redelivered the script to both web hosts.
 # Its comment now points at the sidecar's claim register and check 11 keeps it that way.
 CLAIM_RE='zot \(?v[0-9]+\.[0-9]+\.[0-9]+'
-followers=("$DIR/ci-deploy.test.sh" "$DIR/cloud-init-registry.yml")
+followers=("$DIR/ci-deploy-test-05-retry-login-credential-hygiene.sh" "$DIR/cloud-init-registry.yml")
 stale_claims=""
 followers_seen=0
 for f in "${followers[@]}"; do
@@ -255,7 +255,7 @@ done
 # claims examined read as full coverage, which is the vacuous-green class one level down
 # from the MIN_ASSERTIONS floor. The two locations the sidecar's version-scoped claim
 # register names MUST each carry at least one claim.
-required_claim_locations=("$DIR/ci-deploy.test.sh" "$DIR/cloud-init-registry.yml")
+required_claim_locations=("$DIR/ci-deploy-test-05-retry-login-credential-hygiene.sh" "$DIR/cloud-init-registry.yml")
 missing_claims=""
 for f in "${required_claim_locations[@]}"; do
   [[ -f "$f" ]] || continue   # absence already failed above

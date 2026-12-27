@@ -1,0 +1,9 @@
+# Decision challenges
+
+## Decision Classes
+
+| Item | Class | Ruling |
+|---|---|---|
+| D1 replay a deadlocked legal-acceptance scenario or change lock order | technical | Ruled by CTO agent, 2026-12-17: Replay the whole scenario() call, and only that call, at most three attempts total when the error that leaves it has SQLSTATE exactly 40P01. Log `legal-acceptance scenario replay` and that SQLSTATE on each replay. The third 40P01 fails the test. Any other error, including a missing code, fails on that attempt with no replay. Implement the helper in legal-acceptance.tenant-isolation.test.ts. Do not import withTransientRetry. - Postgres aborts the transaction before the error reaches the catch, so a new scenario() call is a new transaction. Retrying the inner handle would hit 25P02. A share row exclusive lock in this file does not bind a session on another ref, and the migration-184 cases still upgrade to ACCESS EXCLUSIVE. Dissent: none. |
+| D2 empty F2 gateway list: wait for a line, or a distinct failure | technical | Ruled by CTO agent, 2026-12-17: Keep F2 teardown timing. Change the runtime assertion and the verdict so an empty F2 gateway list fails as its own reason, `f2-gateway-never-delivered`, and a non-empty F2 line list that is not the single teardown CONNECT line still fails as `candidate:teardown`. An empty list still fails and does not exit 0. - The gateway appends a line only after a full header block. The slice keeps every line already appended. The .f2-step1 marker is created when curl returns, so waiting longer cannot record a header f2-1 never delivered. The empty-list check runs only for F2, only when gateway is empty, and before teardown. Dissent: none. |
+| S1 one pull request for both issues, draft 14351 stays draft, do not close 12914 | operator (scope) | Keep issues 13831 and 12978 in draft pull request 14351. Do not close 12914. |

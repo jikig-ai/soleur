@@ -49,6 +49,18 @@ case "${INCIDENTS_REPO_ROOT:-}" in
        }
        export INCIDENTS_REPO_ROOT="$_soleur_sb"
        export SOLEUR_TEST_INCIDENT_ROOT="$_soleur_sb"
+       # TMPDIR-at-owned-sandbox (#11764): route every descendant `mktemp` —
+       # suite fixture roots, hook subprocesses, tool scratch — INSIDE the
+       # owned dir the composed trap below already `rm -rf`s, so residue is
+       # reclaimed even when a suite's own traps do not run. A test harness is
+       # the one caller scratch-root.sh names as the correct exporter of
+       # TMPDIR ("correct for a test harness…"), and test-all.sh's
+       # `soleur_scratch_session_begin` already does the same for runner-led
+       # suites — this arm is the directly-invoked-suite counterpart. In the
+       # inherited-root arms above the outer root (or the session root) already
+       # governs TMPDIR, so this export is scoped to the arm that minted the
+       # sandbox.
+       export TMPDIR="$_soleur_sb"
        # Marker-at-creation (#9117): declare an owner the reapers can verify BEFORE anything can go
        # wrong. A suite that installs its own EXIT trap after sourcing this file replaces the one
        # composed below (33 did at measurement, swept by #8659 to trap-before-source or an explicit
@@ -130,6 +142,38 @@ assert_contains() {
     echo "  FAIL: $msg"
     echo "    expected to contain: '$needle'"
     echo "    actual: '$haystack'"
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+# Test diagnostics are CI-log output. When an assertion compares captured
+# output that can carry attacker-controlled bytes (hostile check names,
+# comparator offender text), a FAILING assertion must not re-emit those bytes
+# raw — the failure path is exactly the path a sanitizer regression produces.
+# The neutralizer flattens control/format/line-separator characters to spaces
+# and breaks the runner-command introducers `::` / `##[`; it is display-only
+# and never feeds the comparison itself.
+_th_sanitize_diag() {
+  printf '%s' "$1" | python3 -c 'import re, sys, unicodedata; raw = sys.stdin.buffer.read(); text = raw.decode("utf-8", "replace"); visible = "".join(" " if unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} else ch for ch in text); visible = re.sub(r":(?=:)", ": ", visible); visible = re.sub(r"#(?=#\[)", "# ", visible); sys.stdout.buffer.write(visible.encode("utf-8"))'
+}
+
+# assert_contains_sanitized HAYSTACK NEEDLE MSG — the same byte-exact
+# comparison as assert_contains, but the failure diagnostic renders the
+# haystack through _th_sanitize_diag. The needle is a static test literal and
+# prints raw. Use this variant whenever the haystack can contain
+# attacker-controlled bytes.
+assert_contains_sanitized() {
+  local haystack="$1"
+  local needle="$2"
+  local msg="$3"
+
+  if [[ "$haystack" == *"$needle"* ]]; then
+    echo "  PASS: $msg"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL: $msg"
+    echo "    expected to contain: '$needle'"
+    echo "    actual: '$(_th_sanitize_diag "$haystack")'"
     FAIL=$((FAIL + 1))
   fi
 }

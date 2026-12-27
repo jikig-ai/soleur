@@ -138,6 +138,52 @@ describe("withWorkspacePermissionLock", () => {
     });
     expect(secondRan).toBe(true);
   });
+
+  // T5: cross-bundle globalThis[Symbol.for(...)] singleton (#14085)
+  it("T5: shares the lock map via globalThis[Symbol.for('soleur.workspacePermissionLocks')] across separate module loads", async () => {
+    const ws = path.join(tmpRoot, "ws-cross-bundle");
+    const { vi } = await import("vitest");
+    const order: string[] = [];
+
+    let releaseFirst!: () => void;
+    let firstEntered!: () => void;
+    const firstIn = new Promise<void>((r) => {
+      firstEntered = r;
+    });
+
+    const first = withWorkspacePermissionLock(ws, async () => {
+      order.push("bundleA-start");
+      firstEntered();
+      await new Promise<void>((r) => {
+        releaseFirst = r;
+      });
+      order.push("bundleA-end");
+    });
+
+    await firstIn;
+
+    let second!: Promise<void>;
+    try {
+      // Simulate a second bundle (e.g. .next/server/** vs dist/server/index.cjs) evaluating the module fresh.
+      vi.resetModules();
+      const freshMod = await import("@/server/workspace-permission-lock");
+      expect(freshMod.withWorkspacePermissionLock).not.toBe(withWorkspacePermissionLock);
+
+      second = freshMod.withWorkspacePermissionLock(ws, async () => {
+        order.push("bundleB-start");
+        order.push("bundleB-end");
+      });
+
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(order).toEqual(["bundleA-start"]);
+    } finally {
+      releaseFirst();
+    }
+
+    await Promise.all([first, second]);
+    expect(order).toEqual(["bundleA-start", "bundleA-end", "bundleB-start", "bundleB-end"]);
+  });
 });
 
 describe("atomicWriteJson", () => {

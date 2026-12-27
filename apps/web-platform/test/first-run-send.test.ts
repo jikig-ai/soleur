@@ -12,7 +12,7 @@ import { runFirstRunSend } from "@/lib/first-run-send";
 
 const REAL_ID = "0a1b2c3d-0000-4000-8000-00000000abcd";
 
-type UploadOpts = { signal?: AbortSignal; onUploaded?: (ref: AttachmentRef) => void };
+type UploadOpts = { signal?: AbortSignal; onUploaded?: (ref: AttachmentRef) => void; onSignedOut?: () => void };
 type Live = { conversationId: string | null; connected: boolean; sessionConfirmed: boolean };
 
 function makeFile(name: string): File {
@@ -291,6 +291,20 @@ describe("runFirstRunSend", () => {
     const c = callFor("first-run-batch-failed");
     expect(c).toBeDefined();
     expect(c![1].extra).toEqual({ attempted: 2, uploaded: 0 });
+  });
+
+  it("does not report files that were refused because the session ended (C10 of #14616)", async () => {
+    const h = setup();
+    h.upload.mockImplementation(async (_files, _id, opts?: UploadOpts) => {
+      opts?.onSignedOut?.();
+      return [];
+    });
+    const res = await runFirstRunSend({
+      msgParam: "hi", files: [makeFile("a.md")], conversationId: h.live.conversationId,
+      getLive: h.getLive, upload: h.upload, send: h.send,
+    });
+    expect(res.sent).toBe(true); // the text still goes out, as before
+    expect(ops()).toEqual([]);
   });
 
   it("does not leak signed-URL tokens to Sentry (only message length)", async () => {

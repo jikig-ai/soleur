@@ -57,8 +57,12 @@ if [[ "${SOLEUR_SKIP_CMO_CONTENT_GATE:-}" == "1" ]]; then
   exit 0
 fi
 
-# Resolve the PR number
-PR_NUM=$(echo "$CMD" | grep -oE 'gh\s+pr\s+(ready|merge[^|;&]*)\s+([0-9]+)' | grep -oE '[0-9]+$' | head -1 || true)
+# Resolve the PR number from the SCRUBBED command ($SCAN) — a `gh pr merge <M>`
+# mention inside a quoted --body/-m body must not hijack the extraction
+# (#11795). The boundary alternation restricts matches to command position
+# (same anchor as the gate-detect grep above); when several real invocations
+# exist, the LAST one wins.
+PR_NUM=$(echo "$SCAN" | grep -oE '(^|&&|\|\||;)\s*('"${SOLEUR_BOUNDARY_PFX:-}"'[[:space:]]+)*gh\s+pr\s+(ready|merge[^|;&]*)\s+([0-9]+)' | grep -oE '[0-9]+$' | tail -1 || true)
 if [[ -z "$PR_NUM" ]]; then
   PR_NUM=$(gh pr view --json number --jq .number 2>/dev/null || true)
 fi
@@ -88,14 +92,34 @@ for cand in origin/main origin/master main master; do
 done
 [[ -n "$BASE_REF" ]] || BASE_REF="HEAD~1"
 
+# When the session roots at the main checkout, HEAD is main and the branch's
+# trailer/diff never enter the range — resolve the PR's head ref instead (#11682).
+PR_HEAD=$(gh pr view "$PR_NUM" --json headRefName --jq .headRefName 2>/dev/null || true)
+TIP=""
+if [[ -n "$PR_HEAD" ]] && git rev-parse --verify --quiet "origin/${PR_HEAD}" >/dev/null 2>&1; then
+  TIP="origin/${PR_HEAD}"
+elif git rev-parse --verify --quiet "refs/pull/${PR_NUM}/head" >/dev/null 2>&1; then
+  TIP="refs/pull/${PR_NUM}/head"
+elif git fetch --quiet --no-tags origin "pull/${PR_NUM}/head" 2>/dev/null; then
+  TIP="FETCH_HEAD"  # fetched just above; covers pruned/deleted head branches
+else
+  TIP="HEAD"
+fi
+
 # Check if review trailer exists in branch commits
-TRAILER_CMO=$(git log "${BASE_REF}..HEAD" --format='%(trailers:key=Reviewed-By-CMO,valueonly)' 2>/dev/null | tr -d '[:space:]' || true)
+TRAILER_CMO=$(git log "${BASE_REF}..${TIP}" --format='%(trailers:key=Reviewed-By-CMO,valueonly)' 2>/dev/null | tr -d '[:space:]' || true)
 if [[ -n "$TRAILER_CMO" ]]; then
   exit 0
 fi
 
 # Check if diff touches marketing, content strategy, or blog
-CHANGED_MARKETING=$(git diff --name-only "${BASE_REF}...HEAD" 2>/dev/null | grep -E '^(plugins/soleur/docs/blog/|knowledge-base/marketing/)' || true)
+# NUL-delimited and rename-free (#12332): plain `--name-only` C-quotes a non-ASCII, tab, `"` or `\` name (the
+# `^`-anchored regex then misses it) and lists only a rename's NEW path (a rename away from the surface is
+# invisible). A git failure leaves the list empty, which denies (fail-closed, as before). The filter reads the
+# NUL stream (`grep -z`, byte locale): here a match ALLOWS, so a name holding a newline must not split into a
+# second "line" that satisfies the prefix (`zz<LF>knowledge-base/marketing/x`), and a name with an invalid UTF-8
+# byte must not be reported as a binary-file match.
+CHANGED_MARKETING=$(git diff -z --no-renames --ignore-submodules=none --name-only "${BASE_REF}...${TIP}" 2>/dev/null | LC_ALL=C grep -zE '^(plugins/soleur/docs/blog/|knowledge-base/marketing/)' | tr '\0' '\n' || true)
 if [[ -n "$CHANGED_MARKETING" ]]; then
   exit 0
 fi

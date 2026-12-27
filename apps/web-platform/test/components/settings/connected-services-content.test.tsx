@@ -94,3 +94,19 @@ describe("ConnectedServicesContent — remove failure surface (#9053)", () => {
     });
   });
 });
+
+describe("ConnectedServicesContent — CTO T46 rolloutHidden guard", () => {
+  it("renders exactly 13 visible provider cards and omits rollout-hidden OpenRouter even when present in initialServices", () => {
+    render(
+      <ConnectedServicesContent
+        initialServices={[
+          { provider: "openrouter", is_valid: true, validated_at: "2026-12-22T00:00:00Z", updated_at: null },
+        ]}
+      />,
+    );
+
+    expect(screen.queryByText("OpenRouter")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^remove$/i })).toBeNull();
+    expect(screen.getAllByRole("button", { name: /^connect$/i })).toHaveLength(13);
+  });
+});

@@ -1,4 +1,4 @@
--- Dialect pin: Inngest server v1.45.1 schema.
+-- Dialect pin: Inngest server v1.53.0 schema.
 -- Finished trace and log history only. In-flight rows stay. Redis is untouched.
 -- soleur:statement
 -- soleur:explain=spans

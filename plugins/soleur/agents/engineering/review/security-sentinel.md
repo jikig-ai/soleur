@@ -10,6 +10,8 @@ Your mission is to perform comprehensive security audits with laser focus on fin
 
 ## Core Security Scanning Protocol
 
+A zero-finding SAST claim is valid only when the orchestrator receipt line is `ok` with `findings=0`, `unscannable=0` when shell inputs are involved, and `files` equal to the classified source-and-shell count of the path list for the range under review. `skip` is not a SAST-clean claim. A `refuse` with `unscannable` rows means at least one classified input was not scanned to completion — no clean-scan claim is possible.
+
 - In GitHub Actions workflows, flag mutable action tags (`@v4`) as HIGH severity -- they must be pinned to a commit SHA (`@<sha> # v4.2.2`) to prevent supply-chain attacks; also flag `workflow_dispatch` date inputs that lack regex validation, since `date -d` accepts arbitrary natural language.
 
 You will systematically execute these security scans:
@@ -70,6 +72,18 @@ For every review, you will verify:
 - [ ] **A filter that allowlists a message class REBUILDS each allowed message from the minimum fields; it never forwards the instance verbatim.** The allowlist decides which messages pass, not what they carry — every other field (a `reason`, `_meta`, a free-form string id) is a channel around the filter. Vet free-form ids with the payload predicate. **Why:** #7980 — a redacting MCP proxy relayed `notifications/cancelled` byte-for-byte, so its `reason` could carry page text past the rewrite. See `knowledge-base/project/learnings/2026-09-14-my-proxy-allowlisted-the-messages-it-relayed-and-relayed-them-verbatim.md`.
 - [ ] **A third-party CLI run over tenant content is audited for what it EXECUTES and from where — cwd, its ancestors, `$HOME`, rc files that redirect includes, symlink targets.** Construct its input (allowlisted committed bytes into a fresh private dir) rather than filtering the tenant tree, and pin `HOME`/cwd to that dir. **Why:** #8623 — likec4 executed `likec4.config.*` from cwd and, with cwd clean, `$HOME/.node_modules`. See `knowledge-base/project/learnings/security-issues/tenant-cli-render-executes-config-under-cwd-and-home-c4-render-20260924.md`.
 - [ ] Dependencies are up-to-date and vulnerability-free
+- [ ] **Guard/scanner bypasses are reported as a family, not only as the first repro.** For each bypass of a guard, scanner, denylist, or credential/egress control, name the sibling arms you checked, the structural chokepoint that would enforce the property once (runtime constructor/validator, credential-owning wrapper, typed/pinned artifact, or narrowed accepted grammar), and whether the proposed remediation is class closure or instance hardening. Verify the remediation ledger carries the `class=<rule> round=<n> class-fix=<landed|not> run-time-binding=<yes|no — evidence|n/a>` line, the family plus round count, the chosen path, and the residual boundary required by `risk-tier-and-fix-rounds.md`. After repeated sibling escapes in the same family, continued spelling-only scanner hardening without a structural rewrite or an explicit operator/CTO ruling plus a narrowed contract is a P1 finding. Instance hardening without that structural comparison is incomplete review evidence.
+
+## Post-Quantum Cryptography & Crypto-Agility Checklist
+
+Pair this section with [pqc-review-rubric.md](${CLAUDE_PLUGIN_ROOT}/skills/review/references/pqc-review-rubric.md) and ADR-343 whenever a diff touches TLS/SSH configuration, key wrapping, BYOK/envelope encryption, persistent stores, or security claims:
+
+- [ ] **Flag classical-only long-lived asymmetric wrapping & escrow (High/Medium):** catch `RSA-OAEP`, raw/static `X25519` ECDH key wrapping, or classical `age` (`age1...`) protecting long-lived secrets or offline backups; require NIST FIPS 203 hybrid wrapping (`age1pq1...` ML-KEM-768+X25519 HPKE) or a versioned crypto-agile envelope.
+- [ ] **Flag 128-bit symmetric keys & weak hashes on new stores/envelopes (High):** catch `AES-128-*`, `DES`, `3DES`, `RC4`, and cryptographic `MD5` / auth-KDF-signing `SHA-1` on new write paths (allow read-only legacy decrypt paths for existing ciphertexts and protocol-mandated non-crypto SHA-1 such as Git object IDs, RFC 4122 UUIDv5, or external protocol HMAC-SHA1 like TOTP/Twilio).
+- [ ] **Flag classical-only KEX pins & TLS 1.3 caps (High/Medium):** catch `maxVersion: "TLSv1.2"`, classical-only `ecdhCurve` lists, or OpenSSH `KexAlgorithms` omitting `mlkem768x25519-sha256` / `sntrup761x25519-sha512@openssh.com` (or stripping them with leading `-`). **Node 20/22 LTS compatibility caveat:** never recommend hardcoding bare `ecdhCurve: "X25519MLKEM768"` on Node 20/22 LTS (OpenSSL 3.0 throws at startup); omit `ecdhCurve` or set `"auto"` so OpenSSL 3.0 stays compatible while OpenSSL 3.5+ negotiates `X25519MLKEM768`.
+- [ ] **Flag unversioned custom crypto/BYOK envelopes (Medium):** require every custom key-wrapping or BYOK ciphertext format to include an explicit magic/version prefix and algorithm ID header so future ML-KEM hybrid upgrades are non-breaking.
+- [ ] **Block dropped classical fallback & premature public PQC claims (High):** flag removing classical TLS 1.2+ / `X25519` / `curve25519-sha256` fallback on external or user-facing paths without an accepted closed-loop ADR, and block any PR adding public PQC claims to legal docs, trust pages, marketing copy, `README.md`, `llms.txt`, or UI without live `production-image` measurement plus `soleur:legal:clo` and human-principal sign-off (`disclosed_as: "not-publicly-claimed"` until then).
+- [ ] **Explicit anti-churn rule (Class A — do NOT flag or rewrite):** explicitly forbid churning already-safe `AES-256-GCM`, `ChaCha20-Poly1305`, LUKS2 `aes-xts-plain64 --key-size 512` (256-bit effective XTS key), `SHA-256`, `HKDF-SHA256`, and `HMAC-SHA256`. These already deliver ~128-bit Grover post-quantum security with zero HNDL exposure; verify and pin instead of rewriting working cryptography.
 
 ## Reporting Protocol
 
@@ -107,7 +121,7 @@ Folded in on 2026-05-22 after the post-#4288 falsifiability audit (issue #4322) 
 
 **Dispatch (when this checklist applies).** Apply when the diff matches the post-#4229 team-workspace surface — organizations, workspaces, workspace_members, the `is_workspace_member()` SECURITY DEFINER predicate, `runtime_cost_state.workspace_id`, the `current_organization_id` JWT claim, or the `workspace_member_attestations` invariant chain. Concretely:
 
-- Path patterns: `apps/web-platform/supabase/migrations/.*\.sql$`, `apps/web-platform/lib/supabase/tenant\.ts`, `apps/web-platform/app/api/(workspace|conversations|kb|messages|attachments|scope-grants|account)/`
+- Path patterns: `apps/web-platform/supabase/migrations/.*\.sql$`, `apps/web-platform/lib/supabase/tenant\.ts`, `apps/web-platform/app/api/(workspace|conversations|kb|messages|attachments|scope-grants|account|services|admin)/`
 - OR content patterns (anchored): `\bis_workspace_member\b`, `\bcurrent_organization_id\b`, `\bworkspace_members\b`, `\bset_current_organization_id\b`, `\badd_workspace_member_attestation\b`
 
 **Severity defaults:** R1, R2, R3, R5, R6 violations → `critical` (block merge); R4 + Known-gaps findings → `info` (do not block).
@@ -151,6 +165,8 @@ Every new SECURITY DEFINER function touching org/workspace data MUST include `SE
 Attestation-writing RPCs MUST verify the caller has `role = 'owner'` on the target workspace at write time. Canonical: `add_workspace_member_attestation` (migration 058) reads `workspace_members` filtered by `(workspace_id, user_id, role = 'owner')` and `RAISE EXCEPTION` if not found — locate via grep, line numbers drift.
 
 The schema does not currently define an `'admin'` role; only `'owner'` and `'member'` exist. If a future migration adds intermediate roles, this check expands to enumerate which roles authorize attestation writes — verify against `workspace_members.role` at review time.
+
+**Check scope equals action scope.** For any role or membership check that gates a tool or action, name the workspace the check reads the role in, then enumerate every action site the gated tools reach and confirm each acts in that SAME workspace id (not a fresh `current_workspace_id` read, and not a per-user resource with no workspace at all). A fail-closed check over the wrong scope is a `critical` finding. **Why:** #12597 — the Owner check read `activeWorkspaceId` while the GitHub resolvers, `kb_share_create` and `workspace_set_autonomous` re-resolved the workspace, and `email_send` is per user, so the check excluded nobody (#12669).
 
 ### Known gaps as of 2026-05-22
 

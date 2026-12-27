@@ -32,8 +32,9 @@ export async function ApiUsageSection({ userId }: ApiUsageSectionProps) {
             API Usage
           </h2>
           <p className="mt-1 text-sm text-soleur-text-secondary">
-            Actual spend on your Anthropic key. No markup, no middle layer —
-            you pay the API directly.
+            Recorded spend on your Anthropic API key from Soleur runs. Soleur
+            adds no markup — Anthropic bills you directly for all usage on your
+            key, including in-flight turns and any late adjustments.
           </p>
         </div>
         <div className="flex flex-col items-end gap-2 text-right">
@@ -89,9 +90,9 @@ function EmptyState() {
         No API calls yet this month.
       </p>
       <p className="max-w-prose text-sm text-soleur-text-secondary">
-        Every conversation you run here bills straight to your Anthropic
-        key. Start one and costs show up in this table the moment the
-        response lands.
+        Conversations you run here bill directly to your Anthropic account.
+        Recorded spend appears here after each completed response; in-flight
+        turns and provider adjustments may settle slightly later.
       </p>
       <NavLink
         href="/dashboard"
@@ -146,21 +147,19 @@ function UsageBody({
       </div>
 
       {/*
-        Copy spec §15 + §15b. Three edits against the shipped string, and no
-        more: `any row` → `any conversation` (a second kind of row now exists
-        on this surface), one new sentence scoping the promise to what the
-        Console CAN confirm, and the `may under-reflect` hedge corrected to
-        `under-report` — the condition is deterministic, and a hedge on the
-        one surface whose positioning is exactness is its own defect.
-        `match to the cent` is untouched, in the same clause and position.
+        OD-08 (#14514, CPO §3.1 & CTO T3): hosted Jikigai provenance footnote.
+        Distinguishes settled SDK token usage for completed turns from in-flight
+        turns, direct Console usage, and late provider adjustments/taxes, while
+        keeping the monthly grouping disclosure and pre-2026-05-12 cache note.
       */}
       <p className="mt-3 text-xs text-soleur-text-muted">
-        Figures come straight from the Anthropic SDK response. Cross-check
-        any conversation in your Anthropic Console under Usage — the numbers
-        will match to the cent. The Console has no workflow dimension, so it
-        can confirm each conversation, not the split. Its monthly total will
-        also differ: this page groups a conversation into the month it
-        STARTED, while the Console groups spend by the day it was incurred.
+        Figures reflect settled token usage returned by the Anthropic SDK for
+        completed turns. Your Anthropic Console and invoice are the billing
+        source of truth — totals here exclude in-flight turns, direct usage
+        outside Soleur, and late provider adjustments or taxes. The Console
+        has no workflow dimension, so it cannot confirm the workflow split,
+        and monthly totals can differ because this page groups a conversation
+        into the month it started while Anthropic groups by day incurred.
         Conversations from before 2026-05-12 under-report cache-read tokens;
         newer ones capture all three input tiers.
       </p>
@@ -318,8 +317,9 @@ function headlineDisplayUnits(totalUsd: number, unitsPerDollar: number): number 
  *
  * Rounding each bucket independently is a real failure on data with no race at
  * all: eight buckets can each round down and leave ~$0.045 of visible
- * discrepancy beneath a "match to the cent" promise. The NUMERIC partition is
- * exact SQL-side (AC1/AC2); this only reconciles what rendering discards.
+ * discrepancy between the rows and the displayed headline. The NUMERIC
+ * partition is exact SQL-side (AC1/AC2); this only reconciles what rendering
+ * discards.
  *
  * Returns integer display units, index-aligned with `values`.
  */
@@ -450,8 +450,8 @@ function WorkflowBreakdown({
     <div className="mt-4">
       <BreakdownHeader />
       <p className="mt-1 text-xs text-soleur-text-secondary">
-        Your spend this month, split by the workflow each conversation started
-        in. Nothing is left out.
+        Your recorded spend this month, split by the workflow each conversation
+        started in.
       </p>
 
       <ul className="mt-3 space-y-2">
@@ -473,9 +473,9 @@ function WorkflowBreakdown({
           //
           // It cannot render its exact figure either: the headline shows $8.12,
           // so the rows must sum to 812 cents, and a row printing $0.0004
-          // alongside $8.12 sums to $8.1204 — breaking "Nothing is left out"
-          // in the other direction. Grain-relative floor keeps the sum exact
-          // AND never shows $0.00 for real spend (plan 3.3.3).
+          // alongside $8.12 sums to $8.1204 — breaking parts-sum-to-whole
+          // reconciliation in the other direction. Grain-relative floor keeps
+          // the sum exact AND never shows $0.00 for real spend (plan 3.3.3).
           const displayLabel =
             units[i] === 0 && b.totalUsd > 0
               ? floorMarker

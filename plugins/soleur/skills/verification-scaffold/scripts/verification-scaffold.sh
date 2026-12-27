@@ -112,13 +112,34 @@ if [[ "$DO_LIST" -eq 0 ]]; then
 fi
 
 # --- --list ---------------------------------------------------------------------
+_path_installed_for_guard() { # _path_installed_for_guard <guard> <rel-path>
+  local g="$1" p="$2" f="$TARGET/$2"
+  if [[ "$p" == ".github/workflows/verification-gates.yml" ]]; then
+    [[ -f "$f" && ! -L "$f" ]] \
+      && grep -qE "^[[:space:]]*# verification-scaffold:begin:${g}([[:space:]#]|$)" "$f"
+  else
+    [[ -e "$f" ]]
+  fi
+}
+
+_guard_is_installed() {
+  local og="$1" p
+  local -a ep=()
+  IFS=';' read -ra ep <<<"$(_guard_field "$og" 8)"
+  for p in "${ep[@]}"; do
+    [[ "$p" == ".claude/settings.json" || "$p" == ".gitleaks.toml" ]] && continue
+    _path_installed_for_guard "$og" "$p" && return 0
+  done
+  return 1
+}
+
 if [[ "$DO_LIST" -eq 1 ]]; then
-  awk -F'\t' '$1 !~ /^#/ && $1 != "name" { printf "%-14s %-4s %-7s emits: %s\n", $1, $9, $3, $8 }' "$GUARDS_TSV"
+  awk -F'\t' '$1 !~ /^#/ && $1 != "name" { printf "%-16s %-4s %-7s emits: %s\n", $1, $9, $3, $8 }' "$GUARDS_TSV"
   if [[ -n "$TARGET" && -d "$TARGET/.git" || -f "$TARGET/.git" ]]; then
     for g in $GUARDS; do
       inst=""
       IFS=';' read -ra ep <<<"$(_guard_field "$g" 8)"
-      for p in "${ep[@]}"; do [[ -e "$TARGET/$p" ]] && { inst="$inst $p"; }; done
+      for p in "${ep[@]}"; do _path_installed_for_guard "$g" "$p" && { inst="$inst $p"; }; done
       [[ -n "$inst" ]] && say "installed:$g →${inst}"
     done
   fi
@@ -189,6 +210,28 @@ backup_settings() {
   SETTINGS_BACKED_UP=1
 }
 
+WORKFLOW="$TARGET/.github/workflows/verification-gates.yml"
+WORKFLOW_BACKED_UP=0
+backup_workflow() {
+  [[ "$WORKFLOW_BACKED_UP" -eq 1 ]] && return 0
+  if [[ -f "$WORKFLOW" ]]; then
+    assert_fixture_dir "$TARGET"
+    cp "$WORKFLOW" "$WORK/verification-gates.yml.bak"
+    WORKFLOW_BACKED_UP=1
+  fi
+}
+
+DIRS_LEDGER="$TARGET/.claude/.verification-scaffold-dirs"
+DIRS_LEDGER_BACKED_UP=0
+backup_dirs_ledger() {
+  [[ "$DIRS_LEDGER_BACKED_UP" -eq 1 ]] && return 0
+  if [[ -f "$DIRS_LEDGER" && ! -L "$DIRS_LEDGER" ]]; then
+    assert_fixture_dir "$TARGET"
+    cp "$DIRS_LEDGER" "$WORK/dirs-ledger.bak"
+    DIRS_LEDGER_BACKED_UP=1
+  fi
+}
+
 CLEANUP_ARMED=0
 _vs_cleanup() {
   local why="${1:-run aborted}"
@@ -201,6 +244,14 @@ _vs_cleanup() {
     if [[ "$SETTINGS_BACKED_UP" -eq 1 ]]; then
       if [[ -f "$WORK/settings.json.bak" ]]; then cp "$WORK/settings.json.bak" "$SETTINGS" && removed="$removed .claude/settings.json(restored)"
       else rm -f -- "$SETTINGS" && removed="$removed .claude/settings.json"; fi
+    fi
+    if [[ "$WORKFLOW_BACKED_UP" -eq 1 && -f "$WORK/verification-gates.yml.bak" ]]; then
+      assert_fixture_dir "$TARGET"
+      cat "$WORK/verification-gates.yml.bak" > "$WORKFLOW" && removed="$removed .github/workflows/verification-gates.yml(restored)"
+    fi
+    if [[ "$DIRS_LEDGER_BACKED_UP" -eq 1 && -f "$WORK/dirs-ledger.bak" ]]; then
+      assert_fixture_dir "$TARGET"
+      cat "$WORK/dirs-ledger.bak" > "$DIRS_LEDGER"
     fi
     # DIRS_LOG is recorded shallowest-first; remove deepest-first via a portable
     # reverse (neither tac nor tail -r exists on both GNU and BSD).
@@ -228,6 +279,7 @@ _vs_cleanup() {
 # sed's replacement layer ate the regex escapes outright (#10759).
 emit_tpl() {
   local tpl="$REF_DIR/$1" out="$TARGET/$2" mode="${3:-0644}"
+  [[ ! -L "$out" ]] || die "refusing to write through symlink: ${out#"$TARGET"/}" 66
   ensure_dir "$(dirname "$out")"
   local content
   content="$(cat "$tpl")"
@@ -262,6 +314,9 @@ emit_guard() {
       emit_tpl "guards/orphan-test-check.sh.template" "scripts/verification/orphan-test-check.sh" 0755
       emit_known_orphans
       ;;
+    pqc-crypto-lint)
+      emit_tpl "guards/pqc-crypto-lint.py.template" "scripts/verification/pqc-crypto-lint.py" 0755
+      ;;
     *) die "no emitter for guard: $g" 64 ;;
   esac
 }
@@ -272,6 +327,7 @@ emit_guard() {
 RUNNER_GLOBS_SEED="scripts/test-all.sh scripts/run-tests* Makefile makefile package.json"
 emit_known_orphans() {
   local out="$TARGET/.github/verification-known-orphans.txt"
+  [[ ! -L "$out" ]] || die "refusing to write through symlink: ${out#"$TARGET"/}" 66
   {
     printf '# verification-known-orphans.txt — seeded by soleur:verification-scaffold.\n'
     printf '# Format: <repo-relative path>.test.sh # <reason>. A suite listed here is\n'
@@ -363,22 +419,132 @@ NODE
   fi
 }
 
-# --- workflow render -----------------------------------------------------------
+# --- workflow render & incremental merge ---------------------------------------
+# Verify an existing verification-gates.yml is scaffold-owned, balanced, has
+# top-level `jobs:` preceding its marker blocks with no trailing column-0 key,
+# and contains none of the selected CI guards yet. Returns 0 if safe to merge.
+workflow_can_merge() {
+  local wf="$1" ci_guards="$2"
+  [[ -f "$wf" && ! -L "$wf" ]] || return 1
+  awk -v selected=" $ci_guards " '
+    { sub(/\r$/, "") }
+    /^jobs:[ \t]*(#.*)?$/ {
+      if (saw_jobs || in_block) exit 1
+      saw_jobs = 1; in_jobs = 1
+      next
+    }
+    /^[ \t]*# verification-scaffold:begin:/ {
+      if (!in_jobs || in_block) exit 1
+      name = $0
+      sub(/^[ \t]*# verification-scaffold:begin:/, "", name)
+      sub(/[ \t#].*$/, "", name)
+      if (name == "") exit 1
+      if (index(selected, " " name " ") > 0) exit 1
+      in_block = 1; open_guard = name; blocks++
+      next
+    }
+    /^[ \t]*# verification-scaffold:end:/ {
+      name = $0
+      sub(/^[ \t]*# verification-scaffold:end:/, "", name)
+      sub(/[ \t#].*$/, "", name)
+      if (!in_block || name != open_guard) exit 1
+      in_block = 0; open_guard = ""; last_end = NR
+      next
+    }
+    {
+      if (saw_jobs && /^[^ \t#]/) {
+        if (in_block) exit 1
+        in_jobs = 0
+        if (last_end > 0) after_end_col0 = 1
+      }
+      if (in_jobs && !in_block && /^  [A-Za-z0-9_-]+:[ \t]*(#.*)?$/) {
+        key = $0
+        sub(/^  /, "", key)
+        sub(/:.*$/, "", key)
+        if (index(selected, " " key " ") > 0) exit 1
+      }
+    }
+    END {
+      if (!saw_jobs || in_block || blocks == 0 || after_end_col0) exit 1
+    }
+  ' "$wf"
+}
+
 # Keep the marker block only for selected ci guards; stamp continue-on-error.
+# Renders atomically via $WORK before touching $out; when $out already exists as
+# a scaffold-owned workflow, backs it up and splices only the newly selected CI
+# job blocks immediately after the last `# verification-scaffold:end:` marker.
 render_workflow() {
   local tpl="$REF_DIR/guards/verification-gates.yml.template" out="$1"
-  local keep_secret=0 keep_orphan=0 g
-  for g in $GUARDS; do
-    case "$g" in secret-scan) keep_secret=1 ;; orphan-test) keep_orphan=1 ;; esac
-  done
-  awk -v ks="$keep_secret" -v ko="$keep_orphan" '
-    /^  # verification-scaffold:begin:secret-scan$/ { skip = (ks ? 0 : 1); if (skip) next }
-    /^  # verification-scaffold:end:secret-scan$/   { if (skip) { skip=0; next } }
-    /^  # verification-scaffold:begin:orphan-test$/ { skip = (ko ? 0 : 1); if (skip) next }
-    /^  # verification-scaffold:end:orphan-test$/   { if (skip) { skip=0; next } }
-    !skip { print }
-  ' "$tpl" | sed -e "s|@CI_CONTINUE_ON_ERROR@|$CI_CONTINUE_ON_ERROR|g" > "$out"
-  record_emit "$out"
+  local stage="$WORK/verification-gates.yml"
+  assert_fixture_dir "$TARGET"
+  [[ ! -L "$out" ]] || die "refusing to write through symlink: ${out#"$TARGET"/}" 66
+  if [[ -f "$out" ]]; then
+    local snippet="$WORK/verification-gates.snippet"
+    awk -v selected=" $GUARDS " -v cie="$CI_CONTINUE_ON_ERROR" '
+      { sub(/\r$/, "") }
+      /^[ \t]*# verification-scaffold:begin:/ {
+        if (in_block) exit 1
+        name = $0
+        sub(/^[ \t]*# verification-scaffold:begin:/, "", name)
+        sub(/[ \t#].*$/, "", name)
+        if (name == "") exit 1
+        in_block = 1; open_guard = name
+        keep = (index(selected, " " name " ") > 0) ? 1 : 0
+        if (keep) { matched++; print }
+        next
+      }
+      /^[ \t]*# verification-scaffold:end:/ {
+        name = $0
+        sub(/^[ \t]*# verification-scaffold:end:/, "", name)
+        sub(/[ \t#].*$/, "", name)
+        if (!in_block || name != open_guard) exit 1
+        if (keep) print
+        in_block = 0; open_guard = ""; keep = 0
+        next
+      }
+      keep { gsub(/@CI_CONTINUE_ON_ERROR@/, cie); print }
+      END { if (in_block || matched == 0) exit 1 }
+    ' "$tpl" > "$snippet" || die "failed to extract workflow job blocks for merge" 69
+    backup_workflow
+    local last_end
+    last_end="$(awk '/^[ \t]*# verification-scaffold:end:/ { n = NR } END { print n + 0 }' "$out")"
+    [[ "$last_end" -gt 0 ]] || die "cannot locate workflow marker anchor for merge" 69
+    VS_SNIPPET="$snippet" awk -v ins="$last_end" '
+      BEGIN { sfile = ENVIRON["VS_SNIPPET"] }
+      { print }
+      NR == ins {
+        while ((getline line < sfile) > 0) print line
+        close(sfile)
+      }
+    ' "$out" > "$stage" || die "failed to merge workflow job blocks" 69
+  else
+    awk -v selected=" $GUARDS " -v cie="$CI_CONTINUE_ON_ERROR" '
+      { sub(/\r$/, "") }
+      /^[ \t]*# verification-scaffold:begin:/ {
+        if (in_block) exit 1
+        name = $0
+        sub(/^[ \t]*# verification-scaffold:begin:/, "", name)
+        sub(/[ \t#].*$/, "", name)
+        if (name == "") exit 1
+        in_block = 1; open_guard = name
+        skip = (index(selected, " " name " ") == 0) ? 1 : 0
+        if (skip) next
+      }
+      /^[ \t]*# verification-scaffold:end:/ {
+        name = $0
+        sub(/^[ \t]*# verification-scaffold:end:/, "", name)
+        sub(/[ \t#].*$/, "", name)
+        if (!in_block || name != open_guard) exit 1
+        in_block = 0; open_guard = ""
+        if (skip) { skip = 0; next }
+      }
+      !skip { gsub(/@CI_CONTINUE_ON_ERROR@/, cie); print }
+      END { if (in_block || skip) exit 1 }
+    ' "$tpl" > "$stage" || die "failed to render workflow template" 69
+    record_emit "$out"
+  fi
+  cat "$stage" > "$out"
 }
 
 # --- default-branch detection (SpecFlow #1) --------------------------------------
@@ -412,15 +578,24 @@ prove_bite() {
   while IFS= read -r f; do
     local rel="${f#"$TARGET"/}"
     mkdir -p "$WT/$(dirname "$rel")"
-    [[ -f "$f" ]] && cp "$f" "$WT/$rel" && [[ "$f" == *.sh ]] && chmod +x "$WT/$rel"
+    if [[ -f "$f" ]]; then
+      cp "$f" "$WT/$rel"
+      if [[ -x "$f" ]]; then chmod +x "$WT/$rel"; fi
+    fi
   done < "$EMITTED_LOG"
+  if [[ "$WORKFLOW_BACKED_UP" -eq 1 && -f "$WORKFLOW" ]]; then
+    assert_fixture_dir "$WT"
+    mkdir -p "$WT/.github/workflows"
+    cat "$WORKFLOW" > "$WT/.github/workflows/verification-gates.yml"
+  fi
 
   for g in $GUARDS; do
     case "$g" in
-      secret-scan)    bite_secret_scan ;;
-      commit-on-main) bite_commit_on_main ;;
-      block-stash)    bite_block_stash ;;
-      orphan-test)    bite_orphan_test ;;
+      secret-scan)     bite_secret_scan ;;
+      commit-on-main)  bite_commit_on_main ;;
+      block-stash)     bite_block_stash ;;
+      orphan-test)     bite_orphan_test ;;
+      pqc-crypto-lint) bite_pqc_crypto_lint ;;
     esac
   done
   git -C "$TARGET" worktree remove --force "$WT" >/dev/null 2>&1 || true
@@ -563,17 +738,88 @@ bite_orphan_test() {
   say "bite-proof orphan-test: pass -> fail(named scratch-bite.test.sh) -> pass"
 }
 
-# --- doc block (append-once, written LAST) -----------------------------------------
+# The body below is the CANONICAL copy of assert_fixture_dir (#7652) — do not reword.
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
+_python39_available() {
+  local pybin
+  pybin="$(command -v python3 2>/dev/null || true)"
+  [[ -n "$pybin" ]] || return 1
+  # On stock macOS without Xcode CLT, /usr/bin/python3 is an interactive stub
+  # that pops a GUI prompt and exits non-zero; skip cleanly before invoking it.
+  if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" && "$pybin" == "/usr/bin/python3" ]]; then
+    xcode-select -p >/dev/null 2>&1 || return 1
+  fi
+  python3 -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1
+}
+
+bite_pqc_crypto_lint() {
+  if ! _python39_available; then
+    say "bite-proof pqc-crypto-lint: SKIP — Python 3.9+ is not available on PATH (the CI job still scans). Install Python 3.9+ to prove this arm locally."
+    return 0
+  fi
+  local check="$WT/scripts/verification/pqc-crypto-lint.py"
+  local fx="$BITE_DIR/fx-pqc" out rc
+  assert_fixture_dir "$fx"
+  mkdir -p "$fx"
+  # pass: clean hermetic fixture (pre-existing repo debt never blocks advisory install)
+  printf 'const tlsOpts = { minVersion: "TLSv1.2", ecdhCurve: "auto" };\n' > "$fx/app.js"
+  rc=0; out="$(python3 -I "$check" --repo-root "$fx" --strict 2>&1)" || rc=$?
+  if [[ "$rc" -ne 0 ]] || ! grep -qF 'files=1' <<<"$out"; then
+    bite_fail 71 pqc-crypto-lint "clean fixture did not pass with files=1 (rc=$rc): $out"
+  fi
+  # fail: injected TLS 1.2 cap footgun
+  printf 'const tlsOpts = { maxVersion: "TLSv1.2" };\n' > "$fx/scratch-pqc-bite.js"
+  rc=0; out="$(python3 -I "$check" --repo-root "$fx" --strict 2>&1)" || rc=$?
+  if [[ "$rc" -ne 1 ]] || ! grep -qF 'scratch-pqc-bite.js' <<<"$out" || ! grep -qF 'tls13-cap' <<<"$out"; then
+    bite_fail 72 pqc-crypto-lint "injected footgun did not fail under --strict (rc=$rc): $out"
+  fi
+  # stamped default mode contract check (advisory -> exit 0 ADVISORY; enforce -> exit 1 FAIL)
+  local want_rc=0 want_verdict="verdict=ADVISORY"
+  if [[ "$MODE" == "enforce" ]]; then want_rc=1; want_verdict="verdict=FAIL"; fi
+  rc=0; out="$(python3 -I "$check" --repo-root "$fx" 2>&1)" || rc=$?
+  if [[ "$rc" -ne "$want_rc" ]] || ! grep -qF "$want_verdict" <<<"$out" || ! grep -qF 'scratch-pqc-bite.js' <<<"$out"; then
+    bite_fail 72 pqc-crypto-lint "$MODE default did not exit $want_rc with $want_verdict (rc=$rc): $out"
+  fi
+  # pass again: revert injected footgun
+  rm -f -- "$fx/scratch-pqc-bite.js"
+  rc=0; out="$(python3 -I "$check" --repo-root "$fx" --strict 2>&1)" || rc=$?
+  if [[ "$rc" -ne 0 ]] || ! grep -qF 'files=1' <<<"$out"; then
+    bite_fail 73 pqc-crypto-lint "did not return to green after probe revert (rc=$rc): $out"
+  fi
+  say "bite-proof pqc-crypto-lint: pass -> fail($MODE) -> pass"
+}
+
+# --- doc block (append-once or in-place marker refresh, written LAST) --------------
 emit_doc() {
-  local guard_list="${GUARDS// /, }" guard_rows="" g surfaces artifacts decides
-  for g in $GUARDS; do
+  local doc_guards="" g surfaces artifacts decides
+  for g in $(v1_guards); do
+    case " $GUARDS " in
+      *" $g "*) doc_guards="$doc_guards $g" ;;
+      *) _guard_is_installed "$g" && doc_guards="$doc_guards $g" ;;
+    esac
+  done
+  doc_guards="${doc_guards# }"
+  [[ -n "$doc_guards" ]] || doc_guards="$GUARDS"
+  local guard_list="${doc_guards// /, }" guard_rows=""
+  for g in $doc_guards; do
     surfaces="$(_guard_field "$g" 3)"
     artifacts="$(printf '%s' "$(_guard_field "$g" 8)" | tr ';' ' ')"
     case "$g" in
       secret-scan)    decides="secret-shaped strings staged for commit" ;;
       commit-on-main) decides="commits on the default branch(es): $DEFAULT_BRANCHES" ;;
-      block-stash)    decides="every git stash except list/show" ;;
-      orphan-test)    decides="tracked *.test.sh named by no runner surface" ;;
+      block-stash)     decides="every git stash except list/show" ;;
+      orphan-test)     decides="tracked *.test.sh named by no runner surface" ;;
+      pqc-crypto-lint) decides="classical-only TLS/SSH KEX, TLS <=1.2 caps, weak symmetric/MD5/SHA-1 auth, and classical age1/unversioned key wraps" ;;
     esac
     guard_rows="$guard_rows| \`$g\` ($surfaces) | \`$artifacts\` | $decides |"$'\n'
   done
@@ -583,7 +829,40 @@ emit_doc() {
       -e "s|@DATE@|$(date -u +%Y-%m-%d)|g" \
       -e "/@GUARD_TABLE@/r $WORK/doc-rows" -e "/@GUARD_TABLE@/d" \
       "$REF_DIR/verification-readme.template")"
-  local doc="$TARGET/VERIFICATION.md"
+  local doc="" update_in_place=0 cand
+  for cand in "$TARGET/VERIFICATION.md" "$TARGET/README.md"; do
+    if [[ -f "$cand" && ! -L "$cand" ]] \
+       && grep -qF 'verification-scaffold:readme:start' "$cand" 2>/dev/null; then
+      if grep -qF 'verification-scaffold:readme:end' "$cand" 2>/dev/null; then
+        doc="$cand"
+        update_in_place=1
+        break
+      else
+        warn "leaving ${cand#"$TARGET"/} untouched (missing verification-scaffold:readme:end marker)"
+        return 0
+      fi
+    fi
+  done
+  if [[ "$update_in_place" -eq 1 ]]; then
+    assert_fixture_dir "$TARGET"
+    printf '%s\n' "$content" > "$WORK/doc-block"
+    VS_DOC_BLOCK="$WORK/doc-block" awk '
+      BEGIN { bfile = ENVIRON["VS_DOC_BLOCK"] }
+      /verification-scaffold:readme:start/ && !replaced {
+        replaced = 1
+        while ((getline line < bfile) > 0) print line
+        close(bfile)
+        if (!/verification-scaffold:readme:end/) in_block = 1
+        next
+      }
+      /verification-scaffold:readme:end/ && in_block { in_block = 0; next }
+      !in_block { print }
+      END { if (!replaced || in_block) exit 1 }
+    ' "$doc" > "$WORK/doc-updated" && cp "$WORK/doc-updated" "$doc" \
+      || warn "could not refresh the doc block in ${doc#"$TARGET"/} (missing or inverted markers)"
+    return 0
+  fi
+  doc="$TARGET/VERIFICATION.md"
   [[ -e "$doc" || -L "$doc" ]] && doc="$TARGET/README.md"
   [[ -L "$doc" ]] && { warn "refusing to append through a symlink: ${doc#"$TARGET"/}"; return 0; }
   if grep -qF 'verification-scaffold:readme:start' "$doc" 2>/dev/null; then
@@ -605,26 +884,49 @@ if [[ -n "$UNINSTALL" ]]; then
     f="$TARGET/$p"
     case "$p" in
       .github/workflows/verification-gates.yml)
-        # Shared artifact: strip only this guard's job block; delete only when no
-        # other selected-capable ci guard remains installed.
-        other_ci=0
-        for og in $(v1_guards); do
-          [[ "$og" == "$g" ]] && continue
-          case "$(_guard_field "$og" 3)" in *ci*)
-            IFS=';' read -ra op <<<"$(_guard_field "$og" 8)"
-            for q in "${op[@]}"; do [[ "$q" == "scripts/verification/orphan-test-check.sh" || "$q" == ".claude/hooks/secret-scan.sh" ]] && [[ -e "$TARGET/$q" ]] && other_ci=1; done
-          esac
-        done
-        if [[ -f "$f" ]]; then
+        # Shared artifact: inspect workflow markers directly via one POSIX awk
+        # pass matching render_workflow's grammar (fail-closed on missing/inverted
+        # end marker or symlinks; never leaves an empty `jobs:` workflow).
+        if [[ -f "$f" && ! -L "$f" ]] && grep -qE "^[[:space:]]*# verification-scaffold:begin:${g}([[:space:]#]|$)" "$f"; then
+          other_ci=0
+          for og in $(v1_guards); do
+            [[ "$og" == "$g" ]] && continue
+            if grep -qE "^[[:space:]]*# verification-scaffold:begin:${og}([[:space:]#]|$)" "$f"; then
+              other_ci=1
+              break
+            fi
+          done
           if [[ "$other_ci" -eq 0 ]]; then
             rm -f -- "$f"; removed="$removed $p"
-          elif grep -qF "# verification-scaffold:begin:$g" "$f"; then
-            sed "/# verification-scaffold:begin:$g/,/# verification-scaffold:end:$g/d" "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+          elif awk -v target="$g" '
+            { line = $0; sub(/\r$/, "", line) }
+            line ~ /^[ \t]*# verification-scaffold:begin:/ {
+              name = line
+              sub(/^[ \t]*# verification-scaffold:begin:/, "", name)
+              sub(/[ \t#].*$/, "", name)
+              if (name == target) {
+                if (in_block) exit 1
+                in_block = 1; saw_begin = 1; next
+              }
+            }
+            line ~ /^[ \t]*# verification-scaffold:end:/ {
+              name = line
+              sub(/^[ \t]*# verification-scaffold:end:/, "", name)
+              sub(/[ \t#].*$/, "", name)
+              if (name == target) {
+                if (!in_block) exit 1
+                in_block = 0; next
+              }
+            }
+            !in_block { print }
+            END { if (!saw_begin || in_block) exit 1 }
+          ' "$f" > "$WORK/wfstrip"; then
+            mv "$WORK/wfstrip" "$f"
             removed="$removed $p($g-job-stripped)"
+          else
+            rm -f -- "$WORK/wfstrip"
+            warn "leaving $p untouched (missing or unbalanced # verification-scaffold:end:$g marker)"
           fi
-          # other_ci=1 with no begin:$g marker: this guard's job block was never
-          # emitted (subset install) — the shared file stays byte-identical and
-          # nothing is reported (#10759 phantom-job-strip).
         fi ;;
       .gitleaks.toml)
         if [[ -f "$f" ]]; then
@@ -650,7 +952,7 @@ if [[ -n "$UNINSTALL" ]]; then
   left=""
   for og in $(v1_guards); do
     IFS=';' read -ra ep <<<"$(_guard_field "$og" 8)"
-    for p in "${ep[@]}"; do [[ -e "$TARGET/$p" ]] && left=1; done
+    for p in "${ep[@]}"; do _path_installed_for_guard "$og" "$p" && left=1; done
   done
   [[ -z "$left" ]] && rm -f -- "$TARGET/.claude/.verification-scaffold-dirs" \
     && rmdir "$TARGET/.claude" 2>/dev/null || true
@@ -674,7 +976,7 @@ if [[ -n "$UNINSTALL" ]]; then
     for og in $(v1_guards); do
       inst=""
       IFS=';' read -ra ep <<<"$(_guard_field "$og" 8)"
-      for p in "${ep[@]}"; do [[ -e "$TARGET/$p" ]] && inst="$inst $p"; done
+      for p in "${ep[@]}"; do _path_installed_for_guard "$og" "$p" && inst="$inst $p"; done
       [[ -n "$inst" ]] && say "installed:$og →${inst}"
     done
     exit 0
@@ -706,6 +1008,14 @@ fi
 
 # Refuse-if-exists over every emit path (deduped), BEFORE anything is written.
 # .claude/settings.json is merged, never refused. Doc files are append-once.
+# An existing scaffold-owned .github/workflows/verification-gates.yml is merged
+# incrementally when none of the selected CI guards are already present.
+ci_selected=""
+for g in $GUARDS; do
+  case "$(_guard_field "$g" 3)" in *ci*) ci_selected="$ci_selected $g" ;; esac
+done
+ci_selected="${ci_selected# }"
+workflow_will_merge=0
 collide="" seen=""
 for g in $GUARDS; do
   IFS=';' read -ra ep <<<"$(_guard_field "$g" 8)"
@@ -713,7 +1023,15 @@ for g in $GUARDS; do
     [[ "$p" == ".claude/settings.json" ]] && continue
     case " $seen " in *" $p "*) continue ;; esac
     seen="$seen $p"
-    [[ -e "$TARGET/$p" ]] && collide="$collide $p"
+    if [[ "$p" == ".github/workflows/verification-gates.yml" && ( -e "$TARGET/$p" || -L "$TARGET/$p" ) ]]; then
+      if workflow_can_merge "$TARGET/$p" "$ci_selected"; then
+        workflow_will_merge=1
+      else
+        collide="$collide $p"
+      fi
+    elif [[ -e "$TARGET/$p" || -L "$TARGET/$p" ]]; then
+      collide="$collide $p"
+    fi
   done
 done
 [[ -n "$collide" ]] && die "refuse-if-exists:${collide} already present (no --force). Remove or --uninstall the owning guard first." 66
@@ -723,7 +1041,13 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   for g in $GUARDS; do
     say "  [$g]"
     IFS=';' read -ra ep <<<"$(_guard_field "$g" 8)"
-    for p in "${ep[@]}"; do say "    $p"; done
+    for p in "${ep[@]}"; do
+      if [[ "$p" == ".github/workflows/verification-gates.yml" && "$workflow_will_merge" -eq 1 ]]; then
+        say "    $p (merge job block into existing scaffold-owned workflow)"
+      else
+        say "    $p"
+      fi
+    done
   done
   if [[ "$need_merge" -eq 1 ]]; then
     say "  merge .claude/settings.json (PreToolUse Bash):"
@@ -760,11 +1084,21 @@ if [[ "$need_workflow" -eq 1 ]]; then
 fi
 
 # Persist the created-dir ledger so --uninstall can honor "removed only if the
-# run created them AND they're empty" (SpecFlow #3).
+# run created them AND they're empty" (SpecFlow #3). On incremental runs, back
+# up and merge new dirs without overwriting or marking the existing ledger for
+# rollback deletion.
 if [[ -s "$DIRS_LOG" ]]; then
   ensure_dir "$TARGET/.claude"
-  cp "$DIRS_LOG" "$TARGET/.claude/.verification-scaffold-dirs"
-  record_emit "$TARGET/.claude/.verification-scaffold-dirs"
+  if [[ -f "$DIRS_LEDGER" && ! -L "$DIRS_LEDGER" ]]; then
+    backup_dirs_ledger
+    assert_fixture_dir "$TARGET"
+    awk '!seen[$0]++' "$DIRS_LEDGER" "$DIRS_LOG" > "$WORK/dirs-merged" \
+      && cp "$WORK/dirs-merged" "$DIRS_LEDGER"
+  else
+    [[ ! -L "$DIRS_LEDGER" ]] || die "refusing to write through symlink: .claude/.verification-scaffold-dirs" 66
+    cp "$DIRS_LOG" "$DIRS_LEDGER"
+    record_emit "$DIRS_LEDGER"
+  fi
 fi
 
 # Bite-proof, then prose. A repo with no commits cannot host a detached worktree

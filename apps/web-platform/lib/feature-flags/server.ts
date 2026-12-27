@@ -8,7 +8,13 @@ import { mirrorWarnWithDebounce } from "@/server/observability";
 import { LRUCache } from "./lru-cache";
 
 const DEFAULT_FLAGSMITH_API_URL = "https://edge.api.flagsmith.com/api/v1/";
-const REQUEST_TIMEOUT_SECONDS = 0.2; // 200ms ceiling — never block request path on Flagsmith.
+// 200 ms PER ATTEMPT, not a ceiling: the client passes no `retries`, so flagsmith-nodejs keeps its default of 3 retries
+// 1 s apart, and one uncached read can take about 3.8 s in the worst case (measured, review perf P2-1). Callers on a request
+// path overlap the read with their other work (CTO R3) rather than await it alone, but only the slowest other leg hides it: a
+// retry beyond that leg still adds about 1.1 s per timed-out attempt, up to about 3.7 s (accepted residual, CTO R3). The
+// retries stay (a single 200 ms timeout would otherwise pin every runtime flag of the segment to its env mirror for
+// CACHE_TTL_MS).
+const REQUEST_TIMEOUT_SECONDS = 0.2;
 const CACHE_TTL_MS = 30_000;
 
 // INVARIANT (enforced by soleur:flag-set-role in PR #2): every FLAG_* env var
@@ -83,6 +89,11 @@ const RUNTIME_FLAGS = {
   // registry capability, authorization, and qualification checks. Keep the
   // env mirror default-off because it is role-blind during a Flagsmith outage.
   "codex-engine": "FLAG_CODEX_ENGINE",
+  // feat-cloud-harness-sandbox-eligibility (ADR-349) — gates OpenCode rollout
+  // independently of registry capability, authorization, and qualification
+  // checks. Keep the env mirror default-off because it is role-blind during
+  // a Flagsmith outage. Fail-closed: FLAG_OPENCODE_ENGINE=0 mirror.
+  "opencode-engine": "FLAG_OPENCODE_ENGINE",
   // #4671 / ADR-287 — heuristic injection scan + annotation of WebFetch results
   // (apps/web-platform/server/untrusted-content.ts). Annotate-only; prd default OFF
   // until the observe window. Read ONLY through `isUntrustedContentClassifyEnabled`.
@@ -112,21 +123,43 @@ const RUNTIME_FLAGS = {
   // production write that waits for a green deploy SDK Bash smoke (tracker #10548). Fail-closed:
   // FLAG_AGENT_SANDBOX_UNIX_DENY=0 mirror.
   "agent-sandbox-unix-deny": "FLAG_AGENT_SANDBOX_UNIX_DENY",
-  // #8211 T2 build 1 — quiet-window kill-switch. ON refuses NEW agent sessions
-  // on every web host with a maintenance message (server/quiet-window.ts); a
-  // session already running is never touched. Default OFF, and ABSENT (no
-  // Flagsmith feature, no env mirror) means sessions are allowed. Global, never
-  // per-org: read ONLY through `isNewAgentSessionsPaused` with the anonymous
-  // identity so a segment override cannot split the fleet. The owner creates the
-  // Flagsmith feature (flag-create --flagsmith-only) and mirrors Doppler; the
-  // code ships dark. Fail-OPEN on a Flagsmith outage: FLAG_NEW_SESSIONS_PAUSED=0
-  // mirror, so the live read-back line (new_sessions_paused=) is the proof.
+  // #8211 / Vehicle #3 (Ref #14081) — quiet-window kill-switch. ON refuses NEW agent
+  // sessions on every web host with a maintenance message (server/quiet-window.ts); a
+  // session already running is never touched. Global, never per-org: read ONLY through
+  // `readNewAgentSessionsPausedDetailed` with the anonymous identity so a segment override
+  // cannot split the fleet. Fail-CLOSED: only an authoritative Flagsmith `paused: false`
+  // admits new sessions; missing client (`no-client`), env-mirror fallback (`fallback`),
+  // expired-cache fallback (`stale`), or read error (`error`) return `status: "unknown"`,
+  // which `newAgentSessionsRefused` refuses. FLAG_NEW_SESSIONS_PAUSED=0 mirror stays
+  // registered for `getFeatureFlags` / `flag-set-role` parity.
   "new-sessions-paused": "FLAG_NEW_SESSIONS_PAUSED",
+  // #13364 (CTO B-7) — emergency stop for the per-host workspace-tree erasure reconciler
+  // (server/workspace-tree-erasure-reconciler.ts). Read every tick with the anonymous identity (fleet-wide,
+  // never per-org; 30 s cache). Default OFF = the reconciler runs (on at merge); absent means OFF. ON makes
+  // every tick reap, mark and finalize nothing and log paused=1, without a redeploy; the host heartbeat and the
+  // read-only age read still run, so a stuck pause is caught by the 20d escalation (R3-2). While ON the L1
+  // disclosure (DPD 10.3(k)) is untrue. FLAG_WORKSPACE_TREE_ERASURE_RECONCILER_PAUSED=0 mirror.
+  "workspace-tree-erasure-reconciler-paused": "FLAG_WORKSPACE_TREE_ERASURE_RECONCILER_PAUSED",
   // #4672 / ADR-309 — durable action-bound approval requests (gated platform tools held as rows a user decides).
   // Dark by default; read ONLY through server/approval/flag.ts (`isApprovalQueueEnabled`), evaluated once per gate
   // per workspace identity so a cohort can be targeted by a per-workspace segment override. Fail-closed:
   // FLAG_APPROVAL_QUEUE=0 mirror; absent means OFF. Creating and flipping it is an operator step (flag-create).
   "approval-queue": "FLAG_APPROVAL_QUEUE",
+  // #11637 / ADR-311 — credential broker (vend a scoped GitHub credential after a consumed approval). Dark: nothing
+  // in PR-1 calls the vend. Read to authorize a vend ONLY through server/credential-broker/flag.ts
+  // (`resolveCredentialBrokerFlag`, over `readCredentialBrokerFlagDetailed`), with a per-workspace identity; the bulk
+  // snapshot of `getFeatureFlags` also carries its value. Fail-closed: only a Flagsmith `true` (read or cached within
+  // CACHE_TTL_MS) turns it on; an env-mirror answer (Flagsmith failed) or a missing Flagsmith client never does, so
+  // FLAG_CREDENTIAL_BROKER can never turn the broker on. It can only refuse: at cold dispatch, a read that fell back or
+  // failed while the mirror reads 1 (`credentialBrokerEnvMirrorOn`) refuses the session's GitHub credential (CTO R1).
+  // Creating the Flagsmith feature is an operator action.
+  "credential-broker": "FLAG_CREDENTIAL_BROKER",
+  // #13311 / ADR-337 Stage 3 — hosted in-process hybrid knowledge-base semantic search
+  // (node:sqlite FTS5 + quantized Xenova/all-MiniLM-L6-v2 ONNX RRF) for /api/kb/search and
+  // hosted Command Center Concierge (kb_semantic_search MCP tool). Enabled by default for
+  // role-dev and role-prd since 2026-12-08 with FLAG_KB_SEMANTIC_SEARCH=1 fallback mirror;
+  // flag remains available as an operational kill switch. Evaluated with active-workspace organizationId.
+  "kb-semantic-search": "FLAG_KB_SEMANTIC_SEARCH",
 } as const;
 
 export type EnvFlagName = keyof typeof ENV_FLAGS;
@@ -167,7 +200,22 @@ export function getFlag(name: EnvFlagName): boolean {
   return envIsOn(ENV_FLAGS[name]);
 }
 
+/**
+ * #11637 (review R-C, CTO R1): the credential-broker flag's env mirror reads on, by this module's own name mapping and parse.
+ * Never an authority to turn the broker on (`readCredentialBrokerFlagDetailed`); server/credential-broker/flag.ts consults it
+ * only after an unreadable read, and only to refuse.
+ */
+export function credentialBrokerEnvMirrorOn(): boolean {
+  return envIsOn(RUNTIME_FLAGS["credential-broker"]);
+}
+
 let _client: Flagsmith | null = null;
+
+/** #11637 CTO R2: whether a Flagsmith client is configured (`FLAGSMITH_ENVIRONMENT_KEY` set). Reports nothing. */
+export function flagsmithClientConfigured(): boolean {
+  return client() !== null;
+}
+
 function client(): Flagsmith | null {
   if (_client) return _client;
   const key = process.env.FLAGSMITH_ENVIRONMENT_KEY;
@@ -184,11 +232,16 @@ function client(): Flagsmith | null {
 type RuntimeSnapshot = Record<RuntimeFlagName, boolean>;
 
 const CACHE_MAX_ENTRIES = parseInt(process.env.FLAGSMITH_CACHE_MAX_ENTRIES || "1000");
+// Shorter negative-cache TTL for fallback snapshots (5s vs 30s CACHE_TTL_MS):
+// stays 100% fail-closed per CTO Fork T1 while recovering quickly after a brief
+// Flagsmith edge blip without hammering Flagsmith on every request.
+const FALLBACK_CACHE_TTL_MS = 5_000;
 let _roleCache = new LRUCache<string, RuntimeSnapshot>(CACHE_MAX_ENTRIES, CACHE_TTL_MS);
+const _inFlightSnapshots = new Map<string, Promise<RuntimeSnapshot>>();
 
 // Snapshots built from the env mirror because the Flagsmith fetch failed. A WeakSet, not a
-// field, so the snapshot shape every consumer reads is unchanged. `isNewAgentSessionsPaused`
-// uses it to tell "Flagsmith said off" from "Flagsmith did not answer".
+// field, so the snapshot shape every consumer reads is unchanged. `readNewAgentSessionsPausedDetailed`
+// uses it to tell "Flagsmith answered authoritatively" from "Flagsmith did not answer".
 const _fallbackSnapshots = new WeakSet<RuntimeSnapshot>();
 
 function runtimeEnvFallback(): RuntimeSnapshot {
@@ -242,9 +295,23 @@ async function getRuntimeSnapshot(role: Role, orgId: string | null): Promise<Run
   const cacheKey = `${role}:${orgId ?? "__anon__"}`;
   const hit = _roleCache.get(cacheKey);
   if (hit) return hit;
-  const flags = (await fetchRuntimeFlagsFromFlagsmith(role, orgId)) ?? runtimeEnvFallback();
-  _roleCache.set(cacheKey, flags);
-  return flags;
+  // Single-flight coalescing: concurrent callers on cache expiry share one
+  // Flagsmith fetch so bursts cannot stampede Flagsmith or let an older timed-out
+  // fallback overwrite a fresher authoritative entry.
+  const pending = _inFlightSnapshots.get(cacheKey);
+  if (pending) return pending;
+  const fetchPromise = (async () => {
+    const fetched = await fetchRuntimeFlagsFromFlagsmith(role, orgId);
+    const flags = fetched ?? runtimeEnvFallback();
+    _roleCache.set(cacheKey, flags, fetched ? CACHE_TTL_MS : FALLBACK_CACHE_TTL_MS);
+    return flags;
+  })().finally(() => {
+    if (_inFlightSnapshots.get(cacheKey) === fetchPromise) {
+      _inFlightSnapshots.delete(cacheKey);
+    }
+  });
+  _inFlightSnapshots.set(cacheKey, fetchPromise);
+  return fetchPromise;
 }
 
 export async function getRuntimeFlag(
@@ -284,6 +351,7 @@ export async function isByokDelegationsEnabled(orgId: string | null | undefined,
 const ENGINE_ROLLOUT_FLAGS: Readonly<Record<string, RuntimeFlagName | null>> = {
   "claude-code": null,
   codex: "codex-engine",
+  opencode: "opencode-engine",
 };
 
 export async function isEngineRolloutEnabled(
@@ -312,6 +380,10 @@ export async function isCodexEngineEnabled(
   return isEngineRolloutEnabled("codex", orgId, identity);
 }
 
+// #14182: `isOpencodeEngineEnabled` deleted — zero callers (grep-proven);
+// the opencode cohort gate is the route resolver + factory `enabled` opt in
+// opencode-web-runtime.ts. Reintroduce with a real caller when dispatch wires.
+
 /**
  * feat-debug-mode-stream — availability of the harness instruction stream for
  * `identity`. Open to ALL roles during beta so users can capture and send
@@ -330,7 +402,10 @@ export async function isDebugModeAvailable(identity: Identity): Promise<boolean>
   return getRuntimeFlag("debug-mode", identity);
 }
 
-/** #4671 / ADR-287 — classify + annotate WebFetch results. Resolve with the session's REAL identity. */
+/**
+ * #4671 / ADR-287 — classify + annotate WebFetch results. Resolve with the session's REAL identity. The same flag also
+ * gates the static `gh` Bash framing note (#11076, ADR-287 addendum 2026-11-08): turning the scorer off removes that note too.
+ */
 export async function isUntrustedContentClassifyEnabled(identity: Identity): Promise<boolean> {
   return getRuntimeFlag("untrusted-content-classify", identity);
 }
@@ -343,6 +418,11 @@ export async function isUntrustedContentWrapEnabled(identity: Identity): Promise
 /** #10455 (a) — AF_UNIX-deny seccomp artifact for no-egress sessions. Global flag: resolve with the anonymous identity. */
 export async function isAgentSandboxUnixDenyEnabled(identity: Identity = ANON_IDENTITY): Promise<boolean> {
   return getRuntimeFlag("agent-sandbox-unix-deny", identity);
+}
+
+/** #13311 / ADR-337 Stage 3 — hosted hybrid KB semantic search (/api/kb/search + Command Center Concierge). */
+export async function isKbSemanticSearchEnabled(identity: Identity): Promise<boolean> {
+  return getRuntimeFlag("kb-semantic-search", identity);
 }
 
 /**
@@ -377,38 +457,104 @@ export async function readAgentSandboxUnixDenyDetailed(
 }
 
 /**
- * #8211 T2 build 1 — the quiet-window kill-switch. Global by construction: the
- * anonymous identity means the same answer on every host and for every user, and
- * an absent feature reads `false` (the SDK reports an unknown feature disabled),
- * so the default is "sessions allowed". The 30 s snapshot cache bounds how long
- * a flip takes to reach a host.
+ * #11637 — the credential-broker flag read, plus whether Flagsmith ANSWERED. Same shape as
+ * `readAgentSandboxUnixDenyDetailed`: `fellBack` is also true when no Flagsmith client is configured, because the env
+ * mirror is never an authority for the broker. Called ONLY by server/credential-broker/flag.ts, which treats any
+ * `fellBack: true` answer as off.
  */
-export async function isNewAgentSessionsPaused(): Promise<boolean> {
-  const snap = await getRuntimeSnapshot(ANON_IDENTITY.role, ANON_IDENTITY.orgId);
-  const now = Date.now();
-  if (!_fallbackSnapshots.has(snap)) {
-    // Flagsmith answered: this is the authoritative value, remember it.
-    _pausedLastKnown = { value: snap["new-sessions-paused"], at: now };
-    return snap["new-sessions-paused"];
-  }
-  // Flagsmith did not answer (a 200 ms timeout is routine, not rare). The env-mirror snapshot is
-  // cached for the full TTL, so trusting it would re-open the gate for 30 s on one slow response in
-  // the middle of the flip window. Hold the last value Flagsmith gave, for a bounded time, and let
-  // the mirror turn the gate ON (never off): the mirror is set to 1 by flip.sh when the owner flips on.
-  const mirrorOn = snap["new-sessions-paused"];
-  if (_pausedLastKnown && now - _pausedLastKnown.at <= PAUSED_STALE_MAX_MS) {
-    return _pausedLastKnown.value || mirrorOn;
-  }
-  return mirrorOn;
+export async function readCredentialBrokerFlagDetailed(
+  identity: Identity,
+): Promise<{ value: boolean; fellBack: boolean }> {
+  const r = await readRuntimeFlagDetailed("credential-broker", identity);
+  return client() === null ? { value: r.value, fellBack: true } : r;
 }
 
-/** How long a last-known value of the kill-switch outlives a failing Flagsmith (10 min). */
-const PAUSED_STALE_MAX_MS = 10 * 60_000;
-let _pausedLastKnown: { value: boolean; at: number } | null = null;
+/** Reason `readNewAgentSessionsPausedDetailed` could not produce an authoritative Flagsmith answer. */
+export type NewAgentSessionsPausedUnknownReason =
+  | "no-client"
+  | "fallback"
+  | "stale"
+  | "error";
+
+/** Discriminated quiet-window pause flag read (Vehicle #3, Ref #14081). */
+export type NewAgentSessionsPausedRead =
+  | { readonly status: "authoritative"; readonly paused: boolean }
+  | { readonly status: "unknown"; readonly reason: NewAgentSessionsPausedUnknownReason };
+
+let _hadAuthoritativePausedRead = false;
+
+/**
+ * #8211 / Vehicle #3 (`web1-freeze-admission-prerequisite`, Ref #14081) —
+ * discriminated fail-closed read of the global quiet-window kill-switch
+ * (`new-sessions-paused`, anonymous `role:prd` identity).
+ *
+ * Mirrors `readCredentialBrokerFlagDetailed` / `readAgentSandboxUnixDenyDetailed`:
+ *   - `no-client`: `FLAGSMITH_ENVIRONMENT_KEY` is not configured (env mirror never authorizes).
+ *   - `authoritative`: Flagsmith answered within `CACHE_TTL_MS` (30 s).
+ *   - `fallback`: cold-start Flagsmith failure (no prior authoritative read in this process).
+ *   - `stale`: Flagsmith failed after a prior authoritative read expired out of the 30 s cache.
+ *   - `error`: unexpected throw during client setup or snapshot evaluation.
+ *
+ * No 10-minute stale hold and no env-mirror fail-open bypass.
+ */
+export async function readNewAgentSessionsPausedDetailed(): Promise<NewAgentSessionsPausedRead> {
+  try {
+    if (client() === null) {
+      return { status: "unknown", reason: "no-client" };
+    }
+    const snap = await getRuntimeSnapshot(ANON_IDENTITY.role, ANON_IDENTITY.orgId);
+    if (!_fallbackSnapshots.has(snap)) {
+      _hadAuthoritativePausedRead = true;
+      return {
+        status: "authoritative",
+        paused: snap["new-sessions-paused"] === true,
+      };
+    }
+    return {
+      status: "unknown",
+      reason: _hadAuthoritativePausedRead ? "stale" : "fallback",
+    };
+  } catch (err) {
+    mirrorWarnWithDebounce(
+      err,
+      {
+        feature: "feature-flags",
+        op: "readNewAgentSessionsPausedDetailed",
+        extra: { role: ANON_IDENTITY.role, orgId: ANON_IDENTITY.orgId },
+      },
+      `${ANON_IDENTITY.role}:__anon__:new-sessions-paused`,
+      "flagsmith:new-sessions-paused-error",
+    );
+    return { status: "unknown", reason: "error" };
+  }
+}
 
 export function __resetFeatureFlagsForTests(): void {
   _client = null;
-  _pausedLastKnown = null;
+  _hadAuthoritativePausedRead = false;
+  _inFlightSnapshots.clear();
   const maxEntries = parseInt(process.env.FLAGSMITH_CACHE_MAX_ENTRIES || "1000");
   _roleCache = new LRUCache<string, RuntimeSnapshot>(maxEntries, CACHE_TTL_MS);
+}
+
+const OPENCODE_OPENROUTER_BYOK_ENV_VAR = "FLAG_OPENCODE_OPENROUTER_BYOK" as const;
+
+/**
+ * #14404 Stage-2 PR C (W16): fail-closed, org-scoped rollout gate for OpenRouter
+ * customer-BYOK hosted OpenCode enablement. Default OFF (returns false unless
+ * orgId is provided, FLAG_OPENCODE_OPENROUTER_BYOK=1 is armed, Flagsmith answered
+ * authoritatively without falling back, and opencode-engine is enabled for that org).
+ */
+export async function isOpencodeOpenRouterByokEnabled(
+  orgId: string | null = null,
+  identity: Omit<Identity, "orgId"> = ANON_IDENTITY,
+): Promise<boolean> {
+  if (!orgId || !envIsOn(OPENCODE_OPENROUTER_BYOK_ENV_VAR)) {
+    return false;
+  }
+  const snap = await getRuntimeSnapshot(identity.role, orgId);
+  if (_fallbackSnapshots.has(snap)) {
+    return false;
+  }
+  return snap["opencode-engine"] === true;
 }

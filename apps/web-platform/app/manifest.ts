@@ -5,7 +5,7 @@ export default function manifest(): MetadataRoute.Manifest {
     name: "Soleur Dashboard",
     short_name: "Soleur",
     description:
-      "Your Soleur dashboard — manage subscriptions, review agent output, and configure your AI organization.",
+      "Your Soleur dashboard — review engineering output, approve changes, and manage your AI Engineering Department.",
     // Launch straight into the dashboard, but keep the navigation scope at the
     // origin root: session-expiry bounces to /login (outside /dashboard) must
     // stay INSIDE the installed app window rather than ejecting to the system

@@ -207,8 +207,10 @@ export interface CronDedupSkipMarker {
   // as "none matched". `date` + the cron name already locate the issue by search.
   /**
    * 1 when the dated digest is committed on the default branch. This is ALSO
-   * the dedup decision: 1 => the run short-circuited, 0 => it fell through to
-   * spawn (the recovery path).
+   * the same-day dedup decision: 1 => the run short-circuited, 0 => it fell
+   * through to downstream gates / spawn (the recovery path; for
+   * `cron-content-generator`, an open `ci/content-generator-*` PR still pauses
+   * spawn via `SOLEUR_CRON_OPEN_PR_SKIP`).
    */
   digest_committed: 0 | 1;
 }
@@ -348,5 +350,34 @@ export function emitWatchdogDispatch(m: WatchdogDispatchMarker): void {
     log.warn({ SOLEUR_WATCHDOG_DISPATCH: true, ...m }, "watchdog dispatch tick");
   } catch {
     // fail-open.
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Marker 9 — SOLEUR_CRON_OPEN_PR_SKIP
+// ---------------------------------------------------------------------------
+// The single-in-flight-PR dedup gate (#13981) posts a GREEN heartbeat and
+// skips minting a write token or spawning Claude when a trusted open PR
+// matching this cron's branch prefix already targets `main`. Per ADR-126
+// Decision #4, every GREEN-with-no-artifact exit must emit an enumerable
+// WARN-level marker. Fields carry only cron name, YYYY-MM-DD date anchor,
+// count, and lowest matching PR number — zero PII, free text, or credentials.
+
+export interface CronOpenPrSkipMarker {
+  cron: string;
+  /** Date anchor (`YYYY-MM-DD`) of the skipped run (`runStartedAt.slice(0, 10)`). */
+  date: string;
+  /** Number of trusted open PRs matching this cron's branch prefix on `main`. */
+  open_pr_count: number;
+  /** Lowest (oldest) matching open PR number. */
+  oldest_pr: number;
+}
+
+/** Emit one `SOLEUR_CRON_OPEN_PR_SKIP` WARN marker. NEVER throws. */
+export function emitCronOpenPrSkip(m: CronOpenPrSkipMarker): void {
+  try {
+    log.warn({ SOLEUR_CRON_OPEN_PR_SKIP: true, ...m }, "cron open pr skip");
+  } catch {
+    // fail-open: a marker-emit failure must never propagate into the cron.
   }
 }

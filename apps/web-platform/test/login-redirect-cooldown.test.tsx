@@ -28,6 +28,13 @@ vi.mock("@/lib/supabase/client", () => ({
   }),
 }));
 
+const reportSilentFallbackMock = vi.hoisted(() => vi.fn());
+
+vi.mock("@/lib/client-observability", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/client-observability")>()),
+  reportSilentFallback: reportSilentFallbackMock,
+}));
+
 import { LoginForm } from "@/components/auth/login-form";
 
 const EMAIL = "member@example.com";
@@ -113,6 +120,27 @@ describe("LoginForm — redirectTo on verify (AC2)", () => {
     expect(target).toContain("/signup?");
     expect(target).toContain("redirectTo=%2Finvite%2Ftok123");
     expect(target).toContain("reason=no_account");
+    // The redirect is the designed answer, so it is not reported (#14616, C10).
+    expect(reportSilentFallbackMock).not.toHaveBeenCalled();
+  });
+
+  it("still reports a send error that the redirect does not handle", async () => {
+    signInWithOtpMock.mockResolvedValueOnce({
+      error: { message: "boom", code: "unexpected_failure", status: 500 },
+    });
+    render(<LoginForm />);
+    fireEvent.change(screen.getByPlaceholderText(/you@example.com/i), {
+      target: { value: EMAIL },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /send sign-in code/i }));
+    await waitFor(() =>
+      expect(reportSilentFallbackMock).toHaveBeenCalledTimes(1),
+    );
+    expect(reportSilentFallbackMock.mock.calls[0][1]).toMatchObject({
+      feature: "auth",
+      op: "signInWithOtp",
+    });
+    expect(replaceMock).not.toHaveBeenCalled();
   });
 });
 

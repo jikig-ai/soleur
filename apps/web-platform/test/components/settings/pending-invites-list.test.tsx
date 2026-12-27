@@ -89,3 +89,50 @@ describe("PendingInvitesList — Cancel action", () => {
     expect(screen.getByText(INVITE.invitee_email)).toBeTruthy();
   });
 });
+
+// R6-1: anonymisation (085 anonymise_workspace_invitations) NULLs
+// invitee_email on the deleting user's invitations while the row can stay
+// pending (the kept-workspace path). The Team page must render that row and
+// keep its Cancel action, so a co-owner can revoke it.
+describe("PendingInvitesList — invitation whose email was removed", () => {
+  const ANON_INVITE = { ...INVITE, id: "inv-anon", invitee_email: null };
+
+  test("renders a neutral placeholder instead of crashing", () => {
+    render(<PendingInvitesList invites={[ANON_INVITE]} workspaceId="ws-1" isOwner={false} />);
+    expect(screen.getByText("Invitation (email removed)")).toBeTruthy();
+    expect(screen.getByText("1 pending invite")).toBeTruthy();
+  });
+
+  test("renders alongside an ordinary row", () => {
+    render(
+      <PendingInvitesList invites={[INVITE, ANON_INVITE]} workspaceId="ws-1" isOwner={true} />,
+    );
+    expect(screen.getByText(INVITE.invitee_email)).toBeTruthy();
+    expect(screen.getByText("Invitation (email removed)")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: /cancel/i })).toHaveLength(2);
+  });
+
+  test("owner keeps a Cancel control with a meaningful accessible name", () => {
+    render(<PendingInvitesList invites={[ANON_INVITE]} workspaceId="ws-1" isOwner={true} />);
+    const btn = screen.getByRole("button", { name: /cancel/i });
+    const name = btn.getAttribute("aria-label") ?? "";
+    expect(name).toMatch(/email removed/i);
+    expect(name).toMatch(/member/);
+    expect(name).not.toMatch(/null|undefined/);
+  });
+
+  test("Cancel revokes the row by id", async () => {
+    global.fetch = vi.fn(async () =>
+      new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    ) as unknown as typeof fetch;
+
+    render(<PendingInvitesList invites={[ANON_INVITE]} workspaceId="ws-1" isOwner={true} />);
+    fireEvent.click(screen.getByRole("button", { name: /cancel/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByText("Invitation (email removed)")).toBeNull();
+    });
+    const init = (global.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1] as RequestInit;
+    expect(JSON.parse(init.body as string)).toEqual({ workspaceId: "ws-1", invitationId: "inv-anon" });
+  });
+});

@@ -17,6 +17,7 @@ plugins/soleur/skills/flag-delete/scripts/delete.sh	write	codex-engine	flag
 plugins/soleur/skills/flag-delete/scripts/delete.sh	readonly	codex-engine --dry-run	flag
 plugins/soleur/skills/user-set-role/scripts/set-role.sh	write	3b1f4c2a-0000-4000-8000-00000000000a dev	flag
 plugins/soleur/skills/user-set-role/scripts/set-role.sh	readonly	3b1f4c2a-0000-4000-8000-00000000000a dev --dry-run	flag
+apps/web-platform/infra/scripts/break-glass-apply.sh	write	-	external:tests/scripts/test-break-glass-git-data-refusal.sh
 apps/web-platform/scripts/audit-sentry-extra-text-references.sh	write	--apply	sentry
 apps/web-platform/scripts/audit-sentry-extra-text-references.sh	readonly	-	sentry
 plugins/soleur/skills/provision-hetzner/scripts/provision-hetzner.sh	write	-	external:operator-script.test.sh

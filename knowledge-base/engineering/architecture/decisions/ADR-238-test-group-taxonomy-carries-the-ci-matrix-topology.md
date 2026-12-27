@@ -101,3 +101,103 @@ be a second, driftable copy of the suite registry.
 - **Splitting the battery internally.** Its green-baseline preflight re-runs
   ~2×5 min of subject suites per leg, so splitting multiplies fixed cost —
   the carve-out gets the same tail reduction without it.
+
+## Amendment — 2026-12-15 (#14131): Intra-shard parallel execution in `test-scripts`
+
+Resolves the deferred `intra-leg parallelism (#8231)` item recorded in
+Consequences above.
+
+### Decision
+
+1. **Opt-in CI parallel scheduling unblocked in `scripts/test-all.sh`.**
+   `_pj_resolve_run_mode()` no longer forces serial mode unconditionally when
+   `CI` is set: `CI` with unset (`want=""`) or explicit `1` (`want=1`, checked
+   before `bash < 5.1`) `--jobs`/`SOLEUR_TEST_JOBS` remains silent serial,
+   while explicit truthy `CI=true`/`CI=1` + `--jobs`/`SOLEUR_TEST_JOBS` `> 1` or
+   `auto` engages the pooled lane scheduler without a local session-state lock
+   (unless `SOLEUR_DISABLE_SESSION_STATE=1` is set; falsy `CI=false`/`CI=0`
+   fails closed to `reason=lock-not-held`). `export -n TEST_TIMING_LOG` keeps
+   nested child-suite runners from appending into the shard's own timing file,
+   and `_lane_suite_file()` in `scripts/lib/test-suite-lanes.sh` skips safe
+   leading `python3` flags (`-I`, `-B`, `-u`, `-s`, `-S`, `-E`, `-O`, `-OO`)
+   while failing closed to `*` on `-c`, unknown flags, and unsafe `-m pytest`
+   shapes (bare, value-taking flags, or multi-target).
+2. **Global `export GIT_OPTIONAL_LOCKS=0` rejected empirically.** Exporting
+   `GIT_OPTIONAL_LOCKS=0` into suite child environments caused archived
+   operator-bootstrap scripts with strict `GIT_*` allowlists to refuse exit 64
+   (`SOLEUR_P5_ENV_REFUSED`, smoke run `49515382807`). Across all 180 kept A/B
+   shard legs (276 subsequent legs total) without it, zero `.git/index.lock`
+   errors occurred; if an untagged live-repo `git` caller ever flakes in a
+   future parallel run, isolate that suite with `repo:index` rather than
+   exporting `GIT_*` globally.
+3. **`.github/workflows/ci.yml` remains serial today (negative A/B rollout
+   verdict); `.github/workflows/main-health-monitor.yml` remains serial.** A
+   controlled 3-arm × 5-run interleaved real-CI A/B (`W=1` vs `W=2` vs `W=4`,
+   60 legs/arm, 856 suites/run) showed:
+   - `W=4` failed reliability (`2/60` 4-wide CPU-starvation flakes) and shard
+     balance (`obs_max / BOUND_PERFECT = 1.5694 > 1.30`).
+   - `W=2` passed reliability (`0/60` flakes, `856/856` exact `suite-timings.tsv`
+     parity) and cut p50 by `-11.5%` to `-43.0%` on 11/12 shards (`-23.0%` to
+     `-43.0%` on 9/12), but missed Gate 1 (`-10.7%` overall slowest-leg p50 vs
+     `>= 15%`) and Gate 3 (`1.3017 > 1.30` balance ratio) because Leg 8/12
+     hosts monolithic `scripts/test-all-affected-c` (`1,147–1,963 s`, `#14159`),
+     where a `3/5` vs `2/5` slow-VM draw swung Leg 8/12's `N=5` median even as
+     its p90 improved `-12.4%` (`2,664 -> 2,334 s`).
+4. **Serial `suite-durations.tsv` baseline preserved while `ci.yml` stays
+   serial; rollout sequenced behind `#14159`.** No re-pricing from A/B parallel
+   timings lands in `#14131` (CTO T5). Follow-up `#14252` tracks: (a) flipping a
+   fixed integer `SOLEUR_TEST_JOBS: "2"` (not `auto`, per `ADR-133`/`ADR-242`)
+   via `ci.yml` step `env:` (preserving `run: bash scripts/test-all.sh scripts`
+   verbatim for `terraform-target-parity.test.ts` G2f) once `#14159` splits Leg
+   8/12 below 600 s; (b) settling the post-rollout ADR-240 provenance split
+   (`main-health-monitor.yml` does not upload `suite-timings-scripts-*`, and
+   `W=2` inflates per-suite concurrent walls by `+18.2%` `BOUND_PERFECT`, so
+   `#14252` must choose between adopting `W=2` `merge_group` timings with
+   one-time G1/census reconciliation vs emitting serial timing artifacts from a
+   serial source); and (c) stripping comment-only `lock:test-all` derivations in
+   `scripts/lib/test-suite-lanes.sh`.
+
+## Amendment — 2026-12-24 (#14252): the `W=2` flip failed its reliability gate
+
+`ci.yml` stays serial. The flip to `SOLEUR_TEST_JOBS: "2"` (`#14581`) was closed
+unmerged after a new paired A/B (`W=1` vs `W=2`), run under its own four gates:
+
+- **Series 1** passed all four (5 pairs, median slowest-leg cut 0.384). It could
+  not decide the flip: `main` then moved suites between legs, and the protocol
+  requires both arms to be measured again after such a move.
+- **Series 2** failed reliability: `tests/scripts/scratch-residue` went red in
+  two `W=2` runs, and one suite red twice in that arm fails the gate, with no
+  restart. It stopped there with 2 of 5 pairs complete, so speed had no verdict.
+  Balance passed (this gate limits the change in the mean ratio to 0.15, not the
+  ratio itself to 1.30 as in 2026-12-15), and so did completeness.
+
+`scratch-residue` was already a known flake, first seen in a serial leg
+(`#13330`), and the counts are too small to show that `W=2` makes it more
+frequent. The gate table is on `#14252`, which stays open.
+
+Point 4(b) of the 2026-12-15 amendment is settled: `main-health-monitor.yml`
+uploads serial timing artifacts since `#14513` (ADR-240, 2026-12-21 amendment).
+
+## Amendment — 2026-12-25 (#14252): the second attempt gave no verdict
+
+`ci.yml` stays serial. After the `scratch-residue` fix (`#14627`) the A/B ran
+again from the start, under the same four gates (`#14663`, closed unmerged):
+
+- **Series 3** stopped in its first serial run: `tests/scripts/scratch-session`
+  went red, a flake that was not in the flake table (`#13568`, fixed by
+  `#14670`).
+- **Series 4**, the one restart the protocol allows, stopped in the serial run
+  of pair 3: `tests/scripts/tmp-purge` went red, again not in the table. Two
+  pairs were complete, with the slowest leg 24% and 47% shorter at `W=2`, and
+  the balance gate passed.
+
+An untabled red in the serial arm is NO VERDICT, not a failure of `W=2`: the
+five `W=2` runs that finished, smokes included, were green. Two pairs do not
+prove it safe either. Under this plan the flip ends here. It can be reopened
+only by a material change to the width-2 design (scheduler, lanes, leg topology
+or runner size), under a new plan that starts at 8 pairs. This closes point 4(a)
+of the 2026-12-15 amendment. The results are on `#14252`, which stays open. The
+plan with its gates, the ledger (`ab-measurements.md`) and the rulings (P10,
+P16 and P20 in `decision-challenges.md`) are on the branch of `#14663`
+(`refs/pull/14663/head`), the ledger and the rulings in
+`knowledge-base/project/specs/feat-one-shot-14252-pr-b-test-jobs-2/`.

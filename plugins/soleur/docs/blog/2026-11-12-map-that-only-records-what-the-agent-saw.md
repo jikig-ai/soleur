@@ -60,7 +60,7 @@ The map is one thread of [the four days we spent shipping a trust checklist]({{ 
 
 A record is trustworthy in proportion to how hard it is to fabricate. Your AI can draft anything; the question is what it is permitted to assert. Ask it for a map of the whole product and it will oblige — plausibility is its job. The convention's answer is to narrow what "obliging" is allowed to mean: a map that records only what the agent saw, and corrects only what a run contradicted, cannot claim a visit that never happened. That constraint, not the document's format, is what makes the next run's navigation worth trusting — and the same constraint is worth demanding of any report, summary, or inventory your AI hands you: show me the walk, not the confidence.
 
-For the convention itself — the entry grammar, the seed contract, the field-scoped refresh — see [the shipped document on GitHub](https://github.com/jikig-ai/soleur/blob/main/plugins/soleur/skills/test-browser/references/feature-map.md). And if you want this kind of discipline wrapped around the AI work in your own company, [join the waitlist](https://soleur.ai/pricing/#waitlist).
+For the convention itself — the entry grammar, the seed contract, the field-scoped refresh — see [the shipped document on GitHub](https://github.com/jikig-ai/soleur/blob/main/plugins/soleur/skills/test-browser/references/feature-map.md). And if you want this kind of discipline wrapped around the AI work in your own company, [get beta updates](https://soleur.ai/#beta-updates).
 
 ## Frequently Asked Questions
 

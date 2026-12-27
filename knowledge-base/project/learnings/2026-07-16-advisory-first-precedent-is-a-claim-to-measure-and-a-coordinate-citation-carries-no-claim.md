@@ -207,6 +207,7 @@ For this class it did not — see Session Errors #6.
    roadmap-review cron (which opens its own reviewed PR); hand-editing would drag unrelated
    roadmap churn into a feature branch. `brainstorm/SKILL.md` Phase 0.25's "edit + commit
    the counts" text is stale vs the script's own guidance — the two should be reconciled.
+   **Superseded 2026-11-26:** brainstorm Phase 0.25 is report-only; see the ADR-094 amendment of 2026-11-26.
 6. **A merged learning asserts an AGENTS.md rule that does not exist.**
    `2026-07-16-a-gate-certifies-placement-not-correctness-…` states *"This is `AGENTS.md`'s
    standing rule — 'narrowing the scope is not the fix — anchor on syntax'"*; a grep of

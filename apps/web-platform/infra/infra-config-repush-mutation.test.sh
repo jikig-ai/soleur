@@ -337,8 +337,9 @@ elif case == 'S4':
     # It is also the more realistic mutation: signing with a real-but-wrong secret is what a
     # copy-paste from the sibling CF_ACCESS lookups four lines above would produce, and it 401s
     # in production while every presence-only check stays green.
-    sub(VERIFY, 'doppler secrets get WEBHOOK_DEPLOY_SECRET --plain',
-                'doppler secrets get CF_ACCESS_CLIENT_SECRET --plain')
+    # (#9294: the key is the Tier-B loader's env export now, so the swap is which trio variable feeds the signature.)
+    sub(VERIFY, 'WEBHOOK_SECRET="${WEBHOOK_DEPLOY_SECRET?',
+                'WEBHOOK_SECRET="${CF_ACCESS_CLIENT_SECRET?')
 
 elif case == 'S5':
     # RETRY / SLEEP CARDINALITY. `sleep` was stubbed to a bare `exit 0`, so the documented 8 s
@@ -503,7 +504,7 @@ elif case == 'C2-ADDRESS-SET':
 elif case == 'C3-CLEARTEXT-TRAP':
     # The trap that reclaims tfplan-repush.json, which carries the live prd Doppler token and
     # the webhook HMAC in CLEARTEXT — terraform's JSON serialization ignores `sensitive`.
-    sub(WF, "          trap 'rm -f tfplan-repush.json' EXIT\n", "")
+    sub(WF, "          trap 'shred -u tfplan-repush.json 2>/dev/null || rm -f tfplan-repush.json' EXIT\n", "")
 
 elif case == 'C4-AC18-ERROR-TOLERANCE':
     # AC18's forbidden key. `continue-on-error: true` pins a step's `conclusion` to success while

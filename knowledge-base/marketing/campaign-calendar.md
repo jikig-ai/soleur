@@ -1,30 +1,41 @@
 ---
-last_updated: 2026-10-28
+last_updated: 2026-12-21
 ---
+
 # Campaign Calendar
 
 Rolling view of content distributions. Auto-generated from `distribution-content/` frontmatter.
 
-## Overdue
-
-> These items have a scheduled publish date in the past but have not been published.
-
-| Title | Type | Publish Date | Channels | Status |
-|-------|------|--------------|----------|--------|
-| Show HN: Soleur — open-source agents that call APIs, not browsers | hn-show | 2026-04-24 | unknown | draft |
+> **[2026-12-13 Segment B pause ended (#13980)]** Wave 2b (`soleur.ai` Segment B rewrite + Guard 1) is live: automated blog generation resumed with Segment B topics first. Legacy CaaS social posts stay parked; new distribution content dated on or after 2026-12-13 must pass Guard 1.
 
 ## Upcoming
 
+*No items currently scheduled (paused during Segment B realignment Waves 0–2b).*
+
+## Parked
+
+> Held out of automated publishing (`status: parked`).
+
+| Title | Type | Original Date | Channels | Status |
+|-------|------|---------------|----------|--------|
+| Your Company's Notes Disappear the Moment You Ask in Different Words | pillar | 2026-12-10 | discord, x, bluesky, linkedin-personal | parked |
+| What Your MVP Is Missing Before Real Users Show Up: A Findings List, Not a Verdict | pillar | 2026-11-24 | discord, x, bluesky, linkedin-personal | parked |
+| First We Made 'Green' Mean Something. Then We Made It Fast. | pillar | 2026-11-19 | x, bluesky, discord, linkedin-personal | parked |
+| How We Let AI Agents Run Cron Jobs Without Letting Them Exfiltrate Secrets | engineering-deep-dive | — | blog, hackernews, x, linkedin-personal | parked |
+
+## Stale
+
+> Scheduled date passed without publishing (`status: stale`).
+
+| Title | Type | Original Date | Channels | Status |
+|-------|------|---------------|----------|--------|
+| AI Agent Platform vs. AI Organization: Which One Runs Your Company? | pillar | 2026-12-08 | discord, x, bluesky, linkedin-company | stale |
+
+## Draft
+
 | Title | Type | Publish Date | Channels | Status |
 |-------|------|--------------|----------|--------|
-| We Audited 102 Guardrails. Only Four Belong in Every Repository. | pillar | 2026-10-29 | x, bluesky, discord, linkedin-personal | scheduled |
-| The First Property Test We Wrote Found a Real Bug | pillar | 2026-11-03 | x, bluesky, discord, linkedin-personal | scheduled |
-| Before Your AI Team Takes a Recurring Job, It Answers Six Questions | spoke | 2026-11-04 | x, bluesky, discord, linkedin-personal | scheduled |
-| A Map That Can't Drift | pillar | 2026-11-05 | x, bluesky, discord, linkedin-personal | scheduled |
-| Test the Migration, Not Just the Schema | pillar | 2026-11-10 | x, bluesky, discord, linkedin-personal | scheduled |
-| The Map That Only Records What the Agent Saw | pillar | 2026-11-12 | x, bluesky, discord, linkedin-personal | scheduled |
-| A Flaky Test Passed on Retry and the Loop Called It Fixed | pillar | 2026-11-17 | x, bluesky, discord, linkedin-personal | scheduled |
-| Your Alarm Passed Every Rehearsal. In Real Life It Never Rings. | pillar | 2026-12-03 | x, bluesky, discord, linkedin-personal | scheduled |
+| A Static Scanner Can Pin a Corpus, Not Prove Runtime Confinement (#14410) | engineering-deep-dive | 2026-12-23 (tentative; reset after merge and exact-head verification) | github, discord, bluesky, hackernews | draft |
 
 ## Stale Draft — needs approval
 
@@ -34,32 +45,25 @@ Rolling view of content distributions. Auto-generated from `distribution-content
 
 | Title | Type | Age (days) | Channels | Status |
 |-------|------|------------|----------|--------|
-| Show HN: Soleur — open-source agents that call APIs, not browsers | hn-show | 187 | unknown | draft |
-
-## Draft
-
-| Title | Type | Publish Date | Channels | Status |
-|-------|------|--------------|----------|--------|
-| A 'healthy' server can lie — new deep-readiness check proves a host can actually serve you | feature-launch | 2026-08-25 | x, bluesky | stale |
-| AI Agents for Solo Founders: The Definitive Guide | pillar | 2026-09-08 | discord, x, bluesky, linkedin-company | stale |
-| Agents That Use APIs, Not Browsers | milestone-announcement | 2026-07-09 | discord, x, bluesky, linkedin-personal, linkedin-company | stale |
-| First We Made 'Green' Mean Something. Then We Made It Fast. | pillar | 2026-11-19 | x, bluesky, discord, linkedin-personal | parked |
-| From Scattered Positioning to a Full Brand Guide in Two Sessions | case-study | 2026-07-07 | discord, x, bluesky, linkedin-company | stale |
-| How We Let AI Agents Run Cron Jobs Without Letting Them Exfiltrate Secrets | engineering-deep-dive |  | blog, hackernews, x, linkedin-personal | parked |
-| Jump anywhere in the app with two keystrokes | feature-launch | 2026-08-13 | x, bluesky | stale |
-| Sidebar grip goes gold on grab + double-click to collapse | feature-launch | 2026-08-04 | x, bluesky | stale |
-| Soleur vs. Anthropic Cowork: Which AI Agent Platform Is Right for Solo Founders? | comparison | 2026-05-21 | discord, x, bluesky, linkedin-company | stale |
-| Soleur vs. Notion Custom Agents: Company-as-a-Service vs. Workspace Automation | comparison | 2026-06-05 | discord, x, bluesky, linkedin-company | stale |
-| Soleur vs. Polsia: Two Architectures for Running a Company with AI | pillar | 2026-09-10 | discord, x, bluesky, linkedin-company | stale |
-| The One-Person Billion-Dollar Company: Why It's an Engineering Problem | pillar | 2026-04-21 | discord, x, bluesky, linkedin-company | stale |
-| What Is Company-as-a-Service? | pillar | 2026-05-12 | discord, x, bluesky, linkedin-company | stale |
-| Your brand context now auto-loads in the web AI agent, not just the CLI | feature-launch | 2026-08-27 | x, bluesky | stale |
-| Your knowledge base is now actually usable on a phone | feature-launch | 2026-09-03 | x, bluesky | stale |
+| Show HN: Soleur — open-source agents that call APIs, not browsers | hn-show | 241 | unknown | draft |
+| A CLI Hint on Stderr Can Switch Off Your Script's Branches | spoke | 22 | unknown | draft |
 
 ## Published
 
 | Title | Type | Publish Date | Channels | Status |
 |-------|------|--------------|----------|--------|
+| Your AI Team Remembers Past Company Decisions by Meaning | announcement | 2026-12-11 | discord, x, linkedin-personal | published |
+| An Approval Only Covers the Version It Saw | pillar | 2026-12-09 | x, bluesky, linkedin-personal, discord | published |
+| Meaning-based knowledge recall right inside your workflow | feature-launch | 2026-12-08 | x, bluesky | published |
+| Your Alarm Passed Every Rehearsal. In Real Life It Never Rings. | pillar | 2026-12-03 | x, bluesky, discord, linkedin-personal | published |
+| Groundwork for scheduled agents that read GitHub text as data | feature-launch | 2026-12-01 | x, bluesky | published |
+| A review can no longer pass a change as clean when the security scan never ran | feature-launch | 2026-11-26 | x, bluesky | published |
+| A Flaky Test Passed on Retry and the Loop Called It Fixed | pillar | 2026-11-17 | x, bluesky, discord, linkedin-personal | published |
+| The Map That Only Records What the Agent Saw | pillar | 2026-11-12 | x, bluesky, discord, linkedin-personal | published |
+| Run Your AI Company on Google Antigravity Without Losing Your Business Memory | feature-launch | 2026-11-04 | discord, x, bluesky, linkedin-company | published |
+| Before Your AI Team Takes a Recurring Job, It Answers Six Questions | spoke | 2026-11-04 | x, bluesky, discord, linkedin-personal | published |
+| The First Property Test We Wrote Found a Real Bug | pillar | 2026-11-03 | x, bluesky, discord, linkedin-personal | published |
+| We Audited 102 Guardrails. Only Four Belong in Every Repository. | pillar | 2026-10-29 | x, bluesky, discord, linkedin-personal | published |
 | Soleur on OpenCode: run your AI organization on open-weights models | feature-launch | 2026-10-28 | discord, linkedin-company | published |
 | A Property Test That Cannot Fail Teaches Nothing | pillar | 2026-10-28 | x, bluesky, discord, linkedin-personal | published |
 | Soleur on OpenCode: open-weights models, sovereign memory | feature-launch | 2026-10-27 | x, bluesky | published |
@@ -99,9 +103,9 @@ Rolling view of content distributions. Auto-generated from `distribution-content
 | Platform Milestone: Soleur Is Now Installable on Any Device | milestone-announcement | 2026-04-10 | discord, x, bluesky, linkedin-personal, linkedin-company | published |
 | Vibe Coding vs Agentic Engineering: What Solo Founders Need to Know | pillar | 2026-04-07 | discord, x, bluesky, linkedin-company | published |
 | Running a Business Validation Workshop With AI Gates | case-study | 2026-03-26 | discord, x, bluesky, linkedin-company | published |
+| Why Most Agentic Engineering Tools Plateau | pillar | 2026-03-21 | bluesky, linkedin-company | published |
+| Tracking 17 Competitors in One Session -- With Battlecards | case-study | 2026-03-21 | bluesky, linkedin-company | published |
 | How We Generated 9 Legal Documents in Days, Not Months | case-study | 2026-03-21 | bluesky, linkedin-company | published |
 | Building an Operations Department for a One-Person Company | case-study | 2026-03-21 | bluesky, linkedin-company | published |
-| Tracking 17 Competitors in One Session -- With Battlecards | case-study | 2026-03-21 | bluesky, linkedin-company | published |
-| Why Most Agentic Engineering Tools Plateau | pillar | 2026-03-21 | bluesky, linkedin-company | published |
 | Soleur vs. Cursor: When an AI Coding Tool Becomes an Agent Platform | comparison | 2026-03-19 | discord, x | published |
 | Soleur vs. Notion Custom Agents: Company-as-a-Service vs. Workspace Automation | comparison | 2026-03-17 | discord, x | published |

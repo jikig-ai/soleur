@@ -24,7 +24,31 @@ export const analyticsTrackThrottle = new SlidingWindowCounter({
 // Periodic cleanup; see startPruneInterval docblock.
 startPruneInterval(analyticsTrackThrottle);
 
-/** Test-only helper: clear the in-memory throttle between tests. */
+// Dedicated per-IP (15/min) and global (300/min) caps gating Better Stack
+// `connect_funnel` warn logs so unauthenticated or distributed IPs cannot
+// exhaust daily log quota while preserving normal `204` responses. Same
+// single-instance Redis-migration caveat as `analyticsTrackThrottle` above.
+export const connectFunnelLogThrottle = new SlidingWindowCounter({
+  windowMs: 60_000,
+  maxRequests: 15,
+});
+startPruneInterval(connectFunnelLogThrottle);
+
+export const connectFunnelGlobalLogThrottle = new SlidingWindowCounter({
+  windowMs: 60_000,
+  maxRequests: 300,
+});
+startPruneInterval(connectFunnelGlobalLogThrottle);
+
+/** Test-only helper: clear the in-memory throttles between tests. */
 export function __resetAnalyticsTrackThrottleForTest(): void {
   analyticsTrackThrottle.reset();
+  connectFunnelLogThrottle.reset();
+  connectFunnelGlobalLogThrottle.reset();
+}
+
+/** Test-only helper: clear only the connect-funnel warn-log throttles. */
+export function __resetConnectFunnelLogThrottleForTest(): void {
+  connectFunnelLogThrottle.reset();
+  connectFunnelGlobalLogThrottle.reset();
 }

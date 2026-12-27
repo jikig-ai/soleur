@@ -8,7 +8,7 @@
 # Output: a single line, `true` (run the heavy e2e steps) or `false` (skip them).
 #
 # CONTRACT — fail-closed allowlist, not a denylist:
-#   * `pull_request` emits `false` ONLY when the changed-file list is non-empty
+#   * `pull_request` and `merge_group` emit `false` ONLY when the changed-file list is non-empty
 #     and EVERY row is a well-formed `git diff --raw` row
 #     (`:OLDMODE NEWMODE OLDSHA NEWSHA STATUS<TAB>path`, lower-case hex) that
 #     passes the mode gate below AND names an allowlisted path:
@@ -19,9 +19,10 @@
 #     two shapes may skip: status A with old mode 000000 and new mode 100644,
 #     and status M with old and new mode both 100644. Every other mode and
 #     status (100755, 120000, 160000, a mode-changing M, an A with a non-null
-#     old mode) emits `true`. This is deliberately STRICTER than the PR B
-#     driver's allowlist in scripts/ci-pr-selection.sh, which also admits
-#     100755: the driver has later stages and a classifier skip has none, so
+#     old mode) emits `true`. This is deliberately STRICTER than the retired PR B
+#     driver's allowlist (removed with the S4 evidence
+#     layer, 2026-11-09), which also admitted 100755: that driver had later stages and a
+#     classifier skip has none, so
 #     the skip admits only plain regular files (defence in depth: no consumer
 #     is known to execute an executable `.md`). Revisit before any widening of
 #     a doc-only allowlist, or if this skip is ever used for a context other
@@ -36,9 +37,9 @@
 #     not match the raw-row grammar (legacy `--name-status`, a bare path, a
 #     rename's second path, upper-case hex) also emits `true`: the legacy
 #     "bare path is modified" rule is gone.
-#   * Any event other than `pull_request` (push, merge_group,
-#     workflow_dispatch, …) emits `true` unconditionally — only a PR diff has
-#     a trustworthy base.
+#   * Any event other than `pull_request` or `merge_group` (push,
+#     workflow_dispatch, …) emits `true` unconditionally — only a PR or validated
+#     merge_group batch diff has a trustworthy base.
 #   * `--enum-failed` is the verdict the calling step uses when `git diff`
 #     itself failed: emits `true`, exit 0.
 #   * Empty input emits `true`.
@@ -60,8 +61,8 @@ event="${1:-}"
 
 case "$event" in
   --enum-failed) emit true ;;
-  pull_request) ;;
-  push|merge_group|workflow_dispatch|workflow_run|schedule|release|workflow_call)
+  pull_request|merge_group) ;;
+  push|workflow_dispatch|workflow_run|schedule|release|workflow_call)
     emit true ;;
   *)
     echo "ci-e2e-classify: unknown event '$event' — refusing to guess" >&2

@@ -72,6 +72,7 @@ build_sandbox() {
   # exits 2 before any arm runs, and every case below would measure that refusal instead of its
   # own subject. Same reasoning as the relevance-predicate copy above.
   cp "$REPO_ROOT/scripts/lib/repo-write-boundary.sh" "$(dirname "$out")/lib/" || return 1
+  cp "$REPO_ROOT/scripts/lib/infra-triggers.sh" "$(dirname "$out")/lib/" || return 1
   # test-contention.sh must be relocated too. Without it test-all.sh finds no lib, installs its
   # no-op stubs (tc_preamble() { :; }), and TC_SIBLING_RUN_COUNT is never exported — so the
   # sibling refusal (#7553) could not fire and every arm asserting it would measure the stub
@@ -101,6 +102,19 @@ s = s[:m.start()] + ('run_suite() { echo "RECORDED_SUITE:$1" >> "$SANDBOX_RECORD
 for call in ('tc_acquire "test-all"\n',):
     assert s.count(call) == 1, f"expected exactly one {call!r}, found {s.count(call)}"
     s = s.replace(call, ':\n')
+
+# Skip the two whole-repository probes, as test-all-infra-coverage-notice.test.sh does for the same
+# reason: the recorder runs no suite, so nothing can write to the repository or orphan a process, and
+# both probes read the CALLER's checkout. The boundary snapshots every ref and worktree twice and diffs
+# them in bash, so on a checkout with ~100 worktrees and ~10k refs it cost ~24 s per arm (this suite:
+# 282 s locally against 25 s on CI). Returning 1 takes the runner's documented degrade-open path; no
+# arm here asserts on the boundary or the reaper.
+old = 'source "$_RWB_LIB"\n'
+assert s.count(old) == 1, f"expected exactly one {old.strip()!r}, found {s.count(old)}"
+s = s.replace(old, old + '_repo_state() { return 1; }  # sandbox: recorder runs no suite\n')
+old = 'timeout 10 bash scripts/orphan-process-reaper.sh report'
+assert s.count(old) == 1, f"expected exactly one {old!r}, found {s.count(old)}"
+s = s.replace(old, 'true')  # sandbox: recorder runs no suite; `|| _orphan_rc=$?` stays live
 
 open(path, 'w').write(s)
 PY

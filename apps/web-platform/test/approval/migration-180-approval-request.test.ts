@@ -2,7 +2,23 @@ import { describe, expect, it } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { APPROVAL_TRANSITIONS } from "@/server/approval/service";
-import { APPROVAL_REQUIRED_TOOLS } from "@/server/approval/tools";
+import { flat, topLevelTxControl } from "../helpers/sql-lex";
+
+/**
+ * Migration 180 is immutable, so its CHECK is pinned to a FROZEN literal of the eight tool-call names it shipped with (the
+ * live set grew to nine with the credential vend name, #11637, which a later migration adds). The parity of the newest CHECK
+ * with the live set is in test/supabase-migrations/189-approval-request-credential-vend.test.ts.
+ */
+const MIGRATION_180_TOOL_NAMES = Object.freeze([
+  "mcp__soleur_platform__email_send",
+  "mcp__soleur_platform__email_reply",
+  "mcp__soleur_platform__email_suppress",
+  "mcp__soleur_platform__github_push_branch",
+  "mcp__soleur_platform__create_pull_request",
+  "mcp__soleur_platform__github_trigger_workflow",
+  "mcp__soleur_platform__kb_share_create",
+  "mcp__soleur_platform__workspace_set_autonomous",
+]);
 
 // Static shape tests for migration 180 (#4672). The BEHAVIOURAL proof of the consume predicate, the status machine,
 // decide_approval, the revoke, the principal re-check, the caps and the erasure delete runs against a real database
@@ -282,7 +298,9 @@ describe("table, constraints, indexes", () => {
   it("creates approval_request with RLS enabled and the eight slice-1 tool names in the CHECK", () => {
     expect(code).toMatch(/CREATE TABLE IF NOT EXISTS public\.approval_request/);
     expect(code).toMatch(/ALTER TABLE public\.approval_request ENABLE ROW LEVEL SECURITY/);
-    for (const t of APPROVAL_REQUIRED_TOOLS) expect(code).toContain(`'${t}'`);
+    expect(MIGRATION_180_TOOL_NAMES).toHaveLength(8);
+    for (const t of MIGRATION_180_TOOL_NAMES) expect(code).toContain(`'${t}'`);
+    expect(code).not.toContain("credential_vend");
     expect(code).toMatch(/status\s+text\s+NOT NULL DEFAULT 'pending'/);
     for (const s of ["pending", "approved", "rejected", "expired", "consumed"]) expect(code).toContain(`'${s}'`);
     expect(code).toMatch(/action_sha256\s+text\s+NOT NULL/);
@@ -632,6 +650,51 @@ describe("down migration", () => {
 
   it("states in its header that it is NOT a hot rollback", () => {
     expect(down.split("\n").slice(0, 8).join("\n")).toMatch(/NOT A HOT ROLLBACK/);
+  });
+
+  it("runs as two hand-applied transactions: tx1 is exactly the guard, the drops, the DELETE, the NOT VALID add and DROP TABLE last; the VALIDATE alone in the second", () => {
+    // Comments stripped and whitespace collapsed by the lexer (a commented-out statement is not code).
+    expect(topLevelTxControl(down)).toEqual(["BEGIN;", "COMMIT;", "BEGIN;", "COMMIT;"]);
+    const f = flat(down);
+    const split = f.indexOf("COMMIT; BEGIN;");
+    expect(split).toBeGreaterThan(0);
+    const tx1 = f.slice(0, split + "COMMIT;".length);
+    const tx2 = f.slice(split + "COMMIT; ".length);
+    // Tx1 EQUALS this list: the set is closed (an added statement fails), the guard runs inside a DO block before the
+    // first DROP, and the order is CTO H14a's: the inbox DELETE and the NOT VALID re-add BEFORE DROP TABLE, which locks
+    // public.users and public.workspaces through the FK triggers and so is the last lock taken before the COMMIT.
+    const TX1 = [
+      "BEGIN;",
+      "SET LOCAL lock_timeout = '5s';",
+      "DO $$ BEGIN" +
+        " IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'create_vend_approval_request') THEN" +
+        " RAISE EXCEPTION '180 down refused: public.create_vend_approval_request exists (a later migration is still applied); run the 198 and 189 downs first'; END IF;" +
+        " IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'decide_approval' AND p.pronargs <> 2) THEN" +
+        " RAISE EXCEPTION '180 down refused: a public.decide_approval without 180''s two arguments exists (a later migration is still applied); run the 198 and 189 downs first'; END IF;" +
+        " IF EXISTS (SELECT 1 FROM public.inbox_item WHERE source NOT IN ('task_completed', 'system', 'approval_required')) THEN" +
+        " RAISE EXCEPTION '180 down refused: public.inbox_item has a row with an unexpected source (not task_completed, system or approval_required); the restored CHECK could never validate'; END IF;" +
+        " END $$;",
+      "DROP FUNCTION IF EXISTS public.anonymise_approval_request(uuid);",
+      "DROP FUNCTION IF EXISTS public.sweep_approvals();",
+      "DROP FUNCTION IF EXISTS public.list_live_approvals(uuid);",
+      "DROP FUNCTION IF EXISTS public.get_approval_status(uuid);",
+      "DROP FUNCTION IF EXISTS public.consume_approval(uuid, text, uuid);",
+      "DROP FUNCTION IF EXISTS public.decide_approval(uuid, text);",
+      "DROP FUNCTION IF EXISTS public.create_approval_request(uuid, uuid, uuid, text, text, jsonb, integer);",
+      "DROP FUNCTION IF EXISTS public.approval_request_inbox_settle(uuid, uuid, text);",
+      "DROP FUNCTION IF EXISTS public.approval_request_inbox_settle(uuid, text);",
+      "DELETE FROM public.inbox_item WHERE source = 'approval_required';",
+      "ALTER TABLE public.inbox_item DROP CONSTRAINT IF EXISTS inbox_item_source_check;",
+      "ALTER TABLE public.inbox_item ADD CONSTRAINT inbox_item_source_check CHECK (source IN ('task_completed', 'system')) NOT VALID;",
+      "DROP TABLE IF EXISTS public.approval_request;",
+      "DROP FUNCTION IF EXISTS public.approval_request_guard();",
+      "COMMIT;",
+    ];
+    expect(tx1).toBe(TX1.join(" "));
+    expect(tx2).toBe("BEGIN; SET LOCAL lock_timeout = '5s'; ALTER TABLE public.inbox_item VALIDATE CONSTRAINT inbox_item_source_check; COMMIT;");
+    expect(down).toContain("-- APPLY WITH: psql -v ON_ERROR_STOP=1 -f 180_approval_request.down.sql");
+    expect(down).toContain("Approval-request migrations (180, 189, 198, 199)");
+    expect(down).toMatch(/DEV reset only: delete the _schema_migrations row/);
   });
 });
 

@@ -65,6 +65,7 @@ describe("GET /api/workspace/[id]/logo (AC6)", () => {
     const res = await GET(req(), ctx());
     expect(res.status).toBe(404);
     expect(mockCreateSignedUrl).not.toHaveBeenCalled();
+    expect(mockReport).not.toHaveBeenCalled();
   });
 
   it("302 → signed URL with short-TTL cache headers + nosniff for a member with a logo", async () => {
@@ -99,6 +100,15 @@ describe("GET /api/workspace/[id]/logo (AC6)", () => {
     expect(loc).toContain("/storage/v1/object/sign/workspace-logos/x");
     expect(loc).toContain("token=abc");
     vi.unstubAllEnvs();
+  });
+
+  it("404 with a report when the workspace row cannot be read: the page itself reports nothing", async () => {
+    mockSelectMaybeSingle.mockResolvedValue({ data: null, error: { message: "read failed" } });
+    const res = await GET(req(), ctx());
+    expect(res.status).toBe(404);
+    expect(mockReport.mock.calls).toEqual([
+      [{ message: "read failed" }, { feature: "workspace-logo", op: "read-logo-path", extra: { userId: "viewer" } }],
+    ]);
   });
 
   it("502 + reportSilentFallback when signed-URL mint fails", async () => {

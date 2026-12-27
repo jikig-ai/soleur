@@ -1,6 +1,6 @@
 # @soleur/opencode
 
-Soleur AI organization plugin for [OpenCode](https://opencode.ai) — 67 specialized AI agents, 4 commands, and 103 workflow skills across engineering, finance, legal, marketing, operations, product, sales, and support.
+Your AI Engineering Department plugin for [OpenCode](https://opencode.ai) — an AI CTO, specialized engineering workflows, compounding git-tracked project memory, and optional cross-functional specialists.
 
 ## Installation
 
@@ -22,9 +22,13 @@ This vendors the Soleur payload into `~/.config/opencode/soleur/` and installs t
 
 ```bash
 npx @soleur/opencode install --target /path/to/.opencode   # install into a custom config directory
-npx @soleur/opencode install --check                       # verify the installation without writing
+npx @soleur/opencode install --check                       # verify files; vendored freshness also needs independent authority
+npx @soleur/opencode install --check --authority-root /path/to/canonical/plugins/soleur
+npx @soleur/opencode install --check --expected-authority-digest <64-lowercase-hex-sha256>
 npx @soleur/opencode install --force                       # backup and replace an unparseable opencode.json
 ```
+
+A vendored copy cannot prove its own freshness. Without an independent `--authority-root` or `--expected-authority-digest`, file installation can complete but the check reports `authority-unverified`; enhanced review-seat coverage remains inactive. The digest is SHA-256 over the ordered `bashGuards`, `agentClassifications`, and `defaultPolicy` projection, excluding resolved public paths.
 
 ## Usage
 

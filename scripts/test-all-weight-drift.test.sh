@@ -264,7 +264,9 @@ fi
 # probe markers and torn non-numeric rows ride the same log and must NOT be
 # counted into rows= (review P3 — an all-decline run's two probe rows would
 # otherwise report rows=2 "measured nothing" for a run that measured no suites).
-printf 'i/one\t0\n__run_boundary_start__\t0\tbytes_tmp=12\tbytes_tmpdir=34\ni/two\t0\tFAIL\ntorn\tgarbage\n__run_boundary_end__\t0\tbytes_tmp=12\tbytes_tmpdir=34\n' > "$FXB/log-b8.tsv"
+# The start row carries the #14252 `jobs=<N>` stamp test-all.sh writes there: the
+# drift lib must keep skipping it by its first-field prefix, whatever trails it.
+printf 'i/one\t0\n__run_boundary_start__\t0\tbytes_tmp=12\tbytes_tmpdir=34\tjobs=2\ni/two\t0\tFAIL\ntorn\tgarbage\n__run_boundary_end__\t0\tbytes_tmp=12\tbytes_tmpdir=34\n' > "$FXB/log-b8.tsv"
 printf 'i/one\t5000\tmeasured\ni/two\t5000\tmeasured\n' > "$FXB/dur-b8.tsv"
 run_report "$FXB/log-b8.tsv" "$FXB/dur-b8.tsv"
 if [[ "$(grep -c 'WEIGHT_DRIFT_UNAVAILABLE' <<<"$REPORT_OUT")" == 1 ]] \
@@ -370,6 +372,7 @@ build_sandbox() {
   cp "$TARGET" "$out" || return 1
   cp "$REPO_ROOT/scripts/lib/test-relevance-paths.sh" "$SB/lib/" || return 1
   cp "$REPO_ROOT/scripts/lib/repo-write-boundary.sh" "$SB/lib/" || return 1
+  cp "$REPO_ROOT/scripts/lib/infra-triggers.sh" "$SB/lib/" || return 1
   if [[ -f "$LIB" ]]; then
     cp "$LIB" "$SB/lib/test-weight-drift.sh" || return 1
   fi

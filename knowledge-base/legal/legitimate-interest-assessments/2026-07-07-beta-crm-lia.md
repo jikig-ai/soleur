@@ -119,7 +119,7 @@ An individual beta tester's Art. 17 erasure request is fulfilled via the auditab
 > **inadvertently**: in the hosted legacy agent runner the `crm_*` write tools were pre-approved by SDK
 > `allowedTools` from their introduction (2026-07-08) to the PR #11304 fix (ADR-305 records that the
 > cc-soleur-go path ran them through the gate). The fix was reported serving at the 2026-10-28T17:53Z
-> check (host unidentified); soleur-web-2 unconfirmed. Measured small (one contact and one stage transition written in the window) and not
+> check (host unidentified); soleur-web-2 unconfirmed. [**Updated 2026-12-02 (#13173), as to "soleur-web-2 unconfirmed":** web-2 had no route to users before 2026-11-01T04:12Z and logged no request-driven row before 2026-11-08T14:38:32Z, so it served none of this window; the determination is unchanged; see the 2026-12 counsel review (`knowledge-base/legal/audits/2026-12-counsel-review-13173.md`). When web-2 began serving on 2026-11-08 it ran the same release image as web-1 (first seen on both hosts at 2026-11-08T05:36Z), built after PR #11304 merged on 2026-10-27.] Measured small (one contact and one stage transition written in the window) and not
 > closed: UI and agent writes are indistinguishable. The voiding consequence is overridden: the store is
 > owner-private, there is no third-party recipient, and the exposure is alteration within the owner's
 > own tenant, not disclosure. "Every store owner is Jikigai personnel" is inherited from the records of

@@ -60,6 +60,42 @@ describe("KbSyncStatus — desync state (ok:false)", () => {
     );
     expect(screen.getByText(/out of sync/i)).toBeTruthy();
   });
+
+  it("renders 'Connection not enabled' with desync variant for error_class:'installation_not_bound'", () => {
+    render(
+      <KbSyncStatus
+        lastSync={{
+          at: "2026-12-22T00:00:00.000Z",
+          trigger: "manual",
+          ok: false,
+          error_class: "installation_not_bound",
+          sync_completed_at: 1766361600000,
+        }}
+      />,
+    );
+    const chip = screen.getByTestId("kb-sync-chip");
+    expect(chip).toHaveTextContent("Connection not enabled");
+    expect(chip).toHaveAttribute("data-variant", "desync");
+  });
+
+  it("still calls onSynced when /api/kb/sync returns HTTP 200 with error_class:'installation_not_bound'", async () => {
+    const onSynced = vi.fn();
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: false,
+        at: "2026-12-22T00:00:00.000Z",
+        error_class: "installation_not_bound",
+      }),
+    });
+
+    render(<KbSyncStatus lastSync={null} onSynced={onSynced} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /sync now/i }));
+    });
+    await waitFor(() => expect(onSynced).toHaveBeenCalledTimes(1));
+  });
 });
 
 describe("KbSyncStatus — legacy {date,count} row", () => {

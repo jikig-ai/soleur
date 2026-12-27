@@ -108,7 +108,7 @@ trap 'rm -rf "$TMP"' EXIT
 # Both artifacts come from the ONE render harness. Re-implementing the strip here would be
 # the restatement ADR-152's registry precedent records as the defect that produced a phantom
 # cap breach — a second implementation that can disagree with production silently.
-if ! bash "$DIR/git-data-userdata-budget.sh" "$TMP/stripped.yml" "$TMP/raw.yml" >"$TMP/budget.out" 2>&1; then
+if ! bash "$DIR/git-data-userdata-budget.sh" --min-headroom 512 "$TMP/stripped.yml" "$TMP/raw.yml" >"$TMP/budget.out" 2>&1; then
   CASES=$((CASES + 1))
   fail "render harness produced both artifacts" "$(tail -3 "$TMP/budget.out" | tr '\n' ' ')"
   printf '\n=== git-data-template-strip: %s passed, %s failed ===\n\n' "$passes" "$fails"

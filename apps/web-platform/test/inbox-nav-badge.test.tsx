@@ -14,9 +14,9 @@ vi.mock("swr", async (importOriginal) => {
 // #9178 — the badge defers its key until post-FCP in production; these tests
 // exercise the keyed fetch contract, so pin the gate open by default (the
 // null-key direction gets its own row).
-const usePostFcpMock = vi.fn(() => true);
+const usePostFcpMock = vi.fn<() => boolean>(() => true);
 vi.mock("@/hooks/use-post-fcp", () => ({ usePostFcp: () => usePostFcpMock() }));
-const usePathnameMock = vi.fn(() => "/dashboard");
+const usePathnameMock = vi.fn<() => string | null>(() => "/dashboard");
 vi.mock("next/navigation", () => ({ usePathname: () => usePathnameMock() }));
 
 
@@ -64,7 +64,29 @@ function fyi(n: number): MergedInboxItem[] {
   }));
 }
 
-beforeEach(() => useSWRMock.mockReset());
+function legalItem(state: "pending" | "accepted" | "declined"): MergedInboxItem {
+  const pending = state === "pending";
+  return {
+    kind: "legal" as const,
+    id: "founder-acceptance-record",
+    severity: pending ? ("action_required" as const) : ("info" as const),
+    pinned: false as const,
+    outstanding: pending,
+    legal: {
+      key: "founder-acceptance-record",
+      label: "How your decisions are recorded and kept",
+      version: "2026-11-07",
+      validUntil: null,
+      state,
+    },
+  };
+}
+
+beforeEach(() => {
+  useSWRMock.mockReset();
+  usePostFcpMock.mockReset().mockReturnValue(true);
+  usePathnameMock.mockReset().mockReturnValue("/dashboard");
+});
 afterEach(() => cleanup());
 
 async function renderBadge(collapsed = false) {
@@ -83,19 +105,44 @@ describe("InboxNavBadge (outstanding action_required)", () => {
   });
 
   it("pre-FCP on a non-inbox route passes a NULL key (deferral arm, #9178)", async () => {
-    usePostFcpMock.mockReturnValueOnce(false);
+    usePostFcpMock.mockReturnValue(false);
     useSWRMock.mockReturnValue({ data: action(1), error: undefined });
     await renderBadge();
     expect(useSWRMock.mock.calls[0]![0]).toBeNull();
   });
 
   it("pre-FCP ON the inbox route still keys (route-primary exemption)", async () => {
-    usePostFcpMock.mockReturnValueOnce(false);
-    usePathnameMock.mockReturnValueOnce("/dashboard/inbox");
+    usePostFcpMock.mockReturnValue(false);
+    usePathnameMock.mockReturnValue("/dashboard/inbox");
     useSWRMock.mockReturnValue({ data: action(1), error: undefined });
     await renderBadge();
     const { swrKeys } = await import("@/lib/swr-config");
     expect(useSWRMock.mock.calls[0]![0]).toEqual(swrKeys.inbox("active"));
+  });
+
+  it("pre-FCP on a nested inbox child route still keys (segment boundary)", async () => {
+    usePostFcpMock.mockReturnValue(false);
+    usePathnameMock.mockReturnValue("/dashboard/inbox/email/123");
+    useSWRMock.mockReturnValue({ data: action(1), error: undefined });
+    await renderBadge();
+    const { swrKeys } = await import("@/lib/swr-config");
+    expect(useSWRMock.mock.calls[0]![0]).toEqual(swrKeys.inbox("active"));
+  });
+
+  it("pre-FCP on a sibling prefix route (/dashboard/inbox-archive) stays deferred", async () => {
+    usePostFcpMock.mockReturnValue(false);
+    usePathnameMock.mockReturnValue("/dashboard/inbox-archive");
+    useSWRMock.mockReturnValue({ data: action(1), error: undefined });
+    await renderBadge();
+    expect(useSWRMock.mock.calls[0]![0]).toBeNull();
+  });
+
+  it("pre-FCP with a null pathname stays deferred", async () => {
+    usePostFcpMock.mockReturnValue(false);
+    usePathnameMock.mockReturnValue(null);
+    useSWRMock.mockReturnValue({ data: action(1), error: undefined });
+    await renderBadge();
+    expect(useSWRMock.mock.calls[0]![0]).toBeNull();
   });
 
   it("counts outstanding action_required only, with a decision-framed a11y name", async () => {
@@ -172,5 +219,26 @@ describe("InboxNavBadge (outstanding action_required)", () => {
     expect(dot).toHaveTextContent("5");
     expect(dot.className).toMatch(/ring-soleur-bg-surface-1/);
     expect(dot).toHaveAttribute("aria-hidden", "true");
+  });
+
+  // Founder legal text (Ref #12197): a pending text is a decision (counted); an answered one is FYI that never lights the dot,
+  // because there is no read_at to clear it (a dot that cannot be cleared would stay on for good).
+  it("counts a pending legal row as one decision", async () => {
+    useSWRMock.mockReturnValue({ data: [legalItem("pending")], error: undefined });
+    await renderBadge();
+    expect(screen.getByTestId("inbox-nav-badge")).toHaveAccessibleName("1 item needs your decision");
+  });
+
+  it.each(["accepted", "declined"] as const)("an %s legal row alone shows neither a count nor the FYI dot", async (state) => {
+    useSWRMock.mockReturnValue({ data: [legalItem(state)], error: undefined });
+    await renderBadge();
+    expect(screen.queryByTestId("inbox-nav-badge")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("inbox-nav-badge-dot")).not.toBeInTheDocument();
+  });
+
+  it("an answered legal row does not hide a real unread FYI dot beside it", async () => {
+    useSWRMock.mockReturnValue({ data: [legalItem("accepted"), ...fyi(1)], error: undefined });
+    await renderBadge();
+    expect(screen.getByTestId("inbox-nav-badge-dot")).toBeInTheDocument();
   });
 });

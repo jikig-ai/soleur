@@ -46,14 +46,19 @@ Two human gates and nothing else: the `web-platform-infra-apply` environment app
 the dispatch, and your review of the evidence artifact. There is no SSH anywhere in this
 route; the rehearsal host is never logged into. The reboot leg is the Hetzner API.
 
-Two scope notes, stated once: **Sentry is deliberately suppressed on the rehearsal host**
+Three scope notes, stated once: **Sentry is deliberately suppressed on the rehearsal host**
 (`sentry_dsn=""` — the shared alerts filter on stage only, so the rehearsal's intentional
 `private_nic_timeout` would otherwise page as prod; the emit still phones home
 `sentry-emit-FAILED` to Better Stack). **"Deny-all firewall" means public ingress** —
 Hetzner firewalls don't filter the private interface, so the host has L3 reachability to
 prod private services; what stands between it and prod is each service's own auth plus the
 scratch token's read-scope (and `web_host_private_ips=127.0.0.1` keeps the rehearsal's own
-surface closed).
+surface closed). **One transient `soleur-monitor-send-failed-prd` email is expected per live
+run (#14638)** — `soleur-inngest-tls-health.timer` (`OnBootSec=2min`) fires while the private
+NIC is still absent in Phase A, logging `SOLEUR_INNGEST_TLS_REFUSED reason=listener_down`
+(`host=soleur-inngest-rehearsal-<run_id>`, `host_name=soleur-inngest-prd`), which Vector
+backfills in Phase B; the alert auto-resolves after `recovery_period = 600` s once Phase B
+attaches `10.0.1.60` and `stunnel4` binds `:8443` (see [`monitor-send-failed-alert.md`](./monitor-send-failed-alert.md)).
 
 ## Watching the run
 
@@ -68,9 +73,11 @@ gh run watch <run-id>
 ## What a real run does
 
 1. **Phase A (`nic_attached=false`)** — `terraform apply` births
-   `soleur-inngest-rehearsal-<run_id>` with the deny-all firewall, two scratch volumes, the
+   `soleur-inngest-rehearsal-<run_id>` with the deny-all firewall, one scratch volume (the
+   LUKS store — the unused plaintext scratch volume was removed in #10112), the
    scratch Doppler environment `rehearsal_<runid>` (a *non-inheriting* root config in
-   project `soleur-inngest` holding exactly five secrets), and **no private NIC**. The
+   project `soleur-inngest` holding the throwaway scratch secrets declared in `rehearsal.tf`,
+   including ephemeral `INNGEST_TLS_KEY` and `INNGEST_TLS_CERT`), and **no private NIC**. The
    provision unit arms, its runcmd NIC wait exhausts (`private_nic_timeout`), and the unit
    retries bounded (`provision-attempt-start` … `provision-nic-ABSENT` …
    `provision-attempt-exit-1`).
@@ -84,7 +91,13 @@ gh run watch <run-id>
    `99-soleur-private-fallback.network` file converges 10.0.1.60 via DHCP and the unit's
    next retry runs the full zot-login → pull → Doppler-isolation → bootstrap chain to
    `bootstrap-done` (capture `--mode phase-b`; `private_nic_ok` is reported but not
-   required — after convergence the nic-wait helper is skipped entirely).
+   required — after convergence the nic-wait helper is skipped entirely; expected
+   forced-race `Failed to start soleur-inngest-provision.service` rows from Phase-A journal
+   backfill or pre-convergence retries are exempted on own-field systemd metadata and logged
+   as `info: exempted <N>`, while every other tracked unit — including
+   `soleur-inngest-tls.service`, `soleur-inngest-tls-health.service`,
+   `soleur-inngest-provision.timer`, `inngest-*`, and `vector.service` — and `post-reboot`
+   stay strictly zero-failure, #14638).
 4. **Reboot leg** — `POST /v1/servers/<id>/actions/reboot`. Post-reboot evidence (capture
    `--mode post-reboot`) = the `SOLEUR_INNGEST_BS_TOKEN_RESTAGED ok=1` row re-emitted
    (proving the boot ran) **plus zero** provision markers after the reboot boundary — the
@@ -208,8 +221,36 @@ A label-scoped reclaim dispatch (so step 3 needs no ad hoc API call) is a candid
 | Symptom in the run | Meaning | First read |
 |---|---|---|
 | Phase-A plan refused by plan-shape | A non-rehearsal or non-additive change would be applied | `::error::plan-shape` line names the address |
+| Phase-A plan refused naming a `delete` of `hcloud_volume.rehearsal_inngest` | The root's R2 state still holds the scratch volume removed in #10112 (an earlier dispatch stranded it) — the additive guard correctly refuses a delete | the stranded-state note below |
 | Phase-B plan refused | The delta is not exactly the NIC attachment — the evidence claim would be false | same |
 | `provision-env-MISSING` / `provision-attempt-exit-*` rows in phase A | The expected failure arrived through the wrong arm | Better Stack rows for the host; check `why=` |
 | Phase-B times out after the attach | The NIC converged but zot/isolation/bootstrap failed | capture output's last `WAIT:` lines |
 | Post-reboot TRANSIENT forever | The restage anchor never re-emitted — the boot ran or it did not; the capture cannot tell | Hetzner console log for the host |
 | Orphan assertion fails in teardown | Objects leaked past `terraform destroy` | the printed `kind: name` list |
+| Transient `soleur-monitor-send-failed-prd` email during a live run | Expected Phase-A backfill of `SOLEUR_INNGEST_TLS_REFUSED reason=listener_down` (`host=soleur-inngest-rehearsal-<run_id>`, `host_name=soleur-inngest-prd`) before `10.0.1.60` attaches in Phase B (#14638) | confirm `host` matches the active rehearsal host in [`monitor-send-failed-alert.md`](./monitor-send-failed-alert.md) Step 1; auto-resolves after `recovery_period = 600` s |
+
+### Stranded pre-#10112 volume in state
+
+If a dispatch created `hcloud_volume.rehearsal_inngest` before the volume was removed
+(#10112) and its teardown never completed, the root's R2 state still holds it: the next
+Phase-A plan legitimately proposes a `delete`, which the additive plan-shape refuses as a
+non-additive change. Steady state (teardown ran) shows no diff at all. Check the Hetzner API
+for a `soleur-inngest-rehearsal-*` volume FIRST — the arm depends on the answer, and the order
+is load-bearing:
+
+- **Volume still exists API-side:** destroy it while it is still in state — the
+  `teardown_only=true` dispatch above (which destroys everything in state, and needs `terraform
+  init` plus the `zot_pull_token` var). `state rm` here would orphan a live, paid volume: state
+  is what `destroy` reads, so removing the row first strands the object outside Terraform's
+  managed delete path.
+- **Volume already absent API-side** (the common case — teardown destroyed the object but not
+  the state rows): drop it from state, from the rehearsal root:
+
+```bash
+terraform -chdir=apps/web-platform/infra/inngest-provision-rehearsal state rm \
+  hcloud_volume.rehearsal_inngest hcloud_volume_attachment.rehearsal_inngest
+```
+
+Either way the post-teardown orphan assertion in the next run confirms the result — but run
+the API check first, because `state rm` on a live object manufactures exactly the orphan that
+assertion exists to catch.

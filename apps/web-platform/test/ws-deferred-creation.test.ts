@@ -13,19 +13,22 @@ const mockSelectSingle = vi.fn().mockResolvedValue({
 // disconnected user (repo_url=null) to exercise the abort path.
 let mockUserRepoUrl: string | null = "https://github.com/acme/repo";
 
+const boundEngine = vi.hoisted(() => ({ id: "claude-code" }));
 const { mockRpc } = vi.hoisted(() => ({
   mockRpc: vi.fn((name: string, args?: Record<string, unknown>) => Promise.resolve(
     name === "bind_agent_engine_run"
       ? {
           data: {
-            binding: {
-              workspaceId: String(args?.p_workspace_id ?? "ws-mock-workspace-1"),
-              execution: { kind: "conversation", conversationId: String(args?.p_conversation_id ?? "conv-1") },
-              engineId: "claude-code",
-              authMode: "managed",
-              adapterVersion: "claude-code-v1",
-              boundAt: new Date().toISOString(),
-            },
+            // The RPC returns the agent_engine_runs row itself (RETURNING *). Its `binding` column exists since
+            // migration 210 and is null for a Claude run.
+            id: "engine-run-1",
+            workspace_id: String(args?.p_workspace_id ?? "ws-mock-workspace-1"),
+            execution_kind: "conversation",
+            conversation_id: String(args?.p_conversation_id ?? "conv-1"),
+            engine_id: boundEngine.id,
+            auth_mode: "managed",
+            adapter_version: "claude-code-v1",
+            binding: null,
           },
           error: null,
         }
@@ -207,6 +210,7 @@ vi.mock("@/server/agent-session-registry", async (importOriginal) => {
   };
 });
 
+import { captureException } from "@sentry/nextjs";
 import { handleMessage, sessions, type ClientSession } from "@/server/ws-handler";
 
 /** Create a fake WS that captures sent messages. */
@@ -226,6 +230,7 @@ describe("deferred conversation creation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sessions.clear();
+    boundEngine.id = "claude-code";
     mockUserRepoUrl = "https://github.com/acme/repo";
   });
 
@@ -268,6 +273,22 @@ describe("deferred conversation creation", () => {
     // Session should transition from pending to active
     expect(session.conversationId).toBe(started.conversationId);
     expect(session.pending?.id).toBeUndefined();
+  });
+
+  it("refuses a new chat whose workspace default is another engine", async () => {
+    const { session, sent } = createMockSession();
+    sessions.set("user-1", session);
+    await handleMessage("user-1", JSON.stringify({ type: "start_session" }));
+    boundEngine.id = "codex";
+
+    await handleMessage("user-1", JSON.stringify({ type: "chat", content: "Set up Stripe webhooks" }));
+
+    expect(mockRpc).toHaveBeenCalledWith("bind_agent_engine_run", expect.anything());
+    expect(sent.some((m: any) => m.type === "error")).toBe(true);
+    expect(captureException).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ code: "engine_dispatch_required" }),
+    );
+    expect(session.conversationId).toBeUndefined();
   });
 
   it("chat with only @-mention does not create conversation", async () => {

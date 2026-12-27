@@ -1,5 +1,4 @@
 import { memo, useState, useEffect } from "react";
-import * as Sentry from "@sentry/nextjs";
 import {
   WORKSPACE_LOGO_CHANGED_EVENT,
   type WorkspaceLogoChangedDetail,
@@ -13,8 +12,8 @@ import {
 // /api/workspace/<id>/logo — signature-free, browser-cacheable so focus
 // re-polls don't thrash; AC7c, #4916), falling back to a MONOGRAM on the
 // no-logo path AND on any img load error (onError, modeled on
-// components/leader-avatar.tsx). A set-but-broken logo is a defect → Sentry;
-// the no-logo monogram path stays silent.
+// components/leader-avatar.tsx). Neither is reported here: an image error does not
+// say why (an ended session looks the same), and the logo route reports its own faults.
 //
 // Two MONOGRAM variants (D4-bolder, #4915 follow-up):
 //   - "identity": a BOLD gold-gradient anchor for the active-workspace identity
@@ -105,13 +104,7 @@ export const WorkspaceIdentityTile = memo(function WorkspaceIdentityTile({
           src={logoSrc}
           alt=""
           className="h-full w-full object-cover"
-          onError={() => {
-            setImgError(true);
-            Sentry.captureMessage("workspace logo failed to load", {
-              level: "warning",
-              tags: { feature: "workspace-logo", op: "render-onerror" },
-            });
-          }}
+          onError={() => setImgError(true)}
         />
       ) : (
         monogram(name)

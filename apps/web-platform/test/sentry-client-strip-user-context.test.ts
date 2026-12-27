@@ -1,14 +1,11 @@
 import { describe, it, expect } from "vitest";
-import {
-  stripUserContextFromEvent,
-  scrubJwtFromEvent,
-} from "@/sentry.client.config";
+import { scrubEvent } from "@/instrumentation-client";
 import { PII_KEY_RE } from "@/lib/client-observability";
 
 describe("PII_KEY_RE source of truth", () => {
-  it("is shared between client-observability and sentry.client.config (anchored, case-insensitive)", () => {
+  it("is shared between client-observability and instrumentation-client (anchored, case-insensitive)", () => {
     // Smoke test against the import — if anyone forks the constant into
-    // a private literal in `sentry.client.config.ts`, the canonical
+    // a private literal in `instrumentation-client.ts`, the canonical
     // shape assertions below will still pass for whichever copy stays
     // hooked up, but this assertion locks the canonical regex source.
     expect(PII_KEY_RE.source).toBe("^user_?id$|^email$");
@@ -16,7 +13,7 @@ describe("PII_KEY_RE source of truth", () => {
   });
 });
 
-describe("sentry.client.config beforeSend stripUserContext", () => {
+describe("instrumentation-client scrubEvent, account fields", () => {
   it("zeros event.user.{id,email,username,ip_address}", () => {
     const event = {
       user: {
@@ -26,7 +23,7 @@ describe("sentry.client.config beforeSend stripUserContext", () => {
         ip_address: "1.2.3.4",
       },
     } as never;
-    const out = stripUserContextFromEvent(event) as {
+    const out = scrubEvent(event) as {
       user?: Record<string, unknown>;
     };
     expect(out.user?.id).toBeUndefined();
@@ -44,7 +41,7 @@ describe("sentry.client.config beforeSend stripUserContext", () => {
         segment: "kept",
       },
     } as never;
-    const out = stripUserContextFromEvent(event) as {
+    const out = scrubEvent(event) as {
       extra?: Record<string, unknown>;
     };
     expect(out.extra?.userId).toBeUndefined();
@@ -60,7 +57,7 @@ describe("sentry.client.config beforeSend stripUserContext", () => {
         auth: { user_id: "u2", session: "kept" },
       },
     } as never;
-    const out = stripUserContextFromEvent(event) as {
+    const out = scrubEvent(event) as {
       contexts?: {
         user?: Record<string, unknown>;
         auth?: Record<string, unknown>;
@@ -79,7 +76,7 @@ describe("sentry.client.config beforeSend stripUserContext", () => {
         { data: { email: "a@b.com" } },
       ],
     } as never;
-    const out = stripUserContextFromEvent(event) as {
+    const out = scrubEvent(event) as {
       breadcrumbs?: Array<{ data?: Record<string, unknown> }>;
     };
     expect(out.breadcrumbs?.[0]?.data?.userId).toBeUndefined();
@@ -92,7 +89,7 @@ describe("sentry.client.config beforeSend stripUserContext", () => {
       extra: { segment: "dashboard" },
       contexts: { app: { name: "soleur" } },
     } as never;
-    const out = stripUserContextFromEvent(event) as {
+    const out = scrubEvent(event) as {
       extra?: Record<string, unknown>;
       contexts?: { app?: Record<string, unknown> };
     };
@@ -102,38 +99,10 @@ describe("sentry.client.config beforeSend stripUserContext", () => {
 
   it("handles all-undefined optional fields without throwing", () => {
     const event = {} as never;
-    expect(() => stripUserContextFromEvent(event)).not.toThrow();
+    expect(() => scrubEvent(event)).not.toThrow();
   });
 
-  it("strip alone leaves event.message untouched (one direction of independence)", () => {
-    const event = {
-      message: "boom",
-      extra: { userId: "u1" },
-    } as never;
-    const out = stripUserContextFromEvent(event) as {
-      message?: string;
-      extra?: Record<string, unknown>;
-    };
-    expect(out.extra?.userId).toBeUndefined();
-    expect(out.message).toBe("boom");
-  });
-
-  it("JWT-scrub alone leaves event.extra.userId untouched (other direction)", () => {
-    const event = {
-      message: "boom",
-      extra: { userId: "u1" },
-    } as never;
-    const out = scrubJwtFromEvent(event) as {
-      message?: string;
-      extra?: Record<string, unknown>;
-    };
-    // Strip is independent of JWT scrub — if a refactor wired scrub into
-    // user-context stripping, this assertion would fail.
-    expect(out.extra?.userId).toBe("u1");
-    expect(out.message).toBe("boom");
-  });
-
-  it("composed beforeSend handles JWT in message AND userId in extra", () => {
+  it("one pass handles JWT in message AND userId in extra", () => {
     // Synthesized fake JWT (3 base64url segments, "eyJ"-prefixed). Same
     // shape used by `sentry-client-jwt-scrub.test.ts` fixtures.
     const FAKE_JWT =
@@ -142,8 +111,7 @@ describe("sentry.client.config beforeSend stripUserContext", () => {
       message: `boom (preview: ${FAKE_JWT})`,
       extra: { userId: "u1", segment: "kept" },
     } as never;
-    // Mirror the beforeSend chain order in `sentry.client.config.ts`.
-    const out = stripUserContextFromEvent(scrubJwtFromEvent(event)) as {
+    const out = scrubEvent(event) as {
       message?: string;
       extra?: Record<string, unknown>;
     };
@@ -160,7 +128,7 @@ describe("sentry.client.config beforeSend stripUserContext", () => {
         { data: { userId: "u1" } },
       ],
     } as never;
-    const out = stripUserContextFromEvent(event) as {
+    const out = scrubEvent(event) as {
       breadcrumbs?: Array<{ data?: Record<string, unknown> }>;
     };
     expect(out.breadcrumbs?.[1]?.data?.userId).toBeUndefined();
@@ -170,7 +138,7 @@ describe("sentry.client.config beforeSend stripUserContext", () => {
     const event = {
       extra: { UserID: "u1", USERID: "u2", segment: "kept" },
     } as never;
-    const out = stripUserContextFromEvent(event) as {
+    const out = scrubEvent(event) as {
       extra?: Record<string, unknown>;
     };
     expect(out.extra?.UserID).toBeUndefined();

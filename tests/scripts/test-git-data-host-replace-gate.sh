@@ -225,6 +225,34 @@ else
   fail "T15: a plan with a data-source read + an out-of-scope no-op should still PASS (rc=0)"
 fi
 
+# --- Tests IP1-IP3 (keyward B-2, #13890, Guard 7): the reserved primary IPv4 ---------------------
+# hcloud_primary_ip.git_data_v4 is referenced by the server's public_net, so a -target on the server
+# pulls it into the plan as a dependency. It must survive the replace UNCHANGED (keyward pins it): a no-op
+# passes; any positive action on it is outside the allow-set and scores out_of_scope; a server UPDATE
+# whose only diff is public_net (the IP swapped in place, no fresh cloud-init) stays RED.
+IP_NOOP="$(rc_obj 'hcloud_primary_ip.git_data_v4' '"no-op"')"
+write_plan "${PASS_SET},${IP_NOOP}"
+if git_data_host_replace_gate "$TMP/plan.json" >/dev/null; then
+  pass
+else
+  fail "IP1: the scoped recreate with the primary IPv4 as an explicit no-op should PASS (rc=0)"
+fi
+IP_UPDATE="$(rc_obj 'hcloud_primary_ip.git_data_v4' '"update"')"
+write_plan "${PASS_SET},${IP_UPDATE}"
+ip2_out="$(git_data_host_replace_gate "$TMP/plan.json" 2>&1)"; ip2_rc=$?
+if [[ "$ip2_rc" -ne 0 && "$ip2_out" == *"out_of_scope=1 "* ]]; then
+  pass
+else
+  fail "IP2: an update on hcloud_primary_ip.git_data_v4 must ABORT with out_of_scope=1 (rc=${ip2_rc}): ${ip2_out:0:300}"
+fi
+SERVER_PUBNET_UPDATE='{"address":"hcloud_server.git_data","change":{"actions":["update"],"before":{"public_net":[{"ipv4":111,"ipv4_enabled":true,"ipv6_enabled":true}],"ssh_keys":["1111","4242"]},"after":{"public_net":[{"ipv4":222,"ipv4_enabled":true,"ipv6_enabled":true}],"ssh_keys":["1111","4242"]},"after_unknown":{"ssh_keys":[false,false]}}}'
+write_plan "${SERVER_PUBNET_UPDATE},${NET_REPLACE},${VA_LUKS_REPLACE},${FW_UPDATE},${HK_SET},${IP_NOOP}"
+if git_data_host_replace_gate "$TMP/plan.json" >/dev/null; then
+  fail "IP3: a server update whose diff is public_net (no replace, no fresh cloud-init) must ABORT (rc=1)"
+else
+  pass
+fi
+
 # --- #6977 P13 REGRESSION ARM --------------------------------------------------------
 #
 # WHY THIS EXISTS. #6977 added `depends_on = [doppler_secret.git_data_luks_key]` to

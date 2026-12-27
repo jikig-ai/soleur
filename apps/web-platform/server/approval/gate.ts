@@ -8,27 +8,43 @@
  * test/approval/decide-boundary.test.ts walks the import graph to hold that line.
  */
 
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { createServiceClient } from "@/lib/supabase/service";
 import { getFreshTenantClient } from "@/lib/supabase/tenant";
-import { COMMIT_SHA_RE, type ServerDerived } from "./canonical";
+import { isUuid } from "@/lib/is-uuid";
+import { ApprovalCanonicalError, COMMIT_SHA_RE, type ServerDerived } from "./canonical";
 import { isApprovalQueueEnabled } from "./flag";
 import { notifyApprovalRequested } from "./notify";
+import { reportApprovalOp } from "./ops";
 import type { ApprovalGateDeps } from "./gate-types";
 import type { ExecutionGrants } from "./grants";
 import { consumeApproval, getApprovalStatus, submitApprovalRequest, type ApprovalRpcClient } from "./service";
+import { toApprovalRpcClient } from "./rpc-client";
 import type { WaitStatus } from "./waiters";
+import type { resolveWorkflowRefCommit } from "../workflow-ref";
+import { readWorkspaceHeadSha, WorkspaceHeadUnreadable } from "./workspace-head";
 
-const execFileAsync = promisify(execFile);
-
-/** The workspace HEAD that `pushBranch` pushes (`HEAD:refs/heads/<branch>`): binding it content-addresses the pushed commits. */
+/**
+ * The workspace HEAD that `pushBranch` pushes (the pinned approved sha): binding it content-addresses the pushed commits.
+ * ADR-309 flip item 9b: read as data by `readWorkspaceHeadSha` (no git child, no environment, no repo config), not with
+ * `git rev-parse HEAD` run in the server process under agent-controlled configuration. A refusal is reported with its closed
+ * reason (the registered `approval-head-read-failed` op; never the Error, never a path) and rethrown, so the existing `approval-bind-failed` report from the gate flow
+ * still fires and the gate still denies; no card is created.
+ */
 async function gitHeadSha(workspacePath: string): Promise<string> {
-  const { stdout } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: workspacePath, timeout: 10_000 });
-  const sha = stdout.trim();
+  let sha: string;
+  try {
+    sha = readWorkspaceHeadSha(workspacePath);
+  } catch (err) {
+    const reason = err instanceof WorkspaceHeadUnreadable ? err.reason : "head_unreadable";
+    reportApprovalOp("headReadFailed", null, { tags: { reason }, extra: { reason } });
+    throw err;
+  }
   if (!COMMIT_SHA_RE.test(sha)) throw new Error("workspace HEAD is not a commit sha");
   return sha;
 }
+
+/** A failed read of the gate. It carries the database's error code (or a static one) for the report, never its message. */
+const readFailed = (what: "reply target" | "viewer role", code: unknown): Error => Object.assign(new Error(`${what} read failed`), { code });
 
 /** The slice of a tenant client the gate reads through (owner-scoped by RLS / the RPC's own check). */
 interface TenantLike {
@@ -47,23 +63,29 @@ export interface CreateApprovalGateDepsArgs {
   /** `owner/name` of the connected repository, or "" when none is connected. */
   repoSlug: string;
   workspacePath: string;
-  /** The per-session execution grants (created once in agent-runner, shared with the tool builders). */
+  /** The connected GitHub installation, for the commit behind a workflow's branch or tag; null = none, which denies that tool. */
+  installationId: number | null;
+  /** The execution grants: one per user message in agent-runner, one per Query in the cc dispatcher; shared with the tool builders. */
   grants: ExecutionGrants;
   /** Test seams. */
   isEnabled?: () => Promise<boolean>;
   serviceClient?: () => ApprovalRpcClient;
-  tenantClient?: () => Promise<TenantLike>;
+  tenantClient?: () => Promise<TenantLike | null>;
   headSha?: (workspacePath: string) => Promise<string>;
+  workflowRefSha?: typeof resolveWorkflowRefCommit;
   /** Push/email dispatch for a newly created request; false = nothing reached the Owner. */
   notifyRequested?: (approvalId: string, workspaceId: string, expiresAt: string | null) => Promise<boolean>;
 }
 
 export function createApprovalGateDeps(args: CreateApprovalGateDepsArgs): ApprovalGateDeps {
   let service: ApprovalRpcClient | null = null;
-  const svc = (): ApprovalRpcClient => (service ??= (args.serviceClient ?? (() => createServiceClient() as unknown as ApprovalRpcClient))());
-  const tenant = (): Promise<TenantLike> =>
-    args.tenantClient ? args.tenantClient() : (getFreshTenantClient(args.userId) as unknown as Promise<TenantLike>);
+  const svc = (): ApprovalRpcClient => (service ??= (args.serviceClient ?? (() => toApprovalRpcClient(createServiceClient())))());
+  const tenant = (): Promise<TenantLike | null> =>
+    args.tenantClient ? args.tenantClient() : (getFreshTenantClient(args.userId) as unknown as Promise<TenantLike | null>);
   const headSha = args.headSha ?? gitHeadSha;
+  // Imported on use: the GitHub App client stays out of the module graph of everything that only builds a gate.
+  const workflowRefSha: typeof resolveWorkflowRefCommit =
+    args.workflowRefSha ?? (async (a) => (await import("../workflow-ref")).resolveWorkflowRefCommit(a));
   const requireRepo = (): string => {
     if (!args.repoSlug) throw new Error("no connected repository to bind");
     return args.repoSlug;
@@ -74,23 +96,33 @@ export function createApprovalGateDeps(args: CreateApprovalGateDepsArgs): Approv
     workspaceId: args.workspaceId,
     grants: args.grants,
 
-    async resolveServerDerived(toolName, snapshot): Promise<ServerDerived | undefined> {
+    async resolveServerDerived(toolName, snapshot, signal): Promise<ServerDerived | undefined> {
       switch (toolName) {
         case "mcp__soleur_platform__email_reply": {
           // The recipient is the stored sender of the inbound item, owner-scoped, exactly as the handler derives it.
+          // #11534 (R7): an id the model got wrong is `invalid_input` (warn, its own text); a read that failed is a server
+          // fault (`approval-bind-failed`). A malformed id and one that matches nothing the user can use are the SAME
+          // outcome, so the refusal never says whether an id exists.
           const messageId = snapshot.messageId;
-          if (typeof messageId !== "string") throw new Error("reply target missing");
+          if (!isUuid(messageId)) throw new ApprovalCanonicalError("invalid_input");
           const t = await tenant();
+          if (!t) throw readFailed("reply target", "no_tenant");
           const { data, error } = await t.from("email_triage_items").select("id, sender").eq("id", messageId).maybeSingle();
           const sender = (data as { sender?: string | null } | null)?.sender;
-          if (error || typeof sender !== "string" || sender.length === 0) throw new Error("reply recipient not resolvable");
+          if (error) throw readFailed("reply target", (error as { code?: unknown }).code);
+          if (typeof sender !== "string" || sender.length === 0) throw new ApprovalCanonicalError("invalid_input");
           return { recipient: sender };
         }
         case "mcp__soleur_platform__github_push_branch":
           return { repo: requireRepo(), headSha: await headSha(args.workspacePath) };
         case "mcp__soleur_platform__create_pull_request":
-        case "mcp__soleur_platform__github_trigger_workflow":
           return { repo: requireRepo() };
+        case "mcp__soleur_platform__github_trigger_workflow": {
+          const slug = requireRepo();
+          const [owner = "", repo = ""] = slug.split("/");
+          const refCommit = await workflowRefSha({ installationId: args.installationId, owner, repo, ref: snapshot.ref, signal });
+          return { repo: slug, headSha: refCommit };
+        }
         default:
           return undefined;
       }
@@ -116,9 +148,13 @@ export function createApprovalGateDeps(args: CreateApprovalGateDepsArgs): Approv
 
     async viewerRole() {
       const t = await tenant();
+      // A null tenant (a denied principal) is a failed role read, exactly as in the reattach closure.
+      if (!t) throw readFailed("viewer role", "no_tenant");
       const { data, error } = await t.rpc("is_workspace_owner", { p_workspace_id: args.workspaceId, p_user_id: args.userId });
-      // A read error is thrown (the gate reports it and shows the read-only card); only a clean `true` is an owner.
-      if (error) throw new Error("viewer role read failed");
+      // A read error is thrown (the gate reports it and shows the read-only card); only a boolean answer is a role: a null /
+      // undefined / garbage payload is a failed read, never a silent "member".
+      if (error) throw readFailed("viewer role", (error as { code?: unknown }).code);
+      if (typeof data !== "boolean") throw readFailed("viewer role", "not_boolean");
       return data === true ? "owner" : "member";
     },
   };

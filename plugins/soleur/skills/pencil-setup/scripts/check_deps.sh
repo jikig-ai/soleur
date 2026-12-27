@@ -22,11 +22,11 @@ for arg in "$@"; do
   esac
 done
 
-# Headless engine: @pen.dev/cli at an EXACT pin, installed from the committed lockfile pair in
+# Headless engine: @pen.dev/cli at an EXACT pin, installed from the committed manifest set in
 # ./pen-cli/ into its own prefix. A separate prefix (not ~/.local) means the deprecated
 # engine's old `pencil` bin link can never be reached through the new engine's bin names, and an
-# old adapter copy can never find the new engine. The pin below, pen-cli/package.json and
-# pen-cli/package-lock.json move together; bumping it requires a green engine-contract-probe.sh
+# old adapter copy can never find the new engine. The pin below, pen-cli/package.json,
+# pen-cli/package-lock.json and pen-cli/.npmrc move together for regeneration; bumping it requires a green engine-contract-probe.sh
 # run first (see SKILL.md) and re-capturing the transcript fixture (a test pins its header to this).
 PEN_CLI_VERSION="0.3.13"
 PEN_CLI_PACKAGE="@pen.dev/cli"
@@ -788,6 +788,12 @@ attempt_headless_install() {
   for f in package.json package-lock.json; do
     install -m 0644 -- "$src_dir/$f" "$stage/$f" || { echo "  [FAILED] cannot copy $f"; rm -rf -- "$stage"; return 1; }
   done
+  # npm pack strips nested .npmrc files, so the published adapter payload cannot be
+  # required to carry one. Copy it when the source checkout has it; its release-age
+  # floor governs lockfile regeneration, while this install is already lockfile-pinned.
+  if [[ -f "$src_dir/.npmrc" ]]; then
+    install -m 0644 -- "$src_dir/.npmrc" "$stage/.npmrc" || { echo "  [FAILED] cannot copy .npmrc"; rm -rf -- "$stage"; return 1; }
+  fi
   # `npm ci` from the pinned lockfile: every transitive version and integrity hash is fixed, and
   # the credential is removed from the environment so install-time code never sees it. Lifecycle
   # scripts are ignored (verified: the engine opens, exports and screenshots without them, see

@@ -119,6 +119,14 @@ const KNOWN_UNMONITORED_SLUGS = new Set([
 
 const NON_INNGEST_MONITORS = new Set([
   "scheduled-terraform-drift",
+  // #13890 (keyward slice B-2, T9): GHA-fired on its own daily `schedule:` (scheduled-keyward-host-watch.yml). It
+  // needs the Go toolchain and keyward-host's own TLS stack (govulncheck per arch, the D2 live chain probe), so it
+  // has no Inngest cron function and no SENTRY_MONITOR_SLUG; its `heartbeat` job posts the terminal check-in.
+  "scheduled-keyward-host-watch",
+  // #13946 (#11637 PR-3d3b Part 1): GHA-fired on its own daily `schedule:` (scheduled-egress-injector-watch.yml).
+  // It needs a SHA256-pinned Grype binary and GHCR `packages: read` (unavailable in the Inngest runtime), so it has
+  // no Inngest cron function and no SENTRY_MONITOR_SLUG; its `heartbeat` job posts the terminal check-in.
+  "scheduled-egress-injector-watch",
   // W3 (epic #9601, #9826): GHA-fired on its own daily `schedule:` (image-cve-scan.yml), advisory, with
   // no Inngest cron function and therefore no SENTRY_MONITOR_SLUG. The monitor covers both a missed run
   // and an unmeasured scan (exit 3 posts `error`).
@@ -185,6 +193,12 @@ const NON_INNGEST_MONITORS = new Set([
   // Inngest/web-1 outage page as "probe dark" (ADR-248 amendment 2026-10-11);
   // no cron-*.ts counterpart. Its final sentry-heartbeat step pings the check-in.
   "scheduled-inngest-probe-heartbeat",
+  // #11631: GHA-fired (scheduled-deadman-heartbeat-feeder.yml, dispatched by the web watchdog clock
+  // every hour) — the archive-reading feeder for the luks-monitor host-timer and claude-cost-capture
+  // dead-man heartbeats. It must stay external to Inngest scheduling: each heartbeat is the sole paging
+  // surface for a check on the Inngest execution host (ADR-248 amendment, second clause); no cron-*.ts
+  // counterpart. Its final sentry-heartbeat step pings the check-in.
+  "scheduled-deadman-heartbeat-feeder",
   // #6374: GHA-fired (scheduled-inngest-health.yml, on.schedule '*/15') — the
   // EXTERNAL inngest health watchdog. It MUST be external to Inngest (a
   // self-hosted inngest cron cannot detect inngest being down — the #5542 blind
@@ -197,9 +211,11 @@ const NON_INNGEST_MONITORS = new Set([
   // convenience. The SCHEDULER is not the problem — since the #6178 cutover (ADR-100, superseding
   // the #5450 same-host framing) the Inngest SCHEDULER runs on its own
   // host (hcloud_server.inngest, 10.0.1.40). EXECUTION is: Inngest calls step requests at the
-  // registered serve URL https://app.soleur.ai/api/inngest (Cloudflare → the `app` A record, web-1
-  // only; the sdk_url http://10.0.1.10:3000/api/inngest in inngest-host.tf is the registration poll,
-  // #8611/ADR-243), i.e. the app on WEB-1, with no failover to web-2. This workflow exists to detect that web-1's /mnt/data is no
+  // registered serve URL https://app.soleur.ai/api/inngest, which the Cloudflare LB steers to either
+  // serving web host, and exec-placement.ts forwards a pinned (volume-bound) call to the exec host
+  // (the sdk_url in inngest-host.tf is the registration poll, #8611/ADR-243 — declared as the same
+  // public serve URL since #10538 remedy (c), live after the owner's inngest-host-replace), i.e.
+  // pinned work runs on WEB-1, with no fallback to web-2. This workflow exists to detect that web-1's /mnt/data is no
   // longer on the LUKS mapper — up to and including "web-1 is gone" — so a cron-*.ts dispatching it
   // would execute on the subject itself, the callback would never land, and the check would report
   // silence, read as health. A verifier must not be executed by the host it verifies (ADR-033's
@@ -250,8 +266,12 @@ describe("Inngest function registry — drift guards", () => {
   // 69 -> 71: cron-actions-queue-health-dispatch + cron-bot-pr-reaper (#9273/#9274).
   // 71 -> 72: cron-merge-queue-stall-dispatch (#9482 follow-up (a)).
   // 72 -> 73: cron-approval-expiry (#4672, ADR-309).
+  // 73 -> 74: cron-git-data-erasure-redrive (#8211 PR-B2, pending git-data erasure ledger re-drive).
+  // 74 -> 75: cron-agent-spawn-stale-settle (#8839, stale-Working backstop).
+  // 75 -> 76: cron-keyward-deploy-watch (#13620, keyward deploy watcher, Guard 2).
+  // 76 -> 77: cron-repo-binding-recheck (#14378, daily read-only repo-binding re-verification).
   it("(a) route.ts functions array has expected count", () => {
-    expect(routeEntries.length).toBe(73);
+    expect(routeEntries.length).toBe(77);
   });
 
   // An event function is invisible to the cron-glob guards; an unserved settle
@@ -314,13 +334,21 @@ describe("Inngest function registry — drift guards", () => {
   // temporary entry expires when the monitor it covers is deleted.
   it("(c3) every NON_INNGEST_MONITORS entry names a monitor declared in cron-monitors.tf", () => {
     const stale = [...NON_INNGEST_MONITORS].filter((name) => !tfMonitors.has(name));
-    expect(stale).toEqual([]);
+    expect(
+      stale,
+      `stale NON_INNGEST_MONITORS entries name no sentry_cron_monitor in ` +
+        `cron-monitors.tf — remove them from the set: ${stale.join(", ")}`,
+    ).toEqual([]);
   });
 
   it("(d) KNOWN_UNMONITORED_SLUGS contains no stale entries", () => {
     const actualSlugs = new Set(slugMap.values());
     const stale = [...KNOWN_UNMONITORED_SLUGS].filter((s) => !actualSlugs.has(s));
-    expect(stale).toEqual([]);
+    expect(
+      stale,
+      `stale KNOWN_UNMONITORED_SLUGS entries name no SENTRY_MONITOR_SLUG in the ` +
+        `cron-*.ts registry — remove them from the set: ${stale.join(", ")}`,
+    ).toEqual([]);
   });
 
   // The watchdog (cron-inngest-cron-watchdog) classifies a fixed EXPECTED_CRON_

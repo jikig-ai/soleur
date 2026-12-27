@@ -20,12 +20,16 @@ const BLOCK_TAGS = new Set([
   "details", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form",
   "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "legend", "li", "main",
   "nav", "ol", "p", "pre", "section", "summary", "table", "td", "th", "tr", "ul",
+  // Elements a reader also perceives as separate (a <select>'s options, a dialog, a
+  // menu, a heading group, a search landmark, a table head, the document title).
+  "option", "dialog", "menu", "hgroup", "search", "thead", "title",
 ]);
 
 const ENTITIES: Record<string, string> = {
   amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
   rsquo: "’", lsquo: "‘", ldquo: "“", rdquo: "”", mdash: "—",
   ndash: "–", hellip: "…", rarr: "→",
+  euro: "€", pound: "£", dollar: "$", yen: "¥", cent: "¢",
   ensp: " ", emsp: " ", thinsp: " ", hairsp: " ", numsp: " ", puncsp: " ",
   NonBreakingSpace: " ", shy: "", zwj: "", zwnj: "", ZeroWidthSpace: "",
 };
@@ -119,14 +123,19 @@ export function visibleText(html: string): string {
   return decodeEntities(out);
 }
 
-// A sentence ends at [.!?] plus whitespace, unless the next word starts in lower
+// A sentence ends at [.!?…] plus whitespace, unless the next word starts in lower
 // case ("as Inc. reported", "approx. two seats") or the period closes e.g., i.e.
-// or vs. Merging two sentences is the unsafe direction for a guard (a neighbour's
-// "waitlist" would excuse a price), so the rule only declines to split where the
-// continuation is lower case.
+// or vs. A closing quote, bracket or paren right after the terminator (`."`, `.)`,
+// `!”`) still ends the sentence. Merging two sentences is the unsafe direction for a
+// guard (a neighbour's "waitlist" would excuse a price), so the rule only declines to
+// split where the continuation is lower case.
 export function sentencesOf(text: string): string[] {
   return stripInvisible(text)
-    .split(new RegExp(`${BOUNDARY}+|(?<!\\b(?:[eE]\\.g|[iI]\\.e|[vV]s)\\.)(?<=[.!?])\\s+(?=[^a-z\\s])`))
+    .split(
+      new RegExp(
+        `${BOUNDARY}+|(?<!\\b(?:[eE]\\.g|[iI]\\.e|[vV]s)\\.)(?<=[.!?\\u2026]["'\\u2019\\u201d)\\]]*)\\s+(?=[^a-z\\s])`,
+      ),
+    )
     .map((s) => s.replace(/\s+/g, " ").trim())
     .filter((s) => s.length > 0);
 }
@@ -138,10 +147,12 @@ export function plainText(html: string): string {
 
 // The document with parts a visitor never sees removed: comments, <template>
 // and <noscript> bodies. Character scan, not a replace-regex sanitizer.
-export function withoutInert(html: string): string {
+// `keepNoscript` keeps <noscript> bodies: a visitor without JavaScript (and some
+// crawlers) reads them, so a copy guard scans them while a layout guard does not.
+export function withoutInert(html: string, opts: { keepNoscript?: boolean } = {}): string {
   let out = "";
   let i = 0;
-  const starts = /<!--|<template\b|<noscript\b/gi;
+  const starts = opts.keepNoscript ? /<!--|<template\b/gi : /<!--|<template\b|<noscript\b/gi;
   while (i < html.length) {
     starts.lastIndex = i;
     const m = starts.exec(html);
@@ -228,4 +239,34 @@ export function openAncestors(html: string, target: number): string[] {
     }
   }
   return stack.map((t) => t.raw);
+}
+
+/** Lower-cased element name of a tag from tagsOf (`<div ...>` and `</div>` both give "div"). */
+export function tagName(raw: string): string {
+  return (raw.match(/^<\/?\s*([a-zA-Z][a-zA-Z0-9]*)/)?.[1] ?? "").toLowerCase();
+}
+
+/** True when `name` is an HTML void element (it has no content and no close tag). */
+export function isVoidTag(name: string): boolean {
+  return VOID_TAGS.has(name);
+}
+
+/**
+ * End index (exclusive, into `html`) of the element whose start tag is `tags[at]`,
+ * found by name with depth tracking, case-insensitively, or null when the element is
+ * void or never closed. `tags` must be tagsOf(html).
+ */
+export function elementEnd(html: string, tags: { raw: string; index: number }[], at: number): number | null {
+  const name = tagName(tags[at].raw);
+  if (!name || VOID_TAGS.has(name) || tags[at].raw.startsWith("</")) return null;
+  let depth = 1;
+  for (let j = at + 1; j < tags.length; j++) {
+    if (tagName(tags[j].raw) !== name) continue;
+    if (tags[j].raw.startsWith("</")) {
+      if (--depth === 0) return tags[j].index + tags[j].raw.length;
+    } else {
+      depth++;
+    }
+  }
+  return null;
 }

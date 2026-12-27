@@ -1,0 +1,14 @@
+[Unit]
+# ADR-352 plan F17: a 60 s beat against a 60 s period and 180 s grace, inside the shared
+# arm-heartbeats.sh ARM_ONE_DEADLINE=150. OnActiveSec gives the first beat; OnUnitActiveSec
+# repeats it. A oneshot service never overlaps itself.
+Description=factory-runner heartbeat every 60 s (F17)
+
+[Timer]
+OnActiveSec=60
+OnUnitActiveSec=60
+AccuracySec=5s
+Unit=factory-runner-heartbeat.service
+
+[Install]
+WantedBy=timers.target

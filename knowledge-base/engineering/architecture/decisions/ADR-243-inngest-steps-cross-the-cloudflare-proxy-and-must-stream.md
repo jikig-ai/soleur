@@ -91,6 +91,19 @@ deploy-lease check and the containment hook. Their bash surface is bounded only 
 balancing, ADR-143 web-2 serving weight) breaks this guard and must reopen this section (shared
 state, or host affinity for `/api/inngest`). ADR-068 and ADR-143 carry the back-pointer.
 
+**Addendum — 2026-11-10 (#9137): the premise is restored by the exec-placement forwarder.** The
+reopening named above happened: `app.soleur.ai` has been LB-steered randomly across web-1 and web-2
+since the 2026-11-08 serve flip (#12167), so for a window the "one web host executes steps" premise
+was false and a retried step could land beside the live child on the other host. The `?fnId`-keyed
+forwarder (ADR-033 amendment 2026-11-10) restores it **at request time**: `host-affine` and
+`volume-bound` calls execute only on the exec host regardless of which origin the LB selects —
+a pinned call that lands on web-2 is forwarded verbatim over pinned TLS to web-1's private listener,
+so the `spawnClaudeEval` single-flight map still sits in the one process where the spawn runs and a
+retry joins (or takes the `SETTLED_TTL_MS` settled result) exactly as this section defines.
+`portable` calls run on either host by design — they carry no process-local state the map protects.
+Fail-closed holds the premise under degradation: a host that cannot prove exec identity refuses the
+pinned call (503) rather than executing it on the wrong host.
+
 ### 3. Bound what a run and a function can spend
 
 - **Per-run ceiling, owned by the substrate.** `spawnClaudeEval` appends
@@ -226,3 +239,7 @@ re-ran with them). Phase 6 of the plan closes the edge difference on production.
 - The Alternatives row "Upgrade to `inngest@4` now" is marked EXECUTED. The "wrapper kept just in case" arm stays rejected — the upstream fix removes its precondition.
 - **Observability:** `inngest-stream-consumer-cancel` / `inngest-stream-drain-error` are retired (emitted only by the deleted wrapper). Drop coverage moves to the server-side `inngest_step_524` needle; the fnId/stepId/signed attribution loss is accepted and revisitable under #8613.
 - **Checkpointing:** ships `checkpointing: false` on the client (CTO ruling 2026-10-28) — v4 turns it on by default, self-hosted support on pinned v1.45.1 is upstream-docs-only, and the unit harness models one-new-step-per-request. The spike since ran: `knowledge-base/project/specs/archive/20261028-165529-feat-one-shot-8628-inngest-4-upgrade/streaming-spike-v4.md` records **S7 PASS** (one cut destroyed 3 simultaneous live streams, zero `Invalid state`/`Controller is already closed`, app stayed up — the stream-detach deletion's kill-proof) and **S9 measured both arms** — the shipped off arm passed S2 3/3, and the default-on arm COMPLETED a ~180 s step in one attempt on v1.45.1 (the "expected degrade" hypothesis not observed; checkpoint-transport negotiation is not visible in server logs at info level). A future checkpointing flip-on is still a deliberate one-flag decision: it changes the execution model, so it must re-run `soleur:gdpr-gate` and update the Art. 30 record before shipping.
+
+## Amendment (2026-11-30, Ref #12787) — throttle and retries on CLI v1.53.0
+
+From v1.53.0 a retry of a throttled run's first step takes a throttle slot (#5026); on v1.45.1 only a retry more than 5 minutes after the attempt's lease does. Later-step retries, including `claude-eval`, take none on either version. Nothing is dropped in steady state. The bound in this ADR gets tighter, so it stands. Evidence: `knowledge-base/engineering/operations/references/inngest-cli-respike.md`.

@@ -177,7 +177,7 @@ function makeDefaultMint(): () => Promise<string> {
       }
       // Narrowest grant that can dispatch (and read runs): actions:write on
       // this one repo.
-      return await generateInstallationToken(installationId, {
+      return await generateInstallationToken("ops", installationId, {
         minRemainingMs: TOKEN_MIN_LIFETIME_MS,
         permissions: { actions: "write" },
         repositories: [REPO_NAME],

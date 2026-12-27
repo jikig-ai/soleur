@@ -11,34 +11,40 @@ import { resolve, join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 
+import {
+  MIN_AUTOFIX_PAIRS,
+  assertPairFloors,
+  parseAutofixPairs as parseAutofixPairsFrom,
+} from "./lib/autofix-pairs";
+
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
 const SKILL_DIR = resolve(REPO_ROOT, "plugins/soleur/skills/model-launch-review");
 const SKILL_MD = resolve(SKILL_DIR, "SKILL.md");
 const AUDIT_SH = resolve(SKILL_DIR, "scripts/audit-models.sh");
 
-// Current model landscape (2026-10). The auditor flags anything NOT in this set
+// Current model landscape (2026-11). The auditor flags anything NOT in this set
 // that lives in a config-class path. Source of truth: claude-api skill table +
 // https://platform.claude.com/docs/en/about-claude/models/overview.md.
-// `claude-fable-5` moved OUT of this set at the Fable 5.1 launch,
+// `claude-fable-5` moved OUT of this set at the Fable 5.1 launch and
+// `claude-fable-5-1` at the Fable 5.2 launch (2026-11-09),
 // `claude-opus-5` at the Opus 5.5 launch (2026-09-22), and `claude-sonnet-5`
 // at the Sonnet 5.5 launch (2026-09-28) — all are now source ids
-// (still served, but superseded in-tier by `claude-fable-5-1` / `claude-opus-5-5` /
+// (still served, but superseded in-tier by `claude-fable-5-2` / `claude-opus-5-5` /
 // `claude-sonnet-5-5`).
 const CURRENT_IDS = [
   "claude-opus-5-5",
   "claude-sonnet-5-5",
   "claude-haiku-5-5",
-  "claude-fable-5-1",
+  "claude-fable-5-2",
 ];
 
-/** Parse AUTOFIX_PAIRS out of the script so tests are driven BY the table
- * rather than restating a hand-picked member of it. */
+/** AUTOFIX_PAIRS read out of the script so tests are driven BY the table
+ * rather than restating a hand-picked member of it. The parse rules live in
+ * the shared ./lib/autofix-pairs.ts, which the web-platform bundle-id guard
+ * (claude-cli-pin-knows-models.test.ts) imports too: one reading of the table. */
 function parseAutofixPairs(): Array<[string, string]> {
-  const src = readFileSync(AUDIT_SH, "utf8");
-  const block = src.match(/AUTOFIX_PAIRS=\(([\s\S]*?)\)/);
-  if (!block) throw new Error("AUTOFIX_PAIRS block not found in audit-models.sh");
-  return [...block[1].matchAll(/"([^"=]+)=([^"]+)"/g)].map(
-    (m) => [m[1], m[2]] as [string, string],
+  return parseAutofixPairsFrom(readFileSync(AUDIT_SH, "utf8")).map(
+    ([from, to]) => [from, to] as [string, string],
   );
 }
 
@@ -47,6 +53,19 @@ function run(args: string[], root: string) {
     encoding: "utf8",
   });
 }
+
+// #12651: `audit-models.sh` forks bash/grep/sed pipelines and can inflate
+// 40x-60x under CI contention (123ms -> 5007ms on `main-health-monitor`).
+// Pass on every `test(...)` that spawns `audit-models.sh` (`run()` /
+// `spawnSync()`; `#4096` shape in `skill-security-scan.test.ts`); pure
+// in-process tests keep Bun's 5s default.
+const SPAWN_TEST_TIMEOUT_MS = 30_000;
+
+// `EVERY declared pair` writes one fixture per `AUTOFIX_PAIRS` entry and
+// runs `--fix` (O(P^2) `sed -i -E` forks: ~510ms at P=11 -> ~21s-31s at
+// 40x-60x contention). If uncontended runtime passes ~1s, batch `sed -e`
+// in `audit-models.sh` rather than raising this further.
+const ALL_PAIRS_FIX_TIMEOUT_MS = 60_000;
 
 /** Build a synthesized mini-repo: one stale config file, one stale test
  * fixture, one stale archive note. Only the config file is an auto-fix target. */
@@ -116,7 +135,7 @@ describe("model-launch-review audit classification (AC1, AC2)", () => {
       "apps/web-platform/server/inngest/functions/cron-fake-audit.ts",
     );
     rmSync(root, { recursive: true, force: true });
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 
   test("excludes test fixtures and archive paths from auto-fix targets", () => {
     const root = makeFixtureRoot();
@@ -127,7 +146,7 @@ describe("model-launch-review audit classification (AC1, AC2)", () => {
       "knowledge-base/project/plans/archive/old-plan.md",
     );
     rmSync(root, { recursive: true, force: true });
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 });
 
 describe("model-launch-review no-silent-green (AC3)", () => {
@@ -150,7 +169,7 @@ describe("model-launch-review no-silent-green (AC3)", () => {
     // This line is what makes CURRENT_IDS[0] load-bearing.
     expect(r.stdout).toContain("none — config model IDs are current.");
     rmSync(root, { recursive: true, force: true });
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 });
 
 describe("model-launch-review --detect mode (AC11 cron signal)", () => {
@@ -169,7 +188,7 @@ describe("model-launch-review --detect mode (AC11 cron signal)", () => {
     const rClean = run(["--detect"], clean);
     expect(rClean.status).toBe(0);
     rmSync(clean, { recursive: true, force: true });
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 });
 
 describe("model-launch-review auto-fix safety (AC5, AC6)", () => {
@@ -192,7 +211,7 @@ describe("model-launch-review auto-fix safety (AC5, AC6)", () => {
     );
     expect(fixture).toContain("claude-opus-4-7");
     rmSync(root, { recursive: true, force: true });
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 
   test("--fix aborts when net deletions exceed the guard (no git add -A)", () => {
     // The script must never contain a `git add -A` / `git add .` invocation.
@@ -214,7 +233,7 @@ describe("model-launch-review auto-fix safety (AC5, AC6)", () => {
     run(["--fix"], root);
     expect(readFileSync(pricing, "utf8")).toBe(before);
     rmSync(root, { recursive: true, force: true });
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 });
 
 describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
@@ -229,7 +248,7 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     expect(config).toContain("claude-sonnet-5-5");
     expect(config).not.toContain("claude-sonnet-4-6");
     rmSync(root, { recursive: true, force: true });
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 
   test("EVERY declared pair maps its stale id to its own target", () => {
     // Population-of-one guard. The per-tier test below exercises ONE opus and
@@ -253,7 +272,7 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
       expect(got).not.toContain(`"${from}"`);
     }
     rmSync(root, { recursive: true, force: true });
-  });
+  }, ALL_PAIRS_FIX_TIMEOUT_MS);
 
   test("every superseded id is still a source pair mapping to its OWN tier's current id", () => {
     // The table-driven tests quantify over the pairs that EXIST, so deleting a
@@ -267,7 +286,8 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
       "claude-sonnet-5": "claude-sonnet-5-5",
       "claude-sonnet-4-6": "claude-sonnet-5-5",
       "claude-sonnet-4-5": "claude-sonnet-5-5",
-      "claude-fable-5": "claude-fable-5-1",
+      "claude-fable-5": "claude-fable-5-2",
+      "claude-fable-5-1": "claude-fable-5-2",
       // Haiku 5.5 (2026-10-08): BOTH spellings. The id boundary means the undated
       // pair does not match the dated id, so one pair alone leaves the other stale.
       "claude-haiku-4-5-20251001": "claude-haiku-5-5",
@@ -318,16 +338,16 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     expect(r.status).toBe(78);
     expect(r.stderr).toContain("NON-CONVERGENT");
     rmSync(sandbox, { recursive: true, force: true });
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 
   test("a stale id that is a PREFIX of its successor does not self-flag forever", () => {
-    // Fable 5.1 is the first launch where the stale id (`claude-fable-5`) is a
-    // strict prefix of its target (`claude-fable-5-1`). The --fix sed was
+    // Fable 5.1 was the first launch where the stale id (`claude-fable-5`) is a
+    // strict prefix of its target (now `claude-fable-5-2`). The --fix sed was
     // always boundary-anchored, but SELECTION was a bare alternation, so a file
     // already on the CURRENT id matched, --fix reported "fixed" while changing
     // nothing, and --detect re-flagged it on every run: a permanently-red drift
     // cron auto-filing issues it cannot fix. assert_single_hop does not catch
-    // this ('claude-fable-5-1' is not itself a source id), so pin it here.
+    // this ('claude-fable-5-2' is not itself a source id), so pin it here.
     //
     // Derived from the pair table, not hardcoded — this must keep holding at
     // the next launch that introduces a prefix-shadowed pair.
@@ -336,7 +356,7 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     );
     expect(
       prefixPairs.length,
-      "expected at least one prefix-shadowed pair (claude-fable-5=claude-fable-5-1)",
+      "expected at least one prefix-shadowed pair (claude-fable-5=claude-fable-5-2)",
     ).toBeGreaterThan(0);
 
     for (const [, to] of prefixPairs) {
@@ -366,7 +386,7 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
 
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 
   test("the prefix invariant holds for a SYNTHESIZED pair, independent of today's table", () => {
     // The test above quantifies over the LIVE table, so it stops exercising the
@@ -378,8 +398,8 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     const sandbox = mkdtempSync(join(tmpdir(), "mlr-synth-prefix-"));
     const script = join(sandbox, "audit-models.sh");
     const src = readFileSync(AUDIT_SH, "utf8").replace(
-      '  "claude-fable-5=claude-fable-5-1"\n',
-      '  "claude-fable-5=claude-fable-5-1"\n  "claude-zeta-1=claude-zeta-1-1"\n',
+      '  "claude-fable-5=claude-fable-5-2"\n',
+      '  "claude-fable-5=claude-fable-5-2"\n  "claude-zeta-1=claude-zeta-1-1"\n',
     );
     expect(src, "synthetic pair must have been injected").toContain(
       "claude-zeta-1=claude-zeta-1-1",
@@ -414,7 +434,7 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
 
     rmSync(sandbox, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 
   test("an id at end-of-line with no trailing newline is still detected", () => {
     // ID_BOUNDARY's `|$` alternative had ZERO coverage: every fixture in this
@@ -436,7 +456,7 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     expect(run(["--detect"], root).status).toBe(0);
 
     rmSync(root, { recursive: true, force: true });
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 
   test("--fix rewrites the stale id ONLY, leaving longer variants byte-identical", () => {
     // The `--fix` sed's anchoring was entirely untested: every fixture reaching
@@ -445,7 +465,7 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     // boundary, dropping the backreference, and skewing the boundary charset
     // away from selection's — each left the suite 17/17 green while corrupting
     // real source (`claude-opus-4-7-20260101` -> `claude-opus-5-5-20260101`,
-    // `claude-fable-5-1` -> `claude-fable-5-1-1`, and an eaten closing quote
+    // `claude-fable-5-2` -> `claude-fable-5-2-2`, and an eaten closing quote
     // that makes the file stop parsing). One fixture reds all three.
     const root = mkdtempSync(join(tmpdir(), "mlr-sed-anchor-"));
     const dir = join(root, "apps/web-platform/server/inngest/functions");
@@ -454,22 +474,25 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     const before =
       `export const STALE = "claude-opus-4-7";\n` +
       `export const DATED = "claude-opus-4-7-20260101";\n` +
-      `export const CURRENT = "claude-fable-5-1";\n`;
+      `export const CURRENT = "claude-fable-5-2";\n` +
+      `export const STALE_FABLE = "claude-fable-5-1";\n`;
     writeFileSync(file, before);
 
     expect(run(["--fix"], root).status).toBe(0);
 
     // Byte-exact: only the bare stale id moves. The dated variant is a DIFFERENT
     // model and must not be silently re-pointed; the current fable id must not
-    // grow a second `-1`; the quoting must survive intact.
+    // grow a second suffix, a stale `-5-1` lands on exactly `-5-2`, and the quoting
+    // must survive intact.
     expect(readFileSync(file, "utf8")).toBe(
       `export const STALE = "claude-opus-5-5";\n` +
         `export const DATED = "claude-opus-4-7-20260101";\n` +
-        `export const CURRENT = "claude-fable-5-1";\n`,
+        `export const CURRENT = "claude-fable-5-2";\n` +
+        `export const STALE_FABLE = "claude-fable-5-2";\n`,
     );
 
     rmSync(root, { recursive: true, force: true });
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 
   test("the [1] report names EVERY hit and renders ids without the boundary char", () => {
     // Two gaps in one fixture. (a) Every audit-mode fixture had exactly ONE
@@ -492,7 +515,7 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     expect(out).not.toContain(`claude-opus-4-7"`);
 
     rmSync(root, { recursive: true, force: true });
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 
   test("[2b] distinguishes pin-matches-install, skew, and no-install", () => {
     // The whole [2b] version-comparison block had ZERO coverage: inverting its
@@ -562,7 +585,7 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     expect(noneOut).toContain("installed: (none)");
     expect(noneOut).toContain("NOT a pass");
     rmSync(none, { recursive: true, force: true });
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 
   test("[2b] presence probe is anchored — a longer id does not vouch for its prefix", () => {
     // The probe was `grep -raqF`, unanchored on both sides, so a bundle holding
@@ -612,7 +635,7 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     expect(out).toContain("ok      claude-haiku-5-5");
 
     rmSync(root, { recursive: true, force: true });
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 
   test("[2b] presence probe is left-anchored — a Bedrock-form token does not vouch for the id", () => {
     // #8603: the CI twin (claude-cli-pin-knows-models.test.ts) rejects an id
@@ -644,7 +667,7 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     expect(out).toContain("DRIFT   claude-opus-5");
     expect(out).toContain("ok      claude-haiku-5-5");
     rmSync(root, { recursive: true, force: true });
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 
   test("a BINARY file carrying a stale id is never selected or rewritten", () => {
     // Selection used `grep -rEl` with no -I, so a compiled artifact under $ROOT
@@ -678,7 +701,7 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     ).toEqual(bytes);
 
     rmSync(root, { recursive: true, force: true });
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 
   test("Opus and Sonnet stale ids each map to their OWN tier target in one run", () => {
     const root = mkdtempSync(join(tmpdir(), "mlr-multitier-"));
@@ -691,21 +714,17 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     expect(readFileSync(join(dir, "cron-a.ts"), "utf8")).toBe(`export const M = "claude-opus-5-5";\n`);
     expect(readFileSync(join(dir, "cron-b.ts"), "utf8")).toBe(`export const M = "claude-sonnet-5-5";\n`);
     rmSync(root, { recursive: true, force: true });
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 });
 
 // --- Haiku 5.5 launch (2026-10-08) ------------------------------------------------
 // Guard 1 of the plan's Guard Contract: --detect exits 10 if and only if a config-class
-// file OUTSIDE the documented SDK-path carve-out carries a superseded Haiku id in either
-// spelling, and --fix rewrites exactly the files --detect selected. Fixtures here are
-// LITERAL ids (not read from the pair table) so deleting a pair cannot delete its own
-// fixture and leave the row green.
+// file carries a superseded Haiku id in either spelling, and --fix rewrites exactly the
+// files --detect selected. The SDK-path carve-out that once exempted two scripts was retired
+// with the claude-agent-sdk 0.3.311 bump (#12026): every config-class file is now in scope.
+// Fixtures here are LITERAL ids (not read from the pair table) so deleting a pair cannot
+// delete its own fixture and leave the row green.
 describe("model-launch-review Haiku 5.5 launch", () => {
-  const SDK_CARVEOUT_PATHS = [
-    "apps/web-platform/scripts/sandbox-canary.mjs",
-    "apps/web-platform/scripts/plugin-root-sandbox-propagation-probe.mjs",
-  ];
-
   function rootWith(files: Record<string, string>): string {
     const root = mkdtempSync(join(tmpdir(), "mlr-haiku55-"));
     for (const [rel, body] of Object.entries(files)) {
@@ -716,8 +735,11 @@ describe("model-launch-review Haiku 5.5 launch", () => {
   }
 
   test("the pair table has a literal floor (a table-driven test over zero pairs passes vacuously)", () => {
-    // 8 pairs before Haiku 5.5, +2 (dated and undated Haiku 4.5) = 10.
-    expect(parseAutofixPairs().length).toBeGreaterThanOrEqual(10);
+    // The floor is the shared MIN_AUTOFIX_PAIRS (its history lives on that constant), never a
+    // restated literal here: two copies of one floor drift apart on the next launch.
+    expect(parseAutofixPairs().length).toBeGreaterThanOrEqual(MIN_AUTOFIX_PAIRS);
+    // The same floor plus the distinct-target floor, as the shared parser states them.
+    assertPairFloors(parseAutofixPairs());
   });
 
   test("the DATED Haiku 4.5 id is detected and rewritten to claude-haiku-5-5", () => {
@@ -734,7 +756,7 @@ describe("model-launch-review Haiku 5.5 launch", () => {
     ).toBe('export const H = "claude-haiku-5-5" as const;\n');
     expect(run(["--detect"], root).status).toBe(0);
     rmSync(root, { recursive: true, force: true });
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 
   test("the UNDATED Haiku 4.5 id is detected and rewritten too (the id boundary keeps it a separate pair)", () => {
     const root = rootWith({
@@ -746,7 +768,7 @@ describe("model-launch-review Haiku 5.5 launch", () => {
       'export const H = "claude-haiku-5-5";\n',
     );
     rmSync(root, { recursive: true, force: true });
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 
   test("must-PASS: a config file on claude-haiku-5-5, or carrying only a longer lookalike token, is clean", () => {
     const root = rootWith({
@@ -758,63 +780,9 @@ describe("model-launch-review Haiku 5.5 launch", () => {
     const det = run(["--detect"], root);
     expect(det.status).toBe(0);
     rmSync(root, { recursive: true, force: true });
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 
-  test("the SDK-path carve-out: the two named scripts are neither detected nor rewritten", () => {
-    const body = 'const MODEL = "claude-haiku-4-5";\n';
-    const files: Record<string, string> = {};
-    for (const rel of SDK_CARVEOUT_PATHS) files[rel] = body;
-    // Non-vacuity: a real, non-carved stale file alongside, so a clean result for the
-    // carve-out cannot come from the auditor finding nothing anywhere.
-    files["apps/web-platform/server/x/real.ts"] = 'export const H = "claude-haiku-4-5";\n';
-    const root = rootWith(files);
-
-    const det = run(["--detect"], root);
-    expect(det.status).toBe(10);
-    expect(det.stdout).toContain("real.ts");
-    for (const rel of SDK_CARVEOUT_PATHS) expect(det.stdout).not.toContain(rel);
-
-    expect(run(["--fix"], root).status).toBe(0);
-    for (const rel of SDK_CARVEOUT_PATHS) {
-      expect(readFileSync(join(root, rel), "utf8"), `${rel} must be byte-identical`).toBe(body);
-    }
-    expect(readFileSync(join(root, "apps/web-platform/server/x/real.ts"), "utf8")).toContain(
-      "claude-haiku-5-5",
-    );
-    rmSync(root, { recursive: true, force: true });
-  });
-
-  test("the carve-out is exactly the two named paths: a SECOND stale script in the same directory is still detected", () => {
-    // Mutation 2 of the contract: widening the carve-out to apps/web-platform/scripts/
-    // would swallow this file. It sits AFTER the compliant carved members.
-    const files: Record<string, string> = {};
-    for (const rel of SDK_CARVEOUT_PATHS) files[rel] = 'const MODEL = "claude-haiku-4-5";\n';
-    files["apps/web-platform/scripts/some-other-script.mjs"] = 'const MODEL = "claude-haiku-4-5";\n';
-    const root = rootWith(files);
-    const det = run(["--detect"], root);
-    expect(det.status).toBe(10);
-    expect(det.stdout).toContain("some-other-script.mjs");
-    rmSync(root, { recursive: true, force: true });
-  });
-
-  test("a root whose NAME contains regex metacharacters still exempts the carved file and still flags a stale sibling", () => {
-    // The carve-out regex embeds $ROOT; an unescaped `+ ( ) [ ]` would turn the exemption into
-    // a pattern that no longer matches the carved path (a false stale hit) or matches too much.
-    const base = mkdtempSync(join(tmpdir(), "mlr-meta-"));
-    const root = join(base, "a+b(1)[x]");
-    mkdirSync(join(root, "apps/web-platform/scripts"), { recursive: true });
-    mkdirSync(join(root, "apps/web-platform/server/x"), { recursive: true });
-    writeFileSync(join(root, "apps/web-platform/scripts/sandbox-canary.mjs"), 'const M = "claude-haiku-4-5";\n');
-    expect(run(["--detect"], root).status, "carved file exempt under a metachar root").toBe(0);
-    writeFileSync(join(root, "apps/web-platform/server/x/real.ts"), 'const M = "claude-haiku-4-5";\n');
-    const det = run(["--detect"], root);
-    expect(det.status).toBe(10);
-    expect(det.stdout).toContain("real.ts");
-    expect(det.stdout).not.toContain("sandbox-canary.mjs");
-    rmSync(base, { recursive: true, force: true });
-  });
-
-  test("a root containing a NEWLINE is refused (exit 64): it would split the exemption pattern and fail open", () => {
+  test("a root containing a NEWLINE is refused (exit 64): it would split the file lists the scan builds", () => {
     const base = mkdtempSync(join(tmpdir(), "mlr-nl-"));
     const root = join(base, "a\nb");
     mkdirSync(join(root, "apps/web-platform/server/x"), { recursive: true });
@@ -823,96 +791,7 @@ describe("model-launch-review Haiku 5.5 launch", () => {
     expect(r.status).toBe(64);
     expect(r.stdout).not.toContain("model-drift: none");
     rmSync(base, { recursive: true, force: true });
-  });
-
-  test("the carve-out is ANCHORED: a nested copy, a suffixed name and a near-miss spelling are still detected", () => {
-    const stale = 'const MODEL = "claude-haiku-4-5";\n';
-    const root = rootWith({
-      // left anchor: the same relative path under another prefix is NOT the carved file
-      "vendor/apps/web-platform/scripts/sandbox-canary.mjs": stale,
-      // right anchor: a longer filename is not the carved file
-      "apps/web-platform/scripts/sandbox-canary.mjs.bak": stale,
-      // dot escaping: 'x' is not '.'
-      "apps/web-platform/scripts/sandbox-canaryxmjs": stale,
-      "apps/web-platform/scripts/plugin-root-sandbox-propagation-probe.mjs": stale,
-    });
-    const det = run(["--detect"], root);
-    expect(det.status).toBe(10);
-    expect(det.stdout).toContain("vendor/apps/web-platform/scripts/sandbox-canary.mjs");
-    expect(det.stdout).toContain("sandbox-canary.mjs.bak");
-    expect(det.stdout).toContain("sandbox-canaryxmjs");
-    // and the genuinely carved file is still not listed
-    expect(det.stdout).not.toMatch(/(^|\s)apps\/web-platform\/scripts\/plugin-root-sandbox-propagation-probe\.mjs/m);
-    rmSync(root, { recursive: true, force: true });
-  });
-
-  test("the carve-out exempts the two files from EVERY stale id, not only Haiku (documented scope)", () => {
-    // The exemption is per FILE, by design: these scripts run on the SDK-bundled CLI. This
-    // pins that scope so widening or narrowing it is a deliberate change rather than drift.
-    const root = rootWith({
-      "apps/web-platform/scripts/sandbox-canary.mjs": 'const A = "claude-sonnet-4-5"; const B = "claude-fable-5";\n',
-    });
-    expect(run(["--detect"], root).status).toBe(0);
-    rmSync(root, { recursive: true, force: true });
-  });
-
-  test("the carve-out list in the script equals the two paths by VALUE (the test enumerates it, not the script)", () => {
-    const src = readFileSync(AUDIT_SH, "utf8");
-    const block = src.match(/SDK_PATH_CARVEOUT=\(([\s\S]*?)\)/);
-    expect(block, "SDK_PATH_CARVEOUT array not found in audit-models.sh").not.toBeNull();
-    const listed = [...block![1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-    expect(listed.sort()).toEqual([...SDK_CARVEOUT_PATHS].sort());
-  });
-
-  // claude-agent-sdk 0.3.284 (the pin) bundles a CLI that does not know claude-haiku-5-5;
-  // 0.3.293 is the first SDK release whose bundle carries it (verified 2026-10-08 by
-  // unpacking the platform packages 0.3.284..0.3.293: absent through 0.3.292).
-  function sdkKnowsHaiku55(pin: string): boolean {
-    expect(pin, "SDK pin must be an exact version").toMatch(/^\d+\.\d+\.\d+$/);
-    const [maj, min, pat] = pin.split(".").map(Number);
-    return maj > 0 || min > 3 || (min === 3 && pat >= 293);
-  }
-
-  test("the pin predicate: false below 0.3.293, true from it (both branches are exercised, not just today's)", () => {
-    expect(sdkKnowsHaiku55("0.3.284")).toBe(false);
-    expect(sdkKnowsHaiku55("0.3.292")).toBe(false);
-    expect(sdkKnowsHaiku55("0.2.999")).toBe(false);
-    expect(sdkKnowsHaiku55("0.3.293")).toBe(true);
-    expect(sdkKnowsHaiku55("0.3.1000")).toBe(true);
-    expect(sdkKnowsHaiku55("0.4.0")).toBe(true);
-    expect(sdkKnowsHaiku55("1.0.0")).toBe(true);
-    expect(() => sdkKnowsHaiku55("^0.3.284")).toThrow();
-  });
-
-  const pkgSdkPin = (): string =>
-    JSON.parse(readFileSync(resolve(REPO_ROOT, "apps/web-platform/package.json"), "utf8")).dependencies[
-      "@anthropic-ai/claude-agent-sdk"
-    ];
-
-  test("the carve-out is self-expiring: it must be deleted once the Agent SDK pin knows claude-haiku-5-5", () => {
-    const pin = pkgSdkPin();
-    expect(
-      sdkKnowsHaiku55(pin),
-      `@anthropic-ai/claude-agent-sdk is pinned at ${pin}, which bundles a CLI that knows ` +
-        "claude-haiku-5-5: delete SDK_PATH_CARVEOUT in audit-models.sh, swap " +
-        "sandbox-canary.mjs, plugin-root-sandbox-propagation-probe.mjs AND " +
-        "apps/web-platform/test/sandbox-credential-deny-runtime.test.ts AND " +
-        "apps/web-platform/test/broker-mechanism-spike.test.ts to claude-haiku-5-5, " +
-        "and delete this test and the carve-out tests (#8643).",
-    ).toBe(false);
-  });
-
-  test("the test-side SDK-path files (outside the audit) are on Haiku 4.5 exactly while the SDK pin cannot resolve 5.5", () => {
-    // Each drives the real Agent SDK query(). They sit under /test/, which the audit excludes, so only
-    // this assertion can notice that they should move. broker-mechanism-spike.test.ts joined in #9543.
-    for (const file of ["sandbox-credential-deny-runtime.test.ts", "broker-mechanism-spike.test.ts"]) {
-      const src = readFileSync(resolve(REPO_ROOT, "apps/web-platform/test", file), "utf8");
-      const onOld = /model:\s*"claude-haiku-4-5-20251001"/.test(src);
-      const onNew = /model:\s*"claude-haiku-5-5"/.test(src);
-      expect(onOld !== onNew, `exactly one Haiku id must be configured in ${file}`).toBe(true);
-      expect(onOld, `${file}: on 4.5 iff the pinned SDK bundle does not know 5.5`).toBe(!sdkKnowsHaiku55(pkgSdkPin()));
-    }
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
 
   test("anti-vacuity: an unreadable --root fails the scan, it never reports a clean 'none'", () => {
     const r = spawnSync("bash", [AUDIT_SH, "--root", "/nonexistent-mlr-root-xyz", "--detect"], {
@@ -920,5 +799,33 @@ describe("model-launch-review Haiku 5.5 launch", () => {
     });
     expect(r.status).not.toBe(0);
     expect(r.stdout).not.toContain("model-drift: none");
-  });
+  }, SPAWN_TEST_TIMEOUT_MS);
+});
+
+// Fable 5.2 launch (2026-11-09): `claude-fable-5-1` becomes a source id and `claude-fable-5`
+// is retargeted past it. Fixtures are LITERAL ids so deleting a pair cannot delete its fixture.
+describe("model-launch-review Fable 5.2 launch", () => {
+  test("fable 5 / 5.1 / 5.2 converge in one --fix run; a dated variant is untouched", () => {
+    const root = mkdtempSync(join(tmpdir(), "mlr-fable52-"));
+    const dir = join(root, "apps/web-platform/server/inngest/functions");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "cron-fable.ts");
+    writeFileSync(
+      file,
+      `export const A = "claude-fable-5";\n` +
+        `export const B = "claude-fable-5-1";\n` +
+        `export const C = "claude-fable-5-2";\n` +
+        `export const D = "claude-fable-5-1-20261101";\n`,
+    );
+    expect(run(["--detect"], root).status).toBe(10);
+    expect(run(["--fix"], root).status).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe(
+      `export const A = "claude-fable-5-2";\n` +
+        `export const B = "claude-fable-5-2";\n` +
+        `export const C = "claude-fable-5-2";\n` +
+        `export const D = "claude-fable-5-1-20261101";\n`,
+    );
+    expect(run(["--detect"], root).status).toBe(0);
+    rmSync(root, { recursive: true, force: true });
+  }, SPAWN_TEST_TIMEOUT_MS);
 });

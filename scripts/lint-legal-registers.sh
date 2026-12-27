@@ -49,6 +49,17 @@
 #       source still exists, so a floor would uniquely cover only the single out-of-`audits/`
 #       post-mortem row. That one path is asserted literally instead -- cheaper, and it names
 #       what it protects.
+#       CANONICAL-SOURCE CELL CONTRACT, widened 2026-11-08 (#11294): a dated row's
+#       canonical-source cell carries ONLY backticked repo-relative paths, >= 1 per row, and
+#       may carry MORE THAN ONE -- a re-assessment or addendum record joins the determination
+#       under an unbackticked label (cell shape: `path-a`; <date> re-assessment: `path-b`).
+#       Every NON-FIRST span must be preceded by an unbackticked `; <YYYY-MM-DD>
+#       re-assessment|addendum|correction|closing:` label -- a span without one is a named
+#       fail (#11294 review). The producer emits
+#       one candidate per backtick-enclosed span; every candidate runs the same
+#       contained/tracked/non-symlink/`..` gauntlet; a row emitting zero candidates fails by
+#       name; and the row reconciliation counts EMITTING ROWS, not resolved paths, because a
+#       composite cell legitimately resolves more pointers than there are rows.
 #
 #   (c) DECLARED-SET INTEGRITY, not discovered-set coverage.
 #       Asserting coverage of a DISCOVERED set is not implementable here: 104 post-mortems
@@ -130,6 +141,8 @@ REGISTER_FILES=(
   # #7909: the CCLA register is now joined against the public coverage map by
   # block (f) below, so it must also be inside the generic register scans.
   "knowledge-base/legal/ccla-register.md"
+  # Wave 3A-2 (#4330 / Ref #13980): customer DPA register (separate from #3723 tenant-dpa-register.md).
+  "knowledge-base/legal/customer-dpa-register.md"
 )
 
 # Determination-shaped pattern for (c). Pinned literally: its cardinality decides the gate's
@@ -186,6 +199,12 @@ NOT_TRANSCRIBED=(
   "knowledge-base/legal/audits/2026-10-counsel-review-9601.md | Not a determination: the COUNSEL REVIEW (CLO attestation under the ship Phase 5.5 gate, 2026-10-06) of an Art. 32 technical-measure entry in the Art. 30 register (the Anthropic API key withheld from sandboxed Bash). It assesses no fact pattern and makes no Art. 4(12) determination; its Art. 33 mention states that a readable-token residual is not a breach and starts no clock, which is a scoping statement, not an event. Same class as the 8043 and 8189 counsel-review rows; citing #9601"
   "knowledge-base/legal/audits/2026-10-09-clo-ruling-arm-f-elevation-disposition.md | Not a determination: the CLO RULING on the arm-F elevation-arm disposition (#9873, PR #9896). Its Art. 4(12)/Art. 33(5) mentions record that NO event occurred — a mechanism-choice decision (drop the setuid arm, keep the wrap flag-off) assesses no fact pattern; #9871 is named as a deploy-availability incident touching no personal-data limb, expressly stated in the ruling itself. Same class as the 9601 ruling row; citing #9873"
   "knowledge-base/legal/audits/2026-10-12-8209-k1-nonmain-run-census-addendum.md | Not a determination: the CLO addendum recording a read-only attribution census of non-main GitHub runs, evidence INSIDE the already-indexed 2026-09-23 #8209 and 2026-09-30 #8609 rows. Its Art. 33/34 mentions state that this census starts no clock; it closes no limb and records no controller decision. Revisit at the 2026-10-24 re-ruling (#9066), where any closure or flip is indexed on the existing rows. Citing #8209"
+  "knowledge-base/legal/audits/2026-12-counsel-review-13559.md | Not a determination: the ship Phase 5.5 COUNSEL REVIEW (CLO-agent attestation) of PR #13561 (the Sentry paging rule dsar-workspace-source-unavailable that Sentry refused at create, the compliance-posture #13366 note and the DSAR failed-job runbook step). It cites Art. 4(12) and Art. 33/34 only to record the NEGATIVE as to the event it assesses -- a missing alert rule is a loss of the operator's detection signal, not a security event touching personal data, and nothing was destroyed, lost, altered, disclosed or accessed because of it. It makes no determination on any store-unavailability event behind an affected export: that is counted on #13601, and a host-key or interception signal found there goes to breach-notice triage as its own record (re-evaluation trigger 3). Same class as the 7625 and 9601 reviews above; citing #13559."
+  "knowledge-base/legal/audits/2026-12-counsel-review-13634.md | Not a determination: the ship Phase 5.5 COUNSEL REVIEW (CLO-agent attestation) of PR #14358's one legal-record change, the 2026-12-18 Superseded marker on the Processing Activity 36 (g) TOMs row of the Art. 30 register and its sibling ledger and ADR-198 records, checked against the --no-fallback flag on the two git-data first-boot doppler run calls (the PR's inngest-host calls change no legal record and were not assessed). It cites Art. 4(12) and Art. 33/34 only to record the NEGATIVE: the Doppler fallback file that may sit on a git-data system disk beside the baked token is an unmeasured TOM gap inside the residual owner-accepted on 2026-12-06 (#8620). The PA-36 volume holds personal data; what is absent is any known event against it. No access to GIT_DATA_LUKS_KEY or the volume is known or suspected; that rests on there being no record or signal of one, not on a log review, so limb 1 (actual or suspected) is not met. No on-host result is recorded; the probe is open on #14371. Any actual or suspected access to the key or the volume, any compromise of a git-data host, or a git-data system-disk copy outside the controller's control goes to breach-notice triage and, if assessed, is written in a new audits/ file and indexed as its own row, never as an addendum here: this waiver is keyed on the path. Same class as the 13559, 9601 and 8189 reviews above; citing #13634 and #14371."
+  "knowledge-base/legal/audits/2026-12-counsel-review-13199-p6.md | Not a determination: the ship Phase 5.5 COUNSEL REVIEW (CLO-agent attestation) of PR #14284 (#13199 P6 soleur-cla-evidence R2 cross-account move under Model B and Closes #14141 dead iam.tf token retirement). It cites Art. 4(12) and Art. 33/34 only to record the NEGATIVE -- a planned, controller-directed account migration within the same authorized processor (Cloudflare, Inc.) followed by a documented T+30 duplicate-copy decommission under an equivalent verified 10-year R2 Lock Rule destroys, loses, alters, and discloses nothing, so limb 1 of the inclusion predicate is not satisfied and no breach occurred. Its one prospective Art. 33 mention is a re-evaluation trigger (an L6b public-access finding or unauthorized access during live cutover routes immediately to 72-hour breach-notice triage as its own record). Same class as the 8248, 7226, and 13559 counsel-review waivers above; citing #13199."
+  "knowledge-base/legal/audits/2026-12-counsel-review-14388.md | Not a determination: the pre-merge COUNSEL REVIEW (CLO-agent attestation) of PR #14560, which records the Inngest host's unencrypted system disk in Processing Activity 13 (g)(13) and Processing Activity 14 (f) of the Art. 30 register and in two encryption-posture ledger rows. It cites Art. 4(12) and Art. 33/34 only to record the NEGATIVE: the Inngest host's system disk is not encrypted and holds the passphrase of the encrypted Redis volume beside it, which is a gap in a technical measure recorded as open and not accepted. The volume holds personal data; what is absent is any known event against it. No access to INNGEST_REDIS_LUKS_KEY, the disk or the volume is known or suspected; that rests on there being no record or signal of one, not on a log review, so limb 1 (actual or suspected) is not met. No on-host result for the Doppler fallback file is recorded; it is open on #14370. Any actual or suspected access to the key or the volume, any compromise of the Inngest host, or a copy of its system disk outside the controller's control goes to breach-notice triage and, if assessed, is written in a new audits/ file and indexed as its own row, never as an addendum here: this waiver is keyed on the path. Same class as the 13634 and 13199-p6 reviews above; citing #14388 and #14370."
+  "knowledge-base/legal/audits/2026-12-counsel-review-14404-stage25b.md | Not a determination: the pre-merge CLO counsel review of PR #14629 (#14404 Stage-2.5b dark prep: migration 212, W38 offboarding + Art. 17(3)(e) legal-hold pause, dark-at-merge DSAR metadata lockstep, and W40 support templates). Its sole Art. 33 mention verifies that the W40 operator template STOP banner remains outside fenced customer blocks and that CET/CEST non-SLA targets remain subordinate to statutory GDPR clocks; flags remain off with zero customer data or security event, so no Art. 4(12) fact pattern exists. Same class as the 13199-p6 and 14388 counsel-review waivers above; citing #14404."
+  "knowledge-base/legal/audits/2026-12-counsel-review-14491.md | Not a determination: the pre-merge CLO counsel review of #14491 (prior OpenCode session OpenRouter/Mistral account classification and D10 guardrail confirmation; Ref #14415, #14404, #8159). It cites Art. 4(12) and Art. 33/34 only to record the NEGATIVE -- per the founder's verbatim 2026-12-25 classification, the historical parallel OpenCode session was an intentional operator dev run on public repository code and synthetic dev prompts with zero customer or third-party personal data (credit exhaustion is a billing limit, not a security failure), so neither a security event nor a customer/third-party personal-data object arose and Limb 1 of the inclusion predicate is not met. Any contrary evidence routes to 72-hour breach-notice triage as a new audits/ determination and index row, never by reopening this path-keyed waiver. Same class as the 13559 and 14404-stage25b counsel-review waivers above; citing #14491."
 )
 
 # The one indexed determination that lives outside the producer's scope. Asserted literally
@@ -260,12 +279,67 @@ pass "(b) breach-register index is decidable: $row_count determination row(s)"
 # that column is last, which the reconciliation below turns into a loud failure rather than a
 # silent one. Scoping to the index section stops a dated row elsewhere in the file (a reformatted
 # §Excluded records table, say) from being read as an indexed determination.
-cited_paths="$(awk -F'|' '
+# MULTI-SOURCE CELLS (#11294). Until 2026-11-08 every canonical-source cell held exactly one
+# backticked path, so `print trim($(NF-1))` sufficed. The contract widened to "only backticked
+# repo-relative paths, >= 1 per dated row" (see the header): the producer now emits ONE
+# CANDIDATE PER BACKTICK-ENCLOSED SPAN inside $(NF-1) -- unbackticked text (a `; <date>
+# re-assessment:` label) is not a candidate. The scan stream carries four line kinds:
+#   p:<path>   one emitted candidate, fed to the gauntlet and the (c) joins unchanged
+#   e:         the row emitted >= 1 candidate
+#   z:<date>   the row emitted ZERO candidates -- fails by name below
+#   u:<date>   a NON-FIRST span carried no `; <YYYY-MM-DD> <kind>:` label -- fails by name below
+# KNOWN LIMIT: `-F'|'` splits on every pipe -- this producer does not protect `\|` the way the
+# delegate does, so an escaped pipe in an EARLIER cell would shift `$(NF-1)` off the
+# canonical-source cell. Accepted today: the register carries no `\|`; landing one revisits this.
+cited_scan="$(awk -F'|' '
   function trim(s) { gsub(/^[ \t`]+|[ \t`]+$/, "", s); return s }
   /^##[ \t]/ { inblk = ($0 ~ /^##[ \t]+Index of determinations[ \t]*$/) }
-  inblk && /^\|[ \t]*20[0-9][0-9]-/ { print trim($(NF-1)) }
+  inblk && /^\|[ \t]*20[0-9][0-9]-/ {
+    n = split($(NF-1), seg, "`")
+    e = 0; unlabeled = 0
+    for (i = 2; i <= n; i += 2) {
+      c = trim(seg[i])
+      if (c != "") {
+        print "p:" c; e++
+        if (i > 2 && seg[i-1] !~ /;[ \t]*20[0-9][0-9]-[0-9][0-9]-[0-9][0-9][ \t]+(re-assessment|addendum|correction|closing)[ \t]*:[ \t]*$/) unlabeled = 1
+      }
+    }
+    if (unlabeled) print "u:" trim($2)
+    if (e > 0) { print "e:" } else { print "z:" trim($2) }
+  }
 ' "$BREACH_REGISTER")"
-[[ -n "$cited_paths" ]] || die2 "no determination rows parsed from the breach register index"
+[[ -n "$cited_scan" ]] || die2 "no determination rows parsed from the breach register index"
+cited_paths="$(printf '%s\n' "$cited_scan" | sed -n 's/^p://p')"
+zero_span_rows="$(printf '%s\n' "$cited_scan" | sed -n 's/^z://p')"
+unlabeled_span_rows="$(printf '%s\n' "$cited_scan" | sed -n 's/^u://p')"
+rows_emitting="$(printf '%s\n' "$cited_scan" | grep -c '^e:$' || true)"
+
+# A dated row whose canonical-source cell yields NO backticked span is not a citation the
+# register can produce -- named here, distinctly from the unresolvable-path failures below.
+# Deliberate BOTH: a named fail here AND the reconciliation die2 below exits 2, because a
+# zero-candidate row emits no `e:` and the row count cannot reconcile.
+if [[ -n "$zero_span_rows" ]]; then
+  while IFS= read -r zr; do
+    [[ -n "$zr" ]] || continue
+    fail "(b) breach-register row dated $zr emits NO canonical-source candidate
+           Every dated row's canonical-source cell must carry >= 1 backticked repo-relative
+           path; prose alone is not a pointer a supervisory authority can be shown."
+  done <<< "$zero_span_rows"
+fi
+
+# LABEL GUARD (#11294 review). A cell emitting more than one backticked span must carry,
+# before every non-first span, an unbackticked `; <YYYY-MM-DD> re-assessment|addendum|
+# correction|closing:` label -- an unlabeled second span is indistinguishable from cell
+# prose and is outside the widened contract, so it fails by name like the zero-span row.
+if [[ -n "$unlabeled_span_rows" ]]; then
+  while IFS= read -r ur; do
+    [[ -n "$ur" ]] || continue
+    fail "(b) breach-register row dated $ur carries a second canonical-source span with no '; <YYYY-MM-DD> <kind>:' label
+           Every non-first backticked span must be preceded by an unbackticked label of the
+           form '; 20XX-XX-XX re-assessment|addendum|correction|closing:' -- an unlabeled
+           span cannot be told apart from cell prose and is outside the widened contract."
+  done <<< "$unlabeled_span_rows"
+fi
 
 # CONTAINED, TRACKED, AND NOT A SYMLINK -- `-f` alone was three fail-opens. Assertion (b)'s
 # stated purpose is that the documentation "exists AND can be produced", and a bare `-f` satisfies
@@ -299,8 +373,10 @@ while IFS= read -r p; do
     fail "(b) breach-register cites a canonical source that does not resolve: $p"
   fi
 done <<< "$cited_paths"
-[[ $((resolved + broken)) -eq $row_count ]] \
-  || die2 "parsed $((resolved + broken)) canonical-source cells but the delegated guard counted $row_count rows"
+# Reconciliation counts EMITTING ROWS, not resolved paths: a composite cell emits one
+# candidate per span, so resolved+broken can exceed row_count on a healthy register.
+[[ "$rows_emitting" -eq $row_count ]] \
+  || die2 "canonical-source cells emitted candidates for $rows_emitting row(s) but the delegated guard counted $row_count rows"
 [[ $broken -eq 0 ]] && pass "(b) all $resolved canonical-source pointer(s) resolve on disk"
 
 # ANCHORED ON THE PARSED INDEX COLUMN, not on the path appearing anywhere in the file. A

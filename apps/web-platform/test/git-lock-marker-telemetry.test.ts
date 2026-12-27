@@ -172,6 +172,22 @@ describe("extractGitLockMarkers", () => {
     expect(extractGitLockMarkers("SOLEUR_DOCKER_PRUNED x=1").length).toBe(0);
   });
 
+  // PR-B (launch-check issues): the writer's own markers are deliberately NOT mirrored (ADR-314 amendment; the comment block in
+  // server/git-lock-marker-telemetry.ts). Pin that the extractor stays blind to all three, so adding a family prefix to
+  // MARKER_RE by accident (or on purpose, without revisiting the decision) turns this red.
+  test("does not mirror the launch-check issue writer's summary, plan-ok and abort markers", () => {
+    for (const line of [
+      "SOLEUR_LAUNCH_CHECK_ISSUES created=1 phase=complete",
+      "SOLEUR_LAUNCH_CHECK_PLAN_OK repo=acme/demo host=github.com create=3 items=3",
+      "SOLEUR_LAUNCH_CHECK_ABORT reason=issues-incomplete phase=link detail=http-502 plan=-",
+      "SOLEUR_LAUNCH_CHECK_ISSUES_PLAN repo=acme/demo host=github.com visibility=PRIVATE fork=false create=3 exists=0 closed=0 accepted=0 excluded=0 capped=0 plan=/p",
+    ]) {
+      expect(extractGitLockMarkers(line).length, `${line} must not be mirrored`).toBe(0);
+    }
+    // ...while the one launch-check marker that IS mirrored still is (the negative rows are not a dead extractor).
+    expect(extractGitLockMarkers("SOLEUR_LAUNCH_CHECK_REPORT_INVALID reason=x").length).toBe(1);
+  });
+
   // #10383 — the bare-root CWD marker. Informational, never paged; both
   // producer variants must mirror and a mid-sentence mention must not.
   test("mirrors SOLEUR_BARE_ROOT_CWD without paging", () => {
@@ -267,6 +283,64 @@ describe("extractGitLockMarkers", () => {
       // But not paged.
       expect(m?.wedged).toBe(false);
     }
+  });
+
+  test("SOLEUR_WORKTREE_ROOT_UNRESOLVED is outcome-discriminated: mode=refused is wedged, mode=degraded is mirrored-not-paged (#14419)", () => {
+    const refused =
+      "SOLEUR_WORKTREE_ROOT_UNRESOLVED reason=mainworktree-unpinned verb=create mode=refused";
+    const [mRefused] = extractGitLockMarkers(refused);
+    expect(mRefused?.line).toBe(refused);
+    expect(mRefused?.wedged).toBe(true);
+
+    const refusedPrefixed = `[error] ${refused}`;
+    const [mRefusedPrefixed] = extractGitLockMarkers(refusedPrefixed);
+    expect(mRefusedPrefixed?.line).toBe(refusedPrefixed);
+    expect(mRefusedPrefixed?.wedged).toBe(true);
+
+    const degraded =
+      "SOLEUR_WORKTREE_ROOT_UNRESOLVED reason=mainworktree-unpinned verb=list mode=degraded";
+    const [mDegraded] = extractGitLockMarkers(degraded);
+    expect(mDegraded?.line).toBe(degraded);
+    expect(mDegraded?.wedged).toBe(false);
+
+    const degradedPrefixed = `[warn] ${degraded}`;
+    const [mDegradedPrefixed] = extractGitLockMarkers(degradedPrefixed);
+    expect(mDegradedPrefixed?.line).toBe(degradedPrefixed);
+    expect(mDegradedPrefixed?.wedged).toBe(false);
+
+    // WEDGE_RE lookahead boundaries: trailing field matches, suffix/non-key tokens do not.
+    const refusedTrailing = `${refused} extra=1`;
+    expect(extractGitLockMarkers(refusedTrailing)[0]?.wedged).toBe(true);
+    const refusedSuffix =
+      "SOLEUR_WORKTREE_ROOT_UNRESOLVED reason=mainworktree-unpinned verb=create mode=refused_extra";
+    expect(extractGitLockMarkers(refusedSuffix)[0]?.wedged).toBe(false);
+    const refusedInVerb =
+      "SOLEUR_WORKTREE_ROOT_UNRESOLVED reason=mainworktree-unpinned verb=mode=refused mode=degraded";
+    expect(extractGitLockMarkers(refusedInVerb)[0]?.wedged).toBe(false);
+  });
+
+  test("SOLEUR_WORKTREE_CONTAINMENT_REFUSED is wedged (including prefixed forms) and SOLEUR_WORKTREE_GITIGNORE_SKIPPED is mirrored-not-paged (#14419)", () => {
+    const containment =
+      "SOLEUR_WORKTREE_CONTAINMENT_REFUSED reason=candidate-symlink op=orphan-reap";
+    const [mContainment] = extractGitLockMarkers(containment);
+    expect(mContainment?.line).toBe(containment);
+    expect(mContainment?.wedged).toBe(true);
+
+    const containmentPrefixed = `[error] ${containment}`;
+    const [mContainmentPrefixed] = extractGitLockMarkers(containmentPrefixed);
+    expect(mContainmentPrefixed?.line).toBe(containmentPrefixed);
+    expect(mContainmentPrefixed?.wedged).toBe(true);
+
+    const gitignoreSkipped =
+      "SOLEUR_WORKTREE_GITIGNORE_SKIPPED reason=genuine-bare-admin-dir";
+    const [mSkipped] = extractGitLockMarkers(gitignoreSkipped);
+    expect(mSkipped?.line).toBe(gitignoreSkipped);
+    expect(mSkipped?.wedged).toBe(false);
+
+    const gitignoreSkippedPrefixed = `[warn] ${gitignoreSkipped}`;
+    const [mSkippedPrefixed] = extractGitLockMarkers(gitignoreSkippedPrefixed);
+    expect(mSkippedPrefixed?.line).toBe(gitignoreSkippedPrefixed);
+    expect(mSkippedPrefixed?.wedged).toBe(false);
   });
 
   test("returns [] for output with no markers, and for empty input", () => {
@@ -424,6 +498,17 @@ describe("drift guard: every sentinel the shell script emits is mirrored", () =>
       "SOLEUR_GIT_REPO_READY",
       "SOLEUR_WORKTREE_LEASE_LIB_OK",
       "SOLEUR_WORKTREE_REAP_CAPABILITY",
+      // launch-check (PR #11867): once-per-run summaries read locally by the agent that ran the
+      // scan/render/verify (counts, a repo-relative report path, a finding count). No failure
+      // direction: a failed run prints SOLEUR_LAUNCH_CHECK_ABORT or _REPORT_INVALID instead.
+      "SOLEUR_LAUNCH_CHECK_RUN",
+      "SOLEUR_LAUNCH_CHECK_WRITE",
+      "SOLEUR_LAUNCH_CHECK_REPORT_OK",
+      // cleanup-merged (#13384): one line per run-health ledger moved to the shared root before a
+      // worktree is removed. Success path, read by the operator's terminal; it carries from= and
+      // to= filesystem paths, which must not reach Better Stack, so it is not mirrored. A ledger
+      // that cannot be moved keeps its worktree and prints a plain refusal instead.
+      "SOLEUR_RUN_LEDGER_RELOCATED",
     ]);
     for (const name of unique) {
       if (SUCCESS_PATH_CONTROL_SIGNALS.has(name)) continue;

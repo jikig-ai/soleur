@@ -13,9 +13,14 @@ function timeUntilExpiry(expiresAt: string): string {
   return `Expires in ${hours}h`;
 }
 
+// Shown when anonymisation (085 anonymise_workspace_invitations) has NULLed
+// the address: the inviter or the invitee deleted their account. The row can
+// still be pending, so it renders and keeps its Cancel action (R6-1).
+const EMAIL_REMOVED_LABEL = "Invitation (email removed)";
+
 type Invite = {
   id: string;
-  invitee_email: string;
+  invitee_email: string | null;
   role: string;
   expires_at: string;
   created_at: string;
@@ -85,18 +90,33 @@ export function PendingInvitesList({
         </p>
       </div>
       <ul>
-        {invites.map((invite) => (
+        {invites.map((invite) => {
+          const email = invite.invitee_email;
+          const expiry = timeUntilExpiry(invite.expires_at);
+          const cancelLabel = email
+            ? `Cancel invite for ${email}`
+            : `Cancel ${invite.role} invitation, email removed, ${expiry.toLowerCase()}`;
+          return (
           <li
             key={invite.id}
             className="flex items-center justify-between border-b border-soleur-border-default px-6 py-3 last:border-b-0"
           >
             <div className="flex items-center gap-3">
-              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-soleur-bg-surface-2 text-xs font-medium text-soleur-text-muted">
-                {invite.invitee_email.charAt(0).toUpperCase()}
+              <div
+                aria-hidden="true"
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-soleur-bg-surface-2 text-xs font-medium text-soleur-text-muted"
+              >
+                {email ? email.charAt(0).toUpperCase() : "?"}
               </div>
               <div>
-                <p className="text-sm text-soleur-text-primary">
-                  {invite.invitee_email}
+                <p
+                  className={
+                    email
+                      ? "text-sm text-soleur-text-primary"
+                      : "text-sm italic text-soleur-text-secondary"
+                  }
+                >
+                  {email ?? EMAIL_REMOVED_LABEL}
                 </p>
                 <p className="text-xs text-soleur-text-muted">
                   <span
@@ -109,7 +129,7 @@ export function PendingInvitesList({
                     {invite.role}
                   </span>
                   <span className="ml-2 text-amber-500/80">
-                    {timeUntilExpiry(invite.expires_at)}
+                    {expiry}
                   </span>
                 </p>
                 {errorIds.has(invite.id) && (
@@ -127,14 +147,15 @@ export function PendingInvitesList({
                 disabled={pendingIds.has(invite.id)}
                 loading={pendingIds.has(invite.id)}
                 loadingLabel="Cancelling"
-                aria-label={`Cancel invite for ${invite.invitee_email}`}
+                aria-label={cancelLabel}
                 className="rounded-md text-xs text-soleur-text-secondary hover:text-soleur-text-primary"
               >
                 Cancel
               </Button>
             )}
           </li>
-        ))}
+          );
+        })}
       </ul>
     </div>
   );

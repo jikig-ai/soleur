@@ -100,8 +100,9 @@ PATTERNS = [
     ("anthropic_key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{32,}\b", F)),
     ("openai_key", re.compile(r"\bsk-(proj-)?[A-Za-z0-9_-]{20,}\b", F)),
     ("supabase_pat", re.compile(r"\bsbp_[a-z0-9]{20,}\b|\b(sb_secret|sb_publishable)_[A-Za-z0-9]{20,}\b", F)),
-    # PEM header broadened to catch ENCRYPTED / SSH2 / any [A-Z0-9 ]* qualifier.
-    ("pem_private_key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----", F)),
+    # Bounded hyphenated-word qualifier prevents O(n^2) ReDoS and cross-header spanning while catching
+    # classical (RSA/EC/OPENSSH/ENCRYPTED) and PQ (ML-KEM-768/ML-DSA-87/SLH-DSA-SHA2-128S) PEM headers.
+    ("pem_private_key", re.compile(r"-----BEGIN (?:[A-Z0-9]+(?:-[A-Z0-9]+)* ){0,4}PRIVATE KEY-----", F)),
     # New Soleur crown-jewel classes (distinctive prefixes, low false-positive). Doppler token kinds:
     # service (st), personal (pt), CLI (ct), service-account (sa), scim, audit. Slack token kinds:
     # bot/user/app/refresh/legacy (baprs) + config (c) + config-refresh (e).

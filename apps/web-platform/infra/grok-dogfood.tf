@@ -16,7 +16,7 @@ resource "hcloud_server" "grok_dogfood" {
   name        = "soleur-grok-dogfood"
   server_type = var.grok_dogfood_server_type
   location    = var.grok_dogfood_location
-  image       = "ubuntu-24.04"
+  image       = "ubuntu-26.04"
   keep_disk   = true
   ssh_keys    = [hcloud_ssh_key.default.id]
 

@@ -76,6 +76,11 @@ neuter_helper() {
 neuter_descendant_guard() {
   perl -0pi -e 's/^\s*# SOLEUR-GUARD-DESCENDANT-START.*?# SOLEUR-GUARD-DESCENDANT-END\n//ms' "$1"
 }
+# Bypasses physical direct-child containment so M1 can still reproduce the pre-#14419
+# nested `.worktrees/ci/rule-metrics` layout when `_safe_worktree_name` is neutered.
+neuter_child_containment() {
+  perl -0pi -e 's/^_validate_worktree_child_path\(\) \{.*?^\}/_validate_worktree_child_path() {\n  _VALIDATED_WORKTREE_DIR_PHYS="\$WORKTREE_DIR"\n  _VALIDATED_CHILD_PHYS="\$2"\n  return 0\n}/ms' "$1"
+}
 
 build_mutant() {
   local name="$1"; shift
@@ -286,7 +291,7 @@ echo ""
 #           nests again and nothing catches it, so A1 and A4 must both FAIL.
 # ---------------------------------------------------------------------------
 echo "A7 (M1 mutant): neutered helper + guard -> nesting returns and work is reaped"
-M1=$(build_mutant m1 neuter_helper neuter_descendant_guard)
+M1=$(build_mutant m1 neuter_helper neuter_descendant_guard neuter_child_containment)
 R_M1=$(new_fixture m1)
 ( cd "$R_M1" && bash "$M1" --yes create ci/rule-metrics main ) >"$TEST_DIR/m1.log" 2>&1 || true
 

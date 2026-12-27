@@ -55,6 +55,8 @@ export const TOOL_TIER_MAP: Record<string, ToolTier> = {
   "mcp__soleur_platform__github_read_issue_comments": "auto-approve",
   "mcp__soleur_platform__github_read_pr": "auto-approve",
   "mcp__soleur_platform__github_list_pr_comments": "auto-approve",
+  // #12469: the Command Center's PR list (metadata only), registered for web-egress-entitled sessions on a public repo.
+  "mcp__soleur_platform__github_list_pull_requests": "auto-approve",
 
   // Phase 3: Trigger workflows (gated — write action)
   // cc-router (#2909): Tier 2 candidate (Phase 2 via #3722; review-gate UX integration required)
@@ -77,6 +79,10 @@ export const TOOL_TIER_MAP: Record<string, ToolTier> = {
   // a security benefit.
   // cc-router (#2909): Tier 1 candidate (Phase 2 via #3722)
   "mcp__soleur_platform__kb_share_preview": "auto-approve",
+  // Hosted KB semantic search (#13311, ADR-337 Stage 3): read-only in-process
+  // metadata-only lookup over the active workspace's knowledge-base/, dark-launched
+  // behind Flagsmith `kb-semantic-search` for Command Center sessions only.
+  "mcp__soleur_platform__kb_semantic_search": "auto-approve",
 
   // Auth revocation status (#4440 follow-up to #4418): read-only RPC
   // (`my_revocation_status()`) — auto-approve. Agents call this on auth
@@ -197,6 +203,9 @@ export const TOOL_TIER_MAP: Record<string, ToolTier> = {
   // Account: export bundles the user's data and files; delete is destructive and permanent.
   "mcp__soleur_platform__account_export_enqueue": "gated",
   "mcp__soleur_platform__account_delete_initiate": "gated",
+  // Credential broker vend name (#11637, ADR-309 addendum 2026-11-19): a non-tool approval name, never registered.
+  // `blocked` is the backstop behind the default deny: it denies before any approval or card code on both runners.
+  "mcp__soleur_platform__credential_vend": "blocked",
 };
 
 /**
@@ -392,7 +401,8 @@ export const EMAIL_DENY_REPLY_TO =
   `The reply-to address could not be shown in full for review, so the email was not sent. Fix the reply-to and try again. ${ASCII_HINT}`;
 export const EMAIL_DENY_DISPLAY_NAME =
   "Remove any comma, semicolon or @ from the display name, or send to the bare address, and try again.";
-export const EMAIL_DENY_BODY = `Shorten the body to ${EMAIL_BODY_MAX.toLocaleString("en-US")} characters or fewer and try again. Tell the user the limit was hit; do not silently truncate the email.`;
+/** No "shorten it" here: the body is the only text a recipient gets, so a required disclosure can sit in it (#11534, CLO L8). */
+export const EMAIL_DENY_BODY = `The email body is over its limit of ${EMAIL_BODY_MAX.toLocaleString("en-US")} characters, so the email was not sent. Tell the user the limit was hit; do not silently truncate the email. Ask the user how to proceed before you change the body, and never remove or shorten a required disclosure to make it fit.`;
 export const EMAIL_DENY_SUBJECT = `Shorten the subject to ${EMAIL_SUBJECT_MAX} characters or fewer and try again. Tell the user the limit was hit; do not silently truncate the email.`;
 export const EMAIL_DENY_FIELDS =
   "The email could not be shown in full for review, so it was not sent. Fix the email fields and try again.";

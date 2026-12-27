@@ -81,12 +81,23 @@ p_bucket_distinct() {
   echo 1
 }
 
-# H2 — WORKSPACES_HEADER_BUCKET's value is a REFERENCE to the bucket resource, never a string
-# literal (spec-flow F9: at PR time nothing "resolves" — assert the argument FORM).
+# H2 — WORKSPACES_HEADER_BUCKET's value is a REFERENCE to the Soleur-account bucket resource
+# (#13199 P5, CTO ruling P5-2), never a string literal or legacy bucket reference.
 p_bucket_is_reference() {
   local b; b="$(block_of "$1" doppler_secret workspaces_luks_header_bucket)"
   [ -n "$b" ] || { echo 0; return; }
-  grep -Eq '^[[:space:]]*value[[:space:]]*=[[:space:]]*cloudflare_r2_bucket\.workspaces_luks_header\.name[[:space:]]*$' <<<"$b" && echo 1 || echo 0
+  grep -Eq '^[[:space:]]*value[[:space:]]*=[[:space:]]*cloudflare_r2_bucket\.workspaces_luks_header_soleur\.name[[:space:]]*$' <<<"$b" && echo 1 || echo 0
+}
+
+# H21 — local.r2_s3_endpoint derives from var.cf_account_id (Soleur account, #13199 P5, CTO P5-2)
+# and doppler_secret.workspaces_luks_header_r2_endpoint references local.r2_s3_endpoint.
+p_endpoint_soleur() {
+  local f="$1" code eb
+  code="$(strip_comments "$f")"
+  grep -Eq '^[[:space:]]*r2_s3_endpoint[[:space:]]*=[[:space:]]*"https://\$\{var\.cf_account_id\}\.r2\.cloudflarestorage\.com"[[:space:]]*$' <<<"$code" || { echo 0; return; }
+  eb="$(block_of "$f" doppler_secret workspaces_luks_header_r2_endpoint)"
+  [ -n "$eb" ] || { echo 0; return; }
+  grep -Eq '^[[:space:]]*value[[:space:]]*=[[:space:]]*local\.r2_s3_endpoint[[:space:]]*$' <<<"$eb" && echo 1 || echo 0
 }
 
 # H3 — addition-blind guard on the escrow file: no `config = "prd"` (end-anchored — a naive
@@ -213,9 +224,11 @@ assert_holds "H1 bucket exists + distinct from tfstate (name literal)" p_bucket_
 assert_mutation "H1 (bucket renamed to the tfstate bucket)" p_bucket_distinct "$TF" \
   's~"soleur-workspaces-luks-header"~"soleur-terraform-state"~'
 
-assert_holds "H2 WORKSPACES_HEADER_BUCKET value is a resource reference" p_bucket_is_reference "$TF"
+assert_holds "H2 WORKSPACES_HEADER_BUCKET value is a Soleur bucket resource reference" p_bucket_is_reference "$TF"
 assert_mutation "H2 (reference replaced by a string literal)" p_bucket_is_reference "$TF" \
-  's~value([[:space:]]*)=([[:space:]]*)cloudflare_r2_bucket\.workspaces_luks_header\.name~value\1=\2"soleur-workspaces-luks-header"~'
+  's~value([[:space:]]*)=([[:space:]]*)cloudflare_r2_bucket\.workspaces_luks_header_soleur\.name~value\1=\2"soleur-workspaces-luks-header"~'
+assert_mutation "H2 (reference reverted to legacy bucket)" p_bucket_is_reference "$TF" \
+  's~value([[:space:]]*)=([[:space:]]*)cloudflare_r2_bucket\.workspaces_luks_header_soleur\.name~value\1=\2cloudflare_r2_bucket.workspaces_luks_header.name~'
 
 assert_holds "H3 no config=prd + escrow secrets masked (addition-blind)" p_no_prd_and_masked "$TF"
 # Test Scenario 1: escrow file's parallel guard reddens on a config="prd" addition.
@@ -545,28 +558,38 @@ p_luks_dev_passed() {
   echo 1
 }
 
-# H17 — the environment gate is FAIL-CLOSED: EVERY destructive mode contributes its own operand,
-# and the ungated branch is the empty-string arm. RED on the inverted
-# `inputs.dry_run && '' || 'X'` form (which gates ALWAYS / ungates the freeze), and RED on a gate
-# keyed on dry_run ALONE — which was a live hole, since `dry_run` defaults to TRUE while the
-# script force-sets DRY_RUN=0 in the ROLLBACK block, so `rollback=true` took the UNGATED branch
-# and performed a real umount/close/restart (#6588).
-#
-# Asserted by PROPERTY, not by byte-exact literal: the exact-string pin lives in
-# workspaces-luks-cutover-workflow.test.sh, which parses the YAML rather than grepping (the header
-# comments in that file discuss this expression at length, so a byte-grep here would also have to
-# out-guess the prose). Duplicating the literal in two files would be a replicated constant with
-# no parity test — the failure class this suite exists to catch.
+# H17 — the literal Tier-B job split (#10582 G1b PR-B) is FAIL-CLOSED:
+#   - `cutover_apply` declares literal `environment: workspaces-luks-cutover` (reviewer-gated) and
+#     routes EVERY destructive mode (!inputs.dry_run, inputs.clean_stray, inputs.rollback) via `||`.
+#   - `cutover_dry_run` declares literal `environment: ssh-bridge` (0 reviewers, main-only) and
+#     runs ONLY when `inputs.dry_run && !inputs.clean_stray && !inputs.rollback` (zero `||`).
+#   - Zero `${{ }}` expression `environment:` lines anywhere in the file (G1j-ssh / G1l).
+# Each job's `environment:` and `if:` are scoped to its own job block so swapping environments
+# between jobs, inverting an operand, or flipping `||`/`&&` all fail RED.
 p_env_gate_failclosed() {
-  local body gate; body="$(strip_comments "$1")"   # herestrings below — avoid the pipefail+grep -q SIGPIPE flake
-  gate="$(grep -m1 -E '^[[:space:]]*environment:' <<<"$body")" || { echo 0; return; }
-  # the ungated branch must be the '' arm, never the environment name
-  grep -qF "|| ''" <<<"$gate" || { echo 0; return; }
-  grep -qF "&& 'workspaces-luks-cutover'" <<<"$gate" || { echo 0; return; }
-  # every destructive mode contributes an operand
-  grep -qF '!inputs.dry_run' <<<"$gate" || { echo 0; return; }
-  grep -qF 'inputs.clean_stray' <<<"$gate" || { echo 0; return; }
-  grep -qF 'inputs.rollback' <<<"$gate" || { echo 0; return; }
+  local body; body="$(strip_comments "$1")"   # herestrings below — avoid the pipefail+grep -q SIGPIPE flake
+  # No expression-based environment: anywhere in the file
+  grep -qE '^[[:space:]]*environment:.*\$\{\{' <<<"$body" && { echo 0; return; }
+  local apply_blk dry_blk apply_if dry_if
+  apply_blk="$(awk '/^  cutover_apply:/,/^    steps:/' <<<"$body")"
+  dry_blk="$(awk '/^  cutover_dry_run:/,/^    steps:/' <<<"$body")"
+  # Scoped per-job literal environment checks
+  grep -qE '^[[:space:]]*environment:[[:space:]]*workspaces-luks-cutover[[:space:]]*$' <<<"$apply_blk" || { echo 0; return; }
+  grep -qE '^[[:space:]]*environment:[[:space:]]*ssh-bridge[[:space:]]*$' <<<"$dry_blk" || { echo 0; return; }
+  # Scoped cutover_apply if: every destructive mode contributes via || (never &&), with exact polarity
+  apply_if="$(grep -m1 -E '^[[:space:]]*if:' <<<"$apply_blk")" || { echo 0; return; }
+  grep -qF '!inputs.dry_run' <<<"$apply_if" || { echo 0; return; }
+  grep -qE '(^|[[:space:]|(])inputs\.clean_stray\b' <<<"$apply_if" || { echo 0; return; }
+  grep -qE '(^|[[:space:]|(])inputs\.rollback\b' <<<"$apply_if" || { echo 0; return; }
+  grep -qF '||' <<<"$apply_if" || { echo 0; return; }
+  grep -qF '&&' <<<"$apply_if" && { echo 0; return; }
+  # Scoped cutover_dry_run if: pure dry-run only via && (never ||), with exact polarity
+  dry_if="$(grep -m1 -E '^[[:space:]]*if:' <<<"$dry_blk")" || { echo 0; return; }
+  grep -qE '(^|[[:space:]&(])inputs\.dry_run\b' <<<"$dry_if" || { echo 0; return; }
+  grep -qF '!inputs.clean_stray' <<<"$dry_if" || { echo 0; return; }
+  grep -qF '!inputs.rollback' <<<"$dry_if" || { echo 0; return; }
+  grep -qF '&&' <<<"$dry_if" || { echo 0; return; }
+  grep -qF '||' <<<"$dry_if" && { echo 0; return; }
   echo 1
 }
 
@@ -636,9 +659,15 @@ assert_holds "H16 WORKSPACES_LUKS_DEV (by-id device) derived + passed" p_luks_de
 assert_mutation "H16 (WORKSPACES_LUKS_DEV no longer passed)" p_luks_dev_passed "$YML" \
   's~WORKSPACES_LUKS_DEV=%s~WORKSPACES_LUKS_UNPASSED=%s~'
 
-assert_holds "H17 environment gate is fail-closed (real freeze arm only)" p_env_gate_failclosed "$YML"
-assert_mutation "H17 (gate expression inverted to always-gated/ungated-freeze)" p_env_gate_failclosed "$YML" \
+assert_holds "H17 environment gate is fail-closed (literal Tier-B job split)" p_env_gate_failclosed "$YML"
+assert_mutation "H17 (cutover_apply if: inverted !inputs.dry_run -> inputs.dry_run)" p_env_gate_failclosed "$YML" \
   's~!inputs\.dry_run~inputs.dry_run~'
+assert_mutation "H17 (cutover_dry_run if: inverted !inputs.rollback -> inputs.rollback)" p_env_gate_failclosed "$YML" \
+  's~!inputs\.rollback~inputs.rollback~'
+assert_mutation "H17 (cutover_apply if: || flipped to &&)" p_env_gate_failclosed "$YML" \
+  's~(!inputs\.dry_run) \|\| (inputs\.clean_stray) \|\| (inputs\.rollback)~\1 \&\& \2 \&\& \3~'
+assert_mutation "H17 (cutover_apply / cutover_dry_run environments swapped)" p_env_gate_failclosed "$YML" \
+  's~environment: workspaces-luks-cutover~environment: __SWAP__~; s~environment: ssh-bridge~environment: workspaces-luks-cutover~; s~environment: __SWAP__~environment: ssh-bridge~'
 
 assert_holds "H18 luks-monitor.service has HOME=/root + EnvironmentFile" p_service_env "$SVC"
 assert_mutation "H18 (HOME=/root removed)" p_service_env "$SVC" 's~^Environment=HOME=/root~Environment=FOO=bar~'
@@ -650,6 +679,14 @@ assert_mutation "H19 (reviewers emptied → auto-approve)" p_reviewers_nonempty 
 assert_holds "H20 verify.yml uses file-execution + stdin token (no sudo binary)" p_verify_file_execution "$YML_VERIFY"
 assert_mutation_append "H20 (old sudo /usr/local/bin/luks-monitor re-introduced)" p_verify_file_execution "$YML_VERIFY" \
   '          ${WEB_HOST_SSH} "$WEB_HOST" "sudo /usr/local/bin/luks-monitor"'
+
+assert_holds "H21 local.r2_s3_endpoint derives from var.cf_account_id and endpoint secret references it (#13199 P5)" p_endpoint_soleur "$TF"
+assert_mutation "H21 (endpoint reverted to legacy var.cf_r2_account_id)" p_endpoint_soleur "$TF" \
+  's~var\.cf_account_id~var.cf_r2_account_id~'
+assert_mutation "H21 (endpoint hardcoded as literal)" p_endpoint_soleur "$TF" \
+  's~https://\$\{var\.cf_account_id\}\.r2\.cloudflarestorage\.com~https://example.r2.cloudflarestorage.com~'
+assert_mutation "H21 (endpoint secret value detached from local.r2_s3_endpoint)" p_endpoint_soleur "$TF" \
+  's~value([[:space:]]*)=([[:space:]]*)local\.r2_s3_endpoint~value\1=\2"https://example.test"~'
 
 # --- Summary ------------------------------------------------------------------
 echo "workspaces-luks-header.test.sh: $passes passed, $fails failed"

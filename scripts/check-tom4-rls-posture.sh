@@ -200,6 +200,28 @@ SHAPE_IV = {  # TOM 4 shape (iv): RLS enabled, ZERO policies, Customer Data
     "tenant_deploy_audit", "denied_jti", "mint_rate_window", "runtime_mint_intent",
     "pending_checkout_sessions",  # user-keyed checkout claim marker (migration 144)
     "workspace_egress_audit_rollup",  # per-workspace egress audit rollup, dark until PR2 (migration 162, ADR-288)
+    "git_data_erasure_pending",  # workspace-id-keyed pending git-data erasure ledger (migration 182, #8211)
+    "legal_reauth_event",  # single-use email-code challenge keyed on a user uuid and web session id (migration 184, #12011)
+    "legal_acceptance_ack",  # pseudonymous personal data (acceptance id + time; no founder id, but joins to legal_acceptance.founder_id); zero-policy, service-role RPCs only (migration 185, #12011)
+    "workspace_tree_erasure_requests",  # workspace-id-keyed cross-host erasure request ledger (migration 195, #13364)
+    "workspace_tree_erasure_done",  # per-(workspace id, web host key) erasure confirmation rows (migration 195, #13364)
+    "factory_runs",  # ADR-344 Factory Orchestrator run state, dark zero-row while PA-42 is NOT LIVE (migration 204, Ref #14038, CLO L-G3P-4)
+    "factory_approvals",  # ADR-309/ADR-344 typed factory approval records, dark zero-row while PA-42 is NOT LIVE (migration 204, Ref #14038, CLO L-G3P-4)
+    "factory_action_intents",  # ADR-344 AuthorizedActionIntent records, dark zero-row while PA-42 is NOT LIVE (migration 204, Ref #14038, CLO L-G3P-4)
+    "api_key_versions",  # ADR-349 hosted OpenCode BYOK credential versions, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 207, Ref #14404)
+    "api_key_leases",  # ADR-349 hosted OpenCode BYOK short-lived broker leases, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 207, Ref #14404)
+    "api_key_lifecycle_events",  # ADR-349 hosted OpenCode BYOK credential lifecycle audit events, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 207, Ref #14404)
+    "opencode_residency_policies",  # ADR-349 hosted OpenCode workspace residency policy, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 208, Ref #14404)
+    "opencode_residency_events",  # ADR-349 hosted OpenCode workspace residency audit events, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 208, Ref #14404)
+    "customer_authorization_grants",  # ADR-349 hosted OpenCode customer authorization grants, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 209, Ref #14404)
+    "customer_authorization_events",  # ADR-349 hosted OpenCode customer authorization audit events, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 209, Ref #14404)
+    "customer_authorization_receipts",  # ADR-349 hosted OpenCode customer authorization receipts, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 209, Ref #14404)
+    "opencode_budget_policies",  # ADR-349 hosted OpenCode workspace budget caps, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 211, Ref #14404)
+    "opencode_cap_reservations",  # ADR-349 hosted OpenCode per-run cap reservations, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 211, Ref #14404)
+    "opencode_usage_events",  # ADR-349 hosted OpenCode micro-USD usage ledger, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 211, Ref #14404)
+    "opencode_cap_events",  # ADR-349 hosted OpenCode cap-policy audit events, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 211, Ref #14404)
+    "opencode_offboarding_states",  # ADR-349 hosted OpenCode W38 offboarding state machine & Art. 17(3)(e) legal-hold store, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 212, Ref #14404)
+    "opencode_offboarding_events",  # ADR-349 hosted OpenCode W38 WORM offboarding audit events, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 212, Ref #14404)
 }
 # Zero-policy tables that hold no Customer Data. Assertion 4 requires every
 # zero-policy table to sit in exactly one of these two lists, so a NEW
@@ -208,7 +230,14 @@ NOT_CUSTOMER_DATA = {
     "_schema_migrations", "flag_flip_audit", "probe_tokens",
     "processed_github_events", "processed_resend_events", "processed_stripe_events",
     "statutory_repin_send", "tool_attempts",
+    "git_data_erasure_counts",  # monthly non-identifying erasure-latency counter, no id/timestamp (migration 182, #8211)
+    "workspace_tree_erasure_counts",  # monthly non-identifying erasure-latency counter, no id/timestamp (migration 195, #13364)
+    "workspace_tree_erasure_hosts",  # web-host roster key -> last tick heartbeat time, no person identifier (migration 197, PR #13387 R2-2/R4-1)
     "email_inbox_routes",  # inbound address -> (workspace, owner) routing config (migration 155, ADR-269); no Customer Data
+    "beta_applications",  # prospective Beta Tester applications (migration 200, Ref #13980, ADR-345, PA-41); Jikigai sole controller under Art. 6(1)(b), non-account-holders, not Customer Data
+    "credential_broker_b1_workspaces",  # internal-test B-1 Jikigai workspace & repo allowlist (migration 202, #11637 PR-3c, PA-43); Jikigai sole controller under Art. 6(1)(f), internal-only, not Customer Data
+    "credential_broker_b1_personnel",  # internal-test B-1 Jikigai personnel user_id list (migration 202, #11637 PR-3c, PA-43); Jikigai sole controller under Art. 6(1)(f), internal Jikigai personnel only, not Customer Data
+    "credential_broker_b11_notices",  # internal-test B-11 prior-information notice records (migration 202, #11637 PR-3c, PA-43); Jikigai sole controller under Art. 6(1)(f) / L.1222-4, internal Jikigai personnel only, not Customer Data
 }
 WORKSPACE_KEYED = {
     "scope_grants":           "scope_grants_workspace_member_select",
@@ -404,12 +433,39 @@ check("16", corpus_buckets == BUCKETS and all(b in dpa_text for b in BUCKETS),
       "corpus has %s, TOM 4 shape (v) pins %s, and each must appear in %s"
       % (sorted(corpus_buckets), sorted(BUCKETS), DPA))
 
-worm_fns = set(re.findall(r'CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?([a-z_]+_(?:no_mutate|no_update|no_delete))',
-                          ALL, re.I))
-worm_tables = {re.sub(r'_(no_mutate|no_update|no_delete)$', '', f) for f in worm_fns}
-named_in_tom7 = set(re.findall(r'`([a-z_]+_(?:no_mutate|no_update|no_delete))`', dpa_text))
-check("17", len(worm_fns) == 20 and len(worm_tables) == 19 and named_in_tom7 <= worm_fns,
-      "WORM trigger functions number 20 across 19 ledgers, and every function TOM 7 names exists",
+worm_fns = {
+    fn.lower() for fn in re.findall(
+        r'CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?'
+        r'([a-z_]+_(?:no_mutate|no_update|no_delete)|guard_[a-z_]+_worm)\b',
+        ALL, re.I)
+}
+# Replay CREATE/DROP TRIGGER in migration order rather than stripping suffixes
+# from function names: guard_customer_authorization_worm() guards TWO ledgers
+# (customer_authorization_events and customer_authorization_receipts), so
+# name-stripping undercounts ledgers (24 vs 25).
+worm_trig_op = re.compile(
+    r'(?:(CREATE(?:\s+OR\s+REPLACE)?\s+TRIGGER)\s+"?([a-z_][a-z0-9_]*)"?\s+'
+    r'[^;]*?\bON\s+(?:public\.)?"?([a-z_][a-z0-9_]*)"?\s+[^;]*?\b'
+    r'EXECUTE\s+(?:FUNCTION|PROCEDURE)\s+(?:public\.)?"?([a-z_][a-z0-9_]*)"?\s*\([^;]*?\)\s*;'
+    r'|(DROP\s+TRIGGER)\s+(?:IF\s+EXISTS\s+)?"?([a-z_][a-z0-9_]*)"?\s+ON\s+(?:public\.)?"?([a-z_][a-z0-9_]*)"?(?:\s+(?:CASCADE|RESTRICT))?\s*;)',
+    re.I | re.S)
+live_worm_triggers = {}
+for m in MIGRATIONS:
+    for mo in worm_trig_op.finditer(BODY[m]):
+        if mo.group(1):
+            tr_name, tr_tab, tr_fn = mo.group(2).lower(), mo.group(3).lower(), mo.group(4).lower()
+            if tr_fn in worm_fns:
+                live_worm_triggers[(tr_tab, tr_name)] = tr_fn
+            else:
+                live_worm_triggers.pop((tr_tab, tr_name), None)
+        else:
+            tr_name, tr_tab = mo.group(6).lower(), mo.group(7).lower()
+            live_worm_triggers.pop((tr_tab, tr_name), None)
+worm_tables = {tab for (tab, _tr) in live_worm_triggers if tab in tables}
+named_in_tom7 = set(re.findall(
+    r'`([a-z_]+_(?:no_mutate|no_update|no_delete)|guard_[a-z_]+_worm)`', dpa_text))
+check("17", len(worm_fns) == 26 and len(worm_tables) == 26 and named_in_tom7 <= worm_fns,
+      "WORM trigger functions number 26 across 26 ledgers (trigger-replay net of drops), and every function TOM 7 names exists",
       "corpus has %d functions over %d ledgers; TOM 7 names these that do not "
       "exist: %s" % (len(worm_fns), len(worm_tables), sorted(named_in_tom7 - worm_fns)))
 
@@ -476,7 +532,7 @@ LEGAL_GLOBS = ("knowledge-base/legal/**/*.md", "docs/legal/**/*.md",
                "plugins/soleur/docs/pages/legal/**/*.md")
 POLICY_CITE = re.compile(r'`([a-z_]+_(?:owner_select|owner_insert|owner_update|owner_delete|'
                          r'workspace_member_select|workspace_member_insert|shared_select|'
-                         r'no_mutate|no_update|no_delete))`')
+                         r'no_mutate|no_update|no_delete)|guard_[a-z_]+_worm)`')
 all_live = {p for t in live for p in live[t]} | worm_fns
 bad21 = []
 for g in LEGAL_GLOBS:

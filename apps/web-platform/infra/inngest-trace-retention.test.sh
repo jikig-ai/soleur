@@ -321,10 +321,15 @@ RECENT_MS = int(time.time() * 1000) - 1 * 86400000
 OLD_TS = ts_days_ago(8)
 RECENT_TS = ts_days_ago(1)
 
-RUN_OLD = tid("olddone")
-RUN_50 = tid("stat50")
-RUN_RECENT = tid("recent")
-RUN_LIVE = tid("inflight")
+# The server stores run ids as 16-byte blobs everywhere except spans, which holds the
+# ULID text (v1.45.1 and v1.53.0: measured, event_batches and function_finishes from source). The first pair is the ULID spec's example.
+SPAN_ID = {
+    bytes.fromhex("01563e3ab5d3d6764c61efb99302bd5b"): "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    bytes.fromhex("ff" * 16): "7" + "Z" * 25,
+    bytes.fromhex("00" * 16): "0" * 26,
+    bytes.fromhex("00" * 15 + "20"): "0" * 24 + "10",
+}
+RUN_OLD, RUN_50, RUN_RECENT, RUN_LIVE = SPAN_ID
 FR_OLD = b"fr-olddone"
 FR_RECENT = b"fr-recent"
 FR_LIVE = b"fr-inflight"
@@ -372,6 +377,7 @@ CREATE TABLE events (
   received_at TIMESTAMP NOT NULL,
   event_data VARCHAR NOT NULL
 );
+CREATE TABLE span_ids (run BLOB PRIMARY KEY, txt TEXT NOT NULL);
 CREATE TABLE apps (id TEXT PRIMARY KEY, name TEXT NOT NULL);
 CREATE TABLE functions (id TEXT PRIMARY KEY, name TEXT NOT NULL);
 CREATE TABLE worker_connections (id TEXT PRIMARY KEY);
@@ -380,6 +386,7 @@ CREATE TABLE goose_db_version (id INTEGER PRIMARY KEY, version_id INTEGER NOT NU
 CREATE TABLE queue_snapshot_chunks (id TEXT PRIMARY KEY);
 CREATE TRIGGER keep_trace_children BEFORE DELETE ON trace_runs
 WHEN EXISTS (SELECT 1 FROM spans WHERE run_id = OLD.run_id)
+  OR EXISTS (SELECT 1 FROM spans s JOIN span_ids m ON m.txt = s.run_id WHERE m.run = OLD.run_id)
   OR EXISTS (SELECT 1 FROM traces WHERE run_id = OLD.run_id)
   OR EXISTS (SELECT 1 FROM event_batches WHERE run_id = OLD.run_id)
 BEGIN
@@ -401,6 +408,7 @@ def connect(path):
 def seed(path):
     conn = connect(path)
     conn.executescript(SCHEMA)
+    conn.executemany("INSERT INTO span_ids (run, txt) VALUES (?, ?)", SPAN_ID.items())
     def run(status, ended, run_id, with_trace):
         conn.execute(
             "INSERT INTO trace_runs (run_id, ended_at, status) VALUES (?, ?, ?)",
@@ -408,16 +416,16 @@ def seed(path):
         )
         conn.execute(
             "INSERT INTO spans (span_id, trace_id, run_id) VALUES (?, ?, ?)",
-            ("span-" + run_id[:8], "tr-" + run_id[:8], run_id),
+            ("span-" + run_id.hex(), "tr-" + run_id.hex(), SPAN_ID[run_id]),
         )
         if with_trace:
             conn.execute(
                 "INSERT INTO traces (trace_id, span_id, run_id) VALUES (?, ?, ?)",
-                ("trace-" + run_id[:8], "sp-" + run_id[:8], run_id),
+                ("trace-" + run_id.hex(), "sp-" + run_id.hex(), run_id),
             )
             conn.execute(
                 "INSERT INTO event_batches (id, run_id) VALUES (?, ?)",
-                (tid("eb" + run_id[:6]), run_id),
+                ("eb" + run_id.hex(), run_id),
             )
     run(300, OLD_MS, RUN_OLD, True)
     run(50, OLD_MS, RUN_50, False)
@@ -475,10 +483,10 @@ def check(path):
     expect(n("SELECT count(*) FROM trace_runs WHERE run_id=?", (RUN_50,)), 0, "stat50 run", errors)
     expect(n("SELECT count(*) FROM trace_runs WHERE run_id=?", (RUN_RECENT,)), 1, "recent run", errors)
     expect(n("SELECT count(*) FROM trace_runs WHERE run_id=?", (RUN_LIVE,)), 1, "inflight run", errors)
-    expect(n("SELECT count(*) FROM spans WHERE run_id=?", (RUN_OLD,)), 0, "old span", errors)
-    expect(n("SELECT count(*) FROM spans WHERE run_id=?", (RUN_50,)), 0, "stat50 span", errors)
-    expect(n("SELECT count(*) FROM spans WHERE run_id=?", (RUN_RECENT,)), 1, "recent span", errors)
-    expect(n("SELECT count(*) FROM spans WHERE run_id=?", (RUN_LIVE,)), 1, "inflight span", errors)
+    expect(n("SELECT count(*) FROM spans WHERE run_id=?", (SPAN_ID[RUN_OLD],)), 0, "old span", errors)
+    expect(n("SELECT count(*) FROM spans WHERE run_id=?", (SPAN_ID[RUN_50],)), 0, "stat50 span", errors)
+    expect(n("SELECT count(*) FROM spans WHERE run_id=?", (SPAN_ID[RUN_RECENT],)), 1, "recent span", errors)
+    expect(n("SELECT count(*) FROM spans WHERE run_id=?", (SPAN_ID[RUN_LIVE],)), 1, "inflight span", errors)
     expect(n("SELECT count(*) FROM traces WHERE run_id=?", (RUN_OLD,)), 0, "old trace", errors)
     expect(n("SELECT count(*) FROM traces WHERE run_id=?", (RUN_RECENT,)), 1, "recent trace", errors)
     expect(n("SELECT count(*) FROM traces WHERE run_id=?", (RUN_LIVE,)), 1, "inflight trace", errors)

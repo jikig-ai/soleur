@@ -75,26 +75,24 @@ export interface ApplyPrefillGuardArgs {
    */
   leaderId?: string;
   /**
-   * #9538 — when `true`, the `history.length === 0` branch drops
-   * `resume:` instead of passing it through, and returns the generic
-   * context-reset notice + `"prefill-guard"` reason so the caller's
-   * existing notice/WS wiring fires. Opt-in: the cc caller
-   * (`realSdkQueryFactory`) sets it because the cc path has no
-   * `messages`-replay primitive — a dead session resume crashes
-   * mid-stream (issue #9538) and cold-start-with-notice is strictly
-   * better. The legacy `agent-runner` caller omits it: its
-   * `.catch` stale-resume replay restores full `messages` history, so
-   * pass-through preserves context fidelity there.
+   * #13389 / #9544 — controls how `history.length === 0` is handled for a
+   * known `resumeSessionId`:
+   * - `"passthrough"` (default, legacy `agent-runner`): emits
+   *   `op: "prefill-guard-empty-history"` and returns `safeResumeSessionId:
+   *   args.resumeSessionId` so the legacy `.catch` replay restores history.
+   * - `"caller-rebuild"` (`cc-dispatcher.ts` › `realSdkQueryFactory`): drops
+   *   `resume:` (`safeResumeSessionId: undefined`), sets `emptyHistory: true`,
+   *   and delegates telemetry + DB rebuild / fallback notice to the caller.
    */
-  dropResumeOnEmptyHistory?: boolean;
+  emptyHistoryMode?: "passthrough" | "caller-rebuild";
 }
 
 export interface ApplyPrefillGuardResult {
   /**
    * `args.resumeSessionId` unchanged when the persisted session is
    * user-terminated (the common case), `undefined` when the guard
-   * fires on an assistant-terminated thread. Pass through to
-   * `buildAgentQueryOptions({ resumeSessionId: ... })`.
+   * fires on an assistant-terminated thread or empty-history caller-rebuild.
+   * Pass through to `buildAgentQueryOptions({ resumeSessionId: ... })`.
    */
   safeResumeSessionId: string | undefined;
   /**
@@ -114,6 +112,13 @@ export interface ApplyPrefillGuardResult {
    * Drives copywriter-approved render variants in `chat-surface.tsx`.
    */
   reason?: ContextResetReason;
+  /**
+   * #13389 / #9544 — `true` ONLY when `history.length === 0` under
+   * `emptyHistoryMode: "caller-rebuild"`, signaling the caller to rebuild
+   * prior conversation context from Supabase `public.messages` and emit its
+   * own named Sentry op (`prefill-guard-history-rebuilt` / `-empty` / `-failed`).
+   */
+  emptyHistory?: boolean;
 }
 
 /**
@@ -242,6 +247,15 @@ export async function applyPrefillGuard(
   }
 
   if (history.length === 0) {
+    // #13389 / #9544 — in `"caller-rebuild"` mode, delegate empty-history
+    // handling and telemetry to the cc caller so it can rebuild prior context
+    // from Supabase `messages` without emitting a premature reset or double-warning.
+    if (args.emptyHistoryMode === "caller-rebuild") {
+      return {
+        safeResumeSessionId: undefined,
+        emptyHistory: true,
+      };
+    }
     // Empty history for a known resumeSessionId is suspicious — the id
     // was emitted by the SDK on a prior turn, so an empty list means the
     // session file was rotated, deleted, or never persisted. (Since the
@@ -255,22 +269,6 @@ export async function applyPrefillGuard(
         "Persisted session has zero messages — session file rotated, deleted, or never persisted",
       extra: baseExtra,
     });
-    // #9538 — dead-file premise: the "Anthropic accepts empty
-    // conversation + new user message" theory behind pass-through is
-    // wrong for this shape — the SDK dies mid-stream with `No
-    // conversation found with session ID` (#9538), which on the cc path
-    // wedges the conversation (see `soleur-go-runner.ts` ›
-    // `consumeStream`'s stale-resume arm). The cc caller opts into the
-    // drop; the legacy caller keeps pass-through because its `.catch`
-    // stale-resume replay restores full `messages` history — dropping
-    // `resume:` there would silently downgrade its context fidelity.
-    if (args.dropResumeOnEmptyHistory) {
-      return {
-        safeResumeSessionId: undefined,
-        contextResetNotice: CONTEXT_RESET_NOTICE_GENERIC,
-        reason: "prefill-guard",
-      };
-    }
     return { safeResumeSessionId: args.resumeSessionId };
   }
 

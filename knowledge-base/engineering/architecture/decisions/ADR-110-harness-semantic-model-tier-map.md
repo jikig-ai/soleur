@@ -82,6 +82,50 @@ Measured on Grok Build 1.0.41 with `grok --agent <stub> -p`. `model: haiku` on a
 
 Decision 4 is unchanged: the Claude research agents stay `model: haiku` until a harness accepts semantic tiers in agent spawn. The Grok generator omits the `model` line when the source value is `haiku`, `sonnet`, `opus`, or `fable`. It does not write `cheap` or `grok-4.5`. Writing a catalog slug onto these files would pin the session profile, not a research child.
 
+## Addendum — 2026-11-05 (Devin harness / SWE-2 Flash launch, PR #12135)
+
+Cognition released SWE-2 Flash on 2026-11-04 (~1/5 price, ~3x speed of SWE-2; free in
+Devin CLI/Desktop through 2026-11-30, no published post-promo rate card). Measured
+`devin models` on Devin CLI (authenticated, CLI 3000.11.234, 2026-11-05): family `swe-2-flash` with
+`swe-2-flash-medium` / `-high` / `-max`, all tagged `Free, new`, 262K context; family
+`adaptive` and `swe-2` (medium/high/max free, `-lightning` paid) also listed; short
+family aliases (`swe`, `opus`, `sonnet`, `codex`, `gemini`, `gpt`) resolve to
+latest-in-family on model-SELECTION surfaces.
+
+**Decision: `TIER_MAPS` gets no `devin` row — all tiers stay `inherit`.** Three reasons,
+all measured. (1) No consumer: `run_subagent` takes a *profile*, not a model — the
+semantic map resolves nothing at spawn time on Devin, and the workflow fence that would
+resolve it doesn't execute there. (2) The absolute-pin criterion fails: Free-plan Devin
+accounts get SWE-1.6 only and org admins restrict models (a disallowed
+`agent.subagent_model` is ignored, team default applies) — no `swe-2-flash` SKU is
+always-available across plans/orgs, so the *router* is the always-available entity, not
+any SKU. (3) Upper tiers on Devin span heterogeneous families (swe-2, opus, gpt-6,
+gemini); any absolute pick can downgrade judgment — `inherit` is the honest value, the
+Grok-map collapse pattern.
+
+**What shipped instead:** profile-surface routing. `subagent_explore` (no exec/git/
+arbitrary-fetch; lands on the router's default subagent model) is the cheap lane;
+`subagent_general` (full tools, always the parent's model) is the write/exec lane.
+`agent.subagent_model` (user-scope `~/.config/devin/config.json`, NEW sessions only,
+explore + unpinned customs only) is the documented opt-in for the router default.
+`plugins/soleur/devin/INSTRUCTIONS.md` §Domain agents + `lib/harness.ts` devin arms emit
+this rule; a phrase-pin suite guards it.
+
+**Deferred to #12141** (unblocks on three measurements — plugin-profile registration,
+forbidden-pin fail-vs-reroute, post-promo Flash rate card): `TIER_MAPS.devin` +
+`sync-devin-agent-compat.ts` generated profiles. Recorded seams: the devin `agent:` field
+in `spawnAgent` still carries the Soleur registry id today (an identity label consumed
+by tests, NOT the `run_subagent` arg — the arg is a profile slot; the id travels in
+the prompt's definition path). Rewiring the field is part of #12141; the pre-change generated strings said
+"Inherit the session model" unconditionally, which was false for explore. If Devin
+profiles ever register, `model: haiku` frontmatter on the five research agents must be
+translated (Grok #8604 precedent) — an unrecognized value could silently bill the
+session default or resolve to an Anthropic SKU inside a Devin session.
+
+This is the first non-Anthropic/non-xAI addendum; the title's "(Claude Code + Grok
+Build)" scope predates the opencode TIER_MAPS row (#10571) and this Devin addendum
+(which adds no row) and is retained for continuity.
+
 ## Alternatives considered
 
 | Alternative | Rejected because |
@@ -90,3 +134,30 @@ Decision 4 is unchanged: the Claude research agents stay `model: haiku` until a 
 | Concrete model IDs in workflow pins | ADR-053 rejected this for Claude (hard-fail vs silent retargeting); doubles maintenance across harnesses. |
 | Per-harness workflow copies | 12× duplication; drift guaranteed (opposite of ADR-089 substrate pattern). |
 | Session-relative tiers | ADR-053 rejected — non-deterministic cost contract; runtime lacks relative tier API. |
+
+## Addendum — 2026-11-10 (Per-phase saturation fallback & never-downgrade invariant, Issue #12529)
+
+Autonomous workflow pipelines (`soleur:review`, `soleur:plan-review`, `soleur:deepen-plan`, `soleur:resolve-parallel`, `soleur:resolve-todo-parallel`, `soleur:resolve-pr-parallel`, `soleur:drain-labeled-backlog`) execute multi-phase tasks that pin mechanical steps to `'standard'` or `'cheap'`. When AI providers encounter temporary rate limits (HTTP 429), capacity saturation (HTTP 529/503), or token overloads, unhandled failures abort overnight autonomous runs.
+
+**Decision: Intra-harness saturation fallback with strict judgment tier boundaries.**
+
+1. **`FALLBACK_TIER_GRAPH` (`lib/harness-model-map.ts`):**
+   - `standard` -> `cheap` (mechanical classification, issue formatting, cluster steps fall back to lower-cost/higher-throughput mechanical tiers).
+   - `cheap` -> `null` (already at floor; fails loudly rather than thrashing).
+   - `advisor` -> `strong` (retains ADR-083 Fable -> Opus consult fallback path).
+   - `strong` -> `null` (**Strict never-downgrade invariant:** security, architecture, legal, C-suite, and review verification steps strictly refuse downgrade, failing loudly with context rather than silently degrading audit rigor).
+   - `inherit` -> `null` (session judgment steps refuse downgrade).
+
+2. **Deterministic Error Detection (`isSaturationError` / `isWorkflowSaturationError`):**
+   - Detects HTTP status codes `429`, `529`, `503`.
+   - Matches regex `/rate[-_ ]?limit|resource[-_ ]?exhausted|overloaded|quota[-_ ]?exceeded|capacity|too many requests/i` against error messages.
+
+3. **Workflow Resilience Wrapper:**
+   - The inlined fence wraps `hostAgent` in an error interception loop.
+   - On saturation, if `resolveWorkflowFallbackTier(currentTier)` yields a valid fallback tier, it logs a visible structured sentinel:
+     `SOLEUR_SATURATION_FALLBACK phase=<phase> label=<label> from=<from_tier> to=<to_tier> model=<model>`
+     and immediately retries using the fallback model.
+   - Non-saturation errors or non-downgradable tiers (`strong`, `cheap`, `inherit`) re-throw immediately.
+
+4. **Clean-room Attestation:**
+   - Derived 100% independently from ADR-110 and `lib/harness.ts`; zero source code or schema referenced from AGPL-3.0 peer frameworks (`HephaestusNG`).

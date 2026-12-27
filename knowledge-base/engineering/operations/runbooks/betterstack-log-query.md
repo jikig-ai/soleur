@@ -38,11 +38,74 @@ Live standing alarms over this source:
   Since #10136 it also pages on `SOLEUR_INNGEST_TLS_REFUSED reason=listener_down|cert_expiring`, which the dedicated
   Inngest host's `soleur-inngest-tls-health` timer logs at `user.crit` (the stunnel :8443 listener is down, or its
   certificate is under 90 days from expiry); the periodic `--grep stage=tls-health` row carries the detail.
+  Since #13782 it also pages on `SOLEUR_WEBHOOK_TLS_REFUSED reason=listener_down|tls13_fail|tls12_accepted|cert_mismatch|cert_expiring`,
+  which `web-1`'s `soleur-webhook-tls-health.timer` (`SYSLOG_IDENTIFIER=webhook-tls-health`) logs at `user.crit` when the
+  `stunnel4` `:9443` terminator is down, fails TLS 1.3 verification, accepts TLS 1.2, serves a mismatched certificate, or
+  approaches 90 days before expiry. Read the 5-minute detail rows with the pinned raw SQL in §"Querying
+  `SOLEUR_WEBHOOK_TLS_HEALTH`" at the end of this runbook, not a bare `--grep` (quoted text in issues and plans matches
+  too). That section also covers field meanings, the `peer_sessions` / `self_sessions` readback and the no-SSH reinstall
+  lever.
   Defined in `apps/web-platform/infra/betterstack-logs-alerts.tf`; verified through the real apply
   path by `terraform_data.send_failed_alert_probe` + `scripts/followthroughs/send-failed-alert-probe-8097.sh`;
   self-health via the `logs_alert` arm of `reconcile-live-heartbeats.ts`. Runbook:
   [`monitor-send-failed-alert.md`](./monitor-send-failed-alert.md). Readback (never
   `--grep PRIORITY=2`): the runbook's step-1 SQL with `JSONExtractString(raw,'PRIORITY') = '2'`.
+- **`logtail_exploration_alert.webhook_tls_probe_silent`** (#13782 / ADR-346 / ADR-218, evaluated every 300 s over a
+  900 s window) — `soleur-webhook-tls-probe-silent-prd`. **What it means:** one or more web hosts in `var.web_hosts`
+  shipped no `SOLEUR_WEBHOOK_TLS_HEALTH` row in 15 minutes. The value is ADR-218's inverted missing-host scalar over a
+  roster of `length(var.web_hosts)` (the same distinct-count residual as `egress_gw_probe_silent`): `0` healthy, `1` one
+  host silent, `length(var.web_hosts)` all silent, so a fully dark window still reads the roster size. The alert has no
+  `host_name` pin. While it fires, the silent host's `:9443` terminator is unobserved, and `monitor_send_failed` cannot
+  page its refusals either. On `web-1` that is the `deploy.` terminator (`stunnel4` `<web-1 private_ip>:9443`); on any
+  other web host it is the peer fan-out terminator that `fan_out_to_peers` dials. The alert does not say a terminator is
+  down. **First read:** the pinned raw SQL in §"Querying `SOLEUR_WEBHOOK_TLS_HEALTH`" (never a bare `--grep`) with its
+  `host_name` condition dropped and `host_name` added to the selected columns, keeping the `SYSLOG_IDENTIFIER` and
+  `startsWith` conditions. The alert no longer filters on `host_name`, so this read names the silent host directly: the
+  roster host with no rows in the window is the silent one. Rows from every roster host in the window mean the evaluator
+  is wrong, not a host. No rows from any host mean Vector or the source is wrong. Then read the newest
+  `SOLEUR_WEBHOOK_TLS_REFUSED` row and, for a silent `web-1`, a `deploy-status` 200 through `deploy.`. **Remediation, no
+  SSH:** for a silent `web-1`, bump `reinstall_generation` on `terraform_data.webhook_tls_install` (`server.tf`) in a PR.
+  Its Leg 2 apply reinstalls the terminator and the health timer from the repo. The bump restarts `stunnel4` and its merge
+  starts a release, so follow §"No-SSH reinstall" (its post-cutover procedure). A silent `web-2` has its own lever: bump
+  `reinstall_generation` on `terraform_data.webhook_tls_install_web2` (`server.tf`) in a PR; its Leg 2 apply reinstalls
+  web-2's terminator and health timer. If `web-1` itself
+  is unhealthy, the web-host replace path does not help: it refuses web-1 (#6964). Recovering web-1 is outside this
+  runbook (its tracker is #6964), and the partial revert does not restore `deploy.` either: it routes to `web-1:9000`
+  on the same host. A silent emitter does not justify reverting the #13782 cutover; only a
+  missing connector IP in `peer_sessions` does (ADR-346 "PR 2 Cutover"). Peer fan-out uses `:9443` since #14081 PR 2a,
+  once that merge's post-merge applies (`apply-deploy-pipeline-fix.yml`, `terraform_data.deploy_pipeline_fix_web2`) are
+  green with script parity; until then the installed pre-merge `ci-deploy.sh` still dials `http://<peer>:9000`, and an
+  accepted `FANOUT:` line ending `via=https:9443` proves the switch. The `0.0.0.0:9000` listener residual closes in PR 2b. Adding a web host to `var.web_hosts` first needs the ADR-346
+  "Trust-anchor rotation" (a new IP SAN), and the plan-time cert SAN guard refuses the plan otherwise.
+- **`logtail_exploration_alert.webhook_tls_peer_absent`** (#13782 / ADR-346, evaluated every 300 s over a 900 s window,
+  1800 s confirmation) — `soleur-webhook-tls-peer-absent-prd`. **What it means:** no watched connector holder (the holders
+  in `var.tunnel_connector_holders`, the terminator host excluded) had a `peer_sessions` token with n>=1 in `web-1`'s
+  health rows: no process on any watched holder's IP completed a TLS session with data to `web-1:9443` (normally its
+  connector). It pages about 55-70 min after the last session (56-66 min derived, plus ingest lag; about 26-36 min if
+  Better Stack does not honour `confirmation_period`). Causes: a connector rejected the config push and kept the old
+  `:9000` rule (a missing anchor file lands here), a holder's anchor does not verify `web-1`'s certificate (wrong or
+  stale CA), or no `deploy.` traffic reached a connector in the
+  window. The routine traffic is the in-app watchdog dispatch clock (`watchdog-dispatch-clock.ts`, every 15 min, on both
+  web hosts) driving `scheduled-inngest-health.yml`; GitHub's own cron for it is a fallback delivered every 2-7 h, so an
+  app outage on both hosts also reads as absent. With two holders, one can be absent from routine traffic alone, so the
+  alert reads 1 only when every holder is absent; the per-holder proof is the AC10 holder verdict, which needs a single
+  holder. A second holder needs per-holder test traffic or a fresh ruling before a per-holder page is trusted.
+  `peer_sessions=err` (a failed journal read) also reads as every holder absent: re-read later, never revert on `err`.
+  A holder swap can page too: the alert follows `var.tunnel_connector_holders` at merge, but a connector moves only when
+  its host is reborn, so the new holder reads absent until its connector serves. Within about 70 min of a holder-set
+  change with no rebirth yet, finish the replace (web-host-replace); never revert.
+  **First read:** that `scheduled-inngest-health.yml` ran in the last hour and its log shows a request reached a
+  connector (the grep in §"`peer_sessions` and `self_sessions`"); then the trailing 45 minutes of
+  `SOLEUR_WEBHOOK_TLS_HEALTH` rows with the pinned SQL there, read with the holder verdict's PASS/REVERT rules.
+  **Remediation:** if the watchdog did not run, start it (`gh workflow run scheduled-inngest-health.yml`) and re-read
+  after it does; never revert on a window with no traffic. 530 only, or zero connectors (the watchdog log's
+  only results are 530s, `gh run view <id> --log | grep -E 'liveness probe path unavailable \(HTTP 530'`, so no connector
+  took a request): re-bake the connector
+  with `gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=web-host-replace -f web_host_key=web-2
+  -f confirm=REPLACE-web-2 -f reason='re-bake dead connector'` (reviewer-gated: the owner approves the run), never
+  revert. Its F8 guard refuses only while a live connector would be lost, so it runs when none is live. If a
+  valid read shows every holder missing, run the partial revert in ADR-346 "Rollback" and reopen #13782. The revert
+  pauses this alert (`paused = true`), so a page after a revert means the revert's apply did not land.
 - **`logtail_exploration_alert.inngest_luks_wrong_volume`** (#6894 / ADR-142, evaluated every 300 s
   over a 5400 s window) — `soleur-inngest-luks-wrong-volume-prd`. Pages when the dedicated Inngest
   host's hourly `SOLEUR_INNGEST_SERVER_PROBE` row reports `/mnt/data` backed by a by-id alias that
@@ -85,6 +148,17 @@ Live standing alarms over this source:
   then per row check `.shipper`/`.stage` on the phone-home envelope and decode `.detail` for the field row —
   an empty `.detail` under that identity is itself a counted failure (position('')=0 never satisfies the field
   check, so the `detail=''` disjunct is what carries it), not a healthy skip.
+- **`logtail_exploration_alert.inngest_registry_empty`** (#10538, `higher_than 0` over 900 s, checked every 300 s,
+  missing data counts as zero, recovery 7200 s): `soleur-inngest-registry-empty-prd`. Pages (email and push) when a
+  dedicated Inngest host's hourly `SOLEUR_INNGEST_SERVER_PROBE` row is serving (`server_active=active`, `http_code=200`),
+  past the uptime floor (`uptime_s` above 900), and its `registry_fns` is NOT a positive integer (0, `__UNREADABLE__`, or
+  the field missing): the server answers but owns no functions, so nothing is planned. Leg B reads the same field row on the
+  vector-down phone-home envelope (`shipper='cloud-init-phone-home'`, `stage='inngest-server-probe-vector-down'`) from
+  `.detail`. A not-serving row is the probe heartbeat's (`betteruptime_heartbeat.inngest_server_probe`), not this alert's.
+  It does NOT see a stale non-zero registry (#12742). Defined in `apps/web-platform/infra/betterstack-logs-alerts.tf`; drift
+  guard `apps/web-platform/test/infra/inngest-registry-empty-alert.test.sh`. Runbook:
+  [`inngest-server.md`](./inngest-server.md) "Registry-empty alert (#10538)". Readback: `--grep SOLEUR_INNGEST_SERVER_PROBE`,
+  decode, keep `host_role=dedicated` rows, read `registry_fns=` / `uptime_s=` / `http_code=` per row.
 - **Anthropic spend, three alerts** (#8611 / ADR-243; drift guard
   `apps/web-platform/test/infra/inngest-step-524-alert.test.sh`). All three are aggregates only,
   so the email names the condition, never a row:
@@ -133,25 +207,47 @@ Live standing alarms over this source:
     [Querying Anthropic cost markers](#querying-anthropic-cost-markers-soleur_claude_cost--_daily).
     A single source far above its `--max-budget-usd` cap (`server/inngest/cron-budgets.ts`), or two
     markers per run `id` (the query under the 524 alert above), is the lead.
-  - **`logtail_exploration_alert.claude_cost_capture_dark`** (hourly, trailing 24 h) —
-    `soleur-claude-cost-capture-dark-prd`. Pages when 24 h holds no cron cost marker with a
-    non-null `cost_usd` AND no credit-probe RED row (`op=anthropic-credit-exhausted` /
-    `anthropic-key-invalid`). The marker path is broken (the emitter, Vector, or the field moved
-    again), so the burn alert above is blind. An out-of-credit day stays quiet: that page is the
-    `anthropic-credit-exhausted` Sentry issue alert (the credit probe's own cron monitor is
-    routed since #8630 but muted, #8704).
-- **`logtail_exploration_alert.luks_monitor_host_timer_dark`** (#8706, hourly over a trailing 27 h
-  window, `lower_than 1`, missing data counts as zero) — `soleur-luks-monitor-host-timer-dark-prd`.
-  Pages (team email) when no `luks-monitor` row reading `OK: /mnt/data is LUKS-backed` carries
-  `_SYSTEMD_UNIT=luks-monitor.service` and `host_name = 'soleur-web-platform'`, i.e. web-1's own
-  nightly LUKS probe has not reported a PASSING run. It is host-scoped to web-1: web-2
-  (`soleur-web-2`) ships to the same source. The daily `workspaces-luks-verify.yml` rows never carry
-  that unit, so they cannot mask it. A host run that fails an assert, or a Vector or Logs-source
-  outage, also trips it. Defined in
-  `apps/web-platform/infra/betterstack-logs-alerts.tf`; the unit it watches is delivered by
-  `terraform_data.luks_monitor_install` (`workspaces-luks.tf`); self-health via the `logs_alert` arm
-  of `reconcile-live-heartbeats.ts`. Runbook and no-SSH decode:
+  - **`logtail_exploration_alert.claude_cost_capture_dark` — RETIRED (#11631).** Its successor is the Better
+    Stack heartbeat `soleur-claude-cost-capture-prd` (`betteruptime_heartbeat.claude_cost_capture`, period
+    3600 s, grace 7200 s, born paused, armed 2026-10-31 (#11631)). It shares the luks alert's class (a native alert with `query_period` 86400 s) but its marker
+    is not strictly once a day: it fires a few times a day (Phase 0 measured n=4 qualifying rows in 24 h), so
+    the 33-nights `Current value: 0` finding below is luks-specific (#11048), not measured for cost (#11049).
+    The sibling burn alert `claude_cost_daily_burn` (86400 s) may share the hot-window blind spot; that is
+    UNMEASURED. The native alert could not be trusted to see its row, so
+    `scripts/deadman-heartbeat-feeder.sh claude-cost-capture` (hourly, via
+    `scheduled-deadman-heartbeat-feeder.yml`) reads the archive (`remote()` UNION `s3Cluster`) and beats the
+    heartbeat only if the trailing 24 h holds a cron cost marker with a non-null `cost_usd` OR a credit-probe
+    RED row (`op=anthropic-credit-exhausted` / `anthropic-key-invalid`). No qualifying row means no beat and the
+    heartbeat pages: the marker path is broken (the emitter, Vector, or the field moved again), so the burn
+    alert above is blind. An out-of-credit day stays quiet: that page is the `anthropic-credit-exhausted`
+    Sentry issue alert. **Step 0 on a page:** check the Sentry monitor `scheduled-deadman-heartbeat-feeder`
+    and `gh run list -a --workflow scheduled-deadman-heartbeat-feeder.yml` before suspecting the emitter (a
+    dark watchdog clock false-pages this heartbeat), then
+    `gh run view <id> --log | grep 'deadman-feeder: target=claude-cost-capture'` (verdict dictionary:
+    [`workspaces-luks-cutover-6604.md`](./workspaces-luks-cutover-6604.md#host-timer-liveness-alert-8706)).
+    On `no_qualifying_row` the next action is the [Querying Anthropic cost
+    markers](#querying-anthropic-cost-markers-soleur_claude_cost--_daily) section below: query the raw markers
+    to see whether the emitter, Vector or the field moved. This target has no `any_rows` positive control, and
+    its predicate keeps the beat if EITHER one cron cost marker OR one credit-probe RED row exists in 24 h, a
+    known weak limit: a credit-probe RED row inside the window keeps the beat and can mask a dead marker path.
+- **`logtail_exploration_alert.luks_monitor_host_timer_dark` — RETIRED (#11631).** Its successor is the
+  Better Stack heartbeat `soleur-luks-monitor-host-timer-prd`
+  (`betteruptime_heartbeat.luks_monitor_host_timer`, period 3600 s, grace 7200 s, born paused, armed 2026-10-31 (#11631)). The retired alert read `Current
+  value: 0` through 33 nights of passing once-a-day rows (incident 1023423999, #11048). The feeder
+  `scripts/deadman-heartbeat-feeder.sh luks-monitor-host-timer` beats it hourly only if the archive holds, in
+  the trailing 27 h (97200 s), a `luks-monitor` row reading `OK: /mnt/data is LUKS-backed` with
+  `_SYSTEMD_UNIT=luks-monitor.service` and `host_name = 'soleur-web-platform'`, i.e. web-1's own nightly LUKS
+  probe passed. It is host-scoped to web-1: web-2 (`soleur-web-2`) ships to the same source. The daily
+  `workspaces-luks-verify.yml` rows never carry that unit, so they cannot mask it. A host run that fails an
+  assert, or a Vector or Logs-source outage, also withholds the beat. **Step 0 on a page:** check the Sentry
+  monitor `scheduled-deadman-heartbeat-feeder` and `gh run list -a --workflow scheduled-deadman-heartbeat-feeder.yml`
+  first. The unit it watches is delivered by `terraform_data.luks_monitor_install` (`workspaces-luks.tf`).
+  Runbook and no-SSH decode:
   [`workspaces-luks-cutover-6604.md`](./workspaces-luks-cutover-6604.md#host-timer-liveness-alert-8706).
+  No NEW native logs alert may use a `query_period` above 900 s (sentinel
+  `apps/web-platform/test/infra/logs-alert-query-period-ceiling.test.sh`; the live legacy alerts
+  `claude_cost_daily_burn` and `inngest_luks_wrong_volume` predate it and are allowlisted).
+  Arming runbook: [Arming the dead-man heartbeats](./workspaces-luks-cutover-6604.md#arming-the-dead-man-heartbeats-11631).
 - **`logtail_exploration_alert.workspaces_luks_deadman_fired`** (#9045, `higher_than 0`, missing
   data counts as zero): `soleur-workspaces-luks-deadman-fired-prd`. It pages (team email) on any
   `luks-monitor` row from `host_name = 'soleur-web-platform'` whose message starts with
@@ -175,13 +271,26 @@ Live standing alarms over this source:
   `apps/web-platform/test/infra/bwrap-probe-rollback-alert.test.sh` (mutation rows). It auto-resolves
   after 10 quiet minutes, which does not mean the cause was found. Runbook and no-SSH decode:
   [`canary-probe-set.md`](./canary-probe-set.md#blocking-bwrap-sandbox-probe--reading-its-self-report-8016-pr-8026).
+- **`logtail_exploration_alert.sandbox_network_degraded`** (#12585, `higher_than 0` over 300 s, evaluated every 60 s,
+  missing data counts as zero): `soleur-sandbox-network-degraded-prd`. **What it matches:** one app-container row
+  (`CONTAINER_NAME = 'soleur-web-platform'`, no `host_name` conjunct) with `message.feature = 'cc-permissions'`,
+  `message.op = 'sandbox-network-denied'`, `message.granted` the JSON boolean `true` AND `message.reason IN
+  ('not-entitled', 'egress-not-running')`: a sandboxed command in a workspace with web access ON was denied because the
+  session's egress forwarder failed to spawn or died. Every other reason is expected volume (`gateway-unverified` is every
+  sandboxed request of an entitled session while the arm is deny-all). The row carries only `reason`, `granted`,
+  `matchedEntry` (a NO_PROXY list entry) and `subagent`, never the host. **First move (no SSH):** read the count and the
+  first timestamp, then the same window's `feature=cc-dispatcher op=web-egress-forwarder-spawn` and `feature=egress-forwarder`
+  rows: `doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1h --grep sandbox-network-denied`.
+  Defined in `apps/web-platform/infra/betterstack-logs-alerts.tf`; drift guard
+  `apps/web-platform/test/infra/sandbox-network-denied-alert.test.sh` (mutation rows). It auto-resolves after 10 quiet
+  minutes, which does not mean the cause was found.
 - **`logtail_exploration_alert.agent_sandbox_bash_denial`** (#10445, `higher_than 0` over 300 s, evaluated
   every 60 s, missing data counts as zero): `soleur-agent-sandbox-bash-denial-prd`. **What it matches:** one row
   from the app container (`CONTAINER_NAME = 'soleur-web-platform'`, no `host_name` conjunct: the name is the
   same on web-1 and web-2) with `message.feature = 'agent-sandbox'`, `message.op = 'bash-tool-result'` AND
   `message.sandboxErrorCode IN ('helper_userns_eperm', 'helper_step_eperm')`. That is the live-session mirror of a
   hosted agent's Bash `tool_result` whose line is exactly `apply-seccomp: <step>: Operation not permitted` (or the
-  `EPERM` spelling; line-anchored, nothing trailing) for one of the 16 step strings of the SDK's command-side helper
+  `EPERM` spelling; line-anchored, nothing trailing) for one of the step strings (19 at SDK 0.3.311; re-read 2026-11-10 on 0.3.321, unchanged, #12514) of the SDK's command-side helper
   (exact allowlist read from the vendored binary, `HELPER_STEPS` in `server/sandbox-startup-classifier.ts`).
   `helper_userns_eperm` is the `unshare(CLONE_NEWUSER)` step (the helper could not create its user namespace, so EVERY
   Bash call in that session fails); `helper_step_eperm` is any other step (the #10455 e regression net: while
@@ -198,13 +307,7 @@ Live standing alarms over this source:
   [the 2026-10-16 PIR](../post-mortems/hosted-agent-bash-apply-seccomp-userns-eperm-postmortem.md): check whether
   `network.allowAllUnixSockets` is still set in `agent-runner-sandbox-config.ts` and whether an SDK bump changed
   the helper-selection condition; do NOT loosen the seccomp filter to unblock (a filter cannot key on the
-  caller). A single row from a single user is either a forged line (the limitation below) or a real regression seen by the only active tenant: make a real hosted Bash call and read the result (step 4 of `canary-probe-set.md`) before dismissing it. **Wake path: email
-  only.** On the free tier the alert emails the team and nothing else; the Slack wake of
-  [ADR-260](../../architecture/decisions/ADR-260-db-outage-paging-and-bounded-auto-restart.md) is a
-  dashboard-side integration that has NOT been verified for this alert, so do not assume a Slack message
-  accompanies the email until that verification is recorded. (2026-10-19 read-only check: the account has one Slack integration and every
-  Logs alert carries a team-email escalation target only, so delivery to Slack is not provable from the API; the dated result and the two
-  reads are in `canary-probe-set.md`, "Slack wake check".) **Accepted limitation:** a tenant (or a
+  caller). A single row from a single user is either a forged line (the limitation below) or a real regression seen by the only active tenant: make a real hosted Bash call and read the result (step 4 of `canary-probe-set.md`) before dismissing it. **Wake path: email plus an inferred Slack post (a post is not a guaranteed page);** see `canary-probe-set.md`, "Slack wake check, dashboard read 2026-11-05". **Accepted limitation:** a tenant (or a
   prompt-injected agent) printing the exact helper line every few minutes can keep ONE incident open and suppress new
   pages for everyone (`recovery_period 600`, `treat_as_zero`, per-user 5-minute debounce). Accepted at current scale;
   mitigation (page on at least 2 distinct users, or verify server-side) is tracked in #10455. It auto-resolves after 10 quiet minutes,
@@ -254,7 +357,8 @@ Live standing alarms over this source:
   the real Agent SDK, the shim and the production sandbox config failed in the canary image: the #10445 shape the faithful
   canary's replay cannot see. The `reason=` needle is mandatory (the inner canary's `bwrap_*` rows and the standing
   outer-wrap rows share the `verdict=sandbox_broken` prefix) and the `;` terminator keeps `op=sandbox-canary-outer-wrap`
-  out. `smoke_infra_error` does NOT page by email: three in a row are recorded in journald and Sentry as `SDK_BASH_SMOKE_STALE` and
+  out. A reason that starts with `shim_bypassed` means Bash ran without its isolation: go to
+  [Rollback for a bypassed shim](./canary-probe-set.md#rollback-for-a-bypassed-shim) first. `smoke_infra_error` does NOT page by email: three in a row are recorded in journald and Sentry as `SDK_BASH_SMOKE_STALE` and
   flagged on the #10548 tracker by the follow-through (exit 1 at `consecutive_infra_error >= 3`), not emailed; the sweeper does not run
   that script before the directive's `earliest=2026-10-26T00:00:00Z`, so for the first ~7 days a blind probe is visible only in
   journald and Sentry. The deploy is NOT rolled back (report-only until #10548 promotes it) and this build IS promoted to
@@ -263,8 +367,7 @@ Live standing alarms over this source:
   consequence applies only once the `agent-sandbox-unix-deny` flag is ON). **First move (no SSH):** read `sdk_bash_smoke` from `/hooks/deploy-status` (call
   pattern in `plugins/soleur/skills/postmerge/references/deploy-status-debugging.md`; `reason` carries the first sandbox error
   line) and decode it with the table in
-  [`canary-probe-set.md`](./canary-probe-set.md#sdk-bash-smoke-and-the-helper_userns_eperm-denial-10445). **Wake path: email
-  only** (the same unverified Slack caveat as the siblings above). **Positive control (run 2026-10-19, counts only):** the
+  [`canary-probe-set.md`](./canary-probe-set.md#sdk-bash-smoke-and-the-helper_userns_eperm-denial-10445). **Wake path: email plus an inferred Slack post (a post is not a guaranteed page);** see `canary-probe-set.md`, "Slack wake check, dashboard read 2026-11-05". **Positive control (run 2026-10-19, counts only):** the
   predicate's non-reason conjuncts match live rows: 167 `ci-deploy` rows in 14 days start `SANDBOX_CANARY_FAIL:
   verdict=sandbox_broken` with `(op=sandbox-canary-outer-wrap;` (the retired arm), 45 more carry `(op=sandbox-canary;`
   (inner `bwrap_*` reasons), and the full predicate matches 0 of them, which is the discrimination the alert depends on. The
@@ -303,14 +406,31 @@ Live standing alarms over this source:
   CONNECT to metadata/RFC1918/ULA destinations. Dark-launch baseline is ~1 row per 5-min probe pair,
   so 20 clears only a real burst. Decode + revocation path:
   [`cron-egress-blocked.md`](./cron-egress-blocked.md#egress-gateway-better-stack-alerts).
-- **`logtail_exploration_alert.egress_gw_probe_silent`** (#9534, `lower_than length(var.web_hosts)`
-  over 900 s, missing data counts as zero): `soleur-egress-gw-probe-silent-prd`. Pages when fewer
-  DISTINCT `host_name`s emitted an `egress_gw_probe` row (`SYSLOG_IDENTIFIER=egress-gw-probe`, one
-  row per 5 min per host) than the fleet roster over 15+ min — a dead timer, dead Vector pipeline
-  (a stale birth-frozen vector.toml allowlist is a measured failure mode), or dead host journal can
-  never read as green, and one host's beats cannot mask the other's silence. Defined in
-  `apps/web-platform/infra/betterstack-logs-alerts.tf`. Decode:
+- **`logtail_exploration_alert.egress_gw_probe_silent`** (#9534, inverted 2026-11-05 in #12180:
+  `higher_than 0` over 900 s, missing data counts as zero): `soleur-egress-gw-probe-silent-prd`. The
+  value is the number of roster hosts that did NOT emit an `egress_gw_probe` row
+  (`SYSLOG_IDENTIFIER=egress-gw-probe`, one row per 5 min per host) in the last 15+ min, floored at 0
+  (healthy 0, one host dark 1, all dark `length(var.web_hosts)`), so a dead timer, dead Vector
+  pipeline (a stale birth-frozen vector.toml allowlist is a measured failure mode) or dead host
+  journal pages, and one host's beats cannot mask the other's silence. The metric was inverted
+  because the old `lower_than` shape paged on a healthy fleet (incident 1047829421), and its earlier
+  incident 1031046761 stayed open for 24 days (rows measured arriving 2026-11-02). **The zero-fill mechanism is an INFERENCE** (a step the
+  evaluator cannot evaluate is read as 0): the query is proven read-only (healthy 0, one host 1,
+  unknown identifier 2), the vendor evaluator is not, and the evaluated value is not exposed by the
+  read-only API. A throwaway canary alert, `soleur-egress-gw-probe-silent-canary-prd`, ran the same
+  query against an identifier no host emits; it fired (2026-11-06) and was retired by #12189. An
+  evaluator error also reads 0 (a quiet failure here; the
+  sibling Sentry detectors cover only a fleet-wide dead timer and a failing probe, not one host's Vector
+  or journal).
+  Defined in `apps/web-platform/infra/betterstack-logs-alerts.tf`. Decode and the canary's retirement
+  record:
   [`cron-egress-blocked.md`](./cron-egress-blocked.md#egress-gateway-better-stack-alerts).
+  An open incident does not by itself mean a host is silent: read `rows_in_window` from
+  `scripts/followthroughs/egress-gw-probe-silent-12180.sh` (the exact `doppler run` form, which
+  remaps `BETTERSTACK_API_TOKEN_READONLY` onto the name the probe reads, is in the runbook), or run `betterstack-query.sh`, and check that every roster host (`host_name` `soleur-web-platform` and `soleur-web-2`, the hosts of
+  `var.web_hosts`) shows an `egress-gw-probe` row. Rows on both hosts point at the evaluator, not the
+  fleet. Resolving a Better Stack incident by hand is a vendor write that needs the owner's explicit
+  per-command go-ahead.
 - **`logtail_exploration_alert.egress_gw_probe_fail`** (#9534 review, `higher_than 0` over 900 s,
   missing data counts as zero): `soleur-egress-gw-probe-fail-prd`. Pages on any `egress-gw-probe`
   row carrying `result=fail` (allow leg refused, or deny leg BYPASSED — Squid accepted a denied
@@ -334,6 +454,45 @@ Live standing alarms over this source:
   beat's lapse on a healthy host. No host conjunct: the guard runs on web-1 and is baked for
   web-2-class hosts. Runbook:
   [`web-nic-guard-unpinned-url-alert.md`](./web-nic-guard-unpinned-url-alert.md).
+
+- **`logtail_exploration_alert.inngest_cutover_flip_silent`** (#11820, inverted 2026-11-17 in #12726:
+  `higher_than 0` over 900 s, checked every 300 s, missing data counts as zero, email only):
+  `soleur-inngest-cutover-flip-silent-prd`. **ARMED**. The value is 1 when no row with
+  `SYSLOG_IDENTIFIER='inngest-cutover-flip'`, `host_name='soleur-inngest-prd'` and an OBJECT-typed
+  `message` (`JSONType(raw,'message')='Object'`) arrived in the last 15+ min, and 0 when one did: the
+  `egress_gw_probe_silent` missing-host count with a roster of one. Every JSON row the flip script emits
+  is object-typed (the throttled `noop-*` heartbeat and the FSM transition rows, including
+  `unexpected-exit(...)`); the doppler error lines under the same tag carry a string `message` and do not
+  count. So it sees a unit that fails BEFORE the script's first emit (a revoked or invalid flip token) and
+  does not see a failure that reaches the script's `emit_state` (those still write JSON rows). It also
+  emails during an owner-authorized host replace (expected; it clears at the first row after boot).
+  The metric was inverted because the old `lower_than 1` shape read `Current value: 0` on healthy data
+  twice: incident 1045365287 (#11869, 2026-11-02) and incident 1051496324 (#12726, open from the
+  2026-11-13 re-arm while 2 to 3 object rows arrived in every window). **The zero-fill mechanism is an
+  INFERENCE**, as for `egress_gw_probe_silent`. A throwaway canary alert,
+  `soleur-inngest-cutover-flip-silent-canary-prd` (#12726), ran the same query against a host no machine
+  has. PR 12865 added it and run 44427650696 (push of PR 12704) first applied it: its Terraform apply step
+  succeeded 2026-11-19T00:17:32Z-00:17:37Z, and the run went red later, at the deploy-status probe. The
+  vendor alert `created_at` is 2026-11-19T00:17:34Z; incident 1054716397 `started_at` 2026-11-19T00:14:59Z
+  precedes it (cause unmeasured, consistent with window back-dating). The incident was still open,
+  `resolved_at` null, at the one read on 2026-11-30. That the evaluator delivered a non-zero value for this
+  predicate shape is an INFERENCE; the discriminating control is the production alert, inverted in the same
+  apply, which had opened no incident at the one read on 2026-11-30. One incident does not show
+  continued evaluation.
+  PR 13218 (tracker #12878) removed it from the config; its apply destroyed the pair on 2026-12-02 and
+  incident 1054716397 resolved on its own. The retirement record is in the silence-alert bullet of
+  [`inngest-server.md`](./inngest-server.md). No live positive control remains. An evaluator error also reads 0 (a quiet failure here; the residual and its compensating
+  controls are in the resource comment).
+  An open incident does not by itself mean the unit is silent; read the rows first. Object rows from
+  `soleur-inngest-prd` in the last 15 minutes mean a false positive: the response is the poller (#12190),
+  never a revert, and resolving the incident is a Better Stack write that needs the owner's explicit
+  per-command go-ahead. No object row means the silence is real, so leave the incident open and follow
+  the "Flip-token split" runbook, unless an owner-authorized host replace is under way (expected; it
+  clears at the first row after boot).
+  To read the rows yourself use `scripts/betterstack-query.sh --since 1h --grep inngest-cutover-flip`
+  with `--limit 500` (about 160 string rows per hour share the tag, so the default 100 can crowd the object rows out), as in the "Flip-token split" step 3 recipe, and count the rows whose `message` is a JSON object
+  (those carry a `reason` key). Runbook: [`inngest-server.md`](./inngest-server.md) section
+  "Flip-token split".
 
 - **`logtail_exploration_alert.registry_clientip_not_rfc1918`** (#7530, `higher_than 0` over 900 s,
   checked every 300 s, missing data counts as zero): `soleur-registry-clientip-not-rfc1918-prd`. Emails
@@ -367,6 +526,205 @@ Live standing alarms over this source:
     egress so every other signal here stays green.
 - **`scheduled-followthrough-sweeper.yml`** — one-shot soak follow-throughs (e.g.
   `scripts/followthroughs/zot-restart-plateau-6288.sh`) recur the same query+decode shape.
+- **`logtail_exploration_alert.relay_listener_down`** (#12167 / epic #8211, `higher_than 3` over 300 s, checked every 60 s,
+  missing data counts as zero): `soleur-relay-listener-down-prd`. Emails (team email on the free tier) when four or more
+  `relay_probe proxy_state=<X>` lines in the window have X other than `listening` (`disabled`, `no_bind`, `no_allowlist`,
+  `error`) on either web host. Decode and the host-attributed query: [Session relay probe alerts (#12167)](#session-relay-probe-alerts-12167).
+- **`logtail_exploration_alert.relay_probe_silent`** (#12167, `higher_than 0` over 600 s, checked every 300 s, missing data
+  counts as zero): `soleur-relay-probe-silent-prd`. The value is the number of roster hosts that did NOT ship a `relay_probe`
+  line in 10 minutes (the `egress_gw_probe_silent` shape). Same section for the decode, including what a silent host means.
+- **`logtail_exploration_alert.relay_peer_probe_failed`** (#12167, `higher_than 0` over 300 s, checked every 60 s, missing data
+  counts as zero): `soleur-relay-peer-probe-failed-prd`. Emails on the FIRST `ci-deploy` row `relay_peer_probe peer=<ip>
+  result=<R>` with R in `refused`, `timeout`, `tls`, `denied`. `result=ok` and `skipped=` never match. Deploy-time only. Same
+  section for the decode.
+
+## Session relay probe alerts (#12167)
+
+Three Terraform-managed alerts (`apps/web-platform/infra/betterstack-logs-alerts.tf`, drift guard
+`apps/web-platform/test/infra/relay-probe-alerts.test.sh`) read the session relay's own evidence off-host, with no SSH. The
+`host_name` field separates the hosts: `soleur-web-platform` is web-1, `soleur-web-2` is web-2.
+
+- **The listener line.** `server/proxy-listener-status.ts` logs ONE warn-level pino line per minute per host:
+  `relay_probe proxy_state=<listening|disabled|no_bind|no_allowlist|error> addr=<ip|none> port=<n> workspaces_populated=<0|1>`.
+  `addr=0.0.0.0` is the expected bound address now. `disabled` is a relay switched off, `no_bind` and `no_allowlist` are a
+  missing `SOLEUR_PROXY_BIND` / peer allowlist, `error` is a recorded server that is not listening (the listen failed or the
+  server closed). It is an app-container row: `CONTAINER_NAME = 'soleur-web-platform'` and the sentence is in
+  `message.msg`, with `message.proxyState` / `message.addr` / `message.port` alongside.
+- **The peer line.** `ci-deploy.sh` `relay_peer_probe` journals `relay_peer_probe peer=<10.0.1.x> result=<ok|refused|timeout|tls|denied>`
+  (`SYSLOG_IDENTIFIER = 'ci-deploy'`) once per peer after this host's prod swap. `refused` is nothing listening or unreachable,
+  `tls` is a failed handshake or certificate pin, or (since #12288, ADR-323) a source the peer's allowlist does not carry: the
+  peer resets it before the handshake, so the probe sees a reset before `secureConnect`. `timeout` is no answer in time, `denied`
+  is a peer that closed right after the upgrade, which can no longer happen for a missing allowlist entry (the pre-TLS check runs
+  first); the receiver-side bounded `createProxyServer.peer-deny` Sentry event is what separates an allowlist deny from a certificate
+  fault. `skipped=no_bind|no_roster|no_peers|exec_failed` is "nothing to dial" or "the
+  probe could not run" and never pages. The serve-evidence reader (`scripts/lib/web2-relay-rows.sh` `wrr_peer_sql`) reads this row from the hot table
+  UNION ALL the S3 archive, because it is written once per deploy and is usually older than the ~40-minute hot window.
+- **Reading a page (counts and enum words only, no secrets in these rows).** Per host, last hour, with the delivery control first:
+
+  ```bash
+  doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh \
+    "SELECT JSONExtractString(raw,'host_name') AS host,
+            JSONExtractString(raw,'message','msg') AS line, count() AS rows, max(dt) AS last
+     FROM (SELECT dt, raw FROM remote(\$BS_TABLE)
+           UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1)
+     WHERE dt > now() - INTERVAL 1 HOUR
+       AND JSONExtractString(raw,'CONTAINER_NAME') = 'soleur-web-platform'
+       AND startsWith(JSONExtractString(raw,'message','msg'), 'relay_probe proxy_state=')
+     GROUP BY host, line ORDER BY host, last DESC FORMAT JSONEachRow"
+  ```
+
+  The same query with `JSONExtractString(raw,'SYSLOG_IDENTIFIER') = 'ci-deploy'` and `startsWith(JSONExtractString(raw,'message'),
+  'relay_peer_probe peer=')` over a day reads the peer dials. A host with ~60 rows an hour and only `proxy_state=listening` is healthy.
+- **`relay_listener_down` fired.** Read the host and the state. `disabled` / `no_bind` / `no_allowlist` mean the relay was never
+  configured on that host: `disabled` is no TLS material (`PROXY_TLS_CERT` / `PROXY_TLS_KEY` absent or unparseable), `no_bind` is no
+  `SOLEUR_PROXY_BIND`, `no_allowlist` is no `SOLEUR_PROXY_PEER_ALLOWLIST`; read the host's `ci-deploy` lines for the same deploy
+  (`relay_publish degraded=...`), not SSH; `error` means the listener failed or closed after boot. It sums rows across BOTH hosts, so confirm one host carries
+  the four rows. It auto-resolves after 10 quiet minutes, which does not mean the relay was fixed.
+- **`relay_probe_silent` fired.** The value is the count of silent hosts. Read the query above: no row for a host means its app
+  container is down, runs a build older than #12167 (no reporter yet), or its app-container log path is broken (Vector or journald
+  on that host). Rows from every host in the window while the alert is open means suspect the evaluator (the
+  `egress_gw_probe_silent` open question, #12190), not the fleet; verify with the query before acting.
+- **`relay_peer_probe_failed` fired.** Read `peer` and `result`. A `refused` or `timeout` seconds after the peer's own deploy can be
+  its container mid-swap: re-read the peer's `relay_probe` line (it must say `listening`) and the next deploy's peer line before
+  treating it as a defect. A `tls` is the pinned certificate OR an allowlist that lacks this host's source address (read the peer's
+  `createProxyServer.peer-deny` events to tell them apart); a `denied` is a peer that closed right after the upgrade.
+- **Verified when this shipped.** The nested `message.msg` row shape of the relay line and the plain-string peer row were
+  live-probed 2026-11-07 (rows from both hosts, `CONTAINER_NAME` = `soleur-web-platform`).
+- **Not verified when this shipped (REQUIRED post-merge check).** That the evaluator delivers a value for the silence shape
+  (`relay_probe_silent`, the `egress_gw_probe_silent` open question #12190) was not measured, and this change ships no canary for
+  it. After the merge's apply, read the alert in Better Stack: with both hosts reporting its value must be 0 and it must not be
+  open. If it is open while the query above shows rows from every host, the evaluator is the suspect (#12190), not the fleet.
+
+## Signed hello rollout (#12289, #12288, #12290; ADR-323)
+
+The owner's relay listener now admits a peer on the raw TCP stream (before TLS) and only accepts a signed hello. This section is what
+a reader needs to verify the rollout and to read a refusal, without SSH.
+
+- **Wire format and check order.** `{type, userId, workspaceId, ts, nonce, mac}`; `mac` = HMAC-SHA256 under `PROXY_HELLO_HMAC_KEY`
+  over `"soleur-proxy-hello-v1\n" + userId + "\n" + workspaceId + "\n" + ts + "\n" + nonce`. Order: allowlist (pre-TLS) -> 1 KiB cap ->
+  shape -> MAC -> ts within 30 s -> replay (about 61 s) -> AP-2 membership. Every verifier refusal closes with the single reason
+  `relay refused` (then the owner terminates the socket); the hello deadline and the pre-hello byte guard drop it without a close frame (1006, which the
+  sender maps to 4014), and a protocol error is terminated right after `ws` queues its own close frame (1002/1007/1009). The discriminator is the bounded Sentry event's `reason` enum, never the close text.
+- **Rolling deploy.** The container swap is sequential (the ingress host first, then the fan-out to the peer). New sender -> old
+  receiver works (the old parser ignores the extra hello keys). Old sender -> new receiver is refused with `reason=shape` for the
+  stagger, a few minutes; a user whose lease sits on the lagging host sees close code 4014 and the generic reconnect loop. Live users
+  are 0 today; the merge is itself the release trigger, so the release is named only after `agent_sessions_live=0` has been read on
+  both hosts (two reporter rows per host at least 90 s apart, newest under 2 minutes old). If it is not 0, the CTO is asked again
+  (ruling on #12289). Rolling back to a pre-PR image re-opens unsigned hellos until the roll-forward.
+- **Per-stage verification (read-only).** After the first host: `relay_probe proxy_state=listening` for that host (query above) and no
+  `createProxyServer.no-hello-key` issue in Sentry. After the second host: both hosts listening. Once a real proxied session exists, a
+  `relay_hello_window accepted=<n>` row with `n>0` on the OWNER host is the positive signed-round-trip signal; the serve-gate probe
+  (`relay_peer_probe`) sends no hello and cannot show it:
+
+  ```bash
+  doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh \
+    "SELECT JSONExtractString(raw,'host_name') AS host, JSONExtractString(raw,'message','msg') AS line, max(dt) AS last
+     FROM (SELECT dt, raw FROM remote(\$BS_TABLE)
+           UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1)
+     WHERE dt > now() - INTERVAL 1 HOUR
+       AND startsWith(JSONExtractString(raw,'message','msg'), 'relay_hello_window ')
+     GROUP BY host, line ORDER BY last DESC FORMAT JSONEachRow"
+  ```
+
+- **What a refusal looks like.** Sentry ops `createProxyServer.peer-deny` (reason `peer`, with the peer address),
+  `createProxyServer.hello-deny` (reason `hello_timeout|size|shape|mac|skew|replay|full|internal`; `hello_timeout` is an admitted peer that sent nothing for 10 s, `internal` a thrown error with its class in `errName`), `createProxyServer.ap2-deny` (reason `membership`, with the
+  authenticated id pair). At most 5 events per reason per 60 s window, then one `-summary` event with `{reason, denied, suppressed}`.
+  A sustained `reason=mac` stream after a deploy means the two hosts hold different keys; `reason=skew` means a clock problem (the
+  window needs NTP on both hosts); `reason=shape` right after a deploy is the old-sender stagger; `reason=full` means the 4096-entry replay cache
+  holds live entries and refuses new ones (it never evicts); entries are only inserted after a valid MAC and timestamp, so it is 4096
+  validly signed hellos inside about 61 s, never an attacker without the key. Read it as a reconnect storm or a key holder flooding.
+- **Reading the reporter events in Better Stack.** The Sentry-mirrored events also reach the shipped log as pino rows; filter on
+  `message.op` (for example `JSONExtractString(raw,'message','op') = 'createProxyServer.hello-deny'`) and read `message.reason` and
+  `message.peer` (extras are spread flat into the pino row, there is no `extra` object), a fixed enum; a row for an unauthenticated reason
+  never carries a hello-derived byte (the `ap2-deny` row carries the authenticated id pair). The `-summary` and `peer-deny`/`ap2-deny` ops
+  need their own `op` value in the filter.
+- **Key absent or malformed.** With relay TLS enabled and no usable `PROXY_HELLO_HMAC_KEY` the relay stays down: `relay_probe
+  proxy_state=error` (`relay_listener_down` after about 5 minutes), one `createProxyServer.no-hello-key` event on the first host that
+  starts, and the app keeps serving 80/443/3000. The release itself is blocked earlier by `verify-required-secrets.sh` in the
+  `verify-doppler-secrets` job (presence only; the shape is checked by the app startup guard).
+- **Bad port.** A `SOLEUR_PROXY_PORT` that is not 1-5 ASCII digits in 1..65535 stops only the relay (`createProxyServer.bad-port`,
+  `proxy_state=error`); the sender never dials with it (`proxyClientToOwner.bad-port`). Production pins the literal 8443.
+- **Rotation and leak response (#8211).** Neither is a runnable route until #12538 lands: the route, its rationale and the leak
+  requirements are ADR-323 Decision 9 (as amended 2026-11-10). A replace, update, delete or forget of the key pair is blocked by the
+  non-ackable `relay_hello_key_changes` HALT on the per-merge apply (see the apply job rationale runbook). Treat a suspected key leak
+  as an incident for the owner, and do NOT restore the previous value for a leak: that re-installs the leaked key.
+- **Key fingerprint line (#8211).** Each web host's relay listener prints one warn row per listener start (once per boot), right
+  after its key check: `relay_hello_key_fp current=<8hex> accept_also=<8hex|none>`. The values are domain-separated HMAC prefixes of
+  the keys (never key bytes); equal `current=` values mean the hosts hold the same key. The row proves the key state loaded, not a
+  serving relay (read `relay_probe proxy_state=listening` for that), and the canary prints none. Read each host's newest row over
+  30 days (the row is written once per boot, so a short window misses a host that has not restarted recently). The query can
+  also return a host that left the roster inside the window; ignore that row, and read the result for each roster host:
+
+  ```bash
+  doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh \
+    "SELECT JSONExtractString(raw,'host_name') AS host,
+            argMax(JSONExtractString(raw,'message','msg'), dt) AS line, max(dt) AS last
+     FROM (SELECT dt, raw FROM remote(\$BS_TABLE)
+           UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1)
+     WHERE dt > now() - INTERVAL 30 DAY
+       AND JSONExtractString(raw,'CONTAINER_NAME') = 'soleur-web-platform'
+       AND startsWith(JSONExtractString(raw,'message','msg'), 'relay_hello_key_fp ')
+     GROUP BY host ORDER BY host FORMAT JSONEachRow"
+  ```
+
+  For each roster host, the newest row must be newer than that host's deploy time, and the newest rows must all show the same
+  `current=` and `accept_also=none`. **The deploy time** is the host's newest `CRON_DRAIN: waited ... before prod stop` row.
+  `ci-deploy.sh` journals it on every web-platform swap, right before it stops the old container and starts the new one. A row
+  from the new boot is newer than it by a margin of seconds, not by construction: ci-deploy rows are timestamped per shipped
+  batch, so separate lines logged up to about 1.2 s apart can carry one identical `dt`, set a few tenths of a second after
+  the batch's last line (measured 2026-11-10 over three days of rows, read against each row's `_SOURCE_REALTIME_TIMESTAMP`:
+  the `SDK_BASH_SMOKE` and both `CRON_DRAIN` rows of one swap share a microsecond `dt`, and the first `relay_probe` row
+  after it came 4 to 5 s later). If the host's newest fingerprint row ties the deploy time, count it as newer: the old
+  container logged its fingerprint row once, when it booted at an earlier deploy, so only a restart of the old container in
+  the seconds before the swap could put a stale row at the deploy time:
+
+  ```bash
+  doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh \
+    "SELECT JSONExtractString(raw,'host_name') AS host, max(dt) AS deployed
+     FROM (SELECT dt, raw FROM remote(\$BS_TABLE)
+           UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1)
+     WHERE dt > now() - INTERVAL 30 DAY
+       AND JSONExtractString(raw,'SYSLOG_IDENTIFIER') = 'ci-deploy'
+       AND startsWith(JSONExtractString(raw,'message'), 'CRON_DRAIN: waited ')
+     GROUP BY host ORDER BY host FORMAT JSONEachRow"
+  ```
+
+  Do not take the deploy time from the release run or from the time of the read. The deploy-arm run's job logs say when
+  ci-deploy finished on a host, which comes after the new container has started, so a healthy host's row would read as older
+  than it.
+
+  **Reading rule:** `accept_also!=none` outside a recorded rotation is an alarm, because the slot sits outside Terraform and a
+  planted value causes no drift and no HALT. This is a manual read: no automated alert exists until #12538 requirement (e) adds one. The slot's
+  other signal is one warn-level `loadProxyHelloKeys.accept-also-active` event per boot. Failure branches:
+  - **Two `current=` values differ:** stop and file an issue referencing #8211. Do not roll back: a release that adds this line
+    does not change the key value, so the split is pre-existing drift (a sustained `reason=mac` stream is its other symptom).
+  - **A host has no row newer than its deploy time (or no row):** a newest row older than the host's deploy is a row from an
+    earlier boot, so read it as no row. Read the host's `relay_probe proxy_state=` line (query above), then:
+    - `listening` with no fingerprint row: the host runs an image older than this line.
+    - `disabled`, `no_bind`, `no_allowlist` or `error`: no fingerprint row is expected, because the line comes after those checks.
+      For `error`, look for `createProxyServer.no-hello-key` (the key check refused).
+    - No `relay_probe` row at all: the container is down or its log path is broken; see `relay_probe_silent` above.
+  - **`accept_also!=none` on any host:** a slot is set outside any rotation. Treat it as the alarm above and escalate on #12538.
+    `accept_also` equal to `current` is the same mistake made visible (one `loadProxyHelloKeys.accept-also-equals-current` event),
+    and a malformed slot reads `accept_also=none` with one `loadProxyHelloKeys.accept-also-ignored` event.
+- **The loader's slot events in Better Stack.** The three `loadProxyHelloKeys.accept-also-*` events are also pino rows (warn for
+  `active` and `equals-current`, error for `ignored`). Only the serving container's rows ship (Vector reads
+  `CONTAINER_NAME = soleur-web-platform`); the canary's copies reach Sentry only:
+
+  ```bash
+  doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh \
+    "SELECT JSONExtractString(raw,'host_name') AS host, JSONExtractString(raw,'message','op') AS op,
+            count() AS rows, max(dt) AS last
+     FROM (SELECT dt, raw FROM remote(\$BS_TABLE)
+           UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1)
+     WHERE dt > now() - INTERVAL 30 DAY
+       AND JSONExtractString(raw,'CONTAINER_NAME') = 'soleur-web-platform'
+       AND startsWith(JSONExtractString(raw,'message','op'), 'loadProxyHelloKeys.accept-also-')
+     GROUP BY host, op ORDER BY host, last DESC FORMAT JSONEachRow"
+  ```
+
+- **Restart and clocks.** The replay cache is per process, so a container restart clears it for up to about 61 s (a hello captured before
+  the restart stays skew-valid). A backward clock step can re-admit a purged nonce.
 
 ## ⚠️ A "no creds" / TRANSIENT error is NOT "no access" (repeat misdiagnosis)
 
@@ -439,44 +797,89 @@ Basic-auth'd against a regional ClickHouse endpoint, separate from both tokens.
 > PASSED reported `TRANSIENT` twenty times. The control source kept querying fine throughout —
 > because it predated the connection — which made the failure look source-specific.
 >
-> **Rule: adding a Better Stack source is not complete until the SQL API connection is
-> re-provisioned.** Create the new connection FIRST and verify the new table reads, then rotate
+> **(#13157) Before applying the rule below, re-read for ~10 minutes.** A counter-measurement,
+> 2026-12-03: an existing connection answered `CLUSTER_DOESNT_EXIST` on a source seconds old and
+> read it a few minutes later (§"Connection details"). A failed read right after a mint can be a
+> delay, not a connection-scope gap; only a failure that persists calls for a new connection.
+>
+> **Rule: adding a Better Stack source is not complete until the SQL API connection reads it.** When a
+> read of the new table still fails after the ~10-minute re-read above, re-provision the connection: create the new connection FIRST and verify the new table reads, then rotate
 > the Doppler values — additively, so working queries never break (`POST /api/v1/connections`
 > is non-destructive; deleting the old one first is not).
 >
 > **Diagnostic that separates the two states in one call:** query the NEW table and a KNOWN-OLD
 > table through the same connection. If the old one answers and the new one raises
-> `CLUSTER_DOESNT_EXIST`, the connection is stale — not the source.
+> `CLUSTER_DOESNT_EXIST`, the connection is stale — not the source. **Unless the new source is minutes old:** then
+> the same answer is the read delay above (measured 2026-12-03), so re-read for ~10 minutes before creating a
+> connection. A connection created inside that window is an unused team-wide read credential (607388 was one).
 
 - Source: `soleur-inngest-vector-prd` — id **2457081**, team **520508**, table_name `soleur_inngest_vector_prd_3`, `data_region` `eu-central-1a`, **90-day log retention**.
   **(#7772) CORRECTED 2026-09-04 — this line read `region eu-fsn-3, 3-day log retention` and both halves were wrong.** The region is a vendor RENAME, not a move (see the naming note below). The retention was a FREE-TIER value that predates the 2026-08-16 move to a paid plan; measured twice on two endpoint shapes (`GET /api/v2/sources` and `GET /api/v2/sources/<id>`), this source reports `logs_retention=90` and `metrics_retention=90`. The stale figure had propagated into the Art. 30 register and both published legal documents, all corrected in the same change. `logs_retention` is a PER-SOURCE attribute, not a billing field — so read it here rather than inferring it from the account tier, which genuinely cannot be pulled (`/sources/<id>/usage`, `/usage`, `/billing` all 404).
 - Source: `soleur-git-data-prd` — id **2734275**, team **520508**, table_name `soleur_git_data_prd`, `data_region` `eu-central-1a`, **90-day log retention**, ingesting host `s2734275.eu-central-1a.betterstackdata.com`. git-data's OWN source since #7772. `remote()` identifier: `t520508_soleur_git_data_prd_logs`.
-- **Region naming, so nobody re-derives it:** `eu-fsn-3` and `eu-central-1a` are the SAME cluster — the former is the vendor's earlier name, CNAMEs to the latter, and both resolve to an identical five-address A set (`195.63.225.49/.50/.53/.70/.72`, measured 2026-09-04). Query creds are region-scoped, not source-scoped, so ONE connection reaches BOTH sources.
+- Source: `soleur-bastion-logs-prd` (#13157) — team **520508**, `data_region` `eu-central-1a`, **90-day log retention**, one writer (the bastion's kernel marker) plus one historical `SOLEUR_BOOTSTRAP_PROBE` row from the 2026-12-03 run; **(#12867 J-log) a second writer**, the bastion's jump login log (`SOLEUR_BASTION_JUMP v=1 role=bastion` lines, read with `scripts/bastion-jump-log-read.sh`), from the first replace that boots it. Minted out of band by the `mint` stage of the #13157 spec directory's `bootstrap.sh` (owner go); its id and `remote()` identifiers are the `BS_BASTION_*` constants in `scripts/lib/betterstack-sources.sh`, and its ingesting URL is the `bastion_betterstack_ingest_url` local in `apps/web-platform/infra/bastion.tf` (no script reads it elsewhere; the ingest-parity gate binds that host to the lib id), all filled from the mint's `SOLEUR_BKM_PINS` line on 2026-12-03 (source id 2868384). The existing connection reads it, after a short delay (the measurement is in the region-naming note below).
+- Source: `soleur-factory-runner-stg` (#14326, ADR-352; **built, not provisioned**) — created at the runner's A1 stage by `apps/factory-orchestrator/infra/scripts/create-betterstack-source.sh`, which prints its id, ingest host and table identifier (never a token). It has one writer: the factory runner host's Vector. It ships six journald `SyslogIdentifier` values, rebuilt from an allowlist, so the identifier is the lowercase field `syslog_identifier`. No new query connection is planned: as for the bastion source, the existing connection is expected to read it once the read delay has passed. Its table identifier is the committed `RUNNER_BS_TABLE` constant in `apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh`, landed by the post-A1 alerts PR (CTO F16). Until then that constant is empty, and the probe exits 3. See [Querying the factory runner source](#querying-the-factory-runner-source-soleur-factory-runner-stg-14326).
+- **Region naming, so nobody re-derives it:** `eu-fsn-3` and `eu-central-1a` are the SAME cluster — the former is the vendor's earlier name, CNAMEs to the latter, and both resolve to an identical five-address A set (`195.63.225.49/.50/.53/.70/.72`, measured 2026-09-04). Query creds are region-scoped, not source-scoped, so ONE connection reaches BOTH sources. **(#13157) CORRECTED 2026-12-03** — this note said a connection does not read a source created after it, so a new source needs a new connection. That was not observed on 2026-12-03, which is not proof it never happens: the multi-day gap in #7867 may have been the vendor fault it fixed. Measured 2026-12-03 on the bastion mint (source 2868384): a read through the connection Doppler `prd_terraform` holds, seconds after the mint, answered HTTP 500 `CLUSTER_DOESNT_EXIST`; the SAME connection read the bastion table a few minutes later. Every connection then listed (424104, 260227) predates the source; the third, 607388, was an orphan Doppler never received, deleted the same day (below). A new source becomes queryable only after a short delay, and a read in that window looks exactly like a connection that does not cover it.
 - Query host: `eu-central-1a-connect.betterstackdata.com` (region-scoped — creds fail against other clusters).
   **(#7898) CORRECTED 2026-09-09 — this line named the stale `eu-fsn-3` connect hostname, with an explicit `:443`.** (The dead string is not reproduced here: a grep for it is an acceptance criterion, and a corrective note that keeps the token alive defeats the check.) Pulled read-only from the config the workflows actually inject (`doppler secrets get BETTERSTACK_QUERY_HOST -p soleur -c prd_terraform --plain`), the live value is `eu-central-1a-connect.betterstackdata.com`, with no explicit `:443`. This is a stale NAME, not a wrong cluster — per the naming note above, `eu-fsn-3` and `eu-central-1a` are the same cluster and the old name still resolves. Both values share the `betterstackdata.com` apex, which is what `scripts/betterstack-query.sh`'s allowlist pins.
   **(#7867) The connection itself was re-provisioned the same day** (id `424104`, `client_type=clickhouse`, `team_ids=[520508]`) so it covers source `2734275`, and `BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}` in `soleur/prd_terraform` were rotated to it. The previous connection was left in place rather than deleted, so any consumer still holding the previous credentials keeps working against the sources it could already see.
+  **(#13157) No new connection for the bastion source.** The existing connection reads it (above), so `BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}` were not rotated and the live connection is unchanged. The `connection` stage was removed from the bootstrap (CTO ruling, 2026-12-03); a future rotation follows §"Re-minting the query connection" (owner-gated), and the rotation tool is tracked in #13504. History: the stage's first run, before it waited out the read delay, created connection **607388** seconds after the mint, failed its probe the same way, and stopped before any rotation (`SOLEUR_BKM_CONNECTION_ORPHAN id=607388`). 607388 was unused and could read every team table; the `connection-orphan-delete` stage deleted it on the owner's go the same day (verify afterwards: connections 424104 and 260227, `connection ok`). That delete stage was removed in review round 3 (CTO ruling on the K1 amendment, 2026-12-03).
 - **Hot vs archive.** Rows age out of `remote(<table>)` into the S3 archive quickly — measured 2026-09-09, a row posted seconds earlier is in `remote()` within ~75 s, while rows five days old are readable ONLY via `s3Cluster(primary, <table>_s3)`. Any query over historical data must `UNION ALL` both arms; `git-data-rung2-evidence-capture.sh` already does.
 - `remote()` table identifier: **`t<TEAM_ID>_<table_name>_logs`** → `t520508_soleur_inngest_vector_prd_3_logs`. The docs' `t123456_...` placeholder is the **team id**, not the source id. (Suffixes: `_logs`, `_metrics`, `_spans`.)
 
 ## Re-minting the query connection (if creds are lost/rotated)
 
-Fully automated via the Telemetry API — **no dashboard click-path needed**:
+**Status: owner-gated, by hand, and untested.** #13504 tracks the rotation tool. Until it ships, this section is a
+list of constraints, not a procedure: it holds no command that writes, and nothing here has been run end to end. If a
+rotation is needed and #13504 has not shipped, the preferred path is to ship #13504 first. A hand rotation is for when
+the readers are already dead. Each write in it is a production write that needs the owner's approval in that session.
 
-```bash
-TOK=$(doppler secrets get BETTERSTACK_API_TOKEN -p soleur -c prd_terraform --plain)
-curl -sS -X POST -H "Authorization: Bearer $TOK" -H "Content-Type: application/json" \
-  --data '{"client_type":"clickhouse","team_ids":[520508]}' \
-  https://logs.betterstack.com/api/v1/connections
-# → 201 {data:{attributes:{host,port,username,password,data_region}}}
-```
+The credential is team-wide. 12 files under `.github` read the three repository secrets
+(`git grep -lE 'secrets\.BETTERSTACK_QUERY_(HOST|USERNAME|PASSWORD)' -- .github`). 6 more name the same values and read
+them from Doppler through `doppler run`: 5 workflows and the composite action `cf-tunnel-registry-bridge`
+(`git grep -lE 'BETTERSTACK_QUERY_' -- .github` lists 18 files in all; both counts measured 2026-12-04).
 
-Then store (never echo the password):
+**When.** Only one of these qualifies:
 
-```bash
-doppler secrets set BETTERSTACK_QUERY_HOST=<host>     -p soleur -c prd_terraform --no-interactive
-doppler secrets set BETTERSTACK_QUERY_USERNAME=<user> -p soleur -c prd_terraform --no-interactive
-printf '%s' "<password>" | doppler secrets set BETTERSTACK_QUERY_PASSWORD -p soleur -c prd_terraform --no-interactive
-```
+- `--stage verify` of the #13157 `bootstrap.sh` printed `state=not-covering-persistent`, and printed it again on the
+  re-runs its text asks for (after the read delay, ~10 minutes, §"Connection details", and once more later). One failed
+  read is not enough: a vendor fault, or a source younger than the read delay, looks the same.
+- `--stage verify` printed `state=read-failed` with `read_class=credentials-rejected`.
+
+Nothing else qualifies. `credentials-absent` (the reader got an empty value; the credential still exists at the
+vendor) is fixed by an owner-gated restore of the previous set from the Doppler `prd_terraform` config history, and the
+repository secrets are not involved. `reader-refusal` (a usage error, the xtrace refusal, the host pin or the
+credential-shape refusal) goes to the owner with the reader's own error line from a direct run, because verify discards
+the reader's stderr. A new credential fixes neither.
+
+**MUST rules.** They bind whoever composes the commands, and the owner checks them before approving each write:
+
+- **a.** The API token reaches curl only on stdin (`-K -`). No credential value goes on argv, in `--body`, in an echoed variable or in a log.
+- **b.** The create response (it holds the password) goes to a 0600 file, and that file is removed on every exit path: success, stop or failure. On any stop, note the new connection's id (never the password) for the owner.
+- **c.** Write nothing unless the create returned 201 and host, username and password are all non-empty strings.
+- **d.** Before any write, wait out the read delay, then read the bastion, control and git-data tables with the NEW values. The values go into the reader's environment from the file, never onto argv. Write nothing unless all three read. The wait is a floor, not a measurement: the ~10 minutes was measured for a new source on 2026-12-03, never for a new connection.
+- **e.** Doppler `prd_terraform` gets all three values in one upload, so it never holds a mixed set.
+- **f.** The repository secrets come from the verified Doppler values (one source of truth), and each value is checked non-empty immediately before its set. **A producer that can fail must never be piped into `gh secret set`: an empty stdin stores an empty secret.** The same rule applies to every restore in the rollback.
+- **g.** The whole act runs in one sitting. A new shell or a resumed attempt starts again from Doppler, never from variables or files left by an earlier attempt.
+- **h.** Delete no connection. Retiring the old one is a separate owner decision.
+
+**Half-done states.** Each is a named risk until #13504 ships:
+
+- Doppler is rotated and the repository secrets are not: the Doppler readers use the new set, the repository-secret
+  readers the old one.
+- A repository secret is EMPTY: every reader of it exits 3 (`credentials-absent`), and its alert reads stop.
+- A new connection exists and nothing uses it: an unused team-wide read credential (607388 was one). Its id goes to
+  the owner.
+
+**Proof.** verify's `SOLEUR_BKM_CONNECTION ok` proves the Doppler store only. The repository store is proven only by a
+workflow run that reads the secrets. A fresh update time in `gh secret list` is not a read proof.
+
+**Rollback.**
+
+- Trigger: the new set fails a read AFTER a write.
+- Remedy: restore the previous set from the Doppler `prd_terraform` config history, then the repository secrets from those values under rule f.
+- **Exception:** if the re-mint was for `credentials-rejected`, the previous set is dead. Do not roll back; take it to the owner.
+
+Outside that exception the restored set reads, because the old connection still exists (rule h).
 
 List existing connections: `GET https://logs.betterstack.com/api/v1/connections` (Bearer `BETTERSTACK_API_TOKEN`).
 
@@ -663,6 +1066,27 @@ outcomes by joining the marker's `run_id` to the Sentry tag `inngest.run_id`
 
 The marker is the deny-side half of that join; the Sentry event is the
 outcome-side half. Neither alone is the answer.
+
+### `cron-containment-new-rule-deny` — a #12757 containment rule refused a cron tool call
+
+Emitted by `_cron-claude-eval-substrate.ts` through `warnSilentFallback` (pino WARN plus a Sentry warning) once per
+rule per run, from the result event's `permission_denials[]` re-classified by the hook's `classifyNewRuleDeny`. Fields:
+`op` = `cron-containment-new-rule-deny`, `rule` (`git-gh-shape`, `protected-gitconfig`, `protected-xdg-git`,
+`protected-trust-root`), `cron`, `count`. No command or path text is ever carried. Skipped for the `no-file-tools`
+crons. It is an attribution metric: a `git -C dir status` that was never allowlisted now counts as `git-gh-shape`, so
+read the run before calling a non-zero count an over-deny.
+
+Sentry: search `op:cron-containment-new-rule-deny` and group by the `rule` tag (or `cron`). Better Stack (the pino row
+carries `rule`/`cron`/`count` as fields; tags are Sentry-only):
+
+```bash
+doppler run -p soleur -c prd_terraform -- \
+  bash scripts/betterstack-query.sh --since 7d --grep cron-containment-new-rule-deny \
+  | jq -R -r 'fromjson? | .raw | fromjson? | objects | .message | select(type == "object" and .op == "cron-containment-new-rule-deny") | [.cron, .rule, .count] | @tsv'
+```
+
+A sustained `git-gh-shape` count on `cron-bug-fixer` with no bot-fix PR is the over-deny signature (plan
+`## User-Brand Impact`); check for a `bot-fix/attempted` label on the issue and remove it after a revert.
 
 ### `SOLEUR_COMPOUND_PROMOTE_OUTCOME` — what the weekly self-improvement run DID
 
@@ -1473,12 +1897,37 @@ confirm it emits metrics and to drive the resize-or-keep-`cx23` decision
 
 One WARN line per WebFetch result in sessions with web egress and the `untrusted-content-classify` flag on. The pino payload sits under
 `.message` in the stored row (see the extraction note above), with fields `op`, `source`, `score`, `flagged`, `reasonCodes`,
-`contentLength`, `truncated`, `unscored`, `unscoredReason`, `scorerMs`, `mode`, `rewriteEmitted`, `workspaceIdHash`, `sessionId`. Never
-content, URLs or addresses. `rewriteEmitted` means the hook returned a rewrite, not that the model saw it.
+`contentLength`, `truncated`, `unscored`, `unscoredReason`, `scorerMs`, `mode`, `rewriteEmitted`, `workspaceIdHash`, `sessionIdHash`. Never
+content, URLs or addresses. `rewriteEmitted` means the hook returned a rewrite, not that the model saw it. `sessionIdHash` is `hashUserId` of
+the conversation id (the app's `conversationId`, passed verbatim, no trimming or re-casing), the same keyed hash as `workspaceIdHash`. With the
+pepper unset it is the literal `pepper_unset` for every session, so per-session lookup is then impossible (a filter on that literal matches every
+session, and a miss is not "no such session"). A pepper rotation changes the hash of every id, so lines emitted before the rotation need the
+previous pepper.
+To find one session, follow `recover-userid-from-pino-stdout.md` Flow 1 steps 2 and 3 with the conversation id in place of `$UUID`,
+including its `prd`-config check (the helper needs the `prd` config for the pepper, in addition to the `prd_terraform` read credentials); its
+`jq` filter already matches `.sessionIdHash`. Never put the pepper on a command line. Lines emitted by builds from before this change was
+deployed carry the raw `sessionId` key until retention expires.
 
 Soak/liveness read: `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 7d --grep untrusted-classify`
 (counts only). Zero lines for 24 h while web-egress sessions exist is an alert, not a quiet window; with the flag off (the default) zero
 lines is the expected state. The alerts themselves are tracked on #10195.
+
+## `op:"untrusted-gh-frame"` (gh Bash framing note, ADR-287 addendum 2026-11-08 / #11076)
+
+One WARN line per `gh` command the framing hook sees through the Bash tool, in sessions with web egress and the `untrusted-content-classify`
+flag on. The pino payload sits under `.message` in the stored row, with fields `op`, `source` (always `github`), `outcome`
+(`annotated`, `skipped`, `shape` or `error`), `verb` (a closed enum, absent when none was parsed), `stdoutLength`, `stderrLength` (each null
+when not measured: always on `skipped`, `shape` and `error`; `stderrLength` also for a bare-string or block-array response, where
+`stdoutLength` is the combined output), `persisted`, `fallback`, `workspaceIdHash`, `sessionIdHash`. Never the command, the output or any path. `annotated` means the
+hook returned a note, not that the model saw it; `skipped` is a `gh` command with no read verb; `fallback: true` means the bounded scan decided.
+`fallback: true` can also mark a multi-line command that merely mentions `gh` in prose, or any command over 64 KiB; exclude those lines from
+the `annotated` denominator. A `shape` line is also logged when the Bash `command` is not a string. A `shape` or `error` line comes with a debounced Sentry event (ops `gh-frame-shape`, `gh-frame-error`) and means the hook did nothing for that call.
+
+Read: `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 7d --grep untrusted-gh-frame` (counts only). With the flag
+off (the default) zero lines is the expected state. Zero lines while flag-on sessions run `gh` is NOT an all-clear: in web-egress sessions the
+sandbox is denied its gh credentials (see the ADR addendum, item 3), so `gh` calls there normally fail at auth and the expected `annotated`
+volume is near zero; a low count cannot tell "working" from "inert". The alerts are not provisioned; they are
+tracked with #10195.
 
 ## Egress audit rollup markers (#9545, ADR-288)
 
@@ -1498,3 +1947,447 @@ Table freshness and retention are checked without SSH by `bash scripts/egress-au
 With `EGRESS_AUDIT_EXPECT_COLLECTION=1` it also needs `EGRESS_AUDIT_CANARY_WORKSPACES` (comma-separated ids of the enabled canary workspaces) and
 the Better Stack query credential. It is not scheduled anywhere yet: until it is, it is a manual probe, and scheduling it is a precondition of
 enabling collection (ADR-288).
+
+## Querying `SOLEUR_HOST_KERNEL` (periodic host kernel marker, #12007, ADR-322 addendum 2026-11-08)
+
+Each running prod host reports its kernel every 6 hours and once per boot as one plain-text line. The marker feeds the
+`soleur:cve-exposure` host-state helper (`observed` / `stale` / `unknown`) and the per-host dead-man heartbeats
+`soleur-host-kernel-<role>-prd` (`<role>` is `web-1`, `web-2`, `inngest` or `registry`). It rides the log path each host already
+has: journald through Vector for the web hosts and the inngest host, all into the shared Logs source. The registry's direct post
+is future state: its emitter ships in a separate owner-approved follow-up PR (#12386, because that merge replaces the registry
+host), so until then the registry has no rows and reads `unknown`. Rollout is operator-held (#12386): until a host has been delivered it emits nothing and reads as `unknown`, which is the
+expected state and not a fault. How the marker reaches each host class (carrier, precondition, expected drift) is one table, the
+delivery matrix in the host-kernel section of `workspaces-luks-cutover-6604.md`; it is not restated here.
+
+**Interim state.** Until the arming change (#12386) no feeder verdict line and no page can exist for these hosts: the four
+targets are not in the feeder loop and the four heartbeats are paused. Interim: the only read is the credentialed query below or
+the credentialed helper (`host-state.sh`).
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 12h --grep SOLEUR_HOST_KERNEL --limit 20
+```
+
+The reader needs the injected query credential and has no unauthenticated substitute (see the "no creds" section above).
+`--grep` is an unanchored literal `LIKE`, so one grep per term; issue and PR text that quotes the marker name also matches, which
+is why the identity rules below decide whether a row counts. A 12 hour window holds about two rows per host in steady state; widen
+to `--since 48h` to see the freshness boundary and `--since 7d` for the helper's own window.
+
+### Decoding a line
+
+`raw` is double-encoded JSON, so decode before reading fields (`jq -r '.raw | fromjson'`).
+
+```text
+journald host (web or inngest), decoded object:
+  host_name           = <Vector-stamped host name>
+  SYSLOG_IDENTIFIER   = host-kernel-marker
+  _SYSTEMD_UNIT       = host-kernel-marker.service
+  message             = SOLEUR_HOST_KERNEL v=1 role=<web|inngest> kernel=<uname -r> uptime_s=<n|unknown> reboot_required=<0|1|unknown> sec_updates=<n|unknown>
+
+registry row (future state once the follow-up PR delivers it; posted directly, no Vector stamp, so no host_name and an empty SYSLOG_IDENTIFIER):
+  message             = SOLEUR_HOST_KERNEL v=1 role=registry kernel=<uname -r> uptime_s=<n|unknown> reboot_required=<0|1|unknown> sec_updates=<n|unknown> host=<registry host id>
+```
+
+- `v=1` is the format version. A row with another or a missing version token is ignored, never attributed.
+- `kernel=` must match the anchored kernel shape (a release string such as `<major>.<minor>.<patch>-<abi>-<flavour>`); `unreadable` or
+  anything else does not qualify, so the host reads `unknown` and the heartbeat is withheld.
+- `reboot_required`, `sec_updates` and `uptime_s` are best-effort and print `unknown` when unmeasurable. They are display only and
+  never feed `kernel_state`.
+
+**The bastion (#13157)** posts to its OWN source, not the shared one, so the query above never shows it. Read its source by
+naming the table (the `BS_BASTION_TABLE` / `BS_BASTION_TABLE_S3` constants of `scripts/lib/betterstack-sources.sh`); the
+credential must be a connection that covers that source (see "Connection details"):
+
+```bash
+. scripts/lib/betterstack-sources.sh
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --table "$BS_BASTION_TABLE" --table-s3 "$BS_BASTION_TABLE_S3" \
+  --since 48h --grep SOLEUR_HOST_KERNEL --limit 20
+```
+
+A `CLUSTER_DOESNT_EXIST` answer (the helper's `read_class=source-not-in-connection`) means the connection cannot read
+the bastion table now, not that the source is gone. The source is 2026-12-03 and the connection Doppler holds reads it
+(§"Connection details"), so on a read today this is a vendor fault or a rotated connection: run the `verify` stage of the
+#13157 `bootstrap.sh`, follow the `next=` token it prints (its header lists them), and take `next=owner` to the owner
+before creating any connection (§"Re-minting the query connection"). The script is archived; find it with
+`git ls-files '*feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh'`.
+
+### Identity rules (which row counts for which host)
+
+- **Journald hosts** (web-1, web-2, inngest): the identity is the Vector-stamped `host_name` plus the exact `SYSLOG_IDENTIFIER`
+  `host-kernel-marker` plus `_SYSTEMD_UNIT` equal to `host-kernel-marker.service` (a local process can forge the identifier with
+  `logger -t`, not the unit). There is no `_HOSTNAME` requirement, an accepted residual. `role=` is only a cross-check: if it
+  disagrees with the `host_name`, the row is dropped and the host stays `unknown`. A journald-path row whose message contains the
+  substring `host=` anywhere is rejected outright, in both readers.
+- **Registry** (future state; the readers already decode it, no row exists until the follow-up PR delivers the emitter): no Vector
+  stamp exists, so the identity is the in-message pair `role=registry` plus `host=<registry host id>`. Both must match; either one
+  alone does not qualify.
+- Both the helper and the feeder apply the same table, and a test pins the two copies together.
+- **Bastion** (#13157, helper only; it has no dead-man feeder target yet, tracked in #13401): the identity is the single-purpose source itself
+  plus `role=bastion` with no `host=`. Only a row read from the bastion source whose whole message matches the anchored grammar
+  counts; a `role=bastion` row in the shared source fails every rule above and stays unmapped. The helper reads the bastion
+  source in isolation, so its failure makes only the bastion `unknown` (`source-unreadable read_class=<token>`). The residual
+  is decision 5's: the holder of the bastion's ingest token can post a row that passes.
+- The residuals are the ones the ADR-322 addendum of 2026-11-08 (#12007 review) states. Journald path: with the unit pin a local
+  process cannot forge a row, so what remains is root on the host. Registry path: the identity is declared inside the message, so
+  the holder of the shared Logs ingest token can post a row that passes both checks. Freshness is measured on Better Stack
+  ingestion time (`dt`), not on a time the host wrote. A single valid row at most 48 hours old can ground `Affected=no` for the
+  kernel question; these residuals are what that costs.
+- The newest mapped periodic row of a host decides: if it is unreadable the host reads `stale` (the older valid row's kernel
+  and age stay visible), never `observed`.
+
+### Three empty-read states (do not collapse them)
+
+1. **The read itself failed.** A non-zero exit, a `TRANSIENT` classification or a credential refusal is not an answer about the
+   host. Fix the invocation (wrap it in `doppler run`) and read again; never report "no rows" from a failed read.
+2. **No row for a host at all.** Either the host has not been delivered yet (the expected rollout state, #12386), or its timer or
+   unit is dead, or the Vector allowlist drops the tag on that host. Treat it as a dark host only after the rollout for that host is
+   recorded as done; that record lives in the comments of the rollout issue (`gh issue view 12386 --comments`). A positive control from the SAME host and window (for example a `host_metrics` or journald row) proves the
+   window is covered; without one the answer is inconclusive, not zero.
+3. **Rows exist but none qualify.** The newest rows fail the identity rules, carry an unknown version, have an unreadable kernel
+   or are older than the window. The helper prints `stale` when a valid periodic row is older than 48 hours, and `unknown` when
+   there is no valid row.
+
+### The 36 hour window and how a page is read
+
+The heartbeat for a host is fed hourly by `scripts/deadman-heartbeat-feeder.sh` only while that host's own valid row exists inside
+a literal 36 hour window (hot table UNION archive). With period 3600 and grace 7200, the worst case from a host going dark to a
+page is about 40 hours, before the skill stops trusting a report at 48 hours. A native log alert cannot be used: its
+`query_period` is capped at 900 seconds, which is blind to a 6-hourly row.
+
+A page on `soleur-host-kernel-<role>-prd` means that host has had no qualifying row for about 36 hours. Read it in this order:
+
+1. Check the feeder first: the Sentry monitor `scheduled-deadman-heartbeat-feeder` and the workflow run list. A feeder fault
+   (`query_failed` or `beat_failed`) is distinct from the host being dark and is not a host problem.
+2. Read the feeder verdict for the target in the run log (`deadman-feeder: target=host-kernel-<role> verdict=...`).
+   `no_qualifying_row` names the dark host or source; `qualifying_row_heartbeat_paused` means the heartbeat is still unarmed.
+3. Run the query above and apply the three empty-read states to that host. A planned replace of the inngest or registry host goes
+   dark for up to the window on purpose, so its heartbeat is paused first (see the arming section of
+   `workspaces-luks-cutover-6604.md`).
+
+Remediation of a dark production host (restarting a unit, re-delivering the collector, a host replace) is operator-reserved and
+tracked in #12386; this section only reads.
+
+## Querying `SOLEUR_WEBHOOK_TLS_HEALTH` (web-1 deploy webhook TLS terminator, #13782, ADR-346)
+
+`web-1`'s `soleur-webhook-tls-health.timer` runs `/usr/local/bin/soleur-webhook-tls` every 5 minutes. It logs one line under
+`SYSLOG_IDENTIFIER=webhook-tls-health`, and journald ships it through Vector to this source:
+
+```text
+SOLEUR_WEBHOOK_TLS_HEALTH unit=<state> nrestarts=<n> fetch_rc=<rc> bind=<ip:9443|none> listener=<0|1> tls13_ok=<0|1> tls12_refused=<0|1> served_sha256=<hex|none> cert_sha256=<hex|missing|unreadable> notafter_days=<n> peer_sessions=<ip>:<n>[,<ip>:<n>...]|none|err self_sessions=<n>|err
+```
+
+Faults also log a `user.crit` `SOLEUR_WEBHOOK_TLS_REFUSED reason=...` line, which pages through `monitor_send_failed` (above).
+Read fields as `key=` tokens. New fields are only ever added at the end of the line.
+
+### `peer_sessions` and `self_sessions` (the TLS-path proof, D12)
+
+A standing `webhook_tls_peer_absent` page is handled in its own entry under
+[Standing alarms over this source](#standing-alarms-over-this-source-log-content-recurrence-alarms); this section is the
+field reference and the one-off post-merge holder verdict.
+
+These two fields exist only once PR 2a's apply (#14086) has run Leg 2. A row without them means the older script is still
+installed (the pinned query below shows the two columns as empty strings). That is a different state from `none`:
+confirm `WEBHOOK_TLS_INSTALL_OK` in that apply's log.
+
+- **What counts.** A completed TLS session in the trailing 16 minutes (about three timer periods) of the
+  `soleur-webhook-tls.service` journal. Each session is one stunnel connection id that logged both
+  `Service [webhook] accepted connection from <peer>` and
+  `Connection <closed|reset|reset/closed|closed/reset>: N byte(s) sent to TLS, M byte(s) sent to socket`, with N > 0 and M > 0.
+  The accept alone never counts: stunnel logs it before the handshake, so a client that rejects the certificate is accepted
+  and then closes at 0 bytes. A stunnel restart inside the window starts a new id space, and ids are never joined across it.
+  Consecutive rows overlap, so the same session appears in up to four rows. Never add counts across rows. Judge a peer by
+  whether it appears in any row of a span. A connection held open longer than about 11 minutes (for example one reused
+  through a long release) may be missed, depending on where the reads fall, and one held longer than 16 minutes never
+  has its accept and close in one window, so it is never counted.
+- **Presence, not verification.** Bytes in both directions show a completed TLS handshake and an exchange. They do not
+  show that the client checked the CA: a connector set to `no_tls_verify` completes sessions too. The `ca_pool` /
+  `no_tls_verify = false` setting is asserted on the tunnel config itself (PR 2b), not here.
+- **`peer_sessions`.** The count per non-self peer IP, sorted, for example `peer_sessions=10.0.1.11:2,10.0.1.70:1`. It reads
+  `none` when no non-self peer completed a session. The script applies no holder filter, so membership in
+  `var.tunnel_connector_holders` is checked when you read the field. Peer IPs: web-1 is `10.0.1.10` and web-2 is
+  `10.0.1.11` (`variables.tf`, `var.web_hosts["<key>"].private_ip`); the bastion is `10.0.1.70` (`bastion.tf`,
+  `bastion_private_ip`).
+- **A connector on web-1 cannot be proven here.** Its source address is web-1's bind IP, so its sessions are counted in
+  `self_sessions`. While `var.tunnel_connector_holders` contains `web-1`, the holder check is unavailable. Treat that as a
+  failed precondition, not as a pass.
+- **`self_sessions`.** The count for web-1's own bind IP plus loopback. This is the parser self-check. After its TLS 1.3 and
+  TLS 1.2 checks, each run sends one malformed request (`X` and a blank line) over the verified TLS 1.3 path. The webhook answers it with
+  HTTP 400 before any handler runs, so no `webhook` log row is written, and the session closes with bytes in both directions.
+  On a healthy host it is normally 3 or 4: the three previous runs' probes, plus the current one if its close line
+  reached the journal in time. It can read 2 when an earlier run inside the window had `tls13_ok=0` (and so sent no
+  exchange), or when a host stall delayed a run's journal read by more than a minute. **`tls13_ok=1` with `self_sessions=0` on two consecutive rows (see below) means one of three things.** The read hit its
+  20000-line cap (for example a flood of connections that send nothing), which the row cannot show; or the parser does not
+  match this host's stunnel wording, or the webhook behind stunnel (`127.0.0.1:9000`) did not answer. Tell them apart with
+  the deploy-status probe, or with the `webhook` identifier query below. If the webhook is up, the parser in
+  `soleur-webhook-tls.sh` or the line cap is the cause. Only the routine NOTICE/INFO accept and close lines are left
+  unshipped; stunnel's warning and error rows (PRIORITY 3-4) do ship, so count web-1's stunnel error rows in the 16
+  minutes before each health row: a burst points at the cap. A flood logged only at NOTICE stays invisible (the level
+  the host logs a zero-byte connection at is unmeasured). Never conclude "no peer traffic" from `peer_sessions` while `self_sessions=0`.
+- **The baseline anchor.** web-2's 3-leg check (`terraform_data.webhook_tls_ca_web2`) sends a request from `10.0.1.11`
+  that counts as a session. It runs after the install when its triggers change, and alone when web-2 is replaced. Read
+  the apply's markers with `gh run view <id> --log | grep -E 'WEBHOOK_TLS_(INSTALL_OK|WEB2_VERIFY_OK)' | head -n 4`. The
+  anchor is the later marker present (`WEBHOOK_TLS_INSTALL_OK` alone when the web-2 marker is absent), timed by the
+  ISO timestamp after the job and step columns of its log line. A web-2-only run (`WEBHOOK_TLS_WEB2_VERIFY_OK` with no
+  install marker) also needs 17 minutes before any `peer_sessions` read; if one lands between the anchor and 40 minutes
+  after it, redo the baseline from that run's marker. To find such runs, list
+  `gh run list --workflow apply-web-platform-infra.yml --created '<anchor date minus 7 days>..<anchor date plus 1 day>' --limit 50 --json databaseId,createdAt,status`
+  and run the marker grep on each (a run whose `status` is not `completed` has no log yet: check it again once it
+  finishes); judge a run by its marker's log timestamp, never by `createdAt` (applies queue, so a
+  run created before the anchor can print its marker after it).
+- **Calling the parser or the webhook wrong.** Only on two consecutive rows (no row between them, at most 10 minutes
+  apart by `dt`, never the two simultaneous rows a reinstall writes; a wider gap means the host or shipping was down,
+  so take the next pair) that both show `tls13_ok=1` and `self_sessions=0`: the later row's
+  16-minute window then holds the earlier run's probe with about 10 minutes to spare, unless the read hit its line cap. A
+  single such row is not a verdict. Its own probe's close line can reach the journal after the read, and its window holds
+  an earlier probe only if a run with `tls13_ok=1` happened in the previous 16 minutes, which is not the case right after
+  this script's first install, after `tls13_ok=0` rows, or after the host was down. A stunnel restart alone does not
+  empty the window: the journal persists across reboots and sessions on both sides of a restart count (test row 2c).
+- **`err` in both fields** means the journal read failed or timed out, or the parser or the peer sort failed. It never means "no sessions". A run
+  whose read fails never prints `none` or `0`. (`err` is this field's spelling; the same line's `unit=` and `nrestarts=` use
+  `unknown`.)
+- **Expected values before the cutover (the PR 2a baseline).** Take the first 3 consecutive rows at least 17 minutes after
+  the anchor above, with the fixed-time query below. Each must show `tls13_ok=1`, `self_sessions>=2` and
+  `peer_sessions=none`.
+- **The post-cutover holder verdict (the post-merge readback, plan AC10).** Run it once after the cutover merge.
+  - *Precondition.* The committed `var.tunnel_connector_holders` is exactly one web host, not `web-1` (see the web-1
+    note above), and holds no `bastion`. Any other holder set is not a verdict: it needs a fresh ruling first.
+  - *Rows.* Let V be the end of the verify step in the merge's `apply-web-platform-infra.yml` run. Read
+    `V < dt <= V + 35 minutes` with the fixed-time form of the query below. Skip rows up to 17 minutes after the end of
+    any run that replaced `terraform_data.webhook_tls_ca_web2` (its web-2 request counts as a session).
+  - *Valid read.* All of these: at least 6 rows; every row has `tls13_ok=1` and a numeric `self_sessions>=1`; and real
+    `deploy.` traffic in the window, followed by at least two health rows dated at least 9 minutes after that traffic
+    ended (cloudflared holds the connection open for about 90 s, so stunnel logs the close late). Real traffic is the
+    verify step's post-pickup requests; a `scheduled-inngest-health.yml` run whose log shows a request reached a connector
+    (`gh run view <id> --log | grep -m1 -E 'Inngest healthy on attempt [0-9]/3: functions=[0-9]|attempt [0-9]/3: liveness hook HTTP (50[0-9]|[1-4][0-9]{2}) inngest unreachable|\(HTTP 50[0-9]|attempt [0-9]/3: liveness 200 but|attempt [0-9]/3: /v0/gql functions transiently unreachable but /health=200|web scheduler QUIESCED since ([0-9]|unknown)'`.
+    Every alternative needs an expanded value: GitHub prints each step's `run:` script into the log, so a bare phrase from
+    that script matches every run, even one that sent no request. A 500-509 counts (a connector took the request and the origin failed); a 000, a 403
+    or a Cloudflare 530 alone does not: a 530 means no connector took the request); or a release whose deploy POST to last poll took 9 minutes or less.
+  - *PASS.* Every holder IP in `var.tunnel_connector_holders` appears with n > 0 in at least one row. Take the union
+    across rows; never add counts.
+  - *REVERT.* After a valid read, a holder IP that is missing from every row, or never above 0: run the partial revert in
+    ADR-346 "Rollback" and reopen #13782.
+  - *Re-read later, never revert.* No `deploy.` traffic in the window (start some with
+    `gh workflow run scheduled-inngest-health.yml`); a row with `self_sessions=0` or `err`; or fewer than 6 rows (that is
+    the silence path: `webhook_tls_probe_silent` above).
+
+Never read these fields with a bare `--grep peer_sessions` or `--grep SOLEUR_WEBHOOK_TLS_HEALTH`: issue, plan and
+Doppler-change text that quotes the field also matches. Use raw SQL pinned to web-1's host name and to the health identifier:
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh \
+  "SELECT dt,
+          extract(JSONExtractString(raw,'message'), 'nrestarts=([^ ]+)') AS nrestarts,
+          extract(JSONExtractString(raw,'message'), 'tls13_ok=([^ ]+)') AS tls13_ok,
+          extract(JSONExtractString(raw,'message'), 'peer_sessions=([^ ]+)') AS peer_sessions,
+          extract(JSONExtractString(raw,'message'), 'self_sessions=([^ ]+)') AS self_sessions
+   FROM (SELECT dt, raw FROM remote(\$BS_TABLE)
+         UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1)
+   WHERE dt > now() - INTERVAL 45 MINUTE
+     AND JSONExtractString(raw,'host_name') = 'soleur-web-platform'
+     AND JSONExtractString(raw,'SYSLOG_IDENTIFIER') = 'webhook-tls-health'
+     AND startsWith(JSONExtractString(raw,'message'), 'SOLEUR_WEBHOOK_TLS_HEALTH ')
+   ORDER BY dt DESC LIMIT 12
+   FORMAT JSONEachRow"
+```
+
+No rows at all is the silence path: the emitter, Vector or the host is dark. Treat that as a missing signal, not as a
+`peer_sessions` verdict.
+
+For the baseline, read fixed times instead of the trailing window: replace the `WHERE dt > now() - INTERVAL 45 MINUTE`
+line with `WHERE dt BETWEEN parseDateTimeBestEffort('<anchor UTC>') + INTERVAL 17 MINUTE AND parseDateTimeBestEffort('<anchor UTC>') + INTERVAL 40 MINUTE`
+and `ORDER BY dt DESC` with `ORDER BY dt ASC`. For the post-cutover holder verdict, use
+`WHERE dt > parseDateTimeBestEffort('<V UTC>') AND dt <= parseDateTimeBestEffort('<V UTC>') + INTERVAL 35 MINUTE`
+instead, with the same `ORDER BY dt ASC`.
+
+To check that the probe's request writes no `webhook` rows, and to see what the webhook did log in a window, run the
+query below. `scheduled-inngest-health.yml` calls `deploy.soleur.ai/hooks/inngest-liveness` every 15 minutes, so a
+30-minute window normally holds its rows (one or two calls per 15-minute slot, since both web hosts dispatch): they prove
+the channel ships, and they are not the probe. Pick a window with no release deploy. Rows at the 15-minute slots are the
+liveness calls, including lines that do not name the hook (the `incoming HTTP GET request` and command lines). Compare
+the `webhook` rows with the health rows: a `webhook` row less than a minute before each health row, every 5 minutes,
+would be the probe (for a fixed window, replace this query's `INTERVAL 30 MINUTE` line with a `BETWEEN` like the one
+above). Expect none. Such rows would mean the malformed request is being logged, which is a quota
+cost (`vector.toml` treats any new timer-driven shipped row as a fresh quota decision):
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh \
+  "SELECT dt, JSONExtractString(raw,'message') AS message
+   FROM (SELECT dt, raw FROM remote(\$BS_TABLE)
+         UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1)
+   WHERE dt > now() - INTERVAL 30 MINUTE
+     AND JSONExtractString(raw,'host_name') = 'soleur-web-platform'
+     AND JSONExtractString(raw,'SYSLOG_IDENTIFIER') = 'webhook'
+   ORDER BY dt DESC LIMIT 100
+   FORMAT JSONEachRow"
+```
+
+### No-SSH reinstall: bump `reinstall_generation` (D16)
+
+`web-host-replace` refuses web-1, and Leg 2 re-runs `terraform_data.webhook_tls_install` only when one of its
+`triggers_replace` inputs changes. To reinstall the terminator from CI alone, for example to recover a silent health
+emitter, open a one-line PR that increments `reinstall_generation` (a string: `"1"` -> `"2"`) in
+`webhook_tls_install.triggers_replace` (`apps/web-platform/infra/server.tf`). The merge's `apply-web-platform-infra.yml`
+Leg 2 then replaces the resource. It re-delivers the files, re-runs the Doppler key fetch, restarts stunnel, waits for it to
+be ready, does one verified TLS 1.3 handshake from web-1 and runs the health probe twice, concurrently (directly, and
+through the timer restart). It does NOT re-run web-2's 3-leg
+probe (`terraform_data.webhook_tls_ca_web2` has its own triggers).
+
+**Confirm the reinstall from the run log, not the run colour.** Success is `WEBHOOK_TLS_INSTALL_OK` in
+`gh run view <id> --log | grep -m1 -E 'WEBHOOK_TLS_INSTALL_(OK|NOT_READY)'`. `WEBHOOK_TLS_INSTALL_NOT_READY ... exit 1`
+turns the run red. A green run carrying neither marker
+means Leg 2 never ran (the SSH token gate skipped it, or the commit carried `[skip-web-platform-apply]`), so nothing was
+reinstalled. A red run carrying neither marker failed in a step outside the readiness check (for example the package
+install, or the post-ready handshake after stunnel already restarted on the new files): read that step's error and the
+health rows before bumping again.
+
+**Every bump restarts `soleur-webhook-tls.service` (stunnel on `:9443`), and the bump's merge starts a release.**
+These facts are read from `server.tf` (`webhook_tls_install`), `tunnel.tf` and `web-platform-release.yml` (its deploy
+and verify steps). The step-by-step procedure for a bump after the cutover follows the constraints listed after the
+facts.
+
+- `web-platform-release.yml` triggers on `apps/web-platform/**`, which includes `infra/`. The deploy runs in the
+  release's `workflow_run` run, which starts when main CI (`ci.yml`) finishes for the merge commit; the push-triggered run
+  only builds. Nothing serializes that deploy with the apply's Leg 2.
+- Before the cutover, deploys reach web-1 on `:9000`, so a stunnel restart cannot touch them.
+- After the cutover, the deploy POST rides `:9443` and has no retry, so a POST that lands on the restart, or on a failed
+  key fetch, goes red. The `deploy-status` poll retries a failed or empty answer, so a brief restart only costs it a retry.
+- A POST reset after the host accepted it still completes the swap, and the failed run's log then holds no poll (the
+  verify step is skipped). A re-run posts again and swaps the container a second time.
+
+Constraints for the post-cutover procedure:
+
+1. Merge a bump only when no `web-platform-release.yml` run and no main `ci.yml` run has a status other than `completed`.
+2. Find the merge commit's runs with `gh run list --commit <merge-sha> --json workflowName,databaseId,status,event`.
+3. Treat the bump as done only after `WEBHOOK_TLS_INSTALL_OK` in the apply log.
+4. Before re-running a failed deploy, read the live state with the no-SSH GET in
+   `plugins/soleur/skills/postmerge/references/deploy-status-debugging.md`. If it reports the new tag with `exit_code` 0,
+   do not re-run. Re-run only after `WEBHOOK_TLS_INSTALL_OK`.
+5. The bump PR's merge also fires a release, and nothing orders that release's deploy against Leg 2. This procedure
+   accepts that race. If the deploy POST lands on the stunnel restart and goes red, constraint 4 is the recovery.
+6. A red run with no `WEBHOOK_TLS_INSTALL_OK` marker, while the health rows show `tls13_ok=0`, is treated like
+   `WEBHOOK_TLS_INSTALL_NOT_READY`: `:9443` is down. Run the partial revert in ADR-346 "Rollback". Never bump again.
+
+Post-cutover procedure:
+
+1. Check that nothing is in flight (constraint 1):
+   `gh run list --workflow web-platform-release.yml --event push --limit 5 --json databaseId,status`,
+   `gh run list --workflow web-platform-release.yml --event workflow_run --limit 5 --json databaseId,status`,
+   `gh run list --workflow web-platform-release.yml --event workflow_dispatch --limit 5 --json databaseId,status` (each
+   merge starts the push and `workflow_run` arms, the `workflow_run` one deploys, and a manual dispatch also deploys) and
+   `gh run list --workflow ci.yml --branch main --limit 5 --json databaseId,status`. Every `status` must be `completed`.
+2. Open a one-line PR that increments `reinstall_generation` on `webhook_tls_install` in
+   `apps/web-platform/infra/server.tf` (a string: `"1"` -> `"2"`). Re-check step 1 just before merging.
+3. After the merge, list its runs with the constraint 2 command. Note the `apply-web-platform-infra.yml` run and the
+   `web-platform-release.yml` run whose `event` is `workflow_run` (the one that deploys).
+4. When the apply run completes, read its marker:
+   `gh run view <apply-id> --log | grep -m1 -E 'WEBHOOK_TLS_INSTALL_(OK|NOT_READY)'`.
+   - `WEBHOOK_TLS_INSTALL_OK`: the reinstall is done (constraint 3). Confirm the next health row shows `tls13_ok=1`
+     with the pinned query above.
+   - `WEBHOOK_TLS_INSTALL_NOT_READY`, or a red run with neither marker and `tls13_ok=0` rows: revert (constraint 6).
+   - A red run with neither marker and `tls13_ok=1` rows: read the failed step's error before doing anything else.
+   - A green run with neither marker: Leg 2 did not run, so nothing was reinstalled (see above).
+5. If the release's deploy went red, read the live state first (constraint 4). Re-run it only if the GET does not
+   report the new tag with `exit_code` 0, and only after `WEBHOOK_TLS_INSTALL_OK`.
+
+Any other change to a `triggers_replace` input restarts stunnel in the same way, with the same release interaction when the
+change is under `apps/web-platform/`: an edit to any file in `files_hash` (`webhook-tls.conf.tmpl`, `soleur-webhook-tls.sh`,
+its two health units, its service unit), a `token_sha256` rotation, a `ca_sha256` change, or a new `bind_ip` / `server_id`.
+
+### Peer-host staging readback (`soleur-web-2`, `#14081` PR 1)
+
+Since `#14081` PR 1 (`ADR-346` "Peer Fan-out Staging"), `web-2` also runs `soleur-webhook-tls.service` (`10.0.1.11:9443 -> 127.0.0.1:9000`) and `soleur-webhook-tls-health.timer`, with its own no-SSH `reinstall_generation` lever in `terraform_data.webhook_tls_install_web2.triggers_replace` (`apps/web-platform/infra/server.tf`).
+
+- **Confirming PR 1 Leg 2 apply markers (runtime-anchored on `bind=`/`target=`/`rs_rc=`/`rc=` so workflow-echo lines do not match; no `-m1`, captures all OK and failure markers):**
+
+  ```bash
+  gh run view <apply-id> --log | grep -E 'WEBHOOK_TLS_(INSTALL_OK|INSTALL_NOT_READY|INSTALL_WEB2_OK|INSTALL_WEB2_NOT_READY|WEB1_VERIFY_WEB2_OK|WEB1_VERIFY_WEB2_(LEGA|LEGB|LEGC)_FAIL|WEB1_VERIFY_WEB2_TLS12_OPEN) (bind|target|rs_rc|rc)=[0-9]+'
+  ```
+
+  Expect `WEBHOOK_TLS_INSTALL_OK bind=<web-1>:9443`, `WEBHOOK_TLS_INSTALL_WEB2_OK bind=<web-2>:9443`, and `WEBHOOK_TLS_WEB1_VERIFY_WEB2_OK target=<web-2>:9443 legA=403 legB_rc=60`, with zero `NOT_READY`/`FAIL`/`TLS12_OPEN` lines.
+- **Confirming `soleur-web-2` 5-minute health rows before PR 2a (self-contained multi-host SQL query, pinned to `SYSLOG_IDENTIFIER` and health marker):**
+
+  ```bash
+  doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh \
+    "SELECT dt,
+            JSONExtractString(raw,'host_name') AS host_name,
+            extract(JSONExtractString(raw,'message'), 'nrestarts=([^ ]+)') AS nrestarts,
+            extract(JSONExtractString(raw,'message'), 'fetch_rc=([^ ]+)') AS fetch_rc,
+            extract(JSONExtractString(raw,'message'), 'tls13_ok=([^ ]+)') AS tls13_ok,
+            extract(JSONExtractString(raw,'message'), 'tls12_refused=([^ ]+)') AS tls12_refused,
+            extract(JSONExtractString(raw,'message'), 'peer_sessions=([^ ]+)') AS peer_sessions,
+            extract(JSONExtractString(raw,'message'), 'self_sessions=([^ ]+)') AS self_sessions
+     FROM (SELECT dt, raw FROM remote(\$BS_TABLE)
+           UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1)
+     WHERE dt > now() - INTERVAL 45 MINUTE
+       AND JSONExtractString(raw,'host_name') IN ('soleur-web-platform', 'soleur-web-2')
+       AND JSONExtractString(raw,'SYSLOG_IDENTIFIER') = 'webhook-tls-health'
+       AND startsWith(JSONExtractString(raw,'message'), 'SOLEUR_WEBHOOK_TLS_HEALTH ')
+     ORDER BY dt DESC LIMIT 20
+     FORMAT JSONEachRow"
+  ```
+
+  Require at least 2 consecutive healthy rows from `soleur-web-2` (`tls13_ok=1`, `tls12_refused=1`, `fetch_rc=0`, `self_sessions>=1`) alongside healthy `soleur-web-platform` rows before cutting over `ci-deploy.sh` / `cat-deploy-state.sh` in PR 2a.
+- **No-SSH reinstall on `web-2`:** Increment `reinstall_generation` (`"1"` -> `"2"`) on `terraform_data.webhook_tls_install_web2` in `apps/web-platform/infra/server.tf` (same zero-in-flight constraint as above once PR 2a moves peer fan-out onto `:9443`). Confirm both `WEBHOOK_TLS_INSTALL_WEB2_OK` and `WEBHOOK_TLS_WEB1_VERIFY_WEB2_OK` (and zero `WEBHOOK_TLS_INSTALL_WEB2_NOT_READY`) with the marker grep above.
+
+### Peer fan-out lines (`FANOUT: peer ...`, `#14081` PR 2a)
+
+`fan_out_to_peers` in `ci-deploy.sh` runs on the dialing host (web-1) and logs under `SYSLOG_IDENTIFIER=ci-deploy`, shipped through Vector to this source. These lines are **not** in the GitHub run log: a release annotation that says "see FANOUT: lines" means this source. One line per peer per fan-out (a deploy, `quiesce` / `enable`, or `restart vector`):
+
+```text
+FANOUT: peer <ip> accepted deploy (HTTP 202) via=https:9443
+FANOUT: peer <ip> NOT accepted (HTTP <code> curl_rc=<rc> class=<class>) — deploy-status will surface per-host state
+```
+
+These two shapes hold once the #14081 PR 2a merge's post-merge applies are green with script parity. Until then the installed pre-merge `ci-deploy.sh` dials `http://<peer>:9000` and logs `FANOUT: peer <ip> accepted deploy (HTTP <code>)` or `FANOUT: peer <ip> NOT accepted (HTTP <code>) — deploy-status will surface per-host state`, with no `via=`, `curl_rc=` or `class=`.
+
+`<code>` is the 3-digit status, or `000` when no status line arrived. `<rc>` is curl's exit code. A `202` is accepted even when curl then failed. `<class>` is one of:
+
+- `http`: the peer answered with a status other than 202. `HTTP 403` means the peer's `hooks.json` refused the HMAC signature (adnanh webhook's trigger-rule mismatch code): the shared `webhook_deploy_secret` has drifted between web-1 and the peer.
+- `tls_error`: no status line and curl rc in `35 51 58 59 60 66 77 83 90 91` (the TLS handshake or certificate verification failed). Either the peer's terminator or certificate is wrong, or web-1's CA file `/etc/soleur/webhook-tls-ca.pem` is stale; read both hosts' `SOLEUR_WEBHOOK_TLS_HEALTH` rows above.
+- `unreachable`: no status line and any other curl rc (rc 7 connection refused, rc 28 timeout). rc 7 most often means the peer's stunnel is not listening: its health row reads `listener=0`.
+
+Three early-return arms write no `FANOUT: peer` line and no `class=`, and dial no peer: `FANOUT: webhook TLS CA unavailable (<path>) — cannot forward to peers` (web-1's CA file is missing, unreadable or a symlink; the deploy-status slot reads `ca_missing`), `FANOUT: webhook secret unavailable (<hooks file>) — cannot forward to peers`, and `FANOUT: could not compute the request signature ...`.
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh \
+  "SELECT dt, JSONExtractString(raw,'host_name') AS host_name, JSONExtractString(raw,'message') AS message
+   FROM (SELECT dt, raw FROM remote(\$BS_TABLE)
+         UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1)
+   WHERE dt > now() - INTERVAL 2 HOUR
+     AND JSONExtractString(raw,'SYSLOG_IDENTIFIER') = 'ci-deploy'
+     AND startsWith(JSONExtractString(raw,'message'), 'FANOUT: ')
+   ORDER BY dt DESC LIMIT 50
+   FORMAT JSONEachRow"
+```
+
+## Querying the factory runner source (`soleur-factory-runner-stg`, #14326)
+
+The ADR-352 factory runner posts to its OWN source, so a query against the shared source never shows it. It is
+**built, not provisioned**: the source exists only from the runner's A1 stage
+(`knowledge-base/engineering/operations/runbooks/adr-344-factory-runner-tunnel-cutover.md` §3.2). Read it through the
+committed probe, which wraps `scripts/betterstack-query.sh --table <RUNNER_BS_TABLE>`:
+
+```bash
+# Event names present in the last window: runner_heartbeat, sweeper_run, cloudflared's "required":true line
+doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh
+# Exit 0 only when a row matches (runner-apply.sh's boot and heartbeat polls use this form)
+doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh \
+  --event factory-runner-heartbeat=event=runner_heartbeat --since 15m
+```
+
+Probe exits: `0` rows found, `2` no rows, `3` unknown table (the constant is unset until the post-A1 alerts PR, or the
+table does not exist), `10` missing credentials, `1` query error.
+
+| `syslog_identifier` | Writer | Lines worth grepping |
+|---|---|---|
+| `factory-runner` | the runner container (docker journald driver) | JSON lines with `"event":"..."`: `sweeper_run`, `callback_abandoned` (with `opKey` and `reason`), `callback_tls_negotiated`, `log_field_dropped` |
+| `cloudflared` | the tunnel connector | the configuration-update line carrying `"required":true` (origin Access enforced) |
+| `factory-runner-luks` | the LUKS open unit | unlock and mount outcomes; an error-level line means the store stays unmounted |
+| `factory-runner-secrets` | the secret-fetch units | `secrets_latched phase=base\|runner`, `secrets_waiting phase=<p> reason=<r>` |
+| `factory-runner-boot` | `bootstrap.sh` | `event=boot` markers |
+| `factory-runner-heartbeat` | the heartbeat timer, every 60 s | `event=runner_heartbeat health=<ok\|fail> tunnel=<...> clock_synced=<...>` plus `/health` field values on a failed beat |
+
+Fields on every row are limited to `message`, `timestamp`, `level_priority`, `syslog_identifier`, `systemd_unit`,
+`container_name`, `host_name` (`factory-runner-staging`) and `shipper`. The message is credential-scrubbed on the host
+before shipment. Runner JSON lines carry `tenantIdHash` and never a raw tenant id. The two log alerts of the post-A1
+alerts PR (`callback_abandoned` count >= 1, and fewer than 1 `runner_heartbeat` row in 15 min) are written out in the
+cutover runbook §3.2.

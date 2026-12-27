@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "origin": {
+    "design_path": "plugins/soleur/test/fixtures/feature-orchestrator/design.md",
+    "design_sha256": "175d5be0fedfc5eda4816b64eafc4607265eef1daae98755e5f4364f55a8ce2f",
+    "parent_issue": 12528
+  },
+  "nodes": [
+    {
+      "id": "a",
+      "title": "A",
+      "scope": "A",
+      "exclusions": [],
+      "depends_on": [],
+      "file_hints": [
+        "a"
+      ],
+      "acceptance": [
+        "a"
+      ],
+      "shared_resources": []
+    },
+    {
+      "id": "b",
+      "title": "B",
+      "scope": "B",
+      "exclusions": [],
+      "depends_on": [],
+      "file_hints": [
+        "b"
+      ],
+      "acceptance": [
+        "b"
+      ],
+      "shared_resources": []
+    },
+    {
+      "id": "c",
+      "title": "C",
+      "scope": "C",
+      "exclusions": [],
+      "depends_on": [],
+      "file_hints": [
+        "c"
+      ],
+      "acceptance": [
+        "c"
+      ],
+      "shared_resources": []
+    },
+    {
+      "id": "d",
+      "title": "D",
+      "scope": "D",
+      "exclusions": [],
+      "depends_on": [],
+      "file_hints": [
+        "d"
+      ],
+      "acceptance": [
+        "d"
+      ],
+      "shared_resources": []
+    },
+    {
+      "id": "e",
+      "title": "E",
+      "scope": "E",
+      "exclusions": [],
+      "depends_on": [],
+      "file_hints": [
+        "e"
+      ],
+      "acceptance": [
+        "e"
+      ],
+      "shared_resources": []
+    },
+    {
+      "id": "f",
+      "title": "F",
+      "scope": "F",
+      "exclusions": [],
+      "depends_on": [],
+      "file_hints": [
+        "f"
+      ],
+      "acceptance": [
+        "f"
+      ],
+      "shared_resources": []
+    }
+  ]
+}

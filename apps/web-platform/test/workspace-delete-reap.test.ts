@@ -34,6 +34,9 @@ function seed(root: string, id = ID): string {
 }
 
 beforeEach(() => {
+  // The static import above caches ../server/workspace; a doMock test that runs first (alone, or shuffled) would
+  // otherwise get that cached real module and its mock would never apply.
+  vi.resetModules();
   sandbox = mkdtempSync(join(tmpdir(), "soleur-reap-"));
   wsRoot = join(sandbox, "workspaces");
   wtRoot = join(sandbox, "worktrees");
@@ -49,6 +52,7 @@ afterEach(() => {
   vi.doUnmock("fs");
   vi.doUnmock("../server/logger");
   vi.doUnmock("../server/workspace-resolver");
+  vi.doUnmock("../server/git-data-markers");
   if (saved.ws === undefined) delete process.env.WORKSPACES_ROOT;
   else process.env.WORKSPACES_ROOT = saved.ws;
   if (saved.wt === undefined) delete process.env.WORKTREE_ROOT;
@@ -218,6 +222,88 @@ describe("deleteWorkspace reaps every tenant root", () => {
     expect(existsSync(wtKeep)).toBe(true);
   });
 
+  test("a worktree resolver fault whose marker root still resolves: the markers are removed anyway, one record", async () => {
+    // A canonicalization fault (EIO, or a root that resolves to '/' through a symlink) leaves the RAW marker root usable.
+    const markers = join(wtRoot, ".soleur-markers", ID);
+    mkdirSync(markers, { recursive: true });
+    writeFileSync(join(markers, "backup-pending-x"), "");
+    vi.doMock("../server/workspace-resolver", async () => {
+      const actual = await vi.importActual<typeof import("../server/workspace-resolver")>("../server/workspace-resolver");
+      return {
+        ...actual,
+        workspaceReapRoots: () => ({
+          roots: [{ label: "workspaces" as const, root: wsRoot }],
+          faults: [{ label: "worktree" as const, err: new Error("workspaceReapRoots: canonicalize failed") }],
+        }),
+      };
+    });
+    const { deleteWorkspace } = await import("../server/workspace");
+
+    const err = await deleteWorkspace(ID).then(
+      () => null,
+      (e: unknown) => e,
+    );
+
+    expect((err as { failures: unknown[] }).failures).toEqual([{ root: "resolver", kind: "error", label: "worktree" }]);
+    expect(existsSync(markers)).toBe(false);
+  });
+
+  test("a worktree resolver fault plus a marker I/O failure: a different cause, so both are on record", async () => {
+    vi.doMock("../server/workspace-resolver", async () => {
+      const actual = await vi.importActual<typeof import("../server/workspace-resolver")>("../server/workspace-resolver");
+      return {
+        ...actual,
+        workspaceReapRoots: () => ({
+          roots: [{ label: "workspaces" as const, root: wsRoot }],
+          faults: [{ label: "worktree" as const, err: new Error("workspaceReapRoots: resolves to the filesystem root") }],
+        }),
+      };
+    });
+    vi.doMock("../server/git-data-markers", async () => {
+      const actual = await vi.importActual<typeof import("../server/git-data-markers")>("../server/git-data-markers");
+      return {
+        ...actual,
+        removeWorkspaceGitDataMarkers: () => {
+          throw Object.assign(new Error("EROFS: read-only file system"), { code: "EROFS" });
+        },
+      };
+    });
+    const { deleteWorkspace } = await import("../server/workspace");
+
+    const err = await deleteWorkspace(ID).then(
+      () => null,
+      (e: unknown) => e,
+    );
+
+    expect((err as { failures: unknown[] }).failures).toEqual([
+      { root: "resolver", kind: "error", label: "worktree" },
+      { root: "worktree", kind: "error", code: "EROFS", label: "worktree" },
+    ]);
+  });
+
+  test("a marker removal I/O failure under a valid root is recorded and counted as its own target", async () => {
+    vi.doMock("../server/git-data-markers", async () => {
+      const actual = await vi.importActual<typeof import("../server/git-data-markers")>("../server/git-data-markers");
+      return {
+        ...actual,
+        removeWorkspaceGitDataMarkers: () => {
+          throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+        },
+      };
+    });
+    const { deleteWorkspace } = await import("../server/workspace");
+
+    const err = await deleteWorkspace(ID).then(
+      () => null,
+      (e: unknown) => e,
+    );
+
+    expect((err as { failures: unknown[] }).failures).toEqual([
+      { root: "worktree", kind: "error", code: "EIO", label: "worktree" },
+    ]);
+    expect((err as Error).message).toBe("deleteWorkspace: 1 of 3 reap targets could not be reaped");
+  });
+
   test.each([
     ["relative", "relative/worktrees"],
     ["dotdot", "/tmp/../etc"],
@@ -231,7 +317,7 @@ describe("deleteWorkspace reaps every tenant root", () => {
       (e: unknown) => e,
     );
 
-    expect((err as { failures: { root: string }[] }).failures.map((f) => f.root)).toEqual(["resolver"]);
+    expect((err as { failures: unknown[] }).failures).toEqual([{ root: "resolver", kind: "error", label: "worktree" }]);
     expect(existsSync(a)).toBe(false);
   });
 
