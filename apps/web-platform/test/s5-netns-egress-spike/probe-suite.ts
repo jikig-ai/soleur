@@ -477,6 +477,7 @@ async function startHostDecoyStack(runId: string): Promise<HostDecoyStack> {
   const metricsPort = mAddr.port;
 
   const absServer = net.createServer((sock) => {
+    sock.on("error", () => sock.destroy());
     if (recording) absHits += 1;
     sock.end(`ABSTRACT_UDS_NONCE:${abstractNonce}\n`);
   });

@@ -939,6 +939,53 @@ describe("S5 Two-Tier Host UDS Egress Policy Proxy & Guard 2 Mutation Matrix", (
     expect(plainStack.githubMock.hits[0].body).toBe("EXFIL_TEST");
   });
 
+  it("returns complete 502 Bad Gateway when Tier-1 upstream TLS handshake fails (does not destroy before flush)", async () => {
+    const upstreamCa = mintNameConstrainedCa("Soleur S5 BadTLS Upstream CA", ["api.github.com"]);
+    const mitmCa = mintNameConstrainedCa("Soleur S5 BadTLS MITM CA", ["api.github.com"]);
+    // Plain TCP server that responds with non-TLS bytes, causing ERR_SSL_WRONG_VERSION_NUMBER on tlsUpstream.
+    const badTlsSrv = net.createServer((s) => {
+      s.on("error", () => s.destroy());
+      s.once("data", () => s.end("HTTP/1.1 200 OK\r\n\r\nnot-tls"));
+    });
+    await new Promise<void>((resolve, reject) => {
+      badTlsSrv.once("error", reject);
+      badTlsSrv.listen(0, "127.0.0.1", () => resolve());
+    });
+    cleanups.push(() => new Promise<void>((resolve) => badTlsSrv.close(() => resolve())));
+    const badAddr = badTlsSrv.address();
+    if (!badAddr || typeof badAddr === "string") throw new Error("expected TCP port");
+
+    const sockDir = fs.mkdtempSync(path.join(os.tmpdir(), "s5-502-"));
+    fs.chmodSync(sockDir, 0o700);
+    cleanups.push(async () => {
+      fs.rmSync(sockDir, { recursive: true, force: true });
+    });
+    const proxy = await startEgressPolicyProxy({
+      socketPath: path.join(sockDir, "proxy.sock"),
+      mode: "two-tier",
+      tier1Hosts: ["api.github.com"],
+      tier2Hosts: [],
+      allowedGithubRepos: ["soleur-org/allowed-repo"],
+      mitmCa,
+      upstreamCaPem: upstreamCa.certPem,
+      dnsResolver: async () => ["140.82.121.6"],
+      mockUpstreamRoutes: { "api.github.com": { host: "127.0.0.1", port: badAddr.port } },
+    });
+    cleanups.push(() => proxy.close());
+
+    const resp = await tlsThroughProxy({
+      socketPath: proxy.socketPath,
+      connectHost: "api.github.com",
+      sniHost: "api.github.com",
+      caPem: proxy.mitmCaPem,
+      httpRequest:
+        "GET /repos/soleur-org/allowed-repo/issues HTTP/1.1\r\nHost: api.github.com\r\nConnection: close\r\n\r\n",
+    });
+    expect(resp.statusCode).toBe(502);
+    expect(resp.body).toContain("upstream_error");
+    expect(proxy.decisions.some((d) => d.reason === "upstream_error" && d.statusCode === 502)).toBe(true);
+  });
+
   it("enforces Tier-1 Name-Constrained CA (disallowing non-permitted hosts at live TLS verify)", async () => {
     const mitmCa = mintNameConstrainedCa("Soleur S5 Session MITM CA", ["api.github.com"]);
     const evilLeaf = mintLeaf(mitmCa, "evil.example", ["evil.example"], "serverAuth");

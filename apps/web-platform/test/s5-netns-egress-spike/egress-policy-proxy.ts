@@ -704,7 +704,10 @@ export async function startEgressPolicyProxy(
       clientSocket.pipe(upstream);
       upstream.pipe(clientSocket);
     });
-    upstream.once("error", () => {
+    let upstreamErrored = false;
+    upstream.on("error", () => {
+      if (upstreamErrored) return;
+      upstreamErrored = true;
       if (!upstreamConnected) {
         emitDecision({
           host,
@@ -883,8 +886,13 @@ export async function startEgressPolicyProxy(
         tlsUpstream.pipe(tlsClient);
       });
 
-      tlsUpstream.once("error", () => {
+      let upstreamErrored = false;
+      let errorSent = false;
+      tlsUpstream.on("error", () => {
+        if (upstreamErrored) return;
+        upstreamErrored = true;
         if (!responseStarted) {
+          errorSent = true;
           emitDecision({
             host,
             tier: "tier1",
@@ -903,8 +911,11 @@ export async function startEgressPolicyProxy(
       });
       tlsClient.once("close", () => tlsUpstream.destroy());
       tlsUpstream.once("close", (hadError) => {
-        if (hadError) tlsClient.destroy();
-        else tlsClient.end();
+        if (hadError) {
+          if (!errorSent) tlsClient.destroy();
+        } else {
+          tlsClient.end();
+        }
       });
     };
 
