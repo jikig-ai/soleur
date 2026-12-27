@@ -1,7 +1,7 @@
 # cloudflared — CI pin provenance
 
 Analysis of record for the `CLOUDFLARED_VERSION` / `CLOUDFLARED_SHA256` pin
-replicated across `.github/` (10 sites in 9 workflows: 5 env-form pairs + 5
+replicated across `.github/` (13 sites in 11 workflows: 6 env-form pairs + 7
 call-site literals; canonical = `apply-web-platform-infra.yml`'s env pair, every
 other site pinned equal by the terraform-target-parity census). Read by
 `cloudflared-pin-staleness.test.sh` (CI gate) and by the `Detect cloudflared pin
@@ -15,37 +15,37 @@ compromised; cloudflared `>= 2026.10.2` removes them from the trusted set. Every
 CI bridge run downloads the pinned `cloudflared-linux-amd64` release binary and
 sha256-verifies it before opening the tunnel — a stale pin re-ships the
 vulnerable client to the management plane. **Go toolchain co-invariant (#13770,
-ADR-343):** any pinned release MUST also be built with **Go >= 1.24** (`2026.10.4`
-ships on Go 1.27.3), which enables `X25519MLKEM768` by default in `crypto/tls` for
+ADR-343):** any pinned release MUST also be built with **Go >= 1.24** (`2026.12.0`
+ships on Go 1.27.4), which enables `X25519MLKEM768` by default in `crypto/tls` for
 `cloudflared access tcp` (which rejects `--post-quantum`) and supports strict hybrid
-PQ mode (`TUNNEL_POST_QUANTUM=true`) on the `web-2` `cloudflared tunnel run`
-connector. Treat every row below as load-bearing.
+PQ mode (`TUNNEL_POST_QUANTUM=true`) on the `web-2` and `soleur-bastion`
+`cloudflared tunnel run` connectors. Treat every row below as load-bearing.
 
 | Field | Value |
 |---|---|
-| Pinned version | **2026.10.4** |
-| Upstream release date | 2026-10-26T11:19:58Z |
-| Capture date (UTC) | **2026-10-27** |
-| Superseded | 2026.5.0 — bumped under the 2026-10-20 eMudhra intermediate-CA compromise advisory; advisory floor is 2026.10.2 (2026.10.3 for non-Homebrew macOS) |
+| Pinned version | **2026.12.0** |
+| Upstream release date | 2026-12-03T15:00:24Z |
+| Capture date (UTC) | **2026-12-27** |
+| Superseded | 2026.10.4 — routine 60-day freshness refresh (#14782); eMudhra advisory floor stays 2026.10.2 (2026.10.3 for non-Homebrew macOS); held below 2026.12.2 for TUN-11732 (#14823) |
 
 ## Current pin
 
-Release tag: **2026.10.4** (bare semver — cloudflared tags carry no `v` prefix).
+Release tag: **2026.12.0** (bare semver — cloudflared tags carry no `v` prefix).
 
 | Asset | sha256 |
 |---|---|
-| cloudflared-linux-amd64 | `ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42` |
-| cloudflared-linux-amd64.deb | `3d73cd9f085de5a947fce8a72d0acc34a6a18cb23f369549b1cd0efc51121e98` |
+| cloudflared-linux-amd64 | `55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef` |
+| cloudflared-linux-amd64.deb | `463f9762f77350d19cccfa2e8a518f7d69465af9532ef68427c6d1f740c5417d` |
 
 Each row was re-verified at bump time by downloading the real release asset and
 re-hashing it (`curl -sSfL <url> | sha256sum`), never pasted from docs or
 release notes — per the composite-action headers and the 2026-03-21
 server-provisioning learning (Session Error #4). The bare binary row is the
 artifact the two `cf-tunnel-*-bridge` composites install; the `.deb` row is the
-artifact the web-host cloud-init installs:
+artifact `cloud-init.yml` and `bastion-cloud-init.yml` install:
 
-`https://github.com/cloudflare/cloudflared/releases/download/2026.10.4/cloudflared-linux-amd64`
-`https://github.com/cloudflare/cloudflared/releases/download/2026.10.4/cloudflared-linux-amd64.deb`
+`https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-amd64`
+`https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-amd64.deb`
 
 ## Previous known-good pin
 
@@ -56,16 +56,30 @@ staleness gate's previous-known-good check; rotate it on every bump.
 
 | Asset | sha256 | Superseded |
 |---|---|---|
-| cloudflared-linux-amd64 | `0095e46fdc88855d801c4d304cb1f5dd4bd656116c47ab94c2ad0ae7cda1c7ec` (2026.5.0) | 2026-10-27 |
+| cloudflared-linux-amd64 | `ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42` (2026.10.4) | 2026-12-27 |
 
 Recovery: a rollback is a coherent revert of every `.github/` pin site to the
 above pair plus this sidecar (previous==current reds the gate, deliberately —
 rotate this section to the pin being rolled back from). **Check the advisory
-floor before rolling back:** 2026.5.0 predates the eMudhra fix and is
-non-compliant; a rollback below 2026.10.2 re-opens the compromise. The version
-floor itself is enforced by `scripts/cloudflared-compliance-probe.sh` and the
-census monitor's `client_version` classifier, not by this gate — so a coherent
-rollback to a post-floor pin stays sanctioned.
+floor before rolling back:** 2026.10.4 is above the 2026.10.2 eMudhra floor and
+ships on Go 1.27.3, so a coherent rollback to 2026.10.4 stays compliant; a
+rollback below 2026.10.2 re-opens the compromise. The version floor itself is
+enforced by `scripts/cloudflared-compliance-probe.sh` and the census monitor's
+`client_version` classifier, not by this gate — so a coherent rollback to a
+post-floor pin stays sanctioned.
+
+## Holdback: 2026.12.2+ (TUN-11732)
+
+Upstream `2026.12.2` (commit `4ca60cac`, `TUN-11732`) makes
+`TUNNEL_POST_QUANTUM=true` unconditionally dial `https://api.cftunnel.com:443`
+(`104.18.0.109` / `104.18.1.109`) before opening port `7844`, with no opt-out.
+`soleur-bastion`'s `output { policy drop; }` nftables egress ruleset permits
+`skuid cloudflared` only port `7844` plus locked private origins, so bumping to
+`2026.12.2` before widening bastion egress would break `soleur-cloudflared` on
+the next `bastion-host-replace`. Per CTO ruling T4 (#14782), the pin is held at
+`2026.12.0` (pre-`TUN-11732`, Go 1.27.4) until #14823 lands conditional
+`api.cftunnel.com:443` bastion egress and upgrades to `2026.12.2+` (target
+before `2027-01-17`, when `2026.12.0` reaches 45 days old in `rule-audit.yml`).
 
 ## Drift threshold (the poll's trip point — recorded here so the two cannot diverge)
 
@@ -88,8 +102,8 @@ carry >= 1 claim) are `.github/actions/cf-tunnel-ssh-bridge/action.yml` and
 
 | Claim | Location | Status |
 |---|---|---|
-| `cloudflared-version` input example names the pinned release | `.github/actions/cf-tunnel-ssh-bridge/action.yml` (`e.g. 2026.10.4`) | Re-stamped at the 2026.10.4 bump |
-| `cloudflared-version` input example names the pinned release | `.github/actions/cf-tunnel-registry-bridge/action.yml` (`e.g. 2026.10.4`) | Re-stamped at the 2026.10.4 bump |
+| `cloudflared-version` input example names the pinned release | `.github/actions/cf-tunnel-ssh-bridge/action.yml` (`e.g. 2026.12.0`) | Re-stamped at the 2026.12.0 bump |
+| `cloudflared-version` input example names the pinned release | `.github/actions/cf-tunnel-registry-bridge/action.yml` (`e.g. 2026.12.0`) | Re-stamped at the 2026.12.0 bump |
 
 ## Refresh recipe (capture date aged out, pin unchanged)
 
