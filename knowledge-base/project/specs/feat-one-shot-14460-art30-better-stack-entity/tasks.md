@@ -15,6 +15,6 @@ Plan: `knowledge-base/project/plans/2026-12-27-fix-art30-better-stack-entity-pla
 
 ## 3. Ship (parent session)
 
-- [ ] 3.1 PR body: `Ref #14460`, no closing keyword, why six brackets and not seven.
-- [ ] 3.2 File the transfer-memo follow-up as an issue linked to #14053.
-- [ ] 3.3 Record the low-priority housekeeping follow-up on #14460.
+- [x] 3.1 PR body: `Ref #14460`, no closing keyword, why six brackets and not seven.
+- [x] 3.2 File the transfer-memo follow-up as an issue linked to #14053: #14785.
+- [x] 3.3 Record the low-priority housekeeping follow-up on #14460: comment 8114197835.

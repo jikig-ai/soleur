@@ -23,3 +23,33 @@ While closing `#7529` / `#7825` (Wave 3A-2, PR `#14267`), two distinct legal-reg
 2. **Relocate, never delete, historical cell brackets when normalizing a machine-parsed column:** When `compliance-posture.md` `DPA Status` or `Data Region` must be normalized for `_classify_dpa_status` / `lint-encryption-posture.py`, copy the prior cell text verbatim into a dated `[Preserved verbatim ...]` block in the row's `Notes` column (checking balanced `**` bold delimiters!) right before the `[YYYY-MM-DD CLOSED ...]` note.
 3. **Sweep every sibling occurrence before closing a vendor DPA issue:** Grep the vendor name across `docs/legal/*.md`, `plugins/soleur/docs/pages/legal/*.md`, and all `PA-*` rows in `knowledge-base/legal/article-30-register.md` to recast historical Art. 33/34 assessment sentences into past tense and append dated closure brackets to every PA referencing that vendor.
 4. **Keep parity linters symmetric:** Reject `_NOT_EXECUTED_CUE_RE` in `scripts/lint-subprocessors-parity.py` under both `p_status == "auto"` and `p_status == "signed"` so a vendor flipped to `AUTO`/`SIGNED` in `compliance-posture.md` cannot stay stale as `"Not executed"` on `/legal/sub-processors/`.
+
+## Addendum — 2026-12-27 (#14460, PR #14783): a leftover mention is a record or an instruction
+
+Six register cells still named the old entity eleven days after the correction above, so step 3 of the Solution had not
+been finished. The follow-up sweep then made its own mistake. It sorted the mentions outside the register by folder and
+ruled that "every other mention is history". One was a live runbook, `registry-clientip-rfc1918-7530.md`, which told the
+reader to write the old name and a pending DPA status into the legal records. Followed, it would have undone the fix.
+
+- **Sort each hit by what it does, not by where it is.** A record says what was true on a date: leave it, or add a dated
+  bracket. An instruction tells someone what to write next: correct it now, and point it at the source row instead of
+  quoting the value, so it cannot go stale again.
+- **Read a correction bracket against its own cell and against the source row.** Two of the six brackets were true alone
+  and wrong in place. One called the vendor "the recipient" in a cell that says it is not a recipient of that activity's
+  data. One called a hostname old while the source row keeps it as an alias that is still in use.
+
+## Session Errors
+
+1. **The sweep outside the register was sorted by folder and missed a live runbook.** Recovery: legal ruling amended,
+   runbook corrected. **Prevention:** the record-or-instruction test above, routed to `plan-sharp-edges.md`.
+2. **Two brackets contradicted the cell or the row beside them.** Recovery: reworded at review.
+   **Prevention:** the second bullet above.
+3. **The issue comment counted seven places; one was already corrected.** Recovery: legal ruling, six brackets.
+   **Prevention:** existing rule in the work skill: a claim lifted from an issue comment is a precondition, not a source.
+4. **The planning agent skipped its research and review seats.** Recovery: six review seats read the text independently.
+   **Prevention:** none needed; the plan disclosed it and named the review as the independent read.
+5. **The plan recorded a sentence of the session's own brief as a user request.** Recovery: relabelled.
+   **Prevention:** quote the user's message when filling the Ask Mapping table.
+6. **A commit was refused because the same command piped a script into a shell.** Recovery: committed in its own call.
+   **Prevention:** already enforced by the commit hook.
+7. **A slow search was stopped and replaced by a script.** One-off. **Prevention:** none needed.

@@ -61,6 +61,9 @@ Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 - `knowledge-base/engineering/operations/runbooks/registry-clientip-rfc1918-7530.md`: one bullet. It told readers to
   quote the old name and a **PENDING** DPA in legal records; it now points at the mapping row (added at review, ruling
   L11).
+- `knowledge-base/project/learnings/2026-12-16-vendor-invoice-entity-check-and-append-only-dpa-status.md` and
+  `plugins/soleur/skills/plan/references/plan-sharp-edges.md`: the learning and its one-line rule (added by the compound
+  step).
 
 ## Files to Create
 
@@ -315,6 +318,6 @@ breach entry or new check is needed.
       `main` changed the count of the old name, the first count moves and the second must be six higher.)
 - [x] The changed lines are PA-8 (c), PA-8 (e), the PA-8 2026-10-15 amendment, PA-31 (d), PA-36 (d) and PA-39 (d).
 - [ ] The four local checks pass, and the required CI checks are green on the pushed head.
-- [ ] The diff touches only the register, the runbook named under Files to Edit, this plan, the branch's spec directory, and any index the pipeline generates.
-- [ ] The PR body says `Ref #14460`, has no closing keyword for it, and explains why there are six brackets, not seven.
-- [ ] Follow-up 1 has its own issue linked to #14053, and follow-up 2 is recorded on #14460.
+- [x] The diff touches only the register, the runbook named under Files to Edit, the learning and its rule, this plan, the branch's spec directory, and any index the pipeline generates.
+- [x] The PR body says `Ref #14460`, has no closing keyword for it, and explains why there are six brackets, not seven.
+- [x] Follow-up 1 has its own issue linked to #14053 (#14785), and follow-up 2 is recorded on #14460 (comment 8114197835).
