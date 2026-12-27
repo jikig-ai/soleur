@@ -335,6 +335,7 @@ write_fixture_pin() {
     printf '| digest | `sha256:%064d` |\n' 0
     printf '| mirror_repo | `jikig-ai/iron-proxy` |\n'
     printf '| mirror_tag | `%s` |\n' "$tag"
+    printf '| upstream_reviewed | `v0.57.0` |\n'
   } > "${case_dir}/provenance.md"
   return 0
 }
@@ -390,6 +391,7 @@ done
 key=""
 case "$url" in
   "https://api.github.com/repos/paradigmxyz/iron-proxy/releases/latest") key="release" ;;
+  "https://api.github.com/repos/paradigmxyz/iron-proxy/releases?per_page=100&page="[1-5]) key="releases-${url##*=}" ;;
   "https://api.github.com/repos/paradigmxyz/iron-proxy/security-advisories?per_page=100") key="advisories" ;;
   "https://api.github.com/orgs/jikig-ai/packages/container/iron-proxy") key="pkg_iron_proxy" ;;
   "https://api.github.com/orgs/jikig-ai/packages/container/soleur-web-platform") key="pkg_web_platform" ;;
@@ -420,7 +422,8 @@ exit 0
 STUB
   chmod +x "${case_dir}/bin/curl"
 
-  # Stub grype: records target ref, optionally emits noisy stderr, writes fixture JSON to --file.
+  # Stub grype: records its call, optionally emits noisy stderr, and writes the canary, report or listing
+  # fixture to the file the call names. grype.exit is for the image scan, canary.exit for the canary.
   cat > "${case_dir}/bin/grype" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -428,32 +431,33 @@ FIXTURES="${STUB_FIXTURES:?}"
 LOG="${STUB_LOG:?}"
 
 printf 'GRYPE_ARGV:%s\n' "$*" >> "$LOG"
-outfile=""
-args=("$@")
-i=0
-while (( i < ${#args[@]} )); do
-  case "${args[$i]}" in
-    --file) outfile="${args[$((i + 1))]}"; i=$((i + 2)) ;;
-    *) i=$((i + 1)) ;;
-  esac
-done
-
+kind=grype
+[[ "$1" != purl:* ]] || kind=canary
 if [[ -f "${FIXTURES}/grype.stderr" ]]; then
   cat "${FIXTURES}/grype.stderr" >&2
 fi
-if [[ -f "${FIXTURES}/grype.exit" ]]; then
-  exit "$(cat "${FIXTURES}/grype.exit")"
+if [[ -f "${FIXTURES}/${kind}.exit" ]]; then
+  exit "$(cat "${FIXTURES}/${kind}.exit")"
 fi
-if [[ -n "$outfile" && -f "${FIXTURES}/grype.json" ]]; then
-  cp "${FIXTURES}/grype.json" "$outfile"
-fi
+prev=""
+for arg in "$@"; do
+  case "${prev}|${arg}" in
+    "--file|"*) cp "${FIXTURES}/${kind}.json" "$arg" ;;
+    "-o|json="*) cp "${FIXTURES}/${kind}.json" "${arg#json=}" ;;
+    "-o|cyclonedx-json="*) cp "${FIXTURES}/listing.json" "${arg#cyclonedx-json=}" ;;
+  esac
+  prev="$arg"
+done
 exit 0
 STUB
   chmod +x "${case_dir}/bin/grype"
 
   # Default clean fixtures
   printf '{"tag_name":"v0.56.0","published_at":"2026-12-12T00:00:00Z"}\n' > "${case_dir}/fixtures/release.body"
+  printf '[{"tag_name":"v0.56.0","published_at":"2026-01-01T00:00:00Z","draft":false,"prerelease":false}]\n' > "${case_dir}/fixtures/releases-1.body"
   printf '[]\n' > "${case_dir}/fixtures/advisories.body"
+  printf '{"matches":[{"vulnerability":{"id":"CVE-2099-44444","severity":"Critical","fix":{"state":"fixed"}},"artifact":{"name":"planted-canary-pkg","version":"planted-1.0.0","type":"java-archive"}}]}\n' > "${case_dir}/fixtures/canary.json"
+  printf '{"components":[{"name":"planted-mod","purl":"pkg:golang/planted-mod@1"},{"name":"stdlib","purl":"pkg:golang/stdlib@1.27.5"},{"name":"planted-sys","purl":"pkg:apk/planted-os/planted-sys@1"}]}\n' > "${case_dir}/fixtures/listing.json"
   printf '{"name":"iron-proxy","visibility":"private"}\n' > "${case_dir}/fixtures/pkg_iron_proxy.body"
   printf '{"name":"soleur-web-platform","visibility":"private"}\n' > "${case_dir}/fixtures/pkg_web_platform.body"
   cat > "${case_dir}/fixtures/grype.json" <<'JSON'
@@ -490,8 +494,8 @@ run_watch_case() {
   fi
   leftovers="$(find "${case_dir}/runner_temp" -mindepth 1 -print)"
   assert_eq "" "$leftovers" "runner_temp cleaned on EXIT (${name})"
-  # 17 fields, no dot in any value, so a version number cannot ride along.
-  summary="$(grep -cE '^EGRESS_INJECTOR_WATCH status=(ok|fail)( [a-z_]+=[a-z0-9_]+){16}$' "${case_dir}/stdout" || true)"
+  # 19 fields, no dot in any value, so a version number cannot ride along.
+  summary="$(grep -cE '^EGRESS_INJECTOR_WATCH status=(ok|fail)( [a-z_]+=[a-z0-9_]+){18}$' "${case_dir}/stdout" || true)"
   summary+="/$(grep -c '' "${case_dir}/stdout" || true)/$(grep -c '' "${case_dir}/step_summary.md" || true)"
   assert_eq "1/1/0" "$summary" "stdout is exactly one summary line, the step summary is empty (${name})"
   # rc 1 is "searched and found nothing"; rc 2 means the search itself failed and must not pass.
@@ -517,16 +521,12 @@ assert_error_lines() {
   return 0
 }
 
-# The whole scanner call, once: an added flag or a second call leaves white space in the rest.
+# The two whole scanner calls, in order: the canary, then the pinned image. An added flag, another target or
+# a third call changes the text.
 assert_grype_call() {
-  local case_dir="$1" digest="$2" msg="$3" got="" prefix="" rest="" verdict="other call"
-  got="$(grep '^GRYPE_ARGV:' "${case_dir}/stub.log" || true)"
-  prefix="GRYPE_ARGV:registry:ghcr.io/jikig-ai/iron-proxy@${digest} -o json --file ${case_dir}/runner_temp/"
-  rest="${got#"$prefix"}"
-  if [[ "$got" == "$prefix"* && -n "$rest" && "$rest" != *[[:space:]]* ]]; then
-    verdict="exact call"
-  fi
-  assert_eq "exact call" "$verdict" "$msg"
+  local case_dir="$1" digest="$2" msg="$3" got=""
+  got="$(sed -nE "s#${case_dir}/runner_temp/egress-injector-watch\.[A-Za-z0-9]+/#SCRATCH/#g; s/^GRYPE_ARGV://p" "${case_dir}/stub.log" | tr '\n' '|')"
+  assert_eq "purl:${REPO_ROOT}/scripts/image-cve-scan-fixtures/canary.purl -o json --file SCRATCH/canary.json|registry:ghcr.io/jikig-ai/iron-proxy@${digest} -o json=SCRATCH/grype.json -o cyclonedx-json=SCRATCH/listing.json|" "$got" "$msg"
   return 0
 }
 
@@ -551,13 +551,15 @@ assert_eq "0" "$RC_A" "case (a) clean pass exits 0"
 assert_contains "$OUT_A" "EGRESS_INJECTOR_WATCH status=ok" "case (a) emits status=ok"
 assert_contains "$OUT_A" "upstream_release_status=current" "case (a) release status=current"
 assert_contains "$OUT_A" "ghsa_open_count=0" "case (a) ghsa_open_count=0"
+assert_contains "$OUT_A" "upstream_review=ok " "case (a) no release waits too long for a review"
+assert_contains "$OUT_A" "cve_canary=ok " "case (a) the scanner found the canary"
 assert_contains "$OUT_A" "cve_low=1 " "case (a) counts 1 low CVE"
 assert_contains "$OUT_A" "cve_unknown=1 " "case (a) counts 1 unknown-severity finding"
 assert_contains "$OUT_A" "cve_fixable_unknown=0 " "case (a) an unknown-severity finding with no fix does not gate"
 assert_contains "$OUT_A" "cve_fixable_critical=0 cve_fixable_high=0" "case (a) 0 fixable crit/high"
 assert_contains "$OUT_A" "ghcr_visibility_iron_proxy=private ghcr_visibility_web_platform=private" "case (a) both GHCR packages private"
 assert_contains "$LOG_A" "STDIN_BEARER_OK" "case (a) bearer-curl sends token on stdin"
-assert_eq "4/4" "$(grep -cE -- '^ARGV:--disable --noproxy \* .*--proto =https ' "${CASE_A}/stub.log" || true)/$(grep -c '^ARGV:' "${CASE_A}/stub.log" || true)" "case (a) all four API calls carry the transport flags"
+assert_eq "5/5" "$(grep -cE -- '^ARGV:--disable --noproxy \* .*--proto =https ' "${CASE_A}/stub.log" || true)/$(grep -c '^ARGV:' "${CASE_A}/stub.log" || true)" "case (a) all five API calls carry the transport flags"
 assert_grype_call "$CASE_A" "${REAL_DIGEST:-missing}" "case (a) grype scans exactly the pinned GHCR digest"
 if [[ "${OUT_A}${ERR_A}${SUM_A}" == *"CVE-2099-11111"* || "${OUT_A}${ERR_A}${SUM_A}" == *"planted-low-pkg"* || "${OUT_A}${ERR_A}${SUM_A}" == *"$SYNTHETIC_TOKEN"* ]]; then
   assert_eq "no-leak" "leaked" "case (a) zero CVE ID, package name, or token leaked (stdout/stderr/summary)"
@@ -718,6 +720,26 @@ read_case release-transport release.exit 7 "${UPSTREAM_ERR} reason=transport_err
 read_case release-object release.body '{}' "${UPSTREAM_ERR} reason=invalid_json" "upstream_release_status=error "
 read_case release-date release.body '{"tag_name":"v0.56.0","published_at":"planted-date"}' \
   "${UPSTREAM_ERR} reason=invalid_published_at" "upstream_release_status=error "
+REVIEW_ERR="::error::EGRESS_INJECTOR_WATCH_UPSTREAM check=review"
+read_case releases-500 releases-1.code 500 "${REVIEW_ERR} http_code=500" "upstream_review=error "
+read_case releases-transport releases-1.exit 7 "${REVIEW_ERR} reason=transport_error" "upstream_review=error "
+read_case releases-object releases-1.body '{}' "${REVIEW_ERR} reason=invalid_json" "upstream_review=error "
+read_case releases-empty releases-1.body '[]' "${REVIEW_ERR} reason=parse_error" "upstream_review=error "
+read_case releases-tag releases-1.body '[{"tag_name":"planted-tag","published_at":"2026-12-16T00:00:00Z","draft":false,"prerelease":false}]' \
+  "${REVIEW_ERR} reason=parse_error" "upstream_review=error "
+read_case releases-date releases-1.body '[{"tag_name":"v0.58.0","published_at":"planted-date","draft":false,"prerelease":false}]' \
+  "${REVIEW_ERR} reason=parse_error" "upstream_review=error "
+CVE_LINE_ERR="::error::EGRESS_INJECTOR_WATCH_CVE"
+read_case canary-exit canary.exit 1 "${CVE_LINE_ERR} status=canary_error rc=1" "cve_canary=error "
+read_case canary-silent canary.json '{"matches":[]}' "${CVE_LINE_ERR} status=canary_silent" "cve_canary=error "
+read_case canary-shape canary.json '{}' "${CVE_LINE_ERR} status=canary_silent" "cve_canary=error "
+read_case listing-shape listing.json '{}' "${CVE_LINE_ERR} status=listing_invalid" "$CVE_ALL_ERROR"
+read_case listing-no-system listing.json '{"components":[{"purl":"pkg:golang/planted-mod@1"},{"purl":"pkg:golang/stdlib@1.27.5"}]}' \
+  "${CVE_LINE_ERR} status=no_system_packages" "cve_gating_binary=0 "
+read_case listing-no-modules listing.json '{"components":[{"purl":"pkg:golang/stdlib@1.27.5"},{"purl":"pkg:deb/planted-os/planted-sys@1"}]}' \
+  "${CVE_LINE_ERR} status=no_go_modules" "cve_gating_binary=0 "
+read_case listing-no-stdlib listing.json '{"components":[{"purl":"pkg:golang/planted-mod@1"},{"purl":"pkg:deb/planted-os/planted-sys@1"}]}' \
+  "${CVE_LINE_ERR} status=go_version" "cve_gating_binary=0 "
 read_case advisories-500 advisories.code 500 "${GHSA_ERR} http_code=500" "$GHSA_ALL_ERROR"
 read_case advisories-transport advisories.exit 7 "${GHSA_ERR} reason=transport_error" "$GHSA_ALL_ERROR"
 read_case advisories-object advisories.body '{}' "${GHSA_ERR} reason=invalid_json" "$GHSA_ALL_ERROR"
@@ -799,6 +821,7 @@ advisories = {
         row(withdrawn_at=True),
         row(withdrawn_at="planted-date"),
     ],
+    "base-only": [row(entry(">= 0.60.0", "0.65.0"))],
     "page-99": [row(one)] * 99,
     "page-100": [row(one)] * 99 + [row(one, withdrawn_at="2026-01-01T00:00:00Z")],
 }
@@ -821,6 +844,7 @@ DISTRO = {"name": "planted-os", "version": "1"}
 scans = {
     "medium": [match("Medium"), match("Medium", **APK), match("Negligible")],
     "userland": [match("High", **APK)],
+    "deb": [match("High", typ="deb", paths=("/var/lib/dpkg/status.d/planted",))],
     "unclassified": [match("Low", "not-fixed", "planted-type")],
     "two-faults": [match("planted-severity", "not-fixed", "planted-type")],
     "split": [crit, crit, match("High", **APK), match("High", **APK), match("High", "not-fixed", **APK)],
@@ -877,6 +901,9 @@ advisory_case closed-batch v0.56.0 closed 0 0 3
 advisory_case open-batch v0.56.0 open 1 21 21 "${GHSA_ERR} open_count=21"
 advisory_case page-99 v0.56.0 page-99 0 0 99
 advisory_case page-100 v0.56.0 page-100 1 error error "${GHSA_ERR} reason=page_full"
+# Our own build: its base release has the fix, so the -soleur.N part must not count as an older version.
+advisory_case own-build v0.65.0-soleur.1 base-only 0 0 1
+advisory_case own-build-old v0.64.0-soleur.9 base-only 1 1 1 "${GHSA_ERR} open_count=1"
 advisory_case bad-pin v0.056.0 empty 1 error error "${GHSA_ERR} reason=parse_error"
 
 # scan_case <name> [rc, default 1]: runs one planted scan; the caller asserts on SCAN_DIR / SCAN_OUT / SCAN_ERR.
@@ -912,6 +939,10 @@ assert_contains "$SCAN_OUT" "cve_gating_binary=0 cve_gating_userland=0 " "scan m
 scan_case userland
 assert_contains "$SCAN_OUT" "cve_fixable_high=1 " "scan userland: one fixable high"
 assert_contains "$SCAN_OUT" "cve_gating_binary=0 cve_gating_userland=1 " "scan userland: only the base packages gate"
+
+# A Debian base counts as userland too, and a clean Debian image passes.
+scan_case deb
+assert_contains "$SCAN_OUT" "cve_gating_binary=0 cve_gating_userland=1 " "scan deb: a Debian package is userland"
 
 scan_case unknown
 assert_contains "$SCAN_OUT" "cve_critical=0 cve_high=0 " "scan unknown: no critical or high"
@@ -953,6 +984,178 @@ for distro_case in distro-empty distro-blank distro-missing; do
   assert_contains "$SCAN_OUT" "$CVE_ALL_ERROR" "scan ${distro_case}: every cve_* field reads error"
 done
 
+# ---------------------------------------------------------------------------
+# 4. The review check: the oldest unreviewed stable release decides (now is 2026-12-17)
+# ---------------------------------------------------------------------------
+python3 -I - "$PLANTED" <<'PY'
+import json
+import pathlib
+import sys
+
+out = pathlib.Path(sys.argv[1])
+
+
+def rel(tag, date, **over):
+    return {"tag_name": tag, "published_at": f"{date}T00:00:00Z", "draft": False, "prerelease": False, **over}
+
+
+OLD = rel("v0.56.0", "2026-01-01")
+bodies = {
+    "none": [OLD],
+    # 22 days and 1 day old: the newest alone would read as fine.
+    "two": [rel("v0.60.0", "2026-12-16"), rel("v0.58.0", "2026-11-25"), OLD],
+    "day-21": [rel("v0.58.0", "2026-11-26"), OLD],
+    # Old, but reviewed, a draft or a prerelease.
+    "reviewed": [rel("v0.57.0", "2026-10-01"), OLD],
+    "not-stable": [rel("v0.58.0", "2026-10-01", draft=True), rel("v0.59.0-rc.1", "2026-10-01", prerelease=True), OLD],
+    # Newer than upstream_reviewed, but our own build is based on it.
+    "based": [rel("v0.65.0", "2026-10-01"), OLD],
+    "full": [OLD] * 100,
+    "late": [rel("v0.58.0", "2026-10-01")],
+}
+for name, body in bodies.items():
+    (out / f"releases-{name}.json").write_text(json.dumps(body), encoding="utf-8")
+PY
+
+# review_case <name> <pin> <rc> <upstream_review value> <error line or ""> <page 1 body> [page 2 body ...]
+review_case() {
+  local name="$1" pin="$2" rc="$3" want="$4" err_line="$5" case_dir="" page=0 body=""
+  shift 5
+  case_dir="${TMP_ROOT}/review-${name}"
+  assert_fixture_dir "$case_dir"
+  setup_fixture_env "$case_dir"
+  write_fixture_pin "$case_dir" "$pin"
+  for body in "$@"; do
+    page=$((page + 1))
+    cp "${PLANTED}/releases-${body}.json" "${case_dir}/fixtures/releases-${page}.body"
+  done
+  run_watch_case "$case_dir"
+  assert_eq "$rc" "$WATCH_RC" "review ${name}: exit code"
+  assert_contains "$(cat "${case_dir}/stdout")" "upstream_review=${want} " "review ${name}: ${want}"
+  if [[ -n "$err_line" ]]; then
+    assert_line "${case_dir}/stderr" "$err_line" "review ${name}: error line"
+  fi
+  assert_error_lines "${case_dir}/stderr" "$rc" "review ${name}: nothing else on stderr"
+  return 0
+}
+
+review_case none v0.56.0 0 ok "" none
+review_case two v0.56.0 1 overdue "${REVIEW_ERR} status=overdue unreviewed=2 overdue=1 limit_days=21" two
+review_case day-21 v0.56.0 0 ok "" day-21
+review_case reviewed v0.56.0 0 ok "" reviewed
+review_case not-stable v0.56.0 0 ok "" not-stable
+review_case based v0.65.0-soleur.1 0 ok "" based
+review_case not-based v0.56.0 1 overdue "${REVIEW_ERR} status=overdue unreviewed=1 overdue=1 limit_days=21" based
+# A full page is followed by the next one, and a full last page is refused.
+review_case second-page v0.56.0 1 overdue "${REVIEW_ERR} status=overdue unreviewed=1 overdue=1 limit_days=21" full late
+review_case all-full v0.56.0 1 error "${REVIEW_ERR} reason=page_full" full full full full full
+
+# Our own build reads as current, not as older than the release it is based on.
+CASE_OWN="${TMP_ROOT}/case-own-build"
+setup_fixture_env "$CASE_OWN"
+write_fixture_pin "$CASE_OWN" "v0.65.0-soleur.1"
+printf '{"tag_name":"v0.65.0","published_at":"2026-12-12T00:00:00Z"}\n' > "${CASE_OWN}/fixtures/release.body"
+run_watch_case "$CASE_OWN"
+assert_eq "0" "$WATCH_RC" "case (own build): exits 0"
+assert_contains "$(cat "${CASE_OWN}/stdout")" "upstream_release_status=current " "case (own build): current"
+
+# ---------------------------------------------------------------------------
+# 5. Our own build's scan (scripts/iron-proxy-build.sh --scan): the same classifier, plus the Go version
+# ---------------------------------------------------------------------------
+BUILD_SCRIPT="$REPO_ROOT/scripts/iron-proxy-build.sh"
+CLASSIFIER="$REPO_ROOT/scripts/lib/injector-image-cve.jq"
+MIRROR_WORKFLOW="$REPO_ROOT/.github/workflows/iron-proxy-image-mirror.yml"
+CANDIDATE="$(basename "$(find "$REPO_ROOT/apps/web-platform/infra/iron-proxy-build" -name '*.env' | sort | tail -n 1)" .env)"
+RECIPE_GO="$(bash "$BUILD_SCRIPT" --print-recipe "$CANDIDATE" | sed -nE 's/^GO_IMAGE=.*:([0-9.]+)@.*/\1/p')"
+DEB_LISTING='{"components":[{"purl":"pkg:golang/planted-mod@1"},{"purl":"pkg:golang/stdlib@%s"},{"purl":"pkg:deb/planted-os/planted-sys@1"}]}'
+
+# build_scan_case <name> <rc> <whole output line, an extended regexp> [fixture file] [content]
+build_scan_case() {
+  local name="$1" rc="$2" want="$3" fixture="${4:-}" content="${5:-}" case_dir="" got_rc=0 leak_rc=0
+  case_dir="${TMP_ROOT}/build-scan-${name}"
+  assert_fixture_dir "$case_dir"
+  setup_fixture_env "$case_dir"
+  mkdir -p "${case_dir}/out/layout"
+  printf '{}\n' > "${case_dir}/out/layout/index.json"
+  printf '{"matches":[],"distro":{"name":"planted-os"}}\n' > "${case_dir}/fixtures/grype.json"
+  # shellcheck disable=SC2059  # the format is the constant above
+  printf "$DEB_LISTING" "$RECIPE_GO" > "${case_dir}/fixtures/listing.json"
+  printf 'WARNING: found CVE-2099-99999 in planted-secret-pkg\n' > "${case_dir}/fixtures/grype.stderr"
+  if [[ -n "$fixture" ]]; then
+    printf '%s' "$content" > "${case_dir}/fixtures/${fixture}"
+  fi
+  env -i PATH="${case_dir}/bin:${PATH}" HOME="${case_dir}" STUB_FIXTURES="${case_dir}/fixtures" STUB_LOG="${case_dir}/stub.log" \
+    bash "$BUILD_SCRIPT" --scan "$CANDIDATE" --out "${case_dir}/out" >"${case_dir}/output" 2>&1 || got_rc=$?
+  assert_eq "$rc" "$got_rc" "build scan ${name}: exit code"
+  assert_eq "1/1" "$(grep -c '' "${case_dir}/output" || true)/$(grep -cE "^${want}\$" "${case_dir}/output" || true)" "build scan ${name}: exactly its one line"
+  grep -qE -- "CVE-[0-9]|GHSA-|planted-" "${case_dir}/output" || leak_rc=$?
+  assert_eq "1" "$leak_rc" "build scan ${name}: no advisory id or package name in the output"
+  return 0
+}
+
+SCAN_FAIL="::error::IRON_PROXY_BUILD_FAIL stage=scan status="
+SCAN_ZERO="total=0 critical=0 high=0 medium=0 low=0 negligible=0 unknown=0 fixable_critical=0 fixable_high=0 fixable_unknown=0 unclassified=0 gating_binary=0 gating_userland=0"
+build_scan_case clean 0 "IRON_PROXY_SCAN_DONE tag=${CANDIDATE//./\\.} ${SCAN_ZERO} go_modules=1 system_packages=1"
+build_scan_case gating 1 "${SCAN_FAIL}gating total=5 critical=2 high=3 .*" grype.json "$(cat "${PLANTED}/scan-split.json")"
+build_scan_case deb 1 "${SCAN_FAIL}gating total=1 .* gating_binary=0 gating_userland=1 .*" grype.json "$(cat "${PLANTED}/scan-deb.json")"
+build_scan_case unclassified 1 "${SCAN_FAIL}unclassified_rows total=1 .*" grype.json "$(cat "${PLANTED}/scan-unclassified.json")"
+build_scan_case no-distro 1 "${SCAN_FAIL}refused distro_unknown" grype.json "$(cat "${PLANTED}/scan-distro-missing.json")"
+build_scan_case scan-error 1 "${SCAN_FAIL}scan_error rc=2" grype.exit 2
+build_scan_case canary-error 1 "${SCAN_FAIL}canary_error rc=1" canary.exit 1
+build_scan_case canary-silent 1 "${SCAN_FAIL}canary_silent: .*" canary.json '{"matches":[]}'
+build_scan_case no-system 1 "${SCAN_FAIL}no_system_packages .*" listing.json \
+  "{\"components\":[{\"purl\":\"pkg:golang/planted-mod@1\"},{\"purl\":\"pkg:golang/stdlib@${RECIPE_GO}\"}]}"
+build_scan_case no-modules 1 "${SCAN_FAIL}no_go_modules .*" listing.json \
+  "{\"components\":[{\"purl\":\"pkg:golang/stdlib@${RECIPE_GO}\"},{\"purl\":\"pkg:deb/planted-os/planted-sys@1\"}]}"
+# shellcheck disable=SC2059  # the format is the constant above
+build_scan_case other-go 1 "${SCAN_FAIL}go_version .*" listing.json "$(printf "$DEB_LISTING" 1.0.1)"
+# shellcheck disable=SC2016  # literal text
+assert_eq "purl:${REPO_ROOT}/scripts/image-cve-scan-fixtures/canary.purl oci-dir:${TMP_ROOT}/build-scan-clean/out/layout" \
+  "$(sed -nE 's/^GRYPE_ARGV:([^ ]+) .*/\1/p' "${TMP_ROOT}/build-scan-clean/stub.log" | paste -sd' ')" "build scan: the canary first, then the built layout"
+
+# One classifier: both callers run the shared file, and neither reads a finding by itself.
+classifier_problems() {
+  local file="$1" n=""
+  n="$(grep -vE '^[[:space:]]*#' "$file" | grep -c 'scripts/lib/injector-image-cve\.jq' || true)"
+  [[ "$n" == "1" ]] || printf 'uses=%s ' "$n"
+  if grep -vE '^[[:space:]]*#' "$file" | grep -qE '\.vulnerability|\.artifact|ascii_downcase'; then printf 'own-copy '; fi
+  return 0
+}
+for caller in "$WATCH_SCRIPT" "$BUILD_SCRIPT"; do
+  assert_eq "" "$(classifier_problems "$caller")" "$(basename "$caller") uses the shared classifier and keeps no copy"
+done
+sed 's#scripts/lib/injector-image-cve\.jq#scripts/lib/other.jq#; $a jq ".matches[].vulnerability.severity"' "$WATCH_SCRIPT" > "${TMP_ROOT}/mut-classifier.sh"
+assert_eq "uses=0 own-copy " "$(classifier_problems "${TMP_ROOT}/mut-classifier.sh")" "self-test: a caller with its own classifier is refused"
+assert_file_exists "$CLASSIFIER" "the shared classifier exists"
+
+# The publishing workflow scans with the watcher's Grype.
+grype_pin_problems() {
+  python3 -I - "$1" "$CVE_WORKFLOW" <<'PY'
+import sys
+import yaml
+
+mirror, cve = (yaml.safe_load(open(p, encoding="utf-8")) for p in sys.argv[1:3])
+want = cve["jobs"]["scan"]["env"]
+seen = 0
+for name, job in mirror["jobs"].items():
+    runs = [s.get("run", "") for s in job["steps"]]
+    if not any("iron-proxy-build.sh --scan" in r for r in runs):
+        continue
+    seen += 1
+    env = {**(mirror.get("env") or {}), **(job.get("env") or {})}
+    for key in ("GRYPE_VERSION", "GRYPE_SHA256"):
+        if not want.get(key) or str(env.get(key)) != str(want[key]):
+            print(f"{name}:{key}")
+    if not any('echo "${GRYPE_SHA256}  ' in r and "| sha256sum -c -" in r for r in runs):
+        print(f"{name}:unchecked")
+if seen != 2:
+    print(f"scanning-jobs={seen}")
+PY
+}
+assert_eq "" "$(grype_pin_problems "$MIRROR_WORKFLOW")" "the mirror workflow scans twice, with the watcher's Grype version and sha256"
+sed -E 's/^( +GRYPE_VERSION: ).*/\1"0.0.1"/' "$MIRROR_WORKFLOW" > "${TMP_ROOT}/mut-mirror-grype.yml"
+assert_contains "$(grype_pin_problems "${TMP_ROOT}/mut-mirror-grype.yml")" "GRYPE_VERSION" "self-test: another Grype version is refused"
+
 # (h) Xtrace refusal (bash -x -> exit 78, zero API calls, zero token leak)
 CASE_H="${TMP_ROOT}/case-h"
 setup_fixture_env "$CASE_H"
@@ -980,5 +1183,6 @@ fi
 
 # 65 -> 64: the one TR4 assertion moved out (#13946); it is in workflow-environment-binders.test.ts now.
 # 64 -> 277: the advisory rule, page check, scan report and one-cause read cases (#14436).
-MIN_TESTS=277
+# 277 -> 491: the scanner canary, the package listing, the -soleur.N tag, the release review and the Grype pin (#14436).
+MIN_TESTS=491
 print_results "$MIN_TESTS"

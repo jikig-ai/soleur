@@ -4,6 +4,8 @@
 // ./types.ts against it, and the conformance harness encodes and decodes through it. No production module loads
 // it in PR-3b1 (no gRPC package, F80). Re-vendor when the pinned image digest changes; types.test.ts pins this
 // file via VENDORED_TRANSFORM_PROTO_SHA256.
+// Copyright 2025 The iron-proxy Authors. Licensed under the Apache License, Version 2.0; full text:
+// plugins/soleur/licenses/Apache-2.0.txt
 syntax = "proto3";
 
 package transform.v1;

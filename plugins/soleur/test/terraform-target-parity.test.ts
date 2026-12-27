@@ -4618,6 +4618,9 @@ describe("github_repository_environment declares a non-empty reviewers.users (DP
     // empty reviewers.users would convert the sole human authorization on a
     // production credential rotate into an auto-approve.
     "key_rotate_approval",
+    // #14436: the owner's click in front of publishing our own iron-proxy image. The `approve` job of
+    // iron-proxy-image-mirror.yml binds it.
+    "iron_proxy_publish_approval",
   ]);
 
   // (#8780 review) The mirror ratchet: environments that are reviewer-less BY
@@ -4704,6 +4707,11 @@ describe("github_repository_environment declares a non-empty reviewers.users (DP
     // (#11923) The rotation-approval environment must be IN the population — its
     // ratchet membership is only load-bearing if the extractor actually sees it.
     expect(names).toContain("key_rotate_approval");
+    // (#14436) The same for the image-publishing approval. It also refuses an administrator's bypass.
+    expect(names).toContain("iron_proxy_publish_approval");
+    expect(
+      stripYamlViaHclRules(readFileSync(resolve(INFRA_DIR, "iron-proxy-publish-approval-environment.tf"), "utf8")),
+    ).toMatch(/^\s*can_admins_bypass\s*=\s*false\s*$/m);
     // And the policy extractor must have found something, or every environment would
     // trivially satisfy the branch-policy limb and the check would pass for the wrong
     // reason. A zero-match extractor is the worst outcome: it still prints a verdict.
@@ -5012,7 +5020,7 @@ describe("publish-path jobs declare a main-only admission environment (#8780)", 
  * must see them too: a -target line inside a dispatch-only job cannot masquerade
  * as routine coverage (stripDispatchJobs).
  */
-describe("key-rotate-approval env + egress PREVIOUS secret are per-merge -targeted (#11923, #11920)", () => {
+describe("the approval envs + egress PREVIOUS secret are per-merge -targeted (#11923, #11920, #14436)", () => {
   const wf = readFileSync(WEB_PLATFORM_WORKFLOW, "utf8");
   const savedPlan = commandIn(
     stripYamlViaHclRules(extractJobBlock(wf, "apply")),
@@ -5023,15 +5031,17 @@ describe("key-rotate-approval env + egress PREVIOUS secret are per-merge -target
   const ADDRS = [
     "github_repository_environment.key_rotate_approval",
     "github_repository_environment_deployment_policy.key_rotate_approval_main",
+    "github_repository_environment.iron_proxy_publish_approval",
+    "github_repository_environment_deployment_policy.iron_proxy_publish_approval_main",
     "doppler_secret.egress_audit_ingest_token_previous",
   ];
 
-  test("all three addresses are -targeted inside the apply job's saved plan", () => {
+  test("every address is -targeted inside the apply job's saved plan", () => {
     expect(planTargets.has("github_repository_environment.web_platform_infra_apply")).toBe(true); // non-vacuity
     expect(ADDRS.filter((a) => !planTargets.has(a))).toEqual([]);
   });
 
-  test("and the dispatch-stripped per-merge coverage set sees the same three", () => {
+  test("and the dispatch-stripped per-merge coverage set sees the same addresses", () => {
     expect(perMerge.has("github_repository_environment.infra_privileged")).toBe(true); // non-vacuity
     expect(ADDRS.filter((a) => !perMerge.has(a))).toEqual([]);
   });

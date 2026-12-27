@@ -9,8 +9,14 @@ binary (PR-3b2)" below). The guard test fails if any other tracked file outside 
 allowlist names the image, the pin digest or the binary sha256.
 
 The digest is authoritative. The tag is what keeps the image in zot (retention, below), so a
-re-pin changes the digest and the tag together. The mirror copies the whole upstream image index
-unchanged, so the digest is the same at Docker Hub, GHCR and zot.
+re-pin changes the digest and the tag together. The v0.56.0 pin is a whole copy of upstream's image
+index, so its digest is the same at Docker Hub, GHCR and zot.
+
+Since #14436 we build the image ourselves. `candidate` names the recipe under
+`apps/web-platform/infra/iron-proxy-build/` that `mode=mirror` publishes, or `none`; publishing never moves
+the pin. `upstream_reviewed` is the newest upstream release that was read and judged; the daily watcher
+fails when an unreviewed one gets too old. How to change either row:
+`knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md`.
 
 ## Pin
 
@@ -20,6 +26,8 @@ unchanged, so the digest is the same at Docker Hub, GHCR and zot.
 | upstream_repo | `docker.io/ironsh/iron-proxy` |
 | mirror_repo | `jikig-ai/iron-proxy` |
 | mirror_tag | `v0.56.0` |
+| candidate | `v0.65.0-soleur.1` |
+| upstream_reviewed | `v0.65.0` |
 
 The mirror tag carries a `v` because zot retention (`apps/web-platform/infra/cloud-init-registry.yml`,
 `keepTags`) keeps the five most recently pushed `v.*` tags per repository and deletes untagged
@@ -46,17 +54,19 @@ Keeping more than five versions side by side is a PR-3 question.
 | GHCR (private package) | `ghcr.io/<mirror_repo>:<mirror_tag>` | operator-dispatched private copy; since PR-3b2, the release build's source: `fetch-iron-proxy-binary.sh --mode release` reads it by digest before every web-platform release (CTO R17) |
 | zot | `<mirror_repo>:<mirror_tag>` | mirrored and verified; no host pulls it (the binary reaches production inside the app image, CTO R17). Not in zot's restore pin set (`scripts/registry-pull-path-health.sh`), by the CTO's 2026-12-10 AC-L8 ruling: the binary is restored inside `soleur-web-platform`, which is in that set, and a guard test fails if any host path starts pulling this image |
 
-Both are written only by `.github/workflows/iron-proxy-image-mirror.yml` in `mirror` mode (jobs
-`mirror-ghcr`, then `mirror-zot`), run on main with the operator's go-ahead, and checked by the same
-workflow in `verify` mode at least three hours later.
+Both are written only by `.github/workflows/iron-proxy-image-mirror.yml` in `mirror` mode, run on main
+with the operator's go-ahead: `approve` waits for the operator's click, `publish-ghcr` builds and pushes,
+`sign-ghcr` signs, `mirror-zot` copies to zot. At least three hours later `verify-candidate` checks a new
+image; `verify` checks the pin. No mode writes the v0.56.0 pin again; a lost copy is restored with the
+runbook above.
 
 ## Signature
 
 From PR-3a0 of #11637 (CTO rulings F22 and F36-F50 in
 `knowledge-base/project/specs/feat-credential-broker-pr3a0-11637/decision-challenges.md`):
 
-- The `mirror-ghcr` job, the workflow's only job with `id-token: write`, keyless-signs the index by
-  digest at GHCR, only if no signature already verifies. cosign v3.1.1 stores the bundle as an OCI
+- The `sign-ghcr` job (`mirror-ghcr` until #14436), the workflow's only job with `id-token: write`,
+  keyless-signs the index by digest at GHCR, only if no signature already verifies. It builds nothing. cosign v3.1.1 stores the bundle as an OCI
   referrer and, because GHCR has no referrers API, at the tag `sha256-<hex of the digest>`.
 - The `mirror-zot` job copies that signature tag to zot before the image, so zot never holds the image
   tag without its signature tag. zot keeps it under the `sha256-.*` retention rule.

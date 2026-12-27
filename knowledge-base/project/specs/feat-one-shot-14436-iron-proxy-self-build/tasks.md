@@ -12,16 +12,16 @@ lane: cross-domain
 
 ## 1. PR 1: build and publish path (this branch, PR #14790)
 
-- [ ] 1.1 Write failing rows for Guards B1 to B5; rewrite existing Guards 2, 2b, 2c, 2d for the new jobs and modes; extend Guard 3's two lists
-- [ ] 1.2 Recipe `v0.65.0-soleur.1.env`, shared Dockerfile (static, no code generation or mounts), `scripts/iron-proxy-build.sh` (`--version` only behind the flag)
-- [ ] 1.3 Pin table rows `candidate` and `upstream_reviewed`
-- [ ] 1.4 Shared classifier `scripts/lib/injector-image-cve.jq`; package listing check; Grype pin equality; logs with counts only
-- [ ] 1.5 Engine: `publish-ghcr`, `sign-ghcr`, `verify-candidate`; one selection block; tag read before the push; still-candidate check; tag pattern accepts `-soleur.N`; visibility self-test removed
-- [ ] 1.6 Mirror workflow: `approve`, `publish-ghcr`, `sign-ghcr`, `mirror-zot`, `verify`, `verify-candidate`; `index_digest` input; new `rehearse` without a token and with the upstream-ancestry check; trigger paths; concurrency group; fan-out ledger
-- [ ] 1.7 Approval environment `.tf` (`can_admins_bypass = false`), `-target=` lines, target-parity rows
-- [ ] 1.8 Measure workflow: remove the three cache steps and `injector-key`; trigger paths
-- [ ] 1.9 Watcher: tag suffix, canary, upstream review check; compare the v0.56.0 split with 15 and 43
-- [ ] 1.10 Records: ADR-325 amendment, C4 (`model.c4`, `views.c4`, JSON), rebuild runbook, alert runbook row, pin rotation runbook, dependency-review addenda, `transform.proto` licence line and hash, PR-3b2 pointer
+- [x] 1.1 Write failing rows for Guards B1 to B5; rewrite existing Guards 2, 2b, 2c, 2d for the new jobs and modes; extend Guard 3's two lists
+- [x] 1.2 Recipe `v0.65.0-soleur.1.env`, shared Dockerfile (static, no code generation or mounts), `scripts/iron-proxy-build.sh` (`--version` only behind the flag)
+- [x] 1.3 Pin table rows `candidate` and `upstream_reviewed`
+- [x] 1.4 Shared classifier `scripts/lib/injector-image-cve.jq`; package listing check; Grype pin equality; logs with counts only
+- [x] 1.5 Engine: `publish-ghcr`, `sign-ghcr`, `verify-candidate`; one selection block; tag read before the push; still-candidate check; tag pattern accepts `-soleur.N`; visibility self-test removed
+- [x] 1.6 Mirror workflow: `approve`, `publish-ghcr`, `sign-ghcr`, `mirror-zot`, `verify`, `verify-candidate`; `index_digest` input; new `rehearse` without a token and with the upstream-ancestry check; trigger paths; concurrency group; fan-out ledger
+- [x] 1.7 Approval environment `.tf` (`can_admins_bypass = false`), `-target=` lines, target-parity rows
+- [x] 1.8 Measure workflow: remove the three cache steps and `injector-key`; trigger paths
+- [x] 1.9 Watcher: tag suffix, canary, upstream review check; compare the v0.56.0 split with 15 and 43
+- [x] 1.10 Records: ADR-325 amendment, C4 (`model.c4`, `views.c4`, JSON), rebuild runbook, alert runbook row, pin rotation runbook, dependency-review addenda, `transform.proto` licence line and hash, PR-3b2 pointer
 - [ ] 1.11 AC1 to AC7 green on the final head, `egress-chain-measure.yml` included
 
 ## 2. PR 2 as a stacked draft
@@ -58,6 +58,6 @@ lane: cross-domain
 
 ## Added after the CTO ruling on the flag-off time
 
-- [ ] Rebuild runbook: the flag-on row with its clock, weekend contact, exact flag commands and the exit 4 path (plan, question 4).
-- [ ] Confirm from `flip.sh` whether each enabled workspace needs its own `--org` flip before the runbook merges.
+- [x] Rebuild runbook: the flag-on row with its clock, weekend contact, exact flag commands and the exit 4 path (plan, question 4).
+- [x] Confirm from `flip.sh` whether each enabled workspace needs its own `--org` flip before the runbook merges. It does: `prd off` leaves the members of `credential-broker-orgs` enabled and keeps the Doppler mirror at 1 (`compute_role_prd_off_mirror_value`).
 - [ ] Record the two flag-on conditions on #13946 (separate routed monitor for critical findings; a reachable person at weekends).
