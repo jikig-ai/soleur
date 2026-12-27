@@ -7,12 +7,15 @@ import {
   expectedOpenCodeAgentModes,
   expectedOpenCodeSkillFiles,
   expectedSkills,
+  expectedVibeAgentModes,
+  expectedVibeSkills,
   isStructurallyParseable,
   parseCodexPromptInput,
   parseArgs,
   parseDevinSkillsList,
   parseOpenCodeAgentList,
   parseOpenCodeSkillList,
+  parseVibeDiscoveryOutput,
   resolveBin,
   resolveExit,
   sanitizeForLog,
@@ -427,6 +430,10 @@ describe("argument parsing refuses, rather than defaulting to something plausibl
       pin: "3000.11.1",
     });
     expect(parseArgs(["--harness", "opencode"])).toEqual({ harness: "opencode" });
+    expect(parseArgs(["--harness", "vibe", "--pin", "3.2.9"])).toEqual({
+      harness: "vibe",
+      pin: "3.2.9",
+    });
   });
 });
 
@@ -604,5 +611,56 @@ describe("opencode agent registration — expected ids, listing parser and verdi
     expect(result.code).toBe(1);
     expect(result.reason).toContain("agent-mismatch");
     expect(result.reason).toContain("engineering/review/typescript-reviewer");
+  });
+});
+
+describe("vibe — keyless NativePluginResolver discovery parser and exit taxonomy", () => {
+  test("expectedVibeSkills and expectedVibeAgentModes derive from canonical plugin tree", () => {
+    const skills = expectedVibeSkills();
+    expect(skills.size).toBeGreaterThanOrEqual(MIN_MANIFEST_DECLARED_SKILLS);
+    expect(skills.has("soleur:go")).toBe(true);
+    expect(skills.has("soleur:one-shot")).toBe(true);
+
+    const agents = expectedVibeAgentModes();
+    expect(agents.size).toBeGreaterThanOrEqual(65);
+    expect(agents.get("soleur:engineering-cto")).toBe("subagent");
+    expect(agents.get("soleur:engineering-review-security-sentinel")).toBe("subagent");
+  });
+
+  test("parseVibeDiscoveryOutput parses skills, agents, hooks, and issues", () => {
+    const raw = JSON.stringify({
+      plugins: ["soleur"],
+      skills: ["soleur:go", "soleur:plan"],
+      agents: [
+        { name: "soleur:engineering-cto", type: "subagent" },
+        { name: "soleur:legal-clo", type: "subagent" },
+      ],
+      hooks: [
+        { name: "soleur:session-start", event: "session_start", blocking: false },
+        { name: "soleur:pre-tool-bash", event: "pre_tool", blocking: true },
+      ],
+      issues: [],
+    });
+    const parsed = parseVibeDiscoveryOutput(raw);
+    expect(parsed.parseable).toBe(true);
+    expect([...parsed.skills.keys()].sort()).toEqual(["soleur:go", "soleur:plan"]);
+    expect(parsed.agents.get("soleur:engineering-cto")).toBe("subagent");
+    expect(parsed.hooks).toHaveLength(2);
+    expect(parsed.issues).toEqual([]);
+  });
+
+  test("unparseable vibe output is UNRESOLVED (exit 3), empty valid payload is FAIL (exit 1)", () => {
+    expect(isStructurallyParseable("vibe", "Traceback: ModuleNotFoundError", new Map())).toBe(false);
+    const emptyJson = JSON.stringify({ plugins: [], skills: [], agents: [], hooks: [], issues: [] });
+    expect(isStructurallyParseable("vibe", emptyJson, new Map())).toBe(true);
+
+    const r = resolveExit({
+      cliPresent: true,
+      parseable: true,
+      verdict: clean,
+      issues: ["plugin_manifest_error: bad schema"],
+    });
+    expect(r.code).toBe(1);
+    expect(r.reason).toContain("plugin-issues");
   });
 });

@@ -89,6 +89,17 @@ model {
   founder -> cursorCli "Runs Soleur from the local Cursor CLI"
   cursorCli -> platform.plugin "Loads generated skill and agent stubs from the plugin root" { technology "File I/O" }
 
+  // External system — local Mistral Vibe CLI (ADR-357, adopting). Materializes a
+  // self-contained Agent Plugins 1.0 bundle into ~/.vibe/plugins/soleur/ with 70
+  // depth-1 subagent TOMLs and fail-closed pre_tool Bash hooks.
+  mistralVibe = system "Mistral Vibe CLI" {
+    #external
+    description "Local Mistral Vibe CLI (v3.2.9+, Agent Plugins 1.0). Materializes a self-contained bundle via install-vibe-adapter.ts (canonical skills namespaced as soleur:<skill>, 70 generated depth-1 subagent TOMLs under ai.mistral.vibe/agents/, and fail-closed 2-state pre_tool Bash guards + fail-soft session_start rules injection via vibe-hook-bridge.sh). session_end is non-blocking so <promise>DONE</promise> is advisory. Dispositions recorded in .claude/hooks/vibe-dispositions.tsv; keyless CI discovery runs NativePluginResolver with zero API keys (ADR-357)."
+  }
+
+  founder -> mistralVibe "Runs Soleur from the local Mistral Vibe CLI"
+  mistralVibe -> platform.plugin "Materializes Agent Plugins 1.0 bundle (skills, 70 subagent TOMLs, pre_tool/session_start hooks) from the plugin root" { technology "File I/O" }
+
   // DRIFT (2026-10-25 audit, re-confirmed 2026-11-01, 2026-11-08, 2026-11-22, 2026-11-29, 2026-12-06 and 2026-12-27): two more harnesses load the plugin and have no element here.
   // (1) OpenCode V2 (ADR-291, accepted 2026-10-20, shipped v3.342.0 / PR #10571): `opencode` is a
   // member of the Harness union in plugins/soleur/lib/harness.ts; the adapter is

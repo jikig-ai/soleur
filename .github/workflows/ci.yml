@@ -1200,6 +1200,8 @@ jobs:
       # previous API generation, and the 2.x runtime rejects its plugin module shape.
       # `npm:@opencode/cli` is what the `opencode` version-manager entry resolves to.
       OPENCODE_PIN: "2.0.32"
+      # Mistral Vibe CLI (Agent Plugins 1.0, keyless NativePluginResolver discovery — ADR-357).
+      VIBE_PIN: "3.2.9"
       # sha256 of the pinned Devin setup script, measured 2026-09-23. A version
       # in a URL is a NAME, not a content pin; this is the content pin.
       DEVIN_SETUP_SHA256: "bff4e02d0297ba5494d2cd1a8314b9c48ebd237f37f22438e83d60e09f3b72c7"
@@ -1398,6 +1400,33 @@ jobs:
         name: OpenCode discovers every declared skill
         continue-on-error: true
         run: bun plugins/soleur/scripts/harness-discovery-smoke.ts --harness opencode --pin "$OPENCODE_PIN"
+      - id: harness-discovery-install-vibe
+        if: ${{ !cancelled() }}
+        name: Install Mistral Vibe CLI (exact pin, keyless)
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          if command -v uv >/dev/null 2>&1; then
+            uv tool install "mistral-vibe==${VIBE_PIN}"
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.local/bin:$PATH"
+          else
+            python3 -m venv "$HOME/.local/share/vibe-venv"
+            "$HOME/.local/share/vibe-venv/bin/pip" install --quiet "mistral-vibe==${VIBE_PIN}"
+            echo "$HOME/.local/share/vibe-venv/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.local/share/vibe-venv/bin:$PATH"
+          fi
+          raw="$(timeout 30 vibe --version 2>&1 || true)"
+          got="$(printf '%s' "${raw//[$'\r\n']/ }" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
+          [ "$got" = "$VIBE_PIN" ] || {
+            echo "::error::harness-discovery[vibe] version-mismatch:${got:-<unparsed>}!=${VIBE_PIN} raw=${raw:0:200}"
+            exit 3
+          }
+      - id: harness-discovery-vibe
+        if: ${{ !cancelled() }}
+        name: Mistral Vibe discovers every declared skill, agent, and hook
+        continue-on-error: true
+        run: bun plugins/soleur/scripts/harness-discovery-smoke.ts --harness vibe --pin "$VIBE_PIN"
 
       # Advisory aggregate: FAIL iff any non-continue-on-error member step
       # failed (the two creds-gated members) or an in-scope member owed a
@@ -1416,7 +1445,7 @@ jobs:
           source "${GITHUB_WORKSPACE:?}/scripts/lib/umbrella-member.sh" || { echo "::error::scripts/lib/umbrella-member.sh could not be loaded from the job checkout — the member() verdict arbiter is absent; failing closed"; exit 1; }
           member sandbox-canary-capture-gate '-' 'trigger-canary,sandbox-canary-capture-gate' '${{ steps.trigger-canary.conclusion }},${{ steps.sandbox-canary-capture-gate.conclusion }}' '${{ steps.trigger-canary.outcome }},${{ steps.sandbox-canary-capture-gate.outcome }}' || failed=1
           member plugin-root-propagation-gate '-' 'trigger-propagation,plugin-root-propagation-gate' '${{ steps.trigger-propagation.conclusion }},${{ steps.plugin-root-propagation-gate.conclusion }}' '${{ steps.trigger-propagation.outcome }},${{ steps.plugin-root-propagation-gate.outcome }}' || failed=1
-          member harness-discovery '-' 'harness-discovery-setup-bun,harness-discovery-install-codex,harness-discovery-codex,harness-discovery-install-devin,harness-discovery-devin,harness-discovery-install-opencode,harness-discovery-opencode' '${{ steps.harness-discovery-setup-bun.conclusion }},${{ steps.harness-discovery-install-codex.conclusion }},${{ steps.harness-discovery-codex.conclusion }},${{ steps.harness-discovery-install-devin.conclusion }},${{ steps.harness-discovery-devin.conclusion }},${{ steps.harness-discovery-install-opencode.conclusion }},${{ steps.harness-discovery-opencode.conclusion }}' '${{ steps.harness-discovery-setup-bun.outcome }},${{ steps.harness-discovery-install-codex.outcome }},${{ steps.harness-discovery-codex.outcome }},${{ steps.harness-discovery-install-devin.outcome }},${{ steps.harness-discovery-devin.outcome }},${{ steps.harness-discovery-install-opencode.outcome }},${{ steps.harness-discovery-opencode.outcome }}' || failed=1
+          member harness-discovery '-' 'harness-discovery-setup-bun,harness-discovery-install-codex,harness-discovery-codex,harness-discovery-install-devin,harness-discovery-devin,harness-discovery-install-opencode,harness-discovery-opencode,harness-discovery-install-vibe,harness-discovery-vibe' '${{ steps.harness-discovery-setup-bun.conclusion }},${{ steps.harness-discovery-install-codex.conclusion }},${{ steps.harness-discovery-codex.conclusion }},${{ steps.harness-discovery-install-devin.conclusion }},${{ steps.harness-discovery-devin.conclusion }},${{ steps.harness-discovery-install-opencode.conclusion }},${{ steps.harness-discovery-opencode.conclusion }},${{ steps.harness-discovery-install-vibe.conclusion }},${{ steps.harness-discovery-vibe.conclusion }}' '${{ steps.harness-discovery-setup-bun.outcome }},${{ steps.harness-discovery-install-codex.outcome }},${{ steps.harness-discovery-codex.outcome }},${{ steps.harness-discovery-install-devin.outcome }},${{ steps.harness-discovery-devin.outcome }},${{ steps.harness-discovery-install-opencode.outcome }},${{ steps.harness-discovery-opencode.outcome }},${{ steps.harness-discovery-install-vibe.outcome }},${{ steps.harness-discovery-vibe.outcome }}' || failed=1
           if [ "$failed" -ne 0 ]; then
             echo "::error::guards-advisory: member guard(s) failed — see the FAIL rows above"
             exit 1
