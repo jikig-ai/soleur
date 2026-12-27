@@ -13,9 +13,12 @@
  *     and walks its transitive `importClosure`. Zero S5 modules import `server/`, `lib/`,
  *     sibling spike directories, or external packages; only allowlisted `node:` built-ins and
  *     sibling S5 files are permitted (plus `vitest` and `test/approval/source-scan.ts` strictly
- *     inside `*.test.ts`).
+ *     inside `*.test.ts`). Matches sibling quarantine hardening (escaped evasive loaders,
+ *     `closure.unresolved`, `edge.glob` rejection, and `resolved === undefined` fail-closed).
  *   - Anti-vacuity floors (`MIN_PROD_FILES_FLOOR = 50`, `MIN_SPIKE_FILES_FLOOR = 8`) enforced
  *     fail-closed inside the audit helpers.
+ *   - Cached per-file AST inspection (`scan1FileCache` + `scan2FileCache`) keeps total offline
+ *     Vitest duration well under the `< 10 s` CI budget.
  *   - Full 5-row Mutation Matrix (4 RED + 1 non-canonical must-PASS).
  */
 import path from "node:path";
@@ -47,6 +50,7 @@ const MIN_SPIKE_FILES_FLOOR = 8;
 const SPIKE_ALLOWED_RUNTIME_PACKAGES = new Set<string>([
   "node:child_process",
   "node:crypto",
+  "node:dgram",
   "node:dns",
   "node:fs",
   "node:http",
@@ -67,6 +71,14 @@ const IMPORT_META_GLOB_RE =
   /\bimport\b[\s\S]{0,80}\.\s*meta\b[\s\S]{0,80}(?:\.\s*glob(?:Eager)?\b|\[\s*["'`]glob(?:Eager)?["'`])/;
 
 const scan1FileCache = new Map<string, { src: string; problems: string[] }>();
+const scan2FileCache = new Map<
+  string,
+  {
+    readonly src: string;
+    readonly hasEvasive: boolean;
+    readonly edges: ReturnType<typeof moduleEdges>;
+  }
+>();
 const diskContentCache = new Map<string, string | undefined>();
 const memoizedDiskReader: SourceReader = (file) => {
   if (diskContentCache.has(file)) return diskContentCache.get(file);
@@ -161,9 +173,20 @@ function auditFileForSpikeLeak(file: string, src: string): string[] {
   const cached = scan1FileCache.get(file);
   if (cached !== undefined && cached.src === src) return cached.problems;
 
+  // Cheap substring pre-filter avoids regex/escape work across ~3,300 clean files.
+  if (
+    !src.includes("\\") &&
+    !src.includes("s5-netns-egress-spike") &&
+    !src.includes("meta")
+  ) {
+    const empty: string[] = [];
+    scan1FileCache.set(file, { src, problems: empty });
+    return empty;
+  }
+
   const decoded = decodeJsEscapes(src);
   const mentionsSpike = decoded.includes("s5-netns-egress-spike");
-  const mentionsGlob = IMPORT_META_GLOB_RE.test(decoded);
+  const mentionsGlob = decoded.includes("meta") && IMPORT_META_GLOB_RE.test(decoded);
   if (!mentionsSpike && !mentionsGlob) {
     const empty: string[] = [];
     scan1FileCache.set(file, { src, problems: empty });
@@ -195,6 +218,23 @@ function auditFileForSpikeLeak(file: string, src: string): string[] {
 
   scan1FileCache.set(file, { src, problems });
   return problems;
+}
+
+function getScan2Parsed(file: string, src: string): {
+  readonly hasEvasive: boolean;
+  readonly edges: ReturnType<typeof moduleEdges>;
+} {
+  const cached = scan2FileCache.get(file);
+  if (cached !== undefined && cached.src === src) {
+    return cached;
+  }
+  const stripped = stripComments(src, file);
+  const strippedDecoded = decodeJsEscapes(stripped);
+  const hasEvasive = EVASIVE_LOADER_RE.test(strippedDecoded);
+  const edges = moduleEdges(src, file);
+  const entry = { src, hasEvasive, edges };
+  scan2FileCache.set(file, entry);
+  return entry;
 }
 
 function overlayMemoized(files: Record<string, string>): SourceReader {
@@ -252,9 +292,37 @@ function runSpikeHygieneScan(
   const problems: string[] = [];
   let checkedCount = 0;
 
+  // Walk transitive closure across non-test spike files using cached `moduleEdges` (plus
+  // live `importClosure` on the real disk run to verify full parity with source-scan.ts).
   const nonTestRoots = seedSpikeFiles.filter((f) => !f.endsWith(".test.ts"));
-  const closure = importClosure(nonTestRoots, reader, { types: true });
-  const allToAudit = new Set<string>([...seedSpikeFiles, ...closure.files]);
+  const allToAudit = new Set<string>(seedSpikeFiles);
+  if (reader === memoizedDiskReader && !opts.extraSpikeFiles && !opts.spikeFilesOverride) {
+    const closure = importClosure(nonTestRoots, reader, { types: true });
+    for (const u of closure.unresolved) {
+      problems.push(`scan2-unresolved: ${u}`);
+    }
+    for (const f of closure.files) allToAudit.add(f);
+  } else {
+    const queue = [...nonTestRoots];
+    const visited = new Set<string>(nonTestRoots);
+    while (queue.length > 0) {
+      const f = queue.shift();
+      if (!f) continue;
+      const s = reader(f);
+      if (s === undefined) continue;
+      const parsed = getScan2Parsed(f, s);
+      for (const edge of parsed.edges) {
+        if (!edge.spec) continue;
+        const spec = decodeJsEscapes(edge.spec);
+        const resolved = resolveModuleFile(f, spec, reader);
+        if (resolved && !visited.has(resolved)) {
+          visited.add(resolved);
+          allToAudit.add(resolved);
+          queue.push(resolved);
+        }
+      }
+    }
+  }
 
   for (const file of allToAudit) {
     const src = reader(file);
@@ -263,21 +331,25 @@ function runSpikeHygieneScan(
     const isTestFile = file.endsWith(".test.ts");
     const isSelfGuard = file === SELF_GUARD_FILE;
 
-    if (!file.startsWith(SPIKE_PREFIX) && !(isTestFile && file === SOURCE_SCAN_HELPER)) {
+    if (!file.startsWith(SPIKE_PREFIX)) {
       problems.push(`scan2-escaped-closure: ${file}`);
       continue;
     }
 
-    const stripped = stripComments(src, file);
-    if (!isSelfGuard && EVASIVE_LOADER_RE.test(stripped)) {
+    const parsed = getScan2Parsed(file, src);
+    if (!isSelfGuard && parsed.hasEvasive) {
       problems.push(`scan2-evasive-loader: ${file}`);
     }
 
-    for (const edge of moduleEdges(src, file)) {
+    for (const edge of parsed.edges) {
       if (edge.spec === null) {
         if (!isSelfGuard) {
           problems.push(`scan2-computed-import: ${file}`);
         }
+        continue;
+      }
+      if (edge.glob) {
+        problems.push(`scan2-disallowed-glob: ${file} (${edge.spec})`);
         continue;
       }
       const spec = decodeJsEscapes(edge.spec);
@@ -285,16 +357,17 @@ function runSpikeHygieneScan(
       if (isTestFile && SPIKE_TEST_ONLY_PACKAGES.has(spec)) continue;
 
       const resolved = resolveModuleFile(file, spec, reader);
-      if (resolved) {
-        if (resolved.startsWith(SPIKE_PREFIX)) continue;
-        if (isTestFile && resolved === SOURCE_SCAN_HELPER) continue;
-        problems.push(`scan2-forbidden-import: ${file} imports ${spec} -> ${resolved}`);
+      if (resolved === null) {
+        problems.push(`scan2-forbidden-package: ${file} imports ${spec}`);
         continue;
       }
-
-      const norm = normalizeAliasOrRelative(file, spec);
-      if (norm !== null && norm.startsWith(SPIKE_PREFIX)) continue;
-      problems.push(`scan2-forbidden-package-or-unresolved: ${file} imports ${spec}`);
+      if (resolved === undefined) {
+        problems.push(`scan2-unresolved-spec: ${file} imports ${spec}`);
+        continue;
+      }
+      if (resolved.startsWith(SPIKE_PREFIX)) continue;
+      if (isTestFile && resolved === SOURCE_SCAN_HELPER) continue;
+      problems.push(`scan2-forbidden-import: ${file} imports ${spec} -> ${resolved}`);
     }
   }
 
@@ -347,17 +420,51 @@ describe("S5 Guard 1 — Quarantine & Zero-Production-Leakage Boundary Guard", (
     }
   });
 
-  it("Mutation Row 2 (RED): catches non-compliant second spike file importing prod, sibling spike, or evasive loader", () => {
-    const badFiles: Record<string, string> = {
-      [`${SPIKE_PREFIX}__mut_prod.ts`]: `import { resolveByok } from "@/server/byok-resolver"; export const x = resolveByok;`,
-      [`${SPIKE_PREFIX}__mut_sibling.ts`]: `import { RUNSC_PIN } from "../other-spike/runsc-pin"; export const x = RUNSC_PIN;`,
-      [`${SPIKE_PREFIX}__mut_evasive.ts`]: `export const m = process.getBuiltinModule("node:module");`,
-    };
+  it("Mutation Row 2 (RED): catches prod import, resolved sibling spike import, escaped evasive loader, and in-spike glob", () => {
+    const siblingTarget = "test/other-spike/runsc-pin.ts";
+    const cases: readonly {
+      readonly file: string;
+      readonly overlayFiles: Record<string, string>;
+      readonly expectedPrefix: string;
+    }[] = [
+      {
+        file: `${SPIKE_PREFIX}__mut_prod.ts`,
+        overlayFiles: {
+          [`${SPIKE_PREFIX}__mut_prod.ts`]: `import { resolveByok } from "@/server/byok-resolver"; export const x = resolveByok;`,
+        },
+        expectedPrefix: "scan2-",
+      },
+      {
+        file: `${SPIKE_PREFIX}__mut_sibling.ts`,
+        overlayFiles: {
+          [siblingTarget]: `export const RUNSC_PIN = {};`,
+          [`${SPIKE_PREFIX}__mut_sibling.ts`]: `import { RUNSC_PIN } from "../other-spike/runsc-pin"; export const x = RUNSC_PIN;`,
+        },
+        expectedPrefix: "scan2-forbidden-import:",
+      },
+      {
+        file: `${SPIKE_PREFIX}__mut_evasive.ts`,
+        overlayFiles: {
+          [`${SPIKE_PREFIX}__mut_evasive.ts`]: `export const m = (process as unknown as Record<string, (s: string) => unknown>)["getBuiltin\\x4dodule"]("node:module");`,
+        },
+        expectedPrefix: "scan2-evasive-loader:",
+      },
+      {
+        file: `${SPIKE_PREFIX}__mut_glob.ts`,
+        overlayFiles: {
+          [`${SPIKE_PREFIX}__mut_glob.ts`]: `export const g = import.meta.glob("./**/*.ts");`,
+        },
+        expectedPrefix: "scan2-disallowed-glob:",
+      },
+    ];
 
-    for (const [f, code] of Object.entries(badFiles)) {
-      const reader = overlayMemoized({ [f]: code });
-      const res = runSpikeHygieneScan(reader, { extraSpikeFiles: [f] });
-      expect(res.problems.length, `expected RED for ${f}`).toBeGreaterThan(0);
+    for (const c of cases) {
+      const reader = overlayMemoized(c.overlayFiles);
+      const res = runSpikeHygieneScan(reader, { extraSpikeFiles: [c.file] });
+      expect(
+        res.problems.some((p) => p.startsWith(c.expectedPrefix)),
+        `expected ${c.expectedPrefix} for ${c.file}, got ${JSON.stringify(res.problems)}`,
+      ).toBe(true);
     }
   });
 
@@ -375,13 +482,20 @@ describe("S5 Guard 1 — Quarantine & Zero-Production-Leakage Boundary Guard", (
     ).toThrow(/vacuity failure/);
   });
 
-  it("Mutation Row 4 (RED): harness floor & closure traversal fail when unresolved import or higher floor violated", () => {
-    const badClosure = `${SPIKE_PREFIX}__mut_unresolved.ts`;
-    const reader = overlayMemoized({
-      [badClosure]: `import { nope } from "definitely-not-allowed-pkg"; export const y = nope;`,
-    });
-    const res = runSpikeHygieneScan(reader, { extraSpikeFiles: [badClosure] });
-    expect(res.problems.some((p) => p.includes("scan2-forbidden-package-or-unresolved"))).toBe(true);
+  it("Mutation Row 4 (RED): harness floor & closure traversal fail on forbidden package, unresolved relative import, or raised floor", () => {
+    const badPkg = `${SPIKE_PREFIX}__mut_pkg.ts`;
+    const r1 = runSpikeHygieneScan(
+      overlayMemoized({ [badPkg]: `import { nope } from "definitely-not-allowed-pkg"; export const y = nope;` }),
+      { extraSpikeFiles: [badPkg] },
+    );
+    expect(r1.problems.some((p) => p.startsWith("scan2-forbidden-package:"))).toBe(true);
+
+    const badRel = `${SPIKE_PREFIX}__mut_unresolved_rel.ts`;
+    const r2 = runSpikeHygieneScan(
+      overlayMemoized({ [badRel]: `import { nope } from "./does-not-exist"; export const y = nope;` }),
+      { extraSpikeFiles: [badRel] },
+    );
+    expect(r2.problems.some((p) => p.startsWith("scan2-unresolved-spec:"))).toBe(true);
 
     expect(() =>
       runSpikeHygieneScan(memoizedDiskReader, { minSpikeFloorOverride: 999 }),

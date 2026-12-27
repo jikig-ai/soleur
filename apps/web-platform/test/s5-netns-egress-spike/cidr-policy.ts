@@ -5,13 +5,14 @@
  * Strictly quarantined under `apps/web-platform/test/s5-netns-egress-spike/`.
  * Reads `apps/web-platform/infra/egress-deny-cidrs.txt` read-only with reject-whole-file
  * semantics matching `cron-egress-nftables.sh`, while enforcing BOTH IPv4 and IPv6 CIDRs
- * (closing `cron-egress-nftables.sh`'s IPv4-only `table ip filter` gap).
+ * (including `::ffff:0:0/96`, `::ffff:0:0:0/96`, `::/96`, and `64:ff9b::/96`).
  */
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const MODULE_DIR = path.dirname(new URL(import.meta.url).pathname);
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 /** Canonical unmodified deny-CIDR source shared with `cron-egress-nftables.sh` and Squid. */
 export const DEFAULT_DENY_CIDRS_PATH = path.resolve(MODULE_DIR, "../../infra/egress-deny-cidrs.txt");
@@ -118,7 +119,8 @@ function makeMask(bits: number, prefix: number): bigint {
 }
 
 /**
- * Parses `egress-deny-cidrs.txt` with reject-whole-file semantics:
+ * Parses `egress-deny-cidrs.txt` with reject-whole-file semantics matching `cron-egress-nftables.sh`:
+ * - LF-only line endings (CRLF `\r` rejected fail-closed as trailing whitespace).
  * - Comments allowed ONLY on their own lines (`#...`).
  * - Trailing comments or whitespace on CIDR lines throw.
  * - Leading-zero octal IPv4 octets (`010.0.0.0/8`) throw.
@@ -128,12 +130,12 @@ export function parseDenyCidrList(content: string): DenyCidrList {
   const ipv4Cidrs: Ipv4Cidr[] = [];
   const ipv6Cidrs: Ipv6Cidr[] = [];
 
-  const lines = content.split(/\r?\n/);
+  const lines = content.split("\n");
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     if (line === "" || line.startsWith("#")) continue;
     if (/\s/.test(line) || line.includes("#")) {
-      throw new Error(`egress-deny-cidrs.txt line ${i + 1}: whitespace or trailing comment forbidden: "${line}"`);
+      throw new Error(`egress-deny-cidrs.txt line ${i + 1}: whitespace, CR, or trailing comment forbidden: "${line}"`);
     }
     const slashIdx = line.indexOf("/");
     if (slashIdx <= 0 || slashIdx !== line.lastIndexOf("/")) {
@@ -180,9 +182,6 @@ export function parseDenyCidrList(content: string): DenyCidrList {
     return false;
   };
 
-  const IPV4_MAPPED_PREFIX = 0xffffn << 32n;
-  const IPV4_MAPPED_MASK = ((1n << 96n) - 1n) << 32n;
-
   const isDenied = (rawIp: string): boolean => {
     const trimmed = rawIp.trim();
     if (!trimmed) return true; // fail closed
@@ -198,10 +197,11 @@ export function parseDenyCidrList(content: string): DenyCidrList {
     for (const c of ipv6Cidrs) {
       if ((v6 & c.mask) === c.network) return true;
     }
-    // Belt-and-braces: unwrap IPv4-mapped IPv6 (`::ffff:0:0/96`) against IPv4 deny CIDRs too.
-    if ((v6 & IPV4_MAPPED_MASK) === IPV4_MAPPED_PREFIX) {
-      const embeddedV4 = v6 & 0xffffffffn;
-      if (matchesIpv4(embeddedV4)) return true;
+    // Belt-and-braces: deny reserved IPv4-compatible (`::/96`), IPv4-mapped (`::ffff:0:0/96`),
+    // and RFC 2765 SIIT IPv4-translated (`::ffff:0:0:0/96`) prefixes unconditionally / via v4 unwrap.
+    const high96 = v6 >> 32n;
+    if (high96 === 0n || high96 === 0xffffn || high96 === 0xffff0000n) {
+      return true;
     }
     return false;
   };
@@ -304,6 +304,10 @@ export function validateOriginFormTarget(rawTarget: string): RequestTargetValida
   const qIdx = rawTarget.indexOf("?");
   const pathname = qIdx === -1 ? rawTarget : rawTarget.slice(0, qIdx);
   const query = qIdx === -1 ? "" : rawTarget.slice(qIdx + 1);
+
+  if (pathname.includes(";") || pathname.toLowerCase().includes("%3b")) {
+    return { ok: false, reason: "request_target_matrix_param" };
+  }
 
   const segments = pathname.split("/");
   for (const seg of segments) {

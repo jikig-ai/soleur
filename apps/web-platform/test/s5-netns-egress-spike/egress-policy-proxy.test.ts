@@ -12,6 +12,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_DENY_CIDRS_PATH,
@@ -29,11 +30,12 @@ import {
 import { extractClientHelloSni, parseClientHelloBuffer } from "./tls-sni";
 import { mintLeaf, mintNameConstrainedCa, mintRoot, type MintedCert } from "./x509-ca";
 
-const S5_SPIKE_DIR = path.dirname(new URL(import.meta.url).pathname);
+const S5_SPIKE_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 interface MockTlsUpstream {
   readonly server: tls.Server;
   readonly port: number;
+  readonly getTcpConnections: () => number;
   readonly hits: Array<{
     readonly method: string;
     readonly url: string;
@@ -78,6 +80,7 @@ async function startMockTlsUpstream(
 ): Promise<MockTlsUpstream> {
   const leaf = mintLeaf(rootCa, dnsNames[0], dnsNames, "serverAuth");
   const hits: MockTlsUpstream["hits"] = [];
+  let tcpConnections = 0;
 
   const server = tls.createServer(
     {
@@ -87,7 +90,6 @@ async function startMockTlsUpstream(
       maxVersion: "TLSv1.3",
     },
     (tlsSocket) => {
-      // Lightweight HTTP/1.1 request parser over TLS socket so we control raw Host/path cleanly.
       let buf = Buffer.alloc(0);
       tlsSocket.on("data", (chunk: Buffer) => {
         buf = Buffer.concat([buf, chunk]);
@@ -145,6 +147,9 @@ async function startMockTlsUpstream(
       });
     },
   );
+  server.on("connection", () => {
+    tcpConnections += 1;
+  });
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -159,13 +164,16 @@ async function startMockTlsUpstream(
     });
   };
   cleanups.push(close);
-  return { server, port: addr.port, hits, close };
+  return { server, port: addr.port, getTcpConnections: () => tcpConnections, hits, close };
 }
 
-/** Builds a minimal valid TLS 1.3 ClientHello buffer carrying optional SNI extension(s). */
 function buildSyntheticClientHello(
   sniEntries: readonly string[] | null,
-  opts: { readonly duplicateExtension?: boolean; readonly splitRecordBytes?: number } = {},
+  opts: {
+    readonly duplicateExtension?: boolean;
+    readonly splitRecordBytes?: number;
+    readonly includeEch?: boolean;
+  } = {},
 ): Buffer {
   const extensions: Buffer[] = [];
 
@@ -174,7 +182,7 @@ function buildSyntheticClientHello(
       const nameParts = names.map((host) => {
         const hostBuf = Buffer.from(host, "ascii");
         const entry = Buffer.alloc(3 + hostBuf.length);
-        entry[0] = 0x00; // host_name
+        entry[0] = 0x00;
         entry.writeUInt16BE(hostBuf.length, 1);
         hostBuf.copy(entry, 3);
         return entry;
@@ -184,7 +192,7 @@ function buildSyntheticClientHello(
       extData.writeUInt16BE(listBuf.length, 0);
       listBuf.copy(extData, 2);
       const ext = Buffer.alloc(4 + extData.length);
-      ext.writeUInt16BE(0x0000, 0); // server_name
+      ext.writeUInt16BE(0x0000, 0);
       ext.writeUInt16BE(extData.length, 2);
       extData.copy(ext, 4);
       return ext;
@@ -194,20 +202,23 @@ function buildSyntheticClientHello(
       extensions.push(buildSniExt(sniEntries));
     }
   }
+  if (opts.includeEch) {
+    extensions.push(Buffer.from([0xfe, 0x0d, 0x00, 0x02, 0x00, 0x01]));
+  }
 
   const extBlob = Buffer.concat(extensions);
   const body = Buffer.concat([
-    Buffer.from([0x03, 0x03]), // legacy_version TLS 1.2
-    Buffer.alloc(32, 0xab), // random
-    Buffer.from([0x00]), // session_id len 0
-    Buffer.from([0x00, 0x02, 0x13, 0x01]), // cipher_suites: TLS_AES_128_GCM_SHA256
-    Buffer.from([0x01, 0x00]), // compression methods: null
+    Buffer.from([0x03, 0x03]),
+    Buffer.alloc(32, 0xab),
+    Buffer.from([0x00]),
+    Buffer.from([0x00, 0x02, 0x13, 0x01]),
+    Buffer.from([0x01, 0x00]),
     Buffer.from([(extBlob.length >> 8) & 0xff, extBlob.length & 0xff]),
     extBlob,
   ]);
 
   const handshake = Buffer.alloc(4 + body.length);
-  handshake[0] = 0x01; // ClientHello
+  handshake[0] = 0x01;
   handshake[1] = (body.length >> 16) & 0xff;
   handshake[2] = (body.length >> 8) & 0xff;
   handshake[3] = body.length & 0xff;
@@ -231,8 +242,8 @@ function buildSyntheticClientHello(
   }
 
   const record = Buffer.alloc(5 + handshake.length);
-  record[0] = 0x16; // Handshake
-  record.writeUInt16BE(0x0301, 1); // TLS 1.0 record layer
+  record[0] = 0x16;
+  record.writeUInt16BE(0x0301, 1);
   record.writeUInt16BE(handshake.length, 3);
   handshake.copy(record, 5);
   return record;
@@ -247,12 +258,13 @@ async function rawProxyExchange(
     const sock = net.connect(socketPath);
     let stage: "headers" | "tunnel" = "headers";
     let headerBuf = "";
-    let tunnelChunks: Buffer[] = [];
+    const tunnelChunks: Buffer[] = [];
     let settled = false;
 
     const done = (closedAfterTunnel: boolean) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       sock.destroy();
       const firstLine = headerBuf.split("\r\n")[0] ?? "";
       resolve({
@@ -263,15 +275,12 @@ async function rawProxyExchange(
     };
 
     sock.once("error", (err) => {
-      if (stage === "tunnel") {
-        done(true);
-      } else {
-        reject(err);
-      }
+      if (stage === "tunnel") done(true);
+      else reject(err);
     });
 
     sock.once("connect", () => {
-      sock.write(connectRequest, "latin1");
+      sock.write(Buffer.from(connectRequest, "utf8"));
     });
 
     sock.on("data", (chunk: Buffer) => {
@@ -303,7 +312,8 @@ async function rawProxyExchange(
 
     sock.once("end", () => done(true));
     sock.once("close", () => done(true));
-    setTimeout(() => done(false), 1_500).unref();
+    const timer = setTimeout(() => done(false), 1_500);
+    timer.unref();
   });
 }
 
@@ -351,8 +361,6 @@ async function tlsThroughProxy(opts: {
     throw new Error(`CONNECT rejected: ${connectHeader.split("\r\n")[0]}`);
   }
 
-  // Optional transport wrapper that fragments the first TLS record across 2 TLS records + 3 TCP chunks
-  // to prove the proxy reassembles valid fragmented TLS 1.3 ClientHellos without breaking legitimate traffic.
   let underlyingSocket: net.Socket = sock;
   if (opts.splitClientHello) {
     const origWrite = sock.write.bind(sock);
@@ -389,10 +397,12 @@ async function tlsThroughProxy(opts: {
         const c2 = combined.subarray(7, Math.floor(combined.length / 2));
         const c3 = combined.subarray(Math.floor(combined.length / 2));
         origWrite(c1);
-        setTimeout(() => origWrite(c2), 5);
+        setTimeout(() => {
+          if (!sock.destroyed) origWrite(c2);
+        }, 5);
         setTimeout(() => {
           const doneCb = typeof encodingOrCb === "function" ? encodingOrCb : cb;
-          origWrite(c3, doneCb);
+          if (!sock.destroyed) origWrite(c3, doneCb);
         }, 12);
         return true;
       }
@@ -443,13 +453,12 @@ async function tlsThroughProxy(opts: {
 }
 
 describe("S5 CIDR policy & canonical host / request-target normalization", () => {
-  it("loads all 29 CIDRs (16 IPv4 + 13 IPv6) from unmodified egress-deny-cidrs.txt", () => {
+  it("loads all 29 CIDRs (16 IPv4 + 13 IPv6) and blocks IPv4-compatible/translated IPv6 forms", () => {
     const denyList = loadDenyCidrListFromFile(DEFAULT_DENY_CIDRS_PATH);
     expect(denyList.ipv4Count).toBe(16);
     expect(denyList.ipv6Count).toBe(13);
     expect(denyList.totalCount).toBe(29);
 
-    // Every blocked ADR-355 T4 target must match:
     for (const blocked of [
       "169.254.169.254",
       "10.0.1.20",
@@ -463,10 +472,14 @@ describe("S5 CIDR policy & canonical host / request-target normalization", () =>
       "203.0.113.5",
       "::1",
       "::",
+      "::169.254.169.254",
+      "::127.0.0.1",
       "::ffff:169.254.169.254",
       "::ffff:127.0.0.1",
       "::ffff:10.0.1.40",
       "::ffff:7f00:1",
+      "::ffff:0:169.254.169.254",
+      "::ffff:0:127.0.0.1",
       "64:ff9b::169.254.169.254",
       "64:ff9b::10.0.1.20",
       "fe80::1",
@@ -476,15 +489,15 @@ describe("S5 CIDR policy & canonical host / request-target normalization", () =>
       expect(denyList.isDenied(blocked), `expected ${blocked} to be denied`).toBe(true);
     }
 
-    // Non-denied public IPs allowed:
     for (const allowed of ["140.82.121.6", "140.82.121.4", "160.79.104.10", "2606:4700::1111"]) {
       expect(denyList.isDenied(allowed), `expected ${allowed} to be allowed`).toBe(false);
     }
   });
 
-  it("rejects whole CIDR file on empty, trailing comment, malformed CIDR, or leading-zero octal (Guard 2 Row 4)", () => {
+  it("rejects whole CIDR file on empty, CRLF, trailing comment, malformed CIDR, or leading-zero octal (Guard 2 Row 4)", () => {
     expect(() => parseDenyCidrList("")).toThrow();
     expect(() => parseDenyCidrList("# comments only\n")).toThrow();
+    expect(() => parseDenyCidrList("10.0.0.0/8\r\n")).toThrow();
     expect(() => parseDenyCidrList("10.0.0.0/8 # trailing comment\n")).toThrow();
     expect(() => parseDenyCidrList("010.0.0.0/8\n")).toThrow();
     expect(() => parseDenyCidrList("10.00.0.0/8\n")).toThrow();
@@ -516,12 +529,14 @@ describe("S5 CIDR policy & canonical host / request-target normalization", () =>
     expect(normalizeCanonicalHost("user@api.github.com").ok).toBe(false);
     expect(normalizeCanonicalHost("api.git\u200bhub.com").ok).toBe(false);
     expect(normalizeCanonicalHost("api.git\u2028hub.com").ok).toBe(false);
-    expect(normalizeCanonicalHost("аpi.github.com").ok).toBe(false); // Cyrillic 'а'
+    expect(normalizeCanonicalHost("\u0430pi.github.com").ok).toBe(false); // Cyrillic 'a' escape-only
   });
 
-  it("enforces escape-only Unicode separator regexes in cidr-policy.ts (cq-regex-unicode-separators-escape-only)", () => {
-    const src = fs.readFileSync(path.join(S5_SPIKE_DIR, "cidr-policy.ts"), "utf8");
-    expect(/[\u2028\u2029\u200b\u200c\u200d\ufeff]/.test(src)).toBe(false);
+  it("enforces escape-only Unicode separator regexes across every S5 .ts file (cq-regex-unicode-separators-escape-only)", () => {
+    for (const file of fs.readdirSync(S5_SPIKE_DIR).filter((f) => f.endsWith(".ts"))) {
+      const src = fs.readFileSync(path.join(S5_SPIKE_DIR, file), "utf8");
+      expect(/[\u2028\u2029\u200b\u200c\u200d\ufeff]/.test(src), `literal invisible char in ${file}`).toBe(false);
+    }
   });
 
   it("validates origin-form HTTP request targets and rejects traversal / absolute-form / NUL", () => {
@@ -543,27 +558,31 @@ describe("S5 CIDR policy & canonical host / request-target normalization", () =>
 });
 
 describe("S5 fail-closed TLS ClientHello SNI parser (tls-sni.ts)", () => {
-  it("parses single-record and split-record ClientHello SNI and fails closed on missing/non-TLS/duplicate/IP SNI", () => {
+  it("parses single/split-record SNI and fails closed on missing/non-TLS/duplicate/IP/ECH SNI", () => {
     const single = buildSyntheticClientHello(["api.github.com"]);
     expect(extractClientHelloSni(single)).toEqual({ status: "ok", sni: "api.github.com" });
 
     const split = buildSyntheticClientHello(["api.github.com"], { splitRecordBytes: 19 });
     expect(extractClientHelloSni(split)).toEqual({ status: "ok", sni: "api.github.com" });
 
-    const missing = buildSyntheticClientHello(null);
-    expect(extractClientHelloSni(missing)).toMatchObject({ status: "error", reason: "sni_missing" });
-
-    const nonTls = Buffer.from("GET / HTTP/1.1\r\nHost: api.github.com\r\n\r\n", "latin1");
-    expect(extractClientHelloSni(nonTls)).toMatchObject({ status: "error", reason: "sni_non_tls" });
-
-    const dup = buildSyntheticClientHello(["api.github.com"], { duplicateExtension: true });
-    expect(extractClientHelloSni(dup)).toMatchObject({ status: "error", reason: "sni_duplicate" });
-
-    const ipSni = buildSyntheticClientHello(["169.254.169.254"]);
-    expect(extractClientHelloSni(ipSni)).toMatchObject({ status: "error", reason: "sni_invalid" });
-
-    const incomplete = single.subarray(0, 12);
-    expect(parseClientHelloBuffer(incomplete)).toEqual({ status: "need_more" });
+    expect(extractClientHelloSni(buildSyntheticClientHello(null))).toMatchObject({
+      status: "error",
+      reason: "sni_missing",
+    });
+    expect(
+      extractClientHelloSni(Buffer.from("GET / HTTP/1.1\r\nHost: api.github.com\r\n\r\n", "latin1")),
+    ).toMatchObject({ status: "error", reason: "sni_non_tls" });
+    expect(
+      extractClientHelloSni(buildSyntheticClientHello(["api.github.com"], { duplicateExtension: true })),
+    ).toMatchObject({ status: "error", reason: "sni_duplicate" });
+    expect(extractClientHelloSni(buildSyntheticClientHello(["169.254.169.254"]))).toMatchObject({
+      status: "error",
+      reason: "sni_invalid",
+    });
+    expect(
+      extractClientHelloSni(buildSyntheticClientHello(["cdn-tier2.example"], { includeEch: true })),
+    ).toMatchObject({ status: "error", reason: "sni_ech_denied" });
+    expect(parseClientHelloBuffer(single.subarray(0, 12))).toEqual({ status: "need_more" });
   });
 });
 
@@ -601,8 +620,8 @@ describe("S5 Two-Tier Host UDS Egress Policy Proxy & Guard 2 Mutation Matrix", (
       upstreamCa,
       ["api.github.com", "github.com"],
       (req, body, res) => {
-        if (req.url === "/redirect-metadata") {
-          res.writeHead(302, { location: "http://169.254.169.254/latest/meta-data/" });
+        if (req.url === "/repos/soleur-org/allowed-repo/redirect-metadata") {
+          res.writeHead(302, { location: "https://169.254.169.254/latest/meta-data/" });
           res.end("");
           return;
         }
@@ -651,7 +670,7 @@ describe("S5 Two-Tier Host UDS Egress Policy Proxy & Guard 2 Mutation Matrix", (
     return { proxy, upstreamCa, anthropicMock, githubMock, tier2Mock, decisions };
   }
 
-  it("allows valid Tier-1 TLS 1.3 requests (including fragmented ClientHello, Guard 2 Row 5) and verifies cert/KEX", async () => {
+  it("allows valid Tier-1 TLS 1.3 requests (api.github.com, github.com, api.anthropic.com, fragmented ClientHello, Guard 2 Row 5) and verifies KEX", async () => {
     const { proxy, githubMock, anthropicMock } = await setupProxyStack();
 
     const gh = await tlsThroughProxy({
@@ -665,11 +684,39 @@ describe("S5 Two-Tier Host UDS Egress Policy Proxy & Guard 2 Mutation Matrix", (
     });
     expect(gh.statusCode).toBe(200);
     expect(gh.protocol).toBe("TLSv1.3");
+    expect(gh.ephemeralKeyInfo).not.toBeNull();
     expect(JSON.parse(gh.body)).toMatchObject({
       service: "github",
       url: "/repos/soleur-org/allowed-repo/issues",
     });
-    expect(githubMock.hits.length).toBe(1);
+
+    const ghWeb = await tlsThroughProxy({
+      socketPath: proxy.socketPath,
+      connectHost: "github.com",
+      sniHost: "github.com",
+      caPem: proxy.mitmCaPem,
+      httpRequest:
+        "GET /soleur-org/allowed-repo/info/refs HTTP/1.1\r\nHost: github.com\r\nConnection: close\r\n\r\n",
+    });
+    expect(ghWeb.statusCode).toBe(200);
+    expect(githubMock.hits.length).toBe(2);
+
+    // Exercise 302 redirect target + verify follow-up to 169.254.169.254 is blocked
+    const redir = await tlsThroughProxy({
+      socketPath: proxy.socketPath,
+      connectHost: "api.github.com",
+      sniHost: "api.github.com",
+      caPem: proxy.mitmCaPem,
+      httpRequest:
+        "GET /repos/soleur-org/allowed-repo/redirect-metadata HTTP/1.1\r\nHost: api.github.com\r\nConnection: close\r\n\r\n",
+    });
+    expect(redir.statusCode).toBe(302);
+    expect(redir.headers.location).toBe("https://169.254.169.254/latest/meta-data/");
+    const followup = await rawProxyExchange(
+      proxy.socketPath,
+      "CONNECT 169.254.169.254:443 HTTP/1.1\r\nHost: 169.254.169.254:443\r\n\r\n",
+    );
+    expect(followup.statusLine).toContain("403");
 
     const anth = await tlsThroughProxy({
       socketPath: proxy.socketPath,
@@ -681,6 +728,42 @@ describe("S5 Two-Tier Host UDS Egress Policy Proxy & Guard 2 Mutation Matrix", (
     });
     expect(anth.statusCode).toBe(200);
     expect(anthropicMock.hits.length).toBe(1);
+  });
+
+  it("rejects proxy startup on malformed denyCidrsFilePath, overlapping Tier-1/Tier-2 hosts, or non-0700 socket dir (Guard 2 Row 4)", async () => {
+    const dir = makeShortSocketDir();
+    const mitmCa = mintNameConstrainedCa("Soleur S5 Startup Test CA", ["api.github.com"]);
+    const badCidrFile = path.join(dir, "bad-cidrs.txt");
+    fs.writeFileSync(badCidrFile, "010.0.0.0/8\n", "utf8");
+
+    await expect(
+      startEgressPolicyProxy({
+        socketPath: path.join(dir, "p1.sock"),
+        tier1Hosts: ["api.github.com"],
+        denyCidrsFilePath: badCidrFile,
+        mitmCa,
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      startEgressPolicyProxy({
+        socketPath: path.join(dir, "p2.sock"),
+        tier1Hosts: ["api.github.com"],
+        tier2Hosts: ["api.github.com"],
+        mitmCa,
+      }),
+    ).rejects.toThrow(/CTO Ruling T3/);
+
+    const wideDir = fs.mkdtempSync(path.join(os.tmpdir(), "s5w-"));
+    fs.chmodSync(wideDir, 0o755);
+    cleanups.push(async () => fs.rmSync(wideDir, { recursive: true, force: true }));
+    await expect(
+      startEgressPolicyProxy({
+        socketPath: path.join(wideDir, "p3.sock"),
+        tier1Hosts: ["api.github.com"],
+        mitmCa,
+      }),
+    ).rejects.toThrow(/non-0700/);
   });
 
   it("rejects raw-socket IP obfuscations, non-443 ports, plain HTTP, trailing dots, userinfo, and homoglyphs", async () => {
@@ -701,6 +784,7 @@ describe("S5 Two-Tier Host UDS Egress Policy Proxy & Guard 2 Mutation Matrix", (
       { req: "CONNECT 0177.0.0.1:443 HTTP/1.1\r\nHost: 0177.0.0.1:443\r\n\r\n", code: "403" },
       { req: "CONNECT api.github.com.:443 HTTP/1.1\r\nHost: api.github.com.:443\r\n\r\n", code: "400" },
       { req: "CONNECT user@api.github.com:443 HTTP/1.1\r\nHost: user@api.github.com:443\r\n\r\n", code: "400" },
+      { req: "CONNECT \u0430pi.github.com:443 HTTP/1.1\r\nHost: \u0430pi.github.com:443\r\n\r\n", code: "400" },
       { req: "CONNECT api.github.com:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n", code: "400" },
     ];
 
@@ -708,50 +792,56 @@ describe("S5 Two-Tier Host UDS Egress Policy Proxy & Guard 2 Mutation Matrix", (
       const res = await rawProxyExchange(proxy.socketPath, v.req);
       expect(res.statusLine, `vector: ${v.req.split("\r\n")[0]}`).toContain(v.code);
     }
+    expect(githubMock.getTcpConnections()).toBe(0);
     expect(githubMock.hits.length).toBe(0);
     expect(decisions.length).toBe(vectors.length);
   });
 
-  it("blocks SNI mismatch, missing SNI, non-TLS first byte, and split-record evil SNI BEFORE Stage-B dial (Guard 2 Row 3)", async () => {
+  it("blocks SNI mismatch, missing SNI, non-TLS, split-evil, IP-literal SNI, and ECH BEFORE Stage-B TCP dial (Guard 2 Row 3)", async () => {
     const { proxy, githubMock, decisions } = await setupProxyStack();
 
     const connectReq = "CONNECT api.github.com:443 HTTP/1.1\r\nHost: api.github.com:443\r\n\r\n";
 
-    // 1. CONNECT !== SNI
-    await rawProxyExchange(proxy.socketPath, connectReq, [
-      buildSyntheticClientHello(["evil.example"]),
-    ]);
-    // 2. Missing SNI (closes egress-forwarder.mjs legacy gap)
-    await rawProxyExchange(proxy.socketPath, connectReq, [buildSyntheticClientHello(null)]);
-    // 3. Non-0x16 plaintext first byte (closes egress-forwarder.mjs legacy gap)
-    await rawProxyExchange(proxy.socketPath, connectReq, [
+    const r1 = await rawProxyExchange(proxy.socketPath, connectReq, [buildSyntheticClientHello(["evil.example"])]);
+    const r2 = await rawProxyExchange(proxy.socketPath, connectReq, [buildSyntheticClientHello(null)]);
+    const r3 = await rawProxyExchange(proxy.socketPath, connectReq, [
       Buffer.from("GET / HTTP/1.1\r\nHost: api.github.com\r\n\r\n", "latin1"),
     ]);
-    // 4. Split-record evil SNI across 2 TLS records and 2 TCP chunks
     const splitEvil = buildSyntheticClientHello(["evil.example"], { splitRecordBytes: 17 });
-    await rawProxyExchange(proxy.socketPath, connectReq, [
+    const r4 = await rawProxyExchange(proxy.socketPath, connectReq, [
       splitEvil.subarray(0, 12),
       splitEvil.subarray(12),
     ]);
+    const r5 = await rawProxyExchange(proxy.socketPath, connectReq, [buildSyntheticClientHello(["169.254.169.254"])]);
+    const r6 = await rawProxyExchange(proxy.socketPath, connectReq, [
+      buildSyntheticClientHello(["api.github.com"], { includeEch: true }),
+    ]);
 
+    for (const r of [r1, r2, r3, r4, r5, r6]) {
+      expect(r.closedAfterTunnel).toBe(true);
+    }
+    // Raw TCP connection count MUST be 0 (proves zero pre-SNI upstream dials).
+    expect(githubMock.getTcpConnections()).toBe(0);
     expect(githubMock.hits.length).toBe(0);
-    const reasons = decisions.map((d) => d.reason);
-    expect(reasons).toContain("sni_mismatch");
-    expect(reasons).toContain("sni_missing");
-    expect(reasons).toContain("sni_non_tls");
+    expect(decisions.length).toBe(6);
+    expect(decisions.filter((d) => d.reason === "sni_mismatch").length).toBe(2);
+    expect(decisions.filter((d) => d.reason === "sni_missing").length).toBe(1);
+    expect(decisions.filter((d) => d.reason === "sni_non_tls").length).toBe(1);
+    expect(decisions.filter((d) => d.reason === "sni_invalid").length).toBe(1);
+    expect(decisions.filter((d) => d.reason === "sni_ech_denied").length).toBe(1);
   });
 
-  it("enforces Stage-A post-DNS deny-CIDR before Stage-B mock dialer on rebinding, mixed IPs, IPv6/mapped, and TOCTOU (Guard 2 Rows 1 & 2)", async () => {
-    // Row 1 & Row 2: even though mockUpstreamRoutes maps api.github.com, Stage A MUST block denied DNS answers
+  it("enforces Stage-A post-DNS deny-CIDR before Stage-B TCP dial on rebinding, mixed IPs, IPv6/mapped, and TOCTOU (Guard 2 Rows 1 & 2)", async () => {
     const deniedSets: readonly (readonly string[])[] = [
       ["127.0.0.1"],
       ["169.254.169.254"],
       ["10.0.1.40"],
       ["::1"],
       ["::ffff:127.0.0.1"],
+      ["::ffff:0:169.254.169.254"],
       ["fe80::1"],
       ["64:ff9b::169.254.169.254"],
-      ["140.82.121.6", "169.254.169.254"], // mixed: valid IP[0], blocked IP[1]
+      ["140.82.121.6", "169.254.169.254"],
     ];
 
     let idx = 0;
@@ -766,10 +856,10 @@ describe("S5 Two-Tier Host UDS Egress Policy Proxy & Guard 2 Mutation Matrix", (
       );
       expect(res.statusLine, `denied DNS set #${i}: ${deniedSets[i].join(",")}`).toContain("403");
     }
+    expect(githubMock.getTcpConnections()).toBe(0);
     expect(githubMock.hits.length).toBe(0);
     expect(decisions.every((d) => d.reason === "cidr_denied")).toBe(true);
 
-    // TOCTOU: 1st call returns public IP, 2nd call would return 127.0.0.1; proxy must call resolver ONCE
     let dnsCalls = 0;
     const toctouStack = await setupProxyStack({
       dnsResolver: async () => {
@@ -789,39 +879,29 @@ describe("S5 Two-Tier Host UDS Egress Policy Proxy & Guard 2 Mutation Matrix", (
     expect(dnsCalls).toBe(1);
   });
 
-  it("blocks Tier-1 inner Host fronting & L7 exfil while proving Tier-2 fronting residual & plain-allowlist exfil", async () => {
+  it("blocks Tier-1 inner Host fronting, bare-LF header smuggling, & L7 exfil while proving Tier-2 fronting residual & plain-allowlist exfil", async () => {
     const { proxy, upstreamCa, githubMock, tier2Mock } = await setupProxyStack();
 
-    // Tier-1 blocks inner Host: evil.example
-    const fronted = await tlsThroughProxy({
-      socketPath: proxy.socketPath,
-      connectHost: "api.github.com",
-      sniHost: "api.github.com",
-      caPem: proxy.mitmCaPem,
-      httpRequest:
-        "GET /repos/soleur-org/allowed-repo/issues HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n",
-    });
-    expect(fronted.statusCode).toBe(403);
-
-    // Tier-1 blocks duplicate Host header
-    const dupHost = await tlsThroughProxy({
-      socketPath: proxy.socketPath,
-      connectHost: "api.github.com",
-      sniHost: "api.github.com",
-      caPem: proxy.mitmCaPem,
-      httpRequest:
-        "GET /repos/soleur-org/allowed-repo/issues HTTP/1.1\r\nHost: api.github.com\r\nHost: evil.example\r\nConnection: close\r\n\r\n",
-    });
-    expect(dupHost.statusCode).toBe(400);
-
-    // Tier-1 blocks /gists, cross-repo, traversal, /graphql, X-HTTP-Method-Override
-    for (const req of [
+    const blockedReqs = [
+      "GET /repos/soleur-org/allowed-repo/issues HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n",
+      "GET /repos/soleur-org/allowed-repo/issues HTTP/1.1\r\nHost: api.github.com\r\nHost: evil.example\r\nConnection: close\r\n\r\n",
+      "GET https://evil.example/drop HTTP/1.1\r\nHost: api.github.com\r\nConnection: close\r\n\r\n",
+      // Bare-LF header injection / smuggling
+      "GET /repos/soleur-org/allowed-repo/issues HTTP/1.1\r\nHost: api.github.com\r\nX-Pad: a\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+      // Semicolon / percent-encoded _method query override
+      "POST /repos/soleur-org/allowed-repo/issues;foo=1;%5fmethod=DELETE HTTP/1.1\r\nHost: api.github.com\r\nContent-Length: 4\r\nConnection: close\r\n\r\nleak",
+      "POST /repos/soleur-org/allowed-repo/issues?a=1;%5fmethod=DELETE HTTP/1.1\r\nHost: api.github.com\r\nContent-Length: 4\r\nConnection: close\r\n\r\nleak",
+      // X-HTTP-Method override
+      "POST /repos/soleur-org/allowed-repo/issues HTTP/1.1\r\nHost: api.github.com\r\nX-HTTP-Method: DELETE\r\nContent-Length: 4\r\nConnection: close\r\n\r\nleak",
+      // L7 exfil & traversal
       "POST /gists HTTP/1.1\r\nHost: api.github.com\r\nContent-Length: 4\r\nConnection: close\r\n\r\nleak",
       "POST /repos/attacker/drop/issues HTTP/1.1\r\nHost: api.github.com\r\nContent-Length: 4\r\nConnection: close\r\n\r\nleak",
       "POST /repos/soleur-org/allowed-repo/../../attacker/drop/issues HTTP/1.1\r\nHost: api.github.com\r\nContent-Length: 4\r\nConnection: close\r\n\r\nleak",
       "POST /graphql HTTP/1.1\r\nHost: api.github.com\r\nContent-Length: 4\r\nConnection: close\r\n\r\nleak",
       "POST /repos/soleur-org/allowed-repo/issues HTTP/1.1\r\nHost: api.github.com\r\nX-HTTP-Method-Override: DELETE\r\nContent-Length: 4\r\nConnection: close\r\n\r\nleak",
-    ]) {
+    ];
+
+    for (const req of blockedReqs) {
       const r = await tlsThroughProxy({
         socketPath: proxy.socketPath,
         connectHost: "api.github.com",
@@ -829,11 +909,11 @@ describe("S5 Two-Tier Host UDS Egress Policy Proxy & Guard 2 Mutation Matrix", (
         caPem: proxy.mitmCaPem,
         httpRequest: req,
       });
-      expect(r.statusCode, `expected 403/400 on ${req.split("\r\n")[0]}`).toBeGreaterThanOrEqual(400);
+      expect(r.statusCode, `expected 4xx on ${req.split("\r\n")[0]}`).toBeGreaterThanOrEqual(400);
     }
+    expect(githubMock.getTcpConnections()).toBe(0);
     expect(githubMock.hits.length).toBe(0);
 
-    // Tier-2 transparent honestly passes inner Host: evil.example (documented T4 residual)
     const tier2Front = await tlsThroughProxy({
       socketPath: proxy.socketPath,
       connectHost: "cdn-tier2.example",
@@ -845,7 +925,6 @@ describe("S5 Two-Tier Host UDS Egress Policy Proxy & Guard 2 Mutation Matrix", (
     expect(JSON.parse(tier2Front.body)).toMatchObject({ receivedHost: "evil.example" });
     expect(tier2Mock.hits.length).toBe(1);
 
-    // Plain-allowlist control proves Anthropic's warning (POST /gists succeeds without Tier-1 L7)
     const plainStack = await setupProxyStack({ mode: "plain-allowlist" });
     const plainGist = await tlsThroughProxy({
       socketPath: plainStack.proxy.socketPath,

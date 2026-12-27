@@ -9,8 +9,10 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { verifyInstalledRunscBinary } from "./runsc-pin";
 
 export const TMPFS_MAGIC = 0x01021994;
 export const RAMFS_MAGIC = 0x858458f6;
@@ -18,6 +20,7 @@ export const EXT4_SUPER_MAGIC = 0xef53;
 export const BTRFS_SUPER_MAGIC = 0x9123683e;
 export const XFS_SUPER_MAGIC = 0x58465342;
 
+const MAX_CAPTURED_OUTPUT_BYTES = 4 * 1024 * 1024;
 const RAM_BACKED_FS_MAGICS = new Set<number>([TMPFS_MAGIC, RAMFS_MAGIC]);
 const KNOWN_FS_NAMES: Readonly<Record<number, string>> = {
   [TMPFS_MAGIC]: "tmpfs",
@@ -120,6 +123,22 @@ function isBindMount(mount: OciMount): boolean {
   return mount.type === "bind" || opts.includes("bind") || opts.includes("rbind");
 }
 
+function assertNoDeviceNodesInTree(dirPath: string): void {
+  const stack = [dirPath];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (!cur) continue;
+    for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
+      const full = path.join(cur, ent.name);
+      const st = fs.lstatSync(full);
+      if (st.isCharacterDevice() || st.isBlockDevice()) {
+        throw new DeviceNodeRejectedError(`device node present in rootfs tree: ${full}`);
+      }
+      if (st.isDirectory()) stack.push(full);
+    }
+  }
+}
+
 /**
  * Pure structural validator ensuring an S5 OCI config carries zero device nodes,
  * never exposes `/dev/cuse` or host `/dev/*`, enforces `nodev` on non-`/dev` mounts,
@@ -157,8 +176,11 @@ export function validateOciConfigNoDevices(config: OciConfig): void {
     if (m.destination === "/dev/cuse" || m.source === "/dev/cuse") {
       throw new DeviceNodeRejectedError("/dev/cuse is forbidden");
     }
-    if (bind && (m.source === "/" || m.source === "/dev" || m.source.startsWith("/dev/"))) {
-      throw new DeviceNodeRejectedError(`host / or /dev bind source forbidden: ${m.source}`);
+    if (m.source === "/dev" || m.source.startsWith("/dev/")) {
+      throw new DeviceNodeRejectedError(`host /dev mount source forbidden: ${m.source}`);
+    }
+    if (bind && m.source === "/") {
+      throw new DeviceNodeRejectedError(`host / bind source forbidden: ${m.source}`);
     }
     if ((m.destination === "/dev" || m.destination.startsWith("/dev/")) && bind) {
       throw new DeviceNodeRejectedError(`bind mount under /dev forbidden: ${m.destination}`);
@@ -183,7 +205,8 @@ export interface SandboxNetworkSpec {
 
 /**
  * Reusable S5/S6/S7 network-isolation spec builder enforcing `< 100`-byte UDS path budget
- * (`SUN_LEN = 108`) and single-UDS zero-network flags on both `runsc` and `bwrap`.
+ * (`SUN_LEN = 108`) on both host and container socket paths, and single-UDS zero-network flags
+ * consumed directly by `runInRunscEgressSandbox` and `runInBwrapEgressSandbox`.
  */
 export function buildSandboxNetworkSpec(opts: {
   readonly substrate: SandboxSubstrate;
@@ -195,6 +218,11 @@ export function buildSandboxNetworkSpec(opts: {
   if (Buffer.byteLength(opts.hostProxySocketPath, "utf8") >= 100) {
     throw new Error(
       `hostProxySocketPath exceeds safe < 100 byte limit (SUN_LEN=108): ${opts.hostProxySocketPath}`,
+    );
+  }
+  if (Buffer.byteLength(containerProxySocketPath, "utf8") >= 100) {
+    throw new Error(
+      `containerProxySocketPath exceeds safe < 100 byte limit (SUN_LEN=108): ${containerProxySocketPath}`,
     );
   }
   if (opts.substrate === "runsc") {
@@ -219,13 +247,14 @@ export function buildSandboxNetworkSpec(opts: {
     hostProxySocketPath: opts.hostProxySocketPath,
     containerProxySocketPath,
     flags: [
-      "--unshare-net",
+      ...(useUnshare ? [] : ["--unshare-net"]),
       "--unshare-pid",
       "--unshare-ipc",
       "--die-with-parent",
       "--cap-drop",
       "ALL",
-      "--ro-bind",
+      "--new-session",
+      "--bind",
       opts.hostProxySocketPath,
       containerProxySocketPath,
     ],
@@ -239,9 +268,9 @@ export interface BuildS5OciConfigOptions {
   readonly hostProxySocketPath: string;
   readonly containerProxySocketPath?: string;
   readonly caBundleHostPath?: string;
+  readonly probeAssetsHostDir?: string;
   readonly env?: readonly string[];
   readonly extraReadOnlyBinds?: readonly string[];
-  readonly extraReadOnlyMappedBinds?: readonly { readonly source: string; readonly destination: string }[];
   readonly statfsTypeReader?: StatfsTypeReader;
   readonly existingHostPathCheck?: (p: string) => boolean;
 }
@@ -269,6 +298,9 @@ export function buildS5OciConfig(opts: BuildS5OciConfigOptions): OciConfig {
   const containerProxySocketPath = opts.containerProxySocketPath ?? "/run/soleur-egress/proxy.sock";
   if (Buffer.byteLength(opts.hostProxySocketPath, "utf8") >= 100) {
     throw new Error(`hostProxySocketPath exceeds < 100 bytes: ${opts.hostProxySocketPath}`);
+  }
+  if (Buffer.byteLength(containerProxySocketPath, "utf8") >= 100) {
+    throw new Error(`containerProxySocketPath exceeds < 100 bytes: ${containerProxySocketPath}`);
   }
   const pathExists = opts.existingHostPathCheck ?? ((p: string) => fs.existsSync(p));
   const containerTmpDir = path.posix.join("/", "tmp");
@@ -322,6 +354,14 @@ export function buildS5OciConfig(opts: BuildS5OciConfigOptions): OciConfig {
       options: ["bind", "ro", "nodev", "nosuid", "noexec"],
     });
   }
+  if (opts.probeAssetsHostDir) {
+    mounts.push({
+      destination: "/run/soleur-probes",
+      type: "bind",
+      source: path.resolve(opts.probeAssetsHostDir),
+      options: ["bind", "ro", "nodev", "nosuid"],
+    });
+  }
 
   const seenDest = new Set<string>(mounts.map((m) => m.destination));
   for (const sysPath of [...DEFAULT_RO_SYSTEM_PATHS, ...(opts.extraReadOnlyBinds ?? [])]) {
@@ -333,18 +373,6 @@ export function buildS5OciConfig(opts: BuildS5OciConfigOptions): OciConfig {
       type: "bind",
       source: clean,
       options: ["rbind", "ro", "nodev", "nosuid"],
-    });
-  }
-  for (const mapped of opts.extraReadOnlyMappedBinds ?? []) {
-    const dest = path.posix.normalize(mapped.destination);
-    const src = path.resolve(mapped.source);
-    if (seenDest.has(dest) || !pathExists(src)) continue;
-    seenDest.add(dest);
-    mounts.push({
-      destination: dest,
-      type: "bind",
-      source: src,
-      options: ["bind", "ro", "nodev", "nosuid"],
     });
   }
 
@@ -375,7 +403,7 @@ export function buildS5OciConfig(opts: BuildS5OciConfigOptions): OciConfig {
     mounts,
     linux: {
       devices: [],
-      namespaces: [{ type: "pid" }, { type: "ipc" }, { type: "uts" }, { type: "mount" }],
+      namespaces: [{ type: "pid" }, { type: "ipc" }, { type: "uts" }, { type: "mount" }, { type: "network" }],
     },
   };
 
@@ -385,22 +413,50 @@ export function buildS5OciConfig(opts: BuildS5OciConfigOptions): OciConfig {
 
 export function materializeOciBundle(bundleDir: string, config: OciConfig): void {
   validateOciConfigNoDevices(config);
-  const rootfsDir = path.join(bundleDir, config.root.path);
+  const rootfsDir = path.resolve(bundleDir, config.root.path);
   fs.mkdirSync(rootfsDir, { recursive: true });
-  for (const d of ["proc", "dev", "sys", "tmp", "etc", "usr", "lib", "lib64", "bin", "sbin", "workspace", "run/soleur-egress"]) {
+  for (const d of [
+    "proc",
+    "dev",
+    "sys",
+    "tmp",
+    "etc",
+    "usr",
+    "lib",
+    "lib64",
+    "bin",
+    "sbin",
+    "workspace",
+    "run/soleur-egress",
+    "run/soleur-probes",
+  ]) {
     fs.mkdirSync(path.join(rootfsDir, d), { recursive: true });
   }
-  // Minimal `/etc/hosts` and empty `/etc/resolv.conf` inside rootfs so zero host DNS leaks.
   fs.writeFileSync(path.join(rootfsDir, "etc", "hosts"), "127.0.0.1 localhost\n::1 localhost\n");
   fs.writeFileSync(path.join(rootfsDir, "etc", "resolv.conf"), "# S5 zero-network sandbox\n");
 
   for (const m of config.mounts) {
-    const targetInRootfs = path.join(rootfsDir, m.destination.replace(/^\/+/, ""));
+    const targetInRootfs = path.resolve(rootfsDir, m.destination.replace(/^\/+/, ""));
+    const rel = path.relative(rootfsDir, targetInRootfs);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+      throw new DeviceNodeRejectedError(`mount destination escapes rootfs: ${m.destination}`);
+    }
     if (m.destination === "/run/soleur-egress/proxy.sock" || m.destination === "/run/soleur-egress/ca-bundle.pem") {
       fs.mkdirSync(path.dirname(targetInRootfs), { recursive: true });
       fs.writeFileSync(targetInRootfs, "");
-    } else if (m.type === "bind" && fs.existsSync(m.source)) {
-      const st = fs.lstatSync(m.source);
+    } else if (isBindMount(m) && fs.existsSync(m.source)) {
+      const lst = fs.lstatSync(m.source);
+      if (lst.isCharacterDevice() || lst.isBlockDevice()) {
+        throw new DeviceNodeRejectedError(`bind source is a device node: ${m.source}`);
+      }
+      const realSrc = fs.realpathSync(m.source);
+      if (realSrc === "/" || realSrc === "/dev" || realSrc.startsWith("/dev/")) {
+        throw new DeviceNodeRejectedError(`bind source resolves to forbidden host path: ${realSrc}`);
+      }
+      const st = fs.statSync(realSrc);
+      if (st.isCharacterDevice() || st.isBlockDevice()) {
+        throw new DeviceNodeRejectedError(`bind source target is a device node: ${realSrc}`);
+      }
       if (st.isDirectory()) {
         fs.mkdirSync(targetInRootfs, { recursive: true });
       } else {
@@ -409,6 +465,7 @@ export function materializeOciBundle(bundleDir: string, config: OciConfig): void
       }
     }
   }
+  assertNoDeviceNodesInTree(rootfsDir);
   fs.writeFileSync(path.join(bundleDir, "config.json"), `${JSON.stringify(config, null, 2)}\n`);
 }
 
@@ -417,6 +474,7 @@ export function materializeOciBundle(bundleDir: string, config: OciConfig): void
  * - Binds `127.0.0.1:0` (rejecting any collision with `S5_HOST_METRICS_PORT`).
  * - Forwards streams 1:1 to `S5_PROXY_UDS_PATH` (`/run/soleur-egress/proxy.sock`).
  * - Atomically writes the bound port to `S5_BRIDGE_READY_FILE` (zero `sleep` races).
+ * - Uses graceful half-close `.end()` on normal close so buffered responses are never RST'd.
  */
 export const SANDBOX_LOOPBACK_BRIDGE_SCRIPT = `
 import fs from "node:fs";
@@ -433,9 +491,10 @@ function bindServer(attemptsLeft) {
     up.pipe(client);
     client.on("error", () => up.destroy());
     up.on("error", () => client.destroy());
-    client.once("close", () => up.destroy());
-    up.once("close", () => client.destroy());
+    client.once("close", (hadError) => { if (hadError) up.destroy(); else up.end(); });
+    up.once("close", (hadError) => { if (hadError) client.destroy(); else client.end(); });
   });
+  srv.on("error", () => process.exit(3));
   srv.listen(0, "127.0.0.1", () => {
     const addr = srv.address();
     if (!addr || typeof addr === "string") process.exit(2);
@@ -494,7 +553,7 @@ function bestEffortDeleteRunsc(runscBin: string, stateRoot: string, containerId:
     const listOut = execFileSync(runscBin, [...base, "list", "--quiet"], { encoding: "utf8", timeout: 3_000 }).trim();
     return listOut ? listOut.split(/\r?\n/).filter(Boolean).length : 0;
   } catch {
-    return 0;
+    return -1; // fail closed when container list could not be verified
   }
 }
 
@@ -514,6 +573,7 @@ export function detectBwrapLoopbackNeedsUnshare(): boolean {
 function resolveNodeExtraBinds(): readonly string[] {
   const execDir = path.dirname(process.execPath);
   const nodeRoot = path.dirname(execDir);
+  const homeDir = path.resolve(os.homedir());
   if (
     nodeRoot.startsWith("/usr") ||
     nodeRoot.startsWith("/bin") ||
@@ -521,12 +581,25 @@ function resolveNodeExtraBinds(): readonly string[] {
   ) {
     return [];
   }
+  // Never bind-mount $HOME or /home into the sandbox (prevents ~/.ssh / ~/.aws exposure).
+  if (nodeRoot === homeDir || nodeRoot === "/home" || homeDir.startsWith(`${nodeRoot}/`)) {
+    return execDir !== homeDir && execDir !== "/home" && execDir !== "/" ? [execDir] : [];
+  }
   return [nodeRoot];
+}
+
+function appendBounded(chunks: Buffer[], currentBytes: number, chunk: Buffer): number {
+  if (currentBytes >= MAX_CAPTURED_OUTPUT_BYTES) return currentBytes;
+  const remaining = MAX_CAPTURED_OUTPUT_BYTES - currentBytes;
+  const slice = chunk.length <= remaining ? chunk : chunk.subarray(0, remaining);
+  chunks.push(slice);
+  return currentBytes + slice.length;
 }
 
 /**
  * Executes a command inside a hardened rootless `runsc --network=none --host-uds=open` sandbox
  * with strictly ONE bind-mounted host UDS (`/run/soleur-egress/proxy.sock`).
+ * Always verifies `runscBinaryPath` SHA-256 pre-exec (fail-closed).
  */
 export async function runInRunscEgressSandbox(opts: {
   readonly runscBinaryPath: string;
@@ -534,43 +607,20 @@ export async function runInRunscEgressSandbox(opts: {
   readonly workspaceHostDir: string;
   readonly hostProxySocketPath: string;
   readonly caBundleHostPath: string;
+  readonly probeAssetsHostDir?: string;
   readonly args: readonly string[];
   readonly env?: readonly string[];
   readonly timeoutMs?: number;
 }): Promise<SandboxExecResult> {
+  // Fail-closed pre-exec pin check on every direct caller (S5/S6/S7).
+  verifyInstalledRunscBinary({ binaryPath: opts.runscBinaryPath });
+
   const containerId = `s5-${randomBytes(6).toString("hex")}`;
   const runDir = fs.mkdtempSync(path.join(opts.scratchParentDir, `${containerId}-`));
   const bundleDir = path.join(runDir, "bundle");
   const stateRoot = path.join(runDir, "state");
-  fs.mkdirSync(bundleDir, { recursive: true });
-  fs.mkdirSync(stateRoot, { recursive: true });
 
   const timeoutMs = opts.timeoutMs ?? 60_000;
-  const spec = buildSandboxNetworkSpec({
-    substrate: "runsc",
-    hostProxySocketPath: opts.hostProxySocketPath,
-  });
-
-  const oci = buildS5OciConfig({
-    args: opts.args,
-    workspaceHostDir: opts.workspaceHostDir,
-    hostProxySocketPath: opts.hostProxySocketPath,
-    containerProxySocketPath: spec.containerProxySocketPath,
-    caBundleHostPath: opts.caBundleHostPath,
-    env: opts.env,
-    extraReadOnlyBinds: resolveNodeExtraBinds(),
-  });
-  materializeOciBundle(bundleDir, oci);
-
-  const runscArgs = [
-    `--root=${stateRoot}`,
-    ...spec.flags,
-    "run",
-    `--bundle=${bundleDir}`,
-    containerId,
-  ];
-
-  const started = performance.now();
   let childPid: number | undefined;
   let tornDown = false;
   let containersRemaining = 0;
@@ -579,7 +629,9 @@ export async function runInRunscEgressSandbox(opts: {
     if (tornDown) return;
     tornDown = true;
     killProcessGroup(childPid);
-    containersRemaining = bestEffortDeleteRunsc(opts.runscBinaryPath, stateRoot, containerId);
+    if (fs.existsSync(stateRoot)) {
+      containersRemaining = bestEffortDeleteRunsc(opts.runscBinaryPath, stateRoot, containerId);
+    }
     try {
       fs.rmSync(runDir, { recursive: true, force: true });
     } catch {
@@ -588,6 +640,36 @@ export async function runInRunscEgressSandbox(opts: {
   };
 
   try {
+    fs.mkdirSync(bundleDir, { recursive: true });
+    fs.mkdirSync(stateRoot, { recursive: true });
+
+    const spec = buildSandboxNetworkSpec({
+      substrate: "runsc",
+      hostProxySocketPath: opts.hostProxySocketPath,
+    });
+
+    const oci = buildS5OciConfig({
+      args: opts.args,
+      workspaceHostDir: opts.workspaceHostDir,
+      hostProxySocketPath: opts.hostProxySocketPath,
+      containerProxySocketPath: spec.containerProxySocketPath,
+      caBundleHostPath: opts.caBundleHostPath,
+      probeAssetsHostDir: opts.probeAssetsHostDir,
+      env: opts.env,
+      extraReadOnlyBinds: resolveNodeExtraBinds(),
+    });
+    materializeOciBundle(bundleDir, oci);
+
+    const runscArgs = [
+      `--root=${stateRoot}`,
+      ...spec.flags,
+      "run",
+      `--bundle=${bundleDir}`,
+      containerId,
+    ];
+
+    const started = performance.now();
+
     const execRes = await new Promise<{
       readonly exitCode: number;
       readonly stdout: string;
@@ -602,16 +684,23 @@ export async function runInRunscEgressSandbox(opts: {
       childPid = child.pid;
       const out: Buffer[] = [];
       const err: Buffer[] = [];
+      let outBytes = 0;
+      let errBytes = 0;
       let timedOut = false;
       let settled = false;
 
-      child.stdout?.on("data", (c: Buffer) => out.push(c));
-      child.stderr?.on("data", (c: Buffer) => err.push(c));
+      child.stdout?.on("data", (c: Buffer) => {
+        outBytes = appendBounded(out, outBytes, c);
+      });
+      child.stderr?.on("data", (c: Buffer) => {
+        errBytes = appendBounded(err, errBytes, c);
+      });
 
       const finish = (code: number) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (forceSettleTimer) clearTimeout(forceSettleTimer);
         resolve({
           exitCode: code,
           stdout: Buffer.concat(out).toString("utf8"),
@@ -620,15 +709,19 @@ export async function runInRunscEgressSandbox(opts: {
         });
       };
 
+      let forceSettleTimer: NodeJS.Timeout | undefined;
       const timer = setTimeout(() => {
         timedOut = true;
         killProcessGroup(child.pid);
-        bestEffortDeleteRunsc(opts.runscBinaryPath, stateRoot, containerId);
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        forceSettleTimer = setTimeout(() => finish(124), 500);
+        forceSettleTimer.unref();
       }, timeoutMs);
       timer.unref();
 
       child.on("error", (e) => {
-        err.push(Buffer.from(String(e)));
+        errBytes = appendBounded(err, errBytes, Buffer.from(String(e)));
         finish(127);
       });
       child.on("close", (code, sig) => finish(code ?? (sig ? 128 : 1)));
@@ -662,96 +755,24 @@ export async function runInRunscEgressSandbox(opts: {
 
 /**
  * Executes a command inside a shared-kernel `bwrap --unshare-net` fallback sandbox
- * with strictly ONE bind-mounted host UDS (`/run/soleur-egress/proxy.sock`).
+ * with strictly ONE bind-mounted host UDS (`/run/soleur-egress/proxy.sock`),
+ * consuming `buildSandboxNetworkSpec("bwrap").flags` directly as the single source of truth.
  */
 export async function runInBwrapEgressSandbox(opts: {
   readonly scratchParentDir: string;
   readonly workspaceHostDir: string;
   readonly hostProxySocketPath: string;
   readonly caBundleHostPath: string;
+  readonly probeAssetsHostDir?: string;
   readonly args: readonly string[];
   readonly env?: readonly string[];
   readonly timeoutMs?: number;
 }): Promise<SandboxExecResult> {
   const timeoutMs = opts.timeoutMs ?? 60_000;
-  const runDir = fs.mkdtempSync(path.join(opts.scratchParentDir, `s5-bwrap-${randomBytes(4).toString("hex")}-`));
-  const hostsFile = path.join(runDir, "hosts");
-  const resolvFile = path.join(runDir, "resolv.conf");
-  fs.writeFileSync(hostsFile, "127.0.0.1 localhost\n::1 localhost\n");
-  fs.writeFileSync(resolvFile, "# S5 zero-network bwrap sandbox\n");
-
-  const needsUnshare = detectBwrapLoopbackNeedsUnshare();
-  const spec = buildSandboxNetworkSpec({
-    substrate: "bwrap",
-    hostProxySocketPath: opts.hostProxySocketPath,
-    bwrapLoRequiresUnshareUp: needsUnshare,
-  });
-
-  const bwrapArgs: string[] = [
-    "--unshare-pid",
-    "--unshare-ipc",
-    ...(needsUnshare ? [] : ["--unshare-net"]),
-    "--die-with-parent",
-    "--cap-drop",
-    "ALL",
-    "--new-session",
-    "--proc",
-    "/proc",
-    "--dev",
-    "/dev",
-    "--tmpfs",
-    "/tmp",
-    "--tmpfs",
-    "/run",
-    "--dir",
-    "/run/soleur-egress",
-  ];
-
-  for (const sysPath of [...DEFAULT_RO_SYSTEM_PATHS, ...resolveNodeExtraBinds()]) {
-    if (fs.existsSync(sysPath)) {
-      bwrapArgs.push("--ro-bind", sysPath, sysPath);
-    }
-  }
-  bwrapArgs.push(
-    "--ro-bind",
-    hostsFile,
-    "/etc/hosts",
-    "--ro-bind",
-    resolvFile,
-    "/etc/resolv.conf",
-    "--bind",
-    path.resolve(opts.workspaceHostDir),
-    "/workspace",
-    "--bind",
-    opts.hostProxySocketPath,
-    spec.containerProxySocketPath,
-    "--ro-bind",
-    path.resolve(opts.caBundleHostPath),
-    "/run/soleur-egress/ca-bundle.pem",
-    "--chdir",
-    "/workspace",
-    "--clearenv",
-    "--setenv",
-    "PATH",
-    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-    "--setenv",
-    "HOME",
-    "/tmp",
+  const runDir = fs.mkdtempSync(
+    path.join(opts.scratchParentDir, `s5-bwrap-${randomBytes(4).toString("hex")}-`),
   );
-  for (const entry of opts.env ?? []) {
-    const eq = entry.indexOf("=");
-    if (eq > 0) {
-      bwrapArgs.push("--setenv", entry.slice(0, eq), entry.slice(eq + 1));
-    }
-  }
-  bwrapArgs.push("--", ...opts.args);
 
-  const spawnCmd = needsUnshare ? "unshare" : "bwrap";
-  const spawnArgs = needsUnshare
-    ? ["-Urn", "/bin/sh", "-c", 'ip link set lo up && exec bwrap "$@"', "_", ...bwrapArgs]
-    : bwrapArgs;
-
-  const started = performance.now();
   let childPid: number | undefined;
   let tornDown = false;
 
@@ -767,6 +788,80 @@ export async function runInBwrapEgressSandbox(opts: {
   };
 
   try {
+    const hostsFile = path.join(runDir, "hosts");
+    const resolvFile = path.join(runDir, "resolv.conf");
+    fs.writeFileSync(hostsFile, "127.0.0.1 localhost\n::1 localhost\n");
+    fs.writeFileSync(resolvFile, "# S5 zero-network bwrap sandbox\n");
+
+    const needsUnshare = detectBwrapLoopbackNeedsUnshare();
+    const spec = buildSandboxNetworkSpec({
+      substrate: "bwrap",
+      hostProxySocketPath: opts.hostProxySocketPath,
+      bwrapLoRequiresUnshareUp: needsUnshare,
+    });
+
+    const bwrapArgs: string[] = [
+      "--proc",
+      "/proc",
+      "--dev",
+      "/dev",
+      "--tmpfs",
+      "/tmp",
+      "--tmpfs",
+      "/run",
+      "--dir",
+      "/run/soleur-egress",
+      "--dir",
+      "/run/soleur-probes",
+    ];
+
+    for (const sysPath of [...DEFAULT_RO_SYSTEM_PATHS, ...resolveNodeExtraBinds()]) {
+      if (fs.existsSync(sysPath)) {
+        bwrapArgs.push("--ro-bind", sysPath, sysPath);
+      }
+    }
+    bwrapArgs.push(
+      "--ro-bind",
+      hostsFile,
+      "/etc/hosts",
+      "--ro-bind",
+      resolvFile,
+      "/etc/resolv.conf",
+      "--bind",
+      path.resolve(opts.workspaceHostDir),
+      "/workspace",
+      "--ro-bind",
+      path.resolve(opts.caBundleHostPath),
+      "/run/soleur-egress/ca-bundle.pem",
+      ...(opts.probeAssetsHostDir
+        ? ["--ro-bind", path.resolve(opts.probeAssetsHostDir), "/run/soleur-probes"]
+        : []),
+      ...spec.flags,
+      "--chdir",
+      "/workspace",
+      "--clearenv",
+      "--setenv",
+      "PATH",
+      "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "--setenv",
+      "HOME",
+      "/tmp",
+    );
+    for (const entry of opts.env ?? []) {
+      const eq = entry.indexOf("=");
+      if (eq > 0) {
+        bwrapArgs.push("--setenv", entry.slice(0, eq), entry.slice(eq + 1));
+      }
+    }
+    bwrapArgs.push("--", ...opts.args);
+
+    const spawnCmd = spec.bwrapUsesUnshareWrapper ? "unshare" : "bwrap";
+    const spawnArgs = spec.bwrapUsesUnshareWrapper
+      ? ["-Urn", "/bin/sh", "-c", 'ip link set lo up && exec bwrap "$@"', "_", ...bwrapArgs]
+      : bwrapArgs;
+
+    const started = performance.now();
+
     const execRes = await new Promise<{
       readonly exitCode: number;
       readonly stdout: string;
@@ -781,16 +876,23 @@ export async function runInBwrapEgressSandbox(opts: {
       childPid = child.pid;
       const out: Buffer[] = [];
       const err: Buffer[] = [];
+      let outBytes = 0;
+      let errBytes = 0;
       let timedOut = false;
       let settled = false;
 
-      child.stdout?.on("data", (c: Buffer) => out.push(c));
-      child.stderr?.on("data", (c: Buffer) => err.push(c));
+      child.stdout?.on("data", (c: Buffer) => {
+        outBytes = appendBounded(out, outBytes, c);
+      });
+      child.stderr?.on("data", (c: Buffer) => {
+        errBytes = appendBounded(err, errBytes, c);
+      });
 
       const finish = (code: number) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (forceSettleTimer) clearTimeout(forceSettleTimer);
         resolve({
           exitCode: code,
           stdout: Buffer.concat(out).toString("utf8"),
@@ -799,14 +901,19 @@ export async function runInBwrapEgressSandbox(opts: {
         });
       };
 
+      let forceSettleTimer: NodeJS.Timeout | undefined;
       const timer = setTimeout(() => {
         timedOut = true;
         killProcessGroup(child.pid);
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        forceSettleTimer = setTimeout(() => finish(124), 500);
+        forceSettleTimer.unref();
       }, timeoutMs);
       timer.unref();
 
       child.on("error", (e) => {
-        err.push(Buffer.from(String(e)));
+        errBytes = appendBounded(err, errBytes, Buffer.from(String(e)));
         finish(127);
       });
       child.on("close", (code, sig) => finish(code ?? (sig ? 128 : 1)));
@@ -831,7 +938,7 @@ export async function runInBwrapEgressSandbox(opts: {
         containersRemaining: 0,
         lingeringPids,
       },
-      bwrapUsedUnshareWrapper: needsUnshare,
+      bwrapUsedUnshareWrapper: spec.bwrapUsesUnshareWrapper,
     };
   } finally {
     teardownOnce();

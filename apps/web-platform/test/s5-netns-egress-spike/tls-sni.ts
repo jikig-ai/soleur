@@ -4,7 +4,7 @@
  *
  * Strictly quarantined under `apps/web-platform/test/s5-netns-egress-spike/`.
  * Closes the legacy fail-open gaps in `apps/web-platform/infra/egress-forwarder.mjs`
- * (which passed non-`0x16` first bytes and returned `"pass"` on missing SNI after dialing upstream).
+ * and blocks TLS 1.3 Encrypted Client Hello (`0xfe0d`) / ESNI (`0xffce`) outer-SNI bypasses.
  */
 import { normalizeCanonicalHost } from "./cidr-policy";
 
@@ -12,6 +12,8 @@ export const DEFAULT_MAX_CLIENT_HELLO_BYTES = 16_384;
 const TLS_CONTENT_TYPE_HANDSHAKE = 0x16;
 const TLS_HANDSHAKE_CLIENT_HELLO = 0x01;
 const TLS_EXT_SERVER_NAME = 0x0000;
+const TLS_EXT_ENCRYPTED_CLIENT_HELLO = 0xfe0d;
+const TLS_EXT_LEGACY_ESNI = 0xffce;
 const TLS_SNI_HOST_NAME_TYPE = 0x00;
 
 export type ClientHelloSniErrorReason =
@@ -20,6 +22,7 @@ export type ClientHelloSniErrorReason =
   | "sni_missing"
   | "sni_duplicate"
   | "sni_invalid"
+  | "sni_ech_denied"
   | "sni_malformed"
   | "sni_oversized";
 
@@ -28,10 +31,24 @@ export type ClientHelloParseResult =
   | { readonly status: "ok"; readonly sni: string }
   | { readonly status: "error"; readonly reason: ClientHelloSniErrorReason };
 
+/** Reads 4 header bytes across `fragments` without allocating a full `Buffer.concat`. */
+function readFirstFourBytes(fragments: readonly Buffer[]): readonly [number, number, number, number] {
+  const out = [0, 0, 0, 0];
+  let filled = 0;
+  for (const frag of fragments) {
+    for (let i = 0; i < frag.length && filled < 4; i += 1) {
+      out[filled] = frag[i];
+      filled += 1;
+    }
+    if (filled === 4) break;
+  }
+  return [out[0], out[1], out[2], out[3]];
+}
+
 /**
  * Incrementally parses raw TCP bytes into one or more contiguous TLS Handshake (`0x16`)
  * records, reassembles the ClientHello (`0x01`) handshake message across record boundaries,
- * and strictly extracts and validates its single `server_name` (`0x0000`) `host_name` entry.
+ * rejects ECH (`0xfe0d`) / ESNI (`0xffce`), and strictly validates the single `server_name` entry.
  */
 export function parseClientHelloBuffer(
   buf: Buffer,
@@ -50,7 +67,6 @@ export function parseClientHelloBuffer(
     return { status: "need_more" };
   }
 
-  // Reassemble payload across one or more TLS 0x16 Handshake records.
   let offset = 0;
   const fragments: Buffer[] = [];
   let totalFragmentBytes = 0;
@@ -89,11 +105,11 @@ export function parseClientHelloBuffer(
     offset = recordEnd;
 
     if (declaredHandshakeTotal === null && totalFragmentBytes >= 4) {
-      const header = Buffer.concat(fragments, totalFragmentBytes);
-      if (header[0] !== TLS_HANDSHAKE_CLIENT_HELLO) {
+      const [h0, h1, h2, h3] = readFirstFourBytes(fragments);
+      if (h0 !== TLS_HANDSHAKE_CLIENT_HELLO) {
         return { status: "error", reason: "sni_non_client_hello" };
       }
-      const hsLen = (header[1] << 16) | (header[2] << 8) | header[3];
+      const hsLen = (h1 << 16) | (h2 << 8) | h3;
       if (hsLen < 38 || hsLen > maxBytes) {
         return { status: "error", reason: "sni_malformed" };
       }
@@ -109,37 +125,35 @@ export function parseClientHelloBuffer(
     return { status: "need_more" };
   }
 
-  const handshake = Buffer.concat(fragments, totalFragmentBytes).subarray(0, declaredHandshakeTotal);
+  const handshake =
+    fragments.length === 1
+      ? fragments[0].subarray(0, declaredHandshakeTotal)
+      : Buffer.concat(fragments, totalFragmentBytes).subarray(0, declaredHandshakeTotal);
   return parseClientHelloHandshakeBody(handshake.subarray(4));
 }
 
 function parseClientHelloHandshakeBody(body: Buffer): ClientHelloParseResult {
-  // legacy_version (2) + random (32) + session_id_len (1)
   if (body.length < 35) {
     return { status: "error", reason: "sni_malformed" };
   }
   let pos = 34;
 
-  // session_id
   const sessionIdLen = body[pos];
   pos += 1 + sessionIdLen;
   if (pos + 2 > body.length) return { status: "error", reason: "sni_malformed" };
 
-  // cipher_suites
   const cipherSuitesLen = body.readUInt16BE(pos);
   pos += 2 + cipherSuitesLen;
   if (cipherSuitesLen < 2 || cipherSuitesLen % 2 !== 0 || pos + 1 > body.length) {
     return { status: "error", reason: "sni_malformed" };
   }
 
-  // compression_methods
   const compressionLen = body[pos];
   pos += 1 + compressionLen;
   if (compressionLen < 1 || pos > body.length) {
     return { status: "error", reason: "sni_malformed" };
   }
 
-  // No extensions block -> missing SNI (fail closed).
   if (pos === body.length) {
     return { status: "error", reason: "sni_missing" };
   }
@@ -164,6 +178,10 @@ function parseClientHelloHandshakeBody(body: Buffer): ClientHelloParseResult {
     pos += 4;
     if (pos + extLen > extensionsEnd) return { status: "error", reason: "sni_malformed" };
 
+    if (extType === TLS_EXT_ENCRYPTED_CLIENT_HELLO || extType === TLS_EXT_LEGACY_ESNI) {
+      return { status: "error", reason: "sni_ech_denied" };
+    }
+
     if (extType === TLS_EXT_SERVER_NAME) {
       sniExtCount += 1;
       if (sniExtCount > 1) {
@@ -185,13 +203,14 @@ function parseClientHelloHandshakeBody(body: Buffer): ClientHelloParseResult {
         if (sPos + nameLen > extBuf.length || nameLen === 0) {
           return { status: "error", reason: "sni_malformed" };
         }
-        if (nameType === TLS_SNI_HOST_NAME_TYPE) {
-          hostEntryCount += 1;
-          if (hostEntryCount > 1) {
-            return { status: "error", reason: "sni_duplicate" };
-          }
-          extractedHost = extBuf.subarray(sPos, sPos + nameLen).toString("latin1");
+        if (nameType !== TLS_SNI_HOST_NAME_TYPE) {
+          return { status: "error", reason: "sni_invalid" };
         }
+        hostEntryCount += 1;
+        if (hostEntryCount > 1) {
+          return { status: "error", reason: "sni_duplicate" };
+        }
+        extractedHost = extBuf.subarray(sPos, sPos + nameLen).toString("latin1");
         sPos += nameLen;
       }
     }

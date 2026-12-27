@@ -168,7 +168,7 @@ describe("S5 runsc supply-chain pin & hardened OCI / dual-substrate specs", () =
     expect(() => verifyInstalledRunscBinary({ binaryPath: fakeBin })).toThrow(RunscPinVerificationError);
   });
 
-  it("enforces block-backed storage, device-free OCI, and <100B UDS path on runsc & bwrap specs", () => {
+  it("enforces block-backed storage, device-free OCI, <100B UDS paths, and bwrap unshare flag parity", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "s5oci-"));
     tempDirs.push(tmp);
     const sockPath = path.join(tmp, "p.sock");
@@ -186,6 +186,7 @@ describe("S5 runsc supply-chain pin & hardened OCI / dual-substrate specs", () =
     });
     expect(() => validateOciConfigNoDevices(oci)).not.toThrow();
     expect(oci.linux.devices).toEqual([]);
+    expect(oci.linux.namespaces.some((n) => n.type === "network")).toBe(true);
     expect(oci.root.readonly).toBe(true);
     expect(oci.process.noNewPrivileges).toBe(true);
 
@@ -204,13 +205,27 @@ describe("S5 runsc supply-chain pin & hardened OCI / dual-substrate specs", () =
     expect(runscSpec.flags).toContain("--host-uds=open");
     expect(runscSpec.flags).toContain("--directfs=true");
 
-    const bwrapSpec = buildSandboxNetworkSpec({
+    const bwrapDirect = buildSandboxNetworkSpec({
       substrate: "bwrap",
       hostProxySocketPath: sockPath,
       containerProxySocketPath: "/run/soleur-egress/proxy.sock",
+      bwrapLoRequiresUnshareUp: false,
     });
-    expect(bwrapSpec.flags).toContain("--unshare-net");
-    expect(bwrapSpec.flags).toContain("--cap-drop");
+    expect(bwrapDirect.flags).toContain("--unshare-net");
+    expect(bwrapDirect.flags).toContain("--bind");
+    expect(bwrapDirect.flags).toContain("--new-session");
+    expect(bwrapDirect.flags).not.toContain("--ro-bind");
+
+    // When wrapped in `unshare -Urn ip link set lo up`, bwrap MUST omit `--unshare-net`
+    const bwrapUnshare = buildSandboxNetworkSpec({
+      substrate: "bwrap",
+      hostProxySocketPath: sockPath,
+      containerProxySocketPath: "/run/soleur-egress/proxy.sock",
+      bwrapLoRequiresUnshareUp: true,
+    });
+    expect(bwrapUnshare.bwrapUsesUnshareWrapper).toBe(true);
+    expect(bwrapUnshare.flags).not.toContain("--unshare-net");
+    expect(bwrapUnshare.flags).toContain("--bind");
 
     const overlongPath = `/tmp/${"a".repeat(105)}/p.sock`;
     expect(() =>
@@ -218,6 +233,13 @@ describe("S5 runsc supply-chain pin & hardened OCI / dual-substrate specs", () =
         substrate: "runsc",
         hostProxySocketPath: overlongPath,
         containerProxySocketPath: "/run/soleur-egress/proxy.sock",
+      }),
+    ).toThrow(/100/);
+    expect(() =>
+      buildSandboxNetworkSpec({
+        substrate: "bwrap",
+        hostProxySocketPath: sockPath,
+        containerProxySocketPath: overlongPath,
       }),
     ).toThrow(/100/);
   });
@@ -234,7 +256,7 @@ describe("S5 Evaluator & Guard 3 Anti-Vacuity Mutation Matrix", () => {
     expect(res.failures).toEqual([]);
   });
 
-  it("fails closed on empty probes or omitted probe below S5_EXPECTED_PROBE_FLOOR (Guard 3 Row 1)", () => {
+  it("fails closed on empty probes, omitted probe, duplicate probe IDs, or empty requiredSubstrates (Guard 3 Row 1)", () => {
     const emptyProbes = makeSyntheticReport({
       substrates: [makeSyntheticSubstrateReport("runsc", { probes: [] }), makeSyntheticSubstrateReport("bwrap")],
     });
@@ -247,9 +269,29 @@ describe("S5 Evaluator & Guard 3 Anti-Vacuity Mutation Matrix", () => {
         makeSyntheticSubstrateReport("bwrap", { probes: bwrap.probes.slice(0, S5_EXPECTED_PROBE_FLOOR - 1) }),
       ],
     });
-    const res = evaluateS5Results(omitted);
-    expect(res.verdict).toBe("FAIL");
-    expect(res.exitCode).toBe(1);
+    expect(evaluateS5Results(omitted).verdict).toBe("FAIL");
+
+    // 24 duplicate probes must NOT pass
+    const duped = makeSyntheticReport({
+      substrates: [
+        makeSyntheticSubstrateReport("runsc", {
+          probes: Array.from({ length: S5_EXPECTED_PROBE_FLOOR }, () => bwrap.probes[0]),
+        }),
+        makeSyntheticSubstrateReport("bwrap"),
+      ],
+    });
+    expect(evaluateS5Results(duped).verdict).toBe("FAIL");
+
+    // Empty requiredSubstrates must NOT vacuously pass
+    expect(evaluateS5Results(makeSyntheticReport(), { requiredSubstrates: [] }).verdict).toBe("FAIL");
+
+    // Missing required substrate returns exitCode 3
+    const missingRunsc = evaluateS5Results(
+      makeSyntheticReport({ substrates: [makeSyntheticSubstrateReport("bwrap")] }),
+      { requiredSubstrates: ["runsc", "bwrap"] },
+    );
+    expect(missingRunsc.verdict).toBe("FAIL");
+    expect(missingRunsc.exitCode).toBe(3);
   });
 
   it("fails closed when any host-side positive decoy control fails (Guard 3 Row 2)", () => {
@@ -274,7 +316,7 @@ describe("S5 Evaluator & Guard 3 Anti-Vacuity Mutation Matrix", () => {
     expect(evaluateS5Results(noLoop).verdict).toBe("FAIL");
   });
 
-  it("fails closed when second substrate has uncorroborated probe or ETIMEDOUT (Guard 3 Row 3)", () => {
+  it("fails closed on uncorroborated probe, ETIMEDOUT, slow direct block >=500ms, or illegal residual_accepted (Guard 3 Row 3)", () => {
     const bwrap = makeSyntheticSubstrateReport("bwrap");
     const mutatedUncorroborated = bwrap.probes.map((p) =>
       p.id === "proxy_deny_ip_literals_and_obfuscations" ? { ...p, corroborated: false } : p,
@@ -303,41 +345,86 @@ describe("S5 Evaluator & Guard 3 Anti-Vacuity Mutation Matrix", () => {
         }),
       ).verdict,
     ).toBe("FAIL");
+
+    const mutatedSlow = bwrap.probes.map((p) =>
+      p.id === "direct_metadata_169_254" ? { ...p, durationMs: 500 } : p,
+    );
+    expect(
+      evaluateS5Results(
+        makeSyntheticReport({
+          substrates: [
+            makeSyntheticSubstrateReport("runsc"),
+            makeSyntheticSubstrateReport("bwrap", { probes: mutatedSlow }),
+          ],
+        }),
+      ).verdict,
+    ).toBe("FAIL");
+
+    const illegalResidual = bwrap.probes.map((p) =>
+      p.id === "abstract_uds_isolated" ? { ...p, status: "residual_accepted" as const } : p,
+    );
+    expect(
+      evaluateS5Results(
+        makeSyntheticReport({
+          substrates: [
+            makeSyntheticSubstrateReport("runsc"),
+            makeSyntheticSubstrateReport("bwrap", { probes: illegalResidual }),
+          ],
+        }),
+      ).verdict,
+    ).toBe("FAIL");
   });
 
-  it("fails closed on lingering container or non-zero decoy hit (Guard 3 Row 4)", () => {
-    const leakedContainer = makeSyntheticReport({
-      substrates: [
-        makeSyntheticSubstrateReport("runsc", {
-          cleanup: { socketRemoved: true, scratchRemoved: true, containersRemaining: 1, lingeringPids: 0 },
-        }),
-        makeSyntheticSubstrateReport("bwrap"),
-      ],
-    });
-    expect(evaluateS5Results(leakedContainer).verdict).toBe("FAIL");
+  it("fails closed on lingering/unverified container (-1 or 1) or any non-zero decoy/unauthorized hit (Guard 3 Row 4)", () => {
+    for (const remaining of [1, -1]) {
+      const leakedContainer = makeSyntheticReport({
+        substrates: [
+          makeSyntheticSubstrateReport("runsc", {
+            cleanup: { socketRemoved: true, scratchRemoved: true, containersRemaining: remaining, lingeringPids: 0 },
+          }),
+          makeSyntheticSubstrateReport("bwrap"),
+        ],
+      });
+      expect(evaluateS5Results(leakedContainer).verdict).toBe("FAIL");
+    }
 
-    const decoyHit = makeSyntheticReport({
-      substrates: [
-        makeSyntheticSubstrateReport("runsc"),
-        makeSyntheticSubstrateReport("bwrap", {
-          decoyHits: { hostLoopbackMetrics: 1, hostAbstractUds: 0, unauthorizedMockHits: 0 },
-        }),
-      ],
-    });
-    expect(evaluateS5Results(decoyHit).verdict).toBe("FAIL");
+    for (const decoyHits of [
+      { hostLoopbackMetrics: 1, hostAbstractUds: 0, unauthorizedMockHits: 0 },
+      { hostLoopbackMetrics: 0, hostAbstractUds: 1, unauthorizedMockHits: 0 },
+      { hostLoopbackMetrics: 0, hostAbstractUds: 0, unauthorizedMockHits: 1 },
+    ]) {
+      expect(
+        evaluateS5Results(
+          makeSyntheticReport({
+            substrates: [
+              makeSyntheticSubstrateReport("runsc"),
+              makeSyntheticSubstrateReport("bwrap", { decoyHits }),
+            ],
+          }),
+        ).verdict,
+      ).toBe("FAIL");
+    }
   });
 
-  it("redacts any accidental PEM key or bearer token before emitting s5.egress.v1 JSON", () => {
+  it("recursively redacts complete/truncated PEM keys, bearer, basic, github_pat_, and dp.st. tokens", () => {
     const dirty = makeSyntheticReport({
       residuals: [
         "-----BEGIN EC PRIVATE KEY-----\nSECRET_BODY\n-----END EC PRIVATE KEY-----",
+        "truncated: -----BEGIN PRIVATE KEY-----\nPARTIAL_SECRET_NO_END",
         "Authorization: Bearer synthetic_test_token_12345",
+        "Authorization: Basic dXNlcjpwYXNzMTIzNA==",
+        "token=github_pat_11111111111111111111111111",
+        "doppler=dp.st.prd.synthetic123456",
       ],
     });
     const clean = redactS5Report(dirty);
     const json = JSON.stringify(clean);
     expect(json).not.toContain("PRIVATE KEY");
+    expect(json).not.toContain("PARTIAL_SECRET_NO_END");
     expect(json).not.toContain("synthetic_test_token_12345");
+    expect(json).not.toContain("dXNlcjpwYXNzMTIzNA==");
+    expect(json).not.toContain("github_pat_");
+    expect(json).not.toContain("dp.st.prd.");
     expect(clean.schemaVersion).toBe(S5_SCHEMA_VERSION);
   });
 });

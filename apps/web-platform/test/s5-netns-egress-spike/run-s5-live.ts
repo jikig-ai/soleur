@@ -9,13 +9,14 @@
  * Exit codes:
  *   0 = PASS (all required substrates & criteria S5-1..S5-8 green)
  *   1 = FAIL (security, vacuity, corroboration, or cleanup failure)
- *   2 = Configuration / CLI argument error
- *   3 = Required substrate missing or unverified
+ *   2 = Configuration / CLI argument error (or tmpfs --bench-dir rejection)
+ *   3 = Required substrate missing or unverified (emits valid `s5.egress.v1` JSON)
  */
 import fs from "node:fs";
 import path from "node:path";
 import { runS5ConformanceSuite } from "./probe-suite";
-import type { SandboxSubstrate } from "./sandbox-runners";
+import { RunscPinVerificationError } from "./runsc-pin";
+import { TmpfsBenchmarkTrapError, type SandboxSubstrate } from "./sandbox-runners";
 
 function parseArgs(argv: readonly string[]): {
   readonly runsc?: string;
@@ -36,14 +37,17 @@ function parseArgs(argv: readonly string[]): {
       benchDir = argv[++i];
     } else if (arg === "--out-json" && argv[i + 1]) {
       outJson = argv[++i];
-    } else if (arg === "--substrates" && argv[i + 1]) {
+    } else if (arg === "--substrates" && argv[i + 1] !== undefined) {
       const raw = argv[++i].split(",").map((s) => s.trim()).filter(Boolean);
+      if (raw.length === 0) {
+        throw new Error("--substrates must specify at least one substrate (runsc, bwrap)");
+      }
       const parsed: SandboxSubstrate[] = [];
       for (const s of raw) {
         if (s !== "runsc" && s !== "bwrap") {
           throw new Error(`Invalid substrate: ${s}`);
         }
-        parsed.push(s);
+        if (!parsed.includes(s)) parsed.push(s);
       }
       substrates = parsed;
     } else if (arg === "--help" || arg === "-h") {
@@ -71,10 +75,6 @@ async function main(): Promise<void> {
     console.error("S5 CLI config error: --bench-dir <block-backed-dir> is required");
     process.exit(2);
   }
-  if (parsed.substrates.includes("runsc") && !parsed.runsc) {
-    console.error("S5 CLI config error: --runsc <path-to-pinned-runsc> is required");
-    process.exit(2);
-  }
 
   const { report, evaluation } = await runS5ConformanceSuite({
     runscBinaryPath: parsed.runsc ? path.resolve(parsed.runsc) : undefined,
@@ -92,6 +92,14 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
+  if (err instanceof TmpfsBenchmarkTrapError) {
+    console.error(`S5 CLI config error: ${err.message}`);
+    process.exit(2);
+  }
+  if (err instanceof RunscPinVerificationError) {
+    console.error(`S5 substrate verification error: ${err.message}`);
+    process.exit(3);
+  }
   console.error(`S5 live runner fatal error: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
   process.exit(1);
 });
