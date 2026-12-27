@@ -8,7 +8,7 @@ line numbers are at `f2e63bbe6a`.
 | Item | Class | Ruling |
 |---|---|---|
 | L1 PA-8 (c), line 203 | technical | Ruled by CLO agent, 2026-12-27: add bracket B1 covering the name and four stale DPA statements - the cell holds no `Better Stack, Inc.` note, and naming only some statements would imply that the rest stand |
-| L2 PA-8 (d), line 206 | technical | Ruled by CLO agent, 2026-12-27: no bracket - its 2026-12-16 note already names the new entity, preserves the old name as history and points at the mapping row. The #14442 ruling left these mentions to #14460, whose comment 7917878756 asks for one bracket per cell; this cell needs none |
+| L2 PA-8 (d), line 206 | technical | Ruled by CLO agent, 2026-12-27: no bracket - its 2026-12-16 note already names the new entity, preserves the old name as history and points at the mapping row. The #14442 ruling sent the other mentions to one deferral issue; comment 7917878756 on #14460 is that tracker and asks for one bracket per cell, and this cell's note already does that job |
 | L3 PA-8 (e), line 207 | technical | Ruled by CLO agent, 2026-12-27: add bracket B2 covering the name and "CZ" - the 2026-12-16 note supersedes the transfer conclusion but not the name |
 | L4 PA-8 amendment of 2026-10-15, line 211 | technical | Ruled by CLO agent, 2026-12-27: add bracket B3 after the closing bracket on the same line - the paragraph carries no correction |
 | L5 PA-31 (d), line 691 | technical | Ruled by CLO agent, 2026-12-27: add bracket B4 covering the name, "CZ" and the old cluster words - its 2026-12-16 note never says the old name is superseded. Amended at review: call `eu-fsn-3` a retained CNAME alias, as row 479 does, because `vector.toml` still ships to that hostname |
@@ -16,7 +16,7 @@ line numbers are at `f2e63bbe6a`.
 | L7 PA-39 (d), line 888 | technical | Ruled by CLO agent, 2026-12-27: add bracket B6 covering the name and "Art. 28(3) instrument not executed" - same shape as PA-42 (d) |
 | L8 condition wording | technical | Ruled by CLO agent, 2026-12-27: do not write "on the merge of PR" - the entity fact has held since 2026-12-16 and does not depend on this merge |
 | L9 mapping row (479) and PA-42 (d) (973) | technical | Ruled by CLO agent, 2026-12-27: leave both - already corrected, and the PA-42 sentence on other mentions stays true of #14442 |
-| L10 PA-8 (g), line 209 | technical | Ruled by CLO agent, 2026-12-27: do not edit here, low-priority follow-up on #14460 - stale DPA wording but no old entity name. Line 474 joins that follow-up for the same reason (added at review) |
+| L10 PA-8 (g), line 209 | technical | Ruled by CLO agent, 2026-12-27: do not edit here, low-priority follow-up on #14460 - stale DPA wording but no old entity name. Line 474 joins that follow-up (added at review): it still gives the withdrawn Falkenstein locality, without the old name |
 | L11 mentions outside the register | technical | Ruled by CLO agent, 2026-12-27: correct one live runbook in this PR (amended at review: the first ruling missed it), because it told readers to write the wrong name and status into legal records; one required follow-up (transfer memo), the low-priority ones in the table below, the rest correct as history |
 | L12 notices, dates and checks | technical | Ruled by CLO agent, 2026-12-27: no notice, `TC_VERSION` bump, `last_reviewed` bump, posture row, breach entry or new check - the recipient is unchanged, and a ban on the old name would fail on correct history |
 
@@ -43,6 +43,7 @@ line numbers are at `f2e63bbe6a`.
 | `scripts/lint-encryption-posture.test.sh`, `scripts/lint-subprocessors-parity.test.sh` | Leave: test fixtures |
 | `knowledge-base/project/` | Leave: archived files, and one learning that states the correction |
 | `finance/cost-model.md` 104, `product/roadmap.md` 32 (old status, not the old name) | Follow-up (low): still list the DPA as outstanding |
+| ADR-260, 66-67 ("unsigned Better Stack DPA") | Leave: a dated decision |
 
 ## Review findings not taken
 

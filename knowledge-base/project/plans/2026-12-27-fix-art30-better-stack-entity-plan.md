@@ -19,7 +19,8 @@ pr: 14783
 
 `knowledge-base/legal/article-30-register.md` still names `Better Stack s.r.o.` as a current recipient outside PA-42.
 The verified contracting entity is `Better Stack, Inc.` (verified 2026-12-16, #7529 and #7825, both closed). This plan
-adds one dated Superseded bracket at each of **six** places and changes no existing wording.
+adds one dated Superseded bracket at each of **six** places and changes no existing wording there. It also corrects one
+bullet of a live runbook (added at review, ruling L11).
 
 The task named seven places. The CLO ruled that the seventh, PA-8 (d), already does the job: its 2026-12-16 note names
 the new entity, says the prior `Better Stack s.r.o.` text "is preserved unaltered as the historical record", and points
@@ -184,6 +185,8 @@ plan = open(sys.argv[1], encoding="utf-8").read()
 ruled = [x for x in plan.split("\n") if x.startswith("**[Superseded 2026-12-27")]  # B1 to B6, in line order
 assert len(a) == len(b), "line count changed"
 ch = [(o, n) for o, n in zip(a, b) if o != n]
+at = [k for k, (o, n) in enumerate(zip(a, b), 1) if o != n]
+assert at == [203, 207, 211, 691, 809, 888], "wrong lines: " + str(at)  # at merge base d6436717f4; re-derive if main moves them
 assert len(ch) == len(ruled) == 6, "expected six brackets"
 for (o, n), want in zip(ch, ruled):
     i = n.rindex(" **[Superseded 2026-12-27 (Ref #14460, PR #14783), as to ")
@@ -210,6 +213,9 @@ Left to CI:
 - `apps/web-platform/test/legal-doc-consistency.test.ts` and `apps/web-platform/test/seo-config-rules.test.ts`.
 - `tests/scripts/argv-bearer-sweep`: `scripts/lib/test-affected-paths.sh` lists the register among its inputs, so this
   diff selects it.
+- For the runbook: `infra-validation.yml` lists it, so that workflow runs, but no Terraform plan does (its plan job covers
+  only roots with a changed file under `infra`). `apps/web-platform/test/infra/registry-clientip-not-rfc1918-alert.test.sh`
+  and `scripts/followthroughs/registry-clientip-alert-7530.test.sh` read text the edit does not touch.
 
 The source and cluster parity step in `validate-vector-config.yml` also reads the register, but its `paths:` filter does
 not include the register, so it does not run here. The edit removes no text, so its two strings stay.
@@ -227,7 +233,7 @@ Neither changes a public page. This planning phase writes nothing to GitHub, so 
    memo never assesses Better Stack as a US importer. It needs a transfer assessment, not only a name change. No
    present harm: PA-42 is not live for personal data. The counsel brief
    `knowledge-base/legal/drafts/2026-12-15-counsel-brief-14053-ec1-ec5.md` lists the memo as ready for review.
-2. **Low priority, comment on #14460.** Stale wording that names the wrong status, transfer basis or location. None of it
+2. **Low priority, comment on #14460.** Stale wording that gives the wrong entity name, status, transfer basis or location. None of it
    is on a public page.
    - Register PA-8 (g), line 209: one bracket for three statements: the DPA "remains **NOT EXECUTED**", it "remains
      PENDING (#7529)", and "intra-EU per §(e), Chapter V not engaged".
@@ -241,6 +247,8 @@ Neither changes a public page. This planning phase writes nothing to GitHub, so 
      that says "Better Stack s.r.o. is its processor under PA-8".
    - `knowledge-base/finance/cost-model.md` line 104 and `knowledge-base/product/roadmap.md` line 32: both still list the
      Better Stack DPA (#7529) as outstanding.
+   - `apps/web-platform/infra/vector.toml` line 955: a comment that says "Hetzner Falkenstein cluster `eu-fsn-3`". Fix it
+     with the next edit of that file, because a PR that touches this root starts a Terraform plan.
 
 One live runbook, `knowledge-base/engineering/operations/runbooks/registry-clientip-rfc1918-7530.md`, is corrected in
 this PR. The other mentions found by a repository-wide search are history, design mocks or test fixtures. The list is in
@@ -277,25 +285,26 @@ breach entry or new check is needed.
 
 ### Ask Mapping
 
-| # | User ask (verbatim) | Plan item | Status |
+| # | Ask in the planning brief (verbatim) | Plan item | Status |
 |---|---------------------|-----------|--------|
 | 1 | "one dated Superseded bracket per cell pointing at the Vendor / Sub-Processor Mapping row" | B1 to B6 | mapped; PA-8 (d) descoped — justification: the CLO ruled its existing note already meets this |
 | 2 | "keeping the original wording as the record" | B1 to B6, text check | mapped |
-| 3 | "record it as a follow-up in the plan rather than editing it" | Follow-ups | mapped |
+| 3 | "do not widen this PR to public legal pages [...] record it as a follow-up in the plan rather than editing it" | Follow-ups | mapped: no public page is edited; the runbook is not one |
 | 4 | "find which existing tests or lints read the register" | Verification | mapped |
 
 ### Plan-Item Provenance
 
-| Plan item | User words cited (verbatim quote) | Verdict |
+| Plan item | Brief words cited (verbatim quote) | Verdict |
 |-----------|-----------------------------------|---------|
 | B1 to B6 | asks 1–2 | asked |
 | Stale words beside the name (DPA status, "CZ", storage region) in B1, B2, B4, B6 | — | inferred — justification: the CLO ruled that correcting only the name would leave the words next to it looking confirmed |
+| Runbook bullet | — | inferred — justification: review found it and the CLO ruled it in (L11), because it told readers to write the wrong name and status into legal records |
 | Text check | ask 2 | asked |
 
 ### Split Assessment
 
 - Subsystems touched: 1 — `knowledge-base`
-- Planned files: 1 | Estimated changed lines: 6
+- Planned files: 2 | Estimated changed lines: 12
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR
 
