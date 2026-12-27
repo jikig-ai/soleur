@@ -47,9 +47,9 @@ Seen failing before the code, passing after it, on bash 5.3.20:
 | `tests/scripts/test-scratch-session.sh` | the five new rows | 83 of 83 |
 | `plugins/soleur/test/fanout-suite-scope.test.sh` | 11h, 11i | 56 of 56 |
 
-On bash 3.2.57 (container): derive suite 216 passed and 3 skipped (one needs bash 5.2, two need a locale the image lacks), derive-cache
-suite 42 of 42, selection-cache suite 27 of 28. Before this change 14 of that suite's rows could not start the runner there. The one that
-still fails is row 16 (a stalled run and its grandchildren are killed): the image has no `ps` that can list a process tree.
+On bash 3.2.57 (container): derive suite 216 passed and 3 skipped (one needs bash 5.2, two need a locale the image lacks), and 225 with the
+same 3 skipped after commit 2; derive-cache suite 42 of 42; selection-cache suite 28 of 28. Before this change 14 rows of that last suite
+could not start the runner there. The image's `ps` has no `lstart` column, so a stand-in answers that one question and passes the rest on.
 
 Two faults of the tests themselves came up there. The mini repository declared no `TEST_RELEVANCE_PREFIXES`, which bash before 4.4
 calls an unbound variable. And one older row replaced a line with `${text/pattern/}`, which did not finish within ten minutes on 3.2.
