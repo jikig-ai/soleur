@@ -109,6 +109,9 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
         ? `This read has \`_method\` in its query, or a method-override header, and Soleur refuses both because they can turn a read into a write. \`_method\` counts anywhere in the query, including inside a value such as a search term, a branch name or a file path. ${NOT_USED(what)} Do not retry it unchanged: it is refused the same way. Rephrase the query so it does not contain \`_method\`, or read from the checked-out repository with Grep or Read instead, for example after \`git fetch\`.`
         : `This request asks GitHub to treat it as a different method, through \`_method\` in its query or a method-override header. Soleur refuses method overrides. ${NOT_USED(what)} Do not retry it unchanged. ${PUSH} ${OPEN_PR} Otherwise tell the user this change can't be made from here.`;
     }
+    if (c.subreason === "body-not-showable") {
+      return `The Owner's approval card can show only a plain UTF-8 JSON object for this request, so no new approval card was shown. A pull request takes \`title\`, \`head\`, \`base\` and optionally \`body\`, \`draft\` and \`maintainer_can_modify\`; a comment takes \`body\` only. Each member may appear once, as text (true or false for \`draft\` and \`maintainer_can_modify\`). \`title\` must be one line of 1 to 256 characters, not only spaces, with no tab, line break or other control character; a title read from a file often ends with a line break, so remove it. \`head\` and \`base\` must be printable ASCII without spaces; if the branch's real name is not, do not retry. ${NOT_USED("request")} Tell the user. If the request needs any other member, do not drop it and do not retry. Otherwise correct the request and retry once; if it is refused again, stop.`;
+    }
     return `This request is not in a form an approval can cover exactly, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged; tell the user what you were trying to do.`;
   },
   "approval-unavailable": (c, what) => {
@@ -139,10 +142,13 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
     `The workspace Owner denied or revoked this exact request less than an hour ago, so no new approval card was shown. Their GitHub access was not used for this ${what}. ${
       c.liftsAt ? `You can ask again after ${c.liftsAt}.` : "You can ask again in an hour at most."
     } Ask the user what they want instead.`,
-  "body-too-large": (_c, what) =>
+  "body-too-large": (c, what) =>
+    // #13872: REST only (a push has its own cap and text), so the push branch stays first.
     what === "push"
       ? "This push sends more than 3 MiB, the most one approval can cover. The Owner's GitHub access was not used for this push. Do not amend, squash or rebase to make it smaller. Push fewer new commits at a time, for example an earlier commit first with `git push origin <commit>:refs/heads/<branch>`, and tell the user each push needs its own approval. Or use the `github_push_branch` platform tool if it is in your tool list. If one commit alone is over 3 MiB, tell the user it can't be pushed from here."
-      : `This request's body is larger than 3 MiB, the most one approval can cover. ${NOT_USED(what)} Split the change into smaller requests.`,
+      : c.subreason === "body-over-card-cap"
+        ? `This request's JSON body is larger than 64 KiB, the most the Owner's approval card can show in full, so no new approval card was shown. The size includes JSON escaping: some tools write each \`<\`, \`>\` and \`&\` as a six-character code, which makes the body larger. ${NOT_USED(what)} Tell the user. Shorten the text and retry once; if it is refused again, stop. Do not split it into several requests unless the user asks.`
+        : `This request's body is larger than 3 MiB, the most one approval can cover. ${NOT_USED(what)} Split the change into smaller requests.`,
   "session-restart-required": (c, what) =>
     c.subreason === "web-off" && c.webAccessSeenOn === false
       ? `Agent web access is off for this workspace, so this conversation can't reach GitHub with the Owner's GitHub access. ${NOT_USED(what)} Do not retry in a loop. Tell the user that a workspace Owner can turn on Agent web access in the workspace settings, then start a new conversation and retry there. ${PUSH}`

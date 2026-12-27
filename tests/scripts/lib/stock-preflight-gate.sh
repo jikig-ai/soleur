@@ -643,3 +643,308 @@ stock_recovery_report() {
   [[ -n "$cleanup_state" && -n "$state_file" ]] && rm -f "$state_file"
   return 0
 }
+
+# stock_preflight_web1_evidence_gate <plan_json> <evidence_json> <expected_volume_id> <expected_pg_id> <expected_web2_server_id>
+# Opt-in web-1 replacement stock, placement-group, and sole-copy volume evidence gate
+# (Ref #14081, Phase 3.3). Keeps all existing stock-preflight functions untouched and
+# validates plan/evidence readability inline (preserving #7044 EXPECTED_EXCLUSIONS).
+# Reuses stock_preflight / _stock_fetch seam for live point-in-time stock verification
+# (explicitly annotating indicator_not_reservation=true and bypass_authorized=false) and
+# emits structured recovery classification:
+#   class=stock|placement|attachment|stale|plan|unreachable|malformed
+stock_preflight_web1_evidence_gate() {
+  case "$-" in *x*) echo "::error::stock-preflight-web1 ABORT: xtrace enabled — refusing to run under set -x" >&2; return 78 ;; esac
+  local plan_json="${1:-}" evidence_json="${2:-}" expected_volume_id="${3:-}" expected_pg_id="${4:-}" expected_web2_server_id="${5:-}"
+  local w1='web-1' meta="" cls="" plan_mode="" stype="" sloc="" want_vol_state="" detail="" scls="" rcls=""
+
+  _STOCK_LAST_CLASS=plan
+
+  if [[ -z "$plan_json" || ! -r "$plan_json" ]]; then
+    _STOCK_LAST_CLASS=plan
+    echo "::error::stock-preflight-web1 ABORT: class=plan indicator_not_reservation=true bypass_authorized=false — plan JSON '${plan_json}' missing or unreadable. Fail-closed." >&2
+    return 1
+  fi
+  if [[ -z "$evidence_json" || ! -r "$evidence_json" ]]; then
+    _STOCK_LAST_CLASS=malformed
+    echo "::error::stock-preflight-web1 ABORT: class=malformed indicator_not_reservation=true bypass_authorized=false — evidence JSON '${evidence_json}' missing or unreadable. Fail-closed." >&2
+    return 1
+  fi
+  if [[ ! "$expected_volume_id" =~ ^[1-9][0-9]*$ || ! "$expected_pg_id" =~ ^[1-9][0-9]*$ || ! "$expected_web2_server_id" =~ ^[1-9][0-9]*$ ]]; then
+    _STOCK_LAST_CLASS=plan
+    echo "::error::stock-preflight-web1 ABORT: class=plan indicator_not_reservation=true bypass_authorized=false — expected_volume_id, expected_pg_id, and expected_web2_server_id must be positive numeric IDs. Fail-closed." >&2
+    return 1
+  fi
+
+  # Single deterministic Python pass validates plan JSON structure, evidence JSON schema,
+  # freshness timestamps (collected_at < valid_until, TTL <= 24h, not expired), placement
+  # group live membership & capacity, and sole-copy volume attachment state & delete protection.
+  if ! meta=$(python3 -I - "$plan_json" "$evidence_json" "$expected_volume_id" "$expected_pg_id" "$expected_web2_server_id" "$w1" <<'PY'
+import datetime, json, re, sys
+
+plan_path, ev_path, exp_vol, exp_pg, exp_w2, w1 = sys.argv[1:7]
+
+def fail(cls, msg):
+    print(f"FAIL\t{cls}\t{msg}")
+    sys.exit(0)
+
+def no_dup_pairs(pairs):
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise ValueError(f"duplicate JSON key {k!r}")
+        d[k] = v
+    return d
+
+def reject_const(c):
+    raise ValueError(f"non-finite JSON constant {c!r}")
+
+def parse_single_json_obj(path, err_cls):
+    try:
+        raw_bytes = open(path, "rb").read()
+    except OSError as exc:
+        fail(err_cls, f"cannot read {path}: {exc}")
+    if raw_bytes.startswith(b"\xef\xbb\xbf"):
+        fail(err_cls, f"UTF-8 BOM rejected in {path}")
+    try:
+        raw = raw_bytes.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as exc:
+        fail(err_cls, f"invalid UTF-8 in {path}: {exc}")
+    dec = json.JSONDecoder(object_pairs_hook=no_dup_pairs, parse_constant=reject_const)
+    s = raw.strip()
+    if not s:
+        fail(err_cls, f"{path} is empty")
+    try:
+        obj, end = dec.raw_decode(s)
+    except (json.JSONDecodeError, ValueError) as exc:
+        fail(err_cls, f"invalid JSON in {path}: {exc}")
+    if s[end:].strip():
+        fail(err_cls, f"trailing data after JSON document in {path}")
+    if not isinstance(obj, dict):
+        fail(err_cls, f"{path} top-level must be a JSON object")
+    return obj
+
+ISO_UTC_RE = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|\+00:00)\Z")
+TOKEN_RE = re.compile(r"\A[A-Za-z0-9._-]+\Z")
+
+def parse_iso_utc(val, field):
+    if type(val) is not str or not ISO_UTC_RE.fullmatch(val):
+        fail("stale", f"{field} must be a strict ISO-8601 UTC timestamp")
+    norm = val[:-1] + "+00:00" if val.endswith("Z") else val
+    try:
+        dt = datetime.datetime.fromisoformat(norm)
+    except ValueError:
+        fail("stale", f"{field} is not a valid calendar timestamp")
+    if dt.tzinfo is None:
+        fail("stale", f"{field} lacks UTC timezone")
+    return dt.astimezone(datetime.timezone.utc)
+
+def id_matches(val, expected):
+    if type(val) is bool:
+        return False
+    if type(val) is int:
+        return str(val) == expected
+    if type(val) is str:
+        return val == expected
+    return False
+
+def has_true_leaf(obj):
+    if obj is True:
+        return True
+    if isinstance(obj, dict):
+        return any(has_true_leaf(v) for v in obj.values())
+    if isinstance(obj, list):
+        return any(has_true_leaf(v) for v in obj)
+    return False
+
+plan = parse_single_json_obj(plan_path, "plan")
+rcs = plan.get("resource_changes")
+if not isinstance(rcs, list):
+    fail("plan", "plan has no array .resource_changes")
+for entry in rcs:
+    if not isinstance(entry, dict):
+        fail("plan", "non-object entry in .resource_changes")
+    chg = entry.get("change")
+    if not isinstance(chg, dict):
+        fail("plan", f"entry {entry.get('address')!r} has non-object .change")
+    acts = chg.get("actions")
+    if not isinstance(acts, list) or not acts or not all(type(a) is str for a in acts):
+        fail("plan", f"entry {entry.get('address')!r} has invalid .change.actions")
+
+w1_addr = "hcloud_server.web[" + json.dumps(w1) + "]"
+w1_srvs = [e for e in rcs if e.get("address") == w1_addr and e.get("type") == "hcloud_server"]
+if len(w1_srvs) > 1:
+    fail("plan", f"expected at most 1 entry for {w1_addr}, found {len(w1_srvs)}")
+f_detaches = [
+    e for e in rcs
+    if e.get("address") == "hcloud_volume_attachment.workspaces_luks"
+    and e["change"]["actions"] == ["delete"]
+]
+
+plan_mode = ""
+stype = ""
+sloc = ""
+want_vol_state = ""
+
+if len(w1_srvs) == 1 and "create" in w1_srvs[0]["change"]["actions"]:
+    plan_mode = "create"
+    want_vol_state = "unassigned"
+    w1_chg = w1_srvs[0]["change"]
+    au = w1_chg.get("after_unknown")
+    if au is not None and au is not False:
+        if not isinstance(au, dict):
+            fail("plan", f"{w1_addr} create carries non-object change.after_unknown")
+        for k in ("server_type", "location", "placement_group_id"):
+            if has_true_leaf(au.get(k)):
+                fail("plan", f"{w1_addr} create leaves {k} unknown in change.after_unknown")
+    after = w1_chg.get("after")
+    if not isinstance(after, dict):
+        fail("plan", f"{w1_addr} create carries non-object change.after")
+    stype = after.get("server_type") if type(after.get("server_type")) is str else ""
+    sloc = after.get("location") if type(after.get("location")) is str else ""
+    if not stype or not sloc:
+        fail("plan", f"{w1_addr} create carries no server_type/location in change.after")
+    plan_pg = after.get("placement_group_id")
+    if plan_pg is None or not id_matches(plan_pg, exp_pg):
+        fail("placement", f"{w1_addr} planned placement_group_id {plan_pg!r} != expected {exp_pg}")
+elif len(f_detaches) == 1 and (len(w1_srvs) == 0 or "create" not in w1_srvs[0]["change"]["actions"]):
+    plan_mode = "phase_f"
+    want_vol_state = "attached_old_web1"
+    f_before = f_detaches[0]["change"].get("before")
+    if not isinstance(f_before, dict) or not id_matches(f_before.get("volume_id"), exp_vol):
+        f_vid = f_before.get("volume_id") if isinstance(f_before, dict) else None
+        fail("attachment", f"Phase F detach volume_id {f_vid!r} != expected {exp_vol}")
+    if len(w1_srvs) == 1:
+        s_after = w1_srvs[0]["change"].get("after") or {}
+        s_before = w1_srvs[0]["change"].get("before") or {}
+        if isinstance(s_after, dict):
+            stype = s_after.get("server_type") if type(s_after.get("server_type")) is str else ""
+            sloc = s_after.get("location") if type(s_after.get("location")) is str else ""
+        if (not stype or not sloc) and isinstance(s_before, dict):
+            stype = stype or (s_before.get("server_type") if type(s_before.get("server_type")) is str else "")
+            sloc = sloc or (s_before.get("location") if type(s_before.get("location")) is str else "")
+else:
+    fail("plan", f"plan contains neither a {w1_addr} create nor a Phase F volume detach")
+
+ev = parse_single_json_obj(ev_path, "malformed")
+
+if "stale" in ev:
+    if type(ev["stale"]) is not bool:
+        fail("malformed", "evidence.stale must be a boolean")
+    if ev["stale"] is True:
+        fail("stale", "evidence is marked stale=true")
+
+collected_at = parse_iso_utc(ev.get("collected_at"), "collected_at")
+valid_until = parse_iso_utc(ev.get("valid_until"), "valid_until")
+if collected_at >= valid_until:
+    fail("stale", "collected_at must be strictly before valid_until")
+if (valid_until - collected_at) > datetime.timedelta(hours=24):
+    fail("stale", "evidence TTL exceeds 24h maximum")
+now_dt = datetime.datetime.now(datetime.timezone.utc)
+if collected_at > now_dt + datetime.timedelta(minutes=5):
+    fail("stale", "collected_at is in the future beyond 5m skew")
+if now_dt >= valid_until:
+    fail("stale", "evidence valid_until has expired")
+
+if "phase" in ev:
+    ev_phase = ev["phase"]
+    if type(ev_phase) is not str:
+        fail("malformed", "evidence.phase must be a string")
+    if plan_mode == "phase_f" and ev_phase != "F":
+        fail("plan", f"evidence.phase={ev_phase!r} contradicts Phase F plan")
+    if plan_mode == "create" and ev_phase not in ("R", "ABSENT_CREATE"):
+        fail("plan", f"evidence.phase={ev_phase!r} contradicts create plan")
+
+stock_obj = ev.get("stock")
+if stock_obj is not None:
+    if not isinstance(stock_obj, dict):
+        fail("malformed", "evidence.stock must be an object")
+    if stock_obj.get("reservation_guaranteed") is True:
+        fail("malformed", "stock availability is an indicator, never a guaranteed reservation")
+    if "indicator_not_reservation" in stock_obj and stock_obj["indicator_not_reservation"] is not True:
+        fail("malformed", "evidence.stock.indicator_not_reservation must be boolean true")
+    ev_st = stock_obj.get("server_type")
+    ev_sl = stock_obj.get("location")
+    if not stype and type(ev_st) is str:
+        stype = ev_st
+    if not sloc and type(ev_sl) is str:
+        sloc = ev_sl
+    if type(ev_st) is str and stype and ev_st != stype:
+        fail("plan", f"evidence.stock.server_type {ev_st!r} != planned {stype!r}")
+    if type(ev_sl) is str and sloc and ev_sl != sloc:
+        fail("plan", f"evidence.stock.location {ev_sl!r} != planned {sloc!r}")
+
+if not stype or not sloc or not TOKEN_RE.fullmatch(stype) or not TOKEN_RE.fullmatch(sloc):
+    fail("plan", "cannot determine valid target server_type/location for live stock verification")
+
+pg = ev.get("placement_group")
+if not isinstance(pg, dict):
+    fail("placement", "evidence.placement_group object is missing")
+if not id_matches(pg.get("id"), exp_pg):
+    fail("placement", f"placement_group.id {pg.get('id')!r} != expected {exp_pg}")
+web2_present = pg.get("web2_present")
+if type(web2_present) is not bool or web2_present is not True:
+    fail("placement", "placement_group.web2_present must be boolean true")
+if not id_matches(pg.get("web2_server_id"), exp_w2):
+    fail("placement", f"placement_group.web2_server_id {pg.get('web2_server_id')!r} != expected {exp_w2}")
+cap = pg.get("capacity_available")
+if type(cap) is not int or cap < 1:
+    fail("placement", f"placement_group.capacity_available must be integer >= 1 (got {cap!r})")
+unexp = pg.get("unexpected_members")
+if type(unexp) is not int or unexp != 0:
+    fail("placement", f"placement_group.unexpected_members must be integer 0 (got {unexp!r})")
+
+vol = ev.get("volume")
+if not isinstance(vol, dict):
+    fail("attachment", "evidence.volume object is missing")
+if not id_matches(vol.get("id"), exp_vol):
+    fail("attachment", f"volume.id {vol.get('id')!r} != expected {exp_vol}")
+att_state = vol.get("attachment_state")
+if type(att_state) is not str or att_state != want_vol_state:
+    fail("attachment", f"volume.attachment_state {att_state!r} != required {want_vol_state!r} for {plan_mode}")
+del_prot = vol.get("delete_protection")
+if type(del_prot) is not bool or del_prot is not True:
+    fail("attachment", "volume.delete_protection must be boolean true")
+
+print(f"OK\t{plan_mode}\t{stype}\t{sloc}\t{want_vol_state}")
+PY
+  ); then
+    _STOCK_LAST_CLASS=malformed
+    echo "::error::stock-preflight-web1 ABORT: class=malformed indicator_not_reservation=true bypass_authorized=false — internal validator failed. Fail-closed." >&2
+    return 1
+  fi
+
+  case "$meta" in
+    FAIL$'\t'*)
+      meta="${meta#FAIL$'\t'}"
+      cls="${meta%%$'\t'*}"
+      detail="${meta#*$'\t'}"
+      _STOCK_LAST_CLASS="$cls"
+      echo "::error::stock-preflight-web1 ABORT: class=${cls} indicator_not_reservation=true bypass_authorized=false — ${detail}. Fail-closed." >&2
+      return 1 ;;
+    OK$'\t'*)
+      meta="${meta#OK$'\t'}"
+      plan_mode="${meta%%$'\t'*}"; meta="${meta#*$'\t'}"
+      stype="${meta%%$'\t'*}"; meta="${meta#*$'\t'}"
+      sloc="${meta%%$'\t'*}"; want_vol_state="${meta#*$'\t'}" ;;
+    *)
+      _STOCK_LAST_CLASS=malformed
+      echo "::error::stock-preflight-web1 ABORT: class=malformed indicator_not_reservation=true bypass_authorized=false — unreadable validator verdict. Fail-closed." >&2
+      return 1 ;;
+  esac
+
+  # Live point-in-time stock check through stock_preflight / _stock_fetch seam.
+  if ! stock_preflight "$stype" "$sloc"; then
+    scls="${_STOCK_LAST_CLASS:-unreachable}"
+    case "$scls" in
+      stock|unreachable|malformed) rcls="$scls" ;;
+      *) rcls="plan" ;;
+    esac
+    _STOCK_LAST_CLASS="$rcls"
+    echo "::error::stock-preflight-web1 ABORT: class=${rcls} phase=${plan_mode} server=${stype}@${sloc} indicator_not_reservation=true bypass_authorized=false — live stock preflight failed (no bypass authorized)." >&2
+    return 1
+  fi
+
+  _STOCK_LAST_CLASS=orderable
+  echo "stock-preflight-web1 PASS: class=orderable phase=${plan_mode} server=${stype}@${sloc} indicator_not_reservation=true placement_group=${expected_pg_id} web2=${expected_web2_server_id} volume=${expected_volume_id} attachment_state=${want_vol_state} delete_protection=true bypass_authorized=false" >&2
+  return 0
+}

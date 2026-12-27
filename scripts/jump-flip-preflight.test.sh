@@ -2,7 +2,7 @@
 # Suite for jump-flip-preflight.sh (#12867 J-b, Ruling B, plan U3/U4): the per-act Class R reads, the base-check window
 # arithmetic, the derived F7 set, the line grammar and the fail-closed rule (a source that cannot be read is
 # `unverified`, never `ok`). `gh`, Better Stack and the heartbeat reader are stubs; every run id, job id, sha, PR number,
-# timestamp and log line below is synthesized. Only the F7 rows read the real .github/workflows (read-only, and the
+# timestamp and log line below is synthesized. Only the F7 rows and the #14586 pin read the real .github/workflows (read-only, and the
 # mutation rows run on a sandbox copy).
 # shellcheck disable=SC2016,SC2319  # single-quoted jq programs and stub bodies are literal text; "$(cond; echo $?)" turns a condition into an rc argument
 set -uo pipefail
@@ -247,9 +247,10 @@ printf '%s\n' "$*" >> "$JFP_FX/ufb_calls"
 cat "$JFP_FX/ufb"
 S
   cat > "$r/scripts/bastion-jump-log-read.sh" <<'S'
-s=""; while [[ $# -gt 0 ]]; do case "$1" in --since) s="$2"; shift 2 ;; *) shift ;; esac; done
+s=""; u=""; while [[ $# -gt 0 ]]; do case "$1" in --since) s="$2"; shift 2 ;; --until) u="$2"; shift 2 ;; *) shift ;; esac; done
 printf '%s\n' "$s" >> "$JFP_FX/jlog_calls"
 f="$JFP_FX/jlog"; k="$(printf '%s' "$s" | LC_ALL=C tr -c '0-9' '_')"; [[ -f "$JFP_FX/jlog_$k" ]] && f="$JFP_FX/jlog_$k"
+[[ ! "$u" > 2026-12-10T12:00:00Z && -f "$f.no-until" ]] && { cat "$f.no-until"; exit 2; }   # what the real reader prints without an end past the suite's clock
 cat "$f" 2>/dev/null; exit "$(cat "$f.rc" 2>/dev/null || echo 3)"
 S
   assert_fixture_dir "$r"
@@ -460,21 +461,26 @@ PROBE_LOG="probe	Read the git-data host-key pin (pin_only)	2026-12-09T10:01:00.0
 jlog_for() { # <since> <body> <rc>: what bastion-jump-log-read.sh prints for that --since
   local k; k="$(printf '%s' "$1" | LC_ALL=C tr -c '0-9' '_')"; printf '%s\n' "$2" > "$FX/jlog_$k"; echo "$3" > "$FX/jlog_$k.rc"
 }
+jl() { printf '%s/jlog_%s' "$FX" "$(printf '%s' 2026-12-07T09:12:01Z | LC_ALL=C tr -c '0-9' '_')"; }   # the arm read's fixture (since the live boot + 1 s)
 READY_LOG='2026-12-07T09:20:00.0000000Z bastion-boot-verify: READY — soleur-bastion reported fresh_boot_ready after the run anchor (apply success).
 2026-12-07T09:20:03.0000000Z ##[notice]server 4242, fingerprint SHA256:FixtureFingerprintFixtureFingerprintFixture, private IP 10.0.1.70'
+GDQ="$A/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&per_page=100"
 dr2_fixtures() { # a READY replace (run 9901) behind a newer plan-only one (9902), its boot in J-log, two arm runs, J-log clean
   fx "$A/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&status=completed&per_page=100" "{\"workflow_runs\":[$(run_obj 9901 completed success 5r1 2026-12-07T09:00:00Z 2026-12-07T09:25:00Z),$(run_obj 9902 completed success 5r2 2026-12-07T12:00:00Z 2026-12-07T12:10:00Z)]}"
+  # the git-data apply read lists every dispatch run; both were last updated before the arm runs, so neither's jobs are read
+  fx "$GDQ" "{\"workflow_runs\":[$(run_obj 9901 completed success 5r1 2026-12-07T09:00:00Z 2026-12-07T09:25:00Z),$(run_obj 9902 completed success 5r2 2026-12-07T12:00:00Z 2026-12-07T12:10:00Z)]}"
   fx "$A/runs/9902/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7912,"name":"bastion_host_replace / bastion_host_replace","conclusion":"success","steps":[]}]}'
   fx "$A/jobs/7912/logs" '2026-12-07T12:05:00.0000000Z plan_only=true: the plan was printed; nothing applied'
   fx "$A/runs/9901/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7921,"name":"bastion_host_replace / bastion-boot-rehearsal","conclusion":"success","steps":[]},{"id":7901,"name":"bastion_host_replace / bastion_host_replace","conclusion":"success","steps":[]}]}'
   fx "$A/jobs/7901/logs" "$READY_LOG"
-  jlog_for 2026-12-07T09:00:00Z "WARN 2026-12-07T09:12:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=1796634720000000 event=start cursor=fresh
-SOLEUR_JUMP_LOG_VERDICT outcome=no-jump-use reason=start events=0 holes=0 gaps=0 refused=0 rows=40 since=1 until=2" 2
+  jlog_for 2026-12-07T09:00:00Z "EVENT 2026-12-08T09:03:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=1 event=accept src=10.0.1.11 key_fp=$CIFP pid=7
+WARN 2026-12-07T09:12:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=1796634720000000 event=start cursor=fresh
+SOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=tail-unproven events=0 holes=0 gaps=0 refused=0 rows=40 since=1 until=1796904000" 2
   { printf '# J-b evidence (fixture)\n\n'; arm_line 9401 2026-12-08T09:00:00Z 2026-12-08T09:06:00Z FAIL; arm_line 9311 2026-12-08T10:00:00Z 2026-12-08T10:06:00Z PASS; } > "$(EVID)"
-  jlog_for 2026-12-08T08:59:00Z "EVENT 2026-12-08T09:03:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=1 event=accept src=10.0.1.11 key_fp=$CIFP pid=7
+  jlog_for 2026-12-07T09:12:01Z "EVENT 2026-12-08T09:03:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=1 event=accept src=10.0.1.11 key_fp=$CIFP pid=7
 EVENT 2026-12-08T10:02:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=2 event=accept src=10.0.1.11 key_fp=$CIFP pid=8
 EVENT 2026-12-08T10:03:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=3 event=open dst=10.0.1.12:22
-SOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=none events=3 holes=0 gaps=0 refused=0 rows=90 since=1 until=2" 4
+SOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=none events=3 holes=0 gaps=0 refused=0 rows=90 since=1 until=1796904000" 4
   # the newest successful jump-dial-probe run on main (any arm) and its git-data pin line
   fx "$A/workflows/jump-dial-probe.yml/runs?branch=main&status=success&per_page=1" "{\"workflow_runs\":[$(run_obj 9321 completed success 5p1 2026-12-09T10:00:00Z 2026-12-09T10:05:00Z)]}"
   fx runlog_9321 "$PROBE_LOG"
@@ -565,7 +571,7 @@ base_later_act() {
   fx pr_601 "$(pr_obj 601 OPEN main feat-jc eeee null null "$GREEN")"
   fx "repos/$R/pulls/601/files?per_page=100" "$JC_PATCH"
   fx "repos/$R/compare/main...eeee" '{"status":"ahead","ahead_by":1,"behind_by":0}'
-  printf 'EVENT 2026-12-10T11:00:00Z SOLEUR_BASTION_JUMP v=1 role=bastion event=accept\nSOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=none events=1 holes=0 gaps=0 refused=0 rows=9 since=1 until=2\n' > "$FX/jlog"; echo 4 > "$FX/jlog.rc"
+  printf 'EVENT 2026-12-10T11:00:00Z SOLEUR_BASTION_JUMP v=1 role=bastion event=accept\nSOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=none events=1 holes=0 gaps=0 refused=0 rows=9 since=1 until=1796904000\n' > "$FX/jlog"; echo 4 > "$FX/jlog.rc"
   printf 'name: fixture keeper\non:\n  push:\n    branches: [main]\njobs:\n  k:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo keep\n' > "$FX/root/.github/workflows/jump-drain-keeper.yml"
   fx "$A/workflows/jump-drain-keeper.yml/runs?branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9701 completed success 5f1 2026-12-10T11:00:00Z 2026-12-10T11:02:00Z)]}"
   printf 'echo "JUMP"\nh="$(jump_holder_committed "$ROOT")"\n' > "$FX/root/apps/web-platform/infra/bastion.test.sh"
@@ -965,7 +971,7 @@ rows_end
 NOW="${NOW_SAVE:-$NOW}"
 
 echo "=== later-act: each item bad, each item unreadable ==="
-m_jlog_stale() { printf 'SOLEUR_JUMP_LOG_VERDICT outcome=not-flowing reason=stale events=0 holes=0 gaps=0 refused=0 rows=3 since=1 until=2\n' > "$FX/jlog"; echo 2 > "$FX/jlog.rc"; }
+m_jlog_stale() { printf 'SOLEUR_JUMP_LOG_VERDICT outcome=not-flowing reason=stale events=0 holes=0 gaps=0 refused=0 rows=3 since=1 until=1796904000\n' > "$FX/jlog"; echo 2 > "$FX/jlog.rc"; }
 m_jlog_noverdict() { printf 'SOLEUR_JUMP_LOG_VERDICT outcome=no-verdict reason=query-failed\n' > "$FX/jlog"; echo 3 > "$FX/jlog.rc"; }
 m_keeper_red() { fx "$A/workflows/jump-drain-keeper.yml/runs?branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9701 completed failure 5f1 2026-12-10T11:00:00Z 2026-12-10T11:02:00Z)]}"; }
 m_keeper_absent() { rm -f "$FX/root/.github/workflows/jump-drain-keeper.yml"; }
@@ -1030,12 +1036,12 @@ m_probe_err() { fxrc "$A/workflows/jump-dial-probe.yml/runs?branch=main&status=s
 m_probe_log_err() { fxrc runlog_9321; }
 m_probe_log_noline() { fx runlog_9321 "probe	Read the git-data host-key pin (pin_only)	2026-12-09T10:01:00.0000000Z ::error title=jump-dial-probe::verdict=git_data_host_key_unavailable"; }
 m_gd_moved() { fx runlog_9321 "${PROBE_LOG/GitDataHostKeyPin/GitDataHostKeyNew}"; }
-m_no_pass_accept() { local k; k="$FX/jlog_$(printf '%s' 2026-12-08T08:59:00Z | tr -c '0-9' '_')"; grep -v 'T10:02:00Z' "$k" > "$k.t"; mv "$k.t" "$k"; }
-m_ci_other() { local k; k="$FX/jlog_$(printf '%s' 2026-12-08T08:59:00Z | tr -c '0-9' '_')"; sed -i "/T10:02:00Z/s/key_fp=[^ ]*/key_fp=SHA256:AnotherCiKeyFixtureAnotherCiKeyFixtureAnoth/" "$k"; }
+m_no_pass_accept() { local k; k="$(jl)"; grep -v 'T10:02:00Z' "$k" > "$k.t"; mv "$k.t" "$k"; }
+m_ci_other() { local k; k="$(jl)"; sed -i "/T10:02:00Z/s/key_fp=[^ ]*/key_fp=SHA256:AnotherCiKeyFixtureAnotherCiKeyFixtureAnoth/" "$k"; }
 m_ci_recorded_other() { { arm_line 9401 2026-12-08T09:00:00Z 2026-12-08T09:06:00Z FAIL; arm_line 9311 2026-12-08T10:00:00Z 2026-12-08T10:06:00Z PASS 4242 "$BOOT" "$GDFP" SHA256:AnotherCiKeyFixtureAnotherCiKeyFixtureAnoth; } > "$(EVID)"; }
 m_ev_malformed() { printf 'JB_ARM_RUN v=1 run_id=9311 started_at=2026-12-08T10:00:00Z verdict=PASS\n' >> "$(EVID)"; }
 m_ev_failonly() { { arm_line 9401 2026-12-08T09:00:00Z 2026-12-08T09:06:00Z FAIL; } > "$(EVID)"; }
-m_ev_old() { { arm_line 9311 2026-12-03T10:00:00Z 2026-12-03T10:06:00Z PASS; } > "$(EVID)"; jlog_for 2026-12-03T09:59:00Z "$(cat "$FX/jlog_$(printf '%s' 2026-12-08T08:59:00Z | tr -c '0-9' '_')")" 4; }
+m_ev_old() { { arm_line 9311 2026-12-03T10:00:00Z 2026-12-03T10:06:00Z PASS; } > "$(EVID)"; }
 m_lock_moved() { printf 'jump_targets 10.0.1.12 10.0.1.13 10.0.1.14\n' >> "$FX/root/apps/web-platform/infra/bastion-jump-inputs.lock"; }
 m_pin_moved() { printf 'ssh-ed25519 AAAAC3NzaAnotherFixtureKeyNotReal\n' > "$FX/root/apps/web-platform/infra/bastion-ssh-host-key.pub"; }
 m_w2_moved() { printf 'ecdsa-sha2-nistp256 AAAAE2VjAnotherWeb2KeyNotReal\n' > "$FX/root/apps/web-platform/infra/web-2-ssh-host-key.pub"; }
@@ -1044,12 +1050,12 @@ m_reboot() { { arm_line 9401 2026-12-08T09:00:00Z 2026-12-08T09:06:00Z FAIL 4242
 m_no_ready() { fx "$A/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&status=completed&per_page=100" "{\"workflow_runs\":[$(run_obj 9902 completed success 5r2 2026-12-07T12:00:00Z 2026-12-07T12:10:00Z)]}"; }
 m_ready_err() { fxrc "$A/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&status=completed&per_page=100"; }
 m_ready_log_err() { fxrc "$A/jobs/7901/logs"; }
-m_no_start() { jlog_for 2026-12-07T09:00:00Z 'SOLEUR_JUMP_LOG_VERDICT outcome=no-jump-use reason=none events=0 holes=0 gaps=0 refused=0 rows=40 since=1 until=2' 0; }
-m_event_outside() { jlog_for 2026-12-08T08:59:00Z "EVENT 2026-12-08T09:03:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=1 event=accept src=10.0.1.11 key_fp=SHA256:FixtureFingerprintFixtureFingerprintFixture pid=7
+m_no_start() { jlog_for 2026-12-07T09:00:00Z 'SOLEUR_JUMP_LOG_VERDICT outcome=no-jump-use reason=none events=0 holes=0 gaps=0 refused=0 rows=40 since=1 until=1796904000' 0; }
+m_event_outside() { jlog_for 2026-12-07T09:12:01Z "EVENT 2026-12-08T09:03:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=1 event=accept src=10.0.1.11 key_fp=SHA256:FixtureFingerprintFixtureFingerprintFixture pid=7
 EVENT 2026-12-08T11:30:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=3 event=accept src=10.0.1.11 key_fp=SHA256:FixtureFingerprintFixtureFingerprintFixture pid=9
-SOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=none events=2 holes=0 gaps=0 refused=0 rows=90 since=1 until=2" 4; }
-m_no_use() { jlog_for 2026-12-08T08:59:00Z 'SOLEUR_JUMP_LOG_VERDICT outcome=no-jump-use reason=none events=0 holes=0 gaps=0 refused=0 rows=90 since=1 until=2' 0; }
-m_log_gap() { jlog_for 2026-12-08T08:59:00Z 'SOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=gap events=2 holes=0 gaps=1 refused=0 rows=90 since=1 until=2' 2; }
+SOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=none events=2 holes=0 gaps=0 refused=0 rows=90 since=1 until=1796904000" 4; }
+m_no_use() { jlog_for 2026-12-07T09:12:01Z 'SOLEUR_JUMP_LOG_VERDICT outcome=no-jump-use reason=none events=0 holes=0 gaps=0 refused=0 rows=90 since=1 until=1796904000' 0; }
+m_log_gap() { jlog_for 2026-12-07T09:12:01Z 'SOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=gap events=2 holes=0 gaps=1 refused=0 rows=90 since=1 until=1796904000' 2; }
 m_arm_recent() { NOW_SAVE="$NOW"; NOW="$(ep 2026-12-08T10:30:00Z)"; }
 rows_begin
 row jb2-merge staleness_tuple unverified "jump-flip-evidence.md does not exist" m_ev_missing
@@ -1098,7 +1104,7 @@ row jb2-merge dr2 bad "J-log shows no jump use over the arm windows" m_no_use
 row jb2-merge dr2 bad "the monitor is paused" m_hb_paused
 rows_end
 fresh jb2-merge; act_run jb2-merge
-ok "dr2: the boot read is --since the READY run's start, the arm read --since the first arm run less 60 s" "$(grep -qx 2026-12-07T09:00:00Z "$FX/jlog_calls" && grep -qx 2026-12-08T08:59:00Z "$FX/jlog_calls"; echo $?)"
+ok "dr2: the boot read is --since the READY run's start, the arm read --since one second after the live boot's start line" "$(grep -qx 2026-12-07T09:00:00Z "$FX/jlog_calls" && grep -qx 2026-12-07T09:12:01Z "$FX/jlog_calls"; echo $?)"
 
 echo "=== fail closed: a failing source never reads ok ==="
 for act in jb1-merge jb1-dispatch jb2-merge post-flip post-flip-after later-act; do
@@ -1256,16 +1262,16 @@ x_replace_newest() { # <log body>: a newer failed bastion replace 9903
   fx "$A/runs/9903/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7903,"name":"bastion_host_replace / bastion_host_replace","conclusion":"failure","steps":[]}]}'
   fx "$A/jobs/7903/logs" "$1"
   jlog_for 2026-12-07T15:00:00Z "WARN 2026-12-07T15:12:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=1 event=start cursor=fresh
-SOLEUR_JUMP_LOG_VERDICT outcome=no-jump-use reason=start events=0 holes=0 gaps=0 refused=0 rows=40 since=1 until=2" 2
+SOLEUR_JUMP_LOG_VERDICT outcome=no-jump-use reason=start events=0 holes=0 gaps=0 refused=0 rows=40 since=1 until=1796904000" 2
 }
 fresh jb2-merge; x_replace_newest '2026-12-07T15:20:00.0000000Z ##[error]bastion-boot-verify: the Hetzner server lookup failed (HTTP 500, or no servers array in the answer).'; act_run jb2-merge
 eq "X5 staleness_tuple: the newest bastion replace whose boot-verify did not report READY is bad" "$(res staleness_tuple)" "bad"
 fresh jb2-merge; x_replace_newest '2026-12-07T15:19:00.0000000Z   REASON: bastion-boot-verify: READY x ##[notice]server 4242, fingerprint y
 2026-12-07T15:20:00.0000000Z ##[error]bastion-boot-verify: the Hetzner server lookup failed (HTTP 500, or no servers array in the answer).'; act_run jb2-merge
 eq "X5b staleness_tuple: a dispatch reason echoing READY and a server notice does not make a failed replace READY" "$(res staleness_tuple)" "bad"
-fresh jb2-merge; k="$FX/jlog_$(printf '%s' 2026-12-08T08:59:00Z | tr -c '0-9' '_')"; sed -i -e 's/2026-12-08T09:03:00Z/2026-12-08T09:00:00Z/' -e 's/2026-12-08T10:02:00Z/2026-12-08T10:06:00Z/' "$k"; act_run jb2-merge
+fresh jb2-merge; k="$(jl)"; sed -i -e 's/2026-12-08T09:03:00Z/2026-12-08T09:00:00Z/' -e 's/2026-12-08T10:02:00Z/2026-12-08T10:06:00Z/' "$k"; act_run jb2-merge
 eq "X6 dr2: EVENTs exactly at started_at and completed_at are inside the window" "$(res dr2)" "ok"
-fresh jb2-merge; k="$FX/jlog_$(printf '%s' 2026-12-08T08:59:00Z | tr -c '0-9' '_')"; sed -i -e 's/2026-12-08T09:03:00Z/2026-12-08T09:06:01Z/' "$k"; act_run jb2-merge
+fresh jb2-merge; k="$(jl)"; sed -i -e 's/2026-12-08T09:03:00Z/2026-12-08T09:06:01Z/' "$k"; act_run jb2-merge
 eq "X6b dr2: an EVENT one second after a window's completed_at is outside it" "$(res dr2)" "bad"
 for s in requested queued pending; do
   fresh jb1-dispatch; fx "$A/workflows/jump-dial-probe.yml/runs?status=$s&per_page=1" '{"total_count":1,"workflow_runs":[{"id":1}]}'; act_run jb1-dispatch
@@ -1722,25 +1728,25 @@ fresh jb2-merge; fx "$A/jobs/99311/logs" "2026-12-08T10:06:00.0000000Z   echo SO
 eq "D2 staleness_tuple: an indented echo of the verdict is not a PASS" "$(res staleness_tuple)" "unverified"
 fresh jb2-merge; sed -i -E 's/^(JB_ARM_RUN .*run_id=9311 started_at=)2026-12-08T10:00:00Z( completed_at=)2026-12-08T10:06:00Z/\12026-12-08T10:06:00Z\22026-12-08T10:00:00Z/' "$(EVID)"; act_run jb2-merge
 eq "D2 staleness_tuple: started_at after completed_at is unverified" "$(res staleness_tuple)" "unverified"
-fresh jb2-merge; jlog_for 2026-12-08T08:59:00Z "EVENT 2026-12-08T09:03:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=1 event=accept src=10.0.1.11 key_fp=SHA256:AnotherCiKeyFixtureAnotherCiKeyFixtureAnoth pid=7
+fresh jb2-merge; jlog_for 2026-12-07T09:12:01Z "EVENT 2026-12-08T09:03:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=1 event=accept src=10.0.1.11 key_fp=SHA256:AnotherCiKeyFixtureAnotherCiKeyFixtureAnoth pid=7
 EVENT 2026-12-08T10:02:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=2 event=accept src=10.0.1.11 key_fp=$CIFP pid=8
 EVENT 2026-12-08T10:03:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=3 event=open dst=10.0.1.12:22
-SOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=none events=3 holes=0 gaps=0 refused=0 rows=90 since=1 until=2" 4; act_run jb2-merge
+SOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=none events=3 holes=0 gaps=0 refused=0 rows=90 since=1 until=1796904000" 4; act_run jb2-merge
 eq "D2 dr2: an accept with another key in the FAIL arm's window is bad (every window, not only the PASS one)" "$(res dr2)" "bad"
 fresh jb2-merge; fx "$A/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&status=completed&per_page=100" "$(jq -c '.workflow_runs |= map(if .id == 9901 then .created_at = "2026-12-08T10:01:00Z" else . end)' "$FX/api/$(key "$A/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&status=completed&per_page=100")")"
 jlog_for 2026-12-08T10:01:00Z "WARN 2026-12-08T10:03:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=1 event=start cursor=fresh
-SOLEUR_JUMP_LOG_VERDICT outcome=no-jump-use reason=start events=0 holes=0 gaps=0 refused=0 rows=40 since=1 until=2" 2; act_run jb2-merge
+SOLEUR_JUMP_LOG_VERDICT outcome=no-jump-use reason=start events=0 holes=0 gaps=0 refused=0 rows=40 since=1 until=1796904000" 2; act_run jb2-merge
 eq "D2 staleness_tuple: a replace that started after the PASS arm began is bad" "$(res staleness_tuple)" "bad"
 eq "D2 dr2: ... and dr2 is bad too" "$(res dr2)" "bad"
 fresh jb2-merge; jlog_for 2026-12-08T09:59:00Z "EVENT 2026-12-08T10:02:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=2 event=accept src=10.0.1.11 key_fp=$CIFP pid=8
-SOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=none events=1 holes=0 gaps=0 refused=0 rows=9 since=1 until=2" 4
+SOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=none events=1 holes=0 gaps=0 refused=0 rows=9 since=1 until=1796904000" 4
 run_sut --record-arm 9311
 eq "D2 --record-arm prints the line the act then accepts" "$OUT" "$(arm_line 9311 2026-12-08T10:00:00Z 2026-12-08T10:06:00Z PASS)"
 eq "D2 --record-arm exits 0" "$RC" "0"
 ok "D2 --record-arm makes no write call" "$([[ ! -s "$FX/refused" ]]; echo $?)"
 fresh jb2-merge; jlog_for 2026-12-08T09:59:00Z "EVENT 2026-12-08T10:02:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=2 event=accept src=10.0.1.11 key_fp=$CIFP pid=8
 EVENT 2026-12-08T10:03:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=3 event=accept src=10.0.1.11 key_fp=SHA256:AnotherCiKeyFixtureAnotherCiKeyFixtureAnoth pid=9
-SOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=none events=2 holes=0 gaps=0 refused=0 rows=9 since=1 until=2" 4
+SOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=none events=2 holes=0 gaps=0 refused=0 rows=9 since=1 until=1796904000" 4
 run_sut --record-arm 9311
 eq "D2 --record-arm refuses two accept keys in the window" "$RC:$OUT" "1:"
 fresh jb2-merge; run_sut --record-arm 9311 --act jb2-merge
@@ -1759,6 +1765,196 @@ fresh jb2-merge; sync_root; sync_root() { :; }; m_c2_uncalled; m_lock_moved; act
 eq "D5 c2_refusal_cited reads main's tip, not the working tree (the call is gone only locally)" "$(res c2_refusal_cited)" "ok"
 eq "D5 staleness_tuple reads the lock at main's tip, not the working tree's edit" "$(res staleness_tuple)" "ok"
 unset -f sync_root; eval "$SYNC_DEF"
+
+# #14586, "Before the next re-flip to the bastion". only_item keeps each row to the one item it is about.
+one() { printf '%s\n' "$1" > "$FX/only_item"; act_run jb2-merge; }   # after fresh, which wipes only_item
+echo "=== review rows: #14586 dr2 reads one episode (the newest PASS line's server and boot) ==="
+OBOOT=ffffffffffffffffffffffffffffffff
+fresh jb2-merge; arm_line 9201 2026-12-07T10:00:00Z 2026-12-07T10:06:00Z FAIL 4141 >> "$(EVID)"; one dr2
+eq "#14586 dr2: an earlier line of another server is out of scope (ok)" "$(res dr2)" "ok"
+ok "#14586 dr2: ... and the arm read still starts one second after the live boot" "$(grep -qx 2026-12-07T09:12:01Z "$FX/jlog_calls"; echo $?)"
+fresh jb2-merge; arm_line 9201 2026-12-05T10:00:00Z 2026-12-05T10:06:00Z FAIL 4141 >> "$(EVID)"
+sed -i '1i EVENT 2026-12-07T15:00:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id='"$BOOT"' ts=1 event=open dst=10.0.1.12:22' "$(jl)"; one dr2
+eq "#14586 dr2: an event between the live boot and its first arm run is bad" "$(res dr2)" "bad"
+fresh jb2-merge; { arm_line 9502 2026-12-10T11:24:00Z 2026-12-10T11:30:00Z FAIL; cat "$(EVID)"; } > "$FX/ev.t"; mv "$FX/ev.t" "$(EVID)"; one dr2
+eq "#14586 dr2: a FAIL line of this server and boot that ended 30 min ago, listed first, reopens the one-hour wait" "$(res dr2)" "unverified"
+fresh jb2-merge; arm_line 9503 2026-12-08T11:00:00Z 2026-12-08T11:06:00Z FAIL >> "$(EVID)"
+sed -i '/T10:03:00Z/a EVENT 2026-12-08T11:02:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id='"$BOOT"' ts=4 event=open dst=10.0.1.12:22' "$(jl)"; one dr2
+eq "#14586 dr2: an event inside a FAIL window after the PASS one is inside the episode (ok)" "$(res dr2)" "ok"
+ok "#14586 dr2: ... and that event was read" "$(grep -q ' 4 events inside 3 arm window' <<< "$(evid dr2)"; echo $?)"
+dr2_early() { # <tag> <boot_id> <rest>: one more line in the boot read, two minutes before the live boot's start line
+  jlog_for 2026-12-07T09:00:00Z "$1 2026-12-07T09:10:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$2 ts=1 $3
+WARN 2026-12-07T09:12:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=1796634720000000 event=start cursor=fresh
+SOLEUR_JUMP_LOG_VERDICT outcome=not-flowing reason=start events=0 holes=0 gaps=0 refused=0 rows=40 since=1 until=1796904000" 2; one dr2
+}
+fresh jb2-merge; dr2_early EVENT "$BOOT" "event=open dst=10.0.1.12:22"
+eq "#14586 dr2: an event of the live boot before its start line is bad" "$(res dr2)" "bad"
+ok "#14586 dr2: ... and the evidence names it" "$(grep -q '2026-12-07T09:10:00Z' <<< "$(evid dr2)"; echo $?)"
+fresh jb2-merge; dr2_early EVENT "$OBOOT" "event=open dst=10.0.1.12:22"
+eq "#14586 dr2: an event of another boot before that start line is out of scope (ok)" "$(res dr2)" "ok"
+fresh jb2-merge; dr2_early WARN "$BOOT" "event=refused unit=ssh"
+eq "#14586 dr2: a refused sshd line before the start line is unverified" "$(res dr2)" "unverified"
+fresh jb2-merge; dr2_early WARN "$BOOT" "event=refused unit=kernel"
+eq "#14586 dr2: a refused kernel line before the start line does not block (ok)" "$(res dr2)" "ok"
+fresh jb2-merge; dr2_early WARN "$BOOT" "event=refused unit=unknown"
+eq "#14586 dr2: a refused unknown line before the start line is unverified" "$(res dr2)" "unverified"
+fresh jb2-merge; dr2_early WARN "$BOOT" "event=gap since=unknown"
+eq "#14586 dr2: a gap before the start line does not block (ok)" "$(res dr2)" "ok"
+fresh jb2-merge; m_ci_other; dr2_early WARN "$BOOT" "event=refused unit=ssh"
+eq "#14586 dr2: a refused line before the start line does not hide an accept with another key (bad)" "$(res dr2)" "bad"
+fresh jb2-merge; arm_line 9504 2026-12-07T09:09:00Z 2026-12-07T09:11:00Z FAIL >> "$(EVID)"; dr2_early EVENT "$BOOT" "event=open dst=10.0.1.12:22"
+eq "#14586 dr2: an event before the start line is bad inside a recorded window too" "$(res dr2)" "bad"
+fresh jb2-merge; sed -i 's/ until=[0-9]*$/ until=1796724359/' "$(jl)"; one dr2
+eq "#14586 dr2: a log proven to one second before the last arm run's end is unverified" "$(res dr2)" "unverified"
+ok "#14586 dr2: ... and the evidence says how far it reaches" "$(grep -q 'proven up to 1796724359' <<< "$(evid dr2)"; echo $?)"
+fresh jb2-merge; sed -i 's/ until=[0-9]*$/ until=1796724360/' "$(jl)"; one dr2
+eq "#14586 dr2: a log proven to the last arm run's end is ok" "$(res dr2)" "ok"
+fresh jb2-merge; jlog_for 2026-12-07T09:12:01Z 'SOLEUR_JUMP_LOG_VERDICT outcome=no-jump-use reason=none events=0 holes=0 gaps=0 refused=0 rows=9 since=1 until=1796634800' 0; one dr2
+eq "#14586 dr2: a log that stops before the first arm run is unverified, not bad" "$(res dr2)" "unverified"
+for it in dr2 staleness_tuple; do
+  fresh jb2-merge; k="$FX/jlog_$(printf '%s' 2026-12-07T09:00:00Z | tr -c '0-9' '_')"; cp "$k" "$k.no-until"
+  sed -i "/ event=start /a WARN 2026-12-10T11:50:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$OBOOT ts=2 event=start cursor=resumed" "$k"; one "$it"
+  eq "#14586 $it: a reboot ten minutes ago, its start line newer than every other line, is bad" "$(res "$it")" "bad"
+done
+fresh jb2-merge; jlog_for 2026-12-07T09:00:00Z "EVENT 2026-12-07T09:12:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=1 event=open dst=10.0.1.12:22
+$(cat "$FX/jlog_$(printf '%s' 2026-12-07T09:00:00Z | tr -c '0-9' '_')")" 2; one dr2
+eq "#14586 dr2: an event in the start line's own second is bad" "$(res dr2)" "bad"
+fresh jb2-merge; { arm_line 9201 2026-12-07T10:00:00Z 2026-12-07T10:06:00Z FAIL 4141; arm_line 9501 2026-12-10T11:24:00Z 2026-12-10T11:30:00Z FAIL 4242 "$OBOOT"; } >> "$(EVID)"; one dr2
+eq "#14586 dr2: a line of another boot that ended 30 min ago does not reopen the one-hour wait (ok)" "$(res dr2)" "ok"
+fresh jb2-merge; arm_line 9202 2026-12-08T11:00:00Z 2026-12-08T11:06:00Z FAIL 4141 >> "$(EVID)"
+jlog_for 2026-12-07T09:12:01Z "EVENT 2026-12-08T10:02:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=2 event=accept src=10.0.1.11 key_fp=$CIFP pid=8
+EVENT 2026-12-08T11:02:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=4 event=accept src=10.0.1.11 key_fp=$CIFP pid=9
+SOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=none events=2 holes=0 gaps=0 refused=0 rows=90 since=1 until=1796904000" 4; one dr2
+eq "#14586 dr2: an event inside another server's window only is bad" "$(res dr2)" "bad"
+ok "#14586 dr2: ... and the evidence names the event and the scope" \
+  "$(grep -q 'outside every recorded arm window of this server and boot, or up to its start line (breach runbook.*: 2026-12-08T11:02:00Z' <<< "$(evid dr2)"; echo $?)"
+
+echo "=== review rows: #14586 staleness_tuple refuses a git-data apply that ended after the arm began (10:00:00Z) ==="
+GD_REPL='Terraform apply (git-data-host -replace) — post-apply backstop'; GD_BIRTH='Terraform apply (git-data birth)'
+gd_job() { # <job> <job conclusion> [<step conclusion> <end|null>]: the job, with its apply step when given
+  local st="$GD_REPL" te="${4:-null}" steps=""
+  [[ "$1" == git_data_host_create ]] && st="$GD_BIRTH"
+  [[ "$te" == null ]] || te="\"$te\""
+  [[ $# -lt 3 ]] || steps="{\"name\":\"Terraform init\",\"conclusion\":\"success\",\"completed_at\":\"2026-12-08T10:01:00Z\"},{\"name\":\"$st\",\"conclusion\":\"$3\",\"completed_at\":$te}"
+  printf '{"id":1,"name":"%s","conclusion":"%s","steps":[%s]}' "$1" "$2" "$steps"
+}
+GD_X='{"id":2,"name":"apply","conclusion":"skipped","steps":[]}'
+gd_jobs() { local id="$1" f="$2" IFS=,; shift 2; fx "$A/runs/$id/jobs?filter=$f&per_page=30" "{\"total_count\":$(($# + 1)),\"jobs\":[$GD_X,$*]}"; } # <run> <all|latest> <job>...
+gd_runs() { local IFS=,; fx "$GDQ" "{\"workflow_runs\":[$*]}"; }
+gd_run() { run_obj "$1" "${2:-completed}" "${3:-success}" 5g1 "${4:-2026-12-08T09:50:00Z}" "${5:-2026-12-08T10:30:00Z}"; } # <run> [status] [conclusion] [created] [updated]
+gd_one() { gd_runs "$(gd_run 9910)"; gd_jobs 9910 all "$@"; }   # one completed run with these jobs
+gd_want() { # <want> <evidence ERE> <label>
+  one staleness_tuple
+  eq "#14586 staleness_tuple $1: $3" "$(res staleness_tuple)" "$1"
+  ok "#14586 ... evidence: $3" "$(grep -qE -- "$2" <<< "$(evid staleness_tuple)"; echo $?)"
+}
+gd_read() { ok "#14586 ... and run 9910's jobs were read" "$(grep -q 'runs/9910/jobs?filter=all' "$FX/calls"; echo $?)"; }
+GD_R0="$(gd_job git_data_host_replace skipped)"; GD_C0="$(gd_job git_data_host_create skipped)"
+GD_R1="$(gd_job git_data_host_replace success success 2026-12-08T10:20:00Z)"
+GD_BAD='git_data_host_replace applied after the arm run began: run=9910 end='; GD_OK='equal, no git-data apply since'; GD_JU='run=9910 git-data jobs unreadable'
+fresh jb2-merge; gd_want ok "$GD_OK" "no dispatch run since the arm"
+ok "#14586 staleness_tuple: the dispatch runs are read from 90 days back, all pages" \
+  "$(grep -qE -- '--paginate .*event=workflow_dispatch&per_page=100&created=>=2026-09-11T12:00:00Z' "$FX/calls"; echo $?)"
+fresh jb2-merge; gd_one "$GD_R1" "$GD_C0"
+gd_want bad "${GD_BAD}2026-12-08T10:20:00Z" "a replace applied at 10:20"
+fresh jb2-merge; gd_one "$(gd_job git_data_host_replace failure success 2026-12-08T10:20:00Z)" "$GD_C0"
+gd_want bad "$GD_BAD" "the apply succeeded and its job failed"
+fresh jb2-merge; gd_one "$(gd_job git_data_host_replace failure failure 2026-12-08T10:20:00Z)" "$GD_C0"
+gd_want bad "$GD_BAD" "the apply itself failed"
+fresh jb2-merge; gd_one "$(gd_job git_data_host_replace success skipped 2026-12-08T10:20:00Z)" "$GD_C0"
+gd_want ok "$GD_OK" "plan_only (apply step skipped, job success)"; gd_read
+fresh jb2-merge; gd_one "$(gd_job git_data_host_replace failure skipped 2026-12-08T10:20:00Z)" "$GD_C0"
+gd_want ok "$GD_OK" "the job failed before its apply (step skipped)"; gd_read
+fresh jb2-merge; gd_one "$(gd_job git_data_host_replace success success 2026-12-08T09:59:59Z)" "$GD_C0"
+gd_want ok "$GD_OK" "the apply ended one second before the arm, its run after"; gd_read
+fresh jb2-merge; gd_runs "$(gd_run 9910 completed success 2026-12-08T09:50:00Z 2026-12-08T10:00:00Z)"; gd_jobs 9910 all "$(gd_job git_data_host_replace success success 2026-12-08T10:00:00Z)" "$GD_C0"
+gd_want bad "${GD_BAD}2026-12-08T10:00:00Z" "the apply and its run ended the second the arm began"
+fresh jb2-merge; gd_one "$(gd_job git_data_host_replace cancelled cancelled null)" "$GD_C0"
+gd_want bad "${GD_BAD}none" "an apply with no end time"
+fresh jb2-merge; gd_one "$GD_R0" "$(gd_job git_data_host_create success success 2026-12-08T10:20:00Z)"
+gd_want bad "git_data_host_create applied after the arm run began: run=9910" "a create applied at 10:20"
+fresh jb2-merge; gd_one "$GD_R1" "$GD_C0" "$(gd_job git_data_host_replace success skipped 2026-12-08T10:25:00Z)" "$GD_C0"
+gd_jobs 9910 latest "$(gd_job git_data_host_replace success skipped 2026-12-08T10:25:00Z)" "$GD_C0"
+gd_want bad "$GD_BAD" "attempt 1 applied, attempt 2 did not"
+fresh jb2-merge; gd_runs "$(gd_run 9910)"; fx "$A/runs/9910/jobs?filter=all&per_page=30" "{\"total_count\":4,\"jobs\":[$GD_R0,$GD_C0]}
+{\"total_count\":4,\"jobs\":[$GD_R1,$GD_C0]}"
+gd_want bad "$GD_BAD" "the attempt that applied is on the second jobs page"
+fresh jb2-merge; gd_runs "$(gd_run 9910)"; fx "$A/runs/9910/jobs?filter=all&per_page=30" "{\"total_count\":4,\"jobs\":[$GD_R0,$GD_C0]}
+{\"total_count\":4,\"jobs\":[$GD_R0,$GD_C0]}"
+gd_want ok "$GD_OK" "two whole jobs pages without an apply"
+ok "#14586 staleness_tuple: the jobs are read from all pages" "$(grep -qE -- '--paginate .*runs/9910/jobs\?filter=all' "$FX/calls"; echo $?)"
+fresh jb2-merge; gd_one "$(gd_job git_data_host_replace success success 2026-12-08T09:55:00Z)" "$(gd_job git_data_host_create failure failure 2026-12-08T10:20:00Z)"
+gd_want bad "git_data_host_create applied after the arm run began: run=9910 end=2026-12-08T10:20:00Z" "a replace before the arm, then a failed create after it, in one run"
+fresh jb2-merge; gd_runs "$(gd_run 9910 | sed -E 's/"updated_at":"[^"]*"/"updated_at":null/')"; gd_jobs 9910 all "$GD_R1" "$GD_C0"
+gd_want bad "$GD_BAD" "a run with no update time is not skipped"
+fresh jb2-merge; gd_runs "$(gd_run 9909 completed success 2026-12-08T09:40:00Z)" "$(gd_run 9910)"
+gd_jobs 9909 all "$(gd_job git_data_host_replace success skipped 2026-12-08T09:45:00Z)" "$GD_C0"; gd_jobs 9910 all "$GD_R1" "$GD_C0"
+gd_want bad "$GD_BAD" "a plan_only run first, the replace in a later run"
+fresh jb2-merge; gd_runs "$(gd_run 9909 in_progress none 2026-12-08T09:40:00Z)" "$(gd_run 9910)"; gd_jobs 9910 all "$GD_R1" "$GD_C0"
+gd_want bad "$GD_BAD" "an unfinished run first does not hide the replace"
+fresh jb2-merge; gd_runs "$(gd_run 9910 waiting none 2026-12-08T09:50:00Z 2026-12-08T09:51:00Z)"
+gd_want unverified "dispatch run=9910 is waiting" "a waiting run last updated before the arm"
+fresh jb2-merge; gd_runs "$(gd_run 9910 in_progress none 2026-12-08T09:50:00Z 2026-12-08T09:51:00Z)"
+gd_want unverified "dispatch run=9910 is in_progress" "a run in progress last updated before the arm"
+fresh jb2-merge; gd_runs "$(gd_run 9909 waiting none 2026-12-08T09:40:00Z)" "$(gd_run 9910)"; gd_jobs 9910 all "$GD_R0" "$GD_C0"
+gd_want unverified "dispatch run=9909 is waiting" "a clean run does not clear an unfinished one before it"
+fresh jb2-merge; gd_runs "$(gd_run 9909 completed success 2026-12-08T09:40:00Z)" "$(gd_run 9910)"; gd_jobs 9910 all "$GD_R0" "$GD_C0"
+gd_want unverified "run=9909 git-data jobs unreadable" "a clean run does not clear an unreadable one before it"
+fresh jb2-merge; fxrc "$GDQ"
+gd_want unverified "dispatch runs unreadable" "the runs read fails"
+fresh jb2-merge; fx "$GDQ" '{"workflow_runs":[]}'
+gd_want unverified "dispatch runs unreadable" "an empty runs list"
+fresh jb2-merge; gd_one "$GD_R1" "$GD_C0"; fxrc "$A/runs/9910/jobs?filter=all&per_page=30"
+gd_want unverified "$GD_JU" "the jobs read fails"
+fresh jb2-merge; gd_one "$GD_C0"
+gd_want unverified "$GD_JU" "no replace job in the run"
+fresh jb2-merge; gd_one "$GD_R0"
+gd_want unverified "$GD_JU" "no create job in the run"
+fresh jb2-merge; gd_one "$(gd_job git_data_host_replace success)" "$GD_C0"
+gd_want unverified "$GD_JU" "a targeted job without its apply step"
+fresh jb2-merge; gd_one "$GD_R1" "$(gd_job git_data_host_replace cancelled)" "$GD_C0"
+gd_want bad "$GD_BAD" "attempt 1 applied, attempt 2 was cancelled with no steps"
+fresh jb2-merge; gd_one "$(gd_job git_data_host_replace cancelled)" "$GD_R1" "$GD_C0"
+gd_want bad "$GD_BAD" "the same two attempts listed the other way round"
+fresh jb2-merge; gd_one "$(gd_job git_data_host_replace success skipped 2026-12-08T10:20:00Z | sed "s/\"steps\":\[/&{\"name\":\"$GD_BIRTH\",\"conclusion\":\"skipped\",\"completed_at\":null},/")" "$GD_C0"
+gd_want unverified "$GD_JU" "two matching apply steps in one job"
+fresh jb2-merge; gd_runs "$(gd_run 9910)"; fx "$A/runs/9910/jobs?filter=all&per_page=30" "{\"total_count\":3,\"jobs\":[$GD_R0,$GD_C0]}"
+gd_want unverified "$GD_JU" "fewer jobs than the answer's own total_count"
+fresh jb2-merge; gd_runs "$(gd_run 9910)"; fx "$A/runs/9910/jobs?filter=all&per_page=30" "{\"jobs\":[$GD_R0,$GD_C0]}"
+gd_want unverified "$GD_JU" "an answer without total_count"
+# The names above are fixtures; this compares the script's own with every real workflow. A target that depends on the
+# host plans it too, so those are derived from the Terraform root.
+gd_pin() { # <root>: the git-data job names of the script and of the workflows under this root
+  python3 - "$SUT" "$1" <<'PY'
+import glob, os, re, sys, yaml
+rd = lambda p: re.sub(r"(?m)^\s*#.*$", "", open(p, encoding="utf-8").read())
+q = re.search(r"^GD_Q='(.*?)'$", open(sys.argv[1], encoding="utf-8").read(), re.S | re.M)
+if not q: sys.exit("no GD_Q")
+want = sorted(set(re.findall(r'"(git_data_host_[a-z]+)"', q[1]))); pre = re.search(r'startswith\("([^"]+)"\)', q[1])[1]
+res = {}
+for f in glob.glob(sys.argv[2] + "/apps/web-platform/infra/*.tf"):
+    for m in re.finditer(r'^resource "(\w+)" "(\w+)" \{\n(.*?)^\}', rd(f), re.S | re.M): res[f"{m[1]}.{m[2]}"] = m[3]
+hosts, n = {"hcloud_server.git_data"}, 0
+while n != len(hosts):
+    n = len(hosts); hosts |= {a for a, b in res.items() if any(re.search(re.escape(h) + r"\b", b) for h in hosts)}
+hit = re.compile(r"""-(?:target|replace)[= ]['"]?(?:%s)\b""" % "|".join(map(re.escape, sorted(hosts))))
+got, bad = [], []
+for f in sorted(glob.glob(sys.argv[2] + "/.github/workflows/*.y*ml")):
+    for jid, j in (yaml.safe_load(open(f, encoding="utf-8")).get("jobs") or {}).items():
+        steps = j.get("steps") or []
+        if any(hit.search(l) for s in steps for l in str(s.get("run", "")).splitlines() if not l.lstrip().startswith("#")):
+            got.append(os.path.basename(f) + ":" + j.get("name", jid))
+            if sum(str(s.get("name", "")).startswith(pre) for s in steps) != 1: bad.append(jid)
+print("script=%s dependents=%s workflow=%s not-one-apply-step=%s" % (",".join(want), "yes" if n > 1 else "no", ",".join(sorted(got)), ",".join(bad)))
+PY
+}
+W=apply-web-platform-infra.yml
+eq "#14586 the workflow jobs that apply git-data's host, or a resource that depends on it, are the script's two, each with one matching apply step" \
+  "$(gd_pin "$REPO_ROOT")" "script=git_data_host_create,git_data_host_replace dependents=yes workflow=$W:git_data_host_create,$W:git_data_host_replace not-one-apply-step="
+GDT="$WORK/gdpin"; mkdir -p "$GDT/.github/workflows" "$GDT/apps/web-platform"; assert_fixture_dir "$GDT"; ln -s "$REPO_ROOT/apps/web-platform/infra" "$GDT/apps/web-platform/infra"
+printf 'jobs:\n  third:\n    steps:\n      - run: terraform apply -target hcloud_server_network.git_data\n' > "$GDT/.github/workflows/other.yml"
+eq "#14586 control: a third job, in another file, targeting only a dependent in the space form, is seen" \
+  "$(gd_pin "$GDT")" "script=git_data_host_create,git_data_host_replace dependents=yes workflow=other.yml:third not-one-apply-step=third"
 
 echo "=== connector_census (#13859): committed holders + cloudflare-readonly tunnel-connections ==="
 m_cf_lock() { assert_fixture_dir "$FX"; printf '%s\n' "$1" > "$FX/root/apps/web-platform/infra/tunnel-connector-holders.lock"; }
@@ -2357,7 +2553,7 @@ ok "zero_drift parity mutant: with that exclude only in a dead heredoc, the scop
   "$([[ "$(zd_excl "$ZD_MUT")" != "$zd_wf" ]]; echo $?)"
 
 echo
-MIN_CASES=752
+MIN_CASES=848
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

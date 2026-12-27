@@ -25,6 +25,7 @@ import {
   VEND_WEB_READ_DEADLINE_MS,
 } from "@/server/credential-broker/vend-limits";
 import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
+import { restVend } from "../helpers/vend-rest-fixture";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const BINDING: VendBinding = { sessionId: id(1), workspaceId: id(2), conversationId: id(3), requesterUserId: id(4) };
@@ -40,7 +41,7 @@ const REST: VendRequest = {
   host: "api.github.com",
   method: "POST",
   kind: "rest",
-  fields: { method: "POST", repository: "acme/widgets", path: "/repos/acme/widgets/pulls", query: "", body_sha256: "c".repeat(64) },
+  fields: { ...restVend({ endpoint: "pull-request", repository: "acme/widgets" }).fields },
 };
 
 const hashOf = (r: VendRequest, b = BINDING) =>

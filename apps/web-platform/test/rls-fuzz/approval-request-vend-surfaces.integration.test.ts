@@ -5,6 +5,8 @@ import { connect, rolledBackRaw } from "./harness-fixture";
 import type { ApprovalRpcClient } from "@/server/approval/service";
 import { deriveApprovalHashKey } from "@/server/approval/hash-key";
 import { createVendApprovalRequest } from "@/server/credential-broker/vend-create";
+import { readStoredApproval, type StoredApprovalRow } from "@/server/approval/view-model";
+import { restVend } from "../helpers/vend-rest-fixture";
 
 // Live-database cases for 198_approval_request_vend_surfaces (#11637 PR-3a; plan Guards 1-2, AC-A1/A2/A4/A5/A18/A22/A23/
 // A27/A28). They run on the throwaway local Supabase that rls-authz-fuzz.yml starts, BEFORE any PR lets the dev lane apply
@@ -582,7 +584,7 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
   // Erasure (AC-A18)
   // ---------------------------------------------------------------------------------------------------------------
 
-  test("AC-A18: anonymise_approval_request anonymises a vend row created through the vend RPC", async () => {
+  test("AC-A18: anonymise_approval_request anonymises a vend row created through the vend RPC; a REST row with a body at the cap reads back exactly, and the 30-day sweep and erasure clear it", async () => {
     await scenario(async (t, c) => {
       const a = (await createVend(t, c, { user: c.member })).approval;
       const n = await as(t, "service_role", null, async () => (await t`select public.anonymise_approval_request(${c.member}::uuid) as r`)[0].r);
@@ -593,6 +595,51 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
       expect(r.status).toBe("expired");
       expect(r.tool_name).toBe(VEND);
     });
+
+    // #13872: the row now holds the exact JSON text of a pull request or comment, up to 64 KiB. `jsonb` must give it back
+    // unchanged (or the card would read "unverifiable"), and both removal paths must clear it.
+    const pepper = process.env.SENTRY_USERID_PEPPER;
+    process.env.SENTRY_USERID_PEPPER = "rls-fuzz-vend-body-pepper";
+    try {
+      await scenario(async (t, c) => {
+        // Escapes, a lone CR, a zero-width space, an emoji and spare white space: everything `jsonb` could be thought to touch.
+        const head = '{ "body" : "\\u0001 \\"q\\" \\\\ \\r \u200b \u{1f600} ';
+        const bodyText = `${head}${"x".repeat(65_536 - Buffer.byteLength(head) - 4)}"  }`;
+        const f = restVend({ bodyText });
+        expect(f.bodyBytes).toBe(65_536);
+        const make = async (requesterUserId: string, conversationId: string) => {
+          const out = await createVendApprovalRequest(
+            txClient(t),
+            { workspaceId: c.ws, conversationId, requesterUserId },
+            { kind: "rest", host: "api.github.com", fields: f.fields, bodyBytes: f.bodyBytes },
+            () => deriveApprovalHashKey(),
+          );
+          expect(out).toMatchObject({ ok: true, created: true });
+          return (out as { approvalId: string }).approvalId;
+        };
+        const swept = await make(c.owner, c.convs[0]);
+        const erased = await make(c.member, c.convs[1]);
+        for (const id of [swept, erased]) {
+          const r = await row(t, id);
+          expect(r.canonical_action.fields.body).toBe(bodyText);
+          expect(readStoredApproval(r as StoredApprovalRow).kind).toBe("ok");
+        }
+
+        await decide(t, c.owner2, swept, "deny");
+        const sweep = () => as(t, "service_role", null, async () => (await t`select public.sweep_approvals() as r`)[0].r as { scrubbed: number });
+        await sweep();
+        expect((await row(t, swept)).canonical_action).not.toBeNull(); // control: not before the 30 days
+        await forge(t, swept, "created_at = now() - interval '32 days', decided_at = now() - interval '31 days'");
+        expect((await sweep()).scrubbed).toBeGreaterThanOrEqual(1);
+        expect((await row(t, swept)).canonical_action).toBeNull();
+
+        await as(t, "service_role", null, async () => t`select public.anonymise_approval_request(${c.member}::uuid)`);
+        expect((await row(t, erased)).canonical_action).toBeNull();
+      });
+    } finally {
+      if (pepper === undefined) delete process.env.SENTRY_USERID_PEPPER;
+      else process.env.SENTRY_USERID_PEPPER = pepper;
+    }
   });
 
   // ---------------------------------------------------------------------------------------------------------------

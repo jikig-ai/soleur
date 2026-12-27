@@ -167,6 +167,9 @@ describe("dark boundary", () => {
     expect(imports("server/credential-broker/vend-limits.ts")).toEqual([]);
     expect(imports("server/credential-broker/vend-agent-text.ts")).toEqual(["./inject-hosts", "./vend-audit-keys"]);
     expect(imports("lib/is-uuid.ts")).toEqual([]);
+    // #13872: the REST body parser names canonical.ts in a type only, so the two form no import cycle at run time.
+    expect(imports("server/approval/vend-rest-body.ts")).toEqual(["./canonical"]);
+    expect(sources.get("server/approval/vend-rest-body.ts")).toMatch(/^import type \{ VendRestTemplate \} from "\.\/canonical";$/m);
   });
 
   it("the flag is named only by flag.ts, through its one reader (the bulk flag snapshot names no flag)", () => {

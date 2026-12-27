@@ -890,10 +890,12 @@ tests/scripts/weakness-miner	7
 tests/scripts/web-host-birth-gate	6
 tests/scripts/web-host-replace-gate	11
 tests/scripts/web-platform-plan-time-data	2
+tests/scripts/web1-host-quiesce-workflow	8
 tests/scripts/web1-hostkey-gate	8
 tests/scripts/web1-hostkey-workflow	8
 tests/scripts/web1-mgmt-failover-gate	8
 tests/scripts/web1-mgmt-failover-workflow	8
+tests/scripts/web1-quiesce-gate	8
 tests/scripts/workspaces-luks-cutover-gate	12
 tests/scripts/workspaces-luks-recut-gate	10
 tests/scripts/write-known-hosts	12

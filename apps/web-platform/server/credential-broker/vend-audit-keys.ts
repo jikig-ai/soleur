@@ -102,6 +102,10 @@ export const VEND_INTERCEPT_SUBREASONS = [
   // #11637 PR-3b2 (#13871, CTO G1): `not-allowlisted` for a request that names no `{owner}/{repo}` at all (`/user`, `/search`,
   // `/rate_limit`, `/repositories/<id>`), told apart from `outside-allowlist` for its own agent text (CPO P-b). Same refusal.
   "no-repository",
+  // #13872: a REST write whose JSON body the Owner's card cannot show whole: over 64 KiB (`body-too-large`), or not a plain
+  // UTF-8 JSON object of the endpoint's known members (`invalid-action`). Neither carries any part or the size of the body.
+  "body-over-card-cap",
+  "body-not-showable",
 ] as const;
 /** The vend create's refusals that mean the call itself was wrong, never the store: `binding-invalid` / `create-refused:<code>` (CTO F58). */
 export const VEND_CREATE_REFUSED_CODES = ["22023", "42501", "P0001"] as const;

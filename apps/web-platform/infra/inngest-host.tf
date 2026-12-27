@@ -290,7 +290,7 @@ resource "doppler_service_token" "inngest" {
 # consumed as an EnvironmentFile ONLY by inngest-cutover-flip.service, through a cloud-init
 # `write_files` drop-in whose later EnvironmentFile= overrides DOPPLER_TOKEN (the project, config and
 # config-dir variables still come from the baked /etc/default/inngest-server); the log redactor also
-# reads the file by value, as root. Same exposure class as doppler_service_token.inngest_arm_write
+# reads the file by value, as root. Same exposure class as doppler_service_token.inngest_cutover_write
 # (read/write on the same config), and — like every token in `user_data` — it is retrievable through
 # the Hetzner metadata API by ANY local process on the host, root or not, because no egress block
 # exists yet (residual, #11816 and #11817).
