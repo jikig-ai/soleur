@@ -891,6 +891,7 @@ tests/scripts/web-host-replace-gate	11
 tests/scripts/web-platform-plan-time-data	2
 tests/scripts/web1-ac2-wire-proof	8
 tests/scripts/web1-host-quiesce-workflow	8
+tests/scripts/web1-host-replace-workflow	8
 tests/scripts/web1-hostkey-gate	8
 tests/scripts/web1-hostkey-workflow	8
 tests/scripts/web1-mgmt-failover-gate	8
