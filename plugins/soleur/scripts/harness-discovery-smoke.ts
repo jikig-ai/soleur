@@ -373,6 +373,7 @@ export interface VibeHookRegistration {
   name: string;
   event: string;
   blocking: boolean;
+  matchesBash?: boolean;
 }
 
 export interface VibeDiscoveryListing {
@@ -381,6 +382,26 @@ export interface VibeDiscoveryListing {
   agents: Map<string, string>;
   hooks: VibeHookRegistration[];
   issues: string[];
+}
+
+/** Validate required Soleur Vibe hook registrations and live Bash matcher selection. */
+export function vibeRequiredHookIssues(hooks: readonly VibeHookRegistration[]): string[] {
+  const issues: string[] = [];
+  const preTool = hooks.find(
+    (h) => h.name === "soleur:pre-tool-bash" && h.event === "pre_tool" && h.blocking === true,
+  );
+  if (!preTool) {
+    issues.push("missing required blocking hook soleur:pre-tool-bash (pre_tool)");
+  } else if (preTool.matchesBash === false) {
+    issues.push("soleur:pre-tool-bash matcher does not select file_system.bash under Vibe match_predicate");
+  }
+  const hasSessionStart = hooks.some(
+    (h) => h.name === "soleur:session-start" && h.event === "session_start",
+  );
+  if (!hasSessionStart) {
+    issues.push("missing required hook soleur:session-start (session_start)");
+  }
+  return issues;
 }
 
 /** Parse JSON emitted by the keyless Mistral Vibe `NativePluginResolver` introspection probe. */
@@ -423,10 +444,20 @@ export function parseVibeDiscoveryOutput(raw: string): VibeDiscoveryListing {
 
   const hooks: VibeHookRegistration[] = [];
   if (Array.isArray(obj.hooks)) {
-    for (const h of obj.hooks as Array<{ name?: unknown; event?: unknown; blocking?: unknown }>) {
+    for (const h of obj.hooks as Array<{
+      name?: unknown;
+      event?: unknown;
+      blocking?: unknown;
+      matches_bash?: unknown;
+    }>) {
       if (h === null || typeof h !== "object") continue;
       if (typeof h.name === "string" && typeof h.event === "string") {
-        hooks.push({ name: h.name, event: h.event, blocking: Boolean(h.blocking) });
+        hooks.push({
+          name: h.name,
+          event: h.event,
+          blocking: Boolean(h.blocking),
+          ...(typeof h.matches_bash === "boolean" ? { matchesBash: h.matches_bash } : {}),
+        });
       }
     }
   }
@@ -595,9 +626,10 @@ export function resolveExit(input: ExitInput): ExitResult {
   if (!input.parseable) return { code: 3, reason: "unparseable-output" };
   if (input.agentParseable === false) return { code: 3, reason: "unparseable-agent-output" };
   if (input.issues && input.issues.length > 0) {
+    // Keep reason strictly numeric/trusted; raw issue strings are emitted inside writeUntrusted().
     return {
       code: 1,
-      reason: `plugin-issues: ${input.issues.length} (${input.issues.slice(0, 5).join("; ")})`,
+      reason: `plugin-issues: ${input.issues.length}`,
     };
   }
   if (input.agentVerdict) {
@@ -1124,20 +1156,37 @@ const VIBE_INTROSPECT_PY = [
   "import json, sys",
   "from pathlib import Path",
   "from vibe.core.plugins._native import NativePluginResolver",
+  "from vibe.app_server._hook_matcher import match_predicate, selects_tool",
   "root = Path(sys.argv[1])",
   "res = NativePluginResolver(user_roots=(root,)).resolve()",
   "def ev(v): return getattr(v, 'value', str(v))",
+  "def matches_bash(m): return bool(selects_tool(match_predicate(m), 'file_system.bash')) if m else False",
   "out = {",
   "    'plugins': sorted(p.name for p in res.plugins),",
   "    'skills': sorted(res.skills.keys()),",
   "    'agents': [{'name': a.name, 'type': ev(a.profile.agent_type)} for a in res.agents],",
-  "    'hooks': [{'name': h.config.name, 'event': ev(h.config.type), 'blocking': bool(h.config.strict)} for h in res.runtime_hooks],",
+  "    'hooks': [{'name': h.config.name, 'event': ev(h.config.type), 'blocking': bool(h.config.strict), 'matches_bash': matches_bash(h.config.match)} for h in res.runtime_hooks],",
   "    'issues': [f'{getattr(i, \"code\", \"issue\")}: {getattr(i, \"message\", str(i))}' for i in res.issues],",
   "}",
   "print(json.dumps(out))",
 ].join("\n");
 
 function resolveVibePython(vibeBin: string): string | undefined {
+  // Check #! shebang first (works even if vibe is copied into /usr/local/bin pointing to a venv python).
+  try {
+    const firstLine = readFileSync(vibeBin, "utf8").split(/\r?\n/, 1)[0] ?? "";
+    if (firstLine.startsWith("#!")) {
+      const interp = firstLine.slice(2).trim().split(/\s+/)[0] ?? "";
+      if (interp && interp !== "/usr/bin/env" && isAbsolute(interp)) {
+        if (statSync(interp).isFile()) {
+          accessSync(interp, constants.X_OK);
+          return interp;
+        }
+      }
+    }
+  } catch {
+    // fall through to sibling lookup
+  }
   const binDir = dirname(vibeBin);
   for (const name of ["python", "python3"]) {
     const candidate = join(binDir, name);
@@ -1205,17 +1254,7 @@ function driveVibe(pin?: string): { input: ExitInput; raw: string } {
   const expectedSkillsMap = expectedVibeSkills(PLUGIN_ROOT);
   const expectedAgentsMap = expectedVibeAgentModes(PLUGIN_ROOT);
 
-  const issues = [...parsed.issues];
-  if (usable) {
-    const hasPreTool = parsed.hooks.some(
-      (h) => h.name === "soleur:pre-tool-bash" && h.event === "pre_tool" && h.blocking === true,
-    );
-    const hasSessionStart = parsed.hooks.some(
-      (h) => h.name === "soleur:session-start" && h.event === "session_start",
-    );
-    if (!hasPreTool) issues.push("missing required blocking hook soleur:pre-tool-bash (pre_tool)");
-    if (!hasSessionStart) issues.push("missing required hook soleur:session-start (session_start)");
-  }
+  const issues = [...parsed.issues, ...(usable ? vibeRequiredHookIssues(parsed.hooks) : [])];
 
   return {
     input: {
@@ -1285,19 +1324,35 @@ function main(): void {
   }
 
   if (input.verdict) {
-    // Untrusted: `missing`/`extra` members come from directory names in the checkout.
+    // Untrusted: `missing`/`extra`/`issues` members can come from fork-PR directory names or manifests.
     writeUntrusted(
       JSON.stringify(
-        { harness, ...input.verdict, ...(input.agentVerdict ? { agents: input.agentVerdict } : {}) },
+        {
+          harness,
+          ...input.verdict,
+          ...(input.agentVerdict ? { agents: input.agentVerdict } : {}),
+          ...(input.issues && input.issues.length > 0 ? { issues: input.issues } : {}),
+        },
         null,
         2,
       ),
     );
-  } else if (input.agentVerdict) {
-    writeUntrusted(JSON.stringify({ harness, agents: input.agentVerdict }, null, 2));
+  } else if (input.agentVerdict || (input.issues && input.issues.length > 0)) {
+    writeUntrusted(
+      JSON.stringify(
+        {
+          harness,
+          ...(input.agentVerdict ? { agents: input.agentVerdict } : {}),
+          ...(input.issues && input.issues.length > 0 ? { issues: input.issues } : {}),
+        },
+        null,
+        2,
+      ),
+    );
   }
-  // Trusted: every field here is produced by this file.
-  process.stderr.write(`harness-discovery[${harness}]: exit=${result.code} reason=${result.reason}\n`);
+  // Trusted (defense-in-depth sanitized single-line): every field here is produced by this file.
+  const safeReason = sanitizeForLog(result.reason).replace(/\n/g, " ");
+  process.stderr.write(`harness-discovery[${harness}]: exit=${result.code} reason=${safeReason}\n`);
   if (result.code !== 0) {
     // The first 4 KB of raw vendor output, so a red job is diagnosable from the log
     // itself and needs no artifact upload. Untrusted — see `sanitizeForLog`.

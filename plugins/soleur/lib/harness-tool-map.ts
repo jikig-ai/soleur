@@ -1,6 +1,6 @@
 /**
  * Tool-map coverage — every Claude Code tool an agent-read doc names has a stated
- * Codex, Devin and OpenCode translation (#8318, ADR-245, ADR-291).
+ * Codex, Devin, OpenCode, and Mistral Vibe translation (#8318, ADR-245, ADR-291, ADR-357).
  *
  * WHY A TABLE AND NOT A BLOCKLIST. #8318's original proposal was a born-blocking
  * blocklist of "bare mechanism nouns" (`Skill tool`, `Task tool`, `subagent_type`).

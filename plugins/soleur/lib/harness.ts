@@ -134,7 +134,7 @@ const LIVENESS_CAPABILITIES: Record<Harness, LivenessCapabilities> = {
     inBandNudge: false,
     asyncWait: true,
     childDiskHeartbeat: true,
-    subagentHooks: true,
+    subagentHooks: false,
   },
   unknown: {
     harness: "unknown",
@@ -238,9 +238,6 @@ export function detectHarness(env: NodeJS.ProcessEnv = process.env): Harness {
     }
     if (title.includes("devin") || /\bdevin\b/.test(argv)) {
       return "devin";
-    }
-    if (title.includes("vibe") || /\bvibe\b/.test(argv)) {
-      return "vibe";
     }
   }
 

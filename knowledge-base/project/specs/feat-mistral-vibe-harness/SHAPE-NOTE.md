@@ -38,7 +38,7 @@ Measured against live `mistral-vibe==3.2.9` (`vibe/core/utils/shell.py`: `VIBE_S
   - `plugins`: `["soleur"]`
   - `skills`: **114/114** registered under `soleur:<skill>` (including `soleur:go`, `soleur:help`, `soleur:sync`, `soleur:brainstorm`, `soleur:plan`, `soleur:work`, `soleur:review`, `soleur:compound`, `soleur:ship`, `soleur:one-shot`, `soleur:postmerge`)
   - `issues`: `[]` (zero manifest/schema/format issues)
-- Verified `vibe-hook-bridge.sh session-start` emits valid Vibe snake_case `{"hook_specific_output":{"additional_context":"..."}}` injecting `AGENTS.md` + `AGENTS.rules.md` + bare-root CWD guard + `.soleur-vibe-source.json` freshness warning.
+- Verified `vibe-hook-bridge.sh session-start` emits valid Vibe snake_case `{"hook_specific_output":{"additional_context":"..."}}` injecting `AGENTS.rules.md` + bare-root CWD guard + resolved plugin root hint, and emits `.soleur-vibe-source.json` staleness notices on `system_message`.
 
 **What this does not demonstrate yet:** A live model-driven `vibe -p` session executing a full `/soleur:go` → `plan` → `work` → `review` → `ship` run against a Mistral API endpoint. Because `#14491` D10 prohibits Jikigai-billed Mistral runs (including dev/CI) and no operator personal Mistral API key was loaded on this host, live LLM-turn reproduction is deferred to an operator-keyed session before flipping `ADR-357` from `adopting` to `accepted` and before unblocking `#14821` (mirroring OpenCode PR `#10571` → `#10745`).
 
@@ -61,11 +61,11 @@ Measured against live `mistral-vibe==3.2.9` (`vibe/core/utils/shell.py`: `VIBE_S
 
 ## 7.1.4 — Both guards fire (credential and destructive-command)
 
-Measured via `plugins/soleur/vibe/vibe-hook-bridge.sh pre-tool` with Vibe's live `pre_tool` JSON envelope (`{"tool_name":"file_system.bash","tool_input":{"command":"..."},"cwd":"..."}`) and registered in `plugins/soleur/vibe/ai.mistral.vibe/hooks.toml` (`strict = true`, verified live in `NativePluginResolver` as `('soleur:pre-tool-bash', 'pre_tool', True)`):
+Measured via `plugins/soleur/vibe/vibe-hook-bridge.sh pre-tool` with Vibe's live `pre_tool` JSON envelope (`{"tool_name":"file_system.bash","tool_input":{"command":"..."},"cwd":"..."}`) and registered in `plugins/soleur/vibe/ai.mistral.vibe/hooks.toml` (`strict = true`, `match = "re:bash|file_system\\.bash"`, verified live in `NativePluginResolver` + `vibe.app_server._hook_matcher.selects_tool(..., "file_system.bash") == True`):
 
 - **Browser-snapshot credential guard (`browser-snapshot-credential-guard.sh`):** `agent-browser snapshot` on a credential-bearing surface → returns `{"decision":"deny","reason":"..."}` (exit 0) and blocks execution.
-- **Destructive-command guard (`destructive-command-guard.sh`):** `terraform destroy` / `git push --force origin main` → returns `{"decision":"deny","reason":"..."}` (exit 0). Because Vibe's `pre_tool` protocol is 2-state (`continue` vs `deny`, no `ask` state), `ask` verdicts fail closed to `deny` (recorded as `downgraded` in `.claude/hooks/vibe-dispositions.tsv`).
-- **Fail-closed contract:** Malformed JSON stdin, missing `python3`, or non-zero guard crashes return `{"decision":"deny","reason":"..."}` rather than allowing execution.
+- **Destructive-command guard (`destructive-command-guard.sh`):** `terraform destroy` / `git push --force origin main` → returns `{"decision":"deny","reason":"..."}` (exit 0). Because Vibe's `pre_tool` protocol is 2-state (`continue` vs `deny`, no `ask` state), `ask` verdicts fail closed to `deny` with an explicit Vibe no-prompt explanation (recorded as `downgraded` in `.claude/hooks/vibe-dispositions.tsv`).
+- **Fail-closed contract:** Malformed JSON stdin, missing `jq`, missing/relative `cwd`, unrecognized/empty `permissionDecision` on non-empty stdout, or non-zero guard crashes return `{"decision":"deny","reason":"..."}` rather than allowing execution.
 - **Disclosed non-equivalents (`.claude/hooks/vibe-dispositions.tsv`):** `review-seat-guard.sh` (`absent-with-reason`, Vibe `pre_tool` stdin omits `agent_name`), `operator-stage-approval.sh` (`absent-with-reason`, 2-state protocol has no `ask` + command rewrite), `stop-hook.sh` / `unkept-promise-hook.sh` (`absent-with-reason`, `session_end` is non-blocking so `<promise>DONE</promise>` is advisory).
 
 ## 7.1.5 — Evidence index

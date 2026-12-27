@@ -68,8 +68,10 @@ describe("Mistral Vibe harness detection", () => {
     expect(detectHarness({ VIBE_SESSION: "1" })).toBe("vibe");
   });
 
-  test("VIBE_HOME alone does not classify as vibe (config-path marker)", () => {
+  test("VIBE_HOME alone does not classify as vibe (config-path marker), and clean live env does not false-positive on vibe argv paths", () => {
     expect(detectHarness({ VIBE_HOME: "/home/user/.vibe" })).toBe("unknown");
+    // Even when running this file (`vibe-harness.test.ts`) inside a `*vibe*` worktree, clean process.env stays "unknown".
+    expect(detectHarness()).toBe("unknown");
   });
 
   test("precedence: CLAUDECODE > OPENCODE > VIBE_SESSION > config-path/session markers", () => {
@@ -111,6 +113,7 @@ describe("Mistral Vibe skill and agent dispatch", () => {
     expect(spawn.instruction).toContain("task");
     expect(spawn.instruction).toContain("soleur:engineering-cto");
     expect(spawn.instruction).not.toContain("Task tool");
+    expect(() => spawnAgent("nonexistent-agent", "p")).toThrow(/Unknown or ambiguous/);
   });
 
   test("formatAgentSpawn names Vibe task tool and hyphenated subagent id", () => {
@@ -159,7 +162,7 @@ describe("Mistral Vibe routing, polling, fidelity, and liveness", () => {
       inBandNudge: false,
       asyncWait: true,
       childDiskHeartbeat: true,
-      subagentHooks: true,
+      subagentHooks: false,
     });
   });
 });
@@ -242,5 +245,39 @@ describe("Mistral Vibe shell integrations", () => {
       harness: string;
     };
     expect(seatJson.harness).toBe("vibe");
+
+    // Non-nudge harness (vibe) respawns rather than nudging on truncated seat
+    const initTrunc = spawnSync(
+      "bash",
+      [
+        seatCli,
+        "init",
+        "--run-dir",
+        runDir,
+        "--seat",
+        "seat-vibe-trunc",
+        "--role",
+        "soleur:engineering:cto",
+        "--artifact-path",
+        join(runDir, "missing.json"),
+        "--now-ms",
+        "1000000",
+      ],
+      {
+        encoding: "utf-8",
+        env: { PATH: process.env.PATH, HOME: process.env.HOME, VIBE_SESSION: "1" },
+      },
+    );
+    expect(initTrunc.status).toBe(0);
+    spawnSync(
+      "bash",
+      [seatCli, "sweep", "--run-dir", runDir, "--seat", "seat-vibe-trunc", "--now-ms", "1040000", "--exited", "true", "--exit-code", "0"],
+      { encoding: "utf-8" },
+    );
+    const dec = spawnSync("bash", [seatCli, "decide", "--run-dir", runDir, "--seat", "seat-vibe-trunc"], {
+      encoding: "utf-8",
+    });
+    expect(dec.status).toBe(0);
+    expect(dec.stdout).toContain("action=respawn");
   });
 });

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -9,6 +10,7 @@ import {
   realpathSync,
   readdirSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -29,6 +31,7 @@ import {
   VIBE_SOURCE_MARKER,
   installProblems,
   installVibeAdapter,
+  pathContains,
 } from "../scripts/install-vibe-adapter";
 
 const PLUGIN_ROOT = resolve(dirname(import.meta.filename), "..");
@@ -54,9 +57,11 @@ function makeFixturePluginRoot(agents: Array<{ rel: string; description: string;
   for (const skill of ["go", "help", "sync", "plan"]) {
     mkdirSync(join(root, "skills", skill), { recursive: true });
     const invocable = skill === "plan" ? "" : "user-invocable: false\n";
+    // Include Devin's `run_subagent` in canonical go/help/sync so the test proves the Vibe installer replaces it.
+    const body = skill === "plan" ? `# ${skill}\n` : `# ${skill}\nUse run_subagent on Devin.\n`;
     writeFileSync(
       join(root, "skills", skill, "SKILL.md"),
-      `---\nname: ${skill}\ndescription: "Skill ${skill}"\n${invocable}---\n# ${skill}\n`,
+      `---\nname: ${skill}\ndescription: "Skill ${skill}"\n${invocable}---\n${body}`,
     );
   }
 
@@ -117,7 +122,7 @@ describe("Guard 1 — sync-vibe-adapter drift & schema validation", () => {
     expect(compactVibeDescription(longDesc)).toBe(compacted);
   });
 
-  test("Guard 1 Mutation #1/#3/#4/#5: non-canonical fixture passes, hand-edit -> DRIFT, added 2nd agent -> MISSING, deleted source -> MISSING-SOURCE", () => {
+  test("Guard 1 Mutation #1/#3/#4/#5 + EXTRA pruning + CLI exit 1 on drift", () => {
     const root = makeFixturePluginRoot([
       { rel: "engineering/cto.md", description: "Technical architecture advisor", body: "Act as CTO." },
       { rel: "product/cpo.md", description: "Product strategy leader. ".repeat(20), body: "Act as CPO." },
@@ -129,27 +134,38 @@ describe("Guard 1 — sync-vibe-adapter drift & schema validation", () => {
       expect(ok.status).toBe(0);
       expect(ok.stdout.trim()).toBe("vibe-adapter ok");
 
-      // Mutation #1: hand-edit generated agent TOML
+      // Mutation #1: hand-edit generated agent TOML -> DRIFT & CLI exit 1
       const ctoToml = join(root, "vibe", "ai.mistral.vibe", "agents", "engineering-cto.toml");
       writeFileSync(ctoToml, `${readFileSync(ctoToml, "utf-8")}\n# tampered\n`);
-      const drift = vibeAdapterProblems(root);
-      expect(drift).toContain("DRIFT: vibe/ai.mistral.vibe/agents/engineering-cto.toml");
+      expect(vibeAdapterProblems(root)).toContain("DRIFT: vibe/ai.mistral.vibe/agents/engineering-cto.toml");
+      const driftCli = spawnSync("bun", [SYNC_SCRIPT, "--root", root, "--check"], { encoding: "utf-8" });
+      expect(driftCli.status).toBe(1);
 
-      // Restore then Mutation #3: add a new canonical agent with >300 char description without re-sync
+      // EXTRA stray file detected & pruned on re-sync
       expect(writeVibeAdapter(root)).toEqual([]);
+      const stray = join(root, "vibe", "ai.mistral.vibe", "agents", "stale-ghost.toml");
+      writeFileSync(stray, "# stray\n");
+      expect(vibeAdapterProblems(root)).toContain("EXTRA: vibe/ai.mistral.vibe/agents/stale-ghost.toml");
+      expect(writeVibeAdapter(root)).toEqual([]);
+      expect(existsSync(stray)).toBe(false);
+
+      // Mutation #3: add a new canonical agent with >300 char description without re-sync
       mkdirSync(join(root, "agents", "finance"), { recursive: true });
       writeFileSync(
         join(root, "agents", "finance", "cfo.md"),
         `---\nname: cfo\ndescription: ${JSON.stringify("Financial oversight and budgeting. ".repeat(15))}\nmodel: sonnet\n---\n\nAct as CFO.\n`,
       );
-      const missing = vibeAdapterProblems(root);
-      expect(missing).toContain("MISSING: vibe/ai.mistral.vibe/agents/finance-cfo.toml");
+      expect(vibeAdapterProblems(root)).toContain("MISSING: vibe/ai.mistral.vibe/agents/finance-cfo.toml");
 
-      // Restore then Mutation #4: delete ADAPTER_SOURCE_FILES entry
+      // Mutation #4: delete EVERY ADAPTER_SOURCE_FILES entry -> MISSING-SOURCE
       expect(writeVibeAdapter(root)).toEqual([]);
-      rmSync(join(root, ADAPTER_SOURCE_FILES[0]));
-      const missingSource = vibeAdapterProblems(root);
-      expect(missingSource).toContain(`MISSING-SOURCE: ${ADAPTER_SOURCE_FILES[0]}`);
+      for (const src of ADAPTER_SOURCE_FILES) {
+        const full = join(root, src);
+        const saved = readFileSync(full, "utf-8");
+        rmSync(full);
+        expect(vibeAdapterProblems(root)).toContain(`MISSING-SOURCE: ${src}`);
+        writeFileSync(full, saved, { mode: src.endsWith(".sh") ? 0o755 : 0o644 });
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -171,8 +187,8 @@ describe("Guard 1 — sync-vibe-adapter drift & schema validation", () => {
   });
 });
 
-describe("Guard 3 — install-vibe-adapter containment & freshness", () => {
-  test("Guard 3 Mutation #1/#2/#3/#4/#5: materializes containment-clean bundle, flips go/help/sync shims, detects STALE/INVALID/MISSING", () => {
+describe("Guard 3 — install-vibe-adapter containment, safety & freshness", () => {
+  test("Guard 3 Mutation #1/#2/#3/#4/#5 + exec bits + EXTRA pruning + vibe/INSTRUCTIONS.md layout", () => {
     const root = makeFixturePluginRoot([
       { rel: "engineering/cto.md", description: "Technical architecture advisor", body: "Act as CTO." },
     ]);
@@ -194,37 +210,59 @@ describe("Guard 3 — install-vibe-adapter containment & freshness", () => {
       expect(checkOk.status).toBe(0);
       expect(checkOk.stdout.trim()).toBe("vibe-install ok");
 
+      // Consistent layout: vibe/INSTRUCTIONS.md preserved and vibe-hook-bridge.sh executable
+      expect(existsSync(join(target, "vibe", "INSTRUCTIONS.md"))).toBe(true);
+      expect((statSync(join(target, "vibe-hook-bridge.sh")).mode & 0o111) !== 0).toBe(true);
+
+      // Stripping +x on an executable file is detected as STALE
+      chmodSync(join(target, "vibe-hook-bridge.sh"), 0o644);
+      expect(installProblems(target, root)).toContain("STALE: vibe-hook-bridge.sh");
+      installVibeAdapter(target, root);
+
       // Source provenance recorded
       const sourceMeta = JSON.parse(readFileSync(join(target, VIBE_SOURCE_MARKER), "utf-8")) as { sourceRoot: string };
       expect(sourceMeta.sourceRoot).toBe(realpathSync(root));
 
-      // Materialized go/help/sync are Vibe shims with user-invocable: true; canonical stays false
+      // Materialized go/help/sync are Vibe shims with user-invocable: true; canonical stays false + Devin body
       for (const name of ["go", "help", "sync"]) {
         const installedSkill = readFileSync(join(target, "skills", name, "SKILL.md"), "utf-8");
         expect(installedSkill).toContain("user-invocable: true");
+        expect(installedSkill).toContain("vibe/INSTRUCTIONS.md");
         expect(installedSkill).not.toContain("run_subagent");
         const canonicalSkill = readFileSync(join(root, "skills", name, "SKILL.md"), "utf-8");
         expect(canonicalSkill).toContain("user-invocable: false");
+        expect(canonicalSkill).toContain("run_subagent");
       }
 
-      // Containment: zero symlinks anywhere inside target
+      // Containment: zero symlinks anywhere inside target (separator-aware pathContains)
       const realTarget = realpathSync(target);
       const assertNoEscape = (dir: string): void => {
         for (const entry of readdirSync(dir, { withFileTypes: true })) {
           const full = join(dir, entry.name);
           expect(lstatSync(full).isSymbolicLink()).toBe(false);
-          expect(realpathSync(full).startsWith(realTarget)).toBe(true);
+          expect(pathContains(realTarget, realpathSync(full))).toBe(true);
           if (entry.isDirectory()) assertNoEscape(full);
         }
       };
       assertNoEscape(target);
 
-      // Mutation #1: tamper materialized go/SKILL.md -> STALE
+      // Mutation #1: tamper materialized go/SKILL.md -> STALE & CLI exit 1
       writeFileSync(join(target, "skills", "go", "SKILL.md"), "# tampered\n");
       expect(installProblems(target, root)).toContain("STALE: skills/go/SKILL.md");
+      const staleCli = spawnSync("bun", [INSTALL_SCRIPT, "--target", target, "--plugin-root", root, "--check"], {
+        encoding: "utf-8",
+      });
+      expect(staleCli.status).toBe(1);
 
-      // Restore then Mutation #2: escaping symlink -> INVALID
+      // EXTRA stray file detected & pruned on reinstall
       installVibeAdapter(target, root);
+      const strayFile = join(target, "stray-extra.txt");
+      writeFileSync(strayFile, "junk");
+      expect(installProblems(target, root)).toContain("EXTRA: stray-extra.txt");
+      installVibeAdapter(target, root);
+      expect(existsSync(strayFile)).toBe(false);
+
+      // Mutation #2: escaping symlink -> INVALID
       symlinkSync(join(outside, "escape.txt"), join(target, "escape-link.txt"));
       expect(installProblems(target, root).some((p) => p.startsWith("INVALID:"))).toBe(true);
       rmSync(join(target, "escape-link.txt"));
@@ -237,6 +275,47 @@ describe("Guard 3 — install-vibe-adapter containment & freshness", () => {
       rmSync(root, { recursive: true, force: true });
       rmSync(target, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  test("installer refuses symlinked target, overlapping source/target, non-Soleur non-empty target, self-install, and bad CLI flags", () => {
+    const root = makeFixturePluginRoot([
+      { rel: "engineering/cto.md", description: "Technical architecture advisor", body: "Act as CTO." },
+    ]);
+    const scratch = mkdtempSync(join(tmpdir(), "soleur-vibe-safety-"));
+    try {
+      expect(writeVibeAdapter(root)).toEqual([]);
+
+      // Symlinked target refused
+      const realDir = join(scratch, "real");
+      mkdirSync(realDir, { recursive: true });
+      const symTarget = join(scratch, "sym-target");
+      symlinkSync(realDir, symTarget);
+      expect(() => installVibeAdapter(symTarget, root)).toThrow(/symlinked/i);
+
+      // Overlapping source/target refused
+      expect(() => installVibeAdapter(root, root)).toThrow(/overlaps/i);
+
+      // Non-empty non-Soleur dir refused
+      const foreignDir = join(scratch, "foreign");
+      mkdirSync(foreignDir, { recursive: true });
+      writeFileSync(join(foreignDir, "important.txt"), "do not delete");
+      expect(() => installVibeAdapter(foreignDir, root)).toThrow(/non-Soleur/i);
+      expect(existsSync(join(foreignDir, "important.txt"))).toBe(true);
+
+      // Installing from an already-materialized bundle refused
+      const goodTarget = join(scratch, "good");
+      installVibeAdapter(goodTarget, root);
+      expect(() => installVibeAdapter(join(scratch, "copy2"), goodTarget)).toThrow(/already-materialized/i);
+
+      // CLI --project + --target conflict and unknown flag exit 2
+      const conflict = spawnSync("bun", [INSTALL_SCRIPT, "--project", "--target", goodTarget], { encoding: "utf-8" });
+      expect(conflict.status).toBe(2);
+      const unknown = spawnSync("bun", [INSTALL_SCRIPT, "--bogus"], { encoding: "utf-8" });
+      expect(unknown.status).toBe(2);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(scratch, { recursive: true, force: true });
     }
   });
 });

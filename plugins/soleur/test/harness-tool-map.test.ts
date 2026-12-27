@@ -25,7 +25,7 @@ import {
 // Guard 3 of the harness-parity hardening bundle (#8318, ADR-245, ADR-291).
 //
 // PROPERTY: every Claude Code tool name used in an agent-read doc has a row in ALL
-// the adapter `## Tools` tables (Codex, Devin, OpenCode).
+// the adapter `## Tools` tables (Codex, Devin, OpenCode, Mistral Vibe).
 //
 // ANCHOR (what can move together, and what cannot). The vocabulary and the tables
 // live in this repo and one diff can edit all of them, so the pin is consistency. The

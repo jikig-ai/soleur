@@ -1417,9 +1417,10 @@ jobs:
             export PATH="$HOME/.local/share/vibe-venv/bin:$PATH"
           fi
           raw="$(timeout 30 vibe --version 2>&1 || true)"
-          got="$(printf '%s' "${raw//[$'\r\n']/ }" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
+          safe_raw="${raw//[$'\r\n']/ }"
+          got="$(printf '%s' "$safe_raw" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
           [ "$got" = "$VIBE_PIN" ] || {
-            echo "::error::harness-discovery[vibe] version-mismatch:${got:-<unparsed>}!=${VIBE_PIN} raw=${raw:0:200}"
+            echo "::error::harness-discovery[vibe] version-mismatch:${got:-<unparsed>}!=${VIBE_PIN} raw=${safe_raw:0:200}"
             exit 3
           }
       - id: harness-discovery-vibe

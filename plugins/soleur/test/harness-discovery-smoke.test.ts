@@ -20,7 +20,9 @@ import {
   resolveExit,
   sanitizeForLog,
   verdict,
+  vibeRequiredHookIssues,
 } from "../scripts/harness-discovery-smoke";
+import { EXPECTED_SOLEUR_AGENT_COUNT } from "../lib/agent-registry";
 import { PLUGIN_ROOT_TOKEN } from "../scripts/sync-opencode-adapter";
 import { MIN_MANIFEST_DECLARED_SKILLS } from "./lib/population-floors";
 
@@ -615,29 +617,38 @@ describe("opencode agent registration — expected ids, listing parser and verdi
 });
 
 describe("vibe — keyless NativePluginResolver discovery parser and exit taxonomy", () => {
-  test("expectedVibeSkills and expectedVibeAgentModes derive from canonical plugin tree", () => {
+  test("expectedVibeSkills and expectedVibeAgentModes derive from canonical plugin tree and throw on missing/empty dirs", () => {
     const skills = expectedVibeSkills();
     expect(skills.size).toBeGreaterThanOrEqual(MIN_MANIFEST_DECLARED_SKILLS);
     expect(skills.has("soleur:go")).toBe(true);
     expect(skills.has("soleur:one-shot")).toBe(true);
 
     const agents = expectedVibeAgentModes();
-    expect(agents.size).toBeGreaterThanOrEqual(65);
+    expect(agents.size).toBe(EXPECTED_SOLEUR_AGENT_COUNT);
     expect(agents.get("soleur:engineering-cto")).toBe("subagent");
     expect(agents.get("soleur:engineering-review-security-sentinel")).toBe("subagent");
+
+    const emptyRoot = mkdtempSync(join(tmpdir(), "vibe-empty-skills-"));
+    try {
+      expect(() => expectedVibeSkills(emptyRoot)).toThrow(/does not exist/);
+      mkdirSync(join(emptyRoot, "skills"), { recursive: true });
+      expect(() => expectedVibeSkills(emptyRoot)).toThrow(/contains no SKILL\.md/);
+    } finally {
+      rmSync(emptyRoot, { recursive: true, force: true });
+    }
   });
 
-  test("parseVibeDiscoveryOutput parses skills, agents, hooks, and issues", () => {
+  test("parseVibeDiscoveryOutput parses skills, ignores non-soleur skills, and resolves clean exit 0", () => {
     const raw = JSON.stringify({
       plugins: ["soleur"],
-      skills: ["soleur:go", "soleur:plan"],
+      skills: ["soleur:go", "soleur:plan", "other-plugin:foo"],
       agents: [
         { name: "soleur:engineering-cto", type: "subagent" },
         { name: "soleur:legal-clo", type: "subagent" },
       ],
       hooks: [
         { name: "soleur:session-start", event: "session_start", blocking: false },
-        { name: "soleur:pre-tool-bash", event: "pre_tool", blocking: true },
+        { name: "soleur:pre-tool-bash", event: "pre_tool", blocking: true, matches_bash: true },
       ],
       issues: [],
     });
@@ -645,22 +656,79 @@ describe("vibe — keyless NativePluginResolver discovery parser and exit taxono
     expect(parsed.parseable).toBe(true);
     expect([...parsed.skills.keys()].sort()).toEqual(["soleur:go", "soleur:plan"]);
     expect(parsed.agents.get("soleur:engineering-cto")).toBe("subagent");
-    expect(parsed.hooks).toHaveLength(2);
-    expect(parsed.issues).toEqual([]);
+    expect(vibeRequiredHookIssues(parsed.hooks)).toEqual([]);
+
+    const expSkills = new Map([["soleur:go", 1], ["soleur:plan", 1]]);
+    const expAgents = new Map([
+      ["soleur:engineering-cto", "subagent"],
+      ["soleur:legal-clo", "subagent"],
+    ]);
+    const ok = resolveExit({
+      cliPresent: true,
+      parseable: isStructurallyParseable("vibe", raw, parsed.skills),
+      verdict: verdict(expSkills, parsed.skills),
+      agentParseable: parsed.parseable,
+      agentVerdict: agentVerdict(expAgents, parsed.agents),
+      issues: [...parsed.issues, ...vibeRequiredHookIssues(parsed.hooks)],
+    });
+    expect(ok.code).toBe(0);
   });
 
-  test("unparseable vibe output is UNRESOLVED (exit 3), empty valid payload is FAIL (exit 1)", () => {
-    expect(isStructurallyParseable("vibe", "Traceback: ModuleNotFoundError", new Map())).toBe(false);
-    const emptyJson = JSON.stringify({ plugins: [], skills: [], agents: [], hooks: [], issues: [] });
-    expect(isStructurallyParseable("vibe", emptyJson, new Map())).toBe(true);
+  test("unparseable vibe payloads exit 3 (UNRESOLVED); empty, missing, wrong-type, dead-matcher, or plugin-issues exit 1", () => {
+    for (const bad of ["Traceback: ModuleNotFoundError", "{}", JSON.stringify({ skills: "nope", agents: [] })]) {
+      const p = parseVibeDiscoveryOutput(bad);
+      expect(p.parseable).toBe(false);
+      expect(isStructurallyParseable("vibe", bad, p.skills)).toBe(false);
+      expect(resolveExit({ cliPresent: true, parseable: false })).toEqual({
+        code: 3,
+        reason: "unparseable-output",
+      });
+    }
 
+    const expSkills = new Map([["soleur:go", 1], ["soleur:plan", 1]]);
+    const expAgents = new Map([["soleur:engineering-cto", "subagent"]]);
+
+    // Empty valid payload -> exit 1 naming missing skills
+    const emptyJson = JSON.stringify({ plugins: [], skills: [], agents: [], hooks: [], issues: [] });
+    const emptyParsed = parseVibeDiscoveryOutput(emptyJson);
+    expect(isStructurallyParseable("vibe", emptyJson, emptyParsed.skills)).toBe(true);
+    const emptyExit = resolveExit({
+      cliPresent: true,
+      parseable: true,
+      verdict: verdict(expSkills, emptyParsed.skills),
+    });
+    expect(emptyExit.code).toBe(1);
+    expect(emptyExit.reason).toContain("2 missing");
+
+    // Wrong agent type -> exit 1 (agent-mismatch)
+    const wrongAgent = agentVerdict(expAgents, new Map([["soleur:engineering-cto", "primary"]]));
+    const wrongAgentExit = resolveExit({
+      cliPresent: true,
+      parseable: true,
+      verdict: clean,
+      agentParseable: true,
+      agentVerdict: wrongAgent,
+    });
+    expect(wrongAgentExit.code).toBe(1);
+    expect(wrongAgentExit.reason).toContain("agent-mismatch");
+
+    // Dead matcher (matchesBash: false) or missing hooks -> exit 1 (plugin-issues)
+    const deadHookIssues = vibeRequiredHookIssues([
+      { name: "soleur:session-start", event: "session_start", blocking: false },
+      { name: "soleur:pre-tool-bash", event: "pre_tool", blocking: true, matchesBash: false },
+    ]);
+    expect(deadHookIssues.length).toBe(1);
+    expect(deadHookIssues[0]).toContain("file_system.bash");
+
+    // Raw untrusted issue text (e.g. workflow command) must NOT leak into resolveExit().reason
     const r = resolveExit({
       cliPresent: true,
       parseable: true,
       verdict: clean,
-      issues: ["plugin_manifest_error: bad schema"],
+      issues: ["plugin_manifest_error: \n::error::spoofed"],
     });
     expect(r.code).toBe(1);
-    expect(r.reason).toContain("plugin-issues");
+    expect(r.reason).toBe("plugin-issues: 1");
+    expect(r.reason).not.toContain("::error::");
   });
 });

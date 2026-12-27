@@ -98,7 +98,7 @@ describe("getLivenessCapabilities (FR1)", () => {
       inBandNudge: false,
       asyncWait: true,
       childDiskHeartbeat: true,
-      subagentHooks: true,
+      subagentHooks: false,
     });
 
     expect(getLivenessCapabilities("cursor")).toEqual({

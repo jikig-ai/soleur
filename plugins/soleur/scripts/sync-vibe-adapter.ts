@@ -16,6 +16,7 @@ import {
   constants as fsConstants,
   existsSync,
   fstatSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -40,6 +41,7 @@ export const MAX_VIBE_AGENTS = 128;
 export const MAX_VIBE_DESCRIPTION_CHARS = 300;
 export const MAX_VIBE_DISPLAY_NAME_CHARS = 100;
 export const MAX_VIBE_INSTRUCTIONS_CHARS = 65_536;
+export const MAX_VIBE_AGENT_BYTES = 64 * 1024;
 export const MAX_VIBE_HOOKS_BYTES = 64 * 1024;
 
 const PLUGIN_ROOT = resolve(dirname(import.meta.filename), "..");
@@ -125,7 +127,7 @@ function tomlBasicString(value: string): string {
     .replace(/\n/g, "\\n")
     .replace(/\r/g, "\\r")
     .replace(/\t/g, "\\t")
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+    .replace(/[\u0000-\u0007\u000b\u000e-\u001f\u007f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
   return `"${escaped}"`;
 }
 
@@ -165,7 +167,7 @@ function renderHooksToml(): string {
     "[[hooks]]",
     'name = "pre-tool-bash"',
     'type = "pre_tool"',
-    'match = "bash|file_system\\\\.bash"',
+    'match = "re:bash|file_system\\\\.bash"',
     'command = "bash vibe-hook-bridge.sh pre-tool"',
     "timeout = 30.0",
     "strict = true",
@@ -205,6 +207,11 @@ function renderAgentToml(root: string, agent: CanonicalAgent): string {
     "",
   ];
   const content = lines.join("\n");
+
+  const byteLen = Buffer.byteLength(content, "utf-8");
+  if (byteLen > MAX_VIBE_AGENT_BYTES) {
+    throw new Error(`Generated TOML for ${agent.id} exceeds Vibe ${MAX_VIBE_AGENT_BYTES}-byte cap (${byteLen} bytes)`);
+  }
 
   const parsed: unknown = Bun.TOML.parse(content);
   if (typeof parsed !== "object" || parsed === null) {
@@ -257,7 +264,9 @@ function listExistingAdapterFiles(root: string): string[] {
   const visit = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       const full = join(dir, entry.name);
-      if (entry.isDirectory()) {
+      if (entry.isSymbolicLink()) {
+        found.push(`${ADAPTER_DIR}/${relative(base, full).split("\\").join("/")}`);
+      } else if (entry.isDirectory()) {
         visit(full);
       } else if (entry.isFile()) {
         found.push(`${ADAPTER_DIR}/${relative(base, full).split("\\").join("/")}`);
@@ -283,6 +292,10 @@ export function vibeAdapterProblems(root: string = PLUGIN_ROOT): string[] {
     const full = join(root, relPath);
     if (!existsSync(full)) {
       problems.push(`MISSING: ${relPath}`);
+      continue;
+    }
+    if (lstatSync(full).isSymbolicLink()) {
+      problems.push(`INVALID: ${relPath} (symlink forbidden)`);
       continue;
     }
     const actual = readRegularUtf8(full);

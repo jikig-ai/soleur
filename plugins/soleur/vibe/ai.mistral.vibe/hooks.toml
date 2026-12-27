@@ -11,7 +11,7 @@ description = "Load AGENTS.rules.md, check bare-root CWD, and verify Vibe adapte
 [[hooks]]
 name = "pre-tool-bash"
 type = "pre_tool"
-match = "bash|file_system\\.bash"
+match = "re:bash|file_system\\.bash"
 command = "bash vibe-hook-bridge.sh pre-tool"
 timeout = 30.0
 strict = true
