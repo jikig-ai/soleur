@@ -35,7 +35,7 @@ Plan: [2026-12-25-ci-full-shard-reprice-plan.md](../../plans/2026-12-25-ci-full-
 - [x] 4.3 Census green, or move one row to `exclude` (never `pr-fanout-ledger`)
 - [x] 4.4 Runbook entry (including the heavy-leg list) and ADR-240 amendment
 - [ ] 4.5 Run every table consumer named in the plan
-- [ ] 4.6 PR body: S, run ids, counts, proofs, `Closes #14478`, `Ref #11556`, `Ref #14345`, `Ref #11679`
+- [x] 4.6 PR body: S, run ids, counts, proofs, `Closes #14478`, `Ref #11556`, `Ref #14345`, `Ref #11679`
 
 ## Post-merge
 

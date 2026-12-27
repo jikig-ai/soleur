@@ -1017,9 +1017,10 @@ span to the NEXT registered mark.
     first dispatch and no price was read before the last run ended. No run was replaced or dropped. An
     earlier nine-run window on `d07c3142f6` was refused on five unlisted suites; those five and 13
     others were made faster and the window was run again.
-  - **Light.** 895 suites, all measured, 0 at floor, total 14956.0 s. Predicted legs 1 to 12: 1270.8,
-    1249.1, 1234.5, 1231.5, 1237.8, 1265.4, 1239.7, 1274.3, 1175.5, 1262.5, 1239.1 and 1275.9 s. Spread
-    **100.3 s**; 69 rows moved. The previous assignment at these same prices has a slowest leg of 1715 s
+  - **Light.** 896 suites, 895 measured, total 14958.1 s. The one floor row is
+    `plugins/soleur/test/worktree-manager-readonly-admin.test.sh`, which reached main in #14582 after the
+    priced commit. Predicted legs 1 to 12: 1270.8, 1249.1, 1234.5, 1231.5, 1237.8, 1265.4, 1239.7, 1276.4,
+    1175.5, 1262.5, 1239.1 and 1275.9 s. Spread **100.8 s**; 69 rows moved. The previous assignment at these same prices has a slowest leg of 1715 s
     and a spread of 932 s, so the slowest light leg drops by 26%.
   - **Heavy.** 4 suites, all measured, total 835.0 s. Predicted legs: 238.6, 296.0 and 300.3 s. Spread
     **61.7 s**; `battery-tag-authorship-mutations` moved to leg 1/3. Accepted without `--allow-growth`.
