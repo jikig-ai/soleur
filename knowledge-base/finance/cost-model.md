@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-25
-last_reviewed: 2026-12-25
+last_updated: 2026-12-27
+last_reviewed: 2026-12-27
 review_cadence: monthly
 owner: cfo
 depends_on:
@@ -21,7 +21,7 @@ Derived view over the authoritative expense ledger at `knowledge-base/operations
 
 ## 1. Current Baseline Monthly Burn (Fixed Platform Floor)
 
-All rows trace directly to `knowledge-base/operations/expenses.md` (`@2026-12-09`). Monthly baseline burn splits into **R&D / Dev Tooling** (internal engineering/automation spend) and **Fixed Platform Infrastructure COGS** (shared production hosting, database, observability, email, and feature-flag infrastructure required to operate `app.soleur.ai`).
+All rows trace directly to `knowledge-base/operations/expenses.md` (`@2026-12-27`, reconciled against live Hetzner `/v1/servers`, `/v1/volumes`, `/v1/primary_ips`, `/v1/pricing`, and `/v1/server_types` on 2026-12-27, `Ref #14081`). This reconciliation retires the stale 2026-12-09 derived figures (`$380.74` COGS, `>=$939.85` R&D, `>=$1,320.59` all-in floor, and `$1,512.60` raw ledger active sum). Monthly baseline burn splits into **R&D / Dev Tooling** (internal engineering/automation spend) and **Fixed Platform Infrastructure COGS** (shared production hosting, database, observability, email, and feature-flag infrastructure required to operate `app.soleur.ai`).
 
 ### R&D / Dev Tooling (Internal Burn)
 
@@ -31,51 +31,60 @@ All rows trace directly to `knowledge-base/operations/expenses.md` (`@2026-12-09
 | GitHub Team (jikig-ai, 1 seat — 4-seat upgrade pending Wave 3 ops) | 4.00 [expenses.md@2026-09-22] | `expenses.md` |
 | Claude Code Max 20x — seat 1 | 200.00 [expenses.md@2026-04-19] | `expenses.md` |
 | Claude Code Max 20x — seat 2 | 200.00 [expenses.md@2026-04-19] | `expenses.md` |
-| Anthropic API (CI) | 0.00 (unmetered) [expenses.md@2026-07-30] | `expenses.md` |
+| Anthropic API (CI) | 0.00 (unmetered) [expenses.md@2026-07-30] | `expenses.md` (`$100/mo` workspace spend limit) |
 | Anthropic API (claude-eval cron fleet) | 516.00 [expenses.md@2026-09-23] | `expenses.md` (pre-#8611 funded-day run-rate; post-fix projection ~$240–340/mo unbooked until re-measured) |
-| Hetzner CX33 (grok-dogfood) | 9.17 [expenses.md@2026-07-16] | `expenses.md` |
-| Hetzner Primary IPv4 (grok-dogfood) | 0.54 [expenses.md@2026-07-16] | `expenses.md` |
-| xAI API (Grok 4.5 dogfood) | 0.14 (accruing) [expenses.md@2026-07-16] | `expenses.md` |
-| **Subtotal R&D / Dev Tooling (floor)** | **>= 939.85 [expenses.md@2026-09-23]** | Floor — CI and two HTTP-drawing crons remain partially unmetered |
+| Hetzner CX33 (grok-dogfood) | 9.17 [expenses.md@2026-12-27] | `expenses.md` *(conservatively retained; absent from `prd_terraform` `/v1/servers` on 2026-12-27, pending invoice confirmation, `#6460`)* |
+| Hetzner Primary IPv4 (grok-dogfood) | 0.54 [expenses.md@2026-12-27] | `expenses.md` *(conservatively retained alongside `grok-dogfood`, pending invoice confirmation)* |
+| xAI API (Grok 4.5 dogfood) | 100.00 [expenses.md@2026-12-27] | `expenses.md` *(soft ceiling booked in ledger; first measured batch was `$0.14`)* |
+| Devin subagent-model pin (`swe-2-flash-medium`) | 0.00 [expenses.md@2026-12-27] | `expenses.md` *(promo ended 2026-11-30; post-promo rate unverified)* |
+| **Subtotal R&D / Dev Tooling (conservative floor)** | **>= 1,039.71 [expenses.md@2026-12-27]** | Includes `$100.00` xAI soft cap and `$9.71` unconfirmed `grok-dogfood` (lower bound excluding those unconfirmed items above `$0.14` measured xAI draw: `>= $930.14/mo`); CI remains partially unmetered |
 
 ### Fixed Platform Infrastructure COGS (Baseline Floor — Excludes Variable Segment B Delivery)
 
 | Line | Amount (USD/mo) | Source |
 |---|---:|---|
-| Hetzner CX33 (web-1, web platform) | 9.17 [expenses.md@2026-07-16] | `expenses.md` |
-| Hetzner Volume (web-1, 20 GB) | 1.24 [expenses.md@2026-07-17] | `expenses.md` |
+| Hetzner CX33 (web-1, web platform) | 9.17 [expenses.md@2026-07-16] | `expenses.md` (`EUR 8.49/mo net`) |
+| Hetzner Volume (web-1, `workspaces-luks`, 20 GB) | 1.24 [expenses.md@2026-12-27] | `expenses.md` *(sole active web-1 volume; plaintext 20 GB volume retired 2026-10-08 and confirmed absent 2026-12-27)* |
 | Hetzner Primary IPv4 (web-1) | 0.54 [expenses.md@2026-07-17] | `expenses.md` |
-| Hetzner CPX22 (zot registry, hel1) | 21.05 [expenses.md@2026-08-10] | `expenses.md` |
+| Hetzner CPX22 (web-2, web platform) | 17.81 [expenses.md@2026-12-27] | `expenses.md` *(flipped active 2026-12-27; live `EUR 16.49/mo net` at ~1.08 FX, invoice VAT pending)* |
+| Hetzner Volume (web-2, workspaces, 20 GB) | 1.24 [expenses.md@2026-12-27] | `expenses.md` *(flipped active 2026-12-27)* |
+| Hetzner Primary IPv4 (web-2) | 0.54 [expenses.md@2026-12-27] | `expenses.md` *(flipped active 2026-12-27)* |
+| Hetzner CPX22 (git-data store, hel1) | 17.81 [expenses.md@2026-12-27] | `expenses.md` *(flipped active 2026-12-27; live `EUR 16.49/mo net` at ~1.08 FX, invoice VAT pending)* |
+| Hetzner Volume (git-data, 10 GB, LUKS) | 0.62 [expenses.md@2026-12-27] | `expenses.md` *(flipped active 2026-12-27; plaintext sibling retired 2026-10-27)* |
+| Hetzner Primary IPv4 (git-data) | 0.54 [expenses.md@2026-12-14] | `expenses.md` *(previously omitted from cost-model table)* |
+| Hetzner CPX22 (zot registry, hel1) | 17.81 [expenses.md@2026-12-27] | `expenses.md` *(reconciled from `$21.05` to live `EUR 16.49/mo net`; `#7437` invoice check open)* |
 | Hetzner Volume (registry, 60 GB) | 3.71 [expenses.md@2026-07-17] | `expenses.md` |
 | Hetzner Primary IPv4 (registry) | 0.54 [expenses.md@2026-07-17] | `expenses.md` |
-| Hetzner CPX22 (inngest control plane, hel1) | 21.05 [expenses.md@2026-07-16] | `expenses.md` |
+| Hetzner CPX22 (inngest control plane, hel1) | 17.81 [expenses.md@2026-12-27] | `expenses.md` *(reconciled from `$21.05` to live `EUR 16.49/mo net`; invoice check open)* |
 | Hetzner Volume (inngest LUKS, 10 GB) | 0.62 [expenses.md@2026-09-18] | `expenses.md` *(replaces retired 10 GB volume pruned 2026-12-12, `#8285`)* |
 | Hetzner Primary IPv4 (inngest) | 0.54 [expenses.md@2026-07-16] | `expenses.md` |
-| Hetzner CPX12 (bastion) | 10.25 [expenses.md@2026-12-02] | `expenses.md` |
+| Hetzner CPX12 (bastion) | 10.25 [expenses.md@2026-12-02] | `expenses.md` (`EUR 9.49/mo net`) |
 | Hetzner Primary IPv4 (bastion) | 0.54 [expenses.md@2026-11-28] | `expenses.md` |
 | Supabase Pro + Custom Domain | 35.00 [expenses.md@2026-04-19] | `expenses.md` |
 | Supabase Inngest project (`soleur-inngest-prd`, Micro compute) | 10.00 [expenses.md@2026-07-16] | `expenses.md` |
 | Supabase compute add-on — Small (`soleur-web-platform`) | 5.00 [expenses.md@2026-09-29] | `expenses.md` |
-| Plausible Analytics (Growth) | 9.00 [expenses.md@2026-04-19] | `expenses.md` (EUR 9) |
+| Plausible Analytics (Growth) | 9.00 [expenses.md@2026-04-19] | `expenses.md` (`EUR 9/mo` face value; `~$9.72` at 1.08 FX) |
 | Anthropic API (cron-ux-audit) | 15.00 [expenses.md@2026-07-30] | `expenses.md` (unverified estimate) |
-| Cloudflare `soleur.ai` domain (amortized) | 5.83 [expenses.md@2026-04-19] | `expenses.md` |
-| Sentry Team (error tracking + cron/uptime monitors) | 54.06 [expenses.md@2026-11-17] | `expenses.md` |
-| Better Stack Responder (2 licenses × $34) | 68.00 [expenses.md@2026-11-16] | `expenses.md` |
-| Better Stack (heartbeats + Logs Europe PAYG) | 20.60 [expenses.md@2026-11-16] | `expenses.md` |
+| Cloudflare `soleur.ai` domain (amortized ÷12 of `$70.00/yr`) | 5.83 [expenses.md@2026-04-19] | `expenses.md` |
+| Cloudflare `rundevoo.run` domain (amortized ÷12 of `$21.20/yr`) | 1.77 [expenses.md@2026-12-27] | `expenses.md` *(previously omitted from cost-model table)* |
+| Sentry Team (error tracking + cron/uptime monitors) | 54.06 [expenses.md@2026-11-17] | `expenses.md` *(2026-12-16 renewal invoice read pending)* |
+| Better Stack Responder (2 licenses × $34) | 68.00 [expenses.md@2026-11-16] | `expenses.md` *(2026-12-14 renewal invoice read & `#12827` 2→1 cut pending)* |
+| Better Stack (heartbeats + Logs Europe PAYG) | 20.60 [expenses.md@2026-11-16] | `expenses.md` *(2026-12-14 renewal invoice read pending)* |
 | Resend Pro (50K emails/mo) | 20.00 [expenses.md@2026-06-16] | `expenses.md` (estimate) |
 | Proton Mail Workspace Standard (`ops@soleur.ai` intake) | 14.00 [expenses.md@2026-07-16] | `expenses.md` (estimate) |
-| Cloudflare Load Balancing (Basic, 2 endpoints) | 5.00 [expenses.md@2026-11-29] | `expenses.md` |
+| Cloudflare Load Balancing (Soleur account, Basic, 2 endpoints) | 5.00 [expenses.md@2026-11-29] | `expenses.md` *(2026-12-18 renewal invoice read pending)* |
 | Flagsmith | 45.00 [expenses.md@2026-09-22] | `expenses.md` |
-| Cloudflare Workers Paid (keyward account) | 5.00 [expenses.md@2026-12-09] | `expenses.md` |
-| **Subtotal Fixed Platform Infrastructure COGS** | **380.74 [expenses.md@2026-12-09]** | Active rows only (retired `$0.62` Inngest volume pruned 2026-12-12); excludes variable per-partner Segment B COGS below |
+| Cloudflare Workers Paid (keyward account) | 5.00 [expenses.md@2026-12-09] | `expenses.md` *(renews 2027-01-09; outage-watch line)* |
+| **Subtotal Fixed Platform Infrastructure COGS** | **414.59 [expenses.md@2026-12-27]** | Active recurring rows only (excludes `$5.00` cancelled legacy Cloudflare LB pending `#13198` final invoice read and excludes variable Segment B COGS below) |
 
-**Baseline Fixed Burn Totals (before variable Segment B delivery costs):**
+**Reconciled Baseline Fixed Burn Totals (2026-12-27, before variable Segment B delivery costs):**
 
-- **Fixed Platform Infrastructure COGS:** `$380.74/month` `[expenses.md@2026-12-09]`
-- **R&D / Dev Tooling:** `>=$939.85/month` `[expenses.md@2026-09-23]`
-- **All-in Fixed Infrastructure & R&D Floor:** `>=$1,320.59/month` `[expenses.md@2026-12-09]`
+- **Fixed Platform Infrastructure COGS:** `$414.59/month` `[expenses.md@2026-12-27]` *(was `$380.74`; net `+$33.85/mo`)*
+- **R&D / Dev Tooling (conservative floor):** `>=$1,039.71/month` `[expenses.md@2026-12-27]` *(was `>=$939.85`; lower bound excluding unconfirmed `grok-dogfood` `$9.71` and xAI soft cap above `$0.14` measured draw: `>=$930.14/month`)*
+- **All-in Fixed Infrastructure & R&D Floor:** `>=$1,454.30/month` `[expenses.md@2026-12-27]` *(was `>=$1,320.59`; lower bound `>=$1,344.73/month`)*
+- **Reconciliation bridge to `expenses.md` raw active table sum (`$1,542.90`, was `$1,512.60`):** `$1,542.90 − $83.60` (annual domain amortization: `$70.00 − $5.83` for `soleur.ai` + `$21.20 − $1.77` for `rundevoo.run`) `− $5.00` (cancelled legacy Cloudflare Load Balancing retained `active` pending `#13198` invoice read) `= $1,454.30/month`.
 
-Not counted (free-tier, test-mode, or sub-cent metered): Stripe (fees deducted per transaction), Buttondown (free tier up to 100 subscribers), Doppler (Free tier — audit-log upgrade pending Wave 3), LinkedIn, Bluesky, X API free tier, Cloudflare R2 (`cla-evidence`).
+Not counted (free-tier, test-mode, approved-not-billing, or sub-cent metered): Stripe (fees deducted per transaction), Buttondown (free tier up to 100 subscribers), Doppler (Free tier — audit-log upgrade pending Wave 3), LinkedIn, Bluesky, X API free tier, Cloudflare R2 (`cla-evidence`), `jikigai.com` (`$0.00` unverified placeholder, `#7995`), `approved-not-billing` rows (`Hetzner GEX44` `$198.72`, `factory-runner` `$7.09`, `External French Counsel Retention D7-02b` `$0.00`). Note that all Hetzner catalog figures remain EUR net at ~1.08 FX with invoice VAT verification pending (`#7437`, `#7184`); see `knowledge-base/finance/memos/2026-12-27-web1-replacement-financial-approval.md` for the Epic `#14081` €10 NTE / 72h rehearsal financial approval artifact.
 
 ---
 
