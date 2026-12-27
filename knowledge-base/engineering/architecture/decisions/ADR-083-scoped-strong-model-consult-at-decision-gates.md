@@ -134,3 +134,7 @@ and both pins of the pair decide which Fable a hosted consult runs on; the pair 
 them equal. The earlier statement that the CLI package is "not on that path" is right only for interactive hosted
 sessions. A fourth resolver sits outside the pair: the GitHub workflows that use `claude-code-action` v1.0.263 run
 its bundled CLI 2.1.311, so a `fable` spawn there still resolves to Fable 5.1 until that action pin moves.
+
+> **Re-measured 2026-12-24 (#14551):** claude-code 2.1.354 / agent-sdk 0.3.354, the pair pinned with #14551, still resolves
+> `fable` to `claude-fable-5-2`. `opus` resolves to Opus 5.6, `sonnet` to Sonnet 5.6 and `haiku` to Haiku 5.5. Both packages ship
+> one byte-identical binary. `claude-code-action` keeps its own CLI 2.1.311.

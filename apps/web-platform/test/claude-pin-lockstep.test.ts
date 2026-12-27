@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync, readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 // Lockstep guard (#12102): the claude runtime is pinned in several places that
@@ -14,7 +16,8 @@ import path from "node:path";
 //     that reads it), the Dockerfile `npm install -g @anthropic-ai/claude-code@…`
 //     and this app's package.json name the same claude-code version
 //     (adhoc-npm-install-pin-table only checks the first is an exact semver,
-//     deliberately not which one);
+//     deliberately not which one); any other Dockerfile of this app that
+//     installs the CLI is listed in LAGGING_CLI_SITES with its own version;
 //   - every `@anthropic-ai/claude-agent-sdk*` entry in the pen-cli lock equals
 //     this app's SDK pin, and the pen-cli override names it.
 //
@@ -41,6 +44,13 @@ const DIGEST_ASSET =
   "plugins/soleur/skills/operator-digest/assets/operator-digest.workflow.yml";
 const DRIFT_WORKFLOW = ".github/workflows/scheduled-marketplace-drift.yml";
 const DOCKERFILE = "apps/web-platform/Dockerfile";
+// Dockerfiles whose CLI is behind the app's pin on purpose. The version is checked, so a change of it is a change here too.
+const LAGGING_CLI_SITES: Readonly<Record<string, { version: string; why: string }>> = {
+  "apps/web-platform/infra/cf-sandbox-trial/worker/Dockerfile": {
+    version: "2.1.321",
+    why: "a synthetic trial that is not paired with production (#14551)",
+  },
+};
 const PEN_CLI_DIR = "plugins/soleur/skills/pencil-setup/scripts/pen-cli";
 
 const EXPECTED_CARRIERS: readonly string[] = [
@@ -111,6 +121,24 @@ function exactlyOne(text: string, re: RegExp, what: string): string {
   return all[0][1];
 }
 
+function appDockerfiles(dir = "apps/web-platform"): string[] {
+  return readdirSync(path.join(REPO_ROOT, dir), { withFileTypes: true }).flatMap((e) => {
+    if (e.isDirectory()) return /^(node_modules|\.next|\.terraform)$/.test(e.name) ? [] : appDockerfiles(`${dir}/${e.name}`);
+    return /^(.+\.)?dockerfile(\.(?!test\.).+)?$/i.test(e.name) ? [`${dir}/${e.name}`] : [];
+  });
+}
+
+// The version of every claude-code mention outside comments; one that is neither exact nor a single ARG/ENV default is "unresolved".
+function cliVersions(dockerfile: string): string[] {
+  const text = dockerfile.replace(/^\s*#.*$/gm, "");
+  return [...text.matchAll(/@anthropic-ai\/claude-code(?![\w-])(?:@([^\s"'\\;&|]+))?/g)].map(([, spec = ""]) => {
+    const name = /^\$\{?(\w+)\}?$/.exec(spec)?.[1];
+    const defaults = name ? [...text.matchAll(new RegExp(String.raw`^\s*(?:ARG|ENV)\s+${name}(?:=|\s+)["']?([^\s"']+)`, "gm"))] : [];
+    const version = name ? (defaults.length === 1 ? defaults[0][1] : "") : spec;
+    return /^\d+\.\d+\.\d+$/.test(version) ? version : "unresolved";
+  });
+}
+
 const tagTuple = (tag: string): number[] => tag.slice(1).split(".").map(Number);
 const atLeast = (have: number[], floor: readonly number[]): boolean => {
   for (let i = 0; i < floor.length; i++) {
@@ -121,7 +149,7 @@ const atLeast = (have: number[], floor: readonly number[]): boolean => {
 
 // CLI <-> SDK pairing (#12514, ruling F2): the two pins move together because
 // @anthropic-ai/claude-agent-sdk 0.3.N ships the 2.1.N CLI as its own binary
-// (its package.json `claudeCodeVersion`; measured 0.3.321 -> 2.1.321, and the
+// (its package.json `claudeCodeVersion`; measured 0.3.354 -> 2.1.354, and the
 // two linux-x64 binaries are byte-identical), and hosted consults run that
 // bundled binary. The patch numbers have NOT always matched in this
 // package.json's history (2.1.219 and 2.1.280 sat on SDK 0.3.197, 2.1.293 on
@@ -209,6 +237,38 @@ describe("claude pin lockstep (#12102)", () => {
     }
   });
 
+  it("the image build stops unless the global claude is the binary that package-lock.json names (#14551)", () => {
+    const runner = read(DOCKERFILE).split(/^FROM cli-tools AS runner$/m)[1];
+    const step = exactlyOne(
+      runner.split(/^RUN npm ci --omit=dev$/m)[1],
+      /^RUN (set -eu; \\\n(?:.*\\\n)*?.*sha256sum(?:.*\\\n)*.*exit 1; \})$/gm,
+      "hash check after npm ci",
+    );
+    const dir = mkdtempSync(path.join(tmpdir(), "claude-hash-"));
+    try {
+      const build = (locked: string | null, global: string | null) => {
+        const file = (name: string, body: string | null): string => {
+          const at = path.join(dir, name);
+          rmSync(at, { force: true });
+          if (body !== null) writeFileSync(at, body);
+          return at;
+        };
+        const script = step
+          .replace("/app/node_modules/.bin/claude", file("locked", locked))
+          .replace("/usr/local/bin/claude", file("global", global));
+        expect(script.split(dir), "both paths are in the step").toHaveLength(3);
+        return spawnSync("sh", ["-c", script], { encoding: "utf8" }).status;
+      };
+      expect(build("same", "same")).toBe(0);
+      expect(build("same", "other")).not.toBe(0);
+      expect(build(null, "same")).not.toBe(0);
+      expect(build("same", null)).not.toBe(0);
+      expect(build(null, null)).not.toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("CLI_VERSION, the install line that reads it, the Dockerfile and package.json name the same claude-code version", () => {
     const pkg = JSON.parse(read("apps/web-platform/package.json"));
     const pinned: string = pkg.dependencies["@anthropic-ai/claude-code"];
@@ -228,19 +288,41 @@ describe("claude pin lockstep (#12102)", () => {
     expect({ CLI_VERSION: cli, Dockerfile: docker }).toEqual({ CLI_VERSION: pinned, Dockerfile: pinned });
   });
 
+  it("positive control: the Dockerfile reader resolves literal and ARG pins and refuses anything else", () => {
+    expect(cliVersions("# @anthropic-ai/claude-code@2.1.1\nRUN npm install -g @anthropic-ai/claude-code@2.1.354")).toEqual(["2.1.354"]);
+    expect(cliVersions('ARG V=2.1.321\nRUN npm i -g "@anthropic-ai/claude-code@${V}"')).toEqual(["2.1.321"]);
+    expect(cliVersions("RUN npm i -g @anthropic-ai/claude-code")).toEqual(["unresolved"]);
+    expect(cliVersions("RUN npm i -g @anthropic-ai/claude-code@latest")).toEqual(["unresolved"]);
+    expect(cliVersions("ARG V=2.1.321\nARG V=2.1.354\nRUN npm i -g @anthropic-ai/claude-code@$V")).toEqual(["unresolved"]);
+  });
+
+  it("every Dockerfile of this app that names @anthropic-ai/claude-code is on the app's pin or is a listed lag at its listed version", () => {
+    const pinned: string = JSON.parse(read("apps/web-platform/package.json")).dependencies["@anthropic-ai/claude-code"];
+    const found = Object.fromEntries(
+      appDockerfiles()
+        .map((file) => [file, cliVersions(read(file))] as const)
+        .filter(([, versions]) => versions.length > 0),
+    );
+    const lagging = Object.entries(LAGGING_CLI_SITES).map(([file, { version }]) => [file, [version]]);
+    expect(
+      found,
+      "a CLI pin in a Dockerfile changed, appeared or disappeared: put it on the app's pin, or edit LAGGING_CLI_SITES with the reason",
+    ).toEqual({ [DOCKERFILE]: [pinned], ...Object.fromEntries(lagging) });
+  });
+
   it("positive control: the CLI/SDK pairing rule refuses an unpaired, re-lined or ranged pin", () => {
-    expect(pairViolation("2.1.321", "0.3.321")).toBeNull();
+    expect(pairViolation("2.1.354", "0.3.354")).toBeNull();
     // a CLI-only bump (the state F2 forbids)
-    expect(pairViolation("2.1.321", "0.3.311")).toMatch(/not paired/);
+    expect(pairViolation("2.1.354", "0.3.311")).toMatch(/not paired/);
     // the real pre-F2 drift in this package.json's history
     expect(pairViolation("2.1.293", "0.3.284")).toMatch(/not paired/);
     // an SDK-only bump
-    expect(pairViolation("2.1.311", "0.3.321")).toMatch(/not paired/);
+    expect(pairViolation("2.1.311", "0.3.354")).toMatch(/not paired/);
     // a new release line on either side needs a deliberate re-declaration
-    expect(pairViolation("2.2.321", "0.3.321")).toMatch(/release line moved/);
-    expect(pairViolation("2.1.321", "0.4.321")).toMatch(/release line moved/);
+    expect(pairViolation("2.2.354", "0.3.354")).toMatch(/release line moved/);
+    expect(pairViolation("2.1.354", "0.4.354")).toMatch(/release line moved/);
     // a range is not a pin
-    expect(pairViolation("2.1.321", "^0.3.321")).toMatch(/not exact semver/);
+    expect(pairViolation("2.1.354", "^0.3.354")).toMatch(/not exact semver/);
   });
 
   it("the claude-code pin and the claude-agent-sdk pin are one paired release (2.1.N <-> 0.3.N)", () => {
