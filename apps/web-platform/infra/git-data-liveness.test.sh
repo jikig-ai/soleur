@@ -171,10 +171,18 @@ cat > "$FAKES/find" <<'EOS'
 [ ! -e "$GDL_FX/find_rc" ] || exit "$(cat "$GDL_FX/find_rc")"
 exec /usr/bin/find "$@"
 EOS
-# dd: one uncached block read of the LUKS mapper, to /dev/null.
+# dd / gnudd: one uncached block read of the LUKS mapper, to /dev/null (#14762: Ubuntu 26.04 prefers gnudd).
 cat > "$FAKES/dd" <<'EOS'
 #!/bin/bash
+printf 'dd\n' >> "$GDL_FX/dd.bin"
 [ "$*" = "if=/dev/mapper/git-data of=/dev/null bs=4096 count=1 iflag=direct" ] || { echo "dd $*" >> "$GDL_FX/fake.refused"; exit 64; }
+exit "$(cat "$GDL_FX/dd_rc" 2>/dev/null || echo 0)"
+EOS
+cat > "$FAKES/gnudd" <<'EOS'
+#!/bin/bash
+printf 'gnudd\n' >> "$GDL_FX/dd.bin"
+[ "$*" = "if=/dev/mapper/git-data of=/dev/null bs=4096 count=1 iflag=direct" ] || { echo "gnudd $*" >> "$GDL_FX/fake.refused"; exit 64; }
+if [ -e "$GDL_FX/gnudd_rc" ]; then exit "$(cat "$GDL_FX/gnudd_rc")"; fi
 exit "$(cat "$GDL_FX/dd_rc" 2>/dev/null || echo 0)"
 EOS
 cat > "$FAKES/curl" <<'EOS'
@@ -311,6 +319,12 @@ ok "$(grep -qF 'code=store_unreadable' <<<"$(last_emit)"; echo $?)" "T3r …and 
 new_fixture t3r4; echo 1 > "$FX/dd_rc"; run_feeder
 ok "$(( $(pings) != 0 ))" "T3r a mapper whose uncached block read fails (a dead device behind a warm cache) withholds the ping"
 ok "$(grep -qF 'code=store_unreadable' <<<"$(last_emit)"; echo $?)" "T3r …and names store_unreadable"
+new_fixture t3r4g1; echo 1 > "$FX/dd_rc"; echo 0 > "$FX/gnudd_rc"; run_feeder
+ok "$(( $(pings) != 1 ))" "T3r-14762 when gnudd is present (Ubuntu 26.04) it is preferred over broken uutils dd and pings healthy"
+ok "$([ "$(cat "$FX/dd.bin" 2>/dev/null)" = "gnudd" ]; echo $?)" "T3r-14762 …and invokes gnudd (never falling back to dd)"
+new_fixture t3r4g2; echo 0 > "$FX/dd_rc"; echo 1 > "$FX/gnudd_rc"; run_feeder
+ok "$(( $(pings) != 0 ))" "T3r-14762 a failing gnudd read fails closed without falling back to dd"
+ok "$(grep -qF 'code=store_unreadable' <<<"$(last_emit)"; echo $?)" "T3r-14762 …and names store_unreadable"
 new_fixture t3r5; echo /dev/mapper/git-data > "$FX/findmnt_out"; : > "$FX/findmnt_nospace"; run_feeder
 ok "$(grep -qF 'code=unmeasured:mount_source' <<<"$(last_emit)"; echo $?)" "T3r a findmnt line with no options field is unmeasured, NOT store_readonly"
 
@@ -574,7 +588,7 @@ c_pause=$(sed -n 's/^readonly PING_PAUSE=\([0-9]*\)$/\1/p' "$SCRIPT_BODY")
 c_fetch=$(sed -n 's/.*FETCH_TIMEOUT="$(_num "${GIT_DATA_LIVENESS_FETCH_TIMEOUT:-}" \([0-9]*\))".*/\1/p' "$SCRIPT_BODY")
 c_emit=$(sed -n 's/.*EMIT_TIMEOUT="$(_num "${GIT_DATA_LIVENESS_EMIT_TIMEOUT:-}" \([0-9]*\))".*/\1/p' "$SCRIPT_BODY")
 c_kill=$(sed -n 's/^readonly INSTR_KILL_AFTER=\([0-9]*\)$/\1/p' "$SCRIPT_BODY")
-n_sites=$(grep -E '(^|[^[:alnum:]_])_i [a-z]' "$SCRIPT_BODY" | grep -vc '^_i()' || true)
+n_sites=$(grep -E '(^|[^[:alnum:]_])_i ([a-z]|"\$)' "$SCRIPT_BODY" | grep -vc '^_i()' || true)
 # Repeats DERIVED from the script: the df site runs once per _pct call, the systemctl site once per
 # unit in the gate loop, every other site once.
 n_pct=$(grep -cE '(^|[^[:alnum:]_])_pct [a-z]' "$SCRIPT_BODY" || true)
@@ -860,6 +874,11 @@ p_instr_bound() {  # 25: a hung instrument is cut and recorded
   new_fixture p25; echo 8 > "$FX/df_hang"; run_feeder
   [ "$ELAPSED" -le 7 ] && grep -qF 'unmeasured:df_bytes' <<<"$(last_emit)"
 }
+p_gnudd_preferred() {  # 30: when gnudd is present, gnudd runs instead of failing uutils dd (#14762)
+  local SUT="$1"
+  new_fixture p30; echo 1 > "$FX/dd_rc"; echo 0 > "$FX/gnudd_rc"; run_feeder
+  [ "$(pings)" -eq 1 ] && [ "$(cat "$FX/dd.bin" 2>/dev/null)" = "gnudd" ]
+}
 assert_red 19 p_unmounted_real_rc script 's@^    32\) miss store_unmounted ;;$@    1) miss store_unmounted ;;@'
 assert_red 20 p_readonly script          's@case ",\$opts," in \*,rw,\*\) : ;; \*\) miss store_readonly ;; esac@:@'
 assert_red 21 p_unit_missing script      's@^        \*\) miss "unit_missing:\$u" ;;$@        *) : ;;@'
@@ -870,7 +889,8 @@ assert_red 25 p_instr_bound script       's#^_i\(\) \{ timeout -k "\$INSTR_KILL_
 assert_red 26 p_selectors script         's@findmnt -n -o SOURCE,OPTIONS --target@findmnt -n -o SOURCE --target@' dispatch
 assert_red 27 p_selectors script         's@show -p LoadState -p ActiveState@show -p LoadState@' dispatch
 assert_red 28 p_term_bound script        's#^_i\(\) \{ timeout -k "\$INSTR_KILL_AFTER" #_i() { timeout #'
-assert_red 29 p_device_read script       's@^      _i dd if=.*$@      :@'
+assert_red 29 p_device_read script       's@^      _i "\$dd_bin" if=.*$@      :@'
+assert_red 30 p_gnudd_preferred script   's@^      if command -v gnudd >/dev/null 2>&1; then dd_bin=gnudd; fi$@      :@'
 
 # Harness rows: the suite's own instruments must notice a broken instrument.
 new_fixture h1; cp "$FAKES/curl" "$SCRATCH/curl.orig"
@@ -894,7 +914,7 @@ if [ "$passes" -ne $((_can_p0 + 2)) ] || [ "$fails" -ne $((_can_f0 + 2)) ] || [ 
 fi
 passes=$_can_p0; fails=$_can_f0; cases=$_can_c0
 
-MIN_ASSERTIONS=285
+MIN_ASSERTIONS=290
 total=$((passes + fails))
 if [ "$cases" -lt "$MIN_ASSERTIONS" ]; then
   printf 'FAIL: ran only %s assertion call sites (floor %s) — suite did not execute fully\n' "$cases" "$MIN_ASSERTIONS" >&2

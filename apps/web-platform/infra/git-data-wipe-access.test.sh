@@ -508,8 +508,8 @@ class Census:
 
         # ---- WS: structure ---------------------------------------------------------------------------------
         c("WS-jobs: the jobs are exactly cutover, notify-failure and wipe", sorted(jobs) == ["cutover", "notify-failure", "wipe"], sorted(jobs))
-        c("WS-job-keys: the wipe job carries exactly {if, runs-on, timeout-minutes, environment, concurrency, env, outputs, steps} on ubuntu-24.04 (no name override, permissions, container, services, defaults, continue-on-error, needs)",
-          set(wipe) == {"if", "runs-on", "timeout-minutes", "environment", "concurrency", "env", "outputs", "steps"} and wipe.get("runs-on") == "ubuntu-24.04", sorted(wipe))
+        c("WS-job-keys: the wipe job carries exactly {if, runs-on, timeout-minutes, environment, concurrency, env, outputs, steps} on ubuntu-26.04 (OpenSSH >= 9.9 for mlkem768x25519-sha256, #13777; no name override, permissions, container, services, defaults, continue-on-error, needs)",
+          set(wipe) == {"if", "runs-on", "timeout-minutes", "environment", "concurrency", "env", "outputs", "steps"} and wipe.get("runs-on") == "ubuntu-26.04", sorted(wipe))
         orig_job = re.search(r"^readonly WIPE_ORIGIN_JOB=(\S+)$", libtext, re.M)
         det_step = re.search(r"^readonly WIPE_ORIGIN_DETACH_STEP=(\S+)$", libtext, re.M)
         del_step = re.search(r"^readonly WIPE_ORIGIN_DELETE_STEP=(\S+)$", libtext, re.M)

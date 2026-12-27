@@ -2297,12 +2297,13 @@ check("N-if: notify-failure needs [cutover, wipe] and its if: is EXACTLY always(
       notify.get("needs") == ["cutover", "wipe"] and nif == NIF, (notify.get("needs"), nif))
 JOBKEYS = {"needs", "if", "runs-on", "timeout-minutes", "permissions", "steps"}
 cut_keys = set(job.keys())
-check("N-jobkeys: every job key is on its allowlist — notify-failure carries exactly {needs, if, runs-on, timeout-minutes, permissions, steps} (no environment, concurrency, env, outputs, continue-on-error), and the cutover job carries no continue-on-error, permissions, env or defaults",
+check("N-jobkeys: every job key is on its allowlist — notify-failure carries exactly {needs, if, runs-on, timeout-minutes, permissions, steps} (no environment, concurrency, env, outputs, continue-on-error), the cutover job carries no continue-on-error, permissions, env or defaults, and both pin runs-on: ubuntu-26.04 (OpenSSH >= 9.9 for mlkem768x25519-sha256, #13777)",
       bool(notify) and set(notify.keys()) == JOBKEYS
       and cut_keys <= {"if", "runs-on", "timeout-minutes", "environment", "concurrency", "outputs", "steps"}
+      and job.get("runs-on") == "ubuntu-26.04" and notify.get("runs-on") == "ubuntu-26.04"
       and notify.get("permissions") == {"contents": "read", "issues": "write"}
       and isinstance(notify.get("timeout-minutes"), int) and notify["timeout-minutes"] <= 10,
-      (sorted(set(notify.keys()) ^ JOBKEYS), sorted(cut_keys)))
+      (sorted(set(notify.keys()) ^ JOBKEYS), sorted(cut_keys), job.get("runs-on"), notify.get("runs-on")))
 check("N-secrets: notify-failure references exactly {GITHUB_TOKEN, RESEND_API_KEY} — no Doppler token, no flag-write token",
       bool(notify) and secrets_in(notify) == ["GITHUB_TOKEN", "RESEND_API_KEY"], secrets_in(notify))
 # A `secrets` token that is not `secrets.NAME` (toJSON(secrets), secrets[env.X]) is a binding no census sees, and a
