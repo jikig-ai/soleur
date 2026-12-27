@@ -18,6 +18,14 @@
 # The Better Stack credentials come from the environment, or from one `doppler run` limited to those three names.
 # TEST SEAM (WFS_TEST=1 only): WFS_QUERY, a stub for scripts/betterstack-query.sh.
 set -uo pipefail
+case "$-" in
+  *x*)
+    if [ -n "${BETTERSTACK_QUERY_PASSWORD:+x}" ]; then
+      printf '[FATAL] refusing to trace with a live credential set (see #7797)\n' >&2
+      exit 78
+    fi
+    ;;
+esac
 export LC_ALL=C
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 QUERY="$HERE/betterstack-query.sh"
