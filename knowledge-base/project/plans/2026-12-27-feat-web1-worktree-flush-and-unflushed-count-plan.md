@@ -165,6 +165,25 @@ the app reads only its own generation, and the reap reports only copies still ma
 Rejected: marking or snapshotting at session end and shutdown. A host crash can still lose work since its
 last deploy; ADR-068 accepts that today.
 
+### R6. Answers to the five open questions
+
+CTO agent, 2026-12-27, round 7. None changes PR 1.
+
+1. **The deploy loss does not wait for PR 4.** A small pull request between PR 1 and PR 2 (Phase 1b) moves
+   every copy that PR 1's check calls unsaved or unreadable into the new generation instead of deleting it.
+2. **Act 5 waits for a tested git-data restore** (#14799). The bar is step 14 of the backup ADR in
+   PR #14803: the rehearsal on users' repositories. No other erasure route is built now. Reopen only if every other act 5
+   condition holds and step 14 has not passed.
+3. **DPD 8.2, engineering recommendation only:** publish the texts, send the notice the same day, then switch
+   on, without 30 days' wait, and separately from the backup notice. Whether 8.2 is triggered is the
+   CLO's decision. Giving the full notice anyway is the owner's.
+4. **#14414 is split, then closed unmerged.** Here: the freeze, the drain, the zero-unsaved proof, and web-1
+   at load-balancer weight 0 with no open connections. In #14799: the restore test. In #12871: power-off,
+   unmount, volume detach, read-backs and the system disk. Rebuilding web-1 under the same key is dropped (ADR-327).
+   The owner still has to confirm this, because it narrows the go of 2026-12-22.
+5. **PR #14803 changes, not this plan.** Backups copy `heads/`, `tags/`, `shallow` and `fence/*.gen`, never
+   `flush/` or `ended/`; a repository with neither heads nor tags counts as empty.
+
 ## Research Insights
 
 **Property List**
@@ -234,6 +253,17 @@ Each phase is one pull request and needs the owner's go to start. All can merge 
 - [ ] 1.7 ADR, C4 and census corrections.
 - [ ] 1.8 Run the count on web-1 (typed go). Record duration and memory. Before Phase 2 every unsaved tree
       reads as unflushed: this first number measures scale, not progress.
+
+### Phase 1b (its own PR): keep unsaved copies across a deploy
+
+Needs the owner's go to start and to switch on, and first a CLO ruling: files would outlive a
+deploy, which the published text allows only after a failed save.
+
+- [ ] 1b.1 Failing test first: a dirty tree, a deploy, and the tree is gone.
+- [ ] 1b.2 In `ci-deploy.sh`, between removing the old app container and starting the new one, rename each
+      copy that PR 1's check calls unsaved or unreadable into the new generation. Cap the check at 60 s;
+      unfinished means move. If the new container fails to start, skip the reap of that generation.
+- [ ] 1b.3 Measure the added swap time. Switch it off when the Phase 4 sweep goes on.
 
 ### Phase 2 (PR 2): writer and data export
 
@@ -325,7 +355,8 @@ setting is on.
   determination `R-L3-CHECKPOINT-ART412` is filed, using counts only; the CLO has set how long receipts are
   kept.
 - **PR 4 live (CPO):** users can get saved work back and are told about git-ignored files.
-- **Act 5, checked by `run` itself:** #12869 done and another host serving; the rehearsal passed; the
+- **Act 5, checked by `run` itself:** #12869 done and another host serving; web-1 at load-balancer weight 0
+  with no open connections; the rehearsal passed; the
   notices were sent at least 7 days earlier; web-1 has no open erasure request; no unowned or expired tree is left; no owner of
   git-ignored files is still untold;
   and **a git-data restore from backup has been tested on users' repositories (#14799)**.
@@ -345,9 +376,8 @@ This bar covers `run`. The everyday deploy sweep of PR 4 does not wait for step 
 - If the 7-day warning could not be emailed and was not seen in the app, expiry is held once, up to 30 days.
 - A solo snapshot stays its user's own when others join later. A user who leaves is offered nothing, is
   emailed the expiry date and can ask for it.
-- Snapshots are excluded from #14799 backups: only `heads/` and `tags/`, never `--all`. **Open conflict:**
-  the draft design in PR #14803 (its section "What is copied") bundles all refs of each repository. One of
-  the two must change before PR 4 goes live.
+- Snapshots are excluded from #14799 backups: only `heads/` and `tags/`, never `--all`. The draft
+  design in PR #14803 bundles all refs today and must change before PR 4 goes live (R6).
 - An expired tree on web-1 is deleted, not captured again, when: its snapshot was proven saved and the tree
   is identical; the offer was available and the notice sent for the full period; nothing waits to be saved;
   and no request or legal hold is open. Otherwise one recorded re-capture with notice is allowed.
@@ -677,6 +707,7 @@ tasks:
 | Phases 1, 2 and 5 | asks 1, 2, 8 | asked |
 | Phase 4, deploy sweep | "whether the server drain writes worktrees back before a redeploy" | inferred — justification: the answer is no, and the loss it causes needs the same code; the owner's go covered this plan, and starting PR 4 needs its own go |
 | Phase 4, expiry loop | — | inferred — justification: the CLO agent requires a 30-day limit before any snapshot is stored |
+| Phase 1b | "ask the CTO fro the questions" | inferred — justification: the CTO agent ruled that the present loss should not wait for PR 4; it needs its own go |
 | Phase 3 | "restore on another host" | asked |
 | Data export and refs-assert edits | — | inferred — justification: without them an access export omits stored files and the rollback check fails on the new refs |
 | Deploy hold | — | inferred — justification: a release during the flush would delete trees being counted |
@@ -687,7 +718,7 @@ tasks:
 - Subsystems touched: 5 — `apps/web-platform`, `.github`, `scripts`, `tests`, `knowledge-base`
 - Planned files: 60 | Estimated changed lines: 5500
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
-- Recommendation: split — the five pull requests above, in that order
+- Recommendation: split — the pull requests above, in that order
 
 ## Alternatives Considered
 
@@ -698,8 +729,8 @@ tasks:
 
 ## Non-Goals
 
-- Moving #14414's freeze, drain, restore-test and retained-disk requirements here. This plan only emits
-  the evidence fields its gate reads. The owner has not accepted the move.
+- #14414's restore test, power-off, volume detach and system-disk requirements: they go to #14799 and
+  #12871 (R6). The owner has not confirmed the split yet.
 - Building store backups (#14799), although act 5 depends on them, and the part of #14713 the sweep does not cover.
 - Keeping one working copy across deploys, which would also save git-ignored files. It changes published
   policy, so it needs its own issue, a CLO ruling and an ADR. The CTO agent asks that it be scheduled.
@@ -711,7 +742,7 @@ tasks:
   web-1 later than the epic assumes.
 - git-data has no backup today, and snapshots are left out of the planned backups. Losing the store loses
   every open snapshot. The CLO agent accepts this and the drafted text says so.
-- The present loss continues until PR 4 is live: three pull requests and the legal texts come first.
+- The present loss continues until Phase 1b is live, or PR 4 if Phase 1b is not started.
 - One copy that can never be saved raises the alert on every deploy.
 - The pause affects every host.
 - DPD 8.2 promises 30 days' notice for some expansions. The CLO agent's working position is that it is not
@@ -752,7 +783,7 @@ The pause window and Phase 3. The wireframe is task 3.1 and blocks PR 3.
 
 ## Follow-up issues (filed 2026-12-27)
 
-- #14806: uncommitted work is deleted by ordinary deploys (Phase 4 closes it).
+- #14806: uncommitted work is deleted by ordinary deploys (Phase 1b stops the loss; Phase 4 closes it).
 - #14807: git-ignored files are deleted by every deploy; keep one working copy across deploys.
 - #14808: a departed member's saved refs stay in a shared workspace's store.
 - #14809: loss-determination supplement, the missing marker on breach-register row 2026-12-02, and the audit

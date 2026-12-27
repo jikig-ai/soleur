@@ -28,6 +28,16 @@ starts on the owner's go. No production act runs without the owner's typed go na
 - [ ] 1.8 Run the count on web-1 (typed go). Record duration and memory. Before Phase 2 every unsaved tree
       reads as unflushed: this first number measures scale, not progress.
 
+## Phase 1b (its own PR): keep unsaved copies across a deploy
+
+Needs the owner's go to start and to switch on, and first a CLO ruling on the published text.
+
+- [ ] 1b.1 Failing test first: a dirty tree, a deploy, and the tree is gone.
+- [ ] 1b.2 In `ci-deploy.sh`, between removing the old app container and starting the new one, rename each
+      copy that PR 1's check calls unsaved or unreadable into the new generation. Cap the check at 60 s;
+      unfinished means move. If the new container fails to start, skip the reap of that generation.
+- [ ] 1b.3 Measure the added swap time. Switch it off when the Phase 4 sweep goes on.
+
 ## Phase 2 (PR 2): writer and data export
 
 - [ ] 2.1 `git-data-flush.ts`: owner resolution, the R2 lease protocol, chunked push, proof. Reuses the
