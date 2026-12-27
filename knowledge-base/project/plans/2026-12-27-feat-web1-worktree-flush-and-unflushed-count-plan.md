@@ -18,8 +18,9 @@ requires_cpo_signoff: true
 Step 6 of epic #9421 (ADR-327). Before web-1 is retired, every workspace copy on it that holds work
 the git-data store lacks is saved there, and a read-only count proves that nothing is left.
 
-This is a plan only. The step stays behind step 5 (#12869). The code can merge earlier; no real
-user's work is flushed and web-1's app is not stopped until another host serves sessions.
+This is a plan only. The step stays behind step 5 (#12869). The code can merge earlier. The deploy sweep
+(PR 4) saves real users' work once its preconditions hold. The web-1 run, which stops web-1's app, waits
+until another host serves sessions.
 
 Reading the code turned up a wider fault: an ordinary deploy already deletes uncommitted work. A
 deploy mounts an empty worktree generation and removes the older ones, and nothing saves a dirty
@@ -40,7 +41,7 @@ Spec lacks valid lane: defaulted to cross-domain (TR2 fail-closed).
 
 ## Rulings
 
-Ruled by the CTO agent on 2026-12-27 in five rounds, the last after a four-seat plan review. The posture
+Ruled by the CTO agent on 2026-12-27 in six rounds, the last two after plan reviews. The posture
 conditions are the CLO agent's of the same day. This is the final state; earlier rounds are superseded.
 
 ### R1. Ref namespace
@@ -48,10 +49,12 @@ conditions are the CLO agent's of the same day. This is the final state; earlier
 ```text
 F     = <uid>.flush            when solo is proven at capture
       | soleur-shared.flush    otherwise
-TS    = YYYYMMDDTHHMMSSZ       capture time (UTC); sets the 30-day expiry
-SRC   = host key of the captured copy, e.g. web-1
-DEST  = host key of the copy restored into
-SHA   = 40-hex snapshot commit
+TS    = YYYYMMDDTHHMMSSZ       capture time (UTC); sets expiry only
+HOST  = [a-z][a-z0-9-]{0,30}   the verified host key, e.g. web-1
+GEN   = (prod|canary)-[0-9]{8}T[0-9]{6}Z-[0-9]+ | first-boot | workspaces
+SRC   = <HOST>.<GEN>           the captured copy; split at the only dot
+DEST  = <HOST>.<GEN>           the copy restored into; never equal to SRC
+SHA   = [0-9a-f]{40}           the snapshot commit
 
 Snapshot  refs/soleur/worktrees/<F>/flush/<TS>/<SRC>/<SHA>         -> the snapshot commit
 Receipt   refs/soleur/worktrees/<F>/ended/<TS>/<SRC>/<KIND>-<SHA>  -> a constant empty commit
@@ -64,10 +67,11 @@ KIND      = restored.<DEST> | discarded | expired
 - Tips are branches, tag targets, every stash entry, a detached HEAD, checkpoint and autostash refs, and
   the heads of a merge, cherry-pick, revert or rebase in progress.
 - It sits outside `heads/`, so it can never become a branch that is pushed to GitHub (CLO).
-- **Solo** needs all of: the workspace exists with no tombstone; one current member; every lease row names
-  that member (reserved ids ignored); no `workspace_member_removals` row. A failed read means shared.
-- An identical tree keeps its capture time. A new one is taken only when the copy's generation started
-  after that time. An `expired` receipt stops an expired tree from being captured again.
+- **Solo** needs all of: the workspace exists with no tombstone; one current member; every lease row is
+  `<uid>` or `<uid>.flush` for that member (`soleur-shared` and `soleur-shared.flush` ignored); no `workspace_member_removals` row. A failed read means shared.
+- **Capture time.** The same copy with the same sha keeps its ref and time. Any other copy or sha is a new
+  snapshot with a new time. One `expired` receipt for that copy and sha allows only the CLO's single
+  re-capture; two allow none.
 
 Rejected: `refs/checkpoints/` (the fence refuses it); refs under `heads/` (could reach GitHub; stash commits
 can hold a `.env`); a second ref kind for commits; the last lease holder's namespace.
@@ -89,8 +93,8 @@ routing or their fence generation.
 
 A move to another host always asks. Restores are always uncommitted files, never a branch or commit.
 
-Automatic, with a one-line notice, only when all hold: the user is the workspace's only member now; exactly
-one open snapshot, with only the HEAD and index parents; the target is clean and its HEAD equals the base;
+Automatic, with a one-line notice, only when all hold: the snapshot is under this user's id and R1's solo
+test passes again now; exactly one open snapshot, with only the HEAD and index parents; the target is clean and its HEAD equals the base;
 no file would be overwritten, git-ignored files included; and this host was the last session host, read
 from the raw `host_id` of the user's row before the session acquires its lease. If that read cannot come
 first, ask. Each reason for asking is logged.
@@ -101,21 +105,26 @@ first, ask. Each reason for asking is logged.
    `restored-<timestamp>/<path>`. List conflicting deletions without applying them.
 4. Verify every written file by hash. Tips restore as files, except an unsaved named branch, which may
    return under its own name if that name is free.
-5. Write the `restored` receipt only after a complete, verified restore. Delete the snapshot once every copy
-   of that workspace on the destination host is proven saved, else at expiry.
+5. Write the `restored` receipt only after a complete, verified restore. Delete the snapshot once the copy
+   restored into is proven saved or has its own open snapshot, else at expiry. Restoring into the copy the
+   snapshot came from writes no receipt. A copy that still matches its own snapshot is never offered, and
+   work with two snapshots shows as one card. A shared snapshot is deleted
+   early only when a later shared snapshot carries its work.
 
 A snapshot under a user's id is offered only to that user. A shared one is offered to any current member.
 
 ### R4. What "unflushed" means
 
-- **Flushed:** an open snapshot with this host and sha is in a fresh `ls-remote`. A push that returned 0 is
+- **Flushed:** an open snapshot with this copy's source and sha is in a fresh `ls-remote`. A push that returned 0 is
   not proof.
-- **Settled:** a `restored` or `discarded` receipt has this host and sha, and the copy's generation started
-  before the capture.
+- **Settled:** a `restored` or `discarded` receipt has this copy's source and sha, generation included.
 - **Unflushed:** everything else, with a reason code, including any read that failed.
 
 The count prints one total, `unflushed`: an integer, or the text `unknown`. The quiesce gate
-(`tests/scripts/lib/web1-quiesce-gate.sh`) needs integers, so `unknown` can never pass it. The total covers
+(`tests/scripts/lib/web1-quiesce-gate.sh`) needs integers, so `unknown` can never pass it. The executor emits the gate's fields, which are typed in by
+hand today: `unflushed_work` and `dirty_worktrees` both carry the total (the gate's comments then define
+dirty as "not proven saved"); `git_index_locks` and temporary packs count only under a root that a running
+container mounts; `backup_pending` and `overlay_pending` are cleared only on proof. The total covers
 every generation, `/workspaces`, linked worktrees and nested repositories.
 
 | State | Exit to zero |
@@ -124,9 +133,9 @@ every generation, `/workspaces`, linked worktrees and nested repositories.
 | Nested repository | Its own snapshot, with the path in the message |
 | Stale `index.lock` in a stopped generation | Read through a private index |
 | Oversized tree | Pushed in chunks; a file still too large is named to its user |
-| No live workspace (`unowned`) | The orphan-sweep route, never copied, before the app stops |
+| No live workspace (`unowned`) | Erased, never copied: the orphan sweep in the app's own roots, the executor in older generations |
 | Tombstoned | Erased by `run` after the owner-gone proof |
-| Expired | Deleted under the CLO conditions and the owner's typed go |
+| Expired | Deleted under the CLO conditions and the owner's typed go; otherwise the one recorded re-capture |
 | Tag on a non-commit | A sent notice |
 
 Two numbers are reported outside the total: reflog-only commits, and git-ignored files whose owner has not
@@ -145,6 +154,10 @@ The fix is a sweep inside the deploy, after the new container is confirmed runni
 2. Mark every older copy that has no tombstone. If marking fails, skip the reap.
 3. Run one container per generation, because every generation has the same in-container path.
 4. Clear a mark only on proof. Then reap. A copy still marked is kept and retried at the next deploy.
+
+The host reads `WORKTREE_FLUSH_ENABLED` from the deploy's env file: `true` sweeps; absent or `false` behaves
+as today; anything else keeps every older copy, captures nothing and alerts. A failed read already aborts
+the deploy before the swap. The setting never stops expiry.
 
 The cap is the smaller of 300 s and the time left minus 120 s. Marking first causes no false card or page:
 the app reads only its own generation, and the reap reports only copies still marked afterwards.
@@ -216,7 +229,8 @@ Each phase is one pull request and needs the owner's go to start. All can merge 
 - [ ] 1.5 Build the executor as `dist/server/worktree-flush.cjs` in `build:server`; smoke-test it in the
       image. It starts Sentry and flushes it before exit.
 - [ ] 1.6 `flush-count` in `ci-deploy.sh` and the workflow verb `count`. It names its host, refuses on any
-      other and is never fanned out. The host adds up one result per generation; a missing one is `unknown`.
+      other and is never fanned out. The host adds up one result per root; a missing one is `unknown`.
+      Add `scripts/worktree-flush-status.sh`, which reads the latest result; `--self-test` fails if it cannot.
 - [ ] 1.7 ADR, C4 and census corrections.
 - [ ] 1.8 Run the count on web-1 (typed go). Record duration and memory. Before Phase 2 every unsaved tree
       reads as unflushed: this first number measures scale, not progress.
@@ -239,7 +253,7 @@ Each phase is one pull request and needs the owner's go to start. All can merge 
 
 - [ ] 3.1 Wireframe (`.pen`) and copy approved before code (`wg-ui-feature-requires-pen-wireframe`).
 - [ ] 3.2 Restore per R3 from a new, resumed or sidebar chat. "Not now" keeps the snapshot and offers a way
-      back; "Discard" asks for confirmation and is final. The agent can restore on request.
+      back; "Discard" is offered only on a solo snapshot, asks for confirmation and is final. The agent can restore on request.
 - [ ] 3.3 States: restoring, restored, partly restored, failed, expired, already restored by a colleague,
       agent running, sessions paused, still being saved, and kept on the server but not saved yet. One card
       lists several snapshots by date.
@@ -251,18 +265,21 @@ Each phase is one pull request and needs the owner's go to start. All can merge 
 
 - [ ] 4.1 Failing test first: dirty tree, deploy, reap; the work must survive and be restorable.
 - [ ] 4.2 The deploy sweep per R5. It closes #13997 and is checked against #14713.
-- [ ] 4.3 Hourly expiry loop on each web host, live before the first capture.
+- [ ] 4.3 Hourly expiry loop on each web host, live before the first capture. The warning is one inbox row
+      per snapshot and recipient, sent under the flush lease, read back after writing. Expiry is the later
+      of 30 days after capture and 7 days after the last recipient was reached, at most 60 days.
 - [ ] 4.4 The notices for saved work, for expiry and for git-ignored files.
-- [ ] 4.5 Goes live only when the legal preconditions hold.
+- [ ] 4.5 Merges switched off (`WORKTREE_FLUSH_ENABLED` absent). Switching it on is a production act and
+      waits for every PR 4 precondition.
 
 ### Phase 5 (PR 5): hold, flush and rehearsal
 
 - [ ] 5.1 `run` takes the hold itself: a root-owned file checked straight after the `flock`. A deploy to a
       held web-1 skips its own swap, still fans out to peers and reports `held_fanout_only`, which the
       release workflow accepts. `run` frees the deploy lock once the hold is written.
-- [ ] 5.2 `run` refuses to start unless every condition in Preconditions reads true.
-- [ ] 5.3 `run`: stop web-1's app container, flush every generation, erase tombstoned trees, count. At zero
-      it writes a seal, and web-1 can never restart after that.
+- [ ] 5.2 `run` with `scope=all` refuses to start unless every act 5 condition in Preconditions reads true.
+- [ ] 5.3 `run`: stop web-1's app container, flush every generation, erase tombstoned trees,
+      verify content (5.6), count. At zero it writes a seal, and web-1 can never restart after that.
 - [ ] 5.4 `release` restarts the same container and removes the hold. It refuses once the seal exists.
 - [ ] 5.5 A synthetic scope of `run` is the rehearsal: no hold, no app stop, one ref deletion.
 - [ ] 5.6 Fetch each pushed ref into an empty repository and compare tree ids.
@@ -273,7 +290,8 @@ Each phase is one pull request and needs the owner's go to start. All can merge 
 - The running container's image digest. An image without the executor reports `executor_absent` and keeps
   the marks, which covers a rollback.
 - uid 1001, all capabilities dropped, no new privileges, no ports, at most 1536 MB.
-- One generation mounted read-only at `/var/lib/soleur/worktrees`; scratch space on the encrypted volume.
+- One root per container, mounted read-only: a generation at `/var/lib/soleur/worktrees`, or the pre-flip
+  `/workspaces` tree. The host's expected list includes both. Scratch space is on the encrypted volume.
 - Named environment variables only, with `SOLEUR_HOST_KEY` and `SOLEUR_HOST_PRIVATE_IP`.
 - A fixed name, removed at the next start, with the deploy lock's descriptor closed.
 - `--log-driver journald`, and its name added to Vector's `app_container_journald` source.
@@ -292,9 +310,12 @@ Each needs the owner's typed go naming the exact command. PR 1 and PR 5 fix the 
 6. Only if act 5 failed: the same workflow with `-f verb=release`
 7. `bash plugins/soleur/skills/flag-set-role/scripts/flip.sh new-sessions-paused prd off`, only after the
    seal, or after act 6
-8. Only if needed: deleting expired trees, and turning on deletion in the orphan sweep
+8. Before act 4, only if needed: deleting expired trees
+9. After PR 4 merges and its preconditions hold: setting `WORKTREE_FLUSH_ENABLED=true` in Doppler `prd`. It
+   takes effect at each host's next deploy. Turning it off brings the present loss back.
 
-Acts 2 to 7 wait for step 5. Act 4 needs a passed rehearsal.
+Acts 2 to 8 wait for step 5; acts 1 and 9 do not. Act 4 needs a passed rehearsal. `run` refuses unless the
+setting is on.
 
 ## Preconditions
 
@@ -305,7 +326,8 @@ Acts 2 to 7 wait for step 5. Act 4 needs a passed rehearsal.
   kept.
 - **PR 4 live (CPO):** users can get saved work back and are told about git-ignored files.
 - **Act 5, checked by `run` itself:** #12869 done and another host serving; the rehearsal passed; the
-  notices were sent at least 7 days earlier; web-1 has no open erasure request; no unowned tree is left;
+  notices were sent at least 7 days earlier; web-1 has no open erasure request; no unowned or expired tree is left; no owner of
+  git-ignored files is still untold;
   and **a git-data restore from backup has been tested on users' repositories (#14799)**.
 
 That last condition exists because web-1's volume must be destroyed within 28 days after its app stops
@@ -323,7 +345,9 @@ This bar covers `run`. The everyday deploy sweep of PR 4 does not wait for step 
 - If the 7-day warning could not be emailed and was not seen in the app, expiry is held once, up to 30 days.
 - A solo snapshot stays its user's own when others join later. A user who leaves is offered nothing, is
   emailed the expiry date and can ask for it.
-- Snapshots are excluded from #14799 backups: only `heads/` and `tags/`, never `--all`.
+- Snapshots are excluded from #14799 backups: only `heads/` and `tags/`, never `--all`. **Open conflict:**
+  the draft design in PR #14803 (its section "What is copied") bundles all refs of each repository. One of
+  the two must change before PR 4 goes live.
 - An expired tree on web-1 is deleted, not captured again, when: its snapshot was proven saved and the tree
   is identical; the offer was available and the notice sent for the full period; nothing waits to be saved;
   and no request or legal hold is open. Otherwise one recorded re-capture with notice is allowed.
@@ -376,7 +400,7 @@ Monday to Friday, Central European daytime, at most 4 hours, with the active-acc
 - `tests/scripts/test-web-worktree-flush-workflow.sh`
 - `scripts/worktree-flush-status.sh`
 - `knowledge-base/engineering/operations/runbooks/web-host-worktree-flush.md`
-- `knowledge-base/engineering/architecture/decisions/ADR-356-unsaved-work-snapshots-in-git-data.md`
+- `knowledge-base/engineering/architecture/decisions/ADR-357-unsaved-work-snapshots-in-git-data.md`
 
 ## Files to Edit
 
@@ -391,10 +415,11 @@ Monday to Friday, Central European daytime, at most 4 hours, with the active-acc
 - `apps/web-platform/components/chat/chat-surface.tsx`, `chat-copy.ts`
 - `apps/web-platform/infra/ci-deploy.sh`, `git-data-refs-assert.sh`, `git-data-refs-assert.test.sh`
 - `apps/web-platform/infra/lib/docker-run-tuple.py`, `apps/web-platform/infra/vector.toml`
-- `apps/web-platform/infra/sentry/issue-alerts.tf`, `cron-monitor-alerts.tf`
+- `apps/web-platform/infra/sentry/issue-alerts.tf`, `cron-monitors.tf`, `cron-monitor-alerts.tf`
 - `apps/web-platform/.service-role-allowlist`
 - `.github/workflows/web-platform-release.yml` (`held_fanout_only`)
 - `scripts/test-all.sh`
+- `tests/scripts/lib/web1-quiesce-gate.sh` (field definitions)
 - `knowledge-base/engineering/operations/web-host-bound-state-census.md`
 - `knowledge-base/engineering/architecture/decisions/ADR-068-multi-host-workspaces-shared-git-data-lease-coordinator.md`
 - `knowledge-base/engineering/architecture/diagrams/model.c4`
@@ -408,7 +433,8 @@ Monday to Friday, Central European daytime, at most 4 hours, with the active-acc
 
 ### ADR
 
-New ADR-356 (provisional number): unsaved work is saved to git-data as dated `flush/` snapshots,
+New ADR-357 (provisional number; PR #14803 holds ADR-356): unsaved work is saved to
+git-data as dated `flush/` snapshots,
 restored as uncommitted files (automatically only in the narrow case R3 names), and expired after 30 days. Amend ADR-068: its text that
 checkpoints never reach the store and that uncommitted loss is accepted only for unplanned crashes.
 
@@ -423,7 +449,7 @@ Read `model.c4`, `views.c4` and `spec.c4`. External people and vendors: none add
 
 ### Sequencing
 
-ADR-356 lands in PR 1 as `adopting` and becomes `accepted` when the rehearsal passes.
+ADR-357 lands in PR 1 as `adopting` and becomes `accepted` when the rehearsal passes.
 
 ## Observability
 
@@ -431,8 +457,8 @@ ADR-356 lands in PR 1 as `adopting` and becomes `accepted` when the rehearsal pa
 liveness_signal:
   what: "pino warn line op=worktree-flush-expiry-tick per web host: scanned, deleted, oldest_days, errors"
   cadence: "hourly"
-  alert_target: "Sentry issue alert to the owner's email"
-  configured_in: "apps/web-platform/infra/sentry/issue-alerts.tf"
+  alert_target: "Sentry cron monitor per web host, to the owner's email"
+  configured_in: "apps/web-platform/infra/sentry/cron-monitors.tf"
 error_reporting:
   destination: "Sentry web-platform via SENTRY_DSN, through reportSilentFallback"
   fail_loud: "the workflow run fails with VERDICT=UNKNOWN or VERDICT=UNFLUSHED and never prints zero"
@@ -445,7 +471,7 @@ failure_modes:
     alert_route: "failed workflow run"
   - mode: "a snapshot is more than one day past its expiry, holds included, or an expiry tick is missed"
     detection: "overdue above 0, or no tick for 3 hours"
-    alert_route: "Sentry issue alert"
+    alert_route: "Sentry issue alert for overdue; Sentry cron monitor per web host for a missed tick (run pauses web-1's, release resumes it)"
   - mode: "the hold or the pause is forgotten"
     detection: "the Sentry cron check-in opened by run is not closed within 4 hours"
     alert_route: "Sentry cron monitor alert, independent of web-1"
@@ -511,10 +537,10 @@ The flush actions refuse unless the host's own key equals the named host.
 tasks:
   - task: worktree-flush-expiry
     trigger: "hourly in-process loop on each verified web host"
-    services: "reads flush refs in git-data; reads and writes worktree_write_lease; deletes expired refs"
+    services: "reads flush refs in git-data; reads and writes worktree_write_lease; deletes expired refs; sends the warning email and records it on the inbox row"
     next: "nothing"
     human_reentry: "a runtime flag pauses it; it resumes at the next tick"
-    dedupe: "deletion is conditional on the ref still holding the listed sha, under the lease generation"
+    dedupe: "deletion is conditional on the ref still holding the listed sha, under the lease generation; one warning row per ref and recipient"
     source_dedupe: "not a ticket source"
   - task: web-worktree-flush
     trigger: "manual workflow dispatch by the owner's typed go"
@@ -548,8 +574,9 @@ tasks:
 | 7 | Two generations exist and only one is mounted and counted | RED |
 | 8 | Staged content differs from the file and only the file is captured | RED |
 | 9 | web-2's receipt settles web-1's tree | RED |
-| 10 | Remove the assertion on the total from the suite | RED |
-| 11 | A clean tree with git-ignored files and a shallow store | PASS |
+| 10 | Work restored into the current generation is settled by its source's receipt | RED |
+| 11 | Remove the assertion on the total from the suite | RED |
+| 12 | A clean tree with git-ignored files and a shallow store | PASS |
 
 ### Guard 2 — the deploy hold
 
@@ -588,10 +615,11 @@ tasks:
 | 2 | A second member with no lease row is ignored | RED |
 | 3 | The caller passes a user id directly to the ref builder | RED |
 | 4 | A solo workspace with one lease row | PASS |
+| 5 | A solo workspace that already has a `.flush` lease row | PASS |
 
 ### Guard 4 — sweep before reap
 
-**Property.** The reap deletes an older working copy only after that copy was proven saved or its workspace was tombstoned.
+**Property.** The reap deletes an older working copy only after that copy was proven saved, settled by a receipt, or its workspace was tombstoned.
 
 **Assembly.** The `except` call of `reap_worktrees_generations` in `ci-deploy.sh`, the marking of every older copy before the sweep, and the one place that clears a mark. The `single` calls delete only the generation the same deploy just created, which no user has written to.
 
@@ -722,12 +750,12 @@ CPO agent: SIGNED OFF WITH CONDITIONS on 2026-12-27. PR 1 may start. The sign-of
 restore design or any production act. The conditions are folded into R3, Retention and access, Notices,
 The pause window and Phase 3. The wireframe is task 3.1 and blocks PR 3.
 
-## Follow-up issues to file
+## Follow-up issues (filed 2026-12-27)
 
-- Uncommitted work is deleted by ordinary deploys (Phase 4 closes it).
-- Git-ignored files are deleted by every deploy; keep one working copy across deploys.
-- A departed member's saved refs stay in a shared workspace's store.
-- Loss-determination supplement, the missing marker on breach-register row 2026-12-02, and the audit
+- #14806: uncommitted work is deleted by ordinary deploys (Phase 4 closes it).
+- #14807: git-ignored files are deleted by every deploy; keep one working copy across deploys.
+- #14808: a departed member's saved refs stay in a shared workspace's store.
+- #14809: loss-determination supplement, the missing marker on breach-register row 2026-12-02, and the audit
   record of the 2026-12-27 CLO rulings.
 
 ## Test Scenarios
@@ -752,7 +780,9 @@ Four seats on 2026-12-27: simplicity, architecture, TypeScript, user flow. All s
 earlier draft. Accepted: one ref per capture, marking first, fewer verbs, one total, the count first, a
 separate flush lease, receipts in the store, one container per generation, the executor bundle, and exits
 to zero for every state. Not taken: postponing automatic restore (CTO and CPO keep it) and one zero date per
-host in place of receipts (CTO). The revised text has not been reviewed a second time.
+host in place of receipts (CTO). A second review of the rewritten text found 18 defects; 14
+were fixed directly and four were ruled by the CTO agent. That reviewer did not finish its repository checks:
+the planned files were then checked and exist, but its remaining lookups were not made.
 
 ## Acceptance Criteria
 
@@ -771,4 +801,4 @@ host in place of receipts (CTO). The revised text has not been reviewed a second
 - [ ] AC9. With new sessions paused, web-1's final count reads `unflushed=0`, with no SSH used and per-tree
       rows in Better Stack.
 - [ ] AC10. Public logs hold totals only; no log row holds an id, path, name, sha or raw git error.
-- [ ] AC11. A forced failure of `run` before the seal, followed by `release`, brings web-1's app back.
+- [ ] AC11. In `ci-deploy-flush.test.sh`, a forced failure of `run` before the seal, followed by `release`, brings web-1's app back.
