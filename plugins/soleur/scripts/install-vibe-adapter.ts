@@ -191,10 +191,10 @@ function validateInstallTarget(targetDir: string, pluginRoot: string): void {
     if (existingEntries.length > 0) {
       const hasMarker = existsSync(join(absTarget, VIBE_SOURCE_MARKER));
       let hasSoleurManifest = false;
-      const manifestPath = join(absTarget, "plugin.json");
-      if (existsSync(manifestPath) && !lstatSync(manifestPath).isSymbolicLink()) {
+      const manifestEntry = readInstalledRegularFile(join(absTarget, "plugin.json"));
+      if (manifestEntry) {
         try {
-          const parsed = JSON.parse(readFileSync(manifestPath, "utf-8")) as { name?: unknown };
+          const parsed = JSON.parse(manifestEntry.content) as { name?: unknown };
           hasSoleurManifest = parsed.name === "soleur";
         } catch {
           hasSoleurManifest = false;
