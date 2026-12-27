@@ -73,8 +73,8 @@
 # refusals mean a gutted index; [FAIL]/[KILLED] mean the battery ran; a toolchain fault means it
 # never started. AFFECTED_FALLBACK is classified by its reason (CTO ruling, 2026-10-28):
 # index-missing and enumerate-unavailable are a broken tool (stop); force-all is the operator's
-# whole-battery lever, the twin of --full (QUEUE_IN_LOCK); runner-changed and undecidable-diff
-# stay waitable; an unknown reason stops.
+# whole-battery lever, the twin of --full (QUEUE_IN_LOCK); runner-changed, undecidable-diff and
+# extraction-failed (a tool died while the selection was derived) stay waitable; an unknown reason stops.
 #
 # KNOWN LIMIT. Idle is read from `--capacity`, which still counts a stale orphan past the
 # runtime ceiling and low /tmp, while the refusal counts fresh siblings only. After the fresh
@@ -161,7 +161,7 @@ classify() { # <file>
     case "$r" in
       index-missing|enumerate-unavailable) echo "not-waitable:affected-index-broken"; return 0 ;;
       force-all) force=1 ;;
-      runner-changed|undecidable-diff) ;;
+      runner-changed|undecidable-diff|extraction-failed) ;;
       *) echo "not-waitable:unknown-fallback-reason"; return 0 ;;
     esac
   done < <(grep -F 'AFFECTED_FALLBACK' <<<"$body")

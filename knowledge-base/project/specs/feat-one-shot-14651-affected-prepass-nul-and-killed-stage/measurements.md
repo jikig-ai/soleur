@@ -34,3 +34,22 @@ while IFS= read -r f; do
   (( ${#_ADC_REC_PROBES[@]} == 0 )) || printf '%s\n' "${_ADC_REC_PROBES[@]}" | LC_ALL=C sort -u | tr '\t' ' ' | sed "s|^|$f	probe	|"
 done < "$list"
 ```
+
+## Commit 1: rows first
+
+Seen failing before the code, passing after it, on bash 5.3.20:
+
+| Suite | Failing before | After |
+|---|---|---|
+| `scripts/test-affected-derive.test.sh` | B1 to B14, B16 to B19, B21 to B24, B27 | 219 of 219 |
+| `scripts/test-affected-derive-cache.test.sh` | T26, T27 | 42 of 42 |
+| `scripts/lib/test-selection-cache.test.sh` | 21 to 28 | 28 of 28 |
+| `tests/scripts/test-scratch-session.sh` | the five new rows | 83 of 83 |
+| `plugins/soleur/test/fanout-suite-scope.test.sh` | 11h, 11i | 56 of 56 |
+
+On bash 3.2.57 (container): derive suite 216 passed and 3 skipped (one needs bash 5.2, two need a locale the image lacks), derive-cache
+suite 42 of 42, selection-cache suite 27 of 28. Before this change 14 of that suite's rows could not start the runner there. The one that
+still fails is row 16 (a stalled run and its grandchildren are killed): the image has no `ps` that can list a process tree.
+
+Two faults of the tests themselves came up there. The mini repository declared no `TEST_RELEVANCE_PREFIXES`, which bash before 4.4
+calls an unbound variable. And one older row replaced a line with `${text/pattern/}`, which did not finish within ten minutes on 3.2.

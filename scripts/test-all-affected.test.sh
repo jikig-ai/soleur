@@ -526,7 +526,7 @@ _receipts=$(awk -F'\t' '$1=="AFFECTED_CLASS"' <<<"$_print_out" | wc -l | tr -d '
 if [[ "$rc" == "0" ]] && (( _receipts == $(runnable_n "$RUNNER") )); then
   pass "d: print-affected-set emits ${_receipts} receipts (== $(runnable_n "$RUNNER") runnable)"
 else
-  fail "d: print rc=$rc receipts=${_receipts} runnable=$(runnable_n "$RUNNER")"
+  fail "d: print rc=$rc receipts=${_receipts} runnable=$(runnable_n "$RUNNER") errors=[$(grep '^ERROR:' <<<"$_print_out" | head -3 || true)]"
 fi
 
 fi
@@ -3219,7 +3219,7 @@ _q4_sel=$(sed -E 's/.*selected=([0-9]+) .*/\1/' <<<"$_q4_sum")
 if grep -qF 'fallback=none' <<<"$_q4_sum" && [[ "$_q4_sel" =~ ^[0-9]+$ ]] && (( _q4_sel >= 100 )); then
   pass "q4: real corpus, --paths=README.md: ${_q4_sum#AFFECTED_SUMMARY }"
 else
-  fail "q4: summary='${_q4_sum}'"
+  fail "q4: summary='${_q4_sum}' fallback=[$(grep '^AFFECTED_FALLBACK' <<<"$_q4" | head -3 || true)]"
 fi
 
 # f2: scripts/test-affected-kb-consumers was demoted to edge-selection by #9763 (ADR-242 decision 19's

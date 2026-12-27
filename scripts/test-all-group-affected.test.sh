@@ -348,8 +348,8 @@ s = sub_once(s, 'if [[ "${TC_SIBLING_RUN_COUNT:-0}" -gt 0',
 # neuter its membership computation so the alias arms measure _AFFECTED, not
 # the degraded-full fallback ladder (same seam fanout-suite-scope's SANDBOX_AFF uses).
 old = ('_aff_runner_in_diff=0\n'
-       '  if grep -qF \'scripts/test-all.sh\' <<<"$_diff_names" \\\n'
-       '    || grep -qF \'scripts/lib/test-affected-paths.sh\' <<<"$_diff_names"; then\n'
+       '  if [[ "$_diff_names" == *\'scripts/test-all.sh\'* \\\n'
+       '    || "$_diff_names" == *\'scripts/lib/test-affected-paths.sh\'* ]]; then\n'
        '    _aff_runner_in_diff=1\n'
        '  fi')
 assert s.count(old) == 1, "runner-changed membership anchor drifted"

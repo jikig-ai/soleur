@@ -285,7 +285,7 @@ fi
 _defs_all="$(grep -oE '^_[a-z_]+\(' "$RUNNER" | tr -d '(' | sort -u)"
 _defs_span="$(grep -oE '^_[a-z_]+\(' "$DERIVE_SRC" | tr -d '(' | sort -u)"
 _affected_out="$(comm -23 <(printf '%s\n' "$_defs_all") <(printf '%s\n' "$_defs_span") | grep -E '^(_affected|_wt_)')"
-if [[ "$_affected_out" != $'_affected_emit_receipt\n_wt_missing_die' ]]; then
+if [[ "$_affected_out" != $'_affected_emit_receipt\n_affected_feed_advice\n_wt_missing_die' ]]; then
   _census_bad="${_census_bad:+${_census_bad} || }out-of-span derive-family defs drifted: ${_affected_out//$'\n'/,}"
 fi
 # The lib's own span-extraction must not go silently partial — both awk legs must produce output
@@ -616,7 +616,7 @@ if [[ "$(grep -c '_PATHS=' <<<"$_t21a")" -ge 100 && "$_t21a" == "$_t21b" && "$_t
 else
   fail "T21: lists=$(grep -c '_PATHS=' <<<"$_t21a") sut-kept=$_t21c differing=[$(comm -13 <(sort <<<"$_t21a") <(sort <<<"$_t21b") | cut -c1-90 | tr '\n' ';')]"
 fi
-# T23: bash 3.2 lists environment names that are no identifiers, and `unset -v` fails on one: the block must go on.
+# T23: bash 3.2 lists environment names that are no identifiers, and `unset -v` fails on one: the block must go on. It can only fail on bash 3.2; bash 5 imports no such name.
 cases=$((cases + 1))
 _t23="$(load_run lists 'AFFECTED_foo-bar_PATHS=x' 'AFFECTED_foo.bar_PATHS=x' "${_stray[@]}" | grep -vE 'AFFECTED_foo[-.]bar')"
 if [[ -n "$_t21a" && "$_t23" == "$_t21a" ]]; then pass "T23: an exported name that is no identifier does not stop the lib loading"; else fail "T23: ${#_t23} bytes of lists (want ${#_t21a})"; fi
@@ -637,8 +637,8 @@ fake_run() { # fake_run <absent lib>: the flags when the caller exported a funct
   assert_fixture_dir "$LOADFX"
   rm -f "$LOADFX/lib/$1"
   # shellcheck disable=SC2317 # exported for the child, never called here
-  ( _affected_glob_split() { :; }; _affected_classify_cached() { :; }
-    export -f _affected_glob_split _affected_classify_cached; load_run flags _NOOP=1 )
+  ( _affected_glob_split() { :; }; _affected_split() { :; }; _affected_classify_cached() { :; }
+    export -f _affected_glob_split _affected_split _affected_classify_cached; load_run flags _NOOP=1 )
   cp "$REPO_ROOT/scripts/lib/$1" "$LOADFX/lib/"
 }
 _t24a="$(fake_run affected-glob.sh)"; _t24b="$(fake_run test-affected-derive-cache.sh)"; _t24c="$(load_run flags _NOOP=1)"
@@ -655,12 +655,59 @@ _t25a="$(t20_run)"
 _t25b="$(cache_run "$FX20" "BASH_COMPAT=4.2; _affected_classify_cached s bash suite.test.sh; $_SNAP" 2>/dev/null | grep '^H=')"
 if [[ "$_t25a" == "H=1 M=0 D=0" && "$_t25b" == "H=0 M=1 D=0" ]]; then pass "T25: a record is not served to a run with another BASH_COMPAT"; else fail "T25: same level '$_t25a' (want a hit), another level '$_t25b' (want a miss)"; fi
 
+# T26 (#14651): a glob lib that defines only one of its two functions is no index, and an exported function cannot fill the gap.
+cases=$((cases + 1))
+half_run() { # half_run <function the lib lacks>: the flags while the caller exports a function of that name
+  assert_fixture_dir "$LOADFX"
+  printf 'unset -f %s\n' "$1" >> "$LOADFX/lib/affected-glob.sh"
+  # shellcheck disable=SC2317 # exported for the child, never called here
+  ( _affected_glob_split() { :; }; _affected_split() { :; }
+    # The exported one survives only if the runner forgets to unset it: the lib line above is what an old lib looks like.
+    export -f _affected_glob_split _affected_split; load_run flags _NOOP=1 )
+  cp "$REPO_ROOT/scripts/lib/affected-glob.sh" "$LOADFX/lib/"
+}
+_t26a="$(half_run _affected_glob_split)"; _t26b="$(half_run _affected_split)"
+# An old lib does not unset the name, it just never defines it: cut the function out of the copy.
+awk '/^_affected_split\(\) \{/ {s=1} !s {print} s && /^\}$/ {s=0}' "$REPO_ROOT/scripts/lib/affected-glob.sh" > "$LOADFX/lib/affected-glob.sh"
+_t26n="$(grep -c '^_affected_split()' "$REPO_ROOT/scripts/lib/affected-glob.sh" || true)/$(grep -c '^_affected_split()' "$LOADFX/lib/affected-glob.sh" || true)"
+# shellcheck disable=SC2317 # exported for the child, never called here
+_t26c="$( _affected_split() { :; }; export -f _affected_split; load_run flags _NOOP=1 )"
+cp "$REPO_ROOT/scripts/lib/affected-glob.sh" "$LOADFX/lib/"
+if [[ "$_t26n" == "1/0" && "$_t26a" == "0 1 0" && "$_t26b" == "0 1 0" && "$_t26c" == "0 1 0" ]]; then
+  pass "T26: a glob lib without either function reads as index missing, whatever the caller exported"
+else
+  fail "T26: anchors $_t26n, without the classifier '$_t26a', without the split helper '$_t26b', old lib and an exported split helper '$_t26c' (want '0 1 0' each)"
+fi
+
+# T27 (#14651): two suites in one process reach a file whose read was broken. The first extraction leaves its partial edges in the
+# per-file memo; the second replays them without touching the tool, so it must refuse to store as well. The third suite does not
+# reach the file and stores: without it a run that never stores anything would pass.
+cases=$((cases + 1))
+FX27="$TESTROOT/fx27"
+mk_cache_fx "$FX27"
+assert_fixture_dir "$FX27"
+mkdir -p "$FX27/bin"
+printf 'source lib/shared.sh\n' > "$FX27/one.test.sh"
+printf 'source lib/shared.sh\n' > "$FX27/two.test.sh"
+printf 'source lib/leaf.sh\n' > "$FX27/three.test.sh"
+printf 'source lib/leaf.sh\n' > "$FX27/lib/shared.sh"
+: > "$FX27/lib/leaf.sh"
+{ printf '#!/usr/bin/env bash\ncase "$*" in *"load[[:space:]]+"*" lib/shared.sh") echo hit >> bin/log; kill -KILL $$ ;; esac\n'
+  printf 'exec %q "$@"\n' "$(command -v grep)"; } > "$FX27/bin/grep"
+chmod +x "$FX27/bin/grep"
+_t27="$(PATH="$FX27/bin:$PATH" cache_run "$FX27" "$_RECN"'; for s in one two three; do _affected_classify_cached $s bash $s.test.sh; printf "%s;" "$(recn)"; done' 2>/dev/null)"
+if [[ "$_t27" == "0;0;1;" && "$(wc -l < "$FX27/bin/log" | tr -d ' ')" == 1 ]]; then
+  pass "T27: a suite that replays a broken read stores no record, as the suite that read it"
+else
+  fail "T27: records after each suite '$_t27' (want '0;0;1;'), stand-in hits $(cat "$FX27/bin/log" 2>/dev/null | wc -l)"
+fi
+
 echo
 if (( PASS + FAIL != cases )); then
   echo "[FATAL] verdict mismatch: PASS($PASS)+FAIL($FAIL) != cases($cases) — a row was skipped" >&2
   exit 2
 fi
-MIN_CASES=40
+MIN_CASES=42
 if (( cases < MIN_CASES )); then
   echo "[FATAL] only $cases cases ran — below the $MIN_CASES floor" >&2
   exit 2

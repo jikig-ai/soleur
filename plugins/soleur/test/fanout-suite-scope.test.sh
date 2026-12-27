@@ -755,8 +755,8 @@ import sys
 p = sys.argv[1]
 s = open(p).read()
 old = ('_aff_runner_in_diff=0\n'
-       '  if grep -qF \'scripts/test-all.sh\' <<<"$_diff_names" \\\n'
-       '    || grep -qF \'scripts/lib/test-affected-paths.sh\' <<<"$_diff_names"; then\n'
+       '  if [[ "$_diff_names" == *\'scripts/test-all.sh\'* \\\n'
+       '    || "$_diff_names" == *\'scripts/lib/test-affected-paths.sh\'* ]]; then\n'
        '    _aff_runner_in_diff=1\n'
        '  fi')
 assert s.count(old) == 1, "runner-changed membership anchor drifted"
@@ -878,6 +878,37 @@ PY
   else
     fail "degraded-full alias did not refuse under a measured sibling (rc=$ARM_RC, $ARM_SUITES suites)"
   fi
+
+  # 11h/11i (#14651): a tool killed under the affected walk degrades to full, so both refusals re-fire and nothing runs. The
+  # suite count is not checked: the walk's nested enumeration writes to the same record file. This sandbox's
+  # stream carries labels without a command, so the walk reads no file; the tool it does run is the `tr` that turns a label into
+  # an array name. The stand-in kills the first of those and logs it. 11i also hands the runner's own output to the refusal classifier: a line of the new message that trips
+  # one of its "do not wait" patterns would turn a wait into a stop.
+  mkdir -p "$TMP/kill-bin"
+  { printf '#!/usr/bin/env bash\ncase "$*" in *"a-z A-Z"*) if [ ! -e "$KILL_LOG" ]; then echo hit > "$KILL_LOG"; kill -KILL $$; fi ;; esac\n'
+    printf 'exec %q "$@"\n' "$(command -v tr)"; } > "$TMP/kill-bin/tr"
+  chmod +x "$TMP/kill-bin/tr"
+  ARM_SANDBOX=$SANDBOX_AFF ARM_ARGV=--affected
+  run_arm killed-subagent SOLEUR_SUBAGENT=1 SOLEUR_SELECTION_CACHE=0 SOLEUR_AFFECTED_DERIVE_CACHE=0 KILL_LOG="$TMP/kill-h.log" PATH="$TMP/kill-bin:$PATH"
+  CASES=$((CASES + 1))
+  if [[ "$ARM_RC" -eq 4 && -s "$TMP/kill-h.log" ]] && grep -qF $'AFFECTED_FALLBACK\treason=extraction-failed\tstatus=137\tat=label:' <<<"$ARM_OUT" \
+     && grep -qF 'SOLEUR_SUBAGENT=1 is set' <<<"$ARM_OUT"; then
+    pass "a killed tool under --affected re-fires the subagent refusal (rc=4) and names its cause"
+  else
+    fail "killed tool under SOLEUR_SUBAGENT=1: rc=$ARM_RC, stand-in hit=$(cat "$TMP/kill-h.log" 2>/dev/null), $(grep -m2 -E 'AFFECTED_FALLBACK|ERROR' <<<"$ARM_OUT")"
+  fi
+  ARM_SANDBOX=$SANDBOX_AFF ARM_ARGV=--affected
+  run_arm killed-sibling TC_PROC_ROOT="$SIB_PROC_F" SOLEUR_SELECTION_CACHE=0 SOLEUR_AFFECTED_DERIVE_CACHE=0 KILL_LOG="$TMP/kill-i.log" PATH="$TMP/kill-bin:$PATH"
+  CASES=$((CASES + 1))
+  printf '%s\n' "$ARM_OUT" > "$TMP/killed-sibling.log"
+  KS_CLASS="$(bash "$REPO_ROOT/plugins/soleur/skills/ship/scripts/battery-refusal-wait.sh" --classify-only "$TMP/killed-sibling.log" 2>&1)"
+  if [[ "$ARM_RC" -eq 4 && -s "$TMP/kill-i.log" && "$KS_CLASS" == "class=contention" ]] \
+     && grep -qF $'AFFECTED_FALLBACK\treason=extraction-failed\tstatus=137\tat=label:' <<<"$ARM_OUT" \
+     && grep -qF 'killed by signal 9' <<<"$ARM_OUT" && grep -qF 'sibling full-gate run(s) already in flight' <<<"$ARM_OUT"; then
+    pass "a killed tool under a measured sibling is refused (rc=4) and its own output classifies as contention"
+  else
+    fail "killed tool under a sibling: rc=$ARM_RC, class=[$KS_CLASS], stand-in hit=$(cat "$TMP/kill-i.log" 2>/dev/null), $(grep -m3 -E 'AFFECTED_FALLBACK|killed by|ERROR' <<<"$ARM_OUT")"
+  fi
 fi
 
 # --- Verdict-machinery controls (ADR-193 #2/#3), BEFORE the floor -----------------------------
@@ -931,7 +962,7 @@ fi
 # measured 31 — 18 fungible slots, enough that deleting every assertion #7553 and this PR added
 # left the suite green (measured: 15 passed, 0 failed, rc=0). Ratchet this in the same commit as
 # any added arm; a floor failure on an otherwise-green run means "you added assertions".
-MIN_ASSERTIONS=43
+MIN_ASSERTIONS=45
 if [[ "$CASES" -lt "$MIN_ASSERTIONS" ]]; then
   echo "" >&2
   echo "[FATAL] anti-vacuity floor: only $CASES assertion(s) ran, expected >= $MIN_ASSERTIONS — the suite was stranded, not clean." >&2
