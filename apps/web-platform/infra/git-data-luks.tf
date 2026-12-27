@@ -26,13 +26,11 @@
 # Mirrors random_password.live_verify_user (live-verify.tf) + doppler_secret shape
 # (git-data.tf, doppler_secret.git_transport_ssh_private_key).
 #
-# Rotation (leak response) is NOT a re-key of an existing LUKS header — it is a full
-# volume cutover: `terraform apply -replace=random_password.git_data_luks` mints a
-# new passphrase, then a fresh -replace of the git-data host re-luksFormats the (then
-# empty) fresh volume and re-runs the real cutover from the plaintext source. That cutover
-# is being rebuilt in #8211; git-data-cutover.sh is a read-only proof until then, so no
-# rotation can complete before #8211 lands. NO ignore_changes — rotation is
-# operator-explicit via -replace.
+# NEVER run `-replace=random_password.git_data_luks` on the populated volume, a leaked key included. It mints a new
+# passphrase and overwrites the one in Doppler, but does NOT re-key the LUKS header, so the volume, which may hold the
+# only copy of users' repositories, no longer opens at the next boot. Leak response: runbook
+# git-data-luks-cutover-5274.md, "When a rotate is needed after the flip" (containment only until #8571).
+# NO ignore_changes: it would hide drift between this value and Doppler.
 resource "random_password" "git_data_luks" {
   length  = 40
   special = false
