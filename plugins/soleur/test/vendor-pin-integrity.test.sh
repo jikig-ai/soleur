@@ -524,7 +524,7 @@ done < <(bash "$PARSER" soleur-authored)
 # still exits 0 — which is precisely what `scripts/guard-vacuity-floor.test.sh`
 # measures, and it named this suite as the one covered file scoring NO_FIRE.
 # A broken registry read is a harness fault, not a test result to be counted.
-if (( LIFTED_CHECKED >= 8 && AUTHORED_CHECKED >= 3 )); then
+if (( LIFTED_CHECKED >= 8 && AUTHORED_CHECKED >= 4 )); then
   echo "  PASS: provenance oracle examined $LIFTED_CHECKED lifted + $AUTHORED_CHECKED authored entries"
   PASS=$((PASS + 1))
 else
@@ -534,7 +534,7 @@ else
   # matched lowercase. An all-caps "ANTI-VACUITY FLOOR TRIPPED" matches none of
   # them, so a correctly-firing floor was scored CONSTRUCTION (the guard cannot
   # tell it from a mutant that crashed). Measured on this exact line.
-  printf '[FAIL]: anti-vacuity floor tripped — provenance oracle examined %d lifted + %d authored entries (expected >= 8 and >= 3); the registry read is broken, this is NOT a pass.\n' \
+  printf '[FAIL]: anti-vacuity floor tripped — provenance oracle examined %d lifted + %d authored entries (expected >= 8 and >= 4); the registry read is broken, this is NOT a pass.\n' \
     "$LIFTED_CHECKED" "$AUTHORED_CHECKED" >&2
   exit 1
 fi

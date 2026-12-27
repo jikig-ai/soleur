@@ -161,6 +161,8 @@ for _job_block in "test-scripts|$BLOCK" "test-scripts-heavy|$HEAVY_BLOCK"; do
   fi
   _out="$(check_runtime "gitleaks" 'gitleaks' "$_blk" "$_job" "$REAL_USERS_DIR" 0)" && _rc=0 || _rc=$?
   tally "$_rc" "$_out"
+  _out="$(check_runtime "cryptsetup" 'cryptsetup-bin' "$_blk" "$_job" "$REAL_USERS_DIR" 1)" && _rc=0 || _rc=$?
+  tally "$_rc" "$_out"
 done
 
 # The real light users list must be non-empty and include the renderer suite: an empty or
@@ -176,7 +178,7 @@ fi
 
 # Mutation-proof the central assertion: with the setup step removed from the block,
 # the bun check MUST fail. A guard nobody has seen red is not a guard.
-MUTATED="$(printf '%s\n' "$BLOCK" | grep -v 'oven-sh/setup-bun')"
+MUTATED="$(printf '%s\n' "$BLOCK" | grep -v 'oven-sh/setup-bun')" || true
 if printf '%s\n' "$MUTATED" | grep -cE >/dev/null 'oven-sh/setup-bun'; then
   echo "  FAIL: self-check — could not remove the setup-bun line to prove non-vacuity"
   FAIL=$((FAIL + 1))
@@ -284,6 +286,6 @@ for prod in "$REPO_ROOT"/plugins/soleur/scripts/*.ts; do
 done
 
 # Anti-vacuity floor: neutering tally()/row() leaves PASS and FAIL at 0 and would otherwise exit 0. The fixed
-# assertions number 20 (derived from a green run); the producer loop above adds one per executable producer,
+# assertions number 22 (derived from a green run); the producer loop above adds one per executable producer,
 # so the floor tracks it instead of tripping on a legitimate removal. A FLOOR, never equality.
-print_results $((20 + PRODUCERS))
+print_results $((22 + PRODUCERS))

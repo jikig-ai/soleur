@@ -2,7 +2,7 @@
 title: "Soleur vs. Tanka: Memory AI vs. Execution Intelligence"
 seoTitle: "Soleur vs. Tanka: AI Co-Founder Comparison — Memory Platform vs. Cross-Domain Business Intelligence"
 date: 2026-05-05
-description: "Tanka remembers what your team said. Soleur executes across 9 departments and remembers what was decided. The difference determines what memory-native AI actually means for solo founders."
+description: "Tanka remembers what your team said. Soleur executes across 9 departments and remembers what was decided. What memory-native AI actually means for solo founders."
 ogImage: "blog/og-soleur-vs-tanka.png"
 pillar: soleur-comparisons
 tags:

@@ -231,7 +231,11 @@ call site learns why, and this ledger shows the cumulative position — the same
 an ORPHAN and reddens; the check is a bijection in both directions, because a one-directional check
 is where offenders go to be forgotten.
 
-**Ceiling governance, and its single home.** The exemption ledger's ceiling is **14** (raised 13 →
+**Ceiling governance, and its single home.** The exemption ledger's ceiling is **17** (raised 16 → 17 at #13974 for one impostor tag `origin/<b>` that
+`ship-unpushed-commits-gate.test.sh` T-merged-10 creates inside its own mktemp fixture repo, the only row that kills a
+`--tags` mutant of the stranded-commit count; earlier 14 → 16 at #13231 (landed in PR #13272) for two
+branch-named tags `ship-local-merge-no-remote.test.sh` creates inside its own mktemp fixture repos;
+earlier 13 →
 14 at #10921 for `corrupt_dead_tag`'s forged-`refs/tags/` write inside the caller's mktemp fixture
 repo — same sandbox class as the boundary suite's entries, carrying a re-review trigger). That number
 is the one AUTHORITY; the guard asserts its own constant equals this line, so the two cannot drift.

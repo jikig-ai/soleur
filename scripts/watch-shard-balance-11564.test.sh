@@ -68,7 +68,17 @@ case " $* " in *" --body-file - "*) piped="$(timeout 2 cat)" ;; esac
 case "$1 $2" in
   "run list")
     [[ -f "$MOCKD/runlist_fail" ]] && { echo "gh: boom" >&2; exit 1; }
-    cat "$MOCKD/run_ids"; exit 0 ;;
+    lim="" prev=""
+    for a in "$@"; do
+      [[ "$prev" == "-L" ]] && lim="$a"
+      prev="$a"
+    done
+    if [[ "$lim" =~ ^[0-9]+$ ]]; then
+      head -n "$lim" "$MOCKD/run_ids"
+    else
+      cat "$MOCKD/run_ids"
+    fi
+    exit 0 ;;
   "run download")
     rid="$3"; dest=""
     prev=""; for a in "$@"; do [[ "$prev" == "-D" ]] && dest="$a"; prev="$a"; done
@@ -97,7 +107,8 @@ run() {
   OUT=""; ERR=""; RC=0
   local o="$MOCKD/stdout" e="$MOCKD/stderr"
   ( cd "$REPO_ROOT" && env "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" GH_REPO=jikig-ai/soleur \
-      WATCH_DRIFT_GROUP=light WATCH_DURATIONS="$BASE/durations.tsv" WATCH_MANIFEST="$BASE/manifest.tsv" \
+      WATCH_GEN="${WATCH_GEN:-}" \
+      WATCH_DRIFT_GROUP=light WATCH_DURATIONS="${SCENE_DUR:-$BASE/durations.tsv}" WATCH_MANIFEST="${SCENE_MAN:-$BASE/manifest.tsv}" \
       bash "$SUT" "$@" ) > "$o" 2> "$e"
   RC=$?; OUT="$(cat "$o")"; ERR="$(cat "$e")"
 }
@@ -344,6 +355,323 @@ run
 [[ "$RC" -eq 3 && "$ERR" == *"zero suite-timings artifacts"* && "$(ncalls 'issue create')" -eq 0 ]] \
   && pass "S18 non-digit artifact suffix: run skipped, exit 3, never an all-clear" || fail "S18 (rc=$RC)"
 
+# ---- S19: stale measured price -> price-drift finding (#12016) ---------------
+# The arm needs timed>=3 sampled runs, so this scenario feeds three artifact-
+# bearing runs (run_ids 101/102/103) instead of the usual one. f-meas-x times
+# 350000 in every run against a committed 5000 (70x) — over the 4x/120000ms
+# bound in every sample.
+mkscene
+printf '101\n102\n103\n' > "$MOCKD/run_ids"
+for rid in 101 102 103; do seed "$rid" suite-timings-scripts-0 <<'EOF'
+f-meas-x	350000
+f-meas-y	5000
+f-floor-big	1222
+f-floor-big2	1222
+f-floor-sub	1222
+EOF
+done
+run
+body="$(cat "$MOCKD/created")"
+[[ "$RC" -eq 0 && "$(ncalls 'issue create')" -eq 1 && "$body" == *"price-drift light f-meas-x"* \
+   && "$body" == *"committed=5000ms"* && "$body" == *"median=350000ms"* ]] \
+  && pass "S19 stale measured price flags a price-drift finding" || fail "S19 (rc=$RC body has price-drift: $(grep -c price-drift <<<"$body"))"
+[[ "$body" != *"price-drift light f-meas-y"* ]] \
+  && pass "S19b stable measured row is not flagged" || fail "S19b stable row flagged"
+
+# ---- S20: two stale measured prices -> BOTH flag (no break-after-first) ------
+mkscene
+printf '101\n102\n103\n' > "$MOCKD/run_ids"
+for rid in 101 102 103; do seed "$rid" suite-timings-scripts-0 <<'EOF'
+f-meas-x	350000
+f-meas-y	350000
+f-floor-big	1222
+f-floor-big2	1222
+f-floor-sub	1222
+EOF
+done
+run
+body="$(cat "$MOCKD/created")"
+[[ "$RC" -eq 0 && "$body" == *"price-drift light f-meas-x"* && "$body" == *"price-drift light f-meas-y"* ]] \
+  && pass "S20 two stale measured prices both land in the findings set" || fail "S20"
+
+# ---- S21: sub-bound measured drift -> must-PASS unflagged --------------------
+# f-meas-x at 19000 vs committed 5000: ratio 3.8 (<4) AND |delta|=14000
+# (<120000) — under both conjuncts, so no price-drift finding. The audit's
+# ordinary +12%..+190% band must never alert.
+mkscene
+printf '101\n102\n103\n' > "$MOCKD/run_ids"
+for rid in 101 102 103; do seed "$rid" suite-timings-scripts-0 <<'EOF'
+f-meas-x	19000
+f-meas-y	5000
+f-floor-big	1222
+f-floor-big2	1222
+f-floor-sub	1222
+EOF
+done
+run
+# A tracker may legitimately be created for the leg-observed imbalance this
+# fixture carries; the property under test is that NO price-drift line lands.
+body="$(cat "$MOCKD/created")"
+[[ "$RC" -eq 0 && "$body" != *"price-drift"* ]] \
+  && pass "S21 sub-bound measured drift (3.8x, |d|=14s) is not flagged" || fail "S21 (rc=$RC body: $(grep -c price-drift <<<"$body") price-drift lines)"
+
+# ---- S22: price-drift magnitude slide -> same identity, no repost ------------
+# The sentinel hashes type+group+label only — an episode whose median slides
+# (350s -> 1900s) while staying over bound must NOT churn the tracker.
+mkscene
+printf '101\n102\n103\n' > "$MOCKD/run_ids"
+for rid in 101 102 103; do seed "$rid" suite-timings-scripts-0 <<'EOF'
+f-meas-x	350000
+f-meas-y	5000
+f-floor-big	1222
+f-floor-big2	1222
+f-floor-sub	1222
+EOF
+done
+run; sha="$(sentinel_of "$MOCKD/created")"; [[ -n "$sha" ]] || fatal "S22 setup: no sentinel captured"
+: > "$MOCKD/calls"
+printf '[{"number":505,"title":"ci-shard-balance-watch: manifest drift findings","author":{"login":"github-actions"}}]' > "$MOCKD/issues.json"
+printf '{"number":505,"state":"OPEN","author":{"login":"github-actions"},"body":"","comments":[{"author":{"login":"github-actions"},"body":"prior\\n<!-- shard-balance-watch:v1 %s -->"}]}' "$sha" > "$MOCKD/issue.json"
+for rid in 101 102 103; do seed "$rid" suite-timings-scripts-0 <<'EOF'
+f-meas-x	1900000
+f-meas-y	5000
+f-floor-big	1222
+f-floor-big2	1222
+f-floor-sub	1222
+EOF
+done
+run
+[[ "$RC" -eq 0 && "$(ncalls 'issue comment')" -eq 0 && "$(ncalls 'issue create')" -eq 0 ]] \
+  && pass "S22 magnitude slide inside a persistent price-drift episode does not repost" || fail "S22 (comments=$(ncalls 'issue comment'))"
+
+# ---- S23: multi-word label carrying $(cmd) -> never arithmetic-evaluated -----
+# A registered label like `a b c[$(cmd)]` shifts `read -r` fields so the
+# `c[$(cmd)]` fragment lands in $fresh — `(( fresh >= BOUND ))` would evaluate
+# it, a command-injection primitive inside the issues:write workflow. The
+# numeric gate must skip the row without evaluating the fragment. The ${IFS}
+# inside $() keeps the label whitespace-free so it survives as one field
+# through the tsvs and the emitted report line.
+mkscene
+SCENE_DUR="$MOCKD/durations.tsv"; SCENE_MAN="$MOCKD/manifest.tsv"
+cp "$BASE/durations.tsv" "$SCENE_DUR"; cp "$BASE/manifest.tsv" "$SCENE_MAN"
+evil="a b c[\$(touch\${IFS}$MOCKD/pwned)]"
+printf '%s\t1000\tfloor\n' "$evil" >> "$SCENE_DUR"
+printf '%s\t1\n' "$evil" >> "$SCENE_MAN"
+seed 101 suite-timings-scripts-0 <<EOF
+$evil	2000000
+f-meas-x	5000
+f-meas-y	5000
+f-floor-big	1222
+f-floor-big2	1222
+f-floor-sub	1222
+EOF
+run
+unset SCENE_DUR SCENE_MAN
+[[ "$RC" -eq 0 && ! -e "$MOCKD/pwned" ]] \
+  && pass "S23 label fragment carrying \$(cmd): skipped, never evaluated" \
+  || fail "S23 (rc=$RC pwned=$(test -e "$MOCKD/pwned" && echo yes || echo no))"
+
+# ---- S24: numeric-word label shifting payload into timed= -> skipped ---------
+# `x 1 2 <payload>` passes the committed/fresh numeric gates (words 2-3 ARE
+# digits) but leaves the free-text tail in $ts — without the ts-shape gate it
+# lands verbatim in the finding's timed= field on the issues:write body.
+mkscene
+SCENE_DUR="$MOCKD/durations.tsv"; SCENE_MAN="$MOCKD/manifest.tsv"
+cp "$BASE/durations.tsv" "$SCENE_DUR"; cp "$BASE/manifest.tsv" "$SCENE_MAN"
+evil2='x 1 2 ![b](http://e.example/x)'
+printf '%s\t1000\tfloor\n' "$evil2" >> "$SCENE_DUR"
+printf '%s\t1\n' "$evil2" >> "$SCENE_MAN"
+seed 101 suite-timings-scripts-0 <<EOF
+$evil2	2000000
+f-meas-x	5000
+f-meas-y	5000
+f-floor-big	1222
+f-floor-big2	1222
+f-floor-sub	1222
+EOF
+run
+unset SCENE_DUR SCENE_MAN
+body="$(cat "$MOCKD/created")"
+[[ "$RC" -eq 0 && "$body" != *'![b](http://e.example/x)'* && "$body" != *'timed=2000000'* ]] \
+  && pass "S24 free-text tail in the timed= channel: row skipped, payload never posted" \
+  || fail "S24 (rc=$RC)"
+
+# ---- S25: interleaved over-fetch skips empty/non-matching runs, breaks at 5 --
+mkscene
+assert_fixture_dir "$MOCKD"
+printf '201\n202\n203\n204\n205\n206\n207\n208\n' > "$MOCKD/run_ids"
+# 201 unseeded (gh run download fails); 203 has non-matching artifact dir name;
+# 202 and 204..207 are 5 bearing runs; 208 is a 6th bearing run that must NOT be fetched.
+seed 202 suite-timings-scripts-0 <<'EOF'
+f-meas-x	5000
+f-meas-y	5000
+EOF
+seed 203 suite-timings-scripts-x <<'EOF'
+f-meas-x	5000
+f-meas-y	5000
+EOF
+for rid in 204 205 206 207 208; do
+  seed "$rid" suite-timings-scripts-0 <<'EOF'
+f-meas-x	5000
+f-meas-y	5000
+EOF
+done
+run --dry-run
+if [[ "$RC" -eq 0 ]] && grep -q -- '-L 20' < <(grep '^run list ' "$MOCKD/calls") \
+   && [[ "$OUT" == *'artifact-bearing runs: 5'* ]] \
+   && [[ "$OUT" == *'Sample: last 7 scanned green `merge_group` `ci.yml` runs (5 artifact-bearing; target 5).'* ]] \
+   && ! grep -q '^run download 208 ' "$MOCKD/calls"; then
+  pass "S25 interleaved over-fetch queries -L 20, skips 201+203, breaks at 5 (208 skipped), reports 7 scanned"
+else
+  fail "S25 (rc=$RC calls=$(grep '^run ' "$MOCKD/calls" | tr '\n' ';') out=$(printf '%s' "$OUT" | grep -E 'artifact-bearing|Sample:' | tr '\n' ';'))"
+fi
+
+# ---- S26: atomic n_suites <= n_legs (2-on-2) suppresses leg-predicted --------
+mkscene
+assert_fixture_dir "$MOCKD"
+SCENE_DUR="$MOCKD/durations.tsv"; SCENE_MAN="$MOCKD/manifest.tsv"
+assert_fixture_dir "$SCENE_DUR"; assert_fixture_dir "$SCENE_MAN"
+printf 'a-big\t1000000\tmeasured\na-small\t100000\tmeasured\n' > "$SCENE_DUR"
+{ printf '# fixture atomic\n# n=2\n'; printf 'a-big\t1\na-small\t2\n'; } > "$SCENE_MAN"
+# Balanced observed timings so leg-observed stays silent while predicted ratio=1.82>1.30.
+seed 101 suite-timings-scripts-0 <<'EOF'
+a-big	5000
+a-small	5000
+EOF
+run --dry-run
+unset SCENE_DUR SCENE_MAN
+if [[ "$RC" -eq 0 && "$OUT" == *'flagged findings: 0'* && "$OUT" != *'leg-predicted'* ]]; then
+  pass "S26 atomic 2-on-2 (GROUP_SHAPE 2 2) suppresses unactionable leg-predicted"
+else
+  fail "S26 (rc=$RC out=$(printf '%s' "$OUT" | grep -E 'flagged|leg-predicted' | tr '\n' ';'))"
+fi
+
+# ---- S27: packable n_suites > n_legs (3-on-2) still fires leg-predicted ------
+mkscene
+assert_fixture_dir "$MOCKD"
+SCENE_DUR="$MOCKD/durations.tsv"; SCENE_MAN="$MOCKD/manifest.tsv"
+assert_fixture_dir "$SCENE_DUR"; assert_fixture_dir "$SCENE_MAN"
+printf 'p-1\t500000\tmeasured\np-2\t500000\tmeasured\np-3\t100000\tmeasured\n' > "$SCENE_DUR"
+{ printf '# fixture packable\n# n=2\n'; printf 'p-1\t1\np-2\t1\np-3\t2\n'; } > "$SCENE_MAN"
+seed 101 suite-timings-scripts-0 <<'EOF'
+p-1	2500
+p-2	2500
+p-3	5000
+EOF
+run --dry-run
+unset SCENE_DUR SCENE_MAN
+if [[ "$RC" -eq 0 && "$OUT" == *'flagged findings: 1'* && "$OUT" == *'leg-predicted light max=1000000ms mean=550000ms'* ]]; then
+  pass "S27 packable 3-on-2 (GROUP_SHAPE 3 2) still fires leg-predicted"
+else
+  fail "S27 (rc=$RC out=$(printf '%s' "$OUT" | grep -E 'flagged|leg-predicted' | tr '\n' ';'))"
+fi
+
+# ---- S28: WATCH_GEN multi-group independence, hostile GROUP_SHAPE, must-PASS -
+mkscene
+assert_fixture_dir "$MOCKD"
+seed 101 suite-timings-scripts-0 <<'EOF'
+f-meas-x	5000
+f-meas-y	5000
+EOF
+# S28a: heavy 3-on-3 skewed suppressed while light 10-on-2 AND infra 10-on-2
+# fire independently (multi-digit 10 > 2 pins awk +0 numeric compare, and two
+# packable groups kill any `continue` -> `break` mutant regardless of awk hash order)
+WATCH_GEN="$MOCKD/fake-gen-a.py"
+assert_fixture_dir "$WATCH_GEN"
+cat > "$WATCH_GEN" <<'PYEOF'
+print("GROUP_SHAPE heavy 3 3")
+print("LEG_PREDICTED heavy 1 900000")
+print("LEG_PREDICTED heavy 2 100000")
+print("LEG_PREDICTED heavy 3 100000")
+print("GROUP_SHAPE light 10 2")
+print("LEG_PREDICTED light 1 900000")
+print("LEG_PREDICTED light 2 100000")
+print("GROUP_SHAPE infra 10 2")
+print("LEG_PREDICTED infra 1 900000")
+print("LEG_PREDICTED infra 2 100000")
+PYEOF
+run --dry-run
+unset WATCH_GEN
+if [[ "$RC" -eq 0 && "$OUT" == *'leg-predicted light max=900000ms mean=500000ms'* \
+   && "$OUT" == *'leg-predicted infra max=900000ms mean=500000ms'* \
+   && "$OUT" != *'leg-predicted heavy'* ]]; then
+  pass "S28a multi-group GROUP_SHAPE: heavy 3-on-3 suppressed while multi-digit light+infra 10-on-2 both fire"
+else
+  fail "S28a (rc=$RC out=$(printf '%s' "$OUT" | grep -E 'flagged|leg-predicted' | tr '\n' ';'))"
+fi
+
+# S28b: hostile GROUP_SHAPE/LEG_PREDICTED ($ns, $g, $nl) rejected before awk;
+# 2bad tests numeric $a4 (awk coerces "2bad"+0 == 2, suppressing light if unvalidated);
+# LEG_PREDICTED light;evil tests $g charset (would emit into findings if unvalidated).
+WATCH_GEN="$MOCKD/fake-gen-b.py"
+assert_fixture_dir "$WATCH_GEN"
+cat > "$WATCH_GEN" <<'PYEOF'
+import os
+m = os.environ["MOCKD"]
+print(f"GROUP_SHAPE light a[$(touch${{IFS}}{m}/pwned)] 2")
+print("GROUP_SHAPE light 1 2bad")
+print("LEG_PREDICTED light;evil 1 900000")
+print("LEG_PREDICTED light;evil 2 100000")
+print("LEG_PREDICTED light 1 900000")
+print("LEG_PREDICTED light 2 100000")
+PYEOF
+run --dry-run
+unset WATCH_GEN
+if [[ "$RC" -eq 0 && ! -e "$MOCKD/pwned" \
+   && "$OUT" == *'leg-predicted light max=900000ms mean=500000ms'* \
+   && "$OUT" != *'evil'* ]]; then
+  pass "S28b hostile GROUP_SHAPE/LEG_PREDICTED (\$ns/\$g/\$nl) dropped safely (no eval) and falls back to packable"
+else
+  fail "S28b (rc=$RC pwned=$(test -e "$MOCKD/pwned" && echo yes || echo no) out=$(printf '%s' "$OUT" | grep -E 'flagged|leg-predicted' | tr '\n' ';'))"
+fi
+
+# S28c: non-canonical must-PASS — packable multi-digit 10-on-2 with ratio 1.25 <= 1.30 stays silent
+WATCH_GEN="$MOCKD/fake-gen-c.py"
+assert_fixture_dir "$WATCH_GEN"
+cat > "$WATCH_GEN" <<'PYEOF'
+print("GROUP_SHAPE light 10 2")
+print("LEG_PREDICTED light 1 625000")
+print("LEG_PREDICTED light 2 375000")
+PYEOF
+run --dry-run
+unset WATCH_GEN
+if [[ "$RC" -eq 0 && "$OUT" == *'flagged findings: 0'* ]]; then
+  pass "S28c packable 10-on-2 with compliant ratio 1.25 <= 1.30 produces 0 findings"
+else
+  fail "S28c (rc=$RC out=$(printf '%s' "$OUT" | grep -E 'flagged|leg-predicted' | tr '\n' ';'))"
+fi
+
+# ---- S29: non-numeric/traversal run IDs & all-excluded TSV runs skipped ------
+mkscene
+assert_fixture_dir "$MOCKD"
+printf '../escape\nbad-id\n211\n212\n' > "$MOCKD/run_ids"
+seed 211 suite-timings-scripts-0 <<'EOF'
+__run_boundary	0
+f-meas-x	0	skip=relevance
+f-meas-y	12	FAIL
+EOF
+seed 212 suite-timings-scripts-0 <<'EOF'
+f-meas-x	5000
+f-meas-y	5000
+EOF
+run --dry-run
+if [[ "$RC" -eq 0 && "$OUT" == *'artifact-bearing runs: 1'* \
+   && "$ERR" == *'ignoring non-numeric run id'* \
+   && "$ERR" == *'only 1/5 artifact-bearing run(s)'* ]] \
+   && ! grep -q '^run download \.\./escape' "$MOCKD/calls"; then
+  pass "S29a non-numeric/traversal run IDs and all-excluded TSV run 211 skipped; partial sample warned"
+else
+  fail "S29a (rc=$RC out=$(printf '%s' "$OUT" | grep -E 'artifact-bearing|Sample:' | tr '\n' ';') err=$(printf '%s' "$ERR" | tr '\n' ';'))"
+fi
+# All-excluded run ONLY -> must fail closed exit 3 (never all-clear)
+printf '211\n' > "$MOCKD/run_ids"
+run --dry-run
+if [[ "$RC" -eq 3 && "$ERR" == *'zero suite-timings artifacts'* ]]; then
+  pass "S29b all-excluded suite-timings.tsv run alone fails closed (exit 3), never all-clear"
+else
+  fail "S29b (rc=$RC err=$(printf '%s' "$ERR" | tail -n 3 | tr '\n' ';'))"
+fi
+
 # ---- S10: workflow contract --------------------------------------------------
 [[ -s "$WF" ]] || fatal "workflow missing: $WF"
 wf="$(grep -vE '^[[:space:]]*#' "$WF")"
@@ -382,7 +710,7 @@ else
 fi
 
 echo; echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
-MIN_ASSERTIONS=24
+MIN_ASSERTIONS=39
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: assertion floor breached (TOTAL=%s < %s)\n' "$TOTAL" "$MIN_ASSERTIONS" >&2; exit 2
 fi

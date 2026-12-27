@@ -83,4 +83,4 @@ No. Your company's memory lives in plain markdown files inside your own Git repo
 
 For the technical write-up, see [how we built Antigravity CLI support](https://github.com/jikig-ai/soleur/pull/10362).
 
-Ready to run your company with an AI team that remembers? [Get started with Soleur](https://soleur.ai/getting-started/#google-antigravity-cli) or [join the waitlist](https://soleur.ai/pricing/#waitlist).
+Ready to run your company with an AI team that remembers? [Get started with Soleur](https://soleur.ai/getting-started/#google-antigravity-cli) or [get beta updates](https://soleur.ai/#beta-updates).

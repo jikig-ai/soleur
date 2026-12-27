@@ -340,14 +340,14 @@ describe("probeAgentSandboxHardening verifies BOTH artifacts", () => {
   const BASE = join(APP_ROOT, "infra/bwrap-userns-clone3-deny.bpf");
   const VARIANT = join(APP_ROOT, "infra/bwrap-userns-clone3-unixdeny.bpf");
   const shimDir = join(APP_ROOT, "infra/bwrap-shim");
+  const deps = { checkSettings: () => null, shimPath: join(shimDir, "bwrap") };
   it("ok only when the base and the unixdeny artifact are both sock_filter-shaped", () => {
-    const ok = probeAgentSandboxHardening({ PATH: shimDir, [SEL]: BASE, SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY: VARIANT });
+    const ok = probeAgentSandboxHardening({ [SEL]: BASE, SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY: VARIANT }, deps);
     expect(ok).toMatchObject({ shim: true, filter: true, unixdenyFilter: true, ok: true, unixdenyBytes: 160 });
-    const missing = probeAgentSandboxHardening({
-      PATH: shimDir,
-      [SEL]: BASE,
-      SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY: join(shimDir, "absent.bpf"),
-    });
+    const missing = probeAgentSandboxHardening(
+      { [SEL]: BASE, SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY: join(shimDir, "absent.bpf") },
+      deps,
+    );
     expect(missing).toMatchObject({ filter: true, unixdenyFilter: false, ok: false, unixdenyBytes: 0 });
   });
 });
@@ -389,8 +389,9 @@ describe("call-site census", () => {
       "scripts/plugin-root-sandbox-propagation-probe.mjs",
       "scripts/sandbox-canary.mjs",
       "server/agent-runner-query-options.ts",
+      "server/opencode-sandbox.ts",
     ]);
-    expect(f.length).toBe(3); // floor: an empty grep must not pass
+    expect(f.length).toBe(4); // floor: an empty grep must not pass
   });
   it("buildAgentQueryOptions is called from the two runners and the dev probe", () => {
     const lines = grep("\\bbuildAgentQueryOptions\\(", ["server", "scripts"]);
@@ -435,6 +436,7 @@ describe("SDK query() spawn-site census (A6a)", () => {
   // Spawn sites that build their OWN env, each with the reason that is acceptable.
   const OWN_ENV_JUSTIFIED: Record<string, string> = {
     "scripts/plugin-root-sandbox-propagation-probe.mjs": "dev probe: env from buildAgentEnv (base artifact), no tenant, no egress",
+    "server/pdf-chapter-router.ts": "the server env plus the model relay address; `tools: []`, so no command and no sandbox to select a filter for",
   };
 
   // Balanced-brace extraction of the object literal that follows `name(`; strings are skipped.

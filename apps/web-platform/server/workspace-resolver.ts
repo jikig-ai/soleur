@@ -1,6 +1,12 @@
 import { basename, dirname, isAbsolute, join } from "path";
 import { realpathSync } from "fs";
 import { reportSilentFallback } from "@/server/observability";
+import { WORKTREE_ROOT_DEFAULT } from "./worktree-root-default";
+import {
+  awaitChain,
+  resolveCurrentWorkspaceId,
+  type SupabaseLike,
+} from "./current-workspace-id";
 
 // Pure JWT-claim readers live in the client-safe `@/lib/session-claims` module
 // (so "use client" components can read the active-workspace claim without
@@ -9,6 +15,11 @@ export {
   getCurrentOrganizationId,
   getCurrentWorkspaceId,
 } from "@/lib/session-claims";
+
+// Pure-DB helpers live in the filesystem-free `./current-workspace-id` leaf
+// (#9137 — placement-aware consumers such as byok-resolver must not reach the
+// WORKSPACES_ROOT-bearing module). Re-exported here for import-site stability.
+export { resolveCurrentWorkspaceId } from "./current-workspace-id";
 
 // Resolver for user → current/default workspace mapping (feat-team-workspace-multi-user).
 //
@@ -31,7 +42,7 @@ const WORKSPACES_ROOT_DEFAULT = "/workspaces";
 // Host-local NVMe root for a workspace's WORKING TREE once the epic #5274 Phase 2
 // git-data split is enabled (ADR-068 §1). Used only when GIT_DATA_STORE_ENABLED is
 // on; until the PR-C cutover flips that flag, every path resolves to the volume.
-const WORKTREE_ROOT_DEFAULT = "/var/lib/soleur/worktrees";
+// WORKTREE_ROOT_DEFAULT is defined once in ./worktree-root-default (the git-data marker root shares it).
 
 // Mirrors workspace.ts:67 / api-usage.ts:46 — id-shape gate before any value
 // flows into join() to build a bwrap mount path (ADR-038, CWE-22 #5344). The
@@ -124,13 +135,6 @@ export async function resolveCurrentOrganizationId(
   }
   if (!result.data) return null;
   return result.data.current_organization_id;
-}
-
-// Minimal structural type for the test-injected supabase client. We only need
-// `.from(table)` returning a thenable query chain. This avoids dragging the
-// full `SupabaseClient<Database>` generic into the resolver signature.
-interface SupabaseLike {
-  from: (table: string) => unknown;
 }
 
 /**
@@ -230,48 +234,6 @@ export async function userIsSharedWorkspaceMember(
 }
 
 /**
- * Resolve the user's CURRENT workspace id from `user_session_state`
- * (ADR-044). Source-of-truth read (preferred over the JWT claim, which can
- * be stale on an un-refreshed session). Falls back to the user's SOLO
- * workspace (`= userId` per ADR-038 N2) when the claim is null/absent or on
- * transient error — NEVER an arbitrary sibling workspace (the cross-tenant
- * read this whole feature is designed to prevent). Always returns a
- * workspace id; never null.
- *
- * RLS: `user_session_state_owner_select` allows `auth.uid() = user_id`, so a
- * tenant client reads only its own row.
- */
-export async function resolveCurrentWorkspaceId(
-  userId: string,
-  supabase: SupabaseLike,
-): Promise<string> {
-  type ChainShape = {
-    select: (cols: string) => ChainShape;
-    eq: (col: string, val: string) => ChainShape;
-    maybeSingle: () => ChainShape;
-  } & PromiseLike<{
-    data: { current_workspace_id: string | null } | null;
-    error: unknown;
-  }>;
-
-  const chain = supabase.from("user_session_state") as ChainShape;
-  const result = await awaitChain<{
-    data: { current_workspace_id: string | null } | null;
-    error: unknown;
-  }>(chain.select("current_workspace_id").eq("user_id", userId).maybeSingle());
-
-  if (result.error) {
-    reportSilentFallback(result.error, {
-      feature: "workspace-resolver",
-      op: "resolveCurrentWorkspaceId",
-      extra: { userId },
-    });
-    return userId; // fail to solo workspace, never a sibling
-  }
-  return result.data?.current_workspace_id ?? userId;
-}
-
-/**
  * Fail-loud sibling of {@link resolveCurrentWorkspaceId}: read the user's
  * CURRENT workspace id from `user_session_state.current_workspace_id` (ADR-044
  * source-of-truth) and return it, or `null` when the row is absent / the column
@@ -356,6 +318,8 @@ export type ActiveWorkspaceKbAccess =
       workspacePath: string;
       kbRoot: string;
       repoStatus: string;
+      organizationId: string | null;
+      isOwner: boolean;
     };
 
 interface WorkspaceRepoRow {
@@ -383,6 +347,78 @@ type MaybeSingleChain<T> = {
 export type ResolveActiveWorkspaceResult =
   | { ok: true; workspaceId: string; resetFromClaim?: string }
   | { ok: false; reason: "db-error" };
+
+type ResolveActiveWorkspaceWithRoleResult =
+  | { ok: true; workspaceId: string; isOwner: boolean; resetFromClaim?: string }
+  | { ok: false; reason: "db-error" };
+
+/**
+ * Internal implementation shared by {@link resolveActiveWorkspace} and
+ * {@link resolveActiveWorkspaceKbRoot}. Piggybacks `role` on the existing
+ * `workspace_members` probe so KB access learns ownership without extra queries.
+ */
+async function resolveActiveWorkspaceWithRole(
+  userId: string,
+  supabase: SupabaseLike,
+): Promise<ResolveActiveWorkspaceWithRoleResult> {
+  // 1. Active workspace id — claim → solo fallback (never a sibling). A
+  //    session-state read error already fail-closes to `userId` inside
+  //    `resolveCurrentWorkspaceId`, which is TR1-safe (own id, never a claim).
+  const claim = await resolveCurrentWorkspaceId(userId, supabase);
+
+  // Genuine solo / unbound — no membership probe (the stub-throws-on-unstubbed
+  // test asserts this no-probe-on-solo invariant).
+  if (claim === userId) {
+    return { ok: true, workspaceId: userId, isOwner: true };
+  }
+
+  // 2. Membership probe: a non-solo claim MUST be membership-verified before we
+  //    dispatch against it (the cross-tenant boundary). Select `role` alongside
+  //    `user_id` on the same indexed query so callers like GET /api/kb/tree know
+  //    whether the active team-workspace caller is an owner (zero extra queries).
+  const memberChain = supabase.from("workspace_members") as MaybeSingleChain<{
+    user_id: string;
+    role?: string | null;
+  }>;
+  const membership = await awaitChain<{
+    data: { user_id: string; role?: string | null } | null;
+    error: unknown;
+  }>(
+    memberChain
+      .select("user_id, role")
+      .eq("workspace_id", claim)
+      .eq("user_id", userId)
+      .maybeSingle(),
+  );
+
+  // TR1: a probe DB error must NOT reset a possibly-real member to solo AND must
+  // NOT dispatch into an unverified team. Return a transient db-error so the
+  // dispatch boundary fails closed to an explicit retryable state — never the
+  // unverified claim id. Mirror to Sentry (cq-silent-fallback-must-mirror).
+  if (membership.error) {
+    reportSilentFallback(membership.error, {
+      feature: "workspace-resolver",
+      op: "resolveActiveWorkspace.membership-probe",
+      extra: { userId, activeWorkspaceId: claim },
+    });
+    return { ok: false, reason: "db-error" };
+  }
+
+  // Member of the claimed team → dispatch against it. Fail closed on role:
+  // only explicit `role === "owner"` marks ownership (absent/null/member -> false).
+  if (membership.data) {
+    return {
+      ok: true,
+      workspaceId: claim,
+      isOwner: membership.data.role === "owner",
+    };
+  }
+
+  // Clean non-member (removed / stale claim) → reset to own workspace
+  // (non-blocking, own tenant). Surface `resetFromClaim` for the breadcrumb +
+  // switcher copy at the dispatch boundary.
+  return { ok: true, workspaceId: userId, isOwner: true, resetFromClaim: claim };
+}
 
 /**
  * Resolve the caller's ACTIVE workspace id (ADR-044) with the membership
@@ -412,55 +448,17 @@ export async function resolveActiveWorkspace(
   userId: string,
   supabase: SupabaseLike,
 ): Promise<ResolveActiveWorkspaceResult> {
-  // 1. Active workspace id — claim → solo fallback (never a sibling). A
-  //    session-state read error already fail-closes to `userId` inside
-  //    `resolveCurrentWorkspaceId`, which is TR1-safe (own id, never a claim).
-  const claim = await resolveCurrentWorkspaceId(userId, supabase);
-
-  // Genuine solo / unbound — no membership probe (the stub-throws-on-unstubbed
-  // test asserts this no-probe-on-solo invariant).
-  if (claim === userId) {
-    return { ok: true, workspaceId: userId };
+  const resolved = await resolveActiveWorkspaceWithRole(userId, supabase);
+  if (!resolved.ok) {
+    return resolved;
   }
-
-  // 2. Membership probe: a non-solo claim MUST be membership-verified before we
-  //    dispatch against it (the cross-tenant boundary).
-  const memberChain = supabase.from("workspace_members") as MaybeSingleChain<{
-    user_id: string;
-  }>;
-  const membership = await awaitChain<{
-    data: { user_id: string } | null;
-    error: unknown;
-  }>(
-    memberChain
-      .select("user_id")
-      .eq("workspace_id", claim)
-      .eq("user_id", userId)
-      .maybeSingle(),
-  );
-
-  // TR1: a probe DB error must NOT reset a possibly-real member to solo AND must
-  // NOT dispatch into an unverified team. Return a transient db-error so the
-  // dispatch boundary fails closed to an explicit retryable state — never the
-  // unverified claim id. Mirror to Sentry (cq-silent-fallback-must-mirror).
-  if (membership.error) {
-    reportSilentFallback(membership.error, {
-      feature: "workspace-resolver",
-      op: "resolveActiveWorkspace.membership-probe",
-      extra: { userId, activeWorkspaceId: claim },
-    });
-    return { ok: false, reason: "db-error" };
-  }
-
-  // Member of the claimed team → dispatch against it.
-  if (membership.data) {
-    return { ok: true, workspaceId: claim };
-  }
-
-  // Clean non-member (removed / stale claim) → reset to own workspace
-  // (non-blocking, own tenant). Surface `resetFromClaim` for the breadcrumb +
-  // switcher copy at the dispatch boundary.
-  return { ok: true, workspaceId: userId, resetFromClaim: claim };
+  return resolved.resetFromClaim !== undefined
+    ? {
+        ok: true,
+        workspaceId: resolved.workspaceId,
+        resetFromClaim: resolved.resetFromClaim,
+      }
+    : { ok: true, workspaceId: resolved.workspaceId };
 }
 
 /**
@@ -504,7 +502,7 @@ export async function resolveActiveWorkspaceKbRoot(
   //      the identical fail-closed source (ADR-044 parity). A transient probe
   //      db-error degrades to 503 (retryable) — never a sibling read, never the
   //      unverified claim (TR1).
-  const resolved = await resolveActiveWorkspace(userId, supabase);
+  const resolved = await resolveActiveWorkspaceWithRole(userId, supabase);
   if (!resolved.ok) {
     return { ok: false, status: 503 };
   }
@@ -591,6 +589,8 @@ export async function resolveActiveWorkspaceKbRoot(
     workspacePath,
     kbRoot: join(workspacePath, "knowledge-base"),
     repoStatus,
+    organizationId: wsResult.data?.organization_id ?? null,
+    isOwner: resolved.isOwner,
   };
 }
 
@@ -690,11 +690,6 @@ export async function resolveActiveWorkspaceRepoMeta(
   }
 
   return { ok: true, repoUrl, githubInstallationId };
-}
-
-async function awaitChain<T>(chain: unknown): Promise<T> {
-  // The chain is a thenable; await coerces it without explicit .then chaining.
-  return (await (chain as PromiseLike<T>)) as T;
 }
 
 /**

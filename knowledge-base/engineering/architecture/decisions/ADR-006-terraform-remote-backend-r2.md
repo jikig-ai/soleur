@@ -71,3 +71,23 @@ The passing control is what makes this conclusive: it is not an auth, endpoint o
 > **Shape note.** This ADR is cited by `plugins/soleur/skills/architecture/references/adr-template.md` as the terse-three-section exemplar. With this amendment it is no longer a good example of that shape; the amendment is an audit record, not a fourth standing section. See that file's exemplar note.
 
 > **Addendum 2026-10-19 (#9927 item 5), scoped to `random_password.inngest_redis_luks` only:** an offline rehearsal on LOCAL state with a synthetic value (suite `apps/web-platform/infra/inngest-redis-luks-import-rehearsal.test.sh`, random provider pinned by the lock, terraform 1.9.8) measured that importing this resource plans `special true -> false`, a replacement that `prevent_destroy` refuses, and that pulling the state, setting `special = false`, raising the serial by one and pushing it gives "No changes" with an identical value digest. That was not run against R2-backed state and says nothing about any other `random_password`, including `workspaces_luks_web`, whose caveat above and tracker #9572 stand unchanged. The owner procedure is in the runbook `inngest-luks-cutover-6894.md`, not here; the result and its limits are in ADR-282.
+
+## Addendum — 2026-11-19 (#12931)
+
+Cross-reference only: the backend, its bucket and its endpoint stay on the legacy Cloudflare account after the 2026-11-18 zone move; the backend endpoint is a literal on the legacy account (a backend block reads no variable) and is unchanged, and ADR-329 routes every variable-driven R2 surface through `var.cf_r2_account_id`, which a validation pins to the legacy account, so the zone/account flip cannot re-home them.
+
+## Amendment — 2026-12-14 (#13199 P4)
+
+Appended; no earlier paragraph is edited. Takes effect at the merge of PR #14137, which follows the pre-merge per-object proof (fence steps 2 to 6): from that merge on, the backends below point at the Soleur bucket. The move is complete only once the receipt on #13199 is posted, after the post-merge proofs; until then those proofs are pending.
+
+- **Account.** The shared bucket `soleur-terraform-state` is read and written on the Soleur Cloudflare account (`66d4f93f…`). The nine backend blocks' `endpoints.s3` literal names that account; bucket name, keys and `use_lockfile = false` are unchanged (CTO P4-16g). The Decision and AP-003 stand: the backend is still R2.
+- **Bootstrapped outside Terraform.** A backend bucket cannot live in the state it holds, so the bucket is created by the runbook with `locationHint=weur` and the default jurisdiction, not declared (CTO P4-8; Q-G superseded).
+- **Object set.** The nine moved roots plus the factory-orchestrator root's own key (`factory-orchestrator/terraform.tfstate`: its backend names this bucket on the Soleur host since PR #14119, and the object exists only once that root is applied; the copy never touches it, CTO P4-27). No tenant object: any `tenants/` key stops the copy (CTO P4-20, CLO L4).
+- **Legacy side.** The legacy-account copies are no longer written by any backend or by either state pair (both legacy pairs revoked at T0) until the dated T+30 deletion issue runs. They are not read-only: the residual write paths `CF_API_TOKEN_R2`, `cla_evidence_state_write` and account-admin tokens survive and are caught by `listing unchanged` (plan Property 3); the telegram-bridge orphan is not copied and is deleted with them (CTO P4-3, P4-14).
+- **Unchanged.** R2 still keeps no versions; #7992 stays open.
+
+Procedure and rollback: `knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`. Plan: the file ending in `2026-12-14-infra-r2-p4-shared-state-move-plan.md` (archived in PR #14137 under `knowledge-base/project/plans/archive/`, timestamp-prefixed). No status change.
+
+## Addendum — 2026-12-17 (#14141, Ref #13199 P6)
+
+Appended; no earlier paragraph is edited. Conditioned on the merge of PR #14284 and completion of the P6 live cutover (void if unmerged): `apps/cla-evidence/infra/iam.tf` and its dead legacy `cla_evidence_state_write` token resource (previously cited in the 2026-12-14 amendment above as a residual write path on the legacy `soleur-terraform-state` copy) are retired from Terraform state via `removed { lifecycle { destroy = false } }` (`Closes #14141`) and revoked on the legacy Cloudflare account during P6 cutover. The remaining legacy-side note (`CF_API_TOKEN_R2`, account-admin tokens, and `#7992` no object versioning) is unchanged. No status change.

@@ -58,6 +58,9 @@ guard scans:
   `Rename-Allowed-By:` trailer commit — and it only works if the trailer
   lands in the final block per the rule above. Precedent commits:
   `git log --grep='vouch for the main-side rename'`.
+
+  > **Superseded 2026-12-07 (#13657):** do not use the trailer or the label for a sync-merge red. Prove each hit is main's own and rebase instead, per `plugins/soleur/skills/ship/references/ci-run-diagnosis.md` (the rename-guard merge bullet).
+
 - On a busy main, `BEHIND → sync → 40-min CI → BEHIND again` is a
   treadmill. Keep auto-merge armed and keep syncing; the window closes
   only when a full CI pass lands inside a quiet stretch. Budget the

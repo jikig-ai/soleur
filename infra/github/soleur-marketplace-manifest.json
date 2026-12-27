@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "soleur",
-      "description": "A full AI organization across engineering, finance, marketing, legal, operations, product, sales, and support. Agents, skills, and MCP servers that compound your company knowledge over time.",
+      "description": "Your AI Engineering Department — an AI CTO, engineering agents, skills, and MCP servers with compounding git-tracked memory.",
       "author": {
         "name": "Jean Deruelle",
         "email": "jean.deruelle@jikigai.com"

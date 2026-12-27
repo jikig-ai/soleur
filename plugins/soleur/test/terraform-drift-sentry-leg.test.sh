@@ -170,6 +170,7 @@ exit "${STUB_TF_RC:-0}"
 EOF
 
 # H1 harness stub: identical except it IGNORES STUB_TF_RC. B1 must red under it.
+# shellcheck disable=SC2016 # literal stub text: ${STUB_TF_RC:-0} is matched, not expanded
 sed 's/^exit "\${STUB_TF_RC:-0}"$/exit 0/' "$TMP/bin/terraform" > "$TMP/bin-h1/terraform"
 grep -qx 'exit 0' "$TMP/bin-h1/terraform" || { echo "FATAL: H1 stub mutation did not land"; exit 2; }
 
@@ -181,6 +182,13 @@ if [[ "${MATRIX_DIR-}" == "apps/web-platform/infra/sentry" ]]; then
   exit 97
 fi
 { printf 'DOPPLER_ARGV'; printf ' %s' "$@"; printf '\n'; } >> "$STUB_LOG"
+# `doppler secrets get NAME --plain` (no `--`): the rundevoo arm pulls its zone
+# token this way. The conf carries the answer so rows can drive empty-token
+# and shape-fail arms; a set-but-empty STUB_DOPPLER_GET must stay empty.
+if [[ "${1-} ${2-}" == "secrets get" ]]; then
+  printf '%s\n' "${STUB_DOPPLER_GET-stub-cf-token}"
+  exit 0
+fi
 while [[ $# -gt 0 && "$1" != "--" ]]; do shift; done
 shift
 exec "$@"
@@ -320,19 +328,43 @@ PY
 }
 row S2 "the secret is bound once, exactly as the gated expression, and every branching step receives MATRIX_DIR" s2
 
+# arm <matrix-dir> — the plan-step slice of one MATRIX_DIR arm, comments
+# stripped. An arm ends at the NEXT arm boundary (`elif`/`else` at column 0 in
+# the extracted run block); inner `  else` lines are indented and never match.
+# Pinning the boundary at `^else` alone overruns into the next arm's text (the
+# rundevoo arm's `doppler secrets get` read as a sentry-arm doppler call).
+arm() {
+  awk -v d="$1" '
+    index($0, "\"$MATRIX_DIR\" == \"" d "\"") {on=1; print; next}
+    on && /^(elif|else)/ {exit}
+    on {print}
+  ' "$TMP/plan-step.sh" | grep -v '^[[:space:]]*#'
+}
+
 s3() {
-  local bad=0 arm
+  local bad=0 a
   if grep -v '^[[:space:]]*#' "$TMP/plan-step.sh" | grep -c >/dev/null -- '-target'; then
     echo "    plan step carries -target"; bad=1
   fi
-  arm=$(awk -v d="$SENTRY_DIR" 'index($0, "\"$MATRIX_DIR\" == \"" d "\"") {on=1} on && /^else$/ {exit} on' \
-    "$TMP/plan-step.sh" | grep -v '^[[:space:]]*#')
-  [[ -n "$arm" ]] || { echo "    no sentry arm in the plan step"; return 1; }
-  [[ "$arm" == *"-detailed-exitcode"* ]] || { echo "    sentry arm lacks -detailed-exitcode"; bad=1; }
-  [[ "$arm" != *doppler* ]] || { echo "    sentry arm invokes doppler"; bad=1; }
+  a=$(arm "$SENTRY_DIR")
+  [[ -n "$a" ]] || { echo "    no sentry arm in the plan step"; return 1; }
+  [[ "$a" == *"-detailed-exitcode"* ]] || { echo "    sentry arm lacks -detailed-exitcode"; bad=1; }
+  [[ "$a" != *doppler* ]] || { echo "    sentry arm invokes doppler"; bad=1; }
   return "$bad"
 }
 row S3 "no -target anywhere in the plan step; the sentry arm plans with -detailed-exitcode and no doppler" s3
+
+s6() {
+  local bad=0 a
+  a=$(arm "infra/rundevoo-run")
+  [[ -n "$a" ]] || { echo "    no rundevoo arm in the plan step"; return 1; }
+  [[ "$a" == *"-detailed-exitcode"* ]] || { echo "    rundevoo arm lacks -detailed-exitcode"; bad=1; }
+  [[ "$a" == *"env -i"* ]] || { echo "    rundevoo arm drops the env -i allowlist"; bad=1; }
+  [[ "$a" == *"secrets get CF_API_TOKEN_RUNDEVOO"* ]] || { echo "    rundevoo arm lost the zone-token pull"; bad=1; }
+  [[ "$a" != *"doppler run"* ]] || { echo "    rundevoo arm invokes doppler run"; bad=1; }
+  return "$bad"
+}
+row S6 "the rundevoo arm plans under env -i with -detailed-exitcode via secrets-get, never doppler run" s6
 
 s4() {
   local g
@@ -391,6 +423,41 @@ b5() {
 }
 row B5 "the main leg keeps its doppler tf-var plan; the github leg runs terraform directly (#9362); both keep their stack names" b5
 
+rundevoo_run() { # rundevoo_run <stub-settings> — the rundevoo arm under stubs
+  run_plan "$TMP/bin" "infra/rundevoo-run" "$REPO_ROOT/infra/rundevoo-run" "$1"
+}
+
+b10() {
+  local bad=0 envs
+  rundevoo_run "STUB_TF_RC=2"
+  [[ "$RUN_RC" -eq 0 ]] || { echo "    step rc=$RUN_RC"; bad=1; }
+  [[ "$(out_val exit_code)" == "2" ]] || { echo "    exit_code=$(out_val exit_code), want 2"; bad=1; }
+  # The token comes from `doppler secrets get`; `doppler run` must never appear.
+  grep -q '^DOPPLER_ARGV secrets get CF_API_TOKEN_RUNDEVOO --plain' "$RUN_LOG" \
+    || { echo "    the zone-token secrets-get path was not taken"; bad=1; }
+  grep -q '^DOPPLER_ARGV run ' "$RUN_LOG" && { echo "    doppler run was invoked"; bad=1; }
+  [[ "$(tf_calls)" -eq 1 ]] || { echo "    terraform calls=$(tf_calls), want 1"; bad=1; }
+  [[ "$(sed -n 's/^TF_ARGV //p' "$RUN_LOG" | head -1)" == "$EXACT_ARGV" ]] \
+    || { echo "    argv drift: $(sed -n 's/^TF_ARGV //p' "$RUN_LOG" | head -1)"; bad=1; }
+  # Exact env NAME set under env -i: the R2 pair, both token names, nothing else.
+  envs=$(sed -n 's/^ENV_NAMES //p' "$RUN_LOG" | head -1)
+  [[ "$envs" == "AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY CLOUDFLARE_API_TOKEN HOME PATH TF_VAR_cf_api_token_rundevoo" ]] \
+    || { echo "    terraform env='$envs'"; bad=1; }
+  return "$bad"
+}
+row B10 "rundevoo leg, stub rc 2: exit_code=2, exact argv, env -i allowlist only, secrets-get token, no doppler run" b10
+
+b11() {
+  local bad=0
+  rundevoo_run "STUB_TF_RC=0 STUB_DOPPLER_GET="
+  [[ "$RUN_RC" -eq 0 ]] || { echo "    step rc=$RUN_RC"; bad=1; }
+  [[ "$(out_val exit_code)" == "1" ]] || { echo "    exit_code=$(out_val exit_code), want 1"; bad=1; }
+  grep -q '::error::cf_token_rundevoo_absent' "$RUN_OUT" || { echo "    no ::error::cf_token_rundevoo_absent"; bad=1; }
+  [[ "$(tf_calls)" -eq 0 ]] || { echo "    terraform was invoked with an empty token"; bad=1; }
+  return "$bad"
+}
+row B11 "empty CF_API_TOKEN_RUNDEVOO: exit_code=1, named ::error::, terraform never invoked" b11
+
 b7() {
   run_plan "$TMP/bin" "$SENTRY_DIR" "$TMP" "STUB_TF_RC=0 EXPECT_SENTRY_TOKEN=iac-y" \
     SENTRY_AUTH_TOKEN=decoy-x SENTRY_IAC_AUTH_TOKEN=iac-y
@@ -426,12 +493,17 @@ row H1 "harness: B1's contract reds under a terraform stub that ignores STUB_TF_
 # ---------------------------------------------------------------------------
 # EMAIL + ISSUE STEPS
 # ---------------------------------------------------------------------------
-run_email() { # run_email <plan-output-file|-> <exit-code> <stack-name> <matrix-dir>
+# EMAIL_CLA_REPORT, when set, is copied to RUNNER_TEMP/cla-startup-failure.txt (the check's report).
+EMAIL_CLA_REPORT=""
+run_email() { # run_email <plan-output-file|-> <exit-code> <stack-name> <matrix-dir> [NAME=value ...]
   new_run
   if [[ "$1" != "-" ]]; then cp "$1" "$RUN_RT/plan-output.txt" || { echo "FATAL: email fixture"; exit 2; }; fi
+  if [[ -n "$EMAIL_CLA_REPORT" ]]; then
+    cp "$EMAIL_CLA_REPORT" "$RUN_RT/cla-startup-failure.txt" || { echo "FATAL: CLA report fixture"; exit 2; }
+  fi
   ( cd "$TMP" && env GITHUB_OUTPUT="$RUN_GO" RUNNER_TEMP="$RUN_RT" EXIT_CODE="$2" \
       STACK_NAME="$3" MATRIX_DIR="$4" GITHUB_SERVER_URL=https://github.example GITHUB_REPOSITORY=o/r \
-      GITHUB_RUN_ID=1 bash --noprofile --norc -e "$TMP/email-step.sh" ) > "$RUN_OUT" 2>&1
+      GITHUB_RUN_ID=1 "${@:5}" bash --noprofile --norc -e "$TMP/email-step.sh" ) > "$RUN_OUT" 2>&1
   RUN_RC=$?
 }
 for i in $(seq 1 120); do
@@ -487,6 +559,122 @@ e4() {
   return "$bad"
 }
 row E4 "when init never ran, the email names the stack as the plan step would and says init failed" e4
+
+# T6' (#13457, Guard 2 row 14): the CLA check failed (CLA_FAILED=true) but wrote no verdict (a
+# timeout or a cancel before its `verdict=` line). An empty verdict must read as the check being
+# unavailable, prefix ERROR — never as "no CLA cause", which would mail a clean-looking subject.
+e5() {
+  local bad=0 subj
+  run_email - 0 github infra/github CLA_FAILED=true CLA_VERDICT= CLA_ISSUE_OUTCOME=failure
+  [[ "$RUN_RC" -eq 0 ]] || { echo "    step rc=$RUN_RC"; bad=1; }
+  subj=$(sed -n 's/^subject=//p' "$RUN_GO")
+  [[ "$subj" == "[ERROR] "* ]] || { echo "    subject prefix is not [ERROR]: $subj"; bad=1; }
+  [[ "$subj" == *"CLA startup_failure check unavailable"* ]] || { echo "    subject lacks the CLA unavailable part: $subj"; bad=1; }
+  [[ "$subj" != *"Unclassified"* ]] || { echo "    the CLA cause was not classified: $subj"; bad=1; }
+  grep -qF 'none (the check wrote no verdict)' "$RUN_GO" || { echo "    the body does not say the check wrote no verdict"; bad=1; }
+  grep -qF '(check report unavailable)' "$RUN_GO" || { echo "    the body lacks the report-unavailable fallback"; bad=1; }
+  return "$bad"
+}
+row E5 "T6': a failed CLA check with an empty verdict mails [ERROR] ... CLA startup_failure check unavailable" e5
+
+# E6-E9 (#13526): the CLA arm of the email. Reports are contract-shaped (the finding-line
+# prefixes scripts/cla-startup-failure-check.sh prints), every value synthesized. The drift kinds
+# come from CLA_KINDS (the check step's `kinds` output), never from re-grepping the report.
+CLA_RB="https://github.com/jikig-ai/soleur/blob/main/infra/github/README.md#cla-startup-failure-recovery"
+CLA_SHA="cccccccccccccccccccccccccccccccccccccccc"
+printf '%s\n' \
+  "cla-startup-failure: drift .github/workflows/cla.yml ongoing: newest completed pull_request_target run 201 at 2026-12-01T10:00:00Z head_sha $CLA_SHA concluded startup_failure (1 in 26h); clears when a newer completed run is not startup_failure" \
+  "verdict=drift" > "$TMP/cla-ongoing.txt"
+printf '%s\n' \
+  "cla-startup-failure: drift .github/workflows/cla-evidence.yml past: 1 issue_comment startup_failure in 26h; newest run 202 at 2026-12-01T09:00:00Z head_sha $CLA_SHA; ages out at 2026-12-02T11:00:00Z" \
+  "verdict=drift" > "$TMP/cla-past.txt"
+printf '%s\n' \
+  "CLA checks may not be running: no completed pull_request_target run for .github/workflows/cla.yml since never" \
+  "verdict=no-evidence" > "$TMP/cla-noev.txt"
+email_subj() { sed -n 's/^subject=//p' "$RUN_GO"; }
+
+e6() {
+  local bad=0 subj
+  EMAIL_CLA_REPORT=""
+  run_email - 2 infra/github infra/github CLA_FAILED=false CLA_VERDICT= CLA_KINDS= CLA_ISSUE_OUTCOME=
+  [[ "$RUN_RC" -eq 0 ]] || { echo "    step rc=$RUN_RC"; bad=1; }
+  subj=$(email_subj)
+  [[ "$subj" == "[DRIFT] Infrastructure drift detected in infra/github" ]] || { echo "    subject: $subj"; bad=1; }
+  [[ "$subj" != *CLA* ]] || { echo "    a passing CLA check reached the subject: $subj"; bad=1; }
+  ! grep -qF '<h3>CLA' "$RUN_GO" || { echo "    a passing CLA check rendered a CLA section"; bad=1; }
+  return "$bad"
+}
+row E6 "plan drift with the CLA check passing: [DRIFT] subject with no CLA part, no CLA section" e6
+
+e7() {
+  local bad=0 subj
+  # The report gains a `<invalid>` token: the email embeds the report in HTML, so it must arrive escaped.
+  { echo "cla-startup-failure: unverifiable .github/workflows/cla.yml: window read shape <invalid>"; cat "$TMP/cla-ongoing.txt"; } > "$TMP/cla-e7.txt"
+  EMAIL_CLA_REPORT="$TMP/cla-e7.txt"
+  run_email - 0 infra/github infra/github CLA_FAILED=true CLA_VERDICT=drift CLA_KINDS=ongoing CLA_ISSUE_OUTCOME=success
+  EMAIL_CLA_REPORT=""
+  [[ "$RUN_RC" -eq 0 ]] || { echo "    step rc=$RUN_RC"; bad=1; }
+  subj=$(email_subj)
+  [[ "$subj" == "[DRIFT] CLA check drift (ongoing) on jikig-ai/soleur" ]] || { echo "    subject: $subj"; bad=1; }
+  grep -qF '<strong>Drift kinds:</strong> <code>ongoing</code>' "$RUN_GO" || { echo "    the body does not name the drift kinds"; bad=1; }
+  grep -qF 'head_sha cccccccccccccccccccccccccccccccccccccccc concluded startup_failure' "$RUN_GO" || { echo "    the body lacks the report snippet"; bad=1; }
+  grep -qF "the <a href=\"$CLA_RB\">recovery runbook</a>" "$RUN_GO" || { echo "    the remedy does not link the runbook"; bad=1; }
+  grep -qF 'Remedy: the infra-drift issue' "$RUN_GO" || { echo "    a written issue is not named as the remedy"; bad=1; }
+  grep -qF 'window read shape &lt;invalid&gt;' "$RUN_GO" || { echo "    the report's <invalid> token is not HTML-escaped"; bad=1; }
+  ! grep -qF '<invalid>' "$RUN_GO" || { echo "    a raw <invalid> reached the email HTML"; bad=1; }
+  ! grep -qF 'The CLA issue step log names the failed operation' "$RUN_GO" || { echo "    a written issue still names a failed operation"; bad=1; }
+  return "$bad"
+}
+row E7 "CLA drift (ongoing), issue written: [DRIFT] subject names the kinds; body names kinds, escaped report, issue and runbook" e7
+
+e8() {
+  local bad=0 subj
+  # The report carries an `ongoing` line but CLA_KINDS says past: the subject must follow CLA_KINDS.
+  { cat "$TMP/cla-ongoing.txt"; cat "$TMP/cla-past.txt"; } > "$TMP/cla-mixed.txt"
+  EMAIL_CLA_REPORT="$TMP/cla-mixed.txt"
+  run_email - 2 infra/github infra/github CLA_FAILED=true CLA_VERDICT=drift CLA_KINDS=past CLA_ISSUE_OUTCOME=failure
+  EMAIL_CLA_REPORT=""
+  [[ "$RUN_RC" -eq 0 ]] || { echo "    step rc=$RUN_RC"; bad=1; }
+  subj=$(email_subj)
+  [[ "$subj" == "[DRIFT] Infrastructure drift detected in infra/github + CLA check drift (past) on jikig-ai/soleur" ]] \
+    || { echo "    subject: $subj"; bad=1; }
+  grep -qF "Remedy: no CLA issue was written this run; follow the <a href=\"$CLA_RB\">recovery runbook</a> ($CLA_RB)." "$RUN_GO" \
+    || { echo "    with no issue written, the remedy does not point at the runbook"; bad=1; }
+  ! grep -qF 'Remedy: the infra-drift issue' "$RUN_GO" || { echo "    the remedy names an issue that was not written"; bad=1; }
+  grep -qF '<p>The CLA issue step log names the failed operation: <code>cla_startup_failure_issue_list_failed</code>, <code>cla_startup_failure_issue_create_failed</code> or <code>cla_startup_failure_issue_comment_failed</code>' "$RUN_GO" \
+    || { echo "    with no issue written, the body does not name the three failed-operation slugs"; bad=1; }
+  return "$bad"
+}
+row E8 "CLA drift (past) + plan drift, issue NOT written: joined [DRIFT] subject from CLA_KINDS; remedy is the runbook" e8
+
+e9() {
+  local bad=0 subj
+  EMAIL_CLA_REPORT="$TMP/cla-noev.txt"
+  run_email - 0 infra/github infra/github CLA_FAILED=true CLA_VERDICT=no-evidence CLA_KINDS= CLA_ISSUE_OUTCOME=success
+  EMAIL_CLA_REPORT=""
+  [[ "$RUN_RC" -eq 0 ]] || { echo "    step rc=$RUN_RC"; bad=1; }
+  subj=$(email_subj)
+  [[ "$subj" == "[ERROR] CLA checks may not be running (no recent completed CLA run)" ]] || { echo "    subject: $subj"; bad=1; }
+  grep -qF 'CLA checks may not be running: no completed pull_request_target run for .github/workflows/cla.yml since never' "$RUN_GO" \
+    || { echo "    the body lacks the no-evidence report line"; bad=1; }
+  ! grep -qF 'Drift kinds:' "$RUN_GO" || { echo "    an empty CLA_KINDS rendered a kinds line"; bad=1; }
+  return "$bad"
+}
+row E9 "CLA no-evidence: [ERROR] subject (no day count); body carries the report line, no kinds line" e9
+
+e10() {
+  local bad=0 subj
+  # A drift verdict whose report carried no allowlisted kind: the subject must say so, not drop the part.
+  EMAIL_CLA_REPORT="$TMP/cla-ongoing.txt"
+  run_email - 0 infra/github infra/github CLA_FAILED=true CLA_VERDICT=drift CLA_KINDS= CLA_ISSUE_OUTCOME=success
+  EMAIL_CLA_REPORT=""
+  [[ "$RUN_RC" -eq 0 ]] || { echo "    step rc=$RUN_RC"; bad=1; }
+  subj=$(email_subj)
+  [[ "$subj" == "[DRIFT] CLA check drift (unclassified) on jikig-ai/soleur" ]] || { echo "    subject: $subj"; bad=1; }
+  ! grep -qF 'Drift kinds:' "$RUN_GO" || { echo "    an empty CLA_KINDS rendered a kinds line"; bad=1; }
+  return "$bad"
+}
+row E10 "CLA drift with empty CLA_KINDS: [DRIFT] subject reads 'CLA check drift (unclassified)'" e10
 
 run_issue() { # run_issue <matrix-dir> <stack>
   new_run
@@ -581,15 +769,16 @@ if [[ "$R_RAN" -eq 1 ]]; then echo "R-arms: ran (terraform $("$TF_REAL" version 
 echo "=== $PASS passed / $FAIL failed ==="
 # The exact row set, so deleting a row call (or an R row when terraform is present) is a
 # failure rather than a smaller green total.
-EXPECTED_ROWS="S1 S2 S3 S4 S5 B1 B2 B3 B4 B5 B7 B8 B9 H1 E1 E2 E3 E4 I1 I2"
+EXPECTED_ROWS="S1 S2 S3 S6 S4 S5 B1 B2 B3 B4 B5 B10 B11 B7 B8 B9 H1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 I1 I2"
 [[ "$R_RAN" -eq 0 ]] || EXPECTED_ROWS="$EXPECTED_ROWS R1 R2 R3 R4"
 if [[ "${ROWS[*]}" != "$EXPECTED_ROWS" ]]; then
   printf 'FATAL: rows run: %s\n       expected: %s\n' "${ROWS[*]}" "$EXPECTED_ROWS"
   exit 1
 fi
-# Anti-vacuity floor: the 20 unconditional rows. A floor, not an equality; the row-set check
-# above is the exact one.
-FLOOR=20
+# Anti-vacuity floor: the unconditional rows (20 -> 21 with T6' E5, #13457; 21 -> 28 with
+# E6-E9, #13526, which also counts the 24 unconditional rows that predated them; 28 -> 29 with
+# E10, #13526 fix round 2). A floor, not an equality; the row-set check above is the exact one.
+FLOOR=29
 if (( PASS + FAIL < FLOOR )); then
   printf 'FATAL: only %s assertions ran, floor is %s\n' "$((PASS + FAIL))" "$FLOOR"
   exit 1

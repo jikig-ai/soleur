@@ -4,7 +4,7 @@
 # PROPERTY. The source/import closure derive in scripts/test-all.sh (`_affected_derive` and the helpers
 # it calls) is bounded and deterministic: a captured variable value resolves literally whatever the
 # bash version, a pathological value cannot multiply a token, and edge-set membership agrees with the
-# edge array. scripts/affected-prepass-bench.sh is the acceptance contract for any change to that code,
+# edge array. scripts/affected-prepass-bench.sh is one way ADR-242 decision 16 accepts a change to that code,
 # so its compare logic is exercised here against fake runners and synthesized streams.
 #
 # ASSEMBLY. The derive block is EXTRACTED from the runner by content anchor — from the column-0
@@ -234,6 +234,297 @@ cases=$((cases + 1))
 _r4i="$(grep -vE '^[[:space:]]*#' "$DERIVE_SRC" | grep -c '_AC_EDGES=(' || true)"
 if [[ "$_r4i" == "3" ]]; then pass "R4i: exactly three sites assign _AC_EDGES (init, reset, resolve_edges)"; else fail "R4i: $_r4i assignment sites in the derive block"; fi
 
+# ---- #13221: lookup and recording work grows linearly (ADR-242 decision 21) -----------------------------
+# A row counts the trace lines of ONE call at size N and 2N. Work, not time: a loaded host cannot move the count. Each
+# row also needs a minimum count and a minimum growth (or the size itself in its result), so a trace that captured
+# nothing, or a 2N fixture that is really N, fails instead of reading as "no growth".
+CACHELIB="$REPO_ROOT/scripts/lib/test-affected-derive-cache.sh"
+FXW="$TESTROOT/fx-work"
+assert_fixture_dir "$FXW"
+mkdir -p "$FXW/lib" "$FXW/m" "$FXW/scripts/lib"
+: > "$FXW/lib/helper.sh"
+# The trace goes through stderr, because bash 3.2 has no BASH_XTRACEFD. fd 8 keeps the row's own stderr.
+TRACE_ON='PS4="+@T "; exec 8>&2 2> trace.out; set -x'
+TRACE_OFF='{ set +x; } 2>/dev/null; exec 2>&8 8>&-'
+# traced <setup> <call> <after>: run <call> with a prefixed trace and print "<trace lines>|<output of after>".
+traced() {
+  TR_CALL="$2" derive_run "$FXW" "$1"'
+    '"$TRACE_ON"'; eval "$TR_CALL"; '"$TRACE_OFF"'
+    printf "%s|" "$(grep -cE "^\++@T " trace.out)"; '"$3" 2>/dev/null
+}
+# grows <id> <what> <min lines at N> <growth from x100> <growth to x100> <result N> <result 2N> <want N> [want 2N]
+grows() {
+  local _id="$1" _what="$2" _min="$3" _from="$4" _lim="$5" _a="$6" _b="$7" _wa="$8" _wb="${9-$8}"
+  local _na="${_a%%|*}" _nb="${_b%%|*}"
+  if [[ "$_na" =~ ^[0-9]+$ && "$_nb" =~ ^[0-9]+$ && "${_a#*|}" == "$_wa" && "${_b#*|}" == "$_wb" ]] \
+    && (( _na >= _min && _nb * 100 >= _na * _from && _nb * 100 <= _na * _lim )); then
+    pass "$_id: $_what ($_na trace lines, $_nb at twice the size)"
+  else
+    fail "$_id: $_what: N='${_a:0:120}' 2N='${_b:0:120}' (want at least $_min lines, growth $_from to $_lim per 100, results '$_wa' and '$_wb')"
+  fi
+}
+
+# W1: N assignments and N lookups of the LAST one. With a fixed number of lookups a linear scan passes too.
+mk_vars() { # mk_vars <n>
+  local _i
+  assert_fixture_dir "$FXW"
+  for (( _i=1; _i<=$1; _i++ )); do printf 'V%03d="lib/helper.sh"\n' "$_i"; done > "$FXW/vars$1.sh"
+  for (( _i=1; _i<=$1; _i++ )); do printf 'bash "$V%03d"\n' "$1"; done >> "$FXW/vars$1.sh"
+}
+mk_vars 40; mk_vars 80
+vars_work() { traced '_affected_reset_edges' "_affected_file_edges vars$1.sh" 'printf "%s" "${_AC_EDGES[*]-}"'; }
+cases=$((cases + 1))
+grows W1 "variable lookups grow with the lookups, not with variables x lookups" 400 150 250 "$(vars_work 40)" "$(vars_work 80)" "^lib/helper.sh"
+
+# W2: N new files, then N replays of the last. The extraction is stubbed: this counts the memo's own work.
+for (( _i=1; _i<=120; _i++ )); do : > "$FXW/m/f$_i"; done
+memo_work() {
+  traced "_affected_reset_edges; _affected_file_edges_uncached() { _FE_BUF=(lib/helper.sh); }; MN=$1" \
+    'for (( i=1; i<=MN; i++ )); do _affected_file_edges "m/f$i"; done; for (( i=1; i<=MN; i++ )); do _affected_file_edges "m/f$MN"; done' \
+    'printf "%s/%s" "$(( ${#_FE_FILES[@]} == MN ))" "${_AC_EDGES[*]-}"'
+}
+cases=$((cases + 1))
+grows W2 "memo lookups grow with the lookups, not with files x lookups" 600 150 250 "$(memo_work 60)" "$(memo_work 120)" "1/^lib/helper.sh"
+
+# W3: the store does no per-probe work in bash.
+git -C "$FXW" init -q
+for _cf in scripts/test-all.sh scripts/lib/test-affected-paths.sh scripts/lib/test-relevance-paths.sh scripts/lib/test-affected-derive-cache.sh scripts/lib/affected-glob.sh; do
+  printf 'marker v1\n' > "$FXW/$_cf"
+done
+store_work() {
+  traced "source '$CACHELIB'; _adc_init; _AC_CLASS=edge:derived; _AC_EDGES=(^lib/helper.sh); _AC_SUITE_FILE=x.sh
+    for (( i=1; i<=$1; i++ )); do _ADC_REC_PROBES+=(\"e\"\$'\\t'\"1\"\$'\\t'\"p/\$i\"); done; SN=$1" \
+    '_adc_store lbl "abc$SN"' 'printf "%s" "$(grep -c "^probe" "$_ADC_DIR/abc$SN.rec")"'
+}
+store_work 1 >/dev/null 2>&1   # the once-per-process mkdir and prune happen at every size alike
+cases=$((cases + 1))
+grows W3 "storing a record costs the same at 100 and at 200 probes" 20 90 120 "$(store_work 100)" "$(store_work 200)" 100 200
+
+# W4/W5: a trace cannot see bytes scanned, so the append-only recording is asserted by what it leaves behind. A
+# dedupe string under ANY name drops the second entry, or turns the one replayed element into none or several.
+cases=$((cases + 1))
+_w4="$(derive_run "$FXW" '_ADC_REC=1; _ADC_REC_PROBES=(); _affected_probe e lib/first.sh; _affected_probe e lib/none.sh; _affected_probe e lib/none.sh; printf "%s" "${#_ADC_REC_PROBES[@]}"' 2>&1)"
+# The first path is there because a newline-bracketed string that starts out unset cannot match its own first entry.
+if [[ "$_w4" == "3" ]]; then pass "W4: probing one path twice records it twice (no dedupe while recording)"; else fail "W4: ${_w4:0:120} entries (want 3)"; fi
+cases=$((cases + 1))
+printf 'source lib/n1.sh\nsource lib/n2.sh\nsource lib/n3.sh\n' > "$FXW/misses.sh"
+# The replay itself probes the file (-f) once and mints no edge, so exactly one more element is the slice.
+_w5="$(derive_run "$FXW" '_ADC_REC=1; _ADC_REC_PROBES=(); _ADC_REC_READS=(); _affected_file_edges misses.sh; _ADC_REC_PROBES=(); _affected_file_edges misses.sh
+  printf "%s %s" "${#_ADC_REC_PROBES[@]}" "$(printf "%s\n" "${_ADC_REC_PROBES[@]}" | grep -cE "lib/n[123]\.sh$")"' 2>&1)"
+if [[ "${_w5%% *}" == "2" ]] && (( ${_w5##* } >= 3 )); then
+  pass "W5: replaying a memo entry appends its whole slice as one element (2 elements, ${_w5##* } probe lines)"
+else
+  fail "W5: elements/probe lines '${_w5:0:120}' (want 2 elements, at least 3 lines)"
+fi
+cases=$((cases + 1))
+_w6="$(cat "$RUNNER" "$CACHELIB" | grep -c '_ADC_REC_PSET' || true)"
+if [[ "$_w6" == "0" ]]; then pass "W6: the growing dedupe string _ADC_REC_PSET is gone from the runner and the cache lib"; else fail "W6: $_w6 line(s) still name _ADC_REC_PSET"; fi
+
+# ---- #13221: _affected_normpath equals the sed chain it replaced ------------------------------------------
+# Each row holds a literal expected value taken from the committed sed AND re-runs that sed, so neither an oracle that
+# drifts nor an oracle wired to the function under test can pass a fault. Three rows look wrong and are right: one sed
+# pass skips every second `..` of a run, and an empty segment is never removed. Selection depends on both.
+NP_ORACLE='old_np() { _OLD="$1"; _OLD="${_OLD#./}"; local _i
+  for _i in 1 2 3 4 5 6; do case "$_OLD" in
+    *../*|*/..) _OLD="$(printf "%s" "$_OLD" | command sed -e "s|^\./||" -e "s|/\./|/|g" -e "s|[^/][^/]*/\.\./||g" -e "s|[^/][^/]*/\.\.\$||")" ;;
+    *) break ;; esac; done; }'
+np_row() { # np_row <id> <input> <expected> [locale]
+  local _got
+  _got="$(NPI="$2" LC_ALL="${4:-C}" derive_run "$FXW" "$NP_ORACLE"'; _affected_normpath "$NPI"; old_np "$NPI"; printf "%s\n%s" "$_NP" "$_OLD"' 2>&1)"
+  if [[ "$_got" == "$3"$'\n'"$3" ]]; then
+    pass "$1: normpath $(printf '%q' "$2") -> $(printf '%q' "$3"), as sed did"
+  else
+    fail "$1: normpath $(printf '%q' "$2"): new/old $(printf '%q' "$_got") (want $(printf '%q' "$3") twice)"
+  fi
+}
+cases=$((cases + 1)); np_row N1 '../../x' 'x'
+cases=$((cases + 1)); np_row N2 '//../x' '//../x'
+cases=$((cases + 1)); np_row N3 'a/././b/../c' 'a/./c'
+cases=$((cases + 1)); np_row N4 'a/b/..' 'a/'
+cases=$((cases + 1)); np_row N5 'a//../b' 'a//../b'
+cases=$((cases + 1)); np_row N6 'a/b/c/../../../x' 'a/b/x'
+cases=$((cases + 1)); np_row N7 'a/b/c/d/e/f/g/h/../../../../../../../../x' 'a/b/c/d/e/f/x'
+cases=$((cases + 1)); np_row N8 'a/*/../b' 'a/b'
+cases=$((cases + 1)); np_row N9 'a/[ab]/../b' 'a/b'
+cases=$((cases + 1)); np_row N10 'a/b\c/../d' 'a/d'
+cases=$((cases + 1)); np_row N11 'a/m&n/../b' 'a/b'
+cases=$((cases + 1)); np_row N12 'a/b/c.sh' 'a/b/c.sh'
+cases=$((cases + 1)); np_row N15 '././a/../b' 'b'
+cases=$((cases + 1)); np_row N16 'a//..' 'a//..'
+if [[ -z "$_r3d_loc" ]]; then
+  skip_or_fail "N13" "a UTF-8 locale (C.UTF-8, en_US.UTF-8)"
+  skip_or_fail "N14" "a UTF-8 locale (C.UTF-8, en_US.UTF-8)"
+else
+  # sed's `[^/]` does not match an invalid byte in a UTF-8 locale, so the committed answer leaves the path alone.
+  cases=$((cases + 1)); np_row N13 $'a/\xff/../b' $'a/\xff/../b' "$_r3d_loc"
+  cases=$((cases + 1))
+  _n14="$(LC_ALL="$_r3d_loc" derive_run "$FXW" 'sed() { echo x >> sed.calls; command sed "$@"; }; : > sed.calls
+    _affected_normpath "a/b/../c"; a="$_NP $(wc -l < sed.calls | tr -d " ")"; _affected_normpath $'"'"'a/\xc3\xa9/../c'"'"'; printf "%s|%s %s" "$a" "$_NP" "$(( $(wc -l < sed.calls) > 0 ))"' 2>&1)"
+  if [[ "$_n14" == "a/c 0|a/c 1" ]]; then
+    pass "N14: an ASCII path forks no sed; a non-ASCII one still goes through it"
+  else
+    fail "N14: ascii|non-ascii as 'result sed-calls': '${_n14:0:120}' (want 'a/c 0|a/c 1')"
+  fi
+fi
+
+# ---- #13221: an index slot never changes a lookup's result --------------------------------------------------
+# I1: a slot inherited from the environment is cleared before anything reads it. Both names are REFERENCED and never
+# filled, because a fill would overwrite the bad value: $NAME is not assigned in the file, and the file is not in the
+# memo yet. The value runs a command if it is ever used as an array index. NOSLOT is the row's precondition: the bad
+# values must be there BEFORE the span loads, or the row would prove nothing.
+cases=$((cases + 1))
+printf 'bash "$NAME/x.sh"\nbash "lib/helper.sh"\n' > "$FXW/slot.sh"
+rm -f "$FXW/PWN"
+_i1="$( export _vx_NAME='a[$(touch PWN)]' _fx_slot_sh='a[$(touch PWN)]'
+  cd "$FXW" && set -uo pipefail && _PRINT_AFFECTED=0 && source "$REPO_ROOT/scripts/lib/affected-glob.sh"
+  [[ "${_vx_NAME-}" == 'a['* && "${_fx_slot_sh-}" == 'a['* ]] || { echo NOSLOT; exit 0; }
+  eval "$(cat "$DERIVE_SRC")"
+  _affected_reset_edges; _affected_file_edges slot.sh
+  printf '%s ' "${_AC_EDGES[*]-}"; if [[ -e PWN ]]; then echo PWNED; else echo CLEAN; fi 2>&1 )"
+if [[ "$_i1" == "^lib/helper.sh CLEAN" ]]; then
+  pass "I1: index slots inherited from the environment are cleared at load (no command runs, edges unchanged)"
+else
+  fail "I1: '${_i1:0:200}' (want '^lib/helper.sh CLEAN')"
+fi
+# I2: a name assigned twice resolves to its FIRST value, as the scan did.
+cases=$((cases + 1))
+: > "$FXW/lib/second.sh"
+printf 'X="lib/helper.sh"\nX="lib/second.sh"\nbash "$X"\n' > "$FXW/twice.sh"
+_i2="$(derive_run "$FXW" '_affected_reset_edges; _affected_file_edges twice.sh; printf "%s" "${_AC_EDGES[*]-}"' 2>&1)"
+if [[ "$_i2" == "^lib/helper.sh" ]]; then pass "I2: a name assigned twice keeps its first value"; else fail "I2: '${_i2:0:200}'"; fi
+# I3: two paths that turn into ONE memo key keep their own edges, fresh and replayed.
+cases=$((cases + 1))
+printf 'source lib/helper.sh\n' > "$FXW/a-b.sh"
+printf 'source lib/second.sh\n' > "$FXW/a_b.sh"
+_i3="$(derive_run "$FXW" 'for f in a-b.sh a_b.sh a-b.sh a_b.sh; do _affected_reset_edges; _affected_file_edges "$f"; printf "%s;" "${_AC_EDGES[*]-}"; done; printf "%s" "${#_FE_FILES[@]}"' 2>&1)"
+if [[ "$_i3" == "^lib/helper.sh;^lib/second.sh;^lib/helper.sh;^lib/second.sh;2" ]]; then
+  pass "I3: a-b.sh and a_b.sh share a memo key and keep their own edges"
+else
+  fail "I3: '${_i3:0:200}'"
+fi
+# I7: every byte of a path that cannot be in a variable name becomes `_` in the memo key: an App Router directory works,
+# fresh and replayed. The key goes into an `eval`, so a character left in it would break the lookup or run.
+cases=$((cases + 1))
+mkdir -p "$FXW/app/[id]"
+printf 'source lib/helper.sh\n' > "$FXW/app/[id]/r+x @1.sh"
+_i7="$(derive_run "$FXW" 'for _ in 1 2; do _affected_reset_edges; _affected_file_edges "app/[id]/r+x @1.sh"; printf "%s;" "${_AC_EDGES[*]-}"; done; printf "%s" "${#_FE_FILES[@]}"' 2>&1)"
+if [[ "$_i7" == "^lib/helper.sh;^lib/helper.sh;1" ]]; then pass "I7: a path with [ ] + @ and a space is memoised under a safe key"; else fail "I7: '${_i7:0:200}'"; fi
+# I4: a non-ASCII name cannot be an identifier, so the index must skip it. Whether `[A-Za-z_]` matches an accented
+# letter depends on the locale, so the row looks for one where it does. The end marker shows errexit did not fire.
+_i4_loc=""
+for _l in en_US.UTF-8 en_US.utf8 fr_FR.UTF-8 C.UTF-8; do
+  if LC_ALL=$_l bash -c '[[ "$1=" =~ ^[A-Za-z_]= ]]' _ $'\xc3\xa9' 2>/dev/null && [[ "$(printf '\303\251="x"\n' | LC_ALL=$_l grep -cE '^[A-Za-z_][A-Za-z0-9_]*=')" == "1" ]]; then _i4_loc="$_l"; break; fi
+done
+if [[ -z "$_i4_loc" ]]; then
+  skip_or_fail "I4" "a locale where [A-Za-z_] matches an accented letter (en_US.UTF-8)"
+else
+  cases=$((cases + 1))
+  printf '\303\251="lib/second.sh"\nX="lib/helper.sh"\nbash "$X"\n' > "$FXW/accent.sh"
+  _i4="$(LC_ALL=$_i4_loc derive_run "$FXW" 'set -euo pipefail; _affected_reset_edges; _affected_file_edges accent.sh; printf "%s END" "${_AC_EDGES[*]-}"' 2>&1)"
+  if [[ "$_i4" == "^lib/helper.sh END" ]]; then pass "I4: a non-ASCII variable name is skipped, not fatal ($_i4_loc)"; else fail "I4($_i4_loc): '${_i4:0:200}'"; fi
+fi
+# I6: the skipped name comes LAST in the file, so the index meets it first and must still go on to the others.
+if [[ -z "$_i4_loc" ]]; then
+  skip_or_fail "I6" "a locale where [A-Za-z_] matches an accented letter (en_US.UTF-8)"
+else
+  cases=$((cases + 1))
+  printf 'X="lib/helper.sh"\n\303\251="lib/second.sh"\nbash "$X"\n' > "$FXW/accent-last.sh"
+  _i6="$(LC_ALL=$_i4_loc derive_run "$FXW" 'set -euo pipefail; _affected_reset_edges; _affected_file_edges accent-last.sh; printf "%s END" "${_AC_EDGES[*]-}"' 2>&1)"
+  if [[ "$_i6" == "^lib/helper.sh END" ]]; then pass "I6: a non-ASCII name does not stop the names before it from being indexed"; else fail "I6($_i4_loc): '${_i6:0:200}'"; fi
+fi
+# I5 (must-PASS): all names different, and a file with no variables, resolve as before under errexit.
+cases=$((cases + 1))
+printf 'A1="lib/helper.sh"\nB1="lib/second.sh"\nbash "$B1"\nbash "$A1"\n' > "$FXW/distinct.sh"
+_i5="$(derive_run "$FXW" 'set -euo pipefail; for f in distinct.sh misses.sh a-b.sh; do _affected_reset_edges; _affected_file_edges "$f"; printf "%s;" "${_AC_EDGES[*]-}"; done; printf END' 2>&1)"
+if [[ "$_i5" == "^lib/second.sh ^lib/helper.sh;;^lib/helper.sh;END" ]]; then pass "I5: distinct names, and files without variables, resolve under errexit"; else fail "I5: '${_i5:0:200}'"; fi
+
+# ---- #13221: the assignment fast path reads a line exactly as the two regexes do ---------------------------------
+# The regexes stay in the function as the definition, so the oracle is the SAME function with the fast path switched off. Both
+# sides print the variable map where it is complete. The expected map is also written out, so a fault in both cannot pass,
+# except for the two lines with an invalid byte: how a C locale reads one depends on the host.
+cases=$((cases + 1))
+printf '%s\n' 'A="x" y "z" t' 'B=plain rest' 'C=' 'D="open' 'E=a"b' "F='q'" $'\t G="tab"' 'export H="exp"' 'declare -r I="dec"' \
+  'J="k=v=w"' 'K=v"w"' 'L=""' 'M=1 N="2"' "O=a'b" $'Q="a\xffb"' $'S=a\xffb' > "$FXW/assign.sh"
+_asg_fast='case "$_vl" in *[![:ascii:]]*) _an=" " ;; esac'
+_asg_n="$(grep -cF "$_asg_fast" "$DERIVE_SRC" || true)/$(grep -c '^  # Index the map for _affected_resolve_vars' "$DERIVE_SRC" || true)"
+asg_map() { # asg_map <locale> <fast|regex>
+  local _src="$FXW/assign-src.$2"
+  awk -v off="$2" -v fast="$_asg_fast" '
+    /^  # Index the map for _affected_resolve_vars/ {print "  for (( _k=0; _k<${#_vn[@]}; _k++ )); do printf \"%s=%s;\" \"${_vn[$_k]}\" \"${_vv[$_k]}\"; done; return 0"}
+    off == "regex" && index($0, fast) {print "    _an=\" \""; next}
+    {print}' "$DERIVE_SRC" > "$_src"
+  LC_ALL="$1" derive_run "$FXW" 'grep() { command grep -a "$@"; }; eval "$(cat "assign-src.'"$2"'")"; _affected_file_edges_uncached assign.sh' 2>&1
+}
+_asg_want='A=x" y "z;B=plain;E=a;G=tab;H=exp;I=dec;J=k=v=w;K=v;L=;M=1;O=a;'
+_asg_c="$(asg_map C fast)"; _asg_cr="$(asg_map C regex)"
+if [[ "$_asg_n" == "1/1" && "$_asg_c" == "$_asg_cr" && "$_asg_c" == "$_asg_want"* ]]; then
+  pass "P1: the assignment fast path and the regexes build one map"
+else
+  fail "P1: anchors $_asg_n, fast $(printf '%q' "$_asg_c") regex $(printf '%q' "$_asg_cr")"
+fi
+# In a UTF-8 locale `.` refuses an invalid byte, so such a line belongs to the regexes. GNU grep drops the line there, a grep
+# that does not look for binary text passes it on; asg_map reads with `-a` so the line reaches the loop.
+if [[ -z "$_r3d_loc" ]]; then
+  skip_or_fail "P2" "a UTF-8 locale (C.UTF-8, en_US.UTF-8)"
+else
+  cases=$((cases + 1))
+  _asg_u="$(asg_map "$_r3d_loc" fast)"; _asg_ur="$(asg_map "$_r3d_loc" regex)"
+  if [[ "$_asg_u" == "$_asg_ur" && "$_asg_u" == "$_asg_want"* && "$_asg_u" != *Q=* ]]; then
+    pass "P2: with an invalid byte in a UTF-8 locale the regexes still decide"
+  else
+    fail "P2: fast $(printf '%q' "$_asg_u") regex $(printf '%q' "$_asg_ur")"
+  fi
+fi
+# P3: the fast path is really taken. A file of plain lines runs neither regex; one `export` line runs one.
+cases=$((cases + 1))
+printf 'A="x"\nB=y\n' > "$FXW/plain.sh"
+printf 'A="x"\nexport B="y"\n' > "$FXW/exported.sh"
+_p3="$(derive_run "$FXW" 'for f in plain.sh exported.sh; do
+    '"$TRACE_ON"'; _affected_file_edges_uncached "$f"; '"$TRACE_OFF"'
+    printf "%s;" "$(grep -c "=~ .*declare" trace.out)"; done' 2>/dev/null)"
+if [[ "$_p3" == "0;1;" ]]; then pass "P3: plain assignment lines never reach the regexes"; else fail "P3: regex matches '${_p3:0:160}' (want '0;1;')"; fi
+
+# P4: an unquoted value ends at a tab as it does at a space.
+cases=$((cases + 1))
+printf 'B=lib\tz\nbash "$B/helper.sh"\n' > "$FXW/tabval.sh"
+_p4="$(derive_run "$FXW" '_affected_reset_edges; _affected_file_edges tabval.sh; printf "%s" "${_AC_EDGES[*]-}"' 2>&1)"
+if [[ "$_p4" == "^lib/helper.sh" ]]; then pass "P4: a tab ends an unquoted value"; else fail "P4: '${_p4:0:200}'"; fi
+# P5: a file extracted before recording was on has no probe slice, so a later consumer that records must refuse to store.
+cases=$((cases + 1))
+_p5='_ADC_REC_BAD=0 _ADC_REC_PROBES=() _ADC_REC_READS=() _ADC_REC_RSET=$'"'\\n'"'; _ADC_REC=$1; _affected_file_edges slice.sh; _ADC_REC=1; _affected_reset_edges; _affected_file_edges slice.sh; printf "%s" "$_ADC_REC_BAD"'
+printf 'source lib/helper.sh\n' > "$FXW/slice.sh"
+_p5a="$(derive_run "$FXW" "set -- 0; $_p5" 2>&1)"; _p5b="$(derive_run "$FXW" "set -- 1; $_p5" 2>&1)"
+if [[ "$_p5a$_p5b" == "10" ]]; then pass "P5: a memo entry made without recording marks the record that reuses it"; else fail "P5: without recording '${_p5a:0:120}' (want 1), with it '${_p5b:0:120}' (want 0)"; fi
+
+# ---- #13221: a cheap string test in front of a pattern never refuses what the pattern would match ------------------
+# _affected_edge_token asks for a literal before it tries a pattern. One row per spelling behind each such test, driven on
+# the token itself with the file's directory set to `s`, and the expected edge written out: a test that became narrower
+# than its pattern leaves that spelling without its edge.
+mkdir -p "$FXW/s" "$FXW/pkg"
+: > "$FXW/s/h.sh"; : > "$FXW/pkg/mod.py"
+tok_row() { # tok_row <id> <token> <expected edges>
+  local _got
+  _got="$(TK="$2" derive_run "$FXW" 'f() { local _fdir=s; _FE_BUF=(); _affected_edge_token "$TK"; printf "%s" "${_FE_BUF[*]-}"; }; f' 2>&1)"
+  if [[ "$_got" == "$3" ]]; then pass "$1: $2 -> $3"; else fail "$1: $2: got '${_got:0:160}' (want '$3')"; fi
+}
+cases=$((cases + 1)); tok_row K1 '$(dirname "$0")/h.sh' s/h.sh
+cases=$((cases + 1)); tok_row K2 '$(dirname "${BASH_SOURCE[0]}")/h.sh' s/h.sh
+cases=$((cases + 1)); tok_row K3 'lib" || D="/helper.sh' lib/helper.sh
+cases=$((cases + 1)); tok_row K4 '$(cd "$(dirname "$0")/.." && pwd)/lib/helper.sh' lib/helper.sh
+cases=$((cases + 1)); tok_row K5 '$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)/lib/helper.sh' lib/helper.sh
+cases=$((cases + 1)); tok_row K6 '$(cd "lib" && pwd)/helper.sh' lib/helper.sh
+cases=$((cases + 1)); tok_row K7 '$(cd "$UNKNOWN" && pwd)/h.sh' s/h.sh
+cases=$((cases + 1)); tok_row K8 '$(cd "$UNKNOWN" && pwd -P)/h.sh' s/h.sh
+cases=$((cases + 1)); tok_row K17 '$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/h.sh' s/h.sh
+cases=$((cases + 1)); tok_row K9 '$HERE/h.sh' s/h.sh
+cases=$((cases + 1)); tok_row K10 '${HERE}/h.sh' s/h.sh
+cases=$((cases + 1)); tok_row K11 '$SCRIPT_DIR/h.sh' s/h.sh
+cases=$((cases + 1)); tok_row K12 '${SCRIPT_DIR}/h.sh' s/h.sh
+cases=$((cases + 1)); tok_row K13 '$REPO_ROOT/lib/helper.sh' lib/helper.sh
+cases=$((cases + 1)); tok_row K14 '${REPO_ROOT}/lib/helper.sh' lib/helper.sh
+cases=$((cases + 1)); tok_row K15 '$ROOT_DIR/lib/helper.sh' lib/helper.sh
+cases=$((cases + 1)); tok_row K16 'pkg.mod' pkg/mod.py
+
 # ---- the bench: compare logic and dispatch ----------------------------------------------------------
 # A stream is N AFFECTED_SELECTED rows (label, bit, class, edges) and a summary whose of= is N.
 mk_stream() { # mk_stream <out> <n> [extra-label]
@@ -400,6 +691,23 @@ cases=$((cases + 1))
 mk_runner "$B/run.ci" "$B/sel.base" "$B/enum.base" '[[ -z "${CI:-}${SOLEUR_TEST_FORCE_ALL:-}" ]] || { echo "AFFECTED_SELECTED	poisoned	1	always_on	"; exit 0; }'
 _o="$( cd "$REPO_ROOT" && CI=1 SOLEUR_TEST_FORCE_ALL=1 bash "$BENCH" --base-runner "$B/run.base" --head-runner "$B/run.ci" --probe README.md --runs 1 2>&1 )"; _rc=$?
 if [[ "$_rc" == "0" ]]; then pass "R7n: the child runs without CI or SOLEUR_TEST_FORCE_ALL even when the bench shell has them (rc 0)"; else fail "R7n: rc=$_rc ${_o:0:300}"; fi
+
+# A runner named by path runs in the live worktree, so its records would land in the cache the next local run trusts.
+cases=$((cases + 1))
+mk_runner "$B/run.adc" "$B/sel.base" "$B/enum.base" '[[ "${SOLEUR_AFFECTED_DERIVE_CACHE:-}" == 0 ]] || { echo "AFFECTED_SELECTED	poisoned	1	always_on	"; exit 0; }'
+_o="$( cd "$REPO_ROOT" && env -u SOLEUR_AFFECTED_DERIVE_CACHE bash "$BENCH" --base-runner "$B/run.base" --head-runner "$B/run.adc" --probe README.md --runs 1 2>&1 )"; _rc=$?
+if [[ "$_rc" == "0" ]]; then pass "R7w: a runner named by path runs with the derive cache off (rc 0)"; else fail "R7w: rc=$_rc ${_o:0:300}"; fi
+
+# R7x: one side given by path is enough. The usual command names only the base, and a full run of that would start the real
+# runner, so the one line that decides is taken from the bench and evaluated for each case.
+cases=$((cases + 1))
+_sw="$(grep -E '^if \[\[ .*SOLEUR_AFFECTED_DERIVE_CACHE=0' "$BENCH")"
+_r7x=""
+for _bh in "b|" "|h" "b|h" "|"; do
+  # shellcheck disable=SC2034 # both are read by the line under eval
+  _r7x="$_r7x$( unset SOLEUR_AFFECTED_DERIVE_CACHE; BASE_RUNNER="${_bh%|*}"; HEAD_RUNNER="${_bh#*|}"; eval "$_sw"; printf '%s,' "${SOLEUR_AFFECTED_DERIVE_CACHE-on}" )"
+done
+if [[ "$_r7x" == "0,0,0,on," ]]; then pass "R7x: the derive cache is off when either side is given by path, and on when neither is"; else fail "R7x: base, head, both, neither = $_r7x (want 0,0,0,on,)"; fi
 
 cases=$((cases + 1))
 mk_runner "$B/run.crash" "$B/sel.base" "$B/enum.base" 'case "$*" in *--print-selection*) exit 7 ;; esac'
@@ -1431,7 +1739,7 @@ if (( PASS + FAIL != cases )); then
   echo "[FATAL] verdict mismatch: PASS($PASS)+FAIL($FAIL) != cases($cases) — a row was skipped" >&2
   exit 2
 fi
-MIN_CASES=117
+MIN_CASES=192
 if (( cases + SKIPPED < MIN_CASES )); then
   echo "[FATAL] only $cases cases ran (+$SKIPPED skipped) — below the $MIN_CASES floor" >&2
   exit 2

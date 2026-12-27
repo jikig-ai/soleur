@@ -20,13 +20,16 @@
 import { z, type ZodError } from "zod";
 import { CREDENTIAL_SCHEMES } from "@/lib/auth-scheme";
 import { reportSilentFallback } from "@/lib/client-observability";
-import { APPROVAL_WIRE_DECIDE_OUTCOMES, APPROVAL_WIRE_STATUSES } from "@/lib/approval-wire";
+import { APPROVAL_SHA256_HEX_RE, APPROVAL_WIRE_DECIDE_OUTCOMES, APPROVAL_WIRE_STATUSES, APPROVAL_WIRE_VEND_TOOL } from "@/lib/approval-wire";
+import { REQUESTER_LABEL_MAX_LENGTH } from "@/lib/approval-copy";
 import {
   type WSMessage,
   WORKFLOW_END_STATUSES,
   SUBAGENT_COMPLETE_STATUSES,
   INTERACTIVE_PROMPT_KINDS,
   CONTEXT_RESET_REASONS,
+  WORKSPACE_STORAGE_NOTICE_VARIANTS,
+  OPENCODE_REFUSAL_ERROR_CODES,
 } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
@@ -266,6 +269,8 @@ const approvalDecideSchema = z.strictObject({
   type: z.literal("approval_decide"),
   approvalId: z.uuid(),
   decision: z.enum(["approve", "deny"]),
+  // #11637 PR-3a: the vend card echoes the row's action_sha256 on approve (mig 198 refuses a vend approve without it).
+  shownActionSha256: z.string().regex(APPROVAL_SHA256_HEX_RE).optional(),
 });
 // `abort_turn` (feat-abort-conversation-web PR1, plan §1.2): user-initiated
 // Stop. `userId` is intentionally NOT a wire field — strictObject + the
@@ -402,6 +407,61 @@ const autonomousPostureSchema = z.strictObject({
   autonomous: z.boolean(),
 });
 // #4672 — durable approval request card and status (server→client). Not a buffered family: no `seq`.
+const approvalViewSpansSchema = z.array(z.strictObject({ text: z.string(), code: z.boolean() }));
+// #11637 PR-3a: the credential vend card's structured view (mirror of `VendView`, server/approval/render.ts).
+const approvalCardVendBodySchema = z.strictObject({
+  endpoint: z.enum(["pull-request", "issue-comment"]),
+  entries: z
+    .array(
+      z.discriminatedUnion("kind", [
+        z.strictObject({ kind: z.literal("line"), label: z.string(), text: z.string(), helper: z.string().nullable() }),
+        z.strictObject({ kind: z.literal("box"), label: z.string(), text: z.string(), helper: z.string() }),
+        z.strictObject({ kind: z.literal("note"), label: z.string(), text: z.string() }),
+      ]),
+    )
+    .min(1),
+});
+const approvalCardVendViewSchema = z.strictObject({
+  kind: z.enum(["git-push", "rest"]),
+  what: z.enum(["push", "request"]),
+  title: approvalViewSpansSchema,
+  subLine: z.string(),
+  warnings: z.array(
+    z.strictObject({
+      kind: z.enum(["force-push", "branch-delete"]),
+      title: approvalViewSpansSchema,
+      body: approvalViewSpansSchema,
+      note: z.string().nullable(),
+    }),
+  ),
+  changes: z.array(
+    z.strictObject({
+      chip: z.string(),
+      forcePush: z.boolean(),
+      branch: z.string(),
+      ref: z.string(),
+      old: z.string(),
+      new: z.string(),
+      oldNone: z.boolean(),
+      newNone: z.boolean(),
+    }),
+  ),
+  changesLabel: z.string().nullable(),
+  changesHelper: z.string().nullable(),
+  rows: z.array(
+    z.strictObject({
+      label: z.string(),
+      helper: z.string().nullable(),
+      lines: z.array(z.string()),
+      inline: z.boolean(),
+      methodChip: z.string().nullable(),
+      notes: z.array(z.string()),
+    }),
+  ),
+  targets: z.array(z.string()),
+  // Optional on purpose (#13872, CTO T12): requiring it for `rest` would drop the whole frame; the card hides Approve instead.
+  body: approvalCardVendBodySchema.optional(),
+});
 const approvalCardViewSchema = z.strictObject({
   tool: z.string(),
   title: z.string(),
@@ -415,18 +475,28 @@ const approvalCardViewSchema = z.strictObject({
   approveLabel: z.literal("Approve"),
   denyLabel: z.literal("Deny"),
   danger: z.boolean(),
+  vend: approvalCardVendViewSchema.optional(),
 });
 const approvalRequestSchema = z.strictObject({
   type: z.literal("approval_request"),
   approvalId: z.uuid(),
   conversationId: z.string(),
   toolName: z.string(),
-  view: approvalCardViewSchema,
+  view: approvalCardViewSchema.nullable(),
   status: z.enum(["pending", "approved"]),
   expiresAt: z.string(),
   requestCount: z.number().int().nonnegative(),
   viewerRole: z.enum(["owner", "member"]),
   agentWaiting: z.boolean().optional(),
+  // The longest label the server sends: 320 = 64 (local part) + "@" + 255 (domain). Shared with the labeler.
+  requester: z.string().min(1).max(REQUESTER_LABEL_MAX_LENGTH).optional(),
+  // #11637 PR-3a (CTO F15): the credential vend row's action_sha256, which the vend card echoes on approve.
+  actionSha256: z.string().regex(APPROVAL_SHA256_HEX_RE).optional(),
+}).superRefine((f, ctx) => {
+  // Present exactly for the vend name: a vend card without it could not approve, a tool-call card never sends one.
+  if ((f.toolName === APPROVAL_WIRE_VEND_TOOL) !== (f.actionSha256 !== undefined)) {
+    ctx.addIssue({ code: "custom", path: ["actionSha256"], message: "actionSha256 is carried exactly by a credential vend card" });
+  }
 });
 const approvalStatusSchema = z.strictObject({
   type: z.literal("approval_status"),
@@ -490,6 +560,15 @@ const usageUpdateSchema = z.strictObject({
   // Tighten to required in a follow-up after the old build ages out.
   cacheReadInputTokens: z.number().optional(),
   cacheCreationInputTokens: z.number().optional(),
+  // Stage-2 PR C (W19/W20): additive OpenCode versioned usage provenance fields.
+  usageSchemaVersion: z.literal("opencode.usage.v1").optional(),
+  costProvenance: z.enum(["reported", "estimated", "unavailable"]).optional(),
+  tokensProvenance: z.enum(["reported", "estimated", "unavailable"]).optional(),
+  upstreamAttempts: z.literal(1).optional(),
+  attemptId: z.string().min(1).max(128).optional(),
+  reservationId: z.uuid().optional(),
+  usageEventId: z.uuid().optional(),
+  projectionSchemaVersion: z.string().min(1).max(64).optional(),
   seq: replaySeqSchema,
 });
 const fanoutTruncatedSchema = z.strictObject({
@@ -507,6 +586,13 @@ const contextResetSchema = z.strictObject({
   type: z.literal("context_reset"),
   reason: z.enum(CONTEXT_RESET_REASONS),
   conversationId: z.string(),
+});
+// #13891 (keyward B-3, CTO V7) — workspace storage state frame. `variant` is nullable on purpose: `null` is the
+// explicit "no card" state the server re-sends on every session start. Not an ADR-025 notice (no `reason`).
+const workspaceStorageNoticeSchema = z.strictObject({
+  type: z.literal("workspace_storage_notice"),
+  variant: z.enum(WORKSPACE_STORAGE_NOTICE_VARIANTS).nullable(),
+  conversationId: conversationIdSchema,
 });
 const upgradePendingSchema = z.strictObject({ type: z.literal("upgrade_pending") });
 // #8739 — Concierge `edit_c4_diagram` save notice: the open C4 workspace
@@ -567,6 +653,8 @@ const errorSchema = z.strictObject({
       // #11599 — authentication mode unresolved (deterministic) / unavailable (transient); not credential-blocked.
       "auth_mode_unresolved",
       "auth_mode_unavailable",
+      "agent_sessions_paused",
+      ...OPENCODE_REFUSAL_ERROR_CODES,
     ])
     .optional(),
   gateId: z.string().optional(),
@@ -713,6 +801,7 @@ const flatTypeSchema = z.discriminatedUnion("type", [
   usageUpdateSchema,
   fanoutTruncatedSchema,
   contextResetSchema,
+  workspaceStorageNoticeSchema,
   upgradePendingSchema,
   c4DiagramSavedSchema,
   errorSchema,
@@ -804,7 +893,11 @@ export function wsMessageTypeLiterals(): ReadonlySet<string> {
 // Bidirectional drift guard — every `WSMessage` variant must be covered by
 // the schema, and every schema-inferred variant must appear in `WSMessage`.
 // The two `_check` consts assert structural equivalence in both directions:
-// either side gaining/losing a field on any variant fails compilation here.
+// either side gaining/losing a REQUIRED field on any variant fails compilation
+// here. An OPTIONAL field that only one side has stays assignable and is not
+// caught. When only `WSMessage` has it, the strict client schema drops the whole
+// frame, so no server may send one (`agentWaitUnknown` and
+// `expiredAfterApproval` on `approval_status` are set in the browser only).
 // ---------------------------------------------------------------------------
 
 type SchemaInferred = z.infer<typeof wsMessageSchema>;

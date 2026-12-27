@@ -20,7 +20,10 @@ generated artifact that lands on every sibling PR.
 
 AGGREGATION + FLOOR (#9232)
 ---------------------------
-Weights aggregate across the last N green main runs by MEDIAN per label — a
+Weights aggregate across up to N most recent artifact-bearing green runs of
+the --event-resolved population (scanning up to max(4*N, 20) candidates to
+skip docs-only runs; merge_group for the ci.yml matrices, main-branch runs
+for infra) by MEDIAN per label — a
 sustained drift moves a weight; a one-run spike does not. A registered label
 absent from every timing input is still tabled, at the floor weight
 (median of the group's measured labels, else DEFAULT_SUITE_MS), marked
@@ -48,7 +51,10 @@ table takes ONLY the parity delta the committed keys==keys lint requires:
 rows for labels that left the manifest drop, and each newly-tabled label
 merges in label-sorted as `label<TAB>floor_ms<TAB>floor`; every retained row
 passes through byte-identical — incremental mode stamps no estimates and
-recomputes no measurements. A pinned incumbent leg outside 1..n refuses —
+recomputes no measurements. Both tables keep their `# generated-at=` line byte
+for byte: an incremental run measures nothing, so the last measured stamp is
+the honest one, and a stamp every suite-adding PR rewrites is a merge conflict
+in both tables. A pinned incumbent leg outside 1..n refuses —
 committing it would exit-2 the runner at parse. An empty incumbent falls back
 to full floor assignment with a WARN (the first-ever manifest). The full
 `--runs N --write` pass remains the balance-correction path and the only
@@ -68,12 +74,24 @@ want_scripts_heavy) and a wrong-group row would fail the ⊆ lint while
 consuming leg weight for nothing. Source precedence: `--durations` >
 `--timings-dir` (repeatable — one run per dir) > gh (`--run`/`--runs`).
 
+RUN MODE (#14252, ADR-240 amd.)
+-------------------------------
+test-all.sh stamps its effective worker width as `jobs=<N>` on each file's
+`__run_boundary_start__` row (unstamped = legacy serial). Every window-loading
+mode prints `RUN_MODE <group> jobs=<widths> source=<workflow|timings-dir>
+files=<n>` (stderr; stdout under --drift-report), and `--write` /
+`--durations-out` refuse a window holding any file not effectively jobs=1 —
+shard prices stay serial. `--workflow main-health-monitor.yml` fetches the
+serial source (qualifying_runs: green scripts legs + complete artifacts; the
+whole-run conclusion is ignored).
+
 USAGE
 -----
-    python3 scripts/regenerate-shard-manifest.py --runs 5 --write   # median over last 5 green runs
+    python3 scripts/regenerate-shard-manifest.py --runs 5 --write   # median over up to 5 artifact-bearing green runs
     python3 scripts/regenerate-shard-manifest.py --run 35840517639 --write   # single-run override
     python3 scripts/regenerate-shard-manifest.py --timings-dir /tmp/timings --write
     python3 scripts/regenerate-shard-manifest.py --group heavy --runs 5 --write
+    python3 scripts/regenerate-shard-manifest.py --workflow main-health-monitor.yml --runs 5 --write   # serial source
     python3 scripts/regenerate-shard-manifest.py --group infra --run 36060795570 --write
     python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed
     python3 scripts/regenerate-shard-manifest.py --durations scripts/suite-durations.tsv \\
@@ -94,6 +112,7 @@ import io
 import json
 import os
 import re
+import shlex
 import string
 import subprocess
 import sys
@@ -104,6 +123,7 @@ from datetime import datetime, timezone
 REPO = "jikig-ai/soleur"
 CI_YML = os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "ci.yml")
 INFRA_YML = os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "infra-validation.yml")
+MONITOR_YML = os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "main-health-monitor.yml")
 MANIFEST = os.path.join(os.path.dirname(__file__), "suite-shard-legs.tsv")
 MANIFEST_HEAVY = os.path.join(os.path.dirname(__file__), "suite-shard-legs-heavy.tsv")
 MANIFEST_INFRA = os.path.join(os.path.dirname(__file__), "..", "apps", "web-platform", "infra", "suite-shard-legs.tsv")
@@ -116,6 +136,26 @@ EPSILON_FRACTION = 0.05  # of mean leg load
 # this constant when nothing measured at all (the all-floor degrade).
 DEFAULT_SUITE_MS = 60000
 ARTIFACTS_PER_PAGE = 100
+DEFAULT_RUNS = 5
+OVERFETCH_MULTIPLIER = 4
+OVERFETCH_MIN_CANDIDATES = 20
+JOBS_PER_PAGE = 100
+
+# Run-mode provenance (#14252, ADR-240 amd.). scripts/test-all.sh stamps the
+# EFFECTIVE worker width as `jobs=<N>` on the `__run_boundary_start__` row.
+# Shard prices stay serial: a W>1 window inflates the total past the drift
+# gate's DRIFT_TOTAL_PCT (+18.2% measured at W=2 in #14131), so every
+# price-WRITING path refuses a window holding any file that is not effectively
+# jobs=1 (stamped 1, or unstamped legacy — no workflow set SOLEUR_TEST_JOBS
+# before the stamp existed). A malformed stamp (empty, non-integer, 0) is not
+# serial: fail closed. --drift-report reads such windows and only annotates
+# RUN_MODE. Once ci.yml's legs run W>1, main-health-monitor.yml (serial, same
+# 12 + 3 legs) is the price source, selected by qualifying_runs().
+MONITOR_WORKFLOW = "main-health-monitor.yml"
+WORKFLOW_ALLOWLIST = ("ci.yml", MONITOR_WORKFLOW)
+NON_SERIAL_PREFIX = "refusing to price from a non-serial window:"
+SHARDING_RUNBOOK = ("knowledge-base/engineering/operations/runbooks/"
+                    "ci-test-scripts-sharding.md")
 
 # Committed-weight drift gate (#11662, G1): a --write to the group's committed
 # durations table refuses when measured weight drifts past these thresholds vs
@@ -127,22 +167,34 @@ DRIFT_SUITE_FACTOR = 1.5
 DRIFT_ABS_MS = 10000
 DRIFT_TOTAL_PCT = 0.10
 GROWTH_ACK_PREFIX = "# growth-acked="
+GENERATED_AT_PREFIX = "# generated-at="
+
+# PRICE_DRIFT_ROW bound (#12016): a committed src=measured price flags when its
+# fresh cross-run median diverges >= 4x in either direction AND by >= 120 s,
+# timed in >= 3 sampled runs. Sized so the two known-stale rows (43x/109x)
+# flag while the audit's ordinary drift band (+12%..+190%, max 2.9x) stays
+# silent; the sample floor suppresses one-run contention spikes.
+PRICE_DRIFT_RATIO = 4.0
+PRICE_DRIFT_ABS_MS = 120000
+PRICE_DRIFT_MIN_TIMED = 3
 
 # Artifact name patterns, one per group and mutually exclusive: the heavy job's
 # artifacts carry a `-heavy-` infix the light pattern cannot match, and vice versa.
-LIGHT_ARTIFACT = re.compile(r"^suite-timings-scripts-\d+$")
-HEAVY_ARTIFACT = re.compile(r"^suite-timings-scripts-heavy-\d+$")
-INFRA_ARTIFACT = re.compile(r"^suite-timings-infra-\d+$")
+# ASCII `[0-9]` (a str pattern's `\d` matches any Unicode digit) and `\Z`
+# (`$` also matches before a trailing newline) — the names fail closed.
+LIGHT_ARTIFACT = re.compile(r"^suite-timings-scripts-[0-9]+\Z")
+HEAVY_ARTIFACT = re.compile(r"^suite-timings-scripts-heavy-[0-9]+\Z")
+INFRA_ARTIFACT = re.compile(r"^suite-timings-infra-[0-9]+\Z")
 # Union of every group's artifact-name family — used only to recognise "this
 # dir IS a CI-artifact layout" (vs a local dir of arbitrary names like leg1/),
 # so a foreign group's artifact can never launder into a group's sample via
 # the arbitrary-name fallback in fetch_timings_from_dir.
 # scripts/watch-shard-balance-11564.sh mirrors the scripts|scripts-heavy half
 # of this predicate (ARTIFACT_NAME_RE) for its artifact-bearing check — keep
-# the two copies in lockstep: the \d+$ anchor is load-bearing, a non-digit
+# the two copies in lockstep: the [0-9]+ end anchor is load-bearing, a non-digit
 # suffix is not artifact-shaped.
 ANY_ARTIFACT = re.compile(
-    r"^suite-timings-(scripts|scripts-heavy|infra)-\d+$")
+    r"^suite-timings-(scripts|scripts-heavy|infra)-[0-9]+\Z")
 
 
 def die(msg):
@@ -158,23 +210,174 @@ def gh(args, **kw):
     return p.stdout
 
 
-def green_main_runs(workflow="ci.yml", n=5):
-    """The N most recent successful main runs of WORKFLOW, newest first.
+def green_main_runs(workflow="ci.yml", n=5, event="main"):
+    """The N most recent successful runs of WORKFLOW in EVENT's population,
+    newest first. EVENT populations:
+      merge_group — merge-queue runs (`--event merge_group` only; NO --branch —
+                    queue runs carry headBranch gh-readonly-queue/..., so a
+                    --branch main filter would empty the sample while still
+                    succeeding). The full required battery runs here —
+                    the ci.yml groups must price off this population.
+      push        — push events on main (--branch main --event push). Push
+                    runs are selection-reduced (no suite-timings artifacts),
+                    so this population is for diagnosis, never repricing.
+      main        — every main-branch run (push+schedule+dispatch) — the
+                    legacy infra-validation source.
     Uses `gh run list` rather than the REST runs-list endpoint — the latter
     answers 404 for some credential shapes while run-list and the per-run
     artifacts endpoint both work."""
-    p = subprocess.run(
-        ["gh", "run", "list", "--workflow", workflow, "--branch", "main",
-         "--status", "success", "-L", str(n), "--json", "databaseId",
-         "--jq", ".[].databaseId"],
-        capture_output=True, text=True)
+    runs = run_list_ids(workflow, event, "success", n)
+    if not runs:
+        die(f"no successful {workflow} runs in the {event} population; "
+            f"pass --run or --timings-dir/--durations explicitly")
+    return runs
+
+
+def run_list_ids(workflow, event, status, limit):
+    """Newest-first run ids of `gh run list --workflow WORKFLOW` in EVENT's
+    population (see green_main_runs; `workflow_dispatch` = main-branch
+    dispatches, the main-health-monitor.yml population) with run STATUS
+    (`success` | `completed`), at most LIMIT. [] when the population is empty;
+    dies on a gh failure."""
+    argv = ["gh", "run", "list", "--workflow", workflow]
+    if event == "merge_group":
+        argv += ["--event", "merge_group"]
+    elif event == "push":
+        argv += ["--branch", "main", "--event", "push"]
+    elif event == "workflow_dispatch":
+        argv += ["--branch", "main", "--event", "workflow_dispatch"]
+    else:
+        argv += ["--branch", "main"]
+    argv += ["--status", status, "-L", str(limit), "--json", "databaseId",
+             "--jq", ".[].databaseId"]
+    p = subprocess.run(argv, capture_output=True, text=True)
     if p.returncode != 0:
         die(f"gh run list --workflow {workflow} failed: {p.stderr.strip()}")
-    runs = [int(x) for x in p.stdout.split() if x and x != "null"]
-    if not runs:
-        die(f"no successful {workflow} runs on main found; pass --run or "
-            f"--timings-dir/--durations explicitly")
-    return runs
+    return [int(x) for x in p.stdout.split() if x and x != "null"]
+
+
+def list_run_jobs(run_id):
+    """Every job of RUN_ID's latest attempt as [{name, status, conclusion}],
+    across ALL pages (the monitor has ~25+ jobs; a page-1-only read would let a
+    red leg on page 2 qualify the run). Same termination rule as
+    list_run_artifacts: a short page OR total_count reached."""
+    jobs = []
+    total = None
+    page = 1
+    while True:
+        chunk = json.loads(gh([
+            "api",
+            f"repos/{REPO}/actions/runs/{run_id}/jobs"
+            f"?per_page={JOBS_PER_PAGE}&page={page}",
+        ]))
+        if not isinstance(chunk, dict):
+            die(f"unexpected jobs response for run {run_id} page {page} "
+                f"(not an object)")
+        batch = chunk.get("jobs") or []
+        for j in batch:
+            jobs.append({"name": j.get("name", ""),
+                         "status": j.get("status"),
+                         "conclusion": j.get("conclusion")})
+        total = chunk.get("total_count", total)
+        if len(batch) < JOBS_PER_PAGE or (total is not None and len(jobs) >= total):
+            return jobs
+        page += 1
+
+
+# The price-group -> (matrix job, artifact pattern) binding qualification
+# checks; infra is not here: the monitor has no deploy-script-tests matrix.
+QUALIFY_GROUPS = {"light": "test-scripts", "heavy": "test-scripts-heavy"}
+
+
+def run_disqualifier(run_id, job, artifact_re, legs):
+    """Why RUN_ID cannot supply a complete GROUP sample, or None when it can:
+    every `JOB (k/LEGS)` matrix job of the run (EXACT name — `test-scripts`
+    must not match `test-scripts-heavy (1/3)`) present and concluded success,
+    and LEGS distinct ARTIFACT_RE artifacts listed and unexpired. List-only:
+    nothing is downloaded."""
+    want = {f"{job} ({k}/{legs})" for k in range(1, legs + 1)}
+    legs_jobs = [j for j in list_run_jobs(run_id) if j["name"] in want]
+    seen = {j["name"] for j in legs_jobs}
+    if seen != want:
+        return (f"{len(seen)}/{legs} {job} matrix jobs listed "
+                f"(missing: {', '.join(sorted(want - seen))})")
+    bad = sorted(f"{j['name']}={j['conclusion']}" for j in legs_jobs
+                 if j["conclusion"] != "success")
+    if bad:
+        return f"{job} leg(s) not green: {', '.join(bad)}"
+    arts = [a for a in list_run_artifacts(run_id) if artifact_re.match(a["name"])]
+    live = {a["name"] for a in arts if not a["expired"]}
+    expired = sum(1 for a in arts if a["expired"])
+    if len(live) != legs:
+        return (f"{len(live)}/{legs} live {artifact_re.pattern} artifacts "
+                f"({expired} expired)")
+    return None
+
+
+def qualifying_runs(workflow, group, n):
+    """The newest-first run ids (at most N) of WORKFLOW whose GROUP legs form a
+    complete, priceable sample — THE run-qualification rule, one copy: regen's
+    `--workflow main-health-monitor.yml --runs` fetch path calls it, and a
+    follow-through probe can import it (importlib) instead of restating it.
+
+    WORKFLOW ∈ WORKFLOW_ALLOWLIST; GROUP ∈ {"light", "heavy"}. Population:
+      main-health-monitor.yml — `--branch main --event workflow_dispatch
+          --status completed`: the whole-run conclusion is IGNORED (test-infra
+          has kept every monitor run red since 2026-12-10; coupling the price
+          source to an unrelated job would block it indefinitely).
+      ci.yml — `--event merge_group --status success` (the green queue runs).
+          No caller today: `--workflow ci.yml` lists through green_main_runs().
+          Kept for the next #14252 attempt, which compares both windows.
+    A candidate qualifies when run_disqualifier() returns None (every
+    `<job> (k/N)` matrix job concluded success, exact names, jobs API
+    paginated; N/N group artifacts listed and unexpired, no download). N is
+    ci.yml's matrix count; the monitor's matrix must declare the same.
+    Scans up to max(4*N, 20) candidates; each skip prints a WARN naming the
+    run and reason on stderr. Returns [] when nothing qualifies (the caller
+    decides what a short window means). A gh failure dies via die():
+    `ERROR: ...` on stderr and SystemExit(2) — an importer must catch
+    SystemExit to tell an API failure from a short window. A malformed
+    response that gh served with exit 0 (a non-JSON body, a missing field)
+    raises ValueError/KeyError instead — catch those too."""
+    if workflow not in WORKFLOW_ALLOWLIST:
+        die(f"qualifying_runs: workflow {workflow!r} is not an allowed price "
+            f"source (allowed: {', '.join(WORKFLOW_ALLOWLIST)})")
+    if group not in QUALIFY_GROUPS:
+        die(f"qualifying_runs: group {group!r} has no qualification rule "
+            f"(allowed: {', '.join(QUALIFY_GROUPS)})")
+    if n < 1:
+        return []
+    job = QUALIFY_GROUPS[group]
+    artifact_re = LIGHT_ARTIFACT if group == "light" else HEAVY_ARTIFACT
+    legs = read_ci_leg_count(job, CI_YML)
+    if workflow == MONITOR_WORKFLOW:
+        assert_monitor_legs(job, legs)
+        event, status = "workflow_dispatch", "completed"
+    else:
+        event, status = "merge_group", "success"
+    scan = max(n * OVERFETCH_MULTIPLIER, OVERFETCH_MIN_CANDIDATES)
+    out = []
+    for rid in run_list_ids(workflow, event, status, scan):
+        why = run_disqualifier(rid, job, artifact_re, legs)
+        if why:
+            print(f"WARN: run {rid} does not qualify as a {workflow} {group} "
+                  f"price sample — {why}", file=sys.stderr)
+            continue
+        out.append(rid)
+        if len(out) >= n:
+            break
+    return out
+
+
+def assert_monitor_legs(job, ci_legs):
+    """Die unless main-health-monitor.yml's JOB matrix declares ci.yml's leg
+    count: monitor artifacts price ci.yml's manifest, so a resized matrix on
+    one side would table labels onto legs the other never runs."""
+    mon_legs = read_ci_leg_count(job, MONITOR_YML)
+    if mon_legs != ci_legs:
+        die(f"{MONITOR_WORKFLOW} {job} matrix declares {mon_legs} legs but "
+            f"ci.yml declares {ci_legs} — the serial price source must mirror "
+            f"ci.yml's matrix; resize both together")
 
 
 def median(xs):
@@ -186,7 +389,7 @@ def median(xs):
 
 
 def list_run_artifacts(run_id):
-    """Every artifact of RUN_ID as [{id, name}], across ALL pages.
+    """Every artifact of RUN_ID as [{id, name, expired}], across ALL pages.
 
     `per_page=100` alone truncates at the first page — a >100-artifact run
     silently drops entries, and a truncated page reads identically to a leg
@@ -211,18 +414,25 @@ def list_run_artifacts(run_id):
         for a in batch:
             if a["id"] not in seen:  # dedupe: offset paging can resurface a row
                 seen.add(a["id"])    # at a boundary mid-enumeration
-                arts.append({"id": a["id"], "name": a["name"]})
+                arts.append({
+                    "id": a["id"],
+                    "name": a["name"],
+                    "expired": bool(a.get("expired", False)),
+                })
         total = chunk.get("total_count", total)
         if len(batch) < ARTIFACTS_PER_PAGE or (total is not None and len(arts) >= total):
             return arts
         page += 1
 
 
-def fetch_timings_from_run(run_id, artifact_re, expected_legs=None, allow_empty=False):
+def fetch_timings_from_run(run_id, artifact_re, expected_legs=None, allow_empty=False,
+                           stamps=None):
     """Return {label: ms} merged across the group's timing artifacts of RUN_ID.
-    In multi-run aggregation (allow_empty) a run that uploaded no artifacts for
-    the group warns and contributes nothing instead of dying — one shape-dead
-    run must not void the other N-1."""
+    Under --runs candidate scanning (allow_empty) a run that uploaded no live
+    artifacts or zero usable timings warns and contributes nothing instead of
+    dying — one shape-dead or expired run must not void the rest. STAMPS, when
+    given, collects one (where, jobs-stamp) per artifact file of a run that
+    contributed (see merge_tsv) — the window's run-mode evidence."""
     arts = list_run_artifacts(run_id)
     names = [a for a in arts if artifact_re.match(a["name"])]
     if not names:
@@ -231,21 +441,40 @@ def fetch_timings_from_run(run_id, artifact_re, expected_legs=None, allow_empty=
                   f"it contributes nothing to the aggregation", file=sys.stderr)
             return {}
         die(f"run {run_id} has no {artifact_re.pattern} artifacts")
+    expired = [a for a in names if a.get("expired")]
+    if expired:
+        if allow_empty:
+            names = [a for a in names if not a.get("expired")]
+            if not names:
+                print(f"WARN: run {run_id} matching {artifact_re.pattern} "
+                      f"artifact(s) are expired — it contributes nothing to "
+                      f"the aggregation", file=sys.stderr)
+                return {}
+            print(f"WARN: run {run_id} has {len(expired)} expired "
+                  f"{artifact_re.pattern} artifact(s) — skipping expired entries",
+                  file=sys.stderr)
+        else:
+            die(f"run {run_id} has {len(expired)} expired "
+                f"{artifact_re.pattern} artifact(s)")
     if expected_legs is not None and len(names) != expected_legs:
         print(f"WARN: run {run_id} produced {len(names)} {artifact_re.pattern} "
               f"artifact(s), expected {expected_legs} — a leg died before its "
               f"feed write; suites it would have timed carry the floor weight "
               f"in the regenerated manifest.", file=sys.stderr)
     merged = {}
+    run_stamps = []
     with tempfile.TemporaryDirectory() as td:
         for a in names:
             # Binary payload — capture_output bytes, not the text-mode gh() helper.
+            # int() pins the id into the URL and zip filename — a non-numeric
+            # API id could otherwise escape `td` via os.path.join.
+            aid = int(a["id"])
             p = subprocess.run(
-                ["gh", "api", f"repos/{REPO}/actions/artifacts/{a['id']}/zip"],
+                ["gh", "api", f"repos/{REPO}/actions/artifacts/{aid}/zip"],
                 capture_output=True)
             if p.returncode != 0:
-                die(f"artifact {a['id']} download failed")
-            zpath = os.path.join(td, f"{a['id']}.zip")
+                die(f"artifact {aid} download failed")
+            zpath = os.path.join(td, f"{aid}.zip")
             with open(zpath, "wb") as f:
                 f.write(p.stdout)
             with zipfile.ZipFile(zpath) as z:
@@ -255,15 +484,27 @@ def fetch_timings_from_run(run_id, artifact_re, expected_legs=None, allow_empty=
                     die(f"artifact {a['name']} (id {a['id']}) contains no "
                         f"suite-timings.tsv — a leg uploaded a different shape")
                 with tf:
-                    merge_tsv(io.TextIOWrapper(tf, encoding="utf-8"), merged,
-                              source=a["name"])
+                    run_stamps.append((
+                        f"run {run_id} ({a['name']})",
+                        merge_tsv(io.TextIOWrapper(tf, encoding="utf-8"),
+                                  merged, source=a["name"])))
+    if not merged:
+        if allow_empty:
+            print(f"WARN: run {run_id} artifacts ({len(names)}) yielded zero "
+                  f"usable timings — it contributes nothing to the aggregation",
+                  file=sys.stderr)
+            return {}
+        die(f"run {run_id} artifacts ({len(names)}) yielded zero usable timings")
+    if stamps is not None:
+        stamps.extend(run_stamps)
     return merged
 
 
-def fetch_timings_from_dir(d, artifact_re=None):
+def fetch_timings_from_dir(d, artifact_re=None, stamps=None):
     """Return {label: ms} merged across suite-timings.tsv files under D. When
     ARTIFACT_RE is given, a nested dir must match it — a mixed download dir
-    (light + heavy legs side by side) merges only the requested group's files."""
+    (light + heavy legs side by side) merges only the requested group's files.
+    STAMPS, when given, collects one (where, jobs-stamp) per merged file."""
     merged = {}
     nested_all = glob.glob(os.path.join(d, "*", "suite-timings.tsv"))
     matching = ([p for p in nested_all
@@ -299,12 +540,20 @@ def fetch_timings_from_dir(d, artifact_re=None):
         die(f"no suite-timings.tsv files found under {d}")
     for p in paths:
         with open(p, encoding="utf-8") as f:
-            merge_tsv(f, merged, source=p)
+            st = merge_tsv(f, merged, source=p)
+        if stamps is not None:
+            stamps.append((f"dir {d} ({os.path.relpath(p, d)})", st))
     return merged
 
 
 def merge_tsv(fh, merged, source):
-    """Fold one suite-timings.tsv into {label: max_ms}. Warns on cross-leg dups."""
+    """Fold one suite-timings.tsv into {label: max_ms}. Warns on cross-leg dups.
+
+    Returns the file's run-mode stamp: the raw `jobs=` value of its
+    `__run_boundary_start__` row ("1" when no start row carries one — legacy
+    serial). The END row never counts. A file with several start rows reports
+    a not-serial value when any of them is not serial (is_serial_stamp)."""
+    stamp = None
     for lineno, raw in enumerate(fh, 1):
         line = raw.rstrip("\n")
         if not line:
@@ -313,10 +562,17 @@ def merge_tsv(fh, merged, source):
         label, ms_s = fields[0], fields[1] if len(fields) > 1 else ""
         verdict = fields[2] if len(fields) > 2 else ""
         if label.startswith("__run_boundary"):
+            if label == "__run_boundary_start__":
+                for f in fields[1:]:
+                    if f.startswith("jobs="):
+                        v = f[len("jobs="):]
+                        if stamp is None or (is_serial_stamp(stamp)
+                                             and not is_serial_stamp(v)):
+                            stamp = v
             continue
         if verdict.startswith("skip=") or verdict in ("FAIL", "KILLED", "TRIPWIRE"):
             continue
-        if not re.fullmatch(r"\d+", ms_s or ""):
+        if not re.fullmatch(r"[0-9]+", ms_s or ""):
             die(f"{source}:{lineno}: bad ms field in {line!r}")
         ms = int(ms_s)
         if label in merged:
@@ -324,6 +580,134 @@ def merge_tsv(fh, merged, source):
                   f"({merged[label]}ms vs {ms}ms in {source}) — keeping max",
                   file=sys.stderr)
         merged[label] = max(merged.get(label, 0), ms)
+    return "1" if stamp is None else stamp
+
+
+def is_serial_stamp(v):
+    """True only for a well-formed jobs=1 stamp value: a positive integer equal
+    to 1. Empty, non-integer, 0 and non-ASCII digits (`jobs=١`) are malformed
+    — never serial (fail closed)."""
+    return _is_ascii_int(v) and int(v) == 1
+
+
+def _is_ascii_int(v):
+    """ASCII digits only: a str pattern's `\\d` matches any Unicode decimal digit
+    and int() accepts them, so `jobs=١` would otherwise read as jobs=1."""
+    return bool(re.fullmatch(r"[0-9]+", v))
+
+
+def _stamp_display(v):
+    return v if v != "" else "(empty)"
+
+
+def run_mode_line(group, stamps, source):
+    """`RUN_MODE <group> jobs=<sorted distinct widths> source=<src> files=<n>`
+    over a window's (where, stamp) pairs; integers sort numerically, malformed
+    values after them. `jobs=none` for a zero-file window."""
+    vals = sorted({v for _w, v in stamps},
+                  key=lambda v: (0, int(v), v) if _is_ascii_int(v)
+                  else (1, 0, v))
+    widths = ",".join(_stamp_display(v) for v in vals) or "none"
+    return f"RUN_MODE {group} jobs={widths} source={source} files={len(stamps)}"
+
+
+def _drop_flag(argv, flag, only=None):
+    """ARGV without FLAG's `flag value` / `flag=value` occurrences (only those
+    whose value is in ONLY, when given)."""
+    out, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a == flag and i + 1 < len(argv):
+            if only is None or argv[i + 1] in only:
+                i += 2
+                continue
+        elif a.startswith(flag + "="):
+            if only is None or a[len(flag) + 1:] in only:
+                i += 1
+                continue
+        out.append(a)
+        i += 1
+    return out
+
+
+def _to_monitor(argv):
+    """ARGV re-pointed at the serial price source: any --run, --workflow and
+    --event dropped (--run wins over --workflow; the monitor refuses an
+    explicit --event), `--workflow main-health-monitor.yml` appended."""
+    for flag in ("--run", "--workflow", "--event"):
+        argv = _drop_flag(argv, flag)
+    return argv + ["--workflow", MONITOR_WORKFLOW]
+
+
+def refuse_non_serial(stamps, input_mode, argv=None, timings_dirs=()):
+    """THE price-writing refusal (one predicate): die before any output opens
+    when any file of the window is not effectively jobs=1. INPUT_MODE selects
+    the remedy, and ARGV (default sys.argv[1:]) the full re-runnable command
+    the message prints — a remedy that names a flag the agent already passed
+    would loop:
+      timings-dir   — drop the non-serial dirs of TIMINGS_DIRS (all of them
+                      non-serial: fetch the monitor instead);
+      fetch-run     — an explicit --run wins over --workflow, so drop --run;
+      fetch-ci      — the ci.yml window: fetch --workflow main-health-monitor.yml;
+      fetch-monitor — the serial source itself is not serial: no flag fixes
+                      it; dispatch a fresh serial monitor run, then re-run."""
+    bad = [(w, v) for w, v in stamps if not is_serial_stamp(v)]
+    if not bad:
+        return
+    argv = list(sys.argv[1:] if argv is None else argv)
+    trigger = None
+    if input_mode == "timings-dir":
+        bad_dirs = [d for d in timings_dirs
+                    if any(w.startswith(f"dir {d} (") for w, _v in bad)]
+        if len(bad_dirs) < len(timings_dirs):
+            remedy = (f"drop the non-serial --timings-dir dir(s) "
+                      f"{', '.join(bad_dirs)}; price from the serial ones only "
+                      f"(artifacts whose __run_boundary_start__ row is stamped "
+                      f"jobs=1, or unstamped legacy artifacts)")
+            rerun = _drop_flag(argv, "--timings-dir", only=set(bad_dirs))
+        else:
+            remedy = (f"no --timings-dir dir is serial; fetch the serial price "
+                      f"source instead ({MONITOR_WORKFLOW} — its legs never set "
+                      f"SOLEUR_TEST_JOBS)")
+            rerun = _to_monitor(_drop_flag(argv, "--timings-dir"))
+    elif input_mode == "fetch-run":
+        rids = sorted({w.split(" ", 2)[1] for w, _v in bad})
+        remedy = (f"run(s) {', '.join(rids)} are not serial, and --run wins over "
+                  f"--workflow, so adding --workflow alone re-fetches the same "
+                  f"run. Drop --run: price from the newest qualifying "
+                  f"{MONITOR_WORKFLOW} runs (below), or pass --run <a "
+                  f"{MONITOR_WORKFLOW} run id> instead")
+        rerun = _to_monitor(argv)
+    elif input_mode == "fetch-monitor":
+        remedy = (f"the serial price source itself served a non-serial window "
+                  f"— no flag fixes this, and re-running now refuses again. "
+                  f"Check that {MONITOR_WORKFLOW} sets no SOLEUR_TEST_JOBS on "
+                  f"its test-scripts legs, then dispatch a fresh serial run "
+                  f"(trigger, below). The window is the newest --runs N "
+                  f"qualifying runs, so the run(s) above age out after N fresh "
+                  f"serial runs; or pass --run <a fresh serial "
+                  f"{MONITOR_WORKFLOW} run id>")
+        trigger = ["gh", "workflow", "run", MONITOR_WORKFLOW, "--ref", "main",
+                   "-f", "dry_run=true"]
+        rerun = argv
+    else:  # fetch-ci
+        remedy = (f"the ci.yml window is not serial; fetch the serial price "
+                  f"source instead: --workflow {MONITOR_WORKFLOW} (its legs "
+                  f"never set SOLEUR_TEST_JOBS)")
+        rerun = _to_monitor(argv)
+    lines = [f"{w}: jobs={v}" + ("" if _is_ascii_int(v) and int(v) > 1
+                                 else " (malformed stamp — not serial)")
+             for w, v in bad]
+    cmd = shlex.join(["python3", sys.argv[0] or "scripts/regenerate-shard-manifest.py"]
+                     + rerun)
+    die(f"{NON_SERIAL_PREFIX} {len(bad)} of {len(stamps)} timing file(s) are "
+        f"not effectively jobs=1 — shard prices stay serial (ADR-240 amd.)\n  "
+        + "\n  ".join(lines)
+        + f"\nremedy: {remedy}"
+        + (f"\ntrigger: {shlex.join(trigger)}" if trigger else "")
+        + (f"\nrerun (once a fresh serial run completes): {cmd}" if trigger
+           else f"\nrerun: {cmd}")
+        + f"\nsee {SHARDING_RUNBOOK}")
 
 
 def read_ci_leg_count(job, workflow=None, key="shard"):
@@ -626,10 +1010,25 @@ def drift_report_group(group, manifest_path, durations_path, dirs,
 
     Read-only comparison of fresh cross-run medians against the committed
     pricing. Emission contract (stdout, one row per line):
+      RUN_MODE <group> jobs=<sorted distinct widths> source=timings-dir files=<n>
+        — the window's run mode (#14252): annotated, never refused — W>1
+        windows are what a #14252 A/B reads, and what the weekly
+        shard-balance watch reads once ci.yml runs W>1.
       DRIFT_ROW <group> <label> <committed_ms> <fresh_median_ms> <timed>/<sampled>
         — one per src=floor or src=estimate row that measured in >= 1 sampled
         run (an estimate that finally measures IS the drift event this probe
         exists to name).
+      PRICE_DRIFT_ROW <group> <label> <committed_ms> <fresh_median_ms> <timed>/<sampled>
+        — one per src=measured row whose fresh median diverges past the flag
+        bound: ratio >= PRICE_DRIFT_RATIO in EITHER direction AND |delta| >=
+        PRICE_DRIFT_ABS_MS, timed in >= PRICE_DRIFT_MIN_TIMED sampled runs
+        (#12016 — a wrong-but-present measured price looks authoritative where
+        a floor row is honest about being an estimate).
+      GROUP_SHAPE <group> <n_suites> <n_legs>
+        — suite count (len(incumbent)) and distinct leg count (len(legs_sorted))
+        for the group, letting watch-shard-balance-11564.sh gate leg-predicted
+        on packability (n_suites > n_legs) so atomic 1-suite-per-leg groups
+        never emit unactionable balance noise (#14042).
       LEG_PREDICTED <group> <leg> <sum_ms>
         — committed durations summed through the incumbent manifest.
       LEG_OBSERVED light <leg> <sum_ms>
@@ -647,7 +1046,12 @@ def drift_report_group(group, manifest_path, durations_path, dirs,
         die(f"--drift-report: comparison-base durations table not found: "
             f"{durations_path}")
     incumbent = read_incumbent(manifest_path)
-    per_run = [fetch_timings_from_dir(d, artifact_re) for d in dirs]
+    stamps = []
+    per_run = [fetch_timings_from_dir(d, artifact_re, stamps=stamps)
+               for d in dirs]
+    # Annotate, never refuse: a #14252 A/B reads its W>1 windows through this
+    # report, and the weekly shard-balance watch reads ci.yml's queue runs.
+    print(run_mode_line(group, stamps, "timings-dir"))
     sampled = len(per_run)
     samples = {}
     for timings in per_run:
@@ -663,9 +1067,25 @@ def drift_report_group(group, manifest_path, durations_path, dirs,
               f"{fresh[label]} {timed_n[label]}/{sampled}")
     print(f"FLOOR_UNMEASURED {group} {len(floor_labels - set(fresh))}")
 
+    measured_labels = {l for l, (_ms, src) in rows.items()
+                       if src == "measured"}
+    for label in sorted(measured_labels & set(fresh)):
+        committed, f = rows[label][0], fresh[label]
+        # Delta first: it is the cheap conjunct and a base-0 row is only
+        # ever an under/overflow when the delta alone already exceeds the
+        # bound (committed=0→big or big→0 is an unbounded ratio — emit it,
+        # never divide by it).
+        if (timed_n[label] >= PRICE_DRIFT_MIN_TIMED
+                and abs(f - committed) >= PRICE_DRIFT_ABS_MS):
+            base = min(committed, f)
+            if base == 0 or max(committed, f) / base >= PRICE_DRIFT_RATIO:
+                print(f"PRICE_DRIFT_ROW {group} {label} {committed} "
+                      f"{f} {timed_n[label]}/{sampled}")
+
     # Predicted: every committed row prices its incumbent leg (floor rows
     # included — the manifest's own accounting).
     legs_sorted = sorted(set(incumbent.values()))
+    print(f"GROUP_SHAPE {group} {len(incumbent)} {len(legs_sorted)}")
     for leg in legs_sorted:
         s = sum(rows.get(l, (0, ""))[0]
                 for l, l_leg in incumbent.items() if l_leg == leg)
@@ -692,9 +1112,11 @@ def write_durations_delta(path_in, path_out, legs, floor_ms, growth_ack=False):
     lacks, label-sorted into place — the committed check_durations lint
     requires the two tables' label sets equal and the rows label-sorted.
     Every retained row passes through byte-identical: a delta never recomputes
-    or reorders a measurement. The `# generated-at`/`# default-weight-ms`
-    header fields are refreshed to the delta's time/floor so the stamp cannot
-    claim freshness it did not earn; any mid-table comment/blank survives in
+    or reorders a measurement. The `# default-weight-ms` header field is
+    refreshed to the delta's floor; the `# generated-at=` line is kept byte
+    for byte — an incremental run measures nothing, so the last measured stamp
+    is the honest one, and only a full --runs/--timings-dir regen restamps;
+    any mid-table comment/blank survives in
     place as a trailer rather than being hoisted into the header. Caller
     guarantees PATH_IN exists. Returns (added, dropped) row counts."""
     header, rows, trailer = [], {}, []
@@ -714,10 +1136,8 @@ def write_durations_delta(path_in, path_out, legs, floor_ms, growth_ack=False):
     dropped = sorted(set(rows) - set(legs))
     added = sorted(set(legs) - set(rows))
     keep = {l: rows[l] for l in rows if l in legs}
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    out_header = [f"# generated-at={ts}" if h.startswith("# generated-at=")
-                  else (f"# default-weight-ms={floor_ms}"
-                        if h.startswith("# default-weight-ms=") else h)
+    out_header = [f"# default-weight-ms={floor_ms}"
+                  if h.startswith("# default-weight-ms=") else h
                   for h in header]
     # The stamp is scoped to the acked violation set — a NEW ack (different
     # digest) must REPLACE a stale stamp, never be blocked by it.
@@ -817,8 +1237,34 @@ def separate_arm_groups(legs, loads, weight_of, n):
             used.add(leg)
 
 
-def render(legs, n, prov, group, runs_csv=None, floor_ms=None):
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+GENERATED_AT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
+
+
+def read_generated_at(path):
+    """The value of PATH's first `# generated-at=` header line (before the
+    first data row); None when the file is absent, has no such line, or the
+    value is not a well-formed UTC stamp — a damaged value (a hand-merged
+    header, say) restamps instead of being re-emitted forever. The
+    incremental path re-emits it through render()."""
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n")
+            if line.startswith(GENERATED_AT_PREFIX):
+                value = line[len(GENERATED_AT_PREFIX):]
+                return value if GENERATED_AT_RE.match(value) else None
+            if line.strip() and not line.startswith("#"):
+                return None
+    return None
+
+
+def render(legs, n, prov, group, runs_csv=None, floor_ms=None,
+           generated_at=None):
+    """The manifest text. GENERATED_AT is the stamp to keep (the incremental
+    path passes the incumbent's); None stamps now — every full regen."""
+    ts = (generated_at if generated_at is not None
+          else datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     fname = {"light": "suite-shard-legs.tsv", "heavy": "suite-shard-legs-heavy.tsv",
              "infra": "suite-shard-legs.tsv"}[group]
     regen = {"light": "", "heavy": "--group heavy ", "infra": "--group infra "}[group]
@@ -833,7 +1279,7 @@ def render(legs, n, prov, group, runs_csv=None, floor_ms=None):
         f"# generated-from-run={prov}",
         f"# generated-from-runs={runs_csv or prov}",
         f"# default-weight-ms={floor_ms}",
-        f"# generated-at={ts}",
+        f"{GENERATED_AT_PREFIX}{ts}",
         f"# generator=regenerate-shard-manifest.py v{GENERATOR_VERSION}",
         f"# regen: python3 scripts/regenerate-shard-manifest.py {regen}--incremental --write   "
         f"# suite added/removed; {regen}--runs 5 --write rebalances",
@@ -850,11 +1296,15 @@ def main():
                          "test-scripts-heavy, or deploy-script-tests (infra)")
     ap.add_argument("--run", type=int, default=None,
                     help="CI run id to read timings from (explicit single-run "
-                         "override; equivalent to --runs 1 over that run)")
+                         "override; fails closed if that run lacks matching "
+                         "live artifacts or usable timings)")
     ap.add_argument("--runs", type=int, default=None,
-                    help="aggregate timings over the N most recent green main "
-                         "runs of the group's workflow by per-label median "
-                         "(default: 5)")
+                    help="aggregate timings over up to N most recent "
+                         "artifact-bearing green runs of the group's "
+                         "--event-resolved population (scanning up to "
+                         "max(4*N, 20) candidates to skip docs-only runs; "
+                         "merge_group for the ci.yml matrices, main pushes "
+                         "for infra) by per-label median (default: 5)")
     ap.add_argument("--timings-dir", action="append", default=None,
                     help="read suite-timings.tsv files from a local dir instead "
                          "of gh; repeatable — each dir is one run's artifact set")
@@ -889,10 +1339,11 @@ def main():
                     help="read-only drift probe (#11564): compare fresh "
                          "cross-run medians from repeated --timings-dir dirs "
                          "against the committed durations/manifest pricing and "
-                         "emit DRIFT_ROW / FLOOR_UNMEASURED / LEG_PREDICTED / "
-                         "LEG_OBSERVED / BOUND_PERFECT rows; writes nothing, "
-                         "exits 0 on findings; refuses --write/--incremental/"
-                         "--legs/--run/--runs/--durations-out/--registered-file")
+                         "emit DRIFT_ROW / PRICE_DRIFT_ROW / FLOOR_UNMEASURED / "
+                         "GROUP_SHAPE / LEG_PREDICTED / LEG_OBSERVED / "
+                         "BOUND_PERFECT rows; writes nothing, exits 0 on "
+                         "--write/--incremental/--legs/--run/--runs/"
+                         "--durations-out/--registered-file/--event")
     ap.add_argument("--manifest", default=None,
                     help="manifest path (default: the group's committed manifest)")
     ap.add_argument("--registered-file", default=None,
@@ -908,10 +1359,41 @@ def main():
                          "committed suite-durations.tsv). Supplying it also "
                          "arms the gate on redirected --manifest/"
                          "--durations-out emissions — the fixture seam")
+    ap.add_argument("--event", choices=("auto", "push", "merge_group"),
+                    default="auto",
+                    help="event population that --runs samples "
+                         "from (default auto: merge_group for the ci.yml test "
+                         "matrices — push runs on main carry no suite-timings "
+                         "artifacts — and every main-branch run for "
+                         "infra-validation). Refused under --incremental/"
+                         "--drift-report (no fetch); ignored with a WARN "
+                         "under --durations/--timings-dir/--run")
+    ap.add_argument("--workflow", default=None,
+                    help="workflow whose runs --run/--runs fetch (default "
+                         "ci.yml; allow-list: ci.yml, main-health-monitor.yml). "
+                         "main-health-monitor.yml is the serial price source "
+                         "once ci.yml runs W>1: --runs takes main-branch "
+                         "workflow_dispatch runs whose test-scripts (or "
+                         "test-scripts-heavy) legs all concluded success with "
+                         "every timing artifact live, ignoring the whole-run "
+                         "conclusion. Refused with --group infra, "
+                         "--incremental, --drift-report, and an explicit "
+                         "--event push/merge_group under the monitor")
+    ap.add_argument("--allow-all-floor", action="store_true",
+                    help="acknowledge a committed --write whose sample "
+                         "contains zero measured rows — an all-floor "
+                         "count-balanced table replacing committed prices. "
+                         "Refused by default: a battery-less population "
+                         "(push runs on main ship no suite-timings "
+                         "artifacts) silently zeroes the sample")
     args = ap.parse_args()
 
     if args.legs is not None and args.legs < 1:
         die("--legs must be >= 1")
+    if args.run is not None and args.run < 1:
+        die("--run must be >= 1")
+    if args.runs is not None and args.runs < 1:
+        die("--runs must be >= 1")
 
     # --drift-report refusals fire BEFORE the incremental-combination refusal
     # so every contradiction names this mode. Emission runs after the group
@@ -927,6 +1409,14 @@ def main():
         if args.run is not None or args.runs is not None:
             die("--drift-report reads local artifact dirs only — refusing "
                 "--run/--runs (download runs to per-run dirs first)")
+        if args.event != "auto":
+            die("--drift-report reads local artifact dirs only — refusing "
+                "--event (it selects the gh run population a fetch would "
+                "sample, and report mode fetches nothing)")
+        if args.workflow is not None:
+            die("--drift-report reads local artifact dirs only — refusing "
+                "--workflow (it selects the gh workflow a fetch would "
+                "sample, and report mode fetches nothing)")
         if args.durations_out is not None:
             die("--drift-report writes nothing — refusing --durations-out "
                 "(the comparison base is --durations or the committed table)")
@@ -943,6 +1433,24 @@ def main():
         die("--incremental cannot be combined with --run/--runs/--timings-dir — "
             "incremental mode fetches no timings (incumbent rows pin verbatim; "
             "new labels price at the durations-table floor)")
+    if args.incremental and args.event != "auto":
+        die("--incremental fetches no timings — refusing --event (it selects "
+            "the gh run population a fetch would sample)")
+    if args.incremental and args.workflow is not None:
+        die("--incremental fetches no timings — refusing --workflow (it "
+            "selects the gh workflow a fetch would sample)")
+    if args.workflow is not None and args.workflow not in WORKFLOW_ALLOWLIST:
+        die(f"--workflow {args.workflow} is not an allowed price source "
+            f"(allowed: {', '.join(WORKFLOW_ALLOWLIST)})")
+    if args.workflow is not None and args.group == "infra":
+        die("--workflow cannot combine with --group infra — the infra group "
+            "prices off infra-validation.yml, and main-health-monitor.yml has "
+            "no deploy-script-tests matrix")
+    fetch_workflow = args.workflow or "ci.yml"
+    if fetch_workflow == MONITOR_WORKFLOW and args.event != "auto":
+        die(f"--event {args.event} cannot combine with --workflow "
+            f"{MONITOR_WORKFLOW} — the monitor's population is main-branch "
+            f"workflow_dispatch runs (--event auto resolves to it)")
 
     if args.group == "heavy":
         job, group, artifact_re = "test-scripts-heavy", "scripts-heavy", HEAVY_ARTIFACT
@@ -959,6 +1467,16 @@ def main():
         default_manifest = MANIFEST
         default_durations = DURATIONS
         workflow, key = CI_YML, "shard"
+    # --event resolution: the ci.yml test matrices price off merge_group runs
+    # — the full required battery; push runs on main are selection-reduced and
+    # ship no suite-timings artifacts (the zero-measured footgun the committed
+    # --write refusal below guards). infra-validation keeps its main-branch
+    # population.
+    if fetch_workflow == MONITOR_WORKFLOW:
+        event = "workflow_dispatch"
+    else:
+        event = args.event if args.event != "auto" else (
+            "merge_group" if args.group in ("light", "heavy") else "main")
     manifest_path = args.manifest if args.manifest else default_manifest
     if args.durations_out:
         durations_path = args.durations_out
@@ -976,6 +1494,8 @@ def main():
     # emitted packing.
     n_wf = read_ci_leg_count(job, workflow, key)
     n = args.legs if args.legs is not None else n_wf
+    if fetch_workflow == MONITOR_WORKFLOW:
+        assert_monitor_legs(job, n_wf)
 
     # A committed manifest whose n disagrees with the workflow matrix silently
     # degrades every leg to positional while reading as applied — refuse the
@@ -1133,9 +1653,14 @@ def main():
                 os.path.abspath(dur_out) == os.path.abspath(default_durations))
             growth_ack = drift_gate(new_rows, args, args.baseline_durations,
                                     committed_write, dur_out)
+            # Keep the incumbent's stamp: an incremental run measures
+            # nothing, and a restamp is the line two suite-adding PRs both
+            # rewrite (the only conflict in both tables on #13467/#13216).
+            kept_stamp = read_generated_at(manifest_path)
             with open(manifest_path, "w", encoding="utf-8") as f:
                 f.write(render(legs, n, "incremental", args.group,
-                               runs_csv="incremental", floor_ms=floor_ms))
+                               runs_csv="incremental", floor_ms=floor_ms,
+                               generated_at=kept_stamp))
             print(f"wrote {manifest_path} ({len(legs)} rows)")
             if os.path.exists(dur_src):
                 if dur_add or dur_drop or dur_out != dur_src or growth_ack:
@@ -1157,20 +1682,31 @@ def main():
 
     # Input-source precedence mirrors the file's pairing rule: whichever source
     # actually fed stamps the provenance. --durations > --timings-dir > gh.
+    if args.event != "auto" and (args.durations or args.timings_dir or args.run is not None):
+        print("WARN: --event selects the gh run population — it has no "
+              "effect with --durations/--timings-dir/--run", file=sys.stderr)
+    if args.workflow is not None and (args.durations or args.timings_dir):
+        print("WARN: --workflow selects the gh workflow a fetch samples — it "
+              "has no effect with --durations/--timings-dir", file=sys.stderr)
     floor_inputs = set()
     est_inputs = set()
     run_ids = []
     per_run = []
+    # (where, jobs-stamp) per timing file of the window — every window-loading
+    # source fills it; the price-writing refusal and RUN_MODE read it.
+    stamps = []
+    window_source = None
     if args.durations:
         weights, floor_inputs, est_inputs = read_durations(args.durations)
         src = f"durations:{args.durations}"
-        if args.timings_dir or args.run or args.runs is not None:
+        if args.timings_dir or args.run is not None or args.runs is not None:
             print(f"WARN: --durations wins over "
                   f"--timings-dir/--run/--runs (source precedence)",
                   file=sys.stderr)
     elif args.timings_dir:
+        window_source = "timings-dir"
         for d in args.timings_dir:
-            t = fetch_timings_from_dir(d, artifact_re)
+            t = fetch_timings_from_dir(d, artifact_re, stamps=stamps)
             if not t:
                 # A dir that contributes nothing — foreign-group artifacts
                 # only, a non-digit suffix, or every row excluded — must say
@@ -1182,16 +1718,67 @@ def main():
         src = "dir:" + ",".join(
             os.path.basename(os.path.abspath(d)) for d in args.timings_dir)
     else:
-        if args.run:
+        window_source = (fetch_workflow if args.group != "infra"
+                         else os.path.basename(workflow))
+        if args.run is not None:
             run_ids = [args.run]
-        else:
-            run_ids = green_main_runs(os.path.basename(workflow), args.runs or 5)
-        for r in run_ids:
-            per_run.append((f"run:{r}",
+            per_run.append((f"run:{args.run}",
                             fetch_timings_from_run(
-                                r, artifact_re, expected_legs=n_wf,
-                                allow_empty=len(run_ids) > 1)))
+                                args.run, artifact_re, expected_legs=n_wf,
+                                allow_empty=False, stamps=stamps)))
+        else:
+            target_n = args.runs if args.runs is not None else DEFAULT_RUNS
+            if fetch_workflow == MONITOR_WORKFLOW:
+                # Qualified, not merely listed: the one copy of the rule is
+                # qualifying_runs.
+                cand_ids = qualifying_runs(MONITOR_WORKFLOW, args.group,
+                                           target_n)
+                if not cand_ids:
+                    die(f"no qualifying {MONITOR_WORKFLOW} runs for --group "
+                        f"{args.group} (completed main-branch "
+                        f"workflow_dispatch runs with every {job} leg green "
+                        f"and {n_wf}/{n_wf} live timing artifacts); pass "
+                        f"--run or --timings-dir explicitly")
+            else:
+                scan_n = max(target_n * OVERFETCH_MULTIPLIER,
+                             OVERFETCH_MIN_CANDIDATES)
+                cand_ids = green_main_runs(os.path.basename(workflow),
+                                           scan_n, event)
+            bearing_ids = []
+            for r in cand_ids:
+                t = fetch_timings_from_run(
+                    r, artifact_re, expected_legs=n_wf, allow_empty=True,
+                    stamps=stamps)
+                if t:
+                    bearing_ids.append(r)
+                    per_run.append((f"run:{r}", t))
+                    if len(bearing_ids) >= target_n:
+                        break
+            if len(bearing_ids) < target_n:
+                print(f"WARN: only {len(bearing_ids)}/{target_n} requested "
+                      f"artifact-bearing run(s) yielded usable "
+                      f"{artifact_re.pattern} timings "
+                      f"(scanned {len(cand_ids)} candidates)",
+                      file=sys.stderr)
+            run_ids = bearing_ids if bearing_ids else cand_ids[:target_n]
         src = "run:" + ",".join(str(r) for r in run_ids)
+
+    # Run-mode provenance (#14252): every window-loading source reports its
+    # mode on stderr (stdout stays the dry-run report), and a price-WRITING
+    # invocation (--write, or --durations-out) refuses a non-serial window
+    # HERE — before the registered set is derived and before any output opens.
+    if window_source is not None:
+        print(run_mode_line(args.group, stamps, window_source), file=sys.stderr)
+        if args.write or args.durations_out:
+            if args.timings_dir:
+                mode = "timings-dir"
+            elif args.run is not None:
+                mode = "fetch-run"
+            elif fetch_workflow == MONITOR_WORKFLOW:
+                mode = "fetch-monitor"
+            else:
+                mode = "fetch-ci"
+            refuse_non_serial(stamps, mode, timings_dirs=args.timings_dir or ())
 
     if args.durations:
         measured = weights
@@ -1286,6 +1873,31 @@ def main():
         new_rows = {l: (timings[l], src_map[l]) for l in timings}
         committed_write = (
             os.path.abspath(durations_path) == os.path.abspath(default_durations))
+        committed_manifest = (
+            os.path.abspath(manifest_path) == os.path.abspath(default_manifest))
+        # Zero-measured refusal BEFORE the gate and the opens: a committed
+        # write whose sample carries no measured rows replaces every committed
+        # price with an all-floor count-balanced table — the exact output a
+        # battery-less --runs population (push runs on main ship no
+        # suite-timings artifacts) or an all-floor --durations input produces.
+        # The conjunct covers EITHER committed artifact: --durations-out can
+        # redirect the durations file while the committed manifest still takes
+        # the same all-floor packing. Redirected emissions stay writable
+        # (fixtures, local packs), and --allow-all-floor acknowledges an
+        # intentional floor rewrite.
+        measured_n = sum(1 for s in src_map.values() if s == "measured")
+        if (committed_write or committed_manifest) and measured_n == 0 \
+                and not args.allow_all_floor:
+            names = ([os.path.basename(durations_path)] if committed_write
+                     else []) + \
+                    ([os.path.basename(manifest_path)] if committed_manifest
+                     else [])
+            die(f"refusing to write {' and '.join(names)}: the "
+                f"sample has zero measured rows — an all-floor count-balanced "
+                f"table would replace the committed prices. Feed measured "
+                f"input (--timings-dir, or --run/--runs over the merge_group "
+                f"population), or acknowledge an intentional floor rewrite "
+                f"with --allow-all-floor")
         growth_ack = drift_gate(new_rows, args, args.baseline_durations,
                                 committed_write, durations_path)
         # Provenance follows the SOURCE the timings actually came from — a

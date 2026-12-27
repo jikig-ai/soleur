@@ -285,7 +285,7 @@ if [[ "$(_sites '"ls-files"' "$G2_PROG")" != 1 \
 fi
 # Every tracked (or new, unignored) .tf / .tf.json in the repo, as a path RELATIVE TO THE INFRA
 # DIR: web-platform infra files keep their short name (server.tf), the rest are reached through
-# ../../../ so the same SANDBOX/PRISTINE-relative copy and restore loops carry them.
+# ../../../ so the same SANDBOX/PRISTINE-relative copy loop carries them.
 mapfile -t TF_FILES < <(git -C "$ROOT" ls-files --cached --others --exclude-standard -- '*.tf' '*.tf.json' \
   | grep -v '/\.terraform/' | sed -e 's#^apps/web-platform/infra/##' -e t -e 's#^#../../../#' | LC_ALL=C sort)
 if (( ${#TF_FILES[@]} < 70 )); then
@@ -374,16 +374,17 @@ run_guard() { SOLEUR_INFRA_DIR="$SANDBOX" SOLEUR_TF_REPO="$TF_REPO" bash "$GUARD
 # with the invariant broken" or "mutator errored" -- i.e. a real-looking verdict about the guard,
 # produced by a broken harness. Measured while /tmp sat at 94% under sibling test-all.sh runs:
 # three different failure sets across three consecutive runs of an unchanged tree.
+#
+# One `cp` for the whole list, not one per file: that was ~144 processes, twice per case (#14278).
+# Naming the files keeps a missing one an error (`cp -R` of the tree would skip it and return 0)
+# and leaves anything else in PRISTINE_REPO, such as X24's target, uncopied.
 restore() {
-  local f
-  for f in "${SANDBOX_FILES[@]}"; do
-    cp "$PRISTINE/$f" "$SANDBOX/$f" || {
-      echo "FATAL: could not restore $f into the sandbox (disk pressure? $TMPDIR)." >&2
-      echo "  Every result after this point would be measured against the previous case's" >&2
-      echo "  mutation, so the run is void rather than red." >&2
-      exit 2
-    }
-  done
+  (cd "$PRISTINE" && cp --parents -t "$SANDBOX" -- "${SANDBOX_FILES[@]}") || {
+    echo "FATAL: could not restore the file(s) cp names above (disk pressure? $TMPDIR)." >&2
+    echo "  Every result after this point would be measured against the previous case's" >&2
+    echo "  mutation, so the run is void rather than red." >&2
+    exit 2
+  }
 }
 
 apply_mutation() {
@@ -466,7 +467,7 @@ fi
 
 # ── §1: resource enumeration and host-pinning ────────────────────────────────────────
 expect_red "M1 (§1 floor: a provisioner deleted)" server.tf \
-  "1: swept only 23 SSH-connected" '
+  "1: swept only 32 SSH-connected" '
 import re
 m = re.search(r"resource \"terraform_data\" \"orphan_reaper_install\" \{", s)
 assert m, "anchor missing"
@@ -504,7 +505,7 @@ s = s.replace(old, "    host        = local.web1_ip\n    user        = \"root\"\
 # Repointing the sibling's dial to web-1 removes it from W2_DIALERS, so the presence check
 # (deploy_pipeline_fix_web2 present=) fires -- the class rule, not the pin check.
 expect_red "M4a (§1: web-2 sibling repointed to web-1)" server.tf \
-  "web-2 dialers=['deploy_pipeline_fix_web2', 'egress_gateway_web2', 'journald_persistent_web2']" '
+  "web-2 dialers=['deploy_pipeline_fix_web2', 'disk_monitor_install_web2', 'egress_gateway_web2', 'host_kernel_marker_install_web2', 'journald_persistent_web2', 'nonlocal_bind_sysctl_web2', 'webhook_tls_ca_web2', 'webhook_tls_install_web2']" '
 old = "    host        = hcloud_server.web[\"web-2\"].ipv4_address"
 assert old in s
 s = s.replace(old, "    host        = hcloud_server.web[\"web-1\"].ipv4_address", 1)
@@ -544,9 +545,9 @@ s = s.replace(old, "    local.soleur_doppler_token_env_b64,\n" + old, 1)
 # SANCTIONED delivery — the block-level grep cannot see it.
 expect_red "M4e (§1: credential arg injected into hooks_json templatefile)" server.tf \
   "templatefile args gained a credential reference" '
-old = "hooks_json = templatefile(\"${path.module}/hooks.json.tmpl\", {\n    webhook_deploy_secret = var.webhook_deploy_secret\n  })"
+old = "hooks_json = templatefile(\"${path.module}/hooks.json.tmpl\", {\n    webhook_deploy_secret      = var.webhook_deploy_secret\n    webhook_deploy_secret_next = var.webhook_deploy_secret_next\n  })"
 assert old in s
-s = s.replace(old, "hooks_json = templatefile(\"${path.module}/hooks.json.tmpl\", {\n    webhook_deploy_secret = var.webhook_deploy_secret\n    doppler_token = var.doppler_token\n  })", 1)
+s = s.replace(old, "hooks_json = templatefile(\"${path.module}/hooks.json.tmpl\", {\n    webhook_deploy_secret      = var.webhook_deploy_secret\n    webhook_deploy_secret_next = var.webhook_deploy_secret_next\n    doppler_token = var.doppler_token\n  })", 1)
 '
 
 # `script`/`scripts` remote-exec args (review enumeration 2a): an uploaded script writes
@@ -1036,11 +1037,11 @@ s = s.replace(a, a + """
 # sweeps -- the anchor still attributes this case to FLOOR_DESTS, which is what the rule requires.
 # The expected count tracks FLOOR_DESTS - 1 and must be re-derived whenever the baseline
 # moves: 56 while the baseline was 57, 58 since #7539 took it to 59, 78 since #9534 took
-# it to 79, 83 since #10455 took it to 84. A stale literal here does
+# it to 79, 83 since #10455 took it to 84, 84 since #12167 PR-G took it to 85, 87 since #12007 took it to 88, 88 since #12742 took it to 89, 95 since #13782 took it to 96. A stale literal here does
 # not fail loudly -- the guard still goes red, just via a different message -- so the battery
 # reports "red but NOT via <expected>" and the mutation stops being attributed to this floor.
 expect_red "M30 (§2 floor: one delivered artifact removed)" server.tf \
-  "2: swept only 83 destinations" '
+  "2: swept only 95 destinations" '
 blk = """  provisioner "file" {
     source      = "${path.module}/cron-egress-alarm@.service"
     destination = "/etc/systemd/system/cron-egress-alarm@.service"
@@ -1068,7 +1069,7 @@ s = s.replace(old, "cat >/etc/systemd/system/disk-monitor.timer <<" + q + "TIMER
 # silently shrinks the parsed path set. The four entries chosen are the only write_files paths
 # that are NOT also SSH destinations, so the floor fires alone.
 expect_red "M32 (§0 floor: write_files key order hides paths from the extraction)" cloud-init.yml \
-  "0: cloud-init write_files parsed to only 9 paths" '
+  "0: cloud-init write_files parsed to only 10 paths" '
 for tgt in ["/etc/ssh/sshd_config.d/01-hardening.conf",
             "/etc/sudoers.d/deploy-chown",
             "/etc/systemd/system/webhook.service",
@@ -1138,7 +1139,7 @@ s = s.replace(old, ins + old, 1)
 # -- the exact "clean sweep of nothing" the new floor exists to name. §2 co-fires with fifteen
 # uncovered destinations, which is inherent: §3 quantifies over an intersection §2 also owns.
 expect_red "M35 (§3 floor: the seed-baked check quietly stops checking anything)" soleur-host-bootstrap.sh \
-  "3: the seed-baked check ran over only 33" '
+  "3: the seed-baked check ran over only 35" '
 old = "install -D -m 0644 -o root -g root \"$SEED/$f\" \"/etc/systemd/system/$f\""
 assert old in s
 s = s.replace(old, "install -D -m 0644 -o root -g root \"$SEED/$f\" \"/etc/systemd/units.d/$f\"", 1)
@@ -1291,6 +1292,14 @@ s = s.replace(anchor, anchor + """
   }""", 1)
 '
 
+# No real fresh-boot writer uses the braced spelling, so nothing else here would notice if
+# written_by()'s line filter stopped looking for it (#14278).
+expect_green "control-E (a fresh-boot writer that spells its destination \${CFG})" soleur-host-bootstrap.sh '
+old = """install -m 0644 /opt/soleur/vector.toml "$CFG\""""
+assert s.count(old) == 1
+s = s.replace(old, old.replace("$CFG", "${CFG}"), 1)
+'
+
 # ── §4b: webhook.service REPO-UNIT vs CLOUD-INIT MIRROR drift (#7220 review) ──────────
 #
 # webhook.service is dual-written — a `provisioner "file"` from the committed repo file to web-1,
@@ -1398,9 +1407,9 @@ s = s[:j] + "\n      \"sudo useradd -l -d /usr/local/bin/phantom-useradd.sh svcu
 
 # ── GUARD 2 (#7226, ADR-237): every Terraform connection block pins host_key ─────────────
 # Rows 1-6 of the plan's Guard 2 matrix, each attributed to its own [FAIL] text. Row 3's floor is
-# reached by renaming server.tf's blocks away (ci-ssh-key.tf's block and workspaces-luks.tf's three
-# remain, so the walk reports 4 -- #8632 added the second, #8706 the third, #9123 the fourth
-# (workspaces_boot_unlock_install)). Row 4 edits a DIFFERENT .tf, which only Guard 2's directory walk can see.
+# reached by renaming server.tf's blocks away (ci-ssh-key.tf's two blocks and workspaces-luks.tf's three
+# remain, so the walk reports 5 -- #8632 added the second, #8706 the third, #9123 the fourth
+# (workspaces_boot_unlock_install), #10582 the fifth (root_authorized_keys_web2)). Row 4 edits a DIFFERENT .tf, which only Guard 2's directory walk can see.
 expect_red "G2-1 (host_key deleted from the FIRST block)" server.tf "(host_key x0)" '
 old = "    host_key    = local.web_1_ssh_host_key\n"
 assert old in s
@@ -1414,7 +1423,7 @@ s = s[:i] + s[i + len(old):]
 '
 
 expect_red "G2-3 (floor: the walk stops finding server.tf blocks)" server.tf \
-  "G2: swept only 4 SSH connection blocks" '
+  "G2: swept only 5 SSH connection blocks" '
 assert s.count("  connection {\n") >= 19
 s = s.replace("  connection {\n", "  connexion {\n")
 '
@@ -1506,11 +1515,14 @@ resource "terraform_data" "g2_phantom_wl2" {
 expect_red "G2-22 (residence allowance entry gone stale)" ci-ssh-key.tf \
   "stale EXT_RESIDENCE" '
 old = """  connection {
-    type     = "ssh"
-    host     = hcloud_server.web["web-1"].ipv4_address
-    user     = "root"
-    agent    = true
-    host_key = local.web_1_ssh_host_key
+    type        = "ssh"
+    host        = hcloud_server.web["web-1"].ipv4_address
+    user        = "root"
+    private_key = var.ci_ssh_private_key         # null in operator-local context
+    agent       = var.ci_ssh_private_key == null # agent locally, explicit key in CI
+    host_key    = local.web_1_ssh_host_key
+    script_path = "/root/tf-root-authorized-keys-%RAND%.sh"
+    timeout     = "5m"
   }
 """
 assert old in s
@@ -1826,8 +1838,9 @@ locals
 expect_green "G2-C5 (a second web-1 connection INSIDE a member stays exempt)" ci-ssh-key.tf '
 old = """  provisioner "remote-exec" {
     inline = [
-      "set -e",
-      "mkdir -p /root/.ssh","""
+      local.ci_ssh_authorized_keys_reconcile_script,
+    ]
+  }"""
 assert old in s
 s = s.replace(old, """  connection {
     type     = "ssh"

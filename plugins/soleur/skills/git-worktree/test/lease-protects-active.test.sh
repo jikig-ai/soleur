@@ -147,7 +147,7 @@ rm -rf "$SEED"
 # performs network operations (git push -u origin) once Phase 4 wiring lands —
 # and we want this test to exercise cleanup independently. Build the worktree
 # state manually.
-WT_PARENT="$TMP/wt-parent"
+WT_PARENT="$BARE"
 mkdir -p "$WT_PARENT/.worktrees"
 
 # Anchor a fake "victim" checkout — the worktree that holds an active lease
@@ -696,7 +696,7 @@ SEED9="$TMP/seed9"; git clone "$BARE9" "$SEED9" >/dev/null 2>&1
 ( cd "$SEED9" && git -c user.email=t@t -c user.name=t commit --allow-empty -m seed >/dev/null \
     && git push origin main >/dev/null 2>&1 )
 rm -rf "$SEED9"
-WT9="$TMP/wt9"; mkdir -p "$WT9/.worktrees"
+WT9="$BARE9"; mkdir -p "$WT9/.worktrees"
 git -C "$BARE9" worktree add -b feat-v9 "$WT9/.worktrees/feat-v9" main >/dev/null 2>&1
 ( cdx "$WT9/.worktrees/feat-v9"
   echo hi9 > c.txt
@@ -948,7 +948,7 @@ S12="$TMP/s12"; git clone "$BARE12" "$S12" >/dev/null 2>&1
 ( cd "$S12" && git -c user.email=t@t -c user.name=t commit --allow-empty -m seed >/dev/null \
     && git push origin main >/dev/null 2>&1 )
 rm -rf "$S12"
-WT12="$TMP/wt12"; mkdir -p "$WT12/.worktrees"
+WT12="$BARE12"; mkdir -p "$WT12/.worktrees"
 git -C "$BARE12" worktree add -b feat-v12 "$WT12/.worktrees/feat-v12" main >/dev/null 2>&1
 ( cdx "$WT12/.worktrees/feat-v12"
   echo hi12 > d.txt

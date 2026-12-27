@@ -11,6 +11,8 @@ import {
 } from "./agent-engine-data-egress-policy";
 import type { EngineSelection } from "./agent-engine-contract";
 import { createEngineObservability, type EngineObservability } from "./agent-engine-observability";
+import { CODEX_ENGINE_ID } from "./codex-code-adapter";
+import { OPENCODE_ENGINE_ID, opencodeError } from "./opencode-route-config";
 
 interface BindingRepository {
   getRun(runId: string): Promise<unknown>;
@@ -100,9 +102,36 @@ function assertPersistedRunId(persisted: object, runId: string): void {
   }
 }
 
+/** Typed coded egress refusal (#14224): message kept for existing
+ *  consumers; `code` matches the new modules' coded-error style. */
+export interface EngineEgressEvidenceError extends Error {
+  readonly code: "engine_egress_evidence_required";
+}
+export function engineEgressEvidenceError(): EngineEgressEvidenceError {
+  return Object.assign(new Error("engine_egress_evidence_required"), {
+    code: "engine_egress_evidence_required" as const,
+  });
+}
+
 function assertRemoteEngineEgress(engineId: string, egress: unknown): void {
-  if (engineId === "codex" && !egress) {
-    throw new Error("engine_egress_evidence_required");
+  // #14188 Phase 3/#14224: OpenCode joins Codex — selection+evidence
+  // required, so every OpenCode dispatch passes `registry.resolve`
+  // qualification. Engine ids are the single-sourced constants, never
+  // literals. The selection-less fallback stays for other engines.
+  if ((engineId === CODEX_ENGINE_ID || engineId === OPENCODE_ENGINE_ID) && !egress) {
+    throw engineEgressEvidenceError();
+  }
+}
+
+/** #14225 PATH-16: OpenCode persisted bindings execute only through the
+ *  reviewed registry channel. Caller-adapter dispatch and bound lifecycle
+ *  entry points pass false and refuse typed before adapter invocation. */
+function assertReviewedChannelForOpenCode(bindingEngineId: unknown, viaReviewedRegistry: boolean): void {
+  if (bindingEngineId === OPENCODE_ENGINE_ID && !viaReviewedRegistry) {
+    throw opencodeError(
+      "OpenCode dispatch requires the reviewed registry channel",
+      "opencode_dispatch_requires_registry",
+    );
   }
 }
 
@@ -166,7 +195,7 @@ export async function* dispatchBoundEngineRunFromRegistry(options: {
     options.registry,
     options.egress?.selection,
   );
-  yield* dispatchBoundEngineRun({
+  yield* dispatchBoundEngineRunInternal({
     repository: options.repository,
     adapter,
     adapterEngineId: binding.engineId,
@@ -175,7 +204,7 @@ export async function* dispatchBoundEngineRunFromRegistry(options: {
     runId: options.runId,
     input: options.input,
     context: options.context,
-  });
+  }, true);
 }
 
 /** Resolve a conversation's immutable binding before selecting any provider adapter. */
@@ -260,8 +289,9 @@ export async function* dispatchRoutineEngineRun(options: {
 }
 
 /** Dispatch is binding-first: no persisted run means no provider invocation. */
-export async function* dispatchBoundEngineRun(
+async function* dispatchBoundEngineRunInternal(
   options: DispatchOptions,
+  viaReviewedRegistry: boolean,
 ): AsyncGenerator<EngineEvent> {
   const persisted = await options.repository.getRun(options.runId);
   if (!persisted || typeof persisted !== "object") {
@@ -278,6 +308,7 @@ export async function* dispatchBoundEngineRun(
   if (options.adapterEngineId && context.binding.engineId !== options.adapterEngineId) {
     throw new Error("persisted engine binding does not match adapter");
   }
+  assertReviewedChannelForOpenCode(context.binding.engineId, viaReviewedRegistry);
   const observability = options.observability ?? createEngineObservability();
   const metadata = {
     engineId: context.binding.engineId,
@@ -311,6 +342,14 @@ export async function* dispatchBoundEngineRun(
   }
 }
 
+/** Caller-adapter dispatch entry (#14225 PATH-16): OpenCode persisted
+ *  bindings refuse unless reached through the reviewed registry channel. */
+export async function* dispatchBoundEngineRun(
+  options: DispatchOptions,
+): AsyncGenerator<EngineEvent> {
+  yield* dispatchBoundEngineRunInternal(options, false);
+}
+
 type LifecycleRepository = BindingRepository;
 
 async function loadBoundContext(options: {
@@ -331,6 +370,7 @@ async function loadBoundContext(options: {
   if (options.adapterEngineId && context.binding.engineId !== options.adapterEngineId) {
     throw new Error("persisted engine binding does not match adapter");
   }
+  assertReviewedChannelForOpenCode(context.binding.engineId, false);
   return context;
 }
 
@@ -435,6 +475,7 @@ export async function* dispatchNewEngineRun(options: {
   input: EngineInput;
   context: EngineRunContext;
 }): AsyncGenerator<EngineEvent> {
+  assertReviewedChannelForOpenCode((options.binding as { engineId?: unknown }).engineId, false);
   const created = await options.repository.bind(options.binding);
   if (!created || typeof created !== "object" || !("id" in created)) {
     throw new Error("engine run binding did not return a run id");

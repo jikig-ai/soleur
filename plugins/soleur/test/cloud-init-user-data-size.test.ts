@@ -188,7 +188,33 @@ const HETZNER_CAP = 32_768;
 // poweroff -f) is boot-time runcmd logic — irreducibly inline. Comments trimmed first
 // (render 24,364 → 24,268 local); CI ≈ local + 32 → ~24,300; 24,500 restores ~200 B of
 // headroom and stays ~8.2 KB below HETZNER_CAP.
-const WEB_GZIP_BUDGET = 24_500;
+// #12167 PR-G: +500 B modest re-baseline (24,500 -> 25,000). The host sysctl net.ipv4.ip_nonlocal_bind=1
+// (/etc/sysctl.d/99-soleur-nonlocal-bind.conf write_files entry + its first-boot `sysctl -p` runcmd) must be
+// IRREDUCIBLY inline: it is a 2-line boot-time kernel setting that has to exist before docker.service starts
+// the container publishing on the not-yet-leased private NIC, so it cannot ride the baked-script seed
+// (installed later, by soleur-host-bootstrap.sh). Comments trimmed first (the in-file comment is one line;
+// the YAML explanation lives in the paragraph here, not in cloud-init.yml). Measured 24,752 B local without the
+// one-line in-file comment (the baseline was under the 24,500 budget; the comment adds a few tens of bytes), so
+// ~24,790 with it; CI ~= local + 32 -> ~24,820; 25,000 leaves ~180 B of headroom (the same margin the earlier
+// raises used) and stays ~7.7 KB below HETZNER_CAP, so a ~1.5 KB re-inlined blob still trips it.
+// #12008 (ADR-326): +400 B modest re-baseline (25,000 -> 25,400). The kernel-settle runcmd item (one reboot
+// onto the kernel the bounded apt line just installed, before any item unsafe to re-run) plus the one package
+// token and the dpkg repair on that line. IRREDUCIBLY inline: it runs right after STAGE=apt_install, before the
+// baked bootstrap is seeded, so it cannot ride that script. Comments trimmed first (the in-file comment is one
+// short line; the explanation lives in ADR-326). Measured 25,192 B local; CI ~= local + 32 -> ~25,224; 25,400
+// leaves ~176 B of headroom (the same margin the earlier raises used) and stays ~7.3 KB below HETZNER_CAP.
+// #13771 (Epic #13780 Wave 1.4, ADR-343): +300 B modest re-baseline (25,400 -> 25,700). The single-line
+// hybrid-PQ-first `KexAlgorithms` directive in /etc/ssh/sshd_config.d/01-hardening.conf (zero extra prose
+// comments) must live inline in cloud-init write_files so sshd boots hardened before any post-Docker step.
+// Measured 25,468 B local; CI ~= local + 32 -> ~25,500; 25,700 leaves ~200 B of headroom (matching the
+// #12008/#12167 margin) and stays ~7.0 KB below HETZNER_CAP so a ~1.5 KB re-inlining still trips it.
+// #14081 PR 1 (Epic #13780, ADR-346): +200 B modest re-baseline (25,700 -> 25,900). Adds the irreducibly-inline
+// 0600 /etc/default/webhook-tls-doppler write (modeled with real-entropy 60-char WEBHOOK_TLS_TOKEN_FIXTURE) +
+// `/usr/local/bin/soleur-webhook-tls-activate || exit 1` call-site (activator body baked in soleur-host-bootstrap.sh,
+// 0 user_data bytes; zero inline comments). Measured 25,628 B local (+132 B vs 25,496 B on origin/main);
+// CI ~= local + 32 -> ~25,660 B; 25,900 leaves ~240 B of CI headroom and stays >6.8 KB below HETZNER_CAP so a
+// ~1.5 KB re-inlining still trips it.
+const WEB_GZIP_BUDGET = 25_900;
 const WEB_GZIP_FLOOR = 10_000;
 // git-data base64gzip'd budget (#5927). Measured base64gzip output ~21,929 B; the 28,000 B
 // budget leaves ~6 KB headroom over that — loose enough for Go(terraform)-vs-node(zlib) header/
@@ -234,6 +260,8 @@ const WEB_GZIP_FLOOR = 10_000;
 // ~9 KB real to ~30.7 KB real with no arm objecting. TEMPLATE_VAR_RE now expands the
 // indent() form, and the FLOOR is raised to 20,000 specifically so that a regression
 // re-blinding the embed (model would fall back to ~9 KB) reds instead of greens.
+// (#13771, 2026-12-11) Hybrid-PQ KexAlgorithms in 01-hardening.conf + sshd -T check: model reads
+// 30,120 B and git-data-userdata-budget.sh reads 31,068 B stored / 1,700 B headroom (fits inside 31,000).
 const GIT_DATA_BUDGET = 31_000;
 const GIT_DATA_FLOOR = 20_000;
 // (#7278) registry base64gzip'd budget. THE REGISTRY HAD NO ARM HERE AT ALL until #7278, and
@@ -284,7 +312,7 @@ const GIT_DATA_FLOOR = 20_000;
 // change needing its own ADR.
 // (#7270, ADR-185 addendum 2026-09-28) the zot liveness feeder's per-boot counters and five
 // liveness_* fields on SOLEUR_ZOT_DISK fit without raising the constant: measured 20,932 B stored,
-// so the slack above is now 68 B. The next registry-host addition needs a structural shrink.
+// leaving 68 B of slack at the time.
 // (#9373, 2026-10-10) 21_000 -> 21_600. Classifying the zot upload error line on the parsed `func`
 // field (one jq field, one read variable, a tri-state is_cap_exempt and its call-site restructure)
 // measures 21,012 B stored by registry-userdata-budget.sh (was 20,944 B; +68 B), which sits over the
@@ -292,10 +320,37 @@ const GIT_DATA_FLOOR = 20_000;
 // 8,000 B headroom POLICY (24,767 B ceiling) is unchanged. This node-zlib model can differ from
 // terraform's base64gzip by a few hundred bytes, so the figure above is the authority and CI's
 // registry-userdata-budget job is the check.
-const REGISTRY_GZIP_BUDGET = 21_600;
+// (#13777, 2026-12-26) 21_600 -> 22_800. Adding ML-KEM-first hybrid-PQ KexAlgorithms to
+// /etc/ssh/sshd_config.d/01-hardening.conf, sshd -t + ssh.service reload, explicit cron package,
+// Before=var-lib-zot.mount, and fail-closed blkid/isLuks/mkfs guards measures 22,380 B stored by
+// registry-userdata-budget.sh (10,388 B headroom under HETZNER_CAP). Keeps 420 B of slack per the
+// #8714/#9373 precedent while preserving the 8,000 B headroom POLICY (24,767 B cap; 1,967 B runway
+// remains before any structural shrink is required).
+const REGISTRY_GZIP_BUDGET = 22_800;
 const REGISTRY_GZIP_FLOOR = 4_000;
 const GROK_DOGFOOD_GZIP_BUDGET = 8_000;
 const GROK_DOGFOOD_GZIP_FLOOR = 500;
+// (#13157) The bastion's whole render is stored base64gzip'd (bastion.tf). The byte authority is
+// terraform's own base64gzip; this node-zlib model is the terraform-free arm the #7695 walker below
+// requires, and the cap itself is enforced by bastion.tf's precondition (ADR-327 keeps the #13157 figures).
+// (#13414) The three bastion scripts are raw text now: bastion.test.sh's BUDGET line measured 20,208 B stored
+// (terraform 1.10.5, fixture inputs, 2026-12-04; was 26,508 B in the same fixture shape, and the minted-URL
+// render was 26,512 B), and this model reads 19,356 B. The bracket is an early warning, not the cap: model
+// +1.5 KB / -2 KB. Re-encoding the egress script as base64 models 23,172 B (over), and dropping its slot
+// 15,716 B (under).
+// (#12867 PR B) The proof script (raw), the gate drop-in, 02-jump.conf, the jump key, pin and gate env files and the
+// ssh_hostkey/ssh_listen stages: bastion.test.sh's BUDGET line measured 25,648 B stored (terraform 1.17.2, fixture
+// inputs, 2026-12-05; 7,120 B under the cap), and this model reads 24,604 B. Re-based on the same rule: model +1.5 KB / -2 KB.
+// (#12867 J-log) The jump login log (bastion-jump-log.sh raw, its service and timer, the nft log row and the
+// jump_log_timer stage): bastion.test.sh's BUDGET line measured 31,528 B stored (terraform 1.17.2, fixture inputs,
+// 2026-12-07; 1,240 B under the cap), and this model reads 30,300 B. Re-based on the same rule: model +1.5 KB / -2 KB.
+// (#12867 C-a) The connector blocks: the model now evaluates `%{ if [!]bastion_tunnel_connector ~}` (it measured both
+// arms' bodies before, 32,416 B). The off render reads 30,188 B in this model against bastion.test.sh's 31,412 B
+// stored (terraform), inside the bracket, so the bracket stands; the on render reads 25,820 B (27,256 B stored).
+// (#13771, 2026-12-11) Hybrid-PQ KexAlgorithms in 01-hardening.conf + bastion_kex_proof in bastion-hostkey-proof.sh
+// sit inside the same 31,800 B bracket.
+const BASTION_GZIP_BUDGET = 31_800;
+const BASTION_GZIP_FLOOR = 28_300;
 // #8562 (2026-09-28): 18_000 -> 20_000. The first-boot provision path moved out of runcmd into a
 // latched, retrying systemd unit (a ~200-line write_files script + .service + .timer), which this
 // model measures at 18,072 B. The byte-authoritative terraform measurement is 18,396 B stored /
@@ -421,13 +476,47 @@ function parseVarMap(mapBody: string): Record<string, string> {
 // so the value is 50 base62 characters derived from sha512 — deterministic across runs, random-
 // shaped to gzip. Split across concatenation so no contiguous token-shaped literal sits in source.
 // Phase 0.1 measurement (#8609 plan): see the web budget arm below for the recorded numbers.
-const GITHUB_APP_TOKEN_FIXTURE: string = (() => {
+function makeDopplerTokenFixture(seed: string): string {
   const b62 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  const bytes = createHash("sha512").update("soleur-8609-budget-fixture").digest();
+  const bytes = createHash("sha512").update(seed).digest();
   let s = "";
   for (let i = 0; i < 50; i++) s += b62[bytes[i] % 62];
   return "dp." + "st." + "prd." + s;
+}
+
+const GITHUB_APP_TOKEN_FIXTURE: string = makeDopplerTokenFixture("soleur-8609-budget-fixture");
+
+// Deterministic high-entropy 60-char Doppler service token model for webhook_tls_token (#14081 PR 1, CTO R3).
+const WEBHOOK_TLS_TOKEN_FIXTURE: string = makeDopplerTokenFixture("soleur-14081-webhook-tls-budget-fixture");
+const WEBHOOK_TLS_TOKEN_EXPR = /^doppler_service_token\.webhook_tls_web\.key$/;
+function webhookTlsTokenModel(name: string, expr: string): string | null {
+  if (name !== "webhook_tls_token" && !expr.includes("doppler_service_token.webhook_tls_web")) return null;
+  if (name !== "webhook_tls_token" || !WEBHOOK_TLS_TOKEN_EXPR.test(expr)) {
+    throw new Error(`unmodeled webhook_tls_token expression for ${name}: ${expr}`);
+  }
+  return WEBHOOK_TLS_TOKEN_FIXTURE;
+}
+
+// (#13782 D4) The bastion connector's webhook TLS trust anchor, base64encode(tls_self_signed_cert.webhook_tls.cert_pem):
+// public, but high-entropy (a DER certificate base64'd twice), so an x-run would gzip ~1000:1 and read as headroom.
+// 908 chars is the base64 of a 680 B PEM of webhook-tls.tf's shape (P-256, O/CN subject, two IP SANs, 10 y),
+// measured 2026-12-13; the bytes are base64 of sha512-chained digests, deterministic across runs.
+const WEBHOOK_TLS_CA_B64_LEN = 908;
+const WEBHOOK_TLS_CA_B64_FIXTURE: string = (() => {
+  const parts: Buffer[] = [];
+  let h = createHash("sha512").update("soleur-13782-webhook-tls-ca-fixture").digest();
+  while (Buffer.concat(parts).length * 4 < WEBHOOK_TLS_CA_B64_LEN * 3 + 3) {
+    parts.push(h);
+    h = createHash("sha512").update(h).digest();
+  }
+  return Buffer.concat(parts).toString("base64").slice(0, WEBHOOK_TLS_CA_B64_LEN);
 })();
+const WEBHOOK_TLS_CA_EXPR = /^local\.bastion_tunnel_connector \? base64encode\(tls_self_signed_cert\.webhook_tls\.cert_pem\) : ""$/;
+function webhookTlsCaModel(name: string, expr: string): string | null {
+  if (name !== "bastion_webhook_tls_ca_b64") return null;
+  if (!WEBHOOK_TLS_CA_EXPR.test(expr)) throw new Error(`unmodeled bastion_webhook_tls_ca_b64 expression: ${expr}`);
+  return WEBHOOK_TLS_CA_B64_FIXTURE;
+}
 
 // Terraform's `%{ if v != "" ~}` BODY `%{ endif ~}` with the `~` strip markers, for the one
 // directive shape the template uses. Anything else is refused: a second directive the model does
@@ -440,6 +529,23 @@ function evalTmplIfs(tmpl: string, strVals: Record<string, string>): string {
   });
   if (out.includes("%{")) throw new Error("template carries an unmodeled %{ directive");
   return out;
+}
+
+// (#12867 C-a) The bastion template's boolean blocks: `%{ if NAME ~}` / `%{ if !NAME ~}` ... `%{ endif ~}`, each
+// directive alone on a column-0 line (bastion.test.sh's no_directive pins that shape), unnested. `~}` eats the rest
+// of its own line, so a block renders as its body lines or as nothing. Anything else is refused, as evalTmplIfs does:
+// an unevaluated directive would leave its text (and both arms' bodies) in the render and mis-measure it.
+const TMPL_BOOL_RE = /^%\{ if (!?)([a-z0-9_]+) ~\}\n([\s\S]*?)^%\{ endif ~\}\n/gm;
+function evalTmplBools(tmpl: string, vals: Record<string, boolean>): { out: string; blocks: number } {
+  let blocks = 0;
+  const out = tmpl.replace(TMPL_BOOL_RE, (_w, neg: string, n: string, body: string) => {
+    if (!(n in vals)) throw new Error(`template directive references unmodeled bool ${n}`);
+    if (body.includes("%{")) throw new Error(`template nests a directive inside the ${n} block`);
+    blocks++;
+    return vals[n] !== (neg === "!") ? body : "";
+  });
+  if (out.includes("%{")) throw new Error("template carries an unmodeled %{ directive");
+  return { out, blocks };
 }
 
 function renderDopplerTokenEnv(githubAppToken: string = GITHUB_APP_TOKEN_FIXTURE): string {
@@ -492,6 +598,10 @@ function modeledLen(
   if (/^base64encode\(local\.webhook_doppler_token_env\)$/.test(expr)) {
     return b64len(Buffer.byteLength(renderDopplerTokenEnv(), "utf8"));
   }
+  const caModel = webhookTlsCaModel(name, expr);
+  if (caModel !== null) return caModel.length;
+  const tokModel = webhookTlsTokenModel(name, expr);
+  if (tokModel !== null) return tokModel.length;
   // #7095 — CLASS guard, not just an instance. The base64encode(file(...)) shape above has had a
   // fail-loud arm since #5927; base64encode(local....) did not, so a new local fell through to
   // DEFAULT_REF_LEN and was scored at 80 bytes regardless of its real size. Any local-backed
@@ -620,6 +730,10 @@ function modeledValue(
   if (/^base64encode\(local\.webhook_doppler_token_env\)$/.test(expr)) {
     return Buffer.from(renderDopplerTokenEnv(), "utf8").toString("base64");
   }
+  const caModel = webhookTlsCaModel(name, expr);
+  if (caModel !== null) return caModel;
+  const tokModel = webhookTlsTokenModel(name, expr);
+  if (tokModel !== null) return tokModel;
   return "x".repeat(modeledLen(name, expr, tfSrc, lengths));
 }
 
@@ -987,9 +1101,11 @@ function renderedGzipB64LenStripped(
   tfSrc: string,
   strip: RegExp | null,
   lengths: Record<string, number> = SECRET_LENGTHS,
+  bools: Record<string, boolean> | null = null,
 ): number {
   const map = parseVarMap(extractTemplatefileMap(tfSrc, cloudInitFile));
-  const src = readFileSync(join(INFRA, cloudInitFile), "utf8");
+  let src = readFileSync(join(INFRA, cloudInitFile), "utf8");
+  if (bools !== null) src = evalTmplBools(src, bools).out;
   const ESC = "__SOLEUR_ESC__";
   let s = src.split("$${").join(ESC);
   s = applyTemplateVars(cloudInitFile, s, (name) => {
@@ -1020,6 +1136,7 @@ const gitDataTf = readFileSync(
 const registryTf = readFileSync(join(INFRA, "zot-registry.tf"), "utf8");
 const inngestTf = readFileSync(join(INFRA, "inngest-host.tf"), "utf8");
 const grokDogfoodTf = readFileSync(join(INFRA, "grok-dogfood.tf"), "utf8");
+const bastionTf = readFileSync(join(INFRA, "bastion.tf"), "utf8");
 const cloudInit = readFileSync(join(INFRA, "cloud-init.yml"), "utf8");
 const bootstrap = readFileSync(join(INFRA, "soleur-host-bootstrap.sh"), "utf8");
 const dockerfile = readFileSync(DOCKERFILE, "utf8");
@@ -1099,6 +1216,16 @@ describe("#8609 GITHUB_APP_DOPPLER_TOKEN line (soleur-doppler-token.tmpl)", () =
 });
 
 describe("rendered user_data size (Hetzner 32,768 B cap)", () => {
+  test("#14081 PR 1: webhook_tls_token model pins high-entropy 60-char fixture and fails closed on expression drift", () => {
+    expect(WEBHOOK_TLS_TOKEN_FIXTURE.length).toBe(60);
+    expect(WEBHOOK_TLS_TOKEN_FIXTURE).not.toBe(GITHUB_APP_TOKEN_FIXTURE);
+    const map = parseVarMap(extractTemplatefileMap(serverTf, "cloud-init.yml"));
+    expect(map.webhook_tls_token).toBe("doppler_service_token.webhook_tls_web.key");
+    expect(webhookTlsTokenModel("webhook_tls_token", map.webhook_tls_token)).toBe(WEBHOOK_TLS_TOKEN_FIXTURE);
+    expect(modeledValue("webhook_tls_token", map.webhook_tls_token, serverTf)).toBe(WEBHOOK_TLS_TOKEN_FIXTURE);
+    expect(() => webhookTlsTokenModel("webhook_tls_token", "var.drifted_token")).toThrow(/unmodeled webhook_tls_token/);
+    expect(() => webhookTlsTokenModel("other_key", "doppler_service_token.webhook_tls_web.key")).toThrow(/unmodeled webhook_tls_token/);
+  });
   test("web host base64gzip'd user_data is under the sub-cap budget (#6090)", () => {
     // server.tf wraps the web render in base64gzip() (#6090, git-data #5927 precedent). Model the
     // base64gzip OUTPUT (the string Hetzner stores against the cap) with REAL keep-inline content.
@@ -1436,6 +1563,45 @@ describe("rendered user_data size (Hetzner 32,768 B cap)", () => {
     expect(size).toBeGreaterThan(GROK_DOGFOOD_GZIP_FLOOR); // non-vacuity
   });
 
+  test("bastion host base64gzip'd user_data is under the Hetzner cap (#13157)", () => {
+    // (#12867 C-a) The connector-off render, the one C-a ships and the revert/drain path after C-b.
+    const size = renderedGzipB64LenStripped("bastion-cloud-init.yml", bastionTf, null, SECRET_LENGTHS, {
+      bastion_tunnel_connector: false,
+    });
+    expect(size).toBeLessThan(HETZNER_CAP);
+    const rebase =
+      "early-warning bracket, not the cap: re-base from this test's received model value: budget = model + 1.5 KB, floor = model - 2 KB (bastion.test.sh's BUDGET line is the terraform figure, ~1 KB higher, and checks the cap)";
+    expect(size, rebase).toBeLessThan(BASTION_GZIP_BUDGET);
+    expect(size, rebase).toBeGreaterThan(BASTION_GZIP_FLOOR); // non-vacuity
+  });
+
+  // (#12867 C-a) The connector-on render (C-b's flip) against the cap, and the block evaluation's own floor: every
+  // `%{ if` line in the template is one evaluated block, so a directive shape the model skipped cannot shrink or
+  // inflate either render silently.
+  test("bastion connector-on render is under the Hetzner cap, and every connector block is evaluated (#12867)", () => {
+    const tmpl = readFileSync(join(INFRA, "bastion-cloud-init.yml"), "utf8");
+    const ifs = (tmpl.match(/^%\{ if /gm) ?? []).length;
+    expect(ifs).toBeGreaterThan(0);
+    expect(evalTmplBools(tmpl, { bastion_tunnel_connector: false }).blocks).toBe(ifs);
+    const on = renderedGzipB64LenStripped("bastion-cloud-init.yml", bastionTf, null, SECRET_LENGTHS, {
+      bastion_tunnel_connector: true,
+    });
+    expect(on).toBeLessThan(HETZNER_CAP);
+    expect(on).toBeGreaterThan(BASTION_GZIP_FLOOR - 6_000); // non-vacuity: the on render drops the prose blocks
+  });
+
+  // (#13782 D4) The connector-on render carries the webhook TLS trust anchor. Modeled as high-entropy base64 of the real
+  // CA's length, never an x-run; bastion.tf's expression is pinned so a reshaped input cannot fall back to DEFAULT_REF_LEN.
+  test("bastion_webhook_tls_ca_b64 is modeled as a high-entropy CA of the real length (#13782)", () => {
+    const m = /^\s*bastion_webhook_tls_ca_b64\s*=\s*(.+?)\s*$/m.exec(bastionTf);
+    expect(m).not.toBeNull();
+    const v = modeledValue("bastion_webhook_tls_ca_b64", m![1], bastionTf);
+    expect(v).toBe(WEBHOOK_TLS_CA_B64_FIXTURE);
+    expect(v.length).toBe(WEBHOOK_TLS_CA_B64_LEN);
+    expect(gzipSync(Buffer.from(v)).length).toBeGreaterThan(WEBHOOK_TLS_CA_B64_LEN * 0.7); // incompressible, not an x-run
+    expect(() => modeledValue("bastion_webhook_tls_ca_b64", "base64encode(var.other)", bastionTf)).toThrow(/unmodeled/);
+  });
+
   // ---------------------------------------------------------------------------------------
   // (#7695) THE WALKER. Every arm above is hand-written per host, which is why the inngest host
   // went four days over the cap with nothing objecting: nobody had written its arms yet, and
@@ -1540,8 +1706,9 @@ describe("server.tf keep/remove contract (AC3/AC5/AC6)", () => {
   test("journald b64 arg is removed (now baked, #5921)", () => {
     expect(webMap).not.toContain("journald_soleur_conf_b64");
   });
-  test("webhook_deploy_secret is retained (injected into hooks at boot)", () => {
+  test("only the primary webhook_deploy_secret is retained for birth (rotation freeze)", () => {
     expect(webMap).toContain("webhook_deploy_secret");
+    expect(webMap).not.toContain("webhook_deploy_secret_next");
   });
   test("hooks_json_b64 is removed from the web templatefile map (AC6)", () => {
     expect(webMap).not.toContain("hooks_json_b64");
@@ -1721,7 +1888,9 @@ describe("baked bootstrap installer contract (AC4/AC5/AC6/AC8/AC9)", () => {
   });
   test("hooks.json secret is injected via literal jsonencode-equivalent (AC6)", () => {
     expect(bootstrap).toContain("${jsonencode(webhook_deploy_secret)}");
+    expect(bootstrap).not.toContain("${jsonencode(webhook_deploy_secret_next)}");
     expect(bootstrap).toMatch(/json\.dumps\(secret\)/);
+    expect(bootstrap).toContain("active = False");
     expect(bootstrap).toMatch(/grep -q infra-config-status/);
   });
   test("sentinel is written LAST (AC8)", () => {
@@ -1884,7 +2053,12 @@ describe("Dockerfile <-> server.tf baked-set parity (AC2)", () => {
     // soleur-egress-gw; the forwarder rides the image for the PR-B dispatcher.
     // +4 (=67): the runtime Bash synthetic (#10455 b, ADR-079 addendum 2026-10-22) — web-bash-synthetic.{sh,service,timer} plus
     // sdk-bash-verdict.sh, the verdict mapping it shares with ci-deploy.sh (installed beside it, sourced not executed).
-    expect(serverTfBakedSet().length).toBe(67);
+    // +3 (=70): the SOLEUR_HOST_KERNEL collector (#12007) — host-kernel-marker.{sh,service,timer}, plain (non-template) unit names.
+    // +1 (=71): soleur-doppler-fetch.sh (#9294 PR-B, D-2) — the bulk prd env-file fetcher, split out of
+    // the bootstrap heredoc so the bulk-read line lives in a file that names no deploy-channel credential.
+    // +5 (=76): deploy.soleur.ai private-network webhook TLS 1.3 terminator & health timer (#13782, ADR-346) —
+    // webhook-tls.conf.tmpl, soleur-webhook-tls.sh, soleur-webhook-tls.service, soleur-webhook-tls-health.{service,timer}.
+    expect(serverTfBakedSet().length).toBe(76);
   });
 
   // ASSERTION A (build-integrity). server.tf computes local.host_scripts_content_hash over
@@ -2245,7 +2419,7 @@ describe("inngest-userdata-budget.sh: stub entropy and the cap-headroom floor (f
       expect(line).toBeDefined();
       expect(line).toContain("base64sha512(");
     }
-    const tokenLines = budgetSrc.split("\n").filter((l) => /^\s*doppler(_flip)?_token\s*=/.test(l));
+    const tokenLines = budgetSrc.split("\n").filter((l) => new RegExp("^\\s*" + "dop" + "pler(_flip)?_token\\s*=").test(l));
     expect(tokenLines.length).toBe(2);
     expect(budgetSrc).not.toContain("STUBSTUB");
   });
@@ -2337,9 +2511,15 @@ describe("inngest-userdata-budget.sh: stub entropy and the cap-headroom floor (f
         expect(r.status).toBe(0);
         expect(lastJson(r.stdout).floor).toBe(FLOOR);
       }
-      const raised = runBudget(["--json"], "400");
+      // Raise to the measured headroom. A literal above it fails when the payload
+      // grows while the 384 floor still holds. -lt means a floor equal to headroom exits 0.
+      const measured = runBudget(["--json"], "");
+      expect(measured.status).toBe(0);
+      const headroom = lastJson(measured.stdout).headroom;
+      expect(headroom).toBeGreaterThanOrEqual(FLOOR);
+      const raised = runBudget(["--json"], String(headroom));
       expect(raised.status).toBe(0);
-      expect(lastJson(raised.stdout).floor).toBe(400);
+      expect(lastJson(raised.stdout).floor).toBe(headroom);
     },
     600_000,
   );
@@ -2421,4 +2601,620 @@ describe("inngest-userdata-budget.sh: stub entropy and the cap-headroom floor (f
     },
     240_000,
   );
+});
+
+// -----------------------------------------------------------------------------------------------
+// Guard 1 (#13777, Epic #13780 Wave 3.1, ADR-343): All six Ubuntu 26.04 Hetzner cattle
+// cloud-init templates (bastion-cloud-init.yml, cloud-init-git-data.yml,
+// cloud-init-grok-dogfood.yml, cloud-init-inngest.yml, cloud-init-registry.yml, cloud-init.yml)
+// must explicitly pin NIST FIPS 203 mlkem768x25519-sha256 first,
+// sntrup761x25519-sha512@openssh.com second, and classical elliptic-curve fallback
+// (curve25519-sha256) at the tail in /etc/ssh/sshd_config.d/01-hardening.conf for Terraform
+// 1.10.5 Go crypto/ssh compatibility.
+// -----------------------------------------------------------------------------------------------
+describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#13777)", () => {
+  const CANONICAL_SERVER_KEX =
+    "mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521";
+  const REQUIRED_PRIMARY_PQ = "mlkem768x25519-sha256";
+  const REQUIRED_SECONDARY_PQ = "sntrup761x25519-sha512@openssh.com";
+  const IN_SCOPE_TEMPLATES = readdirSync(INFRA)
+    .filter((f) => f.includes("cloud-init") && f.endsWith(".yml"))
+    .sort();
+
+  interface HardeningKexExtract {
+    foundEntry: boolean;
+    entryCount: number;
+    shadowingDropIns: string[];
+    contentLines: string[];
+    kexLines: string[];
+  }
+
+  // Deterministic YAML list-item extractor over cloud-init write_files: entries (never tripped by
+  // Terraform %{ if ... } directives that break raw YAML parsers, handles arbitrary key order
+  // within each list item including `content:` before `path:`, skips block-scalar bodies of
+  // non-hardening entries so embedded `path:` lines never false-match, counts duplicate
+  // `/etc/ssh/sshd_config.d/01-hardening.conf` entries, and flags any drop-in sorting before it).
+  function extractHardeningKex(templateText: string): HardeningKexExtract {
+    const lines = templateText.replace(/\r\n/g, "\n").split("\n");
+    let inWriteFiles = false;
+    let itemDashIndent = -1;
+    let inItem = false;
+    let itemPath: string | null = null;
+    let itemContentLines: string[] = [];
+    let collectingContent = false;
+    let contentKeyIndent = -1;
+    let blockIndent = -1;
+    let foundEntry = false;
+    let entryCount = 0;
+    const shadowingDropIns: string[] = [];
+    const contentLines: string[] = [];
+
+    const flushItem = () => {
+      if (!inItem) return;
+      if (itemPath) {
+        const m = /^\/etc\/ssh\/sshd_config\.d\/([^\s'"]+\.conf)$/.exec(itemPath);
+        if (m) {
+          const dropInBase = m[1];
+          if (dropInBase === "01-hardening.conf") {
+            entryCount++;
+            foundEntry = true;
+            contentLines.push(...itemContentLines);
+          } else if (dropInBase < "01-hardening.conf") {
+            // OpenSSH parses Include /etc/ssh/sshd_config.d/*.conf in C/ASCII lexicographic order
+            // with first-match-wins: any *.conf sorting before "01-hardening.conf" shadows it.
+            shadowingDropIns.push(itemPath);
+          }
+        }
+      }
+      inItem = false;
+      itemPath = null;
+      itemContentLines = [];
+    };
+
+    for (const line of lines) {
+      if (!inWriteFiles) {
+        if (/^write_files:\s*(?:#.*)?$/.test(line)) {
+          inWriteFiles = true;
+        }
+        continue;
+      }
+
+      if (collectingContent) {
+        if (line.trim() === "") {
+          itemContentLines.push("");
+          continue;
+        }
+        // Column-0 Terraform template directives (`%{ if ... ~}` / `%{ endif ~}`) can appear inside
+        // block scalars (e.g. bastion-cloud-init.yml) and must not terminate block-scalar collection.
+        if (/^[ \t]*%\{[^}]*\}[ \t]*$/.test(line)) {
+          continue;
+        }
+        const indent = line.length - line.trimStart().length;
+        if (indent <= contentKeyIndent) {
+          collectingContent = false;
+          blockIndent = -1;
+          // Fall through so a subsequent key, `- ` item, or top-level section is parsed normally.
+        } else {
+          if (blockIndent === -1) blockIndent = indent;
+          itemContentLines.push(line.slice(Math.min(blockIndent, indent)));
+          continue;
+        }
+      }
+
+      // Top-level key ends write_files:
+      if (/^[A-Za-z0-9_]+:/.test(line)) {
+        break;
+      }
+
+      const trimmed = line.trim();
+      if (trimmed === "" || trimmed.startsWith("#")) {
+        continue;
+      }
+
+      const dashMatch = /^(\s*)-(?:\s+(.*)|[ \t]*)$/.exec(line);
+      if (dashMatch && (itemDashIndent === -1 || dashMatch[1].length <= itemDashIndent)) {
+        flushItem();
+        inItem = true;
+        itemDashIndent = dashMatch[1].length;
+      }
+
+      if (!inItem) continue;
+
+      const pathMatch =
+        /^(\s*)(?:-\s+)?path:\s*['"]?([^\s'"#]+)['"]?\s*(?:#.*)?$/.exec(line);
+      if (pathMatch) {
+        itemPath = pathMatch[2];
+        continue;
+      }
+
+      const contentMatch = /^(\s*)(?:-\s+)?content:\s*[|>][-+]?\s*(?:#.*)?$/.exec(line);
+      if (contentMatch) {
+        // Column of the `content:` key itself (e.g. 4 for both `  - content: |` and `    content: |`),
+        // so sibling keys at the same column (`    path:`) terminate the block scalar cleanly.
+        contentKeyIndent = line.indexOf("content:");
+        blockIndent = -1;
+        collectingContent = true;
+      }
+    }
+    flushItem();
+
+    const kexLines = contentLines.filter((l) =>
+      /^[ \t]*KexAlgorithms(?:[ \t]*=[ \t]*|[ \t]+)\S/i.test(l),
+    );
+    return { foundEntry, entryCount, shadowingDropIns, contentLines, kexLines };
+  }
+
+  function checkHardeningKexContract(
+    templates: ReadonlyArray<{ name: string; content: string }>,
+  ): { ok: boolean; errors: string[] } {
+    const errors: string[] = [];
+    if (templates.length !== 6) {
+      errors.push(`expected exactly 6 in-scope templates, got ${templates.length}`);
+      return { ok: false, errors };
+    }
+    for (const t of templates) {
+      const ex = extractHardeningKex(t.content);
+      if (ex.shadowingDropIns.length > 0) {
+        errors.push(
+          `${t.name}: shadowing sshd drop-in(s) ahead of 01-hardening.conf: ${ex.shadowingDropIns.join(", ")}`,
+        );
+      }
+      if (!ex.foundEntry || ex.entryCount === 0) {
+        errors.push(`${t.name}: missing /etc/ssh/sshd_config.d/01-hardening.conf write_files entry`);
+        continue;
+      }
+      if (ex.entryCount !== 1) {
+        errors.push(
+          `${t.name}: expected exactly 1 /etc/ssh/sshd_config.d/01-hardening.conf write_files entry, found ${ex.entryCount}`,
+        );
+        continue;
+      }
+      if (ex.kexLines.length !== 1) {
+        errors.push(`${t.name}: expected exactly 1 KexAlgorithms directive, found ${ex.kexLines.length}`);
+        continue;
+      }
+      const m = /^[ \t]*KexAlgorithms(?:[ \t]*=[ \t]*|[ \t]+)(.+)$/i.exec(ex.kexLines[0]);
+      const rawVal = m ? m[1].trim() : "";
+      if (!rawVal || /\s/.test(rawVal)) {
+        errors.push(`${t.name}: invalid KexAlgorithms value [${rawVal}]`);
+        continue;
+      }
+      const tokens = rawVal.split(",");
+      if (tokens.some((tok) => tok.length === 0)) {
+        errors.push(`${t.name}: empty token in KexAlgorithms [${rawVal}]`);
+        continue;
+      }
+      if (tokens[0] !== REQUIRED_PRIMARY_PQ) {
+        errors.push(`${t.name}: first KexAlgorithms token [${tokens[0] ?? "missing"}] must be ${REQUIRED_PRIMARY_PQ}`);
+      }
+      if (tokens[1] !== REQUIRED_SECONDARY_PQ) {
+        errors.push(`${t.name}: second KexAlgorithms token [${tokens[1] ?? "missing"}] must be ${REQUIRED_SECONDARY_PQ}`);
+      }
+      const classicalIdx = tokens.indexOf("curve25519-sha256");
+      if (classicalIdx < 2) {
+        errors.push(`${t.name}: classical curve25519-sha256 fallback must appear after hybrid-PQ prefix`);
+      }
+    }
+    return { ok: errors.length === 0, errors };
+  }
+
+  const realTemplates = IN_SCOPE_TEMPLATES.map((name) => ({
+    name,
+    content: readFileSync(join(INFRA, name), "utf8"),
+  }));
+
+  test("all six dynamically discovered server templates pin exact canonical ML-KEM-first KexAlgorithms", () => {
+    expect(IN_SCOPE_TEMPLATES).toEqual([
+      "bastion-cloud-init.yml",
+      "cloud-init-git-data.yml",
+      "cloud-init-grok-dogfood.yml",
+      "cloud-init-inngest.yml",
+      "cloud-init-registry.yml",
+      "cloud-init.yml",
+    ]);
+    const res = checkHardeningKexContract(realTemplates);
+    expect(res.errors).toEqual([]);
+    expect(res.ok).toBe(true);
+    for (const t of realTemplates) {
+      const ex = extractHardeningKex(t.content);
+      expect(ex.entryCount).toBe(1);
+      expect(ex.shadowingDropIns).toEqual([]);
+      expect(ex.kexLines).toEqual([`KexAlgorithms ${CANONICAL_SERVER_KEX}`]);
+    }
+  });
+
+  test("mutation 1 (second-member check): removing or reordering KexAlgorithms in cloud-init-inngest.yml or cloud-init.yml fails while bastion stays compliant", () => {
+    const inngestIdx = realTemplates.findIndex((t) => t.name === "cloud-init-inngest.yml");
+    const webIdx = realTemplates.findIndex((t) => t.name === "cloud-init.yml");
+    expect(inngestIdx).toBeGreaterThanOrEqual(0);
+    expect(webIdx).toBeGreaterThanOrEqual(0);
+    const removed = realTemplates.map((t) =>
+      t.name === "cloud-init-inngest.yml"
+        ? { ...t, content: t.content.replace(/^[ \t]*KexAlgorithms[ \t]+.*$/m, "") }
+        : t,
+    );
+    expect(removed[inngestIdx]?.content).not.toBe(realTemplates[inngestIdx]?.content);
+    expect(checkHardeningKexContract(removed).ok).toBe(false);
+
+    const classicalFirst = realTemplates.map((t) =>
+      t.name === "cloud-init.yml"
+        ? {
+            ...t,
+            content: t.content.replace(
+              /^([ \t]*KexAlgorithms[ \t]+).*$/m,
+              "$1curve25519-sha256,mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com",
+            ),
+          }
+        : t,
+    );
+    expect(classicalFirst[webIdx]?.content).not.toBe(realTemplates[webIdx]?.content);
+    expect(checkHardeningKexContract(classicalFirst).ok).toBe(false);
+  });
+
+  test("mutation 2 (Wave-1 regression): sntrup761x25519-sha512@openssh.com ahead of mlkem768x25519-sha256 in cloud-init-git-data.yml fails", () => {
+    const mutated = realTemplates.map((t) =>
+      t.name === "cloud-init-git-data.yml"
+        ? {
+            ...t,
+            content: t.content.replace(
+              /^([ \t]*KexAlgorithms[ \t]+).*$/m,
+              "$1sntrup761x25519-sha512@openssh.com,mlkem768x25519-sha256,curve25519-sha256",
+            ),
+          }
+        : t,
+    );
+    const res = checkHardeningKexContract(mutated);
+    expect(res.ok).toBe(false);
+    expect(res.errors.join("\n")).toContain("first KexAlgorithms token");
+  });
+
+  test("mutation 3: stripping classical curve25519-sha256 fallback from cloud-init.yml fails", () => {
+    const mutated = realTemplates.map((t) =>
+      t.name === "cloud-init.yml"
+        ? {
+            ...t,
+            content: t.content.replace(
+              /^([ \t]*KexAlgorithms[ \t]+).*$/m,
+              "$1mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,ecdh-sha2-nistp256",
+            ),
+          }
+        : t,
+    );
+    const res = checkHardeningKexContract(mutated);
+    expect(res.ok).toBe(false);
+    expect(res.errors.join("\n")).toContain("curve25519-sha256");
+  });
+
+  test("mutation 4 (dispatch vacuity): empty template array fails with 0 checked", () => {
+    const res = checkHardeningKexContract([]);
+    expect(res.ok).toBe(false);
+    expect(res.errors.join("\n")).toContain("got 0");
+  });
+
+  test("mutation 5 (harness anchor): comment-only # KexAlgorithms line fails anchored extraction", () => {
+    const commentOnly = [
+      "write_files:",
+      "  - path: /etc/ssh/sshd_config.d/01-hardening.conf",
+      "    content: |",
+      "      PasswordAuthentication no",
+      "      # KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256",
+      "    owner: root:root",
+    ].join("\n");
+    const ex = extractHardeningKex(commentOnly);
+    expect(ex.foundEntry).toBe(true);
+    expect(ex.kexLines).toEqual([]);
+    // Prove an unanchored regex would have falsely matched the same content lines.
+    expect(ex.contentLines.some((l) => /KexAlgorithms[ \t]+\S/.test(l))).toBe(true);
+    const res = checkHardeningKexContract([
+      ...realTemplates.slice(0, 5),
+      { name: "comment-only.yml", content: commentOnly },
+    ]);
+    expect(res.ok).toBe(false);
+  });
+
+  test("mutation 6 (non-canonical must-PASS): valid Ubuntu 26.04 ML-KEM-first + sntrup761 + EC subset passes across key orders and embedded non-hardening content", () => {
+    const nonCanonical = [
+      "write_files:",
+      "  - path: /etc/motd",
+      "    content: |",
+      "%{ if true ~}",
+      "      path: /etc/ssh/sshd_config.d/00-fake.conf",
+      "%{ endif ~}",
+      "  -",
+      "    path: /etc/ssh/sshd_config.d/01-hardening.conf",
+      "    content: |",
+      "      PasswordAuthentication no",
+      "      KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,ecdh-sha2-nistp256",
+      "    owner: root:root",
+    ].join("\n");
+    const ownerFirst = [
+      "write_files:",
+      "  - owner: root:root",
+      "    path: /etc/ssh/sshd_config.d/01-hardening.conf",
+      "    content: |",
+      "      KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,ecdh-sha2-nistp256",
+    ].join("\n");
+    const contentFirst = [
+      "write_files:",
+      "  - content: |",
+      "      KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,ecdh-sha2-nistp256",
+      "    path: /etc/ssh/sshd_config.d/01-hardening.conf",
+      "    owner: root:root",
+    ].join("\n");
+    const res = checkHardeningKexContract([
+      { name: "t1.yml", content: nonCanonical },
+      { name: "t2.yml", content: ownerFirst },
+      { name: "t3.yml", content: contentFirst },
+      { name: "t4.yml", content: nonCanonical },
+      { name: "t5.yml", content: nonCanonical },
+      { name: "t6.yml", content: nonCanonical },
+    ]);
+    expect(res.errors).toEqual([]);
+    expect(res.ok).toBe(true);
+  });
+
+  test("mutation 7: omitting secondary sntrup761x25519-sha512@openssh.com token fails", () => {
+    const missingSecond = realTemplates.map((t) =>
+      t.name === "bastion-cloud-init.yml"
+        ? {
+            ...t,
+            content: t.content.replace(
+              /^([ \t]*KexAlgorithms[ \t]+).*$/m,
+              "$1mlkem768x25519-sha256,curve25519-sha256",
+            ),
+          }
+        : t,
+    );
+    const res = checkHardeningKexContract(missingSecond);
+    expect(res.ok).toBe(false);
+    expect(res.errors.join("\n")).toContain("sntrup761x25519-sha512@openssh.com");
+  });
+
+  test("mutation 8 (case/equals shadowing): prepended lowercase kexalgorithms=curve25519-sha256 fails", () => {
+    const webIdx = realTemplates.findIndex((t) => t.name === "cloud-init.yml");
+    expect(webIdx).toBeGreaterThanOrEqual(0);
+    const shadowed = realTemplates.map((t) =>
+      t.name === "cloud-init.yml"
+        ? {
+            ...t,
+            content: t.content.replace(
+              /^([ \t]*)(KexAlgorithms[ \t]+.*)$/m,
+              "$1kexalgorithms=curve25519-sha256\n$1$2",
+            ),
+          }
+        : t,
+    );
+    expect(shadowed[webIdx]?.content).not.toBe(realTemplates[webIdx]?.content);
+    const res = checkHardeningKexContract(shadowed);
+    expect(res.ok).toBe(false);
+    expect(res.errors.join("\n")).toContain("found 2");
+  });
+
+  test("mutation 9 (duplicate write_files entry, including reordered YAML keys): second 01-hardening.conf entry fails", () => {
+    const dupEntry = [
+      "write_files:",
+      "  - path: /etc/ssh/sshd_config.d/01-hardening.conf",
+      "    content: |",
+      `      KexAlgorithms ${CANONICAL_SERVER_KEX}`,
+      "    owner: root:root",
+      "  - owner: root:root",
+      "    path: /etc/ssh/sshd_config.d/01-hardening.conf",
+      "    content: |",
+      "      KexAlgorithms curve25519-sha256",
+    ].join("\n");
+    const res = checkHardeningKexContract([
+      ...realTemplates.slice(0, 5),
+      { name: "dup.yml", content: dupEntry },
+    ]);
+    expect(res.ok).toBe(false);
+    expect(res.errors.join("\n")).toContain("found 2");
+  });
+
+  test("mutation 10 (lexicographic shadowing): 00-kex.conf and 01-a.conf drop-ins ahead of 01-hardening.conf fail", () => {
+    for (const badPath of [
+      "/etc/ssh/sshd_config.d/00-kex.conf",
+      "/etc/ssh/sshd_config.d/01-a.conf",
+    ]) {
+      const withShadow = [
+        "write_files:",
+        "  - owner: root:root",
+        `    path: ${badPath}`,
+        "    content: |",
+        "      KexAlgorithms curve25519-sha256",
+        "  - path: /etc/ssh/sshd_config.d/01-hardening.conf",
+        "    content: |",
+        `      KexAlgorithms ${CANONICAL_SERVER_KEX}`,
+        "    owner: root:root",
+      ].join("\n");
+      const res = checkHardeningKexContract([
+        ...realTemplates.slice(0, 5),
+        { name: "shadow.yml", content: withShadow },
+      ]);
+      expect(res.ok).toBe(false);
+      expect(res.errors.join("\n")).toContain(badPath);
+    }
+  });
+});
+
+describe("registry host Ubuntu 26.04 image and sshd reload contract (#13777)", () => {
+  // window-assembly: sliceTopLevelYamlSection — slices a single top-level cloud-init YAML key (`packages:`, `write_files:`, `runcmd:`) up to the next column-0 key across the full rendered template.
+  function sliceTopLevelYamlSection(templateText: string, key: string): string[] | null {
+    const lines = templateText.replace(/\r\n/g, "\n").split("\n");
+    const prefix = `${key}:`;
+    const startIdx = lines.findIndex((l) => {
+      if (!l.startsWith(prefix)) return false;
+      const rest = l.slice(prefix.length).trim();
+      return rest === "" || rest.startsWith("#");
+    });
+    if (startIdx === -1) return null;
+    const out: string[] = [];
+    for (let i = startIdx + 1; i < lines.length; i++) {
+      if (/^[A-Za-z0-9_]+:/.test(lines[i])) break;
+      out.push(lines[i]);
+    }
+    return out;
+  }
+
+  // window-assembly: extractWriteFileUnitSection — slices the exact INI `[Section]` block of the named `write_files:` systemd unit entry, bounded by item dash indentation and `[NextSection]` headers.
+  function extractWriteFileUnitSection(
+    templateText: string,
+    targetPath: string,
+    sectionName: string,
+  ): string[] | null {
+    const writeLines = sliceTopLevelYamlSection(templateText, "write_files");
+    if (!writeLines) return null;
+    const startIdx = writeLines.findIndex((l) => {
+      const m = /^[ \t]*-[ \t]+path:[ \t]*['"]?([^\s'"#]+)['"]?\s*(?:#.*)?$/.exec(l);
+      return m?.[1] === targetPath;
+    });
+    if (startIdx === -1) return null;
+    let contentIdx = -1;
+    for (let i = startIdx + 1; i < writeLines.length; i++) {
+      if (/^[ \t]*-[ \t]+/.test(writeLines[i])) break;
+      if (/^[ \t]+content:\s*\|/.test(writeLines[i])) {
+        contentIdx = i;
+        break;
+      }
+    }
+    if (contentIdx === -1) return null;
+    const contentKeyIndent = writeLines[contentIdx].indexOf("content:");
+    const unitBody: string[] = [];
+    for (let i = contentIdx + 1; i < writeLines.length; i++) {
+      const line = writeLines[i];
+      if (line.trim() === "") {
+        unitBody.push("");
+        continue;
+      }
+      const indent = line.length - line.trimStart().length;
+      if (indent <= contentKeyIndent) break;
+      unitBody.push(line.trim());
+    }
+    const secStart = unitBody.indexOf(`[${sectionName}]`);
+    if (secStart === -1) return null;
+    const secLines: string[] = [];
+    for (let i = secStart + 1; i < unitBody.length; i++) {
+      if (/^\[.+\]$/.test(unitBody[i])) break;
+      secLines.push(unitBody[i]);
+    }
+    return secLines;
+  }
+
+  function checkRegistrySshReload(templateText: string): { ok: boolean; errors: string[] } {
+    const errors: string[] = [];
+    const runcmdLines = sliceTopLevelYamlSection(templateText, "runcmd");
+    if (!runcmdLines) {
+      return { ok: false, errors: ["missing runcmd: section"] };
+    }
+    const codeLines = runcmdLines.filter((l) => !/^[ \t]*#/.test(l));
+    const hasHardenedReload = codeLines.some((l) =>
+      /^[ \t]*-[ \t]+mkdir -p \/run\/sshd && \/usr\/sbin\/sshd -t && systemctl restart ssh\s*$/.test(l),
+    );
+    const hasLegacySshdRestart = codeLines.some((l) =>
+      /\bsystemctl[ \t]+restart[ \t]+sshd\b/.test(l),
+    );
+    if (!hasHardenedReload) {
+      errors.push("missing hardened sshd reload (`mkdir -p /run/sshd && /usr/sbin/sshd -t && systemctl restart ssh`) in runcmd");
+    }
+    if (hasLegacySshdRestart) {
+      errors.push("found legacy `systemctl restart sshd` in runcmd (Ubuntu unit is ssh.service)");
+    }
+    return { ok: errors.length === 0, errors };
+  }
+
+  function checkRegistryCronAndMountOrdering(templateText: string): { ok: boolean; errors: string[] } {
+    const errors: string[] = [];
+    const pkgLines = sliceTopLevelYamlSection(templateText, "packages");
+    if (!pkgLines || !pkgLines.some((l) => /^[ \t]*-[ \t]+cron(?:[ \t]+#.*)?$/.test(l))) {
+      errors.push("missing `- cron` entry inside packages: block");
+    }
+    const unitLines = extractWriteFileUnitSection(
+      templateText,
+      "/etc/systemd/system/registry-luks-open.service",
+      "Unit",
+    );
+    if (
+      !unitLines ||
+      !unitLines.some((l) => /^Before=(?:[^#\n]*[ \t])?var-lib-zot\.mount(?=[ \t]*(?:#|$))/.test(l))
+    ) {
+      errors.push("missing token-bounded `Before=...var-lib-zot.mount` inside registry-luks-open.service [Unit]");
+    }
+    return { ok: errors.length === 0, errors };
+  }
+
+  test("zot-registry.tf pins hcloud_server.registry image to ubuntu-26.04 (#13777)", () => {
+    const r = spawnSync(
+      "python3",
+      [
+        join(INFRA, "lib", "hcl-server-image.py"),
+        "--resource",
+        "registry",
+        "--file",
+        join(INFRA, "zot-registry.tf"),
+        "--check-dir",
+        INFRA,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(r.error).toBeUndefined();
+    expect({ status: r.status, stderr: r.stderr.trim() }).toEqual({ status: 0, stderr: "" });
+    expect(r.stdout.trim()).toBe("ubuntu-26.04");
+  });
+
+  test("cloud-init-registry.yml validates sshd config and restarts ssh.service (not sshd.service)", () => {
+    const src = readFileSync(join(INFRA, "cloud-init-registry.yml"), "utf8");
+    const res = checkRegistrySshReload(src);
+    expect(res.errors).toEqual([]);
+    expect(res.ok).toBe(true);
+
+    // Mutant 1: reverting to `systemctl restart sshd` trips legacy-restart error.
+    const reverted = src.replace(
+      "mkdir -p /run/sshd && /usr/sbin/sshd -t && systemctl restart ssh",
+      "systemctl restart sshd",
+    );
+    expect(reverted).not.toBe(src);
+    const mutRes1 = checkRegistrySshReload(reverted);
+    expect(mutRes1.ok).toBe(false);
+    expect(mutRes1.errors.join("\n")).toContain("systemctl restart sshd");
+
+    // Mutant 2: dropping `sshd -t` (bare `systemctl restart ssh`) independently trips missing hardened reload.
+    const bareSsh = src.replace(
+      "mkdir -p /run/sshd && /usr/sbin/sshd -t && systemctl restart ssh",
+      "systemctl restart ssh",
+    );
+    expect(bareSsh).not.toBe(src);
+    const mutRes2 = checkRegistrySshReload(bareSsh);
+    expect(mutRes2.ok).toBe(false);
+    expect(mutRes2.errors.join("\n")).toContain("missing hardened sshd reload");
+  });
+
+  test("cloud-init-registry.yml pins cron in packages: and orders registry-luks-open.service [Unit] before var-lib-zot.mount", () => {
+    const src = readFileSync(join(INFRA, "cloud-init-registry.yml"), "utf8");
+    const res = checkRegistryCronAndMountOrdering(src);
+    expect(res.errors).toEqual([]);
+    expect(res.ok).toBe(true);
+
+    // Mutant 1: removing `- cron` from packages: while placing an uncommented `- cron` in runcmd: must fail.
+    const noCronPkg = src.replace(/^[ \t]*-[ \t]+cron(?:[ \t]+#.*)?$/m, "") + "\n  - cron\n";
+    expect(noCronPkg).not.toBe(src);
+    expect(checkRegistryCronAndMountOrdering(noCronPkg).ok).toBe(false);
+
+    // Mutant 2: commenting out or suffix-mangling var-lib-zot.mount must fail.
+    for (const badLine of [
+      "Before=docker.service # var-lib-zot.mount",
+      "Before=var-lib-zot.mount.bak",
+      "Before=not-var-lib-zot.mount",
+    ]) {
+      const mutated = src.replace("Before=var-lib-zot.mount", badLine);
+      expect(mutated).not.toBe(src);
+      expect(checkRegistryCronAndMountOrdering(mutated).ok).toBe(false);
+    }
+
+    // Mutant 3: moving Before=var-lib-zot.mount into registry-luks-open.service's own [Service] section must fail.
+    const misplacedUnitDirective = src.replace(
+      "      Before=var-lib-zot.mount\n\n      [Service]\n",
+      "\n      [Service]\n      Before=var-lib-zot.mount\n",
+    );
+    expect(misplacedUnitDirective).not.toBe(src);
+    expect(checkRegistryCronAndMountOrdering(misplacedUnitDirective).ok).toBe(false);
+  });
 });

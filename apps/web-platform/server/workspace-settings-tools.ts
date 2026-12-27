@@ -17,8 +17,9 @@ import { checkGrant, grantRefusalResponse, reportGrantRefused, type ExecutionGra
 // SURFACE + KNOWN PARTIAL-PARITY GAP (review PR #4868): these tools register on
 // the LEGACY `agent-runner.ts` platform-tools surface where tool-capable
 // domain-leader agents run. The cc-soleur-go Concierge router (`cc-dispatcher`)
-// wires `platformToolNames: []` and `readCcMcpAllowlist() === {}` (Phase 1) by
-// design, so it exposes NO platform MCP tools — and it is BOTH the live
+// wires `platformToolNames` to the c4 edit tool and, for crm-lead chats, the CRM
+// tools (never these settings tools), with `readCcMcpAllowlist() === {}` (Phase 1)
+// by design — and it is BOTH the live
 // interactive path users converse with AND the sole consumer of the toggle.
 // Net: today a leader agent can read/set the toggle, but the Concierge a user
 // actually talks to cannot yet honor "turn on autonomous mode" via a tool — it
@@ -27,9 +28,10 @@ import { checkGrant, grantRefusalResponse, reportGrantRefused, type ExecutionGra
 // MCP tools to the cc-router via CC_MCP_ALLOWLIST). The READ tool can join that
 // promotion (closure-bound to `userId`; the Tier-3 cross-tenant-credential
 // rationale does not apply). The SET tool CANNOT be promoted that way: it is
-// approval-required (ADR-309), the cc runner has no approval wiring, and
-// `readCcMcpAllowlist` throws on any approval-required name. Promoting it needs
-// the approval gate wired into the cc runner first. Until #3722 lands, the HTTP
+// approval-required (ADR-309), no cc builder for THIS tool is wired to the execution
+// grants (only `github_push_branch` is, through its gated registrar), and
+// `readCcMcpAllowlist` throws on any approval-required name.
+// Promoting it needs a grant-reading builder in the cc runner first. Until that promotion lands, the HTTP
 // route + UI is the user's path and these tools are the leader-surface agent
 // equivalent.
 
@@ -41,6 +43,12 @@ interface BuildWorkspaceSettingsToolsOpts {
    * only in the workspace the Owner approved it for.
    */
   grants: ExecutionGrants;
+  /**
+   * #12597 — the workspace the legacy card's Owner check read the role in (the session's `activeWorkspaceId`). With no
+   * grant (the legacy in-memory card path), a call refuses as `workspace_changed` when the current workspace is another
+   * one, so an Owner-approved call never lands in a workspace the role was not read in.
+   */
+  sessionWorkspaceId?: string;
   /** Test seam: the user's CURRENT workspace id at execution time. */
   resolveWorkspaceId?: (userId: string) => Promise<string>;
 }
@@ -61,7 +69,7 @@ function textResponse(payload: unknown, isError = false): ToolTextResponse {
 export function buildWorkspaceSettingsTools(
   opts: BuildWorkspaceSettingsToolsOpts,
 ) {
-  const { userId, grants } = opts;
+  const { userId, grants, sessionWorkspaceId } = opts;
   const resolveWorkspaceId =
     opts.resolveWorkspaceId ??
     (async (uid: string) => resolveCurrentWorkspaceId(uid, await getFreshTenantClient(uid)));
@@ -121,11 +129,19 @@ export function buildWorkspaceSettingsTools(
                 reportGrantRefused(toolName, "workspace_changed");
                 return grantRefusalResponse("workspace_changed");
               }
+            } else if (sessionWorkspaceId !== undefined) {
+              // Legacy card (no grant): run only in the workspace the Owner check read the role in, and name it.
+              if ((await resolveWorkspaceId(userId)) !== sessionWorkspaceId) {
+                reportGrantRefused(toolName, "workspace_changed");
+                return grantRefusalResponse("workspace_changed");
+              }
             }
             const autonomous =
               grant.kind === "granted"
                 ? await setBashAutonomous(userId, input.value, grant.binding.workspaceId)
-                : await setBashAutonomous(userId, input.value);
+                : sessionWorkspaceId !== undefined
+                  ? await setBashAutonomous(userId, input.value, sessionWorkspaceId)
+                  : await setBashAutonomous(userId, input.value);
             return textResponse({ autonomous });
           } catch (err) {
             return textResponse(

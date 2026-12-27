@@ -26,7 +26,7 @@ check "empty manifest: exit 2 reason=baseline-source-empty (not 0 baseline check
 LAUNCH_CHECK_GUARDS_TSV="$SCRATCH/plus.tsv" lc scan --target "$H" --facts "$SCRATCH/p.tsv" >/dev/null 2>&1
 check "a second v1 row appended after a compliant first is emitted too" bash -c 'grep -q "^BASE-guard-x" "$1" && grep -q "^BASE-secret-scan" "$1"' _ "$SCRATCH/p.tsv"
 check "no checks.tsv row duplicates a derived guard (double count)" bash -c '! grep -q "^BASE-" "$1"' _ "$SKILL/references/checks.tsv"
-check "baseline.sh does not hard-code a guard name" bash -c '! grep -nE "secret-scan|commit-on-main|block-stash|orphan-test" "$1" | grep -v "^[0-9]*:[[:space:]]*#"' _ "$SKILL/scripts/lib/baseline.sh"
+check "baseline.sh does not hard-code a guard name" bash -c '! grep -nE "secret-scan|commit-on-main|block-stash|orphan-test|pqc-crypto-lint" "$1" | grep -v "^[0-9]*:[[:space:]]*#"' _ "$SKILL/scripts/lib/baseline.sh"
 
 # Label and retirement tables stay inside the vocabulary the renderer counts, and a retired id is never reused.
 check "baseline-domains.tsv uses only known domains and severities" bash -c 'x=$(awk -F"\t" "!/^#/ && \$1 != \"name\" && \$1 != \"\" && (\$2 !~ /^(security|tests-ci|tech-debt|reliability-ops)\$/ || \$3 !~ /^(critical|high|medium|low)\$/)" "$1"); [ -z "$x" ]' _ "$SKILL/references/baseline-domains.tsv"

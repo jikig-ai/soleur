@@ -661,3 +661,23 @@ describe("mirrorP0Deduped — userIdHash pseudonymization", () => {
     expect(pinoMsg).toBe("p0 deduped mirror: cross-tenant-violation");
   });
 });
+
+// #11637 PR-3b2 Phase 5: an emitter may set the Sentry fingerprint (the egress-chain-dead alert groups by
+// ["egress-chain-dead", stage]); unset keeps Sentry's default grouping (no `fingerprint` key at all).
+describe("SilentFallbackOptions.fingerprint", () => {
+  const fp = ["egress-chain-dead", "hook-exit"];
+  it.each([
+    ["report", reportSilentFallback],
+    ["warn", warnSilentFallback],
+    ["info", infoSilentFallback],
+  ] as const)("%s: passes it on both capture paths, and omits the key when unset", (_n, emit) => {
+    emit(new Error("x"), { feature: "egress-chain", op: "egress-chain-dead", fingerprint: fp });
+    expect(mockCaptureException.mock.calls[0][1]).toMatchObject({ fingerprint: fp });
+    emit(null, { feature: "egress-chain", op: "egress-chain-dead", message: "egress-chain-dead", fingerprint: fp });
+    expect(mockCaptureMessage.mock.calls[0][1]).toMatchObject({ fingerprint: fp });
+    emit(new Error("x"), { feature: "egress-chain" });
+    emit(null, { feature: "egress-chain", message: "m" });
+    expect(Object.hasOwn(mockCaptureException.mock.calls[1][1] as object, "fingerprint")).toBe(false);
+    expect(Object.hasOwn(mockCaptureMessage.mock.calls[1][1] as object, "fingerprint")).toBe(false);
+  });
+});

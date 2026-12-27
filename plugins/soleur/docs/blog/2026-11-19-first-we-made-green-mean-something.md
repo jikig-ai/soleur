@@ -75,7 +75,7 @@ We made ours mean something first. Then we made it fast.
 
 For the technical write-up — the full ledger of what was lying and how each repair was verified — see the [public engineering record on GitHub](https://github.com/jikig-ai/soleur/issues/10971).
 
-And if the reason this resonates is that you are running the whole company yourself: that is the problem Soleur exists for. Your AI team checks its own work, writes down what it learns, and gets measurably better — so the green you see means what you think it means. [Join the waitlist](https://soleur.ai/pricing/#waitlist).
+And if the reason this resonates is that you are running the whole company yourself: that is the problem Soleur exists for. Your AI team checks its own work, writes down what it learns, and gets measurably better — so the green you see means what you think it means. [Get beta updates](https://soleur.ai/#beta-updates).
 
 ## Frequently Asked Questions
 

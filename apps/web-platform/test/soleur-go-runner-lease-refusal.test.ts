@@ -16,6 +16,7 @@ vi.mock("@/server/observability", () => ({
 
 import { createSoleurGoRunner } from "@/server/soleur-go-runner";
 import { ByokLeaseError } from "@/server/byok-lease";
+import { AgentSessionsPausedError } from "@/server/agent-shim-enforcement";
 
 const factoryMirrors = () =>
   mockReportSilentFallback.mock.calls.filter(([, ctx]) => (ctx as { op?: string })?.op === "queryFactory");
@@ -49,6 +50,11 @@ describe("soleur-go-runner queryFactory catch — lease refusals", () => {
       expect(factoryMirrors()).toHaveLength(0);
     },
   );
+
+  it("a paused-sessions refusal, which the shim gate reported itself, adds no factory mirror", async () => {
+    await dispatchRejectedBy(new AgentSessionsPausedError("content"));
+    expect(factoryMirrors()).toHaveLength(0);
+  });
 
   it("positive control (the spy is live): a non-lease error IS mirrored", async () => {
     await dispatchRejectedBy(new Error("boom"));

@@ -15,6 +15,7 @@ import {
   APPROVAL_RETENTION_DAYS,
   APPROVAL_STATE_COPY,
   AUTONOMOUS_CARD_COPY_PROVISIONAL,
+  VEND_CARD_COPY,
   approvalEmailFootnote,
   approvalEmailLines,
   formatExpiry,
@@ -26,6 +27,8 @@ import { DEFAULT_WAIT_MS } from "@/server/approval/waiters";
 import { renderApprovalInboxTitle } from "@/server/approval/render";
 import { canonicalizeAction } from "@/server/approval/canonical";
 import { SAMPLES } from "./fixtures";
+
+const DECK = readFileSync(new URL("../../../../knowledge-base/product/design/approvals/credential-vend-copy-deck.md", import.meta.url), "utf8");
 
 // "ran" is an outcome word EXCEPT in the negated form "ran nothing" (CLO round 2, ruling 8): that states what the platform knows.
 const OUTCOME_WORDS = /\b(sent|executed|delivered)\b|\bran\b(?! nothing\b)/i;
@@ -227,5 +230,188 @@ describe("shared timing and countdown", () => {
     expect(formatExpiry("2026-10-28T10:38:00Z", now)).toEqual({ text: "Expires in 38m", urgent: true, past: false });
     expect(formatExpiry("2026-10-28T09:59:00Z", now)).toEqual({ text: "Expired", urgent: true, past: true });
     expect(formatExpiry("bad", now).text).toBe("");
+  });
+});
+
+// #11637 PR-3a (AC-A6, AC-A19): the credential vend card copy follows the same rules, and says what happened to the GitHub
+// access in every decided state without claiming an outcome ("pushed", "succeeded" included).
+describe("credential vend card copy (VEND_CARD_COPY)", () => {
+  const VEND_OUTCOME = /\b(sent|executed|delivered|pushed|succeeded|done)\b|\bran\b(?! nothing\b)/i;
+  const vendStrings = (): string[] => {
+    const out: string[] = [];
+    const walk = (v: unknown) => {
+      if (typeof v === "string") out.push(v);
+      else if (typeof v === "function") {
+        for (const args of [["push"], ["request"], [3], ["example-org/site"], ["Create", "/repos/x/y/z", "x/y"], ["push to x", "push"]] as unknown[][]) {
+          try {
+            const r = (v as (...a: unknown[]) => unknown)(...args);
+            if (typeof r === "string") out.push(r);
+          } catch {
+            /* wrong arity or type for this probe */
+          }
+        }
+      } else if (v && typeof v === "object") Object.values(v).forEach(walk);
+    };
+    walk(VEND_CARD_COPY);
+    return out;
+  };
+
+  it("walks a non-trivial set of strings", () => {
+    expect(vendStrings().length).toBeGreaterThan(80);
+  });
+
+  it("claims no outcome and never says the agent never receives the token", () => {
+    for (const s of vendStrings()) {
+      expect(s, s).not.toMatch(VEND_OUTCOME);
+      expect(s, s).not.toMatch(/never receives your token/i);
+    }
+  });
+
+  it("the 409 copy tells the Owner to reload and decide again, and that the access was not used", () => {
+    expect(VEND_CARD_COPY.stale.body("push")).toContain("Reload to see the current request, then decide again");
+    expect(VEND_CARD_COPY.stale.body("request")).toContain("Your GitHub access was not used for this request");
+  });
+
+  it("every decided line names the state of the GitHub access", () => {
+    for (const what of ["push", "request"] as const) {
+      expect(VEND_CARD_COPY.deniedLine(what)).toMatch(/was not used/);
+      expect(VEND_CARD_COPY.deniedLine(what)).toMatch(/for 1 hour/);
+      // CTO F58: the card does not claim the agent was told (it may never retry), and a revoke names the same block.
+      expect(VEND_CARD_COPY.deniedLine(what)).not.toMatch(/agent was told/i);
+      expect(VEND_CARD_COPY.expiredLine(what)).toMatch(/was not used/);
+      expect(VEND_CARD_COPY.revokedLine(what)).toMatch(/can't be used/);
+      expect(VEND_CARD_COPY.revokedLine(what)).toMatch(/refused in this conversation for 1 hour/);
+      expect(VEND_CARD_COPY.revokeHint(what)).toMatch(/refused in this conversation for 1 hour/);
+      expect(VEND_CARD_COPY.usedLine(what)).toMatch(/was used once/);
+      expect(VEND_CARD_COPY.usedLine(what)).toMatch(/does not report whether GitHub accepted it/);
+    }
+  });
+});
+
+// #11637 PR-3b2 AC-B16 (CPO P-e, Q1; copywriter C4 2026-12-11): the approving-unavailable strings, pinned once, after the
+// copywriter pass, and held to the copy deck rows byte for byte (with `{push / request}` filled).
+describe("credential vend card copy: approving unavailable (broker_off, AC-B16)", () => {
+  const deckRow = (label: string): string => {
+    const line = DECK.split("\n").find((l) => l.includes(`| ${label}`));
+    expect(line, label).toBeDefined();
+    const cells = line!.split(" | ");
+    return cells[cells.length - 1].replace(/ \|$/, "");
+  };
+  const fill = (t: string, what: string) => t.replaceAll("{push / request}", what);
+
+  it("the exact strings", () => {
+    expect(VEND_CARD_COPY.brokerOff.title).toBe("Your approval was not recorded");
+    expect(VEND_CARD_COPY.brokerOff.body("push")).toBe(
+      "Approving requests to use your GitHub access isn't available for this workspace right now. Your GitHub access was not used for this push. You can still deny it, or let it expire on its own.",
+    );
+    expect(VEND_CARD_COPY.brokerOff.pendingNote("request")).toBe(
+      "Approving isn't available for this workspace right now, so this page shows only Deny. Your GitHub access was not used for this request. If you do nothing, the request expires on its own.",
+    );
+    // CPO review P7 (2026-12-11, supersedes Q1): no "a retry by your agent would be refused", which is false with the flag off.
+    expect(VEND_CARD_COPY.brokerOff.approvedTitle("push")).toBe("Approved. This approval can't be used right now.");
+    expect(VEND_CARD_COPY.brokerOff.approvedLine("push", "Oct 28, 10:54 UTC")).toBe(
+      "Approving requests to use your GitHub access isn't available for this workspace right now, so this approval can't be used yet and has not been used. If approving becomes available again before this approval expires at Oct 28, 10:54 UTC, your agent can use it once, for this exact push, but only in this same conversation. Revoke the approval to stop that.",
+    );
+  });
+
+  it("each string equals its copy deck row", () => {
+    for (const what of ["push", "request"] as const) {
+      expect(VEND_CARD_COPY.brokerOff.title).toBe(deckRow("Approving unavailable (`broker_off`, AC-B16"));
+      expect(VEND_CARD_COPY.brokerOff.body(what)).toBe(fill(deckRow("Approving unavailable (`broker_off`), alert body"), what));
+      expect(VEND_CARD_COPY.brokerOff.pendingNote(what)).toBe(fill(deckRow("Pending, approving unavailable"), what));
+      expect(VEND_CARD_COPY.brokerOff.approvedTitle(what)).toBe(fill(deckRow("Approved, approving unavailable, title"), what));
+      expect(VEND_CARD_COPY.brokerOff.approvedLine(what, "{time}")).toBe(fill(deckRow("Approved, approving unavailable, line"), what));
+    }
+  });
+
+  it("the alert shares the out-of-date alert's title (one slot, one title) and every string says the access state", () => {
+    expect(VEND_CARD_COPY.brokerOff.title).toBe(VEND_CARD_COPY.stale.title);
+    for (const what of ["push", "request"] as const) {
+      expect(VEND_CARD_COPY.brokerOff.body(what)).toContain(`Your GitHub access was not used for this ${what}.`);
+      expect(VEND_CARD_COPY.brokerOff.pendingNote(what)).toContain(`Your GitHub access was not used for this ${what}.`);
+      // The approval can still be used later, so the approved line never says "was not used" (final).
+      expect(VEND_CARD_COPY.brokerOff.approvedLine(what, "t")).toContain("so this approval can't be used yet and has not been used.");
+      expect(VEND_CARD_COPY.brokerOff.approvedLine(what, "t")).toContain(`your agent can use it once, for this exact ${what}, but only in this same conversation.`);
+      expect(VEND_CARD_COPY.brokerOff.approvedLine(what, "t")).not.toMatch(/was not used|would be refused/);
+      expect(VEND_CARD_COPY.brokerOff.approvedLine(what, "t")).toMatch(/Revoke the approval to stop that\.$/);
+    }
+  });
+});
+
+it("the force-push line for a history Soleur could not confirm equals its signed copy deck row", () => {
+  const rows = [...DECK.matchAll(/^\| Card \| Warning: force-push, history not confirmed .*? \| (.+) \|$/gm)].map((m) => m[1]);
+  expect(rows).toEqual([VEND_CARD_COPY.warning.forcePushUnconfirmed]);
+});
+
+// #13618 part 1: the copywriter signed the deck, so an inbox title that leaves its row is unsigned copy.
+describe("credential vend inbox titles equal their copy deck rows", () => {
+  const PUSH = "push to {n} {branch / branches} in {owner/repo}";
+  const REST = "{verb, lower case} `{path}` in {owner/repo}";
+  const titles = new Map([...DECK.matchAll(/^\| Inbox \| (.+?) \| (.+) \|$/gm)].filter((m) => !/sub-line|hint/.test(m[1])).map((m) => [m[1].replace(/ \(copywriter .*\)$/, ""), m[2]]));
+  const I = VEND_CARD_COPY.inbox;
+
+  it.each(["push", "request"] as const)("every title row, for a %s", (kind) => {
+    const what = `{${PUSH} / ${REST}}`;
+    const signed = (label: string) => titles.get(label)?.replace("{push / request}", kind);
+    const produced: ReadonlyArray<[string, string]> = [
+      ["Needs you, git push title", I.pending(PUSH)],
+      ["Needs you, REST title", I.pending(REST)],
+      ["FYI, expired", I.expired(what, kind)],
+      ["FYI, approved but never used", I.expiredAfterApproval(what, kind)],
+      ["FYI, approved", I.approved(what)],
+      ["FYI, denied", I.rejected(what)],
+      ["FYI, revoked", I.revoked(what)],
+      ["FYI, used", I.consumed(what)],
+    ];
+    for (const [label, text] of produced) expect(text, label).toBe(signed(label));
+    expect([...titles.keys()]).toEqual(produced.map(([label]) => label));
+  });
+
+  it("the two item phrases fill the rows' placeholder", () => {
+    expect(I.pushWhat(1, "acme/widgets")).toBe("push to 1 branch in acme/widgets");
+    expect(I.pushWhat(2, "acme/widgets")).toBe("push to 2 branches in acme/widgets");
+    expect(I.restWhat("Create", "/repos/acme/widgets/pulls", "acme/widgets")).toBe("create /repos/acme/widgets/pulls in acme/widgets");
+  });
+});
+
+// #13872: the strings of the REST content block, held to their copy deck rows byte for byte.
+describe("credential vend card copy: the content of a REST write (#13872)", () => {
+  const deckRow = (label: string): string => {
+    const lines = DECK.split("\n").filter((l) => l.startsWith(`| Card + landing | REST content (#13872), ${label}`));
+    expect(lines, label).toHaveLength(1);
+    return lines[0].split(" | ").at(-1)!.replace(/ \|$/, "");
+  };
+  const B = VEND_CARD_COPY.bodyBlock;
+  const L = VEND_CARD_COPY.label;
+
+  it.each<[string, string]>([
+    ["heading", B.heading],
+    ["introduction", B.intro],
+    ["pull request scope", B.prScope],
+    ["pull request field labels", [L.prTitle, L.prHead, L.prBase, L.prDraft, L.prMaintainerEdits, L.prDescription].join(" / ")],
+    ["comment field label", L.comment],
+    ["a setting's value", [B.yes, B.no, B.notSet].join(" / ")],
+    ["From branch helper", B.headOwner],
+    ["description not in the request", B.descriptionAbsent],
+    ["description empty", B.descriptionEmpty],
+    ["comment empty", B.commentEmpty],
+    ["fingerprint helper", VEND_CARD_COPY.helper.bodyFingerprint],
+    ["content missing from the card", B.missing],
+  ])("%s equals its copy deck row", (label, text) => {
+    expect(text).toBe(deckRow(label));
+  });
+
+  it("the size line equals its row, with a singular line and character", () => {
+    const row = deckRow("size line");
+    expect(B.size(24, 771)).toBe(row.replace("{n}", "24").replace("{m}", "771"));
+    expect(B.size(1, 1)).toBe(row.replace("{n} lines", "1 line").replace("{m} characters", "1 character"));
+  });
+
+  it("every row of the block has a string here (12 single rows and the size line)", () => {
+    expect(DECK.split("\n").filter((l) => l.includes("| REST content (#13872), "))).toHaveLength(13);
+  });
+
+  it("the audience sentence never promises a closed audience (CLO L13)", () => {
+    expect(B.intro).not.toMatch(/only (people|those|anyone)/i);
   });
 });

@@ -34,6 +34,10 @@ import {
 } from "node:fs";
 import { connect as netConnect } from "node:net";
 import { join } from "node:path";
+import { GITHUB_INJECT_HOSTS } from "./credential-broker/inject-hosts";
+// #11637 PR-3b2 (R5, Guard 11): the import runs one way, forwarder -> chain. egress-chain.ts never imports this module; it
+// gets armEgressForwarder injected by its caller.
+import { disposeEgressChain, egressChainStatus, markChainDead, noteRouteLatched, reapOrphanEgressChains, type ChainEndCause } from "./egress-chain";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback } from "./observability";
 
@@ -73,15 +77,141 @@ interface RegistryEntry extends EgressForwarderHandle {
   /** The workspace the entitlement (and token) was minted for — the warm-path
    *  re-resolve must key on THIS, not the user's current active workspace. */
   workspaceId: string;
+  /** #11637 PR-3b2 (R19): spawned in chain mode (stdin `pipe`, the inject set in its env); only such a forwarder is armed. */
+  chain: boolean;
+  /** One arm line per forwarder, ever (CLO L19): set before the write, never cleared. */
+  armAttempted: boolean;
+  /** The chain generation that armed this forwarder (CTO R4): a latch event ends that chain only, never a successor. */
+  chainGeneration: number | null;
+  /**
+   * Route events after the first of each op on this forwarder (CTO fix-round R4): `sni-*` fire per connection and the agent
+   * can trigger them, so only the first is a warn line; the rest are counted onto one teardown line.
+   */
+  routeEventsSuppressed: Map<string, number>;
+  /** The ops already logged at warn on this forwarder. */
+  routeEventsLogged: Set<string>;
+}
+
+/** #11637 PR-3b2 (R19): `chain` spawns the forwarder in chain mode, for a session whose broker chain is attempted. */
+export interface SpawnEgressForwarderOptions {
+  chain?: boolean;
+}
+
+/** #11637 PR-3b2 (R18, R19, R21): the arm line's fields the chain supplies; `injectHosts` is added here from inject-hosts.ts. */
+export interface EgressForwarderArm {
+  /** Random, at least 128 bits, minted per chain; the forwarder sends it to `tunnel_listen` only (protocol.ts). */
+  routerCredential: string;
+  /** Random, at least 128 bits, minted per chain; the injector's `upstream_proxy` userinfo `upstream:<credential>`. */
+  upstreamCredential: string;
+  /** `127.0.0.1:<port>` of the injector's `tunnel_listen` (TCP loopback, Phase 1.5). */
+  tunnelPath: string;
+  /** The constant chain-dead text the latched route answers with (503, text/plain; at most 1 KiB, no CR). */
+  deadText: string;
+}
+
+/** How long `armEgressForwarder` waits for `egress-forwarder-armed`. */
+const ARM_TIMEOUT_MS = 5_000;
+
+/** The forwarder's chain-mode stderr events (`egress-forwarder-event <op>`), a closed set; logged with the session only. */
+const FORWARDER_EVENT_OPS: ReadonlySet<string> = new Set([
+  "arm-refused",
+  "inject-route-latched",
+  "sni-inject-host",
+  "sni-malformed",
+  "sni-incomplete",
+]);
+
+/** The chain that armed a forwarder is still the registered one and is starting or live (CTO fix-round R4). */
+function armingChainActive(conversationId: string, generation: number | null): boolean {
+  if (generation === null) return false;
+  const s = egressChainStatus(conversationId);
+  return s !== undefined && s.generation === generation && (s.state === "starting" || s.state === "live");
 }
 
 /** conversationId → live forwarder. One forwarder per conversation (a Query
- *  spans many turns; the entitlement is per-session, not per-dispatch). */
-const egressForwarders = new Map<string, RegistryEntry>();
+ *  spans many turns; the entitlement is per-session, not per-dispatch).
+ *  #12585 — held on globalThis under a registered symbol: the custom server
+ *  (esbuild bundle, where cc-dispatcher spawns) and the Next route bundle
+ *  (where the web-access toggle tears down) each get their own copy of this
+ *  module in one process, so a module-level Map would leave the toggle-off
+ *  route looking at an always-empty registry. */
+const REGISTRY_KEY = Symbol.for("soleur.egressForwarders");
+const egressForwarders: Map<string, RegistryEntry> = ((
+  globalThis as unknown as Record<symbol, Map<string, RegistryEntry> | undefined>
+)[REGISTRY_KEY] ??= new Map<string, RegistryEntry>());
+
+/** #12585 (CTO R1/R4) — revocation state, on globalThis for the same two-bundle reason as the registry. `revoked`: the
+ *  conversations a toggle-off tore down (cleared by a later successful spawn for that conversation), read by the
+ *  SandboxNetworkAccess arm for its copy and Sentry tag only. `epoch`: bumped per workspace on every toggle-off, so a
+ *  spawn that was awaiting the gateway probe or the bind when the toggle-off ran cannot register a forwarder afterwards. */
+type Revocation = { revoked: Set<string>; epoch: Map<string, number> };
+const revocation: Revocation = ((globalThis as unknown as Record<symbol, Revocation | undefined>)[
+  Symbol.for("soleur.egressRevocation")
+] ??= { revoked: new Set<string>(), epoch: new Map<string, number>() });
+
+/** #12585 — a spawn lost to a web-access toggle-off: the user's choice, not a failure (pino info, no Sentry). */
+export class EgressRevokedError extends Error {
+  constructor() {
+    super("web access was turned off while the egress forwarder was starting");
+    this.name = "EgressRevokedError";
+  }
+}
+
+/** #12585 (CTO R4) — the workspace's toggle-off counter. cc-dispatcher reads it next to the grant read and passes it to
+ *  spawnEgressForwarder, so a toggle-off anywhere between the grant read and the bind wins. */
+export function egressRevocationEpoch(workspaceId: string): number {
+  return revocation.epoch.get(workspaceId) ?? 0;
+}
+
+/** #12585 (CTO R1) — mark a conversation whose grant was withdrawn (toggle-off here, or the warm re-resolve seeing the
+ *  other web host's toggle-off). Cleared by the next spawn attempt. */
+export function markEgressRevoked(conversationId: string): void {
+  // Bounded: a Set keeps insertion order, so the oldest marks go first (a long-gone conversation's mark is harmless).
+  revocation.revoked.delete(conversationId);
+  revocation.revoked.add(conversationId);
+  while (revocation.revoked.size > MAX_REVOKED_MARKS) {
+    revocation.revoked.delete(revocation.revoked.values().next().value as string);
+  }
+}
+const MAX_REVOKED_MARKS = 10_000;
+
+/** #12585 (CTO R1) — did a web-access toggle-off tear down this conversation's forwarder (and no spawn since)? */
+export function isEgressRevoked(conversationId: string): boolean {
+  return revocation.revoked.has(conversationId);
+}
 
 /** Test/QA hook: is a forwarder registered for this conversation? */
 export function hasEgressForwarder(conversationId: string): boolean {
   return egressForwarders.has(conversationId);
+}
+
+/**
+ * #12585 — is THIS session's forwarder still the registered one? Keyed on the token as handle identity (mirrors the exit
+ * handler's `?.proc === proc` check): after a teardown, an exit, or a re-spawn under the same conversationId with a new
+ * token, the old session's probe answers false for good. The SandboxNetworkAccess arm reads it per request.
+ */
+export function isEgressForwarderLive(conversationId: string, token: string): boolean {
+  return egressForwarders.get(conversationId)?.token === token;
+}
+
+/**
+ * #12585 (CTO D1) — tear down every forwarder THIS process holds for a workspace, right after its owner turns web access
+ * off. Returns how many were torn down. The other web host's forwarders are revoked by the next-dispatch re-resolve.
+ */
+export function teardownEgressForwardersForWorkspace(workspaceId: string): number {
+  revocation.epoch.set(workspaceId, (revocation.epoch.get(workspaceId) ?? 0) + 1);
+  const conversations = [...egressForwarders.entries()]
+    .filter(([, entry]) => entry.workspaceId === workspaceId)
+    .map(([conversationId]) => conversationId);
+  for (const conversationId of conversations) {
+    markEgressRevoked(conversationId);
+    teardownEgressForwarder(conversationId, "web-off");
+  }
+  log.info(
+    { feature: "egress-forwarder", op: "teardown-revoked", workspaceId, count: conversations.length, cause: "web-egress-off" },
+    "egress-forwarder: web access turned off, forwarders torn down",
+  );
+  return conversations.length;
 }
 
 /** The workspace a live forwarder was minted for (undefined when none). */
@@ -204,9 +334,11 @@ function assertGatewayReachable(host: string, port: number): Promise<void> {
 export async function spawnEgressForwarder(
   conversationId: string,
   workspaceId: string,
+  epochAtGrant?: number,
+  options: SpawnEgressForwarderOptions = {},
 ): Promise<EgressForwarderHandle> {
   try {
-    return await spawnEgressForwarderUnscrubbed(conversationId, workspaceId);
+    return await spawnEgressForwarderUnscrubbed(conversationId, workspaceId, epochAtGrant, options.chain === true);
   } catch (err) {
     // Every throw out of here reaches cc-dispatcher's reportSilentFallback; an fs error from the
     // token-dir writes/cleanups below carries the token file NAME (a live credential).
@@ -217,10 +349,27 @@ export async function spawnEgressForwarder(
 async function spawnEgressForwarderUnscrubbed(
   conversationId: string,
   workspaceId: string,
+  epochAtGrant: number | undefined,
+  chain: boolean,
 ): Promise<EgressForwarderHandle> {
   // A second spawn for the same conversation (supersede / stale-resume edge)
-  // must not orphan the first child and its still-valid token file.
-  teardownEgressForwarder(conversationId);
+  // must not orphan the first child and its still-valid token file. #11637 PR-3b2 (R22): the pre-clean is the one
+  // `superseded` site (an earlier chain of this conversation ends with no notice).
+  teardownEgressForwarder(conversationId, "superseded");
+  // CTO R4 — a toggle-off since the caller read the grant (epochAtGrant), or while this spawn awaits the gateway probe
+  // or the bind, must win. Every revoked throw also marks the conversation revoked, so its denies read granted=false
+  // with the turned-off copy instead of paging as degraded. A spawn attempt means the caller re-resolved the grant as
+  // true, so an older mark is cleared first: a failed re-granted spawn then pages as degraded (fix round).
+  const epochAtStart = epochAtGrant ?? egressRevocationEpoch(workspaceId);
+  const revokedSinceStart = () => egressRevocationEpoch(workspaceId) !== epochAtStart;
+  // Callers clean up anything this spawn registered or minted first. A newer spawn that now owns the conversation's
+  // registry entry was re-granted, so its session is not marked revoked (verification pass).
+  const failRevoked = (): never => {
+    if (!egressForwarders.has(conversationId)) markEgressRevoked(conversationId);
+    throw new EgressRevokedError();
+  };
+  revocation.revoked.delete(conversationId);
+  if (revokedSinceStart()) failRevoked();
 
   // Dead gateway = fail fast (the caller degrades to zero-egress) instead of
   // logging "forwarder bound" for a session whose every CONNECT dies at the
@@ -229,6 +378,7 @@ async function spawnEgressForwarderUnscrubbed(
   // path only reaches entries that were registered).
   const gw = egressGwTarget();
   await assertGatewayReachable(gw.host, gw.port);
+  if (revokedSinceStart()) failRevoked(); // before a token is minted
 
   // base64url: filename-safe AND header-safe — the token is a token-dir
   // filename on one side and a proxy-URL password on the other.
@@ -247,11 +397,14 @@ async function spawnEgressForwarderUnscrubbed(
     EGRESS_GW_HOST: gw.host,
     EGRESS_GW_PORT: String(gw.port),
   };
+  // #11637 PR-3b2 (R19, CTO fork A): chain mode adds the inject set (not a secret) and a stdin pipe for the one arm line.
+  // Without a chain the env and stdio are exactly as before.
+  if (chain) env.EGRESS_INJECT_HOSTS = GITHUB_INJECT_HOSTS.join(",");
   let proc: ChildProcess;
   try {
     proc = spawn(process.execPath, [forwarderPath()], {
       env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [chain ? "pipe" : "ignore", "pipe", "pipe"],
     });
   } catch (err) {
     // A spawn throw leaves the minted token file un-registered — delete it;
@@ -266,8 +419,18 @@ async function spawnEgressForwarderUnscrubbed(
     port: 0,
     pid: proc.pid ?? 0,
     workspaceId,
+    chain,
+    armAttempted: false,
+    chainGeneration: null,
+    routeEventsSuppressed: new Map(),
+    routeEventsLogged: new Set(),
   };
+  // An arm write to a forwarder that already exited fails in the write callback (armEgressForwarder rejects); the stream's
+  // own error event carries nothing more and must not crash the dispatcher.
+  proc.stdin?.on("error", () => {});
   egressForwarders.set(conversationId, entry);
+  // No re-check here: nothing awaits between the post-probe check and this set, and a throw before the bind promise
+  // below attaches the child's error listener would leave an async spawn error unhandled (fix round).
 
   // Mid-session forwarder death = live egress silently dead for the
   // entitled session. Mirror to Sentry (the session continues zero-egress —
@@ -275,6 +438,11 @@ async function spawnEgressForwarderUnscrubbed(
   proc.on("exit", (code, signal) => {
     if (egressForwarders.get(conversationId)?.proc === proc) {
       egressForwarders.delete(conversationId);
+      logRouteEventsSuppressed(conversationId, entry);
+      // #11637 PR-3b2 (R5, R22, Guard 11): a forwarder that dies mid-session takes the chain's inject route with it, so the
+      // chain is dead (stage forwarder-exit; markChainDead acts only on a live chain). Before its bind (port still 0) no
+      // chain can exist yet: that exit is the spawn's failure (spawn-failed), never chain-dead.
+      if (entry.port !== 0) markChainDead(conversationId, "forwarder-exit", { exit_code: code, signal });
       // Delete the orphaned token file too — existence IS the gateway
       // credential; don't leave it valid for a listener that no longer
       // exists.
@@ -343,6 +511,27 @@ async function spawnEgressForwarderUnscrubbed(
         fail(new Error(`egress forwarder exited before bind (code ${code})`)),
       );
       proc.stderr!.on("data", (d: Buffer) => {
+        // #11637 PR-3b2 (CTO Q4): a chain-mode route event is one constant line with a closed-set op, logged with the
+        // session; never a host, an SNI or a credential (the forwarder writes none to stderr). Every one is an anomaly (a
+        // refused arm line, a latched route, an SNI probe), so it is logged at warn and ships (CTO R4): the first of each op
+        // per forwarder, the rest counted for the teardown line (CTO fix-round R4). A latched route ends the chain that
+        // armed this forwarder (stage route-latched) while that chain is starting or live; after it ended, the 503 is the
+        // correct fail-closed answer and the latch is an info line (`chain: "ended"`).
+        for (const m of d.toString("utf8").matchAll(/^egress-forwarder-event ([a-z-]+)$/gm)) {
+          const op = m[1];
+          if (!FORWARDER_EVENT_OPS.has(op)) continue;
+          if (op === "inject-route-latched" && !armingChainActive(conversationId, entry.chainGeneration)) {
+            log.info({ feature: "egress-forwarder", op, session: conversationId, chain: "ended" }, "egress-forwarder: chain route event");
+            continue;
+          }
+          if (entry.routeEventsLogged.has(op)) {
+            entry.routeEventsSuppressed.set(op, (entry.routeEventsSuppressed.get(op) ?? 0) + 1);
+          } else {
+            entry.routeEventsLogged.add(op);
+            log.warn({ feature: "egress-forwarder", op, session: conversationId }, "egress-forwarder: chain route event");
+          }
+          if (op === "inject-route-latched" && entry.chainGeneration !== null) noteRouteLatched(conversationId, entry.chainGeneration);
+        }
         // Forwarder stderr is operational chatter (never the token) — log it
         // so a bind failure is diagnosable, at debug volume.
         log.debug(
@@ -361,24 +550,115 @@ async function spawnEgressForwarderUnscrubbed(
     // registry entry (concurrent-spawn race — same conversationId).
     if (egressForwarders.get(conversationId)?.proc === proc) {
       egressForwarders.delete(conversationId);
+      logRouteEventsSuppressed(conversationId, entry);
     }
     proc.kill();
     rmSync(join(egressTokenDir(), token), { force: true });
+    // A toggle-off during the bind kills this registered child, so the bind fails: report it as the revocation it is.
+    if (revokedSinceStart()) failRevoked();
     throw err;
   }
+  // Defense in depth (not reachable by test: a toggle-off kills the registered child, failing the bind above).
+  if (revokedSinceStart()) {
+    // Identity-guarded: a newer spawn for the same conversation may own the registry entry now.
+    if (egressForwarders.get(conversationId)?.proc === proc) teardownEgressForwarder(conversationId, "web-off");
+    else {
+      proc.kill();
+      rmSync(join(egressTokenDir(), token), { force: true });
+    }
+    failRevoked();
+  }
+  // A superseded older spawn may have marked the conversation while this one was starting; this one is live.
+  revocation.revoked.delete(conversationId);
 
   return { port: entry.port, token, pid: entry.pid };
 }
 
 /**
+ * #11637 PR-3b2 (R19, CLO L19): write the one arm line to a chain-mode forwarder and wait for `egress-forwarder-armed`.
+ * The chain is live only after this resolves. `injectHosts` comes from inject-hosts.ts here, so the line can carry no
+ * other set (Guard 6; the forwarder also refuses a set unequal to the one in its env). One attempt per forwarder: a second
+ * call rejects without writing. Rejects on a refusal, an exit, a write failure or no acknowledgement within 5 s; no
+ * rejection message carries any part of the line. Reached only through a chain spawn: the chain's caller passes it to
+ * `spawnEgressChain` as `armForwarder` (dependency injection; egress-chain.ts never imports this module, R5).
+ */
+export async function armEgressForwarder(conversationId: string, arm: EgressForwarderArm): Promise<void> {
+  const entry = egressForwarders.get(conversationId);
+  if (!entry || !entry.chain) throw new Error("egress forwarder: no chain-mode forwarder to arm");
+  if (entry.armAttempted) throw new Error("egress forwarder: the arm line was already sent");
+  entry.armAttempted = true;
+  // The arming chain is the conversation's registered one, still starting (armForwarder is its last spawn step).
+  entry.chainGeneration = egressChainStatus(conversationId)?.generation ?? null;
+  const { proc } = entry;
+  const { stdout, stdin } = proc;
+  if (!stdout || !stdin || proc.exitCode !== null || proc.signalCode !== null) throw new Error("egress forwarder: exited before the arm line");
+  const line = `${JSON.stringify({
+    routerCredential: arm.routerCredential,
+    upstreamCredential: arm.upstreamCredential,
+    tunnelPath: arm.tunnelPath,
+    injectHosts: [...GITHUB_INJECT_HOSTS],
+    deadText: arm.deadText,
+  })}\n`;
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let buf = "";
+    const done = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      stdout.off("data", onData);
+      proc.off("exit", onExit);
+      if (err) reject(err);
+      else resolve();
+    };
+    const onData = (d: Buffer) => {
+      buf += d.toString("utf8");
+      if (/^egress-forwarder-armed$/m.test(buf)) done();
+      else if (/^egress-forwarder-arm-refused$/m.test(buf)) done(new Error("egress forwarder refused the arm line"));
+      else if (buf.length > 4096) buf = buf.slice(-64);
+    };
+    const onExit = () => done(new Error("egress forwarder exited before acknowledging the arm line"));
+    const timer = setTimeout(() => done(new Error("egress forwarder did not acknowledge the arm line")), ARM_TIMEOUT_MS);
+    stdout.on("data", onData);
+    proc.once("exit", onExit);
+    stdin.write(line, (err) => {
+      if (err) done(new Error("egress forwarder: the arm line write failed"));
+    });
+  });
+}
+
+/**
+ * #11637 PR-3b2 (review fr2 OB2-2): the suppressed route-event counts, written once when the registry entry is removed: by
+ * teardown, by the forwarder's own exit, or by a failed bind. Each site calls it only after its identity-guarded delete, so one
+ * entry is reported at most once; the map is cleared as well, so a later call for the same entry writes nothing.
+ */
+function logRouteEventsSuppressed(conversationId: string, entry: RegistryEntry): void {
+  if (entry.routeEventsSuppressed.size === 0) return;
+  log.warn(
+    { feature: "egress-forwarder", op: "route-events-suppressed", session: conversationId, route_events_suppressed: Object.fromEntries(entry.routeEventsSuppressed) },
+    "egress-forwarder: chain route events suppressed",
+  );
+  entry.routeEventsSuppressed.clear();
+}
+
+/** #11637 PR-3b2 (R5, F3, R22): the literal cause each teardown site passes; the chain's own ends (chain-dead, token-expiry) are not teardowns. */
+export type EgressTeardownCause = Exclude<ChainEndCause, "chain-dead" | "token-expiry">;
+
+/**
  * Kill a conversation's forwarder and delete its token file (the file is the
  * gateway-side validity window — deleting it revokes even a late replay).
  * Idempotent + fail-open: teardown must never throw into a close path.
+ *
+ * #11637 PR-3b2 (R5, Guard 11): the one chokepoint that ends a forwarder also ends the session's egress chain, FIRST and
+ * before the no-forwarder early return, so a chain whose forwarder already died is still disposed. `cause` is a literal at
+ * every call site (egress-chain-teardown-sites.test.ts).
  */
-export function teardownEgressForwarder(conversationId: string): void {
+export function teardownEgressForwarder(conversationId: string, cause: EgressTeardownCause): void {
+  disposeEgressChain(conversationId, cause);
   const entry = egressForwarders.get(conversationId);
   if (!entry) return;
   egressForwarders.delete(conversationId);
+  logRouteEventsSuppressed(conversationId, entry);
   try {
     entry.proc.kill("SIGTERM");
   } catch (err) {
@@ -423,6 +703,8 @@ function isFreshProbeToken(path: string): boolean {
  * throws.
  */
 export function reapOrphanEgressForwarders(): void {
+  // #11637 PR-3b2: the chain processes and directories too (their tokens revoked first). Never throws.
+  reapOrphanEgressChains();
   const liveTokens = new Set(
     Array.from(egressForwarders.values(), (e) => e.token),
   );

@@ -14,6 +14,7 @@
 //   I6 — N/A; this function emits no Inngest events.
 
 import { inngest } from "@/server/inngest/client";
+import { CONNECT_FUNNEL_GOALS } from "@/lib/connect-funnel";
 import { reportSilentFallback } from "@/server/observability";
 import {
   postSentryHeartbeat,
@@ -51,6 +52,18 @@ export const CANONICAL_GOALS: readonly PlausibleGoal[] = [
   { goal_type: "event", value: "kb.chat.opened" },
   { goal_type: "event", value: "kb.chat.selection_sent" },
   { goal_type: "event", value: "kb.chat.thread_resumed" },
+  // Segment B Beta Tester application (#13980) — soleur.ai/pricing/#apply funnel.
+  // Events: plugins/soleur/docs/js/apply-form.js and the index.njk hero CTA class.
+  // Pages: the three 303 targets of POST /api/apply (apply-form-contract.json).
+  { goal_type: "event", value: "Hero Apply Click" },
+  { goal_type: "event", value: "Apply Form Start" },
+  { goal_type: "event", value: "Apply Form Submit" },
+  { goal_type: "page", value: "/apply/received/" },
+  { goal_type: "page", value: "/apply/not-a-fit/" },
+  { goal_type: "page", value: "/apply/error/" },
+  // Repo-connect funnel (#14425) — prop-free goals emitted via /api/analytics/track
+  // (connect.funnel.apply, connect.funnel.install, connect.funnel.refusal, connect.funnel.abandonment).
+  ...CONNECT_FUNNEL_GOALS.map((value) => ({ goal_type: "event" as const, value })),
 ] as const;
 
 // =============================================================================

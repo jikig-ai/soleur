@@ -13,10 +13,8 @@
 #     bash apps/web-platform/infra/cutover-verify.sh \
 #       --capture-monitor-baseline apps/web-platform/infra/cutover-monitor-baseline.txt
 # Uncredentialed, every row captures `unknown` and the write is REFUSED.
-# Captured 2026-09-07T19:04:59Z
-soleur-ai-apex	healthy
-soleur-ai-www-reachability	healthy
-soleur-ai-changelog-deep	healthy
-soleur-ai-acme-carveout-probe	healthy
+# Captured 2026-12-01T08:24:25Z
 soleur dot ai apex	healthy
 soleur dot ai www redirect 301	healthy
+soleur dot ai changelog deep path	healthy
+soleur dot ai legal terms page	healthy

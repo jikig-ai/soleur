@@ -11,7 +11,7 @@
 #
 # WHAT IT ASSERTS, over every `resource "logtail_exploration"` and `resource "logtail_exploration_alert"`
 # in EVERY *.tf of the infra root (presence rows 1-24 below, each one verdict over the whole set):
-#   1-4   census: at least 18 alerts and 18 explorations, every enumerated header yields a block (a header
+#   1-4   census: at least 25 alerts and 25 explorations (CENSUS_FLOOR_*; the #12180 canary pair was retired by PR 12268 (Ref #12189) and the #12726 one left the config with PR 13218; #10538 added inngest_registry_empty; #12585 added sandbox_network_degraded; #13782 added webhook_tls_probe_silent and #14073 webhook_tls_peer_absent), every enumerated header yields a block (a header
 #         `block_of` cannot extract would otherwise be invisible to every row after it; an UNQUOTED label
 #         is enumerated and then reds here, never skipped) AND no other code line of any root *.tf names a
 #         logtail_exploration except an enumerated header or a `logtail_exploration*.<n>.id` reference (a header
@@ -78,7 +78,7 @@
 # Usage: bash apps/web-platform/infra/betterstack-alert-structure.test.sh [--presence-only | --census-only]
 #   --presence-only skips the mutation battery (the inner runs use it).
 #   --census-only runs ONLY enumeration + the census floors (rows 1-4, a few seconds) and prints a final
-#   `N passed, 0 failed` line; it exits 1 when fewer than 18 alerts are enumerated. This is the cheap
+#   `N passed, 0 failed` line; it exits 1 when fewer than CENSUS_FLOOR_ALERTS alerts are enumerated. This is the cheap
 #   discoverability probe; --presence-only measured 12-19 s on a loaded host.
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
@@ -95,9 +95,13 @@ done
 # ── pins (same file, same diff as what they protect: tripwires, see the header) ────────────────────
 REQUIRED_ATTRS="alert_type call check_period confirmation_period critical_alert email exploration_id incident_cause metadata name on_missing_data operator paused push query_period recovery_period sms value"
 OPTIONAL_ATTRS=""
-CENSUS_FLOOR_ALERTS=18
-CENSUS_FLOOR_EXPLORATIONS=18
-GUARD_CENSUS_FLOOR=17
+# 25 = the 18 permanent alerts, the three session-relay probe alerts (#12167), inngest_registry_empty (#10538),
+# sandbox_network_degraded (#12585), webhook_tls_probe_silent (#13782) and webhook_tls_peer_absent (#14073). Two throwaway canary pairs raised these floors by one while they lived:
+# egress_gw_probe_silent_canary (#12180, deleted by PR 12268, Ref #12189) and inngest_cutover_flip_silent_canary (#12726, deleted by
+# PR 13218). The floors are -ge, so the exact pins elsewhere carry growth.
+CENSUS_FLOOR_ALERTS=25
+CENSUS_FLOOR_EXPLORATIONS=25
+GUARD_CENSUS_FLOOR=19
 PROVIDER_LOCK_VERSION="11.2.0"
 PROVIDER_SOURCE="BetterStackHQ/logtail"
 JOB_IF_ALLOWED="needs.detect-changes.outputs.pr_duplicate != 'true'"
@@ -586,11 +590,14 @@ _untg="$(comm -23 <(printf '%s\n' "$_enum" | sed '/^$/d') <(printf '%s\n' "$_tgt
 # #11631: the two once-a-day dead-man alerts were retired (replaced by archive-fed heartbeats). Their four bare
 # -target= lines were kept in the apply workflow until the first verified apply (a bare -target on an address with no
 # configuration plans its DELETE) and were removed with their census rows after it (#11672). The list below is
-# read from the census's INTENDED_DESTROYS, which is now empty of logtail_* addresses: any bare -target=logtail_*
+# read from the census's INTENDED_DESTROYS. The two egress_gw_probe_silent_canary addresses (#12189) sat there for one
+# apply and left with their kept targets (#12270, the same end state as after #11672). The two
+# inngest_cutover_flip_silent_canary addresses (#12878) did the same: one destroying apply on 2026-12-02, then the
+# cleanup PR removed their kept targets and entries. The dict now holds no logtail_* entry: any bare -target=logtail_*
 # line naming no declared resource is a stray and fails the check, so a re-added retired line goes red here too.
 # ONE source of truth (#11631 review): the list is READ from the census's INTENDED_DESTROYS, never retyped here, so the
 # two cannot drift. Only the logtail_* addresses count (the other entries are not this suite's business). A missing or
-# unreadable census is fatal; an empty result is a legitimate end state (the follow-up removed the entries) and then the
+# unreadable census is fatal; an empty result is a legitimate end state (the state after #12878's cleanup, as after #12270 and #11672) and then the
 # stray check below turns red on any leftover bare -target line, so a broken extraction fails loud, never green.
 CENSUS_SH="$REPO/tests/scripts/test-infra-privileged-tier-census.sh"
 [ -r "$CENSUS_SH" ] || { printf 'FATAL: census %s unreadable (the retired-destroy-target list is read from it)\n' "$CENSUS_SH" >&2; exit 2; }

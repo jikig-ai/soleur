@@ -33,13 +33,14 @@
  * dollar figure. A genuinely tighter per-click promise is a separate decision
  * that amends ADR-041.
  *
- * SSOT: nothing forbids hand-rolled `260` / `$2.60` literals. The only guard is
- * the value pin "PER_SPAWN_COST_CEILING_CENTS SSOT constant equals 260" in
- * test/server/inngest/leader-prompts/prompt-version-stability.test.ts. Earlier
- * text here and ADR-041's sentinel table both cite a `constants-ssot.test.ts`
- * that has never existed in this repo.
+ * SSOT: defined in the zero-import shared leaf `lib/leader-loop-constants.ts`
+ * (#14514, CTO T2) and re-exported here so server callers and client UI copy
+ * (`components/dashboard/failure-reason-copy.ts`) share one constant without
+ * violating `.dependency-cruiser.cjs`. Value-pinned by
+ * `test/server/inngest/leader-prompts/prompt-version-stability.test.ts` and
+ * `test/components/dashboard/failure-reason-copy.test.ts`.
  */
-export const PER_SPAWN_COST_CEILING_CENTS = 260;
+export { PER_SPAWN_COST_CEILING_CENTS } from "@/lib/leader-loop-constants";
 
 /** Flat 8-turn ceiling (Layer 3 backstop per ADR-041). */
 export const LEADER_MAX_TURNS = 8;
@@ -59,12 +60,11 @@ export const HAIKU_MODEL = "claude-haiku-5-5" as const;
 
 export type AnthropicModelId = typeof SONNET_MODEL | typeof HAIKU_MODEL;
 
-/** Per-class action discriminator (mirrors ActionClass from scope-grants). */
+/** Per-class action discriminator (active leader classes; security.cve_alert retired under #14420). */
 export type LeaderActionClass =
   | "engineering.pr_review_pending"
   | "engineering.ci_failed"
   | "triage.p0p1_issue"
-  | "security.cve_alert"
   | "knowledge.kb_drift";
 
 /**

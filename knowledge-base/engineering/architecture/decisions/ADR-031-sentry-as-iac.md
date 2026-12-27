@@ -59,7 +59,7 @@ inferring ownership from any HTTP status.
 
 | Host class      | Hostname(s)                                         | Serves                                                                                                                       | Does NOT serve                                                                            |
 |-----------------|-----------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------|
-| **Ingest**      | `o<id>.ingest.de.sentry.io`, `o<id>.ingest.us.sentry.io` | DSN POSTs (`/api/<project_id>/store/`, `/api/<project_id>/envelope/`); cron-checkin beacons; CSP report-uri POSTs            | Settings UI; REST API; dashboard. Path-only POST sinks — no GET/PUT semantics.            |
+| **Ingest**      | `o<id>.ingest.de.sentry.io`, `o<id>.ingest.us.sentry.io` | DSN POSTs (`/api/<project_id>/store/`, `/api/<project_id>/envelope/`); cron-checkin beacons (CSP report-uri POSTs until the release that carries #14616) | Settings UI; REST API; dashboard. Path-only POST sinks — no GET/PUT semantics.            |
 | **Dashboard**   | `sentry.io`, `<org-slug>.sentry.io`, `eu.sentry.io` | Web UI: org settings, project settings, alerts, monitors, issue triage. **EU-region dashboard host is `eu.sentry.io`** (NOT `de.sentry.io`). | Ingest POSTs (event upload goes to `*.ingest.*.sentry.io`).                               |
 | **API**         | `<org-slug>.sentry.io/api/0/...` (org-scoped), `eu.sentry.io/api/0/...` (region-wide / slug-less only), `us.sentry.io/api/0/...`, `sentry.io/api/0/...` (legacy global) | REST API: `/organizations/{slug}/`, `/projects/{org}/{project}/`, `/releases/`, `/users/me/`. **Org-scoped paths (`/organizations/<slug>/`, `/projects/<slug>/...`) MUST use the org-subdomain `<org-slug>.sentry.io/api/`** — see learning `2026-05-17-sentry-eu-region-host-rewrites-slugs-with-eu-suffix.md`. The `eu.sentry.io/api/` regional host silently rewrites slugs ending in `-eu` to the literal `eu` org via an `activeorg`-cookie hijack (302 → 401 cascade). Use it ONLY for slug-less endpoints (`/users/me/`, `/auth/*`). The bare `sentry.io/api/0/...` host is the legacy global API surface still probe-looped by `apps/web-platform/scripts/sentry-monitors-audit.sh` as a fall-through. | Event ingest (path-disjoint from `/api/<project_id>/store/`).                             |
 
@@ -1195,6 +1195,24 @@ crons, muted monitors, and surfaces covered by downstream Better Stack journald 
   re-accretes past ~60 (#6590's own revisit criterion), and prune again on any future
   `single-user incident` cost regression.
 
+**Amendment (2026-11-13, IaC token rotation tool) — the rotation path and its store set.**
+
+- The IaC token is rotated by `scripts/rotate-sentry-actions-ro-token.sh --profile iac`, whose
+  `iac` `EXPECTED_SCOPES` is the executable copy of §"Why a dedicated Internal Integration"'s
+  scope set; `scripts/rotate-sentry-actions-ro-token.test.sh` pins the two against each other.
+  Runbook: `knowledge-base/engineering/operations/runbooks/sentry-actions-ro-token-rotation.md`
+  §IaC token rotation.
+- **Store set, named.** The GitHub repository secret, Doppler `soleur/prd` (the operator-run
+  mirror named in the 2026-09-11 amendment) and Doppler `soleur/prd_terraform` (read as
+  `SENTRY_IAC_AUTH_TOKEN` by the local Sentry-root workflow, `apps/web-platform/infra/sentry/README.md`).
+  A Doppler branch config either inherits the root's value or holds its own copy, so the tool
+  writes `prd_terraform` explicitly and classifies every other `prd_*` config that lists the key
+  by read-back digest; removal of the own-copy carriers is #12740.
+- **Permission form.** The `.auth.scopes` set above carries no `org:ci`, although the form above
+  lists `CI=checked`. If a rebuilt integration's token reads back with `org:ci` (or any other
+  extra), the tool's exact-equality gate refuses it before any store: uncheck the extra in-page
+  and re-read the scopes on the same token.
+
 ## Consequences
 
 ### Positive
@@ -1268,3 +1286,15 @@ operative reframe.
 
 See plan §"Open Questions" OQ4 for the full dissent text and re-evaluation
 criteria.
+
+## Addendum — 2026-12-05 (#13559)
+
+The provider-schema statement in the Decision section ("`trigger_conditions` offers ...
+`event_frequency_count`") stays true of provider `0.15.7`, but it no longer describes what
+Sentry accepts. Since getsentry/sentry PR #129225 (2026-11-19) every workflow create and update
+rejects a trigger outside Sentry's WORKFLOW_TRIGGER group with HTTP 400, and
+`event_frequency_count` is an action-filter condition. Rules stored before that change keep
+firing. New or edited rules use only the four lifecycle triggers, or an empty group to page on
+every event; tripwire Guard 5 enforces it. Recipes and the legacy-rule migration:
+`apps/web-platform/infra/sentry/README.md` "Trigger conditions Sentry accepts (#13559)";
+tracking #13563.

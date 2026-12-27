@@ -86,6 +86,7 @@ import {
   TIER2_DEFERRED_CRONS,
   verifyScheduledIssueCreated,
 } from "@/server/inngest/functions/_cron-shared";
+import { EXPECTED_CRON_FUNCTIONS } from "@/server/inngest/cron-manifest";
 import type { Octokit } from "@octokit/core";
 import {
   ANTHROPIC_CREDIT_EXHAUSTED_FEATURE,
@@ -187,6 +188,22 @@ describe("deferIfTier2Cron (Tier-2 deferral guard)", () => {
   // erasure retry. Asserted here so the sibling-set sweep sees this dependent when EXPECTED_CRON_FUNCTIONS grows.
   it("git-data-erasure-redrive (#8211, ledger re-drive) is NOT in the deferred set", () => {
     expect(TIER2_DEFERRED_CRONS.has("cron-git-data-erasure-redrive")).toBe(false);
+  });
+
+  // #13620 (ADR-341): cron-keyward-deploy-watch is the hourly drift watcher for the keyward Worker (read-only Cloudflare
+  // GETs, no git, no PR). Never Tier-2 deferred: a deferred tick is an unwatched hour on the service holding the KEKs.
+  // Asserted here so the sibling-set sweep sees this dependent when EXPECTED_CRON_FUNCTIONS grows.
+  it("keyward-deploy-watch (#13620, drift watcher) is NOT in the deferred set", () => {
+    // The membership check is what this row adds over the size-0 pin below: a renamed or misspelt id reds here.
+    expect(EXPECTED_CRON_FUNCTIONS).toContain("cron-keyward-deploy-watch");
+    expect(TIER2_DEFERRED_CRONS.has("cron-keyward-deploy-watch")).toBe(false);
+  });
+
+  // #14378 (Ref #13980): cron-repo-binding-recheck is the daily read-only re-verification of stored repository bindings
+  // (no git, no PR, counts-only summary + Sentry check-in). Never Tier-2 deferred.
+  it("repo-binding-recheck (#14378, read-only recheck) is NOT in the deferred set", () => {
+    expect(EXPECTED_CRON_FUNCTIONS).toContain("cron-repo-binding-recheck");
+    expect(TIER2_DEFERRED_CRONS.has("cron-repo-binding-recheck")).toBe(false);
   });
 
   // #6657: cron-gh-pages-cert-reissue is an event-triggered live-infra
@@ -311,6 +328,16 @@ describe("deferIfTier2Cron (Tier-2 deferral guard)", () => {
     // asserted here so the sibling-set sweep sees this dependent updated in
     // lockstep with the cron-manifest change.
     expect(TIER2_DEFERRED_CRONS.has("cron-sentry-alert-drift")).toBe(false);
+  });
+
+  // #8839: cron-agent-spawn-stale-settle is the stale-"Working" spawn backstop
+  // sweep — it settles action_sends rows whose current_turn_started_at exceeds
+  // finish-timeout + margin and reports stale_working to spawn-dead-letter.
+  // Never Tier-2 deferred: a deferred tick is a stale Working row left
+  // visible to the operator past its settle bound. Asserted here so the
+  // sibling-set sweep sees this dependent when EXPECTED_CRON_FUNCTIONS grows.
+  it("agent-spawn-stale-settle (#8839, stale-Working sweep) is NOT in the deferred set", () => {
+    expect(TIER2_DEFERRED_CRONS.has("cron-agent-spawn-stale-settle")).toBe(false);
   });
 
   it("cron-action-required-sla is live — not Tier-2 deferred (#6836)", () => {
@@ -616,6 +643,19 @@ describe("#6143 — campaign-calendar comment-bump coupling invariant", () => {
 });
 
 describe("resolveOutputAwareOk", () => {
+  it("#12847 fix round: a mid-run plugin reseed is not-ok even with the issue present (no commit of a mixed tree)", async () => {
+    const octokit = octokitReturning([{ updated_at: "2026-05-31T09:30:00.000Z" }]);
+    const ok = await resolveOutputAwareOk({
+      spawnOk: false,
+      pluginReseeded: true,
+      label: "scheduled-growth-audit",
+      runStartedAt: RUN_START,
+      cronName: "cron-growth-audit",
+      octokit,
+    });
+    expect(ok).toBe(false);
+  });
+
   it("issue present + spawn ok → ok:true, no event", async () => {
     const octokit = octokitReturning([
       { updated_at: "2026-05-31T09:30:00.000Z" },
@@ -1077,7 +1117,8 @@ describe("mintInstallationToken (least-privilege cron token)", () => {
     });
     expect(token).toBe("ghs_minted");
     expect(generateInstallationTokenSpy).toHaveBeenCalledTimes(1);
-    const [installationId, opts] = generateInstallationTokenSpy.mock.calls[0];
+    const [kind, installationId, opts] = generateInstallationTokenSpy.mock.calls[0];
+    expect(kind).toBe("ops");
     expect(installationId).toBe(424242);
     expect(opts).toMatchObject({
       minRemainingMs: 1000,
@@ -1092,7 +1133,8 @@ describe("mintInstallationToken (least-privilege cron token)", () => {
 
   it("an unscoped mint passes no permissions/repositories (full grant preserved for non-narrowed crons)", async () => {
     await mintInstallationToken({ tokenMinLifetimeMs: 2000 });
-    const [, opts] = generateInstallationTokenSpy.mock.calls[0];
+    const [kind, , opts] = generateInstallationTokenSpy.mock.calls[0];
+    expect(kind).toBe("ops");
     expect(opts.minRemainingMs).toBe(2000);
     expect(opts.permissions).toBeUndefined();
     expect(opts.repositories).toBeUndefined();

@@ -116,6 +116,11 @@ FLIP_ACTION=""
 # its guards) and the run did not finish; the success verdicts are set only by the last line of a subcommand.
 FLIP_VERDICT="refused"
 FLIP_NOT_VERIFIED="NOT VERIFIED by this run: web-2's own canary and swap, and the scheme the running containers resolved (no deploy-status field or hook carries either)."
+# #12742 (PR #13531): a verdict that CLEARED the flag (OFF, REVERTED, or REVERT-INCOMPLETE whose off apply landed) leaves
+# plain HTTP as the standing state of the web-to-scheduler link. The legal duty that follows is owned by the counsel record
+# and the Art 30 PA-13 (g)(14) marker; this line only POINTS there, so no legal prose lives outside the CLO-read scope.
+FLIP_LEGAL_DUTY="LEGAL: the flag is cleared, so plain HTTP may now be the standing state of the web-to-scheduler link; the same-day legal correction this owes is set out at Art 30 PA-13 (g)(14) and knowledge-base/legal/audits/2026-12-counsel-review-12742.md."
+FLIP_LEGAL_DUE=0
 
 flip_now() { $FLIP_NOW; }
 flip_sleep() { $FLIP_SLEEP "$1"; }
@@ -303,7 +308,7 @@ flip_verify() {
 flip_resolved_query() {
   local since
   since="$(date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ)"
-  printf '%s' "doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since ${since} --grep 'class=resolved' | jq -R -r 'fromjson? | .raw? | fromjson? | select(.SYSLOG_IDENTIFIER == \"ci-deploy\") | \"\\(.host_name) \\(.host) \\(.message)\"'"
+  printf '%s' "bash scripts/lib/doppler-read.sh bs bash scripts/betterstack-query.sh --since ${since} --grep 'class=resolved' | jq -R -r 'fromjson? | .raw? | fromjson? | select(.SYSLOG_IDENTIFIER == \"ci-deploy\") | \"\\(.host_name) \\(.host) \\(.message)\"'"
 }
 
 # flip_read_line <state=... scheme=...>: the sentence that reads the resolved row of every host. A resolved row says which scheme a host's
@@ -322,6 +327,7 @@ flip_emit_results() {
       [[ -z "$FLIP_DONE_AT" ]] || printf 't=%s\n' "$FLIP_DONE_AT"
       [[ -z "$FLIP_LAST_FLAG_RUN" ]] || printf 'flag_run=%s\n' "$FLIP_LAST_FLAG_RUN"
       printf 'verdict=%s\n' "$FLIP_VERDICT"
+      [[ "$FLIP_LEGAL_DUE" != 1 ]] || printf 'legal_duty=1\n'
     } >> "$GITHUB_OUTPUT" 2>/dev/null || true
   fi
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
@@ -331,6 +337,7 @@ flip_emit_results() {
       printf '| T (last prod swap observed, before the drain) | %s |\n' "${FLIP_DONE_AT:-n/a}"
       printf '| flag apply runs | %s |\n\n' "${FLIP_FLAG_RUNS:-none}"
       printf '%s\n' "$FLIP_NOT_VERIFIED"
+      [[ "$FLIP_LEGAL_DUE" != 1 ]] || printf '\n%s\n' "$FLIP_LEGAL_DUTY"
     } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
   fi
   return 0
@@ -367,7 +374,8 @@ flip_cmd_off() {
   flip_apply_flag off
   flip_dispatch_redeploy
   FLIP_VERDICT=off
-  flip_log "OFF: the flag-absent apply job finished green (its plan held exactly one delete, or the flag was already absent) and the fleet redeploy was confirmed by track.sh (web-1 swapped, web-2 accepted the trigger). ${FLIP_NOT_VERIFIED} $(flip_read_line 'state=http_default scheme=http')."
+  FLIP_LEGAL_DUE=1
+  flip_log "OFF: the flag-absent apply job finished green (its plan held exactly one delete, or the flag was already absent) and the fleet redeploy was confirmed by track.sh (web-1 swapped, web-2 accepted the trigger). ${FLIP_NOT_VERIFIED} $(flip_read_line 'state=http_default scheme=http'). ${FLIP_LEGAL_DUTY}"
 }
 
 flip_cmd_revert() {
@@ -382,9 +390,12 @@ flip_cmd_revert() {
   fi
   if [[ "$off_ok" == 1 && "$redeploy_ok" == 1 ]]; then
     FLIP_VERDICT=reverted
-    flip_log "REVERTED: the flag-absent apply finished green and the fleet redeploy was confirmed by track.sh. ${FLIP_NOT_VERIFIED} $(flip_read_line 'state=http_default scheme=http')."
+    FLIP_LEGAL_DUE=1
+    flip_log "REVERTED: the flag-absent apply finished green and the fleet redeploy was confirmed by track.sh. ${FLIP_NOT_VERIFIED} $(flip_read_line 'state=http_default scheme=http'). ${FLIP_LEGAL_DUTY}"
   else
+    [[ "$off_ok" != 1 ]] || FLIP_LEGAL_DUE=1
     flip_log "REVERT-INCOMPLETE: flag off applied=${off_ok}, fleet redeployed=${redeploy_ok} (1 = yes). The fleet may still be dialling https: run the workflow with action=off (idempotent). ${FLIP_NOT_VERIFIED} $(flip_read_line 'state=http_default scheme=http')."
+    [[ "$FLIP_LEGAL_DUE" != 1 ]] || flip_log "$FLIP_LEGAL_DUTY"
   fi
   return 0
 }

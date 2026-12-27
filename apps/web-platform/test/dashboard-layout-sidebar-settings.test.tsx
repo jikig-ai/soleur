@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, cleanup } from "@testing-library/react";
+import { render, screen, within, cleanup } from "@testing-library/react";
+import { SWRConfig } from "swr";
 import { createUseTeamNamesMock } from "./mocks/use-team-names";
 import { ThemeProvider } from "@/components/theme/theme-provider";
 
@@ -10,7 +11,11 @@ const stubMatchMedia = () => ({
 });
 
 function Wrap({ children }: { children: React.ReactNode }) {
-  return <ThemeProvider>{children}</ThemeProvider>;
+  return (
+    <SWRConfig value={{ provider: () => new Map() }}>
+      <ThemeProvider>{children}</ThemeProvider>
+    </SWRConfig>
+  );
 }
 
 const { pathnameRef, pushMock, signOutMock, removeAllChannelsMock } =
@@ -68,17 +73,32 @@ vi.mock("@/hooks/use-team-names", () => ({
 
 vi.mock("@/lib/client-observability", () => ({
   reportSilentFallback: vi.fn(),
+  warnSilentFallback: vi.fn(),
 }));
 
 const fetchMock = vi.fn(() =>
   Promise.resolve({
     ok: true,
-    json: () => Promise.resolve({ isAdmin: false }),
+    json: () =>
+      Promise.resolve({
+        isAdmin: false,
+        hasEffectiveKey: true,
+        items: [],
+        releases: [],
+        issues: [],
+        invites: [],
+        memberships: [],
+      }),
   } as Response),
 );
 
 beforeEach(() => {
   setPathname("/dashboard");
+  try {
+    localStorage.removeItem("soleur:sidebar.main.collapsed");
+  } catch {
+    // no-op
+  }
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("matchMedia", stubMatchMedia);
   fetchMock.mockClear();
@@ -88,8 +108,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.unstubAllGlobals();
   cleanup();
+  vi.unstubAllGlobals();
 });
 
 async function renderDashboard() {
@@ -157,15 +177,6 @@ describe("DashboardLayout — Settings sidebar relocation", () => {
 });
 
 describe("DashboardLayout — resizable rail mounts in all expanded drill states", () => {
-  beforeEach(() => {
-    // Expanded by default (no collapse seeded).
-    try {
-      localStorage.removeItem("soleur:sidebar.main.collapsed");
-    } catch {
-      // no-op
-    }
-  });
-
   it("mounts the resize grip on the NON-KB Dashboard rail, labeled generically (AC1, AC5)", async () => {
     setPathname("/dashboard");
     await renderDashboard();
@@ -213,11 +224,49 @@ describe("DashboardLayout — resizable rail mounts in all expanded drill states
     // The dedicated ▢ collapse button was removed; the slider must stay mounted
     // even when collapsed so the user can drag/double-click to expand again.
     expect(screen.getByTestId("kb-rail-resize-handle")).toBeInTheDocument();
-    try {
-      localStorage.removeItem("soleur:sidebar.main.collapsed");
-    } catch {
-      // no-op
-    }
   });
 
+});
+
+describe("DashboardLayout — primary nav and Releases segment-boundary active state", () => {
+  it.each([
+    ["/dashboard", /^dashboard$/i],
+    ["/dashboard/", /^dashboard$/i],
+    ["/dashboard/inbox", /^inbox$/i],
+    ["/dashboard/inbox/email/123", /^inbox$/i],
+    ["/dashboard/releases", /^releases$/i],
+    ["/dashboard/releases/v1", /^releases$/i],
+  ] as const)(
+    "marks exactly 1 active nav link in <aside> on %s",
+    async (pathname, expectedName) => {
+      setPathname(pathname);
+      const { container } = await renderDashboard();
+      const aside = container.querySelector("aside");
+      expect(aside).not.toBeNull();
+      const activeLinks = aside!.querySelectorAll('[aria-current="page"]');
+      expect(activeLinks).toHaveLength(1);
+      expect(activeLinks[0]).toBe(
+        within(aside!).getByRole("link", { name: expectedName }),
+      );
+    },
+  );
+
+  it.each(["/dashboard/inbox-archive", "/dashboard/releases-beta"])(
+    "marks 0 active nav links in <aside> on adversarial sibling prefix %s",
+    async (pathname) => {
+      setPathname(pathname);
+      const { container } = await renderDashboard();
+      const aside = container.querySelector("aside");
+      expect(aside).not.toBeNull();
+      // Confirm primary nav and footer actually mounted (non-drilled) so a
+      // drill-matcher regression cannot satisfy length 0 vacuously.
+      expect(
+        within(aside!).getByRole("link", { name: /^inbox$/i }),
+      ).toBeInTheDocument();
+      expect(
+        within(aside!).getByRole("link", { name: /^releases$/i }),
+      ).toBeInTheDocument();
+      expect(aside!.querySelectorAll('[aria-current="page"]')).toHaveLength(0);
+    },
+  );
 });

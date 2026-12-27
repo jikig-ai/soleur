@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { canonicalizeAction } from "@/server/approval/canonical";
 import { APPROVAL_COPY } from "@/lib/approval-copy";
 import { renderApprovalInboxTitle, renderApprovalView } from "@/server/approval/render";
-import { FIELD_LISTS, SAMPLES, TOOLS, mutateField } from "./fixtures";
+import { FIELD_LISTS, SAMPLES, TOOLS, mutateField, withoutCommit } from "./fixtures";
 
 const view = (tool: string, s = SAMPLES[tool]) => renderApprovalView(canonicalizeAction(tool, s.input, s.server));
 const flat = (v: ReturnType<typeof view>) => v.fields.map((f) => `${f.label}\u0000${f.value}`).join("\n");
@@ -52,7 +52,7 @@ describe("renderApprovalView: the card is built from the SAME canonical object t
       [TOOLS.setAutonomous, "One-time · this exact setting"],
       [TOOLS.kbShareCreate, "One-time · this document path"],
       [TOOLS.createPr, "One-time · these two branch names"],
-      [TOOLS.triggerWorkflow, "One-time · this workflow and ref"],
+      [TOOLS.triggerWorkflow, "One-time · this workflow, branch or tag, and commit"],
     ])("%s", (tool, line) => {
       expect(view(tool).singleUse).toBe(line);
     });
@@ -64,8 +64,35 @@ describe("renderApprovalView: the card is built from the SAME canonical object t
       expect(view(TOOLS.createPr).consequence).toContain(
         "Opens a pull request between these branches. This approval covers opening the pull request only; it does not review the changes on the branch.",
       );
-      expect(view(TOOLS.triggerWorkflow).consequence).toContain(
-        "Runs the workflow as it exists on this branch or tag when it starts.",
+    });
+  });
+
+  describe("a workflow start and its commit (#14595)", () => {
+    const action = canonicalizeAction(TOOLS.triggerWorkflow, SAMPLES[TOOLS.triggerWorkflow].input, SAMPLES[TOOLS.triggerWorkflow].server);
+    const commit = SAMPLES[TOOLS.triggerWorkflow].server.headSha as string;
+    const BASE = "Your agent can start this workflow once, if you ask it to try again. Valid in this conversation only.";
+
+    it("shows the full commit in code style and says what is checked and what is not", () => {
+      const v = renderApprovalView(action);
+      expect(v.fields.map((f) => f.label)).toEqual(["REPOSITORY", "WORKFLOW ID", "ON REF", "COMMIT", "INPUTS"]);
+      expect(v.fields[3]).toMatchObject({ value: commit, kind: "code" });
+      expect(v.consequence).toBe(
+        `${BASE} Starts the workflow by branch or tag name, not by commit. The commit shown is the saved version of your code that name pointed to when your agent asked. Soleur checks it again just before the start: if the name points to another commit, or the check cannot be made, nothing starts and your agent has to ask you again. After the start, Soleur tries to read from GitHub which commit the run used, and gives the result to your agent to report in the conversation where the request was made. The workflow's steps are not shown here.`,
+      );
+      expect(renderApprovalInboxTitle(action, "pending", "fallback")).toBe(
+        `Approval needed: start workflow 4242 on feat/pricing at commit ${commit.slice(0, 7)} in example-org/example-repo`,
+      );
+    });
+
+    it("a finished request saved without a commit keeps the old texts, and its row is not dressed as a value", () => {
+      const old = withoutCommit(action);
+      const v = renderApprovalView(old);
+      expect(v.fields[3]).toMatchObject({ label: "COMMIT", value: "Not recorded" });
+      expect(v.fields[3].kind).not.toBe("code");
+      expect(v.singleUse).toBe("One-time · this workflow and ref");
+      expect(v.consequence).toBe(`${BASE} Runs the workflow as it exists on this branch or tag when it starts.`);
+      expect(renderApprovalInboxTitle(old, "consumed", "fallback")).toBe(
+        "Released to your agent: start workflow 4242 on feat/pricing in example-org/example-repo",
       );
     });
   });
@@ -82,7 +109,9 @@ describe("renderApprovalView: the card is built from the SAME canonical object t
   it("a 100 KB body is rendered in full (no ellipsis, no +N more)", () => {
     const s = SAMPLES[TOOLS.emailSend];
     const big = "word ".repeat(20_000);
-    const v = renderApprovalView(canonicalizeAction(TOOLS.emailSend, { ...s.input, body: big }, {}));
+    // Over the 4,000-character cap (#11534): such a row can only have been stored before the cap, so it is built by hand.
+    const stored = canonicalizeAction(TOOLS.emailSend, s.input, {});
+    const v = renderApprovalView({ ...stored, fields: { ...stored.fields, body: big } });
     const row = v.fields.find((f) => f.label === "BODY");
     expect(row?.value).toBe(big);
   });
@@ -157,8 +186,9 @@ describe("the inbox title reveals invisible direction controls (like the card)",
   it("control characters beyond direction marks are revealed in the inbox title; a long value is not cut", () => {
     const s = SAMPLES[TOOLS.emailSend];
     const subject = "x".repeat(500) + "\u0001" + "\u3164";
-    const action = canonicalizeAction(TOOLS.emailSend, { ...s.input, subject }, s.server);
-    const title = renderApprovalInboxTitle(action, "pending", "fallback");
+    // Over the 200-character subject cap (#11534): a row stored before the cap, built by hand.
+    const stored = canonicalizeAction(TOOLS.emailSend, s.input, s.server);
+    const title = renderApprovalInboxTitle({ ...stored, fields: { ...stored.fields, subject } }, "pending", "fallback");
     expect(title).toContain("<U+0001><U+3164>");
     expect(title).toContain("x".repeat(500));
   });

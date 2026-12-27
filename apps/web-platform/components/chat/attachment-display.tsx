@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import type { AttachmentRef } from "@/lib/types";
 import { reportSilentFallback } from "@/lib/client-observability";
+import { throwIfSignedOut } from "@/lib/auth/revocation-bounce";
 
 // ── Signed-URL cache with 50-minute TTL ──────────────────────────────
 // Signed URLs expire after 1 hour; we cache for 50 minutes to avoid
@@ -46,7 +47,10 @@ function useAttachmentUrl(
       // `filename` names the download for non-image chips (Content-Disposition).
       body: JSON.stringify({ storagePath, filename }),
     })
-      .then((r) => r.json())
+      .then((r) => {
+        throwIfSignedOut(r);
+        return r.json();
+      })
       .then((data) => {
         if (cancelled) return;
         if (data?.url) {

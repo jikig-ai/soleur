@@ -1,3 +1,4 @@
+import { AuthApiError, AuthRetryableFetchError } from "@supabase/supabase-js";
 import { describe, it, expect, vi, type MockInstance, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 
@@ -338,35 +339,30 @@ describe("useWebSocket — continuing-from regression #3267 (H1/H2/H5)", () => {
     });
   }
 
-  // H1 — null Supabase session at fetch time mirrors to Sentry with the
-  // distinguishable op so production triage can disambiguate it from the
-  // pre-existing `history-fetch-failed` (4xx/5xx) and `history-fetch-error`
-  // (network throw) sites. RED on `main` because no call site exists for
-  // the no-session branch.
-  it("H1: missing Supabase access_token mirrors to Sentry with op=history-fetch-no-session", async () => {
-    // mockImplementation, not mockReturnValue — the eager-factory class
-    // (2026-04-17 learning) breaks resolution ordering for promise factories.
-    // mockImplementationOnce keeps the override scoped to this test so test
-    // order does not leak the null-session default into siblings.
-    mockGetSession.mockImplementationOnce(async () => ({
-      data: { session: null },
-    }));
+  // H1 — a missing session is an expected answer, so it is not reported (condition C10 of #14616). The
+  // same for the server's two ways to say it. A session that a network fault kept from being renewed is.
+  it.each([
+    ["no session", { data: { session: null }, error: null }, undefined, 0],
+    ["no session after a network fault", { data: { session: null }, error: new AuthRetryableFetchError("synthetic", 503) }, undefined, 1],
+    ["no session after a server fault", { data: { session: null }, error: new AuthApiError("synthetic", 500, undefined) }, undefined, 1],
+    ["no session after a refused renewal", { data: { session: null }, error: new AuthApiError("synthetic", 400, "refresh_token_not_found") }, undefined, 0],
+    ["a 401", null, () => new Response("{}", { status: 401 }), 0],
+    ["a redirect to the sign-in page", null, () => {
+      const page = new Response("<!doctype html>", { status: 200 });
+      Object.defineProperties(page, { redirected: { value: true }, url: { value: "https://app.example.test/login" } });
+      return page;
+    }, 0],
+    ["a 500", null, () => new Response("{}", { status: 500 }), 1],
+  ])("H1: %s while the history loads", async (_name, session, answer, reports) => {
+    if (session) mockGetSession.mockImplementationOnce(async () => session as never);
+    if (answer) fetchSpy.mockImplementation(async () => answer());
 
     const { useWebSocket } = await import("@/lib/ws-client");
     const { result } = renderHook(() => useWebSocket("conv-cc-no-session"));
+    await waitFor(() => expect(result.current.historyLoading).toBe(false));
 
-    await connectAndAuth(result);
-
-    await waitFor(() => {
-      expect(mockReportSilentFallback).toHaveBeenCalledWith(
-        null,
-        expect.objectContaining({
-          feature: "kb-chat",
-          op: "history-fetch-no-session",
-          extra: expect.objectContaining({ conversationId: "conv-cc-no-session" }),
-        }),
-      );
-    });
+    const ops = mockReportSilentFallback.mock.calls.map((call) => (call[1] as { op: string }).op);
+    expect(ops.filter((op) => op.startsWith("history-fetch"))).toHaveLength(reports);
   });
 
   // H5 — a buffered `session_resumed` event delivered to ws.onmessage AFTER

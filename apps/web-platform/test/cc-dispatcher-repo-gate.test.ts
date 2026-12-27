@@ -16,16 +16,28 @@ const {
   mockReportSilentFallback,
   mockMirrorP0Deduped,
   mockLogInfo,
+  mockLogWarn,
   mockFetchUserWorkspacePath,
   mockMessagesInsert,
   mockUpdateConversationFor,
+  mockAssertActiveWorkspaceBound,
+  mockReprovisionWorkspaceOnDispatch,
+  mockResolveEffectiveInstallationId,
+  mockResolveBrokerPosture,
+  mockStartBrokerChain,
 } = vi.hoisted(() => ({
   mockReportSilentFallback: vi.fn(),
   mockMirrorP0Deduped: vi.fn(),
   mockLogInfo: vi.fn(),
+  mockLogWarn: vi.fn(),
   mockFetchUserWorkspacePath: vi.fn(),
   mockMessagesInsert: vi.fn().mockResolvedValue({ error: null }),
   mockUpdateConversationFor: vi.fn().mockResolvedValue({ ok: true }),
+  mockAssertActiveWorkspaceBound: vi.fn(),
+  mockReprovisionWorkspaceOnDispatch: vi.fn(),
+  mockResolveEffectiveInstallationId: vi.fn(),
+  mockResolveBrokerPosture: vi.fn(),
+  mockStartBrokerChain: vi.fn(),
 }));
 
 vi.mock("@/server/observability", async () => {
@@ -81,14 +93,26 @@ vi.mock("@/lib/supabase/service", async () => {
 });
 
 vi.mock("@/server/cc-reprovision", () => ({
-  reprovisionWorkspaceOnDispatch: vi.fn().mockResolvedValue("ok"),
+  reprovisionWorkspaceOnDispatch: mockReprovisionWorkspaceOnDispatch,
+}));
+vi.mock("@/server/cc-effective-installation", () => ({
+  resolveEffectiveInstallationId: mockResolveEffectiveInstallationId,
+}));
+vi.mock("@/server/credential-broker/b1-seam", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/credential-broker/b1-seam")>()),
+  resolveBrokerPosture: mockResolveBrokerPosture,
+  startBrokerChain: mockStartBrokerChain,
+}));
+vi.mock("@/server/workspace-binding-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/workspace-binding-gate")>()),
+  assertActiveWorkspaceBound: mockAssertActiveWorkspaceBound,
 }));
 
 vi.mock("@/server/logger", () => ({
   default: { info: mockLogInfo, error: vi.fn(), warn: vi.fn(), debug: vi.fn() },
   createChildLogger: () => ({
     info: mockLogInfo,
-    warn: vi.fn(),
+    warn: mockLogWarn,
     error: vi.fn(),
     debug: vi.fn(),
   }),
@@ -100,6 +124,9 @@ import {
   __resetDispatcherForTests,
 } from "@/server/cc-dispatcher";
 import { RepoNotReadyError } from "@/server/repo-readiness";
+import { AgentSessionsPausedError } from "@/server/agent-shim-enforcement";
+import { InstallationNotBoundSessionError } from "@/server/workspace-binding-gate";
+import { INSTALLATION_NOT_BOUND_SESSION_MESSAGE } from "@/server/github/installation-errors";
 
 type WsError = { type?: string; message?: string; errorCode?: string };
 
@@ -135,6 +162,18 @@ function dispatchMirrorCalls() {
 describe("cc-dispatcher repo-readiness gate — dispatch catch (#5394)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockAssertActiveWorkspaceBound.mockReset();
+    mockAssertActiveWorkspaceBound.mockResolvedValue(undefined);
+    mockReprovisionWorkspaceOnDispatch.mockReset();
+    mockReprovisionWorkspaceOnDispatch.mockResolvedValue("ok");
+    mockResolveEffectiveInstallationId.mockReset();
+    mockResolveEffectiveInstallationId.mockImplementation(
+      async ({ installationId }: { installationId: number | null }) => installationId,
+    );
+    mockResolveBrokerPosture.mockReset();
+    mockResolveBrokerPosture.mockResolvedValue({ kind: "off" });
+    mockStartBrokerChain.mockReset();
+    mockStartBrokerChain.mockResolvedValue(null);
     __resetDispatcherForTests();
     mockFetchUserWorkspacePath.mockResolvedValue("/tmp/ws-repo-gate");
     mockMessagesInsert.mockResolvedValue({ error: null });
@@ -262,6 +301,43 @@ describe("cc-dispatcher repo-readiness gate — dispatch catch (#5394)", () => {
     expect(onSessionIdPersisted).not.toHaveBeenCalledWith(null);
   });
 
+  it("a paused-sessions refusal: its own copy, the saved session survives, no second report", async () => {
+    __setCcRunnerForTests(stubRunnerThrowing(new AgentSessionsPausedError("extra_dir")));
+    const onSessionIdPersisted = vi.fn();
+    const sendToClient = vi.fn().mockReturnValue(true);
+
+    await dispatchSoleurGo({
+      persona: "command_center",
+      userId: "u-paused",
+      conversationId: "conv-1",
+      userMessage: "hi",
+      currentRouting: { kind: "soleur_go_pending" },
+      sendToClient,
+      persistActiveWorkflow: vi.fn().mockResolvedValue(undefined),
+      sessionId: "sess-123",
+      onSessionIdPersisted,
+    });
+
+    expect(errorFrames(sendToClient)).toEqual([
+      {
+        type: "error",
+        message:
+          "Agent sessions are paused because of a problem on our side. No agent ran, and your work is safe. Please try again later.",
+      },
+    ]);
+    expect(onSessionIdPersisted).not.toHaveBeenCalledWith(null);
+    expect(dispatchMirrorCalls()).toHaveLength(0);
+    // The conversation is closed as failed, and only if no other writer has moved it on.
+    expect(mockUpdateConversationFor.mock.calls.filter(([, , patch]) => (patch as { status?: string }).status === "failed")).toEqual([
+      ["u-paused", "conv-1", { status: "failed" }, expect.objectContaining({ onlyIfStatusIn: ["active"] })],
+    ]);
+    // The log row the runbook reads to count refusals (`agent-sessions-paused-gate`): the fault, and no raw user id.
+    const rows = mockLogWarn.mock.calls.filter(([o]) => (o as { op?: string })?.op === "agent-sessions-paused-gate");
+    expect(rows).toHaveLength(1);
+    expect(rows[0][0]).toMatchObject({ check: "extra_dir", conversationId: "conv-1" });
+    expect(JSON.stringify(rows[0])).not.toContain("u-paused");
+  });
+
   it("negative control: a generic error DOES clear the session_id (proves survival is RepoNotReadyError-specific)", async () => {
     // A plain Error falls through to the generic `else` which clears session_id.
     __setCcRunnerForTests(stubRunnerThrowing(new Error("router exploded")));
@@ -280,5 +356,103 @@ describe("cc-dispatcher repo-readiness gate — dispatch catch (#5394)", () => {
     });
 
     expect(onSessionIdPersisted).toHaveBeenCalledWith(null);
+  });
+
+  it.each([
+    ["normal cold", () => {}],
+    [
+      "broker-on",
+      () => mockResolveBrokerPosture.mockResolvedValue({ kind: "admitted", admission: {} }),
+    ],
+    ["null-effective-id", () => mockResolveEffectiveInstallationId.mockResolvedValue(null)],
+  ])("T38: %s refuses before its downstream factory arm", async (_label, arrange) => {
+    arrange();
+    const runner = stubRunnerThrowing(new Error("dispatch must not run"));
+    __setCcRunnerForTests(runner);
+    mockAssertActiveWorkspaceBound.mockRejectedValue(
+      new InstallationNotBoundSessionError(),
+    );
+    const sendToClient = vi.fn().mockReturnValue(true);
+
+    await dispatchSoleurGo({
+      persona: "command_center",
+      userId: "u-unbound-arm",
+      conversationId: "conv-unbound-arm",
+      userMessage: "hi",
+      currentRouting: { kind: "soleur_go_pending" },
+      sendToClient,
+      persistActiveWorkflow: vi.fn().mockResolvedValue(undefined),
+    });
+
+    expect(runner.dispatch).not.toHaveBeenCalled();
+    expect(mockReprovisionWorkspaceOnDispatch).not.toHaveBeenCalled();
+    expect(mockResolveEffectiveInstallationId).not.toHaveBeenCalled();
+    expect(mockResolveBrokerPosture).not.toHaveBeenCalled();
+    expect(mockStartBrokerChain).not.toHaveBeenCalled();
+    expect(errorFrames(sendToClient)).toEqual([
+      { type: "error", message: INSTALLATION_NOT_BOUND_SESSION_MESSAGE },
+    ]);
+  });
+
+  it("T38: an unbound warm turn closes its query and never dispatches or mirrors generically", async () => {
+    const runner = stubRunnerThrowing(new Error("dispatch must not run"));
+    runner.hasActiveQuery = () => true;
+    runner.closeConversation = vi.fn();
+    __setCcRunnerForTests(runner);
+    mockAssertActiveWorkspaceBound.mockRejectedValue(
+      new InstallationNotBoundSessionError(),
+    );
+    const sendToClient = vi.fn().mockReturnValue(true);
+
+    await dispatchSoleurGo({
+      persona: "command_center",
+      userId: "u-unbound-warm",
+      conversationId: "conv-warm-unbound",
+      userMessage: "hi",
+      currentRouting: { kind: "soleur_go_pending" },
+      sendToClient,
+      persistActiveWorkflow: vi.fn().mockResolvedValue(undefined),
+    });
+
+    expect(runner.dispatch).not.toHaveBeenCalled();
+    expect(mockReprovisionWorkspaceOnDispatch).not.toHaveBeenCalled();
+    expect(runner.closeConversation).toHaveBeenCalledWith(
+      "conv-warm-unbound",
+      "installation-not-bound",
+    );
+    expect(errorFrames(sendToClient)).toEqual([
+      { type: "error", message: INSTALLATION_NOT_BOUND_SESSION_MESSAGE },
+    ]);
+    // The stub runner seam emits its own getSoleurGoRunner identity warning;
+    // only dispatch/binding operations are relevant to this refusal contract.
+    expect(
+      mockReportSilentFallback.mock.calls.filter(([, ctx]) =>
+        ["dispatch", "session-binding-gate"].includes(
+          (ctx as { op?: string }).op ?? "",
+        ),
+      ),
+    ).toEqual([]);
+    expect(mockMirrorP0Deduped).not.toHaveBeenCalled();
+  });
+
+  it("T38: support persona is exempt from the repository binding gate", async () => {
+    const runner = stubRunnerThrowing(new Error("router exploded"));
+    __setCcRunnerForTests(runner);
+    mockAssertActiveWorkspaceBound.mockRejectedValue(
+      new InstallationNotBoundSessionError(),
+    );
+
+    await dispatchSoleurGo({
+      persona: "support",
+      userId: "u-support",
+      conversationId: "conv-support",
+      userMessage: "hi",
+      currentRouting: { kind: "soleur_go_pending" },
+      sendToClient: vi.fn().mockReturnValue(true),
+      persistActiveWorkflow: vi.fn().mockResolvedValue(undefined),
+    });
+
+    expect(mockAssertActiveWorkspaceBound).not.toHaveBeenCalled();
+    expect(runner.dispatch).toHaveBeenCalled();
   });
 });

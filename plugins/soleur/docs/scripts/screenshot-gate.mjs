@@ -13,14 +13,14 @@
 //      homepage's separate full-stylesheet passes (`fullStyleErrors`, at phone and
 //      route width), which open their own contexts WITH the stylesheet.
 //   2. Navigate to each route and assert layout invariants that only hold when the
-//      relevant selectors (`.page-hero`, `.honeypot-trap`, `.landing-cta`, ...) are
+//      relevant selectors (`.page-hero`, `.honeypot-trap`, `.landing-hero`, ...) are
 //      present in the inline `<style>` block.
 //
 // Exit codes:
 //   0  all routes pass
 //   1  one or more assertion failures (screenshots written to screenshot-gate-failures/)
-//   2  bootstrap error (missing routes file, the routes file not listing the homepage,
-//      browser launch failed, server unreachable)
+//   2  bootstrap error (missing routes file, the routes file not listing the homepage or
+//      any /apply/* route, browser launch failed, server unreachable)
 
 import { chromium } from "playwright";
 import { readFileSync, mkdirSync, existsSync } from "node:fs";
@@ -42,13 +42,24 @@ const NAV_TIMEOUT_MS = 15_000;
 const HONEYPOT_MAX_HEIGHT_PX = 1;
 const HONEYPOT_MIN_OFFSCREEN_LEFT_PX = -100;
 const H1_MIN_FONT_PX = 40;
-// Homepage-only (#9579): the waitlist privacy line is load-bearing and sits
-// above the fold, so the inline-CSS-only state must keep it BELOW the submit
-// button (its flex-basis:100% lives in the inline block) and the page must not
-// overflow horizontally on a phone. The routes file has one global viewport, so
+// Homepage-only (#9579; re-pointed for the Segment B homepage in Wave 2b, Ref #13980):
+// the beta-updates privacy line (Buttondown processor notice) is load-bearing, so the
+// inline-CSS-only state must keep it readable and BELOW the submit button (its
+// flex-basis:100% lives in the inline block), the hero's Apply CTA and four control
+// tiles must be laid out by inline rules alone, and the page must not overflow
+// horizontally on a phone. The routes file has one global viewport, so
 // the inline-only phone check resizes the same page, and the full-stylesheet
 // checks (phone and route viewport) each open their own browser context.
 const HOME_PATH = "/";
+const APPLY_PREFIX = "/apply/";
+// The display-font heading each route must render, or null when the route has none.
+// One selector per route, so the homepage cannot pass on an .apply-result h1 or the
+// reverse.
+function displayHeadingSelector(path) {
+  if (path === HOME_PATH) return ".landing-hero h1";
+  if (path.startsWith(APPLY_PREFIX)) return ".apply-result h1";
+  return null;
+}
 const PHONE_VIEWPORT = { width: 390, height: 844 };
 // The narrowest phone the plan verifies. Every gated route is read at this width with its
 // stylesheet applied: the homepage department cards, the getting-started command rows, the
@@ -74,10 +85,16 @@ const config = JSON.parse(readFileSync(ROUTES_FILE, "utf8"));
 const routes = config.routes;
 const viewport = config.viewport;
 
-// The homepage block below is the gate for the hero privacy line. Without "/" in
+// The homepage block below is the gate for the beta-updates privacy line and the hero. Without "/" in
 // the routes file it would be skipped and the gate would exit 0 having checked nothing.
 if (!routes.some((r) => r.path === HOME_PATH)) {
   console.error(`screenshot-gate: ${ROUTES_FILE} does not list the homepage route "${HOME_PATH}"`);
+  process.exit(2);
+}
+// Same reason for the /apply/* result pages: the display-heading presence check only
+// covers routes the file lists, so dropping them all would leave that half checking nothing.
+if (!routes.some((r) => r.path.startsWith(APPLY_PREFIX))) {
+  console.error(`screenshot-gate: ${ROUTES_FILE} lists no "${APPLY_PREFIX}*" route — add the /apply/* result pages ({ "path": "/apply/received/" } etc.) back to its routes array`);
   process.exit(2);
 }
 
@@ -105,7 +122,7 @@ try {
   process.exit(2);
 }
 
-// In-page reader for the hero privacy line (serialised by page.evaluate, so it
+// In-page reader for the beta-updates privacy line (serialised by page.evaluate, so it
 // must stay self-contained). Reports every way the line can be on the page yet
 // not readable: hidden by itself or an ancestor, faded by the product of the
 // ancestors' opacity, mostly clipped by an ancestor, off the viewport, positioned
@@ -115,8 +132,8 @@ try {
 // button is there. Colours go through a canvas so oklch(), color-mix() and the like
 // are read as the browser resolves them.
 function readPrivacyVisibility() {
-  const el = document.getElementById("homepage-waitlist-privacy");
-  const submit = document.querySelector("#homepage-waitlist-form button[type='submit']");
+  const el = document.getElementById("beta-updates-privacy");
+  const submit = document.querySelector("#homepage-beta-updates button[type='submit']");
   const why = [];
   const cv = document.createElement("canvas");
   cv.width = cv.height = 1;
@@ -298,9 +315,9 @@ async function fullStyleErrors(vp, label) {
       errs.push(`homepage overflows horizontally at ${vp.width}px with the full stylesheet (scrollWidth=${m.scrollWidth} > clientWidth=${m.clientWidth})`);
     }
     if (m.why.length) {
-      errs.push(`hero privacy line is not readable at ${label} width with the full stylesheet: ${m.why.join("; ")}`);
+      errs.push(`beta-updates privacy line is not readable at ${label} width with the full stylesheet: ${m.why.join("; ")}`);
     } else if (m.submitBottom !== null && m.top < m.submitBottom - 1) {
-      errs.push(`hero privacy line (top=${m.top.toFixed(1)}px) is not below the submit button (bottom=${m.submitBottom.toFixed(1)}px) at ${label} width with the full stylesheet`);
+      errs.push(`beta-updates privacy line (top=${m.top.toFixed(1)}px) is not below the submit button (bottom=${m.submitBottom.toFixed(1)}px) at ${label} width with the full stylesheet`);
     }
     if (errs.length) {
       const shot = resolve(FAILURE_DIR, `home-${label}-full-stylesheet.png`);
@@ -339,7 +356,8 @@ async function auditRoute(route) {
       return { route: route.path, errs };
     }
 
-    const result = await page.evaluate(() => {
+    const headingSel = displayHeadingSelector(route.path);
+    const result = await page.evaluate((headingSel) => {
       // Honeypot: check the WRAPPER, not the <input>. The CSS rule hides the
       // wrapper via `height:0; left:-9999px; overflow:hidden`. The input keeps
       // its natural getBoundingClientRect() because clipping by an ancestor's
@@ -354,22 +372,26 @@ async function auditRoute(route) {
       // default serif stack, which is a strong FOUC signal applicable on every
       // page (no per-template selector dependency).
       const bodyFont = getComputedStyle(document.body).fontFamily.toLowerCase();
-      // .landing-cta h2: only present on /pricing/. The default browser h2
-      // inherits the body font (Inter); the inline rule switches to the
-      // display font (Cormorant Garamond). Detecting "cormorant" or "garamond"
-      // is robust to the resolved-fontFamily-stack quirk.
-      const landingCta = document.querySelector(".landing-cta");
-      const landingCtaH2 = document.querySelector(".landing-cta h2");
-      const landingCtaH2Font = landingCtaH2
-        ? getComputedStyle(landingCtaH2).fontFamily.toLowerCase()
+      // Display-font headings set only by the inline critical block: the
+      // homepage hero h1 (.landing-hero h1) and the /apply/* result h1
+      // (.apply-result h1). Without the inline rule they inherit the body font
+      // (Inter). (Wave 2b removed .landing-cta, the selector this check used to
+      // read, so it had stopped testing anything.) Detecting "cormorant" or
+      // "garamond" is robust to the resolved-fontFamily-stack quirk.
+      const displayHeading = headingSel ? document.querySelector(headingSel) : null;
+      const displayHeadingFont = displayHeading
+        ? getComputedStyle(displayHeading).fontFamily.toLowerCase()
         : null;
-      const privacy = document.getElementById("homepage-waitlist-privacy");
-      const submit = document.querySelector("#homepage-waitlist-form button[type='submit']");
-      const card = document.querySelector(".hero-waitlist-form-card");
-      const plan = document.querySelector(".landing-hero-plan");
+      const privacy = document.getElementById("beta-updates-privacy");
+      const submit = document.querySelector("#homepage-beta-updates button[type='submit']");
+      const tiles = document.querySelector(".landing-hero .control-tiles");
+      const apply = document.querySelector('.landing-hero a.btn-primary[href="/pricing/#apply"]');
+      const applyRect = apply ? apply.getBoundingClientRect() : null;
       return {
-        cardBorderPx: card ? parseFloat(getComputedStyle(card).borderTopWidth) : null,
-        planDisplay: plan ? getComputedStyle(plan).display : null,
+        tilesDisplay: tiles ? getComputedStyle(tiles).display : null,
+        tileCount: tiles ? tiles.querySelectorAll(".control-tile").length : 0,
+        applyVisible: !!applyRect && applyRect.width >= 80 && applyRect.height >= 24 && applyRect.bottom <= window.innerHeight,
+        applyPaddingPx: apply ? parseFloat(getComputedStyle(apply).paddingTop) : null,
         hasHomeForm: !!privacy && !!submit,
         privacyTop: privacy ? privacy.getBoundingClientRect().top : null,
         submitBottom: submit ? submit.getBoundingClientRect().bottom : null,
@@ -380,10 +402,10 @@ async function auditRoute(route) {
         h1Top: h1Rect ? h1Rect.top : null,
         h1FontPx: h1Style ? parseFloat(h1Style.fontSize) : null,
         bodyFont,
-        hasLandingCta: !!landingCta,
-        landingCtaH2Font,
+        hasDisplayHeading: !!displayHeading,
+        displayHeadingFont,
       };
-    });
+    }, headingSel);
 
     if (result.hasHoneypot) {
       if (result.honeypotHeight > HONEYPOT_MAX_HEIGHT_PX) {
@@ -417,19 +439,24 @@ async function auditRoute(route) {
       );
     }
 
-    // .landing-cta h2 must use the display font on routes that have a CTA section.
-    // Catches a regression where .landing-cta h2 { font-family: var(--font-display) }
-    // is dropped from the inline block while .page-hero h1 still passes (the page-hero
-    // h1 inherits Inter from body; without .landing-cta h2's display-font override
-    // the CTA heading would fall back to Inter and visually break the design.)
+    // The display-font heading (.landing-hero h1 on /, .apply-result h1 on /apply/*)
+    // must use the display font: catches its font-family being dropped from the
+    // inline critical block, which would fall back to Inter before style.css loads.
+    // Presence is asserted where the heading is expected, so a renamed or deleted
+    // selector turns this red instead of silently skipping the check (.landing-cta did).
+    if (headingSel && !result.hasDisplayHeading) {
+      errs.push(
+        `display heading ${headingSel} not found on ${route.path} — the display-font check would test nothing; restore the heading or update displayHeadingSelector() in plugins/soleur/docs/scripts/screenshot-gate.mjs`,
+      );
+    }
     if (
-      result.hasLandingCta &&
-      result.landingCtaH2Font &&
-      !result.landingCtaH2Font.includes("cormorant") &&
-      !result.landingCtaH2Font.includes("garamond")
+      result.hasDisplayHeading &&
+      result.displayHeadingFont &&
+      !result.displayHeadingFont.includes("cormorant") &&
+      !result.displayHeadingFont.includes("garamond")
     ) {
       errs.push(
-        `.landing-cta h2 uses "${result.landingCtaH2Font}" (expected display font: cormorant/garamond) — .landing-cta h2 font-family missing from inline CSS`,
+        `display heading ${headingSel} uses "${result.displayHeadingFont}" (expected display font: cormorant/garamond) — its font-family is missing from inline CSS`,
       );
     }
 
@@ -437,26 +464,28 @@ async function auditRoute(route) {
 
     if (route.path === HOME_PATH) {
       if (!result.hasHomeForm) {
-        errs.push("homepage hero waitlist form missing its privacy line or submit button");
+        errs.push("homepage beta-updates form missing its privacy line or submit button");
       } else {
         if (result.privacyTop < result.submitBottom - 1) {
           errs.push(
-            `hero privacy line (top=${result.privacyTop.toFixed(1)}px) is not below the submit button (bottom=${result.submitBottom.toFixed(1)}px) — the hero form layout rules are missing from the inline CSS`,
+            `beta-updates privacy line (top=${result.privacyTop.toFixed(1)}px) is not below the submit button (bottom=${result.submitBottom.toFixed(1)}px) — the newsletter-form layout rules are missing from the inline CSS`,
           );
         }
         const visible = await page.evaluate(readPrivacyVisibility);
         if (visible.why.length) {
-          errs.push(`hero privacy line is not readable in the inline-CSS-only state: ${visible.why.join("; ")}`);
+          errs.push(`beta-updates privacy line is not readable in the inline-CSS-only state: ${visible.why.join("; ")}`);
         }
       }
-      // The hosted card and the two-sentence plan line are styled only by inline
-      // rules before the stylesheet swaps; a dropped rule collapses them into
-      // unstyled blocks (a visible layout jump at swap).
-      if (result.cardBorderPx === null || result.cardBorderPx < 1) {
-        errs.push(".hero-waitlist-form-card has no border — its inline rule is missing from the critical CSS");
+      // The Apply CTA and the four control tiles are styled only by inline rules before
+      // the stylesheet swaps; a dropped rule collapses them into unstyled blocks (a
+      // visible layout jump at swap) or pushes the CTA below the first screen.
+      if (!result.applyVisible) {
+        errs.push("hero Apply CTA (a.btn-primary to /pricing/#apply) is missing or not on the first screen in the inline-CSS-only state");
+      } else if (result.applyPaddingPx === null || result.applyPaddingPx < 4) {
+        errs.push(`hero Apply CTA has no button padding (${result.applyPaddingPx}px) — .btn/.btn-primary inline rules are missing from the critical CSS`);
       }
-      if (result.planDisplay !== "grid") {
-        errs.push(`.landing-hero-plan display is "${result.planDisplay}" (expected grid) — its inline rule is missing from the critical CSS`);
+      if (result.tilesDisplay !== "grid" || result.tileCount !== 4) {
+        errs.push(`.control-tiles display is "${result.tilesDisplay}" with ${result.tileCount} tiles (expected grid with 4) — its inline rule is missing from the critical CSS`);
       }
       // Phone width, inline-CSS-only: resize the same page after the desktop reads.
       await page.setViewportSize(PHONE_VIEWPORT);

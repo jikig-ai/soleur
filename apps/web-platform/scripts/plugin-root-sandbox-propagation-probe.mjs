@@ -29,7 +29,7 @@
 // exactly as bubblewrap does — then records whether CLAUDE_PLUGIN_ROOT===sentinel
 // survives. It records ONLY the sentinel presence + argv (never real env values).
 //
-// MUST run inside the node:22-slim deploy base image with `socat` installed (the
+// MUST run inside the node:24-trixie-slim deploy base image with `socat` installed (the
 // SDK's sandbox availability check requires bwrap AND socat) — see the wrapper
 // `plugin-root-propagation-verify-in-image.sh`. Running on a dev machine/CI
 // runner is NOT authoritative per the ADR-079 capture-env==replay-env invariant.

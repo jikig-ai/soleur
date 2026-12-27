@@ -60,6 +60,12 @@ function discriminate(row: KbSyncHistoryRow | null): {
     return { variant: "synced", label: relativeLabel(row.at) };
   }
   if ("ok" in row && row.ok === false) {
+    if (
+      "error_class" in row &&
+      row.error_class === "installation_not_bound"
+    ) {
+      return { variant: "desync", label: "Connection not enabled" };
+    }
     return { variant: "desync", label: "Workspace out of sync" };
   }
   // Unknown shape (missing both legacy and new discriminators) — default to
@@ -114,12 +120,16 @@ export function KbSyncStatus({ lastSync, onSynced, onError }: KbSyncStatusProps)
 
   const chipClass =
     variant === "desync"
-      ? "text-soleur-text-warning"
+      ? "text-amber-800 dark:text-amber-400"
       : "text-soleur-text-secondary";
 
   return (
     <div className="inline-flex items-center gap-2">
-      <span className={`text-xs ${chipClass}`} data-testid="kb-sync-chip">
+      <span
+        className={`text-xs ${chipClass}`}
+        data-testid="kb-sync-chip"
+        data-variant={variant}
+      >
         {label}
       </span>
       <Button

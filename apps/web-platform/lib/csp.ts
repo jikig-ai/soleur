@@ -49,13 +49,12 @@ export function buildCspHeader(options: {
   isDev: boolean;
   supabaseUrl: string;
   appHost: string;
-  sentryReportUri?: string;
   // Per-route additions to `form-action`. Each entry must be in
   // FORM_ACTION_ALLOWLIST; unknown entries throw at build time so a typo
   // or attacker-controlled value cannot silently widen CSP.
   formActionExtra?: string[];
 }): string {
-  const { nonce, isDev, supabaseUrl, appHost, sentryReportUri, formActionExtra } = options;
+  const { nonce, isDev, supabaseUrl, appHost, formActionExtra } = options;
   const supabaseHost = parseSupabaseHost(supabaseUrl);
   const supabaseScheme = parseSupabaseScheme(supabaseUrl);
   const supabaseWsScheme = supabaseScheme === "http" ? "ws" : "wss";
@@ -104,7 +103,8 @@ export function buildCspHeader(options: {
     buildFormAction(formActionExtra),
     "frame-ancestors 'none'",
     "upgrade-insecure-requests",
-    ...(sentryReportUri ? [`report-uri ${sentryReportUri}`] : []),
+    // No `report-uri`: the browser would send the full page address, which can hold a token or a
+    // document name, straight to Sentry, past every clean-up of ours (#14616).
   ];
 
   return directives.join("; ");

@@ -86,3 +86,26 @@ export const splitSqlStatements = (s: string): string[] => {
   out.push(cur);
   return out.map((x) => x.replace(/\s+/g, " ").trim()).filter(Boolean);
 };
+
+/**
+ * Comments removed; whitespace collapsed to one space OUTSIDE literals only (literals byte-for-byte). Unlike collapseSql,
+ * the spaces around ( ) , ; are kept, so the result reads as the SQL was written. Trade-off: a statement that survives
+ * only inside a comment cannot satisfy a check over it; the cost is that comment content itself is never checked.
+ */
+export const flat = (sql: string): string =>
+  lexSql(sql)
+    .map((t) => (t.kind === "lit" ? t.text : t.text.replace(/\s+/g, " ")))
+    .join("")
+    .trim();
+
+/** Top-level transaction-control statements (BEGIN, START TRANSACTION, COMMIT, END, ROLLBACK, ABORT, PREPARE
+ *  TRANSACTION), with any options (AND CHAIN, TO SAVEPOINT, ISOLATION LEVEL). Quoted literals and
+ *  dollar-quoted bodies are blanked first: lexSql keeps `$$`/`$fn$` bodies as code, and their PL/pgSQL `END;` is a
+ *  block keyword, not a COMMIT. */
+export const topLevelTxControl = (sql: string): string[] =>
+  lexSql(sql)
+    .map((t) => (t.kind === "lit" ? "''" : t.text.replace(/\s+/g, " ")))
+    .join("")
+    .replace(/\$([A-Za-z_]\w*)?\$[\s\S]*?\$\1\$/g, "''")
+    .match(/(?<=^|;)\s*(?:BEGIN|START TRANSACTION|COMMIT|END|ROLLBACK|ABORT|PREPARE TRANSACTION)\b[^;]*;/gi)
+    ?.map((s) => s.trim()) ?? [];

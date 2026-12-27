@@ -122,7 +122,7 @@ terraform {
     bucket                      = "soleur-terraform-state"
     key                         = "tenants/${SLUG}/doppler.tfstate"
     region                      = "auto"
-    endpoints                   = { s3 = "https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com" }
+    endpoints                   = { s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }
     skip_credentials_validation = true
     skip_requesting_account_id  = true
     skip_metadata_api_check     = true
@@ -279,7 +279,7 @@ echo ""
       -d "$SA_PAYLOAD"
   )
 
-  SA_SLUG=$(echo "$SA_RESPONSE" | grep -o '"slug":"[^"]*"' | head -1 | cut -d'"' -f4)
+  SA_SLUG=$(echo "$SA_RESPONSE" | grep -o '"slug":"[^"]*"' | head -1 | cut -d'"' -f4) || true
   if [[ -z "$SA_SLUG" ]]; then
     echo "Error: Failed to create service account. Response:" >&2
     echo "$SA_RESPONSE" >&2

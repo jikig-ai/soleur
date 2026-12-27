@@ -23,14 +23,16 @@
 #   row's attribution is the stronger one), written daily and stamped with the CURRENT boot's id. Each log() line is journaled
 #   twice (the logger copy, and the unit's stdout copy prefixed `[luks-monitor] `); only the stdout copy
 #   carries _SYSTEMD_UNIT, so the SQL keeps that copy and the parse still accepts both spellings:
-#     OK: /mnt/data is LUKS-backed (device_type=crypto_LUKS mount_source=/dev/mapper/workspaces escrow=ok header=readable boot_id=<lowercase uuid>)
+#     OK: /mnt/data is LUKS-backed (device_type=crypto_LUKS mount_source=/dev/mapper/workspaces escrow=ok header=readable [cipher=aes-xts-plain64 keysize=512] boot_id=<lowercase uuid>)
 #   A failing probe logs `FAIL (<reason>): ...` instead, which is a RED row.
+#   When `cipher=`/`keysize=` are present (#13772), both must equal `aes-xts-plain64`/`512` (else `RED reason=probe_cipher_weak`).
 #
 # NB the two `escrow=ok` tokens differ: the probe row's is the Doppler passphrase re-test (the escrowed passphrase
 # still opens the header); the readiness row's is the off-host HEADER copy. Both are required to earn the marker.
 # The `key=value` tokens are parsed as a MAP, not a fixed sequence: an unknown extra key is ignored (an
 # emitter may grow a field), while a duplicated key, a missing required key or an unequal one is RED.
-# `boot_id` is printed (uuid, else `unknown`) and is NOT part of the age join, because the readiness row is
+# `boot_id` is printed (uuid, else `unknown`) and is NOT part of the age join (the serve arm's grader, and only it,
+# joins on it: W2L_REQUIRE_BOOT_JOIN=1, #12849 R2), because the readiness row is
 # per-instance and the probe row per-boot, so the two legitimately differ after any reboot. It is also not part of
 # the verdict: no reboot is required (owner decision 2026-10-07, ADR-263 addendum 2026-10-08). What the marker-absent decision
 # in w2l_judge and the follow-through need instead is w2l_ready_arm: the newest readiness row must say the boot
@@ -185,9 +187,16 @@ def classify_probe($host; $ident; $unit):
       | if $f == null then {kind: "junk", age: $age} else {kind: "ok", age: $age, f: $f} end
     elif ($m | test("^FAIL \\([a-z_]+\\): ")) then {kind: "fail", age: $age}
     else {kind: "junk", age: $age} end;
+# Expand-phase sunset (#13772, tracked #14020): dual omission of `cipher` and `keysize` stays
+# accepted only while web-2 runs its pre-#13772 baked luks-monitor.sh; tighten to require both
+# tokens once web-2 is replaced and emits `cipher=aes-xts-plain64 keysize=512` live.
+def cipher_ok:
+  (((.f | has("cipher")) | not) and ((.f | has("keysize")) | not))
+  or ((.f.cipher // "") == "aes-xts-plain64" and (.f.keysize // "") == "512");
 def row_green:
   .kind == "ok" and (.f.device_type // "") == "crypto_LUKS"
-  and (.f.mount_source // "") == "/dev/mapper/workspaces" and (.f.escrow // "") == "ok";
+  and (.f.mount_source // "") == "/dev/mapper/workspaces" and (.f.escrow // "") == "ok"
+  and cipher_ok;
 def classify_ready:
   str(.message) as $m
   | age as $age
@@ -221,6 +230,7 @@ w2l_probe_verdict() {
         elif ($r.f.device_type // "") != "crypto_LUKS" then "RED reason=probe_not_luks"
         elif ($r.f.mount_source // "") != "/dev/mapper/workspaces" then "RED reason=probe_mount_source"
         elif ($r.f.escrow // "") != "ok" then "RED reason=probe_escrow"
+        elif ($r | cipher_ok | not) then "RED reason=probe_cipher_weak"
         else "GREEN boot_id=\($r | bid) age_s=\($r.age)" end
       end' "$f" 2>/dev/null)" || out=""
   [[ -n "$out" ]] || out="RED reason=probe_judge_error"

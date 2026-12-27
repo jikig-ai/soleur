@@ -12,7 +12,7 @@ import { resolve, join } from "node:path";
 import { LEGAL_DOC_SHAS } from "../lib/legal/legal-doc-shas";
 
 // Drift-class smoke test for apps/web-platform/scripts/check-tc-document-sha.sh
-// (the all-9-legal-docs SHA-pin guard). Verifies the script catches the
+// (the all-10-legal-docs SHA-pin guard). Verifies the script catches the
 // #4289-class drift pattern: a canonical edit that ships without the paired
 // SHA-literal refresh.
 //
@@ -75,10 +75,10 @@ describe("check-tc-document-sha.sh: drift-class smoke", () => {
   });
 
   test("EXPECTED_COUNT in the bash script matches the TS const-only file", () => {
-    // The bash sentinel `EXPECTED_COUNT=9` and the TS-side glob meta-
+    // The bash sentinel `EXPECTED_COUNT=10` and the TS-side glob meta-
     // assertion (legal-doc-consistency.test.ts) must stay in lockstep with
-    // the TS const file. There are 8 entries in LEGAL_DOC_SHAS plus T&C
-    // (whose SHA lives in tc-version.ts) → 9 total docs. If a future
+    // the TS const file. There are 9 entries in LEGAL_DOC_SHAS plus T&C
+    // (whose SHA lives in tc-version.ts) → 10 total docs. If a future
     // operator adds a doc to LEGAL_DOC_SHAS but forgets the bash sentinel,
     // this assertion fails loudly.
     const script = readFileSync(
@@ -120,6 +120,22 @@ describe("check-tc-document-sha.sh: drift-class smoke", () => {
     const r = runGuard(tmp);
     expect(r.status, `stdout:\n${r.stdout}\nstderr:\n${r.stderr}`).toBe(1);
     expect(r.stderr).toMatch(/terms-and-conditions body drift/);
+  });
+
+  test("mirror prose drift on sub-processors is detected (body-equivalence step)", () => {
+    const mirrorPath = join(tmp, "plugins/soleur/docs/pages/legal/sub-processors.md");
+    const original = readFileSync(mirrorPath, "utf8");
+    const sentinel = "\n\nSENTINEL-SUBPROCESSORS-DRIFT-FOR-TEST: this paragraph is only present in the test mutation.\n";
+    const mutated = original.replace(
+      /<\/section>\s*$/,
+      `${sentinel}\n</section>\n`,
+    );
+    expect(mutated, "mutation must change the sub-processors mirror").not.toBe(original);
+    writeFileSync(mirrorPath, mutated);
+
+    const r = runGuard(tmp);
+    expect(r.status, `stdout:\n${r.stdout}\nstderr:\n${r.stderr}`).toBe(1);
+    expect(r.stderr).toMatch(/sub-processors body drift/);
   });
 
   test("stale SHA literal on a non-T&C doc is detected", () => {

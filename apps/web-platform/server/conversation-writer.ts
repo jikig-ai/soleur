@@ -134,6 +134,12 @@ export interface UpdateConversationOptions {
    * failure (mirrored to Sentry) just like a missing composite key.
    */
   onlyIfStatusIn?: ReadonlyArray<Conversation["status"]>;
+  /**
+   * Session-id CAS guard (#13389): when provided, appends
+   * `.eq("session_id", onlyIfSessionId)` so a lagging stale-session clear
+   * cannot overwrite a newer turn's persisted `session_id` back to `NULL`.
+   */
+  onlyIfSessionId?: string;
 }
 
 export interface UpdateConversationResult {
@@ -191,9 +197,12 @@ export async function updateConversationFor(
     .eq("id", conversationId)
     .eq("user_id", userId);
 
-  const guardedQuery = options.onlyIfStatusIn
+  let guardedQuery = options.onlyIfStatusIn
     ? baseQuery.in("status", options.onlyIfStatusIn as readonly string[])
     : baseQuery;
+  if (options.onlyIfSessionId !== undefined) {
+    guardedQuery = guardedQuery.eq("session_id", options.onlyIfSessionId);
+  }
 
   const result = options.expectMatch
     ? await guardedQuery.select("id")

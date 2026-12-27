@@ -631,16 +631,25 @@ ok "$(grep -qxF 'WantedBy=timers.target' "$TIMER_BODY"; echo $?)" "U10 the timer
 # STATIC — delivery: cloud-init, module binding, budget mirror, Terraform pair
 # =====================================================================================
 CI_BODY="$SCRATCH/ci.body"; strip "$CLOUD_INIT" > "$CI_BODY"
+# (B-2, T1) The trio is FETCHED at birth (runcmd stage liveness_fetch) as pinned release assets,
+# not written by write_files: each is one gd_fetch <url> <sha256> <dest> <mode> line, the url and
+# sha256 being render keys the module derives from the committed file's own bytes.
+fetch_item=$(awk '/STAGE=liveness_timer/{exit} /STAGE=liveness_fetch/{f=1} f{print}' "$CI_BODY")
 for pair in "script:/usr/local/bin/git-data-liveness.sh:git_data_liveness:0755" \
             "service:/etc/systemd/system/git-data-liveness.service:git_data_liveness_service:0644" \
             "timer:/etc/systemd/system/git-data-liveness.timer:git_data_liveness_timer:0644"; do
   IFS=: read -r label path var mode <<<"$pair"
-  ok "$(awk -v p="  - path: $path" -v v="\${indent(6, $var)}" -v m="    permissions: '$mode'" '
-    $0==p {f=1; next}
-    f && index($0, v) {c=1}
-    f && $0==m {if (c) {ok=1}; exit}
-    END {exit ok?0:1}' "$CLOUD_INIT"; echo $?)" "D1 cloud-init writes the $label ($path, $mode) from $var"
+  ok "$(grep -qF "gd_fetch \"\${${var}_url}\" \"\${${var}_sha256}\" $path $mode || _lf_rc=\$?" <<<"$fetch_item"; echo $?)" "D1 the liveness_fetch stage installs the $label ($path, $mode) from ${var}_url pinned to ${var}_sha256"
+  n=$(grep -cF "  - path: $path" "$CLOUD_INIT" || true)
+  ok "$((n != 0))" "D1b the $label is no longer a write_files entry (got $n)"
 done
+ok "$(grep -qE 'git-data-emit "[^"]*" liveness_fetch fatal' <<<"$fetch_item"; echo $?)" "D1c a failed fetch or checksum emits liveness_fetch at FATAL (git-data-boot-fatal)"
+ok "$(grep -qxF '    if [ "$_lf_rc" -eq 0 ]; then' < <(awk '/STAGE=liveness_timer/{f=1} f{print} f&&/^    fi$/{exit}' "$CI_BODY"); echo $?)" "D1d the timer is armed only when all three fetched and verified"
+gdf=$(awk '/^    gd_fetch\(\) \{$/{f=1} f{print} f&&/^    \}$/{exit}' "$CI_BODY")
+ok "$(grep -qF 'printf '"'"'%s  %s\n'"'"' "$2" "$_gd_d/f" | sha256sum -c - >/dev/null 2>>"$GIT_DATA_RUNCMD_DETAIL" || _gd_rc=$?' <<<"$gdf"; echo $?)" "D1e gd_fetch checks the pin with an explicit sha256sum -c rc capture (never errexit-dependent)"
+ok "$(grep -qF 'env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/nonexistent curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-max-time 120' <<<"$gdf"; echo $?)" "D1f gd_fetch's curl is bounded and runs under env -i"
+_inst=$(grep -n 'install -m "$4"' <<<"$gdf" | cut -d: -f1); _chk=$(grep -n 'sha256sum -c' <<<"$gdf" | cut -d: -f1)
+ok "$([ -n "$_inst" ] && [ -n "$_chk" ] && [ "$_inst" -gt "$_chk" ] && grep -qE 'rm -rf "[$]_gd_d"' <<<"$gdf"; echo $?)" "D1g gd_fetch installs only after the check and removes its temp dir on every branch"
 ok "$([ "$(grep -c 'systemctl enable --now git-data-liveness.timer' "$CI_BODY")" = 1 ]; echo $?)" "D2 the timer is armed by exactly one 'systemctl enable --now git-data-liveness.timer' line"
 la=$(grep -n 'systemctl enable --now git-data-liveness.timer' "$CI_BODY" | head -1 | cut -d: -f1)
 lg=$(grep -n 'systemctl enable --now git-data-gc.timer' "$CI_BODY" | head -1 | cut -d: -f1)
@@ -649,12 +658,21 @@ arm_item=$(awk '/STAGE=liveness_timer/{f=1} f{print} f&&/^    fi$/{exit}' "$CI_B
 ok "$(grep -qE 'git-data-emit .* info' <<<"$arm_item"; echo $?)" "D4 a failed arm is reported at level info"
 ok "$(! grep -qE '(warning|fatal)' <<<"$arm_item"; echo $?)" "D4 …and never at warning or fatal (no new routed stage)"
 ok "$(grep -qE '_rc=0' <<<"$arm_item" && grep -qE '"\$\(systemctl enable --now git-data-liveness.timer 2>&1\)" \|\| ' <<<"$arm_item"; echo $?)" "D5 the arm uses the capture-and-if shape"
+# (B-2, T1) The module pins each fetched file to its OWN bytes (filesha256 of the committed
+# file) and tags the URL with the first 16 hex + asset-generation, as the publish workflow does.
 for pair in "git_data_liveness:git-data-liveness.sh" "git_data_liveness_service:git-data-liveness.service" "git_data_liveness_timer:git-data-liveness.timer"; do
   v="${pair%%:*}"; file="${pair##*:}"
-  pat='^[[:space:]]+'"$v"'[[:space:]]+=[[:space:]]+replace\(file\("\$\{path\.module\}/\.\./\.\./'"${file//./\\.}"'"\), local\.git_data_rationale_strip, ""\)$'
+  pat='^[[:space:]]+'"$v"'_sha256[[:space:]]+=[[:space:]]+filesha256\("\$\{path\.module\}/\.\./\.\./'"${file//./\\.}"'"\)$'
   n=$(grep -cE "$pat" "$MODULE_MAIN" || true)
-  ok "$((n != 1))" "M1 the module binds $v to $file on one physical line with the rationale strip (got $n)"
+  ok "$((n != 1))" "M1 the module pins ${v}_sha256 to filesha256 of $file (got $n)"
+  pat='^[[:space:]]+'"$v"'_url[[:space:]]+=[[:space:]]+"https://github\.com/jikig-ai/soleur/releases/download/git-data-asset-\$\{substr\(local\.'"$v"'_sha256, 0, 16\)\}-g\$\{local\.git_data_asset_generation\}/'"${file//./\\.}"'"$'
+  n=$(grep -cE "$pat" "$MODULE_MAIN" || true)
+  ok "$((n != 1))" "M1b the module tags ${v}_url by its own sha256[:16] and asset-generation (got $n)"
+  n=$(grep -cE "^[[:space:]]+${v}_(url|sha256)[[:space:]]+=[[:space:]]+local\.${v}_(url|sha256)$" "$MODULE_MAIN" || true)
+  ok "$((n != 2))" "M1c the templatefile map passes ${v}_url and ${v}_sha256 (got $n)"
 done
+n=$(grep -cE '^  git_data_asset_generation[[:space:]]+=[[:space:]]+trimspace\(file\("\$\{path\.module\}/asset-generation"\)\)$' "$MODULE_MAIN" || true)
+ok "$((n != 1))" "M1d the generation is read from modules/git-data-userdata/asset-generation, the file the publish workflow reads (got $n)"
 n=$(grep -c 'git-data-liveness' "$BUDGET" || true)
 ok "$((n < 3))" "M2 the budget script mirrors all three payloads (mentions: $n)"
 hb=$(awk '/^resource "betteruptime_heartbeat" "git_data_host_prd" \{/{f=1} f{print} f&&/^}/{exit}' "$GIT_DATA_TF")
@@ -783,8 +801,8 @@ p_unit_home() { grep -qxF 'Environment=HOME=/root' <<<"$(strip "$1")"; }
 p_arm_line() { grep -qF 'systemctl enable --now git-data-liveness.timer' <<<"$(strip "$1")"; }
 p_service_name() {
   local f="$1"
-  grep -qF -- '  - path: /etc/systemd/system/git-data-liveness.service' "$f" \
-    && grep -qF -- '  - path: /etc/systemd/system/git-data-liveness.timer' "$f"
+  grep -qF -- ' /etc/systemd/system/git-data-liveness.service 0644 || _lf_rc=$?' "$f" \
+    && grep -qF -- ' /etc/systemd/system/git-data-liveness.timer 0644 || _lf_rc=$?' "$f"
 }
 
 assert_red 1  p_inodes script        's/\[ "\$v" -ge "\$INODE_PCT_LIMIT" \] && miss inodes_full/:/'
@@ -876,7 +894,7 @@ if [ "$passes" -ne $((_can_p0 + 2)) ] || [ "$fails" -ne $((_can_f0 + 2)) ] || [ 
 fi
 passes=$_can_p0; fails=$_can_f0; cases=$_can_c0
 
-MIN_ASSERTIONS=270
+MIN_ASSERTIONS=285
 total=$((passes + fails))
 if [ "$cases" -lt "$MIN_ASSERTIONS" ]; then
   printf 'FAIL: ran only %s assertion call sites (floor %s) — suite did not execute fully\n' "$cases" "$MIN_ASSERTIONS" >&2

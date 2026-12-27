@@ -178,6 +178,8 @@ function fetchSites(rel: string): { src: string; sites: FetchSite[] } {
 const GUARDED_FILES: Array<[string, number]> = [
   ["server/github-api.ts", 2],
   ["server/github-app.ts", 2],
+  ["server/github/customer-bindings.ts", 1],
+  ["server/github/ops-bindings.ts", 1],
   ["server/release-notes.ts", 1],
   ["server/inngest/functions/cron-weekly-release-digest.ts", 1],
 ];
@@ -201,7 +203,10 @@ const SANCTIONED_OTHER_FILES: Record<string, string> = {
 const MINT_BUT_OTHER_LANE_FILES = [
   "server/inngest/functions/cron-bug-fixer.ts",
   "server/inngest/functions/cron-gh-pages-cert-reissue.ts",
+  // #14428: App JWT -> Octokit lane; its unauthenticated visibility fetch targets api.github.com via githubEgressUrl, and its Resend fetch targets api.resend.com.
   "server/inngest/functions/cron-github-app-drift-guard.ts",
+  // #13620: contents:read token -> Octokit only; its one fetch( is the Cloudflare API with a CF token.
+  "server/inngest/functions/cron-keyward-deploy-watch.ts",
   "server/inngest/functions/cron-linkedin-token-check.ts",
   "server/inngest/functions/cron-membership-health.ts",
   "server/inngest/functions/_cron-shared.ts",

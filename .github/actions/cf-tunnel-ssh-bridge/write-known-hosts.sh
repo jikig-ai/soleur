@@ -2,9 +2,9 @@
 # write-known-hosts.sh <alias> <pin-file> <out>  (#7226, ADR-237)
 #
 # The ONE validated writer that turns an SSH host-key pin into a known_hosts line for every CI
-# bash ssh path: the cf-tunnel-ssh-bridge (web-1, from the committed
-# apps/web-platform/infra/web-1-ssh-host-key.pub) and git-data-cutover.yml (web-1 again, plus
-# git-data from the Doppler-published GIT_DATA_SSH_HOST_KEY the flag precheck wrote to a file).
+# bash ssh path: web-1 from the committed apps/web-platform/infra/web-1-ssh-host-key.pub,
+# web-2 from the committed web-2 pin in the infra/deploy-pipeline workflows, and git-data from
+# the Doppler-published GIT_DATA_SSH_HOST_KEY the flag precheck wrote to a file.
 #
 # Contract:
 #   * <pin-file> holds `#` comment lines, blank lines and EXACTLY ONE key line. CR bytes are

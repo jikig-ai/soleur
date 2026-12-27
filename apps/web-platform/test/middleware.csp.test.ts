@@ -111,6 +111,17 @@ describe("middleware CSP wire (demoted from e2e/smoke.e2e.ts)", () => {
     }
   });
 
+  test("sends no violation reports, even when the old setting is still stored (#14616)", async () => {
+    vi.stubEnv("SENTRY_CSP_REPORT_URI", "https://o0.ingest.de.sentry.io/api/0/security/?sentry_key=x");
+    try {
+      const res = await middleware(makeRequest("/login"));
+      expect(cspOf(res)).not.toContain("report-");
+      expect(res.headers.get("content-security-policy-report-only")).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   test("mints a fresh nonce per request (not cached)", async () => {
     const nonceOf = (csp: string) => csp.match(/'nonce-([^']+)'/)![1];
     const n1 = nonceOf(cspOf(await middleware(makeRequest("/login"))));

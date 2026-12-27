@@ -30,12 +30,12 @@
 #           codes; rc 127, or rc 2 without `parameter not set`, is an INSTRUMENT FAULT and fails
 #           loudly. After EVERY scenario: the latch exists iff rc==0 and the success was not
 #           degraded.
-#   Tier B  systemd 255 as PID 1 in the pinned ubuntu:24.04 image: the real retry, latch, timer,
+#   Tier B  systemd 259 as PID 1 in the pinned ubuntu:26.04 image: the real retry, latch, timer,
 #           TimeoutStartSec kill and EnvironmentFile parsing (T6, T9, T10, T11, T12, T15) in one
 #           logged run. Skips only with a named reason: docker absent off-CI, the ADR-188 apt
 #           archive arm_skip, or an unbootable systemd container off-CI (under CI the last is a
 #           FAIL). What a skipped Tier B loses, stated precisely: no ROW (every row in the matrix is
-#           scored by the static or Tier A layer), but the real-systemd EVIDENCE — that systemd 255
+#           scored by the static or Tier A layer), but the real-systemd EVIDENCE — that systemd 259
 #           actually parses EnvironmentFile=, delivers SIGTERM on TimeoutStartSec, merges a timer
 #           start into an auto-restart wait, honours ConditionPathExists= across a reboot, and
 #           fires an elapsed OnBootSec timer. The static layer pins the DIRECTIVES those behaviours
@@ -56,7 +56,7 @@ export TMPDIR="${TMPDIR:-/var/tmp}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The pin is owned by git-data-runcmd-rehearsal.test.sh (rule-audit.yml watches that copy); read it
 # from there so a bump cannot leave Tier B on a stale image. Read at setup so a bad pin fails early.
-UBUNTU_BASE="$(sed -nE "s/^UBUNTU_BASE='(ubuntu:24\.04@sha256:[0-9a-f]{64})'\$/\1/p" "${SCRIPT_DIR}/git-data-runcmd-rehearsal.test.sh" 2>/dev/null | head -1)"
+UBUNTU_BASE="$(sed -nE "s/^UBUNTU_BASE='(ubuntu:26\.04@sha256:[0-9a-f]{64})'\$/\1/p" "${SCRIPT_DIR}/git-data-runcmd-rehearsal.test.sh" 2>/dev/null | head -1)"
 [ -n "$UBUNTU_BASE" ] || { echo "FAIL SETUP: no UBUNTU_BASE pin readable from git-data-runcmd-rehearsal.test.sh" >&2; exit 1; }
 BUDGET="$SCRIPT_DIR/inngest-userdata-budget.sh"
 EXPECTED_ROWS=91
@@ -950,8 +950,17 @@ guard_all() {
   rm -f "$LATCHF"; reset_fx keep
   printf '{"INNGEST_SIGNING_KEY":{},"INNGEST_EVENT_KEY":{},"INNGEST_REDIS_PASSWORD":{},"INNGEST_POSTGRES_URI":{},"BETTERSTACK_LOGS_TOKEN":{},"SUPABASE_SERVICE_ROLE_KEY":{}}\n' > "$fx/ctl/names"
   run_sc T3; common T3 1
-  _ta "$( has T3 '^phone isolation-check-FAILED attempt=2 iid=i-fixture' && [ "$(cnt T3 "$PULL_RE")" = 0 ] && echo 0 || echo 1)" "TA T3: isolation-check-FAILED (with iid), zero pulls (pulls=$(cnt T3 "$PULL_RE"))"
+  # The anchor requires the detail glued to `attempt` with `iid` LAST and clean — gluing to
+  # iid poisons the followthrough parsers' iid=[A-Za-z0-9._-]+ charset (review P2, #12722).
+  _ta "$( has T3 '^phone isolation-check-FAILED attempt=2\.[^ ]* iid=i-fixture$' && [ "$(cnt T3 "$PULL_RE")" = 0 ] && echo 0 || echo 1)" "TA T3: isolation-check-FAILED (with iid), zero pulls (pulls=$(cnt T3 "$PULL_RE"))"
   _ta "$( [ "$(grep -cE '^phone isolation-check-passed attempt=1 iid=i-fixture' "$gw/T3a.log")" = 1 ] && echo 0 || echo 1)" "TA T3: the prior attempt did pass isolation (the carry-over probe is live)"
+  # #12707: the FATAL names the offender. The fixture set is the five admitted names +
+  # SUPABASE_SERVICE_ROLE_KEY, so the detail carries foreign=SUPABASE_SERVICE_ROLE_KEY with
+  # n_total=6.n_inngest=5 — on the stage row, on the exit-trap row via last_stage, and on the
+  # Sentry emit via the same last_stage interpolation.
+  _ta "$( has T3 '^phone isolation-check-FAILED attempt=2\.foreign=SUPABASE_SERVICE_ROLE_KEY\.n_total=6\.n_inngest=5 iid=i-fixture$' && echo 0 || echo 1)" "TA T3: the stage row names the foreign secret and the set counts, with iid= LAST and clean (the detail must not glue to iid — followthrough parsers read iid=[A-Za-z0-9._-]+ and would capture <iid>.foreign) (#12707)"
+  _ta "$( has T3 '^phone provision-attempt-exit-1 attempt=2 why=isolation-check-FAILED\.foreign=SUPABASE_SERVICE_ROLE_KEY\.n_total=6\.n_inngest=5 iid=i-fixture' && echo 0 || echo 1)" "TA T3: the exit-trap row carries the same detail via last_stage"
+  _ta "$( has T3 '^emit provision_attempt_failed warning rc=1\.attempt=2\.why=isolation-check-FAILED\.foreign=SUPABASE_SERVICE_ROLE_KEY\.n_total=6\.n_inngest=5\.iid=i-fixture' && echo 0 || echo 1)" "TA T3: the Sentry emit carries the same detail via last_stage"
 
   # T4 — bootstrap fails; the flip timer was active before the quiesce, so it is started again.
   reset_fx; echo 0 > "$fx/ctl/pull_rc"; echo 1 > "$fx/ctl/boot_rc"; echo active > "$fx/ctl/is_active_inngest-cutover-flip.timer"; run_sc T4; common T4 1
@@ -1078,7 +1087,7 @@ echo "  C0: $C0_PASS assertions, all PASS"
 # EXACT, not a floor with slack: the control's assertion inventory is fixed by this file, so a
 # count that drifts (an assertion deleted, a scenario silently not run) is itself a RED. Bump it in
 # the same edit that adds an assertion.
-C0_EXPECTED=173
+C0_EXPECTED=176
 [ "$C0_PASS" -eq "$C0_EXPECTED" ] || { echo "  FAIL: C0 anti-vacuity — $C0_PASS assertions ran, the inventory is exactly $C0_EXPECTED"; exit 1; }
 
 # =================================================================================================
@@ -1146,11 +1155,11 @@ def move_block(start, end, after_anchor, after_after=0):
     ls = lines(); a, b = block(start, end); blk = ls[a:b + 1]; del ls[a:b + 1]; put(ls)
     ls = lines(); i = one(after_anchor, after_after); ls[i + 1:i + 1] = blk; put(ls)
 def save(): open(p, "w").write(s)
-ISO_OPEN = "if doppler run --project soleur-inngest --config prd -- bash -s <<\x27CHKEOF\x27"
+ISO_OPEN = "if d=$(doppler run --project soleur-inngest --config prd --no-fallback -- bash -s <<\x27CHKEOF\x27"
 BOOT_CALL = "bash \"$EXTRACT_DIR/inngest-bootstrap.sh\" > /var/log/inngest-bootstrap.log 2>&1 &"
 Q_OPEN = "systemctl stop inngest-cutover-flip.timer >/dev/null 2>&1 || true"
 Q_CLOSE = "/usr/local/bin/inngest-boot-phone-home.sh provision-fsm-busy \"units=[$_busy] waited_s=$_q attempt=$attempt iid=$IID\" || true"
-ISO_FAILED = "/usr/local/bin/inngest-boot-phone-home.sh isolation-check-FAILED \"attempt=$attempt iid=$IID\" || true"
+ISO_FAILED = "/usr/local/bin/inngest-boot-phone-home.sh isolation-check-FAILED \"attempt=$attempt$d iid=$IID\" || true"
 ISO_PASSED = "/usr/local/bin/inngest-boot-phone-home.sh isolation-check-passed \"attempt=$attempt iid=$IID\" || true"
 '
 
@@ -1358,10 +1367,10 @@ e = c + 1
 while e < len(ls) and (ls[e].startswith("      ") or ls[e].strip() == ""): e += 1
 ls[c + 1:e] = ["      #!/bin/sh", "      exit 0"]; put(ls); save()'
 row G8-r4 RED "G8: the script keeps no verdict state" '
-rep_line(ISO_OPEN, "if [ -f \"$STATE/iso.ok\" ] || doppler run --project soleur-inngest --config prd -- bash -s <<\x27CHKEOF\x27")
+rep_line(ISO_OPEN, "if [ -f \"$STATE/iso.ok\" ] || d=$(doppler run --project soleur-inngest --config prd --no-fallback -- bash -s <<\x27CHKEOF\x27")
 ins_after(ISO_PASSED, [": > \"$STATE/iso.ok\""]); save()'
 row G8-r5 PASS - '
-raw_rep("LUKS_ACTIVE_VOLUME_ID|TLS_KEY|TLS_CERT|HEARTBEAT_URL)|BETTERSTACK_LOGS_TOKEN)", "LUKS_ACTIVE_VOLUME_ID|TLS_KEY|TLS_CERT|NEW_ADMITTED_NAME|HEARTBEAT_URL)|BETTERSTACK_LOGS_TOKEN)"); save()'
+raw_rep("TRACE_RETENTION_(DAYS|BATCH|MAX_BATCHES|SIZE_BUDGET_BYTES)|HEARTBEAT_URL)|BETTERSTACK_LOGS_TOKEN)", "TRACE_RETENTION_(DAYS|BATCH|MAX_BATCHES|SIZE_BUDGET_BYTES)|NEW_ADMITTED_NAME|HEARTBEAT_URL)|BETTERSTACK_LOGS_TOKEN)"); save()'
 
 # ---- review batch (PR #9159): widened detectors, each proven by a row --------------------------
 row G1-r9 RED "G1: no runcmd or bootcmd item pulls an image" '
@@ -1418,7 +1427,7 @@ w = one("- path: /etc/systemd/system/soleur-inngest-provision.service"); ins_aft
 row G6-r14 RED "G6: the timer triggers the provision service" '
 ins_after("OnBootSec=90s", ["Unit=soleur-something-else.service"]); save()'
 row G6-r15 RED "G6: nothing in the script turns xtrace/verbose on" '
-a = one(ISO_OPEN); ins_after("set -euo pipefail", ["set -x"], after=a); save()'
+a = one(ISO_OPEN); ins_after(ISO_OPEN, ["set -x"], after=a); save()'
 row G6-r16 RED "G6: the restart delay backs off" '
 del_line("RestartSteps=4"); save()'
 row G8-r6 PASS - '
@@ -1475,10 +1484,10 @@ if [ "${#BAD[@]}" -gt 0 ]; then
 fi
 
 # =================================================================================================
-# Tier B — systemd 255 as PID 1 (T6, T9, T10, T11, T12, T15 in one logged run).
+# Tier B — systemd 259 as PID 1 (T6, T9, T10, T11, T12, T15 in one logged run).
 # =================================================================================================
 echo ""
-echo "--- Tier B: systemd as PID 1 in the pinned ubuntu:24.04 image ---"
+echo "--- Tier B: systemd as PID 1 in the pinned ubuntu:26.04 image ---"
 TIERB_RESULT=""
 TB_FAIL=0
 X2_EXECUTED=0
@@ -1526,7 +1535,7 @@ tierb() {
     if [ -n "${CI:-}" ]; then echo "  FAIL: docker is absent under CI (the runner is contracted to supply it)"; TB_FAIL=1; return; fi
     tb_skip "docker absent or unreachable (local host)"; return
   fi
-  img_tag="soleur-pu-tierb:$(printf '%s systemd systemd-sysv dbus jq v1' "$UBUNTU_BASE" | sha256sum | cut -c1-12)"
+  img_tag="soleur-pu-tierb:$(printf '%s systemd systemd-sysv dbus jq mask-getty-v2' "$UBUNTU_BASE" | sha256sum | cut -c1-12)"
   TIERB_CTR="$ctr"
   if ! docker image inspect "$img_tag" >/dev/null 2>&1; then
     docker rm -f "$ctr-build" >/dev/null 2>&1
@@ -1536,6 +1545,16 @@ tierb() {
       export DEBIAN_FRONTEND=noninteractive
       . /work/apt/apt-bounded.sh || exit 97
       gd_apt_install_bounded --no-install-recommends systemd systemd-sysv dbus jq || exit $?
+      # Mask host-VT getty and host-kernel units BEFORE commit/boot: under --privileged,
+      # an unmasked getty@tty1 claims host tty1 and kills a local desktop session (CTO Q27).
+      mkdir -p /etc/systemd/journald.conf.d
+      printf "[Journal]\nReadKMsg=no\n" > /etc/systemd/journald.conf.d/pu.conf
+      systemctl mask getty@.service console-getty.service getty.target systemd-resolved.service \
+        systemd-sysctl.service systemd-binfmt.service systemd-modules-load.service \
+        systemd-udevd.service systemd-udev-trigger.service || exit 95
+      for u in getty@.service console-getty.service getty.target; do
+        [ "$(readlink "/etc/systemd/system/$u")" = /dev/null ] || exit 95
+      done
     ' > "$W/tierb-apt.log" 2>&1
     rc=$?
     gd_apt_state_summary
@@ -1555,7 +1574,7 @@ tierb() {
     docker commit "$ctr-build" "$img_tag" >/dev/null && docker rm "$ctr-build" >/dev/null
   fi
   TIERB_CTR="$ctr"
-  docker run -d --name "$ctr" --privileged --cgroupns=private --cgroup-parent=docker.slice \
+  docker run -d --name "$ctr" --privileged --cgroupns=private --cgroup-parent=docker.slice -e container=docker \
     --tmpfs /run --tmpfs /run/lock --tmpfs /tmp "$img_tag" /lib/systemd/systemd > /dev/null 2>"$W/tierb-run.err" \
     || { tb_unbootable "docker run failed ($(head -c 160 "$W/tierb-run.err"))"; return; }
   X() { docker exec "$ctr" "$@"; }
@@ -1569,7 +1588,6 @@ tierb() {
   }
   wait_boot || { tb_unbootable "multi-user.target not active within 60s"; return; }
   echo "  booted: $(X systemctl --version | head -1) as PID 1 ($(X cat /proc/1/comm))"
-  X systemctl mask --now systemd-resolved.service getty@.service console-getty.service >/dev/null 2>&1
 
   # ---- install: the RENDERED unit, timer and script; stubs; the executed-write fixtures ---------
   docker cp "$W/c0/unit.service" "$ctr:/etc/systemd/system/soleur-inngest-provision.service"

@@ -8,10 +8,13 @@
  * never claims an outcome. No value is truncated (a card never shows "+N more").
  */
 
-import type { CanonicalAction, CanonicalValue } from "./canonical";
-import type { ApprovalToolName } from "./tools";
-import { APPROVAL_COPY, AUTONOMOUS_CARD_COPY_PROVISIONAL as AUTONOMOUS } from "@/lib/approval-copy";
+import { isZeroCommitSha, vendRestTemplate, type CanonicalAction, type CanonicalValue, type VendCanonicalAction } from "./canonical";
+import { CREDENTIAL_VEND_TOOL, GITHUB_PUSH_BRANCH_TOOL, GITHUB_TRIGGER_WORKFLOW_TOOL, isToolCallApprovalTool, type ApprovalRequiredName, type ApprovalToolName } from "./tools";
+import { APPROVAL_COPY, AUTONOMOUS_CARD_COPY_PROVISIONAL as AUTONOMOUS, VEND_CARD_COPY as VEND, type VendWhat } from "@/lib/approval-copy";
 import { revealInvisible } from "@/lib/approval-card-state";
+import { isSupersededWorkflowAction } from "./superseded";
+import { parseVendRestBody } from "./vend-rest-body";
+import type { ApprovalCardVendBody, ApprovalCardVendBodyEntry } from "@/lib/types";
 
 export interface ApprovalViewRow {
   label: string;
@@ -20,8 +23,69 @@ export interface ApprovalViewRow {
   kind: "text" | "code" | "block";
 }
 
+/** A run of title or warning text; `code` runs are bound values (a branch, a path) and render in a code font. */
+export interface ApprovalViewSpan {
+  text: string;
+  code: boolean;
+}
+
+/** One destructive-action warning (frame 06): one block per risk, in the order the changes appear. */
+export interface VendViewWarning {
+  kind: "force-push" | "branch-delete";
+  title: ApprovalViewSpan[];
+  body: ApprovalViewSpan[];
+  /** The force-push warning of an update whose history could not be confirmed (`fast_forward: "unknown"`, CTO F51). */
+  note: string | null;
+}
+
+/** One git ref update, every bound value in full. */
+export interface VendViewChange {
+  chip: string;
+  /** A non-fast-forward update, or one whose history could not be confirmed (CTO F51). */
+  forcePush: boolean;
+  /** The ref without `refs/heads/` (a ref outside `refs/heads/` keeps its full name). */
+  branch: string;
+  ref: string;
+  old: string;
+  new: string;
+  oldNone: boolean;
+  newNone: boolean;
+}
+
+/** A labelled row of the vend bound block. `lines` are shown in full; the card folds a long list behind an expand control. */
+export interface VendViewRow {
+  label: string;
+  helper: string | null;
+  lines: string[];
+  /** Short set values (capabilities) on one wrapped line, separated by a dot. */
+  inline: boolean;
+  /** The REST method, shown as a chip before the path. */
+  methodChip: string | null;
+  notes: string[];
+}
+
+/** The credential vend card (#11637 PR-3a, AC-A6): built only from the hashed vend action. */
+export interface VendView {
+  kind: "git-push" | "rest";
+  what: VendWhat;
+  title: ApprovalViewSpan[];
+  subLine: string;
+  warnings: VendViewWarning[];
+  changes: VendViewChange[];
+  changesLabel: string | null;
+  changesHelper: string | null;
+  rows: VendViewRow[];
+  /**
+   * What a newer request is compared on (plan item 3): the repository, then the set of refs of a push (sorted, no duplicate,
+   * CTO F59), or the repository, method and path of a request. Never the hash: an amended commit is a new hash for the same branch.
+   */
+  targets: string[];
+  /** What a REST write posts, member by member (#13872). Present on every `rest` view, never on a push. */
+  body?: ApprovalCardVendBody;
+}
+
 export interface ApprovalView {
-  tool: ApprovalToolName;
+  tool: ApprovalRequiredName;
   /** Card title: "Your agent wants to {verb phrase}". */
   title: string;
   verbPhrase: string;
@@ -36,8 +100,10 @@ export interface ApprovalView {
   noun: string;
   approveLabel: "Approve";
   denyLabel: "Deny";
-  /** Workspace autonomy changes what every future approval looks like: danger-tinted card. */
+  /** Workspace autonomy changes what every future approval looks like, and so does a vend warning: danger-tinted card. */
   danger: boolean;
+  /** Present exactly on a credential vend card: the card renders it instead of `fields`. */
+  vend?: VendView;
 }
 
 interface Phrase {
@@ -45,7 +111,7 @@ interface Phrase {
   noun: string;
   /**
    * What the single-use line names when "this exact {noun}" would claim more than is bound: the approval binds
-   * identifiers (a path, branch names, a workflow id and ref), not the content a handler re-reads at execution
+   * identifiers (a path, branch names, a workflow id, its branch or tag and the commit that name pointed to), not the content a handler re-reads at execution
    * (ADR-309 § Bound versus executed). Absent = the noun is fully bound.
    */
   bound?: string;
@@ -67,8 +133,9 @@ const PHRASES: Record<ApprovalToolName, Phrase> = {
   mcp__soleur_platform__github_trigger_workflow: {
     verb: "start this workflow",
     noun: "workflow run",
-    bound: "this workflow and ref",
-    extra: "Runs the workflow as it exists on this branch or tag when it starts.",
+    bound: "this workflow, branch or tag, and commit",
+    extra:
+      "Starts the workflow by branch or tag name, not by commit. The commit shown is the saved version of your code that name pointed to when your agent asked. Soleur checks it again just before the start: if the name points to another commit, or the check cannot be made, nothing starts and your agent has to ask you again. After the start, Soleur tries to read from GitHub which commit the run used, and gives the result to your agent to report in the conversation where the request was made. The workflow's steps are not shown here.",
   },
   mcp__soleur_platform__kb_share_create: {
     verb: "create this link",
@@ -83,6 +150,14 @@ const PHRASES: Record<ApprovalToolName, Phrase> = {
     // PROVISIONAL wording (needs CPO and CLO sign-off): lives in lib/approval-copy.ts AUTONOMOUS_CARD_COPY_PROVISIONAL.
     extra: AUTONOMOUS.consequenceExtraOn,
   },
+};
+
+/** A workflow request saved before the approval covered a commit (#14595): the current phrase would say that a commit was approved. */
+const WORKFLOW_WITHOUT_COMMIT: Phrase = {
+  verb: "start this workflow",
+  noun: "workflow run",
+  bound: "this workflow and ref",
+  extra: "Runs the workflow as it exists on this branch or tag when it starts.",
 };
 
 const str = (v: CanonicalValue | undefined): string => (typeof v === "string" ? v : v === undefined || v === null ? "" : String(v));
@@ -163,6 +238,7 @@ function fieldRows(action: CanonicalAction): ApprovalViewRow[] {
         row("REPOSITORY", str(f.repo), "code"),
         row("WORKFLOW ID", str(f.workflow_id), "code"),
         row("ON REF", str(f.ref), "code"),
+        isSupersededWorkflowAction(action) ? row("COMMIT", "Not recorded") : row("COMMIT", str(f.headSha), "code"),
         row("INPUTS", lines.length > 0 ? lines.join("\n") : "(none)", "block"),
       ];
     }
@@ -181,8 +257,213 @@ function fieldRows(action: CanonicalAction): ApprovalViewRow[] {
   }
 }
 
-export function renderApprovalView(action: CanonicalAction): ApprovalView {
-  const phrase = PHRASES[action.tool];
+// ---------------------------------------------------------------------------
+// The credential vend card (#11637 PR-3a, CTO F28): a sibling of PHRASES that does not widen the eight-name type. Every
+// string comes from VEND_CARD_COPY (copy deck); every value comes from the hashed vend action, in full.
+// ---------------------------------------------------------------------------
+
+const span = (text: string, code = false): ApprovalViewSpan => ({ text, code });
+const plain = (spans: ApprovalViewSpan[]): string => spans.map((x) => x.text).join(" ");
+const branchOf = (ref: string): string => (ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref);
+const strList = (v: CanonicalValue | undefined): string[] => (Array.isArray(v) ? v.map((x) => str(x)) : []);
+/** The REST title verb, shared by the card and the inbox row (CTO F52: POST is the only vend REST method). */
+const restVerb = (method: string): string => (VEND.title.restVerb as Record<string, string>)[method] ?? method;
+
+interface VendUpdate {
+  ref: string;
+  old: string;
+  new: string;
+  fastForward: string | undefined;
+}
+
+function vendUpdates(f: { [k: string]: CanonicalValue }): VendUpdate[] {
+  if (!Array.isArray(f.updates)) return [];
+  return f.updates.map((u) => {
+    const o = u && typeof u === "object" && !Array.isArray(u) ? (u as { [k: string]: CanonicalValue }) : {};
+    return { ref: str(o.ref), old: str(o.old), new: str(o.new), fastForward: typeof o.fast_forward === "string" ? o.fast_forward : undefined };
+  });
+}
+
+/** Agent text in its own box. The size line counts code points and line feeds of the text as sent, before any marker. */
+const textBox = (label: string, text: string): ApprovalCardVendBodyEntry => ({
+  kind: "box",
+  label,
+  text,
+  helper: VEND.bodyBlock.size(text.split("\n").length, [...text].length),
+});
+
+/**
+ * The content of a REST write, from the hashed body text through the one parser the classifier and the schema use (#13872).
+ * Every member the parser accepts has an entry, also one that was not sent. A body the parser refuses cannot be in a hashed
+ * action; if one ever is, this throws a fixed message, so no card is shown and no body text reaches a log.
+ */
+function vendBody(method: string, path: string, repository: string, text: string): ApprovalCardVendBody {
+  const { label: L, bodyBlock: B } = VEND;
+  const template = vendRestTemplate(method, path, repository);
+  const body = template === null ? null : parseVendRestBody(template, text);
+  if (body === null) throw new Error("the REST body of a credential vend cannot be shown");
+  const note = (label: string, fixed: string): ApprovalCardVendBodyEntry => ({ kind: "note", label, text: fixed });
+  // `unshown`, here and below: a field added to `VendRestBody` without an entry fails the build.
+  if (body.endpoint === "issue-comment") {
+    const { endpoint, body: comment, ...unshown } = body;
+    unshown satisfies Record<string, never>;
+    return { endpoint, entries: [comment === "" ? note(L.comment, B.commentEmpty) : textBox(L.comment, comment)] };
+  }
+  const line = (label: string, value: string, helper: string | null = null): ApprovalCardVendBodyEntry => ({ kind: "line", label, text: value, helper });
+  const flag = (label: string, v: boolean | undefined) => (v === undefined ? note(label, B.notSet) : line(label, v ? B.yes : B.no));
+  const { endpoint, title, head, base, body: description, draft, maintainerCanModify, ...unshown } = body;
+  unshown satisfies Record<string, never>;
+  return {
+    endpoint,
+    entries: [
+      line(L.prTitle, title),
+      line(L.prHead, head, head.includes(":") ? B.headOwner : null),
+      line(L.prBase, base),
+      flag(L.prDraft, draft),
+      flag(L.prMaintainerEdits, maintainerCanModify),
+      description === undefined
+        ? note(L.prDescription, B.descriptionAbsent)
+        : description === ""
+          ? note(L.prDescription, B.descriptionEmpty)
+          : textBox(L.prDescription, description),
+    ],
+  };
+}
+
+function renderVendView(action: VendCanonicalAction): ApprovalView {
+  const f = action.fields;
+  const repository = str(f.repository);
+  const host = str(f.host);
+  const warnings: VendViewWarning[] = [];
+  const rows: VendViewRow[] = [];
+  const flat: ApprovalViewRow[] = [];
+  let title: ApprovalViewSpan[];
+  let changes: VendViewChange[] = [];
+  let what: VendWhat;
+  let body: ApprovalCardVendBody | undefined;
+
+  if (f.kind === "git-push") {
+    what = "push";
+    const updates = vendUpdates(f);
+    changes = updates.map((u) => {
+      const created = isZeroCommitSha(u.old);
+      const deleted = isZeroCommitSha(u.new);
+      const forcePush = !created && !deleted && u.fastForward !== "yes";
+      const branch = branchOf(u.ref);
+      if (forcePush) {
+        warnings.push({
+          kind: "force-push",
+          title: [span(VEND.warning.forcePushTitle), span(branch, true)],
+          body: [span(VEND.warning.forcePushBody)],
+          note: u.fastForward === "unknown" ? VEND.warning.forcePushUnconfirmed : null,
+        });
+      }
+      if (deleted) {
+        warnings.push({
+          kind: "branch-delete",
+          title: [span(VEND.warning.branchDeleteTitle), span(branch, true)],
+          body: [span(VEND.warning.branchDeleteBody(repository))],
+          note: null,
+        });
+      }
+      return {
+        chip: created ? VEND.chip.creates : deleted ? VEND.chip.deletes : VEND.chip.updates,
+        forcePush,
+        branch,
+        ref: u.ref,
+        old: u.old,
+        new: u.new,
+        oldNone: created,
+        newNone: deleted,
+      };
+    });
+    const only = changes.length === 1 ? changes[0] : null;
+    const lead = !only
+      ? VEND.title.pushSeveral(changes.length)
+      : only.oldNone
+        ? VEND.title.createBranch
+        : only.newNone
+          ? VEND.title.deleteBranch
+          : VEND.title.pushTo;
+    title = only ? [span(lead), span(only.branch, true), span(`${VEND.title.in} ${repository}`)] : [span(`${lead} ${VEND.title.in} ${repository}`)];
+    const caps = strList(f.capabilities);
+    const options = strList(f.push_options);
+    rows.push(
+      { label: VEND.label.repository, helper: VEND.helper.repository, lines: [repository], inline: false, methodChip: null, notes: [] },
+      { label: VEND.label.host, helper: VEND.helper.host, lines: [host], inline: false, methodChip: null, notes: [] },
+      { label: VEND.label.capabilities, helper: VEND.helper.capabilities, lines: caps.length > 0 ? caps : [VEND.none], inline: true, methodChip: null, notes: [] },
+      { label: VEND.label.pushOptions, helper: VEND.helper.pushOptions, lines: options.length > 0 ? options : [VEND.none], inline: false, methodChip: null, notes: [] },
+    );
+    flat.push(
+      row("REPOSITORY", repository, "code"),
+      row("HOST", host, "code"),
+      ...changes.map((c) =>
+        row(c.chip, `${c.ref}\nold ${c.old}${c.oldNone ? ` ${VEND.zeroSha}` : ""}\nnew ${c.new}${c.newNone ? ` ${VEND.zeroSha}` : ""}${c.forcePush ? `\n${VEND.chip.forcePush}` : ""}`, "block"),
+      ),
+      row("CAPABILITIES", caps.length > 0 ? caps.join(" · ") : VEND.none, "code"),
+      row("PUSH OPTIONS", options.length > 0 ? options.join("\n") : VEND.none, "block"),
+    );
+  } else {
+    what = "request";
+    const method = str(f.method);
+    const path = str(f.path);
+    const query = str(f.query);
+    title = [span(restVerb(method)), span(path, true), span(`${VEND.title.in} ${repository}`)];
+    rows.push(
+      { label: VEND.label.request, helper: VEND.helper.request, lines: [path], inline: false, methodChip: method, notes: [VEND.helper.method] },
+      { label: VEND.label.host, helper: null, lines: [host], inline: false, methodChip: null, notes: [] },
+      { label: VEND.label.repository, helper: null, lines: [repository], inline: false, methodChip: null, notes: [] },
+      { label: VEND.label.query, helper: VEND.helper.query, lines: [query === "" ? VEND.none : query], inline: false, methodChip: null, notes: [] },
+      { label: VEND.label.body, helper: VEND.helper.bodyFingerprint, lines: [`sha256 ${str(f.body_sha256)}`], inline: false, methodChip: null, notes: [VEND.helper.bodyFootnote] },
+    );
+    flat.push(
+      row("REQUEST", `${method} ${path}`, "code"),
+      row("HOST", host, "code"),
+      row("REPOSITORY", repository, "code"),
+      row("QUERY", query === "" ? VEND.none : query, "code"),
+      row("BODY SHA-256", str(f.body_sha256), "code"),
+    );
+    body = vendBody(method, path, repository, str(f.body));
+  }
+
+  const text = plain(title);
+  return {
+    tool: CREDENTIAL_VEND_TOOL,
+    title: text,
+    verbPhrase: text,
+    fields: flat,
+    consequence: VEND.info[what],
+    singleUse: VEND.singleUse[what],
+    noun: what,
+    approveLabel: "Approve",
+    denyLabel: "Deny",
+    danger: warnings.length > 0,
+    vend: {
+      kind: f.kind === "git-push" ? "git-push" : "rest",
+      what,
+      title,
+      subLine: VEND.subLine,
+      warnings,
+      changes,
+      changesLabel: f.kind === "git-push" ? VEND.label.branchChanges(changes.length) : null,
+      changesHelper: f.kind === "git-push" ? VEND.helper.branchChanges : null,
+      rows,
+      // CTO F59: the refs are a set (sorted by code unit, de-duplicated); the repository stays first.
+      targets:
+        f.kind === "git-push"
+          ? [repository, ...[...new Set(changes.map((c) => c.ref))].sort()]
+          : [repository, str(f.method), str(f.path)],
+      ...(body ? { body } : {}),
+    },
+  };
+}
+
+const isVendAction = (action: CanonicalAction | VendCanonicalAction): action is VendCanonicalAction => action.tool === CREDENTIAL_VEND_TOOL;
+
+export function renderApprovalView(action: CanonicalAction | VendCanonicalAction): ApprovalView {
+  if (isVendAction(action)) return renderVendView(action);
+  if (!isToolCallApprovalTool(action.tool)) throw new Error("approval card: no card exists for this action");
+  const phrase = isSupersededWorkflowAction(action) ? WORKFLOW_WITHOUT_COMMIT : PHRASES[action.tool];
   const base = `Your agent can ${phrase.verb} once, if you ask it to try again. Valid in this conversation only.`;
   // The autonomy extra only applies to switching ON; switching OFF restores the ask-first behaviour.
   const extra =
@@ -230,8 +511,10 @@ function summarizeApprovalAction(action: CanonicalAction): string {
       return `push commit ${sha7(f.headSha)} to branch ${str(f.branch)} in ${str(f.repo)}`;
     case "mcp__soleur_platform__create_pull_request":
       return `open pull request ${str(f.head)} into ${str(f.base)} in ${str(f.repo)}`;
-    case "mcp__soleur_platform__github_trigger_workflow":
-      return `start workflow ${str(f.workflow_id)} on ${str(f.ref)} in ${str(f.repo)}`;
+    case "mcp__soleur_platform__github_trigger_workflow": {
+      const at = isSupersededWorkflowAction(action) ? "" : ` at commit ${sha7(f.headSha)}`;
+      return `start workflow ${str(f.workflow_id)} on ${str(f.ref)}${at} in ${str(f.repo)}`;
+    }
     case "mcp__soleur_platform__kb_share_create":
       return `create a public link for ${str(f.documentPath)}`;
     case "mcp__soleur_platform__workspace_set_autonomous":
@@ -239,9 +522,38 @@ function summarizeApprovalAction(action: CanonicalAction): string {
   }
 }
 
+/** The vend inbox row (copy deck "Inbox" rows): what the request does, and whether it is a push or a request. */
+function vendInboxTitle(action: VendCanonicalAction, state: ApprovalInboxState): string {
+  const f = action.fields;
+  const repository = str(f.repository);
+  const kind: VendWhat = f.kind === "git-push" ? "push" : "request";
+  const what = revealInvisible(
+    kind === "push" ? VEND.inbox.pushWhat(vendUpdates(f).length, repository) : VEND.inbox.restWhat(restVerb(str(f.method)), str(f.path), repository),
+  );
+  switch (state) {
+    case "pending":
+      return VEND.inbox.pending(what);
+    case "approved":
+      return VEND.inbox.approved(what);
+    case "rejected":
+      return VEND.inbox.rejected(what);
+    case "revoked":
+      return VEND.inbox.revoked(what);
+    case "consumed":
+      return VEND.inbox.consumed(what);
+    case "expired":
+      return VEND.inbox.expired(what, kind);
+    case "expired_after_approval":
+      return VEND.inbox.expiredAfterApproval(what, kind);
+  }
+}
+
+const COMMIT_BOUND_TOOLS: ReadonlySet<string> = new Set([GITHUB_PUSH_BRANCH_TOOL, GITHUB_TRIGGER_WORKFLOW_TOOL]);
+
 /** The inbox row title. `null` canonical (details removed) falls back to the static, content-free stored title. */
-export function renderApprovalInboxTitle(action: CanonicalAction | null, state: ApprovalInboxState, fallback: string): string {
+export function renderApprovalInboxTitle(action: CanonicalAction | VendCanonicalAction | null, state: ApprovalInboxState, fallback: string): string {
   if (!action) return fallback;
+  if (isVendAction(action)) return vendInboxTitle(action, state);
   // The inbox title is plain text from stored values: make direction/zero-width controls visible, as the card does.
   const what = revealInvisible(summarizeApprovalAction(action));
   switch (state) {
@@ -258,6 +570,8 @@ export function renderApprovalInboxTitle(action: CanonicalAction | null, state: 
     case "expired":
       return `Approval expired: ${what}. This request ran nothing.`;
     case "expired_after_approval":
-      return `${APPROVAL_COPY.approvedNeverAsked}: ${what}. This request ran nothing.`;
+      // A push and a workflow start are bound to a commit: when it moves, the agent's repeat is another request, so "never
+      // asked again" can be untrue for this one.
+      return `${COMMIT_BOUND_TOOLS.has(action.tool) ? APPROVAL_COPY.approvedThenExpired : APPROVAL_COPY.approvedNeverAsked}: ${what}. This request ran nothing.`;
   }
 }

@@ -52,6 +52,49 @@ describe("workspace-sync-health alert feature contract", () => {
   });
 });
 
+// Arm-1's skip signal goes through the MESSAGE path (a null first argument),
+// so the feature/op/reason tags survive on the Sentry event (an Error first
+// argument is captured without them by the pino mirror, #8629), and carries a
+// per-reason fingerprint so each skip reason is its own issue under the
+// feature-only alert. The folded inconclusive signal uses the message path too.
+describe("workspace-sync-health arm-1 signals — message path and fingerprint", () => {
+  // The object literal passed to reportSilentFallback(null, { ... }) for `op`.
+  function messagePathCall(op: string): string | null {
+    const re = new RegExp(
+      String.raw`reportSilentFallback\(\s*null,\s*\{([\s\S]*?)\}\s*\)`,
+      "g",
+    );
+    for (const m of cron.matchAll(re)) {
+      if (m[1].includes(`op: "${op}"`)) return m[1];
+    }
+    return null;
+  }
+
+  it("ready-null-installation is reported with a null first argument", () => {
+    expect(messagePathCall("ready-null-installation")).not.toBeNull();
+  });
+
+  it("ready-null-installation carries the reason tag and a per-reason fingerprint", () => {
+    const call = messagePathCall("ready-null-installation") ?? "";
+    expect(call).toMatch(/tags:\s*\{\s*reason\b/);
+    expect(call).toMatch(
+      /fingerprint:\s*\[\s*SENTRY_FEATURE,\s*"ready-null-installation",\s*[A-Za-z_.]*reason\s*\]/,
+    );
+    expect(call).toContain('message: "workspace has a repository but no installation binding"');
+  });
+
+  it("no ready-null-installation report passes an Error as the first argument", () => {
+    expect(cron).not.toMatch(
+      /reportSilentFallback\(\s*new Error\([^)]*\),\s*\{[^}]*op:\s*"ready-null-installation"/,
+    );
+  });
+
+  it("arm1-indeterminate is reported once per run inside a memoized step, through the message path", () => {
+    expect(messagePathCall("arm1-indeterminate")).not.toBeNull();
+    expect(cron).toMatch(/step\.run\(\s*"report-arm1-indeterminate"/);
+  });
+});
+
 // The push-reconcile readiness gate moved from dir-existence to worktree
 // VALIDITY + re-clone (ADR-044 amendment 2026-06-29). The OLD gate fired
 // `reportSilentFallback(op:"skip-not-ready")` for every dir-absent workspace —

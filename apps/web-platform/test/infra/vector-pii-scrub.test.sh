@@ -249,6 +249,19 @@ run_fixture "doppler-personal-token-bare-in-a-line" \
 run_fixture "dp-prefix-ordinary-text-passes-through-intact" \
   '{"message":"build output dp.dev.local started"}' \
   '(.message == "build output dp.dev.local started")'
+# --- #12007: the periodic SOLEUR_HOST_KERNEL marker line passes the scrub UNCHANGED ---
+# The line is non-JSON, so it meets only the string backstop. It carries a kernel string, an uptime, a role and (registry only)
+# a host token: none is a user-content key, a userId/credential key=value, an email, a DSN or a Doppler token, so every rule
+# must leave it byte-identical (the cve-exposure helper and the dead-man feeder pin the exact tokens downstream). The kernel is
+# SYNTHESIZED; the tag itself is derived by the AC3 census below from host-kernel-marker.service.
+run_fixture "host-kernel-marker-web-line-passes-through-unchanged (#12007)" \
+  '{"message":"SOLEUR_HOST_KERNEL v=1 role=web kernel=9.9.9-1-generic uptime_s=12345 reboot_required=0 sec_updates=2"}' \
+  '(.pii_scrub_applied | contains("string"))' \
+  '(.message == "SOLEUR_HOST_KERNEL v=1 role=web kernel=9.9.9-1-generic uptime_s=12345 reboot_required=0 sec_updates=2")'
+run_fixture "host-kernel-marker-registry-line-with-host-passes-through-unchanged (#12007)" \
+  '{"message":"SOLEUR_HOST_KERNEL v=1 role=registry kernel=9.9.9-1-generic uptime_s=12345 reboot_required=unknown sec_updates=unknown host=fixture-host-1"}' \
+  '(.pii_scrub_applied | contains("string"))' \
+  '(.message == "SOLEUR_HOST_KERNEL v=1 role=registry kernel=9.9.9-1-generic uptime_s=12345 reboot_required=unknown sec_updates=unknown host=fixture-host-1")'
 # Boundaries of the rule, each a case the token body length, the anchor or the stage order decides.
 DP_BODY20="$(printf 'k%.0s' $(seq 1 20))"
 DP_BODY19="$(printf 'k%.0s' $(seq 1 19))"
@@ -514,6 +527,12 @@ fi
 INFRA_DIR="$REPO_ROOT/apps/web-platform/infra"
 EXPECTED_TAGS=$(
   for f in "$INFRA_DIR"/*.sh; do
+    # (#13157) A test suite is never an emitter: its unit-text fixtures carry column-0
+    # `SyslogIdentifier=` lines for hosts that run no Vector (bastion.test.sh models the bastion's
+    # bastion-kernel-marker.service), and deriving from them demanded a vector.toml entry for a tag
+    # no web host emits. Every tag a *.test.sh yielded on 2026-12-02 other than that one is also
+    # derived from a shipped source, so this drops nothing real.
+    case "$f" in *.test.sh) continue ;; esac
     # Channel A (#6536) — a systemd unit heredoc's EXPLICIT `SyslogIdentifier=<tag>`,
     # which retags everything the unit writes (here: doppler's AND curl's stderr).
     # Derived unconditionally, BEFORE the `logger -t` gate below, because the two
@@ -614,7 +633,7 @@ EXPECTED_TAGS=$(
 # vice versa — fails AC3; they are a lockstep pair.
 SYSTEMD_UNIT_IDENTIFIERS="webhook
 sshd"
-EXPECTED_TAGS=$(printf '%s\n%s\n' "$EXPECTED_TAGS" "$SYSTEMD_UNIT_IDENTIFIERS" | grep -v '^$' | sort -u)
+EXPECTED_TAGS=$(printf '%s\n%s\n' "$EXPECTED_TAGS" "$SYSTEMD_UNIT_IDENTIFIERS" | grep -v '^$' | sort -u) || true
 # AC3 PRIORITY-arm exemption registry (#9963) — tags the census above derives from a real
 # `logger -t` call site that must NOT join the Source 4 include_matches.SYSLOG_IDENTIFIER
 # allowlist, because their rows already ship through Source 1's include_matches.PRIORITY
@@ -666,7 +685,7 @@ fi
 # the `logger -t` gate), removing the dark arm silently drops this tag from EXPECTED and
 # AC3 starts demanding its deletion from vector.toml. Assert the channel yields the tag
 # on its own, with no reference to any logger call.
-SYSLOG_ID_DERIVED=$(grep -hoP '^SyslogIdentifier=\K[a-z0-9-]+$' "$INFRA_DIR"/*.sh | sort -u)
+SYSLOG_ID_DERIVED=$(grep -hoP '^SyslogIdentifier=\K[a-z0-9-]+$' "$INFRA_DIR"/*.sh | sort -u) || true
 CASES=$((CASES + 1))
 if printf '%s\n' "$SYSLOG_ID_DERIVED" | grep -cx >/dev/null 'inngest-heartbeat'; then
   pass "inngest-heartbeat derives from the unit's SyslogIdentifier= alone (independent of the dark arm)"
@@ -716,6 +735,8 @@ declare -A SYSLOG_TAG_EXCLUSIONS=(
   [sh]="shared /bin/sh wrapper basename (cron-egress-{firewall,resolve}, cron-egress-alarm@, container-restart-monitor). Not a per-unit diagnostic channel — those units' payload scripts log under their own logger -t tags (covered by AC3); the bare /bin/sh wrapper carries nothing to ship."
   [sysctl]="sysctl(8) wrapper basename (bwrap-userns-sysctl.service, #6459 Phase 2.2). A one-shot that sets kernel.apparmor_restrict_unprivileged_userns=0 and exits — no per-unit diagnostic payload; a set failure surfaces via systemd unit-state, not a log line, so the bare 'sysctl' channel is not a Source 4 log surface."
   [orphan-reaper.sh]="orphan-workspace reaper basename (orphan-reaper.service/.timer, #6459 Phase 2.2). Its output names /workspaces paths (a potential user-identifier PII surface), so it is DELIBERATELY not shipped to the Better Stack Source 4 log store; reaper malfunction is a timer-liveness/alarm concern (its own emit path), not a log-content one."
+  [stunnel4]="stunnel4 daemon basename (soleur-webhook-tls.service, #13782). Routine LOG5 connection lines (~2,300/day) are deliberately excluded from Source 4; daemon ERR/WARN/CRIT faults still ship via Sources 1 & 2 PRIORITY arms, while structured liveness/expiry/TLS-downgrade telemetry ships via SyslogIdentifier=webhook-tls-health."
+  [keyward-enroll.sh]="keyward enroll wrapper basename (keyward-enroll@.service, git-data host, #13890 B-2). journald is not its observability channel: the git-data host runs no Vector agent (vector.toml is delivered to the web host alone; see the git-data-nftables.service note in cloud-init-git-data.yml), so no tag on that host ships to Source 4, and a Source 4 entry for it would be a permanently dead source. keyward-enroll.sh emits its own rows to Better Stack and Sentry through git-data-emit: at most one keyward_enroll_ok (info) or keyward_enroll (error) row per run, best-effort (a --reprint without enrolled.json exits 0 with no row). A prd error row can page git-data-keyward and a prd ok row with kw_warn=1 can page git-data-keyward-hygiene, each throttled per (rule, issue group); a rehearsal row or a clean ok row pages nothing (test/sentry-git-data-keyward-op-contract.test.ts). No SyslogIdentifier= either: the unit is embedded in the git-data user_data, whose headroom floor is 512 B."
 )
 
 SERVICE_BASENAMES=""
@@ -728,7 +749,7 @@ for svc in "$INFRA_DIR"/*.service; do
   grep -qE '^[[:space:]]*SyslogIdentifier=' "$svc" && continue
   # Effective identifier = basename of the ExecStart binary (first non-space token). `^ExecStart=`
   # does NOT match ExecStartPre= (needs '=' right after ExecStart).
-  binpath=$(grep -m1 -oE '^ExecStart=[^[:space:]]+' "$svc" | sed 's/^ExecStart=//')
+  binpath=$(grep -m1 -oE '^ExecStart=[^[:space:]]+' "$svc" | sed 's/^ExecStart=//') || true
   [[ -z "$binpath" ]] && continue
   tag="$(basename "$binpath")"
   SERVICE_BASENAMES+="$tag"$'\n'
@@ -905,7 +926,8 @@ fi
 # boundary pair, underscore anchor, strip order both ways, six-letter kind, the documented DNS-label
 # over-redaction, a late split and a separator-plus-early-split, and the three non-string-message cases): the
 # full current count of 55.
-PII_SCRUB_MIN_CASES=55
+# Ratcheted 55 -> 57 by #12007 (the SOLEUR_HOST_KERNEL web and registry lines pass through unchanged).
+PII_SCRUB_MIN_CASES=57
 if (( CASES < PII_SCRUB_MIN_CASES )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$PII_SCRUB_MIN_CASES" >&2

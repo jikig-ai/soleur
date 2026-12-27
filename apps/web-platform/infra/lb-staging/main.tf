@@ -12,22 +12,29 @@
 # plan graders pin after.name/type/proxied, not just addresses. Reaching a managed
 # prod STATE address is impossible (disjoint key); reaching the zone is not.
 # Residuals after teardown: monitor/pool objects orphaned by a partial destroy are
-# NOT covered by the zone-clean curl — re-dispatch staging-teardown (idempotent) or
+# NOT covered by the zone-clean curl — re-dispatch staging-teardown (idempotent; all staging arms refused since #12983) or
 # sweep via CF API. data.hcloud_server.web_1 reads the name "soleur-web-platform"
 # (server.tf naming expression) — a web-1 rename/replace fails this root's plan
 # (fail-closed, intended).
+#
+# EDGE TLS FOR THIS HOST (since #10479, ADR-321 item 13, 2026-11-13): the zone's adopted config rule
+# (seo-config-rules.tf) now covers app.soleur.ai ONLY, the zone default is `strict`, and the Cloudflare
+# Origin CA certificate names app.soleur.ai only. A re-run of a staging arm would therefore get HTTP 526
+# on lb-staging.soleur.ai. Reviving the staging arms needs a host-scoped rule or a certificate that names
+# the host, in its own reviewed PR.
 #
 # Dispatched ONLY by .github/workflows/cf-lb-overlay.yml (workflow_dispatch arms).
 # Its own state key; it joins the parent's workflow-level
 # `terraform-apply-web-platform-host` concurrency group because R2 has no state lock.
 
 terraform {
+  # #13199 P4: Soleur account (ADR-329 amendment)
   backend "s3" {
     bucket = "soleur-terraform-state"
     # A DISTINCT KEY, directory-shaped like the rung2-rehearsal precedent.
     key                         = "web-platform/lb-staging/terraform.tfstate"
     region                      = "auto"
-    endpoints                   = { s3 = "https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com" }
+    endpoints                   = { s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }
     skip_credentials_validation = true
     skip_requesting_account_id  = true
     skip_metadata_api_check     = true

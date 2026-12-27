@@ -38,17 +38,16 @@ const {
       name === "bind_agent_engine_run"
         ? {
             data: {
-              binding: {
-                workspaceId: String(args?.p_workspace_id ?? "ws-mock-workspace-1"),
-                execution: {
-                  kind: "conversation",
-                  conversationId: String(args?.p_conversation_id ?? "conv-1"),
-                },
-                engineId: "claude-code",
-                authMode: "managed",
-                adapterVersion: "claude-code-v1",
-                boundAt: new Date().toISOString(),
-              },
+              // The RPC returns the agent_engine_runs row itself (RETURNING *). Its `binding` column exists since
+              // migration 210 and is null for a Claude run.
+              id: "engine-run-1",
+              workspace_id: String(args?.p_workspace_id ?? "ws-mock-workspace-1"),
+              execution_kind: "conversation",
+              conversation_id: String(args?.p_conversation_id ?? "conv-1"),
+              engine_id: "claude-code",
+              auth_mode: "managed",
+              adapter_version: "claude-code-v1",
+              binding: null,
             },
             error: null,
           }

@@ -1,0 +1,121 @@
+{
+  "jcs_valid_vectors": [
+    {
+      "id": "nested_key_sort",
+      "raw": "{\"b\":1,\"a\":{\"d\":true,\"c\":false,\"a\":null}}",
+      "expected": "{\"a\":{\"a\":null,\"c\":false,\"d\":true},\"b\":1}"
+    },
+    {
+      "id": "utf16_astral_before_pua",
+      "raw": "{\"\\uE000\":1,\"\\uD83D\\uDE00\":2,\"a\":3,\"Z\":4}",
+      "expected": "{\"Z\":4,\"a\":3,\"😀\":2,\"\uE000\":1}"
+    },
+    {
+      "id": "rfc8785_sec323_sorting",
+      "raw": "{\"\\r\":\"Carriage Return\",\"1\":\"One digit\",\"\\u0080\":\"Control\",\"\\u00f6\":\"Latin Small Letter O With Diaeresis\",\"\\u20ac\":\"Euro Sign\",\"\\ud83d\\ude00\":\"Emoji: Grinning Face\",\"\\ufb33\":\"Hebrew Letter Dalet With Dagesh\"}",
+      "expected": "{\"\\r\":\"Carriage Return\",\"1\":\"One digit\",\"\u0080\":\"Control\",\"ö\":\"Latin Small Letter O With Diaeresis\",\"€\":\"Euro Sign\",\"😀\":\"Emoji: Grinning Face\",\"דּ\":\"Hebrew Letter Dalet With Dagesh\"}"
+    },
+    {
+      "id": "number_edges_zero_and_sci",
+      "raw": "{\"neg_zero\":-0.0,\"pos_zero\":0.0,\"e20\":1e20,\"e21\":1e21,\"em6\":1e-6,\"em7\":1e-7,\"frac\":4.50,\"milli\":2e-3,\"max_safe\":9007199254740991,\"min_safe\":-9007199254740991}",
+      "expected": "{\"e20\":100000000000000000000,\"e21\":1e+21,\"em6\":0.000001,\"em7\":1e-7,\"frac\":4.5,\"max_safe\":9007199254740991,\"milli\":0.002,\"min_safe\":-9007199254740991,\"neg_zero\":0,\"pos_zero\":0}"
+    },
+    {
+      "id": "rfc8785_number_samples",
+      "raw": "[333333333.33333329,1E30,4.50,2e-3,0.000000000000000000000000001]",
+      "expected": "[333333333.3333333,1e+30,4.5,0.002,1e-27]"
+    },
+    {
+      "id": "string_escapes_and_slash",
+      "raw": "{\"ctrl\":\"\\u0000\\u0008\\u0009\\u000a\\u000c\\u000d\\u001f\",\"slash\":\"a\\/b\\\"c\\\\d\",\"utf8\":\"caf\\u00e9\"}",
+      "expected": "{\"ctrl\":\"\\u0000\\b\\t\\n\\f\\r\\u001f\",\"slash\":\"a/b\\\"c\\\\d\",\"utf8\":\"café\"}"
+    },
+    {
+      "id": "array_order_preserved",
+      "raw": "[3, 1, 2, {\"z\": 1, \"a\": [true, false, null]}]",
+      "expected": "[3,1,2,{\"a\":[true,false,null],\"z\":1}]"
+    },
+    {
+      "id": "null_vs_absent_present",
+      "raw": "{\"b\": 1, \"a\": null}",
+      "expected": "{\"a\":null,\"b\":1}"
+    }
+  ],
+  "jcs_invalid_vectors": [
+    {
+      "id": "utf8_bom",
+      "raw_hex": "efbbbf7b2261223a317d",
+      "want_reason": "bom"
+    },
+    {
+      "id": "invalid_utf8",
+      "raw_hex": "7b2261223a22fffe227d",
+      "want_reason": "invalid_utf8"
+    },
+    {
+      "id": "lone_high_surrogate",
+      "raw_hex": "7b2261223a225c7544383030227d",
+      "want_reason": "lone_surrogate"
+    },
+    {
+      "id": "lone_low_surrogate",
+      "raw_hex": "7b2261223a225c7544433030227d",
+      "want_reason": "lone_surrogate"
+    },
+    {
+      "id": "reversed_surrogate_pair",
+      "raw_hex": "7b2261223a225c75444330305c7544383030227d",
+      "want_reason": "lone_surrogate"
+    },
+    {
+      "id": "duplicate_key_root",
+      "raw_hex": "7b2261223a312c2261223a327d",
+      "want_reason": "duplicate_key"
+    },
+    {
+      "id": "duplicate_key_nested",
+      "raw_hex": "7b2278223a7b2261223a312c2261223a327d7d",
+      "want_reason": "duplicate_key"
+    },
+    {
+      "id": "duplicate_key_unicode_escape",
+      "raw_hex": "7b2261223a312c225c7530303631223a327d",
+      "want_reason": "duplicate_key"
+    },
+    {
+      "id": "nonfinite_nan",
+      "raw_hex": "7b2261223a4e614e7d",
+      "want_reason": "nonfinite_number"
+    },
+    {
+      "id": "nonfinite_infinity",
+      "raw_hex": "7b2261223a496e66696e6974797d",
+      "want_reason": "nonfinite_number"
+    },
+    {
+      "id": "nonfinite_neg_infinity",
+      "raw_hex": "7b2261223a2d496e66696e6974797d",
+      "want_reason": "nonfinite_number"
+    },
+    {
+      "id": "non_ijson_int_high",
+      "raw_hex": "7b2261223a393030373139393235343734303939327d",
+      "want_reason": "non_ijson_number"
+    },
+    {
+      "id": "non_ijson_int_low",
+      "raw_hex": "7b2261223a2d393030373139393235343734303939327d",
+      "want_reason": "non_ijson_number"
+    },
+    {
+      "id": "trailing_garbage",
+      "raw_hex": "7b7d207b7d",
+      "want_reason": "malformed_json"
+    },
+    {
+      "id": "empty_input",
+      "raw_hex": "",
+      "want_reason": "malformed_json"
+    }
+  ]
+}

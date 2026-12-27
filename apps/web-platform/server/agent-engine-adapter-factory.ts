@@ -1,6 +1,7 @@
 import type { EngineAdapter, EngineSelection } from "./agent-engine-contract";
 import { EngineEligibilityError } from "./agent-engine-registry";
 import { reviewedEngineRegistry } from "./agent-engine-reviewed-definitions";
+import { isOpencodeCodeAdapter, OPENCODE_ENGINE_ID, opencodeError } from "./opencode-route-config";
 
 export type EngineAdapterFactory = () => EngineAdapter;
 export type ReviewedEngineRegistry = Pick<typeof reviewedEngineRegistry, "get"> &
@@ -13,6 +14,9 @@ export function createReviewedEngineAdapter(
   registry: ReviewedEngineRegistry = reviewedEngineRegistry,
   selection?: EngineSelection,
 ): EngineAdapter {
+  if (engineId === OPENCODE_ENGINE_ID && !selection) {
+    throw opencodeError("engine_selection_required", "opencode_adapter_selection_required");
+  }
   let definition;
   try {
     if (selection) {
@@ -34,5 +38,9 @@ export function createReviewedEngineAdapter(
   if (!enabled) throw new Error("engine_disabled");
   const factory = factories[definition.id];
   if (!factory) throw new Error("adapter_unavailable");
-  return factory();
+  const adapter = factory();
+  if (engineId === OPENCODE_ENGINE_ID && !isOpencodeCodeAdapter(adapter)) {
+    throw opencodeError("opencode_adapter_untrusted", "opencode_adapter_untrusted");
+  }
+  return adapter;
 }

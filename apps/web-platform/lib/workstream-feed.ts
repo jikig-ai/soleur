@@ -13,6 +13,7 @@
 // `error` are terminal. A stream that ends without `done` is a TRUNCATED feed
 // and must surface as an error — never as a silently-complete board.
 
+import { throwIfSignedOut } from "@/lib/auth/revocation-bounce";
 import type {
   WorkstreamBoardMeta,
   WorkstreamIssue,
@@ -224,6 +225,7 @@ export async function fetchWorkstreamIssuesFeed(
   const res = await fetch(url, {
     headers: { Accept: "text/event-stream" },
   });
+  throwIfSignedOut(res);
   if (!res.ok) {
     throw new Error(`Request failed: ${res.status} ${url}`);
   }

@@ -168,7 +168,7 @@ restart-inngest-server.yml|restart|Trigger restart via webhook
 restart-inngest-server.yml|restart|Verify restart completion
 deploy-inngest-image.yml|deploy|Trigger deploy via webhook
 deploy-inngest-image.yml|deploy|Verify deploy completion
-workspaces-luks-cutover.yml|cutover|Run workspaces-luks cutover
+workspaces-luks-cutover.yml|cutover_apply|Run workspaces-luks cutover
 git-data-cutover.yml|cutover|Same-version redeploy of the web fleet (/hooks/deploy fan-out)'
 
 WFS=()
@@ -254,6 +254,7 @@ jobs_for() {
       skip-first) if (( n == 1 )); then concl=skipped; fi ;;
       drop-last) if (( n == total )); then continue; fi ;;
       wrongjob) jname="other-job" ;;
+      luks-dryrun) jname="cutover_dry_run"; step="Run workspaces-luks cutover (dry-run)" ;;
       failure) concl=failure ;;
     esac
     printf '%s\tSet up job\tsuccess\n' "$jname"
@@ -428,6 +429,12 @@ fx_reset_wf web-platform-release.yml
 add_run web-platform-release.yml "2026-10-13T01:00:00Z" wrongjob plain
 run_probe
 expect_rc "the right step names in the wrong job are not exercised" 2
+
+fx_all_ok
+fx_reset_wf workspaces-luks-cutover.yml
+add_run workspaces-luks-cutover.yml "2026-10-13T01:00:00Z" luks-dryrun plain
+run_probe
+expect_rc "a reversible dry_run=true workspaces-luks-cutover run (cutover_dry_run) also counts as exercised" 0
 
 # --- 5. no run since the merge; the wait-deadline arm ----------------------------------------------------
 fx_all_ok
@@ -736,7 +743,7 @@ if [[ $((passes + fails)) -ne "$cases" ]]; then
     "$((passes + fails))" "$cases" >&2
   exit 1
 fi
-MIN_ASSERTIONS=102
+MIN_ASSERTIONS=103
 if [[ $((passes + fails)) -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY: only %s assertions ran, expected at least %s\n' "$((passes + fails))" "$MIN_ASSERTIONS" >&2
   exit 1

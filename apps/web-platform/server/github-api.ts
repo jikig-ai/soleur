@@ -51,6 +51,7 @@ async function fetchWithRetry(
   url: string,
   init: RequestInit,
   callerSignal?: AbortSignal,
+  maxRetries: number = MAX_RETRIES,
 ): Promise<Response> {
   // Self-enforcing chokepoint: a future caller that skips githubApiUrl() still
   // cannot reach fetch with an unpinned URL — the last line before egress
@@ -58,7 +59,9 @@ async function fetchWithRetry(
   // url-refused mirror so the refusal is never silent.
   url = githubEgressUrl(url, "github-api");
   let lastError: Error | null = null;
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+  // The cc read tools (redirect: "manual") may hold a PRIVATE repo's name in the URL: their retry breadcrumbs carry no url.
+  const logUrl = init?.redirect === "manual" ? {} : { url };
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
     // A caller that has given up (a staging deadline, #8623) gets no further
     // attempts — without this a deadline would leave the retry loop running on.
     if (callerSignal?.aborted) {
@@ -74,23 +77,26 @@ async function fetchWithRetry(
         signal: callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout,
       });
       // Retry on 5xx (GitHub transient errors)
-      if (response.status >= 500 && attempt < MAX_RETRIES) {
+      if (response.status >= 500 && attempt < maxRetries) {
         lastError = new Error(`GitHub API ${response.status}`);
         // Drain response body to prevent socket keep-alive issues
         await response.text().catch(() => {});
-        log.warn(
-          { attempt: attempt + 1, status: response.status, url },
-          "GitHub API fetch failed — retrying",
-        );
+        // A caller that has given up gets no further attempt, so the log must not announce one.
+        if (!callerSignal?.aborted) {
+          log.warn(
+            { attempt: attempt + 1, status: response.status, ...logUrl },
+            "GitHub API fetch failed — retrying",
+          );
+        }
         await delay(BASE_DELAY_MS * 2 ** attempt);
         continue;
       }
       return response;
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
-      if (attempt < MAX_RETRIES && isRetryable(err) && !callerSignal?.aborted) {
+      if (attempt < maxRetries && isRetryable(err) && !callerSignal?.aborted) {
         log.warn(
-          { attempt: attempt + 1, err: lastError.message, url },
+          { attempt: attempt + 1, err: lastError.message, ...logUrl },
           "GitHub API fetch failed — retrying",
         );
         await delay(BASE_DELAY_MS * 2 ** attempt);
@@ -103,6 +109,12 @@ async function fetchWithRetry(
   throw lastError;
 }
 
+/** Options of `githubApiGet`. `redirect: "manual"` makes any 3xx fail closed (see the call body). */
+export interface GithubGetOpts {
+  signal?: AbortSignal;
+  redirect?: "manual";
+}
+
 /**
  * Make an authenticated GET request to the GitHub API.
  * Handles 403 (permission upgrade needed) with a descriptive message.
@@ -111,10 +123,10 @@ async function fetchWithRetry(
 export async function githubApiGet<T = unknown>(
   installationId: number,
   path: string,
-  opts?: { signal?: AbortSignal },
+  opts?: GithubGetOpts,
 ): Promise<T> {
   const url = resolveApiUrl(path);
-  const token = await generateInstallationToken(installationId);
+  const token = await generateInstallationToken("customer", installationId, { signal: opts?.signal });
 
   const response = await fetchWithRetry(
     url,
@@ -124,12 +136,17 @@ export async function githubApiGet<T = unknown>(
         Accept: "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
       },
+      // Opt-in (cc read tools): a 3xx is returned as-is, so `!response.ok` below fails closed instead of following a
+      // redirect with the installation token attached. Absent => default fetch behaviour, unchanged for legacy callers.
+      ...(opts?.redirect === "manual" ? { redirect: "manual" as const } : {}),
     },
     opts?.signal,
   );
 
   if (!response.ok) {
-    await handleErrorResponse(response, path);
+    // The cc read tools pass `redirect: "manual"`; their callers may hold a PRIVATE repo's name in `path`, so those faults are
+    // mirrored without the path or GitHub's message (status only). Every other caller keeps the full diagnostic.
+    await handleErrorResponse(response, path, opts?.redirect === "manual");
   }
 
   return response.json() as Promise<T>;
@@ -144,7 +161,7 @@ export async function githubApiGetText(
   path: string,
 ): Promise<string> {
   const url = resolveApiUrl(path);
-  const token = await generateInstallationToken(installationId);
+  const token = await generateInstallationToken("customer", installationId);
 
   const response = await fetchWithRetry(url, {
     headers: {
@@ -161,6 +178,34 @@ export async function githubApiGetText(
   return response.text();
 }
 
+/** How far a single-send request got before it failed. */
+export type GitHubRequestPhase = "not_sent" | "sent" | "accepted";
+
+/**
+ * A `retry: false` request that failed without a non-2xx answer (that case keeps `GitHubApiError`). The message is static;
+ * the original error is the `cause`. Callers match by `name` and `phase`, not by `instanceof`.
+ */
+class GitHubRequestPhaseError extends Error {
+  readonly phase: GitHubRequestPhase;
+  constructor(phase: GitHubRequestPhase, cause: unknown) {
+    super(`GitHub API request failed: ${phase}`, { cause });
+    this.name = "GitHubRequestPhaseError";
+    this.phase = phase;
+  }
+}
+
+/** Options of `githubApiPost`. Without them a call behaves as it always did. */
+interface GithubPostOpts {
+  /** Abandons the token mint, the request, its retries and the body read. */
+  signal?: AbortSignal;
+  /** `false` sends the request once and reports how far it got (`GitHubRequestPhaseError`). Default true. */
+  retry?: boolean;
+  /** The log line and message of a failed answer carry the status only: no path, no GitHub text. The line of a retry still has the URL. */
+  scrub?: boolean;
+  /** A 3xx comes back as a failed answer instead of being followed with the token attached. */
+  redirect?: "manual";
+}
+
 /**
  * Make an authenticated POST (or other method) request to the GitHub API.
  * DELETE method is rejected unconditionally as a safety guard.
@@ -170,35 +215,52 @@ export async function githubApiPost<T = unknown>(
   path: string,
   body: Record<string, unknown>,
   method: string = "POST",
+  opts?: GithubPostOpts,
 ): Promise<T | null> {
   if (method.toUpperCase() === "DELETE") {
     throw new Error("DELETE method is not allowed from cloud agents");
   }
 
-  const url = resolveApiUrl(path);
-  const token = await generateInstallationToken(installationId);
+  let phase: GitHubRequestPhase = "not_sent";
+  try {
+    const url = resolveApiUrl(path);
+    const token = await generateInstallationToken("customer", installationId, { signal: opts?.signal });
 
-  const response = await fetchWithRetry(url, {
-    method: method.toUpperCase(),
-    headers: {
-      Authorization: `token ${token}`,
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(body),
-  });
+    phase = "sent";
+    const response = await fetchWithRetry(
+      url,
+      {
+        method: method.toUpperCase(),
+        headers: {
+          Authorization: `token ${token}`,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+        ...(opts?.redirect === "manual" ? { redirect: "manual" as const } : {}),
+      },
+      opts?.signal,
+      opts?.retry === false ? 0 : MAX_RETRIES,
+    );
 
-  if (!response.ok) {
-    await handleErrorResponse(response, path);
+    if (!response.ok) {
+      await handleErrorResponse(response, path, opts?.scrub);
+    }
+    phase = "accepted";
+
+    // 204 No Content (e.g., workflow_dispatch) returns no body
+    if (response.status === 204) {
+      return null;
+    }
+
+    return (await response.json()) as T;
+  } catch (err) {
+    if (opts?.retry !== false) throw err;
+    // A failed token mint can also throw GitHubApiError; its status is not an answer to THIS request.
+    if (phase === "sent" && err instanceof GitHubApiError) throw err;
+    throw new GitHubRequestPhaseError(phase, err);
   }
-
-  // 204 No Content (e.g., workflow_dispatch) returns no body
-  if (response.status === 204) {
-    return null;
-  }
-
-  return response.json() as Promise<T>;
 }
 
 /**
@@ -212,7 +274,7 @@ export async function githubApiDelete<T = unknown>(
   body: Record<string, unknown>,
 ): Promise<T | null> {
   const url = resolveApiUrl(path);
-  const token = await generateInstallationToken(installationId);
+  const token = await generateInstallationToken("customer", installationId);
 
   // The assert re-runs at the last line before egress, same invariant as
   // fetchWithRetry — this sink does not pass through it.
@@ -241,8 +303,44 @@ export async function githubApiDelete<T = unknown>(
 async function handleErrorResponse(
   response: Response,
   path: string,
+  scrub = false,
 ): Promise<never> {
-  const bodyText = await response.text();
+  // Scrubbed mode (the cc read tools): a body stream that aborts mid-read must not turn an HTTP answer into "could not be
+  // reached" because the status alone is enough, so a failed read degrades to an empty body. The legacy callers keep the
+  // historical behaviour (the abort propagates).
+  let bodyText: string;
+  if (scrub) {
+    try {
+      bodyText = await response.text();
+    } catch {
+      // review: swallowed — the status is the signal; the body is only sniffed for the rate-limit phrase
+      bodyText = "";
+    }
+  } else {
+    bodyText = await response.text();
+  }
+
+  if (scrub) {
+    // Status only on every sink: no path (it embeds owner/repo), no GitHub message, no body.
+    // A secondary rate limit / abuse-detection 403 is not an access fault; keep that ONE fact (a fixed phrase, never GitHub's text)
+    // so the caller can tell the two apart.
+    const limited = response.status === 403 && /rate limit|abuse detection/i.test(bodyText.slice(0, 2000));
+    if (response.status === 403) {
+      // Breadcrumb only. No Sentry mirror here: this site has no user or tool identity and no debounce, so a looping agent would
+      // send one event per call. The caller's debounced onFault (cc-github-read-tool) carries tool + class + status.
+      log.warn({ status: 403, limited }, "GitHub API 403 (scrubbed)");
+    } else {
+      log.error({ status: response.status }, "GitHub API request failed (scrubbed)");
+    }
+    throw new GitHubApiError(
+      limited
+        ? "GitHub API 403: rate limit"
+        : response.status === 403
+          ? "GitHub API 403: the installation cannot access this resource"
+          : `GitHub API request failed: ${response.status}`,
+      response.status,
+    );
+  }
 
   if (response.status === 403) {
     // Surface the ACTUAL GitHub `message` instead of inventing a cause

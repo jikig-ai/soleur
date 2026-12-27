@@ -26,6 +26,9 @@ import { createChildLogger } from "../logger";
 import { warnSilentFallback } from "@/server/observability";
 import { isRetryableGithubError } from "@/server/github-retry";
 import { normalizeAppPrivateKey, readAppId } from "./app-private-key";
+import { OpsInstallationNotAllowedError } from "./installation-errors";
+import { validateOpsInstallationPayload } from "./ops-bindings";
+import { getSoleurRepoOwner } from "./soleur-repo-owner";
 
 const log = createChildLogger("probe-octokit");
 
@@ -96,7 +99,7 @@ function extractGitHubErrorDiag(err: unknown): GitHubErrorDiag {
 // Operator repo the probe files issues against. The probe is repo-scoped
 // by design — its tracking issues live where the operator looks. If the
 // repo is ever forked or renamed, update both constants in one edit.
-export const PROBE_ISSUE_OWNER = "jikig-ai";
+export const PROBE_ISSUE_OWNER = getSoleurRepoOwner();
 export const PROBE_ISSUE_REPO = "soleur";
 
 function readEnv(name: string): string {
@@ -118,7 +121,7 @@ function readEnv(name: string): string {
  * Intentionally omits the audit-writer hooks attached by
  * `createGitHubAppClient`. See file header for rationale.
  */
-export async function createProbeOctokit() {
+export async function createProbeOctokit(opts?: { signal?: AbortSignal }) {
   async function attempt() {
     const app = new App({
       appId: readAppId(readEnv(APP_ID_ENV)),
@@ -126,9 +129,17 @@ export async function createProbeOctokit() {
     });
     const { data: installation } = await app.octokit.request(
       "GET /repos/{owner}/{repo}/installation",
-      { owner: PROBE_ISSUE_OWNER, repo: PROBE_ISSUE_REPO },
+      {
+        owner: PROBE_ISSUE_OWNER,
+        repo: PROBE_ISSUE_REPO,
+        ...(opts?.signal ? { request: { signal: opts.signal } } : {}),
+      },
     );
-    return app.getInstallationOctokit(installation.id);
+    const validated = validateOpsInstallationPayload(installation);
+    if (!validated.ok) {
+      throw new OpsInstallationNotAllowedError();
+    }
+    return app.getInstallationOctokit(validated.installationId);
   }
 
   // Diagnostic-capture-then-rethrow. `warnSilentFallback` (warning level, not
@@ -153,6 +164,9 @@ export async function createProbeOctokit() {
       return await attempt();
     } catch (err) {
       const status = (err as { status?: number }).status;
+      if (opts?.signal?.aborted) {
+        captureAndRethrow(err, i + 1);
+      }
       // Retry the transient JWT-replication 401 class AND any transient network
       // cause octokit buried in the error chain (connect timeout / ECONNRESET).
       // Anything else (404/403/non-transient 5xx) captures + rethrows now.
@@ -194,14 +208,19 @@ export async function createProbeOctokit() {
  * dead-store + reduce the leak surface (the JWT is never materialized into a
  * caller-visible string).
  *
- * @throws if GITHUB_APP_ID or GITHUB_APP_PRIVATE_KEY is missing.
+ * @throws if the configured App ID or private key env var (default: GITHUB_APP_ID / GITHUB_APP_PRIVATE_KEY) is missing.
  */
-export async function createAppJwtOctokit(): Promise<{
+export async function createAppJwtOctokit(opts?: {
+  appIdEnv?: string;
+  privateKeyEnv?: string;
+}): Promise<{
   octokit: InstanceType<typeof App>["octokit"];
 }> {
+  const appIdName = opts?.appIdEnv ?? APP_ID_ENV;
+  const privateKeyName = opts?.privateKeyEnv ?? PRIVATE_KEY_ENV;
   const app = new App({
-    appId: readAppId(readEnv(APP_ID_ENV)),
-    privateKey: normalizeAppPrivateKey(readEnv(PRIVATE_KEY_ENV)),
+    appId: readAppId(readEnv(appIdName)),
+    privateKey: normalizeAppPrivateKey(readEnv(privateKeyName)),
   });
   return { octokit: app.octokit };
 }

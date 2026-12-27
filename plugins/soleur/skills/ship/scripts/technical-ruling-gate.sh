@@ -428,7 +428,7 @@ check_artifact() { # <file> <display-path>
     inner="${inner//\\|/$'\001'}"
     pipes="${inner//[^|]/}"
     if [[ ${#pipes} -ne 2 ]]; then
-      printf '[FAIL] %s:%s: bad-class - the row must have exactly three cells: Item | Class | Ruling (write a literal pipe as \\|)\n' "$shown" "$ln" >&2
+      printf '[FAIL] %s:%s: bad-class - the row must have exactly three cells: Item | Class | Ruling (in prose write a literal pipe as \\|; inside a command or regex, rewrite it with no pipe, because a copied \\| is a literal pipe under grep -E, not alternation)\n' "$shown" "$ln" >&2
       fails=$((fails + 1)); continue
     fi
     IFS='|' read -r _ c2 c3 _ <<<"$inner"

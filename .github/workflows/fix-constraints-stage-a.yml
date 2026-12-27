@@ -73,7 +73,7 @@ jobs:
       - name: Setup Node.js                      # the gate's depcruise binary lives in node_modules
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: apps/web-platform/package-lock.json
 
@@ -180,7 +180,7 @@ jobs:
           # NUL-delimited so any filename survives. Out-of-scope edits are still enumerated
           # here so the allowlist below can ABORT on them (never silently ship a partial fix).
           git add -A
-          mapfile -d '' changed < <(git diff --cached --name-only -z)
+          mapfile -d '' changed < <(git diff --cached --no-renames --ignore-submodules=none --name-only -z)
           if [ "${#changed[@]}" -eq 0 ]; then
             echo "::notice::no changed files — nothing to deliver"; exit 0
           fi

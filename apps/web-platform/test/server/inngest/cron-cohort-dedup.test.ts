@@ -87,6 +87,10 @@ const fakeRequest = vi.fn(
       );
       return { data: sorted.slice(0, params.per_page ?? 30) };
     }
+    if (route === "GET /repos/{owner}/{repo}/pulls") {
+      // #13981 — cron-content-generator's open-PR dedup gate lists open PRs on main.
+      return { data: [] };
+    }
     throw new Error(`unexpected octokit route ${route}`);
   },
 );
@@ -111,7 +115,8 @@ vi.mock("@/server/inngest/functions/_cron-claude-eval-substrate", () => ({
   KILL_ESCALATION_MS: 5000,
 }));
 
-vi.mock("@/server/inngest/functions/_cron-safe-commit", () => ({
+vi.mock("@/server/inngest/functions/_cron-safe-commit", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/inngest/functions/_cron-safe-commit")>()),
   safeCommitAndPr: (...a: unknown[]) => safeCommitAndPrSpy(...a),
 }));
 

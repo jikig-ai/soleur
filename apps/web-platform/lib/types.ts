@@ -73,6 +73,15 @@ export const CONTEXT_RESET_REASONS = ["prefill-guard", "tool_use_orphan"] as con
 export type ContextResetReason = typeof CONTEXT_RESET_REASONS[number];
 
 /**
+ * `workspace_storage_notice.variant` values (#13891, CTO V7/V8). The frame is a state snapshot of the user's
+ * host-only git-data markers: `stale_workspace` (the session opened without the latest saved project history),
+ * `backup_failed` (the last save to project history did not complete); `null` on the wire removes the card.
+ * Outside the ADR-025 lifecycle-notice family: never buffered, never resets a stream.
+ */
+export const WORKSPACE_STORAGE_NOTICE_VARIANTS = ["stale_workspace", "backup_failed"] as const;
+export type WorkspaceStorageNoticeVariant = (typeof WORKSPACE_STORAGE_NOTICE_VARIANTS)[number];
+
+/**
  * `interactive_prompt.kind` allowed values. Tuple is shared with
  * `server/pending-prompt-registry.ts:InteractivePromptKind` via a compile-
  * time `_AssertKindsMatch` check below.
@@ -187,7 +196,35 @@ export type WSErrorCode =
   // fine and the composer stays enabled): `unresolved` is deterministic (start a new conversation), `unavailable` is
   // transient (send again). Mirrored in `errorSchema.errorCode` (lib/ws-zod-schemas.ts); `_SchemaCovers` proves it.
   | "auth_mode_unresolved"
-  | "auth_mode_unavailable";
+  | "auth_mode_unavailable"
+  // The server refuses every agent session because a safety check on our side failed. Retry later; nothing for the user to fix.
+  // Accepted here but NOT sent yet: a tab opened before this release rejects a frame with an unknown code and would show nothing.
+  // The two send sites (agent-runner.ts, cc-dispatcher.ts) add it one release later (#14551).
+  | "agent_sessions_paused"
+  | OpencodeRefusalErrorCode;
+
+export const OPENCODE_REFUSAL_ERROR_CODES = [
+  "opencode_unavailable",
+  "opencode_credential_rejected",
+  "opencode_route_mismatch",
+  "opencode_lifecycle_incomplete",
+  "opencode_safety_check_unavailable",
+  "opencode_byok_cap_exceeded",
+  "opencode_unknown_exposure",
+] as const;
+
+export type OpencodeRefusalErrorCode =
+  (typeof OPENCODE_REFUSAL_ERROR_CODES)[number];
+
+const OPENCODE_REFUSAL_ERROR_CODE_SET = new Set<string>(
+  OPENCODE_REFUSAL_ERROR_CODES,
+);
+
+export function isOpencodeRefusalErrorCode(
+  code: string | null | undefined,
+): code is OpencodeRefusalErrorCode {
+  return typeof code === "string" && OPENCODE_REFUSAL_ERROR_CODE_SET.has(code);
+}
 
 /** Single predicate for the credential-blocked pair (#11525): the chat is
  *  blocked (composer disabled, sends refused) iff the error code is one of
@@ -319,6 +356,56 @@ export interface ApprovalCardViewRow {
   kind: "text" | "code" | "block";
 }
 
+export interface ApprovalCardViewSpan {
+  text: string;
+  code: boolean;
+}
+
+/**
+ * One member of a REST write's JSON body (#13872). `line` carries text the agent wrote, or Yes or No for a setting it
+ * sent; `box` carries text the agent wrote; `note` is fixed server text only, so typed text can never look like one. A box's `helper` is its size line.
+ */
+export type ApprovalCardVendBodyEntry =
+  | { kind: "line"; label: string; text: string; helper: string | null }
+  | { kind: "box"; label: string; text: string; helper: string }
+  | { kind: "note"; label: string; text: string };
+
+export interface ApprovalCardVendBody {
+  endpoint: "pull-request" | "issue-comment";
+  entries: ApprovalCardVendBodyEntry[];
+}
+
+/** Structural mirror of `VendView` (server/approval/render.ts): the credential vend card (#11637 PR-3a). */
+export interface ApprovalCardVendView {
+  kind: "git-push" | "rest";
+  what: "push" | "request";
+  title: ApprovalCardViewSpan[];
+  subLine: string;
+  warnings: Array<{
+    kind: "force-push" | "branch-delete";
+    title: ApprovalCardViewSpan[];
+    body: ApprovalCardViewSpan[];
+    note: string | null;
+  }>;
+  changes: Array<{
+    chip: string;
+    forcePush: boolean;
+    branch: string;
+    ref: string;
+    old: string;
+    new: string;
+    oldNone: boolean;
+    newNone: boolean;
+  }>;
+  changesLabel: string | null;
+  changesHelper: string | null;
+  rows: Array<{ label: string; helper: string | null; lines: string[]; inline: boolean; methodChip: string | null; notes: string[] }>;
+  /** Repository and refs (push) or repository, method and path (request): the newer-request key, never the hash. */
+  targets: string[];
+  /** The content of a REST write (#13872). A pending `rest` view without it offers no Approve. A push never has it. */
+  body?: ApprovalCardVendBody;
+}
+
 export interface ApprovalCardView {
   tool: string;
   title: string;
@@ -331,6 +418,8 @@ export interface ApprovalCardView {
   approveLabel: "Approve";
   denyLabel: "Deny";
   danger: boolean;
+  /** Present exactly on a credential vend card: the card renders it instead of `fields`. */
+  vend?: ApprovalCardVendView;
 }
 
 // WebSocket message protocol
@@ -351,7 +440,7 @@ export type WSMessage =
   // string, so "approve all" cannot be expressed. `userId` is NOT a wire field: the decider is the authenticated socket
   // (strictObject rejects forgery) and the RPC re-derives the actor from `auth.uid()`. This frame can only ever reach
   // the approval decide path; `review_gate_response` can never resolve an approval and vice versa.
-  | { type: "approval_decide"; approvalId: string; decision: ApprovalDecisionWire }
+  | { type: "approval_decide"; approvalId: string; decision: ApprovalDecisionWire; shownActionSha256?: string }
   // Client → server: user-initiated Stop. The server resolves `userId`
   // from the authenticated socket session — `userId` is intentionally
   // NOT part of the wire shape (TR4 cross-user invariant; see
@@ -495,16 +584,32 @@ export type WSMessage =
       approvalId: string;
       conversationId: string;
       toolName: string;
-      view: ApprovalCardView;
+      /**
+       * The server-built card view. `null` means the action text is WITHHELD from this viewer (a member who is neither an
+       * Owner nor the row's requester, #9601) and nothing else: the retention scrub is a separate state the viewer's own
+       * Owner surfaces derive. A withheld frame carries no field value anywhere.
+       */
+      view: ApprovalCardView | null;
       status: "pending" | "approved";
       expiresAt: string;
       requestCount: number;
       viewerRole: "owner" | "member";
       /** True while the agent is still inside its in-session wait for this request. Absent = not waiting. */
       agentWaiting?: boolean;
+      /**
+       * Who raised the request, for the card (#9601). The literal "you" for the verified requester, an Owner viewer sees
+       * the requester's email (or "a workspace member"); absent when no label applies or the lookup failed. Message level,
+       * never part of the hashed view.
+       */
+      requester?: string;
+      /**
+       * #11637 PR-3a: the credential vend row's `action_sha256`, present exactly when `toolName` is the vend name. The vend
+       * card sends it back unchanged as `shownActionSha256` on approve (echoed, never recomputed; CTO F15).
+       */
+      actionSha256?: string;
     }
-  // #4672 — a status change of an approval request (server→client). `outcome` is set only on the reply to the socket
-  // that sent `approval_decide`.
+  // #4672 — a status change of an approval request (server→client). `outcome` is set only for the viewer who sent the decision:
+  // by the chat hook from the HTTP answer (#14596), or by the server on the reply to a socket that sent `approval_decide`.
   | {
       type: "approval_status";
       approvalId: string;
@@ -513,6 +618,13 @@ export type WSMessage =
       outcome?: ApprovalDecideOutcomeWire;
       /** Set when the agent's in-session wait state changed (false once it stopped waiting). Absent = unchanged. */
       agentWaiting?: boolean;
+      /**
+       * Set by the chat hook only, never on the wire (the strict schema refuses it): the socket was down when the answer
+       * came, so the card must not say whether the agent stopped waiting (#14596).
+       */
+      agentWaitUnknown?: boolean;
+      /** Set by the chat hook only, like `agentWaitUnknown`: the answer says `expired`, and the row had been approved before (#14596). */
+      expiredAfterApproval?: boolean;
       /** True when the row stays approved but can never be used (its decider or requester lost their standing). Absent = unchanged. */
       unusable?: boolean;
     }
@@ -545,6 +657,15 @@ export type WSMessage =
       reason: ContextResetReason;
       conversationId: string;
     }
+  // #13891 (keyward B-3, CTO V7) — workspace storage STATE frame. Sent only after `session_started`/`session_resumed`
+  // for that conversation has gone out, on every session start and reattach (`null` included), and at session end
+  // (`backup_failed` on a failed save, `null` when a marker cleared). Live-only: no `seq`, never buffered, never in the
+  // `stream_event` fall-through, never resets a stream. Outside the ADR-025 family (re-sent, persists, no `reason`).
+  | {
+      type: "workspace_storage_notice";
+      variant: WorkspaceStorageNoticeVariant | null;
+      conversationId: string;
+    }
   | {
       type: "usage_update";
       conversationId: string;
@@ -566,6 +687,15 @@ export type WSMessage =
       // `?? 0` at every consumer. Tighten in a follow-up.
       cacheReadInputTokens?: number;
       cacheCreationInputTokens?: number;
+      /** Stage-2 PR C (W19/W20): additive OpenCode versioned usage provenance fields (legacy frames omit). */
+      usageSchemaVersion?: "opencode.usage.v1";
+      costProvenance?: "reported" | "estimated" | "unavailable";
+      tokensProvenance?: "reported" | "estimated" | "unavailable";
+      upstreamAttempts?: 1;
+      attemptId?: string;
+      reservationId?: string;
+      usageEventId?: string;
+      projectionSchemaVersion?: string;
       /** seq (#5273): server-stamped monotonic replay cursor; optional on the wire for rolling-deploy back-compat. ADR-059. */
       seq?: number;
     }
@@ -697,7 +827,7 @@ export interface User {
 }
 
 export type Provider =
-  | "anthropic" | "openai" | "bedrock" | "vertex"
+  | "anthropic" | "openai" | "openrouter" | "bedrock" | "vertex"
   | "cloudflare" | "stripe" | "plausible" | "hetzner"
   | "github" | "doppler" | "resend"
   | "x" | "linkedin" | "bluesky" | "buttondown";

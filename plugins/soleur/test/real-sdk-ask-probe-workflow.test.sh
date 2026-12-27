@@ -126,14 +126,20 @@ EXCLUDED|apps/web-platform/server/observability.ts|Sentry/pino mirror helper, no
 EXCLUDED|apps/web-platform/server/notifications.ts|notification payload types only
 EXCLUDED|apps/web-platform/server/review-gate.ts|the probe stubs abortableReviewGate, so a change to this file is not observable to the probe (covered by the unit tests and the weekly cron)
 EXCLUDED|apps/web-platform/server/sandbox.ts|workspace path containment helper for file tools, not the Bash lane
+EXCLUDED|apps/web-platform/server/plugin-path.ts|canonical plugin and provider-pack path resolution for read-only file tools, not the Bash lane (#14052)
+EXCLUDED|apps/web-platform/server/provider-path.ts|read-only provider-pack path containment helper for file tools, not the Bash lane (#14052)
+EXCLUDED|apps/web-platform/server/sandbox-network-access.ts|the SandboxNetworkAccess arm's pure deny decision (#12585), a separate canUseTool branch the destroy-ask probe never sends; pinned by its unit suite and the netns runtime suite
 EXCLUDED|apps/web-platform/server/support-directive.ts|support-persona skill allowlist, not in the probe wiring
 EXCLUDED|apps/web-platform/server/support-escalation.ts|support-persona denial helper, not in the probe wiring
 EXCLUDED|apps/web-platform/server/tool-path-checker.ts|file-tool path checks, not the Bash lane
+EXCLUDED|apps/web-platform/server/git-carrier-guard.ts|file-tool refusal of writes into .git paths (#9600), not the Bash lane; its own unit tests pin it
 EXCLUDED|apps/web-platform/server/tool-pattern-checker.ts|file-tool glob checks, not the Bash lane
 EXCLUDED|apps/web-platform/server/tool-tiers.ts|not a Bash-lane decider (assertAllowedToolsPreApprovalSafe blocks the Bash family independently); the sibling gated-tier probe dev-probe-approval-gate.ts is NOT scheduled anywhere (out of scope for #10111)
+EXCLUDED|apps/web-platform/server/approval/canonical.ts|input caps of the durable-approval slice, read only for its approval-required platform tools, not the Bash lane
 EXCLUDED|apps/web-platform/server/approval/gate-flow.ts|durable-approval slice (ADR-309), flag-gated, separate from the destroy-ask lane
 EXCLUDED|apps/web-platform/server/approval/gate-types.ts|type declarations of the durable-approval slice
 EXCLUDED|apps/web-platform/server/approval/tools.ts|tool list of the durable-approval slice
+EXCLUDED|apps/web-platform/server/approval/ops.ts|Sentry fault ops and log markers of the durable-approval slice, emitted after a verdict is reached; no permission decision
 EXCLUDED|apps/web-platform/server/safe-bash.ts|safe-Bash allowlist grammar; the probe's control cases exercise it, a regression reaches the weekly cron (CANDIDATE to widen: see the PR notes)
 EXCLUDED|apps/web-platform/server/permission-callback-bash-batch.ts|batch-grant cache container; the stale-grant case exercises it, a regression reaches the weekly cron (CANDIDATE to widen: see the PR notes)
 EXCLUDED|apps/web-platform/server/workspace-mode.ts|persona/mode resolution input; the probe pins its own fixtures, a regression reaches the weekly cron (CANDIDATE to widen: see the PR notes)

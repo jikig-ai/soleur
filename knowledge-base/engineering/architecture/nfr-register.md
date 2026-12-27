@@ -2,7 +2,7 @@
 
 Tracks NFRs across the Soleur platform with per-container and per-link applicability. Each NFR maps to specific C4 containers and relationships, with evidence of enforcement at each point.
 
-**Last updated:** 2026-03-27
+**Last updated:** 2026-12-02
 
 ## Status Legend
 
@@ -30,7 +30,7 @@ Source of truth: `knowledge-base/engineering/architecture/diagrams/c4-model.md` 
 | Skill Loader | Runtime (lifecycle shared with Agent Runtime) | `skillloader` | Plugin discovery for skills and agents |
 | Hook Engine | Runtime | `hooks` | PreToolUse syntactic guards |
 | Skills | Passive | `skills` | 102 workflow skills (Markdown SKILL.md) |
-| Agents | Passive | `agents` | 67 domain agents (Markdown definitions) |
+| Agents | Passive | `agents` | 68 domain agents (Markdown definitions) |
 | Knowledge Base | Passive | `kb` | Conventions, learnings, ADRs, specs (Markdown + YAML) |
 | Supabase PostgreSQL | Infrastructure | `supabase` | Users, BYOK-encrypted API keys, sessions |
 | Cloudflare Tunnel | Infrastructure | `tunnel` | Zero-trust inbound access (cloudflared) |
@@ -358,13 +358,14 @@ Source of truth: `knowledge-base/engineering/architecture/diagrams/c4-model.md` 
 
 ### NFR-034: Stable Dependency Versioning
 
-**Category:** Configuration & Delivery | **Scope:** Container | **System-Level Status:** Implemented
+**Category:** Configuration & Delivery | **Scope:** Container | **System-Level Status:** Partial
 
 | Container/Link | Status | Enforced By | Evidence |
 |----------------|--------|-------------|----------|
 | Dashboard | Implemented | package-lock.json | Lockfile committed; pinned dependency versions (ADR-191) |
 | API Routes | Implemented | package-lock.json | Shared lockfile with Dashboard |
 | Agent Runtime | Implemented | package-lock.json | Plugin lockfile committed |
+| Egress Injector (iron-proxy image) | Partial | `iron-proxy-image-pin.test.ts`, `iron-proxy-image-mirror.yml` | Image index pinned by digest in `apps/web-platform/infra/iron-proxy-image.provenance.md`; mirror into GHCR and zot owed by an operator-approved run; bus factor 1 accepted for dark adoption only (`knowledge-base/engineering/audits/2026-12-01-iron-proxy-dependency-review.md`, #11637) |
 
 ### NFR-035: Semantic Versioning
 
@@ -492,13 +493,17 @@ Source of truth: `knowledge-base/engineering/architecture/diagrams/c4-model.md` 
 
 ### NFR-026: Encryption In-Transit
 
-**Category:** Security | **Scope:** Link | **System-Level Status:** Partially Implemented (the Cloudflare edge to web-host origin link for `app.soleur.ai` is Not Implemented, #10479)
+**Category:** Security | **Scope:** Link | **System-Level Status:** Partially Implemented (the Web Host -> Owner Host row is Adopting; the Cloudflare edge to web-host origin link for `app.soleur.ai` is Implemented since 2026-11-07, #10479; the private-network Inngest `sdk_url` poll between the web hosts and the job scheduler is plain HTTP and has no row here, #10538)
+
+> **Amended 2026-12-03 (#12742, PR #13479):** the `sdk_url` poll is no longer private-network plain HTTP. Since the 2026-12-02 `inngest-host-replace` and the 2026-12-03T14:03Z archive of the stale private app rows, the dedicated host polls `https://app.soleur.ai/api/inngest`: public-CA TLS to the Cloudflare edge, then `strict` to the origin (the Cloudflare edge to web-host origin link above). Hop 1 is measured for Inngest v1.45.1 linux amd64 only. The authoritative row is `scripts/encryption-posture-ledger.json`, 'dedicated inngest host -> web-platform app sdk_url poll'.
+>
+> **Amended 2026-12-04 (#12742, PR #13544):** Inngest v1.53.0 linux amd64 has run on the dedicated host since the 2026-12-04T04:31Z `inngest-host-replace` and has served the leg since the 08:09:31Z `op=resume`; hop 1 was measured for it for the first time at 08:26:35Z to 08:29:57Z (#12742 comments 7406037537 and 7406150498, CLO ruling 7408001826). The measurement came after the replace, not before it, and the ledger row records that ordering. Hop 1 is now measured for v1.45.1 and v1.53.0, both linux amd64.
 
 | Container/Link | Status | Enforced By | Evidence |
 |----------------|--------|-------------|----------|
 | Founder -> Dashboard | Implemented | Cloudflare | TLS terminated at Cloudflare edge |
-| Cloudflare edge -> web-host origin (`app.soleur.ai`) | Not Implemented | — | Zone SSL mode for this host is `flexible` per the `set_config` rule in `apps/web-platform/infra/seo-config-rules.tf` (configuration read; live mode not measured); the container publishes plain `80:3000`/`3000:3000` and no 443 listener. Fix CLO-ruled (Origin CA + `strict` + handshake probe), target 2026-11-12, #10479 |
-| Dashboard -> API Routes | Implemented | HTTPS | **[Superseded 2026-10-29 (#10479): not HTTPS between Cloudflare and the origin; see the Cloudflare edge row above.]** Internal HTTPS via Next.js |
+| Cloudflare edge -> web-host origin (`app.soleur.ai`) | Implemented | Cloudflare `strict` + Origin CA certificate | Cloudflare reaches the origin over TLS in `strict` mode, verifying the Origin CA certificate served by the `443:3443` listener (`apps/web-platform/server/origin-tls.ts`, ADR-321): strict written 2026-11-07T23:43:43.865Z (Cloudflare ruleset v7 last_updated), first proven effective 2026-11-07T23:44:39Z (origin-tls-probe --require-tls, first poll); 23:41:54Z was the dispatch, not the start. Measured read-only 2026-11-13 06:50Z: zone SSL mode `strict`; `app.soleur.ai` `strict` through enabled strict Configuration Rules (last match wins) that override the adopted rule then described "Flexible SSL for web platform"; 0 page rules; a public-hostname probe 3/3 HTTP 200 with origin transport TLSv1.3. After the merge-apply of PR #12737 the adopted `set_config` rule in `apps/web-platform/infra/seo-config-rules.tf` (ref dcb85b75, described "Strict SSL for app.soleur.ai (ADR-321, #10479)") is itself `strict`. Not defended: Cloudflare terminates TLS and sees plaintext; port 80 stays open behind the Cloudflare IP allowlist; no Authenticated Origin Pulls. #10479 |
+| Dashboard -> API Routes | Implemented | HTTPS | **[Superseded 2026-10-29 (#10479): not HTTPS between Cloudflare and the origin; see the Cloudflare edge row above.]** **[Superseded 2026-11-13 (#10479): since 2026-11-07, TLS (Cloudflare `strict`) between Cloudflare and the origin; see the Cloudflare edge row above.]** Internal HTTPS via Next.js |
 | API Routes -> Agent Runtime | Implemented | WebSocket WSS | Encrypted WebSocket protocol |
 | API Routes -> Supabase | Implemented | TLS | Supabase requires TLS connections |
 | API Routes -> Stripe | Implemented | HTTPS | Stripe SDK enforces HTTPS |
@@ -622,6 +627,25 @@ Source of truth: `knowledge-base/engineering/architecture/diagrams/c4-model.md` 
 | Knowledge Base | Implemented | Markdown | AGENTS.md, constitution.md loaded every session |
 | Dashboard | Partial | — | No llms.txt or structured API documentation for LLM consumption |
 
+### NFR-048: Local Semantic Retrieval & Index Integrity
+
+**Category:** Data Quality | **Scope:** Container | **System-Level Status:** Implemented
+
+| Container/Link | Status | Enforced By | Evidence |
+|----------------|--------|-------------|----------|
+| Knowledge Base | Implemented | `paths.mjs` + `store.mjs` + `kb-semantic-guards.test.sh` | Derived-only `.soleur/cache/kb-semantic/index.sqlite` (`0700`/`0600`, `.soleur/.gitignore` verified, `PRAGMA secure_delete = ON`, SHA256 incremental refresh with `meta.write_gen` cache coherency, ADR-174 + `INDEX.md` parity, ADR-337) |
+| Agent Runtime | Implemented | `embedder.mjs` + `search.mjs` + `kb-semantic-cli.mjs` + `kb-semantic-recall.sh` + `hydrate-kb-semantic-deps.sh` + `kb-semantic.test.ts` + `kb-semantic-stage2.test.sh` | Stage 1 offline engine + bench gate proven (zero runtime egress, SHA256-pinned `Xenova/all-MiniLM-L6-v2`, `intraOpNumThreads <= 2`, `maxConcurrent = 1`, `learning-retrieval-metrics-2026-12-01.json`); Stage 2 (`#13310`, PR `#13344`) wired `kb-search --semantic`, `--deps-dir` standalone hydration, and passive phase-boundary recall hooks (`--no-embed-sync`, hosted `ENOENT` silence, fail-loud integrity) |
+| API Routes | Implemented (Dark-Launched behind kb-semantic-search) | `apps/web-platform/server/kb-semantic-service.ts` + `lib/kb-semantic/{paths,store,embedder,search}.mjs` + `lib/feature-flags/server.ts` + `Dockerfile` + `kb-semantic-mirror.test.ts` + `kb-semantic-service.test.ts` + `kb-semantic-oom-soak-13311.sh` | Stage 3 (`#13311`, PR `#13450`) dark-launched behind Flagsmith `"kb-semantic-search"` (default OFF): byte-identical 4-file mirror, build-time SHA256-verified weights under `/usr/local/share/soleur/models/`, non-blocking canary probe, `/api/kb/search` hybrid routing + `command_center`-only Concierge `kb_semantic_search`, unconditional Art. 17 prune + reap abort + SIGTERM dispose, debounced Sentry static-code warnings, multi-mount `disk-monitor.sh` + `web-2` twin, and 72h OOM soak follow-through |
+
+### NFR-049: Hosted OpenCode Sibling Broker, Credential Custody, Cap Ledger & Telemetry Isolation
+
+**Category:** Security | **Scope:** Container | **System-Level Status:** Implemented (Dark-Launched behind `FLAG_OPENCODE_OPENROUTER_BYOK=0` / `FLAG_OPENCODE_ENGINE=0`)
+
+| Container/Link | Status | Enforced By | Evidence |
+|----------------|--------|-------------|----------|
+| OpenCode Engine (sandbox) | Implemented (Dark-Launched) | `apps/web-platform/server/opencode-broker-{contract,client,sidecar,supervisor,plugin}.ts` + `server/opencode-inference-broker.ts` + `server/index.ts` + `Dockerfile` + `server/byok.ts` + `server/opencode-launcher.ts` + `test/opencode-broker-*.test.ts` | Stage-2 PR C (`#14404`, PR `#14403`, CTO T43/T44/T45): sibling `soleur-opencode-broker` (`UID/GID 1002:1002`), sole holder of `OPENCODE_BROKER_ENCRYPTION_KEY` (web container fails closed at boot if present), unconditional `"SBYK"` v1 envelope + canonical tuple AAD, binary UDS `0x01`–`0x08` single-attempt broker, single-level minimal-allowlist bwrap (`OPENCODE_DISABLE_MODELS_FETCH=1`), zero live OpenRouter calls (`$0.00` spend) |
+| Web Platform API & Supabase | Implemented (Dark-Launched) | `apps/web-platform/supabase/migrations/207..212_*.sql` + `server/opencode-{canonicalization,credential-lifecycle,residency-policy,cap-ledger,offboarding,ui-copy-projection,telemetry-outbox,telemetry-synthetic-writer}.ts` + `server/customer-authorization.ts` + `components/settings/opencode/*` + `scripts/opencode-telemetry-{deadman,quota-monitor}*.sh` | Topological migrations `207`–`212` (sole `api_key_versions` store with column-level non-ciphertext `service_role` SELECT, default `eu_eligible=false` residency, W42 hash-chained customer authorization grants/receipts, canonical binding provenance v2, micro-USD cap ledger with CFO variance SQL CHECKs, 4-layer offboarding + WORM events with 26-WORM parity, STABLE read-back RPCs, CLO Art. 17(3)(e) legal-hold pause + atomic advisory-locked `anonymise_opencode_all_with_legal_hold_guard` RPC), dark-gated `safe_lifecycle` API & 18-frame BYOK UI (`rolloutEnabled \|\| presence.hasAnyRows`), synchronous `fsync` JSONL outbox (`512 MiB` fail-closed `w17-outbox-v2`), and born-paused `workflow_dispatch`-only deadman/quota monitors |
+
 ---
 
 ## Summary
@@ -633,8 +657,8 @@ System-level statuses derived from per-container rollup using precedence: Not Im
 | Observability | 0 | 1 | 8 | 0 | 9 |
 | Resilience | 0 | 2 | 1 | 2 | 5 |
 | Testing | 1 | 0 | 3 | 1 | 5 |
-| Configuration & Delivery | 6 | 1 | 3 | 0 | 10 |
+| Configuration & Delivery | 5 | 2 | 3 | 0 | 10 |
 | Scaling & Recovery | 0 | 1 | 3 | 1 | 5 |
-| Security | 4 | 1 | 6 | 0 | 11 |
-| Data Quality | 0 | 3 | 0 | 0 | 3 |
-| **Total** | **11** | **9** | **24** | **4** | **48** |
+| Security | 5 | 1 | 6 | 0 | 12 |
+| Data Quality | 1 | 3 | 0 | 0 | 4 |
+| **Total** | **12** | **10** | **24** | **4** | **50** |

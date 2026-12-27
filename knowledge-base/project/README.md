@@ -160,6 +160,10 @@ Agents are organized by domain first, then by function. Each business domain has
 
 Knowledge artifacts follow a lifecycle: **create** during brainstorm/plan, **use** during work/review, **consolidate** into project docs during compound, and **archive** to `*/archive/` directories after the feature ships. The project documentation (constitution.md, component docs, README.md) serves as the single source of truth -- individual brainstorms, plans, and specs are working documents that get archived once their insights are distilled.
 
+### Merged Is Not Production-Enabled
+
+A merged engine adapter is not a production-enabled provider. Hosted OpenCode remains flag-off and synthetic-only until route-specific qualification and shared production gates pass. Stage-1 PR B adds the constrained atomic non-secret model-config writer (`opencode-model-config.ts`), deterministic network-free validation decoy (`opencode-broker-decoy.ts`), synthetic `opencode-openrouter-byok` `UNVERIFIED` route, legacy Claude injection exclusion (`LEGACY_EXCLUDED_SERVICE_ENV_VARS`), and pure-leaf `rolloutHidden` Connected Services UI guard (`CONNECTED_SERVICES_UI_PROVIDERS`, CTO T46). Reuse its route-configuration, sandbox/egress, settings, and route-decision audit interfaces rather than creating provider-specific custody or telemetry stacks; legacy env-shape tenant-credential leasing (`opencode-credential-provider.ts`) is custody/synthetic comparison evidence only, and production provider enablement uses broker-only validation and decryption over the reviewed `opencode.broker.v1` boundary. See [Web Platform](./components/web-platform.md) and [ADR-349](../engineering/architecture/decisions/ADR-349-opencode-vendor-neutral-sandbox-engine.md).
+
 ### Convention Over Configuration
 
 Paths follow predictable patterns:

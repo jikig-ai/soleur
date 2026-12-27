@@ -5,7 +5,7 @@
 # Usage: bash scripts/test-jaccard-duplicates.sh
 #
 # Creates temporary AGENTS.md and constitution.md with known rules,
-# runs rule-audit.sh in dry-run mode, and verifies output.
+# runs rule-audit.sh --dry-run, and verifies output.
 
 set -euo pipefail
 
@@ -82,7 +82,7 @@ EOF
 EOF
 
   local output
-  output=$(REPO_ROOT="$TEST_DIR" bash "$SCRIPT_DIR/rule-audit.sh" 2>&1) || true
+  output=$(REPO_ROOT="$TEST_DIR" bash "$SCRIPT_DIR/rule-audit.sh" --dry-run 2>&1) || true
 
   assert_contains "Output contains Suspected Duplicates section" \
     "$output" "Suspected Duplicates"
@@ -112,8 +112,12 @@ EOF
 EOF
 
   local output
-  output=$(REPO_ROOT="$TEST_DIR" bash "$SCRIPT_DIR/rule-audit.sh" 2>&1) || true
+  output=$(REPO_ROOT="$TEST_DIR" bash "$SCRIPT_DIR/rule-audit.sh" --dry-run 2>&1) || true
 
+  # The negative assertion below also passes on EMPTY output (a refusal, a crash), so first prove
+  # the dry run actually printed its report.
+  assert_contains "Dry run printed the audit report" \
+    "$output" "Rule Budget Report"
   # "linting" and "commit" are unrelated — should not appear as a pair
   assert_not_contains "Unrelated rules not flagged as duplicates" \
     "$output" "| 0."
@@ -141,7 +145,7 @@ EOF
 EOF
 
   local output
-  output=$(REPO_ROOT="$TEST_DIR" bash "$SCRIPT_DIR/rule-audit.sh" 2>&1) || true
+  output=$(REPO_ROOT="$TEST_DIR" bash "$SCRIPT_DIR/rule-audit.sh" --dry-run 2>&1) || true
 
   assert_contains "Colon-containing rule appears in duplicates" \
     "$output" "priority chain"

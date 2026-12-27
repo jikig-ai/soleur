@@ -234,7 +234,8 @@ function splitStages(dockerfile: string): Stage[] {
   return stages;
 }
 
-const NODE_DIGEST_FROM = /^node:[^@\s]+@sha256:[0-9a-f]{64}$/;
+// The node base comes from mirror.gcr.io, never bare Docker Hub (#14288). Rotation: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md
+const NODE_DIGEST_FROM = /^mirror\.gcr\.io\/library\/node:[^@\s]+@sha256:[0-9a-f]{64}$/;
 // Each `cli-tools` line must be EXACTLY one of these: an extra package, `|| true`, an `ENV NPM_CONFIG_*`,
 // a `COPY` or a backslash continuation would resolve (or change resolution) in a stage the PR-time
 // build runs but nothing else inspects. claude-code keeps lifecycle scripts (its postinstall places the
@@ -244,20 +245,48 @@ const LIKEC4_RUN = new RegExp(`^RUN ${LIKEC4_CMD}$`);
 // vitest rides the same install convention for the report-only canary isolation probe (#2640);
 // the pin-vs-lockfile parity is pinned separately by `dockerfile-vitest-version-pin.test.ts`.
 const VITEST_RUN = /^RUN npm install -g vitest@\d+\.\d+\.\d+ --before=\d{4}-\d{2}-\d{2} --ignore-scripts$/;
+// opencode rides a SHA256-verified GitHub release asset instead of an npm global install (no
+// exact-pinned npm tarball exists for its 2.x line); the version/sha pins are ARG lines whose
+// agreement with server/opencode-route-config.ts is pinned by opencode-binary-pin.test.ts.
+const OPENCODE_VERSION_ARG = /^ARG OPENCODE_VERSION=\d+\.\d+\.\d+$/;
+const OPENCODE_SHA256_ARG = /^ARG OPENCODE_SHA256=[0-9a-f]{64}$/;
+const OPENCODE_RUN = /^RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && curl -fsSL "https:\/\/github\.com\/anomalyco\/opencode\/releases\/download\/v\$\{OPENCODE_VERSION\}\/opencode-linux-x64\.tar\.gz" -o \/tmp\/opencode\.tar\.gz && echo "\$\{OPENCODE_SHA256\} {2}\/tmp\/opencode\.tar\.gz" \| sha256sum -c - && mkdir -p \/tmp\/opencode-extract && tar -xzf \/tmp\/opencode\.tar\.gz -C \/tmp\/opencode-extract && install -m 0755 \/tmp\/opencode-extract\/opencode \/usr\/local\/bin\/opencode && rm -rf \/tmp\/opencode\.tar\.gz \/tmp\/opencode-extract \/var\/lib\/apt\/lists\/\* && opencode --version \| grep -F "v\$\{OPENCODE_VERSION\}"$/;
 // `runner` inherits all three installs. The only other registry resolutions it may run are these exact lines; a line
 // naming a package manager (or NPM_CONFIG_*) that is not one of them is refused, because the spellings of a
 // global install are unbounded and an allowlist over logical lines is not.
 const PACKAGE_MANAGER = /\b(?:npm|npx|pnpm|yarn|bunx?|corepack)(?![a-z])/i;
 // The ADR-276 S2 (#9512) condition every gated ci.yml job carries; scripts/ci-push-dedupe.test.sh pins the same string against ci.yml.
 const PUSH_DEDUPE_IF = "${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name != 'push' || needs.push-dedupe.outputs.elide != 'true') }}";
-// ADR-276 S3 (#9728): the four heavy jobs (test-webplat and test-scripts carry the likec4 install) append the draft-light clause to
-// that condition; scripts/ci-draft-light.test.sh pins the same string against ci.yml. web-platform-build does NOT take it.
+// ADR-276 S3 (#9728): the five heavy jobs (test-webplat, test-webplat-mutations and test-scripts carry the likec4 install) append
+// the draft-light clause to that condition; scripts/ci-draft-light.test.sh pins the same string against ci.yml.
+// web-platform-build does NOT take it.
 const DRAFT_LIGHT_IF = PUSH_DEDUPE_IF.replace(" }}", " && needs.draft-light.outputs.light != 'true' }}");
-// ADR-276 S4 (#9729, PR B): test-webplat appends the PR-affected skip term to that condition, exactly. The term is inert while the
-// activation lock holds (`active` is never 'true'); scripts/ci-push-dedupe.test.sh and scripts/ci-draft-light.test.sh pin the same
-// string against ci.yml, so the install it gates cannot be made conditional by any other spelling.
-const PR_AFFECTED_WEBPLAT_IF = DRAFT_LIGHT_IF.replace(" }}", " && !(github.event_name == 'pull_request' && needs.pr-selection.outputs.active == 'true' && needs.pr-selection.outputs.head_sha != '' && needs.pr-selection.outputs.head_sha == github.event.pull_request.head.sha && contains(format(',{0},', needs.pr-selection.outputs.skip_legs), ',test-webplat,')) }}");
+// ADR-276 S4 (#9729, PR B) — RETIRED 2026-11-09 (the NO-GO ruling): the PR-affected skip term and its lever are
+// gone. test-webplat's `if:` is the draft-light condition plus the oracle-lane conjunct below. The retired term's
+// spelling is kept ONLY as a refusal fixture below — scripts/ci-push-dedupe.test.sh's zero-reference census pins
+// that no `needs.pr-selection` read can reappear anywhere in ci.yml.
+const RETIRED_PR_AFFECTED_WEBPLAT_IF = DRAFT_LIGHT_IF.replace(" }}", " && !(github.event_name == 'pull_request' && needs.pr-selection.outputs.active == 'true' && needs.pr-selection.outputs.head_sha != '' && needs.pr-selection.outputs.head_sha == github.event.pull_request.head.sha && contains(format(',{0},', needs.pr-selection.outputs.skip_legs), ',test-webplat,')) }}");
+// ADR-276 oracle-only lane (#12156, amendment): the six lane-gated legs append ONE more `!(…)` conjunct after every
+// earlier term — event disjunct covering pull_request AND merge_group, `active == 'true'`, head_sha non-empty, head
+// bound to either event's sha, and membership in `oracle-selection`'s `skip_legs` list — and add `oracle-selection`
+// to `needs:`. The term is inert while `CI_ORACLE_LANE` is unset and while `ORACLE_LANE_LOCKED=1` is set in the
+// job's environment (the dark-mode revert path — unwired today; the committed lock literal was removed by the
+// activation PR);
+// scripts/ci-push-dedupe.test.sh pins the same conjunct via or_term() against ci.yml, so the sanctioned
+// spelling lives in exactly one place per harness.
+const ORACLE_LANE_TERM = (leg: string): string =>
+  ` && !((github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.oracle-selection.outputs.active == 'true' && needs.oracle-selection.outputs.head_sha != '' && needs.oracle-selection.outputs.head_sha == (github.event.pull_request.head.sha || github.event.merge_group.head_sha) && contains(format(',{0},', needs.oracle-selection.outputs.skip_legs), ',${leg},'))`;
+const ORACLE_WEBPLAT_IF = DRAFT_LIGHT_IF.replace(" }}", `${ORACLE_LANE_TERM("test-webplat")} }}`);
+const ORACLE_SCRIPTS_IF = DRAFT_LIGHT_IF.replace(" }}", `${ORACLE_LANE_TERM("test-scripts")} }}`);
+const ORACLE_MUT_IF = DRAFT_LIGHT_IF.replace(" }}", `${ORACLE_LANE_TERM("test-webplat-mutations")} }}`);
+const ORACLE_BUILD_IF = PUSH_DEDUPE_IF.replace(" }}", `${ORACLE_LANE_TERM("web-platform-build")} }}`);
 const RUNNER_PM_ALLOWED = [/^RUN npm ci --omit=dev$/, /^RUN npx playwright@\S+ install --with-deps chromium$/];
+// PR-3b2 of #11637 (CTO R17): the injector bake adds two stages between `builder` and `cli-tools`: an empty
+// `egress-injector` placeholder (FROM scratch; the release and measure builds replace it with a named build context
+// holding only the fetched binary) and `egress-injector-verified` (the pinned node base, re-checking the sha256).
+// `runner` takes exactly one line from them. The bake's own content is pinned by the image-pin test under test/infra/.
+const STAGE_ORDER = "deps,builder,egress-injector,egress-injector-verified,cli-tools,runner";
+const RUNNER_INJECTOR_COPY = "COPY --from=egress-injector-verified --chown=0:0 --chmod=0755 /out/egress-injector /app/bin/egress-injector";
 
 function checkImageStructure(dockerfile: string, ci: string): string[] {
   const violations: string[] = [];
@@ -267,15 +296,23 @@ function checkImageStructure(dockerfile: string, ci: string): string[] {
   }
   const stages = splitStages(dockerfile);
   const names = stages.map((s) => s.name);
-  if (names.join(",") !== "deps,builder,cli-tools,runner") {
-    violations.push(`Dockerfile: expected stages deps,builder,cli-tools,runner in that order, found [${names.join(",")}]`);
+  if (names.join(",") !== STAGE_ORDER) {
+    violations.push(`Dockerfile: expected stages ${STAGE_ORDER} in that order, found [${names.join(",")}]`);
     return violations;
   }
-  const [, , cliTools, runner] = stages;
+  const [, , injector, verified, cliTools, runner] = stages;
+  if (injector.from !== "scratch" || injector.body.trim() !== "") {
+    violations.push(`Dockerfile: \`egress-injector\` must be an empty FROM scratch placeholder, found FROM ${injector.from}`);
+  }
+  if (verified.from !== stages[0].from) {
+    violations.push(`Dockerfile: \`egress-injector-verified\` must use the same pinned base as \`deps\`, found FROM ${verified.from}`);
+  }
   // `cli-tools` is built from the pinned base image, NOT from `builder`: the builder declares the
   // SENTRY_AUTH_TOKEN build ARGs, which a stage inheriting from it would carry.
   if (!NODE_DIGEST_FROM.test(cliTools.from)) {
-    violations.push(`Dockerfile: \`cli-tools\` must be FROM the pinned node base digest (never builder), found FROM ${cliTools.from}`);
+    violations.push(
+      `Dockerfile: \`cli-tools\` must be FROM the pinned node base digest (never builder), found FROM ${cliTools.from}. Expected: mirror.gcr.io/library/node:<tag>@sha256:<64hex>. Fix: make it a FROM of the mirror-pinned node base (the mirror.gcr.io/library/ prefix, a tag, and an @sha256 digest), the same reference as \`deps\`; do not loosen this test. Rotation: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md`,
+    );
   } else if (cliTools.from !== stages[0].from) {
     // runner inherits its node runtime from cli-tools, so a base bumped only in `deps` would ship unnoticed.
     violations.push(`Dockerfile: \`cli-tools\` must use the same pinned base as \`deps\`, found FROM ${cliTools.from} versus ${stages[0].from}`);
@@ -284,18 +321,20 @@ function checkImageStructure(dockerfile: string, ci: string): string[] {
   const claude = bodyLines.filter((l) => CLAUDE_RUN.test(l));
   const likec4 = bodyLines.filter((l) => LIKEC4_RUN.test(l));
   const vitest = bodyLines.filter((l) => VITEST_RUN.test(l));
+  const opencode = bodyLines.filter((l) => OPENCODE_RUN.test(l));
   for (const l of bodyLines) {
-    if (!CLAUDE_RUN.test(l) && !LIKEC4_RUN.test(l) && !VITEST_RUN.test(l)) violations.push(`Dockerfile: \`cli-tools\` may hold only the three pinned global installs, found: ${l}`);
+    if (!CLAUDE_RUN.test(l) && !LIKEC4_RUN.test(l) && !VITEST_RUN.test(l) && !OPENCODE_RUN.test(l) && !OPENCODE_VERSION_ARG.test(l) && !OPENCODE_SHA256_ARG.test(l)) violations.push(`Dockerfile: \`cli-tools\` may hold only the pinned global installs, found: ${l}`);
   }
   if (likec4.length !== 1) violations.push(`Dockerfile: \`cli-tools\` must hold exactly one likec4 install, found ${likec4.length}`);
   if (claude.length !== 1) violations.push(`Dockerfile: \`cli-tools\` must hold exactly one claude-code install, found ${claude.length}`);
   if (vitest.length !== 1) violations.push(`Dockerfile: \`cli-tools\` must hold exactly one vitest install, found ${vitest.length}`);
+  if (opencode.length !== 1) violations.push(`Dockerfile: \`cli-tools\` must hold exactly one opencode install, found ${opencode.length}`);
   for (const l of runner.body.split("\n").map((x) => x.trim()).filter(Boolean)) {
     if (PACKAGE_MANAGER.test(l) && !RUNNER_PM_ALLOWED.some((re) => re.test(l))) {
       violations.push(`Dockerfile: \`runner\` may use a package manager only in its two known lines (npm ci --omit=dev, the pinned playwright install), found: ${l}`);
     }
-    if (/^(?:COPY|ADD)\b.*--from=(?!builder(?:\s|$))/i.test(l)) {
-      violations.push(`Dockerfile: \`runner\` may COPY --from only the builder stage, found: ${l}`);
+    if (/^(?:COPY|ADD)\b.*--from=(?!builder(?:\s|$))/i.test(l) && l !== RUNNER_INJECTOR_COPY) {
+      violations.push(`Dockerfile: \`runner\` may COPY --from only the builder stage (plus the one exact injector line), found: ${l}`);
     }
   }
   // The stage-name check above fixes `runner` as the last stage, which is the release's default target.
@@ -313,15 +352,22 @@ function checkImageStructure(dockerfile: string, ci: string): string[] {
   }
   const job = doc?.jobs?.["web-platform-build"];
   // A job-level `continue-on-error` or `if` silences BOTH build steps while the step-level checks stay green.
-  // The one sanctioned exception (ADR-276 S2, #9512): `needs: [push-dedupe]` plus the exact condition below, which is true on
-  // every event except a push to main whose identical SHA already passed the full battery in the merge queue. Anything else
-  // (a different condition, a different `needs`) is still refused.
+  // The sanctioned pairs are exactly two: ADR-276 S2 (#9512) `needs: [push-dedupe]` plus the exact PUSH_DEDUPE_IF
+  // condition, and the ADR-276 oracle-lane pair (#12156) `needs: [push-dedupe, oracle-selection]` plus the exact
+  // ORACLE_BUILD_IF condition — the oracle conjunct reads needs.oracle-selection.outputs.*, so the `if:` is only
+  // valid WITH the extra need, and a need that skips its job unconditionally is itself a silent-skip. Anything
+  // else (a different condition, a different `needs`, a crossed pair) is still refused.
+  const needsJoin = Array.isArray(job?.needs) ? job.needs.join(",") : "";
+  const buildPairOk =
+    (needsJoin === "push-dedupe" && job?.if === PUSH_DEDUPE_IF) ||
+    (needsJoin === "push-dedupe,oracle-selection" && job?.if === ORACLE_BUILD_IF);
   for (const k of Object.keys(job ?? {})) {
     if (k === "continue-on-error") violations.push("ci.yml: web-platform-build must not set job-level continue-on-error (the cli-tools gate would go green on failure)");
     else if (k === "if") {
-      if (job?.if !== PUSH_DEDUPE_IF) violations.push("ci.yml: web-platform-build must not be conditional at job level");
+      if (!buildPairOk) violations.push("ci.yml: web-platform-build must not be conditional at job level");
     } else if (k === "needs") {
-      if (!(Array.isArray(job?.needs) && job.needs.length === 1 && job.needs[0] === "push-dedupe")) violations.push(`ci.yml: web-platform-build sets unexpected job key needs (only timeout-minutes, runs-on, steps, and the ADR-276 S2 pair needs: [push-dedupe] with its exact if:)`);
+      const needsShapeOk = needsJoin === "push-dedupe" || (needsJoin === "push-dedupe,oracle-selection" && job?.if === ORACLE_BUILD_IF);
+      if (!needsShapeOk) violations.push(`ci.yml: web-platform-build sets unexpected job key needs (only timeout-minutes, runs-on, steps, and the ADR-276 S2 pair needs: [push-dedupe] with its exact if:, or the ADR-276 oracle-lane pair needs: [push-dedupe, oracle-selection] with the exact oracle-lane if:)`);
     } else if (!["timeout-minutes", "runs-on", "steps"].includes(k)) violations.push(`ci.yml: web-platform-build sets unexpected job key ${k} (only timeout-minutes, runs-on, steps)`);
   }
   if (job && "runs-on" in job && !(typeof job["runs-on"] === "string" && /^ubuntu-/.test(job["runs-on"]))) {
@@ -365,10 +411,13 @@ function checkImageStructure(dockerfile: string, ci: string): string[] {
 // The install steps themselves: exactly one in each job that has a PATH or npx-cache consumer of likec4, and
 // none conditional or non-blocking. Parsed per job, so moving an install between jobs changes the answer
 // (a file-wide count would not), and an `if: false` step is not mistaken for an install.
-const CI_LIKEC4_JOBS = ["test-scripts", "test-webplat"];
+// test-webplat-mutations is on the list not because it renders or freshness-checks
+// C4 but because #12626 deliberately mirrors the webplat legs' likec4/bwrap preamble —
+// a preamble difference must never read as a battery defect.
+const CI_LIKEC4_JOBS = ["test-scripts", "test-webplat", "test-webplat-mutations"];
 // Post-#9410 the monitor is sharded into ci.yml's leg topology; its likec4
-// hosts are the same two legs that render or freshness-check C4.
-const MONITOR_LIKEC4_JOBS = ["test-scripts", "test-webplat"];
+// hosts are the same three legs (the two C4 consumers plus the mutations leg).
+const MONITOR_LIKEC4_JOBS = ["test-scripts", "test-webplat", "test-webplat-mutations"];
 function checkLikec4InstallJobs(src: string, name: string, expected: string[]): string[] {
   type S = { run?: unknown; if?: unknown; "continue-on-error"?: unknown };
   let doc: { jobs?: Record<string, { steps?: S[]; if?: unknown; "continue-on-error"?: unknown }> };
@@ -384,9 +433,27 @@ function checkLikec4InstallJobs(src: string, name: string, expected: string[]): 
       if (typeof s.run !== "string" || extractInstallLines(s.run).length === 0) continue;
       found.push(jobId);
       // A job-level `if` or `continue-on-error` skips or masks every step in it, install included.
-      // Exception: the ADR-276 S2 (#9512) condition, exact, which is true on every event except an elided push to main.
-      if (("if" in job && job.if !== PUSH_DEDUPE_IF && job.if !== DRAFT_LIGHT_IF && !(jobId === "test-webplat" && job.if === PR_AFFECTED_WEBPLAT_IF)) || "continue-on-error" in job) violations.push(`${name}: job ${jobId} carries the likec4 install and must not be conditional or non-blocking at job level`);
-      if ("if" in s || "continue-on-error" in s) violations.push(`${name}: the likec4 install step in ${jobId} must not be conditional or non-blocking`);
+      // Exceptions, exact strings only: the ADR-276 S2 (#9512) condition and its S3 draft-light append (any job),
+      // and the ADR-276 oracle-lane conjunct (#12156) on the three likec4-hosting legs it is spelled for —
+      // ORACLE_WEBPLAT_IF on test-webplat, ORACLE_SCRIPTS_IF on test-scripts, ORACLE_MUT_IF on
+      // test-webplat-mutations. An oracle-shaped condition on any other job is still refused; the retired
+      // S4 PR-affected term is refused like any other conditional.
+      if (
+        ("if" in job &&
+          job.if !== PUSH_DEDUPE_IF &&
+          job.if !== DRAFT_LIGHT_IF &&
+          !(jobId === "test-webplat" && job.if === ORACLE_WEBPLAT_IF) &&
+          !(jobId === "test-scripts" && job.if === ORACLE_SCRIPTS_IF) &&
+          !(jobId === "test-webplat-mutations" && job.if === ORACLE_MUT_IF)) ||
+        "continue-on-error" in job
+      )
+        violations.push(`${name}: job ${jobId} carries the likec4 install and must not be conditional or non-blocking at job level`);
+      const mutationApplicabilityIf = "steps.detect.outputs.run_battery != 'false'";
+      if (
+        ("if" in s && !(jobId === "test-webplat-mutations" && s.if === mutationApplicabilityIf)) ||
+        "continue-on-error" in s
+      )
+        violations.push(`${name}: the likec4 install step in ${jobId} must not be conditional or non-blocking`);
     }
   }
   if ([...found].sort().join(",") !== [...expected].sort().join(",")) {
@@ -568,7 +635,8 @@ describe("release image structure: the cli-tools stage stands in for the runner'
   });
 });
 
-const DIGEST = `node:22-slim@sha256:${"a".repeat(64)}`;
+const DIGEST = `mirror.gcr.io/library/node:22-slim@sha256:${"a".repeat(64)}`;
+const BARE = `node:22-slim@sha256:${"a".repeat(64)}`;
 
 describe("checkLikec4Pins self-test (string-fed mutations)", () => {
   const NOW = new Date("2026-10-05T00:00:00Z");
@@ -819,6 +887,7 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
   const ACTION = `docker/build-push-action@${"a".repeat(40)}`;
   const LIKEC4_LINE = "RUN npm install -g likec4@1.50.0 --before=2026-09-28 --ignore-scripts";
   const VITEST_LINE = "RUN npm install -g vitest@4.1.11 --before=2026-08-19 --ignore-scripts";
+  const OPENCODE_LINES = `ARG OPENCODE_VERSION=2.5.1\nARG OPENCODE_SHA256=${"a".repeat(64)}\nRUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && curl -fsSL "https://github.com/anomalyco/opencode/releases/download/v\${OPENCODE_VERSION}/opencode-linux-x64.tar.gz" -o /tmp/opencode.tar.gz && echo "\${OPENCODE_SHA256}  /tmp/opencode.tar.gz" | sha256sum -c - && mkdir -p /tmp/opencode-extract && tar -xzf /tmp/opencode.tar.gz -C /tmp/opencode-extract && install -m 0755 /tmp/opencode-extract/opencode /usr/local/bin/opencode && rm -rf /tmp/opencode.tar.gz /tmp/opencode-extract /var/lib/apt/lists/* && opencode --version | grep -F "v\${OPENCODE_VERSION}"`;
   const LIKEC4_AND_CLAUDE = `RUN npm install -g @anthropic-ai/claude-code@2.1.284\n${LIKEC4_LINE}`;
   const dockerfile = (o: { cliFrom?: string; runnerFrom?: string; cliBody?: string; runnerBody?: string; tail?: string } = {}): string =>
     [
@@ -827,8 +896,11 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
       "FROM deps AS builder",
       "ARG SENTRY_AUTH_TOKEN",
       "RUN npm run build",
+      "FROM scratch AS egress-injector",
+      `FROM ${DIGEST} AS egress-injector-verified`,
+      "COPY --from=egress-injector /bin-in /out/egress-injector",
       `FROM ${o.cliFrom ?? DIGEST} AS cli-tools`,
-      o.cliBody ?? `${LIKEC4_AND_CLAUDE}\n${VITEST_LINE}`,
+      o.cliBody ?? `${LIKEC4_AND_CLAUDE}\n${VITEST_LINE}\n${OPENCODE_LINES}`,
       `FROM ${o.runnerFrom ?? "cli-tools"} AS runner`,
       "RUN apt-get update",
       o.runnerBody ?? "",
@@ -867,8 +939,15 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
   });
 
   it("the stage slicer examines four stages; a missing or reordered one is refused", () => {
-    expect(splitStages(dockerfile()).map((s) => s.name)).toEqual(["deps", "builder", "cli-tools", "runner"]);
-    expect(run(dockerfile().replace("AS cli-tools", "AS tools"))).toMatch(/expected stages deps,builder,cli-tools,runner/);
+    expect(splitStages(dockerfile()).map((s) => s.name)).toEqual(["deps", "builder", "egress-injector", "egress-injector-verified", "cli-tools", "runner"]);
+    expect(run(dockerfile().replace("AS cli-tools", "AS tools"))).toMatch(/expected stages deps,builder,egress-injector,egress-injector-verified,cli-tools,runner/);
+    // PR-3b2 bake rows: the placeholder must stay empty FROM scratch (no registry fallback), the verify stage on the
+    // deps base, and runner may take only the one exact injector line.
+    expect(run(dockerfile().replace("FROM scratch AS egress-injector", `FROM ${DIGEST} AS egress-injector`))).toMatch(/empty FROM scratch placeholder/);
+    expect(run(dockerfile().replace(`FROM ${DIGEST} AS egress-injector-verified`, "FROM builder AS egress-injector-verified"))).toMatch(/`egress-injector-verified` must use the same pinned base/);
+    expect(run(dockerfile({ runnerBody: "COPY --from=egress-injector-verified --chown=0:0 --chmod=0755 /out/egress-injector /app/bin/egress-injector" }))).toBe("");
+    expect(run(dockerfile({ runnerBody: "COPY --from=egress-injector / /opt/iron" }))).toMatch(/COPY --from only the builder stage/);
+    expect(run(dockerfile({ runnerBody: "COPY --from=egress-injector-verified /out/egress-injector /usr/local/bin/egress-injector" }))).toMatch(/COPY --from only the builder stage/);
   });
 
   it("image row 1: the likec4 install moved into runner is refused", () => {
@@ -884,6 +963,12 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
   it("image row 2: runner not FROM cli-tools, or not the last stage, is refused", () => {
     expect(run(dockerfile({ runnerFrom: DIGEST }))).toMatch(/`runner` must be FROM cli-tools/);
     expect(run(dockerfile({ tail: `FROM ${DIGEST} AS extra` }))).toMatch(/expected stages/);
+  });
+
+  it("image row 3b: every stage on the bare Docker Hub node base is refused (#14288)", () => {
+    const bare = dockerfile().split(DIGEST).join(BARE);
+    expect(bare).not.toBe(dockerfile());
+    expect(run(bare)).toMatch(/`cli-tools` must be FROM the pinned node base digest/);
   });
 
   it("image row 3: cli-tools FROM builder (inheriting its build ARGs) is refused", () => {
@@ -909,7 +994,7 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
       "RUN npm i -g @anthropic-ai/claude-code@2.1.284 --foo",
     ];
     for (const e of extras) {
-      expect(run(dockerfile({ cliBody: `${LIKEC4_AND_CLAUDE}\n${e}` })), e).toMatch(/may hold only the three pinned global installs/);
+      expect(run(dockerfile({ cliBody: `${LIKEC4_AND_CLAUDE}\n${e}` })), e).toMatch(/may hold only the pinned global installs/);
     }
     // The likec4 line without its flags is not "the pinned install".
     expect(run(dockerfile({ cliBody: "RUN npm install -g @anthropic-ai/claude-code@2.1.284\nRUN npm install -g likec4@1.50.0 --before=2026-09-28" }))).toMatch(/exactly one likec4 install, found 0/);
@@ -945,7 +1030,7 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
 
   it("image row 7: COPY --from anything but the builder stage, a different base digest, and a parser directive are refused", () => {
     expect(run(dockerfile({ runnerBody: "COPY --from=ghcr.io/x/tools:latest /usr/local/lib/node_modules /n" }))).toMatch(/COPY --from only the builder stage/);
-    expect(run(dockerfile({ cliFrom: `node:22-slim@sha256:${"b".repeat(64)}` }))).toMatch(/same pinned base as `deps`/);
+    expect(run(dockerfile({ cliFrom: `mirror.gcr.io/library/node:22-slim@sha256:${"b".repeat(64)}` }))).toMatch(/same pinned base as `deps`/);
     expect(run(`# syntax=docker/dockerfile:1\n${dockerfile()}`)).toMatch(/parser directive/);
   });
 
@@ -957,7 +1042,7 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
 
   it("a backslash-continued install is read as the one logical line the builder runs", () => {
     const split = "RUN npm install -g @anthropic-ai/claude-code@2.1.284\nRUN npm install -g likec4@1.50.0 \\\n  --before=2026-09-28 --ignore-scripts";
-    expect(run(dockerfile({ cliBody: `${split}\n${VITEST_LINE}` }))).toBe("");
+    expect(run(dockerfile({ cliBody: `${split}\n${VITEST_LINE}\n${OPENCODE_LINES}` }))).toBe("");
   });
 
   it("ci row 1: no-cache dropped, push/load not false, or the step absent is refused", () => {
@@ -994,6 +1079,13 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
     expect(run(dockerfile(), stepYaml("", "", "", `needs: [push-dedupe]\n    if: ${PUSH_DEDUPE_IF}`))).toBe("");
     expect(run(dockerfile(), stepYaml("", "", "", `needs: [push-dedupe]\n    if: ${PUSH_DEDUPE_IF.replace("!cancelled()", "success()")}`))).toMatch(/not be conditional at job level/);
     expect(run(dockerfile(), stepYaml("", "", "", `needs: [push-dedupe, other]\n    if: ${PUSH_DEDUPE_IF}`))).toMatch(/unexpected job key needs/);
+    // The ADR-276 oracle-lane pair (#12156) is the second sanctioned shape; crossed pairs and near-misses stay refused.
+    expect(run(dockerfile(), stepYaml("", "", "", `needs: [push-dedupe, oracle-selection]\n    if: ${ORACLE_BUILD_IF}`))).toBe("");
+    expect(run(dockerfile(), stepYaml("", "", "", `needs: [push-dedupe, oracle-selection]\n    if: ${PUSH_DEDUPE_IF}`))).toMatch(/unexpected job key needs/);
+    expect(run(dockerfile(), stepYaml("", "", "", `needs: [push-dedupe]\n    if: ${ORACLE_BUILD_IF}`))).toMatch(/not be conditional at job level/);
+    expect(run(dockerfile(), stepYaml("", "", "", `needs: [oracle-selection, push-dedupe]\n    if: ${ORACLE_BUILD_IF}`))).toMatch(/not be conditional at job level/);
+    expect(run(dockerfile(), stepYaml("", "", "", `needs: [push-dedupe, oracle-selection]`))).toMatch(/unexpected job key needs/);
+    expect(run(dockerfile(), stepYaml("", "", "", `needs: [push-dedupe, oracle-selection]\n    if: ${ORACLE_BUILD_IF.replace(",web-platform-build,", ",test-bun,")}`))).toMatch(/not be conditional at job level/);
   });
 
   it("ci row 7: an action ref that is not a full commit SHA, and any other job-level key, are refused", () => {
@@ -1020,17 +1112,18 @@ describe("checkLikec4InstallJobs self-test (string-fed mutations)", () => {
   const install = (extra = ""): string =>
     `      - name: Install likec4\n${extra ? `        ${extra}\n` : ""}        run: |\n          npm install -g likec4@1.50.0 --before=2026-09-28 --ignore-scripts\n`;
   const other = "      - run: echo hi\n";
-  const ci = (o: { webplat?: string; scripts?: string; heavy?: string } = {}): string =>
-    ["jobs:", job("test-webplat", o.webplat ?? install()), job("test-scripts", o.scripts ?? install()), job("test-scripts-heavy", o.heavy ?? other)].join("\n");
+  const ci = (o: { webplat?: string; mut?: string; scripts?: string; heavy?: string } = {}): string =>
+    ["jobs:", job("test-webplat", o.webplat ?? install()), job("test-webplat-mutations", o.mut ?? install()), job("test-scripts", o.scripts ?? install()), job("test-scripts-heavy", o.heavy ?? other)].join("\n");
 
-  it("control: one unconditional install in each of the two jobs is clean", () => {
+  it("control: one unconditional install in each of the three jobs is clean", () => {
     expect(checkCiLikec4Jobs(ci())).toEqual([]);
   });
 
   it("an install re-added to the heavy job, or removed from a light one, or moved, is refused", () => {
-    expect(checkCiLikec4Jobs(ci({ heavy: install() })).join("\n")).toMatch(/found \[test-scripts,test-scripts-heavy,test-webplat\]/);
-    expect(checkCiLikec4Jobs(ci({ scripts: other })).join("\n")).toMatch(/found \[test-webplat\]/);
-    expect(checkCiLikec4Jobs(ci({ scripts: other, heavy: install() })).join("\n")).toMatch(/found \[test-scripts-heavy,test-webplat\]/);
+    expect(checkCiLikec4Jobs(ci({ heavy: install() })).join("\n")).toMatch(/found \[test-scripts,test-scripts-heavy,test-webplat,test-webplat-mutations\]/);
+    expect(checkCiLikec4Jobs(ci({ scripts: other })).join("\n")).toMatch(/found \[test-webplat,test-webplat-mutations\]/);
+    expect(checkCiLikec4Jobs(ci({ scripts: other, heavy: install() })).join("\n")).toMatch(/found \[test-scripts-heavy,test-webplat,test-webplat-mutations\]/);
+    expect(checkCiLikec4Jobs(ci({ mut: other })).join("\n")).toMatch(/found \[test-scripts,test-webplat\]/);
   });
 
   it("an install step made conditional or non-blocking is not an install", () => {
@@ -1049,14 +1142,27 @@ describe("checkLikec4InstallJobs self-test (string-fed mutations)", () => {
     expect(checkCiLikec4Jobs(withJobKey("continue-on-error: true")).join("\n")).toMatch(/job test-scripts carries/);
   });
 
-  it("the exact PR-affected condition is sanctioned on test-webplat only; a near-miss or another job is refused (ADR-276 S4)", () => {
+  it("the retired PR-affected condition is refused even on test-webplat (ADR-276 S4 retirement)", () => {
     const onWebplat = (cond: string): string => ci().replace("  test-webplat:\n", `  test-webplat:\n    if: ${cond}\n`);
     const onScripts = (cond: string): string => ci().replace("  test-scripts:\n", `  test-scripts:\n    if: ${cond}\n`);
-    expect(checkCiLikec4Jobs(onWebplat(PR_AFFECTED_WEBPLAT_IF)).join("\n")).toBe("");
-    expect(checkCiLikec4Jobs(onScripts(PR_AFFECTED_WEBPLAT_IF)).join("\n")).toMatch(/job test-scripts carries the likec4 install and must not be conditional/);
-    expect(checkCiLikec4Jobs(onWebplat(PR_AFFECTED_WEBPLAT_IF.replace(",test-webplat,", ",test-bun,"))).join("\n")).toMatch(/job test-webplat carries the likec4 install and must not be conditional/);
-    expect(checkCiLikec4Jobs(onWebplat(PR_AFFECTED_WEBPLAT_IF.replace("== 'true'", "!= 'false'"))).join("\n")).toMatch(/job test-webplat carries the likec4 install and must not be conditional/);
-    expect(checkCiLikec4Jobs(onWebplat(PR_AFFECTED_WEBPLAT_IF.replace("!cancelled()", "success()"))).join("\n")).toMatch(/job test-webplat carries the likec4 install and must not be conditional/);
+    expect(checkCiLikec4Jobs(onWebplat(RETIRED_PR_AFFECTED_WEBPLAT_IF)).join("\n")).toMatch(/job test-webplat carries the likec4 install and must not be conditional/);
+    expect(checkCiLikec4Jobs(onScripts(RETIRED_PR_AFFECTED_WEBPLAT_IF)).join("\n")).toMatch(/job test-scripts carries the likec4 install and must not be conditional/);
+  });
+
+  it("the exact oracle-lane conjunct is sanctioned on its own leg only; a near-miss or another job is refused (ADR-276 #12156)", () => {
+    const onWebplat = (cond: string): string => ci().replace("  test-webplat:\n", `  test-webplat:\n    if: ${cond}\n`);
+    const onMut = (cond: string): string => ci().replace("  test-webplat-mutations:\n", `  test-webplat-mutations:\n    if: ${cond}\n`);
+    const onScripts = (cond: string): string => ci().replace("  test-scripts:\n", `  test-scripts:\n    if: ${cond}\n`);
+    expect(checkCiLikec4Jobs(onWebplat(ORACLE_WEBPLAT_IF)).join("\n")).toBe("");
+    expect(checkCiLikec4Jobs(onScripts(ORACLE_SCRIPTS_IF)).join("\n")).toBe("");
+    expect(checkCiLikec4Jobs(onMut(ORACLE_MUT_IF)).join("\n")).toBe("");
+    expect(checkCiLikec4Jobs(onWebplat(ORACLE_SCRIPTS_IF)).join("\n")).toMatch(/job test-webplat carries the likec4 install and must not be conditional/);
+    expect(checkCiLikec4Jobs(onScripts(ORACLE_WEBPLAT_IF)).join("\n")).toMatch(/job test-scripts carries the likec4 install and must not be conditional/);
+    expect(checkCiLikec4Jobs(onMut(ORACLE_WEBPLAT_IF)).join("\n")).toMatch(/job test-webplat-mutations carries the likec4 install and must not be conditional/);
+    expect(checkCiLikec4Jobs(onWebplat(ORACLE_MUT_IF)).join("\n")).toMatch(/job test-webplat carries the likec4 install and must not be conditional/);
+    expect(checkCiLikec4Jobs(onWebplat(ORACLE_WEBPLAT_IF.replace(",test-webplat,", ",test-bun,"))).join("\n")).toMatch(/job test-webplat carries the likec4 install and must not be conditional/);
+    expect(checkCiLikec4Jobs(onScripts(ORACLE_SCRIPTS_IF.replace("active == 'true'", "active != 'false'"))).join("\n")).toMatch(/job test-scripts carries the likec4 install and must not be conditional/);
+    expect(checkCiLikec4Jobs(onScripts(ORACLE_SCRIPTS_IF.replace("!cancelled()", "success()"))).join("\n")).toMatch(/job test-scripts carries the likec4 install and must not be conditional/);
   });
 
   it("a command that merely quotes the install in a comment is not a site", () => {
@@ -1069,8 +1175,8 @@ describe("checkLikec4InstallJobs self-test (string-fed mutations)", () => {
 
   it("a continuation-split install in the wrong job is still an install; the monitor is checked the same way", () => {
     const split = "      - name: i\n        run: |\n          npm install -g likec4@1.50.0 \\\n            --before=2026-09-28 --ignore-scripts\n";
-    expect(checkCiLikec4Jobs(ci({ heavy: split })).join("\n")).toMatch(/found \[test-scripts,test-scripts-heavy,test-webplat\]/);
-    const mon = (extra = ""): string => `jobs:\n  test-scripts:\n    steps:\n      - name: i\n${extra ? `        ${extra}\n` : ""}        run: npm install -g likec4@1.50.0 --before=2026-09-28 --ignore-scripts\n  test-webplat:\n    steps:\n      - run: npm install -g likec4@1.50.0 --before=2026-09-28 --ignore-scripts\n`;
+    expect(checkCiLikec4Jobs(ci({ heavy: split })).join("\n")).toMatch(/found \[test-scripts,test-scripts-heavy,test-webplat,test-webplat-mutations\]/);
+    const mon = (extra = ""): string => `jobs:\n  test-scripts:\n    steps:\n      - name: i\n${extra ? `        ${extra}\n` : ""}        run: npm install -g likec4@1.50.0 --before=2026-09-28 --ignore-scripts\n  test-webplat:\n    steps:\n      - run: npm install -g likec4@1.50.0 --before=2026-09-28 --ignore-scripts\n  test-webplat-mutations:\n    steps:\n      - run: npm install -g likec4@1.50.0 --before=2026-09-28 --ignore-scripts\n`;
     expect(checkLikec4InstallJobs(mon(), "main-health-monitor.yml", MONITOR_LIKEC4_JOBS)).toEqual([]);
     expect(checkLikec4InstallJobs(mon("if: false"), "main-health-monitor.yml", MONITOR_LIKEC4_JOBS).join("\n")).toMatch(/main-health-monitor\.yml: the likec4 install step in test-scripts must not be conditional/);
     expect(checkLikec4InstallJobs("jobs:\n  test-scripts:\n    steps: []\n", "main-health-monitor.yml", MONITOR_LIKEC4_JOBS).join("\n")).toMatch(/found \[\]/);

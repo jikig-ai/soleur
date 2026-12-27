@@ -72,7 +72,7 @@ readonly NOW_MS=1781784000000        # 2026-06-17T12:00:00Z
 readonly FUTURE_MS=1781870400000     # 2026-06-18T12:00:00Z
 readonly PAST_MS=1780358400000       # 2026-06-01T12:00:00Z
 
-# Build a v1.45.1-shaped eventsV2 page. Args: <hasNextPage> <endCursor> <edges-json>
+# Build a v1.53.0-shaped eventsV2 page. Args: <hasNextPage> <endCursor> <edges-json>
 make_page() {
   local has_next="$1" end_cursor="$2" edges="$3"
   jq -nc --argjson hn "$has_next" --arg ec "$end_cursor" --argjson edges "$edges" \
@@ -97,7 +97,7 @@ make_edge() {
 
 # Build a /v0/gql `functions` query response (#5517). The captured real shape is
 # {"data":{"functions":[{id,name,slug,triggers}]}} — GET /v1/functions is a 404 in
-# inngest v1.45.1, so the projection reads the GraphQL envelope, not a bare array.
+# inngest v1.53.0, so the projection reads the GraphQL envelope, not a bare array.
 make_functions() {  # $1 = JSON array of names
   jq -nc --argjson names "$1" '{data:{functions:[ $names[] | {id:., name:., slug:., triggers:[]} ]}}'
 }
@@ -259,7 +259,7 @@ test_functions_fetch_failure_is_loud() {
 
 # --- Test 10 (#5517): functions projected from the captured /v0/gql functions shape ---
 # The real shape is {"data":{"functions":[{id,name,slug,...}]}} (GET /v1/functions is a
-# 404 in inngest v1.45.1). The projection MUST read .data.functions, and a BARE array (the old
+# 404 in inngest v1.53.0). The projection MUST read .data.functions, and a BARE array (the old
 # wrong assumption) must trip the guard rather than be silently accepted.
 test_functions_from_gql_shape() {
   local d; d=$(mktemp -d); local ff; ff=$(mktemp); trap 'rm -rf "$d" "$ff"' RETURN
@@ -561,7 +561,8 @@ extract_fn_body() {  # $1=file $2=fn-name — the fn's body, brace-delimited at 
 }
 host_id_tokens_missing() {  # $1=file — "" when every load-bearing token is present
   local f="$1" tok body missing=""
-  local tokens=(SOLEUR_HOST_ID_OVERRIDE SOLEUR_HOST_ID_METADATA_URL 'hetzner-%s' 'machine-%s')
+  # The curl flags keep the link-local metadata read off any proxy and any ~/.curlrc (#12910 round 2).
+  local tokens=(SOLEUR_HOST_ID_OVERRIDE SOLEUR_HOST_ID_METADATA_URL 'hetzner-%s' 'machine-%s' "curl --disable --noproxy '*' -sf --max-time 3")
   body=$(extract_fn_body "$f" resolve_host_id)
   [[ -n "$body" ]] || { printf '%s' "$(basename "$f"):resolve_host_id-not-found"; return; }
   for tok in "${tokens[@]}"; do

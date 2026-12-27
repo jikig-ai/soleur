@@ -65,12 +65,19 @@ export const STRUCTURAL_EXCLUSION_PREFIXES: readonly string[] = [
 // would fabricate the #8181 binding result on exactly the re-vendor diffs
 // the gate exists to protect. See the two-arm note in
 // scripts/required-checks.txt.
+//
+// #12089 — `enforce` is gone as a context (folded into the `quality-guards`
+// umbrella member steps). The three umbrella names (`guards-ruleset`,
+// `quality-guards`, `secret-guards`) are DELIBERATELY ABSENT too: each
+// umbrella is earned by real CI under the App-token push (#8166) — posting a
+// fabricated green umbrella would claim member verdicts no member ran.
+// Whether a synthetic MAY stand in for an umbrella needs a per-cron ADR-139
+// reachability re-derivation before any name is added here.
 export const SYNTHETIC_CHECK_NAMES = [
   "test",
   "dependency-review",
   "e2e",
   "skill-security-scan PR gate",
-  "enforce",
   "cla-check",
   "cla-evidence",
 ] as const;
@@ -284,12 +291,17 @@ export function parsePorcelainZ(raw: string): StatusEntry[] {
   return entries;
 }
 
+/** `ci/<cronName minus cron->-` — single-sourced prefix for both branch creation and open-PR dedup. */
+export function deriveBranchPrefix(cronName: string): string {
+  const prefix = cronName.replace(/^cron-/, "");
+  return `ci/${prefix}-`;
+}
+
 /** `ci/<cronName minus cron->-<YYYY-MM-DD-HHMMSS>` — refname-safe (no `:`/`.`). */
 export function deriveBranchName(cronName: string, runStartedAt: string): string {
-  const prefix = cronName.replace(/^cron-/, "");
   // "2026-06-10T11:00:03.123Z" → "2026-06-10-110003"
   const ts = runStartedAt.slice(0, 19).replace("T", "-").replace(/:/g, "");
-  return `ci/${prefix}-${ts}`;
+  return `${deriveBranchPrefix(cronName)}${ts}`;
 }
 
 /**

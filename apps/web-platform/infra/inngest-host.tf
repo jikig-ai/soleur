@@ -1,7 +1,7 @@
 # #6178 (ADR-100) — the dedicated single-host Inngest singleton control plane.
 #
 # One dedicated Hetzner host running the self-hosted OSS Inngest server
-# (inngest v1.45.1, `inngest start`) as a systemd unit with host-local Redis (AOF
+# (inngest v1.53.0, `inngest start`) as a systemd unit with host-local Redis (AOF
 # on a block volume) + a Postgres backend, on the existing
 # private network (network.tf) at 10.0.1.40. EXTRACTED from the co-located web
 # host so exactly-one-instance is enforced by TOPOLOGY, not a runtime role-guard:
@@ -59,9 +59,9 @@ locals {
   # for the nft `ip saddr { ... }` set rendered into inngest-nftables.sh.
   #
   # TWO-HOST (#6608/#6459): web-2 (10.0.1.11) RE-ADDED 2026-07-24 as a fresh cattle out-of-band
-  # standby (ADR-143) — a different host from the retired fsn1 .11 (#6538). This literal is
-  # DRIFT-GUARDED against var.web_hosts by inngest-host.test.sh §6b (the allowlist IP set must
-  # byte-equal the var.web_hosts private_ip set), so a roster change red-lines CI until this follows.
+  # standby (ADR-143) — a different host from the retired fsn1 .11 (#6538). DERIVED from var.web_hosts
+  # (#9421 Part 2a), map-key order, so it renders the same string as the literal it replaced and a roster
+  # change follows automatically; web-hosts-generic.test.sh pins every workflow copy to it.
   #
   # AC6 / SEQUENCING (ADR-143 3.3 / #6608): this config change is SAFE on the merge-apply — the
   # default push apply of apply-web-platform-infra.yml is an explicit `-target=` allow-list that does
@@ -69,7 +69,7 @@ locals {
   # ForceNew) does NOT replace the prod Inngest host at merge. The nftables allowlist reaches the
   # RUNNING inngest host only via the separate `inngest-host-replace` dispatch (#6608 maintenance
   # window), which must land BEFORE the Phase-4 web-2 soak so the soak validates a fully-integrated host.
-  web_host_private_ips = "10.0.1.10,10.0.1.11"
+  web_host_private_ips = join(",", [for k in sort(keys(var.web_hosts)) : var.web_hosts[k].private_ip])
 
   # Arch DERIVED from var.inngest_server_type (mirrors zot-registry.tf local.registry_arch):
   # `cax*` (Ampere) → arm64, anything else (`cpx*`/`cx*`) → amd64. Lets the dedicated Inngest
@@ -126,8 +126,8 @@ resource "doppler_project" "inngest" {
   # scripts/lint-doppler-description-length.py enforces it at PR time.
   description = "Isolated boot-credential project for the dedicated Inngest singleton (#6178, ADR-100). Its prd root config holds ONLY the inngest secret set (signing/event keys, Redis password, out-of-band Postgres URI); cross-project isolation from soleur/prd."
 
-  # Cascade parent of INNGEST_REDIS_LUKS_KEY, the only opener the host reads for the sole-copy store (#9879): a
-  # targeted replace of the project or its environment deletes the secret without planning the
+  # Cascade parent of INNGEST_REDIS_LUKS_KEY, the only opener that a FIRST BOOT reads for the sole-copy store
+  # (#9879; a reboot reads the copy in /etc/default/inngest-luks): a targeted replace of the project or its environment deletes the secret without planning the
   # secret's own destroy, so `prevent_destroy` on the secret alone would never fire. A deliberate
   # recreate of the whole project needs a reviewed lift first (runbook: "Sole-copy protection and key loss").
   lifecycle {
@@ -290,7 +290,7 @@ resource "doppler_service_token" "inngest" {
 # consumed as an EnvironmentFile ONLY by inngest-cutover-flip.service, through a cloud-init
 # `write_files` drop-in whose later EnvironmentFile= overrides DOPPLER_TOKEN (the project, config and
 # config-dir variables still come from the baked /etc/default/inngest-server); the log redactor also
-# reads the file by value, as root. Same exposure class as doppler_service_token.inngest_arm_write
+# reads the file by value, as root. Same exposure class as doppler_service_token.inngest_cutover_write
 # (read/write on the same config), and — like every token in `user_data` — it is retrievable through
 # the Hetzner metadata API by ANY local process on the host, root or not, because no egress block
 # exists yet (residual, #11816 and #11817).
@@ -389,10 +389,11 @@ locals {
     # inngest-provision-rehearsal root passes its scratch `rehearsal_<runid>` config so a
     # throwaway host never resolves the real prd. Mirroring git-data's doppler_config_name.
     inngest_doppler_config = "prd"
-    # Single stable --sdk-url to the ACTIVE web backend's private interface (10.0.1.10).
-    # The degenerate no-flap case of the route-once mechanism (ADR-100 Decision 1); migrate
-    # to a private VIP when active-active-N web lands (#6459; web-2 retired #6538). Consumed by inngest-bootstrap.sh.
-    sdk_url = "http://10.0.1.10:3000/api/inngest"
+    # Single stable --sdk-url = the PUBLIC serve URL (= the route's serveOrigin + servePath), polled
+    # (errored rows, every 60 s) through the Cloudflare edge to whichever web host the LB steers it to (ADR-100
+    # Decision 1 as amended 2026-11-13, #10538). Live only at the owner's gated inngest-host-replace
+    # (not a push-apply target). Pinned by Guard 4 of exec-placement-forward.test.ts.
+    sdk_url = "https://app.soleur.ai/api/inngest"
     # Arch DERIVED from the server type (local.inngest_arch): cax* → arm64, else amd64. The
     # bootstrap consumes INNGEST_CLI_ARCH (inngest-bootstrap.sh:37/54) and verifies the download
     # against the matching checksum — the wrong-arch SHA fails verify. The cloud-init passes this
@@ -507,7 +508,7 @@ resource "hcloud_server" "inngest" {
   name        = "soleur-inngest"
   server_type = var.inngest_server_type # arch derived in locals (cax*→arm64 / cpx*→amd64); a singleton scheduler, not throughput-bound
   location    = var.location
-  image       = "ubuntu-24.04"
+  image       = "ubuntu-26.04"
   keep_disk   = true
   ssh_keys    = [hcloud_ssh_key.default.id]
 
@@ -586,7 +587,7 @@ resource "hcloud_server" "inngest" {
     # indistinguishable from success.
     precondition {
       condition     = length(local.inngest_user_data_b64gz) <= 32768 && startswith(local.inngest_user_data_plain, "#cloud-config\n")
-      error_message = "inngest user_data is ${length(local.inngest_user_data_b64gz)} B base64gzip'd against Hetzner's 32,768 B cap, or has lost its #cloud-config header. Refusing to plan: a -replace would DESTROY the host and then fail the create (this is exactly what happened 2026-09-08). Shed payload — prose is stripped for free by local.inngest_rationale_strip, so what remains is code."
+      error_message = "inngest user_data is ${nonsensitive(length(local.inngest_user_data_b64gz))} B base64gzip'd against Hetzner's 32,768 B cap, or has lost its #cloud-config header. Refusing to plan: a -replace would DESTROY the host and then fail the create (this is exactly what happened 2026-09-08). Shed payload — prose is stripped for free by local.inngest_rationale_strip, so what remains is code."
     }
     # #6500: var.sentry_dsn is interpolated raw into a YAML block scalar. A trailing newline makes
     # the whole cloud-config unparseable (measured with PyYAML), so the replacement boots with

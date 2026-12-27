@@ -35,6 +35,9 @@ Edit `plugins/soleur/skills/brainstorm/SKILL.md` Phase 0.1 Step 2 so the keyword
 
 ### For gap 2 (roadmap-freshness skip scope)
 
+> **Superseded in part 2026-11-26:** the "topic is NOT a skip criterion" rule still stands; the count
+> patching this gap describes is gone (brainstorm Phase 0.25 is report-only; see the ADR-094 amendment of 2026-11-26).
+
 Edit `plugins/soleur/skills/brainstorm/SKILL.md` Phase 0.25 to remove implicit topical-skip latitude. Keep the explicit "Skip if roadmap.md does not exist" criterion, but add: "Topic ('internal tooling', 'CLI infra', 'developer-tool') is NOT a skip criterion. Roadmap freshness affects domain-leader counts and phase milestone alignment regardless of brainstorm topic." Cost is bounded — even on internal-tooling sessions, the milestone count check completes in a few seconds.
 
 ### For gap 3 (CMO inclusion ambiguity)

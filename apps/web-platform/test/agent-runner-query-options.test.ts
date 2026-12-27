@@ -34,6 +34,13 @@ vi.mock("@/server/agent-env", async (importOriginal) => {
       // (egress handles surface as GH_TOKEN / HTTPS_PROXY in the real env).
       ...(opts?.ghToken ? { GH_TOKEN: opts.ghToken } : {}),
       ...(opts?.egressProxy ? { HTTPS_PROXY: "http://proxy.invalid" } : {}),
+      // #11764: mirror the real contract — claudeTmpDir exports
+      // CLAUDE_CODE_TMPDIR and routes TMPDIR at the same per-tenant base, so
+      // the pass-through pin below can assert TMPDIR survives into the final
+      // options.env (catches a downstream drop, same class as AC3).
+      ...(opts?.claudeTmpDir
+        ? { CLAUDE_CODE_TMPDIR: opts.claudeTmpDir, TMPDIR: opts.claudeTmpDir }
+        : {}),
     })) satisfies typeof import("@/server/agent-env").buildAgentEnv),
   };
 });
@@ -57,7 +64,8 @@ vi.mock("@sentry/nextjs", () => sentry);
 
 import { buildAgentQueryOptions } from "@/server/agent-runner-query-options";
 import { buildAgentEnv } from "@/server/agent-env";
-import { AGENT_AUTH_ENV_VARS } from "@/server/agent-auth-env-vars";
+import { AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "@/server/agent-auth-env-vars";
+import { OPENCODE_PRODUCTION_ROUTES } from "@/server/opencode-route-config";
 import { resolveWorkspaceMode } from "@/server/workspace-mode";
 
 const WORKSPACE = "/tmp/test-workspace";
@@ -134,7 +142,11 @@ describe("buildAgentQueryOptions — Anthropic credential deny reaches opts.sand
     const entries = (opts.sandbox as { credentials?: { envVars: { name: string; mode: string }[] } })
       .credentials?.envVars;
     expect(entries).toBeDefined();
-    expect((entries ?? []).map((e) => e.name).sort()).toEqual([...AGENT_AUTH_ENV_VARS].sort());
+    // Builder-derived census (#14177): sandbox deny = Anthropic names ∪ the
+    // opencode credential derivation over the production route table.
+    expect((entries ?? []).map((e) => e.name).sort()).toEqual(
+      [...new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)])].sort(),
+    );
     for (const e of entries ?? []) expect(e.mode).toBe("deny");
     // The factory hands the CLI exactly what buildAgentEnv built: it adds no
     // key (an auth variable set from the credential here would bypass the
@@ -334,6 +346,23 @@ describe("buildAgentQueryOptions — in-sandbox git askpass threading (item 1c)"
     ).toBe("/app/shared/plugins/soleur");
   });
 
+  // #11764: TMPDIR is the lever every spawned-agent descendant mktemp reads.
+  // Asserting the returned options.env (not the buildAgentEnv call args —
+  // those are pinned above as claudeTmpDir) catches any downstream drop or
+  // ambient-allowlist overwrite after buildAgentEnv returns: on the real env
+  // builder an ambient process.env.TMPDIR is copied first, and the
+  // claudeTmpDir injection must beat it.
+  it("threads TMPDIR + CLAUDE_CODE_TMPDIR (the per-tenant .cs base) into options.env", () => {
+    const opts = buildAgentQueryOptions(minArgs);
+    const env = opts.env as Record<string, string>;
+    const csDir = expect.stringMatching(/^\/tmp\/\.cs\/[0-9a-f]{16}$/);
+    expect(env.TMPDIR).toEqual(csDir);
+    expect(env.CLAUDE_CODE_TMPDIR).toEqual(csDir);
+    // Both names must carry the SAME base: a TMPDIR pointing elsewhere than
+    // CLAUDE_CODE_TMPDIR would split agent scratch across two trees.
+    expect(env.TMPDIR).toBe(env.CLAUDE_CODE_TMPDIR);
+  });
+
   it("omits the askpass path when gitAskpassScriptPath is absent (legacy runner parity)", () => {
     vi.mocked(buildAgentEnv).mockClear();
     buildAgentQueryOptions(minArgs);
@@ -381,6 +410,41 @@ describe("buildAgentQueryOptions — GitHub egress derived from ghToken (#5041 f
   it("absent ghToken → sandbox stays fully closed (legacy runner parity)", () => {
     const opts = buildAgentQueryOptions(minArgs);
     expect(opts.sandbox?.network?.allowedDomains).toEqual([]);
+  });
+
+  // #11637 PR-3e (CTO N5): a refused, open session. The flag opens today's list and nothing else: no credential is added.
+  const webEgress = { workspaceId: "ws-1", token: "tok-abc", port: 28711 };
+  it("uncredentialedGithubReads with a live forwarder and no token → exactly the entitled list, and the same env as without it", () => {
+    vi.mocked(buildAgentEnv).mockClear();
+    const open = buildAgentQueryOptions({ ...minArgs, webEgress, uncredentialedGithubReads: true });
+    const closed = buildAgentQueryOptions({ ...minArgs, webEgress });
+    expect(open.sandbox?.network?.allowedDomains).toEqual(["github.com", "api.github.com", "registry.npmjs.org", ...EXPECTED_SA_ACCOUNTS]);
+    expect(closed.sandbox?.network?.allowedDomains).toEqual([]);
+    const [a, b] = vi.mocked(buildAgentEnv).mock.calls;
+    expect(a).toEqual(b);
+    expect({ ...open.sandbox, network: closed.sandbox?.network }).toEqual(closed.sandbox);
+  });
+
+  it.each([undefined, false])("uncredentialedGithubReads %s → closed without a token, today's list with one", (reads) => {
+    expect(buildAgentQueryOptions({ ...minArgs, webEgress, uncredentialedGithubReads: reads }).sandbox?.network?.allowedDomains).toEqual([]);
+    expect(buildAgentQueryOptions({ ...minArgs, ghToken: "ghs_install_tok", uncredentialedGithubReads: reads }).sandbox?.network?.allowedDomains).toEqual([
+      "github.com",
+      "api.github.com",
+      "registry.npmjs.org",
+      ...EXPECTED_SA_ACCOUNTS,
+    ]);
+  });
+
+  it.each([
+    ["without the forwarder (no credential census)", { uncredentialedGithubReads: true }, /uncredentialedGithubReads/],
+    ["together with a token", { uncredentialedGithubReads: true, webEgress, ghToken: "ghs_install_tok" }, /uncredentialedGithubReads/],
+    [
+      "in a broker-live session",
+      { uncredentialedGithubReads: true, webEgress, brokerLive: { brokerPlaceholder: "soleur-stand-in-x", caBundlePath: "/ca.pem", noProxy: "localhost", injectHosts: ["github.com"] } },
+      /brokerLive with the unscoped GitHub egress/,
+    ],
+  ])("uncredentialedGithubReads throws %s", (_n, extra, message) => {
+    expect(() => buildAgentQueryOptions({ ...minArgs, ...extra })).toThrow(message);
   });
 
   it("empty-string ghToken → fully closed (graceful-degradation parity with GH_TOKEN injection)", () => {

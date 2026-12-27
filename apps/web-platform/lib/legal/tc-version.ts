@@ -11,7 +11,7 @@
  * Bump-policy rubric (material / clarifying / cosmetic) lives at
  * knowledge-base/legal/tc-version-bump-policy.md (CLO-signed).
  */
-export const TC_VERSION = "2.6.1";
+export const TC_VERSION = "2.6.2";
 
 /**
  * SHA-256 of `docs/legal/terms-and-conditions.md` at the time of the
@@ -32,7 +32,7 @@ export const TC_VERSION = "2.6.1";
  *      `TC_VERSION` was also bumped.
  */
 export const TC_DOCUMENT_SHA =
-  "9329c4800f130fdf49cc455ea367b9a6e5edae3c8cfcd473685c1bdd289118f6";
+  "07c227e532e9946651bfdca80cf496d36734feefb915eeb1e7cdc3d4ed6c06d0";
 
 /**
  * Bump-metadata for the current `TC_VERSION`. Consumed by the Art. 13(3)
@@ -47,7 +47,8 @@ export const TC_DOCUMENT_SHA =
  *   - `fullTermsUrl`: canonical public URL for the full T&C.
  */
 export const TC_BUMP_METADATA = {
-  lastUpdated: "October 19, 2026",
-  substantiveChange: "Account deletion: files linked to some accounts deleted since September 14, 2026 may remain on our storage, as described in the Data Protection Disclosure",
+  lastUpdated: "December 13, 2026",
+  substantiveChange:
+    "§1 Product description: Soleur is described as an AI Engineering Department rather than a broader multi-department platform (no change to your rights or obligations)",
   fullTermsUrl: "https://soleur.ai/pages/legal/terms-and-conditions.html",
 } as const;

@@ -8,12 +8,14 @@
  *    an event to the row (the same id is in every marker).
  *  - Better Stack carries the lifecycle as `SOLEUR_APPROVAL_*` markers (information, not faults). The app
  *    container source ships a pino line only at level >= 40 (`app_container_warn_filter` in infra/vector.toml), so a
- *    marker is logged at WARN: it is the level that reaches the aggregator, not a severity claim. Markers carry ids and
- *    the tool name only, never action text (the Vector user-content key drop is a backstop, not the control).
+ *    marker is logged at WARN: it is the level that reaches the aggregator, not a severity claim. Markers carry ids,
+ *    the tool name, closed values and counts, never action text (the Vector user-content key drop is a backstop, not the control).
  *
  * The ops registry is the single place a message string lives; a test fails when two ops share an op name or a message.
  * Ops fired by the expiry cron are registered here too so the uniqueness check covers the whole family.
  */
+
+import { isUuid } from "@/lib/is-uuid";
 
 import { createChildLogger } from "../logger";
 import { reportSilentFallback, warnSilentFallback } from "../observability";
@@ -26,6 +28,12 @@ export interface ApprovalOp {
   readonly op: string;
   readonly message: string;
   readonly level: "error" | "warn";
+  /**
+   * Set the Sentry fingerprint `[op, <value>]` so each value is its own issue; any other value keeps Sentry's default
+   * grouping. `"approvalId"` (#11637 PR-3b2, CTO G9; a row UUID, CLO L6) is for an alert that counts per row.
+   * `"refusal"` (#14596) takes the tag of that name when it is one of the closed set.
+   */
+  readonly fingerprintBy?: "approvalId" | "refusal";
 }
 
 export const APPROVAL_OPS = {
@@ -41,7 +49,11 @@ export const APPROVAL_OPS = {
     message: "Approval gate: unexpected failure inside the approval flow; the action was denied",
     level: "error",
   },
-  /** The server-derived fields (reply recipient, repository, HEAD) could not be resolved: nothing to bind, deny. */
+  /**
+   * The server-derived fields (reply recipient, repository, HEAD, the commit behind a workflow's branch or tag) could not be
+   * read: nothing to bind, deny. A reply target or a branch or tag name the model got wrong is `invalidInput` with
+   * `stage: "bind"`, not this (#11534, #14595). A failed read on GitHub carries a closed `code`, `stage` and `status`.
+   */
   bindFailed: {
     op: "approval-bind-failed",
     message: "Approval gate: the server-derived fields could not be resolved; the action was denied",
@@ -77,11 +89,49 @@ export const APPROVAL_OPS = {
     message: "Approval gate: the approval card or notification could not be delivered",
     level: "warn",
   },
-  /** A decision could not be recorded (RPC error on the decide path). */
+  /**
+   * The database refused a decision (42501): the user is not an Owner, there is no such request (one error for these two, by
+   * design), or the call itself was refused. Nothing was recorded. `tags.surface` is `ws` or `http`.
+   * `tags.refusal` is `rpc_refused` (the function refused the caller) or `privilege` (the call itself was refused: the RPC
+   * lost its grant, or the client had no signed-in user's role). It is a tag, so it is in
+   * Sentry and not in the log line. A burst of `rpc_refused` proves nothing: one user can cause it with made-up ids. Each
+   * value is its own Sentry issue, so archiving that noise does not silence `privilege`, which emails.
+   */
+  decideRefused: {
+    op: "approval-decide-refused",
+    message: "Approval gate: the database refused a decision; the refusal tag says whether the function or a missing privilege did",
+    level: "warn",
+    fingerprintBy: "refusal",
+  },
+  /** A decision could not be recorded (any other RPC error on the decide path). */
   decideFailed: {
     op: "approval-decide-failed",
     message: "Approval gate: the decision could not be recorded",
     level: "error",
+  },
+  /**
+   * #11637 PR-3a (mig 198): a credential vend approve was refused (AP409) because the card or landing page that sent it
+   * did not show the current request (a stale tab, or an old client that sends no hash). Nothing was recorded. Carries
+   * the approval id; every event has this one static message, so `fingerprintBy` makes each row its own Sentry issue
+   * (`["approval-vend-unshown", approvalId]`) and the approval-vend-unshown alert (issue-alerts.tf) pages per row
+   * (#11637 PR-3b2, CTO G9).
+   */
+  vendUnshown: {
+    op: "approval-vend-unshown",
+    message: "Approval gate: a credential vend approve was refused because the approver was not shown the current request",
+    level: "warn",
+    fingerprintBy: "approvalId",
+  },
+  /**
+   * #11637 PR-3b2 (AC-B16, CTO G10): the `credential-broker` flag could not be read definitively (Flagsmith failed, threw, or
+   * the env mirror answered) where a human surface had to decide whether a vend row may be approved: the decide route or the
+   * WebSocket decide (the approve was refused with `broker_off`), the landing page (Approve not drawn) or reattach (the vend
+   * card not re-sent). Fails closed every time; warn level, Sentry's default grouping, no alert of its own.
+   */
+  vendFlagReadFailed: {
+    op: "approval-vend-flag-read-failed",
+    message: "Approval gate: the credential broker flag could not be read, so a credential vend approval was not offered",
+    level: "warn",
   },
   /** Re-sending live approval cards on session attach failed. */
   reattachFailed: {
@@ -95,6 +145,16 @@ export const APPROVAL_OPS = {
     message: "Approval gate: the landing page could not read the approval request",
     level: "error",
   },
+  /**
+   * #11637 PR-3a (CTO F62): the landing page read a row whose stored action does not verify against its bound hash
+   * (`extra.cause`: shape, tool-mismatch or hash-mismatch); the page shows no Approve/Deny. A key fault reports
+   * `keyUnavailable` instead. Warn level: one row, fail closed, but it means a stored action changed or a builder drifted.
+   */
+  landingUnverifiable: {
+    op: "approval-landing-unverifiable",
+    message: "Approval gate: the landing page could not verify the stored request against its bound hash",
+    level: "warn",
+  },
   /** GET /api/inbox could not read the approval requests behind the inbox rows; the rows keep their static title. */
   inboxEnrichFailed: {
     op: "approval-inbox-enrich-failed",
@@ -107,13 +167,21 @@ export const APPROVAL_OPS = {
     message: "Approval expiry cron: the sweep_approvals call failed; the next tick retries",
     level: "error",
   },
-  /** A pending cap was reached (5 per conversation, 20 per workspace): nothing was saved, the gate denies with static text. */
+  /**
+   * A cap on waiting requests refused the call; `extra.scope` says which: `session` (the in-process cap, a lost race for the
+   * last slot), or `conversation` / `workspace` / `requester` (a database cap). Nothing was saved and the gate denies.
+   */
   capReached: {
     op: "approval-cap-reached",
-    message: "Approval gate: too many requests are already waiting for the Owner; the new request was not saved",
+    message: "Approval gate: too many requests are already waiting; the action was refused before a new request was saved",
     level: "warn",
   },
-  /** The model's arguments cannot be approved as given (missing/invalid/uncovered field). Low volume. */
+  /**
+   * The model's arguments cannot be approved as given. `extra.stage` says why: `canonical` (missing or invalid field),
+   * `not-covered` (a field the card would not show), `bind` (an unusable reply target, or a branch or
+   * tag name that gives no commit, with `extra.code`) or `cap` (over a limit, `extra.field`
+   * names it; never the value or its length). Low volume.
+   */
   invalidInput: {
     op: "approval-invalid-input",
     message: "Approval gate: the arguments cannot be approved as given; the action was denied",
@@ -125,16 +193,32 @@ export const APPROVAL_OPS = {
     message: "Approval gate: the approval was spent but the session ended before the action ran",
     level: "warn",
   },
-  /** Status reads failed during a wait; ONE event per wait with the count (not one per poll). */
+  /**
+   * A status read failed. During a wait: ONE event per wait with the count (not one per poll), however the wait ended. After a
+   * refused consume: `extra.stage` is `refine-consume`, and the "Owner denied" the agent was told may really be an expiry.
+   */
   waitReadFailed: {
     op: "approval-wait-read-failed",
-    message: "Approval gate: status reads failed while waiting for the Owner",
+    message: "Approval gate: the status of a request could not be read",
     level: "warn",
   },
-  /** The requester's role could not be read; the card falls back to the read-only member view. */
+  /**
+   * The requester's role could not be read; the card falls back to the read-only member view. Also reported, with tag
+   * `stage = legacy-push-owner-check` and `extra.outcome = denied-no-card` (or `denied-on-answer` for the read made after an
+   * Approve), when the legacy card's Owner check fails: the action is refused, before any card for `denied-no-card` and after
+   * the card was answered for `denied-on-answer` (#12197 D1). Since #12597
+   * that check covers every approval-required tool; the tag and the pino decision key keep their push-era names (production
+   * query handles) and the report's `toolName` tells the tools apart.
+   */
   viewerRoleFailed: {
     op: "approval-viewer-role-failed",
     message: "Approval gate: the viewer role could not be read; the card shows the read-only view",
+    level: "warn",
+  },
+  /** The requester label (who raised the request) could not be read; the card shows no requester line. Ids only, never the address. */
+  requesterLabelFailed: {
+    op: "approval-requester-label-failed",
+    message: "Approval card: the requester label could not be read; the card shows no requester line",
     level: "warn",
   },
   /** The `approval-queue` flag read threw; the flag is treated as OFF. Debounced to one report per 10 minutes per process (flag.ts). */
@@ -145,13 +229,40 @@ export const APPROVAL_OPS = {
   },
   /**
    * An execution grant was refused at a tool handler (the approval flow ran in the session but the handler could not
-   * match what the Owner approved): the action was NOT performed. `extra.reason` is one of GRANT_REFUSED_REASONS and
-   * `extra.tool` is the tool; the approval id is not known to the handler. Low volume (a refusal is an abnormal path).
+   * match what the Owner approved): the action was NOT performed. `extra.reason` is one of GRANT_REFUSED_REASONS (with a
+   * closed `code`, `stage` and `status` for `ref_moved` and `ref_unverified`; for stage `unexpected` the code is that of the fault itself) and `extra.tool` is the tool; the approval id is not known to the handler. Low volume (a refusal is an abnormal path).
    */
   grantRefused: {
     op: "approval-grant-refused",
     message: "Approval gate: a tool handler refused to run because the execution grant did not match; the action was not performed",
     level: "warn",
+  },
+  /**
+   * A workflow start did not happen (#14595). `extra.cause`: `session_limit`, `session_ended`, `not_sent` or `refused` (GitHub
+   * answered 3xx or 4xx, with `status`); `extra.path`: `grant` (an approval was used) or `legacy`. `not_sent` adds the fault's `errName`,
+   * and its `code` when it has one.
+   */
+  workflowNotStarted: {
+    op: "approval-workflow-not-started",
+    message: "Workflow start: the start was not sent or GitHub refused it; no run was started",
+    level: "warn",
+  },
+  /**
+   * A workflow start whose outcome or commit is not known (#14595). `extra.stage` `start`: the answer to the start
+   * (`no_answer`, `http`, `bad_shape`); `read`: the read of the run GitHub named (`timeout`, `http`, `transport`, `bad_shape`,
+   * with `tries`). A steady rate at `start`/`bad_shape` means GitHub no longer returns the run's details, or that its answer
+   * cannot be read. An underlying fault adds its `errName`, and its `code` when it has one; a missing run id has neither.
+   */
+  workflowRunUnconfirmed: {
+    op: "approval-workflow-run-unconfirmed",
+    message: "Workflow start: the outcome of the start or the commit of its run could not be confirmed",
+    level: "warn",
+  },
+  /** GitHub reports that the started run used another commit than the approved one (#14595). Carries no commit and no name. */
+  workflowCommitDiffers: {
+    op: "approval-workflow-commit-differs",
+    message: "Workflow start: the run used a different commit than the approved one",
+    level: "error",
   },
   /**
    * The keyed-hash secret (SENTRY_USERID_PEPPER) is unset or empty: no approval can be hashed, so EVERY gated call denies.
@@ -160,6 +271,16 @@ export const APPROVAL_OPS = {
   keyUnavailable: {
     op: "approval-key-unavailable",
     message: "Approval gate: the approval hash key is unavailable (SENTRY_USERID_PEPPER unset or empty); gated actions are denied",
+    level: "error",
+  },
+  /**
+   * The gate's no-git read of the workspace HEAD (`readWorkspaceHeadSha`) refused for a `github_push_branch` card (ADR-309 9b):
+   * no card was created and the gate denies. `tags.reason` / `extra.reason` is the reader's closed `WorkspaceHeadReason`, never
+   * the Error, a path or file content. The gate's `approval-bind-failed` report still fires after it.
+   */
+  headReadFailed: {
+    op: "approval-head-read-failed",
+    message: "Approval gate: the workspace HEAD could not be read safely for the push; no approval card was created",
     level: "error",
   },
   /** Fired by the expiry cron (15 minutes pending): issue-alerts registers THIS op only. */
@@ -173,7 +294,7 @@ export const APPROVAL_OPS = {
 export type ApprovalOpKey = keyof typeof APPROVAL_OPS;
 
 /** The `extra.reason` values of the `approval-grant-refused` op (a closed set: the alert and the tests pin it). */
-export const GRANT_REFUSED_REASONS = ["grant_missing", "workspace_changed", "commit_mismatch", "commit_unavailable", "grant_error"] as const;
+export const GRANT_REFUSED_REASONS = ["grant_missing", "workspace_changed", "commit_mismatch", "commit_unavailable", "grant_error", "ref_moved", "ref_unverified"] as const;
 export type GrantRefusedReason = (typeof GRANT_REFUSED_REASONS)[number];
 
 export interface ApprovalOpContext {
@@ -204,6 +325,13 @@ function describeError(err: unknown): { code?: string; fn?: string; errName?: st
   };
 }
 
+function fingerprintOf(def: ApprovalOp, ctx: ApprovalOpContext): string[] | undefined {
+  if (def.fingerprintBy === "approvalId" && isUuid(ctx.approvalId)) return [def.op, ctx.approvalId];
+  const refusal = ctx.tags?.refusal;
+  if (def.fingerprintBy === "refusal" && (refusal === "rpc_refused" || refusal === "privilege")) return [def.op, refusal];
+  return undefined;
+}
+
 /**
  * Report one approval op. `err` is the caught error or null for a condition with no error object. The Error object is
  * NEVER handed to the Sentry helper: with an Error the pino mirror (logger.error) captures it first, without the
@@ -212,11 +340,14 @@ function describeError(err: unknown): { code?: string; fn?: string; errName?: st
  */
 export function reportApprovalOp(key: ApprovalOpKey, err: unknown, ctx: ApprovalOpContext = {}): void {
   const def: ApprovalOp = APPROVAL_OPS[key];
+  const fingerprint = fingerprintOf(def, ctx);
   const options = {
     feature: FEATURE,
     op: def.op,
     message: def.message,
-    tags: ctx.approvalId || ctx.tags ? { ...(ctx.approvalId ? { approval_id: ctx.approvalId } : {}), ...ctx.tags } : undefined,
+    ...(fingerprint ? { fingerprint } : {}),
+    // A browser can send any text as the id of a decision: only a UUID may become a tag.
+    tags: ctx.approvalId || ctx.tags ? { ...(ctx.approvalId ? { approval_id: isUuid(ctx.approvalId) ? ctx.approvalId : "invalid" } : {}), ...ctx.tags } : undefined,
     extra: {
       ...(ctx.toolName ? { tool: ctx.toolName } : {}),
       ...(ctx.conversationId ? { conversationId: ctx.conversationId } : {}),
@@ -241,7 +372,7 @@ export function reportApprovalOp(key: ApprovalOpKey, err: unknown, ctx: Approval
  * the thrown value contributes only `{code, fn, errName}`, and never the note, the code, the address or the text.
  */
 export const LEGAL_OPS = {
-  /** One event per RECORDED row (any choice; `extra.choice` says which). The liveness signal: a row with no matching event is `row_without_event`. */
+  /** One event per RECORDED row (any choice; `extra.choice` says which). The liveness signal: a row the decide route did not acknowledge after flushing this event is `row_without_event`. */
   accepted: {
     op: "accepted",
     message: "Legal acceptance: a founder decision was recorded",
@@ -259,21 +390,60 @@ export const LEGAL_OPS = {
     message: "Legal acceptance: the email code step failed at the auth service; nothing was recorded",
     level: "error",
   },
-  /** Reconciliation found a legal_acceptance row with no matching `accepted` event (reported by the verify endpoint, PR-D). */
+  /**
+   * Reconciliation found a legal_acceptance row with no acknowledgement (reported by the verify endpoint, PR-D): the decide
+   * route writes the ack only after the `accepted` event was flushed, so this proves the route did not acknowledge, not that
+   * Sentry received or missed the event. Alert-only. `extra` carries `key`, the public `textHash`, `ageSeconds` and `status`.
+   */
   rowWithoutEvent: {
     op: "row_without_event",
-    message: "Legal acceptance: a recorded decision has no matching accepted event",
+    message: "Legal acceptance: a legal acceptance row has no recorded acknowledgement",
     level: "error",
   },
-  /** A legal-acceptance page could not read the founder's decisions or the registry text (a read error, not "no rows"). Recorded, not paged. */
+  /**
+   * A legal-acceptance page could not read the founder's decisions or the registry text (a read error, not "no rows"). Recorded, not paged.
+   * `extra.read` names the read. The Inbox legal row (`read: legal_acceptance_inbox`, server/legal-acceptance/inbox-rows.ts) adds a static
+   * `extra.step` saying where it stopped: gate | registry | read | shape | state. The registry step also carries `extra.key`.
+   */
   pageReadFailed: {
     op: "page_read_failed",
     message: "Legal acceptance: the page could not read the founder's decisions or the legal text",
     level: "error",
   },
+  /** A registered text has no declared card kind (LEGAL_TEXT_KIND), so the page renders nothing for it. Reported on every render, once the founder surface gate has passed; `tags.key` names the text. */
+  kindUndeclared: {
+    op: "kind_undeclared",
+    message: "Legal acceptance: a registry text has no declared card kind",
+    level: "warn",
+  },
+  /** The check endpoint read a row whose checksum no longer matches (status `invalid`). Recorded in Sentry; no paging rule yet (#12195). `extra` carries `key` and the public `textHash`. */
+  recordInvalid: {
+    op: "record_invalid",
+    message: "Legal acceptance: a stored decision failed its integrity check",
+    level: "error",
+  },
+  /**
+   * A store call on the verify or ack path failed, threw or answered an unrecognised payload; `tags.stage` is one of
+   * STORE_FAILED_STAGES: `verify` (the verify RPC), `ack_state` (the reconciliation RPC), `ack` (the decide path's flush or
+   * ack write), `registry` (the legal text could not be read, or the committed text is malformed: bad_bytes, no_front_matter, bad_version, bad_valid_until; the on-call reads extra.code; the verify route's step 4 and the counts route's step 4, so both
+   * routes emit it) or `config` (a token or founder id that is SET but malformed; once per route module, so a malformed
+   * token yields one event from each of the verify and counts routes; names only the variable) or `counts` (the aggregate
+   * read behind GET /api/internal/legal-acceptance/[key]/counts failed, threw, or answered an undocumented shape, including
+   * migration 186 not applied; extra.code is the SQLSTATE and extra.reason is "too_many_hashes" when the RPC refused with
+   * 54000; #12429). No paging rule yet (#12195).
+   */
+  storeFailed: {
+    op: "store_failed",
+    message: "Legal acceptance: a store call on the verify or acknowledge path failed",
+    level: "error",
+  },
 } as const satisfies Record<string, ApprovalOp>;
 
 export type LegalOpKey = keyof typeof LEGAL_OPS;
+
+/** The closed set of `store_failed` `tags.stage` values; every storeFailed report carries exactly one (the contract test pins it). */
+export const STORE_FAILED_STAGES = ["verify", "ack_state", "ack", "registry", "config", "counts"] as const;
+export type StoreFailedStage = (typeof STORE_FAILED_STAGES)[number];
 
 export function reportLegalOp(key: LegalOpKey, err: unknown, ctx: ApprovalOpContext = {}): void {
   const def: ApprovalOp = LEGAL_OPS[key];
@@ -299,6 +469,8 @@ export function reportLegalOp(key: LegalOpKey, err: unknown, ctx: ApprovalOpCont
 
 export const APPROVAL_MARKERS = [
   "SOLEUR_APPROVAL_REQUESTED",
+  // #14596: one line per decision that reaches the WebSocket handler's case, recorded or not. Approval id and `path=ws` only.
+  "SOLEUR_APPROVAL_DECIDE_RECEIVED",
   "SOLEUR_APPROVAL_DECIDED",
   "SOLEUR_APPROVAL_CONSUMED",
   "SOLEUR_APPROVAL_EXPIRED",

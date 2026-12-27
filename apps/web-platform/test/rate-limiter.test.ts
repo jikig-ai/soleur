@@ -1,10 +1,20 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 import { readFileSync } from "fs";
 import { join } from "path";
+
+const { mockAddBreadcrumb } = vi.hoisted(() => ({
+  mockAddBreadcrumb: vi.fn(),
+}));
+
+vi.mock("@sentry/nextjs", () => ({
+  addBreadcrumb: mockAddBreadcrumb,
+}));
+
 import {
   SlidingWindowCounter,
   PendingConnectionTracker,
   extractClientIp,
+  logRateLimitRejection,
   startPruneInterval,
 } from "../server/rate-limiter";
 import type { IncomingMessage } from "http";
@@ -322,5 +332,33 @@ describe("startPruneInterval", () => {
     expect(source).toMatch(
       /export function startPruneInterval[\s\S]*?setInterval\([\s\S]*?\.prune\(\)[\s\S]*?\.unref\(\)/,
     );
+  });
+});
+
+describe("logRateLimitRejection", () => {
+  beforeEach(() => {
+    mockAddBreadcrumb.mockReset();
+  });
+
+  test("attaches sanitized extra data to Sentry breadcrumb, omits empty data, and strips raw ip", () => {
+    logRateLimitRejection("repo-connect-refusal", "hash-abc", {
+      route: "setup",
+      userIdHash: "hash-abc",
+      retryAfterSeconds: 900,
+      ip: "203.0.113.42",
+    });
+    expect(mockAddBreadcrumb).toHaveBeenLastCalledWith({
+      category: "rate-limit",
+      message: "Layer repo-connect-refusal triggered for hash-abc",
+      level: "warning",
+      data: { route: "setup", userIdHash: "hash-abc", retryAfterSeconds: 900 },
+    });
+
+    logRateLimitRejection("ws-connect", "key-only", {});
+    expect(mockAddBreadcrumb).toHaveBeenLastCalledWith({
+      category: "rate-limit",
+      message: "Layer ws-connect triggered for key-only",
+      level: "warning",
+    });
   });
 });

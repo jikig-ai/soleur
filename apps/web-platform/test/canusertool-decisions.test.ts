@@ -15,6 +15,7 @@
 import { readFileSync } from "fs";
 import { resolve } from "path";
 import { vi, describe, test, expect, beforeEach } from "vitest";
+import { ExecutionGrants } from "@/server/approval/grants";
 import type { PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 
 // Mock pure helpers imported directly by permission-callback so tests can
@@ -56,6 +57,7 @@ vi.mock("../server/tool-path-checker", async (importOriginal) => ({
   isSafeTool: mockIsSafeTool,
 }));
 vi.mock("../server/sandbox", () => ({
+  UNRESOLVED_PATH_HINT: "hint",
   isPathInWorkspace: mockIsPathInWorkspace,
 }));
 vi.mock("../server/tool-tiers", () => ({
@@ -218,6 +220,11 @@ describe("createCanUseTool — allow branches (#2335)", () => {
       platformToolNames: ["mcp__soleur_platform__github_push_branch"],
     });
     ctx.deps.abortableReviewGate = vi.fn().mockResolvedValue("Approve");
+    // With no approval verdict the push card needs the workspace Owner (#12197 D1): an Owner, flag off.
+    (ctx.deps as unknown as Record<string, unknown>).approval = {
+      isEnabled: vi.fn(async () => false),
+      viewerRole: vi.fn(async () => "owner" as const), grants: new ExecutionGrants(),
+    };
     const canUseTool = createCanUseTool(ctx);
     const result = await canUseTool(
       "mcp__soleur_platform__github_push_branch",
@@ -278,7 +285,14 @@ describe("createCanUseTool — deny branches (#2335)", () => {
     const ctx = buildContext({
       platformToolNames: ["mcp__soleur_platform__github_push_branch"],
     });
-    ctx.deps.abortableReviewGate = vi.fn().mockResolvedValue("Reject");
+    const gate = vi.fn().mockResolvedValue("Reject");
+    ctx.deps.abortableReviewGate = gate;
+    // An Owner, flag off, so the call reaches the in-memory card and is rejected there (#12197 D1).
+    (ctx.deps as unknown as Record<string, unknown>).approval = {
+      isEnabled: vi.fn(async () => false),
+      viewerRole: vi.fn(async () => "owner" as const),
+      grants: new ExecutionGrants(),
+    };
     const canUseTool = createCanUseTool(ctx);
     const result = await canUseTool(
       "mcp__soleur_platform__github_push_branch",
@@ -286,6 +300,8 @@ describe("createCanUseTool — deny branches (#2335)", () => {
       sdkOptions(),
     );
     assertDeny(result);
+    expect(gate).toHaveBeenCalledTimes(1);
+    expect((result as { message?: string }).message).toMatch(/^User rejected the action\./);
   });
 
   test("Platform tool (blocked tier) → deny", async () => {

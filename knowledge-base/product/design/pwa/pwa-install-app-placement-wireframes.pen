@@ -1,0 +1,3581 @@
+{
+  "version": "2.21",
+  "children": [
+    {
+      "type": "frame",
+      "id": "twrFZ",
+      "x": 0,
+      "y": 0,
+      "name": "01-before-chat-overlap-bug",
+      "clip": true,
+      "width": 1280,
+      "height": 800,
+      "fill": "$bg",
+      "children": [
+        {
+          "type": "frame",
+          "id": "P7FJI",
+          "name": "F1 Chat Sidebar",
+          "width": 224,
+          "height": 800,
+          "fill": "$surface1",
+          "stroke": "$border",
+          "strokeWidth": {
+            "right": 1
+          },
+          "strokeAlignment": "inner",
+          "layout": "vertical",
+          "gap": 16,
+          "padding": 16,
+          "children": [
+            {
+              "type": "frame",
+              "id": "UEoQ7",
+              "name": "F1 Workspace Pill",
+              "width": "fill_container",
+              "fill": "$surface2",
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "strokeAlignment": "inner",
+              "layout": "vertical",
+              "gap": 2,
+              "padding": [
+                10,
+                12
+              ],
+              "children": [
+                {
+                  "type": "text",
+                  "id": "Hcgq8",
+                  "name": "Workspace Title",
+                  "fill": "$textPrimary",
+                  "content": "Soleur Workspace",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "dCXzc",
+                  "name": "Workspace Repo",
+                  "fill": "$textSecondary",
+                  "content": "jikig-ai/soleur",
+                  "fontFamily": "JetBrains Mono",
+                  "fontSize": 11,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "C3YPy",
+              "name": "F1 Back to menu",
+              "width": "fill_container",
+              "gap": 6,
+              "padding": [
+                4,
+                2
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "H8hoU",
+                  "name": "Back Icon",
+                  "width": 14,
+                  "height": 14,
+                  "icon": "arrow-left",
+                  "library": "lucide",
+                  "fill": "$gold"
+                },
+                {
+                  "type": "text",
+                  "id": "lRmHf",
+                  "name": "Back Label",
+                  "fill": "$gold",
+                  "content": "Back to menu",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "500"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "Cw43A",
+              "name": "F1 Chat Nav Active",
+              "width": "fill_container",
+              "fill": "$surface2",
+              "stroke": "$gold",
+              "strokeWidth": {
+                "left": 2
+              },
+              "strokeAlignment": "inner",
+              "padding": [
+                10,
+                12
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "GahwV",
+                  "name": "Chat Nav Label",
+                  "fill": "$textPrimary",
+                  "content": "Chat",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "pwHTs",
+              "name": "F1 Recent Header",
+              "width": "fill_container",
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "taiYM",
+                  "name": "Recent Heading",
+                  "fill": "$textMuted",
+                  "content": "RECENT CONVERSATIONS",
+                  "fontFamily": "Inter",
+                  "fontSize": 10,
+                  "fontWeight": "600",
+                  "letterSpacing": 0.6
+                },
+                {
+                  "type": "text",
+                  "id": "y9svw",
+                  "name": "New Thread",
+                  "fill": "$gold",
+                  "content": "+ New",
+                  "fontFamily": "Inter",
+                  "fontSize": 11,
+                  "fontWeight": "600"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "bLbmb",
+              "name": "F1 Conversation List",
+              "width": "fill_container",
+              "height": "fill_container",
+              "layout": "vertical",
+              "gap": 6,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "m9LMa",
+                  "name": "F1 Thread: PWA install placement fix",
+                  "width": "fill_container",
+                  "fill": "$surface2",
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "layout": "vertical",
+                  "gap": 3,
+                  "padding": [
+                    9,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "ANqI7",
+                      "name": "Thread Title",
+                      "fill": "$textPrimary",
+                      "content": "PWA install placement fix",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "500"
+                    },
+                    {
+                      "type": "text",
+                      "id": "PCHwQ",
+                      "name": "Thread Meta",
+                      "fill": "$textMuted",
+                      "content": "Just now · CTO",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "fOrXo",
+                  "name": "F1 Thread: Q4 pricing strategy",
+                  "width": "fill_container",
+                  "fill": "#00000000",
+                  "layout": "vertical",
+                  "gap": 3,
+                  "padding": [
+                    9,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "r9we2",
+                      "name": "Thread Title",
+                      "fill": "$textSecondary",
+                      "content": "Q4 pricing strategy",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "text",
+                      "id": "CQwCy",
+                      "name": "Thread Meta",
+                      "fill": "$textMuted",
+                      "content": "2h ago · CPO",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "mi2oX",
+                  "name": "F1 Thread: GDPR audit checklist",
+                  "width": "fill_container",
+                  "fill": "#00000000",
+                  "layout": "vertical",
+                  "gap": 3,
+                  "padding": [
+                    9,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "C22YO",
+                      "name": "Thread Title",
+                      "fill": "$textSecondary",
+                      "content": "GDPR audit checklist",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "text",
+                      "id": "uD31N",
+                      "name": "Thread Meta",
+                      "fill": "$textMuted",
+                      "content": "Yesterday · CLO",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "YEl2J",
+              "name": "F1 Sidebar Footer",
+              "width": "fill_container",
+              "stroke": "$border",
+              "strokeWidth": {
+                "top": 1
+              },
+              "strokeAlignment": "inner",
+              "padding": [
+                12,
+                2,
+                0,
+                2
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "hkvQ5",
+                  "name": "View all in Dashboard",
+                  "fill": "$textSecondary",
+                  "content": "View all in Dashboard",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "normal"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "zwzcb",
+          "name": "F1 Content Column",
+          "clip": true,
+          "width": 1056,
+          "height": 800,
+          "fill": "$bg",
+          "layout": "none",
+          "children": [
+            {
+              "type": "frame",
+              "id": "w8Hjl",
+              "x": 0,
+              "y": 0,
+              "name": "F1 Chat Shell",
+              "width": 1056,
+              "height": 800,
+              "layout": "vertical",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "bUJdQ",
+                  "name": "F1 Chat Header",
+                  "width": "fill_container",
+                  "height": 52,
+                  "fill": "$bg",
+                  "stroke": "$border",
+                  "strokeWidth": {
+                    "bottom": 1
+                  },
+                  "strokeAlignment": "inner",
+                  "padding": [
+                    0,
+                    20
+                  ],
+                  "justifyContent": "space_between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "cxV0B",
+                      "name": "Header Route",
+                      "fill": "$textPrimary",
+                      "content": "Dashboard",
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "jT4va",
+                      "name": "F1 Header Pills",
+                      "gap": 10,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "BpQhA",
+                          "name": "Approve Pill",
+                          "fill": "$surface1",
+                          "stroke": "$border",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "gap": 6,
+                          "padding": [
+                            6,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "ellipse",
+                              "id": "GCRay",
+                              "name": "Approve Pill dot",
+                              "fill": "$gold",
+                              "width": 6,
+                              "height": 6
+                            },
+                            {
+                              "type": "text",
+                              "id": "Rbtyt",
+                              "name": "Approve Pill label",
+                              "fill": "$textSecondary",
+                              "content": "Approve each",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "G0oEYQ",
+                          "name": "Connected Pill",
+                          "fill": "$surface1",
+                          "stroke": "$border",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "gap": 6,
+                          "padding": [
+                            6,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "ellipse",
+                              "id": "NHl05",
+                              "name": "Connected Pill dot",
+                              "fill": "$successGreen",
+                              "width": 6,
+                              "height": 6
+                            },
+                            {
+                              "type": "text",
+                              "id": "mv5my",
+                              "name": "Connected Pill label",
+                              "fill": "$textSecondary",
+                              "content": "Connected",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "Gp6xD",
+                  "name": "F1 Empty Chat Canvas",
+                  "width": 1056,
+                  "height": "fill_container",
+                  "layout": "vertical",
+                  "gap": 10,
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "x9DN4Q",
+                      "name": "F1 Eyebrow",
+                      "fill": "$dangerRed",
+                      "content": "BEFORE · CURRENT PRODUCTION LAYOUT",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 11,
+                      "fontWeight": "600",
+                      "letterSpacing": 1.5
+                    },
+                    {
+                      "type": "text",
+                      "id": "j8NZYl",
+                      "name": "F1 Empty State",
+                      "fill": "$textSecondary",
+                      "content": "Send a message to get started",
+                      "fontFamily": "Inter",
+                      "fontSize": 16,
+                      "fontWeight": "500"
+                    },
+                    {
+                      "type": "text",
+                      "id": "ITXbx",
+                      "name": "F1 Subtext",
+                      "fill": "$textMuted",
+                      "content": "Ask any department leader or type @ to switch.",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "ohAtI",
+                  "name": "F1 Composer Area",
+                  "width": "fill_container",
+                  "layout": "vertical",
+                  "gap": 8,
+                  "padding": [
+                    0,
+                    96,
+                    24,
+                    96
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "rAKYU",
+                      "name": "F1 Debug Stream Strip",
+                      "width": "fill_container",
+                      "padding": 2,
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "PAtIG",
+                          "name": "Debug Label",
+                          "fill": "$textMuted",
+                          "content": "Debug stream  0",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 11,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "text",
+                          "id": "WJYUF",
+                          "name": "Composer Hint",
+                          "fill": "$textMuted",
+                          "content": "Enter to send · Shift+Enter for newline",
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "eJ4EF",
+                      "name": "F1 Chat Input Box",
+                      "width": "fill_container",
+                      "height": 64,
+                      "fill": "$surface1",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner",
+                      "gap": 12,
+                      "padding": [
+                        0,
+                        12,
+                        0,
+                        14
+                      ],
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "dVje8",
+                          "name": "F1 Input Left",
+                          "width": "fill_container",
+                          "gap": 12,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "gUYQ1",
+                              "name": "Attach Icon",
+                              "width": 18,
+                              "height": 18,
+                              "icon": "paperclip",
+                              "library": "lucide",
+                              "fill": "$textSecondary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "qINy4",
+                              "name": "Input Placeholder",
+                              "fill": "$textMuted",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "Follow up or ask ... type @ to switch leader",
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "j2UMko",
+                          "name": "F1 Send Button",
+                          "width": 36,
+                          "height": 36,
+                          "fill": "$gold",
+                          "layout": "vertical",
+                          "justifyContent": "center",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "edkgu",
+                              "name": "Send Icon",
+                              "width": 18,
+                              "height": 18,
+                              "icon": "arrow-up",
+                              "library": "lucide",
+                              "fill": "$textOnAccent"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "uTEs4",
+              "x": 988,
+              "y": 732,
+              "name": "F1 Support FAB",
+              "width": 48,
+              "height": 48,
+              "fill": "$gold",
+              "cornerRadius": 24,
+              "layout": "vertical",
+              "justifyContent": "center",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "S5lOu",
+                  "name": "Support Icon",
+                  "width": 22,
+                  "height": 22,
+                  "icon": "message-circle",
+                  "library": "lucide",
+                  "fill": "$textOnAccent"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "NGTiF",
+              "x": 306,
+              "y": 710,
+              "name": "F1 Overlap Collision Zone",
+              "width": 220,
+              "height": 58,
+              "fill": "$dangerTint",
+              "stroke": "$dangerRed",
+              "strokeWidth": 1,
+              "strokeAlignment": "inner",
+              "layout": "vertical",
+              "justifyContent": "center",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "M4AoZ",
+                  "name": "F1 Buggy Floating Install Pill",
+                  "height": 40,
+                  "fill": "$surface2",
+                  "cornerRadius": 20,
+                  "stroke": "$dangerRed",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "gap": 8,
+                  "padding": [
+                    0,
+                    16
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "l8g9dG",
+                      "name": "Bug Pill Icon",
+                      "width": 15,
+                      "height": 15,
+                      "icon": "download",
+                      "library": "lucide",
+                      "fill": "$textPrimary"
+                    },
+                    {
+                      "type": "text",
+                      "id": "xDzJ9",
+                      "name": "Bug Pill Label",
+                      "fill": "$textPrimary",
+                      "content": "Install app",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "500"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "rectangle",
+              "id": "DiHUS",
+              "x": 415,
+              "y": 676,
+              "name": "F1 Callout Connector",
+              "fill": "$dangerRed",
+              "width": 2,
+              "height": 34
+            },
+            {
+              "type": "frame",
+              "id": "dWbkH",
+              "x": 126,
+              "y": 630,
+              "name": "F1 Defect Callout Banner",
+              "width": 580,
+              "height": 46,
+              "fill": "$dangerBg",
+              "stroke": "$dangerRed",
+              "strokeWidth": 1,
+              "strokeAlignment": "inner",
+              "gap": 8,
+              "padding": [
+                0,
+                16
+              ],
+              "justifyContent": "center",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "qhJvv",
+                  "name": "Defect Icon",
+                  "width": 16,
+                  "height": 16,
+                  "icon": "triangle-alert",
+                  "library": "lucide",
+                  "fill": "$dangerRed"
+                },
+                {
+                  "type": "text",
+                  "id": "m1GAH",
+                  "name": "Defect Text",
+                  "fill": "$dangerRed",
+                  "content": "DEFECT: fixed bottom-center pill obscures ChatInput & has no X close",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "600"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "no8Al",
+      "x": 1360,
+      "y": 0,
+      "name": "02-after-desktop-chat-in-flow",
+      "clip": true,
+      "width": 1280,
+      "height": 800,
+      "fill": "$bg",
+      "children": [
+        {
+          "type": "frame",
+          "id": "v23Bw",
+          "name": "F2 Chat Sidebar",
+          "width": 224,
+          "height": 800,
+          "fill": "$surface1",
+          "stroke": "$border",
+          "strokeWidth": {
+            "right": 1
+          },
+          "strokeAlignment": "inner",
+          "layout": "vertical",
+          "gap": 16,
+          "padding": 16,
+          "children": [
+            {
+              "type": "frame",
+              "id": "knwNk",
+              "name": "F2 Workspace Pill",
+              "width": "fill_container",
+              "fill": "$surface2",
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "strokeAlignment": "inner",
+              "layout": "vertical",
+              "gap": 2,
+              "padding": [
+                10,
+                12
+              ],
+              "children": [
+                {
+                  "type": "text",
+                  "id": "nB8KC",
+                  "name": "Workspace Title",
+                  "fill": "$textPrimary",
+                  "content": "Soleur Workspace",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "fnqTV",
+                  "name": "Workspace Repo",
+                  "fill": "$textSecondary",
+                  "content": "jikig-ai/soleur",
+                  "fontFamily": "JetBrains Mono",
+                  "fontSize": 11,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "ItPXV",
+              "name": "F2 Back to menu",
+              "width": "fill_container",
+              "gap": 6,
+              "padding": [
+                4,
+                2
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "bgIh3",
+                  "name": "Back Icon",
+                  "width": 14,
+                  "height": 14,
+                  "icon": "arrow-left",
+                  "library": "lucide",
+                  "fill": "$gold"
+                },
+                {
+                  "type": "text",
+                  "id": "w61gr0",
+                  "name": "Back Label",
+                  "fill": "$gold",
+                  "content": "Back to menu",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "500"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "U6fRn4",
+              "name": "F2 Chat Nav Active",
+              "width": "fill_container",
+              "fill": "$surface2",
+              "stroke": "$gold",
+              "strokeWidth": {
+                "left": 2
+              },
+              "strokeAlignment": "inner",
+              "padding": [
+                10,
+                12
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "rDFFD",
+                  "name": "Chat Nav Label",
+                  "fill": "$textPrimary",
+                  "content": "Chat",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "U4OM7",
+              "name": "F2 Recent Header",
+              "width": "fill_container",
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "KEOTS",
+                  "name": "Recent Heading",
+                  "fill": "$textMuted",
+                  "content": "RECENT CONVERSATIONS",
+                  "fontFamily": "Inter",
+                  "fontSize": 10,
+                  "fontWeight": "600",
+                  "letterSpacing": 0.6
+                },
+                {
+                  "type": "text",
+                  "id": "U9upq",
+                  "name": "New Thread",
+                  "fill": "$gold",
+                  "content": "+ New",
+                  "fontFamily": "Inter",
+                  "fontSize": 11,
+                  "fontWeight": "600"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "oanS8",
+              "name": "F2 Conversation List",
+              "width": "fill_container",
+              "height": "fill_container",
+              "layout": "vertical",
+              "gap": 6,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "MdoU4",
+                  "name": "F2 Thread: PWA install placement fix",
+                  "width": "fill_container",
+                  "fill": "$surface2",
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "layout": "vertical",
+                  "gap": 3,
+                  "padding": [
+                    9,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "JaLRX",
+                      "name": "Thread Title",
+                      "fill": "$textPrimary",
+                      "content": "PWA install placement fix",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "500"
+                    },
+                    {
+                      "type": "text",
+                      "id": "irre8",
+                      "name": "Thread Meta",
+                      "fill": "$textMuted",
+                      "content": "Just now · CTO",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "dm1A2",
+                  "name": "F2 Thread: Q4 pricing strategy",
+                  "width": "fill_container",
+                  "fill": "#00000000",
+                  "layout": "vertical",
+                  "gap": 3,
+                  "padding": [
+                    9,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "I1Pyx",
+                      "name": "Thread Title",
+                      "fill": "$textSecondary",
+                      "content": "Q4 pricing strategy",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "text",
+                      "id": "Px9uz",
+                      "name": "Thread Meta",
+                      "fill": "$textMuted",
+                      "content": "2h ago · CPO",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "PQ2js",
+                  "name": "F2 Thread: GDPR audit checklist",
+                  "width": "fill_container",
+                  "fill": "#00000000",
+                  "layout": "vertical",
+                  "gap": 3,
+                  "padding": [
+                    9,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "E8rj83",
+                      "name": "Thread Title",
+                      "fill": "$textSecondary",
+                      "content": "GDPR audit checklist",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "text",
+                      "id": "J6Y8fk",
+                      "name": "Thread Meta",
+                      "fill": "$textMuted",
+                      "content": "Yesterday · CLO",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "ndAH4",
+              "name": "F2 Sidebar Footer",
+              "width": "fill_container",
+              "stroke": "$border",
+              "strokeWidth": {
+                "top": 1
+              },
+              "strokeAlignment": "inner",
+              "padding": [
+                12,
+                2,
+                0,
+                2
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "XibEL",
+                  "name": "View all in Dashboard",
+                  "fill": "$textSecondary",
+                  "content": "View all in Dashboard",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "normal"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "xK655",
+          "name": "F2 Content Column",
+          "clip": true,
+          "width": 1056,
+          "height": 800,
+          "fill": "$bg",
+          "layout": "none",
+          "children": [
+            {
+              "type": "frame",
+              "id": "mW2f7",
+              "x": 0,
+              "y": 0,
+              "name": "F2 Flex Column Shell",
+              "width": 1056,
+              "height": 800,
+              "layout": "vertical",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "M5e5X",
+                  "name": "F2 PwaControls Top Utility Bar",
+                  "width": 1056,
+                  "height": 56,
+                  "fill": "$surface1",
+                  "stroke": "$border",
+                  "strokeWidth": {
+                    "bottom": 1
+                  },
+                  "strokeAlignment": "inner",
+                  "padding": [
+                    0,
+                    16
+                  ],
+                  "justifyContent": "space_between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "OHNek",
+                      "name": "F2 Bar Left",
+                      "gap": 10,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "b9rmNh",
+                          "name": "F2 Bar Icon",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "download",
+                          "library": "lucide",
+                          "fill": "$gold"
+                        },
+                        {
+                          "type": "text",
+                          "id": "q5ErA4",
+                          "name": "F2 Bar Copy",
+                          "fill": "$textSecondary",
+                          "content": "Install Soleur on this device.",
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "ZRofW",
+                      "name": "F2 Bar Right",
+                      "gap": 8,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "qM4g7",
+                          "name": "F2 Install App Button",
+                          "height": 44,
+                          "fill": "$bg",
+                          "stroke": "$border",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "gap": 8,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "xK8fw",
+                              "name": "F2 Install Icon",
+                              "width": 15,
+                              "height": 15,
+                              "icon": "download",
+                              "library": "lucide",
+                              "fill": "$textPrimary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "haZpK",
+                              "name": "F2 Install Label",
+                              "fill": "$textPrimary",
+                              "content": "Install app",
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
+                              "fontWeight": "500"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "LHGTE",
+                          "name": "F2 Dismiss X Button (44x44)",
+                          "width": 44,
+                          "height": 44,
+                          "fill": "#00000000",
+                          "layout": "vertical",
+                          "justifyContent": "center",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "LEayu",
+                              "name": "F2 Dismiss Icon",
+                              "width": 16,
+                              "height": 16,
+                              "icon": "x",
+                              "library": "lucide",
+                              "fill": "$textSecondary"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "Y7pPq",
+                  "name": "F2 Main Flex-1 Region",
+                  "width": 1056,
+                  "height": "fill_container",
+                  "layout": "vertical",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "xGoYX",
+                      "name": "F2 Chat Header",
+                      "width": "fill_container",
+                      "height": 52,
+                      "fill": "$bg",
+                      "stroke": "$border",
+                      "strokeWidth": {
+                        "bottom": 1
+                      },
+                      "strokeAlignment": "inner",
+                      "padding": [
+                        0,
+                        20
+                      ],
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "yBMUl",
+                          "name": "Header Route",
+                          "fill": "$textPrimary",
+                          "content": "Dashboard",
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "xgMw4",
+                          "name": "F2 Header Pills",
+                          "gap": 10,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "jEQPU",
+                              "name": "Approve Pill",
+                              "fill": "$surface1",
+                              "stroke": "$border",
+                              "strokeWidth": 1,
+                              "strokeAlignment": "inner",
+                              "gap": 6,
+                              "padding": [
+                                6,
+                                10
+                              ],
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "ellipse",
+                                  "id": "lr26M",
+                                  "name": "Approve Pill dot",
+                                  "fill": "$gold",
+                                  "width": 6,
+                                  "height": 6
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "Fo9TN",
+                                  "name": "Approve Pill label",
+                                  "fill": "$textSecondary",
+                                  "content": "Approve each",
+                                  "fontFamily": "Inter",
+                                  "fontSize": 12,
+                                  "fontWeight": "normal"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "wKEV0",
+                              "name": "Connected Pill",
+                              "fill": "$surface1",
+                              "stroke": "$border",
+                              "strokeWidth": 1,
+                              "strokeAlignment": "inner",
+                              "gap": 6,
+                              "padding": [
+                                6,
+                                10
+                              ],
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "ellipse",
+                                  "id": "B6veh",
+                                  "name": "Connected Pill dot",
+                                  "fill": "$successGreen",
+                                  "width": 6,
+                                  "height": 6
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "DsjA3",
+                                  "name": "Connected Pill label",
+                                  "fill": "$textSecondary",
+                                  "content": "Connected",
+                                  "fontFamily": "Inter",
+                                  "fontSize": 12,
+                                  "fontWeight": "normal"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "Z06ZrO",
+                      "name": "F2 Empty Chat Canvas",
+                      "width": 1056,
+                      "height": "fill_container",
+                      "layout": "vertical",
+                      "gap": 14,
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "cSBL0",
+                          "name": "F2 Eyebrow",
+                          "fill": "$gold",
+                          "content": "AFTER · IN-FLOW TOP UTILITY STRIP + DISMISS",
+                          "fontFamily": "JetBrains Mono",
+                          "fontSize": 11,
+                          "fontWeight": "600",
+                          "letterSpacing": 1.5
+                        },
+                        {
+                          "type": "text",
+                          "id": "T4JKcp",
+                          "name": "F2 Empty State",
+                          "fill": "$textSecondary",
+                          "content": "Send a message to get started",
+                          "fontFamily": "Inter",
+                          "fontSize": 16,
+                          "fontWeight": "500"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "rjZf6",
+                          "name": "F2 Verification Spec Note",
+                          "fill": "$surface1",
+                          "stroke": "$goldBorder40",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "gap": 8,
+                          "padding": [
+                            10,
+                            16
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "DTUJI",
+                              "name": "F2 Check Icon",
+                              "width": 15,
+                              "height": 15,
+                              "icon": "circle-check",
+                              "library": "lucide",
+                              "fill": "$successGreen"
+                            },
+                            {
+                              "type": "text",
+                              "id": "rxaDs",
+                              "name": "F2 Check Text",
+                              "fill": "$gold",
+                              "content": "0px overlap with composer & FAB · 0px height when dismissed (persists in localStorage)",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "ukZ8t",
+                      "name": "F2 Composer Area",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 8,
+                      "padding": [
+                        0,
+                        96,
+                        24,
+                        96
+                      ],
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "LxwuC",
+                          "name": "F2 Debug Stream Strip",
+                          "width": "fill_container",
+                          "padding": 2,
+                          "justifyContent": "space_between",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "Ghr5u",
+                              "name": "Debug Label",
+                              "fill": "$textMuted",
+                              "content": "Debug stream  0",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "C1CYO",
+                              "name": "Composer Hint",
+                              "fill": "$textMuted",
+                              "content": "Enter to send · Shift+Enter for newline",
+                              "fontFamily": "Inter",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "M0hTk",
+                          "name": "F2 Chat Input Box",
+                          "width": "fill_container",
+                          "height": 64,
+                          "fill": "$surface1",
+                          "stroke": "$border",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "gap": 12,
+                          "padding": [
+                            0,
+                            12,
+                            0,
+                            14
+                          ],
+                          "justifyContent": "space_between",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "ORDQ6",
+                              "name": "F2 Input Left",
+                              "width": "fill_container",
+                              "gap": 12,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "icon",
+                                  "id": "JvDf8",
+                                  "name": "Attach Icon",
+                                  "width": 18,
+                                  "height": 18,
+                                  "icon": "paperclip",
+                                  "library": "lucide",
+                                  "fill": "$textSecondary"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "Lu7az",
+                                  "name": "Input Placeholder",
+                                  "fill": "$textMuted",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "Follow up or ask ... type @ to switch leader",
+                                  "fontFamily": "Inter",
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "Mz2jh",
+                              "name": "F2 Send Button",
+                              "width": 36,
+                              "height": 36,
+                              "fill": "$gold",
+                              "layout": "vertical",
+                              "justifyContent": "center",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "icon",
+                                  "id": "lyxEX",
+                                  "name": "Send Icon",
+                                  "width": 18,
+                                  "height": 18,
+                                  "icon": "arrow-up",
+                                  "library": "lucide",
+                                  "fill": "$textOnAccent"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "IzNkQ",
+              "x": 988,
+              "y": 732,
+              "name": "F2 Support FAB",
+              "width": 48,
+              "height": 48,
+              "fill": "$gold",
+              "cornerRadius": 24,
+              "layout": "vertical",
+              "justifyContent": "center",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "PsxiS",
+                  "name": "Support Icon",
+                  "width": 22,
+                  "height": 22,
+                  "icon": "message-circle",
+                  "library": "lucide",
+                  "fill": "$textOnAccent"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "qpD6N",
+      "x": 2720,
+      "y": 0,
+      "name": "03-after-desktop-dashboard-states",
+      "clip": true,
+      "width": 1280,
+      "height": 800,
+      "fill": "$bg",
+      "layout": "vertical",
+      "children": [
+        {
+          "type": "frame",
+          "id": "P0btyj",
+          "name": "F3 Top Solar Forge Dark Update State",
+          "clip": true,
+          "width": 1280,
+          "height": 380,
+          "fill": "$bg",
+          "children": [
+            {
+              "type": "frame",
+              "id": "fKZi7",
+              "name": "F3Dark Dashboard Sidebar",
+              "width": 224,
+              "height": 380,
+              "fill": "$surface1",
+              "stroke": "$border",
+              "strokeWidth": {
+                "right": 1
+              },
+              "strokeAlignment": "inner",
+              "layout": "vertical",
+              "gap": 12,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "wFgxv",
+                  "name": "F3Dark Workspace",
+                  "width": "fill_container",
+                  "fill": "$surface2",
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "layout": "vertical",
+                  "gap": 2,
+                  "padding": [
+                    8,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "uH391",
+                      "name": "WS Name",
+                      "fill": "$textPrimary",
+                      "content": "Soleur Workspace",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "PA54a",
+                      "name": "WS Repo",
+                      "fill": "$textSecondary",
+                      "content": "jikig-ai/soleur",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 11,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "ZUFCA",
+                  "name": "F3Dark Nav Overview",
+                  "width": "fill_container",
+                  "fill": "$surface2",
+                  "stroke": "$gold",
+                  "strokeWidth": {
+                    "left": 2
+                  },
+                  "strokeAlignment": "inner",
+                  "padding": [
+                    8,
+                    12
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "VasSZ",
+                      "name": "Nav Label",
+                      "fill": "$textPrimary",
+                      "content": "Overview",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "600"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "L8r1o",
+                  "name": "F3Dark Nav Chat",
+                  "width": "fill_container",
+                  "fill": "#00000000",
+                  "padding": [
+                    8,
+                    12
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "r0YzW0",
+                      "name": "Nav Label",
+                      "fill": "$textSecondary",
+                      "content": "Chat",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "T7sf1N",
+                  "name": "F3Dark Nav Workstreams",
+                  "width": "fill_container",
+                  "fill": "#00000000",
+                  "padding": [
+                    8,
+                    12
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "d6Z89C",
+                      "name": "Nav Label",
+                      "fill": "$textSecondary",
+                      "content": "Workstreams",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "jj7Pb",
+                  "name": "F3Dark Nav Knowledge Base",
+                  "width": "fill_container",
+                  "fill": "#00000000",
+                  "padding": [
+                    8,
+                    12
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "xfH11",
+                      "name": "Nav Label",
+                      "fill": "$textSecondary",
+                      "content": "Knowledge Base",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "q34Df5",
+                  "name": "F3Dark Nav Settings",
+                  "width": "fill_container",
+                  "fill": "#00000000",
+                  "padding": [
+                    8,
+                    12
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "t9b2rC",
+                      "name": "Nav Label",
+                      "fill": "$textSecondary",
+                      "content": "Settings",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "OfpZY",
+              "name": "F3Dark Content Column",
+              "width": 1056,
+              "height": 380,
+              "fill": "$bg",
+              "layout": "vertical",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "jhZBi",
+                  "name": "F3Dark PwaControls Bar",
+                  "width": 1056,
+                  "height": 56,
+                  "fill": "$surface1",
+                  "stroke": "$goldBorder40",
+                  "strokeWidth": {
+                    "bottom": 1
+                  },
+                  "strokeAlignment": "inner",
+                  "padding": [
+                    0,
+                    16
+                  ],
+                  "justifyContent": "space_between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "n295A",
+                      "name": "F3Dark Bar Left",
+                      "gap": 10,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "EWNdk",
+                          "name": "Bar Icon",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "refresh-cw",
+                          "library": "lucide",
+                          "fill": "$gold"
+                        },
+                        {
+                          "type": "text",
+                          "id": "pSSSO",
+                          "name": "Bar Title",
+                          "fill": "$textPrimary",
+                          "content": "Update available",
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "BnRnv",
+                          "name": "Bar Message",
+                          "fill": "$textSecondary",
+                          "content": "A newer version of Soleur is ready.",
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "Lg0gE",
+                      "name": "F3Dark Bar Right",
+                      "gap": 8,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "P7aiq",
+                          "name": "F3Dark Bar CTA",
+                          "height": 44,
+                          "fill": "$gold",
+                          "gap": 8,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "P1swcs",
+                              "name": "CTA Icon",
+                              "width": 15,
+                              "height": 15,
+                              "icon": "refresh-cw",
+                              "library": "lucide",
+                              "fill": "$textOnAccent"
+                            },
+                            {
+                              "type": "text",
+                              "id": "z7Td4",
+                              "name": "CTA Label",
+                              "fill": "$textOnAccent",
+                              "content": "Reload",
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "UMsLG",
+                          "name": "F3Dark Dismiss X Button",
+                          "width": 44,
+                          "height": 44,
+                          "fill": "#00000000",
+                          "layout": "vertical",
+                          "justifyContent": "center",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "k2QGN",
+                              "name": "Dismiss X Icon",
+                              "width": 16,
+                              "height": 16,
+                              "icon": "x",
+                              "library": "lucide",
+                              "fill": "$textSecondary"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "FqN9i",
+                  "name": "F3Dark Main Dashboard",
+                  "width": 1056,
+                  "height": "fill_container",
+                  "layout": "vertical",
+                  "gap": 18,
+                  "padding": 24,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "thurh",
+                      "name": "F3Dark Main Header",
+                      "width": "fill_container",
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "LIfZx",
+                          "name": "F3Dark Titles",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "lXoB5",
+                              "name": "Eyebrow",
+                              "fill": "$gold",
+                              "content": "DASHBOARD · SOLAR FORGE DARK",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 11,
+                              "fontWeight": "600",
+                              "letterSpacing": 1.5
+                            },
+                            {
+                              "type": "text",
+                              "id": "qrhuG",
+                              "name": "Heading",
+                              "fill": "$textPrimary",
+                              "content": "Company Overview",
+                              "fontFamily": "Inter",
+                              "fontSize": 20,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "GeoW3",
+                          "name": "F3Dark State Badge",
+                          "fill": "$goldTint",
+                          "stroke": "$goldBorder40",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "padding": [
+                            6,
+                            12
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "axBgf",
+                              "name": "Badge Label",
+                              "fill": "$gold",
+                              "content": "PRIORITY 1 · UPDATE SUPPRESSES INSTALL",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 11,
+                              "fontWeight": "500"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "TeWHc",
+                      "name": "F3Dark Metric Cards",
+                      "width": "fill_container",
+                      "height": "fill_container",
+                      "gap": 16,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "ZCK1s",
+                          "name": "F3Dark Card ACTIVE WORKSTREAMS",
+                          "width": "fill_container",
+                          "height": "fill_container",
+                          "fill": "$surface1",
+                          "stroke": "$border",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "layout": "vertical",
+                          "padding": 18,
+                          "justifyContent": "space_between",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "U7VZE",
+                              "name": "Card Label",
+                              "fill": "$textSecondary",
+                              "content": "ACTIVE WORKSTREAMS",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 11,
+                              "fontWeight": "600",
+                              "letterSpacing": 1.2
+                            },
+                            {
+                              "type": "text",
+                              "id": "XtAGo",
+                              "name": "Card Value",
+                              "fill": "$textPrimary",
+                              "content": "4",
+                              "fontFamily": "Inter",
+                              "fontSize": 28,
+                              "fontWeight": "600"
+                            },
+                            {
+                              "type": "text",
+                              "id": "H6bs1X",
+                              "name": "Card Sub",
+                              "fill": "$textSecondary",
+                              "content": "2 shipping today · 0 blocked",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "C0IOB",
+                          "name": "F3Dark Card OPEN DECISIONS",
+                          "width": "fill_container",
+                          "height": "fill_container",
+                          "fill": "$surface1",
+                          "stroke": "$border",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "layout": "vertical",
+                          "padding": 18,
+                          "justifyContent": "space_between",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "Zr21K",
+                              "name": "Card Label",
+                              "fill": "$textSecondary",
+                              "content": "OPEN DECISIONS",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 11,
+                              "fontWeight": "600",
+                              "letterSpacing": 1.2
+                            },
+                            {
+                              "type": "text",
+                              "id": "PmInX",
+                              "name": "Card Value",
+                              "fill": "$textPrimary",
+                              "content": "2",
+                              "fontFamily": "Inter",
+                              "fontSize": 28,
+                              "fontWeight": "600"
+                            },
+                            {
+                              "type": "text",
+                              "id": "utbwn",
+                              "name": "Card Sub",
+                              "fill": "$textSecondary",
+                              "content": "Awaiting founder review",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "IQtAp",
+                          "name": "F3Dark Card AGENT HEALTH",
+                          "width": "fill_container",
+                          "height": "fill_container",
+                          "fill": "$surface1",
+                          "stroke": "$border",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "layout": "vertical",
+                          "padding": 18,
+                          "justifyContent": "space_between",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "ALv8V",
+                              "name": "Card Label",
+                              "fill": "$textSecondary",
+                              "content": "AGENT HEALTH",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 11,
+                              "fontWeight": "600",
+                              "letterSpacing": 1.2
+                            },
+                            {
+                              "type": "text",
+                              "id": "REkoh",
+                              "name": "Card Value",
+                              "fill": "$successGreen",
+                              "content": "Connected",
+                              "fontFamily": "Inter",
+                              "fontSize": 28,
+                              "fontWeight": "600"
+                            },
+                            {
+                              "type": "text",
+                              "id": "rU3jD",
+                              "name": "Card Sub",
+                              "fill": "$textSecondary",
+                              "content": "All 8 departments online",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "d9EhL",
+          "name": "F3 State Matrix Divider",
+          "width": 1280,
+          "height": 40,
+          "fill": "#101010",
+          "stroke": "$border",
+          "strokeWidth": {
+            "top": 1,
+            "bottom": 1
+          },
+          "strokeAlignment": "inner",
+          "padding": [
+            0,
+            20
+          ],
+          "justifyContent": "space_between",
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "text",
+              "id": "l8fS5",
+              "name": "F3 Div Left",
+              "fill": "$gold",
+              "content": "STATE MATRIX · TOP: UPDATE AVAILABLE (SOLAR FORGE DARK) · BOTTOM: INSTALL BAR (SOLAR RADIANCE LIGHT)",
+              "fontFamily": "JetBrains Mono",
+              "fontSize": 11,
+              "fontWeight": "500"
+            },
+            {
+              "type": "text",
+              "id": "kdXra",
+              "name": "F3 Div Right",
+              "fill": "$textSecondary",
+              "content": "WCAG AA VERIFIED · #5C5043 6.76:1 · #1A1612 15.54:1 ON #F4EEDF",
+              "fontFamily": "JetBrains Mono",
+              "fontSize": 11,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "i04L3k",
+          "name": "F3 Bottom Solar Radiance Light Install State",
+          "clip": true,
+          "width": 1280,
+          "height": 380,
+          "fill": "$lightBg",
+          "children": [
+            {
+              "type": "frame",
+              "id": "r3Opi",
+              "name": "F3Light Dashboard Sidebar",
+              "width": 224,
+              "height": 380,
+              "fill": "$lightSurface1",
+              "stroke": "$lightBorder",
+              "strokeWidth": {
+                "right": 1
+              },
+              "strokeAlignment": "inner",
+              "layout": "vertical",
+              "gap": 12,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "nGstr",
+                  "name": "F3Light Workspace",
+                  "width": "fill_container",
+                  "fill": "$lightSurface2",
+                  "stroke": "$lightBorder",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "layout": "vertical",
+                  "gap": 2,
+                  "padding": [
+                    8,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "VWBVZ",
+                      "name": "WS Name",
+                      "fill": "$lightTextPrimary",
+                      "content": "Soleur Workspace",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "f5YN8",
+                      "name": "WS Repo",
+                      "fill": "$lightTextSecondary",
+                      "content": "jikig-ai/soleur",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 11,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "n2oGtJ",
+                  "name": "F3Light Nav Overview",
+                  "width": "fill_container",
+                  "fill": "$lightSurface2",
+                  "stroke": "$lightGoldFg",
+                  "strokeWidth": {
+                    "left": 2
+                  },
+                  "strokeAlignment": "inner",
+                  "padding": [
+                    8,
+                    12
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "tzAmn",
+                      "name": "Nav Label",
+                      "fill": "$lightTextPrimary",
+                      "content": "Overview",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "600"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "k1fPY",
+                  "name": "F3Light Nav Chat",
+                  "width": "fill_container",
+                  "fill": "#00000000",
+                  "padding": [
+                    8,
+                    12
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "B9gIdh",
+                      "name": "Nav Label",
+                      "fill": "$lightTextSecondary",
+                      "content": "Chat",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "BJyoG",
+                  "name": "F3Light Nav Workstreams",
+                  "width": "fill_container",
+                  "fill": "#00000000",
+                  "padding": [
+                    8,
+                    12
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "WFVzZ",
+                      "name": "Nav Label",
+                      "fill": "$lightTextSecondary",
+                      "content": "Workstreams",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "U0GzU",
+                  "name": "F3Light Nav Knowledge Base",
+                  "width": "fill_container",
+                  "fill": "#00000000",
+                  "padding": [
+                    8,
+                    12
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "meLVw",
+                      "name": "Nav Label",
+                      "fill": "$lightTextSecondary",
+                      "content": "Knowledge Base",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "mRZpp",
+                  "name": "F3Light Nav Settings",
+                  "width": "fill_container",
+                  "fill": "#00000000",
+                  "padding": [
+                    8,
+                    12
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "G3DhI",
+                      "name": "Nav Label",
+                      "fill": "$lightTextSecondary",
+                      "content": "Settings",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "s3YmKa",
+              "name": "F3Light Content Column",
+              "width": 1056,
+              "height": 380,
+              "fill": "$lightBg",
+              "layout": "vertical",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "Teef2",
+                  "name": "F3Light PwaControls Bar",
+                  "width": 1056,
+                  "height": 56,
+                  "fill": "$lightSurface1",
+                  "stroke": "$lightBorder",
+                  "strokeWidth": {
+                    "bottom": 1
+                  },
+                  "strokeAlignment": "inner",
+                  "padding": [
+                    0,
+                    16
+                  ],
+                  "justifyContent": "space_between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "TZgOa",
+                      "name": "F3Light Bar Left",
+                      "gap": 10,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "QQdVE",
+                          "name": "Bar Icon",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "download",
+                          "library": "lucide",
+                          "fill": "$lightGoldFg"
+                        },
+                        {
+                          "type": "text",
+                          "id": "t1aY1",
+                          "name": "Bar Message",
+                          "fill": "$lightTextSecondary",
+                          "content": "Install Soleur on this device.",
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "PCge5",
+                      "name": "F3Light Bar Right",
+                      "gap": 8,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "jaEoP",
+                          "name": "F3Light Bar CTA",
+                          "height": 44,
+                          "fill": "$lightBg",
+                          "stroke": "$lightBorderEmph",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "gap": 8,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "eBdyn",
+                              "name": "CTA Icon",
+                              "width": 15,
+                              "height": 15,
+                              "icon": "download",
+                              "library": "lucide",
+                              "fill": "$lightTextPrimary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "FXFyO",
+                              "name": "CTA Label",
+                              "fill": "$lightTextPrimary",
+                              "content": "Install app",
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
+                              "fontWeight": "500"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "qBa0g",
+                          "name": "F3Light Dismiss X Button",
+                          "width": 44,
+                          "height": 44,
+                          "fill": "#00000000",
+                          "layout": "vertical",
+                          "justifyContent": "center",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "OnHaD",
+                              "name": "Dismiss X Icon",
+                              "width": 16,
+                              "height": 16,
+                              "icon": "x",
+                              "library": "lucide",
+                              "fill": "$lightTextSecondary"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "iIhgR",
+                  "name": "F3Light Main Dashboard",
+                  "width": 1056,
+                  "height": "fill_container",
+                  "layout": "vertical",
+                  "gap": 18,
+                  "padding": 24,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "TBjrQ",
+                      "name": "F3Light Main Header",
+                      "width": "fill_container",
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "RXMhp",
+                          "name": "F3Light Titles",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "G48s6z",
+                              "name": "Eyebrow",
+                              "fill": "$lightGoldFg",
+                              "content": "DASHBOARD · SOLAR RADIANCE LIGHT",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 11,
+                              "fontWeight": "600",
+                              "letterSpacing": 1.5
+                            },
+                            {
+                              "type": "text",
+                              "id": "DUNRp",
+                              "name": "Heading",
+                              "fill": "$lightTextPrimary",
+                              "content": "Company Overview",
+                              "fontFamily": "Inter",
+                              "fontSize": 20,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "Ac5sc",
+                          "name": "F3Light State Badge",
+                          "fill": "$lightSurface1",
+                          "stroke": "$lightBorderEmph",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "padding": [
+                            6,
+                            12
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "i9nXTL",
+                              "name": "Badge Label",
+                              "fill": "$lightGoldFg",
+                              "content": "WCAG AA PASS · BORDER 3.00:1 · INK 15.54:1",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 11,
+                              "fontWeight": "500"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "jpUVa",
+                      "name": "F3Light Metric Cards",
+                      "width": "fill_container",
+                      "height": "fill_container",
+                      "gap": 16,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "NQQhY",
+                          "name": "F3Light Card ACTIVE WORKSTREAMS",
+                          "width": "fill_container",
+                          "height": "fill_container",
+                          "fill": "$lightSurface1",
+                          "stroke": "$lightBorder",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "layout": "vertical",
+                          "padding": 18,
+                          "justifyContent": "space_between",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "AzP3P",
+                              "name": "Card Label",
+                              "fill": "$lightTextSecondary",
+                              "content": "ACTIVE WORKSTREAMS",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 11,
+                              "fontWeight": "600",
+                              "letterSpacing": 1.2
+                            },
+                            {
+                              "type": "text",
+                              "id": "LH1Io",
+                              "name": "Card Value",
+                              "fill": "$lightTextPrimary",
+                              "content": "4",
+                              "fontFamily": "Inter",
+                              "fontSize": 28,
+                              "fontWeight": "600"
+                            },
+                            {
+                              "type": "text",
+                              "id": "X0p6S",
+                              "name": "Card Sub",
+                              "fill": "$lightTextSecondary",
+                              "content": "2 shipping today · 0 blocked",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "cDHgD",
+                          "name": "F3Light Card OPEN DECISIONS",
+                          "width": "fill_container",
+                          "height": "fill_container",
+                          "fill": "$lightSurface1",
+                          "stroke": "$lightBorder",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "layout": "vertical",
+                          "padding": 18,
+                          "justifyContent": "space_between",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "wlI5V",
+                              "name": "Card Label",
+                              "fill": "$lightTextSecondary",
+                              "content": "OPEN DECISIONS",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 11,
+                              "fontWeight": "600",
+                              "letterSpacing": 1.2
+                            },
+                            {
+                              "type": "text",
+                              "id": "eEQ9s",
+                              "name": "Card Value",
+                              "fill": "$lightTextPrimary",
+                              "content": "2",
+                              "fontFamily": "Inter",
+                              "fontSize": 28,
+                              "fontWeight": "600"
+                            },
+                            {
+                              "type": "text",
+                              "id": "nA5vq",
+                              "name": "Card Sub",
+                              "fill": "$lightTextSecondary",
+                              "content": "Awaiting founder review",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "wNs4w",
+                          "name": "F3Light Card AGENT HEALTH",
+                          "width": "fill_container",
+                          "height": "fill_container",
+                          "fill": "$lightSurface1",
+                          "stroke": "$lightBorder",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "layout": "vertical",
+                          "padding": 18,
+                          "justifyContent": "space_between",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "N4X9J",
+                              "name": "Card Label",
+                              "fill": "$lightTextSecondary",
+                              "content": "AGENT HEALTH",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 11,
+                              "fontWeight": "600",
+                              "letterSpacing": 1.2
+                            },
+                            {
+                              "type": "text",
+                              "id": "Loa1u",
+                              "name": "Card Value",
+                              "fill": "#15803D",
+                              "content": "Connected",
+                              "fontFamily": "Inter",
+                              "fontSize": 28,
+                              "fontWeight": "600"
+                            },
+                            {
+                              "type": "text",
+                              "id": "f4xas",
+                              "name": "Card Sub",
+                              "fill": "$lightTextSecondary",
+                              "content": "All 8 departments online",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "kjVMR",
+      "x": 4080,
+      "y": 0,
+      "name": "04-after-mobile-chat-and-ios-a2hs",
+      "clip": true,
+      "width": 390,
+      "height": 844,
+      "fill": "$bg",
+      "layout": "vertical",
+      "children": [
+        {
+          "type": "frame",
+          "id": "WPGVH",
+          "name": "F4 Safe Area Top Inset",
+          "width": 390,
+          "height": 44,
+          "fill": "$goldTint",
+          "stroke": "$goldBorder40",
+          "strokeWidth": {
+            "bottom": 1
+          },
+          "strokeAlignment": "inner",
+          "layout": "vertical",
+          "justifyContent": "center",
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "text",
+              "id": "gXala",
+              "name": "Safe Top Label",
+              "fill": "$gold",
+              "content": "SAFE-AREA TOP INSET (44px)",
+              "fontFamily": "JetBrains Mono",
+              "fontSize": 10,
+              "fontWeight": "normal",
+              "letterSpacing": 1
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "OMUzu",
+          "name": "F4 Mobile Top Bar (56px)",
+          "width": 390,
+          "height": 56,
+          "fill": "$surface1",
+          "stroke": "$border",
+          "strokeWidth": {
+            "bottom": 1
+          },
+          "strokeAlignment": "inner",
+          "padding": [
+            0,
+            8
+          ],
+          "justifyContent": "space_between",
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "frame",
+              "id": "nvXep",
+              "name": "F4 Top Left",
+              "gap": 4,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "D1IfGI",
+                  "name": "F4 Hamburger Button (44x44)",
+                  "width": 44,
+                  "height": 44,
+                  "fill": "#00000000",
+                  "layout": "vertical",
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "dvjnd",
+                      "name": "Menu Icon",
+                      "width": 20,
+                      "height": 20,
+                      "icon": "menu",
+                      "library": "lucide",
+                      "fill": "$textPrimary"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "r5YQry",
+                  "name": "Wordmark",
+                  "fill": "$textPrimary",
+                  "content": "SOLEUR",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "600",
+                  "letterSpacing": 3
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "fR284",
+              "name": "F4 Search Palette Button (44x44)",
+              "width": 44,
+              "height": 44,
+              "fill": "#00000000",
+              "layout": "vertical",
+              "justifyContent": "center",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "W4nRY",
+                  "name": "Search Icon",
+                  "width": 18,
+                  "height": 18,
+                  "icon": "search",
+                  "library": "lucide",
+                  "fill": "$textSecondary"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "DGUtq",
+          "name": "F4 In-Flow PwaControls Strip",
+          "width": 390,
+          "height": 56,
+          "fill": "$surface1",
+          "stroke": "$border",
+          "strokeWidth": {
+            "bottom": 1
+          },
+          "strokeAlignment": "inner",
+          "gap": 6,
+          "padding": [
+            0,
+            6,
+            0,
+            12
+          ],
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "frame",
+              "id": "Gw0Zw",
+              "name": "F4 Strip Left",
+              "width": "fill_container",
+              "gap": 8,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "KWY04",
+                  "name": "F4 Strip Icon",
+                  "width": 15,
+                  "height": 15,
+                  "icon": "download",
+                  "library": "lucide",
+                  "fill": "$gold"
+                },
+                {
+                  "type": "text",
+                  "id": "O7z9k",
+                  "name": "F4 Strip Text",
+                  "fill": "$textSecondary",
+                  "content": "Install Soleur",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "TuccW",
+              "name": "F4 Strip Actions",
+              "gap": 4,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "DdhhQ",
+                  "name": "F4 Install App Button (min-h-11)",
+                  "height": 44,
+                  "fill": "$bg",
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "gap": 6,
+                  "padding": [
+                    0,
+                    12
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "VGDwo",
+                      "name": "F4 Btn Icon",
+                      "width": 14,
+                      "height": 14,
+                      "icon": "download",
+                      "library": "lucide",
+                      "fill": "$textPrimary"
+                    },
+                    {
+                      "type": "text",
+                      "id": "gIFS5",
+                      "name": "F4 Btn Label",
+                      "fill": "$textPrimary",
+                      "content": "Install app",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "500"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "S1oTn",
+                  "name": "F4 Dismiss X Button (44x44)",
+                  "width": 44,
+                  "height": 44,
+                  "fill": "#00000000",
+                  "layout": "vertical",
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "EbY38",
+                      "name": "F4 Dismiss Icon",
+                      "width": 16,
+                      "height": 16,
+                      "icon": "x",
+                      "library": "lucide",
+                      "fill": "$textSecondary"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "aopgA",
+          "name": "F4 Mobile Chat Header",
+          "width": 390,
+          "height": 48,
+          "fill": "$bg",
+          "stroke": "$border",
+          "strokeWidth": {
+            "bottom": 1
+          },
+          "strokeAlignment": "inner",
+          "padding": [
+            0,
+            12
+          ],
+          "justifyContent": "space_between",
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "frame",
+              "id": "YDDMU",
+              "name": "F4 Chat Back Group",
+              "gap": 4,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "OA5mT",
+                  "name": "Chevron Left",
+                  "width": 18,
+                  "height": 18,
+                  "icon": "chevron-left",
+                  "library": "lucide",
+                  "fill": "$textSecondary"
+                },
+                {
+                  "type": "text",
+                  "id": "IpmQ3",
+                  "name": "Chat Title",
+                  "fill": "$textPrimary",
+                  "content": "Chat",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "vYmQc",
+              "name": "F4 Mobile Status Pills",
+              "gap": 6,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "qPdct",
+                  "name": "F4 Approve",
+                  "fill": "$surface1",
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "gap": 5,
+                  "padding": [
+                    4,
+                    8
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "ellipse",
+                      "id": "BiiHC",
+                      "name": "F4 Approve dot",
+                      "fill": "$gold",
+                      "width": 5,
+                      "height": 5
+                    },
+                    {
+                      "type": "text",
+                      "id": "l2PKO",
+                      "name": "F4 Approve label",
+                      "fill": "$textSecondary",
+                      "content": "Approve each",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "QQOWQ",
+                  "name": "F4 Connected",
+                  "fill": "$surface1",
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "gap": 5,
+                  "padding": [
+                    4,
+                    8
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "ellipse",
+                      "id": "QQzCL",
+                      "name": "F4 Connected dot",
+                      "fill": "$successGreen",
+                      "width": 5,
+                      "height": 5
+                    },
+                    {
+                      "type": "text",
+                      "id": "aXKVt",
+                      "name": "F4 Connected label",
+                      "fill": "$textSecondary",
+                      "content": "Connected",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "R47CCi",
+          "name": "F4 Mobile Chat Canvas",
+          "width": 390,
+          "height": "fill_container",
+          "fill": "$bg",
+          "layout": "vertical",
+          "gap": 16,
+          "padding": [
+            24,
+            16,
+            14,
+            16
+          ],
+          "justifyContent": "space_between",
+          "children": [
+            {
+              "type": "frame",
+              "id": "W6gey",
+              "name": "F4 Empty State Group",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 6,
+              "padding": [
+                24,
+                0,
+                8,
+                0
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "h9n0z",
+                  "name": "F4 Empty Prompt",
+                  "fill": "$textSecondary",
+                  "content": "Send a message to get started",
+                  "fontFamily": "Inter",
+                  "fontSize": 15,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "text",
+                  "id": "C0jAIJ",
+                  "name": "F4 Slot Note",
+                  "fill": "$textMuted",
+                  "content": "In-flow strip · NO extra safe-top padding",
+                  "fontFamily": "JetBrains Mono",
+                  "fontSize": 10,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "thjLL",
+              "name": "F4 iOS Safari A2HS Variant Card",
+              "width": "fill_container",
+              "fill": "$surface1",
+              "stroke": "$goldBorder40",
+              "strokeWidth": 1,
+              "strokeAlignment": "inner",
+              "layout": "vertical",
+              "gap": 10,
+              "padding": 12,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "nPHOJ",
+                  "name": "F4 iOS Card Header",
+                  "width": "fill_container",
+                  "justifyContent": "space_between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "tfZlH",
+                      "name": "iOS Label",
+                      "fill": "$gold",
+                      "content": "VARIANT · iOS SAFARI A2HS",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 10,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "Qjknd",
+                      "name": "iOS Slot",
+                      "fill": "$textMuted",
+                      "content": "SAME IN-FLOW SLOT",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 10,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "z1ka2k",
+                  "name": "F4 iOS A2HS Strip Preview",
+                  "width": "fill_container",
+                  "fill": "$bg",
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "gap": 8,
+                  "padding": [
+                    6,
+                    4,
+                    6,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "xinQB",
+                      "name": "iOS Share Icon",
+                      "width": 15,
+                      "height": 15,
+                      "icon": "share",
+                      "library": "lucide",
+                      "fill": "$gold"
+                    },
+                    {
+                      "type": "text",
+                      "id": "aDje3",
+                      "name": "iOS Instruction",
+                      "fill": "$textSecondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Install Soleur: tap the Share icon, then Add to Home Screen.",
+                      "lineHeight": 1.4,
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "JSQtZ",
+                      "name": "F4 iOS Dismiss Button (44x44)",
+                      "width": 44,
+                      "height": 44,
+                      "fill": "#00000000",
+                      "layout": "vertical",
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "vEEHP",
+                          "name": "iOS Dismiss Icon",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "x",
+                          "library": "lucide",
+                          "fill": "$textSecondary"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "X2TQnf",
+              "name": "F4 Canvas Footer & FAB",
+              "width": "fill_container",
+              "justifyContent": "space_between",
+              "alignItems": "end",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "t4bRh",
+                  "name": "F4 Zero Overlap Badge",
+                  "fill": "$successTint",
+                  "stroke": "$successGreen",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "gap": 6,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "jNBJg",
+                      "name": "F4 Check Icon",
+                      "width": 13,
+                      "height": 13,
+                      "icon": "circle-check",
+                      "library": "lucide",
+                      "fill": "$successGreen"
+                    },
+                    {
+                      "type": "text",
+                      "id": "NxOTD",
+                      "name": "F4 Badge Text",
+                      "fill": "$successGreen",
+                      "content": "0px overlap · 44px targets",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 10,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "HT18G",
+                  "name": "F4 Mobile Support FAB",
+                  "width": 48,
+                  "height": 48,
+                  "fill": "$gold",
+                  "cornerRadius": 24,
+                  "layout": "vertical",
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "fAaLh",
+                      "name": "F4 FAB Icon",
+                      "width": 20,
+                      "height": 20,
+                      "icon": "message-circle",
+                      "library": "lucide",
+                      "fill": "$textOnAccent"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "DdRrP",
+          "name": "F4 Mobile Composer Area",
+          "width": 390,
+          "fill": "$bg",
+          "stroke": "$border",
+          "strokeWidth": {
+            "top": 1
+          },
+          "strokeAlignment": "inner",
+          "layout": "vertical",
+          "padding": [
+            10,
+            12
+          ],
+          "children": [
+            {
+              "type": "frame",
+              "id": "QN178",
+              "name": "F4 Mobile Input Box",
+              "width": "fill_container",
+              "height": 52,
+              "fill": "$surface1",
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "strokeAlignment": "inner",
+              "gap": 10,
+              "padding": [
+                0,
+                8,
+                0,
+                12
+              ],
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "e6qwd",
+                  "name": "F4 Input Left",
+                  "width": "fill_container",
+                  "gap": 10,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "yPWGv",
+                      "name": "F4 Attach Icon",
+                      "width": 18,
+                      "height": 18,
+                      "icon": "paperclip",
+                      "library": "lucide",
+                      "fill": "$textSecondary"
+                    },
+                    {
+                      "type": "text",
+                      "id": "LGYuY",
+                      "name": "F4 Placeholder",
+                      "fill": "$textMuted",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Follow up or ask ...",
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "RWNNW",
+                  "name": "F4 Send Button",
+                  "width": 36,
+                  "height": 36,
+                  "fill": "$gold",
+                  "layout": "vertical",
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "l5Gbdo",
+                      "name": "F4 Send Icon",
+                      "width": 18,
+                      "height": 18,
+                      "icon": "arrow-up",
+                      "library": "lucide",
+                      "fill": "$textOnAccent"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "R7siZI",
+          "name": "F4 Safe Area Bottom Inset",
+          "width": 390,
+          "height": 34,
+          "fill": "$goldTint",
+          "stroke": "$goldBorder40",
+          "strokeWidth": {
+            "top": 1
+          },
+          "strokeAlignment": "inner",
+          "layout": "vertical",
+          "justifyContent": "center",
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "text",
+              "id": "rF0Zs",
+              "name": "Safe Bottom Label",
+              "fill": "$gold",
+              "content": "SAFE-AREA BOTTOM INSET (34px · home indicator)",
+              "fontFamily": "JetBrains Mono",
+              "fontSize": 10,
+              "fontWeight": "normal",
+              "letterSpacing": 0.8
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variables": {
+    "bg": {
+      "type": "color",
+      "value": "#0A0A0A"
+    },
+    "surface1": {
+      "type": "color",
+      "value": "#141414"
+    },
+    "surface2": {
+      "type": "color",
+      "value": "#1C1C1C"
+    },
+    "border": {
+      "type": "color",
+      "value": "#2A2A2A"
+    },
+    "gold": {
+      "type": "color",
+      "value": "#C9A962"
+    },
+    "goldGradStart": {
+      "type": "color",
+      "value": "#D4B36A"
+    },
+    "goldGradEnd": {
+      "type": "color",
+      "value": "#B8923E"
+    },
+    "goldBorder40": {
+      "type": "color",
+      "value": "#C9A96266"
+    },
+    "goldTint": {
+      "type": "color",
+      "value": "#C9A9621F"
+    },
+    "textPrimary": {
+      "type": "color",
+      "value": "#FFFFFF"
+    },
+    "textSecondary": {
+      "type": "color",
+      "value": "#848484"
+    },
+    "textMuted": {
+      "type": "color",
+      "value": "#6A6A6A"
+    },
+    "textOnAccent": {
+      "type": "color",
+      "value": "#1A1612"
+    },
+    "dangerRed": {
+      "type": "color",
+      "value": "#EF4444"
+    },
+    "dangerBg": {
+      "type": "color",
+      "value": "#2A0D0D"
+    },
+    "dangerTint": {
+      "type": "color",
+      "value": "#EF44441F"
+    },
+    "successGreen": {
+      "type": "color",
+      "value": "#22C55E"
+    },
+    "successTint": {
+      "type": "color",
+      "value": "#22C55E1A"
+    },
+    "lightBg": {
+      "type": "color",
+      "value": "#FBF7EE"
+    },
+    "lightSurface1": {
+      "type": "color",
+      "value": "#F4EEDF"
+    },
+    "lightSurface2": {
+      "type": "color",
+      "value": "#EDE4CC"
+    },
+    "lightBorder": {
+      "type": "color",
+      "value": "#D8C9A6"
+    },
+    "lightBorderEmph": {
+      "type": "color",
+      "value": "#9B8857"
+    },
+    "lightGoldFill": {
+      "type": "color",
+      "value": "#C9A962"
+    },
+    "lightGoldFg": {
+      "type": "color",
+      "value": "#9C7A2E"
+    },
+    "lightTextPrimary": {
+      "type": "color",
+      "value": "#1A1612"
+    },
+    "lightTextSecondary": {
+      "type": "color",
+      "value": "#5C5043"
+    },
+    "lightTextMuted": {
+      "type": "color",
+      "value": "#6F6353"
+    },
+    "lightTextOnAccent": {
+      "type": "color",
+      "value": "#1A1612"
+    }
+  }
+}

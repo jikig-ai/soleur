@@ -58,14 +58,14 @@ describe("unregisterAllAndClearCaches", () => {
     const cacheDelete = vi.fn().mockResolvedValue(true);
     // @ts-expect-error minimal CacheStorage stub
     globalThis.caches = {
-      keys: vi.fn().mockResolvedValue(["soleur-app-shell-v10", "old"]),
+      keys: vi.fn().mockResolvedValue(["soleur-app-shell-v11", "old"]),
       delete: cacheDelete,
     };
 
     await unregisterAllAndClearCaches();
 
     expect(unregister).toHaveBeenCalledTimes(2);
-    expect(cacheDelete).toHaveBeenCalledWith("soleur-app-shell-v10");
+    expect(cacheDelete).toHaveBeenCalledWith("soleur-app-shell-v11");
     expect(cacheDelete).toHaveBeenCalledWith("old");
   });
 });

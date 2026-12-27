@@ -60,6 +60,8 @@ observability per
 [webapp-cwv-observability.md](../plan/references/webapp-cwv-observability.md)
 — Sentry `browserTracingIntegration` + a probe-armed `tracesSampler` when a
 Sentry browser SDK is installed, else the beacon-endpoint fallback it specs.
+Measuring visitors (not only your own probe) first needs their consent or a
+design that the legal lead has cleared; the TRs say which one applies.
 
 ## tasks.md Template
 

@@ -1,0 +1,19 @@
+{
+  "repository": "jikig-ai/soleur",
+  "policies": [
+    {
+      "name": "allow-pull_request_target-cla",
+      "target": "actions",
+      "enforcement": "active",
+      "conditions": { "workflow_path": { "include": [".github/workflows/cla.yml", ".github/workflows/cla-evidence.yml"], "exclude": [] } },
+      "rules": [ { "type": "restrict_action_events", "parameters": { "allowed_events": ["pull_request_target", "issue_comment"] } } ]
+    },
+    {
+      "name": "allow-pull_request_target-dev-ledger-reconcile",
+      "target": "actions",
+      "enforcement": "active",
+      "conditions": { "workflow_path": { "include": [".github/workflows/dev-ledger-reconcile.yml"], "exclude": [] } },
+      "rules": [ { "type": "restrict_action_events", "parameters": { "allowed_events": ["pull_request_target", "workflow_dispatch"] } } ]
+    }
+  ]
+}

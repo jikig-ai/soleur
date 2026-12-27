@@ -5,9 +5,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { countOutstandingActionRequired, mergeAndRank, type InboxItemRowData } from "@/lib/inbox-severity";
-import { canonicalizeAction, computeActionHash } from "@/server/approval/canonical";
+import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
+import { computeActionHash } from "@/server/approval/hash-key";
 import { enrichApprovalInboxRows } from "@/server/approval/inbox-enrich";
-import { APPROVAL_ID, CONVERSATION_ID, SAMPLES, TOOLS, WORKSPACE_ID } from "./fixtures";
+import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
+import { restVend } from "../helpers/vend-rest-fixture";
+import { APPROVAL_ID, CONVERSATION_ID, SAMPLES, TOOLS, WORKSPACE_ID, withoutCommit } from "./fixtures";
 
 const mockPush = vi.fn();
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mockPush }) }));
@@ -178,6 +181,20 @@ describe("enrichApprovalInboxRows (GET /api/inbox)", () => {
     expect(b.title.startsWith("You approved this, but your agent never asked again: ")).toBe(true);
   });
 
+  it.each([TOOLS.pushBranch, TOOLS.triggerWorkflow])("%s approved, then expired: no claim that the agent never asked again, because a moved commit makes another request", async (tool) => {
+    const own = canonicalizeAction(tool, SAMPLES[tool].input, SAMPLES[tool].server);
+    const bound = stored({
+      tool_name: tool,
+      canonical_action: own,
+      action_sha256: computeActionHash({ toolName: tool, workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action: own }),
+      status: "expired",
+      decided_at: "2026-10-28T11:00:00Z",
+    });
+    const [out] = await enrichApprovalInboxRows(client([bound]).c, [row()]);
+    expect(out.title.startsWith("This was approved, but it expired before your agent used it: ")).toBe(true);
+    expect(out.title.endsWith("This request ran nothing.")).toBe(true);
+  });
+
   it("a revoked row (rejected with revoked_at) reads 'You revoked', a plain denial reads 'You denied'", async () => {
     const [rev] = await enrichApprovalInboxRows(
       client([stored({ status: "rejected", decided_at: "2026-10-28T11:00:00Z", revoked_at: "2026-10-28T11:30:00Z" })]).c,
@@ -193,6 +210,19 @@ describe("enrichApprovalInboxRows (GET /api/inbox)", () => {
     tampered.fields.to = "someone.else@example.test";
     const [out] = await enrichApprovalInboxRows(client([stored({ canonical_action: tampered })]).c, [row()]);
     expect(out.title).toBe(STATIC_TITLE);
+  });
+
+  it("a pending workflow request saved without its commit falls back to the static title; a finished one keeps its text (#14595)", async () => {
+    const old = withoutCommit(canonicalizeAction(TOOLS.triggerWorkflow, SAMPLES[TOOLS.triggerWorkflow].input, SAMPLES[TOOLS.triggerWorkflow].server));
+    const oldRow = stored({
+      tool_name: TOOLS.triggerWorkflow,
+      canonical_action: old,
+      action_sha256: computeActionHash({ toolName: TOOLS.triggerWorkflow, workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action: old }),
+    });
+    const [superseded] = await enrichApprovalInboxRows(client([oldRow]).c, [row()]);
+    expect(superseded.title).toBe(STATIC_TITLE);
+    const [finished] = await enrichApprovalInboxRows(client([{ ...oldRow, status: "consumed" }]).c, [row()]);
+    expect(finished.title).toBe("Released to your agent: start workflow 4242 on feat/pricing in example-org/example-repo");
   });
 
   it("keeps the static title for a scrubbed row, and for a row the viewer cannot read (RLS returns nothing)", async () => {
@@ -215,6 +245,35 @@ describe("enrichApprovalInboxRows (GET /api/inbox)", () => {
     const { c, inFn } = client([]);
     expect(await enrichApprovalInboxRows(c, [other])).toEqual([other]);
     expect(inFn).not.toHaveBeenCalled();
+  });
+
+  // #13872 (CTO T22): every stored action is verified again on each inbox load, and a REST action now holds up to 64 KiB of
+  // JSON. A full page (100 rows) of the slowest bodies. The bound only catches a cost that stops being linear.
+  it("a full page of REST requests at the body cap is enriched in bounded time", { timeout: 60_000 }, async () => {
+    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const rows: InboxItemRowData[] = [];
+    const data: unknown[] = [];
+    for (let i = 1; i <= 100; i++) {
+      const prefix = `{"body":"${i} `;
+      const { fields, bodyBytes } = restVend({ bodyText: `${prefix}${'\\"'.repeat(Math.floor((65_536 - prefix.length - 2) / 2))}"}` });
+      expect(bodyBytes).toBeGreaterThan(65_500);
+      const action = canonicalizeVendAction("rest", "api.github.com", fields);
+      const hash = computeActionHash({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action });
+      data.push(stored({ id: id(i), tool_name: CREDENTIAL_VEND_TOOL, canonical_action: action, action_sha256: hash }));
+      rows.push(row({ id: id(1000 + i), source_ref: { approvalId: id(i), conversationId: CONVERSATION_ID } }));
+    }
+    const { c } = client(data);
+    let out: Awaited<ReturnType<typeof enrichApprovalInboxRows>> = [];
+    let ms = Infinity;
+    // Best of up to three: a busy host may slow one run, a quadratic scan slows them all.
+    for (let run = 0; run < 3 && ms >= 10_000; run++) {
+      const started = performance.now();
+      out = await enrichApprovalInboxRows(c, rows);
+      ms = performance.now() - started;
+    }
+    if (process.env.INBOX_COST_REPORT) process.stderr.write(`INBOX_COST_MS=${Math.round(ms)}\n`);
+    expect(out.filter((r) => r.title !== STATIC_TITLE)).toHaveLength(100);
+    expect(ms).toBeLessThan(10_000);
   });
 
   it("asks only for the ids the rows point at (one batched read)", async () => {

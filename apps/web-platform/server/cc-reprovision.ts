@@ -14,6 +14,16 @@ import {
   isReadyGitWorkTree,
   evaluateAgentReadiness,
 } from "./git-worktree-validity";
+import { withWorkspacePermissionLock } from "./workspace-permission-lock";
+
+/**
+ * #13891 (CTO D7) — optional out-parameter the warm dispatch gate reads. `recloned` is set only when this call reached
+ * `ensureWorkspaceRepoCloned` (never on the ready-tree short-circuit or a resolver skip), carrying the membership-verified
+ * workspace id the clone targeted, so the caller can check the overlay marker a fresh graft may have just written.
+ */
+export interface ReprovisionObserver {
+  recloned?: { workspaceId: string };
+}
 
 /**
  * Per-dispatch workspace re-provision for the Concierge (cc-soleur-go) path
@@ -53,6 +63,7 @@ import {
  */
 export async function reprovisionWorkspaceOnDispatch(
   userId: string,
+  observe?: ReprovisionObserver,
 ): Promise<ReprovisionOutcome> {
   try {
     // Resolve the active workspace ONCE (membership-verified). One tenant client,
@@ -128,7 +139,14 @@ export async function reprovisionWorkspaceOnDispatch(
     // scoping AND the not-ready re-clone. The previous code resolved it once per
     // branch — a divergent second read the cold gate already avoids.
     const repoUrl = await getCurrentRepoUrl(userId, activeWorkspaceId);
-    if (isReadyGitWorkTree(workspacePath)) {
+    // Barrier under the shared per-workspace lock (#14085): wait for any in-flight
+    // cold clone + git-data overlay to finish before reading worktree readiness so
+    // a warm dispatch never observes `.git` mid-overlay (and release BEFORE calling
+    // `ensureWorkspaceRepoCloned`, since the lock is non-re-entrant FIFO).
+    const ready = await withWorkspacePermissionLock(workspacePath, () =>
+      isReadyGitWorkTree(workspacePath),
+    );
+    if (ready) {
       // #5733 deliverable A — a lstat-READY `dir-valid` `.git` can STILL fail the
       // agent's in-bwrap `git rev-parse` (broken config/refs/gitdir indirection),
       // and the WARM path is the only heal gate on a warm turn. Before short-
@@ -167,6 +185,7 @@ export async function reprovisionWorkspaceOnDispatch(
       installationId: storedInstallationId,
       repoUrl,
     });
+    if (observe) observe.recloned = { workspaceId: activeWorkspaceId };
     return await ensureWorkspaceRepoCloned({
       userId,
       workspacePath,

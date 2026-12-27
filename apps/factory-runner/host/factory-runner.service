@@ -1,0 +1,54 @@
+[Unit]
+# ADR-352 runner container (D8, D14, plan F14 and NFR-3). Node 24 runs
+# apps/factory-runner/src/main.ts from the pinned checkout, mounted read-only, inside the
+# digest-pinned node:24-trixie-slim base (T2). Wants=/After= on the LUKS unit, NOT Requires=:
+# with the volume closed the runner still starts and answers 503 state_store_unavailable.
+# After=time-sync.target + Wants=systemd-time-wait-sync.service: meta.created_at is never
+# written from an unsynced boot clock.
+Description=factory-runner container (ADR-352)
+Requires=docker.service factory-runner-secrets.service
+Wants=network-online.target factory-runner-luks.service systemd-time-wait-sync.service
+After=network-online.target docker.service factory-runner-nftables.service factory-runner-secrets.service factory-runner-luks.service time-sync.target systemd-time-wait-sync.service
+
+[Service]
+Type=simple
+# The docker CLI needs the daemon socket, which is root-equivalent whatever the unit's User=;
+# the CONTAINER runs as 10001:10001 (--user below) with every capability dropped.
+User=root
+SyslogIdentifier=factory-runner
+EnvironmentFile=/etc/factory-runner/host.env
+# Container stdout reaches journald once, through --log-driver journald (tag factory-runner);
+# the attached CLI's copy of stdout is discarded so it is not shipped twice.
+StandardOutput=null
+StandardError=journal
+TimeoutStartSec=600
+ExecStartPre=-/usr/bin/docker rm -f factory-runner
+ExecStartPre=/bin/sh -c '/usr/bin/docker network inspect factory-runner >/dev/null 2>&1 || /usr/bin/docker network create --driver bridge factory-runner'
+ExecStartPre=/usr/bin/docker pull ${FACTORY_RUNNER_IMAGE}
+ExecStart=/usr/bin/docker run --rm --name factory-runner --hostname factory-runner \
+  --network factory-runner \
+  -p 127.0.0.1:8787:8787 \
+  --init \
+  --read-only \
+  --cap-drop ALL \
+  --security-opt no-new-privileges \
+  --user 10001:10001 \
+  --pids-limit 256 \
+  --memory 3g \
+  --memory-swap 3g \
+  --log-driver journald \
+  --log-opt tag=factory-runner \
+  --pull never \
+  --tmpfs /workspaces:rw,noexec,nosuid,nodev,size=2g,mode=0700,uid=10001,gid=10001 \
+  --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 \
+  --mount type=bind,src=/opt/factory-runner/repo,dst=/opt/factory-runner/repo,readonly \
+  --mount type=bind,src=/var/lib/factory-runner,dst=/var/lib/factory-runner,bind-propagation=rslave \
+  --mount type=bind,src=/run/factory-runner/runner.secrets,dst=/run/secrets/runner,readonly \
+  --mount type=bind,src=/etc/factory-runner/runner.conf,dst=/run/config/runner,readonly \
+  --workdir /opt/factory-runner/repo \
+  ${FACTORY_RUNNER_IMAGE} \
+  node apps/factory-runner/src/main.ts
+ExecStop=/usr/bin/docker stop --time 30 factory-runner
+Restart=on-failure
+RestartSec=10
+LimitCORE=0

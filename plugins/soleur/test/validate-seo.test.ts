@@ -305,6 +305,154 @@ describe("validate-seo.sh", () => {
     expect(stdout).toContain("robots.txt does not block GPTBot");
   });
 
+  // noindex pages: base.njk emits `<meta name="robots" content="noindex, follow">` on its own
+  // line in <head> INSTEAD of a canonical link, so the canonical presence check exempts them —
+  // only on that exact tag shape (the word elsewhere, another meta's content, or the tag below
+  // </head> exempts nothing), only at a directory URL, and only while the page stays out of
+  // the sitemap.
+  const noindexHtml = validHtml
+    .replace('<link rel="canonical" href="https://example.com/">', '<meta name="robots" content="noindex, follow">')
+    .replace("<h1>Test page</h1>", "<h1>Application received</h1>");
+
+  test("a noindex page without a canonical link passes the canonical check", async () => {
+    setupSite();
+    mkdirSync(`${TMP_DIR}/apply/received`, { recursive: true });
+    writeFileSync(`${TMP_DIR}/apply/received/index.html`, noindexHtml);
+    const proc = Bun.spawn(["bash", SCRIPT, TMP_DIR], { stdout: "pipe", stderr: "pipe" });
+    const exitCode = await proc.exited;
+    const stdout = await new Response(proc.stdout).text();
+    expect(stdout).not.toContain("apply/received/index.html missing canonical URL");
+    expect(stdout).toContain("apply/received/index.html is noindex (canonical not required)");
+    expect(exitCode).toBe(0);
+  });
+
+  test("a noindex page listed in sitemap.xml fails", async () => {
+    setupSite();
+    mkdirSync(`${TMP_DIR}/apply/received`, { recursive: true });
+    writeFileSync(`${TMP_DIR}/apply/received/index.html`, noindexHtml);
+    writeFileSync(
+      `${TMP_DIR}/sitemap.xml`,
+      '<urlset><url><loc>https://example.com/</loc><lastmod>2026-01-01</lastmod></url>\n<url><loc>https://example.com/apply/received/</loc><lastmod>2026-01-01</lastmod></url></urlset>'
+    );
+    const proc = Bun.spawn(["bash", SCRIPT, TMP_DIR], { stdout: "pipe", stderr: "pipe" });
+    const exitCode = await proc.exited;
+    const stdout = await new Response(proc.stdout).text();
+    expect(stdout).toContain("apply/received/index.html is noindex but listed in sitemap.xml");
+    expect(exitCode).toBe(1);
+  });
+
+  test("a trailing slash on the site dir does not switch off the sitemap check", async () => {
+    setupSite();
+    mkdirSync(`${TMP_DIR}/apply/received`, { recursive: true });
+    writeFileSync(`${TMP_DIR}/apply/received/index.html`, noindexHtml);
+    writeFileSync(
+      `${TMP_DIR}/sitemap.xml`,
+      '<urlset><url><loc>https://example.com/</loc><lastmod>2026-01-01</lastmod></url>\n<url><loc>https://example.com/apply/received/</loc><lastmod>2026-01-01</lastmod></url></urlset>'
+    );
+    const proc = Bun.spawn(["bash", SCRIPT, `${TMP_DIR}//`], { stdout: "pipe", stderr: "pipe" });
+    const exitCode = await proc.exited;
+    const stdout = await new Response(proc.stdout).text();
+    expect(stdout).toContain("FAIL: apply/received/index.html is noindex but listed in sitemap.xml");
+    expect(exitCode).toBe(1);
+  });
+
+  test("a noindex page that is not at a directory URL fails", async () => {
+    setupSite();
+    writeFileSync(`${TMP_DIR}/pages/thanks.html`, noindexHtml);
+    const proc = Bun.spawn(["bash", SCRIPT, TMP_DIR], { stdout: "pipe", stderr: "pipe" });
+    const exitCode = await proc.exited;
+    const stdout = await new Response(proc.stdout).text();
+    expect(stdout).toContain("pages/thanks.html is noindex but not at a directory URL");
+    expect(exitCode).toBe(1);
+  });
+
+  // The robots content must carry `noindex` as a whole comma/space-separated token.
+  for (const [content, exempt] of [
+    ["noindex", true],
+    ["noindex, follow", true],
+    ["follow, noindex", true],
+    ["noindexed", false],
+    ["xnoindex, follow", false],
+  ] as const) {
+    test(`robots content="${content}" ${exempt ? "is" : "is not"} a noindex exemption`, async () => {
+      setupSite();
+      mkdirSync(`${TMP_DIR}/apply/t`, { recursive: true });
+      writeFileSync(
+        `${TMP_DIR}/apply/t/index.html`,
+        noindexHtml.replace('content="noindex, follow"', `content="${content}"`)
+      );
+      const proc = Bun.spawn(["bash", SCRIPT, TMP_DIR], { stdout: "pipe", stderr: "pipe" });
+      const exitCode = await proc.exited;
+      const stdout = await new Response(proc.stdout).text();
+      expect(stdout).toContain(
+        exempt ? "apply/t/index.html is noindex (canonical not required)" : "apply/t/index.html missing canonical URL"
+      );
+      expect(exitCode).toBe(exempt ? 0 : 1);
+    });
+  }
+
+  test("the sitemap match is on the whole path, not a prefix", async () => {
+    setupSite();
+    mkdirSync(`${TMP_DIR}/apply`, { recursive: true });
+    writeFileSync(`${TMP_DIR}/apply/index.html`, noindexHtml);
+    writeFileSync(
+      `${TMP_DIR}/sitemap.xml`,
+      '<urlset><url><loc>https://example.com/</loc><lastmod>2026-01-01</lastmod></url>\n<url><loc>https://example.com/apply/received/</loc><lastmod>2026-01-01</lastmod></url></urlset>'
+    );
+    const proc = Bun.spawn(["bash", SCRIPT, TMP_DIR], { stdout: "pipe", stderr: "pipe" });
+    const exitCode = await proc.exited;
+    const stdout = await new Response(proc.stdout).text();
+    expect(stdout).toContain("apply/index.html is noindex (canonical not required)");
+    expect(exitCode).toBe(0);
+  });
+
+  test("a commented-out robots noindex tag in <head> does not exempt a page", async () => {
+    setupSite();
+    writeFileSync(
+      `${TMP_DIR}/pages/commented.html`,
+      validHtml.replace(
+        '<link rel="canonical" href="https://example.com/">',
+        '<!-- <meta name="robots" content="noindex, follow"> -->'
+      )
+    );
+    const proc = Bun.spawn(["bash", SCRIPT, TMP_DIR], { stdout: "pipe", stderr: "pipe" });
+    const exitCode = await proc.exited;
+    const stdout = await new Response(proc.stdout).text();
+    expect(stdout).toContain("pages/commented.html missing canonical URL");
+    expect(exitCode).toBe(1);
+  });
+
+  test("a robots noindex tag below </head> does not exempt a page", async () => {
+    setupSite();
+    writeFileSync(
+      `${TMP_DIR}/pages/late.html`,
+      validHtml
+        .replace('<link rel="canonical" href="https://example.com/">\n', "")
+        .replace("<h1>Test page</h1>", '<h1>Test page</h1>\n<meta name="robots" content="noindex, follow">')
+    );
+    const proc = Bun.spawn(["bash", SCRIPT, TMP_DIR], { stdout: "pipe", stderr: "pipe" });
+    const exitCode = await proc.exited;
+    const stdout = await new Response(proc.stdout).text();
+    expect(stdout).toContain("pages/late.html missing canonical URL");
+    expect(exitCode).toBe(1);
+  });
+
+  test("the word noindex outside a robots meta tag does not exempt a page", async () => {
+    setupSite();
+    writeFileSync(
+      `${TMP_DIR}/pages/prose.html`,
+      validHtml
+        .replace('<link rel="canonical" href="https://example.com/">', '<!-- noindex -->')
+        .replace('<meta name="description" content="Test page description">', '<meta name="description" content="When to noindex a page">')
+        .replace("<h1>Test page</h1>", '<h1>Test page</h1><p>noindex content="noindex"</p>')
+    );
+    const proc = Bun.spawn(["bash", SCRIPT, TMP_DIR], { stdout: "pipe", stderr: "pipe" });
+    const exitCode = await proc.exited;
+    const stdout = await new Response(proc.stdout).text();
+    expect(stdout).toContain("pages/prose.html missing canonical URL");
+    expect(exitCode).toBe(1);
+  });
+
   test("fails when an instant redirect stub page is present (meta refresh content=0)", async () => {
     setupSite();
     // #3328 PR-B: the meta-refresh machinery is deleted and the instant-refresh

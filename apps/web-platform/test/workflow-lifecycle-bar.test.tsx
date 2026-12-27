@@ -37,9 +37,33 @@ describe("WorkflowLifecycleBar", () => {
     expect(bar).not.toBeNull();
     expect(container.textContent).toContain("plan");
     expect(container.textContent).toContain("Phase 2");
-    expect(container.textContent).toContain("0.0123");
+    const costEl = screen.getByText("~$0.0123 est.");
+    expect(costEl).toBeInTheDocument();
+    expect(costEl.getAttribute("title")).toBe(
+      "Estimated settled spend for completed turns in this conversation; excludes in-flight turns and late provider adjustments.",
+    );
     fireEvent.click(screen.getByRole("button", { name: /switch workflow/i }));
     expect(onSwitch).toHaveBeenCalledTimes(1);
+  });
+
+  test("active state with unavailable costProvenance renders visible Spend unavailable (not $0) without aria-label on bare span (OD-08)", () => {
+    render(
+      <WorkflowLifecycleBar
+        lifecycle={{
+          state: "active",
+          workflow: "plan",
+          phase: "Phase 2",
+          cumulativeCostUsd: 0,
+          costProvenance: "unavailable",
+        }}
+      />,
+    );
+    const unavailableEl = screen.getByText("Spend unavailable (not $0)");
+    expect(unavailableEl).toBeInTheDocument();
+    expect(unavailableEl.getAttribute("title")).toBe(
+      "Spend unknown (not $0). Check your provider console for billed usage.",
+    );
+    expect(unavailableEl.getAttribute("aria-label")).toBeNull();
   });
 
   test("ended state renders summary + outcome + Start new conversation", () => {

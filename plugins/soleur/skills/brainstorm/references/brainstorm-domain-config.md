@@ -2,6 +2,8 @@
 
 **Harness note:** the `gh issue view` verification inside each Task Prompt is orchestrator-side work when the spawned subagent profile has no shell (e.g., Devin's `subagent_explore`); the orchestrator verifies issue/PR state itself and threads the result into the prompt instead of expecting the leader to run `gh`.
 
+**CTO interface note:** an assessment prompt to `soleur:engineering:cto` says `Structured advisory only` and never the sentence "Do NOT use AskUserQuestion". That sentence selects the CTO's Rule interface (see the interface list in [the CTO agent definition](../../../agents/engineering/cto.md)), and a subagent cannot ask the operator anyway (#12517).
+
 Read the user's message or feature description and assess relevance against each domain in the table below. For each relevant domain, spawn the domain leader as a Task agent using the Task Prompt column, substituting `{desc}` with context. The Routing Prompt and Options columns are retained for workshop reference only -- they are not used during standard routing.
 
 | Domain | Assessment Question | Leader | Routing Prompt | Options | Task Prompt |
@@ -30,6 +32,8 @@ Rationale:
 Phase 0.5 Processing Instructions: when `USER_BRAND_CRITICAL=true`, expand the relevant-domain set to include `soleur:product:cpo`, `soleur:legal:clo`, `soleur:engineering:cto` even if their assessment questions did not match. Spawn all three in parallel via `run_in_background: true` per the standard passive-routing convention. The original assessment-question matches still drive their normal participation; the tag only expands the set, never contracts it.
 
 **Why:** Triggered by #2887 — the dev/prd Doppler-config collapse needed product framing (worst-user-outcome), legal framing (data-isolation compliance), and architectural framing (blast radius) at brainstorm time, but no gate forced any of those leaders into the room. AGENTS.md `hr-weigh-every-decision-against-target-user-impact` codifies this; this section is the brainstorm-side enforcement.
+
+**Triad conflicts are reconciled before synthesis.** The triad runs in parallel, so no leader sees another's ruling. When two leaders conflict, for example a CLO storage or retention ruling against a CTO design, re-prompt the deciding leader (the CTO for technical shape) with the other rulings quoted and scoped to the conflicting points. Do this before Phase 3.5 writes the brainstorm doc. A doc written from conflicting rulings anchors on whichever ruling was read first. **Why:** #14326, where the CTO and CLO conflicted on four points and three CTO rulings changed. See `knowledge-base/project/learnings/workflow-patterns/2026-12-18-parallel-domain-leaders-can-rule-against-each-other-reconcile-before-synthesis.md`.
 
 ## New-capability leader mandate
 

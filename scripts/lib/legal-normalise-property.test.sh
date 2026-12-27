@@ -106,6 +106,7 @@ ALPHABET=(
   "(cookie-policy.md)" "(./cookie-policy.md)" "(/legal/cookie-policy/)"
   "(data-protection-disclosure.md)" "(./data-protection-disclosure.md)" "(/legal/data-protection-disclosure/)"
   "(terms-and-conditions.md)" "(./terms-and-conditions.md)" "(/legal/terms-and-conditions/)"
+  "(sub-processors.md)" "(./sub-processors.md)" "(/legal/sub-processors/)"
   "(https://soleur.ai)" "(https://www.soleur.ai)"
   "[https://soleur.ai]" "[https://www.soleur.ai]"
   "{{ stats.agents }} AI agents" "{{ stats.skills }} skills"

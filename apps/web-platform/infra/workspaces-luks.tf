@@ -793,8 +793,8 @@ resource "terraform_data" "workspaces_boot_unlock_install" {
 
 # #6649 — publish the boot token to a repo-level GitHub Actions secret so the cutover/verify
 # workflows can deliver it host-side (the ONLY credential that reads prd_workspaces_luks; web-1's
-# baked DOPPLER_TOKEN is prd-root-scoped and cannot). Mirrors github_actions_secret.doppler_token_inngest_arm
-# (inngest-arm-write-token.tf) exactly: a repo secret, no lifecycle.ignore_changes — a `-replace`
+# baked DOPPLER_TOKEN is prd-root-scoped and cannot). Mirrors github_actions_secret.doppler_token_web_arm
+# (web-arm-write-token.tf) exactly: a repo secret, no lifecycle.ignore_changes — a `-replace`
 # rotation of the token propagates the new key here in the same apply.
 #
 # This reclassifies the token from operator-applied-host-token to CI-PUBLISHED token, so
@@ -842,7 +842,7 @@ resource "github_actions_secret" "workspaces_luks_boot_token" {
 #      web-2-recreate path.
 #   2. `moved` wants a singleton source.
 #   3. (ADR-263, superseding ADR-143 R3's DEFER and the old "web-2 slated for destruction #6538"
-#      rationale, both now FALSE.) web-2 is a PERMANENT out-of-band standby (var.web_hosts, ADR-143 D2)
+#      rationale, both now FALSE.) web-2 is a PERMANENT standby (var.web_hosts, ADR-143 D2; weight-0 pool member since 2026-12-02, #12983)
 #      and its volume is formatted LUKS by the guest provisioner at first boot (#9372; graded 2026-10-10), not "in HCL": the keyed
 #      hcloud_volume.workspaces["web-2"] is born RAW (no `format`) and the baked
 #      workspaces-luks-provision.sh formats it on first boot

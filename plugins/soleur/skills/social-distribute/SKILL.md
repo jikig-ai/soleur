@@ -209,7 +209,7 @@ If the brand guide's `### Blog` or `### Hacker News` note says not to submit blo
 
 #### 5.8 Bluesky Post
 
-- Maximum 300 characters (grapheme count; Bluesky uses codepoint counting as approximation)
+- Aim for 250 characters including the full tracked URL; over 300 the publisher refuses the post (it counts code points)
 - Standalone value post (no threads -- single posts perform better for distribution)
 - Match brand voice from `## Voice`
 - Include Bluesky tracked URL
@@ -224,13 +224,13 @@ If the brand guide's `### Blog` or `### Hacker News` note says not to submit blo
 
 Before presenting variants (Phase 6), scan every generated section for unresolved Liquid/Jinja template markers: `{{`, `}}`, `{%`, `%}`.
 
-You MUST run the committed linter on the assembled variant text (write it to a temp file with a minimal `---\n---\n` frontmatter preamble, then `bash scripts/lint-distribution-content.sh <tmpfile>`). Do NOT substitute an LLM visual inspection — the rule is "delegate to the deterministic tool that `lefthook` and `content-publisher.sh` both enforce against." Exit code 0 means clean; exit 1 means markers found.
+You MUST run the committed linter on the assembled variant text (write it to a temp file with a minimal `---\n---\n` frontmatter preamble, then `bash scripts/lint-distribution-content.sh <tmpfile>`). Do NOT substitute an LLM visual inspection — the rule is "delegate to the deterministic tool that `lefthook` and `content-publisher.sh` both enforce against." Exit code 0 means clean; exit 1 means markers found or a Bluesky post over 300 characters; exit 2 means it could not check.
 
 **Procedure:**
 
-1. Assemble each generated variant into a `tmpfile` with a minimal frontmatter preamble.
+1. Assemble each generated variant into a `tmpfile` with a minimal frontmatter preamble. Keep each section heading exact (`## Bluesky`, no character count): the length check reads that heading.
 2. Run `bash scripts/lint-distribution-content.sh <tmpfile>`.
-3. If exit 1, do NOT proceed to Phase 6. Regenerate the offending section with explicit substitution of `site.url` (resolved value: `https://soleur.ai`) and any `{{ stats.* }}` placeholders using Phase 2 values. Re-run the linter against the new output.
+3. If exit 1, do NOT proceed to Phase 6. If it names the Bluesky length, shorten that post and re-run. For markers, regenerate the offending section with explicit substitution of `site.url` (resolved value: `https://soleur.ai`) and any `{{ stats.* }}` placeholders using Phase 2 values. Re-run the linter against the new output. If exit 2, STOP and report the linter's message: nothing was checked.
 4. If the re-generation still produces markers, STOP and surface to the user: "Auto-regeneration did not resolve Liquid markers -- manual intervention required." Do not loop further.
 
 Template markers in distribution content files are always a bug.
@@ -472,7 +472,7 @@ Next steps:
 
 - All Discord posting requires explicit user approval before sending -- no auto-send
 - For a post whose `publish_date` is days-to-weeks out, write the content file at `status: parked` (never `draft` -- `isReadyDraft` auto-promotes drafts on the next publisher run) plus `publish_date`, and enrol a notify-only follow-through probe on the tracker issue per `knowledge-base/engineering/operations/runbooks/followthrough-convention.md`; the tracker must stay OPEN until the responder flips `status` to `scheduled`.
-- Character limits are enforced during generation, not as a post-hoc check (2000 for Discord, 280 per tweet for X/Twitter, 80 for HN title, 300 for Bluesky, 1300 optimal / 3000 max for LinkedIn Personal and LinkedIn Company Page)
+- Character limits are enforced during generation; only Bluesky is also measured by the Phase 5.5 linter (2000 for Discord, 280 per tweet for X/Twitter, 80 for HN title, 300 for Bluesky, 1300 optimal / 3000 max for LinkedIn Personal and LinkedIn Company Page)
 - Variants are NEW prose, not a copy of checked prose: every factual sentence in a channel that posts automatically (Discord, X, Bluesky, both LinkedIn pages) must be checked against the fact-checked post, and hook compression drifts toward cause-and-effect and "the whole X" claims the post avoided. Run `soleur:marketing:fact-checker` on the distribution file, or diff each variant's factual sentences against the post. Compute every `-- NNN chars` label and the Bluesky length from the final text (Bluesky's 300 includes the URL); never hand-count. **Why:** #8548 — LinkedIn and tweet variants turned two side-by-side defects into a causal claim the checked post had avoided; review rated it High.
 - Discord uses the plain `content` field, not rich embeds
 - JSON-escape all Discord content before inserting into the webhook payload

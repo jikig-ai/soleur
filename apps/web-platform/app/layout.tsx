@@ -22,7 +22,7 @@ export const metadata: Metadata = {
     default: "Soleur Dashboard",
   },
   description:
-    "Your Soleur dashboard — manage subscriptions, review agent output, and configure your AI organization.",
+    "Your Soleur dashboard — review engineering output, approve changes, and manage your AI Engineering Department.",
   icons: {
     apple: "/icons/apple-touch-icon.png",
   },

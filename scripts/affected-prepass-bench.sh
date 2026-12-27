@@ -72,7 +72,9 @@
 #                         sed -i '/^CLOSURE_LEAF_FILES=(/,/^)/c\CLOSURE_LEAF_FILES=()' "$B/scripts/lib/test-affected-paths.sh"
 #                         bash scripts/affected-prepass-bench.sh --base-runner "$B/scripts/test-all.sh" --runs 1 \
 #                           --leaf-files scripts/test-all.sh,scripts/lib/test-affected-paths.sh --probe README.md
-#                       (the head is the working tree; a second run with `--probe plugins/soleur/test/c4-count-parity.test.sh`
+#                       (with a side given by path the bench switches the derive cache off itself: both sides run in ONE worktree, and
+#                       that cache keys on the tree's code, not on the runner being run;
+#                       the head is the working tree; a second run with `--probe plugins/soleur/test/c4-count-parity.test.sh`
 #                       exercises selected-bit narrowing). The runner sources its lib relative to its own path, which is why
 #                       the copy carries scripts/lib. Measured with this block on both probes: 0 unexplained, 0 kept,
 #                       ceilings 0/0, 35 rows reach a leaf file, 23 lose edges, walker fidelity at 100%.
@@ -826,6 +828,11 @@ if [[ "$B_ID" == rev:* && "$H_ID" == tree:* ]]; then
   fi
 fi
 
+# A runner named by path runs in the LIVE worktree, whose derive cache keys on that tree's code and not on the runner being
+# run: its records would be served to the next local run (and the second side would replay the first side's). So neither
+# side reads or writes that cache when either one is given by path.
+if [[ -n "$BASE_RUNNER$HEAD_RUNNER" ]]; then export SOLEUR_AFFECTED_DERIVE_CACHE=0; fi
+
 # run_timed <dir> <out> <err> <cmd...> -> "wall user sys rc" on stdout (rusage of the reaped tree).
 run_timed() {
   python3 - "$@" <<'PY'
@@ -833,6 +840,7 @@ import os, resource, subprocess, sys, time
 cwd, out, err = sys.argv[1:4]
 cmd = sys.argv[4:]
 env = {k: v for k, v in os.environ.items() if k not in ("CI", "SOLEUR_TEST_FORCE_ALL")}
+env["SOLEUR_SELECTION_CACHE"] = "0"
 r0 = resource.getrusage(resource.RUSAGE_CHILDREN); t0 = time.monotonic()
 with open(out, "wb") as o, open(err, "wb") as e:
     rc = subprocess.run(cmd, cwd=cwd, stdout=o, stderr=e, stdin=subprocess.DEVNULL, env=env).returncode

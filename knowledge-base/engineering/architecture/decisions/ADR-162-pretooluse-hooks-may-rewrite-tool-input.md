@@ -287,3 +287,47 @@ section records what the single-rewriter authority now permits, and what stays f
 6. **Scope of the carve-out.** It applies to approval hooks whose output is a permission decision
    bound to one exact command. A rewriter that only optimises a command (the grep rewriter, any
    future one) keeps clauses 2, 4, 5 and 7 as written.
+
+## Amendment 2026-11-30 (#13172)
+
+Divergence 4.1 above says GNU grep takes the last match. That holds only for a file that matches some
+`--include`/`--exclude`. A file that matches **none** is decided by the **first** such option: first an
+exclude, and it is searched; first an include, and it is not. The injected `--exclude=.env` was always
+first, so a caller's `--include=GLOB` restricted nothing and nothing was printed about it. The dated
+text above is unchanged.
+
+1. **Decision.** When the first filter option the caller passes is an include, the hook injects
+   `--include=.env --exclude=.env`; otherwise it injects `--exclude=.env` as before. The include sets
+   the default for unmatched files, and `.env` matches both injected options, so the exclude after it
+   wins. `"$@"` is never edited, so a caller's `--` keeps its meaning.
+2. **How the hook decides.** One pass over the arguments. A `--` or an exclude seen first decides against the
+   pair; an include seen first decides for it. Option values are skipped, separate and attached. Only
+   the options whose value can be any string are listed (`-e`, `-f`, `--regexp`, `--file`, `--label`,
+   `--exclude-dir`, `--group-separator`): grep rejects a filter-like value for the others (2.5.4 accepts any
+   `-X` value, see item 5). The prefix
+   grows from 468 to 747 bytes. It stays POSIX plus `local`.
+3. **Rejected.** Post-filtering the output changes `-l`, `-c`, `-o`, `-q` and exit codes. Rebuilding
+   the arguments needs arrays (a syntax error in dash) or a `set --` rotation (47 s in
+   bash at 5,000 operands). Dropping the exclude whenever an include appears loses the guard on a misread.
+4. **Limits 1 to 4 of divergence 4 are unchanged** and stay asserted as LIMIT fixtures. A differential
+   fuzz of the shipped function (GNU grep 3.12; 13,800 argvs in bash 5.3, 900 in `bash --posix`, 1,200
+   in dash; LIMIT 1 globs not generated) found no call where it lists `.env` and the old one does not,
+   and no file list other than native grep's minus `.env`. The old function differed on 318 of the
+   12,000 argvs of the largest run.
+5. **Accepted residues**, with no `.env` content listed:
+   - a wrong file list: `--exclude-from` naming a file with no patterns (empty or blank lines only)
+     before `--include`, which is the over-report of before; `POSIXLY_CORRECT` with `--include` after
+     an operand; bash `shopt -s nocasematch`, under which a short cluster ending in `E` or `F` takes
+     the next argument as its value; GNU grep 2.5.4, which accepts a filter-like `-X` value. These can
+     over- or under-report;
+   - a caller that makes `_sgr_s` or `_sgr_i` readonly: an error is printed, and then the rest of the
+     command is aborted (always in dash, even on a call with no include) or, in bash, grep can run
+     with a wrong, possibly empty, file list. `set -k` with `set -u` aborts. A caller that redefines
+     `local`, or presets these names and uses `set -k`, or gives them an attribute under
+     `localvar_inherit`: a wrong file list is possible;
+   - `grep -q` with a caller include that itself matches `.env` (LIMIT 1) can read a `.env` file, given
+     as an operand or found by recursion, that the old function stopped before, so the exit status can
+     reflect it.
+
+   Of the GNU versions measured (2.5.4, 2.6.3, 2.9, 2.10, 2.12, 2.14, 2.20, 2.21, 3.8, 3.11, 3.12),
+   only 2.12 (2012) lists `.env` with the pair. Every other version, zsh and BSD grep are unmeasured.

@@ -2,9 +2,12 @@
 
 import { useState, useEffect, useReducer, useMemo, useRef, useCallback } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { isRevocationBounce, isSessionFault } from "@/lib/auth/revocation-bounce";
 import {
   WS_CLOSE_CODES,
   isAuthModeErrorCode,
+  isOpencodeRefusalErrorCode,
+  type OpencodeRefusalErrorCode,
   isCredentialErrorCode,
   type WSMessage,
   type ConversationContext,
@@ -12,6 +15,7 @@ import {
   type ConcurrencyCapHitPreamble,
   type TierChangedPreamble,
   type MembershipRevokedPreamble,
+  type WorkspaceStorageNoticeVariant,
 } from "@/lib/types";
 import type { DomainLeaderId } from "@/server/domain-leaders";
 import {
@@ -19,6 +23,8 @@ import {
   applyTimeout,
   foldNarrationIntoTrail,
   sweepTransitional,
+  applyWorkspaceStorageNotice,
+  type WorkspaceStorageNoticeSlot,
   type ChatMessage,
   type StreamEventResult,
   type WorkflowLifecycleState,
@@ -33,6 +39,7 @@ import {
   sessionEndedCopy,
 } from "@/lib/session-ended-copy";
 import { reportSilentFallback, warnSilentFallback } from "@/lib/client-observability";
+import { sendApprovalDecision, type ApprovalDecideRequest, type ApprovalDecideResult } from "@/lib/approval-decide-client";
 import * as Sentry from "@sentry/nextjs";
 import { STUCK_TIMEOUT_MS, CONVERSATION_NOT_FOUND_MESSAGE } from "@/lib/ws-constants";
 import { CC_ROUTER_LEADER_ID } from "@/lib/cc-router-id";
@@ -78,6 +85,8 @@ export interface WebSocketError {
 // ChatMessage type is now re-exported from chat-state-machine (see import above)
 // to ensure the pure reducer and the hook share the same shape. See #2124.
 
+export type UsageMetricProvenance = "reported" | "estimated" | "unavailable";
+
 export interface UsageData {
   totalCostUsd: number;
   inputTokens: number;
@@ -87,7 +96,103 @@ export interface UsageData {
   // total-input semantics the dashboard's API Usage section does.
   cacheReadInputTokens: number;
   cacheCreationInputTokens: number;
+  /** Sticky provenance lattice: unavailable > estimated > reported. */
+  costProvenance?: UsageMetricProvenance;
+  tokensProvenance?: UsageMetricProvenance;
+  /** Bounded FIFO dedup buffer for versioned usageEventId frames (StrictMode-safe). */
+  seenUsageEventIds?: readonly string[];
 }
+
+const MAX_SEEN_USAGE_EVENT_IDS = 500;
+
+function mergeProvenance(
+  prev: UsageMetricProvenance | undefined,
+  next: UsageMetricProvenance | undefined,
+): UsageMetricProvenance | undefined {
+  if (prev === "unavailable" || next === "unavailable") return "unavailable";
+  if (prev === "estimated" || next === "estimated") return "estimated";
+  if (prev === "reported" || next === "reported") return "reported";
+  return undefined;
+}
+
+/**
+ * Pure, React-StrictMode-safe reducer for incoming `usage_update` frames.
+ * Deduplicates by `usageEventId` within a bounded FIFO window and enforces
+ * the monotonic sticky provenance lattice (`unavailable > estimated > reported`).
+ */
+export function reduceUsageUpdate(
+  prev: UsageData | null,
+  msg: {
+    totalCostUsd: number;
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadInputTokens?: number;
+    cacheCreationInputTokens?: number;
+    costProvenance?: UsageMetricProvenance;
+    tokensProvenance?: UsageMetricProvenance;
+    usageEventId?: string;
+  },
+): UsageData {
+  if (
+    msg.usageEventId &&
+    prev?.seenUsageEventIds &&
+    prev.seenUsageEventIds.includes(msg.usageEventId)
+  ) {
+    return prev;
+  }
+  let nextSeen = prev?.seenUsageEventIds;
+  if (msg.usageEventId) {
+    const base = prev?.seenUsageEventIds ?? [];
+    const appended = [...base, msg.usageEventId];
+    nextSeen =
+      appended.length > MAX_SEEN_USAGE_EVENT_IDS
+        ? appended.slice(appended.length - MAX_SEEN_USAGE_EVENT_IDS)
+        : appended;
+  }
+  return {
+    totalCostUsd: (prev?.totalCostUsd ?? 0) + msg.totalCostUsd,
+    inputTokens: (prev?.inputTokens ?? 0) + msg.inputTokens,
+    outputTokens: (prev?.outputTokens ?? 0) + msg.outputTokens,
+    cacheReadInputTokens:
+      (prev?.cacheReadInputTokens ?? 0) + (msg.cacheReadInputTokens ?? 0),
+    cacheCreationInputTokens:
+      (prev?.cacheCreationInputTokens ?? 0) +
+      (msg.cacheCreationInputTokens ?? 0),
+    costProvenance: mergeProvenance(prev?.costProvenance, msg.costProvenance),
+    tokensProvenance: mergeProvenance(prev?.tokensProvenance, msg.tokensProvenance),
+    seenUsageEventIds: nextSeen,
+  };
+}
+
+/**
+ * Reconciles persisted history cost while preserving sticky live provenance
+ * (`unavailable`/`estimated`) and the deduplication buffer.
+ */
+export function reconcileUsageWithHistory(
+  prev: UsageData | null,
+  reconciledCost: UsageData,
+): UsageData {
+  return {
+    ...reconciledCost,
+    costProvenance: mergeProvenance(
+      prev?.costProvenance,
+      reconciledCost.costProvenance,
+    ),
+    tokensProvenance: mergeProvenance(
+      prev?.tokensProvenance,
+      reconciledCost.tokensProvenance,
+    ),
+    seenUsageEventIds: prev?.seenUsageEventIds,
+  };
+}
+
+const PRE_DISPATCH_OPENCODE_REFUSALS = new Set<OpencodeRefusalErrorCode>([
+  "opencode_unavailable",
+  "opencode_credential_rejected",
+  "opencode_route_mismatch",
+  "opencode_safety_check_unavailable",
+  "opencode_byok_cap_exceeded",
+]);
 
 export interface StartSessionOptions {
   leaderId?: DomainLeaderId;
@@ -101,6 +206,9 @@ export interface ResumedFrom {
   messageCount: number;
 }
 
+/** One decision from a chat card, with the conversation the card belongs to. */
+export type ApprovalDecideInput = Omit<ApprovalDecideRequest, "uiSurface"> & { conversationId: string };
+
 interface UseWebSocketReturn {
   messages: ChatMessage[];
   startSession: (optsOrLeaderId?: StartSessionOptions | DomainLeaderId, context?: ConversationContext) => void;
@@ -111,9 +219,9 @@ interface UseWebSocketReturn {
   sendMessage: (content: string, attachments?: AttachmentRef[]) => boolean;
   /** `false` = the frame was NOT sent (closed/torn-down socket): the card stays actionable. */
   sendReviewGateResponse: (gateId: string, selection: string) => boolean;
-  /** #4672 — the Owner's decision on a durable approval request. Returns false when the socket is not open (nothing was
-   *  sent): the card then shows a static error and never an optimistic state. The reply arrives as `approval_status`. */
-  sendApprovalDecide: (approvalId: string, decision: "approve" | "deny") => boolean;
+  /** #4672, #14596 — the Owner's decision on a durable approval request, sent over HTTP with the Owner's own browser session. The
+   *  card changes only from the server's answer, which is applied before this resolves. Never throws. */
+  sendApprovalDecide: (req: ApprovalDecideInput) => Promise<ApprovalDecideResult["kind"]>;
   /** feat-bash-autonomous-default-on: client→server ack for the first-run
    *  autonomous-mode disclosure soft-gate. Selection is "Got it" /
    *  "Keep autonomous on" / "Ask me each time". Releases the held command. */
@@ -188,6 +296,9 @@ interface UseWebSocketReturn {
   liveNarration: string | null;
   /** #9515 — ms epoch the current narration began; elapsed renders live. */
   liveNarrationStartedAt?: number | null;
+  /** #13891 (CTO V7) — the workspace storage card for the mounted conversation, or `null`. A slot recorded for another
+   *  conversation id is never exposed (one card slot per conversation). */
+  storageNotice: WorkspaceStorageNoticeSlot | null;
   /** User-initiated Stop. Sends `{ type: "abort_turn", conversationId }` and
    *  optimistically transitions `streamState` to `"stopping"`. No-op when
    *  `streamState !== "streaming"` (idempotent under double-click) or when
@@ -312,6 +423,13 @@ export interface ChatState {
    *  when a narration is superseded it folds into the tip bubble's
    *  `activity[]` carrying this as `startedAt`. */
   liveNarrationStartedAt?: number | null;
+  /**
+   * #13891 (keyward B-3, CTO V7) — the ONE workspace storage card slot. Not a message: replaced (never appended) by
+   * each `workspace_storage_notice` frame, removed by `null`, never persisted. Independent of `streamState` and
+   * `activeStreams` (the progress contract: the card never clears or hides the working indicator). Optional so
+   * pre-existing state fixtures stay valid; absent = no card.
+   */
+  storageNotice?: WorkspaceStorageNoticeSlot | null;
 }
 
 export type StreamEventMsg = Parameters<typeof applyStreamEvent>[2];
@@ -353,6 +471,13 @@ export type ChatAction =
    *  blocks the turn. No-op unless the last message is a user message. Session
    *  only: never persisted, dropped by a history hydrate. */
   | { type: "mark_last_user_unanswered" }
+  /** #13891 (CTO V7) — a `workspace_storage_notice` state frame already filtered to the mounted conversation by the
+   *  ws arm. Never routed through `stream_event`, so it cannot touch `streamState` or dispatch `clear_streams`. */
+  | {
+      type: "workspace_storage_notice";
+      conversationId: string;
+      variant: WorkspaceStorageNoticeVariant | null;
+    }
   | {
       type: "resolve_interactive_prompt";
       promptId: string;
@@ -606,7 +731,19 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "filter_prepend": {
       const existingIds = new Set(state.messages.map(m => m.id));
       const unique = action.messages.filter(m => !existingIds.has(m.id));
-      return { ...state, messages: [...unique, ...state.messages] };
+      // #13891 — a storage card that arrived before the history backfill (anchored "first") moves to after the last
+      // history message, before new activity (brief frame 3).
+      const lastHistory = unique[unique.length - 1];
+      const storageNotice =
+        state.storageNotice && state.storageNotice.anchorId === null && lastHistory
+          ? { ...state.storageNotice, anchorId: lastHistory.id }
+          : state.storageNotice;
+      return { ...state, messages: [...unique, ...state.messages], storageNotice };
+    }
+    case "workspace_storage_notice": {
+      const current = state.storageNotice ?? null;
+      const next = applyWorkspaceStorageNotice(current, state.messages, action.conversationId, action.variant);
+      return next === current ? state : { ...state, storageNotice: next };
     }
     case "gate_error":
       return {
@@ -946,7 +1083,6 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     dispatch({ type: "clear_streams" });
     clearAllTimeouts();
     setSessionConfirmed(false);
-    setUsageData(null);
 
     // Clean up any existing connection
     if (wsRef.current) {
@@ -1030,11 +1166,10 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
         // breadcrumbing — Zod 4 includes the offending payload value in
         // each issue's `input` field, which would exfiltrate frame data
         // through Sentry on a malformed-frame storm (CWE-201). Keep only
-        // the issue path + message + code.
+        // the code: the message can quote a key of the frame, and the path
+        // is empty because the schema is a union.
         const sanitizedIssues = parseResult.error.issues.map((issue) => ({
-          path: issue.path,
           code: issue.code,
-          message: issue.message,
         }));
         reportSilentFallback(null, {
           feature: "command-center",
@@ -1216,6 +1351,16 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
           break;
         }
 
+        case "workspace_storage_notice": {
+          // #13891 (CTO V7) — own arm, NOT the `stream_event` fall-through: the frame never resets a stream, never
+          // dispatches `clear_streams` and never promotes the State-4 reattach notice. Live-only (no seq). sendToClient
+          // is user-scoped, so drop a frame bound to another conversation's surface (the approval_request guard; the
+          // context_reset arm has no such filter and must not be copied).
+          if (msg.conversationId !== realConversationIdRef.current) break;
+          dispatch({ type: "workspace_storage_notice", conversationId: msg.conversationId, variant: msg.variant });
+          break;
+        }
+
         case "approval_request":
         case "approval_status": {
           // #4672 — durable approval card and status. Live-only (not buffered, no seq): reattach re-sends live cards
@@ -1307,6 +1452,21 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
               ...(msg.errorCode === "auth_mode_unresolved"
                 ? { action: { label: "Start a new conversation", href: "/dashboard/chat/new" } }
                 : {}),
+            });
+            return;
+          }
+
+          if (isOpencodeRefusalErrorCode(msg.errorCode)) {
+            if (PRE_DISPATCH_OPENCODE_REFUSALS.has(msg.errorCode)) {
+              dispatch({ type: "mark_last_user_unanswered" });
+            }
+            setLastError({
+              code: msg.errorCode,
+              message: msg.message,
+              action: {
+                label: "View status",
+                href: "/dashboard/settings/services",
+              },
             });
             return;
           }
@@ -1508,6 +1668,12 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
 
         case "session_started": {
           if (msg.conversationId) {
+            if (
+              realConversationIdRef.current &&
+              msg.conversationId !== realConversationIdRef.current
+            ) {
+              setUsageData(null);
+            }
             setRealConversationId(msg.conversationId);
             // #3448 PR2 (review fix): mirror to ref synchronously so a
             // first-turn Stop click that races the realConversationId
@@ -1546,6 +1712,12 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
         }
 
         case "session_resumed": {
+          if (
+            realConversationIdRef.current &&
+            msg.conversationId !== realConversationIdRef.current
+          ) {
+            setUsageData(null);
+          }
           setRealConversationId(msg.conversationId);
           // feat-stream-since-disconnect (#5273) — full transcript resume
           // rehydrates from persisted history; reset the replay cursor.
@@ -1579,19 +1751,7 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
         }
 
         case "usage_update": {
-          setUsageData((prev) => ({
-            totalCostUsd: (prev?.totalCostUsd ?? 0) + msg.totalCostUsd,
-            inputTokens: (prev?.inputTokens ?? 0) + msg.inputTokens,
-            outputTokens: (prev?.outputTokens ?? 0) + msg.outputTokens,
-            // `?? 0` coerces frames from old-shape servers (cache fields
-            // absent) during a rolling deploy. Tighten to required when
-            // the Zod schema flips back to non-optional.
-            cacheReadInputTokens:
-              (prev?.cacheReadInputTokens ?? 0) + (msg.cacheReadInputTokens ?? 0),
-            cacheCreationInputTokens:
-              (prev?.cacheCreationInputTokens ?? 0) +
-              (msg.cacheCreationInputTokens ?? 0),
-          }));
+          setUsageData((prev) => reduceUsageUpdate(prev, msg));
           break;
         }
 
@@ -1835,15 +1995,19 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     if (!/^[0-9a-zA-Z-]+$/.test(targetId)) return null;
 
     const supabase = createClient();
-    const { data: { session } } = await supabase.auth.getSession();
+    const { data: { session }, error: sessionError } = await supabase.auth.getSession();
     if (!session?.access_token) {
-      // Distinct op disambiguates from `history-fetch-failed` (4xx/5xx) and
-      // `history-fetch-error` (network throw). See #3267 learning.
-      reportSilentFallback(null, {
-        feature: "kb-chat",
-        op: "history-fetch-no-session",
-        extra: { conversationId: targetId },
-      });
+      // An ended session is expected and not reported (C10 of #14616). One that a
+      // fault kept from being renewed is. Distinct op disambiguates from
+      // `history-fetch-failed` (4xx/5xx) and `history-fetch-error` (network
+      // throw). See #3267 learning.
+      if (isSessionFault(sessionError)) {
+        reportSilentFallback(sessionError, {
+          feature: "kb-chat",
+          op: "history-fetch-no-session",
+          extra: { conversationId: targetId },
+        });
+      }
       return null;
     }
 
@@ -1859,12 +2023,13 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
         signal,
       },
     );
+    if (isRevocationBounce(res)) return null; // no session for the server either; it reports its own faults
     if (!res.ok) {
       // A 404 on the deferred-creation path is an expected, recoverable
       // state (FR1 eliminates it at the source for fresh KB-chat opens; a
       // residual 404 is a stale deep-link or multi-tab race). Mirror it at
       // WARNING level so it stays observable without paging. Genuine
-      // failures (401 invalid-token, 500 messages-load) keep ERROR level
+      // failures (500 messages-load) keep ERROR level
       // and continue to page. Op string + HTTP handling unchanged (FR4).
       const mirror = res.status === 404 ? warnSilentFallback : reportSilentFallback;
       mirror(null, {
@@ -2063,7 +2228,7 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
       // default `prev ?? costData` seed so a racing live `usage_update` wins.
       const reconciledCost = result.costData;
       if (opts?.reconcileCost && reconciledCost) {
-        setUsageData(() => reconciledCost);
+        setUsageData((prev) => reconcileUsageWithHistory(prev, reconciledCost));
       } else {
         seedCostData(result.costData);
       }
@@ -2127,6 +2292,7 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     setRebindRefused(false);
     setDisconnectReason(undefined);
     setSessionConfirmed(false);
+    setUsageData(null);
     connect();
 
     return () => {
@@ -2203,7 +2369,10 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
       // #11599 — a new turn supersedes the authentication-mode card of the previous one. Scoped to those two codes: every
       // other error keeps its existing lifecycle. After the refusals above, so a send that never leaves keeps the card.
       setLastError((prev) =>
-        prev && isAuthModeErrorCode(prev.code) ? null : prev,
+        prev &&
+        (isAuthModeErrorCode(prev.code) || isOpencodeRefusalErrorCode(prev.code))
+          ? null
+          : prev,
       );
       // Order is deliberate: the not-OPEN refusal above returns BEFORE
       // `reset_connection`. `unrecoverable` is entered from a non-transient close
@@ -2260,16 +2429,24 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     [sendGateFrame],
   );
 
-  const sendApprovalDecide = useCallback(
-    (approvalId: string, decision: "approve" | "deny"): boolean => {
-      const ws = wsRef.current;
-      if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-      // No optimistic dispatch: the card settles only from the server's approval_status reply (fail closed).
-      ws.send(JSON.stringify({ type: "approval_decide", approvalId, decision } satisfies WSMessage));
-      return true;
-    },
-    [],
-  );
+  const sendApprovalDecide = useCallback(async ({ conversationId: cardConversationId, ...req }: ApprovalDecideInput) => {
+    const answer = await sendApprovalDecision({ ...req, uiSurface: "chat" });
+    if (answer.kind === "failed" || answer.kind === "signed_out") return answer.kind;
+    // `stale` and `broker_off` recorded nothing: the request is still pending. A card that is not on screen is not touched
+    // (the reducer finds it by approval id). With no open socket nobody can say whether the agent still waits or has already gone on.
+    dispatch({
+      type: "stream_event",
+      msg: {
+        type: "approval_status",
+        approvalId: req.approvalId,
+        conversationId: cardConversationId,
+        ...(answer.kind === "settled" ? { status: answer.status, outcome: answer.outcome } : { status: "pending", outcome: answer.kind }),
+        ...(answer.kind === "settled" && answer.status === "expired" && answer.decidedAt !== null ? { expiredAfterApproval: true } : {}),
+        ...(wsRef.current?.readyState === WebSocket.OPEN ? {} : { agentWaiting: false, agentWaitUnknown: true }),
+      },
+    });
+    return answer.kind;
+  }, []);
 
   const sendAutonomousDisclosureResponse = useCallback(
     (gateId: string, selection: string): boolean => {
@@ -2407,6 +2584,10 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     streamState: chatState.streamState,
     liveNarration: chatState.liveNarration,
     liveNarrationStartedAt: chatState.liveNarrationStartedAt,
+    storageNotice:
+      chatState.storageNotice && chatState.storageNotice.conversationId === realConversationId
+        ? chatState.storageNotice
+        : null,
     abort,
     connection: chatState.connection,
     resumeAfterUnrecoverable,

@@ -675,6 +675,14 @@ mitigations un-live. Both are structural, not one-off:
   is a `betteruptime_outgoing_webhook` forward or a Responder-tier upgrade (expense-gated, out of
   scope). Status stays **Adopting**.
 
+  *2026-11-16: the free-tier premise above did not hold: `role = "responder"` consumed a billed
+  Responder license (the 2026-11-14 invoice bills 2 at $34; see `expenses.md`). The operator then
+  made ops@ the org Admin in the vendor UI. Terraform cannot manage an Admin (the provider manages
+  non-admin members only), so `betteruptime_team_member.ops` is forgotten
+  (`removed { destroy = false }`). The kept `-target` triggers the forget on the merge's apply and
+  is inert afterwards. Recipient membership is vendor-UI state again; Slack (ADR-260) and the
+  incident mirror (ADR-298) do not depend on it.*
+
 ### Disk-full root cause + blind-host observability (amendment 2026-07-08, #6240/#6244)
 
 The 2026-07-08 17:20 UTC `registry-host-replace` (fresh host, PRESERVED 30 GB volume) did **not**
@@ -2240,6 +2248,34 @@ ADR-218 (see the rejected alternatives below).
 - **What pins it.** `scripts/zot-fill-rate-standing-wiring.test.sh` parses the workflow and executes the probe and
   filing bodies; `scripts/alarm-issue-filing-guard.test.sh` and `watchdog-workflow-idempotence.test.ts` are the
   independent witnesses for the filing steps' conditions and lookup lines.
+
+> **Superseded 2026-12-07 (#10464, #10462, #10463), in part.** Three bullets above no longer describe the leg; the
+> text above is kept as the 2026-10-16 record.
+>
+> - **Known seam: resolved (#10464).** A level FAIL is now checked before the span gate: when both the trailing-12 and
+>   the trailing-3 medians are at or over 85 percent, the probe FAILs from the trailing hour alone. On a boot younger
+>   than 24 hours, a store whose trailing-12 median is at or over 85 but whose trailing-3 median is under it still
+>   reads `TRANSIENT`, and the slope verdict still needs 24 hours. After a reclaim or a host replace, a store back over
+>   the line FAILs again once the trailing-12 median crosses it, about half an hour (6 samples) after it did. The
+>   heartbeat itself stops pinging at 85 percent first, so the early warning is still the heartbeat's and the
+>   slope's; this leg no longer goes blind for the day after. On a boot older than 24 hours the level check after the
+>   span gate stays median-only, by ruling, so a just-emptied store FAILs for about 30 minutes (beat 1 at the
+>   pre-span check, beats 2 to 6 at the post-span one). The FAIL detail ends `_level_check=pre_span` or
+>   `_level_check=post_span`. The close condition is unchanged: below the line the
+>   probe reads `TRANSIENT` (young boot) or `PASS` (beats 7 to 11 after an in-boot reclaim on an older boot, where the
+>   fit still spans the drop), and the breach issue closes only after the workflow's 6-hour hysteresis.
+> - **2026-10-16 parenthetical: superseded.** "unchanged apart from a bounded pcent parse and a future_dated gate" no
+>   longer holds: the parse moved into the shared lib (#10463) and the level check moved ahead of the span gate.
+> - **Moving the script: superseded (#10462).** The probe is renamed in place to
+>   `scripts/followthroughs/zot-fill-rate-probe.sh` (test: `zot-fill-rate-probe.test.sh`, suite id
+>   `scripts/zot-fill-rate-probe`) and stays under `scripts/followthroughs/`, where the exec-bit and sweep suites glob
+>   it. The two path references under `apps/web-platform/infra/**` are a `.md` and a `.test.sh` that no user_data
+>   renders; the push-apply they fire is routine and is expected to plan no diff (checked after merge, AC9). The header token is now `zot-fill-rate:`
+>   (was `zot-fill-rate[#7341]:`), changed in the probe and the workflow's header reads in one commit.
+> - **What pins it: plus one suite (#10463).** The probe no longer carries a private copy of the trusted-region parse.
+>   It sources `zot_samples_json` from `scripts/lib/zot-telemetry-parse.sh`, pinned by
+>   `scripts/lib/zot-telemetry-parse.test.sh`. A lib that fails to load or a call that fails exits with no header
+>   line, so the workflow files the probe-defect issue rather than a suppressible `TRANSIENT`.
 
 ## Amendment 2026-10-28 (#11424) — the ghcr hosts-file deny gains a documented, name-scoped break-glass exception; the datacenter-first doctrine is recorded
 

@@ -134,6 +134,17 @@ do
   fi
 done
 
+# ADR-324 regression: the ci-deploy fragments are sourced fragments of one suite, not
+# standalone scripts. Rule (c) must see the trap that their driver's first fragment
+# installs, exactly as it did when every allocation sat in the monolith.
+frag_rc=0
+python3 "$LINT" apps/web-platform/infra/ci-deploy-test-07-relay-hostkey-footer.sh >/dev/null 2>&1 || frag_rc=$?
+if [[ "$frag_rc" == "0" ]]; then
+  ok "a ci-deploy fragment inherits the driver's trap visibility (ADR-324 split regression)"
+else
+  no "ci-deploy fragment lost the monolith's trap visibility (rc=$frag_rc): $(python3 "$LINT" apps/web-platform/infra/ci-deploy-test-07-relay-hostkey-footer.sh 2>&1 >/dev/null | head -2)"
+fi
+
 # --- The gate must be clean on the real tree ------------------------------------------
 # Full scan: rule (a) repo-wide, rule (c) new-entrants-only (the class-b accept).
 full_rc=0
@@ -647,7 +658,7 @@ PYADV
 # --- Case floor, reported WITHOUT the pass/fail helpers. Deleting arms (the d/e RED rows,
 # or the whole batch) must not read as a green suite: the count is pinned exactly. Raise it
 # in lockstep when an arm is added on purpose.
-EXPECTED_CASES=120
+EXPECTED_CASES=121
 echo ""
 echo "Total: $((PASS + FAIL))  Pass: $PASS  Fail: $FAIL"
 if (( PASS + FAIL != EXPECTED_CASES )); then

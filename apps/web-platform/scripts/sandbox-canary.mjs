@@ -225,8 +225,8 @@ export function buildBwrapInvocation(fixture) {
 // #8752 — derived hardening probes (deploy-time).
 //
 // The replayed spawn resolves `bwrap` via PATH — inside the runner image that
-// is infra/bwrap-shim/bwrap, the same interception the Agent SDK's spawn
-// takes. A `pass` on the main replay only proves the sandbox BUILDS; these
+// is infra/bwrap-shim/bwrap, the file the Claude CLI is made to start by the
+// admin settings (server/agent-shim-enforcement.ts). A `pass` on the main replay only proves the sandbox BUILDS; these
 // probes measure the hardening inside it, failing with distinct
 // `sandbox_broken` reasons (soak reset + Sentry page, like the main verdict):
 //
@@ -504,6 +504,10 @@ const FD_ENUM_SCRIPT =
   "fd=$((fd+1)); " +
   "done; echo $n";
 
+/** Refused with EPERM only under the shim's seccomp filter. Exported: the SDK Bash probe (infra/lib/sdk-bash-probe.mjs) runs the
+ *  same command through the Agent SDK and judges it with the same classifier. */
+export const USERNS_DENY_ARGV = Object.freeze(["/usr/bin/unshare", "-U", "/usr/bin/true"]);
+
 /** The probes, in order; `classify` returns a verdict or null (ok). */
 const HARDENING_PROBES = [
   {
@@ -521,7 +525,7 @@ const HARDENING_PROBES = [
     classify: classifyProcMaskProbe,
   },
   {
-    argv: ["/usr/bin/unshare", "-U", "/usr/bin/true"],
+    argv: USERNS_DENY_ARGV,
     classify: classifyUsernsDenyProbe,
   },
   {
@@ -791,7 +795,7 @@ export const CANARY_BRIDGE_SPAWN_PLACEHOLDER = "${CANARY_BRIDGE_SPAWN}";
 // proxy credential printed by `env` can land in a transcript). Derived from the CLI
 // config dir (default `$HOME/.claude`), so without a placeholder the host_path census throws.
 export const CANARY_TRANSCRIPTS_PLACEHOLDER = "${CANARY_TRANSCRIPTS}";
-// #12026: claude-code 2.1.311 / SDK 0.3.311 covers `$HOME/.claude/seed-admin` (the private git directories of cloud-session
+// #12026: claude-code 2.1.311 / SDK 0.3.311 (still 2.1.321 / 0.3.321, 2026-11-10 capture) covers `$HOME/.claude/seed-admin` (the private git directories of cloud-session
 // uploads, "managed by Claude Code") with a `--tmpfs` in its captured per-command argv. Like the transcripts dir above, and unlike
 // bridge-spawn (HOME-only), the bundle derives it from the CLI config dir (default `$HOME/.claude`; `CLAUDE_CONFIG_DIR` would move it;
 // the app's sessions and the canary never set it, only the runtime probe sets it for its own scratch child), so without a placeholder the host_path census throws.
@@ -1215,8 +1219,8 @@ function runReplay(fixtureUrl) {
   });
   // #8752: a `pass` proves only that the sandbox BUILDS. The derived probes
   // then measure the deployed hardening inside it — through PATH-resolved
-  // `bwrap`, which in the runner image is the same shim the Agent SDK's spawn
-  // lands on.
+  // `bwrap`, which in the runner image is the shim. That the Agent SDK's own
+  // spawn uses it too is the SDK Bash smoke's evidence, not this replay's.
   const final =
     verdict.verdict === "pass"
       ? (runHardeningProbes(replayFixture.bwrapSetupArgv) ?? verdict)
@@ -1358,7 +1362,7 @@ export function classifyOuterWrapReplayVerdict({
  * self-authored outer-wrap argv verbatim inside the canary container and
  * run the shared isolation payload in the resulting namespace.
  * `/usr/bin/bwrap` absolute — the same privileged binary the production
- * spawn uses (never the PATH shim).
+ * spawn uses (never the shim).
  */
 function runOuterReplay(fixtureUrl) {
   let fixture;
@@ -1441,6 +1445,10 @@ async function runOuterSmoke(appRoot) {
     mkdirSync(ws, { recursive: true });
     mkdirSync(home, { recursive: true });
     mkdirSync(plugin, { recursive: true });
+    // The admin settings directory is a strict bind and this environment has none. An empty one is enough: the smoke measures
+    // that the CLI launches inside the table, not which sandbox binary it would pick.
+    const adminSettingsDir = join(root, "claude-code");
+    mkdirSync(adminSettingsDir);
 
     let buildOuterWrapArgv;
     try {
@@ -1463,6 +1471,7 @@ async function runOuterSmoke(appRoot) {
         home,
         pluginPath: plugin,
         appRoot,
+        adminSettingsDir,
       });
     } catch {
       emitVerdict({
@@ -1522,11 +1531,12 @@ async function runOuterSmoke(appRoot) {
       };
     } else if (res.status === 0) {
       verdict = { verdict: "smoke_ok", reason: "ok" };
-    } else if (/operation not permitted|no permissions to create new namespace/i.test(`${res.stderr ?? ""}`)) {
-      // In-image envs that forbid unprivileged userns land here (bwrap's
-      // denial text is "No permissions to create new namespace" — NOT the
-      // EPERM phrase; both shapes must classify) — infra, not a mount-table
-      // defect (the deploy replay is the EPERM signal).
+    } else if (/operation not permitted|no permissions to create (?:a )?new namespace/i.test(`${res.stderr ?? ""}`)) {
+      // In-image envs that forbid unprivileged userns land here (Debian 12 bwrap 0.8
+      // emits "No permissions to create new namespace", Debian 13 Trixie bwrap 0.12
+      // emits "No permissions to create a new namespace" — NOT the EPERM phrase; all
+      // shapes must classify) — infra, not a mount-table defect (the deploy replay is
+      // the EPERM signal).
       verdict = { verdict: "canary_infra_error", reason: "bwrap_operation_not_permitted" };
     } else {
       // The CLI started and failed INSIDE the wrap — the case this smoke

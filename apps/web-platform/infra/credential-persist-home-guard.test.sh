@@ -618,11 +618,33 @@ def classify(u):
         return 'redis-daemon'           # `doppler run` token read moved into the ExecStartPre acl
                                         # writer (aclfile instead of argv injection); the daemon
                                         # itself persists no credential to any home
+    if '/usr/local/sbin/bastion-heartbeat.sh' in e:  # #13113: sends one HTTP request; its script is mapped
+        return 'bastion-heartbeat'      # below, so a credential write added to it later is scanned
+    if '/usr/local/sbin/bastion-kernel-marker.sh' in e:  # #13157: one HTTP POST per run with a token it
+        return 'bastion-kernel-marker'  # reads from its 0600 env file; its script is mapped below too
+    if '/usr/local/sbin/bastion-jump-log.sh' in e:  # #12867 J-log: journal reads and HTTP POSTs with the kernel
+        return 'bastion-jump-log'       # marker's env-file token; its script is mapped below too
+    if e.startswith('/usr/bin/cloudflared ') and ' tunnel ' in e and any(
+            '/usr/local/sbin/bastion-connector.sh' in x for x in u['execs']):  # #12867 C-a: the bastion
+        return 'bastion-connector'      # tunnel connector reads its token from an EnvironmentFile and
+                                        # writes no credential to a home; its ExecStartPost helper is mapped
+    if '/usr/local/bin/soleur-webhook-tls' in e:  # #13782: webhook TLS health probe; its script is mapped
+        return 'webhook-tls-health'     # below so any credential write added to soleur-webhook-tls.sh is scanned
     return 'unknown'                    # fail-closed: new unit must be classified
 
 def map_scripts(u, root):
     if classify(u) == 'webhook':
         return [os.path.join(root, 'ci-deploy.sh'), os.path.join(root, 'ci-deploy-wrapper.sh')]
+    if classify(u) == 'bastion-heartbeat':
+        return [os.path.join(root, 'bastion-heartbeat.sh')]
+    if classify(u) == 'bastion-kernel-marker':
+        return [os.path.join(root, 'bastion-kernel-marker.sh')]
+    if classify(u) == 'bastion-jump-log':
+        return [os.path.join(root, 'bastion-jump-log.sh')]
+    if classify(u) == 'bastion-connector':
+        return [os.path.join(root, 'bastion-connector.sh')]
+    if classify(u) == 'webhook-tls-health':
+        return [os.path.join(root, 'soleur-webhook-tls.sh')]
     return []
 
 def main():
@@ -1082,6 +1104,22 @@ UNITEOF
 expect_red "M16 cred action past a line continuation (line-anchored-regex fail-open)" \
   "reason=config dir resolves under home" m16
 
+# M17 (#13113): the bastion-heartbeat unit maps to its script; a mapping that returns [] leaves this GREEN, which fails the row.
+m17() { printf '\ndocker login ghcr.io -u x --password-stdin\n' >> "$1/bastion-heartbeat.sh"; }
+expect_red "M17 credential write appended to bastion-heartbeat.sh (mapped script is scanned)" "site=bastion-heartbeat.sh family=docker" m17
+# M17b (#13157): the same for the bastion kernel-marker unit and its emitter.
+m17b() { printf '\ndocker login ghcr.io -u x --password-stdin\n' >> "$1/bastion-kernel-marker.sh"; }
+expect_red "M17b credential write appended to bastion-kernel-marker.sh (mapped script is scanned)" "site=bastion-kernel-marker.sh family=docker" m17b
+# M17c (#12867 J-log): the same for the jump login log unit and its emitter.
+m17c() { printf '\ndocker login ghcr.io -u x --password-stdin\n' >> "$1/bastion-jump-log.sh"; }
+expect_red "M17c credential write appended to bastion-jump-log.sh (mapped script is scanned)" "site=bastion-jump-log.sh family=docker" m17c
+# M17d (#12867 C-a): the same for the bastion tunnel connector unit and its ExecStartPost helper.
+m17d() { printf '\ndocker login ghcr.io -u x --password-stdin\n' >> "$1/bastion-connector.sh"; }
+expect_red "M17d credential write appended to bastion-connector.sh (mapped script is scanned)" "site=bastion-connector.sh family=docker" m17d
+# M17e (#13782): the same for the webhook TLS health probe unit and its script.
+m17e() { printf '\ndocker login ghcr.io -u x --password-stdin\n' >> "$1/soleur-webhook-tls.sh"; }
+expect_red "M17e credential write appended to soleur-webhook-tls.sh (mapped script is scanned)" "site=soleur-webhook-tls.sh family=docker" m17e
+
 # ---------------------------------------------------------------------------------------------
 # AC4 + GREEN pins — boot-immune sites and legitimate relocations must NOT be flagged.
 # ---------------------------------------------------------------------------------------------
@@ -1178,7 +1216,7 @@ fi
 # A FLOOR, not equality: the count is developer-incremented, so `-eq` would turn every legitimate
 # new assertion into a spurious failure. Bump it deliberately when adding assertions; NEVER lower
 # it to make a run pass — a drop means assertions stopped executing.
-MIN_ASSERTIONS=35
+MIN_ASSERTIONS=45
 [[ "$PASS" -ge "$MIN_ASSERTIONS" ]] || \
   fail "assertion count $PASS < floor $MIN_ASSERTIONS — the battery silently stopped running" \
     "an assertion was deleted or an early return skipped a block; this is not a count to lower"

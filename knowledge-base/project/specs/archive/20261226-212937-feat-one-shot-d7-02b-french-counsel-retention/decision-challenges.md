@@ -1,0 +1,10 @@
+# Decision Challenges — `feat-one-shot-d7-02b-french-counsel-retention`
+
+## Decision Classes
+
+| Item | Class | Ruling |
+|---|---|---|
+| T1 overlap vehicle | technical | Ruled by CTO agent, 2026-12-26: Choose Option A — keep open PR #14755 as the sole vehicle for #9843 (S1a), hold D7-03 Hetzner cpx32 gVisor canary spend at $0.00 pending #14755 merge and S1b (#9863) evaluation, and ship D7-02b now - S1a-2 (5.34x > 4.0x) and S1a-6 (+34.0 ms > 25 ms) already failed on local dm-crypt ext4 and a 4-vCPU cpx32 will not salvage an 8x-12x systrap ratio; vehicle=14755 |
+| T1a scope override holding D7-03 Hetzner cpx32 spend at $0.00 | operator (scope) | Operator confirmed 2026-12-26: follow CTO Option A, keep PR #14755 as sole vehicle for S1a, hold D7-03 Hetzner cpx32 spend at $0.00, and ship D7-02b external French counsel retention pack + expenses.md row now (split from T1) |
+| T2 D7-02b external French counsel cash budget reservation | operator (money) | Operator authorized 2026-12-26: reserve D7-02b external French counsel fixed-scope budget EUR 2,000-5,000 est. as approved-not-billing ($0.00 billed to date) in knowledge-base/operations/expenses.md |
+| T3 D7-02b legal posture, substrate-neutral EU Hetzner framing, Hetzner Robot AVV qualification, and frozen Stage-3 file invariance | operator (legal-risk) | Ruled by CLO agent, 2026-12-26: CONDITIONAL APPROVE (L-D7-02b-1 through L-D7-02b-5) — frame Part A substrate-neutrally across EU Hetzner Cloud gVisor/runsc (2026-03-19 Cloud Console AVV) and EU Hetzner bare-metal Kata/Cloud Hypervisor (explicitly conditioned on verifying/executing Hetzner Robot Art. 28 AVV before any personal data touches bare metal, gate D7-G1-AVV), maintain strict bi-directional Data-Flow Table to Q-1(1)-Q-1(5) noun parity including systemd-journald Storage=persistent/SystemMaxUse=1G and overdue live 2026-11-09 approval-request store, enforce zero internal repo identifiers in Part A, condition PR #14755 references as unmerged, and keep zero edits to all frozen Stage-3 legal files and compliance-posture.md - satisfies Gate A-4 and avoids re-engaging counsel if Stage 1 selects Kata microVMs |

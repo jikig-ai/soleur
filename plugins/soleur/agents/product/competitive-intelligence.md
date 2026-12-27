@@ -77,6 +77,7 @@ Each Task prompt must include:
 - Instruction to run autonomously (no AskUserQuestion)
 - Instruction not to commit and not to write to knowledge-base/product/competitive-intelligence.md or anything under knowledge-base/product/competitive-intelligence/ (the index and its shards are managed exclusively by this agent)
 - Tool restriction: only use Read, Write, Edit, Glob, Grep tools
+- Queue-row guardrail, for any specialist that appends rows to knowledge-base/marketing/seo-refresh-queue.md (soleur:marketing:programmatic-seo-specialist, and soleur:marketing:growth-strategist when it adds content-gap rows there): rows may only be Segment B topics or Segment B Tier 0 primary deal alternatives (Dev Agencies & Freelancers, Fractional CTOs, DIY AI Builders, Devin/Cofounder, Cursor) — NEVER a Tier 3 CaaS (Company-as-a-Service) row, a Tier 3 comparison row, or a row whose topic states a Soleur price, because the content generator publishes these rows and Guard 1 blocks them.
 - Return contract: respond using `## Session Summary` with `Files modified:` (comma-separated paths, or "None") and `Summary:` (one sentence) lines, followed by `### Errors` (details, or "None")
 
 ### Cascade Results

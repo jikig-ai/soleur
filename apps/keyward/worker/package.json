@@ -1,0 +1,9 @@
+{
+  "name": "keyward-worker",
+  "private": true,
+  "type": "module",
+  "description": "keyward: off-provider authenticated key release for git-data LUKS (ADR-341). No dependencies by design.",
+  "scripts": {
+    "test": "bun test"
+  }
+}

@@ -5,13 +5,21 @@
 Loaded from [ship/SKILL.md](../SKILL.md) Phase 6 when it renders the PR-body `## Pipeline Tally` section (#9403).
 
 Phase 6 reads the run's ledger before writing the PR body:
-`bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" show`. Render `## Pipeline Tally`
+`bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" show --branch "$BRANCH"`, with
+`$BRANCH` resolved as in [Detached close-out](#detached-close-out-13384) below. Always pass
+`--branch`: from a detached checkout a bare `show` reads whichever ledger the checkout maps to,
+which is another run's counters (#13384 measured `seats=28` against this run's `seats=17`).
+Render `## Pipeline Tally`
 before `## Changelog` in BOTH body templates, per these rules (in order):
 
 - **Ledger present, counts > 0:** one `tally: seats=N ci_cycles=N fix_rounds=N agent_rounds=N ci_wall_s=W`
   line, copied verbatim from `show`'s output; a glossary line (`seats = reviewer agents spawned`); any `warned:<dim>=<at>` /
   `capped:<dim>` events from `show`'s annotation line; cap usage as `N of cap <dim>`
-  fractions for each `cap_<dim>` set. Then the machine line on its own line:
+  fractions for each `cap_<dim>` set. `cap:escalations=N` is a cap-only token with no count
+  on the `tally:` line, so it is never rendered as a fraction: run
+  `bash "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/fix-round-cap.sh"` and print
+  `review escalations: <n> of cap <c> (<source>); raise with --max-escalations N` from its
+  verdict line, or `review escalations: unknown (<reason>)` on rc 2 (#13922). Run it from the feature worktree: it counts from `HEAD` and reads the cwd's tally, so a detached close-out render omits this line. Then the machine line on its own line:
   `Pipeline-Tally: seats=N; ci_cycles=N; fix_rounds=N; agent_rounds=N; ci_wall_s=W` — it is the
   cross-PR aggregation surface (squash merge drops commit trailers, so counts live in
   the body, never a git trailer). `ci_wall_s` is the run's measured CI wall-clock
@@ -42,11 +50,13 @@ before `## Changelog` in BOTH body templates, per these rules (in order):
   caps were set but the substrate couldn't enforce them (e.g. no flock on macOS).
 - **Phase-7 re-render:** the Phase-6 render predates every merge-loop
   `incr ci_cycles` and every `incr ci_wall_s` post for the pushed syncs'
-  measured runs. If the auto-sync arm pushed any syncs or halted on a gate
-  STOP, post each completed pushed run's measured wall, then re-run `show`
-  and `gh pr edit` the body again — otherwise Phase-7
+  measured runs. If the auto-sync arm pushed any syncs or halted on a
+  `ci_cycles` STOP, first post `incr ci_wall_s <s>` for each completed pushed
+  sync run (the recipe below; skip an unreadable one), then re-run
+  `show --branch "$BRANCH"` and re-render `## Pipeline Tally` plus
+  `Pipeline-Tally:` with `gh pr edit` — otherwise Phase-7
   cycles never reach the `Pipeline-Tally:` machine line and a mid-loop cap
-  breach never emits `SOLEUR_TALLY_CAP_IGNORED`.
+  breach never emits `SOLEUR_TALLY_CAP_IGNORED`, which is reachable only here.
 - **No dollars, ever.** Counts and counts only — units, not currency (ADR-056).
 
 **The `ci_wall_s` measurement recipe (#11775)** — what every `incr ci_cycles`
@@ -79,3 +89,34 @@ never a blocking prompt. The Phase-7 poll fence writes it via
 `bash "${CLAUDE_PLUGIN_ROOT}/scripts/write-budget-marker.sh" <dim>` (one
 implementation behind both byte-mirrored fences); skill call-outs write the same
 three lines inline.
+
+## Detached close-out (#13384)
+
+Ship's close-out runs from a detached `origin/main` worktree, where
+`git rev-parse --abbrev-ref HEAD` prints `HEAD` (not an empty string, so a `-n`
+test alone fails open) and `git branch --show-current` prints nothing. Resolve
+the branch once, with this exact block, at every close-out step that needs it:
+
+```bash
+# resolve-ship-branch (#13384)
+BRANCH=$(git rev-parse --abbrev-ref HEAD)
+[[ -n "$BRANCH" && "$BRANCH" != HEAD ]] || BRANCH=$(gh pr view "$PR" --json headRefName --jq .headRefName 2>/dev/null)
+[[ -n "$BRANCH" && "$BRANCH" != HEAD ]] || { echo "SOLEUR_SHIP_BRANCH_UNRESOLVED reason=detached-head-no-headRefName pr=${PR:-}"; exit 2; }
+```
+
+Then name the run explicitly in every close-out call:
+
+- `bash "${CLAUDE_PLUGIN_ROOT}/scripts/completion-floor.sh" --phase ship --pr "$PR" --branch "$BRANCH"`;
+- `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" show --branch "$BRANCH"`.
+
+`pipeline-tally.sh` itself is unchanged (CTO B-5): its other callers
+(`stop-hook.sh`, `run-health-emit.sh`, `write-budget-marker.sh`, merge-pr's
+`gate … || true`) keep their current behaviour.
+
+**The run-health ledger.** Select it by the exact `run_health_dir:` line in
+`knowledge-base/project/specs/<branch>/session-state.md`, never by a
+`<branch>-*` glob, which can match several runs. `cleanup-merged` may already
+have moved it out of the reaped feature worktree to the shared root
+`$(_session_state_root)/runs/`, so resolve it with the `resolve-run-dir` block in
+[run-health-schema.md](${CLAUDE_PLUGIN_ROOT}/skills/one-shot/references/run-health-schema.md) before
+sealing. On `RUN_HEALTH_LEDGER_MISSING`, report the line and do not seal.

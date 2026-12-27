@@ -7,15 +7,21 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import * as Sentry from "@sentry/nextjs";
-import type { ActionClass, ActionClassTier } from "./action-class-map";
+import {
+  isRetiredActionClass,
+  type ActionClass,
+  type ActionClassTier,
+} from "./action-class-map";
 
-// Code-constant denylist. PR-H tightened the element type to ActionClass
-// so the literal-union narrows compile-time. Empty by default; adding an
-// entry requires a sibling rejection test (cq-write-failing-tests-before).
+// Code-constant emergency denylist (temporary operational kill switch).
+// Permanent class retirements live in `RETIRED_ACTION_CLASSES` in
+// `action-class-map.ts` and are composed below so `isDenied()` / `isGranted()`
+// fail closed before Supabase for both emergency-denied and permanently
+// retired classes.
 const ACTION_CLASS_DENYLIST: ReadonlySet<ActionClass> = new Set<ActionClass>();
 
 export function isDenied(actionClass: ActionClass): boolean {
-  return ACTION_CLASS_DENYLIST.has(actionClass);
+  return ACTION_CLASS_DENYLIST.has(actionClass) || isRetiredActionClass(actionClass);
 }
 
 export interface ActiveGrant {

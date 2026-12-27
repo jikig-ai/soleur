@@ -260,16 +260,99 @@ function resolveWorkflowModel(tier) {
   if (!resolved) throw new Error('unknown semantic tier: ' + String(tier))
   return resolved
 }
+function resolveWorkflowFallbackTier(tier) {
+  if (tier === 'standard') return 'cheap'
+  if (tier === 'advisor') return 'strong'
+  return null
+}
+function isWorkflowSaturationError(err) {
+  if (!err) return false
+  var status = (typeof err === 'object' && err !== null && ('status' in err || 'statusCode' in err))
+    ? Number(err.status || err.statusCode)
+    : undefined
+  if (status === 429 || status === 529 || status === 503) return true
+  var msg = typeof err === 'string'
+    ? err
+    : (err && err.message) ? String(err.message) : String(err)
+  return /rate[-_ ]?limit|resource[-_ ]?exhausted|overloaded|quota[-_ ]?exceeded|capacity|too many requests/i.test(msg)
+}
 ;(function (hostAgent) {
   agent = function agent(prompt, opts) {
-    if (opts && typeof opts.model === 'string') {
-      opts.model = resolveWorkflowModel(opts.model)
+    var initialTier = (opts && typeof opts['model'] === 'string') ? opts['model'] : null
+    var currentTier = initialTier
+    var callOpts = opts ? Object.assign({}, opts) : {}
+
+    function handleFallback(err) {
+      if (!isWorkflowSaturationError(err)) throw err
+      var fallbackTier = currentTier ? resolveWorkflowFallbackTier(currentTier) : null
+      if (fallbackTier && fallbackTier !== currentTier) {
+        var fallbackModel = resolveWorkflowModel(fallbackTier)
+        console.warn(
+          'SOLEUR_SATURATION_FALLBACK phase=' + ((opts && opts.phase) || 'unknown') +
+          ' label=' + ((opts && opts.label) || 'unknown') +
+          ' from=' + currentTier +
+          ' to=' + fallbackTier +
+          ' model=' + fallbackModel
+        )
+        currentTier = fallbackTier
+        return execute()
+      }
+      throw err
     }
-    return hostAgent(prompt, opts)
+
+    function execute() {
+      if (currentTier) {
+        var resolved = resolveWorkflowModel(currentTier)
+        callOpts['model'] = resolved
+        if (opts) {
+          opts['model'] = resolved
+        }
+      }
+      try {
+        var res = hostAgent(prompt, callOpts)
+        if (res && typeof res.then === 'function') {
+          return res.then(null, function (err) {
+            return handleFallback(err)
+          })
+        }
+        return res
+      } catch (err) {
+        return handleFallback(err)
+      }
+    }
+
+    return execute()
   }
 })(agent)
 // <!-- harness-model-map:end -->
 // ---------------------------------------------------------------------------
+
+// Spawned-agent seat liveness & dirty-diff guard (#12524, ADR-332).
+// Writable resolver seats must never blindly auto-respawn over uncommitted diffs.
+const escalatedSeats = []
+function safeSeatId(raw) {
+  return String(raw).replace(/[^A-Za-z0-9:._-]/g, '_').slice(0, 128) || 'seat'
+}
+function classifySeatError(err) {
+  if (!err) return 'truncated'
+  return isWorkflowSaturationError(err) ? 'rate_limit' : 'crash'
+}
+async function runWritableResolverSeat(rawSeatId, thunk) {
+  const seatId = safeSeatId(rawSeatId)
+  let res = null
+  let lastErr = null
+  try {
+    res = await thunk()
+  } catch (err) {
+    lastErr = err
+    res = null
+  }
+  if (res) return res
+  const cls = classifySeatError(lastErr)
+  log(`SOLEUR_SEAT_LIVENESS seat=${seatId} status=${cls} action=verify_disk attempt=0 fallback_tier=none reviewed_coverage=degraded`)
+  escalatedSeats.push(seatId)
+  return null
+}
 
 phase('Analyze')
 log('tier pins: analyze→standard, commit→standard (mechanical steps per ADR-053; plan + resolvers inherit the session model)')
@@ -348,12 +431,14 @@ for (let ti = 0; ti < tiers.length; ti++) {
             filesTouched: [],
           })
         }
-        return agent(resolvePrompt(item, ti, tiers.length), {
-          label: `resolve:t${ti + 1}:${item.id}`,
-          phase: 'Implement',
-          schema: RESOLVE_SCHEMA,
-          agentType: RESOLVER_AGENT_TYPE,
-        })
+        return runWritableResolverSeat(`resolve:t${ti + 1}:${item.id}`, () =>
+          agent(resolvePrompt(item, ti, tiers.length), {
+            label: `resolve:t${ti + 1}:${item.id}`,
+            phase: 'Implement',
+            schema: RESOLVE_SCHEMA,
+            agentType: RESOLVER_AGENT_TYPE,
+          }),
+        )
       }),
     )
   ).filter(Boolean)
@@ -404,6 +489,8 @@ return {
     droppedForBudget: droppedResolution.length,
   },
   budget: { total: budget.total, spent: budget.spent(), droppedResolution },
+  escalatedSeats,
+  reviewedCoverage: escalatedSeats.length ? 'degraded' : 'full',
   commit: {
     committed: !!commit.committed,
     pushed: !!commit.pushed,

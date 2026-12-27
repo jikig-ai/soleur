@@ -114,22 +114,31 @@ describe("DelegationBanner — active (alreadyAccepted) variant", () => {
     todaySpentCents: 123,
   };
 
-  it("shows the running-on-grantor copy with a Manage entry point", () => {
+  it("shows the running-on-grantor copy with recorded spend tooltip and a Manage entry point", () => {
     render(<DelegationBanner {...activeProps} />);
     expect(screen.getByText(/running on jean.*key/i)).toBeInTheDocument();
+    const spendEl = screen.getByText(/\$1\.23 of \$20 recorded today/i);
+    expect(spendEl).toBeInTheDocument();
+    expect(spendEl.getAttribute("title")).toMatch(/completed turns/i);
+    expect(spendEl.getAttribute("title")).toMatch(/in-flight turns/i);
     expect(
       screen.getByRole("button", { name: /manage/i }),
     ).toBeInTheDocument();
   });
 
-  // #7829: a failed spend read arrives as `todaySpentCents: null`. Rendering it
-  // through the numeric path yields "$0.00 of $20 today" — a confident claim
-  // that the grantee has spent nothing, on a billing surface where the truth is
-  // unknown. The degraded copy must say unknown, and must NOT show "$0.00".
-  it("todaySpentCents null renders the unavailable copy, never $0.00", () => {
+  // #7829 + #14514 (OD-08): a failed spend read arrives as `todaySpentCents: null`.
+  // The degraded copy must say unknown (never "$0.00 of ...") and describe the
+  // delegated daily threshold accurately as post-hoc accounting/attribution only.
+  it("todaySpentCents null renders the unavailable copy with post-hoc accounting wording, never $0.00 or 'daily cap still applies'", () => {
     render(<DelegationBanner {...activeProps} todaySpentCents={null} />);
+    const status = screen.getByRole("status");
     expect(screen.getByText(/spend is unavailable/i)).toBeInTheDocument();
     expect(screen.getByText(/unknown, not \$0\.00/i)).toBeInTheDocument();
+    expect(status.textContent?.replace(/\s+/g, " ")).toMatch(
+      /\$20 daily delegation threshold is tracked post-hoc for accounting and attribution only \(all usage, including in-flight turns and late adjustments, bills directly to Jean's Anthropic account\)/i,
+    );
+    expect(status.textContent).not.toMatch(/daily cap still applies/i);
+    expect(status.textContent).not.toMatch(/stops new requests/i);
     expect(screen.queryByText(/\$0\.00 of/)).toBeNull();
   });
 

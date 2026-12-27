@@ -745,6 +745,7 @@ else
 fi
 case "${WPTR_CURL_MODE:-}" in
   exit22) printf '000'; exit 22 ;;
+  exit92) printf '000'; exit 92 ;;
   body401) printf '401'; exit 22 ;;
   ok) cat -- "$WPTR_CURL_BODY" > "$out"; printf '200'; exit 0 ;;
 esac
@@ -908,6 +909,28 @@ if [[ "$LAST_OUT" == *"(src=soleur-infra-privileged/prd)"* ]]; then ok "G3-L3 th
 cases=$((cases + 1)); l_row "G3-L4 a credential outside the service-token alphabet is refused, not injected into curl -K" UNAVAILABLE 2 ok DOPPLER_TOKEN_TF='dp.pt.x" -o /tmp/pwn'
 cases=$((cases + 1))
 if [[ ! -e "$STUB_LOG/curl.argv" && "$LAST_OUT" == *"outside the service-token alphabet"* ]]; then ok "G3-L4 curl never ran on the refused credential"; else no "G3-L4 curl never ran on the refused credential"; fi
+
+# #13626: a job that did not opt in to doppler-token-tf holds the infra-credentials loader's inert stand-in. It matches the
+# service-token alphabet on purpose, so only a by-name refusal keeps it from curl (an opaque 401) and from the Doppler
+# fallback reads. Built by concatenation (cq-test-fixtures-synthesized-only); the value is the loader's literal.
+DTF_STANDIN_FIXTURE="dp."'pt.'"tierAplaceholderNotARealToken0000000000"
+cases=$((cases + 1)); l_row "G3-L6 the loader's withheld DOPPLER_TOKEN_TF stand-in is inconclusive (REFUSED=standin)" UNAVAILABLE 2 ok DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE"
+cases=$((cases + 1))
+if [[ ! -e "$STUB_LOG/curl.argv" && ! -e "$STUB_LOG/doppler.argv" && "$LAST_OUT" == *"(src=env)"* \
+   && "$LAST_OUT" == *"DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf. Fix: add \`doppler-token-tf: true\` to this job's infra-credentials step."* ]]; then
+  ok "G3-L6 the stand-in is refused by name, with the fix: neither curl nor a Doppler fallback read ran on it"
+else
+  no "G3-L6 the stand-in is refused by name, with the fix (curl argv: $([[ -e "$STUB_LOG/curl.argv" ]] && echo present || echo absent); doppler argv: $([[ -e "$STUB_LOG/doppler.argv" ]] && echo present || echo absent); out: ${LAST_OUT//$'\n'/ | })"
+fi
+# A REAL curl exit 92 (HTTP/2 framing-layer stream error) on a real credential is NOT the stand-in: curl's exit code and
+# the script's own refusal travel in separate variables, so the verdict reports the curl rc, never "did not opt in".
+cases=$((cases + 1)); l_row "G3-L7 a real curl exit 92 is inconclusive" UNAVAILABLE 2 exit92 DOPPLER_TOKEN_TF="$SENTINEL"
+cases=$((cases + 1))
+if [[ -e "$STUB_LOG/curl.argv" && "$LAST_OUT" == *"fetch rc=92 http=000"* && "$LAST_OUT" != *"stand-in"* && "$LAST_OUT" != *"did not opt in"* ]]; then
+  ok "G3-L7 a real curl exit 92 is reported as fetch rc=92, not as the loader's withheld stand-in"
+else
+  no "G3-L7 a real curl exit 92 is reported as fetch rc=92, not as the stand-in (out: ${LAST_OUT//$'\n'/ | })"
+fi
 
 # An inherited exported T and allexport must not carry the value into curl's environment.
 cases=$((cases + 1))
@@ -1085,7 +1108,7 @@ if [[ $((pass + fail)) -ne "$cases" ]]; then
 fi
 
 # Anti-vacuity floor. The threshold sits on the line directly above its `if`.
-MIN_ASSERTIONS=123
+MIN_ASSERTIONS=127
 if [[ "$pass" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FAIL - only %s assertions passed (floor %s) — a block stopped running\n' "$pass" "$MIN_ASSERTIONS"
   exit 1

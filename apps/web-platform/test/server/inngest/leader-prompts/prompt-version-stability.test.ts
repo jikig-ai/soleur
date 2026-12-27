@@ -2,7 +2,7 @@
  * Sentinel tests for the leader-prompt registry (PR-B #4379 AC2).
  *
  * Asserts:
- *   - Registry covers EXACTLY 5 classes (no more, no less).
+ *   - Registry covers EXACTLY 4 active classes (security.cve_alert retired under #14420).
  *   - Each module's promptVersion matches v{major}.{minor}.{patch}.
  *   - Each module's tools array is non-empty.
  *   - Each module's systemPrompt enumerates its tool names verbatim
@@ -26,17 +26,17 @@ const EXPECTED_CLASSES: LeaderActionClass[] = [
   "engineering.pr_review_pending",
   "engineering.ci_failed",
   "triage.p0p1_issue",
-  "security.cve_alert",
   "knowledge.kb_drift",
 ];
 
 const PROMPT_VERSION_REGEX = /^v\d+\.\d+\.\d+$/;
 
 describe("leader-prompt registry — AC2 sentinels", () => {
-  it("covers exactly 5 action classes", () => {
+  it("covers exactly 4 active action classes and excludes retired security.cve_alert", () => {
     const keys = Object.keys(LEADER_PROMPTS).sort();
     expect(keys).toEqual([...EXPECTED_CLASSES].sort());
-    expect(keys).toHaveLength(5);
+    expect(keys).toHaveLength(4);
+    expect(LEADER_PROMPTS).not.toHaveProperty("security.cve_alert");
   });
 
   it.each(EXPECTED_CLASSES)(
@@ -82,10 +82,9 @@ describe("leader-prompt registry — AC2 sentinels", () => {
     },
   );
 
-  it("Sonnet-routed classes: pr_review_pending, ci_failed, cve_alert (reasoning-shape)", () => {
+  it("Sonnet-routed classes: pr_review_pending, ci_failed (reasoning-shape)", () => {
     expect(LEADER_PROMPTS["engineering.pr_review_pending"].model).toBe(SONNET_MODEL);
     expect(LEADER_PROMPTS["engineering.ci_failed"].model).toBe(SONNET_MODEL);
-    expect(LEADER_PROMPTS["security.cve_alert"].model).toBe(SONNET_MODEL);
   });
 
   it("Haiku-routed classes: p0p1_issue, kb_drift (classification-shape)", () => {

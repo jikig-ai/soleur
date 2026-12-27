@@ -59,6 +59,8 @@ const SDK_PATTERN = "emails.send(";
 const UNRESOLVED_SENDER_ACK: Record<string, string> = {
   "apps/web-platform/test/email-brand-compliance.test.ts":
     "assertion-only — inspects senders, emits none",
+  "scripts/opencode-telemetry-deadman.test.sh":
+    "unit test harness — stubs bc_curl against api.resend.com/emails, emits no mail",
 };
 
 function repoRoot(): string {
@@ -163,6 +165,8 @@ describe("Resend sender domain", () => {
       "apps/web-platform/server/inngest/functions/cron-oauth-probe.ts",
       "apps/web-platform/server/notifications.ts",
       "apps/web-platform/test/email-brand-compliance.test.ts",
+      "scripts/opencode-telemetry-deadman-alert.sh",
+      "scripts/opencode-telemetry-deadman.test.sh",
     ]);
   });
 

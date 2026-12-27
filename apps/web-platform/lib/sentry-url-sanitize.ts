@@ -7,7 +7,7 @@
 // honest for the new surface.
 //
 // Single source of truth shared by `server/sentry-scrub.ts` (error/transaction
-// envelopes) and `sentry.client.config.ts` (browser tracing envelopes, #9178):
+// envelopes) and `instrumentation-client.ts` (browser events, #14616):
 // duplicating this list across server/ and client config files is the
 // replicated-literal parity-drift class — a prefix added on one side only
 // reopens the leak the other closed.
@@ -16,6 +16,7 @@ export const TOKEN_PATH_PREFIXES = [
   "/shared/",
   "/api/shared/",
   "/api/account/export/",
+  "/api/kb/share/",
 ] as const;
 
 /** Reduce a raw path to `<prefix><token>` when it carries a bearer tail. */

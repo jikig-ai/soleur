@@ -88,7 +88,7 @@ allows_unsafe_hashes = bool(re.search(r\"'unsafe-hashes'\", script_src))
 
 # Extract inline scripts (excluding ld+json and src= scripts)
 scripts = re.findall(
-    r'<script(?![^>]*(?:type=\"application/ld\+json\"|src=))[^>]*>(.*?)</script>',
+    r'<script(?![^>]*(?:type=\"application/ld\+json\"|src=))[^>]*>(.*?)</script\b[^>]*>',
     content,
     re.DOTALL
 )

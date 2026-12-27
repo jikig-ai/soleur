@@ -529,6 +529,24 @@ describe("approval frames (#4672)", () => {
     expect(parseWSMessage({ ...request, view: { ...view, extra: 1 } }).ok).toBe(false);
   });
 
+  test("approval_request round-trips with a null view (withheld) and with a valid requester label (#9601)", () => {
+    const redacted = { ...request, toolName: "redacted", view: null, viewerRole: "member" };
+    const parsed = parseWSMessage(redacted);
+    expect(parsed.ok).toBe(true);
+    expect(parseWSMessage({ ...request, requester: "you" }).ok).toBe(true);
+    const withLabel = parseWSMessage({ ...request, requester: "jane@example.com" });
+    expect(withLabel.ok).toBe(true);
+    // The forged-field rejection keeps working next to the new keys.
+    expect(parseWSMessage({ ...redacted, options: ["Approve"] }).ok).toBe(false);
+    expect(parseWSMessage({ ...request, requester: "" }).ok).toBe(false);
+  });
+
+  test("the requester label is capped at exactly 320 characters on the wire: 320 accepted, 321 rejected (literal numbers)", () => {
+    expect(parseWSMessage({ ...request, requester: "a".repeat(320) }).ok).toBe(true);
+    expect(parseWSMessage({ ...request, requester: "a".repeat(321) }).ok).toBe(false);
+    expect(parseWSMessage({ ...request, requester: "a" }).ok).toBe(true);
+  });
+
   test("the card view carries a non-empty noun (the client never parses a display sentence)", () => {
     const { noun: _n, ...withoutNoun } = view;
     expect(parseWSMessage({ ...request, view: withoutNoun }).ok).toBe(false);
@@ -544,6 +562,12 @@ describe("approval frames (#4672)", () => {
     }
     expect(parseWSMessage({ ...st, outcome: "whatever" }).ok).toBe(false);
     expect(parseWSMessage({ ...st, status: "maybe" }).ok).toBe(false);
+  });
+
+  test.each(["agentWaitUnknown", "expiredAfterApproval"])("%s is set in the browser only: a frame that carries it is refused (#14596)", (field) => {
+    const st = { type: "approval_status", approvalId: ID, conversationId: "c", status: "expired" };
+    expect(parseWSMessage(st).ok).toBe(true);
+    expect(parseWSMessage({ ...st, [field]: true }).ok).toBe(false);
   });
 
   test("agentWaiting is an optional boolean on both server frames", () => {
@@ -580,5 +604,44 @@ describe("wsMessageSchema: error frame credentialScheme (#11086)", () => {
   test("rejects an unknown credentialScheme value", () => {
     expect(parseWSMessage({ ...base, credentialScheme: "bearer" }).ok).toBe(false);
     expect(parseWSMessage({ ...base, credentialScheme: "" }).ok).toBe(false);
+  });
+});
+
+// #13891 (B-3, CTO V7) — the workspace storage state frame. A state snapshot: `variant` is the strongest host-only
+// marker for this user's worktree, or `null` (removes the card). Outside the ADR-025 lifecycle-notice family.
+describe("wsMessageSchema: workspace_storage_notice (#13891)", () => {
+  test.each(["stale_workspace", "backup_failed", null])("variant %s round-trips", (variant) => {
+    const r = parseWSMessage({ type: "workspace_storage_notice", variant, conversationId: "conv-1" });
+    expect(r.ok).toBe(true);
+    if (r.ok && r.msg.type === "workspace_storage_notice") {
+      expect(r.msg.variant).toBe(variant);
+      expect(r.msg.conversationId).toBe("conv-1");
+    }
+  });
+
+  test("the type literal is in the derived discriminator set", () => {
+    expect(wsMessageTypeLiterals().has("workspace_storage_notice")).toBe(true);
+  });
+
+  test("the cut store_unavailable variant rejects (V8)", () => {
+    const r = parseWSMessage({ type: "workspace_storage_notice", variant: "store_unavailable", conversationId: "c" });
+    expect(r.ok).toBe(false);
+  });
+
+  test("a missing variant rejects (null is explicit, never implied)", () => {
+    const r = parseWSMessage({ type: "workspace_storage_notice", conversationId: "c" });
+    expect(r.ok).toBe(false);
+  });
+
+  test("an empty conversationId rejects", () => {
+    const r = parseWSMessage({ type: "workspace_storage_notice", variant: null, conversationId: "" });
+    expect(r.ok).toBe(false);
+  });
+
+  test("unknown extra keys reject (strictObject; no reason, no spellId)", () => {
+    for (const extra of [{ reason: "store_offline" }, { spellId: "s" }, { seq: 1 }]) {
+      const r = parseWSMessage({ type: "workspace_storage_notice", variant: "backup_failed", conversationId: "c", ...extra });
+      expect(r.ok).toBe(false);
+    }
   });
 });

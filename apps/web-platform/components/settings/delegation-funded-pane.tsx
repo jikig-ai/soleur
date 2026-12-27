@@ -51,7 +51,11 @@ function FundedPaneInner({ workspaceId }: { workspaceId: string }) {
   // supplies disabled + aria-busy + a terminating pending episode.
   const { run: handleRevoke, pending: revokePending } = usePendingAction(
     async (delegationId: string) => {
-      if (!window.confirm("Revoke this delegation? The member will lose funded access immediately.")) {
+      if (
+        !window.confirm(
+          "Revoke this delegation? New requests will be blocked immediately, though any turn already in progress may finish and bill to your Anthropic account.",
+        )
+      ) {
         return;
       }
       let res: Response;
@@ -87,12 +91,22 @@ function FundedPaneInner({ workspaceId }: { workspaceId: string }) {
       <div className="border-b border-soleur-border-default px-6 py-4">
         <h2 className="text-base font-semibold text-soleur-text-primary">Funded for Others</h2>
         <p className="mt-0.5 text-xs text-soleur-text-muted">
-          Members running on your API key via BYOK delegation.
+          Members running on your API key via BYOK delegation. Configured daily
+          and hourly thresholds are recorded post-hoc for accounting and audit
+          attribution — they do not block requests before dispatch or cap
+          billing at Anthropic. Revoking a delegation blocks new delegated key
+          leases; in-flight turns and late provider adjustments still bill to
+          your Anthropic account.
         </p>
         {spendUnavailable && (
           <p className="mt-2 text-xs text-soleur-accent-gold-text" role="status">
-            Spend figures are temporarily unavailable — the amounts below are
-            unknown, not zero. Your caps still apply. Try again shortly.
+            Spend figures are temporarily unavailable — dashes below mean
+            unknown, not zero. Revoking a delegation still blocks new delegated
+            key leases, while delegation thresholds remain post-hoc accounting
+            controls only; all usage on your key (including in-flight turns and
+            late adjustments) bills directly to your Anthropic account. Set a
+            provider-side limit in your Anthropic Console, and try again
+            shortly.
           </p>
         )}
       </div>
@@ -130,7 +144,7 @@ function FundedPaneInner({ workspaceId }: { workspaceId: string }) {
                 </div>
                 <div className="rounded-md border border-soleur-border-default bg-soleur-bg-surface-2 p-2">
                   <p className="text-[11px] font-medium uppercase tracking-wider text-soleur-text-muted">
-                    Cap Left
+                    Est. Limit Left
                   </p>
                   <p className="mt-0.5 text-sm font-semibold text-soleur-accent-gold-text">
                     {formatUsd(d.capRemainingCents)}
@@ -164,7 +178,7 @@ function FundedPaneInner({ workspaceId }: { workspaceId: string }) {
             <span>Member</span>
             <span>Today</span>
             <span>MTD</span>
-            <span>Cap Left</span>
+            <span>Est. Limit Left</span>
             <span>Last Run</span>
             <span className="w-16" />
           </div>
@@ -192,6 +206,13 @@ function FundedPaneInner({ workspaceId }: { workspaceId: string }) {
           ))}
         </div>
       )}
+      <p className="border-t border-soleur-border-default px-6 py-3 text-xs text-soleur-text-muted">
+        Settled spend only — excludes in-flight turns and late provider
+        adjustments. Dashes (—) mean unknown, not $0. Delegation thresholds are
+        post-hoc accounting and attribution controls only (not pre-request
+        spend blocks or provider billing caps); set a provider-side limit in
+        your Anthropic Console.
+      </p>
     </section>
   );
 }

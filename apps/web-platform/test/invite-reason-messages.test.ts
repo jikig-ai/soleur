@@ -10,10 +10,11 @@ describe("reasonToMessage", () => {
     expect(msg.toLowerCase()).toContain("cancelled");
   });
 
-  test("rpc_failed and unknown map to a transient-flavored message (retry is meaningful)", () => {
+  test("rpc_failed, unknown and invitation_read_failed map to a transient-flavored message (retry is meaningful)", () => {
     // Tighter than /try again/ — the generic default also contains "try again",
     // so the assertion must key on the transient-specific phrasing.
-    for (const code of ["rpc_failed", "unknown"]) {
+    // invitation_read_failed: the routes' 503 when the pre-RPC invitation read fails.
+    for (const code of ["rpc_failed", "unknown", "invitation_read_failed"]) {
       const msg = reasonToMessage(code);
       expect(msg).not.toBe(GENERIC);
       expect(msg.toLowerCase()).toMatch(/our end|in a moment/);
@@ -54,6 +55,7 @@ describe("reasonToMessage", () => {
       "not_intended_invitee",
       "rpc_failed",
       "unknown",
+      "invitation_read_failed",
       "caller_not_authenticated",
       "unauthorized",
     ];
