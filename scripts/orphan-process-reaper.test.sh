@@ -175,7 +175,7 @@ ln -s "$DELSCRIPT" "$TPL/anchor/fd/255"
 # makes an fd/1-veto mutation non-equivalent — and it is also the fixture the
 # cut stdout-veto would have refused, which is how that veto was falsified.
 ln -s /dev/null "$TPL/anchor/fd/1"
-tpl_sum() { ( cd "$TPL" && { find . -printf '%P %m %y %l\n'; find . -type f -exec cksum {} +; } | LC_ALL=C sort ) | cksum; }
+tpl_sum() { { find "$TPL" -printf '%P %m %y %l\n'; find "$TPL" -type f -exec cksum {} +; } | LC_ALL=C sort | cksum; }
 TPL_SUM="$(tpl_sum)"
 
 # A copy, never a link, so no arm can write through to the template. `cp` into
