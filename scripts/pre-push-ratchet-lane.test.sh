@@ -90,9 +90,12 @@ new_fixture() {
 }
 # _fixture_copy <template> <case dir> — the template's repo and origin copied whole, origin's url re-pointed at the copy's own
 # bare repo (a copy still naming the template's origin would let one case push into the next).
+# The template's checksum is taken before its first copy and compared at the end of the suite.
+_tmpl_sum() { ( cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum ) | cksum; }
 _fixture_copy() {
   local t="$1" d="$2"
   assert_fixture_dir "$t"
+  [[ -e "$t.sum" ]] || _tmpl_sum "$t" > "$t.sum"
   assert_fixture_dir "$d"
   mkdir -p "$d"
   cp -a "$t/." "$d/"
@@ -4837,6 +4840,13 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # + 3 (#14462 review round 2: R13's (a) rc-1 add under a budget allowance, (b) a kill at 300 under budget 3600, (c) the
 # zero allowance) + 5 (#14437 Arm 27 window-peak sampling: U12a, U12b, U12c, U12d, U12e).
 # Recount when a row, loop or the shipped member count changes.
+for _t in "$TESTROOT"/tmpl.*.sum; do
+  [[ -e "$_t" ]] || continue
+  if [[ "$(_tmpl_sum "${_t%.sum}")" != "$(<"$_t")" ]]; then
+    printf 'FAIL: the fixture template %s changed during the run: a case wrote outside its own copy\n' "${_t##*/}" >&2
+    exit 1
+  fi
+done
 MIN_ASSERTED=386
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \

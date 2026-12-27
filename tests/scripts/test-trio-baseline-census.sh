@@ -734,8 +734,7 @@ PREFILTER = [x.lower() for x in STEMS] + ["access_service_token_client_", "cloud
 EMPTY_AN = {"names": set(), "aliases": set(), "reads": set(), "gen_read": False, "alias_reads": set(),
             "fallbacks": set(), "hcloud": False, "indirect": False}
 def analyze1(rel, text):
-    # With no continuation the joined copy is the text itself, so one lowercase copy holds every match.
-    low = (text + "\n" + CONT_STRICT.sub("", text) if CONT_STRICT.search(text) else text).lower()
+    low = (text + "\n" + CONT_STRICT.sub("", text)).lower()
     if not any(x in low for x in PREFILTER):
         return {k: (set() if isinstance(v, set) else v) for k, v in EMPTY_AN.items()}
     code = "\n".join(code_lines(rel, text))
@@ -1790,7 +1789,7 @@ run_full() {
   local repo="$1" bl="$2" out="$3"
   assert_fixture_dir "$repo"
   assert_fixture_dir "$out"
-  if [ -e "$out.bd" ] || [ -L "$out.bd" ]; then rm -rf "$out.bd"; fi
+  rm -rf "$out.bd"
   resolve_base "$repo" "$out.bd" "${RF_REF-refs/remotes/origin/main}" "${RF_EVENT-}" "${RF_EVENTREF-}" 2> "$out.bd.err"
   py3 "${RF_PY:-$SCANNER}" --repo "$repo" --baseline "$bl" --base-dir "$out.bd" --today "${RF_TODAY-$FIXTODAY}" \
     --event-name "${RF_EVENT-}" --event-ref "${RF_EVENTREF-}" --envs "${RF_ENVS-$FIXENVS}" --sibling "${RF_SIB-}" --ann "$out.ann" \
@@ -2221,8 +2220,7 @@ PREP_BASE="$T/mut"
 prep() {
   D="$PREP_BASE/$1"
   assert_fixture_dir "$D"
-  if [ -e "$D" ] || [ -L "$D" ]; then rm -rf "$D"; fi
-  mkdir -p "$D" || { printf 'FAIL SETUP: mkdir %s\n' "$D" >&2; exit 1; }
+  rm -rf "$D"; mkdir -p "$D" || { printf 'FAIL SETUP: mkdir %s\n' "$D" >&2; exit 1; }
   cp -a "$FX" "$D/fx" || { printf 'FAIL SETUP: copy fixture for %s\n' "$1" >&2; exit 1; }
   BL="$D/fx/$BASELINE_REL"
 }
@@ -2258,7 +2256,7 @@ landed_dir() {
   local ch=0
   diff -r -q --exclude=.git "$FX" "$D/fx" >/dev/null 2>&1 || ch=1
   if [ -f "$D/trio.py" ] && ! cmp -s "$T/trio.py" "$D/trio.py"; then ch=1; fi
-  if [ "$ch" -eq 0 ] && [ "$(GITQ -C "$D/fx" rev-parse HEAD)" != "$FXHEAD" ]; then ch=1; fi
+  if [ "$(GITQ -C "$D/fx" rev-parse HEAD)" != "$FXHEAD" ]; then ch=1; fi
   if [ "$ch" -eq 1 ]; then printf 'landed' > "$D/landed"; else printf 'unchanged' > "$D/landed"; fi
 }
 # knobs NAME=VALUE...  — shell assignments for run_full (RF_*, TRIO_*, BLPATH), written %q-quoted so no value can inject

@@ -567,10 +567,17 @@ _reh_runs() { # <repo> <run id> <tmp>: the run's concluded rehearsal jobs (3 rou
   : > "$3/rj/$2.err"
 }
 REH=""; REH_OUT=""
-# one worker bash per REH_BATCH ids, not per id (PAR workers at a time either way); it fails when any of its ids does
-REH_BATCH=4
+# _reh_pool <worker function>: runs it for every id on stdin, PAR worker shells at a time. Up to PAR ids each get their own
+# shell; above that a shell takes several, at most 4, so no id waits behind more others than with one shell per id. It fails
+# when any id does.
 # shellcheck disable=SC2016  # the worker expands these
 REH_EACH='f=$1 r=$2 t=$3 rc=0; shift 3; for i; do "$f" "$r" "$i" "$t" || rc=1; done; exit "$rc"'
+_reh_pool() {
+  local -a pool; local n
+  mapfile -t pool; n=$(( (${#pool[@]} + PAR - 1) / PAR ))
+  (( n > 0 )) || return 1
+  printf '%s\n' "${pool[@]}" | xargs -P "$PAR" -n "$(( n < 4 ? n : 4 ))" bash -c "$REH_EACH" _ "$1" "$REPO" "$TMPD"
+}
 _reh_load() { # sets REH (ok or err:<why>) and REH_OUT (the metrics line); once per run
   [[ -n "$REH" ]] && return 0
   REH="err:the runs list is unreadable"
@@ -592,13 +599,13 @@ _reh_load() { # sets REH (ok or err:<why>) and REH_OUT (the metrics line); once 
   sort -u -o "$ids" "$ids"
   grep -q . "$ids" || { REH="err:no runs in the window"; return 0; }
   awk -F'\t' '!(NF == 3 && $1 ~ /^[0-9]+$/ && $2 ~ /^[a-z_]+$/ && $3 != "") { b = 1 } END { exit !b }' "$ids" && { REH="err:a run row is malformed"; return 0; }
-  ( export PAR JFP_RETRY_SLEEP && export -f _reh_runs && cut -f1 "$ids" | sort -u | xargs -P "$PAR" -n "$REH_BATCH" bash -c "$REH_EACH" _ _reh_runs "$REPO" "$TMPD" ) \
+  ( export PAR JFP_RETRY_SLEEP && export -f _reh_runs && cut -f1 "$ids" | sort -u | _reh_pool _reh_runs ) \
     || { REH="err:the rehearsal run-jobs worker pool failed"; return 0; }
   if compgen -G "$TMPD/rj/*.err" > /dev/null; then REH="err:the jobs of $(find "$TMPD/rj" -name '*.err' | wc -l | tr -d ' ') run(s) are unreadable"; return 0; fi
   find "$TMPD/rj" -maxdepth 1 -type f ! -name '*.tmp' ! -name '*.err' -exec cat {} + 2> /dev/null | awk -F'\t' 'NF == 5 && !seen[$1 FS $3]++' > "$TMPD/reh.jobs"
   [[ -s "$TMPD/reh.jobs" ]] || { REH="err:no bastion-boot-rehearsal executions in the window"; return 0; }
   awk -F'\t' '!(NF == 5 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/) { b = 1 } END { exit !b }' "$TMPD/reh.jobs" && { REH="err:a rehearsal job row is malformed"; return 0; }
-  ( export PAR JFP_RETRY_SLEEP && export -f _job_log_fetch _reh_job && cut -f2 "$TMPD/reh.jobs" | xargs -P "$PAR" -n "$REH_BATCH" bash -c "$REH_EACH" _ _reh_job "$REPO" "$TMPD" ) \
+  ( export PAR JFP_RETRY_SLEEP && export -f _job_log_fetch _reh_job && cut -f2 "$TMPD/reh.jobs" | _reh_pool _reh_job ) \
     || { REH="err:the rehearsal job-logs worker pool failed"; return 0; }
   if compgen -G "$TMPD/rv/*.err" > /dev/null; then REH="err:$(find "$TMPD/rv" -name '*.err' | wc -l | tr -d ' ') job log(s) are unreadable"; return 0; fi
   REH_OUT="$(python3 -I - "$TMPD/reh.jobs" "$TMPD/rv" "$WINDOW_START" "$EPISODE_MAX_S" "$ids" 2> /dev/null <<'PY'

@@ -151,7 +151,10 @@ def usage_error(msg: str) -> int:
 
 
 def load(path: Path):
-    """Parse one YAML file; any failure is a usage/parse error naming the file."""
+    """Parse one YAML file; any failure is a usage/parse error naming the file.
+
+    libyaml's loader, for speed; unlike PyYAML's own it reads a TAB after a key, so such a file is judged, not refused.
+    """
     try:
         return yaml.load(path.read_text(encoding="utf8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     except (UnicodeDecodeError, OSError, RecursionError, yaml.YAMLError) as exc:

@@ -107,10 +107,16 @@ HALF2_PID=""
 tmp=$(mktemp -d)
 # shellcheck disable=SC2329  # invoked by the EXIT trap
 suite_exit() {
-  if [[ -n "$HALF2_PID" ]]; then kill "$HALF2_PID" 2>/dev/null || true; wait "$HALF2_PID" 2>/dev/null || true; fi
+  trap '' TERM
+  if [[ -n "$HALF2_PID" ]]; then
+    kill "$HALF2_PID" 2>/dev/null || true; wait "$HALF2_PID" 2>/dev/null || true
+    printf '\n[stopped before the join] Guards 3 and 4 so far:\n' >&2; cat "$tmp/half2.out" >&2 || true
+  fi
   rm -rf "$tmp"
 }
 trap suite_exit EXIT
+# `timeout` sends TERM twice; without a trap of its own the second one ends bash in the middle of suite_exit.
+trap 'exit 143' TERM
 assert_fixture_dir "$tmp"
 if [[ -z "$IS_HALF2" ]]; then
   mkdir "$tmp/half2"

@@ -1025,7 +1025,8 @@ subst() { # <text>: resolve every ${{ expr }} from CTX into SUBST_OUT; rc 1 (SUB
 # with STOP_AT=<check id> the analysis ends once that verdict is printed, and the steps numbered below SKIP_TO
 # are not run. The full control run (ROW_LOG set) records in $WORK/row-log the first step each verdict reads. A skip is used only
 # after the UNMUTATED workflows printed OK for the same check under the same skip (row_verdict), so a RED under
-# it is the mutation's. Every group starts from an empty runner temp, in the control and in the rows alike.
+# it is the mutation's, with one limit: a mutant that makes a step read what a skipped step leaves is RED here and could be
+# OK in a full run. Every row of #14478 was also RED without the skip; run a new row once with SKIP_TO=0. Every group starts from an empty runner temp, in the control and in the rows alike.
 STOP_AT="" SKIP_TO=0 STEP_N=0 ROW_FIRST=1 ROW_DONE=1 ROW_LOG="" PD_LATER=()
 asked() { [[ -z "$STOP_AT" || "$1" == "$STOP_AT" ]]; } # <check-id>
 said() { # <check-id>: its verdict line is out

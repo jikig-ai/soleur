@@ -147,7 +147,7 @@ make_pair_ahead() { assert_fixture_dir "$1"; git_fixture_env "$1" || return 1; c
 install_gql() {  # <bin> <mode> [pr]
   local bin="$1" mode="$2" pr="${3:-1}"
   assert_fixture_dir "$bin"
-  [[ -d "$bin" ]] || mkdir -p "$bin"
+  mkdir -p "$bin"
   printf '%s\n' "$mode" > "$bin/gql-mode"; printf '%s\n' "$pr" > "$bin/gql-pr"
   [[ -n "$GQL_STUB" ]] || IFS= read -r -d '' GQL_STUB <<'STUB' || true
 #!/usr/bin/env bash
@@ -238,11 +238,11 @@ queue_arm() { printf '%s' 'exec bash "$(dirname "$0")/gql-stub" "$@"'; }
 install_rules() {  # <bin> <mode>
   local bin="$1" mode="$2"
   assert_fixture_dir "$bin"
-  [[ -d "$bin" ]] || mkdir -p "$bin"
+  mkdir -p "$bin"
   printf '%s\n' "$mode" > "$bin/rules-mode"
   printf '%s\n' "${QRULES_BRANCH:-main}" > "$bin/rules-branch"
   : > "$bin/rules-refusals"
-  [[ ! -e "$bin/rules-ignore-branch" ]] || rm -f "$bin/rules-ignore-branch"; if [[ -n "${QRULES_IGNORE_BRANCH:-}" ]]; then printf '1\n' > "$bin/rules-ignore-branch"; fi
+  rm -f "$bin/rules-ignore-branch"; if [[ -n "${QRULES_IGNORE_BRANCH:-}" ]]; then printf '1\n' > "$bin/rules-ignore-branch"; fi
   [[ -n "$RULES_STUB" ]] || IFS= read -r -d '' RULES_STUB <<'STUB' || true
 #!/usr/bin/env bash
 d="${0%/*}"
@@ -292,7 +292,7 @@ STUB
 install_checks() {  # <bin> <mode>
   local bin="$1" mode="$2"
   assert_fixture_dir "$bin"
-  [[ -d "$bin" ]] || mkdir -p "$bin"
+  mkdir -p "$bin"
   printf '%s\n' "$mode" > "$bin/checks-mode"
   [[ -n "$CHECKS_STUB" ]] || IFS= read -r -d '' CHECKS_STUB <<'STUB' || true
 #!/usr/bin/env bash
@@ -346,7 +346,7 @@ install_git_shim() {  # <bin>
   assert_fixture_dir "$bin"
   real="$(command -v git)"
   [[ "$real" == /* ]] || { echo "FATAL: git did not resolve to an absolute path" >&2; exit 97; }
-  [[ -d "$bin" ]] || mkdir -p "$bin"
+  mkdir -p "$bin"
   cat > "$bin/git" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >> "\${0%/*}/git-calls"
@@ -373,13 +373,13 @@ EOF
 install_gh() {
   local bin="$1" first_state="$2" later_state="${3:-OPEN CLEAN}" head="${4:-feat}" mode="${5:-ok}" queue="${6:-notqueued}"
   assert_fixture_dir "$bin"
-  [[ -d "$bin" ]] || mkdir -p "$bin"
+  mkdir -p "$bin"
   install_gql "$bin" "$queue" "${QPR:-1}"
   install_rules "$bin" none
   install_checks "$bin" "${QCHECKS:-none}"
   printf '%s\n' "0" > "$bin/gh-n"
   printf '%s\n' "${QBASE-main}" > "$bin/pr-base"
-  [[ ! -e "$bin/head-legacy" ]] || rm -f "$bin/head-legacy"; if [[ -n "${QHEAD_LEGACY:-}" ]]; then printf '1\n' > "$bin/head-legacy"; fi
+  rm -f "$bin/head-legacy"; if [[ -n "${QHEAD_LEGACY:-}" ]]; then printf '1\n' > "$bin/head-legacy"; fi
   printf '%s\n' "${QHINT:-}" > "$bin/hint-mode"; : > "$bin/hint-count"
   cat > "$bin/gh" <<EOF
 #!/usr/bin/env bash
@@ -626,7 +626,7 @@ rm -rf "$OUTSIDE"
 install_gh_forbidden() {
   local bin="$1" queue="${2:-notqueued}"
   assert_fixture_dir "$bin"
-  [[ -d "$bin" ]] || mkdir -p "$bin"
+  mkdir -p "$bin"
   install_gql "$bin" "$queue" "${QPR:-1}"
   cat > "$bin/gh" <<EOF
 #!/usr/bin/env bash
@@ -1491,7 +1491,7 @@ argv_rc() {  # <args…> → prints rc; stdout/stderr land in $NOWT/out,err (cwd
 install_gh_wait() {
   local bin="$1" gmode="$2" pv="$3" rmode="${4:-none}"
   assert_fixture_dir "$bin"
-  [[ -d "$bin" ]] || mkdir -p "$bin"
+  mkdir -p "$bin"
   install_gql "$bin" "$gmode" "${QPR:-1}"
   install_rules "$bin" "$rmode"
   install_checks "$bin" "${QCHECKS:-none}"
@@ -1984,7 +1984,7 @@ fi
 install_char_shims() {  # <bin>
   local bin="$1" rec
   assert_fixture_dir "$bin"
-  [[ -d "$bin" ]] || mkdir -p "$bin"
+  mkdir -p "$bin"
   : > "$bin/shim-calls"
   rec='echo "timeout $3 $site" >> "$(cd "$(dirname "$0")" && pwd)/shim-calls"'
   if [[ -n "${QSHIM_NOREC:-}" ]]; then rec=':'; fi

@@ -1860,7 +1860,7 @@ class UserModeBase(ScrubbedEnv):
 
     def _adopt_key(self):
         """All that ``_adopt_live`` starts from: the repository with its ``.git``, the home directory (fake ruff and
-        call log), the environment, the umask. None, which builds live, when a case differs in anything else."""
+        call log), the environment, the umask, and the class's own builders. None, which builds live, when a case differs in anything else."""
         repo, home = _read_tree(self.repo.root), _read_tree(self.fake_home.name)
         if repo is None or home is None or self.provisioned or "ensure" in vars(self) or vars(lr) != LR_PRISTINE:
             return None
@@ -1868,7 +1868,8 @@ class UserModeBase(ScrubbedEnv):
         os.umask(umask)
         env = {k: v.replace(str(self.repo.root), "<root>").replace(self.fake_home.name, "<home>")
                for k, v in self.repo.env.items()}
-        return umask, *(tuple(sorted(part.items())) for part in (env, repo, home))
+        builders = tuple(getattr(type(self), n) for n in ("adopt_files", "_adopt_live", "ensure", "cli"))
+        return builders, umask, *(tuple(sorted(part.items())) for part in (env, repo, home))
 
     def _adopt_live(self):
         self.adopt_files()

@@ -180,13 +180,14 @@ mk_drift_root() {  # <dir>
 # ---------------------------------------------------------------------------------------------------------------------
 G() { git -C "$1" "${@:2}"; }
 # Every fixture starts as a copy of ONE base repo, built once per run of this file by build_repo: a build forks about 30
-# times, a copy once, and a full run makes over 300 fixtures. The base is never handed to a row, and a <dir> that already exists is refused.
+# times, a copy once, and a full run makes over 300 fixtures. The base is never handed to a row (its checksum is compared at the end), and a <dir> that already exists is refused.
 REPO_BASE="$WORK/repo-base"
+base_sum() { ( cd "$REPO_BASE" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum ) | cksum; }
 mk_repo() {  # <dir> [noreg]
   local d="$1"
   if [[ "${2:-}" == noreg ]]; then build_repo "$d" noreg; return; fi
   assert_fixture_dir "$d"; assert_fixture_dir "$REPO_BASE"
-  [[ -e "$REPO_BASE.ok" ]] || { build_repo "$REPO_BASE" && : > "$REPO_BASE.ok"; } || return 1
+  [[ -e "$REPO_BASE.ok" ]] || { build_repo "$REPO_BASE" && base_sum > "$REPO_BASE.ok"; } || return 1
   [[ ! -e "$d" ]] && cp -a "$REPO_BASE" "$d"
 }
 build_repo() {  # <dir> [noreg]
@@ -544,6 +545,10 @@ fi
 # preflight half + 13 preflight mutation rows + 2 registry mutation rows = 54. P-replay adds 1 when it runs.
 # A section run or a run against a mutant executes fewer rows and ends here by design: mutation rows score on the
 # named [FAIL] label, never on this exit code.
+if [[ -e "$REPO_BASE.ok" && "$(base_sum)" != "$(cat "$REPO_BASE.ok")" ]]; then
+  printf '[FATAL] the shared base repo changed during the run: a row wrote outside its own copy\n'
+  exit 1
+fi
 SELFTEST_PASSES=1
 TOTAL=$((PASSES + FAILS - SELFTEST_PASSES))
 FLOOR=54

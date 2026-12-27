@@ -438,6 +438,8 @@ def iter_run_steps(path: str):
     """Yield (line_number_of_run_body_start, run_body, shell, defaults_shell) per step."""
     with open(path, "r", encoding="utf-8") as fh:
         raw = fh.read()
+    # libyaml's loader, for speed. It also reads a TAB after a key (`on:<TAB>push`), which PyYAML's own loader refuses:
+    # such a file is judged here, not refused. Without libyaml it is refused, rc 2.
     try:
         node = yaml.compose(raw, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     except Exception as exc:
@@ -539,7 +541,7 @@ def main() -> int:
             workflows += 1
         try:
             steps = list(iter_run_steps(path))
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             print(f"{rel}: could not parse as YAML: {exc}", file=sys.stderr)
             return 2
         for start_line, body, shell, defaults_shell in steps:

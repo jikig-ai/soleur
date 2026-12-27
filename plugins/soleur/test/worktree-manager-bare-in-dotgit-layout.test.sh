@@ -65,14 +65,25 @@ export GIT_CONFIG_SYSTEM=/dev/null
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEST_SUITE_FILE="$SCRIPT_DIR/$(basename -- "${BASH_SOURCE[0]}")"
 
-# Owning trap installed BEFORE the helper is sourced: test-helpers.sh composes its
-# incident-sandbox cleanup over an existing EXIT trap, whereas a trap installed
-# afterwards replaces it and leaks the sandbox on every direct run (#8659). The
-# `:-` guard keeps it a no-op if the suite exits before TMP is allocated.
-EARLY_PID=""
-trap '[[ -z "$EARLY_PID" ]] || { kill "$EARLY_PID" 2>/dev/null || true; wait "$EARLY_PID" 2>/dev/null || true; }; [[ -z "${TMP:-}" ]] || { chmod -R u+w "$TMP" 2>/dev/null || true; rm -rf "$TMP"; }' EXIT
-
 source "$SCRIPT_DIR/test-helpers.sh"
+# One EXIT trap for the suite, installed AFTER the helper is sourced, so it replaces the helper's own and calls the helper's
+# sandbox cleanup itself, last (#8659). The background half (cases 1-26) must be stopped, and what it printed shown, before
+# $TMP goes: otherwise a stopped run leaves it running and loses its lines.
+EARLY_PID=""
+# shellcheck disable=SC2329  # invoked by the EXIT trap
+suite_exit() {
+  trap '' TERM
+  if [[ -n "$EARLY_PID" ]]; then
+    kill "$EARLY_PID" 2>/dev/null || true; wait "$EARLY_PID" 2>/dev/null || true
+    printf '\n[stopped before the join] cases 1-26 so far:\n' >&2; cat "$TMP/early.out" >&2 || true
+  fi
+  cd /  # the last case leaves the shell inside $TMP
+  if [[ -n "${TMP:-}" ]]; then chmod -R u+w "$TMP" 2>/dev/null || true; rm -rf "$TMP" || true; fi
+  if declare -F _soleur_sb_cleanup >/dev/null; then _soleur_sb_cleanup; fi
+}
+trap suite_exit EXIT
+# `timeout` sends TERM twice; without a trap of its own the second one ends bash in the middle of suite_exit.
+trap 'exit 143' TERM
 SCRIPT="$SCRIPT_DIR/../skills/git-worktree/scripts/worktree-manager.sh"
 
 # CASES counts assertions DISPATCHED, incremented at the CALL SITE and never
@@ -1775,7 +1786,8 @@ CASES=$((CASES + 1))
 if (( C38_BASE_FAIL == 0 && C38_BASE_TOTAL == C38_INNER_FLOOR && ${C23_ASSERTIONS:-0} > 0 && M1_BASE_RC == 0 && M1_DEL_RC != 0 )) && printf '%s' "$M1_DEL_OUT" | grep -cF >/dev/null 'anti-vacuity floor'; then
   echo "  PASS: M1 deleting Case 23 trips exact anti-vacuity floor (base_rc=0, del_rc=$M1_DEL_RC)"; PASS=$((PASS + 1))
 else
-  echo "  FAIL: M1 Case 23 deletion did not trip floor (base_rc=$M1_BASE_RC, del_rc=$M1_DEL_RC, total=$C38_BASE_TOTAL inner=$C38_INNER_FLOOR c23=${C23_ASSERTIONS:-unset})"; FAIL=$((FAIL + 1))
+  echo "  FAIL: M1 Case 23 deletion did not trip floor (base_rc=$M1_BASE_RC, del_rc=$M1_DEL_RC, total=$C38_BASE_TOTAL inner=$C38_INNER_FLOOR c23=${C23_ASSERTIONS:-unset} base_fail=$C38_BASE_FAIL)"; FAIL=$((FAIL + 1))
+  printf '    base tail: %s\n    del tail: %s\n' "$(printf '%s' "$M1_BASE_OUT" | tail -n 5)" "$(printf '%s' "$M1_DEL_OUT" | tail -n 5)"
 fi
 
 # M2: Restoring 5dd8c2c */.git suffix-strip fallback makes real CLI `create` leak into decoy/.worktrees

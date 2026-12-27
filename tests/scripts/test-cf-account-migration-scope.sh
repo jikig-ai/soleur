@@ -203,15 +203,12 @@ def analyze_workflow(doc):
                 res.append(jid); break
     return res
 
-# Two caches in NARROW_SCOPE_CACHE, both keyed by content, so the mutation rows, which change one file
-# each, redo only that file. The parse cache's key is the file's name and bytes and HEAD, every line of
-# this analyzer above the action load (the Loader, analyze_workflow and this loop). The scan cache's key
-# (scan(), below) adds the whole analyzer and the action's bytes. A mutated copy of any of them never
-# gets an answer computed without the mutation.
+# A cache of scan() in NARROW_SCOPE_CACHE, keyed by content (the whole analyzer, the action's bytes, the
+# file's name and bytes), so the mutation rows, which change one file each, redo only that file. A mutated
+# copy of any of them never gets an answer computed without the mutation.
 import datetime, hashlib, pickle
 CACHE = os.environ.get("NARROW_SCOPE_CACHE", "")
 SELF = open(os.path.abspath(__file__), "rb").read()
-HEAD = SELF[:SELF.index(b"\naction = yaml.load(")]
 ACTION_TEXT = open(action_path).read()
 def cached(name, parts, fn):
     """fn(), or its stored value for the same <name> and byte strings (each hashed with its length)."""
@@ -234,7 +231,7 @@ for f in sorted(glob.glob(os.path.join(wfdir, "*.yml")) + glob.glob(os.path.join
     with open(f, "rb") as fh: raws[os.path.basename(f)] = fh.read()
 def text(rel):
     with open(os.path.join(wfdir, rel)) as fh: return fh.read()
-def parsed(rel): return cached("doc", [HEAD, rel.encode(), raws[rel]], lambda: read_doc(text(rel)))
+def parsed(rel): return read_doc(text(rel))
 
 action = yaml.load(ACTION_TEXT, Loader=Loader)
 inputs = set((action.get("inputs") or {}).keys())

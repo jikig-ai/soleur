@@ -289,6 +289,31 @@ ERROR: weight drift refusal — committed durations table exceeds thresholds vs 
   runs' `test-infra` job failed on two suites that fail on main too (#13929). All 15 scripts legs were green in
   all nine runs, which is what the qualifying list checks.
 
+## Review fixes, and a third window
+
+The review panel found no lost check. Its smaller findings are all fixed in this PR, and the fixes touch priced
+suites, so the second window's prices no longer describe the code. Main also changed `jump-flip-preflight` after
+S. By the "After S" rule in ADR-240 that means a new S and a fresh window.
+
+- `apply-delivery-gap-follower`: the control children now run under the early stop too. Arming it too early turns
+  44 lines red in a scratch copy; before, nothing noticed. `fgrepq` hands a file with a NUL byte to `grep`.
+- `worktree-manager-bare` and `dev-ledger-parity`: a run that is stopped prints what its background half had so
+  far. 15 of 15 stopped runs did.
+- `apply-delivery-gap-follower`, `ship-unpushed-commits-gate`, `token-sweep-registry` and `pre-push-ratchet-lane`:
+  the shared fixture template is checksummed, and a change to it fails the suite. A stray file written to the
+  template turned the second and third red in a scratch copy.
+- `dev-ledger-reconcile.sh`: `check` and `scan` now share one decode-and-judge function.
+- `lint-workflow-errexit-capture.py` refuses a workflow nested too deep to walk (rc 2) instead of ending in a
+  traceback. Two rows are new there (floor 40) and one in `lint-workflow-local-action-checkout` (floor 126), for
+  the TAB after a key that libyaml reads and PyYAML's own loader refuses.
+- `image-cve-verdict`: a "stays green" row also needs all 66 checker rows, so a checker that dies is not green.
+- `jump-flip-preflight.sh`: up to eight run ids each get their own worker again; only longer lists are batched.
+- Reverted because they bought little: all of `lint-legal-registers.sh`, the parse cache of
+  `cf-account-migration-scope`, and small guards in `trio-baseline-census` and `sync-pr-behind`.
+
+The third window is nine runs, fixed here before the first dispatch, under the same R8 rules. The R3 list is
+unchanged: `r2-state-move`, `pre-push-ratchet-lane` and `lint-encryption-posture`.
+
 ## One-off proofs
 
 Each ran in a scratch clone.

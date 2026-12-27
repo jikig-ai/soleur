@@ -305,7 +305,6 @@ for a in "$@"; do
       break ;;
   esac
 done
-key() { printf '%s' "$1" | tr '/:@' '___'; }
 emit() { # $1 = ref, $2 = what-kind (for the missing-fixture message)
   local k="$1" body rc; k="${k//\//_}"; k="${k//:/_}"; k="${k//@/_}"
   if [[ ! -f "$FX/$k.rc" ]]; then

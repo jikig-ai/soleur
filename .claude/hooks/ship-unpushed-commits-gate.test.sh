@@ -96,16 +96,22 @@ _build_synced_branch() {
 # last build is kept in $tpl, which no case ever sees: every row gets a private copy, whose origin URL (the
 # only absolute path in it) is pointed at its own bare repo. `branch` is written last, so a build that died
 # half way is never copied. Kept in files because every caller runs this in a subshell.
+# A row that writes to the template would change every later row: _tpl_check notes that in $SUITE_TMP/tpl-changed
+# (before a rebuild and at the end of the suite), and the suite then fails.
+_tpl_sum() { ( cd "$1/tree" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum ) | cksum; }
+_tpl_check() { [[ ! -f "$1/branch" || "$(_tpl_sum "$1")" == "$(<"$1/sum")" ]] || : > "$SUITE_TMP/tpl-changed"; }
 make_synced_branch() {
   local tmp="$1" branch="$2" tpl="$SUITE_TMP/synced-template"
   local work="$tmp/work" origin="$tmp/origin.git" incidents="$tmp/incidents"
   assert_fixture_dir "$tmp"
   assert_fixture_dir "$tpl"
   if [[ ! -f "$tpl/branch" || "$(<"$tpl/branch")" != "$branch" ]]; then
+    _tpl_check "$tpl"
     rm -rf "$tpl"
     mkdir -p "$tpl/tree"
     _build_synced_branch "$tpl/tree" "$branch"
     rm -f "$tpl/tree/work/.git/hooks/"*.sample "$tpl/tree/origin.git/hooks/"*.sample  # inert; 28 files a copy
+    _tpl_sum "$tpl" > "$tpl/sum"
     printf '%s\n' "$branch" > "$tpl/branch"
   fi
   cp -a "$tpl/tree/." "$tmp/"
@@ -2069,6 +2075,12 @@ done
 EXPECTED_CASES=73
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
+  exit 1
+fi
+
+_tpl_check "$SUITE_TMP/synced-template"
+if [[ -e "$SUITE_TMP/tpl-changed" ]]; then
+  printf 'FATAL: the shared branch template changed during the run: a case wrote outside its own copy\n' >&2
   exit 1
 fi
 

@@ -144,7 +144,7 @@ USAGE
 #                     later-row-sensitive, destructive, unparseable. A body that is
 #                     not strict UTF-8 is unparseable.
 #   scan <in>...      --scan-down: "<basename><TAB><classes>" per file, "backslash"
-#                     first, by the same normalize and classes as check. Exit 3: not a
+#                     first, then the same judge() as check. Exit 3: not a
 #                     file, 4: a file could not be read.
 # ---------------------------------------------------------------------------
 read -r -d '' DLR_PY <<'PY'
@@ -263,16 +263,18 @@ def classes(text):
         got.append("destructive")
     return got
 
-if sys.argv[1] == "check":
+def judge(raw):
+    # bytes -> (normalized text, class list), the ONE judgement behind check and scan.
     try:
-        raw = open(sys.argv[2], "rb").read().decode("utf-8", "strict")
+        norm = normalize(raw.decode("utf-8", "strict"))
     except UnicodeDecodeError:
-        open(sys.argv[3], "w").write("")
-        print("unparseable")
-        sys.exit(0)
-    norm = normalize(raw)
+        return "", "unparseable"
+    return norm, ",".join(classes(norm)) or "-"
+
+if sys.argv[1] == "check":
+    norm, got = judge(open(sys.argv[2], "rb").read())
     open(sys.argv[3], "w", encoding="utf-8").write(norm)
-    print(",".join(classes(norm)) or "-")
+    print(got)
 elif sys.argv[1] == "scan":
     for path in sys.argv[2:]:
         if not os.path.isfile(path):
@@ -281,13 +283,7 @@ elif sys.argv[1] == "scan":
             raw = open(path, "rb").read()
         except OSError:
             sys.exit(4)
-        if b"\\" in raw:
-            got = "backslash"
-        else:
-            try:
-                got = ",".join(classes(normalize(raw.decode("utf-8", "strict")))) or "-"
-            except UnicodeDecodeError:
-                got = "unparseable"
+        got = "backslash" if b"\\" in raw else judge(raw)[1]
         sys.stdout.buffer.write(os.fsencode(os.path.basename(path)) + b"\t" + got.encode() + b"\n")
 else:
     sys.exit(2)

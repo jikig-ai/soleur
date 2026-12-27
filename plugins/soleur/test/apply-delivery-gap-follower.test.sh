@@ -105,11 +105,11 @@ t()  { local d="$1"; shift; if "$@" >/dev/null 2>&1; then pass "$d"; else fail "
 tn() { local d="$1"; shift; if "$@" >/dev/null 2>&1; then fail "$d"; else pass "$d"; fi; }
 eq() { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1 (got <$2> want <$3>)"; fi; }
 # fgrepq <literal> <file>: `grep -qF` without a process. A missing file reads as empty. An empty or multi-line literal means
-# something else to grep, so it keeps grep.
+# something else to grep, and `read` stops at a NUL byte (and then returns 0), so those two keep grep.
 fgrepq() {
   local _txt=""
   if [[ -z "$1" || "$1" == *$'\n'* ]]; then grep -qF -- "$1" "$2" 2>/dev/null; return; fi
-  { IFS= read -r -d '' _txt <"$2"; } 2>/dev/null
+  if { IFS= read -r -d '' _txt <"$2"; } 2>/dev/null; then grep -qF -- "$1" "$2" 2>/dev/null; return; fi
   [[ "$_txt" == *"$1"* ]]
 }
 has() { if fgrepq "$3" "$2"; then pass "$1"; else fail "$1 (missing <$3> in ${2##*/})"; fi; }
@@ -201,13 +201,16 @@ inj() { # key rc err [out] [count]
 }
 
 CASE="" SUT_RC=0
+tpl_sum() { ( cd "$SANDBOX/.tpl" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum ) | cksum; }
 mk_case() { # <name> [scenario]
   CASE="$1"; ST="$SANDBOX/$1"; assert_fixture_dir "$ST"
-  # The part every case shares (base fixtures, shim, empty logs) is assembled once and copied; no case writes to the template.
+  # The part every case shares (base fixtures, shim, empty logs) is assembled once and copied; no case writes to the template
+  # (checked at the end of the run).
   if [[ ! -d "$SANDBOX/.tpl" ]]; then
     mkdir -p "$SANDBOX/.tpl/bin" "$SANDBOX/.tpl/tmp" "$SANDBOX/.tpl/out" && cp -R "$FIX/base/." "$SANDBOX/.tpl/" || exit 2
     cp "$FIX/shim/gh" "$SANDBOX/.tpl/bin/gh" && chmod +x "$SANDBOX/.tpl/bin/gh" || exit 2
     : >"$SANDBOX/.tpl/out/reads.log"; : >"$SANDBOX/.tpl/out/actions.log"; : >"$SANDBOX/.tpl/out/refusals.log"
+    tpl_sum >"$SANDBOX/.tpl.sum" || exit 2
   fi
   [[ ! -e "$ST" ]] || rm -rf "$ST"
   cp -R "$SANDBOX/.tpl" "$ST" || exit 2
@@ -1508,7 +1511,8 @@ JOB
 i="$1"; MD="$2"; SUT="$3"; WF="$4"; SELF="$5"
 IFS=$'\t' read -r _ pins <"$MD/ctlspec.$i"
 rc=0
-ADG_SUT="$SUT" ADG_WF="$WF" ADG_ONLY="$pins" ADG_NO_META=1 timeout -k 5 150 bash "$SELF" >"$MD/ctl.$i.log" 2>&1 || rc=$?
+# the same flag as the mutants: armed too early, it stops a pristine child as well, and this control goes red
+ADG_SUT="$SUT" ADG_WF="$WF" ADG_ONLY="$pins" ADG_NO_META=1 ADG_FAIL_FAST=1 timeout -k 5 150 bash "$SELF" >"$MD/ctl.$i.log" 2>&1 || rc=$?
 printf '%s\t%s\n' "$rc" "$pins" >"$MD/ctl.$i.res"
 CTL
   chmod +x "$MD/ctl.sh"
@@ -1563,6 +1567,10 @@ if [[ -z "${ADG_ONLY:-}" ]]; then
     printf '[LEDGER] the groups that ran differ from the expected set, or the total fell below its floor:%s\n' "$ledger_bad" >&2
     exit 1
   fi
+fi
+if [[ -d "$SANDBOX/.tpl" && "$(tpl_sum)" != "$(cat "$SANDBOX/.tpl.sum")" ]]; then
+  printf '[FATAL] the shared fixture template changed during the run: a case wrote outside its own copy\n' >&2
+  exit 1
 fi
 # Anti-vacuity floor (ADR-193): reported with printf + exit 1 directly, never through pass()/fail(), over the raw counters, so an
 # assertion machinery neutered to a no-op leaves them at 0 and this fires. It is the shape scripts/guard-vacuity-floor.test.sh can
