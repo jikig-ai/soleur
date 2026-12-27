@@ -21,6 +21,14 @@
 - skip-apply: such a redeploy is routine for every merge of this kind, but the brief's words "the merge itself must not cause a
   production act" still cover it, and the CTO agent cannot waive them.
 
+## Review findings that touch a ruling
+
+- 3-unit: the simplicity reviewer showed that `main` already catches both mutants the CTO made permanent. The egress lint rejects the
+  split row and the connector suite rejects the non-global `sed`. Kept, because the ruling is binding and they are cheap. The mutant
+  nothing catches today, origins joined without a space, was added first. Measured: that render passes the egress lint.
+- 8-retries: the reviewers asked to cut the 401 rows, which the ruling never required. Cut. They also found that removing the
+  Sentry read's shape check is only visible on a `{"data":{}}` body. Added.
+
 ## Follow-up suggested, not filed
 
 - `web-platform-release.yml` has no path exclusion for `apps/web-platform/infra/`, so test-only infrastructure changes redeploy the
