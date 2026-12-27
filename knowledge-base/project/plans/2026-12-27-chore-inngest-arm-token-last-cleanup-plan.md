@@ -292,13 +292,13 @@ no-test-scenarios: the change removes targets, census entries and a probe, and h
 
 ### Pre-merge
 
-- [ ] `git diff --numstat "$(git merge-base origin/main HEAD)" HEAD` shows `0 2` for the workflow, `0 2` for the census and `0 1` for each TSV, and lists only the 13 files above plus this branch's plan, spec and learning files.
-- [ ] `git diff --name-only "$(git merge-base origin/main HEAD)" HEAD -- '*.tf'` prints nothing.
-- [ ] `git grep -niE 'inngest_arm_write|doppler_token_inngest_arm' -- .github` prints nothing.
-- [ ] `git grep -n 'arm-token-revisit' -- . ':!knowledge-base/project'` and `git grep -n ARM_TARGET -- tests` print nothing.
-- [ ] The scope suite ends with `88 passed, 0 failed (88 cases)`, and its output has "the apply workflow targets the arm token's secret again: A12-arm-token RED".
-- [ ] The other suites in the table pass with unchanged floors.
-- [ ] After file 8 is committed and `git fetch --tags origin` has run, `bash .github/scripts/mint-inngest-bootstrap-tag.sh --dry-run` prints `result=noop` (it judges the commit, not the working tree, and exits 0 on `would-mint` too).
+- [x] `git diff --numstat "$(git merge-base origin/main HEAD)" HEAD` shows `0 2` for the workflow, `0 2` for the census and `0 1` for each TSV, and lists only the 13 files above plus this branch's plan, spec and learning files.
+- [x] `git diff --name-only "$(git merge-base origin/main HEAD)" HEAD -- '*.tf'` prints nothing.
+- [x] `git grep -niE 'inngest_arm_write|doppler_token_inngest_arm' -- .github` prints nothing.
+- [x] `git grep -n 'arm-token-revisit' -- . ':!knowledge-base/project'` and `git grep -n ARM_TARGET -- tests` print nothing.
+- [x] The scope suite ends with `88 passed, 0 failed (88 cases)`, and its output has "the apply workflow targets the arm token's secret again: A12-arm-token RED".
+- [x] The other suites in the table pass with unchanged floors.
+- [x] After file 8 is committed and `git fetch --tags origin` has run, `bash .github/scripts/mint-inngest-bootstrap-tag.sh --dry-run` prints `result=noop` (it judges the commit, not the working tree, and exits 0 on `would-mint` too).
 
 **Merge conditions (CTO ruling Q1, 2026-12-27).** With all five true this is an ordinary merge. If any one fails, the merge needs the owner's go.
 

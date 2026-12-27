@@ -3,22 +3,22 @@
 Plan: `knowledge-base/project/plans/2026-12-27-chore-inngest-arm-token-last-cleanup-plan.md`. File numbers are the plan's. Export `PU_TIERB=0` for every local suite.
 
 ## 1. Red first
-- [ ] 1.1 File 3: drop `ARM_TARGET`, add the new row, correct the header and the OK message. Suite red, naming `apply-web-platform-infra.yml`.
+- [x] 1.1 File 3: drop `ARM_TARGET`, add the new row, correct the header and the OK message. Suite red, naming `apply-web-platform-infra.yml`.
 
 ## 2. Delete
-- [ ] 2.1 File 1: the two `-target` lines. File 2: the two census entries.
-- [ ] 2.2 Files 12 and 13 with `git rm`; files 4, 5 and 6: the registrations.
-- [ ] 2.3 File 3: `MIN_ASSERTIONS=88` from the measured count, with its changelog line.
+- [x] 2.1 File 1: the two `-target` lines. File 2: the two census entries.
+- [x] 2.2 Files 12 and 13 with `git rm`; files 4, 5 and 6: the registrations.
+- [x] 2.3 File 3: `MIN_ASSERTIONS=88` from the measured count, with its changelog line.
 
 ## 3. Text
-- [ ] 3.1 Files 4 (the #12738 comment), 7 and 8: comments only.
-- [ ] 3.2 Files 9 and 10: runbooks. Keep the phrase "Removal of the arm token".
-- [ ] 3.3 File 11: item 5 of the learning.
+- [x] 3.1 Files 4 (the #12738 comment), 7 and 8: comments only.
+- [x] 3.2 Files 9 and 10: runbooks. Keep the phrase "Removal of the arm token".
+- [x] 3.3 File 11: item 5 of the learning.
 
 ## 4. Check
-- [ ] 4.1 Scope suite 88/0 (2.5 min), census 973/0 (5.3 min), guard-vacuity floor 32/0 (4.5 min): at most three at once.
-- [ ] 4.2 Target parity 622/0 (73 s), preflight 128/118, shard manifest 54, shard totality 63, orphan lint (over 100 s), exec bit, predicate parity, #12738 probe suite, follow-through sweeper 382/0 (in the worktree, not in a clone).
-- [ ] 4.3 After the commit and `git fetch --tags origin`: `mint-inngest-bootstrap-tag.sh --dry-run` prints `result=noop`. The grep criteria of the plan.
+- [x] 4.1 Scope suite 88/0 (2.5 min), census 973/0 (5.3 min), guard-vacuity floor 32/0 (4.5 min): at most three at once.
+- [x] 4.2 Target parity 622/0 (73 s), preflight 128/118, shard manifest 54, shard totality 63, orphan lint (over 100 s), exec bit, predicate parity, #12738 probe suite, follow-through sweeper 382/0 (in the worktree, not in a clone).
+- [x] 4.3 After the commit and `git fetch --tags origin`: `mint-inngest-bootstrap-tag.sh --dry-run` prints `result=noop`. The grep criteria of the plan.
 - [ ] 4.4 CI's required `test` check on the pushed head decides the rest (the affected gate selects every suite, because `test-all.sh` changed).
 
 ## 5. Merge (ordinary, under the five conditions)
