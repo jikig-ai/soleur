@@ -17,3 +17,5 @@ Read at the trial merge `c6ecb6b0a4` (PR #14745 merged with PR #14747). The edit
 **Conditions for the refusal lines.** (1) The entry says that only the Sentry warning is limited (10 minutes, `VEND_REFUSAL_REPORT_TTL_MS`) and that every refusal writes its own line to Better Stack, kept 90 days. (2) It is an item on #13946 to decide before the first flag-on. (3) A later limit that drops, merges or samples the line goes to the CLO first, because the line is the record of a refusal and the notice describes it.
 
 **Before the merge.** `b11-v3` may not be edited after PR #14745 merges; a later change needs `b11-v4`. The notice version test and the legal lint gates run again on the new head. The attestation is owed on the final head and checks these strings.
+
+**The word "also" in LC-3.** Ruled by CTO agent, 2026-12-27: amended by one word in ADR-325 ("the other replies also hold ..."), because the create reply also carries the approval id and status; the other three edits of ADR-325 are confirmed as written. Ruled by CLO agent, 2026-12-27: accepted in the memo too - the first wording replaced the old list by mistake, and the conclusion stands.
