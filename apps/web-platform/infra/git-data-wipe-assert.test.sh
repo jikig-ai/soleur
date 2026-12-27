@@ -132,7 +132,7 @@ flag() { [ -e "$W/$1" ]; }
 # EXACTLY as the host script passed it. The suite asserts the operand/flag contract over this record.
 rec() { { printf '%s' "$n"; local a; for a in "$@"; do printf '\t%s' "$a"; done; printf '\n'; } >> "$ST/argv"; }
 case "$n" in
-  blockdev|cryptsetup|dd|dumpe2fs|findmnt|find|losetup|mount|umount|dmsetup|sleep|udevadm|realpath|stat|mktemp|truncate) rec "$@" ;;
+  blockdev|cryptsetup|dd|gnudd|dumpe2fs|findmnt|find|losetup|mount|umount|dmsetup|sleep|udevadm|realpath|stat|mktemp|truncate) rec "$@" ;;
 esac
 # tree_read — a content-reader command handed an operand UNDER the mounted tree ($W/shm/<tmp>/mnt/<something>, or the mount root
 # $W/shm/<tmp>/mnt itself; an `if=` prefix is looked through) is a READ of the world's tree and is recorded in state/reads. Scoped
@@ -142,7 +142,7 @@ esac
 # nl ...) or a relative operand after a cd is invisible to it, and so is any operand that is not under the tree (a /dev/mapper node,
 # the raw device): the static layer (hk_outside_closed with its touch list, hk_no_file_redirect) is the backstop for those.
 case "$n" in
-  tail|sed|grep|cut|awk|wc|dd|python3|perl|diff|cmp|sort|paste|uniq)
+  tail|sed|grep|cut|awk|wc|dd|gnudd|python3|perl|diff|cmp|sort|paste|uniq)
     for _a in "$@"; do
       case "${_a#if=}" in "$W"/shm/*/mnt|"$W"/shm/*/mnt/*) printf '%s\t%s\n' "$n" "$*" >> "$ST/reads"; break ;; esac
     done ;;
@@ -321,7 +321,8 @@ case "$n" in
     case "$*" in *"-printf %y"*) if flag fail_find_listing; then exit 3; fi ;; esac
     case "$*" in *"-name .cutover-freeze"*) if flag fail_find_freeze; then exit 1; fi ;; esac
     exec find "$@" ;;
-  dd) flag fail_dd && exit 1; exit 0 ;;
+  dd) flag fail_dd && exit 1; flag fail_dd_only && exit 1; exit 0 ;;
+  gnudd) flag fail_dd && exit 1; flag fail_gnudd && exit 1; exit 0 ;;
   dumpe2fs)
     if [ "$last" = "/dev/mapper/git-data-pt-snap" ]; then cat "$W/sb_snap"; else flag fail_dumpe2fs && exit 1; cat "$W/sb_origin"; fi
     exit 0 ;;
@@ -377,11 +378,34 @@ echo "shim: no arm for $n" >&2
 exit 99
 SHIM
 chmod +x "$SH/_shim" || instrument "chmod shim failed"
-for _n in awk cat date sleep udevadm stat realpath findmnt cryptsetup blockdev ls find dd dumpe2fs losetup dmsetup mount umount mktemp truncate \
+for _n in awk cat date sleep udevadm stat realpath findmnt cryptsetup blockdev ls find dd gnudd dumpe2fs losetup dmsetup mount umount mktemp truncate \
   head wc sha256sum sha1sum sha512sum md5sum b2sum cksum xxd od hexdump strings base64 tac nl \
   tail sed grep cut python3 perl diff cmp sort paste uniq; do
   ln -s _shim "$SH/$_n" || instrument "ln shim $_n failed"
 done
+# Parallel shim + system-bin views omitting gnudd so gnudd-absent fallback tests work identically
+# on Ubuntu 24.04 (no host gnudd) and Ubuntu 26.04 (host /usr/bin/gnudd present) (#14762).
+SH_NOGNUDD="$T/shim-nognudd"; assert_fixture_dir "$SH_NOGNUDD"; mkdir -p "$SH_NOGNUDD" || instrument "mkdir shim-nognudd failed"
+ln -s "$SH/_shim" "$SH_NOGNUDD/_shim" || instrument "ln _shim nognudd failed"
+for _p in "$SH"/*; do
+  _b="${_p##*/}"
+  [ "$_b" = _shim ] || [ "$_b" = gnudd ] && continue
+  ln -s _shim "$SH_NOGNUDD/$_b" || instrument "ln shim-nognudd $_b failed"
+done
+NOGNUDD_SYSBIN="$T/nognudd-sysbin"; assert_fixture_dir "$NOGNUDD_SYSBIN"; mkdir -p "$NOGNUDD_SYSBIN" || instrument "mkdir nognudd-sysbin failed"
+python3 -I - "$NOGNUDD_SYSBIN" <<'PY' || instrument "populate nognudd-sysbin failed"
+import os, sys
+dst = sys.argv[1]
+seen = set()
+for d in ("/usr/bin", "/bin"):
+    if not os.path.isdir(d):
+        continue
+    for name in os.listdir(d):
+        if name == "gnudd" or name in seen:
+            continue
+        seen.add(name)
+        os.symlink(os.path.join(d, name), os.path.join(dst, name))
+PY
 
 # world <name> — a fresh simulated host in the CLEAN state. Sets W.
 world() {
@@ -428,13 +452,15 @@ RC=0
 run_script() {
   local phase="$1"; shift
   local -a extra=()
+  local run_path="$SH:/usr/bin:/bin"
   if [ "$phase" = pre ]; then extra=("WIPE_ROW_DT=$ROWDT" "WIPE_LISTING=run"); fi
+  if [ -e "$W/no_gnudd" ]; then run_path="$SH_NOGNUDD:$NOGNUDD_SYSBIN"; fi
   assert_fixture_dir "$W"
   rm -f "$W/out" "$W/err"
   RC=0
   # bounded: a content read of a FIFO named pre-receive (world a149) blocks forever, and a hung run must read as RED (rc 124), not stall the suite
   # (WA_TEST_RUN_TIMEOUT is 30 s; only the harness row H6 lowers it, to prove the bound itself)
-  timeout -k 5 "${WA_TEST_RUN_TIMEOUT:-30}" env -i PATH="$SH:/usr/bin:/bin" WORLD="$W" \
+  timeout -k 5 "${WA_TEST_RUN_TIMEOUT:-30}" env -i PATH="$run_path" WORLD="$W" \
     WIPE_PHASE="$phase" WIPE_TYPED_ID="$ID_T" WIPE_LUKS_ID="$ID_L" WIPE_SERVER_ID="$ID_S" \
     WIPE_OLD_ROOT="$W/root" WIPE_LUKS_MAPPER=/dev/mapper/git-data WIPE_STORE_VERIFIED="$W/marker" \
     "${extra[@]}" "$@" \
@@ -556,7 +582,7 @@ called() { grep -c "^$1 " "$W/state/calls" 2>/dev/null || true; }
 # node (the COW is a file), and the snapshot table is `... N 8` (non-persistent, so nothing is ever written back).
 argv_safe() {
   awk -F'\t' '
-    $1 == "dd"       { for (i = 2; i <= NF; i++) if ($i ~ /^of=/ && $i != "of=/dev/null") bad = 1 }
+    $1 == "dd" || $1 == "gnudd" { for (i = 2; i <= NF; i++) if ($i ~ /^of=/ && $i != "of=/dev/null") bad = 1 }
     $1 == "mount"    { ok = 0; for (i = 2; i < NF; i++) if ($i == "-o" && $(i + 1) ~ /^ro(,|$)/) ok = 1; if (!ok) bad = 1 }
     $1 == "truncate" { if ($NF ~ /^\/dev\//) bad = 1 }
     $1 == "losetup"  { if ($2 != "-d" && $NF ~ /^\/dev\//) bad = 1 }
@@ -669,8 +695,19 @@ stat|-L|-c|%t:%T|--|/dev/sdb
 stat|-L|-c|%t:%T|--|/dev/sdc
 EXP_EOF
 )"
-# post_detach / finish (the by-id link already gone)
+# post_detach / finish (the by-id link already gone; prefers gnudd on Ubuntu 26.04, #14762)
 EXP_POST="$(cat <<'EXP_EOF'
+gnudd|if=/dev/mapper/git-data|of=/dev/null|bs=4096|count=1|iflag=direct
+findmnt|-n|-o|SOURCE|--mountpoint|@W@/root
+findmnt|-n|-o|SOURCE|--mountpoint|@W@/root
+findmnt|-n|-o|UUID|--mountpoint|@W@/root
+findmnt|-n|-o|UUID|--mountpoint|@W@/root
+find|-H|@W@/root|-mindepth|1|-maxdepth|1|-name|.cutover-freeze|-print
+find|-H|@W@/root|-mindepth|1|-maxdepth|1|-name|.cutover-freeze|-print
+EXP_EOF
+)"
+
+EXP_POST_DD="$(cat <<'EXP_EOF'
 dd|if=/dev/mapper/git-data|of=/dev/null|bs=4096|count=1|iflag=direct
 findmnt|-n|-o|SOURCE|--mountpoint|@W@/root
 findmnt|-n|-o|SOURCE|--mountpoint|@W@/root
@@ -681,9 +718,10 @@ find|-H|@W@/root|-mindepth|1|-maxdepth|1|-name|.cutover-freeze|-print
 EXP_EOF
 )"
 
-caught_contract_pre()  { contract_eq "$W" "$EXP_PRE"; }
-caught_contract_skip() { contract_eq "$W" "$EXP_SKIP"; }
-caught_contract_post() { contract_eq "$W" "$EXP_POST"; }
+caught_contract_pre()     { contract_eq "$W" "$EXP_PRE"; }
+caught_contract_skip()    { contract_eq "$W" "$EXP_SKIP"; }
+caught_contract_post()    { contract_eq "$W" "$EXP_POST"; }
+caught_contract_post_dd() { contract_eq "$W" "$EXP_POST_DD"; }
 
 echo "--- TIER A: the host script over a simulated host"
 
@@ -1424,7 +1462,7 @@ world a-post
 touch "$W/byid_gone"
 run_script post_detach
 expect_line "A100 post_detach: link gone, mapper read, store root" '^wipe_assert post_detach ok byid=gone mapper_read=ok store_root=ok$'
-if caught_contract_post; then ok "A100 contract (post_detach): the uncached read is dd if=<mapper> of=/dev/null iflag=direct and nothing else writes or reads a device"
+if caught_contract_post; then ok "A100 contract (post_detach): the uncached read is gnudd/dd if=<mapper> of=/dev/null iflag=direct and nothing else writes or reads a device"
 else no "A100 contract (post_detach): the recorded argv differs from the model: $(argv_norm "$W" | tr '\n' ';' | cut -c1-600)"; fi
 world a-finish
 touch "$W/byid_gone"
@@ -1438,6 +1476,26 @@ world a-postdd
 touch "$W/byid_gone" "$W/fail_dd"
 run_script post_detach
 expect_refuse "A103 the uncached mapper read fails" 41 mapper_read_failed
+world a-postdd-gnudd-ok
+touch "$W/byid_gone" "$W/fail_dd_only"
+run_script post_detach
+expect_line "A103b (#14762) when gnudd is present, gnudd runs instead of failing uutils dd" '^wipe_assert post_detach ok byid=gone mapper_read=ok store_root=ok$'
+world a-postdd-gnudd-fail
+touch "$W/byid_gone" "$W/fail_gnudd"
+run_script post_detach
+expect_refuse "A103c (#14762) a failing gnudd read fails closed without falling back to dd" 41 mapper_read_failed
+world a-postdd-nognudd-ok
+touch "$W/byid_gone" "$W/no_gnudd"
+run_script post_detach
+expect_line "A103d (#14762) when gnudd is absent (Ubuntu 24.04), falls back to dd" '^wipe_assert post_detach ok byid=gone mapper_read=ok store_root=ok$'
+if caught_contract_post_dd; then ok "A103d contract (gnudd absent): the uncached read invokes dd if=<mapper> of=/dev/null iflag=direct"
+else no "A103d contract (gnudd absent): recorded argv differs: $(argv_norm "$W" | tr '\n' ';' | cut -c1-600)"; fi
+world a-postdd-nognudd-fail
+touch "$W/byid_gone" "$W/no_gnudd" "$W/fail_dd"
+run_script post_detach
+expect_refuse "A103e (#14762) when gnudd is absent and dd fails, fails closed with rc=41" 41 mapper_read_failed
+if contract_has "$W" 'dd|if=/dev/mapper/git-data|of=/dev/null|bs=4096|count=1|iflag=direct' 1; then ok "A103e contract (gnudd absent fail): rc=41 came from dd if=<mapper> of=/dev/null iflag=direct"
+else no "A103e contract (gnudd absent fail): recorded argv differs: $(argv_norm "$W" | tr '\n' ';' | cut -c1-600)"; fi
 world a-postroot
 touch "$W/byid_gone" "$W/fail_ls_root"
 run_script post_detach
@@ -1557,7 +1615,8 @@ set_notmapper() { printf '/dev/sdb\n' > "$W/findmnt_source"; }
 set_holders()  { printf 'dm-0\n' > "$W/files/sys/dev/block/8:16/holders"; }
 set_isbacking() { printf '/dev/sdb\n' > "$W/cs_device"; }
 set_umountfail() { touch "$W/fail_umount"; }
-set_gone()     { touch "$W/byid_gone"; }
+set_gone()         { touch "$W/byid_gone"; }
+set_gone_nognudd() { touch "$W/byid_gone" "$W/no_gnudd"; }
 set_notblock() { printf '/dev/sdb file 8:10\n/dev/sdc block 8:20\n' > "$W/nodes"; }
 caught_rc()   { # <rc> — true when the run is refused with that rc and prints nothing on stdout
   [ "$RC" = "$1" ] && [ ! -s "$W/out" ]
@@ -1695,8 +1754,10 @@ mutant_row m21-freeze-by-test-e '    fz="$(find -H "$OLD_ROOT" -mindepth 1 -maxd
 mutant_row m22-getro-on-mapper '    ro="$(blockdev --getro "$DEV")" || die 16 getro_failed' '    ro="$(blockdev --getro "$MAPPER")" || die 16 getro_failed' set_contract pre caught_contract_pre
 mutant_row m23-isluks-on-mapper '    cryptsetup isLuks -- "$DEV" || rc=$?' '    cryptsetup isLuks -- "$MAPPER" || rc=$?' set_contract pre caught_contract_pre
 mutant_row m24-proc-scan-on-mapper "-lname \"\$DEV\"" "-lname \"\$MAPPER\"" set_contract pre caught_contract_pre
-mutant_row m25-dd-writes-the-device 'dd if="$MAPPER" of=/dev/null bs=4096' 'dd if="$MAPPER" of="$DEV" bs=4096' set_gone post_detach caught_contract_post
+mutant_row m25-dd-writes-the-device '"$dd_bin" if="$MAPPER" of=/dev/null bs=4096' '"$dd_bin" if="$MAPPER" of="$DEV" bs=4096' set_gone post_detach caught_contract_post
 mutant_row m26-dd-cached-read ' count=1 iflag=direct ||' ' count=1 ||' set_gone post_detach caught_contract_post
+mutant_row m26b-dd-ignores-gnudd '    if command -v gnudd; then dd_bin="gnudd"; fi' '    :' set_gone post_detach caught_contract_post
+mutant_row m26c-dd-fallback-broken '    local dd_bin="dd"' '    local dd_bin="gnudd"' set_gone_nognudd post_detach caught_contract_post_dd
 mutant_row m27-mount-read-write 'mount -o ro,errors=remount-ro,nosuid,nodev,noexec' 'mount -o rw,errors=remount-ro,nosuid,nodev,noexec' set_contract pre caught_contract_pre
 mutant_row m28-snapshot-persistent 'snapshot $DEV $WA_LOOP N 8' 'snapshot $DEV $WA_LOOP P 8' set_contract pre caught_contract_pre
 mutant_row m29-snapshot-origin-cow-swapped 'snapshot $DEV $WA_LOOP N 8' 'snapshot $WA_LOOP $DEV N 8' set_contract pre caught_contract_pre
@@ -1760,7 +1821,7 @@ hk_budget_first() { hk_block "$1" | awk '/^      budget$/ { b = NR } /timeout 30
 # that already ran, not a path). A new line that touches any of the names above comes back here. The /mnt term is load-bearing (the
 # mount root and every path under it); do not narrow this. The recorder sees only a TREE operand, so a read of the raw volume by
 # another name is seen by this list alone.
-HK_TOUCH_RE='WA_HK|pre-receive|hooks|HK_|WA_MNT|/mnt|WA_DIR|WA_SNAP|WA_LOOP|/dev/mapper|BYID|MAPPER|(^|[^A-Za-z0-9_])(tgt|cowdir|mntdir|DEV|src|got|want|dm|dmn|lf|lk|lo)([^A-Za-z0-9_]|$)'
+HK_TOUCH_RE='WA_HK|pre-receive|hooks|HK_|WA_MNT|/mnt|WA_DIR|WA_SNAP|WA_LOOP|/dev/mapper|BYID|MAPPER|(^|[^A-Za-z0-9_])(tgt|cowdir|mntdir|DEV|src|got|want|dm|dmn|lf|lk|lo|dd_bin)([^A-Za-z0-9_]|$)'
 HK_OUT_ALLOWED="$T/hk-out-allowed.lines"
 cat > "$HK_OUT_ALLOWED" <<'HKEOF'
   readonly WA_SNAP=git-data-pt-snap
@@ -1851,7 +1912,9 @@ cat > "$HK_OUT_ALLOWED" <<'HKEOF'
     local sb jb bs cow_bytes eh sz deps src got want ssb dm e0 e1 rn ln lk names_after hold_after w_after ro_after
     mm="$(devnum_hex "$BYID")" || die 20 device_vanished
     st="$(cryptsetup status "$MAPPER_NAME")" || die 16 cryptsetup_status
-    timeout 30 dd if="$MAPPER" of=/dev/null bs=4096 count=1 iflag=direct || die 41 mapper_read_failed
+    if command -v gnudd; then dd_bin="gnudd"; fi
+    local dd_bin="dd"
+    timeout 30 "$dd_bin" if="$MAPPER" of=/dev/null bs=4096 count=1 iflag=direct || die 41 mapper_read_failed
   BYID="/dev/disk/by-id/scsi-0HC_Volume_$TYPED"
   [[ "$OLD_ROOT" =~ ^/[A-Za-z0-9/_.-]+$ && "$MARKER" =~ ^/[A-Za-z0-9/_.-]+$ && "$MAPPER" =~ ^/dev/[A-Za-z0-9/_.-]+$ ]] || die 16 arg_paths
   local BYID_LUKS="/dev/disk/by-id/scsi-0HC_Volume_$LUKSID"
@@ -2151,6 +2214,7 @@ hk_insert_after m-hk-rd-lk-od-static '    lk="/dev/loop${e#*:}"' '    od -c "$lk
 hk_insert_after m-hk-rd-byid-strings-static '  BYID="/dev/disk/by-id/scsi-0HC_Volume_$TYPED"' '  strings "$BYID"'
 hk_insert_after m-hk-rd-byidluks-strings-static '  local BYID_LUKS="/dev/disk/by-id/scsi-0HC_Volume_$LUKSID"' '  strings "$BYID_LUKS"'
 hk_insert_after m-hk-rd-mapper-name-strings-static '  local MAPPER_NAME="${MAPPER##*/}"' '  strings "$MAPPER"'
+hk_insert_after m-hk-rd-ddbin-static '    local dd_bin="dd"' '    dd_bin="cat"'
 # 14. ORDER: the budget call moved from before the finds to after them (still one budget line, still the same set of lines)
 hk_mutant m-hk-budget-after-finds set_hk_pronly caught_budget_first '      budget
       ht=' '      ht=' \
@@ -2896,7 +2960,8 @@ if [ "$HK_GROUP_LINES_CHECKED" -ne "$EXPECTED_HK_GROUP_LINES" ]; then
   exit 1
 fi
 # 160 = 129 + 31 hooks-shape runs (the 22 rc=34 rows above + the 9 rc=33 rows A160-A166): re-measured unprivileged, loopback skipped, 2026-10-19 (unchanged by the second and third fix rounds)
-EXPECTED_INVARIANT_RUNS=160
+# 160 -> 164 (#14762): +4 post_detach runs (A103b gnudd-ok, A103c gnudd-fail, A103d nognudd-ok, A103e nognudd-fail).
+EXPECTED_INVARIANT_RUNS=164
 if [ "$INVARIANT_RUNS" -lt "$EXPECTED_INVARIANT_RUNS" ]; then
   printf '[FATAL] anti-vacuity floor: only %s host-script runs were checked for the output invariants, floor is %s\n' "$INVARIANT_RUNS" "$EXPECTED_INVARIANT_RUNS" >&2
   exit 1
@@ -2911,7 +2976,8 @@ fi
 # touch-list rows (dm, dmn, src, got, want, lf, lk, BYID, BYID_LUKS, MAPPER), 6 for the three emit rows (`>&03`, `say${IFS}"x"`, `say;`) and
 # 5 net in H6 (two allowed `<&3` forms and three flagged `&&<` forms)).
 # Equal to the executed count of that run, so the merge gate relies on the CI run in which tier C executes and lifts `executed`.
-MIN_ASSERTIONS=1381
+# 1381 -> 1407 (#14762): +26 = A103b (gnudd-ok, 5 invariant assertions), A103c (gnudd-fail, 5), A103d (nognudd-ok + contract, 6), A103e (nognudd-fail + contract, 6), m26b + m26c (2), and m-hk-rd-ddbin-static control + mutant (2).
+MIN_ASSERTIONS=1407
 if [ "$executed" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] anti-vacuity floor: only %s assertions ran, floor is %s — rows were deleted, skipped, or the suite exited early\n' "$executed" "$MIN_ASSERTIONS" >&2
   exit 1

@@ -166,8 +166,8 @@ _unit_state() {
 }
 
 run_checks() {
-  local mrc=0 line="" src="" opts="" rc=0 v st u bad_units=0 rd=0
-  # sshd answers: a banner read, NOT a unit-state check. Ubuntu 24.04 is socket-activated, so
+  local mrc=0 line="" src="" opts="" rc=0 v st u bad_units=0 rd=0 dd_bin=""
+  # sshd answers: a banner read, NOT a unit-state check. Ubuntu 24.04/26.04 are socket-activated, so
   # ssh.service can be inactive on a healthy idle host and a unit check would false-fail.
   _banner || miss ssh_no_banner
 
@@ -193,8 +193,14 @@ run_checks() {
       # no longer lists; it is usually served from cache, so it proves little about the device.
       # One uncached block of the mapper is the real device read: a detached or erroring volume
       # behind a still-present mount fails there while statfs still answers.
+      # Ubuntu 26.04 ships uutils dd 0.10.0 as /usr/bin/dd, whose O_DIRECT read buffer is not
+      # 512-byte aligned and fails with EINVAL on dm-crypt (dma_alignment 511, #14762). Prefer
+      # gnudd (gnu-coreutils 9.7 on Ubuntu 26.04, page-aligned buffer); fall back to dd on hosts
+      # without gnudd (Ubuntu 24.04, where dd is GNU coreutils).
       _i find "$STORE_ROOT" -maxdepth 1 -mindepth 1 -print -quit >/dev/null 2>&1 || rd=1
-      _i dd if="$STORE_MAPPER" of=/dev/null bs=4096 count=1 iflag=direct >/dev/null 2>&1 || rd=1
+      dd_bin="dd"
+      if command -v gnudd >/dev/null 2>&1; then dd_bin="gnudd"; fi
+      _i "$dd_bin" if="$STORE_MAPPER" of=/dev/null bs=4096 count=1 iflag=direct >/dev/null 2>&1 || rd=1
       [ "$rd" -eq 0 ] || miss store_unreadable
       if v="$(_pct pcent "$STORE_ROOT")"; then
         [ "$v" -ge "$DISK_PCT_LIMIT" ] && miss disk_full

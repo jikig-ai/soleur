@@ -5,7 +5,7 @@
 
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   GIT_DATA_ERASURE_TOMBSTONE_DIRNAME,
@@ -13,6 +13,8 @@ import {
   GIT_DATA_MARKER_KINDS,
   workspaceErasureTombstoneName,
 } from "../server/git-data-markers";
+import { DSAR_EXPORT_TEMP_PREFIX } from "../server/dsar-workspace-source";
+import { approvedPushRoot } from "../server/git-hardened-env";
 import { WORKTREE_ROOT_DEFAULT } from "../server/worktree-root-default";
 
 const CI_DEPLOY = readFileSync(join(__dirname, "..", "infra", "ci-deploy.sh"), "utf8");
@@ -49,6 +51,11 @@ function literalDrift(src: string): string[] {
   const kinds = [...s.matchAll(/-name "([a-z-]+)-\*"/g)].map((m) => m[1]);
   want("marker kind the reap retains on", kinds.length === 1 && (GIT_DATA_MARKER_KINDS as readonly string[]).includes(kinds[0]!) ? kinds[0] : kinds.join(","), "backup-pending");
 
+  // Both retaining arms delete the export temp dirs and the private copies of approved pushes (#14597), whatever else they keep.
+  const alwaysDeleted = [...s.matchAll(/case "\$n" in (\.[^)]+)\)/g)].map((m) => m[1]);
+  const always = `${DSAR_EXPORT_TEMP_PREFIX}*|${basename(approvedPushRoot())}`;
+  want("names deleted in both retaining arms", alwaysDeleted.join(" "), `${always} ${always}`);
+
   // Every dot name the reap special-cases inside a generation is one of the two TS directory names.
   const dotNames = new Set([...s.matchAll(/"\$n" !?= (\.[a-z-]+)/g)].map((m) => m[1]));
   want(
@@ -75,6 +82,7 @@ describe("ci-deploy.sh reap literals match the TS marker constants (#13975)", ()
     ["the marker dir", ".soleur-markers", ".soleur-markerz"],
     ["the tombstone dir", ".erased", ".erazed"],
     ["the marker kind", '"backup-pending-*"', '"backup-needed-*"'],
+    ["the parent of the approved-push copies", "|.soleur-push)", "|.soleur-pusj)"],
     ["the <gen>/worktrees subdir", 'wt="$d/worktrees"', 'wt="$d/worktreez"'],
     ["the app mount target", ":/var/lib/soleur/worktrees", ":/var/lib/soleur/worktreez"],
   ])("goes red when %s is renamed in ci-deploy.sh only", (_what, from, to) => {

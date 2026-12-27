@@ -73,6 +73,7 @@ import {
   clearActiveTurnConversation,
   hasLiveAgentLoop,
 } from "./agent-session-registry";
+import { endApprovedPushRuns } from "./approved-push-runs";
 import {
   streamReplayBuffer,
   isBufferedFrame,
@@ -2984,6 +2985,8 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
       // means the turn already finished, which the client tolerates
       // by ignoring the late `stopping`-state timeout.
       abortSession(userId, msg.conversationId, "user_requested_stop");
+      // #14597: an approved push that is still preparing stops too; one that has started is never cut off.
+      endApprovedPushRuns({ userId, conversationId: msg.conversationId }, { endedBy: "stop" });
       // feat-stream-since-disconnect (#5273) — user-initiated Stop: the user
       // is connected and sees the stop live, so drop replay frames (counter
       // preserved). A trailing `session_ended:user_aborted` re-stamps a tiny

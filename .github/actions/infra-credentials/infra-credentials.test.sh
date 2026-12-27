@@ -3034,7 +3034,7 @@ static_mutant S4.paths "$SMOKE_WF" $'      - ".github/actions/infra-credentials/
 static_mutant S4.paths-mint "$SMOKE_WF" $'      - ".github/actions/mint-infra-app-token/**"\n' '' 1 p_s4
 static_mutant S4.plant-comment "$SMOKE_WF" $'            printf \'BASH_ENV=%s\\n\' "$canary"\n' $'            # printf \'BASH_ENV=%s\\n\' "$canary"\n' 1 p_s4
 static_mutant S4.control-exit "$SMOKE_WF" 'exit "$bad"' 'exit 0' 1 p_s4
-static_mutant S4.runner-labels "$SMOKE_WF" 'os: [ubuntu-24.04, ubuntu-latest]' 'os: [ubuntu-24.04]' 1 p_s4
+static_mutant S4.runner-labels "$SMOKE_WF" 'os: [ubuntu-24.04, ubuntu-26.04, ubuntu-latest]' 'os: [ubuntu-24.04, ubuntu-latest]' 1 p_s4
 _s="$(p_l1 "$ACTION_YML")"
 [[ "$_s" == OK ]] && pass "L1: the load body first clears TMOUT and LANGUAGE and pins LC_ALL=C" || fail_id L1 "L1: $_s"
 static_mutant L1.lc-all "$ACTION_YML" $'        export LC_ALL=C\n' '' 1 p_l1
