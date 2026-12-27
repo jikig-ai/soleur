@@ -65,6 +65,7 @@ Approach A delivers real single-user-incident safety parity with zero duplicatio
 ## Open Questions
 
 ### Slice 0 Live Measurement Questions (Resolved Empirically Before Slice 2 Binding)
+
 1. **Child-shell env propagation:** Does DSH's sandboxed shell preserve plugin-injected env vars (`SOLEUR_DSH_RUNTIME=1`, `CLAUDE_PLUGIN_ROOT`) or strip them?
 2. **Wire tool names & `workdir` field:** What exact tool names and working-directory payload fields arrive on Cordis `tool/call` pre-waterfalls (and do any require 3-way updates in `hook-tool-kind.sh` + `security_reminder_hook.py`)?
 3. **`agent_preset` visibility on `tool/call`:** Does `tool/call` expose an unforgeable `agent_preset` identity needed by `review-seat-guard.sh`?
@@ -74,6 +75,7 @@ Approach A delivers real single-user-incident safety parity with zero duplicatio
 7. **`/plan` UI vs `skill("plan")` model tool call:** Confirm model-invoked `skill("plan")` does not collide with built-in `/plan` and that higher-rank DSH entry overlays cleanly shadow `skills/{go,sync,help}/SKILL.md`.
 
 ### Parked / Deferred Branches
+
 - **`@soleur/dsh` npm publication & DSH plugin-market index entry (deferred — Ref #14822):** Tracked as a follow-up issue; re-evaluate when `deepseek-ai/deepseek-harness` exits breaking developer preview.
 - **External developer-channel announcement (deferred, out of scope for build PR):** Draft separate `distribution-content/` item (Discord/GitHub/X/HN — never Segment B blog) only after upstream stabilizes and a pinned release passes live smoke.
 - **Hosted Concierge / `apps/web-platform/` DSH runtime (out of scope):** Explicitly excluded by operator scope and CLO PRC/unaudited-preview posture.

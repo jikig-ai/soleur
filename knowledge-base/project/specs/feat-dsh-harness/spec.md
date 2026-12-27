@@ -43,6 +43,7 @@ This spec defines a local-only **Developer Preview** DSH adapter at OpenCode/Cod
 ### FR1: Live Measurement Gate (Slice 0 — AP-021)
 
 Before binding any Cordis hook, tool translation, or runtime env marker, execute a live probe against a pinned `deepseek-ai/deepseek-harness` release and commit the verified measurements to `knowledge-base/project/specs/feat-dsh-harness/measurements.md`. Required anchors:
+
 - Child-shell env propagation (`SOLEUR_DSH_RUNTIME`, `CLAUDE_PLUGIN_ROOT`, `DSH_HOME`).
 - Exact wire tool names and working-directory (`cwd`/`workdir`) fields on `tool/call`.
 - `agent_preset` identity availability and non-forgeability on `tool/call`.
