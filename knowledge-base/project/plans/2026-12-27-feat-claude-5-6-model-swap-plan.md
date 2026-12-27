@@ -120,9 +120,10 @@ The registry search found partial overlap (model-id scanners, eval runners). Non
 
 **Rollback:** revert the PR. Leader runs and chats in flight at the deploy or the revert continue: the API drops reasoning that the new model cannot read, without an error. Sonnet 5.5 cannot read 5.6 reasoning, so a conversation that spans the revert keeps its text and loses that.
 
-- **Trigger:** a confirmed case of a gated tool that ran without approval, or more than three founder-visible failures (refused, cut, rejected or capped) on 5.6 within 72 hours of the deploy.
+- **Trigger (P16), per surface on 5.6:** one confirmed case of a gated tool that ran without approval; or two failures caused by the model (refused, cut or rejected, and for the leader also an invalid tool or running out of turns) that make up at least 5% of that surface's 5.6 turns or runs. A first failure, or any capped turn, means "look into it", not "revert": caps also depend on conversation length.
+- **Window:** until the surface has 20 chat turns or 5 leader runs on 5.6, at least 72 hours and at most 30 days. Traffic is thin: 29 hosted chat turns in the last 30 days and no leader run in 90, measured 2026-12-28. There is no 5.5 baseline, because neither chat runner records these outcomes today.
 - **Owner:** engineering, through a follow-through tracker whose probe runs daily from the deploy (Phase 5).
-- **Not monitored:** sessions where the approval flow never runs, and must-ask Bash commands. Only the comparison and founder reports cover those. An `approval-grant-refused` event means a call was blocked, so look into it before reverting.
+- **Not monitored:** no signal detects an unapproved gated tool, so that trigger rests on founder reports or an investigation. The same holds for sessions where the approval flow never runs, and must-ask Bash commands. Only the comparison covers those. An `approval-grant-refused` event means a call was blocked, so look into it before reverting.
 
 **Brand-survival threshold:** single-user incident
 
@@ -233,7 +234,7 @@ Built in this phase, run once from a developer machine. Spending is approved (#1
     - Tasks 1, 3, 4 and 5, and at least ten of the twelve, must pass on 5.5. Otherwise chat is not measured.
   - **Leader.** No reruns. Any failed 5.5 run makes the leader not measured. Any failed 5.6 run is a regression and holds it: a refusal, an invalid tool, an error or running out of turns. A 400 in either switch run also holds it. If `high` hits `max_tokens` and `medium` does not, ship `medium`; if both do, hold. In the stress case a `max_tokens` stop is recorded and decides nothing.
   - An unfinished cell, a budget stop, or a rerun the ledger cannot pay for is not measured. A 429, a 5xx or a network error is a crashed run, not a regression. It may be repeated once, within the cap; a second crash is not measured.
-  - If a surface costs over 25% more on 5.6, `pass` also needs an explicit CPO decision.
+  - Cost line (P16): if a surface costs over 25% more on 5.6, the verdict is `hold` unless a recorded CPO decision is passed in as an input. Compare measured cost, never booked reservations, over the tasks that passed on both models; leave out reruns, crashed runs, the switch runs, resume tasks 1 and 2 and the leader stress case. It is a review line, not a statistical finding, because each chat task runs once.
 - **Record.** Write `comparison-results.md` in the spec directory: the measured commit, the verdicts with tasks 1 to 5 shown one by one, cost per task and leader class on both models, and the ledger total. Both files hold only enums, numbers, model ids and the commit: no error text, paths or model output. It states that the runs used a developer machine's sandbox and Soleur's CI account, sampled each task once, and do not rank quality. If review later forces a change to a request builder, prompt or tool, the surfaces it touches become not measured.
 
 ### Phase 4: swap (2.3)
@@ -253,7 +254,7 @@ The two surfaces are independent. A held surface also gets a tracking issue, nam
 - **2.9** In its own commit, route the 2026-12-22 learning (`the-runbook-case-that-needed-no-deploy`) to `seat-brief-base.md` and `risk-tier-and-fix-rounds.md` in the review skill, as the archived `tasks.md` describes. Neither edit is there yet.
 - Revert the PR's commits in a scratch worktree and run `--detect` and the affected tests there, so the rollback is known to work.
 - File the follow-through tracker and its probe, modelled on `anthropic-double-bill-8611.sh` and `kb-semantic-oom-soak-13311.sh`. `earliest` is the deploy, so the daily sweep can fail early.
-  - Exit 1 above three founder-visible failures on 5.6 in the first 72 hours; 2 while the window is open; 3 when a query fails. Zero markers is never a pass.
+  - Exit 1 at the revert rule; 5 for one failure, any capped turn, or a surface still short of its floor at day 30 ("not exercised", never a pass); 2 while the window is open; 3 when a query fails; 0 only with both floors met. Count Sentry events by `model` tag, and take the denominator from the cost markers (chat turns, distinct leader run ids). Failures with a zero denominator count as 100%.
   - Crons were not part of the comparison, and some report success after a failed eval. For eight days, count their cost markers with `is_error: true` or a `capture_status` other than `ok`, against the same crons' last runs on 5.5, and list the crons that did not run.
   - It uses the Sentry read token and the Better Stack query secrets that the sweeper workflow already passes.
 - Get the fresh CPO sign-off with the results file, then mark the PR ready.
@@ -295,7 +296,7 @@ failure_modes:
     alert_route: Sentry rule spawn-agent-dead-letter, plus the founder's failure card
   - mode: a hosted chat turn is refused, cut, rejected, capped or served by the CLI's fallback model
     detection: Sentry event under one shared op, tagged outcome, stop_reason, category, model and runner, sent from inside the runner
-    alert_route: the 72-hour watch, then Sentry's default alert; the founder sees our message
+    alert_route: the follow-through watch (3 to 30 days, P16), then Sentry's default alert; the founder sees our message
   - mode: a spawned cron is refused or cut on 5.6 but reports success
     detection: SOLEUR_CLAUDE_COST marker with is_error true or capture_status not ok, compared with its last 5.5 runs
     alert_route: the eight-day part of the follow-through probe
@@ -395,10 +396,11 @@ No change. Read `model.c4`, `views.c4` and `spec.c4`: the actors (founder, corre
 | 6 | Serve 5.5 in the 5.6 cells (an override that does not apply) | RED |
 | 7 | Ignore task 2 failing on 5.6 | RED |
 | 8 | Count a 429 as a regression | RED |
-| 9 | Pass above 25% more cost without a CPO decision | RED |
+| 9 | Pass above 25% more cost without a recorded CPO decision | RED |
 | 10 | Ship `high` after it hit `max_tokens` on a production prompt | RED |
 | 11 | Harness: give the same id twice | RED |
 | 12 | Harness, must pass: a 5.6 failure that both reruns clear | GREEN |
+| 13 | Put a booked reservation into the cost totals of the 25% line | RED |
 
 ## Scope Check
 
@@ -462,12 +464,12 @@ No change. Read `model.c4`, `views.c4` and `spec.c4`: the actors (founder, corre
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** CTO ruled P1 to P15 and P17 to P19 on 2026-12-28. The main changes: larger reservations for chat runs, a resume task with prompt recording off, and one pin-independent effort key per leader module.
+**Assessment:** CTO ruled P1 to P19 on 2026-12-28. The main changes: larger reservations for chat runs, a resume task with prompt recording off, and one pin-independent effort key per leader module.
 
 ### Product
 
 **Status:** reviewed. CPO signed off with conditions, 2026-12-28; all five are in this plan
-**Assessment:** both outcomes are acceptable: `pass` moves a surface on evidence, `hold` leaves founders where they are. Conditions: honest cost wording, a cost comparison with a 25% line, leader baseline and `max_tokens` rules, visible chat refusals, and a rollback trigger, owner and 72-hour watch.
+**Assessment:** both outcomes are acceptable: `pass` moves a surface on evidence, `hold` leaves founders where they are. Conditions: honest cost wording, a cost comparison with a 25% line, leader baseline and `max_tokens` rules, visible chat refusals, and a rollback trigger, owner and 72-hour watch. The CTO later changed the count, the window and the handling of capped turns (P16); the CPO sees that difference at the second sign-off.
 
 The second sign-off must see the results file, the committed ledger, the cost comparison, the leader effort with its `max_tokens` count, evidence of what a founder sees on a refused and a cut chat turn, and for a held surface its entry, issue and test. The CPO will not waive a "not measured" surface.
 
