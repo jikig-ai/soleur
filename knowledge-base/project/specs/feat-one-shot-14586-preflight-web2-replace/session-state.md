@@ -55,3 +55,22 @@
 | 12 | P3 | simplicity, quality | this PR | `BR_Q` clauses, helper arguments, a dead log fixture, a redundant pin field | fixed inline |
 | 13 | P3 | quality | this PR | `GD_Q` and `_gd_apply_since` are git-data names | no rename (ruled) |
 | 14 | P3 | structural | this PR | a second host-changing step under another name inside a pinned job is not seen | closed: no such step exists, and the pin's comment names what it does not read |
+
+### Fix round 1 (over 7b0f7a1754..a8d77a7930)
+
+9 of 9 seats returned: 1 P1, 2 P2, the rest P3. No seat found an input that the fix turned from `bad` or `unverified` into `ok`. The P1 and both P2 are one gap: `BR_Q` got a check of the whole answer in the first fix and its two neighbours did not. The class fix is one shared check, `JOBS_WHOLE`, for both job reads, and id and date checks inside `RUNS_ALL_Q`.
+
+| # | Severity | Seats | Origin | Finding | Disposition |
+|---|---|---|---|---|---|
+| 15 | P1 | structural, security (P2) | pre-existing | `GD_Q` counts job rows, so a job listed twice hides a missing one | fixed inline, `JOBS_WHOLE` |
+| 16 | P2 | structural, and as P3 security, simplicity, semgrep, pattern, architecture, test-design | pre-existing | a newest run without a date sorts last, so an older READY run is read | fixed inline, `RUNS_ALL_Q` |
+| 17 | P3 | security | pre-existing | a bastion job without a step list or conclusion reads as "never ran" | fixed inline, `JOBS_WHOLE` |
+| 18 | P3 | quality, pattern | pre-existing | a `success` whose only step is a cancelled set-up reads as "never ran" | fixed inline |
+| 19 | P3 | quality, history, pattern, architecture | this PR | a failed birth is sent to the replace section, and nothing says only a newer READY run clears it | fixed inline (texts, runbook row) |
+| 20 | P3 | test-design, simplicity, semgrep | this PR | list edits that stay green, `fx_jq` hides a failed jq, a label counts five forms for four | fixed inline (rows) |
+| 21 | P3 | structural | this PR | a job that replaces only the bastion's host key is not seen by the pin | fixed inline (pin) |
+| 22 | P3 | semgrep, test-design | this PR | `gd_pin` misses a bare web target followed by a variable or a comment | closed: no workflow has one, and the pin's comment names the limit |
+| 23 | P3 | quality | this PR | a zero step end is reported as "applied after the arm run began" | closed: it is `bad` on purpose, an apply that ran with an unreadable end |
+| 24 | P3 | quality, simplicity | mixed | header wording, the rename comment, an unreachable line | fixed inline |
+| 25 | P3 | pattern | this PR | the plan quotes the first version of `BR_Q` | note added in the plan |
+| 26 | P3 | structural | pre-existing | a direct call to the Hetzner API is not seen | closed: named in the header |

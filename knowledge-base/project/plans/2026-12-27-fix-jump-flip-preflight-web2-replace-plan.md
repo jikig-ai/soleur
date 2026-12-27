@@ -89,6 +89,8 @@ The function keeps its name, so the merge with #14706 stays small. In `it_stalen
 
 **`_live_load`.** A new filter `BR_Q` above it prints "`<job id> <conclusion>`" for each attempt's bastion job whose apply may have run. A job did not run its apply when it was skipped, when that step is `skipped`, when it has no steps and no runner, or when its only step is `Set up job`, `cancelled`.
 
+> **Superseded in review, 2026-12-27:** the filter below is the first version. The merged one also reads the birth job and shares its check of the whole answer with `GD_Q` (`JOBS_WHOLE`); the script is the source.
+
 ```bash
 BR_Q='if length > 0 and all(.[]; (.jobs | type) == "array" and (.total_count | type) == "number")
       and ([.[].jobs[]] | length) >= ([.[].total_count] | max) then .[].jobs[] else error("shape") end
