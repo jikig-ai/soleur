@@ -1175,19 +1175,19 @@ cp -R "$REPO_ROOT/apps/web-platform/infra/iron-proxy-build" "${CHECKED_TREE}/app
 sed -i -E "s|^INDEX_DIGEST=.*|INDEX_DIGEST=${LAYOUT_INDEX}|" "${CHECKED_TREE}/apps/web-platform/infra/iron-proxy-build/${CANDIDATE}.env"
 BUILD_SCRIPT="${CHECKED_TREE}/scripts/iron-proxy-build.sh" \
   build_scan_case checked 0 "IRON_PROXY_SCAN_DONE tag=${CANDIDATE//./\\.} index=${LAYOUT_INDEX} digest=checked ${SCAN_ZERO} go_modules=1 system_packages=1"
-build_scan_case gating 1 "${SCAN_FAIL}gating total=5 critical=2 high=3 .*" grype.json "$(cat "${PLANTED}/scan-split.json")"
+build_scan_case gating 1 "${SCAN_FAIL}gating total=5 critical=2 high=3 medium=0 .*" grype.json "$(cat "${PLANTED}/scan-split.json")"
 build_scan_case deb 1 "${SCAN_FAIL}gating total=1 .* gating_binary=0 gating_userland=1 .*" grype.json "$(cat "${PLANTED}/scan-deb.json")"
 build_scan_case unclassified 1 "${SCAN_FAIL}unclassified_rows total=1 .*" grype.json "$(cat "${PLANTED}/scan-unclassified.json")"
 build_scan_case no-distro 1 "${SCAN_FAIL}refused distro_unknown" grype.json "$(cat "${PLANTED}/scan-distro-missing.json")"
-build_scan_case ignored 1 "${SCAN_FAIL}ignored_findings total=0 .*" grype.json "$(cat "${PLANTED}/scan-ignored.json")"
-build_scan_case alert 1 "${SCAN_FAIL}system_alert total=0 .*" grype.json "$(cat "${PLANTED}/scan-alert.json")"
+build_scan_case ignored 1 "${SCAN_FAIL}ignored_findings ${SCAN_ZERO//=0/=error} go_modules=1 system_packages=1" grype.json "$(cat "${PLANTED}/scan-ignored.json")"
+build_scan_case alert 1 "${SCAN_FAIL}system_alert ${SCAN_ZERO//=0/=error} go_modules=1 system_packages=1" grype.json "$(cat "${PLANTED}/scan-alert.json")"
 build_scan_case fix-state 1 "${SCAN_FAIL}fix_state_unknown total=1 .*" grype.json "$(cat "${PLANTED}/scan-fix-absent.json")"
 build_scan_case scan-error 1 "${SCAN_FAIL}scan_error rc=2" grype.exit 2
 build_scan_case canary-error 1 "${SCAN_FAIL}canary_error rc=1" canary.exit 1
 build_scan_case canary-silent 1 "${SCAN_FAIL}canary_silent: .*" canary.json '{"matches":[]}'
-build_scan_case no-system 1 "${SCAN_FAIL}no_system_packages .*" listing.json \
+build_scan_case no-system 1 "${SCAN_FAIL}no_system_packages ${SCAN_ZERO//=0/=error} go_modules=[0-9]+ system_packages=0" listing.json \
   "{\"components\":[{\"purl\":\"pkg:golang/planted-mod@1\"},{\"purl\":\"pkg:golang/stdlib@${RECIPE_GO}\"}]}"
-build_scan_case no-modules 1 "${SCAN_FAIL}no_go_modules .*" listing.json \
+build_scan_case no-modules 1 "${SCAN_FAIL}no_go_modules.* ${SCAN_ZERO//=0/=error} go_modules=0 system_packages=[0-9]+" listing.json \
   "{\"components\":[{\"purl\":\"pkg:golang/stdlib@${RECIPE_GO}\"},{\"purl\":\"pkg:deb/planted-os/planted-sys@1\"}]}"
 # shellcheck disable=SC2059  # the format is the constant above
 build_scan_case other-go 1 "${SCAN_FAIL}go_version .*" listing.json "$(printf "$DEB_LISTING" 1.0.1)"

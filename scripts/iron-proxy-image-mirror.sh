@@ -59,7 +59,8 @@
 # `::error::IRON_PROXY_MIRROR_FAIL stage=<stage> ...` line on stderr; the verify modes print one per
 # bad copy, and one more when the package is not private.
 # Signature failures carry a `reason=` token: unsigned, identity_mismatch, not_verified, timeout, infra, accepted,
-# unexpected_answer, sig_tag_absent; a tag that could not be read carries reason=absent or reason=infra. Each
+# unexpected_answer, sig_tag_absent; a tag that could not be read carries reason=absent or reason=infra,
+# and a part of the image that could not be read or checked carries reason=incomplete. Each
 # failure names the remedy for its reason); 64 usage;
 # 78 refused to run under xtrace (#7797).
 # Output contract: one `IRON_PROXY_MIRROR target=<ref> digest=<D> children=ok ...` line per verified
@@ -260,7 +261,7 @@ ghcr_visibility() {
 }
 
 # A public package cannot be made private again (GitHub), so a public reading is answered by
-# deleting the package and a CLO ruling (L6 (b)) before any re-run, never by flipping it back. The deletion also
+# deleting the package and a CLO ruling (L6 (b)) before anything is written to GHCR again, never by flipping it back. The deletion also
 # removes the pin's copy, so the runbook has steps before and after it. Any other value is no proof of a public package.
 REMEDY="follow \"The GHCR package reads public\" in knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md: read zot first, then the owner decides on deleting the package, and a CLO ruling under L6 (b) comes before anything is written to GHCR again (ruling R-L8)"
 

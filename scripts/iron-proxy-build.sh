@@ -141,7 +141,11 @@ if [[ "$MODE" == "scan" ]]; then
   [[ "$line" =~ ^read\ ([a-z_,]+|-)((\ [0-9]+){15})$ ]] || fail scan "status=${line:0:60}"
   problems="${BASH_REMATCH[1]}"
   read -r total critical high medium low negligible unknown fix_critical fix_high fix_unknown unclassified gate_binary gate_userland modules system <<<"${BASH_REMATCH[2]}"
-  counts="total=${total} critical=${critical} high=${high} medium=${medium} low=${low} negligible=${negligible} unknown=${unknown} fixable_critical=${fix_critical} fixable_high=${fix_high} fixable_unknown=${fix_unknown} unclassified=${unclassified} gating_binary=${gate_binary} gating_userland=${gate_userland} go_modules=${modules} system_packages=${system}"
+  counts="total=${total} critical=${critical} high=${high} medium=${medium} low=${low} negligible=${negligible} unknown=${unknown} fixable_critical=${fix_critical} fixable_high=${fix_high} fixable_unknown=${fix_unknown} unclassified=${unclassified} gating_binary=${gate_binary} gating_userland=${gate_userland}"
+  # As in the watcher: next to a problem that makes the scan untrusted, a 0 proves nothing and reads error.
+  rest="${problems//gating/}"
+  [[ "${rest//unclassified_rows/}" =~ ^[,-]*$ ]] || counts="${counts//=0/=error}"
+  counts="${counts} go_modules=${modules} system_packages=${system}"
   [[ "$problems" == "-" ]] || fail scan "status=${problems} ${counts}"
   digest=not_checked
   [[ "$index" != "${R[INDEX_DIGEST]}" ]] || digest=checked

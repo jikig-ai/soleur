@@ -31,7 +31,7 @@ import { gitFixtureEnv } from "../../../../plugins/soleur/test/lib/git-fixture-e
 /** Escape every RegExp metacharacter (backslash included) so a fixture value matches only itself. */
 const reEscape = (v: string): string => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Whether a text names Docker Hub, compared word by word. */
-const namesDockerHub = (v: string): boolean => v.split(/[^\w.-]+/).map((w) => w.replace(/^[.-]+/, "")).some((w) => w === "docker.io" || w.endsWith(".docker.io"));
+const namesDockerHub = (v: string): boolean => v.split(/[^\w.]+/).some((w) => w === "docker.io" || w.endsWith(".docker.io"));
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..", "..");
 const SIDECAR = path.join(REPO_ROOT, "apps/web-platform/infra/iron-proxy-image.provenance.md");
 const ENGINE = path.join(REPO_ROOT, "scripts/iron-proxy-image-mirror.sh");
@@ -3572,25 +3572,27 @@ describe("Guard B2 — no credential near a foreign build, no build near the sig
 // packages, the actions of each workflow that builds the image or fetches the binary for a test, and the steps of the
 // release that touch the fetched binary. Stated limit: a `run` line in a reviewed file (`gh release upload`, `base64`, `curl`) is caught by review.
 const PACKAGE_WRITERS = [
-  "build-inngest-bootstrap-image.yml *",
   "build-inngest-bootstrap-image.yml build",
   "build-inngest-config-bundle.yml build-sign-publish",
   "iron-proxy-image-mirror.yml publish-ghcr",
   "iron-proxy-image-mirror.yml sign-ghcr",
   "reusable-release.yml release",
-  "version-bump-and-release.yml *",
   "version-bump-and-release.yml release",
-  "web-platform-release.yml *",
+  "web-platform-release.yml deploy",
+  "web-platform-release.yml migrate",
+  "web-platform-release.yml notify-gated",
   "web-platform-release.yml release",
+  "web-platform-release.yml verify-doppler-secrets",
+  "web-platform-release.yml verify-peer-deploy",
 ];
-// `*` is a grant at the top of the file, which covers every job without a block of its own.
+// A grant at the top of the file counts for every job without a block of its own.
 function packageWriters(files: { path: string; text: string }[]): string[] {
   const writes = (p: unknown) => p === "write-all" || (typeof p === "object" && p !== null && (p as Record<string, string>).packages === "write");
   return files.flatMap((f) => {
     const wf = parseYaml(f.text) as Workflow | null;
     // Without a block at either level a job gets the repository's default token, whose scopes are a setting outside this tree.
-    const may = (p: unknown) => writes(p) || (p === undefined && wf?.permissions === undefined);
-    return [...(writes(wf?.permissions) ? [`${f.path} *`] : []), ...Object.entries(wf?.jobs ?? {}).flatMap(([j, job]) => (may(job.permissions) ? [`${f.path} ${j}`] : []))];
+    const may = (p: unknown) => writes(p) || (p === undefined && (wf?.permissions === undefined || writes(wf.permissions)));
+    return Object.entries(wf?.jobs ?? {}).flatMap(([j, job]) => (may(job.permissions) ? [`${f.path} ${j}`] : []));
   }).sort();
 }
 // In lower case, as GitHub compares them. No upload action is here, and setup-node caches npm only.
@@ -3601,14 +3603,18 @@ const injectorActions = (file: string) => (file === path.basename(WORKFLOW) ? MI
 // The release job reads the published, private image. No step but the fetch, the build and the two failure notices may
 // name the folder or the fetch step, no step may use another action, and the one upload holds only the release-outputs file.
 const RELEASE_ACTIONS = ["./.github/actions/cf-tunnel-registry-bridge", "./.github/actions/notify-ops-email", "actions/checkout", "actions/upload-artifact", "docker/build-push-action", "docker/login-action", "docker/setup-buildx-action", "dopplerhq/cli-action", "sigstore/cosign-installer"];
+// The build puts the binary into the application image, so its tags are read too.
+const RELEASE_TAGS = ["${{ inputs.docker_image }}:v${{ steps.version.outputs.next }}", "${{ inputs.docker_image }}:${{ github.sha }}", "${{ github.ref == 'refs/heads/main' && format('{0}:latest', inputs.docker_image) || '' }}"];
 const RELEASE_FETCH_STEPS = ["Fetch and verify the egress injector binary", "Build and push Docker image", "Email notification (release FAILED)", "Post to Slack (release BLOCKED)"];
 function releaseCopyProblems(text: string): string[] {
   const steps = Object.values((parseYaml(text) as Workflow).jobs).flatMap((j) => j.steps ?? []);
   const named = steps.filter((s) => /egress-injector|iron_proxy_fetch/.test(JSON.stringify(s))).map((s) => s.name ?? "a step without a name");
   const used = steps.flatMap((s) => (s.uses ? [{ name: s.name, action: s.uses.replace(/@.*$/, "").toLowerCase(), path: String(s.with?.path) }] : []));
+  const tags = steps.flatMap((s) => String(s.with?.tags ?? "").split("\n").map((l) => l.trim()).filter((l) => l !== ""));
   const stored = used.filter((u) => u.action === "actions/upload-artifact").map((u) => `${u.name}: ${u.path}`);
   return [
     ...used.filter((u) => !RELEASE_ACTIONS.includes(u.action)).map((u) => `${u.name}: ${u.action} is not a reviewed action`),
+    ...tags.filter((l) => !RELEASE_TAGS.includes(l)).map((l) => `${l}: not a reviewed tag`),
     ...named.filter((n) => !RELEASE_FETCH_STEPS.includes(n)).map((n) => `${n}: names the fetched binary`),
     ...RELEASE_FETCH_STEPS.filter((n) => named.filter((m) => m === n).length !== 1).map((n) => `${n}: not found exactly once`),
     ...stored.filter((s) => s !== "Upload release outputs artifact: ${{ runner.temp }}/release-outputs/release-outputs.json").map((s) => `${s}: stored outside the job`),
@@ -3666,7 +3672,8 @@ describe("Guard B3 — no public copy of the injector, and no other job that can
     ["a new job in a file that already has one", () => withEdit("reusable-release.yml", (w) => void (w.jobs.x = { permissions: { packages: "write" }, steps: [] } as never)), "reusable-release.yml x"],
     ["every scope", () => other({ jobs: { a: { permissions: "write-all" } } }), "other.yml a"],
     ["a job with the repository's default token", () => other({ jobs: { a: { steps: [] } } }), "other.yml a"],
-    ["a grant for a whole file", () => other({ permissions: { packages: "write" }, jobs: { a: {} } }), "other.yml *"],
+    ["a grant for a whole file", () => other({ permissions: { packages: "write" }, jobs: { a: {}, b: { permissions: {} } } }), "other.yml a"],
+    ["a new job that inherits the grant of its file", () => withEdit("web-platform-release.yml", (w) => void (w.jobs.x = { steps: [] } as never)), "web-platform-release.yml x"],
   ] as [string, () => typeof files, string][])("reports %s", (_label, make, who) => {
     expect(packageWriters(make()).filter((w) => !PACKAGE_WRITERS.includes(w))).toEqual([who]);
   });
@@ -3691,13 +3698,21 @@ describe("Guard B3 — no public copy of the injector, and no other job that can
       "x: actions/cache is not a reviewed action", "x: names the fetched binary",
     ]);
     expect(release({ name: "x", uses: "softprops/action-gh-release@x", with: { files: "${{ runner.temp }}/**" } })).toEqual(["x: softprops/action-gh-release is not a reviewed action"]);
+    expect(release({ name: "x", with: { tags: `${RELEASE_TAGS[1]}\nghcr.io/jikig-ai/other:v1` } })).toEqual(["ghcr.io/jikig-ai/other:v1: not a reviewed tag"]);
+    const callers = files.flatMap((f) => [...f.text.matchAll(/^ +docker_image: "(.*)"$/gm)].map((m) => `${f.path} ${m[1]}`));
+    expect(callers).toEqual(["web-platform-release.yml ghcr.io/jikig-ai/soleur-web-platform"]);
     expect(release({ name: RELEASE_FETCH_STEPS[1], run: 'cp -R "$RUNNER_TEMP/egress-injector" .' })).toEqual([`${RELEASE_FETCH_STEPS[1]}: not found exactly once`]);
     expect(release({ name: "x", uses: "actions/upload-artifact@x", with: { path: "${{ runner.temp }}" } })).toEqual(["x: ${{ runner.temp }}: stored outside the job"]);
     expect(release({ name: "x", run: 'cat "$RUNNER_TEMP/egress-injector/iron-proxy" | base64' })).toEqual(["x: names the fetched binary"]);
     expect(releaseCopyProblems("jobs: {}")).toHaveLength(RELEASE_FETCH_STEPS.length);
   });
+  it("the local actions of these jobs run no action but the Doppler CLI", () => {
+    const nested = (action: string) =>
+      (parseYaml(read(path.join(REPO_ROOT, action, "action.yml"))) as { runs: { steps: Step[] } }).runs.steps.flatMap((s) => (s.uses ? [s.uses.replace(/@.*$/, "").toLowerCase()] : []));
+    expect(RELEASE_ACTIONS.filter((a) => a.startsWith("./")).map(nested)).toEqual([["dopplerhq/cli-action"], []]);
+  });
   it("Docker Hub's name is found as a default value and as a mirror host, and not inside another word", () => {
-    for (const v of ["docker.io/x", 'REG="${X:-docker.io}"', "https://registry-1.docker.io/v2/"]) expect(namesDockerHub(v), v).toBe(true);
+    for (const v of ["docker.io/x", 'REG="${X:-docker.io}"', 'REG="${X-docker.io}"', "https://registry-1.docker.io/v2/"]) expect(namesDockerHub(v), v).toBe(true);
     for (const v of ["vnd.docker.image", "mydocker.io", "docker.iox"]) expect(namesDockerHub(v), v).toBe(false);
   });
   it("setup-node's npm cache passes", () => {
@@ -3815,12 +3830,13 @@ describe("Guard B4 — a tag never changes its bytes, and verify means the pin (
   });
 
   // One platform child and one attestation. A call that starts with `broken` fails.
+  const LAYER = `sha256:${"7".repeat(64)}`;
   const readCopy = (answer: string, broken = "none") => {
     const index = JSON.stringify({ mediaType: "application/vnd.oci.image.index.v1+json", manifests: [
       { platform: { os: "linux", architecture: "amd64" }, digest: CAND.digest },
       { platform: { os: "unknown", architecture: "unknown" }, digest: PIN.digest, annotations: { "vnd.docker.reference.type": "attestation-manifest" } },
     ] });
-    const attestation = JSON.stringify({ config: { digest: CAND.digest }, layers: [{ digest: PIN.digest }] });
+    const attestation = JSON.stringify({ config: { digest: CAND.digest }, layers: [{ digest: LAYER }] });
     return bash(`set -euo pipefail\n${failLine}\nretry() { "$@"; }\ntimeout() { shift 3; "$@"; }\n` +
       `crane() {\n  if [[ "$*" == "${broken}"* ]]; then return 1; fi\n  case "$1 $2" in\n    digest*) ${answer} ;;\n    "manifest "*@${PIN.digest}) printf '%s' '${attestation}' ;;\n    manifest*) printf '%s' '${index}' ;;\n  esac\n}\n` +
       `DIGEST=${CAND.digest} VERIFIED=0\n${["INDEX_TYPES", "INCOMPLETE", "ATTESTATION_BLOBS_JQ"].map((v) => new RegExp(`^${v}=.*$`, "m").exec(text)![0]).join("\n")}\n${fn(text, "verify_target")}\nverify_target ghcr.io/jikig-ai/x:v1\n`);
@@ -3840,8 +3856,8 @@ describe("Guard B4 — a tag never changes its bytes, and verify means the pin (
   });
   // The runbook tells a retry from a possible tamper by this word, so each read of a part of the image is driven to it.
   it.each([
-    ["the platform child", "validate", /stage=verify reason=incomplete platform child sha256:\S+ failed crane validate at \S+\. Re-run the failed job once\. If it repeats, treat it as a possible tamper/],
-    ["an attestation blob", "blob", /stage=verify reason=incomplete attestation blob sha256:\S+ .*Re-run the failed job once\. If it repeats/],
+    ["the platform child", `validate --remote ghcr.io/jikig-ai/x@${CAND.digest}`, /stage=verify reason=incomplete platform child sha256:\S+ failed crane validate at \S+\. Re-run the failed job once\. If it repeats, treat it as a possible tamper/],
+    ["the last attestation blob", `blob ghcr.io/jikig-ai/x@${LAYER}`, /stage=verify reason=incomplete attestation blob sha256:\S+ .*Re-run the failed job once\. If it repeats/],
     ["an attestation manifest", `manifest ghcr.io/jikig-ai/x@${PIN.digest}`, /stage=verify reason=incomplete could not read attestation manifest .*Re-run the failed job once\. If it repeats/],
     ["the index", `manifest ghcr.io/jikig-ai/x@${CAND.digest}`, /stage=verify reason=infra could not read the index at .*Re-run the failed job/],
   ] as [string, string, RegExp][])("a copy whose %s cannot be read says what to do", (_label, broken, says) => {

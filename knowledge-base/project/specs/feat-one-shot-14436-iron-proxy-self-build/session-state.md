@@ -110,7 +110,7 @@ Class ledger:
 | build refusals, reviewer team | TD2-3, TD2-4 | five build rows, one assertion |
 
 - class=injector-actions-per-workflow round=2 class-fix=landed run-time-binding=n/a — `MIRROR_ACTIONS` and `MEASURE_ACTIONS` in Guard B3
-- class=untrusted-scan-never-prints-zero round=2 class-fix=landed run-time-binding=yes — the watcher; since the escalated round all eleven counts
+- class=untrusted-scan-never-prints-zero round=2 class-fix=landed run-time-binding=yes — the watcher suite checks all eleven counts for each problem word
 
 Nine edits to the scan, the watcher and the build script were each seen red in a sandbox before the commit.
 
@@ -150,3 +150,26 @@ Fourteen of 14 seats: 0 P1, 2 P2, 32 P3, many of them the same finding from seve
 
 GH-4 is a commit message; it stays. The user-impact seat could not read the flag script (a guard refused it) and finished from an excerpt.
 Its open question is settled by reading the script: `prd off` keeps the mirror at `1` on every failed lookup.
+
+### Second escalated round (`28c8c2ea2b`)
+
+`fix-round-cap: escalate escalations=1 cap=2 source=tally shas=39652a4634 post_cap=0`
+
+Fourteen of 14 seats: 0 P1, 2 P2, 23 P3. One seat's model request hung for two hours; it was stopped and resumed once. The fixes get one
+verification seat: `fix-round-cap: capped escalations=2 cap=2 source=tally shas=57ec940eef,39652a4634 post_cap=0`.
+
+| Finding | Ids | Fix |
+|---|---|---|
+| a lost or unsigned pin read as "not published yet, nothing is lost" (P2) | SEC-8, UI3-1, DI4-2 | that case is for a candidate only, and names the new dispatch |
+| nothing at the restore step says why the package was deleted (P2) | GH-1, L13 | the deletion is recorded on #14436; step 3 asks first, and an unknown reason goes to the copy from zot; the CLO ruling is named in steps 4 and 5 |
+| "no verdict" hid "cannot be read" | D1, AN4-1, DI4-1, PAT-R4-1, SEC-10, GH-2 | order changed; 404 counts only with the owner's token |
+| public and tampered at once; evidence overwritten at zot; a published candidate forgotten | AN4-2, SEC-9, UI3-2 | text |
+| the image was copied before the new package's visibility was read | L14 | two commands, the reading between them |
+| table rows: scan words, `mirror-zot` states, error lines, writers at zot | AN4-3, L15, CQR4-2, PAT-R4-2, PAT-R4-3 | text |
+| the build's scan still printed 0 for unmeasured counts | DI4-3 | `error`, as in the watcher |
+| Guard B3: image tags, local actions, jobs that inherit `packages: write` | ST-1, ST-2, ST-3 | three closed lists |
+| `${X-docker.io}`; broken reads matched by the command word only | TS-10, TD4-1 | rows name the whole call |
+| comments, one ledger line | CQR4-1, GH-3 | corrected |
+
+CI on `28c8c2ea2b`: `guards-ruleset` was red because `main` moved to a newer Claude SDK and the gate compares with `main`. This branch changes no
+version; taking in `main` clears it.
