@@ -809,8 +809,13 @@ async function execViaVsock(params: {
  * on serial console before returning a handle usable for both cold-start and warm-pool execution.
  */
 export async function startKataMicroVm(opts: StartKataMicroVmOptions): Promise<KataMicroVmHandle> {
-  const runDir = path.resolve(opts.runDir);
-  fs.mkdirSync(runDir, { recursive: true, mode: 0o700 });
+  const rawRunDir = path.resolve(opts.runDir);
+  fs.mkdirSync(rawRunDir, { recursive: true, mode: 0o700 });
+  const runDirStat = fs.lstatSync(rawRunDir);
+  if (!runDirStat.isDirectory() || runDirStat.isSymbolicLink()) {
+    throw new Error(`Refusing non-directory or symlinked runDir: ${rawRunDir}`);
+  }
+  const runDir = fs.realpathSync(rawRunDir);
   fs.chmodSync(runDir, 0o700);
 
   const canonicalRootfs = fs.realpathSync(opts.runtimeRootfsImagePath);

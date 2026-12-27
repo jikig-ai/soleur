@@ -549,16 +549,54 @@ export function validateClhArgs(argv: readonly string[]): void {
       `Cloud Hypervisor must specify --cmdline exactly once (got: ${cmdlines.length})`,
     );
   }
-  const cmdTokens = new Set(cmdlines[0].trim().split(/\s+/));
+  const ALLOWED_CMDLINE_TOKENS = new Set<string>([
+    "console=ttyS0",
+    "root=/dev/vda",
+    "ro",
+    "rootfstype=ext4",
+    "init=/sbin/kata-init",
+    "s1b_ws=virtiofs",
+    "s1b_ws=blk",
+    "quiet",
+  ]);
+  const rawCmdTokens = cmdlines[0].trim().split(/\s+/);
+  const cmdTokens = new Set<string>();
+  for (const tok of rawCmdTokens) {
+    if (!ALLOWED_CMDLINE_TOKENS.has(tok) || cmdTokens.has(tok)) {
+      throw new KataPinVerificationError(
+        "CLH_ARGS_REJECTED",
+        `Cloud Hypervisor --cmdline contains disallowed or duplicate token: ${tok}`,
+      );
+    }
+    cmdTokens.add(tok);
+  }
+  const wsModeCount = (cmdTokens.has("s1b_ws=virtiofs") ? 1 : 0) + (cmdTokens.has("s1b_ws=blk") ? 1 : 0);
   if (
     !cmdTokens.has("root=/dev/vda") ||
     !cmdTokens.has("ro") ||
     !cmdTokens.has("init=/sbin/kata-init") ||
-    (!cmdTokens.has("s1b_ws=virtiofs") && !cmdTokens.has("s1b_ws=blk"))
+    wsModeCount !== 1
   ) {
     throw new KataPinVerificationError(
       "CLH_ARGS_REJECTED",
       `Cloud Hypervisor --cmdline missing required hardened boot tokens: ${cmdlines[0]}`,
+    );
+  }
+
+  const cpus = flags.get("--cpus") ?? [];
+  if (cpus.length !== 1) {
+    throw new KataPinVerificationError(
+      "CLH_ARGS_REJECTED",
+      `Cloud Hypervisor must specify --cpus exactly once (got: ${cpus.length})`,
+    );
+  }
+  const cpuKv = parseCommaKv(cpus[0], "--cpus");
+  const bootCpuStr = cpuKv.get("boot") ?? "";
+  const bootCpus = /^\d+$/.test(bootCpuStr) ? Number.parseInt(bootCpuStr, 10) : NaN;
+  if (!Number.isFinite(bootCpus) || bootCpus < 1) {
+    throw new KataPinVerificationError(
+      "CLH_ARGS_REJECTED",
+      `Cloud Hypervisor --cpus requires numeric boot>=1: ${cpus[0]}`,
     );
   }
 
@@ -585,8 +623,8 @@ export function validateClhArgs(argv: readonly string[]): void {
       "Cloud Hypervisor must attach at least one read-only runtime --disk image",
     );
   }
-  let hasReadonlyDisk = false;
-  for (const diskSpec of disks) {
+  for (let idx = 0; idx < disks.length; idx += 1) {
+    const diskSpec = disks[idx];
     const kv = parseCommaKv(diskSpec, "--disk");
     if (kv.has("vhost_user") || kv.has("fd") || kv.has("socket")) {
       throw new KataPinVerificationError(
@@ -608,15 +646,12 @@ export function validateClhArgs(argv: readonly string[]): void {
         `Cloud Hypervisor --disk requires image_type=raw: ${diskSpec}`,
       );
     }
-    if (kv.get("readonly") === "on") {
-      hasReadonlyDisk = true;
+    if (idx === 0 && kv.get("readonly") !== "on") {
+      throw new KataPinVerificationError(
+        "CLH_ARGS_REJECTED",
+        `Cloud Hypervisor primary rootfs --disk (disks[0]) must have readonly=on: ${diskSpec}`,
+      );
     }
-  }
-  if (!hasReadonlyDisk) {
-    throw new KataPinVerificationError(
-      "CLH_ARGS_REJECTED",
-      "Cloud Hypervisor requires at least one readonly=on runtime rootfs --disk",
-    );
   }
 
   const fsEntries = flags.get("--fs") ?? [];

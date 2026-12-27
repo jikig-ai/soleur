@@ -188,6 +188,25 @@ describe("S1b Guard 2 — Kata 4.5.0 SHA-256 Pin, virtiofsd Confinement, & CLH H
     expect(() =>
       validateClhArgs(validClh.map((a) => (a === "tty" ? "file=/data/s1b/out.log" : a))),
     ).toThrow(/--serial must be tty/);
+
+    // --cmdline suffix override (rw / init=/bin/sh)
+    expect(() =>
+      validateClhArgs(validClh.map((a) => (a.includes("init=/sbin/kata-init") ? `${a} rw init=/bin/sh` : a))),
+    ).toThrow(/disallowed or duplicate token/);
+
+    // Duplicate --cpus boot key
+    expect(() =>
+      validateClhArgs(validClh.map((a) => (a === "boot=2" ? "boot=2,boot=64" : a))),
+    ).toThrow(/duplicate key/);
+
+    // Primary rootfs disks[0] writable (readonly=off) even if a second disk is readonly=on
+    expect(() =>
+      validateClhArgs([
+        ...validClh.map((a) => (a.includes("readonly=on") ? a.replace("readonly=on", "readonly=off") : a)),
+        "--disk",
+        "path=/data/s1b/extra.ext4,readonly=on,image_type=raw",
+      ]),
+    ).toThrow(/disks\[0\]/);
   });
 
   it("Mutation Row 4 (RED): rejects symlinks and non-regular files (directories) before hashing", () => {
