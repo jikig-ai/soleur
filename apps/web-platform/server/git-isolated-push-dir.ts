@@ -197,7 +197,7 @@ function kindOf(parent: string, e: Dirent): EntryKind {
  * entry that vanished after it was listed (a concurrent `git gc`) is skipped, never refused as tamper; only the top-level `objects`
  * directory (already proven to exist) keeps ENOENT as `git_dir_not_plain`, and every other errno stays as it is.
  */
-function assertObjectStorePlain(objects: string, cap: number): void {
+export function assertObjectStorePlain(objects: string, cap: number): void {
   let budget = cap;
   const scan = (path: string, visit: (e: Dirent, kind: EntryKind) => void, mayBeGone = false): void => {
     let dir: ReturnType<typeof opendirSync>;
@@ -256,7 +256,7 @@ function assertObjectStorePlain(objects: string, cap: number): void {
  * `shallow_invalid`; an operating-system failure that says nothing about the content (`EACCES`, `EMFILE`, `EIO`) is
  * `setup_failed`; a missing file means the workspace is not shallow.
  */
-function readShallow(gitDir: string): string | undefined {
+export function readShallow(gitDir: string): string | undefined {
   let body: string;
   try {
     body = readSmallRegularFile(join(gitDir, "shallow"), SHALLOW_MAX_BYTES);

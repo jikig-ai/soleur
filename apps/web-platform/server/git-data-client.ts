@@ -52,7 +52,9 @@ import {
   resolveGitDataHostKeyPin,
 } from "@/server/git-data-replication";
 import { assertSafeWorktreeId, resolveWorktreeId } from "@/server/worktree-write-lease";
-import { GIT_DATA_MAX_DIFFERING_REFS, RESCUE_BRANCH_PREFIX } from "@/server/git-data-rescue";
+import { GIT_DATA_MAX_DIFFERING_REFS, isFirstSessionStoreMiss, RESCUE_BRANCH_PREFIX } from "@/server/git-data-rescue";
+import { STORE_WORKTREES_PATTERN } from "@/server/git-data-flush-refs";
+import { parseStoreListing, type StoreListing } from "@/server/worktree-flush-count";
 import { classifyGitDataUnavailable, reportGitDataUnavailable } from "@/server/git-data-availability";
 import { classifyGitDataPinFault } from "@/server/git-data-pin-fault";
 import { gitErrorFacts, gitErrorName } from "@/server/git-error-facts";
@@ -576,4 +578,37 @@ export async function fetchWorkspaceForExport(params: {
     { cwd: destDir, timeout: EXPORT_FETCH_TIMEOUT_MS, signal },
   );
   return { status: "fetched" };
+}
+
+const STORE_LISTING_TIMEOUT_MS = 60_000;
+
+/**
+ * Every ref the store holds for one workspace, read fresh, for the unflushed-work count (ADR-357). It acts for the host and not
+ * for a user, so there is no membership check: names and shas only, nothing is fetched, and the caller logs neither.
+ * `absent` is the store's own answer that it has no such repository. Any other failure is `failed`, after one retry, and is
+ * never an empty listing.
+ */
+export async function listGitDataStore(workspaceId: string): Promise<StoreListing> {
+  if (!isGitDataStoreEnabled()) return { kind: "failed" };
+  const remoteUrl = gitDataRemoteUrl(workspaceId);
+  const transportKey = readGitDataKeyEnv("GIT_TRANSPORT_SSH_PRIVATE_KEY");
+  if (!transportKey) return { kind: "failed" };
+  const hostKeyPin = resolveGitDataHostKeyPin();
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const out = await gitWithPrivateKeyAuth(["ls-remote", remoteUrl, STORE_WORKTREES_PATTERN], transportKey, hostKeyPin, {
+        timeout: STORE_LISTING_TIMEOUT_MS,
+      });
+      return { kind: "listed", refs: parseStoreListing(out.toString("utf8")) };
+    } catch (err) {
+      if (isFirstSessionStoreMiss(err)) return { kind: "absent" };
+      if (attempt === 2) {
+        logger.warn(
+          { op: "worktree-flush-store-listing", reason: classifyGitDataUnavailable(err, "git") ?? gitErrorName(err) },
+          "git-data store listing failed",
+        );
+        return { kind: "failed" };
+      }
+    }
+  }
 }

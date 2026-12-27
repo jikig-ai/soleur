@@ -623,6 +623,9 @@ RUN set -eu; d=/etc/claude-code; f="$d/managed-settings.json"; \
     test "$(ls -A "$d")" = managed-settings.json; \
     grep -q 'bwrap-shim:' /usr/local/bin/bwrap; test -x /usr/local/bin/bwrap; \
     test -x /usr/bin/socat
+# The unflushed-work executor (ADR-357, #12870): ci-deploy.sh runs this bundle in a one-shot container of the serving image. An image
+# whose bundle does not load, or whose git cannot take a snapshot, must not build. Runs as the server's own uid.
+RUN test "$(node dist/server/worktree-flush.cjs self-test)" = WORKTREE_FLUSH_SELF_TEST_OK
 # Both the agent's git and the server's host-side git (server/host-git.ts) read the identity in
 # /usr/local/share/soleur/agent.gitconfig (#9600; host-side git runs with HOME set to a temp dir). This HOME global
 # identity is kept equal to it for any other process in the image (asserted in test/dockerfile-git-version-floor.test.ts).

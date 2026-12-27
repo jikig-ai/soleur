@@ -451,6 +451,11 @@ apps/web-platform/server/kb-sync-held-refresh.ts
 apps/web-platform/server/workspace-tree-erasure-reconciler.ts
 apps/web-platform/server/workspace-tree-orphan-sweep.ts
 
+# 2026-12-27 (#12870, ADR-357) — the unflushed-work executor, a one-shot container with no user in scope that counts every workspace
+# copy on one host. PERMANENT: per workspace it calls the service-role-only owner_gone RPC of migration 195 and counts
+# workspace_members rows (head-only, no row read). It logs no id: 8-hex hash prefixes only.
+apps/web-platform/server/worktree-flush.ts
+
 # 2026-12-15 (#11637 PR-3c, CTO T2/T3) — Credential broker B-1/B-11 admission store reader and production
 # egress-chain channel dependencies. PERMANENT: both call strictly service-role-only SECURITY DEFINER RPCs
 # (`check_credential_broker_b1_admission` in migration 202; `list_live_approvals`, `consume_approval`, and
