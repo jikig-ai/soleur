@@ -20,20 +20,20 @@ There is no spec.md, so `lane` defaults to cross-domain. The plan holds the deta
 
 - [ ] 2.1 [2.4] `postAnthropicMessage` takes `effort` with an optional `format`; set the effort of every caller in the plan's table; make `effort` a required key on the four leader modules.
 - [ ] 2.2 [2.5] Add the two stop reasons and two refusal categories; return `refusalCategory`.
-- [ ] 2.3 [2.5] Parse only on `end_turn` in the digest, cluster call, draft edit and create arm; replace `truncated` with `unusable`; document the new create-arm token in the runbook.
-- [ ] 2.4 [2.5] `scripts/compound-promote.sh`: exit 1 without a `stop_reason`, empty list on any other stop than `end_turn`.
-- [ ] 2.5 [2.5] Report refused, cut and fallback turns from both hosted chat runners; test that the vendor's message reaches the chat.
-- [ ] 2.6 [2.5] Add `stop_reason` as a field of the leader's `persistFailure` event.
-- [ ] 2.7 [2.6] Add the `pin-leader-prompt` step and use it for the request, `allowedTools` and `prompt_version`.
+- [ ] 2.3 [2.5] Parse only on `end_turn` in the digest, cluster call, draft edit and create arm; replace `truncated` with `unusable` and add the `cluster_unusable` marker key; document the new create-arm token in `compound-promote-runbook.md`.
+- [ ] 2.4 [2.5] `scripts/compound-promote.sh`: exit 1 without a `stop_reason`, stop check before the empty-text check, empty list on any other stop than `end_turn`; fix the two mocks.
+- [ ] 2.5 [2.5b] Both hosted chat runners: our copy and no "finished" notice on a refused or cut turn; one tagged Sentry op for refused, cut, rejected, capped and fallback turns; the main model on the cost marker (measure first whether the cost is cumulative).
+- [ ] 2.6 [2.5] Tag `reportSpawnDeadLetter` with stop reason, category and model.
+- [ ] 2.7 [2.6] Add the `pin-leader-prompt` step and use it for the request, `allowedTools` and `prompt_version`; refuse a pinned tool that the live module dropped.
 - [ ] 2.8 [2.6] Extract `buildLeaderTurnRequest`; update the lifecycle and leader-loop tests.
 
 ## Phase 3: comparison
 
 - [ ] 3.1 [2.7] Add the optional `model` argument to `selectChapter`.
-- [ ] 3.2 [2.7] Build `model-compare-lib.ts` (ledger, reservations, rates, verdict) with offline tests; run the Guard 2 and 3 matrices.
+- [ ] 3.2 [2.7] Build `model-compare-lib.ts` (ledger, reservations, rates, verdict) with offline tests; run the Guard 2 and 3 matrices, and Guard 1 row 3.
 - [ ] 3.3 [2.7] Build `model-compare.ts`; add it to the two tests that list SDK scripts.
 - [ ] 3.4 Have phases 1 to 3 code-reviewed and fix what the review finds.
-- [ ] 3.5 Rehearse the whole matrix against the local mock with a dummy key and a scratch ledger.
+- [ ] 3.5 Rehearse the whole matrix against the local mock with a dummy key and a scratch ledger, and show that a write outside the workspace fails.
 - [ ] 3.6 `--init` the ledger and commit it.
 - [ ] 3.7 Paid run, chat arm. Commit the ledger.
 - [ ] 3.8 Paid run, leader arm. Commit the ledger.
@@ -42,7 +42,7 @@ There is no spec.md, so `lane` defaults to cross-domain. The plan holds the deta
 ## Phase 4: swap
 
 - [ ] 4.1 [2.3] If chat is held, add its `HELD` entry first.
-- [ ] 4.2 [2.3] If the leader loop is held, move its constant to `LEADER_SONNET_MODEL` in its own held file.
+- [ ] 4.2 [2.3] If the leader loop is held, move its constant to `LEADER_SONNET_MODEL` in `leader-prompts/leader-model.ts`, and hold that file.
 - [ ] 4.3 [2.3] Run `--fix`, regenerate `models.generated.json`, fix the remaining comments, tests and fixtures, and sweep the "5.5" prose.
 - [ ] 4.4 For each held surface: tracking issue and expiry test.
 
@@ -51,7 +51,7 @@ There is no spec.md, so `lane` defaults to cross-domain. The plan holds the deta
 - [ ] 5.1 [2.8] Amend ADR-053 and ADR-042; update `plugins/soleur/AGENTS.md`, the launch skill and the expense notes.
 - [ ] 5.2 [2.9] Route the 2026-12-22 learning to the two review references, in its own commit.
 - [ ] 5.3 Rehearse the revert in a scratch worktree.
-- [ ] 5.4 File the 72-hour follow-through tracker and its probe.
+- [ ] 5.4 File the follow-through tracker and its probe: 72 hours for chat and leader failures, eight days for crons.
 - [ ] 5.5 Run the affected tests; CI's required `test` check passes on the pushed head.
-- [ ] 5.6 Fresh CPO sign-off on the results.
+- [ ] 5.6 Fresh CPO sign-off on the results, the chat copy, the 25% line and the rollback trigger.
 - [ ] 5.7 PR body: `Closes #14551`, `Closes #9250`, #12589 as related, and the model each surface runs. Then mark ready.
