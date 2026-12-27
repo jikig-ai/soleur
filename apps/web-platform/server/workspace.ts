@@ -41,8 +41,11 @@ import {
   workspaceReapRoots,
   type ReapRootLabel,
 } from "./workspace-resolver";
+import { approvedPushRoot, parseApprovedPushRunName } from "./git-hardened-env";
 import { claudeProjectSlug } from "./agent-outer-wrap";
 import { sessionTranscriptDirs } from "./agent-runner-sandbox-config";
+import { listApprovedPushRoot } from "./approved-push-reaper";
+import { endApprovedPushRuns, waitForApprovedPushRuns } from "./approved-push-runs";
 import { DSAR_EXPORT_TEMP_PREFIX } from "./dsar-workspace-source";
 import { removeWorkspaceGitDataMarkers, writeWorkspaceErasureTombstone } from "./git-data-markers";
 
@@ -384,7 +387,9 @@ export async function deleteWorkspace(workspaceId: string): Promise<void> {
  *     `T/<that slug>.orphaned-<digits>` sibling. Each is a
  *     DIRECT child of `T` whose name contains the id; a symlink there is unlinked, never followed;
  *   - every `<root>/.dsar-export-<id>-<uuid>` export temp dir (CTO B-4: the name exists the moment
- *     `mkdir` succeeds).
+ *     `mkdir` succeeds);
+ *   - every `<worktree root>/.soleur-push/run-<id>-<uuid>`, the private copy of an approved push (#14597). Runs of this
+ *     workspace that have not started are ended first; one that has started is waited for, inside the same deadline.
  * A missing entry counts as success; any failure throws (the caller keeps the request open).
  *
  * `deleteWorkspace` (tree only) is NOT this function on purpose: repo/disconnect calls it for a LIVE
@@ -451,6 +456,8 @@ async function reapWorkspace(id: string, opts: { tenantArtifacts: boolean }): Pr
   // The 8-hex HMAC prefix, never the full HMAC (Art. 30 PA-39 (c): erasure monitoring carries a shortened code).
   const idHash = idHashPrefix(id);
   const deadline = Date.now() + REAP_DEADLINE_MS;
+  // First, so that a push that is still preparing stops reading the tree this reap removes.
+  if (opts.tenantArtifacts) endApprovedPushRuns({ workspaceId: id }, { endedBy: "workspace_erased" });
 
   const failures: ReapFailure[] = [];
   const errors: Error[] = [];
@@ -562,12 +569,12 @@ async function reapWorkspace(id: string, opts: { tenantArtifacts: boolean }): Pr
   };
 
   const removed: typeof units = [];
-  for (const t of units) {
+  const removeUnit = async (t: (typeof units)[number]): Promise<void> => {
     if (Date.now() >= deadline) {
       // Out of budget: record the unit as a timeout instead of starting another child.
       log.warn({ workspaceIdHash: idHash, root: t.label }, "Reap deadline exceeded; skipping remaining targets");
       fail(t.label, "timeout");
-      continue;
+      return;
     }
     try {
       const existed = lstatOrNull(t.path) !== null;
@@ -583,6 +590,33 @@ async function reapWorkspace(id: string, opts: { tenantArtifacts: boolean }): Pr
       }
     } catch (err) {
       fail(t.label, err instanceof RemoveTimeoutError ? "timeout" : "error", err);
+    }
+  };
+  for (const t of units) await removeUnit(t);
+
+  // Last, because a push that has started is waited for: nothing else of the workspace waits with it. No new run can start
+  // here, `beginApprovedPushRun` refuses a workspace that is being reaped.
+  let pushFailureRecorded = 0;
+  if (opts.tenantArtifacts) {
+    try {
+      if (await waitForApprovedPushRuns({ workspaceId: id }, Math.max(0, deadline - Date.now()))) {
+        const root = approvedPushRoot();
+        for (const name of await listApprovedPushRoot(root)) {
+          if (parseApprovedPushRunName(name)?.workspaceId !== id) continue;
+          const unit = { label: "approved-push", root, path: join(root, name) } as const;
+          units.push(unit);
+          await removeUnit(unit);
+        }
+      } else {
+        fail("approved-push", "timeout");
+        pushFailureRecorded = 1;
+      }
+    } catch (err) {
+      // A worktree root that is not usable is already recorded above, by the resolver.
+      if (!worktreeRootFault) {
+        fail("approved-push", "error", err);
+        pushFailureRecorded = 1;
+      }
     }
   }
 
@@ -621,7 +655,7 @@ async function reapWorkspace(id: string, opts: { tenantArtifacts: boolean }): Pr
   }
 
   if (failures.length > 0) {
-    throw new WorkspaceReapError(failures, errors, units.length + resolverFaults + markerFailureRecorded);
+    throw new WorkspaceReapError(failures, errors, units.length + resolverFaults + markerFailureRecorded + pushFailureRecorded);
   }
 }
 

@@ -480,7 +480,7 @@ export async function deleteAccount(
   }
   if (!membersRemain) {
     try {
-      abortAllSessionsForWorkspace(userId);
+      abortAllSessionsForWorkspace(userId, "workspace_erased");
     } catch (err) {
       log.warn({ workspaceIdHashPrefix, err }, "Failed to abort workspace sessions during deletion (non-fatal)");
     }

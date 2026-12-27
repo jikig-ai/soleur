@@ -386,7 +386,7 @@ describe("deleteAccount -> co-member retention and the pre-deletion membership r
     withMembers([{ user_id: UID }]);
     const result = await deleteAccount(UID, "t@example.test");
     expect(result.success).toBe(true);
-    expect(mockAbortWorkspace).toHaveBeenCalledWith(UID);
+    expect(mockAbortWorkspace).toHaveBeenCalledWith(UID, "workspace_erased");
     expect(mockWaitWorkspace).toHaveBeenCalledWith(UID); // the workspace-keyed drain (CTO D1)
     expect(mockAbortUser).toHaveBeenCalledWith(UID);
     expect(mockReap).toHaveBeenCalledWith(UID);
