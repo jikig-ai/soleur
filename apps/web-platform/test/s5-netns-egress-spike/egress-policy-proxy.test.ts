@@ -535,7 +535,7 @@ describe("S5 CIDR policy & canonical host / request-target normalization", () =>
   it("enforces escape-only Unicode separator regexes across every S5 .ts file (cq-regex-unicode-separators-escape-only)", () => {
     for (const file of fs.readdirSync(S5_SPIKE_DIR).filter((f) => f.endsWith(".ts"))) {
       const src = fs.readFileSync(path.join(S5_SPIKE_DIR, file), "utf8");
-      expect(/[\u2028\u2029\u200b\u200c\u200d\ufeff]/.test(src), `literal invisible char in ${file}`).toBe(false);
+      expect(/\u2028|\u2029|\u200b|\u200c|\u200d|\ufeff/.test(src), `literal invisible char in ${file}`).toBe(false);
     }
   });
 
