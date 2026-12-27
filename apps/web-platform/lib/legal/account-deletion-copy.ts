@@ -64,8 +64,8 @@ export const ERASURE_COMPLETE_TOOL_MESSAGE =
   "removal is outstanding.";
 
 /**
- * Day the backup sentence below may first be shown (#14799): publication day + 30 days, the same
- * day as [DATE] in docs/legal. On publication day replace the placeholder with that day as
+ * Day the backup sentence below may first be shown (#14799): publication day + 31 days (30 full
+ * days of notice, DPD 8.2), the same day as [DATE] in docs/legal. On publication day replace the placeholder with that day as
  * `YYYY-MM-DDT00:00:00Z`. Until then `Date.parse` returns NaN and the sentence stays hidden, and
  * `test/legal-doc-consistency.test.ts` fails, so a merge cannot miss it.
  */

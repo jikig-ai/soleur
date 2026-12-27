@@ -504,7 +504,7 @@ We use **Hetzner** ([hetzner.com](https://hetzner.com)) to host the Web Platform
 The Web Platform at `app.soleur.ai` uses **Cloudflare** ([cloudflare.com](https://cloudflare.com)) as a CDN and reverse proxy, extending the existing Cloudflare zone used for `soleur.ai`.
 
 - **Data processed:** IP addresses, request headers, and TLS termination data.
-- **Encrypted backups:** Cloudflare also stores encrypted backup copies of our repository store (Sections 7 and 10).
+- **Encrypted backups:** From the date stated in Section 7, Cloudflare also stores encrypted backup copies of our repository store (Sections 7 and 10).
 - **Purpose:** CDN, DDoS protection, and DNS resolution for the Web Platform.
 - **DPA:** [Cloudflare Customer Data Processing Agreement](https://www.cloudflare.com/cloudflare-customer-dpa/).
 - Cloudflare uses the EU-US Data Privacy Framework (DPF), Standard Contractual Clauses (SCCs), and Global CBPR certification for international data transfers.

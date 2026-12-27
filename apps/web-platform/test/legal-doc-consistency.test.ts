@@ -488,7 +488,8 @@ describe("legal-doc consistency: source ↔ Eleventy mirror", () => {
 
 // #14799: the backup texts are written before their publication day is known. Merging publishes
 // them and starts a 30-day notice period, so these tests FAIL ON PURPOSE until every placeholder is
-// a real day: [PUBLICATION DATE] is the day of the merge, [DATE] is that day + 30 days.
+// a real day: [PUBLICATION DATE] is the day of the merge, [DATE] is that day + 31 days (30 full days
+// of notice, DPD 8.2).
 describe("legal docs: publication-day placeholders (#14799)", () => {
   const PLACEHOLDER = /\[(?:PUBLICATION )?DATE\]/;
   const NOTICE_START = /From (.+?) \(earlier only for Jikigai's own workspaces\), we make a copy/;

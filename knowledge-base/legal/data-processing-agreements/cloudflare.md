@@ -61,6 +61,8 @@ Every Cloudflare resource declared for `PA-42` is pinned by the closed-set HCL g
 
 **This section is separate from the `PA-42` record above.** The `blocked` status in the frontmatter and in sections 1 to 4 covers `PA-42` only. This section fires at the first backup and is void if none runs.
 
+The scope statements in the frontmatter (`scope_note`, `register_activity_refs`) and in the opening paragraph describe sections 1 to 4 only.
+
 - **Role:** Cloudflare, Inc. is a processor for this storage, and a sub-processor where a customer DPA applies.
 - **Data:** encrypted repository content and history. The copies are encrypted before upload and Cloudflare holds no key.
 - **Storage:** a dedicated R2 bucket on the `Soleur` account with jurisdiction `eu`. The jurisdiction fixes the storage location. It is not the transfer safeguard.
