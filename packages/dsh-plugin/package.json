@@ -1,0 +1,27 @@
+{
+  "name": "@soleur/dsh",
+  "version": "0.0.0-dev",
+  "description": "Local Soleur plugin bundle (Developer Preview, compatible with DeepSeek Harness)",
+  "private": true,
+  "type": "module",
+  "license": "BUSL-1.1",
+  "exports": {
+    ".": "../../plugins/soleur/dsh/cordis-host.ts",
+    "./plugin": "../../plugins/soleur/dsh/plugin.ts",
+    "./patch": "../../plugins/soleur/dsh/cordis.patch.yml"
+  },
+  "files": [
+    "README.md",
+    "package.json"
+  ],
+  "engines": {
+    "node": ">=22.18.0",
+    "dsh": "0.3.0-rc.5"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "../../plugins/soleur/dsh/cordis.patch.yml"
+    }
+  }
+}

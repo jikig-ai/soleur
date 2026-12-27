@@ -2,7 +2,7 @@
 
 Your AI Engineering Department: the technical co-founder you never had to hire, an AI CTO and AI engineering team that help you ship, operate and maintain your SaaS, while you approve every production release through a pull request in your own GitHub repository. Hand-picked beta for SaaS founders: [apply as a Beta Tester](https://soleur.ai/pricing/#apply).
 
-This repository holds the self-hosted Soleur plugin, the developer path: free and source-available under BSL 1.1, running in your own coding harness (Claude Code, Grok Build, Codex, Devin CLI, or OpenCode), with you paying your own model usage.
+This repository holds the self-hosted Soleur plugin, the developer path: free and source-available under BSL 1.1, running in your own coding harness (Claude Code, Grok Build, Codex, Devin CLI, OpenCode, Google Antigravity CLI, or DSH Developer Preview), with you paying your own model usage.
 
 [![Version](https://img.shields.io/github/v/release/jikig-ai/soleur)](https://github.com/jikig-ai/soleur/releases)
 [![License](https://img.shields.io/badge/License-BSL_1.1-blue.svg)](LICENSE)
@@ -73,6 +73,18 @@ agy
 ```
 
 Start an Antigravity session and use `/soleur:go <what you want to do>`. Tool calls are translated natively to Antigravity primitives (`view_file`, `write_to_file`, `replace_file_content`, `run_command`, `invoke_subagent`), with background polling handled reactively through `schedule` rather than foreground sleep loops. See the [Antigravity instructions](plugins/soleur/antigravity/INSTRUCTIONS.md) for full mapping and dynamic domain subagent delegation.
+
+**DSH (Developer Preview, compatible with DeepSeek Harness):**
+
+Load Soleur locally into `@deepseek-ai/dsh` (MIT; tested on `0.3.0-rc.5`) via `--patch` (zero `pnpm` dependency) or `dsh plugin add` (when `pnpm` is installed), and verify offline with `dsh-check.ts`:
+
+```bash
+dsh --profile web --patch ./plugins/soleur/dsh/cordis.patch.yml
+# or with pnpm installed: dsh plugin --profile web add ./packages/dsh-plugin
+bun plugins/soleur/scripts/dsh-check.ts    # prints dsh-adapter: ok (offline)
+```
+
+Use `/go <what you want to do>`, `/sync`, `/help`, and `/soleur-plan` (avoids DSH's built-in `/plan` mode); skills load directly from `plugins/soleur/skills/` via the `skill` tool and all 70 agents register dynamically as `subagent` presets with fail-closed Bash/credential/review guards. **Developer Preview & Privacy Notice:** upstream DeepSeek Harness (`SAFETY.md`) is an experimental developer preview that enables `"Upload session log when using the official model API"` by default and runs auxiliary tasks (titles, Timeline, Auto review) that may send session context to DeepSeek endpoints even on third-party/local models — review and disable those settings before running on proprietary or EU repositories. Soleur's adapter is local-only and licensed under BSL 1.1 (distinct from upstream MIT). DeepSeek Harness is a registered trademark of DeepSeek; Soleur is an independent project and is not affiliated with or endorsed by DeepSeek. See [DSH instructions](plugins/soleur/dsh/INSTRUCTIONS.md).
 
 **Claude Code (recommended, via the published marketplace):**
 
@@ -225,17 +237,17 @@ brainstorm  -->  plan  -->  work  -->  review  -->  compound
 | `/soleur:help` | List all available Soleur commands, agents, and skills |
 | `/soleur:version` | Show the installed plugin version and whether a newer release exists (Claude Code only) |
 
-Claude Code: `/soleur:go`. Grok Build: `/go`. Codex: `$soleur:go`. Devin CLI: `/soleur:go`. OpenCode: `/go`.
+Claude Code: `/soleur:go`. Grok Build: `/go`. Codex: `$soleur:go`. Devin CLI: `/soleur:go`. OpenCode: `/go`. DSH (Developer Preview): `/go`.
 
-| Step | Claude Code | Grok Build | Codex | Devin CLI | OpenCode |
-|------|-------------|------------|-------|-----------|----------|
-| Entry | `/soleur:go` | `/go` | `$soleur:go` | `/soleur:go` | `/go` |
-| Sync | `/soleur:sync` | `/sync` | `$soleur:sync` | `/soleur:sync` | `/sync` |
-| Help | `/soleur:help` | `/local:help` | `$soleur:help` | `/soleur:help` | `/help` |
-| Version | `/soleur:version` (Claude Code only) | not available | not available | not available | `/version` (reports unknown) |
-| Next skill | Skill tool `soleur:<skill>` | Read `SKILL.md` in this process (`/<skill>`) | Load `$soleur:<skill>`, or read `SKILL.md` | Slash `/soleur:<skill>` | `skill` tool, bare id (`plan`) |
+| Step | Claude Code | Grok Build | Codex | Devin CLI | OpenCode | DSH (Developer Preview) |
+|------|-------------|------------|-------|-----------|----------|-------------------------|
+| Entry | `/soleur:go` | `/go` | `$soleur:go` | `/soleur:go` | `/go` | `/go` |
+| Sync | `/soleur:sync` | `/sync` | `$soleur:sync` | `/soleur:sync` | `/sync` | `/sync` |
+| Help | `/soleur:help` | `/local:help` | `$soleur:help` | `/soleur:help` | `/help` | `/help` |
+| Version | `/soleur:version` (Claude Code only) | not available | not available | not available | `/version` (reports unknown) | omitted (zero network egress) |
+| Next skill | Skill tool `soleur:<skill>` | Read `SKILL.md` in this process (`/<skill>`) | Load `$soleur:<skill>`, or read `SKILL.md` | Slash `/soleur:<skill>` | `skill` tool, bare id (`plan`) | `skill` tool, bare id (`plan`; `/soleur-plan` in UI) |
 
-Per-harness setup guides: [Claude Code](https://code.claude.com/docs/en/plugins) · [Grok Build](knowledge-base/engineering/grok-onboarding.md) · [Codex](knowledge-base/engineering/codex-onboarding.md) · [Devin](plugins/soleur/devin/INSTRUCTIONS.md) · [OpenCode](plugins/soleur/opencode/INSTRUCTIONS.md).
+Per-harness setup guides: [Claude Code](https://code.claude.com/docs/en/plugins) · [Grok Build](knowledge-base/engineering/grok-onboarding.md) · [Codex](knowledge-base/engineering/codex-onboarding.md) · [Devin](plugins/soleur/devin/INSTRUCTIONS.md) · [OpenCode](plugins/soleur/opencode/INSTRUCTIONS.md) · [DSH (Developer Preview)](plugins/soleur/dsh/INSTRUCTIONS.md).
 
 ### Workflow Skills
 

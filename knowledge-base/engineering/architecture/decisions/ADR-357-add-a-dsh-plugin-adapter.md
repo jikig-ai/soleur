@@ -1,6 +1,6 @@
 ---
 title: "Add a local DSH plugin adapter (compatible with DeepSeek Harness)"
-status: adopting
+status: accepted
 date: 2026-12-27
 related:
   - ADR-151-always-inject-full-agents-rules-at-session-start.md
@@ -22,7 +22,7 @@ related:
 
 ## Status
 
-`adopting` (Slice 0 live measurements committed and Slice 1 core harness/dispositions/C4 landing; flips to `accepted` when Slice 2 runtime Cordis plugin, fail-closed guards, offline verifier, developer docs, and live canary land in `#14816`).
+`accepted` — Slice 0 live measurements (`measurements.md`), Slice 1 core harness registration/C4 views, and Slice 2 Cordis plugin (`dsh/cordis-host.ts` + `dsh/plugin.ts`), strict `tsc --noEmit`, offline verifier (`dsh-check.ts`), 22/22 unit/mutation tests (`dsh-plugin.test.ts`), and live canary (`dsh-live-canary.sh` against `@deepseek-ai/dsh@0.3.0-rc.5`: 70 presets, 121 skills, fail-closed `rm -rf /` + review-seat denial, review-seat read-only pass, and linked-worktree commit) are all verified green (`#14816`, `Ref #14820`).
 
 ## Context
 
