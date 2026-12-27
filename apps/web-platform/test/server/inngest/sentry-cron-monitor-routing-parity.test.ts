@@ -59,6 +59,8 @@ interface RoutingFindings {
   routesNotInlineList: string[];
   /** True when no `locals { cron_monitor_alert_unrouted = ... }` exists in any file. */
   unroutedMapMissing: boolean;
+  /** Unrouted-map text that was not read: an entry that is not `key = "reason"`, or a map that is not a literal. */
+  unparsedUnroutedEntries: string[];
   /** Declared monitors in neither `monitor_ids` nor the unrouted map. */
   unrouted: string[];
   /** Labels present in both `monitor_ids` and the unrouted map. */
@@ -258,8 +260,10 @@ function routeList(src: string | undefined): {
 function unroutedEntries(files: Record<string, string>): {
   found: boolean;
   entries: Map<string, string>;
+  unparsed: string[];
 } {
   const entries = new Map<string, string>();
+  const unparsed: string[] = [];
   let found = false;
   const entryRe = /^"?([a-z0-9_]+)"?\s*[=:]\s*"((?:[^"\\]|\\.)*)"$/;
   for (const name of Object.keys(files).filter(isTf).sort()) {
@@ -268,17 +272,21 @@ function unroutedEntries(files: Record<string, string>): {
       const v = attributeValue(body, "cron_monitor_alert_unrouted", "{");
       if (v === null) continue;
       found = true;
-      if (!v.literal) continue;
+      if (!v.literal) {
+        unparsed.push(v.expr);
+        continue;
+      }
       // Entries are newline- or comma-separated.
       for (const line of v.inner.split("\n")) {
         for (const part of splitTopLevel(line)) {
           const m = part.match(entryRe);
           if (m) entries.set(m[1], m[2]);
+          else unparsed.push(part);
         }
       }
     }
   }
-  return { found, entries };
+  return { found, entries, unparsed };
 }
 
 function checkRouting(files: Record<string, string>): RoutingFindings {
@@ -308,6 +316,7 @@ function checkRouting(files: Record<string, string>): RoutingFindings {
     routesBlockMissing: !found,
     routesNotInlineList: expressions,
     unroutedMapMissing: !unroutedMap.found,
+    unparsedUnroutedEntries: unroutedMap.unparsed,
     unrouted: declared.filter(
       (l) => !routedSet.has(l) && !unroutedMap.entries.has(l),
     ),
@@ -333,6 +342,7 @@ function isClean(f: RoutingFindings): boolean {
     !f.routesBlockMissing &&
     f.routesNotInlineList.length === 0 &&
     !f.unroutedMapMissing &&
+    f.unparsedUnroutedEntries.length === 0 &&
     f.unrouted.length === 0 &&
     f.doubleListed.length === 0 &&
     f.reasonWithoutIssue.length === 0 &&
@@ -368,6 +378,11 @@ function formatFindings(f: RoutingFindings): string {
   if (f.unroutedMapMissing) {
     out.push(
       "- `locals { cron_monitor_alert_unrouted = {...} }` is missing — keep it, as `{}` when empty.",
+    );
+  }
+  for (const e of f.unparsedUnroutedEntries) {
+    out.push(
+      `- cron_monitor_alert_unrouted: \`${e}\` was not read — write an inline literal map with plain keys and string reasons.`,
     );
   }
   for (const l of f.unrouted) {
@@ -568,6 +583,28 @@ describe("cron-monitor routing parity (Guard 1, #8630)", () => {
     });
     expect(f.unroutedWithoutMonitor).toEqual(["deleted_monitor"]);
     expect(isClean(f)).toBe(false);
+  });
+
+  it("row 23: whatever cannot be read in the unrouted map, or a map that is not a literal, is RED", () => {
+    // Every monitor is routed or readably unrouted, so the unparsed value is the only finding.
+    const findings = (routed: string[], map: string) =>
+      checkRouting({
+        "cron-monitors.tf": monitorBlock("alpha") + monitorBlock("beta"),
+        [ALERT_FILE]: alertFile(routed.map(ref)).replace("cron_monitor_alert_unrouted = {}", map),
+      });
+    const entries = findings(
+      ["alpha"],
+      `cron_monitor_alert_unrouted = {\n    beta = "pending (#1)"\n    ("x") = "reason (#1)"\n    foo = var.x\n  }`,
+    );
+    const merged = findings(["alpha", "beta"], `cron_monitor_alert_unrouted = merge({ beta = "pending (#1)" })`);
+    for (const [f, unparsed] of [
+      [entries, [`("x") = "reason (#1)"`, "foo = var.x"]],
+      [merged, [`merge({ beta = "pending (#1)" })`]],
+    ] as const) {
+      expect(f.unparsedUnroutedEntries).toEqual(unparsed);
+      expect(isClean(f)).toBe(false);
+      for (const u of unparsed) expect(formatFindings(f)).toContain(u);
+    }
   });
 
   it("P1 (must PASS): reordered elements, odd whitespace, trailing comments", () => {
