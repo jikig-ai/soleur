@@ -116,18 +116,28 @@ code it has just replaced.
   used. The window is closed before any suite price is read, and it is never
   extended because of a refusal. A refusal caused only by runner speed is not
   acknowledged: the suite is made faster and a new window is taken. Every
-  suite of a leg shares that leg's runner, and light legs ran at 0.77 to 1.32
-  times their usual speed over 16 runs, so a short window refuses rows that
-  did not grow.
+  suite of a leg shares that leg's runner, and in the nine runs of #14478 the
+  median suite of a light leg took 0.76 to 1.51 times its committed price, so a
+  short window refuses rows that did not grow.
+- **Acknowledged growth.** Only a suite that gained coverage may be acknowledged,
+  from a list fixed before the first dispatch. `--allow-growth` acknowledges
+  every violation in the write, so the refusal is compared with the list first.
 - **Checks on each run, made before its prices are read.** Head commit S,
   event `workflow_dispatch`, every light and heavy scripts leg `success`, one
   timing artifact per leg. The window is the first runs that qualify. A run is
   never dropped for being slow.
 - **After S** the PR may change only the tables, their ledgers and docs. Any
-  other edit to a suite, or to a script it tests, voids the window.
+  other edit by the PR to a suite, or to a script it tests, voids the window.
+- **Merging main after S is allowed.** A suite that main edited keeps its price
+  from S, the same lag every re-price has. A suite that main added is priced at
+  the floor. The commit that carries the tables names both. If main changed a
+  table, take main's table and regenerate from the same runs.
 - **The generator does not enforce this.** It checks that a window is serial.
   It does not check the commit or the event of a `--timings-dir`. So the commit
   that carries the tables must name S, the run ids and the generator's output.
+
+The commands are in the runbook `ci-test-scripts-sharding.md`, "Re-price from a
+branch".
 
 Rejected alternatives:
 

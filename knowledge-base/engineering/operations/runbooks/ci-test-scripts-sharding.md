@@ -100,7 +100,10 @@ python3 scripts/regenerate-shard-manifest.py --group heavy --runs 5 --write
 # With --timings-dir (offline inputs) re-list the newest green merge_group runs right
 # before --write and require "0 at floor" in the dry-run summary: a suite that
 # landed after your staged runs is priced at the floor until a run carries its
-# timing, and the leg it shares then looks lighter than it is (#9449).
+# timing, and the leg it shares then looks lighter than it is (#9449). One
+# exception: a branch-priced window cannot take newer runs, so a suite that
+# reached main after its commit stays at the floor and the commit names it (see
+# "Re-price from a branch" below).
 # INFRA (#8736): the infra table lives at apps/web-platform/infra/suite-shard-legs.tsv.
 # Its runs are green infra-validation.yml runs on main (the suite-timings-infra-N
 # artifacts — paths-filtered, so many green runs contribute nothing). --runs N
@@ -345,6 +348,65 @@ heavy table.
    stdout (its `drift gate:` lines and its `already in parity` or `wrote` line). Nothing in CI
    re-runs the gate, so that pasted output is the reviewer's evidence that step 4 ran on the
    edited table.
+
+### Re-price from a branch (ADR-240, #14478)
+
+Use this when the PR itself changes what suites cost. The runs `--runs 5` fetches
+measured the code before the PR. The rules and their reasons are in ADR-240,
+"Amended 2026-12-26 (#14478)". The steps:
+
+1. Finish every suite edit, merge main and push. That commit is **S**. Keep the PR a
+   draft with auto-merge off, and push nothing until the window is full: a dispatch
+   runs the branch head.
+2. Commit two things no later than S: the number of runs (nine for #14478, never
+   fewer than five) and the list of suites whose growth may be acknowledged. Only a
+   suite that gained coverage may be on the list.
+3. Dispatch one run per workflow at a time. `ci.yml` groups dispatches by commit and
+   the monitor has one dry-run group for all branches, so a third run cancels the
+   pending one:
+
+   ```bash
+   gh workflow run ci.yml -R jikig-ai/soleur --ref <branch>
+   gh run list -R jikig-ai/soleur --workflow main-health-monitor.yml -L 5 --json databaseId,status,headBranch
+   gh workflow run main-health-monitor.yml -R jikig-ai/soleur --ref <branch> -f dry_run=true
+   ```
+
+4. Qualify each run before reading a price: head commit S, event `workflow_dispatch`,
+   every light and heavy scripts leg `success`, one timing file per leg. Never drop a
+   run for being slow.
+
+   ```bash
+   gh api repos/jikig-ai/soleur/actions/runs/$RUN -q '[.head_sha,.event]|@tsv'
+   gh api "repos/jikig-ai/soleur/actions/runs/$RUN/jobs?per_page=100" --paginate \
+     -q '.jobs[]|select(.name|test("^test-scripts"))|[.name,.conclusion]|@tsv'
+   gh run download $RUN -R jikig-ai/soleur -p 'suite-timings-scripts-*' -D "$W/r$RUN"
+   find "$W/r$RUN" -name suite-timings.tsv | wc -l   # one per leg
+   ```
+
+5. Merge main, commit the merge, then regenerate. `--allow-growth` acknowledges every
+   violation in that write, so compare the refusal with the list first. A refused
+   `--write` leaves the tables untouched.
+
+   ```bash
+   DIRS=(); for r in <run ids>; do DIRS+=(--timings-dir "$W/r$r"); done
+   LISTED="'(<label regex>|<label regex>)':"   # the list from step 2
+   python3 scripts/regenerate-shard-manifest.py --group heavy "${DIRS[@]}" --write || exit 1
+   python3 scripts/regenerate-shard-manifest.py "${DIRS[@]}" --write 2>"$W/refusal.txt"; rc=$?
+   cat "$W/refusal.txt"
+   if [ "$rc" -eq 2 ] && grep -q 'weight drift refusal' "$W/refusal.txt" &&
+      ! grep -E 'per-suite drift|total measured weight' "$W/refusal.txt" | grep -qvE "$LISTED"; then
+     python3 scripts/regenerate-shard-manifest.py "${DIRS[@]}" --allow-growth --write
+   fi
+   ```
+
+   A refusal that names any other suite: make that suite faster, then take a new S
+   and a new window. Do not add runs, drop runs or extend the list.
+6. If main changes a shard table before the PR lands, take main's tables, commit the
+   merge and repeat step 5 on the same runs. Never merge the tables by hand.
+7. After landing, do not re-price from `merge_group` runs until five of them contain
+   the landing commit, and do not act on a drift-watch finding from older runs: they
+   measured the code before the PR. A growth refusal in that time is not a reason to
+   pass `--allow-growth`; it would bring the old prices back.
 
 ## The drift watch (`shard-balance-watch`, #11564)
 
@@ -1005,7 +1067,7 @@ span to the NEXT registered mark.
     ADR-312 gate refused on 2026-12-26 was made faster instead. A refusal that
     names a suite outside this list is not acknowledged: make that suite faster.
 
-    | Suite | Reason | Assertion floor | Price before the speed-ups |
+    | Suite | Reason | Assertion floor | Price growth with main's code, before the speed-ups (final prices below) |
     |---|---|---|---|
     | `r2-state-move` | the second state-move phase and its index pins (`b6a9003d69`, `c706e51402`) | 1343 → 2893 (2.15x) | 28 s → 95 s (3.4x) |
     | `pre-push-ratchet-lane` | duration-scaled bounds, host-overload sampling and the `origin/main` comparison (#14357, #14407, #14476, #14477) | 304 → 386 (1.27x) | 108 s → 185 s (1.7x) |
@@ -1020,8 +1082,10 @@ span to the NEXT registered mark.
   - **Light.** 896 suites, 895 measured, total 14958.1 s. The one floor row is
     `plugins/soleur/test/worktree-manager-readonly-admin.test.sh`, which reached main in #14582 after the
     priced commit. Predicted legs 1 to 12: 1270.8, 1249.1, 1234.5, 1231.5, 1237.8, 1265.4, 1239.7, 1276.4,
-    1175.5, 1262.5, 1239.1 and 1275.9 s. Spread **100.8 s**; 69 rows moved. The previous assignment at these same prices has a slowest leg of 1715 s
-    and a spread of 932 s, so the slowest light leg drops by 26%.
+    1175.5, 1262.5, 1239.1 and 1275.9 s. Spread **100.8 s**; 69 rows moved. The previous assignment at
+    these same prices has a slowest leg of 1715 s and a spread of 930 s, so moving the rows alone cuts
+    the slowest light leg by 26%. That is a model of the assignment, not a measurement of main before
+    this PR; the saving from the faster suites comes on top.
   - **Heavy.** 4 suites, all measured, total 835.0 s. Predicted legs: 238.6, 296.0 and 300.3 s. Spread
     **61.7 s**; `battery-tag-authorship-mutations` moved to leg 1/3. Accepted without `--allow-growth`.
   - **Refused, then acknowledged** (both on the list above): `r2-state-move` 28.2 s → 93.9 s (3.3x, for
@@ -1031,8 +1095,9 @@ span to the NEXT registered mark.
     `registry-gate-mutation-battery` prices at 175.0 s, so its 961 s exemption row is gone (#11679). No
     cap, bound or timeout was raised.
   - **Reading a slow leg.** One leg of run 52097729854 took 58 min because `actions/checkout` hung for
-    1713 s; its suites took 1718 s, as usual. Read the step times before blaming a suite. Runner speed
-    moves a whole leg by 0.76x to 1.51x between runs, which is why nine runs were used and not five.
+    1713 s; its suites took 1718 s, as usual. Read the step times before blaming a suite. In
+    these nine runs the median suite of a light leg took 0.76x to 1.51x its committed price (108 legs).
+    With five runs, resampling gave a 55 to 61% chance of a refusal caused by runner speed alone.
 
 ## Runner-availability data (why extra legs are not free)
 

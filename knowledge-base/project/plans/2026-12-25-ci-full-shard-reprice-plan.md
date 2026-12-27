@@ -249,7 +249,7 @@ No C4 impact. Checked in `model.c4`, `views.c4` and `spec.c4`: the people (found
 
 **Property.** A mutation battery that lets a mutant's suite stop early reports the same verdict for every mutant as one that lets it finish.
 
-**Assembly.** Two places stop early. In the registry battery, `run_suite` is the only call that runs a mutant's suite, and `fail()` in `test-registry-pull-path-health.sh` and `test-registry-restore-from-ghcr.sh` is the only stop. In the birth-readiness suite, `mutate_suite` is the only call and `fail()` the only stop, disarmed by `_PROBING` during self-tests.
+**Assembly.** Four places stop early. In the registry battery, `run_suite` is the only call that runs a mutant's suite, and `fail()` in `test-registry-pull-path-health.sh` and `test-registry-restore-from-ghcr.sh` is the only stop. In the birth-readiness suite, `mutate_suite` is the only call and `fail()` the only stop, disarmed by `_PROBING` during self-tests. In `apply-delivery-gap-follower.test.sh`, `job.sh` runs the mutants with `ADG_FAIL_FAST=1` and `fail()` is the stop; the pristine controls in `ctl.sh` run under the same flag. In `test-bastion-host-replace-workflow.sh`, `STOP_AT` ends a row at the check it asks for and `SKIP_TO` skips the steps before it.
 
 **Mutation matrix:**
 
@@ -259,10 +259,11 @@ No C4 impact. Checked in `model.c4`, `views.c4` and `spec.c4`: the people (found
 | 2 | Make `run_suite` return without running the suite | RED: every mutant reports SURVIVED |
 | 3 | Stop with exit 0 at the first `pass` as well | RED: caught rows report SURVIVED |
 | 4 | Remove `_PROBING` around the birth-readiness self-tests | RED: the mutant stops inside a self-test, before its own row |
+| 5 | Arm `ADG_FAIL_FAST` before the follower suite's helper controls | RED: the pristine controls stop there too (added after review; without the flag in `ctl.sh` all 27 mutants read as caught) |
 
 Must pass: a mutant that is expected to survive has no FAIL, so its suite runs to the end; read the assertion counts (123 restore, 63 pull-path) from its log. An inherited `REGISTRY_SUITE_STOP_ON_FIRST_FAIL=1` in a normal run of either suite still exits non-zero on a failure. Proof for the PR: the per-label verdict lists with the flag on and off are identical (74/0/4 of 78). Anchor: the dispatch floor and the per-label list from `origin/main`.
 
-Accepted change: a birth-readiness mutant that records one failure and then aborts used to fail its row for lack of a summary line; it now passes.
+Accepted change: a birth-readiness mutant that records one failure and then aborts used to fail its row for lack of a summary line; it now passes. The follower suite has the same change: such a mutant was ERROR and is now CAUGHT.
 
 ### Guard 2 — tunnel verification waits
 
@@ -285,7 +286,7 @@ Must pass: a comment in the script that mentions another number of seconds. Befo
 
 **Property.** A mutant row that skips repeated work still goes red for the defect it names, and green on the unmutated code.
 
-**Assembly.** Four sites: the `sleep` stub in `ready-ratchet-lane-fence.test.sh`, row M1 in `worktree-manager-bare-in-dotgit-layout.test.sh`, `_make_mutated_overlay` in `lint-encryption-posture.test.sh`, and `run_gen_setup` in `generator.test.sh`. There is no shared chokepoint, so each has its own row.
+**Assembly.** Four sites: the `sleep` stub in `ready-ratchet-lane-fence.test.sh`, row M1 in `worktree-manager-bare-in-dotgit-layout.test.sh`, `_make_mutated_overlay` in `lint-encryption-posture.test.sh`, and `run_gen_setup` in `generator.test.sh`. There is no shared chokepoint, so each has its own row. Mutant rows also do less work in the parts of `cloudflare-readonly`, the bastion `SKIP_TO`, the `image-cve-verdict` batch, `_slim_copy` in `no-tofu-ssh-mutation`, the early return for a met reason in `operator-agent-runnable`, and `a27_clock` in `pre-push-ratchet-lane`; each keeps its own control, listed in the review's shortcut map.
 
 **Mutation matrix:**
 
