@@ -6,9 +6,8 @@
 #   - `preview` holds ZERO write/apply/dispatch credentials (no environment, no secrets), uses
 #     its own per-run concurrency group, validates soleur.command_manifest.v1 via RFC 8785 (JCS)
 #     with strict phase/kind/commit/workflow/evidence/attestation/plan-hash bindings, invokes
-#     the landed Vehicle #2 offline replacement, absent-create recovery, and recovery-classifier
-#     gates (web1_replace_gate_phase_f, web1_replace_gate_phase_r,
-#     web1_birth_gate_recovery_absent_create, web1_recovery_classify), shreds RUNNER_TEMP
+#     the landed Vehicle #2 offline replacement, absent-create recovery, recovery-classifier,
+#     and post-R APEX_UPDATE / DEPLOY_FAILBACK semantic plan gates, shreds RUNNER_TEMP
 #     scratch files on exit, and always emits VERDICT=PASS|HOLD.
 #   - `verify` runs under reviewer-gated `environment: web-platform-infra-apply` with strictly
 #     read-only permissions (contents: read, pull-requests: read, actions: read), ZERO secrets.*,
@@ -20,7 +19,7 @@
 #     and re-executes the phase gate, exposes job outputs (verdict, reason, manifest_sha256,
 #     run_id), emits one final VERDICT= line, and shreds all scratch files in if: always().
 #   - Live Hetzner/Cloudflare actuation and live HCLOUD_TOKEN stock preflight remain strictly on
-#     HOLD until Gate G1 Layer 2, Gate G2, Gate G5, and Gate G6 are discharged and authorized.
+#     HOLD until Gate G1 Layer 2, Gate G2, Gate G3, Gate G5, and Gate G6 are discharged and authorized.
 
 name: Web-1 Host Replacement Gate Verification (Manual Gated)
 
@@ -68,7 +67,7 @@ on:
         default: ""
         type: string
       plan_json:
-        description: "Saved plan JSON (required for F, R, APEX_UPDATE, DEPLOY_FAILBACK in standard/absent_create_recovery; SHA-256 bound to command.saved_plan_sha256)"
+        description: "Saved plan JSON (required for F, R, APEX_UPDATE, DEPLOY_FAILBACK in standard/absent_create_recovery; JCS SHA-256 bound to command.saved_plan_sha256)"
         required: false
         default: ""
         type: string
@@ -147,6 +146,13 @@ jobs:
             exit 1
           }
 
+          emit_gate_diag() {
+            local f="$1"
+            if [[ -s "$f" ]]; then
+              sed 's/VERDICT=/GATE_VERDICT=/g' "$f" >&2
+            fi
+          }
+
           clean_reason="$(printf '%s' "$REASON" | tr -d '\r\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
           if [[ -z "$clean_reason" ]]; then
             echo "::error::reason input must be non-blank"
@@ -217,7 +223,10 @@ jobs:
               emit_hold "missing_plan_json"
             fi
             printf '%s' "$PLAN_JSON" > "$work/plan.json"
-            saved_plan_ref="$(jq -r '.command.saved_plan_sha256 // ""' "$work/manifest.json")"
+            saved_plan_ref=""
+            if ! saved_plan_ref="$(jq -r 'if type == "object" and (.command | type) == "object" and (.command.saved_plan_sha256 | type) == "string" then .command.saved_plan_sha256 else "" end' "$work/manifest.json" 2>/dev/null)"; then
+              emit_hold "manifest_json_invalid"
+            fi
             if [[ ! "$saved_plan_ref" =~ ^[0-9a-f]{64}$ ]]; then
               emit_hold "missing_saved_plan_sha256"
             fi
@@ -278,6 +287,8 @@ jobs:
               want_gate_sha = ev.get("recovery_evidence_sha256", "")
               if type(want_gate_sha) is not str or not HEX64.fullmatch(want_gate_sha):
                   sys.exit("missing_recovery_evidence_sha256")
+              if want_gate_sha == m["command"]["inputs"]["f_unassigned_bundle_sha256"]:
+                  sys.exit("recovery_evidence_reuses_f_unassigned_sha256")
               w2_raw = ev.get("expected_web2_server_id")
               w2_sid = str(w2_raw) if (type(w2_raw) is int and w2_raw > 0) or (type(w2_raw) is str and NUM.fullmatch(w2_raw)) else ""
               if not w2_sid or w2_sid == m["identity"]["old_server_id"]:
@@ -291,19 +302,22 @@ jobs:
               if not w2_sid or w2_sid == m["identity"]["old_server_id"]:
                   sys.exit("invalid_expected_web2_server_id")
 
-          print(f"{fsa}\t{want_gate_sha}\t{w2_sid}")
+          print(f"{fsa}|{want_gate_sha}|{w2_sid}")
           PY
           )"; then
             emit_hold "evidence_envelope_invalid"
           fi
-          IFS=$'\t' read -r _fsa want_gate_sha exp_w2_sid <<<"$ev_meta"
+          IFS='|' read -r _fsa want_gate_sha exp_w2_sid <<<"$ev_meta"
 
           if [[ -n "$want_gate_sha" ]]; then
             if [[ -z "$GATE_INPUT_JSON" ]]; then
               emit_hold "missing_gate_input_json"
             fi
             printf '%s' "$GATE_INPUT_JSON" > "$work/gate_input.json"
-            got_gate_sha="$(python3 -I scripts/lib/command-manifest.py canonicalize "$work/gate_input.json" | sha256sum | awk '{print $1}')"
+            got_gate_sha=""
+            if ! got_gate_sha="$(python3 -I scripts/lib/command-manifest.py canonicalize "$work/gate_input.json" | sha256sum | awk '{print $1}')"; then
+              emit_hold "gate_input_json_invalid"
+            fi
             if [[ "$got_gate_sha" != "$want_gate_sha" ]]; then
               emit_hold "gate_input_sha256_mismatch"
             fi
@@ -316,31 +330,183 @@ jobs:
           # shellcheck source=tests/scripts/lib/web-host-birth-gate.sh
           source tests/scripts/lib/web-host-birth-gate.sh
 
+          rc_diag_line=""
           if [[ "$GATE_MODE" == "recovery_classify" ]]; then
-            rec_phase="$(jq -r '.phase // ""' "$work/gate_input.json")"
+            rec_phase=""
+            if ! rec_phase="$(jq -r 'if type == "object" and (.phase | type) == "string" then .phase else "" end' "$work/gate_input.json" 2>/dev/null)"; then
+              emit_hold "recovery_input_invalid"
+            fi
             if [[ "$rec_phase" != "$PHASE" ]]; then
               emit_hold "recovery_phase_mismatch"
             fi
-            if ! web1_recovery_classify "$work/gate_input.json" >/dev/null; then
+            if ! web1_recovery_classify "$work/gate_input.json" >"$work/gate.out" 2>&1; then
+              emit_gate_diag "$work/gate.out"
               emit_hold "recovery_classify_hold"
             fi
+            emit_gate_diag "$work/gate.out"
+            rc_diag_line="$(sed 's/VERDICT=/GATE_VERDICT=/g' "$work/gate.out" | head -n 1)"
           elif [[ "$GATE_MODE" == "absent_create_recovery" ]]; then
             exp_vol_id="$(jq -r '.command.inputs.expected_volume_id' "$work/manifest.json")"
             exp_pg_id="$(jq -r '.command.inputs.expected_placement_group_id' "$work/manifest.json")"
-            if ! web1_birth_gate_recovery_absent_create "$work/plan.json" "$work/gate_input.json" "$exp_vol_id" "$exp_pg_id" "$exp_w2_sid" >/dev/null; then
+            if ! web1_birth_gate_recovery_absent_create "$work/plan.json" "$work/gate_input.json" "$exp_vol_id" "$exp_pg_id" "$exp_w2_sid" >"$work/gate.out" 2>&1; then
+              emit_gate_diag "$work/gate.out"
               emit_hold "absent_create_recovery_gate_failed"
             fi
           elif [[ "$PHASE" == "F" ]]; then
             exp_vol_id="$(jq -r '.command.inputs.expected_volume_id' "$work/manifest.json")"
-            if ! web1_replace_gate_phase_f "$work/plan.json" "$work/gate_input.json" "$exp_vol_id" >/dev/null; then
+            exp_old_sid="$(jq -r '.identity.old_server_id' "$work/manifest.json")"
+            q4_old_sid=""
+            if ! q4_old_sid="$(jq -r 'if type == "object" and ((.old_server_id | type) == "number" or (.old_server_id | type) == "string") then (.old_server_id | tostring) else "" end' "$work/gate_input.json" 2>/dev/null)"; then
+              emit_hold "phase_f_old_server_id_mismatch"
+            fi
+            if [[ -z "$q4_old_sid" || "$q4_old_sid" != "$exp_old_sid" ]]; then
+              emit_hold "phase_f_old_server_id_mismatch"
+            fi
+            if ! web1_replace_gate_phase_f "$work/plan.json" "$work/gate_input.json" "$exp_vol_id" >"$work/gate.out" 2>&1; then
+              emit_gate_diag "$work/gate.out"
               emit_hold "phase_f_gate_failed"
             fi
           elif [[ "$PHASE" == "R" ]]; then
             exp_old_sid="$(jq -r '.identity.old_server_id' "$work/manifest.json")"
             exp_vol_id="$(jq -r '.command.inputs.expected_volume_id' "$work/manifest.json")"
             exp_pg_id="$(jq -r '.command.inputs.expected_placement_group_id' "$work/manifest.json")"
-            if ! web1_replace_gate_phase_r "$work/plan.json" "$work/gate_input.json" "$exp_old_sid" "$exp_w2_sid" "$exp_vol_id" "$exp_pg_id" >/dev/null; then
+            if ! web1_replace_gate_phase_r "$work/plan.json" "$work/gate_input.json" "$exp_old_sid" "$exp_w2_sid" "$exp_vol_id" "$exp_pg_id" >"$work/gate.out" 2>&1; then
+              emit_gate_diag "$work/gate.out"
               emit_hold "phase_r_gate_failed"
+            fi
+          elif [[ "$PHASE" == "APEX_UPDATE" || "$PHASE" == "DEPLOY_FAILBACK" ]]; then
+            if ! python3 -I - "$work/plan.json" "$work/manifest.json" "$PHASE" >"$work/gate.out" 2>&1 <<'PY'
+          import importlib.util, re, sys
+          spec = importlib.util.spec_from_file_location("cm", "scripts/lib/command-manifest.py")
+          cm = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(cm)
+
+          plan_path, m_path, phase = sys.argv[1:4]
+          plan = cm.strict_parse_bytes(open(plan_path, "rb").read())
+          manifest = cm.strict_parse_bytes(open(m_path, "rb").read())
+          if type(plan) is not dict or type(plan.get("resource_changes")) is not list:
+              sys.exit("plan_missing_resource_changes")
+
+          def has_true(val):
+              if val is True:
+                  return True
+              if isinstance(val, dict):
+                  return any(has_true(v) for v in val.values())
+              if isinstance(val, list):
+                  return any(has_true(v) for v in val)
+              return False
+
+          want_addr = manifest["command"]["targets"][0]
+          target_rc = None
+          mutating = 0
+          for rc in plan["resource_changes"]:
+              if type(rc) is not dict:
+                  sys.exit("malformed_resource_change")
+              if rc.get("deposed") is not None or rc.get("previous_address") is not None:
+                  sys.exit("forbidden_plan_marker")
+              ch = rc.get("change")
+              if type(ch) is not dict or type(ch.get("actions")) is not list:
+                  sys.exit("malformed_change_block")
+              if ch.get("importing") is not None:
+                  sys.exit("forbidden_plan_marker")
+              acts = ch["actions"]
+              if acts == ["no-op"] or acts == ["read"]:
+                  if rc.get("address") == want_addr:
+                      target_rc = rc
+                  continue
+              if rc.get("address") != want_addr:
+                  sys.exit(f"out_of_scope_change:{rc.get('address')}")
+              if acts != ["update"]:
+                  sys.exit(f"forbidden_action:{acts}")
+              mutating += 1
+              target_rc = rc
+
+          if target_rc is None or mutating > 1:
+              sys.exit("target_resource_missing_or_ambiguous")
+
+          ch = target_rc["change"]
+          if has_true(ch.get("after_unknown")):
+              sys.exit("target_after_unknown")
+          after = ch.get("after")
+          if type(after) is not dict:
+              sys.exit("target_after_missing")
+
+          if phase == "APEX_UPDATE":
+              if target_rc.get("type") != "cloudflare_record":
+                  sys.exit("wrong_target_type")
+              if after.get("type") != "A" or after.get("proxied") is not True:
+                  sys.exit("apex_must_be_proxied_a_record")
+              if after.get("content") != manifest["command"]["inputs"]["target_ipv4"]:
+                  sys.exit("apex_content_ipv4_mismatch")
+          else:
+              if target_rc.get("type") != "cloudflare_zero_trust_tunnel_cloudflared_config":
+                  sys.exit("wrong_target_type")
+              cfgs = after.get("config")
+              if type(cfgs) is not list or len(cfgs) != 1 or type(cfgs[0]) is not dict:
+                  sys.exit("tunnel_config_block_invalid")
+              cfg0 = cfgs[0]
+              cfg_or = cfg0.get("origin_request")
+              if type(cfg_or) is list:
+                  for item in cfg_or:
+                      if type(item) is dict and (item.get("no_tls_verify") is True or item.get("origin_server_name") or item.get("http_host_header") or item.get("bastion_mode") is True or item.get("proxy_type")):
+                          sys.exit("forbidden_config_origin_request")
+              rules = cfg0.get("ingress_rule")
+              if type(rules) is not list or len(rules) != 4:
+                  sys.exit("tunnel_ingress_must_have_4_rules")
+              local_re = re.compile(r"(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])", re.IGNORECASE)
+              deploy_rules = []
+              ssh_rules = []
+              reg_rules = []
+              catchall = 0
+              for r in rules:
+                  if type(r) is not dict:
+                      sys.exit("malformed_ingress_rule")
+                  svc = r.get("service")
+                  if type(svc) is not str or not svc or local_re.search(svc):
+                      sys.exit("forbidden_or_missing_service")
+                  hn = (r.get("hostname") or "").lower()
+                  if hn == "" and svc == "http_status:404":
+                      catchall += 1
+                  elif hn.startswith("deploy."):
+                      deploy_rules.append(r)
+                  elif hn.startswith("ssh."):
+                      ssh_rules.append(r)
+                  elif hn.startswith("registry."):
+                      reg_rules.append(r)
+                  else:
+                      sys.exit(f"unexpected_ingress_hostname:{hn}")
+              if len(deploy_rules) != 1 or len(ssh_rules) != 1 or len(reg_rules) != 1 or catchall != 1:
+                  sys.exit("tunnel_ingress_closed_set_violated")
+              dep = deploy_rules[0]
+              if dep.get("hostname") != "deploy.soleur.ai" or (dep.get("path") or "") != "":
+                  sys.exit("deploy_rule_hostname_or_path_invalid")
+              if not cm.CANONICAL_WEB1_DEPLOY_SERVICE or dep.get("service") != cm.CANONICAL_WEB1_DEPLOY_SERVICE:
+                  sys.exit("deploy_failback_service_mismatch")
+              ors = dep.get("origin_request")
+              if type(ors) is not list or len(ors) != 1 or type(ors[0]) is not dict:
+                  sys.exit("deploy_origin_request_missing")
+              o0 = ors[0]
+              if o0.get("ca_pool") != "/etc/soleur/webhook-tls-ca.pem" or o0.get("no_tls_verify") is not False:
+                  sys.exit("deploy_tls_pin_violated")
+              if o0.get("origin_server_name") or o0.get("http_host_header") or o0.get("bastion_mode") is True or o0.get("proxy_type"):
+                  sys.exit("deploy_forbidden_origin_request_override")
+              ssh_r = ssh_rules[0]
+              if ssh_r.get("hostname") != "ssh.soleur.ai" or ssh_r.get("service") != "ssh://10.0.1.70:22":
+                  sys.exit("ssh_failback_forbidden")
+              before = ch.get("before")
+              if type(before) is dict and type(before.get("config")) is list and len(before["config"]) == 1 and type(before["config"][0]) is dict:
+                  b_rules = before["config"][0].get("ingress_rule") or []
+                  b_ssh = [r.get("service") for r in b_rules if type(r) is dict and (r.get("hostname") or "").lower() == "ssh.soleur.ai"]
+                  if b_ssh and b_ssh[0] != "ssh://10.0.1.70:22":
+                      sys.exit("ssh_before_service_drifted")
+                  b_reg = [r.get("service") for r in b_rules if type(r) is dict and (r.get("hostname") or "").lower().startswith("registry.")]
+                  if b_reg and b_reg[0] != reg_rules[0].get("service"):
+                      sys.exit("registry_service_mutated")
+          print(f"PASS semantic_plan_gate phase={phase}")
+          PY
+            then
+              emit_gate_diag "$work/gate.out"
+              emit_hold "post_r_plan_gate_failed"
             fi
           fi
 
@@ -355,6 +521,9 @@ jobs:
             echo "- \`command_manifest_sha256\`: \`${manifest_sha}\`"
             echo "- \`valid_until\`: \`${valid_until}\`"
             echo "- \`preview_run_id\`: \`${RUN_ID}\`"
+            if [[ -n "$rc_diag_line" ]]; then
+              echo "- \`recovery_classification\`: \`${rc_diag_line}\`"
+            fi
             echo "- \`reason\`: ${clean_reason}"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -493,7 +662,10 @@ jobs:
               fail_manifest "missing_plan_json"
             fi
             printf '%s' "$PLAN_JSON" > "$work/plan.json"
-            saved_plan_ref="$(jq -r '.command.saved_plan_sha256 // ""' "$work/manifest.json")"
+            saved_plan_ref=""
+            if ! saved_plan_ref="$(jq -r 'if type == "object" and (.command | type) == "object" and (.command.saved_plan_sha256 | type) == "string" then .command.saved_plan_sha256 else "" end' "$work/manifest.json" 2>/dev/null)"; then
+              fail_manifest "manifest_json_invalid"
+            fi
             if [[ ! "$saved_plan_ref" =~ ^[0-9a-f]{64}$ ]]; then
               fail_manifest "missing_saved_plan_sha256"
             fi
@@ -527,6 +699,13 @@ jobs:
             echo "hold_reason=${why}" >> "$GITHUB_OUTPUT"
             echo "::error::verify_containment HOLD reason=${why}"
             exit 1
+          }
+
+          emit_gate_diag() {
+            local f="$1"
+            if [[ -s "$f" ]]; then
+              sed 's/VERDICT=/GATE_VERDICT=/g' "$f" >&2
+            fi
           }
 
           log_sanitized_err() {
@@ -652,6 +831,8 @@ jobs:
               want_gate_sha = ev.get("recovery_evidence_sha256", "")
               if type(want_gate_sha) is not str or not HEX64.fullmatch(want_gate_sha):
                   sys.exit("missing_recovery_evidence_sha256")
+              if want_gate_sha == m["command"]["inputs"]["f_unassigned_bundle_sha256"]:
+                  sys.exit("recovery_evidence_reuses_f_unassigned_sha256")
               w2_raw = ev.get("expected_web2_server_id")
               w2_sid = str(w2_raw) if (type(w2_raw) is int and w2_raw > 0) or (type(w2_raw) is str and NUM.fullmatch(w2_raw)) else ""
               if not w2_sid or w2_sid == m["identity"]["old_server_id"]:
@@ -665,19 +846,19 @@ jobs:
               if not w2_sid or w2_sid == m["identity"]["old_server_id"]:
                   sys.exit("invalid_expected_web2_server_id")
 
-          print(f"{fsa}\t{want_gate_sha}\t{w2_sid}")
+          print(f"{fsa}|{want_gate_sha}|{w2_sid}")
           PY
           )"; then
             fail_containment "evidence_envelope_invalid"
           fi
-          IFS=$'\t' read -r freeze_started_at want_gate_sha exp_w2_sid <<<"$ev_meta"
+          IFS='|' read -r freeze_started_at want_gate_sha exp_w2_sid <<<"$ev_meta"
 
           # shellcheck source=tests/scripts/lib/web1-quiesce-gate.sh
           source tests/scripts/lib/web1-quiesce-gate.sh
           if ! web1_quiesce_verify_live_freeze_containment "${WORK_DIR}/combined_runs.json" "$freeze_started_at" >/dev/null 2>"${WORK_DIR}/freeze.err"; then
             freeze_reason=""
             if [[ -s "${WORK_DIR}/freeze.err" ]]; then
-              sed 's/^VERDICT=/GATE_VERDICT=/' "${WORK_DIR}/freeze.err" >&2
+              sed 's/VERDICT=/GATE_VERDICT=/g' "${WORK_DIR}/freeze.err" >&2
               freeze_reason="$(sed -n 's/.*reason=\([A-Za-z0-9_.-]*\).*/\1/p' "${WORK_DIR}/freeze.err" | head -n 1)"
             fi
             fail_containment "${freeze_reason:-live_freeze_containment_failed}"
@@ -687,7 +868,10 @@ jobs:
             if [[ ! -f "${WORK_DIR}/gate_input.json" ]]; then
               fail_containment "missing_gate_input_json"
             fi
-            got_gate_sha="$(python3 -I scripts/lib/command-manifest.py canonicalize "${WORK_DIR}/gate_input.json" | sha256sum | awk '{print $1}')"
+            got_gate_sha=""
+            if ! got_gate_sha="$(python3 -I scripts/lib/command-manifest.py canonicalize "${WORK_DIR}/gate_input.json" | sha256sum | awk '{print $1}')"; then
+              fail_containment "gate_input_json_invalid"
+            fi
             if [[ "$got_gate_sha" != "$want_gate_sha" ]]; then
               fail_containment "gate_input_sha256_mismatch"
             fi
@@ -700,31 +884,183 @@ jobs:
           # shellcheck source=tests/scripts/lib/web-host-birth-gate.sh
           source tests/scripts/lib/web-host-birth-gate.sh
 
+          rc_diag_line=""
           if [[ "$GATE_MODE" == "recovery_classify" ]]; then
-            rec_phase="$(jq -r '.phase // ""' "${WORK_DIR}/gate_input.json")"
+            rec_phase=""
+            if ! rec_phase="$(jq -r 'if type == "object" and (.phase | type) == "string" then .phase else "" end' "${WORK_DIR}/gate_input.json" 2>/dev/null)"; then
+              fail_containment "recovery_input_invalid"
+            fi
             if [[ "$rec_phase" != "$PHASE" ]]; then
               fail_containment "recovery_phase_mismatch"
             fi
-            if ! web1_recovery_classify "${WORK_DIR}/gate_input.json" >/dev/null; then
+            if ! web1_recovery_classify "${WORK_DIR}/gate_input.json" >"${WORK_DIR}/gate.out" 2>&1; then
+              emit_gate_diag "${WORK_DIR}/gate.out"
               fail_containment "recovery_classify_hold"
             fi
+            emit_gate_diag "${WORK_DIR}/gate.out"
+            rc_diag_line="$(sed 's/VERDICT=/GATE_VERDICT=/g' "${WORK_DIR}/gate.out" | head -n 1)"
           elif [[ "$GATE_MODE" == "absent_create_recovery" ]]; then
             exp_vol_id="$(jq -r '.command.inputs.expected_volume_id' "${WORK_DIR}/manifest.json")"
             exp_pg_id="$(jq -r '.command.inputs.expected_placement_group_id' "${WORK_DIR}/manifest.json")"
-            if ! web1_birth_gate_recovery_absent_create "${WORK_DIR}/plan.json" "${WORK_DIR}/gate_input.json" "$exp_vol_id" "$exp_pg_id" "$exp_w2_sid" >/dev/null; then
+            if ! web1_birth_gate_recovery_absent_create "${WORK_DIR}/plan.json" "${WORK_DIR}/gate_input.json" "$exp_vol_id" "$exp_pg_id" "$exp_w2_sid" >"${WORK_DIR}/gate.out" 2>&1; then
+              emit_gate_diag "${WORK_DIR}/gate.out"
               fail_containment "absent_create_recovery_gate_failed"
             fi
           elif [[ "$PHASE" == "F" ]]; then
             exp_vol_id="$(jq -r '.command.inputs.expected_volume_id' "${WORK_DIR}/manifest.json")"
-            if ! web1_replace_gate_phase_f "${WORK_DIR}/plan.json" "${WORK_DIR}/gate_input.json" "$exp_vol_id" >/dev/null; then
+            exp_old_sid="$(jq -r '.identity.old_server_id' "${WORK_DIR}/manifest.json")"
+            q4_old_sid=""
+            if ! q4_old_sid="$(jq -r 'if type == "object" and ((.old_server_id | type) == "number" or (.old_server_id | type) == "string") then (.old_server_id | tostring) else "" end' "${WORK_DIR}/gate_input.json" 2>/dev/null)"; then
+              fail_containment "phase_f_old_server_id_mismatch"
+            fi
+            if [[ -z "$q4_old_sid" || "$q4_old_sid" != "$exp_old_sid" ]]; then
+              fail_containment "phase_f_old_server_id_mismatch"
+            fi
+            if ! web1_replace_gate_phase_f "${WORK_DIR}/plan.json" "${WORK_DIR}/gate_input.json" "$exp_vol_id" >"${WORK_DIR}/gate.out" 2>&1; then
+              emit_gate_diag "${WORK_DIR}/gate.out"
               fail_containment "phase_f_gate_failed"
             fi
           elif [[ "$PHASE" == "R" ]]; then
             exp_old_sid="$(jq -r '.identity.old_server_id' "${WORK_DIR}/manifest.json")"
             exp_vol_id="$(jq -r '.command.inputs.expected_volume_id' "${WORK_DIR}/manifest.json")"
             exp_pg_id="$(jq -r '.command.inputs.expected_placement_group_id' "${WORK_DIR}/manifest.json")"
-            if ! web1_replace_gate_phase_r "${WORK_DIR}/plan.json" "${WORK_DIR}/gate_input.json" "$exp_old_sid" "$exp_w2_sid" "$exp_vol_id" "$exp_pg_id" >/dev/null; then
+            if ! web1_replace_gate_phase_r "${WORK_DIR}/plan.json" "${WORK_DIR}/gate_input.json" "$exp_old_sid" "$exp_w2_sid" "$exp_vol_id" "$exp_pg_id" >"${WORK_DIR}/gate.out" 2>&1; then
+              emit_gate_diag "${WORK_DIR}/gate.out"
               fail_containment "phase_r_gate_failed"
+            fi
+          elif [[ "$PHASE" == "APEX_UPDATE" || "$PHASE" == "DEPLOY_FAILBACK" ]]; then
+            if ! python3 -I - "${WORK_DIR}/plan.json" "${WORK_DIR}/manifest.json" "$PHASE" >"${WORK_DIR}/gate.out" 2>&1 <<'PY'
+          import importlib.util, re, sys
+          spec = importlib.util.spec_from_file_location("cm", "scripts/lib/command-manifest.py")
+          cm = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(cm)
+
+          plan_path, m_path, phase = sys.argv[1:4]
+          plan = cm.strict_parse_bytes(open(plan_path, "rb").read())
+          manifest = cm.strict_parse_bytes(open(m_path, "rb").read())
+          if type(plan) is not dict or type(plan.get("resource_changes")) is not list:
+              sys.exit("plan_missing_resource_changes")
+
+          def has_true(val):
+              if val is True:
+                  return True
+              if isinstance(val, dict):
+                  return any(has_true(v) for v in val.values())
+              if isinstance(val, list):
+                  return any(has_true(v) for v in val)
+              return False
+
+          want_addr = manifest["command"]["targets"][0]
+          target_rc = None
+          mutating = 0
+          for rc in plan["resource_changes"]:
+              if type(rc) is not dict:
+                  sys.exit("malformed_resource_change")
+              if rc.get("deposed") is not None or rc.get("previous_address") is not None:
+                  sys.exit("forbidden_plan_marker")
+              ch = rc.get("change")
+              if type(ch) is not dict or type(ch.get("actions")) is not list:
+                  sys.exit("malformed_change_block")
+              if ch.get("importing") is not None:
+                  sys.exit("forbidden_plan_marker")
+              acts = ch["actions"]
+              if acts == ["no-op"] or acts == ["read"]:
+                  if rc.get("address") == want_addr:
+                      target_rc = rc
+                  continue
+              if rc.get("address") != want_addr:
+                  sys.exit(f"out_of_scope_change:{rc.get('address')}")
+              if acts != ["update"]:
+                  sys.exit(f"forbidden_action:{acts}")
+              mutating += 1
+              target_rc = rc
+
+          if target_rc is None or mutating > 1:
+              sys.exit("target_resource_missing_or_ambiguous")
+
+          ch = target_rc["change"]
+          if has_true(ch.get("after_unknown")):
+              sys.exit("target_after_unknown")
+          after = ch.get("after")
+          if type(after) is not dict:
+              sys.exit("target_after_missing")
+
+          if phase == "APEX_UPDATE":
+              if target_rc.get("type") != "cloudflare_record":
+                  sys.exit("wrong_target_type")
+              if after.get("type") != "A" or after.get("proxied") is not True:
+                  sys.exit("apex_must_be_proxied_a_record")
+              if after.get("content") != manifest["command"]["inputs"]["target_ipv4"]:
+                  sys.exit("apex_content_ipv4_mismatch")
+          else:
+              if target_rc.get("type") != "cloudflare_zero_trust_tunnel_cloudflared_config":
+                  sys.exit("wrong_target_type")
+              cfgs = after.get("config")
+              if type(cfgs) is not list or len(cfgs) != 1 or type(cfgs[0]) is not dict:
+                  sys.exit("tunnel_config_block_invalid")
+              cfg0 = cfgs[0]
+              cfg_or = cfg0.get("origin_request")
+              if type(cfg_or) is list:
+                  for item in cfg_or:
+                      if type(item) is dict and (item.get("no_tls_verify") is True or item.get("origin_server_name") or item.get("http_host_header") or item.get("bastion_mode") is True or item.get("proxy_type")):
+                          sys.exit("forbidden_config_origin_request")
+              rules = cfg0.get("ingress_rule")
+              if type(rules) is not list or len(rules) != 4:
+                  sys.exit("tunnel_ingress_must_have_4_rules")
+              local_re = re.compile(r"(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])", re.IGNORECASE)
+              deploy_rules = []
+              ssh_rules = []
+              reg_rules = []
+              catchall = 0
+              for r in rules:
+                  if type(r) is not dict:
+                      sys.exit("malformed_ingress_rule")
+                  svc = r.get("service")
+                  if type(svc) is not str or not svc or local_re.search(svc):
+                      sys.exit("forbidden_or_missing_service")
+                  hn = (r.get("hostname") or "").lower()
+                  if hn == "" and svc == "http_status:404":
+                      catchall += 1
+                  elif hn.startswith("deploy."):
+                      deploy_rules.append(r)
+                  elif hn.startswith("ssh."):
+                      ssh_rules.append(r)
+                  elif hn.startswith("registry."):
+                      reg_rules.append(r)
+                  else:
+                      sys.exit(f"unexpected_ingress_hostname:{hn}")
+              if len(deploy_rules) != 1 or len(ssh_rules) != 1 or len(reg_rules) != 1 or catchall != 1:
+                  sys.exit("tunnel_ingress_closed_set_violated")
+              dep = deploy_rules[0]
+              if dep.get("hostname") != "deploy.soleur.ai" or (dep.get("path") or "") != "":
+                  sys.exit("deploy_rule_hostname_or_path_invalid")
+              if not cm.CANONICAL_WEB1_DEPLOY_SERVICE or dep.get("service") != cm.CANONICAL_WEB1_DEPLOY_SERVICE:
+                  sys.exit("deploy_failback_service_mismatch")
+              ors = dep.get("origin_request")
+              if type(ors) is not list or len(ors) != 1 or type(ors[0]) is not dict:
+                  sys.exit("deploy_origin_request_missing")
+              o0 = ors[0]
+              if o0.get("ca_pool") != "/etc/soleur/webhook-tls-ca.pem" or o0.get("no_tls_verify") is not False:
+                  sys.exit("deploy_tls_pin_violated")
+              if o0.get("origin_server_name") or o0.get("http_host_header") or o0.get("bastion_mode") is True or o0.get("proxy_type"):
+                  sys.exit("deploy_forbidden_origin_request_override")
+              ssh_r = ssh_rules[0]
+              if ssh_r.get("hostname") != "ssh.soleur.ai" or ssh_r.get("service") != "ssh://10.0.1.70:22":
+                  sys.exit("ssh_failback_forbidden")
+              before = ch.get("before")
+              if type(before) is dict and type(before.get("config")) is list and len(before["config"]) == 1 and type(before["config"][0]) is dict:
+                  b_rules = before["config"][0].get("ingress_rule") or []
+                  b_ssh = [r.get("service") for r in b_rules if type(r) is dict and (r.get("hostname") or "").lower() == "ssh.soleur.ai"]
+                  if b_ssh and b_ssh[0] != "ssh://10.0.1.70:22":
+                      sys.exit("ssh_before_service_drifted")
+                  b_reg = [r.get("service") for r in b_rules if type(r) is dict and (r.get("hostname") or "").lower().startswith("registry.")]
+                  if b_reg and b_reg[0] != reg_rules[0].get("service"):
+                      sys.exit("registry_service_mutated")
+          print(f"PASS semantic_plan_gate phase={phase}")
+          PY
+            then
+              emit_gate_diag "${WORK_DIR}/gate.out"
+              fail_containment "post_r_plan_gate_failed"
             fi
           fi
 
@@ -733,6 +1069,7 @@ jobs:
           {
             echo "verdict=VERIFIED"
             echo "bundle_id=${bundle_id}"
+            echo "recovery_diag=${rc_diag_line}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Shred scratch files and emit final VERDICT
@@ -748,6 +1085,7 @@ jobs:
           CONTAINMENT_VERDICT: ${{ steps.verify_containment.outputs.verdict }}
           CONTAINMENT_HOLD_REASON: ${{ steps.verify_containment.outputs.hold_reason }}
           BUNDLE_ID: ${{ steps.verify_containment.outputs.bundle_id }}
+          RECOVERY_DIAG: ${{ steps.verify_containment.outputs.recovery_diag }}
           REASON: ${{ inputs.reason }}
           RUN_ID: ${{ github.run_id }}
         run: |
@@ -779,5 +1117,8 @@ jobs:
             echo "- \`run_id\`: \`${RUN_ID}\`"
             echo "- \`command_manifest_sha256\`: \`${MANIFEST_SHA:-none}\`"
             echo "- \`hold_reason\`: \`${final_reason}\`"
+            if [[ -n "${RECOVERY_DIAG:-}" ]]; then
+              echo "- \`recovery_classification\`: \`${RECOVERY_DIAG}\`"
+            fi
             echo "- \`operator_reason\`: ${clean_reason:-none}"
           } >> "$GITHUB_STEP_SUMMARY"

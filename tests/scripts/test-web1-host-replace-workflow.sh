@@ -42,7 +42,7 @@ _whrw_floor() {
   local rc="${_whrw_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=45
+  MIN_CASES=62
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-web1-host-replace-workflow: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -193,11 +193,18 @@ prev_checkout = preview.get("steps", [{}])[0]
 if prev_checkout.get("uses") != "actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5" or prev_checkout.get("with", {}).get("persist-credentials") is not False:
     sys.exit("preview must use pinned actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 with persist-credentials: false")
 
+phase_case_patterns = (
+    (r'^\s*F\|R\)\s*\n\s*expected_kind="terraform_saved_plan_apply"', "F|R case arm"),
+    (r'^\s*APEX_UPDATE\|DEPLOY_FAILBACK\)\s*\n\s*expected_kind="terraform_saved_plan_apply"\s*\n\s*needs_attestation=1', "APEX_UPDATE|DEPLOY_FAILBACK case arm"),
+    (r'^\s*IDENTITY_ATTEST\|VERIFY\|FINAL_RELEASE\|POST_RELEASE_VERIFY\|UNPAUSE\)\s*\n\s*expected_kind="readback_verify"\s*\n\s*needs_attestation=1', "readback_verify post-create case arm"),
+)
+
 prev_grade = step_by_id(preview, "grade")
+prev_grade_lines = code_lines(prev_grade.get("run", ""))
 require_code_patterns(
-    code_lines(prev_grade.get("run", "")),
+    prev_grade_lines,
     "preview.grade",
-    (
+    phase_case_patterns + (
         (r'^\s*case "\$-" in \*x\*\)', "xtrace refusal"),
         (r"^\s*set -euo pipefail\b", "strict shell mode"),
         (r"^\s*umask 077\b", "umask 077"),
@@ -209,10 +216,13 @@ require_code_patterns(
         (r"^\s*(source|\.) tests/scripts/lib/plan-gate-preamble\.sh\b", "plan-gate-preamble.sh source"),
         (r"^\s*(source|\.) tests/scripts/lib/web-host-replace-gate\.sh\b", "web-host-replace-gate.sh source"),
         (r"^\s*(source|\.) tests/scripts/lib/web-host-birth-gate\.sh\b", "web-host-birth-gate.sh source"),
+        (r'phase_f_old_server_id_mismatch', "Phase F old_server_id cross-binding"),
         (r'web1_replace_gate_phase_f "\$work/plan\.json" "\$work/gate_input\.json"', "Phase F gate invocation"),
         (r'web1_replace_gate_phase_r "\$work/plan\.json" "\$work/gate_input\.json"', "Phase R gate invocation"),
         (r'web1_birth_gate_recovery_absent_create "\$work/plan\.json" "\$work/gate_input\.json"', "absent-create recovery gate invocation"),
         (r'web1_recovery_classify "\$work/gate_input\.json"', "recovery classifier invocation"),
+        (r'ssh_failback_forbidden', "DEPLOY_FAILBACK semantic plan gate"),
+        (r'apex_must_be_proxied_a_record', "APEX_UPDATE semantic plan gate"),
         (r'^\s*echo "VERDICT=HOLD mode=preview phase=\$\{PHASE\}', "fail-closed HOLD verdict emission"),
     ),
 )
@@ -248,7 +258,7 @@ ver_gate_lines = code_lines(ver_gate.get("run", ""))
 require_code_patterns(
     ver_gate_lines,
     "verify.verify_manifest",
-    (
+    phase_case_patterns + (
         (r'^\s*case "\$-" in \*x\*\)', "xtrace refusal"),
         (r'^\s*if \[\[ "\$GITHUB_REF_NAME_FULL" != "refs/heads/main" \]\]', "refs/heads/main guard"),
         (r'^\s*if \[\[ "\$RUN_ATTEMPT" != "1" \]\]', "run_attempt == 1 guard"),
@@ -284,10 +294,13 @@ require_code_patterns(
         (r'gh api\s+"repos/\$\{REPO\}/actions/workflows/\$\{WF_NAME\}/runs\?status=\$\{ST\}&per_page=100"', "active status containment query"),
         (r"^\s*(source|\.) tests/scripts/lib/web1-quiesce-gate\.sh\b", "web1-quiesce-gate.sh source"),
         (r'web1_quiesce_verify_live_freeze_containment "\$\{WORK_DIR\}/combined_runs\.json" "\$freeze_started_at"', "live freeze containment verifier"),
+        (r'phase_f_old_server_id_mismatch', "verify Phase F old_server_id cross-binding"),
         (r'web1_replace_gate_phase_f "\$\{WORK_DIR\}/plan\.json" "\$\{WORK_DIR\}/gate_input\.json"', "verify Phase F re-gate"),
         (r'web1_replace_gate_phase_r "\$\{WORK_DIR\}/plan\.json" "\$\{WORK_DIR\}/gate_input\.json"', "verify Phase R re-gate"),
         (r'web1_birth_gate_recovery_absent_create "\$\{WORK_DIR\}/plan\.json" "\$\{WORK_DIR\}/gate_input\.json"', "verify absent-create re-gate"),
         (r'web1_recovery_classify "\$\{WORK_DIR\}/gate_input\.json"', "verify recovery classifier re-gate"),
+        (r'ssh_failback_forbidden', "verify DEPLOY_FAILBACK semantic plan re-gate"),
+        (r'apex_must_be_proxied_a_record', "verify APEX_UPDATE semantic plan re-gate"),
     ),
 )
 
@@ -424,6 +437,7 @@ run_mutant "HRW-M26: redirecting gh api stderr to /dev/null rejected" "capture g
 run_mutant "HRW-M27: commenting out Phase R re-gate in verify rejected" "verify Phase R re-gate" 'step("verify", "verify_containment")["run"] = step("verify", "verify_containment")["run"].replace("if ! web1_replace_gate_phase_r \"${WORK_DIR}/plan.json\" \"${WORK_DIR}/gate_input.json\"", "if false; then # web1_replace_gate_phase_r \"${WORK_DIR}/plan.json\" \"${WORK_DIR}/gate_input.json\"")'
 run_mutant "HRW-M28: unpinning verify actions/checkout SHA rejected" "verify must use pinned actions/checkout" 'd["jobs"]["verify"]["steps"][0]["uses"] = "actions/checkout@v4"'
 run_mutant "HRW-M29: dropping verify.outputs rejected" "verify.outputs" 'del d["jobs"]["verify"]["outputs"]'
+run_mutant "HRW-M30: dropping needs_attestation=1 on APEX_UPDATE|DEPLOY_FAILBACK rejected" "APEX_UPDATE|DEPLOY_FAILBACK case arm" 'step("preview", "grade")["run"] = step("preview", "grade")["run"].replace("APEX_UPDATE|DEPLOY_FAILBACK)\n    expected_kind=\"terraform_saved_plan_apply\"\n    needs_attestation=1", "APEX_UPDATE|DEPLOY_FAILBACK)\n    expected_kind=\"terraform_saved_plan_apply\"")'
 
 echo "=== 4. Real extracted YAML step execution (behavioral tests) ==="
 python3 -I - "$WF_FILE" "$TMPD" <<'PY'
@@ -444,7 +458,6 @@ dump_step("verify", "verify_containment", "step_verify_containment.sh")
 dump_step("verify", "cleanup_and_verdict", "step_cleanup_verdict.sh")
 PY
 
-# Stub gh CLI for read-only verify_containment execution
 mkdir -p "$TMPD/bin"
 cat > "$TMPD/bin/gh" <<'SH'
 #!/usr/bin/env bash
@@ -456,6 +469,10 @@ if [[ "$mode" == "api_error" ]]; then
 fi
 if [[ "$mode" == "active_run" && "$*" == *"status=in_progress"* ]]; then
   echo '{"total_count":1,"workflow_runs":[{"id":999001,"status":"in_progress","created_at":"2026-12-27T12:00:00Z","updated_at":"2026-12-27T12:01:00Z"}]}'
+  exit 0
+fi
+if [[ "$mode" == "truncated" && "$*" == *"apply-web-platform-infra.yml/runs?per_page=100"* ]]; then
+  echo '{"total_count":150,"workflow_runs":[]}'
   exit 0
 fi
 echo '{"total_count":0,"workflow_runs":[]}'
@@ -477,15 +494,19 @@ PY
 WF_SHA="$(sha256sum "$WF_FILE" | awk '{print $1}')"
 COMMIT_SHA="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 W1_KEY='web-1'
+W1_PRIV_IP="$(sed -nE '/^[[:space:]]*#/d; /luks_monitor_profile[[:space:]]*=[[:space:]]*"primary"/{s/.*private_ip[[:space:]]*=[[:space:]]*"([0-9.]+)".*/\1/p;q}' "$REPO_ROOT/apps/web-platform/infra/variables.tf")"
+W1_DEPLOY_SVC="https://${W1_PRIV_IP}:9443"
 B2_SHA="1212121212121212121212121212121212121212121212121212121212121212"
 Q4_INNER_SHA="1313131313131313131313131313131313131313131313131313131313131313"
 F_INNER_SHA="1414141414141414141414141414141414141414141414141414141414141414"
 REND_SHA="1515151515151515151515151515151515151515151515151515151515151515"
 LB_EXIT_SHA="1818181818181818181818181818181818181818181818181818181818181818"
+RST_RB_SHA="1919191919191919191919191919191919191919191919191919191919191919"
+DF_RB_SHA="2020202020202020202020202020202020202020202020202020202020202020"
 IMG_DIGEST="sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 run_preview_and_verify() {
-  local label="$1" phase="$2" gmode="$3" m_file="$4" ev_file="$5" plan_file="$6" att_file="$7" gi_file="$8" gh_mode="${9:-clean}" ref="${10:-refs/heads/main}" attempt="${11:-1}"
+  local label="$1" phase="$2" gmode="$3" m_file="$4" ev_file="$5" plan_file="$6" att_file="$7" gi_file="$8" gh_mode="${9:-clean}" ref="${10:-refs/heads/main}" attempt="${11:-1}" confirm_override="${12:-}" verify_plan_override="${13:-}"
   local rtmp="$TMPD/run_${CASES}"
   mkdir -p "$rtmp"
   local pout="$rtmp/preview.out" psum="$rtmp/preview.sum"
@@ -507,18 +528,25 @@ run_preview_and_verify() {
 
   LAST_P_RC="$p_rc"
   LAST_P_LOG="$p_log"
+  LAST_P_SUM="$(cat "$psum")"
   LAST_V_RC=99
   LAST_V_LOG=""
+  LAST_V_SUM=""
   LAST_V_VERDICT=""
   LAST_WORK_DIR=""
   if [[ "$p_rc" -ne 0 ]]; then
     return 0
   fi
 
-  local p_verdict p_msha p_rid
+  local p_verdict p_msha p_rid confirm_sha v_plan_json
   p_verdict="$(awk -F= '$1=="verdict"{v=$2} END{print v}' "$pout")"
   p_msha="$(awk -F= '$1=="manifest_sha256"{v=$2} END{print v}' "$pout")"
   p_rid="$(awk -F= '$1=="preview_run_id"{v=$2} END{print v}' "$pout")"
+  confirm_sha="${confirm_override:-$p_msha}"
+  v_plan_json="$plan_json"
+  if [[ -n "$verify_plan_override" ]]; then
+    v_plan_json="$(cat "$verify_plan_override")"
+  fi
 
   local vm_out="$rtmp/vm.out" vc_out="$rtmp/vc.out" cl_out="$rtmp/cl.out" vsum="$rtmp/v.sum"
   : > "$vm_out"; : > "$vc_out"; : > "$cl_out"; : > "$vsum"
@@ -526,8 +554,8 @@ run_preview_and_verify() {
   local vm_rc=0 vm_log=""
   vm_log="$(cd "$REPO_ROOT" && env -i PATH="$TMPD/bin:$PATH" HOME="$HOME" \
     RUNNER_TEMP="$rtmp" GITHUB_OUTPUT="$vm_out" GITHUB_STEP_SUMMARY="$vsum" \
-    PHASE="$phase" GATE_MODE="$gmode" MANIFEST_JSON="$m_json" CONFIRM_MANIFEST_SHA256="$p_msha" \
-    PLAN_JSON="$plan_json" EVIDENCE_JSON="$ev_json" ATTESTATION_JSON="$att_json" GATE_INPUT_JSON="$gi_json" \
+    PHASE="$phase" GATE_MODE="$gmode" MANIFEST_JSON="$m_json" CONFIRM_MANIFEST_SHA256="$confirm_sha" \
+    PLAN_JSON="$v_plan_json" EVIDENCE_JSON="$ev_json" ATTESTATION_JSON="$att_json" GATE_INPUT_JSON="$gi_json" \
     REASON="Ref #14081 behavioral test ${label}" PREVIEW_VERDICT="$p_verdict" \
     PREVIEW_MANIFEST_SHA256="$p_msha" PREVIEW_RUN_ID="$p_rid" \
     RUN_ID="7000001" RUN_ATTEMPT="$attempt" GITHUB_REF_NAME_FULL="$ref" COMMIT_SHA="$COMMIT_SHA" \
@@ -539,7 +567,7 @@ run_preview_and_verify() {
   vm_hold="$(awk -F= '$1=="hold_reason"{v=$2} END{print v}' "$vm_out")"
   LAST_WORK_DIR="$wdir"
 
-  local vc_rc=1 vc_outcome="skipped" vc_log="" vc_verdict="" vc_hold="" vc_bid=""
+  local vc_rc=1 vc_outcome="skipped" vc_log="" vc_verdict="" vc_hold="" vc_bid="" vc_rdiag=""
   if [[ "$vm_rc" -eq 0 ]]; then
     vc_rc=0
     vc_log="$(cd "$REPO_ROOT" && env -i PATH="$TMPD/bin:$PATH" HOME="$HOME" \
@@ -555,6 +583,7 @@ run_preview_and_verify() {
     vc_verdict="$(awk -F= '$1=="verdict"{v=$2} END{print v}' "$vc_out")"
     vc_hold="$(awk -F= '$1=="hold_reason"{v=$2} END{print v}' "$vc_out")"
     vc_bid="$(awk -F= '$1=="bundle_id"{v=$2} END{print v}' "$vc_out")"
+    vc_rdiag="$(awk -F= '$1=="recovery_diag"{sub(/^recovery_diag=/,""); v=$0} END{print v}' "$vc_out")"
   fi
 
   local cl_rc=0 cl_log=""
@@ -563,11 +592,12 @@ run_preview_and_verify() {
     PHASE="$phase" GATE_MODE="$gmode" WORK_DIR="$wdir" MANIFEST_SHA="$vm_sha" \
     MANIFEST_HOLD_REASON="$vm_hold" CONTAINMENT_OUTCOME="$vc_outcome" \
     CONTAINMENT_VERDICT="$vc_verdict" CONTAINMENT_HOLD_REASON="$vc_hold" \
-    BUNDLE_ID="$vc_bid" REASON="Ref #14081 behavioral test ${label}" RUN_ID="7000001" \
+    BUNDLE_ID="$vc_bid" RECOVERY_DIAG="$vc_rdiag" REASON="Ref #14081 behavioral test ${label}" RUN_ID="7000001" \
     bash "$TMPD/step_cleanup_verdict.sh" 2>&1)" || cl_rc=$?
 
   LAST_V_RC=$(( vm_rc != 0 ? vm_rc : (vc_rc != 0 ? vc_rc : cl_rc) ))
   LAST_V_LOG="${vm_log}"$'\n'"${vc_log}"$'\n'"${cl_log}"
+  LAST_V_SUM="$(cat "$vsum")"
   LAST_V_VERDICT="$(awk -F= '$1=="verdict"{v=$2} END{print v}' "$cl_out")"
 }
 
@@ -622,23 +652,23 @@ run_preview_and_verify "F-ok" "F" "standard" "$TMPD/f_manifest.json" "$TMPD/f_ev
 if [[ "$LAST_P_RC" -eq 0 && "$LAST_V_RC" -eq 0 && "$LAST_V_VERDICT" == "VERIFIED" && ! -e "$LAST_WORK_DIR" ]]; then
   pass "HRW-B01: Phase F standard preview+verify passes and shreds scratch dir"
 else
-  fail "HRW-B01: Phase F failed (p_rc=$LAST_P_RC v_rc=$LAST_V_RC verdict=$LAST_V_VERDICT wdir_exists=$(test -e "$LAST_WORK_DIR" && echo yes || echo no) log='$LAST_P_LOG $LAST_V_LOG')"
+  fail "HRW-B01: Phase F failed (p_rc=$LAST_P_RC v_rc=$LAST_V_RC verdict=$LAST_V_VERDICT log='$LAST_P_LOG $LAST_V_LOG')"
 fi
 
-# Negative: active release run during freeze fails verify_containment and still shreds work_dir
+# Negative: active release run during freeze fails verify_containment and shreds work_dir
 CASES=$((CASES + 1))
 run_preview_and_verify "F-active-run" "F" "standard" "$TMPD/f_manifest.json" "$TMPD/f_ev.json" "$TMPD/f_plan.json" "" "$TMPD/f_q4_exit.json" "active_run"
 if [[ "$LAST_P_RC" -eq 0 && "$LAST_V_RC" -ne 0 && "$LAST_V_VERDICT" == "HOLD" && ! -e "$LAST_WORK_DIR" ]]; then
-  pass "HRW-B02: active release run triggers verify HOLD and still shreds scratch dir"
+  pass "HRW-B02: active release run triggers verify HOLD and shreds scratch dir"
 else
   fail "HRW-B02: active run not caught (p_rc=$LAST_P_RC v_rc=$LAST_V_RC verdict=$LAST_V_VERDICT)"
 fi
 
-# Negative: non-main ref fails verify_manifest and still shreds work_dir
+# Negative: non-main ref fails verify_manifest
 CASES=$((CASES + 1))
 run_preview_and_verify "F-non-main" "F" "standard" "$TMPD/f_manifest.json" "$TMPD/f_ev.json" "$TMPD/f_plan.json" "" "$TMPD/f_q4_exit.json" "clean" "refs/heads/feat" "1"
 if [[ "$LAST_P_RC" -eq 0 && "$LAST_V_RC" -ne 0 && "$LAST_V_VERDICT" == "HOLD" && "$LAST_V_LOG" == *"non_main_ref"* && ! -e "$LAST_WORK_DIR" ]]; then
-  pass "HRW-B03: non-main ref triggers verify HOLD (non_main_ref) and shreds scratch dir"
+  pass "HRW-B03: non-main ref triggers verify HOLD (non_main_ref)"
 else
   fail "HRW-B03: non-main ref not caught (v_rc=$LAST_V_RC verdict=$LAST_V_VERDICT)"
 fi
@@ -652,14 +682,65 @@ else
   fail "HRW-B04: rerun not caught (v_rc=$LAST_V_RC verdict=$LAST_V_VERDICT)"
 fi
 
-# Negative: tampered plan_json fails preview
+# Negative: confirm_manifest_sha256 mismatch fails verify_manifest
+CASES=$((CASES + 1))
+run_preview_and_verify "F-bad-confirm" "F" "standard" "$TMPD/f_manifest.json" "$TMPD/f_ev.json" "$TMPD/f_plan.json" "" "$TMPD/f_q4_exit.json" "clean" "refs/heads/main" "1" "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+if [[ "$LAST_P_RC" -eq 0 && "$LAST_V_RC" -ne 0 && "$LAST_V_VERDICT" == "HOLD" && "$LAST_V_LOG" == *"confirm_manifest_sha256_mismatch"* && ! -e "$LAST_WORK_DIR" ]]; then
+  pass "HRW-B04b: mismatched confirm_manifest_sha256 rejected by verify_manifest"
+else
+  fail "HRW-B04b: confirm mismatch not caught (v_rc=$LAST_V_RC log='$LAST_V_LOG')"
+fi
+
+# Negative: post-write verify_manifest failure (tampered plan in verify only) shreds populated work_dir
 jq '.resource_changes[0].change.actions = ["update"]' "$TMPD/f_plan.json" > "$TMPD/f_plan_tampered.json"
+CASES=$((CASES + 1))
+run_preview_and_verify "F-verify-postwrite-shred" "F" "standard" "$TMPD/f_manifest.json" "$TMPD/f_ev.json" "$TMPD/f_plan.json" "" "$TMPD/f_q4_exit.json" "clean" "refs/heads/main" "1" "" "$TMPD/f_plan_tampered.json"
+if [[ "$LAST_P_RC" -eq 0 && "$LAST_V_RC" -ne 0 && "$LAST_V_VERDICT" == "HOLD" && "$LAST_V_LOG" == *"manifest_grade_failed"* && ! -e "$LAST_WORK_DIR" ]]; then
+  pass "HRW-B04c: post-write verify_manifest failure still shreds populated work_dir"
+else
+  fail "HRW-B04c: post-write verify failure/shred failed (v_rc=$LAST_V_RC wdir_exists=$(test -e "$LAST_WORK_DIR" && echo yes || echo no))"
+fi
+
+# Negative: tampered plan_json fails preview
 CASES=$((CASES + 1))
 run_preview_and_verify "F-tampered-plan" "F" "standard" "$TMPD/f_manifest.json" "$TMPD/f_ev.json" "$TMPD/f_plan_tampered.json" "" "$TMPD/f_q4_exit.json"
 if [[ "$LAST_P_RC" -ne 0 && "$LAST_P_LOG" == *"VERDICT=HOLD"* && "$LAST_P_LOG" == *"manifest_grade_failed"* ]]; then
   pass "HRW-B05: tampered plan_json rejected in preview by saved_plan_sha256 binding"
 else
   fail "HRW-B05: tampered plan not caught (p_rc=$LAST_P_RC log='$LAST_P_LOG')"
+fi
+
+# Negative (Security F-03): Phase F q4_exit old_server_id != manifest.identity.old_server_id rejected
+jq '.old_server_id = 200000099' "$TMPD/f_q4_exit.json" > "$TMPD/f_q4_wrong_old.json"
+F_Q4_WOLD_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/f_q4_wrong_old.json" | sha256sum | awk '{print $1}')"
+jq '.resource_changes[0].change.before.server_id = 200000099' "$TMPD/f_plan.json" > "$TMPD/f_plan_wrong_old.json"
+F_PWOLD_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/f_plan_wrong_old.json" | sha256sum | awk '{print $1}')"
+jq --arg q4 "$F_Q4_WOLD_SHA" --arg ps "$F_PWOLD_SHA" '.command.inputs.q4_exit_bundle_sha256 = $q4 | .command.saved_plan_sha256 = $ps' "$TMPD/f_manifest.json" > "$TMPD/f_manifest_wrong_old.json"
+CASES=$((CASES + 1))
+run_preview_and_verify "F-wrong-old-sid" "F" "standard" "$TMPD/f_manifest_wrong_old.json" "$TMPD/f_ev.json" "$TMPD/f_plan_wrong_old.json" "" "$TMPD/f_q4_wrong_old.json"
+if [[ "$LAST_P_RC" -ne 0 && "$LAST_P_LOG" == *"phase_f_old_server_id_mismatch"* ]]; then
+  pass "HRW-B05b (F-03): Phase F q4_exit old_server_id != manifest.identity.old_server_id rejected"
+else
+  fail "HRW-B05b: old_server_id mismatch not caught (p_rc=$LAST_P_RC log='$LAST_P_LOG')"
+fi
+
+# Negative (SF P2-1): malformed gate_input_json emits structured VERDICT=HOLD in preview
+printf '{bad json' > "$TMPD/bad_gate_input.json"
+CASES=$((CASES + 1))
+run_preview_and_verify "F-malformed-gi" "F" "standard" "$TMPD/f_manifest.json" "$TMPD/f_ev.json" "$TMPD/f_plan.json" "" "$TMPD/bad_gate_input.json"
+if [[ "$LAST_P_RC" -ne 0 && "$LAST_P_LOG" == *"VERDICT=HOLD"* && "$LAST_P_LOG" == *"gate_input_json_invalid"* ]]; then
+  pass "HRW-B05c: malformed gate_input_json emits structured VERDICT=HOLD reason=gate_input_json_invalid"
+else
+  fail "HRW-B05c: malformed gate_input not handled cleanly (p_rc=$LAST_P_RC log='$LAST_P_LOG')"
+fi
+
+# Negative (SF P2-4): truncated GitHub API response (total_count > len) triggers verify HOLD
+CASES=$((CASES + 1))
+run_preview_and_verify "F-truncated-api" "F" "standard" "$TMPD/f_manifest.json" "$TMPD/f_ev.json" "$TMPD/f_plan.json" "" "$TMPD/f_q4_exit.json" "truncated"
+if [[ "$LAST_P_RC" -eq 0 && "$LAST_V_RC" -ne 0 && "$LAST_V_VERDICT" == "HOLD" && ! -e "$LAST_WORK_DIR" ]]; then
+  pass "HRW-B05d: truncated GitHub API total_count > len(workflow_runs) triggers verify HOLD"
+else
+  fail "HRW-B05d: API truncation not caught (v_rc=$LAST_V_RC verdict=$LAST_V_VERDICT log='$LAST_V_LOG')"
 fi
 
 # Fixture 2: Phase R (standard)
@@ -766,6 +847,18 @@ else
   fail "HRW-B07: absent_create_recovery failed (p_rc=$LAST_P_RC v_rc=$LAST_V_RC verdict=$LAST_V_VERDICT log='$LAST_P_LOG $LAST_V_LOG')"
 fi
 
+# Negative (SF P3-2): absent_create_recovery reusing f_unassigned_bundle_sha256 rejected
+jq --arg fu "$R_FU_JCS_SHA" '.recovery_evidence_sha256 = $fu' "$TMPD/rec_wrap_ev.json" > "$TMPD/rec_wrap_reuse.json"
+REC_WR_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/rec_wrap_reuse.json" | sha256sum | awk '{print $1}')"
+jq --arg ev "$REC_WR_SHA" '.evidence_bundle.bundle_sha256 = $ev' "$TMPD/rec_manifest.json" > "$TMPD/rec_manifest_reuse.json"
+CASES=$((CASES + 1))
+run_preview_and_verify "R-absent-reuse" "R" "absent_create_recovery" "$TMPD/rec_manifest_reuse.json" "$TMPD/rec_wrap_reuse.json" "$TMPD/rec_plan.json" "" "$TMPD/r_f_unassigned.json"
+if [[ "$LAST_P_RC" -ne 0 && "$LAST_P_LOG" == *"evidence_envelope_invalid"* ]]; then
+  pass "HRW-B07b: absent_create_recovery reusing f_unassigned_bundle_sha256 rejected"
+else
+  fail "HRW-B07b: reuse not caught (p_rc=$LAST_P_RC log='$LAST_P_LOG')"
+fi
+
 # Negative: absent_create_recovery with phase=F rejected
 CASES=$((CASES + 1))
 run_preview_and_verify "F-absent-create-reject" "F" "absent_create_recovery" "$TMPD/f_manifest.json" "$TMPD/f_ev.json" "$TMPD/f_plan.json" "" "$TMPD/f_q4_exit.json"
@@ -775,7 +868,7 @@ else
   fail "HRW-B08: absent_create_recovery allowed for non-R (p_rc=$LAST_P_RC log='$LAST_P_LOG')"
 fi
 
-# Fixture 4: recovery_classify (actionable OK + explicit HOLD negative)
+# Fixture 4: recovery_classify (OK + actionable CLASSIFIED + HOLD + phase mismatch + non-object JSON)
 jq -cn '{phase: "F", command_index: 9, command_failed: false, dispatch_continued: false, always_readonly_boundary: true, always_mutated: false, last_success_marker: "Q4_VERIFIED", fresh_live_state: {source: "live_api", inventory_complete: true, epoch_correlated: true, volume_attachment_state: "unassigned", volume_delete_protection: true, readback_verified: true}}' > "$TMPD/rc_ok.json"
 RC_OK_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/rc_ok.json" | sha256sum | awk '{print $1}')"
 jq -cn --arg fsa "$TS_START" --arg rsha "$RC_OK_SHA" '{phase: "F", freeze_started_at: $fsa, recovery_input_sha256: $rsha}' > "$TMPD/rc_ev.json"
@@ -784,10 +877,52 @@ jq --arg ev "$RC_EV_SHA" '.command.saved_plan_sha256 = null | .evidence_bundle.b
 
 CASES=$((CASES + 1))
 run_preview_and_verify "RC-ok" "F" "recovery_classify" "$TMPD/rc_manifest.json" "$TMPD/rc_ev.json" "" "" "$TMPD/rc_ok.json"
-if [[ "$LAST_P_RC" -eq 0 && "$LAST_V_RC" -eq 0 && "$LAST_V_VERDICT" == "VERIFIED" ]]; then
-  pass "HRW-B09: recovery_classify preview+verify passes on valid OK state"
+if [[ "$LAST_P_RC" -eq 0 && "$LAST_V_RC" -eq 0 && "$LAST_V_VERDICT" == "VERIFIED" && "$LAST_P_SUM" == *"recovery_classification"* && "$LAST_V_SUM" == *"recovery_classification"* ]]; then
+  pass "HRW-B09: recovery_classify preview+verify passes on OK state and surfaces classification in summary"
 else
-  fail "HRW-B09: recovery_classify failed (p_rc=$LAST_P_RC v_rc=$LAST_V_RC verdict=$LAST_V_VERDICT log='$LAST_P_LOG $LAST_V_LOG')"
+  fail "HRW-B09: recovery_classify failed (p_rc=$LAST_P_RC v_rc=$LAST_V_RC verdict=$LAST_V_VERDICT sum='$LAST_V_SUM')"
+fi
+
+# Actionable CLASSIFIED recovery arm (Phase R absent-create route)
+jq -cn '{phase: "R", command_index: 10, command_failed: true, dispatch_continued: false, always_readonly_boundary: true, always_mutated: false, last_success_marker: "F_UNASSIGNED", failure_class: "absent", fresh_live_state: {source: "live_api", inventory_complete: true, epoch_correlated: true, web1_server_present: false, volume_attachment_state: "unassigned", volume_delete_protection: true, mounts_active: 0, active_writers: 0, readback_verified: true}}' > "$TMPD/rc_cls.json"
+RC_CLS_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/rc_cls.json" | sha256sum | awk '{print $1}')"
+jq -cn --arg fsa "$TS_START" --arg rsha "$RC_CLS_SHA" '{phase: "R", freeze_started_at: $fsa, recovery_input_sha256: $rsha}' > "$TMPD/rc_cls_ev.json"
+RC_CEV_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/rc_cls_ev.json" | sha256sum | awk '{print $1}')"
+jq --arg ev "$RC_CEV_SHA" '.command.saved_plan_sha256 = null | .evidence_bundle.bundle_sha256 = $ev' "$TMPD/r_manifest.json" > "$TMPD/rc_cls_manifest.json"
+CASES=$((CASES + 1))
+run_preview_and_verify "RC-classified" "R" "recovery_classify" "$TMPD/rc_cls_manifest.json" "$TMPD/rc_cls_ev.json" "" "" "$TMPD/rc_cls.json"
+if [[ "$LAST_P_RC" -eq 0 && "$LAST_V_RC" -eq 0 && "$LAST_V_VERDICT" == "VERIFIED" && "$LAST_V_LOG" == *"route=absent_create_recovery"* ]]; then
+  pass "HRW-B09b: recovery_classify passes actionable CLASSIFIED arm and emits route diagnostics"
+else
+  fail "HRW-B09b: CLASSIFIED arm failed (p_rc=$LAST_P_RC v_rc=$LAST_V_RC log='$LAST_P_LOG $LAST_V_LOG')"
+fi
+
+# Negative: recovery_phase_mismatch (manifest=F, gate_input.phase=R)
+jq '.phase = "R"' "$TMPD/rc_ok.json" > "$TMPD/rc_wrong_phase.json"
+RC_WP_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/rc_wrong_phase.json" | sha256sum | awk '{print $1}')"
+jq -cn --arg fsa "$TS_START" --arg rsha "$RC_WP_SHA" '{phase: "F", freeze_started_at: $fsa, recovery_input_sha256: $rsha}' > "$TMPD/rc_wp_ev.json"
+RC_WPEV_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/rc_wp_ev.json" | sha256sum | awk '{print $1}')"
+jq --arg ev "$RC_WPEV_SHA" '.evidence_bundle.bundle_sha256 = $ev' "$TMPD/rc_manifest.json" > "$TMPD/rc_wp_manifest.json"
+CASES=$((CASES + 1))
+run_preview_and_verify "RC-wrong-phase" "F" "recovery_classify" "$TMPD/rc_wp_manifest.json" "$TMPD/rc_wp_ev.json" "" "" "$TMPD/rc_wrong_phase.json"
+if [[ "$LAST_P_RC" -ne 0 && "$LAST_P_LOG" == *"recovery_phase_mismatch"* ]]; then
+  pass "HRW-B09c: recovery_classify rejects phase mismatch between manifest and gate_input"
+else
+  fail "HRW-B09c: phase mismatch not caught (p_rc=$LAST_P_RC log='$LAST_P_LOG')"
+fi
+
+# Negative (SF P2-2): non-object JSON in recovery_classify emits structured VERDICT=HOLD
+printf '[]' > "$TMPD/rc_arr.json"
+RC_ARR_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/rc_arr.json" | sha256sum | awk '{print $1}')"
+jq -cn --arg fsa "$TS_START" --arg rsha "$RC_ARR_SHA" '{phase: "F", freeze_started_at: $fsa, recovery_input_sha256: $rsha}' > "$TMPD/rc_arr_ev.json"
+RC_AEV_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/rc_arr_ev.json" | sha256sum | awk '{print $1}')"
+jq --arg ev "$RC_AEV_SHA" '.evidence_bundle.bundle_sha256 = $ev' "$TMPD/rc_manifest.json" > "$TMPD/rc_arr_manifest.json"
+CASES=$((CASES + 1))
+run_preview_and_verify "RC-non-object" "F" "recovery_classify" "$TMPD/rc_arr_manifest.json" "$TMPD/rc_arr_ev.json" "" "" "$TMPD/rc_arr.json"
+if [[ "$LAST_P_RC" -ne 0 && "$LAST_P_LOG" == *"VERDICT=HOLD"* && "$LAST_P_LOG" == *"recovery_phase_mismatch"* ]]; then
+  pass "HRW-B09d: non-object JSON [] in recovery_classify emits structured VERDICT=HOLD"
+else
+  fail "HRW-B09d: non-object recovery_classify not handled cleanly (p_rc=$LAST_P_RC log='$LAST_P_LOG')"
 fi
 
 jq '.command_failed = true | .dispatch_continued = true' "$TMPD/rc_ok.json" > "$TMPD/rc_bad.json"
@@ -804,7 +939,7 @@ else
   fail "HRW-B10: recovery_classify did not reject HOLD state (p_rc=$LAST_P_RC log='$LAST_P_LOG')"
 fi
 
-# Fixture 5: Post-create APEX_UPDATE with attestation + plan binding
+# Shared post-create attestation fixture
 jq -cn --arg c "$COMMIT_SHA" --arg rend "$REND_SHA" --arg img "$IMG_DIGEST" --arg psha "$B2_SHA" --arg host "$W1_KEY" '
   {
     schema_version: "soleur.identity_attestation.v1", read_only: true, authorizes_mutation: false,
@@ -820,7 +955,8 @@ jq -cn --arg c "$COMMIT_SHA" --arg rend "$REND_SHA" --arg img "$IMG_DIGEST" --ar
   }' > "$TMPD/att.json"
 ATT_JCS_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/att.json" | sha256sum | awk '{print $1}')"
 
-jq -cn '{format_version:"1.2", resource_changes:[{address:"cloudflare_record.app", type:"cloudflare_record", change:{actions:["update"], before:{content:"198.51.100.1"}, after:{content:"198.51.100.10"}}}]}' > "$TMPD/apex_plan.json"
+# Fixture 5: APEX_UPDATE (valid + mutated unproxied plan rejected by F-01 semantic plan gate)
+jq -cn '{format_version:"1.2", resource_changes:[{address:"cloudflare_record.app", type:"cloudflare_record", change:{actions:["update"], before:{type:"A", proxied:true, content:"198.51.100.1"}, after:{type:"A", proxied:true, content:"198.51.100.10"}, after_unknown:{}}}]}' > "$TMPD/apex_plan.json"
 APEX_PLAN_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/apex_plan.json" | sha256sum | awk '{print $1}')"
 jq -cn --arg fsa "$TS_START" '{phase: "APEX_UPDATE", freeze_started_at: $fsa}' > "$TMPD/apex_ev.json"
 APEX_EV_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/apex_ev.json" | sha256sum | awk '{print $1}')"
@@ -846,9 +982,21 @@ jq -cn --arg w1 "$W1_KEY" --arg c "$COMMIT_SHA" --arg wf "$WF_SHA" --arg ps "$AP
 CASES=$((CASES + 1))
 run_preview_and_verify "APEX-ok" "APEX_UPDATE" "standard" "$TMPD/apex_manifest.json" "$TMPD/apex_ev.json" "$TMPD/apex_plan.json" "$TMPD/att.json" ""
 if [[ "$LAST_P_RC" -eq 0 && "$LAST_V_RC" -eq 0 && "$LAST_V_VERDICT" == "VERIFIED" ]]; then
-  pass "HRW-B11: APEX_UPDATE preview+verify passes with attestation + plan binding"
+  pass "HRW-B11: APEX_UPDATE preview+verify passes with attestation + semantic plan gate"
 else
   fail "HRW-B11: APEX_UPDATE failed (p_rc=$LAST_P_RC v_rc=$LAST_V_RC verdict=$LAST_V_VERDICT log='$LAST_P_LOG $LAST_V_LOG')"
+fi
+
+# Negative (F-01): APEX_UPDATE plan with proxied=false rejected even with matching saved_plan_sha256
+jq '.resource_changes[0].change.after.proxied = false' "$TMPD/apex_plan.json" > "$TMPD/apex_plan_unprox.json"
+AP_UP_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/apex_plan_unprox.json" | sha256sum | awk '{print $1}')"
+jq --arg ps "$AP_UP_SHA" '.command.saved_plan_sha256 = $ps' "$TMPD/apex_manifest.json" > "$TMPD/apex_manifest_unprox.json"
+CASES=$((CASES + 1))
+run_preview_and_verify "APEX-unprox-plan" "APEX_UPDATE" "standard" "$TMPD/apex_manifest_unprox.json" "$TMPD/apex_ev.json" "$TMPD/apex_plan_unprox.json" "$TMPD/att.json" ""
+if [[ "$LAST_P_RC" -ne 0 && "$LAST_P_LOG" == *"post_r_plan_gate_failed"* && "$LAST_P_LOG" == *"apex_must_be_proxied_a_record"* ]]; then
+  pass "HRW-B11b (F-01): APEX_UPDATE unproxied plan rejected by semantic plan gate"
+else
+  fail "HRW-B11b: unproxied apex plan not caught (p_rc=$LAST_P_RC log='$LAST_P_LOG')"
 fi
 
 # Negative: APEX_UPDATE missing attestation_json fails preview
@@ -860,12 +1008,116 @@ else
   fail "HRW-B12: missing attestation not caught (p_rc=$LAST_P_RC log='$LAST_P_LOG')"
 fi
 
-# Fixture 6: Post-create UNPAUSE (readback_verify)
+# Fixture 6: DEPLOY_FAILBACK (valid + SSH failback plan rejected by F-01)
+jq -cn --arg svc "$W1_DEPLOY_SVC" '{
+  format_version: "1.2",
+  resource_changes: [{
+    address: "cloudflare_zero_trust_tunnel_cloudflared_config.web",
+    type: "cloudflare_zero_trust_tunnel_cloudflared_config",
+    change: {
+      actions: ["update"],
+      before: { config: [{ ingress_rule: [
+        { hostname: "deploy.soleur.ai", path: "", service: "https://10.0.1.11:9443", origin_request: [{ ca_pool: "/etc/soleur/webhook-tls-ca.pem", no_tls_verify: false }] },
+        { hostname: "ssh.soleur.ai", path: "", service: "ssh://10.0.1.70:22" },
+        { hostname: "registry.soleur.ai", path: "", service: "https://10.0.1.30:5000" },
+        { hostname: "", service: "http_status:404" }
+      ] }] },
+      after: { config: [{ ingress_rule: [
+        { hostname: "deploy.soleur.ai", path: "", service: $svc, origin_request: [{ ca_pool: "/etc/soleur/webhook-tls-ca.pem", no_tls_verify: false }] },
+        { hostname: "ssh.soleur.ai", path: "", service: "ssh://10.0.1.70:22" },
+        { hostname: "registry.soleur.ai", path: "", service: "https://10.0.1.30:5000" },
+        { hostname: "", service: "http_status:404" }
+      ] }] },
+      after_unknown: {}
+    }
+  }]
+}' > "$TMPD/df_plan.json"
+DF_PLAN_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/df_plan.json" | sha256sum | awk '{print $1}')"
+jq -cn --arg fsa "$TS_START" '{phase: "DEPLOY_FAILBACK", freeze_started_at: $fsa}' > "$TMPD/df_ev.json"
+DF_EV_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/df_ev.json" | sha256sum | awk '{print $1}')"
+jq --arg ps "$DF_PLAN_SHA" --arg rrb "$RST_RB_SHA" --arg ev "$DF_EV_SHA" --arg svc "$W1_DEPLOY_SVC" \
+  '.phase = "DEPLOY_FAILBACK" | .command_index = 17 | .command.targets = ["cloudflare_zero_trust_tunnel_cloudflared_config.web"] | .command.saved_plan_sha256 = $ps | .command.inputs = {route: "deploy_failback", target_service: $svc, ca_pool: "/etc/soleur/webhook-tls-ca.pem", no_tls_verify: false, allow_ssh_failback: false, restore_readback_bundle_sha256: $rrb} | .evidence_bundle.bundle_sha256 = $ev' \
+  "$TMPD/apex_manifest.json" > "$TMPD/df_manifest.json"
+
+CASES=$((CASES + 1))
+run_preview_and_verify "DF-ok" "DEPLOY_FAILBACK" "standard" "$TMPD/df_manifest.json" "$TMPD/df_ev.json" "$TMPD/df_plan.json" "$TMPD/att.json" ""
+if [[ "$LAST_P_RC" -eq 0 && "$LAST_V_RC" -eq 0 && "$LAST_V_VERDICT" == "VERIFIED" ]]; then
+  pass "HRW-B12b: DEPLOY_FAILBACK preview+verify passes semantic tunnel plan gate"
+else
+  fail "HRW-B12b: DEPLOY_FAILBACK failed (p_rc=$LAST_P_RC v_rc=$LAST_V_RC log='$LAST_P_LOG $LAST_V_LOG')"
+fi
+
+# Negative (F-01): DEPLOY_FAILBACK plan failing back ssh.soleur.ai to primary web host rejected
+jq --arg ssh_svc "ssh://${W1_PRIV_IP}:22" '.resource_changes[0].change.after.config[0].ingress_rule[1].service = $ssh_svc' "$TMPD/df_plan.json" > "$TMPD/df_plan_sshfb.json"
+DF_SSH_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/df_plan_sshfb.json" | sha256sum | awk '{print $1}')"
+jq --arg ps "$DF_SSH_SHA" '.command.saved_plan_sha256 = $ps' "$TMPD/df_manifest.json" > "$TMPD/df_manifest_sshfb.json"
+CASES=$((CASES + 1))
+run_preview_and_verify "DF-ssh-fb" "DEPLOY_FAILBACK" "standard" "$TMPD/df_manifest_sshfb.json" "$TMPD/df_ev.json" "$TMPD/df_plan_sshfb.json" "$TMPD/att.json" ""
+if [[ "$LAST_P_RC" -ne 0 && "$LAST_P_LOG" == *"post_r_plan_gate_failed"* && "$LAST_P_LOG" == *"ssh_failback_forbidden"* ]]; then
+  pass "HRW-B12c (F-01): DEPLOY_FAILBACK plan mutating ssh.soleur.ai rejected (ssh_failback_forbidden)"
+else
+  fail "HRW-B12c: ssh failback plan not caught (p_rc=$LAST_P_RC log='$LAST_P_LOG')"
+fi
+
+# Fixture 7: Remaining 4 readback_verify post-create phases (IDENTITY_ATTEST, VERIFY, FINAL_RELEASE, POST_RELEASE_VERIFY) + UNPAUSE
+jq -cn --arg fsa "$TS_START" '{phase: "IDENTITY_ATTEST", freeze_started_at: $fsa}' > "$TMPD/ida_ev.json"
+IDA_EV_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/ida_ev.json" | sha256sum | awk '{print $1}')"
+jq --arg w1 "$W1_KEY" --arg ev "$IDA_EV_SHA" \
+  '.phase = "IDENTITY_ATTEST" | .command_index = 11 | .command.kind = "readback_verify" | .command.targets = [] | .command.saved_plan_sha256 = null | .command.inputs = {stage: "identity_attest_readback", expected_host: $w1} | .evidence_bundle.bundle_sha256 = $ev' \
+  "$TMPD/apex_manifest.json" > "$TMPD/ida_manifest.json"
+CASES=$((CASES + 1))
+run_preview_and_verify "IDA-ok" "IDENTITY_ATTEST" "standard" "$TMPD/ida_manifest.json" "$TMPD/ida_ev.json" "" "$TMPD/att.json" ""
+if [[ "$LAST_P_RC" -eq 0 && "$LAST_V_RC" -eq 0 && "$LAST_V_VERDICT" == "VERIFIED" ]]; then
+  pass "HRW-B12d: IDENTITY_ATTEST readback_verify preview+verify passes"
+else
+  fail "HRW-B12d: IDENTITY_ATTEST failed (p_rc=$LAST_P_RC v_rc=$LAST_V_RC log='$LAST_P_LOG $LAST_V_LOG')"
+fi
+
+jq -cn --arg fsa "$TS_START" '{phase: "VERIFY", freeze_started_at: $fsa}' > "$TMPD/ver_ev.json"
+VER_EV_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/ver_ev.json" | sha256sum | awk '{print $1}')"
+jq --arg w1 "$W1_KEY" --arg ev "$VER_EV_SHA" \
+  '.phase = "VERIFY" | .command_index = 13 | .command.inputs = {stage: "post_r_verify", expected_host: $w1, boundary_name: "B3"} | .evidence_bundle.bundle_sha256 = $ev' \
+  "$TMPD/ida_manifest.json" > "$TMPD/ver_manifest.json"
+CASES=$((CASES + 1))
+run_preview_and_verify "VERIFY-ok" "VERIFY" "standard" "$TMPD/ver_manifest.json" "$TMPD/ver_ev.json" "" "$TMPD/att.json" ""
+if [[ "$LAST_P_RC" -eq 0 && "$LAST_V_RC" -eq 0 && "$LAST_V_VERDICT" == "VERIFIED" ]]; then
+  pass "HRW-B12e: VERIFY readback_verify preview+verify passes"
+else
+  fail "HRW-B12e: VERIFY failed (p_rc=$LAST_P_RC v_rc=$LAST_V_RC log='$LAST_P_LOG $LAST_V_LOG')"
+fi
+
+jq -cn --arg fsa "$TS_START" '{phase: "FINAL_RELEASE", freeze_started_at: $fsa}' > "$TMPD/fr_ev.json"
+FR_EV_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/fr_ev.json" | sha256sum | awk '{print $1}')"
+jq --arg w1 "$W1_KEY" --arg c "$COMMIT_SHA" --arg dfrb "$DF_RB_SHA" --arg ev "$FR_EV_SHA" \
+  '.phase = "FINAL_RELEASE" | .command_index = 18 | .command.inputs = {stage: "final_release_gate", expected_host: $w1, release_sha: $c, allow_web2_exception: false, deploy_failback_readback_sha256: $dfrb} | .evidence_bundle.bundle_sha256 = $ev' \
+  "$TMPD/ida_manifest.json" > "$TMPD/fr_manifest.json"
+CASES=$((CASES + 1))
+run_preview_and_verify "FR-ok" "FINAL_RELEASE" "standard" "$TMPD/fr_manifest.json" "$TMPD/fr_ev.json" "" "$TMPD/att.json" ""
+if [[ "$LAST_P_RC" -eq 0 && "$LAST_V_RC" -eq 0 && "$LAST_V_VERDICT" == "VERIFIED" ]]; then
+  pass "HRW-B12f: FINAL_RELEASE readback_verify preview+verify passes"
+else
+  fail "HRW-B12f: FINAL_RELEASE failed (p_rc=$LAST_P_RC v_rc=$LAST_V_RC log='$LAST_P_LOG $LAST_V_LOG')"
+fi
+
+jq -cn --arg fsa "$TS_START" '{phase: "POST_RELEASE_VERIFY", freeze_started_at: $fsa}' > "$TMPD/prv_ev.json"
+PRV_EV_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/prv_ev.json" | sha256sum | awk '{print $1}')"
+jq --arg w1 "$W1_KEY" --arg ev "$PRV_EV_SHA" \
+  '.phase = "POST_RELEASE_VERIFY" | .command_index = 19 | .command.inputs = {stage: "post_release_verify", expected_host: $w1, boundary_name: "B5"} | .evidence_bundle.bundle_sha256 = $ev' \
+  "$TMPD/ida_manifest.json" > "$TMPD/prv_manifest.json"
+CASES=$((CASES + 1))
+run_preview_and_verify "PRV-ok" "POST_RELEASE_VERIFY" "standard" "$TMPD/prv_manifest.json" "$TMPD/prv_ev.json" "" "$TMPD/att.json" ""
+if [[ "$LAST_P_RC" -eq 0 && "$LAST_V_RC" -eq 0 && "$LAST_V_VERDICT" == "VERIFIED" ]]; then
+  pass "HRW-B12g: POST_RELEASE_VERIFY readback_verify preview+verify passes"
+else
+  fail "HRW-B12g: POST_RELEASE_VERIFY failed (p_rc=$LAST_P_RC v_rc=$LAST_V_RC log='$LAST_P_LOG $LAST_V_LOG')"
+fi
+
+# UNPAUSE
 jq -cn --arg fsa "$TS_START" '{phase: "UNPAUSE", freeze_started_at: $fsa}' > "$TMPD/unp_ev.json"
 UNP_EV_SHA="$(python3 -I "$CM_PY" canonicalize "$TMPD/unp_ev.json" | sha256sum | awk '{print $1}')"
 jq --arg w1 "$W1_KEY" --arg b5 "$B2_SHA" --arg ev "$UNP_EV_SHA" \
-  '.phase = "UNPAUSE" | .command_index = 20 | .command.kind = "readback_verify" | .command.targets = [] | .command.saved_plan_sha256 = null | .command.inputs = {stage: "unpause_gate", expected_host: $w1, b5_bundle_sha256: $b5, require_b5_inventory_match: true, allow_partial_unpause: false} | .evidence_bundle.bundle_sha256 = $ev' \
-  "$TMPD/apex_manifest.json" > "$TMPD/unp_manifest.json"
+  '.phase = "UNPAUSE" | .command_index = 20 | .command.inputs = {stage: "unpause_gate", expected_host: $w1, b5_bundle_sha256: $b5, require_b5_inventory_match: true, allow_partial_unpause: false} | .evidence_bundle.bundle_sha256 = $ev' \
+  "$TMPD/ida_manifest.json" > "$TMPD/unp_manifest.json"
 
 CASES=$((CASES + 1))
 run_preview_and_verify "UNPAUSE-ok" "UNPAUSE" "standard" "$TMPD/unp_manifest.json" "$TMPD/unp_ev.json" "" "$TMPD/att.json" ""

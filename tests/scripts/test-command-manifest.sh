@@ -42,7 +42,7 @@ _cm_floor() {
   local rc="${_cm_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=184
+  MIN_CASES=185
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-command-manifest: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -1212,6 +1212,8 @@ LB_EXIT_SHA="1818181818181818181818181818181818181818181818181818181818181818"
 RST_RB_SHA="1919191919191919191919191919191919191919191919191919191919191919"
 DF_RB_SHA="2020202020202020202020202020202020202020202020202020202020202020"
 B5_SHA="2121212121212121212121212121212121212121212121212121212121212121"
+W1_PRIV_IP="$(sed -nE '/^[[:space:]]*#/d; /luks_monitor_profile[[:space:]]*=[[:space:]]*"primary"/{s/.*private_ip[[:space:]]*=[[:space:]]*"([0-9.]+)".*/\1/p;q}' "$REPO_ROOT/apps/web-platform/infra/variables.tf")"
+W1_DEPLOY_SVC="https://${W1_PRIV_IP}:9443"
 
 # APEX_UPDATE
 jq --arg w1 "$W1_KEY" --arg att "$ATT_SHA" --arg lbe "$LB_EXIT_SHA" --arg img "$IMG_DIGEST" --arg rend "$BUNDLE_SHA" \
@@ -1242,7 +1244,7 @@ else
   fail "MP-3l: rc=$rc out='$out' d='$d_apex' dp='$d_apex_perm'"
 fi
 
-jq '.command.inputs.target_ipv4 = "10.0.1.10"' "$TMPD/manifest_apex.json" > "$TMPD/m_apex_priv.json"
+jq '.command.inputs.target_ipv4 = "10.0.1.12"' "$TMPD/manifest_apex.json" > "$TMPD/m_apex_priv.json"
 d_ap=$(python3 -I "$CM_PY" digest "$TMPD/m_apex_priv.json" 2>/dev/null || echo "$PLAN_SHA")
 assert_cm_reject "MP-3m: APEX_UPDATE private RFC1918 target_ipv4 rejected" "semantic_allowlist" \
   grade "$TMPD/m_apex_priv.json" --expected-sha256 "$d_ap" --phase APEX_UPDATE --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
@@ -1287,18 +1289,25 @@ d_aab=$(python3 -I "$CM_PY" digest "$TMPD/m_apex_attbad.json" 2>/dev/null || ech
 assert_cm_reject "MP-3r: APEX_UPDATE attestation primary_ip mismatch rejected" "attestation_identity_mismatch" \
   grade "$TMPD/m_apex_attbad.json" --expected-sha256 "$d_aab" --phase APEX_UPDATE --expected-kind terraform_saved_plan_apply --attestation-file "$TMPD/att_apex_badip.json" --now "$NOW_FRESH"
 
+jq '.host_name = "web-2"' "$TMPD/att_apex_ok.json" > "$TMPD/att_apex_w2host.json"
+ATT_W2HOST_SHA=$(python3 -I "$CM_PY" canonicalize "$TMPD/att_apex_w2host.json" | sha256sum | awk '{print $1}')
+jq --arg att "$ATT_W2HOST_SHA" '.prior_attestation_sha256 = $att' "$TMPD/manifest_apex.json" > "$TMPD/m_apex_w2host.json"
+d_aw2h=$(python3 -I "$CM_PY" digest "$TMPD/m_apex_w2host.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3r2: APEX_UPDATE web-2 attestation host_name rejected (F-02)" "attestation_identity_mismatch" \
+  grade "$TMPD/m_apex_w2host.json" --expected-sha256 "$d_aw2h" --phase APEX_UPDATE --expected-kind terraform_saved_plan_apply --attestation-file "$TMPD/att_apex_w2host.json" --now "$NOW_FRESH"
+
 # DEPLOY_FAILBACK
-jq --arg rrb "$RST_RB_SHA" \
+jq --arg rrb "$RST_RB_SHA" --arg svc "$W1_DEPLOY_SVC" \
   '.phase = "DEPLOY_FAILBACK"
    | .command_index = 17
    | .command.targets = ["cloudflare_zero_trust_tunnel_cloudflared_config.web"]
-   | .command.inputs = {route: "deploy_failback", target_service: "https://10.0.1.10:9443", ca_pool: "/etc/soleur/webhook-tls-ca.pem", no_tls_verify: false, allow_ssh_failback: false, restore_readback_bundle_sha256: $rrb}' \
+   | .command.inputs = {route: "deploy_failback", target_service: $svc, ca_pool: "/etc/soleur/webhook-tls-ca.pem", no_tls_verify: false, allow_ssh_failback: false, restore_readback_bundle_sha256: $rrb}' \
   "$TMPD/manifest_apex.json" > "$TMPD/manifest_df.json"
 d_df=$(python3 -I "$CM_PY" digest "$TMPD/manifest_df.json" 2>/dev/null || true)
 rc=0
 out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_df.json" --expected-sha256 "$d_df" --phase DEPLOY_FAILBACK --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH" 2>&1) || rc=$?
 CASES=$((CASES + 1))
-if [[ "$rc" -eq 0 && "$out" == *"PASS phase=DEPLOY_FAILBACK"* ]]; then pass "MP-3s: DEPLOY_FAILBACK passes with 10.0.1.10:9443 and allow_ssh_failback=false"; else fail "MP-3s: rc=$rc out='$out'"; fi
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=DEPLOY_FAILBACK"* ]]; then pass "MP-3s: DEPLOY_FAILBACK passes with primary deploy service and allow_ssh_failback=false"; else fail "MP-3s: rc=$rc out='$out'"; fi
 
 jq '.command.inputs.allow_ssh_failback = true' "$TMPD/manifest_df.json" > "$TMPD/m_df_ssh.json"
 d_dfs=$(python3 -I "$CM_PY" digest "$TMPD/m_df_ssh.json" 2>/dev/null || echo "$PLAN_SHA")
@@ -1465,7 +1474,7 @@ else
 fi
 
 # M5: weaken CANONICAL_WEB1_DEPLOY_SERVICE — canonical DEPLOY_FAILBACK manifest must now fail with semantic_allowlist
-sed 's|CANONICAL_WEB1_DEPLOY_SERVICE = "https://10.0.1.10:9443"|CANONICAL_WEB1_DEPLOY_SERVICE = "https://10.0.1.20:9443"|' "$CM_PY" > "$TMPD/mut_w1dep.py"
+sed 's|CANONICAL_WEB1_DEPLOY_SERVICE = _derive_primary_web_deploy_service()|CANONICAL_WEB1_DEPLOY_SERVICE = "https://10.0.1.20:9443"|' "$CM_PY" > "$TMPD/mut_w1dep.py"
 CASES=$((CASES + 1))
 if cmp -s "$CM_PY" "$TMPD/mut_w1dep.py"; then
   fail "CM-MUT5: web1 deploy service mutant did not alter command-manifest.py"

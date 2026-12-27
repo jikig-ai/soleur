@@ -122,7 +122,7 @@ Inputs (Stage 1 preview / Stage 2 verify):
 - **Phases:** `F`, `R`, `IDENTITY_ATTEST`, `VERIFY`, `APEX_UPDATE`, `DEPLOY_FAILBACK`, `FINAL_RELEASE`, `POST_RELEASE_VERIFY`, `UNPAUSE` (`LISTENER_HANDOFF` stays explicitly fail-closed until post-replacement Gate G7 / PR `#14408`).
 - **Gate modes:** `standard` (runs `web1_replace_gate_phase_f` for `F`, `web1_replace_gate_phase_r` for `R`, and strict attestation/plan/evidence verification for post-create phases), `absent_create_recovery` (Phase `R` only, runs `web1_birth_gate_recovery_absent_create`), and `recovery_classify` (runs `web1_recovery_classify`).
 - **Modes:** `preview` (credential-free offline grade; zero `environment:`, zero `secrets.*`) and `verify` (reviewer-gated `environment: web-platform-infra-apply` with strictly read-only `contents/pull-requests/actions: read`, zero `secrets.*`, zero Terraform, zero SSH/TOFU, G8 arm-named `per_page=100` release/apply freeze-containment checks via `web1_quiesce_verify_live_freeze_containment`, phase re-gate, and `if: always()` scratch shredding).
-- **Live actuation & live `HCLOUD_TOKEN` stock preflight:** Remain **HOLD** — `web1-host-replace.yml` in Gate G4 PR-2 is strictly read-only verification. Live Tier-B actuation requires a separate authorized vehicle after Gate G1 Layer 2, Gate G2, Gate G5, and Gate G6 are discharged.
+- **Live actuation & live `HCLOUD_TOKEN` stock preflight:** Remain **HOLD** — `web1-host-replace.yml` in Gate G4 PR-2 is strictly read-only verification. Live Tier-B actuation requires a separate authorized vehicle after Gate G1 Layer 2, Gate G2, Gate G5, and Gate G6 are discharged (Gate G3 discharged via PR `#14798`).
 - **Dispatch shape (HOLD — synthesized placeholder inputs):**
 
 ```text

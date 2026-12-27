@@ -13,6 +13,7 @@ import hashlib
 import ipaddress
 import json
 import math
+import pathlib
 import re
 import sys
 from typing import Any
@@ -96,8 +97,31 @@ RFC5737_TEST_NETS = (
 
 # Canonical management-failover infrastructure constants (CTO rulings 2026-12-23).
 CANONICAL_MGMT_WORKFLOW = ".github/workflows/web1-mgmt-failover.yml"
+def _derive_primary_web_deploy_service() -> str:
+    """Derive primary web-host deploy service URL from apps/web-platform/infra/variables.tf (#12910 ratchet)."""
+    candidates = [
+        pathlib.Path(__file__).resolve().parents[2] / "apps/web-platform/infra/variables.tf",
+        pathlib.Path.cwd() / "apps/web-platform/infra/variables.tf",
+    ]
+    for vars_tf in candidates:
+        if not vars_tf.is_file():
+            continue
+        try:
+            for line in vars_tf.read_text(encoding="utf-8").splitlines():
+                if line.lstrip().startswith("#"):
+                    continue
+                if re.search(r'luks_monitor_profile\s*=\s*"primary"', line):
+                    m = re.search(r'private_ip\s*=\s*"(10\.0\.1\.[0-9]{1,3})"', line)
+                    if m:
+                        return f"https://{m.group(1)}:9443"
+                    return ""
+        except OSError:
+            return ""
+    return ""
+
+
 CANONICAL_BASTION_SSH_SERVICE = "ssh://10.0.1.70:22"
-CANONICAL_WEB1_DEPLOY_SERVICE = "https://10.0.1.10:9443"
+CANONICAL_WEB1_DEPLOY_SERVICE = _derive_primary_web_deploy_service()
 CANONICAL_WEB2_DEPLOY_SERVICE = "https://10.0.1.11:9443"
 CANONICAL_DEPLOY_CA_POOL = "/etc/soleur/webhook-tls-ca.pem"
 
@@ -1206,10 +1230,10 @@ def check_semantic_allowlist(manifest: dict[str, Any]) -> None:
             raise ManifestError("semantic_allowlist", f"DEPLOY_FAILBACK inputs must be exactly {sorted(want_keys)}")
         if inputs["route"] != "deploy_failback":
             raise ManifestError("semantic_allowlist", "DEPLOY_FAILBACK route must be 'deploy_failback'")
-        if inputs["target_service"] != CANONICAL_WEB1_DEPLOY_SERVICE:
+        if not CANONICAL_WEB1_DEPLOY_SERVICE or inputs["target_service"] != CANONICAL_WEB1_DEPLOY_SERVICE:
             raise ManifestError(
                 "semantic_allowlist",
-                f"DEPLOY_FAILBACK target_service must be canonical {CANONICAL_WEB1_DEPLOY_SERVICE} (got {inputs['target_service']!r})",
+                f"DEPLOY_FAILBACK target_service must be canonical {CANONICAL_WEB1_DEPLOY_SERVICE or '<unresolved>'} (got {inputs['target_service']!r})",
             )
         if inputs["ca_pool"] != CANONICAL_DEPLOY_CA_POOL:
             raise ManifestError("semantic_allowlist", f"DEPLOY_FAILBACK ca_pool must be {CANONICAL_DEPLOY_CA_POOL}")
@@ -1485,9 +1509,21 @@ def main(argv: list[str]) -> int:
                     mismatches.append("new_hetzner_image_id")
                 if att["provider_pins"] != ident["provider_pins"]:
                     mismatches.append("provider_pins")
-                if manifest["phase"] == "HOSTKEY_CAPTURE":
+                if manifest["phase"] in {
+                    "HOSTKEY_CAPTURE",
+                    "IDENTITY_ATTEST",
+                    "VERIFY",
+                    "LB_REPOINT",
+                    "APEX_UPDATE",
+                    "RESTORE",
+                    "DEPLOY_FAILBACK",
+                    "FINAL_RELEASE",
+                    "POST_RELEASE_VERIFY",
+                    "UNPAUSE",
+                }:
                     if att["host_name"] not in {'web-1', 'soleur-web-1'}:
                         mismatches.append("host_name")
+                if manifest["phase"] == "HOSTKEY_CAPTURE":
                     if att["primary_ip"]["address"] != manifest["command"]["inputs"]["admin_ips_vantage_ipv4"]:
                         mismatches.append("primary_ip.address")
                 elif manifest["phase"] == "APEX_UPDATE":
