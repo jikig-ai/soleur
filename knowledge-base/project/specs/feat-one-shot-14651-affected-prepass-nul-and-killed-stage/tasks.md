@@ -15,20 +15,20 @@ Local runs: `systemd-run --user --scope -q -p CPUQuota=200% -p MemoryMax=4G`, on
 
 ## Phase 2: commit 1, nothing changes on a healthy run
 
-- [ ] 2.1 Failing rows: killed `grep`, `sed`, `sort` on the real runner (stand-in aimed at a feed, with a log), unreadable file, killed feed 2, feed 3, path `sed`, label `tr`, replayed broken file, receipt mode
-- [ ] 2.2 Failing rows: `_diff_edge_hit` with no temp space (both `glob:` forms), lib without the split helper, dead last `awk` on a selection-cache hit
-- [ ] 2.3 Failing rows: `BASHPID` unset, bash older than 4.2, reason vocabulary, name check with a stand-in, census of the span
+- [ ] 2.1 Failing rows: killed `grep`, `sed`, `sort` on the real runner (stand-in aimed at a feed, with a log), `grep` that exits 2, `sed` that exits 1 in front of a busy `grep`, killed feed 2, feed 3, path `sed`, label `tr`, replayed broken file, receipt mode, receipt mode without the helper, `foo-edge` first in the stream, staged line, exit 4 with a subagent and with a sibling
+- [ ] 2.2 Failing rows: `_diff_edge_hit` with no temp space (both `glob:` forms), lib without the split helper (both checks), dead last `awk` on a selection-cache hit
+- [ ] 2.3 Failing rows: `BASHPID` unset, bash older than 4.2, table of reasons and classes, the runner's own log through the refusal classifier, name check with a stand-in, census of the span
 - [ ] 2.4 `_affected_split` in `scripts/lib/affected-glob.sh`; name in the runner's `unset -f` line and `_AFF_LIB_OK` test
-- [ ] 2.5 `_AFF_FEED_BROKEN`, `_affected_feed_broken`, `_affected_feed_rc` inside the derive span
+- [ ] 2.5 `_AFF_FEED_BROKEN`, `_affected_feed_broken`, `_affected_feed_rc` (last bad stage) inside the derive span; cleaned name
 - [ ] 2.6 Four feeds, memo replay and word split on the new shape; `tr` and `sed` sites; name check
-- [ ] 2.7 Selection walk: `extraction-failed`, skipped refusal and registration checks, stderr lines (one more under staged scope)
-- [ ] 2.8 Receipt mode: `ERROR:` on stdout, exit 2, also when the helper is missing
+- [ ] 2.7 Selection walk: `extraction-failed`, one shared skip for the zero-selected and registration checks, `status=` and `at=` on stdout, stderr text by status class (one more line under staged scope)
+- [ ] 2.8 Receipt mode: helper test first; `ERROR:` with file, status and action on stdout, exit 2
 - [ ] 2.9 Runner-in-the-diff string tests, and the three tests that read that text
 - [ ] 2.10 `_diff_edge_hit`: split helper in both loops, fail-wide test for both functions
 - [ ] 2.11 `_sc_lookup`: capture, check, print
-- [ ] 2.12 `battery-refusal-wait.sh` arm and header; ADR-196 line; `work/SKILL.md` paragraph at least 37 bytes shorter
+- [ ] 2.12 `battery-refusal-wait.sh` arm and header; ADR-196 line; `work/SKILL.md` paragraph at least 37 bytes shorter; failure text of rows `q4` and `d` in `scripts/test-all-affected.test.sh`
 - [ ] 2.13 `soleur_scratch_session_begin`: version check first, then `${BASHPID:-}`
-- [ ] 2.14 Raise the case floors with the rows; run the changed suites locally; run the two derive suites on bash 3.2.57
+- [ ] 2.14 Raise the case floors with the rows; run the changed suites locally; run the two derive suites and the new selection-cache rows on bash 3.2.57
 - [ ] 2.15 Commit 1
 
 ## Phase 3: commit 2, the declared change
@@ -44,11 +44,11 @@ Local runs: `systemd-run --user --scope -q -p CPUQuota=200% -p MemoryMax=4G`, on
 - [ ] 4.1 ADR-242 amendment and `amended_by` entry; one sentence in ADR-250
 - [ ] 4.2 Comment at row T23
 - [ ] 4.3 The five text corrections (six files)
-- [ ] 4.4 Follow-up issue: unread git statuses (E8) and `audit-suite-reads.sh` (F3); search for an existing one first
+- [ ] 4.4 Follow-up issue: five unread git statuses (E8) and `audit-suite-reads.sh` (F3); search for an existing one first
 
 ## Phase 5: proof, after the last code change
 
-- [ ] 5.1 Commit 1 against the merge-base: per file and whole stream, derive cache off, no difference
+- [ ] 5.1 Commit 1 against the merge-base: per file and whole stream, caches off, tree commit written down, no difference
 - [ ] 5.2 Commit 2 against commit 1: exactly the declared list
 - [ ] 5.3 Reach of the NUL files over all registrations
 - [ ] 5.4 Real tree, stand-in `grep` on feed 1
