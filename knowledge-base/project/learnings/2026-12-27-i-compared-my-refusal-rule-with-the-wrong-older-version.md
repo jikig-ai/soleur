@@ -60,6 +60,12 @@ No request got a token in either case: a forward goes without a credential.
    send agent messages in a call of their own.
 8. **A `comm` over an unsorted list printed a warning and an unreliable overlap.** Recovery: compared sorted lists later. **Prevention:**
    sort the joined list, not its parts.
+9. **My conflict resolution left two rows of a Markdown table below three other sections.** The deck test reads rows anywhere in the
+   file, and 32 reviewer reads passed over them; the Markdown lint found it. Recovery: rows moved into the table. **Prevention:**
+   run `bash scripts/markdown-lint.sh --repo-sweep` (a few seconds) on a trial merge before reviewers read it.
+10. **`PGOPTIONS="-c default_transaction_read_only=on"` did nothing through the Supabase pooler** (`transaction_read_only` read
+    `off`). Only `SELECT`s ran. Recovery: `BEGIN TRANSACTION READ ONLY`, which read `on`. **Prevention:** use the explicit
+    transaction and print the setting. `apps/web-platform/scripts/email-route-status.sh` relies on the same variable.
 
 ## Tags
 
