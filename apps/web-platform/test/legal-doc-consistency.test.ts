@@ -1,6 +1,7 @@
 import { describe, test, expect } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { BACKUP_COPIES_NOTICE_FROM } from "@/lib/legal/account-deletion-copy";
 
 // Legal-doc consistency guard (per plan Phase 6, TS19, learning #16):
 // every legal document in docs/legal/<name>.md must have a structurally
@@ -483,4 +484,35 @@ describe("legal-doc consistency: source ↔ Eleventy mirror", () => {
     }
   });
 
+});
+
+// #14799: the backup texts are written before their publication day is known. Merging publishes
+// them and starts a 30-day notice period, so these tests FAIL ON PURPOSE until every placeholder is
+// a real day: [PUBLICATION DATE] is the day of the merge, [DATE] is that day + 30 days.
+describe("legal docs: publication-day placeholders (#14799)", () => {
+  const PLACEHOLDER = /\[(?:PUBLICATION )?DATE\]/;
+  const NOTICE_START = /From (.+?) \(earlier only for Jikigai's own workspaces\), we make a copy/;
+
+  test.each(DOCS)("%s: no placeholder left in source or mirror", (doc) => {
+    const left = [
+      ["docs/legal", loadSource(doc)],
+      ["plugins/soleur/docs/pages/legal", loadMirror(doc)],
+    ].flatMap(([dir, body]) =>
+      body
+        .split("\n")
+        .flatMap((line, i) => (PLACEHOLDER.test(line) ? [`${dir}/${doc}.md:${i + 1}`] : [])),
+    );
+    expect(left, "replace these on publication day, not before").toEqual([]);
+  });
+
+  test("the delete dialog starts showing its backup sentence on the day the texts name", () => {
+    expect(BACKUP_COPIES_NOTICE_FROM).toMatch(/^\d{4}-\d{2}-\d{2}T00:00:00Z$/);
+    for (const doc of ["data-protection-disclosure", "gdpr-policy", "privacy-policy"]) {
+      for (const body of [loadSource(doc), loadMirror(doc)]) {
+        const day = body.match(NOTICE_START)?.[1];
+        expect(day, `${doc}: backup start day not found`).toBeDefined();
+        expect(Date.parse(`${day} UTC`), doc).toBe(Date.parse(BACKUP_COPIES_NOTICE_FROM));
+      }
+    }
+  });
 });

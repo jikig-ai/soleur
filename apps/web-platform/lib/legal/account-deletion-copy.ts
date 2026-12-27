@@ -1,7 +1,7 @@
 // #8211 / #9066 follow-up — single source of truth for the account-deletion erasure-pending
 // copy shared by the Delete Account dialog (client), the post-delete notice on the login page
-// (server component) and the `account_delete_initiate` agent tool (server). Pure strings, no
-// imports, so every side can import it (client/server import boundary).
+// (server component) and the `account_delete_initiate` agent tool (server). Pure strings and one
+// pure date check, no imports, so every side can import it (client/server import boundary).
 //
 // STATUS: wording derived from the merged Privacy Policy, section "Pending-erasure record after
 // account deletion" (docs/legal/privacy-policy.md; disclosure PR #11889). It is NOT an Article 17
@@ -62,3 +62,24 @@ export const ERASURE_PENDING_AGENT_INSTRUCTION =
 export const ERASURE_COMPLETE_TOOL_MESSAGE =
   "Your account and conversations have been deleted from our application, and no repository " +
   "removal is outstanding.";
+
+/**
+ * Day the backup sentence below may first be shown (#14799): publication day + 30 days, the same
+ * day as [DATE] in docs/legal. On publication day replace the placeholder with that day as
+ * `YYYY-MM-DDT00:00:00Z`. Until then `Date.parse` returns NaN and the sentence stays hidden, and
+ * `test/legal-doc-consistency.test.ts` fails, so a merge cannot miss it.
+ */
+export const BACKUP_COPIES_NOTICE_FROM = "[DATE]";
+
+/** Wording: CLO ruling on #14799, item W9. Shown only from `BACKUP_COPIES_NOTICE_FROM`. */
+export const BACKUP_COPIES_NOTICE =
+  "Encrypted backup copies made before you delete your account are not removed at once. " +
+  "Each one expires on a fixed schedule, described in the Privacy Policy under Data Retention.";
+
+/** False before the start day, and false when the start day is not a date. */
+export function isBackupCopiesNoticeLive(
+  nowMs: number,
+  from: string = BACKUP_COPIES_NOTICE_FROM,
+): boolean {
+  return nowMs >= Date.parse(from);
+}
