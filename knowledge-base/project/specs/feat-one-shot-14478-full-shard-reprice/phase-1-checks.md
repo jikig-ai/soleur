@@ -268,6 +268,27 @@ leg's own speed history still put at risk. CPU time, old to new, medians of loca
 
 The second window is again nine runs, fixed here before the first dispatch, under the same R8 rules.
 
+## Second nine-run window (S = `e4960b94e5`): accepted
+
+Nine dispatched, nine qualified, no replacement used: 52089540677, 52089545919, 52093831063, 52094451358,
+52098407734, 52097729854, 52104546535, 52106278700 and 52110451073. Closed at 2026-12-27T13:55:23Z, before any
+price was read. The legs, totals and acknowledged rows are in the runbook's `#14478` entry.
+
+- **Heavy** was accepted without `--allow-growth`.
+- **Light** was refused on two rows, both on the R3 list, and written with `--allow-growth`:
+
+```text
+ERROR: weight drift refusal — committed durations table exceeds thresholds vs merge-base:
+  per-suite drift 'plugins/soleur/test/r2-state-move.test.sh': 28236ms → 93871ms (>1.5x AND >10000ms delta)
+  per-suite drift 'scripts/lint-encryption-posture': 24118ms → 37322ms (>1.5x AND >10000ms delta)
+```
+
+- The fast tier passes, the consumer census is 342193 ms of 450000, and the corpus budget passes once the
+  registry battery's exemption row is deleted.
+- Run 52089540677 concluded `failure` because `web-platform-build` could not reach github.com. The monitor
+  runs' `test-infra` job failed on two suites that fail on main too (#13929). All 15 scripts legs were green in
+  all nine runs, which is what the qualifying list checks.
+
 ## One-off proofs
 
 Each ran in a scratch clone.

@@ -22,18 +22,18 @@ Plan: [2026-12-25-ci-full-shard-reprice-plan.md](../../plans/2026-12-25-ci-full-
 
 ## Phase 3: freeze S and price
 
-- [ ] 3.1 Merge main, finish suite edits, push: this commit is S. Draft stays on, nothing else is pushed until nine runs qualify
-- [ ] 3.2 Dispatch nine runs (fixed beforehand, R8), recording each run id; read no price until the window is closed
-- [ ] 3.3 Check each run against the qualifying list
-- [ ] 3.4 Merge main and commit the merge
-- [ ] 3.5 Run the Phase 3 step 5 script: heavy, then light, then `--allow-growth` only if the saved refusal names listed rows alone
+- [x] 3.1 Merge main, finish suite edits, push: this commit is S. Draft stays on, nothing else is pushed until nine runs qualify
+- [x] 3.2 Dispatch nine runs (fixed beforehand, R8), recording each run id; read no price until the window is closed
+- [x] 3.3 Check each run against the qualifying list
+- [x] 3.4 Merge main and commit the merge
+- [x] 3.5 Run the Phase 3 step 5 script: heavy, then light, then `--allow-growth` only if the saved refusal names listed rows alone
 
 ## Phase 4: reconcile
 
-- [ ] 4.1 Delete the registry battery's exemption row with its new price
-- [ ] 4.2 Fast tier green, or demote `worktree-manager-bare`
-- [ ] 4.3 Census green, or move one row to `exclude` (never `pr-fanout-ledger`)
-- [ ] 4.4 Runbook entry (including the heavy-leg list) and ADR-240 amendment
+- [x] 4.1 Delete the registry battery's exemption row with its new price
+- [x] 4.2 Fast tier green, or demote `worktree-manager-bare`
+- [x] 4.3 Census green, or move one row to `exclude` (never `pr-fanout-ledger`)
+- [x] 4.4 Runbook entry (including the heavy-leg list) and ADR-240 amendment
 - [ ] 4.5 Run every table consumer named in the plan
 - [ ] 4.6 PR body: S, run ids, counts, proofs, `Closes #14478`, `Ref #11556`, `Ref #14345`, `Ref #11679`
 
