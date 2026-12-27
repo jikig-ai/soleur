@@ -379,6 +379,8 @@ function apiReply(q: StubRequest): StubReply | null {
   if (rest === "actions/runs/31/jobs") return jsonReply(200, { total_count: 2, jobs: q.query.get("per_page") === "100" ? [{ id: 7, name: "test", status: "completed", conclusion: "failure" }, { id: 8, name: "lint", status: "in_progress", conclusion: null }] : [] });
   if (rest === "compare/main...feature") return jsonReply(200, { status: "ahead", ahead_by: 1, html_url: `https://github.com/${repo}/compare/main...feature` });
   // Both are JSON unless the Accept header asks for the diff or the raw file.
+  // One page: the command of the GraphQL refusal does not page.
+  if (rest === "pulls") return jsonReply(200, [{ number: 6, title: `synthesized ${q.query.get("state") ?? "default"} pull request of ${repo}` }]);
   if (rest === "pulls/5") return q.accept.includes("application/vnd.github.diff") ? textReply(200, pullDiff(repo)) : jsonReply(200, { number: 5, title: "synthesized pull request" });
   if (rest === "contents/docs/note.txt") return q.accept.includes("application/vnd.github.raw") ? textReply(200, noteFile(repo)) : jsonReply(200, { name: "note.txt", encoding: "base64", content: Buffer.from(noteFile(repo)).toString("base64") });
   if (rest.startsWith("tarball/")) return redirectTo(`https://codeload.github.com/${repo}/legacy.tar.gz/refs/heads/main`);
@@ -1936,6 +1938,12 @@ function prompted(command: string, values: Record<string, string> = {}): string 
   if (!BROKER_LIVE_PROMPT_ADDENDUM.includes(`\`${command}\``)) throw new Error(`the prompt no longer spells \`${command}\``);
   return Object.entries(values).reduce((text, [name, value]) => text.replaceAll(name, value), command);
 }
+/** The read command the GraphQL refusal names (CPO AN-E4). */
+function graphqlWayOut(): string {
+  const command = /To read, use the REST API instead, for example `(gh api [^`]+)`/.exec(vendAgentText("graphql-refused", { kind: "rest" }))?.[1];
+  if (command === undefined) throw new Error("the GraphQL refusal no longer names a read command");
+  return command;
+}
 /** Clones of the session's own repository and of another public one, side by side, and a step run inside one of them. */
 const REPOSITORIES = { own: "o/r", public: PUBLIC_REPO } as const;
 type Checkout = keyof typeof REPOSITORIES;
@@ -1962,6 +1970,7 @@ ROWS["sdk-read-commands"] = () =>
           stepIn(ws, checkout, "runs", prompted("gh api -X GET repos/{owner}/{repo}/actions/runs -f branch=<branch> -f per_page=10 --jq '.workflow_runs[] | [.id, .name, .status, .conclusion] | @tsv'", { "<branch>": "feature" })),
           stepIn(ws, checkout, "jobs", prompted("gh api -X GET repos/{owner}/{repo}/actions/runs/<run_id>/jobs -f per_page=100 --jq '.jobs[] | [.id, .name, .status, .conclusion] | @tsv'", { "<run_id>": "31" })),
           stepIn(ws, checkout, "diff", prompted('gh api repos/{owner}/{repo}/pulls/<number> -H "Accept: application/vnd.github.diff"', { "<number>": "5" })),
+          stepIn(ws, checkout, "pulls", graphqlWayOut()),
           stepIn(ws, checkout, "file", prompted('gh api repos/{owner}/{repo}/contents/<path> -H "Accept: application/vnd.github.raw"', { "<path>": "docs/note.txt" })),
         ];
       }),
@@ -1988,6 +1997,7 @@ ROWS["sdk-read-commands"] = () =>
             [`${checkout}-runs`, ran("runs", [`/repos/${repo}/actions/runs`]) && printed("runs", ["31\tCI\tin_progress\t"])],
             [`${checkout}-jobs`, ran("jobs", [`/repos/${repo}/actions/runs/31/jobs`]) && printed("jobs", ["7\ttest\tcompleted\tfailure", "8\tlint\tin_progress\t"])],
             [`${checkout}-diff`, ran("diff", [`/repos/${repo}/pulls/5`]) && out("diff").startsWith(pullDiff(repo).trimEnd())],
+            [`${checkout}-pulls`, ran("pulls", [`/repos/${repo}/pulls`]) && out("pulls").includes(`synthesized default pull request of ${repo}`)],
             ...(checkout === "own" ? [["own-compare", ran("compare", [`/repos/${repo}/compare/main...feature`]) && out("compare").includes("ahead_by")] as const] : []),
             [`${checkout}-file`, ran("file", [`/repos/${repo}/contents/docs/note.txt`]) && out("file").startsWith(noteFile(repo).trimEnd())],
           ];
@@ -2008,6 +2018,8 @@ ROWS["sdk-search-and-fields"] = () =>
       step("search", prompted(`gh api -X GET search/issues -f q="<query>" --jq '.items[] | [.html_url, .title] | @tsv'`, { "<query>": `repo:${PUBLIC_REPO} is:open` })),
       stepIn(ws, "own", "fields", "gh api repos/{owner}/{repo}/issues -f state=open"),
       stepIn(ws, "public", "fields", "gh api repos/{owner}/{repo}/issues -f state=open"),
+      stepIn(ws, "own", "pullFields", "gh api repos/{owner}/{repo}/pulls -f state=all"),
+      stepIn(ws, "own", "pullFields-retry", "gh api -X GET repos/{owner}/{repo}/pulls -f state=all"),
       step("searchFields", "gh api search/issues -f q=probe"),
       step("bodyFile", `cd "${ws}" && printf '{"state":"open"}' > body.json`),
       stepIn(ws, "own", "body", "gh api -X GET --input ../body.json repos/{owner}/{repo}/issues"),
@@ -2020,6 +2032,9 @@ ROWS["sdk-search-and-fields"] = () =>
       const checks = {
         searchForwarded: stepOk(v, "search") && v.output.search.startsWith(`https://github.com/${PUBLIC_REPO}/issues/9\tfound for repo:${PUBLIC_REPO} is:open`) && JSON.stringify(v.upstream.search) === JSON.stringify(["GET api.github.com/search/issues clean"]),
         ownRefused: refused("own-fields", vendAgentText("unclassified", { kind: "rest", read: false })),
+        // An address an approval can cover: the refusal is of the body, and it names the same retry (CPO AN-E1).
+        ownPullsRefused: refused("own-pullFields", vendAgentText("invalid-action", { kind: "rest", subreason: "body-not-showable" })),
+        ownPullsRetryWorks: stepOk(v, "own-pullFields-retry") && v.output["own-pullFields-retry"].includes("synthesized all pull request of o/r") && JSON.stringify(v.upstream["own-pullFields-retry"]) === JSON.stringify(["GET api.github.com/repos/o/r/pulls credentialed"]),
         publicRefused: refused("public-fields", REFUSED_FOREIGN_WRITE),
         searchRefused: refused("searchFields", vendAgentText("not-allowlisted", { kind: "rest", subreason: "no-repository", read: false })),
         ownBodyRefused: stepOk(v, "bodyFile") && refused("own-body", vendAgentText("unclassified", { kind: "rest", read: true })),

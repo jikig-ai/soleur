@@ -69,6 +69,8 @@ const OPEN_PR = "To open a pull request, tell the user to open it on GitHub for 
 
 /** For a read that `gh api` sent as a change, or with a body (CPO, review of PR #14745): neither gets the token or is sent on. */
 const READ_AGAIN = "If you meant to read, retry once with `gh api -X GET` and without a request body: leave out `--input`, and pass any fields with `-f`.";
+/** The end of the two waiting texts for a request (CPO AN-E3): a commit changes a push, not a request. */
+const REQUEST_UNCHANGED = "Do not change the request or any file it reads: any change needs a new approval.";
 
 /** The Git LFS download command (infra/lfs-get.sh; CTO O2): one file, by the two values in its pointer. */
 const LFS_GET = "/usr/local/lib/soleur/lfs-get <oid> <size> <ext>";
@@ -120,7 +122,7 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
         : `This request asks GitHub to treat it as a different method, through \`_method\` in its query or a method-override header. Soleur refuses method overrides. ${NOT_USED(what)} Do not retry it unchanged. ${PUSH} ${OPEN_PR} Otherwise tell the user this change can't be made from here.`;
     }
     if (c.subreason === "body-not-showable") {
-      return `The Owner's approval card can show only a plain UTF-8 JSON object for this request, so no new approval card was shown. A pull request takes \`title\`, \`head\`, \`base\` and optionally \`body\`, \`draft\` and \`maintainer_can_modify\`; a comment takes \`body\` only. Each member may appear once, as text (true or false for \`draft\` and \`maintainer_can_modify\`). \`title\` must be one line of 1 to 256 characters, not only spaces, with no tab, line break or other control character; a title read from a file often ends with a line break, so remove it. \`head\` and \`base\` must be printable ASCII without spaces; if the branch's real name is not, do not retry. ${NOT_USED("request")} Tell the user. If the request needs any other member, do not drop it and do not retry. Otherwise correct the request and retry once; if it is refused again, stop.`;
+      return `The Owner's approval card can show only a plain UTF-8 JSON object for this request, so no new approval card was shown. A pull request takes \`title\`, \`head\`, \`base\` and optionally \`body\`, \`draft\` and \`maintainer_can_modify\`; a comment takes \`body\` only. Each member may appear once, as text (true or false for \`draft\` and \`maintainer_can_modify\`). \`title\` must be one line of 1 to 256 characters, not only spaces, with no tab, line break or other control character; a title read from a file often ends with a line break, so remove it. \`head\` and \`base\` must be printable ASCII without spaces; if the branch's real name is not, do not retry. ${NOT_USED("request")} ${READ_AGAIN} If you meant to make a change, tell the user. If the change needs any other member, do not drop it and do not retry. If the change needs no other member, correct the request and retry once; if it is refused again, stop.`;
     }
     return `This request is not in a form an approval can cover exactly, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged; tell the user what you were trying to do.`;
   },
@@ -131,15 +133,15 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
     }
     return `The approval check did not answer in time. ${NOT_USED(what)} Retry the same command once in a minute; if it fails again, tell the user.`;
   },
-  "no-approval": (c) =>
+  "no-approval": (c, what) =>
     c.afterUsedApproval
       ? "The Owner's approval for this exact request was already used once. It does not cover a second attempt. If GitHub rejected the first attempt, do not retry it: tell the user what GitHub said and stop. Otherwise a new approval card is now in this conversation; tell the user it is waiting for the Owner and stop. Retry the same command unchanged only after the Owner decides."
-      : "This needs the workspace Owner's approval to use their GitHub access. An approval card is now in this conversation. Tell the user it is waiting for the Owner and stop; do not retry in a loop. Retry the exact same command only after the Owner decides. Do not amend, rebase or add commits: any change makes it a new request.",
+      : `This needs the workspace Owner's approval to use their GitHub access. An approval card is now in this conversation. Tell the user it is waiting for the Owner and stop; do not retry in a loop. Retry the exact same command only after the Owner decides. ${what === "push" ? "Do not amend, rebase or add commits: any change makes it a new request." : REQUEST_UNCHANGED}`,
   "ambiguous-approval": (_c, what) =>
     `More than one approval in this conversation matches this exact request, so none of them was used. ${NOT_USED(what)} Tell the user; they can revoke the extra approvals in this conversation.`,
   // The deck's "requester is a member" row is superseded (CPO P1, 2026-12-10): no producer; this row names the Owner as the decider.
-  pending: () =>
-    "An approval for this exact request is still waiting for the workspace Owner. Tell the user and stop; do not retry in a loop. Retry the same command unchanged only after they decide. Do not amend, rebase or add commits: a new commit changes the request and needs a new approval.",
+  pending: (_c, what) =>
+    `An approval for this exact request is still waiting for the workspace Owner. Tell the user and stop; do not retry in a loop. Retry the same command unchanged only after they decide. ${what === "push" ? "Do not amend, rebase or add commits: a new commit changes the request and needs a new approval." : REQUEST_UNCHANGED}`,
   "consume-failed": (_c, what) =>
     `The approval for this exact request could not be used: it expired, was revoked, was already used, or no longer matches. ${NOT_USED(what)} Retrying the same command shows the Owner a new approval card if one is needed. If it fails again for the same command, stop and tell the user.`,
   internal: (_c, what) =>
@@ -158,7 +160,9 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
       ? "This push sends more than 3 MiB, the most one approval can cover. The Owner's GitHub access was not used for this push. Do not amend, squash or rebase to make it smaller. Push fewer new commits at a time, for example an earlier commit first with `git push origin <commit>:refs/heads/<branch>`, and tell the user each push needs its own approval. Or use the `github_push_branch` platform tool if it is in your tool list. If one commit alone is over 3 MiB, tell the user it can't be pushed from here."
       : c.subreason === "body-over-card-cap"
         ? `This request's JSON body is larger than 64 KiB, the most the Owner's approval card can show in full, so no new approval card was shown. The size includes JSON escaping: some tools write each \`<\`, \`>\` and \`&\` as a six-character code, which makes the body larger. ${NOT_USED(what)} Tell the user. Shorten the text and retry once; if it is refused again, stop. Do not split it into several requests unless the user asks.`
-        : `This request's body is larger than 3 MiB, the most one approval can cover. ${NOT_USED(what)} Split the change into smaller requests.`,
+        : // No approval covers what is left here (CPO AN-E2). A carrier that can report a small body as incomplete needs its own
+          // subreason and text first.
+          `This request's body is larger than 3 MiB, more than Soleur accepts. ${NOT_USED(what)} Do not split it or retry it: tell the user it can't be sent from here.`,
   "session-restart-required": (c, what) =>
     c.subreason === "web-off" && c.webAccessSeenOn === false
       ? `Agent web access is off for this workspace, so this conversation can't reach GitHub with the Owner's GitHub access. ${NOT_USED(what)} Do not retry in a loop. Tell the user that a workspace Owner can turn on Agent web access in the workspace settings, then start a new conversation and retry there. ${PUSH}`

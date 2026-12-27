@@ -76,9 +76,16 @@ taken back. Paths are under `apps/web-platform/test/`. AC 3 asks for this list i
 | A Git LFS address that ends in `info/refs` never forwards, not even with the query of a fetch (verification pass, VER-1) | 1 of 1 | `credential-broker/classify.test.ts` "never forwards, though no repository stands right before it", 4 rows; seen red before the fix |
 | `lfs-get` does not call a copy changed when a parallel call wrote the same object (VER-2) | 1 of 1 | `infra/lfs-get.test.ts` "is not called changed when a parallel call has just written the same object"; seen red before the fix |
 | A new injector pin must be measured: the digest the rows ran on equals the pin, and a pull request that changes the pin starts the measurement (CTO, 2026-12-26) | 2 of 2 | `infra/iron-proxy-image-pin.test.ts` "Guard 4" |
+| An escaped blank or `;` after a git or Git LFS address changes nothing (second review, SEC-E1): the end in `GIT_DISCOVERY`, the end in `GIT_ENDPOINT` | 2 of 2 | `credential-broker/classify.test.ts` "never forwards with an escaped blank or parameter" |
+| A body of `0000` that says it is gzip is no push discovery (second review, SE2-F1) | 1 of 1 | `credential-broker/classify.test.ts` "a body of 0000 that says it is gzip is not discovery" |
+| A change that PR #14747 lists moves only the subreason (second review, TD-1) | 1 of 1 | `conformance/verdict-freeze.test.ts` "is still a refusal for the same reason" |
+| The refusals name the retry for a read, and the request instead of commits (second review, AN-E1, AN-E3) | 2 of 2 | `credential-broker/vend-agent-text.test.ts` |
+| The force-push line equals its deck row (second review, TD-2); `lfs-get` says "had changed" only for other content | 3 of 3 | `approval/copy-deck.test.ts`, `infra/lfs-get.test.ts` |
 
 The LFS battery ran again on 2026-12-26 after the host restarted. One mutation survived (the reply shape of a request refused at
 the host check); a test was added and it is red now. In the text battery the inbox titles survived in the same way, and got the test named above.
 
 Fix round 1, 2026-12-26: 18 of 19 mutations were red on the first run. The one that survived gave git's pack endpoints the LFS
 client's reply; `credential-broker/intercept.test.ts` got the two pack rows for it.
+
+Second review, 2026-12-27: 9 of 9 mutations were red on the first run.

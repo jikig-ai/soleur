@@ -1,10 +1,11 @@
-// #11637 (#13871; CLO L1, L13; PR-3e Guard 3): no conformance row's verdict moves unless `PR3E_CHANGES` lists its old and its new
-// verdict. The frozen tables hold every row main had: 87db69acd1 (the PR-3b1 merge), ce197d96cf (the rows added since) and the
-// three rows of PR #14747.
-// `run.test.ts` holds both harnesses to `cases.ts`; this file holds `cases.ts` to the frozen tables. The CLO reads the map row
-// by row in the PR-3e attestation: each entry is a read that was refused and now goes on, without the token but for `TO_INJECT`.
-// #13872 (CLO L10, 2026-12-26) changed two inputs, never a verdict: row 19 is now a valid REST body at the card's 64 KiB cap (the
-// old 3 MiB body is the refused row 50a), and row 7b is an incomplete body on an address that is no REST write.
+// #11637 (#13871; CLO L1, L13; PR-3e Guard 3): no conformance row's verdict moves unless `CHANGES` (`PR14747_CHANGES` and
+// `PR3E_CHANGES`) lists its old and its new verdict. The frozen tables hold every row main had: 87db69acd1 (the PR-3b1 merge),
+// ce197d96cf (the rows added since) and the three rows of PR #14747.
+// `run.test.ts` holds both harnesses to `cases.ts`; this file holds `cases.ts` to the frozen tables. The CLO reads `PR3E_CHANGES`
+// row by row in the PR-3e attestation: each entry is a read that was refused and now goes on, without the token but for `TO_INJECT`.
+// #13872 (CLO L10, 2026-12-26) changed two inputs and one subreason (row 7a), never an outcome or a reason: row 19 is now a valid
+// REST body at the card's 64 KiB cap (the old 3 MiB body is the refused row 50a), and row 7b is an incomplete body on an address
+// that is no REST write.
 import { describe, expect, it } from "vitest";
 
 import { CASES, type ConformanceRow } from "./cases";
@@ -126,7 +127,15 @@ describe("every changed conformance verdict is listed (CLO L1, L13; PR-3e Guard 
     expect(drift(CASES)).toEqual([]);
   });
 
-  it("a listed change only ever turns a refusal into a read without the token, or into an own-repository read for the two `_method` rows", () => {
+  it("a change PR #14747 lists is still a refusal for the same reason: only the subreason moves", () => {
+    const rest = (v: FrozenVerdict) => v.filter((_, i) => i !== 2);
+    for (const [id, { from, to }] of Object.entries(PR14747_CHANGES)) {
+      expect(from.map((v) => v[0]), id).toEqual(from.map(() => "deny"));
+      expect(to.map(rest), id).toEqual(from.map(rest));
+    }
+  });
+
+  it("a change PR-3e lists only ever turns a refusal into a read without the token, or into an own-repository read for the two `_method` rows", () => {
     for (const [id, { from, to }] of Object.entries(PR3E_CHANGES)) {
       expect(from.map((v) => v[0]), id).toEqual(from.map(() => "deny"));
       expect(to.map((v) => [v[0], v[5]]), id).toEqual(to.map(() => (TO_INJECT.includes(id) ? ["inject", true] : ["forward", false])));

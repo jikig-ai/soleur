@@ -309,12 +309,13 @@ describe("the texts: constant copy-deck rows (AC-L17, CLO L8)", () => {
 
   // CPO fix-round P5 (2026-12-11): a new conversation is promised no approval gate it may not have (UI-3). The `pending` row's
   // "a new commit changes the request and needs a new approval" is a same-conversation sentence the ruling keeps unchanged
-  // ("No other sentence changes"), so it is the one allowed occurrence of "needs a new approval".
+  // ("No other sentence changes"). For a request, `pending` and `no-approval` end with the second sentence (CPO AN-E3, 2026-12-27),
+  // of the same kind. These two are the allowed occurrences of "needs a new approval".
   it("no string in EGRESS_CHAIN_NOTICES or VEND_AGENT_TEXT promises a new approval in a new conversation (CPO fix-round P5)", () => {
     const BANNED = ["needs a new approval", "where the Owner must approve again", "must approve again there"];
-    const KEPT = "a new commit changes the request and needs a new approval";
+    const KEPT = ["a new commit changes the request and needs a new approval", "Do not change the request or any file it reads: any change needs a new approval"];
     const check = (t: string, label: string) => {
-      const scrubbed = t.split(KEPT).join("");
+      const scrubbed = KEPT.reduce((text, kept) => text.split(kept).join(""), t);
       for (const b of BANNED) expect(scrubbed, `${label}: ${b}`).not.toContain(b);
     };
     for (const [key, t] of Object.entries(EGRESS_CHAIN_NOTICES)) check(t, key);

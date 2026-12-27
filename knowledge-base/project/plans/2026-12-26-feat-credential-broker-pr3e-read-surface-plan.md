@@ -577,6 +577,9 @@ failure_modes:
   - mode: "lfs-get fails in the sandbox: its time limit, a 403 or 429 on the batch, a storage error, a checksum mismatch, a broken binary"
     detection: "in-surface, to the agent only: the script's own message. A hook refusal and a 401 on the batch have their usual lines"
     alert_route: "none, stated on purpose (CTO, 2026-12-26); a blocking item on #13946 before any flag-on, because a marker needs a PostToolUseFailure hook and a CLO record"
+  - mode: "one client repeats a refused request without end"
+    detection: "in-surface: each refusal writes one credential-vend warn line, and one child line if the injector logs it at warn, with no limit on their number. Sentry is limited to one event per reason and subreason in 10 minutes"
+    alert_route: "none, stated on purpose; older than this PR and recorded on #13946 with N10. A limit on the audit line needs a CLO ruling"
 logs:
   where: "container stdout to Better Stack through the existing log shipper; no new field (DPIA trigger r3; K8)"
   retention: "90 days"

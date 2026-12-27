@@ -186,3 +186,12 @@ Take each command from the prompt with `prompted(...)`. "Own" means the credenti
 9. `own-body-retry` (new): the same own address with `-X GET -f` and no `--input` succeeds.
 
 AF-4 and RENAME need no row. The copy deck needs the same words, and copywriter sign-off is owed on every changed text. The copywriter may not change a command.
+
+## Third batch, 2026-12-27: after the second review (PR-3e merged with PR #14747)
+
+- **AN-E1**, `invalid-action` / `body-not-showable`. Ruled by CPO agent, 2026-12-27: accepted, amended - a read that works must not end in "do not retry". `READ_AGAIN` follows "was not used for this request."; the member rule and the stop rule are limited to a change. Two sandbox steps: `own-pullFields` (refused with this text, nothing upstream) and the same command with `-X GET` (works, with the credential).
+- **AN-E2**, `body-too-large`, a request without a subreason. Ruled by CPO agent, 2026-12-27: accepted - "Split the change into smaller requests" sends the agent into a series of refusals, because no approval covers what is left for this text. It replaces T3 and T14 of #13872 for this case only. No carrier reports a small body as incomplete; one that can needs its own subreason and text first.
+- **AN-E3**, `no-approval` and `pending` for a request. Ruled by CPO agent, 2026-12-27: accepted, amended - "Do not change the request or any file it reads: any change needs a new approval." The push texts stay word for word. An unset kind reads as a request.
+- **AN-E4**, `graphql-refused`. Ruled by CPO agent, 2026-12-27: no objection - the text stays, and `sdk-read-commands` runs the command it names in both checkouts. If that row does not pass, the example leaves the text.
+
+The copywriter signed the four changed texts on 2026-12-27, one with an edit ("If you meant to make a change" for "For a change", "If the change needs no other member" for "If it does not"). The final words are in the copy deck.

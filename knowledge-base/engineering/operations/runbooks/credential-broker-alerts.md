@@ -57,6 +57,12 @@ section below says which of its lines ship.
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1h --grep '<marker or session id>'
 ```
 
+The script returns the newest rows, 100 of them unless `--limit` says otherwise, and the limit counts every row, before `jq` picks
+any. So if a query returns as many rows as its limit, older ones are missing: an empty list or a low count is then no proof.
+Raise `--limit`, or keep `--since`, set `--until` to the time of the oldest row you got (`YYYY-MM-DD HH:MM:SS`, UTC), and repeat
+until fewer rows than the limit come back. A shorter `--since` does not help: it returns the same newest rows. To check, run the
+command without its `jq` part and count the rows.
+
 ## credential-vend-refused
 
 **Layer:** Sentry, the warning event `credential-vend refused`. It has two tags, `reason` and `subreason`, and no
@@ -67,8 +73,10 @@ event is debounced to one per (reason, subreason) per 10 minutes per process, so
 in Sentry:
 
 ```bash
-doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 6h --grep 'credential-vend refused'
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 6h --limit 1000 --grep 'credential-vend refused'
 ```
+
+A client that repeats a refused request writes a line each time, so check the limit as "Reading the data" says.
 
 The rule has four disjoint groups. Every other refusal is the broker working as designed and pages nobody (AC-A28).
 That covers no-approval, pending, cap, denied-recently, a consume rejection such as expired, and flag `off`.
@@ -88,6 +96,9 @@ the text:
   remaining cards were not sent.
 - `op:approval-card-content-missing` (browser): a pending REST card arrived without its content, so it has no Approve button.
   The usual cause is a web host on an older release than the tab. Compare the deployed release across hosts, then reload.
+- `op:approval-vend-flag-read-failed` with `extra.stage` `reattach`: the broker flag could not be read when a viewer reconnected,
+  so the card was not sent again.
+- `op:approval-key-unavailable`: the hash key is unset, so the server sends no card again. This one has its own alert.
 
 | Group | reason / subreason | Meaning | Action |
 |---|---|---|---|
@@ -131,10 +142,13 @@ A read that is still refused writes the usual line, with `source: intercept`. No
 | `invalid-action` / `method-override` | A GET or HEAD with a method-override header, or with `_method` or the name of such a header in a parameter's name. In a value it no longer refuses. |
 | `invalid-action` / `framing` | A request that asks for a protocol upgrade, or whose length headers disagree with its body. |
 | `invalid-action` / `encoding`, `content-type` | A body encoding or type the broker does not read. |
+| `invalid-action` / `request-target` | An address with an escaped `/` or `%` (`%2F`, `%25`), a `;`, an empty segment (`//`) or another form the broker does not read. A branch name with a slash in a path, such as `branches/feat%2Fx`, gets it. |
+| `invalid-action` / `placeholder-position` | The session's stand-in somewhere other than the one `Authorization` header. |
+| `body-too-large`, no subreason | A body over 3 MiB, also after unzipping: a `git fetch` that lists very many commits, or a GraphQL request. |
 
 List them, newest last. A `git fetch` and a Git LFS download are POSTs, so the query leaves out what the broker classified as
-a write (`rest`, `git-push`) and does not select on `method`. A request refused before classification has class `unknown` and
-can be a write:
+a write (`rest`, `git-push`) and does not select on `method`. A request refused before classification, or a write with no rule,
+has class `unknown` and is listed too. The limit counts refused writes as well: see "Reading the data".
 
 ```bash
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 6h --limit 1000 --grep 'credential-vend refused' \
@@ -245,10 +259,8 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 6
   | sort | uniq -c
 ```
 
-The limit counts every child line, before `jq` picks the 401s, and a refused request writes one too. The script returns the newest
-rows. So if the first command alone returns 1000 rows, older ones are missing, and an empty answer is no proof. Raise `--limit`, or
-keep `--since`, set `--until` to the time of the oldest row you got (`YYYY-MM-DD HH:MM:SS`, UTC), and repeat until fewer than 1000
-rows come back. A shorter `--since` does not help: it returns the same newest rows.
+The limit counts every child line, and a refused request writes one too. At 1000 rows the list is not complete: see "Reading the
+data".
 
 **Meaning.** The injector swaps the session's stand-in for the token. If that swap stops working, GitHub receives the
 stand-in and rejects it. A 401 is a sign of that, not proof. GitHub also answers 401 to an anonymous read, and the broker now
@@ -309,7 +321,7 @@ without a credential from Soleur. So public repositories stay readable and the s
 is not read-only access: a command that brings its own GitHub credential can write with it. These requests bypass the injector,
 so they write no `credential-vend` line and no child line. `op:refused-session-egress` records for each refused session whether these
 reads were open (`uncredentialedGithubReads`), but at info: it stays on the host and does not reach Better Stack. The reach described here holds for every `chain-refused` stage except `web-off`; the log line is written for every stage. A
-session whose start was ended by a teardown, or whose session files could not be written (`op:broker-session-files`), reaches
+session whose start was ended by a teardown, or whose session files could not be written (`feature:cc-dispatcher op:broker-session-files`), reaches
 none of these hosts.
 
 | Stage | What failed | Read first / Action |

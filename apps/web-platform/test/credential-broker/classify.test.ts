@@ -525,6 +525,22 @@ describe("classifyRequest: forward", () => {
     for (const method of ["GET", "HEAD"]) expect(classify({ host: GITHUB_HOST, method, requestTarget }), method).toMatchObject(deny("not-allowlisted", subreason));
   });
 
+  // A server can drop a trailing blank or a `;` parameter, so neither turns a git or Git LFS address into a page.
+  it.each([
+    "/victim/r.git/info/refs%SFX%?service=git-receive-pack",
+    "/a/b/c/info/refs%SFX%?service=git-receive-pack",
+    "/x/info/lfs%SFX%",
+    "/x/git-receive-pack%SFX%",
+    "/victim/r.git/git-upload-pack%SFX%",
+  ])("%s never forwards with an escaped blank or parameter in the place of the mark", (address) => {
+    for (const suffix of ["%20", "%09", "%0a", "%0D%0A", "%C2%A0", "%20/", "/%20", "%3b", "%3Bx", "%3bx%3by", "%20%3bx/"]) {
+      for (const method of ["GET", "HEAD"]) {
+        expect(classify({ host: GITHUB_HOST, method, requestTarget: address.replace("%SFX%", suffix) }), suffix).toMatchObject(deny("not-allowlisted"));
+      }
+    }
+    for (const suffix of ["x", "-x", "%2Dx"]) expect(classify({ host: GITHUB_HOST, requestTarget: address.replace("%SFX%", suffix) }), suffix).toEqual(FORWARD);
+  });
+
   it.each([
     "/x.git/info/refs?service=git-upload-pack",
     "/a/b/c.git/info/refs?service=git-upload-pack",
@@ -872,6 +888,10 @@ describe("classifyRequest: push discovery (AC-L7, rows 8, 9, 45)", () => {
 
   it("the receive-pack POST whose whole body is 0000 is push-discovery", () => {
     expect(post(enc("0000"))).toEqual({ outcome: "inject", class: "push-discovery", repository: "acme/widgets" });
+  });
+
+  it("a body of 0000 that says it is gzip is not discovery", () => {
+    expect(post(enc("0000"), { headers: [["Content-Encoding", "gzip"]] })).toMatchObject(deny("invalid-action", "encoding"));
   });
 
   it("the advertisement with a body is not discovery", () => {

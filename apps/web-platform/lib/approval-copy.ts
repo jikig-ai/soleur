@@ -243,7 +243,7 @@ export const VEND_CARD_COPY = {
     forcePushTitle: "Overwrites the history of",
     forcePushBody:
       "This is a force-push. Instead of adding to the branch, it replaces what is on GitHub now. Work on this branch that your agent's version does not include will no longer be on the branch.",
-    /** `fast_forward: "unknown"` (CTO F51): the same warning, plus this line. Copywriter sign-off owed before flag-on (C4). */
+    /** `fast_forward: "unknown"` (CTO F51): the same warning, plus this line. */
     forcePushUnconfirmed: "Soleur could not confirm this keeps the branch history, so it is shown as a force-push.",
     branchDeleteTitle: "Deletes the branch",
     branchDeleteBody: (repository: string) =>

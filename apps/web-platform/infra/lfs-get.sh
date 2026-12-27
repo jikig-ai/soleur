@@ -39,7 +39,7 @@ limit=$((120 + size / 500000))
 [ "$limit" -le 540 ] || limit=540
 case ${LFS_LIMIT:-} in [1-9] | [1-9][0-9]) limit=$LFS_LIMIT ;; esac
 # What a call that was killed left behind. No call runs for 15 minutes.
-find "$dir" -mindepth 1 -maxdepth 1 -name '.tmp.*' -mmin +15 -exec rm -rf {} + || :
+find "$dir" -maxdepth 1 -name '.tmp.*' -mmin +15 -exec rm -rf {} + || :
 tmp=$(mktemp -d "$dir/.tmp.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -59,7 +59,7 @@ got=$tmp/store/objects/$(printf %s "$oid" | cut -c1-2)/$(printf %s "$oid" | cut 
 is_object "$got" || fail "download failed"
 # A parallel call can have written the right copy meanwhile: only other content is a change.
 changed=
-[ ! -f "$file" ] || [ -L "$file" ] || is_object "$file" || changed=1
+[ ! -f "$file" ] || cmp -s "$got" "$file" || changed=1
 mv -fT "$got" "$file" || fail "cannot write $file"
 [ -z "$changed" ] || echo "lfs-get: replaced $file, which had changed" >&2
 echo "$file"

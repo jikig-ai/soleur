@@ -287,7 +287,7 @@ export type Classification =
    * `repository` is absent on a read by the repository's id (PR-3e, CTO N7): the session holds ids without names.
    */
   | { outcome: "inject"; class: "read" | "push-discovery"; repository?: string; decoded?: Uint8Array }
-  /** Send on without a credential (PR-3e, CTO E1): a read outside the session's repositories. `decoded` as for `inject`. */
+  /** Send on without a credential (PR-3e, CTO E1): a read the session's token must not go with. `decoded` as for `inject`. */
   | { outcome: "forward"; class: "read"; decoded?: Uint8Array }
   /** A REST write for `decideVend` / `createVend`: kind `rest`, these fields, `bodyBytes` for the create's cap check. */
   | { outcome: "write"; class: "rest"; repository: string; fields: RestFields; bodyBytes: number }
@@ -392,10 +392,15 @@ function onAllowlist(repository: string, repositories: readonly string[]): boole
 /** A gzip body that did not decode within the cap (F104: one rule for the upload-pack POST and a push). */
 const gzipFailure = (tooLarge: boolean, cls: AuditClass): Deny => (tooLarge ? deny(cls, "body-too-large") : deny(cls, "invalid-action", "encoding"));
 
-/** A github.com path as a server that decodes, folds case and drops one trailing slash reads it. */
-const readPath = (target: RequestTarget): string => decodePercent(`/${target.segments.join("/")}`).toLowerCase().replace(/\/$/, "");
-/** Git's pack endpoints and the Git LFS API (group 1): behind at most two segments, or three when the last one ends in `.git`. */
-const GIT_ENDPOINT = /^(?:\/[^/]+){0,2}(?:\/[^/]+\.git)?\/(?:git-(?:receive|upload)-pack|(info\/lfs(?:\/.*)?))$/s;
+/** A github.com path as a server that decodes and folds case reads it. */
+const readPath = (target: RequestTarget): string => decodePercent(`/${target.segments.join("/")}`).toLowerCase();
+/**
+ * Git's pack endpoints and the Git LFS API (group 1): behind at most two segments, or three when the last one ends in `.git`. Here
+ * and in `GIT_DISCOVERY`, one trailing slash and what starts with a blank or `;` count as the end: a server can drop them.
+ */
+const GIT_ENDPOINT = /^(?:\/[^/]+){0,2}(?:\/[^/]+\.git)?\/(?:git-(?:receive|upload)-pack|(info\/lfs(?:\/.*)?))\/?(?:[\s;].*)?$/s;
+/** Git's discovery address, behind anything. */
+const GIT_DISCOVERY = /\/info\/refs\/?(?:[\s;].*)?$/s;
 
 /**
  * Whether a request is on a repository's Git LFS API, so its refusal is written for the LFS client (CTO N2). A request-target
@@ -418,7 +423,7 @@ export function isGitLfsTarget(host: GithubInjectHost | null, requestTarget: unk
 function neverForwards(host: GithubInjectHost, target: RequestTarget): boolean {
   if (host !== GITHUB_HOST) return false;
   const path = readPath(target);
-  return GIT_ENDPOINT.test(path) || (path.endsWith("/info/refs") && target.query !== "service=git-upload-pack");
+  return GIT_ENDPOINT.test(path) || (GIT_DISCOVERY.test(path) && target.query !== "service=git-upload-pack");
 }
 
 /**

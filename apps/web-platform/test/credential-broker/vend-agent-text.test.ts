@@ -16,9 +16,9 @@ import { VEND_REST_ENDPOINTS } from "@/server/approval/canonical";
 import { vendRestMemberNames, VEND_REST_BODY_CAP_BYTES } from "@/server/approval/vend-rest-body";
 import { stripComments } from "../approval/source-scan";
 
-// "can't be pushed from here" (CPO P1's push body-too-large row) states that nothing happens, not an outcome; "the pushed
+// "can't be pushed from here" and "can't be sent from here" (body-too-large, CPO P1 and AN-E2) state that nothing happens, not an outcome; "the pushed
 // branch" (CPO review P2's open-a-pull-request sentence) names a branch the user already pushed, not this request's outcome.
-const OUTCOME_WORDS = /\b(sent|executed|delivered|succeeded)\b|(?<!can't be )(?<!the )\bpushed\b|\bran\b(?! nothing\b)/i;
+const OUTCOME_WORDS = /(?<!can't be )\bsent\b|\b(executed|delivered|succeeded)\b|(?<!can't be )(?<!the )\bpushed\b|\bran\b(?! nothing\b)/i;
 /** infra/lfs-get.sh at its place in the image (CTO O2). */
 const LFS_GET = "/usr/local/lib/soleur/lfs-get <oid> <size> <ext>";
 const SIGNED = "copywriter signed off 2026-12-26";
@@ -84,13 +84,18 @@ describe("agent text map (AC-A6 exhaustiveness)", () => {
   });
 
   it("copy deck rows, verbatim", () => {
-    expect(vendAgentText("pending", {})).toBe(
+    expect(vendAgentText("pending", { kind: "git-push" })).toBe(
       "An approval for this exact request is still waiting for the workspace Owner. Tell the user and stop; do not retry in a loop. Retry the same command unchanged only after they decide. Do not amend, rebase or add commits: a new commit changes the request and needs a new approval.",
     );
     expect(vendAgentText("no-approval", {})).toMatch(/^This needs the workspace Owner's approval to use their GitHub access\./);
     expect(vendAgentText("no-approval", { afterUsedApproval: true })).toMatch(/^The Owner's approval for this exact request was already used once\./);
     expect(vendAgentText("denied-recently", { kind: "git-push", liftsAt: "10:42 UTC" })).toContain("You can ask again after 10:42 UTC.");
     expect(vendAgentText("body-too-large", { kind: "rest" })).toContain("larger than 3 MiB");
+    // CPO AN-E3: a commit changes a push, not a request.
+    for (const reason of ["no-approval", "pending"] as const) {
+      for (const c of [{}, { kind: "rest" }] as const) expect(vendAgentText(reason, c)).toMatch(/Do not change the request or any file it reads: any change needs a new approval\.$/);
+      expect(vendAgentText(reason, { kind: "git-push" })).toMatch(/Do not amend, rebase or add commits: /);
+    }
     expect(vendAgentText("graphql-refused", {})).toContain("To open a pull request, tell the user to open it on GitHub for the pushed branch.");
     expect(vendAgentText("flag-off", {})).toContain("For a push, use the `github_push_branch` platform tool if it is in your tool list.");
   });
@@ -143,9 +148,11 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
   ];
   /** [deck label, reason, context, which kinds the row covers]. */
   const PRODUCED: ReadonlyArray<[string, VendReason, VendAgentTextContext, ReadonlyArray<"push" | "request">]> = [
-    ["no-approval", "no-approval", {}, ["push", "request"]],
+    ["no-approval, push", "no-approval", {}, ["push"]],
+    ["no-approval, request (CPO AN-E3, 2026-12-27)", "no-approval", {}, ["request"]],
     ["no-approval, after a used approval", "no-approval", { afterUsedApproval: true }, ["push", "request"]],
-    ["pending", "pending", {}, ["push", "request"]],
+    ["pending, push", "pending", {}, ["push"]],
+    ["pending, request (CPO AN-E3, 2026-12-27)", "pending", {}, ["request"]],
     ["denied-recently", "denied-recently", { liftsAt: "{time}" }, ["push", "request"]],
     ["cap", "cap", { capScope: "workspace" }, ["push", "request"]],
     ["cap, conversation limit (AP429)", "cap", { capScope: "conversation" }, ["push", "request"]],
@@ -512,7 +519,7 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
   const ALL: string[] = [...SECTIONS.map(([, t]) => t), ...Object.values(EGRESS_CHAIN_NOTICES), ...REFUSALS];
 
   it("the refusal texts are all there: a new text raises this number on purpose", () => {
-    expect(REFUSALS.size).toBe(60);
+    expect(REFUSALS.size).toBe(62);
   });
 
   it("each section equals its block in the deck, and the deck has no other", () => {
@@ -584,6 +591,8 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
     // lfs-get runs up to 540 s; the Bash tool stops a command after 120 s unless the call says otherwise (CTO, review).
     expect(t).toContain("Set the Bash timeout for this command to 600000 ms");
     for (const subreason of ["outside-allowlist", "no-repository"]) expect(vendAgentText("not-allowlisted", { kind: "rest", subreason }), subreason).toContain("If you meant to read, retry once with `gh api -X GET` and without a request body: leave out `--input`, and pass any fields with `-f`.");
+    // CPO AN-E1: a list read sent with `-f` alone is a POST on the two addresses an approval can cover.
+    expect(vendAgentText("invalid-action", { kind: "rest", subreason: "body-not-showable" })).toContain("was not used for this request. If you meant to read, retry once with `gh api -X GET` and without a request body");
     expect(vendAgentText("unclassified", { kind: "rest", read: true })).toContain("If the request had a body, for example from `--input`, retry once without the body");
     // The limit is shared by every session that reads without a credential, so one session does not page through a public list.
     expect(t).toContain("There, leave out `--paginate`");
