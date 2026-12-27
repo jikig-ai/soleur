@@ -703,7 +703,7 @@ describe("70 dynamic presets, skills provider, command overlays, rules injection
 
   test("operator-script.sh soleur_op_in_agent_harness returns 0 for DSH runtime markers and 1 when clean", () => {
     const opLib = join(PLUGIN_ROOT, "scripts/lib/operator-script.sh");
-    for (const key of ["DSH_SOLEUR_RUNTIME", "SOLEUR_DSH_RUNTIME", "DSH_SESSION_ID", "DSH_SHELL"]) {
+    for (const key of ["DSH_SOLEUR_RUNTIME", "DSH_SESSION_ID", "DSH_SHELL"]) {
       const run = spawnSync("bash", ["-c", `set -euo pipefail; source "${opLib}"; soleur_op_in_agent_harness`], {
         env: { PATH: process.env.PATH ?? "/usr/bin:/bin", [key]: "1" },
       });

@@ -709,7 +709,7 @@ soleur_op_barrier() {
 #   deliberately unsets these names and opens a pty defeats it; that is the
 #   hijacked-agent case the receipt threshold already excludes (ADR-264).
 soleur_op_in_agent_harness() {
-  [[ -n "${CLAUDECODE:-}" || -n "${CLAUDE_CODE_ENTRYPOINT:-}" || -n "${OPENCODE:-}" || -n "${DSH_SOLEUR_RUNTIME:-}" || -n "${SOLEUR_DSH_RUNTIME:-}" || -n "${DSH_SESSION_ID:-}" || -n "${DSH_SHELL:-}" ]]
+  [[ -n "${CLAUDECODE:-}" || -n "${CLAUDE_CODE_ENTRYPOINT:-}" || -n "${OPENCODE:-}" || -n "${DSH_SOLEUR_RUNTIME:-}" || -n "${DSH_SESSION_ID:-}" || -n "${DSH_SHELL:-}" ]]
 }
 
 # soleur_op_ack_or_die <prompt>                       [class 2]
