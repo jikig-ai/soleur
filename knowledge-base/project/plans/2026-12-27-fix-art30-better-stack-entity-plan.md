@@ -57,6 +57,9 @@ Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 ## Files to Edit
 
 - `knowledge-base/legal/article-30-register.md`: six insertions, listed below.
+- `knowledge-base/engineering/operations/runbooks/registry-clientip-rfc1918-7530.md`: one bullet. It told readers to
+  quote the old name and a **PENDING** DPA in legal records; it now points at the mapping row (added at review, ruling
+  L11).
 
 ## Files to Create
 
@@ -121,7 +124,7 @@ Insert inside the cell, before the trailing ` |`. The existing text ends with:
 Bracket:
 
 ```text
-**[Superseded 2026-12-27 (Ref #14460, PR #14783), as to the name `Better Stack s.r.o.` and the words "CZ" and "ingest cluster `eu-fsn-3`, DE" beside it, in this cell only:** the recipient is `Better Stack, Inc.` (Delaware, US; entity verified 2026-12-16, #7529/#7825), as the Vendor / Sub-Processor Mapping row records. This corrects the recorded name of an existing recipient and adds no recipient. That row also records the storage region as `eu-central-1a` (`eu-fsn-3` is its former name) and the German locality as withdrawn (#7772). The original wording is kept above as the record, and nothing else in this cell is changed.]
+**[Superseded 2026-12-27 (Ref #14460, PR #14783), as to the name `Better Stack s.r.o.` and the words "CZ" and "ingest cluster `eu-fsn-3`, DE" beside it, in this cell only:** the recipient is `Better Stack, Inc.` (Delaware, US; entity verified 2026-12-16, #7529/#7825), as the Vendor / Sub-Processor Mapping row records. This corrects the recorded name of an existing recipient and adds no recipient. That row also records the storage region as `eu-central-1a` (formerly identified as `eu-fsn-3`, retained as a CNAME alias to the same cluster) and the German locality as withdrawn (#7772). The original wording is kept above as the record, and nothing else in this cell is changed.]
 ```
 
 ### B5. PA-36 (d) Recipients (line 809 at `f2e63bbe6a`)
@@ -135,7 +138,7 @@ Insert inside the cell, before the trailing ` |`. The existing text ends with:
 Bracket:
 
 ```text
-**[Superseded 2026-12-27 (Ref #14460, PR #14783), as to the name `Better Stack s.r.o.` in this cell only:** the recipient is `Better Stack, Inc.` (Delaware, US; entity verified 2026-12-16, #7529/#7825), as the Vendor / Sub-Processor Mapping row records. This corrects the recorded name of an existing recipient and adds no recipient. The original wording is kept above as the record, and nothing else in this cell is changed.]
+**[Superseded 2026-12-27 (Ref #14460, PR #14783), as to the name `Better Stack s.r.o.` in this cell only:** the vendor is `Better Stack, Inc.` (Delaware, US; entity verified 2026-12-16, #7529/#7825), as the Vendor / Sub-Processor Mapping row records. As stated above, it is a recipient under PA-8 and not of this activity's personal data; this corrects its recorded name and adds no recipient to this activity. The original wording is kept above as the record, and nothing else in this cell is changed.]
 ```
 
 ### B6. PA-39 (d) Recipients (line 888 at `f2e63bbe6a`)
@@ -178,13 +181,15 @@ base = subprocess.run(["git", "merge-base", "origin/main", "HEAD"], capture_outp
 a = subprocess.run(["git", "show", f"{base}:{F}"], capture_output=True, text=True, check=True).stdout.split("\n")
 b = open(F, encoding="utf-8").read().split("\n")
 plan = open(sys.argv[1], encoding="utf-8").read()
+ruled = [x for x in plan.split("\n") if x.startswith("**[Superseded 2026-12-27")]  # B1 to B6, in line order
 assert len(a) == len(b), "line count changed"
 ch = [(o, n) for o, n in zip(a, b) if o != n]
-for o, n in ch:
+assert len(ch) == len(ruled) == 6, "expected six brackets"
+for (o, n), want in zip(ch, ruled):
     i = n.rindex(" **[Superseded 2026-12-27 (Ref #14460, PR #14783), as to ")
     tail = " |" if o.endswith(" |") else ""
     assert n[:i] + tail == o, "original wording changed: " + o[:60]
-    assert n[i + 1 : len(n) - len(tail)] in plan, "not the ruled text: " + o[:60]
+    assert n[i + 1 : len(n) - len(tail)] == want, "not the ruled text for this cell: " + o[:60]
     assert n.endswith("]" + tail) and n[i:].count("**") == 2 and n[i:].count(OLD) == 1, "bad bracket: " + o[:60]
 print("changed", len(ch), "old-name", sum(x.count(OLD) for x in a), "->", sum(x.count(OLD) for x in b))
 ```
@@ -222,12 +227,23 @@ Neither changes a public page. This planning phase writes nothing to GitHub, so 
    memo never assesses Better Stack as a US importer. It needs a transfer assessment, not only a name change. No
    present harm: PA-42 is not live for personal data. The counsel brief
    `knowledge-base/legal/drafts/2026-12-15-counsel-brief-14053-ec1-ec5.md` lists the memo as ready for review.
-2. **Low priority, comment on #14460.** One bracket in PA-8 (g) for three stale statements ("remains NOT EXECUTED",
-   "remains PENDING (#7529)", "intra-EU per §(e), Chapter V not engaged"), and forward markers in three audit files:
-   `2026-08-counsel-review-7440.md`, `2026-09-04-betterstack-source-split-7772.md` and
-   `2026-10-15-dpia-screening-addendum-egress-audit-rollup.md`.
+2. **Low priority, comment on #14460.** Stale wording that names the wrong status, transfer basis or location. None of it
+   is on a public page.
+   - Register PA-8 (g), line 209: one bracket for three statements: the DPA "remains **NOT EXECUTED**", it "remains
+     PENDING (#7529)", and "intra-EU per §(e), Chapter V not engaged".
+   - Register line 474 (Hetzner mapping row, note of 2026-07-24): "A separate Better Stack log-ingest cluster in
+     `eu-fsn-3` (Falkenstein)". The German locality was withdrawn on 2026-09-04 (#7772).
+   - `knowledge-base/legal/audits/2026-08-counsel-review-7440.md` line 21: a re-evaluation trigger still waits for
+     "Execution of the Better Stack s.r.o. Vendor DPA (currently PENDING)", which row 479 records as done.
+   - `knowledge-base/legal/audits/2026-09-04-betterstack-source-split-7772.md` line 62: the transfer reasoning rests on
+     "Better Stack s.r.o. is established in the Czech Republic (EEA)". It needs a forward marker.
+   - `knowledge-base/legal/audits/2026-10-15-dpia-screening-addendum-egress-audit-rollup.md` line 196: a draft for counsel
+     that says "Better Stack s.r.o. is its processor under PA-8".
+   - `knowledge-base/finance/cost-model.md` line 104 and `knowledge-base/product/roadmap.md` line 32: both still list the
+     Better Stack DPA (#7529) as outstanding.
 
-Every other mention outside the register is correct as history. The full list is in
+One live runbook, `knowledge-base/engineering/operations/runbooks/registry-clientip-rfc1918-7530.md`, is corrected in
+this PR. The other mentions found by a repository-wide search are history, design mocks or test fixtures. The list is in
 `knowledge-base/project/specs/feat-one-shot-14460-art30-better-stack-entity/decision-challenges.md`.
 
 ## Open Code-Review Overlap
@@ -285,11 +301,11 @@ breach entry or new check is needed.
 
 ## Acceptance Criteria
 
-- [x] The text check prints `changed 6 old-name 15 -> 21` and exits 0. This proves that each bracket is the ruled text,
-      that no original wording changed, and that no line was added or removed. (If `main` changed the count of the old
-      name, the first number moves and the second must be six higher.)
+- [x] The text check prints `changed 6 old-name 15 -> 21` and exits 0. This proves that each bracket is the ruled text for
+      its cell, that no original wording changed, and that no line was added or removed. (`changed` is always 6. If
+      `main` changed the count of the old name, the first count moves and the second must be six higher.)
 - [x] The changed lines are PA-8 (c), PA-8 (e), the PA-8 2026-10-15 amendment, PA-31 (d), PA-36 (d) and PA-39 (d).
 - [ ] The four local checks pass, and the required CI checks are green on the pushed head.
-- [ ] The diff touches only the register, this plan, the branch's spec directory, and any index the pipeline generates.
+- [ ] The diff touches only the register, the runbook named under Files to Edit, this plan, the branch's spec directory, and any index the pipeline generates.
 - [ ] The PR body says `Ref #14460`, has no closing keyword for it, and explains why there are six brackets, not seven.
 - [ ] Follow-up 1 has its own issue linked to #14053, and follow-up 2 is recorded on #14460.
