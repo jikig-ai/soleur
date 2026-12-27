@@ -7224,6 +7224,9 @@ if want_scripts; then
   # B1-B5 boundaries, inventory/sinks, DSAR, Phase 2.2 observability, and manual-only AP-024 Q4 workflow.
   run_suite "tests/scripts/web1-quiesce-gate" bash tests/scripts/test-web1-quiesce-gate.sh
   run_suite "tests/scripts/web1-host-quiesce-workflow" bash tests/scripts/test-web1-host-quiesce-workflow.sh
+  # (Ref #14081, CTO AC2 Layer 1) Lockfile-pinned hetznercloud/hcloud v1.63.0 loopback HCLOUD_ENDPOINT
+  # wire-capture proof for hcloud_volume_attachment automount=false, automount=true mutant, and destroy detach-only.
+  run_suite "tests/scripts/web1-ac2-wire-proof" bash tests/scripts/test-web1-ac2-wire-proof.sh
   # (#13351, Guard 4) The serve-only pre-dispatch audit gate of cf-lb-overlay.yml and its workflow step body.
   # scripts/*.test.sh is not globbed, so this line is its only registration.
   run_suite "scripts/cf-lb-predispatch-audit-check" bash scripts/cf-lb-predispatch-audit-check.test.sh
