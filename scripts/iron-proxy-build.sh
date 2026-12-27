@@ -143,7 +143,9 @@ if [[ "$MODE" == "scan" ]]; then
   read -r total critical high medium low negligible unknown fix_critical fix_high fix_unknown unclassified gate_binary gate_userland modules system <<<"${BASH_REMATCH[2]}"
   counts="total=${total} critical=${critical} high=${high} medium=${medium} low=${low} negligible=${negligible} unknown=${unknown} fixable_critical=${fix_critical} fixable_high=${fix_high} fixable_unknown=${fix_unknown} unclassified=${unclassified} gating_binary=${gate_binary} gating_userland=${gate_userland} go_modules=${modules} system_packages=${system}"
   [[ "$problems" == "-" ]] || fail scan "status=${problems} ${counts}"
-  echo "IRON_PROXY_SCAN_DONE tag=${TAG} index=${index} ${counts}"
+  digest=not_checked
+  [[ "$index" != "${R[INDEX_DIGEST]}" ]] || digest=checked
+  echo "IRON_PROXY_SCAN_DONE tag=${TAG} index=${index} digest=${digest} ${counts}"
   exit 0
 fi
 

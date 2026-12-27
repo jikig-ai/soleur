@@ -17,8 +17,9 @@
 #      such release decides, because upstream publishes too often for the newest to get that old. To clear
 #      it, review the releases and raise upstream_reviewed
 #      (knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md). upstream_unreviewed counts the
-#      releases that wait, overdue or not. An upstream_reviewed that is not in the list fails the check: a
-#      mistyped, too high version would otherwise count every later release as reviewed.
+#      releases that wait, overdue or not. A plain vX.Y.Z marked as a prerelease counts too. An
+#      upstream_reviewed that is not in the list fails the check: a mistyped, too high version would
+#      otherwise count every later release as reviewed.
 #      Limit: a patch release of an older line (v0.56.1 after v0.65.0 was reviewed) does not count as
 #      unreviewed. Upstream has published none so far; when it does, change this rule (CTO ruling, 2026-12-27).
 #      An advisory or a scanner finding against the pin still fails the check.
@@ -30,8 +31,8 @@
 #      gating findings are split into binary (the one file we ship) and userland (the image's base
 #      packages). The classifier is scripts/lib/injector-image-cve.jq, shared with our own build. It also
 #      fails the check on a row that is neither, on totals that do not add up, on a fix state it does not know, on
-#      findings that a setting hid, on a report that names no operating system with its version, and on an image
-#      whose Go modules or system packages it could not list. First, the scanner must find one known-vulnerable
+#      hidden findings, on the scanner's warning that it has poor data for the system, on a report that names no
+#      operating system with its version, and on an image whose Go modules or system packages it could not list. First, the scanner must find one known-vulnerable
 #      package of each kind (cve_canary); without that a clean result proves nothing. The scanner's settings are
 #      scripts/lib/injector-scan/grype.yaml only: no other settings file and no GRYPE_* variable can change them.
 #   3. Obligation 11 / CLO L3, L24 (recurring GHCR private visibility on BOTH packages): verifies
@@ -297,7 +298,10 @@ stable = [r for r in rows if r["draft"] is not True and r["prerelease"] is not T
 if sys.argv[4] not in [r["tag_name"] for r in stable]:
     print("unlisted")
     sys.exit()
-for r in stable:
+for r in rows:
+    # A plain vX.Y.Z counts even when upstream marked it a prerelease; an -rc tag does not.
+    if r["draft"] is True or (r["prerelease"] is True and not re.fullmatch(r"v\d+\.\d+\.\d+", r["tag_name"])):
+        continue
     # A stable release this cannot read stops the check: it must not pass as reviewed.
     if ver(r["tag_name"]) <= known:
         continue
@@ -484,9 +488,12 @@ else
           printf '::error::EGRESS_INJECTOR_WATCH_CVE status=unclassified_rows count=%s\n' "$CVE_UNCLASSIFIED" >&2
           CVE_GATING_BINARY="error" CVE_GATING_USERLAND="error"
           ;;
-        severity_sum_mismatch)
+        severity_sum_mismatch | fix_state_unknown | ignored_findings | system_alert)
           printf '::error::EGRESS_INJECTOR_WATCH_CVE status=%s\n' "$problem" >&2
-          CVE_GATING_BINARY="error" CVE_GATING_USERLAND="error"
+          # A 0 proves nothing now, so it reads error; a higher count is still a finding and stays.
+          for count in CVE_FIXABLE_CRITICAL CVE_FIXABLE_HIGH CVE_FIXABLE_UNKNOWN CVE_GATING_BINARY CVE_GATING_USERLAND; do
+            [[ "${!count}" != "0" ]] || printf -v "$count" error
+          done
           ;;
         *) printf '::error::EGRESS_INJECTOR_WATCH_CVE status=%s\n' "$problem" >&2 ;;
       esac

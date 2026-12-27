@@ -1,3 +1,4 @@
 pkg:golang/golang.org/x/crypto@v0.17.0
+pkg:golang/stdlib@1.27.3
 pkg:deb/debian/openssl@3.5.1-1?arch=source&distro=debian-13
 pkg:apk/alpine/openssl@3.5.0-r0?arch=x86_64&distro=alpine-3.22

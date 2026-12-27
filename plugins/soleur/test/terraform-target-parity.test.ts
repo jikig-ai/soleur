@@ -4713,8 +4713,9 @@ describe("github_repository_environment declares a non-empty reviewers.users (DP
       readFileSync(resolve(INFRA_DIR, "iron-proxy-publish-approval-environment.tf"), "utf8"),
     );
     expect(approvalTf).toMatch(/^\s*can_admins_bypass\s*=\s*false\s*$/m);
-    // The live check in the workflow asks for a reviewer, not for which one, so the owner's id is pinned here.
+    // The live check in the workflow asks for a reviewer, not for which one, so the owner's id is pinned here, and no team.
     expect([...approvalTf.matchAll(/^\s*users\s*=\s*(.*?)\s*$/gm)].map((m) => m[1])).toEqual(["[54279]"]);
+    expect(approvalTf).not.toMatch(/^\s*teams\s*=/m);
     expect([...approvalTf.matchAll(/^\s*branch_pattern\s*=\s*(.*?)\s*$/gm)].map((m) => m[1])).toEqual(['"main"']);
     // And the policy extractor must have found something, or every environment would
     // trivially satisfy the branch-policy limb and the check would pass for the wrong

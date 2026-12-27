@@ -102,8 +102,8 @@ jobs:
   rehearse:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    # Above the sum of the steps' own limits for one healthy pass (20 minutes for the build, 15 for the database).
-    timeout-minutes: 90
+    # Above the sum of the steps' own limits for one pass without a retry (about 100 minutes, most of it never used).
+    timeout-minutes: 110
     # contents: read and no token in any step: this job runs upstream build code, for forks too.
     permissions:
       contents: read

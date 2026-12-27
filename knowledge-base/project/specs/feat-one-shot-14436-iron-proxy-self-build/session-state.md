@@ -81,3 +81,35 @@ Class ledger:
 - class=dockerfile-reviewed-lines round=1 class-fix=landed run-time-binding=n/a — `DOCKERFILE_LINES` in Guard B1
 - class=step-fields-pinned round=1 class-fix=landed run-time-binding=n/a — `stepProblems` compares ids and repeated steps
 - class=package-write-allow-list round=1 class-fix=landed run-time-binding=n/a — `PACKAGE_WRITERS` in Guard B3
+
+### Fix round 1 (`4f4ff71a17..a34cd15300`)
+
+14 of 14 seats returned: 0 P1, 5 P2, 33 P3 (`dedup: 38 raw → 28 unique`). Every first-round finding reads closed, or closed by ruling. All 28 are fixed in the commit after this round.
+
+| Defect | Raw findings | Fix |
+|---|---|---|
+| foreign signature or other bytes sent past the tamper steps | R2-AN1, R2-AN2, R2-AN5, PAT-R2-1 | the engine's lines and the runbook both say "possible tamper" |
+| a public or deleted package hides the zot copy | R2-AN3, B1, CQR2-3 | `verify` reads both copies and still fails |
+| another package's public reading leads to our deletion steps | R2-AN4 | runbook row and section name the package |
+| later registry reads without a reason | CQR2-4, PAT-R2-2 | `reason=infra` or `reason=incomplete` |
+| zot logins, `stage=approval`, Grype version, `(empty)` | R2-AN6 to R2-AN9, UI-5 | runbook |
+| a 0 printed next to an untrusted scan | CQR2-1 | a 0 reads `error`; a real count stays |
+| the scan accepts another digest without saying so | CQR2-2 | `digest=checked` or `digest=not_checked` |
+| Go's own library not in the canary | DI2-1 | `stdlib` match required (measured: 7 matches with Grype 0.119.0) |
+| a system past its end of life reads clean | DI2-2 | `system_alert` (measured on Debian 9 and 10; our image has none) |
+| a release wrongly marked as a prerelease | DI2-3 | it counts as unreviewed |
+| the scanner's own exclusions | DI2-4 | runbook row |
+| SBOM trigger | L10 | dated marker in the dependency review |
+| job limits | PERF-5, PERF-6 | Sentry monitor 30 minutes, `rehearse` 110 minutes |
+| fan-out ledger | S5 | six jobs |
+| a job with the default token | SEC-6, R3, TD2-2, TS-5 | listed as a package writer (the repository default is `read` today) |
+| the release's fetched binary | R1 | `releaseCopyProblems` |
+| a push through `outputs` | R2, TD2-1, TS-7 | refused |
+| the bridge to zot in the measurement | R4 | one action list for each workflow |
+| `measure.test.sh`, the developer's git settings | TS-6, TS-8 | matched; cleaned |
+| build refusals, reviewer team | TD2-3, TD2-4 | five build rows, one assertion |
+
+- class=injector-actions-per-workflow round=2 class-fix=landed run-time-binding=n/a — `MIRROR_ACTIONS` and `MEASURE_ACTIONS` in Guard B3
+- class=untrusted-scan-never-prints-zero round=2 class-fix=landed run-time-binding=yes — the watcher suite checks every count for each problem word
+
+Nine edits to the scan, the watcher and the build script were each seen red in a sandbox before the commit.

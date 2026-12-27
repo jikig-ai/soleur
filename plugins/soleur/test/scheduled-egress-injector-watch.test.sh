@@ -456,7 +456,7 @@ STUB
   printf '{"tag_name":"v0.56.0","published_at":"2026-12-12T00:00:00Z"}\n' > "${case_dir}/fixtures/release.body"
   printf '[{"tag_name":"v0.57.0","published_at":"2026-01-02T00:00:00Z","draft":false,"prerelease":false},{"tag_name":"v0.56.0","published_at":"2026-01-01T00:00:00Z","draft":false,"prerelease":false}]\n' > "${case_dir}/fixtures/releases-1.body"
   printf '[]\n' > "${case_dir}/fixtures/advisories.body"
-  printf '{"matches":[{"vulnerability":{"id":"CVE-2099-44444","severity":"Critical","fix":{"state":"fixed"}},"artifact":{"name":"planted-canary-pkg","version":"planted-1.0.0","type":"go-module"}},{"artifact":{"type":"deb"}},{"artifact":{"type":"apk"}}]}\n' > "${case_dir}/fixtures/canary.json"
+  printf '{"matches":[{"vulnerability":{"id":"CVE-2099-44444","severity":"Critical","fix":{"state":"fixed"}},"artifact":{"name":"planted-canary-pkg","version":"planted-1.0.0","type":"go-module"}},{"artifact":{"name":"stdlib","type":"go-module"}},{"artifact":{"type":"deb"}},{"artifact":{"type":"apk"}}]}\n' > "${case_dir}/fixtures/canary.json"
   printf '{"components":[{"name":"planted-mod","purl":"pkg:golang/planted-mod@1"},{"name":"stdlib","purl":"pkg:golang/stdlib@1.27.5"},{"name":"planted-sys","purl":"pkg:apk/planted-os/planted-sys@1"}]}\n' > "${case_dir}/fixtures/listing.json"
   printf '{"name":"iron-proxy","visibility":"private"}\n' > "${case_dir}/fixtures/pkg_iron_proxy.body"
   printf '{"name":"soleur-web-platform","visibility":"private"}\n' > "${case_dir}/fixtures/pkg_web_platform.body"
@@ -746,9 +746,9 @@ CVE_LINE_ERR="::error::EGRESS_INJECTOR_WATCH_CVE"
 read_case canary-exit canary.exit 1 "${CVE_LINE_ERR} status=canary_error rc=1" "cve_canary=error "
 read_case canary-silent canary.json '{"matches":[]}' "${CVE_LINE_ERR} status=canary_silent" "cve_canary=error "
 # Each kind of package must be found: a database without one of them reads the image as clean.
-for kind in go-module deb apk; do
+for kind in go-module stdlib deb apk; do
   read_case "canary-no-${kind}" canary.json \
-    "$(jq -cn --arg kind "$kind" '{matches: [("go-module", "deb", "apk", "java-archive") | select(. != $kind) | {artifact: {type: .}}]}')" \
+    "$(jq -cn --arg kind "$kind" '{matches: [("go-module", "stdlib", "deb", "apk", "java-archive") | select(. != $kind) | {artifact: {name: ., type: (if . == "stdlib" then "go-module" else . end)}}]}')" \
     "${CVE_LINE_ERR} status=canary_silent" "cve_canary=error "
 done
 read_case canary-shape canary.json '{}' "${CVE_LINE_ERR} status=canary_silent" "cve_canary=error "
@@ -890,6 +890,9 @@ for name, fix in {"absent": None, "null": {"state": None}, "renamed": {"status":
     (out / f"scan-fix-{name}.json").write_text(json.dumps({"matches": [bad], "distro": DISTRO}), encoding="utf-8")
 # Findings that a scanner setting took out of the count.
 (out / "scan-ignored.json").write_text(json.dumps({"matches": [], "ignoredMatches": [crit], "distro": DISTRO}), encoding="utf-8")
+# The scanner's own warning that it has poor data for this system (measured on Debian 10, 2026-12-27), next to a finding.
+(out / "scan-alert.json").write_text(json.dumps({"matches": [], "alertsByPackage": [{"alerts": [{"type": "distro-eol"}]}], "distro": DISTRO}), encoding="utf-8")
+(out / "scan-alert-finding.json").write_text(json.dumps({"matches": [crit], "alertsByPackage": [{"alerts": [{"type": "distro-eol"}]}], "distro": DISTRO}), encoding="utf-8")
 (out / "scan-two-documents.json").write_text(
     json.dumps({"matches": [crit, "planted-row"], "distro": DISTRO}) + "\n"
     + json.dumps({"matches": [], "distro": DISTRO}) + "\n",
@@ -955,6 +958,7 @@ scan_case() {
 
 CVE_ERR="::error::EGRESS_INJECTOR_WATCH_CVE"
 SPLIT_ERROR="cve_gating_binary=error cve_gating_userland=error "
+COUNTS_ERROR="cve_fixable_critical=error cve_fixable_high=error cve_fixable_unknown=error ${SPLIT_ERROR}"
 
 scan_case split
 assert_contains "$SCAN_OUT" "cve_high=3 " "scan split: counts every high row"
@@ -1006,12 +1010,21 @@ assert_contains "$SCAN_OUT" "cve_medium=5 " "scan fix-states: every known state 
 for fix_case in fix-absent fix-null fix-renamed fix-new; do
   scan_case "$fix_case"
   assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=fix_state_unknown" "scan ${fix_case}: reported"
+  assert_contains "$SCAN_OUT" "$COUNTS_ERROR" "scan ${fix_case}: a 0 reads error"
   assert_error_lines "${SCAN_DIR}/stderr" "1" "scan ${fix_case}: it fails the run by itself"
 done
 
 scan_case ignored
 assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=ignored_findings" "scan ignored: a hidden finding is reported"
+assert_contains "$SCAN_OUT" "$COUNTS_ERROR" "scan ignored: a 0 reads error"
 assert_error_lines "${SCAN_DIR}/stderr" "1" "scan ignored: it fails the run by itself"
+
+scan_case alert
+assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=system_alert" "scan alert: a system without good data is reported"
+assert_contains "$SCAN_OUT" "$COUNTS_ERROR" "scan alert: a 0 reads error"
+assert_error_lines "${SCAN_DIR}/stderr" "1" "scan alert: it fails the run by itself"
+scan_case alert-finding
+assert_contains "$SCAN_OUT" "cve_fixable_critical=1 cve_fixable_high=error cve_fixable_unknown=error cve_gating_binary=1 cve_gating_userland=error " "scan alert-finding: a real count stays"
 
 scan_case malformed
 assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=jq_error" "scan malformed: unreadable locations"
@@ -1051,6 +1064,8 @@ bodies = {
     # Old, but reviewed, a draft or a prerelease.
     "reviewed": [rel("v0.57.0", "2026-10-01"), OLD],
     "not-stable": [rel("v0.58.0", "2026-10-01", draft=True), rel("v0.59.0-rc.1", "2026-10-01", prerelease=True), REVIEWED, OLD],
+    # A plain version marked as a prerelease is not skipped.
+    "marked": [rel("v0.58.0", "2026-10-01", prerelease=True), REVIEWED, OLD],
     # Newer than upstream_reviewed, but our own build is based on it.
     "based": [rel("v0.65.0", "2026-10-01"), REVIEWED, OLD],
     "full": [OLD] * 100,
@@ -1087,6 +1102,7 @@ review_case two v0.56.0 1 overdue/2 "${REVIEW_ERR} status=overdue unreviewed=2 o
 review_case day-21 v0.56.0 0 ok/1 "" day-21
 review_case reviewed v0.56.0 0 ok/0 "" reviewed
 review_case not-stable v0.56.0 0 ok/0 "" not-stable
+review_case marked v0.56.0 1 overdue/1 "${REVIEW_ERR} status=overdue unreviewed=1 overdue=1 limit_days=21" marked
 review_case based v0.65.0-soleur.1 0 ok/0 "" based
 review_case not-based v0.56.0 1 overdue/1 "${REVIEW_ERR} status=overdue unreviewed=1 overdue=1 limit_days=21" based
 # A full page is followed by the next one, and a full last page is refused.
@@ -1108,7 +1124,8 @@ assert_contains "$(cat "${CASE_OWN}/stdout")" "upstream_release_status=current "
 BUILD_SCRIPT="$REPO_ROOT/scripts/iron-proxy-build.sh"
 CLASSIFIER="$REPO_ROOT/scripts/lib/injector-image-cve.jq"
 MIRROR_WORKFLOW="$REPO_ROOT/.github/workflows/iron-proxy-image-mirror.yml"
-CANDIDATE="$(basename "$(find "$REPO_ROOT/apps/web-platform/infra/iron-proxy-build" -name '*.env' | sort | tail -n 1)" .env)"
+RECIPES=("$REPO_ROOT"/apps/web-platform/infra/iron-proxy-build/*.env)
+CANDIDATE="$(basename "${RECIPES[-1]}" .env)"
 RECIPE_GO="$(bash "$BUILD_SCRIPT" --print-recipe "$CANDIDATE" | sed -nE 's/^GO_IMAGE=.*:([0-9.]+)@.*/\1/p')"
 DEB_LISTING='{"components":[{"purl":"pkg:golang/planted-mod@1"},{"purl":"pkg:golang/stdlib@%s"},{"purl":"pkg:deb/planted-os/planted-sys@1"}]}'
 
@@ -1141,12 +1158,13 @@ build_scan_case() {
 LAYOUT_INDEX="sha256:$(printf '{}\n' | sha256sum | cut -d' ' -f1)"
 SCAN_FAIL="::error::IRON_PROXY_BUILD_FAIL stage=scan status="
 SCAN_ZERO="total=0 critical=0 high=0 medium=0 low=0 negligible=0 unknown=0 fixable_critical=0 fixable_high=0 fixable_unknown=0 unclassified=0 gating_binary=0 gating_userland=0"
-build_scan_case clean 0 "IRON_PROXY_SCAN_DONE tag=${CANDIDATE//./\\.} index=${LAYOUT_INDEX} ${SCAN_ZERO} go_modules=1 system_packages=1"
+build_scan_case clean 0 "IRON_PROXY_SCAN_DONE tag=${CANDIDATE//./\\.} index=${LAYOUT_INDEX} digest=not_checked ${SCAN_ZERO} go_modules=1 system_packages=1"
 build_scan_case gating 1 "${SCAN_FAIL}gating total=5 critical=2 high=3 .*" grype.json "$(cat "${PLANTED}/scan-split.json")"
 build_scan_case deb 1 "${SCAN_FAIL}gating total=1 .* gating_binary=0 gating_userland=1 .*" grype.json "$(cat "${PLANTED}/scan-deb.json")"
 build_scan_case unclassified 1 "${SCAN_FAIL}unclassified_rows total=1 .*" grype.json "$(cat "${PLANTED}/scan-unclassified.json")"
 build_scan_case no-distro 1 "${SCAN_FAIL}refused distro_unknown" grype.json "$(cat "${PLANTED}/scan-distro-missing.json")"
 build_scan_case ignored 1 "${SCAN_FAIL}ignored_findings total=0 .*" grype.json "$(cat "${PLANTED}/scan-ignored.json")"
+build_scan_case alert 1 "${SCAN_FAIL}system_alert total=0 .*" grype.json "$(cat "${PLANTED}/scan-alert.json")"
 build_scan_case fix-state 1 "${SCAN_FAIL}fix_state_unknown total=1 .*" grype.json "$(cat "${PLANTED}/scan-fix-absent.json")"
 build_scan_case scan-error 1 "${SCAN_FAIL}scan_error rc=2" grype.exit 2
 build_scan_case canary-error 1 "${SCAN_FAIL}canary_error rc=1" canary.exit 1
@@ -1157,7 +1175,7 @@ build_scan_case no-modules 1 "${SCAN_FAIL}no_go_modules .*" listing.json \
   "{\"components\":[{\"purl\":\"pkg:golang/stdlib@${RECIPE_GO}\"},{\"purl\":\"pkg:deb/planted-os/planted-sys@1\"}]}"
 # shellcheck disable=SC2059  # the format is the constant above
 build_scan_case other-go 1 "${SCAN_FAIL}go_version .*" listing.json "$(printf "$DEB_LISTING" 1.0.1)"
-build_scan_case canary-no-deb 1 "${SCAN_FAIL}canary_silent: .*" canary.json '{"matches":[{"artifact":{"type":"go-module"}},{"artifact":{"type":"apk"}}]}'
+build_scan_case canary-no-deb 1 "${SCAN_FAIL}canary_silent: .*" canary.json '{"matches":[{"artifact":{"type":"go-module"}},{"artifact":{"name":"stdlib","type":"go-module"}},{"artifact":{"type":"apk"}}]}'
 # A layout that no finished build of this recipe left there: another recipe's, other bytes, or a stopped build.
 SETUP_FAIL="::error::IRON_PROXY_BUILD_FAIL stage=setup "
 build_scan_case other-recipe 1 "${SETUP_FAIL}--out holds no finished build of .*" built "v0.1.0-soleur.1 ${LAYOUT_INDEX}"
@@ -1195,6 +1213,7 @@ import hashlib
 import io
 import json
 import pathlib
+import shutil
 import sys
 import tarfile
 
@@ -1218,6 +1237,14 @@ layer = blob(gzip.compress(raw.getvalue(), mtime=0))
 child = blob(json.dumps({"layers": [{"digest": f"sha256:{layer}"}]}).encode())
 index = json.dumps({"manifests": [{"digest": f"sha256:{child}", "platform": {"os": "linux", "architecture": "amd64"}}]}).encode()
 (layout / "index.json").write_bytes(index)
+# Layouts that a build must refuse: a changed blob, the binary in two layers, and two children.
+for name in ("blob", "layers", "children"):
+    shutil.copytree(layout, tree / f"layout-{name}")
+(tree / "layout-blob/blobs/sha256" / layer).write_bytes(b"changed")
+two = json.dumps({"layers": [{"digest": f"sha256:{layer}"}] * 2}).encode()
+(tree / "layout-layers/blobs/sha256" / hashlib.sha256(two).hexdigest()).write_bytes(two)
+(tree / "layout-layers/index.json").write_bytes(index.replace(child.encode(), hashlib.sha256(two).hexdigest().encode()))
+(tree / "layout-children/index.json").write_text(json.dumps({"manifests": json.loads(index)["manifests"] * 2}))
 img = "r.example/{}@sha256:" + "1" * 64
 (tree / "apps/web-platform/infra/iron-proxy-build/v0.1.0-soleur.1.env").write_text("\n".join([
     "SOURCE_REPO=https://github.com/paradigmxyz/iron-proxy", "SOURCE_COMMIT=" + "a" * 40, "SOURCE_EPOCH=1700000000",
@@ -1298,6 +1325,13 @@ build_case no-buildkit 1 "${BUILD_FAIL}setup the builder's BuildKit image could 
 build_case moved-tag 1 "${BUILD_FAIL}source upstream's v0\\.1\\.0 now names c{40}, .* a moved tag.*" 0 STUB_TAG_COMMIT="$(hex c 40)"
 build_case epoch 1 "${BUILD_FAIL}source SOURCE_EPOCH is 1700000000, the commit's time is 1700000001" 0 STUB_EPOCH=1700000001
 build_case timeout 1 "${BUILD_FAIL}build the build was stopped after 20 minutes .rc=124.: run it again" 1 STUB_BUILD_RC=124
+build_case killed 1 "${BUILD_FAIL}build the build was stopped after 20 minutes .rc=137.: run it again" 1 STUB_BUILD_RC=137
+build_case changed-blob 1 "${BUILD_FAIL}layout a blob does not hash to its name" 1 STUB_LAYOUT="${BUILD_TREE}/layout-blob"
+build_case two-layers 1 "${BUILD_FAIL}layout expected the binary in exactly 1 layer, found it in 2" 1 STUB_LAYOUT="${BUILD_TREE}/layout-layers"
+build_case two-children 1 "${BUILD_FAIL}layout the index does not list exactly one linux/amd64 child" 1 STUB_LAYOUT="${BUILD_TREE}/layout-children"
+# An older build's folder is refused: its record would make a failed build read as finished.
+mkdir "${TMP_ROOT}/older-out"
+BUILD_OUT="${TMP_ROOT}/older-out" build_case older-out 1 "${BUILD_FAIL}setup --out must name a directory that does not exist yet" 0
 build_case build-error 1 "${BUILD_FAIL}build docker buildx build failed .rc=1.;.* After a network or registry error, run it again.*" 1 STUB_BUILD_RC=1
 build_case binary 1 "${BUILD_FAIL}sha256 the binary hashes to .*" 1 --set "BINARY_SHA256=$(hex 0 64)"
 build_case index 1 "${BUILD_FAIL}digest the index hashes to .*" 1 --set "INDEX_DIGEST=sha256:$(hex 0 64)"
@@ -1384,5 +1418,6 @@ fi
 # 64 -> 277: the advisory rule, page check, scan report and one-cause read cases (#14436).
 # 277 -> 491: the scanner canary, the package listing, the -soleur.N tag, the release review and the Grype pin (#14436).
 # 491 -> 642: the scanner's settings, unknown fix states, hidden findings, the unreviewed count and the build's refusals (#14436).
-MIN_TESTS=642
+# 642 -> 691: the scanner's own alert, Go's own library in the canary, a marked prerelease and more build refusals (#14436).
+MIN_TESTS=691
 print_results "$MIN_TESTS"

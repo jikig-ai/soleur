@@ -14,7 +14,8 @@
 # is unclassified, which is a problem: this file then needs an update. The listing proves that the scanner
 # could read the image, because a report on an unreadable one also has no findings.
 # Problems: unclassified_rows, severity_sum_mismatch, fix_state_unknown (a fix state this file does not know,
-# which must not read as "no fix"), ignored_findings (a setting hid findings), gating, no_go_modules,
+# which must not read as "no fix"), ignored_findings (a setting, or the scanner by itself, hid findings), system_alert
+# (the scanner has poor data for this system, such as one past its end of life), gating, no_go_modules,
 # no_system_packages, go_version.
 # An empty fix state is a problem too. Grype writes one for a finding that only NVD lists on an Alpine package
 # with no fix, so such a row turns the check red until it is read by hand (strict on purpose, CTO ruling, 2026-12-27).
@@ -53,6 +54,7 @@ else
       (if (.sev | add) != .total then "severity_sum_mismatch" else empty end),
       (if any($rows[]; .fix_known | not) then "fix_state_unknown" else empty end),
       (if ($report[0].ignoredMatches // []) != [] then "ignored_findings" else empty end),
+      (if ($report[0].alertsByPackage // []) != [] then "system_alert" else empty end),
       (if (.fix | add) > 0 then "gating" else empty end),
       (if .modules == 0 then "no_go_modules" else empty end),
       (if .system == 0 then "no_system_packages" else empty end),

@@ -33,7 +33,8 @@
 #                    image to 127.0.0.1:5000/<mirror_repo> (zot through the cf-tunnel bridge) and verifies
 #                    both. Runs after sign-ghcr, in a job with no id-token. PRODUCTION WRITE.
 #   verify           read-only re-check of both production copies of the PIN and both signatures. Both copies are
-#                    read even when the first one fails, so one run says which registry is affected.
+#                    read even when the package is not private or the first copy fails, so one run says which
+#                    registry is affected.
 #   verify-candidate the same for the candidate (run >= 3 h after publishing, so zot retention has had its
 #                    chance to prune).
 #
@@ -315,6 +316,8 @@ INDEX_TYPES=" application/vnd.oci.image.index.v1+json application/vnd.docker.dis
 # exact string on fixtures.
 # shellcheck disable=SC2016 # jq variables, not shell expansions
 ATTESTATION_BLOBS_JQ='[.config.digest] as $c | [.layers[]?.digest] as $l | select(($l | length) >= 1 and all(($c + $l)[]; type == "string")) | ($c + $l)[]'
+# A dropped connection and a damaged copy answer alike here.
+INCOMPLETE="Re-run the failed job once. If it repeats, treat it as a possible tamper and follow knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md"
 # verify_target <ref with tag>
 verify_target() {
   local ref="$1" repo got rc=0 manifest media_type rows total child child_type ref_type arch plat=0 att=0 child_manifest blobs blob
@@ -325,13 +328,13 @@ verify_target() {
   got="${got##*$'\n'}"
   if [[ "$rc" -ne 0 ]]; then
     case "$got" in
-      *MANIFEST_UNKNOWN* | *NAME_UNKNOWN* | *"404 Not Found"*) fail verify "reason=absent the registry has no image at ${ref}. Right after a push or a copy, re-run the failed job once. Otherwise a copy is lost: follow the lost-copy steps in knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md" ;;
+      *MANIFEST_UNKNOWN* | *NAME_UNKNOWN* | *"404 Not Found"*) fail verify "reason=absent the registry has no image at ${ref}. Right after a push or a copy, re-run the failed job once. Otherwise follow \"Lost copy or tamper?\" in knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md" ;;
       *) fail verify "reason=infra ${ref} could not be read (rc=${rc}): ${got}. Re-run the failed job" ;;
     esac
   fi
   [[ "$got" =~ ^sha256:[0-9a-f]{64}$ ]] || fail verify "crane digest returned an unexpected shape for ${ref}"
   [[ "$got" == "$DIGEST" ]] || fail verify "digest at ${ref} is ${got}, expected ${DIGEST}"
-  manifest="$(retry timeout -k 5 60 crane manifest "${repo}@${DIGEST}")" || fail verify "could not read the index at ${repo}@${DIGEST}"
+  manifest="$(retry timeout -k 5 60 crane manifest "${repo}@${DIGEST}")" || fail verify "reason=infra could not read the index at ${repo}@${DIGEST}. Re-run the failed job"
   media_type="$(jq -r '.mediaType // "-"' <<<"$manifest")" || fail verify "the index at ${ref} is not JSON"
   [[ "$INDEX_TYPES" == *" ${media_type} "* ]] || fail verify "${ref} is not an image index (mediaType ${media_type})"
   total="$(jq -e '.manifests | length' <<<"$manifest")" || fail verify "the index at ${ref} has no manifests list"
@@ -345,7 +348,7 @@ verify_target() {
     [[ "$INDEX_TYPES" != *" ${child_type} "* ]] || fail verify "child ${child} at ${ref} is itself an index (nested index refused)"
     if [[ "$ref_type" == "attestation-manifest" ]]; then
       child_manifest="$(retry timeout -k 5 60 crane manifest "${repo}@${child}" </dev/null)" \
-        || fail verify "could not read attestation manifest ${child} at ${repo}"
+        || fail verify "reason=incomplete could not read attestation manifest ${child} at ${repo}. ${INCOMPLETE}"
       blobs="$(jq -re "$ATTESTATION_BLOBS_JQ" <<<"$child_manifest")" \
         || fail verify "attestation manifest ${child} at ${repo} has no config or no layers"
       while IFS= read -r blob; do
@@ -353,13 +356,13 @@ verify_target() {
         # crane checks the streamed bytes against the digest and exits non-zero on a mismatch
         # (the verify_blobs_of precedent in scripts/registry-restore-from-ghcr.sh).
         retry timeout -k 5 120 crane blob "${repo}@${blob}" </dev/null >/dev/null \
-          || fail verify "attestation blob ${blob} at ${repo} is missing or does not match its digest"
+          || fail verify "reason=incomplete attestation blob ${blob} at ${repo} could not be read, is missing or does not match its digest. ${INCOMPLETE}"
       done <<<"$blobs"
       att=$((att + 1))
     else
       [[ "$arch" != "-" && "$arch" != "unknown" ]] || fail verify "child ${child} at ${ref} is neither an attestation nor a platform image"
       retry timeout -k 5 300 crane validate --remote "${repo}@${child}" </dev/null >/dev/null \
-        || fail verify "platform child ${child} failed crane validate at ${repo}"
+        || fail verify "reason=incomplete platform child ${child} failed crane validate at ${repo}. ${INCOMPLETE}"
       plat=$((plat + 1))
     fi
   done <<<"$rows"
@@ -446,7 +449,7 @@ assert_signed() {
   esac
   case "${verdict}:${MODE}:${repo}" in
     "unsigned:sign-ghcr:${GHCR_REPO}") fail signature "reason=unsigned ${repo}@${DIGEST} reads unsigned right after it was signed: GHCR read-after-write lag. Re-run the failed job; it signs again only if the signature is still absent" ;;
-    "unsigned:mirror-zot:${GHCR_REPO}") fail signature "reason=unsigned ${repo}@${DIGEST} lost the signature sign-ghcr verified. Dispatch the workflow again with mode=mirror (a re-run of mirror-zot alone cannot sign)" ;;
+    "unsigned:mirror-zot:${GHCR_REPO}") fail signature "reason=unsigned ${repo}@${DIGEST} lost the signature sign-ghcr verified: treat it as a possible tamper and follow knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md. A re-run of mirror-zot cannot sign" ;;
     "unsigned:verify:${ZOT_REPO}" | "unsigned:verify-candidate:${ZOT_REPO}") fail signature "reason=unsigned ${repo}@${DIGEST} carries no signature. When this same run found the GHCR copy right and signed, zot lost the signature tag: follow the lost-copy steps. Otherwise treat it as a possible tamper. Both are in knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md" ;;
     "unsigned:verify-candidate:"*) fail signature "reason=unsigned ${repo}@${DIGEST} carries no signature. When the mode=mirror run of this candidate has not finished, let it finish first. When it was green, treat this as a possible tamper and follow knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md" ;;
     "unsigned:verify:"*) fail signature "reason=unsigned ${repo}@${DIGEST} carries no signature from the pinned identity pairs: treat it as a possible tamper and follow knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md" ;;
@@ -490,7 +493,8 @@ sign() {
       return 0
       ;;
     unsigned) ;;
-    *) fail sign "before signing, ${GHCR_REPO}@${DIGEST} answered neither signed nor unsigned (${verdict}); not signing" ;;
+    "refused reason=identity_mismatch "* | "refused reason=not_verified "*) fail sign "before signing, ${GHCR_REPO}@${DIGEST} already carries a signature that does not verify as ours (${verdict#refused }); not signing. Do not re-run: treat it as a possible tamper and follow knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md" ;;
+    *) fail sign "before signing, ${GHCR_REPO}@${DIGEST} answered neither signed nor unsigned (${verdict#refused }); not signing. Re-run the failed job" ;;
   esac
   echo "IRON_PROXY_MIRROR_SIGN target=${GHCR_REPO}@${DIGEST}"
   err="$(timeout -k 5 180 cosign sign --yes "${GHCR_REPO}@${DIGEST}" 2>&1 </dev/null)" || rc=$?
@@ -562,7 +566,7 @@ assert_tag_free() {
     esac
     fail tag "could not read ${GHCR_REF} before the push (rc=${rc}): ${last}. Nothing was pushed; re-run the failed job"
   fi
-  [[ "$last" == "$DIGEST" ]] || fail tag "${GHCR_REF} already holds ${last}, not ${DIGEST}. A published tag never changes: give the new bytes the next -soleur.N recipe. Nothing was pushed"
+  [[ "$last" == "$DIGEST" ]] || fail tag "${GHCR_REF} already holds ${last}, not ${DIGEST}. A published tag never changes. Nothing was pushed. Treat it as a possible tamper and follow knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md; new bytes of ours get the next -soleur.N recipe"
   echo "IRON_PROXY_MIRROR_TAG target=${GHCR_REF} state=same"
 }
 
@@ -668,8 +672,9 @@ case "$MODE" in
     printf '%s' "$ZOT_PULL_TOKEN" | crane auth login "$ZOT" -u "$ZOT_PULL_USER" --password-stdin >/dev/null \
       || fail setup "crane could not log in to zot through the bridge"
     assert_zot_reachable
-    assert_ghcr_private "$PACKAGE"
+    # In a subshell, so that a public or deleted package does not hide the state of the zot copy, which is then the only one.
     bad=0
+    ( assert_ghcr_private "$PACKAGE" ) || bad=1
     check_copy "$GHCR_REF" "$GHCR_REPO" || bad=1
     check_copy "$ZOT_REF" "$ZOT_REPO" || bad=1
     [[ "$bad" -eq 0 ]] || exit 1
