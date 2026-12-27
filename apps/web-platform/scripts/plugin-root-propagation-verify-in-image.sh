@@ -9,9 +9,9 @@
 # bubblewrap AND socat; the deploy base image (node:24-trixie-slim) ships NEITHER by
 # default, so the probe must run in that base image with socat installed to be
 # faithful (same capture-env==replay-env==deploy-image invariant as ADR-079's
-# sandbox-canary-verify-in-image.sh). bwrap itself is replaced by an in-process
-# PATH shim inside the probe (no real bubblewrap needed), but socat must be a
-# real binary for the availability check to pass.
+# sandbox-canary-verify-in-image.sh). bwrap itself is replaced by the recorders of
+# scripts/lib/in-image-bwrap-recorder.sh (no real bubblewrap is installed), but socat
+# must be a real binary for the availability check to pass.
 #
 # /build is a FILTERED copy of /src, produced by scripts/lib/in-image-copy-src.sh
 # (node_modules and .terraform excluded — the next command, `npm ci`, rebuilds the
@@ -20,9 +20,10 @@
 # scripts/lib/in-image-copy-src.sh", not "any directory".
 #
 # Emits the probe verdict JSON on stdout (last line). Exit non-zero on
-# `does_not_propagate` (fail-closed) so the CI gate reddens on a regression;
-# `infra_error` (no creds / sandbox didn't engage) exits 0 with the verdict for
-# the caller to classify (mirrors the canary's ack-fallback posture).
+# `does_not_propagate` and on `harness_error` (a recorder is missing, or the model
+# asked for Bash and no sandbox call was recorded), so the CI gate reddens on both.
+# `infra_error` (no creds / the model never asked for Bash) is for the caller to
+# classify (mirrors the canary's ack-fallback posture).
 set -euo pipefail
 
 # An xtrace of this script would print the credential bound below into whatever
@@ -54,15 +55,17 @@ export BUN_VERSION # `docker run -e NAME` reads the client ENVIRONMENT, not shel
 docker run --rm \
   -e ANTHROPIC_API_KEY \
   -e BUN_VERSION \
+  -e SOLEUR_CAPTURE_CONTAINER=1 \
   -v "$PWD/$APP_DIR:/src:ro" \
   "$IMG" bash -c '
     set -e
     apt-get update -qq >/dev/null
-    # socat is required by the SDK sandbox availability check (bwrap is shimmed).
+    # socat is required by the SDK sandbox availability check (bwrap is a recorder).
     apt-get install -y -qq --no-install-recommends socat ca-certificates >/dev/null
     bash /src/scripts/lib/in-image-copy-src.sh /src /build
     cd /build
     npm ci --no-audit --no-fund >/dev/null
     npm i -g "bun@${BUN_VERSION}" >/dev/null
+    bash scripts/lib/in-image-bwrap-recorder.sh /build --record-env CLAUDE_PLUGIN_ROOT
     bun scripts/plugin-root-sandbox-propagation-probe.mjs
   '
