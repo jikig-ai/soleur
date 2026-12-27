@@ -14,6 +14,11 @@
 #      (both arms), planted sentinel CVE-2099-99999 / planted-secret-pkg counts-only redaction,
 #      open GHSA fail-closed, newer/stale_90d upstream release status, HTTP 500 / Grype error
 #      fail-closed, and bash -x xtrace refusal (exit 78).
+#   5. The advisory rule (closed only when the pin provably has the fix for every entry), the full-page
+#      refusal, and the scan report: unknown severity, unclassified rows, the two sum checks and the
+#      one-document check and the operating system check. Every id is made up. Planted names, types,
+#      paths and scan versions start with "planted-"; advisory versions are plain numbers, so no
+#      output may hold a line or a value of another shape.
 
 set -euo pipefail
 
@@ -320,13 +325,27 @@ fi
 SYNTHETIC_TOKEN="ghs_SyntheticTestToken1234567890"
 FIXED_NOW_EPOCH="1797465600" # 2026-12-17T00:00:00Z
 
+# The pin every case reads, except case (a). All-zero digest, so a later re-pin changes no case.
+# shellcheck disable=SC2016  # the backticks are Markdown, not a command
+write_fixture_pin() {
+  local case_dir="$1" tag="$2"
+  assert_fixture_dir "$case_dir"
+  {
+    printf '| Field | Value |\n|---|---|\n'
+    printf '| digest | `sha256:%064d` |\n' 0
+    printf '| mirror_repo | `jikig-ai/iron-proxy` |\n'
+    printf '| mirror_tag | `%s` |\n' "$tag"
+  } > "${case_dir}/provenance.md"
+  return 0
+}
+
 setup_fixture_env() {
   local case_dir="$1"
   assert_fixture_dir "$case_dir"
   mkdir -p "${case_dir}/bin" "${case_dir}/fixtures" "${case_dir}/runner_temp"
 
-  # Stub curl: validates real bearer-curl.sh contract (--disable, --noproxy, --proto =https,
-  # --config - stdin carrying Authorization: Bearer, NEVER token in argv) and serves per-endpoint files.
+  # Stub curl: checks that the token arrives on stdin (--config -) and never in argv, logs its argv
+  # (case (a) asserts the --disable, --noproxy and --proto flags) and serves per-endpoint files.
   cat > "${case_dir}/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -371,7 +390,7 @@ done
 key=""
 case "$url" in
   "https://api.github.com/repos/paradigmxyz/iron-proxy/releases/latest") key="release" ;;
-  "https://api.github.com/repos/paradigmxyz/iron-proxy/security-advisories") key="advisories" ;;
+  "https://api.github.com/repos/paradigmxyz/iron-proxy/security-advisories?per_page=100") key="advisories" ;;
   "https://api.github.com/orgs/jikig-ai/packages/container/iron-proxy") key="pkg_iron_proxy" ;;
   "https://api.github.com/orgs/jikig-ai/packages/container/soleur-web-platform") key="pkg_web_platform" ;;
   *)
@@ -437,19 +456,29 @@ STUB
   printf '[]\n' > "${case_dir}/fixtures/advisories.body"
   printf '{"name":"iron-proxy","visibility":"private"}\n' > "${case_dir}/fixtures/pkg_iron_proxy.body"
   printf '{"name":"soleur-web-platform","visibility":"private"}\n' > "${case_dir}/fixtures/pkg_web_platform.body"
-  printf '{"matches":[{"vulnerability":{"id":"CVE-2099-11111","severity":"Low","fix":{"state":"not-fixed"}},"artifact":{"name":"planted-low-pkg","version":"1.0.0"}}]}\n' > "${case_dir}/fixtures/grype.json"
+  cat > "${case_dir}/fixtures/grype.json" <<'JSON'
+{"matches":[
+  {"vulnerability":{"id":"CVE-2099-11111","severity":"Low","fix":{"state":"not-fixed"}},
+   "artifact":{"name":"planted-low-pkg","version":"planted-1.0.0","type":"apk","locations":[{"path":"/lib/apk/db/installed"}]}},
+  {"vulnerability":{"id":"CVE-2099-22222","severity":"Unknown","fix":{"state":"unknown"}},
+   "artifact":{"name":"planted-unknown-pkg","version":"planted-1.0.0","type":"go-module","locations":[{"path":"/usr/local/bin/iron-proxy"}]}}
+],"distro":{"name":"planted-os","version":"1"}}
+JSON
+  write_fixture_pin "$case_dir" "v0.56.0"
   return 0
 }
 
 WATCH_RC=0
 run_watch_case() {
-  local case_dir="$1" leftovers=""
+  local case_dir="$1" provenance="${2:-${1}/provenance.md}" name="" leftovers="" summary="" leak_rc=0
   assert_fixture_dir "$case_dir"
+  name="$(basename "$case_dir")"
   : > "${case_dir}/step_summary.md"
   if PATH="${case_dir}/bin:${PATH}" \
      GITHUB_ACTIONS="false" \
      GITHUB_STEP_SUMMARY="${case_dir}/step_summary.md" \
      GH_TOKEN="$SYNTHETIC_TOKEN" \
+     PROVENANCE_FILE="$provenance" \
      RUNNER_TEMP="${case_dir}/runner_temp" \
      NOW_EPOCH="$FIXED_NOW_EPOCH" \
      STUB_FIXTURES="${case_dir}/fixtures" \
@@ -460,14 +489,59 @@ run_watch_case() {
     WATCH_RC=$?
   fi
   leftovers="$(find "${case_dir}/runner_temp" -mindepth 1 -print)"
-  assert_eq "" "$leftovers" "runner_temp cleaned on EXIT ($(basename "$case_dir"))"
+  assert_eq "" "$leftovers" "runner_temp cleaned on EXIT (${name})"
+  # 17 fields, no dot in any value, so a version number cannot ride along.
+  summary="$(grep -cE '^EGRESS_INJECTOR_WATCH status=(ok|fail)( [a-z_]+=[a-z0-9_]+){16}$' "${case_dir}/stdout" || true)"
+  summary+="/$(grep -c '' "${case_dir}/stdout" || true)/$(grep -c '' "${case_dir}/step_summary.md" || true)"
+  assert_eq "1/1/0" "$summary" "stdout is exactly one summary line, the step summary is empty (${name})"
+  # rc 1 is "searched and found nothing"; rc 2 means the search itself failed and must not pass.
+  grep -qE -- "CVE-[0-9]|GHSA-|planted-|Planted secret|${SYNTHETIC_TOKEN}" \
+    "${case_dir}/stdout" "${case_dir}/stderr" "${case_dir}/step_summary.md" || leak_rc=$?
+  assert_eq "1" "$leak_rc" "no planted id, name, version, type, path, severity or token in any output (${name})"
   return 0
 }
+
+# Whole-line match, so a longer or shorter reason cannot pass.
+assert_line() {
+  local file="$1" line="$2" msg="$3" n=""
+  n="$(grep -cFx -- "$line" "$file" || true)"
+  assert_eq "1" "$n" "$msg"
+  return 0
+}
+
+# Whole stderr, so a value the leak check cannot know (a plain version number) shows up as an extra line.
+assert_error_lines() {
+  local file="$1" want="$2" msg="$3" n=""
+  n="$(grep -c '' "$file" || true)"
+  assert_eq "$want" "$n" "$msg"
+  return 0
+}
+
+# The whole scanner call, once: an added flag or a second call leaves white space in the rest.
+assert_grype_call() {
+  local case_dir="$1" digest="$2" msg="$3" got="" prefix="" rest="" verdict="other call"
+  got="$(grep '^GRYPE_ARGV:' "${case_dir}/stub.log" || true)"
+  prefix="GRYPE_ARGV:registry:ghcr.io/jikig-ai/iron-proxy@${digest} -o json --file ${case_dir}/runner_temp/"
+  rest="${got#"$prefix"}"
+  if [[ "$got" == "$prefix"* && -n "$rest" && "$rest" != *[[:space:]]* ]]; then
+    verdict="exact call"
+  fi
+  assert_eq "exact call" "$verdict" "$msg"
+  return 0
+}
+
+readonly CVE_ALL_ERROR="cve_critical=error cve_high=error cve_medium=error cve_low=error cve_negligible=error cve_unknown=error cve_fixable_critical=error cve_fixable_high=error cve_fixable_unknown=error cve_gating_binary=error cve_gating_userland=error "
 
 # (a) Clean pass
 CASE_A="${TMP_ROOT}/case-a"
 setup_fixture_env "$CASE_A"
-run_watch_case "$CASE_A"
+# This case reads the real Pin table, so it takes the release tag from there too.
+# shellcheck disable=SC2016  # the backticks are Markdown, not a command
+REAL_TAG="$(sed -nE 's/^\|[[:space:]]*mirror_tag[[:space:]]*\|[[:space:]]*`([^`]*)`.*$/\1/p' "$PROVENANCE")"
+# shellcheck disable=SC2016  # the backticks are Markdown, not a command
+REAL_DIGEST="$(sed -nE 's/^\|[[:space:]]*digest[[:space:]]*\|[[:space:]]*`(sha256:[0-9a-f]{64})`.*$/\1/p' "$PROVENANCE")"
+printf '{"tag_name":"%s","published_at":"2026-12-12T00:00:00Z"}\n' "$REAL_TAG" > "${CASE_A}/fixtures/release.body"
+run_watch_case "$CASE_A" "$PROVENANCE"
 RC_A="$WATCH_RC"
 OUT_A="$(cat "${CASE_A}/stdout")"
 ERR_A="$(cat "${CASE_A}/stderr")"
@@ -477,11 +551,14 @@ assert_eq "0" "$RC_A" "case (a) clean pass exits 0"
 assert_contains "$OUT_A" "EGRESS_INJECTOR_WATCH status=ok" "case (a) emits status=ok"
 assert_contains "$OUT_A" "upstream_release_status=current" "case (a) release status=current"
 assert_contains "$OUT_A" "ghsa_open_count=0" "case (a) ghsa_open_count=0"
-assert_contains "$OUT_A" "cve_low=1" "case (a) counts 1 low CVE"
+assert_contains "$OUT_A" "cve_low=1 " "case (a) counts 1 low CVE"
+assert_contains "$OUT_A" "cve_unknown=1 " "case (a) counts 1 unknown-severity finding"
+assert_contains "$OUT_A" "cve_fixable_unknown=0 " "case (a) an unknown-severity finding with no fix does not gate"
 assert_contains "$OUT_A" "cve_fixable_critical=0 cve_fixable_high=0" "case (a) 0 fixable crit/high"
 assert_contains "$OUT_A" "ghcr_visibility_iron_proxy=private ghcr_visibility_web_platform=private" "case (a) both GHCR packages private"
 assert_contains "$LOG_A" "STDIN_BEARER_OK" "case (a) bearer-curl sends token on stdin"
-assert_contains "$LOG_A" "GRYPE_ARGV:registry:ghcr.io/jikig-ai/iron-proxy@sha256:" "case (a) grype targets pinned GHCR digest"
+assert_eq "4/4" "$(grep -cE -- '^ARGV:--disable --noproxy \* .*--proto =https ' "${CASE_A}/stub.log" || true)/$(grep -c '^ARGV:' "${CASE_A}/stub.log" || true)" "case (a) all four API calls carry the transport flags"
+assert_grype_call "$CASE_A" "${REAL_DIGEST:-missing}" "case (a) grype scans exactly the pinned GHCR digest"
 if [[ "${OUT_A}${ERR_A}${SUM_A}" == *"CVE-2099-11111"* || "${OUT_A}${ERR_A}${SUM_A}" == *"planted-low-pkg"* || "${OUT_A}${ERR_A}${SUM_A}" == *"$SYNTHETIC_TOKEN"* ]]; then
   assert_eq "no-leak" "leaked" "case (a) zero CVE ID, package name, or token leaked (stdout/stderr/summary)"
 else
@@ -515,7 +592,7 @@ assert_contains "$ERR_C" "::error::EGRESS_INJECTOR_WATCH_VISIBILITY package=jiki
 # (d) Planted sentinel High CVE + counts-only redaction
 CASE_D="${TMP_ROOT}/case-d"
 setup_fixture_env "$CASE_D"
-printf '{"matches":[{"vulnerability":{"id":"CVE-2099-99999","severity":"High","fix":{"state":"fixed","versions":["2.0.0"]}},"artifact":{"name":"planted-secret-pkg","version":"1.2.3"}}]}\n' > "${CASE_D}/fixtures/grype.json"
+printf '{"matches":[{"vulnerability":{"id":"CVE-2099-99999","severity":"High","fix":{"state":"fixed","versions":["planted-2.0.0"]}},"artifact":{"name":"planted-secret-pkg","version":"planted-1.2.3","type":"go-module","locations":[{"path":"/usr/local/bin/iron-proxy"}]}}],"distro":{"name":"planted-os","version":"1"}}\n' > "${CASE_D}/fixtures/grype.json"
 printf 'WARNING: found CVE-2099-99999 in planted-secret-pkg\n' > "${CASE_D}/fixtures/grype.stderr"
 run_watch_case "$CASE_D"
 RC_D="$WATCH_RC"
@@ -523,7 +600,7 @@ OUT_D="$(cat "${CASE_D}/stdout")"
 ERR_D="$(cat "${CASE_D}/stderr")"
 SUM_D="$(cat "${CASE_D}/step_summary.md")"
 assert_eq "1" "$RC_D" "case (d) fixable High CVE fails closed"
-assert_contains "$ERR_D" "::error::EGRESS_INJECTOR_WATCH_CVE" "case (d) emits counts-only CVE error"
+assert_contains "$ERR_D" "::error::EGRESS_INJECTOR_WATCH_CVE critical=0 high=1 " "case (d) emits counts-only CVE error"
 assert_contains "$OUT_D" "cve_high=1" "case (d) reports cve_high=1"
 assert_contains "$OUT_D" "cve_fixable_high=1" "case (d) reports cve_fixable_high=1"
 if [[ "${OUT_D}${ERR_D}${SUM_D}" == *"CVE-2099-99999"* || "${OUT_D}${ERR_D}${SUM_D}" == *"planted-secret-pkg"* ]]; then
@@ -535,7 +612,7 @@ fi
 # (d2) Planted sentinel Critical CVE isolated (cve_fixable_critical=1, cve_fixable_high=0)
 CASE_D2="${TMP_ROOT}/case-d2"
 setup_fixture_env "$CASE_D2"
-printf '{"matches":[{"vulnerability":{"id":"CVE-2099-88888","severity":"Critical","fix":{"state":"fixed","versions":["3.0.0"]}},"artifact":{"name":"planted-crit-pkg","version":"0.9.0"}}]}\n' > "${CASE_D2}/fixtures/grype.json"
+printf '{"matches":[{"vulnerability":{"id":"CVE-2099-88888","severity":"Critical","fix":{"state":"fixed","versions":["planted-3.0.0"]}},"artifact":{"name":"planted-crit-pkg","version":"planted-0.9.0","type":"go-module","locations":[{"path":"/usr/local/bin/iron-proxy"}]}}],"distro":{"name":"planted-os","version":"1"}}\n' > "${CASE_D2}/fixtures/grype.json"
 printf 'WARNING: found CVE-2099-88888 in planted-crit-pkg\n' > "${CASE_D2}/fixtures/grype.stderr"
 run_watch_case "$CASE_D2"
 RC_D2="$WATCH_RC"
@@ -543,7 +620,7 @@ OUT_D2="$(cat "${CASE_D2}/stdout")"
 ERR_D2="$(cat "${CASE_D2}/stderr")"
 SUM_D2="$(cat "${CASE_D2}/step_summary.md")"
 assert_eq "1" "$RC_D2" "case (d2) fixable Critical CVE fails closed"
-assert_contains "$ERR_D2" "::error::EGRESS_INJECTOR_WATCH_CVE" "case (d2) emits counts-only CVE error"
+assert_contains "$ERR_D2" "::error::EGRESS_INJECTOR_WATCH_CVE critical=1 high=0 " "case (d2) emits counts-only CVE error"
 assert_contains "$OUT_D2" "cve_fixable_critical=1" "case (d2) reports cve_fixable_critical=1"
 assert_contains "$OUT_D2" "cve_fixable_high=0" "case (d2) reports cve_fixable_high=0"
 if [[ "${OUT_D2}${ERR_D2}${SUM_D2}" == *"CVE-2099-88888"* || "${OUT_D2}${ERR_D2}${SUM_D2}" == *"planted-crit-pkg"* ]]; then
@@ -579,6 +656,7 @@ RC_F1="$WATCH_RC"
 OUT_F1="$(cat "${CASE_F1}/stdout")"
 assert_eq "0" "$RC_F1" "case (f1) newer upstream tag exits 0"
 assert_contains "$OUT_F1" "upstream_release_status=newer_available" "case (f1) reports newer_available"
+assert_grype_call "$CASE_F1" "$(printf 'sha256:%064d' 0)" "case (f1) another pin is another scan target"
 
 # (f2) Stale >=90d release -> exit 0 + upstream_release_status=stale_90d
 CASE_F2="${TMP_ROOT}/case-f2"
@@ -595,6 +673,7 @@ CASE_G1="${TMP_ROOT}/case-g1"
 setup_fixture_env "$CASE_G1"
 printf '500' > "${CASE_G1}/fixtures/release.code"
 printf '500' > "${CASE_G1}/fixtures/pkg_iron_proxy.code"
+printf '500' > "${CASE_G1}/fixtures/advisories.code"
 run_watch_case "$CASE_G1"
 RC_G1="$WATCH_RC"
 OUT_G1="$(cat "${CASE_G1}/stdout")"
@@ -602,6 +681,7 @@ assert_eq "1" "$RC_G1" "case (g1) HTTP 500 API fails closed"
 assert_contains "$OUT_G1" "status=fail" "case (g1) emits status=fail"
 assert_contains "$OUT_G1" "upstream_release_status=error" "case (g1) reports release error"
 assert_contains "$OUT_G1" "ghcr_visibility_iron_proxy=http_500" "case (g1) reports http_500 visibility"
+assert_contains "$OUT_G1" "ghsa_open_count=error ghsa_published_count=error " "case (g1) both advisory counts read error"
 
 # (g2) Grype non-zero exit -> fail closed
 CASE_G2="${TMP_ROOT}/case-g2"
@@ -612,6 +692,266 @@ RC_G2="$WATCH_RC"
 ERR_G2="$(cat "${CASE_G2}/stderr")"
 assert_eq "1" "$RC_G2" "case (g2) grype failure fails closed"
 assert_contains "$ERR_G2" "::error::EGRESS_INJECTOR_WATCH_CVE status=scan_error rc=2" "case (g2) reports scan_error"
+assert_contains "$(cat "${CASE_G2}/stdout")" "$CVE_ALL_ERROR" "case (g2) every cve_* field reads error"
+
+# (g3) One unreadable answer at a time, so each cause must fail the run by itself.
+# read_case <name> <fixture file> <content> <exact ::error:: line> <summary fields>
+read_case() {
+  local name="$1" fixture="$2" content="$3" err_line="$4" fields="$5" case_dir=""
+  case_dir="${TMP_ROOT}/read-${name}"
+  assert_fixture_dir "$case_dir"
+  setup_fixture_env "$case_dir"
+  printf '%s' "$content" > "${case_dir}/fixtures/${fixture}"
+  run_watch_case "$case_dir"
+  assert_eq "1" "$WATCH_RC" "case (g3) ${name}: fails by itself"
+  assert_line "${case_dir}/stderr" "$err_line" "case (g3) ${name}: error line"
+  assert_error_lines "${case_dir}/stderr" "1" "case (g3) ${name}: nothing else on stderr"
+  assert_contains "$(cat "${case_dir}/stdout")" "$fields" "case (g3) ${name}: summary fields"
+  return 0
+}
+
+UPSTREAM_ERR="::error::EGRESS_INJECTOR_WATCH_UPSTREAM check=release"
+GHSA_ERR="::error::EGRESS_INJECTOR_WATCH_GHSA"
+GHSA_ALL_ERROR="ghsa_open_count=error ghsa_published_count=error "
+read_case release-500 release.code 500 "${UPSTREAM_ERR} http_code=500" "upstream_release_status=error "
+read_case release-transport release.exit 7 "${UPSTREAM_ERR} reason=transport_error" "upstream_release_status=error "
+read_case release-object release.body '{}' "${UPSTREAM_ERR} reason=invalid_json" "upstream_release_status=error "
+read_case release-date release.body '{"tag_name":"v0.56.0","published_at":"planted-date"}' \
+  "${UPSTREAM_ERR} reason=invalid_published_at" "upstream_release_status=error "
+read_case advisories-500 advisories.code 500 "${GHSA_ERR} http_code=500" "$GHSA_ALL_ERROR"
+read_case advisories-transport advisories.exit 7 "${GHSA_ERR} reason=transport_error" "$GHSA_ALL_ERROR"
+read_case advisories-object advisories.body '{}' "${GHSA_ERR} reason=invalid_json" "$GHSA_ALL_ERROR"
+
+# ---------------------------------------------------------------------------
+# 3. Advisory rule, page check, scan report
+# ---------------------------------------------------------------------------
+# One generator for the planted advisory and scan bodies. R1/P1 and R2/P2 copy the ranges and fixed
+# versions the upstream list really returns. The open rows are variants of those two shapes.
+PLANTED="${TMP_ROOT}/planted-bodies"
+assert_fixture_dir "$PLANTED"
+mkdir -p "$PLANTED"
+python3 -I - "$PLANTED" <<'PY'
+import json
+import pathlib
+import sys
+
+out = pathlib.Path(sys.argv[1])
+BINARY = "/usr/local/bin/iron-proxy"
+DROP = object()
+
+
+def entry(rng, patched):
+    e = {"package": {"ecosystem": "go", "name": "planted-module"}}
+    if rng is not DROP:
+        e["vulnerable_version_range"] = rng
+    if patched is not DROP:
+        e["patched_versions"] = patched
+    return e
+
+
+def row(*entries, **over):
+    r = {
+        "ghsa_id": "GHSA-xxxx-yyyy-zzzz",
+        "state": "published",
+        "withdrawn_at": None,
+        "summary": "Planted secret advisory detail",
+        "vulnerabilities": list(entries),
+    }
+    r.update(over)
+    return {k: v for k, v in r.items() if v is not DROP}
+
+
+R1, P1 = ">= 0.25.0", "0.53.0"
+R2, P2 = "<= 0.23.0, < 0.50.0", "0.50.0"
+one, two = entry(R1, P1), entry(R2, P2)
+
+advisories = {
+    "empty": [],
+    "live": [row(one), row(two)],
+    "closed": [
+        row(entry(">= 0.9.0", "v0.53.0")),
+        row(one, two),
+        row(entry("< 0.9.0", "0.9.0")),
+        # Open shapes that do not count: one withdrawn later, the rest in a state that is not live.
+        row(withdrawn_at="2026-01-01T00:00:00Z"),
+        *(row(state=s) for s in ("draft", "triage", "closed", "withdrawn")),
+    ],
+    "open": [
+        row(entry(R1, DROP)),
+        row(entry(R1, "0.53.0-rc.1")),
+        row(entry(R1, "0.50.0, 0.53.0")),
+        row(entry(R1, "0.53.0\n")),
+        row(one, entry(R1, "0.57.0")),
+        row(entry(R1, "0.57.0"), one),
+        row(entry(DROP, P2)),
+        row(entry("", P2)),
+        row(entry("< 0.50.0 || >= 0.55.0", P2)),
+        row(entry("<= 0.23.0, < 0.55.0", P2)),
+        row(entry("<= 0.50.0, < 0.50.0", P2)),
+        row(entry(">= 0.50.0", P2)),
+        row(entry("= 0.50.0", P2)),
+        row(),
+        "planted-row",
+        row(state=DROP),
+        row(state=None),
+        row(state="planted-state"),
+        row(withdrawn_at=""),
+        row(withdrawn_at=True),
+        row(withdrawn_at="planted-date"),
+    ],
+    "page-99": [row(one)] * 99,
+    "page-100": [row(one)] * 99 + [row(one, withdrawn_at="2026-01-01T00:00:00Z")],
+}
+for name, body in advisories.items():
+    (out / f"advisories-{name}.json").write_text(json.dumps(body), encoding="utf-8")
+
+
+def match(sev, state="fixed", typ="go-module", paths=(BINARY,)):
+    vuln = {"id": "CVE-2099-33333", "fix": {"state": state, "versions": ["planted-2.0.0"]}}
+    if sev is not None:
+        vuln["severity"] = sev
+    art = {"name": "planted-pkg", "version": "planted-1.0.0", "type": typ}
+    art["locations"] = paths if isinstance(paths, str) else [{"path": p} for p in paths]
+    return {"vulnerability": vuln, "artifact": art}
+
+
+APK = {"typ": "apk", "paths": ("/lib/apk/db/installed",)}
+crit = match("Critical")
+DISTRO = {"name": "planted-os", "version": "1"}
+scans = {
+    "medium": [match("Medium"), match("Medium", **APK), match("Negligible")],
+    "userland": [match("High", **APK)],
+    "unclassified": [match("Low", "not-fixed", "planted-type")],
+    "two-faults": [match("planted-severity", "not-fixed", "planted-type")],
+    "split": [crit, crit, match("High", **APK), match("High", **APK), match("High", "not-fixed", **APK)],
+    "unknown": [match("Unknown"), match(None, **APK)],
+    "placement": [
+        crit,
+        match("Low", "not-fixed", "planted-type"),
+        match("Low", "not-fixed", paths=(BINARY, "planted-path/other")),
+        match("Low", "not-fixed", paths=("planted-path/other", BINARY)),
+        match("Low", "not-fixed", paths=()),
+    ],
+    "severity": [match("planted-severity", "not-fixed")],
+    "malformed": [match("Low", "not-fixed", paths="planted-locations")],
+}
+for name, rows in scans.items():
+    (out / f"scan-{name}.json").write_text(json.dumps({"matches": rows, "distro": DISTRO}), encoding="utf-8")
+(out / "scan-two-documents.json").write_text(
+    json.dumps({"matches": [crit, "planted-row"], "distro": DISTRO}) + "\n"
+    + json.dumps({"matches": [], "distro": DISTRO}) + "\n",
+    encoding="utf-8",
+)
+# A scanner that cannot tell which system the image runs loses that system's advisories and still exits 0.
+for name, extra in {
+    "distro-empty": {"distro": {"name": "", "version": "", "idLike": None}},
+    "distro-blank": {"distro": {"name": " "}},
+    "distro-missing": {},
+}.items():
+    (out / f"scan-{name}.json").write_text(json.dumps({"matches": [], **extra}), encoding="utf-8")
+PY
+
+# advisory_case <name> <pin> <body> <rc> <open> <published> [exact ::error:: line]
+advisory_case() {
+  local name="$1" pin="$2" body="$3" rc="$4" open="$5" published="$6" err_line="${7:-}" case_dir=""
+  case_dir="${TMP_ROOT}/ghsa-${name}"
+  assert_fixture_dir "$case_dir"
+  setup_fixture_env "$case_dir"
+  write_fixture_pin "$case_dir" "$pin"
+  cp "${PLANTED}/advisories-${body}.json" "${case_dir}/fixtures/advisories.body"
+  run_watch_case "$case_dir"
+  assert_eq "$rc" "$WATCH_RC" "advisories ${name}: exit code"
+  assert_contains "$(cat "${case_dir}/stdout")" "ghsa_open_count=${open} ghsa_published_count=${published} " \
+    "advisories ${name}: ${open} open of ${published} published"
+  if [[ -n "$err_line" ]]; then
+    assert_line "${case_dir}/stderr" "$err_line" "advisories ${name}: error line"
+  fi
+  assert_error_lines "${case_dir}/stderr" "$rc" "advisories ${name}: nothing else on stderr"
+  return 0
+}
+
+advisory_case live-v0.56.0 v0.56.0 live 0 0 2
+advisory_case live-v0.50.0 v0.50.0 live 1 1 2 "${GHSA_ERR} open_count=1"
+advisory_case live-v0.49.0 v0.49.0 live 1 2 2 "${GHSA_ERR} open_count=2"
+advisory_case closed-batch v0.56.0 closed 0 0 3
+advisory_case open-batch v0.56.0 open 1 21 21 "${GHSA_ERR} open_count=21"
+advisory_case page-99 v0.56.0 page-99 0 0 99
+advisory_case page-100 v0.56.0 page-100 1 error error "${GHSA_ERR} reason=page_full"
+advisory_case bad-pin v0.056.0 empty 1 error error "${GHSA_ERR} reason=parse_error"
+
+# scan_case <name> [rc, default 1]: runs one planted scan; the caller asserts on SCAN_DIR / SCAN_OUT / SCAN_ERR.
+SCAN_DIR=""
+SCAN_OUT=""
+SCAN_ERR=""
+scan_case() {
+  local name="$1" rc="${2:-1}"
+  SCAN_DIR="${TMP_ROOT}/scan-${name}"
+  assert_fixture_dir "$SCAN_DIR"
+  setup_fixture_env "$SCAN_DIR"
+  cp "${PLANTED}/scan-${name}.json" "${SCAN_DIR}/fixtures/grype.json"
+  run_watch_case "$SCAN_DIR"
+  SCAN_OUT="$(cat "${SCAN_DIR}/stdout")"
+  SCAN_ERR="$(cat "${SCAN_DIR}/stderr")"
+  assert_eq "$rc" "$WATCH_RC" "scan ${name}: exit code"
+  return 0
+}
+
+CVE_ERR="::error::EGRESS_INJECTOR_WATCH_CVE"
+SPLIT_ERROR="cve_gating_binary=error cve_gating_userland=error "
+
+scan_case split
+assert_contains "$SCAN_OUT" "cve_high=3 " "scan split: counts every high row"
+assert_contains "$SCAN_OUT" "cve_fixable_critical=2 cve_fixable_high=2 " "scan split: fixable rows"
+assert_contains "$SCAN_OUT" "cve_gating_binary=2 cve_gating_userland=2 " "scan split: gating rows by place"
+
+scan_case medium 0
+assert_contains "$SCAN_OUT" "cve_medium=2 cve_low=0 cve_negligible=1 " "scan medium: both words are counted"
+assert_contains "$SCAN_OUT" "cve_gating_binary=0 cve_gating_userland=0 " "scan medium: fixable, but not gating"
+
+# The whole image is the gate: the shipped binary is clean here.
+scan_case userland
+assert_contains "$SCAN_OUT" "cve_fixable_high=1 " "scan userland: one fixable high"
+assert_contains "$SCAN_OUT" "cve_gating_binary=0 cve_gating_userland=1 " "scan userland: only the base packages gate"
+
+scan_case unknown
+assert_contains "$SCAN_OUT" "cve_critical=0 cve_high=0 " "scan unknown: no critical or high"
+assert_contains "$SCAN_OUT" "cve_unknown=2 " "scan unknown: the literal word and a missing severity both count"
+assert_contains "$SCAN_OUT" "cve_fixable_unknown=2 " "scan unknown: both are fixable"
+assert_contains "$SCAN_OUT" "cve_gating_binary=1 cve_gating_userland=1 " "scan unknown: both gate"
+assert_contains "$SCAN_ERR" " fixable_unknown=2 " "scan unknown: the error line says why it failed"
+
+scan_case placement
+assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=unclassified_rows count=4" "scan placement: four rows have no known place"
+assert_contains "$SCAN_OUT" "$SPLIT_ERROR" "scan placement: the split reads error"
+assert_contains "$SCAN_ERR" "${CVE_ERR} critical=1 " "scan placement: the fixable critical is still reported"
+assert_contains "$SCAN_ERR" " fixable_critical=1 fixable_high=0 " "scan placement: the counts line names it"
+assert_contains "$SCAN_ERR" " gating_binary=error gating_userland=error" "scan placement: the counts line shows no split"
+
+scan_case unclassified
+assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=unclassified_rows count=1" "scan unclassified: one row with no known place"
+assert_error_lines "${SCAN_DIR}/stderr" "1" "scan unclassified: it fails the run by itself"
+
+scan_case two-faults
+assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=unclassified_rows count=1" "scan two-faults: the place is reported"
+assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=severity_sum_mismatch" "scan two-faults: so is the severity"
+
+scan_case severity
+assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=severity_sum_mismatch" "scan severity: an unlisted severity fails the sum"
+assert_contains "$SCAN_OUT" "$SPLIT_ERROR" "scan severity: the split reads error"
+
+scan_case malformed
+assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=jq_error" "scan malformed: unreadable locations"
+assert_contains "$SCAN_OUT" "$CVE_ALL_ERROR" "scan malformed: every cve_* field reads error"
+
+scan_case two-documents
+assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=invalid_json" "scan two-documents: refused"
+assert_contains "$SCAN_OUT" "$CVE_ALL_ERROR" "scan two-documents: every cve_* field reads error"
+
+for distro_case in distro-empty distro-blank distro-missing; do
+  scan_case "$distro_case"
+  assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=distro_unknown" "scan ${distro_case}: refused"
+  assert_contains "$SCAN_OUT" "$CVE_ALL_ERROR" "scan ${distro_case}: every cve_* field reads error"
+done
 
 # (h) Xtrace refusal (bash -x -> exit 78, zero API calls, zero token leak)
 CASE_H="${TMP_ROOT}/case-h"
@@ -639,5 +979,6 @@ else
 fi
 
 # 65 -> 64: the one TR4 assertion moved out (#13946); it is in workflow-environment-binders.test.ts now.
-MIN_TESTS=64
+# 64 -> 277: the advisory rule, page check, scan report and one-cause read cases (#14436).
+MIN_TESTS=277
 print_results "$MIN_TESTS"

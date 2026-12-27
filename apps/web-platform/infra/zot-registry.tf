@@ -443,7 +443,7 @@ resource "hcloud_server" "registry" {
   name        = "soleur-registry"
   server_type = var.registry_server_type # cpx22 (amd64) — arch derived in locals, see ~line 49
   location    = var.registry_location    # independent of var.location (#6122: registry is nbg1)
-  image       = "ubuntu-24.04"
+  image       = "ubuntu-26.04"
   keep_disk   = true
   ssh_keys    = [hcloud_ssh_key.default.id]
 
