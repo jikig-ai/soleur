@@ -1,0 +1,280 @@
+---
+title: "fix(legal): correct the Better Stack entity name in the Article 30 register outside PA-42"
+type: fix
+date: 2026-12-27
+slug: fix-art30-better-stack-entity
+branch: feat-one-shot-14460-art30-better-stack-entity
+issue: 14460
+closes: []
+priority: p3
+domain: legal
+lane: cross-domain
+brand_survival_threshold: none
+pr: 14783
+---
+
+# Correct the Better Stack entity name in the Article 30 register outside PA-42
+
+## Overview
+
+`knowledge-base/legal/article-30-register.md` still names `Better Stack s.r.o.` as a current recipient outside PA-42.
+The verified contracting entity is `Better Stack, Inc.` (verified 2026-12-16, #7529 and #7825, both closed). This plan
+adds one dated Superseded bracket at each of **six** places and changes no existing wording.
+
+The task named seven places. The CLO ruled that the seventh, PA-8 (d), already does the job: its 2026-12-16 note names
+the new entity, says the prior `Better Stack s.r.o.` text "is preserved unaltered as the historical record", and points
+at the Vendor / Sub-Processor Mapping row. State this in the PR body so that six is not read as a miss.
+
+The PR body says `Ref #14460` and never closes it. PR: #14783.
+
+Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
+
+## User-Brand Impact
+
+- **If this lands broken, the user experiences:** nothing in the product. A reader of the register (CNIL, counsel) would
+  see a garbled table row or a wrong processor name.
+- **If this leaks, the user's data is exposed via:** no vector. The file is already public and the added text holds no
+  personal data, secret or invoice detail.
+- **Brand-survival threshold:** `none`
+- **Threshold decision (challengeable):** a correction to an internal record of an unchanged recipient, with no code,
+  no public legal page and no sensitive path in the diff.
+
+## Files to Edit
+
+- `knowledge-base/legal/article-30-register.md`: six insertions, listed below.
+
+## Files to Create
+
+None beyond the pipeline's own plan and spec artifacts.
+
+## Exact text (ruled by the CLO agent, 2026-12-27)
+
+Paste verbatim. Pick each line by its Processing Activity heading and row label, not by line number: PRs #14745, #14725
+and #8626 also edit this file and can shift it. Do not use a global string replace: the PA-31 and PA-39 endings also
+occur in PA-42, and the PA-8 amendment ending occurs twice.
+
+### B1. PA-8 (c) Categories of personal data (line 203 at `f2e63bbe6a`)
+
+Insert inside the cell, before the trailing ` |`. The existing text ends with:
+
+```text
+...is not known to have run in production.
+```
+
+Bracket:
+
+```text
+**[Superseded 2026-12-27 (Ref #14460, PR #14783), as to the name `Better Stack s.r.o.` and the statements that its processor instrument is missing, in this cell only:** the recipient is `Better Stack, Inc.` (Delaware, US; entity verified 2026-12-16, #7529/#7825), as the Vendor / Sub-Processor Mapping row records. This corrects the recorded name of an existing recipient and adds no recipient. That row also records the Art. 28(3) DPA as auto-incorporated through the vendor's Terms (verified 2026-12-16), so four statements above are no longer current: "no executed Art. 28(3) instrument" (2026-09-20 block), "remains NOT EXECUTED (#7529)" (2026-10-14 block), "remains PENDING (#7529)" (2026-10-15 block) and "DPA not executed, #7529" (2026-11-02 block). They are kept as the record at their dates; nothing is stated here about the period before 2026-12-16, and nothing else in this cell is changed.]
+```
+
+### B2. PA-8 (e) Third-country transfers + safeguards (line 207 at `f2e63bbe6a`)
+
+Insert inside the cell, before the trailing ` |`. The existing text ends with:
+
+```text
+...without requiring a separate EEA-only-support letter.]
+```
+
+Bracket:
+
+```text
+**[Superseded 2026-12-27 (Ref #14460, PR #14783), as to the name `Better Stack s.r.o.` and its establishment in the Czech Republic ("CZ"), in this cell only:** the processor is `Better Stack, Inc.` (Delaware, US; entity verified 2026-12-16, #7529/#7825), as the Vendor / Sub-Processor Mapping row records. This corrects the recorded name of an existing recipient and adds no recipient. The intra-EU, no-Chapter-V and "NOT EXECUTED" conclusions above, including the sentence that begins "Read this cell as", were already superseded by the 2026-12-16 note directly above, which governs. The original wording is kept above as the record, and nothing else in this cell is changed.]
+```
+
+### B3. PA-8, the paragraph that begins `**[2026-10-15 AMENDMENT (#9545, PR #10349` (line 211 at `f2e63bbe6a`)
+
+Insert after the closing `]`, same line, one space. The existing text ends with:
+
+```text
+...ADR-288-aggregated-egress-audit-spool-via-vector-to-app-ingest.md`.]
+```
+
+Bracket:
+
+```text
+**[Superseded 2026-12-27 (Ref #14460, PR #14783), as to the name `Better Stack s.r.o.` in this paragraph only:** the processor is `Better Stack, Inc.` (Delaware, US; entity verified 2026-12-16, #7529/#7825), as the Vendor / Sub-Processor Mapping row records. This corrects the recorded name of an existing recipient and adds no recipient. The original wording is kept above as the record, and nothing else in this paragraph is changed.]
+```
+
+### B4. PA-31 (d) Recipients (line 691 at `f2e63bbe6a`)
+
+Insert inside the cell, before the trailing ` |`. The existing text ends with:
+
+```text
+...per PA-8 & Vendor Mapping.]**
+```
+
+Bracket:
+
+```text
+**[Superseded 2026-12-27 (Ref #14460, PR #14783), as to the name `Better Stack s.r.o.` and the words "CZ" and "ingest cluster `eu-fsn-3`, DE" beside it, in this cell only:** the recipient is `Better Stack, Inc.` (Delaware, US; entity verified 2026-12-16, #7529/#7825), as the Vendor / Sub-Processor Mapping row records. This corrects the recorded name of an existing recipient and adds no recipient. That row also records the storage region as `eu-central-1a` (`eu-fsn-3` is its former name) and the German locality as withdrawn (#7772). The original wording is kept above as the record, and nothing else in this cell is changed.]
+```
+
+### B5. PA-36 (d) Recipients (line 809 at `f2e63bbe6a`)
+
+Insert inside the cell, before the trailing ` |`. The existing text ends with:
+
+```text
+...(boot-stage diagnostics only; no repository bytes).]**
+```
+
+Bracket:
+
+```text
+**[Superseded 2026-12-27 (Ref #14460, PR #14783), as to the name `Better Stack s.r.o.` in this cell only:** the recipient is `Better Stack, Inc.` (Delaware, US; entity verified 2026-12-16, #7529/#7825), as the Vendor / Sub-Processor Mapping row records. This corrects the recorded name of an existing recipient and adds no recipient. The original wording is kept above as the record, and nothing else in this cell is changed.]
+```
+
+### B6. PA-39 (d) Recipients (line 888 at `f2e63bbe6a`)
+
+Insert inside the cell, before the trailing ` |`. The existing text ends with:
+
+```text
+...per PA-8 & Vendor Mapping.]**
+```
+
+Bracket:
+
+```text
+**[Superseded 2026-12-27 (Ref #14460, PR #14783), as to the name `Better Stack s.r.o.` and the words "Art. 28(3) instrument not executed, #7529" beside it, in this cell only:** the recipient is `Better Stack, Inc.` (Delaware, US; entity verified 2026-12-16, #7529/#7825), as the Vendor / Sub-Processor Mapping row records. This corrects the recorded name of an existing recipient and adds no recipient. That row also records the Art. 28(3) DPA as auto-incorporated through the vendor's Terms (verified 2026-12-16). The original wording is kept above as the record, and nothing else in this cell is changed.]
+```
+
+### Leave unchanged
+
+- PA-8 (d) (line 206): the existing 2026-12-16 note already meets the ruling.
+- The Vendor / Sub-Processor Mapping row (479) and PA-42 (d) (973): already corrected.
+- PA-8 (g) (209): stale DPA wording but no old entity name; see Follow-ups.
+- `last_reviewed` and `version`: a bump would claim a full review that did not happen.
+
+## Implementation
+
+1. Merge `origin/main` first if it moved, then re-run
+   `grep -n 'Better Stack s\.r\.o\.' knowledge-base/legal/article-30-register.md` and confirm that the same nine lines
+   carry the name. If a new one appeared, stop and ask the CLO agent.
+2. Insert the six brackets.
+3. Run the check below, then the light local lints. CI runs the full battery.
+
+Text check, run from the repo root as `python3 -I <script> <this plan file>`. Keep the script in the scratchpad and do
+not commit it. It compares with the merge base, so commits from `main` do not disturb it.
+
+```python
+import subprocess, sys
+F = "knowledge-base/legal/article-30-register.md"
+OLD = "Better Stack s.r.o."
+base = subprocess.run(["git", "merge-base", "origin/main", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+a = subprocess.run(["git", "show", f"{base}:{F}"], capture_output=True, text=True, check=True).stdout.split("\n")
+b = open(F, encoding="utf-8").read().split("\n")
+plan = open(sys.argv[1], encoding="utf-8").read()
+assert len(a) == len(b), "line count changed"
+ch = [(o, n) for o, n in zip(a, b) if o != n]
+for o, n in ch:
+    i = n.rindex(" **[Superseded 2026-12-27 (Ref #14460, PR #14783), as to ")
+    tail = " |" if o.endswith(" |") else ""
+    assert n[:i] + tail == o, "original wording changed: " + o[:60]
+    assert n[i + 1 : len(n) - len(tail)] in plan, "not the ruled text: " + o[:60]
+    assert n.endswith("]" + tail) and n[i:].count("**") == 2 and n[i:].count(OLD) == 1, "bad bracket: " + o[:60]
+print("changed", len(ch), "old-name", sum(x.count(OLD) for x in a), "->", sum(x.count(OLD) for x in b))
+```
+
+## Verification: existing checks that read the register
+
+Run locally under `systemd-run --user --scope -p CPUQuota=200% -p MemoryMax=4G`:
+
+- `bash scripts/lint-legal-registers.sh` (rejects unresolved placeholders; checks that pointers resolve)
+- `bash scripts/check-pa-22.sh`
+- `bash scripts/check-tom4-rls-posture.sh`
+- `node_modules/.bin/markdownlint --config .markdownlint.json knowledge-base/legal/article-30-register.md`
+
+Left to CI:
+
+- The unit suites of the three scripts above.
+- `scripts/lint-art30-reverification.sh` in `pr-quality-guards.yml`: no watched path is in this diff, so it does nothing.
+- `apps/web-platform/test/legal-doc-consistency.test.ts` and `apps/web-platform/test/seo-config-rules.test.ts`.
+- `tests/scripts/argv-bearer-sweep`: `scripts/lib/test-affected-paths.sh` lists the register among its inputs, so this
+  diff selects it.
+
+The source and cluster parity step in `validate-vector-config.yml` also reads the register, but its `paths:` filter does
+not include the register, so it does not run here. The edit removes no text, so its two strings stay.
+
+No new test or guard. The CLO ruled that one would be wrong: the old name must stay as history, so a ban on the string
+would fail on correct text.
+
+## Follow-ups (not in this PR)
+
+Neither changes a public page. This planning phase writes nothing to GitHub, so the parent session files them.
+
+1. **Transfer memo, own issue, linked to #14053, needed before Gate 3 and before the memo goes to counsel.**
+   `knowledge-base/legal/audits/2026-12-15-cloudflare-factory-tia-controller-memo.md` flow leg 7 lists Better Stack as
+   `Better Stack s.r.o. (CZ / EU)` and "Intra-EU". Register PA-42 (e) says the same telemetry engages Chapter V, so the
+   memo never assesses Better Stack as a US importer. It needs a transfer assessment, not only a name change. No
+   present harm: PA-42 is not live for personal data. The counsel brief
+   `knowledge-base/legal/drafts/2026-12-15-counsel-brief-14053-ec1-ec5.md` lists the memo as ready for review.
+2. **Low priority, comment on #14460.** One bracket in PA-8 (g) for three stale statements ("remains NOT EXECUTED",
+   "remains PENDING (#7529)", "intra-EU per §(e), Chapter V not engaged"), and forward markers in three audit files:
+   `2026-08-counsel-review-7440.md`, `2026-09-04-betterstack-source-split-7772.md` and
+   `2026-10-15-dpia-screening-addendum-egress-audit-rollup.md`.
+
+Every other mention outside the register is correct as history. The full list is in
+`knowledge-base/project/specs/feat-one-shot-14460-art30-better-stack-entity/decision-challenges.md`.
+
+## Open Code-Review Overlap
+
+None.
+
+## Domain Review
+
+**Domains relevant:** Legal
+
+### Legal
+
+**Status:** reviewed (CLO agent, 2026-12-27)
+**Assessment:** approved with the text above. No notice, `TC_VERSION` bump, register date bump, compliance-posture row,
+breach entry or new check is needed.
+
+## Research Insights
+
+- **Premise check:** #14460 is open; #7529 and #7825 are closed; #14442 merged 2026-12-21. The nine lines and their
+  counts match the task. The collision check names #14783 (this PR) and #14742 (a separate branch, not touched).
+- **Properties wanted:** a reader of any cell learns the current entity from that cell; the earlier wording stays
+  readable; nothing suggests a new recipient.
+- **Cut list:** a lint that bans the old name (would fail on correct text); a bracket in PA-8 (d) (already covered).
+- **Learning applied:** `knowledge-base/project/learnings/2026-12-16-vendor-invoice-entity-check-and-append-only-dpa-status.md`:
+  sweep every sibling mention, append and never delete.
+- **Dry run:** the six edits were applied to a scratch copy. Six lines changed, the original wording was intact, the old
+  name went from 15 to 21 occurrences (each bracket quotes it once), and markdownlint passed.
+- **Release effect:** no path under `apps/*/infra`, so no terraform plan starts.
+
+## Scope Check
+
+### Ask Mapping
+
+| # | User ask (verbatim) | Plan item | Status |
+|---|---------------------|-----------|--------|
+| 1 | "one dated Superseded bracket per cell pointing at the Vendor / Sub-Processor Mapping row" | B1 to B6 | mapped; PA-8 (d) descoped — justification: the CLO ruled its existing note already meets this |
+| 2 | "keeping the original wording as the record" | B1 to B6, text check | mapped |
+| 3 | "record it as a follow-up in the plan rather than editing it" | Follow-ups | mapped |
+| 4 | "find which existing tests or lints read the register" | Verification | mapped |
+
+### Plan-Item Provenance
+
+| Plan item | User words cited (verbatim quote) | Verdict |
+|-----------|-----------------------------------|---------|
+| B1 to B6 | asks 1–2 | asked |
+| Stale words beside the name (DPA status, "CZ", storage region) in B1, B2, B4, B6 | — | inferred — justification: the CLO ruled that correcting only the name would leave the words next to it looking confirmed |
+| Text check | ask 2 | asked |
+
+### Split Assessment
+
+- Subsystems touched: 1 — `knowledge-base`
+- Planned files: 1 | Estimated changed lines: 6
+- Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
+- Recommendation: single PR
+
+## Acceptance Criteria
+
+- [ ] The text check prints `changed 6 old-name 15 -> 21` and exits 0. This proves that each bracket is the ruled text,
+      that no original wording changed, and that no line was added or removed. (If `main` changed the count of the old
+      name, the first number moves and the second must be six higher.)
+- [ ] The changed lines are PA-8 (c), PA-8 (e), the PA-8 2026-10-15 amendment, PA-31 (d), PA-36 (d) and PA-39 (d).
+- [ ] The four local checks pass, and the required CI checks are green on the pushed head.
+- [ ] The diff touches only the register, this plan, the branch's spec directory, and any index the pipeline generates.
+- [ ] The PR body says `Ref #14460`, has no closing keyword for it, and explains why there are six brackets, not seven.
+- [ ] Follow-up 1 has its own issue linked to #14053, and follow-up 2 is recorded on #14460.
