@@ -513,6 +513,7 @@ describe("classifyRequest: forward", () => {
     ["/a/b/c.g%69t/git-receive-pack", "outside-allowlist"],
     ["/a/b/c.git/info/lfs/locks", "outside-allowlist"],
     ["/a/b/c.git/info/lfs/a%0Ab", "outside-allowlist"],
+    ["/a/b/c.git/info/lfs/a%E2%80%A8b", "outside-allowlist"],
     // Git LFS addresses that end as discovery does, with the exact query of a fetch.
     ["/x.git/info/lfs/info/refs?service=git-upload-pack", "no-repository"],
     ["/o/r.git/info/lfs/info/refs?service=git-upload-pack", "outside-allowlist"],
@@ -532,13 +533,29 @@ describe("classifyRequest: forward", () => {
     "/x/info/lfs%SFX%",
     "/x/git-receive-pack%SFX%",
     "/victim/r.git/git-upload-pack%SFX%",
-  ])("%s never forwards with an escaped blank or parameter in the place of the mark", (address) => {
-    for (const suffix of ["%20", "%09", "%0a", "%0D%0A", "%C2%A0", "%20/", "/%20", "%3b", "%3Bx", "%3bx%3by", "%20%3bx/"]) {
+  ])("%s never forwards with an escaped blank, mark or control character after the name", (address) => {
+    for (const suffix of ["%20", "%09", "%0a", "%0D%0A", "%C2%A0", "%20/", "/%20", "/%3bx/", "%3b", "%3Bx", "%3bx%3by", "%20%3bx/", "%20%3bx%20y", "%3Fx=1", "%23x", "%1f"]) {
       for (const method of ["GET", "HEAD"]) {
         expect(classify({ host: GITHUB_HOST, method, requestTarget: address.replace("%SFX%", suffix) }), suffix).toMatchObject(deny("not-allowlisted"));
       }
     }
-    for (const suffix of ["x", "-x", "%2Dx"]) expect(classify({ host: GITHUB_HOST, requestTarget: address.replace("%SFX%", suffix) }), suffix).toEqual(FORWARD);
+    for (const suffix of ["x", "-x", "%2Dx", "%20notes.md"]) expect(classify({ host: GITHUB_HOST, requestTarget: address.replace("%SFX%", suffix) }), suffix).toEqual(FORWARD);
+  });
+
+  it.each([
+    "/victim/r.git/info%3Bx/refs?service=git-receive-pack",
+    "/victim/r.git/info%20/refs?service=git-receive-pack",
+    "/victim/r.git/info/%20/refs?service=git-receive-pack",
+    "/victim/r.git/info%09/lfs/locks",
+    "/victim/r.git/info/lfs%3bx/locks",
+    "/victim/r.git/info%3Fx/refs?service=git-receive-pack",
+    "/a/b/c.git%20/git-receive-pack",
+    "/a/b/c%3Bx.git/git-receive-pack",
+    "/a/b/c%1fx.git/info/lfs",
+    "/%20/r.git/git-receive-pack",
+    "/%3bx/git-upload-pack",
+  ])("%s never forwards: a blank, mark or control character ends any segment", (requestTarget) => {
+    for (const method of ["GET", "HEAD"]) expect(classify({ host: GITHUB_HOST, method, requestTarget }), method).toMatchObject({ outcome: "deny" });
   });
 
   it.each([
@@ -552,6 +569,10 @@ describe("classifyRequest: forward", () => {
     "/o/r/info/lfsx",
     "/o/r/blob/main/t/x.git/HEAD",
     "/o/r/blob/main/t/x.git/git-receive-pack",
+    "/o/r/blob/main/docs/info/refs%20old.md",
+    "/o/r/tree/main/info/refs%20old/sub",
+    "/o/r/releases/download/info/refs%3B1/a.zip",
+    "/acme/widgets/blob/main/info/refs%20notes.md",
   ])("%s still forwards: the exact fetch address, or a page", (requestTarget) => {
     for (const method of ["GET", "HEAD"]) expect(classify({ host: GITHUB_HOST, method, requestTarget }), method).toEqual(FORWARD);
   });

@@ -129,6 +129,8 @@ describe("every changed conformance verdict is listed (CLO L1, L13; PR-3e Guard 
 
   it("a change PR #14747 lists is still a refusal for the same reason: only the subreason moves", () => {
     const rest = (v: FrozenVerdict) => v.filter((_, i) => i !== 2);
+    // An id in both lists would take the PR-3e entry in `CHANGES`, and this test would read the other one.
+    expect(Object.keys(PR14747_CHANGES).filter((id) => id in PR3E_CHANGES)).toEqual([]);
     for (const [id, { from, to }] of Object.entries(PR14747_CHANGES)) {
       expect(from.map((v) => v[0]), id).toEqual(from.map(() => "deny"));
       expect(to.map(rest), id).toEqual(from.map(rest));

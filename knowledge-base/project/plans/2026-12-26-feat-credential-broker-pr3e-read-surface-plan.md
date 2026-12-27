@@ -98,7 +98,7 @@ Properties: (P1) a read that works with the flag off works with it on, except wi
 | `git lfs pull`, or a plain `git lfs smudge` | P1 | Measured: `pull` leaves tracked files modified, and both install four git hooks (N1). A small image script wraps `smudge` safely (O2) |
 | git-lfs on PATH | none | It would change flag-off sessions: a failed download prints a signed link (measured, O1, K13) |
 | A `forward` arm in the Cloudflare adapter | P1 | Only tests import that adapter (O5) |
-| A `b11-v2` notice | P5 | Nobody has received `b11-v1` |
+| A new notice version for this PR's corrections (superseded 2026-12-27: #14747 merges first with `b11-v2`, so the notice is `b11-v3`, see AC 13) | P5 | Nobody has received `b11-v1` |
 
 ### Learnings applied
 
@@ -479,6 +479,8 @@ Paths are under `apps/web-platform/` unless they start at the repository root.
 
 **Must not change (L11, TR6):** `docs/legal/**`, `plugins/soleur/docs/pages/legal/**`, `legal-doc-shas.ts`, `TC_VERSION`, `web-egress-disclosure.ts`, DPA Schedule 4 item 18, `article-30-register.md`, the PA-43 LIA, `b1-notice-version.ts`, migrations 202 and 203, memo sections 1 to 14 and 16, `inject-hosts.ts`, `verdicts-87db69acd1.ts`, `infra/cf-sandbox-trial/**`, and every iron-proxy pin file (they belong to #14436).
 
+**Exceptions (2026-12-27, all ruled by the CLO):** version markers in `article-30-register.md` and `b1-notice-version.ts`, and the PA-43 LIA (`rulings/clo-merge-14747-ruling.md`, `rulings/clo-second-review-ruling.md`); the dated marker on item 4 of memo section 16 (`rulings/clo-second-review-ruling.md`).
+
 ## Files to Create
 
 - `apps/web-platform/test/credential-broker/conformance/verdicts-<main commit>.ts`: the 17 rows of Guard 3, generated from main and pinned by count [inferred: without it the widest changes are unlisted]
@@ -719,7 +721,7 @@ CPO, 2026-12-26: approved with C1 to C10, amended by Q1 to Q12. Corrected in rev
 11. [ ] At flag 0, prompt text, environment and `allowedDomains` equal the literals captured from the merge base in Phase 0, with web access on and off.
 12. [ ] No text names a command that `isBashCommandBlocked` denies. No text says a read works without a passing in-sandbox row. No text says GitHub cannot be read where it can. Code equals deck for every row, and every non-superseded row has a dated copywriter sign-off.
 13. [ ] The B-11 notice says `notice_version: "b11-v3"` (#14747 merged first) and carries the CLO's s.1.1, s.1.2 and s.1.4 text; the memo has the four markers and section 18; item 10's marker states the fork-network condition. A real nested audit line yields host, status and method, and nothing else.
-14. [ ] `git diff --name-only origin/main...HEAD` lists no file from the "Must not change" list.
+14. [ ] `git diff --name-only origin/main...HEAD` lists no file from the "Must not change" list, other than its dated exceptions.
 15. [ ] ADR-325's amendment and the C4 edits are in the PR, and the C4 tests pass.
 16. [ ] (Process gate) #14744 is merged on main and contained in this branch, main still pins v0.56.0, and `egress-chain-measure.yml` is green on the final head with every row run. #14436 blocks flag-on instead (owner, 2026-12-26).
 17. [ ] `egress-chain-measure.yml` concluded `success` on the reviewed head, and the PR body cites the run.

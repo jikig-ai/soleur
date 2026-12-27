@@ -378,9 +378,9 @@ function apiReply(q: StubRequest): StubReply | null {
   }
   if (rest === "actions/runs/31/jobs") return jsonReply(200, { total_count: 2, jobs: q.query.get("per_page") === "100" ? [{ id: 7, name: "test", status: "completed", conclusion: "failure" }, { id: 8, name: "lint", status: "in_progress", conclusion: null }] : [] });
   if (rest === "compare/main...feature") return jsonReply(200, { status: "ahead", ahead_by: 1, html_url: `https://github.com/${repo}/compare/main...feature` });
-  // Both are JSON unless the Accept header asks for the diff or the raw file.
   // One page: the command of the GraphQL refusal does not page.
   if (rest === "pulls") return jsonReply(200, [{ number: 6, title: `synthesized ${q.query.get("state") ?? "default"} pull request of ${repo}` }]);
+  // Both are JSON unless the Accept header asks for the diff or the raw file.
   if (rest === "pulls/5") return q.accept.includes("application/vnd.github.diff") ? textReply(200, pullDiff(repo)) : jsonReply(200, { number: 5, title: "synthesized pull request" });
   if (rest === "contents/docs/note.txt") return q.accept.includes("application/vnd.github.raw") ? textReply(200, noteFile(repo)) : jsonReply(200, { name: "note.txt", encoding: "base64", content: Buffer.from(noteFile(repo)).toString("base64") });
   if (rest.startsWith("tarball/")) return redirectTo(`https://codeload.github.com/${repo}/legacy.tar.gz/refs/heads/main`);

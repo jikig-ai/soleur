@@ -13,7 +13,9 @@
 6. L1 condition 4 is read as the CTO amended row 6 (`rulings/cto-review-ruling.md`): discovery without exactly the query of a
    fetch never forwards at any depth. The pack and Git LFS endpoints never forward behind at most two path segments, or three
    when the last ends in `.git`. Deeper, such a name is a file or folder in a repository's pages and still forwards. This only
-   refuses more than before.
+   refuses more than before. Second amendment (CTO, 2026-12-27): the rule also holds when the address is escaped or in other
+   letter case, when it ends in a slash, or when a part of its path ends in an escaped blank or goes on after an escaped control
+   character, `;`, `?` or `#`. ADR-325 names this list and no longer says "however the address is spelled".
 6. Conformance row 53h changed after the plan ruling: an own repository's Git LFS lock list is refused, no longer forwarded
    (CTO, 2026-12-26). Rows 53j (another repository's lock list, refused) and 53k (a page, forwarded) are new. It only refuses more.
 7. After the review (CTO, 2026-12-26) the code refuses more, with no frozen verdict changed: a read with the token carries no

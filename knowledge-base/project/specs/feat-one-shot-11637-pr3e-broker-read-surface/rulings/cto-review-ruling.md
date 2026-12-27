@@ -108,3 +108,17 @@ isLfs = GIT_ENDPOINT.exec(path)?.[1] !== undefined;   // the LFS reply format; t
 **Mutations, each must go red:** `{0,2}` to `{2}`; drop the optional `.git` group; `endsWith` replaced by the two-segment tail; drop the `s` flag.
 
 **Dissent:** none.
+
+## Second amendment of row 6 (after the second review panel)
+
+**Ruled by CTO agent, 2026-12-27: read the path in two ways, plain and lenient, and refuse when either one matches** - an escaped blank, `;`, `?`, `#` or control character inside the path still forwarded (SE3-F1, SEC-E2-1), and the suffix rule of SEC-E1 refused real pages such as `/o/r/blob/main/docs/info/refs%20old.md` (UIE2-1, ARCH2-2). `GIT_ENDPOINT` and `info/refs` return to the exact forms above.
+
+- **Plain:** decoded, lowercased, one trailing slash removed. **Lenient:** each segment also cut at an escaped `;`, `?`, `#` or control character, without blanks at its end; empty segments go.
+- **Both, not the lenient one alone:** the cut can take away a segment's `.git`. `/a/b/c%3Bx.git/git-receive-pack` would then turn from a refusal into a forward.
+- The exact fetch query stays the one exception for `info/refs`. `isGitLfsTarget` uses the same two readings.
+- **Accepted loss:** a page named exactly `info/refs` plus such a mark. **Still forwarded, as before:** other characters after the name (`-x`, `%E2%80%8B`).
+- No credential went with any of these addresses. The change only refuses more than the code before the second review.
+
+**ADR-325, PR-3e item 1:** Ruled by CTO agent, 2026-12-27: name the closed list of spellings - "however the address is spelled" promised more than the code does.
+
+**Dissent:** none.

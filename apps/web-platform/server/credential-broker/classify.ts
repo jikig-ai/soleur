@@ -392,15 +392,23 @@ function onAllowlist(repository: string, repositories: readonly string[]): boole
 /** A gzip body that did not decode within the cap (F104: one rule for the upload-pack POST and a push). */
 const gzipFailure = (tooLarge: boolean, cls: AuditClass): Deny => (tooLarge ? deny(cls, "body-too-large") : deny(cls, "invalid-action", "encoding"));
 
-/** A github.com path as a server that decodes and folds case reads it. */
-const readPath = (target: RequestTarget): string => decodePercent(`/${target.segments.join("/")}`).toLowerCase();
 /**
- * Git's pack endpoints and the Git LFS API (group 1): behind at most two segments, or three when the last one ends in `.git`. Here
- * and in `GIT_DISCOVERY`, one trailing slash and what starts with a blank or `;` count as the end: a server can drop them.
+ * A github.com path in the two ways a server could read it, both decoded and in one case (CTO, 2026-12-27). Plain: as it is,
+ * without one slash at the end. Lenient: each segment also without what a server can drop, which is an escaped `;`, `?`, `#` or
+ * control character with all that follows, then blanks at the end; an empty segment goes. Both count, because the cut can also
+ * take away the `.git` that makes the plain one a git address.
  */
-const GIT_ENDPOINT = /^(?:\/[^/]+){0,2}(?:\/[^/]+\.git)?\/(?:git-(?:receive|upload)-pack|(info\/lfs(?:\/.*)?))\/?(?:[\s;].*)?$/s;
-/** Git's discovery address, behind anything. */
-const GIT_DISCOVERY = /\/info\/refs\/?(?:[\s;].*)?$/s;
+function readPaths(target: RequestTarget): readonly string[] {
+  const plain = decodePercent(`/${target.segments.join("/")}`).toLowerCase().replace(/\/$/, "");
+  const lenient = plain
+    .split("/")
+    .map((segment) => (segment.split(/[;?#\p{Cc}]/u, 1)[0] ?? "").trimEnd())
+    .filter((segment) => segment !== "");
+  return [plain, `/${lenient.join("/")}`];
+}
+/** Git's pack endpoints and the Git LFS API (group 1): behind at most two segments, or three when the last one ends in `.git`. */
+const GIT_ENDPOINT = /^(?:\/[^/]+){0,2}(?:\/[^/]+\.git)?\/(?:git-(?:receive|upload)-pack|(info\/lfs(?:\/.*)?))$/s;
+const GIT_DISCOVERY = "/info/refs";
 
 /**
  * Whether a request is on a repository's Git LFS API, so its refusal is written for the LFS client (CTO N2). A request-target
@@ -409,7 +417,7 @@ const GIT_DISCOVERY = /\/info\/refs\/?(?:[\s;].*)?$/s;
 export function isGitLfsTarget(host: GithubInjectHost | null, requestTarget: unknown): boolean {
   if (host !== GITHUB_HOST || typeof requestTarget !== "string") return false;
   const target = parseRequestTarget(requestTarget);
-  return target === null ? (requestTarget.split("?")[0] ?? "").includes("/info/lfs/") : GIT_ENDPOINT.exec(readPath(target))?.[1] !== undefined;
+  return target === null ? (requestTarget.split("?")[0] ?? "").includes("/info/lfs/") : readPaths(target).some((path) => GIT_ENDPOINT.exec(path)?.[1] !== undefined);
 }
 
 /**
@@ -422,8 +430,7 @@ export function isGitLfsTarget(host: GithubInjectHost | null, requestTarget: unk
  */
 function neverForwards(host: GithubInjectHost, target: RequestTarget): boolean {
   if (host !== GITHUB_HOST) return false;
-  const path = readPath(target);
-  return GIT_ENDPOINT.test(path) || (GIT_DISCOVERY.test(path) && target.query !== "service=git-upload-pack");
+  return readPaths(target).some((path) => GIT_ENDPOINT.test(path) || (path.endsWith(GIT_DISCOVERY) && target.query !== "service=git-upload-pack"));
 }
 
 /**

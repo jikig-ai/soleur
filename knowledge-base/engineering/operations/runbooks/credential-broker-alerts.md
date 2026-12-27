@@ -59,9 +59,10 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1
 
 The script returns the newest rows, 100 of them unless `--limit` says otherwise, and the limit counts every row, before `jq` picks
 any. So if a query returns as many rows as its limit, older ones are missing: an empty list or a low count is then no proof.
-Raise `--limit`, or keep `--since`, set `--until` to the time of the oldest row you got (`YYYY-MM-DD HH:MM:SS`, UTC), and repeat
-until fewer rows than the limit come back. A shorter `--since` does not help: it returns the same newest rows. To check, run the
-command without its `jq` part and count the rows.
+Raise `--limit`, or keep `--since`, set `--until` to the time of the oldest row you got (the first line), rounded UP to the next
+whole second (`YYYY-MM-DD HH:MM:SS`, UTC), and repeat until fewer rows than the limit come back. Rows of that second come twice:
+count each once. If the oldest time does not change, raise `--limit`. A shorter `--since` does not help: it returns the same
+newest rows. To check, run the command without its `jq` part and count the rows.
 
 ## credential-vend-refused
 
@@ -84,8 +85,8 @@ It also covers a REST write whose body the Owner's card cannot show whole (#1387
 (over 64 KiB) and `invalid-action` / `body-not-showable` (not a plain JSON object of the members the card knows). The agent is
 told how to fix the request. The line never holds the text or its size.
 
-These Sentry events tell why a REST card was not shown, or was shown without its content. None of them pages, and none holds
-the text:
+These Sentry events tell why a REST card was not shown, or was shown without its content. None of them pages, except
+`op:approval-key-unavailable`, and none holds the text:
 
 - `op:approval-notify-failed` with `extra.channel` `ws-card`: the first send of the card failed. The inbox row is still there.
 - `op:approval-landing-unverifiable`: the approval's own page could not verify or show the stored request.
@@ -98,7 +99,7 @@ the text:
   The usual cause is a web host on an older release than the tab. Compare the deployed release across hosts, then reload.
 - `op:approval-vend-flag-read-failed` with `extra.stage` `reattach`: the broker flag could not be read when a viewer reconnected,
   so the card was not sent again.
-- `op:approval-key-unavailable`: the hash key is unset, so the server sends no card again. This one has its own alert.
+- `op:approval-key-unavailable`: the hash key is unset, so the server sends no card again. Its own alert sends an email.
 
 | Group | reason / subreason | Meaning | Action |
 |---|---|---|---|
@@ -142,7 +143,7 @@ A read that is still refused writes the usual line, with `source: intercept`. No
 | `invalid-action` / `method-override` | A GET or HEAD with a method-override header, or with `_method` or the name of such a header in a parameter's name. In a value it no longer refuses. |
 | `invalid-action` / `framing` | A request that asks for a protocol upgrade, or whose length headers disagree with its body. |
 | `invalid-action` / `encoding`, `content-type` | A body encoding or type the broker does not read. |
-| `invalid-action` / `request-target` | An address with an escaped `/` or `%` (`%2F`, `%25`), a `;`, an empty segment (`//`) or another form the broker does not read. A branch name with a slash in a path, such as `branches/feat%2Fx`, gets it. |
+| `invalid-action` / `request-target` | An address whose path has an escaped `/` or `%` (`%2F`, `%25`) or an empty segment (`//`), one with a `;` anywhere, or another form the broker does not read. A branch name with a slash in a path, such as `branches/feat%2Fx`, gets it. |
 | `invalid-action` / `placeholder-position` | The session's stand-in somewhere other than the one `Authorization` header. |
 | `body-too-large`, no subreason | A body over 3 MiB, also after unzipping: a `git fetch` that lists very many commits, or a GraphQL request. |
 
@@ -259,8 +260,7 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 6
   | sort | uniq -c
 ```
 
-The limit counts every child line, and a refused request writes one too. At 1000 rows the list is not complete: see "Reading the
-data".
+A refused request writes a child line too, and the limit counts it: see "Reading the data".
 
 **Meaning.** The injector swaps the session's stand-in for the token. If that swap stops working, GitHub receives the
 stand-in and rejects it. A 401 is a sign of that, not proof. GitHub also answers 401 to an anonymous read, and the broker now
