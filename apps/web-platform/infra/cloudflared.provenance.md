@@ -57,16 +57,19 @@ staleness gate's previous-known-good check; rotate it on every bump.
 | Asset | sha256 | Superseded |
 |---|---|---|
 | cloudflared-linux-amd64 | `ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42` (2026.10.4) | 2026-12-27 |
+| cloudflared-linux-amd64.deb | `3d73cd9f085de5a947fce8a72d0acc34a6a18cb23f369549b1cd0efc51121e98` (2026.10.4) | 2026-12-27 |
 
-Recovery: a rollback is a coherent revert of every `.github/` pin site to the
-above pair plus this sidecar (previous==current reds the gate, deliberately —
-rotate this section to the pin being rolled back from). **Check the advisory
-floor before rolling back:** 2026.10.4 is above the 2026.10.2 eMudhra floor and
-ships on Go 1.27.3, so a coherent rollback to 2026.10.4 stays compliant; a
-rollback below 2026.10.2 re-opens the compromise. The version floor itself is
-enforced by `scripts/cloudflared-compliance-probe.sh` and the census monitor's
-`client_version` classifier, not by this gate — so a coherent rollback to a
-post-floor pin stays sanctioned.
+Recovery: a rollback is a coherent revert of every `.github/` pin site, both
+composite-action `e.g.` claims, both `.deb` cloud-init templates
+(`cloud-init.yml` and `bastion-cloud-init.yml`), and this sidecar (`Pinned
+version`, `Upstream release date`, `## Current pin`, and rotating `## Previous
+known-good pin` to `2026.12.0`; previous==current reds the gate, deliberately).
+**Check the advisory floor before rolling back:** 2026.10.4 is above the
+2026.10.2 eMudhra floor and ships on Go 1.27.3, so a coherent rollback to
+2026.10.4 stays compliant; a rollback below 2026.10.2 re-opens the compromise.
+The version floor itself is enforced by `scripts/cloudflared-compliance-probe.sh`
+and the census monitor's `client_version` classifier, not by this gate — so a
+coherent rollback to a post-floor pin stays sanctioned.
 
 ## Holdback: 2026.12.2+ (TUN-11732)
 
@@ -78,8 +81,10 @@ Upstream `2026.12.2` (commit `4ca60cac`, `TUN-11732`) makes
 `2026.12.2` before widening bastion egress would break `soleur-cloudflared` on
 the next `bastion-host-replace`. Per CTO ruling T4 (#14782), the pin is held at
 `2026.12.0` (pre-`TUN-11732`, Go 1.27.4) until #14823 lands conditional
-`api.cftunnel.com:443` bastion egress and upgrades to `2026.12.2+` (target
-before `2027-01-17`, when `2026.12.0` reaches 45 days old in `rule-audit.yml`).
+`api.cftunnel.com:443` bastion egress and upgrades to `2026.12.2+` (also picking
+up the Go 1.27.5 / `x/net v0.64.0` vulncheck fixes `GO-2026-7037/7038/7039/7049/7051/7052`;
+target before `2027-01-17`, when `2026.12.0` reaches 45 days old in
+`rule-audit.yml`).
 
 ## Drift threshold (the poll's trip point — recorded here so the two cannot diverge)
 
