@@ -22,16 +22,29 @@ export const KNOWN_STOP_REASONS = [
   "pause_turn",
   "refusal",
   "model_context_window_exceeded",
+  // Only models later than 5.5 return it: a billed 200 with empty or cut structured output.
+  "schema_enforcement_failed",
+  // Resumable Messages only, which nothing here uses; listed so it can never be parsed.
+  "server_timeout",
 ] as const;
 
 /** `stop_details.category` values for a refusal; anything else is "unrecognized". */
-export const KNOWN_REFUSAL_CATEGORIES = ["cyber", "bio", "frontier_llm", "general_harms"] as const;
+export const KNOWN_REFUSAL_CATEGORIES = [
+  "cyber",
+  "cryptanalysis",
+  "bio",
+  "frontier_llm",
+  "general_harms",
+  "reasoning_extraction",
+] as const;
 
 /** Stops that mean the answer is unusable even when some text came back. */
 const UNUSABLE_STOPS: ReadonlySet<string> = new Set([
   "max_tokens",
   "refusal",
   "model_context_window_exceeded",
+  "schema_enforcement_failed",
+  "server_timeout",
 ]);
 
 export function safeStopReason(value: unknown): string {
@@ -58,8 +71,8 @@ export function refusalCategory(stopReason: unknown, stopDetails: unknown): stri
 
 /**
  * The `extra` for a "no usable answer" report, or null when the turn is fine. A turn is
- * unusable when its text is empty/whitespace OR it ended at max_tokens, a refusal or a
- * context-window stop (non-empty text there is a fragment or a refusal message). The
+ * unusable when its text is empty/whitespace OR it ended at one of UNUSABLE_STOPS
+ * (non-empty text there is a fragment or a refusal message). The
  * caller owns `feature`/`op`/`message`; the key set is exactly stop_reason, [category],
  * model — never the user's message, subject, sender, body, or an error object.
  */

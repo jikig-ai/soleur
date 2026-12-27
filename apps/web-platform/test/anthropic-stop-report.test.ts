@@ -35,6 +35,12 @@ describe("noTextBlockExtra — when a turn is an unusable answer", () => {
       stop_reason: "model_context_window_exceeded",
       model: MODEL,
     });
+    // Sonnet 5.6 and later: a billed 200 whose structured output is empty or cut.
+    expect(run('{"a":1}', "schema_enforcement_failed")).toEqual({
+      stop_reason: "schema_enforcement_failed",
+      model: MODEL,
+    });
+    expect(run('{"a":1}', "server_timeout")).toEqual({ stop_reason: "server_timeout", model: MODEL });
   });
 
   it("a refusal carries its category, and ONLY the category — never the rest of stop_details", () => {
@@ -79,7 +85,9 @@ describe("closed vocabularies — API strings are allowlisted before they reach 
   });
 
   it("the vocabularies are the documented ones (a rename or removal is a deliberate test change)", () => {
-    expect([...KNOWN_REFUSAL_CATEGORIES].sort()).toEqual(["bio", "cyber", "frontier_llm", "general_harms"]);
+    expect([...KNOWN_REFUSAL_CATEGORIES].sort()).toEqual(
+      ["bio", "cryptanalysis", "cyber", "frontier_llm", "general_harms", "reasoning_extraction"],
+    );
     // The whole set, literally: dropping stop_sequence/tool_use/pause_turn would make a
     // perfectly normal stop read as "unknown" in the sink.
     expect([...KNOWN_STOP_REASONS].sort()).toEqual(
@@ -89,6 +97,8 @@ describe("closed vocabularies — API strings are allowlisted before they reach 
         "model_context_window_exceeded",
         "pause_turn",
         "refusal",
+        "schema_enforcement_failed",
+        "server_timeout",
         "stop_sequence",
         "tool_use",
       ].sort(),
