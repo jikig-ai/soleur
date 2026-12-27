@@ -12,6 +12,8 @@ import { VEND_REASONS, VEND_RPC_CODES, VEND_SUBREASONS, safeVendFields, type Ven
 import { BROKER_LIVE_PROMPT_ADDENDUM, VEND_AGENT_TEXT, vendAgentText, vendCreateRefusalReason, type VendAgentTextContext } from "@/server/credential-broker/vend-agent-text";
 import { EGRESS_CHAIN_NOTICES, EGRESS_CHAIN_PROMPT_SECTIONS } from "@/server/egress-chain-notice-hook";
 import { isBashCommandBlocked } from "@/server/permission-callback";
+import { VEND_REST_ENDPOINTS } from "@/server/approval/canonical";
+import { vendRestMemberNames, VEND_REST_BODY_CAP_BYTES } from "@/server/approval/vend-rest-body";
 import { stripComments } from "../approval/source-scan";
 
 // "can't be pushed from here" (CPO P1's push body-too-large row) states that nothing happens, not an outcome; "the pushed
@@ -182,6 +184,8 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
       ],
     ),
     ["body-too-large, push", "body-too-large", {}, ["push"]],
+    ["body-too-large, body-over-card-cap (#13872, 2026-12-26)", "body-too-large", { subreason: "body-over-card-cap" }, ["request"]],
+    ["invalid-action, body-not-showable (#13872, 2026-12-26)", "invalid-action", { subreason: "body-not-showable" }, ["request"]],
     ["approval-unavailable, hash-divergence (CPO P4)", "approval-unavailable", { subreason: "hash-divergence" }, ["push", "request"]],
     ["invalid-action, too-many-updates (push; CPO P6)", "invalid-action", { subreason: "too-many-updates" }, ["push"]],
     // CPO P-d (#11637 PR-3b2): the dead chain's 503 body; the deck keeps the old row marked superseded (listed below).
@@ -264,28 +268,21 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
   });
 });
 
+describe("the refusals of a REST body name what the parser enforces (#13872)", () => {
+  it("the cap, and every member of both endpoints", () => {
+    expect(vendAgentText("body-too-large", { kind: "rest", subreason: "body-over-card-cap" })).toContain(`${VEND_REST_BODY_CAP_BYTES / 1024} KiB`);
+    const text = vendAgentText("invalid-action", { kind: "rest", subreason: "body-not-showable" });
+    const members = VEND_REST_ENDPOINTS.flatMap((e) => vendRestMemberNames(e.path));
+    expect(members.length).toBeGreaterThanOrEqual(7);
+    for (const m of members) expect(text, m).toContain(`\`${m}\``);
+  });
+});
+
 // CPO P7 (review of #13848 fix round 2): git's GET leg sends no charset, so a non-ASCII agent text shows as mojibake. Every
 // entry, for both kinds and every context branch that picks a text, is printable ASCII (0x20-0x7E) only. Card, email and
 // legal texts render as UTF-8 and are out of scope.
 describe("every agent text is printable ASCII (CPO P7)", () => {
-  const SUBREASONS = [
-    undefined,
-    "outside-allowlist",
-    "host-spelling",
-    "read-failed",
-    "fell-back",
-    "off",
-    "no-workspace",
-    "web-read-failed",
-    "web-off",
-    "flag-off",
-    "hash-divergence",
-    "too-many-updates",
-    "push-option",
-    "receive-pack",
-    "method-override",
-    "no-repository",
-  ];
+  const SUBREASONS = [undefined, ...VEND_SUBREASONS];
   const CONTEXTS: VendAgentTextContext[] = [
     {},
     { read: true },
@@ -441,7 +438,7 @@ describe("review rulings (CPO P2, P8, P9, P10)", () => {
   it("P2: every text that names `github_push_branch` names it only if it is in the tool list", () => {
     for (const reason of VEND_REASONS) {
       for (const kind of ["git-push", "rest"] as const) {
-        for (const subreason of [undefined, "off", "outside-allowlist", "host-spelling", "no-repository", "hash-divergence", "web-off", "flag-off", "method-override", "too-many-updates"]) {
+        for (const subreason of [undefined, ...VEND_SUBREASONS]) {
           for (const extra of [{}, { read: true }, { read: false }, { webAccessSeenOn: false }]) {
             const t = vendAgentText(reason, { kind, subreason, ...extra });
             if (t.includes("github_push_branch")) expect(t, `${reason} ${subreason}`).toMatch(/`github_push_branch` platform tool if it is in your tool list/);
@@ -515,7 +512,7 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
   const ALL: string[] = [...SECTIONS.map(([, t]) => t), ...Object.values(EGRESS_CHAIN_NOTICES), ...REFUSALS];
 
   it("the refusal texts are all there: a new text raises this number on purpose", () => {
-    expect(REFUSALS.size).toBe(58);
+    expect(REFUSALS.size).toBe(60);
   });
 
   it("each section equals its block in the deck, and the deck has no other", () => {

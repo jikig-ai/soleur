@@ -715,7 +715,7 @@ CPO, 2026-12-26: approved with C1 to C10, amended by Q1 to Q12. Corrected in rev
 10. [ ] The factory rows of Phase 6 show exact domains and no credential for each case. A new stage does not compile until classified.
 11. [ ] At flag 0, prompt text, environment and `allowedDomains` equal the literals captured from the merge base in Phase 0, with web access on and off.
 12. [ ] No text names a command that `isBashCommandBlocked` denies. No text says a read works without a passing in-sandbox row. No text says GitHub cannot be read where it can. Code equals deck for every row, and every non-superseded row has a dated copywriter sign-off.
-13. [ ] The B-11 notice still says `notice_version: "b11-v1"` and carries the CLO's s.1.1, s.1.2 and s.1.4 text; the memo has the four markers and section 18; item 10's marker states the fork-network condition. A real nested audit line yields host, status and method, and nothing else.
+13. [ ] The B-11 notice says `notice_version: "b11-v3"` (#14747 merged first) and carries the CLO's s.1.1, s.1.2 and s.1.4 text; the memo has the four markers and section 18; item 10's marker states the fork-network condition. A real nested audit line yields host, status and method, and nothing else.
 14. [ ] `git diff --name-only origin/main...HEAD` lists no file from the "Must not change" list.
 15. [ ] ADR-325's amendment and the C4 edits are in the PR, and the C4 tests pass.
 16. [ ] (Process gate) #14744 is merged on main and contained in this branch, main still pins v0.56.0, and `egress-chain-measure.yml` is green on the final head with every row run. #14436 blocks flag-on instead (owner, 2026-12-26).

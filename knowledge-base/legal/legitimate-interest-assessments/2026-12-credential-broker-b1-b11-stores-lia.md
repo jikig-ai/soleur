@@ -153,3 +153,15 @@ Re-run this LIA before taking effect if any of the following occurs:
 - Any substantive revision of `credential-broker-b11-internal-notice.md` (`notice_version` bump beyond `b11-v1`);
 - First Art. 21 objection or Art. 17 erasure request touching a populated B-1/B-11 row;
 - Quarterly compliance review per `knowledge-base/legal/compliance-posture.md`.
+
+---
+
+## 8. Re-read Note, 2026-12-26 (#13872, PR #14747)
+
+Section 7 asks for this assessment to be re-run when the notice goes beyond `b11-v1`; this note is that re-run. `b11-v2` takes effect on the merge of PR #14747 and changes, apart from the version token, section 1.2 only: the approval record of a REST write (`approval_request`, PA-38) keeps the text of the request body, the web app's server process is named as holding it in memory, and the list of that record's fields is corrected. The three PA-43 stores assessed here gain no column, no purpose, no reader and no retention change, and the non-monitoring covenant is word for word the same. **Outcome: the balancing in this assessment stands, unchanged.** Read every mention of `b11-v1` above as the notice version current on 2026-12-15; the covenant and the counsel item in section 6 now refer to `b11-v2`. The balance for people named in a request body is not made here but in the DPIA memo, section 17 item 3. Ruled by CLO agent, 2026-12-26 (L6).
+
+---
+
+## 9. Re-read Note, 2026-12-27 (#11637, PR #14745)
+
+Section 7 asks for this assessment to be re-run when the notice changes again; this note is that re-run. `b11-v3` takes effect on the merge of PR #14745 and changes, apart from the version token, sections 1.1, 1.2, 1.4 and 2.7: requests sent without a credential, the file and package hosts, sessions without the injector, signed download links and the refusal for private repositories in a fork network. The three PA-43 stores assessed here gain no column, no purpose, no reader and no retention change, and the non-monitoring covenant is word for word the same. **Outcome: the balancing in this assessment stands, unchanged.** Section 8's `b11-v2` was the notice version current on 2026-12-26; the covenant and the counsel item in section 6 now refer to `b11-v3`.

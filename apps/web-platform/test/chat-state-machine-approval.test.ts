@@ -6,8 +6,10 @@
 import { describe, expect, test } from "vitest";
 import { applyStreamEvent, type ChatMessage } from "../lib/chat-state-machine";
 import type { ApprovalCardView, ApprovalDecideOutcomeWire, WSMessage } from "../lib/types";
-import type { ApprovalView } from "../server/approval/render";
+import { canonicalizeVendAction } from "../server/approval/canonical";
+import { renderApprovalView, type ApprovalView } from "../server/approval/render";
 import type { DomainLeaderId } from "../server/domain-leaders";
+import { restVend } from "./helpers/vend-rest-fixture";
 
 const APPROVAL_ID = "00000000-0000-4000-8000-000000000006";
 const CONV = "00000000-0000-4000-8000-000000000003";
@@ -70,6 +72,13 @@ describe("approval_request", () => {
     });
     expect(r.activeStreams.size).toBe(0);
     expect(r.timerAction).toEqual({ type: "clear_all" });
+  });
+
+  test("the content of a REST write is stored with the card (#13872)", () => {
+    const rest = renderApprovalView(canonicalizeVendAction("rest", "api.github.com", restVend().fields));
+    expect(rest.vend?.body?.entries).toHaveLength(1);
+    const { messages } = applyStreamEvent([], streams(), req({ toolName: rest.tool, view: rest }));
+    expect(messages[0]).toMatchObject({ type: "approval_request", view: rest });
   });
 
   test("a re-send for the same request updates the card in place and never stacks a duplicate", () => {

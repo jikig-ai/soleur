@@ -20,14 +20,14 @@ vi.mock("@/server/approval/render", async (orig) => {
   return {
     ...real,
     renderApprovalView: (...a: Parameters<typeof real.renderApprovalView>) => {
-      h.render(...a);
+      h.render(...a); // a test can make it throw
       return real.renderApprovalView(...a);
     },
   };
 });
 
-import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
-import { computeActionHash } from "@/server/approval/hash-key";
+import { actionHashText, canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
+import { computeActionHash, hmacActionText } from "@/server/approval/hash-key";
 import { enrichApprovalInboxRows } from "@/server/approval/inbox-enrich";
 import { reemitLiveApprovals } from "@/server/approval/reattach";
 import { renderApprovalView } from "@/server/approval/render";
@@ -35,8 +35,9 @@ import { readStoredApproval, type StoredApprovalRow } from "@/server/approval/vi
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import type { ApprovalRpcClient } from "@/server/approval/service";
 import type { WSMessage } from "@/lib/types";
+import { restVend } from "../helpers/vend-rest-fixture";
 import { stripComments } from "./source-scan";
-import { CONVERSATION_ID, SHA40, TOOLS, USER_ID, WORKSPACE_ID } from "./fixtures";
+import { CONVERSATION_ID, SAMPLES, SHA40, TOOLS, USER_ID, WORKSPACE_ID } from "./fixtures";
 
 type ApprovalFrame = Extract<WSMessage, { type: "approval_request" }>;
 const VEND_ROW_ID = "3c1f8a2e-5b7d-4e9a-8c6f-1d2e3f4a5b6c";
@@ -133,6 +134,25 @@ describe("reemitLiveApprovals re-sends a live vend card (PR-3a) and never costs 
     expect(h.report.mock.calls.map((c) => c[0])).toEqual(["reattachFailed"]);
   });
 
+  // #13872 (T28): the view is built from agent text; if that ever throws, one row must not cost the live cards after it.
+  it("a vend row whose render throws is one reattachFailed; the cards after it are still sent, and the report holds no body text", async () => {
+    const marker = "zq-body-marker";
+    const rest = canonicalizeVendAction("rest", "api.github.com", restVend({ bodyText: `{"body":"${marker}"}` }).fields);
+    h.render.mockImplementationOnce(() => {
+      throw new Error("the vend body cannot be shown");
+    });
+    const s = SAMPLES[TOOLS.emailSend];
+    const { sent, cards } = await reemit([
+      row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, rest),
+      row(PUSH_ROW_ID, TOOLS.emailSend, canonicalizeAction(TOOLS.emailSend, s.input, s.server)),
+    ]);
+    expect(cards.map((c) => c.approvalId)).toEqual([PUSH_ROW_ID]);
+    expect(sent).toBe(1);
+    expect(h.report.mock.calls.map((c) => c[0])).toEqual(["reattachFailed"]);
+    expect(h.report.mock.calls[0][2]).toMatchObject({ approvalId: VEND_ROW_ID, toolName: CREDENTIAL_VEND_TOOL, conversationId: CONVERSATION_ID, extra: { cause: "render" } });
+    expect(JSON.stringify(h.report.mock.calls.map((c) => [c[0], String(c[1]), c[2]]))).not.toContain(marker);
+  });
+
   it("control: a push row whose stored action is a vend action is still a reattachFailed", async () => {
     const { cards } = await reemit([{ ...row(PUSH_ROW_ID, TOOLS.pushBranch, pushAction()), canonical_action: vendAction() }]);
     expect(cards).toHaveLength(0);
@@ -198,6 +218,26 @@ describe("readStoredApproval reads a verified vend row and renders its vend view
     expect(readStoredApproval({ ...base, tool_name: TOOLS.pushBranch } as unknown as StoredApprovalRow)).toEqual({ kind: "unverifiable", cause: "tool-mismatch" });
     expect(readStoredApproval({ ...base, canonical_action: { v: 1, tool: CREDENTIAL_VEND_TOOL } } as unknown as StoredApprovalRow)).toEqual({ kind: "unverifiable", cause: "shape" });
     expect(h.render).not.toHaveBeenCalled();
+  });
+
+  // #13872 AC2: the row's own hash is recomputed over the changed action, so only the body check inside it can refuse.
+  it.each<[string, (f: Record<string, unknown>) => Record<string, unknown>]>([
+    ["another body", (f) => ({ ...f, body: '{"body":"Something else."}' })],
+    ["one more space in the body", (f) => ({ ...f, body: `${String(f.body)} ` })],
+    ["no body (a row from before #13872)", ({ body: _body, ...f }) => f],
+  ])("a REST row with %s is unverifiable, also when the outer hash is recomputed", (_name, change) => {
+    const good = canonicalizeVendAction("rest", "api.github.com", restVend().fields);
+    const ids = { toolName: CREDENTIAL_VEND_TOOL, workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID };
+    const base = row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, good) as unknown as StoredApprovalRow;
+    const resign = (fields: Record<string, unknown>): StoredApprovalRow => {
+      const text = JSON.parse(actionHashText({ ...ids, action: good })) as { action: { fields: unknown } };
+      expect(JSON.stringify(text)).toContain(String(good.fields.body_sha256));
+      text.action.fields = Object.fromEntries(Object.entries(fields).sort(([a], [b]) => (a < b ? -1 : 1)));
+      return { ...base, canonical_action: { ...good, fields }, action_sha256: hmacActionText(JSON.stringify(text)) };
+    };
+    // Control: the re-signing itself is right, so an unchanged row still reads ok.
+    expect(readStoredApproval(resign({ ...good.fields })).kind).toBe("ok");
+    expect(readStoredApproval(resign(change({ ...good.fields })))).toEqual({ kind: "unverifiable", cause: "shape" });
   });
 
   it("an unset hash key is key-unavailable, not a shape fault (CTO F62)", () => {

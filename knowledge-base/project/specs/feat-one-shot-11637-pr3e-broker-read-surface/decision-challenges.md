@@ -49,7 +49,7 @@ The full rulings are in `rulings/cto-plan-ruling.md` (E1 to E17, M1 to M4), `rul
 | N11 workflow triggers | technical | Ruled by CTO agent, 2026-12-26: add none - no session row imports the four files. |
 | M1 WebSocket upgrade | technical | Ruled by CTO agent, 2026-12-26: refuse any upgrade request as `framing` - after one judged GET, later bytes were not judged. Not in the brief; a condition for a safe forward. |
 | L1 to L14 | technical | Ruled by CLO agent, 2026-12-26: all points permitted for the dark merge and State B, on the listed conditions - no operator legal decision is needed for the merge. |
-| L9 B-11 notice version | technical | Ruled by CLO agent, 2026-12-26: correct in place, keep `b11-v1` - nobody has received it. |
+| L9 B-11 notice version | technical | Ruled by CLO agent, 2026-12-26: `b11-v3` and memo section 18, once #14747 is on main - a merged version is not edited. Until then: correct `b11-v1` in place. |
 | K3 web access turned off mid-session | technical | Ruled by CLO agent, 2026-12-26: accepted for State B as residual R9 and stated in the notice and memo - flag-off sessions behave the same. |
 | P1 plan sign-off | taste | Ruled by CPO agent, 2026-12-26: approve with C1 to C10, amended by Q1 to Q8. |
 | Q1 to Q8 agent texts | taste | Ruled by CPO agent, 2026-12-26: the final text table replaces P2; no text names `curl` or npm - the hosted Bash gate denies `curl`. |

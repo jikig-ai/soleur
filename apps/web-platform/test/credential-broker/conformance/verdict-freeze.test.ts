@@ -1,7 +1,10 @@
 // #11637 (#13871; CLO L1, L13; PR-3e Guard 3): no conformance row's verdict moves unless `PR3E_CHANGES` lists its old and its new
-// verdict. Two frozen tables hold every row main had: 87db69acd1 (the PR-3b1 merge) and ce197d96cf (the rows added since).
+// verdict. The frozen tables hold every row main had: 87db69acd1 (the PR-3b1 merge), ce197d96cf (the rows added since) and the
+// three rows of PR #14747.
 // `run.test.ts` holds both harnesses to `cases.ts`; this file holds `cases.ts` to the frozen tables. The CLO reads the map row
 // by row in the PR-3e attestation: each entry is a read that was refused and now goes on, without the token but for `TO_INJECT`.
+// #13872 (CLO L10, 2026-12-26) changed two inputs, never a verdict: row 19 is now a valid REST body at the card's 64 KiB cap (the
+// old 3 MiB body is the refused row 50a), and row 7b is an incomplete body on an address that is no REST write.
 import { describe, expect, it } from "vitest";
 
 import { CASES, type ConformanceRow } from "./cases";
@@ -14,9 +17,25 @@ interface Change {
   readonly to: readonly FrozenVerdict[];
 }
 
-const FROZEN: Frozen = Object.freeze({ ...VERDICTS_87DB69ACD1, ...VERDICTS_CE197D96CF });
-
 const refused = (reason: string, subreason: string | null): readonly FrozenVerdict[] => [["deny", reason, subreason, null, null, false, false, 0, 0]];
+
+/** The rows PR #14747 (#13872) added: a REST body the Owner's card can't show whole is refused. */
+const VERDICTS_PR14747: Frozen = Object.freeze({
+  "50a": refused("body-too-large", "body-over-card-cap"),
+  "50b": refused("body-too-large", "body-over-card-cap"),
+  "50c": refused("invalid-action", "body-not-showable"),
+});
+
+const FROZEN: Frozen = Object.freeze({ ...VERDICTS_87DB69ACD1, ...VERDICTS_CE197D96CF, ...VERDICTS_PR14747 });
+
+/**
+ * Row 7a (#13872, CLO L10), a REST body over the transport cap: still `body-too-large`, now naming the card's own cap. Rows 7b,
+ * 19b and 20 keep no subreason.
+ */
+const PR14747_CHANGES: Readonly<Record<string, Change>> = Object.freeze({
+  "7a": { from: refused("body-too-large", null), to: refused("body-too-large", "body-over-card-cap") },
+});
+
 /** Sent upstream with no credential, no approval read or written. */
 const FORWARDED: readonly FrozenVerdict[] = [["forward", null, null, null, null, false, true, 0, 0]];
 
@@ -43,6 +62,8 @@ const PR3E_CHANGES: Readonly<Record<string, Change>> = Object.freeze({
   "49k": { from: refused("unclassified", null), to: FORWARDED },
 });
 
+const CHANGES: Readonly<Record<string, Change>> = Object.freeze({ ...PR14747_CHANGES, ...PR3E_CHANGES });
+
 /** The rows PR-3e adds: they have no earlier verdict. */
 const NEW_ROWS: readonly string[] = [
   ...["40f", "40g", "40h"],
@@ -67,7 +88,7 @@ const tuple = (o: ConformanceRow["expected"][number]): FrozenVerdict => [
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 /** Every way `rows` leaves the frozen tables: a row missing or in no list, a changed observation, an allowance that is wrong or unused. */
-function drift(rows: readonly ConformanceRow[], changes: Readonly<Record<string, Change>> = PR3E_CHANGES): string[] {
+function drift(rows: readonly ConformanceRow[], changes: Readonly<Record<string, Change>> = CHANGES): string[] {
   const byId = new Map(rows.map((r) => [r.id, r]));
   const out: string[] = [];
   for (const [id, frozen] of Object.entries(FROZEN)) {
@@ -95,10 +116,10 @@ function drift(rows: readonly ConformanceRow[], changes: Readonly<Record<string,
 }
 
 describe("every changed conformance verdict is listed (CLO L1, L13; PR-3e Guard 3)", () => {
-  it("the frozen tables are the 178 rows of 87db69acd1 and the 17 added since, and share none", () => {
+  it("the frozen tables are the 178 rows of 87db69acd1, the 17 added since and the 3 of PR #14747, and share none", () => {
     expect(Object.keys(VERDICTS_87DB69ACD1)).toHaveLength(178);
     expect(Object.keys(VERDICTS_CE197D96CF)).toEqual(["12h", "12i", "12j", "12k", "29b", "49a", "49b", "49c", "49d", "49e", "49f", "49g", "49h", "49i", "49j", "49k", "49l"]);
-    expect(Object.keys(FROZEN)).toHaveLength(195);
+    expect(Object.keys(FROZEN)).toHaveLength(198);
   });
 
   it("every frozen row is in cases.ts with its frozen verdict or its listed new one, and every other row is listed as new", () => {
@@ -121,6 +142,8 @@ describe("every changed conformance verdict is listed (CLO L1, L13; PR-3e Guard 
       ["a changed reason", "37c", { reason: "not-allowlisted" }],
       ["an unlisted row turned into a forward", "49d", { outcome: "forward", reason: null, subreason: null, upstreamCalled: true }],
       ["the override header row turned into a forward", "49i", { outcome: "forward", reason: null, subreason: null, upstreamCalled: true }],
+      ["the card-cap subreason on a row that keeps none", "7b", { subreason: "body-over-card-cap" }],
+      ["another subreason on the card-cap row", "7a", { subreason: "body-not-showable" }],
       ["a listed row with another new verdict", "10a", { outcome: "inject" }],
       ["a listed row with its old verdict", "10e", { outcome: "deny", reason: "not-allowlisted", subreason: "outside-allowlist", upstreamCalled: false }],
     ])("%s (row %s)", (_n, id, over) => {
@@ -138,8 +161,8 @@ describe("every changed conformance verdict is listed (CLO L1, L13; PR-3e Guard 
     });
 
     it("an allowance whose verdict did not change, and one with a false old verdict", () => {
-      expect(drift(CASES, { ...PR3E_CHANGES, "49d": { from: FROZEN["49d"], to: FROZEN["49d"] } })).toEqual(["49d: listed, but its verdict did not change"]);
-      expect(drift(CASES, { ...PR3E_CHANGES, "10a": { from: refused("unclassified", null), to: FORWARDED } })).toEqual(["10a: the listed old verdict is not the frozen one"]);
+      expect(drift(CASES, { ...CHANGES, "49d": { from: FROZEN["49d"], to: FROZEN["49d"] } })).toEqual(["49d: listed, but its verdict did not change"]);
+      expect(drift(CASES, { ...CHANGES, "10a": { from: refused("unclassified", null), to: FORWARDED } })).toEqual(["10a: the listed old verdict is not the frozen one"]);
     });
   });
 });
