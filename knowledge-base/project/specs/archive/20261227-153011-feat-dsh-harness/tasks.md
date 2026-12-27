@@ -1,6 +1,6 @@
 # Tasks: Local DSH Plugin Adapter (Compatible with DeepSeek Harness)
 
-> Derived from finalized plan [2026-12-27-feat-dsh-plugin-adapter-plan.md](../../plans/2026-12-27-feat-dsh-plugin-adapter-plan.md) (`Ref #14820`, Draft PR `#14816`, `lane: cross-domain`, `brand_survival_threshold: single-user incident`).
+> Derived from finalized plan [2026-12-27-feat-dsh-plugin-adapter-plan.md](../../../plans/2026-12-27-feat-dsh-plugin-adapter-plan.md) (`Ref #14820`, Draft PR `#14816`, `lane: cross-domain`, `brand_survival_threshold: single-user incident`).
 >
 > Recommended execution split: **PR 1** (Phases 0–1: live measurements + core harness + honest `absent-with-reason` dispositions + ADR-357 `adopting` + C4) → **PR 2** (Phase 2: thin Node.js ESM Cordis host seam + fail-closed plugin + 70 presets + local `packages/dsh-plugin/` bundle + `dsh-check.ts` + developer docs + `ADR-357` `accepted` + live canary).
 

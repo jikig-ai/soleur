@@ -8,7 +8,7 @@
 
 ## Skills
 
-Soleur mounts its canonical `plugins/soleur/skills/` directory directly via `ctx.skills.registerProvider` in `plugins/soleur/dsh/cordis-host.ts` (`provider: "soleur-skills"`, zero duplicated skill files, strict `skills/<name>/SKILL.md` path containment; measured 114 Soleur skills discovered cleanly in `knowledge-base/project/specs/feat-dsh-harness/measurements.md` Anchor 10).
+Soleur mounts its canonical `plugins/soleur/skills/` directory directly via `ctx.skills.registerProvider` in `plugins/soleur/dsh/cordis-host.ts` (`provider: "soleur-skills"`, zero duplicated skill files, strict `skills/<name>/SKILL.md` path containment; measured 114 Soleur skills discovered cleanly in `knowledge-base/project/specs/archive/20261227-153011-feat-dsh-harness/measurements.md` Anchor 10).
 
 - **Model tool invocation:** Use the built-in **`skill`** tool with the bare kebab-case name (`plan`, `one-shot`, `brainstorm`, `work`, `review`, `ship`). Canonical Soleur prose writes `soleur:<name>`; strip the `soleur:` prefix when calling the `skill` tool.
 - **Human entry commands:** Use `/go`, `/sync`, `/help`, and `/soleur-plan`.

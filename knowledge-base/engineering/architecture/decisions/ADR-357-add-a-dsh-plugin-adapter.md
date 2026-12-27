@@ -34,7 +34,7 @@ Per operator override of the `#13980` off-ICP multi-harness soft freeze, this ad
 
 ## Empirical Precondition (Slice 0 — AP-021)
 
-Before binding any runtime hook, wire name, or env marker, Slice 0 measured all 10 runtime anchors live against `@deepseek-ai/dsh@0.3.0-rc.5` in an isolated temporary `DSH_HOME` (`knowledge-base/project/specs/feat-dsh-harness/measurements.md`). Key empirical findings that shaped this architecture:
+Before binding any runtime hook, wire name, or env marker, Slice 0 measured all 10 runtime anchors live against `@deepseek-ai/dsh@0.3.0-rc.5` in an isolated temporary `DSH_HOME` (`knowledge-base/project/specs/archive/20261227-153011-feat-dsh-harness/measurements.md`). Key empirical findings that shaped this architecture:
 
 1. **Cordis v4 `.ts`/`.mjs` loading (Anchor 1 & 2):** `dsh --patch` loads raw `.ts` directly under Node v26 (`erasableSyntaxOnly`) and `.mjs` directly with `import.meta.dirname` intact; Cordis v4 `inject` uses `{ <service>: { required: boolean } }`. `dsh plugin` requires `pnpm` on `PATH`, while `dsh --patch` has zero `pnpm` dependency.
 2. **Non-ambient `DSH_*` shell env (Anchor 3):** DSH strips ambient `DSH_*` and injects trusted built-ins (`DSH_SESSION_ID`, `DSH_SHELL=1`, `DSH_HOME`, `DSH_PROFILE`, `DSH_PROFILE_DIR`, `DSH_INSTALL_DIR`, `DSH_NODE_EXECUTABLE`). `ctx.shellEnv.register` strictly rejects non-`DSH_` variable names; plugin markers must use `DSH_SOLEUR_RUNTIME` and `DSH_SOLEUR_PLUGIN_ROOT`.
