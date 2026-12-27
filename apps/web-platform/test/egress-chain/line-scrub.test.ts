@@ -54,6 +54,63 @@ describe("scrubChildLine", () => {
     expect(out).toEqual({ host: "api.github.com" });
   });
 
+  // #11637 PR-3e (CTO N10; CLO K8): the injector nests a request's fields in an `audit` object. This is the shape its audit
+  // writer emits (key set and order), with a marker in every field that must not survive.
+  const nested = (audit: unknown, top: Record<string, unknown> = {}) =>
+    JSON.stringify({ time: "2026-12-26T10:00:00.000000000Z", level: "INFO", msg: "request", audit, ...top });
+  const real = (o: Record<string, unknown> = {}) => ({
+    host: "api.github.com",
+    method: "GET",
+    path: `/repos/acme/${MARK}-path`,
+    remote_addr: `127.0.0.1:${MARK}`,
+    sni: `${MARK}-sni`,
+    mode: `${MARK}-mode`,
+    action: `${MARK}-action`,
+    status_code: 200,
+    duration_ms: 12.5,
+    ...o,
+  });
+  const traces = {
+    tunnel: { target: `${MARK}-target:443` },
+    rejected_by: `${MARK}-rejected`,
+    error: `${MARK}-error`,
+    request_transforms: [{ name: "grpc", action: "reject", duration_ms: 1, annotations: { soleur_reason: `${MARK}-annotation` } }],
+    body_capture: { request_body: `${MARK}-body` },
+  };
+
+  it.each([
+    ["allowed", nested(real()), { level: "info", host: "api.github.com", status: 200, method: "GET" }],
+    ["answered 401", nested(real({ host: "github.com", status_code: 401 })), { level: "info", host: "github.com", status: 401, method: "GET" }],
+    ["refused, with every other group", nested(real({ method: "POST", status_code: 403 }), { level: "WARN", ...traces }), { level: "warn", host: "api.github.com", status: 403, method: "POST" }],
+    ["errored (no status)", nested(real({ status_code: 0 }), { level: "ERROR", ...traces }), { level: "error", host: "api.github.com", method: "GET" }],
+    ["to a host that is not an inject host", nested(real({ host: `${MARK}.example.test` })), { level: "info", host: "other", status: 200, method: "GET" }],
+    ["to a host with a port", nested(real({ host: "api.github.com:443" })), { level: "info", host: "other", status: 200, method: "GET" }],
+  ])("a real nested line, %s: exactly host, status and method from `audit`, nothing else", (_n, line, want) => {
+    const out = scrubChildLine(line, HOSTS);
+    expect(out).toEqual(want);
+    expect(JSON.stringify(out)).not.toContain(MARK);
+  });
+
+  it.each([
+    ["an array", [real()]],
+    ["a string", JSON.stringify(real())],
+    ["null", null],
+    ["a number", 7],
+  ])("an `audit` that is %s is ignored", (_n, value) => {
+    expect(scrubChildLine(nested(value), HOSTS)).toEqual({ level: "info" });
+  });
+
+  it("only the injector's own three names are read from `audit`: no alias, no level", () => {
+    const out = scrubChildLine(nested({ level: "fatal", sni: "github.com", server_name: "github.com", request_host: "github.com", status: 200, response_status: 200, request_method: "GET" }), HOSTS);
+    expect(out).toEqual({ level: "info" });
+  });
+
+  it("a top-level key wins over `audit`, also when its value is unusable; each field is decided on its own", () => {
+    expect(scrubChildLine(nested(real(), { host: "github.com", status: 404, method: "HEAD" }), HOSTS)).toEqual({ level: "info", host: "github.com", status: 404, method: "HEAD" });
+    expect(scrubChildLine(nested(real(), { host: 7, status: MARK, method: MARK }), HOSTS)).toEqual({ level: "info" });
+    expect(scrubChildLine(nested(real(), { host: "github.com" }), HOSTS)).toEqual({ level: "info", host: "github.com", status: 200, method: "GET" });
+  });
+
   it("an oversized line is dropped", () => {
     expect(scrubChildLine(audit({ pad: "x".repeat(MAX_LINE_CHARS) }), HOSTS)).toBeNull();
   });

@@ -15,6 +15,7 @@ import {
   normalizeHost,
   parseRequestTarget,
   READ_RULES,
+  repositoryCaseTarget,
   resolveRepository,
   REST_WRITE_RULES,
   UPLOADS_HOST,
@@ -183,6 +184,30 @@ describe("resolveRepository (L-j)", () => {
   });
 });
 
+describe("repositoryCaseTarget (PR-3e, CTO E6; Guard 2 row 8)", () => {
+  it.each([
+    [API_HOST, "/repos/Acme/WIDGETS/contents/README.md?ref=Main", "/repos/acme/widgets/contents/README.md?ref=Main"],
+    [API_HOST, "/repos/Acme/WIDGETS", "/repos/acme/widgets"],
+    [API_HOST, "/repos/Acme/Widgets/", "/repos/acme/widgets/"],
+    [API_HOST, "/repos/Acme/Widgets/contents/A%20B.md?", "/repos/acme/widgets/contents/A%20B.md?"],
+    [GITHUB_HOST, "/Acme/Widgets.GIT/info/refs?service=git-upload-pack", "/acme/widgets.git/info/refs?service=git-upload-pack"],
+    [ARCHIVE_HOST, "/Acme/Widgets/tar.gz/refs/heads/Feature-X", "/acme/widgets/tar.gz/refs/heads/Feature-X"],
+  ] as const)("%s %s: only the owner and repo segments change", (host, sent, want) => {
+    expect(repositoryCaseTarget(host, sent)).toBe(want);
+    expect(repositoryCaseTarget(host, want)).toBe(want);
+  });
+
+  it.each([
+    [API_HOST, "/repositories/4242/issues?page=2&Q=A"],
+    [API_HOST, "/search/Issues?q=A"],
+    [API_HOST, "/Repos/Acme/Widgets"],
+    [API_HOST, "/repos/Ac%6De/Widgets"],
+    [API_HOST, "not-a-target/Acme"],
+  ] as const)("%s %s names no repository in its bytes: returned as sent", (host, sent) => {
+    expect(repositoryCaseTarget(host, sent)).toBe(sent);
+  });
+});
+
 describe("REST write rules (AC-B17)", () => {
   it("equal VEND_REST_ENDPOINTS exactly, on the API host", () => {
     expect(REST_WRITE_RULES.map((r) => ({ method: r.method, path: r.path }))).toEqual(VEND_REST_ENDPOINTS.map((e) => ({ method: e.method, path: e.path })));
@@ -222,6 +247,7 @@ describe("read rules", () => {
       ["archive-read", ARCHIVE_HOST, ["GET", "HEAD"]],
       ["upload-pack-advert", GITHUB_HOST, ["GET"]],
       ["upload-pack", GITHUB_HOST, ["POST"]],
+      ["lfs-batch", GITHUB_HOST, ["POST"]],
     ]);
     expect(READ_RULES.some((r) => r.host === UPLOADS_HOST)).toBe(false);
   });
@@ -295,6 +321,32 @@ describe("matchPolicy", () => {
     expect(route(API_HOST, "GET", "/user")).toEqual({ route: "unresolved" });
     expect(route(UPLOADS_HOST, "POST", "/upload")).toEqual({ route: "unresolved" });
     expect(route(GITHUB_HOST, "GET", "/")).toEqual({ route: "unresolved" });
+  });
+
+  // PR-3e (CTO E8): GitHub's Link header names page 2 of a list by the repository's id.
+  it.each([
+    ["GET", "/repositories/4242/issues?page=2", "4242", false],
+    ["HEAD", "/repositories/4242", "4242", false],
+    ["PATCH", "/repositories/4242", "4242", false],
+    ["GET", "/repositories/9007199254740991/", "9007199254740991", false],
+    ["GET", "/repositories/4242/compare/main...evil:main", "4242", true],
+    ["GET", "/repositories/4242/Compare/evil%3amain...main", "4242", true],
+    ["GET", "/repositories/4242/contents/a:b", "4242", false],
+  ] as const)("%s %s is repository-id %s, cross-repository %s", (method, raw, id, crossRepository) => {
+    expect(route(API_HOST, method, raw)).toEqual({ route: "repository-id", id, crossRepository });
+  });
+
+  it.each(["/repositories", "/repositories/", "/repositories/0", "/repositories/04242", "/repositories/4242x", "/repositories/%34242", "/repositories/-1", `/repositories/1${"0".repeat(16)}`, "/Repositories/4242", "/x/repositories/4242"])(
+    "GET %s is unresolved: not the id route",
+    (raw) => {
+      expect(route(API_HOST, "GET", raw)).toEqual({ route: "unresolved" });
+    },
+  );
+
+  it("the id route is the API host's alone", () => {
+    expect(route(UPLOADS_HOST, "GET", "/repositories/4242/releases")).toEqual({ route: "unresolved" });
+    expect(route(GITHUB_HOST, "GET", "/repositories/4242")).toEqual({ route: "unmatched", repository: "repositories/4242" });
+    expect(route(ARCHIVE_HOST, "GET", "/repositories/4242/zip/main")).toEqual({ route: "archive-read", repository: "repositories/4242" });
   });
 });
 

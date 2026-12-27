@@ -244,7 +244,7 @@ describe("resolveUntrustedContentFlags", () => {
 
 const bashEntries = (opts: unknown) => postToolUse(opts).filter((e) => e.matcher === "Bash");
 const matchers = (opts: unknown) => postToolUse(opts).map((e) => e.matcher);
-const notice = createEgressChainNoticeHook({ conversationId: "00000000-0000-4000-8000-0000000000c1", generation: 1 });
+const notice = createEgressChainNoticeHook({ conversationId: "00000000-0000-4000-8000-0000000000c1", generation: 1, publicReads: false });
 const ghInput = {
   hook_event_name: "PostToolUse",
   tool_name: "Bash",
