@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { openInKb } from "@/server/kb-open";
 import { isPathInWorkspace } from "@/server/sandbox";
 import { KB_BINARY_RESPONSE_CSP } from "@/lib/kb-csp";
 import {
@@ -103,10 +104,7 @@ export async function validateBinaryFile(
   }
   let handle: fs.promises.FileHandle;
   try {
-    handle = await fs.promises.open(
-      fullPath,
-      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW,
-    );
+    handle = await openInKb(kbRoot, relativePath);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ELOOP" || code === "EMLINK") {
