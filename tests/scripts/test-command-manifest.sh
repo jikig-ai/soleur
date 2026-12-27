@@ -42,7 +42,7 @@ _cm_floor() {
   local rc="${_cm_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=163
+  MIN_CASES=184
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-command-manifest: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -1207,13 +1207,189 @@ d_r_r=$(python3 -I "$CM_PY" digest "$TMPD/m_r_reuse.json" 2>/dev/null || echo "$
 assert_cm_reject "MP-3k: Phase R f_unassigned_bundle_sha256 == evidence_bundle.bundle_sha256 rejected (SEC-06)" "semantic_allowlist" \
   grade "$TMPD/m_r_reuse.json" --expected-sha256 "$d_r_r" --phase R --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
 
-# Unregistered phases remain explicitly fail-closed
-for unreg_phase in APEX_UPDATE DEPLOY_FAILBACK FINAL_RELEASE UNPAUSE LISTENER_HANDOFF; do
-  jq --arg p "$unreg_phase" '.phase = $p' "$TMPD/manifest_deploy.json" > "$TMPD/m_unreg_${unreg_phase}.json"
-  d_unreg=$(python3 -I "$CM_PY" digest "$TMPD/m_unreg_${unreg_phase}.json" 2>/dev/null || echo "$PLAN_SHA")
-  assert_cm_reject "MP-4a[$unreg_phase]: unregistered phase fails closed" "no semantic allowlist registered for phase" \
-    grade "$TMPD/m_unreg_${unreg_phase}.json" --expected-sha256 "$d_unreg" --phase "$unreg_phase" --now "$NOW_FRESH"
-done
+# Post-R replacement-lifecycle phases: APEX_UPDATE, DEPLOY_FAILBACK, FINAL_RELEASE, UNPAUSE (Ref #14081, PR-2)
+LB_EXIT_SHA="1818181818181818181818181818181818181818181818181818181818181818"
+RST_RB_SHA="1919191919191919191919191919191919191919191919191919191919191919"
+DF_RB_SHA="2020202020202020202020202020202020202020202020202020202020202020"
+B5_SHA="2121212121212121212121212121212121212121212121212121212121212121"
+
+# APEX_UPDATE
+jq --arg w1 "$W1_KEY" --arg att "$ATT_SHA" --arg lbe "$LB_EXIT_SHA" --arg img "$IMG_DIGEST" --arg rend "$BUNDLE_SHA" \
+  '.phase = "APEX_UPDATE"
+   | .command_index = 15
+   | .command.kind = "terraform_saved_plan_apply"
+   | .command.workflow = ".github/workflows/web1-host-replace.yml"
+   | .command.targets = ["cloudflare_record.app"]
+   | .command.inputs = {route: "apex_primary", proxied: true, record_type: "A", target_host: $w1, target_ipv4: "198.51.100.10", lb_exit_bundle_sha256: $lbe}
+   | .identity.identity_phase = "post_create"
+   | .identity.old_server_id = "200000001"
+   | .identity.new_server_id = "200000002"
+   | .identity.rendered_template_sha256 = $rend
+   | .identity.app_image_digest = $img
+   | .identity.hetzner_image_id = "300000001"
+   | .prior_attestation_sha256 = $att' \
+  "$TMPD/manifest_deploy.json" > "$TMPD/manifest_apex.json"
+jq '{prior_attestation_sha256, prior_run_id, parent_run_id, evidence_bundle, identity, command, command_index, phase, schema_version}' \
+  "$TMPD/manifest_apex.json" > "$TMPD/manifest_apex_perm.json"
+d_apex=$(python3 -I "$CM_PY" digest "$TMPD/manifest_apex.json" 2>/dev/null || true)
+d_apex_perm=$(python3 -I "$CM_PY" digest "$TMPD/manifest_apex_perm.json" 2>/dev/null || true)
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_apex.json" --expected-sha256 "$d_apex" --phase APEX_UPDATE --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=APEX_UPDATE"* && "$d_apex" == "$d_apex_perm" ]]; then
+  pass "MP-3l: APEX_UPDATE passes with permutation-invariant digest"
+else
+  fail "MP-3l: rc=$rc out='$out' d='$d_apex' dp='$d_apex_perm'"
+fi
+
+jq '.command.inputs.target_ipv4 = "10.0.1.10"' "$TMPD/manifest_apex.json" > "$TMPD/m_apex_priv.json"
+d_ap=$(python3 -I "$CM_PY" digest "$TMPD/m_apex_priv.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3m: APEX_UPDATE private RFC1918 target_ipv4 rejected" "semantic_allowlist" \
+  grade "$TMPD/m_apex_priv.json" --expected-sha256 "$d_ap" --phase APEX_UPDATE --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
+
+jq '.command.inputs.proxied = false' "$TMPD/manifest_apex.json" > "$TMPD/m_apex_unprox.json"
+d_aup=$(python3 -I "$CM_PY" digest "$TMPD/m_apex_unprox.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3n: APEX_UPDATE proxied=false rejected" "semantic_allowlist" \
+  grade "$TMPD/m_apex_unprox.json" --expected-sha256 "$d_aup" --phase APEX_UPDATE --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
+
+jq '.command.inputs.target_host = "web-2"' "$TMPD/manifest_apex.json" > "$TMPD/m_apex_w2.json"
+d_aw2=$(python3 -I "$CM_PY" digest "$TMPD/m_apex_w2.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3o: APEX_UPDATE target_host=web-2 rejected" "semantic_allowlist" \
+  grade "$TMPD/m_apex_w2.json" --expected-sha256 "$d_aw2" --phase APEX_UPDATE --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
+
+jq '.command.inputs.lb_exit_bundle_sha256 = .evidence_bundle.bundle_sha256' "$TMPD/manifest_apex.json" > "$TMPD/m_apex_reuse.json"
+d_ar=$(python3 -I "$CM_PY" digest "$TMPD/m_apex_reuse.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3p: APEX_UPDATE lb_exit_bundle_sha256 == evidence_bundle.bundle_sha256 rejected" "semantic_allowlist" \
+  grade "$TMPD/m_apex_reuse.json" --expected-sha256 "$d_ar" --phase APEX_UPDATE --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
+
+jq '.identity.identity_phase = "existing" | .identity.new_server_id = null | .prior_attestation_sha256 = null' "$TMPD/manifest_apex.json" > "$TMPD/m_apex_ex.json"
+d_aex=$(python3 -I "$CM_PY" digest "$TMPD/m_apex_ex.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3q: APEX_UPDATE existing identity_phase rejected" "semantic_allowlist" \
+  grade "$TMPD/m_apex_ex.json" --expected-sha256 "$d_aex" --phase APEX_UPDATE --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
+
+# APEX_UPDATE attestation primary_ip cross-binding (positive + negative)
+APEX_PINS=$(jq -c '.identity.provider_pins' "$TMPD/manifest_apex.json")
+jq --arg ip "198.51.100.10" --arg rend "$BUNDLE_SHA" --arg img "$IMG_DIGEST" --argjson pins "$APEX_PINS" \
+  '.primary_ip.address = $ip | .new_server_id = "200000002" | .new_hetzner_image_id = "300000001" | .rendered_template_sha256 = $rend | .app_image_digest = $img | .provider_pins = $pins' \
+  "$TMPD/attestation.json" > "$TMPD/att_apex_ok.json"
+ATT_APEX_OK_SHA=$(python3 -I "$CM_PY" canonicalize "$TMPD/att_apex_ok.json" | sha256sum | awk '{print $1}')
+jq --arg att "$ATT_APEX_OK_SHA" '.prior_attestation_sha256 = $att' "$TMPD/manifest_apex.json" > "$TMPD/m_apex_attok.json"
+d_aao=$(python3 -I "$CM_PY" digest "$TMPD/m_apex_attok.json" 2>/dev/null || true)
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/m_apex_attok.json" --expected-sha256 "$d_aao" --phase APEX_UPDATE --expected-kind terraform_saved_plan_apply --attestation-file "$TMPD/att_apex_ok.json" --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=APEX_UPDATE"* ]]; then pass "MP-3r0: APEX_UPDATE passes with matching --attestation-file primary_ip"; else fail "MP-3r0: rc=$rc out='$out'"; fi
+
+jq --arg ip "203.0.113.99" '.primary_ip.address = $ip' "$TMPD/att_apex_ok.json" > "$TMPD/att_apex_badip.json"
+ATT_BADIP_SHA=$(python3 -I "$CM_PY" canonicalize "$TMPD/att_apex_badip.json" | sha256sum | awk '{print $1}')
+jq --arg att "$ATT_BADIP_SHA" '.prior_attestation_sha256 = $att' "$TMPD/manifest_apex.json" > "$TMPD/m_apex_attbad.json"
+d_aab=$(python3 -I "$CM_PY" digest "$TMPD/m_apex_attbad.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3r: APEX_UPDATE attestation primary_ip mismatch rejected" "attestation_identity_mismatch" \
+  grade "$TMPD/m_apex_attbad.json" --expected-sha256 "$d_aab" --phase APEX_UPDATE --expected-kind terraform_saved_plan_apply --attestation-file "$TMPD/att_apex_badip.json" --now "$NOW_FRESH"
+
+# DEPLOY_FAILBACK
+jq --arg rrb "$RST_RB_SHA" \
+  '.phase = "DEPLOY_FAILBACK"
+   | .command_index = 17
+   | .command.targets = ["cloudflare_zero_trust_tunnel_cloudflared_config.web"]
+   | .command.inputs = {route: "deploy_failback", target_service: "https://10.0.1.10:9443", ca_pool: "/etc/soleur/webhook-tls-ca.pem", no_tls_verify: false, allow_ssh_failback: false, restore_readback_bundle_sha256: $rrb}' \
+  "$TMPD/manifest_apex.json" > "$TMPD/manifest_df.json"
+d_df=$(python3 -I "$CM_PY" digest "$TMPD/manifest_df.json" 2>/dev/null || true)
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_df.json" --expected-sha256 "$d_df" --phase DEPLOY_FAILBACK --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=DEPLOY_FAILBACK"* ]]; then pass "MP-3s: DEPLOY_FAILBACK passes with 10.0.1.10:9443 and allow_ssh_failback=false"; else fail "MP-3s: rc=$rc out='$out'"; fi
+
+jq '.command.inputs.allow_ssh_failback = true' "$TMPD/manifest_df.json" > "$TMPD/m_df_ssh.json"
+d_dfs=$(python3 -I "$CM_PY" digest "$TMPD/m_df_ssh.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3t: DEPLOY_FAILBACK allow_ssh_failback=true rejected" "semantic_allowlist" \
+  grade "$TMPD/m_df_ssh.json" --expected-sha256 "$d_dfs" --phase DEPLOY_FAILBACK --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
+
+jq '.command.inputs.target_service = "https://10.0.1.11:9443"' "$TMPD/manifest_df.json" > "$TMPD/m_df_w2.json"
+d_dfw=$(python3 -I "$CM_PY" digest "$TMPD/m_df_w2.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3u: DEPLOY_FAILBACK wrong target_service (10.0.1.11) rejected" "semantic_allowlist" \
+  grade "$TMPD/m_df_w2.json" --expected-sha256 "$d_dfw" --phase DEPLOY_FAILBACK --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
+
+jq '.command.inputs.no_tls_verify = true' "$TMPD/manifest_df.json" > "$TMPD/m_df_tls.json"
+d_dft=$(python3 -I "$CM_PY" digest "$TMPD/m_df_tls.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3v: DEPLOY_FAILBACK no_tls_verify=true rejected" "semantic_allowlist" \
+  grade "$TMPD/m_df_tls.json" --expected-sha256 "$d_dft" --phase DEPLOY_FAILBACK --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
+
+jq '.command.inputs.restore_readback_bundle_sha256 = .evidence_bundle.bundle_sha256' "$TMPD/manifest_df.json" > "$TMPD/m_df_reuse.json"
+d_dfr=$(python3 -I "$CM_PY" digest "$TMPD/m_df_reuse.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3w: DEPLOY_FAILBACK restore_readback_bundle_sha256 reuse rejected" "semantic_allowlist" \
+  grade "$TMPD/m_df_reuse.json" --expected-sha256 "$d_dfr" --phase DEPLOY_FAILBACK --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
+
+# FINAL_RELEASE
+jq --arg w1 "$W1_KEY" --arg csha "$COMMIT_SHA" --arg dfrb "$DF_RB_SHA" \
+  '.phase = "FINAL_RELEASE"
+   | .command_index = 18
+   | .command.inputs = {stage: "final_release_gate", expected_host: $w1, release_sha: $csha, allow_web2_exception: false, deploy_failback_readback_sha256: $dfrb}' \
+  "$TMPD/manifest_id_att.json" > "$TMPD/manifest_fr.json"
+d_fr=$(python3 -I "$CM_PY" digest "$TMPD/manifest_fr.json" 2>/dev/null || true)
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_fr.json" --expected-sha256 "$d_fr" --phase FINAL_RELEASE --expected-kind readback_verify --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=FINAL_RELEASE"* ]]; then pass "MP-3x: FINAL_RELEASE readback_verify passes"; else fail "MP-3x: rc=$rc out='$out'"; fi
+
+jq '.command.inputs.allow_web2_exception = true' "$TMPD/manifest_fr.json" > "$TMPD/m_fr_w2.json"
+d_frw=$(python3 -I "$CM_PY" digest "$TMPD/m_fr_w2.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3y: FINAL_RELEASE allow_web2_exception=true rejected" "semantic_allowlist" \
+  grade "$TMPD/m_fr_w2.json" --expected-sha256 "$d_frw" --phase FINAL_RELEASE --expected-kind readback_verify --now "$NOW_FRESH"
+
+jq '.command.inputs.release_sha = "2222222222222222222222222222222222222222"' "$TMPD/manifest_fr.json" > "$TMPD/m_fr_sha.json"
+d_frs=$(python3 -I "$CM_PY" digest "$TMPD/m_fr_sha.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3z: FINAL_RELEASE release_sha != commit_sha rejected" "semantic_allowlist" \
+  grade "$TMPD/m_fr_sha.json" --expected-sha256 "$d_frs" --phase FINAL_RELEASE --expected-kind readback_verify --now "$NOW_FRESH"
+
+jq '.command.inputs.deploy_failback_readback_sha256 = .evidence_bundle.bundle_sha256' "$TMPD/manifest_fr.json" > "$TMPD/m_fr_reuse.json"
+d_frr=$(python3 -I "$CM_PY" digest "$TMPD/m_fr_reuse.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3aa: FINAL_RELEASE deploy_failback_readback_sha256 reuse rejected" "semantic_allowlist" \
+  grade "$TMPD/m_fr_reuse.json" --expected-sha256 "$d_frr" --phase FINAL_RELEASE --expected-kind readback_verify --now "$NOW_FRESH"
+
+jq '.command.secret_refs = ["DOPPLER_TOKEN"]' "$TMPD/manifest_fr.json" > "$TMPD/m_fr_sec.json"
+d_frsec=$(python3 -I "$CM_PY" digest "$TMPD/m_fr_sec.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3ab: FINAL_RELEASE non-empty secret_refs rejected" "semantic_allowlist" \
+  grade "$TMPD/m_fr_sec.json" --expected-sha256 "$d_frsec" --phase FINAL_RELEASE --expected-kind readback_verify --now "$NOW_FRESH"
+
+# UNPAUSE
+jq --arg w1 "$W1_KEY" --arg b5 "$B5_SHA" \
+  '.phase = "UNPAUSE"
+   | .command_index = 20
+   | .command.inputs = {stage: "unpause_gate", expected_host: $w1, b5_bundle_sha256: $b5, require_b5_inventory_match: true, allow_partial_unpause: false}' \
+  "$TMPD/manifest_id_att.json" > "$TMPD/manifest_unpause.json"
+d_unp=$(python3 -I "$CM_PY" digest "$TMPD/manifest_unpause.json" 2>/dev/null || true)
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_unpause.json" --expected-sha256 "$d_unp" --phase UNPAUSE --expected-kind readback_verify --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=UNPAUSE"* ]]; then pass "MP-3ac: UNPAUSE readback_verify passes"; else fail "MP-3ac: rc=$rc out='$out'"; fi
+
+jq '.command.inputs.require_b5_inventory_match = false' "$TMPD/manifest_unpause.json" > "$TMPD/m_unp_b5.json"
+d_ub5=$(python3 -I "$CM_PY" digest "$TMPD/m_unp_b5.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3ad: UNPAUSE require_b5_inventory_match=false rejected" "semantic_allowlist" \
+  grade "$TMPD/m_unp_b5.json" --expected-sha256 "$d_ub5" --phase UNPAUSE --expected-kind readback_verify --now "$NOW_FRESH"
+
+jq '.command.inputs.allow_partial_unpause = true' "$TMPD/manifest_unpause.json" > "$TMPD/m_unp_part.json"
+d_up=$(python3 -I "$CM_PY" digest "$TMPD/m_unp_part.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3ae: UNPAUSE allow_partial_unpause=true rejected" "semantic_allowlist" \
+  grade "$TMPD/m_unp_part.json" --expected-sha256 "$d_up" --phase UNPAUSE --expected-kind readback_verify --now "$NOW_FRESH"
+
+jq '.command.inputs.b5_bundle_sha256 = .evidence_bundle.bundle_sha256' "$TMPD/manifest_unpause.json" > "$TMPD/m_unp_reuse.json"
+d_ur=$(python3 -I "$CM_PY" digest "$TMPD/m_unp_reuse.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3af: UNPAUSE b5_bundle_sha256 == evidence_bundle.bundle_sha256 rejected" "semantic_allowlist" \
+  grade "$TMPD/m_unp_reuse.json" --expected-sha256 "$d_ur" --phase UNPAUSE --expected-kind readback_verify --now "$NOW_FRESH"
+
+jq '.command.workflow = ".github/workflows/web1-host-quiesce.yml"' "$TMPD/manifest_unpause.json" > "$TMPD/m_unp_wf.json"
+d_uwf=$(python3 -I "$CM_PY" digest "$TMPD/m_unp_wf.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3ag: UNPAUSE wrong workflow rejected" "semantic_allowlist" \
+  grade "$TMPD/m_unp_wf.json" --expected-sha256 "$d_uwf" --phase UNPAUSE --expected-kind readback_verify --now "$NOW_FRESH"
+
+# Unregistered post-replacement handoff phase remains explicitly fail-closed until Gate G7 (PR #14408)
+unreg_phase="LISTENER_HANDOFF"
+jq --arg p "$unreg_phase" '.phase = $p' "$TMPD/manifest_deploy.json" > "$TMPD/m_unreg_${unreg_phase}.json"
+d_unreg=$(python3 -I "$CM_PY" digest "$TMPD/m_unreg_${unreg_phase}.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-4a[$unreg_phase]: unregistered phase fails closed" "no semantic allowlist registered for phase" \
+  grade "$TMPD/m_unreg_${unreg_phase}.json" --expected-sha256 "$d_unreg" --phase "$unreg_phase" --now "$NOW_FRESH"
 
 echo "=== 5. Script-copy mutation controls (cmp-verified) ==="
 # M1: break UTF-16 key sort back to Python code-point sort — must diverge cleanly (exit 0, non-empty output) on astral vs BMP vector
@@ -1285,6 +1461,36 @@ else
     pass "CM-MUT4: cmp-verified mutant flipping CANONICAL_QUIESCE_WORKFLOW caught cleanly"
   else
     fail "CM-MUT4: quiesce workflow mutant was not caught (rc=$mut_rc out='$mut_out')"
+  fi
+fi
+
+# M5: weaken CANONICAL_WEB1_DEPLOY_SERVICE — canonical DEPLOY_FAILBACK manifest must now fail with semantic_allowlist
+sed 's|CANONICAL_WEB1_DEPLOY_SERVICE = "https://10.0.1.10:9443"|CANONICAL_WEB1_DEPLOY_SERVICE = "https://10.0.1.20:9443"|' "$CM_PY" > "$TMPD/mut_w1dep.py"
+CASES=$((CASES + 1))
+if cmp -s "$CM_PY" "$TMPD/mut_w1dep.py"; then
+  fail "CM-MUT5: web1 deploy service mutant did not alter command-manifest.py"
+else
+  mut_rc=0
+  mut_out=$(python3 -I "$TMPD/mut_w1dep.py" grade "$TMPD/manifest_df.json" --expected-sha256 "$d_df" --phase DEPLOY_FAILBACK --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH" 2>&1) || mut_rc=$?
+  if [[ "$mut_rc" -eq 1 && "$mut_out" == *"semantic_allowlist"* && "$mut_out" == *"https://10.0.1.20:9443"* ]]; then
+    pass "CM-MUT5: cmp-verified mutant flipping CANONICAL_WEB1_DEPLOY_SERVICE caught cleanly"
+  else
+    fail "CM-MUT5: web1 deploy service mutant was not caught (rc=$mut_rc out='$mut_out')"
+  fi
+fi
+
+# M6: weaken CANONICAL_REPLACE_WORKFLOW — canonical APEX_UPDATE manifest must now fail with semantic_allowlist
+sed 's|CANONICAL_REPLACE_WORKFLOW = ".github/workflows/web1-host-replace.yml"|CANONICAL_REPLACE_WORKFLOW = ".github/workflows/other.yml"|' "$CM_PY" > "$TMPD/mut_repwf.py"
+CASES=$((CASES + 1))
+if cmp -s "$CM_PY" "$TMPD/mut_repwf.py"; then
+  fail "CM-MUT6: replace workflow mutant did not alter command-manifest.py"
+else
+  mut_rc=0
+  mut_out=$(python3 -I "$TMPD/mut_repwf.py" grade "$TMPD/manifest_apex.json" --expected-sha256 "$d_apex" --phase APEX_UPDATE --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH" 2>&1) || mut_rc=$?
+  if [[ "$mut_rc" -eq 1 && "$mut_out" == *"semantic_allowlist"* ]]; then
+    pass "CM-MUT6: cmp-verified mutant flipping CANONICAL_REPLACE_WORKFLOW caught cleanly"
+  else
+    fail "CM-MUT6: replace workflow mutant was not caught (rc=$mut_rc out='$mut_out')"
   fi
 fi
 
