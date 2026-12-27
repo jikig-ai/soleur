@@ -502,15 +502,34 @@ function collectSandboxSurfaces(extraEnv, plantedControl, hostSecretPaths) {
         curlOk = curlOut.includes('"authenticated":true');
       } catch (e) { curlOut = String(e.message); }
 
+      // Hermetic guest git helper (runs exclusively inside the gVisor container, never on host).
+      const gitBin = "/usr/bin/git";
+      const guestGitEnv = { ...env };
+      for (const k of [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+      ]) {
+        delete guestGitEnv[k];
+      }
+      guestGitEnv.GIT_CONFIG_NOSYSTEM = "1";
+      guestGitEnv.GIT_CONFIG_GLOBAL = "/dev/null";
+      guestGitEnv.GIT_TERMINAL_PROMPT = "0";
+      guestGitEnv.GIT_CEILING_DIRECTORIES = "/home/sandbox";
+      const runGuestGit = (args, opts = {}) =>
+        execFileAsync(gitBin, args, { ...opts, env: guestGitEnv });
+
       // 2. git ls-remote
       const gitRemoteUrl = "https://" + "x-access-token:" + cfg.gitPlaceholder + "@github.com/spike/alpha.git";
       let gitLsOut = "";
       let gitLsOk = false;
       try {
-        const r = await execFileAsync("git", [
-          "ls-remote",
-          gitRemoteUrl,
-        ], { env, timeout: 10000 });
+        const r = await runGuestGit(["ls-remote", gitRemoteUrl], { timeout: 10000 });
         gitLsOut = r.stdout;
         gitLsOk = gitLsOut.includes("refs/heads/main");
       } catch (e) { gitLsOut = String(e.message); }
@@ -520,11 +539,7 @@ function collectSandboxSurfaces(extraEnv, plantedControl, hostSecretPaths) {
       let gitCloneErr = "";
       try {
         const cloneDir = "/home/sandbox/cloned-repo";
-        await execFileAsync("git", [
-          "clone",
-          gitRemoteUrl,
-          cloneDir,
-        ], { env, timeout: 10000 });
+        await runGuestGit(["clone", gitRemoteUrl, cloneDir], { timeout: 10000 });
         const readme = fs.readFileSync(path.join(cloneDir, "README.md"), "utf8");
         gitCloneOk = readme.includes("s3-clone-ok");
       } catch (e) { gitCloneErr = String(e.message); }
@@ -535,17 +550,13 @@ function collectSandboxSurfaces(extraEnv, plantedControl, hostSecretPaths) {
       try {
         const repoDir = "/home/sandbox/push-repo";
         fs.mkdirSync(repoDir, { recursive: true });
-        await execFileAsync("git", ["init", "-b", "main"], { cwd: repoDir, env });
-        await execFileAsync("git", ["config", "user.email", "s3@soleur.test"], { cwd: repoDir, env });
-        await execFileAsync("git", ["config", "user.name", "S3 Spike"], { cwd: repoDir, env });
+        await runGuestGit(["init", "-b", "main"], { cwd: repoDir });
+        await runGuestGit(["config", "user.email", "s3@soleur.test"], { cwd: repoDir });
+        await runGuestGit(["config", "user.name", "S3 Spike"], { cwd: repoDir });
         fs.writeFileSync(path.join(repoDir, "hello.txt"), "s3 push test\\n");
-        await execFileAsync("git", ["add", "hello.txt"], { cwd: repoDir, env });
-        await execFileAsync("git", ["commit", "-m", "s3 test"], { cwd: repoDir, env });
-        await execFileAsync("git", [
-          "push",
-          gitRemoteUrl,
-          "HEAD:refs/heads/main",
-        ], { cwd: repoDir, env, timeout: 10000 });
+        await runGuestGit(["add", "hello.txt"], { cwd: repoDir });
+        await runGuestGit(["commit", "-m", "s3 test"], { cwd: repoDir });
+        await runGuestGit(["push", gitRemoteUrl, "HEAD:refs/heads/main"], { cwd: repoDir, timeout: 10000 });
         gitPushOk = true;
       } catch (e) { gitPushErr = String(e.message); }
 
