@@ -173,3 +173,10 @@ verification seat: `fix-round-cap: capped escalations=2 cap=2 source=tally shas=
 
 CI on `28c8c2ea2b`: `guards-ruleset` was red because `main` moved to a newer Claude SDK and the gate compares with `main`. This branch changes no
 version; taking in `main` clears it.
+
+### Verification after the cap (`319c581816`)
+
+One seat (security-sentinel) read the fix commit `376a3b6b2a` and walked five recovery cases: 0 P1, 1 P2, 3 P3. Both P2s of the round before
+are closed. The rules after the cap file a P2 or P3 and do not fix it here: all four are in #14828. Its first item, a missing CLO ruling before
+GHCR is written again after a public package was deleted, must be on `main` before the owner is asked for the first `mode=mirror` run.
+The CLO ruled the deferral acceptable with that condition, and also before any write to the package by hand (row in `decision-challenges.md`).

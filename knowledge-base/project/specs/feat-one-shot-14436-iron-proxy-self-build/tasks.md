@@ -41,6 +41,7 @@ lane: cross-domain
 
 - [ ] 3.1 Merge PR 1; watch the infra apply and release; read the environment live (AC9)
 - [ ] 3.2 Delete the `egress-injector-test-*` cache entries; tell the owner (AC10)
+- [ ] 3.2b Merge the small pull request for #14828 (items 1 and 2 at least) before 3.3 **and before any write to the GHCR package by hand** (CLO ruling 2026-12-27; wording in #14828)
 - [ ] 3.3 **STOP: ask the owner for a typed go**, with a plain summary (what is published, what could go wrong, how to undo), the digest and the command `gh workflow run iron-proxy-image-mirror.yml --ref main -f mode=mirror -f index_digest=sha256:<digest>`
 - [ ] 3.4 Dispatch; owner clicks `approve`; follow the failure table; record step, run id and next action on #14436 at each wait (AC11)
 - [ ] 3.5 At least 3 hours later: `mode=verify-candidate` (AC12)
