@@ -5,6 +5,7 @@ date: 2026-09-18
 amends: ADR-181, ADR-183, ADR-196, ADR-133
 related_adrs: [ADR-181, ADR-183, ADR-196, ADR-133, ADR-177, ADR-312]
 amended_by:
+  - "#14651 (2026-12-27) — decision 3 gains the reason `extraction-failed`: a tool that dies while a file is read selects the full battery; decision 16 gains a third way to certify, for a change whose whole effect on selection is listed beforehand; #13221's limit 4 is closed and its limit 3 gets its method; see ## Amendment — 2026-12-27 (#14651)"
   - "#13221 (2026-12-24) — the derive's lookups are indexed and its probe recording is append-only; decision 16 gains a second way to certify an identity-preserving change without the full bench (four conditions); decision 18 points at it; decision 21 keeps the per-worktree cache, rejects a shared tier, and has two claims corrected (a memo slice under-recorded, so a cached record could narrow); see ## Amendment — 2026-12-24 (#13221)"
   - "#14462 (2026-12-21) — a measured branch-tier TIMEOUT at overloaded=no is compared against origin/main under the same bound (main=timeout|unchecked soft, host_slow= on UNMEASURED; pass|red|absent|unavailable hard); non-default runs lift the derived bound to 3x measured; the ready path prints host-slow and spends the ladder on a host-slow retry; see ## Amendment — 2026-12-21 (#14462)"
   - "#14437 (2026-12-21) — window-peak load1 sampling across each ratchet-lane member run (`PREPUSH_LANE_LOAD_SAMPLE_INTERVAL`, default 5 s), shared tree-keyed `--print-selection --paths=<P>` snapshot cache under `<git-common-dir>/soleur-cache/selection/v1/` (`scripts/lib/test-selection-cache.sh`), `_ENUM_WD_PID` deadline watchdog extended to `_PRINT_SELECTION == 1`, and signal-exiting traps in `test-affected-kb-consumers.test.sh`; see ## Amendment — 2026-12-21 (#14437)"
@@ -1530,3 +1531,42 @@ pass, through the shared whole-selection cache. The numbers are in the pull requ
   Probe recording is held by its effect (what a slice contains), because a scan inside one string match is a single trace
   line at any size. Growth in the number of different edges of one file is not covered: `_affected_in_list` still scans, and
   real files have few.
+
+## Amendment — 2026-12-27 (#14651)
+
+The derive read a file through `grep`, `sed` and `sort` and never looked at how they ended. A tool that was killed, or a file with a NUL
+byte in it (which `grep` calls binary and does not print), looked like a file without edges, and the selection could narrow without a
+word.
+
+- **Decision 3, a new reason.** `reason=extraction-failed` is printed with two more fields, `status=<n>` and `at=<file or label>`, when a
+  command that feeds the derive fails. The walk stops there, nothing derived from that file is stored, and the run is the full
+  battery. A status of 129 to 192 is a signal (run the same command again); any other one is a fault that stays until it is fixed,
+  and until then every run selects the full battery. The text on stderr says which. Receipt mode (`--print-affected-set`) ends with
+  exit 2 and an `ERROR:` line instead of printing a class.
+- **Decision 10, what the staged scope covers.** The bounded walk under `--affected-scope=staged` replaces the full battery for
+  `runner-changed` only. A broken tool there means the full battery inside the commit hook, or exit 4 when a sibling full run
+  exists. That was accepted because no real case is known; one real case reopens it.
+- **Decision 16, a third way to certify,** for a change whose whole effect on selection can be listed beforehand. All of these must hold:
+  1. the list is committed before the comparison runs, and a script checks for exact equality with it, in both directions;
+  2. the list covers ordered edges, probes and recorded reads, and only gained edges, gained probes or reads, changed order, and a selected
+     bit that goes from 0 to 1 may be on it;
+  3. every file reached by either side is compared under both sets of functions;
+  4. the whole `--print-selection` stream is compared raw, and again with the edges of each row sorted;
+  5. both sides read identical tree text, of one commit that is written down, with each side's runner and libs copied outside that tree and
+     `SOLEUR_AFFECTED_DERIVE_CACHE=0`, which turns both caches off;
+  6. all of it runs again when the runner or its libs change before the merge, through `main` or through a review fix.
+
+  A lost edge, probe or read, a changed class, or a bit that goes from 1 to 0 still needs the full bench. This amends the sentence "The full
+  bench stays the contract for a change that is meant to alter selection" in the amendment of 2026-12-24.
+- **Limit 4 of that amendment is closed.** Every external command in the derive ends in a check, and row B19 of
+  `scripts/test-affected-derive.test.sh` fails when one is added without it. What remains: the git commands that build the diff
+  in the runner do not all report a failure, and `audit-suite-reads.sh --cover-from-selection` accepts a summary of a run that fell back (both
+  in #14837). BSD `sed` and `sort` may refuse invalid UTF-8; that was not tested, and it would
+  select everything.
+- **Limit 3 of that amendment, with its method.** The counts there are of that day. To take them again: collect every probed path from the
+  derive records; drop those that start with `:`, `/`, `~` or `../` or that hold shell syntax; filter the rest with
+  `git check-ignore -z --stdin` and read its exit status (it stops at a path that git reads as pathspec magic); then extract the edges
+  of every file that names one of them, once as it is and once with those paths reported as present. #14651 states the result
+  as 506 files and 902 edges against 967, none lost; this change did not measure it again.
+- **bash 3.2.** The runner starts there and enumerates: `soleur_scratch_session_begin` now makes no root below bash 4.2 and says so, where it
+  ended the shell before. A full run on that version was not tried.
