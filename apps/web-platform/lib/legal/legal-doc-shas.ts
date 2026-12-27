@@ -19,15 +19,15 @@ export const LEGAL_DOC_SHAS: Readonly<Record<string, string>> = {
   "corporate-cla":
     "03cbf51b1543cdb3699ec71fbfa2946ff28d264ef574ae7252eac17b89ab6bad",
   "data-protection-disclosure":
-    "7f176e50940671c91c8cecb28443ea90065d1a0a0666bd921e6f111c06858d47",
+    "90a9f6a1e54a4b7700e4a74e5acf7ef3864a8b298baa18823d68201f68271aec",
   "disclaimer":
     "a316915e0527cdbf99055a221767fca609b3bc63266687f8a9c95a494b072924",
   "gdpr-policy":
-    "e7b152ae1d0c8d3d74a3f6115f2a174b9d7eb6e788bee14c0652f17e3ab8d96b",
+    "7f7346d04cfc50d1f456e53b59e744c550165992264b029c9bf27420e2149fe7",
   "individual-cla":
     "5694ade1ea93d53b1aef2ad5867308750f8725eda016634db9e4312352f7008b",
   "privacy-policy":
-    "67d57e774c535eccb9fa1f9cfc7ffc77dd448150f578eb3fd6c0b239d127acb8",
+    "1c10425db7eeeb4e7c926ceec582ab2e714ce191f1631114625e88c6d16f8710",
   "sub-processors":
-    "b5005df64e4a0deec8171112a0f93bba1a602f42a6f37ca502937641b138c04e",
+    "1c9b6fe23e6a72769dd2ec26d9bb63bb54a600fd7e78a296295c44c4ae741a43",
 };

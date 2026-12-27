@@ -17,8 +17,16 @@ const mockDeleteAccount = vi.fn();
 vi.mock("../server/account-delete", () => ({ deleteAccount: (...a: unknown[]) => mockDeleteAccount(...a) }));
 vi.mock("../server/dsar-export", () => ({ enqueueExport: vi.fn() }));
 
+// Only the date check is replaceable: the start day is a placeholder until publication (#14799).
+const mockNoticeLive = vi.fn();
+vi.mock("../lib/legal/account-deletion-copy", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/legal/account-deletion-copy")>()),
+  isBackupCopiesNoticeLive: (...a: unknown[]) => mockNoticeLive(...a),
+}));
+
 import { buildAccountTools } from "../server/account-tools";
 import {
+  BACKUP_COPIES_AFTER_DELETION_NOTICE,
   ERASURE_COMPLETE_TOOL_MESSAGE,
   ERASURE_PENDING_AGENT_INSTRUCTION,
   ERASURE_PENDING_TOOL_MESSAGE,
@@ -42,7 +50,10 @@ async function run(result: unknown) {
 }
 
 describe("account_delete_initiate erasure-pending copy", () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockNoticeLive.mockReturnValue(false);
+  });
 
   test("plain success returns the shared complete message and no pending flag or instruction", async () => {
     const { res, body } = await run({ success: true });
@@ -63,6 +74,24 @@ describe("account_delete_initiate erasure-pending copy", () => {
     expect(String(body.message)).toContain(PRIVACY_POLICY_CITATION);
   });
 
+  test("from the start day both messages end with the backup sentence, and the date check gets the clock (#14799)", async () => {
+    mockNoticeLive.mockReturnValue(true);
+    const before = Date.now();
+    const complete = await run({ success: true });
+    expect(complete.body.message).toBe(
+      `${ERASURE_COMPLETE_TOOL_MESSAGE} ${BACKUP_COPIES_AFTER_DELETION_NOTICE}`,
+    );
+    const pending = await run({ success: true, gitDataErasurePending: true });
+    expect(pending.body.message).toBe(
+      `${ERASURE_PENDING_TOOL_MESSAGE} ${BACKUP_COPIES_AFTER_DELETION_NOTICE}`,
+    );
+    expect(mockNoticeLive).toHaveBeenCalledTimes(2);
+    for (const [now] of mockNoticeLive.mock.calls) {
+      expect(now).toBeGreaterThanOrEqual(before);
+      expect(now).toBeLessThanOrEqual(Date.now());
+    }
+  });
+
   test("golden strings: the legal copy changes only with a reviewed diff here", () => {
     expect(ERASURE_PENDING_TOOL_MESSAGE).toBe(
       "Your account is deleted, but we cannot yet confirm the repository copy is removed. " +
@@ -79,6 +108,10 @@ describe("account_delete_initiate erasure-pending copy", () => {
     expect(ERASURE_COMPLETE_TOOL_MESSAGE).toBe(
       "Your account and conversations have been deleted from our application, and no repository " +
         "removal is outstanding.",
+    );
+    expect(BACKUP_COPIES_AFTER_DELETION_NOTICE).toBe(
+      "Encrypted backup copies made before your account was deleted are not removed at once. " +
+        "Each one expires on a fixed schedule, described in the Privacy Policy under Data Retention.",
     );
   });
 

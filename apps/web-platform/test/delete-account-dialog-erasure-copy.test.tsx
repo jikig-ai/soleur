@@ -9,10 +9,13 @@ import userEvent from "@testing-library/user-event";
 
 import { DeleteAccountDialog } from "@/components/settings/delete-account-dialog";
 import {
+  BACKUP_COPIES_NOTICE,
+  BACKUP_COPIES_NOTICE_FROM,
   ERASURE_RETRY_QUALIFIER,
   NEW_TAB_CUE,
   PRIVACY_POLICY_CITATION,
   PRIVACY_POLICY_URL,
+  isBackupCopiesNoticeLive,
 } from "@/lib/legal/account-deletion-copy";
 
 const EMAIL = "test@example.com";
@@ -84,5 +87,34 @@ describe("DeleteAccountDialog post-delete outcome", () => {
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({ success: true, gitDataErasurePending: true }) });
     await userEvent.click(await openAndConfirm());
     await waitFor(() => expect(assignMock).toHaveBeenCalledWith("/login?deleted=true&erasure=pending"));
+  });
+});
+
+describe("backup copies notice (#14799)", () => {
+  const DAY = "2030-01-31T00:00:00Z";
+
+  it("is live from the start day, and never while the day is still a placeholder", () => {
+    expect(isBackupCopiesNoticeLive(Date.parse(DAY) - 1, DAY)).toBe(false);
+    expect(isBackupCopiesNoticeLive(Date.parse(DAY), DAY)).toBe(true);
+    expect(isBackupCopiesNoticeLive(Date.parse(DAY), "[DATE]")).toBe(false);
+  });
+
+  it("shows in the dialog exactly when it is live, tied to the confirm control", async () => {
+    const start = Date.parse(BACKUP_COPIES_NOTICE_FROM);
+    const nowSpy = vi.spyOn(Date, "now");
+    try {
+      nowSpy.mockReturnValue(Number.isNaN(start) ? Date.parse("2100-01-01T00:00:00Z") : start - 1);
+      await openAndConfirm();
+      expect(screen.queryByText(BACKUP_COPIES_NOTICE)).toBeNull();
+      cleanup();
+
+      if (Number.isNaN(start)) return; // placeholder still in place: nothing can show yet
+      nowSpy.mockReturnValue(start);
+      const confirm = await openAndConfirm();
+      const paragraph = screen.getByText(BACKUP_COPIES_NOTICE);
+      expect(confirm.getAttribute("aria-describedby")).toContain(paragraph.id);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

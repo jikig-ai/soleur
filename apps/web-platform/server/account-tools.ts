@@ -3,9 +3,11 @@ import { z } from "zod/v4";
 import { deleteAccount } from "./account-delete";
 import { enqueueExport } from "./dsar-export";
 import {
+  BACKUP_COPIES_AFTER_DELETION_NOTICE,
   ERASURE_COMPLETE_TOOL_MESSAGE,
   ERASURE_PENDING_AGENT_INSTRUCTION,
   ERASURE_PENDING_TOOL_MESSAGE,
+  isBackupCopiesNoticeLive,
 } from "@/lib/legal/account-deletion-copy";
 
 interface BuildAccountToolsOpts {
@@ -25,6 +27,13 @@ function textResponse(payload: unknown, isError = false): ToolTextResponse {
   };
   if (isError) body.isError = true;
   return body;
+}
+
+/** #14799: from the start day of the backups, a deletion message also says that copies expire later. */
+function withBackupCopiesNotice(message: string): string {
+  return isBackupCopiesNoticeLive(Date.now())
+    ? `${message} ${BACKUP_COPIES_AFTER_DELETION_NOTICE}`
+    : message;
 }
 
 export function buildAccountTools(opts: BuildAccountToolsOpts) {
@@ -102,11 +111,11 @@ export function buildAccountTools(opts: BuildAccountToolsOpts) {
               return textResponse({
                 success: true,
                 gitDataErasurePending: true,
-                message: ERASURE_PENDING_TOOL_MESSAGE,
+                message: withBackupCopiesNotice(ERASURE_PENDING_TOOL_MESSAGE),
                 agentInstruction: ERASURE_PENDING_AGENT_INSTRUCTION,
               });
             }
-            return textResponse({ success: true, message: ERASURE_COMPLETE_TOOL_MESSAGE });
+            return textResponse({ success: true, message: withBackupCopiesNotice(ERASURE_COMPLETE_TOOL_MESSAGE) });
           } catch (err) {
             return textResponse(
               { error: "delete_failed", message: err instanceof Error ? err.message : "unknown" },

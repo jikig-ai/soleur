@@ -4,10 +4,12 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { usePendingAction } from "@/hooks/use-pending-action";
 import {
+  BACKUP_COPIES_NOTICE,
   ERASURE_RETRY_QUALIFIER,
   NEW_TAB_CUE,
   PRIVACY_POLICY_CITATION,
   PRIVACY_POLICY_URL,
+  isBackupCopiesNoticeLive,
 } from "@/lib/legal/account-deletion-copy";
 
 interface DeleteAccountDialogProps {
@@ -87,6 +89,13 @@ export function DeleteAccountDialog({ userEmail }: DeleteAccountDialogProps) {
     );
   }
 
+  // #14799: hidden until the notice period for the backups ends (client-only branch, so the
+  // clock read cannot cause a hydration mismatch).
+  const showBackupNotice = isBackupCopiesNoticeLive(Date.now());
+  const describedBy = showBackupNotice
+    ? "delete-account-erasure-qualifier delete-account-backup-notice"
+    : "delete-account-erasure-qualifier";
+
   return (
     <div className="rounded-xl border border-red-800/50 bg-red-950/20 p-6">
       <h3 className="mb-2 text-lg font-semibold text-red-400">
@@ -109,6 +118,14 @@ export function DeleteAccountDialog({ userEmail }: DeleteAccountDialogProps) {
       >
         {ERASURE_RETRY_QUALIFIER}
       </p>
+      {showBackupNotice && (
+        <p
+          id="delete-account-backup-notice"
+          className="mb-2 text-sm text-soleur-text-secondary"
+        >
+          {BACKUP_COPIES_NOTICE}
+        </p>
+      )}
       <p className="mb-4 text-sm text-soleur-text-secondary">
         Read more in the{" "}
         <a
@@ -135,7 +152,7 @@ export function DeleteAccountDialog({ userEmail }: DeleteAccountDialogProps) {
         className="mb-4 w-full rounded-lg border border-soleur-border-default bg-soleur-bg-surface-1 px-3 py-2 text-sm text-soleur-text-primary placeholder:text-soleur-text-muted focus:border-red-700 focus:outline-none focus:ring-1 focus:ring-red-700"
         autoComplete="off"
         spellCheck={false}
-        aria-describedby="delete-account-erasure-qualifier"
+        aria-describedby={describedBy}
       />
 
       {error && (
@@ -150,7 +167,7 @@ export function DeleteAccountDialog({ userEmail }: DeleteAccountDialogProps) {
           disabled={!emailMatches || isDeleting}
           loading={isDeleting}
           loadingLabel="Deleting"
-          aria-describedby="delete-account-erasure-qualifier"
+          aria-describedby={describedBy}
         >
           Confirm Deletion
         </Button>

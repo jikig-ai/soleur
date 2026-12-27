@@ -8,7 +8,7 @@ permalink: legal/sub-processors/
 <section class="page-hero">
   <div class="container">
     <h1>Sub-processors</h1>
-    <p>Effective December 15, 2026 | Last Updated December 24, 2026</p>
+    <p>Effective December 15, 2026 | Last Updated [PUBLICATION DATE]</p>
   </div>
 </section>
 
@@ -20,7 +20,7 @@ permalink: legal/sub-processors/
 
 **Effective Date:** December 15, 2026
 
-**Last Updated:** December 24, 2026 *(The Sentry row now names request timing on a small sample.)* Previous: December 20, 2026 *(Updated GitHub DPA reference and transfer wording; customer-App role and safeguard verification remain pending.)*; December 16, 2026
+**Last Updated:** [PUBLICATION DATE] *(The Cloudflare row now names encrypted backups of the repository store and where they are stored; the backups start on [DATE], earlier only for Jikigai's own workspaces.)* Previous: December 24, 2026 *(The Sentry row now names request timing on a small sample.)* Previous: December 20, 2026 *(Updated GitHub DPA reference and transfer wording; customer-App role and safeguard verification remain pending.)*; December 16, 2026
 
 ---
 
@@ -43,7 +43,7 @@ The following sub-processors support hosting, data storage, edge routing, Jikiga
 |---|---|---|---|---|---|
 | Hetzner Online GmbH | Web Platform compute hosting, encrypted workspace storage (see Privacy Policy §5.7), and repository store | European Union (Helsinki, Finland; processor established in Germany) | Intra-EU (no third-country transfer) | Signed — [Hetzner Data Privacy](https://www.hetzner.com/legal/privacy-policy/) | Web Platform |
 | Supabase Inc | Application database, authentication, storage, and dedicated job-scheduler event database | European Union (Ireland, `eu-west-1`) | EU-hosted region; EU Standard Contractual Clauses (Modules 2 and 3) | Signed — [Supabase DPA](https://supabase.com/legal/dpa) | Web Platform |
-| Cloudflare Inc | Edge proxy, load balancing, DNS, documentation site hosting, and object storage | Global edge; WEUR placement hint for object storage | EU-US Data Privacy Framework + EU Standard Contractual Clauses | Auto-incorporated on primary platform account; secondary operational account verification pending — [Cloudflare Customer DPA](https://www.cloudflare.com/cloudflare-customer-dpa/) | Web Platform & Docs |
+| Cloudflare Inc | Edge proxy, load balancing, DNS, documentation site hosting, object storage, and encrypted backups of the repository store (start date in Data Protection Disclosure, Section 10.3(n); Cloudflare does not hold the key) | Global edge; WEUR placement hint for object storage; backups restricted to the European Union | EU-US Data Privacy Framework + EU Standard Contractual Clauses | Auto-incorporated on primary platform account; secondary operational account verification pending — [Cloudflare Customer DPA](https://www.cloudflare.com/cloudflare-customer-dpa/) | Web Platform & Docs |
 | Anthropic PBC | Hosted AI model inference on Jikigai-keyed operational automation, CI, and agreed operator-assisted surfaces (excludes user-BYOK workspaces) | United States | EU Standard Contractual Clauses (Modules 2 and 3) + UK IDTA + Swiss Addendum | Auto-incorporated under Commercial Terms; Commercial Terms verification pending — [Anthropic DPA](https://www.anthropic.com/legal/data-processing-addendum) | Web Platform & Ops |
 | Stripe Inc | Payment processing and subscription billing infrastructure | United States | EU-US Data Privacy Framework + EU Standard Contractual Clauses | Auto-incorporated — [Stripe DPA](https://stripe.com/legal/dpa) | Web Platform |
 | Resend Inc | Transactional notifications, inbound operational email custody, and approved outbound email delivery | United States (EU `eu-west-1` mail transport) | EU-US Data Privacy Framework + EU Standard Contractual Clauses | Auto-incorporated — [Resend DPA](https://resend.com/legal/dpa) | Web Platform & Ops |
