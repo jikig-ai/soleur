@@ -58,7 +58,7 @@ All three landed manual-only workflows enforce **AP-024 credential/step separati
 
 - **Phases:** `MGMT_SSH`, `MGMT_DEPLOY`, `MGMT_FALLBACK` (run one phase per manifest; `MGMT_FALLBACK` additionally binds `eligibility_json` to `evidence_bundle.bundle_sha256`).
 - **Command kind:** `terraform_saved_plan_apply`.
-- **Canonical targets / inputs:** `ssh://10.0.1.70:22` (`MGMT_SSH`), `https://10.0.1.11:9443` + `/etc/soleur/webhook-tls-ca.pem` (`MGMT_DEPLOY`), `cloudflare_load_balancer_pool.web_1[0]` / retained proxied fallback (`MGMT_FALLBACK`).
+- **Canonical targets / inputs:** `cloudflare_zero_trust_tunnel_cloudflared_config.web` for `MGMT_SSH` (`ssh://10.0.1.70:22`) and `MGMT_DEPLOY` (`https://10.0.1.11:9443`, `ca_pool: /etc/soleur/webhook-tls-ca.pem`, `no_tls_verify: false`); `cloudflare_record.app` (`route="fallback"`, `proxied=true`, `record_type="A"`, `target_host="web-2"`, `target_ipv4=<web-2 IPv4>`) for `MGMT_FALLBACK` (note: `cloudflare_load_balancer_pool.web_1[0]` belongs exclusively to `.github/workflows/cf-lb-overlay.yml` phases `Q3`/`LB_REPOINT`/`RESTORE`, never `web1-mgmt-failover.yml`).
 - **Dispatch shape (HOLD — synthesized placeholder inputs; never run with placeholders):**
 
 ```text

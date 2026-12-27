@@ -46,7 +46,7 @@ The prior derived figures (`$380.74` Fixed COGS, `>=$939.85` R&D, `>=$1,320.59` 
 | `grok-dogfood` (`cx33` + IPv4, `$9.71/mo`) | **ABSENT** from `prd_terraform` `/v1/servers` on `2026-12-27` | Conservatively retained `active` until confirmed absent on Hetzner invoice email (`#6460`) |
 | Legacy Cloudflare Load Balancing (`$5.00/mo`, period ended `2026-12-21`) | Cancelled `cancel_at_period_end=true` on `2026-11-30`; excluded from forward burn | Stays `active` in `expenses.md` until owner signed-in invoice read confirms `$0.00` after `2026-11-21` (`#13198`) |
 | Period-end SaaS renewals (`Better Stack` `2026-12-14`, `Sentry` `2026-12-16`, `Soleur CF LB` `2026-12-18`, `Keyward Workers Paid` `2027-01-09`) | No billing API available in repo | Verify next invoice emails (`#12827` Better Stack 2→1 license cut pending; `Keyward Workers Paid` renewal watched as outage risk) |
-| Overdue `verify_by` markers (`#7184`) | 32 expired markers prior to this PR; reconciled Hetzner rows refreshed to `2027-02-01` | Remaining non-Hetzner invoice-only markers stay tracked in `#7184` until invoice read |
+| Overdue `verify_by` markers (`#7184`) | 32 expired markers prior to this PR; reconciled Hetzner rows refreshed to `2027-02-01` (17 remaining, `anomalies=0`) | Remaining unrefreshed invoice-only markers (9 unchanged Hetzner rows and 8 non-Hetzner rows) stay tracked in `#7184` until invoice read |
 
 ---
 
