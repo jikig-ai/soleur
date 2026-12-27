@@ -176,7 +176,7 @@ function decide(deps: ReturnType<typeof channel>["deps"], text: string, contentT
   const body = new TextEncoder().encode(text);
   return createInterceptor(
     { ...deps, now: () => Date.now(), randomId: () => id(20), actionHashKey: () => deriveApprovalHashKey(PEPPER) } as never,
-    { binding: { sessionId: SESSION, workspaceId: WS, conversationId: CONV, requesterUserId: USER }, repositories: [REPO], credentialStandIn: STAND_IN },
+    { binding: { sessionId: SESSION, workspaceId: WS, conversationId: CONV, requesterUserId: USER }, repositories: [REPO], repositoryIds: [4242], credentialStandIn: STAND_IN },
     CORE_CAPABILITIES,
   ).decide({
     method: "POST",

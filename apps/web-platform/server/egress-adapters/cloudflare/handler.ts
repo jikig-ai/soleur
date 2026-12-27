@@ -144,7 +144,13 @@ export async function handleCloudflareOutboundRequest(
           outcome: verdict.outcome,
           response: cloudflareReplyToResponse(verdict.reply),
         };
+      case "forward":
+        // PR-3e (CTO O5): not carried out here yet. ADR-325: this adapter needs a forward arm before any production use.
+        reportFault(fault, "unsupported-outcome");
+        return { action: "reject", outcome: "deny", response: cloudflareReplyToResponse(internalReply(rawFieldsOf(input))) };
       default: {
+        // Exhaustive at build time; a value outside the type is still refused at run time.
+        verdict satisfies never;
         reportFault(fault, "unsupported-outcome");
         return { action: "reject", outcome: "deny", response: cloudflareReplyToResponse(internalReply(rawFieldsOf(input))) };
       }

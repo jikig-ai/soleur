@@ -55,6 +55,8 @@ vi.mock("@/server/github-app", () => {
   return { mintScopedInstallationToken: vi.fn(), revokeInstallationToken: vi.fn(), ScopedMintError };
 });
 
+import { VEND_REST_ENDPOINTS } from "@/server/approval/canonical";
+import { matchPolicy, parseRequestTarget, READ_RULES, RECEIVE_PACK_RULES, repositoryCaseTarget, type PolicyRule } from "@/server/credential-broker/egress-policy";
 import { BROKER_TOKEN_PERMISSIONS } from "@/server/credential-broker/session-scope";
 import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
 import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
@@ -95,6 +97,8 @@ import {
   type EgressChainChannelDeps,
   type EgressChainIo,
   type EgressChainSpawnInput,
+  secretsPathRules,
+  type SecretsPathRule,
 } from "@/server/egress-chain";
 import {
   CHAIN_FILES,
@@ -113,6 +117,8 @@ import { mirrorWithDebounce, reportSilentFallback, warnSilentFallback } from "@/
 import { PRLIMIT_BIN } from "@/server/prlimit-bin";
 import { restVend } from "./helpers/vend-rest-fixture";
 
+import { matchAnyPath } from "./credential-broker/conformance/path-match";
+
 // ---------------------------------------------------------------------------------------------------------------------------
 // The injected world
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -124,6 +130,9 @@ const HOOK_PATH = "/app/infra/egress-hook.mjs";
 const NODE = "/usr/local/bin/node";
 const CID = "00000003-0000-4000-8000-000000000003";
 const TOKEN = "ghs_synthesizedScopedToken0123456789abcd";
+const STAND_IN = "soleur-stand-in-synthesized";
+/** Distinctive, so a log line that holds it is found by its digits. */
+const REPOSITORY_ID = 987654321;
 
 interface FakeProc {
   argv: string[];
@@ -329,7 +338,7 @@ class World {
 
   readonly mint = vi.fn(async () => {
     this.order.push("mint");
-    return { token: TOKEN, expiresAt: Date.now() + 60 * 60 * 1000, repositorySelection: "selected" as const, repositories: [{ id: 1, fullName: "acme/widgets" }], permissions: {} };
+    return { token: TOKEN, expiresAt: Date.now() + 60 * 60 * 1000, repositorySelection: "selected" as const, repositories: [{ id: REPOSITORY_ID, fullName: "acme/widgets" }], permissions: {} };
   });
   readonly revoke = vi.fn(async (_t: string) => {});
 
@@ -386,6 +395,7 @@ function input(world: World, over: Partial<EgressChainSpawnInput> = {}): EgressC
         requesterUserId: "00000004-0000-4000-8000-000000000004",
       },
       repositories: ["acme/widgets"],
+      credentialStandIn: STAND_IN,
     },
     subkey: Buffer.alloc(32, 7),
     forwarderPort: 38001,
@@ -433,12 +443,21 @@ beforeEach(() => {
   serialized.length = 0;
   vi.mocked(reportSilentFallback).mockClear();
   vi.mocked(mirrorWithDebounce).mockClear();
+  vi.mocked(Sentry.addBreadcrumb).mockClear();
   __resetEgressChainsForTests();
 });
+/** Everything this module logged or reported in one test, as text; an error by what it says, since `JSON.stringify` drops it. */
+const everythingLogged = (): string =>
+  JSON.stringify([logged, serialized, ...[reportSilentFallback, mirrorWithDebounce, Sentry.addBreadcrumb].map((f) => vi.mocked(f).mock.calls)], (_k, v: unknown) => (v instanceof Error ? `${v.name}: ${v.message}` : v));
+
 afterEach(() => {
+  // The scrubber guards the child's output; these are the module's own lines, on every path a test takes (review of PR #14745).
+  const text = everythingLogged();
+  const root = world.chainRoot;
   fsFault.rmSync = null;
   __resetEgressChainsForTests();
   vi.useRealTimers();
+  for (const secret of ["acme/", "widgets", STAND_IN, TOKEN, "ghs_", String(REPOSITORY_ID), root]) expect(text.includes(secret), secret).toBe(false);
 });
 
 async function live(w = world, over: Partial<EgressChainSpawnInput> = {}) {
@@ -459,7 +478,7 @@ describe("spawn order and outcome (R19)", () => {
       world.order.push("mint");
       const d = dirsUnder(world);
       atMint = { dirs: d, files: d.length ? readdirSync(join(world.chainRoot, d[0])) : [] };
-      return { token: TOKEN, expiresAt: Date.now() + 3_600_000, repositorySelection: "selected" as const, repositories: [], permissions: {} };
+      return { token: TOKEN, expiresAt: Date.now() + 3_600_000, repositorySelection: "selected" as const, repositories: [{ id: REPOSITORY_ID, fullName: "acme/widgets" }], permissions: {} };
     });
     const inp = input(world);
     let liveAtArm: boolean | null = null;
@@ -536,7 +555,8 @@ describe("spawn order and outcome (R19)", () => {
     const arm = inp.arms[0];
     expect(hs.routerVerifier).toBe(createHash("sha256").update(routerProxyAuthorizationValue(arm.routerCredential), "utf8").digest("hex"));
     expect(hs.subkey).toBe(Buffer.alloc(32, 7).toString("base64"));
-    expect(hs.session).toEqual(inp.session);
+    // The ids are the mint's (CTO N7), never the caller's.
+    expect(hs.session).toEqual({ ...inp.session, repositoryIds: [REPOSITORY_ID] });
     // Nothing that crossed to the hook holds a credential or the token.
     const wire = JSON.stringify(world.hook.channel.fromDispatcher);
     for (const secret of [arm.routerCredential, arm.upstreamCredential, TOKEN]) expect(wire).not.toContain(secret);
@@ -605,27 +625,31 @@ describe("the rendered injector config (AC-B26, Guard 6, R13, R18, F71)", () => 
     expect(cfg.dns.enabled).toBe(false);
   });
 
-  it("every host set equals the four inject hosts; secrets rules are host and method only, no paths (R13)", async () => {
+  type SecretEntry = { source: Record<string, unknown>; replace: Record<string, unknown>; rules: Array<{ host: string; methods: string[]; paths: string[] }> };
+  const secretsOf = (cfg: Cfg) => (cfg.transforms[2].config as { secrets: SecretEntry[] }).secrets;
+
+  it("the allowlist is the four inject hosts; one `replace` secret, keyed on the session's stand-in in Authorization alone (PR-3e, CTO E5 to E7)", async () => {
     const { dir } = await live();
     const cfg = load(dir);
     const allow = (cfg.transforms[1].config as { domains: string[] }).domains;
     expect(new Set(allow)).toEqual(new Set(GITHUB_INJECT_HOSTS));
     expect(allow).toHaveLength(4);
-    const secrets = (cfg.transforms[2].config as { secrets: Array<{ source: Record<string, unknown>; inject: { header: string; formatter: string }; rules: Array<Record<string, unknown>> }> }).secrets;
-    const ruleHosts = secrets.flatMap((s) => s.rules.map((r) => r.host as string));
-    expect(new Set(ruleHosts)).toEqual(new Set(GITHUB_INJECT_HOSTS));
-    expect(ruleHosts).toHaveLength(4);
-    for (const s of secrets) {
-      expect(s.source).toEqual({ type: "file", path: join(dir, INJECTOR_FILES.token) });
-      expect(s.inject.header).toBe("Authorization");
-      for (const r of s.rules) {
-        expect(Object.keys(r).sort()).toEqual(["host", "methods"]);
-        expect(r.methods).toEqual(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
-      }
-    }
-    const byHost = Object.fromEntries(secrets.flatMap((s) => s.rules.map((r) => [r.host as string, s.inject.formatter])));
-    expect(byHost["github.com"]).toBe('Basic {{ base64 "x-access-token:" .Value }}');
-    for (const h of ["api.github.com", "uploads.github.com", "codeload.github.com"]) expect(byHost[h]).toBe("token {{ .Value }}");
+    const secrets = secretsOf(cfg);
+    expect(secrets).toHaveLength(1);
+    expect(Object.keys(secrets[0]).sort()).toEqual(["replace", "rules", "source"]);
+    expect(secrets[0].source).toEqual({ type: "file", path: join(dir, INJECTOR_FILES.token) });
+    expect(secrets[0].replace).toEqual({ proxy_value: STAND_IN, match_headers: ["Authorization"] });
+  });
+
+  it("the rendered rules name the session's own repository only, on three hosts", async () => {
+    const cfg = load((await live()).dir);
+    const git = ["/acme/widgets", "/acme/widgets.git"].flatMap((r) => [`${r}/info/refs`, `${r}/git-upload-pack`, `${r}/git-receive-pack`, `${r}/info/lfs/objects/batch`]);
+    expect(secretsOf(cfg)[0].rules).toEqual([
+      { host: "api.github.com", methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"], paths: ["/repos/acme/widgets/*"] },
+      { host: "api.github.com", methods: ["GET", "HEAD"], paths: [`/repositories/${REPOSITORY_ID}/*`] },
+      { host: "codeload.github.com", methods: ["GET", "HEAD"], paths: ["/acme/widgets/*"] },
+      { host: "github.com", methods: ["GET", "POST"], paths: git },
+    ]);
   });
 
   it("the body cap is the vend cap plus one; upstream_proxy is the forwarder with the upstream-only credential; every listener is loopback", async () => {
@@ -654,6 +678,107 @@ describe("the rendered injector config (AC-B26, Guard 6, R13, R18, F71)", () => 
       https: expect.stringMatching(/^127\.0\.0\.1:\d+$/),
       metrics: expect.stringMatching(/^127\.0\.0\.1:\d+$/),
     });
+  });
+});
+
+describe("the session is checked before the config is rendered from it (PR-3e, CTO N7, N8)", () => {
+  it.each<[string, () => Partial<EgressChainSpawnInput>, Array<{ id: number; fullName: string }>]>([
+    ["a mint reply without repositories", () => ({}), []],
+    ["a mint reply naming one id twice", () => ({}), [{ id: REPOSITORY_ID, fullName: "acme/widgets" }, { id: REPOSITORY_ID, fullName: "acme/gadgets" }]],
+    ["a stand-in with a space", () => ({ session: { ...input(world).session, credentialStandIn: "stand in" } }), [{ id: REPOSITORY_ID, fullName: "acme/widgets" }]],
+    ["an empty stand-in", () => ({ session: { ...input(world).session, credentialStandIn: "" } }), [{ id: REPOSITORY_ID, fullName: "acme/widgets" }]],
+  ])("%s -> spawn-failed at render: no hook, the token revoked, nothing left on disk", async (_n, over, repositories) => {
+    world.mint.mockResolvedValueOnce({ token: TOKEN, expiresAt: Date.now() + 3_600_000, repositorySelection: "selected" as const, repositories, permissions: {} });
+    const out = await settle(spawnEgressChain(input(world, over()), world.io()));
+    expect(out).toEqual({ ok: false, stage: "spawn-failed" });
+    expect(world.spawns).toEqual([]);
+    expect(world.revoke).toHaveBeenCalledWith(TOKEN);
+    expect(dirsUnder(world)).toEqual([]);
+    expect(logged).toContainEqual(expect.objectContaining({ obj: { feature: "egress-chain", op: "spawn-step-failed", session: CID, step: "render" } }));
+  });
+});
+
+describe("secretsPathRules (PR-3e, CTO E5; Guard 2)", () => {
+  const REPOS = ["acme/widgets", "acme/gadgets.js"];
+  const IDS = [4242, 7];
+  const covers = (rules: readonly SecretsPathRule[], host: string, method: string, target: string) => rules.some((r) => r.host === host && r.methods.includes(method) && matchAnyPath(r.paths, target));
+  /** A request for every route the core can inject, from the core's own tables: a new route is a new row here by itself. */
+  const routes = REPOS.flatMap((repo) => {
+    const prefix = (host: string) => (host === "api.github.com" ? `/repos/${repo}` : `/${repo}`);
+    const tails = (r: PolicyRule) => (r.tail === "any" ? ["", "/contents/A%20b.md"] : r.tail === "nonempty" ? ["/tar.gz/refs/heads/Main"] : [`/${r.tail.join("/")}`]);
+    const read = [...READ_RULES, ...RECEIVE_PACK_RULES].flatMap((r) =>
+      r.methods.flatMap((method) =>
+        tails(r).flatMap((tail) => (r.host === "github.com" ? ["", ".git"] : [""]).map((git) => ({ route: r.route, host: r.host as string, method, target: `${prefix(r.host)}${git}${tail}${typeof r.query === "object" ? `?${r.query.exact}` : ""}`, repo }))),
+      ),
+    );
+    // Every REST read also by the repository's id, the form of page 2 (CTO E8).
+    const byId = READ_RULES.filter((r) => r.route === "rest-read").flatMap((r) =>
+      r.methods.flatMap((method) => tails(r).map((tail) => ({ route: "repository-id", host: r.host as string, method, target: `/repositories/${IDS[REPOS.indexOf(repo)]}${tail}`, repo }))),
+    );
+    const write = VEND_REST_ENDPOINTS.map((e) => ({ route: "rest-write", host: "api.github.com", method: e.method as string, target: e.path.replace("{repo}", repo).replace("{n}", "7"), repo }));
+    return [...read, ...byId, ...write];
+  });
+
+  it("the derived routes are not vacuous, and each is one the core really matches", () => {
+    expect(new Set(routes.map((r) => r.route))).toEqual(new Set([...READ_RULES, ...RECEIVE_PACK_RULES].map((r) => r.route as string).concat("rest-write", "repository-id")));
+    expect(routes.length).toBeGreaterThanOrEqual(2 * 18);
+    for (const r of routes) {
+      const target = parseRequestTarget(r.target);
+      expect(target && matchPolicy(r.host as (typeof GITHUB_INJECT_HOSTS)[number], r.method, target), JSON.stringify(r)).toMatchObject(
+        r.route === "repository-id" ? { route: r.route, id: String(IDS[REPOS.indexOf(r.repo)]), crossRepository: false } : { route: r.route, repository: r.repo },
+      );
+    }
+  });
+
+  it("every injectable route of every repository matches a rule, also when sent in mixed case (after repositoryCaseTarget)", () => {
+    const rules = secretsPathRules(REPOS, IDS);
+    for (const r of routes) {
+      expect(covers(rules, r.host, r.method, r.target), JSON.stringify(r)).toBe(true);
+      if (r.route === "repository-id") continue; // an id has one spelling
+      const mixed = r.target.replace("acme", "Acme");
+      expect(covers(rules, r.host, r.method, mixed), mixed).toBe(false);
+      expect(covers(rules, r.host, r.method, repositoryCaseTarget(r.host as (typeof GITHUB_INJECT_HOSTS)[number], mixed)), mixed).toBe(true);
+    }
+  });
+
+  // The probe and the memory row run where this function is not at hand, so they read its output from a file.
+  it("the copy the measurement scripts read is what the function renders for their repository", () => {
+    const copy = JSON.parse(readFileSync(join(__dirname, "infra", "egress-chain", "path-rules.json"), "utf8")) as unknown;
+    expect(copy).toEqual(secretsPathRules(["o/r"], [1]));
+  });
+
+  it("every pattern names one of the session's repositories, and other repositories match nothing", () => {
+    const rules = secretsPathRules(REPOS, IDS);
+    const patterns = rules.flatMap((r) => r.paths);
+    expect(patterns.filter((p) => p.startsWith("/repositories/"))).toEqual(IDS.map((id) => `/repositories/${id}/*`));
+    for (const p of patterns.filter((x) => !x.startsWith("/repositories/"))) expect(REPOS.some((r) => new RegExp(`^(?:/repos)?/${r.replace(".", "\\.")}(?:\\.git)?/`).test(p)), p).toBe(true);
+    expect(rules.every((r) => r.paths.length > 0)).toBe(true);
+    for (const r of routes.filter((x) => x.route === "repository-id")) {
+      for (const other of ["42421", "424", "04242", "77"]) expect(covers(rules, r.host, r.method, r.target.replace(/\d+/, other)), other).toBe(false);
+      for (const method of ["POST", "PUT", "PATCH", "DELETE"]) expect(covers(rules, r.host, method, r.target), method).toBe(false);
+    }
+    for (const r of routes.filter((x) => x.route !== "repository-id")) {
+      for (const other of ["acme/widgets-2", "acme2/widgets", "other/repo"]) expect(covers(rules, r.host, r.method, r.target.replace(r.repo, other)), other).toBe(false);
+    }
+    for (const host of GITHUB_INJECT_HOSTS) for (const t of ["/", "/search/issues", "/user", "/acme", "/repos/acme", "/repositories"]) expect(covers(rules, host, "GET", t), `${host}${t}`).toBe(false);
+  });
+
+  it.each([
+    ["no repository", []],
+    ["a glob", ["acme/*"]],
+    ["a glob owner", ["*/widgets"]],
+    ["an uppercase name", ["Acme/widgets"]],
+    ["no repo half", ["acme"]],
+    ["an empty repo half", ["acme/"]],
+    ["a dot segment", ["acme/.."]],
+    ["three segments", ["acme/widgets/x"]],
+    ["one good and one bad", ["acme/widgets", "acme/[a]"]],
+  ])("throws on %s: a rule without paths would cover every path", (_n, repositories) => {
+    expect(() => secretsPathRules(repositories, IDS)).toThrow();
+  });
+
+  it("throws without a repository id", () => {
+    expect(() => secretsPathRules(REPOS, [])).toThrow();
   });
 });
 
@@ -759,7 +884,7 @@ describe("fail closed at each step, nothing left behind (F2, CTO Q6)", () => {
     world.mint.mockImplementationOnce(
       () =>
         new Promise((r) => {
-          release = () => r({ token: TOKEN, expiresAt: Date.now() + 3_600_000, repositorySelection: "selected" as const, repositories: [], permissions: {} });
+          release = () => r({ token: TOKEN, expiresAt: Date.now() + 3_600_000, repositorySelection: "selected" as const, repositories: [{ id: REPOSITORY_ID, fullName: "acme/widgets" }], permissions: {} });
         }),
     );
     const p = spawnEgressChain(input(world), world.io());
@@ -778,6 +903,32 @@ describe("fail closed at each step, nothing left behind (F2, CTO Q6)", () => {
 // ---------------------------------------------------------------------------------------------------------------------------
 // Dispose, death, expiry
 // ---------------------------------------------------------------------------------------------------------------------------
+
+// Both paths hold the live token when they report. A real `io.revoke` never rejects, so only a test takes them.
+describe("a revoke that fails is reported without the token", () => {
+  const REPORT = { feature: "egress-chain", op: "token-revoke-failed", message: "egress chain token revoke failed", extra: { conversationId: CID } };
+  const revokeReports = () => vi.mocked(reportSilentFallback).mock.calls.filter(([, o]) => o.op === "token-revoke-failed");
+  beforeEach(() => void world.revoke.mockRejectedValue(new Error(`no answer for ${TOKEN}`)));
+
+  it("when a live chain is disposed", async () => {
+    await live();
+    disposeEgressChain(CID, "web-off");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(world.revoke).toHaveBeenCalledWith(TOKEN);
+    expect(revokeReports()).toEqual([[null, REPORT]]);
+  });
+
+  it("when the token was minted after the teardown", async () => {
+    world.mint.mockImplementationOnce(async () => {
+      disposeEgressChain(CID, "web-off");
+      return { token: TOKEN, expiresAt: Date.now() + 3_600_000, repositorySelection: "selected" as const, repositories: [{ id: REPOSITORY_ID, fullName: "acme/widgets" }], permissions: {} };
+    });
+    expect(await settle(spawnEgressChain(input(world), world.io()))).toEqual({ ok: false, stage: "disposed" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(world.revoke).toHaveBeenCalledWith(TOKEN);
+    expect(revokeReports()).toEqual([[null, REPORT]]);
+  });
+});
 
 describe("disposeEgressChain (F3, R21, Guard 7 row 3c)", () => {
   it("marks disposing and the cause before any signal, kills -pgid, revokes, removes the dir, keeps a secret-free tombstone", async () => {
@@ -866,6 +1017,8 @@ describe("markChainDead and the watchdog (G6, R3, R16, Guard 7 row 3d)", () => {
     expect(Object.keys(ev[0].extra ?? {}).sort()).toEqual(["conversationId", "exit_code", "last_ok_ms", "pid_alive", "rss_kb_last", "signal", "uptime_ms"]);
     expect(ev[0].extra).toMatchObject({ conversationId: CID, exit_code: 137, signal: null, rss_kb_last: 61000 + 27140 });
     expect(logged.filter((l) => l.msg.startsWith("SOLEUR_EGRESS_CHAIN_DEAD")).map((l) => l.msg)).toEqual([`SOLEUR_EGRESS_CHAIN_DEAD session=${CID} reason=hook-exit`]);
+    expect(logged.filter((l) => l.obj.op === "egress-chain-dead").map((l) => l.obj)).toEqual([{ feature: "egress-chain", op: "egress-chain-dead", session: CID, stage: "hook-exit" }]);
+    expect(Object.keys(ev[0]).sort()).toEqual(["extra", "feature", "fingerprint", "message", "op", "tags"]);
     // R3: disposed (token revoked, group killed, directory removed), tombstone says chain-dead.
     expect(world.revoke).toHaveBeenCalledWith(TOKEN);
     expect(existsSync(dir)).toBe(false);
@@ -1149,6 +1302,82 @@ describe("B-3: the hook's stdout and stderr reach the logger only through the li
     for (const l of lines) expect(Object.keys(l.obj).sort()).toEqual(expect.arrayContaining(["feature", "generation", "op", "session", "stream"]));
   });
 
+  // PR-3e (CTO N10, CLO K6.1; Guard 6): the injector logs every request at info, in a nested `audit` object. A 401 from an
+  // inject host is the only production sign of a broken token swap.
+  it("a 401 from an inject host is logged at warn, whatever level the child gave it; no other status and no other host is", async () => {
+    await live();
+    logged.length = 0;
+    const send = (host: string, status_code: number) => world.hook.stdout.write(`${JSON.stringify({ level: "INFO", msg: "request", audit: { host, method: "GET", path: "/p", status_code } })}\n`);
+    for (const host of GITHUB_INJECT_HOSTS) send(host, 401);
+    send("example.test", 401);
+    for (const status of [200, 400, 403, 404, 500]) send("api.github.com", status);
+    for (let i = 0; i < 12; i++) await new Promise((r) => process.nextTick(r));
+    const lines = logged.filter((l) => l.obj.op === "child-line");
+    expect(lines.map((l) => [l.level, l.obj.child_level, l.obj.host, l.obj.status])).toEqual([
+      ...GITHUB_INJECT_HOSTS.map((host) => ["warn", "info", host, 401]),
+      ["debug", "info", "other", 401],
+      ...[200, 400, 403, 404, 500].map((status) => ["debug", "info", "api.github.com", status]),
+    ]);
+  });
+
+  // CTO, review of PR #14745: a client in a loop writes one 401 per try.
+  describe("the 401 line, bounded per chain", () => {
+    const send = async (n: number, host: string, method: string, level = "INFO") => {
+      for (let i = 0; i < n; i++) world.hook.stdout.write(`${JSON.stringify({ level, msg: "request", audit: { host, method, path: "/p", status_code: 401 } })}\n`);
+      for (let i = 0; i < n + 12; i++) await new Promise((r) => process.nextTick(r));
+    };
+    const levels = () => logged.filter((l) => l.obj.op === "child-line").map((l) => l.level);
+    const count = (level: string) => levels().filter((l) => l === level).length;
+
+    it("100 equal ones: the first at warn, 99 at debug; another host or method has its own first; after the window, one more", async () => {
+      await live();
+      logged.length = 0;
+      await send(100, "github.com", "GET");
+      expect([levels()[0], count("warn"), count("debug")]).toEqual(["warn", 1, 99]);
+      await send(2, "github.com", "POST");
+      await send(2, "api.github.com", "GET");
+      expect(count("warn")).toBe(3);
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1);
+      await send(2, "github.com", "GET");
+      expect(count("warn")).toBe(4);
+    });
+
+    it("a client that never stops still gets one line per window", async () => {
+      await live();
+      logged.length = 0;
+      await send(1, "github.com", "GET");
+      await vi.advanceTimersByTimeAsync(3 * 60 * 1000);
+      await send(1, "github.com", "GET");
+      await vi.advanceTimersByTimeAsync(2 * 60 * 1000 + 1);
+      await send(1, "github.com", "GET");
+      expect(levels()).toEqual(["warn", "debug", "warn"]);
+    });
+
+    it("a new chain starts fresh, and a line the child itself put at warn or above is never held back", async () => {
+      await live();
+      await send(1, "github.com", "GET");
+      await live();
+      logged.length = 0;
+      await send(2, "github.com", "GET");
+      expect(levels()).toEqual(["warn", "debug"]);
+      await send(3, "github.com", "GET", "WARN");
+      expect(count("warn")).toBe(4);
+    });
+  });
+
+  it("the module's own lines of a full chain life hold exactly these fields", async () => {
+    await live();
+    world.hook.stdout.write(`${JSON.stringify({ level: "INFO", msg: "request", audit: { host: "github.com", method: "GET", path: "/acme/widgets", status_code: 200 } })}\n`);
+    for (let i = 0; i < 12; i++) await new Promise((r) => process.nextTick(r));
+    // The end line is written only when the chain has something to count.
+    for (let i = 0; i < 2; i++) world.hook.channel.emitFromHook({ v: CHANNEL_PROTOCOL_VERSION, type: "fault", op: "connect-refused" });
+    disposeEgressChain(CID, "web-off");
+    const keys = (op: string) => logged.filter((l) => l.obj.op === op).map((l) => Object.keys(l.obj).sort());
+    expect(keys("chain-live")).toEqual([["feature", "generation", "op", "session"]]);
+    expect(keys("child-line")).toEqual([["child_level", "feature", "generation", "host", "method", "op", "session", "status", "stream"]]);
+    expect(keys("chain-ended")).toEqual([["cause", "feature", "generation", "hook_faults_suppressed", "op", "session"]]);
+  });
+
   it("the chain module reads no child output raw (no resume-and-forget, no data handler of its own)", () => {
     const src = readFileSync(join(__dirname, "..", "server", "egress-chain.ts"), "utf8");
     expect(src).not.toMatch(/\.stdout\?*\.(on|resume|pipe)\(|\.stderr\?*\.(on|resume|pipe)\(/);
@@ -1378,7 +1607,7 @@ describe("dead code and tombstones (A10, A14)", () => {
 
 describe("the production mint and revoke bindings (A15, test-design P2-1)", () => {
   it("with no override, the chain mints through mintScopedInstallationToken with the input's permissions object, and dispose revokes through revokeInstallationToken", async () => {
-    vi.mocked(mintScopedInstallationToken).mockReset().mockResolvedValue({ token: TOKEN, expiresAt: Date.now() + 3_600_000, repositorySelection: "selected", repositories: [], permissions: {} } as never);
+    vi.mocked(mintScopedInstallationToken).mockReset().mockResolvedValue({ token: TOKEN, expiresAt: Date.now() + 3_600_000, repositorySelection: "selected", repositories: [{ id: REPOSITORY_ID, fullName: "acme/widgets" }], permissions: {} } as never);
     vi.mocked(revokeInstallationToken).mockReset().mockResolvedValue(undefined as never);
     const { mint: _m, revoke: _r, ...io } = world.io();
     const inp = input(world, { permissions: BROKER_TOKEN_PERMISSIONS });

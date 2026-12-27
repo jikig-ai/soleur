@@ -412,6 +412,41 @@ describe("buildAgentQueryOptions — GitHub egress derived from ghToken (#5041 f
     expect(opts.sandbox?.network?.allowedDomains).toEqual([]);
   });
 
+  // #11637 PR-3e (CTO N5): a refused, open session. The flag opens today's list and nothing else: no credential is added.
+  const webEgress = { workspaceId: "ws-1", token: "tok-abc", port: 28711 };
+  it("uncredentialedGithubReads with a live forwarder and no token → exactly the entitled list, and the same env as without it", () => {
+    vi.mocked(buildAgentEnv).mockClear();
+    const open = buildAgentQueryOptions({ ...minArgs, webEgress, uncredentialedGithubReads: true });
+    const closed = buildAgentQueryOptions({ ...minArgs, webEgress });
+    expect(open.sandbox?.network?.allowedDomains).toEqual(["github.com", "api.github.com", "registry.npmjs.org", ...EXPECTED_SA_ACCOUNTS]);
+    expect(closed.sandbox?.network?.allowedDomains).toEqual([]);
+    const [a, b] = vi.mocked(buildAgentEnv).mock.calls;
+    expect(a).toEqual(b);
+    expect({ ...open.sandbox, network: closed.sandbox?.network }).toEqual(closed.sandbox);
+  });
+
+  it.each([undefined, false])("uncredentialedGithubReads %s → closed without a token, today's list with one", (reads) => {
+    expect(buildAgentQueryOptions({ ...minArgs, webEgress, uncredentialedGithubReads: reads }).sandbox?.network?.allowedDomains).toEqual([]);
+    expect(buildAgentQueryOptions({ ...minArgs, ghToken: "ghs_install_tok", uncredentialedGithubReads: reads }).sandbox?.network?.allowedDomains).toEqual([
+      "github.com",
+      "api.github.com",
+      "registry.npmjs.org",
+      ...EXPECTED_SA_ACCOUNTS,
+    ]);
+  });
+
+  it.each([
+    ["without the forwarder (no credential census)", { uncredentialedGithubReads: true }, /uncredentialedGithubReads/],
+    ["together with a token", { uncredentialedGithubReads: true, webEgress, ghToken: "ghs_install_tok" }, /uncredentialedGithubReads/],
+    [
+      "in a broker-live session",
+      { uncredentialedGithubReads: true, webEgress, brokerLive: { brokerPlaceholder: "soleur-stand-in-x", caBundlePath: "/ca.pem", noProxy: "localhost", injectHosts: ["github.com"] } },
+      /brokerLive with the unscoped GitHub egress/,
+    ],
+  ])("uncredentialedGithubReads throws %s", (_n, extra, message) => {
+    expect(() => buildAgentQueryOptions({ ...minArgs, ...extra })).toThrow(message);
+  });
+
   it("empty-string ghToken → fully closed (graceful-degradation parity with GH_TOKEN injection)", () => {
     const opts = buildAgentQueryOptions({ ...minArgs, ghToken: "" });
     expect(opts.sandbox?.network?.allowedDomains).toEqual([]);
