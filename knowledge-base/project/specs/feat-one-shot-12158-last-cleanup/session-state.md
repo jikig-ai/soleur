@@ -28,3 +28,4 @@ cto_spawns=2
 - Never re-run an apply run from before bd84c4534e. V4 (#14448) and #14449 are out of scope.
 - Leave other sessions' worktrees alone; no cleanup-merged across them. PU_TIERB=0 for local tests.
 - Ref, never Closes, for #12158, #9927, #10390. Technical questions go to the CTO agent.
+- ci-is-the-gate: shall we rely on CI instead as the machine is contended?
