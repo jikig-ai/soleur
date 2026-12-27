@@ -13,10 +13,13 @@
 # found only in the shipped binary; userland is a package of the image's system (apk or deb); any other row
 # is unclassified, which is a problem: this file then needs an update. The listing proves that the scanner
 # could read the image, because a report on an unreadable one also has no findings.
-# Problems: unclassified_rows, severity_sum_mismatch, split_sum_mismatch, gating, no_go_modules,
+# Problems: unclassified_rows, severity_sum_mismatch, fix_state_unknown (a fix state this file does not know,
+# which must not read as "no fix"), ignored_findings (a setting hid findings), gating, no_go_modules,
 # no_system_packages, go_version.
+# An empty fix state is a problem too. Grype writes one for a finding that only NVD lists on an Alpine package
+# with no fix, so such a row turns the check red until it is read by hand (strict on purpose, CTO ruling, 2026-12-27).
 def sev: (.vulnerability.severity // "" | ascii_downcase | if . == "" then "unknown" else . end);
-def fixable: ((.vulnerability.fix.state // "" | ascii_downcase) == "fixed");
+def fix_state: (.vulnerability.fix.state // "" | ascii_downcase);
 def place:
   if (.artifact.type | IN("apk", "deb")) then "userland"
   elif .artifact.type == "go-module"
@@ -25,12 +28,12 @@ def place:
 
 # Exactly one document each: a second one could hide a finding.
 if ($report | length) != 1 or ($report[0] | type != "object" or (.matches | type) != "array") then "refused invalid_json"
-# Grype uses no advisory of the image's own system when it cannot name that system, and still exits 0.
-elif ($report[0].distro.name | type == "string" and test("\\A[a-z0-9._-]+\\z")) | not then "refused distro_unknown"
+# Grype uses no advisory of the image's own system when it cannot name that system and its version, and still exits 0.
+elif ([$report[0].distro | .name, .version] | all(.[]; type == "string" and test("\\A[a-z0-9._-]+\\z"))) | not then "refused distro_unknown"
 elif ($listing | length) != 1 or ($listing[0] | type != "object" or (.components | type) != "array") then "refused listing_invalid"
 else
   ($report[0].matches | length) as $total
-  | [$report[0].matches[] | {sev: sev, fixable: fixable, place: place}]
+  | [$report[0].matches[] | {sev: sev, fixable: (fix_state == "fixed"), fix_known: (fix_state | IN("fixed", "not-fixed", "wont-fix", "unknown")), place: place}]
   | map(.gating = (.fixable and (.sev | IN("critical", "high", "unknown")))) as $rows
   | [$listing[0].components[] | .purl // "" | strings] as $purls
   | def count(f): [$rows[] | select(f)] | length;
@@ -48,7 +51,8 @@ else
   | [
       (if .unclassified > 0 then "unclassified_rows" else empty end),
       (if (.sev | add) != .total then "severity_sum_mismatch" else empty end),
-      (if .unclassified == 0 and (.split | add) != (.fix | add) then "split_sum_mismatch" else empty end),
+      (if any($rows[]; .fix_known | not) then "fix_state_unknown" else empty end),
+      (if ($report[0].ignoredMatches // []) != [] then "ignored_findings" else empty end),
       (if (.fix | add) > 0 then "gating" else empty end),
       (if .modules == 0 then "no_go_modules" else empty end),
       (if .system == 0 then "no_system_packages" else empty end),

@@ -501,7 +501,7 @@ function workflowBuildkit(text: string): string {
 }
 
 // Paths that change the built image: a pull request touching one runs the rehearsal and the measurement.
-const BUILD_PATHS = ["apps/web-platform/infra/iron-proxy-build/**", "scripts/iron-proxy-build.sh", "scripts/lib/injector-image-cve.jq"];
+const BUILD_PATHS = ["apps/web-platform/infra/iron-proxy-build/**", "scripts/iron-proxy-build.sh", "scripts/lib/injector-image-cve.jq", "scripts/lib/injector-scan/**"];
 
 // One job's steps against STEPS: count, order, and each reviewed field.
 function stepProblems(wf: Workflow, text: string, j: JobName): string[] {

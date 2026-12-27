@@ -10,19 +10,21 @@
 #
 # <tag> is vX.Y.Z-soleur.N and names apps/web-platform/infra/iron-proxy-build/<tag>.env. <new dir> must
 # not exist; on success it holds `layout/` (the OCI layout, whose index.json bytes hash to the recipe's
-# INDEX_DIGEST) and `iron-proxy` (the binary taken out of that layout).
+# INDEX_DIGEST), `iron-proxy` (the binary taken out of that layout) and `built` (the tag and index digest).
 #
 # --rehearse checks out the source with umask 077 and old file times, so a digest that depends on either
 # fails, and runs the binary's --version in a container with no network, no mounts, no capabilities and a
-# non-root user. The publishing job must not pass it: there the binary is never executed, because equal
-# bytes already ran in the rehearsal.
+# non-root user. The publishing job must not pass it: there the binary is never executed. Equal bytes should have
+# run in the pull request's rehearsal; nothing here checks that.
 #
 # The caller provides the buildx builder (docker/setup-buildx-action in CI). The binary sha256 is always
 # checked. The index digest is checked only when the running BuildKit is the recipe's, because another
-# BuildKit may write other metadata around the same files; otherwise both values are printed.
+# BuildKit may write other metadata around the same files; otherwise both values are printed and the last line
+# says digest=not_checked. A builder whose BuildKit image cannot be read is refused.
 #
-# --scan reads the built layout with Grype (the daily watcher's version and its classifier,
-# scripts/lib/injector-image-cve.jq) and fails on any fixable critical, high or unknown-severity finding,
+# --scan reads the layout that a finished build of the same recipe left in <dir>, with Grype (the daily watcher's
+# version, its settings and canary in scripts/lib/injector-scan/, and its classifier
+# scripts/lib/injector-image-cve.jq). It fails on any fixable critical, high or unknown-severity finding,
 # on a scanner that cannot find the canary, and on an image whose packages it could not list. This
 # repository is public: only counts and fixed status words are printed. To see which advisory refused a
 # recipe, build and scan it locally and read <dir>/scan/report.json.
@@ -32,7 +34,7 @@
 #
 # Exit codes: 0 with one `IRON_PROXY_BUILD_DONE ...`, `IRON_PROXY_SCAN_DONE ...` or `IRON_PROXY_UPSTREAM_OK ...` line; 1 with one
 # `::error::IRON_PROXY_BUILD_FAIL stage=<stage> ...` line (setup, recipe, upstream, source, build, layout, sha256,
-# digest, version, scan); 64 usage.
+# digest, version, scan); 2 with one `FATAL: ...` line when --out is an unsafe path, before anything is written; 64 usage.
 set -euo pipefail
 
 usage() { echo "usage: iron-proxy-build.sh --recipe <tag> --out <new dir> [--rehearse] | --scan <tag> --out <dir> | --check-upstream <tag> | --print-recipe <tag>" >&2; exit 64; }
@@ -65,6 +67,7 @@ esac
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RECIPE_DIR="$ROOT/apps/web-platform/infra/iron-proxy-build"
+SCAN_LIB="$ROOT/scripts/lib/injector-scan"
 KEYS=(SOURCE_REPO SOURCE_COMMIT SOURCE_EPOCH BASE_TAG BASE_TAG_COMMIT GO_IMAGE BASE_IMAGE BUILDKIT_IMAGE BINARY_SHA256 INDEX_DIGEST)
 IMAGE_RE='^[a-z0-9.-]+(/[a-z0-9._-]+)+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$'
 declare -A R=()
@@ -109,22 +112,28 @@ fi
 # into a message.
 creds="$(compgen -e | grep -E '(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_KEY|PRIVATE_KEY)' || true)"
 [[ -z "$creds" ]] || fail setup "a credential-named variable is set (${creds//$'\n'/ }); run the build without it"
-for tool in docker git jq tar sha256sum; do command -v "$tool" >/dev/null || fail setup "${tool} is not installed"; done
+for tool in docker git jq realpath tar sha256sum timeout; do command -v "$tool" >/dev/null || fail setup "${tool} is not installed"; done
 
 if [[ "$MODE" == "scan" ]]; then
   command -v grype >/dev/null || fail setup "grype is not installed"
+  # GRYPE_* variables override the settings file, so one could hide findings.
+  stray="$(compgen -e | grep -E '^GRYPE_' | grep -vxE 'GRYPE_(VERSION|SHA256|DB_CACHE_DIR)' || true)"
+  [[ -z "$stray" ]] || fail setup "a variable that changes the scanner is set (${stray//$'\n'/ }); run the scan without it"
   [[ -f "$OUT/layout/index.json" ]] || fail setup "--out holds no built layout"
-  OUT="$(cd "$OUT" && pwd)"
+  OUT="$(cd "$OUT" && pwd)" || fail setup "--out is not readable"
   assert_fixture_dir "$OUT"
+  got="$(sha256sum "$OUT/layout/index.json")" || fail setup "could not hash the layout's index"
+  index="sha256:${got%% *}"
+  [[ "$(cat "$OUT/built" 2>/dev/null)" == "${TAG} ${index}" ]] || fail setup "--out holds no finished build of ${TAG}"
   mkdir -p "$OUT/scan" || fail setup "could not create the scan directory"
   report="$OUT/scan/report.json" listing="$OUT/scan/listing.json" canary="$OUT/scan/canary.json"
   rm -f "$report" "$listing" "$canary"
   rc=0
-  timeout -k 5 300 grype "purl:$ROOT/scripts/image-cve-scan-fixtures/canary.purl" -o json --file "$canary" >"$OUT/scan/canary.log" 2>&1 || rc=$?
+  timeout -k 5 300 grype "purl:$SCAN_LIB/canary.purl" --config "$SCAN_LIB/grype.yaml" -o json --file "$canary" >"$OUT/scan/canary.log" 2>&1 || rc=$?
   [[ "$rc" -eq 0 ]] || fail scan "status=canary_error rc=${rc}"
-  jq -es 'length == 1 and (.[0].matches | type == "array" and length > 0)' "$canary" >/dev/null 2>&1 \
-    || fail scan "status=canary_silent: the scanner did not find a known-vulnerable package, so a clean result proves nothing"
-  timeout -k 5 300 grype "oci-dir:$OUT/layout" -o "json=$report" -o "cyclonedx-json=$listing" >"$OUT/scan/scan.log" 2>&1 || rc=$?
+  jq -es -f "$SCAN_LIB/canary.jq" "$canary" >/dev/null 2>&1 \
+    || fail scan "status=canary_silent: the scanner did not find every known-vulnerable package, so a clean result proves nothing"
+  timeout -k 5 300 grype "oci-dir:$OUT/layout" --config "$SCAN_LIB/grype.yaml" -o "json=$report" -o "cyclonedx-json=$listing" >"$OUT/scan/scan.log" 2>&1 || rc=$?
   [[ "$rc" -eq 0 ]] || fail scan "status=scan_error rc=${rc}"
   go="${R[GO_IMAGE]%@*}"
   line="$(jq -rn --slurpfile report "$report" --slurpfile listing "$listing" --arg binary /usr/local/bin/iron-proxy --arg go "${go##*:}" \
@@ -134,7 +143,7 @@ if [[ "$MODE" == "scan" ]]; then
   read -r total critical high medium low negligible unknown fix_critical fix_high fix_unknown unclassified gate_binary gate_userland modules system <<<"${BASH_REMATCH[2]}"
   counts="total=${total} critical=${critical} high=${high} medium=${medium} low=${low} negligible=${negligible} unknown=${unknown} fixable_critical=${fix_critical} fixable_high=${fix_high} fixable_unknown=${fix_unknown} unclassified=${unclassified} gating_binary=${gate_binary} gating_userland=${gate_userland} go_modules=${modules} system_packages=${system}"
   [[ "$problems" == "-" ]] || fail scan "status=${problems} ${counts}"
-  echo "IRON_PROXY_SCAN_DONE tag=${TAG} ${counts}"
+  echo "IRON_PROXY_SCAN_DONE tag=${TAG} index=${index} ${counts}"
   exit 0
 fi
 
@@ -158,14 +167,17 @@ if [[ "$MODE" == "upstream" ]]; then
     || fail upstream "SOURCE_COMMIT ${R[SOURCE_COMMIT]} is not on upstream's main: it may exist only in a fork. Do not build it"
   git -C "$scratch/up.git" merge-base --is-ancestor "${R[BASE_TAG_COMMIT]}" "${R[SOURCE_COMMIT]}" 2>/dev/null \
     || fail upstream "SOURCE_COMMIT does not come after ${R[BASE_TAG]}, so the version would be wrong"
-  echo "IRON_PROXY_UPSTREAM_OK tag=${TAG} commit=${R[SOURCE_COMMIT]} on=main after=${R[BASE_TAG]}"
+  echo "IRON_PROXY_UPSTREAM_OK tag=${TAG} commit=${R[SOURCE_COMMIT]} repo=${R[SOURCE_REPO]} on=main after=${R[BASE_TAG]}"
   exit 0
 fi
 
+builder="$(docker buildx inspect 2>/dev/null || true)"
+buildkit="$(sed -nE 's/^Driver Options:.*image="?([^" ]+)"?.*$/\1/p' <<<"$builder" | head -n 1)"
+[[ -n "$buildkit" ]] || fail setup "the builder's BuildKit image could not be read: create it with --driver docker-container --driver-opt image=<the recipe's BUILDKIT_IMAGE>"
 [[ -n "$OUT" && ! -e "$OUT" ]] || fail setup "--out must name a directory that does not exist yet"
-mkdir -p "$OUT" || fail setup "could not create the --out directory"
-OUT="$(cd "$OUT" && pwd)"
+OUT="$(realpath -m -- "$OUT")" || fail setup "--out is not a usable path"
 assert_fixture_dir "$OUT"
+mkdir -p "$OUT" || fail setup "could not create the --out directory"
 SRC="$OUT/src" LAYOUT="$OUT/layout"
 
 # --- source: exactly the pinned commit and the one tag. Go stamps the module version from the tags it can
@@ -184,12 +196,10 @@ got="$(git -C "$SRC" rev-parse "refs/tags/${R[BASE_TAG]}^{commit}")" || fail sou
 [[ "$got" == "${R[BASE_TAG_COMMIT]}" ]] || fail source "upstream's ${R[BASE_TAG]} now names ${got}, the recipe says ${R[BASE_TAG_COMMIT]}: a moved tag. Do not build; read the upstream history first"
 got="$(git -C "$SRC" log -1 --format=%ct "${R[SOURCE_COMMIT]}")" || fail source "the commit time is not readable"
 [[ "$got" == "${R[SOURCE_EPOCH]}" ]] || fail source "SOURCE_EPOCH is ${R[SOURCE_EPOCH]}, the commit's time is ${got}"
-[[ "$REHEARSE" -eq 0 ]] || find "$SRC" -path "$SRC/.git" -prune -o -exec touch -h -d '2001-02-03T04:05:06Z' {} +
+[[ "$REHEARSE" -eq 0 ]] || find "$SRC" -path "$SRC/.git" -prune -o -exec touch -h -d '2001-02-03T04:05:06Z' {} + || fail source "could not set the old file times"
 
 # --- build
-builder="$(docker buildx inspect 2>/dev/null || true)"
-buildkit="$(sed -nE 's/^Driver Options:.*image="?([^" ]+)"?.*$/\1/p' <<<"$builder" | head -n 1)"
-echo "IRON_PROXY_BUILD_START tag=${TAG} commit=${R[SOURCE_COMMIT]} buildkit=${buildkit:-unknown}"
+echo "IRON_PROXY_BUILD_START tag=${TAG} commit=${R[SOURCE_COMMIT]} buildkit=${buildkit}"
 rc=0
 SOURCE_DATE_EPOCH="${R[SOURCE_EPOCH]}" timeout -k 10 1200 docker buildx build --no-cache --progress=plain \
   --platform linux/amd64 --provenance=false --sbom=false \
@@ -200,13 +210,14 @@ SOURCE_DATE_EPOCH="${R[SOURCE_EPOCH]}" timeout -k 10 1200 docker buildx build --
   "$RECIPE_DIR" >"$OUT/build.log" 2>&1 || rc=$?
 if [[ "$rc" -ne 0 ]]; then
   tail -n 40 "$OUT/build.log" >&2
-  fail build "docker buildx build failed (rc=${rc}). An image that no longer exists at its registry cannot be rebuilt: make the next -soleur.N recipe. A docker-container builder is required"
+  [[ "$rc" -ne 124 && "$rc" -ne 137 ]] || fail build "the build was stopped after 20 minutes (rc=${rc}): run it again"
+  fail build "docker buildx build failed (rc=${rc}); the lines above say why. After a network or registry error, run it again. Only when an image no longer exists at its registry is the next -soleur.N recipe needed"
 fi
 
 # --- layout: every blob hashes to its name, and exactly one layer of the one platform child has the binary
 [[ -f "$LAYOUT/index.json" ]] || fail layout "the build wrote no index.json"
 while IFS= read -r blob; do
-  got="$(sha256sum "$blob")"
+  got="$(sha256sum "$blob")" || fail layout "could not hash a blob"
   [[ "${got%% *}" == "${blob##*/}" ]] || fail layout "a blob does not hash to its name"
 done < <(find "$LAYOUT/blobs/sha256" -type f)
 child="$(jq -re 'select(.manifests | length == 1) | .manifests[0] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest' "$LAYOUT/index.json")" \
@@ -221,25 +232,29 @@ while IFS= read -r layer; do
   fi
 done <<<"$layers"
 [[ "$hits" -eq 1 ]] || fail layout "expected the binary in exactly 1 layer, found it in ${hits}"
-rm -rf "$SRC"
+rm -rf "$SRC" || fail layout "could not remove the source checkout"
 
-got="$(sha256sum "$OUT/iron-proxy")"
+got="$(sha256sum "$OUT/iron-proxy")" || fail sha256 "could not hash the binary"
 binary="${got%% *}"
 [[ "$binary" == "${R[BINARY_SHA256]}" ]] || fail sha256 "the binary hashes to ${binary}, the recipe says ${R[BINARY_SHA256]}"
-got="$(sha256sum "$LAYOUT/index.json")"
+got="$(sha256sum "$LAYOUT/index.json")" || fail digest "could not hash the index"
 index="sha256:${got%% *}"
 digest=checked
 if [[ "$buildkit" == "${R[BUILDKIT_IMAGE]}" ]]; then
   [[ "$index" == "${R[INDEX_DIGEST]}" ]] || fail digest "the index hashes to ${index}, the recipe says ${R[INDEX_DIGEST]}"
 else
   digest=not_checked
-  echo "IRON_PROXY_BUILD_NOTE the running BuildKit is ${buildkit:-unknown}, not the recipe's; index built=${index} recipe=${R[INDEX_DIGEST]}"
+  echo "IRON_PROXY_BUILD_NOTE the running BuildKit is ${buildkit}, not the recipe's; index built=${index} recipe=${R[INDEX_DIGEST]}"
 fi
 
 version=not_run
 if [[ "$REHEARSE" -eq 1 ]]; then
-  docker pull -q "${R[BASE_IMAGE]}" >/dev/null || fail version "could not pull the base image"
-  chmod 0755 "$OUT/iron-proxy"
+  for try in 1 2 3; do
+    timeout -k 5 120 docker pull -q "${R[BASE_IMAGE]}" >/dev/null && break
+    [[ "$try" -lt 3 ]] || fail version "could not pull the base image in 3 tries: run it again"
+    sleep $((try * 5))
+  done
+  chmod 0755 "$OUT/iron-proxy" || fail version "could not make the binary executable"
   cid="$(docker create --network none --cap-drop ALL --security-opt no-new-privileges --user 65532:65532 --entrypoint /iron-proxy "${R[BASE_IMAGE]}" --version)" \
     || fail version "could not create the version container"
   # shellcheck disable=SC2064 # expand the id now
@@ -249,4 +264,5 @@ if [[ "$REHEARSE" -eq 1 ]]; then
   [[ "${said##* }" == "${TAG#v}" ]] || fail version "the binary says '${said:0:80}', expected ${TAG#v}"
   version=ok
 fi
+printf '%s %s\n' "$TAG" "$index" >"$OUT/built" || fail layout "could not record the finished build"
 echo "IRON_PROXY_BUILD_DONE tag=${TAG} index=${index} digest=${digest} binary_sha256=${binary} version=${version}"

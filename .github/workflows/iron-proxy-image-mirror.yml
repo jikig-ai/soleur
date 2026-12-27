@@ -54,6 +54,7 @@ on:
       - 'apps/web-platform/infra/iron-proxy-build/**'
       - 'scripts/iron-proxy-build.sh'
       - 'scripts/lib/injector-image-cve.jq'
+      - 'scripts/lib/injector-scan/**'
   workflow_dispatch:
     inputs:
       mode:
