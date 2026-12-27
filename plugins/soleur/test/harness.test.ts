@@ -42,6 +42,12 @@ beforeEach(() => {
     OPENCODE_SESSION_ID: process.env.OPENCODE_SESSION_ID,
     OPENCODE_TERMINAL: process.env.OPENCODE_TERMINAL,
     AI_AGENT: process.env.AI_AGENT,
+    DSH_SOLEUR_RUNTIME: process.env.DSH_SOLEUR_RUNTIME,
+    DSH_SOLEUR_PLUGIN_ROOT: process.env.DSH_SOLEUR_PLUGIN_ROOT,
+    DSH_SESSION_ID: process.env.DSH_SESSION_ID,
+    DSH_SHELL: process.env.DSH_SHELL,
+    DSH_HOME: process.env.DSH_HOME,
+    SOLEUR_DSH_RUNTIME: process.env.SOLEUR_DSH_RUNTIME,
   };
   delete process.env.CLAUDECODE;
   delete process.env.CODEX_THREAD_ID;
@@ -55,6 +61,12 @@ beforeEach(() => {
   delete process.env.OPENCODE_SESSION_ID;
   delete process.env.OPENCODE_TERMINAL;
   delete process.env.AI_AGENT;
+  delete process.env.DSH_SOLEUR_RUNTIME;
+  delete process.env.DSH_SOLEUR_PLUGIN_ROOT;
+  delete process.env.DSH_SESSION_ID;
+  delete process.env.DSH_SHELL;
+  delete process.env.DSH_HOME;
+  delete process.env.SOLEUR_DSH_RUNTIME;
 });
 
 afterEach(() => {
@@ -150,6 +162,22 @@ describe("detectHarness", () => {
     expect(detectHarness(env({ OPENCODE: "1", GROK_HOME: "/home/user/.grok" }))).toBe("opencode");
     expect(detectHarness(env({ OPENCODE: "1", DEVIN_HOME: "/home/user/.devin" }))).toBe("opencode");
   });
+
+  test("DSH active runtime markers → dsh, while ambient DSH_HOME alone stays unknown", () => {
+    expect(detectHarness(env({ DSH_SOLEUR_RUNTIME: "1" }))).toBe("dsh");
+    expect(detectHarness(env({ SOLEUR_DSH_RUNTIME: "1" }))).toBe("dsh");
+    expect(detectHarness(env({ DSH_SESSION_ID: "session-123" }))).toBe("dsh");
+    expect(detectHarness(env({ DSH_SHELL: "1" }))).toBe("dsh");
+    expect(detectHarness(env({ DSH_HOME: "/tmp/dsh-home" }))).toBe("unknown");
+  });
+
+  test("DSH precedence: CLAUDECODE and OPENCODE win over DSH, and DSH runtime wins over config-path markers", () => {
+    expect(detectHarness(env({ CLAUDECODE: "1", DSH_SOLEUR_RUNTIME: "1" }))).toBe("claude");
+    expect(detectHarness(env({ CLAUDECODE: "1", DSH_HOME: "/tmp/dsh" }))).toBe("claude");
+    expect(detectHarness(env({ OPENCODE: "1", DSH_SOLEUR_RUNTIME: "1" }))).toBe("opencode");
+    expect(detectHarness(env({ DSH_SESSION_ID: "session-123", GROK_HOME: "/home/user/.grok" }))).toBe("dsh");
+    expect(detectHarness(env({ DSH_SHELL: "1", DEVIN_HOME: "/home/user/.devin" }))).toBe("dsh");
+  });
 });
 
 describe("normalizeSkillName", () => {
@@ -197,6 +225,7 @@ describe("formatSkillInvocation", () => {
       // OpenCode's form is the BARE id — an empty prefix is asserted explicitly below, and
       // `toContain("(args:")` still guards the display-form regression.
       ["OPENCODE", ""],
+      ["DSH_SOLEUR_RUNTIME", "/"],
     ] as const) {
       for (const k of [
         "CLAUDECODE",
@@ -204,6 +233,7 @@ describe("formatSkillInvocation", () => {
         "CODEX_THREAD_ID",
         "DEVIN",
         "OPENCODE",
+        "DSH_SOLEUR_RUNTIME",
       ]) delete process.env[k];
       process.env[env] = "1";
       const out = formatSkillInvocation("plan", "#123");
@@ -234,6 +264,14 @@ describe("formatSkillInvocation", () => {
     expect(formatSkillInvocation("plan", "-x")).toBe("plan -x");
     // A name already lacking the prefix is unchanged.
     expect(formatSkillInvocation("brainstorm")).toBe("brainstorm");
+  });
+
+  test("dsh formats /soleur-plan for plan (built-in /plan collision) and bare /<name> for others", () => {
+    process.env.DSH_SOLEUR_RUNTIME = "1";
+    expect(formatSkillInvocation("soleur:plan")).toBe("/soleur-plan");
+    expect(formatSkillInvocation("plan", "add auth")).toBe("/soleur-plan add auth");
+    expect(formatSkillInvocation("soleur:go", "fix bug")).toBe("/go fix bug");
+    expect(formatSkillInvocation("brainstorm")).toBe("/brainstorm");
   });
 });
 
@@ -295,6 +333,18 @@ describe("invokeSkill", () => {
     expect(inv.instruction).not.toContain("soleur:one-shot");
     expect(inv.instruction).toContain("<promise>DONE</promise>");
   });
+
+  test("dsh invokes the skill tool with bare kebab-case name (including plan)", () => {
+    process.env.DSH_SOLEUR_RUNTIME = "1";
+    const inv = invokeSkill("soleur:plan", "design api");
+
+    expect(inv.harness).toBe("dsh");
+    expect(inv.tool).toBe("skill");
+    expect(inv.command).toBe("plan");
+    expect(inv.args).toBe("design api");
+    expect(inv.instruction).toContain("plugins/soleur/skills/plan/SKILL.md");
+    expect(inv.instruction).toContain("skill");
+  });
 });
 
 describe("spawnAgent", () => {
@@ -352,6 +402,20 @@ describe("spawnAgent", () => {
     expect(spawn.instruction).toContain("engineering/cto");
     expect(spawn.prompt).toContain("Plan the migration");
   });
+
+  test("dsh uses the subagent tool with the canonical agent_preset id", () => {
+    process.env.DSH_SOLEUR_RUNTIME = "1";
+    const spawn = spawnAgent("soleur:engineering:cto", "Plan the migration");
+
+    expect(spawn.harness).toBe("dsh");
+    expect(spawn.tool).toBe("subagent");
+    expect(spawn.agent).toBe("soleur:engineering:cto");
+    expect(spawn.instruction).toContain("subagent");
+    expect(spawn.instruction).toContain("agent_preset");
+    expect(spawn.instruction).not.toContain("Task tool");
+    expect(spawn.prompt).toContain("dsh/INSTRUCTIONS.md");
+    expect(spawn.prompt).toContain("Plan the migration");
+  });
 });
 
 describe("formatAgentSpawn", () => {
@@ -388,6 +452,15 @@ describe("formatAgentSpawn", () => {
     // The spawn ARGUMENT is the path form; the canonical id is named only for traceability,
     // mirroring the Grok arm's "spawn key; canonical id" shape.
     expect(text).toMatch(/subagent_type `engineering\/cto`/);
+    expect(text).toContain("soleur:engineering:cto");
+    expect(text).toContain("prompt body");
+  });
+
+  test("dsh formatAgentSpawn names subagent and agent_preset", () => {
+    process.env.DSH_SOLEUR_RUNTIME = "1";
+    const text = formatAgentSpawn("soleur:engineering:cto", "prompt body");
+    expect(text).toContain("subagent");
+    expect(text).toContain("agent_preset");
     expect(text).toContain("soleur:engineering:cto");
     expect(text).toContain("prompt body");
   });
@@ -450,6 +523,18 @@ describe("routingInstructions", () => {
     expect(md).not.toContain("Skill tool");
   });
 
+  test("dsh routingInstructions names /go, /soleur-plan, subagent, and dsh/INSTRUCTIONS.md", () => {
+    const md = routingInstructions("dsh");
+    expect(md).not.toContain("Harness: unknown");
+    expect(md).toContain("Harness: DSH");
+    expect(md).toContain("dsh/INSTRUCTIONS.md");
+    expect(md).toContain("/soleur-plan");
+    expect(md).toContain("subagent");
+    expect(md).toContain("Workflow fidelity");
+    expect(md).not.toContain("Skill tool");
+    expect(md).not.toContain("Task tool");
+  });
+
   test("cursor names /go and /soleur-plan and does not name claude tools", () => {
     const md = routingInstructions("cursor");
     expect(md).toContain("/go");
@@ -473,7 +558,7 @@ describe("routingInstructions", () => {
 
 describe("pollInstructions", () => {
   test("every harness carries the queue-mode exception beside its BEHIND instruction (#9710)", () => {
-    for (const h of ["claude", "grok", "codex", "devin", "opencode", "unknown"] as const) {
+    for (const h of ["claude", "grok", "codex", "devin", "opencode", "dsh", "unknown"] as const) {
       expect(pollInstructions(h)).toContain("[ship.phase7.queue_wait]");
     }
   });
@@ -513,6 +598,13 @@ describe("pollInstructions", () => {
     const md = pollInstructions("opencode");
     expect(md).toContain("**shell** tool");
     expect(md).not.toContain("**bash** tool");
+  });
+
+  test("dsh poll names the measured bash tool and wait_agent / job_output", () => {
+    const md = pollInstructions("dsh");
+    expect(md).toContain("**bash** tool");
+    expect(md).toContain("postmerge");
+    expect(md).toContain("NEVER ask");
   });
 
   test("cursor poll is the behind-sync stop and names no wait tool", () => {

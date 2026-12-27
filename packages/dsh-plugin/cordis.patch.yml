@@ -1,0 +1,5 @@
+# Package-local Cordis overlay fragment for `@soleur/dsh` (Developer Preview, ADR-357).
+# Points strictly to `./index.ts` inside the package boundary.
+- insert:
+    - id: soleur-dsh
+      name: ./index.ts

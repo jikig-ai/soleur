@@ -3027,6 +3027,7 @@ describe("plugin slash-name uniqueness", () => {
       { id: "grok", label: "Grok Build", tableHeader: "Grok Build" },
       { id: "opencode", label: "OpenCode", tableHeader: "OpenCode" },
       { id: "antigravity", label: "Google Antigravity CLI", tableHeader: "Google Antigravity" },
+      { id: "dsh", label: "DSH (Developer Preview)", tableHeader: "DSH (Developer Preview)" },
     ];
 
     test("README.md contains an installation section for every supported harness", () => {
