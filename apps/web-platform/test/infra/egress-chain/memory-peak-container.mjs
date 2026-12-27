@@ -7,8 +7,8 @@
  * the production `runner` image (`egress-chain-measure:runner`, which omits devDependencies):
  *
  *   docker run --rm --memory 4096m --ulimit core=0 \
- *     -v "$PWD/apps/web-platform/test/infra/egress-chain/memory-peak-container.mjs:/tmp/memory-peak-container.mjs:ro" \
- *     --entrypoint node egress-chain-measure:runner /tmp/memory-peak-container.mjs
+ *     -v "$PWD/apps/web-platform/test/infra/egress-chain:/tmp/egress-chain:ro" \
+ *     --entrypoint node egress-chain-measure:runner /tmp/egress-chain/memory-peak-container.mjs
  *
  * Uses the image's baked production artifacts:
  *   - /app/bin/egress-injector
@@ -26,8 +26,9 @@ import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import https from "node:https";
 import net from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import tls from "node:tls";
+import { fileURLToPath } from "node:url";
 
 const EGRESS_CHAIN_ROOT = "/dev/shm/soleur-egress-chain";
 const EGRESS_INJECTOR_PATH = "/app/bin/egress-injector";
@@ -41,7 +42,6 @@ const CONTAINER_LIMIT_BYTES = 4096 * 1024 * 1024;
 const R16_FOUR_CHAIN_SHARE_MIB = 1024;
 const VEND_BODY_CAP_BYTES = 3 * 1024 * 1024;
 const UPSTREAM_DENY_CIDRS = ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"];
-const SECRET_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
 const CGROUP_MEMORY_PEAK_PATH = "/sys/fs/cgroup/memory.peak";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -228,8 +228,8 @@ function renderInjectorConfig(o) {
   const q = (s) => JSON.stringify(String(s));
   const qList = (xs) => `[${xs.map((x) => q(x)).join(", ")}]`;
   const f = (name) => q(join(o.dir, name));
-  const rules = (hosts) => hosts.map((h) => `            - host: ${q(h)}\n              methods: ${qList(SECRET_METHODS)}`).join("\n");
-  const source = `        - source:\n            type: file\n            path: ${f("github-token")}\n`;
+  // What production renders for the one repository of the handshake below; egress-chain.test.ts holds the file to it.
+  const rules = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "path-rules.json"), "utf8"));
   return [
     "dns:",
     "  enabled: false",
@@ -266,8 +266,14 @@ function renderInjectorConfig(o) {
     "  - name: secrets",
     "    config:",
     "      secrets:",
-    `${source}          inject:\n            header: "Authorization"\n            formatter: 'Basic {{ base64 "x-access-token:" .Value }}'\n          rules:\n${rules(["github.com"])}`,
-    `${source}          inject:\n            header: "Authorization"\n            formatter: "token {{ .Value }}"\n          rules:\n${rules(["api.github.com", "uploads.github.com", "codeload.github.com"])}`,
+    "        - source:",
+    "            type: file",
+    `            path: ${f("github-token")}`,
+    "          replace:",
+    `            proxy_value: ${q(o.credentialStandIn)}`,
+    '            match_headers: ["Authorization"]',
+    "          rules:",
+    ...rules.flatMap(({ host, methods, paths }) => [`            - host: ${q(host)}`, `              methods: ${qList(methods)}`, `              paths: ${qList(paths)}`]),
     "log:",
     '  level: "info"',
     "",
@@ -345,7 +351,7 @@ async function startStubInfra() {
 }
 
 // ── HTTPS over CONNECT proxy client (pure node:net + node:tls) ──────────────────────────────────────────────
-function httpsViaProxy({ proxyPort, proxyAuth, targetHost, path, headers = {}, caPem }) {
+function httpsViaProxy({ proxyPort, proxyAuth, targetHost, path, method = "GET", headers = {}, caPem }) {
   return new Promise((resolve, reject) => {
     const sock = net.connect(proxyPort, "127.0.0.1");
     const timer = setTimeout(() => {
@@ -381,7 +387,7 @@ function httpsViaProxy({ proxyPort, proxyAuth, targetHost, path, headers = {}, c
       });
       tlsSock.once("secureConnect", () => {
         const hdrLines = Object.entries(headers).map(([k, v]) => `${k}: ${v}\r\n`).join("");
-        tlsSock.write(`GET ${path} HTTP/1.1\r\nHost: ${targetHost}\r\nConnection: close\r\n${hdrLines}\r\n`);
+        tlsSock.write(`${method} ${path} HTTP/1.1\r\nHost: ${targetHost}\r\nConnection: close\r\n${hdrLines}\r\n`);
       });
       const respChunks = [];
       tlsSock.on("data", (d) => respChunks.push(d));
@@ -503,7 +509,7 @@ async function spawnRealChain(index, infra) {
     writeSecret("github-token", decoy);
     writeSecret(
       "injector.yaml",
-      renderInjectorConfig({ dir: chainDir, tunnelPort, httpPort, httpsPort, metricsPort, forwarderPort: fwdPort, upstreamCredential }),
+      renderInjectorConfig({ dir: chainDir, tunnelPort, httpPort, httpsPort, metricsPort, forwarderPort: fwdPort, upstreamCredential, credentialStandIn: standIn }),
     );
 
     // 3. Spawn baked hook bundle through prlimit --core=0
@@ -567,6 +573,7 @@ async function spawnRealChain(index, infra) {
         session: {
           binding: { sessionId, workspaceId, conversationId, requesterUserId },
           repositories: ["o/r"],
+          repositoryIds: [1],
           credentialStandIn: standIn,
         },
         subkey: subkey.toString("base64"),
@@ -723,12 +730,13 @@ async function main() {
           path: "/health",
           caPem: infra.upstreamCaPem,
         });
-        // 2. Inject host off-allowlist via forwarder -> injector MITM -> gRPC mTLS hook -> 403
+        // 2. A change to another repository (a read of one is forwarded) via forwarder -> injector MITM -> gRPC mTLS hook -> 403
         const offAllowlist = await httpsViaProxy({
           proxyPort: c.fwdPort,
           proxyAuth,
           targetHost: "api.github.com",
           path: "/repos/someone-else/other",
+          method: "DELETE",
           headers: { Authorization: `token ${c.standIn}` },
           caPem: c.sessionCaPem,
         });

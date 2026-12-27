@@ -12,9 +12,11 @@ import type { LiveApproval } from "@/server/approval/service";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import {
   createInterceptor,
+  GITHUB_HOST,
   internalReply,
   isGithubInjectHost,
   normalizeHost,
+  repositoryCaseTarget,
   VEND_BODY_CAP_BYTES,
   type InterceptDeps,
   type InterceptedRequest,
@@ -88,6 +90,12 @@ describe("what an adapter imports from intercept.ts (F83)", () => {
     expect(VEND_BODY_CAP_BYTES).toBe(3 * 1024 * 1024);
   });
 
+  // PR-3e (CTO E6, E7): what an adapter needs to write the stand-in and the target of an `inject`.
+  it("re-exports the git host's name and the one allowed spelling change of a target", () => {
+    expect(GITHUB_HOST).toBe("github.com");
+    expect(repositoryCaseTarget("api.github.com", "/repos/Acme/Widgets/pulls?A=B")).toBe("/repos/acme/widgets/pulls?A=B");
+  });
+
   it("internalReply renders `internal` as the core renders every reply: JSON on the API hosts, text elsewhere", () => {
     const api = internalReply({ host: "api.github.com:443", method: "POST", requestTarget: "/repos/acme/widgets/pulls" });
     expect(api).toMatchObject({ status: 403, contentType: "application/json" });
@@ -100,6 +108,27 @@ describe("what an adapter imports from intercept.ts (F83)", () => {
       contentType: "text/plain",
     });
     expect(internalReply({ host: "example.com" }).contentType).toBe("text/plain");
+  });
+
+  // PR-3e (CTO N2): with a text reply the LFS client prints "Authorization error" and hides the text.
+  it("internalReply on a Git LFS path of the git host is the LFS client's JSON, whatever the method; nowhere else", () => {
+    const text = JSON.stringify({ message: vendAgentText("internal", {}) });
+    for (const [method, requestTarget] of [["POST", "/acme/widgets.git/info/lfs/objects/batch"], ["GET", "/other/repo/info/lfs/locks?limit=1"], [undefined, "/acme/widgets.git/info/lfs/locks/verify"]] as const)
+      expect(internalReply({ host: "github.com", method, requestTarget }), requestTarget).toEqual({ status: 403, contentType: "application/vnd.git-lfs+json", body: text });
+    expect(internalReply({ host: "github.com", method: "GET", requestTarget: "/acme/widgets/tree/x?path=/info/lfs/a" }).contentType).toBe("text/plain");
+    // The same predicate as the refusal's (`isGitLfsTarget`): a page is a page, an escaped letter hides nothing.
+    expect(internalReply({ host: "github.com", method: "GET", requestTarget: "/acme/widgets/blob/main/info/lfs/x" }).contentType).toBe("text/plain");
+    expect(internalReply({ host: "github.com", method: "GET", requestTarget: "/acme/widgets.git/info/%6cfs/locks" }).contentType).toBe("application/vnd.git-lfs+json");
+    // Either reading of the path counts: with an escaped mark kept, and with it cut off.
+    for (const requestTarget of ["/a/b/c%1fx.git/info/lfs", "/x/info/lfs%1f", "/x/info%3Bx/lfs/locks"])
+      expect(internalReply({ host: "github.com", method: "GET", requestTarget }).contentType, requestTarget).toBe("application/vnd.git-lfs+json");
+    // Git's pack endpoints share the refusal rule with the LFS API, not its reply: a browser or `git` reads plain text.
+    for (const endpoint of ["git-receive-pack", "git-upload-pack"])
+      expect(internalReply({ host: "github.com", method: "GET", requestTarget: `/acme/widgets.git/${endpoint}` }).contentType, endpoint).toBe("text/plain");
+    // A target that does not parse is read as sent.
+    expect(internalReply({ host: "github.com", method: "GET", requestTarget: "/acme/widgets.git//info/lfs/locks" }).contentType).toBe("application/vnd.git-lfs+json");
+    expect(internalReply({ host: "codeload.github.com", method: "GET", requestTarget: "/acme/widgets/info/lfs/x" }).contentType).toBe("text/plain");
+    expect(internalReply({ host: "api.github.com", method: "GET", requestTarget: "/repos/acme/widgets/contents/info/lfs/x" }).contentType).toBe("application/json");
   });
 
   // CTO T3: a fault-path reply on a git POST leg is the git-protocol reply, so git shows the text instead of a bare
@@ -195,6 +224,7 @@ describe("decide() never rejects", () => {
       requesterUserId: "33333333-3333-4333-8333-333333333333",
     },
     repositories: ["acme/widgets"],
+    repositoryIds: [4242],
   };
   const request = (body: InterceptedRequest["body"]): InterceptedRequest => ({
     method: "GET",
@@ -236,6 +266,40 @@ describe("decide() never rejects", () => {
       request(() => Promise.resolve({ bytes: new Uint8Array(VEND_BODY_CAP_BYTES + 1), complete: true })),
     );
     expect(v).toMatchObject({ outcome: "deny", reason: "body-too-large" });
+  });
+
+  // #13872 (CLO L10): a REST write the transport already cut never reaches classify, so step 3 names the card's own cap.
+  describe("a REST write whose body the transport cut or that is over the cap", () => {
+    const restWrite = (bytes: Uint8Array, complete: boolean, over: Record<string, unknown> = {}) => ({
+      ...request(() => Promise.resolve({ bytes, complete })),
+      host: "api.github.com",
+      method: "POST",
+      requestTarget: "/repos/acme/widgets/issues/7/comments",
+      ...over,
+    });
+    const run = async (req: ReturnType<typeof restWrite>) => {
+      const d = deps();
+      const v = await createInterceptor(d, session, { connect: false, sni: false, duplicateHeaders: false }).decide(req as never);
+      return { v, logged: d.refused.mock.calls[0][0] as Record<string, unknown> };
+    };
+    it.each([
+      ["over the 3 MiB transport cap", VEND_BODY_CAP_BYTES + 1, true],
+      ["cut at the transport cap", VEND_BODY_CAP_BYTES, false],
+      ["cut just past 64 KiB", 65_537, false],
+    ])("%s is body-over-card-cap", async (_n, size, complete) => {
+      const { v, logged } = await run(restWrite(new Uint8Array(size), complete));
+      expect(v).toMatchObject({ outcome: "deny", reason: "body-too-large", subreason: "body-over-card-cap" });
+      expect(logged).toMatchObject({ reason: "body-too-large", subreason: "body-over-card-cap" });
+    });
+    it.each([
+      ["a small body that could not be read", 65_536, false, {}],
+      ["another POST on the API host", VEND_BODY_CAP_BYTES + 1, true, { requestTarget: "/repos/acme/widgets/issues" }],
+      ["a push", VEND_BODY_CAP_BYTES + 1, true, { host: "github.com", headers: [["Host", "github.com"]], requestTarget: "/acme/widgets.git/git-receive-pack" }],
+    ])("%s keeps no subreason", async (_n, size, complete, over) => {
+      const { v, logged } = await run(restWrite(new Uint8Array(size), complete, over));
+      expect(v).toMatchObject({ outcome: "deny", reason: "body-too-large" });
+      expect(logged.subreason ?? null).toBeNull();
+    });
   });
 });
 
@@ -321,7 +385,7 @@ const BINDING = {
   conversationId: "22222222-2222-4222-8222-222222222222",
   requesterUserId: "33333333-3333-4333-8333-333333333333",
 };
-const SESSION = { binding: BINDING, repositories: ["acme/widgets"] };
+const SESSION = { binding: BINDING, repositories: ["acme/widgets"], repositoryIds: [4242] };
 const CAPS = { connect: false, sni: false, duplicateHeaders: false };
 const KEY = Buffer.alloc(32, 1);
 
@@ -418,7 +482,8 @@ describe("the fast_forward cache (AC-B21; review #13848 userimpact F-UI-4, perf 
 });
 
 describe("the create's answers and the core's internal refusals are told apart (review #13848 obs P2-3, P2-4; pattern F-p2)", () => {
-  const PR_BODY = new Uint8Array(Buffer.from('{"title":"Synthesized"}'));
+  const PR_TEXT = '{"title":"Synthesized","head":"feat/x","base":"main"}';
+  const PR_BODY = new Uint8Array(Buffer.from(PR_TEXT));
   const restWrite: RequestSpec = {
     method: "POST",
     host: "api.github.com",
@@ -448,6 +513,7 @@ describe("the create's answers and the core's internal refusals are told apart (
       path: "/repos/acme/widgets/pulls",
       query: "",
       body_sha256: createHash("sha256").update(PR_BODY).digest("hex"),
+      body: PR_TEXT,
     });
     const hash = computeActionHashWithKey({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: BINDING.workspaceId, conversationId: BINDING.conversationId, action }, KEY);
     const row = {
@@ -538,12 +604,13 @@ describe("textCtx.read follows the method on every refusal (#13871, CTO G3)", ()
   /** Each refusal site: steps 1-2 (host spelling), 3 (override query and header), 4 (the flag gate), 5 (classify). */
   const SITES: ReadonlyArray<[string, string, string, Array<[string, string]>, "flag-off" | null, string, string | undefined]> = [
     ["host-spelling", "api.github.com:8443", "/repos/acme/widgets/issues", [], null, "not-allowlisted", "host-spelling"],
-    ["a _method query", "api.github.com", "/search/code?q=payment_method", [], null, "invalid-action", "method-override"],
+    ["a _method query", "api.github.com", "/search/code?payment_method=1", [], null, "invalid-action", "method-override"],
     ["an override header", "api.github.com", "/repos/acme/widgets/issues", [["X-HTTP-Method-Override", "DELETE"]], null, "invalid-action", "method-override"],
     ["the flag gate", "api.github.com", "/repos/acme/widgets/issues", [], "flag-off", "flag-off", "off"],
-    ["no repository", "api.github.com", "/user", [], null, "not-allowlisted", "no-repository"],
-    ["off the allowlist", "api.github.com", "/repos/other/repo/issues", [], null, "not-allowlisted", "outside-allowlist"],
-    ["no rule", "github.com", "/acme/widgets/archive/main.tar.gz", [], null, "unclassified", undefined],
+    // The three classify refusals a GET or HEAD can still get, on hosts where a read does not forward (PR-3e, CTO E1, E2).
+    ["no repository", "codeload.github.com", "/user", [], null, "not-allowlisted", "no-repository"],
+    ["off the allowlist", "uploads.github.com", "/repos/other/repo/issues", [], null, "not-allowlisted", "outside-allowlist"],
+    ["no rule", "codeload.github.com", "/acme/widgets", [], null, "unclassified", undefined],
   ];
   const METHODS: ReadonlyArray<[string, boolean]> = [["GET", true], ["HEAD", true], ["get", false], ["OPTIONS", false], ["PUT", false]];
 
@@ -561,9 +628,30 @@ describe("textCtx.read follows the method on every refusal (#13871, CTO G3)", ()
     },
   );
 
+  // PR-3e (CTO E1, E4): the forward verdict itself, with no audit line and no text built.
+  it.each([
+    ["another repository", "api.github.com", "/repos/other/repo/issues"],
+    ["no repository", "api.github.com", "/user"],
+    ["an own archive", "github.com", "/acme/widgets/archive/main.tar.gz"],
+  ])("a GET of %s is a forward naming the five headers to drop, unaudited", async (_n, host, target) => {
+    const { d, refused, vended } = writeDeps();
+    const v = await createInterceptor(d, SESSION, CAPS).decide(asRequest(spec("GET", host, target)));
+    expect(v).toEqual({ outcome: "forward", stripHeaders: ["authorization", "proxy-authorization", "cookie", "x-github-otp", "idempotency-key"] });
+    expect(refused).not.toHaveBeenCalled();
+    expect(vended).not.toHaveBeenCalled();
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  // CTO N2: the reply shape is chosen before the host check answers, so this refusal is readable to the LFS client too.
+  it("a Git LFS batch refused at the host check gets the LFS client's JSON", async () => {
+    const { d } = writeDeps();
+    const v = await createInterceptor(d, SESSION, CAPS).decide(asRequest(spec("POST", "github.com", "/acme/widgets.git/info/lfs/objects/batch", [["Host", "example.com"]])));
+    expect(v).toMatchObject({ outcome: "deny", reason: "invalid-action", subreason: "host-mismatch", reply: { status: 403, contentType: "application/vnd.git-lfs+json" } });
+  });
+
   it("a pending reply's context carries read too (a POST write: false)", async () => {
     const { d } = writeDeps();
-    const body = new Uint8Array(Buffer.from('{"title":"Synthesized"}'));
+    const body = new Uint8Array(Buffer.from('{"title":"Synthesized","head":"feat/x","base":"main"}'));
     const v = await createInterceptor(d, SESSION, CAPS).decide(
       asRequest({ ...spec("POST", "api.github.com", "/repos/acme/widgets/pulls", [["Content-Type", "application/json"], ["Content-Length", String(body.length)]]), body }),
     );
@@ -574,11 +662,11 @@ describe("textCtx.read follows the method on every refusal (#13871, CTO G3)", ()
   it("the read and write texts differ where the cause is named (control: the context reaches the text)", async () => {
     const texts = async (method: string) => {
       const { d } = writeDeps();
-      const v = await createInterceptor(d, SESSION, CAPS).decide(asRequest(spec(method, "api.github.com", "/search/code?q=payment_method")));
+      const v = await createInterceptor(d, SESSION, CAPS).decide(asRequest(spec(method, "api.github.com", "/search/code?payment_method=1")));
       return (v as { reply: { body: string } }).reply.body;
     };
     const get = await texts("GET");
-    expect(get).toContain("This read has `_method` in its query");
+    expect(get).toContain("This read has `_method` in the name of a query parameter");
     expect(await texts("PUT")).not.toBe(get);
   });
 });
@@ -599,7 +687,8 @@ describe("Guard 7: one revocation budget per request, and the worst-case decisio
   const hang = <T,>() => new Promise<T>(() => {});
   /** A dep that answers `v` `ms` after it is called. */
   const after = <T,>(ms: number, v: T) => () => new Promise<T>((r) => setTimeout(() => r(v), ms));
-  const PR_BODY = new Uint8Array(Buffer.from('{"title":"Synthesized Guard 7"}'));
+  const PR_TEXT = '{"title":"Synthesized Guard 7","head":"feat/x","base":"main"}';
+  const PR_BODY = new Uint8Array(Buffer.from(PR_TEXT));
   const restWrite: RequestSpec = {
     method: "POST",
     host: "api.github.com",
@@ -618,6 +707,7 @@ describe("Guard 7: one revocation budget per request, and the worst-case decisio
       path: "/repos/acme/widgets/pulls",
       query: "",
       body_sha256: createHash("sha256").update(PR_BODY).digest("hex"),
+      body: PR_TEXT,
     });
     const hash = computeActionHashWithKey({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: BINDING.workspaceId, conversationId: BINDING.conversationId, action }, KEY);
     const row = {

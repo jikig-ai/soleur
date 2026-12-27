@@ -16,7 +16,7 @@
  *   3. `handleTransformRequest` over the REAL `createInterceptor(world.deps, world.session, IRON_PROXY_CAPABILITIES)`, wrapped
  *      with `withDecideFault` (row 31). The response is encoded and decoded through the proto too.
  *   4. CONTINUE -> iron-proxy forwards `modified_request` when set (with the ORIGINAL headers when its header map is empty,
- *      as measured; CTO Q2), else its original request, through `fakeSecrets` (the secrets transform, only after CONTINUE)
+ *      as measured; CTO Q2), else its original request, through `injectorSecrets` (the secrets transform, only after CONTINUE)
  *      and `fakeUpstream`. REJECT -> the client gets the response: nothing forwarded.
  *
  * The decoded message's `request.body` is a counting getter over the world's body source, whose second read returns the
@@ -27,15 +27,18 @@
  * reply is read from the wire; outcome, reason, subreason, class and approval id from the verdict `decide()` resolved (a
  * recorder between the adapter and the interceptor). A REJECT with no deny/pending verdict behind it (a `decide()` that
  * rejected, a passthrough at the injector) is the adapter's internal refusal: `deny` / `internal`. The wire decides which:
- * a CONTINUE is reported `inject` whatever the verdict was, so an adapter that CONTINUEs a refusal is seen.
+ * a CONTINUE is reported `inject` when it carries the stand-in in `Authorization` and `forward` when it does not, whatever the
+ * verdict was, so an adapter that CONTINUEs a refusal, or drops or keeps a credential against the verdict, is seen.
  *
  * It imports no row expectation: only the world, the core's public module, and the adapter.
  */
 import path from "node:path";
 
 import * as protoLoader from "@grpc/proto-loader";
+import { parse as parseYaml } from "yaml";
 
-import { createInterceptor, VEND_BODY_CAP_BYTES, type BrokerReply, type BrokerVerdict, type Interceptor } from "@/server/credential-broker/intercept";
+import { createInterceptor, normalizeHost, VEND_BODY_CAP_BYTES, type BrokerReply, type BrokerVerdict, type Interceptor } from "@/server/credential-broker/intercept";
+import { renderInjectorConfig } from "@/server/egress-chain";
 import { handleTransformRequest, IRON_PROXY_CAPABILITIES } from "@/server/egress-adapters/iron-proxy/handler";
 import { route } from "@/server/egress-adapters/iron-proxy/route";
 import {
@@ -46,9 +49,11 @@ import {
   type TransformRequestResponse,
 } from "@/server/egress-adapters/iron-proxy/types";
 
+import { matchAnyPath } from "./path-match";
 import {
-  fakeSecrets,
+  DECOY,
   fakeUpstream,
+  holds,
   runScript,
   summarize,
   withDecideFault,
@@ -109,6 +114,52 @@ function encodeRequest(spec: RequestSpec, body: Uint8Array): TransformRequestReq
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
+// The secrets stage (PR-3e, plan M4): the production config, applied as the injector applies it
+// ---------------------------------------------------------------------------------------------------------------------------
+
+interface SecretEntry {
+  replace?: { proxy_value: string; match_headers?: string[] };
+  inject?: { header: string; formatter: string };
+  rules: Array<{ host: string; methods?: string[]; paths?: string[] }>;
+}
+
+/**
+ * The injector's `secrets` transform over what `renderInjectorConfig` writes for a session: an entry applies when a rule's host,
+ * method and DECODED path match. `replace` swaps the stand-in for the token in the named headers, by the exact canonical key,
+ * looking inside a `Basic` value; an `inject` entry would add the header to every matching request, so a config that went back
+ * to it is seen attaching a credential to a request that holds no stand-in.
+ */
+export function injectorSecrets(session: { repositories: readonly string[]; repositoryIds: readonly number[]; credentialStandIn: string }): (req: ForwardedRequest) => ForwardedRequest {
+  const ports = { tunnelPort: 1, httpPort: 2, httpsPort: 3, metricsPort: 4, forwarderPort: 5 };
+  const config = parseYaml(renderInjectorConfig({ dir: "/dev/shm/conformance", ...ports, upstreamCredential: "synthesized", ...session })) as {
+    transforms: Array<{ name: string; config: { secrets?: SecretEntry[] } }>;
+  };
+  const entries = config.transforms.find((t) => t.name === "secrets")?.config.secrets ?? [];
+  if (entries.length === 0) throw new Error("iron-proxy harness: the rendered config has no secrets entry");
+
+  const swap = (value: string, standIn: string): string => {
+    if (!value.startsWith("Basic ")) return value.split(standIn).join(DECOY);
+    const decoded = Buffer.from(value.slice("Basic ".length), "base64").toString("latin1");
+    return `Basic ${Buffer.from(decoded.split(standIn).join(DECOY), "latin1").toString("base64")}`;
+  };
+  return (req) => {
+    const bound = normalizeHost(req.host);
+    let headers = req.headers;
+    for (const e of entries) {
+      const applies = e.rules.some((r) => bound.kind === "inject" && r.host === bound.host && (r.methods ?? [req.method]).includes(req.method) && matchAnyPath(r.paths, req.requestTarget));
+      if (!applies) continue;
+      const { replace, inject } = e;
+      if (replace) {
+        const names = replace.match_headers ?? [];
+        headers = headers.map(([n, v]) => (names.length === 0 || names.includes(n) ? ([n, swap(v, replace.proxy_value)] as const) : ([n, v] as const)));
+      }
+      if (inject) headers = [...headers.filter(([n]) => n !== inject.header), [inject.header, DECOY] as const];
+    }
+    return { ...req, headers };
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
 // The carrier
 // ---------------------------------------------------------------------------------------------------------------------------
 
@@ -144,7 +195,9 @@ function ironProxyCarrier(world: World): Carrier {
       // The verdict `decide()` resolved for THIS request (rows 35 and 41 run two at once); null when it rejected.
       const seen: { verdict: BrokerVerdict | null } = { verdict: null };
       const recorder: Pick<Interceptor, "decide"> = { decide: async (req) => (seen.verdict = await interceptor.decide(req)) };
-      const res = answerOverWire(await handleTransformRequest(recorder, msg));
+      // Absent or malformed only in the rows whose session the core refuses (21b, 21c), so no inject arm reads it there.
+      const standIn = world.session.credentialStandIn ?? "";
+      const res = answerOverWire(await handleTransformRequest(recorder, msg, standIn));
       const verdict = seen.verdict;
 
       if (res.action === TransformAction.TRANSFORM_ACTION_CONTINUE) {
@@ -156,9 +209,11 @@ function ironProxyCarrier(world: World): Carrier {
         const forwarded = mod
           ? forwardedOf({ ...mod, headers: headerList(mod.headers).length === 0 ? msg.request?.headers : mod.headers }, mod.body ?? new Uint8Array(0))
           : forwardedOf(msg.request ?? {}, body);
-        fakeUpstream(fakeSecrets(forwarded, { continued: true }));
+        fakeUpstream(injectorSecrets({ repositories: world.session.repositories, repositoryIds: world.session.repositoryIds, credentialStandIn: standIn })(forwarded));
+        // Read from the wire, whatever the verdict was: a CONTINUE without the stand-in in Authorization is a forward.
+        const attaches = forwarded.headers.some(([n, v]) => n.trim().toLowerCase() === "authorization" && holds(v, standIn));
         return {
-          outcome: "inject",
+          outcome: attaches ? "inject" : "forward",
           reason: null,
           subreason: null,
           class: verdict?.outcome === "inject" ? verdict.class : null,
@@ -174,7 +229,7 @@ function ironProxyCarrier(world: World): Carrier {
       const status = Number(res.response?.status_code);
       const bytes = new Uint8Array(res.response?.body ?? new Uint8Array(0));
       let reply: BrokerReply;
-      if (type === "application/json" || type === "text/plain") reply = { status, contentType: type, body: Buffer.from(bytes).toString("utf8") };
+      if (type === "application/json" || type === "text/plain" || type === "application/vnd.git-lfs+json") reply = { status, contentType: type, body: Buffer.from(bytes).toString("utf8") };
       // A git-protocol reply (CTO R1) is bytes: pkt-lines, side-band frames. The rows read it as git shows it (world.ts).
       else if (type === "application/x-git-receive-pack-result" || type === "application/x-git-upload-pack-result") reply = { status, contentType: type, body: bytes };
       else throw new Error(`iron-proxy harness: a REJECT with content-type ${type}`);
@@ -198,6 +253,7 @@ export const harness: Harness = {
     rawHeaderNames: true,
     connectRoutesBySni: false,
     emptyHeaderKeys: true,
+    forward: true,
   },
   kind: "adapter",
   run: (input) => runScript(input, (world) => ironProxyCarrier(world)),

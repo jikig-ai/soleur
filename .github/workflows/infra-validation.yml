@@ -154,6 +154,11 @@ on:
       - "tests/scripts/lib/web1-hostkey-gate.sh"
       - "tests/scripts/test-web1-hostkey-gate.sh"
       - "tests/scripts/test-web1-hostkey-workflow.sh"
+      # (Ref #14081, Vehicle #2) Manual-only Q4 quiescence verification workflow + its gate and workflow suites.
+      - ".github/workflows/web1-host-quiesce.yml"
+      - "tests/scripts/lib/web1-quiesce-gate.sh"
+      - "tests/scripts/test-web1-quiesce-gate.sh"
+      - "tests/scripts/test-web1-host-quiesce-workflow.sh"
       # (#11631) deadman-heartbeat-feeder.test.sh drives the feeder (scripts/deadman-heartbeat-feeder.sh) against a
       # fake tree and replays the shipping workflow's run block; neither file is under apps/*/infra/**, so a PR editing
       # only one of them would skip the suite whose job is to turn that edit red - the same defect class as the #6178

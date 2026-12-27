@@ -28,6 +28,7 @@ import { computeActionHash, deriveApprovalHashKey, hmacActionText } from "@/serv
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { CONVERSATION_ID, SAMPLES, SHA40, TOOLS, WORKSPACE_ID } from "./fixtures";
 import { stripComments } from "./source-scan";
+import { restVend } from "../helpers/vend-rest-fixture";
 
 const KAT_PEPPER = "synthesized-kat-pepper-pr3b1-not-a-secret";
 
@@ -41,7 +42,9 @@ const KAT: Readonly<Record<string, string>> = {
   [TOOLS.kbShareCreate]: "0bd74cf8ae8ce885dce3e5d9f294c517b939a8f80450e48fc5c99f8babe299c6",
   [TOOLS.setAutonomous]: "1edd098308cdd7c5dd873c02d3e66d0d8c514d56a00bff8652f894b5aa201265",
   "vend:git-push": "22cc286ee7c91c2810b2d92167bbae50b709c566c11401d8dedb7fa2dd41b00a",
-  "vend:rest": "7d3567a22c7dfdc9ef4a211404fdf65acd27118a9979bd69b876046ec2b700bd",
+  // #13872: a REST action now holds its body text, so this digest is not the pre-move one. Computed outside this code (Python
+  // hmac/hashlib over the sorted JSON; the same script reproduces the old digest from the old fixture).
+  "vend:rest": "f87d09e593b32e0ab5f6bb53425e548c1c23fd8ca47519d37825e8c00d7feb19",
 };
 
 /** PR-3a's fixtures, keyed like KAT. */
@@ -69,13 +72,7 @@ function fixtures(): Array<[string, ActionHashInput]> {
     {
       toolName: CREDENTIAL_VEND_TOOL,
       ...ids,
-      action: canonicalizeVendAction("rest", "api.github.com", {
-        method: "POST",
-        repository: "example-org/example-repo",
-        path: "/repos/example-org/example-repo/pulls",
-        query: "",
-        body_sha256: "3f".repeat(32),
-      }),
+      action: canonicalizeVendAction("rest", "api.github.com", restVend({ endpoint: "pull-request" }).fields),
     },
   ]);
   return out;

@@ -177,15 +177,22 @@ jobs:
     # published); alone on a pull_request, where publish is skipped.
     needs: publish
     if: ${{ !cancelled() && (needs.publish.result == 'success' || needs.publish.result == 'skipped') }}
-    # Pinned for the same reason as publish: T depends on the GNU tar version the rebuild uses.
-    runs-on: ubuntu-24.04
+    # classic/containerd pin ubuntu-24.04 (matching publish's GNU tar); host pins ubuntu-26.04 so
+    # Ubuntu's distro docker.io rehearsal matches hcloud_server.registry's production OS (#13777).
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        store: [classic, containerd, host]
+        include:
+          - store: classic
+            os: ubuntu-24.04
+          - store: containerd
+            os: ubuntu-24.04
+          - store: host
+            os: ubuntu-26.04
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:

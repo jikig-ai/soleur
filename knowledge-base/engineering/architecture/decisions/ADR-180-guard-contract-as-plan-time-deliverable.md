@@ -64,7 +64,7 @@ produced the enumeration that would have yielded all four at once.
 anti-vacuity control, the plan MUST carry a `## Guard Contract` section with one
 entry per guard, and the entry MUST be written before the guard is.**
 
-Each entry carries three fields:
+Each entry carries three fields: (Amended 2026-12-26: a threat model is also required; see the Amendment.)
 
 1. **Property** — the invariant in one sentence.
 2. **Assembly** — every code path, array, file and call site the property
@@ -147,3 +147,18 @@ enumeration, not a substitute for performing it. Note also that not every
 mutation row is a code deletion — some are fixture-space proofs, and one asserts
 a GREEN outcome (a relocated fixture must still be found); the matrix records
 what must change the verdict, not uniformly what must go red.
+
+## Amendment (2026-12-26, #14550)
+
+Each entry also states its **Threat model**: accidental drift or deliberate evasion, then any accepted residuals
+by name. `scripts/lint-guard-contract.py` fails a listed placeholder, for every field, in every mode. Three checks
+run only when plan paths are passed (deepen-plan 4.11): a missing threat model, no recognised guard entry, and more
+Assembly or matrix fields than entries. The no-argument sweep in `scripts/test-all.sh` skips those three, so they
+cannot turn main red for a plan written before them. The lint does not judge whether the stated model fits;
+deepen-plan 4.11 Step 4 does.
+
+A residual needs no ruling when the model is accidental drift, that model fits the guard, only deliberate evasion
+reaches it, and the entry names it: a repo test cannot stop an evader who can edit the test. Any other residual needs
+a recorded CTO or operator ruling, a narrowed Property and a linked issue. The review skill's structural-enumeration
+seat grades by the same rule. For it an uncovered path is the defect itself, so a missing demonstration does not lower
+the grade.

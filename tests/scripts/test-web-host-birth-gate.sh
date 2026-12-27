@@ -30,13 +30,17 @@ trap 'rm -rf "$TMP"' EXIT
 
 passes=0
 fails=0
+# INDEPENDENT CASE COUNTER (ADR-193 #2): incremented AT THE CALL SITE, never inside pass()/fail().
+cases=0
+# APPEND-ONLY TRANSCRIPT of every verdict (one "ok|name" / "FAIL|name" entry each).
+LEDGER=()
 # Every assertion name that ran, one per line. The HARNESS row at the end asserts the
-# Guard 2 cases are in this set, so deleting one of them reds the suite instead of
+# Guard 2 and REC cases are in this set, so deleting one of them reds the suite instead of
 # silently shrinking it (the count floor alone cannot tell WHICH case went missing).
 _names=""
-pass() { passes=$((passes + 1)); _names+="$1"$'\n'; printf '  ok   %s\n' "$1"; }
+pass() { passes=$((passes + 1)); LEDGER+=("ok|$1"); _names+="$1"$'\n'; printf '  ok   %s\n' "$1"; }
 fail() {
-  fails=$((fails + 1)); _names+="$1"$'\n'
+  fails=$((fails + 1)); LEDGER+=("FAIL|$1"); _names+="$1"$'\n'
   printf '  FAIL %s\n' "$1"; printf '       rc=%s\n' "${2:-?}"; printf '       out=%s\n' "${3:-}"
 }
 
@@ -133,6 +137,7 @@ happy_changes() {
 check() {
   local name="$1" want_rc="$2" needle="$3" plan="$4" key="$5"
   local out rc
+  cases=$((cases + 1))
   out="$(web_host_birth_gate "$plan" "$key" 2>&1)"; rc=$?
   if [[ "$rc" -eq "$want_rc" && "$out" == *"$needle"* ]]; then
     pass "$name"
@@ -140,6 +145,25 @@ check() {
     fail "$name (want rc=$want_rc containing '$needle')" "$rc" "$out"
   fi
 }
+
+# ── INSTRUMENT SELF-TEST (ADR-193) ────────────────────────────────────────────────
+_st_instrument() { # <helper-name> <must-fail-cmd> <must-pass-cmd>
+  local h="$1" p0 f0 c0 l0 n0
+  p0=$passes; f0=$fails; c0=$cases; l0=${#LEDGER[@]}; n0="$_names"
+  eval "$2" >/dev/null 2>&1
+  if [[ "$fails" -ne $((f0 + 1)) || "$passes" -ne "$p0" || "${#LEDGER[@]}" -ne $((l0 + 1)) || "${LEDGER[$l0]%%|*}" != "FAIL" ]]; then
+    printf '[FATAL] instrument self-test: %s() did not record a FAIL (fail counter + ledger) for an input that must fail\n' "$h" >&2; exit 2
+  fi
+  eval "$3" >/dev/null 2>&1
+  if [[ "$passes" -ne $((p0 + 1)) || "$fails" -ne $((f0 + 1)) || "${#LEDGER[@]}" -ne $((l0 + 2)) || "${LEDGER[$((l0 + 1))]%%|*}" != "ok" || "$cases" -ne $((c0 + 2)) ]]; then
+    printf '[FATAL] instrument self-test: %s() did not record an ok (pass counter + ledger) for an input that must pass\n' "$h" >&2; exit 2
+  fi
+  passes=$p0; fails=$f0; cases=$c0; LEDGER=("${LEDGER[@]:0:$l0}"); _names="$n0"
+}
+mk_plan "$TMP/st-happy.json" "$(happy_changes)"
+_st_instrument check \
+  'check "self-test" 1 "PASS" "$TMP/st-happy.json" "web-2"' \
+  'check "self-test" 0 "PASS" "$TMP/st-happy.json" "web-2"'
 
 printf '\n=== web-host-birth-gate ===\n\n'
 
@@ -249,6 +273,7 @@ mk_plan "$TMP/benign-update.json" "$(printf '[%s,%s]' \
       '{"placement_group_id":1,"server_type":"cx33","name":"new"}')")"
 check "a NON-reboot update on a live host => ABORT as out-of-scope" 1 "out-of-scope" "$TMP/benign-update.json" "web-2"
 out="$(web_host_birth_gate "$TMP/benign-update.json" "web-2" 2>&1)"
+cases=$((cases + 1))
 if [[ "$out" != *"reboot-forcing"* ]]; then
   pass "the reboot arm stays silent on a non-reboot delta (scoped to the 2 power-cycling attributes)"
 else
@@ -500,6 +525,7 @@ check "the unclassifiable ABORT names the offending address" 1 'hcloud_volume.wo
 
 # ── REJECT: no host key supplied ──────────────────────────────────────────────────
 out="$(web_host_birth_gate "$TMP/happy.json" "" 2>&1)"; rc=$?
+cases=$((cases + 1))
 if [[ "$rc" -eq 1 && "$out" == *"host key"* ]]; then
   pass "empty host key => ABORT (cannot verify identity without the request)"
 else
@@ -534,6 +560,7 @@ printf '\nmutation checks (each neuters one guard; the arm it protects must flip
 mutate_and_check() {
   local label="$1" sed_expr="$2" plan="$3" key="$4"
   local mutated out rc
+  cases=$((cases + 1))
   mutated="$TMP/mutated-gate.sh"
   sed "$sed_expr" "$GATE" > "$mutated"
   # NON-VACUITY FLOOR — the reason this helper is trustworthy at all.
@@ -567,6 +594,7 @@ mutate_and_check() {
 mutate_layered() {
   local label="$1" sed_expr="$2" plan="$3" key="$4" own="$5" fallback="$6"
   local mutated base out rc
+  cases=$((cases + 1))
   mutated="$TMP/mutated-layered.sh"
   sed "$sed_expr" "$GATE" > "$mutated"
   if cmp -s "$mutated" "$GATE"; then
@@ -679,10 +707,494 @@ mutate_layered "G2 after-unknown-absent branch" 's/elif \$c.after_unknown == nul
 mutate_and_check "G2 format-value branch" 's/elif (\$c.after | has("format")) and/elif false and (\$c.after | has("format")) and/' \
   "$TMP/g2-ext4.json" "web-2"
 
-# HARNESS ROW (Guard 2 row 6): the suite asserts its own CASE SET, by name. The numeric floor
-# below only notices that FEWER assertions ran; it cannot tell that the web-1 refusal case
-# was the one deleted while a new unrelated case kept the count up. Self-contained (bash
-# builtins and this suite's own `_names` registry only), for the same reason the floor is.
+# ── OPT-IN WEB-1 ABSENT-CREATE RECOVERY GATE (Ref #14081) ─────────────────────────
+# Generic web_host_birth_gate above stays 100% untouched and continues refusing web-1 outright.
+# All fixtures below are synthesized (200000001+ / 300000001+ / 400000001+, 10.0.1.12, single-quoted key).
+printf '\n=== opt-in web1 absent-create recovery gate ===\n\n'
+
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
+W1_REC_KEY='web-1'
+W2_REC_KEY='web-2'
+REC_VOL_ID='300000001'
+REC_OTHER_VOL_ID='300000002'
+REC_PG_ID='400000001'
+REC_OTHER_PG_ID='400000002'
+REC_W2_SID='200000002'
+REC_PRIV_IP='10.0.1.12'
+
+IFS=$'\t' read -r REC_TS_OLD REC_TS_EPOCH REC_TS_COL REC_TS_EXPIRED REC_TS_FUTURE REC_TS_VALID REC_TS_TTL25H < <(python3 -I - <<'PY'
+import datetime
+now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+fmt = lambda dt: dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+print("\t".join([
+    fmt(now - datetime.timedelta(hours=2)),
+    fmt(now - datetime.timedelta(minutes=2)),
+    fmt(now - datetime.timedelta(minutes=1)),
+    fmt(now - datetime.timedelta(seconds=30)),
+    fmt(now + datetime.timedelta(minutes=10)),
+    fmt(now + datetime.timedelta(hours=1)),
+    fmt(now + datetime.timedelta(hours=25)),
+]))
+PY
+)
+
+mk_rec_evidence() {
+  local f="$1" overrides="${2:-}"
+  [[ -n "$overrides" ]] || overrides='{}'
+  assert_fixture_dir "$f"
+  jq -cn \
+    --arg vol "$REC_VOL_ID" \
+    --arg pg "$REC_PG_ID" \
+    --arg w2sid "$REC_W2_SID" \
+    --arg ip "$REC_PRIV_IP" \
+    --arg t_ep "$REC_TS_EPOCH" \
+    --arg t_col "$REC_TS_COL" \
+    --arg t_val "$REC_TS_VALID" \
+    --argjson ov "$overrides" '
+    {
+      inventory_source: "live_server_and_volume_inventory",
+      inventory_complete: true,
+      epoch_correlated: true,
+      apply_epoch: $t_ep,
+      collected_at: $t_col,
+      valid_until: $t_val,
+      web1_absent_live: true,
+      live_web1_server_count: 0,
+      volume_id: ($vol | tonumber),
+      placement_group_id: ($pg | tonumber),
+      expected_web2_server_id: ($w2sid | tonumber),
+      expected_private_ip: $ip,
+      volume_unassigned: true,
+      attached_server_id: null,
+      volume_delete_protection: true,
+      mounts_active: 0,
+      active_writers: 0,
+      image_tag: "sha-0123456789abcdef",
+      luks_profile: "primary",
+      coherent_recovery_pair: true,
+      qf_equivalent_proven: true,
+      run_attempt: 1,
+      prior_run_id: "9000000001",
+      run_id: "9000000002"
+    } + $ov' > "$f"
+}
+
+mk_rec_plan() {
+  local f="$1" jq_patch="${2:-.}"
+  assert_fixture_dir "$f"
+  jq -cn --arg w1 "$W1_REC_KEY" --arg vol "$REC_VOL_ID" --arg pg "$REC_PG_ID" --arg w2sid "$REC_W2_SID" --arg ip "$REC_PRIV_IP" '
+    {
+      format_version: "1.2",
+      resource_changes: [
+        {
+          address: ("hcloud_server.web[\"" + $w1 + "\"]"),
+          type: "hcloud_server",
+          change: {
+            actions: ["create"],
+            before: null,
+            after: {
+              placement_group_id: ($pg | tonumber),
+              keep_disk: true,
+              shutdown_before_deletion: false
+            },
+            after_unknown: { id: true, ipv4_address: true }
+          }
+        },
+        {
+          address: ("hcloud_server_network.web[\"" + $w1 + "\"]"),
+          type: "hcloud_server_network",
+          change: {
+            actions: ["create"],
+            before: null,
+            after: { ip: $ip, network_id: 1 },
+            after_unknown: { id: true, server_id: true }
+          }
+        },
+        {
+          address: "hcloud_volume_attachment.workspaces_luks",
+          type: "hcloud_volume_attachment",
+          change: {
+            actions: ["create"],
+            before: null,
+            after: { volume_id: ($vol | tonumber), automount: false },
+            after_unknown: { id: true, server_id: true }
+          }
+        },
+        {
+          address: "hcloud_firewall_attachment.web",
+          type: "hcloud_firewall_attachment",
+          change: {
+            actions: ["update"],
+            before: { server_ids: [($w2sid | tonumber)] },
+            after: { server_ids: [null, ($w2sid | tonumber)] },
+            after_unknown: { server_ids: [true, false] }
+          }
+        }
+      ],
+      configuration: {
+        root_module: {
+          resources: [
+            {
+              address: "hcloud_server.web",
+              lifecycle: { create_before_destroy: false, ignore_changes: [] }
+            },
+            {
+              address: "hcloud_volume_attachment.workspaces_luks",
+              lifecycle: { prevent_destroy: true },
+              expressions: {
+                server_id: {
+                  references: [("hcloud_server.web[\"" + $w1 + "\"].id"), ("hcloud_server.web[\"" + $w1 + "\"]")]
+                }
+              }
+            }
+          ]
+        }
+      }
+    }' | jq -c "$jq_patch" > "$f"
+}
+
+check_rec() {
+  local name="$1" want_rc="$2" needle="$3" plan="$4" ev="$5" vol="${6:-$REC_VOL_ID}" pg="${7:-$REC_PG_ID}"
+  local out rc
+  cases=$((cases + 1))
+  out="$(web1_birth_gate_recovery_absent_create "$plan" "$ev" "$vol" "$pg" 2>&1)"; rc=$?
+  if [[ "$rc" -eq "$want_rc" && "$out" == *"$needle"* ]]; then
+    pass "$name"
+  else
+    fail "$name (want rc=$want_rc containing '$needle')" "$rc" "$out"
+  fi
+}
+
+check_rec_sete() {
+  local name="$1" want_rc="$2" needle="$3" plan="$4" ev="$5"
+  local out rc
+  cases=$((cases + 1))
+  out="$(bash -c "set -euo pipefail; source $(printf '%q' "$PREAMBLE"); source $(printf '%q' "$GATE"); web1_birth_gate_recovery_absent_create $(printf '%q' "$plan") $(printf '%q' "$ev") $(printf '%q' "$REC_VOL_ID") $(printf '%q' "$REC_PG_ID")" 2>&1)"; rc=$?
+  if [[ "$rc" -eq "$want_rc" && "$out" == *"$needle"* ]]; then
+    pass "$name"
+  else
+    fail "$name (want rc=$want_rc containing '$needle')" "$rc" "$out"
+  fi
+}
+
+mutate_rec_sole() {
+  local label="$1" sed_expr="$2" plan="$3" ev="$4"
+  local mutated base out rc
+  cases=$((cases + 1))
+  mutated="$TMP/mutated-rec-birth-gate.sh"
+  assert_fixture_dir "$mutated"
+  sed "$sed_expr" "$GATE" > "$mutated"
+  if cmp -s "$mutated" "$GATE"; then
+    fail "$label — mutation matched NOTHING in gate (byte-identical copy)" "n/a" "no textual change"
+    return
+  fi
+  base="$(web1_birth_gate_recovery_absent_create "$plan" "$ev" "$REC_VOL_ID" "$REC_PG_ID" 2>&1)"; rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    fail "$label — unmutated gate already passed; fixture is not a reject case" "$rc" "$base"
+    return
+  fi
+  out="$(bash -c "source $(printf '%q' "$PREAMBLE"); source $(printf '%q' "$mutated"); web1_birth_gate_recovery_absent_create $(printf '%q' "$plan") $(printf '%q' "$ev") $(printf '%q' "$REC_VOL_ID") $(printf '%q' "$REC_PG_ID")" 2>&1)"; rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    pass "$label (opt-in sole guard — neutering it accepts the unsafe recovery input)"
+  else
+    fail "$label — neutering guard still rejected" "$rc" "$out"
+  fi
+}
+
+mk_rec_evidence "$TMP/rec-ev-ok.json"
+mk_rec_plan "$TMP/rec-plan-ok.json"
+_st_instrument check_rec \
+  'check_rec "self-test" 1 "PASS" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-ok.json"' \
+  'check_rec "self-test" 0 "PASS" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-ok.json"'
+
+check_rec "REC: happy absent-create recovery plan + complete fresh live evidence => PASS" \
+  0 "PASS" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-ok.json"
+
+# Xtrace refusal => rc 78.
+cases=$((cases + 1))
+out="$(bash -c "source $(printf '%q' "$PREAMBLE"); source $(printf '%q' "$GATE"); set -x; web1_birth_gate_recovery_absent_create $(printf '%q' "$TMP/rec-plan-ok.json") $(printf '%q' "$TMP/rec-ev-ok.json") $(printf '%q' "$REC_VOL_ID") $(printf '%q' "$REC_PG_ID")" 2>&1)"; rc=$?
+if [[ "$rc" -eq 78 && "$out" == *"xtrace"* ]]; then
+  pass "REC: xtrace enabled => ABORT rc 78"
+else
+  fail "REC: xtrace enabled => ABORT rc 78" "$rc" "$out"
+fi
+
+# Must-PASS Terraform 1.10 nested empty after_unknown skeletons + no-op deps.
+mk_rec_plan "$TMP/rec-plan-tf110.json" '
+  .resource_changes[0].change.after_unknown = { id: true, labels: {}, public_net: [{}], placement_group_id: {}, keep_disk: {}, shutdown_before_deletion: {} }
+  | .resource_changes[1].change.after_unknown = { id: true, server_id: true, ip: {} }
+  | .resource_changes[2].change.after_unknown = { id: true, server_id: true, automount: {}, volume_id: {} }
+  | .resource_changes += [
+      {address: "hcloud_volume.workspaces_luks", type: "hcloud_volume", change: {actions: ["no-op"], before: {}, after: {}}},
+      {address: "hcloud_placement_group.web_spread", type: "hcloud_placement_group", change: {actions: ["no-op"], before: {}, after: {}}},
+      {address: "hcloud_server.web[\"web-2\"]", type: "hcloud_server", change: {actions: ["no-op"], before: {}, after: {}}}
+    ]'
+check_rec "REC: MUST-PASS Terraform 1.10 empty nested after_unknown skeleton + no-ops => PASS" \
+  0 "PASS" "$TMP/rec-plan-tf110.json" "$TMP/rec-ev-ok.json"
+
+# Generic web_host_birth_gate MUST still refuse web-1 outright on the exact same recovery plan.
+check "REC: generic web_host_birth_gate still refuses web-1 on the recovery plan" \
+  1 "REFUSES" "$TMP/rec-plan-ok.json" "$W1_REC_KEY"
+
+# Evidence rejections: weak inventory sources, freshness, strict numeric prior_run_id, strict JSON, set -e.
+for _bad_src in configuration_only hostname_only stock_only pinned_id_list_only; do
+  mk_rec_evidence "$TMP/rec-ev-${_bad_src}.json" "{\"inventory_source\":\"${_bad_src}\"}"
+  check_rec "REC: ${_bad_src} inventory source refused => ABORT" \
+    1 "inventory_source" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-${_bad_src}.json"
+done
+
+mk_rec_evidence "$TMP/rec-ev-incomplete.json" '{"inventory_complete":false}'
+check_rec "REC: incomplete inventory refused => ABORT" \
+  1 "inventory_complete" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-incomplete.json"
+
+mk_rec_evidence "$TMP/rec-ev-no-epoch.json" '{"epoch_correlated":false}'
+check_rec "REC: uncorrelated apply epoch refused => ABORT" \
+  1 "epoch_correlated" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-no-epoch.json"
+
+mk_rec_evidence "$TMP/rec-ev-bad-cal.json" '{"collected_at":"9999-99-99T99:99:99Z"}'
+check_rec "REC: impossible calendar date in collected_at refused (CQA-08) => ABORT" \
+  1 "collected_at" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-bad-cal.json"
+
+mk_rec_evidence "$TMP/rec-ev-expired.json" "{\"collected_at\":\"${REC_TS_OLD}\",\"valid_until\":\"${REC_TS_EXPIRED}\"}"
+check_rec "REC: expired recovery evidence refused (DIG-02) => ABORT" \
+  1 "evidence_expired" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-expired.json"
+
+mk_rec_evidence "$TMP/rec-ev-future.json" "{\"collected_at\":\"${REC_TS_FUTURE}\"}"
+check_rec "REC: future collected_at (> +5m) refused => ABORT" \
+  1 "collected_at_future" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-future.json"
+
+mk_rec_evidence "$TMP/rec-ev-ttl25h.json" "{\"valid_until\":\"${REC_TS_TTL25H}\"}"
+check_rec "REC: recovery evidence TTL > 24h refused => ABORT" \
+  1 "ttl_exceeds_24h" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-ttl25h.json"
+
+mk_rec_evidence "$TMP/rec-ev-not-absent.json" '{"web1_absent_live":false,"live_web1_server_count":1}'
+check_rec "REC: web-1 still present live refused => ABORT" \
+  1 "web1_absent_live" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-not-absent.json"
+
+mk_rec_evidence "$TMP/rec-ev-assigned.json" '{"volume_unassigned":false,"attached_server_id":200000001}'
+check_rec "REC: volume not unassigned refused => ABORT" \
+  1 "volume_unassigned" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-assigned.json"
+
+mk_rec_evidence "$TMP/rec-ev-unprot.json" '{"volume_delete_protection":false}'
+check_rec "REC: volume_delete_protection=false refused => ABORT" \
+  1 "volume_delete_protection" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-unprot.json"
+
+mk_rec_evidence "$TMP/rec-ev-mounts.json" '{"mounts_active":1}'
+check_rec "REC: mounts_active=1 refused => ABORT" \
+  1 "mounts_active" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-mounts.json"
+
+mk_rec_evidence "$TMP/rec-ev-writers.json" '{"active_writers":1}'
+check_rec "REC: active_writers=1 refused => ABORT" \
+  1 "active_writers" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-writers.json"
+
+mk_rec_evidence "$TMP/rec-ev-latest.json" '{"image_tag":"latest"}'
+check_rec "REC: image_tag=latest refused => ABORT" \
+  1 "image_tag" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-latest.json"
+
+mk_rec_evidence "$TMP/rec-ev-standby.json" '{"luks_profile":"standby"}'
+check_rec "REC: luks_profile!=primary refused => ABORT" \
+  1 "luks_profile" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-standby.json"
+
+mk_rec_evidence "$TMP/rec-ev-incoherent.json" '{"coherent_recovery_pair":false}'
+check_rec "REC: coherent_recovery_pair=false refused => ABORT" \
+  1 "coherent_recovery_pair" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-incoherent.json"
+
+mk_rec_evidence "$TMP/rec-ev-no-qf.json" '{"qf_equivalent_proven":false}'
+check_rec "REC: qf_equivalent_proven=false refused => ABORT" \
+  1 "qf_equivalent_proven" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-no-qf.json"
+
+mk_rec_evidence "$TMP/rec-ev-attempt2.json" '{"run_attempt":2}'
+check_rec "REC: run_attempt!=1 refused => ABORT" \
+  1 "run_attempt" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-attempt2.json"
+
+mk_rec_evidence "$TMP/rec-ev-no-prior.json" '{"prior_run_id":""}'
+check_rec "REC: empty prior_run_id refused => ABORT" \
+  1 "prior_run_id" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-no-prior.json"
+
+mk_rec_evidence "$TMP/rec-ev-nonnum-prior.json" '{"prior_run_id":"run-abc"}'
+check_rec "REC: non-numeric prior_run_id refused => ABORT" \
+  1 "prior_run_id" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-nonnum-prior.json"
+
+mk_rec_evidence "$TMP/rec-ev-self-runid-num.json" '{"prior_run_id":"9000000001","run_id":9000000001}'
+check_rec "REC: numeric run_id matching string prior_run_id refused (CQA-08) => ABORT" \
+  1 "prior_run_id" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-self-runid-num.json"
+
+mk_rec_evidence "$TMP/rec-ev-pub-ip.json" '{"expected_private_ip":"192.0.2.10"}'
+check_rec "REC: non-RFC1918 expected_private_ip refused => ABORT" \
+  1 "expected_private_ip" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-pub-ip.json"
+
+printf '{"inventory_source":"configuration_only","inventory_source":"live_server_and_volume_inventory"}\n' > "$TMP/rec-ev-dup.json"
+check_rec "REC: duplicate keys in evidence JSON refused (SEC-04) => ABORT" \
+  1 "duplicate_key" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-dup.json"
+
+check_rec_sete "REC: malformed evidence JSON under set -euo pipefail emits clean ABORT rc=1 (CQA-01)" \
+  1 "ABORT" "$TMP/rec-plan-ok.json" "$TMP/garbage.json"
+
+# Plan rejections: preamble, strict JSON, markers, Phase-R parity guards (SEC-01/SEC-03/DIG-02/UI-02/PAT-1/PAT-4).
+check_rec "REC: unreadable plan refused via preamble => ABORT" \
+  1 "unparseable" "$TMP/garbage.json" "$TMP/rec-ev-ok.json"
+
+check_rec "REC: unclassifiable plan refused via preamble => ABORT" \
+  1 "unclassifiable" "$TMP/noactions.json" "$TMP/rec-ev-ok.json"
+
+cat "$TMP/rec-plan-ok.json" "$TMP/rec-plan-ok.json" > "$TMP/rec-plan-multidoc.json"
+check_rec "REC: multi-document JSON stream refused (SEC-04/PAT-4) => ABORT" \
+  1 "multi_doc" "$TMP/rec-plan-multidoc.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_plan "$TMP/rec-plan-deposed.json" '.resource_changes[0].deposed = "deadbeef"'
+check_rec "REC: deposed plan marker refused => ABORT" \
+  1 "deposed" "$TMP/rec-plan-deposed.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_plan "$TMP/rec-plan-importing.json" '.resource_changes[1].change.importing = {"id":"1"}'
+check_rec "REC: importing plan marker refused => ABORT" \
+  1 "importing" "$TMP/rec-plan-importing.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_plan "$TMP/rec-plan-after-unk-true.json" '.resource_changes[0].change.after_unknown = true'
+check_rec "REC: non-object truthy after_unknown=true fails closed (SEC-01/PAT-1) => ABORT" \
+  1 "placement_group_id" "$TMP/rec-plan-after-unk-true.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_evidence "$TMP/rec-ev-float-runid.json" '{"run_id":12345.0}'
+check_rec "REC: float run_id=12345.0 refused (FV-4) => ABORT" \
+  1 "prior_run_id" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-float-runid.json"
+
+mk_rec_plan "$TMP/rec-plan-replace.json" '.resource_changes[0].change.actions = ["delete","create"]'
+check_rec "REC: delete+create on server refused (must be create-only) => ABORT" \
+  1 "destroy/forget" "$TMP/rec-plan-replace.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_plan "$TMP/rec-plan-forget.json" '.resource_changes += [{address:"hcloud_volume.workspaces_luks",type:"hcloud_volume",change:{actions:["forget"],before:{},after:null}}]'
+check_rec "REC: forget anywhere in plan refused => ABORT" \
+  1 "destroy/forget" "$TMP/rec-plan-forget.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_plan "$TMP/rec-plan-wrong-pg.json" ".resource_changes[0].change.after.placement_group_id = ${REC_OTHER_PG_ID}"
+check_rec "REC: wrong create-time placement_group_id refused => ABORT" \
+  1 "placement_group_id" "$TMP/rec-plan-wrong-pg.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_plan "$TMP/rec-plan-keepdisk.json" '.resource_changes[0].change.after.keep_disk = false'
+check_rec "REC: keep_disk=false refused (SEC-03/DIG-02/UI-02) => ABORT" \
+  1 "keep_disk" "$TMP/rec-plan-keepdisk.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_plan "$TMP/rec-plan-shutdown.json" '.resource_changes[0].change.after.shutdown_before_deletion = true'
+check_rec "REC: shutdown_before_deletion=true refused (SEC-03/DIG-02) => ABORT" \
+  1 "shutdown_before_deletion" "$TMP/rec-plan-shutdown.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_plan "$TMP/rec-plan-shutdown-str.json" '.resource_changes[0].change.after.shutdown_before_deletion = "true"'
+check_rec "REC: non-boolean shutdown_before_deletion refused => ABORT" \
+  1 "shutdown_before_deletion" "$TMP/rec-plan-shutdown-str.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_plan "$TMP/rec-plan-cbd.json" '.configuration.root_module.resources[0].lifecycle.create_before_destroy = true'
+check_rec "REC: create_before_destroy=true refused (SEC-03) => ABORT" \
+  1 "create_before_destroy" "$TMP/rec-plan-cbd.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_plan "$TMP/rec-plan-ignore-pg.json" '.configuration.root_module.resources[0].lifecycle.ignore_changes = ["placement_group_id"]'
+check_rec "REC: ignore_changes on placement_group_id refused (SEC-03) => ABORT" \
+  1 "ignore_changes" "$TMP/rec-plan-ignore-pg.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_plan "$TMP/rec-plan-missing-srv-cfg.json" '.configuration.root_module.resources = [.configuration.root_module.resources[1]]'
+check_rec "REC: missing hcloud_server.web config block fails closed => ABORT" \
+  1 "configuration block missing" "$TMP/rec-plan-missing-srv-cfg.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_plan "$TMP/rec-plan-no-nic.json" 'del(.resource_changes[1])'
+check_rec "REC: missing NIC create refused => ABORT" \
+  1 "hcloud_server_network" "$TMP/rec-plan-no-nic.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_plan "$TMP/rec-plan-nic-ip-drift.json" '.resource_changes[1].change.after.ip = "10.0.1.19"'
+check_rec "REC: NIC private IP mismatch refused (UI-02/SEC-03) => ABORT" \
+  1 "hcloud_server_network" "$TMP/rec-plan-nic-ip-drift.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_plan "$TMP/rec-plan-wrong-vol.json" ".resource_changes[2].change.after.volume_id = ${REC_OTHER_VOL_ID}"
+check_rec "REC: LUKS attachment wrong volume_id refused => ABORT" \
+  1 "workspaces_luks" "$TMP/rec-plan-wrong-vol.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_plan "$TMP/rec-plan-automount.json" '.resource_changes[2].change.after.automount = true'
+check_rec "REC: LUKS attachment automount=true refused => ABORT" \
+  1 "automount" "$TMP/rec-plan-automount.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_plan "$TMP/rec-plan-att-bad-ref.json" '.configuration.root_module.resources[1].expressions.server_id = {constant_value: 200000003}'
+check_rec "REC: LUKS attachment literal server_id config ref refused (DIG-02/UI-02) => ABORT" \
+  1 "config ref" "$TMP/rec-plan-att-bad-ref.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_plan "$TMP/rec-plan-att-no-pd.json" '.configuration.root_module.resources[1].lifecycle.prevent_destroy = false'
+check_rec "REC: LUKS attachment prevent_destroy=false refused (DIG-02/UI-02) => ABORT" \
+  1 "prevent_destroy" "$TMP/rec-plan-att-no-pd.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_plan "$TMP/rec-plan-no-fw.json" 'del(.resource_changes[3])'
+check_rec "REC: missing firewall update refused => ABORT" \
+  1 "hcloud_firewall_attachment" "$TMP/rec-plan-no-fw.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_plan "$TMP/rec-plan-fw-drops-w2.json" '.resource_changes[3].change.after.server_ids = [null]'
+check_rec "REC: firewall update dropping web-2 server_id refused (SEC-03/DIG-02/UI-02) => ABORT" \
+  1 "hcloud_firewall_attachment" "$TMP/rec-plan-fw-drops-w2.json" "$TMP/rec-ev-ok.json"
+
+for _rec_extra in \
+  "web2|hcloud_server.web[\"${W2_REC_KEY}\"]|hcloud_server|[\"update\"]" \
+  "luks_vol|hcloud_volume.workspaces_luks|hcloud_volume|[\"update\"]" \
+  "key|doppler_secret.workspaces_luks_key|doppler_secret|[\"update\"]" \
+  "dns|cloudflare_record.app|cloudflare_record|[\"update\"]" \
+  "lb|cloudflare_load_balancer_pool.web_1[0]|cloudflare_load_balancer_pool|[\"update\"]" \
+  "tunnel|cloudflare_zero_trust_tunnel_cloudflared_config.web|cloudflare_zero_trust_tunnel_cloudflared_config|[\"update\"]"; do
+  IFS='|' read -r _elabel _eaddr _etype _eacts <<<"$_rec_extra"
+  mk_rec_plan "$TMP/rec-plan-extra-${_elabel}.json" \
+    ".resource_changes += [{\"address\":\"${_eaddr//\"/\\\"}\",\"type\":\"${_etype}\",\"change\":{\"actions\":${_eacts},\"before\":{},\"after\":{}}}]"
+  check_rec "REC: out-of-scope ${_elabel} mutation refused => ABORT" \
+    1 "out-of-scope" "$TMP/rec-plan-extra-${_elabel}.json" "$TMP/rec-ev-ok.json"
+done
+
+# Scratch-copy cmp -s mutation controls for web1_birth_gate_recovery_absent_create.
+mutate_rec_sole "REC evidence inventory_source guard" \
+  's/if ev.get("inventory_source") != "live_server_and_volume_inventory":/if False:/' \
+  "$TMP/rec-plan-ok.json" "$TMP/rec-ev-configuration_only.json"
+
+mk_rec_plan "$TMP/rec-plan-inscope-forget.json" \
+  '.resource_changes += [{address:"hcloud_firewall_attachment.web",type:"hcloud_firewall_attachment",change:{actions:["forget"],before:{},after:null,after_unknown:{}}}]'
+mutate_rec_sole "REC destroy/forget guard" \
+  's/if \[\[ "\$rec_destroys" -ne 0 \]\]; then/if false; then/' \
+  "$TMP/rec-plan-inscope-forget.json" "$TMP/rec-ev-ok.json"
+
+mutate_rec_sole "REC create-time placement_group_id guard" \
+  's/if \[\[ "\$rec_srv_pg_ok" -ne 1 \]\]; then/if false; then/' \
+  "$TMP/rec-plan-wrong-pg.json" "$TMP/rec-ev-ok.json"
+
+mutate_rec_sole "REC keep_disk=true guard" \
+  's/if \[\[ "\$rec_srv_keepdisk_ok" -ne 1 \]\]; then/if false; then/' \
+  "$TMP/rec-plan-keepdisk.json" "$TMP/rec-ev-ok.json"
+
+mutate_rec_sole "REC automount=false guard" \
+  's/if \[\[ "\$rec_att_automount_ok" -ne 1 \]\]; then/if false; then/' \
+  "$TMP/rec-plan-automount.json" "$TMP/rec-ev-ok.json"
+
+mutate_rec_sole "REC LUKS config ref guard" \
+  's/if \[\[ "\$rec_att_ref_ok" -ne 1 \]\]; then/if false; then/' \
+  "$TMP/rec-plan-att-bad-ref.json" "$TMP/rec-ev-ok.json"
+
+mutate_rec_sole "REC LUKS prevent_destroy guard" \
+  's/if \[\[ "\$rec_att_pd_ok" -ne 1 \]\]; then/if false; then/' \
+  "$TMP/rec-plan-att-no-pd.json" "$TMP/rec-ev-ok.json"
+
+mutate_rec_sole "REC firewall web-2 preservation guard" \
+  's/if \[\[ "\$rec_fw_upd" -ne 1 || "\$rec_fw_w2_ok" -ne 1 \]\]; then/if false; then/' \
+  "$TMP/rec-plan-fw-drops-w2.json" "$TMP/rec-ev-ok.json"
+
+mutate_rec_sole "REC out-of-scope guard" \
+  's/if \[\[ "\$rec_oos" -ne 0 \]\]; then/if false; then/' \
+  "$TMP/rec-plan-extra-dns.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_plan "$TMP/rec-plan-empty-act.json" \
+  '.resource_changes += [{address:"hcloud_volume.workspaces_luks",type:"hcloud_volume",change:{actions:[],before:{},after:null}}]'
+mutate_rec_sole "REC preamble classifiable call" \
+  's/^  plan_gate_assert_classifiable "web1_birth_gate_recovery_absent_create".*/  :/' \
+  "$TMP/rec-plan-empty-act.json" "$TMP/rec-ev-ok.json"
+
+# HARNESS ROW (Guard 2 row 6 + TDR-05 REC pins): the suite asserts its own CASE SET, by name.
 _missing=""
 for _req in \
   "G2 row 1: a volume born with format=ext4 => ABORT" \
@@ -694,40 +1206,37 @@ for _req in \
   "G2 row 8: a raw volume entry with NO after_unknown key => ABORT (fail-closed)" \
   "G2 after-unknown-absent branch (layered — owns the rejection; neutering it hands off to 'raw (format-unknown)', never to PASS)" \
   "G2 raw-volume guard (arm is load-bearing — neutering it lets the bad plan through)" \
-  "G2 web-1 refusal (arm is load-bearing — neutering it lets the bad plan through)"; do
+  "G2 web-1 refusal (arm is load-bearing — neutering it lets the bad plan through)" \
+  "REC: happy absent-create recovery plan + complete fresh live evidence => PASS" \
+  "REC: generic web_host_birth_gate still refuses web-1 on the recovery plan" \
+  "REC: non-object truthy after_unknown=true fails closed (SEC-01/PAT-1) => ABORT" \
+  "REC: keep_disk=false refused (SEC-03/DIG-02/UI-02) => ABORT" \
+  "REC: firewall update dropping web-2 server_id refused (SEC-03/DIG-02/UI-02) => ABORT" \
+  "REC: LUKS attachment literal server_id config ref refused (DIG-02/UI-02) => ABORT" \
+  "REC: LUKS attachment prevent_destroy=false refused (DIG-02/UI-02) => ABORT" \
+  "REC: expired recovery evidence refused (DIG-02) => ABORT"; do
   if ! grep -qxF -- "$_req" <<<"$_names"; then
     _missing+="${_req}; "
   fi
 done
 if [[ -n "$_missing" ]]; then
   fails=$((fails + 1))
-  printf '  FAIL HARNESS: required Guard 2 case(s) never ran: %s\n' "$_missing"
+  printf '  FAIL HARNESS: required Guard 2 / REC case(s) never ran: %s\n' "$_missing"
 else
-  printf '  ok   harness: all required Guard 2 cases ran (case set asserted by name)\n'
+  printf '  ok   harness: all required Guard 2 and REC cases ran (case set asserted by name)\n'
 fi
 
-# ANTI-VACUITY FLOOR (#6997). Nothing else asserts that the assertions RAN. Every
-# non-vacuity mechanism in this suite lives inside a helper — the `cmp -s` mutation floors,
-# the layered contract's unmutated control, the preamble-distinctive anchors — so deleting
-# the CALLS to those helpers silences all of them at once while the suite still exits 0,
-# because the only merge gate is the `fails -eq 0` expression below and CI reads only the
-# exit code. Measured: removing one arm block took a sibling suite from 13 assertions to 8,
-# still exit 0.
-#
-# DELIBERATELY SELF-CONTAINED — bash builtins and this suite's own counters only, no
-# harness function. The first version called a helper from gate-suite-harness.sh and the
-# harness `source` lived INSIDE the arm block, so deleting the arms also undefined the
-# floor: it exited 127 under `set -uo pipefail`, recorded nothing, and the suite passed. A
-# floor that depends on the thing it guards is not a floor.
-#
-# A FLOOR, NOT EQUALITY — the count is developer-incremented, so `-eq` would redden the
-# suite on every legitimately-added assertion and train people to bump it unread.
+# ANTI-VACUITY FLOOR & COUNTER CONSERVATION (#6997 + ADR-193 + TDR-05).
+CASES_FLOOR=125
 _ran=$((passes + fails))
-if [[ "$_ran" -lt 58 ]]; then
+if [[ "$cases" -ne "$_ran" ]]; then
   fails=$((fails + 1))
-  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 58. Arms were deleted, skipped, or the suite exited early.\n' "$_ran"
+  printf '  FAIL CONSERVATION: %s cases ran but %s verdicts were recorded (a pass/fail was dropped).\n' "$cases" "$_ran"
+elif [[ "$cases" -lt "$CASES_FLOOR" ]]; then
+  fails=$((fails + 1))
+  printf '  FAIL ANTI-VACUITY: only %s cases ran, floor is %s. Arms were deleted, skipped, or the suite exited early.\n' "$cases" "$CASES_FLOOR"
 else
-  printf '  ok   anti-vacuity floor: %s assertions ran (floor 58)\n' "$_ran"
+  printf '  ok   anti-vacuity floor: %s cases ran, each recorded one verdict (floor %s)\n' "$cases" "$CASES_FLOOR"
 fi
 
 printf '\n=== %d passed, %d failed ===\n\n' "$passes" "$fails"

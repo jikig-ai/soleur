@@ -361,3 +361,452 @@ web_host_birth_gate() {
   echo "web_host_birth_gate: PASS — scoped birth of ${want_addr} permitted (exactly 1 host create + its private NIC + its volume attachment, volume planned raw, 0 destroys, 0 reboots, 0 out-of-scope changes, identity matches the dispatch request '${host_key}')."
   return 0
 }
+
+# ── OPT-IN WEB-1 ABSENT-CREATE RECOVERY GATE (Ref #14081) ─────────────────────────
+#
+# Generic web_host_birth_gate above stays 100% untouched and continues refusing web-1
+# by name. This opt-in gate grades ONLY a verified absent-create recovery plan after
+# complete fresh live server/volume inventory correlated to the apply epoch proves the
+# host is absent, the sole-copy LUKS volume is unassigned and delete-protected with
+# zero active mounts/writers, and a fresh attempt-1 approval linked to prior_run_id
+# carries a coherent post-prerequisite tuple.
+#
+# Usage: web1_birth_gate_recovery_absent_create <plan_json> <recovery_evidence_json> <expected_volume_id> <expected_pg_id> [expected_web2_server_id]
+web1_birth_gate_recovery_absent_create() {
+  case "$-" in *x*) echo "web1_birth_gate_recovery_absent_create: ABORT — xtrace enabled"; return 78 ;; esac
+  local plan_json="${1:-}" recovery_evidence_json="${2:-}" expected_vol_id="${3:-}" expected_pg_id="${4:-}" expected_w2_arg="${5:-}"
+  local w1_key='web-1'
+  local plan_strict ev_out ev_verdict expected_w2_sid expected_priv_ip rec_counts offenders
+  local rec_destroys rec_oos rec_srv_cfg_present rec_cbd rec_ignore_pg rec_srv_create rec_srv_pg_ok rec_srv_keepdisk_ok rec_srv_shutdown_ok
+  local rec_nic_create rec_nic_ip_ok rec_att_create rec_att_vol_ok rec_att_automount_ok rec_att_sid_unk rec_att_ref_ok rec_att_pd_ok rec_fw_upd rec_fw_w2_ok
+
+  plan_gate_assert_readable     "web1_birth_gate_recovery_absent_create" "$plan_json" || return 1
+  plan_gate_assert_classifiable "web1_birth_gate_recovery_absent_create" "$plan_json" || return 1
+
+  if [[ ! "$expected_vol_id" =~ ^[1-9][0-9]*$ || ! "$expected_pg_id" =~ ^[1-9][0-9]*$ ]]; then
+    echo "web1_birth_gate_recovery_absent_create: ABORT — invalid expected_volume_id='${expected_vol_id}' or expected_pg_id='${expected_pg_id}'. Fail-closed."
+    return 1
+  fi
+  if [[ -n "$expected_w2_arg" && ! "$expected_w2_arg" =~ ^[1-9][0-9]*$ ]]; then
+    echo "web1_birth_gate_recovery_absent_create: ABORT — invalid expected_web2_server_id='${expected_w2_arg}'. Fail-closed."
+    return 1
+  fi
+  if [[ -z "$recovery_evidence_json" || ! -f "$recovery_evidence_json" ]]; then
+    echo "web1_birth_gate_recovery_absent_create: ABORT — recovery evidence JSON not found: ${recovery_evidence_json}. Fail-closed."
+    return 1
+  fi
+
+  if ! plan_strict=$(python3 -I - "$plan_json" <<'PY' 2>/dev/null
+import json
+import sys
+
+def no_dup_pairs(pairs):
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise ValueError("duplicate_key")
+        d[k] = v
+    return d
+
+def reject_const(_c):
+    raise ValueError("nonfinite_number")
+
+try:
+    raw = open(sys.argv[1], "rb").read()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        print("ERR|utf8_bom")
+        sys.exit(0)
+    doc = json.loads(
+        raw.decode("utf-8", errors="strict"),
+        object_pairs_hook=no_dup_pairs,
+        parse_constant=reject_const,
+    )
+except Exception as exc:
+    msg = str(exc)
+    if "duplicate_key" in msg:
+        print("ERR|duplicate_key")
+    elif "nonfinite_number" in msg:
+        print("ERR|nonfinite_number")
+    elif "Extra data" in msg:
+        print("ERR|multi_doc")
+    else:
+        print("ERR|unparseable")
+    sys.exit(0)
+
+if type(doc) is not dict or type(doc.get("resource_changes")) is not list:
+    print("ERR|no_resource_changes_array")
+    sys.exit(0)
+
+for entry in doc["resource_changes"]:
+    if type(entry) is not dict or type(entry.get("change")) is not dict:
+        print("ERR|unclassifiable")
+        sys.exit(0)
+    chg = entry["change"]
+    for marker in ("previous_address", "deposed", "deposed_key", "moved", "importing"):
+        val = entry.get(marker)
+        if val is not None and val is not False:
+            print(f"MARKER|{marker}")
+            sys.exit(0)
+    for marker in ("importing", "moved"):
+        val = chg.get(marker)
+        if val is not None and val is not False:
+            print(f"MARKER|change.{marker}")
+            sys.exit(0)
+
+print("OK|ok")
+PY
+  ); then
+    plan_strict="ERR|unparseable"
+  fi
+  if [[ "${plan_strict%%|*}" != "OK" ]]; then
+    local plan_strict_reason="${plan_strict#*|}"
+    echo "web1_birth_gate_recovery_absent_create: ABORT — plan strict validation failed (${plan_strict_reason:-unparseable}); duplicate keys, non-finite numbers, multi-document streams, and deposed/moved/importing markers are refused. NOTHING HAS BEEN CREATED."
+    return 1
+  fi
+
+  if ! ev_out=$(python3 -I - "$recovery_evidence_json" "$expected_vol_id" "$expected_pg_id" "$expected_w2_arg" <<'PY' 2>/dev/null
+import datetime
+import ipaddress
+import json
+import re
+import sys
+
+ev_path, exp_vol, exp_pg, exp_w2_arg = sys.argv[1:5]
+ISO_UTC_RE = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z\Z")
+POS_INT_RE = re.compile(r"\A[1-9][0-9]*\Z")
+RFC1918_NETS = (
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+)
+
+def no_dup_pairs(pairs):
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise ValueError("duplicate_key")
+        d[k] = v
+    return d
+
+def reject_const(_c):
+    raise ValueError("nonfinite_number")
+
+def fail(reason):
+    print(f"ERR|{reason}")
+    sys.exit(0)
+
+def parse_ts(val):
+    if type(val) is not str or not ISO_UTC_RE.fullmatch(val):
+        return None
+    try:
+        return datetime.datetime.fromisoformat(val.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+def parse_pos_id(val):
+    if type(val) is int and val > 0:
+        return str(val)
+    if type(val) is str and POS_INT_RE.fullmatch(val):
+        return val
+    return None
+
+try:
+    raw = open(ev_path, "rb").read()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        fail("utf8_bom")
+    ev = json.loads(
+        raw.decode("utf-8", errors="strict"),
+        object_pairs_hook=no_dup_pairs,
+        parse_constant=reject_const,
+    )
+except Exception as exc:
+    msg = str(exc)
+    if "duplicate_key" in msg:
+        fail("duplicate_key")
+    if "nonfinite_number" in msg:
+        fail("nonfinite_number")
+    if "Extra data" in msg:
+        fail("multi_doc")
+    fail("unparseable")
+
+if type(ev) is not dict:
+    fail("not-object")
+if ev.get("inventory_source") != "live_server_and_volume_inventory":
+    fail("inventory_source")
+if ev.get("inventory_complete") is not True:
+    fail("inventory_complete")
+if ev.get("epoch_correlated") is not True:
+    fail("epoch_correlated")
+if parse_ts(ev.get("apply_epoch")) is None:
+    fail("apply_epoch")
+
+t_col = parse_ts(ev.get("collected_at"))
+if t_col is None:
+    fail("collected_at")
+t_val = parse_ts(ev.get("valid_until"))
+if t_val is None:
+    fail("valid_until")
+now_dt = datetime.datetime.now(datetime.timezone.utc)
+if t_col > now_dt + datetime.timedelta(minutes=5):
+    fail("collected_at_future")
+if not (t_col < t_val):
+    fail("valid_until_before_collected_at")
+if (t_val - t_col) > datetime.timedelta(hours=24):
+    fail("ttl_exceeds_24h")
+if now_dt >= t_val:
+    fail("evidence_expired")
+
+if ev.get("web1_absent_live") is not True or type(ev.get("live_web1_server_count")) is not int or ev["live_web1_server_count"] != 0:
+    fail("web1_absent_live")
+if parse_pos_id(ev.get("volume_id")) != exp_vol:
+    fail("volume_id")
+if parse_pos_id(ev.get("placement_group_id")) != exp_pg:
+    fail("placement_group_id")
+
+w2_sid = parse_pos_id(ev.get("expected_web2_server_id"))
+if w2_sid is None:
+    fail("expected_web2_server_id")
+if exp_w2_arg and w2_sid != exp_w2_arg:
+    fail("expected_web2_server_id_mismatch")
+
+priv_ip = ev.get("expected_private_ip")
+if type(priv_ip) is not str:
+    fail("expected_private_ip")
+try:
+    ip_obj = ipaddress.IPv4Address(priv_ip)
+except ValueError:
+    fail("expected_private_ip")
+if not any(ip_obj in net for net in RFC1918_NETS):
+    fail("expected_private_ip")
+
+if ev.get("volume_unassigned") is not True or ev.get("attached_server_id") is not None:
+    fail("volume_unassigned")
+if ev.get("volume_delete_protection") is not True:
+    fail("volume_delete_protection")
+if type(ev.get("mounts_active")) is not int or ev["mounts_active"] != 0:
+    fail("mounts_active")
+if type(ev.get("active_writers")) is not int or ev["active_writers"] != 0:
+    fail("active_writers")
+
+img = ev.get("image_tag")
+if type(img) is not str or len(img) == 0 or img == "latest" or img.endswith(":latest"):
+    fail("image_tag")
+if ev.get("luks_profile") != "primary":
+    fail("luks_profile")
+if ev.get("coherent_recovery_pair") is not True:
+    fail("coherent_recovery_pair")
+if ev.get("qf_equivalent_proven") is not True:
+    fail("qf_equivalent_proven")
+if type(ev.get("run_attempt")) is not int or ev["run_attempt"] != 1:
+    fail("run_attempt")
+
+prior_rid = ev.get("prior_run_id")
+if type(prior_rid) is not str or not POS_INT_RE.fullmatch(prior_rid):
+    fail("prior_run_id")
+run_id = ev.get("run_id")
+if run_id is not None and run_id != "":
+    rid = parse_pos_id(run_id)
+    if rid is None or rid == prior_rid:
+        fail("prior_run_id")
+
+print(f"OK|{w2_sid}|{priv_ip}")
+PY
+  ); then
+    ev_out="ERR|unparseable"
+  fi
+
+  ev_verdict="${ev_out%%|*}"
+  if [[ "$ev_verdict" != "OK" ]]; then
+    local ev_reason="${ev_out#*|}"
+    echo "web1_birth_gate_recovery_absent_create: ABORT — recovery evidence invalid (${ev_reason:-unparseable}). Complete fresh live server/volume inventory correlated to apply epoch, unassigned delete-protected volume, zero mounts/writers, coherent post-prerequisite tuple, Q/F-equivalent proof, expected_web2_server_id, expected_private_ip, and attempt-1 numeric prior_run_id linkage are required. NOTHING HAS BEEN CREATED."
+    return 1
+  fi
+  IFS='|' read -r _ expected_w2_sid expected_priv_ip <<<"$ev_out"
+
+  if ! rec_counts=$(jq -rn --slurpfile p "$plan_json" \
+      --arg w1 "$w1_key" \
+      --arg vol "$expected_vol_id" \
+      --arg pg "$expected_pg_id" \
+      --arg w2 "$expected_w2_sid" \
+      --arg exp_ip "$expected_priv_ip" '
+    def has_unknown: [.. | select(. == true)] | length > 0;
+    def field_unknown($au; $k):
+      if ($au | type) == "object" then (($au[$k] // false) | has_unknown)
+      elif $au == false then false
+      else true
+      end;
+    def field_explicitly_unknown($au; $k):
+      ($au | type) == "object" and (($au[$k] // false) | has_unknown);
+    def rec_allow($k): [
+      ("hcloud_server.web[\"" + $k + "\"]"),
+      ("hcloud_server_network.web[\"" + $k + "\"]"),
+      "hcloud_volume_attachment.workspaces_luks",
+      "hcloud_firewall_attachment.web"
+    ];
+    (if ($p | length) != 1 then error("multi_doc") else $p[0] end) as $plan
+    | ("hcloud_server.web[\"" + $w1 + "\"]") as $srv_addr
+    | ("hcloud_server_network.web[\"" + $w1 + "\"]") as $nic_addr
+    | [ $plan.resource_changes[] | select([.change.actions[]] - ["no-op", "read"] | length > 0) ] as $pos
+    | [ $plan.configuration.root_module.resources[]? | select(.address == "hcloud_server.web" or .address == $srv_addr) ] as $srv_cfgs
+    | [ $plan.configuration.root_module.resources[]? | select(.address == "hcloud_volume_attachment.workspaces_luks") ] as $att_cfgs
+    | [
+        ([ $plan.resource_changes[] | select(.change.actions | any(. == "delete" or . == "forget")) ] | length),
+        ([ $pos[] | select(IN(.address; rec_allow($w1)[]) | not) ] | length),
+        ($srv_cfgs | length),
+        ([ $srv_cfgs[] | select((.lifecycle.create_before_destroy // .create_before_destroy // false) != false) ] | length),
+        ([ $srv_cfgs[]
+          | (.lifecycle.ignore_changes // .ignore_changes // [])
+          | select((type != "array" and . != "all")
+                or (type == "array" and any(.[]; . == "placement_group_id" or . == "all"))
+                or . == "all") ] | length),
+        ([ $pos[] | select(.address == $srv_addr and .change.actions == ["create"]) ] | length),
+        ([ $pos[]
+          | select(.address == $srv_addr)
+          | select((.change.after | type) == "object"
+              and .change.after.placement_group_id != null
+              and (.change.after.placement_group_id | tostring) == $pg
+              and (field_unknown(.change.after_unknown; "placement_group_id") | not)) ] | length),
+        ([ $pos[]
+          | select(.address == $srv_addr)
+          | select((.change.after | type) == "object"
+              and (.change.after.keep_disk == true)
+              and (field_unknown(.change.after_unknown; "keep_disk") | not)) ] | length),
+        ([ $pos[]
+          | select(.address == $srv_addr)
+          | select((.change.after | type) == "object"
+              and ((.change.after | has("shutdown_before_deletion") | not)
+                   or .change.after.shutdown_before_deletion == false
+                   or .change.after.shutdown_before_deletion == null)
+              and (field_unknown(.change.after_unknown; "shutdown_before_deletion") | not)) ] | length),
+        ([ $pos[] | select(.address == $nic_addr and .change.actions == ["create"]) ] | length),
+        ([ $pos[]
+          | select(.address == $nic_addr)
+          | select((.change.after | type) == "object"
+              and (.change.after.ip | type) == "string"
+              and (.change.after.ip == $exp_ip)
+              and (field_unknown(.change.after_unknown; "ip") | not)) ] | length),
+        ([ $pos[] | select(.address == "hcloud_volume_attachment.workspaces_luks" and .change.actions == ["create"]) ] | length),
+        ([ $pos[]
+          | select(.address == "hcloud_volume_attachment.workspaces_luks")
+          | select((.change.after | type) == "object"
+              and .change.after.volume_id != null
+              and (.change.after.volume_id | tostring) == $vol
+              and (field_unknown(.change.after_unknown; "volume_id") | not)) ] | length),
+        ([ $pos[]
+          | select(.address == "hcloud_volume_attachment.workspaces_luks")
+          | select((.change.after | type) == "object"
+              and (.change.after.automount == false)
+              and (field_unknown(.change.after_unknown; "automount") | not)) ] | length),
+        ([ $pos[]
+          | select(.address == "hcloud_volume_attachment.workspaces_luks")
+          | select((.change.after | type) == "object"
+              and ((.change.after.server_id // null) == null)
+              and field_explicitly_unknown(.change.after_unknown; "server_id")) ] | length),
+        ([ $att_cfgs[]
+          | select((.expressions.server_id.constant_value // null) == null)
+          | select(any((.expressions.server_id.references // [])[];
+              type == "string" and startswith($srv_addr))) ] | length),
+        ([ $att_cfgs[]
+          | select((.lifecycle.prevent_destroy // .prevent_destroy // false) == true) ] | length),
+        ([ $pos[] | select(.address == "hcloud_firewall_attachment.web" and .change.actions == ["update"]) ] | length),
+        ([ $pos[]
+          | select(.address == "hcloud_firewall_attachment.web")
+          | select((.change.after | type) == "object"
+              and (.change.after.server_ids | type) == "array"
+              and any(.change.after.server_ids[]; . != null and (. | tostring) == $w2)) ] | length)
+      ] | @tsv' 2>/dev/null); then
+    echo "web1_birth_gate_recovery_absent_create: ABORT — jq evaluation failed on ${plan_json}. Fail-closed."
+    return 1
+  fi
+
+  IFS=$'\t' read -r rec_destroys rec_oos rec_srv_cfg_present rec_cbd rec_ignore_pg rec_srv_create \
+    rec_srv_pg_ok rec_srv_keepdisk_ok rec_srv_shutdown_ok rec_nic_create rec_nic_ip_ok \
+    rec_att_create rec_att_vol_ok rec_att_automount_ok rec_att_sid_unk rec_att_ref_ok \
+    rec_att_pd_ok rec_fw_upd rec_fw_w2_ok <<<"$rec_counts"
+
+  plan_gate_assert_numeric "web1_birth_gate_recovery_absent_create" \
+    "rec_destroys=${rec_destroys}" "rec_oos=${rec_oos}" "rec_srv_cfg_present=${rec_srv_cfg_present}" \
+    "rec_cbd=${rec_cbd}" "rec_ignore_pg=${rec_ignore_pg}" "rec_srv_create=${rec_srv_create}" \
+    "rec_srv_pg_ok=${rec_srv_pg_ok}" "rec_srv_keepdisk_ok=${rec_srv_keepdisk_ok}" \
+    "rec_srv_shutdown_ok=${rec_srv_shutdown_ok}" "rec_nic_create=${rec_nic_create}" \
+    "rec_nic_ip_ok=${rec_nic_ip_ok}" "rec_att_create=${rec_att_create}" \
+    "rec_att_vol_ok=${rec_att_vol_ok}" "rec_att_automount_ok=${rec_att_automount_ok}" \
+    "rec_att_sid_unk=${rec_att_sid_unk}" "rec_att_ref_ok=${rec_att_ref_ok}" \
+    "rec_att_pd_ok=${rec_att_pd_ok}" "rec_fw_upd=${rec_fw_upd}" "rec_fw_w2_ok=${rec_fw_w2_ok}" || return 1
+
+  if [[ "$rec_destroys" -ne 0 ]]; then
+    echo "web1_birth_gate_recovery_absent_create: ABORT — ${rec_destroys} destroy/forget action(s) in absent-create recovery plan. Recovery create must be purely additive. NOTHING HAS BEEN CREATED."
+    return 1
+  fi
+  if [[ "$rec_oos" -ne 0 ]]; then
+    if ! offenders=$(jq -r --arg w1 "$w1_key" '
+      [ .resource_changes[]
+        | select([.change.actions[]] - ["no-op", "read"] | length > 0)
+        | select(IN(.address; [
+            ("hcloud_server.web[\"" + $w1 + "\"]"),
+            ("hcloud_server_network.web[\"" + $w1 + "\"]"),
+            "hcloud_volume_attachment.workspaces_luks",
+            "hcloud_firewall_attachment.web"
+          ][]) | not)
+        | .address ] | .[0:10] | join(", ")' < "$plan_json" 2>/dev/null); then
+      offenders="<unparseable>"
+    fi
+    echo "web1_birth_gate_recovery_absent_create: ABORT — ${rec_oos} out-of-scope change(s) in absent-create recovery plan: ${offenders}. NOTHING HAS BEEN CREATED."
+    return 1
+  fi
+  if [[ "$rec_srv_cfg_present" -lt 1 ]]; then
+    echo "web1_birth_gate_recovery_absent_create: ABORT — hcloud_server.web configuration block missing from plan configuration (${rec_srv_cfg_present}); cannot verify create_before_destroy or ignore_changes. Fail-closed. NOTHING HAS BEEN CREATED."
+    return 1
+  fi
+  if [[ "$rec_cbd" -ne 0 ]]; then
+    echo "web1_birth_gate_recovery_absent_create: ABORT — create_before_destroy refused in absent-create recovery (${rec_cbd}). NOTHING HAS BEEN CREATED."
+    return 1
+  fi
+  if [[ "$rec_ignore_pg" -ne 0 ]]; then
+    echo "web1_birth_gate_recovery_absent_create: ABORT — ignore_changes on placement_group_id refused in absent-create recovery (${rec_ignore_pg}). NOTHING HAS BEEN CREATED."
+    return 1
+  fi
+  if [[ "$rec_srv_create" -ne 1 ]]; then
+    echo "web1_birth_gate_recovery_absent_create: ABORT — expected exact 1 [\"create\"] on hcloud_server.web[${w1_key}] (got ${rec_srv_create}). NOTHING HAS BEEN CREATED."
+    return 1
+  fi
+  if [[ "$rec_srv_pg_ok" -ne 1 ]]; then
+    echo "web1_birth_gate_recovery_absent_create: ABORT — create-time placement_group_id=${expected_pg_id} required on hcloud_server.web[${w1_key}]. NOTHING HAS BEEN CREATED."
+    return 1
+  fi
+  if [[ "$rec_srv_keepdisk_ok" -ne 1 ]]; then
+    echo "web1_birth_gate_recovery_absent_create: ABORT — keep_disk=true required on hcloud_server.web[${w1_key}]. NOTHING HAS BEEN CREATED."
+    return 1
+  fi
+  if [[ "$rec_srv_shutdown_ok" -ne 1 ]]; then
+    echo "web1_birth_gate_recovery_absent_create: ABORT — shutdown_before_deletion=true or non-boolean refused on hcloud_server.web[${w1_key}]. NOTHING HAS BEEN CREATED."
+    return 1
+  fi
+  if [[ "$rec_nic_create" -ne 1 || "$rec_nic_ip_ok" -ne 1 ]]; then
+    echo "web1_birth_gate_recovery_absent_create: ABORT — expected exact 1 [\"create\"] on hcloud_server_network.web[${w1_key}] with known private ip=${expected_priv_ip} (create=${rec_nic_create} ip_ok=${rec_nic_ip_ok}). NOTHING HAS BEEN CREATED."
+    return 1
+  fi
+  if [[ "$rec_att_create" -ne 1 || "$rec_att_vol_ok" -ne 1 || "$rec_att_sid_unk" -ne 1 ]]; then
+    echo "web1_birth_gate_recovery_absent_create: ABORT — hcloud_volume_attachment.workspaces_luks must be [\"create\"] onto volume_id=${expected_vol_id} with after_unknown.server_id=true (create=${rec_att_create} vol_ok=${rec_att_vol_ok} sid_unk=${rec_att_sid_unk}). NOTHING HAS BEEN CREATED."
+    return 1
+  fi
+  if [[ "$rec_att_automount_ok" -ne 1 ]]; then
+    echo "web1_birth_gate_recovery_absent_create: ABORT — hcloud_volume_attachment.workspaces_luks automount=false required. NOTHING HAS BEEN CREATED."
+    return 1
+  fi
+  if [[ "$rec_att_ref_ok" -ne 1 ]]; then
+    echo "web1_birth_gate_recovery_absent_create: ABORT — LUKS attachment config ref must point to hcloud_server.web[${w1_key}] (not literal ID). NOTHING HAS BEEN CREATED."
+    return 1
+  fi
+  if [[ "$rec_att_pd_ok" -ne 1 ]]; then
+    echo "web1_birth_gate_recovery_absent_create: ABORT — LUKS attachment prevent_destroy must be preserved in configuration. NOTHING HAS BEEN CREATED."
+    return 1
+  fi
+  if [[ "$rec_fw_upd" -ne 1 || "$rec_fw_w2_ok" -ne 1 ]]; then
+    echo "web1_birth_gate_recovery_absent_create: ABORT — expected exact 1 [\"update\"] on hcloud_firewall_attachment.web preserving web-2 server_id=${expected_w2_sid} (upd=${rec_fw_upd} w2_ok=${rec_fw_w2_ok}). NOTHING HAS BEEN CREATED."
+    return 1
+  fi
+
+  echo "web1_birth_gate_recovery_absent_create: PASS — absent-create recovery permitted (volume_id=${expected_vol_id}, placement_group_id=${expected_pg_id}, web2_server_id=${expected_w2_sid}, ip=${expected_priv_ip}, 0 destroys/forgets, 0 out-of-scope changes)."
+  return 0
+}

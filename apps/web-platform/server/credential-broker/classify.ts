@@ -4,23 +4,37 @@
  * environment, no transport type: `intercept.ts` calls them in its fixed order.
  *
  *   step 1-2  `bindHost`           passthrough, `host-spelling`, `host-mismatch`, or the one bound inject host
- *   step 3    `structuralRefusal`  `request-target`, `method-override` (headers and every `_method` query spelling), a comma
+ *   step 3    `structuralRefusal`  `request-target`, `method-override` (headers and every spelling of a `_method` query), a comma
  *                                  in `Content-Type` (merged duplicates). Body cap, framing and the credential stand-in are
  *                                  `intercept.ts`'s
  *   step 5    `classifyRequest`    GraphQL, the allowlist, the per-host templates, AC-B14, the class-keyed encoding check
  *                                  (F97, F104), AC-L7 discovery, the receive-pack body through `receive-pack.ts` (F101) and the
  *                                  `fast_forward` push-option refusal (F100)
  *
- * A read is a request matching a read template: a `GET` or `HEAD` one, or the upload-pack `POST` of a fetch. A request matching
- * a write template (a REST write, or a receive-pack `POST` carrying ref updates) takes the write path; any other request is
- * refused (`unclassified`), never written. Every refusal's reason is a `VEND_REASONS` member and its subreason a
+ * A read is a request matching a read template: a `GET` or `HEAD` one, the upload-pack `POST` of a fetch, or the Git LFS batch
+ * `POST` of a download. A request matching
+ * a write template (a REST write, or a receive-pack `POST` carrying ref updates) takes the write path. A read outside the
+ * session's repositories, or an own github.com one with no template, goes on without the credential (`forward`; PR-3e, CTO E1
+ * to E3) unless `forwardOr` refuses it; any other request is refused, never written. Every refusal's reason is a `VEND_REASONS` member and its subreason a
  * `VEND_INTERCEPT_SUBREASONS` one.
  */
 import { createHash } from "node:crypto";
 import { crc32, inflateRawSync } from "node:zlib";
 import type { CarrierCapabilities, InterceptedRequest } from "./intercept-contract";
-import { decodePercent, INVISIBLE_CHARS, matchPolicy, normalizeHost, parseRequestTarget, type PolicyRoute, type RequestTarget } from "./egress-policy";
-import { VEND_PUSH_MAX_UPDATES } from "@/server/approval/canonical";
+import {
+  API_HOST,
+  ARCHIVE_HOST,
+  decodePercent,
+  GITHUB_HOST,
+  INVISIBLE_CHARS,
+  matchPolicy,
+  normalizeHost,
+  parseRequestTarget,
+  type PolicyRoute,
+  type RequestTarget,
+} from "./egress-policy";
+import { VEND_PUSH_MAX_UPDATES, vendRestTemplate } from "@/server/approval/canonical";
+import { decodeVendRestBody, parseVendRestBody, VEND_REST_BODY_CAP_BYTES } from "@/server/approval/vend-rest-body";
 import { parseReceivePackRequest, type ReceivePackRequest } from "./receive-pack";
 import type { GithubInjectHost } from "./inject-hosts";
 import type { VEND_INTERCEPT_SUBREASONS, VendReason } from "./vend-audit-keys";
@@ -29,8 +43,18 @@ import { VEND_BODY_CAP_BYTES } from "./vend-limits";
 type InterceptSubreason = (typeof VEND_INTERCEPT_SUBREASONS)[number];
 type Headers = InterceptedRequest["headers"];
 
-/** The request headers an adapter removes on `inject` (criterion 2): a replayed key could pair with a new approval. */
-export const STRIPPED_HEADERS = Object.freeze(["idempotency-key"] as const);
+/**
+ * The request headers an adapter removes on `inject`: the replay key, which could pair with a new approval (criterion 2), and
+ * every header but `Authorization` by which GitHub accepts an identity, so none travels beside the token (CTO, review of
+ * PR #14745). `Authorization` itself is the adapter's to replace.
+ */
+export const STRIPPED_HEADERS = Object.freeze(["proxy-authorization", "cookie", "x-github-otp", "idempotency-key"] as const);
+
+/** The request headers an adapter removes on `forward` (PR-3e, CTO E4): the same, and a token the agent typed itself. */
+export const FORWARD_STRIPPED_HEADERS = Object.freeze(["authorization", ...STRIPPED_HEADERS] as const);
+
+/** The hosts a read may be forwarded to without a credential (PR-3e, CTO E1). `uploads.github.com` has no read. */
+const FORWARD_HOSTS: readonly GithubInjectHost[] = Object.freeze([GITHUB_HOST, API_HOST, ARCHIVE_HOST]);
 
 /** Headers some servers honour to run another method than the request line's (AC-A8, AC-B14). Normalized names. */
 export const METHOD_OVERRIDE_HEADERS = Object.freeze(["x-http-method-override", "x-http-method", "x-method-override"] as const);
@@ -90,23 +114,41 @@ export function bindHost(req: Pick<InterceptedRequest, "host" | "connectTarget" 
  *    space splitting the name must not hide it);
  * 3. the same pipeline over `decodePercentRunsLegacy`, the floor (CLO counsel condition C1): whatever the pre-review decoder
  *    refused stays refused (`%E2%80%8Bme%EF%BB%BFthod` is a prefixed `method` only once a run's opening mark is dropped).
- * A reading shows an override when it contains `_method` anywhere (bracketed, a key suffix or prefix, a value), has a key
- * that is `method` after one or more non-alphanumeric characters (canonical.ts's CTO F53 rule), or has a key named after an
+ * A reading shows an override when it contains `_method` anywhere (bracketed, a key suffix or prefix, a value; on a GET or
+ * HEAD in a key only, see `keyHoldsMethod`), has a key that is `method` after one or more non-alphanumeric characters (canonical.ts's CTO F53 rule), or has a key named after an
  * override header (escalated review of #13848). A plain `method=` key passes. The readings run cheapest first, and the
  * request-target is capped at MAX_REQUEST_TARGET_CHARS, which bounds the floor's per-run decoding.
  */
-export function isMethodOverrideQuery(query: string): boolean {
-  const s = readQuery(query, decodePercent);
-  return showsOverride(s) || showsOverride(s.replace(INVISIBLE_CHARS, "")) || showsOverride(readQuery(query, decodePercentRunsLegacy));
+export function isMethodOverrideQuery(query: string, method: string): boolean {
+  const keysOnly = method === "GET" || method === "HEAD";
+  return QUERY_READINGS.some((read) => showsOverride(query, read, keysOnly));
 }
+
+const QUERY_READINGS: ReadonlyArray<(text: string) => string> = [
+  (text) => readQuery(text, decodePercent),
+  (text) => readQuery(text, decodePercent).replace(INVISIBLE_CHARS, ""),
+  (text) => readQuery(text, decodePercentRunsLegacy),
+];
+
+/** A query part's key: what stands before its first `=`. */
+const queryKey = (part: string): string => part.split("=")[0] ?? "";
+
+/**
+ * Whether a key holds `_method` (PR-3e; CTO E13, CLO L2: a server takes an override from a parameter's name, not its value).
+ * Keys are found both ways: in the decoded text, and in the raw query, each key then decoded. So an encoded `&`, `;` or `=`
+ * hides the word under neither order of splitting and decoding.
+ */
+const keyHoldsMethod = (query: string, form: string, read: (text: string) => string): boolean =>
+  form.split(/[&;]/).some((part) => queryKey(part).includes("_method")) || query.split(/[&;]/).some((part) => read(queryKey(part)).includes("_method"));
 
 const OVERRIDE_QUERY_KEYS: ReadonlySet<string> = new Set(METHOD_OVERRIDE_HEADERS);
 
-/** The override test over one reading of a query (see `isMethodOverrideQuery`). */
-function showsOverride(form: string): boolean {
-  if (form.includes("_method")) return true;
+/** The override test over one reading of a query (see `isMethodOverrideQuery`). `keysOnly`: a value may hold `_method`. */
+function showsOverride(query: string, read: (text: string) => string, keysOnly: boolean): boolean {
+  const form = read(query);
+  if (form.includes("_method") && (!keysOnly || keyHoldsMethod(query, form, read))) return true;
   return form.split(/[&;]/).some((part) => {
-    const key = part.split("=")[0] ?? "";
+    const key = queryKey(part);
     return /^[^a-z0-9]+method(?![a-z0-9_])/.test(key) || OVERRIDE_QUERY_KEYS.has(normalizeHeaderName(key));
   });
 }
@@ -144,12 +186,12 @@ export type StructuralRefusal = { reason: "invalid-action"; subreason: Extract<I
  * (names normalized), a `_method` query, a `Content-Type` value containing a comma. Null when none applies. The interceptor
  * runs its own body-cap, framing and stand-in checks alongside, all before any RPC.
  */
-export function structuralRefusal(req: Pick<InterceptedRequest, "requestTarget" | "headers">): StructuralRefusal | null {
+export function structuralRefusal(req: Pick<InterceptedRequest, "method" | "requestTarget" | "headers">): StructuralRefusal | null {
   const target = parseRequestTarget(req.requestTarget);
   if (target === null) return { reason: "invalid-action", subreason: "request-target" };
   const overrides = new Set<string>(METHOD_OVERRIDE_HEADERS);
   if (req.headers.some(([n]) => overrides.has(normalizeHeaderName(n)))) return { reason: "invalid-action", subreason: "method-override" };
-  if (target.query !== null && isMethodOverrideQuery(target.query)) return { reason: "invalid-action", subreason: "method-override" };
+  if (target.query !== null && isMethodOverrideQuery(target.query, req.method)) return { reason: "invalid-action", subreason: "method-override" };
   if (headerValues(req.headers, "content-type").some((v) => v.includes(","))) return { reason: "invalid-action", subreason: "content-type" };
   return null;
 }
@@ -234,14 +276,19 @@ export interface RestFields {
   path: string;
   query: "";
   body_sha256: string;
+  /** The exact text of the request body (#13872): what the Owner's card shows and `body_sha256` names. */
+  body: string;
 }
 
 export type Classification =
   /**
    * Inject with no approval row: an allowlisted read, or the AC-L7 push discovery shapes. `decoded`: the bytes of a gzip
    * upload-pack body, decoded once here; the interceptor's stand-in check reads them before it injects (CTO R6).
+   * `repository` is absent on a read by the repository's id (PR-3e, CTO N7): the session holds ids without names.
    */
-  | { outcome: "inject"; class: "read" | "push-discovery"; repository: string; decoded?: Uint8Array }
+  | { outcome: "inject"; class: "read" | "push-discovery"; repository?: string; decoded?: Uint8Array }
+  /** Send on without a credential (PR-3e, CTO E1): a read the session's token must not go with. `decoded` as for `inject`. */
+  | { outcome: "forward"; class: "read"; decoded?: Uint8Array }
   /** A REST write for `decideVend` / `createVend`: kind `rest`, these fields, `bodyBytes` for the create's cap check. */
   | { outcome: "write"; class: "rest"; repository: string; fields: RestFields; bodyBytes: number }
   /**
@@ -255,7 +302,7 @@ export type Classification =
       outcome: "deny";
       class: AuditClass;
       reason: Extract<VendReason, "graphql-refused" | "not-allowlisted" | "unclassified" | "invalid-action" | "body-too-large">;
-      subreason?: Extract<InterceptSubreason, "outside-allowlist" | "no-repository" | "content-type" | "encoding" | "request-target" | "too-many-updates" | "push-option" | "receive-pack">;
+      subreason?: Extract<InterceptSubreason, "outside-allowlist" | "no-repository" | "content-type" | "encoding" | "request-target" | "too-many-updates" | "push-option" | "receive-pack" | "body-over-card-cap" | "body-not-showable">;
       /** A receive-pack body that parsed and is refused anyway: its ref names go in the git reply's `ng` lines (CTO R1). */
       push?: ReceivePackRequest;
     };
@@ -269,6 +316,8 @@ const ROUTE_CLASS: Readonly<Record<PolicyRoute, AuditClass>> = Object.freeze({
   "archive-read": "read",
   "upload-pack-advert": "read",
   "upload-pack": "read",
+  // What a refused batch would have done is not known: its body may ask for an upload.
+  "lfs-batch": "unknown",
   "receive-pack-advert": "push-discovery",
   "receive-pack": "git-push",
   "rest-write": "rest",
@@ -282,15 +331,55 @@ function contentEncoding(headers: Headers): "identity" | "gzip" | "invalid" {
   return values[0] === "identity" ? "identity" : values[0] === "gzip" ? "gzip" : "invalid";
 }
 
-/** AC-B14: exactly one `Content-Type`, `application/json` with at most `charset=utf-8` (what `gh` sends). */
+/**
+ * AC-B14: exactly one `Content-Type`, `application/json` with at most `charset=utf-8` (what `gh` sends). CTO T27 (#13872): the
+ * card shows the body as UTF-8 JSON, so the header must say so to every reader. It is counted by folded name and then
+ * accepted only under its own name (`content_type` is refused), and only spaces and tabs may surround the parameter.
+ */
 function isJsonContentType(headers: Headers): boolean {
-  const values = headerValues(headers, "content-type");
-  return values.length === 1 && /^application\/json(?:\s*;\s*charset="?utf-8"?)?$/.test(values[0].trim().toLowerCase());
+  const sent = headers.filter(([n]) => normalizeHeaderName(n) === "content-type");
+  return sent.length === 1 && sent[0][0].toLowerCase() === "content-type" && /^application\/json(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?$/i.test(sent[0][1]);
 }
 
 function isUploadPackContentType(headers: Headers): boolean {
   const values = headerValues(headers, "content-type");
   return values.length === 1 && values[0].trim().toLowerCase() === "application/x-git-upload-pack-request";
+}
+
+/** What git-lfs sends on every API request: exactly one LFS type, with at most `charset=utf-8`. */
+function isLfsContentType(headers: Headers): boolean {
+  const values = headerValues(headers, "content-type");
+  return values.length === 1 && /^application\/vnd\.git-lfs\+json(?:\s*;\s*charset=utf-8)?$/.test(values[0].trim().toLowerCase());
+}
+
+const LFS_BATCH_KEYS: readonly string[] = ["operation", "transfers", "ref", "objects", "hash_algo"];
+const LFS_BATCH_MAX_OBJECTS = 1000;
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const hasOnly = (o: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(o).every((k) => keys.includes(k));
+
+/** One object of a batch: a lowercase sha256 and a size, nothing else. */
+const isLfsObject = (v: unknown): boolean =>
+  isPlainObject(v) && hasOnly(v, ["oid", "size"]) && typeof v.oid === "string" && /^[0-9a-f]{64}$/.test(v.oid) && Number.isSafeInteger(v.size) && Number(v.size) >= 0;
+
+/**
+ * Whether a Git LFS batch body can only be a download (PR-3e; CTO E9, O3). Servers differ in how they read a repeated or
+ * escaped member name, so the text itself must hold `"operation"` once and no backslash but five escapes the client's JSON
+ * writer puts in a branch name, none of which can spell a letter or a quote. A branch name that holds a quote is refused.
+ */
+function isLfsDownloadBatch(body: Uint8Array): boolean {
+  let parsed: unknown;
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body);
+    if (text.replace(/\\u(?:0026|003[ce]|202[89])/g, "").includes("\\") || text.split('"operation"').length !== 2) return false;
+    parsed = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (!isPlainObject(parsed) || !hasOnly(parsed, LFS_BATCH_KEYS) || parsed.operation !== "download") return false;
+  const { objects, ref } = parsed;
+  if (!Array.isArray(objects) || objects.length === 0 || objects.length > LFS_BATCH_MAX_OBJECTS || !objects.every(isLfsObject)) return false;
+  return ref === undefined || ref === null || (isPlainObject(ref) && hasOnly(ref, ["name"]) && typeof ref.name === "string");
 }
 
 const FLUSH = [0x30, 0x30, 0x30, 0x30]; // "0000"
@@ -303,49 +392,133 @@ function onAllowlist(repository: string, repositories: readonly string[]): boole
 /** A gzip body that did not decode within the cap (F104: one rule for the upload-pack POST and a push). */
 const gzipFailure = (tooLarge: boolean, cls: AuditClass): Deny => (tooLarge ? deny(cls, "body-too-large") : deny(cls, "invalid-action", "encoding"));
 
+/**
+ * A github.com path in the two ways a server could read it, both decoded and in one case (CTO, 2026-12-27). Plain: as it is,
+ * without one slash at the end. Lenient: each segment also without what a server can drop, which is an escaped `;`, `?`, `#` or
+ * control character with all that follows, then blanks at the end; an empty segment goes. Both count, because the cut can also
+ * take away the `.git` that makes the plain one a git address.
+ */
+function readPaths(target: RequestTarget): readonly string[] {
+  const plain = decodePercent(`/${target.segments.join("/")}`).toLowerCase().replace(/\/$/, "");
+  const lenient = plain
+    .split("/")
+    .map((segment) => (segment.split(/[;?#\p{Cc}]/u, 1)[0] ?? "").trimEnd())
+    .filter((segment) => segment !== "");
+  return [plain, `/${lenient.join("/")}`];
+}
+/** Git's pack endpoints and the Git LFS API (group 1): behind at most two segments, or three when the last one ends in `.git`. */
+const GIT_ENDPOINT = /^(?:\/[^/]+){0,2}(?:\/[^/]+\.git)?\/(?:git-(?:receive|upload)-pack|(info\/lfs(?:\/.*)?))$/s;
+const GIT_DISCOVERY = "/info/refs";
 
 /**
- * Classifies one request on a bound inject host against the session allowlist (`InterceptSession.repositories`). Order:
- * request-target; GraphQL (`graphql-refused`, B-6); the repository (`not-allowlisted` before any approval read, L-j:
- * `no-repository` when the bytes name none, #13871; `outside-allowlist` when it is off the allowlist); the route and its body and header checks.
- * Encoding is checked per class (F97, F104): identity only for every GET/HEAD read, REST writes and push discovery; for the
+ * Whether a request is on a repository's Git LFS API, so its refusal is written for the LFS client (CTO N2). A request-target
+ * that does not parse is read as sent.
+ */
+export function isGitLfsTarget(host: GithubInjectHost | null, requestTarget: unknown): boolean {
+  if (host !== GITHUB_HOST || typeof requestTarget !== "string") return false;
+  const target = parseRequestTarget(requestTarget);
+  return target === null ? (requestTarget.split("?")[0] ?? "").includes("/info/lfs/") : readPaths(target).some((path) => GIT_ENDPOINT.exec(path)?.[1] !== undefined);
+}
+
+/**
+ * Whether a github.com address keeps its refusal instead of being forwarded, whatever repository it names or fails to name
+ * (CTO, review of PR #14745, row 6 as amended). Discovery (`info/refs`, at any depth) without exactly the query of a fetch: it
+ * could be a push in another spelling, and receive-pack never forwards (PR-3e, CLO L1 condition 4). Git's pack endpoints, which
+ * no GET reads. And the Git LFS API: GitHub answers a request without a credential 401 there (listing locks is a GET), and
+ * git-lfs asks again without end. Deeper in a repository's pages, a file or folder that only has the name of a pack or Git LFS
+ * endpoint is a page and still forwards.
+ */
+function neverForwards(host: GithubInjectHost, target: RequestTarget): boolean {
+  if (host !== GITHUB_HOST) return false;
+  return readPaths(target).some((path) => GIT_ENDPOINT.test(path) || (path.endsWith(GIT_DISCOVERY) && target.query !== "service=git-upload-pack"));
+}
+
+/**
+ * The one place a GET or HEAD is sent on without the credential: when it is byte-exact, on a forward host, has no body and is
+ * not an address that never forwards. Otherwise it gets `refusal`, the one it had before PR-3e (CTO E1, O4). Its encoding must
+ * be identity.
+ */
+function forwardOr(refusal: Deny, input: ClassifyInput, target: RequestTarget): Classification {
+  const eligible = (input.method === "GET" || input.method === "HEAD") && FORWARD_HOSTS.includes(input.host) && input.body.length === 0;
+  if (!eligible || neverForwards(input.host, target)) return refusal;
+  return contentEncoding(input.headers) === "identity" ? { outcome: "forward", class: "read" } : deny("read", "invalid-action", "encoding");
+}
+
+/**
+ * A GET or HEAD that gets the token: identity only (F104), and no body: a server could read one as a method override (CTO,
+ * review of PR #14745). `gh api -X GET --input` does send one, and the refusal's text names the retry without it.
+ */
+function injectRead(input: ClassifyInput, cls: "read" | "push-discovery", repository?: string): Classification {
+  if (contentEncoding(input.headers) !== "identity") return deny(cls, "invalid-action", "encoding");
+  return input.body.length === 0 ? { outcome: "inject", class: cls, repository } : deny(cls, "unclassified");
+}
+
+/** The checks of the upload-pack POST, the same for an own repository's and any other's: its refusal, or its decoded bytes. */
+function readUploadPack(input: ClassifyInput): Deny | { outcome: "ok"; decoded?: Uint8Array } {
+  // F104: decoded as a push's body is (same decoder, same limit); the decoded bytes go to the stand-in check (CTO R6).
+  const encoding = contentEncoding(input.headers);
+  if (encoding === "invalid") return deny("read", "invalid-action", "encoding");
+  // Escalated review of #13848 (structural map row 6): git's own request type, exactly once, so no form body (which a
+  // Rack-style server reads for `_method` on a POST) goes upstream. Only refuses more.
+  if (!isUploadPackContentType(input.headers)) return deny("read", "invalid-action", "content-type");
+  if (encoding === "identity") return { outcome: "ok" };
+  const d = decodeGzipMember(input.body, VEND_BODY_CAP_BYTES);
+  return d.ok ? { outcome: "ok", decoded: d.bytes } : gzipFailure(d.tooLarge, "read");
+}
+
+/**
+ * Classifies one request on a bound inject host against the session's repositories, by name (`InterceptSession.repositories`)
+ * or by id (`repositoryIds`). Order: request-target; GraphQL (`graphql-refused`, B-6); the repository, before any approval read
+ * (L-j); the route and its body and header checks. A read outside the session's repositories, an own compare that names another
+ * one and an own github.com read with no rule go on without the credential (PR-3e, CTO E1 to E3). What does not is refused:
+ * `no-repository` when the bytes name none (#13871), `outside-allowlist` when it is off the allowlist, else `unclassified`.
+ * Encoding is checked per class (F97, F104): identity only for every GET/HEAD read, the Git LFS batch, REST writes and push discovery; for the
  * upload-pack POST and a push, identity or one single-member `gzip` decoded within `VEND_BODY_CAP_BYTES`, once, here. The
  * decoded bytes are returned (`decoded`) and the interceptor's stand-in check reads them after the gate and before any
  * approval read or inject (review of #13848, CTO R6), so no body is inflated twice and every gzip body that injects or is
  * written is one that check read. No other encoding reaches an inject or a write.
  */
-export function classifyRequest(input: ClassifyInput, repositories: readonly string[]): Classification {
+export function classifyRequest(input: ClassifyInput, repositories: readonly string[], repositoryIds: readonly number[]): Classification {
   const target: RequestTarget | null = parseRequestTarget(input.requestTarget);
   if (target === null) return deny("unknown", "invalid-action", "request-target");
   const match = matchPolicy(input.host, input.method, target);
   if (match.route === "graphql") return deny("graphql", "graphql-refused");
-  // #13871 (CTO G1): no repository in the bytes is refused exactly as before; only the subreason (and so the text) says so.
-  if (match.route === "unresolved") return deny("unknown", "not-allowlisted", "no-repository");
+  const noRepository = deny("unknown", "not-allowlisted", "no-repository");
+  // PR-3e (CTO E2): a path on the archive host without a repository is no address GitHub serves.
+  if (match.route === "unresolved") return input.host === ARCHIVE_HOST ? noRepository : forwardOr(noRepository, input, target);
+  if (match.route === "repository-id") {
+    if (input.method !== "GET" && input.method !== "HEAD") return noRepository;
+    // Compared as text, so no spelling but GitHub's own reaches the credential (CTO E8).
+    if (match.crossRepository || !repositoryIds.some((id) => String(id) === match.id)) return forwardOr(noRepository, input, target);
+    return injectRead(input, "read");
+  }
   // A compare naming another repository of the fork network reads outside the allowlist (review of #13848, security S3).
-  if (match.route === "cross-repository") return deny("read", "not-allowlisted", "outside-allowlist");
+  if (match.route === "cross-repository") return forwardOr(deny("read", "not-allowlisted", "outside-allowlist"), input, target);
   const { repository } = match;
   const cls: AuditClass = match.route === "unmatched" ? "unknown" : ROUTE_CLASS[match.route];
-  if (!onAllowlist(repository, repositories)) return deny(cls, "not-allowlisted", "outside-allowlist");
+  if (!onAllowlist(repository, repositories)) {
+    if (match.route === "upload-pack") {
+      const read = readUploadPack(input);
+      return read.outcome === "deny" ? read : { ...read, outcome: "forward", class: "read" };
+    }
+    return forwardOr(deny(cls, "not-allowlisted", "outside-allowlist"), input, target);
+  }
   const encoding = contentEncoding(input.headers);
   switch (match.route) {
     case "rest-read":
     case "archive-read":
     case "upload-pack-advert":
-      // F104: a GET/HEAD read is identity only.
-      return encoding === "identity" ? { outcome: "inject", class: "read", repository } : deny(cls, "invalid-action", "encoding");
+      return injectRead(input, "read", repository);
     case "upload-pack": {
-      // F104: decoded as a push's body is (same decoder, same limit); the decoded bytes go to the stand-in check (CTO R6).
-      if (encoding === "invalid") return deny(cls, "invalid-action", "encoding");
-      // Escalated review of #13848 (structural map row 6): git's own request type, exactly once, so no form body (which a
-      // Rack-style server reads for `_method` on a POST) reaches a credential. Only refuses more.
-      if (!isUploadPackContentType(input.headers)) return deny(cls, "invalid-action", "content-type");
-      if (encoding === "identity") return { outcome: "inject", class: "read", repository };
-      const d = decodeGzipMember(input.body, VEND_BODY_CAP_BYTES);
-      return d.ok ? { outcome: "inject", class: "read", repository, decoded: d.bytes } : gzipFailure(d.tooLarge, cls);
+      const read = readUploadPack(input);
+      return read.outcome === "deny" ? read : { ...read, outcome: "inject", class: "read", repository };
     }
-    case "receive-pack-advert":
+    case "lfs-batch":
+      if (!isLfsContentType(input.headers)) return deny(cls, "invalid-action", "content-type");
       if (encoding !== "identity") return deny(cls, "invalid-action", "encoding");
-      return input.body.length === 0 ? { outcome: "inject", class: "push-discovery", repository } : deny(cls, "unclassified");
+      return isLfsDownloadBatch(input.body) ? { outcome: "inject", class: "read", repository } : deny(cls, "unclassified");
+    case "receive-pack-advert":
+      return injectRead(input, "push-discovery", repository);
     case "receive-pack": {
       if (encoding === "invalid") return deny(cls, "invalid-action", "encoding");
       // Discovery is the identity body `0000` only: a gzipped `0000` is no discovery, and with no ref update it is refused as
@@ -373,17 +546,26 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
     case "rest-write": {
       if (!isJsonContentType(input.headers)) return deny(cls, "invalid-action", "content-type");
       if (encoding !== "identity") return deny(cls, "invalid-action", "encoding");
+      // #13872: one approval covers only a body the Owner's card shows whole, so anything else is refused before any approval
+      // read. The cap is checked first: nothing over it is decoded or parsed.
+      if (input.body.length > VEND_REST_BODY_CAP_BYTES) return deny(cls, "body-too-large", "body-over-card-cap");
+      const template = vendRestTemplate(input.method, match.path, repository);
+      const body = decodeVendRestBody(input.body);
+      if (template === null || body === null || parseVendRestBody(template, body) === null) return deny(cls, "invalid-action", "body-not-showable");
       const body_sha256 = createHash("sha256").update(input.body).digest("hex");
       return {
         outcome: "write",
         class: "rest",
         repository,
-        // CTO R5: the path as matched, owner and repo segments lowercased; the forwarded request-target is untouched.
-        fields: { method: input.method, repository, path: match.path, query: "", body_sha256 },
+        // CTO R5: the path as matched, owner and repo segments lowercased.
+        fields: { method: input.method, repository, path: match.path, query: "", body_sha256, body },
         bodyBytes: input.body.length,
       };
     }
-    case "unmatched":
-      return deny(cls, "unclassified");
+    case "unmatched": {
+      // PR-3e (CTO E3): an own page, source archive or release file on github.com, none of which takes the session's token.
+      const refusal = deny(cls, "unclassified");
+      return input.host === GITHUB_HOST ? forwardOr(refusal, input, target) : refusal;
+    }
   }
 }

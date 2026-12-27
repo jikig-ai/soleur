@@ -2101,3 +2101,10 @@ sentence without the hop-1 re-take still passes `scope`. A rollback to a build a
 rotates the sentence back in the revert commit (`inngest-cli.provenance.md`, Previous known-good pin). The
 owner-reserved local untargeted apply runs none of these checks. Refusal tags and remedies: the runbook section "Pre-destroy
 interlocks and the rehearsal" in `knowledge-base/engineering/operations/runbooks/inngest-server.md`.
+
+## Addendum — 2026-12-26 (#12158) — the token of Decision 6b leaves config
+
+#14722 removes `doppler_service_token.inngest_arm_write` and its repo secret `DOPPLER_TOKEN_INNGEST_ARM` from config, and its
+merge apply destroys both. The proof is the record on #12158; until that apply has logged 2 destroyed, the token is live.
+Decision 6b's no-SSH write path stays: `op=rollback` and `op=resume` write to `soleur-inngest/prd` with
+`doppler_service_token.inngest_cutover_write`, delivered as a secret of the reviewer-gated `inngest-cutover` environment.
