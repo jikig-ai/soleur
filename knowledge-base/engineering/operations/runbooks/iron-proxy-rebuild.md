@@ -168,8 +168,8 @@ First check that the approval environment is protected: one reviewer, `can_admin
 
 ```bash
 E=repos/jikig-ai/soleur/environments/iron-proxy-publish-approval
-gh api "$E" --jq '{bypass: .can_admins_bypass, reviewers: [.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[].reviewer.login]}'
-gh api "$E/deployment-branch-policies" --jq '[.branch_policies[].name]'
+gh api --paginate "$E" --jq '{bypass: .can_admins_bypass, reviewers: [.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[].reviewer.login]}'
+gh api --paginate "$E/deployment-branch-policies" --jq '[.branch_policies[].name]'
 ```
 
 Ask the owner with a plain summary: what is published, what can go wrong, how to undo it, the digest, and the link to the green
@@ -267,14 +267,16 @@ GHCR, releases stop at `SOLEUR_IRON_PROXY_FETCH_FAILED stage=pull`; the running 
    crane copy ghcr.io/jikig-ai/iron-proxy:sha256-<pin hex> 127.0.0.1:15000/jikig-ai/iron-proxy:sha256-<pin hex>
    crane copy ghcr.io/jikig-ai/iron-proxy@sha256:<pin hex> 127.0.0.1:15000/jikig-ai/iron-proxy:<mirror_tag>
    ```
+
 3. **Deleted at GHCR within the last 30 days:** GitHub can restore it. The digest and signature come back unchanged. The agent runs these
    on the owner's go, with a token of an organisation owner or package admin:
 
    ```bash
-   gh api '/orgs/jikig-ai/packages/container/iron-proxy/versions?state=deleted' --jq '.[] | [.id, .name, .deleted_at] | @tsv'
+   gh api --paginate '/orgs/jikig-ai/packages/container/iron-proxy/versions?state=deleted' --jq '.[] | [.id, .name, .deleted_at] | @tsv'
    gh api -X POST /orgs/jikig-ai/packages/container/iron-proxy/versions/<id>/restore   # once for the image, once for the signature
    gh api -X POST /orgs/jikig-ai/packages/container/iron-proxy/restore                 # if the whole package was deleted
    ```
+
 4. **Not restorable:** copy it back from zot, on the owner's go. Open the bridge on port 15000 as in
    [zot-registry-revert.md](zot-registry-revert.md), with a GHCR login that may write the package
    and a zot login that may read it (`ZOT_PULL_USER` and `ZOT_PULL_TOKEN`, same place). Copy the signature
@@ -301,7 +303,7 @@ Signs: the second case of "Lost copy or tamper?", `stage=tag ... already holds` 
 2. Open a security issue with the run links. Say which registry, which tag and which digest.
 3. Read the line of the other registry in the same `mode=verify` run. Releases read by digest and check the signature and
    the sha256, so a moved tag alone does not change what we ship.
-4. List who published: `gh api /orgs/jikig-ai/packages/container/iron-proxy/versions` gives times and digests; compare them with the
+4. List who published: `gh api --paginate /orgs/jikig-ai/packages/container/iron-proxy/versions` gives times and digests; compare them with the
    workflow's runs. A branch's own copy of a workflow can push an **unsigned** image to our tag without the approval (ADR-325,
    amendment of 2026-12-27); nothing accepts it, but it blocks the tag.
 5. The CTO agent decides how to continue. If a binary that is live is in doubt, turn the broker flag off first (above).

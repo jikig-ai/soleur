@@ -30,6 +30,8 @@ import { gitFixtureEnv } from "../../../../plugins/soleur/test/lib/git-fixture-e
 
 /** Escape every RegExp metacharacter (backslash included) so a fixture value matches only itself. */
 const reEscape = (v: string): string => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Whether a text names Docker Hub, compared word by word. */
+const namesDockerHub = (v: string): boolean => v.split(/[^\w.-]+/).some((w) => w === "docker.io" || w.endsWith(".docker.io"));
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..", "..");
 const SIDECAR = path.join(REPO_ROOT, "apps/web-platform/infra/iron-proxy-image.provenance.md");
 const ENGINE = path.join(REPO_ROOT, "scripts/iron-proxy-image-mirror.sh");
@@ -2787,7 +2789,7 @@ describe("AC-B22 / AC-L8 — the fetch script, release mode, against stub crane 
     expect(r.rc).toBe(1);
     expect(r.stderr).toMatch(failLine("pull"));
     expect(r.calls.filter((c) => c.startsWith("crane manifest")).length).toBe(3);
-    for (const c of r.calls) expect(c).not.toMatch(/docker\.io/);
+    for (const c of r.calls) expect(namesDockerHub(c), c).toBe(false);
   }, 60_000);
 
   it("a failed login, or no token, fails at login before any registry read", () => {
@@ -2968,7 +2970,7 @@ function releaseProblems(text: string): string[] {
   const ctx = (steps[build]?.with as Record<string, unknown> | undefined)?.["build-contexts"];
   if (typeof ctx !== "string" || ctx.trim() !== "egress-injector=${{ steps.iron_proxy_fetch.outputs.dir }}") problems.push("the build does not take the fetched directory as the egress-injector context");
   const code = text.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
-  if (/docker\.io/.test(code)) problems.push("the release workflow names docker.io");
+  if (namesDockerHub(code)) problems.push("the release workflow names docker.io");
   if (/--mode[ =]+test\b|mode test\b/.test(code)) problems.push("the release workflow can select test mode");
   const email = (steps.find((s) => s.name === "Email notification (release FAILED)")?.with as Record<string, string> | undefined)?.body ?? "";
   if (!email.includes("SOLEUR_IRON_PROXY_FETCH_FAILED") || !email.includes("steps.iron_proxy_fetch.outputs.fetch_failed_stage") || !/possible tamper/.test(email)) problems.push("the failure email does not name the fetch stage and the tamper label");

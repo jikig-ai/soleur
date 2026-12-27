@@ -113,3 +113,5 @@ Class ledger:
 - class=untrusted-scan-never-prints-zero round=2 class-fix=landed run-time-binding=yes — the watcher suite checks every count for each problem word
 
 Nine edits to the scan, the watcher and the build script were each seen red in a sandbox before the commit.
+
+CI on `a34cd15300` was red for reasons no seat reported. All are fixed before the verification pass: `lint-bot-statuses` (the watcher suite used `find` on the repository), `quality-guards` (two code blocks without a blank line in the runbook), `test-bun` and `tenant-integration` (runbook `gh api` reads without `--paginate`), CodeQL alerts 423 and 424 (unanchored host patterns in the pin test).
