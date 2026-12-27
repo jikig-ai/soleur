@@ -62,7 +62,7 @@ export interface CountTotals {
   readonly settled: number;
   readonly unflushed: number;
   readonly reflog_only_commits: number;
-  /** Linked worktrees recorded at a place that no root of this host holds, so nothing read them. */
+  /** Linked worktrees recorded at a path that does not belong to their own copy, so reading the copy did not cover their files. */
   readonly outside_worktrees: number;
   readonly ignored_trees: number;
   readonly index_locks: number;
@@ -108,8 +108,9 @@ const SAVED_REF_RE = /^refs\/soleur\/worktrees\/[^/]+\/(?:heads|tags)\//;
 /** Passes over a root whose entries keep changing before the count gives up. */
 const MAX_PASSES = 5;
 
+/** `lost+found` is none: a root is a plain directory of the volume, so one in here holds what a disk check recovered. */
 function isServiceEntry(name: string, copy: FlushCopy): boolean {
-  if (name === GIT_DATA_MARKER_DIRNAME || name === "lost+found" || EXPORT_TEMP_RE.test(name)) return true;
+  if (name === GIT_DATA_MARKER_DIRNAME || EXPORT_TEMP_RE.test(name)) return true;
   return name === ".cron" && copy.generation === "workspaces"; // the cron jobs' own clones
 }
 
@@ -206,6 +207,7 @@ function countMarkers(root: string): Record<(typeof GIT_DATA_MARKER_KINDS)[numbe
   return out;
 }
 
+/** Never throws for a tree or a root it cannot read; what `emitRow` or `tombstoned` throw goes to the caller. */
 export async function countRoot(deps: CountDeps): Promise<CountResult> {
   const { copy, root } = deps;
   const unknown = (reason: CountUnknownReason): CountResult => ({ status: "unknown", copy, reason });

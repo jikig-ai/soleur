@@ -3874,6 +3874,85 @@ QW_POLL_LCT="$(render_qw_poll 'lock_contention:1')"
 assert "#6921 §9 poller: lock_contention to the end -> the timeout error names lock_contention as the last reason (rc 1)" \
   "printf '%s\n' \"\$QW_POLL_LCT\" | grep -cx '__RC=1' >/dev/null && printf '%s\n' \"\$QW_POLL_LCT\" | grep -E '^::error::quiesce-web did not reach' | grep -cF 'lock_contention' >/dev/null"
 # shellcheck disable=SC2034
+QW_POLL_FC="$(render_qw_poll 'flush_count_running:1')"
+assert "#12870 poller: flush_count_running -> fails at once: nothing was stopped, dispatch again after the count" \
+  "qw_poll_failed \"\$QW_POLL_FC\" 1 'reason=flush_count_running' 'nothing was stopped' 'Web Worktree Flush'"
+
+# ── #12870: op=rollback reads web-1's deploy lock BEFORE it stops the dedicated scheduler ─────────────────────────────────────────
+# web1_lock_state runs for real over a sequence of deploy-status frames; the rollback arm runs up to the end of its case with every
+# external command stubbed and logged.
+lock_state() { # lock_state <script> <frame>[|<frame>…]; an empty frame is a failed request → "<answer> tries=<n>"
+  local tmpd; tmpd="$(mktemp -d)"; printf '%s\n' "$tmpd" >> "$RENDER_TMPDS"
+  {
+    printf 'set -euo pipefail\nBASE="https://stub.invalid"; WEBHOOK_DEPLOY_SECRET=stub\nFRAMES=%q; TMPD=%q\n' "$2" "$tmpd"
+    awk '/^web1_lock_state\(\) \{$/,/^\}$/' "$1"
+    cat <<'DRIVER'
+sleep() { :; }
+_sig_curl() {
+  local n f
+  n=$(( $(cat "$TMPD/n" 2>/dev/null || echo 0) + 1 )); printf '%s' "$n" > "$TMPD/n"
+  f="$(cut -d'|' -f"$n" <<< "$FRAMES")"
+  [[ -n "$f" ]] || return 7
+  printf '%s' "$f"
+}
+answer="$(web1_lock_state)"
+printf '%s tries=%s' "$answer" "$(cat "$TMPD/n")"
+DRIVER
+  } > "$tmpd/driver.sh"
+  bash "$tmpd/driver.sh" 2>&1 || printf ' rc=%s' "$?"
+}
+lk_frame() { printf '{"exit_code":%s,"reason":"%s","start_ts":%s}' "$1" "$2" "$(( $(date +%s) - $3 ))"; } # <exit code> <reason> <age>
+lk_row() { # <what> <want> <frames>
+  local got; got="$(lock_state "$BODY_SH" "$3")"
+  assert "#12870 lock: $1 -> $2 (got: $got)" "[[ '$got' == '$2' ]]"
+}
+lk_row "a finished deploy" "free tries=1" "$(lk_frame 0 ok 100)"
+lk_row "a failed deploy" "free tries=1" "$(lk_frame 1 canary_failed 100)"
+lk_row "no deploy on record" "free tries=1" '{"exit_code":-2,"reason":"no_prior_deploy"}'
+lk_row "a running deploy" "busy running tries=1" "$(lk_frame -1 running 100)"
+lk_row "a refused loser over a running count" "busy flush_count_running tries=1" "$(lk_frame 1 flush_count_running 100)"
+lk_row "a refused loser over a running deploy" "busy lock_contention tries=1" "$(lk_frame 1 lock_contention 100)"
+lk_row "a running frame just inside the wrapper's limit" "busy running tries=1" "$(lk_frame -1 running 4890)"
+lk_row "a running frame that no live run can own" "free tries=1" "$(lk_frame -1 running 4900)"
+lk_row "a running frame without its start" "unreadable tries=3" '{"exit_code":-1,"reason":"running"}'
+lk_row "a corrupt state, three times" "unreadable tries=3" '{"exit_code":-3,"reason":"corrupt_state"}|{"exit_code":-3,"reason":"corrupt_state"}|{"exit_code":-3,"reason":"corrupt_state"}'
+lk_row "no answer, then an error page, then a frame" "free tries=3" "|<html>502</html>|$(lk_frame 0 ok 100)"
+lk_row "no answer at all" "unreadable tries=3" "||"
+lk_row "a reason outside the word shape is not repeated" "busy unnamed tries=1" "$(lk_frame -1 '::error::x' 100)"
+lk_ok() { [[ "$(lock_state "$1" "$(lk_frame 1 flush_count_running 100)")" == busy* && "$(lock_state "$1" "$(lk_frame -1 running 100)")" == busy* && "$(lock_state "$1" "||")" == unreadable* ]]; }
+mutate_file "#12870 a count's refused loser reads as free" "$BODY_SH" 's/IN("flush_count_running", "lock_contention")/IN("lock_contention")/' lk_ok
+mutate_file "#12870 a running frame reads as free" "$BODY_SH" 's/      elif \.exit_code == -1 or (\.reason/      elif (.reason/' lk_ok
+mutate_file "#12870 no answer reads as free" "$BODY_SH" "s/^  printf 'unreadable'$/  printf 'free'/" lk_ok
+
+rb_arm() { # rb_arm <flip state> <answer of web1_lock_state> → the arm's output, then __RC= and __WROTE=<number of flip writes>
+  local tmpd rc=0; tmpd="$(mktemp -d)"; printf '%s\n' "$tmpd" >> "$RENDER_TMPDS"
+  awk '/^    case "\$RB_CUR" in$/{f=1} f{print} f&&/^    esac$/{exit}' "$BODY_SH" > "$tmpd/arm.sh"
+  {
+    printf 'set -euo pipefail\nRB_CUR=%q; LOCK=%q; TMPD=%q; DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE=stub\n' "$1" "$2" "$tmpd"
+    printf 'web1_lock_state() { printf "%%s" "$LOCK"; }\ndoppler() { cat >/dev/null; echo w >> "$TMPD/writes"; }\nconfirm_flip_state() { echo rolled-back; }\n'
+    printf 'source %q\necho __REACHED_HALF_B__\n' "$tmpd/arm.sh"
+  } > "$tmpd/driver.sh"
+  bash "$tmpd/driver.sh" 2>&1 || rc=$?
+  echo "__RC=$rc"; echo "__WROTE=$(cat "$tmpd/writes" 2>/dev/null | grep -c . || true)"
+}
+rb_is() { # rb_is <output> <rc> <writes> [<needle>…]
+  local out="$1" rc="$2" wrote="$3"; shift 3
+  grep -qx "__RC=$rc" <<< "$out" && grep -qx "__WROTE=$wrote" <<< "$out" || return 1
+  while [[ $# -gt 0 ]]; do grep -qF -- "$1" <<< "$out" || return 1; shift; done
+}
+# shellcheck disable=SC2034
+RB_FREE="$(rb_arm done free)"; RB_BUSY="$(rb_arm done 'busy flush_count_running')"; RB_BLIND="$(rb_arm armed unreadable)"; RB_AGAIN="$(rb_arm rolled-back 'busy running')"
+assert "#12870 rollback: a free lock -> the flip is written once and the re-enable follows" "rb_is \"\$RB_FREE\" 0 1 __REACHED_HALF_B__"
+assert "#12870 rollback: a held lock -> refused before the write: nothing was stopped" "rb_is \"\$RB_BUSY\" 1 0 '(flush_count_running)' 'nothing was stopped' 'Dispatch op=rollback again'"
+assert "#12870 rollback: an unreadable lock -> refused before the write" "rb_is \"\$RB_BLIND\" 1 0 'nothing was stopped' 'in three tries'"
+assert "#12870 rollback: with the dedicated scheduler already stopped, a held lock does not block the re-enable attempt" "rb_is \"\$RB_AGAIN\" 0 0 __REACHED_HALF_B__"
+RB_POLL="$(awk '/RMAX_POLLS=120/{f=1} f' "$ROLLBACK_FILE" | grep -A1 -E '^ *flush_count_running\|lock_contention\)$' || true)"
+assert "#12870 rollback poll: a refused re-enable says that no scheduler may run, and to dispatch again" \
+  "grep -qF 'no scheduler runs now: dispatch op=rollback again' <<< \"\$RB_POLL\" && grep -qF 'exit 1 ;;' <<< \"\$RB_POLL\""
+RB_IMG="$REPO_ROOT/.github/workflows/deploy-inngest-image.yml"
+assert "#12870 deploy-inngest-image: a count's refusal is named before the generic bootstrap fault" \
+  "[[ \"\$(grep -nE 'flush_count_running\\)' '$RB_IMG' | cut -d: -f1)\" -lt \"\$(grep -nF 'likely inngest-redis-bootstrap' '$RB_IMG' | cut -d: -f1)\" ]]"
+# shellcheck disable=SC2034
 QW_POLL_CF="$(render_qw_poll 'quiesce_capture_failed:1')"
 assert "#6921 §9 poller: quiesce_capture_failed -> fails fast naming the Better Stack read, restart-inngest-server.yml and the re-dispatch" \
   "qw_poll_failed \"\$QW_POLL_CF\" 1 'reason=quiesce_capture_failed' 'bash scripts/lib/doppler-read.sh bs bash scripts/betterstack-query.sh --since 1h --grep INNGEST_QUIESCE_CAPTURE_FAILED' 'restart-inngest-server.yml' 'op=quiesce-web' 'NOTHING was stopped'"
@@ -4855,7 +4934,7 @@ _g2a_row "#12742 G2 the combined case arm's archive labels equal the table's ops
   "$([[ "$(_g2a_fact ARM_LABELS "$G2A_FACTS")" == "$(_g2a_fact TABLE_OPS "$G2A_FACTS")" && "$(_g2a_fact ARM_CALLS "$G2A_FACTS")" == yes ]] && echo 1 || echo 0)" "arm=$(_g2a_fact ARM_LABELS "$G2A_FACTS") table=$(_g2a_fact TABLE_OPS "$G2A_FACTS") calls=$(_g2a_fact ARM_CALLS "$G2A_FACTS")"
 # Exact, measured on the real orchestrator (32 at #12742 review round 1): a site the scanner stops seeing (a curl
 # rewritten through a form TOK cannot match) moves this count, which the UNCLASSIFIED bucket cannot see.
-_G2A_SITES_EXACT=32
+_G2A_SITES_EXACT=33
 _g2a_row "#12742 G2 census non-vacuity: EXACTLY $_G2A_SITES_EXACT transport sites classified (the census reads the real script)" \
   "$([[ "$(_g2a_fact SITES "$G2A_FACTS")" == "$_G2A_SITES_EXACT" ]] && echo 1 || echo 0)" "sites=$(_g2a_fact SITES "$G2A_FACTS") want=$_G2A_SITES_EXACT"
 _g2a_row "#12742 G2 census: no transport site lands in the UNCLASSIFIED bucket (every target is \$BASE/<HOOK_IDS member>, a literal https host, or a wrapper's \"\$@\")" \
@@ -5197,7 +5276,9 @@ _DISPATCHED=$((PASS + FAIL))
 #   step-order row; the parsed wiring rows judge the same properties), and four are new (step order, no default shell, the runbook
 #   heading, the unquoted and spaced secrets spellings).
 # 1069 -> 1070 (+1) after the full panel of #14686: the row that only the export and check steps name the write token.
-_EXACT_FLOOR=1070
+# 1070 -> 1093 (+23) at #12870 PR 1: the deploy-lock read before the reverse flip (13 executed frames, 3 mutations, 4 rollback-arm
+#   rows) and the refused-lock arms of the two polls (3). The census site count is 33: web1_lock_state is the new site.
+_EXACT_FLOOR=1093
 if [[ "$_DISPATCHED" -lt "$_EXACT_FLOOR" ]]; then
   printf '\n[FATAL] anti-deletion floor: suite dispatched %d assertions, floor is %d — an assertion was removed or skipped.\n' "$_DISPATCHED" "$_EXACT_FLOOR" >&2
   echo ""

@@ -354,6 +354,7 @@ fc_is "F1: a finished count of zero -> VERDICT=FLUSHED" 0 FLUSHED -
 if grep -qF '"command":"flush-count web-3 _ _"' "$TLF" && ! grep -q 'peers' "$TLF" && ! grep -q '/health' "$TLF"; then
   pass "F2: the request names one host, and sends no peers although WEB_HOST_PRIVATE_IPS is set"
 else fail "F2: wrong request" "$(grep -E 'CURL|body' "$TLF")"; fi
+if grep -q '^next: nothing that the count can see is unsaved; ADR-357' "$OUT"; then pass "F2b: FLUSHED says what it does not cover"; else fail "F2b" "$(tail -3 "$OUT")"; fi
 fc_run f3-some "$(fc_frame 101 0 flush_counted "$(flush_count_fixture '.unflushed=3 | .listed=8')")" GITHUB_STEP_SUMMARY="$T/f3.md"
 fc_is "F3: unsaved copies -> VERDICT=UNFLUSHED, the run fails" 1 UNFLUSHED flush_count_unflushed
 if grep -q '^\*\*VERDICT=UNFLUSHED\*\* .*unflushed=3 ' "$T/f3.md" && grep -q '^next: .*worktree-flush-count-tree' "$OUT"; then
@@ -368,9 +369,10 @@ fc_run f3-data "$(fc_frame 101 0 flush_counted "$(flush_count_fixture . "" '.unk
 fc_is "F3e: an unknown entry on the data volume is a remainder too" 1 FLUSHED_WITH_REMAINDER flush_count_remainder
 fc_run f4-unknown "$(fc_frame 101 1 flush_count_unknown "$FC_NONE")" GITHUB_STEP_SUMMARY="$T/f4.md"
 fc_is "F4: the host has no total -> VERDICT=UNKNOWN and no number" 1 UNKNOWN flush_count_failed
+if grep -q '^the last result on record: bash scripts/worktree-flush-status.sh --host web-3$' "$OUT"; then pass "F4c: the log says where the last result is"; else fail "F4c" "$(tail -3 "$OUT")"; fi
 if grep -q 'causes=timed_out' "$OUT" && grep -q 'causes=timed_out' "$T/f4.md"; then pass "F4b: the cause is printed, in the step summary too"; else fail "F4b: no cause" "$(tail -2 "$OUT")"; fi
 n=0
-for f in 'del(.unflushed_work)' '.unflushed_work="0"' '.host="web-2"' '.reasons=["timed_out"]' '.roots=0' '.dirty_worktrees=1' '.bytes=null' 'del(.outside_worktrees)' 'del(.unknown_data_entries)' '.finished_at=999' '.verified_at="::error::x"' '.tmp_packs="::error::x"'; do
+for f in 'del(.unflushed_work)' '.unflushed_work="0"' '.host="web-2"' '.reasons=["timed_out"]' '.roots=0' '.dirty_worktrees=1' '.bytes=null' 'del(.outside_worktrees)' 'del(.unknown_data_entries)' '.finished_at=999' '.verified_at="::error::x"' '.tmp_packs="::error::x"' '.bytes=9.5' '.new_kind_of_work=0'; do
   n=$((n + 1))
   fc_run "f5-$n" "$(fc_frame 101 0 flush_counted "$(jq -c "$f" <<< "$FC_ZERO")")"
   fc_is "F5: a success frame with $f is no count" 1 UNKNOWN flush_count_malformed

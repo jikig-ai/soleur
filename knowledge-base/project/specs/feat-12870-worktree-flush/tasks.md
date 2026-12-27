@@ -27,7 +27,7 @@ starts on the owner's go. No production act runs without the owner's typed go na
 - [x] 1.7 ADR, C4 and census corrections.
 - [ ] 1.8 Run the count on web-1 (typed go). Record duration and memory. Before Phase 2 every unsaved tree
       reads as unflushed: this first number measures scale, not progress. Record the app's latency too, and set
-      the 40-minute budget from the measured time.
+      the 40-minute budget and the 300 seconds per copy from the measured times.
 
 ## Phase 1b (its own PR): keep unsaved copies across a deploy
 
@@ -75,6 +75,8 @@ Needs the owner's go to start and to switch on, and first a CLO ruling on the pu
 - [ ] 4.4 The notices for saved work, for expiry and for git-ignored files.
 - [ ] 4.5 Merges switched off (`WORKTREE_FLUSH_ENABLED` absent). Switching it on is a production act and
       waits for every PR 4 precondition.
+- [ ] 4.6 Relax `reflog_only_commits` and `ignored_trees` in `tests/scripts/lib/web1-quiesce-gate.sh`, which PR 1 made required zeros;
+      step 7 of #9421 cannot pass before that. The CLO rules what proves that their owners were told.
 
 ## Phase 5 (PR 5): hold, flush and rehearsal
 

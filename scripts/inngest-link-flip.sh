@@ -366,7 +366,7 @@ flip_cmd_flip() {
 }
 
 # `off` is the release valve for a fail-closed fleet, so it takes NO idle guard: deploy contention is handled by
-# track.sh (lock_contention is non-terminal) and by the Tier-B job's own concurrency group. It is idempotent: an
+# track.sh (lock_contention is non-terminal; flush_count_running ends it, dispatch again) and by the Tier-B job's own concurrency group. It is idempotent: an
 # already-absent flag is a green apply job, and the redeploy follows either way.
 flip_cmd_off() {
   flip_load_bearer; flip_require_peers

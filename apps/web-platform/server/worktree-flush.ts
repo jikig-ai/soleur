@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { createServiceClient } from "@/lib/supabase/service";
 import { installCrashHandlers } from "./crash-handlers";
 import { listGitDataStore } from "./git-data-client";
-import { isFlushGeneration, type FlushCopy } from "./git-data-flush-refs";
+import { isFlushGeneration, type FlushCopy, type StoreListing } from "./git-data-flush-refs";
 import { readGitDataKeyEnv } from "./git-data-key";
 import { hasWorkspaceErasureTombstone } from "./git-data-markers";
 import { resolveGitDataHostKeyPin } from "./git-data-replication";
@@ -38,6 +38,8 @@ import { snapshotWorkspace } from "./worktree-snapshot";
 const FEATURE = "worktree-flush";
 const DB_TIMEOUT_MS = 15_000;
 const SENTRY_CLOSE_MS = 5_000;
+/** Listings that fail one after the other before the store counts as down and the other trees are not asked for. */
+const STORE_DOWN_AFTER = 3;
 const log = createChildLogger(FEATURE);
 
 function withTimeout<T>(work: PromiseLike<T>): Promise<T> {
@@ -80,6 +82,14 @@ async function count(): Promise<CountResult> {
   }
   if (fault !== null) return unknown(fault);
   const root = copy.generation === "workspaces" ? process.env.WORKSPACES_ROOT || "/workspaces" : process.env.WORKTREE_ROOT || WORKTREE_ROOT_DEFAULT;
+  let listing: StoreListing | undefined;
+  let failures = 0;
+  const listStore = async (workspaceId: string): Promise<StoreListing> => {
+    if (listing !== undefined && failures >= STORE_DOWN_AFTER) return listing;
+    listing = await listGitDataStore(workspaceId);
+    failures = listing.kind === "failed" ? failures + 1 : 0;
+    return listing;
+  };
   return await countRoot({
     copy,
     root,
@@ -87,7 +97,7 @@ async function count(): Promise<CountResult> {
     rootProof: () => (mountedOnWorkspacesMapper(root, defaultRootProofSys) ? null : "root_not_mounted"),
     owner: readOwner,
     tombstoned: hasWorkspaceErasureTombstone,
-    listStore: listGitDataStore,
+    listStore,
     emitRow: (row) => log.warn({ op: "worktree-flush-count-tree", host: copy.host, generation: copy.generation, ...row }, "worktree flush count: tree"),
   });
 }

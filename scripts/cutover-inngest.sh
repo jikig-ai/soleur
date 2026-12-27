@@ -94,6 +94,27 @@ _sig_curl() {
   curl --disable --noproxy '*' --max-time 60 "$@" --config - < <(printf 'header = "X-Signature-256: sha256=%s"\nheader = "CF-Access-Client-Id: %s"\nheader = "CF-Access-Client-Secret: %s"\n' "${!_sigvar}" "${CF_ACCESS_CLIENT_ID}" "${CF_ACCESS_CLIENT_SECRET}")
 }
 
+# web1_lock_state: whether a run of ci-deploy.sh holds web-1's deploy lock, read from /hooks/deploy-status. The lock refuses and never
+# waits, so a verb that needs it right after a prod write asks first (#12870, ADR-357). Prints `free`, `unreadable` (three tries gave no
+# usable frame) or `busy <reason>`. A frame that started more than 4900 s ago is of no live run: ci-deploy-wrapper.sh kills at 4800 s.
+web1_lock_state() {
+  local LSIG="" body="" state="" _try=""
+  LSIG=$(printf '' | HMAC_KEY="$WEBHOOK_DEPLOY_SECRET" python3 -I -c 'import hashlib,hmac,os,sys;k=os.environb.get(b"HMAC_KEY");k or sys.exit(1);sys.stdout.write(hmac.new(k,sys.stdin.buffer.read(),hashlib.sha256).hexdigest())') || LSIG=""
+  for _try in 1 2 3; do
+    body="$(_sig_curl LSIG -s --max-time 10 -X GET "$BASE/deploy-status" 2>/dev/null)" || body=""
+    state="$(jq -r --argjson now "$(date +%s)" '
+      if (.exit_code | type) != "number" or (.reason | type) != "string" or .exit_code == -3 then empty
+      elif .exit_code == -1 or (.reason | IN("flush_count_running", "lock_contention")) then
+        if (.start_ts | type) != "number" then empty
+        elif $now - .start_ts >= 4900 then "free"
+        else "busy " + (.reason | if test("^[a-z_]{1,40}$") then . else "unnamed" end) end
+      else "free" end' <<<"$body" 2>/dev/null)" || state=""
+    if [[ -n "$state" ]]; then printf '%s' "$state"; return 0; fi
+    [[ "$_try" == 3 ]] || sleep 5
+  done
+  printf 'unreadable'
+}
+
 # Shared no-SSH confirm of the on-host inngest-cutover-flip FSM terminal state via Better
 # Stack Logs (source 2457081), used by op=rollback (#6369) and, until its retirement in #9927, op=arm (G6). The emitter
 # (apps/web-platform/infra/inngest-cutover-flip.sh:125-137, `emit_state exit_code dbsize
@@ -2342,6 +2363,8 @@ case "$OP" in
           # over the winner's in-progress state, and the winner's verdict overwrites it when it
           # finishes. Keep polling; the timeout message names this reason if it never clears.
           echo "Attempt $i/$QMAX_POLLS: reason=lock_contention — another ci-deploy invocation lost the flock and overwrote the status slot; the in-flight quiesce's verdict will replace it — polling" ;;
+        flush_count_running)
+          echo "::error::quiesce-web: a read-only count of unsaved work holds web-1's deploy lock (reason=flush_count_running), so nothing was stopped or disabled. Dispatch op=quiesce-web again when the 'Web Worktree Flush' run is done; it takes about 40 minutes at most."; exit 1 ;;
         quiesce_capture_failed)
           echo "::error::quiesce-web FAILED (reason=quiesce_capture_failed): the host's pre-stop capture of the still-armed reminders failed or timed out, so NOTHING was stopped or disabled — production scheduling is still running and no quiesce marker was written. Read the capture's scrubbed stderr tail: bash scripts/lib/doppler-read.sh bs bash scripts/betterstack-query.sh --since 1h --grep INNGEST_QUIESCE_CAPTURE_FAILED. If the unit is active but its GraphQL is dead (connection refused / timeout), dispatch 'gh workflow run restart-inngest-server.yml', wait for it to go green, then re-dispatch op=quiesce-web. Do NOT SSH the host."; echo "$BODY" | jq .; exit 1 ;;
         quiesce_capture_unavailable)
@@ -2708,6 +2731,15 @@ case "$OP" in
     RB_CUR=$(DOPPLER_TOKEN="$DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE" doppler secrets get INNGEST_CUTOVER_FLIP -p soleur-inngest -c prd --plain --raw 2>/dev/null || echo "unset")
     case "$RB_CUR" in
       armed|flipping|flushed|done)
+        # The re-enable in Half (B) needs web-1's deploy lock. Writing first and being refused there would leave no scheduler at all.
+        RB_LOCK=$(web1_lock_state)
+        case "$RB_LOCK" in
+          free) ;;
+          busy\ *)
+            echo "::error::op=rollback: another run holds web-1's deploy lock (${RB_LOCK#busy }), so the web scheduler could not be re-enabled now. Nothing was written and nothing was stopped. Dispatch op=rollback again when that run is done; a count of unsaved work ('Web Worktree Flush') takes about 40 minutes at most."; exit 1 ;;
+          *)
+            echo "::error::op=rollback: web-1's deploy-status gave no usable answer in three tries, so it is not known whether the web scheduler could be re-enabled. Nothing was written and nothing was stopped. Dispatch op=rollback again once /hooks/deploy-status answers. Do NOT SSH the host."; exit 1 ;;
+        esac
         echo "::notice::op=rollback: G1' — forward flip is '$RB_CUR'; writing the reverse flip to stop the dedicated scheduler BEFORE re-enabling the web schedulers (prevents two live schedulers double-firing prod crons)."
         RB_TS=$(date +%s)
         printf '%s' 'rollback' | DOPPLER_TOKEN="$DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE" doppler secrets set INNGEST_CUTOVER_FLIP -p soleur-inngest -c prd --no-interactive >/dev/null || { echo "::error::op=rollback: writing INNGEST_CUTOVER_FLIP=rollback FAILED. Re-dispatch op=rollback. Do NOT SSH the host."; exit 1; }
@@ -2869,6 +2901,8 @@ case "$OP" in
       case "$REASON" in
         enabled)
           echo "::notice::rollback: host-side ENABLED confirmed (reason=enabled exit_code=$EXIT_CODE) — inngest re-enabled + serving on web-1 (the deploy tunnel origin)"; ENABLED=1; break ;;
+        flush_count_running|lock_contention)
+          echo "::error::rollback: web-1 is busy (reason=$REASON), so its scheduler was NOT re-enabled. If this rollback stopped the dedicated scheduler, no scheduler runs now: dispatch op=rollback again as soon as the run that holds web-1's deploy lock ends."; echo "$BODY" | jq .; exit 1 ;;
         inngest_enable_failed|inngest_start_failed|inngest_reenable_unverified)
           echo "::error::rollback re-enable FAILED (reason=$REASON): pull reason= from /hooks/deploy-status + Better Stack (logger -t ci-deploy) and investigate. Do NOT SSH the host."; echo "$BODY" | jq .; exit 1 ;;
         enabled_peer_fanout_unaccepted)

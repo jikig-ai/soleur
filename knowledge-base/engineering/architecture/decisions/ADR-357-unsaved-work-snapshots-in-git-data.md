@@ -39,8 +39,11 @@ git-data's `pre-receive` fence accepts a push only under `refs/soleur/worktrees/
    | `reflog_only_commits` | commits that only a reflog still names |
    | `ignored_trees` | copies with git-ignored files (`.env`, build output); no snapshot holds them, so their owner has to be told |
    | `backup_pending`, `overlay_pending` | markers of a save or a restore that failed or still waits |
-   | `outside_worktrees` | linked worktrees recorded at a place that belongs to no copy on the host, so nothing read them |
+   | `outside_worktrees` | linked worktrees recorded at a path that does not belong to their own copy, so reading the copy did not cover their files |
    | `unknown_data_entries` | entries of `/mnt/data` that are not on the closed list in `ci-deploy.sh` |
+
+   The first four cover only copies that could be read; a copy that could not is unflushed. The quiesce gate asks for a 0 in each of the
+   six, so step 7 of #9421 holds until PR 4 of #12870 relaxes `reflog_only_commits` and `ignored_trees`, after their owners were told.
 2. **The count is read-only and runs on the host.** `flush-count <host key>` in `ci-deploy.sh` mounts each root read-only into one
    container of the running image: every worktree generation, stopped ones included, and the pre-flip trees. A root without one valid
    result makes the whole answer `unknown`. `verified_at` is the time the count started, because work done after that is not in it;
@@ -58,29 +61,43 @@ git-data's `pre-receive` fence accepts a push only under `refs/soleur/worktrees/
 
 ## What the count does not see
 
-Accepted, and outside every number:
+Accepted, and outside every number. `FLUSHED` means that nothing the count can see is unsaved; it does not vouch for these:
 
-- **Session transcripts** (`<generation>/claude`). Messages and tool calls are in the database and a session resumes from them, but the
+- **All of `<generation>/claude`**, which is the app's `/home/soleur/.claude`: session transcripts, and whatever else is kept there. Messages and tool calls are in the database and a session resumes from them, but the
   full transcripts are lost at every deploy today, and with web-1.
-- **The system disk and the containers' own layers.** #12871 decides about web-1's disk.
+- **Any other entry directly in a generation folder.** The deploy user cannot list these folders, and only root helpers can write there;
+  the prep helper and cloud-init create `worktrees` and `claude`, nothing else.
+- **`/mnt/data/lost+found`**, what a disk check recovered. Only root can read it. Before web-1's disk is destroyed (act 5 of the plan), it
+  has to be proven empty, and each generation proven to hold only `worktrees` and `claude`.
+- **The service entries inside a root**, printed as `system`: the markers, unfinished data exports and the cron jobs' own clones.
+- **The system disk, the app's `/tmp` and the containers' own layers.** #12871 decides about web-1's disk.
 - **Commits that only `refs/remotes/*` names.** That is git's note about a remote, not proof that the store has them.
-- **What the user threw away or git never tracked:** a dropped stash, staged content that was replaced, loose files put inside `.git`.
+- **What the user threw away or git never tracked:** a dropped stash, staged content that was replaced, a commit that no branch, tag, stash or
+  reflog names, a commit message being written, loose files put inside `.git`.
+- **Large files (LFS) of a branch that is not checked out.** Git holds only their pointers.
 - **A linked worktree whose folder is gone** counts by its HEAD and index alone; its uncommitted files went with the folder.
 
 ## Consequences
 
-- A count holds the deploy lock for at most 40 minutes, also when its GitHub run is cancelled. The lock refuses and does not queue:
+- A count holds the deploy lock for up to about 40 minutes, also when its GitHub run is cancelled. The lock refuses and does not queue:
   a deploy or restart that reaches the host meanwhile fails at once with `flush_count_running`, the emergency `enable` of web-1's
   Inngest unit included (that unit is quiesced by record, ADR-307). Jobs in the group `web-1-swap` wait in GitHub instead, and the
   workflow refuses to start while another workflow of that group has an unfinished run. That check and the queue are not one step, and
   while a count runs, a second waiting job still cancels the first.
+- `op=rollback` of the Inngest cutover needs that lock after it stopped the dedicated scheduler. It therefore reads the lock first and
+  refuses, with nothing stopped, while any run holds it or its state cannot be read. So a harmful dedicated scheduler cannot be stopped
+  this way during a count. A count that starts while the rollback waits for its confirmation still refuses the re-enable; the run then
+  says that no scheduler runs and asks for a second dispatch.
+- The probe behind the heartbeat `web_bash_synthetic` sits out while the lock is held, so a long count can page.
+- One copy gets at most 300 seconds of git time; then it is unflushed with `timed_out`. Eight stalled copies still use up a whole count.
+- A killed container leaves its index copies, which hold file names, on the encrypted volume until the next root or the next count.
 - Only web-1 can be counted today: the deploy endpoint reaches no other host.
-- The container shares the host with the live app: 1536 MB of memory, 256 processes, and a quarter of the default CPU weight. Its effect
+- The container shares the host with the live app: 1536 MB of memory, 256 processes and threads, and a low CPU weight. Its disk
+  reads have no limit. Its effect
   on the app's latency has not been measured; the first run will record it.
 - A fresh zero is not permission to wipe a disk while sessions can still write.
 - The quiesce gate's `unflushed_work` and `dirty_worktrees` have a producer; both carry the total, so "dirty" there means "not proven
   saved".
-- Reflog-only commits and git-ignored files are reported beside the total and are not part of it.
 - The planned backups of git-data (ADR-356, not merged yet: PR #14803) must not copy `flush/` or `ended/`, or a snapshot would outlive its expiry.
 
 ## When there is no total
@@ -88,7 +105,7 @@ Accepted, and outside every number:
 | Cause | What it asks for |
 |---|---|
 | `executor_absent` | Release an image that has the counter |
-| `timed_out` | Raise `FLUSH_COUNT_BUDGET_SECS`, below the 4800 s at which the wrapper kills |
+| `timed_out` | Look for a copy that stalls first: rows of `worktree-flush-count-tree` with the reason `timed_out`. If there is none, raise the three limits together: `FLUSH_COUNT_BUDGET_SECS`, above it the runner's `REDEPLOY_TIMEOUT_S`, above that `timeout-minutes`; all below the 4800 s at which the wrapper kills |
 | `killed` | Usually the memory cap: count again, then raise the cap or find the copy that needs it |
 | `container_refused` | The line `WORKTREE_FLUSH_DOCKER_REFUSED` holds Docker's message |
 | `root_not_mounted`, `root_proof_failed` | The encrypted volume is not where it belongs; stop, this is not the count's fault |
@@ -96,7 +113,17 @@ Accepted, and outside every number:
 | `generation_unrecognised` | An entry beside the generations; find out what it is before anything deletes it |
 | `listing_unstable` | Folders kept appearing; pause new sessions and count again |
 | `host_unverified`, `config_missing`, `store_disabled` | The host key, the store's settings or its flag |
-| `executor_failed`, `result_invalid` | A defect: the Sentry event `worktree-flush` has the cause |
+| `executor_failed` | A defect: the Sentry event `worktree-flush` has the cause |
+| `result_invalid` | The image and `ci-deploy.sh` disagree about the format: release both. Else a defect, as above |
+| `flush_count_unknown`, `flush_count_failed` | One or more of the causes above, printed as `causes=` |
+| `flush_count_running`, `flush_count_busy` | Another run holds the lock; count again when it is done |
+| `flush_count_timeout` | The runner stopped waiting; `scripts/worktree-flush-status.sh` has the result if the host finished |
+| `flush_count_malformed`, `reduce_failed` | The host's totals cannot be read: `ci-deploy.sh` and the reader come from different releases, or a defect |
+| `flush_count_no_image` | No app container runs on the host; deploy first |
+| `flush_count_scratch_failed`, `flush_count_unlistable` | The data volume is full, read-only or not readable for the deploy user |
+| `flush_count_wrong_host` | The request named another host |
+| `worktrees_luks_not_mounted`, `worktrees_mount_unsafe` | As `root_not_mounted` |
+| `unhandled` | The script ended early: its own lines in Better Stack, `--grep 'FAILED: flush-count'` |
 
 ## Alternatives Considered
 

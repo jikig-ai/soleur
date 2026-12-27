@@ -413,6 +413,24 @@ describe("work in a place git itself stays silent about", () => {
     },
   );
 
+  test("a file in the empty submodule folder of a linked worktree, while the main checkout has the submodule", async () => {
+    addSubmodule();
+    write(".git/info/exclude", ".worktrees/\n");
+    git(ws, ["worktree", "add", "-q", "--detach", at(".worktrees/feat")]);
+    expect(only(await snap(), "linked").state).toBe("clean");
+    write(".worktrees/feat/libs/sub/work.txt", "work\n");
+    expect(files(shaOf(only(await publish(), "linked")))).toContain("libs/sub/work.txt");
+  });
+
+  test("a linked worktree without its .git file whose folder became a link", async () => {
+    write(".git/info/exclude", ".worktrees/\n");
+    git(ws, ["worktree", "add", "-q", "--detach", at(".worktrees/feat")]);
+    fs.rmSync(at(".worktrees/feat/.git"));
+    fs.renameSync(at(".worktrees/feat"), path.join(root, "feat"));
+    fs.symlinkSync(path.join(root, "feat"), at(".worktrees/feat"));
+    expect(only(await snap(), "main")).toMatchObject({ state: "unreadable", reason: "gitfile_unresolved" });
+  });
+
   test("a submodule commit of a linked worktree whose folder is gone", async () => {
     addSubmodule();
     write(".git/info/exclude", ".worktrees/\n");
@@ -483,7 +501,8 @@ describe("work in a place git itself stays silent about", () => {
     expect(parents(shaOf(only(await publish(), "main")))).toContain(picked);
   });
 
-  test("a stopped git am keeps its patches", async () => {
+  test.each(["main", "linked"] as const)("a stopped git am keeps its patches: %s", async (kind) => {
+    write(".git/info/exclude", ".worktrees/\n");
     git(ws, ["checkout", "-q", "-b", "other"]);
     commit(ws, "a.txt", "theirs\n");
     git(ws, ["format-patch", "-q", "-1", "-o", path.join(root, "patches")]);
@@ -492,12 +511,14 @@ describe("work in a place git itself stays silent about", () => {
     git(ws, ["branch", "-q", "-D", "other"]);
     save();
     const [patch] = fs.readdirSync(path.join(root, "patches"));
-    gitFails(ws, ["am", "-q", path.join(root, "patches", patch)]);
-    const sha = shaOf(only(await snap(), "main"));
-    expect(shaOf(only(await publish(), "main"))).toBe(sha);
+    git(ws, ["worktree", "add", "-q", "--detach", at(".worktrees/feat")]);
+    const [work, admin] = kind === "main" ? [ws, at(".git")] : [at(".worktrees/feat"), at(".git/worktrees/feat")];
+    gitFails(work, ["am", "-q", path.join(root, "patches", patch)]);
+    const sha = shaOf(only(await snap(), kind));
+    expect(shaOf(only(await publish(), kind))).toBe(sha);
     expect(show(`${sha}^2`, ".soleur-operation/rebase-apply/0001")).toContain("+theirs");
-    fs.symlinkSync("/etc/hostname", at(".git/rebase-apply/link"));
-    expect(only(await snap(), "main")).toMatchObject({ state: "unreadable", reason: "operation_unreadable" });
+    fs.symlinkSync("/etc/hostname", path.join(admin, "rebase-apply/link"));
+    expect(only(await snap(), kind)).toMatchObject({ state: "unreadable", reason: "operation_unreadable" });
   });
 
   test("the text of an annotated tag on a saved commit", async () => {
@@ -515,6 +536,23 @@ describe("work in a place git itself stays silent about", () => {
     fs.writeFileSync(path.join(root, "big"), "x".repeat(1100 * 1024));
     git(ws, ["tag", "-a", "big", "-F", path.join(root, "big")]);
     expect(only(await snap(), "main")).toMatchObject({ state: "unreadable", reason: "tag_too_large" });
+    git(ws, ["tag", "-d", "big"]);
+    fs.writeFileSync(path.join(root, "big"), "x".repeat(400 * 1024));
+    for (const n of ["b1", "b2"]) git(ws, ["tag", "-a", n, "-F", path.join(root, "big")]);
+    expect(only(await snap(), "main").state).toBe("unsaved");
+    git(ws, ["tag", "-a", "b3", "-F", path.join(root, "big")]);
+    expect(only(await snap(), "main")).toMatchObject({ state: "unreadable", reason: "tag_too_large" });
+  });
+
+  test("the newest stash when its own log line was deleted", async () => {
+    for (const n of ["one", "two"]) {
+      write("a.txt", `${n}\n`);
+      git(ws, ["stash", "push", "-q", "-m", n]);
+    }
+    const newest = tipOf("refs/stash");
+    git(ws, ["reflog", "delete", "stash@{0}"]);
+    expect(tipOf("refs/stash")).toBe(newest);
+    expect(parents(shaOf(only(await publish(), "main")))).toContain(newest);
   });
 
   test("an unsaved commit that HEAD reaches through a remote's ref", async () => {
@@ -531,6 +569,12 @@ describe("work in a place git itself stays silent about", () => {
     const s = await snap();
     expect([only(s, "linked").state, s.outsideWorktrees]).toEqual(["clean", 1]);
     git(ws, ["worktree", "remove", "--force", path.join(root, "outside")]);
+    // The workspace's name in a path that is not below a root does not make the folder this copy's.
+    const namesake = path.join(root, "tmp", path.basename(ws), "wt");
+    git(ws, ["worktree", "add", "-q", "--detach", namesake]);
+    fs.writeFileSync(path.join(namesake, "a.txt"), "edited\n");
+    expect((await snap()).outsideWorktrees).toBe(1);
+    git(ws, ["worktree", "remove", "--force", namesake]);
     git(ws, ["worktree", "add", "-q", "--detach", at(".worktrees/feat")]);
     fs.rmSync(at(".worktrees"), { recursive: true });
     expect((await snap()).outsideWorktrees).toBe(0);
@@ -547,6 +591,14 @@ describe("work in a place git itself stays silent about", () => {
   test.each<[string, () => void]>([
     ["a folder git takes for its own", () => write("x/.GIT/notes", "notes\n")],
     ["a .gitmodules that is a link", () => fs.symlinkSync("a.txt", at(".gitmodules"))],
+    ["a tracked .gitmodules that became a link", () => {
+      write(".gitmodules", "");
+      git(ws, ["add", ".gitmodules"]);
+      git(ws, ["commit", "-q", "-m", "modules"]);
+      save();
+      fs.rmSync(at(".gitmodules"));
+      fs.symlinkSync("a.txt", at(".gitmodules"));
+    }],
   ])("a file git refuses to add: %s", async (_label, prepare) => {
     prepare();
     dropReflogs();
@@ -591,7 +643,17 @@ describe("what cannot be read is never clean", () => {
     await expect(snap()).rejects.toMatchObject({ reason: "special_file" });
   });
 
-  test.each(["info", "worktrees", "logs"])("a link in place of .git/%s is not followed", async (name) => {
+  test("a pipe that git reaches through a .git file costs this copy its time limit, not the count", async () => {
+    fs.mkdirSync(at("x"));
+    execFileSync("mkfifo", [at("x/HEAD")]);
+    write("sub/.git", "gitdir: ../x\n");
+    const started = Date.now();
+    const s = await snapshotWorkspace({ treeDir: ws, scratchDir: scratch, savedTips: savedTips(), timeoutMs: 4000 });
+    expect(only(s, "main")).toMatchObject({ state: "unreadable", reason: "timed_out" });
+    expect(Date.now() - started).toBeLessThan(20_000);
+  });
+
+  test.each(["info", "logs", "modules", "rebase-apply", "rebase-merge", "refs", "sequencer", "worktrees"])("a link in place of .git/%s is not followed", async (name) => {
     fs.rmSync(at(".git", name), { recursive: true, force: true });
     fs.mkdirSync(path.join(root, "other"));
     fs.symlinkSync(path.join(root, "other"), at(".git", name));

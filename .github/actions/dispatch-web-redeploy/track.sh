@@ -144,7 +144,8 @@ fi
 # never beside a zero.
 _flush_unknown() { # <verdict token> <text> [causes=<word>,...]
   echo "::error::dispatch-web-redeploy: $2 verdict=$1"
-  flush_count_next "$FLUSH_HOST" UNKNOWN "${3:-}"
+  flush_count_next UNKNOWN "${3:-}"
+  echo "the last result on record: bash scripts/worktree-flush-status.sh --host ${FLUSH_HOST}"
   _verdict_said=1
   echo "VERDICT=UNKNOWN"
   _summary "**VERDICT=UNKNOWN** (\`$1\`${3:+, \`$3\`}): there is no count for \`${FLUSH_HOST}\`."
@@ -170,7 +171,7 @@ _flush_report() {
     FLUSHED_WITH_REMAINDER) echo "::error::dispatch-web-redeploy: the total on ${FLUSH_HOST} is 0, but work outside it remains: ${left}. verdict=flush_count_remainder" ;;
     *) n="${line%% *}"; echo "::error::dispatch-web-redeploy: ${n#unflushed=} workspace copies on ${FLUSH_HOST} hold work that git-data cannot be shown to have. verdict=flush_count_unflushed" ;;
   esac
-  flush_count_next "$FLUSH_HOST" "$verdict"
+  flush_count_next "$verdict"
   echo "VERDICT=${verdict}"
   _summary "**VERDICT=${verdict}** \`${FLUSH_HOST}\`: \`${line}\`${left:+, outside the total: \`${left}\`}"
   [[ "$verdict" == FLUSHED ]] || exit 1

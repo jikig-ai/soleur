@@ -8,12 +8,12 @@
 #   gh workflow run web-worktree-flush.yml --ref main -f host=web-1 -f verb=count      (needs the owner's go)
 #
 # Last line and exit code:
-#   VERDICT=FLUSHED                 0   nothing on the host was unsaved when the count started, and nothing remains outside the total
+#   VERDICT=FLUSHED                 0   nothing the count can see was unsaved when it started; ADR-357 lists what it cannot see
 #   VERDICT=UNFLUSHED               1   the number is on a line above
 #   VERDICT=FLUSHED_WITH_REMAINDER  2   the total is 0, but work it leaves out remains; named on a line above
 #   VERDICT=UNKNOWN                 3   the last count got no total, runs still, or the logs could not be read; no number is printed
 #   VERDICT=NEVER                   4   the logs were read, hold other lines of the deploy script, and hold no count of this host
-#   VERDICT=STALE                   5   the last count started more than 24 hours ago, whatever it found
+#   VERDICT=STALE                   5   the last count has a total, but started more than 24 hours ago
 # A usage error exits 64 and a refusal to run under tracing 78, both without a VERDICT line.
 # --self-test prints FLUSH_STATUS_OK (exit 0) when the deploy script's log lines can be read back from Better Stack; otherwise
 # FLUSH_STATUS_FAILED reason=<word> (exit 1).
@@ -37,6 +37,8 @@ if [[ "${WFS_TEST:-}" == 1 ]]; then QUERY="${WFS_QUERY:-$QUERY}"; NOW="${WFS_NOW
 # The quiesce gate accepts evidence of at most this age (MAX_TTL in tests/scripts/lib/web1-quiesce-gate.sh).
 MAX_AGE_SECS=86400
 MAX_AHEAD_SECS=300
+# ci-deploy-wrapper.sh kills a run after this long, so a start without a result is no running count any more.
+MAX_RUN_SECS=4800
 # shellcheck source=lib/flush-count-render.sh disable=SC1091
 . "$HERE/lib/flush-count-render.sh" || { echo "VERDICT=UNKNOWN"; exit 3; }
 
@@ -64,6 +66,9 @@ run_query() {
 # line that merely quotes the marker (a CI log, this script's own output) is not a count.
 deploy_messages() { jq -r '.raw | fromjson? | select(.SYSLOG_IDENTIFIER == "ci-deploy") | .message | strings' 2>/dev/null; }
 
+iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+count_again() { echo "next: count again (needs the owner's go): gh workflow run web-worktree-flush.yml --ref main -f host=$HOST -f verb=count"; }
+
 # latest_verdict: Better Stack rows, oldest first, on stdin. The newest count of $HOST decides; an older good one never replaces a newer
 # failure or a count that only started. A line that names no host (reduce_failed) counts as this host's: it can only turn the answer into
 # UNKNOWN.
@@ -79,10 +84,17 @@ latest_verdict() {
     if jq -e --arg h "$HOST" 'type == "object" and (.host | type) == "string" and .host != $h' >/dev/null 2>&1 <<<"$msg"; then continue; fi
     doc="$msg"
   done < <(deploy_messages <<<"$rows")
-  if [[ -z "$doc" ]]; then echo "no count of $HOST in the last $SINCE"; echo "VERDICT=NEVER"; return 4; fi
-  at="$(jq -r 'select(has("unflushed_work") | not) | .started_at | numbers | todate' 2>/dev/null <<<"$doc")" || at=""
-  if [[ "$at" =~ ^[0-9TZ:-]+$ ]]; then
-    echo "host=$HOST: the count that started at $at has no result: it still runs, or it ended early"; echo "VERDICT=UNKNOWN"; return 3
+  if [[ -z "$doc" ]]; then echo "no count of $HOST in the last $SINCE"; count_again; echo "VERDICT=NEVER"; return 4; fi
+  at="$(jq -r 'select(has("unflushed_work") | not) | .started_at | numbers' 2>/dev/null <<<"$doc")" || at=""
+  if [[ "$at" =~ ^[0-9]{1,11}$ ]]; then
+    if (( NOW - at > MAX_RUN_SECS )); then
+      echo "host=$HOST: the count that started at $(iso "$at") ended early, without a result"
+      echo "next: the host's own lines: doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since $SINCE --limit 200 --grep 'FAILED: flush-count' --grep 'DEPLOY_ABORT' --grep WORKTREE_FLUSH_"
+    else
+      echo "host=$HOST: the count that started at $(iso "$at") has no result yet: it still runs, or it ended early"
+      echo "next: ask again when it had 40 minutes"
+    fi
+    echo "VERDICT=UNKNOWN"; return 3
   fi
   line="$(flush_count_render "$HOST" <<<"$doc")" || rc=$?
   case "$rc" in
@@ -93,13 +105,15 @@ latest_verdict() {
       echo "host=$HOST $line"
       left="$(flush_count_remainder "$line")"
       if [[ -n "$left" ]]; then echo "remains outside the total: $left"; fi
-      if (( NOW - at > MAX_AGE_SECS )); then echo "that count started more than 24 hours ago; count again"; echo "VERDICT=STALE"; return 5; fi
+      if (( NOW - at > MAX_AGE_SECS )); then echo "that count started more than 24 hours ago"; count_again; echo "VERDICT=STALE"; return 5; fi
       verdict="$(flush_count_verdict "$line")"
-      flush_count_next "$HOST" "$verdict"
+      flush_count_next "$verdict"
       echo "VERDICT=$verdict"
       case "$verdict" in FLUSHED) return 0 ;; FLUSHED_WITH_REMAINDER) return 2 ;; *) return 1 ;; esac ;;
-    3) echo "host=$HOST $line"; flush_count_next "$HOST" UNKNOWN "$line"; echo "VERDICT=UNKNOWN"; return 3 ;;
-    *) echo "host=$HOST: the last count is malformed"; echo "VERDICT=UNKNOWN"; return 3 ;;
+    3) at="$(jq -r '.verified_at | numbers' <<<"$doc")"
+      if [[ "$at" =~ ^[0-9]{1,11}$ ]]; then at=" started=$(iso "$at")"; else at=""; fi
+      echo "host=$HOST $line$at"; flush_count_next UNKNOWN "$line"; echo "VERDICT=UNKNOWN"; return 3 ;;
+    *) echo "host=$HOST: the last count is malformed"; count_again; echo "VERDICT=UNKNOWN"; return 3 ;;
   esac
 }
 

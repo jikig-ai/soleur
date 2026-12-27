@@ -145,7 +145,9 @@ every generation, `/workspaces`, linked worktrees and nested repositories.
 Numbers outside the total: reflog-only commits; git-ignored files whose owner has not been told (a condition of
 the step 7 gate and of `run`); pending markers; linked worktrees recorded elsewhere; and unknown entries of
 `/mnt/data`. With a total of 0 the verdict is `FLUSHED` only when all of them are 0, else
-`FLUSHED_WITH_REMAINDER`, which fails. A result is stale 24 hours after its start. ADR-357 lists what the count does
+`FLUSHED_WITH_REMAINDER`, which fails. The quiesce gate asks for a 0 in each of them too; PR 4 relaxes reflog-only commits and
+git-ignored files there, once their owners were told. One copy gets at most 300 s of git time, then it is unflushed (`timed_out`).
+The container's disk reads have no limit; the first run measures their effect. A result is stale 24 hours after its start. ADR-357 lists what the count does
 not see.
 
 ### R5. Does the server drain write worktrees back?
@@ -373,7 +375,8 @@ setting is on.
 - **Act 5, checked by `run` itself:** #12869 done and another host serving; web-1 at load-balancer weight 0
   with no open connections; the rehearsal passed; the
   notices were sent at least 7 days earlier; web-1 has no open erasure request; no unowned or expired tree is left; no owner of
-  git-ignored files is still untold;
+  git-ignored files is still untold; `/mnt/data/lost+found` is proven empty and each generation proven to hold only `worktrees` and
+  `claude`, which the count cannot list;
   and **a git-data restore from backup has been tested on users' repositories (#14799)**.
 
 That last condition exists because web-1's volume must be destroyed within 28 days after its app stops

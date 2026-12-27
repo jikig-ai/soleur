@@ -169,7 +169,7 @@ describe("what sits beside the workspaces", () => {
     fs.writeFileSync(path.join(root, id(4)), "a file");
     fs.symlinkSync("/etc", path.join(root, id(5)));
     const t = await totals();
-    expect(t).toMatchObject({ listed: 5, system: 3, unflushed: 5 });
+    expect(t).toMatchObject({ listed: 6, system: 2, unflushed: 6 });
     expect(new Set(rows.map((r) => r.reason))).toEqual(new Set(["unrecognised"]));
   });
 

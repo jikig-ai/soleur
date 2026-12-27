@@ -23,24 +23,29 @@
  */
 import { execFile } from "node:child_process";
 import {
+  closeSync,
   constants,
   copyFileSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   opendirSync,
+  openSync,
   readdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
   type Dirent,
   type Stats,
 } from "node:fs";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import { HEX40, readSmallRegularFile, SmallFileError } from "./approval/workspace-head";
 import { buildSnapshotGitEnv, HARDENED_GIT_ARGS } from "./git-hardened-env";
 import { gitObjectId } from "./git-isolated-local";
 import { assertObjectStorePlain, IsolatedPushDirRefusal, OBJECT_WALK_ENTRY_CAP, readShallow } from "./git-isolated-push-dir";
+import { WORKTREE_ROOT_DEFAULT } from "./worktree-root-default";
 
 export type UnreadableReason =
   | "git_dir_not_plain"
@@ -57,6 +62,7 @@ export type UnreadableReason =
   | "path_not_utf8"
   | "special_file"
   | "too_many_entries"
+  | "timed_out"
   | "git_failed"
   | "scratch_failed";
 
@@ -81,7 +87,7 @@ export interface WorkspaceSnapshot {
   readonly reflogOnlyCommits: number;
   /** Git-ignored files and folders (a folder counts once). Never part of a snapshot. */
   readonly ignoredEntries: number;
-  /** Linked worktrees whose recorded folder is not inside this copy, so its files were not seen. */
+  /** Linked worktrees recorded at a path that does not belong to this copy, so this read did not cover their files. */
   readonly outsideWorktrees: number;
   readonly indexLocks: number;
   readonly tmpPacks: number;
@@ -97,6 +103,8 @@ export interface SnapshotOptions {
   readonly savedTips: readonly string[];
   /** Called per unsaved working tree while `gitDir` holds every object of the commit. Without it no file content is copied. */
   readonly publish?: (sha: string, gitDir: string) => Promise<void>;
+  /** For all git calls of this workspace together. What is left when it ends is unreadable, `timed_out`. */
+  readonly timeoutMs?: number;
 }
 
 const WALK_ENTRY_CAP = 5_000_000;
@@ -106,7 +114,10 @@ const REFLOG_MAX_BYTES = 64 * 1024 * 1024;
 const SMALL_MAX_BYTES = 64 * 1024;
 const TAGS_MAX_BYTES = 1024 * 1024;
 const OPERATION_MAX_BYTES = 64 * 1024 * 1024;
-const GIT_TIMEOUT_MS = 300_000;
+/** A copy can stall git, with a pipe where git follows a `.git` file for example. This keeps one copy from stopping the whole count. */
+const WORKSPACE_TIMEOUT_MS = 300_000;
+/** Where the app has the workspaces: before the generations, and since. */
+const APP_ROOTS = ["/workspaces", WORKTREE_ROOT_DEFAULT];
 const GIT_MAX_BUFFER = 256 * 1024 * 1024;
 const GITLINK = "160000";
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -128,6 +139,7 @@ const CONFIG = [
   "\tcommitGraph = false",
   "\tmultiPackIndex = false",
   "\tuntrackedCache = false",
+  "\tcompression = 0",
   "[index]",
   "\tthreads = 1",
   "[pack]",
@@ -174,6 +186,21 @@ function readFileOf(path: string, reason: UnreadableReason, max = SMALL_MAX_BYTE
   }
 }
 
+/** The bytes of a plain file, opened without following a link: the user can swap a file for one after it was listed. */
+function readPlainFile(path: string, max: number, reason: UnreadableReason): Buffer {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+    const st = fstatSync(fd);
+    if (st.isFile() && st.size <= max) return readFileSync(fd);
+  } catch {
+    /* unreadable below */
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+  return fail(reason);
+}
+
 function entriesOf(path: string, reason: UnreadableReason): Dirent[] {
   let entries: Dirent[];
   try {
@@ -210,8 +237,7 @@ function walkCopy(treeDir: string): CopyWalk {
     const { rel, inGit } = next;
     let dir: ReturnType<typeof opendirSync>;
     try {
-      // Both casts: Node takes a Buffer path and the latin1 encoding here, its types do not say so.
-      dir = opendirSync(bytesOf(rel === "" ? base : `${base}/${rel}`) as unknown as string, { encoding: "latin1" as BufferEncoding });
+      dir = opendirSync(bytesOf(rel === "" ? base : `${base}/${rel}`), { encoding: "latin1" });
     } catch (err) {
       if (rel !== "" && isAbsent(err)) continue;
       return fail("files_unreadable");
@@ -223,7 +249,7 @@ function walkCopy(treeDir: string): CopyWalk {
         const st = lstatAt(treeDir, child);
         if (st === null) continue;
         out.bytes += st.blocks * 512;
-        // git opens these by name and would wait for a writer.
+        // git opens these by name and would wait for a writer. Not every such case: the time limit ends the others.
         if (st.isFIFO() && (inGit || e.name === ".gitignore" || e.name === ".gitattributes")) fail("special_file");
         if (inGit) {
           if (e.name === "index.lock") out.indexLocks += 1;
@@ -290,7 +316,7 @@ function isFilledFolder(treeDir: string, rel: string): boolean {
  * name another workspace.
  *
  * A linked worktree without such a file is looked up by the folder git recorded for it: read when the copy still has that folder,
- * its HEAD and index alone when the folder is gone, and counted in `outsideWorktrees` when it never was in this copy.
+ * its HEAD and index alone when the folder is gone, and counted in `outsideWorktrees` when the path is not one of this copy.
  */
 function findRepos(treeDir: string, walk: CopyWalk): Discovery {
   const abs = (rel: string): string => (rel === "" ? treeDir : join(treeDir, utf8Of(rel)));
@@ -334,14 +360,14 @@ function findRepos(treeDir: string, walk: CopyWalk): Discovery {
     }
     return null;
   };
-  /** The recorded folder, relative to the copy; `null` when it lies elsewhere. The id in the path outlives a move of the copy. */
+  /** Where this copy is, or was before it moved to another root or was set aside: only below a root does the id name the copy. */
+  const homes = [treeDir, ...[dirname(treeDir), ...APP_ROOTS].map((r) => join(r, basename(treeDir).split(".")[0]))];
+  /** The recorded folder, relative to the copy; `null` when it lies elsewhere. */
   const recordedFolder = (adminDir: string, back: string): string | null => {
     if (back.includes(REPLACEMENT)) return fail("path_not_utf8");
     const folder = (isAbsolute(back) ? back : resolve(adminDir, back)).replace(/\/\.git$/, "");
-    if (folder.startsWith(`${treeDir}/`)) return latin(folder.slice(treeDir.length + 1));
-    const marker = `/${basename(treeDir).split(".")[0]}/`;
-    const i = folder.indexOf(marker);
-    return i === -1 ? null : latin(folder.slice(i + marker.length));
+    const home = homes.find((h) => folder.startsWith(`${h}/`));
+    return home === undefined ? null : latin(folder.slice(home.length + 1));
   };
   const linkedFolder = (adminDir: string, name: string): string | null => {
     const back = (readFileOf(join(adminDir, "gitdir"), "git_dir_not_plain") ?? "").trim();
@@ -501,9 +527,12 @@ function readStashTips(gitDir: string): Tip[] {
 /** Runs git in a throwaway directory that borrows the objects of one repository of the copy. */
 class SnapshotRepo {
   private indexes = 0;
-  private constructor(readonly gitDir: string) {}
+  private constructor(
+    readonly gitDir: string,
+    private readonly deadline: number,
+  ) {}
 
-  static create(scratchDir: string, source: string | null): SnapshotRepo {
+  static create(scratchDir: string, source: string | null, deadline: number): SnapshotRepo {
     let shallow: string | undefined;
     if (source !== null) {
       try {
@@ -533,7 +562,7 @@ class SnapshotRepo {
         ["objects/info/alternates", source === null ? null : `${join(source, "objects")}\n`],
       ];
       for (const [name, body] of files) if (body !== null && body !== undefined) writeFileSync(join(dir, name), body, { mode: 0o600 });
-      return new SnapshotRepo(dir);
+      return new SnapshotRepo(dir, deadline);
     } catch {
       if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
       return fail("scratch_failed");
@@ -553,13 +582,18 @@ class SnapshotRepo {
     opts: { input?: Buffer | string; workTree?: string; indexFile?: string; reason?: UnreadableReason } = {},
   ): Promise<Buffer> {
     const env = buildSnapshotGitEnv({ gitDir: this.gitDir, workTree: opts.workTree, indexFile: opts.indexFile });
+    const timeout = this.deadline - Date.now();
+    if (timeout <= 0) fail("timed_out");
     return await new Promise<Buffer>((resolve, reject) => {
       const child = execFile(
         "git",
         [...HARDENED_GIT_ARGS, ...args],
-        { cwd: this.gitDir, env, timeout: GIT_TIMEOUT_MS, killSignal: "SIGKILL", encoding: "buffer", maxBuffer: GIT_MAX_BUFFER },
+        { cwd: this.gitDir, env, timeout, killSignal: "SIGKILL", encoding: "buffer", maxBuffer: GIT_MAX_BUFFER },
         // git's own text can name a file, so only the closed reason leaves this function.
-        (err, stdout) => (err ? reject(new WorktreeUnreadableError(opts.reason ?? "git_failed")) : resolve(stdout)),
+        (err, stdout) => {
+          if (err) reject(new WorktreeUnreadableError(Date.now() >= this.deadline ? "timed_out" : (opts.reason ?? "git_failed")));
+          else resolve(stdout);
+        },
       );
       child.stdin?.on("error", () => {}); // a child that exits early closes the pipe; its exit status is what counts
       child.stdin?.end(opts.input ?? "");
@@ -578,18 +612,40 @@ class SnapshotRepo {
     return out;
   }
 
-  /** A tag object and every tag it points to, before the commit. */
-  async tagChain(sha: string): Promise<NonNullable<Tip["tags"]>> {
-    const out: { sha: string; raw: Buffer }[] = [];
-    for (let next: string | null = sha, bytes = 0; next !== null; ) {
-      const raw: Buffer = await this.git(["cat-file", "tag", next], { reason: "object_missing" });
-      const m = /^object ([0-9a-f]{40})\ntype ([a-z]+)\n/.exec(raw.toString("latin1"));
-      if (m === null) return fail("object_missing");
-      if ((bytes += raw.length) > TAGS_MAX_BYTES) fail("tag_too_large");
-      out.push({ sha: next, raw });
-      next = m[2] === "tag" ? m[1] : null;
+  /** Each tag object with every tag it points to, before the commit. Read level by level, sizes first. */
+  async tagChains(shas: readonly string[]): Promise<Map<string, NonNullable<Tip["tags"]>>> {
+    const objects = new Map<string, { sha: string; raw: Buffer; inner: string | null }>();
+    let bytes = 0;
+    for (let level = [...new Set(shas)]; level.length > 0; ) {
+      const input = level.map((s) => `${s}\n`).join("");
+      const sizes = (await this.git(["cat-file", "--batch-check=%(objecttype) %(objectsize)"], { input })).toString("latin1").split("\n");
+      for (let i = 0; i < level.length; i++) {
+        const size = /^tag ([0-9]+)$/.exec(sizes[i])?.[1];
+        if (size === undefined) return fail("object_missing");
+        if ((bytes += Number(size)) > TAGS_MAX_BYTES) fail("tag_too_large");
+      }
+      const out = await this.git(["cat-file", "--batch"], { input });
+      let at = 0;
+      for (const sha of level) {
+        const line = out.subarray(at, out.indexOf(10, at)).toString("latin1");
+        const size = /^[0-9a-f]{40} tag ([0-9]+)$/.exec(line)?.[1];
+        if (size === undefined) return fail("object_missing");
+        const start = at + line.length + 1;
+        const raw = out.subarray(start, start + Number(size));
+        const m = /^object ([0-9a-f]{40})\ntype ([a-z]+)\n/.exec(raw.toString("latin1"));
+        if (m === null) return fail("object_missing");
+        objects.set(sha, { sha, raw, inner: m[2] === "tag" ? m[1] : null });
+        at = start + raw.length + 1;
+      }
+      level = [...new Set([...objects.values()].flatMap((o) => (o.inner !== null && !objects.has(o.inner) ? [o.inner] : [])))];
     }
-    return out;
+    return new Map(
+      shas.map((sha) => {
+        const chain: { sha: string; raw: Buffer }[] = [];
+        for (let o = objects.get(sha); o !== undefined; o = o.inner === null ? undefined : objects.get(o.inner)) chain.push(o);
+        return [sha, chain];
+      }),
+    );
   }
 
   /** The commits reachable from `from` and not from `not`. */
@@ -644,25 +700,23 @@ async function readIndex(repo: SnapshotRepo, adminDir: string): Promise<{ file: 
 
 /** The files of `rebase-apply` as index rows, or none. Unlike a rebase's, the patches of a stopped `git am` are in no commit. */
 async function operationRows(repo: SnapshotRepo, adminDir: string, store: boolean): Promise<string[]> {
-  const dir = join(adminDir, "rebase-apply");
-  const names: string[] = [];
+  const files: { rel: string; body: Buffer }[] = [];
   let bytes = 0;
   walkFiles(
-    dir,
+    join(adminDir, "rebase-apply"),
     (rel, path) => {
-      if (rel.includes("\n") || (bytes += lstatSync(path).size) > OPERATION_MAX_BYTES) fail("operation_unreadable");
-      names.push(rel);
+      const body = readPlainFile(path, OPERATION_MAX_BYTES - bytes, "operation_unreadable");
+      bytes += body.length;
+      files.push({ rel, body });
     },
     "operation_unreadable",
   );
-  if (names.length === 0) return [];
-  const out = await repo.git(["hash-object", "-t", "blob", "--no-filters", ...(store ? ["-w"] : []), "--stdin-paths"], {
-    input: names.map((n) => `${join(dir, n)}\n`).join(""),
-    reason: "operation_unreadable",
-  });
-  const shas = out.toString("latin1").split("\n").filter(Boolean);
-  if (shas.length !== names.length) return fail("operation_unreadable");
-  return names.map((n, i) => `100644 ${shas[i]}\t${OPERATION_DIR}/rebase-apply/${latin(n)}`);
+  const rows: string[] = [];
+  for (const { rel, body } of files) {
+    if (store) await repo.git(["hash-object", "-w", "-t", "blob", "--no-filters", "--stdin"], { input: body });
+    rows.push(`100644 ${gitObjectId("blob", body)}\t${OPERATION_DIR}/rebase-apply/${latin(rel)}`);
+  }
+  return rows;
 }
 
 /** The index as a tree. git cannot write one with unmerged paths, so every stage of those is kept under its own name. */
@@ -730,8 +784,11 @@ async function writeDiskTree(
     for (const [path, mode] of tracked) {
       const st = parentIsDir(path) ? lstatAt(workTree, path) : null;
       const e = staged.get(path);
-      if (st !== null && (st.isFile() || st.isSymbolicLink())) add.push(path);
-      else if (e !== undefined && ((st === null && e.skipWorktree) || (mode === GITLINK && st?.isDirectory() && keepsGitlink(path)))) info.push(`${e.mode} ${e.sha}\t${path}`);
+      // Its row goes first: git passes over a file it finds unsafe, and the row of HEAD would then stand for it.
+      if (st !== null && (st.isFile() || st.isSymbolicLink())) {
+        add.push(path);
+        info.push(`0 ${"0".repeat(40)}\t${path}`);
+      } else if (e !== undefined && ((st === null && e.skipWorktree) || (mode === GITLINK && st?.isDirectory() && keepsGitlink(path)))) info.push(`${e.mode} ${e.sha}\t${path}`);
       else info.push(`0 ${"0".repeat(40)}\t${path}`);
     }
   } catch {
@@ -820,11 +877,12 @@ async function countIgnored(repo: SnapshotRepo, treeDir: string, workTree: strin
 }
 
 /**
- * @throws {WorktreeUnreadableError} when the copy as a whole cannot be read. A repository that cannot be read is a unit with
- * `state: "unreadable"` instead, so the others are still reported.
+ * @throws {WorktreeUnreadableError} when the copy as a whole cannot be read, and any error of the file system outside a repository.
+ * A repository that cannot be read is a unit with `state: "unreadable"` instead, so the others are still reported.
  */
 export async function snapshotWorkspace(opts: SnapshotOptions): Promise<WorkspaceSnapshot> {
   const { treeDir, scratchDir, publish } = opts;
+  const deadline = Date.now() + (opts.timeoutMs ?? WORKSPACE_TIMEOUT_MS);
   const walk = walkCopy(treeDir);
   const units: SnapshotUnit[] = [];
   let reflogOnlyCommits = 0;
@@ -839,7 +897,7 @@ export async function snapshotWorkspace(opts: SnapshotOptions): Promise<Workspac
     let repo: SnapshotRepo | undefined;
     const done = units.length;
     try {
-      repo = SnapshotRepo.create(scratchDir, r.gitDir);
+      repo = SnapshotRepo.create(scratchDir, r.gitDir, deadline);
       const refs = r.gitDir === null ? [] : readRefs(r.gitDir);
       const stash = r.gitDir === null ? [] : readStashTips(r.gitDir);
       // The store holds the workspace's own repository only; nothing in it speaks for a nested one.
@@ -848,7 +906,7 @@ export async function snapshotWorkspace(opts: SnapshotOptions): Promise<Workspac
 
       const perCheckout = r.checkouts.map((c) => {
         if (c.adminDir === null) return { c, head: { sha: null, branch: null }, tips: [] as Tip[] };
-        const own = c.kind === "linked" ? readRefs(c.adminDir) : [...refs.filter((t) => !t.name.startsWith("refs/remotes/") && (t.name !== "refs/stash" || stash.length === 0)), ...stash];
+        const own = c.kind === "linked" ? readRefs(c.adminDir) : [...refs.filter((t) => !t.name.startsWith("refs/remotes/") && (t.name !== "refs/stash" || stash[0]?.sha !== t.sha)), ...stash];
         const head = readHead(c.adminDir, refs);
         // HEAD can also name a ref that is not a branch, such as refs/remotes/x, whose commits are no tip of their own.
         const detached = head.sha !== null && !head.branch?.startsWith("refs/heads/") ? [{ name: "HEAD", sha: head.sha }] : [];
@@ -860,17 +918,20 @@ export async function snapshotWorkspace(opts: SnapshotOptions): Promise<Workspac
       const savedShas = new Set(savedRaw);
       const known = [...commits.values()].filter((s) => s !== null);
       const beyond = await repo.commitsBeyond(known, saved);
+      const isUnsavedTag = (sha: string): boolean => (commits.get(sha) ?? sha) !== sha && !savedShas.has(sha);
+      const chains = await repo.tagChains(all.map((t) => t.sha).filter(isUnsavedTag));
 
       for (const { c, head, tips } of perCheckout) {
         const unsaved: Tip[] = [];
         for (const t of tips) {
           const commit = commits.get(t.sha) ?? null;
           if (commit !== null) {
-            const tags = commit !== t.sha && !savedShas.has(t.sha) ? await repo.tagChain(t.sha) : undefined;
+            const tags = chains.get(t.sha);
             if (tags !== undefined || beyond.has(commit)) unsaved.push({ name: t.name, sha: commit, tags });
           } else if (!savedShas.has(t.sha)) fail(t.name.startsWith("refs/tags/") && (await objectExists(repo, t.sha)) ? "tag_not_a_commit" : "object_missing");
         }
         if (head.sha !== null && (commits.get(head.sha) ?? null) !== head.sha) fail("object_missing");
+        // The message repeats a tag that several others point to, so this can pass the limit where the objects did not.
         const tagBytes = unsaved.flatMap((t) => t.tags ?? []).reduce((n, g) => n + g.raw.length, 0);
         if (tagBytes > TAGS_MAX_BYTES) fail("tag_too_large");
         const work = c.work === null ? null : c.work === "" ? treeDir : join(treeDir, utf8Of(c.work));

@@ -7,10 +7,10 @@
 # flush_count_render <host key>    the object on stdin
 #   rc 0  a finished count of that host; prints `unflushed=<n> roots=<n> ... started=<ISO time> finished=<ISO time>`
 #   rc 3  the host says it has no total; prints `causes=<word>[,<word>]`, never a number
-#   rc 1  neither; prints nothing
+#   rc 1  neither, or a field this reader does not know, which could be work that it would leave unsaid; prints nothing
 # flush_count_remainder <line>     the numbers outside the total that are above 0, as `name=<n> name=<n>`; empty when none is
 # flush_count_verdict <line>       FLUSHED, FLUSHED_WITH_REMAINDER or UNFLUSHED
-# flush_count_next <host key> <verdict word> [causes]    one line: what to do about it
+# flush_count_next <verdict word> [causes]    one line: what to do about it
 
 # Work the total leaves out, or cannot vouch for. FLUSHED needs every one of them at 0.
 FLUSH_COUNT_SIDE_NUMBERS="reflog_only_commits outside_worktrees ignored_trees backup_pending overlay_pending unknown_data_entries"
@@ -19,10 +19,11 @@ flush_count_render() {
   local doc="" line=""
   doc="$(cat)"
   line="$(jq -re --arg h "$1" --arg side "$FLUSH_COUNT_SIDE_NUMBERS" '
-    def n: type == "number" and . >= 0 and . == floor and . < 1e15;
+    def n: type == "number" and (tostring | test("^[0-9]{1,15}$"));
     def m: if n or . == "unknown" then . else error("shape") end;
     (["roots","listed","clean","flushed","settled","system"] + ($side | split(" ")) + ["bytes"]) as $names
     | select(type == "object" and .host == $h and .reasons == [])
+    | select(keys - ($names + ["host","reasons","unflushed_work","dirty_worktrees","git_index_locks","tmp_packs","verified_at","finished_at"]) == [])
     | . as $d
     | select(all((["unflushed_work","verified_at","finished_at"] + $names)[]; $d[.] | n))
     | select(.unflushed_work == .dirty_worktrees and .roots >= 1 and .listed == .clean + .flushed + .settled + .unflushed_work)
@@ -62,14 +63,15 @@ flush_count_verdict() {
 }
 
 flush_count_next() {
-  local rows="doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 1d --grep worktree-flush-count-tree"
-  case "$2" in
+  local rows="doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 1d --limit 5000 --grep worktree-flush-count-tree"
+  case "$1" in
+    FLUSHED) echo "next: nothing that the count can see is unsaved; ADR-357 lists what it cannot see" ;;
     UNFLUSHED) echo "next: a failed read counts as unflushed too; the reason per copy: $rows" ;;
-    FLUSHED_WITH_REMAINDER) echo "next: these are outside the total; ADR-357 decision 1 says what each one is; the numbers per copy: $rows" ;;
+    FLUSHED_WITH_REMAINDER) echo "next: these are outside the total; ADR-357 decision 1 says what each one is; the rows behind them: $rows --grep worktree-flush-count-root --grep WORKTREE_FLUSH_UNKNOWN_DATA" ;;
     UNKNOWN)
-      case ",${3#causes=}," in
+      case ",${2#causes=}," in
         *,executor_absent,*) echo "next: the running image has no counter; release one that has, then count again" ;;
-        *) echo "next: ADR-357 lists what each cause asks for; the last result on record: bash scripts/worktree-flush-status.sh --host $1" ;;
+        *) echo "next: ADR-357 lists what each cause asks for" ;;
       esac ;;
   esac
 }

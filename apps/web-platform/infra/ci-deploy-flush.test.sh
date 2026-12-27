@@ -94,6 +94,7 @@ STUB
     cat > "$M/docker" << 'STUB'
 #!/bin/bash
 printf '%s\n' "$*" >> "$FL_D/docker.log"
+case " $* " in *" --password-stdin "*) cat >/dev/null ;; esac
 case "$1" in
   inspect)
     if [[ "$*" == *.Image* ]]; then printf '%s\n' "${FL_IMAGE_OUT-$FL_IMAGE}"; exit 0; fi
@@ -114,8 +115,12 @@ case "$1" in
       prev="$a"
     done
     printf '%s %s\n' "$gen" "$src" >> "$FL_D/runs"
+    readlink /proc/self/fd/2 >> "$FL_D/errfiles"
+    cp "$FL_D/lock.holder" "$FL_D/seen.holder"
+    [[ -z "${FL_SLOW:-}" || "$gen" != workspaces ]] || /bin/sleep 1.1
     cp "$env" "$FL_D/seen.env"
     if [[ ! -d "$src" ]]; then
+      head -c 5000 /dev/zero | tr '\0' 'n' >&2 # what Docker prints before its last word
       echo "docker: Error response from daemon: invalid mount config: bind source path does not exist, key synthetic-role-value" >&2
       exit 125
     fi
@@ -159,7 +164,7 @@ echo "=== ci-deploy-flush.test.sh ==="
 
 # --- the total ---------------------------------------------------------------------------------------------
 fl_new clean
-fl_run
+fl_run FL_SLOW=1
 fl_check "every root clean: zero, and all three roots were read" fl_counted '.unflushed_work == 0 and .dirty_worktrees == 0 and .roots == 3 and .reasons == []'
 fl_check "each root is mounted from its own directory" \
   bash -c 'diff <(sort "$1/runs") <(printf "%s\n" "$2 $1/mnt/worktrees/$2/worktrees" "$3 $1/mnt/worktrees/$3/worktrees" "workspaces $1/mnt/workspaces" | sort)' _ "$D" "$OLD" "$CUR"
@@ -169,13 +174,21 @@ fl_check "the image is the one the app runs, read-only, without capabilities" \
   bash -c 'l="$(grep "^run " "$1/docker.log" | head -1)"; [[ "$l" == *" $2 -c "* && "$l" == *",readonly "* && "$l" == *"--cap-drop ALL"* && "$l" == *"-u 1001"* ]]' _ "$D" "$IMAGE_ID"
 fl_check "no peer is told, no image is pulled, nothing is deployed" \
   bash -c '[[ "$1" != *FANOUT* ]] && ! grep -qE "^(pull|stop|exec|login) " "$2/docker.log"' _ "$LOG" "$D"
-fl_check "no env file is left behind" bash -c '! grep -oE "/tmp/(flush|doppler)-env\.[A-Za-z0-9]+" "$1/docker.log" | sort -u | xargs -r ls 2>/dev/null | grep -q .' _ "$D"
+fl_check "no env file is left behind" bash -c '! grep -oE "/tmp/(flush|doppler)-env\.[A-Za-z0-9]+" "$1/docker.log" | sort -u | xargs -r ls 2>/dev/null | grep -c . >/dev/null' _ "$D"
 fl_check "it yields the CPU to the app and cannot fork without limit" grep -qE '^run .* --cpu-shares 256 --pids-limit 256 ' "$D/docker.log"
+fl_check "the error file is Docker's stderr, and it is gone" \
+  bash -c '[[ -s "$1/errfiles" ]] && while read -r f; do [[ "$f" == /* && ! -e "$f" ]] || exit 1; done < "$1/errfiles"' _ "$D"
+fl_check "the result carries the time of its start line, and its end is later" \
+  bash -c 's="$(grep -oE "\"started_at\":[0-9]+" <<<"$1" | head -1)"; jq -e --argjson s "${s##*:}" ".verified_at == \$s and .finished_at > \$s" <<<"$2" >/dev/null' _ "$LOG" "$COUNT"
 fl_check "both times are in the result, the start first" fl_is '.verified_at <= .finished_at and .finished_at - .verified_at < 600 and .verified_at > 1.7e9'
 fl_check "nothing outside the known roots" fl_is '.unknown_data_entries == 0 and .outside_worktrees == 0'
 fl_check "a line that the count started comes before its result" \
-  bash -c 'grep -o "WORKTREE_FLUSH_COUNT: .*" <<<"$1" | head -1 | grep -qE "^WORKTREE_FLUSH_COUNT: .\"host\":\"web-3\",\"started_at\":[0-9]+.$"' _ "$LOG"
-fl_check "the lock's holder is on record" grep -qx flush-count "$D/lock.holder"
+  bash -c 'grep -o "WORKTREE_FLUSH_COUNT: .*" <<<"$1" | head -1 | grep -cE >/dev/null "^WORKTREE_FLUSH_COUNT: .\"host\":\"web-3\",\"started_at\":[0-9]+.$"' _ "$LOG"
+fl_check "the lock's holder is on record while the count runs" grep -qx flush-count "$D/seen.holder"
+fl_check "and not after it" test ! -e "$D/lock.holder"
+FL_COMMAND="restart inngest _ _" fl_run
+fl_check "another action records its own name" grep -qx restart "$D/lock.holder"
+fl_run
 fl_check "the result is in the journal for the status script" bash -c '[[ "$1" == *"WORKTREE_FLUSH_COUNT: {"*"\"unflushed_work\":0"* ]]' _ "$LOG"
 
 fl_new older-dirty
@@ -376,7 +389,7 @@ fl_mutant "a failed listing of the data volume is read as nothing unknown" "-pri
 echo
 echo "ci-deploy-flush.test.sh: $PASS passed, $FAIL failed ($CASES cases)"
 
-MIN_CASES=65
+MIN_CASES=69
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] assertion floor: ran %s cases, expected at least %s\n' "$CASES" "$MIN_CASES" >&2
   exit 1

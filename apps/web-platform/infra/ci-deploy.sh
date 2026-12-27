@@ -4684,7 +4684,7 @@ reap_worktrees_generations() {
 # A total needs a valid result from EVERY root: each generation under WORKTREE_HOST_ROOT, older kept ones included, and the
 # pre-flip trees under /mnt/data/workspaces. One missing or invalid result makes every number `unknown`; a partial sum is never
 # printed. One root per container, because every generation has the same path inside one. Anything else on the data volume that is not a
-# known service entry is counted beside the total (unknown_data_entries), so a new place for workspaces cannot go unnoticed.
+# known service entry is counted beside the total (unknown_data_entries), so a place for workspaces that nobody listed here shows up as a number above 0.
 readonly WORKSPACES_HOST_ROOT="${WORKSPACES_HOST_ROOT:-/mnt/data/workspaces}"
 # Names of files and trees pass through the scratch space, so it is on the encrypted volume. The parent is 0700 and ours; the child is
 # open because the container's uid is not. The container empties it at start and at exit; a killed one leaves its index copies, which
@@ -4692,7 +4692,8 @@ readonly WORKSPACES_HOST_ROOT="${WORKSPACES_HOST_ROOT:-/mnt/data/workspaces}"
 readonly FLUSH_SCRATCH_ROOT="${FLUSH_SCRATCH_ROOT:-/mnt/data/worktree-flush}"
 # Whole-run budget. The run holds the deploy lock, which refuses and never waits: every deploy and restart that reaches this host
 # meanwhile ends with reason=flush_count_running. A release waits only because its GitHub job shares the group web-1-swap.
-# ci-deploy-wrapper.sh kills at 4800 s.
+# Two limits have to stay above it: the runner's poll and its job (REDEPLOY_TIMEOUT_S 2700 and timeout-minutes 55 in
+# .github/workflows/web-worktree-flush.yml), and the 4800 s at which ci-deploy-wrapper.sh kills.
 readonly FLUSH_COUNT_BUDGET_SECS="${FLUSH_COUNT_BUDGET_SECS:-2400}"
 # What this deployment itself keeps on the data volume, workspace roots included. `.XXXXXX` is an interrupted atomic write.
 readonly FLUSH_KNOWN_DATA_RE='^(workspaces|worktrees|worktree-flush|plugins|redis|inngest-link|inngest-cutover|deploy-docker|lost\+found|\.env|(ci-deploy-(sandbox-canary|workspace-isolation|sdk-bash-smoke)\.json|github-app-key-verified-ref)(\.[A-Za-z0-9]{6})?)$'
@@ -4733,9 +4734,9 @@ flush_count_root() {
       44) reason=executor_absent ;;
       124) reason=timed_out ;;
       125)
-        # Docker's own refusal: the container never started, so the cause is nowhere else.
+        # Docker itself failed, usually before the container started; no other log has the cause.
         reason=container_refused
-        logger -t "$LOG_TAG" "WORKTREE_FLUSH_DOCKER_REFUSED: generation=$gen err=\"$(ENV_FILE="$FLUSH_ENV_FILE" _cred_err_tail "$(head -c 4096 "$FLUSH_ERR_FILE" 2>/dev/null || true)")\"" || true
+        logger -t "$LOG_TAG" "WORKTREE_FLUSH_DOCKER_REFUSED: generation=$gen err=\"$(ENV_FILE="$FLUSH_ENV_FILE" _cred_err_tail "$(tail -c 65536 "$FLUSH_ERR_FILE" 2>/dev/null || true)")\"" || true
         ;;
       137) reason=killed ;;
       *) reason=executor_failed ;;
@@ -5955,7 +5956,7 @@ flock -n 200 || {
   final_write_state 1 "lock_contention"
   exit 1
 }
-# Beside the lock file and not in it: opening the lock file truncates it, also for a loser.
+# Not in the lock file itself: a loser truncates that when it opens it.
 printf '%s' "$ACTION" 2>/dev/null > "${LOCK_FILE}.holder" || logger -t "$LOG_TAG" "lock holder not recorded" || true
 
 # Initial "running" state write (issue #2199 fix 1): deferred until AFTER flock
@@ -6306,7 +6307,7 @@ if [[ "$ACTION" == "flush-count" ]]; then
   FLUSH_ERR_FILE="$(mktemp /tmp/flush-err.XXXXXX)"
   ENV_FILE=""
   # shellcheck disable=SC2064
-  trap 'rc=$?; rm -f "$FLUSH_ENV_FILE" "$FLUSH_ERR_FILE" ${ENV_FILE:+"$ENV_FILE"}; docker rm -f soleur-worktree-flush >/dev/null 2>&1 || true; if [ "$rc" -ne 0 ] && [ ! -f "${STATE_FILE}.final" ]; then write_state "$rc" "unhandled"; fi; rm -f "${STATE_FILE}.final"' EXIT
+  trap 'rc=$?; rm -f "$FLUSH_ENV_FILE" "$FLUSH_ERR_FILE" "${LOCK_FILE}.holder" ${ENV_FILE:+"$ENV_FILE"}; docker rm -f soleur-worktree-flush >/dev/null 2>&1 || true; if [ "$rc" -ne 0 ] && [ ! -f "${STATE_FILE}.final" ]; then write_state "$rc" "unhandled"; fi; rm -f "${STATE_FILE}.final"' EXIT
   ENV_FILE=$(resolve_env_file)
   grep -E "^(${FLUSH_ENV_NAMES})=" "$ENV_FILE" > "$FLUSH_ENV_FILE" || true
   rm -f "$ENV_FILE"

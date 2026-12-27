@@ -1,5 +1,5 @@
 // The entry point of ADR-357's one-shot container (#12870), run as ci-deploy.sh runs it: argv and environment in, one result line
-// and an exit code out. Only the mount proof, the database, the store and the tree reader are replaced.
+// and an exit code out. The mount proof, the database, the store, the tree reader and the reporting to Sentry are replaced.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   mounted: vi.fn(() => true),
   rpc: vi.fn(),
   members: vi.fn(),
+  table: vi.fn(),
   listStore: vi.fn(),
   snapshot: vi.fn(),
   report: vi.fn(),
@@ -18,7 +19,7 @@ vi.mock("../sentry.server.config", () => ({}));
 vi.mock("@/server/crash-handlers", () => ({ installCrashHandlers: () => undefined }));
 vi.mock("@/server/workspaces-mount", () => ({ defaultRootProofSys: {}, mountedOnWorkspacesMapper: h.mounted }));
 vi.mock("@/lib/supabase/service", () => ({
-  createServiceClient: () => ({ rpc: h.rpc, from: () => ({ select: () => ({ eq: h.members }) }) }),
+  createServiceClient: () => ({ rpc: h.rpc, from: (t: string) => (h.table(t), { select: () => ({ eq: h.members }) }) }),
 }));
 vi.mock("@/server/git-data-client", () => ({ listGitDataStore: h.listStore }));
 vi.mock("@/server/worktree-snapshot", async (orig) => ({ ...(await orig<object>()), snapshotWorkspace: h.snapshot }));
@@ -75,6 +76,42 @@ describe("worktree-flush count", () => {
       code: 0,
       result: { status: "complete", copy: { host: "web-3", generation: GEN }, totals: { listed: 1, clean: 1, unflushed: 0 } },
     });
+    const root = path.join(dir, "root");
+    expect(h.mounted).toHaveBeenCalledWith(root, expect.anything());
+    expect(JSON.stringify(h.rpc.mock.calls)).toContain(TREE);
+    expect(h.table).toHaveBeenCalledWith("workspace_members");
+    expect(h.members).toHaveBeenCalledWith("workspace_id", TREE);
+    expect(h.listStore).toHaveBeenCalledWith(TREE);
+    expect(h.snapshot).toHaveBeenCalledWith(expect.objectContaining({ treeDir: path.join(root, TREE), scratchDir: dir, savedTips: [] }));
+  });
+
+  test("the pre-flip trees are read from their own root", async () => {
+    const root = path.join(dir, "before");
+    fs.mkdirSync(path.join(root, TREE), { recursive: true });
+    vi.stubEnv("SOLEUR_FLUSH_GENERATION", "workspaces");
+    vi.stubEnv("WORKSPACES_ROOT", root);
+    expect(await run()).toMatchObject({ code: 0, result: { copy: { generation: "workspaces" }, totals: { listed: 1 } } });
+    expect(h.mounted).toHaveBeenCalledWith(root, expect.anything());
+    expect(h.snapshot).toHaveBeenCalledWith(expect.objectContaining({ treeDir: path.join(root, TREE) }));
+  });
+
+  test("a store that is down is asked three times, not once per tree", async () => {
+    for (let i = 2; i <= 6; i++) fs.mkdirSync(path.join(dir, "root", TREE.replace(/1$/, String(i))));
+    h.listStore.mockResolvedValue({ kind: "failed", reason: "store_unreadable" });
+    expect(await run()).toMatchObject({ code: 0, result: { totals: { listed: 6, clean: 0, unflushed: 6 } } });
+    expect(h.listStore).toHaveBeenCalledTimes(3);
+  });
+
+  test("a failure that nothing foresaw exits 1 without a result", async () => {
+    h.members.mockImplementation(() => { throw new Error("x"); });
+    h.rpc.mockResolvedValue({ data: true, error: null });
+    vi.doMock("@/server/git-data-markers", async (orig) => ({ ...(await orig<object>()), hasWorkspaceErasureTombstone: () => { throw new Error("x"); } }));
+    try {
+      expect(await run()).toEqual({ code: 1, result: null });
+      expect(h.report).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.doUnmock("@/server/git-data-markers");
+    }
   });
 
   test.each<[string, () => void, string]>([
