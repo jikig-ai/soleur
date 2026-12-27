@@ -1,0 +1,57 @@
+# Tasks: the affected pre-pass and NUL bytes or killed tools (#14651)
+
+Plan: `knowledge-base/project/plans/2026-12-27-fix-affected-prepass-nul-and-killed-stage-plan.md`
+Rulings: `decision-challenges.md` in this directory
+Lane: cross-domain (no spec.md on this branch, fail-closed default)
+
+Local runs: `systemd-run --user --scope -q -p CPUQuota=200% -p MemoryMax=4G`, one or two at a time. CI's required `test` check is the full battery. Nothing under `apps/web-platform/infra/`, no shard duration table and no `scripts/lib/test-affected-paths.sh` is edited.
+
+## Phase 1: declared differences first
+
+- [ ] 1.1 Create `measurements.md` in this directory
+- [ ] 1.2 Write `declared-differences.tsv`: one edge gained, the exact probe lines gained by four files, two rows with a changed order
+- [ ] 1.3 Write `check-declared.sh` and try it on the five made-up inputs; only the first passes
+- [ ] 1.4 Commit 1.1 to 1.3 before any comparison runs
+
+## Phase 2: commit 1, nothing changes on a healthy run
+
+- [ ] 2.1 Failing rows: killed `grep`, `sed`, `sort` on the real runner (stand-in aimed at a feed, with a log), unreadable file, killed feed 2, feed 3, path `sed`, label `tr`, replayed broken file, receipt mode
+- [ ] 2.2 Failing rows: `_diff_edge_hit` with no temp space (both `glob:` forms), lib without the split helper, dead last `awk` on a selection-cache hit
+- [ ] 2.3 Failing rows: `BASHPID` unset, bash older than 4.2, reason vocabulary, name check with a stand-in, census of the span
+- [ ] 2.4 `_affected_split` in `scripts/lib/affected-glob.sh`; name in the runner's `unset -f` line and `_AFF_LIB_OK` test
+- [ ] 2.5 `_AFF_FEED_BROKEN`, `_affected_feed_broken`, `_affected_feed_rc` inside the derive span
+- [ ] 2.6 Four feeds, memo replay and word split on the new shape; `tr` and `sed` sites; name check
+- [ ] 2.7 Selection walk: `extraction-failed`, skipped refusal and registration checks, stderr lines (one more under staged scope)
+- [ ] 2.8 Receipt mode: `ERROR:` on stdout, exit 2, also when the helper is missing
+- [ ] 2.9 Runner-in-the-diff string tests, and the three tests that read that text
+- [ ] 2.10 `_diff_edge_hit`: split helper in both loops, fail-wide test for both functions
+- [ ] 2.11 `_sc_lookup`: capture, check, print
+- [ ] 2.12 `battery-refusal-wait.sh` arm and header; ADR-196 line; `work/SKILL.md` paragraph at least 37 bytes shorter
+- [ ] 2.13 `soleur_scratch_session_begin`: version check first, then `${BASHPID:-}`
+- [ ] 2.14 Raise the case floors with the rows; run the changed suites locally; run the two derive suites on bash 3.2.57
+- [ ] 2.15 Commit 1
+
+## Phase 3: commit 2, the declared change
+
+- [ ] 3.1 Failing rows: NUL file per feed; unquoted `cd` target, plain and with `2>/dev/null`
+- [ ] 3.2 `-a` on the four feed `grep` calls; census row now requires it
+- [ ] 3.3 Trim the `cd` target and strip the redirect
+- [ ] 3.4 Remove the `grep -a` stand-in from P1 and P2; correct the comment above P2
+- [ ] 3.5 Commit 2
+
+## Phase 4: records and wording
+
+- [ ] 4.1 ADR-242 amendment and `amended_by` entry; one sentence in ADR-250
+- [ ] 4.2 Comment at row T23
+- [ ] 4.3 The five text corrections (six files)
+- [ ] 4.4 Follow-up issue: unread git statuses (E8) and `audit-suite-reads.sh` (F3); search for an existing one first
+
+## Phase 5: proof, after the last code change
+
+- [ ] 5.1 Commit 1 against the merge-base: per file and whole stream, derive cache off, no difference
+- [ ] 5.2 Commit 2 against commit 1: exactly the declared list
+- [ ] 5.3 Reach of the NUL files over all registrations
+- [ ] 5.4 Real tree, stand-in `grep` on feed 1
+- [ ] 5.5 Any later edit to the runner or its libs, or a merge of `main` that touches them: compare the final head with the merge-base again
+- [ ] 5.6 Re-read #14826, #14800 and #14790 at each merge of `main`
+- [ ] 5.7 Pull request: `Closes #14651` only, Review-Evidence in the machine format, CI's `test` check green
