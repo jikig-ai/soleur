@@ -1,7 +1,7 @@
 # Session State
 
 run_health_dir: .soleur/runs/feat-one-shot-12158-last-cleanup-20261227T094023Z
-cto_spawns=1
+cto_spawns=2
 
 ## CTO ruling (2026-12-27, epic #10390)
 - No delegable act; every owner hold stands. Merge of PR #14793 is an ordinary merge on the five conditions of Q1 (recorded in decision-challenges.md).
