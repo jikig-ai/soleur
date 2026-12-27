@@ -6,19 +6,19 @@
 
 ## Phase 0: Live DSH Measurement Gate (Slice 0 — PR 1, AP-021)
 
-- [ ] 0.1 Pin and record the exact `@deepseek-ai/dsh` version/commit under test in an isolated temporary `DSH_HOME` (`mktemp -d`).
-- [ ] 0.2 Run and record all 10 live measurement anchors in `knowledge-base/project/specs/feat-dsh-harness/measurements.md`:
-  - [ ] 0.2.1 Node.js Cordis loader `.ts` execution vs `.js` emit (`dist/`) + exact export shape (`export const name` + `export function apply` vs `export default`).
-  - [ ] 0.2.2 Native `dsh plugin --profile <name> add <local-path>` / `remove` and `--patch` root resolution + `import.meta.dirname` behavior.
-  - [ ] 0.2.3 Child-shell env propagation (DSH-native runtime env vars + whether plugin-injected `SOLEUR_DSH_RUNTIME=1` and `CLAUDE_PLUGIN_ROOT` survive `workspace-write` shell calls).
-  - [ ] 0.2.4 Exact `tool/call` wire tool names, `tool_input` shape, and working-directory (`cwd`/`workdir`) field.
-  - [ ] 0.2.5 `agent_preset` values emitted for main session and DSH built-in agents (`DSH_BUILT_IN_CLASSIFICATIONS`), preset ID naming rules (`:` vs `-`), and `allowedAgentPresets` interaction with dynamic presets.
-  - [ ] 0.2.6 `@deepseek-ai/dsh-user-approval` live `approvalPolicy` read API (including mid-session `/permission` toggles) and `ask`/`deny` behavior under `policy: ask` and `policy: never`.
-  - [ ] 0.2.7 `agent/turn-stopping` re-entry safety and single-block cap semantics (mark `absent-with-reason` if unsafe).
-  - [ ] 0.2.8 `/compact` lifecycle hook or stateless system-prompt hook on `agent/request` (for `AGENTS.rules.md` persistence).
-  - [ ] 0.2.9 Linked git worktree writes under `workspace-write` after `registerWritableRoot(<gitCommonDir>)`.
-  - [ ] 0.2.10 `/plan` byte-0 UI collision vs model `skill("plan")`, `ctx.commands` `$ARGUMENTS` forwarding, and whether DSH exposes session-log upload config to plugins at boot.
-- [ ] 0.3 Evaluate hard Go/No-Go gate: if Cordis external bundles or non-forgeable `tool/call` guard hooks fail Slice 0, halt and report to the operator rather than proceeding.
+- [x] 0.1 Pin and record the exact `@deepseek-ai/dsh` version/commit under test in an isolated temporary `DSH_HOME` (`mktemp -d`).
+- [x] 0.2 Run and record all 10 live measurement anchors in `knowledge-base/project/specs/feat-dsh-harness/measurements.md`:
+  - [x] 0.2.1 Node.js Cordis loader `.ts` execution vs `.js` emit (`dist/`) + exact export shape (`export const name` + `export function apply` vs `export default`).
+  - [x] 0.2.2 Native `dsh plugin --profile <name> add <local-path>` / `remove` and `--patch` root resolution + `import.meta.dirname` behavior.
+  - [x] 0.2.3 Child-shell env propagation (DSH-native runtime env vars + whether plugin-injected `SOLEUR_DSH_RUNTIME=1` and `CLAUDE_PLUGIN_ROOT` survive `workspace-write` shell calls).
+  - [x] 0.2.4 Exact `tool/call` wire tool names, `tool_input` shape, and working-directory (`cwd`/`workdir`) field.
+  - [x] 0.2.5 `agent_preset` values emitted for main session and DSH built-in agents (`DSH_BUILT_IN_CLASSIFICATIONS`), preset ID naming rules (`:` vs `-`), and `allowedAgentPresets` interaction with dynamic presets.
+  - [x] 0.2.6 `@deepseek-ai/dsh-user-approval` live `approvalPolicy` read API (including mid-session `/permission` toggles) and `ask`/`deny` behavior under `policy: ask` and `policy: never`.
+  - [x] 0.2.7 `agent/turn-stopping` re-entry safety and single-block cap semantics (mark `absent-with-reason` if unsafe).
+  - [x] 0.2.8 `/compact` lifecycle hook or stateless system-prompt hook on `agent/request` (for `AGENTS.rules.md` persistence).
+  - [x] 0.2.9 Linked git worktree writes under `workspace-write` after `registerWritableRoot(<gitCommonDir>)`.
+  - [x] 0.2.10 `/plan` byte-0 UI collision vs model `skill("plan")`, `ctx.commands` `$ARGUMENTS` forwarding, and whether DSH exposes session-log upload config to plugins at boot.
+- [x] 0.3 Evaluate hard Go/No-Go gate: if Cordis external bundles or non-forgeable `tool/call` guard hooks fail Slice 0, halt and report to the operator rather than proceeding.
 
 ## Phase 1: Core Harness Registration, Honest Dispositions & ADR/C4 (Slice 1 — PR 1)
 
