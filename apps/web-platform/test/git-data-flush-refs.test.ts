@@ -7,6 +7,7 @@ import {
   flushNamespaceForUser,
   formatFlushTimestamp,
   isFlushGeneration,
+  parseFlushListing,
   parseFlushRef,
 } from "@/server/git-data-flush-refs";
 
@@ -72,6 +73,12 @@ describe("git-data flush refs", () => {
     ["an unknown receipt", `refs/soleur/worktrees/${UID}.flush/ended/${TS}/web-3.${GEN}/lost-${SHA}`],
     ["a checkpoint", "refs/checkpoints/abc"],
   ])("refuses %s", (_label, ref) => expect(parseFlushRef(ref)).toBeNull());
+
+  test("a listing parses, and a line of another shape is refused", () => {
+    expect(parseFlushListing("")).toEqual([]);
+    expect(parseFlushListing(`${SHA}\trefs/soleur/worktrees/u/heads/a b\n`)).toEqual([{ sha: SHA, name: "refs/soleur/worktrees/u/heads/a b" }]);
+    expect(() => parseFlushListing("warning: something\n")).toThrow();
+  });
 
   test("the timestamp is UTC to the second", () => {
     expect(formatFlushTimestamp(new Date("2026-12-27T10:11:12.999Z"))).toBe(TS);

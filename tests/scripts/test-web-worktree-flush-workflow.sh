@@ -92,54 +92,80 @@ cat > "$T/bin/gh" <<'SH'
 #!/usr/bin/env bash
 # answers from $GH_ROWS through the caller's own --jq program; one workflow name can be singled out with $GH_ONLY
 [[ "${GH_ROWS:-}" != fail ]] || exit 1
-rows="$GH_ROWS"; prog=""; wf=""
-while [[ $# -gt 0 ]]; do case "$1" in --jq) prog="$2"; shift ;; --workflow) wf="$2"; shift ;; esac; shift; done
+rows="$GH_ROWS"; prog=""; wf=""; limit=20
+while [[ $# -gt 0 ]]; do case "$1" in --jq) prog="$2"; shift ;; --workflow) wf="$2"; shift ;; --limit) limit="$2"; shift ;; esac; shift; done
 [[ -z "${GH_ONLY:-}" || "$wf" == "$GH_ONLY" ]] || rows='[]'
-jq "$prog" <<<"$rows"
+jq -r --argjson n "$limit" ".[:\$n] | $prog" <<<"$rows"
 SH
 chmod +x "$T/bin/gh"
 clear_rc() { # clear_rc <want rc> <rows> [only this workflow]
   local out rc=0
   out="$(env PATH="$T/bin:$PATH" REPO=o/r GH_ROWS="$2" GH_ONLY="${3:-}" bash "$T/clear.sh" 2>&1)" || rc=$?
+  CLEAR_OUT="$out"
   [[ "$rc" == "$1" ]] && { [[ "$1" == 0 ]] || [[ "$(tail -n 1 <<<"$out")" == "VERDICT=UNKNOWN" ]]; }
 }
-check "W3: finished runs only: go on" clear_rc 0 '[{"status":"completed"}]'
+check "W3: finished runs only: go on" clear_rc 0 '[{"status":"completed","databaseId":7}]'
 for st in in_progress queued waiting pending requested; do
-  check "W3: a $st release stops the count" clear_rc 1 "[{\"status\":\"completed\"},{\"status\":\"$st\"}]" web-platform-release.yml
+  check "W3: a $st release stops the count" clear_rc 1 "[{\"status\":\"completed\",\"databaseId\":7},{\"status\":\"$st\",\"databaseId\":8}]" web-platform-release.yml
 done
-check "W3: the second workflow is read too" clear_rc 1 '[{"status":"queued"}]' apply-deploy-pipeline-fix.yml
+check "W3: the blocking run is named" grep -q 'web-platform-release.yml has an unfinished run (8)' <<<"$CLEAR_OUT"
+check "W3: an old unfinished run behind many finished ones is seen" clear_rc 1 \
+  "$(jq -nc '[range(49) | {status: "completed", databaseId: .}] + [{status: "waiting", databaseId: 99}]')" web-platform-release.yml
+# The list is derived from the group itself, so a workflow that joins it later is asked for here.
+members=0
+for f in .github/workflows/*.yml; do
+  grep -qE '^[[:space:]]+group:[[:space:]]*web-1-swap[[:space:]]*$' "$f" && [[ "$f" != "$WF" ]] || continue
+  members=$((members + 1))
+  check "W3: an unfinished ${f##*/} stops the count" clear_rc 1 '[{"status":"queued","databaseId":8}]' "${f##*/}"
+done
+check "W3: every workflow in the list is in the group" test "$members" = "$(grep -oE 'for wf in [^;]+' "$T/clear.sh" | grep -o '\.yml' | grep -c .)"
+check "W3: the group has members" test "$members" -ge 6
 check "W3: unreadable runs stop the count" clear_rc 1 fail
 
 # --- S: the status script ----------------------------------------------------------------------------------------------------
 cat > "$T/query" <<'SH'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "$WFS_ROWS.args"
-[[ -f "$WFS_ROWS" ]] || exit 1
-cat "$WFS_ROWS"
+# betterstack-query.sh: a plain substring of the raw line, the newest --limit rows, oldest first.
+grep_for="" limit=100 since=""
+while [[ $# -gt 0 ]]; do case "$1" in --grep) grep_for="$2" ;; --limit) limit="$2" ;; --since) since="$2" ;; esac; shift 2; done
+[[ -f "$WFS_ROWS" && "$since" == 14d ]] || exit 1
+jq -c --arg g "$grep_for" 'select((.raw | type) != "string" or (.raw | contains($g)))' "$WFS_ROWS" | tail -n "$limit"
 SH
 row() { jq -nc --arg i "${2:-ci-deploy}" --arg m "$1" '{dt: "2026-01-01 00:00:00", raw: ({SYSLOG_IDENTIFIER: $i, message: $m} | tojson)}'; }
-obj() { # obj <unflushed> [jq edit]
-  jq -nc --argjson n "$1" '{host: "web-3", verified_at: 1, unflushed_work: $n, dirty_worktrees: $n, git_index_locks: 0, tmp_packs: "unknown", backup_pending: 0, overlay_pending: 0, listed: 5, clean: (5 - $n), flushed: 0, settled: 0, system: 0, reflog_only_commits: 0, ignored_trees: 0, bytes: 0, roots: 1, reasons: []}' | jq -c "${2:-.}"
-}
+# shellcheck source=tests/scripts/lib/flush-count-fixture.sh
+source tests/scripts/lib/flush-count-fixture.sh || exit 1
+obj() { flush_count_fixture ".unflushed = $1 | .clean = 5 - $1" "" "${2:-.}"; } # obj <unflushed> [edit of the object]
 line() { row "WORKTREE_FLUSH_COUNT: $1" "${2:-ci-deploy}"; }
-UNKNOWN_OBJ="$(obj 0 '.unflushed_work = "unknown" | .dirty_worktrees = "unknown" | .reasons = ["timed_out"]')"
+UNKNOWN_OBJ="$(flush_count_fixture . timed_out)"
+STARTED="$(line '{"host":"web-3","started_at":1900}')"
+DEPLOY="$(row 'ACCEPTED: deploy')"
 says() { # says <rc> <VERDICT word> <rows, or "none" for a failed query>
   local out rc=0
-  rm -f "$T/rows"
+  : > "$T/rows"; rm -f "$T/rows"
   [[ "$3" == none ]] || printf '%s\n' "$3" > "$T/rows"
-  out="$(WFS_TEST=1 WFS_QUERY="$T/query" WFS_ROWS="$T/rows" bash scripts/worktree-flush-status.sh --host web-3 2>/dev/null)" || rc=$?
+  out="$(WFS_TEST=1 WFS_NOW="${WFS_NOW:-2000}" WFS_QUERY="$T/query" WFS_ROWS="$T/rows" bash scripts/worktree-flush-status.sh --host web-3 2>/dev/null)" || rc=$?
   LAST_OUT="$out"
   [[ "$rc" == "$1" && "$(tail -n 1 <<<"$out")" == "VERDICT=$2" ]] && { [[ "$2" != UNKNOWN && "$2" != NEVER ]] || [[ "$out" != *unflushed=* ]]; }
 }
 check "S1: a zero" says 0 FLUSHED "$(line "$(obj 0)")"
-check "S1b: the time of the count is printed" grep -q 'counted_at=1970-01-01T00:00:01Z unflushed=0 ' <<<"$LAST_OUT"
+check "S1b: the time of the count is printed" grep -q ' started=1970-01-01T00:16:40Z finished=1970-01-01T00:26:40Z$' <<<"$LAST_OUT"
+check "S1c: ignored files remain: not a bare FLUSHED" says 2 FLUSHED_WITH_REMAINDER "$(line "$(obj 0 '.ignored_trees = 4')")"
+check "S1d: what remains is named" grep -qx 'remains outside the total: ignored_trees=4' <<<"$LAST_OUT"
+WFS_NOW=87400 check "S1e: exactly 24 hours after its start a zero still counts" says 0 FLUSHED "$(line "$(obj 0)")"
+WFS_NOW=87401 check "S1f: a second later it is stale" says 5 STALE "$(line "$(obj 0)")"
+WFS_NOW=87401 check "S1g: so is a number above zero" says 5 STALE "$(line "$(obj 2)")"
+WFS_NOW=700 check "S1h: a start 300 s ahead is clock skew" says 0 FLUSHED "$(line "$(obj 0)")"
+WFS_NOW=699 check "S1i: further ahead proves nothing" says 3 UNKNOWN "$(line "$(obj 0)")"
 check "S2: a number above zero" says 1 UNFLUSHED "$(line "$(obj 2)")"
 check "S3: the newest line decides, not an older zero" says 1 UNFLUSHED "$(line "$(obj 0)")"$'\n'"$(line "$(obj 2)")"
 check "S4: a failed count after a zero is unknown" says 3 UNKNOWN "$(line "$(obj 0)")"$'\n'"$(line "$UNKNOWN_OBJ")"
 check "S4b: a count that named no host is unknown" says 3 UNKNOWN "$(line "$(obj 0)")"$'\n'"$(line reduce_failed)"
+check "S4c: a count that only started, after a zero, is unknown" says 3 UNKNOWN "$(line "$(obj 0)")"$'\n'"$STARTED"
+check "S4d: another host's start is not this host's" says 0 FLUSHED "$(line "$(obj 0)")"$'\n'"${STARTED/web-3/web-2}"
 check "S5: another host's count is not this host's" says 1 UNFLUSHED "$(line "$(obj 2)")"$'\n'"$(line "$(obj 0 '.host = "web-2"')")"
-check "S6: a line that another program printed is no count" says 4 NEVER "$(line "$(obj 0)" github-runner)"
-check "S7: no line at all is never counted, not zero" says 4 NEVER ""
+check "S6: a line that another program printed is no count" says 4 NEVER "$DEPLOY"$'\n'"$(line "$(obj 0)" github-runner)"
+check "S7: no line at all is never counted, not zero" says 4 NEVER "$DEPLOY"
+check "S7b: without any line of the deploy script the log proves nothing" says 3 UNKNOWN ""
 check "S8: a failed query is unknown" says 3 UNKNOWN none
 check "S9: rows of another shape are unknown" says 3 UNKNOWN '{"error":"x"}'
 check "S10: totals that do not add up are unknown" says 3 UNKNOWN "$(line "$(obj 0 '.listed = 9')")"
@@ -156,7 +182,7 @@ check "S13: self-test: rows of other programs prove nothing" self_test 1 "FLUSH_
 echo
 echo "test-web-worktree-flush-workflow.sh: $PASS passed, $FAIL failed ($CASES cases)"
 
-MIN_CASES=31
+MIN_CASES=50
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] assertion floor: ran %s cases, expected at least %s\n' "$CASES" "$MIN_CASES" >&2
   exit 1

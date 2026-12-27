@@ -26,7 +26,8 @@ starts on the owner's go. No production act runs without the owner's typed go na
       Add `scripts/worktree-flush-status.sh`, which reads the latest result; `--self-test` fails if it cannot.
 - [x] 1.7 ADR, C4 and census corrections.
 - [ ] 1.8 Run the count on web-1 (typed go). Record duration and memory. Before Phase 2 every unsaved tree
-      reads as unflushed: this first number measures scale, not progress.
+      reads as unflushed: this first number measures scale, not progress. Record the app's latency too, and set
+      the 40-minute budget from the measured time.
 
 ## Phase 1b (its own PR): keep unsaved copies across a deploy
 

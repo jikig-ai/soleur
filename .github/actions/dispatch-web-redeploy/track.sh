@@ -27,7 +27,8 @@
 #      mixed, so it is a failure verdict here (the seccomp precedent accepts it; the
 #      cutover cannot). `lock_contention`/`adr027_prod_already_running` and
 #      exit_code<0 (running) are NON-TERMINAL: a flock loser stamps OUR component+tag
-#      and persists for the winner's whole swap.
+#      and persists for the winner's whole swap. `flush_count_running` IS terminal: the holder
+#      is a read-only count (#12870), so no swap of ours will follow.
 #
 # Env (all required; no defaults that would make a missing credential look absent-but-valid):
 #   WEBHOOK_DEPLOY_SECRET   HMAC key for both endpoints (caller resolves; never printed)
@@ -45,8 +46,9 @@
 #   TRACK_ACTION              redeploy (default) or flush-count (#12870, ADR-357): the read-only count of unsaved workspace
 #                           copies on ONE host. Same credentials, baseline and poll; no /health read, no tag and never a
 #                           `peers` field, because the answer describes the host named in FLUSH_HOST. Prints totals only, then
-#                           VERDICT=FLUSHED (exit 0), VERDICT=UNFLUSHED or VERDICT=UNKNOWN (both exit 1). A run that got no
-#                           count says UNKNOWN and prints no number.
+#                           VERDICT=FLUSHED (exit 0), or VERDICT=FLUSHED_WITH_REMAINDER, UNFLUSHED or UNKNOWN (all exit 1).
+#                           Once the credentials and the inputs are accepted, a run that got no count says UNKNOWN and prints no
+#                           number; a refusal before that exits 2 or 78 without a VERDICT line.
 #   REDEPLOY_DRY_RUN          (none — the workflow's proof mode never calls this script)
 #   TRACK_PREFLIGHT           1 = validate the three credentials above and exit 0 BEFORE any request or
 #                           side effect (#9294: the cutover job runs this right after the Tier-B loader, ahead of
@@ -138,36 +140,41 @@ if [[ "$ACTION" == "flush-count" ]]; then
   trap '[[ "$_verdict_said" == 1 ]] || echo "VERDICT=UNKNOWN"; rm -rf "$TMP"' EXIT
 fi
 
-# Every way out of a count that has no number ends here, so UNKNOWN is said once and never beside a zero.
-_flush_unknown() { # <verdict token> <text>
+# A count without a number ends here (the refusals shared with the redeploy path end in the trap above), so UNKNOWN is said once and
+# never beside a zero.
+_flush_unknown() { # <verdict token> <text> [causes=<word>,...]
   echo "::error::dispatch-web-redeploy: $2 verdict=$1"
+  flush_count_next "$FLUSH_HOST" UNKNOWN "${3:-}"
   _verdict_said=1
   echo "VERDICT=UNKNOWN"
-  _summary "**VERDICT=UNKNOWN** (\`$1\`): there is no count for \`${FLUSH_HOST}\`."
+  _summary "**VERDICT=UNKNOWN** (\`$1\`${3:+, \`$3\`}): there is no count for \`${FLUSH_HOST}\`."
   exit 1
 }
 
 # _flush_report: the terminal frame of OUR count in $TMP/status.json.
 _flush_report() {
-  local reason="$1" exit_code="$2" line="" rc=0 unflushed=""
+  local reason="$1" exit_code="$2" line="" rc=0 verdict="" left="" n=""
   line="$(jq -c '.flush_count // null' "$TMP/status.json" 2>/dev/null | flush_count_render "$FLUSH_HOST")" || rc=$?
   if [[ "$reason" != "flush_counted" || "$exit_code" != "0" ]]; then
     [[ "$rc" == 3 ]] || line=""
-    _flush_unknown flush_count_failed "the host ended the count with reason='${reason}' exit_code=${exit_code}${line:+ ${line}}."
+    _flush_unknown flush_count_failed "the host ended the count with reason='${reason}' exit_code=${exit_code}${line:+ ${line}}." "$line"
   fi
   [[ "$rc" == 0 ]] || _flush_unknown flush_count_malformed "the host reported a finished count, but its totals are missing or malformed."
-  unflushed="${line#unflushed=}"; unflushed="${unflushed%% *}"
+  verdict="$(flush_count_verdict "$line")"
+  left="$(flush_count_remainder "$line")"
   _verdict_said=1
   echo "host=${FLUSH_HOST} ${line}"
-  if [[ "$unflushed" == "0" ]]; then
-    echo "VERDICT=FLUSHED"
-    _summary "**VERDICT=FLUSHED** \`${FLUSH_HOST}\`: \`${line}\`"
-    exit 0
-  fi
-  echo "::error::dispatch-web-redeploy: ${unflushed} workspace copies on ${FLUSH_HOST} hold work that git-data cannot be shown to have. verdict=flush_count_unflushed"
-  echo "VERDICT=UNFLUSHED"
-  _summary "**VERDICT=UNFLUSHED** \`${FLUSH_HOST}\`: \`${line}\`"
-  exit 1
+  [[ -z "$left" ]] || echo "remains outside the total: ${left}"
+  case "$verdict" in
+    FLUSHED) ;;
+    FLUSHED_WITH_REMAINDER) echo "::error::dispatch-web-redeploy: the total on ${FLUSH_HOST} is 0, but work outside it remains: ${left}. verdict=flush_count_remainder" ;;
+    *) n="${line%% *}"; echo "::error::dispatch-web-redeploy: ${n#unflushed=} workspace copies on ${FLUSH_HOST} hold work that git-data cannot be shown to have. verdict=flush_count_unflushed" ;;
+  esac
+  flush_count_next "$FLUSH_HOST" "$verdict"
+  echo "VERDICT=${verdict}"
+  _summary "**VERDICT=${verdict}** \`${FLUSH_HOST}\`: \`${line}\`${left:+, outside the total: \`${left}\`}"
+  [[ "$verdict" == FLUSHED ]] || exit 1
+  exit 0
 }
 
 # --- 1. Target tag from the running container ---------------------------------------
@@ -274,6 +281,7 @@ while :; do
           continue
         fi
         # A refused lock is final here: the holder's own terminal frame says nothing about our count.
+        [[ "$REASON" != "flush_count_running" ]] || _flush_unknown flush_count_busy "another count holds the lock, so this one did not start."
         [[ "$REASON" != "lock_contention" ]] || _flush_unknown flush_count_busy "another deploy holds the lock, so the count did not start. Run it again when that deploy is done."
         _flush_report "$REASON" "$EXIT_CODE"
       fi
@@ -305,7 +313,7 @@ while :; do
     fi
   fi
 done
-[[ "$ACTION" != "flush-count" ]] || _flush_unknown flush_count_timeout "no finished count from ${FLUSH_HOST} within ${TIMEOUT}s (baseline start_ts ${PRIOR_START})."
+[[ "$ACTION" != "flush-count" ]] || _flush_unknown flush_count_timeout "no finished count from ${FLUSH_HOST} within ${TIMEOUT}s (baseline start_ts ${PRIOR_START}). The host may still finish; its result then goes to the log that the status script reads."
 echo "::error::dispatch-web-redeploy: no web-platform frame with tag=${TARGET_TAG} and start_ts>${PRIOR_START} concluded ok within ${TIMEOUT}s. verdict=redeploy_timeout"
 _summary "- Redeploy NOT confirmed within ${TIMEOUT}s (baseline \`${PRIOR_START}\`)."
 exit 1

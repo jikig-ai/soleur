@@ -162,6 +162,16 @@ fi
 # would be refused. Its own workflow file, like key-rotate.yml, so it is not part of the count below.
 assert_member "$FLUSH_WF"        "count"                   "worktree-flush-count"
 
+# Its `clear` job refuses while another member workflow has an unfinished run, because a second waiting run cancels the first. The list it
+# reads must be the group: every workflow file with the group line, minus itself.
+group_files=$(grep -lE '^[[:space:]]+group:[[:space:]]*web-1-swap[[:space:]]*$' "$WF_DIR"/*.yml | sed 's,.*/,,' | grep -vx "$(basename "$FLUSH_WF")" | sort)
+clear_files=$(grep -oE 'for wf in [^;]+' "$FLUSH_WF" | tr ' ' '\n' | grep '\.yml$' | sort)
+if [ -n "$group_files" ] && [ "$group_files" = "$clear_files" ]; then
+  pass
+else
+  fail "web-worktree-flush.yml: the clear job reads [$(tr '\n' ' ' <<<"$clear_files")] but the group is [$(tr '\n' ' ' <<<"$group_files")]"
+fi
+
 # --- The #6604 freeze workflow (workspaces-luks-cutover.yml) carries web-1-swap at
 # WORKFLOW scope (it is a dedicated dispatch, not a job in a shared workflow), so it
 # is asserted directly, not via job_block. It stops/repoints web-1's /mnt/data and MUST

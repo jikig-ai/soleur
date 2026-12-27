@@ -30,27 +30,73 @@ git-data's `pre-receive` fence accepts a push only under `refs/soleur/worktrees/
 1. **One definition of unsaved.** A working copy is *flushed* when a fresh listing of the store holds an open snapshot of this copy
    with the content it has now; *settled* when a receipt says its work was restored or discarded; *clean* when it has nothing that
    the store or its base lacks; and *unflushed* in every other case, including every read that failed. A push that returned 0 proves
-   nothing. The total is an integer or `unknown`, and `unknown` never stands beside a number.
+   nothing. The total is an integer or `unknown`, and `unknown` never stands beside a number. An unsaved annotated tag and the
+   patches of a stopped `git am` are unsaved work. What the total leaves out is printed beside it, and only when all of these are 0
+   does the answer read `FLUSHED`; otherwise it reads `FLUSHED_WITH_REMAINDER` and fails:
+
+   | Number | What it counts |
+   |---|---|
+   | `reflog_only_commits` | commits that only a reflog still names |
+   | `ignored_trees` | copies with git-ignored files (`.env`, build output); no snapshot holds them, so their owner has to be told |
+   | `backup_pending`, `overlay_pending` | markers of a save or a restore that failed or still waits |
+   | `outside_worktrees` | linked worktrees recorded at a place that belongs to no copy on the host, so nothing read them |
+   | `unknown_data_entries` | entries of `/mnt/data` that are not on the closed list in `ci-deploy.sh` |
 2. **The count is read-only and runs on the host.** `flush-count <host key>` in `ci-deploy.sh` mounts each root read-only into one
    container of the running image: every worktree generation, stopped ones included, and the pre-flip trees. A root without one valid
-   result makes the whole answer `unknown`. The command names its host, is refused on another and is never fanned out. It is
+   result makes the whole answer `unknown`. `verified_at` is the time the count started, because work done after that is not in it;
+   `finished_at` is beside it. The status script calls a result `STALE` 24 hours after its start, the age limit of the quiesce gate, and
+   a run that only logged its start is `unknown`. The command names its host, is refused on another and is never fanned out. It is
    dispatched by hand (`web-worktree-flush.yml`), and `scripts/worktree-flush-status.sh` reads the last result from the logs. The
-   public log holds totals; per-copy rows go to Better Stack without ids, paths, names or shas.
+   public log holds totals; per-copy rows go to Better Stack with 8 characters of a keyed hash and no id, path, name or sha. The count
+   reads the owner and the member count of each workspace from Supabase with the service role.
 3. **A snapshot is a ref beside the user's branches, never one of them.** `refs/soleur/worktrees/<id>/flush/<time>/<host>.<generation>/<sha>`,
    with receipts under `ended/`. The commit is reproducible: fixed identity and dates, HEAD and the index as parents, then every
-   unsaved tip. `git-data-flush-refs.ts` is the only builder and parser of this grammar. No snapshot is ever pushed to GitHub.
+   unsaved tip. The message carries the raw text of each unsaved tag, and the index commit the patches of a stopped `git am`. `git-data-flush-refs.ts` is the only builder and parser of this grammar. No snapshot is ever pushed to GitHub.
 4. **A snapshot is restored as uncommitted files**, and only automatically when it is the user's own, the target is clean on the same
    base, nothing would be overwritten and the last session was on that host. Otherwise the user is asked.
 5. **Snapshots expire after 30 days**, with a warning at least 7 days before.
 
+## What the count does not see
+
+Accepted, and outside every number:
+
+- **Session transcripts** (`<generation>/claude`). Messages and tool calls are in the database and a session resumes from them, but the
+  full transcripts are lost at every deploy today, and with web-1.
+- **The system disk and the containers' own layers.** #12871 decides about web-1's disk.
+- **Commits that only `refs/remotes/*` names.** That is git's note about a remote, not proof that the store has them.
+- **What the user threw away or git never tracked:** a dropped stash, staged content that was replaced, loose files put inside `.git`.
+- **A linked worktree whose folder is gone** counts by its HEAD and index alone; its uncommitted files went with the folder.
+
 ## Consequences
 
-- The deploy lock is held while a count runs (at most 40 minutes), so a release waits. The workflow refuses to start while a release
-  is running or waiting.
+- A count holds the deploy lock for at most 40 minutes, also when its GitHub run is cancelled. The lock refuses and does not queue:
+  a deploy or restart that reaches the host meanwhile fails at once with `flush_count_running`, the emergency `enable` of web-1's
+  Inngest unit included (that unit is quiesced by record, ADR-307). Jobs in the group `web-1-swap` wait in GitHub instead, and the
+  workflow refuses to start while another workflow of that group has an unfinished run. That check and the queue are not one step, and
+  while a count runs, a second waiting job still cancels the first.
+- Only web-1 can be counted today: the deploy endpoint reaches no other host.
+- The container shares the host with the live app: 1536 MB of memory, 256 processes, and a quarter of the default CPU weight. Its effect
+  on the app's latency has not been measured; the first run will record it.
+- A fresh zero is not permission to wipe a disk while sessions can still write.
 - The quiesce gate's `unflushed_work` and `dirty_worktrees` have a producer; both carry the total, so "dirty" there means "not proven
   saved".
 - Reflog-only commits and git-ignored files are reported beside the total and are not part of it.
-- Backups of git-data (ADR-356, PR #14803) must not copy `flush/` or `ended/`, or a snapshot would outlive its expiry.
+- The planned backups of git-data (ADR-356, not merged yet: PR #14803) must not copy `flush/` or `ended/`, or a snapshot would outlive its expiry.
+
+## When there is no total
+
+| Cause | What it asks for |
+|---|---|
+| `executor_absent` | Release an image that has the counter |
+| `timed_out` | Raise `FLUSH_COUNT_BUDGET_SECS`, below the 4800 s at which the wrapper kills |
+| `killed` | Usually the memory cap: count again, then raise the cap or find the copy that needs it |
+| `container_refused` | The line `WORKTREE_FLUSH_DOCKER_REFUSED` holds Docker's message |
+| `root_not_mounted`, `root_proof_failed` | The encrypted volume is not where it belongs; stop, this is not the count's fault |
+| `root_unreadable`, `markers_unreadable`, `root_missing` | Look at that root's folder; nothing was counted there |
+| `generation_unrecognised` | An entry beside the generations; find out what it is before anything deletes it |
+| `listing_unstable` | Folders kept appearing; pause new sessions and count again |
+| `host_unverified`, `config_missing`, `store_disabled` | The host key, the store's settings or its flag |
+| `executor_failed`, `result_invalid` | A defect: the Sentry event `worktree-flush` has the cause |
 
 ## Alternatives Considered
 

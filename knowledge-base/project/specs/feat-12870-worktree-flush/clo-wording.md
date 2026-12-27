@@ -51,6 +51,8 @@ For Privacy Policy 4.16, DPD 10.3(b) and GDPR Policy 3.18, after the passage on 
 ## Open points
 
 - Whether the register already covers the expiry and retirement emails. If not, add them.
+- The retirement notice should also name session transcripts: the count does not see them (ADR-357), and they go
+  with the server. Messages and tool calls stay in the database. The wording is the CLO's.
 
 - The three-week clean-up time is inferred from the clean-up script and timer, not measured.
 - Account classes were last read on 2026-12-09. Re-read before go-live.

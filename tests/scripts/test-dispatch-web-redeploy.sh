@@ -334,7 +334,10 @@ else fail "P9: an empty peers env still sent a peers field" "$(grep '  body' "$T
 # F — TRACK_ACTION=flush-count (#12870): one host's count of unsaved workspace copies.
 # fc_frame <start_ts> <exit> <reason> <flush_count json>: a deploy-status frame of our count on web-3.
 fc_frame() { jq -nc --argjson s "$1" --argjson e "$2" --arg r "$3" --argjson f "$4" '{component:"web-3",tag:"_",reason:$r,exit_code:$e,start_ts:$s,flush_count:$f}'; }
-FC_ZERO='{"host":"web-3","verified_at":1,"unflushed_work":0,"dirty_worktrees":0,"git_index_locks":0,"tmp_packs":0,"backup_pending":0,"overlay_pending":0,"listed":4,"clean":4,"flushed":0,"settled":0,"system":1,"reflog_only_commits":2,"ignored_trees":3,"bytes":9,"roots":2,"reasons":[]}'
+# shellcheck source=tests/scripts/lib/flush-count-fixture.sh
+source tests/scripts/lib/flush-count-fixture.sh || exit 1
+FC_ZERO="$(flush_count_fixture .)"
+FC_NONE="$(flush_count_fixture . timed_out)"
 fc_run() { # <name> <terminal frame> [VAR=value ...]
   local name="$1" frame="$2"; shift 2
   printf '%s\n' '{"start_ts":100}' "$frame" > "$T/$name.seq"
@@ -351,13 +354,23 @@ fc_is "F1: a finished count of zero -> VERDICT=FLUSHED" 0 FLUSHED -
 if grep -qF '"command":"flush-count web-3 _ _"' "$TLF" && ! grep -q 'peers' "$TLF" && ! grep -q '/health' "$TLF"; then
   pass "F2: the request names one host, and sends no peers although WEB_HOST_PRIVATE_IPS is set"
 else fail "F2: wrong request" "$(grep -E 'CURL|body' "$TLF")"; fi
-fc_run f3-some "$(fc_frame 101 0 flush_counted "$(jq -c '.unflushed_work=3 | .dirty_worktrees=3 | .listed=7' <<< "$FC_ZERO")")"
+fc_run f3-some "$(fc_frame 101 0 flush_counted "$(flush_count_fixture '.unflushed=3 | .listed=8')")" GITHUB_STEP_SUMMARY="$T/f3.md"
 fc_is "F3: unsaved copies -> VERDICT=UNFLUSHED, the run fails" 1 UNFLUSHED flush_count_unflushed
-fc_run f4-unknown "$(fc_frame 101 1 flush_count_unknown "$(jq -c '.unflushed_work="unknown" | .dirty_worktrees="unknown" | .reasons=["timed_out"]' <<< "$FC_ZERO")")"
+if grep -q '^\*\*VERDICT=UNFLUSHED\*\* .*unflushed=3 ' "$T/f3.md" && grep -q '^next: .*worktree-flush-count-tree' "$OUT"; then
+  pass "F3b: the step summary says the same, and the log names the next step"
+else fail "F3b" "$(cat "$T/f3.md"; tail -4 "$OUT")"; fi
+for side in reflog_only_commits outside_worktrees ignored_trees backup_pending overlay_pending; do
+  fc_run "f3-$side" "$(fc_frame 101 0 flush_counted "$(flush_count_fixture ".$side=2")")" GITHUB_STEP_SUMMARY="$T/f3-$side.md"
+  fc_is "F3c: a total of 0 with $side above 0 is not FLUSHED" 1 FLUSHED_WITH_REMAINDER flush_count_remainder
+  if grep -qx "remains outside the total: $side=2" "$OUT" && grep -q '^\*\*VERDICT=FLUSHED_WITH_REMAINDER' "$T/f3-$side.md"; then pass "F3d: it is named"; else fail "F3d: $side" "$(tail -4 "$OUT")"; fi
+done
+fc_run f3-data "$(fc_frame 101 0 flush_counted "$(flush_count_fixture . "" '.unknown_data_entries=1')")"
+fc_is "F3e: an unknown entry on the data volume is a remainder too" 1 FLUSHED_WITH_REMAINDER flush_count_remainder
+fc_run f4-unknown "$(fc_frame 101 1 flush_count_unknown "$FC_NONE")" GITHUB_STEP_SUMMARY="$T/f4.md"
 fc_is "F4: the host has no total -> VERDICT=UNKNOWN and no number" 1 UNKNOWN flush_count_failed
-if grep -q 'causes=timed_out' "$OUT"; then pass "F4b: the cause is printed"; else fail "F4b: no cause" "$(tail -2 "$OUT")"; fi
+if grep -q 'causes=timed_out' "$OUT" && grep -q 'causes=timed_out' "$T/f4.md"; then pass "F4b: the cause is printed, in the step summary too"; else fail "F4b: no cause" "$(tail -2 "$OUT")"; fi
 n=0
-for f in 'del(.unflushed_work)' '.unflushed_work="0"' '.host="web-2"' '.reasons=["timed_out"]' '.roots=0' '.dirty_worktrees=1' '.bytes=null' '.tmp_packs="::error::x"'; do
+for f in 'del(.unflushed_work)' '.unflushed_work="0"' '.host="web-2"' '.reasons=["timed_out"]' '.roots=0' '.dirty_worktrees=1' '.bytes=null' 'del(.outside_worktrees)' 'del(.unknown_data_entries)' '.finished_at=999' '.verified_at="::error::x"' '.tmp_packs="::error::x"'; do
   n=$((n + 1))
   fc_run "f5-$n" "$(fc_frame 101 0 flush_counted "$(jq -c "$f" <<< "$FC_ZERO")")"
   fc_is "F5: a success frame with $f is no count" 1 UNKNOWN flush_count_malformed
@@ -366,6 +379,12 @@ fc_run f6-none "$(fc_frame 101 0 flush_counted null)"
 fc_is "F6: a success frame without totals is no count" 1 UNKNOWN flush_count_malformed
 fc_run f7-lock "$(fc_frame 101 1 lock_contention null)"
 fc_is "F7: a refused lock is final, not a wait for the other deploy's result" 1 UNKNOWN flush_count_busy
+fc_run f7b-count "$(fc_frame 101 1 flush_count_running null)"
+fc_is "F7b: refused by a running count -> UNKNOWN, not that count's result" 1 UNKNOWN flush_count_busy
+printf '%s\n' '{"start_ts":100}' '{"component":"web-platform","tag":"v1.2.3","reason":"flush_count_running","exit_code":1,"start_ts":101}' > "$T/f7c-redeploy.seq"
+run_case f7c-redeploy
+if [ "$RC" = 1 ] && [ "$(verdict)" = redeploy_terminal_failure ]; then pass "F7c: a redeploy that a count refused fails at once: no swap will follow"
+else fail "F7c: rc=$RC verdict=$(verdict)"; fi
 fc_run f8-stale "$(fc_frame 100 0 flush_counted "$FC_ZERO")" REDEPLOY_TIMEOUT_S=1
 fc_is "F8: an earlier count's zero is never this run's answer" 1 UNKNOWN flush_count_timeout
 fc_run f9-foreign '{"component":"web-platform","tag":"v1.2.3","reason":"ok","exit_code":0,"start_ts":101}' REDEPLOY_TIMEOUT_S=1
@@ -375,7 +394,7 @@ $(fc_frame 101 0 flush_counted "$FC_ZERO")"
 fc_is "F10: a running frame is waited out" 0 FLUSHED -
 fc_run f11-post "$(fc_frame 101 0 flush_counted "$FC_ZERO")" SHIM_POST_CODE=403
 fc_is "F11: a rejected request -> VERDICT=UNKNOWN" 1 UNKNOWN redeploy_dispatch_rejected
-fc_run f12-inject "$(fc_frame 101 1 flush_count_unknown "$(jq -c '.unflushed_work="unknown" | .reasons=["::error::x","ok_word"]' <<< "$FC_ZERO")")"
+fc_run f12-inject "$(fc_frame 101 1 flush_count_unknown "$(jq -c '.reasons=["::error::x","ok_word"]' <<< "$FC_NONE")")"
 if [ "$RC" = 1 ] && grep -q 'causes=ok_word\.' "$OUT" && ! grep -q '::error::x' "$OUT"; then
   pass "F12: a cause outside the word shape is not printed"
 else fail "F12: a remote string reached the log" "$(tail -2 "$OUT")"; fi

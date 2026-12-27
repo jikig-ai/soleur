@@ -1157,7 +1157,7 @@ GITHUB_APP_KEY_PROBE_REASON=""
 # `inngest_link_selfgate_phase` (ABSENT when empty). The run-log reason stays the constant inngest_link_selfgate_failed.
 INNGEST_LINK_SELFGATE_PHASE=""
 # The result of `flush-count` (#12870), the deploy-state key `flush_count` (ABSENT for every other action). Assigned ONLY from the jq
-# reducer in flush_count_reduce, whose output holds integers, booleans and closed-enum words, so write_state may splice it.
+# reducer in flush_count_reduce, whose output holds integers, closed-enum words and the host key, so write_state may splice it.
 FLUSH_COUNT_JSON=""
 
 # _gak_enum <value> <a|b|…>: <value> when it is one of the alternatives, else `invalid`. write_state
@@ -4683,16 +4683,23 @@ reap_worktrees_generations() {
 #
 # A total needs a valid result from EVERY root: each generation under WORKTREE_HOST_ROOT, older kept ones included, and the
 # pre-flip trees under /mnt/data/workspaces. One missing or invalid result makes every number `unknown`; a partial sum is never
-# printed. One root per container, because every generation has the same path inside one.
+# printed. One root per container, because every generation has the same path inside one. Anything else on the data volume that is not a
+# known service entry is counted beside the total (unknown_data_entries), so a new place for workspaces cannot go unnoticed.
 readonly WORKSPACES_HOST_ROOT="${WORKSPACES_HOST_ROOT:-/mnt/data/workspaces}"
 # Names of files and trees pass through the scratch space, so it is on the encrypted volume. The parent is 0700 and ours; the child is
-# open because the container's uid is not. The container empties it at start and at exit.
+# open because the container's uid is not. The container empties it at start and at exit; a killed one leaves its index copies, which
+# hold file names, until the next root or the next count.
 readonly FLUSH_SCRATCH_ROOT="${FLUSH_SCRATCH_ROOT:-/mnt/data/worktree-flush}"
-# Whole-run budget. The deploy lock is held for the run, so a release waits; ci-deploy-wrapper.sh kills at 4800 s.
+# Whole-run budget. The run holds the deploy lock, which refuses and never waits: every deploy and restart that reaches this host
+# meanwhile ends with reason=flush_count_running. A release waits only because its GitHub job shares the group web-1-swap.
+# ci-deploy-wrapper.sh kills at 4800 s.
 readonly FLUSH_COUNT_BUDGET_SECS="${FLUSH_COUNT_BUDGET_SECS:-2400}"
+# What this deployment itself keeps on the data volume, workspace roots included. `.XXXXXX` is an interrupted atomic write.
+readonly FLUSH_KNOWN_DATA_RE='^(workspaces|worktrees|worktree-flush|plugins|redis|inngest-link|inngest-cutover|deploy-docker|lost\+found|\.env|(ci-deploy-(sandbox-canary|workspace-isolation|sdk-bash-smoke)\.json|github-app-key-verified-ref)(\.[A-Za-z0-9]{6})?)$'
 # The only prd names the executor gets.
 readonly FLUSH_ENV_NAMES='GIT_DATA_STORE_ENABLED|GIT_DATA_SSH_HOST|GIT_DATA_SSH_HOST_KEY|GIT_TRANSPORT_SSH_PRIVATE_KEY|SUPABASE_URL|NEXT_PUBLIC_SUPABASE_URL|SUPABASE_SERVICE_ROLE_KEY|SENTRY_DSN|SENTRY_USERID_PEPPER|SENTRY_TAG_PEPPER|SOLEUR_HOST_ROSTER'
 FLUSH_ENV_FILE=""
+FLUSH_ERR_FILE=""
 FLUSH_IMAGE=""
 
 # flush_count_root <generation> <host dir> <dir in the container> <seconds>: one line of JSON, {"generation","totals"} or
@@ -4708,7 +4715,7 @@ flush_count_root() {
     # Single physical line -c script required for docker-run-tuple.py closed-world tokenization.
     out="$(
       docker run --rm --name soleur-worktree-flush --log-driver journald --memory 1536m --memory-swap 1536m \
-        --cap-drop ALL --security-opt no-new-privileges --ulimit core=0 --tmpfs /tmp:rw,nosuid,nodev,size=256m -u 1001 --entrypoint /bin/sh \
+        --cpu-shares 256 --pids-limit 256 --cap-drop ALL --security-opt no-new-privileges --ulimit core=0 --tmpfs /tmp:rw,nosuid,nodev,size=256m -u 1001 --entrypoint /bin/sh \
         --mount "type=bind,src=$src,dst=$dst,readonly" \
         --mount "type=bind,src=$FLUSH_SCRATCH_ROOT/scratch,dst=/scratch" \
         --env-file "$FLUSH_ENV_FILE" \
@@ -4719,13 +4726,17 @@ flush_count_root() {
         -e "SOLEUR_FLUSH_GENERATION=$gen" \
         -e SOLEUR_FLUSH_SCRATCH=/scratch \
         -e "FLUSH_SECONDS=$secs" \
-        "$FLUSH_IMAGE" -c 'set -eu; [ -f /app/dist/server/worktree-flush.cjs ] || exit 44; find /scratch -mindepth 1 -delete; rc=0; timeout -k 10 "$FLUSH_SECONDS" node /app/dist/server/worktree-flush.cjs count || rc=$?; find /scratch -mindepth 1 -delete || true; exit "$rc"' 200>&- 2>/dev/null
+        "$FLUSH_IMAGE" -c 'set -eu; [ -f /app/dist/server/worktree-flush.cjs ] || exit 44; find /scratch -mindepth 1 -delete; rc=0; timeout -k 10 "$FLUSH_SECONDS" node /app/dist/server/worktree-flush.cjs count || rc=$?; find /scratch -mindepth 1 -delete || true; exit "$rc"' 200>&- 2>"$FLUSH_ERR_FILE"
     )" || rc=$?
     case "$rc" in
       0 | 3) ;; # the executor's own verdicts: complete, unknown
       44) reason=executor_absent ;;
       124) reason=timed_out ;;
-      125) reason=container_refused ;;
+      125)
+        # Docker's own refusal: the container never started, so the cause is nowhere else.
+        reason=container_refused
+        logger -t "$LOG_TAG" "WORKTREE_FLUSH_DOCKER_REFUSED: generation=$gen err=\"$(ENV_FILE="$FLUSH_ENV_FILE" _cred_err_tail "$(head -c 4096 "$FLUSH_ERR_FILE" 2>/dev/null || true)")\"" || true
+        ;;
       137) reason=killed ;;
       *) reason=executor_failed ;;
     esac
@@ -4737,12 +4748,12 @@ flush_count_root() {
         if length != 1 then empty else .[0] end
         | if .copy != {host: $h, generation: $g} then empty
         elif $rc == 0 and .status == "complete"
-          and (.totals | keys) == (["listed","system","clean","flushed","settled","unflushed","reflog_only_commits","ignored_trees","index_locks","tmp_packs","backup_pending","overlay_pending","bytes"] | sort)
+          and (.totals | keys) == (["listed","system","clean","flushed","settled","unflushed","reflog_only_commits","outside_worktrees","ignored_trees","index_locks","tmp_packs","backup_pending","overlay_pending","bytes"] | sort)
           and ([.totals[] | count] | all)
           and (.totals | .listed == .clean + .flushed + .settled + .unflushed)
           then {generation: $g, totals: .totals}
         elif $rc == 3 and .status == "unknown" then
-          (.reasons[0] | select(IN("root_not_mounted","root_proof_failed","root_unreadable","markers_unreadable","listing_unstable","host_unverified","store_disabled","config_missing"))) as $r
+          (.reason | select(IN("root_not_mounted","root_proof_failed","root_unreadable","markers_unreadable","listing_unstable","host_unverified","store_disabled","config_missing"))) as $r
           | {generation: $g, reason: $r}
         else empty end' 2>/dev/null)" || result=""
       if [[ -n "$result" ]]; then
@@ -4771,10 +4782,25 @@ flush_count_roots() {
   done <<<"$listing"
 }
 
-# flush_count_reduce <expected roots, one per line> <live mount sources, or "unreadable">: results on stdin, the state object out.
+# flush_count_unknown_data: how many entries of the data volume are not known. A name is logged only when it is a plain word, because a
+# workspace folder is named after an id.
+flush_count_unknown_data() {
+  local listing="" name="" n=0
+  listing="$(find "$(dirname "${WORKTREE_HOST_ROOT%/}")" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null)" || return 1
+  while IFS= read -r name; do
+    [[ -n "$name" && ! "$name" =~ $FLUSH_KNOWN_DATA_RE ]] || continue
+    n=$((n + 1))
+    [[ "$name" =~ ^[a-z]+([_-][a-z]+)*$ && ${#name} -le 40 ]] || name='<not a plain word>'
+    logger -t "$LOG_TAG" "WORKTREE_FLUSH_UNKNOWN_DATA: name=$name" || true
+  done <<<"$listing"
+  printf '%s' "$n"
+}
+
+# flush_count_reduce <expected roots, one per line> <live mount sources, or "unreadable"> <start, epoch> <unknown data entries>:
+# results on stdin, the state object out. verified_at is the START: work saved or lost after it is not in the numbers.
 # The lock files and temporary packs of a stopped generation block nobody, so only a root that a running container mounts counts.
 flush_count_reduce() {
-  jq -sc --arg h "$HOST_KEY" --arg expected "$1" --arg live "$2" --argjson now "$(date +%s)" '
+  jq -sc --arg h "$HOST_KEY" --arg expected "$1" --arg live "$2" --argjson start "$3" --argjson unknown_data "$4" --argjson now "$(date +%s)" '
     ($expected | split("\n") | map(select(length > 0) | split("\t") | {generation: .[0], src: .[1]})) as $want
     | ($live | split("\n")) as $mounted
     | . as $got
@@ -4783,18 +4809,19 @@ flush_count_reduce() {
       def live_total(f): if $live == "unreadable" or ($bad | length) > 0 then "unknown"
         else ([$got[] | select(.generation as $g | any($want[]; .generation == $g and (.src as $s | any($mounted[]; . == $s)))) | .totals | f] | add // 0) end;
       total(.unflushed) as $unflushed
-    | {host: $h, verified_at: $now, unflushed_work: $unflushed, dirty_worktrees: $unflushed,
+    | {host: $h, verified_at: $start, finished_at: $now, unflushed_work: $unflushed, dirty_worktrees: $unflushed,
        git_index_locks: live_total(.index_locks), tmp_packs: live_total(.tmp_packs),
        backup_pending: total(.backup_pending), overlay_pending: total(.overlay_pending),
        listed: total(.listed), clean: total(.clean), flushed: total(.flushed), settled: total(.settled), system: total(.system),
-       reflog_only_commits: total(.reflog_only_commits), ignored_trees: total(.ignored_trees), bytes: total(.bytes),
+       reflog_only_commits: total(.reflog_only_commits), outside_worktrees: total(.outside_worktrees),
+       unknown_data_entries: $unknown_data, ignored_trees: total(.ignored_trees), bytes: total(.bytes),
        roots: ($want | length), reasons: $bad}'
 }
 
 # The live mount sources of every running container, one per line. A container can stop between the two reads, hence the retry.
 flush_live_mounts() {
-  local ids="" out="" try
-  for try in 1 2 3; do
+  local ids="" out=""
+  for _ in 1 2 3; do
     ids="$(docker ps -q 2>/dev/null)" || continue
     [[ -n "$ids" ]] || return 0
     # shellcheck disable=SC2086 # one word per container id
@@ -4803,7 +4830,6 @@ flush_live_mounts() {
       return 0
     fi
   done
-  : "$try"
   printf 'unreadable'
 }
 
@@ -5808,7 +5834,7 @@ fi
 # FD-200 advisory flock: the lock is held by this bash process for the
 # lifetime of the script. Release is implicit -- the kernel closes FD 200
 # on process exit (any exit code, including SIGKILL). No manual `flock -u`
-# path exists; loser writes reason="lock_contention" and exits non-zero.
+# path exists; loser writes reason="lock_contention" (or "flush_count_running", when the holder is a count) and exits non-zero.
 # Long-running foreground docker children (prune/pull) close FD 200 via
 # `200>&-` (#5062) so an orphaned child — bash SIGKILLed mid-`docker pull`
 # before the TERM trap can `pkill` it — cannot hold the lock past this
@@ -5910,6 +5936,13 @@ unset _ghcr_blocked
 LOCK_FILE="${CI_DEPLOY_LOCK:-/var/lock/ci-deploy.lock}"
 exec 200>"$LOCK_FILE"
 flock -n 200 || {
+  # A count makes no component current, so its loser must not be told to wait for the holder's result (#12870).
+  if [[ "$(head -c 64 "${LOCK_FILE}.holder" 2>/dev/null || true)" == flush-count ]]; then
+    logger -t "$LOG_TAG" "REJECTED: an unflushed-work count holds the lock"
+    echo "Error: an unflushed-work count is running" >&2
+    final_write_state 1 "flush_count_running"
+    exit 1
+  fi
   logger -t "$LOG_TAG" "REJECTED: another deploy in progress"
   # #6407 Defect C — observability marker for the restart/deploy lock-contention path. A
   # loser here means another deploy/restart already holds the critical section and will bring
@@ -5922,6 +5955,8 @@ flock -n 200 || {
   final_write_state 1 "lock_contention"
   exit 1
 }
+# Beside the lock file and not in it: opening the lock file truncates it, also for a loser.
+printf '%s' "$ACTION" 2>/dev/null > "${LOCK_FILE}.holder" || logger -t "$LOG_TAG" "lock holder not recorded" || true
 
 # Initial "running" state write (issue #2199 fix 1): deferred until AFTER flock
 # acquisition and SSH_ORIGINAL_COMMAND parsing so COMPONENT/IMAGE/TAG are populated.
@@ -6242,6 +6277,9 @@ fi
 # --- Unflushed-work count handler (#12870, ADR-357) ---
 # Exits before the disk check, the registry logins and every deploy step, and never calls fan_out_to_peers.
 if [[ "$ACTION" == "flush-count" ]]; then
+  _fl_started="$(date +%s)"
+  # First, so that a run that ends early leaves this as the newest line, and not an older zero.
+  logger -t "$LOG_TAG" "WORKTREE_FLUSH_COUNT: {\"host\":\"$HOST_KEY\",\"started_at\":$_fl_started}" || true
   FLUSH_IMAGE="$(docker inspect --format '{{.Image}}' soleur-web-platform 2>/dev/null || true)"
   if [[ ! "$FLUSH_IMAGE" =~ ^sha256:[0-9a-f]{64}$ ]]; then
     logger -t "$LOG_TAG" "FAILED: flush-count — no app container to take the image from"
@@ -6265,16 +6303,18 @@ if [[ "$ACTION" == "flush-count" ]]; then
   verify_worktrees_luks_mount flush_scratch "$FLUSH_SCRATCH_ROOT/scratch" || exit 1
 
   FLUSH_ENV_FILE="$(mktemp /tmp/flush-env.XXXXXX)"
+  FLUSH_ERR_FILE="$(mktemp /tmp/flush-err.XXXXXX)"
   ENV_FILE=""
   # shellcheck disable=SC2064
-  trap 'rc=$?; rm -f "$FLUSH_ENV_FILE" ${ENV_FILE:+"$ENV_FILE"}; docker rm -f soleur-worktree-flush >/dev/null 2>&1 || true; if [ "$rc" -ne 0 ] && [ ! -f "${STATE_FILE}.final" ]; then write_state "$rc" "unhandled"; fi; rm -f "${STATE_FILE}.final"' EXIT
+  trap 'rc=$?; rm -f "$FLUSH_ENV_FILE" "$FLUSH_ERR_FILE" ${ENV_FILE:+"$ENV_FILE"}; docker rm -f soleur-worktree-flush >/dev/null 2>&1 || true; if [ "$rc" -ne 0 ] && [ ! -f "${STATE_FILE}.final" ]; then write_state "$rc" "unhandled"; fi; rm -f "${STATE_FILE}.final"' EXIT
   ENV_FILE=$(resolve_env_file)
   grep -E "^(${FLUSH_ENV_NAMES})=" "$ENV_FILE" > "$FLUSH_ENV_FILE" || true
   rm -f "$ENV_FILE"
 
   _fl_roots=""
-  if ! _fl_roots="$(flush_count_roots)"; then
-    logger -t "$LOG_TAG" "FAILED: flush-count — cannot list the worktree generations"
+  _fl_unknown_data=""
+  if ! _fl_roots="$(flush_count_roots)" || ! _fl_unknown_data="$(flush_count_unknown_data)"; then
+    logger -t "$LOG_TAG" "FAILED: flush-count — cannot list the data volume"
     final_write_state 1 "flush_count_unlistable"
     exit 1
   fi
@@ -6291,7 +6331,7 @@ if [[ "$ACTION" == "flush-count" ]]; then
     _fl_results+="$_fl_one"$'\n'
   done <<<"$_fl_roots"
 
-  FLUSH_COUNT_JSON="$(flush_count_reduce "$_fl_roots" "$_fl_live" <<<"$_fl_results")" || FLUSH_COUNT_JSON=""
+  FLUSH_COUNT_JSON="$(flush_count_reduce "$_fl_roots" "$_fl_live" "$_fl_started" "$_fl_unknown_data" <<<"$_fl_results")" || FLUSH_COUNT_JSON=""
   # The latest result outlives the single deploy-state slot here: scripts/worktree-flush-status.sh reads this line.
   logger -t "$LOG_TAG" "WORKTREE_FLUSH_COUNT: ${FLUSH_COUNT_JSON:-reduce_failed}" || true
   if ! jq -e '(.unflushed_work | type) == "number"' >/dev/null 2>&1 <<<"$FLUSH_COUNT_JSON"; then

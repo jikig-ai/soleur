@@ -15,20 +15,10 @@
 import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-import { parseFlushRef, sameFlushCopy, type FlushCopy } from "./git-data-flush-refs";
+import { parseFlushRef, sameFlushCopy, type FlushCopy, type StoreListing, type StoreRef } from "./git-data-flush-refs";
 import { GIT_DATA_ERASURE_TOMBSTONE_DIRNAME, GIT_DATA_MARKER_DIRNAME, GIT_DATA_MARKER_KINDS } from "./git-data-markers";
 import { idHashPrefix } from "./workspace-tree-erasure-ledger";
-import { snapshotWorkspace, type SnapshotOptions, type UnreadableReason, type WorkspaceSnapshot } from "./worktree-snapshot";
-
-export interface StoreRef {
-  readonly sha: string;
-  readonly name: string;
-}
-export type StoreListing =
-  | { readonly kind: "listed"; readonly refs: readonly StoreRef[] }
-  /** The store answered that it holds no repository for this workspace. */
-  | { readonly kind: "absent" }
-  | { readonly kind: "failed" };
+import { snapshotWorkspace, WorktreeUnreadableError, type SnapshotOptions, type UnreadableReason, type WorkspaceSnapshot } from "./worktree-snapshot";
 
 export type OwnerRead = { readonly gone: true } | { readonly gone: false; readonly members: number };
 
@@ -37,7 +27,7 @@ export type UnflushedReason =
   | "not_in_store"
   | "expired"
   | "store_repo_absent"
-  | "store_unreadable"
+  | Extract<StoreListing, { kind: "failed" }>["reason"]
   | "owner_unreadable"
   | "read_failed"
   | "tombstoned"
@@ -57,6 +47,7 @@ export interface TreeRow {
   readonly checkouts: number;
   readonly unsaved_checkouts: number;
   readonly reflog_only_commits: number;
+  readonly outside_worktrees: number;
   readonly ignored_entries: number;
   readonly size: SizeBand;
   readonly ms: number;
@@ -71,6 +62,8 @@ export interface CountTotals {
   readonly settled: number;
   readonly unflushed: number;
   readonly reflog_only_commits: number;
+  /** Linked worktrees recorded at a place that no root of this host holds, so nothing read them. */
+  readonly outside_worktrees: number;
   readonly ignored_trees: number;
   readonly index_locks: number;
   readonly tmp_packs: number;
@@ -87,12 +80,11 @@ export type CountUnknownReason =
   | "listing_unstable"
   | "host_unverified"
   | "store_disabled"
-  | "config_missing"
-  | "executor_failed";
+  | "config_missing";
 
 export type CountResult =
   | { readonly status: "complete"; readonly copy: FlushCopy; readonly totals: CountTotals }
-  | { readonly status: "unknown"; readonly copy: FlushCopy; readonly reasons: readonly CountUnknownReason[] };
+  | { readonly status: "unknown"; readonly copy: FlushCopy; readonly reason: CountUnknownReason };
 
 export interface CountDeps {
   readonly copy: FlushCopy;
@@ -119,18 +111,6 @@ const MAX_PASSES = 5;
 function isServiceEntry(name: string, copy: FlushCopy): boolean {
   if (name === GIT_DATA_MARKER_DIRNAME || name === "lost+found" || EXPORT_TEMP_RE.test(name)) return true;
   return name === ".cron" && copy.generation === "workspaces"; // the cron jobs' own clones
-}
-
-/** The output of `ls-remote`. A line of any other shape throws: a listing that is half understood proves nothing. */
-export function parseStoreListing(text: string): StoreRef[] {
-  return text
-    .split("\n")
-    .filter((l) => l !== "")
-    .map((line) => {
-      const m = /^([0-9a-f]{40})\t(refs\/.+)$/.exec(line);
-      if (m === null) throw new Error("git-data listing: unexpected line");
-      return { sha: m[1], name: m[2] };
-    });
 }
 
 type Proof = "flushed" | "settled" | "expired" | "none";
@@ -196,15 +176,15 @@ async function readTree(deps: CountDeps, name: string, workspaceId: string): Pro
   try {
     listing = await deps.listStore(workspaceId);
   } catch {
-    listing = { kind: "failed" };
+    listing = { kind: "failed", reason: "store_unreadable" };
   }
-  if (listing.kind === "failed") return { class: "unflushed", reason: "store_unreadable", members };
+  if (listing.kind === "failed") return { class: "unflushed", reason: listing.reason, members };
   const savedTips = listing.kind === "listed" ? listing.refs.filter((r) => SAVED_REF_RE.test(r.name)).map((r) => r.sha) : [];
   try {
     const read = await (deps.snapshot ?? snapshotWorkspace)({ treeDir: join(deps.root, name), scratchDir: deps.scratchDir, savedTips });
     return { ...judge(read, listing, deps.copy), members, read };
-  } catch {
-    return { class: "unflushed", reason: "read_failed", members };
+  } catch (err) {
+    return { class: "unflushed", reason: err instanceof WorktreeUnreadableError ? err.reason : "read_failed", members };
   }
 }
 
@@ -228,7 +208,7 @@ function countMarkers(root: string): Record<(typeof GIT_DATA_MARKER_KINDS)[numbe
 
 export async function countRoot(deps: CountDeps): Promise<CountResult> {
   const { copy, root } = deps;
-  const unknown = (reason: CountUnknownReason): CountResult => ({ status: "unknown", copy, reasons: [reason] });
+  const unknown = (reason: CountUnknownReason): CountResult => ({ status: "unknown", copy, reason });
   try {
     const unproven = deps.rootProof();
     if (unproven !== null) return unknown(unproven);
@@ -240,7 +220,7 @@ export async function countRoot(deps: CountDeps): Promise<CountResult> {
   const classes: Record<TreeClass, number> = { clean: 0, flushed: 0, settled: 0, unflushed: 0 };
   let system = 0;
   let listed = 0;
-  const sums = { reflog_only_commits: 0, ignored_trees: 0, index_locks: 0, tmp_packs: 0, bytes: 0 };
+  const sums = { reflog_only_commits: 0, outside_worktrees: 0, ignored_trees: 0, index_locks: 0, tmp_packs: 0, bytes: 0 };
 
   // The app may be running: read until a fresh listing holds nothing new.
   for (let pass = 0; ; pass++) {
@@ -273,6 +253,7 @@ export async function countRoot(deps: CountDeps): Promise<CountResult> {
       listed += 1;
       classes[v.class] += 1;
       sums.reflog_only_commits += v.read?.reflogOnlyCommits ?? 0;
+      sums.outside_worktrees += v.read?.outsideWorktrees ?? 0;
       sums.ignored_trees += (v.read?.ignoredEntries ?? 0) > 0 ? 1 : 0;
       sums.index_locks += v.read?.indexLocks ?? 0;
       sums.tmp_packs += v.read?.tmpPacks ?? 0;
@@ -285,6 +266,7 @@ export async function countRoot(deps: CountDeps): Promise<CountResult> {
         checkouts: v.read?.units.length ?? 0,
         unsaved_checkouts: v.read?.units.filter((u) => u.state !== "clean").length ?? 0,
         reflog_only_commits: v.read?.reflogOnlyCommits ?? 0,
+        outside_worktrees: v.read?.outsideWorktrees ?? 0,
         ignored_entries: v.read?.ignoredEntries ?? 0,
         size: v.read === undefined ? "none" : sizeBand(v.read.bytes),
         ms: Date.now() - started,

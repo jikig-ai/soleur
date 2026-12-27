@@ -53,6 +53,7 @@ const shaOf = (u: SnapshotUnit): string => {
   return u.sha;
 };
 const show = (sha: string, rel: string) => git(store, ["cat-file", "blob", `${sha}:${rel}`]);
+const tipOf = (rev: string) => git(ws, ["rev-parse", `${rev}^{commit}`]);
 const files = (rev: string) => git(store, ["ls-tree", "-r", "--name-only", rev]).split("\n").filter(Boolean);
 const parents = (sha: string) => git(store, ["rev-list", "--parents", "-n", "1", sha]).split(" ").slice(1);
 /** Object times are left out: git refreshes the time of an object it would have written again. Production mounts read-only. */
@@ -76,8 +77,11 @@ beforeEach(() => {
   save();
 });
 afterEach(() => {
-  expect(fs.readdirSync(scratch)).toEqual([]);
-  fs.rmSync(root, { recursive: true, force: true });
+  try {
+    expect(fs.readdirSync(scratch)).toEqual([]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 describe("a clean tree", () => {
@@ -242,8 +246,6 @@ describe("the tree's own settings hide nothing and run nothing", () => {
 });
 
 describe("unsaved commits", () => {
-  const tipOf = (rev: string) => git(ws, ["rev-parse", `${rev}^{commit}`]);
-
   test("a branch, a tag target, a detached HEAD and every stash entry are parents, sorted and without duplicates", async () => {
     git(ws, ["checkout", "-q", "-b", "side"]);
     const side = commit(ws, "s.txt", "s\n");
@@ -281,9 +283,11 @@ describe("unsaved commits", () => {
     commit(ws, "a.txt", "ours\n");
     save();
     git(store, ["update-ref", "-d", "refs/soleur/worktrees/u/heads/other"]);
+    const other = tipOf("other");
     gitFails(ws, ["merge", "-q", "other"]);
+    git(ws, ["update-ref", "-d", "refs/heads/other"]); // only MERGE_HEAD names it now
     const sha = shaOf(only(await publish(), "main"));
-    expect(parents(sha)[2]).toBe(tipOf("other"));
+    expect(parents(sha)[2]).toBe(other);
     expect(show(sha, "a.txt")).toContain("<<<<<<<");
     expect(show(`${sha}^2`, ".soleur-unmerged/2/a.txt")).toBe("ours");
     expect(show(`${sha}^2`, ".soleur-unmerged/3/a.txt")).toBe("theirs");
@@ -298,6 +302,7 @@ describe("unsaved commits", () => {
     write("z.txt", "loose edit\n");
     gitFails(ws, ["rebase", "-q", "--autostash", "other"]);
     const autostash = fs.readFileSync(at(".git/rebase-merge/autostash"), "utf8").trim();
+    git(ws, ["update-ref", "-d", "refs/heads/main"]); // only orig-head names it now
     const got = parents(shaOf(only(await publish(), "main")));
     expect(got).toContain(orig);
     expect(got).toContain(autostash);
@@ -382,6 +387,180 @@ describe("linked worktrees and nested repositories", () => {
   });
 });
 
+/** A path below the workspace whose name is given as bytes. */
+const rawAt = (...parts: (string | Buffer)[]) => Buffer.concat([Buffer.from(ws), ...parts.flatMap((x) => [Buffer.from("/"), Buffer.from(x as string)])]);
+const LATIN1_NAME = Buffer.from("caf\xe9", "latin1");
+const dropReflogs = () => fs.rmSync(at(".git/logs"), { recursive: true, force: true });
+
+describe("work in a place git itself stays silent about", () => {
+  const addSubmodule = () => {
+    git(ws, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", `file://${path.join(root, "origin")}`, "libs/sub"]);
+    git(ws, ["commit", "-q", "-m", "sub"]);
+    save();
+  };
+
+  test.each([["no .git at all", () => {}], ["an empty .git folder", () => fs.mkdirSync(at("libs/sub/.git"))], ["an empty .git file", () => write("libs/sub/.git", "")]])(
+    "a file in a submodule folder that was never checked out: %s",
+    async (_label, prepare) => {
+      addSubmodule();
+      fs.rmSync(at("libs/sub"), { recursive: true });
+      fs.rmSync(at(".git/modules"), { recursive: true });
+      fs.mkdirSync(at("libs/sub"));
+      expect(only(await snap(), "main").state).toBe("clean"); // every clone without --recurse-submodules looks like this
+      prepare();
+      write("libs/sub/work.txt", "work\n");
+      expect(files(shaOf(only(await publish(), "main")))).toContain("libs/sub/work.txt");
+    },
+  );
+
+  test("a submodule commit of a linked worktree whose folder is gone", async () => {
+    addSubmodule();
+    write(".git/info/exclude", ".worktrees/\n");
+    git(ws, ["worktree", "add", "-q", "--detach", at(".worktrees/feat")]);
+    git(at(".worktrees/feat"), ["-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init"]);
+    fs.rmSync(at("libs/sub"), { recursive: true });
+    fs.rmSync(at(".git/modules"), { recursive: true });
+    fs.mkdirSync(at("libs/sub"));
+    commit(at(".worktrees/feat/libs/sub"), "inside.txt", "inside\n");
+    expect(files(shaOf(only(await publish(), "nested")))).toContain("inside.txt");
+    fs.rmSync(at(".worktrees"), { recursive: true });
+    expect(files(shaOf(only(await publish(), "nested")))).toContain("inside.txt");
+  });
+
+  test.each([["empty", () => write(".worktrees/feat/.git", "")], ["gone", () => fs.rmSync(at(".worktrees/feat/.git"))]])(
+    "a linked worktree whose .git file is %s is still read",
+    async (_label, damage) => {
+      write(".git/info/exclude", ".worktrees/\n");
+      git(ws, ["worktree", "add", "-q", "--detach", at(".worktrees/feat")]);
+      write(".worktrees/feat/a.txt", "edited\n");
+      damage();
+      expect(show(shaOf(only(await publish(), "linked")), "a.txt")).toBe("edited");
+    },
+  );
+
+  test("a nested repository in a folder whose name is not UTF-8", async () => {
+    const lib = path.join(root, "lib");
+    git(root, ["init", "-q", "-b", "main", lib]);
+    commit(lib, "lib.txt", "lib\n");
+    fs.renameSync(lib, rawAt(LATIN1_NAME));
+    expect((await snap()).units).toContainEqual({ kind: "nested", state: "unreadable", reason: "path_not_utf8" });
+  });
+
+  test.each([["loose", false], ["packed", true]])("a branch whose name is not UTF-8: %s", async (_label, packed) => {
+    const sha = git(ws, ["commit-tree", "-p", "HEAD", "-m", "x", "HEAD^{tree}"]);
+    fs.mkdirSync(rawAt(".git", "refs", "heads", LATIN1_NAME));
+    fs.writeFileSync(rawAt(".git", "refs", "heads", LATIN1_NAME, "feat"), `${sha}\n`);
+    if (packed) git(ws, ["pack-refs", "--all"]);
+    expect(only(await snap(), "main")).toMatchObject({ state: "unreadable", reason: "path_not_utf8" });
+  });
+
+  test("an unsaved branch that git has packed", async () => {
+    git(ws, ["checkout", "-q", "-b", "side"]);
+    const side = commit(ws, "s.txt", "s\n");
+    git(ws, ["checkout", "-q", "main"]);
+    git(ws, ["pack-refs", "--all"]);
+    expect(fs.existsSync(at(".git/refs/heads/side"))).toBe(false);
+    expect(parents(shaOf(only(await publish(), "main")))).toContain(side);
+  });
+
+  test("a stash whose log is gone, and a ref that only one linked worktree has", async () => {
+    write("a.txt", "stashed\n");
+    git(ws, ["stash", "push", "-q"]);
+    const stash = git(ws, ["rev-parse", "refs/stash"]);
+    fs.rmSync(at(".git/logs/refs/stash"));
+    expect(parents(shaOf(only(await publish(), "main")))).toContain(stash);
+    git(ws, ["update-ref", "-d", "refs/stash"]);
+    write(".git/info/exclude", ".worktrees/\n");
+    git(ws, ["worktree", "add", "-q", "--detach", at(".worktrees/feat")]);
+    const own = git(ws, ["commit-tree", "-p", "HEAD", "-m", "x", "HEAD^{tree}"]);
+    git(at(".worktrees/feat"), ["update-ref", "refs/worktree/mine", own]);
+    expect(parents(shaOf(only(await publish(), "linked")))).toContain(own);
+  });
+
+  test("a cherry-pick in progress keeps the commit it takes", async () => {
+    const picked = git(ws, ["commit-tree", "-p", "HEAD", "-m", "x", "HEAD^{tree}"]);
+    fs.writeFileSync(at(".git/CHERRY_PICK_HEAD"), `${picked}\n`);
+    expect(parents(shaOf(only(await publish(), "main")))).toContain(picked);
+  });
+
+  test("a stopped git am keeps its patches", async () => {
+    git(ws, ["checkout", "-q", "-b", "other"]);
+    commit(ws, "a.txt", "theirs\n");
+    git(ws, ["format-patch", "-q", "-1", "-o", path.join(root, "patches")]);
+    git(ws, ["checkout", "-q", "main"]);
+    commit(ws, "a.txt", "ours\n");
+    git(ws, ["branch", "-q", "-D", "other"]);
+    save();
+    const [patch] = fs.readdirSync(path.join(root, "patches"));
+    gitFails(ws, ["am", "-q", path.join(root, "patches", patch)]);
+    const sha = shaOf(only(await snap(), "main"));
+    expect(shaOf(only(await publish(), "main"))).toBe(sha);
+    expect(show(`${sha}^2`, ".soleur-operation/rebase-apply/0001")).toContain("+theirs");
+    fs.symlinkSync("/etc/hostname", at(".git/rebase-apply/link"));
+    expect(only(await snap(), "main")).toMatchObject({ state: "unreadable", reason: "operation_unreadable" });
+  });
+
+  test("the text of an annotated tag on a saved commit", async () => {
+    git(ws, ["tag", "-a", "v1", "-m", "release notes"]);
+    git(ws, ["tag", "-a", "v1-outer", "-m", "outer", "v1"]);
+    const sha = shaOf(only(await publish(), "main"));
+    const lines = git(store, ["show", "-s", "--format=%B", sha]).split("\n").filter((l) => l.startsWith("Tag: ")).map((l) => l.split(" "));
+    expect(lines.map((l) => l[2])).toEqual(["refs/tags/v1", "refs/tags/v1-outer", "refs/tags/v1-outer"]);
+    const raw = Buffer.from(lines[0][3], "base64");
+    expect(raw.toString("utf8")).toContain("release notes");
+    expect(execFileSync("git", ["-C", store, "hash-object", "-t", "tag", "--stdin"], { input: raw, encoding: "utf8", env: gitFixtureEnv(root) }).trim()).toBe(lines[0][1]);
+    expect(parents(sha)).toContain(tipOf("v1"));
+    save();
+    expect(only(await snap(), "main").state).toBe("clean");
+    fs.writeFileSync(path.join(root, "big"), "x".repeat(1100 * 1024));
+    git(ws, ["tag", "-a", "big", "-F", path.join(root, "big")]);
+    expect(only(await snap(), "main")).toMatchObject({ state: "unreadable", reason: "tag_too_large" });
+  });
+
+  test("an unsaved commit that HEAD reaches through a remote's ref", async () => {
+    const own = git(ws, ["commit-tree", "-p", "HEAD", "-m", "x", "HEAD^{tree}"]);
+    git(ws, ["update-ref", "refs/remotes/origin/x", own]);
+    expect(only(await snap(), "main").state).toBe("clean");
+    git(ws, ["symbolic-ref", "HEAD", "refs/remotes/origin/x"]);
+    expect(parents(shaOf(only(await publish(), "main")))).toContain(own);
+  });
+
+  test("a linked worktree outside the copy is reported, one that was deleted is not", async () => {
+    git(ws, ["worktree", "add", "-q", "--detach", path.join(root, "outside")]);
+    fs.writeFileSync(path.join(root, "outside", "a.txt"), "edited\n");
+    const s = await snap();
+    expect([only(s, "linked").state, s.outsideWorktrees]).toEqual(["clean", 1]);
+    git(ws, ["worktree", "remove", "--force", path.join(root, "outside")]);
+    git(ws, ["worktree", "add", "-q", "--detach", at(".worktrees/feat")]);
+    fs.rmSync(at(".worktrees"), { recursive: true });
+    expect((await snap()).outsideWorktrees).toBe(0);
+  });
+
+  test("a commit only a linked worktree's reflog holds is counted apart", async () => {
+    write(".git/info/exclude", ".worktrees/\n");
+    git(ws, ["worktree", "add", "-q", "--detach", at(".worktrees/feat")]);
+    commit(at(".worktrees/feat"), "gone.txt", "gone\n");
+    git(at(".worktrees/feat"), ["reset", "-q", "--hard", "HEAD~1"]);
+    expect((await snap()).reflogOnlyCommits).toBe(1);
+  });
+
+  test.each<[string, () => void]>([
+    ["a folder git takes for its own", () => write("x/.GIT/notes", "notes\n")],
+    ["a .gitmodules that is a link", () => fs.symlinkSync("a.txt", at(".gitmodules"))],
+  ])("a file git refuses to add: %s", async (_label, prepare) => {
+    prepare();
+    dropReflogs();
+    expect(only(await snap(), "main")).toMatchObject({ state: "unreadable", reason: "files_unreadable" });
+  });
+
+  test("an ignored folder that holds an empty .git folder is reported as ignored", async () => {
+    write(".git/info/exclude", "data/\n");
+    write("data/x", "x\n");
+    fs.mkdirSync(at("data/.git"));
+    expect((await snap()).ignoredEntries).toBe(1);
+  });
+});
+
 describe("what cannot be read is never clean", () => {
   test.each<[string, () => void, string]>([
     ["a damaged index", () => fs.writeFileSync(at(".git/index"), "DIRC damaged"), "index_unreadable"],
@@ -393,6 +572,36 @@ describe("what cannot be read is never clean", () => {
   ])("%s", async (_label, damage, reason) => {
     damage();
     expect(only(await snap(), "main")).toMatchObject({ state: "unreadable", reason });
+  });
+
+  // Root opens every folder, so there the row would pass or fail for the wrong reason.
+  test.skipIf(process.getuid?.() === 0)("a folder that cannot be opened", async () => {
+    write("closed/f", "f\n");
+    fs.chmodSync(at("closed"), 0o000);
+    try {
+      await expect(snap()).rejects.toMatchObject({ reason: "files_unreadable" });
+    } finally {
+      fs.chmodSync(at("closed"), 0o755);
+    }
+  });
+
+  // git would open the pipe and wait for a writer until its time limit.
+  test.each([".gitignore", ".gitattributes", ".git/HEAD.lock"])("a pipe named %s is refused at once", async (name) => {
+    execFileSync("mkfifo", [at(name)]);
+    await expect(snap()).rejects.toMatchObject({ reason: "special_file" });
+  });
+
+  test.each(["info", "worktrees", "logs"])("a link in place of .git/%s is not followed", async (name) => {
+    fs.rmSync(at(".git", name), { recursive: true, force: true });
+    fs.mkdirSync(path.join(root, "other"));
+    fs.symlinkSync(path.join(root, "other"), at(".git", name));
+    expect(only(await snap(), "main")).toMatchObject({ state: "unreadable", reason: "git_dir_not_plain" });
+  });
+
+  test("a nested .git that is a link costs only that repository", async () => {
+    fs.mkdirSync(at("vendor"));
+    fs.symlinkSync(path.join(root, "origin", ".git"), at("vendor/.git"));
+    expect(only(await snap(), "nested")).toMatchObject({ state: "unreadable", reason: "gitfile_unresolved" });
   });
 
   test("a .git that is a link", async () => {

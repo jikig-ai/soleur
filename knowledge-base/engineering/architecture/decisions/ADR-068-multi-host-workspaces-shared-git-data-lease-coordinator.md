@@ -1781,7 +1781,7 @@ because the custom server and the Next.js bundle each load their own copy of the
 
 ## Addendum — 2026-12-27 (#12870): unsaved work can be counted; its snapshots will be a second kind of ref
 
-ADR-357 decides how work that no save has pushed is counted, and later saved. The count is live. It lists the store from each web host
+ADR-357 decides how work that no save has pushed is counted, and later saved. The count is live for web-1 only. It lists the store
 over the replication transport and reads worktrees; it takes no lease and writes no ref.
 
 Two statements above stay true today and will change with later pull requests of #12870:

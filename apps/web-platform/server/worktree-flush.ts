@@ -70,7 +70,7 @@ function configFault(host: string): CountUnknownReason | null {
 async function count(): Promise<CountResult> {
   const copy: FlushCopy = { host: process.env.SOLEUR_FLUSH_HOST ?? "", generation: process.env.SOLEUR_FLUSH_GENERATION ?? "" };
   const scratchDir = process.env.SOLEUR_FLUSH_SCRATCH ?? "";
-  const unknown = (reason: CountUnknownReason): CountResult => ({ status: "unknown", copy, reasons: [reason] });
+  const unknown = (reason: CountUnknownReason): CountResult => ({ status: "unknown", copy, reason });
   if (!isFlushGeneration(copy.generation) || !scratchDir.startsWith("/")) return unknown("config_missing");
   let fault: CountUnknownReason | null;
   try {
@@ -131,7 +131,7 @@ async function main(verb: string | undefined): Promise<number> {
       feature: FEATURE,
       op: "worktree-flush-count-unknown",
       message: "worktree flush count: a root could not be counted",
-      extra: { ...result.copy, reasons: result.reasons.join(",") },
+      extra: { ...result.copy, reason: result.reason },
     });
   }
   await Sentry.close(SENTRY_CLOSE_MS);

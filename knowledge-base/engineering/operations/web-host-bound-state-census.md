@@ -36,9 +36,10 @@ its heartbeat reds CI.
 The users' worktrees are host-bound data, not configuration. Since #13365 they sit on the encrypted `/mnt/data` volume, one
 directory per deploy generation under `/mnt/data/worktrees/<generation>`; the running generation is mounted at
 `/var/lib/soleur/worktrees`. Trees from before the git-data flip are under `/mnt/data/workspaces`. A deploy starts an empty generation
-and deletes the older ones, except those that hold a `backup-pending` marker, so unsaved work can still be lost at a redeploy (#14806).
-`/mnt/data/worktree-flush` is scratch space of the unflushed count (#12870): it is emptied before and after each root and holds nothing
-a replacement would lose.
+and deletes the older ones. It keeps the workspaces that hold a `backup-pending` marker, and a whole generation that it could not read or
+delete. So unsaved work can still be lost at a redeploy (#14806).
+`/mnt/data/worktree-flush` is scratch space of the unflushed count (#12870): it is emptied before and after each root, except when a run
+is killed, and holds nothing a replacement would lose.
 
 How much unsaved work a host holds: `bash scripts/worktree-flush-status.sh` reads the last count (ADR-357). web-1's `/mnt/data` volume
 is attached to web-1 only, so its retirement must account for that volume too. Both are outside this census, which covers only what a

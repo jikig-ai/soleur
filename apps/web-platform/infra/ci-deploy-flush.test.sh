@@ -50,7 +50,7 @@ BUNDLE_LINE='WORKTREE_FLUSH_RESULT'
 
 # fl_totals <jq edits>: a clean root's totals, with edits applied.
 fl_totals() {
-  jq -nc "{listed:0,system:1,clean:0,flushed:0,settled:0,unflushed:0,reflog_only_commits:0,ignored_trees:0,index_locks:0,tmp_packs:0,backup_pending:0,overlay_pending:0,bytes:0} | $1"
+  jq -nc "{listed:0,system:1,clean:0,flushed:0,settled:0,unflushed:0,reflog_only_commits:0,outside_worktrees:0,ignored_trees:0,index_locks:0,tmp_packs:0,backup_pending:0,overlay_pending:0,bytes:0} | $1"
 }
 # fl_complete <generation> <jq edits>: the executor's stdout, its log lines included.
 fl_complete() {
@@ -81,8 +81,16 @@ fl_run() {
     export CI_DEPLOY_LOCK="$D/lock" CI_DEPLOY_STATE="$D/state" MOCK_LOGGER_CAPTURE_FILE="$D/log" MOCK_GAK_PRD_BODY="$D/prd.env"
     export CRON_DEPLOY_LEASE_FILE="$D/lease" CRON_DRAIN_STATE_FILE="$D/drain.json" PLUGIN_MOUNT_DIR="$D/plugin"
     export FL_D="$D" FL_IMAGE="$IMAGE_ID" DOPPLER_TOKEN=dp.st.prd.mock-token SOLEUR_PROXY_BIND_OVERRIDE=10.0.1.12 MOCK_METADATA_HOSTNAME=soleur-web-3
-    printf '%s\n' GIT_DATA_STORE_ENABLED=true SUPABASE_SERVICE_ROLE_KEY=synthetic-role STRIPE_SECRET_KEY=synthetic-stripe LOG_LEVEL=error > "$D/prd.env"
+    printf '%s\n' GIT_DATA_STORE_ENABLED=true SUPABASE_SERVICE_ROLE_KEY=synthetic-role-value STRIPE_SECRET_KEY=synthetic-stripe LOG_LEVEL=error > "$D/prd.env"
     create_base_mocks "$M"
+    # One mount source per path, so that each of the four checks can fail alone.
+    mv "$M/findmnt" "$M/findmnt.base"
+    cat > "$M/findmnt" << 'STUB'
+#!/bin/bash
+[[ -z "${FL_UNMOUNTED:-}" || "$*" != *"--target $FL_UNMOUNTED" ]] || { echo /dev/sda1; exit 0; }
+exec "$0.base" "$@"
+STUB
+    chmod +x "$M/findmnt"
     cat > "$M/docker" << 'STUB'
 #!/bin/bash
 printf '%s\n' "$*" >> "$FL_D/docker.log"
@@ -92,7 +100,7 @@ case "$1" in
     [[ -z "${FL_MOUNTS_FAIL:-}" ]] || exit 1
     cat "$FL_D/live"
     ;;
-  ps) echo c0ffee ;;
+  ps) [[ -z "${FL_PS_FAIL:-}" ]] || exit 1; echo c0ffee ;;
   run)
     gen="" src="" env="" prev="" script="" scratch=""
     for a in "$@"; do
@@ -107,7 +115,10 @@ case "$1" in
     done
     printf '%s %s\n' "$gen" "$src" >> "$FL_D/runs"
     cp "$env" "$FL_D/seen.env"
-    [[ -d "$src" ]] || exit 125
+    if [[ ! -d "$src" ]]; then
+      echo "docker: Error response from daemon: invalid mount config: bind source path does not exist, key synthetic-role-value" >&2
+      exit 125
+    fi
     if [[ -n "${FL_REAL_SCRIPT:-}" ]]; then
       script="${script//\/app/$FL_D/app}"
       FLUSH_SECONDS=30 sh -c "${script//\/scratch/$scratch}"
@@ -153,12 +164,18 @@ fl_check "every root clean: zero, and all three roots were read" fl_counted '.un
 fl_check "each root is mounted from its own directory" \
   bash -c 'diff <(sort "$1/runs") <(printf "%s\n" "$2 $1/mnt/worktrees/$2/worktrees" "$3 $1/mnt/worktrees/$3/worktrees" "workspaces $1/mnt/workspaces" | sort)' _ "$D" "$OLD" "$CUR"
 fl_check "the executor gets the named variables only" \
-  bash -c 'diff <(sort "$1/seen.env") <(printf "%s\n" GIT_DATA_STORE_ENABLED=true SUPABASE_SERVICE_ROLE_KEY=synthetic-role)' _ "$D"
+  bash -c 'diff <(sort "$1/seen.env") <(printf "%s\n" GIT_DATA_STORE_ENABLED=true SUPABASE_SERVICE_ROLE_KEY=synthetic-role-value)' _ "$D"
 fl_check "the image is the one the app runs, read-only, without capabilities" \
   bash -c 'l="$(grep "^run " "$1/docker.log" | head -1)"; [[ "$l" == *" $2 -c "* && "$l" == *",readonly "* && "$l" == *"--cap-drop ALL"* && "$l" == *"-u 1001"* ]]' _ "$D" "$IMAGE_ID"
 fl_check "no peer is told, no image is pulled, nothing is deployed" \
   bash -c '[[ "$1" != *FANOUT* ]] && ! grep -qE "^(pull|stop|exec|login) " "$2/docker.log"' _ "$LOG" "$D"
 fl_check "no env file is left behind" bash -c '! grep -oE "/tmp/(flush|doppler)-env\.[A-Za-z0-9]+" "$1/docker.log" | sort -u | xargs -r ls 2>/dev/null | grep -q .' _ "$D"
+fl_check "it yields the CPU to the app and cannot fork without limit" grep -qE '^run .* --cpu-shares 256 --pids-limit 256 ' "$D/docker.log"
+fl_check "both times are in the result, the start first" fl_is '.verified_at <= .finished_at and .finished_at - .verified_at < 600 and .verified_at > 1.7e9'
+fl_check "nothing outside the known roots" fl_is '.unknown_data_entries == 0 and .outside_worktrees == 0'
+fl_check "a line that the count started comes before its result" \
+  bash -c 'grep -o "WORKTREE_FLUSH_COUNT: .*" <<<"$1" | head -1 | grep -qE "^WORKTREE_FLUSH_COUNT: .\"host\":\"web-3\",\"started_at\":[0-9]+.$"' _ "$LOG"
+fl_check "the lock's holder is on record" grep -qx flush-count "$D/lock.holder"
 fl_check "the result is in the journal for the status script" bash -c '[[ "$1" == *"WORKTREE_FLUSH_COUNT: {"*"\"unflushed_work\":0"* ]]' _ "$LOG"
 
 fl_new older-dirty
@@ -174,9 +191,21 @@ fl_complete "$CUR" '.index_locks=1|.tmp_packs=2|.overlay_pending=1' > "$D/result
 fl_run
 fl_check "locks and temporary packs count only where a running container mounts the root; markers count everywhere" \
   fl_counted '.git_index_locks == 1 and .tmp_packs == 2 and .backup_pending == 2 and .overlay_pending == 1'
+fl_run FL_PS_FAIL=1
+fl_check "a failed container list is no empty list" fl_counted '.git_index_locks == "unknown" and .tmp_packs == "unknown"'
 fl_run FL_MOUNTS_FAIL=1
 fl_check "unreadable mounts make those two unknown, not zero, and leave the total" \
   fl_counted '.git_index_locks == "unknown" and .tmp_packs == "unknown" and .unflushed_work == 0'
+
+fl_new elsewhere
+fl_complete "$CUR" '.outside_worktrees=2' > "$D/results/$CUR"
+mkdir -p "$D/mnt/redis" "$D/mnt/lost+found" "$D/mnt/old-workspaces" "$D/mnt/00000000-0000-4000-8000-000000000001"
+: > "$D/mnt/ci-deploy-sandbox-canary.json.Ab12cD"
+fl_run
+fl_check "linked worktrees elsewhere, and unknown entries on the data volume, are counted beside the total" \
+  fl_counted '.unflushed_work == 0 and .outside_worktrees == 2 and .unknown_data_entries == 2'
+fl_check "an unknown entry is named only when its name is a plain word" \
+  bash -c '[[ "$1" == *"UNKNOWN_DATA: name=old-workspaces"* && "$1" == *"UNKNOWN_DATA: name=<not a plain word>"* && "$1" != *00000000-0000* ]]' _ "$LOG"
 
 # --- no number without every root ----------------------------------------------------------------------------
 fl_bad_result() { # <name> <reason> <exit code> <stdout for the older generation>
@@ -199,15 +228,17 @@ fl_bad_result "another host's result" result_invalid 0 "${GOOD//web-3/web-2}"
 fl_bad_result "classes that do not add up" result_invalid 0 "$(fl_complete "$OLD" '.listed=2|.clean=1')"
 fl_bad_result "a number as text" result_invalid 0 "$(fl_complete "$OLD" '.unflushed="0"')"
 fl_bad_result "a missing field" result_invalid 0 "$(fl_complete "$OLD" 'del(.unflushed)')"
-fl_bad_result "the executor's own unknown" root_not_mounted 3 "$BUNDLE_LINE $(jq -nc --arg g "$OLD" '{status:"unknown",copy:{host:"web-3",generation:$g},reasons:["root_not_mounted"]}')"
-fl_bad_result "an unknown that exits 0" result_invalid 0 "$BUNDLE_LINE $(jq -nc --arg g "$OLD" '{status:"unknown",copy:{host:"web-3",generation:$g},reasons:["root_not_mounted"]}')"
-fl_bad_result "a reason outside the closed set" result_invalid 3 "$BUNDLE_LINE $(jq -nc --arg g "$OLD" '{status:"unknown",copy:{host:"web-3",generation:$g},reasons:["\",\"x\":\"y"]}')"
+fl_bad_result "the executor's own unknown" root_not_mounted 3 "$BUNDLE_LINE $(jq -nc --arg g "$OLD" '{status:"unknown",copy:{host:"web-3",generation:$g},reason:"root_not_mounted"}')"
+fl_bad_result "an unknown that exits 0" result_invalid 0 "$BUNDLE_LINE $(jq -nc --arg g "$OLD" '{status:"unknown",copy:{host:"web-3",generation:$g},reason:"root_not_mounted"}')"
+fl_bad_result "a reason outside the closed set" result_invalid 3 "$BUNDLE_LINE $(jq -nc --arg g "$OLD" '{status:"unknown",copy:{host:"web-3",generation:$g},reason:"\",\"x\":\"y"}')"
 
 fl_new gone
 rmdir "$D/mnt/worktrees/$OLD/worktrees"
 fl_run
 fl_check "a generation without its worktrees directory -> unknown, and the directory is not created" \
   bash -c '[[ "$1" == *container_refused* && ! -e "$2" ]]' _ "$COUNT" "$D/mnt/worktrees/$OLD/worktrees"
+fl_check "Docker's own refusal is logged, without the secret it quotes" \
+  bash -c '[[ "$1" == *"WORKTREE_FLUSH_DOCKER_REFUSED: generation=$2 err="*"does not exist"*"<redacted:SUPABASE_SERVICE_ROLE_KEY>"* && "$1" != *synthetic-role-value* ]]' _ "$LOG" "$OLD"
 
 fl_new stray
 mkdir "$D/mnt/worktrees/backup of prod"
@@ -241,6 +272,26 @@ fl_new unmounted
 fl_run MOCK_FINDMNT_SOURCE=/dev/sda1
 fl_check "an unmounted volume gives no count, and no scratch directory on the root disk" \
   bash -c '[[ "$1" == worktrees_luks_not_mounted && ! -e "$2" ]]' _ "$REASON" "$D/mnt/worktree-flush"
+for t in worktrees workspaces worktree-flush/scratch .; do
+  fl_new "unmounted-${t//[^a-z]/}x"
+  target="$D/mnt/$t"; [[ "$t" != . ]] || target="$D/mnt"
+  fl_run FL_UNMOUNTED="$target"
+  fl_check "an unmounted $t alone gives no count" fl_refused worktrees_luks_not_mounted
+done
+fl_check "a count that ends early still leaves its start as the newest line" \
+  bash -c '[[ "$(grep -o "WORKTREE_FLUSH_COUNT: .*" <<<"$1" | tail -1)" == *started_at* ]]' _ "$LOG"
+fl_new contended
+fl_run MOCK_FLOCK_CONTENDED=1
+fl_check "a held deploy lock refuses the count" fl_refused lock_contention
+fl_check "a refused count leaves no line that it started" bash -c '[[ "$1" != *WORKTREE_FLUSH_COUNT* ]]' _ "$LOG"
+printf 'flush-count' > "$D/lock.holder"
+rm -f "$D/log"
+FL_COMMAND="restart inngest _ _" fl_run MOCK_FLOCK_CONTENDED=1
+fl_check "a restart that a count refuses is told so" fl_refused flush_count_running
+fl_check "and is not told that the holder brings it current" bash -c '[[ "$1" != *deferred_to_in_flight* ]]' _ "$LOG"
+printf 'deploy' > "$D/lock.holder"
+FL_COMMAND="restart inngest _ _" fl_run MOCK_FLOCK_CONTENDED=1
+fl_check "a restart that a deploy refuses reads as before" fl_refused lock_contention
 fl_new unlistable
 mkdir -p "$D/bin"
 printf '#!/bin/sh\nexit 1\n' > "$D/bin/find"
@@ -303,17 +354,29 @@ fl_new m-foreign
 fl_complete "$CUR" '.' > "$D/results/$OLD"
 # shellcheck disable=SC2016
 fl_mutant "another generation's result is accepted" 'if .copy != {host: $h, generation: $g} then empty' 'if false then empty' m_foreign_refused
+# fl_find_fails <dir>: only the listing of that directory fails.
+fl_find_fails() {
+  mkdir -p "$D/bin"
+  printf '#!/bin/sh\n[ "$1" != "%s" ] || exit 1\nexec %s "$@"\n' "$1" "$(command -v find)" > "$D/bin/find"
+  chmod +x "$D/bin/find"
+}
 fl_new m-unlistable
-mkdir -p "$D/bin"
-printf '#!/bin/sh\nexit 1\n' > "$D/bin/find"
-chmod +x "$D/bin/find"
+fl_find_fails "$D/mnt/worktrees"
+fl_run
+fl_check "baseline: generations that cannot be listed" m_unlistable
 # shellcheck disable=SC2016
 fl_mutant "a failed listing is read as no generations" "-printf '%y %f\\n' 2>/dev/null)\" || return 1" "-printf '%y %f\\n' 2>/dev/null)\" || true" m_unlistable
+fl_new m-undata
+fl_find_fails "$D/mnt"
+fl_run
+fl_check "baseline: a data volume that cannot be listed" m_unlistable
+# shellcheck disable=SC2016
+fl_mutant "a failed listing of the data volume is read as nothing unknown" "-printf '%f\\n' 2>/dev/null)\" || return 1" "-printf '%f\\n' 2>/dev/null)\" || true" m_unlistable
 
 echo
 echo "ci-deploy-flush.test.sh: $PASS passed, $FAIL failed ($CASES cases)"
 
-MIN_CASES=43
+MIN_CASES=65
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] assertion floor: ran %s cases, expected at least %s\n' "$CASES" "$MIN_CASES" >&2
   exit 1

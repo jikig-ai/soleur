@@ -233,6 +233,8 @@ EXEMPT_RUN_NAMED_SPECS = {
             "--log-driver": {"journald"},
             "--memory": {"1536m"},
             "--memory-swap": {"1536m"},
+            "--cpu-shares": {"256"},
+            "--pids-limit": {"256"},
             "--cap-drop": {"ALL"},
             "--security-opt": {"no-new-privileges"},
             "--ulimit": {ULIMIT_CORE},

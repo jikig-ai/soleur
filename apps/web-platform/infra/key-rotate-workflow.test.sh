@@ -1701,6 +1701,9 @@ eq "C9.7 a peer mid-deploy makes the settle gate wait (per-poll slot rows logged
 fresh; set_state vbusy_10.0.1.11 2; set_state vbusyframe_10.0.1.11 '{"component":"vector","reason":"lock_contention","start_ts":1,"exit_code":1}'; run_script "redeploy vector" "${VEC_ENV[@]}"
 eq "C9.7b a transient vector/lock_contention slot is NON-terminal for the gate (exit_code 1 but the reason proves the lock is still held): the gate waits it out" \
   "$RC|$(grep -c '10.0.1.11 vector/lock_contention' <<<"$OUT")|$(nlog "$D/webhook.log" 'restart-vector')" '0|1|1'
+fresh; set_state vbusy_10.0.1.11 2; set_state vbusyframe_10.0.1.11 '{"component":"vector","reason":"flush_count_running","start_ts":1,"exit_code":1}'; run_script "redeploy vector" "${VEC_ENV[@]}"
+eq "C9.7b2 a slot refused by an unflushed-work count proves a held lock too: the gate waits it out" \
+  "$RC|$(grep -c '10.0.1.11 vector/flush_count_running' <<<"$OUT")|$(nlog "$D/webhook.log" 'restart-vector')" '0|1|1'
 fresh; set_state vbusy_10.0.1.11 60; run_script "redeploy vector" "${VEC_ENV[@]}"
 eq "C9.7c a peer that never settles: the gate times out at 90 s, dumps the per-host table and dispatches nothing" \
   "$RC|$(nlog "$D/webhook.log" .)|$(grep -c 'Per-host table' <<<"$OUT")" '1|0|1'

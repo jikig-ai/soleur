@@ -1,25 +1,36 @@
 #!/usr/bin/env bash
 # flush-count-render.sh — the one reader of the `flush_count` object that ci-deploy.sh writes (#12870, ADR-357).
-# SOURCE it; it defines one function. Callers: .github/actions/dispatch-web-redeploy/track.sh (the object arrives in a
-# deploy-status frame) and scripts/worktree-flush-status.sh (it arrives in a journal line). Both are bytes from another machine, so
-# only integers, the word `unknown` and closed-shape reason words leave this function.
+# SOURCE it. Callers: .github/actions/dispatch-web-redeploy/track.sh (the object arrives in a deploy-status frame) and
+# scripts/worktree-flush-status.sh (it arrives in a journal line). Both are bytes from another machine, so only integers, times, the
+# word `unknown` and closed-shape reason words leave these functions.
 #
 # flush_count_render <host key>    the object on stdin
-#   rc 0  a finished count of that host; prints `unflushed=<n> roots=<n> ...`
+#   rc 0  a finished count of that host; prints `unflushed=<n> roots=<n> ... started=<ISO time> finished=<ISO time>`
 #   rc 3  the host says it has no total; prints `causes=<word>[,<word>]`, never a number
 #   rc 1  neither; prints nothing
+# flush_count_remainder <line>     the numbers outside the total that are above 0, as `name=<n> name=<n>`; empty when none is
+# flush_count_verdict <line>       FLUSHED, FLUSHED_WITH_REMAINDER or UNFLUSHED
+# flush_count_next <host key> <verdict word> [causes]    one line: what to do about it
+
+# Work the total leaves out, or cannot vouch for. FLUSHED needs every one of them at 0.
+FLUSH_COUNT_SIDE_NUMBERS="reflog_only_commits outside_worktrees ignored_trees backup_pending overlay_pending unknown_data_entries"
+
 flush_count_render() {
   local doc="" line=""
   doc="$(cat)"
-  line="$(jq -re --arg h "$1" '
+  line="$(jq -re --arg h "$1" --arg side "$FLUSH_COUNT_SIDE_NUMBERS" '
     def n: type == "number" and . >= 0 and . == floor and . < 1e15;
     def m: if n or . == "unknown" then . else error("shape") end;
-    select(type == "object" and .host == $h and .reasons == [])
-    | select(all((.unflushed_work, .roots, .listed, .clean, .flushed, .settled, .system, .reflog_only_commits, .ignored_trees, .bytes, .backup_pending, .overlay_pending, .verified_at); n))
+    (["roots","listed","clean","flushed","settled","system"] + ($side | split(" ")) + ["bytes"]) as $names
+    | select(type == "object" and .host == $h and .reasons == [])
+    | . as $d
+    | select(all((["unflushed_work","verified_at","finished_at"] + $names)[]; $d[.] | n))
     | select(.unflushed_work == .dirty_worktrees and .roots >= 1 and .listed == .clean + .flushed + .settled + .unflushed_work)
-    | "unflushed=\(.unflushed_work) roots=\(.roots) listed=\(.listed) clean=\(.clean) flushed=\(.flushed) settled=\(.settled) system=\(.system) reflog_only_commits=\(.reflog_only_commits) ignored_trees=\(.ignored_trees) bytes=\(.bytes) backup_pending=\(.backup_pending) overlay_pending=\(.overlay_pending) git_index_locks=\(.git_index_locks | m) tmp_packs=\(.tmp_packs | m)"
+    | select(.verified_at <= .finished_at and .finished_at < 1e11)
+    | "unflushed=\(.unflushed_work) " + ($names | map("\(.)=\($d[.])") | join(" "))
+      + " git_index_locks=\(.git_index_locks | m) tmp_packs=\(.tmp_packs | m) started=\(.verified_at | todate) finished=\(.finished_at | todate)"
     ' <<<"$doc" 2>/dev/null)" || line=""
-  if [[ "$line" =~ ^unflushed=[0-9]+\ [a-z0-9_=\ ]+$ ]]; then
+  if [[ "$line" =~ ^unflushed=[0-9]+\ [a-z0-9_=\ TZ:-]+$ ]]; then
     printf '%s\n' "$line"
     return 0
   fi
@@ -32,4 +43,33 @@ flush_count_render() {
     return 3
   fi
   return 1
+}
+
+flush_count_remainder() {
+  local name="" pair="" out=""
+  for name in $FLUSH_COUNT_SIDE_NUMBERS; do
+    for pair in $1; do
+      if [[ "$pair" == "$name="* && "$pair" != "$name=0" ]]; then out+="${out:+ }$pair"; fi
+    done
+  done
+  printf '%s' "$out"
+}
+
+flush_count_verdict() {
+  if [[ "$1" != "unflushed=0 "* ]]; then echo UNFLUSHED
+  elif [[ -n "$(flush_count_remainder "$1")" ]]; then echo FLUSHED_WITH_REMAINDER
+  else echo FLUSHED; fi
+}
+
+flush_count_next() {
+  local rows="doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 1d --grep worktree-flush-count-tree"
+  case "$2" in
+    UNFLUSHED) echo "next: a failed read counts as unflushed too; the reason per copy: $rows" ;;
+    FLUSHED_WITH_REMAINDER) echo "next: these are outside the total; ADR-357 decision 1 says what each one is; the numbers per copy: $rows" ;;
+    UNKNOWN)
+      case ",${3#causes=}," in
+        *,executor_absent,*) echo "next: the running image has no counter; release one that has, then count again" ;;
+        *) echo "next: ADR-357 lists what each cause asks for; the last result on record: bash scripts/worktree-flush-status.sh --host $1" ;;
+      esac ;;
+  esac
 }

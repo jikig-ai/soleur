@@ -2978,6 +2978,17 @@
 "id": "2j2hmcu9o8e7p",
 "title": "Recommends ADR creation"
 },
+"2jfoea6xw09y1": {
+"technology": "git ls-remote over SSH, private net",
+"source": {
+"model": "platform.infra.hetzner"
+},
+"target": {
+"model": "platform.infra.gitDataStore"
+},
+"id": "2jfoea6xw09y1",
+"title": "Read-only count of unsaved workspace copies (#12870, ADR-357): a hand-dispatched flush-count in ci-deploy.sh starts one container of the running image per worktree root on that host, which compares each copy with a fresh ls-remote of refs/soleur/worktrees/*, and reads each workspace's owner from Supabase with the service role. It writes no ref and takes no lease; a failed read is unknown, never zero"
+},
 "2lr7rme5fcmco": {
 "technology": "cloudflared ingress → 10.0.1.10 (deploy. always; ssh. while local.jump_holder = web-1; ORIGIN-relative — ADR-114 I2)",
 "source": {
@@ -3438,17 +3449,6 @@
 },
 "id": "36xjvj0kap0mf",
 "title": "notifyInboxItem writes inbox_item + GET /api/inbox reads the merged feed (RLS Owner-scoped)"
-},
-"37iuu4ifat0f4": {
-"technology": "git ls-remote over SSH, private net",
-"source": {
-"model": "platform.infra.hetzner"
-},
-"target": {
-"model": "platform.infra.gitDataStore"
-},
-"id": "37iuu4ifat0f4",
-"title": "Read-only count of unsaved workspace copies (#12870, ADR-357): a hand-dispatched flush-count in ci-deploy.sh starts one container of the running image per worktree root on that host, which compares each copy with a fresh ls-remote of refs/soleur/worktrees/*. It writes no ref and takes no lease; a failed read is unknown, never zero"
 },
 "387i48ce28fsa": {
 "technology": "Sentry issue alert → email notification",
@@ -25043,8 +25043,8 @@
 },
 "parent": "platform.infra",
 "relations": [
-"2w9ofpp3b9jnk",
-"37iuu4ifat0f4"
+"2jfoea6xw09y1",
+"2w9ofpp3b9jnk"
 ],
 "color": "gray",
 "line": "dashed",

@@ -16,6 +16,28 @@ export const FLUSH_SHARED_NAMESPACE = "soleur-shared.flush";
 /** The `ls-remote` pattern that lists every namespace of a store repository. */
 export const STORE_WORKTREES_PATTERN = "refs/soleur/worktrees/*";
 
+export interface StoreRef {
+  readonly sha: string;
+  readonly name: string;
+}
+export type StoreListing =
+  | { readonly kind: "listed"; readonly refs: readonly StoreRef[] }
+  /** The store answered that it holds no repository for this workspace. */
+  | { readonly kind: "absent" }
+  | { readonly kind: "failed"; readonly reason: "store_unreadable" | "store_pin_fault" };
+
+/** The output of `ls-remote`. A line of any other shape throws: a listing that is half understood proves nothing. */
+export function parseFlushListing(text: string): StoreRef[] {
+  return text
+    .split("\n")
+    .filter((l) => l !== "")
+    .map((line) => {
+      const m = /^([0-9a-f]{40})\t(refs\/.+)$/.exec(line);
+      if (m === null) throw new Error("git-data listing: unexpected line");
+      return { sha: m[1], name: m[2] };
+    });
+}
+
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 // JavaScript's `$` without the `m` flag matches only at the very end, so a trailing newline is refused.
 const USER_ID_RE = new RegExp(`^${UUID}$`);

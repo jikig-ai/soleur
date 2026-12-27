@@ -6,9 +6,9 @@ import os from "node:os";
 import path from "node:path";
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { buildReceiptRef, buildSnapshotRef, type FlushCopy, type FlushOutcome } from "@/server/git-data-flush-refs";
-import { countRoot, parseStoreListing, type CountDeps, type StoreListing, type TreeRow } from "@/server/worktree-flush-count";
-import type { SnapshotUnit, WorkspaceSnapshot } from "@/server/worktree-snapshot";
+import { buildReceiptRef, buildSnapshotRef, type FlushCopy, type FlushOutcome, type StoreListing } from "@/server/git-data-flush-refs";
+import { countRoot, type CountDeps, type TreeRow } from "@/server/worktree-flush-count";
+import { WorktreeUnreadableError, type SnapshotUnit, type WorkspaceSnapshot } from "@/server/worktree-snapshot";
 
 const COPY: FlushCopy = { host: "web-3", generation: "prod-20261201T000000Z-1" };
 const OLDER: FlushCopy = { host: "web-3", generation: "prod-20261130T000000Z-9" };
@@ -26,7 +26,7 @@ const receipt = (outcome: FlushOutcome, sha: string, source = COPY, ts = TS) => 
   name: buildReceiptRef({ namespace: F, ts, source, sha, outcome }),
 });
 const read = (units: SnapshotUnit[], extra: Partial<WorkspaceSnapshot> = {}): WorkspaceSnapshot => ({
-  units, reflogOnlyCommits: 0, ignoredEntries: 0, indexLocks: 0, tmpPacks: 0, bytes: 4096, ...extra,
+  units, reflogOnlyCommits: 0, ignoredEntries: 0, outsideWorktrees: 0, indexLocks: 0, tmpPacks: 0, bytes: 4096, ...extra,
 });
 const CLEAN = read([{ kind: "main", state: "clean" }]);
 const dirty = (sha = SHA) => read([{ kind: "main", state: "unsaved", sha }]);
@@ -56,7 +56,7 @@ const count = (over: Partial<CountDeps> = {}) =>
 const listed = (...refs: { sha: string; name: string }[]) => async (): Promise<StoreListing> => ({ kind: "listed", refs });
 const totals = async (over: Partial<CountDeps> = {}) => {
   const r = await count(over);
-  if (r.status !== "complete") throw new Error(`unknown: ${r.reasons.join()}`);
+  if (r.status !== "complete") throw new Error(`unknown: ${r.reason}`);
   return r.totals;
 };
 
@@ -111,10 +111,12 @@ describe("the total", () => {
 
 describe("a failed read is never zero", () => {
   test.each<[string, Partial<CountDeps>, string]>([
-    ["the store", { listStore: async () => ({ kind: "failed" }) }, "store_unreadable"],
+    ["the store", { listStore: async () => ({ kind: "failed", reason: "store_unreadable" }) }, "store_unreadable"],
+    ["the store's identity", { listStore: async () => ({ kind: "failed", reason: "store_pin_fault" }) }, "store_pin_fault"],
     ["the store, by throwing", { listStore: async () => { throw new Error("x"); } }, "store_unreadable"],
     ["the owner", { owner: async () => { throw new Error("x"); } }, "owner_unreadable"],
     ["the tree", { snapshot: async () => { throw new Error("x"); } }, "read_failed"],
+    ["the tree, for a known reason", { snapshot: async () => { throw new WorktreeUnreadableError("git_dir_not_plain"); } }, "git_dir_not_plain"],
     ["one checkout", { snapshot: async () => read([{ kind: "main", state: "unreadable", reason: "index_unreadable" }]) }, "index_unreadable"],
     ["a tree with no checkout at all", { snapshot: async () => read([]) }, "read_failed"],
   ])("%s", async (_label, over, reason) => {
@@ -132,10 +134,10 @@ describe("a failed read is never zero", () => {
 
   test("an unproven root gives no number", async () => {
     mk(id(1));
-    expect(await count({ rootProof: () => "root_not_mounted" })).toEqual({ status: "unknown", copy: COPY, reasons: ["root_not_mounted"] });
-    expect(await count({ rootProof: () => { throw new Error("x"); } })).toMatchObject({ status: "unknown", reasons: ["root_proof_failed"] });
+    expect(await count({ rootProof: () => "root_not_mounted" })).toEqual({ status: "unknown", copy: COPY, reason: "root_not_mounted" });
+    expect(await count({ rootProof: () => { throw new Error("x"); } })).toMatchObject({ status: "unknown", reason: "root_proof_failed" });
     fs.rmSync(root, { recursive: true });
-    expect(await count()).toMatchObject({ status: "unknown", reasons: ["root_unreadable"] });
+    expect(await count()).toMatchObject({ status: "unknown", reason: "root_unreadable" });
   });
 
   test("an empty root counts zero only behind the proof", async () => {
@@ -151,8 +153,14 @@ describe("a failed read is never zero", () => {
   test("a root that never holds still gives no number", async () => {
     mk(id(1));
     let n = 1;
-    expect(await count({ snapshot: async () => (mk(id(++n)), CLEAN) })).toMatchObject({ status: "unknown", reasons: ["listing_unstable"] });
+    expect(await count({ snapshot: async () => (mk(id(++n)), CLEAN) })).toMatchObject({ status: "unknown", reason: "listing_unstable" });
   });
+});
+
+test("unreadable markers give no number, not zero pending saves", async () => {
+  mk(id(1));
+  fs.writeFileSync(path.join(root, ".soleur-markers"), "not a folder");
+  expect(await count()).toMatchObject({ status: "unknown", reason: "markers_unreadable" });
 });
 
 describe("what sits beside the workspaces", () => {
@@ -195,9 +203,9 @@ describe("what is reported", () => {
     for (const f of [".erased/x", `${id(1)}/backup-pending-1`, `${id(1)}/backup-pending-2`, `${id(1)}/overlay-pending-1`]) {
       fs.writeFileSync(path.join(root, ".soleur-markers", f), "");
     }
-    const t = await totals({ snapshot: async () => ({ ...CLEAN, reflogOnlyCommits: 3, ignoredEntries: 7, indexLocks: 1, tmpPacks: 2, bytes: 5_000_000 }) });
+    const t = await totals({ snapshot: async () => ({ ...CLEAN, reflogOnlyCommits: 3, ignoredEntries: 7, outsideWorktrees: 2, indexLocks: 1, tmpPacks: 2, bytes: 5_000_000 }) });
     expect(t).toMatchObject({
-      unflushed: 0, reflog_only_commits: 3, ignored_trees: 1, index_locks: 1, tmp_packs: 2, backup_pending: 2, overlay_pending: 1, bytes: 5_000_000,
+      unflushed: 0, reflog_only_commits: 3, outside_worktrees: 2, ignored_trees: 1, index_locks: 1, tmp_packs: 2, backup_pending: 2, overlay_pending: 1, bytes: 5_000_000,
     });
     expect(rows[0]).toMatchObject({ size: "1MB-10MB", members: "one" });
   });
@@ -243,12 +251,6 @@ describe("what is reported", () => {
 });
 
 describe("the store listing", () => {
-  test("parses refs, and refuses a line it does not understand", () => {
-    expect(parseStoreListing("")).toEqual([]);
-    expect(parseStoreListing(`${SHA}\trefs/soleur/worktrees/u/heads/a b\n`)).toEqual([{ sha: SHA, name: "refs/soleur/worktrees/u/heads/a b" }]);
-    expect(() => parseStoreListing("warning: something\n")).toThrow();
-  });
-
   test("only saved branches and tags count as saved work", async () => {
     mk(id(1));
     let saved: readonly string[] = [];
@@ -259,4 +261,23 @@ describe("the store listing", () => {
     });
     expect(saved).toEqual([SHA, SHA2]);
   });
+});
+
+// ci-deploy.sh accepts a result only with exactly these fields and reasons, and the two ship separately.
+test("the host script and the executor agree on fields, reasons, marker and variables", async () => {
+  const here = path.resolve(__dirname, "..");
+  const host = fs.readFileSync(path.join(here, "infra/ci-deploy.sh"), "utf8");
+  const entry = fs.readFileSync(path.join(here, "server/worktree-flush.ts"), "utf8");
+  const counter = fs.readFileSync(path.join(here, "server/worktree-flush-count.ts"), "utf8");
+  const words = (text: string) => [...text.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]).sort();
+  const only = (text: string, re: RegExp) => {
+    const all = [...text.matchAll(re)];
+    expect(all, String(re)).toHaveLength(1);
+    return all[0][1];
+  };
+  expect(words(only(host, /\(\.totals \| keys\) == \((\[[^\]]+\]) \| sort\)/g))).toEqual(Object.keys(await totals()).sort());
+  expect(words(only(host, /\(\.reason \| select\(IN\(([^)]+)\)\)\)/g))).toEqual(words(only(counter, /export type CountUnknownReason =([^;]+);/g)));
+  expect(only(host, /sed -n 's\/\^(\w+) \/\/p'/g)).toBe(only(entry, /stdout\.write\(`(\w+) \$\{JSON/g));
+  const vars = (text: string) => [...new Set([...text.matchAll(/SOLEUR_FLUSH_(?:HOST|GENERATION|SCRATCH)\b/g)].map((m) => m[0]))].sort();
+  expect(vars(host)).toEqual(vars(entry));
 });

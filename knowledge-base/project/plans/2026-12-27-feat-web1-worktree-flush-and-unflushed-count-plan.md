@@ -41,7 +41,7 @@ Spec lacks valid lane: defaulted to cross-domain (TR2 fail-closed).
 
 ## Rulings
 
-Ruled by the CTO agent on 2026-12-27 in six rounds, the last two after plan reviews. The posture
+Ruled by the CTO agent on 2026-12-27 in eight rounds: two after plan reviews, the last after the review of PR 1. The posture
 conditions are the CLO agent's of the same day. This is the final state; earlier rounds are superseded.
 
 ### R1. Ref namespace
@@ -65,7 +65,11 @@ KIND      = restored.<DEST> | discarded | expired
   (a constant empty commit if unborn). Parent 2 is the index commit, always present, so staged content that
   differs from the file is kept. Then every unsaved tip, sorted by ref name and sha, without duplicates.
 - Tips are branches, tag targets, every stash entry, a detached HEAD, checkpoint and autostash refs, and
-  the heads of a merge, cherry-pick, revert or rebase in progress.
+  the heads of a merge, cherry-pick, revert or rebase in progress. A HEAD on a ref outside `refs/heads/` is a tip.
+- An unsaved annotated tag is unsaved work: its commit is a tip, and the message holds `Tag: <sha> <name>` with the raw tag
+  object in base64, for every object of a tag chain. Over 1 MiB in total is unreadable.
+- The plain files of `rebase-apply` (a stopped `git am`) go into the index commit under
+  `.soleur-operation/rebase-apply/`. A link, a special file or over 64 MiB is unreadable.
 - It sits outside `heads/`, so it can never become a branch that is pushed to GitHub (CLO).
 - **Solo** needs all of: the workspace exists with no tombstone; one current member; every lease row is
   `<uid>` or `<uid>.flush` for that member (`soleur-shared` and `soleur-shared.flush` ignored); no `workspace_member_removals` row. A failed read means shared.
@@ -138,8 +142,11 @@ every generation, `/workspaces`, linked worktrees and nested repositories.
 | Expired | Deleted under the CLO conditions and the owner's typed go; otherwise the one recorded re-capture |
 | Tag on a non-commit | A sent notice |
 
-Two numbers are reported outside the total: reflog-only commits, and git-ignored files whose owner has not
-been told. The second is a condition of the step 7 gate and of `run`.
+Numbers outside the total: reflog-only commits; git-ignored files whose owner has not been told (a condition of
+the step 7 gate and of `run`); pending markers; linked worktrees recorded elsewhere; and unknown entries of
+`/mnt/data`. With a total of 0 the verdict is `FLUSHED` only when all of them are 0, else
+`FLUSHED_WITH_REMAINDER`, which fails. A result is stale 24 hours after its start. ADR-357 lists what the count does
+not see.
 
 ### R5. Does the server drain write worktrees back?
 
@@ -226,6 +233,13 @@ throwaway store: accepted with the current generation, refused with a stale one 
   before the server changed, or a restore that puts an old file over a newer one.
 - **If this leaks, the user's files are exposed via:** a snapshot of a shared workspace stored under one
   member's name and handed out in that member's data export, or a `.env` pushed to GitHub as a branch.
+- **PR 1 alone** writes nothing to a workspace or the store, so the first three harms belong to PR 2 to PR 4. Its own:
+  - *A false zero that later authorises wiping the disk.* Every failed read is unflushed, a missing root is
+    `unknown`, and what the total leaves out keeps the verdict from reading `FLUSHED` (Guard 1).
+  - *A slower app, or a restart refused while the count runs.* Memory, process and CPU limits; a 40-minute budget;
+    refused callers are told `flush_count_running`; one hand dispatch at a time.
+  - *A workspace id, file name or secret in a log.* The public log holds totals; rows hold a hash prefix; Docker's
+    error text is scrubbed of the values the container was given.
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** one user losing the only copy of their work is enough, so the
   aggregate tier would be too low.
@@ -252,7 +266,8 @@ Each phase is one pull request and needs the owner's go to start. All can merge 
       Add `scripts/worktree-flush-status.sh`, which reads the latest result; `--self-test` fails if it cannot.
 - [x] 1.7 ADR, C4 and census corrections.
 - [ ] 1.8 Run the count on web-1 (typed go). Record duration and memory. Before Phase 2 every unsaved tree
-      reads as unflushed: this first number measures scale, not progress.
+      reads as unflushed: this first number measures scale, not progress. Record the app's latency too, and set
+      the 40-minute budget from the measured time.
 
 ### Phase 1b (its own PR): keep unsaved copies across a deploy
 
@@ -491,13 +506,13 @@ liveness_signal:
   configured_in: "apps/web-platform/infra/sentry/cron-monitors.tf"
 error_reporting:
   destination: "Sentry web-platform via SENTRY_DSN, through reportSilentFallback"
-  fail_loud: "the workflow run fails with VERDICT=UNKNOWN or VERDICT=UNFLUSHED and never prints zero"
+  fail_loud: "the workflow run fails with VERDICT=UNKNOWN, UNFLUSHED or FLUSHED_WITH_REMAINDER and never prints zero"
 failure_modes:
   - mode: "the deploy sweep fails, is cut off or crashes"
     detection: "in-container line op=worktree-sweep with result and reason (lease, push, proof, size, timeout, executor_absent); the mark stays"
     alert_route: "Sentry issue alert; generation_retained_backup_pending in the same deploy"
   - mode: "the count cannot read a tree, the store or the database"
-    detection: "in-container row with class=unknown and a reason code"
+    detection: "in-container row with class=unflushed and a reason code; WORKTREE_FLUSH_ROOT_UNKNOWN for a whole root"
     alert_route: "failed workflow run"
   - mode: "a snapshot is more than one day past its expiry, holds included, or an expiry tick is missed"
     detection: "overdue above 0, or no tick for 3 hours"
