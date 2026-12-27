@@ -65,7 +65,13 @@ Next: one verification pass over all fix commits.
 
 ## Ship Phase
 
-- 2026-12-27: comments posted on #10194, #10195, #12754, #9601 and #11076; the two #9601 body lines edited (AC9).
+- 2026-12-27: comments posted, and the two #9601 body lines edited (AC9):
+  - <https://github.com/jikig-ai/soleur/issues/10194#issuecomment-8131866315>
+  - <https://github.com/jikig-ai/soleur/issues/10195#issuecomment-8131866661>
+  - <https://github.com/jikig-ai/soleur/issues/12754#issuecomment-8131866984>
+  - <https://github.com/jikig-ai/soleur/issues/9601#issuecomment-8131867291>
+  - <https://github.com/jikig-ai/soleur/issues/11076#issuecomment-8131872237>
+- Wording change made at archive time, not named in commit 7221410615: the plan's two mentions of the "WebFetch soak" now say "WebFetch trial". The soak follow-through gate reads the linked plan, and that word would have made it treat the soak as a close criterion of this PR. It is not one: it is a precondition for turning the flag on, tracked on #10195. The ship reference on rendering decisions prescribes rewording for this case. ADR-287 keeps the word "soak"; both names mean the same precondition. Found by the reviewer of the last two commits (P2).
 - AC11 and task 4.3 stay unticked here: CI runs on the pushed head, after this file is archived. The PR's checks are the record.
 - Formatter gate, preflight and the pre-ready guards are recorded in the PR Test plan.
 - The advisor consult and the content consult found nothing to change; content decision: skip.

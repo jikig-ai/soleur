@@ -21,7 +21,7 @@ tags:
 
 1. The first note said "the user's own messages decide what you do". A subagent never sees those messages; it sees only the task it was given. The older GitHub note already named the task.
 2. The fix added the task to the first clause. The closing clause, which lists what file text must never be treated as, was left as it was, so the two clauses no longer matched.
-3. The same fix added this to the plan: "both cases are in the comparison owed before enablement". The comparison was a list in two files, and only one of the two cases was on it. Three seats found that independently.
+3. The same fix added this to the plan: "both cases are in the comparison owed on #10195 before enablement". The comparison was a list in two files, and only one of the two cases was on it. Three seats found that independently.
 
 ## Solution
 
