@@ -75,6 +75,8 @@
 # for a deny would mean blocking every re-arm in the repo. Fail-open is only
 # available at the report tier. The cost asymmetry says the same thing: a false
 # notice costs a paragraph, a false deny cost a ship run.
+# The general rule is ADR-334: a transcript reader may block only where a shape change
+# makes it ALLOW (plugins/soleur/hooks/unkept-promise-hook.sh blocks on that basis).
 #
 # Detection (anything missing falls through to silence):
 #   tool_name == Monitor

@@ -25,7 +25,12 @@ Harness setup below covers Codex and Grok next; OpenCode is at the end of this s
 
 ### Codex
 
-From the repository or feature worktree root:
+For the [published Codex installation](knowledge-base/engineering/codex-onboarding.md), run
+`bash scripts/setup-codex.sh --project-only` from this checkout to add the two repository
+guards. The setup script also preserves a cached `soleur-codex` installation by default.
+
+To develop the plugin itself, use a separate Codex home without the published
+plugins. Run these commands from the repository or feature worktree root.
 
 ```bash
 bash scripts/setup-codex.sh
@@ -34,10 +39,10 @@ codex
 
 Review the project and plugin hooks in `/hooks`, then use `$soleur:go <intent>`.
 After plugin edits, repeat `codex plugin add soleur@soleur` and start a new
-session: Codex runs the installed cache, not the source directory.
-Run `node scripts/codex-plugin-smoke.mjs` to verify native discovery without
-model calls. See [Codex onboarding](knowledge-base/engineering/codex-onboarding.md)
-for the supported repository guards and remaining harness differences.
+session to refresh the local cache. Run `node scripts/codex-plugin-smoke.mjs`
+to check actual discovery and approval state without model calls.
+Run `bun scripts/test-codex-marketplace.ts` to exercise the published layout
+with temporary Codex homes and a local Git remote.
 
 With [Grok Build](https://docs.x.ai/build/overview), the same in-repo plugin loads automatically via the committed `.grok/config.toml` (project plugin path + Claude-compat hooks/MCP). From the repo root:
 
@@ -89,10 +94,17 @@ bun plugins/soleur/scripts/sync-opencode-adapter.ts          # regenerate
 bun plugins/soleur/scripts/sync-opencode-adapter.ts --check  # opencode-adapter ok
 ```
 
-**Re-install after any edit**, including a regeneration: `--check` validates the committed tree, it does not
-refresh an installed copy. Edited behaviour that "did nothing" is almost always a stale install.
+**Re-install after any edit**, including a regeneration: `--check` only inspects the committed tree and
+reports `MISSING` / `STALE` / `EXTRA`; it never refreshes an installed copy. After the checkout advances, the
+next `/go` checks and refreshes a stale installed copy on the default config dir (then stops routing so you
+restart OpenCode), or refresh by running `bun plugins/soleur/scripts/install-opencode-adapter.ts` **without**
+`--check`; `opencode debug agents` lists the registered agent ids. A custom `--target` install must be
+refreshed by re-running the installer for that target. Edited behaviour that "did nothing" is almost always
+a stale install.
 
-**No CI job regenerates or checks this tree.** `--check` before pushing is the only gate, not belt-and-braces.
+**No CI job regenerates this tree.** `--check` before pushing is the local check; the real-tree drift
+assertion in `plugins/soleur/test/opencode-adapter-drift.test.ts` runs in CI and fails when the committed
+stubs diverge from the canonical walk.
 
 **Names are bare here.** Commands are `/go`, `/sync`, `/help`, `/version`; skill ids are bare (`plan`, not
 `soleur:plan`); agents spawn by path id (`engineering/cto`). The full routing contract and the hook ledger are in
@@ -137,6 +149,15 @@ One thing we do have to ask you, because signing says it on your behalf. Section
 While a Corporate CLA **of yours** is in flight, your pull request is reviewed and merged on its merits exactly as any other: that paperwork is what we owe your employer, not a task assigned to you, and the corporate side never gates your merge. None of this applies if you are contributing your own work on your own time; then the individual CLA is the whole ask.
 
 **What one Corporate CLA covers.** No employer ever signs a second one -- but coverage runs through the list of Authorized Representatives held with it, not through the company as a whole. A colleague is covered once your employer adds them to that list (Corporate CLA [Section 5](https://soleur.ai/pages/legal/corporate-cla.html)), which is an email to <legal@jikigai.com> from the signatory, and again our job to chase rather than yours. Each colleague also signs the Individual CLA once, on their own first pull request.
+
+### Before You Sign (Clean-Title Checklist)
+
+Before commenting to sign the Individual CLA on your first pull request, confirm that:
+
+- **Personal time & equipment (or cleared organization):** You are contributing on your own time and hardware using a personal GitHub account -- or your employer / university has waived IP rights, given permission, or executed a Corporate CLA naming you.
+- **No third-party confidential code:** Your PR contains no confidential information, trade secrets, or proprietary code from any current or former employer.
+- **Students & academic projects (*projets tuteurés* / *alternance*):** Confirm you are of legal age of majority (or have guardian authorization), that your school's project agreement authorizes contributing publicly under Soleur's Individual CLA (or that your school has executed a Corporate CLA), and that you are not using an *alternance* or internship employer's device, time, or code.
+- **Voluntary, best-effort participation:** Public-repo contributions are voluntary and best-effort (picking up public issues/milestones creates no mandatory deadlines, employment relationship, pay, or equity unless separately agreed in writing).
 
 ## Submitting Changes
 

@@ -22,10 +22,12 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseFrontMatterSafe } from "@/server/front-matter-guard";
+import { CRON_GIT_CONFIG_PIN, withCronGitConfigPin } from "@/server/host-git";
 import type { Octokit } from "@octokit/core";
 import { inngest } from "@/server/inngest/client";
 import {
   reportSilentFallback,
+  warnSilentFallback,
   mirrorWarnWithDebounce,
 } from "@/server/observability";
 import {
@@ -98,10 +100,11 @@ interface HandlerResult {
 
 function spawnGit(
   args: string[],
-  opts?: { cwd?: string; env?: NodeJS.ProcessEnv },
+  opts?: { cwd?: string },
 ): Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }> {
   return new Promise((resolve) => {
-    const child = spawn("git", args, { stdio: "ignore", ...opts });
+    // #12757 — env after ...opts, built at call time (never a module-load snapshot).
+    const child = spawn("git", args, { stdio: "ignore", ...opts, env: { ...process.env, ...CRON_GIT_CONFIG_PIN } });
     child.on("exit", (exitCode, signal) => resolve({ exitCode, signal }));
     child.on("error", () => resolve({ exitCode: -1, signal: null }));
   });
@@ -152,7 +155,7 @@ async function teardownEphemeralWorkspace(
  * spread — that would leak Doppler secrets into the child.
  */
 export function buildPublisherEnv(ghToken: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {
+  return {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
     NODE_ENV: process.env.NODE_ENV,
@@ -160,11 +163,35 @@ export function buildPublisherEnv(ghToken: string): NodeJS.ProcessEnv {
     X_ALLOW_POST: "true",
     LINKEDIN_ALLOW_POST: "true",
     BSKY_ALLOW_POST: "true",
+    // Every key is present, an unset one as `undefined` (as the old loop did).
+    ...Object.fromEntries(PUBLISHER_ENV_KEYS.map((k) => [k, process.env[k]])),
+    // #12757 — LAST, so HOME's ~/.gitconfig and the system gitconfig are never read.
+    ...CRON_GIT_CONFIG_PIN,
   };
-  for (const key of PUBLISHER_ENV_KEYS) {
-    env[key] = process.env[key];
+}
+
+/**
+ * Value-free signal token emitted on stderr by `scripts/content-publisher.sh`
+ * `post_discord()` when the blog-channel webhook is absent and the post is
+ * about to land in the general channel via `DISCORD_WEBHOOK_URL`. The Inngest
+ * spawn captures the script's stderr into `result.stderr` but must never
+ * forward it raw to Sentry (incidentals: response bodies, filenames), so the
+ * script emits fixed markers and this token is the contract — pinned by tests
+ * on both sides. Literal kept identical to the bash emit site.
+ */
+export const PUBLISHER_FALLBACK_MARKER = "SOLEUR_PUBLISHER_FALLBACK";
+
+/**
+ * Pure extraction of the fixed marker tokens present in captured
+ * content-publisher.sh stderr. Exported so the test suite can pin the
+ * contract without a step.run harness.
+ */
+export function publisherStderrSignals(stderr: string): string[] {
+  const signals: string[] = [];
+  if (stderr.includes(PUBLISHER_FALLBACK_MARKER)) {
+    signals.push(PUBLISHER_FALLBACK_MARKER);
   }
-  return env;
+  return signals;
 }
 
 /** Spawn a bash script and capture stdout + stderr + exit code. */
@@ -177,7 +204,7 @@ async function spawnScriptCapture(
     const child = spawn("bash", [script, ...args], {
       stdio: ["ignore", "pipe", "pipe"],
       cwd: opts.cwd,
-      env: opts.env,
+      env: withCronGitConfigPin(opts.env),
     });
     let stdout = "";
     let stderr = "";
@@ -698,6 +725,25 @@ export async function cronContentPublisherHandler({
         env,
       });
 
+      // Surface the script's fixed markers BEFORE the exit-code gate — a run
+      // that emitted the fallback marker and then hard-failed must still
+      // report the misroute. spawnScriptCapture captures stderr but nothing
+      // downstream reads it — grep for the known token and mirror a fixed
+      // message (never raw stderr) to Sentry.
+      const stderrSignals = publisherStderrSignals(result.stderr);
+      const discordBlogFallback = stderrSignals.includes(
+        PUBLISHER_FALLBACK_MARKER,
+      );
+      if (discordBlogFallback) {
+        warnSilentFallback(null, {
+          feature: "cron-content-publisher",
+          op: "discord-blog-webhook-fallback",
+          message:
+            "DISCORD_BLOG_WEBHOOK_URL unset in publisher env — Discord post routed via the general-channel fallback webhook",
+          extra: { fn: "cron-content-publisher" },
+        });
+      }
+
       if (result.exitCode === 2) {
         logger.warn(
           { fn: "cron-content-publisher", exitCode: result.exitCode },
@@ -709,7 +755,7 @@ export async function cronContentPublisherHandler({
         );
       }
 
-      return { exitCode: result.exitCode };
+      return { exitCode: result.exitCode, discordBlogFallback };
     });
 
     // Persist status updates via safeCommitAndPr (#5111) — gains the
@@ -838,12 +884,10 @@ export const cronContentPublisher = inngest.createFunction(
       { scope: "account", key: '"cron-platform"', limit: 1 },
     ],
     retries: 1,
+    triggers: [
+      { cron: "0 14 * * *" },
+      { event: "cron/content-publisher.manual-trigger" },
+    ],
   },
-  [
-    { cron: "0 14 * * *" },
-    { event: "cron/content-publisher.manual-trigger" },
-  ],
-  cronContentPublisherHandler as unknown as Parameters<
-    typeof inngest.createFunction
-  >[2],
+  cronContentPublisherHandler as unknown as Parameters<typeof inngest.createFunction>[1],
 );

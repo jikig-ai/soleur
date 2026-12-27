@@ -15,10 +15,23 @@ import {
   reportSilentFallback,
   warnSilentFallback,
 } from "@/server/observability";
+import { hashUserIdValue } from "@/server/userid-pseudonymize";
 import { sanitizeDisplayString } from "@/lib/sanitize-display";
 import { NOT_LEGAL_ADVICE_NOTICE } from "@/lib/email-triage/statutory-rules";
-import type { InboxItemSeverity } from "@/lib/inbox-severity";
+import {
+  buildInboxDeepLink,
+  isSafeRelativePath,
+  type InboxItemSeverity,
+  type InboxItemSource,
+} from "@/lib/inbox-severity";
+import {
+  APPROVAL_NOTIFY_COPY,
+  approvalEmailFootnote,
+  approvalEmailLines,
+  type ApprovalNotifyKind,
+} from "@/lib/approval-copy";
 import type { FailureReason } from "@/lib/failure-reason";
+import type { DsarExportFailureReason } from "@/server/dsar-failure-reason";
 import type { WSMessage } from "@/lib/types";
 import { isConversationViewed } from "./session-registry";
 
@@ -69,7 +82,7 @@ function renderBrandedNotificationEmail(opts: {
         <h2 style="margin: 0 0 16px; font-size: 18px; color: ${BRAND_EMAIL_COLORS.textHeading};">${opts.heading}</h2>
         <p style="margin: 0 0 16px; color: ${BRAND_EMAIL_COLORS.textBody}; line-height: 1.5;">${opts.bodyHtml}</p>
         <div style="text-align: center; margin: 8px 0 0;">
-          <a href="${opts.deepLink}" style="${EMAIL_CTA_STYLE}">${opts.ctaLabel}</a>
+          <a href="${escapeHtml(opts.deepLink)}" style="${EMAIL_CTA_STYLE}">${opts.ctaLabel}</a>
         </div>${footnote}
       </div>
     `;
@@ -125,6 +138,18 @@ export interface InboxItemNotificationPayload {
   /** action_required mirrors a missed dispatch to Sentry op=notify-inbox-action-required. */
   severity: InboxItemSeverity;
   deepLinkPath: string;
+  /**
+   * #4672 — set for an approval request. The push and email then use the fixed, content-free copy deck strings
+   * (lib/approval-copy.ts) and IGNORE `title`: no action type, recipient, repository, branch, document, subject or agent
+   * text can reach a lock screen or an inbox preview (privacy notice scope #8532). Only `firstName`, `workspaceName` and
+   * `expiresAt` are interpolated, and only into the email.
+   */
+  approvalCopy?: {
+    kind: ApprovalNotifyKind;
+    firstName?: string | null;
+    workspaceName?: string | null;
+    expiresAt?: string | null;
+  };
 }
 
 /**
@@ -270,9 +295,9 @@ function ensureVapid(): void {
 // ---------------------------------------------------------------------------
 let resendClient: Resend | null = null;
 
-// Exported so the cold-outbound chokepoint (server/email-triage/outbound.ts)
-// reuses the single shared Resend client. Per the outbound sentinel, outbound.ts
-// is the ONLY other module allowed to call resend.emails.send (#5325).
+// Exported so allowlisted Resend callers (outbound.ts, ops-notice.ts,
+// cron-email-ingress-probe.ts — enforced by outbound-chokepoint.test.ts)
+// reuse the single shared Resend client (#5325, ADR-345).
 export function getResend(): Resend {
   if (!resendClient) {
     const key = process.env.RESEND_API_KEY;
@@ -316,6 +341,16 @@ async function emailFallback(
     );
     mirrorNotifyFailure(payload, userError?.message ?? "user email missing");
     return false;
+  }
+  if (payload.type === "inbox_item" && payload.approvalCopy && !payload.approvalCopy.firstName) {
+    // {first_name} for the approval email: the first token of the account's display name, sanitized; absent = "Hi,".
+    const meta = (userData.user.user_metadata ?? {}) as Record<string, unknown>;
+    const raw = [meta.given_name, meta.full_name, meta.name].find((v): v is string => typeof v === "string" && v.trim().length > 0);
+    const firstName = raw ? sanitizeDisplayString(raw.trim().split(/\s+/)[0] ?? "", 40) : "";
+    return sendEmailNotification(userData.user.email, {
+      ...payload,
+      approvalCopy: { ...payload.approvalCopy, firstName: firstName || null },
+    });
   }
   return sendEmailNotification(userData.user.email, payload);
 }
@@ -537,10 +572,13 @@ export async function sendPushNotifications(
     // matching email_triage). Deep link is a server-generated relative path;
     // sw.js re-validates same-origin on click. `inboxItemId` drives the
     // per-item sw.js tag so inbox pushes never collapse into one another.
+    // #4672 — an approval request carries fixed copy-deck strings; `payload.title` is never read for it.
+    const approvalPush = payload.approvalCopy ? APPROVAL_NOTIFY_COPY[payload.approvalCopy.kind] : null;
     body = JSON.stringify({
-      title: sanitizeDisplayString(payload.title),
-      body:
-        payload.severity === "action_required"
+      title: approvalPush ? approvalPush.pushTitle : sanitizeDisplayString(payload.title),
+      body: approvalPush
+        ? approvalPush.pushBody
+        : payload.severity === "action_required"
           ? "Something needs your decision."
           : "New update in your Soleur inbox.",
       data: {
@@ -784,6 +822,40 @@ async function sendInboxItemEmailNotification(
 ): Promise<boolean> {
   const resend = getResend();
   const deepLink = `${appUrl()}${payload.deepLinkPath}`;
+
+  // #4672 — an approval request: fixed copy-deck subject, heading, body and footnote. `payload.title` is never read.
+  // The only interpolations are first name, workspace name and the expiry date-time; each is sanitized and escaped.
+  if (payload.approvalCopy) {
+    const c = payload.approvalCopy;
+    const copy = APPROVAL_NOTIFY_COPY[c.kind];
+    const values = {
+      firstName: c.firstName ? sanitizeDisplayString(c.firstName, 40) : null,
+      workspaceName: c.workspaceName ? sanitizeDisplayString(c.workspaceName, 80) : null,
+      expiresAt: c.expiresAt ?? null,
+    };
+    const { error } = await resend.emails.send({
+      from: "Soleur <notifications@soleur.ai>",
+      to: [email],
+      subject: copy.emailSubject,
+      html: renderBrandedNotificationEmail({
+        heading: escapeHtml(copy.emailHeading),
+        bodyHtml: approvalEmailLines(c.kind, values)
+          .map((line) => escapeHtml(line))
+          .join("<br><br>"),
+        ctaLabel: copy.emailCta,
+        deepLink,
+        footnoteHtml: escapeHtml(approvalEmailFootnote(values.workspaceName)),
+      }),
+    });
+    if (error) {
+      log.error({ email, inboxItemId: payload.inboxItemId, err: error }, "Failed to send approval email notification");
+      mirrorNotifyFailure(payload, error);
+      return false;
+    }
+    log.info({ email, inboxItemId: payload.inboxItemId }, "Approval email notification sent");
+    return true;
+  }
+
   const safeTitle = sanitizeDisplayString(payload.title);
   const isActionRequired = payload.severity === "action_required";
   const heading = isActionRequired
@@ -822,6 +894,39 @@ async function sendInboxItemEmailNotification(
 // Operational inbox emit (feat-severity-ranked-inbox #6007)
 // ---------------------------------------------------------------------------
 
+/** Dispatch one payload to the row's recipient (targeted) or to every Owner of the workspace (broadcast). */
+async function dispatchToRecipients(
+  supabase: ReturnType<typeof createServiceClient>,
+  target: { workspaceId: string; userId: string | null },
+  payload: InboxItemNotificationPayload,
+  failOp: string,
+): Promise<boolean> {
+  if (target.userId) {
+    // notifyOfflineUser mirrors its own dispatch failures via
+    // mirrorNotifyFailure (op=notify-inbox-action-required for action_required).
+    return notifyOfflineUser(target.userId, payload);
+  }
+  // Broadcast: dispatch to every Owner of the workspace.
+  const { data: owners, error: ownersErr } = await supabase
+    .from("workspace_members")
+    .select("user_id")
+    .eq("workspace_id", target.workspaceId)
+    .eq("role", "owner");
+  if (ownersErr) {
+    reportSilentFallback(ownersErr, {
+      feature: "inbox",
+      op: failOp,
+      message: "inbox_item broadcast owner lookup failed",
+      extra: { workspaceIdHash: hashUserIdValue(target.workspaceId) },
+    });
+    return false;
+  }
+  const results = await Promise.allSettled(
+    (owners ?? []).map((o) => notifyOfflineUser((o as { user_id: string }).user_id, payload)),
+  );
+  return results.some((r) => r.status === "fulfilled" && r.value === true);
+}
+
 /**
  * Insert an inbox_item row, then dispatch the push/email nudge. Never throws.
  * Returns the inserted row id (`null` on dedup/failure); `dispatch: false`
@@ -844,7 +949,7 @@ export async function notifyInboxItem(opts: {
   /** null = broadcast to every workspace Owner; set = targeted to one recipient. */
   userId: string | null;
   severity: InboxItemSeverity;
-  source: "task_completed" | "system";
+  source: InboxItemSource;
   /** Server-generated + sanitized. NEVER raw agent output / email content. */
   title: string;
   /** ids only (e.g. { conversationId }). The deep link is built from these. */
@@ -872,12 +977,15 @@ export async function notifyInboxItem(opts: {
   // origin re-check (unlike sw.js on click), so a `//evil.host` or absolute URL
   // must never reach a co-Owner-visible email/push. Server-generated ids can't
   // produce these today; this fails a future bad caller closed.
-  if (!opts.deepLinkPath.startsWith("/") || opts.deepLinkPath.startsWith("//")) {
+  if (!isSafeRelativePath(opts.deepLinkPath)) {
     reportSilentFallback(null, {
       feature: "inbox",
       op: "inbox-item-bad-deeplink",
       message: "notifyInboxItem rejected a non-relative deepLinkPath",
-      extra: { workspaceId: opts.workspaceId, source: opts.source },
+      extra: {
+        workspaceIdHash: hashUserIdValue(opts.workspaceId),
+        source: opts.source,
+      },
     });
     return null;
   }
@@ -910,7 +1018,10 @@ export async function notifyInboxItem(opts: {
         feature: "inbox",
         op: failOp,
         message: "inbox_item insert failed",
-        extra: { workspaceId: opts.workspaceId, source: opts.source },
+        extra: {
+          workspaceIdHash: hashUserIdValue(opts.workspaceId),
+          source: opts.source,
+        },
       });
       return null;
     }
@@ -930,42 +1041,133 @@ export async function notifyInboxItem(opts: {
       deepLinkPath: opts.deepLinkPath,
     };
 
-    if (opts.userId) {
-      // notifyOfflineUser mirrors its own dispatch failures via
-      // mirrorNotifyFailure (op=notify-inbox-action-required for action_required).
-      await notifyOfflineUser(opts.userId, payload);
-      return inboxItemId;
-    }
-
-    // Broadcast: dispatch to every Owner of the workspace.
-    const { data: owners, error: ownersErr } = await supabase
-      .from("workspace_members")
-      .select("user_id")
-      .eq("workspace_id", opts.workspaceId)
-      .eq("role", "owner");
-    if (ownersErr) {
-      reportSilentFallback(ownersErr, {
-        feature: "inbox",
-        op: failOp,
-        message: "inbox_item broadcast owner lookup failed",
-        extra: { workspaceId: opts.workspaceId },
-      });
-      return inboxItemId;
-    }
-    await Promise.allSettled(
-      (owners ?? []).map((o) =>
-        notifyOfflineUser((o as { user_id: string }).user_id, payload),
-      ),
-    );
+    await dispatchToRecipients(supabase, { workspaceId: opts.workspaceId, userId: opts.userId }, payload, failOp);
     return inboxItemId;
   } catch (err) {
     reportSilentFallback(err, {
       feature: "inbox",
       op: failOp,
       message: "notifyInboxItem failed",
-      extra: { workspaceId: opts.workspaceId },
+      extra: { workspaceIdHash: hashUserIdValue(opts.workspaceId) },
     });
     return null;
+  }
+}
+
+/**
+ * Push/email nudge for an inbox_item row that ALREADY EXISTS (#4672). The split half of `notifyInboxItem`: an approval
+ * request's row is inserted by the `create_approval_request` RPC in the request's own transaction, so the push is
+ * dispatched afterwards, from the stored row, and an insert can never be skipped because a push failed (or the reverse).
+ *
+ * Keeps the contract of `notifyInboxItem`'s dispatch half: the deep link is built from the stored `source_ref` ids at
+ * dispatch (never a stored URL) and passes the same relative-path guard; a failed dispatch is mirrored to Sentry
+ * (`notify-inbox-action-required` for action_required, through `notifyOfflineUser`). Never throws. Returns whether at
+ * least one recipient was reached on at least one channel.
+ *
+ * Approval rows (`source = approval_required`) get the fixed, content-free copy deck strings: `kind` selects requested
+ * (default) or expired. Nothing from the row's title, the request or the agent reaches the push or the email.
+ */
+export async function dispatchInboxPush(
+  inboxItemId: string,
+  opts: {
+    kind?: ApprovalNotifyKind;
+    /**
+     * Approval rows only: the request's expiry, as returned by the create RPC. `approval_request` has no service-role
+     * table grant (migration 180 REVOKEs it), so this value is passed in and never read back from the table.
+     */
+    approvalExpiresAt?: string | null;
+  } = {},
+): Promise<boolean> {
+  try {
+    const supabase = createServiceClient();
+    const { data, error } = await supabase
+      .from("inbox_item")
+      .select("id, workspace_id, user_id, severity, source, title, source_ref")
+      .eq("id", inboxItemId)
+      .maybeSingle();
+    if (error || !data) {
+      reportSilentFallback(error ?? null, {
+        feature: "inbox",
+        op: "inbox-item-dispatch-lookup",
+        message: "dispatchInboxPush could not read the inbox_item row",
+        extra: { inboxItemId },
+      });
+      return false;
+    }
+    const row = data as {
+      id: string;
+      workspace_id: string;
+      user_id: string | null;
+      severity: InboxItemSeverity;
+      source: InboxItemSource;
+      title: string;
+      source_ref: Record<string, string> | null;
+    };
+    const failOp = row.severity === "action_required" ? "notify-inbox-action-required" : "inbox-item-insert";
+    const deepLinkPath = buildInboxDeepLink(row.source, row.source_ref);
+    if (!deepLinkPath || !isSafeRelativePath(deepLinkPath)) {
+      reportSilentFallback(null, {
+        feature: "inbox",
+        op: "inbox-item-bad-deeplink",
+        message: "dispatchInboxPush rejected a missing or non-relative deep link",
+        extra: {
+          workspaceIdHash: hashUserIdValue(row.workspace_id),
+          source: row.source,
+        },
+      });
+      return false;
+    }
+
+    const payload: InboxItemNotificationPayload = {
+      type: "inbox_item",
+      inboxItemId: row.id,
+      title: row.title,
+      severity: row.severity,
+      deepLinkPath,
+    };
+
+    if (row.source === "approval_required") {
+      // Only the two interpolated values the copy deck allows: the workspace name and the expiry date-time (passed in).
+      let workspaceName: string | null = null;
+      let nameReadFailed: "threw" | "error" | null = null;
+      try {
+        const ws = await supabase.from("workspaces").select("name").eq("id", row.workspace_id).maybeSingle();
+        const n = (ws.data as { name?: unknown } | null)?.name;
+        workspaceName = typeof n === "string" && n.length > 0 ? n : null;
+        if (ws.error) nameReadFailed = "error";
+      } catch {
+        nameReadFailed = "threw";
+      }
+      // The copy degrades to "your workspace" and the nudge is never blocked, but a failed read is visible (#11534). No error
+      // object: it would put database text in the log. A missing row with no error stays silent.
+      if (nameReadFailed) {
+        try {
+          warnSilentFallback(null, {
+            feature: "inbox",
+            op: "inbox-workspace-name-lookup",
+            message: "Approval nudge: the workspace name could not be read; the copy says your workspace",
+            extra: { inboxItemId: row.id, cause: nameReadFailed },
+          });
+        } catch {
+          // Observability must never drop the nudge.
+        }
+      }
+      payload.approvalCopy = {
+        kind: opts.kind ?? "requested",
+        workspaceName,
+        expiresAt: typeof opts.approvalExpiresAt === "string" ? opts.approvalExpiresAt : null,
+      };
+    }
+
+    return await dispatchToRecipients(supabase, { workspaceId: row.workspace_id, userId: row.user_id }, payload, failOp);
+  } catch (err) {
+    reportSilentFallback(err, {
+      feature: "inbox",
+      op: "notify-inbox-action-required",
+      message: "dispatchInboxPush failed",
+      extra: { inboxItemId },
+    });
+    return false;
   }
 }
 
@@ -1093,8 +1295,9 @@ export async function notifyTaskCompleted(opts: {
 // ---------------------------------------------------------------------------
 
 // Internal code -> user-facing copy. Codes themselves never reach the
-// body (they would leak internal taxonomy and rot under refactor).
-const DSAR_FAILURE_COPY: Record<string, string> = {
+// body (they would leak internal taxonomy and rot under refactor). Keyed by
+// DsarExportFailureReason, so a new failure_reason fails the build until it has copy.
+const DSAR_FAILURE_COPY: Record<DsarExportFailureReason, string> = {
   job_timeout:
     "We weren't able to package your data within the time limit. Please request the export again — if it keeps failing, contact legal@jikigai.com.",
   // 'account_deleted_during_export' is referenced for completeness but
@@ -1108,11 +1311,15 @@ const DSAR_FAILURE_COPY: Record<string, string> = {
     "Your account contains more data than the self-serve export currently supports. Please email legal@jikigai.com and we will package your bundle manually within 7 business days.",
   archive_error:
     "We hit an unexpected error while packaging your data. Please request the export again.",
+  // #13366 (CPO C2): no archive was built, so an incomplete export never looks complete. No internal term.
+  workspace_source_unavailable:
+    "We could not include your workspace files in the export right now, so we stopped rather than send you an incomplete copy. Please request the export again later. If it keeps failing, contact legal@jikigai.com.",
 };
 
-function dsarFailureCopy(reason: string): string {
+/** Exported for the #13366 wording test; the email body uses it. */
+export function dsarFailureCopy(reason: string): string {
   return (
-    DSAR_FAILURE_COPY[reason] ??
+    (DSAR_FAILURE_COPY as Readonly<Record<string, string | undefined>>)[reason] ??
     "We weren't able to complete your data export. Please request it again or contact legal@jikigai.com."
   );
 }
@@ -1142,7 +1349,18 @@ export async function sendDsarExportReadyEmail(
   expiresAt: Date,
 ): Promise<boolean> {
   const email = await lookupUserEmail(userId);
-  if (!email) return false;
+  if (!email) {
+    // #13366 (cq-silent-fallback-must-mirror-to-sentry): mirror skipped ready-email
+    // dispatch to Sentry without any email address (userId is HMAC-pseudonymized
+    // at the observability.ts emit boundary).
+    reportSilentFallback(null, {
+      feature: "dsar-export",
+      op: "dsar-export-ready-email-missing-address",
+      message: "DSAR ready email skipped: user email address missing",
+      extra: { userId, jobId },
+    });
+    return false;
+  }
 
   const downloadUrl = `${appUrl()}/api/account/export/${jobId}/download`;
   // Format expiry as a human-friendly UTC date — "the link expires in
@@ -1166,7 +1384,16 @@ export async function sendDsarExportReadyEmail(
   });
 
   if (error) {
-    log.error({ userId, jobId, err: error }, "Failed to send DSAR ready email");
+    // #13366 / #8629 (cq-silent-fallback-must-mirror-to-sentry): mirror Resend
+    // errors to Sentry without a preceding log.error (reportSilentFallback already
+    // logs at error level with pseudonymized userIdHash and scrubbed err) and
+    // without interpolating any email address.
+    reportSilentFallback(error, {
+      feature: "dsar-export",
+      op: "dsar-export-ready-email-send-error",
+      message: "Failed to send DSAR ready email",
+      extra: { userId, jobId },
+    });
     return false;
   }
   log.info({ userId, jobId }, "DSAR ready email sent");
@@ -1184,7 +1411,18 @@ export async function sendDsarExportFailedEmail(
   reason: string,
 ): Promise<boolean> {
   const email = await lookupUserEmail(userId);
-  if (!email) return false;
+  if (!email) {
+    // #13366 (CTO note, cq-silent-fallback-must-mirror-to-sentry): mirror failed
+    // dispatch to Sentry without any email address (userId is HMAC-pseudonymized
+    // at the observability.ts emit boundary).
+    reportSilentFallback(null, {
+      feature: "dsar-export",
+      op: "dsar-export-failed-email-missing-address",
+      message: "Failed to send DSAR failed email: user email missing or lookup failed",
+      extra: { userId, jobId, reason },
+    });
+    return false;
+  }
 
   const settingsUrl = `${appUrl()}/dashboard/settings/privacy`;
   const userCopy = dsarFailureCopy(reason);
@@ -1205,7 +1443,17 @@ export async function sendDsarExportFailedEmail(
   });
 
   if (error) {
-    log.error({ userId, jobId, reason, err: error }, "Failed to send DSAR failed email");
+    // #13366 / #8629 (CTO note, cq-silent-fallback-must-mirror-to-sentry): mirror Resend
+    // errors to Sentry without a preceding log.error (reportSilentFallback already logs
+    // at error level with pseudonymized userIdHash and scrubbed err) and without
+    // interpolating any email address; redactErrorForEmit also scrubs any address
+    // echoed inside the Resend error object.
+    reportSilentFallback(error, {
+      feature: "dsar-export",
+      op: "dsar-export-failed-email-send-error",
+      message: "Failed to send DSAR failed email",
+      extra: { userId, jobId, reason },
+    });
     return false;
   }
   log.info({ userId, jobId, reason }, "DSAR failed email sent");

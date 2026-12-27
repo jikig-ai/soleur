@@ -68,7 +68,7 @@ Parse the arguments provided after the skill name:
 - `--path <output-path>` (optional): where to write the file
 - `--audience "technical|general"` (optional): audience register from brand guide. `technical` uses engineering vocabulary and developer proof points. `general` uses plain language and business-outcome proof points. Blog posts use the register the brand guide's `## Channel Notes > ### Blog` note names. Without a Blog note, or when the note names no register, they default to `technical`, as before. Landing pages and onboarding content default to `general`. An explicit `--audience` is honored as given.
 
-**Default output path** (if `--path` not provided): auto-generate from topic slug as `plugins/soleur/docs/blog/YYYY-MM-DD-<slug>.md`.
+**Default output path** (if `--path` not provided): auto-generate from topic slug as `plugins/soleur/docs/blog/<slug>.md` (no `YYYY-MM-DD-` filename prefix; record the publication date in unquoted frontmatter `date: YYYY-MM-DD` only — date-prefixed filenames are reserved for legacy redirected posts pinned in `apps/web-platform/infra/seo-bulk-redirects.tf` `local.blog_redirect_pairs` and fail [validate-blog-links.sh](../../../../scripts/validate-blog-links.sh) without a matching redirect entry).
 
 ## Phase 2: Generate Draft
 
@@ -90,14 +90,14 @@ Generate a full article draft that:
   ```yaml
   ---
   title: "<Article Title>"
-  date: "YYYY-MM-DD"
+  date: YYYY-MM-DD
   description: "<Meta description, 120-160 characters, includes primary keyword>"
   tags:
     - <relevant-tag>
   ---
   ```
 
-  Note: `layout: "blog-post.njk"` and `ogType: "article"` are inherited from `blog/blog.json` — do NOT add them to individual post frontmatter. The blog-post layout handles BlogPosting JSON-LD and OG meta tags automatically — do NOT generate inline JSON-LD in the post body.
+  Note: `layout: "blog-post.njk"` and `ogType: "article"` are inherited from `blog/blog.json` — do NOT add them to individual post frontmatter. The blog-post layout handles BlogPosting JSON-LD and OG meta tags automatically — do NOT generate inline JSON-LD in the post body. Do NOT add a `pillar:` frontmatter key unless that exact series key already exists in `plugins/soleur/docs/_data/pillars.js` (Guard 3 in `plugins/soleur/test/seo-aeo-drift-guard.test.ts` fails on unknown `pillar:` keys and requires every listed `members` URL to match its post; also add the post URL to `members` in the same PR if you want it rendered in the series widget).
 
 - Generates a FAQ section with FAQPage schema if the topic naturally raises 2+ questions. Include the FAQ schema inline:
 
@@ -238,5 +238,5 @@ Every blog post must have an `ogImage` for social sharing differentiation. This 
 - Do not scaffold blog infrastructure. If missing, direct the user to the docs-site skill.
 - The blog-post.njk layout generates BlogPosting JSON-LD automatically. Do not duplicate it in the post body.
 - Frontmatter fields should match existing posts in the target directory when possible. The `date:` field must be unquoted (e.g., `date: 2026-03-26`, not `date: "2026-03-26"`) -- Eleventy's `dateToRfc3339` filter requires a Date object, and quoted dates are parsed as strings.
-- If the brand guide's `## Channel Notes > ### Blog` section is missing, generate content using only the `## Voice` section (no error), and keep the `technical` blog default; the scan runs only when the note sets jargon limits.
+- When the article references a public tool, platform, company, or product by name (e.g., OpenCode, Cursor, Anthropic), look up and include the official website URL and social media handle if available. This helps readers find the referenced entity and increases the chance of engagement/retweets from the referenced party. Verify handles via the entity's official website or verified account — never guess. If the handle cannot be verified, include the website URL only.
 - Every factual claim, statistic, and attributed quote must have a verifiable source URL. Phase 2.5 enforces this via the soleur:marketing:fact-checker agent -- claims without citations are flagged as UNSOURCED and claims with unsupporting sources are flagged as FAIL [enforced: soleur:marketing:fact-checker agent via Phase 2.5].

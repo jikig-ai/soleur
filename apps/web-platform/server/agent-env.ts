@@ -1,6 +1,9 @@
+import type { CredentialScheme } from "@/lib/auth-scheme";
 import { PROVIDER_CONFIG } from "./providers";
 import { assertTrustedPluginPath, isPluginPathTestEnv } from "./plugin-path";
-import { API_KEY_ENV_VAR, OAUTH_ENV_VAR } from "./agent-auth-env-vars";
+import { API_KEY_ENV_VAR, LEGACY_EXCLUDED_SERVICE_ENV_VARS, OAUTH_ENV_VAR } from "./agent-auth-env-vars";
+import { AGENT_GIT_GLOBAL_CONFIG } from "./host-git";
+import { WEB_EGRESS_NO_PROXY } from "./sandbox-network-access";
 import { SECCOMP_SELECTOR_ENV, seccompArtifactFor, usesUnixDenyArtifact } from "./agent-sandbox-seccomp";
 
 /**
@@ -9,7 +12,7 @@ import { SECCOMP_SELECTOR_ENV, seccompArtifactFor, usesUnixDenyArtifact } from "
  * subscription `CLAUDE_CODE_OAUTH_TOKEN`. The scheme is the discriminator
  * that selects the mutually-exclusive env var in `buildAgentEnv`.
  */
-export type AgentAuthScheme = "api_key" | "oauth_token";
+export type AgentAuthScheme = CredentialScheme;
 
 /**
  * A resolved agent credential. Carried as a single object (not two scalar
@@ -33,7 +36,7 @@ export interface AgentCredential {
 // the allowlist is equivalent to blocking it.
 // ---------------------------------------------------------------------------
 
-const AGENT_ENV_ALLOWLIST = Object.freeze([
+export const AGENT_ENV_ALLOWLIST = Object.freeze([
   "HOME",
   "PATH",
   "NODE_ENV",
@@ -55,6 +58,34 @@ const AGENT_ENV_ALLOWLIST = Object.freeze([
   "SOLEUR_BWRAP_SECCOMP_BPF",
 ] as const);
 
+// #9600 — git config-carrier pin, applied to EVERY agent session (git-auth or not). A repo-local git
+// config can name helpers that auto-approved reads execute (core.fsmonitor, diff.external, textconv,
+// filter.*.clean, gpg.program), and a bare repository COMMITTED into an untrusted connected repo is a
+// working config carrier after a plain clone: the agent only needs the already-approved `cd <dir> && git
+// diff`. `safe.bareRepository=explicit` makes git REFUSE such a directory (a fatal "cannot use bare
+// repository", git 2.38+; protected configuration, so repo-local config cannot undo it; the Dockerfile
+// asserts the floor). GIT_CONFIG_NOSYSTEM keeps the system gitconfig out of the session, and
+// GIT_CONFIG_GLOBAL points at the IMAGE-owned identity-only file instead of HOME's gitconfig: HOME is
+// writable state, the image file under /usr is bound read-only into the sandbox, and a workspace's own
+// local identity still beats it (local > global). It must not be `/dev/null`: that would strip the
+// fallback identity from sessions with no git-auth and no seeded workspace identity (Start-Fresh
+// workspaces, users with no email), and their `git commit` would fail with "Author identity unknown".
+// The identity rides this FILE, never GIT_CONFIG_COUNT pairs: command-scope config beats local config
+// and would override every real workspace identity. The file is created by the Dockerfile.
+// Set outside the git-auth block on purpose: a session with no installation token is exactly as exposed.
+// The GIT_CONFIG_COUNT/KEY/VALUE spelling is used because it needs no file the agent could rewrite.
+// Nothing in AGENT_ENV_ALLOWLIST or ALLOWED_SERVICE_ENV_VARS may ever carry a GIT_CONFIG_* name
+// (asserted in test/agent-env.test.ts), which is why the spread below needs no later re-assertion.
+// One definition, in the shared host-git leaf; re-exported for existing importers.
+export { AGENT_GIT_GLOBAL_CONFIG };
+export const GIT_CARRIER_ENV_PIN: Readonly<Record<string, string>> = Object.freeze({
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: AGENT_GIT_GLOBAL_CONFIG,
+  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_KEY_0: "safe.bareRepository",
+  GIT_CONFIG_VALUE_0: "explicit",
+});
+
 const AGENT_ENV_OVERRIDES = Object.freeze({
   DISABLE_AUTOUPDATER: "1",
   DISABLE_TELEMETRY: "1",
@@ -66,6 +97,7 @@ const AGENT_ENV_OVERRIDES = Object.freeze({
   // this variable and exits early. Rides the overrides, not the allowlist, so an
   // ambient value cannot re-enable it. See the ADR-093 amendment (2026-09-30).
   SOLEUR_DISABLE_UNKEPT_PROMISE_HOOK: "1",
+  ...GIT_CARRIER_ENV_PIN,
   // The same plugin hooks.json also registers `operator-stage-approval.sh` (ADR-264), the PreToolUse
   // hook that turns the harness approval prompt into the human acknowledgement of a generated
   // operator script's production write. The web runtime has no such prompt yet (the web approval
@@ -77,16 +109,29 @@ const AGENT_ENV_OVERRIDES = Object.freeze({
   SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK: "1",
   // `destructive-command-guard.sh` is a no-op in hosted sessions by decision D8 (ADR-277), which also states what actually gates hosted Bash. Hosted `canUseTool` asks, through a must-ask lane, before common forms of a default-branch force-push or delete, terraform destroy and a gh ref or repository delete (ADR-284, #9776); the hook itself stays off here and enabling it is a later consolidation.
   SOLEUR_DISABLE_DESTRUCTIVE_GUARD: "1",
+  // `review-seat-guard.sh` (ADR-339, #13331) makes a review subagent run every Bash call under a credential-strip prefix. It is off
+  // here NOT because a hosted session holds no login (it holds the founder's installation GH_TOKEN) but because that prefix sets
+  // GIT_CONFIG_COUNT and would overwrite the safe.bareRepository pair above, and the hosted ask path is unmeasured (ADR-277 D8).
+  // The hosted exposure is an ADR-339 residual with its own follow-up.
+  SOLEUR_DISABLE_REVIEW_SEAT_GUARD: "1",
+  // launch-check files issues in a customer's tracker, so the skill refuses `issues --create` and the report write when the run is unattended (CI set,
+  // or this variable). A hosted session has no human at a terminal, so the refusal is switched on here: a seatbelt against an ambient or accidental run, and
+  // not a mechanical gate (a Bash call can set the variable inline; no hosted Bash deny is added for it, ADR-314 L9). With it a hosted session may scan,
+  // render --dry-run and preview, and a hosted `render` that writes the report is refused too (headless-write-refused).
+  LAUNCH_CHECK_HEADLESS: "1",
 } as const);
 
-// Defense-in-depth: only env var names from PROVIDER_CONFIG are allowed
-// as service token keys. Prevents injection of LD_PRELOAD, NODE_OPTIONS, etc.
-// Exported (feat-open-web-egress #9534): the entitled-session sandbox
-// `credentials.envVars` deny census reuses this exact set so the BYOK
-// secret census can never drift out of sync with the injection allowlist
-// (the census derives FROM this export, never a hand-copied list).
+// Defense-in-depth: only env var names from PROVIDER_CONFIG (excluding
+// hosted-OpenCode-only legacy exclusions per CTO T1 / W02) are allowed
+// as legacy service token keys. Prevents injection of LD_PRELOAD, NODE_OPTIONS,
+// and OPENROUTER_API_KEY into Claude sessions. The sandbox deny census in
+// `agent-runner-sandbox-config.ts` explicitly unions both this allowlist and
+// `LEGACY_EXCLUDED_SERVICE_ENV_VARS` so exclusion from injection never drops a
+// key from the tool deny census.
 export const ALLOWED_SERVICE_ENV_VARS = new Set(
-  Object.values(PROVIDER_CONFIG).map((c) => c.envVar),
+  Object.values(PROVIDER_CONFIG)
+    .map((c) => c.envVar)
+    .filter((envVar) => !LEGACY_EXCLUDED_SERVICE_ENV_VARS.has(envVar)),
 );
 
 // The two auth variables are mutually exclusive: the CLI subprocess
@@ -195,6 +240,45 @@ export interface BuildAgentEnvOptions {
    * `seccompArtifactFor` in agent-sandbox-seccomp.ts, shared with `buildAgentSandboxConfig`.
    */
   sandboxUnixDeny?: boolean;
+  /**
+   * #11637 PR-3b2 Phase 6 (R6, F95, AC-B1): the flag-on row, present ONLY when the session's broker chain is live (armed and
+   * acknowledged by the forwarder). The real scoped token is held by the injector alone; the session gets the per-session
+   * stand-in `brokerPlaceholder` as `GH_TOKEN` and through the fixed-body askpass as `GIT_INSTALLATION_TOKEN`, the CA bundle
+   * (system roots + the session CA, a copy sandboxed clients can read; server/broker-session-files.ts) as every key of
+   * `BROKER_LIVE_TRUST_ENV`, and `noProxy` (the inject hosts removed;
+   * the same value the SandboxNetworkAccess arm reads) as `NO_PROXY`. `HTTP(S)_PROXY` stays the forwarder and
+   * `NODE_USE_ENV_PROXY` is never set. Requires `egressProxy` and `gitAskpassScriptPath`; never with `ghToken` or
+   * `gitInstallationToken` (a flag-on session never mints the unscoped token, F2, AC-L15).
+   */
+  brokerLive?: BrokerLiveEnv;
+}
+
+/** The flag-on env row's inputs (see `BuildAgentEnvOptions.brokerLive`). */
+export interface BrokerLiveEnv {
+  brokerPlaceholder: string;
+  /** The session's CA bundle: the system roots followed by the session CA (`prepareBrokerSessionFiles`). */
+  caBundlePath: string;
+  noProxy: string;
+}
+
+/**
+ * The trust keys of the brokerLive row, all set to the CA bundle (review B1, design-architecture P2-1): `SSL_CERT_FILE` for
+ * Go (`gh`) and OpenSSL clients, `GIT_SSL_CAINFO` for git (it REPLACES libcurl's roots, hence a bundle, not the CA alone), and
+ * `NODE_EXTRA_CA_CERTS` for Node. The CI session rows (test/infra/egress-chain/session-rows.ts) take these values from
+ * `buildAgentEnv`. The Claude Code CLI process inherits these keys too, not only its sandboxed tool children (CTO R7): the SDK
+ * session's env is the CLI's env, so the CLI's own model calls trust this bundle (server/broker-session-files.ts).
+ */
+export const BROKER_LIVE_TRUST_ENV = ["SSL_CERT_FILE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"] as const;
+
+/** The stand-in's shape (CTO Phase 6 fork 8): printable, never a `gh*_` token prefix. */
+const BROKER_PLACEHOLDER_RE = /^soleur-stand-in-[0-9a-f]{32}$/;
+
+function assertBrokerLive(opts: BuildAgentEnvOptions, b: BrokerLiveEnv): void {
+  if (opts.ghToken || opts.gitInstallationToken) throw new Error("buildAgentEnv: brokerLive with an installation token");
+  if (!opts.egressProxy) throw new Error("buildAgentEnv: brokerLive without the egress forwarder");
+  if (!opts.gitAskpassScriptPath) throw new Error("buildAgentEnv: brokerLive without the askpass path");
+  if (!BROKER_PLACEHOLDER_RE.test(b.brokerPlaceholder)) throw new Error("buildAgentEnv: brokerLive stand-in is malformed");
+  if (!b.caBundlePath.startsWith("/") || b.noProxy.length === 0) throw new Error("buildAgentEnv: brokerLive CA path or NO_PROXY missing");
 }
 
 /**
@@ -252,6 +336,12 @@ export function buildAgentEnv(
   if (opts?.ghToken) {
     env.GH_TOKEN = opts.ghToken;
   }
+  // #11637 PR-3b2 (R6, F95): the flag-on row's stand-in, never the token (see BuildAgentEnvOptions.brokerLive).
+  const brokerLive = opts?.brokerLive;
+  if (brokerLive) {
+    assertBrokerLive(opts as BuildAgentEnvOptions, brokerLive);
+    env.GH_TOKEN = brokerLive.brokerPlaceholder;
+  }
 
   // In-sandbox raw-git credential path (plan item 1). `GH_TOKEN` authenticates
   // the `gh` CLI but NOT `git push`/`fetch`/`pull`. These six vars are the
@@ -261,7 +351,7 @@ export function buildAgentEnv(
   // (a cosmetic progress-meter toggle, irrelevant to a non-interactive sandbox
   // subprocess) and cannot replicate its argv-level `HELPER_RESET`
   // (`-c credential.helper=`) because the agent builds its own `git` argv;
-  // `GIT_CONFIG_NOSYSTEM`+`GIT_CONFIG_GLOBAL=/dev/null` neutralize system/global
+  // `GIT_CONFIG_NOSYSTEM`+`GIT_CONFIG_GLOBAL` (now set for EVERY session by GIT_CARRIER_ENV_PIN) neutralize system/global
   // helpers, and the connected repo is freshly cloned with no repo-local
   // `credential.helper`, so `GIT_ASKPASS` is authoritative. The token rides
   // `GIT_INSTALLATION_TOKEN` (env) and is `printf`'d by the fixed askpass
@@ -275,8 +365,13 @@ export function buildAgentEnv(
     env.GIT_USERNAME = "x-access-token";
     env.GIT_INSTALLATION_TOKEN = opts.gitInstallationToken;
     env.GIT_TERMINAL_PROMPT = "0";
-    env.GIT_CONFIG_NOSYSTEM = "1";
-    env.GIT_CONFIG_GLOBAL = "/dev/null";
+    // GIT_CONFIG_NOSYSTEM / GIT_CONFIG_GLOBAL ride GIT_CARRIER_ENV_PIN for every session (#9600).
+  } else if (brokerLive && opts?.gitAskpassScriptPath) {
+    // The same fixed-body askpass set, carrying the stand-in: the injector replaces the Authorization header (F95).
+    env.GIT_ASKPASS = opts.gitAskpassScriptPath;
+    env.GIT_USERNAME = "x-access-token";
+    env.GIT_INSTALLATION_TOKEN = brokerLive.brokerPlaceholder;
+    env.GIT_TERMINAL_PROMPT = "0";
   }
 
   // feat-open-web-egress (#9534) — credentialed per-session proxy URL. Set
@@ -289,18 +384,27 @@ export function buildAgentEnv(
   // the proxy even with these hosts listed — the gateway must therefore
   // allow them (they are ordinary public CONNECTs) and the ADR records the
   // control-plane audit noise as accepted Phase-A posture.
+  // > Superseded 2026-11-18 (#12585): re-measured on SDK 0.3.321, the CLI's
+  // > own Messages API traffic to a NO_PROXY host (api.anthropic.com) goes
+  // > DIRECT and never reaches the gateway (ADR-278 addendum, measurement 4). Since ADR-354 the host it calls is the model relay on
+  // > 127.0.0.1, which NO_PROXY covers as well.
+  // > Sandboxed commands never see this env: the SDK proxy gives them its
+  // > own, and the canUseTool SandboxNetworkAccess arm denies the hosts below.
   if (opts?.egressProxy) {
     const proxyUrl = `http://${opts.egressProxy.workspaceId}:${opts.egressProxy.token}@127.0.0.1:${opts.egressProxy.port}`;
-    // Curl-class stacks DO honor this — keep it complete for those even
-    // though the SDK API path ignores it (spec TR7 arm on NO_PROXY).
-    const noProxy =
-      "localhost,127.0.0.1,::1,api.anthropic.com,mcp-proxy.anthropic.com,statsig.anthropic.com,*.sentry.io,*.datadoghq.com,*.supabase.co,*.supabase.in,api.stripe.com,github.com,*.github.com";
+    // Curl-class stacks DO honor this. One source with the SandboxNetworkAccess
+    // arm (#12585, CTO T1): server/sandbox-network-access.ts.
+    // #11637 PR-3b2 (R6, Guard 6 row 4): a brokerLive session's one per-session value, shared with the arm.
+    const noProxy = brokerLive ? brokerLive.noProxy : WEB_EGRESS_NO_PROXY;
     env.HTTP_PROXY = proxyUrl;
     env.HTTPS_PROXY = proxyUrl;
     env.http_proxy = proxyUrl;
     env.https_proxy = proxyUrl;
     env.NO_PROXY = noProxy;
     env.no_proxy = noProxy;
+  }
+  if (brokerLive) {
+    for (const key of BROKER_LIVE_TRUST_ENV) env[key] = brokerLive.caBundlePath;
   }
 
   // Deployed plugin root for the agent's `bash` shell-outs (Slice B / #6223).
@@ -342,7 +446,25 @@ export function buildAgentEnv(
     );
   }
 
-  if (opts?.claudeTmpDir) env.CLAUDE_CODE_TMPDIR = opts.claudeTmpDir;
+  if (opts?.claudeTmpDir) {
+    env.CLAUDE_CODE_TMPDIR = opts.claudeTmpDir;
+    // #11764 — TMPDIR is the lever every descendant mktemp reads (hooks, skill
+    // scripts, `srt` fixtures, `claude-http-*`, subagent scratch). Routing it
+    // at the same per-tenant base lands that scratch under `/tmp/.cs/<tenant>`
+    // — repo-owned and age-reaped by tmpfs-guard's owned-base arm — instead of
+    // scattered across shared `/tmp` top level (the 6.3k-entry count-shaped
+    // leak). Set AFTER the allowlist loop above so it beats an ambient
+    // `process.env.TMPDIR` copy; TMPDIR was already allowlisted, and the
+    // sandbox binds `/tmp/.cs` writable for exactly this path.
+    // Scope caveat: the injected path is authoritative ONLY on the direct
+    // spawn path. On the flag-gated outer-wrap arm, `agent-outer-wrap.ts:458`
+    // re-pins `TMPDIR=/tmp` over this built env (the session tmpfs the wrap
+    // itself provisions), and inside the inner sandbox `/tmp/.cs` is an
+    // ephemeral tmpfs mask — so this value never reaches the sandboxed
+    // child's /tmp tree on that arm.
+    // Callsite contract: the tenant dir exists because the Claude Code CLI creates CLAUDE_CODE_TMPDIR before spawning — an unsandboxed consumer in the window before creation gets ENOENT (loud, safe direction).
+    env.TMPDIR = opts.claudeTmpDir;
+  }
 
   // #10455 (a): per-session seccomp artifact. Egress is read from the SAME handles that set the egress
   // env above (`ghToken` -> GH_TOKEN, `egressProxy` -> HTTPS_PROXY). Only a no-egress session with the

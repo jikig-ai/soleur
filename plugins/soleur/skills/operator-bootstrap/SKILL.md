@@ -213,6 +213,15 @@ hook asks about `--apply` only, and the approval prompt is the one place a perso
 `begin` and a `settle` line. Hand off by **running the stages yourself** per §Running a generated
 script, not by giving the person a script path to run.
 
+When a runbook routes on the script's marker lines, walk that routing table as a state machine, because no suite
+runs it. Write it as an ordered first-match list that ends in a catch-all stop, and define the marker rows it reads
+before its first row. List every reachable state (each partial failure, each post-rollback state), the row it
+matches first, and why no earlier row matches; a state whose first match is the wrong step, or a broad early row
+that hides a later one, is a defect. A procedure that cannot prove its closing state from vendor evidence runs in
+one sitting; a later session that finds it half-done stops rather than resumes. Post the state-to-row table in the
+PR body, citing the commit it walked, and re-walk it after each fix round that adds a state.
+See `knowledge-base/project/learnings/2026-11-27-a-runbook-routing-table-is-a-state-machine-the-code-never-sees.md`.
+
 ## Running a generated script
 
 This is the AGENT PROTOCOL. A person with no terminal can complete a bootstrap with it, because the
@@ -319,6 +328,8 @@ beside it as `knowledge-base/project/specs/feat-<name>/bootstrap-runs.jsonl`. Th
 keeps that fixed name and is gitignored (re-runs would conflict on it); to keep a finished run's
 record, copy it to `bootstrap-runs-<issue>.jsonl` beside the archived script, a name the ignore
 rule does not match, and point to it from the spec's `tasks.md`.
+
+**Exception: a standing relay.** A script that has to be re-run on every rotation lives beside the root it serves, at `apps/<app>/infra/scripts/`, not in a spec directory (ADR-228 amendment log, 2026-12-17).
 
 That is the rule's own `<feature>/` prefix (`hr-multi-step-post-merge-bootstrap-script` names
 `<feature>/bootstrap.sh`, and the feature's tracked artifact home is its spec directory); it is

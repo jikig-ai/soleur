@@ -8,7 +8,9 @@ import { NextResponse, type NextRequest } from "next/server";
 import { TC_VERSION } from "@/lib/legal/tc-version";
 import { buildCspHeader } from "@/lib/csp";
 import { resolveOrigin } from "@/lib/auth/resolve-origin";
+import { isSessionFault } from "@/lib/auth/revocation-bounce";
 import { PUBLIC_PATHS, TC_EXEMPT_PATHS } from "@/lib/routes";
+import { safeReturnTo } from "@/lib/safe-return-to";
 // Edge middleware cannot import `@/server/observability` (pulls `node:crypto`
 // + `pino`, breaks edge bundle). Use the lib/ edge-safe variant instead;
 // see `lib/auth/validate-origin.ts:3-7` for the documented constraint.
@@ -192,6 +194,14 @@ const NON_DOCUMENT_DESTS = new Set([
   "sharedworker",
 ]);
 
+// #4672 — the away-user approval landing path (/dashboard/approvals/<uuid>), the one dashboard path whose signed-out
+// redirect carries a return target.
+const APPROVAL_LANDING_PATH_RE = /^\/dashboard\/approvals\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const AUTH_FAULT_REPORT_INTERVAL_MS = 60_000;
+// By status: a made-up cookie counts as a fault with status 0, and must not hide a 429 or a 5xx. The keys are few.
+const lastAuthFaultReport = new Map<number | undefined, number>();
+
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
@@ -232,7 +242,6 @@ export async function middleware(request: NextRequest) {
     isDev: process.env.NODE_ENV === "development",
     supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL ?? "",
     appHost,
-    sentryReportUri: process.env.SENTRY_CSP_REPORT_URI,
     formActionExtra,
   });
 
@@ -336,7 +345,7 @@ export async function middleware(request: NextRequest) {
   const sessionOutcome = await Promise.race([
     supabase.auth
       .getSession()
-      .then((r) => ({ kind: "ok" as const, data: r.data }))
+      .then((r) => ({ kind: "ok" as const, data: r.data, error: r.error }))
       .catch((err) => ({ kind: "threw" as const, error: err as unknown })),
     new Promise<{ kind: "timeout" }>((resolve) => {
       _sessionTimer = setTimeout(
@@ -552,6 +561,21 @@ export async function middleware(request: NextRequest) {
   }
   const user =
     authOutcome.kind === "resolved" ? authOutcome.result.data.user : null;
+  if (!user && authOutcome.kind === "resolved") {
+    // The browser drops the redirect that follows as an ended session, so this is the only trace of a fault.
+    // Both errors: a renewal that fails deletes the session, and `getUser()` then only says "missing".
+    const sessionError = sessionOutcome.kind === "ok" ? sessionOutcome.error : null;
+    const fault = [authOutcome.result.error, sessionError].find(isSessionFault);
+    // At most one a minute per process and status: an outage hits every request.
+    if (fault && Date.now() - (lastAuthFaultReport.get(fault.status) ?? 0) >= AUTH_FAULT_REPORT_INTERVAL_MS) {
+      lastAuthFaultReport.set(fault.status, Date.now());
+      await reportEdgeSilentFallback(new Error("mw-auth: no usable answer about the session"), {
+        feature: "middleware",
+        op: "mw_auth.error",
+        extra: { errorName: fault.name, status: fault.status, code: fault.code },
+      });
+    }
+  }
 
   // Server-Timing stage descriptors — emitted on EVERY authenticated
   // passthrough (documents AND /api/*, #8978; success path only —
@@ -704,6 +728,13 @@ export async function middleware(request: NextRequest) {
   }
 
   if (!user) {
+    // #4672 — a signed-out tap on an approval push lands on sign-in and comes back to the same request after sign-in and
+    // MFA. Only the exact approval landing path is carried (UUID-shaped, then re-validated by safeReturnTo, which the
+    // login form applies again); every other path keeps the bare /login redirect it always had.
+    if (APPROVAL_LANDING_PATH_RE.test(pathname)) {
+      const returnTo = safeReturnTo(pathname);
+      if (returnTo) return redirectWithCookies("/login", new URLSearchParams({ redirectTo: returnTo }));
+    }
     return redirectWithCookies("/login");
   }
 

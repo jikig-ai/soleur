@@ -1,19 +1,21 @@
 # git-data LUKS cutover runbook — #5274 Phase 3 / Sub-PR 3.D / ADR-068
 
 Runbook for the git-data LUKS cutover route. **Since #8211 PR2 the route runs real modes, not only
-the proof.** `git-data-cutover.yml` takes `mode=proof|flip|rollback|unfreeze|redeploy` (default proof):
+the proof.** `git-data-cutover.yml` takes `mode=proof|flip|rollback|unfreeze|redeploy|refs_assert` (default proof; the wipe family, `wipe_check|wipe|wipe_finish|snapshot_clear`, runs in its own job):
 `proof` is the read-only gate (authenticates to root on git-data through the ADR-220 web-1 jump, reads
 the store state and the fence shape, exits); `flip` runs the full window (proof -> freeze -> flag on ->
 same-version webhook redeploy -> per-host `git_data_store=` readback -> unfreeze -> transactional probe
 -> the `GIT_DATA_LUKS_CUTOVER_AT` stamp); `rollback` is flag-off plus the same redeploy (it never
 repoints a mount — the flag-off readback is the rollback); `unfreeze` clears the freeze sentinel
-(own lineage, or a stranded one via the `lineage` input); `redeploy` is the standalone pin-load lever.
+(own lineage, or a stranded one via the `lineage` input); `redeploy` is the standalone pin-load lever; `refs_assert` (#11431) is the read-only host read of the replicated refs that lets REFS-CONFIRMED be attained ([Reading REFS-CONFIRMED](#reading-refs-confirmed)).
 There is no copy or repoint — the store has served the LUKS mapper since boot (ADR-239); the old
 plaintext volume is retained read-only until its wipe decision (#6897/#8571). The residue on it ends
 when that volume is destroyed by the DL-2 wipe, never mounted to purge in place; the target date and the slip
-rule are in ADR-239, amendment 2026-10-09. Three further modes, `wipe_check`, `wipe` and `wipe_finish` (#10138),
+rule are in ADR-239, amendment 2026-10-09. Four further modes, `wipe_check`, `wipe`, `wipe_finish` and `snapshot_clear` (#10138),
 run in a separate job (`wipe`) and retire that volume by detaching it and deleting it at the provider API; they
 are owner-named and described in [The wipe](#the-wipe-dl-2-10138--6897).
+
+> **Superseded 2026-10-27 (#11195), as to "when that volume is destroyed by the DL-2 wipe":** the volume was deleted at the provider API on 2026-10-27 by a Terraform destroy, not by the DL-2 wipe; see "Plaintext-volume destroy".
 
 **No SSH in this runbook.** Every read below is a workflow annotation, a Better Stack API read or a
 Sentry query. The dispatch itself uses SSH transport off the app host; you never SSH a host to check
@@ -21,13 +23,28 @@ whether it worked (`hr-no-ssh-fallback-in-runbooks`).
 
 ## Preconditions for the flip (the workflow enforces them — do not book a window early)
 
-The modes exist (PR2). The `flip` dispatch is refused unless all of these hold:
+The modes exist (PR2). The `flip` dispatch is refused unless all of these hold, except where an item below says the workflow does not enforce it (#8209, the heartbeat re-read, the per-id re-erasure path):
 
 - **#8211 PR2 merged** — the real modes on real mechanisms (freeze model, same-version webhook
   redeploy, flag-off-only `rollback`, `web-1-swap` membership). PR1 (PR #8564, ADR-239) moved the
   store onto the LUKS mapper at boot and shipped the store assertion. See
   [The LUKS-serving render](#the-luks-serving-render-pr1-of-8211).
 - **#8209** — evict the repo-secret-reachable credentials from `prd_terraform` (its own ADR).
+  **OPEN as of 2026-11-01; the outcome is the owner's and none is recorded here.** The Tier-B eviction
+  work (steps O1 to O12) is recorded on #8209 in the comments from
+  [2026-09-24](https://github.com/jikig-ai/soleur/issues/8209#issuecomment-5809708177) to
+  [2026-10-04](https://github.com/jikig-ai/soleur/issues/8209#issuecomment-5977841012). Of the four evicted
+  credentials only `DOPPLER_TOKEN_TF` has a recorded old-value invalidation probe; `HCLOUD_TOKEN`,
+  `CF_API_TOKEN_R2` and `TF_STATE_AWS_*` each still need a rotation with that probe (CTO ruling of
+  [2026-10-12](https://github.com/jikig-ai/soleur/issues/8209#issuecomment-6121380852)), and no completion
+  record exists as of 2026-11-01 (the newest #8209 comment is that ruling). No ruling puts the other open
+  #8209 items (#9294, #9295, #9361, #9362, the entrypoint-audit dispatch and the O13 items gated on O12b)
+  out of scope for the flip: the owner confirms on #8209 which of them gate it. The item clears only on the
+  probe evidence for all three rotations, or on an acceptance the owner writes on #8209 in the owner's own
+  words naming the three credentials and the residual; a comment an agent posts through the owner's login
+  never counts. The workflow does not enforce this: `precondition_8209_open` reads only that
+  `DOPPLER_TOKEN_INFRA_PRIVILEGED` is present, so it is a hard stop held by the owner (RF0 of the
+  [real-flip run sheet](#real-flip-run-sheet-8211)).
 - **#7226 / #5914** — pin the SSH host keys of web-1 and git-data (ADR-237). Staged; the open items
   are the [host-key pinning post-merge sequence](#host-key-pinning-post-merge-sequence-7226-5914)
   below:
@@ -36,7 +53,10 @@ The modes exist (PR2). The `flip` dispatch is refused unless all of these hold:
     `connection` blocks and this workflow's two hops are strict; git-data's key is Terraform-minted
     and rotated on every replace; the app's transport pins when a pin is published (since
     PR #9096 it always pins, and an absent pin refuses).
-  - [ ] Step 1 — every merge-triggered apply is `success` (the `web_1_host_key_probe` ran).
+  - [x] Step 1 — every merge-triggered apply is `success` (the `web_1_host_key_probe` ran). Ticked by the owner's
+    instruction on 2026-11-04. Read: the eight newest `apply-web-platform-infra.yml` push runs (2026-11-03T00:40Z
+    to 2026-11-04T09:12Z, newest `9921efb93d`) all concluded `success`; the `apply` job of the last two ran its
+    host-probe heartbeat step green. Older merge-triggered applies were not re-read.
   - [x] Step 2 — rung-2 re-rehearsal, then the evidence-only PR. Done: rehearsal run
     [35914294265](https://github.com/jikig-ai/soleur/actions/runs/35914294265) (2026-09-23, `main`,
     `success`), evidence PR #8655 merged 2026-09-23 (#5914 issuecomment-5803357950).
@@ -68,7 +88,8 @@ The modes exist (PR2). The `flip` dispatch is refused unless all of these hold:
     **Since PR #9096 (#5914, host-key step 6):** the resolver throws on an absent pin whatever the
     flag says, and a dispatch from `main` reads `TOFU_ARM absent`, which satisfies the reminder. The
     other conditions stand: the pin present in `prd`, #8572 paging, and #8211's per-id re-erasure
-    path (the flip must not happen before it exists, rehearsal flip excepted per the run sheet's Art. 17 rule; see host-key step 5, "Requests after the
+    path, which is built (PR #10905: the ledger and `cron-git-data-erasure-redrive`); the open precondition is its paging rule and monitor
+    routing, #10914 (the flip must not happen before that is applied, rehearsal flip excepted per the run sheet's Art. 17 rule; see host-key step 5, "Requests after the
     window").
     **Since #8572:** the paging condition is met once its PR has merged **and** both of its runs
     are green: `apply-sentry-infra.yml` (it creates the `git-data-host-key-pin-fault` rule and adds
@@ -81,10 +102,14 @@ The modes exist (PR2). The `flip` dispatch is refused unless all of these hold:
     `sentry_alert live fidelity: PASS`. Before the flip only its boot arm can fire, so "no `pin_fault` event" never
     counts as healthy: a network attacker can hold every dial before the host-key check, which
     stays unclassified, so the flip check needs positive replication evidence. #8211's per-id
-    re-erasure path stays a **hard** precondition beside it.
-  - [ ] **An ssh client in the web-platform image** (PR #9096): the startup line reads
+    re-erasure path is built (PR #10905); its paging rule and the routing of its Sentry monitor (#10914) stay a **hard** precondition beside it.
+  - [x] **An ssh client in the web-platform image** (PR #9096): the startup line reads
     `git_data_ssh_client=present` on the deployed build
     (`doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 30m --grep git_data_ssh_client=`).
+    Read 2026-11-01 after the merge of `78de558634` (the build served at the read, `30fd787978`, contains
+    it, per `deploy-arm.sh served`): one `git_data_ssh_client=present` row per host at 11:46:21Z (`soleur-web-platform`) and
+    11:47:37Z (`soleur-web-2`), and on every later container start that day, eight rows in all and none reading `absent`. The line fires once per container start, so a
+    `--since 30m` read can miss it; use an explicit `--since` that covers the deploy.
     Until PR #9096, `node:22-slim` plus `--no-install-recommends` shipped no `ssh` (git only
     Recommends openssh-client), so every app-side git-data dial failed ENOENT: every Art. 17
     erasure read `unreachable`, and no replication call could run. Required before
@@ -99,14 +124,20 @@ The modes exist (PR2). The `flip` dispatch is refused unless all of these hold:
   armed after a measured `up` transition on the CURRENT host (the manifest row's `arming_pending` is
   gone), and a re-read at the flip dispatch shows it `up` with a `state=ok` event under 15 minutes
   old and later than that host's `boot_complete`. A box ticked once goes stale at the next replace,
-  so it is RE-READ, never remembered. **Armed 2026-10-12 (#9438, record PR):** the host that
+  so it is RE-READ, never remembered. **ENFORCED since #9943:** the flip's `Flip preconditions`
+  step in `git-data-cutover.yml` reads both evidences itself — heartbeat status `up` via the
+  betteruptime API and a `state=ok` row newer than the newest `boot_complete` on
+  `host_name=soleur-git-data` — and refuses `verdict=liveness_unproven` on absent, stale,
+  pre-boot or unreadable evidence, so the by-hand read below is belt-and-suspenders, no longer
+  the only control. **Armed 2026-10-12 (#9438, record PR):** the host that
   replace run 38140050880 created (its `boot_complete` was read; the run's own conclusion is `failure`, at
   a post-apply step after "Apply complete") was armed with `--arm-one` (#9980), `outcome=armed`, `status=up`
   within 11 s, id 506836; the pre- and post-arm `--status` reads are on #9438. That is one read at one
   instant, not the flip-time re-read, which is still taken at the flip dispatch and is the binding one. The
   pre-arm soak read (step 6) is not recorded in this PR or on #9438. Procedure and reads:
-  [Liveness heartbeat](#liveness-heartbeat-9438). Until #9943 enforces it in the workflow, this item
-  and its re-read are the only control.
+  [Liveness heartbeat](#liveness-heartbeat-9438). #9943 enforces it in the workflow (`Flip
+  preconditions`, `verdict=liveness_unproven`, fail-closed on unreadable reads); the re-read
+  below remains the human check around the machine gate.
 - **No post-flip rotate route is accepted, in writing (#10175).** The owner has recorded that from the first flip no
   workflow dispatch can rotate the LUKS key until #8571 or the "store measured empty" marker lands, and names the
   [break-glass](#when-a-rotate-is-needed-after-the-flip-10175) as the only route for a key compromise.
@@ -132,6 +163,7 @@ gh workflow run git-data-cutover.yml --ref main -f mode=<MODE> -f confirm=<TOKEN
 | `rollback` | `ROLLBACK-GIT-DATA` | flag off + the same redeploy + `git_data_store=disabled` readback + unfreeze. Never touches a mount or volume. |
 | `unfreeze` | `UNFREEZE-GIT-DATA` | clears a same-lineage sentinel + restarts `git-data-gc.timer` (exit 6 if the timer will not start). A STRANDED sentinel (its writing run is dead) needs `-f lineage=cutover-<dead run id>`. Foreign or unattributed sentinels refuse. |
 | `redeploy` | `REDEPLOY-GIT-DATA` | the standalone pin-load/same-version redeploy lever (no flag or host touch). |
+| `refs_assert` | `REFS-ASSERT-GIT-DATA` | the read-only host read of the replicated refs (job `cutover`, store flag OFF: it refuses `flag_already_true` under an on flag). It runs the access gate and the verified-only store probes (a held freeze refuses `cutover_frozen`), then ONE host session that prints counts and at most two commit shas, never a name. Takes no other input. REFS-CONFIRMED is exactly a green run of it, read as in [Reading REFS-CONFIRMED](#reading-refs-confirmed). |
 | `wipe_check` | `WIPE-CHECK-GIT-DATA` | the read-only front of the wipe (job `wipe`): the soak precheck in report-only form, the provider reads, the boot-signal read and the one-session host assertion including the host-local counts-only listing (a transient device-mapper snapshot with a RAM copy-on-write file, removed before the run ends; a killed run can leave one, see `snapshot_clear`). No loader, detach or delete call. Takes `volume_id`. Ends `NOT authorization`. |
 | `snapshot_clear` | `CLEAR-SNAPSHOT-GIT-DATA` | removes a LEFTOVER throwaway device-mapper snapshot of the plaintext volume (job `wipe`, no Tier-B loader, no provider write): the W4 identity read, the SSH bridge, then the host verb with phase `clear`. It proves the leftover is the one the listing makes (origin = the typed device, non-persistent, a loop-backed COW and any mount under the pinned `/dev/shm/tmp.<id>` directory) and refuses `wipe_snapshot_not_ours` otherwise; with no leftover it answers `snapshot=absent`. It never detaches or deletes a volume. See [A leftover snapshot](#a-leftover-snapshot-snapshot_clear). Owner-gated by the same environment as `wipe`. |
 | `wipe` | `WIPE-GIT-DATA` | detaches and then deletes, at the provider API, the plaintext volume the owner names by `volume_id`, after the full evidence front. Owner-named, environment-approved. See [The wipe](#the-wipe-dl-2-10138--6897). |
@@ -153,6 +185,7 @@ promise.
 | `rollback` | the same web-1 container restart, with the flag off; git-data keeps serving | as `flip`, plus the erasure probe that follows | as above |
 | `flip` to `rollback` (the flag-on window, #8211) | **no host stops, but the app runs the flag-on path for any user who opens a workspace or starts a session** from the flip's redeploy until the rollback's redeploy has restarted both hosts: a session's working tree is created under `WORKTREE_ROOT` on the web host (in the container's writable layer) and replicated to git-data only at session end. A session killed by a redeploy never replicates, and the rollback's redeploy discards every tree under `WORKTREE_ROOT`, so a session killed or still running at the rollback loses its unreplicated work (it may be the only copy). A user opening an existing workspace in the window can find it missing until the rollback. Delete Account inside the window removes both `/workspaces/<id>` and the `WORKTREE_ROOT/<id>` tree, on the serving host only (see the run sheet's Art. 17 rule) | *not measured*: it is the minutes between the flip's per-host `enabled` readback and the rollback's per-host `disabled` readback, so it includes the rollback's redeploy and the second dispatch's approval wait; the first run records it in the evidence block | `apps/web-platform/server/workspace-resolver.ts` (`getWorkspaceWorktreeRoot`, `isGitDataStoreEnabled`), `apps/web-platform/infra/lib/docker-run-tuple.py` (the mounts), `apps/web-platform/server/git-data-replication.ts` (replication at session end) |
 | `redeploy` | the same web-1 container restart; no flag or host change | ~75 s | as above |
+| `refs_assert` | nothing | n/a | read-only: the access gate, the store probes and one host session that runs a single read of the refs. It holds the `web-1-swap` group while it runs, so it blocks a deploy for its duration, as `proof` does |
 | `wipe_check` | nothing | n/a | no volume or provider state changes: provider API reads, a Better Stack read and one host-side session that creates and removes a transient host-local device-mapper snapshot (mounted read-only; a killed run can leave it, see `snapshot_clear`) |
 | `snapshot_clear` | nothing | n/a | removes one LEFTOVER host-local device-mapper snapshot of the plaintext device, its loop device and its RAM copy-on-write file; no volume or provider operation |
 | `wipe`, `wipe_finish` | nothing stops: git-data keeps serving from the LUKS volume. The retired plaintext volume (not serving since boot) is detached, then deleted at the provider API; no web restart, no flag write, no freeze. During `wipe` (and `wipe_check`), a transient host-local device-mapper snapshot of the kernel read-only plaintext device (copy-on-write file in RAM) exists on the git-data host and is removed before the run continues | *not measured*: no destructive run has happened; the job bound is 30 min (`timeout-minutes: 30`) | `.github/workflows/git-data-cutover.yml` job `wipe`; [The wipe](#the-wipe-dl-2-10138--6897) |
@@ -165,11 +198,78 @@ Account request is refused by the store wrappers, the account deletion itself st
 refusal is a logged Art. 17 event (`op:git-data-bare-repo-erasure`). Before the first flip nothing is
 lost, because the store is empty. After a flip the claim weakens: the app deliberately does not gate
 erasure on the flag, so a re-flip or a freeze stranded after the first window can leave real repositories
-behind, and the per-id re-erasure path for a populated store is not built (the CPO condition on #8211,
-recorded in the plan). The refused ids are swept from Sentry (`op:git-data-bare-repo-erasure`, from the
-start of the window) and re-driven afterwards, and the Art. 12(3) one-month clock runs from the request,
+behind, and the per-id re-erasure path for a populated store is the durable pending ledger plus the
+`cron-git-data-erasure-redrive` cron (#8211, the CPO condition): every non-erased outcome is recorded at
+deletion; the cron runs every 15 minutes and retries each row at most once an hour until the host reports
+`erased`. It erases only an id whose account is really gone (`git_data_erasure_owner_gone`): a row whose
+owner still exists, such as an aborted deletion or a wrong seeded id, is kept, never erased, and warned once
+per run as `owner_still_exists`. Ids refused before the ledger was live, or whose ledger write failed, are
+swept from Sentry (`op:git-data-bare-repo-erasure`, from the start of the window) and seeded into it with the
+cron's manual event (`data.ids` plus `data.requested_at`, the original request time, so the Art. 12(3) clock
+is not restarted). The ledger itself is Sentry-visible only through that cron: the oldest pending age of
+rows whose owner is gone is gauged every run (a row whose owner still exists is an aborted deletion: it is never
+erased and warns separately after 3 days), and at 20 and 28 days the cron raises Sentry **error issues** (`escalation=20d`, `28d`),
+which the Sentry alert `git-data-erasure-redrive-escalation` emails (a fleet-wide refusal, `reason=no_erasure_progress`, is
+emailed earlier by `git-data-erasure-redrive-no-progress`; #10914). Those two rules are a hard precondition of the real flip:
+they count only once `apply-sentry-infra.yml` has applied them, `scripts/sentry-alert-live-fidelity.sh` passes against the live
+org, and the forced-event proof below has a named recipient. They cannot see a dead cron (no event, no page): routing the cron's Sentry monitor into `cron_monitor_failure` is the
+second PR of the Sentry README's two-PR rule and is also a precondition. That gap covers a dead OR FAILING cron: a heartbeat
+`?status=error` and the stage-failure ERROR events match neither rule either.
+Reading it without SSH: liveness is the `scheduled-git-data-erasure-redrive` monitor's check-ins (a run that did not complete its
+bookkeeping checks in `?status=error`), and the run-complete info event (`op:git-data-erasure-redrive`, message "git-data erasure
+re-drive run complete", with `byStatus`, which names the host's refusal reason, such as `unconfigured:pin_absent`) is emitted only
+on a run that claimed a row or found one pending (an idle run emits none). Stuck rows show as `reason:no_erasure_progress` (the host refusals' scrubbed details and exit codes ride its extra) and `reason:live_owner_aged`; the age tiers as `escalation:20d|28d`. To seed ids swept
+from Sentry, fire the manual event with the `soleur:trigger-cron` skill (`POST /api/internal/trigger-cron`) carrying `data.ids` and
+`data.requested_at`. Unmeasured
+residuals, for the Art. 30 entry: the manual event's `data.ids` are persisted in Inngest's event store and run
+state (the cron's own steps keep ids inside the step and return counts only), and deleted ledger rows may
+persist in Supabase backups. The Art. 12(3) one-month clock runs from the request,
 not from the re-drive; see #9153 for starting that clock automatically. During a `flip`, the freeze window is bounded by the finalizer: a stranded
 sentinel pages through the notify channel below.
+
+**Reading the ledger's age and run counts without SSH (#10914).** A run that claimed a row or found one pending emits one info
+event, `git-data erasure re-drive run complete`, carrying `oldestPendingAgeSeconds` (rows whose owner is gone),
+`oldestLiveOwnerAgeSeconds`, `claimed`, `erased`, `pending`, `ownerPresent`, `driven` and `byStatus`; none carries an id. An
+idle run (nothing claimed, empty ledger: the steady state, and the whole period before the flip) emits none, so an empty answer
+means the cron is idle OR dead and says nothing about which: liveness is the `scheduled-git-data-erasure-redrive` monitor's
+check-ins, never this read. Read the latest event with its age (an old `ranAt` is the last run that had work):
+
+```bash
+SENTRY_ISSUE_RO_TOKEN=$(doppler secrets get SENTRY_ISSUE_RO_TOKEN -p soleur -c prd --plain)
+ORG='https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu'
+ISSUE=$(curl -fsS -H "Authorization: Bearer ${SENTRY_ISSUE_RO_TOKEN}" \
+  "${ORG}/issues/?query=feature%3Acron-git-data-erasure-redrive%20op%3Agit-data-erasure-redrive%20level%3Ainfo&statsPeriod=1h" \
+  | jq -r '.[0].id // empty')
+[ -n "${ISSUE}" ] || echo 'no run-complete event in the last hour: idle OR dead (check the monitor check-ins for liveness)'
+[ -z "${ISSUE}" ] || curl -fsS -H "Authorization: Bearer ${SENTRY_ISSUE_RO_TOKEN}" "${ORG}/issues/${ISSUE}/events/latest/" \
+  | jq '{ranAt: .dateCreated, ageOfReadSeconds: (now - (.dateCreated | sub("\\.[0-9]+"; "") | fromdateiso8601) | floor)}
+        + ((.context // .extra) | {oldestPendingAgeSeconds, oldestLiveOwnerAgeSeconds, claimed, erased, pending, ownerPresent, driven, byStatus})'
+```
+
+`oldestPendingAgeSeconds` at or above 1,728,000 (20 days) is the escalation; 2,419,200 (28 days) is the last warning. The event
+does not carry the total row count: `claimed` is capped at 25 per run and a row is claimed at most hourly, so it is a lower
+bound, not the depth. A total count needs a gauge in the handler (a follow-up on #10914); this read is unverified against a live
+event until the cron has run in production.
+
+**Proving delivery with a forced event (#10914, owner-gated).** `scripts/sentry-alert-live-fidelity.sh` compares rule configuration
+only (enabled, detector, frequency, triggers, action filters, live versus `alert-reference.json`); it never fires an event and never
+reads `lastTriggered`, so a PASS does not show that anyone is emailed. After `apply-sentry-infra.yml` has applied the two rules, the
+OWNER runs this step (it needs the project DSN from Doppler and a human at a mailbox); #10914 does not close without it. No SSH:
+
+1. Send ONE synthetic test event through the Sentry ingest with the project DSN read from Doppler into a shell variable and never
+   echoed (no `set -x`, no `echo`, no pasting it into a transcript). Tag it `feature=cron-git-data-erasure-redrive` and
+   `escalation=20d`, with a message that DIFFERS from the handler's real tier messages (for example `SYNTHETIC delivery test for
+   #10914, safe to resolve`), so the real tier-20d issue group is not pre-seeded and its own first event still fires the rule. Use the
+   envelope or store endpoint on the DSN's ingest host (the DSN's public key and project id build the URL; see Sentry's
+   "Envelope" / "Store" endpoint docs for the payload shape).
+2. Confirm the rule fired: read `lastTriggered` for `git-data-erasure-redrive-escalation` with the Sentry README's existing
+   "Read the live route" call (`GET .../organizations/${SENTRY_ORG}/workflows/`, `jq` on the rule's name) and check that it advanced
+   past the time of step 1. An unchanged `lastTriggered` means the rule did not match: stop and diagnose before the flip.
+3. Confirm a NAMED person received the email, and record who. `issue_owners` with the `ActiveMembers` fallthrough can deliver to
+   nobody: when no code owner matches the event and no active member has issue-alert email enabled, `lastTriggered` still advances
+   and the mail goes nowhere. The closing condition therefore needs a human to confirm receipt; a rule that fired is not enough.
+4. RESOLVE the synthetic issue (never archive it: an archived issue fires no trigger on a later recurrence), then record the
+   `lastTriggered` time, the recipient and the issue link on #10914.
 
 ### When a cutover run fails (the notify channel)
 
@@ -184,6 +284,8 @@ email (secondary, best-effort). The body carries the run URL, the mode and verdi
 | `GC_TIMER_STOPPED` | the freeze sentinel is clear and only `git-data-gc.timer` would not start (`gc_timer_restart_failed` in the unfreeze step or finalizer log); the word does not say the rest of the run succeeded, so read any other failing step first (the finalizer may have unwound the flip). Gc stays stopped, so the weekly pack and prune is skipped (one missed run per week is the exposure) | re-dispatch `mode=unfreeze -f confirm=UNFREEZE-GIT-DATA` (no lineage input: the sentinel is already cleared; do not `gh run rerun` the flip for this). A second consecutive failure is a host incident, not a transient |
 | `RECOVERY_FAILED` | the unwind did not complete | check the flag in `prd`, both hosts' `git_data_store=` lines and the sentinel before any re-dispatch |
 | `PROBE_FAILED` | after a rollback or flip, the probe's store pre-flight refused, or provision, push or remove failed | the probe step log names `residue_left` when a synthetic repo survived (the next boot's store count then refuses, and `mode=proof` shows it as `store_not_empty`); `mode=proof` (read-only) re-verifies the STORE only: no mode re-runs the erasure probe (a second `mode=rollback` exits `nothing_to_rollback`), so a green proof is not evidence that erasure works, and Art. 17 for the window is discharged with the Sentry sweep (query under "Store not empty", step 3). No finalizer cleans the synthetic repository. The probe verifies the store first, so a git-data host that is still booting reads as its store verdict in the probe step log (`old_store_unmounted`, `store_not_on_mapper`, `store_unverified` or `cutover_frozen`) and nothing was pushed or removed; `cutover_frozen` is cleared with `mode=unfreeze` and the lineage of the run that wrote the sentinel (the proof refuses it too); a repositories directory that is missing then surfaces later as `probe_failed reason=provision` |
+| `REFS_ASSERT_FAILED` | `mode=refs_assert` read the store and it does not show a replicated branch tip (a FAILED word in the Verdict map rows "Refs assert (FAILED)") | the run writes nothing to the store. Read the word in the failing step's annotation with the `verdict=` grep of [Reading REFS-CONFIRMED](#reading-refs-confirmed); R6, the account deletion and any flip stay blocked; not retried until a new rehearsal |
+| `REFS_ASSERT_INCONCLUSIVE` | `mode=refs_assert` could not decide (an INCONCLUSIVE word, or a runner-side refusal before the host read); it is never evidence of non-replication | read the word, then the retry rule in [Reading REFS-CONFIRMED](#reading-refs-confirmed). A run with NO annotation (cancelled, or the reviewer rejected or let the approval expire) is `not read`: the owner re-dispatches |
 | `FAILED` (no other word) | the run failed and its finalizer ran; it found no stranded freeze and no partial unwind | read the failing step in the run log; for `mode=proof` nothing on any host changed |
 | `STATE UNKNOWN` | no finalizer output exists: the run was cancelled, timed out or lost its runner | read the flag, the sentinel and both hosts before anything else |
 
@@ -209,7 +311,11 @@ bash plugins/soleur/skills/flag-set-role/scripts/flip.sh new-sessions-paused prd
 bash plugins/soleur/skills/flag-set-role/scripts/flip.sh new-sessions-paused prd off
 ```
 
-`flip.sh ... prd on` also writes the Doppler mirror `FLAG_NEW_SESSIONS_PAUSED=1` in `dev` and `prd`, and `off` writes 0, so a container that (re)starts while Flagsmith is unreachable comes up refusing during the window. A container that is already running holds the last value Flagsmith gave it for up to 10 minutes of Flagsmith failure, so a single slow Flagsmith response (the client waits 200 ms) does not re-open the gate. A stale mirror of 1 left after the window would pause the fleet on the next Flagsmith failure, so run the `off` command and confirm the mirror is 0 when the window closes.
+`flip.sh ... prd on` also writes the Doppler mirror `FLAG_NEW_SESSIONS_PAUSED=1` in `dev` and `prd`, and `off` writes 0, so a container that (re)starts while Flagsmith is unreachable comes up refusing during the window. A container that is already running holds the last value Flagsmith gave it for up to 10 minutes of Flagsmith failure, so a single slow Flagsmith response (the client waits 200 ms) does not re-open the gate. A stale mirror of 1 left after the window would pause the fleet on the next Flagsmith failure, so run the `off` command and confirm the mirror is 0 when the window closes. The window closes at the rollback (R5 reads `disabled` on both hosts), not before: while `GIT_DATA_STORE_ENABLED` is true, do not run `off`. It also closes when a failed run's finalizer reads `disabled` on both hosts, or when a run aborts before the flag write (the flag was never true); `off` is allowed then. If R3 reads INCONCLUSIVE the flag stays on and the pause stays on: stop and take it to the CTO for a ruling, do not improvise a path.
+
+> **Superseded 2026-11-01 (#8211, CTO rulings), as to "while `GIT_DATA_STORE_ENABLED` is true, do not run `off`", for the first real flip only:** RF6 of the [Real-flip run sheet](#real-flip-run-sheet-8211) is the first deliberate exception: after a passed go gate the owner runs `off` with the flag true. A second, narrower exception ends a re-pause (never the first unpause): the `off` is allowed only after a named cause is cleared, a fresh RF2 pair confirms the re-pause is in force, and the owner records the cause in the owner's own typed words. A cause is cleared when a deliberate deploy is finished (green run, both hosts `enabled`, heartbeats alive, `deploy_in_flight` clear, zero data-integrity rows since the deploy; zero rows after a deploy that dropped the exemption is not a replication proof) or when a signal-group cause is followed by a complete fresh go-gate pass (RF5) whose window starts after the cause was cleared (if that pass cannot run, the re-pause stays and the question goes to the CTO). An unknown loss count (RF7) stays unknown after the re-pause ends. A re-pause caused by the data-integrity group never ends by `off` on the owner's call: it ends by rollback or a CTO ruling. Any other `off` with the flag true stays forbidden.
+
+> **Superseded 2026-11-01 (#8211, CTO ruling), as to three sentences above, for the first real flip only:** "The window closes at the rollback (R5 reads `disabled` on both hosts), not before" does not hold for the pause, which ends at RF6 or at the end of a re-pause (the flag-on window itself runs to the rollback or RF9). "`off` is allowed then" (for a failed run's finalizer reading `disabled` on both hosts, or a run that aborts before the flag write) also needs the freeze sentinel clear, because the freeze step runs before the flag write (the read-state rule, case 1 of the [Real-flip run sheet](#real-flip-run-sheet-8211)). "A container that is already running holds the last value Flagsmith gave it for up to 10 minutes of Flagsmith failure" is incomplete: when Flagsmith does not answer the code returns the last value or the baked mirror, so a container baked with mirror 1 refuses a new session whenever Flagsmith does not answer (see RF6).
 
 **What it refuses:** a new or resumed agent session (cc `dispatchSoleurGo` with no live Query, legacy `sendUserMessage` and `startAgentSession`), a first message on a new conversation (before the conversation row is created), `POST /api/repo/setup` and `POST /api/repo/create` (503, `Retry-After: 300`, code `quiet_window`, the connect-repo page shows calm retry copy), and the auto-sync agent. A refused message is **not** persisted and not sent: the user sends it again after the window. While the window is on, starting or resuming another conversation does not abort a legacy session that is already running.
 
@@ -222,9 +328,13 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1
   | jq -r '"\(.dt) \(.raw|fromjson|.host_name) \(.raw|capture("(?<line>agent_sessions_live=[0-9]+ cc_queries=[0-9]+ legacy_sessions=[0-9]+ starting=[0-9]+ new_sessions_paused=[01] refused_since_last=[0-9]+)").line)"' | sort
 ```
 
-Proceed only when, for EACH host: the newest row is under 2 minutes old (a stopped container emits nothing, so an old green row proves nothing), and the last two rows at least 90 seconds apart both read `new_sessions_paused=1` and `agent_sessions_live=0`. `agent_sessions_live` is cc queries + legacy sessions + `starting`, where `starting` counts entry calls still in flight (a start that passed the gate but has not registered yet), so it is an upper bound and never reads 0 while a clone is mid-flight. `refused_since_last` is the number of real refusals since the previous row: a non-zero value is the off-box proof that the gates fired.
+Proceed only when, for EACH host: the newest row is under 2 minutes old (a stopped container emits nothing, so an old green row proves nothing) (the `flip` workflow's own bound is stricter: the newest row per host must be at most 75 s old, one 60 s tick plus 15 s ingest slack, so a row that passes this by-hand reading can still be refused there), and the last two rows at least 90 seconds apart both read `new_sessions_paused=1` and `agent_sessions_live=0`. `agent_sessions_live` is cc queries + legacy sessions + `starting`, where `starting` counts entry calls still in flight (a start that passed the gate but has not registered yet), so it is an upper bound and never reads 0 while a clone is mid-flight. `refused_since_last` is the number of real refusals since the previous row: a non-zero value is the off-box proof that the gates fired.
 
 Treat any row with `new_sessions_paused=0` from the moment of the pre-flip read until after the exit read (`mode=proof`) or the rollback as an **abort**, and read both hosts again immediately before and immediately after the `mode=flip` dispatch. Refusal reaches a host within the 30 s flag cache TTL. A host that emits no row at all is not quiet; it is unread.
+
+> **Superseded 2026-11-01 (#8211, CTO ruling), as to "Treat any row with `new_sessions_paused=0` ... as an **abort**", for the first real flip only:** the criterion ends at RF6. Rows reading `new_sessions_paused=0` after RF6 are the expected state, and rows reading 1 after RF6 can be intermittent Flagsmith timeouts against the mirror baked at the last deploy (see RF6).
+
+> **Superseded 2026-12-02 (#12983, CTO ruling), as to the named causes of the second exception in the first 2026-11-01 note above:** the named causes include the #12983 load-balancer create window (`cf-lb-a-record-gaplessness-verify.md`, "Fresh create on the Soleur account"), which is a re-pause under that exception while `GIT_DATA_STORE_ENABLED` is true. When its step 6 release ran, the cause is cleared by the deploy criteria of that exception (green run, both hosts `enabled`, heartbeats alive, `deploy_in_flight` clear, zero data-integrity rows since the release start). When the create is abandoned before any release, the cause is cleared by a step 3 listing that shows no load balancer (or lists `app.soleur.ai` with `enabled=false`). When the window was opened for a `mode=drain` that re-enables a disabled load balancer (`web-host-replace.md`), the cause is cleared by exit item 8. A data-integrity row inside the window means `off` waits for a CTO ruling. This survives RF9. Surviving RF9 does not lift the RF7 rule "After RF6, before a rollback or any deploy while the flag is true": the step 6 release is such a deploy, so the fresh RF2 re-read and the owner's typed "deploy and accept the loss of N sessions" apply immediately before it. The exit paths are items 1 to 8 listed under step 6 of `cf-lb-a-record-gaplessness-verify.md` (items 1 to 7 of the ruling at <https://github.com/jikig-ai/soleur/issues/12983#issuecomment-7339646144>; item 8 added by CTO ruling 2026-12-02 on PR #13348).
 
 ### Flag-on rehearsal finding: the container egress rule (#8211, 2026-10-24)
 
@@ -234,12 +344,16 @@ Required after the merge, before the next `mode=flip` dispatch, with no host rep
 
 ### Before the first `flip`: the rollback rehearsal
 
+The first real flip, after this rehearsal, is sequenced in the [Real-flip run sheet](#real-flip-run-sheet-8211).
+
 The first `flip` is not authorized until a flip-then-rollback rehearsal has run once with the erasure
 probe passing after the rollback. Its evidence block is recorded below ([Rehearsal 1 record](#rehearsal-1-record-2026-10-24)): mechanics passed, Level 2 NOT exercised, so this condition is NOT yet discharged.
 The probe proves the HOST wrapper contract (provision, fenced push and remove with a synthetic id through the
 CI root key); it does not exercise the app's own erasure path (`removeGitDataRepo` with its pin and ssh client in
 the redeployed web container). That is why Level 2 below is required: the CLO ruled on 2026-10-12 that Level 1
 alone does not discharge the #8211 Art. 17 condition, and that Level 1 is never worded "erasure verified".
+
+> **Superseded 2026-10-31 (#8211), as to "this condition is NOT yet discharged":** Rehearsal 2 reached Level 2 with REFS-CONFIRMED and a clear exit read after the account deletion; see [Rehearsal 2 record](#rehearsal-2-record-2026-10-31). The Rehearsal 1 text above is kept as the record of that run.
 
 Ruled by CTO agent, 2026-10-19 (`knowledge-base/project/specs/archive/20261020-094500-feat-git-data-cutover-resume-8211/cto-rulings.md`): this
 section is the run sheet; it adds no mode and no dry run. **The rehearsal flip IS a production flip**: `flip`
@@ -316,7 +430,7 @@ from that account's own session. An agent cannot drive any of these steps and do
   `art17-workspace-tree-erasure-incomplete` rule; the cascade continues) and is released only when the rollback swap replaces the
   container (storage released, not overwritten, and its absence is not observed); a `removeGitDataRepo` call inside a freeze span
   is refused and logged as an Art. 17 event. The rehearsal flip may run with the
-  per-id re-erasure path unbuilt ONLY while the built session-refusal control holds, shown by the control's per-host reporter line
+  per-id re-erasure path's paging (#10914) still open ONLY while the built session-refusal control holds, shown by the control's per-host reporter line
   (`new_sessions_paused=1` in the quiet-window build's current draft; the control fails open on an unreadable flag, so the flag alone
   proves nothing) on both hosts before R1 and again immediately before R4. An owner acceptance does not substitute for the control on
   this limb, and without it the rehearsal does not start. Record every refused erasure in the window (Sentry
@@ -327,8 +441,9 @@ from that account's own session. An agent cannot drive any of these steps and do
   blocked. The owner's dispatch approval covers the production-flip risk, not an Art. 17 shortfall. After a rehearsal whose R7 read `clear`,
   with the flag off and no store-enabled window since, the emptiness discharge of host-key step 5 remains available until the real
   flip, although "`GIT_DATA_STORE_ENABLED` has never been on" is no longer literally true. This exception covers the rehearsal flip
-  only: the per-id re-erasure path, which is not built, stays a hard precondition of the first REAL flip (Ruled by CTO agent,
-  2026-10-19). The `deleteWorkspace` that also reaps `WORKTREE_ROOT/<id>` is built (#8211).
+  only: the per-id re-erasure path stays a hard precondition of the first REAL flip (Ruled by CTO agent, 2026-10-19). It is
+  built (the ledger and `cron-git-data-erasure-redrive`, #8211) and its paging rules are declared (#10914; live only once applied and `sentry-alert-live-fidelity.sh` passes). The `deleteWorkspace` that also
+  reaps `WORKTREE_ROOT/<id>` is built (#8211).
 - **Reading the working-tree erasure signal (#8211).** A Delete Account or repo disconnect whose local reap failed (a root not
   removed, a tree only moved aside, a child killed at its time limit) raises a Sentry event with `op:workspace-tree-erasure` and
   pages through `art17-workspace-tree-erasure-incomplete`. List the issues (same token and org as [Store not empty](#store-not-empty-store_not_empty)
@@ -353,9 +468,9 @@ from that account's own session. An agent cannot drive any of these steps and do
 **Preconditions for R1.** Every item of "Preconditions for the flip" above holds, except that the per-id re-erasure item is narrowed
 for the rehearsal flip by the Art. 17 rule above; the workflow enforces part of them and the owner holds the rest. The `Verify required secrets present` step refuses `flag_write_credential_absent`. The `Flip preconditions`
 step refuses `precondition_8209_open`, `pin_fault_paging_absent`, `d6_replace_stale`, `d6_last_rotate_failed`,
-`d6_rotate_in_flight`, `d6_run_unreadable`, `deploy_in_flight`, `live_image_stale` and `sandbox_deny_floor`. The flip's proof
+`d6_rotate_in_flight`, `d6_run_unreadable`, `deploy_in_flight`, `live_image_stale`, `sandbox_deny_floor`, `pause_not_on` and `pause_unread`. The flip's proof
 refuses `store_not_empty`. A flag that already reads `true` is NOT refused by `flip`: it is resume arm B (the write is skipped
-and the redeploy runs), so the R0 read that the flag is absent is the only control (`flag_already_true` is a `mode=proof` verdict).
+and the redeploy runs), so the R0 read that the flag is not `true` is the only control (`flag_already_true` is a `mode=proof` verdict).
 The workflow does not enforce the following, so the owner holds them:
 
 1. **A session-refusal control is merged and on from before R1 until after R4, and an active-session read exists.** This is
@@ -370,7 +485,7 @@ The workflow does not enforce the following, so the owner holds them:
    and `soleur-git-data-prd` read `up`, and the newest `state=ok` event of `host_name=soleur-git-data` is under 15 minutes old
    and later than its newest `boot_complete`. See [Liveness heartbeat](#liveness-heartbeat-9438).
 3. **A dated by-hand read of the other flip preconditions against live data** (d6 index, the two floors against `/health`, no
-   release in flight, the pin-fault workflow, the flag and stamp absent, host ids), taken the day of the dispatch and rerun at
+   release in flight, the pin-fault workflow, the flag absent or `false` and the stamp absent, host ids), taken the day of the dispatch and rerun at
    R0. The last record is `knowledge-base/project/specs/archive/20261020-094500-feat-git-data-cutover-resume-8211/precondition-read-2026-10-19.md`;
    it is a point-in-time read, not a standing fact. `deploy_in_flight` in particular reads `web-platform-release.yml` runs of
    event `workflow_run`: a merge to `main` starts one, so a flip dispatched after a merge refuses until it settles. Read also
@@ -389,16 +504,16 @@ The workflow does not enforce the following, so the owner holds them:
 
 | Step | Kind | Command | Checks | A refusal or failure looks like |
 |---|---|---|---|---|
-| R0 | R | Re-run the by-hand precondition reads of item 3, read `/health`, read the flag value (a non-secret boolean; only "absent" is acceptable) and the stamp (presence), list the `prd` config names for `WORKTREE_ROOT`, read the control's reporter line per host and the session count (items 1 and the Art. 17 rule) | heartbeats up and liveness under 15 min; flag and stamp absent; the running version is at or above both floors; d6 index inside the window; no release in flight; the merge queue is empty (GraphQL `mergeQueue` entries read, and releases or applies in flight released or applied first) | any row differs: do not dispatch R1. A stale heartbeat means the host is dark, not a workflow problem. Heartbeats AND a quiet merge queue are preconditions of the window: merges to `main` inside it are banned, and other sessions refill the queue |
-| R1 | D | `gh workflow run git-data-cutover.yml --ref main -f mode=flip -f confirm=FLIP-GIT-DATA`, then the `web-platform-infra-apply` reviewer approves, after the control line (both hosts) and the session count have been re-read | the `Flip preconditions` step, then the `proof`, freeze, flag write, redeploy of both hosts, per-host `enabled` readback, unfreeze, transactional probe, stamp | `::error title=git-data-cutover preconditions::verdict=<word>` with a `remedy:` line, before any host is touched. A failure after the flag write runs the finalizer (flag off, redeploy, unfreeze, gc restart): the rehearsal is FAILED and no rollback is needed. Follow [When a cutover run fails](#when-a-cutover-run-fails-the-notify-channel), never `gh run rerun` |
+| R0 | R | Re-run the by-hand precondition reads of item 3, read `/health`, read the flag VALUE (a non-secret boolean, read as a value and not as a name listing, because a name listing returns present for a `false` flag; absent or `false` is acceptable, `true` is NOT acceptable and means resume arm B, `flag_already_true`, and a failed read is `STATE UNKNOWN`; after a rollback the finalizer leaves the flag present and `false`, which is expected) and the stamp (presence; the rollback clears it, `cutover_at=cleared`), list the `prd` config names for `WORKTREE_ROOT`, read the control's reporter line per host and the session count (items 1 and the Art. 17 rule) | heartbeats up and liveness under 15 min; flag absent or `false`, stamp absent; the running version is at or above both floors; d6 index inside the window; no release in flight; the merge queue is empty (GraphQL `mergeQueue` entries read, and releases or applies in flight released or applied first); the control reporter line reads `new_sessions_paused=1` on both hosts (a pass/fail row, not a reading: Rehearsal 2 dispatched R1 with it 0; since #11704 the flip's preconditions step enforces it as well, so read it anyway) | any row differs: do not dispatch R1. A stale heartbeat means the host is dark, not a workflow problem. Heartbeats AND a quiet merge queue are preconditions of the window: merges to `main` inside it are banned, and other sessions refill the queue |
+| R1 | D | `gh workflow run git-data-cutover.yml --ref main -f mode=flip -f confirm=FLIP-GIT-DATA`, then the `web-platform-infra-apply` reviewer approves, after the control line (both hosts, which must read `new_sessions_paused=1`) and the session count have been re-read | the `Flip preconditions` step, then the `proof`, freeze, flag write, redeploy of both hosts, per-host `enabled` readback, unfreeze, transactional probe, stamp | `::error title=git-data-cutover preconditions::verdict=<word>` with a `remedy:` line, before any host is touched. A failure after the flag write runs the finalizer (flag off, redeploy, unfreeze, gc restart): the rehearsal is FAILED and no rollback is needed. Follow [When a cutover run fails](#when-a-cutover-run-fails-the-notify-channel), never `gh run rerun` |
 | R2 | R | `gh run view <flip id> --json jobs` for the step conclusions, `gh run view <flip id> --log` for the lines | every step `success`; the lines `host web-1: git_data_store=enabled observed` and `host web-2: git_data_store=enabled observed` from the step `Per-host git_data_store= assertion`; the stamp step `success` | a missing host line fails the assertion step and runs the finalizer |
-| R3 | O | Before the window the synthetic account needs a VALID Claude credential (a session must be able to complete a turn) and a connected throwaway repository. Level 2 session: the synthetic account runs ONE agent session inside the window and the session ENDS (replication happens at session end; a session still live when R4 redeploys is killed and never replicates) | the owner attests the session ran and ended; `<syntheticId>.git` is on the store. No read confirms it inside the window (`proof` refuses while the flag is on, and no SSH read is permitted), so the only confirmation is the R6 proof before the deletion | none headless. The count of live sessions is `0` once it has ended |
-| R4 | D | `gh workflow run git-data-cutover.yml --ref main -f mode=rollback -f confirm=ROLLBACK-GIT-DATA`, only after R2 and R3, with the control line and the session count re-read immediately before | flag off, the same redeploy, per-host `disabled` readback, unfreeze iff the sentinel lineage is this run's, gc restart, transactional probe | `nothing_to_rollback` (exit 0) if the flip already unwound; `PROBE_FAILED` red after the unwind. Record the window: the flip's per-host `enabled` readback times to the rollback's per-host `disabled` readback times |
+| R3 | O | Before the window the synthetic account needs a VALID Claude credential (a session must be able to complete a turn) and a connected throwaway repository. Level 2 session: the synthetic account runs ONE agent session inside the window and the session ENDS (replication happens at session end; a session still live when R4 redeploys is killed and never replicates) | R3 has two verdicts. SESSION-ENDED: the owner attests the session ran and ended, and zero Sentry events `feature:worktree_lease op:git_data_replication_push` and `op:git-data-overlay` in the window, AND nothing in Better Stack over the window for any of the phrases `git-data replication push failed`, `git-data replication shed` and `ensure-workspace-repo silent fallback` (a hit counts only when the row's `op` is `git-data-overlay`: that default message is shared by the other ensure-workspace-repo ops), each read as `doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<window start>' --grep '<phrase>'` and each exiting 0 (a failed read prints nothing too: first run the same command with `--grep 'agent_sessions_live='` and require rows). The Better Stack reads are the real check: Error-path reports reach Sentry as `feature=pino-mirror` without their tags (#8629), so the tag query alone reads zero for a failed push, a shed or a failed overlay. A `git-data-overlay-not-descendant` warn row does not change the R3 verdict: read the count in the window, record the reading in the rehearsal record, and do not ignore it (it means the overlay skipped adoption and kept a rescue branch). SESSION-ENDED is INCONCLUSIVE when the attestation is missing or a companion read was unclean or uncontrolled; only SESSION-ENDED lets R4 proceed, with the one exception the "R3 first-session reading" (after the Rehearsal 2 record) names: an INCONCLUSIVE whose only blemish is the expected first-session overlay row. REFS-CONFIRMED is a green `refs_assert` run after R4 and R5 with the flag off ([Reading REFS-CONFIRMED](#reading-refs-confirmed) defines it and the evidence binding). R6, the account deletion, any real flip and any retry beyond the synthetic account require REFS-CONFIRMED. While `GIT_DATA_STORE_ENABLED` is true the new-session pause stays on; the `off` command waits for R5 to read `disabled` on both hosts. A ref listing typed by the owner is never evidence. A repository existing, a `store_not_empty` verdict and a successful provision never count: on 2026-10-27 provisioning succeeded while every fetch and push was refused with `repo path does not resolve`. `proof` refuses while the flag is on, so only `refs_assert`, dispatched after R4 has turned the flag off (it refuses `flag_already_true` while the flag is on), reads the refs. Re-run 2026-10-27 (window 16:27-16:31Z): verdict FAILED — a clean Better Stack `git-data replication push failed` hit on web-1 at 16:30:17Z carried `! [remote rejected] main -> refs/soleur/worktrees/<id>/heads/main (shallow update not allowed)`; no `replication shed`, no overlay-fallback hits. The session ran and ended, but the verdict is not SESSION-ENDED, so R4 stays blocked. The fix reaches the host ONLY through the owner-gated `git-data-host-replace` dispatch — the transport wrapper is cloud-init baked, so merging changes no live host | none headless. The count of live sessions is `0` once it has ended |
+| R4 | D | `gh workflow run git-data-cutover.yml --ref main -f mode=rollback -f confirm=ROLLBACK-GIT-DATA`, only after R2 and R3 reads SESSION-ENDED (or the first-session case in the "R3 first-session reading"), with the control line and the session count re-read immediately before | flag off, the same redeploy, per-host `disabled` readback, unfreeze iff the sentinel lineage is this run's, gc restart, transactional probe | `nothing_to_rollback` (exit 0) if the flip already unwound; `PROBE_FAILED` red after the unwind. Record the window: the flip's per-host `enabled` readback times to the rollback's per-host `disabled` readback times |
 | R5 | R | `gh run view <rollback id> --json jobs`, then `--log` | `host web-1: git_data_store=disabled observed` and the web-2 line; `unfreeze` success; `Positive replication probe` success with `STORE probe=probe verdict=ok` | a missing `disabled` line means the fleet may be on the old env: `mode=redeploy` converges it |
-| R6 | R then D then O | Level 1 reads timed after the rollback redeploy (below); then Level 2: `gh workflow run git-data-cutover.yml --ref main -f mode=proof -f confirm=CUTOVER-GIT-DATA` BEFORE the deletion (EXPECTED red, below); then the owner deletes the synthetic account through `POST /api/account/delete` from that account's own session | the Level 1 lines are as below; the proof before the deletion reads `store_not_empty` | a proof before the deletion that reads `clear` means the session never replicated (Level 2 did not run as designed); a Level 1 line missing means the container is not armed |
+| R6 | R then D then O | Level 1 reads timed after the rollback redeploy (below); then `refs_assert` immediately after R5 and BEFORE the proof (`gh workflow run git-data-cutover.yml --ref main -f mode=refs_assert -f confirm=REFS-ASSERT-GIT-DATA`; REFS-CONFIRMED means that run is green, see [Reading REFS-CONFIRMED](#reading-refs-confirmed)); then Level 2: `gh workflow run git-data-cutover.yml --ref main -f mode=proof -f confirm=CUTOVER-GIT-DATA` BEFORE the deletion (EXPECTED red, below); then the owner deletes the synthetic account through `POST /api/account/delete` from that account's own session, ONLY after REFS-CONFIRMED (the deletion removes the only artifact that could prove replication) | the Level 1 lines are as below; the proof before the deletion reads `store_not_empty`, which is necessary and NOT sufficient: R6 also requires REFS-CONFIRMED (R3) | a proof before the deletion that reads `clear` means the session never replicated (Level 2 did not run as designed); a `store_not_empty` without REFS-CONFIRMED reads "provisioned, not replicated" and does not pass R6; a Level 1 line missing means the container is not armed |
 | R7 | D | the exit read, after the deletion: `gh workflow run git-data-cutover.yml --ref main -f mode=proof -f confirm=CUTOVER-GIT-DATA` | verdict `clear` | `store_not_empty` is the incident ([Store not empty](#store-not-empty-store_not_empty), steps 1 to 4): run the Sentry sweep in step 3 to separate a failed erase of the synthetic account from a real repository, route to the CLO, keep the first real flip blocked, do not replace the host and do not wipe either volume |
 | R8 | R then O | read `GIT_DATA_LUKS_CUTOVER_AT` in `prd` (name listing) | the stamp is absent, or the owner records that it was left in place | present: the rollback clears it since #10297 (measured 2026-10-24: rollback log line `cutover_at=cleared`), so a present stamp after a rollback means the clear failed or the stamp predates the fix. The real flip overwrites a stale stamp, but until then a present stamp with the flag off makes `wipe` and `wipe_check` refuse (`flip_chained`, `wipe_precondition_flag_not_true`): delete it as an owner-gated step with a read-back, or investigate the failed clear first |
-| R9 | PR | write the evidence block under the rehearsal record below | the links resolve | review |
+| R9 | PR | write the evidence block under the latest rehearsal record below | the links resolve | review |
 
 **Ordering for the docker-format key repair (#8211 PR-G): merge first, wait for the release on both hosts, then R0.** The container probe body ships from the workflow checkout, but the app code (`server/git-data-key.ts`, which repairs the key for the real fetch, provision and Art. 17 remove paths) only changes with the released image. A probe pass before the image carrying the repair is served proves the probe's own copy of the transform and nothing about the app. So: merge the key fix to `main` first (merges to `main` are banned inside the window, so it cannot be done later), then wait until `deploy-arm.sh find --wait <merge-sha>` prints `DEPLOY=success` and `deploy-arm.sh served <merge-sha>` prints `CONTAINS`, and read `/health` `build_sha` on BOTH hosts equal to the merge release, and only then start R0. The flip's two release floors (`GIT_DATA_EMITTER_FLOOR`, `GIT_DATA_DENY_FLOOR`) do not pin this repair; a floor that does is a follow-up and is not part of the repair.
 
@@ -408,7 +523,7 @@ updates a `ci/git-data-cutover` issue for it, titled with the word `FAILED` only
 not the [Store not empty](#store-not-empty-store_not_empty) incident, and the incident route is not opened on it. The verdict
 carries no count, so it cannot tell one synthetic repository from several: the discriminator is the second `proof`, after the
 deletion. `clear` there shows the repository the app wrote is gone through the app's own path in the redeployed container
-(erasure is deliberately not gated on the flag) and that no other repository remains. `store_not_empty` there IS the incident.
+(erasure is deliberately not gated on the flag) and that no other repository remains. A repository that exists with no ref in it ("provisioned, not replicated") is also `store_not_empty`: that verdict alone is never replication evidence, and R6 needs REFS-CONFIRMED. `store_not_empty` there IS the incident.
 Close the expected issue with a comment naming the planned run immediately after R6 and BEFORE dispatching R7:
 `notify-failure` appends to the newest open `ci/git-data-cutover` issue, so an unclosed one would absorb a genuine red R7 as a
 comment instead of filing its own.
@@ -425,13 +540,15 @@ only ever be a failure signal.
 **Abort.** Stop and do not proceed to the next step at: `FREEZE_HELD`, `RECOVERY_FAILED`, `PROBE_FAILED` or `STATE UNKNOWN`; a
 missing per-host `enabled` or `disabled` line; the exit read `store_not_empty`; a non-zero session count at R0, R1 or R4
 (the synthetic session must have ended before R4: the cc query can stay live up to ~15 min (10 min idle threshold plus the 5 min sweep interval in `cc-dispatcher.ts`) after the user's last activity, so end the session and wait for `0` before R4), or no session count at all. A rehearsal whose exit read is `store_not_empty` is
-recorded as "mechanics passed, store populated", and the first real flip is blocked until the incident is decided. Nobody
+recorded as "mechanics passed, store populated", and the first real flip is blocked until the incident is decided. A rehearsal that reaches R6 without REFS-CONFIRMED (`refs_assert` not run, FAILED or INCONCLUSIVE) stops there, recorded as "mechanics passed, replication unproven": the deletion, R7 and R8 are not run, the synthetic account stays, and, only if the pre-deletion `proof` was dispatched, its expected-red `ci/git-data-cutover` issue is closed with the planned-run comment at the stop point. A red `refs_assert` is never an expected red: its issue is genuine. Nobody
 reclaims or erases `WORKTREE_ROOT` without the owner and the CLO: that is the incident's decision, never the rehearsal's.
 
-**Evidence block (R9 writes it here; rehearsal 1's is recorded after the template).** Values come from `gh run view` (`--json jobs` or `--log`), a
+**Known latent behaviours before the first real flip (store flag on for real users; parked on #8211).** Since #11704 the overlay `reset --hard` of a fresh clone to the store tip is ancestry-gated; mechanism, the rescue branch `soleur-store-tip-<12 hex>` and its retention are in the ADR-068 addendum 2026-10-31. Operator actions: (1) watch the count of `git-data-overlay-not-descendant` (warn level; it is expected after any GitHub-side change, so read the count, not a single row). A non-zero count on a real-user cohort is a flip go/no-go READ for the owner, who decides; it is also the re-evaluation trigger for #11717 (no SSH-free way yet to hand a rescue branch back to a user). (2) Rescue heads grow by one per distinct skipped store tip, including the common store-behind case (not only a true divergence), and no reaper exists yet (tracked in #11725; it must tolerate heads that live workspaces still carry). They are pushed by step 1 of the replication push and persist in the store, and they are excluded from the overlay fetch. The `soleur-store-tip-*` branch-name prefix is RESERVED: a user branch with that name is excluded from the overlay fetch and is pushed as a rescue head. The replication push runs in two steps and the main (step 2) push is NOT atomic: a partial rejection (main landed, some other ref rejected) is reported as `git-data replication push failed` with no success marker, and a pushed local rescue branch is deleted best-effort after step 1 (the store copy stays). A session-end replication can hold the queue slot up to about 240 s (two steps, each with a retry) against the 120 s queue timeout. Residual: the best-effort rescue cannot work when the store tip's object is missing or the overlay fetch failed, so a level-50 `git-data-overlay` row means the store tip may be unreferenced after the next replication; that is a flip go/no-go read for the owner, covered by the #11716 decision (ADR-068 addendum 2026-10-31). (3) The expected first-session info row `git-data-overlay-first-session-miss` is not evidence of "never provisioned"; after any rollback or restore the real detector is `refs_assert`. (4) `MARKERS_PRESENT` means at least one replication in the window (the marker is rate-capped per process), not every user or session; one synthetic account can satisfy it, so go/no-go also needs the per-user R3 read. Still open and characterized: a stale clone that holds the current lease generation can overwrite its own namespace tip (the fence orders by lease generation, not content; accepted residual, #11716). REFS-CONFIRMED shows that refs exist; it mitigates neither. Turning the store flag on for real users needs the recorded owner and CTO decision on both residuals.
+
+**Evidence block (R9 writes it here; rehearsals 1 and 2 are recorded after the template).** Values come from `gh run view` (`--json jobs` or `--log`), a
 pinned Better Stack read, the Sentry read token, a Doppler name listing or an owner attestation, and each line says which;
 counts and run ids only. The read-only collector that prints it
-(`scripts/followthroughs/git-data-rehearsal-evidence.sh`) is a separate build and does not exist at the time of writing.
+(`scripts/followthroughs/git-data-rehearsal-evidence.sh`) exists; the REFS-CONFIRMED line is read from the run the owner names with `--refs <run id>` (invocation shape in [Reading REFS-CONFIRMED](#reading-refs-confirmed)).
 
 ```text
 git-data flip-then-rollback rehearsal (#8211, CPO condition)
@@ -443,6 +560,7 @@ app path:      level 2 (level 1 alone is recorded as "app-path erasure NOT exerc
                startup lines after rollback redeploy: pin <fp>, ssh_client <present>, store <disabled>; Sentry events R1..R7: <n>
                proof before deletion <store_not_empty>, proof after deletion <clear>
 exit read:     mode=proof run <url> verdict <clear|store_not_empty>
+r3 verdicts:   SESSION-ENDED <yes|INCONCLUSIVE>;  REFS-CONFIRMED <yes: refs_assert run <url>, repos=1 refs=<n> heads=<n>|FAILED <word>|INCONCLUSIVE <word>|not read>  (words and classes: see the Verdict map; a bare yes is invalid and an owner-typed or placeholder yes is `not read`: the assembler's `refs read:` line, from `--refs <run id>`, is the source; R6, the deletion and the real flip need REFS-CONFIRMED)
 stamp:         before R1 <absent>, after rollback <value|absent>, after R8 <absent|left in place, owner-accepted>
 predecessor:   rotate run <id> apply step <conclusion> d6 marker step <conclusion>; no rotate dispatched since
 session ctl:   <control name>; sessions at R0/R1/R4 <n/n/n>; rotate dispatched after R1 <no>
@@ -457,6 +575,63 @@ every user-visible path; Art. 17 completeness for requests that arrived during t
 rehearsal is clean (the `store_not_empty` read is the check, not an assumption); and a session that starts between two count
 reads, which only the session-refusal control (not a count) covers. Any user who opens a workspace or starts a session while the
 window is open is exposed; the abort criteria bound that exposure and do not remove it.
+
+### Reading REFS-CONFIRMED
+
+**Definition.** REFS-CONFIRMED is a completed `mode=refs_assert` run with conclusion `success`, the log line `STORE probe=refs-assert verdict=ok`, exactly one `REFS-CONFIRMED` line and the anchored `REFS_ASSERT ok repos=1 ...` line in the refs step. It says: the store holds exactly one repository, owned by the `git` account, self-contained (no `objects/info/alternates` or `http-alternates`), with no symlink in it, none of the top-level entries that redirect a read to another repository (`commondir`, `gitdir`, `worktrees`, `modules`, `config.worktree`, `reftable`), and no symbolic ref and no loose ref that is not exactly 40 hex plus a newline under `refs/soleur/worktrees/`, and it has at least one well-formed commit ref under `refs/soleur/worktrees/<id>/heads/` (every ref in that namespace has the shape `refs/soleur/worktrees/<id>/(heads|tags)/<name>`, each `heads/` value is a commit and each `tags/` value is a commit or an annotated tag whose chain of tags ends in a commit: git's `%(*objecttype)` peels the whole chain, so a tag of a tag that ends in a commit passes, and a tag chain that ends in a tree or blob is `refs_bad_sha`). A `shallow` file in the repository is expected and is not refused: every depth-1 workspace push leaves one. The printed line is `REFS_ASSERT ok repos=1 namespaces=<n> refs=<n> heads=<n> shas=<one or two 40-hex commit ids>`: counts and at most two commit ids, never a repository, worktree or branch name. The run writes nothing to the store and runs nothing from the repository's own configuration (the read sets `GIT_NO_LAZY_FETCH=1`, so a `config` that names a promisor remote cannot make it fetch or run a command; a missing tip object is `refs_unreadable`): its one host session makes a transient root-only scratch directory under `/dev/shm` (git's own stderr for the single read, tested for emptiness and never printed) and removes it on exit.
+
+```bash
+t0="$(date -u +%Y-%m-%dT%H:%M:%SZ)"   # keep this shell: the lookup below accepts only a run created at or after it
+gh workflow run git-data-cutover.yml --ref main -f mode=refs_assert -f confirm=REFS-ASSERT-GIT-DATA
+```
+
+**Reading the run (the executable step).** After the owner's dispatch and the reviewer's approval, find the run, watch it to the end and grep its log. A `success` conclusion alone is `not read`: the refs step can be skipped, and then the log carries no line. A run that waits for the reviewer's approval has status `waiting` and is not read yet: stop watching after 30 minutes without a status change, record `not read` and ask the reviewer; do not dispatch a second run on top of it.
+
+```bash
+id="$(gh run list --workflow git-data-cutover.yml --event workflow_dispatch --limit 100 --json databaseId,displayTitle,createdAt | jq -r --arg t0 "$t0" '[.[] | select(.displayTitle == "git-data refs_assert" and .createdAt >= $t0)] | sort_by(.createdAt) | last | .databaseId // empty')"
+[ -n "$id" ] && [ "$id" != null ] || { echo "no refs_assert run created at or after $t0 yet: wait a few seconds and repeat the lookup (never take an older run)"; false; }
+timeout 1800 gh run watch "$id" --exit-status
+gh run view "$id" --log | /usr/bin/grep -aE 'probe=refs-assert verdict=|REFS_ASSERT |REFS-CONFIRMED|verdict=|class=|refs-assert: rc='
+```
+
+`gh run watch --exit-status` returns non-zero for a red run (and `timeout` returns 124 after the 30 minutes): CONTINUE to the `gh run view` grep anyway, because a red run still has a log, and the verdict word is in it. The raw log shows `##[error]verdict=...`, not the `::error title=` text, so grep `verdict=` and `class=`; a host refusal also leaves `refs-assert: rc=<n> reason=<word>` behind a `probe-stderr:` prefix (for `refs_shape_failed` that line names the reason: `repo_owner`, `repo_alternates`, `repo_redirect`, `repo_symlink`, `ref_symref`, `ref_content`). Read the run as REFS-CONFIRMED only when the grep shows `STORE probe=refs-assert verdict=ok`, one `REFS-CONFIRMED` and one `REFS_ASSERT ok repos=1 ...` line. Arm the watch (the `timeout 1800 gh run watch` line above) in a monitored session, not a sleep loop. Paste the grep output into the evidence block (step summaries are not fetchable): at R6 the REFS-CONFIRMED line is owner-copied from that grep output, because the assembler needs `--exit`, the R7 run, which exists only AFTER the deletion. R7 re-checks the refs run through the assembler (`--flip`, `--rollback` and `--exit` are all required; `--refs` adds the line); run it with its own usage-header wrapper, without which the Better Stack and Sentry fields read `UNREAD` and it exits 3:
+
+```bash
+SENTRY_ISSUE_RO_TOKEN="$(doppler secrets get SENTRY_ISSUE_RO_TOKEN -p soleur -c prd --plain)" \
+doppler run -p soleur -c prd_terraform --only-secrets BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD \
+  --no-exit-on-missing-only-secrets -- scripts/followthroughs/git-data-rehearsal-evidence.sh \
+  --flip <id> --rollback <id> --exit <id> --refs <id> [--proof-before <id>] [--rotate <id>] [--level 1|2]
+```
+
+The assembler checks the run title, the order against the ROLLBACK run's `createdAt` (not R5's completion: the refs run must be created after the rollback and before the proofs), the step conclusion, exactly one confirmation line and the anchored answer line, and prints counts only; at Level 2 a missing `--refs` reads `UNREAD(refs-run)`. It does not check the commit the run executed (`headSha`): that check stays the owner's, below.
+
+**What it does not say (the residual, stated plainly).** The host does not prove that the one repository is the synthetic account's: the mode takes no account id (a dispatch input is readable by repository readers and stored in the run metadata), and the exempt account id lives only in the web container's environment, which must be unset before R4. Provenance rests on three things: (1) the store was empty at the flip (the R0 proof read `clear`); (2) the quiet window refuses every account but the one exempt account (R3 evidence: `exemptConfigured=true` on both hosts, `refused_since_last>0`, and per-minute `new_sessions_paused=1` rows CONTINUOUS over the whole window: the `op:exempt-pass` event below cannot detect a gap in the pause); (3) R7 is the after-the-fact check: a real user's repository would survive the synthetic account's deletion and R7 would read `store_not_empty`. The detector if the exemption failed open is the R3 `op:exempt-pass` Sentry event, which carries a hashed id: before R6, read that event for the rehearsal window and require no event from any hashed id other than the synthetic account's. A commit id the owner happens to hold is extra corroboration, never a requirement. REFS-CONFIRMED proves the store accepted at least one branch tip into the namespace, not that every branch the session pushed arrived; a branch the push rejected is not detected. The printed commit ids go to a public Actions log (deliberately: low harm, rehearsal store only, the ids name no user), and the pass attests what the git-writable store holds, not authenticity. Narrower residuals: the branch-name check admits `[A-Za-z0-9._/-]`, narrower than git's own, so a branch such as `a+b` is a false refusal (`refs_shape_failed`); a loose ref that is not exactly 40 hex plus a newline (a SHA-256 repository, or a ref file without its newline) is a refusal (`ref_content`), stricter than git's own reader; a symref created between the probe and the read is caught only if it resolves; the redirector list (`commondir`, `gitdir`, `worktrees`, `modules`, `config.worktree`, `reftable`) is a denylist, so an unknown future top-level file is not refused; the repository-local `config` is not inspected; and a redirector created between the probe and the read is not caught (the identity check compares inodes in the same window; the store is idle with the flag off). Four more residuals, stated plainly: the repository-local `config` is read by git as written (only the lazy-fetch route is closed, by `GIT_NO_LAZY_FETCH=1`; its other keys are not inspected); the owner check covers the repository directory only, not every file under it; a `reftable` store reads as `repo_redirect` (the on-disk probe cannot see its refs, so it is refused, not read); and the branch-name charset admits `[A-Za-z0-9._/-]`, so a branch containing `+`, `#` or `@` is a false refusal (`refs_shape_failed`). The static census in the host script's suite catches accidental or plain-spelled additions in dormant paths and fails closed on a construct it cannot classify; it is not a defence against an adversarial author of the script, and for every reachable path the suite's runtime shim rows are the property check (decision row F38). A shallow store (what every depth-1 workspace push leaves) proves the tip commits exist and are commits, not their history or parents; REFS-CONFIRMED never claimed more than receive-pack's own push-time connectivity check. Tree and history completeness are not proven here beyond git receive-pack's own connectivity check at push time. REFS-CONFIRMED is necessary, not sufficient: it does not clear the "Known latent behaviours before the first real flip" block above.
+
+**Evidence binding (all required).**
+
+- Dispatch only after the last synthetic push and after replication has had time to complete (replication is asynchronous). Paste the push time and the run's `createdAt`.
+- The run is dispatched after THIS rehearsal's R4 run finished and after R5 read `disabled` on both hosts, with the flag off, and before the account deletion. Wait for the R4 run to finish first.
+- Verify the run, not the wording: `gh run view <id> --json conclusion,createdAt,headSha,event,name` must show conclusion `success`, event `workflow_dispatch`, name `git-data refs_assert`, a `headSha` that is a `main` commit containing `refs_assert` (`git merge-base --is-ancestor <headSha> origin/main` exits 0 and `git grep -l refs_assert <headSha> -- .github/workflows/git-data-cutover.yml` prints the workflow), and a `createdAt` later than R5's completion (`gh run view <rollback id> --json updatedAt`) and later than the R4 run's `createdAt`: compare the timestamps, not the run ids. A re-run attempt of an older run id does not count. `queued`, `cancelled`, `skipped` and awaiting-approval all mean `not read`. The assembler reads the run title, the order, the step conclusion, the one confirmation line and the anchored answer line; the `headSha` provenance check above stays the owner's and is recorded in the evidence block. A placeholder or an owner-typed `yes` is stated as `not read`.
+- Paste the line `REFS_ASSERT ok repos=1 ...` next to the run URL in the evidence block BEFORE the deletion: logs expire, and the deletion removes the only repository that could prove replication.
+
+**Ordering and queueing.** Dispatch `refs_assert` immediately after R5 and BEFORE the R6 proof. A queued `refs_assert` can displace a pending recovery dispatch in the one-pending `git-data-state` group, so dispatch it only when nothing is queued, running or awaiting approval. Four workflows share the `git-data-state` concurrency group (`git-data-cutover.yml`, `apply-web-platform-infra.yml`, `apply-git-data-root-key.yml`, `git-data-rung2-rehearsal.yml`; each declares it in its `concurrency:` block). `gh run list --status` takes ONE value, so run one query per workflow and status and require every one to print `[]`: `for w in git-data-cutover.yml apply-web-platform-infra.yml apply-git-data-root-key.yml git-data-rung2-rehearsal.yml; do for s in queued in_progress waiting requested pending; do gh run list --workflow "$w" --status "$s" --json databaseId,displayTitle; done; done` (`waiting` is a run awaiting the reviewer's approval). It holds the `web-1-swap` group and blocks deploys while it runs, as `proof` does; a queued `refs_assert` can also take the pending slot of that group and cancel a PENDING deploy (ADR-220), so check the deploy queue too. A dispatch with the flag on is red `flag_already_true`: that is not a verdict on the refs, it counts toward the three red runs, and its issue is closed with a comment before the one further dispatch it allows (after R5 reads `disabled`). A wrong confirm token is refused at the first step (`confirm token mismatch — mode refs_assert requires exactly REFS-ASSERT-GIT-DATA`) and `CUTOVER-GIT-DATA` is refused for this mode. `lineage`, `volume_id` and `origin_run` are refused with it. Merging the change that built this mode changes no live host: the 2026-10-27 shallow-update rejection is fixed only through the owner-gated `git-data-host-replace` dispatch, after which the rehearsal is re-run.
+
+**FAILED and INCONCLUSIVE.** A red run prints `::error title=git-data-cutover refs::verdict=<word> class=<FAILED|INCONCLUSIVE>` and the same line in the step summary, and `notify-failure` files the issue with the word `REFS_ASSERT_FAILED` or `REFS_ASSERT_INCONCLUSIVE`. The words and what to do are in the Verdict map (rows named "Refs assert"). FAILED is a verdict on the refs: it is not retried until a new rehearsal. INCONCLUSIVE means the read could not decide, which is never evidence of non-replication. **One retry rule.** Only `probe_failed` (at most twice) and `refs_unreadable` (at most once) may be re-dispatched: `probe_failed` at most TWICE; `refs_unreadable` at most ONCE (a second identical `refs_unreadable` result stops: the single retry is always spent, because the word is the same for the transient read failure and for the permanent causes, an unparsable `shallow` file and a 201st ref line, and no attempt is made to tell them apart); no run is dispatched after a red run whose word was neither of these two, with the one runner-side carve-out below; and in every case the total of red `refs_assert` runs since the R5 rollback never exceeds THREE. Every red run counts, whatever its word: `flag_already_true` and `cutover_frozen` are red runs too. Count the red runs with `gh run list --workflow git-data-cutover.yml --event workflow_dispatch --limit 100 --json databaseId,displayTitle,status,conclusion,createdAt --jq '[.[] | select(.displayTitle == "git-data refs_assert" and .conclusion == "failure" and .createdAt > "<rollback createdAt>")] | length'`, where `<rollback createdAt>` is `gh run view <rollback id> --json createdAt --jq .createdAt` (a cancelled, skipped, waiting or approval-rejected run has no conclusion `failure` and does not count); read each counted run's word with the `verdict=` grep above. Each re-dispatch is the owner's own command and needs the reviewer's approval again. NOT retryable, because the cause is permanent and a retry repeats it: `refs_repo_not_single`; `refs_shape_failed` (host `rc=27` with every reason: `repo_owner`, `repo_alternates`, `repo_redirect`, `repo_symlink`, `ref_symref`, `ref_content`, an off-shape name, or git printing anything; and `rc=96`); a 201st ref line and an unparsable `shallow` file (both `refs_unreadable`: they stop the retries at once); and every FAILED word. When the cap is reached, or for any of these causes, file ONE `action-required` issue with the single template below (fill `<word>` with the last verdict word, `<ACTION>` with what the owner and the CTO must decide, `<ids>` with the run ids) and route as in [Store not empty](#store-not-empty-store_not_empty) steps 1 to 4 and the CLO. First check for an open issue and, if one exists, comment on it instead of filing a second one; the body is written to a file in a SEPARATE prior Bash call (the filing guardrail reads the file when it checks the command, so a file written in the same call does not exist yet) and the path is a literal absolute one (the guardrail does not expand `$VARIABLES`). Step 1, the dedupe check and the body file:
+
+```bash
+gh issue list --label action-required --state open --limit 100 --search "refs_assert <word> in:title"
+printf '%s\n' 'ACTION: <ACTION>. Last word: <word>. Runs: <ids>. R6, the deletion and the real flip stay blocked.' '' 'Mandated-By: wg-block-pr-ready-on-undeferred-operator-steps' > /var/tmp/refs-assert-issue.md
+```
+
+Step 2, a separate call, the filing:
+
+```bash
+gh issue create --label action-required --milestone "Post-MVP / Later" --title "action-required: refs_assert <word>" --body-file /var/tmp/refs-assert-issue.md
+```
+
+**No premature dispatch, so no premature re-run.** A run is dispatched only after (1) R3 read SESSION-ENDED with the companion reads clean (or the first-session case in the "R3 first-session reading"), (2) the R4 rollback run completed, and (3) R5 read `disabled` on both hosts; the Evidence binding below already requires the run's `createdAt` to be later than the R4 run's `createdAt` and than R5's completion. Replication is asynchronous, but R4 cannot start until R3 shows no failed push or shed and no overlay row other than the expected first-session one, so a FAILED word from a run that met these conditions is a verdict on the refs and is never retried. No sentence of this runbook lets the owner re-dispatch after `refs_none`, `refs_repo_absent` or any other FAILED word, and the Verdict map says the same. **Runner-side words** (no host was dialed, so they are not a verdict on the refs, and each is still a red run that counts toward the three): `flag_already_true` is the one carve-out, dispatched once more after R5 reads `disabled` (the flag is off by then) and never a second time; `cutover_frozen` after R4 means the unfreeze did not land, takes the existing `FREEZE_HELD` Abort path and is not re-dispatched; `old_store_unmounted`, `store_not_on_mapper`, `store_unverified` and `access_refused` are not re-dispatched either, and each files the one `action-required` issue below. `refs_repo_absent` is FAILED before the deletion and expected after it.
+
+**The dead end after a FAILED stop.** The synthetic account stays, so the next R0 `proof` reads `store_not_empty`. Deleting the account as cleanup is a runbook policy change that touches Art. 17 and the CLO's sequencing; it is not decided here and the next move is a new decision (recorded in PR #11567). The existing exit: every fix to the host reaches it only through the owner-gated `git-data-host-replace` dispatch, which yields a fresh empty store, and the rehearsal is re-run on it.
 
 ### Rehearsal 1 record (2026-10-24)
 
@@ -507,6 +682,100 @@ verdict:       mechanics passed (flip and rollback clean), Level 2 NOT exercised
 
 The first real flip stays BLOCKED until a second rehearsal reaches Level 2 and a non-vacuous exit read (`mode=proof` after the account deletion) is clear. Fixes in flight: a
 container egress rule plus an ssh bound, and a worktree directory plus flip preflights.
+
+> **Superseded 2026-10-31 (#8211), as to "stays BLOCKED until a second rehearsal reaches Level 2":** the second rehearsal reached Level 2 with a clear exit read (see [Rehearsal 2 record](#rehearsal-2-record-2026-10-31)). "Fixes in flight" describes 2026-10-24 and is historical. The first real flip stays gated on the other conditions tracked on #8211.
+
+### Rehearsal 2 record (2026-10-31)
+
+Sources per line: `gh run view` (GH), a Better Stack read (BS), a Doppler name listing or value read of a non-secret (DP), a read-only database count (DB), a Sentry read (Sentry), owner action (OA).
+Counts and run ids only; the exempt account was the Soleur-owned throwaway account and is deleted.
+
+```text
+git-data flip-then-rollback rehearsal 2 (#8211, CPO condition), Level 2
+preceded by:   host replace run https://github.com/jikig-ai/soleur/actions/runs/41180737686 (apply success: 4 added, 2 changed, 4 destroyed, LUKS volume preserved,
+               boot_complete with every flag positive, pin_load success, new host key fingerprint SHA256:l0VDidKnlit7JrEJgc0IQMC3ha84UfF8x0gd5cfzbbU), its plan_only rehearsal 41180626456,
+               a clear read-only proof 41187005701 afterwards, and a same-version redeploy 41189244424 that loaded the exemption (exemptConfigured=true on both hosts)   [GH] [BS]
+flip run:      https://github.com/jikig-ai/soleur/actions/runs/41189609623   dispatched 2026-10-31T09:39:57Z   conclusion success   stamp step success   finalizer ran yes (unwound no)   [GH]
+rollback run:  https://github.com/jikig-ai/soleur/actions/runs/41192004705   dispatched 2026-10-31T10:15:26Z   conclusion success   probe step success   "STORE probe=probe verdict=ok" seen   "nothing_to_unfreeze"   [GH]
+window:        flip per-host enabled to rollback per-host disabled = 121.1 minutes on both hosts (web-1 09:44:09Z to 11:45:15Z, web-2 09:45:10Z to 11:46:17Z); flag write to flag-off 09:43:29Z to 11:44:36Z = 121.1 minutes
+               (the rollback's first job started 11:44:17Z, 89 minutes after its dispatch; the gap is the environment reviewer approval wait, not measured separately)   [GH]
+per-host:      web-1 git_data_store=enabled 09:44:09Z (attempt 1) / disabled 11:45:15Z (attempt 1);  web-2 enabled 09:45:10Z (attempt 2) / disabled 11:46:17Z (attempt 2)   [GH]
+app path:      level 2; startup lines after rollback flag-off: pin SHA256:l0VDidKnlit7JrEJgc0IQMC3ha84UfF8x0gd5cfzbbU, ssh_client present, store disabled (one row per host); Sentry events R1..R6: 0 (erasure 0, pin_fault 0)   [BS] [Sentry]
+               one agent conversation as the exempt account (the agent answered, the turn completed, live sessions back to 0); a second conversation was run as a probe at 10:07:51Z,
+               outside the single-conversation discipline, and produced no new overlay row   [OA] [BS]
+r3 verdicts:   SESSION-ENDED INCONCLUSIVE by the letter: two `ensure-workspace-repo silent fallback` rows with op git-data-overlay, both with stderr "does not exist (provision it first)" (the account's
+               repository was connected before the flip, so no store repository existed at the first session's start; see "R3 first-session reading" below); zero `git-data replication push failed`
+               and zero `git-data replication shed` rows; the control read (`agent_sessions_live=`) returned rows   [BS]
+               REFS-CONFIRMED yes: refs_assert run https://github.com/jikig-ai/soleur/actions/runs/41200765198 (dispatched 2026-10-31T12:21:51Z, after the rollback and before both proofs),
+               repos=1 namespaces=1 refs=1 heads=1; the replicated tip equals the GitHub default-branch tip of the throwaway repository (compared once by hand)   [GH]
+               R4 was dispatched on the CTO ruling of 2026-10-31 (roll back and read the store with refs_assert; closing the flag-on window outweighed holding it for a second session)
+proof before:  mode=proof run https://github.com/jikig-ai/soleur/actions/runs/41201026823 verdict store_not_empty (expected red; its failure notice landed as a comment on the unrelated open issue #10476)   [GH]
+deletion:      the exempt account deleted through the app (Settings, Danger Zone) at about 12:31Z; the users and api_keys rows read empty afterwards; zero Better Stack rows naming erasure or account deletion   [OA] [DB] [BS]
+exit read:     mode=proof run https://github.com/jikig-ai/soleur/actions/runs/41201603434   dispatched 2026-10-31T12:33:01Z   conclusion success   verdict clear (store-empty ok)   [GH]
+stamp:         before R1 absent; after the rollback absent (rollback log line `cutover_at=cleared`); after R8 absent   [DP] [GH]
+exemption:     QUIET_WINDOW_EXEMPT_USER_ID unset before R4, as this runbook says (absent in the prd name listing afterwards)   [DP]
+session ctl:   exemptConfigured=true on both hosts from the redeploy 41189244424; the new-sessions pause was turned ON by the owner at about 09:48Z, about 4 to 5 minutes AFTER the flag write (09:43:29Z):
+               the control line read new_sessions_paused=0 on both hosts until then, because R1 was dispatched with the pause still off (R0 read it as 0 and did not treat it as a blocker; it is one: see the
+               control section above). The abort criterion of that section (`new_sessions_paused=0` between the pre-flip read and the exit read) therefore tripped for those minutes; it is recorded as a finding, not as a pass.
+               Turned OFF through the Flagsmith dashboard at about 12:20Z after R5, and the Doppler mirror FLAG_NEW_SESSIONS_PAUSED set to 0 in dev and prd   [BS] [DP] [OA]
+               sessions at R0/R1/R4: 0/0/0 on both hosts; merge queue empty before R1 and before R4; no rotate dispatched after R1   [BS] [GH]
+real users:    conversations created in the window that still exist: 0 (the exempt account's were deleted with it), so no real-user conversation started in the window; refused_since_last was 0 in every row read   [DB] [BS]
+art17:         account deletions in window 0 (the one deletion followed the window, at R6); refused erasures 0   [Sentry]
+predecessor:   rotate run 38583657167 (d6 stamp unchanged); no rotate dispatched since   [GH]
+not covered:   real-user replication load, web-2 behaviour beyond its log line, a session that starts between two count reads, working trees under WORKTREE_ROOT (web-2 has no SSH ingress);
+               info-level app rows never reach Better Stack (zero level-30 rows from any app context in 15 minutes), so a replication success is observable only through refs_assert
+verdict:       mechanics passed, Level 2 exercised and non-vacuous: REFS-CONFIRMED before the deletion, store_not_empty before it, the deletion through the app, an exit read clear after it.
+               Gaps found: (1) R1 was dispatched with the pause off; (2) replication success has no Better Stack signal; (3) the R3 "zero overlay hits" clause cannot read clean for a first session (all three tracked on #11704)
+```
+
+This record meets the condition stated after Rehearsal 1 as worded there: a second rehearsal reached Level 2 with REFS-CONFIRMED and a non-vacuous exit read (`mode=proof` after the account deletion) of `clear`. It does not settle two things, and both stay on #8211 for the first-flip decision: the pause-off abort criterion that tripped for the first minutes (see `session ctl`, tracked on #11704), and any Art. 17 attestation the CLO's rule may require (this PR does not request one). The other conditions for the first real flip are unchanged.
+
+**R3 first-session reading (Ruled by CTO agent, 2026-10-31, #8211).** This reading is the one exception to "only SESSION-ENDED lets R4 proceed" in the R3 row, the R4 row and "No premature dispatch". The earlier ruling that R3 require a `replication push complete` row assumed info rows ship; they do not. In the app, the store repository is created only by the session-end provision that precedes the push (the forced command provisions, `git-receive-pack` does not). Connecting a repository before the window, or inside it, does not provision one. So the first session of an account that has no store repository always logs one or two `ensure-workspace-repo silent fallback` rows with op `git-data-overlay` and stderr `does not exist (provision it first)` from its session-start fetch, and the R3 clause "zero hits" can never read clean for it. Such a row does not disqualify when all of these hold: it belongs to the exempt account only (the row's `userId`), its stderr is exactly that sentence, there is no `replication push failed`, `replication shed` or pin-fault row, and live sessions read 0. Any other overlay stderr keeps R3 INCONCLUSIVE. Positive evidence of replication is REFS-CONFIRMED from `refs_assert` after the rollback: the app's own `git-data replication push complete` row is logged at info level, and info rows do not reach Better Stack (measured 2026-10-31), so R3 cannot require it. While the flag is on, `refs_assert` and `proof` refuse (`flag_already_true`), so the store cannot be read inside the window; an INCONCLUSIVE R3 whose only blemish is this overlay row goes to R4, then `refs_assert`, and the rehearsal is redone only if `refs_assert` does not confirm. **Since #11704, on an image carrying that change** (read `/health` first; the marker below exists only on images from the release that carries it), the expected first-session fetch miss is logged at info as `git-data-overlay-first-session-miss`, so the level-50 `git-data-overlay` clause can read clean for a first session. Positive evidence that a session replicated inside the window is now `bash scripts/followthroughs/git-data-replication-signal.sh --since '<window start>'` reading `MARKERS_PRESENT` (the warn marker `git_data_replication_success=1 transient_retried=<0|1>` is counts-only, no workspace id, repo name or sha); the read is meaningful only while the store flag is on and only for sessions that connected a repository, and `NO_SESSIONS` (exit 4) is not evidence of anything. `refs_assert` after the rollback stays the store-side proof.
+
+### Real-flip run sheet (#8211)
+
+Ruled by CTO agent, 2026-10-31 and 2026-11-01 (#8211); the drain check and the evidence pairing carry the CPO sign-off of 2026-11-01, recorded in the decision table of the Record PR (#11812). This is the order for the first real flip. It adds no mode and no dry run. The [rollback rehearsal](#before-the-first-flip-the-rollback-rehearsal) applies to every row: its **Authorization** paragraph (each dispatch is its own owner-named command in the owner's own session; an agent reads, prepares and waits; no menu answer or earlier go authorizes a step; dispatch on `main` only) and its R0 row. Kinds: R read-only, O owner-run production step, D owner-named dispatch (a compound kind reads left to right). "Go gate" means RF5. "Re-pause" means running the pause `on` command again. "Drain" means waiting until `agent_sessions_live=0` on both hosts.
+
+- **Window bans.** From RF1 until the flag is off again (the rollback's `disabled` readback) or, on the success path where the flag stays on, until RF9: no rotate (a rotate after the flip is never allowed; see [The D6 rotate](#the-d6-rotate-dispatch-before-the-flip)), no `apply-web-platform-infra.yml` dispatch, no manual release dispatch, and no credential change other than the exemption variable that RF3 sets and RF6 unsets. From RF1 to RF6 also no merge to `main`; after RF6 merges follow RF8. The rehearsal's "Rules that hold for the whole window and after it" otherwise apply.
+- **The pause is ON from RF1 until RF6.** It is turned off only by RF6 after a passed go gate, by the RF2 abort path while the flip is not in effect, by the rollback sequence's own pause-off step, or by the second exception that ends a re-pause (see the Quiet-window amendment). Rollback happens only on a trigger or at the hold limit (RF7). While the flag is on, `refs_assert` and `proof` refuse (`flag_already_true`), so the go gate reads the replication marker (see "R3 first-session reading" above), not the store.
+- **Read the state before any abort, retry or restart.** Read the flag in `prd` (the R0 row's flag read, a non-secret boolean), the freeze sentinel, the stamp `GIT_DATA_LUKS_CUTOVER_AT` (written last by a concluded flip) and both hosts' `git_data_store=` lines (the first step of [When a cutover run fails](#when-a-cutover-run-fails-the-notify-channel)); a failed read of any of them is `STATE UNKNOWN`. With the flag true `proof` and `refs_assert` refuse, so the sentinel is read from the flip run's unfreeze step and the absence of a `FREEZE_HELD` issue, or by a `mode=unfreeze` dispatch with no lineage, which reports `nothing_to_unfreeze` when none is held. Then:
+  1. Flag absent or false, both hosts `disabled`, sentinel clear: the flip is not in effect. Retry from RF2 (the pause and the exemption stay on; skip RF3 only if `exemptConfigured=true` is already read on both hosts, because a failed RF3 leaves the variable set in Doppler with the containers not redeployed), or take the RF2 abort path, which ends in pause OFF and needs a green RF2 pair first (after a completed rollback the End-state rule in the RF7 detail applies first).
+  2. A held sentinel (whatever the flag says), a failed read, flag true with the stamp absent (the flip did not conclude: a lost run, or a resume), or the flag absent or false with any host not `disabled`: `STATE UNKNOWN`. Keep the pause on and never run `off`. Converge as the failure table says (a held sentinel is cleared first with `mode=unfreeze` and its writer's lineage), then read again; if it cannot be converged, the question goes to the CTO.
+  3. Flag true, both hosts `enabled`, sentinel clear, stamp present: the flip is in effect. Before RF6 the pause stays on. If the run ended `GC_TIMER_STOPPED` with nothing else failing, re-dispatch `mode=unfreeze -f confirm=UNFREEZE-GIT-DATA` and continue at RF5 (a second consecutive failure is a host incident, as the failure table says). Anything else is a go-gate read (RF5); rollback (RF7) happens only on a trigger or at the hold limit. After RF6 the RF7 detail applies.
+
+  Flag true, stamp present, with a host not `enabled` is a failed go gate. Before RF6 it is a rollback trigger (after a host event, wait until the host serves first). After RF6 it is a signal-group cause: the RF7 detail applies, and the convergence lever (a redeploy) is a deploy under that rule.
+- **Row age.** Every point-in-time read used for a decision is judged by the newest reporter row on each host: it is at most 2 minutes old when used, the same bound as the read-back in "Quiet window before the flip". An environment approval or an owner-typed decision is a use: re-read immediately before it. The heartbeat keeps its own 15-minute event-age bound, and the flip's own preconditions use a stricter 75-second per-host bound inside RF4. A window aggregate such as the replication-signal verdict names its window start instead.
+- **A git-data host reboot or replace during RF4 to RF8:** see "The boot reopen failed: `stage:luks_reopen`". Keep or re-apply the pause. RF6, any deploy and any rollback dispatch wait until the host is serving, because a redeploy while the store is absent loses the web hosts' unreplicated trees. Failure rows inside the unserved span are attributed to the host event and counted, not treated as a separate trigger. The first read after the host serves is a fresh go-gate read.
+
+| Step | Kind | Command or read | Checks | A refusal or failure looks like |
+|---|---|---|---|---|
+| RF0 | R | The hard stops, each read from a linked evidence line (an issue comment URL or a run id), never from memory. **Hold limit:** a duration counted from RF1's pause-on, recorded by the owner before RF1 (a schedule decision; this sheet sets none). Its sizing inputs: the workflow's happy-path budgets of about 84 minutes for the flip and the redeploy it contains (job timeout 120), the 600-second settle before `ZERO_MARKERS_WITH_SESSIONS` can be reached, and the rollback's own approval wait (89 minutes in Rehearsal 2; the record attributes the gap before the rollback's first job to the approval wait). Real users' new sessions stay refused for the hold limit plus the rollback. **#8209:** see the Preconditions bullet; not workflow-enforced. **Per-id re-erasure path:** #10901 and #10905 (both blocked until the CLO disclosure PR lands) merged and deployed, then #10914 (the Sentry paging rules land with PR #11898 and the monitor routing is its second PR) done: the rules applied by `apply-sentry-infra.yml`, `sentry-alert-live-fidelity.sh` PASS, and the forced-event proof under "Proving delivery with a forced event" (a named person confirmed the email); not workflow-enforced. **#9066** (an erasure's workspace id lingering on the store): since #9226 both wrappers open one constant lock file, but legacy per-id `.init.lock` files from earlier erasures remain if any exist, and `.gc-cursor` can still hold an id; closing the second changes a hash-bound payload and is the owner's decision (comment 6082633127 on #9066), and its legal posture is the CLO's (the #9066 issue body records the CLO ruling). The issue's requirement 4 is to fix and purge before the first flip, and the CLO re-rules on the DPD 10.3(b) disclosure when that slips (it has slipped past 2026-10-24): the CLO re-ruling on record is the gate, and the owner's acceptance of the residual is a separate line. Accepting it means an Art. 17 erasure can leave an id on the store with no error signal (a silent shortfall); the CLO classed the gap as not a breach, and the wording must not claim one. A real-user erasure request received during the soak goes to the CLO, because the Art. 12(3) one-month clock runs from the request. **Art. 17 attestation** for a real flip: a CLO call; not workflow-enforced. **Residuals #11716 and #11717:** the recorded owner and CTO decision on both (see "Known latent behaviours before the first real flip"; #11716 has one, #11717 has only its re-evaluation trigger so far). **The one unchecked box** of the Preconditions list (every merge-triggered apply `success`). **D6:** `d6_replace_stale` is refused by the workflow: stop, no rotate is dispatchable after a flag write (the #10175 guard; #10216 tracks its follow-ups), and the agent spawns the CTO. | Every line is recorded before RF1 where it can be. The two owner decisions and the #9066 acceptance may follow RF1 but must be recorded before RF4 (the pause is on for real users while they are open): whether the Rehearsal 2 R1 dispatch with the pause off (about 5 minutes) counts against the first-flip decision, and whether the real flip waits past 2026-11-04 (no longer a hard technical deadline: the plaintext volume was destroyed 2026-10-27). A decision or acceptance counts only as the owner's own typed words, posted by the owner on the issue it concerns (the comment URL is cited here); a comment an agent posts through the owner's login never counts. | Any line open other than those three: do not start RF1. Any of those three open: do not dispatch RF4. |
+| RF1 | O | Prepare the synthetic account first, because the pause refuses repository setup for everyone except an exempt id and the exemption loads only at the RF3 redeploy: create the Soleur-owned account (in no shared workspace), add its Claude credential, connect the throwaway repository as in Rehearsal 2, and verify the id is that account's (see "The window is held quiet by the session-refusal control" in [Before the first `flip`](#before-the-first-flip-the-rollback-rehearsal): a well-formed id that belongs to anyone else exempts them). Then, owner, TTY: `bash plugins/soleur/skills/flag-set-role/scripts/flip.sh new-sessions-paused prd on`, which also writes the Doppler mirror `FLAG_NEW_SESSIONS_PAUSED=1`. | The pause is on. | The script needs a TTY and a typed `yes`. |
+| RF2 | R | The R0 row and its abort rules apply; this row lists only the real-flip deltas. Two reporter rows per host at least 90 seconds apart reading `new_sessions_paused=1` and `agent_sessions_live=0` (the newest at most 2 minutes old); `QUIET_WINDOW_EXEMPT_USER_ID` absent from the `prd` name listing (on a retry after a failed RF3 or RF4 it is present; skip RF3 only if `exemptConfigured=true` is already read on both hosts); the heartbeat read twice (the 15-minute bound is tight; the heartbeat control waits on #9943); the merge queue empty and `deploy_in_flight` clear. | All rows green. | Any red row means no dispatch. **Abort path** (read-state rule, case 1 only; wait for a green pair, because `off` is never run on an unread state): the owner unsets `QUIET_WINDOW_EXEMPT_USER_ID` if it was set, runs `flip.sh new-sessions-paused prd off`, and confirms the Doppler mirror reads 0. A pair that cannot be made green (a dead reporter reads as unread): the pause stays on and the question goes to the CTO. |
+| RF3 | O then D | Exemption setup, owner. Set `QUIET_WINDOW_EXEMPT_USER_ID` in Doppler `prd` to the verified id, then `gh workflow run git-data-cutover.yml --ref main -f mode=redeploy -f confirm=REDEPLOY-GIT-DATA` (a same-version redeploy of both web hosts). | `exemptConfigured=true` on both hosts; then re-read the heartbeat, `deploy_in_flight` and the pause rows, because the redeploy restarts the hosts. | `exemptConfigured` absent or false, or a failed redeploy: apply the read-state rule. |
+| RF4 | D | Flip, owner-named: `gh workflow run git-data-cutover.yml --ref main -f mode=flip -f confirm=FLIP-GIT-DATA`, then the `web-platform-infra-apply` environment approval by the owner. The owner's dispatch message cites the RF0 decision URLs. Read both hosts' control line immediately before the owner approves the environment and again after the run starts. | As rehearsal R1 and R2. | Do not approve the environment on a `new_sessions_paused=0` row, a live session or a stale control line (a dead reporter is unread, not zero): reject the approval and take the RF2 abort path (which waits for a green pair). A run that ends red follows the failure table with the read-state rule above. |
+| RF5 | R, then the owner decides | Go/no-go: an agent reads, the owner decides. The owner starts the synthetic account's session and ends it, and attests that it ended (the R3 row). Reads: per-host `git_data_store=enabled`; `bash scripts/followthroughs/git-data-replication-signal.sh --since '<stamp>'`, where `<stamp>` is the earlier of the two per-host `enabled` readback times in the flip run log (not the cutover stamp), to the second; zero replication `push failed`, `shed` or pin-fault rows; zero `worktree_lease` errors; zero `op:git-data-bare-repo-erasure` events outside the flip's freeze span (see RF7); the `git-data-overlay-not-descendant` count and any level-50 `git-data-overlay` row, read as "Known latent behaviours before the first real flip" says (a no-go read there means the gate has not passed). | `MARKERS_PRESENT` for each host that has the exemption configured (both), read from the per-host `host_verdict=` lines and not only the final verdict line: the script sets a `NO_SESSIONS` host aside when the other host reads `MARKERS_PRESENT`, which means that host's replication path was never exercised. The owner runs a further synthetic-account session that lands on it; web-2 is outside the ingress rotation (see the Downtime table), so if no session can be landed on a host the gate is unresolved and goes to the CTO. It is presence, not per-user coverage, so the per-user R3 read still applies. Each zero is read with proof its emitter is alive (the marker rate, the reporter rows and both git-data heartbeats in the same window): a zero from a dead emitter is unread, not green. | `PENDING`, `NO_SESSIONS` and `READ_UNCLEAN` are unresolved, never a pass: re-read about every 10 minutes (the `PENDING` threshold). At the hold limit the gate has not passed: the exit is rollback (RF7) with the pause kept on, never pause OFF. The synthetic account's first-session overlay miss is expected and info-level since #11713, on an image that carries it (read `/health` first). |
+| RF6 | O | Owner, only after a passed go gate. This is the first deliberate exception to "while `GIT_DATA_STORE_ENABLED` is true, do not run `off`" in "Quiet window before the flip". Unset `QUIET_WINDOW_EXEMPT_USER_ID` in Doppler `prd` (verify only through the name listing), then `bash plugins/soleur/skills/flag-set-role/scripts/flip.sh new-sessions-paused prd off`, and confirm the Doppler mirror reads 0. | On each host the newest reporter row reads 0 and at least one row newer than the `off` command reads 0 (Flagsmith is the live source). Later rows reading 1 are intermittent Flagsmith timeouts against the mirror baked at the last deploy (RF3 or RF4): containers started before RF6 refuse a new session whenever Flagsmith does not answer, until a deploy re-bakes the mirror as 0 (a re-pause writes it back to 1, so a later deploy bakes 1 again until a code fix lands, tracked on the #8211 plan comment). That is a refused session, never a lost tree, and it is not a stuck pause. The unset of the exemption is hygiene for the next deploy: running containers keep the value until then, so `exemptConfigured=true` afterwards is expected and is neither a failure nor a trigger. No redeploy to re-bake: it would lose unreplicated trees. | Repeat the `off` command only if no row newer than it reads 0 within 5 minutes, or the mirror does not read 0; if it still does not, the question goes to the CTO. |
+| RF7 | D, only on a trigger or at the hold limit (flag true) | Rollback, owner-named: `gh workflow run git-data-cutover.yml --ref main -f mode=rollback -f confirm=ROLLBACK-GIT-DATA`. The triggers, the response before and after RF6, and the sequence are in "RF7 detail" below. | As rehearsal R5. | The owner is present to approve from the first dispatch: in Rehearsal 2 the window from the flip's `enabled` readback to the rollback's `disabled` readback was 121 minutes, 89 of them, per the record, the rollback's approval wait. |
+| RF8 | R | Soak, 7 days: follow "After the real cutover (owned by #8211)" (the soak script, the replication-signal read and the Sentry sweep are listed there). An Art. 17 request received during the soak goes to the CLO (RF0). | Any redeploy while the flag is on has rollback-class loss exposure. | The owner holds merges that touch the release paths (`web-platform-release.yml` fires on `apps/web-platform/**` and `plugins/soleur/**`, except `plugins/soleur/docs/**` and `plugins/soleur/test/**`; `version-bump-and-release.yml` fires on `plugins/soleur/**`, `packages/opencode-plugin/**` and `plugin.json`). A merge that touches `apps/web-platform/infra/**`, `.github/workflows/apply-web-platform-infra.yml` or `tests/scripts/lib/destroy-guard-filter-web-platform.jq` also fires the production apply on push. A knowledge-base-only merge needs no hold. A deliberate deploy re-pauses and drains BEFORE the merge and follows the RF7 rule (the count and the owner's typed words); the re-pause then ends only under the second exception in the Quiet-window amendment. A deploy that happens anyway is a loss event: count and record it under the RF7 rule. There is no lever: this is owner discipline. |
+| RF9 | O | Exit, each step owner-authorized: ADR-068 `adopting` to `accepted`; close #6897; delete the synthetic account (the first live Art. 17 erasure with the flag on). | `proof` and `refs_assert` refuse while the flag is on, so the evidence that the deletion worked is: the users and api_keys rows read empty (a read-only database count, as Rehearsal 2 recorded), and zero `art17-erasure-incomplete` and `op:git-data-bare-repo-erasure` events. Do not delete the pinned runs named in [Re-baselining the pinned runs (#10175)](#re-baselining-the-pinned-runs-10175). | Any such event goes to the CLO, and the deletion is not repeated by hand. |
+
+**RF7 detail.**
+
+- **Triggers.** Data-integrity group: any replication `push failed`, `shed` or pin-fault row; any `worktree_lease` error (rows inside a host event's unserved span are excluded, see the host-reboot bullet); any `op:git-data-bare-repo-erasure` event that is not expected (next bullet). Signal group: `ZERO_MARKERS_WITH_SESSIONS` on either host; a failed go gate, including flag true with a host not `enabled`; the hold limit reached with the flag true before RF6 and before a passed go gate (a passed gate beats the limit; with the flag absent or false it is the RF2 abort path; with `STATE UNKNOWN`, converge first).
+- **An erasure event inside the freeze span is expected only if it is a refusal.** The pause does not block account deletion, and a removal inside the flip's freeze span is refused (the host wrapper exits 1 and the app records `erasure_outcome=refused`). A `refused` event that the flip run's step times place inside the span is not a trigger: count it with the number of deletions in the span, sweep it, and re-drive it after unfreeze under the Art. 17 rule; the sweep and re-drive finish before RF6, and a repeat refusal after unfreeze is a trigger that goes to the CLO. Any other outcome (`unauthorized`, `unconfigured`, `unreachable`, `host_key_mismatch`, `threw`) is a trigger whenever it happens. A stranded freeze (`FREEZE_HELD`) extends the span until the sentinel clears. An event that cannot be placed inside the span by run-log evidence is a trigger.
+- **Not triggers.** `PENDING`, `NO_SESSIONS`, a single `READ_UNCLEAN` (re-read, keep the pause on), the synthetic account's expected first-session overlay miss, `exemptConfigured=true` after RF6, a `new_sessions_paused=0` row after RF6, unrelated Sentry noise, a web-2 log gap alone.
+- **Before RF6** (the pause on, no real sessions): any trigger means rollback. Immediately before the owner approves the dispatch, re-read the RF2 pair (both hosts `new_sessions_paused=1` and `agent_sessions_live=0`): the gap before the rollback's first job was 89 minutes in Rehearsal 2, and the pause control fails open on an unreadable flag when the mirror is 0. If the re-read is red (a live session, or a `new_sessions_paused=0` row), do not approve: re-pause, drain, then re-read, and treat any session that ended without replicating by the rule below. A `new_sessions_paused=0` row at any other time before RF6 is a re-pause event, not a rollback trigger by itself: re-pause, drain, re-read; the window for N starts at that row.
+- **After RF6: first response.** Re-pause, then confirm with the RF2 pair: two rows per host at least 90 seconds apart, both after the re-pause, reading `new_sessions_paused=1` (a single 1 proves nothing, because a baked mirror also reads 1 on a Flagsmith timeout) and `agent_sessions_live=0`. A re-pause stops new sessions only and does nothing for sessions already live, and the synthetic account stays exempt in running containers until the next deploy.
+- **After RF6, before a rollback or any deploy while the flag is true** (a rollback, a forward-fix and any RF8 deploy alike, because each restarts both hosts and discards the unreplicated trees of every session that ended in the window without replicating): `agent_sessions_live=0` on both hosts is necessary and not sufficient. Re-read the RF2 pair immediately before the owner approves. The owner records, in the owner's own typed words, "roll back and accept the loss of N sessions" or "deploy and accept the loss of N sessions".
+- **Counting N.** N is counted from the failure rows (`push failed`, `shed`, pin-fault, `worktree_lease`) and is a floor, because a session killed by a crash emits no row: type "at least N". The window starts at the RF6 `off` command (the flag takes up to 30 seconds to reach a host and the reporter writes one row a minute, so the first 0 row is too late) and runs through the re-pause and the drain of the sessions live at that moment; synthetic-account sessions are excluded.
+- **Unknown N (after RF6 only; before RF6 there are no real sessions, so the hold limit with `READ_UNCLEAN` or `PENDING` simply means rollback).** The replication marker is presence-only, so N cannot be counted from it: for `ZERO_MARKERS_WITH_SESSIONS`, a failed signal read, `READ_UNCLEAN` and a failed go gate, N is unknown, and an unknown N dominates any counted rows. It stays unknown for the whole soak: ending the re-pause does not clear it, and any later rollback or deploy goes to the CTO. While N is unknown: no deploy, no rollback, and the question goes to the CTO at once; the owner sets the maximum wait for the answer (the sheet sets none).
+- **Which triggers roll back.** Rollback after RF6 is for the data-integrity group only; the signal group means re-pause and investigate. An erasure outcome of `unauthorized` or `host_key_mismatch` is a fleet fault that a rollback does not repair: it goes to the CLO with a fix, not to rollback.
+- **Ending a re-pause** is governed by the second exception in the Quiet-window amendment. A signal-group cause needs a complete fresh RF5 pass whose window starts after the cause was cleared (`--since` the clearing time, not the flip's readback); if the exemption is gone after a deploy so that pass cannot run, the re-pause stays and the question goes to the CTO. A re-pause caused by the data-integrity group never ends by `off` on the owner's call: it ends by rollback or a CTO ruling. A re-pause writes the Doppler mirror back to 1; how long new sessions stay refused is the owner's schedule decision, which the sheet does not number.
+- **Rollback sequence.** Unset the exemption before the dispatch (the rollback redeploy then clears it). Then the rehearsal rows apply: R5 reads `disabled` on both hosts, pause OFF only after that readback, R6 is `refs_assert` only (no deletion), and R8 clears or records the stamp. The backstop in "After the real cutover" applies: do not decommission the LUKS volume until git-data-only writes are reconciled.
+- **End state.** After a rollback the store may hold the synthetic account's repository and any real user's replicated repository. The pause is already off after a rollback, so the read-state rule's abort path does not apply. Whether a second flip attempt is accepted is decided by the flip's `proof` (`store_not_empty`); take that question to the CTO, and a second attempt restarts at RF1.
+
+Reads in this sheet go through a workflow annotation, a Better Stack query, a Sentry query, a Doppler name listing, `/health`, a `gh` read or the read-only database count; none reads a host by hand over SSH.
 
 ### The D6 rotate (dispatch BEFORE the flip)
 
@@ -752,8 +1021,8 @@ curl -fsS -H "Authorization: Bearer $(doppler secrets get BETTERSTACK_API_TOKEN_
 
 - `up` — proceed to the dry run.
 - `down` — the fresh host's private NIC or sshd is not up. A fresh Hetzner host can boot with its
-  private NIC down (learning `2026-07-07-immutable-redeploy.md`). Re-dispatch the replace; both volumes
-  are retained.
+  private NIC down (learning `2026-07-07-immutable-redeploy.md`). Re-dispatch the replace; the LUKS volume
+  is retained.
 - `paused` — the heartbeat is not armed, so this read proves nothing. Arming is
   `arm-heartbeats.sh --arm` inside `apply-web-platform-infra.yml`, and it skips an address absent from
   state. Rely on the dry run's `role=git-data-jump` verdict for L3 instead.
@@ -1061,7 +1330,7 @@ and in the app. It publishes no git-data pin by itself: the pin is created by th
       `host_key_mismatch`) and the `removeGitDataRepo threw` arm. Follow its verdict-map row. Then,
       while `GIT_DATA_STORE_ENABLED` has never been on, discharge it by running 5.2 again: a fresh
       proof, fresh reads of (b) to (d), and a new record. After the first flip, emptiness is no
-      longer evidence, so the flip must not happen until a per-id re-erasure path exists (#8211; the rehearsal flip is excepted, see the rehearsal run sheet's Art. 17 rule).
+      longer evidence, so the flip must not happen until the per-id re-erasure path is live and paging (built in #8211: the ledger and `cron-git-data-erasure-redrive`; its paging rules and monitor routing are #10914; the rehearsal flip is excepted, see the rehearsal run sheet's Art. 17 rule).
    3. Any verdict other than `clear` follows its verdict-map row; only `clear` discharges. After
       the row's remedy, re-dispatch **once**. A repeat of the same verdict opens an incident
       instead of a loop, and step 5 resumes with one re-dispatch after the incident closes. If the
@@ -1260,7 +1529,9 @@ Measured against `apply-web-platform-infra.yml` and `git-data.tf`, not asserted 
 
 ### If the fresh host fails a boot check after step 3
 
-Applies to `plaintext_unverified`, `plaintext_residue`, `luks_residue`, `fence_on_mapper=no` and
+> Replace, rotate and create gating: if the git-data host itself is lost, the replace, rotate and create remedies named here refuse (the plaintext-id interlock) until `git_data_volume_id` is blanked in `git-data.tf`, and the rung-2 evidence must be fresh (it holds first, even under `plan_only`); see "If the git-data host is lost (until #11194)" and its Superseded banner in the section "Plaintext-volume destroy (Option B, #8211 / #6897)", and the banner of `git-data-birth.md`.
+
+Applies to `plaintext_unverified`, `plaintext_residue`, `served_store_unverified` (superseding pre-cutover `luks_residue`), `fence_on_mapper=no` and
 `erasure_probe=no`.
 
 **Start with a read, never with another replace.** A second replace re-runs the same render against
@@ -1281,6 +1552,7 @@ evidence.
    the query under [Store not empty](#store-not-empty-store_not_empty) (step 3), widening its period
    to the replace dispatch, reading `extra.gitDataRepoId`, counts only, plus host-key step 5.1's
    message-text sweep for any part of the window before PR #9096.
+   > **Superseded 2026-12-02 (#13173), as to "nothing was left behind, because the store is empty":** the store has held repositories since 2026-11-05T14:28:35Z, so a refused erasure leaves the repository in the store until the re-drive; record each such residue under the Art. 17 sweep and re-drive the erasure (ADR-239, Amendment 2026-12-02).
 3. **The fix is forward: PR, then rehearsal, then the evidence PR, then the replace.** That is hours
    to days. There is no shortcut, and the decision to hold or proceed is the operator's.
 4. **There is no revert to a pre-PR1 tag.** Any tag without PR #8564 must also postdate PR #8511
@@ -1403,6 +1675,8 @@ this sequence slips past about 2026-11-05, tell the CLO.
 
 ## The wipe (DL-2, #10138 / #6897)
 
+> **Superseded 2026-10-27 (#11195), as to "retires the plaintext rollback volume" and every `wipe_check`, `wipe`, `wipe_finish` and `snapshot_clear` dispatch described in this section:** the volume was deleted by a Terraform destroy on 2026-10-27 and is gone (see "Plaintext-volume destroy"). Do not dispatch these modes against volume 106867358; the section is kept as the record of the reasoning and for the verdict words the Verdict map still uses.
+
 The `wipe` job of `git-data-cutover.yml` retires the plaintext rollback volume (Terraform `hcloud_volume.git_data`, the Hetzner volume named `soleur-git-data-store`) by detaching it and deleting it at the provider API. It has four modes (`wipe_check`, `wipe`, `wipe_finish`, `snapshot_clear`; the table under "The modes" gives their confirm tokens), every one behind the `web-platform-infra-apply` environment, and every one names the volume by its id (`volume_id`). The `cutover` job is skipped for all four.
 
 **What a run can claim.** The only claim any wipe run, step summary, notification, record or this section makes about the end state is that the DEVICE was deleted at the provider API: the DELETE returned 204, the read-back read 404 by id and an empty list by name, and the LUKS volume was still attached to the git-data server. A `wipe_finish` that finds the volume already absent made no delete call and claims less: the volume is absent at the provider API at its read-back, and the delete outcome is in the origin run (its summary says so and names the origin run). Nothing here states that the volume was empty or held no personal data; the host verb reports only pre-detach per-type counts and fixed words (an exit-34 refusal also carries one fixed 0/1 field and two counts [superseded 2026-10-19, from the merge of the change that adds the `hk_` group only: up to three fixed 0/1 fields and four counts, see the note below], see 'Reading the exit-34 line'), and no name read from the volume ever leaves the host. Standing line, the CLO's, which the run summary carries in its own words: this run does not address provider-side snapshot or backup retention of the volume (Art. 30 PA-36(f), not measured), the served store's lock residue, the `.gc-cursor` residue, or any copy held by someone with prior access. The record PR that follows (PR-C) states the end event in the CLO's form: device (Hetzner volume id N) deleted at T by run URL; provider API delete returned 204 and read-back was 404 (for a finish that found the volume absent: absent at the read-back, delete outcome in the origin run). It adds nothing about contents. Run logs, step summaries and notification emails are as public as #6897: they carry ids, counts and fixed verdict words only. In these words `snapshot` always means the transient host-local device-mapper snapshot that the pre-detach read takes (RAM copy-on-write, removed before the run continues), never a provider-side snapshot or backup.
@@ -1427,7 +1701,7 @@ The bound in (iii) is a recorded commitment, not a limit any workflow measures: 
 
 ### Preconditions the workflow enforces (W3), and the ones it does not
 
-The precheck step runs in all four modes. In `wipe_check` it is report-only: it prints the verdict `wipe` would have refused with and exits 0. In `snapshot_clear` it runs as `FLAG_MODE=pin_only`, only to write the git-data host-key pin the ssh_config step requires; it evaluates no predicate and prints no variant.
+The precheck step runs in all four modes. In `wipe_check` it is report-only: it prints the verdict `wipe` would have refused with and exits 0. In `snapshot_clear` it runs as `FLAG_MODE=pin_only`, only to write the git-data host-key pin the bridge's `git-data-pin` input requires; it evaluates no predicate and prints no variant.
 
 **Two variants (ADR-239 Amendment 2026-10-15; takes effect on merge of #10352).** The first line the precheck prints is `wipe_variant=flip_chained|separated|none`, chosen ONLY from two reads, the flag and the stamp, never from an input or an environment value. `flip_chained` (the flag reads `true`, OR the stamp is non-empty, valid or not) is the gate in the numbered list below, unchanged. `separated` (the flag read successfully as exactly `false` or unset, AND no stamp) needs neither a flip nor the 7-day soak; it needs, instead: the run-record scan `git_data_store_dirty_scan` returns `store_clean` (`wipe_separated_store_dirty`), a `boot_complete` row newer than the current server's creation with `served_repos=0` (W5), the typed id attached to the current server (W4), and the on-host read-only count `store_root_repos=0` of the LUKS store root (`wipe_separated_store_root_populated`). A flag value outside `true|false|unset` is `none` and refuses `wipe_precondition_flag_unreadable`; a non-empty stamp that is not a valid timestamp counts as present, so it can never reach `separated`: with the flag `true` it refuses `wipe_precondition_stamp_malformed`, and with the flag `false` the first refusal is `wipe_precondition_flag_not_true`. W7b re-asserts the variant (`wipe_precondition_variant_changed expected=<v> got=<v>`): a variant that differs from the one W3 printed is always a refusal. Do not dispatch `flip`, `proof`, `rollback` or `redeploy` between a `wipe` that detached the volume and its `wipe_finish`: `wipe_finish` re-derives the variant, and a flip run that reached the flag-write step turns the run-record scan to `store_dirty` (or changes the flag), so a detached volume would wait past the 2026-11-12 outer date with no workflow path to delete it. The numbered list below describes `flip_chained`.
 
@@ -1448,6 +1722,8 @@ Schedule. The outer date is 2026-11-12 (ADR-239). With the 7-day floor, a stamp 
 **Rule for the queue:** do not dispatch while another git-data run is pending (a pending run is replaced by any newer dispatch and a wipe waiting for approval holds the web-1-swap queue: approve or reject promptly). The replacement happens in the workflow-level `git-data-state` group, which keeps one pending run. A rejected or timed-out environment approval pages as `WIPE_STATE_UNKNOWN` (the job never published an output).
 
 ### Dispatch strings
+
+> **Superseded 2026-10-27 (#11195), as to "Dispatch strings":** the volume named `soleur-git-data-store` was deleted by a Terraform destroy on 2026-10-27 and is gone; do not dispatch these modes against it (see "Plaintext-volume destroy"). The strings below are kept as the record.
 
 The id is the Hetzner id of the volume named `soleur-git-data-store`, read at the provider API with the read-only token (a read; the id is also the dispatch input, so the run title carries it):
 
@@ -1532,13 +1808,15 @@ A `wipe_finish` publishes no phase before its delete gate (nothing in a finish w
 
 ### The wedge
 
+> **Superseded 2026-10-27 (#11195), as to "After the delete and before PR-C merges, Terraform state and HCL still list `hcloud_volume.git_data`":** this section describes the DL-2 wipe path, which was not the path taken. The volume was deleted by a Terraform destroy, and neither the state nor the HCL holds `hcloud_volume.git_data` or its attachment any more (see "Plaintext-volume destroy"). It is kept as the record of the reasoning.
+
 After the delete and before PR-C merges, Terraform state and HCL still list `hcloud_volume.git_data` (and its attachment). Read facts, from `tests/scripts/test-git-data-wipe-wedge.sh`:
 
 - **The drift plan shows a create of `hcloud_volume.git_data`.** `scheduled-terraform-drift.yml` plans the whole root with no `-target` and keeps reporting that create until PR-C merges. It only plans, so the effect is a drift report; it is the second reader of the wedge, and expected.
 - **A refreshed-away volume plans a NEW volume id.** The id flows into the rendered `user_data` of `hcloud_server.git_data` (no `ignore_changes`), so an apply that sees the wedge would replace the live git-data host. The two jobs that can plan those addresses, `git_data_host_replace` and `git_data_host_create` in `apply-web-platform-infra.yml`, are gated and refuse (`out_of_scope`); every other apply job is targeted so its plan cannot contain them. The wedge test derives the population from `git ls-files` and is RED if any apply-capable job that can reach the wedge would pass it. The detached-but-not-deleted state (S3) has its own fixture: an attachment create, which an unguarded apply would use to re-attach the plaintext volume to the live host.
 - **The cost.** Until PR-C merges, the gates refuse every web-platform apply on main that would plan the git-data host replace or the volume create, security fixes included: a fix to the rendered `user_data` of `hcloud_server.git_data` cannot ship in that window. **The replace lever stays held** for that window; this is why the dispatch-to-merge bound exists. The mitigation is the PR-C readiness precondition under "Before naming `mode=wipe`"; no workflow checks it and the bound is prose only.
 - **The control is the gates, not a pause.** The retired workspaces wipe closed its delete-to-PR window by pausing both push-apply workflows and refusing unless both read `disabled_manually` (ADR-119, addendum of 2026-09-28). This wipe pauses nothing and checks no workflow state. The replacement control is the pair of plan-time gates `git_data_host_replace_gate` (job `git_data_host_replace`) and `git_data_host_birth_gate` (job `git_data_host_create`), whose refusal of both fixtures `tests/scripts/test-git-data-wipe-wedge.sh` derives and pins; the targeted apply jobs keep running because their plans cannot contain the wedge addresses.
-- **A replace after the flip re-runs first boot against a populated store.** The first boot FATALs closed (`luks_residue`, forward-only): git-data stays dark with its data intact. This is true of any ForceNew replace of the git-data host after the first flip, with or without the wedge, and it is tracked as #8571 (copy mode). Nothing here promises users more than "fails closed".
+- **A replace after the flip re-runs first boot against a populated store.** *(Superseded 2026-12-22, Ref #13989: `git-data-bootstrap.sh` now admits a numeric `served_repos >= 0` on an adopted post-flip LUKS volume while failing closed with `FATAL: served_store_unverified` on a missing, non-directory, or unreadable `repositories/`; `git-data-host-rotate`'s `served_repos=0` guard and `git-data-store-dirty-scan.sh` remain intact. `#8571` copy mode remains only for a future populated-store LUKS key/volume rotation.)* Previously, the first boot FATALed closed (`luks_residue`, forward-only): git-data stayed dark with its data intact.
 - **The live host still names the deleted id** in its rendered `user_data` until its next replace. `runcmd` runs once per instance, so a reboot does not re-run the bootstrap; a manual bootstrap re-run would FATAL closed (`plaintext_unverified`, no marker).
 
 ### The reboot dead end
@@ -1634,7 +1912,34 @@ The boot-signal read takes the newest `boot_complete` row of the CURRENT server 
 
 SSH-class and for a stuck state only; no step above depends on it. `wipe_snapshot_teardown_failed` means a host-local device-mapper snapshot named `git-data-pt-snap` (copy-on-write file in `/dev/shm`) may still exist over the retired device. Every later run then refuses (`wipe_snapshot_present` or `wipe_device_has_holders`), and nothing can be detached while it stands. Do not clear it by rebooting the host: the reboot is the dead end above. Open an incident with the CTO and have the host-side teardown done in the script's own order (unmount the snapshot, `dmsetup remove --retry git-data-pt-snap`, detach the loop device, remove the COW file), then `wipe_check` shows the device as before.
 
+## Plaintext-volume destroy (Option B, #8211 / #6897)
+
+The retired plaintext Hetzner volume (id 106867358, name `soleur-git-data-store`) was deleted through Terraform on 2026-10-27, instead of by the DL-2 wipe (which cannot conclude; see the wipe section above). The claim limits, the controls and the consequences are in ADR-239 Amendment 2026-10-26, attested by Amendment 2026-10-27 as to items 1-3 and 5-9. This section is the record of the run and of what stays true afterwards; the one-shot workflow, its plan gate and the read-only probe were deleted by #11195, so there is nothing left to dispatch.
+
+**As run (2026-10-27, counts and identifiers only).** The owner dispatched the one-shot destroy workflow on `main` at 09:05:55Z: <https://github.com/jikig-ai/soleur/actions/runs/40478209838> (`validate` and `destroy` both `success`).
+
+- Pre-plan read: `shape=present_attached`; git-data server 170370833; LUKS volume 107140231 on server 170370833.
+- Plan: `0 to add, 0 to change, 2 to destroy` (the volume and its attachment); the destroy gate passed, then passed again inside the apply step.
+- Apply: `Apply complete! Resources: 0 added, 0 changed, 2 destroyed.` (the volume destruction completed at 09:07:04Z).
+- Read-back: `shape=gone`; git-data server and LUKS volume unchanged. An independent read-only Hetzner GET afterwards returned 404 for volume 106867358 and an empty list for the name `soleur-git-data-store`; the LUKS volume was still attached to server 170370833 and the server was `running`.
+
+The claim is limited to "device deleted at the provider API" (ADR-239 Amendment 2026-10-27, item 3). It says nothing about the volume's contents before deletion, lock residue, or what the provider retains after a delete; those stay unmeasured. Provider-side snapshots or copies are not measured here either.
+
+**Drift.** After the destroy the state no longer holds the two retired addresses, so untargeted plans no longer show them. The drift issues titled `infra: drift detected in web-platform` that were open before 2026-10-27 predate the destroy. Close one only if its plan lists exactly those two destroys; the first drift run after the destroy that logs "No drift detected in web-platform" is the check. <!-- lint-infra-ignore start -->*Superseded 2026-10-28 (#11194), as to who closes and when:* the drift workflow only comments, and `scripts/infra-drift-autoclose.sh` skips plans that replace a host, so nothing closes these issues. Close a drift issue by hand after the first drift run that logs "No drift detected in web-platform". The "exactly those two destroys" test applies only to issues opened before the destroy; once the `git_data_volume_id = ""` change (#11449) merges, the drift issue carries the server replace as well and stays open until the dispatch has run and that clean run exists.<!-- lint-infra-ignore end -->
+
+**If the git-data host is lost (until #11194).** Stop and escalate to the owner; the replace, rotate and create routes are disabled and the failure text that says "re-dispatch git-data-host-replace" is void. With the flag on, git push and pull and workspace provisioning fail (they do not corrupt), and the bare-repo part of an account deletion (Art. 17) stays `pending` with a Sentry alert while the one-month clock runs. The literal `git_data_volume_id` names a deleted device: a host rebirth boots into the bootstrap's `plaintext_unverified reason=source` FATAL until the id is set to `""`. A plain reboot is believed safe (the bootstrap runs from cloud-init `runcmd`, once per instance) but that is unverified on the live host. #11194 must end with either `id = ""` or a bootstrap that treats a nonexistent device as absent now that the volume is retired.
+
+<!-- lint-infra-ignore start -->
+> **Superseded 2026-10-28 (#11194), as to "the routes are disabled and the failure text is void":** the replace, rotate and create gates no longer demand the retired plaintext addresses (ADR-239 Amendment 2026-10-28), so they no longer disable the routes by themselves. Two things still hold each route. First, the rung-2 rehearsal evidence must be fresh: it has been stale since #11342 changed a bound payload, it holds first, and `plan_only` also holds there. The `rung2-known-good` break-glass route (see "Break-glass for the rung-2 interlock") is NOT usable for the plaintext-free tree: every ref between the last evidence commit (a3d0327c9f) and #11342 either still declares `hcloud_volume.git_data` and passes its `.id` (a plan would re-create the destroyed device) or carries the `"106867358"` literal (edade6cb3e, #11179), and in both the replace gate of that ref still demands the destroyed addresses. Second, each route refuses while `git-data.tf` passes a non-empty `git_data_volume_id` to `module "git_data_userdata"` (the plaintext-id interlock): that literal names the device deleted on 2026-10-27, and a host created from it boots into the bootstrap's `plaintext_unverified reason=source` FATAL. Stop and escalate to the owner. The remedy is the one-hunk change `git_data_volume_id = ""`, merged and followed by a dispatch in one sitting (about 24 hours; the tree and the live host's `user_data` differ in between and `infra: drift detected in web-platform` is filed until the dispatch), with `plan_only=true` run first (the interlock then prints its verdict without blocking and the job stops before any apply) and the result pasted on #11194. The empty-id boot has never run on a real host (#10296); the owner records acceptance on #11194 before the real dispatch. Until then the failure text that says "re-dispatch git-data-host-replace" does not apply. With the flag on, git push and pull and workspace provisioning fail (they do not corrupt), and the bare-repo part of an account deletion (Art. 17) stays `pending` with a Sentry alert while the one-month clock runs. A plain reboot is believed safe (the bootstrap runs from cloud-init `runcmd`, once per instance) but that is unverified on the live host. The owner sequence is the same everywhere (ADR-239 Amendment 2026-10-28 item 6; the banner of `git-data-birth.md`): (1) The owner merges this change. (2) [owner acknowledgement; paid Hetzner host; reviewer approval on the rehearsal's `web-platform-infra-apply` environment, which reads `prevent_self_review: false` with a single reviewer, so the owner can approve their own dispatch] The owner dispatches `gh workflow run git-data-rung2-rehearsal.yml --ref main -f confirm=REHEARSE-GIT-DATA -f dry_run=false` (`dry_run` defaults to `true`, which only plans and uploads no evidence; `teardown_only` is the recovery arm for a failed teardown; a non-`main` ref is refused later as `RUN_NOT_MAIN`). The hash is identical on `main` and on this branch, so it may run before step 1. (3) The capture script (`scripts/followthroughs/git-data-rung2-evidence-capture.sh`) runs inside the rehearsal workflow. On a PASS its run summary prints the next commands: `gh run download <run id> -n git-data-rung2-boot-evidence`, move the file into `apps/web-platform/infra/`, append the `RUNG2_SENTRY_CROSSCHECK_ACK` line first if the summary says ACK REQUIRED, commit the evidence ALONE on a branch (Guard 4 refuses a commit that also touches a hash-bound file), run `git_data_rung2_rehearsal_gate`, and open the evidence PR. The workflow never commits it (`contents: read`); the owner or a reviewer merges that PR. (4) The owner merges the `git_data_volume_id = ""` change (#11449) only when ready to dispatch in the same sitting: from that merge `scheduled-terraform-drift.yml` files `infra: drift detected in web-platform` until the dispatch. (5) A `plan_only=true` dispatch of `git-data-host-replace`, whose result is pasted on #11194. It can reach a verdict only once the rung-2 evidence is fresh (rung-2 holds first, even under `plan_only`), and the interlock then shows PASS after step 4. (6) The owner records acceptance of the unrehearsed empty-id branch as a comment on #11194 (CTO ruling B). It has never booted on a real host (#10296), and a fresh rehearsal does NOT exercise it (`rehearsal.tf` passes a non-empty id). (7) The owner-only real `git-data-host-replace` dispatch: the `reason` input is required, and the job's environment is `infra-privileged`, which has no reviewers and a main-only branch policy, so there is no approval click; the control is the owner's own go-ahead naming the command. (8) Post-dispatch verification; the owner closes the drift issue by hand after the first drift run that logs "No drift detected in web-platform" (the drift workflow only comments, and `scripts/infra-drift-autoclose.sh` skips plans that replace a host) and closes #11194. #11433 comes later and carries its own rehearsal.
+<!-- lint-infra-ignore end -->
+
+**Retention and public disclosure (CLO 2026-10-26 and 2026-10-27).** `docs/legal/**` was not edited by the destroy or by the record PR (#11284, Ref #11195): a dispatch is not a deletion, and the public sentence may change only after the verified read-back, which now exists. The DPD section 10.3(b) refresh is a CLO-owned dated item with its own pull request: bound 2026-11-03 (read-back plus 7 days; CLO 2026-10-27), outer limit 2026-11-11, escalation by a comment on #6897. Until it is live the public sentence overstates retention, which is the conservative direction. The ledger row for the device and its `expires_on` were retired by #11195 (ADR-239 Amendment 2026-10-27, item 6); the provider-retention gap they described is unmeasured, not closed.
+
+**After the destroy.** The wipe-family modes of `git-data-cutover.yml` still exist and will see the volume gone; a rollback cannot use the plaintext volume as a target. The record PR (#11284, Ref #11195) deleted the destroy workflow, its gate, probe and tests, restored the counters those moved, retired the ledger row, and appended the run URL and read-back to ADR-239.
+
 ## Verdict map
+
+> Replace, rotate and create gating: if the git-data host itself is lost, the replace, rotate and create remedies named here refuse (the plaintext-id interlock) until `git_data_volume_id` is blanked in `git-data.tf`, and the rung-2 evidence must be fresh (it holds first, even under `plan_only`); see "If the git-data host is lost (until #11194)" and its Superseded banner in the section "Plaintext-volume destroy (Option B, #8211 / #6897)", and the banner of `git-data-birth.md`.
 
 | Where you are | What the run reads | What to do |
 |---|---|---|
@@ -1659,7 +1964,7 @@ SSH-class and for a stuck state only; no step above depends on it. `wipe_snapsho
 | The app, an Art. 17 erasure, pin fault | Sentry `erasure_outcome=unconfigured` with `detail` starting `pin_invalid:` or `pin_absent:` (match with the colon: `pin_absent` prefixes the pre-#9096 word `pin_absent_store_enabled:`, which older events carry); at boot, `op=pin_absent_at_startup` or `op=pin_invalid_at_startup` | The app's pin resolver refused before dialing: the published pin is malformed, or absent (since PR #9096, whatever the store flag says; before it, only while the flag was on). Nothing was erased. Fix the pin (re-dispatch `git-data-host-replace`, or re-load it via `git-data-cutover.yml` `mode=redeploy` if the secret is present but not loaded; for a pre-#9096 `pin_absent_store_enabled` also check the flag, see "Flag already on"), then discharge the ids as in host-key step 5: that sweep is what keeps the login page's "will be completed" promise. Once the sweep is recorded, **resolve** the Sentry issue (never archive or ignore it; see step 3 under "Store not empty"). Since #8572 `art17-erasure-incomplete` also re-pages per event on an unresolved issue, at most one email per issue per 5 minutes (refusals inside that window share one email), so an issue left open no longer swallows the next fault; resolving still marks the sweep done. That 5-minute window is also why a refusal can land unpaged around a resolve: **before** resolving, re-list the issue's events (`issues/<issue-id>/events/?full=true`, as in step 3) and confirm none is newer than the sweep's own listing; **more than 5 minutes after** resolving, run the erasure query of step 3 with `statsPeriod=1h` and treat any issue whose `lastSeen` is after the resolve as a new refusal to sweep. Since PR #9096 each `unconfigured` reason has its own issue (`git-data erasure unconfigured (<reason>): …`, tag `erasure_reason`), so query `feature:account-delete op:git-data-bare-repo-erasure erasure_reason:pin_absent` for the first event (earliest date and a count only). A destroy/recreate of the `GIT_DATA_SSH_HOST_KEY` secret runs no pin-load: load it by hand with `git-data-cutover.yml` `mode=redeploy` (`confirm=REDEPLOY-GIT-DATA`). Boot-time signals: `feature:git_data_host_key_pin op:pin_absent_at_startup` / `op:pin_invalid_at_startup`, `feature:git_data_ssh_client op:ssh_client_absent_at_startup` (since #8572 these page through `git-data-host-key-pin-fault`, keyed on the `pin_fault` tag, once that PR's two runs are green; after resolving one, run the **pin-fault query** in the next row, because a fault that recurs within the rule's 4-hour interval after a resolve does not page again. That query never sees an erasure refusal, which is untagged by design), and the Better Stack lines `git_data_pin=` and `git_data_ssh_client=`. An `unconfigured` with `ssh_client_absent:` means the image has no `ssh`: ship `openssh-client` in the runner stage (PR #9096), then sweep. Count the Art. 12(3) one-month deadline from the first `pin_absent:` event and route such events to a `clo-attestation` issue with that deadline in its title, as step 5 does for `NOT DISCHARGED`. Limit: "discharge as in step 5" works only while `GIT_DATA_STORE_ENABLED` has never been on; after the first flip it depends on #8211's per-id re-erasure path. An `unconfigured` whose `detail` starts `remove_key_absent:` is a different fault: the remove key is missing while git-data is otherwise armed (a partial birth or a half-applied rotation), and the pin is not involved. |
 | The app, a replication push, pin fault (#8572) | The `git-data-host-key-pin-fault` email; Sentry `feature:worktree_lease op:git_data_replication_push pin_fault:<reason>`, message `git-data replication push pin fault (<reason>): …` (one issue per reason) | The session-end push was refused or failed on the pinned host key. `pin_absent` / `pin_invalid`: republish the pin (re-dispatch `git-data-host-replace`), or re-load it via `git-data-cutover.yml` `mode=redeploy` if the secret is present but not loaded. `ssh_client_absent`: the image has no `ssh`; ship `openssh-client` in the runner stage. `host_key_mismatch`: read only off the provision dial (`via` = `ssh` in the event; the events API returns it as `.context.via // .extra.via`, and it is not searchable). A git push's stderr is never read for host identity, since a tenant can write host-key text into it (`.git/packed-refs`). The `git-data-cutover.yml` dry-run precheck splits `alg` / `unknown` / `changed` in `_access_reason` without SSH. The match also fires on an absent or unwritable known_hosts file under `StrictHostKeyChecking=yes`, and the tag is advisory: ssh passes the remote's stderr through, so a host that already holds the pinned key can print host-key text, and anyone with the public client DSN can post a tagged event. Corroborate a page against the Better Stack line first (`--grep 'git-data replication push pin fault'`, which carries `pinFault`). **Never re-pin to the key a host presents** (see "Host-key mismatch (H4)"). **Pin-fault query** (issues with a `pin_fault` event in the last 4 h; it must print nothing once fixed): `SENTRY_ISSUE_RO_TOKEN=$(doppler secrets get SENTRY_ISSUE_RO_TOKEN -p soleur -c prd --plain); curl -fsS -H "Authorization: Bearer ${SENTRY_ISSUE_RO_TOKEN}" 'https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/issues/?query=has%3Apin_fault&statsPeriod=4h' \| jq -r '.[] \| [.id, .count, .lastSeen, .title] \| @tsv'`. Verify without SSH, with positive evidence (silence alone never counts, see the flag-flip precondition): `doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<redeploy time>' --grep 'git_data_pin=present fp='` shows every host loaded the expected fingerprint (a `warn` line, so Vector ships it; the `git-data replication push complete` line is `info` and never reaches Better Stack), a `git-data-cutover.yml` dry run passes the git-data-auth hop with both hops pinned (the step-4 reading above), and the pin-fault query prints nothing after the next session end. Catch-up: the replica self-heals at each workspace's next session end, which force-pushes every head and tag; commits made in the window exist only on the host until then. The rule re-pages at most every 4 h per issue; run the pin-fault query after resolving. |
 | The pin read failed | `verdict=git_data_host_key_unavailable reason=<word> rc=<n>` (exit 5; the same reason words as `flag_read_failed`, e.g. `auth_invalid`, `forbidden`, `network`) | The same token and read as the flag; handle it like `flag_read_failed`. Re-dispatch once; a repeat means the `DOPPLER_TOKEN_PRD` token needs replacing. |
-| The committed web-1 pin file is malformed | `verdict=web_1_host_key_invalid` (ssh_config step) | A defect in `apps/web-platform/infra/web-1-ssh-host-key.pub` on the dispatched ref. Fix it in a reviewed PR (see "Re-capturing web-1's host key"). |
+| A committed pin file is malformed | `verdict=ssh_config_refused reason=pin_refused` (the bridge's generator, `write-ssh-config.sh`; the line above it names the alias) | A defect in `apps/web-platform/infra/web-1-ssh-host-key.pub` (or web-2's) on the dispatched ref, or a malformed git-data pin that slipped past the precheck. Fix the pin file in a reviewed PR (see "Re-capturing web-1's host key"). |
 | **L7 host identity** — a hop presented a key other than its pin | `role=<web\|git-data-jump\|git-data-auth> verdict=host_key_mismatch reason=changed` | Rule out L3 and L7 auth first, then follow "Host-key mismatch (H4)" below. The app's own `pin_fault=host_key_mismatch` (#8572) is read from ssh stderr, which is the same text an absent or unwritable known_hosts file produces under `StrictHostKeyChecking=yes`, so confirm with this precheck before treating it as a changed key. |
 | **L7 host identity** — no pin for the alias | `verdict=host_key_mismatch reason=unknown` | A configuration bug (a typo'd `HostKeyAlias` or an empty known_hosts file), not an attack signal. Fix the workflow in a reviewed PR. |
 | **L7 host identity** — the host offers no key of the pinned algorithm | `verdict=host_key_mismatch reason=alg` | web-1 must offer ECDSA-P256 and git-data ED25519. For git-data, the boot proof should have failed the replace first: read its `stage:sshd_config` events. Then follow "Host-key mismatch (H4)". |
@@ -1681,13 +1986,16 @@ SSH-class and for a stuck state only; no step above depends on it. `wipe_snapsho
 | The app container cannot write its worktree root | `probe=container-probe verdict=worktree_root_not_writable` (exit 5) | **Scope of every `container-probe` row:** the probe runs ONLY on the flip's proof step (the workflow sets `CONTAINER_PROBE=1` there; any other `mode=proof` prints `container probe: skipped` and reads `clear` without it, because the proof after a rollback redeploy must not read a container that may be mid-recreate with its egress path intentionally unused). It covers web-1 ONLY (the roster; web-2 has no SSH ingress): web-2's container egress, env drift and image version are NOT covered, and it reads the container running NOW, before the flip's own redeploy. Read from INSIDE the running app container as uid 1001 (`docker exec -u 1001:1001`, #8211 PR-E): a directory could not be made in `WORKTREE_ROOT` (default `/var/lib/soleur/worktrees`). The image owns that directory since PR-E (its Dockerfile creates it and gives it to 1001). This verdict means the served image predates that fix, or `WORKTREE_ROOT` is overridden in Doppler `prd` to a path the image does not own. Nothing was changed on any host and no flag was written. Deploy the fixed image (or remove the override), wait for the deploy to finish, then re-dispatch. The static twin runs earlier, on the checkout, and only on a flip or a `true` write: the precheck's `WORKTREE_ROOT_WRITABLE present\|absent\|unknown` line, which refuses unless it reads `present`, so a flip reaches this probe only with an image that owns the directory. |
 | The app container cannot reach git-data | `probe=container-probe verdict=container_egress_blackhole reason=timeout\|refused` (exit 5) | From inside the app container the transport ssh to the git-data address got no answer (`timeout`) or was refused (`refused`, which includes no route and network unreachable), while web-1's own SSH reaches it: the access gate passed in this same run. This is the container-egress blackhole of the 2026-10-24 flag-on rehearsal: the host's path to git-data is not the container's. The probe asked the transport wrapper for a repository that cannot exist, so it changed nothing on git-data. Fix the egress rules for container-originated traffic to the git-data address in a reviewed PR (the egress firewall arm and its enforce probe), deploy, then re-dispatch. No flag was written. |
 | The image does not own the worktree root (static gate, before any host is dialed) | the flag precheck prints `WORKTREE_ROOT_WRITABLE absent` and refuses `verdict=worktree_root_writable_absent` (exit 5), on `mode=flip` | The checked-out `apps/web-platform/Dockerfile` does not, in its final stage and before `USER`, `mkdir -p` the resolver's default worktree root and `chown` it to 1001 afterwards (a comment, a dead `false &&` chain, a later `rm` of the directory or a chown before the mkdir all read as absent). Land the Dockerfile fix on `main`, let the release deploy it, re-dispatch. Nothing was written. |
-| The static gate could not read its inputs | `WORKTREE_ROOT_WRITABLE unknown`, `verdict=worktree_root_writable_unknown` (exit 5) | The Dockerfile or `server/workspace-resolver.ts` was unreadable in the checkout, or the resolver's `WORKTREE_ROOT_DEFAULT` literal could not be parsed. Never read as absent. A checkout or a refactor fault: fix the code, do not re-dispatch. |
+| The static gate could not read its inputs | `WORKTREE_ROOT_WRITABLE unknown`, `verdict=worktree_root_writable_unknown` (exit 5) | The Dockerfile or `server/worktree-root-default.ts` was unreadable in the checkout, or its `WORKTREE_ROOT_DEFAULT` literal could not be parsed. Never read as absent. A checkout or a refactor fault: fix the code, do not re-dispatch. |
 | The flag write was refused for the same reason | `verdict=worktree_root_writable_absent` or `worktree_root_writable_unknown` from the write step (`FLAG_WRITE_VALUE=true`), exit 5 | The `true` write re-checks the static gate (a `false` write, the rollback's, never does). Same remedy as the two rows above; doppler was not called. |
 | The container probe could not be answered | `probe=container-probe verdict=probe_failed reason=scratch\|transport_env_absent\|key_shape\|auth_refused\|host_key\|ssh_unrunnable\|ssh_closed\|unclassified\|bad_answer\|arg_body` or `rc=<n>` (exit 5) | `transport_env_absent`: the container's environment lacks one of `GIT_TRANSPORT_SSH_PRIVATE_KEY`, `GIT_DATA_SSH_HOST_KEY`, `GIT_DATA_SSH_HOST` (Doppler `prd`, read when the container was created), or the host is not a dotted address; set them in `prd` and deploy so a new container reads them. `key_shape` (#8211 PR-G): before any dial, the transport key as the container holds it is not a parseable key file (fewer than 3 lines, or `ssh-keygen -y` refuses it; without `ssh-keygen` only the `BEGIN`/`END` lines are checked). Nothing was dialed, so this is NOT a key rotation case. Doppler stores `GIT_TRANSPORT_SSH_PRIVATE_KEY` (and the provision and remove keys) as a multi-line value, but `ci-deploy.sh` loads `prd` with `doppler secrets download --format docker` and `docker --env-file`, which collapses it to one line with literal backslash-n pairs. The probe and the app both repair that form (the probe's POSIX-sh transform and `server/git-data-key.ts` do the same thing: a value with no real newline that contains a literal backslash-n gets each pair replaced by a newline). So `key_shape` after this fix means the value in `prd` has an unparseable shape some other way (truncated, a paste of the wrong secret, an encrypted key, quotes around the value); it is NOT a rotation signal. The three keys are Terraform-owned `doppler_secret` resources (`apps/web-platform/infra/git-data.tf`), so the remedy is to re-apply, or taint and re-apply, the affected `doppler_secret` through the Terraform apply workflow (`apply-web-platform-infra.yml`) and deploy so a new container reads it; never a hand edit of the value in Doppler. Before this fix the same fault read as `auth_refused` (rehearsal-2 flip run 40305860011). `auth_refused`: git-data answered and refused a well-formed transport key; read the host-key and key rotation sections before anything else. `host_key`: the pinned key in `prd` does not verify against what answered; that is the pin-fault path, not an egress fault. `scratch`: the container could not create a scratch directory. `bad_answer`: the body exited 0 without its one-line answer, so nothing counts as proven. `ssh_unrunnable`: `ssh` or `timeout` could not be run in the container (exit 126 or 127), an image fault, not a network one: the served image lost its ssh client. `ssh_closed`: the endpoint closed or reset the connection, so it answered at the TCP level and the egress path is not a blackhole; read the git-data host's sshd and wrapper logs. `unclassified`: the dial failed with text the probe does not classify; re-dispatch once, then open an incident. `rc=1\|125\|126`: `docker exec` itself failed (no such container, or a stopped one); `rc=255\|124`: web-1's SSH or the 90 s bound failed; re-dispatch once. `reason=arg_body`: the probe body is missing beside the script, a packaging fault: do not re-dispatch. |
 | A stale invocation asking for a real mode | `verdict=real_cutover_unreconciled` (exit 5) | Nothing to do — the PR1 variable vocabulary (`DRY_RUN`/`ROLLBACK`/`CONFIRM_WIPE`) is superseded by `MODE`. Dispatch `git-data-cutover.yml` with the `mode` input instead. |
 | Wrong mode/confirm pair, or a `lineage` input on a non-unfreeze mode | the confirm step exits 1 on `confirm token mismatch` / `lineage is only valid with mode=unfreeze` | `confirm` must equal the mode's token exactly; `lineage` is meaningful only under `mode=unfreeze` (it names a stranded sentinel's writer). |
+| Precondition: liveness of the git-data host is not proven | `verdict=liveness_unproven` | One of: the `soleur-git-data-host-prd` heartbeat is not `up` (or its name matched !=1 monitor), the heartbeat read failed, the warehouse read failed, or no `state=ok` liveness row on `host_name=soleur-git-data` is strictly newer than the newest `boot_complete` and under 900s old (verdict basis in the refusal: `no_ok_row`/`no_boot_row`/`bad_age`/`stale`/`pre_boot`). Every unreadable read refuses — a dark host is never a live host. Re-read with the Private-NIC readiness read and `scripts/betterstack-query.sh`; wait for the liveness timer's next emit (10 min) or fix the emit path, then re-dispatch. Nothing was written before this refusal. |
 | Precondition: the #8209 Tier-B seam is not seeded | `verdict=precondition_8209_open` | Set `DOPPLER_TOKEN_INFRA_PRIVILEGED` on the environment (ADR-241 R7), then re-dispatch. |
 | Precondition: the pin-fault Sentry rule is not live | `verdict=pin_fault_paging_absent` | The read is live (`SENTRY_ACTIONS_RO_TOKEN`, `https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/workflows/1310055/`), not inferred. The remedy line names the cause. `SENTRY_API_HOST is not the pinned org host` means fix that repo secret (nothing was sent). `workflow GET returned HTTP <code>`: 401 or 403 means fix the token, 404 means the workflow id changed (a terraform recreate of the rule gives a new id: update it here and in the workflow), 301 or 000 means the host or the network is wrong. `is not the enabled git-data-host-key-pin-fault rule` means the id, the name or the `enabled` flag differs: enable the rule. |
+| Precondition: the new-sessions pause is not on | `verdict=pause_not_on` | The last step of the flip preconditions reads the control's reporter line from Better Stack for both hosts over a 2-minute window and found a row reading `new_sessions_paused=0` (a session could have been admitted). Turn the pause on and read it back (the owner's `flip.sh new-sessions-paused prd on`), wait 2 minutes so every row in the window reads 1, then re-dispatch. Nothing was written before this refusal. |
+| Precondition: the new-sessions pause could not be read | `verdict=pause_unread` | No row for a host is under 75 seconds old, a host has no row in the window, a value is not a clean integer, the answer was `truncated` (a full 200-row answer: the read is refused rather than trusted, and is not retried), or the Better Stack read failed. The remedy line names which. A dark reporter reads as unread, never as paused. Re-read the control line by hand (`scripts/betterstack-query.sh`), fix the reporter or the credential, then re-dispatch. Nothing was written before this refusal. |
 | Precondition: no completed `git-data-host-rotate` | `verdict=d6_replace_stale` | Only if no run of `git-data-cutover.yml` executed the `Write GIT_DATA_STORE_ENABLED` step (store never flipped): dispatch `apply_target=git-data-host-rotate confirm=ROTATE-GIT-DATA` off `main` ([above](#the-d6-rotate-dispatch-before-the-flip)). Otherwise do NOT dispatch it (the guard refuses and a rotate would destroy the only copy): see [When a rotate is needed after the flip](#when-a-rotate-is-needed-after-the-flip-10175). A plain replace cannot discharge D6 — it re-mints no LUKS key. |
 | Precondition: the newest rotate attempt did not complete | `verdict=d6_last_rotate_failed` | The newest `git-data-host-rotate` attempt (the run id is in the remedy line) failed, was cancelled or timed out after its apply began, so host and key state are uncertain, and an older success does not discharge D6. Read it with `gh run view <id> --log-failed` and the sections above, repair, and dispatch a fresh rotate; only a newer successful rotate supersedes it. The block is sticky: its only exits are a newer successful rotate or the failed run aging out of the 100-run window; re-running the failed run is a risky exit, not a safe one (a re-run that completes stamps but re-executes the destructive apply; one refused at the plan gate hides the failure from the gate), and a fresh dispatch refused at its precondition reads `skip` (inferred from the run record shape) and does not supersede it. There is no bypass input and no passphrase-loss recovery path is defined for this host, so a refused re-rotate is read from that run's precondition line, not worked around. |
 | Precondition: a replace or rotate run is still going | `verdict=d6_rotate_in_flight` | A `git-data-host-replace`/`-rotate` run (id in the remedy line) is running, queued or waiting for approval, or is a non-complete run that does not list the job yet, so its target cannot be read. Re-dispatch the flip when it completes. Cancel it only if `gh run view <id> --json status` reads `waiting` (a stale approval request); never cancel an `in_progress` run, since cancelling mid-apply can leave the host destroyed. |
@@ -1699,7 +2007,7 @@ SSH-class and for a stuck state only; no step above depends on it. `wipe_snapsho
 | The rollback could not clear the wipe soak anchor (#10297) | `verdict=cutover_at_clear_failed step=<read\|delete\|readback> reason=<auth_invalid\|forbidden\|config_not_found\|network\|unknown\|still_present>` (exit 5, from the `flag_write` step of `mode=rollback`) | The rollback deletes `GIT_DATA_LUKS_CUTOVER_AT` with the same `DOPPLER_TOKEN_GIT_DATA_FLAG` BEFORE it writes the flag off, then reads it back; any failure stops there, so `GIT_DATA_STORE_ENABLED` is still `true`, nothing was redeployed and the fleet is unchanged (a rollback has no freeze step, so the finalizer finds nothing to unwind). Re-dispatching `mode=rollback` is safe. The token's DELETE permission on `prd` is UNVERIFIED, so `step=delete` (`reason=forbidden` or `unknown`) is the expected first sight of a missing permission, and until it is read from a real run a rollback of a STAMPED flip stops here. **Fallback (R8, design-rollback-rehearsal section 6, an owner-gated production write):** the owner deletes `GIT_DATA_LUKS_CUTOVER_AT` in `soleur`/`prd` (Doppler dashboard, or `doppler secrets delete GIT_DATA_LUKS_CUTOVER_AT -p soleur -c prd --yes >/dev/null` with a token that may delete), reads it back absent, then re-dispatches `mode=rollback`. If an urgent rollback cannot wait for that, the owner sets the flag false by hand and dispatches `mode=redeploy`; that leaves the stamp, and with the flag `false` the wipe refuses `wipe_precondition_flag_not_true` (the interim rollback guard does not see a manual flag-off). Owner pre-step before the rehearsal rollback while real sessions can exist: delete `GIT_DATA_LUKS_CUTOVER_AT` by hand and read it back absent (safe while the flag is still `true`: the wipe refuses `wipe_precondition_stamp_absent`), so the rollback takes the `cutover_at=absent` path and cannot be blocked by a missing DELETE; that forgoes measuring the permission, so record `cutover_at=cleared` from a later stamped rollback, or the R8 delete plus re-dispatch, as the evidence. A `reason=network` or `reason=unknown` read failure is re-dispatched, not escalated. The notify email for this run reads "no stranded freeze" and does not carry this verdict word: the verdict is in the run's `::error` annotation. If the clear succeeded and the flag write then failed, the flag is `true` and the stamp is absent: the wipe refuses `wipe_precondition_stamp_absent`, and a re-dispatch proceeds with `cutover_at=absent`. After a successful clear the cleared state (flag `false`, no stamp) selects the wipe `separated` variant, whose barriers are the run-record scan (`wipe_separated_store_dirty`: a flip and a rollback run both executed the flag-write step) and the on-host store-root count `store_root_repos=0`. A rollback that finds the flag already off is `nothing_to_rollback` and clears nothing, so a stamp left by a rollback that ran before this change stays until R8. |
 | The redeploy tracker's verdicts | `redeploy_credential_absent`, `redeploy_tool_absent`, `redeploy_tag_unresolved`, `redeploy_status_unreadable`, `redeploy_baseline_unreadable`, `redeploy_dispatch_rejected`, `redeploy_peer_fanout_degraded`, `redeploy_terminal_failure`, `redeploy_timeout` | `track.sh` fails closed: the `/health` tag must resolve, a baseline `start_ts` must exist BEFORE dispatch, `ok_peer_fanout_degraded` means a peer did not swap (mixed fleet — reconcile before proceeding), `redeploy_timeout` is the per-callsite bound. |
 | The finalizer's own unwind failed | `verdict=RECOVERY_FAILED` (pages) | A partial unwind — reconcile flag state in `prd`, `git_data_store=` on both hosts, and the sentinel (unfreeze lever above) before ANY re-dispatch. |
-| Bridge/key/ssh_config setup refused | `verdict=ssh_config_key_absent`, `verdict=ssh_config_path_unsafe`, `verdict=known_hosts_empty`, `verdict=doppler_token_absent`, `verdict=pin_write_failed` | Setup steps failed before any host call; each prints the missing piece. A repeat is a defect in the step, not a transient. |
+| Bridge/key/ssh_config setup refused | `verdict=ssh_config_refused reason=<ci_key_unreadable\|git_data_key_unreadable\|git_data_pin_absent\|out_path_invalid>` (the bridge's generator, which since #12867 J-a writes the one ssh_config both hops use), `verdict=doppler_token_absent`, `verdict=pin_write_failed` | Setup steps failed before any host call; each prints the missing piece. A repeat is a defect in the step, not a transient. |
 | The cutover's `MODE` is not a known verb | `verdict=mode_invalid` (exit 5) | A defect or a stale caller; the verbs are `proof\|freeze\|unfreeze\|probe`. |
 | A write verb ran without its lineage stamp | `verdict=lineage_absent` (exit 5) | `CUTOVER_LINEAGE` was unset or malformed — the workflow stamps `cutover-<run_id>`; an out-of-band invocation must set it explicitly. |
 | Freeze found gc.service mid-run | `probe=freeze-gc-quiesce verdict=gc_active` (exit 5) | The one-shot gc was running; the freeze did not write. Wait for `git-data-gc.service` to finish (it is a timer-driven oneshot) and re-dispatch — never `systemctl stop` the service itself mid-flush. |
@@ -1718,7 +2026,7 @@ SSH-class and for a stuck state only; no step above depends on it. `wipe_snapsho
 | The probe's erasure failed, or left the repo | `probe=probe verdict=remove_failed` or `probe=probe verdict=residue_left` (exit 5) | `remove_failed`: the remove wrapper errored mid-probe; the synthetic id may persist. `residue_left`: remove exited 0 but `<id>.git` still exists — the erasure path lies. Both are incidents; the residual id `cutover-probe-<run>` must be removed before the next proof (it trips `store_not_empty`). |
 | The fresh host could not verify the retained plaintext volume | Better Stack / Sentry `stage:bootstrap` `FATAL: plaintext_unverified reason=<mount\|source\|journal\|umount\|snapshot>` | Since 2026-09-24 (#5274) the volume is set kernel read-only and read through a throwaway dm snapshot, never mounted itself. `source` = the device is not the plaintext volume (not a block device, LUKS, has holders or no sysfs entry, its device number changed, the snapshot's origin is another device) or the mount is not the snapshot, or `repositories` on the snapshot is not a real directory; `snapshot` = the read-only flag or the snapshot apparatus failed (journal geometry, loop, `dmsetup create`, an invalidated COW, a previous run's snapshot still present, unreadable sector counters); `mount` = the snapshot did not mount or its tree is unreadable; `journal` = the journal did not replay cleanly into the snapshot (still needs recovery, `with errors`, `errors_count` after replay differs from the volume's historical error count, or it moved during the count); `umount` = a transient device could not be torn down. **One `snapshot` FATAL is an incident, not a refusal:** `… was written or discarded (sectors a b -> c d)` means the retained volume's written- or discarded-sector counters moved during the read — open an incident (Breach-triage trigger) and route to the CLO; every other FATAL here wrote nothing. The FATAL detail carries `kernel=<overflow\|jbd2\|ext4-error\|none> cow=<used/total>`. No store marker exists, so every erasure refuses. A repeated journal-class FATAL on the production volume routes to the #8571 wipe decision and the CLO, never to another replace. Follow "If the fresh host fails a boot check after step 3". |
 | The retained plaintext volume holds repository entries | `FATAL: plaintext_residue count=<n>` | **Stop.** The data is read-only on a retained volume. Escalate to the CLO, bump #8571 (copy mode) and block the wipe. Do not wipe or replace. See the residue paragraph in "If the fresh host fails a boot check after step 3". |
-| The LUKS volume itself holds repository entries | `FATAL: luks_residue count=<n>` | An adopted volume carries content this register has not recorded. No marker is written and the host serves nothing. Treat it as "Store not empty": open an incident and route it to the CLO before any erasure or wipe. |
+| The LUKS volume's `repositories/` is missing, not a directory, or unreadable | `FATAL: served_store_unverified rc=<n>` (`rc=2` = missing or not a directory, `rc=1` = unreadable, `rc=0` = non-numeric) | *(Supersedes pre-cutover `FATAL: luks_residue count=<n>` as of 2026-12-22, Ref #13989: post-flip populated LUKS volumes with numeric `served_repos >= 0` are admitted and emitted in `boot_complete`.)* No marker is written and the host serves nothing. Treat as a damaged mount or unexpected filesystem layout: open an incident and route to CTO/CLO before any erasure or wipe. |
 | The pre-receive fence did not land on the mapper | `FATAL: fence_on_mapper=no`, and `boot_complete` `fence_on_mapper=no` | The hooks landed under the mountpoint instead of on the serving device, so a push would run an unfenced hook. No marker is written. Forward fix; follow "If the fresh host fails a boot check after step 3". |
 | The boot erasure self-probe failed | `FATAL: erasure_probe=no`, and `boot_complete` `erasure_probe=no` | The bootstrap removed the marker before the FATAL, so the Art. 17 path is fail-closed rather than silently broken. Forward fix, and sweep and re-drive the refused ids; follow "If the fresh host fails a boot check after step 3". |
 | **Wipe family** — the confirm step refused the input | a red run with NO email; the annotation reads `confirm token mismatch`, `volume_id must be 1 to 12 digits`, `origin_run must be the numeric id`, `origin_run is only valid with mode=wipe_finish`, `lineage is only valid with mode=unfreeze` or `a wipe-family run cannot be re-run` | Nothing was called and `started` stayed false. Fix the input and dispatch a NEW run; never "Re-run failed jobs" ([The wipe](#the-wipe-dl-2-10138--6897)). |
@@ -1748,6 +2056,13 @@ SSH-class and for a stuck state only; no step above depends on it. `wipe_snapsho
 | **Wipe, notification** — a marker was written | `DETACH_ATTEMPTED_UNCONFIRMED`, `VOLUME_DETACHED`, `DELETE_ATTEMPTED_UNCONFIRMED`, `DELETE_SENT_UNCONFIRMED`, `VOLUME_DELETED_TEARDOWN_FAILED` | S2, S3, S4 (twice) and S6. The first two and the delete words carry the `wipe_finish` command; its `origin_run` is the original `wipe` run (the plain word `ORIGIN_RUN_ID` in any email but a `mode=wipe` run's, whose own id is the origin). |
 | **Wipe, notification** — a `snapshot_clear` run failed | `SNAPSHOT_CLEAR_FAILED` | No volume was detached or deleted. Read the failing step in the run log; a leftover may still be present. |
 | **Wipe, notification** — a refusal after the detach, or an already-detached volume | `STORE_NOT_SERVING_DO_NOT_FINISH`, `VOLUME_ALREADY_DETACHED` | S3b: do NOT dispatch `wipe_finish`; escalate. `VOLUME_ALREADY_DETACHED`: this run detached nothing; if a wipe run detached the volume, finish with the command in the email after replacing `ORIGIN_RUN_ID` by that run's id. |
+| **Refs assert (FAILED)** — no repository | `refs_repo_absent` | `mode=refs_assert` found zero repositories (`probe=refs-assert verdict=<word>`). FAILED before the account deletion: the synthetic account's repository was never provisioned, or the rollback destroyed it. Expected AFTER the deletion. Not retried (no premature-dispatch exception: see the gate in the FAILED and INCONCLUSIVE section) until a new rehearsal. |
+| **Refs assert (FAILED)** — nothing replicated | `refs_none`, `refs_no_branch_tip` | The one repository exists and holds no ref under `refs/soleur/worktrees/` ("provisioned, not replicated"), or only tags there (the 2026-10-27 failure was a rejected push to `heads/main`). FAILED: replication is unproven, R6 and the deletion stay blocked. Not retried (no premature-dispatch exception: see the gate in the FAILED and INCONCLUSIVE section) until a new rehearsal. |
+| **Refs assert (FAILED)** — a ref of the wrong type | `refs_bad_sha` | A value that is not 40-hex, a `heads/` object that is not a commit, or a `tags/` object that does not peel to a commit. FAILED. Not retried; read the replication push log for the window. |
+| **Refs assert (INCONCLUSIVE)** — more than one repository | `refs_repo_not_single` | Two or more repositories, an entry that is not a real `*.git` directory, or a repositories directory that is a symlink or off the store mount (the log carries `repos=<n>` only). INCONCLUSIVE, not retryable: follow [Store not empty](#store-not-empty-store_not_empty) steps 1 to 4 and route to the CLO. |
+| **Refs assert (INCONCLUSIVE)** — the read could not decide | `refs_unreadable`, `refs_shape_failed` | `refs_unreadable`: the single read failed (a missing tip object, or an unparsable `shallow` file) or more than 200 refs. Retry rule in [Reading REFS-CONFIRMED](#reading-refs-confirmed): retried at most once (the single retry is always spent and a second identical result stops: the word is the same for the transient failure and for the permanent causes, an unparsable `shallow` file and a 201st line, and no attempt is made to tell them apart), at most three red runs since the R5 rollback. `refs_shape_failed` (`rc=27` host, `rc=96` answer not the fixed line): a ref name off the allowed shape, git printed anything while reading (a 41-byte loose ref of LF plus 40 hex passes the content probe and is refused here, because git warns about it and skips it), or a repository or ref a push cannot have produced. The host reason is on the `refs-assert: rc=27 reason=` log line (grep `refs-assert: rc=` as in the Reading step): `repo_owner` (not owned by `git`), `repo_alternates`, `repo_redirect` (a top-level `commondir`, `gitdir`, `worktrees`, `modules`, `config.worktree` or `reftable`), `repo_symlink`, `ref_symref` (a symbolic ref under `refs/soleur/worktrees/`, dangling or not), `ref_content` (a loose ref that is not exactly 40 hex plus a newline: a SHA-256 repository, a ref without its newline, or a damaged ref). Never retried: file ONE `action-required` issue with the template in the Reading section, naming the ACTION. |
+| **Refs assert, runner side** | `cutover_frozen`, `old_store_unmounted`, `store_not_on_mapper`, `store_unverified`, `flag_already_true`, `access_refused`, `probe_failed` with `rc=124`, `rc=255` or another code | INCONCLUSIVE: no verdict on the refs, the host script was never sent (or never answered). `access_refused` is the access gate refusing before any store probe spoke (its own words, `host_key_mismatch`, `git_data_jump_*`, `git_data_root_key_*` and `ssh_config_*`, are on the `ACCESS` log lines of the same run); a last passing probe with a later failure reads `probe_failed`. `cutover_frozen` after R4: the Abort path (`FREEZE_HELD`). `flag_already_true`: the flag is on; it is a red run that counts toward the three, close its issue with a comment and dispatch once more after R5 reads `disabled` (the one carve-out of the retry rule). `cutover_frozen` and the other runner-side words are red runs that count toward the three and are not re-dispatched (see the gate in the FAILED and INCONCLUSIVE section); only `probe_failed` may be re-dispatched, at most twice, within the same cap. |
+| **Refs assert, no annotation** | none | The run was cancelled, or the reviewer rejected the approval or let it expire, or it is still queued: no verdict word was written. Not read. The owner re-dispatches; it counts toward the retry cap only if it ended with conclusion `failure`. |
 
 L3 and L7 are different faults: L3 is reachability (NIC, sshd, host), L7 is authorization (the key).
 Read the private-NIC heartbeat before treating an L7 verdict as a key problem.
@@ -1855,6 +2170,12 @@ until this is resolved: the fstab line is `nofail`, so the host itself is up and
 `result=` / `rc=` / `code=` / `restarts=` read from the unit itself, and the script's stderr as
 `detail` (capped at 180 chars by the emitter, after its redaction passes).
 
+**Testers first (#13891).** While the store stays closed, users see an in-chat card and the app pages through
+`git-data-unavailable` too. Follow [Outage flow: page to tester message](#outage-flow-page-to-tester-message-13891)
+and send the tester message from
+[`knowledge-base/support/templates/git-data-unavailable-tester-message.md`](../../../support/templates/git-data-unavailable-tester-message.md)
+to the exposed testers; [hold web redeploys](#hold-web-redeploys-while-storage-is-down-13891) until storage is back.
+
 **Key on `action=` first.** The table below has one row per value the script and its reporter can
 emit. Every check is off-host — a Doppler CLI read, a Hetzner API read or a Sentry query — because
 this host ships no journal and has no SSH fallback.
@@ -1868,19 +2189,23 @@ this host ships no journal and has no SSH fallback.
 | `open` | `luksOpen` refused the passphrase — a mis-rotation | `doppler configs logs --project soleur --config prd_git_data` (the config audit log: when a secret last changed; `doppler activity` takes no `--project`) for when the secret last changed | **DO NOT REPLACE.** `doppler configs logs rollback <log_id> --project soleur --config prd_git_data` with the id from the logs read — and only if the change was out-of-band: `doppler_secret.git_data_luks_key` is Terraform-managed (`git-data-luks.tf`), so a `-replace=random_password.git_data_luks` rotation re-converges to the NEW value on the next create-path apply. A replace with the wrong passphrase dies at the birth heredoc's `luks_open` and leaves the host dark. |
 | `identity` | The mapper is open but backed by a device other than the pin — a stale pin after a volume swap | `GET /v1/servers/{id}` attached volume ids vs the pin | Correct the pin in the payload, then replace. A host-config change is delivered by replace, never in place. |
 | `target` | `/etc/fstab` names the mapper zero times or more than once — a bad #8211 cutover | The rendered payload's fstab line, as for `config` | A payload defect. Fix, then replace. |
-| `mount` | The mount unit failed. `detail` carries the mount unit's journal tail | Read `detail` | `wrong fs type … bad superblock` is **filesystem damage**: the lever is the GitHub rehydration route named in the `header` row, NOT a replace. If `detail` reads `result=timeout` with the mount journal EMPTY, read the `luks_reopen_ok` rows first: a forced full e2fsck (`pass=2`) on a large error-flagged volume can exceed `TimeoutStartSec=300` while PID 1's mount completes, and the next attempt then reads `noop` — silently, so the fatal is never contradicted. A unit/payload defect is a payload fix plus a replace. |
+| `mount` | The mount unit failed. `detail` carries the mount unit's journal tail | Read `detail` | `wrong fs type … bad superblock` is **filesystem damage**: the lever is the GitHub rehydration route named in the `header` row, NOT a replace. If `detail` reads `result=timeout` with the mount journal EMPTY, read the `luks_reopen_ok` rows first: a forced full e2fsck (`pass=2`) on a large error-flagged volume can exceed `TimeoutStartSec` (430 since B-2) while PID 1's mount completes, and the next attempt then reads `noop` — silently, so the fatal is never contradicted. A unit/payload defect is a payload fix plus a replace. |
 | `identity-mount` | The target is mounted from something that is not the mapper | Read `detail` — it names the actual source | Same split as `mount`: damage → the GitHub rehydration route (not yet automated); payload defect → fix and replace. |
-| `emit` | The store is OPEN AND MOUNTED — this row is not a store fault. The success emitter returned a STRUCTURAL rc (2, or 126/127 = absent/not executable) after a real reopen; a transient rc=1 is tolerated and never reaches here. **This row is DARK by construction**: the reporter ships through the same emitter, so no `action=emit` event can arrive. The unit exits 3 and `RestartPreventExitStatus=3` keeps it `failed` (a retry would take the silent noop branch and erase the fault). | What an agent sees: at birth, `luks_reopen_unit=no` in `boot_complete` (the boolean requires `ActiveState=active`); after a reboot, the ABSENCE of a `luks_reopen_ok` row where one is due, with no `luks_reopen` fatal either | A payload defect in the emitter, and an urgent one: every LATER failure on this host would be silent too. Fix the payload, then replace. Do NOT touch the volume — the data path is healthy. |
+| `emit-fallback` | The script was killed while sending the `luks_reopen_fallback` row (unit start timeout); keyward failed and Doppler opened the store, so it is open | Read the `luks_reopen_fallback` row's `fallback_class` / `fallback_reason` (`gh workflow run git-data-host-reboot.yml --ref main -f mode=readback -f kind=reopen -f label=prd`; that run goes red on a newest `luks_reopen_fallback` and prints it). If the kill came mid-send, no fallback row exists and the class cannot be recovered from rows | Treat as the keyward fallback class the row names; with no row the class is lost, and the next reboot's reopen row names it if the fault persists. The restart takes the preopened branch and mounts (D-1) |
+| `emit` | The store is OPEN AND MOUNTED — this row is not a store fault. The emitter returned a STRUCTURAL rc (2, or 126/127 = absent/not executable) after a real reopen, for the `luks_reopen_ok` row or (checked here, after the mount, since B-2's D-1) for the `luks_reopen_fallback` row sent at the decision point; a transient rc=1 is tolerated and never reaches here. **This row is DARK by construction**: the reporter ships through the same emitter, so no `action=emit` event can arrive. The unit exits 3 and `RestartPreventExitStatus=3` keeps it `failed` (a retry would take the silent noop branch and erase the fault). | What an agent sees: at birth, `luks_reopen_unit=no` in `boot_complete` (the boolean requires `ActiveState=active`); after a reboot, the ABSENCE of a `luks_reopen_ok` or `luks_reopen_fallback` row where one is due, with no `luks_reopen` fatal either | A payload defect in the emitter, and an urgent one: every LATER failure on this host would be silent too. Fix the payload, then replace. Do NOT touch the volume — the data path is healthy. |
 | `unit` | The script never ran: `doppler run` failed, exec failed, or the unit hit its start timeout. Key on `result=` (`exit-code` / `timeout` / `signal` / `start-limit-hit`) and `rc=`; `detail` carries the doppler CLI's own error line | `doppler configs --project soleur` (the config exists) and `doppler configs logs --project soleur --config prd_git_data` (the config audit log: when a secret last changed; `doppler activity` takes no `--project`) (when the token was last used) — both read-only CLI reads needing no host access | A token/config fault is corrected in Doppler; no replace. A `timeout` against a healthy Doppler is a slow boot, which the bounded restarts cover — `restarts=` on the next success row records that it recovered. **An ABSENT `/etc/default/git-data-doppler` lands here, not on `config`:** the unit's `EnvironmentFile=-` makes a missing file a no-op rather than an error, so `DOPPLER_TOKEN` is unset and `doppler run` dies before the script reaches a phase. The off-host check is the same rendered-payload read as the `config` row — a `write_files` entry that failed to render leaves no file at all. |
-| `reopened` | Not a failure. The mapper was closed and is now open and mounted — the ordinary post-reboot success | — | None. Emitted at `info` on `luks_reopen_ok`; `restarts=` says whether a transient blip was absorbed |
+| `reopened` | Not a failure. The mapper was closed and is now open and mounted — the ordinary post-reboot success | — | None. Emitted at `info` on `luks_reopen_ok` after the mount when keyward opened it or the host is unenrolled (exit 19); a Doppler open after any other keyward outcome is `luks_reopen_fallback` (error, sent at the decision point, B-2). `restarts=` says whether a transient blip was absorbed |
 | `mounted` | Not a failure. The mapper was already open and the target was not mounted — a retry after a failed mount job | — | None, unless it repeats: a mapper open with the target unmounted at every boot means the mount unit is failing for another reason |
 | `noop` | Not a failure. Open and mounted already — the birth case, where the runcmd heredoc has just done both | — | None; this path emits nothing at all. In a REHEARSAL after a reset it is a FAIL (see below) |
 
 **Success and no-op rows.** `action=reopened` (the mapper was closed and is now open and mounted)
 and `action=mounted` (it was open, the target was not mounted) are emitted at `info` on stage
-`luks_reopen_ok`, which is deliberately routed by NO Sentry rule — the fatal router has no
-`level` condition, so routing it would page on every healthy reboot. `action=noop` (open and
-mounted already, the birth case) emits nothing at all. Read the success rows with:
+`luks_reopen_ok`, which no stage rule routes — the fatal router has no `level` condition, so
+routing the stage would page on every healthy reboot. Since B-2 a `luks_reopen_ok` row means open
+AND mounted (it is sent after `identity-mount`, review ruling D-1, ADR-341), and on `label=prd` a row tagged
+`kw_warn=1` (swap present, or exit 19 `reason=local_not_enrolled`) pages
+`git-data-keyward-hygiene`. `action=noop` (open and mounted already, the birth case) emits
+nothing at all. Read the success rows with:
 
 ```bash
 doppler run -p soleur -c prd -- bash scripts/sentry-issue.sh --host-events soleur-git-data --stage luks_reopen_ok \
@@ -2149,6 +2474,8 @@ should page is a policy decision that stays on #8093.
 
 ## Rotation
 
+> Replace, rotate and create gating: if the git-data host itself is lost, the replace, rotate and create remedies named here refuse (the plaintext-id interlock) until `git_data_volume_id` is blanked in `git-data.tf`, and the rung-2 evidence must be fresh (it holds first, even under `plan_only`); see "If the git-data host is lost (until #11194)" and its Superseded banner in the section "Plaintext-volume destroy (Option B, #8211 / #6897)", and the banner of `git-data-birth.md`.
+
 The root-key root is additive-only, with no exception and no rotation input. **Any rotation, of the read
 token or of the key, is a reviewed PR** that adds a typed allowlist arm naming exactly the addresses it
 replaces. A key rotation's PR also lifts `prevent_destroy` on those addresses and accounts for the
@@ -2204,8 +2531,11 @@ through.
 
 web-2 is cattle — replacement legitimately changes its host key, and unlike web-1 there is no
 replace gate to wait for. Its pin is `apps/web-platform/infra/web-2-ssh-host-key.pub`, same shape
-as web-1's (header lines + exactly one `ecdsa-sha2-nistp256` line), consumed ONLY by
-`terraform_data.deploy_pipeline_fix_web2` and `local.web_2_ssh_host_key`.
+as web-1's (header lines + exactly one `ecdsa-sha2-nistp256` line). Terraform reads it through
+`local.web_2_ssh_host_key`, which every `terraform_data.*_web2` provisioner that dials web-2 uses
+as its `host_key` (`git grep -n 'host_key *= *local.web_2_ssh_host_key' apps/web-platform/infra/`);
+only `deploy_pipeline_fix_web2` also hashes the file into `triggers_replace`. CI's bastion
+forward reads it through `.github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh`.
 
 1. From a machine whose egress IP is in `ADMIN_IPS`, run
    `scripts/capture-web-2-host-key.sh <web-2 public IPv4>` (web-2's public :22 — never through
@@ -2213,16 +2543,19 @@ as web-1's (header lines + exactly one `ecdsa-sha2-nistp256` line), consumed ONL
    rewrites the pin file atomically.
 2. Open a PR with the new file; the body names the capture vantage, UTC date, and fingerprint.
 3. After merge, the `web-2-ssh-host-key.pub` path entry in `apply-deploy-pipeline-fix.yml`
-   auto-fires the apply: the bastion forward + `deploy_pipeline_fix_web2` re-dial web-2 against
-   the new pin. A green run is the second observation; a host-key failure is a re-capture PR or
-   breach triage, never a loosened check (ADR-237).
+   auto-fires the apply (the `apps/web-platform/infra/**` glob also fires
+   `apply-web-platform-infra.yml`): the bastion forward + `deploy_pipeline_fix_web2` re-dial
+   web-2 against the new pin. A green run is the second observation; a host-key failure is a
+   re-capture PR or breach triage, never a loosened check (ADR-237).
 
 ## What users see
 
 ### During a replace
 
-- **Web requests: nothing.** With `GIT_DATA_STORE_ENABLED` off, provision, replicate and fetch return
-  before touching git-data (`apps/web-platform/server/git-data-replication.ts`).
+- **Web requests: nothing, only while `GIT_DATA_STORE_ENABLED` is off.** Then provision, replicate and fetch return
+  before touching git-data (`apps/web-platform/server/git-data-replication.ts`). The flag has been on in prd since
+  2026-11-05, so a replace of the live store is an outage for users: see
+  [While the store is unavailable](#while-the-store-is-unavailable-13891).
 - **Settings → Delete Account completes**, but each deletion during the window can wait up to the
   30 s `execFile` timeout in `removeGitDataRepo` and logs an Art. 17 erasure-failure Sentry event
   (`feature:account-delete`, `op:git-data-bare-repo-erasure`). No repository exists yet, so nothing is
@@ -2241,11 +2574,14 @@ fingerprint. So from the merge of #8189 until the fingerprint PR merges, **every
 birth refuses** with `reason=fingerprint_file_missing` or `reason=data_source_absent`. If the git-data
 host fails inside that window, it stays down until post-merge steps 1 and 2 are done.
 
-- Web requests still see nothing, for the reason above.
+- Web requests see nothing only while the flag is off; with it on, see
+  [While the store is unavailable](#while-the-store-is-unavailable-13891).
 - **Delete Account completes**, but each deletion waits up to the 30 s `execFile` timeout and logs an
   Art. 17 erasure-failure event (`op:git-data-bare-repo-erasure`). **Those events are expected in this
   window** while the host is down. No repository exists, so nothing is left behind.
 - Keep the window short: run post-merge steps 1 and 2 back to back.
+
+> **Not usable for the plaintext-free tree since #11194** (the last evidence commit predates the destroy; its gates still demand the destroyed addresses and its tree carries the destroyed id). The text below is the original, kept for the record.
 
 **Break-glass for the rung-2 interlock (#8210).** `git_data_host_replace` calls
 `git_data_rung2_rehearsal_gate`, which binds the landed evidence to a hash of the cloud-init
@@ -2280,6 +2616,172 @@ merge creates the host without the root key: git transport works, and dry runs r
 `reason=auth_refused` until a PR restores the arm and the post-merge order runs. Do not bypass the gate
 any other way.
 
+### While the store is unavailable (#13891)
+
+This covers every case where the web app cannot reach the store with `GIT_DATA_STORE_ENABLED=true`: the volume did
+not reopen (`stage:luks_reopen` above), the host is down or partitioned, or the store is frozen for a cutover.
+Sessions keep working on the web host's local copy; nothing is refused.
+
+- **A stale project.** A conversation whose worktree is not on this web host opens from GitHub, which can be behind
+  the user's latest saved work. The app writes a host-only `overlay-pending` marker
+  (`<WORKTREE_ROOT>/.soleur-markers/<workspace>/`, per user) and the user sees the card **"Latest version not
+  loaded"** in the chat after the session starts.
+- **Changes not backed up.** A session end whose save fails writes a `backup-pending` marker; the user sees **"Not
+  backed up yet"** live, or at the next session start on the same web host.
+- **The agent is told.** While a marker holds, both runners append a fixed "Project history notice" to the system
+  prompt: never claim the work is saved; for a stale project, never recreate missing files without asking.
+- **No overwrite on recovery.** Every save first compares the store with the local tree. A newer or diverged store
+  tip is kept on a `soleur-store-tip-<sha12>` branch before the main push (op `git-data-store-tip-rescued`); a check
+  that cannot finish skips the push (op `git_data_prepush_check_failed`, under `feature:worktree_lease`).
+- **When it clears.** The card goes away at the first session start after a save succeeds. A card after a rescue
+  clears one session later; the tester learns how to get the set-aside work back from the 3a message (R2), by asking
+  Soleur in chat.
+- **Not covered.** Today, the KB browser, scheduled runs and the support chat show no card (#13993). The pre-push
+  check still applies to every save. The support chat also gets no agent notice: `cc-dispatcher.ts` appends it only
+  when the persona runs the repo lifecycle (`runRepoLifecycle`), and support does not. Marker erasure covers only the
+  host that runs it (#13992). A redeploy changes what users see: see
+  [Hold web redeploys](#hold-web-redeploys-while-storage-is-down-13891).
+
+### Outage flow: page to tester message (#13891)
+
+Each step reads one named signal; none relies on a signal a later step re-fires.
+
+1. **The page.** Sentry alert `git-data-unavailable` (rule `sentry_alert.git_data_unavailable`, ops
+   `git-data-unavailable` and `git-data-store-tip-rescued`, tags `reason`, `phase`, `user_id_hash`) emails the
+   operator. `reason` is one of `store_offline`, `store_frozen`, `host_unreachable`, `other`. If the host-side
+   `stage:luks_reopen` fatal also fired, work the table above in parallel. The page's message is static; `reason` and
+   `phase` are tags, so each op has ONE Sentry issue for the whole outage: read the reasons from the tag values, not
+   from separate issues.
+
+   `reason=other` lumps together a pre-push check failure, a push backlog (a save with more than 1024 differing refs:
+   the first 1024 landed, the rest go out on the next save), a membership check that could not answer at session end
+   (a Supabase blip: the save was refused and the backup marker written), a replication queue shed, a refused
+   replication, a fresh clone that found more than 256 rescue heads (none fetched), a fresh clone whose rescue-heads
+   fetch failed, a session-end save that found more than 256 store-only heads (none fetched), and a deploy or crash
+   before a save was pushed (#14696). Read the companion line in Better Stack to tell them apart:
+
+   ```bash
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'pre-push store check failed'
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'git-data push backlog'
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'authorization indeterminate'
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'queue_shed'
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'replication refused'
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'rescue heads over cap'
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'rescue heads fetch failed'
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'too many store-only heads'
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'git-data-shutdown-waiting-saves' --grep 'git-data-mint-retry' --grep 'could not mint a tenant client'
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'git-data-unavailable'
+   ```
+
+   Six of these can fire while storage is up, so the card stays and the page is sent, but it is not an outage:
+   `git-data-shutdown-waiting-saves` with a `count` above 0 at the page's time (the process went down before a save was
+   pushed; most never reached storage, but a save can also have been queued behind a slow one or have just failed its push, so
+   check the other searches too),
+   `git-data push backlog` (the save worked, it was only too large for one pass; Sentry
+   `feature:worktree_lease op:git_data_push_backlog`), `authorization indeterminate` (the membership check, not the
+   store, failed; Sentry `feature:git-data-authz op:write-deny` with `extra.reason=indeterminate`; the same check also
+   logs `git-data authorization threw` or `could not mint a tenant client` when it threw instead), and `rescue heads over
+   cap`, `rescue heads fetch failed` and `too many store-only heads` (the user's tree stays stale). A `git-data-mint-retry`
+   line alone is not a failure: the save was still retrying its sign-in token. The `rescue heads over cap` line carries the
+   page's `user_id_hash`; drop that tester from the step 2 list (no outage message). For every other line, take
+   the `user_id_hash` of the `git-data-unavailable` rows with `reason=other` at the same time (last search;
+   `phase=session_start` for `rescue heads fetch failed`, `phase=session_end` for the rest). The lines themselves carry
+   only a `count`, a workspace hash, or a longer `userIdHash` that never equals the step 2 value. The stale-tree pair's
+   Sentry events are `feature:git-data-client op:git-data-rescue-heads-fetch` and
+   `feature:worktree_lease op:git_data_store_heads_over_cap`. Match those hashes against step 2 and drop the tester
+   too, unless storage is also down for them.
+
+2. **Who is exposed.** List the hashed users on the issue, then hash each tester's user id and match:
+   `doppler run -p soleur -c prd -- scripts/sentry-issue.sh --tag-values <issue-id> user_id_hash`, then, from
+   `apps/web-platform`, `doppler run -p soleur -c prd -- npm run --silent hash-user-id -- --sentry-tag <tester-user-uuid>`.
+   No SSH and no database read of tester data.
+3. **Message them.** Variant 1 of the tester template within about 30 minutes, to the matched testers only. Variant 2
+   at each promised "Next update by".
+4. **Whose work was set aside (the set-aside lookup).** Repeat step 2 on the `git-data-store-tip-rescued` issue, if
+   one exists. Those testers get pick-list R2 in variant 3a; a tester the lookup ran for and did not list gets R1.
+5. **All-clear.** After storage has answered for about 15 minutes and at least one session has ended with no new event
+   on the `git-data-unavailable` issue (`scripts/sentry-issue.sh <issue-id>`, read `lastSeen`), send 3a (set-aside
+   lookup ran) or 3b (it could not run). "Storage has answered" means both reads below pass:
+
+   ```bash
+   # The soleur-git-data-host-prd heartbeat reads up (read scope only):
+   doppler run --only-secrets BETTERSTACK_API_TOKEN_READONLY -p soleur -c prd_terraform -- \
+     env -u SHELLOPTS -u BASH_ENV -u BASHOPTS bash --noprofile --norc -c \
+     'BS_TOKEN="$BETTERSTACK_API_TOKEN_READONLY" exec bash apps/web-platform/infra/arm-heartbeats.sh --status soleur-git-data-host-prd'
+   # After a reboot only: a luks_reopen_ok row exists since the outage started:
+   doppler run -p soleur -c prd -- bash scripts/sentry-issue.sh --host-events soleur-git-data --stage luks_reopen_ok \
+     --start <outage start, e.g. 2026-12-11T09:00:00> --end <now>
+   ```
+
+   The first is the [Liveness heartbeat](#liveness-heartbeat-9438) `--status` read; the second is the success-row read
+   under the boot-reopen table above.
+
+### Hold web redeploys while storage is down (#13891)
+
+A web redeploy does not keep worktrees or markers. Each deploy mounts a fresh worktree generation: `infra/ci-deploy.sh`
+creates a new `prod-<ts>` directory under `WORKTREE_HOST_ROOT=/mnt/data/worktrees`, binds its `worktrees/` onto the
+container's `WORKTREE_ROOT` (`/var/lib/soleur/worktrees`), and reaps the previous generation after the swap. The
+markers live inside the generation (`<WORKTREE_ROOT>/.soleur-markers/`). So a redeploy:
+
+- **discards** every unmarked tree and every `overlay-pending` card. The user's next session starts from a fresh clone
+  with no card;
+- **retains on disk** a generation that holds any `backup-pending` marker (or whose marker probe errors), and pages
+  `generation_retained_backup_pending`. In a `marked` generation only the marked workspaces and their marker
+  directories are kept: every unmarked working copy in it is deleted (`pruned_count`), and erasure tombstones are applied
+  to it on every redeploy (CTO R4, CLO M1-M2). A `probe_failed` generation (its marker
+  directory cannot be read) keeps every working copy except tombstoned workspaces, and its marker directory, but its
+  `<gen>/claude` and every `.dsar-export-*` the reap can list are deleted (CLO G1); an unlistable generation or a
+  failed delete leaves the rest of it in place. A failed delete in any generation (EIO, EBUSY) stops further deletion
+  in that generation only and keeps it as `delete_failed`; the reap goes on to the other generations. A
+  `ws_probe_failed` workspace is kept as if marked.
+
+  `delete_failed_count` counts each of these: a failed delete, in either mode; a generation the reap cannot list
+  (`probe_failed`, or a `marked` or `ws_probe_failed` one, CLO H2 C2); in a `probe_failed` generation, a `worktrees` or
+  `.soleur-markers` directory that cannot be listed, or that its parent lists but stat cannot see (a symlink or a
+  regular file there is not counted); an `.erased` directory that cannot be listed (its generation is kept as
+  `probe_failed`, since its tombstones cannot be read); a refused or failed tombstone write-ahead (every generation that
+  holds a tombstone is then kept as `probe_failed`); and a failed drop of a carried hash.
+
+  **Carried tombstones.** Before it deletes anything, an except-mode reap copies every tombstone hash it collected into
+  the active generation's `<gen>/worktrees/.soleur-markers/.erased/`, because reaping a generation also deletes the
+  tombstones it holds. A pass that ends with `delete_failed_count=0` removes the hashes it copied: every tombstoned
+  copy is gone. Otherwise the hashes stay in the active generation, so the next redeploy still reaches a tombstoned
+  copy this pass could not delete. A pass that does not finish (`reap_rc=`) leaves them there too.
+
+  A page with `mode=single ... retained=<gen>:delete_failed` comes from the cleanup after a canary rollback or a
+  `production_start_failed`. Single mode checks no markers, so it means the reap could not delete that new generation,
+  not that the generation holds a `backup-pending` marker.
+
+  Level: `warning`; `error` when 3 or more generations are retained, any is retained for a reason other than
+  `marked` (`probe_failed`, `ws_probe_failed`, `delete_failed`), `delete_failed_count` > 0, any is older than 30 days
+  (`stale_count` > 0; `first-boot` always counts as stale; CLO M3), or the except-mode reap container exits non-zero
+  (detail `reap_rc=<rc> retained=unknown`: the pass did not finish).
+  The marked trees are the only copy of those users' unsaved changes, and the app cannot reach them: the new container
+  mounts only the new generation, so the user sees no card and the agent gets no notice for them.
+
+  **Reading it (no SSH).** `infra/ci-deploy.sh` (`worktrees_luks_emit`) sends it straight to Sentry as the message
+  `worktrees LUKS generation_retained_backup_pending` (tags `feature:workspaces-luks`, `op:workspaces-luks-drift`,
+  `reason:generation_retained_backup_pending`), so it arrives through the `workspaces-luks-drift` rule as a LUKS-drift
+  email; `extra.detail` names `retained_count`, `delete_failed_count` and the retained generations. It groups into the workspaces LUKS drift
+  issue: `doppler run -p soleur -c prd -- bash scripts/sentry-issue.sh 135268270 --latest-event`. The same line goes
+  to the host journal (`WORKTREES_LUKS: reason=generation_retained_backup_pending level=<level> ... retained_count=<n>`),
+  which Better Stack holds:
+  `doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<deploy start>' --grep 'generation_retained_backup_pending'`.
+  The [LUKS runbook](workspaces-luks-cutover-6604.md) verdict table points back here.
+
+- `Operator-reserved:` deleting a retained generation. It destroys the only copy of the unsaved changes in it. A
+  follow-up (#13997) adds a merge-pipeline workflow that backs up the marked trees of a retained generation;
+  until it lands, leave retained generations in place.
+
+The hold keeps the changes reachable by the app until storage is back and they have been saved:
+
+1. At the first page: `gh workflow disable web-platform-release.yml`.
+2. Re-enable only after 15 minutes of healthy storage plus one quiet session end (outage flow step 5):
+   `gh workflow enable web-platform-release.yml`.
+3. A redeploy that cannot wait (a security fix) is the operator's call. Its cost is the list above: every unmarked
+   tree and every stale-project card goes, and every marked tree becomes unreachable from the app until the follow-up
+   backup runs. Note it on the incident, with the `generation_retained_backup_pending` event if one fired.
+
 ## Breach-triage trigger
 
 Open an incident (`/soleur:incident`) and route it to the CLO for an Art. 33 assessment when any of
@@ -2300,6 +2802,19 @@ these is seen:
 - a dry run refusing `verdict=store_not_on_mapper`, `verdict=cutover_frozen`, or
   `verdict=store_unverified reason=marker_mismatch` with no matching boot FATAL;
 - a `git-data-root-key` state object or `soleur-git-data-root` Doppler access that no dispatch explains.
+- (keyward B-2, #13890) a git-data reopen or enroll failing `class=tls_cert` (the keyward edge served a
+  chain outside the embedded roots), or the daily watcher's chain probe failing on a certificate
+  outside the embedded roots: either one can mean an interception of the key-release path;
+- (keyward B-2) a `recipient_sha256` mismatch: the window helper refusing because the commit's pinned
+  recipient does not match the operator's identity, which can mean R would be escrowed to a key the
+  operator does not hold;
+- (keyward B-2) any `keyward_unpaired_replace` row (Sentry `git-data-keyward-unpaired`) that the
+  operator did not dispatch, or whose `unpaired_reason` does not explain it.
+
+For the keyward triggers, record the incident in `knowledge-base/legal/breach-register.md` through
+`/soleur:incident`, run `bun apps/keyward/bin/keyward-admin.ts lock --lock-key --reason "<trigger>"`
+first (it stops every release; the Doppler path still opens the volume), and do not open a new window
+until the cause is understood.
 
 Before any repository exists, a leaked root key already reaches the host's own Doppler token
 (`prd_git_data`, #6167). Once repositories exist, a leak is likely an Art. 33 event (ADR-220 D4).
@@ -2315,6 +2830,7 @@ in the `dns.tf` header.
 
 These stay recorded for the rebuild; none applies to the read-only proof.
 
+- **Sequence for the first real flip.** See the [Real-flip run sheet](#real-flip-run-sheet-8211); the items below are the verification and soak it points to.
 - **Verification (observability only).** Sentry `feature:control_plane_route level:error` = 0 (after
   confirming healthy placement events exist), `feature:worktree_lease level:error` = 0,
   `feature:git-data-authz cross_tenant:true` = 0 (a `level:warning` tag). Since #8572,
@@ -2333,6 +2849,115 @@ These stay recorded for the rebuild; none applies to the read-only proof.
   `scripts/followthroughs/phase3-ga-soak-5274.sh` and a `follow-through` tracker
   (`followthrough-convention.md`), whose directive carries `secrets=SENTRY_AUTH_TOKEN`. When it closes,
   ADR-068 moves `adopting` → `accepted`.
+- **Replication-signal read (#11704).** During the soak, `scripts/followthroughs/git-data-replication-signal.sh --since '<stamp>'` must read `MARKERS_PRESENT`; only that verdict satisfies the signal before the owner is told the soak passed. It is presence evidence of at least one replication in the window, not per-user coverage (the marker is rate-capped per process and one synthetic account can satisfy it). `ZERO_MARKERS_WITH_SESSIONS` is the alarm (live sessions with no replication-success marker), `NO_SESSIONS` and `READ_UNCLEAN` are unresolved, never a pass. The pause check in the flip preconditions is a precondition-time read, not a lock held across the sequence: the R1 sequence re-reads the control line immediately before and after the dispatch, the finalizer unwinds on failure, and the go gate aborts on any `new_sessions_paused=0` row (accepted gap, ruled by the CTO agent 2026-10-31).
+
+## keyward B-2 handover (#13890)
+
+B-2 wires keyward into the git-data host (ADR-341 amendment 2026-12-14; operating manual:
+`apps/keyward/README.md` "Host client (slice B)"). O1 (the recipient commit) and O2 (the merge)
+happen on the PR. The steps below are the operator's after merge; each command is printed verbatim
+by the step named, and the values in `<…>` come only from that CI output. `window`, `arm` and
+`ack-recovery` are keyward custody acts: an agent prints them and never runs them.
+
+<!-- lint-infra-ignore start: operator-typed keyward custody acts (ADR-341, binding brief); an agent prints these and never runs them -->
+| # | When | Act | Command |
+|---|---|---|---|
+| O3 | After the first green scheduled run of `scheduled-keyward-host-watch.yml` | Rung-2 rehearsal | `bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin`, type the `window` line it prints, then dispatch `git-data-rung2-rehearsal.yml` (`confirm=REHEARSE-GIT-DATA`, `dry_run=false`). At the replace arm the job prints `bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin`: run it, then type the window line it prints (D-3: the helper derives `--expect-kek` and `--discard-unacked-recovery` from keyward's status). Within 24 h of boot #2's enroll: `pass show keyward/age-identity \| bun apps/keyward/bin/keyward-admin.ts ack-recovery --label rehearsal --expect-r-sha256 <r_sha256> --expect-age-r-sha256 <age_r_sha256>` with the values the rehearsal prints. See `git-data-rung2-rehearsal.md` "keyward on the rehearsal host". |
+| O4 | After the rehearsal | Evidence PR | Merge the evidence PR (the rung-2 evidence file and the ledger rows' measured `pqc_evidence`). |
+| O5 | After O4, with B-3 deployed and testers given the notice | First prd window and replace | Dispatch `git-data-host-replace`. When its log prints `polling window-open` it also prints the primary IPv4 and `bun apps/keyward/bin/keyward-window-line.ts --label prd --pin-ipv4 <ip> --commit <sha>`. Run that helper, then type the `window` line it prints. The job sees the window and applies. A `plan_only=true` dispatch prints the same IPv4 and helper line in a run that completes without applying. |
+| O6 | Inside O5's maintenance slot | Verification reboot | Dispatch `git-data-host-reboot.yml` (`confirm=REBOOT-GIT-DATA`); it reboots through the Hetzner API and waits for `luks_reopen_ok unlock_path=keyward`. |
+| O7 | After O5's readback | Acknowledge R | `pass show keyward/age-identity \| bun apps/keyward/bin/keyward-admin.ts ack-recovery --label prd --expect-r-sha256 <r_sha256> --expect-age-r-sha256 <age_r_sha256>`, values only from the replace job's readback printout. |
+<!-- lint-infra-ignore end -->
+
+### When the replace refuses
+
+- **`verdict=no_window`.** No `prd` window opened within 20 minutes. Re-dispatch and open the window
+  while the job polls. If keyward itself is unreachable and the host must be replaced anyway, the
+  only bypass is `unpaired_replace=true` with an `unpaired_reason` that starts with the confirm word
+  `UNPAIRED-REPLACE:` followed by why. An override run reads the window once, not for 20 minutes
+  (D-7): if you still want the replace paired, open the window before dispatching. Without an open
+  window it sends the audit to Sentry (pages `git-data-keyward-unpaired`) and Better Stack first;
+  one sink failing writes `::error UNAUDITED` and proceeds, both failing refuse
+  `verdict=audit_unsent`. It restarts slice C's 14-day clock, and the new host opens through Doppler
+  only.
+- **`verdict=asset_missing`.** A pinned asset (the `keyward-host` binary for the active arch or a
+  liveness file) is not published or does not match its pin. Re-run the publish workflow for it
+  (`keyward-host.yml` on main, or `publish-git-data-assets.yml`) and re-dispatch.
+- **`verdict=pin_unreadable`.** The job could not read the primary IPv4 from Hetzner. Fix the read
+  (token, API) and re-dispatch; never type an address from anywhere else.
+- **`verdict=b3_rule_unreadable`.** The Sentry rule list could not be read (HTTP other than 200, or a
+  body that is not an array). On 401 or 403 rotate `SENTRY_ACTIONS_RO_TOKEN`; otherwise wait out the
+  Sentry outage, or, if users are locked out now, dispatch with the typed `unpaired_replace` override,
+  which bypasses this verdict too (D-2) and sends the audit before apply, tagged `b3_rule=unreadable`. The run then ends
+  `verdict=b3_rule_bypassed` (window open, paired enroll) or `verdict=unpaired_override` (no window); the
+  audit also carries `window=open|none`. Either verdict pages `git-data-keyward-unpaired` only when Sentry
+  takes the audit: in a Sentry outage (the usual cause of this verdict) the audit lands in Better Stack
+  only, with `::error UNAUDITED`, and pages no one.
+- **`verdict=b3_absent` or `verdict=b3_unverifiable` (the T5 deadlock exits).** The running web image
+  lacks B-3's `git-data-availability.ts`, the `git-data-unavailable` rule is missing, disabled or
+  listed twice, or the running build could not be verified from `/health` (unreachable, no 40-hex
+  `build_sha`, or not on `main`). Nothing bypasses these, by design (PR-C8, kept by D-2): a git-data
+  replace without B-3 shows users a broken state instead of the unavailable notice. The exits are on the web side:
+  if web was rolled back past B-3, roll web forward (a release that contains B-3) and re-dispatch;
+  if the rule is missing or disabled, restore it with `gh workflow run apply-sentry-infra.yml --ref main -f reason="restore git-data-unavailable"`
+  (or merge the fix under `apps/web-platform/infra/sentry/`) and re-dispatch; if web itself is down, recover web first. A bypass would be
+  an operator risk acceptance recorded in a new ruling, not a flag in this workflow.
+
+### When the host falls back to Doppler
+
+Every keyward failure on the host opens the volume from Doppler in the same boot (phase 1); users see
+no outage. On `label=prd`, a failure row (`luks_reopen_fallback`, `keyward_enroll`) pages `git-data-keyward`, throttled
+per (rule, issue group): each distinct message is its own Sentry issue, so a repeat of the same class and reason within
+`frequency_minutes` (50) does not page again; resolve each open issue once it is handled. A `label=rehearsal` row pages
+no keyward rule, and exit 19 (`local_not_enrolled`) is an info row that pages only `git-data-keyward-hygiene` (it is
+tagged `kw_warn=1`). Read the row's `fallback_class` and `fallback_reason` and
+look them up in the README's exit-code table. A birth enroll failure row (`keyward_enroll`
+`mode=birth`, `op=` names the step) leaves the host unenrolled; the repair is a new window plus a
+replace, never SSH. A `keyward_enroll` row tagged `mode=reprint` (a reprint fault on a later boot,
+or `reason=reprint_enable_failed op=launch` at birth) is not a birth verdict and is no reason to
+replace: the readback keeps polling for the birth outcome and prints a `reprint fault` warning.
+
+The info rows (`luks_reopen_ok`, `keyward_enroll_ok`) page only on `label=prd` and only when tagged
+`kw_warn=1`, through `git-data-keyward-hygiene`: swap present, `keyslots` at 16 or more (enroll row),
+or a reopen that found the host unenrolled (exit 19 `reason=local_not_enrolled`: a failed birth
+enroll or an unpaired replace; repair is a window plus a replace). The row's `swap`, `keyslots` or
+`reason` tag names which one.
+
+### When `git-data-boot-fatal` names `keyward_host_dl` or `liveness_fetch`
+
+The host is up and serving: both fetch stages are non-blocking and the volume opens from Doppler.
+**Do not replace in a hurry.** `keyward_host_dl` means no `keyward-host` binary was installed, so the
+host is unenrolled and every later reopen falls back (`luks_reopen_fallback fallback_reason=binary_absent`,
+paged). `liveness_fetch` means the liveness timer was never armed, so the
+`soleur-git-data-host-prd` heartbeat is blind. Check the asset (`keyward-host.yml` or
+`publish-git-data-assets.yml` publish run, and that the prerelease asset matches its pin), fix and
+re-publish it, then plan a replace with a `prd` window in a maintenance slot.
+
+### Rollback
+
+- **Before O5 (no host runs the new template).** Revert the code PR. The per-merge apply would then
+  plan a destroy of `hcloud_primary_ip.git_data_v4`, which `prevent_destroy` and Hetzner's
+  `delete_protection` refuse, so the revert keeps the resource out of the destroy: either keep the
+  resource declared and unattached, or add a `removed { from = hcloud_primary_ip.git_data_v4
+  lifecycle { destroy = false } }` block and release the address later on purpose. The published
+  prereleases stay; they are immutable and harmless.
+- **After O5 (the host runs keyward).** A revert changes the template hash, so the rung-2 gate re-holds
+  and blocks the replace that would return the host to Doppler-only. Fix forward instead: Doppler
+  already opens the volume on every keyward failure, so the host keeps serving while the fix lands.
+  A full return to the old template needs a rehearsal of the reverted template and its evidence PR,
+  then a replace. The keyslot added at enrollment stays in the LUKS header (add-only; slice C's
+  `retire` removes it).
+- **Untargeted local applies are out of bounds.** This root is CI-only; no workflow gate can see a
+  raw local apply, so none is a rollback path. All printed break-glass full-apply routes invoke
+  `apps/web-platform/infra/scripts/break-glass-apply.sh` (#14149, ADR-341 D-9(ii)), which delegates
+  credentials through `scripts/lib/doppler-read.sh tfapply` and mechanically refuses any mutation,
+  import, or move of the 11 protected git-data resources (`hcloud_server.git_data` via
+  `apply_target=git-data-host-replace` only; LUKS volume/attachment/passphrase/network/firewall/boot-token
+  and primary IP never mutated in break-glass).
+- **Between merge and O4.** The merge changes the template hash, so the rung-2 interlock refuses
+  every git-data replace until O4's evidence PR lands (as in "The rung-2 emergency-replace gap").
+  If the host is lost in that gap, revert B-2 (as "Before O5" above): the reverted template matches
+  the committed rung-2 evidence again, so the replace route opens, on the Doppler-only template.
 
 ## References
 

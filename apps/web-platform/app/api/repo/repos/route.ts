@@ -2,7 +2,12 @@ import { NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/server";
 import { listInstallationRepos, type Repo } from "@/server/github-app";
 import { resolveReachableInstallationIds } from "@/server/reachable-installations";
-import { resolveGithubLogin } from "@/server/github-login";
+import { filterBoundInstallationIds } from "@/server/github/customer-bindings";
+import {
+  githubIdentityUnavailable,
+  installationNotBoundRefusal,
+} from "@/server/repo-connect-responses";
+import { resolveGithubLoginForUser } from "@/server/github-login";
 import { verifiedUserId } from "@/server/request-auth";
 import logger from "@/server/logger";
 
@@ -23,19 +28,18 @@ export async function GET(request: Request) {
   }
 
   const serviceClient = createServiceClient();
-  const { data: userData } = await serviceClient
-    .from("users")
-    .select("github_username")
-    .eq("id", userId)
-    .single();
-
-  const githubLogin = await resolveGithubLogin(
+  const identity = await resolveGithubLoginForUser(
     serviceClient,
     userId,
-    userData?.github_username,
+    "repo-repos",
   );
+  if (!identity.ok) {
+    return githubIdentityUnavailable();
+  }
+  const githubLogin = identity.login;
 
   const reachable = await resolveReachableInstallationIds(
+    "customer",
     serviceClient,
     userId,
     githubLogin,
@@ -48,13 +52,18 @@ export async function GET(request: Request) {
     );
   }
 
-  // Aggregate repos across all reachable installs, de-duped on fullName.
+  const boundInstallationIds = await filterBoundInstallationIds(reachable);
+  if (boundInstallationIds.length === 0) {
+    return installationNotBoundRefusal();
+  }
+
+  // Aggregate repos across all bound installs, de-duped on fullName.
   // A per-install failure is logged and skipped (do not fail the whole list).
   const seen = new Set<string>();
   const repos: Repo[] = [];
-  for (const installationId of reachable) {
+  for (const installationId of boundInstallationIds) {
     try {
-      const installRepos = await listInstallationRepos(installationId);
+      const installRepos = await listInstallationRepos("customer", installationId);
       for (const r of installRepos) {
         if (!seen.has(r.fullName)) {
           seen.add(r.fullName);

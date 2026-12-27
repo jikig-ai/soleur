@@ -52,14 +52,24 @@ permissions:
   # verdict) through `gh api`; under the explicit-permissions rule (#8450) an unlisted scope is `none` and 403s.
   # Retire this line with the probe.
   checks: read
+  # Kept for the mixed issues LIST readers whose PR items are silently filtered when the token lacks this scope
+  # (ci-push-dedupe-soak-9512.sh; the same quirk the retired #10865 probe hit — both 2026-11-01 sweeps read floor=pr3a).
+  # Bare /pulls reads don't strictly need the scope on a public repo; the binding mechanism is the list filter.
+  pull-requests: read
 
 jobs:
   sweep:
     runs-on: ubuntu-24.04
-    # 10 -> 15. `fetch-depth: 0` below costs a measured +20-60s against a worst
+    # 10 -> 15 -> 30. `fetch-depth: 0` below costs a measured +20-60s against a worst
     # recent run of 3m51s; raising the ceiling in the same edit keeps the change
     # from surfacing later as an unexplained timeout.
-    timeout-minutes: 15
+    # 15 -> 30 (#11215, CTO ruling 2026-10-29): runs 40776246270, 40702857885 and
+    # 40587723911 were cancelled at the 15m ceiling because four slow probes
+    # (the #9728 draft-light soak, pr-battery-gate-saving-9323, ci-push-dedupe-soak-9512,
+    # bearer-curl-s4-first-runs-9905) take 1.5-5 min each. Individual probes are now
+    # capped at FT_PROBE_TIMEOUT (300s, scripts/sweep-followthroughs.sh); this job
+    # ceiling must stay well above 300s x the number of slow probes.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -107,6 +117,11 @@ jobs:
 
       - name: Run sweeper
         env:
+          # #9294 PR-B (D-1): this arm explicitly skips every tracker whose
+          # `secrets=` names a deploy-channel credential — the trio left this
+          # job's env when the binds below were removed; the
+          # `sweep-deploy-channel` job serves them.
+          FT_ARM: sweep
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
@@ -122,11 +137,12 @@ jobs:
           # A directive that names a secret absent from this block is commented on
           # by the sweeper and reds the run; that is the intended reading, not noise.
           SENTRY_ACTIONS_RO_TOKEN: ${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}
-          # #6178 inngest-soak-6178.sh and #10548 sdk-bash-smoke-verdict-10548.sh — GET /hooks/deploy-status
-          # (HMAC + CF-Access). The probes of four closed trackers were retired by G1 PR-4a (#10937; history in git).
-          WEBHOOK_DEPLOY_SECRET: ${{ secrets.WEBHOOK_DEPLOY_SECRET }}
-          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          # The deploy-webhook credentials (HMAC + CF-Access, #10548
+          # sdk-bash-smoke-verdict-10548.sh — GET /hooks/deploy-status) moved to
+          # the `sweep-deploy-channel` job below (#9294 PR-B); they are no
+          # longer named in this arm by design. The probes of four closed
+          # trackers were retired by G1 PR-4a (#10937; history in git), and the
+          # #6178 soak probe retired with PR-B itself.
           # #5934 chardevice-wedge-nonrecurrence-5934.sh (and #5110 betterstack-
           # quota-verdict, and #6931 web2-luks-live-6931.sh) — Better Stack Telemetry read creds for scripts/
           # betterstack-query.sh (mirror Doppler soleur/prd_terraform). If these GH
@@ -161,6 +177,52 @@ jobs:
           # #6168 autovacuum-thrash-6168.sh — read-only pg_stat_all_tables query
           # against prod via the Supabase Management API (soak gate for PR #6164).
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          # #6027 ga-lb-pool-soak-6027.sh — Cloudflare account-scoped reads for the
+          # GA LB pool-health leg (GET /accounts/{id}/load_balancers/pools[/health]).
+          # Never a copy of the infra token. Both GH secrets exist (last set
+          # 2026-11-02, before the 2026-11-18 Cloudflare account move, so they hold
+          # pre-move values). The soak pins the Soleur account id and exits NOT YET
+          # before any call on any other. P5-GH-SECRET (#12983) repoints both, to an
+          # account token with `Load Balancing: Monitors and Pools: Read` only.
+          # An unset secret resolves to "" and Guard 3 comments REQUIRED SECRET
+          # MISSING + reds the run (the intended reading, #7946), rather than the
+          # probe running and TRANSIENTing.
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          bash scripts/sweep-followthroughs.sh
+
+  # #9294 PR-B (D-1): the deploy-channel arm of the sweeper partition. A
+  # tracker whose `secrets=` is a non-empty subset of the deploy-channel trio
+  # set runs HERE — the only arm whose job env can carry them, bound to the
+  # main-only `deploy-channel` environment and fed by the narrow loader (never
+  # a `secrets.<trio>` bind). A `secrets=` mixing trio and non-trio names is
+  # skipped by BOTH arms and reds this job via the coverage assertion. This arm
+  # deliberately does NOT carry `fetch-depth: 0`: the ccla pickaxe probe that
+  # needs full history names a non-trio secret, so the partition can never serve
+  # it here. `persist-credentials: false` matches `sweep`: no ambient credential
+  # survives `env -i`.
+  sweep-deploy-channel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: deploy-channel
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Load deploy-channel credentials
+        uses: ./.github/actions/infra-credentials
+        with:
+          doppler-project: soleur-deploy-channel
+          doppler-token-deploy-channel: ${{ secrets.DOPPLER_TOKEN_DEPLOY_CHANNEL }}
+
+      - name: Run sweeper (deploy-channel arm)
+        env:
+          FT_ARM: deploy-channel
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
         run: |
           set -euo pipefail
           bash scripts/sweep-followthroughs.sh

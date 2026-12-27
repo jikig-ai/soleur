@@ -17,10 +17,12 @@ function flagSnapshot(c4Edit: boolean): Record<FlagName, boolean> {
     "support-live": false,
     "guided-tour": false,
     "codex-engine": false,
+    "opencode-engine": false,
     "untrusted-content-classify": false,
     "untrusted-content-wrap": false,
     "egress-audit-collection": false, "agent-sandbox-unix-deny": false,
     "new-sessions-paused": false,
+    "approval-queue": false, "credential-broker": false, "kb-semantic-search": false, "workspace-tree-erasure-reconciler-paused": false,
   };
 }
 

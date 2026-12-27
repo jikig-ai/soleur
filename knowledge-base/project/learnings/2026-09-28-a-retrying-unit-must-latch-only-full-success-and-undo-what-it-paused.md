@@ -74,6 +74,7 @@ implicit:
    label. **Prevention:** tracked in #9028 (this occurrence is commented there), #8348 and
    #8575. Until those are fixed, before applying the label, verify byte-identity with main by
    running `git diff origin/main -- <paths>`.
+   > **Superseded 2026-12-07 (#13657):** do not use the label for a sync-merge red. Prove each hit is main's own and rebase instead, per `plugins/soleur/skills/ship/references/ci-run-diagnosis.md` (the rename-guard merge bullet).
 2. **The PIR gate fired on a plan sentence ("A web-1 outage is a product outage…").**
    **Prevention:** one-off. Reword hypothetical-outage prose, and do not phrase it as an
    incident.

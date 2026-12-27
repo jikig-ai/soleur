@@ -27,9 +27,13 @@ at once — so the retained-scope probe is the load-bearing half, not the widen.
 
 ## Usage
 
-The deterministic core is a read-only probe script,
+The deterministic core is a probe script,
 [cf-token-scope.sh](./scripts/cf-token-scope.sh). It only ever probes — run it as
-often as needed; it mutates nothing.
+often as needed; it mutates nothing. The `rulesets` and `default-token` profiles
+send GETs only. The two account-migration profiles (`redirects-dns`, `zone-rest`)
+also send write verbs, but only with one of two fixed bodies built to be
+rejected (see [Migration profiles](#migration-profiles-12931)). A `2xx` to either
+is still treated as a possible mutation.
 
 ### Preflight: verify the plugin install before any snapshot
 
@@ -57,15 +61,28 @@ bash "${CLAUDE_PLUGIN_ROOT}/skills/cf-token-scope/scripts/cf-token-scope.sh"
 bash "${CLAUDE_PLUGIN_ROOT}/skills/cf-token-scope/scripts/cf-token-scope.sh" \
   --target-entrypoint http_config_settings
 
+# default-token profile — the #11181 CF_API_TOKEN widen precondition + post-check:
+bash "${CLAUDE_PLUGIN_ROOT}/skills/cf-token-scope/scripts/cf-token-scope.sh" --profile default-token
+bash "${CLAUDE_PLUGIN_ROOT}/skills/cf-token-scope/scripts/cf-token-scope.sh" \
+  --profile default-token --expect-lb-scopes
+
 # Print the probe commands without running them (token stays unexpanded):
 bash "${CLAUDE_PLUGIN_ROOT}/skills/cf-token-scope/scripts/cf-token-scope.sh" --dry-run
+
+# #12931 account migration: write-probe the NEW-account tokens once per phase,
+# before that phase's rehearsal. --staged reads the <KEY>_NEXT staging keys (Phase 0).
+bash "${CLAUDE_PLUGIN_ROOT}/skills/cf-token-scope/scripts/cf-token-scope.sh" --profile redirects-dns --staged
+bash "${CLAUDE_PLUGIN_ROOT}/skills/cf-token-scope/scripts/cf-token-scope.sh" --profile zone-rest --staged
 ```
 
-The token / zone / account (`CF_API_TOKEN_RULESETS`, `CF_ZONE_ID`,
-`CF_ACCOUNT_ID`) and Doppler config (`soleur` / `prd_terraform`) are hardcoded:
-the ADR-130 retained-scope URL set is meaningful only for the rulesets token, so
-a `--token-var` knob pointed elsewhere would run the wrong URLs against the wrong
-token.
+The token (`CF_API_TOKEN_RULESETS` or `CF_API_TOKEN`, resolved by `--profile`),
+zone / account (`CF_ZONE_ID`, `CF_ACCOUNT_ID`) and Doppler config
+(`soleur` / `prd_terraform`) are **profiles only, no raw token-var knob**: each
+probe set is meaningful only for the token it binds to, so a `--token-var` knob
+pointed at an arbitrary secret would run the wrong URLs against the wrong token.
+The named-profile table is the one sanctioned widening of that posture —
+`default-token` pairs the production default `CF_API_TOKEN` (the `cloudflare`
+provider alias) with its own ledger probe set.
 
 ## Execution — the 3-step widen flow
 
@@ -101,6 +118,19 @@ token.
    the tool prints "present", not "added" — confirm the transition against your
    step-1 baseline.
 
+### The same 3 steps for `CF_API_TOKEN` (the #11181 LB widen)
+
+1. **Pre-widen baseline:** `--profile default-token`. The four retained ledger
+   rows (Tunnel, Access, DNS, Notifications) must read `authorized (200)` — a
+   retained failure here means the widen precondition is unmet, halt. The two LB
+   target rows read `not-yet-widened (403)` and the run exits 0 with a `NOTE:`
+   line — that is the expected absent-scope state BEFORE the widen.
+2. **Widen** via the playbook to Zone `soleur.ai` → `Load Balancers: Edit` AND
+   Account → `Load Balancing: Monitors and Pools: Edit` (append, never rebuild).
+3. **Assert:** `--profile default-token --expect-lb-scopes` must exit 0 with
+   `PASS: LB scopes present`. `not-yet-widened` is neutral ONLY in the step-1
+   baseline — the widen is not verified until an assert run exits 0.
+
 ## Probe-set contract (three-layer fail-closed classifier)
 
 The probe set is the ADR-130 four-probe retained set plus Zone WAF — four **zone**
@@ -122,11 +152,150 @@ list (`accounts/<acct>/rulesets`). The classifier captures each response **body*
    other phase's `404` fails closed: 403-on-missing is unverified there, so a
    dropped scope that returned `404` must not read as green.
 
+Profile `default-token` — the `CF_API_TOKEN` set (the two LB rows are the
+readiness probes of exactly the granted permission surfaces of the #11181
+ruling; GETs attest the READ half):
+
+| class | label | GET | attests | trust404 |
+|---|---|---|---|---|
+| retained | accounts/<acct>/cfd_tunnel | `.../cfd_tunnel?per_page=1` | Tunnel | 0 |
+| retained | accounts/<acct>/access/apps | `.../access/apps?per_page=1` | Access | 0 |
+| retained | zones/<zone>/dns_records | `.../dns_records?per_page=1` | DNS, zone soleur.ai | 0 |
+| retained | accounts/<acct>/alerting/v3/policies | `.../alerting/v3/policies` | Notifications | 0 |
+| target | accounts/<acct>/lb/pools | `.../load_balancers/pools?per_page=1` | Account Monitors-and-Pools (read half) | 0 |
+| target | zones/<zone>/load_balancers | `.../load_balancers?per_page=1` | Zone Load Balancers (read half) | 0 |
+
+Every default-token row is `trust404=0` — all rows fail closed on 404 (the
+verified-404 exception stays exclusive to `http_config_settings`). `target`-class
+neutrality is minted at exactly ONE classifier site and ONLY in baseline mode: a
+clean `403` prints `not-yet-widened (403)` (with the parsed `errors[0].code`
+appended when present and numeric) and the run stays exit-neutral with a `NOTE:` summary;
+any other anomaly (404, degraded 200, wrong-shape 200, 5xx, 000, empty) is a
+hard fail in BOTH modes. In assert mode (`--expect-lb-scopes`) every target row
+must be authorized or the run exits 3 naming the still-absent 403s. The `target`-class
+vocabulary is default-token-local: the rulesets `--target-entrypoint` path keeps
+its own `TARGET_PRESENT` handling and never consults this classifier. The baseline
+summary's verbatim literal (a stable grep target for the data channel):
+`NOTE: LB scope not-yet-widened — expected BEFORE the #11181 widen; re-run with --expect-lb-scopes after it`.
+
+## Migration profiles (#12931)
+
+`redirects-dns` and `zone-rest` prove that the NEW-account tokens can WRITE what
+their migration phase applies. A GET proves read access only (the 2026-07-24
+config-rules scope-gap post-mortem). They follow CTO ruling L49:
+
+- **Two fixed probe bodies, each built to be rejected.** Each write row names its body in a sixth
+  field, `body-kind`, and one closed case in the script maps it to a readonly
+  literal:
+  - `invalid` → `INVALID_BODY`, a literal that is not JSON, so no endpoint can
+    validate it. Every row uses it except the zone settings PATCH. The script
+    refuses to run if it ever parses as JSON. The bot_management grant's `400`
+    on it was measured on 2026-11-26 as code 10400.
+  - `settings-json` → `SETTINGS_PROBE_BODY`, for the zone settings PATCH row
+    only. That endpoint parses JSON before it checks authorization: a non-JSON
+    body gets `400` (code 6007) for every token, so the deny control below could
+    never see `403`. The body is JSON naming one setting id that does not exist,
+    `cf_token_scope_probe_nonexistent_setting`. The grant token's `400` on it was
+    measured on 2026-11-26 as code 1006. A `2xx` stays fatal, because a write
+    may have landed. A grant `400` that lists code 6007 (malformed JSON)
+    anywhere, or a reply that is not one JSON document, means the body was never
+    parsed, so the row reads `inconclusive`, not `authorized`. A pass prints the
+    grant's code: `authorized (PATCH 400, err <code> after a 403 control)`. The
+    printed code is information, and the verdict line decides. On a `zone-rest`
+    run, a settings row code other than 1006 (and not 6007), or a bot_management
+    row code other than 10400, still passes: post it on #12931 as endpoint drift. The
+    `redirects-dns` grant codes were never recorded, so they carry no
+    expectation.
+
+  Three guards keep the JSON body from naming a real setting, each exiting `2`
+  before the write it protects:
+  - A static table guard runs at startup, before any secret read, for every
+    profile. It reads every migration profile's rows and refuses a profile with
+    none. Every row's method must be PUT, POST or PATCH and its URL must start at
+    the Cloudflare API base. Every `body-kind` must be `invalid` or
+    `settings-json`. `invalid` is refused on the zone settings URL, and
+    `settings-json` is allowed only on `PATCH $API/zones/$ZONE/settings`. The
+    body must be byte-identical to its compact JSON rendering, so a duplicate
+    key is refused. It must be an object whose only key is a non-empty `items`
+    array of `{id,value}` items with `cf_token_scope_probe_`-prefixed ids.
+  - At the write boundary, `mig_req` refuses `settings-json` on any request that
+    is not a PATCH to the zone settings URL.
+  - A collision guard reads the zone's own settings list from the GET control.
+    The static guard requires exactly one settings control for a profile that
+    sends the JSON body. If the control is not one authorized `200` JSON
+    document, or its list is empty, the settings row is skipped as
+    `inconclusive` (exit `3`). Otherwise the list is read item by item. If it
+    lists an id of the probe body (exact match), the run prints
+    `probe=zone-rest verdict=refused reason=probe-id-collision` and exits `2`. If
+    an item is not an object with a string id, it prints
+    `reason=settings-list-unevaluable` and exits `2`. Both refusals also print a
+    `probe=zone-rest refused-detail …` line on stdout.
+
+  The script never sends an empty-rules ruleset: that body validates and wipes a
+  live entrypoint.
+- **Deny control first.** Each write row first sends the same body with a sibling
+  token that lacks the scope. That request must answer `403`. Only then does the
+  granted token's `400` count as `authorized`. If the denied token gets `400`, the
+  endpoint may check the body before authorization, so the row is `inconclusive`
+  and the grant token is not probed.
+- **Any `2xx` is fatal.** The run prints `probe=<profile> fatal …` with the
+  Doppler key name of the token that got it (never its value), then
+  `probe=<profile> write-response …` with a summary of the write response, reads
+  that endpoint back with the grant token and prints `probe=<profile> read-back …`,
+  then prints `probe=<profile> verdict=fatal-mutation` and exits `4`. All of them
+  are `probe=` lines, so a reader that keeps only `probe=` lines keeps them. A summary keeps only
+  short `[A-Za-z0-9_.:+-]` strings and keys (anything else is `<redacted>`), and
+  names an empty body or a multi-document body instead of summarizing it.
+  For a list, each summary carries `probe_id_listed`: whether any listed id
+  starts with `cf_token_scope_probe_`. That is the fact the CTO dissent needs
+  if the settings grant ever answers `200`.
+- **Write verbs are PUT, POST and PATCH only.** DELETE is never sent.
+- **Known-present controls.** GET controls must return `success:true` with a parsed
+  `.result`. `redirects-dns` lists the new zone's and account's rulesets and reports
+  each phase entrypoint as `entrypoint-present id=<id>` (import it) or
+  `entrypoint-absent` (ADR-136 whole-list audit). It reads them from the parsed
+  list, never from a 404.
+- **Ids.** The NEW account and zone ids are built in. They are not read from
+  Doppler, because `CF_ZONE_ID`/`CF_ACCOUNT_ID` hold the old ids until the swap.
+  `--account-id`/`--zone-id` override them, and the OLD ids are refused.
+
+| profile | write row | grant token | deny control | body |
+|---|---|---|---|---|
+| redirects-dns | zone entrypoints `http_request_dynamic_redirect`, `http_response_headers_transform`, `http_config_settings`, `http_request_cache_settings`, `http_request_firewall_custom` (PUT) | `CF_API_TOKEN_RULESETS` | `CF_API_TOKEN_PAGES` | `INVALID_BODY` |
+| redirects-dns | account entrypoint `http_request_redirect` (PUT), `rules/lists` (POST) | `CF_API_TOKEN_RULESETS` | `CF_API_TOKEN_PAGES` | `INVALID_BODY` |
+| redirects-dns | `zones/<zone>/dns_records` (POST) | `CF_API_TOKEN` | `CF_API_TOKEN_PAGES` | `INVALID_BODY` |
+| redirects-dns | `accounts/<acct>/pages/projects` (POST) | `CF_API_TOKEN_PAGES` | `CF_API_TOKEN_RULESETS` | `INVALID_BODY` |
+| zone-rest | `zones/<zone>/settings` (PATCH) | `CF_API_TOKEN_ZONE_SETTINGS` | `CF_API_TOKEN_BOT_MANAGEMENT` | `SETTINGS_PROBE_BODY` |
+| zone-rest | `zones/<zone>/bot_management` (PUT) | `CF_API_TOKEN_BOT_MANAGEMENT` | `CF_API_TOKEN_ZONE_SETTINGS` | `INVALID_BODY` |
+
+Doppler is not probed: it is not a Cloudflare scope. The verdict is the stdout line
+`probe=<profile> verdict=pass|denied|inconclusive|refused|fatal-mutation`; a `refused` line ends
+with `reason=probe-id-collision` or `reason=settings-list-unevaluable`. Record it in
+the PR thread. Any verdict other than `pass` blocks that phase's dispatch.
+
 ## Exit codes
 
-- `0` — every retained scope authorized (and the target, if given).
-- `2` — usage error, missing prerequisite (`curl` / `doppler` / `jq`), or an absent Doppler secret.
-- `3` — probe failed: a scope was dropped, degraded, or denied.
+- `0` — every retained scope authorized (and, per profile: the rulesets target,
+  if given; in `default-token` baseline, LB rows authorized OR reported
+  `not-yet-widened`; in `--expect-lb-scopes` assert mode, all LB rows authorized).
+- `2` — usage error (including an unknown `--profile`, a flag used with the
+  wrong profile, and a malformed `--target-entrypoint` phase name — all raised
+  before any secret read), missing prerequisite (`curl` / `doppler` / `jq`), an
+  absent Doppler secret, or a refused internal table-integrity tripwire (source
+  drift only, unreachable by argv; stderr-only and names the corruption). For
+  `zone-rest`, also a refusal caused by the live zone's settings list (it lists
+  a probe id, or an item in it is not an object with a string id). That one
+  prints `probe=zone-rest verdict=refused reason=<…>` on stdout; post it on
+  #12931 and stop. Every other exit-2 case prints no `probe=<profile> verdict=` line
+  (row lines may precede it).
+- `3` — probe failed: a scope was dropped, degraded, or denied (assert mode: an
+  LB row still `403` or anomalous; migration profiles: a write denied, or a
+  control not established).
+- `4` — migration profiles only: a write probe answered `2xx`. The write
+  response and a read-back of the endpoint were printed and the run aborted.
+  Treat it as a possible mutation.
+- `78` — the script REFUSED to run under shell tracing (`-x`) — a refusal, not a
+  probe verdict; see the STREAM CONTRACT in the script header (#7797).
 
 ## Sharp Edges
 
@@ -147,13 +316,40 @@ list (`accounts/<acct>/rulesets`). The classifier captures each response **body*
   ground truth (ADR-130).
 - **Update the scope ledger.** After a widen, add the new permission to the
   `apps/web-platform/infra/variables.tf` description of the widened token (ADR-130's
-  scope ledger), in the feature PR that consumes the widen.
+  scope ledger), in the feature PR that consumes the widen. For the `CF_API_TOKEN`
+  LB widen that is the post-widen follow-on: the two permissions join the
+  `cf_api_token` description — and ADR-130 gains its one-paragraph amendment note
+  pinning that the `CF_API_TOKEN` retained-scope re-check is the `default-token`
+  profile probe set — in the PR that consummates the widen, never before the
+  dashboard act has actually run.
+- **The LB readiness probes attest read reachability, not `:Edit`** — the same
+  one-click Read-vs-Edit trap as the rulesets probe: a dashboard REPLACE that
+  re-adds `Load Balancers` as Read-only returns an authorized `200` and reads as
+  green while the write capability was dropped. Visually confirm `Edit` on both
+  granted rows.
+- **`not-yet-widened` is neutral ONLY in baseline mode.** The widen is not
+  verified until an `--expect-lb-scopes` run exits 0. Reading a green baseline
+  (post-widen) as proof of the transition is the same present-not-added trap the
+  rulesets flow documents.
 - **Never print the Bearer token.** The script passes it from a private fd (not
   argv), `--dry-run` leaves it unexpanded, and it runs no `set -x`. When driving
   the widen, keep the full-power-session leak constraints above.
 - **New phase → enumerate before apply.** If the widen enables a *new* ruleset
   phase, confirm its entrypoint is `404`/empty before any infra apply, or a
   whole-list ruleset create clobbers dashboard rules (ADR-130, ADR-136).
+- **Evidence an operator must post is a `probe=<profile> …` stdout line.** The
+  #12931 migration ran this tool through a wrapper that kept only lines matching
+  `^(probe=|cf-token-scope: migration)`, so an indented line was lost on that path;
+  that wrapper was deleted with the migration machinery. Every migration control,
+  audit and write row is still also printed as `probe=<profile> row <label> -> <status>`
+  (`mig_report`, on stdout), so the row text the runbook routes on survives any reader
+  that keeps only `probe=` lines. Split on the first arrow
+  (space, `->`, space), because labels and statuses both contain a colon followed by a
+  space. A `denied` row on a 401 or 403 names the key to re-mint
+  (`denied (<code>, err <n>; re-mint <KEY>)`); other codes carry no re-mint advice.
+  Test M5h reads each row line from stdout alone and refuses a bare
+  `report` call in the migration block outside `mig_fatal`. See
+  `knowledge-base/project/learnings/2026-11-26-the-review-fix-moved-evidence-off-the-channel-its-consumer-reads.md`.
 
 ## Related
 

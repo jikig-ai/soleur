@@ -28,7 +28,7 @@ BOOTSTRAP="${DIR}/git-data-bootstrap.sh"
 # Pinned base image — the digest git-data-runcmd-rehearsal.test.sh owns and spins (#7544;
 # rule-audit.yml watches that copy). Read it from there, as git-data-cutover-access.test.sh does,
 # so a pin bump cannot leave this suite on a stale image.
-UBUNTU_BASE="$(sed -nE "s/^UBUNTU_BASE='(ubuntu:24\.04@sha256:[0-9a-f]{64})'\$/\1/p" "${DIR}/git-data-runcmd-rehearsal.test.sh" 2>/dev/null | head -1)"
+UBUNTU_BASE="$(sed -nE "s/^UBUNTU_BASE='(ubuntu:26\.04@sha256:[0-9a-f]{64})'\$/\1/p" "${DIR}/git-data-runcmd-rehearsal.test.sh" 2>/dev/null | head -1)"
 [ -n "$UBUNTU_BASE" ] || { printf 'FAIL SETUP: no UBUNTU_BASE pin readable from git-data-runcmd-rehearsal.test.sh\n' >&2; exit 1; }
 # Bounded apt (#9379): one budget of apt seconds on the runtime arm's in-container apt cycle, armed at
 # its docker site. 180 s is ~1.7x the slowest healthy apt cost measured on a slow box (32-104 s for the whole
@@ -297,7 +297,7 @@ export DEBIAN_FRONTEND=noninteractive
 # is its OWN statement ending in exit 97: 100 is the environment decline, so a missing mount must not
 # be able to read as one.
 . /work/apt/apt-bounded.sh || exit 97
-gd_apt_install_bounded openssh-server openssh-client git || exit $?
+gd_apt_install_bounded --no-install-recommends openssh-server openssh-client git || exit $?
 useradd -m -s "${GIT_SHELL:?}" git || exit 2
 mkdir -p /run/sshd /mnt/git-data/repositories /mnt/git-data/hooks
 ssh-keygen -q -t ed25519 -N '' -f /tmp/k

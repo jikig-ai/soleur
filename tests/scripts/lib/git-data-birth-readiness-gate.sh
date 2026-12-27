@@ -552,6 +552,16 @@ git_data_rung2_bound_files() {
   local _n_payloads=0
   while IFS= read -r _f; do
     [[ -n "$_f" ]] || continue
+    # (B-2) THE ONE TOLERATED ABSENCE: a payload that does not EXIST (not merely unreadable)
+    # and whose very path main.tf guards with `fileexists("${path.module}/<same>")`. The render
+    # then takes the absent branch and reads nothing from it, so the file is not an input of
+    # what ships; omitting it binds exactly what renders. Sound for the digest because the
+    # moment the file lands the roster changes, and with it the hash. Shipped instance: the
+    # keyward-host pin (apps/keyward/host/keyward-host.sha256) before operator act O1.
+    if [[ ! -e "${module_dir}/${_f}" && ! -L "${module_dir}/${_f}" ]] \
+      && grep -qF "fileexists(\"\${path.module}/${_f}\")" <<<"$_stripped"; then
+      continue
+    fi
     if [[ ! -r "${module_dir}/${_f}" ]]; then
       echo "git_data_rung2_bound_files: ABORT — ${module_tf} references payload '${_f}', but '${module_dir}/${_f}' cannot be read (absent, or present and unreadable). That payload renders into user_data, so hashing without it would bind the evidence to fewer files than ship. Fail-closed."
       return 1
@@ -675,7 +685,7 @@ git_data_rung2_user_data_sha256() {
 # (#7226, ADR-237) host_ssh_ed25519_private_key / host_ssh_ed25519_public_key join as IDENTITY
 # divergences: the rehearsal mints its own SSH host key (it must never hold production's), and
 # what boots with it — the ssh_keys install and the boot proof — is template text the hash binds.
-GIT_DATA_RUNG2_DIVERGENCE_ALLOWLIST="host_name git_data_volume_id git_data_luks_volume_id doppler_token doppler_config_name git_transport_pubkey git_provision_pubkey git_remove_pubkey host_ssh_ed25519_private_key host_ssh_ed25519_public_key"
+GIT_DATA_RUNG2_DIVERGENCE_ALLOWLIST="host_name git_data_volume_id git_data_luks_volume_id doppler_token doppler_config_name git_transport_pubkey git_provision_pubkey git_remove_pubkey host_ssh_ed25519_private_key host_ssh_ed25519_public_key keyward_label"
 
 # ── GUARD 4 (#8043 NFR2): A VOIDED ATTESTATION CANNOT BE MADE TO LOOK FRESH ──────────
 #
@@ -1416,21 +1426,46 @@ _git_data_rung2_check_artifacts() {
   return 1
 }
 
+# _git_data_rung2_norm_repo_rel <joined-path>
+#   Pure-bash lexical normalization of a repo-relative path without touching the filesystem.
+#   Refuses empty paths, absolute paths, embedded newlines/CRs, or paths escaping above repo root.
+_git_data_rung2_norm_repo_rel() {
+  local _joined="$1" _seg
+  [[ -n "$_joined" && "$_joined" != /* && "$_joined" != *$'\n'* && "$_joined" != *$'\r'* ]] || return 1
+  local -a _parts=() _out=()
+  local IFS='/'
+  read -r -a _parts <<< "$_joined"
+  for _seg in "${_parts[@]}"; do
+    case "$_seg" in
+      ""|".") continue ;;
+      "..")
+        if [[ "${#_out[@]}" -eq 0 ]]; then return 1; fi
+        unset "_out[$((${#_out[@]} - 1))]"
+        ;;
+      *) _out+=("$_seg") ;;
+    esac
+  done
+  [[ "${#_out[@]}" -gt 0 ]] || return 1
+  printf '%s' "${_out[*]}"
+}
+
 # _git_data_rung2_hash_at_sha <toplevel> <repo-rel-dir> <cloud-init-basename> <head_sha>
 #   Re-hashes the bound files AT THE COMMIT THE RUN RAN. Prints "OK|<sha256>" or
 #   "<token>|<detail>".
 _git_data_rung2_hash_at_sha() {
   local _top="$1" _rel_dir="$2" _base="$3" _sha="$4"
+  if [[ ! "$_sha" =~ ^[0-9a-f]{40}$ ]]; then
+    printf 'RUN_HASH_UNCOMPUTABLE|invalid commit sha (%s); refused before reading repository.\n' "$(_git_data_rung2_safe "$_sha" 60)"
+    return 1
+  fi
+  if [[ -z "$_base" || "$_base" == *"/"* || "$_base" == "." || "$_base" == ".." ]]; then
+    printf 'RUN_HASH_UNCOMPUTABLE|invalid cloud-init basename (%s); refused before hashing.\n' "$(_git_data_rung2_safe "$_base" 60)"
+    return 1
+  fi
   if ! git -C "$_top" cat-file -e "${_sha}^{commit}" 2>/dev/null; then
     printf 'RUN_SHA_UNREACHABLE|commit %s is not in this clone, so the bytes the run rehearsed could not be read. Run `git fetch origin main` and re-run; a shallow clone (CI checkout with fetch-depth: 1) cannot reach it at all. THIS GATE DOES NOT FETCH: a gate must not mutate the repository it judges, and an unbounded fetch is an offline stall.\n' "$_sha"
     return 1
   fi
-  local _treeish
-  # The TREE-ISH form is load-bearing, measured both ways: `git archive <sha> -- <dir>` emits
-  # repo-root-relative entries (so <tmp>/<basename> would not exist), and where the cloud-init
-  # directory IS the repo root the repo-relative dir is the empty string — `git archive <sha>
-  # -- ""` is fatal. `<sha>:<dir>` roots the archive at the directory; `<sha>:` covers the root.
-  if [[ -z "$_rel_dir" || "$_rel_dir" == "." ]]; then _treeish="${_sha}:"; else _treeish="${_sha}:${_rel_dir}"; fi
   local _tmp
   # Owning trap at the allocation site (ADR-129): the extracted tree is consumed
   # entirely inside this function, so a RETURN trap reaps it on every return path —
@@ -1459,10 +1494,93 @@ _git_data_rung2_hash_at_sha() {
   # verdict is RUN_HASH_MISMATCH — correct direction, wrong named cause. No `.gitattributes`
   # exists under the infra directory today (checked), and the honest fix if one ever lands is
   # to hash blobs directly (see the note below).
-  if ! git -C "$_top" -c core.attributesfile=/dev/null archive "$_treeish" 2>/dev/null \
-       | tar -x --no-same-owner --no-same-permissions -C "$_tmp" 2>/dev/null; then
-    printf 'RUN_HASH_UNCOMPUTABLE|the tree at %s could not be extracted (the path %s may not exist at that commit).\n' "$_sha" "${_rel_dir:-<repo root>}"
+  #
+  # PRESERVING REPO-RELATIVE LAYOUT FOR SUBDIRS: apps/web-platform/infra/modules/git-data-userdata/
+  # main.tf binds cross-directory Keyward B-2 payloads (../../../../keyward/host/keyward-host.sha256
+  # and ../../../../keyward/host/release-generation) outside _rel_dir. Extracting `<sha>:<dir>`
+  # flattened at `_tmp/` caused `../../../../` to climb out of `_tmp` and HOLD
+  # [RUN_HASH_UNCOMPUTABLE]. Extracting with `:(literal)<_clean_dir>` preserves the repo-relative
+  # directory depth under `_tmp/`. Every `${path.module}/…` reference in `main.tf` is then
+  # lexically normalized in BOTH root and subdir modes: any reference climbing above repo root
+  # fails closed immediately (preventing host-filesystem reads / live-worktree laundering), and
+  # any external regular-file blob (`100644`/`100755` via `git ls-tree`) is extracted from `_sha`
+  # before the final symlink/hardlink sweep and hash.
+  local _archived_ci _bad _clean_dir="" _mod_rel="" _arch_mod_tf=""
+  if [[ -z "$_rel_dir" || "$_rel_dir" == "." ]]; then
+    if ! ( set -o pipefail; git -C "$_top" -c core.attributesfile=/dev/null archive "${_sha}:" 2>/dev/null \
+         | tar -x --no-same-owner --no-same-permissions -C "$_tmp" 2>/dev/null ); then
+      printf 'RUN_HASH_UNCOMPUTABLE|the tree at %s could not be extracted (the path %s may not exist at that commit).\n' "$_sha" "${_rel_dir:-<repo root>}"
+      return 1
+    fi
+    _archived_ci="${_tmp}/${_base}"
+    _mod_rel="modules/git-data-userdata"
+    _arch_mod_tf="${_tmp}/modules/git-data-userdata/main.tf"
+  else
+    if ! _clean_dir="$(_git_data_rung2_norm_repo_rel "$_rel_dir")"; then
+      printf 'RUN_HASH_UNCOMPUTABLE|the tree at %s could not be extracted (the path %s is invalid).\n' "$_sha" "$_rel_dir"
+      return 1
+    fi
+    if ! git -C "$_top" cat-file -e "${_sha}:${_clean_dir}" 2>/dev/null; then
+      printf 'RUN_HASH_UNCOMPUTABLE|the tree at %s could not be extracted (the path %s may not exist at that commit).\n' "$_sha" "$_rel_dir"
+      return 1
+    fi
+    if ! ( set -o pipefail; git -C "$_top" -c core.attributesfile=/dev/null archive "$_sha" -- ":(literal)${_clean_dir}" 2>/dev/null \
+         | tar -x --no-same-owner --no-same-permissions -C "$_tmp" 2>/dev/null ); then
+      printf 'RUN_HASH_UNCOMPUTABLE|the tree at %s could not be extracted (the path %s may not exist at that commit).\n' "$_sha" "$_rel_dir"
+      return 1
+    fi
+    _archived_ci="${_tmp}/${_clean_dir}/${_base}"
+    _mod_rel="${_clean_dir}/modules/git-data-userdata"
+    _arch_mod_tf="${_tmp}/${_clean_dir}/modules/git-data-userdata/main.tf"
+  fi
+  # Refuse symlinks/hardlinks BEFORE reading main.tf to validate/derive payload paths.
+  _bad="$(find "$_tmp" \( -type l -o \( -type f -links +1 \) \) -print -quit 2>/dev/null)"
+  if [[ -n "$_bad" ]]; then
+    printf 'RUN_HASH_UNCOMPUTABLE|the tree archived at %s contains a symlink or hardlink entry (%s); it was refused before hashing.\n' "$_sha" "$(_git_data_rung2_safe "${_bad#"$_tmp"/}" 120)"
     return 1
+  fi
+  if [[ -f "$_arch_mod_tf" && -r "$_arch_mod_tf" ]]; then
+    local -a _extra_specs=()
+    local _seen=$'\n' _ref _norm _ls _mode
+    while IFS= read -r _ref; do
+      [[ -n "$_ref" ]] || continue
+      if ! _norm="$(_git_data_rung2_norm_repo_rel "${_mod_rel}/${_ref}")"; then
+        printf 'RUN_HASH_UNCOMPUTABLE|the tree archived at %s references payload %s escaping the repository root; it was refused before hashing.\n' "$_sha" "$(_git_data_rung2_safe "$_ref" 120)"
+        return 1
+      fi
+      [[ -n "$_clean_dir" ]] || continue
+      if [[ "$_norm" == "$_clean_dir" || "$_norm" == "${_clean_dir}/"* ]]; then continue; fi
+      if [[ "$_seen" == *$'\n'"${_norm}"$'\n'* ]]; then continue; fi
+      _seen+="${_norm}"$'\n'
+      _ls="$(git -C "$_top" ls-tree "$_sha" -- ":(literal)${_norm}" 2>/dev/null)" || {
+        printf 'RUN_HASH_UNCOMPUTABLE|could not inspect external bound payload %s at %s.\n' "$(_git_data_rung2_safe "$_norm" 120)" "$_sha"
+        return 1
+      }
+      [[ -n "$_ls" ]] || continue
+      _mode="${_ls%% *}"
+      case "$_mode" in
+        100644|100755) _extra_specs+=(":(literal)${_norm}") ;;
+        120000)
+          printf 'RUN_HASH_UNCOMPUTABLE|the tree archived at %s contains a symlink or hardlink entry (%s); it was refused before hashing.\n' "$_sha" "$(_git_data_rung2_safe "$_norm" 120)"
+          return 1
+          ;;
+        *)
+          printf 'RUN_HASH_UNCOMPUTABLE|the tree archived at %s references non-file entry (%s, mode %s); it was refused before hashing.\n' "$_sha" "$(_git_data_rung2_safe "$_norm" 120)" "$(_git_data_rung2_safe "$_mode" 16)"
+          return 1
+          ;;
+      esac
+    done < <(
+      sed 's/^[[:space:]]*#.*$//' "$_arch_mod_tf" \
+        | { grep -oE '(^|[^A-Za-z])file[a-z0-9]*\("\$\{path\.module\}/[^"]+"' || true; } \
+        | sed -E 's/.*\("\$\{path\.module\}\///; s/"$//'
+    )
+    if [[ "${#_extra_specs[@]}" -gt 0 ]]; then
+      if ! ( set -o pipefail; git -C "$_top" -c core.attributesfile=/dev/null archive "$_sha" -- "${_extra_specs[@]}" 2>/dev/null \
+           | tar -x --no-same-owner --no-same-permissions -C "$_tmp" 2>/dev/null ); then
+        printf 'RUN_HASH_UNCOMPUTABLE|the external bound payloads at %s could not be extracted.\n' "$_sha"
+        return 1
+      fi
+    fi
   fi
   # THE ARCHIVED TREE COMES FROM AN ATTACKER-INFLUENCEABLE COMMIT. A mode-120000 entry
   # pointing at /etc/shadow or back into the live worktree is both an arbitrary read and a
@@ -1479,14 +1597,13 @@ _git_data_rung2_hash_at_sha() {
   # `git_data_rung2_user_data_sha256`, which this gate and the capture script deliberately
   # SHARE — re-deriving it against a tree-ish would fork that single source, which is the
   # property the delegation exists to protect. Tracked as the follow-up in #8397.
-  local _bad
   _bad="$(find "$_tmp" \( -type l -o \( -type f -links +1 \) \) -print -quit 2>/dev/null)"
   if [[ -n "$_bad" ]]; then
     printf 'RUN_HASH_UNCOMPUTABLE|the tree archived at %s contains a symlink or hardlink entry (%s); it was refused before hashing.\n' "$_sha" "$(_git_data_rung2_safe "${_bad#"$_tmp"/}" 120)"
     return 1
   fi
   local _out
-  if ! _out="$(git_data_rung2_user_data_sha256 "${_tmp}/${_base}" 2>&1)"; then
+  if ! _out="$(git_data_rung2_user_data_sha256 "$_archived_ci" 2>&1)"; then
     printf 'RUN_HASH_UNCOMPUTABLE|the tree archived at %s could not be hashed: %s\n' "$_sha" "$(printf '%s' "$_out" | head -1)"
     return 1
   fi
@@ -2737,4 +2854,132 @@ _git_data_hcl_nocomment() {
       print out
     }
   ' "$f"
+}
+
+# git_data_plaintext_id_interlock <git-data.tf> — 0 = PASS, 1 = ABORT. (#11194, ADR-239 Amendment 2026-10-28)
+#
+# THE PLAINTEXT-ID INTERLOCK. Refuses a git-data host replace / rotate / create dispatch while the
+# `module "git_data_userdata"` call in git-data.tf renders a NON-EMPTY `git_data_volume_id`.
+#
+# WHY IT EXISTS. The plaintext volume that literal names (id 106867358) was destroyed at the provider on
+# 2026-10-27. The replace, rotate and birth gates no longer demand the retired plaintext addresses, so
+# they PASS a correct plaintext-free plan — but while the literal is non-empty the rendered user_data
+# still tells the new host to expect that device, and the bootstrap's `plaintext_unverified` arm FATALs
+# the boot: a gate-green dispatch would destroy the live host into a host that cannot come up. The gates
+# grade the plan document, which cannot see a rendered string, so this reads the SOURCE the plan was made
+# from. The one-hunk change that satisfies it (`git_data_volume_id = ""`) ships separately; this stays
+# afterwards as a regression guard against the literal ever naming a device again.
+#
+# WHAT IT READS. The checked-out file the dispatch's plan step is about to plan — the same bytes — with
+# `#` comments stripped QUOTE-AWARE (_git_data_hcl_nocomment, which refuses `//` and `/*` rather than
+# guess). It extracts the block by BRACE DEPTH, and only a top-level (depth 1) assignment counts: a
+# commented-out line, a nested map's key and a different module's argument are all not the argument.
+#
+# FAIL-CLOSED. The verdict is PASS only when exactly one `module "git_data_userdata"` block is found,
+# is brace-balanced, and carries exactly one top-level `git_data_volume_id` whose value is the empty
+# string literal. A missing block, an unclosed block, zero or several assignments, a `//` comment, an
+# unreadable file and ANY other value (a literal id, an expression) ABORT. An extractor that finds
+# nothing must never read as "empty".
+#
+# OUTPUT DISCIPLINE. Prints the verdict and the line number only; never the value (the log is public and
+# the value is an infrastructure id).
+#
+# STRINGS ARE BLANKED BEFORE BRACES ARE COUNTED (PR #11432 review). A `}` or `{` inside a quoted string
+# ("}" , "\"}") is not a block delimiter; counting it would close the module early and hide a later
+# genuine top-level assignment. The depth counts and the opener/assignment matches therefore read a
+# per-line copy with every string reduced to ""; the raw line is kept for value extraction.
+#
+# INTERPOLATION IS REFUSED, NOT PARSED (security review, round 2). blank() does not understand `${...}`:
+# the nested quote in "${lower("}")}" closes the string early, so a brace lands outside and moves the depth
+# and a nested `git_data_volume_id = ""` can masquerade as the top-level argument (a terraform plan of such
+# a file renders the real non-empty id). Rather than parse HCL interpolation, any line INSIDE the module
+# call (after the comment strip) that contains `${` or `%{` ABORTs with its own verdict. The real module
+# call has none (a formatted file passes references bare, `var.x`, not `"${var.x}"`), so this costs
+# nothing today; adding one is a deliberate edit to the file this gate reads.
+#
+# OUT OF SCOPE, on purpose (review findings D1 and D4; fixing either needs a deliberate edit by someone who
+# can already edit this gate, and #11433 retires the interlock rather than hardening it):
+#   D1  a SECOND module call that also feeds user_data (this reads only `module "git_data_userdata"`).
+#   D4  an id literal placed inside the module or the template by some other route than the
+#       `git_data_volume_id` argument.
+# A PR that edits git-data.tf in a way that adds either is already reviewed as an edit to the very file
+# this gate reads; the interlock is a tripwire for the known literal, not a proof about user_data.
+#
+# KNOWN SHARED-PARSER LIMIT (not changed here): `_git_data_hcl_nocomment` treats a `<<TAG` token inside a
+# `#` comment as a heredoc opener and blanks the following lines. The consequence is fail-closed for this
+# gate (a pinned fixture below asserts ABORT); it is tracked in the issue filed for the PR #11432 review.
+git_data_plaintext_id_interlock() {
+  local tf="${1:-}" _il_src _il_out _il_verdict _il_line _il_val _il_empty='""'
+  if [[ ! -r "$tf" ]]; then
+    echo "git_data_plaintext_id_interlock: ABORT — cannot read ${tf:-<unset>}; refusing (an unreadable module call is not an empty one)."
+    return 1
+  fi
+  if ! _il_src="$(_git_data_hcl_nocomment "$tf")"; then
+    echo "git_data_plaintext_id_interlock: ABORT — could not strip comments from $(basename "$tf") (a // or /* comment outside a string, which this parser does not handle); refusing rather than guess what the module call renders."
+    return 1
+  fi
+  _il_out="$(awk '
+    function trim(v) { sub(/^[[:space:]]+/, "", v); sub(/[[:space:]]+$/, "", v); return v }
+    # blank(s): s with the CONTENTS of every double-quoted string removed (each string becomes ""), so a
+    # brace inside a string ("}" , "\"}") cannot move the depth. State is per line (HCL strings do not
+    # span lines; a heredoc body is already blanked upstream). Char loop: mawk-portable.
+    function blank(s,   i, n, ch, o, ins) {
+      o = ""; ins = 0; n = length(s)
+      for (i = 1; i <= n; i++) {
+        ch = substr(s, i, 1)
+        if (ins) {
+          if (ch == "\\") { i++; continue }
+          if (ch == "\"") { ins = 0; o = o "\"\"" }
+          continue
+        }
+        if (ch == "\"") { ins = 1; continue }
+        o = o ch
+      }
+      return o
+    }
+    BEGIN { depth = 0; inb = 0; blocks = 0; n = 0; closed = 0; interp = 0 }
+    {
+      _il_depth = depth
+      b = blank($0)
+      o = gsub(/[{]/, "{", b); c = gsub(/[}]/, "}", b)
+      if (!inb && _il_depth == 0 && $0 ~ /^[[:space:]]*module[[:space:]]+"git_data_userdata"[[:space:]]*[{]/) {
+        blocks++; inb = 1; closed = 0
+      } else if (inb && _il_depth == 1 && b ~ /^[[:space:]]*git_data_volume_id[[:space:]]*=/) {
+        n++; line = NR; v = $0; sub(/^[[:space:]]*git_data_volume_id[[:space:]]*=/, "", v); val = trim(v)
+      }
+      # Interpolation is not parsed: a nested quote inside ${...} (e.g. "${lower("}")}") ends the blank() string
+      # state early and shifts the depth, so a line of the module call that carries ${ or %{ is refused.
+      if (inb && !interp && $0 ~ /[$%][{]/) interp = NR
+      depth += o - c
+      if (inb && depth <= 0) { inb = 0; closed = 1 }
+    }
+    END {
+      if (blocks == 0) print "noblock"
+      else if (blocks > 1) print "multiblock"
+      else if (interp) print "interp:" interp
+      else if (!closed) print "unclosed"
+      else if (n == 0) print "zero"
+      else if (n > 1) print "multiple:" line
+      else print "assign:" line ":" val
+    }' <<< "$_il_src")"
+  _il_verdict="${_il_out%%:*}"
+  if [[ "$_il_verdict" == assign ]]; then
+    _il_line="${_il_out#assign:}"; _il_line="${_il_line%%:*}"
+    _il_val="${_il_out#assign:*:}"
+    if [[ "$_il_val" == "$_il_empty" ]]; then
+      echo "git_data_plaintext_id_interlock: PASS — git_data_volume_id in module \"git_data_userdata\" is the empty string (line ${_il_line}); the rendered user_data names no plaintext volume. This check alone does not release a dispatch (the rung-2 evidence gate, the authorization-map gate and the environment approval are separate gates), and the empty-id boot has never run on a real host (#10296)."
+      return 0
+    fi
+    echo "git_data_plaintext_id_interlock: ABORT — git_data_volume_id in module \"git_data_userdata\" is non-empty (line ${_il_line}). It names a plaintext volume that was destroyed on 2026-10-27, so a host created from this tree boots into the bootstrap's plaintext_unverified FATAL. Set it to \"\" in git-data.tf (the one-hunk change tracked on #11194), merge, then dispatch. The value is not printed."
+    return 1
+  fi
+  case "$_il_verdict" in
+    noblock) echo "git_data_plaintext_id_interlock: ABORT — no module \"git_data_userdata\" block found in $(basename "$tf"); refusing (an extractor that finds nothing is not an empty literal)."; return 1 ;;
+    multiblock) echo "git_data_plaintext_id_interlock: ABORT — more than one module \"git_data_userdata\" block in $(basename "$tf"); refusing (Terraform rejects a duplicate module name, so this file is not the one that will be planned)."; return 1 ;;
+    interp) echo "git_data_plaintext_id_interlock: ABORT — the module \"git_data_userdata\" block carries a string interpolation (\${ or %{) at line ${_il_out#interp:}; this check does not parse interpolation (a nested quote inside it can shift the brace depth and hide the real top-level argument), so it refuses rather than guess. The file is not the reviewed shape: remove the interpolation from the module call, or extend this parser deliberately. No value is printed."; return 1 ;;
+    unclosed) echo "git_data_plaintext_id_interlock: ABORT — the module \"git_data_userdata\" block in $(basename "$tf") is not brace-balanced; refusing."; return 1 ;;
+    zero) echo "git_data_plaintext_id_interlock: ABORT — the module \"git_data_userdata\" block carries no top-level git_data_volume_id assignment; refusing (an absent argument is not an empty one)."; return 1 ;;
+    multiple) echo "git_data_plaintext_id_interlock: ABORT — more than one top-level git_data_volume_id assignment in the module \"git_data_userdata\" block (last at line ${_il_out#multiple:}); refusing rather than guess which one Terraform keeps."; return 1 ;;
+    *) echo "git_data_plaintext_id_interlock: ABORT — unclassified extractor verdict; refusing."; return 1 ;;
+  esac
 }

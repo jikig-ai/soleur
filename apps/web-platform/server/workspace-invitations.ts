@@ -21,7 +21,8 @@ export interface InvitationDetails {
   workspace_id: string;
   workspace_name: string;
   inviter_name: string;
-  invitee_email: string;
+  /** NULL once anonymised (085 anonymise_workspace_invitations). */
+  invitee_email: string | null;
   role: string;
   expires_at: string;
 }
@@ -29,6 +30,85 @@ export interface InvitationDetails {
 export type LookupResult =
   | InvitationDetails
   | { ok: false; reason: string };
+
+/** The invitation columns the identity check reads. `invitee_user_id` is
+ *  absent on the invite page: lookup_invitation_by_token returns only the
+ *  email, so the page gate is email-only and the routes keep the user-id leg. */
+export interface InviteeIdentityRow {
+  invitee_user_id?: string | null;
+  invitee_email: string | null;
+}
+
+/**
+ * Is the caller the account this invitation was sent to? One check for
+ * accept-invite, decline-invite and the invite page.
+ *
+ * An invitation with an `invitee_user_id` matches only that user. Otherwise
+ * the email leg needs BOTH sides present: anonymisation (085) NULLs
+ * `invitee_user_id` and `invitee_email`, and an account with no email would
+ * otherwise match it through `undefined === undefined`. The RPC's own
+ * `LOWER(NULL) <> ...` check is NULL, not true, so it does not catch this
+ * either; the routes must never skip this check (a failed or empty read
+ * refuses before the RPC).
+ */
+export function isIntendedInvitee(
+  row: InviteeIdentityRow,
+  userId: string | null,
+  email: string | null | undefined,
+): boolean {
+  if (row.invitee_user_id) return !!userId && row.invitee_user_id === userId;
+  return (
+    row.invitee_email != null &&
+    !!email &&
+    row.invitee_email.toLowerCase() === email.toLowerCase()
+  );
+}
+
+export type InvitationIdentityRead<Row> =
+  | { ok: true; row: Row }
+  | {
+      ok: false;
+      status: 404 | 503;
+      error: "invitation_not_found" | "invitation_read_failed";
+    };
+
+/**
+ * The read accept-invite and decline-invite make before `isIntendedInvitee`.
+ * That check is the only one that holds for an anonymised invitation (the
+ * RPC's own is NULL, not true), so it is never skipped: a failed read is 503
+ * (mirrored to Sentry under `op`) and an absent row is 404, and the caller
+ * returns either before the RPC. PGRST116 is PostgREST's "no rows" answer to
+ * `.single()`. `invitationId` must already be shape-checked (isUuid), so
+ * caller text never reaches the database error path and from there Sentry.
+ */
+export async function readInvitationForIdentity<Row extends InviteeIdentityRow>(
+  service: ReturnType<typeof createServiceClient>,
+  invitationId: string,
+  columns: string,
+  op: string,
+): Promise<InvitationIdentityRead<Row>> {
+  const { data, error } = await service
+    .from("workspace_invitations")
+    .select(columns)
+    .eq("id", invitationId)
+    .single();
+
+  if (error && error.code !== "PGRST116") {
+    reportSilentFallback(
+      { code: error.code, message: error.message },
+      {
+        feature: "workspace-invitations",
+        op,
+        message: `invitation read before the identity check failed: ${error.message}`,
+      },
+    );
+    return { ok: false, status: 503, error: "invitation_read_failed" };
+  }
+  if (!data) {
+    return { ok: false, status: 404, error: "invitation_not_found" };
+  }
+  return { ok: true, row: data as unknown as Row };
+}
 
 export async function lookupInvitationByToken(
   tokenHash: string,

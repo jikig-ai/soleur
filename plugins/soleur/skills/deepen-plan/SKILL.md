@@ -261,21 +261,18 @@ If NOT relevant after deeper analysis:
 
 ### 4. Launch Per-Section Research Agents
 
-<thinking>
-For each major section in the plan, spawn dedicated sub-agents to research improvements. Use the Explore agent type for open-ended research.
-</thinking>
-
-**For each identified section, launch parallel research:**
+**For each section, launch parallel research** ([research-brief-coverage.md](../plan/references/research-brief-coverage.md)):
 
 ```
-Task Explore: "Research best practices, patterns, and real-world examples for: [section topic].
-Find:
-- Industry standards and conventions
-- Performance considerations
-- Common pitfalls and how to avoid them
-- Documentation and tutorials
-Return concrete, actionable recommendations."
+Task Explore: "RESEARCH GOAL: [what this section must decide]
+COVERAGE QUESTIONS (answer each, else "not found" + where you looked):
+1. [question]
+2. [question]
+OUTPUT: cited recommendations. No length target.
+BEFORE YOU FINISH: end with "## Coverage": per question, answered/not found + where."
 ```
+
+Check each Coverage list at §6 before §7 writes; not-found goes under **Open Questions:**.
 
 **Also use Context7 MCP for framework documentation:**
 
@@ -329,13 +326,13 @@ Tier advisory (ADR-053 / ADR-110): spawn both passes with semantic tier `standar
 
 If the plan's Overview, Problem Statement, or Hypotheses contain any of the trigger patterns `SSH`, `connection reset`, `kex`, `firewall`, `unreachable`, `timeout`, `502`, `503`, `504`, `handshake`, `EHOSTUNREACH`, `ECONNRESET` (case-insensitive), read `plugins/soleur/skills/plan/references/plan-network-outage-checklist.md` and spawn a dedicated "Network-Outage Deep-Dive" research agent in parallel with the other deepen agents.
 
-**Resource-shape trigger (implicit SSH dependency).** Also fire this gate when the plan drives `terraform apply` (with or without `-target=`) on any resource whose definition contains `provisioner "file"`, `provisioner "remote-exec"`, or a `connection { type = "ssh" ... }` block. The provisioner block makes SSH a hard apply-time dependency the prose-only keyword scan won't detect — the plan body need not mention SSH for apply to hit `connection reset by peer` on a drifted egress IP. **Why:** #3061 — plan body had zero SSH keywords; apply on `terraform_data.deploy_pipeline_fix` (file+remote-exec provisioners) still hit a handshake reset because Phase 4.5 didn't fire.
+**Resource-shape trigger (implicit SSH dependency).** Also fire this gate when the plan drives `terraform apply` (with or without `-target=`) on any resource whose definition contains `provisioner "file"`, `provisioner "remote-exec"`, or a `connection { type = "ssh" ... }` block. The provisioner block makes SSH a hard apply-time dependency the prose-only keyword scan won't detect — the plan body need not mention SSH for apply to hit `connection reset by peer` on a drifted egress IP. **Why:** #3061 — zero SSH keywords; apply on `terraform_data.deploy_pipeline_fix` (file+remote-exec provisioners) hit a handshake reset because Phase 4.5 didn't fire.
 
 The deep-dive agent's task:
 
 1. Read the checklist in full.
 2. For each of the four layers (L3 firewall allow-list, L3 DNS/routing, L7 TLS/proxy if HTTPS, L7 application), verify the plan's Hypotheses section cites a concrete verification artifact (CLI output, log excerpt, or explicit "not verified" note).
-3. Emit a "Network-Outage Deep-Dive" subsection in the plan with the layer-by-layer verification status and any gaps that need closing before implementation.
+3. Emit a "Network-Outage Deep-Dive" subsection: one line per layer, verified (artifact) or not verified (where looked), plus gaps to close before implementation; no length target.
 
 Per AGENTS.md `hr-ssh-diagnosis-verify-firewall`, plans addressing SSH/network-connectivity symptoms MUST verify the L3 firewall allow-list against current client egress IP BEFORE proposing service-layer fixes. The deep-dive is the deepen-plan enforcement layer.
 
@@ -538,40 +535,23 @@ echo 'SOLEUR_RULE_APPLIED rule=wg-ui-feature-requires-pen-wireframe note=UI feat
 
 ### 4.10. Encryption Posture Halt (Conditional)
 
-Symmetric to Phase 4.7 above; this gate is what makes plan Phase 2.11 load-bearing. Fires only when the plan introduces a persistent data store or a new cross-component/network connection.
+Enforces plan Phase 2.11 (ADR-140 & ADR-343 hybrid PQC-by-default). Full rubric & reject list: [pqc-posture-defaults.md](${CLAUDE_PLUGIN_ROOT}/skills/plan/references/pqc-posture-defaults.md).
 
-**Step 1 — Trigger.** Fires when the plan's `## Files to Edit` / `## Files to Create` match one of `\.tf$`, `supabase/migrations/.*\.sql$`, `cloud-init.*\.ya?ml$`, `docker-compose.*\.ya?ml$`, OR the plan prose names a store class (volume, database, bucket, queue, cache, backup target, log sink) or a new cross-component connection. No match → skip silently.
+**Step 1 — Trigger.** Fires when `## Files to Edit` / `## Files to Create` match `\.tf$|supabase/migrations/.*\.sql$|cloud-init.*\.ya?ml$|docker-compose.*\.ya?ml$|(^|/)[^/]*(tls|ssl|crypto|cipher|byok|ssh|kex|keyward|stunnel)[^/]*\.(ts|tsx|js|mjs|cjs|py|rb|go|sh|conf|cfg|ya?ml|json)$|(^|/)sshd?_config$|scripts/encryption-posture-ledger\.json$`, OR prose names a store class, cross-component connection, or crypto/TLS/SSH change. No match → skip silently.
 
-**Step 2 — Locate the section.** Grep the target plan file:
+**Step 2 — Locate the section.** Run `grep -q '^## Encryption Posture' <plan-file>`. If absent, HALT:
 
-```bash
-grep -q '^## Encryption Posture' <plan-file>
-```
+> Error: Plan introduces a persistent store, connection, or crypto/TLS/SSH surface but is missing `## Encryption Posture` (see [plan-issue-templates.md](${CLAUDE_PLUGIN_ROOT}/skills/plan/references/plan-issue-templates.md) and [pqc-posture-defaults.md](${CLAUDE_PLUGIN_ROOT}/skills/plan/references/pqc-posture-defaults.md)).
 
-If absent, HALT with:
+**Step 3 — Validate fields & PQC defaults.** Extract `^## Encryption Posture` through the next `^## ` and reject per [pqc-posture-defaults.md](${CLAUDE_PLUGIN_ROOT}/skills/plan/references/pqc-posture-defaults.md) §5: missing/empty/placeholder required fields, boilerplate ban-list (`provider handles`, `encrypted by default` without attestation, `supports TLS`), empty/`none`/`n/a` `does_not_defend`, malformed `exception`/`pqc_exception` or `pqc_exception` on `vendor-blocked`, classical-only KEX / TLS 1.2 cap without exception, dropped classical fallback without closed-loop ADR, unnecessary AES-256/SHA-256 churn, or unmeasured public PQC claims (must stay `disclosed_as: "not-publicly-claimed"`). On reject, HALT naming the field and failure mode (e.g., `"Phase 4.10 reject: at_rest[0].does_not_defend is empty"`). <!-- markdownlint-disable-line MD038 -->
 
-> Error: Plan introduces a persistent store or cross-component connection but is missing `## Encryption Posture` section.
-> See `plan-issue-templates.md` for the schema.
-> Every new store or connection must declare a design-time encryption posture before deepen-plan proceeds.
-
-**Step 3 — Validate field values.** Extract the section body (between `^## Encryption Posture` and the next `^## ` heading). For each `at_rest` entry (`mechanism`, `evidence`, `defends_against`, `does_not_defend`, `disclosed_as`, `live_verification`) and each `in_transit` entry (`tls`, `cert_verification`, `does_not_defend`, `disclosed_as`), reject if ANY of: <!-- markdownlint-disable-line MD038 -->
-
-- **Field key absent or empty** — the field is required by the schema (`encryption-posture-ledger.schema.json`, repo-root `scripts/`) and either has no key or matches `^\s*<field>:\s*(TODO|TBD|N/A|placeholder)\s*$`.
-- **`mechanism` (or `at_rest` prose) matches the boilerplate ban-list** — case-insensitive: `provider handles`, `handled by the provider`, `encrypted by default` with no named attestation, `supports TLS`. These describe the absence of a posture, not a posture.
-- **`does_not_defend` is empty, `none`, or `n/a`.** The field is mandatory — a reviewer judges the semantic content, not a regex; do NOT reject on wording similarity to `defends_against` (a verbatim-restatement check was considered and deleted — a vacuous grep for a semantic property).
-- **An `exception` block is present but missing `tracking_issue` or `expires_on`.** An `exception` is required whenever `mechanism` is `plaintext-exception` or `cert_verification` is `off`; its absence in that case is itself a reject (folds into the field-key-absent case above).
-
-On rejection, HALT with a message naming the specific field and its failure mode (e.g., `"Phase 4.10 reject: at_rest[0].does_not_defend is empty"`).
-
-**Step 4 — Emit telemetry.** When the halt fires (Step 2 OR Step 3), emit:
+**Step 4 — Emit telemetry.** When Step 2 OR Step 3 halts, emit:
 
 ```bash
 echo 'SOLEUR_RULE_APPLIED rule=encryption-posture-design-time-default note=Every new store/connection MUST declare a verified encryption posture at plan time'
 ```
 
-**Step 5 — Pass-through.** If the section is present, all required fields exist with non-boilerplate values, `does_not_defend` is non-empty, and every `exception` block carries both `tracking_issue` and `expires_on`, deepen-plan proceeds normally. No telemetry on pass.
-
-**Why:** ADR-140 and `knowledge-base/project/plans/archive/20261013-041741-2026-07-23-feat-encryption-posture-design-time-default-plan.md` (Plan Review Revisions R1-R11). A declaration-only gate without Layer A (`lint-encryption-posture.py`, repo-root `scripts/`, resolving every citation against real code) and Layer B (live provider/host reconciliation) reproduces #6588 exactly — legal docs declared LUKS while the volume was plaintext ext4. This deepen-plan halt is the design-time half; it stops an underspecified or boilerplate posture from ever reaching `soleur:work`.
+**Step 5 — Pass-through.** Valid section passing Step 3 → proceed silently. **Why:** ADR-140 & ADR-343 — stops boilerplate postures, dropped classical fallback, and unmeasured PQC claims before `soleur:work`.
 
 ### 4.11. Guard Contract Halt (Conditional)
 
@@ -589,8 +569,8 @@ Absent while detection fires → HALT with:
 
 > Error: Plan's deliverable includes a guard but there is no `## Guard Contract` section.
 > See `plan-issue-templates.md` for the template.
-> Per plan Phase 2.12, each guard needs its property, its structural ASSEMBLY, and a
-> mutation matrix of >= 3 edits that must go RED. Re-run `soleur:plan` (or edit the plan
+> Per plan Phase 2.12, each guard needs its property, its structural ASSEMBLY, its
+> threat model, and a mutation matrix of >= 3 edits that must go RED. Re-run `soleur:plan` (or edit the plan
 > directly) to add the section, then re-run deepen-plan.
 
 **Step 3 — Resolve it mechanically.** Do not re-implement the field checks in prose — run the gate that owns them:
@@ -599,11 +579,11 @@ Absent while detection fires → HALT with:
 python3 scripts/lint-guard-contract.py <plan-file>
 ```
 
-Non-zero → HALT and surface the lint's own `FAIL:` lines verbatim. It rejects: a heading with zero `### Guard` entries; a missing or placeholder `**Property.**` / `**Assembly.**`; a mutation matrix under 3 rows. It quantifies over EVERY entry, never the first.
+Exit 1 → HALT and surface the lint's own `FAIL:` lines verbatim. Exit 2 is a wrong path or an unreadable file: fix that and re-run. If the repository has no such script (the plugin does not ship it), check the listed rejections by reading, then go to Step 4. It rejects: no recognised section, or a heading with zero `### Guard` entries; an entry not headed `### Guard`; a missing or placeholder `**Property.**` / `**Assembly.**` / `**Threat model.**`; a mutation matrix under 3 rows. It quantifies over EVERY entry, never the first.
 
-**Step 4 — Adequacy read (the part no lint can do).** The lint proves the fields are *present and non-empty*; only a reader can judge whether the ASSEMBLY is *structural*. Reject and HALT when the Assembly enumerates the current MEMBERS (a list of today's mounts, today's call sites) rather than the STRUCTURE that produces them (the chokepoint they must flow through, the array that holds them, the walk that finds them). Members drift; assembly does not. Equally, reject a mutation matrix whose rows were plainly derived from a finished implementation rather than from the design — the tell is a row naming a specific variable or line that only exists because the code was written that way.
+**Step 4 — Adequacy read (the part no lint can do).** The lint proves the fields are *present and non-empty*; only a reader can judge whether the ASSEMBLY is *structural*. Reject and HALT when the Assembly enumerates the current MEMBERS (a list of today's mounts, today's call sites) rather than the STRUCTURE that produces them (the chokepoint they must flow through, the array that holds them, the walk that finds them). Members drift; assembly does not. Equally, reject a mutation matrix whose rows were plainly derived from a finished implementation rather than from the design — the tell is a row naming a specific variable or line that only exists because the code was written that way. Also reject and HALT when the threat model does not fit the guard (a guard against an adversary cannot claim accidental drift), or when it accepts a hole without a recorded CTO or operator ruling, a narrowed Property and a linked issue. One exception: under accidental drift, a hole that only deliberate evasion opens needs just its name. A hole that an ordinary edit opens belongs in the matrix.
 
-**Step 5 — Pass-through.** Section present, lint green, assembly structural → proceed normally. No telemetry on pass.
+**Step 5 — Pass-through.** Section present, lint green, assembly structural, threat model fits → proceed normally. No telemetry on pass.
 
 **Why:** the preflight Check 10 work (merged 2026-08-10) cost five adversarial review rounds and ~880k subagent tokens on ~20 findings that all reduced to one class — a guard's window/chokepoint/identifier set narrower than the property it named. The plan that produced it had 13 Test Scenarios all shaped "command X -> terminal Y" and none shaped "mutation M -> guard G reddens", so the guards were written as assertions about the implementation as it happened to be shaped. This halt is the independent verifier that the enumeration happened at design time rather than being discovered five times at review time.
 

@@ -35,7 +35,7 @@ after the merge.
 | Symptom | Meaning | What to do instead |
 |---|---|---|
 | Better Stack shows no rows for a NEW identifier, and the tag is not in the committed `vector.toml` | The Source-4 allow-list never gained the entry. Delivery cannot fix an entry that does not exist. | Add the `SyslogIdentifier` to `vector.toml` and merge first — Source 4 is exact-value `sd_journal_add_match`, so a missing entry is a permanently-dead no-op. |
-| Better Stack shows no rows for an identifier the **inngest** host emits | `vector.toml` reaches the inngest host **only** via the OCI bootstrap image, which bakes it in and `docker cp`s it at boot. This arm's resource connects to `hcloud_server.web["web-1"]` and nothing else. | Rebuild the image (`build-inngest-bootstrap-image.yml`) and replace the inngest host (`apply_target=inngest-host-replace` — the #7462 window is closed; the next replace is ordinary machinery). The close condition is the post-replace measured read recorded in `inngest-server.md` §Post-replace: the boot-trace allowlist (Ref #7596). This arm cannot help. |
+| Better Stack shows no rows for an identifier the **inngest** host emits | `vector.toml` reaches the inngest host **only** via the OCI bootstrap image, which bakes it in and `docker cp`s it at boot. This arm's resource connects to `hcloud_server.web["web-1"]` and nothing else. | Rebuild the image (`build-inngest-bootstrap-image.yml`). Then do "Before any replace, rehearse" in `inngest-server.md`: if an issue whose title starts with "Inngest host replace on hold" is open, stop and escalate; else rehearse, which prints the full command when every check passes. Then replace the inngest host (`-f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed>`; the #7462 window is closed; the next replace is ordinary machinery). The close condition is the post-replace measured read recorded in `inngest-server.md` §Post-replace: the boot-trace allowlist (Ref #7596). This arm cannot help. |
 | `vector.service` is down / the agent is failing | A delivery restarts the agent, but the arm asserts the restart succeeded — it is a delivery path, not a repair path. | Read `services.vector` and `services.vector_journal_tail` from the deploy-status webhook first; fix the cause. |
 | A **whole**-infra change is pending, not just `vector.toml` | This arm's gate refuses every address except `terraform_data.journald_persistent`. | Use the push apply, or `apply_target=manual-rerun`. |
 | The delivery/reload path itself needs exercising — proving the settle window, the `.prev` snapshot or the restore-and-report branch actually work — with no config change to carry | This arm cannot do that, and the reason is design rather than a gap. Its plan step runs one `-target` and deliberately **no `-replace`**, because the `triggers_replace` sha over the two files is what makes a delivery a replace (see [What it does](#what-it-does-and-what-protects-each-step)). Fired against an unmoved sha it plans `No changes`, the gate grades an empty plan, the apply step is **skipped** — and the run still concludes **`success`**, green having done nothing. Measured on run [32279292256](https://github.com/jikig-ai/soleur/actions/runs/32279292256). | The sha moves only on a real content change. A comment paragraph in `vector.toml` or `journald-soleur.conf` is enough; merged with `[skip-web-platform-apply]` and followed by a dispatch of this arm, the delivery is genuine and the reload path runs for real. `-replace` is not a shortcut here — the no-`-replace` choice is what keeps every unrelated dispatch from bouncing the agent in production. |
@@ -64,9 +64,9 @@ after the merge.
    done
    ```
 
-3. **Approve or cancel — never leave a dispatch pending.** This job needs a deployment approval (`environment: web-platform-infra-apply`), and a run held in `waiting` **already holds the `web-1-swap` mutex**. `timeout-minutes` does not bound that: it starts when the job begins executing, and a pending approval survives for up to 30 days. An abandoned dispatch therefore blocks `ci-ssh-token-replace` — the arm deliberately built with no approval gate so credential recovery is never behind a click — as well as the LUKS cutover arms. If you are not going to complete a dispatch, cancel the run.
+3. **Approve or cancel — never leave a dispatch pending.** This job needs a deployment approval (`environment: web-platform-infra-apply`), and a run held in `waiting` **already holds the `web-1-swap` mutex**. `timeout-minutes` does not bound that: it starts when the job begins executing, and a pending approval survives for up to 30 days. An abandoned dispatch therefore blocks other `web-1-swap` jobs (releases, deploy-pipeline-fix, LUKS cutover arms). If you are not going to complete a dispatch, cancel the run.
 
-4. **The CF Access `ci_ssh` credential must be live.** The bridge asserts this itself and fails with a named reason (`ci_ssh_access_denied`) before anything is planned, so you do not need to pre-check it — but if it is dead, the remedy is `apply_target=ci-ssh-token-replace` first (see [ci-ssh-token-replace.md](ci-ssh-token-replace.md)).
+4. **The CF Access `ci_ssh` credential must be live.** The bridge asserts this itself and fails with a named reason (`ci_ssh_access_denied`) before anything is planned, so you do not need to pre-check it — but if it is dead, rotate it out-of-band via `apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh --target ci-ssh --rotate-secret` first (see [cloudflare-service-token-rotation.md](cloudflare-service-token-rotation.md#ci_ssh-service-token---target-ci-ssh-10582)).
 
 ## Fire it
 
@@ -127,7 +127,7 @@ Re-dispatch **once**. If it repeats, the gate or `terraform show -json` is broke
 
 `vector_out_of_scope_changes ≥ 1` from pending closure drift is **circular**: clearing that drift needs the push apply, and the push apply is exactly what was unavailable when you reached for this arm. Left alone, `vector.toml` becomes undeliverable by any route — the condition this arm exists to end.
 
-Do **not** widen the allow-set and do **not** add an ack trailer to a merge commit. The named break-glass is the operator-local untargeted apply under the `OPERATOR_APPLIED_EXCLUSIONS` contract (ADR-096), which does **not** go through the wedged CI path.
+Do **not** widen the allow-set and do **not** add an ack trailer to a merge commit. The named break-glass is the operator-local untargeted apply under the `OPERATOR_APPLIED_EXCLUSIONS` contract (ADR-096), which does **not** go through the wedged CI path. Read its plan first: "Pre-step for any local full-root run" in `cf-lb-a-record-gaplessness-verify.md` (#12983).
 
 > Do not go looking for that pointer in this arm's own step log — it is not there. The `OPERATOR_APPLIED_EXCLUSIONS` / ADR-096 remediation text lives in the **push-apply** preflight halt (`apply-web-platform-infra.yml:660`, `:667`), a different job. This arm's refusal prints only the gate's own message and a pointer back to this runbook, which is why the route is written out here:
 
@@ -148,7 +148,7 @@ Read that plan first and identify the out-of-scope address. Clear it through the
 
 Triage in **L3 → L7 order** (`hr-ssh-diagnosis-verify-firewall`). The inverted order — opening with an sshd or fail2ban hypothesis — is the #2654→#2681 mistake this ordering exists to prevent.
 
-1. **L3 — credential.** Did the bridge fail with `ci_ssh_access_denied`? Then CF Access is rejecting the `ci_ssh` service token and the remedy is `apply_target=ci-ssh-token-replace` ([runbook](ci-ssh-token-replace.md)) — not anything on this host. `ci_ssh_liveness_unverifiable` / `ci_ssh_liveness_unavailable` mean **nothing was measured**; re-run the drift detector, do not re-mint.
+1. **L3 — credential.** Did the bridge fail with `ci_ssh_access_denied`? Then CF Access is rejecting the `ci_ssh` service token and the remedy is `cf-access-deploy-token-mint.sh --target ci-ssh --rotate-secret` ([runbook](cloudflare-service-token-rotation.md#ci_ssh-service-token---target-ci-ssh-10582)) — not anything on this host. `ci_ssh_liveness_unverifiable` / `ci_ssh_liveness_unavailable` mean **nothing was measured**; re-run the drift detector, do not rotate.
 2. **L3 — firewall.** Applies to the operator-local apply path only, **not** to this CI arm — CI reaches web-1 through the tunnel, not through `var.admin_ips`. If you are seeing `connection reset by peer` from a **local** terraform run, that is admin-IP drift (`/soleur:admin-ip-refresh`, [admin-ip-drift.md](admin-ip-drift.md)), not an sshd fault.
 3. **L3 — tunnel / routing.** Read the teardown step's `=== /tmp/cloudflared.log (last 200 lines) ===` block. An unhealthy tunnel or a mismatched pinned binary shows here. The version and SHA-256 are pinned in the workflow env (`CLOUDFLARED_VERSION` / `CLOUDFLARED_SHA256`).
 4. **L7 — service.** Only after all three L3 checks are verified green. sshd config drift or a fail2ban ban on the runner's tunnel-side address. The no-SSH read that actually tests *this* hypothesis is a Better Stack query on the `sshd` identifier — it is in Source 4's allow-list precisely so `Accepted publickey` / `Failed publickey` are answerable off-box:
@@ -169,7 +169,7 @@ Verify **off-host**. No SSH (`hr-no-ssh-fallback-in-runbooks`).
 
 1. **The apply asserted it already.** The provisioner greps the delivered `/etc/vector/vector.toml` for its expected Source-4 tags and asserts `vector.service` is active, so a green run is already evidence the file landed and the agent came back. The checks below are the independent confirmation.
 
-2. **Deploy-status webhook** — single authenticated GET, no SSH. This is one tunnel with **multiple connector replicas** and Cloudflare load-balances across them (`tunnel.tf:32`, `:79`), so the connector that answers is not pinned — but the `deploy.` ingress rule's *service* is origin-relative and pinned to `var.web_hosts["web-1"].private_ip:9000` (`tunnel.tf:53-54`, #6594). Whichever replica answers therefore proxies to web-1:
+2. **Deploy-status webhook** — single authenticated GET, no SSH. This is one tunnel with **multiple connector replicas** and Cloudflare load-balances across them (`tunnel.tf:32`, `:79`), so the connector that answers is not pinned — but the `deploy.` ingress rule's *service* is origin-relative: it goes to web-1's stunnel `:9443`, which proxies to webhook on loopback `:9000` (`tunnel.tf` `local.tunnel_origin_deploy`, #6594; ADR-346). Whichever replica answers therefore proxies to web-1:
 
    ```bash
    WS=$(doppler secrets get WEBHOOK_DEPLOY_SECRET -p soleur -c prd_terraform --plain)
@@ -232,7 +232,10 @@ Verify **off-host**. No SSH (`hr-no-ssh-fallback-in-runbooks`).
 
 - **`hcloud_ssh_key.default` is inside the closure.** It stays a no-op only via its own `lifecycle { ignore_changes = [public_key] }`. The job generates a throwaway keypair to satisfy HCL's `file()` parsing; if that lifecycle block is ever removed, the throwaway key becomes a real diff and the gate refuses every dispatch.
 
-- **This arm reaches web-1 and nothing else — and web-2 is a real host.** The resource's `connection`
+- **This arm delivers to web-1 and nothing else — and web-2 is a real host.** Since #12867 J-a the shared bridge
+  still needs web-2 to be up and to accept the CI key: in Terraform mode it forwards and logs in to every web host
+  that is not the jump holder before any NAT, so a web-2 outage stops this arm too (`forward_down` or
+  `target_login_failed target=web-2`). Bring web-2 back, or redeliver after its rebuild. The resource's `connection`
   block pins `host = hcloud_server.web["web-1"].ipv4_address`, and the staged config has its
   `@@HOST_NAME@@` sentinel resolved with `hcloud_server.web["web-1"].name`, so what this arm installs
   is a web-1-branded file by construction. web-2 (ADR-143, #6459) receives `vector.toml` on its next

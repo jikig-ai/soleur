@@ -8,7 +8,9 @@
 #   declared in frontmatter, and updates status to published via sed -i.
 #
 # Environment variables:
-#   DISCORD_BLOG_WEBHOOK_URL - Discord webhook for #blog channel (preferred; optional)
+#   DISCORD_BLOG_WEBHOOK_URL - Discord webhook for #blog channel (preferred; optional).
+#                            - Unset/empty while DISCORD_WEBHOOK_URL is set posts to #general
+#                              and emits the SOLEUR_PUBLISHER_FALLBACK stderr marker.
 #   DISCORD_WEBHOOK_URL      - Discord webhook fallback (optional; skips if neither set)
 #   X_API_KEY              - X API key (optional; skips if unset)
 #   X_API_SECRET           - X API secret
@@ -36,6 +38,20 @@
 #   2 - Partial failure (some platforms failed but fallback issues were created)
 
 set -euo pipefail
+
+# REFUSE TO RUN UNDER xtrace WITH A LIVE CREDENTIAL BOUND (#7797). Shell
+# tracing echoes commands AFTER expansion, so a credential is printed the
+# moment it is used. The test below covers EVERY credential this file
+# references and uses `${VAR:+x}`, which is non-emptiness WITHOUT expanding
+# the value -- `${VAR:-}` would print it here.
+case "$-" in
+  *x*)
+    if [ -n "${BSKY_APP_PASSWORD:+x}${DISCORD_BLOG_WEBHOOK_URL:+x}${DISCORD_WEBHOOK_URL:+x}${GH_TOKEN:+x}${LINKEDIN_ACCESS_TOKEN:+x}${LINKEDIN_ORG_ACCESS_TOKEN:+x}${LINKEDIN_TRACKER_REASON_MISSING_TOKEN:+x}${X_ACCESS_TOKEN:+x}${X_ACCESS_TOKEN_SECRET:+x}${X_API_KEY:+x}${X_API_SECRET:+x}" ]; then
+      printf '[FATAL] refusing to trace with a live credential set (see #7797)\n' >&2
+      exit 78
+    fi
+    ;;
+esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -243,6 +259,15 @@ extract_section() {
   echo "$content"
 }
 
+# Bluesky's limit, in characters. lint-distribution-content.sh reads both of these.
+BLUESKY_MAX_CHARS=300
+
+# char_count <text> -- code points, counted by dropping UTF-8 continuation bytes.
+# `wc -m` counts bytes under the C locale this runs in.
+char_count() {
+  printf '%s' "$1" | LC_ALL=C tr -d '\200-\277' | wc -c
+}
+
 extract_tweets() {
   local file="$1"
   local x_section mode
@@ -333,6 +358,15 @@ post_discord() {
     echo "Warning: No Discord webhook URL set (checked DISCORD_BLOG_WEBHOOK_URL, DISCORD_WEBHOOK_URL). Skipping Discord posting." >&2
     SKIP_REASON="no credentials"
     return 3
+  fi
+
+  # Fallback path: the blog-channel webhook is absent and the post is about to
+  # land in the general channel. Emit a fixed-string warning carrying the
+  # SOLEUR_PUBLISHER_FALLBACK marker so the Inngest harness (which discards
+  # this stderr) can grep + mirror it to Sentry — a missing/misnamed
+  # DISCORD_BLOG_WEBHOOK_URL must never again misroute silently.
+  if [[ -z "${DISCORD_BLOG_WEBHOOK_URL:-}" ]]; then
+    echo "Warning: DISCORD_BLOG_WEBHOOK_URL unset — posting to fallback webhook (general channel) [SOLEUR_PUBLISHER_FALLBACK]" >&2
   fi
 
   local payload
@@ -709,10 +743,11 @@ post_linkedin_company() {
 create_bluesky_fallback_issue() {
   local file="$1"
   local error_reason="${2:-}"
+  local headline="${3:-Bluesky API failed}"
   local bsky_content
   bsky_content=$(extract_section "$file" "Bluesky")
 
-  local title="[Content Publisher] Bluesky API failed -- manual posting required for $CASE_NAME"
+  local title="[Content Publisher] ${headline} -- manual posting required for $CASE_NAME"
   local error_section=""
   if [[ -n "$error_reason" ]]; then
     error_section=$(printf '\n\n**Error:**\n```\n%s\n```' "${error_reason:0:1000}")
@@ -749,12 +784,14 @@ post_bluesky() {
     return 3
   fi
 
-  local char_count
-  char_count=$(printf '%s' "$content" | wc -m)
-  if (( char_count > 300 )); then
-    content=$(printf '%s' "$content" | cut -c1-297)
-    content="${content}..."
-    echo "Warning: Bluesky content truncated from ${char_count} to 300 characters." >&2
+  # Refuse an over-long post instead of shortening it: a cut drops the end, which
+  # is usually the link. lint-distribution-content.sh reports it when it is written.
+  local chars
+  chars=$(char_count "$content")
+  if (( chars > BLUESKY_MAX_CHARS )); then
+    echo "Error: Bluesky post is ${chars} characters, over the ${BLUESKY_MAX_CHARS} limit. Not posted. Creating fallback issue." >&2
+    create_bluesky_fallback_issue "$file" "Not sent: the post is ${chars} characters and Bluesky allows ${BLUESKY_MAX_CHARS}. Shorten it, keep any link, then post it." "Bluesky post too long"
+    return 1
   fi
 
   local stderr_file

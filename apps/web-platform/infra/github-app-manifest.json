@@ -8,11 +8,7 @@
     "url": "https://${app_domain}/api/webhooks/github",
     "active": true
   },
-  "callback_urls": [
-    "https://app.soleur.ai/api/auth/github-resolve/callback",
-    "https://api.soleur.ai/auth/v1/callback",
-    "https://ifsccnjhymdmidffkzhl.supabase.co/auth/v1/callback"
-  ],
+  "callback_urls": [],
   "setup_url": "https://${app_domain}/dashboard/repos",
   "setup_on_update": true,
   "default_permissions": {

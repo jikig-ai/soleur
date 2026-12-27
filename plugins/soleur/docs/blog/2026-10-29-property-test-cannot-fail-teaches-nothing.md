@@ -74,7 +74,7 @@ You never have to write a test to use this lesson. The next time an AI tool hand
 
 And when you write instructions for your own AI tools — a style guide, a checklist, an example of what good looks like — grade the instructions the way you would grade the work. An example that cannot be wrong teaches a standard that cannot be met.
 
-For the full technical post-mortem — every finding, every fix, the three checks we now run on any shipped example — see [the write-up on GitHub](https://github.com/jikig-ai/soleur/blob/main/knowledge-base/project/learnings/best-practices/2026-10-21-shipped-guidance-examples-must-survive-trivial-implementations-and-self-oracles.md). And if this is the discipline you want wrapped around the AI work in your own company, [join the waitlist](https://soleur.ai/pricing/#waitlist).
+For the full technical post-mortem — every finding, every fix, the three checks we now run on any shipped example — see [the write-up on GitHub](https://github.com/jikig-ai/soleur/blob/main/knowledge-base/project/learnings/best-practices/2026-10-21-shipped-guidance-examples-must-survive-trivial-implementations-and-self-oracles.md). And if this is the discipline you want wrapped around the AI work in your own company, [get beta updates](https://soleur.ai/#beta-updates).
 
 ## Frequently Asked Questions
 

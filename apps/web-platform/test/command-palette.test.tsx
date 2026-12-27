@@ -783,6 +783,14 @@ describe("CommandPalette — run routine", () => {
     expect(posted).toBe(2);
   });
 
+  it("surfaces an inline error and does not report an ended session", async () => {
+    vi.stubGlobal("fetch", mockFetch({ routines: [ALLOWED_ROUTINE], runStatus: 401, runError: "unauthorized" }));
+    await openAndDrill("cmd-page-workflows");
+    fireEvent.click(await screen.findByTestId("cmd-run-cron-daily-triage"));
+    expect(await screen.findByTestId("cmd-run-error-cron-daily-triage")).toBeInTheDocument();
+    expect(reportSilentFallback.mock.calls.filter(([error]) => (error as Error).name !== "SignedOutError")).toEqual([]);
+  });
+
   it("surfaces an inline error AND reports to Sentry on a 502", async () => {
     vi.stubGlobal(
       "fetch",

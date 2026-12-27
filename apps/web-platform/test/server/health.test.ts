@@ -36,6 +36,10 @@ vi.mock("../../server/session-metrics", () => ({
 const { buildHealthResponse, buildInternalMetricsResponse } = await import(
   "../../server/health"
 );
+const {
+  setOriginTlsKexCapability,
+  __resetOriginTlsKexCapabilityForTests,
+} = await import("../../server/origin-tls-kex-state");
 
 describe("buildHealthResponse", () => {
   const originalEnv = process.env;
@@ -109,10 +113,15 @@ describe("buildHealthResponse", () => {
     expect(response).not.toHaveProperty("load_avg_1m");
     expect(response).not.toHaveProperty("active_sessions");
     expect(response).not.toHaveProperty("active_workspaces");
+    expect(response).not.toHaveProperty("openssl");
+    expect(response).not.toHaveProperty("origin_tls_kex_cap");
   });
 });
 
 describe("buildInternalMetricsResponse", () => {
+  beforeEach(() => {
+    __resetOriginTlsKexCapabilityForTests();
+  });
   it("includes all base health fields", async () => {
     const response = await buildInternalMetricsResponse();
     expect(response.status).toBe("ok");
@@ -144,5 +153,15 @@ describe("buildInternalMetricsResponse", () => {
   it("pins active_workspaces from session-metrics", async () => {
     const response = await buildInternalMetricsResponse();
     expect(response.active_workspaces).toBe(5);
+  });
+
+  it("exposes openssl and origin_tls_kex_cap across inactive and negotiated states (#13769)", async () => {
+    const inactive = await buildInternalMetricsResponse();
+    expect(inactive.openssl).toBe(process.versions.openssl);
+    expect(inactive.origin_tls_kex_cap).toBe("inactive");
+
+    setOriginTlsKexCapability("X25519MLKEM768");
+    const negotiated = await buildInternalMetricsResponse();
+    expect(negotiated.origin_tls_kex_cap).toBe("X25519MLKEM768");
   });
 });

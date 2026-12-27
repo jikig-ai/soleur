@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-09-15
-last_reviewed: 2026-09-15
+last_updated: 2026-12-25
+last_reviewed: 2026-12-25
 review_cadence: monthly
 owner: CMO
 depends_on:
@@ -17,6 +17,29 @@ This document tracks pages that need SEO updates, new pages that should be creat
 > **[2026-06-02 Review note]** Competitor monitoring rows reconciled to `knowledge-base/product/competitive-intelligence.md` (2026-05-30 scan): **Polsia** ARR revised down ($1.5M → $450K+), 500+ companies, pricing now $49 base + 20% rev-share; **Paperclip** crossed 30,000+ stars and is now built on Claude Code; **Notion** Custom Agents beta ended May 3, credit pricing live since May 4. The comparison-page action items (P2 Paperclip, Notion update) remain open — copy on those pages should be refreshed against these figures.
 
 > **[2026-09-15 Growth execution review]** Verified all Priority 1 stale-page items (§1.1–1.7) directly against live page source (`plugins/soleur/docs/index.njk`, `pages/agents.njk`, `pages/skills.njk`, `pages/getting-started.njk`, `pages/vision.njk`, `llms.txt.njk`, `blog/why-most-agentic-tools-plateau.md`). Every listed fix (FAQ + JSON-LD, meta description rewrites, keyword additions, citations, `updated` frontmatter) is present in the rendered source. Section headers previously read `[PARTIALLY DONE]`/`[NEW]` despite every row already showing **Done** — corrected to `[DONE]` to match actual state. No keyword-injection or meta-rewrite work was applied this run because none was outstanding.
+
+> **[2026-12-12 Wave 0 queue move — Ref #13980]** Every topic row without a `generated_date` across Priority 2 and all three `Stale Comparison Pages Flagged for Regeneration` sections was moved verbatim to `knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md`. Those rows stay deferred until the Phase 2+ vision content resumes; do not copy them back.
+
+> **[2026-12-13 Wave 2b — content queue resumed, Ref #13980]** The Wave 0 hold is lifted. New topics come from `## Segment B Topics` below, which the content generator selects first. Every row targets the Segment B reader (a non-technical founder who already has a SaaS, pre-revenue or early revenue) and follows `brand-guide.md`: no public Soleur price, no banned claims, and every capability paired with its control (founder approval before production releases, upfront estimates and a founder-set monthly spending limit that pauses new work with the running-work/provider-billing caveat, human review during beta, founder ownership of code and accounts). New comparison rows should target the Segment B Tier 0 alternatives (agencies and freelancers, fractional CTOs, DIY AI builders, Devin/Cofounder, Cursor); Company-as-a-Service comparisons are Phase 2+ vision topics and are not queued here.
+
+---
+
+## Segment B Topics (Wave 2b, Ref #13980)
+
+Founder-problem topics for the Segment B beachhead, drawn from the pillars in `content-strategy.md`. Write for a non-technical founder in plain business language: no code, commands or file paths in body copy, no agent counts, no public Soleur price, and no certification or uptime promises. Each angle below names the control the article must pair with any capability claim.
+
+| Page | Target Keywords | Search Intent | Priority | Status |
+|------|----------------|---------------|----------|--------|
+| **Your Freelancer or Agency Just Handed Over the Codebase. Here Is What to Check First.** | freelancer left my SaaS codebase, dev agency handover checklist, take over SaaS codebase from freelancer | Informational | P1 | Queued (Wave 2b). Pillar 1. Angle: what the founder must own (GitHub repo, cloud, domain, app store, payment accounts), which credentials to rotate, and how to tell whether the code still runs. Control: the founder keeps ownership of code and accounts. generated_date: 2026-12-15 |
+| **The Non-Technical Founder's Production Readiness Checklist (Before Your First 10 Paying Customers)** | production readiness checklist for SaaS, SaaS launch checklist non-technical founder, before first paying customers | Informational | P1 | Queued (Wave 2b). Pillar 1. Angle: backups, sign-in, billing, error alerts and a way to switch a broken feature off, explained without jargon. Frame findings as readiness gaps, never as a guarantee. generated_date: 2026-12-17 |
+| **You Built Your SaaS MVP With Lovable or Bolt. Now What? How to Take It to Production Safely** | maintain my Lovable app, take a Bolt MVP to production, Lovable app broke in production | Informational | P1 | Queued (Wave 2b). Pillar 1. Angle: what changes once real users and payments depend on a prototype, and how to keep building on it without starting over. Control: the founder approves every change before it ships. generated_date: 2026-12-22 |
+| **Fractional CTO vs. Dev Agency vs. AI CTO: Which Fits an Early-Stage SaaS?** | fractional CTO alternative, fractional CTO vs AI CTO, dev agency vs AI engineering team | Commercial | P1 | Queued (Wave 2b). Pillar 2. Angle: an honest comparison of advice-only fractional CTOs, agency retainers and an AI Engineering Department led by an AI CTO, including where a human CTO is still the better choice. Position as the technical co-founder you never had to hire, never as a replacement for a human executive. No Soleur price. generated_date: 2026-12-24 |
+| **Looking for a Technical Cofounder After Building Your MVP? Compare Your Real Options** | technical cofounder for my SaaS, find a technical cofounder alternative, technical cofounder equity | Commercial | P1 | Queued (Wave 2b). Pillar 2. Angle: giving away equity vs. hiring freelancers vs. keeping ownership with an AI Engineering Department. Control: the founder keeps full ownership of the code and accounts. |
+| **Four Approvals Every Non-Technical Founder Should Keep When Delegating Engineering** | approve AI code changes before shipping, delegate engineering non-technical founder, AI engineering safety controls | Informational | P1 | Queued (Wave 2b). Pillar 3. Angle: the decisions that stay with the founder (scope, feature and fix plans, extra spend, infrastructure accounts) and how to keep them without reading code. |
+| **How to Keep Your SaaS Running Without a CTO** | keep SaaS running without a CTO, maintain SaaS without hiring engineers, SaaS maintenance non-technical founder | Informational | P1 | Queued (Wave 2b). Pillar 2. Angle: the routine work that keeps a live SaaS healthy (updates, bug fixes, error alerts, backups) and the options for covering it. Response times are Mon–Fri, CET business hours during beta; never promise round-the-clock cover. |
+| **Your First Business Customer Sent a Security Questionnaire. How to Answer Honestly Without Overclaiming.** | SaaS security questionnaire, answer security questionnaire non-technical founder, first customer security review | Informational | P2 | Queued (Wave 2b). Pillar 1. Angle: what the questions mean, how to gather real evidence for each answer, and when to say "not yet". Never claim a certification or legal compliance; Soleur identifies technical readiness gaps only. |
+| **Keeping Control of Your Engineering Budget: Why Upfront Estimates and Spending Limits Matter More Than Hourly Rates** | how to control software agency costs, predictable SaaS engineering budget, AI coding cost overrun | Commercial | P2 | Queued (Wave 2b). Pillar 2. Angle: agency overruns and surprise metered AI bills vs. upfront plain-language estimates, a founder-set monthly spending limit that pauses starting new work once reached (work already running still finishes), and setting spend limits inside any provider accounts billed directly. No Soleur price. |
+| **What Happens When You Leave Your Engineering Partner? Your Code, Cloud, and Offboarding Checklist** | leave software agency, engineering partner offboarding checklist, who owns my SaaS code | Informational | P2 | Queued (Wave 2b). Pillar 3. Angle: making sure the GitHub repo, cloud, domain and credentials are founder-owned from day one, and how a clean handover works. |
 
 ---
 
@@ -111,13 +134,12 @@ Pages that do not exist but should, based on keyword research and competitive po
 |------|----------------|---------------|----------|--------|
 | **Soleur vs. Anthropic Cowork** | soleur vs cowork, AI agent platform comparison | Commercial | P1 | **PUBLISHED** (2026-03-16). FAQ JSON-LD present. generated_date: 2026-05-21 |
 | **Soleur vs. Notion Custom Agents** | soleur vs notion ai, company as a service vs notion | Commercial | P1 | **PUBLISHED** (2026-03-17). generated_date: 2026-06-05 |
-| **Soleur vs. Cursor** | soleur vs cursor, cursor automations vs soleur | Commercial | P1 | **PUBLISHED** (2026-03-19). Addresses Automations + Marketplace. |
 | **Soleur vs. Polsia** | soleur vs polsia, autonomous AI company, autopilot vs decision-maker | Commercial | P1 | **PUBLISHED** (2026-03-26). FAQ JSON-LD present. generated_date: 2026-03-26 |
 | **Soleur vs. Paperclip** | soleur vs paperclip, AI company orchestration, zero-human company, company orchestration open source | Commercial | **P2** (new) | Paperclip at **74,282 GitHub stars** (verified 2026-07-20 via the GitHub API; prior scans read 30,000+ then 53k+); now built on Claude Code. Infrastructure-layer orchestration vs. domain intelligence. Complementary positioning opportunity. Clipmart upcoming. generated_date: 2026-03-31 (page corrected 2026-07-20) |
 | **Soleur vs. Devin** | soleur vs devin, AI software engineer vs AI organization, autonomous coding comparison | Commercial | P2 | Devin at $20/month is the price anchor for autonomous agents. Differentiation: engineering-only vs. 8-domain organization. generated_date: 2026-04-21 |
 | **Soleur vs. Tanka** | soleur vs tanka, AI co-founder comparison, memory AI platform comparison | Commercial | P3 | Tanka claims memory compounding. Need to differentiate: communication-scoped memory vs. cross-domain business memory. generated_date: 2026-05-05 |
 | **Soleur vs. CrewAI** | soleur vs crewai, AI agent framework vs AI organization, multi-agent comparison | Commercial | P3 | Different categories (framework vs. product) but searchers compare them. Honest positioning: CrewAI is for building custom agents, Soleur is a ready-made organization. generated_date: 2026-05-07 |
-| **Agent Platform vs. AI Organization** | AI agent platform vs AI organization, build AI company with agents, AI agent framework for founders | Informational | P2 | Position paper (Gap 3 remaining work, content-strategy.md). Selected as the top P1 pick by the 2026-09-24 growth-plan run, but article generation could not complete: the cron sandbox denies Write access to `plugins/soleur/docs/blog/` ("sensitive file"). No article was written. Not annotated generated_date -- still open. Tracked in [issue #8715](https://github.com/jikig-ai/soleur/issues/8715). |
+| **Agent Platform vs. AI Organization** | AI agent platform vs AI organization, build AI company with agents, AI agent framework for founders | Informational | P2 | Position paper (Gap 3 remaining work, content-strategy.md). **PUBLISHED** (2026-12-08). Earlier attempt (2026-09-24, [issue #8715](https://github.com/jikig-ai/soleur/issues/8715)) was blocked by sandbox Write denial. generated_date: 2026-12-08 |
 | **Best Claude Code Plugins 2026** | best claude code plugins, top claude code plugins 2026, claude code extensions | Commercial | P2 | High-intent keyword cluster. Soleur should either appear in or create the definitive list. generated_date: 2026-04-30 |
 
 ### 2.2 Pillar Content Pages
@@ -125,7 +147,6 @@ Pages that do not exist but should, based on keyword research and competitive po
 | Page | Target Keywords | Search Intent | Priority | Status |
 |------|----------------|---------------|----------|--------|
 | **What Is Company-as-a-Service?** | company as a service, CaaS platform | Informational | P1 | **PUBLISHED** (SAP 5.0/5.0) generated_date: 2026-05-12 |
-| **Why Most Agentic Tools Plateau** | agentic engineering, compound knowledge | Informational | P1 | **PUBLISHED** (SAP 4.8/5.0) |
 | **Vibe Coding vs Agentic Engineering** | vibe coding vs agentic engineering, agentic coding | Informational | P1 | Month 1. Audit P2-1, score 18/20. generated_date: 2026-03-24 |
 | **AI Agents for Solo Founders: The Definitive Guide** | AI agents for solo founders, solopreneur AI tools 2026 | Commercial | P1 | Month 1-2. Audit P2-2, score 18/20. generated_date: 2026-03-24 |
 | **One-Person Billion-Dollar Company** | one person billion dollar company, solo founder AI | Informational | P2 | Month 2. generated_date: 2026-04-21 |
@@ -133,12 +154,7 @@ Pages that do not exist but should, based on keyword research and competitive po
 
 ### 2.3 Infrastructure Pages
 
-| Page | Purpose | Priority | Status |
-|------|---------|----------|--------|
-| **Blog index** (/blog/) | Blog listing page | P0 | **DONE** |
-| **About/Founder page** | E-E-A-T authority page with credentials, social links, company details | P1 | NEW -- Gap 11. Month 1. |
-| **FAQ sections on all pages** | Structured FAQ content for AI engine consumability. Target: 15/15 pages (currently 3/15). | P1 | In progress (3/15 done) |
-| **Page-specific OG images** | Unique social share images per blog post for improved CTR | P2 | NEW -- from 2026-03-17 SEO audit. Month 3. |
+_All rows deferred to `knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md` (Ref #13980)._
 
 ---
 
@@ -207,13 +223,10 @@ Based on competitive intelligence scan of 2026-03-12, the following comparison p
 
 | Page | Status | Reason | Priority |
 |------|--------|--------|----------|
-| **Soleur vs. Cursor** | Stale (if exists) / Create | Cursor shipped Automations (event-driven agents), 30+ marketplace plugins, cloud agents with computer use, built-in automation memory. March 5, 2026. The "Cursor is engineering-only" framing is no longer sufficient -- Cursor is now an agent platform. | P1 |
 | **Soleur vs. Polsia** | ~~Create~~ **SUPERSEDED** | generated_date: 2026-07-20. ~~Polsia at $450K+ ARR (revised down from $1.5M), 500+ managed companies.~~ **This row's figures are superseded by the 2026-06-08 block below** (Polsia raised $30M at a $250M valuation, May 2026; all ARR/customer counts are contradictory and unverified). Comparison page published 2026-03-26 and corrected 2026-07-20. Do not regenerate from this row. | P1 |
-| **Soleur vs. Anthropic Cowork** | Stale (if exists) / Create | Microsoft Copilot Cowork launched March 9 powered by Anthropic Claude. Dual distribution surface (Anthropic direct + Microsoft 365). Must address the Microsoft partnership and expanded enterprise connectors. | P1 |
 | **Soleur vs. Paperclip** | ~~Create~~ **SUPERSEDED** | generated_date: 2026-07-20. ~~Paperclip at 30,000+ GitHub stars (crossed in three weeks)~~ — superseded by the 2026-06-08 block below (74,282 stars verified 2026-07-20). Page published 2026-03-31 and corrected 2026-07-20. Do not regenerate from this row. | P2 |
-| **Soleur vs. Notion Custom Agents** | Stale (if exists) / Update | Notion added MiniMax M2.5 support (10x cheaper, March 3). Beta ended May 3; credit pricing ($10/1,000 credits) live since May 4. Update with credit-based pricing analysis. | P2 |
-| **Soleur vs. OpenAI Codex** | Create | GPT-5.4 with native computer-use (March 5). Codex Security agent launched (March 6) -- first domain expansion beyond coding. If OpenAI adds more domain agents, Codex becomes a Tier 0 threat. | P3 |
-| **Soleur vs. Replit Agent** | Update (if exists) | Agent 4 launched. Parallel agents, ChatGPT integration, $400M Series D at $9B valuation. $20-100/month tiered. | P3 |
+
+_Remaining rows without `generated_date` deferred to `knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md` (Ref #13980)._
 
 ---
 
@@ -226,14 +239,9 @@ Flagged by the full six-tier competitive-intelligence scan (`competitive-intelli
 | Page | Status | Reason | Priority |
 |------|--------|--------|----------|
 | **Soleur vs. Polsia** | **DONE (2026-07-20)** | generated_date: 2026-07-20. **Trajectory reversed.** Page copy and any prior "$450K ARR / shrinking" framing are wrong: Polsia **raised $30M at a $250M valuation (May 2026)**; newer reports claim ~$10M ARR / 7,600 customers / 85% retention (all unverified). Do not imply Polsia is shrinking. Keep $49 base + 20% rev-share. **Corrected 2026-07-20:** the published page cited vendor-reported ARR/customer figures as fact in both rendered copy and FAQ JSON-LD; it now leads with the funding round and attributes all revenue/customer counts. | P1 |
-| **Soleur vs. NanoCorp** | **Create** | NanoCorp (`nanocorp.so`, Phospho/YC) is a Tier 3 autonomous-CaaS competitor with no comparison page. Differentiators: founder-in-the-loop, 8 domains vs. narrow GTM engine, **ads "Coming Soon" not live**, $30/mo + 20% withdrawal fee. Target: "soleur vs nanocorp", "autonomous AI company", "nanocorp alternative". Flag self-reported ARR as unverified/contradictory. | P2 |
-| **Soleur vs. Notion Custom Agents** | Stale — Update | **Paywall completed:** Custom Agents now **Business/Enterprise-only**, $10/1,000 credits (free beta ended May 3). Add the "founders priced out of free/Plus Notion agents" angle — Soleur's ICP eviction window. | P2 |
 | **Soleur vs. Paperclip** | **DONE (2026-07-20)** | generated_date: 2026-07-20. ~~Stars **30k → 53k+ in first 6 weeks**~~ → **74,282 stars, verified 2026-07-20 via the GitHub API**. **Canonical repo RESOLVED: `paperclipai/paperclip`** (74,282 stars) — `agencyenterprise/paperclip-ai` has 6 stars and is not the project. The published page was corrected 2026-07-20 to `74,000+` (soft floor; the exact count drifts fast). Complementary-not-substitute framing holds. Do not regenerate from this row. | P2 |
-| **Soleur vs. Cursor** | Stale — Update | **Composer 2.5 (May 18)**: frontier-quality at ~1/10 cost/token. Six-tier pricing (Hobby/Pro/Pro+/Ultra/Teams/Enterprise). Refresh benchmarks + pricing; keep "engineering-only vs. 8-domain organization." | P3 |
-| **Soleur vs. OpenAI Codex** | Create / Update | Codex is now a Tier 0 threat with **Sites** (deploy websites/apps), multi-agent, memory, 90+ plugins, scheduled tasks; $100/mo Pro 5x. If a page exists, it must move from "engineering-only." | P3 |
-| **Soleur vs. Tanka** | Stale — Update | Tanka **open-sourced EverMemOS**. Sharpen differentiation: open memory-engine ≠ Soleur's git-tracked, founder-readable, lifecycle-tied cross-domain KB. | P3 |
-| **Soleur vs. CrewAI** | Stale — Update | Add scale/funding context: 47.8k stars, 27M+ PyPI downloads, ~2B executions, $18M Series A. Honest "framework vs. ready-made organization" framing holds. | P3 |
-| **Best Claude Code Plugins 2026** | Stale — Update | Official marketplace grew 101 → **186 plugins** (June 7). `alirezarezvani/claude-skills` now **337 skills / 5,200+ stars / 12+ tools**. Ensure Soleur's positioning vs. the largest skill library is current. | P3 |
+
+_Remaining rows without `generated_date` deferred to `knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md` (Ref #13980)._
 
 ### New monitoring rows (add to §3.1 at next full edit)
 
@@ -246,9 +254,21 @@ _Flagged: 2026-06-08. Source: competitive-intelligence.md (2026-06-08, full six-
 
 ---
 
+## Stale Comparison Pages Flagged for Regeneration (2026-12-01)
+
+Flagged by the scheduled Tier 0/3 competitive-intelligence scan (`competitive-intelligence.md`, 2026-12-01). **No external re-verification was possible** (cron sandbox blocked web tools), so every competitor figure on a comparison page is at least as old as the 2026-06-08 CI data (Tier 3 rows: 2026-05-30 to 2026-07-22). The one material change is on Soleur's side: Soleur now ships to seven harnesses (`claude`, `grok`, `codex`, `devin`, `cursor`, `opencode`, `antigravity`; `plugins/soleur/lib/harness.ts`). **Do not claim Cursor support publicly yet** -- `cursor` is partial (slice 1 does not detect it). Public copy may name Claude Code, Grok Build, Codex, Devin CLI and OpenCode only. Pages themselves were not edited.
+
+Staleness types: **H** = multi-harness framing (competitor framed purely as an alternative, or Soleur implied Claude-Code-only); **F** = stale competitor figures (not re-verified since 2026-06-08 or earlier).
+
+_All 11 rows without `generated_date` and their sequencing note were deferred to `knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md` (Ref #13980)._
+
+_Flagged: 2026-12-01. Sources: competitive-intelligence.md (2026-12-01, Tier 0/3), audits/soleur-ai/2026-11-30-aeo-audit.md, audits/soleur-ai/2026-11-30-content-audit.md (#7179), plugins/soleur/lib/harness.ts._
+
+---
+
 ## Auto-Discovered Topics
 
-Topics discovered via `/soleur:growth plan` when the queue was exhausted.
+Topics discovered via growth planning when the queue was exhausted. Since Wave 2b (Ref #13980) the growth-plan fallback targets AI Engineering Department content for non-technical founders who already run a SaaS.
 
 | Topic | Keywords | Source | Generated Date |
 |-------|----------|--------|----------------|

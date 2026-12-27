@@ -51,7 +51,7 @@ most common findings classes (broken hook refs, rule counts, duplicate
 flags) are likely to be partially or fully stale. Re-run the audit
 locally as the first triage action, then build the remediation plan
 against the **current** state — not against the issue body. The cost
-of one `bash scripts/rule-audit.sh` call is trivial compared to the
+of one `bash scripts/rule-audit.sh --dry-run` call is trivial compared to the
 cost of editing files based on stale findings.
 
 This is the same pattern documented in
@@ -64,7 +64,7 @@ that framework end-to-end on a multi-finding audit issue.
 - **Triaged the audit findings without re-running the audit first** —
   Recovery: the plan's Phase 0 Research Reconciliation re-measured
   everything against current state. Prevention: when an audit-cron
-  issue is >7 days old, run `bash scripts/rule-audit.sh` once before
+  issue is >7 days old, run `bash scripts/rule-audit.sh --dry-run` once before
   reading the issue body.
 - **PR body left at auto-generated draft text after `worktree-manager.sh draft-pr`** —
   The `Closes #N` reference landed only in the commit message, which

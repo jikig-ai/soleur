@@ -335,3 +335,32 @@ describe("Guard 2 — blog-jargon-scan.sh", () => {
     expect(r.stderr).toMatch(/^usage: blog-jargon-scan\.sh/);
   });
 });
+
+describe("Guard 3 — content-writer blog filename & pillar-key parity", () => {
+  test("Phase 1 default output path uses slug-only filename and unquoted date: YYYY-MM-DD", () => {
+    const skill = readFileSync(CONTENT_WRITER, "utf8");
+    const phase1 =
+      skill.match(/^## Phase 1: Parse Input[\s\S]*?(?=^## Phase 2:)/m)?.[0] ?? "";
+    expect(phase1.length).toBeGreaterThan(0);
+    const outputLines = phase1
+      .split("\n")
+      .filter((l) => l.startsWith("**Default output path**"));
+    expect(outputLines).toHaveLength(1);
+    expect(outputLines[0]).toContain("plugins/soleur/docs/blog/<slug>.md");
+    expect(outputLines[0]).toContain("no `YYYY-MM-DD-` filename prefix");
+    expect(outputLines[0]).toContain("unquoted frontmatter `date: YYYY-MM-DD`");
+    expect(skill).not.toContain("plugins/soleur/docs/blog/YYYY-MM-DD-<slug>.md");
+    expect(skill).not.toContain('date: "YYYY-MM-DD"');
+  });
+
+  test("Phase 2 frontmatter instructions forbid unknown pillar: keys and keep date unquoted", () => {
+    const skill = readFileSync(CONTENT_WRITER, "utf8");
+    const phase2 =
+      skill.match(/^## Phase 2: Generate Draft[\s\S]*?(?=^## Phase 2\.4:)/m)?.[0] ?? "";
+    expect(phase2.length).toBeGreaterThan(0);
+    expect(phase2).toMatch(/^\s*date: YYYY-MM-DD$/m);
+    expect(phase2).toContain(
+      "Do NOT add a `pillar:` frontmatter key unless that exact series key already exists in `plugins/soleur/docs/_data/pillars.js`",
+    );
+  });
+});

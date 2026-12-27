@@ -7,7 +7,7 @@
  * userId). Nobody re-aligns that field with the conversation on resume, so
  * a reconnect resolves the stale (solo) workspace. FR1 writes
  * `current_workspace_id = conversations.workspace_id` via the existing
- * `set_current_workspace_id` switch (mirrors `accept-invite/route.ts:78`).
+ * `set_current_workspace_id` switch (mirrors the `set_current_workspace_id` call after accept in `accept-invite/route.ts`).
  *
  * This is a deterministic unit test: it spies the tenant client's `.rpc`
  * call and asserts the switch fires with the conversation's workspace_id.

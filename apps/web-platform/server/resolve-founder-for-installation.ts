@@ -50,8 +50,8 @@ import { reportSilentFallback } from "@/server/observability";
 // `workspace_members!inner` embed. TWO callers, both server-derived: (1) the
 // non-push webhook route, where the install id comes from the signature-verified
 // webhook body; (2) repo/setup/route.ts via repo-connect-guard.ts, where the
-// install id is resolved from the caller's own reachable set
-// (`resolveOwningInstallationForRepo`) — still never request-supplied, so the
+// install id is the one the binding authority answered `owned` for
+// (`resolveOwningInstallationForRepoDetailed`) — still never request-supplied, so the
 // "server-derived, never request-supplied" security invariant holds for both.
 
 interface ServiceClient {
@@ -89,6 +89,7 @@ export async function resolveSoloFounderForInstallation(
   installationId: number,
   repoUrl: string,
   service: ServiceClient,
+  observability: { appKind?: "ops" | "customer" } = {},
 ): Promise<SoloFounderResolution> {
   const chain = service.from("workspaces") as FounderJoinChain;
   // Solo self-join: workspaces w JOIN workspace_members m
@@ -111,6 +112,9 @@ export async function resolveSoloFounderForInstallation(
     reportSilentFallback(error, {
       feature: "github-webhook",
       op: "founder-resolve",
+      ...(observability.appKind
+        ? { tags: { appKind: observability.appKind } }
+        : {}),
       extra: { installationId },
       message:
         "Solo-founder resolution failed — workspaces self-join read error",

@@ -1,10 +1,20 @@
 #!/usr/bin/env bash
 # fix-round-seats.sh — the single path→seat map for review fix-commit targeted
-# rounds AND the `none`-tier panel trigger-gating (ADR-267). One map, two
-# consumers, so no second prose predicate table can drift from it.
+# rounds, the `none`-tier panel trigger-gating, AND main-panel path-conditioned
+# seats such as typescript-reviewer (ADR-267, amended 2026-11-26). One map, so
+# no second prose predicate table can drift from it.
 #
 # Usage:
 #   fix-round-seats.sh --files <newline-or-comma file list> [--finding-seats <seat,...>]
+#   fix-round-seats.sh --print-registry
+#   fix-round-seats.sh --resolve-seat <token>
+#
+# The two read-only accessors are how review-seats-token.sh (the Review-Evidence
+# `seats=` generator and post-time check) reads the registry: one source of truth,
+# no copied seat list. `--print-registry` prints one leaf per line in registry order
+# (exit 0). `--resolve-seat` normalizes a token (a `soleur:...:leaf` id or a workflow
+# dimension key) and prints the registry leaf with exit 0; for any other token it prints NOTHING and exits 1 — a
+# model-emitted token is never echoed. Exit 2 when --resolve-seat has no value.
 #
 # stdout: one seat leaf-name per line, deduped, deterministic order (the
 # never-shed safety floor seats emit first).
@@ -41,6 +51,11 @@ fix never resolves empty — unmatched source files emit the code-quality-analys
 floor. An empty --files list emits nothing plus a `note: empty fix diff` stderr
 line (a zero-change round legitimately spawns zero seats).
 
+Read-only accessors (no --files needed):
+  --print-registry       print every registry leaf, one per line, in registry order
+  --resolve-seat <tok>   print the leaf <tok> normalizes to and exit 0; print nothing and exit 1
+                         when it is not a registry leaf
+
 Exit 0 on valid input; exit 2 on usage error.
 EOF
 }
@@ -49,7 +64,18 @@ EOF
 # the never-shed floor seats come first. The parity guard
 # plugins/soleur/test/review-tier-parity.test.ts pins this set against
 # review.workflow.js DIMENSIONS/agentType — extend both, never one.
-SEAT_REGISTRY='security-sentinel code-quality-analyst git-history-analyzer pattern-recognition-specialist architecture-strategist performance-oracle data-integrity-guardian agent-native-reviewer user-impact-reviewer data-migration-expert deployment-verification-agent code-simplicity-reviewer kieran-rails-reviewer dhh-rails-reviewer test-design-reviewer structural-enumeration semgrep-sast shellcheck anti-slop gdpr-gate'
+SEAT_REGISTRY='security-sentinel code-quality-analyst git-history-analyzer pattern-recognition-specialist architecture-strategist performance-oracle data-integrity-guardian agent-native-reviewer user-impact-reviewer data-migration-expert deployment-verification-agent code-simplicity-reviewer kieran-rails-reviewer dhh-rails-reviewer typescript-reviewer test-design-reviewer structural-enumeration semgrep-sast shellcheck anti-slop gdpr-gate'
+
+# resolve_leaf <token>: print the registry leaf <token> normalizes to (exit 0); print
+# nothing and exit 1 otherwise, so a model-emitted token is never echoed.
+resolve_leaf() {
+  local t s
+  t="$(dim_to_leaf "${1##*:}")"
+  for s in $SEAT_REGISTRY; do
+    if [[ "$t" == "$s" ]]; then printf '%s\n' "$s"; return 0; fi
+  done
+  return 1
+}
 
 # --finding-seats vocabulary: callers may report seats by workflow DIMENSION
 # key or canonical agent id; both normalize to the leaf name here.
@@ -69,6 +95,7 @@ dim_to_leaf() {
     code-simplicity)       echo code-simplicity-reviewer ;;
     rails-kieran)          echo kieran-rails-reviewer ;;
     rails-dhh)             echo dhh-rails-reviewer ;;
+    typescript)            echo typescript-reviewer ;;
     test-design)           echo test-design-reviewer ;;
     semgrep)               echo semgrep-sast ;;
     gdpr)                  echo gdpr-gate ;;
@@ -86,13 +113,16 @@ SENSITIVE_PATH_RE='^(apps/web-platform/(server|supabase|app/api|middleware\.ts$)
 # plugins/soleur/skills/gdpr-gate/SKILL.md `## Path globs (canonical)`).
 GDPR_PATH_RE='^(apps/web-platform/supabase/migrations/|apps/web-platform/lib/auth/|apps/web-platform/server/.*auth.*\.(ts|tsx|js)|apps/web-platform/app/api/.*\.(ts|tsx)$|.*\.sql$)'
 
-SOURCE_RE='\.(ts|tsx|js|jsx|rb|py|go|rs|swift|kt|java|c|cpp|cs|php|sh|bash|zsh|mjs|cjs)$'
+SOURCE_RE='\.(ts|tsx|js|jsx|rb|py|go|rs|swift|kt|java|c|cpp|cs|php|sh|bash|zsh|mjs|cjs|mts|cts)$'
 MIGRATION_RE='(/migrations/|/migrate/|\.sql$)'
 PERSIST_RE='(apps/web-platform/(server|supabase|lib)/)'
 PERF_RE='(apps/web-platform/(server|supabase)/|inngest|cron|queue|worker|bench|perf)'
 AGENT_SURFACE_RE='(apps/web-platform/(app|components)/|plugins/soleur/(agents|skills|commands|docs)/)'
 TEST_RE='(\.test\.|\.spec\.|_test\.|_spec\.|(^|/)test_[^/]*\.py$|__tests__/|(^|/)tests?/|(^|/)spec/|Tests\.swift$|\.e2e\.[jt]sx?$|(^|/)e2e/|\.cy\.)'
 SHELL_RE='\.(sh|bash|zsh)$'
+# TypeScript sources and tsconfig files → typescript-reviewer (the review SKILL.md
+# conditional block 14 and the workflow's hasTypeScript both read this arm).
+TS_RE='(\.(ts|tsx|mts|cts)$|(^|/)tsconfig(\.[^/]+)?\.json$)'
 ANTISLOP_RE='(apps/web-platform/(app|components)/.*\.(tsx|jsx|css)$|apps/web-platform/server/.*\.(ts|tsx)$|plugins/soleur/docs/.*\.(njk|css)$)'
 
 FILES_SEEN=""
@@ -106,6 +136,13 @@ while [[ $# -gt 0 ]]; do
     --finding-seats)
       [[ $# -ge 2 ]] || { echo "fix-round-seats: --finding-seats needs a value" >&2; exit 2; }
       FINDING_SEATS="$2"; shift 2 ;;
+    --print-registry)
+      for _s in $SEAT_REGISTRY; do printf '%s\n' "$_s"; done
+      exit 0 ;;
+    --resolve-seat)
+      [[ $# -ge 2 ]] || { echo "fix-round-seats: --resolve-seat needs a value" >&2; exit 2; }
+      # Silent on a miss: the token is model-emitted text and must never reach stdout or stderr.
+      resolve_leaf "$2"; exit $? ;;
     -h|--help) usage; exit 0 ;;
     *) echo "fix-round-seats: unknown argument '$1'" >&2; exit 2 ;;
   esac
@@ -144,6 +181,10 @@ while IFS= read -r f; do
   if grep -qE "$AGENT_SURFACE_RE" <<<"$f"; then add agent-native-reviewer; area=1; fi
   if grep -qE "$PERF_RE" <<<"$f"; then add performance-oracle; area=1; fi
   if grep -qE "$TEST_RE" <<<"$f"; then add test-design-reviewer; area=1; fi
+  # Deliberately NOT an area arm: a stack-convention seat does not replace the
+  # code-quality-analyst floor for an otherwise-unmapped TypeScript file, so such a
+  # file still prints on the `unmapped-paths:` line (it has no AREA seat).
+  if grep -qE "$TS_RE" <<<"$f"; then add typescript-reviewer; fi
   if grep -qE "$SHELL_RE" <<<"$f"; then
     add shellcheck
   elif grep -qE "$SOURCE_RE" <<<"$f"; then
@@ -180,10 +221,8 @@ declare -F soleur_ctx_sanitize >/dev/null 2>&1 \
 if [[ -n "$FINDING_SEATS" ]]; then
   set -f
   for tok in $(printf '%s' "$FINDING_SEATS" | tr ',' ' '); do
+    if leaf="$(resolve_leaf "$tok")"; then add "$leaf"; continue; fi
     tok="$(dim_to_leaf "${tok##*:}")"
-    for s in $SEAT_REGISTRY; do
-      if [[ "$tok" == "$s" ]]; then add "$tok"; continue 2; fi
-    done
     printf 'unknown-seat: %s\n' "$(printf '%s' "$tok" | soleur_ctx_sanitize)" >&2
   done
   set +f

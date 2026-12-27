@@ -1,0 +1,18 @@
+{
+  "url": "https://api.github.com/orgs/synthetic-org/memberships/synthetic-member",
+  "state": "active",
+  "role": "admin",
+  "organization_url": "https://api.github.com/orgs/synthetic-org",
+  "organization": {
+    "login": "synthetic-org",
+    "id": 1101,
+    "node_id": "SYNTHETIC_NODE_1101"
+  },
+  "user": {
+    "login": "synthetic-member",
+    "id": 1104,
+    "node_id": "SYNTHETIC_NODE_1104",
+    "type": "User",
+    "site_admin": false
+  }
+}

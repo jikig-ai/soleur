@@ -225,8 +225,7 @@ PYZ
 # so git would fail rc 128 and every empty-lookup row would read as
 # "diff uncomputable" — S1 and L5 are the rows that expose a wrong directory.
 run_resolve() {  # env via caller; sets RC and OUTPUTS
-  OUTF="$W/out.$RANDOM"; : > "$OUTF"
-  RTMP="$W/rt.$RANDOM"; mkdir -p "$RTMP"
+  OUTF="$(mktemp "$W/out.XXXXXXXX")" && RTMP="$(mktemp -d "$W/rt.XXXXXXXX")" || { printf 'FATAL: mktemp failed\n' >&2; exit 2; }
   : > "$W/sleep.log"
   set +e
   cd "${CLONE-$CLONE_APP}" || { printf 'FATAL: cannot cd into fixture clone\n' >&2; exit 2; }

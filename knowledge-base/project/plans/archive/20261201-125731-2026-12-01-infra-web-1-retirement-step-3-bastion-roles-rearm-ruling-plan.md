@@ -1,0 +1,290 @@
+---
+title: "docs(infra): measure the bastion rehearsal's red rate and re-rule the recovery arm (ADR-327, web-1 retirement step 3)"
+type: docs
+date: 2026-12-01
+slug: infra-web-1-retirement-step-3-bastion-roles-rearm-ruling
+branch: feat-one-shot-12867-bastion-roles-rearm-ruling
+issue: 12867
+refs: [12867, 9421]
+lane: cross-domain
+priority: p3
+domain: engineering
+brand_survival_threshold: single-user incident
+requires_cpo_signoff: true
+---
+
+# docs(infra): measure the bastion rehearsal's red rate and re-rule the recovery arm (ADR-327, step 3)
+
+## Overview
+
+Issue 12867 (Ref #9421) moves the ssh jump, the registry hostname, the tunnel connector and the CI key target to
+`soleur-bastion`. The preconditions on #12867 (its list and its comments) do not all hold, so no dialer may merge. ADR-327 (2026-11-30) asks this plan for two
+things first: a measured rate for `bastion-boot-rehearsal` reds, and a new ruling on the recovery arm
+(`expected_bastion_server_id=none`) together with replace downtime.
+
+Both are done in this plan. The CTO ruled that one docs-only PR carries them: an ADR-327 addendum, plus issue records.
+The PR changes no workflow, Terraform, test or runbook. It says `Ref #12867` and `Ref #9421`, with no closing keyword,
+and both issues stay open.
+
+Spec lacks valid `lane:` — defaulted to cross-domain (TR2 fail-closed).
+
+## Enhancement Summary
+
+**Deepened on:** 2026-12-01. **Agents:** CTO (rulings, four rounds), CPO, correctness (kieran), code-simplicity, architecture-strategist,
+spec-flow, learnings. Other review agents were not run: the diff is one ADR section. `functional-discovery` was not run (no code).
+The sharp-edges catalogue was searched, not read whole.
+
+1. Two of the five reds are measured false reds (mutation row M2); the first rationale for keeping the arm was withdrawn for them.
+2. The primary interval changed from a day bootstrap (0 to 5.5%) to Wilson at effective n (1.0 to 8.3%).
+3. Opening sshd on the bastion is the first dialer, so it is its own PR (B) with its own replace.
+
+## Research Insights
+
+### Premise Validation (read 2026-12-01)
+
+- #12867, #9421, #12008, #13113, #13157, #13116, #13117, #12879, #12880, #12931 and #8124 are all open. PRs 13154 and
+  13239 are open drafts; PR 13154 reads `CONFLICTING/DIRTY`. The open PRs that name #12867 are 13154 and this branch's
+  own draft 13252; merged PR 13189 names it too.
+- **Already done:** "web_hosts role-field schema with one-holder validation". `variable "web_hosts"` in
+  `apps/web-platform/infra/variables.tf` holds `jump` and `tunnel_connector`, each with an exactly-one validation.
+- **Stale wording:** the tunnel connector is on web-2, not web-1. `jump` is web-1.
+- **Design gap:** the bastion is `hcloud_server.bastion`, outside `var.web_hosts`, so "roles are `var.web_hosts` fields"
+  cannot express a bastion holder. Ruling F settles the shape.
+- **Way back:** "web-1 stays reachable" holds for the jump only, while the connector is not on the bastion. `ssh.` also
+  carries web-1's SSH provisioners, not only CI.
+- **Baseline reproduced:** 72 concluded jobs and 3 red in 2026-11-28 to 2026-11-30 15:37Z.
+
+### Property List
+
+1. A reader of ADR-327 can see the measured red rate, how it was counted, and what it does not show.
+2. The recovery arm and replace downtime have one binding ruling, with the conditions that reopen it.
+3. The next dialer PR's author finds the constraints, and where the input is.
+
+### Cut List
+
+- Role-field schema: already on `main`. Narrow exit: ruled against (C). Runbook edit: the act does not change, and PR
+  13154 inserts its section there (A). A committed measurement script, a monitor or a scheduled re-read: one query, re-read for PR B, the jump PR and the connector PR.
+
+### Measurement
+
+**Query** (read-only; cutoff 2026-12-01T08:18:31Z; the job's whole history):
+
+```bash
+gh api --paginate "repos/jikig-ai/soleur/actions/workflows/infra-validation.yml/runs?per_page=100&created=2026-11-20..2026-12-01T08:18:31Z" --jq '.workflow_runs[].id' |
+  while read -r id; do
+    gh api --paginate "repos/jikig-ai/soleur/actions/runs/$id/jobs?filter=all&per_page=100" \
+      --jq '.jobs[] | select(.name | test("bastion-boot-rehearsal")) | [.run_id,.id,.run_attempt,.conclusion,.started_at,.completed_at,.head_sha] | @tsv'
+  done
+# at the next re-read, add the dispatch runs of apply-web-platform-infra.yml (the dispatch copies run there)
+# then, for each success or failure: the suite's last `bastion-runcmd-rehearsal: (PASS|FAIL|SKIP)` line in
+gh api --allow-escape-sequences "repos/jikig-ai/soleur/actions/jobs/<job_id>/logs"
+```
+
+**Counting.** Jobs, not runs. 275 runs. A re-run copies an untouched job into the new attempt, so rows
+are deduplicated on `(run_id, started_at)`. That leaves 174 executions that concluded, 33 cancelled (longest 237 s, so
+none is the 18-minute timeout) and 2 skipped. The first is 2026-11-20T12:14Z, on the branch of #12995, which merged
+2026-11-25T14:35Z. An independent recompute from the raw captures matched.
+
+| Reading | Red | Rate | 95% interval |
+| --- | --- | --- | --- |
+| **As a dispatch grades it** (FAIL or SKIP), all history | 5 of 174 | 2.9% | **1.0 to 8.3%** (Wilson at effective n of about 100); plain Wilson 1.2 to 6.5% |
+| Job conclusion only, all history | 4 of 174 | 2.3% | 0.9 to 5.8% |
+| Baseline window, job conclusion / as a dispatch grades it | 3 / 4 of 72 | 4.2% / 5.6% | — / 2.2 to 13.4% |
+| Before the baseline / after it, to the cutoff | 1 of 41 / 0 of 61 | 2.4% / 0% | — / 0 to 5.9% |
+| Push runs on `main` | 0 of 9 | 0% | 0 to 30% |
+| Runs in a real dispatch | none yet | — | — |
+
+The fifth red is a green job. A suite SKIP exits 0 on `pull_request` and `push` and fails on a dispatch
+(`BRH_SKIP_ON_GATE_EVENT`), so a count of job conclusions misses it.
+
+**The reds, each read from its log.** All five ran today's template and `bastion-egress.sh` blobs (`ffb1e6fa7b`, `adc3ee0791`).
+
+| When | Job | Verdict | Class | False red? |
+| --- | --- | --- | --- | --- |
+| 2026-11-26 10:32Z | 139848520337 | FAIL | Fixture image build: `apt install` attempt timed out at 60 s | Not known: no template boot ran |
+| 2026-11-30 12:51Z | 141861473795 | FAIL | Fixture image build: connection timeouts to the archive, port 80 | Not known |
+| 2026-11-30 13:01Z | 141867079170 | FAIL | The same | Not known |
+| 2026-11-30 14:43Z | 141929937516 | FAIL | Row M2 only (`BRH_BOOT_CAP`) | **Yes** |
+| 2026-11-30 14:56Z | 141937973390 | SKIP (green job) | Row M2 only | **Yes** |
+
+**M2 is a mutation row.** It removes `preserve_sources_list`, so apt uses `http://` and an unavailable suite, and the row
+requires that boot to die at apt. The archive's plain-http answer hung. At 14:43Z M2 hit the cap before it died; at 14:56Z it was declined at `apt_update`, and that log shows no cap. In both jobs
+every row that boots the real template (B1, B2 with its reboot, B1-C) reached `fresh_boot_ready` over https. The first
+archive probe read 200 in both. So two reds are measured false reds, three are indeterminate, and none is a true red:
+**false reds are 2 to 5 of 174** (a range of classes, not an interval). The zero true reds do not show the gate's
+power: no faulty template is known to be among them.
+
+**Clustering.** One isolated red (2026-11-26) and one episode (2026-11-30), on 2 of 10 days with executions. The episode is four consecutive executions: at least
+2 h 11 min (first red start to last red end) and at most 3 h 47 min (last green's end, 11:28:17Z, to the next green's
+start, 15:15:26Z). The design effect by day is 1.75. A day bootstrap gives 0 to 5.5%; it is dropped, since ten clusters
+make a zero floor with five reds. Of 116 green executions followed by another that started within 30 minutes of its own start, 0 turned red.
+
+**Reruns.** No red was re-run in place. The next execution on the same branch, from the red's end to its start: green for 3 of 5
+(after 19, 30 and 156 minutes), red again for 2 of 5, both in the episode.
+
+**Wall time of a PASS** (n=169): minimum 116 s, median 138 s, p95 208 s (nearest rank), maximum 318 s. **The birth** (run
+46196464336): plan 7 s, apply 41 s, boot-verify 125 s. A destroy has never been timed.
+
+**Censoring.** The 33 cancelled executions carry no verdict. 32 look superseded; the 33rd (139462120239) has no
+later run on its branch for 100 minutes. A slow execution is more likely to be cancelled, so the true rate may be a little higher.
+
+### CTO rulings
+
+Ruled by CTO agent, 2026-12-01, amended the same day on review and log evidence. The text is in `decision-challenges.md`.
+
+- **A (scope):** docs only. **B (rate of record):** 5 of 174 as a dispatch grades it, 1.0 to 8.3%, with 2 to 5 of 174 false.
+- **C (recovery arm):** keep it, no bypass, four reopen conditions (the second a point estimate), and one follow-up that fixes the fragile row.
+- **D (replace downtime):** drain-then-replace, 30-minute bound on one replace, no second bastion.
+- **E (grace):** two later PRs, target 480 s. **F (role shape):** `jump_holder` and `tunnel_connector_holders`, outside `var.web_hosts`; no code now.
+- **G (issue):** #12867 stays open. Five later PRs (template A, grace, host-edit B, jump, connector and registry) go in the addendum's order.
+
+## Hypotheses
+
+The network-outage checklist fires on keywords (`SSH`, `timeout`). This plan proposes no sshd, firewall or host fix; the
+timeouts it describes are outbound fetches from GitHub runners to `archive.ubuntu.com`.
+
+- L3 firewall allow-list: not verified and not relevant; no inbound path is involved.
+- L3 DNS and routing: in 12:51Z and 13:01Z the names resolved and port-80 connects timed out on several archive addresses.
+- L7 TLS or proxy: at 14:56Z the second probe, over https, connected and received 0 bytes in 15 s; https boots passed in that job.
+- L7 application: no service hypothesis is made.
+
+## User-Brand Impact
+
+**If this lands broken, the user experiences:** nothing at once, because the diff is prose and nothing dials the bastion.
+A wrong ruling would appear later, as a management-plane outage with no way back. A fix to the app then could not be
+deployed, so a user stays on a fault (a failed save, a stuck workspace) for longer.
+
+**If this leaks, the user's [data / workflow / money] is exposed via:** no new path from this diff. The standing residual is
+that **any member of the private network can open a connection to git-data port 22** (#12880). The bastion has been such
+a member since its birth; its own output-drop nftables is what stops it today, and it holds no git-data key (ADR-220 D1a,
+D1b). Authentication still applies; the forced commands bind the three git keys and not the root key. Host-edit
+PR B adds the egress row that gives it a route to port 22, so #12880 is decided before B opens and confirmed at B's sign-off
+(the addendum's Constraints). If #12880's allowlist omits a web host, that host's saves stop replicating, its session starts fall back to the
+GitHub clone, and its account deletions log `op:git-data-bare-repo-erasure` failures.
+
+**Brand-survival threshold:** single-user incident. It is declared for the cutover this ruling binds. git-data is the
+store for users' repositories, and one lost or exposed repository is one incident.
+
+**CPO sign-off (2026-12-01):** CHANGES, with three mechanical text edits, all applied; no re-review
+asked. #12880 for this PR: deferral kept, since this PR adds no consumer. No user-challenge. Re-read the same day after the cut: SIGN-OFF, no edits required, #12880 deferral kept.
+
+## Implementation Phases
+
+### Phase 1 — ADR-327 addendum
+
+Append `## Addendum — 2026-12-01 (#12867, the recovery arm before the first dialer)` at the end of ADR-327. No earlier
+line changes. Use content anchors, not line numbers. Four parts: the rate of
+record; the recovery arm and replace downtime; role shape, grace and the re-read; constraints on the later PRs.
+
+The text is the addendum's and is not restated here. Review found this plan's earlier copy drifting from it, so the copy was
+removed on 2026-12-01; the rulings behind it are in `decision-challenges.md`.
+
+### Phase 2 — issue records (the agent runs all of these with `gh`, after the merge)
+
+1. #12867: one comment (rate, the ruling in short form, the link); one comment carrying the input comment of PR 13252 (issuecomment-7309334018), headed as review input and not a ruling, with the line that a run can start between a planned move's merge and its apply; and two lines in its "Preconditions" list: the addendum and the re-read, and "each dialer PR's plan takes or refuses every line of the input comment".
+2. #12871: one comment: ruling C reopens if this step is about to start and the jump fallback is still web-1.
+3. #13113: one comment: the #13154 chain and where AC13 of #12879's plan falls in it; D1b's evidence heading is gone from main; D3 needs the `@<sha>` form. Review input, not a ruling.
+4. A new issue for the M2 follow-up (milestone "Post-MVP / Later", `Mandated-By: wg-when-deferring-a-capability-create-a`), linked from #12867.
+5. #12880: one comment: the allowlist lines as review input, with a web host born after the allowlist needing another git-data replace, and comment 6991610861 binds PR B of #12867.
+6. #13116 and #13117: one order line each, as review input.
+
+## Files to Edit
+
+- `knowledge-base/engineering/architecture/decisions/ADR-327-dedicated-bastion-web-hosts-are-identical-cattle.md` (append)
+
+## Files to Create
+
+- Only files under `knowledge-base/`: this plan, its spec directory and one learning.
+
+## Open Code-Review Overlap
+
+None (the open `code-review` issues were searched for `ADR-327` and `bastion-host.md`).
+
+## Architecture Decision (ADR/C4)
+
+### ADR
+
+Amend ADR-327 with the addendum above. No new ordinal. It ends the 2026-11-28 "blue-green or drain-then-replace" choice,
+answers the 2026-11-30 "revisit", and amends one Decision bullet for two roles. ADR-114 and ADR-220 are amended by the
+PRs that change them, not here. ADR-114's 2026-09-29 line "web-2 still runs no connector" is already stale; the connector PR owns it (ruled).
+
+### C4 views
+
+No C4 impact. `model.c4`, `views.c4` and `spec.c4` were read for this: the `bastion` container ("It has no role yet: nothing
+dials it until step 3"), `github -> bastion`, `bastion -> sentry`, `github -> tunnel`, `hetzner -> gitDataStore`,
+`github -> gitDataStore`. The diff adds no human actor, external system, data store or access edge, and falsifies none of
+those descriptions. `bash plugins/soleur/test/c4-count-parity.test.sh` must stay green (AC5).
+
+## Other gates
+
+Infrastructure, Observability, Encryption Posture, Guard Contract and Task Design do not apply: the diff edits one ADR and no server, secret,
+data store, connection, code file, guard or autonomous task. The re-read is stated as unenforced, so it is not a guard.
+`soleur:gdpr-gate` was not run: the diff processes no personal data and touches no regulated surface.
+
+## Scope Check
+
+### Ask Mapping
+
+| # | User ask (verbatim) | Plan item | Status |
+|---|---|---|---|
+| 1 | "its plan must measure the bastion-boot-rehearsal false-red rate" | Measurement; Phase 1 part 1 | mapped |
+| 2 | "re-rule the recovery arm (expected_bastion_server_id=none, no bypass today) together with replace downtime" | Phase 1 part 2 | mapped |
+| 3 | "the plan must ask soleur:engineering:cto which part of this issue can land now in one PR with no dialer" | Ruling A | mapped |
+| 4 | "revisit of replace downtime and of the 1200 s heartbeat grace" | Phase 1 parts 2 and 3 | mapped |
+| 5 | "web_hosts role-field schema with one-holder validation and no behaviour change" | Cut List; Phase 1 part 3 | descoped — justification: already on main; the later shape is ruled |
+| 6 | "name in User-Brand Impact that any member of the private network can reach git-data port 22 (issue 12880) and re-decide it at sign-off" | User-Brand Impact; Phase 1 part 4 (Constraints, #12880) | mapped |
+| 7 | "add a user-facing check that git access and workspace saves keep working during the cutover" | Phase 1 part 4 (Constraints: each move of `jump_holder` onto the bastion needs the check) | mapped |
+| 8 | "move the ssh jump, registry, tunnel connector and CI key to the bastion" | — | descoped — justification: the brief itself says "No dialer, jump, tunnel-connector, registry or CI-key move may merge before all of them hold" |
+
+### Plan-Item Provenance
+
+| Plan item | User words cited (verbatim quote) | Verdict |
+|---|---|---|
+| ADR-327 addendum | "the measurement and the binding re-ruling recorded in ADR-327 and the plan" | asked |
+| Comments on #12867, #12871, #13113, #12880, #13116, #13117 | — | inferred — justification: the next session reads its preconditions from the issue, ruling C names #12871 as reopen condition (iv)'s only observer, and D3's stale form would make the owner's typed go wrong, and ruling S's reading belongs where comment 6991610861 is |
+| New issue for the M2 follow-up | — | inferred — justification: ruling C names it as a separate PR, and a deferral without an issue is invisible |
+
+### Split Assessment
+
+- Subsystems touched: 1 — `knowledge-base`
+- Planned files: 1 | Estimated changed lines: 120
+- Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
+- Recommendation: single PR
+
+## Acceptance Criteria
+
+- [x] AC1 ADR-327 ends with the addendum in four parts; `git diff origin/main -- <ADR-327>` shows additions only.
+- [x] AC2 The addendum states 5 of 174, 1.0 to 8.3%, 2 to 5 false, the cutoff, "job conclusion" versus "as a dispatch grades it", and that sensitivity is unmeasured.
+- [x] AC3 The addendum says the recovery arm stays with no bypass, gives the four reopen conditions with who reads each, and the 30-minute bound with what it excludes.
+- [x] AC4 `git diff --name-only origin/main...HEAD` lists only files under `knowledge-base/`.
+- [x] AC5 `bash plugins/soleur/test/c4-count-parity.test.sh`, `bash scripts/check-adr-ordinals.sh`, `python3 -I scripts/lint-cve-safe-status.py` and `python3 scripts/lint-infra-no-human-steps.py` on the changed files pass.
+- [x] AC6 No commit message or PR body closes #12867, #9421 or #12008.
+- [ ] AC7 After the merge, Phase 2's records exist and #12867 is open.
+- [ ] AC8 No dispatch, apply or host contact happened for this PR.
+
+## Domain Review
+
+**Domains relevant:** Engineering, Product (sign-off only, no UI surface)
+
+### Engineering
+
+**Status:** reviewed
+**Assessment:** CTO rulings in `decision-challenges.md`. Architecture review dissented on the 30-minute bound; ruling D now says what it excludes.
+
+### Product
+
+**Status:** reviewed
+**Assessment:** CPO, 2026-12-01: CHANGES with mechanical text edits, applied. No user-challenge; one taste item (the post-flip CI jump dial) carried as review input; the addendum requires a dial that crosses the jump.
+
+## Risks
+
+- PR 13154 also appends to ADR-327 and already conflicts there (its addendum and the 2026-11-30 one share an anchor). An append at the end of the file falls in that same conflict.
+- The rulings can go stale. Each number is dated, and the re-read says when it is taken again.
+- Reopen condition 2 is a point estimate (5 of 50 at the minimum). At a true 10% rate it fires 57% of the time; the CTO accepted that, since a reopen is only a re-rule.
+- The order may run long: #13116 and #13117 have no PR.
+
+## Sharp Edges
+
+- Do not write the addendum's numbers from memory; copy the tables.
+- A merge of this PR triggers no infra apply (`apply-web-platform-infra.yml` `on.push.paths` names no `knowledge-base` path), but the
+  rule to read `main`'s state first still holds for any later infra PR.

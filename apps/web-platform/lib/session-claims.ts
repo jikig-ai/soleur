@@ -44,3 +44,54 @@ export function getCurrentWorkspaceId(
 ): string | null {
   return session?.user?.app_metadata?.current_workspace_id ?? null;
 }
+
+/**
+ * Closed classes of a session access token (#14596). The browser reads `audience` before it sends an approval decision, and
+ * the decide route logs both. Only these words ever leave the reader: never the token, a raw claim, a session id or a
+ * provider name.
+ */
+export const SESSION_AUDIENCE_CLASSES = ["web", "runtime", "other"] as const;
+export type SessionAudienceClass = (typeof SESSION_AUDIENCE_CLASSES)[number];
+
+/**
+ * Measures which sign-in methods Owners really use, so that PR-2's check refuses nobody by mistake. Removed when PR-2 merges
+ * or by 2027-01-31, whichever is first.
+ */
+export const SIGN_IN_CLASSES = ["oauth", "otp", "password", "other", "missing"] as const;
+export type SignInClass = (typeof SIGN_IN_CLASSES)[number];
+
+/** The payload object of a JWT, or null when it cannot be read. Reads only: it does NOT verify the signature. */
+function readTokenClaims(token: string | null | undefined): Record<string, unknown> | null {
+  const parts = typeof token === "string" ? token.split(".") : [];
+  if (parts.length !== 3) return null;
+  try {
+    const padded = parts[1].replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(parts[1].length / 4) * 4, "=");
+    // `atob` gives one character per byte. That is enough here: every value compared below is ASCII.
+    const claims: unknown = JSON.parse(atob(padded));
+    return claims !== null && typeof claims === "object" && !Array.isArray(claims) ? (claims as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function audienceClass(aud: unknown): SessionAudienceClass {
+  if (aud === "authenticated") return "web";
+  return aud === "soleur-runtime" ? "runtime" : "other";
+}
+
+/** A session can hold several methods: the class is the one that stands out (`other`, then `password`, `otp`, `oauth`). */
+function signInClass(amr: unknown): SignInClass {
+  if (amr === undefined || amr === null) return "missing";
+  if (!Array.isArray(amr)) return "other";
+  if (amr.length === 0) return "missing";
+  const methods = amr.map((m: unknown) => (typeof m === "object" && m !== null ? (m as { method?: unknown }).method : m));
+  if (!methods.every((m) => m === "oauth" || m === "otp" || m === "password")) return "other";
+  if (methods.includes("password")) return "password";
+  return methods.includes("otp") ? "otp" : "oauth";
+}
+
+/** Never throws. A token that cannot be read is `other` / `missing`. */
+export function classifyAccessToken(token: string | null | undefined): { audience: SessionAudienceClass; signIn: SignInClass } {
+  const claims = readTokenClaims(token);
+  return { audience: audienceClass(claims?.aud), signIn: signInClass(claims?.amr) };
+}

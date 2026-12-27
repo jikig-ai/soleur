@@ -2,14 +2,20 @@
 
 import { useState, useEffect, useReducer, useMemo, useRef, useCallback } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { isRevocationBounce, isSessionFault } from "@/lib/auth/revocation-bounce";
 import {
   WS_CLOSE_CODES,
+  isAuthModeErrorCode,
+  isOpencodeRefusalErrorCode,
+  type OpencodeRefusalErrorCode,
+  isCredentialErrorCode,
   type WSMessage,
   type ConversationContext,
   type AttachmentRef,
   type ConcurrencyCapHitPreamble,
   type TierChangedPreamble,
   type MembershipRevokedPreamble,
+  type WorkspaceStorageNoticeVariant,
 } from "@/lib/types";
 import type { DomainLeaderId } from "@/server/domain-leaders";
 import {
@@ -17,6 +23,8 @@ import {
   applyTimeout,
   foldNarrationIntoTrail,
   sweepTransitional,
+  applyWorkspaceStorageNotice,
+  type WorkspaceStorageNoticeSlot,
   type ChatMessage,
   type StreamEventResult,
   type WorkflowLifecycleState,
@@ -31,9 +39,11 @@ import {
   sessionEndedCopy,
 } from "@/lib/session-ended-copy";
 import { reportSilentFallback, warnSilentFallback } from "@/lib/client-observability";
+import { sendApprovalDecision, type ApprovalDecideRequest, type ApprovalDecideResult } from "@/lib/approval-decide-client";
 import * as Sentry from "@sentry/nextjs";
-import { STUCK_TIMEOUT_MS } from "@/lib/ws-constants";
+import { STUCK_TIMEOUT_MS, CONVERSATION_NOT_FOUND_MESSAGE } from "@/lib/ws-constants";
 import { CC_ROUTER_LEADER_ID } from "@/lib/cc-router-id";
+import type { CredentialScheme } from "@/lib/auth-scheme";
 import { C4_DIAGRAM_SAVED_EVENT } from "@/lib/c4-constants";
 
 export { STUCK_TIMEOUT_MS } from "@/lib/ws-constants";
@@ -63,6 +73,9 @@ export type StreamState = "idle" | "streaming" | "stopping";
 export interface WebSocketError {
   code: string;
   message: string;
+  // #11086 - set on a `key_invalid` error only when the server tagged the
+  // frame with the credential scheme; drives the card title/label.
+  credentialScheme?: CredentialScheme;
   action?: {
     label: string;
     href: string;
@@ -71,6 +84,8 @@ export interface WebSocketError {
 
 // ChatMessage type is now re-exported from chat-state-machine (see import above)
 // to ensure the pure reducer and the hook share the same shape. See #2124.
+
+export type UsageMetricProvenance = "reported" | "estimated" | "unavailable";
 
 export interface UsageData {
   totalCostUsd: number;
@@ -81,7 +96,103 @@ export interface UsageData {
   // total-input semantics the dashboard's API Usage section does.
   cacheReadInputTokens: number;
   cacheCreationInputTokens: number;
+  /** Sticky provenance lattice: unavailable > estimated > reported. */
+  costProvenance?: UsageMetricProvenance;
+  tokensProvenance?: UsageMetricProvenance;
+  /** Bounded FIFO dedup buffer for versioned usageEventId frames (StrictMode-safe). */
+  seenUsageEventIds?: readonly string[];
 }
+
+const MAX_SEEN_USAGE_EVENT_IDS = 500;
+
+function mergeProvenance(
+  prev: UsageMetricProvenance | undefined,
+  next: UsageMetricProvenance | undefined,
+): UsageMetricProvenance | undefined {
+  if (prev === "unavailable" || next === "unavailable") return "unavailable";
+  if (prev === "estimated" || next === "estimated") return "estimated";
+  if (prev === "reported" || next === "reported") return "reported";
+  return undefined;
+}
+
+/**
+ * Pure, React-StrictMode-safe reducer for incoming `usage_update` frames.
+ * Deduplicates by `usageEventId` within a bounded FIFO window and enforces
+ * the monotonic sticky provenance lattice (`unavailable > estimated > reported`).
+ */
+export function reduceUsageUpdate(
+  prev: UsageData | null,
+  msg: {
+    totalCostUsd: number;
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadInputTokens?: number;
+    cacheCreationInputTokens?: number;
+    costProvenance?: UsageMetricProvenance;
+    tokensProvenance?: UsageMetricProvenance;
+    usageEventId?: string;
+  },
+): UsageData {
+  if (
+    msg.usageEventId &&
+    prev?.seenUsageEventIds &&
+    prev.seenUsageEventIds.includes(msg.usageEventId)
+  ) {
+    return prev;
+  }
+  let nextSeen = prev?.seenUsageEventIds;
+  if (msg.usageEventId) {
+    const base = prev?.seenUsageEventIds ?? [];
+    const appended = [...base, msg.usageEventId];
+    nextSeen =
+      appended.length > MAX_SEEN_USAGE_EVENT_IDS
+        ? appended.slice(appended.length - MAX_SEEN_USAGE_EVENT_IDS)
+        : appended;
+  }
+  return {
+    totalCostUsd: (prev?.totalCostUsd ?? 0) + msg.totalCostUsd,
+    inputTokens: (prev?.inputTokens ?? 0) + msg.inputTokens,
+    outputTokens: (prev?.outputTokens ?? 0) + msg.outputTokens,
+    cacheReadInputTokens:
+      (prev?.cacheReadInputTokens ?? 0) + (msg.cacheReadInputTokens ?? 0),
+    cacheCreationInputTokens:
+      (prev?.cacheCreationInputTokens ?? 0) +
+      (msg.cacheCreationInputTokens ?? 0),
+    costProvenance: mergeProvenance(prev?.costProvenance, msg.costProvenance),
+    tokensProvenance: mergeProvenance(prev?.tokensProvenance, msg.tokensProvenance),
+    seenUsageEventIds: nextSeen,
+  };
+}
+
+/**
+ * Reconciles persisted history cost while preserving sticky live provenance
+ * (`unavailable`/`estimated`) and the deduplication buffer.
+ */
+export function reconcileUsageWithHistory(
+  prev: UsageData | null,
+  reconciledCost: UsageData,
+): UsageData {
+  return {
+    ...reconciledCost,
+    costProvenance: mergeProvenance(
+      prev?.costProvenance,
+      reconciledCost.costProvenance,
+    ),
+    tokensProvenance: mergeProvenance(
+      prev?.tokensProvenance,
+      reconciledCost.tokensProvenance,
+    ),
+    seenUsageEventIds: prev?.seenUsageEventIds,
+  };
+}
+
+const PRE_DISPATCH_OPENCODE_REFUSALS = new Set<OpencodeRefusalErrorCode>([
+  "opencode_unavailable",
+  "opencode_credential_rejected",
+  "opencode_route_mismatch",
+  "opencode_safety_check_unavailable",
+  "opencode_byok_cap_exceeded",
+]);
 
 export interface StartSessionOptions {
   leaderId?: DomainLeaderId;
@@ -95,19 +206,29 @@ export interface ResumedFrom {
   messageCount: number;
 }
 
+/** One decision from a chat card, with the conversation the card belongs to. */
+export type ApprovalDecideInput = Omit<ApprovalDecideRequest, "uiSurface"> & { conversationId: string };
+
 interface UseWebSocketReturn {
   messages: ChatMessage[];
   startSession: (optsOrLeaderId?: StartSessionOptions | DomainLeaderId, context?: ConversationContext) => void;
   resumeSession: (conversationId: string) => void;
-  sendMessage: (content: string, attachments?: AttachmentRef[]) => void;
-  sendReviewGateResponse: (gateId: string, selection: string) => void;
+  /** #11525 — returns `true` only when the message was handed to an open socket.
+   *  `false` means refused (credential blocked, or socket not open): no optimistic
+   *  bubble was added and the caller must keep the draft. */
+  sendMessage: (content: string, attachments?: AttachmentRef[]) => boolean;
+  /** `false` = the frame was NOT sent (closed/torn-down socket): the card stays actionable. */
+  sendReviewGateResponse: (gateId: string, selection: string) => boolean;
+  /** #4672, #14596 — the Owner's decision on a durable approval request, sent over HTTP with the Owner's own browser session. The
+   *  card changes only from the server's answer, which is applied before this resolves. Never throws. */
+  sendApprovalDecide: (req: ApprovalDecideInput) => Promise<ApprovalDecideResult["kind"]>;
   /** feat-bash-autonomous-default-on: client→server ack for the first-run
    *  autonomous-mode disclosure soft-gate. Selection is "Got it" /
    *  "Keep autonomous on" / "Ask me each time". Releases the held command. */
-  sendAutonomousDisclosureResponse: (gateId: string, selection: string) => void;
+  sendAutonomousDisclosureResponse: (gateId: string, selection: string) => boolean;
   /** Stage 4 (#2886): client→server send for `interactive_prompt_response`.
    *  Used by `<InteractivePromptCard>` to post the user's choice. */
-  sendInteractivePromptResponse: (msg: Extract<WSMessage, { type: "interactive_prompt_response" }>) => void;
+  sendInteractivePromptResponse: (msg: Extract<WSMessage, { type: "interactive_prompt_response" }>) => boolean;
   /** Stage 4 (#2886): optimistically mark a prompt card as resolved
    *  (locally; the runner's reaper handles staleness). */
   resolveInteractivePrompt: (
@@ -120,6 +241,17 @@ interface UseWebSocketReturn {
   disconnectReason: string | undefined;
   lastError: WebSocketError | null;
   reconnect: () => void;
+  /** #11525 — DERIVED from `lastError.code` being `key_invalid` or
+   *  `byok_key_missing`; the composer is disabled and sends are refused until
+   *  `reconnect()` (or a remount) clears `lastError`. */
+  credentialBlocked: boolean;
+  /** #11525 — the conversation id to re-bind with `resume_session` after a
+   *  credential Reconnect (captured before teardown, only when the thread had at
+   *  least one user message). `null` means start a fresh session. */
+  rebindConversationId: string | null;
+  /** #11525 — true when the server refused the rebind resume; the surface
+   *  re-runs its start effect, which then calls `startSession` once. */
+  rebindRefused: boolean;
   routeSource: "auto" | "mention" | null;
   activeLeaderIds: DomainLeaderId[];
   usageData: UsageData | null;
@@ -164,6 +296,9 @@ interface UseWebSocketReturn {
   liveNarration: string | null;
   /** #9515 — ms epoch the current narration began; elapsed renders live. */
   liveNarrationStartedAt?: number | null;
+  /** #13891 (CTO V7) — the workspace storage card for the mounted conversation, or `null`. A slot recorded for another
+   *  conversation id is never exposed (one card slot per conversation). */
+  storageNotice: WorkspaceStorageNoticeSlot | null;
   /** User-initiated Stop. Sends `{ type: "abort_turn", conversationId }` and
    *  optimistically transitions `streamState` to `"stopping"`. No-op when
    *  `streamState !== "streaming"` (idempotent under double-click) or when
@@ -288,6 +423,13 @@ export interface ChatState {
    *  when a narration is superseded it folds into the tip bubble's
    *  `activity[]` carrying this as `startedAt`. */
   liveNarrationStartedAt?: number | null;
+  /**
+   * #13891 (keyward B-3, CTO V7) — the ONE workspace storage card slot. Not a message: replaced (never appended) by
+   * each `workspace_storage_notice` frame, removed by `null`, never persisted. Independent of `streamState` and
+   * `activeStreams` (the progress contract: the card never clears or hides the working indicator). Optional so
+   * pre-existing state fixtures stay valid; absent = no card.
+   */
+  storageNotice?: WorkspaceStorageNoticeSlot | null;
 }
 
 export type StreamEventMsg = Parameters<typeof applyStreamEvent>[2];
@@ -325,6 +467,17 @@ export type ChatAction =
    *  on every reconnect at connect() and from abort handlers — coupling the
    *  reset to it would defeat the sticky guard). Resets to `{ phase: "live" }`. */
   | { type: "reset_connection" }
+  /** #11525 — flag the last user message `unanswered` when a credential error
+   *  blocks the turn. No-op unless the last message is a user message. Session
+   *  only: never persisted, dropped by a history hydrate. */
+  | { type: "mark_last_user_unanswered" }
+  /** #13891 (CTO V7) — a `workspace_storage_notice` state frame already filtered to the mounted conversation by the
+   *  ws arm. Never routed through `stream_event`, so it cannot touch `streamState` or dispatch `clear_streams`. */
+  | {
+      type: "workspace_storage_notice";
+      conversationId: string;
+      variant: WorkspaceStorageNoticeVariant | null;
+    }
   | {
       type: "resolve_interactive_prompt";
       promptId: string;
@@ -563,6 +716,14 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return state.connection.phase === "live" && state.connection.resumedAt === undefined
         ? state
         : { ...state, connection: { phase: "live" } };
+    case "mark_last_user_unanswered": {
+      const last = state.messages[state.messages.length - 1];
+      if (!last || last.role !== "user" || last.unanswered) return state;
+      return {
+        ...state,
+        messages: [...state.messages.slice(0, -1), { ...last, unanswered: true }],
+      };
+    }
     case "ack_timer_action":
       return state.pendingTimerAction === undefined ? state : { ...state, pendingTimerAction: undefined };
     case "add_message":
@@ -570,7 +731,19 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "filter_prepend": {
       const existingIds = new Set(state.messages.map(m => m.id));
       const unique = action.messages.filter(m => !existingIds.has(m.id));
-      return { ...state, messages: [...unique, ...state.messages] };
+      // #13891 — a storage card that arrived before the history backfill (anchored "first") moves to after the last
+      // history message, before new activity (brief frame 3).
+      const lastHistory = unique[unique.length - 1];
+      const storageNotice =
+        state.storageNotice && state.storageNotice.anchorId === null && lastHistory
+          ? { ...state.storageNotice, anchorId: lastHistory.id }
+          : state.storageNotice;
+      return { ...state, messages: [...unique, ...state.messages], storageNotice };
+    }
+    case "workspace_storage_notice": {
+      const current = state.storageNotice ?? null;
+      const next = applyWorkspaceStorageNotice(current, state.messages, action.conversationId, action.variant);
+      return next === current ? state : { ...state, storageNotice: next };
     }
     case "gate_error":
       return {
@@ -659,9 +832,17 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     [chatState.activeStreams],
   );
 
+  // Mirror of `chatState.messages` for handlers that must read the thread
+  // without re-binding `connect` (the `error` branch).
+  const messagesRef = useRef<ChatMessage[]>([]);
+  messagesRef.current = chatState.messages;
+
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
   const [disconnectReason, setDisconnectReason] = useState<string>();
   const [lastError, setLastError] = useState<WebSocketError | null>(null);
+  // #11525 — DERIVED, never stored: blocked iff the single `lastError` slot holds
+  // a credential code. Cleared by `reconnect()` / mount (both null `lastError`).
+  const credentialBlocked = isCredentialErrorCode(lastError?.code);
   const [routeSource, setRouteSource] = useState<"auto" | "mention" | null>(null);
   const [sessionConfirmed, setSessionConfirmed] = useState(false);
   const [realConversationId, setRealConversationId] = useState<string | null>(null);
@@ -708,6 +889,30 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
   // gate survives future refactors that decouple the two writes (#4816
   // corollary).
   const sessionKindRef = useRef<"fresh" | "resumed" | null>(null);
+  // #11525 — synchronous mirror of the DERIVED `credentialBlocked` so
+  // `sendMessage` reads the current value with no render lag. Assigned where
+  // `lastError` is set/cleared (the error branch, `reconnect()`, mount) - never
+  // in an effect, so the ref and the state cannot disagree. After the blocking
+  // error's `teardown()` the `mountedRef` gate in `onmessage` drops any late
+  // frame, so no later frame can overwrite `lastError` and desync the two.
+  const credentialBlockedRef = useRef(false);
+  // #11525 — conversation id captured before teardown for the Reconnect rebind.
+  const [rebindConversationId, setRebindConversationId] = useState<string | null>(null);
+  const rebindConversationIdRef = useRef<string | null>(null);
+  // True between SENDING the rebind `resume_session` and its first reply
+  // (`session_started` / `session_resumed`) or a refusal. ONLY the genuine
+  // refusal (`CONVERSATION_NOT_FOUND_MESSAGE`) counts while armed; any other
+  // `error` (checkpoint notice, transient auth probe, rate limit...) falls
+  // through to the normal handlers and leaves it armed. Cleared by
+  // reconnect(), teardown() and the socket onclose (the pending reply died).
+  const rebindArmedRef = useRef(false);
+  const [rebindRefused, setRebindRefused] = useState(false);
+  /** Drop the captured rebind id and disarm (refused / completed / mount). */
+  const clearRebind = useCallback(() => {
+    rebindArmedRef.current = false;
+    rebindConversationIdRef.current = null;
+    setRebindConversationId(null);
+  }, []);
   const wsRef = useRef<WebSocket | null>(null);
   const backoffRef = useRef(INITIAL_BACKOFF);
   // feat-stream-since-disconnect (#5273) — highest server-stamped `seq` this
@@ -829,6 +1034,11 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
    *  Mirrors the key_invalid teardown pattern. */
   const teardown = useCallback(() => {
     mountedRef.current = false;
+    // The pending rebind reply (if any) died with the socket. The captured id is
+    // KEPT: the key_invalid branch captures it before calling teardown().
+    // Defensive: the key_invalid branch also disarms, and onclose is gated off
+    // after teardown; this keeps teardown self-contained for any other caller.
+    rebindArmedRef.current = false;
     clearTimeout(reconnectTimerRef.current);
     dispatch({ type: "clear_streams" });
     clearAllTimeouts();
@@ -856,11 +1066,13 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     return { url: `${proto}://${window.location.host}/ws`, token };
   }, []);
 
-  const send = useCallback((msg: WSMessage) => {
+  const send = useCallback((msg: WSMessage): boolean => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(msg));
+      return true;
     }
+    return false;
   }, []);
 
   const connect = useCallback(async () => {
@@ -871,7 +1083,6 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     dispatch({ type: "clear_streams" });
     clearAllTimeouts();
     setSessionConfirmed(false);
-    setUsageData(null);
 
     // Clean up any existing connection
     if (wsRef.current) {
@@ -955,11 +1166,10 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
         // breadcrumbing — Zod 4 includes the offending payload value in
         // each issue's `input` field, which would exfiltrate frame data
         // through Sentry on a malformed-frame storm (CWE-201). Keep only
-        // the issue path + message + code.
+        // the code: the message can quote a key of the frame, and the path
+        // is empty because the schema is a union.
         const sanitizedIssues = parseResult.error.issues.map((issue) => ({
-          path: issue.path,
           code: issue.code,
-          message: issue.message,
         }));
         reportSilentFallback(null, {
           feature: "command-center",
@@ -1141,6 +1351,25 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
           break;
         }
 
+        case "workspace_storage_notice": {
+          // #13891 (CTO V7) — own arm, NOT the `stream_event` fall-through: the frame never resets a stream, never
+          // dispatches `clear_streams` and never promotes the State-4 reattach notice. Live-only (no seq). sendToClient
+          // is user-scoped, so drop a frame bound to another conversation's surface (the approval_request guard; the
+          // context_reset arm has no such filter and must not be copied).
+          if (msg.conversationId !== realConversationIdRef.current) break;
+          dispatch({ type: "workspace_storage_notice", conversationId: msg.conversationId, variant: msg.variant });
+          break;
+        }
+
+        case "approval_request":
+        case "approval_status": {
+          // #4672 — durable approval card and status. Live-only (not buffered, no seq): reattach re-sends live cards
+          // from the server. sendToClient is user-scoped, so drop a frame bound to another conversation's surface.
+          if (msg.conversationId !== realConversationIdRef.current) break;
+          dispatch({ type: "stream_event", msg });
+          break;
+        }
+
         case "autonomous_posture": {
           // Server truth for the persistent chip — never a message-presence guess.
           setAutonomousPosture(msg.autonomous);
@@ -1177,14 +1406,86 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
           dispatch({ type: "clear_streams" });
           clearAllTimeouts();
 
-          // Key invalidation: set structured error instead of redirect
-          if (msg.errorCode === "key_invalid") {
-            setLastError({
-              code: "key_invalid",
-              message: "Your API key is invalid or expired.",
-              action: { label: "Update key", href: "/dashboard/settings" },
-            });
+          // Key invalidation: set structured error instead of redirect.
+          // #11525: `byok_key_missing` shares this branch (same blocked state).
+          if (isCredentialErrorCode(msg.errorCode)) {
+            // Bookkeeping BEFORE the socket is torn down: teardown clears the
+            // conversation id, and the blocked ref must be set synchronously.
+            const hasUserMessage = messagesRef.current.some((m) => m.role === "user");
+            const rebindId = hasUserMessage
+              ? (realConversationIdRef.current ?? rebindConversationIdRef.current)
+              : null;
+            rebindArmedRef.current = false; // defensive: teardown() below also disarms
+            rebindConversationIdRef.current = rebindId;
+            setRebindConversationId(rebindId);
+            credentialBlockedRef.current = true;
+            dispatch({ type: "mark_last_user_unanswered" });
+            // #11086: server-authored copy only when the frame names a known
+            // credential scheme; otherwise the legacy text, byte-identical.
+            const scheme = msg.credentialScheme;
+            const action = { label: "Update key", href: "/dashboard/settings" };
+            setLastError(
+              msg.errorCode === "byok_key_missing"
+                ? {
+                    code: "byok_key_missing",
+                    message: "Add an API key in Settings to continue.",
+                    action: { label: "Add API key", href: "/dashboard/settings" },
+                  }
+                : scheme
+                  ? { code: "key_invalid", message: msg.message, credentialScheme: scheme, action }
+                  : { code: "key_invalid", message: "Your API key is invalid or expired.", action },
+            );
             teardown();
+            return;
+          }
+
+          // #11599 — the conversation's authentication mode could not be resolved. NOT a credential block: the key is fine, so
+          // no teardown and the composer stays enabled. The turn did not complete (mark the message, as the credential branch
+          // does); the card clears on the next send. The deterministic code's exit is a new conversation (the mode is fixed per
+          // conversation); the transient one says to send again, so it carries no action. Placed after the credential branch
+          // so the teardown source gate is unaffected.
+          if (isAuthModeErrorCode(msg.errorCode)) {
+            dispatch({ type: "mark_last_user_unanswered" });
+            setLastError({
+              code: msg.errorCode,
+              message: msg.message,
+              ...(msg.errorCode === "auth_mode_unresolved"
+                ? { action: { label: "Start a new conversation", href: "/dashboard/chat/new" } }
+                : {}),
+            });
+            return;
+          }
+
+          if (isOpencodeRefusalErrorCode(msg.errorCode)) {
+            if (PRE_DISPATCH_OPENCODE_REFUSALS.has(msg.errorCode)) {
+              dispatch({ type: "mark_last_user_unanswered" });
+            }
+            setLastError({
+              code: msg.errorCode,
+              message: msg.message,
+              action: {
+                label: "View status",
+                href: "/dashboard/settings/services",
+              },
+            });
+            return;
+          }
+
+          // #11525 — the rebind `resume_session` was REFUSED: ONLY the genuine
+          // "Conversation not found" counts. Drop the id, show no extra bubble,
+          // mirror once, and let the surface fall back ONCE to `startSession`
+          // (the armed ref is cleared, so a second error is an ordinary error
+          // bubble - never a loop). Any other error while armed (checkpoint
+          // notice, transient auth probe, rate limit) is NOT a refusal: it falls
+          // through to the normal handlers and the rebind stays armed.
+          if (rebindArmedRef.current && msg.message === CONVERSATION_NOT_FOUND_MESSAGE) {
+            warnSilentFallback(null, {
+              feature: "credential-rebind",
+              op: "resume-refused",
+              extra: { errorCode: msg.errorCode ?? null, message: msg.message },
+            });
+            clearRebind();
+            setRebindRefused(true);
             return;
           }
 
@@ -1367,6 +1668,12 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
 
         case "session_started": {
           if (msg.conversationId) {
+            if (
+              realConversationIdRef.current &&
+              msg.conversationId !== realConversationIdRef.current
+            ) {
+              setUsageData(null);
+            }
             setRealConversationId(msg.conversationId);
             // #3448 PR2 (review fix): mirror to ref synchronously so a
             // first-turn Stop click that races the realConversationId
@@ -1395,10 +1702,22 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
           // reconnect gate (a fresh deferred conv must NOT request resume_stream).
           sessionKindRef.current = "fresh";
           setSessionConfirmed(true);
+          // #11525 — the server answers EVERY `resume_session` (UUID surface
+          // included) with `session_started`: that completes a rebind. The
+          // clear is unconditional (a no-op when nothing was captured or
+          // armed), not gated on the armed flag. Retained local messages stay
+          // the transcript (sessionKind "fresh" => no history refetch).
+          clearRebind();
           break;
         }
 
         case "session_resumed": {
+          if (
+            realConversationIdRef.current &&
+            msg.conversationId !== realConversationIdRef.current
+          ) {
+            setUsageData(null);
+          }
           setRealConversationId(msg.conversationId);
           // feat-stream-since-disconnect (#5273) — full transcript resume
           // rehydrates from persisted history; reset the replay cursor.
@@ -1423,23 +1742,16 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
           // ONLY kind that may request resume_stream replay on reconnect.
           sessionKindRef.current = "resumed";
           setSessionConfirmed(true);
+          // #11525 — defensive only: the server replies to `resume_session`
+          // with `session_started` (never `session_resumed`), so this arm is
+          // not expected to complete a rebind; clearing here is harmless and
+          // keeps the armed state from outliving any session-establishing reply.
+          clearRebind();
           break;
         }
 
         case "usage_update": {
-          setUsageData((prev) => ({
-            totalCostUsd: (prev?.totalCostUsd ?? 0) + msg.totalCostUsd,
-            inputTokens: (prev?.inputTokens ?? 0) + msg.inputTokens,
-            outputTokens: (prev?.outputTokens ?? 0) + msg.outputTokens,
-            // `?? 0` coerces frames from old-shape servers (cache fields
-            // absent) during a rolling deploy. Tighten to required when
-            // the Zod schema flips back to non-optional.
-            cacheReadInputTokens:
-              (prev?.cacheReadInputTokens ?? 0) + (msg.cacheReadInputTokens ?? 0),
-            cacheCreationInputTokens:
-              (prev?.cacheCreationInputTokens ?? 0) +
-              (msg.cacheCreationInputTokens ?? 0),
-          }));
+          setUsageData((prev) => reduceUsageUpdate(prev, msg));
           break;
         }
 
@@ -1447,6 +1759,7 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
         // server-side acks. Listed explicitly so a new server→client variant
         // added to `WSMessage` falls through to the `: never` rail and
         // fails `tsc --noEmit` per `cq-union-widening-grep-three-patterns`.
+        // `approval_decide` (#4672) is client→server only (the Owner's decision).
         case "auth":
         case "chat":
         case "start_session":
@@ -1454,6 +1767,7 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
         case "close_conversation":
         case "review_gate_response":
         case "autonomous_disclosure_response":
+        case "approval_decide":
         case "abort_turn":
         case "interactive_prompt_response":
         case "fanout_truncated":
@@ -1562,6 +1876,8 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
 
     ws.onclose = (event: CloseEvent) => {
       if (!mountedRef.current) return;
+      // The pending rebind reply died with the socket (the id stays captured).
+      rebindArmedRef.current = false;
 
       // 4010 CONCURRENCY_CAP — dispatch modal with cached preamble payload, then
       // fall through to the standard non-transient teardown (no reconnect).
@@ -1660,7 +1976,7 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     ws.onerror = () => {
       // onclose will fire after onerror — reconnect logic lives there
     };
-  }, [getWsUrlAndToken, teardown, clearAllTimeouts]);
+  }, [getWsUrlAndToken, teardown, clearAllTimeouts, clearRebind]);
 
   /** Fetch and map conversation history from the messages API. Shared by
    *  the mount-time effect (non-"new" IDs) and the resume effect ("new" → UUID). */
@@ -1679,15 +1995,19 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     if (!/^[0-9a-zA-Z-]+$/.test(targetId)) return null;
 
     const supabase = createClient();
-    const { data: { session } } = await supabase.auth.getSession();
+    const { data: { session }, error: sessionError } = await supabase.auth.getSession();
     if (!session?.access_token) {
-      // Distinct op disambiguates from `history-fetch-failed` (4xx/5xx) and
-      // `history-fetch-error` (network throw). See #3267 learning.
-      reportSilentFallback(null, {
-        feature: "kb-chat",
-        op: "history-fetch-no-session",
-        extra: { conversationId: targetId },
-      });
+      // An ended session is expected and not reported (C10 of #14616). One that a
+      // fault kept from being renewed is. Distinct op disambiguates from
+      // `history-fetch-failed` (4xx/5xx) and `history-fetch-error` (network
+      // throw). See #3267 learning.
+      if (isSessionFault(sessionError)) {
+        reportSilentFallback(sessionError, {
+          feature: "kb-chat",
+          op: "history-fetch-no-session",
+          extra: { conversationId: targetId },
+        });
+      }
       return null;
     }
 
@@ -1703,12 +2023,13 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
         signal,
       },
     );
+    if (isRevocationBounce(res)) return null; // no session for the server either; it reports its own faults
     if (!res.ok) {
       // A 404 on the deferred-creation path is an expected, recoverable
       // state (FR1 eliminates it at the source for fresh KB-chat opens; a
       // residual 404 is a stale deep-link or multi-tab race). Mirror it at
       // WARNING level so it stays observable without paging. Genuine
-      // failures (401 invalid-token, 500 messages-load) keep ERROR level
+      // failures (500 messages-load) keep ERROR level
       // and continue to page. Op string + HTTP handling unchanged (FR4).
       const mirror = res.status === 404 ? warnSilentFallback : reportSilentFallback;
       mirror(null, {
@@ -1907,7 +2228,7 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
       // default `prev ?? costData` seed so a racing live `usage_update` wins.
       const reconciledCost = result.costData;
       if (opts?.reconcileCost && reconciledCost) {
-        setUsageData(() => reconciledCost);
+        setUsageData((prev) => reconcileUsageWithHistory(prev, reconciledCost));
       } else {
         seedCostData(result.costData);
       }
@@ -1966,8 +2287,12 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
   useEffect(() => {
     mountedRef.current = true;
     setLastError(null);
+    credentialBlockedRef.current = false;
+    clearRebind();
+    setRebindRefused(false);
     setDisconnectReason(undefined);
     setSessionConfirmed(false);
+    setUsageData(null);
     connect();
 
     return () => {
@@ -1979,7 +2304,7 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
         wsRef.current.close();
       }
     };
-  }, [connect, conversationId, clearAllTimeouts]);
+  }, [connect, conversationId, clearAllTimeouts, clearRebind]);
 
   const startSession = useCallback(
     (optsOrLeaderId?: StartSessionOptions | DomainLeaderId, contextArg?: ConversationContext) => {
@@ -2002,13 +2327,60 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
   const resumeSession = useCallback(
     (targetConversationId: string) => {
       setSessionConfirmed(false);
-      send({ type: "resume_session", conversationId: targetConversationId });
+      const sent = send({ type: "resume_session", conversationId: targetConversationId });
+      // #11525 — arm the one-shot rebind fallback only for the captured id AND
+      // only when the frame actually left the client (no reply will ever come
+      // for a dropped send, so arming would swallow the next unrelated error).
+      if (
+        sent &&
+        rebindConversationIdRef.current !== null &&
+        targetConversationId === rebindConversationIdRef.current
+      ) {
+        rebindArmedRef.current = true;
+      }
     },
     [send],
   );
 
+  /** Mirror a send dropped because the socket is not open (the credential-blocked
+   *  refusal is expected and never mirrored). `frame` names a gate-style frame. */
+  const mirrorRefusedSend = useCallback((frame?: string) => {
+    const ws = wsRef.current;
+    reportSilentFallback(null, {
+      feature: "send-message",
+      op: "refused-socket-not-open",
+      extra: frame
+        ? { frame, readyState: ws?.readyState ?? null }
+        : { readyState: ws?.readyState ?? null },
+    });
+  }, []);
+
   const sendMessage = useCallback(
-    (content: string, attachments?: AttachmentRef[]) => {
+    (content: string, attachments?: AttachmentRef[]): boolean => {
+      // #11525 — refuse BEFORE `reset_connection` and the optimistic bubble: a
+      // refused send must not silently reset the sticky unrecoverable state nor
+      // show a message that never left the client.
+      if (credentialBlockedRef.current) return false;
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        mirrorRefusedSend();
+        return false;
+      }
+      // #11599 — a new turn supersedes the authentication-mode card of the previous one. Scoped to those two codes: every
+      // other error keeps its existing lifecycle. After the refusals above, so a send that never leaves keeps the card.
+      setLastError((prev) =>
+        prev &&
+        (isAuthModeErrorCode(prev.code) || isOpencodeRefusalErrorCode(prev.code))
+          ? null
+          : prev,
+      );
+      // Order is deliberate: the not-OPEN refusal above returns BEFORE
+      // `reset_connection`. `unrecoverable` is entered from a non-transient close
+      // (socket CLOSED, no reconnect) or `stream_replay{incomplete}` (socket
+      // OPEN). For the CLOSED case a bare reset would hide the State-3 banner
+      // while nothing can be sent; its sanctioned escape is
+      // `resumeAfterUnrecoverable` (reset + reconnect). The OPEN case reaches the
+      // reset below.
       // #5282 — an explicit new user turn is the ONLY escape from a sticky
       // `unrecoverable` connection state (AC11). This single `sendMessage` is the
       // unified send path for BOTH the legacy fan-out and cc-soleur-go (AC9), so
@@ -2026,35 +2398,79 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
           attachments,
         },
       });
-      send({ type: "chat", content, attachments });
+      return send({ type: "chat", content, attachments });
     },
-    [send],
+    [send, mirrorRefusedSend],
+  );
+
+  /** Send a gate-style response frame. Returns whether it left the client.
+   *  A drop (torn-down socket after `key_invalid`, closed socket) must NOT be
+   *  reported as "resolved": the caller dispatches its optimistic resolve only
+   *  on `true`, so the card stays actionable. An expected credential-blocked
+   *  refusal is not a silent fallback; any other drop is mirrored to Sentry. */
+  const sendGateFrame = useCallback(
+    (frame: WSMessage, op: string): boolean => {
+      if (send(frame)) return true;
+      if (!credentialBlockedRef.current) mirrorRefusedSend(op);
+      return false;
+    },
+    [send, mirrorRefusedSend],
   );
 
   const sendReviewGateResponse = useCallback(
-    (gateId: string, selection: string) => {
-      send({ type: "review_gate_response", gateId, selection });
+    (gateId: string, selection: string): boolean => {
+      if (!sendGateFrame({ type: "review_gate_response", gateId, selection }, "review_gate_response")) {
+        return false;
+      }
       // Optimistically mark as resolved
       dispatch({ type: "resolve_gate", gateId, selection });
+      return true;
     },
-    [send],
+    [sendGateFrame],
   );
 
+  const sendApprovalDecide = useCallback(async ({ conversationId: cardConversationId, ...req }: ApprovalDecideInput) => {
+    const answer = await sendApprovalDecision({ ...req, uiSurface: "chat" });
+    if (answer.kind === "failed" || answer.kind === "signed_out") return answer.kind;
+    // `stale` and `broker_off` recorded nothing: the request is still pending. A card that is not on screen is not touched
+    // (the reducer finds it by approval id). With no open socket nobody can say whether the agent still waits or has already gone on.
+    dispatch({
+      type: "stream_event",
+      msg: {
+        type: "approval_status",
+        approvalId: req.approvalId,
+        conversationId: cardConversationId,
+        ...(answer.kind === "settled" ? { status: answer.status, outcome: answer.outcome } : { status: "pending", outcome: answer.kind }),
+        ...(answer.kind === "settled" && answer.status === "expired" && answer.decidedAt !== null ? { expiredAfterApproval: true } : {}),
+        ...(wsRef.current?.readyState === WebSocket.OPEN ? {} : { agentWaiting: false, agentWaitUnknown: true }),
+      },
+    });
+    return answer.kind;
+  }, []);
+
   const sendAutonomousDisclosureResponse = useCallback(
-    (gateId: string, selection: string) => {
-      send({ type: "autonomous_disclosure_response", gateId, selection });
+    (gateId: string, selection: string): boolean => {
+      if (
+        !sendGateFrame(
+          { type: "autonomous_disclosure_response", gateId, selection },
+          "autonomous_disclosure_response",
+        )
+      ) {
+        return false;
+      }
       // Optimistically mark resolved so the banner dismisses immediately; the
       // server releases the held command + writes the ack on receipt.
       dispatch({ type: "resolve_autonomous_disclosure", gateId, selection });
+      return true;
     },
-    [send],
+    [sendGateFrame],
   );
 
+  /** Returns whether the frame was sent; the surface resolves its card only on `true`. */
   const sendInteractivePromptResponse = useCallback(
-    (msg: Extract<WSMessage, { type: "interactive_prompt_response" }>) => {
-      send(msg);
-    },
-    [send],
+    (msg: Extract<WSMessage, { type: "interactive_prompt_response" }>): boolean =>
+      sendGateFrame(msg, "interactive_prompt_response"),
+    [sendGateFrame],
   );
 
   const resolveInteractivePrompt = useCallback(
@@ -2117,6 +2533,9 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
 
   const reconnect = useCallback(() => {
     setLastError(null);
+    credentialBlockedRef.current = false;
+    rebindArmedRef.current = false;
+    setRebindRefused(false);
     setDisconnectReason(undefined);
     mountedRef.current = true;
     backoffRef.current = INITIAL_BACKOFF;
@@ -2140,6 +2559,7 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     resumeSession,
     sendMessage,
     sendReviewGateResponse,
+    sendApprovalDecide,
     sendAutonomousDisclosureResponse,
     sendInteractivePromptResponse,
     resolveInteractivePrompt,
@@ -2148,6 +2568,9 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     disconnectReason,
     lastError,
     reconnect,
+    credentialBlocked,
+    rebindConversationId,
+    rebindRefused,
     routeSource,
     activeLeaderIds,
     usageData,
@@ -2161,6 +2584,10 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     streamState: chatState.streamState,
     liveNarration: chatState.liveNarration,
     liveNarrationStartedAt: chatState.liveNarrationStartedAt,
+    storageNotice:
+      chatState.storageNotice && chatState.storageNotice.conversationId === realConversationId
+        ? chatState.storageNotice
+        : null,
     abort,
     connection: chatState.connection,
     resumeAfterUnrecoverable,

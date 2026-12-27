@@ -161,6 +161,8 @@ for _job_block in "test-scripts|$BLOCK" "test-scripts-heavy|$HEAVY_BLOCK"; do
   fi
   _out="$(check_runtime "gitleaks" 'gitleaks' "$_blk" "$_job" "$REAL_USERS_DIR" 0)" && _rc=0 || _rc=$?
   tally "$_rc" "$_out"
+  _out="$(check_runtime "cryptsetup" 'cryptsetup-bin' "$_blk" "$_job" "$REAL_USERS_DIR" 1)" && _rc=0 || _rc=$?
+  tally "$_rc" "$_out"
 done
 
 # The real light users list must be non-empty and include the renderer suite: an empty or
@@ -176,7 +178,7 @@ fi
 
 # Mutation-proof the central assertion: with the setup step removed from the block,
 # the bun check MUST fail. A guard nobody has seen red is not a guard.
-MUTATED="$(printf '%s\n' "$BLOCK" | grep -v 'oven-sh/setup-bun')"
+MUTATED="$(printf '%s\n' "$BLOCK" | grep -v 'oven-sh/setup-bun')" || true
 if printf '%s\n' "$MUTATED" | grep -cE >/dev/null 'oven-sh/setup-bun'; then
   echo "  FAIL: self-check — could not remove the setup-bun line to prove non-vacuity"
   FAIL=$((FAIL + 1))
@@ -198,11 +200,11 @@ assert_fixture_dir "$FIX_DIR"
 mkdir -p "$FIX_DIR/users" "$FIX_DIR/empty" "$FIX_DIR/commentonly"
 printf '#!/usr/bin/env bash\nlikec4 --version\n' >"$FIX_DIR/users/uses-likec4.test.sh"
 printf '#!/usr/bin/env bash\n# likec4 --version is only discussed here\nx=1 # likec4 render\n' >"$FIX_DIR/commentonly/discusses-likec4.test.sh"
-GOOD_BLOCK=$'  test-scripts:\n    steps:\n      - name: Install likec4 CLI (pinned)\n        run: npm install -g likec4@1.50.0 --before=2026-09-28 --ignore-scripts\n      - run: bash scripts/test-all.sh\n'
+GOOD_BLOCK=$'  test-scripts:\n    steps:\n      - name: Install likec4 CLI (pinned)\n        run: npm install -g likec4@1.60.0 --before=2026-10-16 --ignore-scripts\n      - run: bash scripts/test-all.sh\n'
 REMOVED_BLOCK=$'  test-scripts:\n    steps:\n      - run: bash scripts/test-all.sh\n'
-COMMENT_BLOCK=$'  test-scripts:\n    steps:\n      # Install likec4 CLI: npm install -g likec4@1.50.0 --before=2026-09-28 (keep decision)\n      - run: bash scripts/test-all.sh\n'
-TRAILING_BLOCK=$'  test-scripts:\n    steps:\n      - run: bash scripts/test-all.sh  # npm install -g likec4@1.50.0 --before=2026-09-28 --ignore-scripts\n'
-RENAMED_BLOCK=$'  test-scripts:\n    steps:\n      - name: Warm the renderer cache\n        run: npm install -g likec4@1.50.0 --before=2026-09-28\n'
+COMMENT_BLOCK=$'  test-scripts:\n    steps:\n      # Install likec4 CLI: npm install -g likec4@1.60.0 --before=2026-10-16 (keep decision)\n      - run: bash scripts/test-all.sh\n'
+TRAILING_BLOCK=$'  test-scripts:\n    steps:\n      - run: bash scripts/test-all.sh  # npm install -g likec4@1.60.0 --before=2026-10-16 --ignore-scripts\n'
+RENAMED_BLOCK=$'  test-scripts:\n    steps:\n      - name: Warm the renderer cache\n        run: npm install -g likec4@1.60.0 --before=2026-10-16\n'
 
 row() {  # <want> <label> <block> <users_dir> <required>
   local want="$1" label="$2" block="$3" users_dir="$4" required="$5" rc=0
@@ -284,6 +286,6 @@ for prod in "$REPO_ROOT"/plugins/soleur/scripts/*.ts; do
 done
 
 # Anti-vacuity floor: neutering tally()/row() leaves PASS and FAIL at 0 and would otherwise exit 0. The fixed
-# assertions number 20 (derived from a green run); the producer loop above adds one per executable producer,
+# assertions number 22 (derived from a green run); the producer loop above adds one per executable producer,
 # so the floor tracks it instead of tripping on a legitimate removal. A FLOOR, never equality.
-print_results $((20 + PRODUCERS))
+print_results $((22 + PRODUCERS))

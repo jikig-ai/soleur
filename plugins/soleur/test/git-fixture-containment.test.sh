@@ -201,6 +201,9 @@ build_victim() {
   git -C "$VICTIM" config user.email victim@fixture.test || die "victim config failed"
   git -C "$VICTIM" config user.name victim || die "victim config failed"
   git -C "$VICTIM" config commit.gpgsign false || die "victim config failed"
+  # A commit starts detached maintenance, whose lock file in .git/objects would change the fingerprint.
+  git -C "$VICTIM" config maintenance.auto false || die "victim config failed"
+  git -C "$VICTIM" config gc.auto 0 || die "victim config failed"
   printf 'seed\n' > "$VICTIM/seed.txt"
   git -C "$VICTIM" add -A || die "victim add failed"
   git -C "$VICTIM" commit -q -m "victim seed" || die "victim commit failed"

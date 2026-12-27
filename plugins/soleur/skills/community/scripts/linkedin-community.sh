@@ -523,8 +523,11 @@ cmd_post_content() {
   # below do not count toward it).
   text=$(printf '%s\n' "$text" | sanitize_commentary)
 
-  if (( ${#text} > LINKEDIN_POST_MAX_LENGTH )); then
-    echo "Error: Post text is ${#text} characters, exceeds LinkedIn's ${LINKEDIN_POST_MAX_LENGTH}-character limit." >&2
+  # Count code points: `${#text}` counts bytes under LC_ALL=C.
+  local char_count
+  char_count=$(printf '%s' "$text" | LC_ALL=C tr -d '\200-\277' | wc -c)
+  if (( char_count > LINKEDIN_POST_MAX_LENGTH )); then
+    echo "Error: Post text is ${char_count} characters, exceeds LinkedIn's ${LINKEDIN_POST_MAX_LENGTH}-character limit." >&2
     exit 1
   fi
 

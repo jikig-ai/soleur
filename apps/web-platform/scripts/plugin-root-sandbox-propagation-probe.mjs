@@ -29,7 +29,7 @@
 // exactly as bubblewrap does — then records whether CLAUDE_PLUGIN_ROOT===sentinel
 // survives. It records ONLY the sentinel presence + argv (never real env values).
 //
-// MUST run inside the node:22-slim deploy base image with `socat` installed (the
+// MUST run inside the node:24-trixie-slim deploy base image with `socat` installed (the
 // SDK's sandbox availability check requires bwrap AND socat) — see the wrapper
 // `plugin-root-propagation-verify-in-image.sh`. Running on a dev machine/CI
 // runner is NOT authoritative per the ADR-079 capture-env==replay-env invariant.
@@ -160,7 +160,7 @@ try {
         prompt:
           "Run the Bash command `true` exactly once and then stop. Do not explain, do not run anything else.",
         options: {
-          model: "claude-haiku-4-5",
+          model: "claude-haiku-5-5",
           maxTurns: 2,
           permissionMode: "default",
           cwd: resolvedOwn,

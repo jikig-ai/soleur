@@ -3,12 +3,18 @@
 import { Button } from "@/components/ui/button";
 import { NavLink } from "@/components/ui/nav-link";
 
+const ACTION_CLASS =
+  "rounded-lg border border-soleur-border-default px-3 py-1.5 text-sm text-soleur-text-secondary transition-colors hover:border-soleur-border-default hover:text-soleur-text-primary";
+
 interface ErrorCardProps {
   title: string;
   message: string;
   onRetry?: () => void;
   retryLabel?: string;
   action?: { label: string; href: string };
+  /** Open the action in a new tab (plain external anchor) so the page that
+   *  rendered the card, its draft and its state survive the trip. */
+  newTab?: boolean;
   onDismiss?: () => void;
 }
 
@@ -18,10 +24,11 @@ export function ErrorCard({
   onRetry,
   retryLabel = "Try again",
   action,
+  newTab = false,
   onDismiss,
 }: ErrorCardProps) {
   return (
-    <div role="alert" className="relative rounded-xl border border-red-900/50 bg-red-950/20 p-5">
+    <div role="alert" className="relative rounded-xl border border-red-300 bg-red-50/80 p-5 dark:border-red-900/50 dark:bg-red-950/20">
       {onDismiss && (
         <Button
           variant="ghost"
@@ -46,7 +53,7 @@ export function ErrorCard({
           </svg>
         </Button>
       )}
-      <h3 className="mb-1 pr-8 text-sm font-semibold text-red-300">{title}</h3>
+      <h3 className="mb-1 pr-8 text-sm font-semibold text-red-800 dark:text-red-400">{title}</h3>
       <p className="pr-8 text-sm text-soleur-text-secondary">{message}</p>
       <div className="mt-3 flex gap-2">
         {onRetry && (
@@ -59,10 +66,20 @@ export function ErrorCard({
             {retryLabel}
           </Button>
         )}
-        {action && (
+        {action && newTab && (
+          <a
+            href={action.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={ACTION_CLASS}
+          >
+            {action.label}
+          </a>
+        )}
+        {action && !newTab && (
           <NavLink
             href={action.href}
-            className="rounded-lg border border-soleur-border-default px-3 py-1.5 text-sm text-soleur-text-secondary transition-colors hover:border-soleur-border-default hover:text-soleur-text-primary"
+            className={ACTION_CLASS}
           >
             {action.label}
           </NavLink>

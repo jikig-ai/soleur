@@ -340,14 +340,14 @@ describe("probeAgentSandboxHardening verifies BOTH artifacts", () => {
   const BASE = join(APP_ROOT, "infra/bwrap-userns-clone3-deny.bpf");
   const VARIANT = join(APP_ROOT, "infra/bwrap-userns-clone3-unixdeny.bpf");
   const shimDir = join(APP_ROOT, "infra/bwrap-shim");
+  const deps = { checkSettings: () => null, shimPath: join(shimDir, "bwrap") };
   it("ok only when the base and the unixdeny artifact are both sock_filter-shaped", () => {
-    const ok = probeAgentSandboxHardening({ PATH: shimDir, [SEL]: BASE, SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY: VARIANT });
+    const ok = probeAgentSandboxHardening({ [SEL]: BASE, SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY: VARIANT }, deps);
     expect(ok).toMatchObject({ shim: true, filter: true, unixdenyFilter: true, ok: true, unixdenyBytes: 160 });
-    const missing = probeAgentSandboxHardening({
-      PATH: shimDir,
-      [SEL]: BASE,
-      SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY: join(shimDir, "absent.bpf"),
-    });
+    const missing = probeAgentSandboxHardening(
+      { [SEL]: BASE, SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY: join(shimDir, "absent.bpf") },
+      deps,
+    );
     expect(missing).toMatchObject({ filter: true, unixdenyFilter: false, ok: false, unixdenyBytes: 0 });
   });
 });
@@ -389,14 +389,15 @@ describe("call-site census", () => {
       "scripts/plugin-root-sandbox-propagation-probe.mjs",
       "scripts/sandbox-canary.mjs",
       "server/agent-runner-query-options.ts",
+      "server/opencode-sandbox.ts",
     ]);
-    expect(f.length).toBe(3); // floor: an empty grep must not pass
+    expect(f.length).toBe(4); // floor: an empty grep must not pass
   });
   it("buildAgentQueryOptions is called from the two runners and the dev probe", () => {
     const lines = grep("\\bbuildAgentQueryOptions\\(", ["server", "scripts"]);
     const f = files(lines).filter((x) => !/\.test\./.test(x));
-    expect(f).toEqual(["scripts/dev-probe-destroy-ask.ts", "server/agent-runner.ts", "server/cc-dispatcher.ts"]);
-    expect(f.length).toBe(3);
+    expect(f).toEqual(["scripts/dev-probe-approval-gate.ts", "scripts/dev-probe-destroy-ask.ts", "server/agent-runner.ts", "server/cc-dispatcher.ts"]);
+    expect(f.length).toBe(4);
     // That both runners pass the RESOLVED flag is driven behaviourally (agent-runner-unix-deny-wire / cc-dispatcher-real-factory).
   });
   it("A6(a): the artifact filenames are named only by the known modules, across the whole app tree", () => {
@@ -423,6 +424,7 @@ describe("call-site census", () => {
 // one must be either routed through the builder or listed here with a justification.
 describe("SDK query() spawn-site census (A6a)", () => {
   const SPAWN_FILES = [
+    "scripts/dev-probe-approval-gate.ts",
     "scripts/dev-probe-destroy-ask.ts",
     "scripts/plugin-root-sandbox-propagation-probe.mjs",
     "scripts/sandbox-canary.mjs",
@@ -434,6 +436,7 @@ describe("SDK query() spawn-site census (A6a)", () => {
   // Spawn sites that build their OWN env, each with the reason that is acceptable.
   const OWN_ENV_JUSTIFIED: Record<string, string> = {
     "scripts/plugin-root-sandbox-propagation-probe.mjs": "dev probe: env from buildAgentEnv (base artifact), no tenant, no egress",
+    "server/pdf-chapter-router.ts": "the server env plus the model relay address; `tools: []`, so no command and no sandbox to select a filter for",
   };
 
   // Balanced-brace extraction of the object literal that follows `name(`; strings are skipped.
@@ -481,7 +484,7 @@ describe("SDK query() spawn-site census (A6a)", () => {
     expect(sites.length).toBeGreaterThanOrEqual(SPAWN_FILES.length);
   });
   it("the production runners build their options through buildAgentQueryOptions and pass no env of their own", () => {
-    for (const file of ["server/agent-runner.ts", "server/cc-dispatcher.ts", "scripts/dev-probe-destroy-ask.ts"]) {
+    for (const file of ["server/agent-runner.ts", "server/cc-dispatcher.ts", "scripts/dev-probe-destroy-ask.ts", "scripts/dev-probe-approval-gate.ts"]) {
       const mine = sites.filter((x) => x.file === file);
       expect(mine.length, file).toBeGreaterThanOrEqual(1);
       for (const x of mine) {

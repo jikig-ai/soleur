@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { Button } from "@/components/ui/button";
@@ -54,6 +54,10 @@ export interface ResponsiveModalProps {
   mobileFullScreen?: boolean;
   /** Extra classes appended to the panel. */
   panelClassName?: string;
+  /** Dialog ARIA role. Default "dialog". Use "alertdialog" for destructive confirmations. */
+  role?: "dialog" | "alertdialog";
+  /** Optional ref to focus on open, prioritized ahead of mobile sticky Close. */
+  initialFocusRef?: RefObject<HTMLElement | null>;
   "aria-label"?: string;
   "aria-labelledby"?: string;
   "aria-describedby"?: string;
@@ -67,6 +71,8 @@ export function ResponsiveModal({
   desktopMaxWidth = "max-w-md",
   mobileFullScreen = false,
   panelClassName = "",
+  role = "dialog",
+  initialFocusRef,
   children,
   "aria-label": ariaLabel,
   "aria-labelledby": ariaLabelledBy,
@@ -78,6 +84,8 @@ export function ResponsiveModal({
 
   const panelRef = useRef<HTMLDivElement | null>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
+  const initialFocusLatestRef = useRef(initialFocusRef);
+  initialFocusLatestRef.current = initialFocusRef;
 
   useEffect(() => {
     if (!open || !onClose) return;
@@ -102,9 +110,14 @@ export function ResponsiveModal({
         ? document.activeElement
         : null;
     const panel = panelRef.current;
-    if (panel && !panel.contains(document.activeElement)) {
-      const first = panel.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
-      (first ?? panel).focus();
+    if (panel) {
+      const requested = initialFocusLatestRef.current?.current;
+      if (requested && panel.contains(requested)) {
+        requested.focus();
+      } else if (!panel.contains(document.activeElement)) {
+        const first = panel.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+        (first ?? panel).focus();
+      }
     }
     return () => {
       restoreFocusRef.current?.focus?.();
@@ -173,7 +186,7 @@ export function ResponsiveModal({
     >
       <div
         ref={panelRef}
-        role="dialog"
+        role={role}
         aria-modal="true"
         aria-label={ariaLabel}
         aria-labelledby={ariaLabelledBy}

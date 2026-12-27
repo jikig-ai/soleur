@@ -1,0 +1,1583 @@
+{
+  "version": "2.21",
+  "children": [
+    {
+      "type": "frame",
+      "id": "RXXoE",
+      "x": 0,
+      "y": 0,
+      "name": "1 - Desktop - stale_workspace at session start",
+      "width": 800,
+      "fill": "$bg-base",
+      "layout": "vertical",
+      "gap": 16,
+      "padding": 40,
+      "children": [
+        {
+          "type": "frame",
+          "id": "iU3hF",
+          "name": "annotation",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 6,
+          "children": [
+            {
+              "type": "text",
+              "id": "CsOEC",
+              "name": "variant-label",
+              "fill": "$accent-gold",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "1 · STALE_WORKSPACE · SESSION START (DESKTOP)",
+              "fontFamily": "Inter",
+              "fontSize": 12,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "UkWsy",
+              "name": "rule",
+              "fill": "$text-muted",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Sent once when the session's workspace is ready. Inline in the message list between the user's message and the reply. Neutral border and surface (context_reset tokens), title medium weight, body secondary. role=status, aria-live=polite. No icon, no button, no close control. Only the strongest variant shows: stale_workspace > backup_failed > store_unavailable.",
+              "lineHeight": 1.5,
+              "fontFamily": "Inter",
+              "fontSize": 12,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "j9eD0f",
+          "name": "chat-surface",
+          "clip": true,
+          "width": "fill_container",
+          "fill": "$bg-base",
+          "stroke": "$border-default",
+          "strokeWidth": 1,
+          "strokeAlignment": "inner",
+          "layout": "vertical",
+          "children": [
+            {
+              "type": "frame",
+              "id": "cBAoV",
+              "name": "messages",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 16,
+              "padding": 20,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "zHhAV",
+                  "name": "user-row",
+                  "width": "fill_container",
+                  "justifyContent": "end",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "rIHde",
+                      "name": "user-bubble",
+                      "width": 360,
+                      "fill": "$bg-surface-2",
+                      "cornerRadius": 12,
+                      "layout": "vertical",
+                      "padding": [
+                        10,
+                        14
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "IoGa8",
+                          "name": "user-text",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Let's pick up the pricing page copy from yesterday.",
+                          "lineHeight": 1.5,
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "Mg8hg",
+                  "name": "storage-notice stale_workspace (role=status)",
+                  "width": "fill_container",
+                  "fill": "$surface-1-40",
+                  "cornerRadius": 12,
+                  "stroke": "$border-default",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "layout": "vertical",
+                  "gap": 4,
+                  "padding": [
+                    12,
+                    16
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "z1LZah",
+                      "name": "notice-title",
+                      "fill": "$text-primary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Latest version not loaded",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "500"
+                    },
+                    {
+                      "type": "text",
+                      "id": "grngD",
+                      "name": "notice-body",
+                      "fill": "$text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "We couldn't load the latest saved version of this project, so recent changes may be missing here. If so, wait for us before redoing them; we won't overwrite newer saved work. We've been alerted.",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "NTwKo",
+                  "name": "agent-card-row",
+                  "width": "fill_container",
+                  "gap": 12,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "rkJBf",
+                      "name": "avatar",
+                      "width": 32,
+                      "height": 32,
+                      "fill": "$violet-500",
+                      "cornerRadius": 16,
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "WHhW7",
+                          "name": "initial",
+                          "fill": "$text-primary",
+                          "content": "P",
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "wtg3n",
+                      "name": "bubble",
+                      "width": 480,
+                      "fill": "$bg-surface-1",
+                      "cornerRadius": 12,
+                      "stroke": "$border-default",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner",
+                      "layout": "vertical",
+                      "gap": 8,
+                      "padding": [
+                        12,
+                        16
+                      ],
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "fwTwc",
+                          "name": "header",
+                          "gap": 8,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "j2KnQ",
+                              "name": "leader",
+                              "fill": "$text-secondary",
+                              "content": "CPO",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            },
+                            {
+                              "type": "text",
+                              "id": "kktMk",
+                              "name": "role",
+                              "fill": "$text-muted",
+                              "content": "Chief Product Officer",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "vgE9n",
+                          "name": "reply-text",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Here's where the pricing page stands: three tiers drafted, the FAQ is still open. Want me to start on the FAQ?",
+                          "lineHeight": 1.5,
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "I84ay",
+      "x": 880,
+      "y": 0,
+      "name": "2 - Desktop - backup_failed mid-stream",
+      "width": 800,
+      "fill": "$bg-base",
+      "layout": "vertical",
+      "gap": 16,
+      "padding": 40,
+      "children": [
+        {
+          "type": "frame",
+          "id": "TfIBL",
+          "name": "annotation",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 6,
+          "children": [
+            {
+              "type": "text",
+              "id": "D0qCo",
+              "name": "variant-label",
+              "fill": "$accent-gold",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "2 · BACKUP_FAILED · ARRIVES WHILE A REPLY STREAMS",
+              "fontFamily": "Inter",
+              "fontSize": 12,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "U4oxiP",
+              "name": "rule",
+              "fill": "$text-muted",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Indicator stays visible: the card lands above the in-flight reply; the Working pill and the 'Still working...' row below the partial reply are unchanged. The notice is not an error frame, so it never clears streams or changes streamState. Polite announcement, focus does not move.",
+              "lineHeight": 1.5,
+              "fontFamily": "Inter",
+              "fontSize": 12,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "NdxU3",
+          "name": "chat-surface",
+          "clip": true,
+          "width": "fill_container",
+          "fill": "$bg-base",
+          "stroke": "$border-default",
+          "strokeWidth": 1,
+          "strokeAlignment": "inner",
+          "layout": "vertical",
+          "children": [
+            {
+              "type": "frame",
+              "id": "mQMzR",
+              "name": "messages",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 16,
+              "padding": 20,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "jC7ff",
+                  "name": "user-row",
+                  "width": "fill_container",
+                  "justifyContent": "end",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "FHHB1",
+                      "name": "user-bubble",
+                      "width": 380,
+                      "fill": "$bg-surface-2",
+                      "cornerRadius": 12,
+                      "layout": "vertical",
+                      "padding": [
+                        10,
+                        14
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "H909v",
+                          "name": "user-text",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Tighten the hero headline and update the CTA labels.",
+                          "lineHeight": 1.5,
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "YNLIy",
+                  "name": "storage-notice backup_failed (role=status)",
+                  "width": "fill_container",
+                  "fill": "$surface-1-40",
+                  "cornerRadius": 12,
+                  "stroke": "$border-default",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "layout": "vertical",
+                  "gap": 4,
+                  "padding": [
+                    12,
+                    16
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "O9Vvcu",
+                      "name": "notice-title",
+                      "fill": "$text-primary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Not backed up yet",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "500"
+                    },
+                    {
+                      "type": "text",
+                      "id": "X0tqDe",
+                      "name": "notice-body",
+                      "fill": "$text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Recent changes in this project aren't backed up on our side yet. You can keep working. We've been alerted.",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "Wt0X7",
+                  "name": "agent-card-row (streaming)",
+                  "width": "fill_container",
+                  "gap": 12,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "o0HWbh",
+                      "name": "avatar",
+                      "width": 32,
+                      "height": 32,
+                      "fill": "$violet-500",
+                      "cornerRadius": 16,
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "jW3E3",
+                          "name": "initial",
+                          "fill": "$text-primary",
+                          "content": "P",
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "IHhgJ",
+                      "name": "bubble",
+                      "width": 480,
+                      "fill": "$bg-surface-1",
+                      "cornerRadius": 12,
+                      "stroke": "$amber-600",
+                      "strokeWidth": 2,
+                      "strokeAlignment": "inner",
+                      "layout": "vertical",
+                      "gap": 8,
+                      "padding": [
+                        12,
+                        16
+                      ],
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "LuaK5",
+                          "name": "header",
+                          "gap": 8,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "aP1vR",
+                              "name": "leader",
+                              "fill": "$text-secondary",
+                              "content": "CPO",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            },
+                            {
+                              "type": "text",
+                              "id": "KZuER",
+                              "name": "role",
+                              "fill": "$text-muted",
+                              "content": "Chief Product Officer",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "jneHo",
+                          "layoutPosition": "absolute",
+                          "x": 396,
+                          "y": -9,
+                          "name": "status-pill",
+                          "fill": "$bg-surface-1",
+                          "cornerRadius": 999,
+                          "stroke": "$amber-700-50",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "padding": [
+                            2,
+                            8
+                          ],
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "D3ajW",
+                              "name": "pill-label",
+                              "fill": "$amber-500",
+                              "content": "Working",
+                              "fontFamily": "Inter",
+                              "fontSize": 10,
+                              "fontWeight": "500"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "icR8U",
+                          "name": "reply-text",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Here's a tighter hero: \"Run your company with a team of AI leaders.\" Now updating the CTA labels on the pricing and signup pages so they",
+                          "lineHeight": 1.5,
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "wUfQy",
+                          "name": "still-working-indicator",
+                          "gap": 8,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "B8sGLt",
+                              "name": "thinking-dots",
+                              "gap": 4,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "ellipse",
+                                  "id": "jUzhG",
+                                  "name": "dot0",
+                                  "fill": "$amber-400",
+                                  "width": 6,
+                                  "height": 6
+                                },
+                                {
+                                  "type": "ellipse",
+                                  "id": "dkgRE",
+                                  "name": "dot1",
+                                  "fill": "$amber-400",
+                                  "width": 6,
+                                  "height": 6
+                                },
+                                {
+                                  "type": "ellipse",
+                                  "id": "FSc72",
+                                  "name": "dot2",
+                                  "fill": "$amber-400",
+                                  "width": 6,
+                                  "height": 6
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "n8ojaY",
+                              "name": "indicator-label",
+                              "fill": "$text-muted",
+                              "content": "Still working...",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "eGEFJ",
+      "x": 1760,
+      "y": 0,
+      "name": "3 - Desktop - store_unavailable resumed conversation",
+      "width": 800,
+      "fill": "$bg-base",
+      "layout": "vertical",
+      "gap": 16,
+      "padding": 40,
+      "children": [
+        {
+          "type": "frame",
+          "id": "R5W0T",
+          "name": "annotation",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 6,
+          "children": [
+            {
+              "type": "text",
+              "id": "F5nTOl",
+              "name": "variant-label",
+              "fill": "$accent-gold",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "3 · STORE_UNAVAILABLE · RESUMED CONVERSATION",
+              "fontFamily": "Inter",
+              "fontSize": 12,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "QlgQ7",
+              "name": "rule",
+              "fill": "$text-muted",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "History reloads, then the card is re-sent on session start while the outage holds (one per socket session, conversation and variant). It sits after the last history message, before new activity. Not stored in history: a later reload without the outage shows no card.",
+              "lineHeight": 1.5,
+              "fontFamily": "Inter",
+              "fontSize": 12,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "KSR95",
+          "name": "chat-surface",
+          "clip": true,
+          "width": "fill_container",
+          "fill": "$bg-base",
+          "stroke": "$border-default",
+          "strokeWidth": 1,
+          "strokeAlignment": "inner",
+          "layout": "vertical",
+          "children": [
+            {
+              "type": "frame",
+              "id": "JWz3f",
+              "name": "messages",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 16,
+              "padding": 20,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "oKRED",
+                  "name": "user-row",
+                  "width": "fill_container",
+                  "justifyContent": "end",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "xzEZW",
+                      "name": "user-bubble",
+                      "width": 300,
+                      "fill": "$bg-surface-2",
+                      "cornerRadius": 12,
+                      "layout": "vertical",
+                      "padding": [
+                        10,
+                        14
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "gxcyH",
+                          "name": "user-text",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Draft the onboarding email sequence.",
+                          "lineHeight": 1.5,
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "pjRab",
+                  "name": "agent-card-row",
+                  "width": "fill_container",
+                  "gap": 12,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "zPoG2",
+                      "name": "avatar",
+                      "width": 32,
+                      "height": 32,
+                      "fill": "$violet-500",
+                      "cornerRadius": 16,
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "nKcdM",
+                          "name": "initial",
+                          "fill": "$text-primary",
+                          "content": "P",
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "oTejN",
+                      "name": "bubble",
+                      "width": 480,
+                      "fill": "$bg-surface-1",
+                      "cornerRadius": 12,
+                      "stroke": "$border-default",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner",
+                      "layout": "vertical",
+                      "gap": 8,
+                      "padding": [
+                        12,
+                        16
+                      ],
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "L2gsSG",
+                          "name": "header",
+                          "gap": 8,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "oPkoB",
+                              "name": "leader",
+                              "fill": "$text-secondary",
+                              "content": "CPO",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            },
+                            {
+                              "type": "text",
+                              "id": "q2QXax",
+                              "name": "role",
+                              "fill": "$text-muted",
+                              "content": "Chief Product Officer",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "iLtlT",
+                          "name": "reply-text",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Done: three emails are drafted. Day 0 welcome, day 2 first task, day 5 check-in. Tell me which one to tighten first.",
+                          "lineHeight": 1.5,
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "gTikK",
+                  "name": "storage-notice store_unavailable (role=status)",
+                  "width": "fill_container",
+                  "fill": "$surface-1-40",
+                  "cornerRadius": 12,
+                  "stroke": "$border-default",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "layout": "vertical",
+                  "gap": 4,
+                  "padding": [
+                    12,
+                    16
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "J6MLB",
+                      "name": "notice-title",
+                      "fill": "$text-primary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Backups unavailable",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "500"
+                    },
+                    {
+                      "type": "text",
+                      "id": "rD4NM",
+                      "name": "notice-body",
+                      "fill": "$text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Backups for this project are unavailable on our side right now, so changes made now may not be backed up yet. You can keep working. We've been alerted.",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "BIDRE",
+      "x": 2640,
+      "y": 0,
+      "name": "4 - Desktop - coexistence with workspace restored",
+      "width": 1280,
+      "fill": "$bg-base",
+      "layout": "vertical",
+      "gap": 16,
+      "padding": 40,
+      "children": [
+        {
+          "type": "frame",
+          "id": "M6onmf",
+          "name": "annotation",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 6,
+          "children": [
+            {
+              "type": "text",
+              "id": "hzR8l",
+              "name": "variant-label",
+              "fill": "$accent-gold",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "4 · COEXISTENCE WITH THE RECONNECT 'WORKSPACE RESTORED' NOTICE",
+              "fontFamily": "Inter",
+              "fontSize": 12,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "DzGXa",
+              "name": "rule",
+              "fill": "$text-muted",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Left: the shipped resume strip alone (emerald, top of the chat, transient, auto-dismisses). Right: the same reattach when stale_workspace is re-sent. Two distinct treatments: the strip reports the connection, the card reports saved data. Watch the copy pairing: 'workspace restored' above 'Latest version not loaded'.",
+              "lineHeight": 1.5,
+              "fontFamily": "Inter",
+              "fontSize": 12,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "uRccu",
+          "name": "side-by-side",
+          "width": "fill_container",
+          "gap": 24,
+          "children": [
+            {
+              "type": "frame",
+              "id": "PYpWN",
+              "name": "col: Existing: reconnect resume only",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 8,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "L27lKD",
+                  "name": "col-label",
+                  "fill": "$text-secondary",
+                  "content": "Existing: reconnect resume only",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "frame",
+                  "id": "tyqsy",
+                  "name": "chat-surface",
+                  "clip": true,
+                  "width": "fill_container",
+                  "fill": "$bg-base",
+                  "stroke": "$border-default",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "layout": "vertical",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "d9dT6M",
+                      "name": "connection-resumed strip (shipped)",
+                      "width": "fill_container",
+                      "fill": "$emerald-950-20",
+                      "padding": [
+                        8,
+                        16
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "zg7aZ",
+                          "name": "resumed-text",
+                          "fill": "$emerald-300",
+                          "content": "-- Continuing from 12/11/26, 9:14 AM · workspace restored --",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "rectangle",
+                      "id": "bNN4b",
+                      "name": "strip-border",
+                      "fill": "$emerald-900-50",
+                      "width": "fill_container",
+                      "height": 1
+                    },
+                    {
+                      "type": "frame",
+                      "id": "Y0ByJ",
+                      "name": "messages",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 16,
+                      "padding": 20,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "S0DNK",
+                          "name": "agent-card-row",
+                          "width": "fill_container",
+                          "gap": 12,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "nVB2X",
+                              "name": "avatar",
+                              "width": 32,
+                              "height": 32,
+                              "fill": "$violet-500",
+                              "cornerRadius": 16,
+                              "justifyContent": "center",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "z5NTXm",
+                                  "name": "initial",
+                                  "fill": "$text-primary",
+                                  "content": "P",
+                                  "fontFamily": "Inter",
+                                  "fontSize": 13,
+                                  "fontWeight": "600"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "q8Euf",
+                              "name": "bubble",
+                              "width": 420,
+                              "fill": "$bg-surface-1",
+                              "cornerRadius": 12,
+                              "stroke": "$border-default",
+                              "strokeWidth": 1,
+                              "strokeAlignment": "inner",
+                              "layout": "vertical",
+                              "gap": 8,
+                              "padding": [
+                                12,
+                                16
+                              ],
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "alozU",
+                                  "name": "header",
+                                  "gap": 8,
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "JWVj1",
+                                      "name": "leader",
+                                      "fill": "$text-secondary",
+                                      "content": "CPO",
+                                      "fontFamily": "Inter",
+                                      "fontSize": 12,
+                                      "fontWeight": "600"
+                                    },
+                                    {
+                                      "type": "text",
+                                      "id": "O3FAeW",
+                                      "name": "role",
+                                      "fill": "$text-muted",
+                                      "content": "Chief Product Officer",
+                                      "fontFamily": "Inter",
+                                      "fontSize": 12,
+                                      "fontWeight": "normal"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "n8vyxC",
+                                  "name": "reply-text",
+                                  "fill": "$text-primary",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "Back in the workspace. Picking up the pricing page where we left off.",
+                                  "lineHeight": 1.5,
+                                  "fontFamily": "Inter",
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "PekHw",
+              "name": "col: With git-data notice (stale_workspace)",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 8,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "DQYhg",
+                  "name": "col-label",
+                  "fill": "$text-secondary",
+                  "content": "With git-data notice (stale_workspace)",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "frame",
+                  "id": "JCSQ1",
+                  "name": "chat-surface",
+                  "clip": true,
+                  "width": "fill_container",
+                  "fill": "$bg-base",
+                  "stroke": "$border-default",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "layout": "vertical",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "fclzC",
+                      "name": "connection-resumed strip (shipped)",
+                      "width": "fill_container",
+                      "fill": "$emerald-950-20",
+                      "padding": [
+                        8,
+                        16
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "PBvIm",
+                          "name": "resumed-text",
+                          "fill": "$emerald-300",
+                          "content": "-- Continuing from 12/11/26, 9:14 AM · workspace restored --",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "rectangle",
+                      "id": "c26mE",
+                      "name": "strip-border",
+                      "fill": "$emerald-900-50",
+                      "width": "fill_container",
+                      "height": 1
+                    },
+                    {
+                      "type": "frame",
+                      "id": "h1DiBl",
+                      "name": "messages",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 16,
+                      "padding": 20,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "XExdz",
+                          "name": "storage-notice stale_workspace (role=status)",
+                          "width": "fill_container",
+                          "fill": "$surface-1-40",
+                          "cornerRadius": 12,
+                          "stroke": "$border-default",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "padding": [
+                            12,
+                            16
+                          ],
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "bLDXD",
+                              "name": "notice-title",
+                              "fill": "$text-primary",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "Latest version not loaded",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "500"
+                            },
+                            {
+                              "type": "text",
+                              "id": "k8xVUo",
+                              "name": "notice-body",
+                              "fill": "$text-secondary",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "We couldn't load the latest saved version of this project, so recent changes may be missing here. If so, wait for us before redoing them; we won't overwrite newer saved work. We've been alerted.",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "vvmWe",
+                          "name": "agent-card-row",
+                          "width": "fill_container",
+                          "gap": 12,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "M7NZP",
+                              "name": "avatar",
+                              "width": 32,
+                              "height": 32,
+                              "fill": "$violet-500",
+                              "cornerRadius": 16,
+                              "justifyContent": "center",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "wTv81",
+                                  "name": "initial",
+                                  "fill": "$text-primary",
+                                  "content": "P",
+                                  "fontFamily": "Inter",
+                                  "fontSize": 13,
+                                  "fontWeight": "600"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "E7Bg1h",
+                              "name": "bubble",
+                              "width": 420,
+                              "fill": "$bg-surface-1",
+                              "cornerRadius": 12,
+                              "stroke": "$border-default",
+                              "strokeWidth": 1,
+                              "strokeAlignment": "inner",
+                              "layout": "vertical",
+                              "gap": 8,
+                              "padding": [
+                                12,
+                                16
+                              ],
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "kAeTW",
+                                  "name": "header",
+                                  "gap": 8,
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "KkZKe",
+                                      "name": "leader",
+                                      "fill": "$text-secondary",
+                                      "content": "CPO",
+                                      "fontFamily": "Inter",
+                                      "fontSize": 12,
+                                      "fontWeight": "600"
+                                    },
+                                    {
+                                      "type": "text",
+                                      "id": "jPGHv",
+                                      "name": "role",
+                                      "fill": "$text-muted",
+                                      "content": "Chief Product Officer",
+                                      "fontFamily": "Inter",
+                                      "fontSize": 12,
+                                      "fontWeight": "normal"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "jdUwY",
+                                  "name": "reply-text",
+                                  "fill": "$text-primary",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "Back in the workspace. Picking up the pricing page where we left off.",
+                                  "lineHeight": 1.5,
+                                  "fontFamily": "Inter",
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "AwGyI",
+      "x": 3990,
+      "y": 0,
+      "name": "5 - Mobile 375 - stale_workspace",
+      "width": 375,
+      "fill": "$bg-base",
+      "layout": "vertical",
+      "gap": 16,
+      "children": [
+        {
+          "type": "frame",
+          "id": "Jigyn",
+          "name": "annotation",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 6,
+          "padding": [
+            24,
+            16,
+            0,
+            16
+          ],
+          "children": [
+            {
+              "type": "text",
+              "id": "f0cYX",
+              "name": "variant-label",
+              "fill": "$accent-gold",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "5 · MOBILE 375 · STALE_WORKSPACE (LONGEST COPY)",
+              "fontFamily": "Inter",
+              "fontSize": 12,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "GBmfA",
+              "name": "rule",
+              "fill": "$text-muted",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Card fills the message column (343 px). Copy wraps, no truncation, no horizontal scroll. Same tokens as desktop.",
+              "lineHeight": 1.5,
+              "fontFamily": "Inter",
+              "fontSize": 12,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "YbNq4",
+          "name": "chat-surface (375)",
+          "clip": true,
+          "width": 375,
+          "fill": "$bg-base",
+          "stroke": "$border-default",
+          "strokeWidth": 1,
+          "strokeAlignment": "inner",
+          "layout": "vertical",
+          "children": [
+            {
+              "type": "frame",
+              "id": "hNaJ6",
+              "name": "messages",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 16,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "rRFRZ",
+                  "name": "user-row",
+                  "width": "fill_container",
+                  "justifyContent": "end",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "GVY5h",
+                      "name": "user-bubble",
+                      "width": 260,
+                      "fill": "$bg-surface-2",
+                      "cornerRadius": 12,
+                      "layout": "vertical",
+                      "padding": [
+                        10,
+                        14
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "sAJ6i",
+                          "name": "user-text",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Let's pick up the pricing page copy from yesterday.",
+                          "lineHeight": 1.5,
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "Auwc5",
+                  "name": "storage-notice stale_workspace (role=status)",
+                  "width": "fill_container",
+                  "fill": "$surface-1-40",
+                  "cornerRadius": 12,
+                  "stroke": "$border-default",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "layout": "vertical",
+                  "gap": 4,
+                  "padding": [
+                    12,
+                    16
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "Ve1tA",
+                      "name": "notice-title",
+                      "fill": "$text-primary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Latest version not loaded",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "500"
+                    },
+                    {
+                      "type": "text",
+                      "id": "Sq2Eo",
+                      "name": "notice-body",
+                      "fill": "$text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "We couldn't load the latest saved version of this project, so recent changes may be missing here. If so, wait for us before redoing them; we won't overwrite newer saved work. We've been alerted.",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "DI5em",
+                  "name": "agent-card-row",
+                  "width": "fill_container",
+                  "gap": 10,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "JpnXU",
+                      "name": "avatar",
+                      "width": 28,
+                      "height": 28,
+                      "fill": "$violet-500",
+                      "cornerRadius": 14,
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "c8tbN",
+                          "name": "initial",
+                          "fill": "$text-primary",
+                          "content": "P",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "GR6BU",
+                      "name": "bubble",
+                      "width": "fill_container",
+                      "fill": "$bg-surface-1",
+                      "cornerRadius": 12,
+                      "stroke": "$border-default",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner",
+                      "layout": "vertical",
+                      "gap": 8,
+                      "padding": [
+                        12,
+                        14
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "RSXK2",
+                          "name": "leader",
+                          "fill": "$text-secondary",
+                          "content": "CPO",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "Ssio9",
+                          "name": "reply-text",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Here's where the pricing page stands: three tiers drafted, the FAQ is still open. Want me to start on the FAQ?",
+                          "lineHeight": 1.5,
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variables": {
+    "bg-base": {
+      "type": "color",
+      "value": "#0A0A0A"
+    },
+    "bg-surface-1": {
+      "type": "color",
+      "value": "#141414"
+    },
+    "bg-surface-2": {
+      "type": "color",
+      "value": "#1C1C1C"
+    },
+    "border-default": {
+      "type": "color",
+      "value": "#2A2A2A"
+    },
+    "text-primary": {
+      "type": "color",
+      "value": "#FFFFFF"
+    },
+    "text-secondary": {
+      "type": "color",
+      "value": "#848484"
+    },
+    "text-muted": {
+      "type": "color",
+      "value": "#6A6A6A"
+    },
+    "accent-gold": {
+      "type": "color",
+      "value": "#C9A962"
+    },
+    "amber-400": {
+      "type": "color",
+      "value": "#FBBF24"
+    },
+    "amber-500": {
+      "type": "color",
+      "value": "#F59E0B"
+    },
+    "amber-600": {
+      "type": "color",
+      "value": "#D97706"
+    },
+    "amber-700-50": {
+      "type": "color",
+      "value": "#B4530980"
+    },
+    "violet-500": {
+      "type": "color",
+      "value": "#8B5CF6"
+    },
+    "emerald-300": {
+      "type": "color",
+      "value": "#6EE7B7"
+    },
+    "emerald-900-50": {
+      "type": "color",
+      "value": "#064E3B80"
+    },
+    "emerald-950-20": {
+      "type": "color",
+      "value": "#022C2233"
+    },
+    "surface-1-40": {
+      "type": "color",
+      "value": "#14141466"
+    },
+    "user-bubble": {
+      "type": "color",
+      "value": "#1C1C1C"
+    }
+  }
+}

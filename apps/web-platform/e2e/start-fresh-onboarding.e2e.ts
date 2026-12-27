@@ -100,7 +100,7 @@ test.describe("Start Fresh onboarding: first-run state", () => {
     await setupDashboardMocks(page, []);
     await gotoDashboard(page);
 
-    await expect(page.getByText("Tell your organization what you're building.")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText("Tell your AI CTO what you're building.")).toBeVisible({ timeout: 10_000 });
     await expect(page.getByPlaceholder("What are you building?")).toBeVisible();
     await expect(page.getByLabel("Send message")).toBeVisible();
   });
@@ -133,9 +133,9 @@ test.describe("Start Fresh onboarding: first-run state", () => {
     await setupDashboardMocks(page, []);
     await gotoDashboard(page);
 
-    await expect(page.getByText("Tell your organization what you're building.")).toBeVisible({ timeout: 10_000 });
-    // Use exact match: "YOUR ORGANIZATION" substring-matches the heading text
-    // "Tell your organization what you're building." without exact: true
+    await expect(page.getByText("Tell your AI CTO what you're building.")).toBeVisible({ timeout: 10_000 });
+    // Use exact match when verifying the Command Center leader strip stays hidden
+    // in first-run onboarding state.
     await expect(page.getByText("YOUR ORGANIZATION", { exact: true })).not.toBeVisible();
     await expect(page.getByText("Review my go-to-market strategy")).not.toBeVisible();
   });

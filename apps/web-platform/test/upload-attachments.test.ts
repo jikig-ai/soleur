@@ -57,6 +57,18 @@ describe("uploadPendingFiles", () => {
     fetchSpy.mockRestore();
   });
 
+  it("tells the caller that a file was refused because the session ended, and only then", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const onSignedOut = vi.fn();
+    const files = [new File(["a"], "a.png", { type: "image/png" })];
+    fetchSpy.mockResolvedValue(fakePresignErr(500));
+    await uploadPendingFiles(files, "c", { onSignedOut });
+    expect(onSignedOut).not.toHaveBeenCalled();
+    fetchSpy.mockResolvedValue(fakePresignErr(401));
+    await uploadPendingFiles(files, "c", { onSignedOut });
+    expect(onSignedOut).toHaveBeenCalledTimes(1);
+  });
+
   it("a .md staged via validateFiles (Concierge / first-run path) presigns and uploads as text/markdown", async () => {
     // The first-run composer stages files through validateFiles, which
     // canonicalizes a browser-reported "" type; uploadPendingFiles then reads

@@ -41,6 +41,14 @@ That exit path is owned by
 revoke collaborator access on every tester repository, delete local clones and retained feedback
 artifacts, and confirm in writing to the tester within 30 days.
 
+**Segment B Design Partners are not offboarded here.** Design Partners under the Segment B
+bilateral agreement hold 100% direct founder-owned third-party infrastructure accounts, connect
+through the dedicated least-privilege Customer GitHub App (`ADR-350`), and are tracked in
+`knowledge-base/legal/customer-dpa-register.md` and `article-30-2-register.md` (`P-4`) rather than
+`tenant-dpa-register.md` (`#3723`). Their onboarding, Mon–Fri CET support boundaries, and 30-day
+Art. 28(3)(g) / Art. 17 offboarding are owned by
+[`segment-b-takeover-offboarding.md`](./segment-b-takeover-offboarding.md).
+
 **This is a cross-link, not a copy, on purpose.** Duplicating the procedure here would create a
 second version to drift against the first — the same defect class #7349 fixed across the published
 legal corpus. The case is stated explicitly so the absence reads as a boundary rather than as a
@@ -105,7 +113,7 @@ SELECT count(*) AS total, count(*) FILTER (WHERE founder_id = '<tenant-founder-u
    For each ruleset on the tenant repo:
 
    ```bash
-   gh api /repos/<tenant-org>/<tenant-repo>/rulesets --jq '.[].id' | \
+   gh api --paginate /repos/<tenant-org>/<tenant-repo>/rulesets --jq '.[].id' | \
      while read ruleset_id; do
        gh api /repos/<tenant-org>/<tenant-repo>/rulesets/$ruleset_id --jq '.bypass_actors'
      done
@@ -135,7 +143,7 @@ gh api /repos/<tenant-org>/<tenant-repo>/installation
 # 2. Enumerate rulesets and assert sweep coverage. The two outputs MUST
 # both be inspected — a zero ruleset count silently passes the
 # bypass-actor check even if Step 2 sub-step 2 was skipped.
-RULESET_COUNT=$(gh api /repos/<tenant-org>/<tenant-repo>/rulesets --jq 'length')
+RULESET_COUNT=$(gh api --paginate /repos/<tenant-org>/<tenant-repo>/rulesets --jq 'length')
 echo "Ruleset count: $RULESET_COUNT"
 
 if [[ "$RULESET_COUNT" -gt 0 ]]; then
@@ -145,7 +153,7 @@ if [[ "$RULESET_COUNT" -gt 0 ]]; then
   echo "edit timestamps from the GitHub UI into the offboarding row in"
   echo "knowledge-base/legal/tenant-dpa-register.md BEFORE proceeding."
   # API-side ghost check (best-effort; UI is the source of truth):
-  gh api /repos/<tenant-org>/<tenant-repo>/rulesets --jq '.[].id' | \
+  gh api --paginate /repos/<tenant-org>/<tenant-repo>/rulesets --jq '.[].id' | \
     while read ruleset_id; do
       gh api /repos/<tenant-org>/<tenant-repo>/rulesets/$ruleset_id \
         --jq '.bypass_actors[] | select(.actor_id == <soleur-app-install-id>)'

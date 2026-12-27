@@ -18,6 +18,10 @@ const EXEMPT_ROUTES = new Set([
   // verification (constant-time timingSafeEqual), not cookies. Routes
   // called by GitHub.com (no browser session). See ADR-034.
   "app/api/webhooks/github/route.ts",
+  // ADR-350 — customer GitHub App webhook uses its own X-Hub-Signature-256
+  // HMAC secret (constant-time timingSafeEqual), not cookies. Called by
+  // GitHub.com with no browser session; no cross-App secret fallback.
+  "app/api/webhooks/github-customer/route.ts",
   // PR-H (#3244) — KB-drift ingest is called by the nightly GH Actions
   // cron job ONLY, authenticated via HMAC-SHA256 against
   // KB_DRIFT_INGEST_SIGNING_KEY. No cookies; not browser-reachable.
@@ -41,12 +45,23 @@ const EXEMPT_ROUTES = new Set([
   // origin-validation CSRF does not apply — the secret is the trust boundary.
   // Same class as the internal routes above.
   "app/api/internal/cohort/route.ts",
+  // Counts-only HOME census (#10455): internal operator route authenticated via the same
+  // fail-closed Bearer shared secret as trigger-cron (header only, never a cookie or query
+  // string). No cookies / no browser session, so origin-validation CSRF does not apply — the
+  // secret is the trust boundary. Removed with the route after its sunset (#11714).
+  "app/api/internal/home-census/route.ts",
   // #9545 — egress audit rollup ingest is called by Vector on the same host ONLY,
   // authenticated via a bearer token (current + previous, constant-time compare) plus a
   // loopback-Host check that rejects any forwarded request. No cookies / no browser
   // session, so origin-validation CSRF does not apply — the token is the trust boundary.
   // Same class as the internal routes above.
   "app/api/internal/egress-audit-ingest/route.ts",
+  // #14404 (W41) — hosted OpenCode telemetry synthetic heartbeat writer is an internal
+  // dead-man cron route authenticated via a fail-closed Bearer shared secret
+  // (OPENCODE_TELEMETRY_SYNTHETIC_TOKEN, constant-time compare). No cookies / no browser
+  // session, so origin-validation CSRF does not apply — the token is the trust boundary.
+  // Same class as trigger-cron / kb-drift-ingest / egress-audit-ingest above.
+  "app/api/internal/opencode-telemetry-synthetic/route.ts",
   // #5103 — Resend Inbound email webhook uses svix signature verification
   // (resend.webhooks.verify → standardwebhooks constant-time HMAC + ±5-min
   // timestamp tolerance), not cookies. Called by Resend's servers (no browser

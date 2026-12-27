@@ -18,6 +18,7 @@ import {
   ERR_UPLOAD_FAILED,
   ERR_ATTACHMENT_NOT_FOUND,
   ERR_TOO_MANY_FILES,
+  ERR_AGENT_SESSIONS_PAUSED,
 } from "./error-messages";
 
 const KNOWN_SAFE_MESSAGES: Record<string, string> = {
@@ -26,7 +27,7 @@ const KNOWN_SAFE_MESSAGES: Record<string, string> = {
   [ERR_NO_ACTIVE_SESSION]:
     "No active session. Please start a new conversation.",
   [ERR_REVIEW_GATE_NOT_FOUND]:
-    "This review prompt has already been answered.",
+    "This prompt is no longer waiting for an answer. If it expired, nothing was done.",
   [ERR_CONVERSATION_NOT_FOUND]:
     "Conversation not found. Please start a new session.",
   [ERR_REVIEW_GATE_TIMED_OUT]:
@@ -57,6 +58,7 @@ const KNOWN_SAFE_MESSAGES: Record<string, string> = {
     "The attachment could not be found.",
   [ERR_TOO_MANY_FILES]:
     "Maximum 5 files per message. Please remove some attachments.",
+  [ERR_AGENT_SESSIONS_PAUSED]: ERR_AGENT_SESSIONS_PAUSED,
 };
 
 export function sanitizeErrorForClient(err: unknown): string {

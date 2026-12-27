@@ -19,6 +19,8 @@
 
 import * as Sentry from "@sentry/nextjs";
 import { inngest } from "@/server/inngest/client";
+import { assertCustomerInstallationBound } from "@/server/github/customer-bindings";
+import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 import {
   reportSilentFallback,
   warnSilentFallback,
@@ -33,6 +35,7 @@ import {
 } from "@/server/git-worktree-validity";
 import { reportAgentReadinessSelfStop } from "@/server/repo-resolver-divergence";
 import { ensureWorkspaceRepoCloned } from "@/server/ensure-workspace-repo";
+import { withWorkspacePermissionLock } from "@/server/workspace-permission-lock";
 import { normalizeRepoUrl } from "@/lib/repo-url";
 import { workspacePathForWorkspaceId } from "@/server/workspace-resolver";
 import {
@@ -42,6 +45,7 @@ import {
   ERROR_CLASS_NON_FAST_FORWARD,
   ERROR_CLASS_WORKSPACE_NOT_READY,
   ERROR_CLASS_SYNC_FAILED,
+  ERROR_CLASS_INSTALLATION_NOT_BOUND,
   appendKbSyncRow,
   appendKbSyncRowForWorkspace,
 } from "@/server/session-sync";
@@ -92,7 +96,8 @@ interface HandlerArgs {
 // makes a misconfigured env override fail loudly (no match → normal path) rather
 // than silently dropping a customer's reconcile.
 const RECONCILE_IGNORED_REPO_SLUGS = (
-  process.env.WORKSPACE_RECONCILE_IGNORE_REPOS ?? "jikig-ai/soleur"
+  process.env.WORKSPACE_RECONCILE_IGNORE_REPOS ??
+  "jikig-ai/soleur,soleur-ai/soleur"
 )
   .split(",")
   .map((s) => s.trim())
@@ -144,6 +149,28 @@ export async function workspaceReconcileOnPushHandler({
     });
     return { ok: false, reason: gate.reason };
   }
+
+  const binding = await step.run("assert-customer-installation-bound", async () => {
+    try {
+      await assertCustomerInstallationBound(installationId);
+      return { bound: true as const };
+    } catch (err) {
+      if (!isInstallationNotBoundError(err)) throw err;
+      Sentry.addBreadcrumb({
+        category: "workspace-reconcile-push",
+        message: "installation-not-bound",
+        level: "info",
+        data: {
+          op: "installation-not-bound",
+          reason: "installation_not_bound",
+          installationId,
+          deliveryId,
+        },
+      });
+      return { bound: false as const };
+    }
+  });
+  if (!binding.bound) return { ok: false, reason: "installation_not_bound" };
 
   // Compose-before-normalize (ADR-044 P0): repository.full_name is a bare
   // `owner/repo` slug; workspaces.repo_url stores a full URL. Compose the
@@ -369,19 +396,26 @@ export async function workspaceReconcileOnPushHandler({
       // 26×-dark incident on THIS reconcile surface). A `dir-valid` `.git` the host
       // rev-parse rejects is lstat-READY, so it would otherwise skip the heal
       // branch entirely and take the sync path into a strand.
+      // Barrier under the globalThis-shared workspace lock (#14085): wait for any
+      // in-flight cold clone + git-data overlay (from dist/server/index.cjs) to
+      // complete before probing readiness or entering syncWorkspace, releasing the
+      // lock before calling `ensureWorkspaceRepoCloned` (non-re-entrant FIFO).
+      const readyBefore = await withWorkspacePermissionLock(workspacePath, () =>
+        isReadyGitWorkTree(workspacePath),
+      );
       const agentReady = await evaluateAgentReadiness(workspacePath, {
         userId: breadcrumbUserId,
         activeWorkspaceId: ws.id,
         connected: Boolean(targetRepoUrl),
         dbReady: true,
         // #5733 D2 — reconcile is PRE-heal: it re-clones an absent/dir-invalid
-        // `.git` one line below via `!isReadyGitWorkTree`. Emitting an absent
+        // `.git` one line below via `!readyBefore`. Emitting an absent
         // self-stop here would be a pre-heal false-strand that pollutes the soak
         // signal — so the gate returns "ready" (no emit) for absent/dir-invalid
         // and this surface's net-new coverage stays the dir-valid-corrupt confirm.
         phase: "pre-heal",
       });
-      if (!isReadyGitWorkTree(workspacePath) || agentReady === "block") {
+      if (!readyBefore || agentReady === "block") {
         const outcome = await ensureWorkspaceRepoCloned({
           userId: breadcrumbUserId,
           workspacePath,
@@ -472,8 +506,11 @@ export async function workspaceReconcileOnPushHandler({
       }
 
       // VALID .git — preserve the existing pull/reset sync path unchanged.
+      // D43: a system job. The owner is not the acting principal (and an owner-less workspace must heal too), so the
+      // self-heal reads the repo by this workspace's id through the service client, never by a minted user token.
       const syncResult = await syncWorkspace(installationId, workspacePath, logger, {
-        userId: ownerId ?? ws.id,
+        system: true,
+        workspaceId: ws.id,
         op: "push",
       });
 
@@ -481,12 +518,20 @@ export async function workspaceReconcileOnPushHandler({
       const at = new Date(completedAt).toISOString();
 
       if (!syncResult.ok) {
-        reportSilentFallback(syncResult.error, {
-          feature: WORKSPACE_RECONCILE_SENTRY_FEATURE,
-          op: "sync",
-          extra: { workspaceId: ws.id, installationId, deliveryId },
-          message: "Workspace sync failed",
-        });
+        // #12600 D23 / #14429: designed holds (`held`) and expected binding refusals
+        // (`installation_not_bound`) are already emitted once upstream; skip duplicate
+        // per-push Sentry capture while keeping the audit row below.
+        if (
+          !syncResult.held &&
+          syncResult.errorClass !== ERROR_CLASS_INSTALLATION_NOT_BOUND
+        ) {
+          reportSilentFallback(syncResult.error, {
+            feature: WORKSPACE_RECONCILE_SENTRY_FEATURE,
+            op: "sync",
+            extra: { workspaceId: ws.id, installationId, deliveryId },
+            message: "Workspace sync failed",
+          });
+        }
         await writeAuditRow({
           at,
           trigger: "webhook_push",
@@ -524,7 +569,7 @@ export async function workspaceReconcileOnPushHandler({
   if (synced === 0) {
     // Intentionally silent: every path that lands here already emitted its own
     // mirror inside the fan-out loop (reportSilentFallback op="sync" on sync
-    // failure; the inner ensure-workspace-repo mirrors — corrupt-worktree-block
+    // failure, or the self-heal's own debounced op on a designed hold; the inner ensure-workspace-repo mirrors — corrupt-worktree-block
     // / clone — on a reclone honest-block / clone-fail). The not-recovered
     // reclone path adds only a breadcrumb (no double-page). An aggregate mirror
     // here would double-report the same incident. (cq-silent-fallback-must-
@@ -539,6 +584,7 @@ export {
   ERROR_CLASS_NON_FAST_FORWARD,
   ERROR_CLASS_WORKSPACE_NOT_READY,
   ERROR_CLASS_SYNC_FAILED,
+  ERROR_CLASS_INSTALLATION_NOT_BOUND,
 };
 
 export const workspaceReconcileOnPush = inngest.createFunction(
@@ -552,7 +598,7 @@ export const workspaceReconcileOnPush = inngest.createFunction(
       { scope: "account", key: '"agent-runtime"', limit: 50 },
     ],
     retries: 1,
+    triggers: { event: WORKSPACE_RECONCILE_REQUESTED_EVENT },
   },
-  { event: WORKSPACE_RECONCILE_REQUESTED_EVENT },
-  workspaceReconcileOnPushHandler as unknown as Parameters<typeof inngest.createFunction>[2],
+  workspaceReconcileOnPushHandler as unknown as Parameters<typeof inngest.createFunction>[1],
 );

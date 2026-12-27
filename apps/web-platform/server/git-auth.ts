@@ -21,13 +21,17 @@
 
 import { accessSync, constants, unlinkSync, writeFileSync } from "fs";
 import { gitDataKeyFileContents } from "./git-data-key";
+import { writeSessionFileSafely } from "./session-file-write";
 import { randomUUID } from "crypto";
 import { join } from "path";
-import { execFile } from "child_process";
+import { execFile, execFileSync } from "child_process";
 import { promisify } from "util";
 import { createChildLogger } from "./logger";
+import { reportSilentFallback } from "./observability";
 import { generateInstallationToken } from "./github-app";
 import { GIT_DATA_HOST_KEY_PIN_RE } from "./git-data-host-key-pin-shape";
+import { assertWorkspaceGitShape, hostGitInvocation } from "./host-git";
+import { HARDENED_GIT_ARGS, assertIsolatedPushDir, buildIsolatedGitEnv, type IsolatedPushDir } from "./git-hardened-env";
 
 const execFileAsync = promisify(execFile);
 
@@ -62,6 +66,13 @@ const TOKEN_FORMAT_RE = /^ghs_[A-Za-z0-9._~+/=-]{36,}$/;
 // authoritative. Git ≥ 2.9 treats `credential.helper=` (empty) as the
 // clear sentinel; the node:22-slim runtime ships git ≥ 2.39.
 const HELPER_RESET: readonly string[] = ["-c", "credential.helper="];
+
+// `GIT_ALLOW_PROTOCOL` for the two network arms of the shared host-git invocation (server/host-git.ts): the installation
+// arm only ever talks https to GitHub, the key-auth arm only ssh to the git-data host. A repo-config-switched local-exec
+// transport (`uploadpack` on a local-path remote, `ext::`) is refused. This does NOT stop an https rewrite toward an
+// attacker host (a measured RESIDUAL pinned in test/host-git-consumers-real-git.test.ts).
+export const LEGACY_ALLOW_PROTOCOL = "https";
+export const KEY_AUTH_ALLOW_PROTOCOL = "ssh";
 
 function isWriteable(dir: string): boolean {
   try {
@@ -100,9 +111,9 @@ function getAskpassDir(): string {
  * single-sourced (drift-free).
  */
 export function writeAskpassScriptTo(dir: string, filename?: string): string {
-  const scriptPath = join(dir, filename ?? `.askpass-${randomUUID()}.sh`);
-  writeFileSync(scriptPath, ASKPASS_SCRIPT_BODY, { mode: 0o700 });
-  return scriptPath;
+  // #11637 PR-3b2 review B2 (security F-2): through the one safe writer, never a path-following `writeFileSync`. The cc
+  // directory is agent-writable, so a planted symlink at the fixed name is replaced, never written through.
+  return writeSessionFileSafely(dir, filename ?? `.askpass-${randomUUID()}.sh`, ASKPASS_SCRIPT_BODY, 0o700);
 }
 
 /**
@@ -130,6 +141,19 @@ export function cleanupAskpassScript(scriptPath: string): void {
 export interface GitExecOptions {
   cwd?: string;
   timeout?: number;
+  /** Aborts the child (passed straight to `execFile`). */
+  signal?: AbortSignal;
+  /**
+   * Opt-in hardened form (#11636, ADR-309 9b, the cc push only): run from a server-created isolated bare GIT_DIR (the branded
+   * `IsolatedPushDir` from `createIsolatedPushDir`), never against the workspace `.git`. The child gets the shared git
+   * hardening args, the unscoped proxy / extra-header resets, a `https`-only transport clamp, an ALLOWLISTED environment
+   * (never `process.env`), `GIT_DIR` = the isolated directory, the workspace object store as the only alternate, and
+   * `HOME` = the isolated directory (the askpass script is written inside it). The value is validated at runtime BEFORE any
+   * token is minted (a stray `true`, an unbranded object or an unsafe path refuses), and a caller-supplied `cwd` is refused:
+   * the child's cwd is the isolated directory. Unset uses the shared host-git invocation (hardening arguments, a
+   * scrubbed environment, https-only transport); it still reads the workspace `.git` (ADR-050 2026-11-09 addendum).
+   */
+  hardened?: IsolatedPushDir;
 }
 
 /**
@@ -280,7 +304,21 @@ export async function gitWithInstallationAuth(
   installationId: number,
   opts: GitExecOptions = {},
 ): Promise<Buffer> {
-  const token = await generateInstallationToken(installationId);
+  const { hardened, ...execOpts } = opts;
+  // #12600 (CTO ruling D19(1)): a PRESENT `hardened` key with the value undefined is a caller's falsy handle, never the legacy
+  // arm (the census classifies `hardened:` by value; this is the runtime half). Only an absent key is the legacy form.
+  if ("hardened" in opts && hardened === undefined) throw new Error("hardened git invocation: the isolated directory is undefined");
+  // The legacy arm refuses a redirecting `.git` shape BEFORE the mint, so a refused workspace costs no GitHub App token
+  // on every pull, push and fallback call (the shared host-git invocation below repeats the same check).
+  if (hardened === undefined && execOpts.cwd !== undefined) assertWorkspaceGitShape(execOpts.cwd);
+  // Checked BEFORE the mint: a malformed isolated directory (a stray `true`, an unbranded object, an unsafe path) or a caller
+  // cwd refuses without minting a token or running git. `undefined` is the only legacy value.
+  if (hardened !== undefined) {
+    assertIsolatedPushDir(hardened);
+    if (execOpts.cwd !== undefined) throw new Error("hardened git invocation takes no cwd of its own");
+  }
+
+  const token = await generateInstallationToken("customer", installationId);
 
   if (!TOKEN_FORMAT_RE.test(token)) {
     // Log-warn only — NEVER throw. Token format has no documented spec.
@@ -290,23 +328,38 @@ export async function gitWithInstallationAuth(
     );
   }
 
-  const scriptPath = writeAskpassScript();
+  const scriptPath = hardened ? writeAskpassScriptTo(hardened.gitDir) : writeAskpassScript();
 
   try {
-    const fullArgs = [...HELPER_RESET, ...args];
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
+    const authEnv = {
       GIT_ASKPASS: scriptPath,
       GIT_INSTALLATION_TOKEN: token,
       GIT_USERNAME: "x-access-token",
       GIT_TERMINAL_PROMPT: "0",
       GIT_TERMINAL_PROGRESS: "0",
       GIT_CONFIG_NOSYSTEM: "1",
-      // Defense-in-depth: ignore any attacker-controlled user gitconfig
-      // that could slip a `credential.helper` past HELPER_RESET if an
-      // unexpected `$HOME` sibling ever becomes writeable.
+      // Hardened (isolated) arm only: ignore any attacker-controlled user gitconfig that could slip a
+      // `credential.helper` past HELPER_RESET if an unexpected `$HOME` sibling ever becomes writeable. The legacy arm
+      // does not forward this (see below): the shared host-git invocation pins the image identity file instead.
       GIT_CONFIG_GLOBAL: "/dev/null",
     };
+    // Legacy: the shared host-git invocation (hardening arguments before the credential-helper reset, a scrubbed
+    // environment plus this arm's own auth variables). `GIT_CONFIG_GLOBAL` / `GIT_CONFIG_NOSYSTEM` are NOT forwarded from
+    // `authEnv` on this arm: the helper owns them (the image identity file), and `/dev/null` there would drop the fallback
+    // identity. The hardened arm below keeps its own argv and env exactly as before.
+    const { GIT_CONFIG_GLOBAL: _global, GIT_CONFIG_NOSYSTEM: _nosystem, ...legacyAuthEnv } = authEnv;
+    const legacy = hardened
+      ? undefined
+      : hostGitInvocation([...HELPER_RESET, ...args], {
+          cwd: execOpts.cwd,
+          extraEnv: legacyAuthEnv,
+          allowProtocol: LEGACY_ALLOW_PROTOCOL,
+        });
+    const fullArgs = legacy ? legacy.args : [...HELPER_RESET, ...(hardened ? HARDENED_GIT_ARGS : []), ...args];
+    // Hardened: an allowlisted environment, never the server's.
+    const env: NodeJS.ProcessEnv = hardened
+      ? buildIsolatedGitEnv(hardened, authEnv)
+      : (legacy as { env: NodeJS.ProcessEnv }).env;
 
     // Async exec (non-blocking) — critical for Next.js route handlers
     // that invoke this helper on the request path (kb/upload pull,
@@ -314,7 +367,9 @@ export async function gitWithInstallationAuth(
     // A sync exec here would stall the Node event loop for the full
     // git RTT, queueing all other requests on the instance.
     const { stdout } = await execFileAsync("git", fullArgs, {
-      ...opts,
+      ...execOpts,
+      // Hardened: the isolated directory, AFTER the spread so nothing the caller passed can place the child elsewhere.
+      ...(hardened ? { cwd: hardened.gitDir } : {}),
       env,
       // Cap stdout to prevent memory spikes on verbose git output.
       maxBuffer: 10 * 1024 * 1024,
@@ -361,6 +416,131 @@ const PINNED_HOST_KEY_OPTS: readonly string[] = [
   // which makes the host_key_mismatch reason=alg classification unobservable.
 ];
 
+// Ordered hybrid-PQ-first KEX preference (#13771, ADR-343). Filtered lazily against the
+// local `ssh -Q kex` capability set so Debian 13 Trixie (OpenSSH 10.0p2) advertises
+// mlkem768x25519-sha256 first while Ubuntu 24.04 CI runners (OpenSSH 9.6p1) omit it
+// instead of failing `ssh -G` with `Bad SSH2 KexAlgorithms`.
+const HYBRID_PQ_SSH_KEX = [
+  "mlkem768x25519-sha256",
+  "sntrup761x25519-sha512",
+  "sntrup761x25519-sha512@openssh.com",
+] as const;
+
+const CLASSICAL_SSH_KEX = [
+  "curve25519-sha256",
+  "curve25519-sha256@libssh.org",
+] as const;
+
+const PREFERRED_SSH_KEX_ALGORITHMS = [
+  ...HYBRID_PQ_SSH_KEX,
+  ...CLASSICAL_SSH_KEX,
+] as const;
+
+const HYBRID_PQ_SSH_KEX_ALGORITHMS: ReadonlySet<string> = new Set(
+  HYBRID_PQ_SSH_KEX,
+);
+
+const FALLBACK_SSH_KEX_ALGORITHMS = [
+  "sntrup761x25519-sha512@openssh.com",
+  ...CLASSICAL_SSH_KEX,
+].join(",");
+
+let cachedSshKexAlgorithms: string | null = null;
+
+function serializeProbeError(err: unknown): unknown {
+  if (!(err instanceof Error)) return err;
+  const serialized: { name: string; message: string; code?: string } = {
+    name: err.name,
+    message: err.message,
+  };
+  if ("code" in err && typeof err.code === "string") {
+    serialized.code = err.code;
+  }
+  return serialized;
+}
+
+function fallbackSshKexAlgorithms(
+  err: unknown,
+  reason: "probe_threw" | "empty_output" | "no_hybrid_pq",
+  message: string,
+  kexAlgorithms: string = FALLBACK_SSH_KEX_ALGORITHMS,
+): string {
+  // Convert Error instances to plain objects so reportSilentFallback takes the
+  // captureMessage path without pino-mirror Sentry duplication (#8629).
+  reportSilentFallback(serializeProbeError(err), {
+    feature: "git-auth",
+    op: "ssh_kex_capability_probe",
+    message,
+    tags: { reason },
+    extra: { reason },
+  });
+  cachedSshKexAlgorithms = kexAlgorithms;
+  return cachedSshKexAlgorithms;
+}
+
+function resolveSshKexAlgorithms(): string {
+  if (cachedSshKexAlgorithms !== null) return cachedSshKexAlgorithms;
+
+  let raw: unknown;
+  try {
+    raw = execFileSync("ssh", ["-Q", "kex"], {
+      encoding: "utf8",
+      timeout: 1_500,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch (err) {
+    return fallbackSshKexAlgorithms(
+      err,
+      "probe_threw",
+      "ssh -Q kex capability probe failed; falling back to static hybrid-PQ KexAlgorithms list",
+    );
+  }
+
+  if (typeof raw !== "string" || raw.trim().length === 0) {
+    return fallbackSshKexAlgorithms(
+      null,
+      "empty_output",
+      "ssh -Q kex returned empty output; falling back to static hybrid-PQ KexAlgorithms list",
+    );
+  }
+
+  const supported = new Set<string>(
+    raw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0),
+  );
+  const filtered = PREFERRED_SSH_KEX_ALGORITHMS.filter((alg) =>
+    supported.has(alg),
+  );
+  const head = filtered[0];
+  if (head === undefined) {
+    return fallbackSshKexAlgorithms(
+      null,
+      "no_hybrid_pq",
+      "ssh -Q kex advertised no preferred KEX algorithm; falling back to static hybrid-PQ list",
+      FALLBACK_SSH_KEX_ALGORITHMS,
+    );
+  }
+  if (!HYBRID_PQ_SSH_KEX_ALGORITHMS.has(head)) {
+    return fallbackSshKexAlgorithms(
+      null,
+      "no_hybrid_pq",
+      "ssh -Q kex advertised no hybrid-PQ KEX algorithm; degrading to classical Curve25519 KEX list",
+      filtered.join(","),
+    );
+  }
+
+  cachedSshKexAlgorithms = filtered.join(",");
+  // Log @-stripped KEX head + count so pino's email-address PII redactor does not
+  // mask vendor-suffixed OpenSSH tokens (e.g. sntrup761x25519-sha512@openssh.com).
+  log.info(
+    { kexHead: head.split("@")[0], kexCount: filtered.length },
+    "Resolved git-data SSH KexAlgorithms",
+  );
+  return cachedSshKexAlgorithms;
+}
+
 /**
  * Connect/keepalive bound for every git-data ssh dial (#8211). Without it a SYN that the container
  * egress firewall (or any blackhole) drops is retried by the kernel for minutes: the caller's
@@ -383,7 +563,8 @@ const GIT_DATA_SSH_BOUND_OPTS: readonly string[] = [
 ];
 
 /**
- * The known_hosts body and the host-key ssh options for one git-data invocation.
+ * The known_hosts body and the pinned host-key + hybrid-PQ KEX ssh options for one git-data
+ * invocation (#7226 / #13771).
  *
  * Throws unless the pin is a primitive string of exactly the resolver's shape
  * ({@link GIT_DATA_HOST_KEY_PIN_RE}). Types stop a TypeScript caller passing `null`; this
@@ -393,6 +574,9 @@ const GIT_DATA_SSH_BOUND_OPTS: readonly string[] = [
  * `RegExp.test` stringifies its argument, so an object whose `toString()` returns a valid
  * pin on the first call and an injected second line on the next would pass the regex and
  * then write that second line through the template below.
+ *
+ * `resolveSshKexAlgorithms()` runs lazily AFTER pin validation so invalid pins refuse before
+ * spawning any subprocess, and caches the filtered `KexAlgorithms` value for the process.
  */
 function gitDataHostKeyTrust(hostKeyPin: string): {
   knownHosts: string;
@@ -406,7 +590,11 @@ function gitDataHostKeyTrust(hostKeyPin: string): {
   }
   return {
     knownHosts: `${GIT_DATA_HOST_KEY_ALIAS} ${hostKeyPin}\n`,
-    sshOpts: PINNED_HOST_KEY_OPTS,
+    sshOpts: [
+      ...PINNED_HOST_KEY_OPTS,
+      "-o",
+      `KexAlgorithms=${resolveSshKexAlgorithms()}`,
+    ],
   };
 }
 
@@ -474,19 +662,23 @@ export async function gitWithPrivateKeyAuth(
       "BatchMode=yes",
     ].join(" ");
 
-    const fullArgs = [...HELPER_RESET, ...args];
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      GIT_SSH_COMMAND: sshCommand,
-      GIT_TERMINAL_PROMPT: "0",
-      GIT_TERMINAL_PROGRESS: "0",
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-    };
+    // The shared host-git invocation: hardening arguments, a scrubbed environment (a helper that reads only its own
+    // environment sees none of the server's variables; a same-uid helper can still read the server's /proc environ), the
+    // image identity file as the global config, and ssh as the only transport.
+    // Only this arm's own variables ride `extraEnv`; it sets no `GIT_CONFIG_*` of its own.
+    const h = hostGitInvocation([...HELPER_RESET, ...args], {
+      cwd: opts.cwd,
+      extraEnv: {
+        GIT_SSH_COMMAND: sshCommand,
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_TERMINAL_PROGRESS: "0",
+      },
+      allowProtocol: KEY_AUTH_ALLOW_PROTOCOL,
+    });
 
-    const { stdout } = await execFileAsync("git", fullArgs, {
+    const { stdout } = await execFileAsync("git", h.args, {
       ...opts,
-      env,
+      env: h.env,
       maxBuffer: 10 * 1024 * 1024,
     });
     return Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout);

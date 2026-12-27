@@ -212,7 +212,7 @@ assert_mutation "A1b discriminator-refuse-halts" p_discriminator "$CLOUD_INIT" \
 # A2: key via --key-file - stdin, never argv.
 assert_holds    "A2 key-file-stdin" p_keyfile_stdin "$CLOUD_INIT"
 assert_mutation "A2 key-file-stdin" p_keyfile_stdin "$CLOUD_INIT" \
-  's#cryptsetup luksFormat --batch-mode --type luks2 --key-file - "\$DEV"#cryptsetup luksFormat --batch-mode --type luks2 "\$REGISTRY_LUKS_KEY" "\$DEV"#'
+  's#cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "\$DEV"#cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 "\$REGISTRY_LUKS_KEY" "\$DEV"#'
 
 # A3: printf-pipe stdin delivery present.
 assert_holds    "A3 printf-pipe" p_printf_pipe "$CLOUD_INIT"

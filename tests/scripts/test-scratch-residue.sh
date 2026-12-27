@@ -34,9 +34,9 @@
 # runtimes normalise a TMPDIR that sits INSIDE a standard base up to that base (the shell does the
 # same): without that, every root would land in the operator's real /tmp.
 #
-# FLOORS ARE DERIVED, NOT TYPED. `ran` must equal the registered leaf count, the case floor is
-# FIXED_CASES + 4 per registered leaf, and every member of the CHOKEPOINT_FILES + PRELOAD_FILES
-# registry in .claude/hooks/incident-sandbox-coverage.test.sh must map to a registered leaf: a leaf
+# FLOORS. `ran` must equal the registered leaf count (derived). The case count is typed and exact: see
+# FULL_CASES at the end of this file. Every member of the CHOKEPOINT_FILES +
+# PRELOAD_FILES registry in .claude/hooks/incident-sandbox-coverage.test.sh must map to a registered leaf: a leaf
 # dropped (or a chokepoint added) without its counterpart is a FAIL, not a smaller green.
 #
 # Entry names allowed to persist in a base, because the runtime itself (not Soleur code) owns them
@@ -62,6 +62,7 @@ assert_fixture_dir() {
 BG_PIDS=()
 STD_NONE="/nonexistent-std-base"   # TMPFS_GUARD_SCRATCH_BASES value that matches no TMPDIR (see header)
 cleanup() {
+  [[ "$BASHPID" == "$$" ]] || return 0   # [[ ]], not [ ]: see H5d
   local p
   for p in "${BG_PIDS[@]:-}"; do [[ -n "$p" ]] && kill -KILL "$p" 2>/dev/null; done
   assert_fixture_dir "$BASE"
@@ -122,16 +123,21 @@ new_since() {
   rm -f "$now"
 }
 
-# bounded_wait <pid> <secs>: wait for a child, SIGKILLing it after <secs>. Sets BW_RC (137 = it had to
-# be killed). An unbounded `wait` hangs the whole suite when a handler never re-raises its signal;
-# bounded, that shape is a FAIL (harness row H4).
+# bounded_wait <pid> <secs>: wait for a child of this shell, SIGKILLing it once more than <secs> have
+# passed. Sets BW_RC (137 = it had to be killed), so a handler that never re-raises is a FAIL, not a hang (H4).
+# It polls and forks no watchdog on purpose (#13330): on bash 5.2 (the ubuntu-24.04 runners) a TERM that
+# reaches a just-forked subshell can make it run this suite's cleanup() and delete $BASE. Bash reaps its own
+# children on SIGCHLD, so `kill -0` stops answering once the child is gone.
+# Call it from the main shell: inside $( ) the child is not this shell's to wait for.
 BW_RC=0
 bounded_wait() {
-  local p="$1" wd
-  ( trap 'kill "$s" 2>/dev/null; exit 0' TERM; sleep "$2" & s=$!; wait "$s"; kill -KILL "$p" 2>/dev/null ) &
-  wd=$!
+  local p="$1" t0=$SECONDS
+  while kill -0 "$p" 2>/dev/null; do
+    # `>`, not `>=`: SECONDS is a whole number, so `>=` could fire after a fraction of the last second.
+    (( SECONDS - t0 > $2 )) && { kill -KILL "$p" 2>/dev/null; break; }
+    sleep 0.05
+  done
   wait "$p" 2>/dev/null; BW_RC=$?
-  kill -TERM "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
   return 0
 }
 
@@ -180,14 +186,14 @@ LEAF_KINDS=()    # sh = counted by the mktemp shim; rt = counted by the entries 
 LEAF_NEEDLES=()  # optional glob: anti-vacuity counts entries the LEAF made (not the chokepoint's own soleur-inc-*)
 SKIPPED_LEAVES=()
 add_leaf() { LEAF_NAMES+=("$1"); LEAF_CMDS+=("$2"); LEAF_KINDS+=("${3:-rt}"); LEAF_NEEDLES+=("${4:-}"); }
-add_leaf bun-kb-coverage        'bun test plugins/soleur/test/kb-coverage.test.ts'
-add_leaf bun-gdpr-gate          'bun test plugins/soleur/test/gdpr-gate.test.ts'
-add_leaf bun-legal-template     'bun test plugins/soleur/test/legal-template-vendor-surface.test.ts'
-add_leaf bun-plan-skeleton      'bun test plugins/soleur/test/plan-skeleton-checkpoint.test.ts'
-add_leaf bun-runtime-plugin     'bun test plugins/soleur/test/web-platform-runtime-plugin-trigger.test.ts'
-add_leaf bun-ship-pir-gate      'bun test plugins/soleur/test/ship-incident-pir-gate.test.ts'
+add_leaf bun-kb-coverage        'bun test plugins/soleur/test/kb-coverage.test.ts --timeout 120000'
+add_leaf bun-gdpr-gate          'bun test plugins/soleur/test/gdpr-gate.test.ts --timeout 120000'
+add_leaf bun-legal-template     'bun test plugins/soleur/test/legal-template-vendor-surface.test.ts --timeout 120000'
+add_leaf bun-plan-skeleton      'bun test plugins/soleur/test/plan-skeleton-checkpoint.test.ts --timeout 120000'
+add_leaf bun-runtime-plugin     'bun test plugins/soleur/test/web-platform-runtime-plugin-trigger.test.ts --timeout 120000'
+add_leaf bun-ship-pir-gate      'bun test plugins/soleur/test/ship-incident-pir-gate.test.ts --timeout 120000'
 # plugins/soleur/bunfig.toml registers its own preload, resolved from the INVOCATION cwd.
-add_leaf bun-plugin-cwd         'cd plugins/soleur && bun test test/kb-coverage.test.ts'
+add_leaf bun-plugin-cwd         'cd plugins/soleur && bun test test/kb-coverage.test.ts --timeout 120000'
 add_leaf sh-grep-rewrite        'bash .claude/hooks/grep-rewrite.test.sh' sh
 add_leaf sh-weakness-miner      'bash tests/scripts/test-weakness-miner.sh' sh
 # Sources plugins/soleur/test/test-helpers.sh (the shell chokepoint): the normal-exit leaf for it.
@@ -315,8 +321,20 @@ h2c_new="$(new_since "$BASE/h2c" "$BASE/h2c.snap" | tr '\n' ' ')"
 verdict "$([[ "$h2c_new" == "soleur-inc-LEAKED soleur-run.1.LEAKEDXX " ]] && echo 0 || echo 1)" "H2c: allowlist pinned -- a leaked soleur-inc-*/soleur-run.* fails the delta, node-compile-cache does not (saw: ${h2c_new:-<none>})"
 # H4: bounded_wait turns a hang into a bounded FAIL instead of hanging the suite.
 sleep 30 & h4_pid=$!; BG_PIDS+=("$h4_pid")
-h4_start=$SECONDS; bounded_wait "$h4_pid" 1; h4_el=$((SECONDS - h4_start))
-verdict "$([[ "$BW_RC" == "137" && "$h4_el" -le 5 ]] && echo 0 || echo 1)" "H4: bounded_wait kills a hung child and returns (rc=$BW_RC after ${h4_el}s)"
+h4_t0=${EPOCHREALTIME/[.,]/}; bounded_wait "$h4_pid" 1; h4_ms=$(( (${EPOCHREALTIME/[.,]/} - h4_t0) / 1000 ))
+verdict "$([[ "$BW_RC" == "137" && "$h4_ms" -ge 900 && "$h4_ms" -le 5000 && "$!" == "$h4_pid" ]] && echo 0 || echo 1)" "H4: bounded_wait kills a hung child, not before its 1 s bound, and starts no background job to do it (rc=$BW_RC after ${h4_ms} ms)"
+# H5 (#13330): only this process may run cleanup's body, and bounded_wait starts no background job of its own.
+# 2.5 s: longer than a bound wrongly fixed at 1 s can last (2 s).
+bash -c 'sleep 2.5; exit 7' & h5_pid=$!; bounded_wait "$h5_pid" 10
+verdict "$([[ "$!" == "$h5_pid" && "$BW_RC" == "7" ]] && echo 0 || echo 1)" "H5a: bounded_wait starts no background job, lets a child finish inside its bound and keeps its exit status (rc=$BW_RC)"
+mkdir -p "$BASE/h5/forked" "$BASE/h5/owner"; sleep 20 & h5_canary=$!
+h5_forked_cleanup() { local BASE="$1" BG_PIDS=("$h5_canary"); ( cleanup ); }; h5_forked_cleanup "$BASE/h5/forked"
+verdict "$([[ -d "$BASE/h5/forked" ]] && kill -0 "$h5_canary" 2>/dev/null && echo 0 || echo 1)" "H5b: cleanup in a forked child deletes nothing and kills nothing"
+{ BASE="$BASE/h5/owner" bash -c "$(declare -f assert_fixture_dir cleanup); BG_PIDS=($h5_canary); trap cleanup EXIT" 2>&3
+  wait "$h5_canary"; h5_rc=$?; } 3>&2 2>/dev/null   # drops only this shell's "Killed" notice
+verdict "$([[ -d "$BASE/h5" && ! -e "$BASE/h5/owner" && "$h5_rc" == "137" ]] && echo 0 || echo 1)" "H5c: control: the owning process still kills its background jobs and deletes its base (canary rc=$h5_rc)"
+h5_first="$(declare -f cleanup | sed -n 3p)"
+verdict "$([[ "$h5_first" == *'[[ "$BASHPID" == "$$" ]] || return 0'* && "$(trap -p EXIT)" == "trap -- 'cleanup' EXIT" ]] && echo 0 || echo 1)" "H5d: the EXIT trap is cleanup, and cleanup starts with the [[ ]] owner guard (a [ ] guard does not hold on bash 5.2: ${h5_first:-<none>})"
 # H3: a no-op leaf must be flagged vacuous by the counting instrument.
 count_created() { # <base> <root> -> number of entries a leaf created (base entries other than root + root entries other than marker)
   local base="$1" root="$2" n=0 e
@@ -389,6 +407,16 @@ if [[ "$VITEST_ABSENT" == "1" && -n "${SOLEUR_REQUIRE_VITEST:-}" ]]; then
 fi
 
 # --- delta + counting arms, all leaves in parallel (bounded wall clock) ---------------------------
+# The bun leaves pass --timeout 120000: every leaf runs twice, all at once, and bun's 5 s per-test
+# default can trip on a stalled host. This suite measures residue, not speed; the 240 s bound in
+# run_leaf still ends a hang.
+#
+# leaf_tail <leaf> <direct|counting> <rc> <log>: show why a leaf failed. The log goes with $BASE.
+leaf_tail() {
+  echo "    | [$1] $2 run, rc=$3, last 40 log lines:"
+  tail -n 40 "$4" 2>&1 | sed 's/^/    | /'
+}
+assert_fixture_dir "$BASE"
 echo "== delta arm (TMPDIR=<private base>, SOLEUR_SCRATCH_SESSION_ROOT unset) and counting arm"
 for i in "${!LEAF_NAMES[@]}"; do
   n="${LEAF_NAMES[$i]}"; c="${LEAF_CMDS[$i]}"
@@ -413,9 +441,11 @@ for i in "${!LEAF_NAMES[@]}"; do
   if [[ -n "$tol" ]]; then
     [[ "$rc" != "99" ]] && ran=$((ran + 1))
     verdict "$([[ "$rc" != "99" ]] && echo 0 || echo 1)" "[$n] direct run executed (rc=$rc; verdict tolerated: $tol)"
+    [[ "$rc" != "99" ]] || leaf_tail "$n" direct "$rc" "$BASE/d.$n.log"
   else
     [[ "$rc" == "0" ]] && ran=$((ran + 1))
     verdict "$([[ "$rc" == "0" ]] && echo 0 || echo 1)" "[$n] direct run exits 0 (rc=$rc)"
+    [[ "$rc" == "0" ]] || leaf_tail "$n" direct "$rc" "$BASE/d.$n.log"
   fi
   verdict "$([[ "$nrc" == "0" && "$nnew" == "0" ]] && echo 0 || echo 1)" "[$n] delta == 0 after a normal exit (left $nnew: $(printf '%s' "$new" | head -3 | tr '\n' ' '))"
 
@@ -431,8 +461,10 @@ for i in "${!LEAF_NAMES[@]}"; do
   fi
   if [[ -n "$tol" ]]; then
     verdict "$([[ "$crc" != "99" && "$made" -ge 1 ]] && echo 0 || echo 1)" "[$n] anti-vacuity: the leaf created >= 1 scratch entry (rc=$crc, created=$made; verdict tolerated)"
+    [[ "$crc" != "99" ]] || leaf_tail "$n" counting "$crc" "$BASE/c.$n.log"
   else
     verdict "$([[ "$crc" == "0" && "$made" -ge 1 ]] && echo 0 || echo 1)" "[$n] anti-vacuity: the leaf created >= 1 scratch entry (rc=$crc, created=$made)"
+    [[ "$crc" == "0" ]] || leaf_tail "$n" counting "$crc" "$BASE/c.$n.log"
   fi
   verdict "$([[ -d "$parent" ]] && echo 0 || echo 1)" "[$n] nesting: an adopted parent root is never deleted by the leaf"
 done
@@ -739,11 +771,15 @@ for kind in ts py; do
 done
 
 echo
+# H5d read the trap early; a `trap ... EXIT` installed since then would have replaced the guarded cleanup.
+if [[ "$(trap -p EXIT)" != "trap -- 'cleanup' EXIT" ]]; then
+  echo "[FATAL] the EXIT trap is no longer cleanup: $(trap -p EXIT)" >&2; exit 1
+fi
 # FLOOR = the EXACT case count of a full run (all leaves registered). Each registered leaf contributes
 # exactly 4 verdicts, so a leaf pair skipped LOUDLY (no node_modules, non-CI) lowers the floor by exactly
 # its own 4 each -- and a leaf registration deleted from this file is not a loud skip, so it cannot
 # shrink the floor: it lowers CASES below it. Raise it when an arm is added; never lower it to pass.
-FULL_CASES=136
+FULL_CASES=236
 MIN_CASES=$((FULL_CASES - 4 * N_SKIPPED))
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   echo "[FATAL] vacuity floor: $CASES cases executed, expected at least $MIN_CASES" >&2; exit 1
@@ -752,4 +788,7 @@ if [[ $((PASS + FAIL)) -ne "$CASES" ]]; then
   echo "[FATAL] accounting: PASS+FAIL=$((PASS + FAIL)) but CASES=$CASES" >&2; exit 1
 fi
 if [[ "$FAIL" -gt 0 ]]; then echo "FAILED: $FAIL/$CASES"; exit 1; fi
+if [[ "$CASES" -gt "$MIN_CASES" ]]; then
+  echo "[FATAL] $CASES cases executed but FULL_CASES accounts for $MIN_CASES: raise FULL_CASES with the new row" >&2; exit 1
+fi
 echo "OK: $PASS/$CASES"

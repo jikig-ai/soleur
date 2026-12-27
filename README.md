@@ -1,8 +1,8 @@
 # soleur
 
-The Company-as-a-Service platform. Collapse the friction between a startup idea and a billion-dollar outcome.
+Your AI Engineering Department: the technical co-founder you never had to hire, an AI CTO and AI engineering team that help you ship, operate and maintain your SaaS, while you approve every production release through a pull request in your own GitHub repository. Hand-picked beta for SaaS founders: [apply as a Beta Tester](https://soleur.ai/pricing/#apply).
 
-67 agents across engineering, finance, legal, marketing, operations, product, sales, and support -- compounding your company knowledge with every session.
+This repository holds the self-hosted Soleur plugin, the developer path: free and source-available under BSL 1.1, running in your own coding harness (Claude Code, Grok Build, Codex, Devin CLI, or OpenCode), with you paying your own model usage.
 
 [![Version](https://img.shields.io/github/v/release/jikig-ai/soleur)](https://github.com/jikig-ai/soleur/releases)
 [![License](https://img.shields.io/badge/License-BSL_1.1-blue.svg)](LICENSE)
@@ -11,7 +11,7 @@ The Company-as-a-Service platform. Collapse the friction between a startup idea 
 
 ## What is Soleur?
 
-Soleur gives a single founder the leverage of a full organization. **67 agents**, **4 commands**, and **104 skills** that compound your company knowledge over time -- every problem you solve makes the next one easier.
+Soleur's self-hosted plugin bundles **70 agents**, **4 commands**, and **114 skills** — led by engineering workflows with optional specialists across other company functions — compounding your project knowledge with every session.
 
 ## Installation
 
@@ -29,15 +29,18 @@ The plugin also loads in **Devin Cloud** sessions (`/handoff` or web app). Cloud
 
 **Codex:**
 
+Already using `soleur@soleur`? Follow the [migration guide](knowledge-base/engineering/codex-onboarding.md#migrate-an-existing-installation) to keep it available until the new hooks pass review.
+
 ```bash
-codex plugin marketplace add jikig-ai/soleur --sparse .agents/plugins --sparse plugins/soleur
-codex plugin add soleur@soleur
+codex plugin marketplace add jikig-ai/soleur --ref codex-marketplace --sparse .agents/plugins --sparse plugins &&
+  codex plugin add soleur-hooks@soleur-codex &&
+  codex plugin add soleur@soleur-codex
 ```
 
-Start a new Codex session, review the bundled hooks in `/hooks`, and use
-`$soleur:go <what you want to do>`. See the
-[Codex setup guide](knowledge-base/engineering/codex-onboarding.md) for local
-development, updates, and compatibility details.
+Start a new Codex session, review `soleur-hooks` in `/hooks`, and use
+`$soleur:go <what you want to do>`. This channel follows the latest tested
+build. Skill updates leave hook approvals intact. Changes to the hook package
+require review. See [updates and verification](knowledge-base/engineering/codex-onboarding.md#update-and-validate).
 
 **Grok Build:**
 
@@ -60,6 +63,16 @@ npx @soleur/opencode install
 ```
 
 Verify the install with `npx @soleur/opencode install --check` — it prints `opencode-install ok` when the vendored payload in `~/.config/opencode/soleur/` matches. (From a local checkout of this repository, you can also run `bun plugins/soleur/scripts/install-opencode-adapter.ts` and keep the checkout in place.) Use `/go <what you want to do>`. Commands are bare (`/go`, `/sync`, `/help`) and skills are invoked by bare id (`plan`, not `soleur:plan`), because OpenCode has no `soleur:` namespace. Two guards decide shell commands on OpenCode, and both run for real — a `deny` blocks the call, an `ask` opens a prompt — but they decide shell calls only: actions taken through OpenCode's code-mode `execute` are not covered. Soleur's operator-stage approval gate is not wired on OpenCode: those flows refuse rather than approve. OpenCode has no Stop hook, so the pipeline's `<promise>DONE</promise>` completion marker is advisory: a finished gate sequence is reported rather than hard-stopped, and autonomous skills rely on their own structural checks. `/version` is installed but reports an unknown version, because the canonical command resolves the plugin through `CLAUDE_PLUGIN_ROOT`, which this harness does not set. Full routing rules and the remaining capability differences: [OpenCode instructions](plugins/soleur/opencode/INSTRUCTIONS.md).
+
+**Google Antigravity CLI (`agy`):**
+
+Soleur loads as an Antigravity plugin via `.antigravity-plugin/plugin.json`. From a repository root containing the plugin:
+
+```bash
+agy
+```
+
+Start an Antigravity session and use `/soleur:go <what you want to do>`. Tool calls are translated natively to Antigravity primitives (`view_file`, `write_to_file`, `replace_file_content`, `run_command`, `invoke_subagent`), with background polling handled reactively through `schedule` rather than foreground sleep loops. See the [Antigravity instructions](plugins/soleur/antigravity/INSTRUCTIONS.md) for full mapping and dynamic domain subagent delegation.
 
 **Claude Code (recommended, via the published marketplace):**
 
@@ -237,7 +250,7 @@ Per-harness setup guides: [Claude Code](https://code.claude.com/docs/en/plugins)
 
 See **[full component reference](./plugins/soleur/README.md)** for all agents, commands, and skills.
 
-## Your AI Organization
+## Specialist Domains (Self-Hosted Plugin)
 
 | Department | What It Does | Entry Point |
 |-----------|-------------|-------------|

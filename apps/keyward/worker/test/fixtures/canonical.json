@@ -1,0 +1,46 @@
+{
+  "_comment": "Cross-language fixture for keyward canonical bytes and passphrase derivation. Expected values were computed with sha256sum and openssl dgst -mac HMAC, not with crypto.js. Canonical v2 (2026-12-09, #13799) binds the fixed signing suite and the committed ORIGIN: keyward/v2, ORIGIN, ed25519, then the request fields. The slice B host client (apps/keyward/host, Go) must reproduce every case; the enroll case (counter 0, added 2026-12-10 for #13762) also pins the enroll body bytes its builder emits.",
+  "canonical": [
+    {
+      "method": "POST",
+      "path": "/v1/release",
+      "label": "prd",
+      "counter_or_nonce": "7",
+      "body": "{\"label\":\"prd\",\"counter\":7,\"boot_id\":\"b0b0\"}",
+      "body_sha256": "4ffc6028f0d886ac30d71eb26daec2f9bbc90a29489bb37e6df26f87c40fab20",
+      "expected": "keyward/v2\nhttps://keyward.soleur-keyward.workers.dev\ned25519\nPOST\n/v1/release\nprd\n7\n4ffc6028f0d886ac30d71eb26daec2f9bbc90a29489bb37e6df26f87c40fab20"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/lock",
+      "label": "",
+      "counter_or_nonce": "nonce-abcdef0123456789",
+      "body": "",
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expected": "keyward/v2\nhttps://keyward.soleur-keyward.workers.dev\ned25519\nPOST\n/v1/admin/lock\n\nnonce-abcdef0123456789\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/enroll",
+      "label": "prd",
+      "counter_or_nonce": "0",
+      "body": "{\"label\":\"prd\",\"host_pub\":\"MCowBQYDK2VwAyEAAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\",\"counter\":0,\"age_r\":\"-----BEGIN AGE ENCRYPTED FILE-----\\nZml4dHVyZQ==\\n-----END AGE ENCRYPTED FILE-----\\n\",\"r_sha256\":\"66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925\",\"boot_id\":\"0f0e0d0c-0b0a-4908-8706-050403020100\"}",
+      "body_sha256": "dd4297d05f4404a9c8276a6b24119d48dc3f93b9633993c84e705833e7e3f3e7",
+      "expected": "keyward/v2\nhttps://keyward.soleur-keyward.workers.dev\ned25519\nPOST\n/v1/enroll\nprd\n0\ndd4297d05f4404a9c8276a6b24119d48dc3f93b9633993c84e705833e7e3f3e7"
+    }
+  ],
+  "passphrase": [
+    {
+      "kek_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "label": "prd",
+      "kek_version": 1,
+      "expected": "d8d531adbb6ccc43b0d6a39487b9e64d97f22f5be333835f0b204cae9aeb17e0"
+    },
+    {
+      "kek_hex": "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100",
+      "label": "rehearsal-1",
+      "kek_version": 2,
+      "expected": "54e855f57e3c1e82849854d6c6a2a54265b8a4a9d5106632f12daabc8548eca5"
+    }
+  ]
+}

@@ -39,3 +39,11 @@ Known pre-existing gap, not changed here: `cronGhPagesCertReissueOnFailure` (`se
 - Each owner covered by this pattern adds one served function (the settle function, pinned in `function-registry-count.test.ts`), and the SDK registers a second, `<id>-failure`, from the `onFailure` key.
 - A cancel settles after the grace sleep, not immediately. For the leader loop, a timed-out card can show "Working" for up to about 12 minutes.
 - The pattern depends on server behaviour measured on 1.19.4. An Inngest server upgrade should re-run the measurement (the plan's I-1 recipe) before relying on it.
+
+## Amendment (2026-11-30, Ref #12787) — re-measured on v1.45.1 and v1.53.0
+
+Measured on `inngest` v1.45.1 and v1.53.0 with SDK 4.26.0 against Postgres and Redis. Evidence: `knowledge-base/engineering/operations/references/inngest-cli-respike.md`. The decision is unchanged.
+
+- Holds on both: a failure past retries reaches `onFailure` only; a finish timeout and a cancel emit only `inngest/function.cancelled`, and the settle function ran exactly once for each.
+- Holds on both: the cancelled payload, read from a finish timeout, carries `_inngest`, `event` (numeric `event.ts`), `events`, `function_id`, `run_id` and no `error`. The failure envelope's `id` equals the failed run id. A hand-sent `inngest/function.cancelled` is rejected with HTTP 400 on `/e/` and `/v2` only: `/mcp` `send_event` skips the name check and needs no key (source, both tags). This supersedes the Context section's "outside callers cannot forge that trigger". Network scoping and the scoped write in this decision still limit it.
+- Does not reproduce on either: the Context section's `DELETE /v1/runs/<id>` returned 404 on every try: about 17 s on a running run, then after its 20 s finish timeout. The cancel above was made with the `cancelRun` GraphQL mutation. The cause was not established, and no repository code calls the `DELETE` route.

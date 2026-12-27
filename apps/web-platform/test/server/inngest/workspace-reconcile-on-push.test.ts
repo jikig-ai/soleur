@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeRepoUrl } from "@/lib/repo-url";
+import { InstallationNotBoundError } from "@/server/github/installation-errors";
 
 // ADR-044 — Inngest reconcile on `platform/workspace.reconcile.requested`.
 //
@@ -98,6 +99,12 @@ const serviceFrom = vi.fn((table: string) => {
 
 vi.mock("@/lib/supabase/service", () => ({
   createServiceClient: () => ({ from: serviceFrom }),
+}));
+
+const assertCustomerInstallationBoundSpy = vi.fn();
+vi.mock("@/server/github/customer-bindings", () => ({
+  assertCustomerInstallationBound: (...args: unknown[]) =>
+    assertCustomerInstallationBoundSpy(...args),
 }));
 
 const syncWorkspaceSpy = vi.fn();
@@ -270,6 +277,8 @@ beforeEach(() => {
   EXISTING_DIRS.clear();
   serviceFrom.mockClear();
   repoUrlFilterSpy.mockClear();
+  assertCustomerInstallationBoundSpy.mockReset();
+  assertCustomerInstallationBoundSpy.mockResolvedValue(undefined);
   syncWorkspaceSpy.mockReset();
   appendKbSyncRowSpy.mockClear();
   appendKbSyncRowForWorkspaceSpy.mockClear();
@@ -328,7 +337,9 @@ describe("reconcile — happy path (single workspace)", () => {
       42,
       wsPath("77777777-7777-4777-8777-777777777777"),
       expect.anything(),
-      expect.objectContaining({ userId: "55555555-5555-4555-8555-555555555555", op: "push" }),
+      // review D43: a system job keyed on the workspace (the owner is not the acting principal; an owner-less
+      // workspace must heal too), never a userId
+      { system: true, workspaceId: "77777777-7777-4777-8777-777777777777", op: "push" },
     );
     const rows = APPENDS.get("55555555-5555-4555-8555-555555555555")!;
     expect(rows.at(-1)).toEqual(
@@ -413,6 +424,59 @@ describe("reconcile — schema gate (v=1 drains)", () => {
   });
 });
 
+describe("reconcile — customer installation binding", () => {
+  const WS = "77777777-7777-4777-8777-777777777777";
+  const OWNER = "55555555-5555-4555-8555-555555555555";
+
+  it("typed-skips an unbound installation before URL composition or workspace side effects", async () => {
+    WORKSPACE_ROWS = [{ id: WS }];
+    OWNERS.set(WS, OWNER);
+    EXISTING_DIRS.add(wsPath(WS));
+    syncWorkspaceSpy.mockResolvedValue({ ok: true });
+    assertCustomerInstallationBoundSpy.mockRejectedValue(
+      new InstallationNotBoundError(42),
+    );
+
+    const handler = await importHandler();
+    const step = makeStep();
+    const result = await handler({ event: makeEvent(), step, logger });
+
+    expect(result).toEqual({ ok: false, reason: "installation_not_bound" });
+    expect(assertCustomerInstallationBoundSpy).toHaveBeenCalledWith(42);
+    expect(step.calls).toContainEqual({
+      name: "assert-customer-installation-bound",
+    });
+    expect(repoUrlFilterSpy).not.toHaveBeenCalled();
+    expect(serviceFrom).not.toHaveBeenCalled();
+    expect(syncWorkspaceSpy).not.toHaveBeenCalled();
+    expect(ensureWorkspaceRepoClonedSpy).not.toHaveBeenCalled();
+    expect(appendKbSyncRowSpy).not.toHaveBeenCalled();
+    expect(appendKbSyncRowForWorkspaceSpy).not.toHaveBeenCalled();
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(warnSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(addBreadcrumbSpy).toHaveBeenCalledTimes(1);
+    expect(addBreadcrumbSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: "info",
+        data: expect.objectContaining({ installationId: 42, deliveryId: "delivery-1" }),
+      }),
+    );
+  });
+
+  it("propagates credential and unknown binding-check failures", async () => {
+    assertCustomerInstallationBoundSpy.mockRejectedValue(
+      new Error("synthetic credential unavailable"),
+    );
+    const handler = await importHandler();
+
+    await expect(
+      handler({ event: makeEvent(), step: makeStep(), logger }),
+    ).rejects.toThrow("synthetic credential unavailable");
+    expect(serviceFrom).not.toHaveBeenCalled();
+    expect(syncWorkspaceSpy).not.toHaveBeenCalled();
+  });
+});
+
 describe("reconcile — no workspace match (pino-only, no Sentry)", () => {
   it("logs the expected skip to pino (Better Stack) and does NOT mirror to Sentry", async () => {
     WORKSPACE_ROWS = [];
@@ -465,6 +529,22 @@ describe("reconcile — ignored internal repo (stop the source)", () => {
     expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
   });
 
+  it("also ignores soleur-ai/soleur by default during the dual-org bridge (#13471)", async () => {
+    WORKSPACE_ROWS = [];
+    const handler = await importHandler();
+    const result = await handler({
+      event: makeEvent({ fullName: "soleur-ai/soleur" }),
+      step: makeStep(),
+      logger,
+    });
+
+    expect(result).toEqual({ ok: false, reason: "ignored-internal-repo" });
+    expect(syncWorkspaceSpy).not.toHaveBeenCalled();
+    expect(loggerInfoSpy).not.toHaveBeenCalled();
+    expect(warnSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+  });
+
   it("RECONCILES an ignored repo that HAS a connected workspace, logs at info, does not page (regression: dogfood KB freeze + #4706 over-warn)", async () => {
     // The bug: the ignore check ran BEFORE resolution, so a real connected
     // workspace on an ignored repo (founder dogfooding their KB from the
@@ -492,7 +572,9 @@ describe("reconcile — ignored internal repo (stop the source)", () => {
       42,
       wsPath("77777777-7777-4777-8777-777777777777"),
       expect.anything(),
-      expect.objectContaining({ userId: "55555555-5555-4555-8555-555555555555", op: "push" }),
+      // review D43: a system job keyed on the workspace (the owner is not the acting principal; an owner-less
+      // workspace must heal too), never a userId
+      { system: true, workspaceId: "77777777-7777-4777-8777-777777777777", op: "push" },
     );
     expect(APPENDS.get("55555555-5555-4555-8555-555555555555")!.at(-1)).toEqual(
       expect.objectContaining({ trigger: "webhook_push", ok: true }),
@@ -647,6 +729,61 @@ describe("reconcile — sync failure", () => {
         error_class: "non_fast_forward",
         workspace_id: "77777777-7777-4777-8777-777777777777",
       }),
+    );
+  });
+
+  it("D23: a designed hold (`held` set) keeps the ok:false audit row but skips the op=sync capture (the self-heal already emitted it, debounced)", async () => {
+    WORKSPACE_ROWS = [{ id: "77777777-7777-4777-8777-777777777777" }];
+    OWNERS.set("77777777-7777-4777-8777-777777777777", "55555555-5555-4555-8555-555555555555");
+    EXISTING_DIRS.add(wsPath("77777777-7777-4777-8777-777777777777"));
+    syncWorkspaceSpy.mockResolvedValue({
+      ok: false,
+      error: new Error("non-fast-forward with held local commits"),
+      errorClass: "non_fast_forward",
+      held: "held_commits",
+    });
+
+    const handler = await importHandler();
+    const result = await handler({ event: makeEvent(), step: makeStep(), logger });
+
+    expect(result).toEqual({ ok: false, reason: "no-workspace-synced" });
+    expect(APPENDS.get("55555555-5555-4555-8555-555555555555")!.at(-1)).toEqual(
+      expect.objectContaining({
+        ok: false,
+        error_class: "non_fast_forward",
+        workspace_id: "77777777-7777-4777-8777-777777777777",
+      }),
+    );
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ op: "sync" }),
+    );
+  });
+
+  it("installation_not_bound keeps the ok:false audit row but skips duplicate op=sync capture", async () => {
+    WORKSPACE_ROWS = [{ id: "77777777-7777-4777-8777-777777777777" }];
+    OWNERS.set("77777777-7777-4777-8777-777777777777", "55555555-5555-4555-8555-555555555555");
+    EXISTING_DIRS.add(wsPath("77777777-7777-4777-8777-777777777777"));
+    syncWorkspaceSpy.mockResolvedValue({
+      ok: false,
+      error: new Error("not bound"),
+      errorClass: "installation_not_bound",
+    });
+
+    const handler = await importHandler();
+    const result = await handler({ event: makeEvent(), step: makeStep(), logger });
+
+    expect(result).toEqual({ ok: false, reason: "no-workspace-synced" });
+    expect(APPENDS.get("55555555-5555-4555-8555-555555555555")!.at(-1)).toEqual(
+      expect.objectContaining({
+        ok: false,
+        error_class: "installation_not_bound",
+        workspace_id: "77777777-7777-4777-8777-777777777777",
+      }),
+    );
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ op: "sync" }),
     );
   });
 
@@ -1002,10 +1139,91 @@ describe("reconcile — cross-tenant isolation (fan-out per workspace)", () => {
     const handler = await importHandler();
     await handler({ event: makeEvent(), step: makeStep(), logger });
 
-    const aCall = syncWorkspaceSpy.mock.calls.find((c) => c[3].userId === "55555555-5555-4555-8555-555555555555")!;
-    const bCall = syncWorkspaceSpy.mock.calls.find((c) => c[3].userId === "66666666-6666-4666-8666-666666666666")!;
+    // D43: the sync context is keyed on the workspace (a system job), so each call's path must match its own workspaceId
+    const aCall = syncWorkspaceSpy.mock.calls.find((c) => c[3].workspaceId === "77777777-7777-4777-8777-777777777777")!;
+    const bCall = syncWorkspaceSpy.mock.calls.find((c) => c[3].workspaceId === "88888888-8888-4888-8888-888888888888")!;
+    expect(syncWorkspaceSpy.mock.calls.every((c) => c[3].system === true && c[3].userId === undefined)).toBe(true);
     expect(aCall[1]).toBe(wsPath("77777777-7777-4777-8777-777777777777"));
     expect(bCall[1]).toBe(wsPath("88888888-8888-4888-8888-888888888888"));
     expect(aCall[1]).not.toBe(bCall[1]);
+  });
+
+  it("waits on withWorkspacePermissionLock before reading isReadyGitWorkTree and releases before ensureWorkspaceRepoCloned (#14085)", async () => {
+    const { withWorkspacePermissionLock } = await import("@/server/workspace-permission-lock");
+    const WS = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const OWNER = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    WORKSPACE_ROWS = [{ id: WS }];
+    OWNERS.set(WS, OWNER);
+
+    const targetPath = wsPath(WS);
+    const order: string[] = [];
+    let enteredLock!: () => void;
+    let releaseLock!: () => void;
+    const inLock = new Promise<void>((r) => {
+      enteredLock = r;
+    });
+    const gate = new Promise<void>((r) => {
+      releaseLock = r;
+    });
+
+    let probeCount = 0;
+    isReadyGitWorkTreeSpy.mockImplementation(() => {
+      probeCount++;
+      order.push(`isReady-${probeCount}`);
+      return probeCount > 1;
+    });
+    ensureWorkspaceRepoClonedSpy.mockImplementation(async () => {
+      order.push("clone-start");
+      // Prove the readiness barrier released the non-re-entrant lock before invoking ensureWorkspaceRepoCloned.
+      await withWorkspacePermissionLock(targetPath, async () => {
+        order.push("clone-lock-acquired");
+      });
+      return "ok";
+    });
+    syncWorkspaceSpy.mockResolvedValue({ ok: true });
+
+    let membersQueried!: () => void;
+    const reachedMembers = new Promise<void>((r) => {
+      membersQueried = r;
+    });
+    const origServiceFrom = serviceFrom.getMockImplementation()!;
+    serviceFrom.mockImplementation((table: string) => {
+      if (table === "workspace_members") membersQueried();
+      return origServiceFrom(table);
+    });
+
+    const handler = await importHandler();
+    const holder = withWorkspacePermissionLock(targetPath, async () => {
+      order.push("holder-start");
+      enteredLock();
+      await gate;
+      order.push("holder-end");
+    });
+
+    await inLock;
+    let reconcilePromise!: Promise<unknown>;
+    try {
+      reconcilePromise = handler({ event: makeEvent(), step: makeStep(), logger });
+      // Wait deterministically until workspace_members has been queried (immediately before line 378),
+      // then drain the full microtask queue via setImmediate so an unlocked isReadyGitWorkTree would have fired.
+      await reachedMembers;
+      await new Promise<void>((r) => setImmediate(r));
+      expect(order).toEqual(["holder-start"]);
+      expect(isReadyGitWorkTreeSpy).not.toHaveBeenCalled();
+    } finally {
+      serviceFrom.mockImplementation(origServiceFrom);
+      releaseLock();
+    }
+
+    const [, result] = await Promise.all([holder, reconcilePromise]);
+    expect(result).toEqual({ ok: true, synced: 1 });
+    expect(order).toEqual([
+      "holder-start",
+      "holder-end",
+      "isReady-1",
+      "clone-start",
+      "clone-lock-acquired",
+      "isReady-2",
+    ]);
   });
 });

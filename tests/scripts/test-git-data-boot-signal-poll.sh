@@ -458,13 +458,21 @@ for job in git_data_host_create git_data_host_replace; do
   tmo="$(grep -m1 -E '^    timeout-minutes: [0-9]+$' <<<"$blk" | grep -oE '[0-9]+$' || true)"
   # 20 reads x (30 s sleep + 45 s read cap + 5 s kill grace) + 10 min for plan/apply
   # + 5 min for the steps that run BEFORE `Terraform plan`. That last term is the one an
-  # earlier revision of this floor omitted: the create job runs eleven of them (checkout,
-  # setup-terraform, the Doppler install, input validation, three interlocks that each reach
-  # Doppler / the GitHub API / Better Stack, keygen, the secrets check, the R2 credential
-  # extraction, terraform init), so a floor priced on plan+apply alone certifies a margin
+  # earlier revision of this floor omitted: the create job runs twelve of them (checkout,
+  # setup-terraform, the credential load, input validation, four interlocks - three that each
+  # reach Doppler / the GitHub API / Better Stack, and the plaintext-id interlock, one local
+  # file read - keygen, the secrets check, the R2 credential extraction, terraform init), so a floor priced on plan+apply alone certifies a margin
   # that does not exist. Overrunning it cancels the job MID-POLL with no VERDICT line —
   # the "could not tell" state this suite's subject exists to remove.
-  need=$(( (20 * (30 + 45 + 5) + 59) / 60 + 10 + 5 ))
+  # (keyward B-2, #13890) + 30 min, the keyward preconditions step's own timeout-minutes (its window poll
+  # runs before the delete, so it costs no downtime) + 11 min for the enroll readback (scripts/lib/keyward-enroll-readback.sh:
+  # a 20 x 30 s = 600 s wall clock plus one 45 + 5 s read, after its 20 s server-id lookup). Re-priced in B-2 review (K2.6).
+  # + the pin-load step's REDEPLOY_TIMEOUT_S (track.sh's poll bound; read from the step, so raising it re-prices this).
+  pin_step="$(extract_step "$job" "Load the rotated git-data pin")"
+  redeploy_s="$(sed -nE 's/^REDEPLOY_TIMEOUT_S: "([0-9]+)"$/\1/p' <<<"$pin_step")"
+  if [[ "$redeploy_s" =~ ^[1-9][0-9]*$ ]]; then _report "S19 $job: pin-load step carries a numeric REDEPLOY_TIMEOUT_S ($redeploy_s)" ok
+  else _report "S19 $job: pin-load step carries a numeric REDEPLOY_TIMEOUT_S" bad "got '$redeploy_s'"; redeploy_s=99999; fi
+  need=$(( (20 * (30 + 45 + 5) + 59) / 60 + 10 + 5 + 30 + (20 + 600 + 45 + 5 + 59) / 60 + (redeploy_s + 59) / 60 ))
   if [[ "$tmo" =~ ^[0-9]+$ ]] && (( tmo >= need )); then _report "S19 $job: timeout-minutes ($tmo) covers the poll ($need)" ok
   else _report "S19 $job: timeout-minutes covers the poll" bad "timeout-minutes='$tmo' need>=$need"; fi
   sum_step="$(extract_step "$job" "Dispatch summary")"
@@ -730,7 +738,8 @@ _total=$((pass + fail))
 # RAISED 216 -> 251 (#10138), ITEMISED: 7 S24a-g the wipe field read's SQL, pins, credential route and relative-target
 #     refusal; 27 S24h-zh the pure verdict (ok + journal reporting, absent vs unreadable, strict freshness, each required
 #     field wrong or missing, newest row decides, a must-PASS shape); 1 S24zi no row value is echoed.
-_EXACT=251
+# RAISED 251 -> 253 (#13890 B-2 fix round): S19 x2 jobs, the pin-load step's REDEPLOY_TIMEOUT_S is read and priced.
+_EXACT=253
 if (( _total != _EXACT )); then
   printf 'FAIL: assertion count: %d ran, expected exactly %d — coverage changed; update _EXACT deliberately\n' "$_total" "$_EXACT" >&2
   exit 1

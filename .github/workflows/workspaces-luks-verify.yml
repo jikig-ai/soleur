@@ -33,8 +33,8 @@
 # and git-data-cutover use. Creds are held here in GitHub secrets; nothing is held on the host.
 #
 # Host identity on that bridge (#7226, ADR-237): the composite verifies web-1 against the committed
-# ECDSA-P256 pin in apps/web-platform/infra/web-1-ssh-host-key.pub (strict host-key checking,
-# HostKeyAlias=web-1), so a CF-edge adversary without web-1's host private key can no longer return
+# ECDSA-P256 pin in apps/web-platform/infra/web-1-ssh-host-key.pub (strict host-key checking under the
+# web-1 alias of its generated ssh_config, #12867 J-a), so a CF-edge adversary without web-1's host private key can no longer return
 # a forged PASSED verdict. A pin mismatch fails this run closed — never loosen the bridge's options
 # to recover; re-capture the pin (runbook git-data-luks-cutover-5274.md, web-1 re-capture). Before
 # the pinned bridge merged, this verdict travelled over an unverified channel; see the counsel-audit
@@ -78,10 +78,12 @@
 # Note the SCHEDULER is not the issue: since the #6178 cutover (ADR-100, which supersedes the
 # #5450 same-host durable-backend framing) the Inngest SCHEDULER runs on its
 # own host (hcloud_server.inngest, 10.0.1.40). EXECUTION is. Inngest calls step requests at the
-# registered serve URL https://app.soleur.ai/api/inngest (Cloudflare → the `app` A record, web-1 only;
-# the --sdk-url http://10.0.1.10:3000/api/inngest in inngest-host.tf is the registration poll —
-# #8611/ADR-243), i.e. the app on WEB-1 — the very host whose volume this workflow verifies — with no failover to web-2
-# (serving-weight 0, ADR-143 D2). So a cron-*.ts that dispatched this verifier would itself execute
+# registered serve URL https://app.soleur.ai/api/inngest, which the Cloudflare LB steers to either
+# serving web host, and exec-placement.ts forwards a pinned (volume-bound) call to the exec host
+# (the --sdk-url in inngest-host.tf is the registration poll — #8611/ADR-243; declared as the same
+# public serve URL since #10538 remedy (c), live after the owner's inngest-host-replace), i.e. this
+# verifier would run on WEB-1 — the very host whose volume this workflow verifies — with no fallback
+# to web-2 for pinned work. So a cron-*.ts that dispatched this verifier would itself execute
 # on the subject: if web-1 is gone the callback never lands, the function never runs, no dispatch is
 # issued, and the check reports SILENCE — read as health — in exactly the failure it exists to
 # catch. A native GHA `schedule:` has no dependency on web-1. Recorded in ADR-033 by the scope note.
@@ -154,34 +156,47 @@ permissions:
 
 env:
   INFRA_DIR: apps/web-platform/infra
-  CLOUDFLARED_VERSION: "2026.5.0"
-  CLOUDFLARED_SHA256: "0095e46fdc88855d801c4d304cb1f5dd4bd656116c47ab94c2ad0ae7cda1c7ec"
+  CLOUDFLARED_VERSION: "2026.10.4"
+  CLOUDFLARED_SHA256: "ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42"
   # web-1 private IP — single source for BOTH the bridge `server-ip` (NAT redirect
   # scope) and the probe `WEB_HOST` (dial target); they MUST match.
   WEB_HOST_PRIVATE_IP: "10.0.1.10"
 
 jobs:
   verify:
+    environment: ssh-bridge
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
-      - name: Install Doppler CLI
-        uses: DopplerHQ/cli-action@5351693ec144fc7f7a2d30025061acfc3c53c47c # v4
+      - name: Install Doppler CLI (pinned)
+        env:
+          DOPPLER_CLI_VERSION: "3.75.3"
+          DOPPLER_CLI_SHA256: "9c840cdd32cffff06d048329549ba2fa908146b385f21cd1d54bf34a0082d0db"
+        run: |
+          set -euo pipefail
+          d="${RUNNER_TEMP:?}/doppler-cli"
+          mkdir -p "$d"
+          curl -q --proto =https --proto-redir =https -sSL --fail --retry 5 --retry-all-errors --connect-timeout 10 --max-time 60 \
+            --retry-max-time 180 -o "$d/doppler.tar.gz" \
+            "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
+          echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
+          unset TAR_OPTIONS
+          tar xzf "$d/doppler.tar.gz" -C "$d" doppler
+          rm -f "$d/doppler.tar.gz"
+          echo "$d" >> "$GITHUB_PATH"
 
       - name: Verify required secrets present
         env:
-          DOPPLER_TOKEN_CHECK: ${{ secrets.DOPPLER_TOKEN }}
           RESEND_API_KEY_CHECK: ${{ secrets.RESEND_API_KEY }}
           SENTRY_INGEST_DOMAIN_CHECK: ${{ secrets.SENTRY_INGEST_DOMAIN }}
           SENTRY_PROJECT_ID_CHECK: ${{ secrets.SENTRY_PROJECT_ID }}
           SENTRY_PUBLIC_KEY_CHECK: ${{ secrets.SENTRY_PUBLIC_KEY }}
         run: |
           set -euo pipefail
-          # DOPPLER_TOKEN is the only HARD requirement: without it the probe cannot run at all, so
-          # there is no verification to protect.
-          [[ -n "$DOPPLER_TOKEN_CHECK" ]] || { echo "::error::DOPPLER_TOKEN not configured."; exit 1; }
+          # SSH bridge credentials are validated fail-closed inside cf-tunnel-ssh-bridge
+          # (inputs.doppler-token-ssh-bridge -> soleur-ssh-bridge/prd, #10582).
 
           # Everything below is a NOTIFICATION channel, and a notification credential must never
           # take the verification itself dark. An earlier revision hard-exited on an empty
@@ -194,7 +209,7 @@ jobs:
           # to surface a rotated key at the top of an ordinary run instead of mid-incident on the
           # one run where the page matters. Warn loudly, record it, and keep verifying.
           degraded=""
-          [[ -n "$RESEND_API_KEY_CHECK" ]] || { echo "::warning::RESEND_API_KEY not configured — the drift/readiness ops page CANNOT be sent this run."; degraded="${degraded}ops-email "; }
+          [[ -n "$RESEND_API_KEY_CHECK" ]] || { echo "::warning::RESEND_API_KEY not configured — the drift/readiness/posture ops page CANNOT be sent this run."; degraded="${degraded}ops-email "; }
           # The Sentry triple feeds the Crons check-in — the ONLY layer that can see a run that
           # never happened. A rotated key here is worse than silence: the check-in stops, and the
           # monitor then pages "missed check-in", which reads as "the schedule is dark" while the
@@ -209,14 +224,16 @@ jobs:
       - name: CF Tunnel SSH bridge
         uses: ./.github/actions/cf-tunnel-ssh-bridge
         with:
-          doppler-token: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-ssh-bridge: ${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}
           infra-dir: ${{ env.INFRA_DIR }}
           cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
           cloudflared-sha256: ${{ env.CLOUDFLARED_SHA256 }}
-          # server-ip == WEB_HOST (10.0.1.10): scopes the NAT redirect to the
-          # address the probe SSHes to + enables the WEB_HOST_SSH export. No
-          # infra-state read here. Single-sourced from env.WEB_HOST_PRIVATE_IP.
+          # server-ip == WEB_HOST (web-1's private address): bash mode, which exports
+          # WEB_HOST_SSH = `ssh -F <generated config>`; WEB_HOST is an alias of its
+          # `Host jump` block (#12867 J-a). No NAT and no infra-state read here.
+          # Single-sourced from env.WEB_HOST_PRIVATE_IP.
           server-ip: ${{ env.WEB_HOST_PRIVATE_IP }}
+          allowed-hosts: web-1
 
       - name: Re-assert /workspaces LUKS at-rest (read-only)
         # (#6808) LOAD-BEARING id: the alarm and the Sentry check-in both gate on
@@ -225,9 +242,9 @@ jobs:
         # rename fails loudly instead of quietly leaning on the fallback.
         id: reassert
         env:
-          # The bridge exports WEB_HOST_SSH as the exact ssh invocation (key -i <keyfile> + the
-          # iptables NAT redirect scoped to server-ip; no ProxyCommand — the Go/bash client dials
-          # 10.0.1.10:22 which the kernel redirects to the local cloudflared forward).
+          # The bridge exports WEB_HOST_SSH as the exact ssh invocation, `ssh -F <generated config>`
+          # (#12867 J-a): WEB_HOST is web-1's address, an alias of the config's `Host jump` block, which
+          # dials the local cloudflared listener under web-1's pin with the CI key. No NAT rule.
           WEB_HOST: ${{ env.WEB_HOST_PRIVATE_IP }}
           # prd_workspaces_luks-scoped boot token — luks-monitor.sh reads WORKSPACES_LUKS_KEY via
           # `doppler … --config prd_workspaces_luks`, so it needs this token. Delivered via a 0600
@@ -311,7 +328,7 @@ jobs:
           # future producer/consumer drift of exactly this kind.
           is_probe_integrity() {
             case "${1:-}" in
-              readyz_gate_regression|readyz_unparseable|readyz_unreachable|readiness_helper_unavailable|workspace_count_baseline_missing|workspace_count_unreadable|mapper_path_override_refused|doppler_unreachable|heartbeat_url_absent|heartbeat_push_failed|covered_inode_peek_failed|escrow_check_failed)
+              readyz_gate_regression|readyz_unparseable|readyz_unreachable|readiness_helper_unavailable|workspace_count_baseline_missing|workspace_count_unreadable|mapper_path_override_refused|doppler_unreachable|heartbeat_url_absent|heartbeat_push_failed|covered_inode_peek_failed|escrow_check_failed|cipher_unreadable)
                 return 0 ;;
             esac
             return 1
@@ -351,6 +368,18 @@ jobs:
           is_at_rest_drift() {
             case "${1:-}" in
               not_mounted|mount_not_mapper|mapper_absent|device_not_luks|escrow_passphrase_mismatch|header_uuid_unreadable|fstab_mnt_data_lines|fstab_mapper_line_missing|covered_inode_not_immutable)
+                return 0 ;;
+            esac
+            return 1
+          }
+
+          # CIPHER-POSTURE ALLOWLIST (#13772, ADR-343) — strictly disjoint from is_at_rest_drift()
+          # and is_probe_integrity(). The volume IS still LUKS-encrypted (NOT plaintext at rest),
+          # so cipher_weak emits outcome_class=posture (P1 security + ops email) without triggering
+          # the published-claim falsification legal escalation reserved for `drift`.
+          is_cipher_posture() {
+            case "${1:-}" in
+              cipher_weak)
                 return 0 ;;
             esac
             return 1
@@ -595,6 +624,9 @@ jobs:
             if is_at_rest_drift "$reason"; then
               echo "::error::workspaces-luks AT-REST re-assert FAILED (rc=$probe_rc, reason=$reason) — see the emitted Sentry event: feature=workspaces-luks op=workspaces-luks-drift."
               emit_class drift "$reason"
+            elif is_cipher_posture "$reason"; then
+              echo "::error::workspaces-luks CIPHER-POSTURE re-assert FAILED (rc=$probe_rc, reason=$reason) — active LUKS cipher/keysize does not match the AES-256-XTS (512-bit) floor; the volume is still LUKS-encrypted. See Sentry event: feature=workspaces-luks op=workspaces-luks-drift."
+              emit_class posture "$reason"
             else
               echo "::error::workspaces-luks re-assert exited $probe_rc with reason='${reason:-unparsed}', which is NOT a recognised at-rest verdict. This run proves NOTHING about the volume — do NOT run a data-recovery procedure and do NOT treat it as an encryption-claim regression."
               emit_class unavailable "${reason:-unparsed}"
@@ -624,6 +656,11 @@ jobs:
             exit 1
           fi
           grep -E '^\[luks-monitor\] SOLEUR_WORKSPACES_READYZ ' "$probe_log" || true
+          if [[ "$(grep -cE '^\[luks-monitor\] OK: /mnt/data is LUKS-backed \([^()]* cipher=aes-xts-plain64 keysize=512 [^()]*\)$' "$probe_log" || true)" -lt 1 ]]; then
+            echo "::error::the active LUKS cipher/keysize verdict (cipher=aes-xts-plain64 keysize=512) is ABSENT from the probe output. Treat as FAILED (unavailable), not passed."
+            emit_class unavailable cipher_verdict_absent
+            exit 1
+          fi
           # The alarm_selftest rehearsal classifies an otherwise-healthy run as `selftest`, which is
           # a non-`pass` class and therefore trips the alarm's REAL class clause. Forcing the alarm
           # from inside its own `if:` instead would have exercised every conjunct EXCEPT the one
@@ -659,24 +696,15 @@ jobs:
       - name: Tear down cloudflared SSH bridge
         if: always()
         shell: bash
-        run: |
-          set +e
-          if [[ -n "${SERVER_IP:-}" ]]; then
-            sudo iptables -t nat -D OUTPUT -d "$SERVER_IP" -p tcp --dport 22 \
-              -j REDIRECT --to-ports 2222 2>/dev/null || true
-          fi
-          if [[ -n "${CLOUDFLARED_PID:-}" ]]; then
-            kill "$CLOUDFLARED_PID" 2>/dev/null || true
-          fi
-          if [[ -n "${CI_SSH_KEYFILE:-}" && -f "$CI_SSH_KEYFILE" ]]; then
-            shred -u "$CI_SSH_KEYFILE" 2>/dev/null || true
-          fi
-          if [[ -f /tmp/cloudflared.log ]]; then tail -n 200 /tmp/cloudflared.log || true; fi
+        # The bridge's own teardown.sh (T9, #12867 J-a): cloudflared, the CI keyfile, the generated
+        # ssh_config and its known_hosts (bash mode installs no NAT rule), then the tail of
+        # /tmp/cloudflared.log. It reads only what the bridge recorded and always exits 0.
+        run: bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh
 
       # The alarm steps run AFTER the bridge teardown above, so the CI SSH key is already shredded
       # before any `gh` call is made.
 
-      - name: Page ops by email (drift and readiness only)
+      - name: Page ops by email (drift, readiness, and posture)
         id: ops_email
         # `unavailable` deliberately gets NO direct page. A CF-edge outage or an SSH drop is a
         # can't-measure, and a per-run email on a flapping tunnel is noise the operator learns to
@@ -694,7 +722,8 @@ jobs:
         if: >-
           ${{ always() && (github.event_name == 'schedule' || inputs.alarm_selftest)
               && (steps.reassert.outputs.outcome_class == 'drift'
-                  || steps.reassert.outputs.outcome_class == 'readiness') }}
+                  || steps.reassert.outputs.outcome_class == 'readiness'
+                  || steps.reassert.outputs.outcome_class == 'posture') }}
         # An email-delivery fault must not red a verify that otherwise ran correctly, and `outcome`
         # (unlike `conclusion`) still records the failure for the issue body below.
         continue-on-error: true
@@ -799,6 +828,11 @@ jobs:
                 headline="The volume is a correct LUKS mapper, but the app cannot serve from it"
               fi
               ;;
+            posture)
+              title="[ci/luks-verify] active LUKS cipher/keysize below AES-256-XTS floor on /mnt/data"
+              bare_labels=("ci/luks-verify" "luks/class-posture" "type/security" "priority/p1-high" "action-required")
+              headline="The live LUKS mapper is active, but its cipher or keysize does not match the AES-256-XTS (512-bit) floor"
+              ;;
             selftest)
               title="[ci/luks-verify] SELF-TEST — ignore"
               bare_labels=("ci/luks-verify" "luks/class-selftest")
@@ -876,6 +910,15 @@ jobs:
                 printf 'volume: an SSH transport drop, a missing bundle, a probe-integrity refusal, or an edge\n'
                 printf 'outage on the app liveness check. Do NOT run a data-recovery procedure for this class.\n\n'
                 ;;
+              posture)
+                printf '### Internal symmetric-floor posture finding (volume remains LUKS-encrypted)\n\n'
+                printf 'The live `/mnt/data` volume IS mounted via `crypto_LUKS` (NOT plaintext at rest and NOT\n'
+                printf 'a legal-falsification escalation of published encryption statements).\n'
+                printf 'However, `cryptsetup status` reported an active cipher or keysize below Soleur'\''s internal\n'
+                printf 'AES-256-XTS (512-bit) Grover-safe symmetric floor (ADR-343). Inspect the `cipher` and\n'
+                printf '`keysize` tags on the Sentry `workspaces-luks-drift` event and schedule an immutable\n'
+                printf 're-provision/cutover rather than a plaintext emergency rollback.\n\n'
+                ;;
               selftest)
                 printf 'Filed by a deliberate alarm_selftest dispatch to prove this step is reachable under\n'
                 printf 'real GitHub expression evaluation. Close it.\n\n'
@@ -943,6 +986,8 @@ jobs:
         env:
           ACTOR: ${{ github.actor }}
           JOB_STATUS: ${{ job.status }}
+          OUTCOME_CLASS: ${{ steps.reassert.outputs.outcome_class }}
+          OUTCOME_REASON: ${{ steps.reassert.outputs.outcome_reason }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           {
@@ -950,9 +995,10 @@ jobs:
             echo ""
             echo "**Actor:** ${ACTOR}"
             echo "**Status:** ${JOB_STATUS}"
+            echo "**Outcome:** ${OUTCOME_CLASS:-unknown} (${OUTCOME_REASON:-unknown})"
             echo "**Run:** ${RUN_URL}"
             echo ""
-            echo "Re-assert of /mnt/data == LUKS mapper + escrow + /health + /internal/readyz + workspace inventory."
+            echo "Re-assert of /mnt/data == LUKS mapper + active AES-256-XTS (512-bit) cipher + escrow + /health + /internal/readyz + workspace inventory."
             echo "Non-destructive: no freeze, no flip, no wipe. The readyz check write+unlinks one random probe file."
           } >> "$GITHUB_STEP_SUMMARY"
 

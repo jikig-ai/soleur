@@ -113,7 +113,7 @@ vi.mock("../server/domain-leaders", () => {
 });
 vi.mock("../server/domain-router", () => ({ routeMessage: vi.fn() }));
 vi.mock("../server/session-sync", () => ({
-  syncPull: vi.fn(),
+  syncPull: vi.fn(async () => ({ heldFiles: 0, onRecovered: 0, pullReason: null, checkedAt: null })),
   syncPush: vi.fn(),
 }));
 vi.mock("../server/github-api", () => ({
@@ -131,13 +131,25 @@ vi.mock("../server/observability", () => ({
   reportSilentFallbackWarning: vi.fn(),
 }));
 
+vi.mock("../server/workspace-binding-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/workspace-binding-gate")>()),
+  assertActiveWorkspaceBound: vi.fn(async () => {}),
+}));
+
+vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/github/customer-bindings")>()),
+  assertCustomerInstallationBound: vi.fn(async () => {}),
+}));
+
 import { startAgentSession } from "../server/agent-runner";
 import { CREDENTIALS_PROMPT_DIRECTIVE } from "../server/soleur-go-runner";
-import { AGENT_AUTH_ENV_VARS } from "../server/agent-auth-env-vars";
+import { AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "../server/agent-auth-env-vars";
+import { OPENCODE_PRODUCTION_ROUTES } from "../server/opencode-route-config";
 import {
   DEFAULT_API_KEY_ROW,
   createSupabaseMockImpl,
   createQueryMock,
+  registeredPlatformTools,
 } from "./helpers/agent-runner-mocks";
 
 // ---------------------------------------------------------------------------
@@ -149,11 +161,19 @@ function setupSupabaseMock(
   serviceTokenRows?: Record<string, unknown>[],
 ) {
   createSupabaseMockImpl(mockFrom, { userData, apiKeyRows: serviceTokenRows, mockRpc });
+  // The legacy no-verdict card is Owner-only (#12597); the shared rpc mock answers null for this RPC.
+  const base = mockRpc.getMockImplementation()!;
+  mockRpc.mockImplementation((fnName: string, ...rest: unknown[]) =>
+    fnName === "is_workspace_owner" ? Promise.resolve({ data: true, error: null }) : base(fnName, ...rest),
+  );
 }
 
 function setupQueryMockImmediate() {
   createQueryMock(mockQuery);
 }
+
+// #11303: `allowedTools` now holds only auto-approve tools, so "is this tool registered?" is asked of the server via the
+// shared `registeredPlatformTools` helper (helpers/agent-runner-mocks.ts).
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -196,9 +216,14 @@ describe("agent-runner MCP tool wiring", () => {
     expect(options.mcpServers).toBeDefined();
     expect(options.mcpServers.soleur_platform).toBeDefined();
 
-    // allowedTools should include the MCP tool
-    expect(options.allowedTools).toContain("mcp__soleur_platform__create_pull_request");
-    expect(options.allowedTools).toContain("mcp__soleur_platform__create_issue");
+    // The gated GitHub write tools are registered but NOT pre-approved (#11303): the SDK would run a pre-approved
+    // tool before consulting canUseTool, so the review card would never appear. Read tools stay pre-approved.
+    expect(registeredPlatformTools(options)).toEqual(
+      expect.arrayContaining(["create_pull_request", "create_issue", "github_read_ci_status"]),
+    );
+    expect(options.allowedTools).not.toContain("mcp__soleur_platform__create_pull_request");
+    expect(options.allowedTools).not.toContain("mcp__soleur_platform__create_issue");
+    expect(options.allowedTools).toContain("mcp__soleur_platform__github_read_ci_status");
   });
 
   test("omits GitHub platform tools when user has no installationId", async () => {
@@ -217,12 +242,9 @@ describe("agent-runner MCP tool wiring", () => {
 
     // KB share tools register unconditionally (#2309) so mcpServers is
     // defined — but the GitHub-specific tool names must not appear.
-    expect(options.allowedTools).not.toContain(
-      "mcp__soleur_platform__create_pull_request",
-    );
-    expect(options.allowedTools).not.toContain(
-      "mcp__soleur_platform__github_read_ci_status",
-    );
+    expect(registeredPlatformTools(options)).not.toContain("create_pull_request");
+    expect(registeredPlatformTools(options)).not.toContain("github_read_ci_status");
+    expect(options.allowedTools).not.toContain("mcp__soleur_platform__github_read_ci_status");
   });
 
   test("canUseTool allows registered platform MCP tools", async () => {
@@ -285,9 +307,7 @@ describe("agent-runner MCP tool wiring", () => {
 
     expect(mockQuery).toHaveBeenCalledOnce();
     const options = mockQuery.mock.calls[0][0].options;
-    expect(options.allowedTools).not.toContain(
-      "mcp__soleur_platform__create_pull_request",
-    );
+    expect(registeredPlatformTools(options)).not.toContain("create_pull_request");
   });
 
   test("omits GitHub platform tools when repo_url has missing segments", async () => {
@@ -303,9 +323,7 @@ describe("agent-runner MCP tool wiring", () => {
 
     expect(mockQuery).toHaveBeenCalledOnce();
     const options = mockQuery.mock.calls[0][0].options;
-    expect(options.allowedTools).not.toContain(
-      "mcp__soleur_platform__create_pull_request",
-    );
+    expect(registeredPlatformTools(options)).not.toContain("create_pull_request");
   });
 
   test("omits GitHub platform tools when repo_url is not a valid URL", async () => {
@@ -321,9 +339,7 @@ describe("agent-runner MCP tool wiring", () => {
 
     expect(mockQuery).toHaveBeenCalledOnce();
     const options = mockQuery.mock.calls[0][0].options;
-    expect(options.allowedTools).not.toContain(
-      "mcp__soleur_platform__create_pull_request",
-    );
+    expect(registeredPlatformTools(options)).not.toContain("create_pull_request");
   });
 
   test("omits GitHub platform tools when repo_url owner contains special characters", async () => {
@@ -339,9 +355,7 @@ describe("agent-runner MCP tool wiring", () => {
 
     expect(mockQuery).toHaveBeenCalledOnce();
     const options = mockQuery.mock.calls[0][0].options;
-    expect(options.allowedTools).not.toContain(
-      "mcp__soleur_platform__create_pull_request",
-    );
+    expect(registeredPlatformTools(options)).not.toContain("create_pull_request");
   });
 
   test("canUseTool allows plugin MCP tools from registered servers", async () => {
@@ -476,9 +490,13 @@ describe("agent-runner MCP tool wiring", () => {
     await startAgentSession("11111111-1111-4111-8111-111111111111", "conv-1", "cpo");
 
     const options = mockQuery.mock.calls[0][0].options;
-    expect(options.allowedTools).toContain("mcp__soleur_platform__plausible_create_site");
-    expect(options.allowedTools).toContain("mcp__soleur_platform__plausible_add_goal");
-    expect(options.allowedTools).toContain("mcp__soleur_platform__plausible_get_stats");
+    // Registered, but gated (the user's own account-wide PLAUSIBLE_API_KEY, no per-site scoping) and therefore NOT pre-approved (#11303).
+    expect(registeredPlatformTools(options)).toEqual(
+      expect.arrayContaining(["plausible_create_site", "plausible_add_goal", "plausible_get_stats"]),
+    );
+    expect(options.allowedTools).not.toContain("mcp__soleur_platform__plausible_create_site");
+    expect(options.allowedTools).not.toContain("mcp__soleur_platform__plausible_add_goal");
+    expect(options.allowedTools).not.toContain("mcp__soleur_platform__plausible_get_stats");
   });
 
   test("Plausible tools registered even without GitHub installation", async () => {
@@ -501,9 +519,9 @@ describe("agent-runner MCP tool wiring", () => {
     await startAgentSession("11111111-1111-4111-8111-111111111111", "conv-1", "cpo");
 
     const options = mockQuery.mock.calls[0][0].options;
-    expect(options.allowedTools).toContain("mcp__soleur_platform__plausible_create_site");
-    // PR tool should NOT be present (no GitHub installation)
-    expect(options.allowedTools).not.toContain("mcp__soleur_platform__create_pull_request");
+    expect(registeredPlatformTools(options)).toContain("plausible_create_site");
+    // PR tool should NOT be registered (no GitHub installation)
+    expect(registeredPlatformTools(options)).not.toContain("create_pull_request");
   });
 
   test("Plausible tools not registered when user has no PLAUSIBLE_API_KEY", async () => {
@@ -518,8 +536,8 @@ describe("agent-runner MCP tool wiring", () => {
     await startAgentSession("11111111-1111-4111-8111-111111111111", "conv-1", "cpo");
 
     const options = mockQuery.mock.calls[0][0].options;
-    const allowed = options.allowedTools ?? [];
-    expect(allowed).not.toContain("mcp__soleur_platform__plausible_create_site");
+    expect(registeredPlatformTools(options)).not.toContain("plausible_create_site");
+    expect(options.allowedTools ?? []).not.toContain("mcp__soleur_platform__plausible_create_site");
   });
 
   test("canUseTool allows Plausible MCP tools when registered", async () => {
@@ -631,8 +649,9 @@ describe("agent-runner MCP tool wiring", () => {
     const sandbox = mockQuery.mock.calls[0][0].options.sandbox as {
       credentials?: { envVars: { name: string; mode: string }[] };
     };
+    // Builder-derived census (#14177): Anthropic names ∪ opencode derivation.
     expect((sandbox.credentials?.envVars ?? []).map((e) => e.name).sort()).toEqual(
-      [...AGENT_AUTH_ENV_VARS].sort(),
+      [...new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)])].sort(),
     );
     for (const e of sandbox.credentials?.envVars ?? []) expect(e.mode).toBe("deny");
   });
@@ -680,5 +699,65 @@ describe("agent-runner MCP tool wiring", () => {
     expect(options.systemPrompt).toContain("## Connected Services");
     expect(options.systemPrompt).toContain("- Cloudflare: connected");
     expect(options.systemPrompt).not.toContain("- Plausible: connected");
+  });
+
+  test("CTO T1 / W02: excludes openrouter from getUserServiceTokens (no decryption), buildAgentEnv args, and legacy prompt while keeping OPENROUTER_API_KEY denied in sandbox", async () => {
+    const { getUserServiceTokens } = await import("../server/agent-runner");
+    const { decryptKey } = await import("../server/byok");
+    const { buildAgentEnv } = await import("../server/agent-env");
+    const openrouterRow = {
+      ...DEFAULT_API_KEY_ROW,
+      id: "key-openrouter",
+      provider: "openrouter",
+    };
+    const cloudflareRow = {
+      ...DEFAULT_API_KEY_ROW,
+      id: "key-cloudflare",
+      provider: "cloudflare",
+    };
+
+    // Direct getUserServiceTokens check: mutation-kills deleting LEGACY_EXCLUDED_SERVICE_PROVIDERS
+    vi.mocked(decryptKey).mockClear();
+    setupSupabaseMock(
+      {
+        workspace_path: "/tmp/test-workspace",
+        repo_status: "ready",
+        github_installation_id: 12345,
+        repo_url: "https://github.com/alice/my-repo",
+      },
+      [DEFAULT_API_KEY_ROW, openrouterRow, cloudflareRow],
+    );
+    const loadedTokens = await getUserServiceTokens("00000000-0000-4000-8000-000000000001");
+    expect(loadedTokens).toEqual({ CLOUDFLARE_API_TOKEN: "sk-test-key" });
+    expect(loadedTokens).not.toHaveProperty("OPENROUTER_API_KEY");
+    expect(decryptKey).toHaveBeenCalledTimes(1);
+
+    // Full startAgentSession check: only openrouter + anthropic -> empty serviceTokens passed to buildAgentEnv & no Connected Services heading
+    vi.mocked(buildAgentEnv).mockClear();
+    setupSupabaseMock(
+      {
+        workspace_path: "/tmp/test-workspace",
+        repo_status: "ready",
+        github_installation_id: 12345,
+        repo_url: "https://github.com/alice/my-repo",
+      },
+      [DEFAULT_API_KEY_ROW, openrouterRow],
+    );
+    setupQueryMockImmediate();
+
+    await startAgentSession("00000000-0000-4000-8000-000000000001", "conv-1", "cpo");
+
+    const buildEnvCall = vi.mocked(buildAgentEnv).mock.calls[0];
+    expect(buildEnvCall?.[1]).toEqual({});
+    const options = mockQuery.mock.calls[0][0].options;
+    expect(options.systemPrompt).not.toContain("## Connected Services");
+    expect(options.systemPrompt).not.toContain("OpenRouter");
+    const sandbox = options.sandbox as {
+      credentials?: { envVars: { name: string; mode: string }[] };
+    };
+    expect(sandbox.credentials?.envVars).toContainEqual({
+      name: "OPENROUTER_API_KEY",
+      mode: "deny",
+    });
   });
 });

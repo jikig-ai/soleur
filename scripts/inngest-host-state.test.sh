@@ -71,7 +71,7 @@ print(json.dumps({"dt": dt, "raw": json.dumps({"host": host, "host_name": "soleu
 ' "$1" "$2" "$3" "${4:-inngest-server-probe}"
 }
 
-DEDICATED_MSG='SOLEUR_INNGEST_SERVER_PROBE http_code=200 server_active=active redis_active=active instance_id=hetzner-166317708 boot_id=abc cutover_flag=done probe_schema=8 host_role=dedicated redis_keys=442 redis_expires=431 data_mount_src=/dev/sdb data_mount_devid=scsi-0HC_Volume_106261946 data_bytes=58898716 registry_fns=7 flush_latched=true'
+DEDICATED_MSG='SOLEUR_INNGEST_SERVER_PROBE http_code=200 server_active=active redis_active=active instance_id=hetzner-166317708 boot_id=abc cutover_flag=done probe_schema=10 host_role=dedicated redis_keys=442 redis_expires=431 data_mount_src=/dev/sdb data_mount_devid=scsi-0HC_Volume_106261946 data_bytes=58898716 registry_fns=7 flush_latched=true data_luks=crypto_LUKS sdk_sync=ok sdk_app_url=https://app.soleur.ai/api/inngest!ok'
 WEB1_MSG='SOLEUR_INNGEST_SERVER_PROBE http_code=000 server_active=inactive redis_active=active instance_id=hetzner-123931471 probe_schema=4 host_role=web redis_keys=n/a'
 DEAD_MSG='SOLEUR_INNGEST_SERVER_PROBE http_code=000 server_active=activating redis_active=active instance_id=hetzner-166317708 probe_schema=8 host_role=dedicated redis_keys=442 registry_fns=__UNREADABLE__ cutover_flag=done'
 
@@ -116,6 +116,28 @@ if [[ "$rc" -eq 0 ]] && grep -q 'hetzner-166317708' <<<"$out" && grep -q 'SERVIN
   pass "dedicated row -> exit 0, summarised, VERDICT SERVING"
 else
   fail "expected exit 0 with summary, got rc=$rc out='$out'"
+fi
+
+echo "T1b: the summary prints the probe_schema=10 sync fields (#12742) — the responder's read path"
+CASES_RUN=$((CASES_RUN + 1))
+if grep -qE '^  sdk_sync +ok +sdk_app_url=https://app\.soleur\.ai/api/inngest!ok$' <<<"$out"; then
+  pass "summary carries sdk_sync and sdk_app_url from the row"
+else
+  fail "summary lacks the sdk_sync/sdk_app_url line, out='$out'"
+fi
+if grep -q 'NOTE           sdk_sync' <<<"$out"; then
+  fail "an sdk_sync=ok row printed the sdk_sync NOTE, out='$out'"
+fi
+
+echo "T1c: sdk_sync=error keeps SERVING=yes and adds a NOTE naming the masked poll failure (#12742)"
+make_query; row "2026-09-17 13:00:00" soleur-inngest "${DEDICATED_MSG/sdk_sync=ok/sdk_sync=error}" > "$SANDBOX/probe.jsonl"
+res="$(run_sut --no-errors)"; CASES_RUN=$((CASES_RUN + 1))
+rc="$(sed -n 's/^__RC__=//p' <<<"$res")"; out="$(sed '/^__RC__=/d' <<<"$res")"
+if [[ "$rc" -eq 0 ]] && grep -q 'SERVING=yes' <<<"$out" && grep -qE '^  sdk_sync +error ' <<<"$out" \
+   && grep -qE '^  NOTE +sdk_sync=error: ' <<<"$out"; then
+  pass "sdk_sync=error row -> SERVING=yes unchanged, plus the sdk_sync NOTE"
+else
+  fail "expected rc 0, SERVING=yes, sdk_sync error and the NOTE, got rc=$rc out='$out'"
 fi
 
 echo "T2: web-1 rows ONLY -> exit 4, empty stdout (the wrong-machine guard)"
@@ -547,6 +569,56 @@ else
   fail "an inherited emitter/marker survived an empty lib — rc=$rc out='$out'"
 fi
 
+# #12708: --instance-id pins the read to ONE host identity. The load-bearing case is the
+# replace window: the OLD host's rows and the NEW host's rows coexist, and an unfiltered read
+# can summarise the destroyed host while the replacement emits nothing. The destroyed host's
+# row is the NEWEST here on purpose: if the fixture kept the new host newest, deleting the
+# pin's continue would leave rows[-1] on the new host and both grep arms would stay green on
+# the mutant — the fixture direction is what makes this row discriminate.
+echo "T24: --instance-id selects only the pinned host's rows"
+make_query
+{ row "2026-11-12 13:00:00" soleur-inngest "${DEDICATED_MSG//hetzner-166317708/hetzner-175859399}"
+  row "2026-11-12 14:00:00" soleur-inngest "$DEDICATED_MSG"; } > "$SANDBOX/probe.jsonl"
+res="$(run_sut --no-errors --instance-id 175859399)"; CASES_RUN=$((CASES_RUN + 1))
+rc="$(sed -n 's/^__RC__=//p' <<<"$res")"; out="$(sed '/^__RC__=/d' <<<"$res")"
+if [[ "$rc" -eq 0 ]] && grep -q '175859399' <<<"$out" && ! grep -q '166317708' <<<"$out"; then
+  pass "--instance-id 175859399 -> exit 0, summarises the new host only"
+else
+  fail "the pin admitted the old host's rows or lost the new host's — rc=$rc out='$out'"
+fi
+echo "T24b: the hetzner- prefixed spelling pins identically"
+res="$(run_sut --no-errors --instance-id hetzner-175859399)"; CASES_RUN=$((CASES_RUN + 1))
+rc="$(sed -n 's/^__RC__=//p' <<<"$res")"; out="$(sed '/^__RC__=/d' <<<"$res")"
+if [[ "$rc" -eq 0 ]] && grep -q '175859399' <<<"$out"; then
+  pass "--instance-id hetzner-175859399 -> exit 0, same row"
+else
+  fail "the hetzner- spelling did not pin — rc=$rc out='$out'"
+fi
+echo "T25: --instance-id for an iid with no rows -> exit 4, never summarises the other host"
+res="$(run_sut --no-errors --instance-id 999999999)"; CASES_RUN=$((CASES_RUN + 1))
+rc="$(sed -n 's/^__RC__=//p' <<<"$res")"; out="$(sed '/^__RC__=/d' <<<"$res")"
+if [[ "$rc" -eq 4 && -z "$out" ]]; then
+  pass "no rows for the pinned iid -> exit 4 and EMPTY stdout"
+else
+  fail "an unmatched --instance-id still produced a verdict — rc=$rc out='$out'"
+fi
+echo "T25b: a malformed --instance-id is a usage error (2), not a host finding"
+res="$(run_sut --no-errors --instance-id abc)"; CASES_RUN=$((CASES_RUN + 1))
+rc="$(sed -n 's/^__RC__=//p' <<<"$res")"
+if [[ "$rc" -eq 2 ]]; then
+  pass "--instance-id abc -> exit 2, nothing queried"
+else
+  fail "a malformed --instance-id must not reach the interpreter or produce a verdict — rc=$rc"
+fi
+echo "T25c: an empty --instance-id is a usage error (2), never an unpinned read"
+res="$(run_sut --no-errors --instance-id "")"; CASES_RUN=$((CASES_RUN + 1))
+rc="$(sed -n 's/^__RC__=//p' <<<"$res")"
+if [[ "$rc" -eq 2 ]]; then
+  pass "--instance-id \"\" -> exit 2, nothing queried"
+else
+  fail "an empty --instance-id must exit 2 — an unpinned read can mask the replace window — rc=$rc"
+fi
+
 echo
 echo "cases_run=$CASES_RUN passes=$passes fails=$fails ledger=${#FAILED[@]}"
 
@@ -555,7 +627,10 @@ echo "cases_run=$CASES_RUN passes=$passes fails=$fails ledger=${#FAILED[@]}"
 # 29 = T1..T20 (T3/T3b, T8/T8b, T12/T13, T18 x4 fields) = 25, plus #8846's T21 (forged
 # doppler row), T21b (marker + space anchor), T22 (lib unloadable -> 6), T22b (names the path).
 # 30 with #8873's T23 (inherited emitter/marker + a lib defining nothing -> 6).
-_min_cases=30
+# 34 with #12708's T24 (pin selects), T24b (hetzner- spelling), T25 (unmatched pin -> 4),
+# T25b (malformed pin -> 2). 35 with the review-P2 T25c (empty pin -> 2). 36 with #12742's T1b.
+# 37 with #12742's T1c (sdk_sync=error NOTE).
+_min_cases=37
 if [[ "$CASES_RUN" -lt "$_min_cases" ]]; then
   printf '[FATAL] assertion floor: only %s case(s) ran, floor is %s — the suite lost coverage\n' \
     "$CASES_RUN" "$_min_cases" >&2

@@ -4,6 +4,51 @@ Composite-action behavior log. No test runner exists for composites in this
 repo, so backward-compat is asserted by reading existing callers and verifying
 their input set is unchanged. See `action.yml` for the live contract.
 
+## v5 (2026-12-12)
+
+Issue: #12885. Decision: ADR-285 containment-model hardening (round-5 security
+and correctness review of the capability-containment lint work).
+
+**Hardening only — the input contract is unchanged.** All v4 callers run
+unmodified; every change below narrows what the composite itself will do with
+its credentials.
+
+- **HEAD-containment verification (confused-deputy closure).** Before any
+  write, the composite now verifies via `gh_app api
+  "repos/${REPO}/compare/main...${HEAD_SHA_BEFORE}"` that the checkout HEAD
+  it was handed is contained in `main` (`ahead_by == 0` refused). A caller
+  pointing the action at an unattested commit can no longer launder
+  arbitrary content into a bot PR. The compare call is the single non-pr
+  verb `gh_app` may run; the weakness-miner identity guard (C10) admits
+  exactly this endpoint string and nothing else.
+- **Non-empty-index refusal.** The composite fails if the git index is
+  non-empty on entry: pre-staged content from caller steps previously rode
+  into the bot commit unaudited by the path lint.
+- **Branch cut from the pinned SHA.** `git checkout -b` now cuts the bot
+  branch from the verified `HEAD_SHA_BEFORE` rather than floating `HEAD`,
+  so a checkout/remote race cannot silently rebase the bot branch onto
+  unattested content.
+- **Dirty-worktree refusal.** Uncommitted or untracked content inside
+  `add-paths` scope at entry fails the run rather than being swept into
+  the commit.
+- **Hooks disabled on every git invocation.** Caller-planted hooks are
+  code execution inside the composite's own git operations: `pre-commit`
+  can stage foreign content after every scan, and `pre-push` inherits the
+  App-token `GIT_CONFIG_*` environment. Every git invocation therefore
+  carries `-c core.hooksPath=/dev/null` explicitly and visibly,
+  per-invocation rather than through a wrapper function, so the hardening
+  is auditable line by line and no shell-function indirection can be
+  subverted (the identity guard's C17 bars unrecognised shell functions
+  for exactly this reason). `git_remote`'s pinned shape and the C19
+  commit-identity regex in `tests/scripts/test-weakness-miner.sh` were
+  deliberately updated in the same PR — the re-pin of `WM_COMPOSITE_PIN`
+  is this entry's machine-checked counterpart.
+
+**Backward compatibility.** No input added, renamed or retyped; no caller
+edit required. The refusals above only fire on states a well-formed caller
+never produces (clean checkout of a main-contained commit, empty index,
+clean worktree), which the three existing callers satisfy.
+
 ## v4 (2026-10-11)
 
 Issue: #9454 (item 4). Decision: ADR-285.
@@ -33,6 +78,36 @@ queue entry received no `merge_group` runs (PR 10013, 2026-10-11).
   `tests/scripts/test-weakness-miner.sh` evaluates every caller and hash-pins this composite's
   run body, env, shell, inputs and defaults: an edit to any of them re-pins `WM_COMPOSITE_PIN` there in the same
   PR. The earned-green blocks, the allowlist and the off-main refusal are unchanged.
+
+## 2026-11-10 — lint-cve-safe-status earned green (#12348)
+
+The staged-diff lint chain gains a `python3 -I scripts/lint-cve-safe-status.py --paths` run over the staged paths,
+after `git add` and before the push and the check-run POST (`-I` stops python3 reading `PYTHON*` variables, user
+site-packages and the script's own directory): an advisory id beside a listed status word (ADR-322), or a file the lint
+refuses to read, fails the step before the PR is created. The lint scans every tracked `knowledge-base/` file as the
+`guards-ruleset` member `cve-safe-status` and in the `test` sweep, and `weakness-digest.md` sits inside that surface,
+so both synthetic greens are earned rather than argued. `--paths` takes `knowledge-base/` paths only. The run body
+changed, so `WM_COMPOSITE_PIN` in `tests/scripts/test-weakness-miner.sh` moved `5f6a943e…71c1` → `8d799113…3758`
+in the same PR (ADR-285). Pinned by `plugins/soleur/test/required-checks-canonical-parity.test.sh` Test 11.
+
+## 2026-11-08 — retry the pinned gitleaks download (Ref #10479)
+
+The gitleaks install `curl` gains `--fail --retry 5 --retry-all-errors` (the same three flags the six other pinned
+gitleaks copies and the actionlint install got in the same PR; the `sha256sum -c` check is unchanged). Behaviour is otherwise identical; the retry
+budget is about 31 s, which rides out a transient release-CDN 5xx and not an hour-long outage. The run body changed, so
+`WM_COMPOSITE_PIN` in `tests/scripts/test-weakness-miner.sh` moved `5f736544…40fe` → `5f6a943e…71c1` in the same PR
+(ADR-285). Scanner: `plugins/soleur/test/required-checks-canonical-parity.test.sh` Test 10.
+
+## 2026-11-07 — waiver-discipline earned green (#12276)
+
+The staged-diff lint chain gains a `waiver-discipline` reproduction: added `gitleaks:allow` lines
+outside the member's own exclusions must carry an `issue:#NNN <reason>` trailer, or the step fails
+loud before the PR is created. This replaces the earlier unreachability argument, which leaned on the
+generator-emitted `weakness-digest.md` never containing the token — a claim about today's output
+format, not a property of the diff. The synthetic green for `waiver-discipline` (a `secret-guards`
+member) is now earned the same way `credential-path-guard` is below it. Re-pinned
+`WM_COMPOSITE_PIN` in `tests/scripts/test-weakness-miner.sh` (run body changed; first re-pin since
+v4 set the pin); recorded in ADR-285.
 
 ## 2026-09-20 — ALLOWED_PATHS drops rule-metrics.json (#8377)
 

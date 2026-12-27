@@ -16,7 +16,8 @@ import {
 // Asserts:
 //   1. apps/web-platform/infra/github-app-manifest.json exists and parses.
 //   2. hook_attributes.url template references /api/webhooks/github.
-//   3. callback_urls is an array with >= 3 entries (per
+//   3. ops callback_urls is [] (the 3 canonical OAuth callback URLs moved to
+//      github-app-customer-manifest.json under #14428 / ADR-350; per
 //      knowledge-base/project/learnings/integration-issues/2026-05-04-github-app-callback-url-three-entries.md).
 //   4. default_permissions.administration === "write".
 //   5. public === false.
@@ -35,18 +36,25 @@ const MANIFEST_PATH = path.join(
   REPO_ROOT,
   "apps/web-platform/infra/github-app-manifest.json",
 );
+const CUSTOMER_MANIFEST_PATH = path.join(
+  REPO_ROOT,
+  "apps/web-platform/infra/github-app-customer-manifest.json",
+);
 const TF_PATH = path.join(
   REPO_ROOT,
   "apps/web-platform/infra/github-app.tf",
 );
 
 // PR #4150 deleted `github_app_client_id` + `github_app_client_secret` as dead
-// plumbing (zero TS consumers). Post-#4150, github-app.tf declares only 3
-// doppler_secret resources for the App identity material.
+// plumbing (zero TS consumers). Post-#4150 + ADR-350, github-app.tf accounts for
+// the ops App identity/webhook names plus CUSTOMER_GITHUB_APP_WEBHOOK_SECRET.
+// CUSTOMER_GITHUB_APP_PRIVATE_KEY (soleur-github-app/prd) and CUSTOMER_GITHUB_APP_ID
+// (soleur/prd) are intentionally excluded from Terraform state (ADR-241 D10, ADR-350).
 const EXPECTED_TF_SECRETS = [
   "GITHUB_APP_ID",
   "GITHUB_APP_PRIVATE_KEY",
   "GITHUB_APP_WEBHOOK_SECRET",
+  "CUSTOMER_GITHUB_APP_WEBHOOK_SECRET",
 ];
 
 // (#8209, ADR-241) The two App-IDENTITY names are no longer Terraform-MANAGED. Their
@@ -59,8 +67,9 @@ const EXPECTED_TF_SECRETS = [
 // loop asserts over EXPECTED_TF_SECRETS and looks the mode up here, so a name with no
 // entry fails rather than being skipped.
 const TF_SECRET_MODE: Record<string, "managed" | "forgotten"> = {
-  // Soleur-generated from random_id; Terraform owns it and must keep owning it.
+  // Soleur-generated from random_id; Terraform owns them and must keep owning them.
   GITHUB_APP_WEBHOOK_SECRET: "managed",
+  CUSTOMER_GITHUB_APP_WEBHOOK_SECRET: "managed",
   // Operator-supplied App identity: forgotten, never destroyed. Doppler `prd` keeps the
   // live values, which is what the web app mints installation tokens with.
   GITHUB_APP_ID: "forgotten",
@@ -149,10 +158,10 @@ describe("github-app-manifest.json symbol parity", () => {
     expect(m.hook_attributes?.url).toContain("/api/webhooks/github");
   });
 
-  test("callback_urls is an array with >= 3 entries", () => {
+  test("callback_urls is empty on ops manifest (OAuth decoupled to soleur-customer, #14428)", () => {
     const m = JSON.parse(readFileSync(MANIFEST_PATH, "utf-8")) as Manifest;
     expect(Array.isArray(m.callback_urls)).toBe(true);
-    expect(m.callback_urls.length).toBeGreaterThanOrEqual(3);
+    expect(m.callback_urls).toEqual([]);
   });
 
   test("default_permissions.administration === 'write'", () => {
@@ -294,7 +303,7 @@ describe("github-app-manifest.json symbol parity", () => {
       ...tf.matchAll(/resource\s+"doppler_secret"\s+"[A-Za-z0-9_]+"\s*\{/g),
     ].length;
     const namedSecrets = [
-      ...tf.matchAll(/^\s*name\s*=\s*"(GITHUB_APP_[A-Z0-9_]+)"/gm),
+      ...tf.matchAll(/^\s*name\s*=\s*"((?:CUSTOMER_)?GITHUB_APP_[A-Z0-9_]+)"/gm),
     ].map((x) => x[1]);
     // Set EQUALITY against the MANAGED subset — not `toContain`, and not against the full
     // expected list (the forgotten two are deliberately no longer named here). Equality
@@ -400,5 +409,173 @@ describe("github-app-manifest.json symbol parity", () => {
     const m = JSON.parse(readFileSync(MANIFEST_PATH, "utf-8")) as Manifest;
     const actual = Object.keys(m.default_permissions).sort();
     expect(actual).toEqual([...EXPECTED_PERMISSION_KEYS].sort());
+  });
+});
+
+// ADR-350: Least-privilege customer-facing GitHub App manifest parity.
+// Strictly forbids permissions that could weaken GitHub Environment protections
+// (ADR-030 Approach A / CLO condition C3) or expose org/repo secrets.
+const EXPECTED_CUSTOMER_PERMISSIONS: Record<string, string> = {
+  actions: "write",
+  administration: "read",
+  checks: "write",
+  contents: "write",
+  issues: "write",
+  members: "read",
+  metadata: "read",
+  pull_requests: "write",
+};
+
+const FORBIDDEN_CUSTOMER_WRITE_PERMISSIONS = [
+  "administration",
+  "secrets",
+  "workflows",
+  "pages",
+  "organization_projects",
+  "packages",
+  "members",
+];
+
+describe("github-app-customer-manifest.json least-privilege parity (ADR-350)", () => {
+  test("customer manifest file exists and parses as JSON", () => {
+    expect(
+      existsSync(CUSTOMER_MANIFEST_PATH),
+      `missing ${CUSTOMER_MANIFEST_PATH}`,
+    ).toBe(true);
+    const raw = readFileSync(CUSTOMER_MANIFEST_PATH, "utf-8");
+    expect(() => JSON.parse(raw)).not.toThrow();
+  });
+
+  test("customer manifest is installable by external partners (public=true), setup_on_update=true, and targets /api/webhooks/github-customer", () => {
+    const m = JSON.parse(
+      readFileSync(CUSTOMER_MANIFEST_PATH, "utf-8"),
+    ) as Manifest & {
+      default_events?: string[];
+      hook_attributes?: { url?: string; active?: boolean };
+    };
+    expect(m.public).toBe(true);
+    expect(m.setup_on_update).toBe(true);
+    expect(m.hook_attributes?.active).toBe(true);
+    expect(m.hook_attributes?.url).toBe(
+      `https://${APP_DOMAIN_PLACEHOLDER}/api/webhooks/github-customer`,
+    );
+    expect(m.setup_url).toBe(`https://${APP_DOMAIN_PLACEHOLDER}/connect-repo`);
+    expect(m.redirect_url).toBe(
+      `https://${APP_DOMAIN_PLACEHOLDER}/internal/github-app-init`,
+    );
+    expect(m.default_events).toEqual([
+      "issues",
+      "pull_request",
+      "push",
+      "workflow_run",
+    ]);
+    expect(m.callback_urls).toEqual([
+      "https://app.soleur.ai/api/auth/github-resolve/callback",
+      "https://api.soleur.ai/auth/v1/callback",
+      "https://ifsccnjhymdmidffkzhl.supabase.co/auth/v1/callback",
+    ]);
+  });
+
+  test("customer default_permissions EXACTLY match the approved least-privilege set", () => {
+    const m = JSON.parse(
+      readFileSync(CUSTOMER_MANIFEST_PATH, "utf-8"),
+    ) as Manifest;
+    expect(m.default_permissions).toEqual(EXPECTED_CUSTOMER_PERMISSIONS);
+    for (const forbidden of FORBIDDEN_CUSTOMER_WRITE_PERMISSIONS) {
+      expect(
+        m.default_permissions[forbidden],
+        `customer manifest MUST NOT grant ${forbidden}:write (ADR-350 / CLO C3)`,
+      ).not.toBe("write");
+    }
+  });
+
+  test("github-app.tf never declares CUSTOMER_GITHUB_APP_PRIVATE_KEY, CUSTOMER_GITHUB_APP_ID, or CUSTOMER_GITHUB_APP_BINDINGS as doppler_secret", () => {
+    const tf = stripHclComments(readFileSync(TF_PATH, "utf-8"));
+    expect(tf).not.toMatch(/name\s*=\s*"CUSTOMER_GITHUB_APP_PRIVATE_KEY"/);
+    expect(tf).not.toMatch(/name\s*=\s*"CUSTOMER_GITHUB_APP_ID"/);
+    expect(tf).not.toMatch(/name\s*=\s*"CUSTOMER_GITHUB_APP_BINDINGS"/);
+    expect(tf).toMatch(/name\s*=\s*"CUSTOMER_GITHUB_APP_WEBHOOK_SECRET"/);
+    expect(tf).toMatch(/random_id\.customer_github_webhook_secret\.hex/);
+  });
+
+  test("3-way Docker manifest wire: .dockerignore, Dockerfile runner COPY, and drift-guard runner paths agree", () => {
+    const dockerignore = readFileSync(
+      path.join(REPO_ROOT, "apps/web-platform/.dockerignore"),
+      "utf-8",
+    );
+    const dockerfile = readFileSync(
+      path.join(REPO_ROOT, "apps/web-platform/Dockerfile"),
+      "utf-8",
+    );
+    const driftGuard = readFileSync(
+      path.join(
+        REPO_ROOT,
+        "apps/web-platform/server/inngest/functions/cron-github-app-drift-guard.ts",
+      ),
+      "utf-8",
+    );
+    for (const file of [
+      "github-app-manifest.json",
+      "github-app-customer-manifest.json",
+    ]) {
+      expect(dockerignore).toContain(`!infra/${file}`);
+      expect(dockerfile).toContain(
+        `COPY --from=builder /app/infra/${file} ./infra/${file}`,
+      );
+      expect(driftGuard).toContain(`"infra/${file}"`);
+    }
+  });
+
+  test("cross-file ops restriction & OAuth decoupling constants stay in parity (#14428)", () => {
+    const opsBindingsSrc = readFileSync(
+      path.join(REPO_ROOT, "apps/web-platform/server/github/ops-bindings.ts"),
+      "utf-8",
+    );
+    const restrictScriptSrc = readFileSync(
+      path.join(REPO_ROOT, "scripts/restrict-ops-github-app.sh"),
+      "utf-8",
+    );
+    const spikeSrc = readFileSync(
+      path.join(REPO_ROOT, "apps/web-platform/scripts/spike/reproduce-gh-403.ts"),
+      "utf-8",
+    );
+    const configureAuthSrc = readFileSync(
+      path.join(REPO_ROOT, "apps/web-platform/supabase/scripts/configure-auth.sh"),
+      "utf-8",
+    );
+    const oauthProbeSrc = readFileSync(
+      path.join(
+        REPO_ROOT,
+        "apps/web-platform/server/inngest/functions/cron-oauth-probe.ts",
+      ),
+      "utf-8",
+    );
+    const appPrivKeySrc = readFileSync(
+      path.join(REPO_ROOT, "apps/web-platform/server/github/app-private-key.ts"),
+      "utf-8",
+    );
+    const customerManifest = JSON.parse(
+      readFileSync(CUSTOMER_MANIFEST_PATH, "utf-8"),
+    ) as Manifest;
+
+    // Owning-org account ID parity (145963795) across TS runtime, Tier-B script, and spike
+    expect(opsBindingsSrc).toContain("OPS_ALLOWED_ACCOUNT_IDS = [145963795] as const");
+    expect(restrictScriptSrc).toContain("readonly OPS_ALLOWED_ACCOUNT_ID=145963795");
+    expect(spikeSrc).toContain("const OPS_ALLOWED_ACCOUNT_ID = 145963795;");
+
+    // Ops App slug parity (soleur-ai)
+    expect(appPrivKeySrc).toContain('ops: "soleur-ai"');
+    expect(restrictScriptSrc).toContain('readonly OPS_APP_SLUG="soleur-ai"');
+
+    // Iv23 client_id regex parity across TS, bash, and Python (fullmatch — never $ which matches trailing \n)
+    expect(oauthProbeSrc).toContain("const GITHUB_APP_CLIENT_ID_RE = /^Iv23[A-Za-z0-9]{16}$/;");
+    expect(configureAuthSrc).toContain("=~ ^Iv23[A-Za-z0-9]{16}$");
+    expect(restrictScriptSrc).toContain('re.fullmatch(r"Iv23[A-Za-z0-9]{16}", cid)');
+    expect(restrictScriptSrc).not.toContain('re.match(r"^Iv23[A-Za-z0-9]{16}$"');
+
+    // Canonical 3 callback URLs parity between customer manifest and cron-oauth-probe.ts
+    for (const cbUrl of customerManifest.callback_urls ?? []) {
+      expect(oauthProbeSrc).toContain(cbUrl);
+    }
   });
 });

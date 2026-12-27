@@ -5,9 +5,9 @@
 // shim that records the incoming argv and then execs the shim — pinning two
 // end-to-end facts the unit rows cannot:
 //
-//   (a) the vendored spawn reaches OUR shim (PATH interception is the prod
-//       image's deployment mechanism — Dockerfile installs the shim at
-//       /usr/local/bin/bwrap ahead of /usr/bin/bwrap);
+//   (a) the vendored spawn reaches OUR shim (through PATH here; the prod
+//       image selects it with `sandbox.bwrapPath` in its root-owned
+//       managed-settings.json, see server/agent-shim-enforcement.ts);
 //   (b) the setup argv handed to it carries the #9723 defect shape — a tail
 //       `--bind /proc /proc` after the denyRead `--tmpfs /proc`.
 //
@@ -123,7 +123,7 @@ describe.skipIf(!SANDBOX_OK)("the vendored sandbox spawn reaches our bwrap shim 
       prompt: "probe",
       options: {
         abortController: controller,
-        model: "claude-haiku-4-5-20251001",
+        model: "claude-haiku-5-5",
         maxTurns: 3,
         permissionMode: "default",
         cwd: own,
@@ -190,6 +190,10 @@ describe.skipIf(!SANDBOX_OK)("the vendored sandbox spawn reaches our bwrap shim 
     for (const tail of setupTails) {
       expect(tail, "TAIL_DRIFT: a setup spawn has no --dev before the -- boundary").not.toBeNull();
       assertTailMatchesFixture(tail as string[], fixture, "live spawn");
+      // normalizeSpawnTail drops `--disable-userns` from both sides, so a spawn that carries it would compare equal. Under the
+      // production config (enableWeakerNestedSandbox: true) the builder never emits it, and on the production bwrap 0.8.0 it is the
+      // flag recorded as breaking (server/c4-render.ts): assert its absence here instead of letting the normalizer hide it. The binding property is the config pin (enableWeakerNestedSandbox: true); this assertion only has teeth on hosts whose bwrap lists the flag.
+      expect(tail, "USERNS_FLAG: a production-config spawn carries --disable-userns").not.toContain("--disable-userns");
     }
   }, 180_000);
 });

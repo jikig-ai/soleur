@@ -34,6 +34,13 @@ vi.mock("@/server/agent-env", async (importOriginal) => {
       // (egress handles surface as GH_TOKEN / HTTPS_PROXY in the real env).
       ...(opts?.ghToken ? { GH_TOKEN: opts.ghToken } : {}),
       ...(opts?.egressProxy ? { HTTPS_PROXY: "http://proxy.invalid" } : {}),
+      // #11764: mirror the real contract — claudeTmpDir exports
+      // CLAUDE_CODE_TMPDIR and routes TMPDIR at the same per-tenant base, so
+      // the pass-through pin below can assert TMPDIR survives into the final
+      // options.env (catches a downstream drop, same class as AC3).
+      ...(opts?.claudeTmpDir
+        ? { CLAUDE_CODE_TMPDIR: opts.claudeTmpDir, TMPDIR: opts.claudeTmpDir }
+        : {}),
     })) satisfies typeof import("@/server/agent-env").buildAgentEnv),
   };
 });
@@ -57,7 +64,8 @@ vi.mock("@sentry/nextjs", () => sentry);
 
 import { buildAgentQueryOptions } from "@/server/agent-runner-query-options";
 import { buildAgentEnv } from "@/server/agent-env";
-import { AGENT_AUTH_ENV_VARS } from "@/server/agent-auth-env-vars";
+import { AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "@/server/agent-auth-env-vars";
+import { OPENCODE_PRODUCTION_ROUTES } from "@/server/opencode-route-config";
 import { resolveWorkspaceMode } from "@/server/workspace-mode";
 
 const WORKSPACE = "/tmp/test-workspace";
@@ -134,7 +142,11 @@ describe("buildAgentQueryOptions — Anthropic credential deny reaches opts.sand
     const entries = (opts.sandbox as { credentials?: { envVars: { name: string; mode: string }[] } })
       .credentials?.envVars;
     expect(entries).toBeDefined();
-    expect((entries ?? []).map((e) => e.name).sort()).toEqual([...AGENT_AUTH_ENV_VARS].sort());
+    // Builder-derived census (#14177): sandbox deny = Anthropic names ∪ the
+    // opencode credential derivation over the production route table.
+    expect((entries ?? []).map((e) => e.name).sort()).toEqual(
+      [...new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)])].sort(),
+    );
     for (const e of entries ?? []) expect(e.mode).toBe("deny");
     // The factory hands the CLI exactly what buildAgentEnv built: it adds no
     // key (an auth variable set from the credential here would bypass the
@@ -218,10 +230,10 @@ describe("buildAgentQueryOptions — per-call overrides (T2/T3)", () => {
   it("T2: allowedTools is wired through verbatim", () => {
     const opts = buildAgentQueryOptions({
       ...minArgs,
-      allowedTools: ["mcp__soleur_platform__kb_share_create"],
+      allowedTools: ["mcp__soleur_platform__kb_share_list"],
     });
     expect(opts.allowedTools).toEqual([
-      "mcp__soleur_platform__kb_share_create",
+      "mcp__soleur_platform__kb_share_list",
     ]);
   });
 
@@ -334,6 +346,23 @@ describe("buildAgentQueryOptions — in-sandbox git askpass threading (item 1c)"
     ).toBe("/app/shared/plugins/soleur");
   });
 
+  // #11764: TMPDIR is the lever every spawned-agent descendant mktemp reads.
+  // Asserting the returned options.env (not the buildAgentEnv call args —
+  // those are pinned above as claudeTmpDir) catches any downstream drop or
+  // ambient-allowlist overwrite after buildAgentEnv returns: on the real env
+  // builder an ambient process.env.TMPDIR is copied first, and the
+  // claudeTmpDir injection must beat it.
+  it("threads TMPDIR + CLAUDE_CODE_TMPDIR (the per-tenant .cs base) into options.env", () => {
+    const opts = buildAgentQueryOptions(minArgs);
+    const env = opts.env as Record<string, string>;
+    const csDir = expect.stringMatching(/^\/tmp\/\.cs\/[0-9a-f]{16}$/);
+    expect(env.TMPDIR).toEqual(csDir);
+    expect(env.CLAUDE_CODE_TMPDIR).toEqual(csDir);
+    // Both names must carry the SAME base: a TMPDIR pointing elsewhere than
+    // CLAUDE_CODE_TMPDIR would split agent scratch across two trees.
+    expect(env.TMPDIR).toBe(env.CLAUDE_CODE_TMPDIR);
+  });
+
   it("omits the askpass path when gitAskpassScriptPath is absent (legacy runner parity)", () => {
     vi.mocked(buildAgentEnv).mockClear();
     buildAgentQueryOptions(minArgs);
@@ -381,6 +410,41 @@ describe("buildAgentQueryOptions — GitHub egress derived from ghToken (#5041 f
   it("absent ghToken → sandbox stays fully closed (legacy runner parity)", () => {
     const opts = buildAgentQueryOptions(minArgs);
     expect(opts.sandbox?.network?.allowedDomains).toEqual([]);
+  });
+
+  // #11637 PR-3e (CTO N5): a refused, open session. The flag opens today's list and nothing else: no credential is added.
+  const webEgress = { workspaceId: "ws-1", token: "tok-abc", port: 28711 };
+  it("uncredentialedGithubReads with a live forwarder and no token → exactly the entitled list, and the same env as without it", () => {
+    vi.mocked(buildAgentEnv).mockClear();
+    const open = buildAgentQueryOptions({ ...minArgs, webEgress, uncredentialedGithubReads: true });
+    const closed = buildAgentQueryOptions({ ...minArgs, webEgress });
+    expect(open.sandbox?.network?.allowedDomains).toEqual(["github.com", "api.github.com", "registry.npmjs.org", ...EXPECTED_SA_ACCOUNTS]);
+    expect(closed.sandbox?.network?.allowedDomains).toEqual([]);
+    const [a, b] = vi.mocked(buildAgentEnv).mock.calls;
+    expect(a).toEqual(b);
+    expect({ ...open.sandbox, network: closed.sandbox?.network }).toEqual(closed.sandbox);
+  });
+
+  it.each([undefined, false])("uncredentialedGithubReads %s → closed without a token, today's list with one", (reads) => {
+    expect(buildAgentQueryOptions({ ...minArgs, webEgress, uncredentialedGithubReads: reads }).sandbox?.network?.allowedDomains).toEqual([]);
+    expect(buildAgentQueryOptions({ ...minArgs, ghToken: "ghs_install_tok", uncredentialedGithubReads: reads }).sandbox?.network?.allowedDomains).toEqual([
+      "github.com",
+      "api.github.com",
+      "registry.npmjs.org",
+      ...EXPECTED_SA_ACCOUNTS,
+    ]);
+  });
+
+  it.each([
+    ["without the forwarder (no credential census)", { uncredentialedGithubReads: true }, /uncredentialedGithubReads/],
+    ["together with a token", { uncredentialedGithubReads: true, webEgress, ghToken: "ghs_install_tok" }, /uncredentialedGithubReads/],
+    [
+      "in a broker-live session",
+      { uncredentialedGithubReads: true, webEgress, brokerLive: { brokerPlaceholder: "soleur-stand-in-x", caBundlePath: "/ca.pem", noProxy: "localhost", injectHosts: ["github.com"] } },
+      /brokerLive with the unscoped GitHub egress/,
+    ],
+  ])("uncredentialedGithubReads throws %s", (_n, extra, message) => {
+    expect(() => buildAgentQueryOptions({ ...minArgs, ...extra })).toThrow(message);
   });
 
   it("empty-string ghToken → fully closed (graceful-degradation parity with GH_TOKEN injection)", () => {
@@ -495,7 +559,7 @@ describe("buildAgentQueryOptions — drift-guard snapshot (T4)", () => {
       ...minArgs,
       maxTurns: 50,
       maxBudgetUsd: 5.0,
-      allowedTools: ["mcp__soleur_platform__kb_share_create"],
+      allowedTools: ["mcp__soleur_platform__kb_share_list"],
     });
     const cc = buildAgentQueryOptions({
       ...minArgs,
@@ -618,5 +682,124 @@ describe("verifyOuterWrapInterpose — emit fork", () => {
       op: "outer-wrap-selfprobe",
     });
     vi.unstubAllEnvs();
+  });
+});
+
+// #11303 — second line of defence behind `buildAllowedTools`: the SDK approves a bare `allowedTools` entry BEFORE it
+// consults `canUseTool`, so the single assignment that hands the list to the SDK accepts only (a) an exact platform FQN
+// whose tier is auto-approve, or (b) a validated plugin MCP wildcard for any `mcp__`-ish entry. Both real runners flow
+// through here; the probe's `:raw` canary overrides after the builder on purpose.
+describe("buildAgentQueryOptions — allowedTools pre-approval allowlist (#11303)", () => {
+  const P = "mcp__soleur_platform__";
+  const REJECTED: [string, string][] = [
+    ["a gated FQN", `${P}email_send`],
+    ["another gated FQN", `${P}github_push_branch`],
+    ["an unclassified (default-gated) FQN", `${P}new_write_tool`],
+    ["the bare server entry (every tool on the server)", "mcp__soleur_platform"],
+    ["a global mcp wildcard", "mcp__*"],
+    ["a server-prefix wildcard", "mcp__soleur*"],
+    ["a server wildcard", `${P}*`],
+    ["a rule-content form", `${P}email_send(*)`],
+    ["a rule-content form on an auto tool", `${P}kb_share_list(*)`],
+    ["a case variant", `MCP__soleur_platform__email_send`],
+    ["a leading-whitespace variant", ` ${P}email_send`],
+    ["a trailing-whitespace variant", `${P}kb_share_list `],
+    ["an empty tool suffix", P],
+    ["an unknown server", "mcp__other_server__tool"],
+    ["a plugin entry that is not a wildcard", "mcp__plugin_soleur_context7__query"],
+    ["a plugin wildcard with an invalid server name", "mcp__plugin_soleur_Bad Name__*"],
+    ["a plugin wildcard with an empty server name", "mcp__plugin_soleur___*"],
+    ["a plugin wildcard with a path-ish server name", "mcp__plugin_soleur_a/b__*"],
+  ];
+  // A pre-approved Bash skips the Bash review gate: the whole family is rejected, in any case or spacing.
+  const BASH_FAMILY: [string, string][] = [
+    ["bare Bash", "Bash"],
+    ["lower-case bash", "bash"],
+    ["upper-case BASH", "BASH"],
+    ["padded Bash", "  Bash  "],
+    ["a Bash rule-content form", "Bash(git status:*)"],
+    ["a wildcard Bash rule", "Bash(*)"],
+    ["a lower-case Bash rule", "bash(ls)"],
+    ["a Bash rule with a space before the paren", "Bash (npm *)"],
+    ["a Bash rule with a tab before the paren", "Bash\t(npm *)"],
+    ["a Bash rule with a newline before the paren", "Bash\n(x)"],
+    ["a Bash rule with a single space before the paren", "Bash (x)"],
+    ["a Bash rule with a vertical tab before the paren", "Bash\u000b(x)"],
+  ];
+
+  it.each(REJECTED)("throws on %s", (_label, entry) => {
+    expect(() => buildAgentQueryOptions({ ...minArgs, allowedTools: ["Read", entry] })).toThrow(/pre-approv/i);
+  });
+
+  it.each(BASH_FAMILY)("throws on %s", (_label, entry) => {
+    expect(() => buildAgentQueryOptions({ ...minArgs, allowedTools: ["Read", entry] })).toThrow(
+      /pre-approve Bash ahead of canUseTool/,
+    );
+  });
+
+  it("entries that merely start with the letters of Bash are not the Bash family", () => {
+    const list = ["BashOutput", "KillBash"];
+    expect(buildAgentQueryOptions({ ...minArgs, allowedTools: list }).allowedTools).toEqual(list);
+  });
+
+  it("the error names the offending entry and nothing else (static prefix, no tool input)", () => {
+    expect(() => buildAgentQueryOptions({ ...minArgs, allowedTools: [`${P}email_send`] })).toThrow(
+      `buildAgentQueryOptions: allowedTools entry would pre-approve a tool ahead of canUseTool: ${JSON.stringify(`${P}email_send`)}`,
+    );
+  });
+
+  it("an over-long offending entry is echoed truncated to 120 characters", () => {
+    const entry = `${P}${"x".repeat(500)}`;
+    let message = "";
+    try {
+      buildAgentQueryOptions({ ...minArgs, allowedTools: [entry] });
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toContain(JSON.stringify(entry.slice(0, 120)));
+    expect(message).not.toContain(entry.slice(0, 121));
+  });
+
+  it("an unclassified platform name appended after compliant entries still throws", () => {
+    expect(() =>
+      buildAgentQueryOptions({
+        ...minArgs,
+        allowedTools: [`${P}kb_share_list`, `${P}narrate`, `${P}new_write_tool`],
+      }),
+    ).toThrow(/pre-approv/i);
+  });
+
+  it.each([
+    ["built-in tools", ["Read", "Glob", "Grep", "LS", "WebFetch", "TodoWrite"]],
+    ["auto-approve platform FQNs", [`${P}kb_share_list`, `${P}narrate`, `${P}summarize`, `${P}conversations_lookup`]],
+    ["validated plugin wildcards", ["mcp__plugin_soleur_context7__*", "mcp__plugin_soleur_cloudflare__*", "mcp__plugin_soleur_a1-b2__*"]],
+    ["an empty list", []],
+  ])("passes %s through verbatim", (_label, list) => {
+    const opts = buildAgentQueryOptions({ ...minArgs, allowedTools: list });
+    expect(opts.allowedTools).toEqual(list);
+  });
+
+  it("omitting allowedTools sets no allowedTools key", () => {
+    expect("allowedTools" in buildAgentQueryOptions(minArgs)).toBe(false);
+  });
+
+  it.each(["bypassPermissions", "acceptEdits", "dontAsk", "plan", "auto"])(
+    "throws on permissionMode %s (anything but undefined or default decides before canUseTool)",
+    (mode) => {
+      expect(() => buildAgentQueryOptions({ ...minArgs, permissionMode: mode as never })).toThrow(
+        new RegExp(`permissionMode "${mode}" would pre-approve tools ahead of canUseTool`),
+      );
+    },
+  );
+
+  it("throws on a future / unknown permissionMode (allowlist, not denylist)", () => {
+    expect(() => buildAgentQueryOptions({ ...minArgs, permissionMode: "zz-future-mode" as never })).toThrow(
+      /permissionMode "zz-future-mode" would pre-approve tools ahead of canUseTool/,
+    );
+  });
+
+  it("accepts an undefined or default permissionMode", () => {
+    expect(buildAgentQueryOptions({ ...minArgs, permissionMode: "default" }).permissionMode).toBe("default");
+    expect(buildAgentQueryOptions(minArgs).permissionMode).toBe("default");
   });
 });

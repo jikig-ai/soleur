@@ -4,9 +4,8 @@ import { createServiceClient } from "@/lib/supabase/server";
 import logger from "@/server/logger";
 import { buildTree } from "@/server/kb-reader";
 import { withUserRateLimit } from "@/server/with-user-rate-limit";
-import { resolveNeedsReconnect } from "@/lib/repo-status";
+import { resolveRepoConnectionState } from "@/lib/repo-status";
 import { resolveActiveWorkspaceKbRoot } from "@/server/workspace-resolver";
-import { resolveInstallationId } from "@/server/resolve-installation-id";
 
 async function getHandler(_req: Request, user: VerifiedUser) {
   const serviceClient = createServiceClient();
@@ -23,43 +22,50 @@ async function getHandler(_req: Request, user: VerifiedUser) {
       : NextResponse.json({ error: "Workspace not ready" }, { status: 503 });
   }
 
-  // #4224/#4712 — lastSync + needsReconnect are SYNC-state signals owned by the
-  // workspace owner. For a member viewing a shared workspace, the sync-status
-  // surface (staleness banner, reconnect prompt) is a credential-bound owner
-  // action deferred to the member-KB-write follow-up (Q2); a member sees the
-  // tree with no sync banner. For the SOLO caller (active workspace == own), the
-  // signals are read from their own row exactly as before — no regression.
-  let lastSync: unknown = null;
-  let needsReconnect = false;
-  if (access.activeWorkspaceId === user.id) {
-    // Intentionally caller-id-scoped: solo own-row sync metadata only (AC2).
-    // `kb_sync_history` stays on `users` (not relocated by ADR-044). The install
-    // id moved to `workspaces` (PR-2), so it is read via the membership-checked
-    // RPC keyed on the active workspace — a direct `users.github_installation_id`
-    // read would go NULL for a newly-connected user.
-    const { data: ownRow } = await serviceClient
-      .from("users")
-      .select("kb_sync_history")
-      .eq("id", user.id)
-      .single();
-    const historyArr = Array.isArray(ownRow?.kb_sync_history)
-      ? (ownRow.kb_sync_history as unknown[])
-      : [];
-    lastSync = historyArr.length > 0 ? historyArr[historyArr.length - 1] : null;
-    const installationId = await resolveInstallationId(
-      user.id,
-      access.activeWorkspaceId,
-    );
-    needsReconnect = await resolveNeedsReconnect(
-      access.repoStatus,
-      installationId,
-      user.id,
-    );
-  }
+  // #4224/#4712/#14429 — lastSync + needsReconnect remain solo-owner signals;
+  // connectionNotEligible surfaces for solo and team workspace owners so owners
+  // can navigate to Settings → Disconnect → Connect, while non-owner members
+  // see the KB tree without a Disconnect dead-end (ADR-044 Q2). Run the
+  // independent DB, binding-state, and filesystem-tree reads concurrently.
+  const isSolo = access.activeWorkspaceId === user.id;
+  const lastSyncPromise: Promise<unknown> = isSolo
+    ? Promise.resolve(
+        serviceClient
+          .from("users")
+          .select("kb_sync_history")
+          .eq("id", user.id)
+          .single(),
+      ).then(({ data: ownRow }) => {
+        const historyArr = Array.isArray(ownRow?.kb_sync_history)
+          ? (ownRow.kb_sync_history as unknown[])
+          : [];
+        return historyArr.length > 0 ? historyArr[historyArr.length - 1] : null;
+      })
+    : Promise.resolve(null);
+
+  const connectionStatePromise = access.isOwner
+    ? resolveRepoConnectionState(
+        access.repoStatus,
+        null,
+        user.id,
+        access.activeWorkspaceId,
+      )
+    : Promise.resolve({ needsReconnect: false, connectionNotEligible: false });
 
   try {
-    const tree = await buildTree(access.kbRoot);
-    return NextResponse.json({ tree, lastSync, needsReconnect });
+    const [tree, lastSync, connectionState] = await Promise.all([
+      buildTree(access.kbRoot),
+      lastSyncPromise,
+      connectionStatePromise,
+    ]);
+    const needsReconnect = isSolo ? connectionState.needsReconnect : false;
+    const connectionNotEligible = connectionState.connectionNotEligible;
+    return NextResponse.json({
+      tree,
+      lastSync,
+      needsReconnect,
+      connectionNotEligible,
+    });
   } catch (err) {
     logger.error({ err }, "kb/tree: unexpected error");
     return NextResponse.json(

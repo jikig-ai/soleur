@@ -1,0 +1,8 @@
+This root is excluded from the infra-validation `plan` matrix.
+
+keyward is applied only from the operator's machine with an attended deploy
+token that is never stored in Doppler or GitHub (ADR-341, CTO D2). The PR plan
+job has no credential for this root by design, and `tokens.tf` reads API Token
+Permission Groups, which the Tier-A plan credential cannot list (#10715).
+
+`validate` (fmt, `terraform validate`, main.test.sh) still runs on every change.

@@ -1,5 +1,9 @@
 import { Server as HTTPServer } from "http";
-import { newAgentSessionsRefused, QUIET_WINDOW_MESSAGE } from "./quiet-window";
+import {
+  newAgentSessionsRefused,
+  QUIET_WINDOW_MESSAGE,
+  trackSessionStart,
+} from "./quiet-window";
 import { WebSocketServer, WebSocket } from "ws";
 import { parse } from "url";
 import { randomUUID } from "crypto";
@@ -23,6 +27,15 @@ import { getCurrentRepoUrl } from "@/server/current-repo-url";
 import type { DomainLeaderId } from "@/server/domain-leaders";
 import { TC_VERSION } from "@/lib/legal/tc-version";
 import { MAX_SELECTION_LENGTH } from "./review-gate";
+import { ApprovalBrokerOffError, ApprovalVendUnshownError, decideApproval } from "./approval/decide";
+import { ApprovalServiceError } from "./approval/service";
+import { decideTargetReader, resolveVendGate } from "./approval/vend-gate";
+import { isVerifiedRequester } from "./approval/card-visibility";
+import { reemitLiveApprovals } from "./approval/reattach";
+import { createRequesterLabeler, type RequesterQueryClient } from "./approval/requester-label";
+import { logApprovalMarker, reportApprovalOp } from "./approval/ops";
+import { hasWaiter as hasApprovalWaiter, wakeWaiter as wakeApprovalWaiter } from "./approval/waiters";
+import { toApprovalRpcClient } from "./approval/rpc-client";
 import { AgentEnginePersistenceRepository, type PersistenceClient } from "./agent-engine-persistence";
 import { assertLegacyConversationEngineBinding, assertLegacyEngineBinding } from "./agent-engine-route-guard";
 
@@ -33,9 +46,11 @@ import {
   resolveReviewGate,
   abortSession,
 } from "./agent-runner";
+import { authFailureFrameFromLeaseError, isLeaseRefusalReported, logSessionFailure } from "./agent-auth-user-message";
 import { updateConversationFor } from "./conversation-writer";
 import { WS_CAPABILITIES } from "@/lib/ws-capabilities";
-import { reportSilentFallback, warnSilentFallback } from "./observability";
+import { CONVERSATION_NOT_FOUND_MESSAGE } from "@/lib/ws-constants";
+import { hashUserId, reportSilentFallback, warnSilentFallback } from "./observability";
 import * as Sentry from "@sentry/nextjs";
 import { sanitizeErrorForClient } from "./error-sanitizer";
 import { ERR_ATTACHMENT_NOT_FOUND } from "./error-messages";
@@ -67,18 +82,22 @@ import {
   getDefaultWorkspaceForUser,
   getWorkspaceForUserInOrganization,
   readWorkspaceIdFromDb,
+  resolveCurrentWorkspaceId,
   workspacePathForWorkspaceId,
   isGitDataStoreEnabled,
 } from "./workspace-resolver";
+import { sendWorkspaceStorageNotice } from "./workspace-storage-notice";
 import { resolveHostId } from "./host-identity";
-import { resolveSessionRoute } from "./session-router";
+import { resolveSessionRoute, type SessionRouteDecision } from "./session-router";
 import { proxyClientToOwner } from "./session-proxy";
+import { classifyHostIdForLog } from "./worktree-write-lease";
 import {
   restoreInflightCheckpoint,
   CHECKPOINT_REFUSED_MESSAGE,
 } from "./inflight-checkpoint";
 import { effectiveCap, nextTier } from "@/lib/plan-limits";
 import { closeWithPreamble } from "@/lib/ws-close-helper";
+import { isUuid } from "@/lib/is-uuid";
 import { retrieveSubscriptionTier } from "@/lib/stripe";
 import {
   acquireSlot,
@@ -98,7 +117,7 @@ import {
   dispatchSoleurGo,
   getCcStartSessionRateLimiter,
   handleInteractivePromptResponseCase,
-  hasActiveCcQuery,
+  hasWarmCcQuery,
   resolveCcBashGate,
   drainAutonomousDisclosureGates,
   markConversationAcked,
@@ -127,12 +146,14 @@ const log = createChildLogger("ws");
 type ServiceClient = ReturnType<typeof createServiceClient>;
 let _supabase: ServiceClient | null = null;
 // PR-C §2.10 (#3244): the module-level `supabase` Proxy is RETAINED —
-// it's PERMANENT, used only for the `supabase.auth.getUser(token)` HTTP
-// Bearer validation at the WS handshake (around `:1812`, after Phase 2.10).
-// That call must run BEFORE userId exists (auth-domain bootstrap,
-// structurally pre-tenant-JWT). The 13 tenant data sites in this file
-// migrate to per-call `getFreshTenantClient(userId)` via the
-// `tenantFor(userId)` helper below.
+// it's PERMANENT. Its original reason is the `supabase.auth.getUser(token)`
+// HTTP Bearer validation at the WS handshake (around `:1812`, after Phase 2.10),
+// which must run BEFORE userId exists (auth-domain bootstrap, structurally
+// pre-tenant-JWT). It ALSO serves the service-role-only
+// `list_live_approvals` read on session attach and the requester labeler's
+// cross-tenant reads (workspace_members and auth.admin.getUserById, #9601).
+// The 13 tenant data sites in this file migrate to per-call
+// `getFreshTenantClient(userId)` via the `tenantFor(userId)` helper below.
 const supabase = new Proxy({} as ServiceClient, {
   get(_target, prop) {
     _supabase ??= createServiceClient();
@@ -367,6 +388,7 @@ export interface ClientSession {
  *  so `/health` and session-metrics can read `.size` without pulling the full
  *  ws-handler graph. Re-exported here for backwards compatibility. */
 import { sessions } from "./session-registry";
+import { gitErrorName } from "./git-error-facts";
 export { sessions };
 
 /**
@@ -444,22 +466,38 @@ export function abortActiveSession(userId: string, session: ClientSession): void
 }
 
 /**
- * #8211 quiet-window (review P2): while the kill-switch is on, a new or resumed conversation must not
- * ABORT the user's in-flight legacy session. `abortActiveSession` is the supersede path: running it
- * before any gate killed a running turn and then refused the replacement, so "your existing work is
- * safe" was false. While paused the in-flight session is left alone (it finishes on its own); the new
- * conversation's first message is refused at the gates below. `observe` keeps this read out of the
- * refusal count.
+ * #8211 / Vehicle #3 quiet-window: abort any active session on this socket unless
+ * the quiet-window kill-switch is on or unreadable (fail-closed). Leaving the
+ * in-flight session alone preserves "your existing work is safe". Returns `true`
+ * when an active session WAS preserved during a freeze/unknown/throwing read,
+ * `false` otherwise. `observe` keeps this read out of the refusal count.
  */
-async function abortActiveSessionUnlessPaused(userId: string, session: ClientSession): Promise<void> {
-  if (await newAgentSessionsRefused({ observe: true, userId })) {
-    log.info(
-      { feature: "quiet-window", op: "skip-supersede-abort" },
+async function abortActiveSessionUnlessPaused(userId: string, session: ClientSession): Promise<boolean> {
+  if (!session.conversationId) return false;
+  let refused: boolean;
+  try {
+    refused = await newAgentSessionsRefused({ observe: true, userId });
+  } catch (err) {
+    warnSilentFallback(err, {
+      feature: "quiet-window",
+      op: "skip-supersede-abort-error",
+      message: "quiet-window gate threw in abortActiveSessionUnlessPaused; preserving live session (fail-closed)",
+    });
+    log.warn(
+      { feature: "quiet-window", op: "skip-supersede-abort-error", userIdHash: hashUserId(userId) },
+      "quiet-window: gate threw; left the in-flight session running (fail-closed)",
+    );
+    return true;
+  }
+  if (refused) {
+    log.warn(
+      { feature: "quiet-window", op: "skip-supersede-abort", userIdHash: hashUserId(userId) },
       "quiet-window: left the in-flight session running (new-sessions-paused)",
     );
-    return;
+    return true;
   }
   abortActiveSession(userId, session);
+  return false;
 }
 
 /**
@@ -848,6 +886,13 @@ export async function refreshSubscriptionStatus(
   userId: string,
   session: ClientSession,
 ): Promise<void> {
+  if (session.ws.readyState !== WebSocket.OPEN) {
+    if (session.subscriptionRefreshTimer) {
+      clearInterval(session.subscriptionRefreshTimer);
+      session.subscriptionRefreshTimer = undefined;
+    }
+    return;
+  }
   try {
     // PR-C §2.10 (#3244): tenant-scoped users SELECT + concurrency-slot
     // count. RLS on `users` (auth.uid() = id) + slots_owner_read
@@ -1167,11 +1212,8 @@ async function createConversation(
   // The legacy runner is the only handler currently wired for conversations.
   // Refuse a future non-Claude default here rather than silently sending that
   // turn to Claude while Codex qualification/runtime wiring is incomplete.
-  assertLegacyEngineBinding(
-    persistedBinding && typeof persistedBinding === "object" && "binding" in persistedBinding
-      ? (persistedBinding as { binding: unknown }).binding
-      : persistedBinding,
-  );
+  // The RPC returns the run row; its nullable `binding` column (migration 210) is not the engine.
+  assertLegacyEngineBinding(persistedBinding);
 
   return id;
 }
@@ -1356,7 +1398,7 @@ export async function dispatchSoleurGoForConversation(
   let documentArgs: Awaited<
     ReturnType<typeof resolveConciergeDocumentContext>
   > = {};
-  const warmCcQuery = hasActiveCcQuery(conversationId);
+  const warmCcQuery = hasWarmCcQuery(conversationId);
   // crm-lead is a mode flag. A client path (or the stamped sentinel) is not
   // a KB document — do not resolve it.
   const crmLeadTurn = context?.type === "crm-lead" || isCrmLeadModePath(context?.path);
@@ -1502,6 +1544,8 @@ const TC_RECHECK_MESSAGE_TYPES = new Set([
   "chat",
   "interactive_prompt_response",
   "review_gate_response",
+  // #4672 — the Owner's decision is a consent-bearing action like a review-gate answer.
+  "approval_decide",
 ]);
 
 /**
@@ -1631,6 +1675,9 @@ async function handleResumeStream(
       fallback(msg.conversationId);
       return;
     }
+    // #13891 (B14, B15) — the attaching session's workspace, resolved ONCE for both live-card re-sends and started now so
+    // it overlaps the ownership reads below. Never rejects (a failure is carried, and reported by the re-sends).
+    const attachWorkspacePending = resolveAttachWorkspace(userId, tenant);
     // visibility-sweep-audit: owner-scoped — WS replay binds to the user's own conversation.
     //
     // Deliberate asymmetry with the sibling `resume_session` lookup (which uses
@@ -1717,12 +1764,21 @@ async function handleResumeStream(
       fallback(verifiedConvId);
       return;
     }
+    // Awaited BEFORE the slot check below, so nothing yields between that check and the replay.
+    const attachWorkspace = await attachWorkspacePending;
     // Single-session-per-userId: if a second tab took the slot for a DIFFERENT
     // conversation, do not interleave two conversations' streams — fall back.
     if (session.conversationId && session.conversationId !== verifiedConvId) {
       fallback(verifiedConvId);
       return;
     }
+
+    // #4672 — approval cards are not in the replay ring; re-send the live ones from the table.
+    reattachApprovals(userId, verifiedConvId, attachWorkspace);
+    // #13891 — the workspace storage card is not in the replay ring either (live-only); re-send the current state. Sent
+    // synchronously BEFORE the replay, so a card that arrives during the disconnect is in place before the replay sets
+    // `resumedAt` and the reconnect strip renders (CPO C9: never "workspace restored" next to a stale card).
+    reattachWorkspaceStorageNotice(userId, verifiedConvId, attachWorkspace);
 
     const { frames, status } = streamReplayBuffer.replayFrom(verifiedConvId, ackSeq);
     if (status === "incomplete") {
@@ -1782,6 +1838,91 @@ function replayBufferedDebugEvents(
       sendToClient(userId, { ...frame, replayed: true });
     }
   }
+}
+
+/**
+ * #13891 (B15) — the attaching session's workspace for the live-card re-sends: given by the site that already knows it,
+ * or resolved ONCE with the site's tenant client and shared by both re-sends. A failed resolution is carried, never
+ * thrown: each re-send reports it under its own op and sends nothing.
+ */
+type AttachWorkspace = { workspaceId: string } | { resolveError: unknown };
+
+function resolveAttachWorkspace(
+  userId: string,
+  tenant: Parameters<typeof resolveCurrentWorkspaceId>[1],
+): Promise<AttachWorkspace> {
+  return resolveCurrentWorkspaceId(userId, tenant).then(
+    (workspaceId): AttachWorkspace => ({ workspaceId }),
+    (resolveError: unknown): AttachWorkspace => ({ resolveError }),
+  );
+}
+
+/**
+ * #13891 (keyward B-3, CTO V7) — send the workspace storage state (the card, or `null`) on every session start and
+ * reattach, AFTER `session_started` / `session_resumed` went out (the client binds the conversation there and drops an
+ * earlier frame). Synchronous and never throws: a workspace-resolution failure is reported and never delays or fails
+ * the attach. Reads nothing while the git-data store is disabled.
+ */
+function reattachWorkspaceStorageNotice(userId: string, conversationId: string, workspace: AttachWorkspace): void {
+  if (!isGitDataStoreEnabled()) return;
+  if ("resolveError" in workspace) {
+    reportSilentFallback(workspace.resolveError, {
+      feature: "git-data-availability",
+      op: "storage-notice-reattach-failed",
+      extra: { conversationId },
+    });
+    return;
+  }
+  sendWorkspaceStorageNotice(sendToClient, { userId, conversationId, workspaceId: workspace.workspaceId });
+}
+
+/**
+ * #4672 — re-send the conversation's live approval cards on attach (resume_session, context_path resume,
+ * resume_stream). Fire-and-forget: a failure is one Sentry op inside `reemitLiveApprovals` and must never delay or
+ * fail the attach. While the approval flag is off the only reads are the attaching session's workspace resolution (and
+ * the flag read itself); the `approval_request` table is not touched.
+ */
+function reattachApprovals(
+  userId: string,
+  conversationId: string,
+  /** The attaching session's workspace, resolved once per attach by the site (resolveAttachWorkspace). */
+  workspace: AttachWorkspace,
+): void {
+  if ("resolveError" in workspace) {
+    // The carried workspace-resolution failure: reported, never swallowed. The attach is unaffected and the inbox row
+    // remains the fallback surface for the card.
+    reportApprovalOp("reattachFailed", workspace.resolveError, { conversationId, userId, extra: { stage: "resolve-workspace" } });
+    return;
+  }
+  const workspaceId = workspace.workspaceId;
+  void (async () => {
+    return reemitLiveApprovals({
+      userId,
+      conversationId,
+      // The flag is read per workspace. Each row is checked again against its own workspace inside.
+      workspaceId,
+      send: sendToClient,
+      client: () => toApprovalRpcClient(supabase),
+      // One labeler per attach: its memo is never shared across attaches. Reads through the lazy service proxy above.
+      requesterLabel: createRequesterLabeler(() => supabase as unknown as RequesterQueryClient),
+      viewerRole: async (workspaceId) => {
+        const tenant = await tenantFor(userId, "approval-reattach");
+        // A null tenant (a denied principal) is a failed role read: it throws into the existing viewer-role-failed report
+        // inside reattach, which stays fail-closed (a non-requester gets no frame, the requester a read-only full card).
+        if (!tenant) throw new Error("viewer role read failed");
+        const { data, error } = await tenant.rpc("is_workspace_owner", { p_workspace_id: workspaceId, p_user_id: userId });
+        if (error) throw new Error("viewer role read failed"); // reported by reattach; the card shows the read-only view
+        // Only a boolean answer is a role: a null / undefined / garbage payload is a failed read, never a silent "member".
+        if (typeof data !== "boolean") throw new Error("viewer role read failed");
+        return data ? "owner" : "member";
+      },
+      // AC-B16 (#11637 PR-3b2): a vend card is re-sent only while the credential broker is on for its workspace.
+      vendGate: resolveVendGate,
+    });
+  })().catch((err) => {
+    // `reemitLiveApprovals` never throws; a rejection here is a defect, reported rather than left unhandled.
+    reportApprovalOp("reattachFailed", err, { conversationId, userId, extra: { stage: "reemit" } });
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1882,7 +2023,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           return;
         }
 
-        await abortActiveSessionUnlessPaused(userId, session);
+        const preservedDuringFreeze = await abortActiveSessionUnlessPaused(userId, session);
 
         // Reject invalid resumeByContextPath up-front — see review #2381.
         // The field was previously passed straight into `.eq()` with no
@@ -1897,6 +2038,15 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
             });
             return;
           }
+        }
+
+        // If a live session was preserved during a freeze/Flagsmith outage and the
+        // user is starting a fresh session (not resuming by contextPath), refuse
+        // calmly before `acquireSlot` so free-tier users do not hit CONCURRENCY_CAP
+        // (4010) or detach their live session.
+        if (preservedDuringFreeze && !validResumePath) {
+          sendToClient(userId, { type: "error", message: QUIET_WINDOW_MESSAGE });
+          return;
         }
 
         // Cross-tab session supersession (#2391): `sessions` is keyed by
@@ -1971,10 +2121,43 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
             // leave-and-return rebind (buffered frames only; no-op when the
             // ring is gone).
             replayBufferedDebugEvents(userId, row.id);
+            void resolveAttachWorkspace(userId, tenantResume)
+              .then((attachWorkspace) => {
+                reattachApprovals(userId, row.id, attachWorkspace);
+                reattachWorkspaceStorageNotice(userId, row.id, attachWorkspace);
+              })
+              .catch((err: unknown) => {
+                // An unhandled rejection exits the process (crash-handlers): report it, the attach stands. The reporter is
+                // itself guarded, so a throwing reporter cannot turn this catch into an unhandled rejection.
+                try {
+                  reportSilentFallback(null, {
+                    feature: "ws-handler",
+                    op: "attach-resend-failed",
+                    message: "start_session resume: the live-card re-sends failed; the attach stands",
+                    extra: { userId, conversationId: row.id, errName: gitErrorName(err) },
+                  });
+                } catch (reportErr) {
+                  // Reporting failed too: leave a WARN line instead (op and error class names only, no raw ids). The
+                  // attach still stands.
+                  log.warn(
+                    { op: "attach-resend-failed", errName: gitErrorName(err), reportErrName: gitErrorName(reportErr) },
+                    "start_session resume: the live-card re-sends failed and so did their report; the attach stands",
+                  );
+                }
+              });
 
             log.info({ userId, conversationId: row.id }, "start_session resumed by context_path");
             break;
           }
+        }
+
+        // If a live session was preserved during freeze and a `resumeByContextPath`
+        // lookup found no existing thread (or repo was null), refuse calmly before
+        // `acquireSlot` so free-tier users never hit CONCURRENCY_CAP or detach their
+        // live session.
+        if (preservedDuringFreeze) {
+          sendToClient(userId, { type: "error", message: QUIET_WINDOW_MESSAGE });
+          return;
         }
 
         // Defer conversation creation: generate UUID but don't insert into DB.
@@ -2122,6 +2305,8 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           conversationId: session.pending.id,
           capabilities: WS_CAPABILITIES,
         });
+        // #13891 — a new conversation still shows the user's workspace storage state (e.g. an unsaved earlier session).
+        reattachWorkspaceStorageNotice(userId, session.pending.id, { workspaceId: slotWorkspaceId });
         resetIdleTimer(userId, session);
         log.debug("session_started sent to client");
       } catch (err) {
@@ -2172,7 +2357,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
         const { data: conv, error: convErr } = await convQuery.single();
 
         if (convErr || !conv) {
-          sendToClient(userId, { type: "error", message: "Conversation not found" });
+          sendToClient(userId, { type: "error", message: CONVERSATION_NOT_FOUND_MESSAGE });
           return;
         }
 
@@ -2181,7 +2366,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           // Could be cross-repo resume attempt OR a disconnected user. Keep
           // the response indistinguishable from "not found" so callers
           // can't probe for existence of cross-repo threads.
-          sendToClient(userId, { type: "error", message: "Conversation not found" });
+          sendToClient(userId, { type: "error", message: CONVERSATION_NOT_FOUND_MESSAGE });
           return;
         }
 
@@ -2343,6 +2528,8 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
         // leave-and-return rebind: emit the conversation's buffered debug
         // frames (marked `replayed`; no-op when the ring is gone).
         replayBufferedDebugEvents(userId, msg.conversationId);
+        reattachApprovals(userId, msg.conversationId, { workspaceId: resumeWorkspaceId });
+        reattachWorkspaceStorageNotice(userId, msg.conversationId, { workspaceId: resumeWorkspaceId });
       } catch (err) {
         Sentry.captureException(err);
         log.error({ userId, err }, "resume_session error");
@@ -2465,160 +2652,176 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           }
         }
 
-        // #8211 quiet-window (review P2): refuse a FIRST message BEFORE createConversation. Gating only
-        // inside the dispatch left an empty "active" conversation row and a held concurrency slot behind
-        // every refused first message. session.pending is kept so the user can resend after the window.
-        if (await newAgentSessionsRefused({ userId })) {
-          log.info(
-            { feature: "quiet-window", op: "refuse-first-message" },
-            "quiet-window: refused a first message before creating its conversation (new-sessions-paused)",
-          );
-          sendToClient(userId, { type: "error", message: QUIET_WINDOW_MESSAGE });
-          return;
-        }
-
+        // #8211 / Vehicle #3 quiet-window (CTO Fork T5): register in-flight start BEFORE
+        // the first-message gate and release in `finally` across createConversation and
+        // dispatch handoff. Refusing here keeps session.pending intact with zero writes.
+        const releaseStart = trackSessionStart();
         try {
-          const {
-            id: pendingId,
-            leaderId: pendingLeader,
-            context: pendingContext,
-            contextPath: pendingContextPath,
-            routing: pendingRouting,
-          } = session.pending;
-          // Stage 2.12 — persist active_workflow at creation time when the
-          // soleur-go flag was on at start_session. The sentinel is
-          // consumed on first dispatch via persistActiveWorkflow.
-          const initialActiveWorkflow: string | null | undefined = pendingRouting
-            ? serializeConversationRouting(pendingRouting)
-            : undefined;
-          // createConversation handles unique-violation on (user_id, context_path)
-          // by resolving to the existing row (two-tab race).
-          // crm-lead stamps `crm-lead/<id>.mode` on the row and the session
-          // cache. A cache hit treats null as defined (`!== undefined`) and
-          // never re-reads the column, so null here would drop the mode.
-          const insertedContextPath =
-            pendingContext?.type === "crm-lead"
-              ? crmLeadModePath(pendingId)
-              : pendingContextPath;
-          const resolvedId = await createConversation(
-            userId,
-            pendingLeader,
-            pendingId,
-            insertedContextPath,
-            initialActiveWorkflow,
-            // feat-wire-concierge-support-chat — a support-context session
-            // materializes a repo-less kind='support' conversation (never throws
-            // on a missing repo; the repo-less support user is exactly who needs help).
-            // crm-lead stays command_center (rail + DSAR filter on that kind).
-            pendingContext?.type === "support" ? "support" : "command_center",
-          );
-          // Two-tab context_path fallback: the row id differs from the pending
-          // id the client uploaded under, so the pipeline prefix check would
-          // fail closed AFTER the user message row was appended to the other
-          // tab's conversation. Fail closed here instead: countable, and no
-          // empty user message. Session state is left untouched (still pending).
-          if (resolvedId !== pendingId && (msg.attachments?.length ?? 0) > 0) {
-            reportSilentFallback(null, {
-              feature: "attachments",
-              op: "attachments-pending-id-diverged",
-              message: "first-message attachments uploaded under a pending id that diverged from the resolved conversation id",
-              extra: { userId, pendingId, resolvedId, attachmentCount: msg.attachments?.length },
-            });
-            sendToClient(userId, {
-              type: "error",
-              message: sanitizeErrorForClient(new Error(ERR_ATTACHMENT_NOT_FOUND)),
-            });
+          if (await newAgentSessionsRefused({ userId })) {
+            log.warn(
+              { feature: "quiet-window", op: "refuse-first-message", userIdHash: hashUserId(userId) },
+              "quiet-window: refused a first message before creating its conversation (new-sessions-paused)",
+            );
+            sendToClient(userId, { type: "error", message: QUIET_WINDOW_MESSAGE });
             return;
           }
-          session.conversationId = resolvedId;
-          session.pending = undefined;
-          // Seed the routing cache so chat-case on subsequent turns
-          // can skip the DB lookup (performance P1-A).
-          session.routing = pendingRouting;
-          // Seed the context path so chat-case follow-up turns can rebuild
-          // ConversationContext. For crm-lead this is the mode sentinel,
-          // not a KB path and not null.
-          session.contextPath = insertedContextPath ?? null;
-          // feat-cc-cap-raise-resume — the materialized row cannot carry
-          // an override yet (createConversation inserts NULL; the
-          // (user_id, context_path) pre-existing-row race could carry one,
-          // in which case a `null` seed is the safe direction: the next
-          // turn's cache-miss SELECT re-reads the real value).
-          session.costCapUsd = null;
 
-          log.info(
-            {
-              conversationId: session.conversationId,
-              leaderId: pendingLeader ?? "auto-route",
-              routingKind: pendingRouting?.kind,
-            },
-            "Conversation materialized on first message",
-          );
+          try {
+            const {
+              id: pendingId,
+              leaderId: pendingLeader,
+              context: pendingContext,
+              contextPath: pendingContextPath,
+              routing: pendingRouting,
+            } = session.pending;
+            // Stage 2.12 — persist active_workflow at creation time when the
+            // soleur-go flag was on at start_session. The sentinel is
+            // consumed on first dispatch via persistActiveWorkflow.
+            const initialActiveWorkflow: string | null | undefined = pendingRouting
+              ? serializeConversationRouting(pendingRouting)
+              : undefined;
+            // createConversation handles unique-violation on (user_id, context_path)
+            // by resolving to the existing row (two-tab race).
+            // crm-lead stamps `crm-lead/<id>.mode` on the row and the session
+            // cache. A cache hit treats null as defined (`!== undefined`) and
+            // never re-reads the column, so null here would drop the mode.
+            const insertedContextPath =
+              pendingContext?.type === "crm-lead"
+                ? crmLeadModePath(pendingId)
+                : pendingContextPath;
+            const resolvedId = await createConversation(
+              userId,
+              pendingLeader,
+              pendingId,
+              insertedContextPath,
+              initialActiveWorkflow,
+              // feat-wire-concierge-support-chat — a support-context session
+              // materializes a repo-less kind='support' conversation (never throws
+              // on a missing repo; the repo-less support user is exactly who needs help).
+              // crm-lead stays command_center (rail + DSAR filter on that kind).
+              pendingContext?.type === "support" ? "support" : "command_center",
+            );
+            // Two-tab context_path fallback: the row id differs from the pending
+            // id the client uploaded under, so the pipeline prefix check would
+            // fail closed AFTER the user message row was appended to the other
+            // tab's conversation. Fail closed here instead: countable, and no
+            // empty user message. Session state is left untouched (still pending).
+            if (resolvedId !== pendingId && (msg.attachments?.length ?? 0) > 0) {
+              reportSilentFallback(null, {
+                feature: "attachments",
+                op: "attachments-pending-id-diverged",
+                message: "first-message attachments uploaded under a pending id that diverged from the resolved conversation id",
+                extra: { userId, pendingId, resolvedId, attachmentCount: msg.attachments?.length },
+              });
+              sendToClient(userId, {
+                type: "error",
+                message: sanitizeErrorForClient(new Error(ERR_ATTACHMENT_NOT_FOUND)),
+              });
+              return;
+            }
+            session.conversationId = resolvedId;
+            session.pending = undefined;
+            // Seed the routing cache so chat-case on subsequent turns
+            // can skip the DB lookup (performance P1-A).
+            session.routing = pendingRouting;
+            // Seed the context path so chat-case follow-up turns can rebuild
+            // ConversationContext. For crm-lead this is the mode sentinel,
+            // not a KB path and not null.
+            session.contextPath = insertedContextPath ?? null;
+            // feat-cc-cap-raise-resume — the materialized row cannot carry
+            // an override yet (createConversation inserts NULL; the
+            // (user_id, context_path) pre-existing-row race could carry one,
+            // in which case a `null` seed is the safe direction: the next
+            // turn's cache-miss SELECT re-reads the real value).
+            session.costCapUsd = null;
 
-          // Stage 2.12 branch: soleur-go routing bypasses the legacy agent
-          // path entirely. The soleur-go runner owns its own Query
-          // lifecycle + canUseTool + sandbox.
-          if (pendingRouting && pendingRouting.kind !== "legacy") {
-            // First-message branch: conversation was just inserted by
-            // `createConversation`; persisted `session_id` is always null
-            // until the runner emits the first `result`. Pass `null`
-            // explicitly so the dispatch signature stays uniform.
-            session.sessionId = null;
-            await dispatchSoleurGoForConversation(
+            log.info(
+              {
+                conversationId: session.conversationId,
+                leaderId: pendingLeader ?? "auto-route",
+                routingKind: pendingRouting?.kind,
+              },
+              "Conversation materialized on first message",
+            );
+
+            // Stage 2.12 branch: soleur-go routing bypasses the legacy agent
+            // path entirely. The soleur-go runner owns its own Query
+            // lifecycle + canUseTool + sandbox.
+            if (pendingRouting && pendingRouting.kind !== "legacy") {
+              // First-message branch: conversation was just inserted by
+              // `createConversation`; persisted `session_id` is always null
+              // until the runner emits the first `result`. Pass `null`
+              // explicitly so the dispatch signature stays uniform.
+              session.sessionId = null;
+              await dispatchSoleurGoForConversation(
+                userId,
+                session.conversationId,
+                userContent,
+                pendingRouting,
+                pendingContext,
+                msg.attachments,
+                null,
+                // feat-cc-cap-raise-resume — first-turn: no cap override
+                // can exist yet (row was just inserted).
+                null,
+              );
+              break;
+            }
+
+            // Legacy path unchanged: boot agent for directed sessions now
+            // that conversation exists.
+            if (pendingLeader) {
+              startAgentSession(userId, session.conversationId, pendingLeader, undefined, undefined, pendingContext).catch(
+                (err) => {
+                  // #11086/#11599: the lease already reported this refusal; no duplicate raw capture.
+                  if (!isLeaseRefusalReported(err)) Sentry.captureException(err);
+                  logSessionFailure(log, err, { userId, conversationId: session.conversationId }, {
+                    refused: "startAgentSession refused: stored subscription credential is not usable",
+                    failed: "startAgentSession error",
+                  });
+                  const errorCode: WSErrorCode | undefined = err instanceof KeyInvalidError
+                    ? "key_invalid"
+                    : err instanceof ByokDelegationError
+                      ? `delegation_${err.reason}` as WSErrorCode
+                      : undefined;
+                  // #11086/#11599 — a lease refusal of an unusable stored credential or an unresolved authentication mode gets its
+                  // typed frame, not the generic text.
+                  const leaseFrame = authFailureFrameFromLeaseError(err);
+                  sendToClient(
+                    userId,
+                    leaseFrame ?? {
+                      type: "error",
+                      message: sanitizeErrorForClient(err),
+                      errorCode,
+                    },
+                  );
+                },
+              );
+            }
+
+            // sendUserMessage handles saveMessage internally — do not double-save
+            await sendUserMessage(
               userId,
               session.conversationId,
               userContent,
-              pendingRouting,
               pendingContext,
               msg.attachments,
-              null,
-              // feat-cc-cap-raise-resume — first-turn: no cap override
-              // can exist yet (row was just inserted).
-              null,
             );
-            break;
+          } catch (err) {
+            Sentry.captureException(err);
+            const userIdHash = hashUserId(userId);
+            log.error({ userIdHash, err }, "chat error (deferred creation)");
+            const deferredErrorCode: WSErrorCode | undefined = err instanceof ByokDelegationError
+              ? `delegation_${err.reason}` as WSErrorCode
+              : undefined;
+            sendToClient(userId, {
+              type: "error",
+              message: sanitizeErrorForClient(err),
+              errorCode: deferredErrorCode,
+            });
           }
-
-          // Legacy path unchanged: boot agent for directed sessions now
-          // that conversation exists.
-          if (pendingLeader) {
-            startAgentSession(userId, session.conversationId, pendingLeader, undefined, undefined, pendingContext).catch(
-              (err) => {
-                Sentry.captureException(err);
-                log.error({ userId, err }, "startAgentSession error");
-                const errorCode: WSErrorCode | undefined = err instanceof KeyInvalidError
-                  ? "key_invalid"
-                  : err instanceof ByokDelegationError
-                    ? `delegation_${err.reason}` as WSErrorCode
-                    : undefined;
-                sendToClient(userId, {
-                  type: "error",
-                  message: sanitizeErrorForClient(err),
-                  errorCode,
-                });
-              },
-            );
-          }
-
-          // sendUserMessage handles saveMessage internally — do not double-save
-          await sendUserMessage(
-            userId,
-            session.conversationId,
-            userContent,
-            pendingContext,
-            msg.attachments,
-          );
-        } catch (err) {
-          Sentry.captureException(err);
-          log.error({ userId, err }, "chat error (deferred creation)");
-          const deferredErrorCode: WSErrorCode | undefined = err instanceof ByokDelegationError
-            ? `delegation_${err.reason}` as WSErrorCode
-            : undefined;
-          sendToClient(userId, {
-            type: "error",
-            message: sanitizeErrorForClient(err),
-            errorCode: deferredErrorCode,
-          });
+        } finally {
+          releaseStart();
         }
         break;
       }
@@ -2803,6 +3006,20 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
         return;
       }
 
+      // #4672 — cross-kind guard: a review-gate answer can NEVER resolve a durable approval. The approval waiter
+      // registry is its own namespace (keyed by approval id) and only a recorded Owner decision wakes it; refusing
+      // here (before any resolver is consulted) means an id that names an approval is never even looked up as a gate.
+      if (typeof msg.gateId === "string" && hasApprovalWaiter(msg.gateId)) {
+        const crossKindUidHash = hashUserId(userId);
+        log.warn({ sec: true, userIdHash: crossKindUidHash, decision: "approval-cross-kind-refused" }, "review_gate_response carried an approval id; refused");
+        sendToClient(userId, {
+          type: "error",
+          message: "This request is an approval and can only be answered from its approval card.",
+          gateId: msg.gateId,
+        });
+        break;
+      }
+
       try {
         // Layer 1: transport-level length guard (defense-in-depth)
         if (typeof msg.selection !== "string" || msg.selection.length > MAX_SELECTION_LENGTH) {
@@ -2851,6 +3068,117 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           message: sanitizeErrorForClient(err),
           gateId: msg.gateId,
         });
+      }
+      break;
+    }
+
+    // ------------------------------------------------------------------
+    // approval_decide (#4672): the authenticated workspace Owner's decision on a durable approval request.
+    // `userId` is the verified socket user, NEVER a payload field (the frame type has none and this case reads none); the actor inside
+    // the RPC is `auth.uid()` of the tenant client minted for that user, so a forged frame cannot decide as someone
+    // else, and no agent tool is given this path (code discipline, not a boundary: ADR-309, "Residual risk: sentinel
+    // discipline"). This case touches only the approval decide path: it never resolves a review gate, and `review_gate_response` never reaches it.
+    // ------------------------------------------------------------------
+    case "approval_decide": {
+      // #14596: first in this case, so that a decision that is not recorded is counted too. (A frame that was refused before
+      // the switch never gets here.) The id comes from the browser unchecked: only a UUID may reach the log.
+      logApprovalMarker("SOLEUR_APPROVAL_DECIDE_RECEIVED", { approval_id: isUuid(msg.approvalId) ? msg.approvalId : "invalid", path: "ws" });
+      if (!session.conversationId) {
+        sendToClient(userId, { type: "error", message: "No active session." });
+        return;
+      }
+      const tenantDecide = await tenantFor(userId, "approval-decide");
+      if (!tenantDecide) {
+        sendToClient(userId, { type: "error", message: "Auth probe failed — please retry." });
+        return;
+      }
+      try {
+        // AC-B16 (#11637 PR-3b2): the pre-read runs on the RAW tenant client (the socket user's RLS), never the narrowed one.
+        const decideGate = {
+          readTarget: decideTargetReader(tenantDecide),
+          vendGate: resolveVendGate,
+        };
+        const result = await decideApproval(toApprovalRpcClient(tenantDecide), {
+          id: msg.approvalId,
+          decision: msg.decision,
+          shownActionSha256: msg.shownActionSha256,
+        }, decideGate);
+        const row = result.approval;
+        logApprovalMarker("SOLEUR_APPROVAL_DECIDED", {
+          approval_id: row.id,
+          tool: row.tool_name,
+          conversation_id: row.conversation_id,
+          decision: msg.decision,
+          outcome: result.outcome,
+          status: row.status,
+          path: "ws",
+        });
+        // Wake the waiter on THIS host only as a hint, and only for a status the database holds. A decide that lands
+        // on another host is seen by the waiter's own poll within one interval.
+        if (row.status !== "pending") wakeApprovalWaiter(row.id, row.status);
+        const statusFrame = {
+          type: "approval_status" as const,
+          approvalId: row.id,
+          conversationId: row.conversation_id,
+          status: row.status,
+        };
+        sendToClient(userId, { ...statusFrame, outcome: result.outcome });
+        // The requester (possibly a different user than the deciding Owner) sees the card settle too.
+        if (row.requested_by_user_id && !isVerifiedRequester(userId, row.requested_by_user_id)) {
+          sendToClient(row.requested_by_user_id, statusFrame);
+        }
+      } catch (err) {
+        // AC-B16 (#11637 PR-3b2): the credential broker is off for the row's workspace. Refused before the RPC: nothing was
+        // recorded, the row is still pending, no marker, no waiter is woken. The card shows the broker alert with Deny only.
+        if (err instanceof ApprovalBrokerOffError) {
+          if (err.readFailed) {
+            reportApprovalOp("vendFlagReadFailed", null, { approvalId: msg.approvalId, conversationId: session.conversationId, userId });
+          }
+          sendToClient(userId, {
+            type: "approval_status",
+            approvalId: msg.approvalId,
+            conversationId: session.conversationId,
+            status: "pending",
+            outcome: "broker_off",
+          });
+          break;
+        }
+        // AP409 (#11637, mig 198): the card did not show the current credential vend request. Nothing was recorded and
+        // the row is still pending: the card shows its out-of-date state ("stale") in place; no waiter is woken.
+        if (err instanceof ApprovalVendUnshownError) {
+          reportApprovalOp("vendUnshown", err, { approvalId: msg.approvalId, conversationId: session.conversationId, userId });
+          sendToClient(userId, {
+            type: "approval_status",
+            approvalId: msg.approvalId,
+            conversationId: session.conversationId,
+            status: "pending",
+            outcome: "stale",
+          });
+          break;
+        }
+        // 42501: not an Owner, no such request, or a call the database refused (the `refusal` tag tells the last apart). One text for all, no code and no cause in
+        // the frame, and no lookup of the refused row: the reply never says whether the request exists.
+        if (err instanceof ApprovalServiceError && err.code === "42501") {
+          reportApprovalOp("decideRefused", err, {
+            approvalId: msg.approvalId,
+            conversationId: session.conversationId,
+            userId,
+            tags: { surface: "ws", ...(err.refusal ? { refusal: err.refusal } : {}) },
+          });
+          sendToClient(userId, {
+            type: "error",
+            message:
+              "Your decision was not recorded. The request may no longer be available, or you may not be able to decide it; only a workspace Owner can. Reload the page to see its current state.",
+          });
+          break;
+        }
+        reportApprovalOp("decideFailed", err, {
+          approvalId: msg.approvalId,
+          conversationId: session.conversationId,
+          userId,
+          tags: { surface: "ws" },
+        });
+        sendToClient(userId, { type: "error", message: "Could not record your decision. Please try again." });
       }
       break;
     }
@@ -2983,6 +3311,8 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
     case "debug_event":
     case "review_gate":
     case "autonomous_disclosure":
+    case "approval_request": // #4672 — server→client only (cards are emitted by the gate and on attach)
+    case "approval_status":
     case "autonomous_posture":
     case "session_started":
     case "session_resumed":
@@ -2990,6 +3320,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
     case "usage_update":
     case "fanout_truncated":
     case "context_reset":
+    case "workspace_storage_notice": // #13891 — workspace storage state frame (server→client only)
     case "c4_diagram_saved": // #8739 — Concierge diagram-save notice (server→client only)
     case "upgrade_pending":
     case "interactive_prompt":
@@ -3030,6 +3361,113 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
       });
       // Prevent unused-variable lint error
       void _exhaustive;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Post-auth session placement (Vehicle #3, Ref #14081, CTO Fork T3)
+// ---------------------------------------------------------------------------
+
+/**
+ * Resolve and apply user-sticky session placement for an authenticated inbound
+ * WebSocket when `isGitDataStoreEnabled()` is on.
+ *
+ * Fail-CLOSED: if `resolveHostId()` or `resolveSessionRoute()` throws, or
+ * returns `owner-unresolved` / `routing-unavailable`, tears down local session
+ * state, logs at WARN (`level >= 40`), closes the socket with
+ * `WS_CLOSE_CODES.ROUTING_UNAVAILABLE`, and returns `"handled"` (never falls
+ * back to `local/cold`). Returns `"serve-local"` only on `decision: "local"`.
+ */
+export async function applyInboundSessionRoute(params: {
+  ws: WebSocket;
+  userId: string;
+  workspaceId: string;
+  myHostId?: string;
+  onTeardown: () => void;
+}): Promise<"serve-local" | "handled"> {
+  const { ws, userId, workspaceId, onTeardown } = params;
+  const userIdHash = hashUserId(userId);
+  const closeFailClosed = (
+    op: string,
+    message: string,
+    closeReason: string,
+    extra: Record<string, unknown> = {},
+  ): "handled" => {
+    log.warn({ feature: "ws-handler", op, ...extra, userIdHash }, message);
+    onTeardown();
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.close(WS_CLOSE_CODES.ROUTING_UNAVAILABLE, closeReason);
+    }
+    return "handled";
+  };
+
+  let route: SessionRouteDecision;
+  try {
+    const myHostId = params.myHostId ?? resolveHostId();
+    route = await resolveSessionRoute({
+      workspaceId,
+      userId,
+      myHostId,
+    });
+  } catch (routeErr) {
+    reportSilentFallback(routeErr, {
+      feature: "ws-handler",
+      op: "resolveSessionRoute",
+      extra: { userIdHash },
+    });
+    return closeFailClosed(
+      "resolveSessionRoute.error",
+      "ws-handler: session route resolution threw; closing socket fail-closed",
+      "session routing unavailable",
+    );
+  }
+  if (ws.readyState !== WebSocket.OPEN) {
+    onTeardown();
+    return "handled";
+  }
+  switch (route.decision) {
+    case "owner-unresolved":
+      return closeFailClosed(
+        "resolveSessionRoute.owner-unresolved",
+        "ws-handler: session owner host unresolved; closing socket fail-closed",
+        "session owner unreachable",
+        { ownerHostId: classifyHostIdForLog(route.ownerHostId) },
+      );
+    case "routing-unavailable":
+      return closeFailClosed(
+        "resolveSessionRoute.routing-unavailable",
+        "ws-handler: session routing unavailable; closing socket fail-closed",
+        "session routing unavailable",
+        { reason: route.reason },
+      );
+    case "proxy":
+      onTeardown();
+      void proxyClientToOwner({
+        clientWs: ws,
+        ownerAddress: route.ownerAddress,
+        userId,
+        workspaceId,
+      }).catch((proxyErr) => {
+        reportSilentFallback(proxyErr, {
+          feature: "ws-handler",
+          op: "proxyClientToOwner",
+          extra: { userIdHash },
+        });
+        log.warn(
+          { feature: "ws-handler", op: "proxyClientToOwner.error", userIdHash },
+          "ws-handler: session proxy dial failed; closing socket fail-closed",
+        );
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.close(WS_CLOSE_CODES.ROUTING_UNAVAILABLE, "owner connection error");
+        }
+      });
+      return "handled";
+    case "local":
+      return "serve-local";
+    default: {
+      const _exhaustive: never = route;
+      return _exhaustive;
     }
   }
 }
@@ -3122,6 +3560,8 @@ export function setupWebSocket(server: HTTPServer, allowNextUpgrades = false) {
   // New connection — auth moves to first message
   wss.on("connection", (ws: WebSocket, _req: unknown, clientIp: string) => {
     let authenticated = false;
+    let localServing = false;
+    let handedOff = false;
     let userId: string | null = null;
 
     // ---- Auth timeout: close if no auth message within 5 seconds ----
@@ -3135,7 +3575,8 @@ export function setupWebSocket(server: HTTPServer, allowNextUpgrades = false) {
     let pingInterval: ReturnType<typeof setInterval> | undefined;
 
     // ---- Message handling ----
-    ws.on("message", async (data) => {
+    const onMessage = async (data: WebSocket.RawData) => {
+      if (handedOff) return;
       if (!authenticated) {
         // First message MUST be { type: "auth", token: "..." }
         let msg: { type: string; token?: string };
@@ -3249,6 +3690,7 @@ export function setupWebSocket(server: HTTPServer, allowNextUpgrades = false) {
         // org_id → workspace_id once at WS open.
         // Resolved once here, reused by the session-router placement hook below.
         let boundWorkspaceId: string | null = null;
+        let workspaceBindFailed = false;
         try {
           const orgId = await resolveCurrentOrganizationId(
             user.id,
@@ -3270,25 +3712,68 @@ export function setupWebSocket(server: HTTPServer, allowNextUpgrades = false) {
                 user.id,
                 tenantBootstrap as never,
               );
-            } catch {
-              // Pre-Phase-1 migration users (no workspace_members row yet)
-              // fall through with no binding — abortAllWorkspaceMemberSessions
-              // becomes a no-op for them which is the safe pre-multi-tenant
-              // behavior.
+            } catch (defaultWsErr) {
+              // Under git-data routing a default-workspace lookup failure MUST
+              // mark workspaceBindFailed so placement fails closed rather than
+              // silently serving locally (security-sentinel P1). Outside
+              // git-data routing, pre-Phase-1 users with no workspace_members
+              // row keep the safe pre-multi-tenant null binding.
+              if (isGitDataStoreEnabled()) {
+                workspaceBindFailed = true;
+                reportSilentFallback(defaultWsErr, {
+                  feature: "ws-handler",
+                  op: "bind-user-workspace.default",
+                  extra: { userIdHash: hashUserId(user.id) },
+                });
+              }
               workspaceId = null;
             }
           }
-          if (workspaceId) setUserWorkspace(user.id, workspaceId);
+          if (workspaceId && ws.readyState === WebSocket.OPEN && sessions.get(user.id)?.ws === ws) {
+            setUserWorkspace(user.id, workspaceId);
+          }
           boundWorkspaceId = workspaceId;
         } catch (workspaceBindErr) {
-          // Silent fallback per cq-silent-fallback-must-mirror-to-sentry: the
-          // session still opens (the binding is for SIGTERM precision, not
-          // auth). Mirror so the on-call sees the drift.
+          workspaceBindFailed = true;
+          // Silent fallback per cq-silent-fallback-must-mirror-to-sentry: when
+          // git-data routing is off the session still opens (binding is for
+          // SIGTERM precision). When git-data routing is ON we fail closed below
+          // rather than skipping session placement.
           reportSilentFallback(workspaceBindErr, {
             feature: "ws-handler",
             op: "bind-user-workspace",
             extra: { userId: user.id },
           });
+        }
+
+        const authedUserId = user.id;
+        const teardownPlacement = () => {
+          handedOff = true;
+          ws.off("message", onMessage);
+          clearTimeout(authTimer);
+          if (pingInterval) {
+            clearInterval(pingInterval);
+            pingInterval = undefined;
+          }
+          if (newSession.idleTimer) {
+            clearTimeout(newSession.idleTimer);
+            newSession.idleTimer = undefined;
+          }
+          if (newSession.subscriptionRefreshTimer) {
+            clearInterval(newSession.subscriptionRefreshTimer);
+            newSession.subscriptionRefreshTimer = undefined;
+          }
+          if (sessions.get(authedUserId)?.ws === ws) {
+            sessions.delete(authedUserId);
+            clearUserWorkspace(authedUserId);
+          }
+        };
+
+        // Guard: if the socket closed or was superseded while awaiting workspace
+        // binding, tear down without arming idleTimer/pingInterval (prevents timer leaks).
+        if (ws.readyState !== WebSocket.OPEN || sessions.get(authedUserId)?.ws !== ws) {
+          teardownPlacement();
+          return;
         }
 
         for (const [key, timer] of pendingDisconnects) {
@@ -3332,56 +3817,43 @@ export function setupWebSocket(server: HTTPServer, allowNextUpgrades = false) {
         // auth_ok (no client-visible reconnect — the fly-replay invariant). At a
         // single host every route resolves `local`, so this stays inert until a 2nd
         // host + roster come online at 3.D.
-        if (isGitDataStoreEnabled() && boundWorkspaceId) {
-          let route;
-          try {
-            route = await resolveSessionRoute({
-              workspaceId: boundWorkspaceId,
-              userId,
-              myHostId: resolveHostId(),
-            });
-          } catch (routeErr) {
-            // Fail-safe: a routing error degrades to local-serve (the lease acquire
-            // on the write path is itself fail-closed, and the git-data fence is the
-            // ultimate write guard) — never a wrong proxy dial. Mirror to Sentry.
-            reportSilentFallback(routeErr, {
-              feature: "ws-handler",
-              op: "resolveSessionRoute",
-              extra: { userId, workspaceId: boundWorkspaceId },
-            });
-            route = { decision: "local" as const, reason: "cold" as const };
-          }
-          if (ws.readyState !== WebSocket.OPEN) return; // closed during the await
-          if (route.decision === "owner-unresolved") {
-            // A peer owns the lease but its address is not resolvable — fail loud
-            // (already Sentry'd in the router). Non-transient close → the client
-            // reconnects and self-heals once the roster/owner recovers.
-            ws.close(WS_CLOSE_CODES.ROUTING_UNAVAILABLE, "session owner unreachable");
+        if (isGitDataStoreEnabled()) {
+          if (workspaceBindFailed || !boundWorkspaceId) {
+            log.warn(
+              {
+                feature: "ws-handler",
+                op: "resolveSessionRoute.workspace-bind-error",
+                reason: workspaceBindFailed ? "bind-error" : "workspace-unresolved",
+                userIdHash: hashUserId(authedUserId),
+              },
+              "ws-handler: workspace binding unavailable under git-data routing; closing socket fail-closed",
+            );
+            teardownPlacement();
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.close(WS_CLOSE_CODES.ROUTING_UNAVAILABLE, "session routing unavailable");
+            }
             return;
           }
-          if (route.decision === "proxy") {
-            // b2: relay this authenticated socket to the owner; the relay owns the
-            // socket lifecycle from here (frames + close forwarded both ways). Tear
-            // down the local pre-session state we set up above so this host holds no
-            // stale binding for a session it is not serving.
-            clearTimeout(authTimer);
-            if (pingInterval) clearInterval(pingInterval);
-            sessions.delete(userId);
-            clearUserWorkspace(userId);
-            void proxyClientToOwner({
-              clientWs: ws,
-              ownerAddress: route.ownerAddress,
-              userId,
-              workspaceId: boundWorkspaceId,
-            });
-            return;
-          }
-          // decision === "local" → fall through and serve here.
+          const placement = await applyInboundSessionRoute({
+            ws,
+            userId: authedUserId,
+            workspaceId: boundWorkspaceId,
+            onTeardown: teardownPlacement,
+          });
+          if (placement === "handled") return;
         }
 
+        if (ws.readyState !== WebSocket.OPEN || handedOff) {
+          if (!handedOff) teardownPlacement();
+          return;
+        }
+        localServing = true;
         ws.send(JSON.stringify({ type: "auth_ok" }));
         return;
       }
+
+      // Drop pipelined frames arriving while post-auth bootstrap / placement is in flight.
+      if (!localServing) return;
 
       // Authenticated — route to handleMessage
       handleMessage(userId!, data.toString()).catch((err) => {
@@ -3392,7 +3864,8 @@ export function setupWebSocket(server: HTTPServer, allowNextUpgrades = false) {
           message: "Internal server error",
         });
       });
-    });
+    };
+    ws.on("message", onMessage);
 
     // ---- Cleanup on disconnect ----
     ws.on("close", () => {

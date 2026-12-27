@@ -19,10 +19,12 @@ import { MarkdownRenderer } from "@/components/ui/markdown-renderer";
 import { RefreshShimmer } from "@/components/ui/refresh-shimmer";
 import { StaleRefreshBar } from "@/components/ui/stale-refresh-bar";
 import { swrKeys } from "@/lib/swr-config";
+import { throwIfSignedOut } from "@/lib/auth/revocation-bounce";
 import type { ReleaseBump, ReleaseCard } from "@/server/release-notes";
 
 export async function fetchReleases(): Promise<ReleaseCard[]> {
   const res = await fetch("/api/dashboard/releases");
+  throwIfSignedOut(res);
   if (!res.ok) throw new Error(`releases ${res.status}`);
   const body = (await res.json()) as { releases: ReleaseCard[] };
   return body.releases ?? [];

@@ -4,7 +4,7 @@ import React, { useState, useRef, useEffect, useCallback, useMemo } from "react"
 import { useSearchParams, usePathname } from "next/navigation";
 import { usePendingRouter } from "@/hooks/use-pending-router";
 import { NavLink } from "@/components/ui/nav-link";
-import { useWebSocket } from "@/lib/ws-client";
+import { useWebSocket, type ApprovalDecideInput } from "@/lib/ws-client";
 import type { ConversationContext, AttachmentRef } from "@/lib/types";
 import { ErrorCard } from "@/components/ui/error-card";
 import { DelegationErrorCard, isDelegationError } from "@/components/chat/delegation-error-card";
@@ -23,6 +23,9 @@ import { uploadPendingFiles } from "@/lib/upload-attachments";
 import { runFirstRunSend } from "@/lib/first-run-send";
 import { MessageBubble } from "@/components/chat/message-bubble";
 import { ReviewGateCard } from "@/components/chat/review-gate-card";
+import type { RefusalContext } from "@/components/chat/refused-send-notice";
+import { ApprovalRequestCard, type ApprovalDecideReply } from "@/components/chat/approval-request-card";
+import { hasNewerPendingRequest } from "@/lib/approval-card-state";
 import { StatusIndicator } from "@/components/chat/status-indicator";
 import { AutoRunChip } from "@/components/chat/auto-run-chip";
 import { AutonomousDisclosureBanner } from "@/components/chat/autonomous-disclosure-banner";
@@ -38,16 +41,26 @@ import { TaskCompletedCard } from "@/components/chat/task-completed-card";
 import { ActivityTrail } from "@/components/chat/activity-trail";
 import { useOptionalFeatureFlag } from "@/components/feature-flags/provider";
 import { CC_ROUTER_LEADER_ID } from "@/lib/cc-router-id";
+import {
+  isAuthModeErrorCode,
+  isOpencodeRefusalErrorCode,
+} from "@/lib/types";
+import { OpencodeRefusalBanner } from "@/components/chat/opencode-refusal-banner";
 import type {
   InteractivePromptResponsePayload,
   InteractivePromptPayload,
+  WorkspaceStorageNoticeVariant,
 } from "@/lib/types";
 import type {
   ChatInteractivePromptMessage,
   ChatDebugEventMessage,
 } from "@/lib/chat-state-machine";
-import { deriveReconnectView } from "@/lib/chat-state-machine";
-import { CONTEXT_RESET_COPY } from "@/components/chat/chat-copy";
+import { deriveReconnectView, resolveStorageNoticeIndex } from "@/lib/chat-state-machine";
+import {
+  CONTEXT_RESET_COPY,
+  RECONNECT_STRIP_STALE_WORKSPACE_COPY,
+  WORKSPACE_STORAGE_NOTICE_COPY,
+} from "@/components/chat/chat-copy";
 import { workflowEndedCopy } from "@/lib/workflow-ended-copy";
 import { Button } from "@/components/ui/button";
 
@@ -56,6 +69,51 @@ export type ChatSurfaceVariant = "full" | "sidebar";
 /** #5282 — auto-dismiss window for the transient State-4 "workspace restored"
  *  notice. State 4 is a derived render affordance, not a reducer phase. */
 const RESUMED_NOTICE_MS = 4000;
+
+/**
+ * #13891 (keyward B-3) — the quiet in-chat workspace storage card. A status, not an error: it renders inside the
+ * always-mounted `role="status"` / `aria-live="polite"` region (never `role="alert"`); no icon, no control, no warning
+ * colour; the title is a `<p>`, not a heading. Classes are the `context_reset` card's plus `flex flex-col gap-1`
+ * (implementation brief section 2).
+ */
+function WorkspaceStorageNoticeCard({ variant }: { variant: WorkspaceStorageNoticeVariant }) {
+  const copy = WORKSPACE_STORAGE_NOTICE_COPY[variant];
+  return (
+    <div
+      data-message-type="workspace_storage_notice"
+      className="flex flex-col gap-1 rounded-xl border border-soleur-border-default bg-soleur-bg-surface-1/40 px-4 py-3"
+    >
+      <p className="text-sm font-medium text-soleur-text-primary">{copy.title}</p>
+      <p className="text-sm text-soleur-text-secondary">{copy.body}</p>
+    </div>
+  );
+}
+
+/** Card title, the oauth-scheme action relabel, and the credential noun for a
+ *  chat error. The oauth scheme names a "token"; everything else a "key". */
+function credentialCardCopy(e: {
+  code: string;
+  credentialScheme?: string;
+}): { title: string; actionLabel?: string; noun: "token" | "key" } {
+  const oauth = e.code === "key_invalid" && e.credentialScheme === "oauth_token";
+  if (oauth) return { title: "Claude Sign-in Failed", actionLabel: "Update token", noun: "token" };
+  switch (e.code) {
+    case "key_invalid":
+      return { title: "Invalid API Key", noun: "key" };
+    case "byok_key_missing":
+      return { title: "API Key Required", noun: "key" };
+    case "rate_limited":
+      return { title: "Rate Limited", noun: "key" };
+    case "subscription_limit":
+      return { title: "Subscription Limit Reached", noun: "key" };
+    // #11599 — the Settings control's own term. Not a credential block (`noun` is read only when `credentialBlocked`).
+    case "auth_mode_unresolved":
+    case "auth_mode_unavailable":
+      return { title: "Authentication Mode Unavailable", noun: "key" };
+    default:
+      return { title: "Connection Error", noun: "key" };
+  }
+}
 
 /**
  * Stage 4 review F6: typed render helper for `<InteractivePromptCard>`.
@@ -67,7 +125,9 @@ const RESUMED_NOTICE_MS = 4000;
  */
 function renderInteractivePromptCard(
   msg: ChatInteractivePromptMessage,
-  onRespond: (response: InteractivePromptResponsePayload) => void,
+  onRespond: (response: InteractivePromptResponsePayload) => boolean,
+  refusal: RefusalContext,
+  resetKey: number,
 ): React.ReactNode {
   switch (msg.promptKind) {
     case "ask_user":
@@ -80,6 +140,8 @@ function renderInteractivePromptCard(
           resolved={msg.resolved}
           selectedResponse={msg.selectedResponse}
           onRespond={onRespond}
+          refusal={refusal}
+          resetKey={resetKey}
         />
       );
     case "plan_preview":
@@ -92,6 +154,8 @@ function renderInteractivePromptCard(
           resolved={msg.resolved}
           selectedResponse={msg.selectedResponse}
           onRespond={onRespond}
+          refusal={refusal}
+          resetKey={resetKey}
         />
       );
     case "diff":
@@ -104,6 +168,8 @@ function renderInteractivePromptCard(
           resolved={msg.resolved}
           selectedResponse={msg.selectedResponse}
           onRespond={onRespond}
+          refusal={refusal}
+          resetKey={resetKey}
         />
       );
     case "bash_approval":
@@ -116,6 +182,8 @@ function renderInteractivePromptCard(
           resolved={msg.resolved}
           selectedResponse={msg.selectedResponse}
           onRespond={onRespond}
+          refusal={refusal}
+          resetKey={resetKey}
         />
       );
     case "todo_write":
@@ -128,6 +196,8 @@ function renderInteractivePromptCard(
           resolved={msg.resolved}
           selectedResponse={msg.selectedResponse}
           onRespond={onRespond}
+          refusal={refusal}
+          resetKey={resetKey}
         />
       );
     case "notebook_edit":
@@ -140,6 +210,8 @@ function renderInteractivePromptCard(
           resolved={msg.resolved}
           selectedResponse={msg.selectedResponse}
           onRespond={onRespond}
+          refusal={refusal}
+          resetKey={resetKey}
         />
       );
     default: {
@@ -227,6 +299,7 @@ export function ChatSurface({
     resumeSession,
     sendMessage,
     sendReviewGateResponse,
+    sendApprovalDecide,
     sendAutonomousDisclosureResponse,
     sendInteractivePromptResponse,
     resolveInteractivePrompt,
@@ -235,6 +308,9 @@ export function ChatSurface({
     disconnectReason,
     lastError,
     reconnect,
+    credentialBlocked,
+    rebindConversationId,
+    rebindRefused,
     routeSource,
     activeLeaderIds,
     usageData,
@@ -251,6 +327,7 @@ export function ChatSurface({
     abort,
     connection,
     resumeAfterUnrecoverable,
+    storageNotice,
   } = useWebSocket(conversationId);
 
   const { names: customNames, getDisplayName, getIconPath, loading: teamNamesLoading } = useTeamNames();
@@ -290,10 +367,54 @@ export function ChatSurface({
   const [sessionTimeoutDismissed, setSessionTimeoutDismissed] = useState(false);
   const prevSessionTimeoutRef = useRef(false);
 
+  // Refusal-line lifecycle: the gate / disclosure / prompt cards clear their
+  // "Couldn't send" line when this epoch changes, i.e. when the connection
+  // becomes sendable again (status back to "connected", or the credential block
+  // lifting) or the user hits Reconnect. A line must not outlive its condition.
+  const [refusalEpoch, setRefusalEpoch] = useState(0);
+  const prevSendableRef = useRef(status === "connected" && !credentialBlocked);
+  useEffect(() => {
+    const sendable = status === "connected" && !credentialBlocked;
+    if (sendable && !prevSendableRef.current) setRefusalEpoch((e) => e + 1);
+    prevSendableRef.current = sendable;
+  }, [status, credentialBlocked]);
+
   const activeErrorKey = useMemo(
     () => (lastError ? `${lastError.code}::${lastError.message}` : null),
     [lastError],
   );
+
+  // #11525 - `credentialBlocked` is the hook's single derived flag
+  // (`isCredentialErrorCode(lastError.code)`), never re-derived here.
+  // Dismissing the card does NOT unblock.
+  // No error => the default copy ("key" noun); only read while an error shows.
+  const cardCopy = credentialCardCopy(lastError ?? { code: "" });
+  const credentialNoun = cardCopy.noun;
+  // Why a refused card response was refused: a credential failure killed the run
+  // that raised the question (fix the key, Reconnect, re-send) vs a plain
+  // connection drop (the card is still live).
+  const refusal: RefusalContext = credentialBlocked
+    ? { reason: "credential", noun: credentialNoun }
+    : { reason: "connection" };
+
+  // Reconnect from a credential card/helper AND the session-start timeout card:
+  // re-run the start/resume effect on the fresh socket (it resumes the captured
+  // conversation, or starts one). Resetting `sessionStarted` is what lets a
+  // non-refusal resume failure retry the captured id; the bare hook `reconnect`
+  // would leave the effect gated off. Never auto-resends the unanswered message.
+  // On a UUID surface a refused rebind retries the resume (bounded by the hook's
+  // one-shot arm) rather than starting a session.
+  const onSessionReconnect = () => {
+    setSessionStarted(false);
+    // Re-arm the session-start timeout card: both flags were set-only, so the
+    // card would stick during the retry and never re-show after a dismiss. The
+    // `sessionStarted` false -> true cycle restarts the 10s timer.
+    setSessionStartTimeout(false);
+    setSessionTimeoutDismissed(false);
+    // The user acted on the recovery path: drop stale refusal lines now.
+    setRefusalEpoch((e) => e + 1);
+    reconnect();
+  };
 
   // Edge-triggered: re-show the timeout card when sessionStartTimeout flips false -> true.
   useEffect(() => {
@@ -365,17 +486,30 @@ export function ChatSurface({
   }, [scrollToLatest]);
 
   const handleReviewGateResponse = useCallback(
-    (gateId: string, selection: string) => {
-      sendReviewGateResponse(gateId, selection);
+    (gateId: string, selection: string): boolean => {
+      // A dropped send (`false`) leaves the card actionable (the card shows the
+      // refusal line): no notification prompt either.
+      if (sendReviewGateResponse(gateId, selection) === false) return false;
       setShowNotificationPrompt(true);
+      return true;
     },
     [sendReviewGateResponse],
   );
 
-  const handleAutonomousDisclosureResponse = useCallback(
-    (gateId: string, selection: string) => {
-      sendAutonomousDisclosureResponse(gateId, selection);
+  // #4672 — the Owner's decision on a durable approval card. False = no usable answer: the card shows a static error. Never an
+  // optimistic state: the card settles only from the server's answer, which the hook has applied when this resolves.
+  const handleApprovalDecide = useCallback(
+    async (input: ApprovalDecideInput): Promise<ApprovalDecideReply> => {
+      const kind = await sendApprovalDecide(input);
+      if (kind === "settled") setShowNotificationPrompt(true);
+      return kind === "signed_out" ? kind : kind !== "failed";
     },
+    [sendApprovalDecide],
+  );
+
+  const handleAutonomousDisclosureResponse = useCallback(
+    (gateId: string, selection: string): boolean =>
+      sendAutonomousDisclosureResponse(gateId, selection),
     [sendAutonomousDisclosureResponse],
   );
 
@@ -393,16 +527,19 @@ export function ChatSurface({
       promptId: string,
       conversationIdArg: string,
       response: InteractivePromptResponsePayload,
-    ) => {
+    ): boolean => {
       // Send the wire frame.
-      sendInteractivePromptResponse({
+      const sent = sendInteractivePromptResponse({
         type: "interactive_prompt_response",
         promptId,
         conversationId: conversationIdArg,
         ...response,
       });
+      // A dropped send (`false`) leaves the card actionable (it shows the refusal line).
+      if (sent === false) return false;
       // Optimistically mark the local card as resolved.
       resolveInteractivePrompt(promptId, conversationIdArg, response.response);
+      return true;
     },
     [sendInteractivePromptResponse, resolveInteractivePrompt],
   );
@@ -413,7 +550,8 @@ export function ChatSurface({
     // source, and its intermediate positions flash the Jump-to-latest pill.
     if (!nearBottomRef.current) return;
     scrollToLatest("auto");
-  }, [messages, scrollToLatest]);
+    // #13891 — the storage card is not a message: a card that lands while idle must follow the user down too.
+  }, [messages, storageNotice, scrollToLatest]);
 
   // Recompute the near-bottom gate on viewport changes that emit no onScroll:
   // the iOS keyboard opening (visualViewport shrinks) and any container resize.
@@ -457,7 +595,11 @@ export function ChatSurface({
     if (status !== "connected" || sessionStarted || contextPending) return;
 
     if (conversationId === "new") {
-      if (resumeByContextPath) {
+      if (rebindConversationId) {
+        // #11525 - re-bind the same conversation after a credential Reconnect
+        // (no duplicate conversation). Truthiness guard, never `!== null`.
+        resumeSession(rebindConversationId);
+      } else if (resumeByContextPath) {
         startSession({
           leaderId: leaderId ?? undefined,
           context: initialContext,
@@ -471,7 +613,13 @@ export function ChatSurface({
       resumeSession(conversationId);
       setSessionStarted(true);
     }
-  }, [status, conversationId, leaderId, sessionStarted, startSession, resumeSession, initialContext, resumeByContextPath, contextPending]);
+  }, [status, conversationId, leaderId, sessionStarted, startSession, resumeSession, initialContext, resumeByContextPath, contextPending, rebindConversationId]);
+
+  // #11525 - the server refused the rebind resume: the hook dropped the id, so
+  // re-running the effect above takes the `startSession` branch (one-shot).
+  useEffect(() => {
+    if (rebindRefused) setSessionStarted(false);
+  }, [rebindRefused]);
 
   useEffect(() => {
     if (resumedFrom && onThreadResumed) {
@@ -590,6 +738,14 @@ export function ChatSurface({
   const unmountedRef = useRef(false);
   const firstRun = useRef({ started: false, retries: 0, msg: null as string | null, rearm: false });
   const [firstRunBusy, setFirstRunBusy] = useState(false);
+  // A final first-run refusal puts the typed text back in the composer (the
+  // `?msg=` param is already stripped); ChatInput applies it once via
+  // `restoredDraft` (appended to any draft already there, never overwriting it).
+  // Between a NON-final refusal and Reconnect the message exists only in
+  // `firstRun.current.msg` (the re-arm), by design; it is restored only here.
+  const [restoredDraft, setRestoredDraft] = useState<string | null>(null);
+  // Attachments cannot be restored: say so when a final refusal dropped them.
+  const [attachmentsDropped, setAttachmentsDropped] = useState(false);
   const liveRef = useRef({ conversationId: realConversationId, connected: status === "connected", sessionConfirmed });
   liveRef.current = { conversationId: realConversationId, connected: status === "connected", sessionConfirmed };
   useEffect(() => {
@@ -619,6 +775,11 @@ export function ChatSurface({
       getLive: () => liveRef.current,
       upload: uploadPendingFiles,
       send: sendMessage,
+      onFinalRefusal: (text, droppedAttachments) => {
+        if (unmountedRef.current) return;
+        if (text) setRestoredDraft(text);
+        if (droppedAttachments > 0) setAttachmentsDropped(true);
+      },
       final: fr.retries >= MAX_FIRST_RUN_RETRIES,
     })
       .then(({ retry }) => {
@@ -716,8 +877,13 @@ export function ChatSurface({
   const awaitingUserInput = messages.some(
     (m, i) =>
       i > lastUserIdx &&
-      (m.type === "review_gate" || m.type === "autonomous_disclosure") &&
-      !m.resolved,
+      (((m.type === "review_gate" || m.type === "autonomous_disclosure") &&
+        !m.resolved) ||
+        // #4672 — a durable approval card the agent is still waiting on also dark-launches the spinner. Once the agent
+        // stopped waiting (timeout deny) it is working again, so only a LIVE wait counts.
+        (m.type === "approval_request" &&
+          m.status === "pending" &&
+          m.agentWaiting)),
   );
 
   // #9515 — the consolidated working box: liveNarration renders INSIDE the
@@ -834,14 +1000,17 @@ export function ChatSurface({
         ? "error"
         : null;
 
-  function handleSend(message: string, attachments?: AttachmentRef[]) {
-    if (status !== "connected") return;
+  // Returns `false` when the message was NOT accepted so the composer keeps the
+  // draft. Refuses BEFORE `onBeforeSend` so analytics never counts a refused send.
+  function handleSend(message: string, attachments?: AttachmentRef[]): boolean {
+    if (status !== "connected" || credentialBlocked) return false;
     onBeforeSend?.(message);
-    if (attachments && attachments.length > 0) {
-      sendMessage(message, attachments);
-    } else {
-      sendMessage(message);
-    }
+    const sent =
+      attachments && attachments.length > 0
+        ? sendMessage(message, attachments)
+        : sendMessage(message);
+    if (sent !== false) setAttachmentsDropped(false);
+    return sent;
   }
 
   const isFull = variant === "full";
@@ -958,9 +1127,13 @@ export function ChatSurface({
           className={`border-b border-emerald-900/50 bg-emerald-950/20 px-4 py-2 ${isFull ? "md:px-6" : ""}`}
         >
           <span className="text-xs text-emerald-300">
-            {connection.resumedAt
-              ? `— Continuing from ${new Date(connection.resumedAt).toLocaleString()} · workspace restored —`
-              : "— Continuing… · workspace restored —"}
+            {/* #13891 CPO C9 — never say "workspace restored" next to a card saying the latest version was not
+                loaded: while `stale_workspace` shows, the strip says only "Continuing…". */}
+            {storageNotice?.variant === "stale_workspace"
+              ? RECONNECT_STRIP_STALE_WORKSPACE_COPY
+              : connection.resumedAt
+                ? `— Continuing from ${new Date(connection.resumedAt).toLocaleString()} · workspace restored —`
+                : "— Continuing… · workspace restored —"}
           </span>
         </div>
       )}
@@ -979,7 +1152,11 @@ export function ChatSurface({
       <WorkflowLifecycleBar
         lifecycle={
           workflow.state === "active" && usageData
-            ? { ...workflow, cumulativeCostUsd: usageData.totalCostUsd }
+            ? {
+                ...workflow,
+                cumulativeCostUsd: usageData.totalCostUsd,
+                costProvenance: usageData.costProvenance,
+              }
             : workflow
         }
         onStartNewConversation={() => router.push("/dashboard")}
@@ -1000,25 +1177,46 @@ export function ChatSurface({
           >
             {isDelegationError(lastError.code) ? (
               <DelegationErrorCard errorCode={lastError.code} message={lastError.message} />
+            ) : isOpencodeRefusalErrorCode(lastError.code) ? (
+              <OpencodeRefusalBanner
+                errorCode={lastError.code}
+                message={lastError.message}
+                onDismiss={() => setDismissedErrorKey(activeErrorKey)}
+              />
             ) : (
               <ErrorCard
-                title={lastError.code === "key_invalid" ? "Invalid API Key" : lastError.code === "rate_limited" ? "Rate Limited" : lastError.code === "subscription_limit" ? "Subscription Limit Reached" : "Connection Error"}
+                title={cardCopy.title}
                 message={lastError.message}
-                onRetry={lastError.code !== "key_invalid" && lastError.code !== "subscription_limit" ? reconnect : undefined}
+                onRetry={
+                  credentialBlocked
+                    ? onSessionReconnect
+                    : lastError.code !== "subscription_limit" &&
+                        // #11599 — Reconnect does not resend and the socket stays up: no retry on either card.
+                        !isAuthModeErrorCode(lastError.code)
+                      ? reconnect
+                      : undefined
+                }
                 retryLabel="Reconnect"
-                action={lastError.action}
+                action={
+                  lastError.action && cardCopy.actionLabel
+                    ? { ...lastError.action, label: cardCopy.actionLabel }
+                    : lastError.action
+                }
+                // Settings opens in a new tab for the credential cards so this
+                // chat (draft, transcript, helper line) survives the trip.
+                newTab={credentialBlocked}
                 onDismiss={() => setDismissedErrorKey(activeErrorKey)}
               />
             )}
           </div>
         )}
 
-        {sessionStartTimeout && !sessionConfirmed && !sessionTimeoutDismissed && (
+        {sessionStartTimeout && !sessionConfirmed && !sessionTimeoutDismissed && !credentialBlocked && (
           <div className={`mb-4 ${widthWrapper}`}>
             <ErrorCard
               title="Session Failed to Start"
               message="The server did not confirm the session within 10 seconds. Please try again."
-              onRetry={reconnect}
+              onRetry={onSessionReconnect}
               retryLabel="Reconnect"
               onDismiss={() => setSessionTimeoutDismissed(true)}
             />
@@ -1036,7 +1234,7 @@ export function ChatSurface({
         <div className={`min-w-0 space-y-4 ${widthWrapper}`}>
           {(() => {
             const seenSoFar = new Set<string>();
-            return messages.map((msg) => {
+            const rendered = messages.map((msg, idx) => {
               const isFirst = msg.leaderId && !seenSoFar.has(msg.leaderId);
               if (msg.leaderId) seenSoFar.add(msg.leaderId);
 
@@ -1076,6 +1274,7 @@ export function ChatSurface({
                       variant={variant}
                       status={msg.status}
                       usage={msg.usage}
+                      unanswered={msg.unanswered}
                     />
                   );
                   break;
@@ -1091,6 +1290,8 @@ export function ChatSurface({
                       resolved={msg.resolved}
                       selectedOption={msg.selectedOption}
                       gateError={msg.gateError}
+                      refusal={refusal}
+                      resetKey={refusalEpoch}
                       onSelect={handleReviewGateResponse}
                     />
                   );
@@ -1101,6 +1302,8 @@ export function ChatSurface({
                       gateId={msg.gateId}
                       existingWorkspace={msg.existingWorkspace}
                       resolved={msg.resolved}
+                      refusal={refusal}
+                      resetKey={refusalEpoch}
                       onRespond={handleAutonomousDisclosureResponse}
                     />
                   );
@@ -1125,6 +1328,8 @@ export function ChatSurface({
                       msg.conversationId,
                       response,
                     ),
+                    refusal,
+                    refusalEpoch,
                   );
                   break;
                 }
@@ -1184,6 +1389,43 @@ export function ChatSurface({
                     </div>
                   );
                   break;
+                case "approval_request":
+                  // #4672 — durable, action-bound approval card. The view is server-built from the hashed canonical
+                  // action; this surface renders it and sends the Owner's decision, nothing else.
+                  body = (
+                    <ApprovalRequestCard
+                      approvalId={msg.approvalId}
+                      view={msg.view}
+                      status={msg.status}
+                      expiresAt={msg.expiresAt}
+                      requestCount={msg.requestCount}
+                      viewerRole={msg.viewerRole}
+                      requester={msg.requester}
+                      agentWaiting={msg.agentWaiting}
+                      agentWaitUnknown={msg.agentWaitUnknown}
+                      decideOutcome={msg.decideOutcome}
+                      approvalUnusable={msg.approvalUnusable}
+                      newerRequestExists={hasNewerPendingRequest(messages, idx)}
+                      expiredAfterApproval={msg.expiredAfterApproval}
+                      decidedByViewer={msg.decideOutcome === "decided" || msg.decideOutcome === "unchanged"}
+                      decidedLabel={
+                        msg.decideOutcome === "decided" || msg.decideOutcome === "unchanged"
+                          ? "by you"
+                          : undefined
+                      }
+                      actionSha256={msg.actionSha256}
+                      onDecide={(decision, shown) =>
+                        handleApprovalDecide({
+                          approvalId: msg.approvalId,
+                          conversationId: msg.conversationId,
+                          decision,
+                          // Only a vend Approve carries the hash that was on screen.
+                          ...(shown !== undefined ? { shownActionSha256: shown } : {}),
+                        })
+                      }
+                    />
+                  );
+                  break;
                 case "debug_event":
                   // feat-debug-mode-stream — harness instruction-stream events
                   // render in the SEPARATE collapsed <DebugStreamPanel> below,
@@ -1221,6 +1463,25 @@ export function ChatSurface({
                 </div>
               );
             });
+            // #13891 (CTO V7) — one storage card slot, not a message: it sits after the last settled message and
+            // above any in-flight reply (brief section 5), so a streaming bubble never ends up above it. Its live
+            // region is ALWAYS mounted (empty and visually hidden at the end of the list when there is no card): a
+            // `role="status"` region inserted already populated is not reliably announced, so the same keyed node
+            // receives the card when it arrives.
+            rendered.splice(
+              storageNotice ? resolveStorageNoticeIndex(storageNotice, messages) + 1 : rendered.length,
+              0,
+              <div
+                key="workspace-storage-notice"
+                role="status"
+                aria-live="polite"
+                data-testid="workspace-storage-notice-region"
+                className={storageNotice ? "min-w-0" : "sr-only"}
+              >
+                {storageNotice && <WorkspaceStorageNoticeCard variant={storageNotice.variant} />}
+              </div>,
+            );
+            return rendered;
           })()}
 
           {isClassifying && (
@@ -1294,19 +1555,35 @@ export function ChatSurface({
         </div>
       </div>
 
-      {isFull && (activeLeaderIds.length > 0 || (usageData && usageData.totalCostUsd > 0)) && (
+      {isFull &&
+        (activeLeaderIds.length > 0 ||
+          (usageData &&
+            (usageData.costProvenance === "unavailable" ||
+              usageData.totalCostUsd > 0))) && (
         <div className="hidden border-t border-soleur-border-default/50 px-4 py-1.5 md:block md:px-6">
           <p className="text-xs text-soleur-text-muted">
             {activeLeaderIds.length > 0 && (
               <>{activeLeaderIds.length} leaders responding</>
             )}
-            {usageData && usageData.totalCostUsd > 0 && (
-              <span className="text-soleur-text-secondary">
-                {activeLeaderIds.length > 0 && " · "}
-                ~${usageData.totalCostUsd.toFixed(4)}
-                <span className="text-soleur-text-muted ml-1">estimated</span>
-              </span>
-            )}
+            {usageData &&
+              (usageData.costProvenance === "unavailable" ? (
+                <span
+                  className="font-medium text-amber-800 dark:text-amber-400"
+                  title="Spend unknown — not $0. Check your provider console for billed usage."
+                >
+                  {activeLeaderIds.length > 0 && " · "}
+                  Spend unavailable (not $0)
+                </span>
+              ) : usageData.totalCostUsd > 0 ? (
+                <span
+                  className="text-soleur-text-secondary"
+                  title="Estimated settled spend for completed turns; excludes in-flight turns and late provider adjustments."
+                >
+                  {activeLeaderIds.length > 0 && " · "}
+                  ~${usageData.totalCostUsd.toFixed(4)}
+                  <span className="text-soleur-text-muted ml-1">est. (settled turns)</span>
+                </span>
+              ) : null)}
           </p>
         </div>
       )}
@@ -1369,13 +1646,15 @@ export function ChatSurface({
             }}
             onAtDismiss={() => setAtVisible(false)}
             atMentionVisible={atVisible}
-            disabled={status !== "connected" || firstRunBusy}
+            disabled={status !== "connected" || firstRunBusy || credentialBlocked}
             workflowEnded={workflowEnded}
             placeholder={
-              status === "connected"
-                ? (placeholder ??
-                    "Follow up or ask another question... Type @ to switch leader")
-                : "Reconnecting..."
+              credentialBlocked
+                ? `Update your ${credentialNoun} in Settings, then reconnect`
+                : status === "connected"
+                  ? (placeholder ??
+                      "Follow up or ask another question... Type @ to switch leader")
+                  : "Reconnecting..."
             }
             insertRef={insertRef}
             quoteRef={quoteRef}
@@ -1395,28 +1674,83 @@ export function ChatSurface({
                 ? qParam || undefined
                 : undefined
             }
+            restoredDraft={restoredDraft ?? undefined}
             streamState={streamState}
             onStop={abort}
             repoSetupState={repoSetupState}
           />
-        </div>
-        {!isFull && usageData && usageData.totalCostUsd > 0 && (
-          <div className="mt-1 px-1 text-xs text-soleur-text-muted">
-            ~${usageData.totalCostUsd.toFixed(4)} estimated
+          {/* Always mounted so the live region is announced when its content
+              appears (a region inserted together with its text is often missed). */}
+          <div role="status" aria-live="polite" data-testid="first-run-restore-status">
+            {attachmentsDropped && (
+              <p className="mt-2 px-1 text-xs text-soleur-text-secondary">
+                Your attachments weren&apos;t sent - attach them again.
+              </p>
+            )}
           </div>
-        )}
+          <div role="status" aria-live="polite" data-testid="credential-helper-status">
+            {credentialBlocked && (
+              // Always-visible recovery path (survives a dismissed card): the
+              // wording covers "I already saved it in Settings"; Reconnect
+              // re-binds the session. No visibilitychange/focus hint exists.
+              <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-xs text-soleur-text-secondary">
+                <span>
+                  {`Saved your ${credentialNoun} in Settings? Select Reconnect to continue.`}
+                </span>
+                <Button
+                  variant="ghost"
+                  type="button"
+                  data-testid="credential-helper-reconnect"
+                  onClick={onSessionReconnect}
+                  className="px-2 py-1 text-xs"
+                >
+                  Reconnect
+                </Button>
+              </div>
+            )}
+          </div>
+        </div>
+        {!isFull &&
+          usageData &&
+          (usageData.costProvenance === "unavailable" ? (
+            <div
+              className="mt-1 px-1 text-xs font-medium text-amber-800 dark:text-amber-400"
+              title="Spend unknown — not $0. Check your provider console for billed usage."
+            >
+              Spend unavailable (not $0)
+            </div>
+          ) : usageData.totalCostUsd > 0 ? (
+            <div
+              className="mt-1 px-1 text-xs text-soleur-text-muted"
+              title="Estimated settled spend for completed turns; excludes in-flight turns and late provider adjustments."
+            >
+              ~${usageData.totalCostUsd.toFixed(4)} est.
+            </div>
+          ) : null)}
         {isFull && (
           <div className="mx-auto mt-1 flex max-w-3xl items-center justify-between text-xs text-soleur-text-secondary">
             <span className="md:hidden">
               {activeLeaderIds.length > 0 && (
                 <>{activeLeaderIds.length} leaders responding</>
               )}
-              {usageData && usageData.totalCostUsd > 0 && (
-                <span className="text-soleur-text-secondary">
-                  {activeLeaderIds.length > 0 && " · "}
-                  ~${usageData.totalCostUsd.toFixed(4)} est.
-                </span>
-              )}
+              {usageData &&
+                (usageData.costProvenance === "unavailable" ? (
+                  <span
+                    className="font-medium text-amber-800 dark:text-amber-400"
+                    title="Spend unknown — not $0. Check your provider console for billed usage."
+                  >
+                    {activeLeaderIds.length > 0 && " · "}
+                    Spend unavailable (not $0)
+                  </span>
+                ) : usageData.totalCostUsd > 0 ? (
+                  <span
+                    className="text-soleur-text-secondary"
+                    title="Estimated settled spend for completed turns; excludes in-flight turns and late provider adjustments."
+                  >
+                    {activeLeaderIds.length > 0 && " · "}
+                    ~${usageData.totalCostUsd.toFixed(4)} est.
+                  </span>
+                ) : null)}
             </span>
           </div>
         )}

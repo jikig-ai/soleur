@@ -186,7 +186,12 @@
 #
 # Telemetry: the read-only arm emits rule id `pkill-self-match-guard-readonly`
 # through lib/incidents.sh (fail-soft); the -f arm emits none — its behaviour
-# and reason text are unchanged by #8330 (suite pins the single envelope, D11).
+# is unchanged by #8330 (suite pins the single envelope, D11). r13707 appended
+# one hint paragraph to its reason (bracket the flag letter in a search; Write
+# tool + --body-file/-F, or break the token, in prose); detection is unchanged.
+# A heredoc-prose exemption was tried and reverted (R-S2): its lexer was O(L^2)
+# in command length on this every-Bash-call path, and a hook that times out
+# fails open.
 #
 # Fail-open by construction: any parse failure exits 0 with no decision.
 set -uo pipefail
@@ -551,7 +556,7 @@ For a wait-for-quiet count:
   cmd & pid=\$!; kill -0 \"\$pid\"    # a captured PID names the process exactly — NOT under
                                      # setsid/nohup wrappers, where \$! is the forked parent
 
-Only WRITING about this shape (a commit message, a PR body, an issue comment)? Put the text in a quoted heredoc or a file: \`--body \"\$(cat <<'EOF' … EOF)\"\`, \`--body-file\`, \`-F msg.txt\` — a heredoc body is not scanned."
+Only WRITING about this shape (a commit message, a PR body, an issue comment)? Write the text to a file with the Write tool and pass \`--body-file <file>\` or \`-F <file>\`, or break the token."
 
   emit "pkill-self-match-guard-readonly" deny "pkill-self-match-guard: read-only ps pipeline matches its own wrapper" "$CMD"
   jq -nc --arg r "$reason" \
@@ -571,7 +576,9 @@ Use one of:
   kill_mine                 # only this worktree's own runs (ownership via /proc/<pid>/cwd)
 
   cmd & pid=\$!; kill \"\$pid\"    # a captured PID names the process exactly
-  ${TOOL_USED} <name>                 # without -f, matches the process NAME only"
+  ${TOOL_USED} <name>                 # without -f, matches the process NAME only
+
+Searching for or writing this text, not running it? In a search pattern, break the token with a bracket around the flag letter (\`-[f]\`). In prose (a commit message, a PR body, a heredoc), write the text to a file with the Write tool and pass \`--body-file <file>\` or \`-F <file>\`, or break the token — this check scans the whole command, heredoc bodies included."
 
 jq -nc --arg r "$reason" \
   '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}' 2>/dev/null

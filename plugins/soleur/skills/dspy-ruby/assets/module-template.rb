@@ -280,7 +280,7 @@ class CachedModule < DSPy::Module
 
   def create_cache_key(input)
     # Create deterministic hash from input
-    Digest::MD5.hexdigest(input.to_s)
+    Digest::SHA256.hexdigest(input.to_s)
   end
 end
 

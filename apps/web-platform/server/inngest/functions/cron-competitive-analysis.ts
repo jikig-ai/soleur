@@ -39,10 +39,10 @@
 //
 // PLUGIN-LOADING — Verbatim PR-5/PR-7 ephemeral-workspace pattern:
 //   - repo/                          (in-handler `git clone --depth=1`)
-//   - repo/plugins/soleur            (the clone's own tracked tree — #5091)
+//   - repo/plugins/soleur            (the clone's tracked tree; never loaded — #12824)
 //   - repo/.claude/settings.json     (DEFAULT_SETTINGS overlay)
 // Plugin resolution under headless `--print` requires the explicit
-// `--plugin-dir plugins/soleur` flag in CLAUDE_CODE_FLAGS below — the
+// `--plugin-dir` flag, which the substrate sets to the read-only deployed root (`loadPlugin: true`, #12824) — the
 // plugins/soleur dir is NOT auto-discovered from spawn cwd in headless mode (the
 // interactive marketplace/enabledPlugins trust flow does not run under --print).
 // See #4993 / #4987.
@@ -91,6 +91,7 @@ import { inngest } from "@/server/inngest/client";
 import { reportSilentFallback } from "@/server/observability";
 import { AUDIT_CLI_ARGS } from "@/server/inngest/model-tiers";
 import { CLAUDE_EVAL_THROTTLE } from "@/server/inngest/cron-budgets";
+import { CRON_GIT_CONFIG_PIN } from "@/server/host-git";
 
 // =============================================================================
 // Constants
@@ -125,8 +126,6 @@ const CLAUDE_CODE_FLAGS = [
   "60",
   "--allowedTools",
   "Bash,Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,Task,Skill",
-  "--plugin-dir",
-  "plugins/soleur",
   "--",
 ];
 
@@ -142,7 +141,7 @@ const CLAUDE_CODE_FLAGS = [
 // "[Scheduled] Competitive Analysis", "scheduled-competitive-analysis",
 // "competitive-intelligence.md") asserted by the test suite to catch
 // silent paraphrasing across plan→work cycles.
-const COMPETITIVE_ANALYSIS_PROMPT = `IMPORTANT: This is an automated CI workflow. The AGENTS.md rule
+export const COMPETITIVE_ANALYSIS_PROMPT = `IMPORTANT: This is an automated CI workflow. The AGENTS.md rule
 Do NOT push directly to main.
 
 MILESTONE RULE: Every gh issue create command must include --milestone "Post-MVP / Later".
@@ -151,6 +150,14 @@ Run /soleur:competitive-analysis --tiers 0,3 on this repository.
 After your analysis is complete, create a GitHub issue titled
 "[Scheduled] Competitive Analysis - {{RUN_DATE}}"
 with the label "scheduled-competitive-analysis" summarizing your findings.
+
+SEGMENT B GUARDRAILS (#13980 — standing policy; retain after Wave 2b):
+- Pricing guard: NEVER add a public Soleur price, dollar tier table, or "$49/$149/$499" figure to knowledge-base/product/pricing-strategy.md — commercial terms during beta are principles-only and agreed per partner.
+- Battlecards: follow the Segment B Tier 0 primary deal alternatives (Dev Agencies & Freelancers, Fractional CTOs, DIY AI Builders, Devin/Cofounder, Cursor) and keep Tier 3 CaaS battlecards marked as Phase 2+ vision competitors. Category-benchmark Tier 0 rows (Dev Agencies & Freelancers, Fractional CTOs) do not require per-vendor WebFetch sweeps.
+- Queue rows: rows appended to knowledge-base/marketing/seo-refresh-queue.md may only be Segment B topics or Segment B Tier 0 primary deal alternatives (Dev Agencies & Freelancers, Fractional CTOs, DIY AI Builders, Devin/Cofounder, Cursor). NEVER add a Tier 3 CaaS (Company-as-a-Service) comparison row, and never a row whose topic states a Soleur price — the content generator publishes these rows and Guard 1 blocks them.
+- Financial-claim guard (OD-08, #14514): NEVER emit banned claims from knowledge-base/marketing/brand-guide.md — specifically unqualified "hard cap", "never above the monthly limit", "no automatic overage", "no surprise overage", "stops in-flight billing within one turn", "no middle layer", or "match to the cent" — in competitive-intelligence.md, competitive-intelligence/, pricing-strategy.md, battlecards/, content-strategy.md, or seo-refresh-queue.md. Always describe spending limits accurately (new work pauses at your monthly limit until approved; running work finishes; connected provider accounts bill directly under their own limits).
+
+Cascade forwarding: Pass the Segment B guardrails above verbatim into the Task prompts for soleur:product:competitive-intelligence and its Phase 2 cascade specialists.
 
 PERSISTENCE: Do NOT run git add, git commit, git push, or gh pr create/merge.
 The platform commits and opens a PR for your changes automatically after the run.
@@ -207,6 +214,7 @@ function buildSpawnEnv(installationToken: string): NodeJS.ProcessEnv {
     NODE_ENV: process.env.NODE_ENV,
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
     GH_TOKEN: installationToken,
+    ...CRON_GIT_CONFIG_PIN,
   };
 }
 
@@ -399,6 +407,7 @@ export async function cronCompetitiveAnalysisHandler({
         "claude-eval",
         async (): Promise<SpawnResult> => {
           return spawnClaudeEval({
+            loadPlugin: true, // #12824 — the substrate owns --plugin-dir (read-only root)
             spawnCwd: spawnCwd,
             installationToken,
             flags: CLAUDE_CODE_FLAGS,
@@ -438,6 +447,7 @@ export async function cronCompetitiveAnalysisHandler({
       heartbeatOk = await step.run("verify-output", async () =>
         resolveOutputAwareOk({
           spawnOk: spawnResult!.ok,
+          pluginReseeded: spawnResult!.pluginReseeded,
           label: SENTRY_MONITOR_SLUG,
           runStartedAt,
           cronName: "cron-competitive-analysis",
@@ -703,10 +713,10 @@ export const cronCompetitiveAnalysis = inngest.createFunction(
     ],
     retries: 1,
     throttle: { ...CLAUDE_EVAL_THROTTLE }, // #8611 manual-fire bound (cron-budgets.ts)
+    triggers: [
+      { cron: "0 9 1 * *" },
+      { event: "cron/competitive-analysis.manual-trigger" },
+    ],
   },
-  [
-    { cron: "0 9 1 * *" },
-    { event: "cron/competitive-analysis.manual-trigger" },
-  ],
-  cronCompetitiveAnalysisHandler as unknown as Parameters<typeof inngest.createFunction>[2],
+  cronCompetitiveAnalysisHandler as unknown as Parameters<typeof inngest.createFunction>[1],
 );

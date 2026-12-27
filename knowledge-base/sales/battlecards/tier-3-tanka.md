@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-03-12
+last_updated: 2026-12-12
 last_reviewed: 2026-06-02
 review_cadence: monthly
 owner: CRO
@@ -11,6 +11,10 @@ convergence_risk: Medium
 ---
 
 # Battlecard: Tanka
+
+> **[2026-12-12 Phase 2+ vision competitor — NOT used for Segment B deals (#13980)]** Soleur's active beachhead is **Segment B (Your AI Engineering Department, led by a persistent AI CTO, for non-technical founders with an existing SaaS)**. Tanka is tracked strictly for Soleur's **Phase 2+ Company-as-a-Service vision** and is not part of active Segment B deal cycles. Body text below (including legacy Soleur license/pricing/agent-count phrasing) is frozen pre-realignment CaaS copy retained as historical context — do not cite live; for current Soleur facts see `brand-guide.md` and `pricing-strategy.md`.
+
+> **[2026-12-01 Staleness note]** Competitor figures on this card were last verified 2026-03-12 (reviewed 2026-06-02) and must be re-checked before use in a live deal.
 
 ## Quick Facts
 
@@ -84,4 +88,4 @@ Review monthly. Tanka is the closest analog to Soleur's compounding knowledge th
 
 ---
 
-_Updated: 2026-03-12. Source: competitive-intelligence.md (2026-03-12)._
+_Updated: 2026-12-01 (staleness note; no competitor facts re-verified). Prior: 2026-03-12. Source: competitive-intelligence.md (2026-03-12)._

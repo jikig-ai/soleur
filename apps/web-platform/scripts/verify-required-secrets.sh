@@ -24,7 +24,6 @@ REQUIRED=(
   NEXT_PUBLIC_SUPABASE_ANON_KEY
   NEXT_PUBLIC_SENTRY_DSN
   NEXT_PUBLIC_VAPID_PUBLIC_KEY
-  NEXT_PUBLIC_GITHUB_APP_SLUG
   # Management-API token for the post-migration PostgREST reload (#8028).
   # Currently in the prd root; its absence is soaked by the reload hook as
   # "never opted in", so this list is where prd drift goes red. REQUIRED only
@@ -32,6 +31,15 @@ REQUIRED=(
   # job from the GH secret and flips this entry to FORBIDDEN_IN_PRD (the token
   # has no app-code reader and should not ride in the container env).
   SUPABASE_ACCESS_TOKEN
+  # Relay hello-signing key (#12289, PR A of #8211 / #12167): minted by Terraform
+  # (random_bytes.proxy_hello_hmac -> doppler_secret.proxy_hello_hmac_key) and read by the
+  # session proxy to sign and verify every relayed hello. PRESENCE ONLY, as ruled in F2 (refuses an
+  # absent or empty key): the 64-hex shape is checked by the app's startup guard (createProxyServer.no-hello-key), and the
+  # Terraform-minted value cannot be malformed without an owner write. A missing key blocks every
+  # deploy (hotfixes included) until it exists. REMOVE THIS ENTRY IN THE SAME CHANGE that turns
+  # host_proxy_tls_enabled off (the pair is then destroyed); terraform-target-parity.test.ts pins
+  # the coupling to that variable's default.
+  PROXY_HELLO_HMAC_KEY
 )
 
 missing=0
@@ -201,6 +209,10 @@ fi
 #   - DEV_USER_*_PASSWORD in prd would only matter if dev-N users were
 #     also seeded into the prd Supabase project (see hr-dev-prd-distinct-
 #     supabase-projects); their absence here is the canary.
+#   - OPENCODE_BROKER_ENCRYPTION_KEY in web-platform prd violates the sibling
+#     broker secret-isolation boundary (#14404 Stage-2 PR C, CTO T43): the broker
+#     envelope key must live only in the dedicated broker container scope, never
+#     in the web-platform Doppler prd env.
 # Detection runs in the same prd-secret enumeration the rest of this
 # script does — if any are exported by `doppler run -c prd`, fail.
 FORBIDDEN_IN_PRD=(
@@ -208,6 +220,7 @@ FORBIDDEN_IN_PRD=(
   DEV_USER_1_PASSWORD
   DEV_USER_2_PASSWORD
   DEV_USER_3_PASSWORD
+  OPENCODE_BROKER_ENCRYPTION_KEY
 )
 forbidden_present=0
 for key in "${FORBIDDEN_IN_PRD[@]}"; do

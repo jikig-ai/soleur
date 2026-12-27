@@ -443,7 +443,7 @@ resource "hcloud_server" "registry" {
   name        = "soleur-registry"
   server_type = var.registry_server_type # cpx22 (amd64) — arch derived in locals, see ~line 49
   location    = var.registry_location    # independent of var.location (#6122: registry is nbg1)
-  image       = "ubuntu-24.04"
+  image       = "ubuntu-26.04"
   keep_disk   = true
   ssh_keys    = [hcloud_ssh_key.default.id]
 
@@ -688,7 +688,7 @@ resource "hcloud_server" "registry" {
 # --- zot storage block volume ----------------------------------------------------------
 # The OCI blobs (both platform images + backfilled release tags + cosign .sig referrers)
 # live here — never tmpfs (a wiped registry breaks cold-boot pulls). dedupe is on, so a
-# small volume is ample. Shape mirrors hcloud_volume.git_data.
+# small volume is ample. Shape mirrors hcloud_volume.git_data_luks (git-data-luks.tf).
 resource "hcloud_volume" "registry" {
   name     = "soleur-registry-store"
   size     = var.registry_volume_size

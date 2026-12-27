@@ -107,6 +107,26 @@ describe("scrubSentryEvent — userId / user_id rename to userIdHash", () => {
     expect(result.extra).not.toHaveProperty("userId");
   });
 
+  test("both actorUserId/credentialOwnerUserId and preset hashes present → preserve preset hashes and drop raw keys", () => {
+    const event = {
+      extra: {
+        actorUserId: "raw-actor",
+        actorUserIdHash: "preset-actor",
+        credential_owner_user_id: "raw-owner",
+        credentialOwnerUserIdHash: "preset-owner",
+      },
+    };
+    const result = scrubSentryEvent(event) as {
+      extra: Record<string, unknown>;
+    };
+    expect(result.extra).toEqual({
+      actorUserIdHash: "preset-actor",
+      credentialOwnerUserIdHash: "preset-owner",
+    });
+    expect(result.extra).not.toHaveProperty("actorUserId");
+    expect(result.extra).not.toHaveProperty("credential_owner_user_id");
+  });
+
   test("null/undefined userId values resolve to the `pepper_unset_null` sentinel", () => {
     const eventNull = { extra: { userId: null } };
     const resultNull = scrubSentryEvent(eventNull) as {
@@ -209,6 +229,24 @@ describe("scrubSentryEvent — inbound-email routing recipients (ADR-269)", () =
     };
     expect(result.extra.event_data.recipients).toBe("[Redacted]");
     expect(JSON.stringify(result)).not.toContain("jane.doe");
+  });
+});
+
+describe("scrubSentryEvent — manual erasure seed ids (#8211 PR-B2)", () => {
+  test("`ids` in Inngest event_data is redacted; requested_at and other keys survive", () => {
+    const seeded = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+    const event = {
+      extra: {
+        "inngest.event_data": { ids: [seeded, "not-a-uuid"], requested_at: "2026-10-01T00:00:00Z" },
+      },
+    };
+    const result = scrubSentryEvent(event) as {
+      extra: { "inngest.event_data": Record<string, unknown> };
+    };
+    expect(result.extra["inngest.event_data"].ids).toBe("[Redacted]");
+    expect(result.extra["inngest.event_data"].requested_at).toBe("2026-10-01T00:00:00Z");
+    expect(JSON.stringify(result)).not.toContain(seeded);
+    expect(JSON.stringify(result)).not.toContain("not-a-uuid");
   });
 });
 

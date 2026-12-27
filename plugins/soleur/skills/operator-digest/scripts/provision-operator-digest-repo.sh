@@ -12,8 +12,21 @@
 # Every step is `gh`/`doppler` CLI automation — no manual dashboard step (hr-all-infrastructure-
 # provisioning-servers + hr-multi-step-post-merge-bootstrap-script).
 #
+# Usage: provision-operator-digest-repo.sh --apply   (any other argv prints usage and exits 64;
+# --help exits 0). The write needs the explicit flag so a bare invocation -- by a person, or by an
+# agent executing every path a data file lists (#13331) -- performs no write.
+#
 # After it completes: gh workflow run operator-digest.yml -R jikig-ai/operator-digest
 set -uo pipefail
+
+# Refuse under xtrace: this script reads ANTHROPIC_API_KEY from Doppler and -x would print it
+# (#7797). `return` ends a `source` (the test sources this file); `exit` covers direct execution.
+case "$-" in
+  *x*)
+    printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2
+    return 78 2>/dev/null || exit 78
+    ;;
+esac
 
 # REPO is a hardcoded constant — it MUST stay in lockstep with the `gh issue create -R <repo>`
 # post target in assets/operator-digest.workflow.yml. Making it env-overridable would let
@@ -141,7 +154,26 @@ main() {
   log "done. Trigger a run with: gh workflow run operator-digest.yml -R ${REPO}"
 }
 
+usage() {
+  cat <<'EOF'
+usage: provision-operator-digest-repo.sh --apply
+  Provision the private jikig-ai/operator-digest repo: create it if absent, set the
+  ANTHROPIC_API_KEY Actions secret from Doppler, install and enable the digest workflow.
+  --apply     perform these writes (required; nothing is written without it)
+  -h, --help  show this help
+EOF
+}
+
 # Only run main when executed directly — sourcing (e.g. from the test) is side-effect-free.
+# The write path needs argv to be exactly `--apply` (#13331).
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-  main "$@"
+  if [[ "$#" -eq 1 && "$1" == "--apply" ]]; then
+    main
+  elif [[ "$#" -eq 1 && ( "$1" == "-h" || "$1" == "--help" ) ]]; then
+    usage
+    exit 0
+  else
+    usage >&2
+    exit 64
+  fi
 fi

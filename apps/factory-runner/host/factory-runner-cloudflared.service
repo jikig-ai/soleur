@@ -1,0 +1,40 @@
+[Unit]
+# ADR-352 D14: the runner's own tunnel connector (pinned cloudflared .deb, installed by
+# bootstrap.sh). Runs as the unprivileged cloudflared user: it parses edge traffic, so as root
+# it would be one exploit away from the metadata user_data. TUNNEL_TOKEN arrives only through
+# EnvironmentFile= (never --token on argv). --metrics on a fixed loopback port serves /ready,
+# which heartbeat.sh requires before it beats (F18). TimeoutStartSec=60 survives a post-quantum
+# handshake fallback (D14 (c); the vendor unit's 15 s has timed out on one).
+Description=factory-runner cloudflared tunnel connector (ADR-352 D14)
+Requires=factory-runner-secrets.service
+Wants=network-online.target
+After=network-online.target factory-runner-secrets.service factory-runner-nftables.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+User=cloudflared
+Group=cloudflared
+SyslogIdentifier=cloudflared
+Environment=TUNNEL_POST_QUANTUM=true
+EnvironmentFile=/run/factory-runner/cloudflared.secrets
+ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel --loglevel info --metrics 127.0.0.1:20241 --grace-period 30s run
+TimeoutStartSec=60
+TimeoutStopSec=45
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+IPAddressDeny=169.254.169.254/32
+InaccessiblePaths=-/var/lib/cloud -/run/cloud-init
+LockPersonality=yes
+RestrictSUIDSGID=yes
+LimitCORE=0

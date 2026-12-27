@@ -216,6 +216,7 @@ mk_repo() {
   fgit -C "$dir/clone" commit -q --allow-empty -m init || { printf 'FATAL: seed commit failed\n' >&2; exit 2; }
   fgit -C "$dir/clone" branch -M main || { printf 'FATAL: branch -M main failed\n' >&2; exit 2; }
   fgit -C "$dir/clone" push -q -u origin main || { printf 'FATAL: seed push failed\n' >&2; exit 2; }
+  printf '.worktrees/\n' >> "$dir/clone/.git/info/exclude" || { printf 'FATAL: exclude write failed\n' >&2; exit 2; }
 }
 
 # mk_merged_branch <clone> <branch> [age-seconds] — a branch merged into main, pushed to
@@ -458,7 +459,7 @@ A3="$TMP/a3"; mk_repo "$A3"
 # catch, one dimension over. 900 sits 300s outside the window: tight enough that a widening reds
 # here, loose enough that suite runtime cannot drift a fixture across it.
 mk_merged_branch "$A3/clone" "feat-a3-reapme" 900
-A3_WT="$A3/wt-a3"; assert_fixture_dir "$A3_WT"
+A3_WT="$A3/clone/.worktrees/wt-a3"; assert_fixture_dir "$A3_WT"
 fgit -C "$A3/clone" worktree add -q "$A3_WT" "feat-a3-reapme"
 # A second merged branch, worktree-LESS and carrying NO spec dir: the
 # archive_kb_files stamp must hold without the canonical spec-dir member.
@@ -757,7 +758,7 @@ mk_squash_merged_branch "$A9/clone" "feat-a9-squashed"
 # `gh_merged_branches` is the ONLY evidence available for a squash merge, it is built from
 # `gh pr list`, and the loop that builds it only considers branches that still have a worktree.
 # So the fixture needs both a worktree and a `gh` stub reporting the PR merged.
-A9_WT="$A9/wt-a9"; assert_fixture_dir "$A9_WT"
+A9_WT="$A9/clone/.worktrees/wt-a9"; assert_fixture_dir "$A9_WT"
 fgit -C "$A9/clone" worktree add -q "$A9_WT" "feat-a9-squashed"
 A9_GH="$TMP/a9-gh"
 gh_merged_fixture "$A9_GH" "feat-a9-squashed" \
@@ -870,7 +871,7 @@ echo "A13. worktree-bearing merged branch, fresh commit -> held AUDIBLY"
 A13="$TMP/a13"; mk_repo "$A13"
 # age 0: the commit is seconds old, so the worktree commit-age arm is the guard that fires.
 mk_merged_branch "$A13/clone" "feat-a13-fresh" 0
-A13_WT="$A13/wt-a13"; assert_fixture_dir "$A13_WT"
+A13_WT="$A13/clone/.worktrees/wt-a13"; assert_fixture_dir "$A13_WT"
 fgit -C "$A13/clone" worktree add -q "$A13_WT" "feat-a13-fresh"
 A13_STATE="$TMP/a13-state"; arm_reaper "$A13_STATE"
 run_reaper "$SCRIPT" "$A13/clone" "$A13_STATE" "$TMP/a13.log"
@@ -902,9 +903,9 @@ mk_squash_merged_branch "$A14/clone" "feat-a14-merged"
 mk_squash_merged_branch "$A14/clone" "feat-a14-unmerged"
 # The short tip, captured BEFORE the reaper runs: the sentinel records `rev-parse --short`.
 A14_SHA="$(fgit -C "$A14/clone" rev-parse --short refs/heads/feat-a14-merged)"
-A14_WT1="$A14/wt-a14-merged"; assert_fixture_dir "$A14_WT1"
+A14_WT1="$A14/clone/.worktrees/wt-a14-merged"; assert_fixture_dir "$A14_WT1"
 fgit -C "$A14/clone" worktree add -q "$A14_WT1" "feat-a14-merged"
-A14_WT2="$A14/wt-a14-unmerged"; assert_fixture_dir "$A14_WT2"
+A14_WT2="$A14/clone/.worktrees/wt-a14-unmerged"; assert_fixture_dir "$A14_WT2"
 fgit -C "$A14/clone" worktree add -q "$A14_WT2" "feat-a14-unmerged"
 # Both upstreams deleted, then pruned: both branches are now `[gone]`.
 fgit -C "$A14/clone" push -q origin --delete feat-a14-merged
@@ -968,7 +969,7 @@ env "${FIXTURE_GIT_ENV[@]}" GIT_COMMITTER_DATE="$_a15_when" GIT_AUTHOR_DATE="$_a
   || { printf 'FATAL: post-merge commit failed\n' >&2; exit 2; }
 fgit -C "$A15/clone" checkout -q main || { printf 'FATAL: checkout main failed\n' >&2; exit 2; }
 for _b in moved fork ghdown; do
-  _wt="$A15/wt-a15-$_b"; assert_fixture_dir "$_wt"
+  _wt="$A15/clone/.worktrees/wt-a15-$_b"; assert_fixture_dir "$_wt"
   fgit -C "$A15/clone" worktree add -q "$_wt" "feat-a15-$_b" || { printf 'FATAL: worktree add failed\n' >&2; exit 2; }
   fgit -C "$A15/clone" push -q origin --delete "feat-a15-$_b" || { printf 'FATAL: remote delete failed\n' >&2; exit 2; }
 done
@@ -982,7 +983,7 @@ gh_merged_fixture "$A15_GH" "feat-a15-ghdown" \
 A15_STATE="$TMP/a15-state"; arm_reaper "$A15_STATE"
 GH_STUB_DIR="$A15_GH" GH_STUB_FAIL_HEAD="feat-a15-ghdown" run_reaper "$SCRIPT" "$A15/clone" "$A15_STATE" "$TMP/a15.log"
 
-if local_branch_exists "$A15/clone" "feat-a15-moved" && [[ -d "$A15/wt-a15-moved" ]]; then
+if local_branch_exists "$A15/clone" "feat-a15-moved" && [[ -d "$A15/clone/.worktrees/wt-a15-moved" ]]; then
   pass "A15a: a tip with commits after the merged head is kept (evidence is pinned to the commit)"
 else
   fail "A15a: a branch with post-merge commits was force-deleted on a name-only merge match"
@@ -992,7 +993,7 @@ if grep -qE '^\(skip\) feat-a15-moved - a merged PR uses this name but the local
 else
   fail "A15b: no pinning skip line for feat-a15-moved"
 fi
-if local_branch_exists "$A15/clone" "feat-a15-fork" && [[ -d "$A15/wt-a15-fork" ]]; then
+if local_branch_exists "$A15/clone" "feat-a15-fork" && [[ -d "$A15/clone/.worktrees/wt-a15-fork" ]]; then
   pass "A15c: a fork PR sharing the head name is not merge evidence"
 else
   fail "A15c: a branch was reaped on a cross-repository (fork) PR's merge"

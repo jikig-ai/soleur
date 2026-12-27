@@ -2,27 +2,38 @@ import { NextResponse } from "next/server";
 import { createChildLogger } from "@/server/logger";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
 import { extractClientIpFromHeaders } from "@/server/rate-limiter";
-import { analyticsTrackThrottle } from "./throttle";
+import {
+  analyticsTrackThrottle,
+  connectFunnelGlobalLogThrottle,
+  connectFunnelLogThrottle,
+} from "./throttle";
+import { resolveConnectFunnelStage } from "@/lib/connect-funnel";
 import { sanitizeProps, sanitizeForLog } from "./sanitize";
 
 // Same-origin-checked, per-IP rate-limited Plausible forwarder. No session
-// required — callers are browsers on allow-listed Origins. Props are
-// allowlisted in ./sanitize.ts to keep PII out of third-party telemetry.
+// required — browser-only callers on allowlisted Origins (null Origin is
+// rejected with 403). Props are allowlisted in ./sanitize.ts to keep PII out
+// of third-party telemetry.
 //
-// HTTP caller contract (mirrors the JSDoc on lib/analytics-client.ts#track
-// for agent-SDK / MCP consumers that hit this route directly):
+// HTTP caller contract (mirrors the JSDoc on lib/analytics-client.ts#track):
 //
 // - POST JSON body: `{ goal: string (≤120 chars), props?: Record<string, unknown> }`.
-// - The only allowlisted `props` key today is `path`. All others are dropped.
+// - The only allowlisted `props` key today is `path`. All others are dropped;
+//   when no allowlisted props remain, the `props` key is omitted from the
+//   Plausible payload so prop-free goals never trigger Plausible Growth 402.
 // - Callers MUST pass a NORMALIZED `path` — dynamic segments replaced with
 //   stable placeholders (Next.js-style): `/users/[uid]/settings`, NOT
 //   `/users/alice@example.com/settings`.
 // - The server enforces defense-in-depth: emails, UUIDs, and 6+ digit runs
 //   in `path` are replaced with fixed sentinels `[email]`, `[uuid]`, `[id]`
 //   before forwarding. The scrubber is a safety net, not the happy path.
+// - Allowlisted connect-funnel goals (`connect.funnel.{apply,install,refusal,abandonment}`)
+//   also emit a PII-free `log.warn({ event: "connect_funnel", stage })` marker
+//   (level 40 -> Vector -> Better Stack) before the `PLAUSIBLE_SITE_ID` skip,
+//   gated by a 15/min/IP + 300/min global warn throttle (always returns 204).
 // - Response is 204 on success (forwarded), 204 on graceful skip (missing
 //   PLAUSIBLE_SITE_ID, 402 from Plausible), 400 on malformed body, 403 on
-//   rejected origin, 429 on per-IP rate limit.
+//   rejected/missing origin, 429 on per-IP rate limit.
 
 const log = createChildLogger("analytics-track");
 
@@ -78,6 +89,22 @@ export async function POST(req: Request): Promise<Response> {
     return NextResponse.json({ error: "invalid_body" }, { status: 400 });
   }
 
+  const funnelStage = resolveConnectFunnelStage(parsed.goal);
+  if (
+    funnelStage !== null &&
+    connectFunnelLogThrottle.isAllowed(ip) &&
+    connectFunnelGlobalLogThrottle.isAllowed("global")
+  ) {
+    // Emit at warn (level 40) so Vector's app_container_warn_filter ships
+    // aggregate funnel transitions to Better Stack Logs without SSH or
+    // vector.toml edits, and without Sentry exceptions. Strictly 2 keys —
+    // zero PII, IP, userId, repo, or installation identifiers.
+    log.warn(
+      { event: "connect_funnel", stage: funnelStage },
+      "connect-funnel event",
+    );
+  }
+
   const siteId = process.env.PLAUSIBLE_SITE_ID;
   const eventsUrl = process.env.PLAUSIBLE_EVENTS_URL ?? "https://plausible.io/api/event";
   if (!siteId) {
@@ -101,7 +128,7 @@ export async function POST(req: Request): Promise<Response> {
     name: parsed.goal,
     domain: siteId,
     url: origin ?? "",
-    props: safeProps,
+    ...(Object.keys(safeProps).length > 0 ? { props: safeProps } : {}),
   };
 
   try {

@@ -25,6 +25,11 @@ afterAll(() => {
   globalThis.fetch = originalFetch;
 });
 
+vi.mock("../server/github/ops-bindings", () => ({
+  assertOpsInstallationAllowed: vi.fn().mockResolvedValue(undefined),
+  isAllowedOpsInstallationAccount: () => true,
+}));
+
 // Import AFTER env and fetch mocking
 import { createPullRequest, createIssue } from "../server/github-app";
 import { loadGithubFixture } from "./fixtures/github/load";
@@ -68,7 +73,7 @@ describe("createPullRequest", () => {
       }),
     });
 
-    const result = await createPullRequest(
+    const result = await createPullRequest("ops",
       installationId, "alice", "my-repo", "feat-branch", "main", "feat: new feature",
     );
 
@@ -101,7 +106,7 @@ describe("createPullRequest", () => {
       }),
     });
 
-    await createPullRequest(
+    await createPullRequest("ops",
       installationId, "alice", "my-repo", "feat-branch", "main",
       "feat: thing", "## Summary\nSome description",
     );
@@ -124,7 +129,7 @@ describe("createPullRequest", () => {
     });
 
     await expect(
-      createPullRequest(installationId, "alice", "my-repo", "feat-branch", "main", "title"),
+      createPullRequest("ops", installationId, "alice", "my-repo", "feat-branch", "main", "title"),
     ).rejects.toThrow(/No commits between/);
   });
 
@@ -141,7 +146,7 @@ describe("createPullRequest", () => {
     });
 
     await expect(
-      createPullRequest(installationId, "alice", "my-repo", "feat-branch", "main", "title"),
+      createPullRequest("ops", installationId, "alice", "my-repo", "feat-branch", "main", "title"),
     ).rejects.toThrow(/pull request already exists/);
   });
 
@@ -155,7 +160,7 @@ describe("createPullRequest", () => {
     });
 
     await expect(
-      createPullRequest(installationId, "alice", "my-repo", "feat-branch", "main", "title"),
+      createPullRequest("ops", installationId, "alice", "my-repo", "feat-branch", "main", "title"),
     ).rejects.toThrow(/404/);
   });
 
@@ -182,7 +187,7 @@ describe("createPullRequest", () => {
       });
 
     await expect(
-      createPullRequest(installationId, "alice", "my-repo", "feat-branch", "main", "title"),
+      createPullRequest("ops", installationId, "alice", "my-repo", "feat-branch", "main", "title"),
     ).rejects.toThrow(/installation token/);
   });
 });
@@ -226,7 +231,7 @@ describe("createIssue", () => {
       }),
     });
 
-    const result = await createIssue(
+    const result = await createIssue("ops",
       installationId, "alice", "my-repo", "Something broke",
     );
 
@@ -258,7 +263,7 @@ describe("createIssue", () => {
       }),
     });
 
-    await createIssue(
+    await createIssue("ops",
       installationId, "alice", "my-repo", "Bug report",
       "## Details\nFull description", ["bug", "triage"],
     );
@@ -280,7 +285,7 @@ describe("createIssue", () => {
     });
 
     await expect(
-      createIssue(installationId, "alice", "my-repo", "title"),
+      createIssue("ops", installationId, "alice", "my-repo", "title"),
     ).rejects.toThrow(/404/);
   });
 
@@ -297,7 +302,7 @@ describe("createIssue", () => {
     });
 
     await expect(
-      createIssue(installationId, "alice", "my-repo", "title"),
+      createIssue("ops", installationId, "alice", "my-repo", "title"),
     ).rejects.toThrow(/Issues are disabled/);
   });
 
@@ -309,7 +314,7 @@ describe("createIssue", () => {
       .mockResolvedValueOnce({ ok: false, status: 401, text: async () => "Unauthorized" });
 
     await expect(
-      createIssue(installationId, "alice", "my-repo", "title"),
+      createIssue("ops", installationId, "alice", "my-repo", "title"),
     ).rejects.toThrow(/installation token/);
   });
 });

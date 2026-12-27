@@ -20,9 +20,8 @@
 #         kb-categories.txt}` exist non-empty (the corpus the tool path reads).
 #
 # Auto-discovered by scripts/test-all.sh via `plugins/soleur/test/*.test.sh`.
-# Pair with kb-search-lockstep.test.sh (byte-equality on the
-# stage-2-paraphrase-union-v1 marker + SENSITIVE_QUERY_REGEX — must stay green
-# through the SKILL.md edit).
+# Pair with kb-search-lockstep.test.sh (asserts Stage 2 paraphrase retirement +
+# Stage 2 CLI/scope/script lockstep + 22-word description cap in SKILL.md).
 
 set -euo pipefail
 

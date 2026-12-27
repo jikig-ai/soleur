@@ -29,6 +29,7 @@ import {
 } from "@/server/agent-runner-sandbox-config";
 import { AGENT_SESSION_TMP_ROOT } from "@/server/agent-session-tmp";
 import * as probe from "../infra/lib/sdk-bash-probe.mjs";
+import { USERNS_DENY_ARGV } from "../scripts/sandbox-canary.mjs";
 
 const APP_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PROBE_REL = "apps/web-platform/infra/lib/sdk-bash-probe.mjs";
@@ -223,6 +224,8 @@ describe("the probe is baked into the image and ci-deploy.sh execs the baked pat
     const src = read("infra", "lib", "sdk-bash-probe.mjs");
     const MARKER = "SDK_BASH_DISPATCHED";
     // printed right after the assignment, gated on the smoke-only `announce` flag so the docker suite's default mode stays one-line
+    // once per run: the second Bash call must not print it again
+    expect(src).toMatch(/if \(!state\.dispatched\) \{\n[^}]*state\.dispatched = true;/);
     expect(src).toMatch(/state\.dispatched = true;\n\s*if \(state\.announce\) console\.log\("SDK_BASH_DISPATCHED"\);/);
     expect(src).toMatch(/const state = \{ dispatched: false, announce: true \};/);
     // the 124 arm reads the identical literal, and the result parse ignores it (it is anchored on `SDK_BASH_RESULT `). The rc/marker
@@ -245,11 +248,27 @@ describe("the probe is baked into the image and ci-deploy.sh execs the baked pat
 // ---- (c) verdict table --------------------------------------------------------------------------------------------
 
 const NONCE = "0123456789abcdef0123456789abcdef";
+const NONCE_2 = "00112233445566778899aabbccddeeff";
 const OTHER_NONCE = "fedcba9876543210fedcba9876543210";
-// What `tr 0-9a-f a-f0-9` makes of NONCE, written out by hand (independent of the probe's transformNonce): 0->a ... 5->f, 6->0 ... 9->3, a->4 ... f->9.
+// What `tr 0-9a-f a-f0-9` makes of each nonce, written out by hand (independent of the probe's transformNonce): 0->a ... 5->f, 6->0 ... 9->3, a->4 ... f->9.
 const EXECUTED = "abcdef0123456789abcdef0123456789";
+const EXECUTED_2 = "aabbccddeeff00112233445566778899";
 const HELPER_EPERM = "apply-seccomp: unshare(CLONE_NEWUSER): Operation not permitted";
 const FULL = probe.SMOKE_COVERAGE_FULL;
+const REPLAY = probe.SMOKE_COVERAGE_REPLAY_ONLY;
+
+/** The evidence line a hardened call prints, field by field (written out here, not built by the probe). */
+const HARDENED = { userns_rc: 1, refused: 1, procdir: 1, pids: 0 };
+/** What the same command prints when the system bwrap ran it: nested userns works and the container's processes are listed. */
+const NO_USERNS_DENY = { ...HARDENED, userns_rc: 0, refused: 0 };
+const PIDS_VISIBLE = { ...HARDENED, pids: 7 };
+const evidence = (executed: string, f: Record<string, number> = HARDENED): string =>
+  `SDK_SHIM_${executed} ${Object.entries(f).map(([k, v]) => `${k}=${v}`).join(" ")}`;
+const ok = (executed: string, f?: Record<string, number>) => ({ isError: false, content: `SDK_SMOKE_${executed}\n${evidence(executed, f)}\n` });
+const CALL_1 = ok(EXECUTED);
+const CALL_2 = ok(EXECUTED_2);
+const observe = (o: Record<string, unknown>) => ({ nonces: [NONCE, NONCE_2], dispatched: true, coverage: FULL, ...o });
+const first = (content: string, isError = false) => observe({ toolResults: [{ isError, content }, CALL_2] });
 
 interface Row {
   name: string;
@@ -260,96 +279,157 @@ interface Row {
 }
 
 const ROWS: Row[] = [
-  { name: "pass: dispatched, real tool_result carries the nonce, full coverage", obs: { nonce: NONCE, dispatched: true, toolResult: { isError: false, content: `SDK_SMOKE_${EXECUTED}\n` }, coverage: FULL }, verdict: "pass", reason: /^ok$/, coverage: FULL },
-  { name: "failed: the #10445 helper EPERM line in an error result", obs: { nonce: NONCE, dispatched: true, toolResult: { isError: true, content: HELPER_EPERM }, coverage: FULL }, verdict: "sdk_bash_smoke_failed", reason: /apply-seccomp: unshare\(CLONE_NEWUSER\)/ },
-  { name: "failed: dispatched, clean (non-error) result WITHOUT the nonce (Bash ran nothing we can verify)", obs: { nonce: NONCE, dispatched: true, toolResult: { isError: false, content: "" }, coverage: FULL }, verdict: "sdk_bash_smoke_failed", reason: /^no_nonce/ },
-  { name: "failed: dispatched, unknown error wording without any sandbox signature (signature-independent)", obs: { nonce: NONCE, dispatched: true, toolResult: { isError: true, content: "the widget exploded" }, coverage: FULL }, verdict: "sdk_bash_smoke_failed", reason: /widget exploded/ },
-  { name: "failed: dispatched and hung past the internal cap", obs: { nonce: NONCE, dispatched: true, timedOut: true, coverage: FULL }, verdict: "sdk_bash_smoke_failed", reason: /^hung_after_dispatch$/ },
-  { name: "failed: dispatched, the SDK threw a non-sandbox error", obs: { nonce: NONCE, dispatched: true, thrown: "Error: stream closed", coverage: FULL }, verdict: "sdk_bash_smoke_failed", reason: /^dispatched_then_error/ },
-  { name: "infra: dispatched, the SDK's child died to the OOM killer (exited with code 137): a host memory event, never a /fail page", obs: { nonce: NONCE, dispatched: true, thrown: "Error: Claude Code process exited with code 137", coverage: FULL }, verdict: "smoke_infra_error", reason: /^cli_child_killed/ },
-  { name: "infra: dispatched, the SDK's child got SIGTERM (a container stop or a deploy signal)", obs: { nonce: NONCE, dispatched: true, thrown: "Error: Claude Code process terminated by signal SIGTERM", coverage: FULL }, verdict: "smoke_infra_error", reason: /^cli_child_killed/ },
-  { name: "infra: the SDK's child was killed before Bash was dispatched too (code 143)", obs: { nonce: NONCE, dispatched: false, thrown: "Error: Claude Code process exited with code 143", coverage: FULL }, verdict: "smoke_infra_error", reason: /^cli_child_killed/ },
-  { name: "failed: dispatched, the SDK's child exited with code 1 (an ordinary failure, not a kill) stays a failure", obs: { nonce: NONCE, dispatched: true, thrown: "Error: Claude Code process exited with code 1", coverage: FULL }, verdict: "sdk_bash_smoke_failed", reason: /^dispatched_then_error/ },
-  { name: "failed: dispatched, no tool_result at all", obs: { nonce: NONCE, dispatched: true, coverage: FULL }, verdict: "sdk_bash_smoke_failed", reason: /^dispatched_no_tool_result$/ },
-  { name: "failed: the SDK threw 'sandbox required but unavailable' before Bash was dispatched (a sandbox that cannot start is the incident)", obs: { nonce: NONCE, dispatched: false, thrown: "Error: sandbox required but unavailable", coverage: FULL }, verdict: "sdk_bash_smoke_failed", reason: /sandbox required but unavailable/ },
-  { name: "failed: nonce present but the result is error-flagged (a failing command cannot certify)", obs: { nonce: NONCE, dispatched: true, toolResult: { isError: true, content: `SDK_SMOKE_${EXECUTED}\nboom` }, coverage: FULL }, verdict: "sdk_bash_smoke_failed", reason: /./ },
-  { name: "A8: failed: a clean result that only QUOTES the command text (the printf pipeline with the raw nonce) does not pass", obs: { nonce: NONCE, dispatched: true, toolResult: { isError: false, content: `$ echo SDK_SMOKE_$(printf %s '${NONCE}' | tr 0-9a-f a-f0-9)\nSDK_SMOKE_${NONCE}` }, coverage: FULL }, verdict: "sdk_bash_smoke_failed", reason: /^no_nonce/ },
-  { name: "A8: failed: another run's executed output (a different nonce) does not pass", obs: { nonce: NONCE, dispatched: true, toolResult: { isError: false, content: `SDK_SMOKE_${probe.transformNonce(OTHER_NONCE)}\n` }, coverage: FULL }, verdict: "sdk_bash_smoke_failed", reason: /^no_nonce/ },
-  { name: "A8: failed: the pre-transform spelling (SDK_SMOKE_<raw nonce>) is no longer a pass", obs: { nonce: NONCE, dispatched: true, toolResult: { isError: false, content: `SDK_SMOKE_${NONCE}\n` }, coverage: FULL }, verdict: "sdk_bash_smoke_failed", reason: /^no_nonce/ },
-  { name: "infra: Bash never dispatched, non-signature SDK error before dispatch", obs: { nonce: NONCE, dispatched: false, thrown: "Error: spawn ENOENT", coverage: FULL }, verdict: "smoke_infra_error", reason: /^sdk_error_before_dispatch/ },
-  { name: "infra: Bash never dispatched, nothing happened", obs: { nonce: NONCE, dispatched: false, coverage: FULL }, verdict: "smoke_infra_error", reason: /^bash_not_dispatched$/ },
-  { name: "infra: hung before Bash was dispatched", obs: { nonce: NONCE, dispatched: false, timedOut: true, coverage: FULL }, verdict: "smoke_infra_error", reason: /^hung_before_dispatch$/ },
-  { name: "infra: the probe's own precondition failed (SDK module missing)", obs: { nonce: NONCE, infraError: "sdk_module_unavailable: Cannot find package" }, verdict: "smoke_infra_error", reason: /^sdk_module_unavailable/ },
-  { name: "HOLD: a pass-shaped result with replay_only coverage is smoke_infra_error (never moves the soak counter)", obs: { nonce: NONCE, dispatched: true, toolResult: { isError: false, content: `SDK_SMOKE_${EXECUTED}` }, coverage: probe.SMOKE_COVERAGE_REPLAY_ONLY }, verdict: "smoke_infra_error", reason: /^coverage_replay_only$/, coverage: probe.SMOKE_COVERAGE_REPLAY_ONLY },
-  { name: "unknown coverage string is treated as replay_only", obs: { nonce: NONCE, dispatched: true, toolResult: { isError: false, content: `SDK_SMOKE_${EXECUTED}` }, coverage: "whatever" }, verdict: "smoke_infra_error", reason: /^coverage_replay_only$/, coverage: probe.SMOKE_COVERAGE_REPLAY_ONLY },
+  { name: "pass: both results carry their own nonce and hardened evidence, full coverage", obs: observe({ toolResults: [CALL_1, CALL_2] }), verdict: "pass", reason: /^ok evidence=in_sandbox$/, coverage: FULL },
+  { name: "failed: the #10445 helper EPERM line in an error result", obs: first(HELPER_EPERM, true), verdict: "sdk_bash_smoke_failed", reason: /apply-seccomp: unshare\(CLONE_NEWUSER\)/, coverage: REPLAY },
+  { name: "failed: dispatched, clean (non-error) result WITHOUT the nonce (Bash ran nothing we can verify)", obs: first(""), verdict: "sdk_bash_smoke_failed", reason: /^no_nonce/ },
+  { name: "failed: dispatched, unknown error wording without any sandbox signature (signature-independent)", obs: first("the widget exploded", true), verdict: "sdk_bash_smoke_failed", reason: /widget exploded/ },
+  { name: "failed: dispatched and hung past the internal cap", obs: observe({ timedOut: true }), verdict: "sdk_bash_smoke_failed", reason: /^hung_after_dispatch$/ },
+  { name: "failed: the first call passed and the second hung", obs: observe({ toolResults: [CALL_1], timedOut: true }), verdict: "sdk_bash_smoke_failed", reason: /^hung_after_dispatch$/ },
+  { name: "failed: dispatched, the SDK threw a non-sandbox error", obs: observe({ thrown: "Error: stream closed" }), verdict: "sdk_bash_smoke_failed", reason: /^dispatched_then_error/ },
+  { name: "infra: dispatched, the SDK's child died to the OOM killer (exited with code 137): a host memory event, never a /fail page", obs: observe({ thrown: "Error: Claude Code process exited with code 137" }), verdict: "smoke_infra_error", reason: /^cli_child_killed/ },
+  { name: "infra: dispatched, the SDK's child got SIGTERM (a container stop or a deploy signal)", obs: observe({ thrown: "Error: Claude Code process terminated by signal SIGTERM" }), verdict: "smoke_infra_error", reason: /^cli_child_killed/ },
+  { name: "infra: the SDK's child was killed before Bash was dispatched too (code 143)", obs: observe({ dispatched: false, thrown: "Error: Claude Code process exited with code 143" }), verdict: "smoke_infra_error", reason: /^cli_child_killed/ },
+  { name: "failed: dispatched, the SDK's child exited with code 1 (an ordinary failure, not a kill) stays a failure", obs: observe({ thrown: "Error: Claude Code process exited with code 1" }), verdict: "sdk_bash_smoke_failed", reason: /^dispatched_then_error/ },
+  { name: "failed: dispatched, no tool_result at all", obs: observe({}), verdict: "sdk_bash_smoke_failed", reason: /^dispatched_no_tool_result$/ },
+  { name: "failed: only the first call returned", obs: observe({ toolResults: [CALL_1] }), verdict: "sdk_bash_smoke_failed", reason: /^dispatched_no_tool_result$/ },
+  { name: "failed: the SDK threw 'sandbox required but unavailable' before Bash was dispatched (a sandbox that cannot start is the incident)", obs: observe({ dispatched: false, thrown: "Error: sandbox required but unavailable" }), verdict: "sdk_bash_smoke_failed", reason: /sandbox required but unavailable/ },
+  { name: "failed: nonce present but the result is error-flagged (a failing command cannot certify)", obs: first(`${CALL_1.content}boom`, true), verdict: "sdk_bash_smoke_failed", reason: /./ },
+  { name: "A8: failed: a clean result that only QUOTES the command text does not pass", obs: first(`$ ${probe.smokeCallCommand(NONCE)}\nSDK_SMOKE_${NONCE}`), verdict: "sdk_bash_smoke_failed", reason: /SDK_SMOKE_|unshare/ },
+  { name: "A8: failed: another run's executed output (a different nonce) does not pass", obs: first(ok(probe.transformNonce(OTHER_NONCE)).content), verdict: "sdk_bash_smoke_failed", reason: /^no_nonce/ },
+  { name: "failed: the second result repeats the first call's output (each call needs its own nonce)", obs: observe({ toolResults: [CALL_1, CALL_1] }), verdict: "sdk_bash_smoke_failed", reason: /^no_nonce/ },
+  { name: "A8: failed: the pre-transform spelling (SDK_SMOKE_<raw nonce>) is no longer a pass", obs: first(`SDK_SMOKE_${NONCE}\n`), verdict: "sdk_bash_smoke_failed", reason: /^no_nonce/ },
+  { name: "infra: Bash never dispatched, non-signature SDK error before dispatch", obs: observe({ dispatched: false, thrown: "Error: spawn ENOENT" }), verdict: "smoke_infra_error", reason: /^sdk_error_before_dispatch/ },
+  { name: "infra: Bash never dispatched, nothing happened", obs: observe({ dispatched: false }), verdict: "smoke_infra_error", reason: /^bash_not_dispatched$/ },
+  { name: "infra: hung before Bash was dispatched", obs: observe({ dispatched: false, timedOut: true }), verdict: "smoke_infra_error", reason: /^hung_before_dispatch$/ },
+  { name: "infra: the probe's own precondition failed (SDK module missing)", obs: { infraError: "sdk_module_unavailable: Cannot find package" }, verdict: "smoke_infra_error", reason: /^sdk_module_unavailable/ },
+  { name: "infra: fewer than two nonces, or the same one twice, cannot certify two calls", obs: observe({ nonces: [NONCE, NONCE], toolResults: [CALL_1, CALL_1] }), verdict: "smoke_infra_error", reason: /^nonces_not_distinct$/ },
+  { name: "HOLD: a pass-shaped result with replay_only coverage is smoke_infra_error (never moves the soak counter)", obs: observe({ toolResults: [CALL_1, CALL_2], coverage: REPLAY }), verdict: "smoke_infra_error", reason: /^coverage_replay_only$/, coverage: REPLAY },
+  { name: "unknown coverage string is treated as replay_only", obs: observe({ toolResults: [CALL_1, CALL_2], coverage: "whatever" }), verdict: "smoke_infra_error", reason: /^coverage_replay_only$/, coverage: REPLAY },
+  // Shim evidence. Each field flips the verdict on its own, in either call, and a bypass never claims the shim tuple.
+  { name: "bypass: nested userns allowed in the first call", obs: observe({ toolResults: [ok(EXECUTED, NO_USERNS_DENY), CALL_2] }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=0 proc_pid_count=0$/, coverage: REPLAY },
+  { name: "bypass: pid directories visible in the first call", obs: observe({ toolResults: [ok(EXECUTED, PIDS_VISIBLE), CALL_2] }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=1 proc_pid_count=7$/, coverage: REPLAY },
+  { name: "bypass: the first call is hardened and the second is not", obs: observe({ toolResults: [CALL_1, ok(EXECUTED_2, { ...NO_USERNS_DENY, pids: 3 })] }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=0 proc_pid_count=3$/, coverage: REPLAY },
+  { name: "bypass outranks the replay_only hold", obs: observe({ toolResults: [ok(EXECUTED, NO_USERNS_DENY), CALL_2], coverage: REPLAY }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed / },
+  { name: "bypass outranks a second call that hung", obs: observe({ toolResults: [ok(EXECUTED, PIDS_VISIBLE)], timedOut: true }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed / },
+  { name: "bypass outranks an error result in the second call", obs: observe({ toolResults: [ok(EXECUTED, NO_USERNS_DENY), { isError: true, content: "the widget exploded" }] }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=0 proc_pid_count=0$/, coverage: REPLAY },
+  { name: "bypass outranks an error result in the first call", obs: observe({ toolResults: [{ isError: true, content: HELPER_EPERM }, ok(EXECUTED_2, PIDS_VISIBLE)] }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=1 proc_pid_count=7$/, coverage: REPLAY },
+  { name: "bypass: an error-flagged call that still printed its own evidence counts", obs: observe({ toolResults: [{ isError: true, content: ok(EXECUTED, PIDS_VISIBLE).content }, CALL_2] }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=1 proc_pid_count=7$/ },
+  { name: "bypass: a clean result with open evidence but no nonce line still counts", obs: first(`${evidence(EXECUTED, PIDS_VISIBLE)}\n`), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=1 proc_pid_count=7$/, coverage: REPLAY },
+  { name: "bypass on one field while the other could not be measured", obs: observe({ toolResults: [ok(EXECUTED, { ...PIDS_VISIBLE, userns_rc: 127, refused: 0 }), CALL_2] }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=unknown proc_pid_count=7$/ },
+  { name: "missing evidence: the nonce came back without an evidence line", obs: first(`SDK_SMOKE_${EXECUTED}\n`), verdict: "smoke_infra_error", reason: /^shim_evidence_missing/, coverage: REPLAY },
+  { name: "missing evidence: the evidence line belongs to another call", obs: first(`SDK_SMOKE_${EXECUTED}\n${evidence(EXECUTED_2)}\n`), verdict: "smoke_infra_error", reason: /^shim_evidence_missing/ },
+  { name: "missing evidence: no unshare binary (rc 127, no EPERM) proves nothing about the filter", obs: observe({ toolResults: [ok(EXECUTED, { ...HARDENED, userns_rc: 127, refused: 0 }), CALL_2] }), verdict: "smoke_infra_error", reason: /^shim_evidence_missing call=1 fields=userns$/ },
+  { name: "missing evidence: no /proc directory at all is not an empty /proc", obs: observe({ toolResults: [CALL_1, ok(EXECUTED_2, { ...HARDENED, procdir: 0 })] }), verdict: "smoke_infra_error", reason: /^shim_evidence_missing call=2 fields=proc$/ },
 ];
 
 describe("smokeVerdict classifies every known outcome", () => {
   // Anti-vacuity floor: the table must not be emptied (a verdict suite that runs zero rows passes).
   it("runs at least the floor of rows", () => {
-    expect(ROWS.length).toBeGreaterThanOrEqual(22);
+    expect(ROWS.length).toBeGreaterThanOrEqual(40);
   });
 
   for (const row of ROWS) {
     it(row.name, () => {
       const v = probe.smokeVerdict(row.obs);
-      expect(v.verdict).toBe(row.verdict);
       expect(v.reason).toMatch(row.reason);
+      expect(v.verdict).toBe(row.verdict);
       if (row.coverage) expect(v.coverage).toBe(row.coverage);
     });
   }
 
   it("the reason is print-safe and length-capped (it rides journald and Sentry)", () => {
-    const v = probe.smokeVerdict({ nonce: NONCE, dispatched: true, toolResult: { isError: true, content: `bad\u0000line\u001b[31m${"x".repeat(500)}` }, coverage: FULL });
+    const v = probe.smokeVerdict(first(`bad\u0000line\u001b[31m${"x".repeat(500)}`, true));
     expect(v.reason).toMatch(/^[\x20-\x7e]*$/);
     expect(v.reason.length).toBeLessThanOrEqual(170);
   });
 
   it("never echoes anything that looks like the decoy credential into the reason of a pass", () => {
-    const v = probe.smokeVerdict({ nonce: NONCE, dispatched: true, toolResult: { isError: false, content: `SDK_SMOKE_${EXECUTED}` }, coverage: FULL });
+    const v = probe.smokeVerdict(observe({ toolResults: [CALL_1, CALL_2] }));
+    expect(v.verdict).toBe("pass");
     expect(JSON.stringify(v)).not.toContain(probe.SMOKE_DECOY_API_KEY);
+  });
+});
+
+describe("a bypassed shim travels from the probe to the host as a failure", () => {
+  const bypass = () =>
+    probe.smokeVerdict(observe({ toolResults: [CALL_1, ok(EXECUTED_2, { ...NO_USERNS_DENY, pids: 7 })] }));
+  const mapResult = (v: unknown) => {
+    const r = spawnSync(
+      "bash",
+      ["-c", 'set -euo pipefail; . "$1"; sdk_bash_map_result 0 "$2" "" 150; printf "%s\\n" "$SBV_VERDICT" "$SBV_REASON" "$SBV_COVERAGE"', "map", join(APP_ROOT, "infra", "sdk-bash-verdict.sh"), `SDK_BASH_DISPATCHED\nSDK_BASH_RESULT ${JSON.stringify(v)}`],
+      { encoding: "utf8" },
+    );
+    expect(r.stderr).toBe("");
+    return r.stdout.trimEnd().split("\n");
+  };
+
+  it("sdk_bash_map_result keeps the verdict and both fields, and passes the evidence of a good run through", () => {
+    expect(mapResult(bypass())).toEqual(["sdk_bash_smoke_failed", "shim_bypassed userns_denied=0 proc_pid_count=7", REPLAY]);
+    expect(mapResult(probe.smokeVerdict(observe({ toolResults: [CALL_1, CALL_2] })))).toEqual(["pass", "ok evidence=in_sandbox", FULL]);
+  });
+
+  it("the deploy and synthetic shell suites replay exactly the line the probe prints", () => {
+    const line = JSON.stringify(bypass());
+    expect(read("infra", "ci-deploy-test-03-sdk-bash-smoke-state.sh")).toContain(`'SDK_BASH_RESULT ${line}'`);
+    expect(read("infra", "web-bash-synthetic.test.sh")).toContain(`MOCK_RESULT='${line}'`);
   });
 });
 
 describe("A8: the smoke command's output differs from its text", () => {
   it("transformNonce matches the hand-written expectation and changes every digit", () => {
     expect(probe.transformNonce(NONCE)).toBe(EXECUTED);
+    expect(probe.transformNonce(NONCE_2)).toBe(EXECUTED_2);
     expect(probe.smokeExpectedOutput(NONCE)).toBe(`SDK_SMOKE_${EXECUTED}`);
     for (let i = 0; i < NONCE.length; i++) expect(EXECUTED[i]).not.toBe(NONCE[i]);
   });
 
   it("the command text never contains the output it is verified against", () => {
-    const cmd = probe.smokeCommand(NONCE);
+    const cmd = probe.smokeCallCommand(NONCE);
     expect(cmd).toContain(NONCE); // the raw nonce is the printf argument...
-    expect(cmd).not.toContain(probe.smokeExpectedOutput(NONCE)); // ...and the transformed value only exists after execution
+    expect(cmd).not.toContain(EXECUTED); // ...and the transformed value only exists after execution
     expect(cmd).not.toContain(`SDK_SMOKE_${NONCE}`);
+    expect(cmd).not.toContain(`SDK_SHIM_${NONCE}`);
   });
 
-  it("really executing the command in a shell prints exactly the expected output", () => {
-    const r = spawnSync("sh", ["-c", probe.smokeCommand(NONCE)], { encoding: "utf8" });
+  it("runs the canary's own nested-userns command, not a copy", () => {
+    const cmd = probe.smokeCallCommand(NONCE);
+    expect(USERNS_DENY_ARGV).toEqual(["/usr/bin/unshare", "-U", "/usr/bin/true"]);
+    for (const arg of USERNS_DENY_ARGV) expect(cmd).toContain(`'${arg}'`);
+  });
+
+  it("really executing it outside any sandbox prints the nonce and one evidence line, and the pid directories read as a bypass", () => {
+    const r = spawnSync("sh", ["-c", probe.smokeCallCommand(NONCE)], { encoding: "utf8" });
     expect(r.status).toBe(0);
-    expect(r.stdout).toBe(`${probe.smokeExpectedOutput(NONCE)}\n`);
-    // and the verdict accepts that very output
-    const v = probe.smokeVerdict({ nonce: NONCE, dispatched: true, toolResult: { isError: false, content: r.stdout }, coverage: FULL });
-    expect(v.verdict).toBe("pass");
+    const lines = r.stdout.trimEnd().split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toBe(probe.smokeExpectedOutput(NONCE));
+    expect(lines[1]).toMatch(new RegExp(`^SDK_SHIM_${EXECUTED} userns_rc=\\d+ refused=[01] procdir=1 pids=[1-9]\\d*$`));
+    const v = probe.smokeVerdict(first(r.stdout));
+    expect(v).toMatchObject({ verdict: "sdk_bash_smoke_failed" });
+    expect(v.reason).toMatch(/^shim_bypassed userns_denied=(0|1|unknown) proc_pid_count=[1-9]\d*$/);
   });
 });
 
-describe("coverage is the shim-and-wrapper tuple only under the pinned artifact", () => {
-  it("full only with the shim on PATH, a sock_filter-sized artifact and the pinned (unixdeny) path; the base path alone is not the smoke tuple", () => {
+describe("coverage names the pinned artifact; the shim is proved by the evidence, never by a PATH lookup", () => {
+  it("full only with a sock_filter-sized artifact at the pinned (unixdeny) path; the base path alone is not the smoke tuple", () => {
     const pinned = probe.smokeSelectorPath();
-    expect(probe.smokeCoverage({ shim: true, filter: true, bpfPath: probe.SMOKE_SELECTOR_PATHS.base })).toBe(
-      probe.SMOKE_COVERAGE_REPLAY_ONLY,
-    );
-    expect(probe.smokeCoverage({ shim: true, filter: true, bpfPath: pinned })).toBe(probe.SMOKE_COVERAGE_FULL);
-    expect(probe.smokeCoverage({ shim: false, filter: true, bpfPath: pinned })).toBe(probe.SMOKE_COVERAGE_REPLAY_ONLY);
-    expect(probe.smokeCoverage({ shim: true, filter: false, bpfPath: pinned })).toBe(probe.SMOKE_COVERAGE_REPLAY_ONLY);
-    expect(probe.smokeCoverage({ shim: true, filter: true, bpfPath: "/tmp/other.bpf" })).toBe(probe.SMOKE_COVERAGE_REPLAY_ONLY);
+    expect(probe.smokeCoverage({ filter: true, bpfPath: probe.SMOKE_SELECTOR_PATHS.base })).toBe(REPLAY);
+    expect(probe.smokeCoverage({ filter: true, bpfPath: pinned })).toBe(FULL);
+    expect(probe.smokeCoverage({ filter: false, bpfPath: pinned })).toBe(REPLAY);
+    expect(probe.smokeCoverage({ filter: true, bpfPath: "/tmp/other.bpf" })).toBe(REPLAY);
   });
 
-  it("measureShimAndFilter recognises the repo's real shim by its content marker", () => {
-    const m = probe.measureShimAndFilter(join(APP_ROOT, "infra", "bwrap-shim"), join(APP_ROOT, "infra", "bwrap-userns-clone3-deny.bpf"));
-    expect(m).toEqual({ shim: true, filter: true });
-    expect(probe.measureShimAndFilter("/nonexistent", "/nonexistent/x.bpf")).toEqual({ shim: false, filter: false });
+  it("filterUsable reads the artifact's size and never throws", () => {
+    expect(probe.filterUsable(join(APP_ROOT, "infra", "bwrap-userns-clone3-deny.bpf"))).toBe(true);
+    expect(probe.filterUsable("/nonexistent/x.bpf")).toBe(false);
+  });
+
+  it("the SDK child's PATH cannot reach the shim, so only the admin settings file can select it", () => {
+    expect(probe.SMOKE_CHILD_PATH.split(":")).toEqual(["/usr/bin", "/bin"]);
+    expect(read("Dockerfile")).toMatch(/^COPY .* \/app\/infra\/bwrap-shim\/bwrap \/usr\/local\/bin\/bwrap$/m);
+    const src = read("infra", "lib", "sdk-bash-probe.mjs");
+    const smoke = src.slice(src.indexOf("async function runSmoke()"));
+    expect(smoke).toMatch(/\.\.\.process\.env,\n\s*PATH: SMOKE_CHILD_PATH,/);
+    expect(src).not.toContain("measureShimAndFilter");
   });
 });

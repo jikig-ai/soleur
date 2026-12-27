@@ -20,6 +20,11 @@ import { join, resolve } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { EXECUTION_PLACEMENT, EXECUTION_PLACEMENTS } from "@/server/inngest/execution-placement";
+import {
+  INNGEST_APP_ID_PREFIX,
+  INNGEST_FAILURE_SUFFIX,
+  classifyFnId,
+} from "@/server/inngest/exec-placement";
 import { WATCHDOG_DISPATCH_TABLE } from "@/server/watchdog-dispatch-table";
 import {
   type GraphFs,
@@ -120,8 +125,29 @@ const CLASS_RULE =
   "volume-bound if it reads WORKSPACES_ROOT or reaches server/workspace*.ts; else host-affine if it spawns Claude or a child process, clones under CRON_WORKSPACE_ROOT, or takes the deploy lease; else portable";
 /** `inngest` itself and every subpath (`inngest/next`, `inngest/deno/fresh`, `inngest/connect`, …). */
 const INNGEST_MODULE_RE = /^inngest(\/.+)?$/;
-/** The SDK exports that execute steps for a remote Inngest server. */
-const STEP_EXECUTOR_EXPORTS: ReadonlySet<string> = new Set(["serve", "connect", "createServer", "InngestCommHandler"]);
+/**
+ * The SDK exports that execute steps for a remote Inngest server. Must track
+ * the SDK's executor-export surface — inngest@4 added the `endpointAdapter`
+ * family (`inngest/next`, `inngest/edge`, `inngest/node`), the node
+ * `serveEndpoint`/`createEndpointServer` pair, and the `inngest/internals`
+ * execution engine, each of which can register a step path the guard must see.
+ */
+const STEP_EXECUTOR_EXPORTS: ReadonlySet<string> = new Set([
+  "serve",
+  "connect",
+  "createServer",
+  "InngestCommHandler",
+  "endpointAdapter",
+  "serveEndpoint",
+  "createEndpointServer",
+  "InngestExecution",
+  "InngestExecutionEngine",
+  "fastifyPlugin",
+  // route-convention handler re-exports (inngest/remix `handler as loader`,
+  // inngest/sveltekit `handler as action`) — executor-shaped named bindings.
+  "loader",
+  "action",
+]);
 const SOURCE_FILE_RE = /\.(ts|tsx|js|mjs|cjs)$/;
 const TEST_FILE_RE = /\.test\.(ts|tsx|js|mjs|cjs)$/;
 const VOLUME_LITERAL_PREFIXES = ["/workspaces", "/mnt/data"];
@@ -876,7 +902,7 @@ function serveAnchorViolations(fs: GraphFs): string[] {
   reaching.sort();
   if (reaching.length !== 1 || reaching[0] !== ROUTE_PATH) {
     out.push(
-      `modules reaching an Inngest step-executor API (serve / connect / createServer / InngestCommHandler, or an opaque load of an inngest module): [${reaching.join(", ")}] — expected exactly [${ROUTE_PATH}]. A second executor registers a second step path; revisit the ADR-033 #7230 placement rule first.`,
+      `modules reaching an Inngest step-executor API (the STEP_EXECUTOR_EXPORTS surface — ${[...STEP_EXECUTOR_EXPORTS].join(" / ")}, or an opaque load of an inngest module): [${reaching.join(", ")}] — expected exactly [${ROUTE_PATH}]. A second executor registers a second step path; revisit the ADR-033 #7230 placement rule first.`,
     );
   }
 
@@ -900,15 +926,18 @@ function serveAnchorViolations(fs: GraphFs): string[] {
   }
   const hosts: ts.ObjectLiteralElementLike[] = [];
   const visit = (n: ts.Node): void => {
-    if ((ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n)) && ts.isIdentifier(n.name) && n.name.text === "serveHost") hosts.push(n);
+    // inngest@4 renamed the serve() option serveHost → serveOrigin; the
+    // pinned const is still SERVE_HOST and the production URL rule is
+    // unchanged.
+    if ((ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n)) && ts.isIdentifier(n.name) && n.name.text === "serveOrigin") hosts.push(n);
     ts.forEachChild(n, visit);
   };
   if (calls[0].arguments[0]) visit(calls[0].arguments[0]);
-  if (hosts.length === 0) out.push(`${ROUTE_PATH}: serve() sets no serveHost — it must be \`serveHost: SERVE_HOST\``);
+  if (hosts.length === 0) out.push(`${ROUTE_PATH}: serve() sets no serveOrigin — it must be \`serveOrigin: SERVE_HOST\``);
   for (const h of hosts) {
     const v = ts.isPropertyAssignment(h) ? unwrap(h.initializer) : undefined;
     if (!v || !ts.isIdentifier(v) || v.text !== "SERVE_HOST") {
-      out.push(`${ROUTE_PATH}: serve()'s serveHost is \`${h.getText(sf)}\` — it must be \`serveHost: SERVE_HOST\` so steps are called at ${PROD_SERVE_URL}`);
+      out.push(`${ROUTE_PATH}: serve()'s serveOrigin is \`${h.getText(sf)}\` — it must be \`serveOrigin: SERVE_HOST\` so steps are called at ${PROD_SERVE_URL}`);
     }
   }
   return out;
@@ -932,6 +961,27 @@ describe("execution placement — the real tree (#7230)", () => {
 
   it("Guard 1: EXECUTION_PLACEMENT has exactly one valid row per served function", () => {
     expect(manifestViolations(real.served, EXECUTION_PLACEMENT, REAL_FS)).toEqual([]);
+  });
+
+  // #9137 (task 2.2): the forwarder's classifier is the consumer of this
+  // manifest — every served id must resolve through it to its manifest class,
+  // and the SDK's `<id>-failure` onFailure wire ids must inherit the parent's
+  // class. The deeper parity matrix (copy-vs-import identity, per-class
+  // verdicts, prefix shapes) lives in exec-placement-forward.test.ts Guard 1.
+  it("Guard 1 (#9137): every served id resolves through the forwarder's classifier, and -failure ids inherit the parent's class", () => {
+    expect(real.offenders).toEqual([]);
+    expect(real.served.length).toBeGreaterThan(0);
+    for (const s of real.served) {
+      const wireId = `${INNGEST_APP_ID_PREFIX}${s.id}`;
+      expect(
+        classifyFnId(wireId),
+        `${s.id} must resolve to its manifest class through classifyFnId`,
+      ).toBe(EXECUTION_PLACEMENT[s.id]?.placement);
+      expect(
+        classifyFnId(`${wireId}${INNGEST_FAILURE_SUFFIX}`),
+        `${s.id}-failure must inherit the parent's class`,
+      ).toBe(EXECUTION_PLACEMENT[s.id]?.placement);
+    }
   });
 
   it("the manifest leaf imports nothing", () => {
@@ -1020,7 +1070,7 @@ export function spawnClaudeEval(): SpawnResult {
 function fnSrc(exportName: string, id: string, head = "", body = "null"): string {
   return `import { inngest } from "@/server/inngest/client";
 ${head}
-export const ${exportName} = inngest.createFunction({ id: "${id}" }, { cron: "0 * * * *" }, async () => ${body});
+export const ${exportName} = inngest.createFunction({ id: "${id}", triggers: { cron: "0 * * * *" } }, async () => ${body});
 `;
 }
 
@@ -1028,7 +1078,7 @@ function routeSrc(opts: {
   imports: Array<[ident: string, mod: string]>;
   array: string[];
   prodBranch?: string;
-  serveHostProp?: string;
+  serveOriginProp?: string;
   serveHostDecl?: string;
   configExtra?: string;
   preamble?: string;
@@ -1045,7 +1095,7 @@ ${serveHostDecl}
 const handlers = serve({
   client: inngest,
   functions: [${opts.array.join(", ")}],
-  ...(SERVE_HOST ? { serveHost: ${opts.serveHostProp ?? "SERVE_HOST"}, servePath: "/api/inngest" } : {}),${opts.configExtra ?? ""}
+  ...(SERVE_HOST ? { serveOrigin: ${opts.serveOriginProp ?? "SERVE_HOST"}, servePath: "/api/inngest" } : {}),${opts.configExtra ?? ""}
 });
 export const { GET, POST, PUT } = handlers;
 ${opts.postamble ?? ""}`;
@@ -1172,11 +1222,11 @@ describe("Guard 1 — the manifest covers exactly the served set", () => {
   });
 
   it("an id that is not a literal or a same-file const — a call, a `let`, or a spread-overridable config — is RED", () => {
-    const call = `import { inngest } from "@/server/inngest/client";\nconst makeId = () => "cron-alpha";\nexport const cronAlpha = inngest.createFunction({ id: makeId() }, { cron: "0 * * * *" }, async () => null);\n`;
+    const call = `import { inngest } from "@/server/inngest/client";\nconst makeId = () => "cron-alpha";\nexport const cronAlpha = inngest.createFunction({ id: makeId(), triggers: { cron: "0 * * * *" } }, async () => null);\n`;
     expect(joined(runAll(withFiles({ "server/inngest/functions/cron-alpha.ts": call })).g1)).toContain("use a string literal or a same-file const");
-    const letId = `import { inngest } from "@/server/inngest/client";\nlet ID = "cron-alpha";\nexport const cronAlpha = inngest.createFunction({ id: ID }, { cron: "0 * * * *" }, async () => null);\n`;
+    const letId = `import { inngest } from "@/server/inngest/client";\nlet ID = "cron-alpha";\nexport const cronAlpha = inngest.createFunction({ id: ID, triggers: { cron: "0 * * * *" } }, async () => null);\n`;
     expect(joined(runAll(withFiles({ "server/inngest/functions/cron-alpha.ts": letId })).g1)).toContain("use a string literal or a same-file const");
-    const spread = `import { inngest } from "@/server/inngest/client";\nexport const cronAlpha = inngest.createFunction({ id: "cron-alpha", ...more }, { cron: "0 * * * *" }, async () => null);\n`;
+    const spread = `import { inngest } from "@/server/inngest/client";\nexport const cronAlpha = inngest.createFunction({ id: "cron-alpha", triggers: { cron: "0 * * * *" }, ...more }, async () => null);\n`;
     expect(joined(runAll(withFiles({ "server/inngest/functions/cron-alpha.ts": spread })).g1)).toContain("could override `id`");
   });
 
@@ -1202,14 +1252,12 @@ describe("Guard 1 — the manifest covers exactly the served set", () => {
     const pair = `import { inngest } from "@/server/inngest/client";
 const REQUESTED_ID = "agent-pair-requested";
 export const pairSettle = inngest.createFunction(
-  { id: "agent-pair-settle", retries: 3 } as unknown as Parameters<typeof inngest.createFunction>[0],
-  { event: "x" } as unknown as Parameters<typeof inngest.createFunction>[1],
-  (async () => null) as unknown as Parameters<typeof inngest.createFunction>[2],
+  { id: "agent-pair-settle", retries: 3, triggers: { event: "x" } } as unknown as Parameters<typeof inngest.createFunction>[0],
+  (async () => null) as unknown as Parameters<typeof inngest.createFunction>[1],
 );
 export const pairRequested = inngest.createFunction(
-  { id: REQUESTED_ID } as unknown as Parameters<typeof inngest.createFunction>[0],
-  { event: "y" } as unknown as Parameters<typeof inngest.createFunction>[1],
-  (async () => null) as unknown as Parameters<typeof inngest.createFunction>[2],
+  { id: REQUESTED_ID, triggers: { event: "y" } } as unknown as Parameters<typeof inngest.createFunction>[0],
+  (async () => null) as unknown as Parameters<typeof inngest.createFunction>[1],
 );
 `;
     const r = runAll(
@@ -1280,7 +1328,7 @@ describe("Guard 2 — the portable boundary", () => {
   });
 
   it("must-pass: a portable function whose client import is relative still satisfies the floor", () => {
-    const { files, manifest } = withGamma(`import { inngest } from "../client";\nexport const cronGamma = inngest.createFunction({ id: "cron-gamma" }, { cron: "0 * * * *" }, async () => null);\n`);
+    const { files, manifest } = withGamma(`import { inngest } from "../client";\nexport const cronGamma = inngest.createFunction({ id: "cron-gamma", triggers: { cron: "0 * * * *" } }, async () => null);\n`);
     expect(runAll(files, manifest).g2).toEqual([]);
   });
 
@@ -1509,8 +1557,8 @@ describe("Guard 4 — single step-executing host (serve-URL anchor)", () => {
     expect(joined(runAll(gone).g4)).toContain("`const SERVE_HOST` not found");
   });
 
-  it("serveHost not referencing SERVE_HOST is RED", () => {
-    expect(joined(runAll(route({ serveHostProp: "process.env.X" })).g4)).toContain("serve()'s serveHost is `serveHost: process.env.X`");
+  it("serveOrigin not referencing SERVE_HOST is RED", () => {
+    expect(joined(runAll(route({ serveOriginProp: "process.env.X" })).g4)).toContain("serve()'s serveOrigin is `serveOrigin: process.env.X`");
   });
 
   it.each([

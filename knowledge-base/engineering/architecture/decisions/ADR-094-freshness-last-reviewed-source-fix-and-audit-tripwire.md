@@ -143,3 +143,23 @@ originally: it is the decisive reason ADR-151 kept hook injection rather than
 replacing it with an `@AGENTS.rules.md` @-import. An @-import cannot strip
 frontmatter, so the YAML would leak into context — exactly what this ADR
 rejected.
+
+## Amendment — 2026-11-26 (brainstorm is no longer a roadmap writer)
+
+Context item 1 and Decision §2 name `plugins/soleur/skills/brainstorm/SKILL.md` "(the roadmap
+reconcile)" as one of the two automated writers. That is no longer true. Brainstorm Phase 0.25 is
+now report-only: it runs `roadmap-reconcile.sh validate`, passes the drift verdicts to the domain
+leaders and records them in the brainstorm document, and never edits, stages or commits
+`knowledge-base/product/roadmap.md`. Roadmap fixes go in a separate, human-reviewed roadmap PR. This
+reverses the count-sync carve-out whose justification `c06ca5ee8` (#5753) added to Phase 0.25 ("a
+narrow count-sync write, distinct from the report-only `validate` skill"); the write itself dates
+from #1860. The guard is
+`plugins/soleur/test/brainstorm-roadmap-report-only.test.ts`.
+
+**The decision itself is unchanged.** The `last_updated`/`last_reviewed` boundary (§1) still binds
+every automated writer, and the `.claude/hooks/context-reviewed-gate.sh` tripwire (§3) is unaffected,
+as is §2's other named writer, `cron-campaign-calendar.ts` STEP 3. Correction to §2's "Re-grepped for
+a third writer; none": `cron-roadmap-review.ts` and `cron-growth-audit.ts` also write `roadmap.md`,
+and neither prompt states the `last_updated`-only rule. No automated job is specified to
+reconcile the `## Current State` count cells now that brainstorm does not: the roadmap-review cron's
+prompt checks feature-row statuses and has no count check.

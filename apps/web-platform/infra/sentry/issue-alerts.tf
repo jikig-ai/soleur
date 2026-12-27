@@ -1,13 +1,22 @@
 # Sentry alerting for the web-platform project.
 #
-# ADOPTED: 28 of the 30 rules are managed as `sentry_alert`, the non-deprecated
-# resource. TWO remain on the deprecated `sentry_issue_alert`, and they are
+# THE COUNT, read from this file and never restated from memory (#11637 PR-3d1):
+# 74 `sentry_alert` resources here and 0 `sentry_issue_alert`
+#   grep -cE '^resource +"sentry_alert"' issue-alerts.tf        -> 74
+#   grep -cE '^resource +"sentry_issue_alert"' issue-alerts.tf  -> 0
+# The root holds 75 (cron-monitor-alerts.tf has one more); README.md's opening
+# rule-count sentence states the root count and test/sentry-git-data-pin-fault-alert-op-contract.test.ts
+# pins it. The rest of this header is the history of the "28 + 2" count it
+# used to state, kept as a dated record and superseded by the two greps above.
+#
+# ADOPTED (history, 2026-09): 28 of the 30 rules were managed as `sentry_alert`, the non-deprecated
+# resource. TWO remained on the deprecated `sentry_issue_alert`, and they were
 # blocked for ONE shared reason:
 #   - `auth-per-user-loop` and `sandbox-startup-failure` both use
 #     `event_unique_user_frequency_count`, which v0.15.7's `trigger_conditions`
 #     does not offer (verified against the provider schema at the pinned tag,
 #     not a changelog — upstream jianyuan/terraform-provider-sentry issue 950).
-# The count is 28 + 2.
+# The count was then 28 + 2.
 #
 # HISTORY OF THIS COUNT, because it has been wrong twice and both times the
 # wrongness outlived the edit that caused it. Phase 2 (2026-09-04) took it to
@@ -157,6 +166,7 @@ data "sentry_project_issue_stream_monitor" "web_platform" {
 # The live values are pinned by scripts/sentry-alert-live-fidelity.sh against the
 # committed capture. Terraform owns these rules' EXISTENCE (the address and the
 # destroy gate), not their content, until #7985's native conversion.
+# (2026-12-05, #13559: Sentry now refuses that native trigger on any write, so the pair's exit is the action-filter shape (#13563).)
 # --------------------------------------------------------------------------
 
 removed {
@@ -218,7 +228,7 @@ resource "sentry_alert" "auth_per_user_loop" {
 # directive is absent from the `sshd -T` effective config or `-T` could not run. The rehearsal
 # row that carried the F11 measurement ("Unit sshd.service not found.") reached no rule at all;
 # the op-contract test now derives the emitter's warning vocabulary and set-compares it here.
-# `git_data_boot_fatal` above filters twelve stage values and neither is among them, and the rung-2
+# `git_data_boot_fatal` below filters fourteen stage values and neither is among them, and the rung-2
 # rehearsal's `_sentry_consult` is pinned to level:fatal BY DESIGN — its job is catching a boot
 # death the Better Stack read missed. ADR-198 states this plainly: as shipped, the mirror was "a
 # queryable record for whoever is already looking", which is a weaker claim than "not silent".
@@ -252,7 +262,8 @@ resource "sentry_alert" "auth_per_user_loop" {
 # from the provider docs: `frequency` -> `frequency_minutes`; `project` -> `monitor_ids`;
 # `conditions_v2.event_frequency{comparison_type="count"}` -> `trigger_conditions.
 # event_frequency_count` (proven at `git_data_boot_fatal` with the identical
-# `interval = "1h", value = 0`); `filter_match = "any"` -> `logic_type = "any-short"`, which is
+# `interval = "1h", value = 0`, until #13890 moved that block to an empty trigger group,
+# #13559); `filter_match = "any"` -> `logic_type = "any-short"`, which is
 # what LIVE carries — see below; `IS_IN` -> `match = "in"` with the SAME comma-joined string;
 # `IssueOwners`/`NoOne` -> `issue_owners`/`NoOne` (proven together at `byok_cap_exceeded`).
 #
@@ -648,6 +659,12 @@ resource "sentry_alert" "byok_art_33_breach" {
 #     day per issue is only the ceiling (CLO ruling, #8572). Triggers fire only on an
 #     UNRESOLVED issue: an archived or ignored Art. 17 issue silences every later refusal
 #     that groups into it, so these issues are resolved after the sweep, never archived.
+#
+# (2026-12-04, #13559) DO NOT COPY THE TRIGGER SET BELOW. Since getsentry/sentry PR #129225 (2026-11-19) every
+# workflow create AND update rejects a trigger outside Sentry's WORKFLOW_TRIGGER group with HTTP 400, and
+# `event_frequency_count` is an ACTION_FILTER condition. This rule survives only because Terraform never re-PUTs
+# it; any attribute edit is refused by tripwire Guard 5 until the rule is migrated (#13563). Recipes:
+# README.md "Trigger conditions Sentry accepts (#13559)".
 # The erasure report is deliberately NOT tagged `pin_fault`: that tag would also match
 # git-data-host-key-pin-fault below and send two emails for one refusal.
 resource "sentry_alert" "art17_erasure_incomplete" {
@@ -709,6 +726,47 @@ resource "sentry_alert" "art17_workspace_tree_erasure_incomplete" {
       logic_type = "all"
       conditions = [
         { tagged_event = { key = "op", match = "eq", value = "workspace-tree-erasure" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# (#13366, CTO B-9) A DSAR export (Art. 15/20) that could not read the subject's workspace files. Since the git-data
+# flip the working copy lives only on the host that last ran a session, so the export reads the git-data store; when
+# that read fails (transient after 3 attempts, or non-transient: unauthorized, host key mismatch, missing key or pin,
+# no repository) the job ends `failed` with failure_reason `workspace_source_unavailable` and NO archive, and
+# server/dsar-workspace-source.ts emits ONE reportSilentFallback with op=dsar-workspace-source-unavailable and a `host`
+# tag. A misconfigured host is an operator fix (moving the job to another host would hide it), so every repeat must
+# re-page: the trigger group is EMPTY on purpose (#13559), and an empty group fires on every event the `op` filter
+# matches. Not the art17 set: Sentry refuses `event_frequency_count` as a trigger on create and update (README.md "Trigger
+# conditions Sentry accepts (#13559)"). This relies on Sentry treating an empty group as always-triggered (workflow
+# engine code and tests, not public docs); switch to a native `every_event` trigger once a provider release models it
+# (#13563). Resolve the Sentry issue after the fix, never archive it (an archived issue fires nothing); runbook
+# dsar-export-failed-job.md. The filter is the OP ALONE (the art17_workspace_tree_erasure_incomplete shape).
+# Distinct `frequency_minutes = 48` avoids Sentry POST-time exact-duplicate dedup (taken: 5,10-47,60-63,120,240,360,
+# 720,1440,1442; keyed on action shape + frequency, not conditions). Events carry the host key, a failure class, an
+# attempt count, a temp-dir uuid and a workspace hash prefix: no path, no content. Contract: test/sentry-dsar-workspace-source-alert-op-contract.test.ts.
+resource "sentry_alert" "dsar_workspace_source_unavailable" {
+  organization      = var.sentry_org
+  name              = "dsar-workspace-source-unavailable"
+  enabled           = true
+  frequency_minutes = 48
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "op", match = "eq", value = "dsar-workspace-source-unavailable" } },
       ]
       actions = [
         { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
@@ -1005,6 +1063,57 @@ resource "sentry_alert" "egress_blocked" {
   }
 }
 
+# ── Egress audit read path (#9545 PR2, ADR-288 amendment) — member view of the egress rollup ──
+# apps/web-platform/server/egress-audit-read.ts mirrors faults on the destination page with
+# feature=egress-audit-read and the reason in `op`, `err = null` and a STATIC message per reason, so
+# each reason is its own Sentry issue group and this tag filter matches (an Error object would let the
+# pino mirror capture it first and de-duplicate the tagged event away, #8629). Paged ops:
+#   rpc_error              -> the summary RPC failed or returned a malformed body
+#   rpc_timeout            -> the summary RPC outlived its bound
+#   workspace_read_error   -> the destination PAGE's current-workspace pointer read threw or timed out
+#                             (the view renders `unavailable`); page-only, the card has its own unpaged op
+# Everything else the loader emits is a WARNING-level debounced mirror of a decorative read and is
+# deliberately NOT routed here: this rule has no level filter, so routing them would email a person for
+# a hidden "Last recorded request". They stay searchable as feature:egress-audit-read, unpaged:
+# hint_timeout, hint_rpc_error, hint_workspace_read (the card), org_read, flag_eval, web_access_read.
+# The in-body 42501 denial (a removed member or stale pointer) is never mirrored at all; an engine 42501
+# ("permission denied for function", a lost grant) IS a fault and arrives as rpc_error with pg_code=42501.
+# Do NOT rename this resource or the live rule name (`egress-audit-read-failure`): a rename is a
+# destroy/create of a live paging rule. frequency_minutes=41 is distinct from every other rule (Sentry
+# de-duplicates on action_match+logic_type+frequency+actions-shape, not on conditions). The feature
+# and op literals are pinned against the loader by
+# apps/web-platform/test/sentry-egress-audit-read-alert-op-contract.test.ts.
+resource "sentry_alert" "egress_audit_read_failure" {
+  organization      = var.sentry_org
+  name              = "egress-audit-read-failure"
+  enabled           = true
+  frequency_minutes = 41
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = [
+    { first_seen_event = {} },
+    { reappeared_event = {} },
+    { regression_event = {} },
+  ]
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "egress-audit-read" } },
+        { tagged_event = { key = "op", match = "in", value = "rpc_error,rpc_timeout,workspace_read_error" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
 # ── Disk-IO WAL-concentration alert (#5736) — APPLY-CREATED, NOT import-only ────
 # server/inngest/functions/cron-supabase-disk-io.ts: the 6-hourly disk-IO monitor
 # now reads the per-statement WAL signal (migration 114: top_wal_statements +
@@ -1113,14 +1222,22 @@ resource "sentry_alert" "gh_pages_cert_reissue_failed" {
 # human SSH path (git-shell + three command=/no-pty forced commands), no console, and no log
 # shipper — so an unrouted Sentry event is the ONLY trace of a failed boot, read by nobody.
 #
-# `value = 0`. That comparison is a STRICT `>`, so `value = 1` means ">1 event in the interval".
-# git-data emits into a FRESH group: the host has never existed, so its first-ever boot fatal is
-# BY DEFINITION the first event in that group and `value = 1` would NOT page for it — the
-# failure class the ci_deploy_ghcr_fallback comment above warns about. When this rule was written,
+# EMPTY trigger group (#13559; migrated in #13890, which edited this block's stage rows; the
+# git_data_unavailable shape). It always fires, so a matching event pages unless the same (rule,
+# issue group) paged within `frequency_minutes`; the first event of a group pages at once.
+# git-data-emit sends the caller's message with no fingerprint, so issue groups follow the
+# message, not the stage: most stages send `git-data $STAGE FAILED`, and some emit several
+# distinct messages. The rule has no label filter, so rehearsal hosts share these groups with prd:
+# a rehearsal fatal can absorb a prd page of the same message within `frequency_minutes`. The old
+# `event_frequency_count {1h, value = 0}` trigger (count > 0, true on every event) paged the same
+# way, and Sentry now refuses that trigger on any write (HTTP 400, Guard 5). The first-event
+# property is load-bearing: a new message, or a new failure class, lands in a group of its own,
+# and a threshold trigger (`value = 1`, a STRICT `>`) would NOT page its first event — the failure class the
+# ci_deploy_ghcr_fallback comment above warns about. When this rule was written,
 # web_terminal_boot_fatal (below) used `value = 1` on the argument that its shared
 # `soleur-boot-emit` group is always already hot. That argument did not cover its `pull` stage,
 # which rides its own group, and the one seed fatal in 30 days could not page (#8036 1d); it has
-# used `value = 0` since, following THIS rule's precedent. Do not copy a `value = 1` onto a rule
+# used `value = 0` since, following THIS rule's precedent. Do not put a threshold on a rule
 # whose first event can land in a group of its own.
 #
 # `logic_type = "any"`: these stages are alternatives, not conjuncts — one boot dies at one
@@ -1133,8 +1250,8 @@ resource "sentry_alert" "gh_pages_cert_reissue_failed" {
 # would page on every healthy boot.
 #
 # (#8210) `luks_reopen_ok` is deliberately ABSENT for the same reason, and the reason is
-# load-bearing: this rule has NO `level` condition — its filters are `stage` rows under
-# `event_frequency_count value = 0` — so an `info` row on a routed stage would page the host's
+# load-bearing: this rule has NO `level` condition — its filters are `stage` rows under an
+# empty trigger group that always fires — so an `info` row on a routed stage would page the host's
 # only fatal channel on every healthy reboot. The reopen's SUCCESS row therefore lives on its
 # own unrouted stage, and its FAILURE row (`luks_reopen`, emitted once by the OnFailure
 # reporter with action=<phase>) plus the runcmd arm item's fatal (`gitdata_luks_reopen_arm`)
@@ -1151,9 +1268,7 @@ resource "sentry_alert" "git_data_boot_fatal" {
   frequency_minutes = 24
   monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
 
-  trigger_conditions = [
-    { event_frequency_count = { interval = "1h", value = 0 } },
-  ]
+  trigger_conditions = []
 
   action_filters = [
     {
@@ -1171,6 +1286,13 @@ resource "sentry_alert" "git_data_boot_fatal" {
         { tagged_event = { key = "stage", match = "eq", value = "gitdata_nftables_metadata" } },
         { tagged_event = { key = "stage", match = "eq", value = "gitdata_luks_reopen_arm" } },
         { tagged_event = { key = "stage", match = "eq", value = "luks_reopen" } },
+        # (#13890, keyward B-2) The two birth fetches: the sha256-pinned keyward-host binary
+        # (keyward_host_dl) and the three liveness release assets (liveness_fetch, CTO T1). Both are
+        # non-blocking (the boot continues on the Doppler path, and without the liveness timer), so
+        # this page is the only signal that the host booted without them. The keyward reopen and
+        # enroll stages are deliberately NOT here: they route to git-data-keyward below (T10).
+        { tagged_event = { key = "stage", match = "eq", value = "keyward_host_dl" } },
+        { tagged_event = { key = "stage", match = "eq", value = "liveness_fetch" } },
       ]
       actions = [
         { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
@@ -1351,17 +1473,20 @@ resource "sentry_alert" "kb_db_error" {
 
 # ── KB-sync protected-branch fallback failure (#5426) — APPLY-CREATED ───────
 # server/session-sync.ts `syncPush`: when the user's default branch is
-# protected, the post-session KB commit can't be pushed onto it, so the fallback
-# accretes the latest KB tree onto a durable `soleur/kb-sync` side branch and
-# opens/updates a PR. The fallback is ORDERED so the local default is reset only
-# AFTER the side-branch push + PR succeed — on any failure the un-pushed commit
-# stays on default for next-session retry, and `op=kb-sync.protected-fallback-
-# failed` is emitted (covers side-branch push reject / Octokit error /
-# persistent_other like `shallow update not allowed`). This rule is the
+# protected (a GH006 line, or a `remote:` require-PR line such as a GH013
+# ruleset's), the server-built KB commit can't be pushed onto it, so
+# `runSideFallback` (server/kb-sync-publish.ts, #12600) builds the side commit on
+# `soleur/kb-sync` in the isolated GIT_DIR (no workspace checkout, commit or
+# reset), pushes it and opens/updates a PR. On any failure the workspace keeps
+# its KB commit for the next turn, and `op=kb-sync.protected-fallback-failed` is
+# emitted: tag `reason=fallback_failed` with a closed `fallback_reason` tag naming
+# the step (e.g. side_push_rejected, side_hash_mismatch, pr_failed), or
+# `reason=persistent_other` (e.g. `shallow update not allowed`). This rule is the
 # NOTIFICATION layer (hr-no-dashboard-eyeball-pull-data-yourself): without it a
 # user whose KB writes silently fail to deliver (the divergence-treadmill class
-# #5426 fixes) goes unnoticed. The signal already exists (reportSilentFallback →
-# captureException with feature/op tags); no app change beyond the emit.
+# #5426 fixes) goes unnoticed. The emit passes a null error (captureMessage with
+# the feature/op tags; an Error would lose them to the pino-mirror capture,
+# #8629), and the fallback_failed branch is debounced per workspace and reason.
 #
 # op-SCOPED filter (op `in`, NOT feature-only): `feature=session-sync` spans
 # many routine ops (syncPull, syncPush, recordKbSyncHistory, appendKbSyncRow,
@@ -1749,6 +1874,43 @@ resource "sentry_alert" "masked_dir_precreate_failed" {
   }
 }
 
+# server/agent-shim-enforcement.ts refuses a production agent session when /etc/claude-code/managed-settings.json is not exactly the
+# root-owned file the image bakes, because the Claude CLI could then start the system bwrap (that module says why). Every session on that container is refused until it is
+# fixed (check `shim_binary` refuses none, but Bash may then run without isolation), so every event may notify: an empty trigger group always fires, throttled by frequency_minutes per issue (Guard 5, #13559). The emit has
+# feature "agent-sandbox", op "shim-not-enforced" and tag `check`, once at boot and then at most once per fault and 5
+# minutes; the literal `null` keeps it on the MESSAGE path (#8629, see masked_dir_precreate_failed).
+# `check` names the failed property: content | owner | mode | extra_dir | unreadable, or shim_binary (boot only: the settings are right
+# but no usable shim is at the path), or model_relay (server/model-relay.ts is not listening).
+# It is in the message too, so each fault is its own issue. The event carries no user content.
+# Contract: test/sentry-shim-not-enforced-alert-op-contract.test.ts and test/shim-not-enforced-sentry-path.test.ts.
+# Response: runbooks/canary-probe-set.md, "Sentry rule `shim-not-enforced`". Distinct frequency_minutes = 56 (50-55 are taken).
+resource "sentry_alert" "shim_not_enforced" {
+  organization      = var.sentry_org
+  name              = "shim-not-enforced"
+  enabled           = true
+  frequency_minutes = 56
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "agent-sandbox" } },
+        { tagged_event = { key = "op", match = "eq", value = "shim-not-enforced" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
 # server/agent-auth-failure.ts observes the SDK stream of BOTH runners (legacy agent-runner.ts, cc-dispatcher.ts)
 # and emits ONE event when the Claude CLI replies "Not logged in · Please run /login" (or its structured
 # `authentication_failed` code): `reportSilentFallback(null, { feature: "agent-auth", op: "cli-auth-failure", ... })`.
@@ -1759,16 +1921,20 @@ resource "sentry_alert" "masked_dir_precreate_failed" {
 # Contract: test/sentry-agent-auth-failure-alert-op-contract.test.ts (emit site <-> this block <-> alert-reference.json)
 # and test/agent-auth-failure-sentry-path.test.ts (real logger, real helper, secret canary).
 #
-# TEMPORARY DIAGNOSTIC. It exists to find the cause of the outage, not to page on a steady state. Lifecycle: the
-# email action is dropped within 48 hours of the first recorded real event (tag tuple recorded on #10455) and the
-# rule is removed when the root-cause fix merges or 30 days after the first event, whichever comes first. The
-# removal checklist is in the header of server/agent-auth-mode.ts.
+# TEMPORARY DIAGNOSTIC. It exists to find the cause of the outage, not to page on a steady state. Lifecycle: step 1
+# (#11085, first real event 2026-10-27T09:01Z recorded on #10455) takes effect when this change is applied on merge: the
+# provider rejects a rule with no action, so the rule keeps ONE issue_owners email with the NoOne fallthrough, which
+# resolves to no recipient. Step 2 removes the rule when the root-cause fix merges or on 2026-11-26 (30 days after the
+# first event), whichever comes first. The removal checklist is in the header of server/agent-auth-mode.ts.
 #
-# GROUPING: the message is constant, so every event shares ONE Sentry issue and the 40-minute re-notify bounds the
-# email volume; the per-user 5-minute debounce and the process-wide cap (10 events per 5 minutes) bound the events.
-# Email only (issue owners, ActiveMembers fallthrough: the project has no ownership rule, so issue_owners alone
-# resolves to nobody); NOT paged to Slack until ADR-260's Slack path is verified. Both filters (feature AND op)
-# are carried so a later diagnostic op under feature=agent-auth cannot notify by accident.
+# GROUPING: the message is constant, so every event shares ONE Sentry issue; the per-user 5-minute debounce and the
+# process-wide cap (10 events per 5 minutes) bound the events. NoOne resolves to no recipient ONLY while the project has
+# no Sentry ownership rule (last measured 2026-09-06; a 2026-10-29 retry with the read-only token got 403): a rule that
+# names owners would deliver to them. This covers THIS rule only: Sentry's vendor-default workflow "Send a notification
+# for high priority issues" (not managed here) can still email active members for a new or re-prioritised high-priority
+# issue; see README.md.
+# No Slack action is wired for this rule. Both filters (feature AND op) are carried so a later diagnostic op under
+# feature=agent-auth cannot match by accident.
 #
 # DECODE KEY: README.md ("Diagnostic rule: agent-auth-failure") is the one copy of the tag decode table, the responder
 # steps and the read commands.
@@ -1795,7 +1961,7 @@ resource "sentry_alert" "agent_auth_failure" {
         { tagged_event = { key = "op", match = "eq", value = "cli-auth-failure" } },
       ]
       actions = [
-        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+        { email = { target_type = "issue_owners", fallthrough_type = "NoOne" } },
       ]
     },
   ]
@@ -1874,8 +2040,8 @@ resource "sentry_alert" "stale_bot_pr" {
 # stage, so all boot events land in a single perpetually-active issue group. Emitting into a
 # bucket nobody reads is not observability — it is the silence the gate was built to end.
 #
-# Fires rarely by construction: runcmd is once-per-instance, so a fresh host boot emits at most
-# one event per emitter (a fresh web boot has three, below). Any occurrence means either the NIC never converged within that host's bound
+# Fires rarely by construction: runcmd runs once per pass (a web birth has two since ADR-326), so a fresh host boot emits at most
+# one event per emitter per pass (a fresh web boot has three, below). Any occurrence means either the NIC never converged within that host's bound
 # (private_nic_timeout) or the probe could not measure at all (private_nic_probe_fault).
 #
 # HOST-GENERIC since #8539 — DO NOT re-scope this to web-1. This rule filters on `stage` and
@@ -1934,8 +2100,8 @@ resource "sentry_alert" "web_private_nic_boot_gate" {
 # on host, so it was never web-2-specific; the original comment here said it was "the SOLE PAGE for
 # a dead web-2 WARM STANDBY", which was already the wrong framing and became a live falsehood when
 # web-2 was retired 2026-07-17 (#6538/#6463). Post-retire this is **web-1's sole no-SSH boot page**:
-# a web-1 that aborts its cloud-init runcmd at stage=verify never binds :80/:3000, and `runcmd` is
-# once-per-instance so no reboot repairs it. The #5933 per-host origin uptime probe was RETIRED
+# a web-1 that aborts its cloud-init runcmd at stage=verify never binds :80/:3000, and `runcmd` does
+# not re-run on a later reboot (only the earlier ADR-326 kernel-settle reboot re-runs it), so no reboot repairs it. The #5933 per-host origin uptime probe was RETIRED
 # (dns.tf), and `betteruptime_monitor.app` probes the app.soleur.ai A-record — which is web-1
 # itself, so on a dead web-1 it goes red only after the host is already dark.
 #
@@ -1971,12 +2137,13 @@ resource "sentry_alert" "web_private_nic_boot_gate" {
 # #8651 dark boot, WEB-PLATFORM-4T, 2026-09-23T20:10:21Z, stage=pull, fatal) was one event in its
 # own group, so `> 1` could never page it. `value = 0` fires on the first event of ANY group,
 # which is safe here only because every condition above is failure-only — the same precedent
-# git_data_boot_warning (and git_data_boot_fatal) already follow. Do not raise it back to 1.
+# git_data_boot_warning follows (git_data_boot_fatal, too, now as an empty trigger group with the
+# same first-event property, #13559). Do not raise it back to 1.
 #
 # Distinct `frequency_minutes = 24` avoids Sentry POST-time exact-duplicate dedup (taken: 5,10-23,30,60-62).
 # Events carry stage/host_id/region tags. FROM THE FIRST HOST BORN on an image containing #6969
 # (ADR-147) they additionally carry `host_name` and `detail`; hosts running today keep emitting
-# the three-tag payload, because runcmd is once-per-instance and hcloud_server.web pins user_data
+# the three-tag payload, because runcmd does not re-run on a running host and hcloud_server.web pins user_data
 # under lifecycle.ignore_changes — the new tags reach a host only at a fresh create.
 # `detail` is the failing boot stage's own stderr — machine output from a first-booting host,
 # never user or tenant content. It is redacted for credential shapes (Doppler/GitHub tokens, URI
@@ -2044,7 +2211,7 @@ resource "sentry_alert" "web_terminal_boot_fatal" {
 # THROTTLE WINDOW (#9377 review; real, fleet-wide, spans boots). frequency_minutes = 35 is a per-rule, per-issue-group
 # throttle, and every boot event shares ONE perpetually-active issue group (the web_terminal_boot_fatal and
 # web_private_nic_boot_gate comments above: one shared message, no fingerprint). So the window is NOT per boot and NOT per
-# host: at most one email per 35 minutes across ALL fourteen paging stages and ALL web-class hosts. A retry within 35 minutes
+# host: at most one email per 35 minutes across ALL fifteen paging stages and ALL web-class hosts. A retry within 35 minutes
 # of any earlier page from this rule (another stage, another host, or an earlier failed attempt of the same host) can fold an
 # escrow page into silence, and the escrow page (emitted first in a boot) can equally fold a fatal stage that follows it.
 # Read from those group comments, not measured against live Sentry. The reads that do not depend on the throttle are the
@@ -2074,7 +2241,7 @@ resource "sentry_alert" "web_luks_boot_fatal" {
     {
       logic_type = "any-short"
       conditions = [
-        { tagged_event = { key = "stage", match = "in", value = "workspaces_luks_provision_config,workspaces_luks_provision_device,workspaces_luks_provision_discriminate,workspaces_luks_provision_key,workspaces_luks_provision_format,workspaces_luks_provision_open,workspaces_luks_provision_wire,workspaces_luks_provision_mount,workspaces_luks_not_mounted,fresh_boot_not_ready_token,fresh_boot_not_ready_vector,fresh_boot_not_ready_volume,fresh_boot_not_ready_luks,workspaces_luks_provision_escrow" } },
+        { tagged_event = { key = "stage", match = "in", value = "workspaces_luks_provision_config,workspaces_luks_provision_device,workspaces_luks_provision_discriminate,workspaces_luks_provision_key,workspaces_luks_provision_format,workspaces_luks_provision_open,workspaces_luks_provision_wire,workspaces_luks_provision_mount,workspaces_luks_not_mounted,fresh_boot_not_ready_token,fresh_boot_not_ready_vector,fresh_boot_not_ready_volume,fresh_boot_not_ready_luks,fresh_boot_not_ready_kernel,workspaces_luks_provision_escrow" } },
       ]
       actions = [
         { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
@@ -2267,11 +2434,15 @@ resource "sentry_alert" "workspace_sync_health" {
   }
 }
 
-# #6604 — the /workspaces LUKS at-rest drift PAGE. Vector is Better-Stack-only and never reaches
-# Sentry, so the drift page depends ENTIRELY on workspaces-luks-emit.sh's direct-curl envelope
-# matching this filter (DP-8/DP-10): the emit sets BOTH feature=workspaces-luks AND
-# op=workspaces-luks-drift, and logic_type="all" requires both. luks-monitor.sh (daily) and the
-# cutover canary emit through that envelope on any failed at-rest assert.
+# #6604 / #13365 — the /workspaces, WORKTREE_ROOT, and .claude LUKS at-rest drift PAGE.
+# Vector is Better-Stack-only and never reaches Sentry, so the drift page depends on all three
+# emit paths matching this filter (DP-8/DP-10): every emitter sets BOTH feature=workspaces-luks
+# AND op=workspaces-luks-drift, and logic_type="all" requires both:
+#   1. workspaces-luks-emit.sh / luks-monitor.sh (daily + cutover canary direct-curl envelope);
+#   2. ci-deploy.sh worktrees_luks_emit (#13365 PR-3a host-side deploy findmnt/prep/canary gates);
+#   3. apps/web-platform/server/readiness.ts (#13365 PR-3b in-container prod readiness drift mirror,
+#      rate-limited to 15 min via reportSilentFallback).
+# Cross-artifact contract pinned by test/sentry-workspaces-luks-drift-alert-op-contract.test.ts.
 resource "sentry_alert" "workspaces_luks_drift" {
   organization      = var.sentry_org
   name              = "workspaces-luks-drift"
@@ -2361,9 +2532,13 @@ resource "sentry_alert" "workspaces_luks_drift" {
 # events in ONE group, and each deploy mints its own group sized by the puller count.
 # (Not literally unfireable — re-deploying the SAME tag within the hour reuses the group
 # — but a first-miss on a fresh tag, the case that matters, could never page.)
+# (2026-12-05, #13559: Sentry now refuses `event_frequency_count` as a trigger on any write,
+# so for a NEW or edited rule the fleet-independent setting is `trigger_conditions = []`;
+# README.md "Trigger conditions Sentry accepts".)
 #
-# web_terminal_boot_fatal (above) and git_data_boot_fatal use value = 0 for the same reason. Do
-# not raise any of them: a strict `>` over a threshold of 1 cannot page a single event in a group
+# web_terminal_boot_fatal (above) uses value = 0 for the same reason, and git_data_boot_fatal an
+# empty trigger group (#13559), which fires on the first event too. Do not raise any of them:
+# a strict `>` over a threshold of 1 cannot page a single event in a group
 # of its own, which is exactly what a first-ever terminal boot is.
 #
 # CHANGE-TRIGGER. Do not raise above 0 without re-deriving against the surviving emitters'
@@ -2665,6 +2840,55 @@ resource "sentry_alert" "git_data_host_key_pin_fault" {
   }
 }
 
+# ── git-data store unavailable, and store history rescued (#13891) ────────────────────────
+# Makes the in-chat card's "We've been alerted" true by construction. server/git-data-availability.ts
+# sends `op=git-data-unavailable` on EVERY host-only marker write (the session-start overlay
+# could not fetch the user's saved project history, or the session-end replication did not
+# complete) except a pin fault, which `git_data_host_key_pin_fault` above already pages; and
+# `op=git-data-store-tip-rescued` when the pre-push check kept newer store history on a
+# `soleur-store-tip-*` branch. Both are message-path events with tags {reason, phase,
+# user_id_hash} / {phase, user_id_hash}: no raw id, stderr or sha. `reason` (store_offline,
+# store_frozen, host_unreachable, other) is ADVISORY triage, read from line-anchored stderr.
+#
+# EMPTY trigger group (#13559, the dsar_workspace_source_unavailable shape): every event the
+# `op` filter matches pages, the first one at once; `frequency_minutes = 180` re-pages a live
+# issue at most every 3 h. Sentry rejects `event_frequency_count` as a trigger (HTTP 400,
+# Guard 5), and lifecycle triggers alone would let an open issue swallow every later event.
+# 180 is unused elsewhere in the root (Sentry dedups identical rules at POST). Op alone is the
+# filter: both ops are this feature's own.
+#
+# On a page: message the affected testers with
+# knowledge-base/support/templates/git-data-unavailable-tester-message.md (find them with
+# `scripts/sentry-issue.sh --tag-values <issue> user_id_hash` and
+# `apps/web-platform/scripts/hash-user-id.ts --sentry-tag <uuid>`), and HOLD REDEPLOYS:
+# `gh workflow disable web-platform-release.yml`, re-enabled after 15 minutes of healthy
+# storage plus one quiet session end (runbook git-data-luks-cutover-5274.md). No SSH.
+resource "sentry_alert" "git_data_unavailable" {
+  organization      = var.sentry_org
+  name              = "git-data-unavailable"
+  enabled           = true
+  frequency_minutes = 180
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "op", match = "in", value = "git-data-unavailable,git-data-store-tip-rescued" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
 # ── Pre-swap image freshness abort (#6428) ────────────────────────────────────
 # ci-deploy.sh's verify_image_freshness refuses a web deploy when the image about to run was not
 # BUILT as the requested version (the stale-but-signed image a zot can serve: its cosign signature
@@ -2919,3 +3143,974 @@ resource "sentry_alert" "haiku_no_text_block_rate" {
     ignore_changes = [environment]
   }
 }
+
+# Approval request nobody answered (#4672, ADR-309). The 5-minute expiry cron
+# (server/inngest/functions/cron-approval-expiry.ts) fires the `gate_unanswered` op ONCE per request, 15 minutes after
+# it was created while still pending (sweep_approvals() marks `unanswered_flagged_at`, so a request flags at most once).
+# The agent has stopped waiting at 5 minutes, so a request this old means the Owner's push/inbox nudge did not land.
+# The approval alerts are this one, approval_key_unavailable, approval_vend_unshown, approval_decide_failed and the Art. 17
+# anonymise alert: every other approval op is a Sentry event that emails nobody; its rate is the rollout metric reviewed at
+# the enabling gate. The op has its own static message (server/approval/ops.ts),
+# so the group is one condition; `approval_id` is a row UUID tag, not personal data.
+#
+# Triggers: the event is a message event with no stack trace, so Sentry groups it by message text and EVERY unanswered
+# request lands in the same one issue for its whole life (`approval_id` is a tag, not part of the group). The three
+# transition triggers alone would therefore email once for the first request ever and then stay silent while the issue
+# is open. `event_frequency_count {1h, 0}` fires on every event, as the sibling alerts (anthropic_credit_exhausted,
+# spawn_agent_dead_letter) do. `frequency_minutes = 42` (unused elsewhere in the root) is the per-issue throttle: a
+# second unanswered request more than 42 minutes after the previous email emails again; requests inside that window
+# share one email. Triggers fire only on an UNRESOLVED issue, so resolve this issue after triage, never archive it.
+resource "sentry_alert" "approval_gate_unanswered" {
+  organization      = var.sentry_org
+  name              = "approval-gate-unanswered"
+  enabled           = true
+  frequency_minutes = 42
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = [
+    { first_seen_event = {} },
+    { reappeared_event = {} },
+    { regression_event = {} },
+    { event_frequency_count = { interval = "1h", value = 0 } },
+  ]
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "approval-queue" } },
+        { tagged_event = { key = "op", match = "eq", value = "gate_unanswered" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# (#4672, ADR-309) The approval HMAC key is unavailable: SENTRY_USERID_PEPPER is unset or empty in the container, so
+# deriveApprovalHashKey (server/approval/canonical.ts) throws key_unavailable and the gate FAILS CLOSED for every
+# approval-gated tool call (no request is created, the agent is told approvals are unavailable). server/approval/ops.ts
+# registers it as its own op (`approval-key-unavailable`, ERROR level via reportSilentFallback(null, ...)) so it does not
+# disappear into the shared approval-gate-failed group. It is a deploy/config fault, not a user event: while the flag is
+# on, a missing pepper blocks every gated action for every workspace until the secret is restored, and the same fault
+# during a pepper ROTATION window invalidates live approvals. The op has its own static message, so the group is one
+# condition; the filter is `feature` + `op`.
+#
+# Triggers/actions copy approval_gate_unanswered (re-pages per event: the event is a message event with no stack trace,
+# so Sentry groups every occurrence into one issue and the three transition triggers alone would email once and then
+# stay silent while the issue is open). Distinct `frequency_minutes = 44` avoids Sentry POST-time exact-duplicate dedup
+# (re-verified root-wide and against origin/main: 5,10-43,60-63,120,240,1440-1442 taken). Resolve the issue after the
+# pepper is restored, never archive it.
+resource "sentry_alert" "approval_key_unavailable" {
+  organization      = var.sentry_org
+  name              = "approval-key-unavailable"
+  enabled           = true
+  frequency_minutes = 44
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = [
+    { first_seen_event = {} },
+    { reappeared_event = {} },
+    { regression_event = {} },
+    { event_frequency_count = { interval = "1h", value = 0 } },
+  ]
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "approval-queue" } },
+        { tagged_event = { key = "op", match = "eq", value = "approval-key-unavailable" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# (#4672) The Art. 17 approval-queue anonymise step failed. server/account-delete.ts saga step 5.16 calls
+# anonymise_approval_request (migration 180) and mirrors BOTH failure shapes (an RPC error and a thrown error) as
+# feature=account-delete, op=anonymise-approval-request, then ABORTS the deletion with a user-facing "Account deletion
+# failed" error. The step is flag-independent (it runs for every account whether or not the approval-queue flag was ever
+# on) and fail-closed, so a persistent fault here blocks EVERY account deletion and the data subject is owed their
+# erasure. The filter is `feature` + `op` (the op string is unique to this step). Triggers/actions copy
+# art17_erasure_incomplete (re-pages per event, because an issue left open must not swallow the next refusal).
+# Distinct `frequency_minutes = 43` avoids Sentry POST-time exact-duplicate dedup (taken: 5,10-42,60-63,120,240,1440-1443).
+# Resolve the Sentry issue after the sweep, never archive it (an archived issue silences later events).
+resource "sentry_alert" "art17_approval_anonymise_failed" {
+  organization      = var.sentry_org
+  name              = "art17-approval-anonymise-failed"
+  enabled           = true
+  frequency_minutes = 43
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = [
+    { first_seen_event = {} },
+    { reappeared_event = {} },
+    { regression_event = {} },
+    { event_frequency_count = { interval = "1h", value = 0 } },
+  ]
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "account-delete" } },
+        { tagged_event = { key = "op", match = "eq", value = "anonymise-approval-request" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# (#12011, PR-C; ADR-319) The founder legal-acceptance card's failure signals. The web card
+# (server/legal-acceptance/**, app/api/legal-acceptance/**) emits Sentry events tagged feature=legal-acceptance with an
+# `op` of accepted (an accepted row was written; liveness, never paged), decide_rejected (the decide RPC refused;
+# `reason` tag), reauth_failed (the email code send or verify failed; provider error class tag), page_read_failed (a
+# founder page could not read its rows; not matched by either rule, not paged) or row_without_event (a legal_acceptance
+# row with no matching accepted event; reconciliation). Two rules route them, and neither matches the
+# feature alone (that would email on every accepted row): test/sentry-legal-acceptance-alert-op-contract.test.ts derives
+# the op set from the server source and refuses a rule that omits or adds one.
+#
+# legal_acceptance_failure_burst: decide_rejected and reauth_failed, 3 events in one hour on one issue. Only a BURST pages:
+# one stale hash or one mistyped-code provider error is expected on a card a single founder uses, so the transition
+# triggers are deliberately absent. The threshold of 3 in 1h is PROVISIONAL (the card ships behind the approval-queue flag
+# and no baseline exists): recalibrate from the first 14 days of data after the flag is enabled. The email is the existing
+# approval alerts' route (issue_owners, ActiveMembers fallthrough). `frequency_minutes = 45` is unused elsewhere in the root.
+resource "sentry_alert" "legal_acceptance_failure_burst" {
+  organization      = var.sentry_org
+  name              = "legal-acceptance-failure-burst"
+  enabled           = true
+  frequency_minutes = 45
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = [
+    { event_frequency_count = { interval = "1h", value = 3 } },
+  ]
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "legal-acceptance" } },
+        { tagged_event = { key = "op", match = "in", value = "decide_rejected,reauth_failed" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# legal_acceptance_row_without_event: PAGE severity, but INERT until the PR-D verify endpoint exists: nothing emits
+# op=row_without_event before then, so this rule cannot fire. A legal_acceptance row exists with no matching op=accepted event, so
+# the write path and the observability disagree about a recorded acceptance of a legal text. Any single event matters,
+# and the event is a message event with a static message (one Sentry issue for its whole life), so the three transition
+# triggers alone would email once and then stay silent while the issue is open; `event_frequency_count {1h, 0}` fires on
+# every event, as approval_gate_unanswered does. `frequency_minutes = 46` (unused elsewhere in the root) is the per-issue
+# throttle. Resolve the Sentry issue after the row has been reconciled, never archive it (an archived issue fires no trigger).
+resource "sentry_alert" "legal_acceptance_row_without_event" {
+  organization      = var.sentry_org
+  name              = "legal-acceptance-row-without-event"
+  enabled           = true
+  frequency_minutes = 46
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = [
+    { first_seen_event = {} },
+    { reappeared_event = {} },
+    { regression_event = {} },
+    { event_frequency_count = { interval = "1h", value = 0 } },
+  ]
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "legal-acceptance" } },
+        { tagged_event = { key = "op", match = "eq", value = "row_without_event" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# (#10914, Ref #8211) The git-data erasure re-drive's paging rules. server/inngest/functions/
+# cron-git-data-erasure-redrive.ts (feature=cron-git-data-erasure-redrive, op=git-data-erasure-redrive)
+# raises a Sentry ERROR event when the oldest pending erasure whose owner is GONE reaches 20 days
+# (tag escalation=20d) and another at 28 days (escalation=28d). Without a rule those are issues in the
+# un-routed stream that email nobody, and the privacy policy promises the erasure "will be completed":
+# the Art. 12(3) one-month limit (as short as 28 days) could pass with nobody told. This is that rule.
+# The 28-day event is the LAST warning, not a margin.
+#
+# Filter = feature AND the `escalation` tag, with `in` over the two tiers (the `in` match is comma
+# separated, as in egress_audit_read_failure). It deliberately does NOT match the feature alone: the
+# same feature also emits an info event on each run that claimed a row or found one pending (idle runs
+# emit none), the owner_still_exists / live_owner_aged warns and the heartbeat/claim/resolve error ops, none of which is a deadline. Nothing here reads
+# GIT_DATA_STORE_ENABLED or any environment: if the ledger write is later gated on that flag, rows (and so
+# escalations) simply stop appearing while it is off, and this rule is unchanged. The tags are low-cardinality
+# and carry no workspace id (the handler never tags one).
+#
+# Triggers copy art17_erasure_incomplete (an open issue must not swallow the next escalation): the
+# handler re-emits each tier at most hourly per process, and `frequency_minutes = 360` is the per-issue
+# action interval, so a persisting escalation re-pages at most every 6 h per tier (about 4 emails a day
+# per live issue). Resolve the Sentry issue after the erasure is confirmed, never archive it: an
+# archived issue fires no trigger. 360 is used only by this rule in the root (Sentry dedups identical
+# rules on action shape + frequency; the other values in use are 5,10-44,60-63,120,240,1440-1442, plus 720 for the
+# no-progress rule below).
+#
+# DEAD-OR-FAILING-CRON GAP, stated so nobody reads this rule as covering it: if the cron stops, no escalation
+# event is ever emitted and this rule stays silent; a cron that runs but fails (heartbeat ?status=error, or the
+# stage-failure ERROR events) matches neither new rule either, and only the unrouted monitor issue sees it. The liveness cover is the cron's own Sentry monitor
+# (sentry_cron_monitor.scheduled_git_data_erasure_redrive), routed into cron_monitor_failure (PR 2 of the README's
+# two-PR rule, #10914), so a missed or failed check-in emails.
+# The tag literals are pinned against the handler by
+# apps/web-platform/test/sentry-git-data-erasure-redrive-alert-op-contract.test.ts.
+resource "sentry_alert" "git_data_erasure_redrive_escalation" {
+  organization      = var.sentry_org
+  name              = "git-data-erasure-redrive-escalation"
+  enabled           = true
+  frequency_minutes = 360
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = [
+    { first_seen_event = {} },
+    { reappeared_event = {} },
+    { regression_event = {} },
+    { event_frequency_count = { interval = "1h", value = 0 } },
+  ]
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "cron-git-data-erasure-redrive" } },
+        { tagged_event = { key = "escalation", match = "in", value = "20d,28d" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# (#10914) Fleet-wide refusal, the early warning ahead of the 20-day escalation above: a run drove rows at
+# the host and the host confirmed none (reason=no_erasure_progress, a WARNING-level event with the status
+# counts in `extra.byStatus`). It is a separate rule so it can be disabled on its own: it also fires during
+# a deliberate freeze / rotate window (the runbook says a refusal inside the window simply waits), where the
+# right move is to leave it open and resolve it after the unfreeze. Same trigger set and email as the rule
+# above; a quieter `frequency_minutes = 720` (at most 2 emails a day per issue) because it is a lead
+# indicator, not the deadline. 720 is used only by this rule in the root.
+resource "sentry_alert" "git_data_erasure_redrive_no_progress" {
+  organization      = var.sentry_org
+  name              = "git-data-erasure-redrive-no-progress"
+  enabled           = true
+  frequency_minutes = 720
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = [
+    { first_seen_event = {} },
+    { reappeared_event = {} },
+    { regression_event = {} },
+    { event_frequency_count = { interval = "1h", value = 0 } },
+  ]
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "cron-git-data-erasure-redrive" } },
+        { tagged_event = { key = "reason", match = "eq", value = "no_erasure_progress" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# (#10479, ADR-321 items 11 and 12) origin-tls-event: ANY Sentry event tagged feature=origin_tls pages. server/origin-tls.ts is the
+# only emitter: op=listen (phase=runtime, reason=unexpected-close, which is FATAL under ORIGIN_TLS_REQUIRED=1 and restarts the
+# container; and the rate-limited post-bind server-error report), op=load / op=create (rejected, absent or unbuildable certificate
+# material at start), and op=cert_expiry (a warning once per start while under 90 days remain; silent until about 90 days before the 2041 expiry).
+# Before this rule nothing paged on any of them: a Sentry event was a pull-based check (ADR-321 R-B).
+#
+# Filter = the feature tag ALONE, on purpose. An `op`, `phase` or `reason` filter would make a future op (or a renamed tag) silently
+# un-paged, which is the class this rule exists to close; the interesting tuples (phase=runtime, reason=unexpected-close) are
+# covered by default. The op-contract test derives the feature literal from the emitter and asserts there is no second filter.
+#
+# Triggers copy legal_acceptance_row_without_event: the events are message events with static messages (few issue groups), so the
+# three transition triggers alone would email once and stay silent while the issue is open; `event_frequency_count {1h, 0}` fires on
+# every event. `frequency_minutes = 47` (unused elsewhere in the root) is the per-issue throttle, so a deploy that keeps restarting
+# under REQUIRED with bad material re-pages at most once every 47 minutes per issue group until it is resolved. Resolve the Sentry
+# issue after the cause is fixed, never archive it (an archived issue fires no trigger).
+#
+# DECLARED in this change; live only after apply-sentry-infra.yml has applied it on merge. A dead :443 that raises NO event
+# (docker-proxy or iptables failure) is not covered here: the Better Stack app/app_health monitors and the https LB monitor remain
+# the detectors for that (ADR-321 R-B). The REQUIRED fatal paths flush Sentry for up to 2 s before exiting (createExitAfterFlush), so
+# the events above are sent before the container restarts; if the 2.25 s hard timer wins, only the pino line in Better Stack remains.
+# Pinned against the emitter by apps/web-platform/test/sentry-origin-tls-alert-op-contract.test.ts.
+resource "sentry_alert" "origin_tls_event" {
+  organization      = var.sentry_org
+  name              = "origin-tls-event"
+  enabled           = true
+  frequency_minutes = 47
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = [
+    { first_seen_event = {} },
+    { reappeared_event = {} },
+    { regression_event = {} },
+    { event_frequency_count = { interval = "1h", value = 0 } },
+  ]
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "origin_tls" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# ── keyward (#13620, ADR-341) ───────────────────────────────────────────────
+# keyward releases the git-data LUKS passphrase; it sends its own events (plain envelope fetch, tags component=keyward,
+# event, reason, label) and cron-keyward-deploy-watch adds deploy_mismatch / watch_blind / deploy_seen (tags component,
+# event, cause).
+# Both rules use the EMPTY trigger group so every event re-pages (#13559; the dsar_workspace_source_unavailable shape):
+# each release is one more use of the passphrase and each refusal or drift is a fresh fact, and keyward groups them
+# per (event, reason, label), so a lifecycle trigger would page once and go quiet. Resolve, never archive.
+# Distinct `frequency_minutes` 6 and 7 (free; taken: 5,10-48,60-63,120,240,360,720,1440-1442) avoid Sentry POST-time
+# exact-duplicate dedup and keep the throttle short. Contract: test/sentry-keyward-alerts-op-contract.test.ts.
+resource "sentry_alert" "keyward_release" {
+  organization      = var.sentry_org
+  name              = "keyward-release"
+  enabled           = true
+  frequency_minutes = 6
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "component", match = "eq", value = "keyward" } },
+        { tagged_event = { key = "event", match = "in", value = "release,enroll,admin" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# Refusals, clone evidence, an unreachable control object, and the deploy watcher's drift, blind reads, and every
+# deployment created since 65 minutes before its scheduled tick (deploy_seen: attended or not; consecutive runs'
+# windows overlap however late either starts, so a deploy-read-redeploy inside one hour still pages). The operator's first move on any of these is `keyward-admin lock --lock-key` (apps/keyward/README.md),
+# except a deploy_seen the operator just made.
+resource "sentry_alert" "keyward_refusal_or_watch" {
+  organization      = var.sentry_org
+  name              = "keyward-refusal-or-watch"
+  enabled           = true
+  frequency_minutes = 7
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "component", match = "eq", value = "keyward" } },
+        { tagged_event = { key = "event", match = "in", value = "refusal,clone_evidence,control_unreachable,deploy_mismatch,watch_blind,deploy_seen" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# ── git-data host side of keyward (#13890, slice B-2, ADR-341 amendment 2026-12-14) ─────────────
+# The git-data host asks keyward for its LUKS passphrase at every reopen and enrolls at birth. Its rows come
+# through git-data-emit (the host emitter, not the Worker), so they carry `stage` and `label`, never
+# `component=keyward`, and the two keyward rules above cannot see them. Three rules, split by emission
+# cadence (CTO R1, R2):
+#   git-data-keyward           a per-boot failure: luks_reopen_fallback (keyward failed, Doppler opened the
+#                              volume; class and reason in the message) or keyward_enroll (the birth enroll
+#                              failed, so R was never escrowed).
+#   git-data-keyward-hygiene   kw_warn=1 on an info row: swap present, keyslots >= 16 (around 29 slots a
+#                              correct R cannot open inside OpenGrace), or a prd reopen that found the host
+#                              unenrolled (exit 19, D5: after B-2 that means a failed birth enroll or an
+#                              unpaired replace, and the single birth page can be lost).
+#   git-data-keyward-unpaired  keyward_unpaired_replace, the once-only audit event of an override replace:
+#                              no keyward window, or a paired replace past an unreadable Sentry B-3 rule
+#                              (b3_rule=unreadable, D-2) (scripts/lib/git-data-keyward-preconditions.sh).
+#
+# EVERY RULE IS `all(label eq prd, …)`. The rung-2 rehearsal host renders with KEYWARD_LABEL=rehearsal and
+# emits the same stages; a rehearsal failure is read from the rehearsal workflow's own evidence step. Rehearsal
+# error rows can still reach git-data-boot-fatal (birth stages) and the vendor-default high-priority workflow;
+# the rehearsal runbook names both channels. The success rows (luks_reopen_ok, keyward_enroll_ok) are on NO
+# stage rule: git_data_boot_fatal has no level condition, and the kw_warn rule is how an info row pages.
+#
+# TRIGGER: an empty trigger group (`trigger_conditions = []`, #13559), as git_data_boot_fatal: it always fires,
+# so a matching row pages unless the same (rule, issue group) paged within `frequency_minutes`. git-data-emit
+# sends the caller's message with no fingerprint, and the callers put the stage, class and reason in it, so each
+# distinct message is its own issue group: a fallback alternating two classes pages once per class per window.
+# A recurring message lands in its already-open group, where a lifecycle trigger would not fire again, and Sentry
+# refuses the old `event_frequency_count {1h, 0}` trigger on any write (Guard 5). Resolve each open issue, never
+# archive (an archived issue fires no trigger).
+# FREQUENCIES 50, 9 and 8 are free in this root (taken: 5-7, 10-49, 60-63, 120, 240, 360, 720, 1440-1442) and
+# distinct, so Sentry's POST-time duplicate dedup (action shape + frequency) never merges two of them.
+# Contract: test/sentry-git-data-keyward-op-contract.test.ts (stage sets derived from the three emitters).
+resource "sentry_alert" "git_data_keyward" {
+  organization      = var.sentry_org
+  name              = "git-data-keyward"
+  enabled           = true
+  frequency_minutes = 50
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "label", match = "eq", value = "prd" } },
+        { tagged_event = { key = "stage", match = "in", value = "luks_reopen_fallback,keyward_enroll" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# kw_warn=1 is set by the emitters only (git-data-luks-reopen.sh on the reopen row; keyward-enroll.sh on the
+# keyward_enroll_ok row, which carries the swap check at birth because a birth has no reopen row). The level of
+# those rows stays info; this rule is what makes them page, prd only.
+resource "sentry_alert" "git_data_keyward_hygiene" {
+  organization      = var.sentry_org
+  name              = "git-data-keyward-hygiene"
+  enabled           = true
+  frequency_minutes = 9
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "label", match = "eq", value = "prd" } },
+        { tagged_event = { key = "kw_warn", match = "eq", value = "1" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# A once-only audit event (CTO R1): a git-data replace that ran with `unpaired_replace=true` because keyward was
+# unreachable. It falls back to the pre-B-2 Doppler posture and resets slice C's 14-day clock (CPO N1). Kept off
+# git-data-keyward so a per-boot signal's throttle can never swallow it. The CI emitter (the preconditions lib)
+# also writes a Better Stack row and, when a sink fails, an UNAUDITED annotation (D3a: no GitHub-issue sink).
+# The same stage carries a b3_rule=unreadable bypass (D-2). The runbook routes this stage to breach triage
+# (knowledge-base/legal/breach-register.md).
+resource "sentry_alert" "git_data_keyward_unpaired" {
+  organization      = var.sentry_org
+  name              = "git-data-keyward-unpaired"
+  enabled           = true
+  frequency_minutes = 8
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "stage", match = "eq", value = "keyward_unpaired_replace" } },
+        { tagged_event = { key = "label", match = "eq", value = "prd" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# Beta Tester application intake (/api/apply, Segment B, ADR-345). A founder who submits the
+# soleur.ai/pricing/ form and lands on /apply/error/ has lost their application with no other
+# trace, so the three ops on that path page: op=insert (the beta_applications write failed),
+# op=handler (an unexpected throw in the route), op=validate (a parse or allow-list rejection:
+# a static reason plus the contract field NAME, never the value). All three pass `null` as the
+# first argument (#8629), so their feature/op tags survive. op=origin and op=honeypot stay OUT:
+# op=origin passes an Error (pino-mirror would strip the tags) and both are bot-shaped traffic
+# with no burst rule; they remain searchable in Sentry. Emitters: app/api/apply/apply.ts and
+# app/api/apply/route.ts. Contract: test/sentry-beta-apply-alert-op-contract.test.ts.
+# Lifecycle triggers under `any-short`, as chat_message_save_failure: a new failure class pages
+# once, and re-pages when it comes back after the issue is resolved. UNUSED frequency_minutes=49.
+resource "sentry_alert" "beta_apply_failure" {
+  organization      = var.sentry_org
+  name              = "beta-apply-failure"
+  enabled           = true
+  frequency_minutes = 49
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = [
+    { first_seen_event = {} },
+    { reappeared_event = {} },
+    { regression_event = {} },
+  ]
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "beta-apply" } },
+        { tagged_event = { key = "op", match = "in", value = "insert,handler,validate" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# ── credential broker (#11637 PR-3b2 + PR-3c, CTO G9 / T5, #13946 item 6) ─────
+# Four rules beside their emitters, each with the EMPTY trigger group (#13559; the keyward shape): every matching event
+# pages, throttled per issue by `frequency_minutes`. A lifecycle-only trigger group would let an open issue swallow every
+# later event, and every emitter below fingerprints its events so each discriminator is its own issue. Resolve, never
+# archive. Distinct `frequency_minutes` 51, 52, 53 and 54 (free root-wide; taken: 5-50,60-63,120,180,240,360,720,1440-1442)
+# avoid Sentry POST-time exact-duplicate dedup. Triage: knowledge-base/engineering/operations/runbooks/credential-broker-alerts.md.
+# The flag (FLAG_CREDENTIAL_BROKER) ships off, so none of the four can fire until it is turned on.
+#
+# credential-vend-refused: `reportVendRefusal` (server/credential-broker/vend-audit.ts), the warning event
+# "credential-vend refused". By CLO B-4 it carries exactly two tags, `reason` and `subreason`, and no feature/op, so
+# the groups filter on those two alone (the op-contract test censuses the server tree for another emitter tagging an
+# alerted reason literal). Fingerprint ["credential-vend-refused", reason, subreason or "none"]. Four disjoint groups:
+#   (a)  reason in approval-unavailable,internal
+#   (b1) consume-failed with subreason in the `rpc_error` list GENERATED from VEND_RPC_CODES (bare `rpc_error` plus
+#        `rpc_error:<code>` per code; the op-contract test derives it from the code and fails on any difference)
+#   (b2) consume-failed with subreason unknown
+#   (c)  flag-off with subreason read-failed (the flag read failed and was treated as off)
+# Every other refusal (no-approval, pending, cap, denied-recently, a consume rejection such as expired) is the system
+# working and pages nobody (AC-A28). The emitter also debounces one event per (reason, subreason) per 10 minutes per
+# process, under this rule's 52-minute per-issue throttle. Contract: test/sentry-credential-vend-refused-alert-op-contract.test.ts.
+resource "sentry_alert" "credential_vend_refused" {
+  organization      = var.sentry_org
+  name              = "credential-vend-refused"
+  enabled           = true
+  frequency_minutes = 52
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "reason", match = "in", value = "approval-unavailable,internal" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "reason", match = "eq", value = "consume-failed" } },
+        { tagged_event = { key = "subreason", match = "in", value = "rpc_error,rpc_error:57014,rpc_error:57P01,rpc_error:57P03,rpc_error:08006,rpc_error:42501,rpc_error:42883,rpc_error:40001,rpc_error:40P01,rpc_error:53300,rpc_error:55P03,rpc_error:PGRST000,rpc_error:PGRST001,rpc_error:PGRST002,rpc_error:PGRST003,rpc_error:PGRST202,rpc_error:PGRST301,rpc_error:PGRST303,rpc_error:bad_payload" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "reason", match = "eq", value = "consume-failed" } },
+        { tagged_event = { key = "subreason", match = "eq", value = "unknown" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "reason", match = "eq", value = "flag-off" } },
+        { tagged_event = { key = "subreason", match = "eq", value = "read-failed" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# approval-vend-unshown: APPROVAL_OPS.vendUnshown (server/approval/ops.ts), warn level, sent when an Owner's approve of a
+# credential vend request was refused (AP409) because the card or landing page did not show the current request. The op
+# sets `fingerprintBy: "approvalId"`, so the event's fingerprint is ["approval-vend-unshown", approvalId]: one issue per
+# row, and each new row pages (counted per row). Filter: the approval-queue feature plus the op.
+# Contract: test/sentry-approval-vend-unshown-alert-op-contract.test.ts.
+resource "sentry_alert" "approval_vend_unshown" {
+  organization      = var.sentry_org
+  name              = "approval-vend-unshown"
+  enabled           = true
+  frequency_minutes = 53
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "approval-queue" } },
+        { tagged_event = { key = "op", match = "eq", value = "approval-vend-unshown" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# (#14596) An Owner's decision was not confirmed, or the server failed to record it. Three reports:
+#   approval-decide-client-failed  sent by the browser (lib/approval-decide-client.ts): no usable answer from the decide
+#                                  route, with one closed reason in the message. A decision reported here can still have been
+#                                  recorded. Silent until the browser SDK starts in the production build (#14616)
+#   approval-decide-failed         sent by the server (server/approval/ops.ts): the RPC failed
+#   approval-decide-refused        sent by the server, only with refusal=privilege: the call itself was refused (a lost grant
+#                                  would stop every Owner)
+# A failed revoke matters most: the approval then stays usable until it expires, and only the Owner who clicked sees it.
+# approval-decide-refused with refusal=rpc_refused is not here: one user can cause it with made-up ids. The two refusals are
+# separate Sentry issues (server/approval/ops.ts, `fingerprintBy`), so that noise can be archived without silencing this rule.
+# Resolve an issue of this rule after triage, never archive it: an archived issue fires no trigger.
+#
+# Empty trigger group: it pages on every matching event, throttled per issue by `frequency_minutes = 57` (unused elsewhere
+# in the root). No threshold on purpose: Sentry refuses the native one on create (README.md, #13559), and the browser client
+# drops an event that equals the one before it, so a count would run short.
+resource "sentry_alert" "approval_decide_failed" {
+  organization      = var.sentry_org
+  name              = "approval-decide-failed"
+  enabled           = true
+  frequency_minutes = 57
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "approval-queue" } },
+        { tagged_event = { key = "op", match = "in", value = "approval-decide-client-failed,approval-decide-failed" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "approval-queue" } },
+        { tagged_event = { key = "op", match = "eq", value = "approval-decide-refused" } },
+        { tagged_event = { key = "refusal", match = "eq", value = "privilege" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# egress-chain-dead: `markChainDead` (server/egress-chain.ts), error level, sent when a LIVE credential chain stopped
+# (F3: never for a chain being disposed). Tag `stage` is which process ended or stopped answering (probe-timeout,
+# hook-exit, injector-exit, forwarder-exit, route-latched: the forwarder latched its inject route); fingerprint
+# ["egress-chain-dead", stage], one issue per stage. The filter
+# is feature + op, never stage, so a new stage cannot go dark. A token reaching its one-hour expiry is a normal end
+# (cause token-expiry), not this event. Contract: test/sentry-egress-chain-dead-alert-op-contract.test.ts.
+resource "sentry_alert" "egress_chain_dead" {
+  organization      = var.sentry_org
+  name              = "egress-chain-dead"
+  enabled           = true
+  frequency_minutes = 51
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "egress-chain" } },
+        { tagged_event = { key = "op", match = "eq", value = "egress-chain-dead" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# egress-chain-refused: `reportEgressChainRefused` (server/egress-chain.ts), error level, sent when a cold-dispatched
+# session whose broker flag is on got no chain (F2; #13946 item 6, CTO T5). Tag `stage` is the refusal stage; fingerprint
+# ["egress-chain-refused", stage], one issue per stage so non-paging `b1-refused` cannot starve the `mint-failed` or
+# `spawn-failed` throttle. Only `mint-failed` and `spawn-failed` page; `b1-refused` reaches Sentry without paging, and
+# `scope-empty`, `web-off`, and `flag-unreadable` are pino info lines only. UNUSED frequency_minutes=54.
+# Contract: test/sentry-egress-chain-refused-alert-op-contract.test.ts.
+resource "sentry_alert" "egress_chain_refused" {
+  organization      = var.sentry_org
+  name              = "egress-chain-refused"
+  enabled           = true
+  frequency_minutes = 54
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "egress-chain" } },
+        { tagged_event = { key = "op", match = "eq", value = "chain-refused" } },
+        { tagged_event = { key = "stage", match = "in", value = "mint-failed,spawn-failed" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# egress-chain-flag-unreadable: `reportBrokerFlagUnreadable` (server/credential-broker/b1-seam.ts), error level, sent
+# when a cold-dispatch flag read fails or falls back while `FLAG_CREDENTIAL_BROKER=1`, or at boot via
+# `verifyBrokerMirrorBootPosture` when `FLAG_CREDENTIAL_BROKER=1` and no Flagsmith client is configured (#13946 D1,
+# CPO P6-a, CTO-4). Tag `mirror = 1` restricts paging to mirror-1 outages (mirror-0 warnings never page). Empty trigger
+# group (`trigger_conditions = []`, Guard 5 / #13559); throttled per (mirror, subreason) issue by UNUSED
+# frequency_minutes=55.
+# Contract: test/sentry-egress-chain-flag-unreadable-alert-op-contract.test.ts.
+resource "sentry_alert" "egress_chain_flag_unreadable" {
+  organization      = var.sentry_org
+  name              = "egress-chain-flag-unreadable"
+  enabled           = true
+  frequency_minutes = 55
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "egress-chain" } },
+        { tagged_event = { key = "op", match = "eq", value = "flag-unreadable" } },
+        { tagged_event = { key = "mirror", match = "eq", value = "1" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# repo-setup-caller-write-indeterminate (#14379, Ref #13980): pages when a GitHub or membership fault
+# makes the repo-setup / repo-install / repo-detect binding check indeterminate (caller receives 503
+# Retry-After: 30, or uniform 403 on covered-probe faults). Emitted through `INDETERMINATE_REPORT` in
+# `server/repo-connect-responses.ts`. Measured 2026-12-25 (7 days post-#14353 deploy): 0 events over 14d
+# in Sentry Discover and 0 rows over 168h in Better Stack. Empty trigger group (`trigger_conditions = []`,
+# Guard 5 / #13559; see #13563 to restore a count threshold > 1 once action-filter `event_frequency_count`
+# is projected); throttled per issue by UNUSED frequency_minutes = 58.
+# Contract: test/sentry-repo-indeterminate-alert-op-contract.test.ts.
+resource "sentry_alert" "repo_setup_caller_write_indeterminate" {
+  organization      = var.sentry_org
+  name              = "repo-setup-caller-write-indeterminate"
+  enabled           = true
+  frequency_minutes = 58
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "in", value = "repo-setup,repo-install,repo-detect" } },
+        { tagged_event = { key = "op", match = "eq", value = "caller-write-indeterminate" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# repo-create-caller-create-indeterminate (#14379, Ref #13980): pages when a GitHub fault makes the
+# Start Fresh repo-create check indeterminate (caller receives 503 Retry-After: 30). Emitted through
+# `INDETERMINATE_REPORT.create` in `server/repo-connect-responses.ts`. Measured 2026-12-25 (7 days
+# post-#14353 deploy): 0 events over 14d in Sentry Discover and 0 rows over 168h in Better Stack. Empty
+# trigger group (`trigger_conditions = []`, Guard 5 / #13559; see #13563 to restore a count threshold > 1
+# once action-filter `event_frequency_count` is projected); throttled per issue by UNUSED
+# frequency_minutes = 59.
+# Contract: test/sentry-repo-indeterminate-alert-op-contract.test.ts.
+resource "sentry_alert" "repo_create_caller_create_indeterminate" {
+  organization      = var.sentry_org
+  name              = "repo-create-caller-create-indeterminate"
+  enabled           = true
+  frequency_minutes = 59
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "repo-create" } },
+        { tagged_event = { key = "op", match = "eq", value = "caller-create-indeterminate" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# repo-binding-recheck (#14378, Ref #13980): notification layer for the daily read-only
+# repo-binding re-verification cron (`server/inngest/functions/cron-repo-binding-recheck.ts`),
+# mirroring `workspace_sync_health` (#4882). Routes all counts-only signals emitted under
+# `feature = "repo-binding-recheck"` (`op` in {recheck-failed, bindings-failed,
+# bindings-indeterminate}) to issue owners so binding drift or probe failures never sit silent
+# in Sentry (Step 3 deliberately checks in ok:true when status === "ok" even if fail > 0).
+# Empty trigger group (`trigger_conditions = []`, Guard 5 / #13559); throttled per issue by
+# UNUSED frequency_minutes = 64.
+# Contract: test/sentry-repo-indeterminate-alert-op-contract.test.ts.
+resource "sentry_alert" "repo_binding_recheck" {
+  organization      = var.sentry_org
+  name              = "repo-binding-recheck"
+  enabled           = true
+  frequency_minutes = 64
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "repo-binding-recheck" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+

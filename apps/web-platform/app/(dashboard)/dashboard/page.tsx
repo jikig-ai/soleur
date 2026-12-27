@@ -223,7 +223,10 @@ export default function DashboardPage() {
   const { data: todayItems = [] } = useSWR(
     swrKeys.dashboardToday(),
     async (): Promise<TodayItem[]> => {
-      const res = await fetch("/api/dashboard/today");
+      // no-store: the route answers max-age=60, and a revalidation after a Discard must not be served the
+      // discarded card from the browser HTTP cache (the cards also filter the acted-on item out of the SWR copy via
+      // useRefreshToday, ADR-067).
+      const res = await fetch("/api/dashboard/today", { cache: "no-store" });
       if (!res.ok) return [];
       const body = (await res.json()) as { items: TodayItem[] };
       return body.items ?? [];
@@ -492,10 +495,10 @@ export default function DashboardPage() {
           DASHBOARD
         </p>
         <h1 className="mb-3 text-center text-3xl font-semibold text-soleur-text-primary md:text-4xl">
-          Tell your organization what you&apos;re building.
+          Tell your AI CTO what you&apos;re building.
         </h1>
         <p className="mb-10 max-w-md text-center text-sm text-soleur-text-secondary">
-          Describe your startup idea and your AI organization will get to work.
+          Describe what you want to ship or fix and your AI Engineering Department will get to work.
         </p>
         {noActiveRepo && orphanedCount > 0 && (
           <p

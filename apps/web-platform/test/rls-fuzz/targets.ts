@@ -93,11 +93,53 @@ export const EXCLUDED_ISOLATION: Record<string, string> = {
   dsar_export_jobs:
     "GDPR DSAR export jobs, user-keyed (auth.uid()=user_id), SELECT-only policy → now fuzzed on SELECT-USING (owner sees, co-member denied) in rls-excluded-deepened; INSERT default-denied (no INSERT policy) so no write-forge",
   workspace_egress_audit_rollup:
-    "egress audit rollup (mig 162, #9545 PR1): RLS ENABLED with ZERO policies and ALL privileges revoked from anon/authenticated (service-role RPC writes only, nothing reads in PR1) -> every authenticated read or write is denied by grant, fuzzed in egress-audit-rollup.integration.test.ts (members of both workspaces denied 42501 with a service-role positive control). PR2 adds the is_workspace_member SELECT policy and converts this to a base-matrix target.",
+    "egress audit rollup (mig 162, #9545 PR1): RLS ENABLED with ZERO policies and ALL privileges revoked from anon/authenticated (service-role RPC writes only, nothing reads in PR1) -> every authenticated read or write is denied by grant, fuzzed in egress-audit-rollup.integration.test.ts (members of both workspaces denied 42501 with a service-role positive control). PR2 (mig 177) does NOT add a member SELECT policy: members read only through the get_egress_audit_summary RPC. #11238 (mig 183) adds a second read function, get_egress_audit_window_summary, with a 24h/7d/30d window and the same membership-first contract; still no member SELECT policy and no table grant, so this table stays an excluded, zero-policy target (ADR-288 amendments).",
+  approval_request:
+    "durable approval requests (mig 180, #4672): workspace-OWNER-gated SELECT (is_workspace_owner(workspace_id, auth.uid())), no INSERT/UPDATE/DELETE policy and no write grant for any api role (every write is an approval RPC under a write-once trigger) -> fuzzed on SELECT-USING (owner sees, co-member denied) in rls-excluded-deepened, plus the decide_approval RPC attack (non-owner tenant B denied with the same error as for a missing id; the Owner check runs BEFORE the row lock, and the Owner revoke of an approved row shares it)",
+  legal_reauth_event:
+    "single-use email-code challenge (mig 184, #12011): RLS ENABLED with ZERO policies and ALL privileges revoked from anon/authenticated/service_role (access only through SECURITY DEFINER RPCs) -> every direct authenticated read or write is denied by grant, so a co-member positive control is schema-impossible; the denial for every api role is asserted in legal-acceptance.tenant-isolation.test.ts and supabase/verify/184_legal_acceptance.sql",
+  git_data_erasure_pending:
+    "git-data erasure ledger (mig 182, #8211 PR-B1): carries workspace_id (no FK) but RLS is ENABLED with ZERO policies and ALL privileges revoked from anon/authenticated/service_role (access only through service_role-only SECURITY DEFINER RPCs) -> every direct authenticated read or write is denied by grant, so a co-member positive control is schema-impossible; fuzzed in git-data-erasure-pending.integration.test.ts (anon/authenticated/service_role denied 42501 on the tables and on every RPC, with a service_role RPC positive control).",
+  workspace_tree_erasure_requests:
+    "workspace-tree erasure request ledger (mig 195, #13364): carries workspace_id (no FK) but RLS is ENABLED with ZERO policies and ALL privileges revoked from anon/authenticated/service_role (access only through service_role-only SECURITY DEFINER RPCs) -> every direct authenticated read or write is denied by grant, so a co-member positive control is schema-impossible; fuzzed in workspace-tree-erasure-ledger.integration.test.ts (anon/authenticated/service_role denied 42501 on the tables and on every RPC, with a service_role RPC positive control).",
+  workspace_tree_erasure_done:
+    "per-host workspace-tree erasure confirmation (mig 195, #13364): carries workspace_id (no FK), RLS ENABLED with ZERO policies and ALL privileges revoked from anon/authenticated/service_role -> every direct read or write is denied by grant; fuzzed in workspace-tree-erasure-ledger.integration.test.ts.",
   workspace_member_actions:
     "member-action audit; authenticated has NO table grant at all (SELECT+INSERT both revoked) → direct base-table access is grant-blocked for every tenant; cross-tenant read is fuzzed via the list_workspace_member_actions RPC attack (AC8)",
   action_sends:
     "WORM outbound-send audit, user-keyed (user_id=auth.uid()) with a REAL INSERT WITH CHECK and BEFORE UPDATE/DELETE WORM triggers → now fuzzed with a faithful cross-tenant INSERT-forge (→42501) + SELECT-USING isolation in rls-excluded-deepened",
+  credential_broker_b1_workspaces:
+    "internal-test B-1 workspace & repo allowlist (mig 202, #11637 PR-3c, PA-43): carries workspace_id FK, RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (access only through service_role-only SECURITY DEFINER RPCs) → every direct read or write is denied by grant (42501), so a co-member positive control is schema-impossible; fuzzed in credential-broker-b1-b11.integration.test.ts",
+  credential_broker_b11_notices:
+    "internal-test B-11 prior-information notice record store (mig 202, #11637 PR-3c, PA-43): carries (user_id, workspace_id) FKs, RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated (service_role holds SELECT ONLY for Art. 15 DSAR export; writes are RPC-only) → every anon/authenticated read or write is denied by grant (42501), so a co-member positive control is schema-impossible; fuzzed in credential-broker-b1-b11.integration.test.ts",
+  api_key_versions:
+    "hosted-OpenCode sole BYOK credential version store (mig 207, #14404 Stage-2 PR C, T44): RLS ENABLED with ZERO policies and ALL table privileges revoked from PUBLIC/anon/authenticated/service_role (service_role holds column-level SELECT ONLY on 20 non-ciphertext metadata columns for Art. 15 DSAR export; all writes/reads are service_role RPC-only) → every anon/authenticated read or write is denied by grant (42501)",
+  api_key_leases:
+    "hosted-OpenCode ephemeral broker leases (mig 207, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  api_key_lifecycle_events:
+    "hosted-OpenCode WORM credential lifecycle audit log (mig 207, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  opencode_residency_policies:
+    "hosted-OpenCode authoritative residency policy (mig 208, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  opencode_residency_events:
+    "hosted-OpenCode WORM residency audit log (mig 208, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  customer_authorization_grants:
+    "hosted-OpenCode W42 customer authorization grants (mig 209, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  customer_authorization_events:
+    "hosted-OpenCode W42 WORM hash-chained authorization events (mig 209, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  customer_authorization_receipts:
+    "hosted-OpenCode W42 WORM authorization receipts (mig 209, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  opencode_budget_policies:
+    "hosted-OpenCode authoritative micro-USD budget policy (mig 211, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  opencode_cap_reservations:
+    "hosted-OpenCode request-cap reservation ledger (mig 211, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  opencode_cap_events:
+    "hosted-OpenCode WORM cap transition log (mig 211, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  opencode_usage_events:
+    "hosted-OpenCode sole WORM financial usage store (mig 211, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  opencode_offboarding_states:
+    "hosted-OpenCode W38 offboarding state machine & legal-hold store (mig 212, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  opencode_offboarding_events:
+    "hosted-OpenCode W38 WORM offboarding audit log (mig 212, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
 };
 
 /**
@@ -150,6 +192,8 @@ export const USER_ISOLATION_TARGETS: Target[] = [
 export const USER_EXCLUDED: Record<string, string> = {
   tc_acceptances:
     "RLS ENABLED with ZERO policies (service-role-only via accept_terms/anonymise RPCs, mig 044) → owner userA reads 0 rows too, so an owner positive control is schema-impossible AND userIsolationTables (reads pg_policies) never enumerates it — documented, not a gate target",
+  legal_acceptance:
+    "founder legal acceptance record (mig 184, #12011, ADR-319): user-keyed (founder_id = auth.uid(), no workspace_id), founder-gated SELECT plus a RESTRICTIVE jti-deny policy, no INSERT/UPDATE/DELETE policy and no write grant for any api role (the only write is record_legal_acceptance under a write-once trigger) -> base-table co-member target deferred; isolation (owner sees, another founder denied, runtime audience denied) is fuzzed in legal-acceptance.tenant-isolation.test.ts and writes through the RPC attacks in rpc-cases",
   beta_contacts:
     "beta-CRM contact (mig 126), SELECT user_id=auth.uid(); writes go through the crm_* SECURITY DEFINER RPCs already fuzzed at AC8 (crm_contact_set_stage/crm_note_append/crm_get_contact_detail) — base-table co-member SELECT target deferred",
   beta_contact_stage_transitions:
@@ -243,10 +287,15 @@ export const ISOLATION_TARGETS: Target[] = [
   },
   {
     table: "messages",
-    updateCol: "workspace_id",
+    // Migration 181 narrows authenticated UPDATE to (status, draft_preview) behind messages_owner_draft_update, which
+    // only reaches an author's DRAFT rows. The attack therefore self-assigns draft_preview of a draft card A authored:
+    // A can update it (positive control) and a denial for B/C comes from the policy, not from a column privilege.
+    updateCol: "draft_preview",
     seed: async (b, c) => {
-      const [{ id }] = await b`insert into messages (workspace_id, template_id, conversation_id, role, content)
-        values (${c.wsA}, 'work', ${c.convA}, 'user', 'rls-fuzz-seed') returning id`;
+      const [{ id }] = await b`insert into messages
+        (workspace_id, template_id, user_id, status, source, owning_domain, draft_preview, tier)
+        values (${c.wsA}, 'work', ${c.userA}, 'draft', 'rls-fuzz', 'engineering', 'rls-fuzz-seed', 'external_low_stakes')
+        returning id`;
       return idLocate(id);
     },
     forge: (h, c) =>

@@ -27,7 +27,17 @@
           {
             "type": "command",
             "command": "bash \"${SOLEUR_PLUGIN_ROOT}/hooks/destructive-command-guard.sh\"",
-            "timeout": 10
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "^(run_command|Bash)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${SOLEUR_PLUGIN_ROOT}/hooks/review-seat-guard.sh\"",
+            "timeout": 30
           }
         ]
       }

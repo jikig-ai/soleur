@@ -17,15 +17,22 @@
  * Instead of hashing, this module strips PII keys (`userId`, `user_id`, `email`)
  * from `extra` before forwarding to Sentry. The branded `ClientExtra` type
  * catches misuse at compile time; the runtime `stripPiiKeys` is the fail-closed
- * backstop. `sentry.client.config.ts` `beforeSend` adds a third layer that
+ * backstop. `instrumentation-client.ts` `beforeSend` adds a third layer that
  * covers direct `Sentry.captureException` calls that bypass this helper.
+ *
+ * What to report (condition C10 of #14616): something that failed. Do not report
+ * an expected outcome, and do not add a report whose purpose is to count how
+ * often something happens. The published privacy texts describe error reports
+ * only, and each of these comes from a visitor's browser. An ended session is such an outcome: both
+ * helpers drop a `SignedOutError`, so no `onError` handler has to know about it.
  */
 
 import * as Sentry from "@sentry/nextjs";
+import { SignedOutError } from "@/lib/auth/revocation-bounce";
 
 // Anchored regex — matches `userId`, `user_id`, `email` case-insensitively.
 // Does NOT match `customerId`, `tenantId`, `userIdentifier`, `userEmail` etc.
-// Exported so `sentry.client.config.ts`'s `beforeSend` backstop shares one
+// Exported so `instrumentation-client.ts`'s `beforeSend` backstop shares one
 // source of truth — drift between the two layers would silently weaken the
 // fail-closed defense.
 export const PII_KEY_RE = /^user_?id$|^email$/i;
@@ -88,10 +95,34 @@ export interface SilentFallbackOptions {
   message?: string;
 }
 
+/**
+ * Differs from the server helper, which leaves `op` out: the browser SDK drops a message that equals the
+ * one before it and does not compare tags, so two failures of one feature would arrive as one.
+ */
+function defaultMessage(feature: string, op?: string): string {
+  return op ? `${feature}: ${op} silent fallback` : `${feature} silent fallback`;
+}
+
+const MAX_FIELD = 64;
+
+/**
+ * What is thrown and is not an `Error` can hold free text: a database error quotes the row. So a text goes as
+ * its type, and an object as its `code`, `name` and `status`, each only when it is a number or a short text.
+ */
+function withoutTexts(err: unknown): unknown {
+  if (typeof err === "string") return "string";
+  if (typeof err !== "object" || err === null) return err;
+  const fields = ["code", "name", "status"].map((key) => [key, (err as Record<string, unknown>)[key]] as const);
+  return Object.fromEntries(
+    fields.filter(([, value]) => typeof value === "number" || (typeof value === "string" && value.length <= MAX_FIELD)),
+  );
+}
+
 export function reportSilentFallback(
   err: unknown,
   options: SilentFallbackOptions,
 ): void {
+  if (err instanceof SignedOutError) return;
   const { feature, op, extra, message } = options;
   const tags: Record<string, string> = { feature };
   if (op) tags.op = op;
@@ -100,10 +131,10 @@ export function reportSilentFallback(
   if (err instanceof Error) {
     Sentry.captureException(err, { tags, extra: cleanExtra });
   } else {
-    Sentry.captureMessage(message ?? `${feature} silent fallback`, {
+    Sentry.captureMessage(message ?? defaultMessage(feature, op), {
       level: "error",
       tags,
-      extra: { err, ...(cleanExtra ?? {}) },
+      extra: { err: withoutTexts(err), ...(cleanExtra ?? {}) },
     });
   }
 }
@@ -112,6 +143,7 @@ export function warnSilentFallback(
   err: unknown,
   options: SilentFallbackOptions,
 ): void {
+  if (err instanceof SignedOutError) return;
   const { feature, op, extra, message } = options;
   const tags: Record<string, string> = { feature };
   if (op) tags.op = op;
@@ -120,10 +152,10 @@ export function warnSilentFallback(
   if (err instanceof Error) {
     Sentry.captureException(err, { level: "warning", tags, extra: cleanExtra });
   } else {
-    Sentry.captureMessage(message ?? `${feature} silent fallback`, {
+    Sentry.captureMessage(message ?? defaultMessage(feature, op), {
       level: "warning",
       tags,
-      extra: { err, ...(cleanExtra ?? {}) },
+      extra: { err: withoutTexts(err), ...(cleanExtra ?? {}) },
     });
   }
 }

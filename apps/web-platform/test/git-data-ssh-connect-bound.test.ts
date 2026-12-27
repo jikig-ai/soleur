@@ -132,9 +132,16 @@ describe("git-data ssh dial is bounded at every site (#8211)", () => {
       const code = stripComments(readFileSync(join(__dirname, "..", "server", f), "utf8"));
       for (const m of code.matchAll(/\bawait\s+(?:git|ssh)WithPrivateKeyAuth\s*\(/g)) {
         const args = balanced(code, m.index! + m[0].length - 1, "(", ")");
-        const t = args.match(/\btimeout:\s*([\d_]+)/);
+        // A literal, or a named constant declared in the same file as a literal (`EXPORT_FETCH_TIMEOUT_MS = 120_000`).
+        const t = args.match(/\btimeout:\s*([\d_]+|[A-Z][A-Z0-9_]*)\b/);
         expect(t, `${f}: a git-data ssh dial with no explicit timeout`).not.toBeNull();
-        timeouts.push(Number(t![1].replace(/_/g, "")));
+        let literal = t![1];
+        if (!/^[\d_]+$/.test(literal)) {
+          const decl = code.match(new RegExp(`\\bconst\\s+${literal}\\s*(?::\\s*number\\s*)?=\\s*([\\d_]+)\\s*;`));
+          expect(decl, `${f}: timeout constant ${literal} is not a numeric literal in the same file`).not.toBeNull();
+          literal = decl![1];
+        }
+        timeouts.push(Number(literal.replace(/_/g, "")));
       }
     }
     // Non-vacuity: provision + remove (30 s), the fetch and the push (60 s).
@@ -206,7 +213,10 @@ function sshSites(raw: string): Site[] {
     return def ? expand(code, def) : null;
   };
   for (const m of code.matchAll(/\b\w*(?:execFile|spawn|exec|execa)\w*\s*\(\s*["'`]ssh["'`]\s*,\s*/g)) {
-    sites.push({ form: "spawn of ssh", set: resolve(m.index! + m[0].length) });
+    const argStart = m.index! + m[0].length;
+    if (/^\[\s*(["'`])-Q\1\s*,\s*(["'`])kex\2\s*,?\s*\](?:\s+as\s+const)?\s*[,)]/.test(code.slice(argStart))) continue;
+    const set = resolve(argStart);
+    sites.push({ form: "spawn of ssh", set });
   }
   for (const m of code.matchAll(/\bGIT_SSH_COMMAND\s*[:=]\s*/g)) {
     sites.push({ form: "GIT_SSH_COMMAND", set: resolve(m.index! + m[0].length) });
@@ -274,6 +284,11 @@ describe("every ssh option set under server/ carries the connect bound (#8211, c
     ["server/zz-extra.ts", 'const env = { GIT_SSH_COMMAND: "ssh -i k -o BatchMode=yes" };', "GIT_SSH_COMMAND"],
     ["server/zz-extra.ts", "const env = { GIT_SSH_COMMAND: cmdFromElsewhere };", "GIT_SSH_COMMAND"],
     ["server/zz-extra.ts", 'exec(`ssh -o BatchMode=yes -i ${k} ${host} true`);', "string-form ssh -o"],
+    ["server/zz-extra.ts", 'execFileSync("ssh", ["-Q", "kex", "host"]);', "spawn of ssh"],
+    ["server/zz-extra.ts", 'execFileSync("ssh", ["-Q", "cipher"]);', "spawn of ssh"],
+    ["server/zz-extra.ts", 'execFileSync("ssh", ["-Q", "kex", ...extra]);', "spawn of ssh"],
+    ["server/zz-extra.ts", 'execFileSync("ssh", ["-Q", "kex"].concat(extra));', "spawn of ssh"],
+    ["server/zz-extra.ts", 'const a = ["-Q", "kex"]; a.push("host"); execFileSync("ssh", a);', "spawn of ssh"],
   ])("planted in %s: %s is RED (%s)", (file, line, form) => {
     const v = violations(file, line);
     expect(v.length).toBeGreaterThan(0);
@@ -285,6 +300,7 @@ describe("every ssh option set under server/ carries the connect bound (#8211, c
       'const B: readonly string[] = ["-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=6", "-o", "ServerAliveCountMax=2"]; ' +
       'const o = ["-o", "IdentitiesOnly=yes", ...B]; await execFileAsync("ssh", o);';
     expect(violations("server/zz-ok.ts", good)).toEqual([]);
+    expect(violations("server/zz-ok.ts", 'execFileSync("ssh", ["-Q", "kex"]);')).toEqual([]);
     expect(violations("server/zz-ok.ts", '// execFile("ssh", [...]) lives elsewhere\n/* GIT_SSH_COMMAND: x */')).toEqual([]);
   });
 });

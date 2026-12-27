@@ -322,6 +322,33 @@ describe("POST /api/kb/sync — sync failure", () => {
     );
   });
 
+  it("propagates error_class:installation_not_bound with HTTP 200 when syncResult classifies an unbound installation", async () => {
+    mockSyncWorkspace.mockResolvedValue({
+      ok: false,
+      error: new Error("not bound"),
+      errorClass: "installation_not_bound",
+    });
+
+    const res = await POST(makeRequest());
+
+    expect(res.status).toBe(200);
+    expect(mockAppendKbSyncRow).toHaveBeenCalledWith(
+      "user-1",
+      expect.objectContaining({
+        trigger: "manual",
+        ok: false,
+        error_class: "installation_not_bound",
+      }),
+    );
+    const body = await res.json();
+    expect(body).toEqual(
+      expect.objectContaining({
+        ok: false,
+        error_class: "installation_not_bound",
+      }),
+    );
+  });
+
   it("records a recovered:true ok-row when syncWorkspace self-healed (AC-B4)", async () => {
     mockSyncWorkspace.mockResolvedValue({ ok: true, recovered: true });
 

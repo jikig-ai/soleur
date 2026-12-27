@@ -12,12 +12,17 @@
 #               r5_heavy for the kbsearch retriever (split from the
 #               combined r5 object) so ladder triage can read R@5 per
 #               bucket without re-aggregating.
+#   schema: 3 — Stage 3 gate (#4206 / #12525): adds sampled_query_count,
+#               sample_seed, hybrid retriever metrics (r5/r10/mrr *_hybrid),
+#               gap_hybrid_vs_grep, hybrid_config, and stage3_gate with
+#               Wilson 95% CI lower bound while preserving all schema: 2 keys.
 #
 # Closes #4043 once committed alongside output learning + sibling JSON.
 #
 # Usage:
 #   bash scripts/learning-retrieval-bench.sh                # informational; prints cost estimate + exits 0
 #   bash scripts/learning-retrieval-bench.sh --confirm      # full run (~50 min, ~$2.68)
+#   bash scripts/learning-retrieval-bench.sh --confirm --hybrid --sample 1500 --metrics-only
 #   bash scripts/learning-retrieval-bench.sh --self-test    # inline synthesized-fixture tests
 #
 # Test-only:
@@ -25,7 +30,7 @@
 #
 # Self-test env-var hooks (per cq-test-fixtures-synthesized-only):
 #   LEARNINGS_ROOT, INDEX_PATH, OUTPUT_DIR  redirect script reads/writes
-#   CURL_BIN                                inject mock curl for API tests
+#   CURL_BIN, HYBRID_CLI, NODE_BIN          inject mocks for API / hybrid tests
 
 set -euo pipefail
 
@@ -82,12 +87,24 @@ if [[ "$INDEX_PATH" == "$REPO_ROOT/knowledge-base/INDEX.md" ]]; then
 fi
 OUTPUT_DIR="${OUTPUT_DIR:-$REPO_ROOT/knowledge-base/project}"
 CURL_BIN="${CURL_BIN:-curl}"
+SCRIPT_DIR_BENCH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HYBRID_CLI="${HYBRID_CLI:-$SCRIPT_DIR_BENCH/../plugins/soleur/lib/kb-semantic-cli.mjs}"
+NODE_BIN="${NODE_BIN:-node}"
 
 CONFIRM=0
 SELF_TEST=0
 CORPUS_COUNT_OVERRIDE=""
 CACHE_PARAPHRASES=""
 NO_PARAPHRASE="${NO_PARAPHRASE:-0}"
+HYBRID=0
+SAMPLE_SIZE=""
+SAMPLE_SEED="stage1-2026-12-01"
+METRICS_ONLY=0
+HYBRID_MODEL=""
+HYBRID_MODEL_DIR=""
+HYBRID_RRF_K=""
+HYBRID_W_LEX=""
+HYBRID_W_VEC=""
 MODEL_ID="claude-haiku-5-5"
 ANTHROPIC_VERSION="2023-06-01"
 ANTHROPIC_ENDPOINT="https://api.anthropic.com/v1/messages"
@@ -126,13 +143,24 @@ Flags:
   --no-paraphrase                 Skip Stage 2 query-paraphrase union (#4176). Equivalent to
                                   exporting NO_PARAPHRASE=1. Forces every kbsearch_rank invocation
                                   to use only the baseline two-tier grep.
+  --hybrid                        Enable Stage 3 local hybrid retriever arm (#4206 / #12525).
+                                  Forces NO_PARAPHRASE=1 and evaluates stage3_gate (exit 1 on fail).
+  --sample <K>                    Deterministic sha256(seed+"\n"+path) query subsample (unions
+                                  present FIXTURE_SEEDS) while searching the FULL corpus.
+  --sample-seed <str>             Seed for --sample (default: stage1-2026-12-01).
+  --metrics-only                  Emit sibling schema: 3 JSON without writing a diagnostic learning.
+  --model <id>                    Hybrid embedding model id (forwarded to kb-semantic-cli.mjs).
+  --model-dir <dir>               Local model weights dir (forwarded to kb-semantic-cli.mjs).
+  --rrf-k <num>                   RRF k constant (forwarded to kb-semantic-cli.mjs).
+  --w-lex <num>                   Lexical RRF weight (forwarded to kb-semantic-cli.mjs).
+  --w-vec <num>                   Vector RRF weight (forwarded to kb-semantic-cli.mjs).
   --help, -h                      This text.
 
 Closes #4043 once committed alongside output learning + sibling JSON.
 
 Env-var hooks (self-test fixture overrides only — cq-test-fixtures-synthesized-only):
   LEARNINGS_ROOT, INDEX_PATH, OUTPUT_DIR     redirect script reads/writes
-  CURL_BIN                                   inject mock curl for API tests
+  CURL_BIN, HYBRID_CLI, NODE_BIN             inject mocks for API / hybrid tests
 HELP
 }
 
@@ -140,9 +168,18 @@ while (( $# > 0 )); do
   case "$1" in
     --confirm)                    CONFIRM=1 ;;
     --self-test)                  SELF_TEST=1 ;;
-    --corpus-count-override)      CORPUS_COUNT_OVERRIDE="$2"; shift ;;
-    --cache-paraphrases)          CACHE_PARAPHRASES="$2"; shift ;;
+    --corpus-count-override)      CORPUS_COUNT_OVERRIDE="${2:?--corpus-count-override requires a value}"; shift ;;
+    --cache-paraphrases)          CACHE_PARAPHRASES="${2:?--cache-paraphrases requires a path}"; shift ;;
     --no-paraphrase)              NO_PARAPHRASE=1 ;;
+    --hybrid)                     HYBRID=1 ;;
+    --sample)                     SAMPLE_SIZE="${2:?--sample requires a positive integer}"; shift ;;
+    --sample-seed)                SAMPLE_SEED="${2:?--sample-seed requires a value}"; shift ;;
+    --metrics-only)               METRICS_ONLY=1 ;;
+    --model)                      HYBRID_MODEL="${2:?--model requires a value}"; shift ;;
+    --model-dir)                  HYBRID_MODEL_DIR="${2:?--model-dir requires a value}"; shift ;;
+    --rrf-k)                      HYBRID_RRF_K="${2:?--rrf-k requires a value}"; shift ;;
+    --w-lex)                      HYBRID_W_LEX="${2:?--w-lex requires a value}"; shift ;;
+    --w-vec)                      HYBRID_W_VEC="${2:?--w-vec requires a value}"; shift ;;
     --help|-h)                    print_help; exit 0 ;;
     *)
       echo "error: unknown arg: $1" >&2
@@ -152,6 +189,11 @@ while (( $# > 0 )); do
   esac
   shift
 done
+
+if [[ -n "$SAMPLE_SIZE" ]] && ! [[ "$SAMPLE_SIZE" =~ ^[1-9][0-9]*$ ]]; then
+  echo "error: --sample must be a positive integer (got: $SAMPLE_SIZE)" >&2
+  exit 1
+fi
 
 # ─── Phase 0: preconditions ─────────────────────────────────────────────────
 require_deps() {
@@ -164,6 +206,24 @@ require_deps() {
   if (( ${#missing[@]} > 0 )); then
     echo "error: missing required commands: ${missing[*]}" >&2
     exit 1
+  fi
+  if (( HYBRID == 1 )); then
+    if ! command -v "$NODE_BIN" >/dev/null 2>&1; then
+      echo "error: --hybrid requires $NODE_BIN on PATH" >&2
+      exit 1
+    fi
+    if [[ ! -f "$HYBRID_CLI" ]]; then
+      echo "error: --hybrid CLI not found at $HYBRID_CLI" >&2
+      exit 1
+    fi
+    if ! "$NODE_BIN" --no-warnings=ExperimentalWarning --input-type=module -e '
+      import { DatabaseSync } from "node:sqlite";
+      const db = new DatabaseSync(":memory:");
+      db.exec("CREATE VIRTUAL TABLE t USING fts5(body);");
+    ' >/dev/null 2>&1; then
+      echo "error: --hybrid requires Node 22.13+ with built-in node:sqlite FTS5" >&2
+      exit 1
+    fi
   fi
 }
 
@@ -271,14 +331,13 @@ has_frontmatter() {
 extract_problem_section() {
   local f="$1"
   # awk extracts everything between `## Problem` and the next `## ` heading
-  # (exclusive on both bounds). Unlike `sed '/^## Problem$/,/^## /p | sed
-  # 1d;$d`, this does NOT drop the section's last line when `## Problem` is
-  # the file's terminal heading (no following `## ` to bound the range).
+  # (exclusive on both bounds). Truncated in-awk (no `| head -c`) to avoid SIGPIPE under pipefail.
   awk '
     /^## Problem$/ { in_section = 1; next }
     in_section && /^## / { exit }
-    in_section && NF { print }
-  ' "$f" | head -c 2000
+    in_section && NF { out = out (length(out) ? "\n" : "") $0 }
+    END { if (length(out)) printf "%s", substr(out, 1, 2000) }
+  ' "$f"
 }
 
 has_problem_section() {
@@ -293,30 +352,32 @@ extract_title_paragraph() {
   awk '
     /^# / { found=1; next }
     found && /^$/ { if (started) exit; next }
-    found && !/^$/ { started=1; print; next }
-  ' "$f" | head -c 2000
+    found && !/^$/ { started=1; out = out (length(out) ? "\n" : "") $0; next }
+    END { if (length(out)) printf "%s", substr(out, 1, 2000) }
+  ' "$f"
 }
 
 extract_first_500() {
   local f="$1"
-  # Skip frontmatter if present (lines between the two `---`s).
+  # Skip frontmatter if present (lines between the two `---`s); truncated in-awk (no `| head -c`).
   awk '
     BEGIN { c=0 }
     /^---$/ { c++; next }
     c<2 && /^---$/ { next }
-    c>=2 || c==0 { print }
-  ' "$f" | tr -d '\r' | head -c 500
+    c>=2 || c==0 { gsub(/\r/, ""); out = out (length(out) ? "\n" : "") $0 }
+    END { if (length(out)) printf "%s", substr(out, 1, 500) }
+  ' "$f"
 }
 
 # Returns: ground_truth string (truncated 2000 chars).
 extract_ground_truth() {
   local f="$1" gt=""
   gt="$(extract_frontmatter_description "$f" 2>/dev/null || true)"
-  if [[ -n "$gt" ]]; then echo "$gt" | head -c 2000; return; fi
+  if [[ -n "$gt" ]]; then printf '%s' "${gt:0:2000}"; return; fi
   gt="$(extract_problem_section "$f" 2>/dev/null || true)"
-  if [[ -n "$gt" ]]; then echo "$gt" | head -c 2000; return; fi
+  if [[ -n "$gt" ]]; then printf '%s' "${gt:0:2000}"; return; fi
   gt="$(extract_title_paragraph "$f" 2>/dev/null || true)"
-  if [[ -n "$gt" ]]; then echo "$gt" | head -c 2000; return; fi
+  if [[ -n "$gt" ]]; then printf '%s' "${gt:0:2000}"; return; fi
   extract_first_500 "$f"
 }
 
@@ -383,10 +444,22 @@ extract_synced_to() {
 }
 
 # Walk corpus → /tmp/corpus.ndjson with {path, ground_truth, has_frontmatter, has_problem_section, synced_to}.
+# Optional 2nd arg: file of relative paths to index (used by --sample so Phase 1 stays fast
+# while Phase 3 still searches the FULL corpus).
 build_corpus_index() {
-  local out="$1" file rel gt fm ps st gt_b64
+  local out="$1" selected_list="${2:-}" file rel gt fm ps st gt_b64
   : > "$out"
+  local input_list
+  input_list=$(mktemp)
+  if [[ -n "$selected_list" && -s "$selected_list" ]]; then
+    while IFS= read -r rel; do
+      [[ -n "$rel" ]] && printf '%s/%s\n' "$REPO_ROOT" "$rel"
+    done < "$selected_list" > "$input_list"
+  else
+    find "$LEARNINGS_ROOT" -type f -name "*.md" -not -path "*/archive/*" -not -name "INDEX.md" | LC_ALL=C sort > "$input_list"
+  fi
   while IFS= read -r file; do
+    [[ -f "$file" ]] || continue
     rel="${file#"$REPO_ROOT/"}"
     gt="$(extract_ground_truth "$file")"
     fm="$(has_frontmatter "$file")"
@@ -404,16 +477,16 @@ build_corpus_index() {
       --argjson synced_to "$st" \
       '{path: $path, ground_truth: $ground_truth, has_frontmatter: $has_frontmatter, has_problem_section: $has_problem_section, synced_to: $synced_to}' \
       >> "$out"
-  done < <(find "$LEARNINGS_ROOT" -type f -name "*.md" -not -path "*/archive/*" | sort)
+  done < "$input_list"
+  rm -f "$input_list"
 }
 
 # ─── Phase 2: paraphrase generation (light + heavy) ─────────────────────────
 PROMPT_LIGHT='You are a paraphrase generator. Given a learning-summary passage from a software engineering knowledge base, produce a SHORT (1-2 sentence) paraphrase that preserves the technical terms verbatim but substitutes synonyms for surrounding verbs and connectors. Output ONLY the paraphrase as a single line of plain text — no preamble, no quotes, no markdown.'
 PROMPT_HEAVY='You are a paraphrase generator. Given a learning-summary passage from a software engineering knowledge base, produce a SHORT (1-2 sentence) reformulation in a DIFFERENT framing: change sentence shape, swap nouns for verbs where natural, and avoid reusing the same technical terms unless the term IS the canonical name (e.g., "Postgres", "RLS", a file path). Output ONLY the reformulation as a single line of plain text — no preamble, no quotes, no markdown.'
-# stage-2-paraphrase-union-v1 (#4176): query-side paraphrase pre-pass.
-# Mirrored verbatim in plugins/soleur/skills/kb-search/SKILL.md; the
-# plugins/soleur/test/kb-search-lockstep.test.sh CI assertion fails when
-# the token appears in only one of the two files (TR2 lockstep contract).
+# stage-2-paraphrase-union-v1 (#4176): historical query-side paraphrase pre-pass
+# benchmark retained for reproducibility after Stage 2 hybrid semantic retirement
+# (ADR-337, #13310). Retired from plugins/soleur/skills/kb-search/SKILL.md.
 PROMPT_QUERY_PARAPHRASE='You are a query paraphrase generator. Given a search query against a software engineering knowledge base, produce a SHORT (1 sentence or less) reformulation in a DIFFERENT vocabulary: swap verbs for nouns where natural, substitute domain-canonical synonyms (e.g., "saturating workers" → "connection pool exhaustion"), and keep the query terse. Output ONLY the reformulation as a single line of plain text — no preamble, no quotes, no markdown.'
 
 # Returns: paraphrase text (newlines stripped). On API failure twice in a row,
@@ -549,8 +622,8 @@ rank_paths_by_token_overlap_corpus() {
         ;;
     esac >> "$tmp"
   done <<< "$tokens"
-  # Each match counts once. uniq -c gives "score path". Sort by score desc.
-  sort "$tmp" | uniq -c | sort -rn -k1,1 -k2,2 | awk '{ $1=""; sub(/^ +/, ""); print }' | head -20
+  # Each match counts once. uniq -c gives "score path". Sort by score desc (awk NR<=20 avoids SIGPIPE).
+  sort "$tmp" | uniq -c | sort -rn -k1,1 -k2,2 | awk 'NR <= 20 { $1=""; sub(/^ +/, ""); print }'
   rm -f "$tmp"
 }
 
@@ -570,7 +643,7 @@ rank_indexmd_by_token_overlap() {
       | sed -nE 's/.*\]\(([^)]+)\).*/\1/p' \
       | sed 's|^|knowledge-base/|' >> "$tmp"
   done <<< "$tokens"
-  sort "$tmp" | uniq -c | sort -rn -k1,1 -k2,2 | awk '{ $1=""; sub(/^ +/, ""); print }' | head -20
+  sort "$tmp" | uniq -c | sort -rn -k1,1 -k2,2 | awk 'NR <= 20 { $1=""; sub(/^ +/, ""); print }'
   rm -f "$tmp"
 }
 
@@ -605,9 +678,9 @@ rank_paths_min_rank() {
 # OpenAI, GitHub, AWS, Stripe, Slack), JWT triple-blob, postgres dsn= prefix.
 # Bare topic-keyword queries like "JWT token refresh" or "keypress event" do
 # NOT match — the prefix anchors and assignment shape avoid blocking
-# legitimate developer vocabulary. Mirrors plugins/soleur/skills/kb-search/SKILL.md
-# §Phase 2.5 guard; the kb-search-lockstep.test.sh asserts byte-equality of
-# the regex literal across both files.
+# legitimate developer vocabulary. Historical bench guard retained for
+# Stage 2 paraphrase benchmark reproducibility after ADR-337 retirement
+# from plugins/soleur/skills/kb-search/SKILL.md (#13310).
 SENSITIVE_QUERY_REGEX='((=|:)[[:space:]]*[a-zA-Z0-9+/]{16,}|sk-(ant-)?[a-zA-Z0-9_-]{20,}|sk_live_[a-zA-Z0-9]{20,}|pk_live_[a-zA-Z0-9]{20,}|rk_live_[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9._~+/=-]{36}|gho_[a-zA-Z0-9._~+/=-]{36}|ghs_[a-zA-Z0-9._~+/=-]{36}|ghu_[a-zA-Z0-9._~+/=-]{36}|ghr_[a-zA-Z0-9._~+/=-]{36}|github_pat_[a-zA-Z0-9._~+/=-]{40,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xox[abprs]-[a-zA-Z0-9-]{10,}|eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_.+/=-]{15,}|dsn=)'
 
 # query_is_sensitive: returns 0 (match) when the query carries a credential-
@@ -641,8 +714,8 @@ kbsearch_rank() {
   # future path like `sessions/learnings-retrospective/` cannot leak through.
   tier1=$(rank_indexmd_by_token_overlap "$tokens" \
     | awk '$0 ~ "(^|/)knowledge-base/project/learnings/"' \
-    | head -8)
-  tier2=$(rank_paths_by_token_overlap_corpus "$tokens" learnings-only | head -12)
+    | awk 'NR <= 8')
+  tier2=$(rank_paths_by_token_overlap_corpus "$tokens" learnings-only | awk 'NR <= 12')
   combined=$({ printf '%s\n' "$tier1"; printf '%s\n' "$tier2"; } \
     | awk 'NF && !seen[$0]++')
 
@@ -679,8 +752,8 @@ kbsearch_rank() {
         [[ -z "$vtokens" ]] && continue
         vtier1=$(rank_indexmd_by_token_overlap "$vtokens" \
           | awk '$0 ~ "(^|/)knowledge-base/project/learnings/"' \
-          | head -8)
-        vtier2=$(rank_paths_by_token_overlap_corpus "$vtokens" learnings-only | head -12)
+          | awk 'NR <= 8')
+        vtier2=$(rank_paths_by_token_overlap_corpus "$vtokens" learnings-only | awk 'NR <= 12')
         vcomb=$({ printf '%s\n' "$vtier1"; printf '%s\n' "$vtier2"; } \
           | awk 'NF && !seen[$0]++')
         printf '%s\n' "$vcomb" | awk 'NF' >> "$merged_paths"
@@ -690,7 +763,7 @@ kbsearch_rank() {
       # identity is lost at merge time — see comment above kbsearch_rank;
       # union-by-hit-count is the new ranking signal).
       combined=$(sort "$merged_paths" | uniq -c | sort -rn -k1,1 -k2,2 \
-        | awk '{ $1=""; sub(/^ +/, ""); print }' | head -20)
+        | awk 'NR <= 20 { $1=""; sub(/^ +/, ""); print }')
       rm -f "$merged_paths"
     fi
   fi
@@ -734,6 +807,220 @@ FIXTURE_SEEDS=(
   "knowledge-base/project/learnings/2026-03-05-awk-scoping-yaml-frontmatter-shell.md"
   "knowledge-base/project/learnings/2026-03-06-disambiguation-budget-compounds-with-domain-size.md"
 )
+
+# ─── Stage 3 Hybrid Bench Helpers (#4206 / #12525) ──────────────────────────
+list_corpus_paths() {
+  local out="$1"
+  assert_fixture_dir "$out"
+  { find "$LEARNINGS_ROOT" -type f -name "*.md" -not -path "*/archive/*" -not -name "INDEX.md" 2>/dev/null || true; } \
+    | awk -v pfx="${REPO_ROOT}/" '{ if (index($0, pfx) == 1) print substr($0, length(pfx) + 1); else print $0 }' \
+    | LC_ALL=C sort > "$out"
+}
+
+# Deterministic sha256(seed + "\n" + rel_path) query sampler:
+# always unions present FIXTURE_SEEDS up to exact min(K, N), searching the FULL corpus.
+select_sample_paths() {
+  local corpus_paths_file="$1" sample_size="$2" sample_seed="$3" out_file="$4"
+  assert_fixture_dir "$out_file"
+  local total
+  total=$(wc -l < "$corpus_paths_file" | tr -d ' ')
+  if [[ -z "$sample_size" ]] || (( sample_size >= total )); then
+    cp "$corpus_paths_file" "$out_file"
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$corpus_paths_file" "$sample_size" "$sample_seed" "$out_file" "${FIXTURE_SEEDS[@]}" <<'PYEOF'
+import hashlib, sys
+corpus_file, k, seed, out_file = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+seeds = set(sys.argv[5:])
+with open(corpus_file, "r", encoding="utf-8") as fh:
+    paths = [line.strip() for line in fh if line.strip()]
+present_seeds = [p for p in paths if p in seeds]
+rest = [p for p in paths if p not in seeds]
+rest.sort(key=lambda p: (hashlib.sha256(f"{seed}\n{p}".encode("utf-8")).hexdigest(), p))
+selected = present_seeds[:k]
+if len(selected) < k:
+    selected.extend(rest[: max(0, k - len(selected))])
+selected.sort()
+with open(out_file, "w", encoding="utf-8") as out:
+    for p in selected:
+        out.write(p + "\n")
+PYEOF
+  else
+    "$NODE_BIN" -e '
+      const fs = require("node:fs");
+      const crypto = require("node:crypto");
+      const [corpusFile, kStr, seed, outFile, ...seedList] = process.argv.slice(1);
+      const k = Number(kStr);
+      const seeds = new Set(seedList);
+      const paths = fs.readFileSync(corpusFile, "utf8").split(/\r?\n/).filter(Boolean);
+      const present = paths.filter((p) => seeds.has(p));
+      const rest = paths
+        .filter((p) => !seeds.has(p))
+        .map((p) => ({ p, h: crypto.createHash("sha256").update(seed + "\n" + p).digest("hex") }))
+        .sort((a, b) => (a.h < b.h ? -1 : a.h > b.h ? 1 : a.p < b.p ? -1 : a.p > b.p ? 1 : 0))
+        .map((x) => x.p);
+      const selected = present.slice(0, k);
+      if (selected.length < k) selected.push(...rest.slice(0, Math.max(0, k - selected.length)));
+      selected.sort();
+      fs.writeFileSync(outFile, selected.join("\n") + (selected.length ? "\n" : ""), "utf8");
+    ' "$corpus_paths_file" "$sample_size" "$sample_seed" "$out_file" "${FIXTURE_SEEDS[@]}"
+  fi
+}
+
+# Non-vacuous type-checked cache coverage: returns 0 ONLY when selected set is non-empty
+# AND every selected path has non-empty string .identity, .light, and .heavy fields.
+check_paraphrase_cache_coverage() {
+  local selected_paths_file="$1" cache_file="$2"
+  if [[ ! -s "$selected_paths_file" || ! -s "$cache_file" ]]; then
+    echo "999999"
+    return 0
+  fi
+  local sel_json
+  if [[ -n "${BENCH_WORK_TMP:-}" && -d "${BENCH_WORK_TMP:-}" ]]; then
+    sel_json="$BENCH_WORK_TMP/sel-cov-$$.json"
+  else
+    sel_json=$(mktemp)
+  fi
+  jq -R . < "$selected_paths_file" | jq -s . > "$sel_json"
+  local missing
+  missing=$(jq -s --slurpfile s "$sel_json" '
+    ($s[0] // []) as $sel
+    | if ($sel | length) == 0 then 999999
+      else
+        (map(select(
+          (.path | type == "string" and length > 0)
+          and (.identity | type == "string" and length > 0)
+          and (.light | type == "string" and length > 0)
+          and (.heavy | type == "string" and length > 0)
+        )) | map({(.path): true}) | add // {}) as $vset
+        | ($sel | map(select($vset[.] != true)) | length)
+      end
+  ' < "$cache_file" 2>/dev/null || echo "999999")
+  rm -f "$sel_json"
+  echo "$missing"
+}
+
+# Single-jq Stage 3 gate evaluation with exact Wilson 95% lower bound (z=1.959963984540054).
+compute_stage3_gate_json() {
+  local r5_id_kb="$1" r5_lt_kb="$2" r5_hv_gr="$3"
+  local r5_id_hyb="$4" r5_lt_hyb="$5" r5_hv_hyb="$6"
+  local n_queries="$7" degraded_count="$8"
+  jq -nc \
+    --argjson r5_id_kb "$r5_id_kb" \
+    --argjson r5_lt_kb "$r5_lt_kb" \
+    --argjson r5_hv_gr "$r5_hv_gr" \
+    --argjson r5_id_hyb "$r5_id_hyb" \
+    --argjson r5_lt_hyb "$r5_lt_hyb" \
+    --argjson r5_hv_hyb "$r5_hv_hyb" \
+    --argjson n "$n_queries" \
+    --argjson degraded "$degraded_count" '
+    (1.959963984540054) as $z
+    | ($z * $z) as $z2
+    | (if $n <= 0 then 0
+       else
+         (($r5_hv_hyb + ($z2 / (2 * $n)) - $z * (((($r5_hv_hyb * (1 - $r5_hv_hyb)) + ($z2 / (4 * $n))) / $n) | sqrt))
+          / (1 + ($z2 / $n)))
+       end) as $ci_low
+    | ($r5_id_hyb - $r5_id_kb) as $d_id
+    | ($r5_lt_hyb - $r5_lt_kb) as $d_lt
+    | ($r5_hv_hyb - $r5_hv_gr) as $gap_vg
+    | {
+        passed: (
+          ($n > 0)
+          and ($r5_hv_hyb >= 0.40)
+          and ($d_id > -0.02)
+          and ($d_lt > -0.02)
+          and ($gap_vg > 0)
+          and ($degraded == 0)
+        ),
+        r5_heavy_hybrid: $r5_hv_hyb,
+        r5_heavy_ci95_low: (if $ci_low < 0 then 0 else $ci_low end),
+        r5_identity_hybrid: $r5_id_hyb,
+        r5_light_hybrid: $r5_lt_hyb,
+        delta_identity: $d_id,
+        delta_light: $d_lt,
+        gap_hybrid_vs_grep: $gap_vg,
+        degraded_count: $degraded
+      }
+  '
+}
+
+# Run kb-semantic-cli.mjs batch-bench ONCE over selected NDJSON queries (stdout-only capture),
+# enforce exact row count, boolean .degraded, and (id,variant) integrity, then append to RANKS_NDJSON.
+run_hybrid_batch_ranks() {
+  local selected_paraphrases="$1" synced_map_file="$2" ranks_out="$3" expected_queries="$4"
+  assert_fixture_dir "$ranks_out"
+  local work_dir="${BENCH_WORK_TMP:-}"
+  local in_ndjson out_ndjson err_log
+  if [[ -n "$work_dir" && -d "$work_dir" ]]; then
+    in_ndjson="$work_dir/hybrid-in-$$.ndjson"
+    out_ndjson="$work_dir/hybrid-out-$$.ndjson"
+    err_log="$work_dir/hybrid-err-$$.log"
+  else
+    in_ndjson=$(mktemp)
+    out_ndjson=$(mktemp)
+    err_log=$(mktemp)
+  fi
+
+  # Build 3 * expected_queries NDJSON input rows in a single jq pass.
+  jq -c '
+    . as $row
+    | ["identity", "light", "heavy"][] as $v
+    | ($row[$v] // "") as $q
+    | { id: $row.path, variant: $v, query: (if $q == "(API_ERROR)" then "" else $q end) }
+  ' < "$selected_paraphrases" > "$in_ndjson"
+
+  local cli_args=("$HYBRID_CLI" "batch-bench" "--workspace" "$REPO_ROOT" "--scope" "learnings" "--limit" "20" "--strict-semantic")
+  [[ -n "$HYBRID_MODEL" ]] && cli_args+=("--model" "$HYBRID_MODEL")
+  [[ -n "$HYBRID_MODEL_DIR" ]] && cli_args+=("--model-dir" "$HYBRID_MODEL_DIR")
+  [[ -n "$HYBRID_RRF_K" ]] && cli_args+=("--rrf-k" "$HYBRID_RRF_K")
+  [[ -n "$HYBRID_W_LEX" ]] && cli_args+=("--w-lex" "$HYBRID_W_LEX")
+  [[ -n "$HYBRID_W_VEC" ]] && cli_args+=("--w-vec" "$HYBRID_W_VEC")
+
+  local cli_rc=0
+  "$NODE_BIN" --no-warnings=ExperimentalWarning "${cli_args[@]}" < "$in_ndjson" > "$out_ndjson" 2>"$err_log" || cli_rc=$?
+  if (( cli_rc != 0 )); then
+    echo "error: hybrid batch-bench failed (rc=$cli_rc):" >&2
+    cat "$err_log" >&2
+    rm -f "$in_ndjson" "$out_ndjson" "$err_log"
+    return 1
+  fi
+
+  local expected_rows=$(( 3 * expected_queries ))
+  local actual_rows
+  actual_rows=$(wc -l < "$out_ndjson" | tr -d ' ')
+  if (( actual_rows != expected_rows )); then
+    echo "error: hybrid batch-bench row count mismatch (got $actual_rows, expected $expected_rows)" >&2
+    rm -f "$in_ndjson" "$out_ndjson" "$err_log"
+    return 1
+  fi
+
+  # Verify exact (id, variant) parity and boolean .degraded on every emitted row.
+  if ! jq -se --slurpfile exp <(jq -s 'map("\(.id)\u0000\(.variant)") | sort' < "$in_ndjson") '
+    (all(.[]; (.degraded | type) == "boolean"))
+    and ((map("\(.id)\u0000\(.variant)") | sort) == $exp[0])
+  ' < "$out_ndjson" >/dev/null 2>&1; then
+    echo "error: hybrid batch-bench output rows failed (id,variant)/degraded schema check" >&2
+    rm -f "$in_ndjson" "$out_ndjson" "$err_log"
+    return 1
+  fi
+
+  HYBRID_DEGRADED_COUNT=$(jq -s 'map(select(.degraded == true)) | length' < "$out_ndjson")
+
+  # Score all batch-bench rows in one jq pass using identical min-rank synced_to semantics.
+  jq -c --slurpfile sm "$synced_map_file" '
+    ($sm[0] // {}) as $smap
+    | .id as $src
+    | ([ $src ] + ($smap[$src] // [])) as $cands
+    | (.paths // []) as $plist
+    | ([ range(0; $plist | length) as $idx | select(($cands | index($plist[$idx])) != null) | ($idx + 1) ] | min // null) as $rk
+    | { path: $src, intensity: .variant, retriever: "hybrid", rank: $rk }
+  ' < "$out_ndjson" >> "$ranks_out"
+
+  rm -f "$in_ndjson" "$out_ndjson" "$err_log"
+  return 0
+}
 
 # ─── Phase 4: metric aggregation ────────────────────────────────────────────
 # Compute hit@5/hit@10/RR from rank string ("" or 1..20). jq does the corpus-
@@ -1177,6 +1464,20 @@ self_test() {
   # records the call and fails, so a row that forgets to stub curl is reported below instead of
   # calling out. scripts/learning-retrieval-bench.test.sh pins all three.
   NO_PARAPHRASE=0
+  HYBRID=0
+  SAMPLE_SIZE=""
+  SAMPLE_SEED="stage1-2026-12-01"
+  METRICS_ONLY=0
+  HYBRID_MODEL=""
+  HYBRID_MODEL_DIR=""
+  HYBRID_RRF_K=""
+  HYBRID_W_LEX=""
+  HYBRID_W_VEC=""
+  HYBRID_CLI="$SCRIPT_DIR_BENCH/../plugins/soleur/lib/kb-semantic-cli.mjs"
+  NODE_BIN="node"
+  OUTPUT_DIR="$TMP_ROOT/out"
+  LEARNINGS_ROOT="$TMP_ROOT/learnings"
+  INDEX_PATH="$TMP_ROOT/INDEX.md"
   unset ANTHROPIC_API_KEY
   ST_LEAK_LOG="$TMP_ROOT/curl-leaked-calls"
   : > "$ST_LEAK_LOG"
@@ -1520,18 +1821,71 @@ self_test() {
   # ── Anthropic key shape guard + key-off-argv (argv-bearer sweep S2, D7) ──
   self_test_api_key_guard
 
+  # ── Stage 3 hybrid gate + cache coverage + deterministic sampler (Guard 4) ──
+  local st_g4_dir="$TMP_ROOT/g4"
+  assert_fixture_dir "$st_g4_dir"
+  mkdir -p "$st_g4_dir"
+  BENCH_WORK_TMP="$st_g4_dir"
+  # 1. Empty selected paths must NEVER return 0 coverage
+  : > "$st_g4_dir/empty-sel.txt"
+  printf '{"path":"a.md","identity":"id","light":"x","heavy":"y"}\n' > "$st_g4_dir/ok-cache.ndjson"
+  st_assert "G4: empty corpus never yields vacuous 0 cache coverage" "999999" \
+    "$(check_paraphrase_cache_coverage "$st_g4_dir/empty-sel.txt" "$st_g4_dir/ok-cache.ndjson")"
+  # 2. Null .light/.heavy or missing .identity field in cache is NOT counted as valid coverage
+  printf 'a.md\n' > "$st_g4_dir/one-sel.txt"
+  printf '{"path":"a.md","identity":"id","light":null,"heavy":"y"}\n' > "$st_g4_dir/null-cache.ndjson"
+  st_assert "G4: null .light field counts as 1 missing path" "1" \
+    "$(check_paraphrase_cache_coverage "$st_g4_dir/one-sel.txt" "$st_g4_dir/null-cache.ndjson")"
+  printf '{"path":"a.md","light":"x","heavy":"y"}\n' > "$st_g4_dir/noid-cache.ndjson"
+  st_assert "G4: missing .identity field counts as 1 missing path" "1" \
+    "$(check_paraphrase_cache_coverage "$st_g4_dir/one-sel.txt" "$st_g4_dir/noid-cache.ndjson")"
+  st_assert "G4: valid string .identity/.light/.heavy yields 0 missing" "0" \
+    "$(check_paraphrase_cache_coverage "$st_g4_dir/one-sel.txt" "$st_g4_dir/ok-cache.ndjson")"
+  # 3. Deterministic sampler includes present FIXTURE_SEEDS and caps to exact K
+  {
+    printf '%s\n' "${FIXTURE_SEEDS[0]}"
+    for _si in 01 02 03 04 05 06 07 08 09; do
+      printf 'knowledge-base/project/learnings/synth-%s.md\n' "$_si"
+    done
+  } | LC_ALL=C sort > "$st_g4_dir/corpus-paths.txt"
+  select_sample_paths "$st_g4_dir/corpus-paths.txt" 5 "seed-a" "$st_g4_dir/sample-a1.txt"
+  select_sample_paths "$st_g4_dir/corpus-paths.txt" 5 "seed-a" "$st_g4_dir/sample-a2.txt"
+  st_assert "G4: deterministic sampler produces exact K=5 rows" "5" "$(wc -l < "$st_g4_dir/sample-a1.txt" | tr -d ' ')"
+  st_assert "G4: deterministic sampler is reproducible" "0" "$(cmp -s "$st_g4_dir/sample-a1.txt" "$st_g4_dir/sample-a2.txt" && echo 0 || echo 1)"
+  st_assert "G4: deterministic sampler unions present FIXTURE_SEEDS" "1" "$(grep -cF "${FIXTURE_SEEDS[0]}" "$st_g4_dir/sample-a1.txt" || true)"
+  # 4. stage3_gate pass and every single failure conjunct
+  st_assert "G4: stage3_gate passes when all thresholds met" "true" \
+    "$(compute_stage3_gate_json 0.80 0.65 0.30 0.81 0.66 0.45 1500 0 | jq -r '.passed')"
+  st_assert "G4: stage3_gate fails when n == 0" "false" \
+    "$(compute_stage3_gate_json 0.80 0.65 0.30 0.81 0.66 0.45 0 0 | jq -r '.passed')"
+  st_assert "G4: stage3_gate fails when r5_heavy_hybrid < 0.40" "false" \
+    "$(compute_stage3_gate_json 0.80 0.65 0.30 0.81 0.66 0.35 1500 0 | jq -r '.passed')"
+  st_assert "G4: stage3_gate fails when degraded_count > 0" "false" \
+    "$(compute_stage3_gate_json 0.80 0.65 0.30 0.81 0.66 0.55 1500 1 | jq -r '.passed')"
+  st_assert "G4: stage3_gate fails when heavy>=0.40 but delta_identity <= -0.02" "false" \
+    "$(compute_stage3_gate_json 0.80 0.65 0.30 0.77 0.66 0.50 1500 0 | jq -r '.passed')"
+  st_assert "G4: stage3_gate fails when delta_light <= -0.02" "false" \
+    "$(compute_stage3_gate_json 0.80 0.65 0.30 0.81 0.62 0.50 1500 0 | jq -r '.passed')"
+  st_assert "G4: stage3_gate fails when gap_hybrid_vs_grep <= 0" "false" \
+    "$(compute_stage3_gate_json 0.80 0.65 0.55 0.81 0.66 0.50 1500 0 | jq -r '.passed')"
+
   # ── Hermeticity: no row reached the fail-closed default curl ──
   st_assert "hermeticity: no row invoked the fail-closed default CURL_BIN" "0" "$(wc -l < "$ST_LEAK_LOG" | tr -d ' ')"
 
   echo
   echo "== summary: PASS=$SELF_TEST_PASS  FAIL=$SELF_TEST_FAIL  TOTAL=$SELF_TEST_TOTAL =="
+  if (( SELF_TEST_PASS + SELF_TEST_FAIL != SELF_TEST_TOTAL )); then
+    printf 'FATAL: accounting conservation violated (PASS=%s + FAIL=%s != TOTAL=%s)\n' \
+      "$SELF_TEST_PASS" "$SELF_TEST_FAIL" "$SELF_TEST_TOTAL" >&2
+    exit 2
+  fi
   if (( SELF_TEST_FAIL > 0 )); then
     exit 1
   fi
   # anti-vacuity floor: a self-test whose case calls were deleted or short-circuited reports
   # PASS=0 FAIL=0 and exits 0 above. Declared on the line IMMEDIATELY above the `if`, and a
   # lower bound (never -eq) so adding a row is not a spurious failure.
-  ST_MIN_ASSERTIONS=178
+  ST_MIN_ASSERTIONS=192
   if (( SELF_TEST_TOTAL < ST_MIN_ASSERTIONS )); then
     printf 'FATAL: anti-vacuity floor breached (TOTAL=%s < %s) -- cases did not dispatch\n' \
       "$SELF_TEST_TOTAL" "$ST_MIN_ASSERTIONS" >&2
@@ -1549,6 +1903,27 @@ fi
 
 require_deps
 require_worktree
+# Under --hybrid, compare against pure Stage 1 lexical kbsearch (no Stage 2 Haiku calls).
+if (( HYBRID == 1 )); then
+  NO_PARAPHRASE=1
+fi
+
+# Single trap-owned scratch dir for main driver (preserving user --cache-paraphrases).
+BENCH_WORK_TMP=$(mktemp -d)
+assert_fixture_dir "$BENCH_WORK_TMP"
+trap 'rm -rf "$BENCH_WORK_TMP"' EXIT
+CORPUS_PATHS_FILE="$BENCH_WORK_TMP/corpus-paths.txt"
+SELECTED_PATHS_FILE="$BENCH_WORK_TMP/selected-paths.txt"
+CORPUS_NDJSON="$BENCH_WORK_TMP/corpus.ndjson"
+SYNCED_MAP_FILE="$BENCH_WORK_TMP/synced-map.json"
+SELECTED_PARAPHRASES="$BENCH_WORK_TMP/selected-paraphrases.ndjson"
+RANKS_NDJSON="$BENCH_WORK_TMP/ranks.ndjson"
+if [[ -n "$CACHE_PARAPHRASES" ]]; then
+  PARAPHRASES_NDJSON="$CACHE_PARAPHRASES"
+else
+  PARAPHRASES_NDJSON="$BENCH_WORK_TMP/paraphrases.ndjson"
+fi
+
 # Cost gate fires BEFORE API-key check so an informational run on a workstation
 # without the key still prints estimates.
 N="$(count_corpus)"
@@ -1558,8 +1933,34 @@ if [[ -z "$CORPUS_COUNT_OVERRIDE" ]]; then
     exit 1
   fi
 fi
-COST="$(estimate_cost_usd "$N")"
-phase0_cost_gate "$N" "$COST"
+
+list_corpus_paths "$CORPUS_PATHS_FILE"
+ACTUAL_CORPUS_COUNT=$(wc -l < "$CORPUS_PATHS_FILE" | tr -d ' ')
+select_sample_paths "$CORPUS_PATHS_FILE" "$SAMPLE_SIZE" "$SAMPLE_SEED" "$SELECTED_PATHS_FILE"
+SAMPLED_QUERY_COUNT=$(wc -l < "$SELECTED_PATHS_FILE" | tr -d ' ')
+
+# Verify non-vacuous type-checked paraphrase cache coverage BEFORE phase0_cost_gate & WILL_NEED_API_KEY.
+PARAPHRASE_CACHE_HIT=0
+CACHE_COVERAGE="999999"
+if [[ -n "$CACHE_PARAPHRASES" && -s "$PARAPHRASES_NDJSON" ]]; then
+  CACHE_COVERAGE="$(check_paraphrase_cache_coverage "$SELECTED_PATHS_FILE" "$PARAPHRASES_NDJSON")"
+  if [[ "$CACHE_COVERAGE" == "0" ]]; then
+    PARAPHRASE_CACHE_HIT=1
+  fi
+fi
+
+if (( PARAPHRASE_CACHE_HIT == 1 )); then
+  API_COST_N=0
+  COST="0.0000"
+else
+  if [[ -n "$SAMPLE_SIZE" ]] && (( SAMPLED_QUERY_COUNT > 0 )) && [[ -z "$CORPUS_COUNT_OVERRIDE" ]]; then
+    API_COST_N="$SAMPLED_QUERY_COUNT"
+  else
+    API_COST_N="$N"
+  fi
+  COST="$(estimate_cost_usd "$API_COST_N")"
+fi
+phase0_cost_gate "$API_COST_N" "$COST"
 
 if (( CONFIRM == 0 )); then
   echo
@@ -1568,52 +1969,29 @@ if (( CONFIRM == 0 )); then
   exit 0
 fi
 
-# API-key check is deferred until we know Phase 2 will actually run. A
-# cache-hit rerun (--cache-paraphrases <path> covering the full corpus)
-# does NOT need ANTHROPIC_API_KEY because Phase 2 short-circuits before
-# any curl. Without this deferral, a workstation that rotated its API
-# key out of env crashes mid-run on a cache-hit invocation that would
-# have completed without spending a cent. See pattern-recognition review
-# of PR #4045 (P1-1).
 WILL_NEED_API_KEY=1
-if [[ -n "$CACHE_PARAPHRASES" && -s "$CACHE_PARAPHRASES" ]]; then
+if (( PARAPHRASE_CACHE_HIT == 1 )); then
   WILL_NEED_API_KEY=0
 fi
 if (( WILL_NEED_API_KEY == 1 )); then
   require_api_key
 fi
-# Shape guard, in the MAIN shell and BEFORE the first anthropic_paraphrase call. Unconditional
-# on WILL_NEED_API_KEY: a cache-hit rerun skips Phase 2 but Phase 3's kbsearch_rank still calls
-# anthropic_paraphrase whenever a key is set, so a malformed key is just as live there.
+# Shape guard, in the MAIN shell and BEFORE the first anthropic_paraphrase call.
 refuse_malformed_api_key
 
 # ─── Phase 1: corpus indexing ──────────────────────────────────────────────
-CORPUS_NDJSON=$(mktemp)
-# Paraphrases land in the cache path if supplied (durable across reruns —
-# avoids re-spending Anthropic budget on Phase 3 iterations); otherwise a
-# tempfile that EXIT-trap-rms.
-if [[ -n "$CACHE_PARAPHRASES" ]]; then
-  PARAPHRASES_NDJSON="$CACHE_PARAPHRASES"
-else
-  PARAPHRASES_NDJSON=$(mktemp)
-fi
-RANKS_NDJSON=$(mktemp)
-if [[ -n "$CACHE_PARAPHRASES" ]]; then
-  trap 'rm -f "$CORPUS_NDJSON" "$RANKS_NDJSON"' EXIT
-else
-  trap 'rm -f "$CORPUS_NDJSON" "$PARAPHRASES_NDJSON" "$RANKS_NDJSON"' EXIT
-fi
-
-echo "Phase 1: indexing corpus → $CORPUS_NDJSON"
-build_corpus_index "$CORPUS_NDJSON"
+echo "Phase 1: indexing corpus → $CORPUS_NDJSON (full_corpus=$ACTUAL_CORPUS_COUNT, sampled_queries=$SAMPLED_QUERY_COUNT)"
+build_corpus_index "$CORPUS_NDJSON" "$SELECTED_PATHS_FILE"
 
 # Extraction stats
 HAS_FM_COUNT=$(jq -r 'select(.has_frontmatter == "yes")' < "$CORPUS_NDJSON" | jq -s 'length')
 HAS_PS_COUNT=$(jq -r 'select(.has_problem_section == "yes")' < "$CORPUS_NDJSON" | jq -s 'length')
-TOTAL_COUNT=$(jq -s 'length' < "$CORPUS_NDJSON")
-HAS_FM_PCT=$(awk -v a="$HAS_FM_COUNT" -v b="$TOTAL_COUNT" 'BEGIN { if (b==0) print 0; else printf "%.4f", a/b }')
-HAS_PS_PCT=$(awk -v a="$HAS_PS_COUNT" -v b="$TOTAL_COUNT" 'BEGIN { if (b==0) print 0; else printf "%.4f", a/b }')
-echo "  has_frontmatter=$HAS_FM_COUNT/$TOTAL_COUNT  has_problem_section=$HAS_PS_COUNT/$TOTAL_COUNT"
+INDEXED_COUNT=$(jq -s 'length' < "$CORPUS_NDJSON")
+TOTAL_COUNT="$ACTUAL_CORPUS_COUNT"
+if (( TOTAL_COUNT == 0 )); then TOTAL_COUNT="$INDEXED_COUNT"; fi
+HAS_FM_PCT=$(awk -v a="$HAS_FM_COUNT" -v b="$INDEXED_COUNT" 'BEGIN { if (b==0) print 0; else printf "%.4f", a/b }')
+HAS_PS_PCT=$(awk -v a="$HAS_PS_COUNT" -v b="$INDEXED_COUNT" 'BEGIN { if (b==0) print 0; else printf "%.4f", a/b }')
+echo "  has_frontmatter=$HAS_FM_COUNT/$INDEXED_COUNT  has_problem_section=$HAS_PS_COUNT/$INDEXED_COUNT"
 
 # Fallback distribution
 FALLBACK_DESC=0; FALLBACK_PROB=0; FALLBACK_TITLE=0; FALLBACK_500=0
@@ -1630,91 +2008,95 @@ done < <(jq -r '.path' < "$CORPUS_NDJSON")
 API_CALLS=0; API_RETRIES=0; API_ERRORS=0
 i=0
 
-# Cache-hit shortcut: if the cache file exists and covers every corpus path,
-# skip the (~$3, ~50 min) Phase 2 regeneration entirely. Defensive coverage
-# check: paths in cache must be a superset of paths in corpus; cache lines
-# must have non-empty light + heavy strings (excludes prior aborted runs).
-PARAPHRASE_CACHE_HIT=0
-if [[ -n "$CACHE_PARAPHRASES" && -s "$PARAPHRASES_NDJSON" ]]; then
-  CACHE_COVERAGE=$(jq -s --slurpfile c <(jq -s . "$CORPUS_NDJSON") '
-    ($c[0] | map(.path)) as $corpus_paths
-    | (map(select(.light != "" and .heavy != "")) | map(.path)) as $cache_paths
-    | ($corpus_paths - $cache_paths) | length
-  ' < "$PARAPHRASES_NDJSON" 2>/dev/null || echo "999999")
-  if [[ "$CACHE_COVERAGE" == "0" ]]; then
-    echo "Phase 2: paraphrase cache HIT ($PARAPHRASES_NDJSON covers all $TOTAL_COUNT files) — skipping Anthropic calls."
-    PARAPHRASE_CACHE_HIT=1
-  else
+if (( PARAPHRASE_CACHE_HIT == 1 )); then
+  echo "Phase 2: paraphrase cache HIT ($PARAPHRASES_NDJSON covers all $SAMPLED_QUERY_COUNT selected files) — skipping Anthropic calls."
+else
+  if [[ -n "$CACHE_PARAPHRASES" && -s "$PARAPHRASES_NDJSON" ]]; then
     echo "Phase 2: paraphrase cache PARTIAL ($CACHE_COVERAGE files missing) — regenerating from scratch."
   fi
+  echo "Phase 2: paraphrase generation (sync, $SAMPLED_QUERY_COUNT selected queries)"
+  : > "$PARAPHRASES_NDJSON"
+  while IFS= read -r line; do
+    i=$((i+1))
+    rel="$(echo "$line" | jq -r '.path')"
+    gt="$(echo "$line" | jq -r '.ground_truth')"
+    if [[ -z "$gt" ]]; then
+      light="(API_ERROR)"; heavy="(API_ERROR)"
+      API_ERRORS=$((API_ERRORS+2))
+    else
+      light="$(anthropic_paraphrase "$PROMPT_LIGHT" "$gt")"
+      API_CALLS=$((API_CALLS+1))
+      [[ "$light" == "(API_ERROR)" ]] && API_ERRORS=$((API_ERRORS+1))
+      heavy="$(anthropic_paraphrase "$PROMPT_HEAVY" "$gt")"
+      API_CALLS=$((API_CALLS+1))
+      [[ "$heavy" == "(API_ERROR)" ]] && API_ERRORS=$((API_ERRORS+1))
+    fi
+    jq -nc \
+      --arg path "$rel" \
+      --arg identity "$gt" \
+      --arg light "$light" \
+      --arg heavy "$heavy" \
+      '{path:$path, identity:$identity, light:$light, heavy:$heavy}' \
+      >> "$PARAPHRASES_NDJSON"
+    if (( i % 50 == 0 )); then
+      echo "  progress: $i/$SAMPLED_QUERY_COUNT"
+    fi
+  done < "$CORPUS_NDJSON"
 fi
 
-if (( PARAPHRASE_CACHE_HIT == 0 )); then
-echo "Phase 2: paraphrase generation (sync, ~50 min for full corpus)"
-: > "$PARAPHRASES_NDJSON"
-while IFS= read -r line; do
-  i=$((i+1))
-  rel="$(echo "$line" | jq -r '.path')"
-  gt="$(echo "$line" | jq -r '.ground_truth')"
-  if [[ -z "$gt" ]]; then
-    light="(API_ERROR)"; heavy="(API_ERROR)"
-    API_ERRORS=$((API_ERRORS+2))
-  else
-    light="$(anthropic_paraphrase "$PROMPT_LIGHT" "$gt")"
-    API_CALLS=$((API_CALLS+1))
-    [[ "$light" == "(API_ERROR)" ]] && API_ERRORS=$((API_ERRORS+1))
-    heavy="$(anthropic_paraphrase "$PROMPT_HEAVY" "$gt")"
-    API_CALLS=$((API_CALLS+1))
-    [[ "$heavy" == "(API_ERROR)" ]] && API_ERRORS=$((API_ERRORS+1))
-  fi
-  jq -nc \
-    --arg path "$rel" \
-    --arg identity "$gt" \
-    --arg light "$light" \
-    --arg heavy "$heavy" \
-    '{path:$path, identity:$identity, light:$light, heavy:$heavy}' \
-    >> "$PARAPHRASES_NDJSON"
-  if (( i % 50 == 0 )); then
-    echo "  progress: $i/$TOTAL_COUNT"
-  fi
-done < "$CORPUS_NDJSON"
-fi  # PARAPHRASE_CACHE_HIT == 0
+# ─── Phase 3: retriever lookup ─────────────────────────────────────────────
+# Filter valid paraphrases strictly to SELECTED_PATHS_FILE (blocks superset cache bleed
+# and invalid duplicate shadowing) and pre-join synced_to in ONE O(N) jq pass.
+jq -s 'map({(.path): (.synced_to // [])}) | add // {}' "$CORPUS_NDJSON" > "$SYNCED_MAP_FILE"
+SEL_JSON_TMP="$BENCH_WORK_TMP/selected-paths.json"
+jq -R . < "$SELECTED_PATHS_FILE" | jq -s . > "$SEL_JSON_TMP"
+jq -sc --slurpfile sel "$SEL_JSON_TMP" --slurpfile sm "$SYNCED_MAP_FILE" '
+  ($sel[0] // [] | map({(.): true}) | add // {}) as $allow
+  | ($sm[0] // {}) as $smap
+  | map(select(
+      $allow[.path] == true
+      and (.identity | type == "string" and length > 0)
+      and (.light | type == "string" and length > 0)
+      and (.heavy | type == "string" and length > 0)
+    ))
+  | unique_by(.path)
+  | map(. + { synced_to: ($smap[.path] // []) })
+  | .[]
+' < "$PARAPHRASES_NDJSON" > "$SELECTED_PARAPHRASES"
 
-# ─── Phase 3: dual-retriever lookup ────────────────────────────────────────
-echo "Phase 3: dual-retriever lookup (6 × $TOTAL_COUNT = $((6*TOTAL_COUNT)) lookups)"
+echo "Phase 3: lexical lookup (6 × $SAMPLED_QUERY_COUNT = $((6*SAMPLED_QUERY_COUNT)) lookups)"
 i=0
 : > "$RANKS_NDJSON"
 while IFS= read -r line; do
   i=$((i+1))
-  rel="$(echo "$line" | jq -r '.path')"
-  identity="$(echo "$line" | jq -r '.identity')"
-  light="$(echo "$line" | jq -r '.light')"
-  heavy="$(echo "$line" | jq -r '.heavy')"
-  st_json="$(jq -r --arg p "$rel" '. as $all | $all | map(select(.path == $p)) | .[0].synced_to // []' < <(jq -s . "$CORPUS_NDJSON"))"
-  # The above is O(n²); for one-shot bench at 1117 it's acceptable but if it
-  # becomes a hot spot, swap for a single jq pre-pass that emits a path→synced
-  # map and look up by key.
+  rel="$(printf '%s' "$line" | jq -r '.path')"
+  identity="$(printf '%s' "$line" | jq -r '.identity // ""')"
+  light="$(printf '%s' "$line" | jq -r '.light // ""')"
+  heavy="$(printf '%s' "$line" | jq -r '.heavy // ""')"
+  st_json="$(printf '%s' "$line" | jq -c '.synced_to // []')"
   for intensity_pair in "identity:$identity" "light:$light" "heavy:$heavy"; do
     intensity="${intensity_pair%%:*}"
     query="${intensity_pair#*:}"
     if [[ "$query" == "(API_ERROR)" ]]; then query=""; fi
     rk_kb="$(kbsearch_rank "$query" "$rel" "$st_json")"
     rk_grep="$(grep_rank "$query" "$rel" "$st_json")"
-    # Bug-fix: pass rank as --argjson (null or number). The previous shape
-    # `--arg rank "$rk" | ($rank|select(length>0)|tonumber? // null)` silently
-    # produced NO output when $rk was "", so null-rank rows never landed in
-    # ranks.ndjson — collapsing R@5(light|heavy) to 0 for the wrong reason.
-    rk_kb_arg="${rk_kb:-null}"
-    rk_grep_arg="${rk_grep:-null}"
+    [[ "$rk_kb" =~ ^[0-9]+$ ]] && rk_kb_arg="$rk_kb" || rk_kb_arg="null"
+    [[ "$rk_grep" =~ ^[0-9]+$ ]] && rk_grep_arg="$rk_grep" || rk_grep_arg="null"
     jq -nc --arg path "$rel" --arg intensity "$intensity" --arg retriever "kbsearch" --argjson rank "$rk_kb_arg" \
       '{path:$path,intensity:$intensity,retriever:$retriever,rank:$rank}' >> "$RANKS_NDJSON"
     jq -nc --arg path "$rel" --arg intensity "$intensity" --arg retriever "grep"     --argjson rank "$rk_grep_arg" \
       '{path:$path,intensity:$intensity,retriever:$retriever,rank:$rank}' >> "$RANKS_NDJSON"
   done
   if (( i % 50 == 0 )); then
-    echo "  lookup progress: $i/$TOTAL_COUNT"
+    echo "  lookup progress: $i/$SAMPLED_QUERY_COUNT"
   fi
-done < "$PARAPHRASES_NDJSON"
+done < "$SELECTED_PARAPHRASES"
+
+HYBRID_DEGRADED_COUNT=0
+if (( HYBRID == 1 )); then
+  echo "Phase 3b: hybrid batch-bench lookup (3 × $SAMPLED_QUERY_COUNT = $((3*SAMPLED_QUERY_COUNT)) queries)"
+  run_hybrid_batch_ranks "$SELECTED_PARAPHRASES" "$SYNCED_MAP_FILE" "$RANKS_NDJSON" "$SAMPLED_QUERY_COUNT"
+fi
 
 # ─── Phase 4: aggregate metrics ────────────────────────────────────────────
 echo "Phase 4: aggregating metrics"
@@ -1745,6 +2127,17 @@ R10_ID_KB=$(agg identity kbsearch 10); R10_LT_KB=$(agg light kbsearch 10); R10_H
 R10_ID_GR=$(agg identity grep 10);     R10_LT_GR=$(agg light grep 10);     R10_HV_GR=$(agg heavy grep 10)
 MRR_ID_KB=$(agg_mrr identity kbsearch); MRR_LT_KB=$(agg_mrr light kbsearch); MRR_HV_KB=$(agg_mrr heavy kbsearch)
 MRR_ID_GR=$(agg_mrr identity grep);     MRR_LT_GR=$(agg_mrr light grep);     MRR_HV_GR=$(agg_mrr heavy grep)
+
+R5_ID_HYB=0; R5_LT_HYB=0; R5_HV_HYB=0
+R10_ID_HYB=0; R10_LT_HYB=0; R10_HV_HYB=0
+MRR_ID_HYB=0; MRR_LT_HYB=0; MRR_HV_HYB=0
+STAGE3_GATE_JSON="null"
+if (( HYBRID == 1 )); then
+  R5_ID_HYB=$(agg identity hybrid 5);    R5_LT_HYB=$(agg light hybrid 5);    R5_HV_HYB=$(agg heavy hybrid 5)
+  R10_ID_HYB=$(agg identity hybrid 10);  R10_LT_HYB=$(agg light hybrid 10);  R10_HV_HYB=$(agg heavy hybrid 10)
+  MRR_ID_HYB=$(agg_mrr identity hybrid); MRR_LT_HYB=$(agg_mrr light hybrid); MRR_HV_HYB=$(agg_mrr heavy hybrid)
+  STAGE3_GATE_JSON="$(compute_stage3_gate_json "$R5_ID_KB" "$R5_LT_KB" "$R5_HV_GR" "$R5_ID_HYB" "$R5_LT_HYB" "$R5_HV_HYB" "$SAMPLED_QUERY_COUNT" "$HYBRID_DEGRADED_COUNT")"
+fi
 
 GAP_HONESTY=$(awk -v a="$R5_ID_KB" -v b="$R5_HV_KB" 'BEGIN { printf "%.4f", a - b }')
 GAP_SKILL_ROI=$(awk -v a="$R5_HV_KB" -v b="$R5_HV_GR" 'BEGIN { printf "%.4f", a - b }')
@@ -1786,12 +2179,12 @@ WORST_N_WITH_CAUSE="[]"
 # "diagnostic failure" instead of "kb-search-strategy lost to grep on these
 # queries", masking the bench's most actionable signal.
 WORST_N_WITH_CAUSE=$(jq -s \
-  --slurpfile corpus <(jq -s . "$CORPUS_NDJSON") \
-  --slurpfile ranks <(jq -s . "$RANKS_NDJSON") '
-  ($corpus[0] | map({(.path): {fm: .has_frontmatter, ps: .has_problem_section}}) | add) as $idx
-  | ($ranks[0] | map(select(.intensity == "heavy" and .retriever == "grep"))
+  --slurpfile corpus <(jq -s . "$CORPUS_NDJSON") '
+  . as $all_ranks
+  | ($corpus[0] | map({(.path): {fm: .has_frontmatter, ps: .has_problem_section}}) | add) as $idx
+  | ($all_ranks | map(select(.intensity == "heavy" and .retriever == "grep"))
                  | map({(.path): .rank}) | add) as $grep_idx
-  | map(select(.intensity == "heavy" and .retriever == "kbsearch" and .rank == null))
+  | ($all_ranks | map(select(.intensity == "heavy" and .retriever == "kbsearch" and .rank == null)))
   # LOAD-BEARING BOUND (#6736): this truncation to 20 rows is the only thing keeping
   # $WORST_N_WITH_CAUSE off the argv ceiling. The result is bound as
   # `--argjson worst_n "$WORST_N_WITH_CAUSE"` on the report jq near the end of this
@@ -1829,22 +2222,42 @@ FIXTURE_ROWS="[]"
 for seed in "${FIXTURE_SEEDS[@]}"; do
   rk_kb=$(jq -s --arg p "$seed" 'map(select(.path == $p and .intensity == "heavy" and .retriever == "kbsearch"))[0].rank // null' < "$RANKS_NDJSON")
   rk_gr=$(jq -s --arg p "$seed" 'map(select(.path == $p and .intensity == "heavy" and .retriever == "grep"))[0].rank // null' < "$RANKS_NDJSON")
-  FIXTURE_ROWS=$(jq -nc --argjson cur "$FIXTURE_ROWS" --arg p "$seed" --argjson kb "$rk_kb" --argjson gr "$rk_gr" '$cur + [{path:$p, rank_heavy_kbsearch:$kb, rank_heavy_grep:$gr}]')
+  if (( HYBRID == 1 )); then
+    rk_hyb=$(jq -s --arg p "$seed" 'map(select(.path == $p and .intensity == "heavy" and .retriever == "hybrid"))[0].rank // null' < "$RANKS_NDJSON")
+    FIXTURE_ROWS=$(jq -nc --argjson cur "$FIXTURE_ROWS" --arg p "$seed" --argjson kb "$rk_kb" --argjson gr "$rk_gr" --argjson hyb "$rk_hyb" \
+      '$cur + [{path:$p, rank_heavy_kbsearch:$kb, rank_heavy_grep:$gr, rank_heavy_hybrid:$hyb}]')
+  else
+    FIXTURE_ROWS=$(jq -nc --argjson cur "$FIXTURE_ROWS" --arg p "$seed" --argjson kb "$rk_kb" --argjson gr "$rk_gr" \
+      '$cur + [{path:$p, rank_heavy_kbsearch:$kb, rank_heavy_grep:$gr}]')
+  fi
 done
 
 # ─── Phase 5: write outputs ────────────────────────────────────────────────
 TODAY="$(date +%Y-%m-%d)"
 GENERATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+assert_fixture_dir "$OUTPUT_DIR"
+mkdir -p "$OUTPUT_DIR"
 LEARNING_PATH="knowledge-base/project/learnings/${TODAY}-retrieval-diagnostic-findings.md"
-JSON_PATH="knowledge-base/project/learning-retrieval-metrics-${TODAY}.json"
+JSON_OUT_FILE="$OUTPUT_DIR/learning-retrieval-metrics-${TODAY}.json"
 
 echo "Phase 5: writing outputs"
 
-JSON_TMP=$(mktemp)
+HYBRID_MODEL_EFFECTIVE="${HYBRID_MODEL:-Xenova/all-MiniLM-L6-v2}"
+HYBRID_RRF_K_EFFECTIVE="${HYBRID_RRF_K:-60}"
+HYBRID_W_LEX_EFFECTIVE="${HYBRID_W_LEX:-1.0}"
+HYBRID_W_VEC_EFFECTIVE="${HYBRID_W_VEC:-1.0}"
+
+JSON_TMP="$BENCH_WORK_TMP/metrics-out.json"
 jq -n \
   --arg generated_at "$GENERATED_AT" \
   --argjson corpus_count "$TOTAL_COUNT" \
+  --argjson sampled_query_count "$SAMPLED_QUERY_COUNT" \
+  --arg sample_seed "$SAMPLE_SEED" \
   --arg model_id "$MODEL_ID" \
+  --arg hybrid_model_id "$HYBRID_MODEL_EFFECTIVE" \
+  --argjson hybrid_rrf_k "$HYBRID_RRF_K_EFFECTIVE" \
+  --argjson hybrid_w_lex "$HYBRID_W_LEX_EFFECTIVE" \
+  --argjson hybrid_w_vec "$HYBRID_W_VEC_EFFECTIVE" \
   --arg prompt_light "$PROMPT_LIGHT" \
   --arg prompt_heavy "$PROMPT_HEAVY" \
   --argjson has_fm_pct "$HAS_FM_PCT" \
@@ -1857,20 +2270,27 @@ jq -n \
   --argjson api_retries "$API_RETRIES" \
   --argjson api_errors "$API_ERRORS" \
   --arg cost_estimate "$COST" \
+  --argjson hybrid_enabled "$HYBRID" \
   --argjson r5_ikb "$R5_ID_KB" --argjson r5_lkb "$R5_LT_KB" --argjson r5_hkb "$R5_HV_KB" \
   --argjson r5_igr "$R5_ID_GR" --argjson r5_lgr "$R5_LT_GR" --argjson r5_hgr "$R5_HV_GR" \
+  --argjson r5_ihyb "$R5_ID_HYB" --argjson r5_lhyb "$R5_LT_HYB" --argjson r5_hhyb "$R5_HV_HYB" \
   --argjson r10_ikb "$R10_ID_KB" --argjson r10_lkb "$R10_LT_KB" --argjson r10_hkb "$R10_HV_KB" \
   --argjson r10_igr "$R10_ID_GR" --argjson r10_lgr "$R10_LT_GR" --argjson r10_hgr "$R10_HV_GR" \
+  --argjson r10_ihyb "$R10_ID_HYB" --argjson r10_lhyb "$R10_LT_HYB" --argjson r10_hhyb "$R10_HV_HYB" \
   --argjson mrr_ikb "$MRR_ID_KB" --argjson mrr_lkb "$MRR_LT_KB" --argjson mrr_hkb "$MRR_HV_KB" \
   --argjson mrr_igr "$MRR_ID_GR" --argjson mrr_lgr "$MRR_LT_GR" --argjson mrr_hgr "$MRR_HV_GR" \
+  --argjson mrr_ihyb "$MRR_ID_HYB" --argjson mrr_lhyb "$MRR_LT_HYB" --argjson mrr_hhyb "$MRR_HV_HYB" \
   --arg gap_h "$GAP_HONESTY" --arg gap_s "$GAP_SKILL_ROI" \
+  --argjson stage3_gate "$STAGE3_GATE_JSON" \
   --argjson fixture_seeds "$FIXTURE_ROWS" \
   --argjson worst_n "$WORST_N_WITH_CAUSE" \
   --arg bucket "$BUCKET" \
   '{
-    schema: 2,
+    schema: 3,
     generated_at: $generated_at,
     corpus_count: $corpus_count,
+    sampled_query_count: $sampled_query_count,
+    sample_seed: $sample_seed,
     model_id: $model_id,
     prompts: { light: $prompt_light, heavy: $prompt_heavy },
     extraction_stats: {
@@ -1880,18 +2300,24 @@ jq -n \
     },
     api_stats: { calls_made: $api_calls, retries: $api_retries, errors: $api_errors },
     cost_estimate_usd: ($cost_estimate | tonumber),
-    r5: {
-      identity_kbsearch: $r5_ikb, light_kbsearch: $r5_lkb, heavy_kbsearch: $r5_hkb,
-      identity_grep:     $r5_igr, light_grep:     $r5_lgr, heavy_grep:     $r5_hgr
-    },
-    r10: {
-      identity_kbsearch: $r10_ikb, light_kbsearch: $r10_lkb, heavy_kbsearch: $r10_hkb,
-      identity_grep:     $r10_igr, light_grep:     $r10_lgr, heavy_grep:     $r10_hgr
-    },
-    mrr: {
-      identity_kbsearch: $mrr_ikb, light_kbsearch: $mrr_lkb, heavy_kbsearch: $mrr_hkb,
-      identity_grep:     $mrr_igr, light_grep:     $mrr_lgr, heavy_grep:     $mrr_hgr
-    },
+    r5: (
+      {
+        identity_kbsearch: $r5_ikb, light_kbsearch: $r5_lkb, heavy_kbsearch: $r5_hkb,
+        identity_grep:     $r5_igr, light_grep:     $r5_lgr, heavy_grep:     $r5_hgr
+      } + (if $hybrid_enabled == 1 then { identity_hybrid: $r5_ihyb, light_hybrid: $r5_lhyb, heavy_hybrid: $r5_hhyb } else {} end)
+    ),
+    r10: (
+      {
+        identity_kbsearch: $r10_ikb, light_kbsearch: $r10_lkb, heavy_kbsearch: $r10_hkb,
+        identity_grep:     $r10_igr, light_grep:     $r10_lgr, heavy_grep:     $r10_hgr
+      } + (if $hybrid_enabled == 1 then { identity_hybrid: $r10_ihyb, light_hybrid: $r10_lhyb, heavy_hybrid: $r10_hhyb } else {} end)
+    ),
+    mrr: (
+      {
+        identity_kbsearch: $mrr_ikb, light_kbsearch: $mrr_lkb, heavy_kbsearch: $mrr_hkb,
+        identity_grep:     $mrr_igr, light_grep:     $mrr_lgr, heavy_grep:     $mrr_hgr
+      } + (if $hybrid_enabled == 1 then { identity_hybrid: $mrr_ihyb, light_hybrid: $mrr_lhyb, heavy_hybrid: $mrr_hhyb } else {} end)
+    ),
     gap_honesty:    ($gap_h | tonumber),
     gap_skill_roi:  ($gap_s | tonumber),
     fixture_seeds:  $fixture_seeds,
@@ -1900,14 +2326,39 @@ jq -n \
     r5_identity:    $r5_ikb,
     r5_light:       $r5_lkb,
     r5_heavy:       $r5_hkb
-  }' > "$JSON_TMP"
-mv "$JSON_TMP" "$REPO_ROOT/$JSON_PATH"
-echo "  wrote $JSON_PATH"
+  } + (if $hybrid_enabled == 1 then {
+    hybrid_config: {
+      model_id: $hybrid_model_id,
+      rrf_k: $hybrid_rrf_k,
+      w_lex: $hybrid_w_lex,
+      w_vec: $hybrid_w_vec,
+      max_embedded_chunks_per_doc: 6
+    },
+    gap_hybrid_vs_grep: $stage3_gate.gap_hybrid_vs_grep,
+    stage3_gate: $stage3_gate
+  } else {} end)' > "$JSON_TMP"
+mv "$JSON_TMP" "$JSON_OUT_FILE"
+echo "  wrote $JSON_OUT_FILE"
+
+enforce_stage3_gate() {
+  if (( HYBRID == 1 )); then
+    echo "stage3_gate: $STAGE3_GATE_JSON"
+    if ! jq -e '.stage3_gate.passed == true' "$JSON_OUT_FILE" >/dev/null 2>&1; then
+      echo "error: Stage 3 retrieval gate FAILED (see $JSON_OUT_FILE)" >&2
+      exit 1
+    fi
+  fi
+}
+
+if (( METRICS_ONLY == 1 )); then
+  enforce_stage3_gate
+  exit 0
+fi
 
 CLOSE_LINE="$(build_close_comment_line "$BUCKET" "$R5_HV_KB_R" "$LEARNING_PATH")"
 
 # Render learning markdown.
-LEARNING_TMP=$(mktemp)
+LEARNING_TMP="$BENCH_WORK_TMP/learning-out.md"
 {
   cat <<EOF
 ---
@@ -2022,3 +2473,4 @@ echo "CLOSE_CMD: $CLOSE_LINE"
 echo "================================================================"
 echo
 echo "Run the CLOSE_CMD verbatim before marking PR ready."
+enforce_stage3_gate

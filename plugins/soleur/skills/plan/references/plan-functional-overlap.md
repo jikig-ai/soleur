@@ -2,7 +2,7 @@
 
 After the stack-gap check, search community registries for skills/agents that functionally overlap with the feature being planned. This prevents redundant development when community tools already cover the planned functionality.
 
-**Always runs** -- unlike the Community Discovery Check which is conditional on stack gaps. Any feature could have community overlap regardless of technology stack.
+**Always runs** -- unlike the community steps of the Stack Skills and Community Discovery check, which are conditional on stack gaps. Any feature could have community overlap regardless of technology stack.
 
 **Step 1:** Extract the feature description from the `<feature_description>` tag.
 
