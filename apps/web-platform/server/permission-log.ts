@@ -32,7 +32,9 @@ export type PermissionLayer =
   | "canUseTool-support-bash"
   | "canUseTool-support-tool"
   | "canUseTool-support-question"
-  | "canUseTool-sandbox-network";
+  | "canUseTool-sandbox-network"
+  | "canUseTool-worktree"
+  | "worktree-tool-hook";
 
 export function logPermissionDecision(
   layer: PermissionLayer,

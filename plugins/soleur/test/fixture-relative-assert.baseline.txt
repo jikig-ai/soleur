@@ -203,7 +203,7 @@
 22	apps/web-platform/infra/ci-deploy.sh
 5	apps/web-platform/infra/ci-deploy-test-01-bootstrap-and-mocks.sh
 6	apps/web-platform/infra/ci-deploy-test-02-core-deploy-canary.sh
-1	apps/web-platform/infra/ci-deploy-test-03-sdk-bash-smoke-state.sh
+2	apps/web-platform/infra/ci-deploy-test-03-sdk-bash-smoke-state.sh
 3	apps/web-platform/infra/ci-deploy-test-04-replica-restart-pull-policy.sh
 3	apps/web-platform/infra/ci-deploy-test-06-ghcr-retirement-key-overlay.sh
 15	apps/web-platform/infra/ci-deploy-test-07-relay-hostkey-footer.sh
@@ -415,7 +415,7 @@
 11	plugins/soleur/skills/constraint-scaffold/test/boundary.test.sh
 1	plugins/soleur/skills/eval-harness/scripts/gen-models.sh
 2	plugins/soleur/skills/feature-video/scripts/check_deps.sh
-21	plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh
+24	plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh
 1	plugins/soleur/skills/git-worktree/test/lease-protects-active.test.sh
 1	plugins/soleur/skills/git-worktree/test/reap-archive-persistence.test.sh
 1	plugins/soleur/skills/incident/test/redact-sentinel.test.sh

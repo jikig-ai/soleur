@@ -319,6 +319,14 @@ describe("extractGitLockMarkers", () => {
     expect(extractGitLockMarkers(refusedInVerb)[0]?.wedged).toBe(false);
   });
 
+  test.each([
+    "SOLEUR_WORKTREE_ENTER_REQUIRED name=feat-a branch=feat-a",
+    "SOLEUR_WORKTREE_ENTER_REQUIRED path=/workspaces/x/.worktrees/feat-a branch=feat-a",
+    "SOLEUR_WORKTREE_CLEANUP_SKIPPED reason=admin-readonly",
+  ])("mirrored, not paged (#14551): %s", (line) => {
+    expect(extractGitLockMarkers(line)).toEqual([expect.objectContaining({ line, wedged: false })]);
+  });
+
   test("SOLEUR_WORKTREE_CONTAINMENT_REFUSED is wedged (including prefixed forms) and SOLEUR_WORKTREE_GITIGNORE_SKIPPED is mirrored-not-paged (#14419)", () => {
     const containment =
       "SOLEUR_WORKTREE_CONTAINMENT_REFUSED reason=candidate-symlink op=orphan-reap";
