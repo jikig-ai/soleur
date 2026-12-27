@@ -64,26 +64,26 @@ Unmeasured surfaces remain unmeasured (`absent-with-reason`); never bind or clai
 ### FR3: Canonical Skill Reuse, Entry Overlay & `/plan` Collision Resolution (Slice 2)
 
 - Mount canonical `plugins/soleur/skills/` directly via DSH's skill filesystem/registry (zero duplication of the 114 skills; `0` words consumed from `SKILL_DESCRIPTION_WORD_BUDGET`).
-- Provide a higher-rank DSH entry overlay for `go`, `sync`, `help`, and `version` reading canonical `commands/{go,sync,help,version}.md` so `/go`, `/sync`, `/help`, `/version` are user-invocable and never surface Devin CLI shim prose.
-- Keep canonical `plan` skill directory unchanged; register a DSH-only `/soleur-plan` command alias and document `/go plan <...>` and model `skill("plan")` in `dsh/INSTRUCTIONS.md`, `commands/help.md`, and `workflowFidelityInstructions("dsh")`.
+- Provide a higher-rank DSH entry overlay for `go`, `sync`, and `help` reading canonical `commands/{go,sync,help}.md` so `/go`, `/sync`, `/help` are user-invocable and never surface Devin CLI shim prose. Omit `/version` (canonical `commands/version.md` is Claude-Code-only and queries `github.com`, which would violate CLO Guardrail #3's zero outbound network fetches).
+- Keep canonical `plan` skill directory unchanged; register a DSH-only `/soleur-plan` command alias and document `/go plan <...>`, model `skill("plan")`, and accidental-`/plan` recovery in `dsh/INSTRUCTIONS.md`, `commands/help.md`, and `workflowFidelityInstructions("dsh")`.
 
 ### FR4: Dynamic 70-Agent Presets & Review-Seat Isolation (Slice 2)
 
 - Dynamically register all 70 canonical Soleur agents (`walkAgents()` / `EXPECTED_SOLEUR_AGENT_COUNT = 70`) as DSH `agent_preset` entries at Cordis load time, omitting Claude `model:` aliases (`haiku`/`sonnet`/`opus`/`inherit`) so children inherit the active session model.
-- Configure review/audit presets (`soleur:engineering:review:*` + `git-history-analyzer`) with `read-only` sandbox policy, disallowed write/exec tools, and exact-map `review-seat-guard.sh` enforcement.
+- Configure review/audit presets (`soleur:engineering:review:*` + `git-history-analyzer`) with `read-only` sandbox policy, write/edit/patch tools disallowed, and shell kept enabled under fail-closed `review-seat-guard.sh` enforcement (`deny > ask > allow`).
 
 ### FR5: Privacy, Safety & Trademark Disclosures (CLO & CMO Mandatory)
 
-- `plugins/soleur/dsh/INSTRUCTIONS.md`, `install-dsh-adapter.ts` output, `README.md`, `plugins/soleur/README.md`, and `plugins/soleur/docs/pages/getting-started.njk` MUST prominently state:
+- `plugins/soleur/dsh/INSTRUCTIONS.md`, `packages/dsh-plugin/README.md`, `README.md`, `plugins/soleur/README.md`, `plugins/soleur/docs/pages/getting-started.njk`, and a one-time per-profile first-load runtime notice in `dsh/cordis-host.ts` MUST prominently state:
   1. **Developer Preview & Unaudited Notice:** DSH is an experimental, unaudited third-party developer preview (`SAFETY.md`) with breaking changes expected; Soleur offers best-effort compatibility on pinned versions with no security warranty.
   2. **Session-Log Upload & Auxiliary-Task Egress Warning:** DSH enables `"Upload session log when using the official model API"` by default, and auxiliary tasks (titles, Timeline, Auto review) may send session events/environment metadata to DeepSeek even when chatting with third-party or local models unless explicitly disabled; EU/EEA and confidentiality-sensitive users must disable both before use; DeepSeek is not a Jikigai processor or sub-processor.
   3. **Trademark & Non-Endorsement Notice:** Use `dsh` in all package, directory, script, command, and union identifiers; use `"compatible with DeepSeek Harness"` in prose only; include explicit non-endorsement notice (`BRAND_GUIDELINES.md`).
   4. **BSL-1.1 vs MIT Separation:** Never describe Soleur as MIT or open source; DSH is MIT, Soleur self-hosted plugin is source-available BSL 1.1.
 
-### FR6: Local/Git Cordis Bundle & Clean Install / `--check` / Uninstall (Slice 2)
+### FR6: Local/Git Cordis Bundle & Clean Native Install / Verify / Remove (Slice 2)
 
-- Package the adapter as a clean-room `dsh.bundle` (`packages/dsh-plugin/` + `plugins/soleur/scripts/{sync-dsh-adapter.ts,sync-dsh-package.ts,install-dsh-adapter.ts}`) supporting local/git installation (`dsh plugin --profile <name> add <local-or-git-path>` or `--patch`), `--check` drift/authority verification, and clean `--uninstall`.
-- Zero outbound network fetches from any Soleur-authored install/sync/adapter script.
+- Package the adapter as a thin, clean-room `dsh.bundle` (`packages/dsh-plugin/` with `"type": "module"`, `"license": "BUSL-1.1"`, `"private": true`, zero `@deepseek-ai/*` runtime deps) installed/removed natively via `dsh plugin --profile <name> add <local-or-git-path>` / `remove` (or `--patch`), paired with offline read-only `plugins/soleur/scripts/dsh-check.ts`.
+- Zero outbound network fetches from any Soleur-authored adapter or verification script.
 
 ## Technical Requirements
 
@@ -99,7 +99,7 @@ Unmeasured surfaces remain unmeasured (`absent-with-reason`); never bind or clai
 
 - Inject `AGENTS.rules.md` (via `.claude/hooks/session-rules-loader.sh` when present, else symlink-refusing frontmatter-stripped read) and `bare-root-cwd-guard.sh` on first `agent/request` (re-armed after `/compact`), closing the ADR-151 pointer-index gap.
 - Inject `SOLEUR_DSH_RUNTIME=1` and verified `CLAUDE_PLUGIN_ROOT` into child tool env; rank `SOLEUR_DSH_RUNTIME` below `CLAUDECODE` and above `GROK_HOME`/`DEVIN_HOME` in `detectHarness()` (never let `DSH_HOME` alone shadow active runtimes).
-- Before calling `ctx.sandboxPolicy.registerWritableRoot(session, gitCommonDir)` for linked git worktrees, verify `gitCommonDir` via `realpathSync`, regular-directory check, and git-dir structure (`HEAD`, `objects/`, `worktrees/`). Never call `registerWritableRoot` for review/read-only presets.
+- Before calling `ctx.sandboxPolicy.registerWritableRoot(session, gitCommonDir)` for linked git worktrees, open `.git` and `<worktreeGitDir>/commondir` with `O_NOFOLLOW`, verify `<gitCommonDir>` structure (`HEAD`, `objects/`, `worktrees/`), and require bidirectional linkage (`<worktreeGitDir>/gitdir` regular non-symlink file whose `realpathSync` equals `realpathSync(<sessionDir>/.git)`). Never call `registerWritableRoot` for review/read-only presets.
 
 ### TR3: Hook Disposition Ledger (ADR-223) & Wire-Name Lockstep
 
