@@ -33,7 +33,7 @@ if ! command -v "$DSH_BIN" >/dev/null 2>&1 && [[ ! -x "$DSH_BIN" ]]; then
   exit 2
 fi
 
-TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dsh-canary-XXXXXX")"
+TMP_DIR="$(mktemp -d)"
 cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT
 

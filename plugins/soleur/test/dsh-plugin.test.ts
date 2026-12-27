@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
+import { gitFixtureEnv } from "./lib/git-fixture-env";
 import {
   chmodSync,
   cpSync,
@@ -69,7 +70,7 @@ function makeTempGitWorktree(): { tmp: string; repoDir: string; wtDir: string; n
   const repoDir = join(tmp, "repo");
   const wtDir = join(tmp, "wt-linked");
   mkdirSync(repoDir, { recursive: true });
-  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: tmp };
+  const env = gitFixtureEnv(tmp);
   execFileSync("git", ["init", "-b", "main"], { cwd: repoDir, env, stdio: "pipe" });
   execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir, env, stdio: "pipe" });
   execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, env, stdio: "pipe" });
