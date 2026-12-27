@@ -302,8 +302,9 @@ None.
 
 Text for #13918:
 
-> Status after PR #14800. Items 1, 2, 3, 5, 7, 8 and 9 are done, and so is the test half of item 6. Two parts remain. Both change
-> bytes the live bastion runs, so they ship with the next planned bastion replace (see also #14586).
+> Status after PR #14800. Items 1, 2, 3, 5, 7, 8 and 9 are done, and so is the test half of item 6. Two parts of the issue remain.
+> Both change bytes the live bastion runs, so they ship with the next planned bastion replace (see also #14586). The follow-ups below
+> them change only CI-side files and need no replace. Do the 72 h lookback before the next replace.
 >
 > **Item 4, connector metrics.** This gap is still open. The activation's 10 of 10 dials passed, but never showed which connector
 > served them. The issue's design does not work as written: cloudflared's request and error counters
@@ -317,18 +318,23 @@ Text for #13918:
 > on `bastion-connector-id.service` (root, no sandboxing today), first need a test that starts the real cloudflared under the unit;
 > the boot rehearsal uses a stub. `ExecStartPost=-+` runs outside the sandbox.
 >
-> **Found in review, for a later change.** One lost daily id send can leave 49 h between sends, and the guard looks back 48 h, so the
+> **72 h lookback, before the next bastion replace.** One lost daily id send can leave 49 h between sends, and the guard looks back 48 h, so the
 > bastion's id then reads as none. If web-2's connector is down at that moment, a bastion replace PASSES and removes the only live
-> connector. A 72 h lookback (`statsPeriod=48h` in `tests/scripts/lib/bastion-host-replace-gate.sh`) closes that; it also changes the
-> tests that pin `48h`. The guard also takes Cloudflare's connections list as current; how long a dead connector stays listed is not
-> measured. And
-> `scripts/jump-flip-preflight.sh` keeps its own copy of the holders-lock pattern, which nothing ties to `connector_holders_expected`.
+> connector. A 72 h lookback (`statsPeriod=48h` in `tests/scripts/lib/bastion-host-replace-gate.sh`) closes that. It also
+> changes the tests that pin `48h`, the guard's abort text, `scripts/jump-flip-preflight.sh` (same reader, `bastion_no_identity_48h`)
+> and `bastion-host.md`.
+>
+> **Smaller follow-ups.** The guard takes Cloudflare's connections list as current; how long a dead connector stays listed is not
+> measured. `scripts/jump-flip-preflight.sh` keeps its own copy of the holders-lock pattern, which nothing ties to `connector_holders_expected`.
 >
 > **Runbook, after #14789 merges** (it is editing `bastion-host.md`). Two rows of the replace guard's verdict table need a line.
 > `BASTION ID UNREAD`: `cause=sent_after_census` means the bastion's connector sent its id during the check; nothing to fix,
 > re-dispatch. `CENSUS UNREADABLE`: curl already retried a timeout, 408, 429, 500, 502, 503 or 504 twice, so wait and re-dispatch; a
-> 401 or 403 is a credential fault. Also, `scripts/lib/bastion-boot-verify.sh` reports every refusal of the guard as "sole live
-> connector", although it can also mean that the connector's identity did not read.
+> 401 or 403 is a credential fault.
+>
+> **`scripts/lib/bastion-boot-verify.sh`.** The alert note (`poweroff_note`) and the recovery line for `refused_connector_guard` name
+> only a sole live connector. The guard also refuses when the census or the connector's identity did not read. Say both, as the
+> script's first error line already does.
 >
 > Two corrections to the issue text. F8-23 is not redundant: it is the only row of `tests/scripts/test-bastion-host-replace-gate.sh`
 > that catches guard mutation G4-M2, so only F8-24 was folded. The holder-swap `_SUITE_BOUNDS` entry can no longer be added, because
@@ -478,6 +484,8 @@ single `statsPeriod=<n>h` in `bastion-host-replace-gate.sh`.
 | 16 | must-PASS: a line that only reads the timer's state | PASS |
 | 17 | a disable appended to the enable line | RED |
 | 18 | a `[Unit]` condition on the id service | RED |
+| 19 | `--runtime` on the enable line | RED |
+| 20 | a state read that can end the boot script | RED |
 
 ### Guard 2 — sent stage equals read stage
 
@@ -569,10 +577,11 @@ dial and handshake loops. Two chokepoints: the recorded dial list in `bastion.te
 | 8 | `ReadWritePaths=/` | RED |
 | 9 | a line continuation above a directive | RED |
 | 10 | a second copy of the unit in a directory systemd reads first | RED |
-| 11 | a boot command that edits the unit, or writes a drop-in | RED, two rows |
+| 11 | a boot command that edits the unit, writes a drop-in, or can end the boot script | RED, three rows |
 | 12 | an edit appended to the enable line | RED |
-| 13 | must-PASS: a new unrelated directive in `[Service]` | PASS |
-| 14 | must-PASS: a boot command that only reads the unit's state | PASS |
+| 13 | `--runtime` on the enable line | RED |
+| 14 | must-PASS: a new unrelated directive in `[Service]` | PASS |
+| 15 | must-PASS: a boot command that only reads the unit's state and ends in `\|\| :` | PASS |
 
 ### Guard 6 — the replace guard's reads and its own helper
 
@@ -595,7 +604,7 @@ a neutered `cgread` helper stops the suite.
 | 4 | the Sentry read's `.data` array check removed | RED, F8-R12: the mutant answers `none` (measured) |
 | 5 | harness: `cgread`'s output, rc or URL check neutered | a `control` line stops the suite, one each |
 | 6 | must-PASS: the first answer is a 200 | PASS with exactly one request |
-| 7 | the refusal of an id sent after the census read began is removed, or given a margin | RED, F8-L13 at the same second (F8-L15: one second earlier is judged) |
+| 7 | the refusal of an id sent after the census read began is removed, or given a margin, in the comparison or at the clock read | RED, F8-L13 at the same second (F8-L15: one second earlier is judged); F8-P17 for the plan form |
 | 8 | `--max-time 20` removed from either read | RED: the retry mutants' anchor no longer lands |
 | 9 | one `field=` column or `per_page=100` dropped from the Sentry URL | RED, F8-R1's URL list |
 

@@ -702,9 +702,10 @@ CG_BODY="$C_W" CG_EXPECTED=2 CG_SID="$PIN" cglive "F8-L12 the lock's count reach
 
 # The census must not be older than the id (#13918 review): a bastion connector that restarts between the two reads sends
 # a new id while the census still shows the old one, which would then read as another host's.
-# The clock is pinned and both sides of it are tested: a margin added to the comparison would reopen the hole.
+# The clock is pinned and both sides of it are tested: a margin added to the comparison, or
+# where the clock is read (the stand-in answers `+%s` alone), would reopen the hole.
 CG_T0=1800000000
-cg_at() { date() { echo "$CG_T0"; }; CG_BODY="$C_W" CG_EXPECTED=2 CG_SID="$PIN" CG_SENT="$CID_B $1" cglive "$2" "$3" "$4" "census|expected|sid bastion $PIN|sent $PIN" bastion "$PIN"; unset -f date; }
+cg_at() { date() { [[ "$*" == +%s ]] && echo "$CG_T0"; }; CG_BODY="$C_W" CG_EXPECTED=2 CG_SID="$PIN" CG_SENT="$CID_B $1" cglive "$2" "$3" "$4" "census|expected|sid bastion $PIN|sent $PIN" bastion "$PIN"; unset -f date; }
 r_f8l13() { cg_at "$CG_T0" "F8-L13 an id sent in the second the census read began is unread: the bastion route refuses" 1 "cause=sent_after_census"; }
 r_f8l13
 cg_at $((CG_T0 - 1)) "F8-L15 an id sent one second before the census read is judged (PASS)" 0 "started before its last send"
@@ -906,12 +907,13 @@ svc = section(D + "service", "Service")
 if sorted(svc) != [["ExecStart", "/usr/local/sbin/bastion-connector.sh id"], ["Type", "oneshot"]]: no("the service does not run exactly the id mode, as root: %s" % svc)
 on = re.findall(r"^\s+(?:timeout [0-9]+ )?systemctl enable --now ([\w.@ -]+)", ci, re.M)
 if sum("bastion-connector-id.timer" in l.split() for l in on) != 1: no("no runcmd line enables the timer")
-# The two path lines and the enable line, whatever directory or form another entry uses. A bare state read is fine.
+# The two path lines and the enable line, whatever directory or form another entry uses. A state read that ends in `|| :` is
+# fine; without it a unit that is not running would end the boot script (set -e).
 named = [l.strip() for l in ci.splitlines() if "bastion-connector-id" in l and not l.lstrip().startswith("#")
-         and not re.fullmatch(r"(?:timeout [0-9]+ )?systemctl (?:show|status|is-active|is-enabled) [\w.@=, -]+(?: 2>&1 \| tr '\\n' ' ' > \$D \|\| :)?", l.strip())]
+         and not re.fullmatch(r"(?:timeout [0-9]+ )?systemctl (?:show|status|is-active|is-enabled) [\w.@=, -]+(?: 2>&1 \| tr '\\n' ' ' > \$D)? \|\| :", l.strip())]
 if len(named) != 3: no("another line names the id units: %s" % named)
-# The whole line, so nothing appended to it can undo what it enables.
-if not any(re.fullmatch(r'timeout [0-9]+ systemctl enable --now [\w.@ -]+ > \$D 2>&1 \|\| _emit "[^"]*" \w+ warning', l) for l in named):
+# The whole line: units only, no option and nothing appended.
+if not any(re.fullmatch(r'timeout [1-9][0-9]+ systemctl enable --now (?:[\w@][\w.@-]*\.(?:service|timer) )+> \$D 2>&1 \|\| _emit "[^"$`]*" \w+ warning', l) for l in named):
     no("the enable line has another shape: %s" % named)
 for u, want in (("service", ["Service"]), ("timer", ["Install", "Timer"])):
     got = sorted(re.findall(r"^\s*\[(\w+)\]", "".join(b for p, b in entries if p == D + u), re.M))
@@ -966,6 +968,11 @@ idtrow "F8-T1-M17 a disable appended to the enable line is caught" "the enable l
   "tunnel_connector_start warning" "tunnel_connector_start warning; systemctl disable --now bastion-connector-id.timer"
 idtrow "F8-T1-M18 a [Unit] condition on the id service is caught" "bastion-connector-id.service has sections" ci \
   $'      Type=oneshot\n      ExecStart=/usr/local/sbin/bastion-connector.sh id' $'      Type=oneshot\n      ExecStart=/usr/local/sbin/bastion-connector.sh id\n      [Unit]\n      ConditionPathExists=/nope'
+idtrow "F8-T1-M19 --runtime on the enable line (lost at the next reboot) is caught" "the enable line has another shape" ci \
+  "bastion-connector-id.timer > \$D 2>&1" "bastion-connector-id.timer --runtime > \$D 2>&1"
+idtrow "F8-T1-M20 a state read that can end the boot script is caught" "another line names the id units" ci \
+  "      timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer" \
+  $'      systemctl is-active bastion-connector-id.timer\n      timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer'
 idtrow "F8-T1-M8 must-PASS: RandomizedDelaySec 2h" ok ci "$IDT_SCHED" "${IDT_SCHED/=1h/=2h}"
 
 # F8-T2: the real `id` mode's event, through the real reader. The fakes sit first on the script's PATH (its BCN_TEST
@@ -1150,7 +1157,7 @@ cgnetm() {
 NET_PASS="PASS — bastion holds no live connector (the one live connector started before its last send)"
 r_n1c() { cgnet "F8-N1 census: 503 then 200 is retried once and judged" "$1" 0 "census=2 sentry=1" "$NET_PASS"; }
 r_n1s() { cgnet "F8-N1 sentry: 503 then 200 is retried once and judged" "$1" 0 "census=1 sentry=2" "$NET_PASS"; }
-r_n2c() { cgnet "F8-N2 census: a persistent 503 with a valid body refuses after three requests" "$1" 1 "census=3 sentry=0" "CENSUS UNREADABLE" "cause=http_503 client_rc=0 (curl retries only"; }
+r_n2c() { cgnet "F8-N2 census: a persistent 503 with a valid body refuses after three requests" "$1" 1 "census=3 sentry=0" "CENSUS UNREADABLE" "cause=http_503 client_rc=0 (curl retries, up to twice"; }
 r_n2s() { cgnet "F8-N2 sentry: a persistent 503 with a valid body refuses after three requests" "$1" 1 "census=1 sentry=3" "BASTION ID UNREAD" "cause=http_503"; }
 r_n3c() { cgnet "F8-N3 census: a 200 with a cut body refuses after exactly one request" "$1" 1 "census=1 sentry=0" "CENSUS UNREADABLE" "(http=200," "cause=http_200 client_rc=18"; }
 r_n3s() { cgnet "F8-N3 sentry: a 200 with a cut body refuses after exactly one request" "$1" 1 "census=1 sentry=1" "BASTION ID UNREAD" "cause=http_200_or_no_data_array client_rc=18"; }
@@ -1349,16 +1356,16 @@ prow "F8-P15 a plan that is not a file here refuses" 1 "is not a file here" 0
 pgsrc() { # <json> <census-code> <census-body> -> out: the guard's output plus CENSUS/JUDGE call lines
   local j="$1" c="$2" b="$3"
   out="$( cd "$PG/run" && source "$GATE" && PATH="$PG/bin:$PATH" && PG_LOG="$PG/log" && PG_JSON="$j" && export PG_LOG PG_JSON &&
-    date() { echo "CLOCK" >&2; command date "$@"; } &&
+    date() { echo "CLOCK" >&2; [[ "$*" == +%s ]] && echo 1800000000; } &&
     _bhrg_cg_census() { printf '%s' "$b" > "$1"; echo "CENSUS" >&2; echo "$c"; } &&
-    _bhrg_cg_judge() { echo "JUDGE $2 $3 code=$4 epoch=$([[ "${6-}" =~ ^[0-9]+$ ]] && echo read || echo missing)"; [[ "${PG_JUDGE_RC:-0}" -eq 0 ]]; } &&
+    _bhrg_cg_judge() { echo "JUDGE $2 $3 code=$4 epoch=${6:-missing}"; [[ "${PG_JUDGE_RC:-0}" -eq 0 ]]; } &&
     bastion_connector_guard_plan tfplan 2>&1 )"; rc=$?
 }
 J_MODB="$(pg_rc modb "$(pg_srv bastion - '["delete"]' 4242 module.edge)")"
 cases=$((cases + 1)); o="$( (source "$GATE" && bastion_connector_plan_targets "$J_MODB") 2>&1)"
 if [[ "$o" == "bastion 4242" ]]; then pass "F8-P16 a module-prefixed hcloud_server.bastion delete is a candidate, pinned to change.before.id"; else fail "F8-P16" "$o"; fi
 pgsrc "$J_W2" 200 "$C_WB"
-cases=$((cases + 1)); if [[ "$rc" -eq 0 && "$(grep -c '^CENSUS$' <<<"$out")" -eq 1 && "$(grep -c '^JUDGE ' <<<"$out")" -eq 1 && "$out" == *"JUDGE web-2 - code=200 epoch=read"* && "$(grep -xE 'CLOCK|CENSUS' <<<"$out" | paste -sd'|')" == "CLOCK|CENSUS" ]]; then pass "F8-P17 one candidate: the clock, then the census once, then the host judged once as web-2 - with that time"; else fail "F8-P17 rc=$rc" "$out"; fi
+cases=$((cases + 1)); if [[ "$rc" -eq 0 && "$(grep -c '^CENSUS$' <<<"$out")" -eq 1 && "$(grep -c '^JUDGE ' <<<"$out")" -eq 1 && "$out" == *"JUDGE web-2 - code=200 epoch=1800000000"* && "$(grep -xE 'CLOCK|CENSUS' <<<"$out" | paste -sd'|')" == "CLOCK|CENSUS" ]]; then pass "F8-P17 one candidate: the clock, then the census once, then the host judged once as web-2 - with that time"; else fail "F8-P17 rc=$rc" "$out"; fi
 PG_JUDGE_RC=1 pgsrc "$J_W2" 200 "$C_W"
 cases=$((cases + 1)); if [[ "$rc" -eq 1 ]]; then pass "F8-P18 a refusing judge refuses the plan"; else fail "F8-P18 rc=$rc" "$out"; fi
 J_TWO="$(pg_rc two "$(pg_srv bastion - '["delete","create"]' 4242),$(pg_srv web web-2 '["create","delete"]' 7)")"
@@ -1715,7 +1722,7 @@ if h1_ok "$(h1_replay "$GATE_FN")"; then
 fi
 
 echo
-MIN_CASES=381  # measured 2026-12-27 (#13918 review): 367 -> 381, F8-L13, F8-L13-M1, F8-L14..L16, F8-T1-M10..M18; (#13918 items 1, 2, 7, 8b): 339 -> 367, F8-T1 and its 9 mutants, F8-T2 and its 3, F8-N1..N4 (7 rows) and 7 mutants, F8-R12, less F8-24 (the same call as F8-9); #13894 review round 2: 313 -> 339, F8-P1..P21 and F8-X1..X5 (ruling E, the plan guard and the executed rows); 300 -> 313, F8-I1..I5, the identity control and 7 identity mutations (ruling A); #13894 review: 280 -> 300, F8-O1 x3, F8-26..34, L9-L12, R11, G4-M6..M8; #12867 C-a: 223 -> 280, the F8 / Guard 4 rows (F8-1..25, L1-L8, R1-R10, G4-M1/M2/M3/M5, F8-H1, S1-S6, E1-E3); measured 2026-12-08 (#12867 J-a review D1: 233 -> 223, R10-4/R10-6, R10-T1..T6 and M50/M51 deleted); 2026-12-07 (#12867 J-a: 211 -> 233, the R10, TOCTOU re-check and DR-1 rows and M50/M51; 2026-11-29 #13113: 195 -> 211, the Guard 2 heartbeat rows and M44-M49; 2026-11-28 H3; round 3: 193, the live-binding rows and M28-M43; review: 121 -> 136, the Guard 2 grep rows moved to the workflow suite, Q-R1/Q-R2/B5/B6 rows and mutations added; round 2: 144, the before.firewall_id rows and M26/M27)
+MIN_CASES=383  # measured 2026-12-27 (#13918 review): 367 -> 383, F8-L13, F8-L13-M1, F8-L14..L16, F8-T1-M10..M20; (#13918 items 1, 2, 7, 8b): 339 -> 367, F8-T1 and its 9 mutants, F8-T2 and its 3, F8-N1..N4 (7 rows) and 7 mutants, F8-R12, less F8-24 (the same call as F8-9); #13894 review round 2: 313 -> 339, F8-P1..P21 and F8-X1..X5 (ruling E, the plan guard and the executed rows); 300 -> 313, F8-I1..I5, the identity control and 7 identity mutations (ruling A); #13894 review: 280 -> 300, F8-O1 x3, F8-26..34, L9-L12, R11, G4-M6..M8; #12867 C-a: 223 -> 280, the F8 / Guard 4 rows (F8-1..25, L1-L8, R1-R10, G4-M1/M2/M3/M5, F8-H1, S1-S6, E1-E3); measured 2026-12-08 (#12867 J-a review D1: 233 -> 223, R10-4/R10-6, R10-T1..T6 and M50/M51 deleted); 2026-12-07 (#12867 J-a: 211 -> 233, the R10, TOCTOU re-check and DR-1 rows and M50/M51; 2026-11-29 #13113: 195 -> 211, the Guard 2 heartbeat rows and M44-M49; 2026-11-28 H3; round 3: 193, the live-binding rows and M28-M43; review: 121 -> 136, the Guard 2 grep rows moved to the workflow suite, Q-R1/Q-R2/B5/B6 rows and mutations added; round 2: 144, the before.firewall_id rows and M26/M27)
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'test-bastion-host-replace-gate: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

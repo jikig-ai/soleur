@@ -429,7 +429,7 @@ bastion_connector_guard() {
   fi
   read -r v n <<<"$(classify_connector_census "$code" "$body")"
   if [[ "$v" == census_unavailable || ! "$n" =~ ^[0-9]+$ ]]; then
-    _bhrg_cg_abort "$g" "CENSUS UNREADABLE: the tunnel's connections did not read (http=${code//[^0-9]/}, verdict ${v:-none}), so whether ${target}'s connector is the only live one is unknown. An unreadable census is never zero connectors: fix the read the cause line above names, or wait if curl retries that cause, then re-dispatch."
+    _bhrg_cg_abort "$g" "CENSUS UNREADABLE: the tunnel's connections did not read (http=${code//[^0-9]/}, verdict ${v:-none}), so whether ${target}'s connector is the only live one is unknown. An unreadable census is never zero connectors. With http=200 the body was cut or is not a census: re-dispatch. Otherwise fix the read the cause line above names, or wait if curl retries that cause, then re-dispatch."
     return 1
   fi
   ids="$(census_live_client_ids "$body")" || ids=""
@@ -445,7 +445,7 @@ bastion_connector_guard() {
     return 0
   fi
   if [[ "$bid" == unread ]]; then
-    _bhrg_cg_abort "$g" "BASTION ID UNREAD: one live connector, and the bastion's latest sent connector id did not read (the cause line above names the Hetzner server read, the Sentry read or an id sent after the census). An unread id is never 'no id': fix that read (cause=sent_after_census needs no fix), then re-dispatch."
+    _bhrg_cg_abort "$g" "BASTION ID UNREAD: one live connector, and the bastion's latest sent connector id did not read (the cause line above names it: the Hetzner server read, the Sentry read, the runner's clock, or an id sent after the census). An unread id is never 'no id': fix that read, or wait if curl retries that cause (cause=sent_after_census needs no fix), then re-dispatch."
     return 1
   fi
   if [[ "$bid" == - || "$expected" == - ]]; then
@@ -498,7 +498,7 @@ bastion_connector_guard() {
 # read (_bhrg_cg_bastion_sid) is deliberately not retried. The census is read before Sentry, so a retry widens that gap;
 # _bhrg_cg_judge refuses an id sent inside it.
 # client_rc is bc_curl's exit code: curl's, or 2, 64 or 78 when bc_curl refused and sent nothing.
-_BHRG_RETRIED="(curl retries only a timeout, 408, 429, 500, 502, 503 or 504, up to twice; client_rc 2, 64 or 78 with http_000: bc_curl may have refused before any request)"
+_BHRG_RETRIED="(curl retries, up to twice, a timeout, 408, 429, 500, 502, 503 or 504, and in newer versions 522 and 524; client_rc 2, 64 or 78 with http_000: bc_curl may have refused before any request)"
 
 # _bhrg_cg_census <body-out>: the census read. The body goes to <body-out>; the HTTP code is printed (000 when no
 # transfer happened, with a cause line on stderr). The token stays in this function's local: bc_curl reads it by name.
