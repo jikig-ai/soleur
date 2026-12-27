@@ -36,6 +36,7 @@ run_health_dir: .soleur/runs/feat-one-shot-13918-bastion-connector-test-hardenin
 - constraint: No production act, workflow dispatch or host replace. If an item changes what a live bastion would run, say so in the PR and do not replace the host.
 - constraint: Technical forks go to the CTO agent.
 - constraint: Every production act needs my typed go naming the exact command.
+- ci-is-the-gate: shall we rely on CI instead as the machine is contended?
 
 ## Review Phase
 
