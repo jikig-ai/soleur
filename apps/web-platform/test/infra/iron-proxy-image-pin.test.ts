@@ -32,6 +32,8 @@ import { gitFixtureEnv } from "../../../../plugins/soleur/test/lib/git-fixture-e
 const reEscape = (v: string): string => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Whether a text names Docker Hub, compared word by word. */
 const namesDockerHub = (v: string): boolean => v.split(/[^\w.]+/).some((w) => w === "docker.io" || w.endsWith(".docker.io"));
+/** The environment for a child process that needs no other: ours without `GIT_*`, so a git hook's repository never leaks in. */
+const childEnv = (): NodeJS.ProcessEnv => gitCleanEnv() as unknown as NodeJS.ProcessEnv;
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..", "..");
 const SIDECAR = path.join(REPO_ROOT, "apps/web-platform/infra/iron-proxy-image.provenance.md");
 const ENGINE = path.join(REPO_ROOT, "scripts/iron-proxy-image-mirror.sh");
@@ -65,7 +67,7 @@ function parsePin(text: string): Pin {
 }
 
 function enginePrintPin(): Partial<Pin> {
-  const r = spawnSync("bash", [ENGINE, "--mode", "print-pin"], { encoding: "utf8", cwd: REPO_ROOT });
+  const r = spawnSync("bash", [ENGINE, "--mode", "print-pin"], { encoding: "utf8", cwd: REPO_ROOT, env: childEnv() });
   if (r.status !== 0) throw new Error(`engine print-pin exited ${r.status}: ${r.stderr}`);
   const out: Partial<Pin> = {};
   for (const line of r.stdout.split("\n")) {
@@ -162,7 +164,7 @@ describe("Guard 1 — iron-proxy pin shape and retention fit", () => {
     const shapes = [[], ["--mode"], ["--mode", "bogus"], ["--mode", "print-pin", "--extra"], ["--digest", "x"], ["--digest", "print-pin"],
       ["--mode", ""], ["--mode", "verify|x"], ["--mode", "publish-ghcr|sign-ghcr"], ["--mode", "mirror"], ["--mode", "mirror-ghcr"]];
     for (const args of shapes) {
-      const r = spawnSync("bash", [ENGINE, ...args], { encoding: "utf8", cwd: REPO_ROOT });
+      const r = spawnSync("bash", [ENGINE, ...args], { encoding: "utf8", cwd: REPO_ROOT, env: childEnv() });
       const label = `args ${JSON.stringify(args)}`;
       expect(r.status, label).toBe(64);
       expect(r.stderr, label).toMatch(/^usage: iron-proxy-image-mirror\.sh/);
@@ -1534,7 +1536,7 @@ describe("Engine without the bearer library fails at setup with its own annotati
       mkdirSync(path.join(dir, "scripts"));
       const copy = path.join(dir, "scripts", "engine.sh");
       writeFileSync(copy, read(ENGINE));
-      const r = spawnSync("bash", [copy, "--mode", "print-pin"], { encoding: "utf8", cwd: dir });
+      const r = spawnSync("bash", [copy, "--mode", "print-pin"], { encoding: "utf8", cwd: dir, env: childEnv() });
       expect(r.status).toBe(1);
       expect(r.stderr).toContain("::error::IRON_PROXY_MIRROR_FAIL stage=setup could not load scripts/lib/bearer-curl.sh");
       expect(r.stdout).toBe("");
@@ -1872,7 +1874,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
       'blobs="$(jq -re "$ATTESTATION_BLOBS_JQ" <<<"$child_manifest")" \\',
     ]);
     const filter = /^ATTESTATION_BLOBS_JQ='([^']*)'$/m.exec(stripped)![1];
-    const jq = (doc: object) => spawnSync("jq", ["-re", filter], { input: JSON.stringify(doc), encoding: "utf8" });
+    const jq = (doc: object) => spawnSync("jq", ["-re", filter], { input: JSON.stringify(doc), encoding: "utf8", env: childEnv() });
     const ok = jq({ config: { digest: "sha256:c" }, layers: [{ digest: "sha256:l1" }, { digest: "sha256:l2" }] });
     expect([ok.status, ok.stdout.trim().split("\n")]).toEqual([0, ["sha256:c", "sha256:l1", "sha256:l2"]]);
     for (const bad of [
@@ -2163,6 +2165,7 @@ describe("Guard 2d — each cosign answer leads where CTO F36, F39, F42, F43 and
     spawnSync("bash", ["-c", `set -euo pipefail\n${/^fail\(\) \{.*\}$/m.exec(text)?.[0]}\nMODE=${mode}\nVERIFIED=${v}\nSIGNED=${s}\nREFUSED=${r}\n${tail}\n`], {
       encoding: "utf8",
       timeout: 15_000,
+      env: childEnv(),
     });
 
   it.each(DONE_LINES)("%s: the engine prints exactly the completion line the workflow requires, and only with its exact counts", (mode, _job, done) => {
@@ -2353,7 +2356,7 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     const hex = parsePin(read(SIDECAR)).digest.slice("sha256:".length);
     const GUARD5_PRODUCTION = new RegExp(`${PRODUCTION.source}|^scripts/`);
     const prod = (needle: string) => {
-      const r = spawnSync("git", ["grep", "-lIFi", needle], { encoding: "utf8", cwd: REPO_ROOT });
+      const r = spawnSync("git", ["grep", "-lIFi", needle], { encoding: "utf8", cwd: REPO_ROOT, env: childEnv() });
       expect([0, 1]).toContain(r.status);
       return r.stdout.split("\n").filter(Boolean).filter((f) => GUARD5_PRODUCTION.test(f) && !/\.test\.(sh|ts)$/.test(f) && f !== "apps/web-platform/infra/iron-proxy-image.provenance.md");
     };
@@ -2434,7 +2437,7 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     const pin = parsePin(read(SIDECAR));
     const hex = pin.digest.slice("sha256:".length);
     // PR-3b2 (CLO L13): the binary's sha256 joins the closed list beside the image name and the digest.
-    const r = spawnSync("git", ["grep", "-lIiE", `iron[^a-z0-9]{0,3}proxy|${hex}|${binarySha()}`], { encoding: "utf8", cwd: REPO_ROOT });
+    const r = spawnSync("git", ["grep", "-lIiE", `iron[^a-z0-9]{0,3}proxy|${hex}|${binarySha()}`], { encoding: "utf8", cwd: REPO_ROOT, env: childEnv() });
     // git grep: 0 = matches, 1 = none (impossible here: this file matches), anything else = error.
     expect(r.status, r.stderr).toBe(0);
     const hits = r.stdout.split("\n").filter(Boolean);
@@ -2543,7 +2546,7 @@ function fixtureIndex(platforms: [string, string][] = [["linux", "amd64"], ["lin
   return JSON.stringify({ schemaVersion: 2, mediaType: "application/vnd.oci.image.index.v1+json", manifests });
 }
 const sha256Of = (s: string) => {
-  const r = spawnSync("sha256sum", { input: s, encoding: "utf8" });
+  const r = spawnSync("sha256sum", { input: s, encoding: "utf8", env: childEnv() });
   return r.stdout.slice(0, 64);
 };
 
@@ -2612,9 +2615,9 @@ function runFetch(opts: {
     const fs = path.join(dir, "fs/usr/local/bin");
     mkdirSync(fs, { recursive: true });
     if (typeof binary === "string") writeFileSync(path.join(fs, "iron-proxy"), binary);
-    else spawnSync("ln", ["-s", binary.symlink, path.join(fs, "iron-proxy")]);
+    else spawnSync("ln", ["-s", binary.symlink, path.join(fs, "iron-proxy")], { env: childEnv() });
     const tarFile = path.join(dir, "fs.tar");
-    const t = spawnSync("tar", ["-cf", tarFile, "-C", path.join(dir, "fs"), "usr"], { encoding: "utf8" });
+    const t = spawnSync("tar", ["-cf", tarFile, "-C", path.join(dir, "fs"), "usr"], { encoding: "utf8", env: childEnv() });
     if (t.status !== 0) throw new Error(`fixture tar failed: ${t.stderr}`);
     writeFileSync(path.join(dir, "index.json"), index);
     const bin = path.join(dir, "bin");
@@ -2654,9 +2657,9 @@ function runFetch(opts: {
         ...(opts.env ?? {}),
       } as unknown as NodeJS.ProcessEnv,
     });
-    const outFiles = existsSync(out) ? spawnSync("ls", ["-A", out], { encoding: "utf8" }).stdout.split("\n").filter(Boolean) : [];
+    const outFiles = existsSync(out) ? spawnSync("ls", ["-A", out], { encoding: "utf8", env: childEnv() }).stdout.split("\n").filter(Boolean) : [];
     const binPath = path.join(out, "iron-proxy");
-    const st = existsSync(binPath) ? spawnSync("stat", ["-c", "%a", binPath], { encoding: "utf8" }).stdout.trim() : null;
+    const st = existsSync(binPath) ? spawnSync("stat", ["-c", "%a", binPath], { encoding: "utf8", env: childEnv() }).stdout.trim() : null;
     return {
       rc: r.status,
       stdout: r.stdout,
@@ -2841,7 +2844,7 @@ describe("AC-B22 / AC-L8 — the fetch script, release mode, against stub crane 
     for (const args of [[], ["--mode", "release"], ["--mode", "prod", "--out", "x"], ["--out", "x", "--mode", "release"], ["--mode", "release", "--out", "x", "extra"]]) {
       expect(runFetch({ args }).rc, args.join(" ")).toBe(64);
     }
-    const x = spawnSync("bash", ["-x", FETCH, "--mode", "release", "--out", "/nonexistent"], { encoding: "utf8" });
+    const x = spawnSync("bash", ["-x", FETCH, "--mode", "release", "--out", "/nonexistent"], { encoding: "utf8", env: childEnv() });
     expect(x.status).toBe(78);
   });
 
@@ -2946,10 +2949,10 @@ describe("Guard 5 / AC-L9 — the Dockerfile bake and the constant spawn path", 
     // A setting is a line that STARTS with the name (optionally exported or as a YAML key), not prose naming it.
     const SETS_WARN = "^[[:space:]]*(export[[:space:]]+)?[\"']?IMAGE_VERIFY_MODE[\"']?[[:space:]]*[:=][[:space:]]*[\"']?warn";
     for (const planted of ["IMAGE_VERIFY_MODE=warn", "export IMAGE_VERIFY_MODE=warn", '  IMAGE_VERIFY_MODE: "warn"', "IMAGE_VERIFY_MODE='warn'"]) {
-      expect(spawnSync("grep", ["-qE", SETS_WARN], { input: `${planted}\n` }).status, planted).toBe(0);
+      expect(spawnSync("grep", ["-qE", SETS_WARN], { input: `${planted}\n`, env: childEnv() }).status, planted).toBe(0);
     }
-    expect(spawnSync("grep", ["-qE", SETS_WARN], { input: "# under IMAGE_VERIFY_MODE=warn the deploy proceeds\n" }).status).toBe(1);
-    const r = spawnSync("git", ["grep", "-nIE", SETS_WARN, "--", "apps/web-platform/infra", "apps/web-platform/server", ".github", "scripts"], { encoding: "utf8", cwd: REPO_ROOT });
+    expect(spawnSync("grep", ["-qE", SETS_WARN], { input: "# under IMAGE_VERIFY_MODE=warn the deploy proceeds\n", env: childEnv() }).status).toBe(1);
+    const r = spawnSync("git", ["grep", "-nIE", SETS_WARN, "--", "apps/web-platform/infra", "apps/web-platform/server", ".github", "scripts"], { encoding: "utf8", cwd: REPO_ROOT, env: childEnv() });
     expect([0, 1]).toContain(r.status);
     // Tests drive the warn arm on purpose; nothing else may.
     const prod = r.stdout.split("\n").filter(Boolean).filter((l) => !/^[^:]*(\.test\.(sh|ts)|ci-deploy-test-[0-9]+-[a-z0-9-]+\.sh):/.test(l));
@@ -3114,7 +3117,7 @@ describe("AC-L8 (CTO ruling 2026-12-10) — the injector's restore path is the r
     expect(pins).not.toMatch(/iron/);
     // Premise guard: if a host ever pulls the iron-proxy image itself, obligation 7 reopens as option (a) (the image
     // joins REQUIRED_PINS and the restore engine checks its signature).
-    const r = spawnSync("git", ["ls-files", "apps/web-platform/infra"], { encoding: "utf8", cwd: REPO_ROOT });
+    const r = spawnSync("git", ["ls-files", "apps/web-platform/infra"], { encoding: "utf8", cwd: REPO_ROOT, env: childEnv() });
     const hostFiles = r.stdout.split("\n").filter((f) => /(^|\/)(ci-deploy\.sh|cloud-init[^/]*\.yml)$/.test(f));
     expect(hostFiles.length).toBeGreaterThan(1);
     for (const f of hostFiles) expect(read(path.join(REPO_ROOT, f)), `${f} names the iron-proxy image (obligation 7 option (a) reopens)`).not.toMatch(/iron[^a-z0-9]{0,3}proxy/i);
@@ -3288,7 +3291,7 @@ describe("Guard B1 — a recipe is complete and names what it builds (#14436)", 
 
   it("the build script's parser reads every committed recipe the way this test does", () => {
     for (const e of entries) {
-      const r = spawnSync("bash", [BUILD_SCRIPT, "--print-recipe", e.name.replace(/\.env$/, "")], { encoding: "utf8", timeout: 15_000 });
+      const r = spawnSync("bash", [BUILD_SCRIPT, "--print-recipe", e.name.replace(/\.env$/, "")], { encoding: "utf8", timeout: 15_000, env: childEnv() });
       expect(r.status, r.stderr).toBe(0);
       expect(Object.fromEntries(r.stdout.trim().split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]))).toEqual(parseRecipe(e).values);
     }
@@ -3338,7 +3341,7 @@ describe("Guard B1 — a recipe is complete and names what it builds (#14436)", 
       writeFileSync(path.join(dir, "scripts/b.sh"), read(BUILD_SCRIPT));
       const [bad] = list;
       writeFileSync(path.join(dir, "apps/web-platform/infra/iron-proxy-build", bad.name), bad.text);
-      const r = spawnSync("bash", [path.join(dir, "scripts/b.sh"), "--print-recipe", bad.name.replace(/\.env$/, "")], { encoding: "utf8", timeout: 15_000 });
+      const r = spawnSync("bash", [path.join(dir, "scripts/b.sh"), "--print-recipe", bad.name.replace(/\.env$/, "")], { encoding: "utf8", timeout: 15_000, env: childEnv() });
       expect(r.status).toBe(1);
       expect(r.stdout).toBe("");
       expect(r.stderr).toMatch(/^::error::IRON_PROXY_BUILD_FAIL stage=recipe /);
