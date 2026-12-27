@@ -48,6 +48,8 @@ infra/
 # `infra/lib/sdk-bash-probe.mjs` (`COPY --from=builder`) so ci-deploy.sh can `docker exec` it in the canary. Exact path
 # only: a `!infra/lib/` directory bang would re-include the lib siblings (shell helpers, tests).
 !infra/lib/sdk-bash-probe.mjs
+# PR-3e of #11637: the runner stage COPYs this script straight from the context (Git LFS downloads in broker sessions).
+!infra/lfs-get.sh
 # Re-include the host-bootstrap scripts baked into the image (#5921 / ADR-080).
 # The Dockerfile runner stage bakes these into /opt/soleur/host-scripts/ via
 # `COPY --from=builder /app/infra/<file>` so cloud-init can `docker cp` the set

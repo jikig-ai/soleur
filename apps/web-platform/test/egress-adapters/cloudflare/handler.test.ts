@@ -189,6 +189,26 @@ describe("Cloudflare outbound HTTPS adapter", () => {
     expect(overCapDecision.action).toBe("reject");
   });
 
+  // PR-3e (CTO O5): this adapter has no production importer and no forward arm yet, so it refuses one by name.
+  it("a forward verdict -> reject with the unsupported-outcome fault: nothing is sent", async () => {
+    const faults: string[] = [];
+    const decision = await handleCloudflareOutboundRequest(
+      {
+        async decide(): Promise<BrokerVerdict> {
+          return { outcome: "forward", stripHeaders: ["authorization"] };
+        },
+      },
+      { request: new Request("https://api.github.com/repos/other/repo", { method: "GET", headers: { Authorization: "token x" } }), sni: "api.github.com" },
+      (op) => faults.push(op),
+    );
+    expect(faults).toEqual(["unsupported-outcome"]);
+    expect(decision.action).toBe("reject");
+    if (decision.action === "reject") {
+      expect(decision.outcome).toBe("deny");
+      expect(decision.response.status).toBe(403);
+    }
+  });
+
   it("renders deny/pending responses with no-store, handles unsupported-outcome, handler-catch, and throwing fault sinks", async () => {
     const gitBytes = new Uint8Array([0x30, 0x30, 0x30, 0x30]);
     const pendingDecision = await handleCloudflareOutboundRequest(

@@ -21,7 +21,7 @@
 # The rendered bytes come from registry-userdata-budget.sh — the same terraform render the
 # dispatcher compares — so this rehearses what a replaced host would receive.
 #
-# Requires: sudo, docker, terraform, jq, python3 + PyYAML (ubuntu-24.04 runner). Exit 0 = rehearsed.
+# Requires: sudo, docker, terraform, jq, python3 + PyYAML (ubuntu-24.04 classic/containerd; ubuntu-26.04 host). Exit 0 = rehearsed.
 set -euo pipefail
 
 # Go's net package caches the hosts file for 5 s without a stat (src/net/hosts.go cacheMaxAge); +2 s margin.

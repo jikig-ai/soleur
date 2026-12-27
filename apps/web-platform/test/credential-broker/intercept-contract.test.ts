@@ -64,12 +64,17 @@ describe("contract shapes (type tests)", () => {
     expectTypeOf<keyof InterceptedRequest>().toEqualTypeOf<"method" | "host" | "connectTarget" | "sni" | "requestTarget" | "headers" | "body">();
     expectTypeOf<InterceptSession["binding"]>().toEqualTypeOf<VendBinding>();
     expectTypeOf<InterceptSession["repositories"]>().toEqualTypeOf<readonly string[]>();
+    expectTypeOf<InterceptSession["repositoryIds"]>().toEqualTypeOf<readonly number[]>();
     expectTypeOf<InterceptSession["credentialStandIn"]>().toEqualTypeOf<string | undefined>();
   });
 
   it("no verdict variant has a field that can hold a token, a header value or a body (AC-B19)", () => {
     expectTypeOf<keyof Variant<"passthrough">>().toEqualTypeOf<"outcome">();
     expectTypeOf<keyof Variant<"inject">>().toEqualTypeOf<"outcome" | "class" | "approvalId" | "stripHeaders">();
+    // PR-3e (CTO E1): a forward says which headers go, and nothing that could be read as a credential's class or approval.
+    expectTypeOf<keyof Variant<"forward">>().toEqualTypeOf<"outcome" | "stripHeaders">();
+    expectTypeOf<Variant<"forward">["stripHeaders"]>().toEqualTypeOf<readonly string[]>();
+    expectTypeOf<BrokerVerdict["outcome"]>().toEqualTypeOf<"passthrough" | "forward" | "inject" | "deny" | "pending">();
     expectTypeOf<keyof Variant<"deny">>().toEqualTypeOf<"outcome" | "reason" | "subreason" | "reply">();
     expectTypeOf<keyof Variant<"pending">>().toEqualTypeOf<"outcome" | "reason" | "approvalId" | "reply">();
     expectTypeOf<Variant<"inject">["class"]>().toEqualTypeOf<InjectClass>();
@@ -78,9 +83,9 @@ describe("contract shapes (type tests)", () => {
     expectTypeOf<keyof BrokerReply>().toEqualTypeOf<"status" | "contentType" | "body">();
     // CTO R1: a text or JSON reply is a string; a git-protocol reply on the two git POST legs is bytes.
     expectTypeOf<BrokerReply["contentType"]>().toEqualTypeOf<
-      "text/plain" | "application/json" | "application/x-git-receive-pack-result" | "application/x-git-upload-pack-result"
+      "text/plain" | "application/json" | "application/vnd.git-lfs+json" | "application/x-git-receive-pack-result" | "application/x-git-upload-pack-result"
     >();
-    expectTypeOf<Extract<BrokerReply, { body: string }>["contentType"]>().toEqualTypeOf<"text/plain" | "application/json">();
+    expectTypeOf<Extract<BrokerReply, { body: string }>["contentType"]>().toEqualTypeOf<"text/plain" | "application/json" | "application/vnd.git-lfs+json">();
     expectTypeOf<Extract<BrokerReply, { body: Uint8Array }>["contentType"]>().toEqualTypeOf<
       "application/x-git-receive-pack-result" | "application/x-git-upload-pack-result"
     >();

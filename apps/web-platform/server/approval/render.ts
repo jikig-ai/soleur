@@ -8,11 +8,13 @@
  * never claims an outcome. No value is truncated (a card never shows "+N more").
  */
 
-import { isZeroCommitSha, type CanonicalAction, type CanonicalValue, type VendCanonicalAction } from "./canonical";
+import { isZeroCommitSha, vendRestTemplate, type CanonicalAction, type CanonicalValue, type VendCanonicalAction } from "./canonical";
 import { CREDENTIAL_VEND_TOOL, GITHUB_PUSH_BRANCH_TOOL, GITHUB_TRIGGER_WORKFLOW_TOOL, isToolCallApprovalTool, type ApprovalRequiredName, type ApprovalToolName } from "./tools";
 import { APPROVAL_COPY, AUTONOMOUS_CARD_COPY_PROVISIONAL as AUTONOMOUS, VEND_CARD_COPY as VEND, type VendWhat } from "@/lib/approval-copy";
 import { revealInvisible } from "@/lib/approval-card-state";
 import { isSupersededWorkflowAction } from "./superseded";
+import { parseVendRestBody } from "./vend-rest-body";
+import type { ApprovalCardVendBody, ApprovalCardVendBodyEntry } from "@/lib/types";
 
 export interface ApprovalViewRow {
   label: string;
@@ -78,6 +80,8 @@ export interface VendView {
    * CTO F59), or the repository, method and path of a request. Never the hash: an amended commit is a new hash for the same branch.
    */
   targets: string[];
+  /** What a REST write posts, member by member (#13872). Present on every `rest` view, never on a push. */
+  body?: ApprovalCardVendBody;
 }
 
 export interface ApprovalView {
@@ -280,6 +284,52 @@ function vendUpdates(f: { [k: string]: CanonicalValue }): VendUpdate[] {
   });
 }
 
+/** Agent text in its own box. The size line counts code points and line feeds of the text as sent, before any marker. */
+const textBox = (label: string, text: string): ApprovalCardVendBodyEntry => ({
+  kind: "box",
+  label,
+  text,
+  helper: VEND.bodyBlock.size(text.split("\n").length, [...text].length),
+});
+
+/**
+ * The content of a REST write, from the hashed body text through the one parser the classifier and the schema use (#13872).
+ * Every member the parser accepts has an entry, also one that was not sent. A body the parser refuses cannot be in a hashed
+ * action; if one ever is, this throws a fixed message, so no card is shown and no body text reaches a log.
+ */
+function vendBody(method: string, path: string, repository: string, text: string): ApprovalCardVendBody {
+  const { label: L, bodyBlock: B } = VEND;
+  const template = vendRestTemplate(method, path, repository);
+  const body = template === null ? null : parseVendRestBody(template, text);
+  if (body === null) throw new Error("the REST body of a credential vend cannot be shown");
+  const note = (label: string, fixed: string): ApprovalCardVendBodyEntry => ({ kind: "note", label, text: fixed });
+  // `unshown`, here and below: a field added to `VendRestBody` without an entry fails the build.
+  if (body.endpoint === "issue-comment") {
+    const { endpoint, body: comment, ...unshown } = body;
+    unshown satisfies Record<string, never>;
+    return { endpoint, entries: [comment === "" ? note(L.comment, B.commentEmpty) : textBox(L.comment, comment)] };
+  }
+  const line = (label: string, value: string, helper: string | null = null): ApprovalCardVendBodyEntry => ({ kind: "line", label, text: value, helper });
+  const flag = (label: string, v: boolean | undefined) => (v === undefined ? note(label, B.notSet) : line(label, v ? B.yes : B.no));
+  const { endpoint, title, head, base, body: description, draft, maintainerCanModify, ...unshown } = body;
+  unshown satisfies Record<string, never>;
+  return {
+    endpoint,
+    entries: [
+      line(L.prTitle, title),
+      line(L.prHead, head, head.includes(":") ? B.headOwner : null),
+      line(L.prBase, base),
+      flag(L.prDraft, draft),
+      flag(L.prMaintainerEdits, maintainerCanModify),
+      description === undefined
+        ? note(L.prDescription, B.descriptionAbsent)
+        : description === ""
+          ? note(L.prDescription, B.descriptionEmpty)
+          : textBox(L.prDescription, description),
+    ],
+  };
+}
+
 function renderVendView(action: VendCanonicalAction): ApprovalView {
   const f = action.fields;
   const repository = str(f.repository);
@@ -290,6 +340,7 @@ function renderVendView(action: VendCanonicalAction): ApprovalView {
   let title: ApprovalViewSpan[];
   let changes: VendViewChange[] = [];
   let what: VendWhat;
+  let body: ApprovalCardVendBody | undefined;
 
   if (f.kind === "git-push") {
     what = "push";
@@ -363,7 +414,7 @@ function renderVendView(action: VendCanonicalAction): ApprovalView {
       { label: VEND.label.host, helper: null, lines: [host], inline: false, methodChip: null, notes: [] },
       { label: VEND.label.repository, helper: null, lines: [repository], inline: false, methodChip: null, notes: [] },
       { label: VEND.label.query, helper: VEND.helper.query, lines: [query === "" ? VEND.none : query], inline: false, methodChip: null, notes: [] },
-      { label: VEND.label.body, helper: VEND.helper.body, lines: [`sha256 ${str(f.body_sha256)}`], inline: false, methodChip: null, notes: [VEND.helper.bodyFootnote] },
+      { label: VEND.label.body, helper: VEND.helper.bodyFingerprint, lines: [`sha256 ${str(f.body_sha256)}`], inline: false, methodChip: null, notes: [VEND.helper.bodyFootnote] },
     );
     flat.push(
       row("REQUEST", `${method} ${path}`, "code"),
@@ -372,6 +423,7 @@ function renderVendView(action: VendCanonicalAction): ApprovalView {
       row("QUERY", query === "" ? VEND.none : query, "code"),
       row("BODY SHA-256", str(f.body_sha256), "code"),
     );
+    body = vendBody(method, path, repository, str(f.body));
   }
 
   const text = plain(title);
@@ -401,6 +453,7 @@ function renderVendView(action: VendCanonicalAction): ApprovalView {
         f.kind === "git-push"
           ? [repository, ...[...new Set(changes.map((c) => c.ref))].sort()]
           : [repository, str(f.method), str(f.path)],
+      ...(body ? { body } : {}),
     },
   };
 }

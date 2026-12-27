@@ -121,6 +121,8 @@ const NOT_ALERTED: { reason: string; subreason?: string }[] = [
   { reason: "consume-failed", subreason: "not_found" },
   { reason: "consume-failed", subreason: "expired" },
   { reason: "consume-failed", subreason: "already_consumed" },
+  { reason: "body-too-large", subreason: "body-over-card-cap" },
+  { reason: "invalid-action", subreason: "body-not-showable" },
 ];
 
 describe("credential-vend-refused: the emitter", () => {

@@ -4527,7 +4527,7 @@ assert "#9927 G2 MUTATION: a one-line combined/quoted arm '  \"quoted-op\"|other
 # #9927 step D2-2 / #12158 — the NEW write path: DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE, an
 # `inngest-cutover` ENVIRONMENT secret (main-only + required-reviewer). The rollback/resume arms
 # consume it, and the first credential step of those ops refuses fail-closed (Guard 3 below runs it).
-# The older arm token has had no reader here since #14686 (#12158); its revoke is a later PR.
+# The older arm token has had no reader here since #14686, and #14722 removes it from config (#12158).
 # =============================================================================================
 G2W_RB="$(mktemp)"; SCRATCH+=("$G2W_RB")
 awk '/^            rollback\)$/,/^              ;;$/' "$WF" > "$G2W_RB"

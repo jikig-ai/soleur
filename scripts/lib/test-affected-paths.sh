@@ -1784,10 +1784,12 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   # #11848: cloud-init-user-data-size.test.ts reads and executes the real script via BUDGET_SH (join(INFRA, ...)); terraform-target-parity.test.ts only names it in a yaml-pin.
   "apps/web-platform/infra/inngest-userdata-budget.sh"
   "apps/web-platform/infra/inngest-wiped-volume-verify.sh"
+  "apps/web-platform/infra/lib/hcl-server-image.py"  # plugins/soleur/test/cloud-init-user-data-size.test.ts invokes it for hcloud_server.registry image guard (#13777)
   "apps/web-platform/infra/server.tf"  # plugins/soleur/test/ship-deploy-pipeline-fix-gate.test.ts:5
   "apps/web-platform/infra/seo-rulesets.tf"  # plugins/soleur/test/redirect-tombstones.test.ts:88
   "apps/web-platform/infra/push-infra-config.sh"  # plugins/soleur/test/ship-deploy-pipeline-fix-gate.test.ts:54
   "apps/web-platform/infra/seo-bulk-redirects.tf"  # plugins/soleur/test/marketing-content-drift.test.ts:310
+  "apps/web-platform/infra/zot-registry.tf"  # plugins/soleur/test/cloud-init-user-data-size.test.ts reads zot-registry.tf + asserts hcloud_server.registry image (#13777)
   "apps/web-platform/infra/modules/git-data-userdata/main.tf"  # plugins/soleur/test/ship-deploy-pipeline-fix-gate.test.ts:198
   "apps/web-platform/lib/c4-canonical.mjs"
   "apps/web-platform/package.json"  # plugins/soleur/scripts/merge-effect-class.test.sh:99
@@ -6439,5 +6441,24 @@ AFFECTED_TESTS_SCRIPTS_WEB1_HOSTKEY_WORKFLOW_PATHS=(
   "scripts/lib/command-manifest.py"
   "tests/scripts/lib/web1-hostkey-gate.sh"
   "tests/scripts/test-web1-hostkey-workflow.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-quiesce-gate.sh (Ref #14081, Vehicle 2 quiescence & observability prerequisite)
+AFFECTED_TESTS_SCRIPTS_WEB1_QUIESCE_GATE_PATHS=(
+  "tests/scripts/lib/web1-quiesce-gate.sh"
+  "tests/scripts/lib/web-host-replace-gate.sh"
+  ".github/workflows/web1-host-quiesce.yml"
+  "scripts/lib/command-manifest.py"
+  "tests/scripts/test-web1-quiesce-gate.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-host-quiesce-workflow.sh (Ref #14081, Vehicle 2 quiescence workflow prerequisite)
+AFFECTED_TESTS_SCRIPTS_WEB1_HOST_QUIESCE_WORKFLOW_PATHS=(
+  ".github/workflows/web1-host-quiesce.yml"
+  "scripts/lib/command-manifest.py"
+  "tests/scripts/lib/web1-quiesce-gate.sh"
+  "tests/scripts/test-web1-host-quiesce-workflow.sh"
   "scripts/lib/test-affected-paths.sh"
 )

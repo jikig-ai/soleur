@@ -190,6 +190,13 @@ export const VEND_CARD_COPY = {
     request: "Request",
     query: "Query",
     body: "Body",
+    prTitle: "Title",
+    prHead: "From branch",
+    prBase: "Into branch",
+    prDraft: "Draft",
+    prMaintainerEdits: "Let maintainers edit",
+    prDescription: "Description",
+    comment: "Comment",
   },
   helper: {
     repository: "The project on GitHub this change goes into.",
@@ -203,6 +210,28 @@ export const VEND_CARD_COPY = {
     query: "Extra details added to the address.",
     body: "Not shown. Your approval covers only a body with this fingerprint:",
     bodyFootnote: "A different body needs a new approval.",
+    bodyFingerprint: "An approval covers only a body with the fingerprint above.",
+  },
+  /**
+   * #13872: the content of a REST write, shown whole under the bound rows. Copy deck rows "REST content (#13872)" (pinned by
+   * test/approval/copy-deck.test.ts). `intro` must never say that only people who can open the repository can read it (CLO L13).
+   */
+  bodyBlock: {
+    heading: "What your agent asked to post",
+    intro:
+      "Written by your agent and shown as plain text. A hidden character appears as a code such as <U+200B>. Anyone who can open this repository on GitHub can read what is posted there.",
+    prScope: "This approval covers opening the pull request only. It does not review the changes on the branch, and the branch can still change.",
+    yes: "Yes",
+    no: "No",
+    notSet: "Not set. GitHub decides.",
+    descriptionAbsent: "No description in this request.",
+    descriptionEmpty: "The description is included but empty.",
+    commentEmpty: "The comment is empty.",
+    size: (lines: number, chars: number) =>
+      `${lines} ${lines === 1 ? "line" : "lines"}, ${chars} ${chars === 1 ? "character" : "characters"} in total. If the text is longer than the box, scroll inside it to read the rest.`,
+    headOwner: "The part before the colon is the GitHub account or organization this branch comes from.",
+    missing:
+      "This card can't show what your agent asked to post, so it can't be approved here. Reload to try again. If this message stays, let the request expire and ask your agent again.",
   },
   chip: { updates: "UPDATES BRANCH", creates: "CREATES BRANCH", deletes: "DELETES BRANCH", forcePush: "FORCE-PUSH" },
   none: "none",
@@ -214,7 +243,7 @@ export const VEND_CARD_COPY = {
     forcePushTitle: "Overwrites the history of",
     forcePushBody:
       "This is a force-push. Instead of adding to the branch, it replaces what is on GitHub now. Work on this branch that your agent's version does not include will no longer be on the branch.",
-    /** `fast_forward: "unknown"` (CTO F51): the same warning, plus this line. Copywriter sign-off owed before flag-on (C4). */
+    /** `fast_forward: "unknown"` (CTO F51): the same warning, plus this line. */
     forcePushUnconfirmed: "Soleur could not confirm this keeps the branch history, so it is shown as a force-push.",
     branchDeleteTitle: "Deletes the branch",
     branchDeleteBody: (repository: string) =>
@@ -271,13 +300,14 @@ export const VEND_CARD_COPY = {
     pushWhat: (n: number, repository: string) => `push to ${n} ${n === 1 ? "branch" : "branches"} in ${repository}`,
     restWhat: (verb: string, path: string, repository: string) => `${verb.toLowerCase()} ${path} in ${repository}`,
     pending: (what: string) => `Approval needed: ${what} with the GitHub access you connected to Soleur`,
-    approved: (what: string) => `You approved: ${what}`,
-    rejected: (what: string) => `You denied: ${what}`,
-    revoked: (what: string) => `You revoked: ${what}`,
+    // The item belongs to the workspace, so another Owner may have decided: no "You" (copywriter, 2026-12-26).
+    approved: (what: string) => `Approved for one use of your GitHub access: ${what}`,
+    rejected: (what: string) => `Denied, so your GitHub access was not used: ${what}`,
+    revoked: (what: string) => `Approval revoked, so your GitHub access can't be used: ${what}`,
     consumed: (what: string) => `Your GitHub access was used once: ${what}`,
     expired: (what: string, kind: VendWhat) => `Approval expired: ${what}. Your GitHub access was not used for this ${kind}.`,
     expiredAfterApproval: (what: string, kind: VendWhat) =>
-      `You approved this, but your agent never asked again: ${what}. Your GitHub access was not used for this ${kind}.`,
+      `Approved, but your agent never asked again: ${what}. Your GitHub access was not used for this ${kind}.`,
   },
 } as const;
 

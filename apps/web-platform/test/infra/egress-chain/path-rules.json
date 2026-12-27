@@ -1,0 +1,19 @@
+[
+  { "host": "api.github.com", "methods": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"], "paths": ["/repos/o/r/*"] },
+  { "host": "api.github.com", "methods": ["GET", "HEAD"], "paths": ["/repositories/1/*"] },
+  { "host": "codeload.github.com", "methods": ["GET", "HEAD"], "paths": ["/o/r/*"] },
+  {
+    "host": "github.com",
+    "methods": ["GET", "POST"],
+    "paths": [
+      "/o/r/info/refs",
+      "/o/r/git-upload-pack",
+      "/o/r/git-receive-pack",
+      "/o/r/info/lfs/objects/batch",
+      "/o/r.git/info/refs",
+      "/o/r.git/git-upload-pack",
+      "/o/r.git/git-receive-pack",
+      "/o/r.git/info/lfs/objects/batch"
+    ]
+  }
+]
