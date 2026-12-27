@@ -10,7 +10,7 @@ Every merge and dispatch waits for the owner's typed go on the exact command.
 - [x] 0.1 Correct ADR-327 and ADR-100, and add the Inngest paths to the census
 - [x] 0.2 Add the plan and this file
 - [x] 0.3 Record the CPO sign-off in the plan (C1 to C6)
-- [ ] 0.4 Update #12868, #12869, #12871 and #9421
+- [x] 0.4 Update #12868, #12869, #12871 and #9421
 
 ## Gate before PR 1
 
