@@ -1,0 +1,61 @@
+# Declared differences of commit 2 against commit 1 (#14651). Commit 1 against the merge-base declares none.
+# Written from a prototype before any comparison ran. Columns: subject, change, value (tab-separated).
+# subject: a file, or label:<label> for a row of the printed selection. change: +edge, +probe, +read, order, bit01.
+apps/web-platform/test/byok-buffer-refactor.test.ts	+probe	e 1 vitest
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+edge	^apps/web-platform/
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	d 0 apps/web-platform/
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 0 apps/web-platform/
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 # so its payload must log under its own allowlisted logger -t tag.
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 $
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 2>/dev/null)
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 =
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 CONTAINER_NAME
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 Not
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 Two
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 admits
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 admits.
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 and
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 apps/web-platform/test/infra/apps/web-platform
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 apps/web-platform/test/infra/apps/web-platform/infra
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 apps/web-platform/test/infra/apps/web-platform/infra/vector.toml
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 apps/web-platform/test/infra/apps/web-platform/server/observability.ts
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 array):
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 assertions
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 blocks
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 carries
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 exists
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 from
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 line
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 must
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 of
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 server/observability
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 skipping
+apps/web-platform/test/infra/vector-pii-scrub.test.sh	+probe	e 1 sys.stdout.write(sys.stdin.read().replace(
+apps/web-platform/test/soleur-go-runner.test.ts	+probe	e 1     // Payload assertions (parity with the awaiting-user tests): the
+apps/web-platform/test/soleur-go-runner.test.ts	+probe	e 1     // onResult payload widened 2026-05-12 to carry the 4-token usage
+apps/web-platform/test/soleur-go-runner.test.ts	+probe	e 1     const u2028Payload = 
+apps/web-platform/test/soleur-go-runner.test.ts	+probe	e 1     const u2029Payload = 
+apps/web-platform/test/soleur-go-runner.test.ts	+probe	e 1     expect(buildSoleurGoSystemPrompt({ artifactPath: u2028Payload })).not.toContain(
+apps/web-platform/test/soleur-go-runner.test.ts	+probe	e 1     expect(buildSoleurGoSystemPrompt({ artifactPath: u2029Payload })).not.toContain(
+apps/web-platform/test/soleur-go-runner.test.ts	+probe	e 1 @/server/conversation-routing
+apps/web-platform/test/soleur-go-runner.test.ts	+probe	e 1 @/server/soleur-go-runner
+apps/web-platform/test/soleur-go-runner.test.ts	+probe	e 1 @anthropic-ai/claude-agent-sdk
+apps/web-platform/test/soleur-go-runner.test.ts	+probe	e 1 `/soleur:go`
+apps/web-platform/test/soleur-go-runner.test.ts	+probe	e 1 of
+apps/web-platform/test/soleur-go-runner.test.ts	+probe	e 1 type
+apps/web-platform/test/soleur-go-runner.test.ts	+probe	e 1 vitest
+plugins/soleur/test/dockerfile-copy-dockerignore-parity.test.ts	+probe	e 1 .`
+plugins/soleur/test/dockerfile-copy-dockerignore-parity.test.ts	+probe	e 1 .`)
+plugins/soleur/test/dockerfile-copy-dockerignore-parity.test.ts	+probe	e 1 `./<path>.sh`,
+plugins/soleur/test/dockerfile-copy-dockerignore-parity.test.ts	+probe	e 1 bun:test
+plugins/soleur/test/dockerfile-copy-dockerignore-parity.test.ts	+probe	e 1 node:child_process
+plugins/soleur/test/dockerfile-copy-dockerignore-parity.test.ts	+probe	e 1 node:fs
+plugins/soleur/test/dockerfile-copy-dockerignore-parity.test.ts	+probe	e 1 node:path
+plugins/soleur/test/dockerfile-copy-dockerignore-parity.test.ts	+probe	e 1 scripts/<x>.sh
+plugins/soleur/test/dockerfile-copy-dockerignore-parity.test.ts	+probe	e 1 scripts/<x>.sh`.
+plugins/soleur/test/dockerfile-copy-dockerignore-parity.test.ts	+probe	e 1 scripts/gen.sh
+plugins/soleur/test/dockerfile-copy-dockerignore-parity.test.ts	+probe	e 1 scripts/new-run.sh
+plugins/soleur/test/dockerfile-copy-dockerignore-parity.test.ts	+probe	e 1 scripts/postrun.sh
+plugins/soleur/test/dockerfile-copy-dockerignore-parity.test.ts	+probe	e 1 scripts/x.sh
+label:scripts/lint-orphan-test-suites-mutations-a	order	edge
+label:scripts/lint-orphan-test-suites-mutations-b	order	edge
