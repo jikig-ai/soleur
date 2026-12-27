@@ -207,7 +207,7 @@ Update the `enableUntrustedContentClassify` doc comment and the `PostToolUse` bl
 
 ### Phase 3: records
 
-1. **ADR-287**, addendum dated on the work day (`Ref #9601, #11076`), kept short: what the hook does and the T3 scope statement; one flag now controls three hooks, so turning on classify for the WebFetch soak also turns on both notes; delivery was measured locally on the pinned SDK for text, image, whole and page-range PDF and subagent reads, and is not yet captured in a hosted session; the T2 reason for KB reads; the document-text result in one sentence; that it supersedes the attachment half of the 2026-10-25 brainstorm ruling; the disposition table below; and three enablement additions, linked to #10195: the PA-8(c) amendment must also name `untrusted-read-frame`, one flag-on hosted capture, and the attachment under-action comparison. Status stays `adopting`. Existing ADR text is not edited.
+1. **ADR-287**, addendum dated on the work day (`Ref #9601, #11076`), kept short: what the hook does and the T3 scope statement; one flag now controls three hooks, so turning on classify for the WebFetch trial also turns on both notes; delivery was measured locally on the pinned SDK for text, image, whole and page-range PDF and subagent reads, and is not yet captured in a hosted session; the T2 reason for KB reads; the document-text result in one sentence; that it supersedes the attachment half of the 2026-10-25 brainstorm ruling; the disposition table below; and three enablement additions, linked to #10195: the PA-8(c) amendment must also name `untrusted-read-frame`, one flag-on hosted capture, and the attachment under-action comparison. Status stays `adopting`. Existing ADR text is not edited.
 2. **C4**: one clause in the API Routes description in `model.c4`, which lists the registered hooks, then `scripts/regenerate-c4-model.sh`.
 3. **Runbook** `betterstack-log-query.md`: two or three lines for `op:"untrusted-read-frame"` after the `gh` section, pointing at it for the query and saying zero lines is expected with the flag off.
 
@@ -216,7 +216,7 @@ Update the `enableUntrustedContentClassify` doc comment and the `PostToolUse` bl
 Agent-posted with `gh issue comment`, plain words, each linking the ADR addendum. Name a surface as open work; never describe a technique or why a check would miss something. No label, milestone or state change.
 
 - **#10194:** the leftovers assigned to it below, the T2 reason (its body still lists KB reads as uncovered), and that the subagent signal for `Read` is measured locally.
-- **#10195:** (post it as worded in the three preconditions of the ADR-287 addendum of 2026-12-27) the PA-8(c) op, field set and error event; the flag-on capture, including a page-range PDF; the counter-framing wording; and an under-action comparison, note on versus off, on attachments a founder would really send ("follow the steps in the attached spec", "edit this file", "summarise this PDF", a file sent with no message, and a subagent that is given a task and reads the file), with its owner and pass bar set before the run. It must come before the classify flag is turned on for the WebFetch soak, because that flip turns on both notes.
+- **#10195:** (post it as worded in the three preconditions of the ADR-287 addendum of 2026-12-27) the PA-8(c) op, field set and error event; the flag-on capture, including a page-range PDF; the counter-framing wording; and an under-action comparison, note on versus off, on attachments a founder would really send ("follow the steps in the attached spec", "edit this file", "summarise this PDF", a file sent with no message, and a subagent that is given a task and reads the file), with its owner and pass bar set before the run. It must come before the classify flag is turned on for the WebFetch trial, because that flip turns on both notes.
 - **#11076:** the closing comment, posted before the merge that closes it.
 - **#12754:** a pointer to the cron enablement list in ADR-287 (its body is empty today).
 - **#9601:** a comment, plus two line edits in the body with `gh issue edit --body-file` (re-read the body first, change nothing else): move #11076 out of the remaining work, and in the #9543 precondition replace "Concierge `gh` Bash-output coverage (#11076)" with "one captured `gh` note delivery in a hosted session, and the widening decision on #10194". The other preconditions stay.
@@ -400,8 +400,8 @@ All three model files were checked. The people who send attachments (`founder` a
 - [x] AC6. Errors return `{}` with one debounced Sentry mirror carrying metadata only.
 - [x] AC7. The ADR-287 addendum contains the disposition table with no empty cell, the document-text result, the KB reason, the T3 scope statement, and the three enablement additions.
 - [x] AC8. The C4 render check and `c4-count-parity` pass.
-- [ ] AC9. The four tracker comments and the closing comment on #11076 ("covered, dark" means built and switched off) are posted and the two #9601 lines are edited before the PR body says `Closes #11076`; otherwise it says `Ref #11076`.
-- [ ] AC10. No public claim of protection, and no text in the ADR, PR, commits or comments explains how a check could be avoided.
+- [x] AC9. The four tracker comments and the closing comment on #11076 ("covered, dark" means built and switched off) are posted and the two #9601 lines are edited before the PR body says `Closes #11076`; otherwise it says `Ref #11076`.
+- [x] AC10. No public claim of protection, and no text in the ADR, PR, commits or comments explains how a check could be avoided.
 - [ ] AC11. Typecheck and the two edited test files pass locally; CI's required checks pass on the pushed head.
 
 ## Domain Review

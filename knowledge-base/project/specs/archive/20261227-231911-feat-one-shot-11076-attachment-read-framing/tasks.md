@@ -30,6 +30,6 @@ Rulings: `decision-challenges.md` in this folder. Load soleur:typescript-node be
 
 ## 4. Before merge
 
-- [ ] 4.1 Post the comments on #10194, #10195, #12754, #9601 and #11076 (closing comment: "covered, dark" means built and switched off), and edit the two #9601 body lines (plan Phase 4).
-- [ ] 4.2 PR body: `Closes #11076` only if 4.1 is done, otherwise `Ref #11076`. State that "covered, dark" means built and switched off. No public claim of protection.
+- [x] 4.1 Post the comments on #10194, #10195, #12754, #9601 and #11076 (closing comment: "covered, dark" means built and switched off), and edit the two #9601 body lines (plan Phase 4).
+- [x] 4.2 PR body: `Closes #11076` only if 4.1 is done, otherwise `Ref #11076`. State that "covered, dark" means built and switched off. No public claim of protection.
 - [ ] 4.3 CI's required `test` check passes on the pushed head. Do not run the full suite locally.

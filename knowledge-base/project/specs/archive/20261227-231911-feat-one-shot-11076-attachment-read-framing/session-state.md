@@ -62,3 +62,10 @@ Next: one verification pass over all fix commits.
 ## Verification pass (range 36f318e..24253c2, 1 of 1 seat)
 
 0 P1, 0 P2, 3 P3 on record wording, left as they are: V-1 the plan's disposition row has no scope qualifier (the ADR row has it), V-2 this ledger gave no disposition for L19 and half of L6, V-3 plan P2 and AC2 do not name the debounced ERROR line (ADR item 7 does). L19 (an existing timing test, slow under load) is not touched by this change.
+
+## Ship Phase
+
+- 2026-12-27: comments posted on #10194, #10195, #12754, #9601 and #11076; the two #9601 body lines edited (AC9).
+- AC11 and task 4.3 stay unticked here: CI runs on the pushed head, after this file is archived. The PR's checks are the record.
+- Formatter gate, preflight and the pre-ready guards are recorded in the PR Test plan.
+- The advisor consult and the content consult found nothing to change; content decision: skip.
