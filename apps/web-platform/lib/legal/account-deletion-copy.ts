@@ -76,6 +76,14 @@ export const BACKUP_COPIES_NOTICE =
   "Encrypted backup copies made before you delete your account are not removed at once. " +
   "Each one expires on a fixed schedule, described in the Privacy Policy under Data Retention.";
 
+/**
+ * The same notice after a deletion, for the agent tool: it follows the COMPLETE or PENDING message.
+ * Wording: CLO review of PR #14811, item 7. Used only while `isBackupCopiesNoticeLive` is true.
+ */
+export const BACKUP_COPIES_AFTER_DELETION_NOTICE =
+  "Encrypted backup copies made before your account was deleted are not removed at once. " +
+  "Each one expires on a fixed schedule, described in the Privacy Policy under Data Retention.";
+
 /** False before the start day, and false when the start day is not a date. */
 export function isBackupCopiesNoticeLive(
   nowMs: number,
