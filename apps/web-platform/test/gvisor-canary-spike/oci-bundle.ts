@@ -137,6 +137,14 @@ function isForbiddenHostDeviceSource(posixPath: string): boolean {
   return norm === "/" || norm === "/dev" || norm.startsWith("/dev/");
 }
 
+function isCanonicalNonRootPosixPath(rawPath: string): boolean {
+  if (!rawPath || !rawPath.startsWith("/") || rawPath === "/" || rawPath.endsWith("/")) {
+    return false;
+  }
+  const norm = path.posix.normalize(rawPath);
+  return norm === rawPath && !rawPath.split("/").includes("..");
+}
+
 /**
  * Pure structural validator (Guard 2): ensures an OCI config carries zero
  * host/image-supplied device nodes, never exposes `/dev/cuse` or host `/dev/*` or `/`,
@@ -175,13 +183,7 @@ export function validateOciConfigNoDevices(config: OciConfig): void {
   for (const mount of config.mounts ?? []) {
     const rawDest = mount.destination;
     const destNorm = path.posix.normalize(rawDest);
-    if (
-      !rawDest.startsWith("/") ||
-      rawDest === "/" ||
-      rawDest.endsWith("/") ||
-      destNorm !== rawDest ||
-      rawDest.split("/").includes("..")
-    ) {
+    if (!isCanonicalNonRootPosixPath(rawDest)) {
       throw new DeviceNodeRejectedError(
         `mount destination must be a non-root canonical absolute POSIX path without trailing slash: ${rawDest}`,
       );
@@ -193,13 +195,7 @@ export function validateOciConfigNoDevices(config: OciConfig): void {
     const bind = isBindMount(mount);
 
     if (bind) {
-      if (
-        !rawSrc.startsWith("/") ||
-        rawSrc === "/" ||
-        rawSrc.endsWith("/") ||
-        srcNorm !== rawSrc ||
-        rawSrc.split("/").includes("..")
-      ) {
+      if (!isCanonicalNonRootPosixPath(rawSrc)) {
         throw new DeviceNodeRejectedError(
           `bind mount source must be a non-root canonical absolute POSIX path without trailing slash: ${rawSrc}`,
         );
@@ -245,6 +241,7 @@ export interface BuildS1aOciConfigOptions {
   readonly cwd?: string;
   readonly env?: readonly string[];
   readonly extraReadOnlyBinds?: readonly string[];
+  readonly extraReadOnlyMappedBinds?: readonly { readonly source: string; readonly destination: string }[];
   readonly extraReadWriteBinds?: readonly { readonly source: string; readonly destination: string }[];
   readonly networkMode?: "none" | "host";
   readonly statfsTypeReader?: StatfsTypeReader;
@@ -347,6 +344,48 @@ export function buildS1aOciConfig(opts: BuildS1aOciConfigOptions): OciConfig {
     options: ["rbind", "rw", "nodev", "nosuid"],
   });
   seenDestinations.add(workspaceContainerDir);
+
+  for (const roMapped of opts.extraReadOnlyMappedBinds ?? []) {
+    const rawDest = roMapped.destination;
+    if (!isCanonicalNonRootPosixPath(rawDest)) {
+      throw new DeviceNodeRejectedError(
+        `extraReadOnlyMappedBinds destination must be a non-root canonical absolute POSIX path: ${rawDest}`,
+      );
+    }
+    if (!roMapped.source || !roMapped.source.trim()) {
+      throw new DeviceNodeRejectedError(
+        `extraReadOnlyMappedBinds source must be a non-empty path (dest=${rawDest})`,
+      );
+    }
+    const dest = path.posix.normalize(rawDest);
+    if (
+      dest === "/dev" ||
+      dest.startsWith("/dev/") ||
+      dest === "/proc" ||
+      dest.startsWith("/proc/") ||
+      dest === "/sys" ||
+      dest.startsWith("/sys/") ||
+      dest === containerTmpDir ||
+      dest === "/home/sandbox" ||
+      dest === workspaceContainerDir
+    ) {
+      throw new DeviceNodeRejectedError(
+        `extraReadOnlyMappedBinds destination collides with reserved mount destination: ${dest}`,
+      );
+    }
+    if (seenDestinations.has(dest)) {
+      throw new DeviceNodeRejectedError(
+        `extraReadOnlyMappedBinds destination collides with an already-mounted destination: ${dest}`,
+      );
+    }
+    seenDestinations.add(dest);
+    mounts.push({
+      destination: dest,
+      type: "bind",
+      source: path.resolve(roMapped.source),
+      options: ["rbind", "ro", "nodev", "nosuid"],
+    });
+  }
 
   for (const rwBind of opts.extraReadWriteBinds ?? []) {
     const dest = path.posix.normalize(rwBind.destination);
