@@ -24,7 +24,7 @@ Every merge and dispatch waits for the owner's typed go on the exact command.
 - [ ] 1.3 Probe start rule
 - [ ] 1.4 `tunnel_origin_probe` and `tunnel_connector_degraded` events, the Sentry rule (live on merge) and the runbook
 - [ ] 1.5 Stricter replace route
-- [ ] 1.6 After the merge: replace rehearsal, then the real replace, then the after-read
+- [ ] 1.6 After the merge: replace rehearsal; check that no release or redeploy is running; then the real replace, then the after-read
 
 ## Gate before PR 2
 
@@ -45,6 +45,6 @@ Every merge and dispatch waits for the owner's typed go on the exact command.
 - [ ] 3.2 `running_version` in `deploy-status`, `web-hosts.lock` with weights, and the shared dispatch helper
 - [ ] 3.3 Per-host release jobs and the outcome email
 - [ ] 3.4 `track.sh`, `key-rotate.sh` and the two Inngest senders (#14362, #14363, #14364)
-- [ ] 3.5 `mode=serve` refuses a version mismatch (C6)
+- [ ] 3.5 `mode=serve` refuses a version mismatch (C6). No `mode=serve` runs before this merges
 - [ ] 3.6 Empty `access_birth_addrs`
 - [ ] 3.7 After the merge: one release verified on both hosts

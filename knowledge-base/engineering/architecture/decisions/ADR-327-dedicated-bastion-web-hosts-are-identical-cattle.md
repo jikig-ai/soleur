@@ -28,8 +28,8 @@ replaceable. The CTO ruled on this on 2026-11-10, and the ruling is binding:
   IP list) are computed from the map, and hand-kept copies are pinned to the derived value by test.
 - **No SSH-delivered config to web hosts.** Config arrives only via the baked image and cloud-init.
 - **Deploys and Inngest.** One `deploy-<key>.` hostname per web host through the bastion's connector.
-  Inngest reaches the web hosts through a private Hetzner load balancer (ADR-100 Decision 1's "private
-  VIP when active-active-N").
+  As decided on 2026-11-10, Inngest was to reach the web hosts through a private Hetzner load balancer
+  (ADR-100 Decision 1's "private VIP when active-active-N").
   > **Amended 2026-12-27 (#12868):** the private load balancer is dropped, and Inngest reaches the web hosts through the public serve URL.
   > Either tunnel connector may serve a hostname, not only the bastion's. See the addendum of that date.
 - **Retirement.** New hosts take new keys (`web-3`), never a reused `web-1`. Before web-1 is destroyed,
