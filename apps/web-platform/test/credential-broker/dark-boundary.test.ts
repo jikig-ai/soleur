@@ -159,7 +159,8 @@ describe("dark boundary", () => {
       const src = stripComments(sources.get(file) ?? "", file);
       expect(src.length).toBeGreaterThan(100);
       expect(src).not.toMatch(/\brequire\b|\bimport\s*\(/);
-      return [...src.matchAll(/\bfrom\s*["'`]([^"'`]*)["'`]|\bimport\s*["'`]([^"'`]*)["'`]/g)].map((m) => m[1] ?? m[2]).sort();
+      // No backtick and no whitespace: a static specifier has neither, and an agent text may hold "from `gh api`" or end a line in "from ".
+      return [...src.matchAll(/\bfrom\s*["']([^"'\s]*)["']|\bimport\s*["']([^"'\s]*)["']/g)].map((m) => m[1] ?? m[2]).sort();
     };
     expect(imports("server/credential-broker/vend-audit-keys.ts")).toEqual(["./inject-hosts", "@/lib/is-uuid"]);
     expect(imports("server/credential-broker/inject-hosts.ts")).toEqual([]);

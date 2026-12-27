@@ -11,6 +11,11 @@
  *   - `status`: an integer 100-599, else absent.
  *   - `method`: one of `METHODS`, else absent.
  *
+ * The injector writes a request's own fields inside an `audit` object (#11637 PR-3e; CTO N10, CLO K8). `host`, `status` and
+ * `method` are therefore each read from there, by the injector's one name for it (`AUDIT_KEYS`), when the line has no
+ * top-level key for that field. An `audit` that is not a plain object is ignored, and nothing else in it is ever read (path,
+ * action, error, peer address, annotations). `level` is top-level only.
+ *
  * A line longer than `MAX_LINE_CHARS` (UTF-16 units) is dropped whole (and the rest of it up to the next newline), so a child cannot grow
  * the buffer. Pure: no logger, no Sentry, no environment.
  */
@@ -23,6 +28,8 @@ const METHODS = Object.freeze(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", 
 const HOST_KEYS = Object.freeze(["host", "request_host", "upstream_host", "server_name", "sni"] as const);
 const STATUS_KEYS = Object.freeze(["status", "status_code", "response_status"] as const);
 const METHOD_KEYS = Object.freeze(["method", "request_method"] as const);
+/** The injector's own name of each field inside `audit`: read by name, never by a list of aliases (CLO K8 condition 1). */
+const AUDIT_KEYS = Object.freeze({ host: ["host"], status: ["status_code"], method: ["method"] } as const);
 const LEVEL_KEYS = Object.freeze(["level", "lvl", "severity"] as const);
 
 export interface ScrubbedLine {
@@ -40,6 +47,12 @@ const firstString = (o: Record<string, unknown>, keys: readonly string[]): strin
   return undefined;
 };
 
+/** `o.audit` when it is a plain object, else undefined. */
+const auditOf = (o: Record<string, unknown>): Record<string, unknown> | undefined => {
+  const a = o.audit;
+  return typeof a === "object" && a !== null && !Array.isArray(a) ? (a as Record<string, unknown>) : undefined; // safe: a parsed JSON object
+};
+
 /** Reduces one child output line to the closed field set; `null` when the line is not a JSON object (dropped whole). */
 export function scrubChildLine(line: string, injectHosts: readonly string[]): ScrubbedLine | null {
   if (line.length > MAX_LINE_CHARS) return null;
@@ -51,19 +64,24 @@ export function scrubChildLine(line: string, injectHosts: readonly string[]): Sc
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
   const o = parsed as Record<string, unknown>;
+  const audit = auditOf(o);
+  /** Where one field is read: the line itself when it has any top-level key for the field (its value may be unusable), else `audit`. */
+  const source = (topKeys: readonly string[], auditKeys: readonly string[]): readonly [Record<string, unknown>, readonly string[]] =>
+    audit === undefined || topKeys.some((k) => Object.hasOwn(o, k)) ? [o, topKeys] : [audit, auditKeys];
   const out: ScrubbedLine = {};
   const level = firstString(o, LEVEL_KEYS)?.toLowerCase();
   if (level && (LEVELS as readonly string[]).includes(level)) out.level = level as ScrubbedLine["level"];
-  const host = firstString(o, HOST_KEYS);
+  const host = firstString(...source(HOST_KEYS, AUDIT_KEYS.host));
   if (host !== undefined) out.host = injectHosts.includes(host.toLowerCase()) ? host.toLowerCase() : "other";
-  for (const k of STATUS_KEYS) {
-    const v = o[k];
+  const [statusFrom, statusKeys] = source(STATUS_KEYS, AUDIT_KEYS.status);
+  for (const k of statusKeys) {
+    const v = statusFrom[k];
     if (typeof v === "number" && Number.isInteger(v) && v >= 100 && v <= 599) {
       out.status = v;
       break;
     }
   }
-  const method = firstString(o, METHOD_KEYS)?.toUpperCase();
+  const method = firstString(...source(METHOD_KEYS, AUDIT_KEYS.method))?.toUpperCase();
   if (method && (METHODS as readonly string[]).includes(method)) out.method = method as ScrubbedLine["method"];
   return out;
 }

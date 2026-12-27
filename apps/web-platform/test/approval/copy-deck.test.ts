@@ -28,6 +28,8 @@ import { renderApprovalInboxTitle } from "@/server/approval/render";
 import { canonicalizeAction } from "@/server/approval/canonical";
 import { SAMPLES } from "./fixtures";
 
+const DECK = readFileSync(new URL("../../../../knowledge-base/product/design/approvals/credential-vend-copy-deck.md", import.meta.url), "utf8");
+
 // "ran" is an outcome word EXCEPT in the negated form "ran nothing" (CLO round 2, ruling 8): that states what the platform knows.
 const OUTCOME_WORDS = /\b(sent|executed|delivered)\b|\bran\b(?! nothing\b)/i;
 
@@ -289,7 +291,6 @@ describe("credential vend card copy (VEND_CARD_COPY)", () => {
 // #11637 PR-3b2 AC-B16 (CPO P-e, Q1; copywriter C4 2026-12-11): the approving-unavailable strings, pinned once, after the
 // copywriter pass, and held to the copy deck rows byte for byte (with `{push / request}` filled).
 describe("credential vend card copy: approving unavailable (broker_off, AC-B16)", () => {
-  const DECK = readFileSync(new URL("../../../../knowledge-base/product/design/approvals/credential-vend-copy-deck.md", import.meta.url), "utf8");
   const deckRow = (label: string): string => {
     const line = DECK.split("\n").find((l) => l.includes(`| ${label}`));
     expect(line, label).toBeDefined();
@@ -337,10 +338,44 @@ describe("credential vend card copy: approving unavailable (broker_off, AC-B16)"
   });
 });
 
-// #13872: the strings of the REST content block, held to their copy deck rows byte for byte. Additions only: PR-3e (#13618)
-// owns the final wording.
+it("the force-push line for a history Soleur could not confirm equals its signed copy deck row", () => {
+  const rows = [...DECK.matchAll(/^\| Card \| Warning: force-push, history not confirmed .*? \| (.+) \|$/gm)].map((m) => m[1]);
+  expect(rows).toEqual([VEND_CARD_COPY.warning.forcePushUnconfirmed]);
+});
+
+// #13618 part 1: the copywriter signed the deck, so an inbox title that leaves its row is unsigned copy.
+describe("credential vend inbox titles equal their copy deck rows", () => {
+  const PUSH = "push to {n} {branch / branches} in {owner/repo}";
+  const REST = "{verb, lower case} `{path}` in {owner/repo}";
+  const titles = new Map([...DECK.matchAll(/^\| Inbox \| (.+?) \| (.+) \|$/gm)].filter((m) => !/sub-line|hint/.test(m[1])).map((m) => [m[1].replace(/ \(copywriter .*\)$/, ""), m[2]]));
+  const I = VEND_CARD_COPY.inbox;
+
+  it.each(["push", "request"] as const)("every title row, for a %s", (kind) => {
+    const what = `{${PUSH} / ${REST}}`;
+    const signed = (label: string) => titles.get(label)?.replace("{push / request}", kind);
+    const produced: ReadonlyArray<[string, string]> = [
+      ["Needs you, git push title", I.pending(PUSH)],
+      ["Needs you, REST title", I.pending(REST)],
+      ["FYI, expired", I.expired(what, kind)],
+      ["FYI, approved but never used", I.expiredAfterApproval(what, kind)],
+      ["FYI, approved", I.approved(what)],
+      ["FYI, denied", I.rejected(what)],
+      ["FYI, revoked", I.revoked(what)],
+      ["FYI, used", I.consumed(what)],
+    ];
+    for (const [label, text] of produced) expect(text, label).toBe(signed(label));
+    expect([...titles.keys()]).toEqual(produced.map(([label]) => label));
+  });
+
+  it("the two item phrases fill the rows' placeholder", () => {
+    expect(I.pushWhat(1, "acme/widgets")).toBe("push to 1 branch in acme/widgets");
+    expect(I.pushWhat(2, "acme/widgets")).toBe("push to 2 branches in acme/widgets");
+    expect(I.restWhat("Create", "/repos/acme/widgets/pulls", "acme/widgets")).toBe("create /repos/acme/widgets/pulls in acme/widgets");
+  });
+});
+
+// #13872: the strings of the REST content block, held to their copy deck rows byte for byte.
 describe("credential vend card copy: the content of a REST write (#13872)", () => {
-  const DECK = readFileSync(new URL("../../../../knowledge-base/product/design/approvals/credential-vend-copy-deck.md", import.meta.url), "utf8");
   const deckRow = (label: string): string => {
     const lines = DECK.split("\n").filter((l) => l.startsWith(`| Card + landing | REST content (#13872), ${label}`));
     expect(lines, label).toHaveLength(1);
