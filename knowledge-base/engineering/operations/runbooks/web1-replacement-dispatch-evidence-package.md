@@ -1,0 +1,142 @@
+---
+title: "Pre-Production Compliant Dispatch & Evidence Package — Epic #14081 Web-1 Replacement"
+date: 2026-12-27
+owner: engineering
+status: hold-pending-operator-approval
+refs: [14081, 6964, 14409, 14367]
+depends_on:
+  - knowledge-base/operations/expenses.md
+  - knowledge-base/finance/cost-model.md
+  - knowledge-base/finance/memos/2026-12-27-web1-replacement-financial-approval.md
+---
+
+# Pre-Production Compliant Dispatch & Evidence Package — Epic #14081
+
+> **Status: STRICT PRODUCTION & CLOUD MUTATION HOLD (`Ref #14081`).** This runbook is a **non-mutating pre-production preparation package** assembling the landed prerequisite inventory, live `2026-12-27` read-only baseline snapshot, RFC 8785 `soleur.command_manifest.v1` dispatch contract templates for the sanctioned manual-only workflows, and the remaining blocking gates before any live cloud or production mutation. Zero live `workflow_dispatch`, `terraform apply`, `terraform destroy`, `terraform replace`, disposable rehearsal, or host-key capture is executed or authorized by this document. Every live command requires fresh same-day evidence, same-day CLO compliance re-review of the exact assembled dispatch package, and separate verbatim per-command authorization (`hr-menu-option-ack-not-prod-write-auth`).
+
+---
+
+## 1. Completed Non-Destructive Prerequisites on `main`
+
+All five non-destructive web-1 replacement prerequisite vehicles have landed on `main` (zero production mutations performed), alongside the PR `#14408` semantic-rebase correction (kept OPEN DRAFT under HOLD):
+
+| Vehicle | PR / Merge SHA | Deliverable | Live Dispatch Posture |
+|---|---|---|---|
+| Vehicle #1 (`#14419`) | PR `#14575` (`8fd0813cb2`) | Worktree root resolver, physical direct-child containment, and adversarial matrix (`ADR-353`) | Complete (tooling on `main`) |
+| Vehicle #3 (`web1-freeze-admission-prerequisite`) | PR `#14565` (`4e09dd722d`) | Fail-closed quiet-window freeze/admission gates, lease holder read, and entry-route registration | Complete (app code on `main`) |
+| Vehicle #4 (management failover) | PR `#14592` (`4fba183cd3`) | RFC 8785 `scripts/lib/command-manifest.py`, `tests/scripts/lib/web1-mgmt-failover-gate.sh`, `.github/workflows/web1-mgmt-failover.yml` | **HOLD** — `workflow_dispatch` only |
+| Vehicle #5 (host-key automation & containment) | PR `#14684` (`f791b0b2f9`) | `tests/scripts/lib/web1-hostkey-gate.sh`, `.github/workflows/web1-hostkey-capture.yml` (`preview` + read-only `verify`) | **HOLD** — `workflow_dispatch` only |
+| Vehicle #2 (quiescence & replacement/recovery/observability gates) | PR `#14743` (`7153092b48`, `v3.471.3`) | `.github/workflows/web1-host-quiesce.yml`, `tests/scripts/lib/web1-quiesce-gate.sh`, opt-in `web1_*` Q/F/R/recovery/stock/LB gates | **HOLD** — `workflow_dispatch` only |
+| Vehicle #6 (PR 2b listener narrowing plan) | PR `#14408` (OPEN DRAFT, HOLD) | 2026-12-27 semantic-rebase planning correction for post-replacement two-stage immutable loopback delivery + AC15 runtime verification | **HOLD** — post-replacement only (`AC14`) |
+
+---
+
+## 2. Live Read-Only Pre-Dispatch Telemetry Snapshot (2026-12-27)
+
+> **Freshness Warning:** Every read below is a point-in-time non-mutating baseline collected on `2026-12-27`. None of these reads authorizes a live dispatch; every prerequisite probe MUST be re-executed fresh on dispatch day inside the 24-hour manifest validity window.
+
+| Read-Only Surface | Automated Probe Source | 2026-12-27 Measured Result | Readiness Classification |
+|---|---|---|---|
+| Hetzner fleet inventory | Read-only Hetzner `/v1/servers`, `/v1/volumes`, `/v1/primary_ips`, `/v1/placement_groups`, `/v1/images?type=snapshot` | 6 running servers (`web-1` `cx33`, `web-2` `cpx22`, `bastion` `cpx12`, `inngest` `cpx22`, `git-data` `cpx22`, `registry` `cpx22`), 5 attached volumes (120 GB total; `hcloud_volume.workspaces_luks` `delete_protection=true`), 6 assigned IPv4s, 0 snapshots, 1 placement group (`soleur-web-spread`, 1 member: `web-2`) | Baseline verified; `web-1` not yet in `soleur-web-spread` |
+| Hetzner `hel1` server stock | Read-only Hetzner `/v1/server_types` `.locations[].available` | `cx33` unavailable (0/3 EU); `cx43` unavailable (0/3 EU); `cpx22` available (`EUR 16.49/mo net`); `cpx32` available (`EUR 29.99/mo net`) | Server size remains **UNDECIDED**; `available=true` is not a reservation |
+| Cloudflare Tunnel connector census | Read-only `/cfd_tunnel/<id>/connections` vs `apps/web-platform/infra/tunnel-connector-holders.lock` | `2` live connectors matching `tunnel_connector_holders 2`; 4 active QUIC connections each; all at `client_version=2026.10.4` (`is_pending_reconnect=false`) | Green baseline; re-read fresh via `scripts/tunnel-connector-census.sh` on dispatch day |
+| Better Stack webhook TLS health (30m) | `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 30m --grep SOLEUR_WEBHOOK_TLS_HEALTH --limit 10` | Both `soleur-web-platform` (`tls13_ok=1`, `tls12_refused=1`, `self_sessions=4`, peer sessions observed from both `10.0.1.70` and `10.0.1.11`) and `soleur-web-2` (`fetch_rc=0`, `tls13_ok=1`, `tls12_refused=1`, `self_sessions=4`) emit rows. **Attention item:** `soleur-web-platform` emitted `fetch_rc=93` on every observed 30m row | **Investigate `fetch_rc=93` on `soleur-web-platform` before live entry** |
+| Non-PII account count | Read-only `SELECT count(*), count(*) FILTER (WHERE deleted_at IS NULL), max(created_at) FROM auth.users` | `23` total, `23` active, latest `created_at` `2026-11-18T13:25:12Z` (`0` new accounts since 2026-12-09 / 2026-12-22) | `0` new accounts since the `2026-12-02` owner-typed classification (`0` arms-length accounts recorded then); fresh same-day owner-typed classification + D31 audit remain mandatory |
+| Latest `main` release & apply runs | `gh run list` on `web-platform-release.yml`, `apply-web-platform-infra.yml`, `apply-deploy-pipeline-fix.yml` | Release `52068613962` (`success`, `d6436717f4`), infra apply `52068351369` (`success`, `d6436717f4`), deploy-fix `51955926202` (`success`, `003294080e`) | Green baseline; re-verify exact merge SHA & coherent image digest on dispatch day |
+| Financial baseline | `knowledge-base/finance/memos/2026-12-27-web1-replacement-financial-approval.md` | Reconciled Fixed COGS `$414.59/mo`, R&D `>=$1,039.71/mo`, All-in Floor `>=$1,454.30/mo`; 72h worst-case `cpx32` rehearsal `EUR 3.65` net (`EUR 4.39` incl. 20% VAT) `<= EUR 10.00` NTE | CFO `APPROVED WITH CONDITIONS` (`2026-12-27`, `$0.00` variance); CLO `PASS`; `$0.00` spend authorized until verbatim pre-create approval |
+
+---
+
+## 3. Sanctioned Manual-Only Workflow Dispatch Contracts (AP-024 — Synthesized Templates, All HOLD)
+
+All three landed manual-only workflows enforce **AP-024 credential/step separation**:
+
+1. **Stage 1 (`mode=preview`):** Zero `environment:`, zero `secrets.*`, per-run concurrency group. Validates `soleur.command_manifest.v1` via RFC 8785 (JCS) (`scripts/lib/command-manifest.py`) and prints the exact 64-hex `command_manifest_sha256` and `VERDICT=PASS|HOLD`.
+2. **Stage 2 (`mode=verify` or `mode=actuate`):** Requires `refs/heads/main`, `run_attempt == 1`, `environment: web-platform-infra-apply`, and the exact verbatim `confirm_manifest_sha256` from Stage 1's `preview` run. Every dispatch requires separate verbatim authorization and same-turn terminal watch.
+
+### 3.1 Vehicle #4 — `.github/workflows/web1-mgmt-failover.yml`
+
+- **Phases:** `MGMT_SSH`, `MGMT_DEPLOY`, `MGMT_FALLBACK` (run one phase per manifest; `MGMT_FALLBACK` additionally binds `eligibility_json` to `evidence_bundle.bundle_sha256`).
+- **Command kind:** `terraform_saved_plan_apply`.
+- **Canonical targets / inputs:** `ssh://10.0.1.70:22` (`MGMT_SSH`), `https://10.0.1.11:9443` + `/etc/soleur/webhook-tls-ca.pem` (`MGMT_DEPLOY`), `cloudflare_load_balancer_pool.web_1[0]` / retained proxied fallback (`MGMT_FALLBACK`).
+- **Dispatch shape (HOLD — synthesized placeholder inputs; never run with placeholders):**
+
+```text
+Workflow: .github/workflows/web1-mgmt-failover.yml
+Inputs (Stage 1 preview):
+  phase: MGMT_SSH | MGMT_DEPLOY | MGMT_FALLBACK
+  mode: preview
+  manifest_json: <RFC 8785 soleur.command_manifest.v1 JSON graded locally via scripts/lib/command-manifest.py>
+  eligibility_json: <required for MGMT_FALLBACK only; SHA-256 bound to evidence_bundle.bundle_sha256>
+  reason: "Ref #14081 pre-Q management failover preview (<phase>)"
+
+Inputs (Stage 2 actuate — Tier-B gated, separate verbatim approval required):
+  phase: <same phase>
+  mode: actuate
+  manifest_json: <exact byte-identical manifest JSON from Stage 1>
+  confirm_manifest_sha256: <exact 64-hex digest emitted by Stage 1 preview>
+  eligibility_json: <exact byte-identical eligibility JSON for MGMT_FALLBACK>
+  reason: "Ref #14081 pre-Q management failover actuate (<phase>)"
+```
+
+### 3.2 Vehicle #5 — `.github/workflows/web1-hostkey-capture.yml`
+
+- **Phases:** `HOSTKEY_PREP` (pre-Q containment check) and `HOSTKEY_CAPTURE` (post-R/pre-serve non-dial off-host ECDSA-P256 fingerprint, `ADMIN_IPS` comparison, reviewed pin-PR single-file containment on `apps/web-platform/infra/web-1-ssh-host-key.pub`, fresh freeze revalidation, 28-web-1/10-web-2 parity, and 5-axis web-2 anti-substitution).
+- **Command kind:** `hostkey_verify` (`--expected-kind hostkey_verify`).
+- **Modes:** `preview` (credential-free offline grade) and `verify` (reviewer-gated read-only GitHub API verification; zero Terraform, zero SSH dial/TOFU, zero write credentials).
+- **Dispatch shape (HOLD — synthesized placeholder inputs):**
+
+```text
+Workflow: .github/workflows/web1-hostkey-capture.yml
+Inputs (Stage 1 preview / Stage 2 verify):
+  phase: HOSTKEY_PREP | HOSTKEY_CAPTURE
+  mode: preview | verify
+  manifest_json: <RFC 8785 soleur.command_manifest.v1 JSON with command.kind="hostkey_verify">
+  confirm_manifest_sha256: <empty on preview; exact 64-hex digest from Stage 1 on verify>
+  attestation_json: <required for HOSTKEY_CAPTURE: read-only soleur.identity_attestation.v1 JSON>
+  evidence_json: <host-key chronology, containment, and 28/10 parity evidence JSON>
+  web2_identity_json: <required for HOSTKEY_CAPTURE: web-2 anti-substitution reference JSON>
+  reason: "Ref #14081 host-key containment verification (<phase>)"
+```
+
+### 3.3 Vehicle #2 — `.github/workflows/web1-host-quiesce.yml`
+
+- **Phase:** `Q4` (`command.kind="host_quiesce"`, `--expected-kind host_quiesce`).
+- **Modes:** `preview` (credential-free offline grade of Q1–Q4 quiescence, `B1`–`B5` boundaries, exact inventory, write-sink census, DSAR continuity, and Phase 2.2 observability) and `verify` (reviewer-gated read-only GitHub API freeze-containment verification with `per_page=100` unfiltered release/apply checks and strict `total_count` truncation checks; zero Terraform, zero SSH, zero write credentials).
+- **Live guest-shutdown actuation:** Remains **HOLD** — `web1-host-quiesce.yml` is strictly read-only verification in Vehicle #2.
+- **Dispatch shape (HOLD — synthesized placeholder inputs):**
+
+```text
+Workflow: .github/workflows/web1-host-quiesce.yml
+Inputs (Stage 1 preview / Stage 2 verify):
+  mode: preview | verify
+  manifest_json: <RFC 8785 soleur.command_manifest.v1 JSON with phase="Q4", command.kind="host_quiesce">
+  confirm_manifest_sha256: <empty on preview; exact 64-hex digest from Stage 1 on verify>
+  b2_evidence_json: <B2 boundary evidence JSON bound to command.inputs.b2_bundle_sha256>
+  quiesce_evidence_json: <Q1-Q4 quiescence, inventory, write-sink, DSAR, and Phase 2.2 observability JSON>
+  reason: "Ref #14081 Q4 quiescence and freeze-containment verification"
+```
+
+---
+
+## 4. Remaining Blocking Gates Before Any Live Cloud or Production Mutation
+
+Every item below remains **OPEN / HOLD** and MUST be resolved before requesting verbatim per-command authorization for any live mutation:
+
+| # | Blocking Gate | Owner | Current Status | Discharge Requirement |
+|---|---|---|---|---|
+| G1 | **AC2 exact-tuple provider proof** (`hcloud_volume_attachment.workspaces_luks` `automount=false` wire/behavior proof) | Engineering (CTO) | **UNMET** | Compliant non-mutating exact-tuple proof channel; different-ID disposable rehearsal is supplemental research only and may never attach/mutate `hcloud_volume.workspaces_luks`. If unprovable, Q -> F(detach) -> R must be rejected |
+| G2 | **Tested GDPR Art. 32 personal-data restore** | Operations / Founder | **HOLD** | Mandatory tested restore evidence before live replacement (zero risk-acceptance waiver per 2026-12-22 operator ruling) |
+| G3 | **`soleur-web-platform` `fetch_rc=93` investigation** | Engineering (CTO) | **OPEN** | Diagnose why `soleur-web-platform` emitted `fetch_rc=93` in 2026-12-27 `SOLEUR_WEBHOOK_TLS_HEALTH` rows (while `soleur-web-2` emitted `fetch_rc=0`) before live entry |
+| G4 | **Live actuation workflow (`web1-host-replace.yml` + Q4 actuation)** | Engineering (CTO) | **NOT BUILT** | Vehicle #2 landed read-only `web1-host-quiesce.yml` + opt-in Q/F/R/recovery/stock/LB gates; live actuation vehicle requires separate design/review after G1–G3 |
+| G5 | **Operator-reserved governance & money decisions** | Operator (Founder) | **HOLD** | (a) Replacement server size selection immediately before live replacement (`cx33`/`cx43` currently out of stock in `hel1`; `cpx22`/`cpx32` available, neither approved); (b) bounded Mon–Fri CET maintenance window + support user message copy & cadence; (c) verbatim per-command authorization immediately before each live dispatch or disposable rehearsal create |
+| G6 | **Same-day pre-dispatch CLO & legal gates** | Legal (`soleur:legal:clo`) | **ARMED** | Fresh same-day owner-typed account classification + D31/standing pre-dispatch legal audit, GDPR Art. 5(2) retained root-disk (`keep_disk=true`) / D38 (`#13365`) accountability, and same-day CLO compliance re-review of the exact live assembled dispatch manifest & evidence package |
+| G7 | **Post-replacement PR `#14408` handoff (`AC14` / `AC15`)** | Engineering (CTO) + CLO | **HOLD** | Only AFTER live web-1 replacement completes on still-wildcard `0.0.0.0:9000` config and produces an evidence-complete handoff: rebase PR `#14408` (max-11-file cap, `#14409`/`#14367` mandatory, deferred alert prose disclosed, zero `tunnel.tf` edits) and execute post-replacement Steps A–E + AC15 runtime verification before closing `Ref #14081` |
+
+---
+
+## 5. Public-Repo Hygiene & Compliance Invariants
+
+- **Zero literal production Hetzner numeric server/volume IDs, zero PII/personal emails, zero credentials/tokens, and zero raw saved-plan bytes** appear in this runbook (consistent with `jikig-ai/soleur` public visibility, PR `#14743` LC-02, and the 2026-12-22 zero-external-reuse ruling).
+- **No external security posture claims:** Existing public LUKS disclosures in `docs/legal/*` and `scripts/encryption-posture-ledger.json` are untouched; `disclosed_as: "not-publicly-claimed"` remains enforced for genuinely new posture claims; `#14409` (runtime loopback bind/private-interface refusal) and `#14367` (compiled-CA directory boundary) remain mandatory qualifications.
+- **No SSH fallback:** Every telemetry probe in §2 uses sanctioned read-only APIs or no-SSH wrappers; zero interactive `ssh`, `docker exec`, `journalctl`, or manual Terraform commands are prescribed.
