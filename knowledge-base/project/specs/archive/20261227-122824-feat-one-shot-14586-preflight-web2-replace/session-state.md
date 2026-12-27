@@ -2,7 +2,7 @@
 
 ## Plan Phase
 
-- Plan file: knowledge-base/project/plans/2026-12-27-fix-jump-flip-preflight-web2-replace-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261227-122824-2026-12-27-fix-jump-flip-preflight-web2-replace-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-14586-preflight-web2-replace-20261227T081829Z
 - cto_spawns=1

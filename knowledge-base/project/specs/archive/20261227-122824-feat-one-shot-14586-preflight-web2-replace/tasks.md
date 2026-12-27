@@ -1,7 +1,7 @@
 ---
 lane: cross-domain
 branch: feat-one-shot-14586-preflight-web2-replace
-plan: knowledge-base/project/plans/2026-12-27-fix-jump-flip-preflight-web2-replace-plan.md
+plan: knowledge-base/project/plans/archive/20261227-122824-2026-12-27-fix-jump-flip-preflight-web2-replace-plan.md
 ---
 
 # Tasks: the preflight notices a web-2 replace after the rehearsal
@@ -33,4 +33,4 @@ Ref #14586, Ref #12867. No closing keyword. The plan holds the code, the row tab
 
 ## 4. Ship
 
-- [ ] 4.1 Comment on #14586: items done, `it_jlog_flowing` still open, and the push apply's second plan has no host-create check of its own.
+- [ ] 4.1 Comment on #14586: items done, `it_jlog_flowing` still open, and the push apply's second plan has no host-create check of its own.  Posted once the PR has landed, with the four wording points V1 to V4 of `session-state.md`.

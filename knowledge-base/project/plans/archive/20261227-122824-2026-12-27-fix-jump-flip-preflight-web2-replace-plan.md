@@ -64,7 +64,7 @@ This plan closes both, corrects one message and adds one row to the log reader's
 
 ## Rulings
 
-By the CTO agent, 2026-12-27: `knowledge-base/project/specs/feat-one-shot-14586-preflight-web2-replace/decision-challenges.md`. The main one: every web-host apply counts as web-2's. The API does not name the host, a wrong `bad` costs one read-only rehearsal, and it can never cause a wrong `ok`.
+By the CTO agent, 2026-12-27: `knowledge-base/project/specs/archive/20261227-122824-feat-one-shot-14586-preflight-web2-replace/decision-challenges.md`. The main one: every web-host apply counts as web-2's. The API does not name the host, a wrong `bad` costs one read-only rehearsal, and it can never cause a wrong `ok`.
 
 ## Files to Edit
 
@@ -250,13 +250,13 @@ discoverability_test:
 
 ## Acceptance Criteria
 
-- [ ] New rows that expect a change were seen red before the script edit. Then both suites pass: `bash scripts/jump-flip-preflight.test.sh` and `bash scripts/bastion-jump-log-read.test.sh`, run in parallel.
-- [ ] Each edit in the two matrices, made once on a scratch copy, turns at least one named row red. For the reader row the edit is dropping `$tail == null or` from `$fresh`.
-- [ ] `_gd_apply_since`, lifted from the edited script and run read-only on live data, gives `bad` for an arm start of 2026-12-26T09:00:00Z, naming `web_host_replace` and run 51928354527.
-- [ ] No evidence text is cut at 240 characters with 11-digit run ids.
-- [ ] `git diff --name-only origin/main...HEAD` lists only the three scripts, `knowledge-base/project/` files, and (ruled in review) one line each in ADR-289 and the runbook `bastion-host.md`.
-- [ ] A trial `git merge-tree` with #14706's head shows no conflict in the two shared scripts.
-- [ ] PR body and commits use "Ref #14586" and "Ref #12867" and no closing keyword.
+- [ ] New rows that expect a change were seen red before the script edit. Then both suites pass: `bash scripts/jump-flip-preflight.test.sh` and `bash scripts/bastion-jump-log-read.test.sh`, run in parallel. (The reader suite passed on the final code. The full preflight suite passed 905 of 905 before the last review fix; the run on the final code, 931 assertions, and CI are in the PR test plan.)
+- [x] Each edit in the two matrices, made once on a scratch copy, turns at least one named row red. For the reader row the edit is dropping `$tail == null or` from `$fresh`.
+- [x] `_gd_apply_since`, lifted from the edited script and run read-only on live data, gives `bad` for an arm start of 2026-12-26T09:00:00Z, naming `web_host_replace` and run 51928354527.
+- [x] No evidence text is cut at 240 characters with 11-digit run ids.
+- [x] `git diff --name-only origin/main...HEAD` lists only the three scripts, `knowledge-base/project/` files, and (ruled in review) one line each in ADR-289 and the runbook `bastion-host.md`.
+- [x] A trial `git merge-tree` with #14706's head shows no conflict in the two shared scripts.
+- [x] PR body and commits use "Ref #14586" and "Ref #12867" and no closing keyword.
 
 ## Domain Review
 
