@@ -252,7 +252,7 @@ discoverability_test:
 - [ ] Each edit in the two matrices, made once on a scratch copy, turns at least one named row red. For the reader row the edit is dropping `$tail == null or` from `$fresh`.
 - [ ] `_gd_apply_since`, lifted from the edited script and run read-only on live data, gives `bad` for an arm start of 2026-12-26T09:00:00Z, naming `web_host_replace` and run 51928354527.
 - [ ] No evidence text is cut at 240 characters with 11-digit run ids.
-- [ ] `git diff --name-only origin/main...HEAD` lists only the three scripts and `knowledge-base/project/` files.
+- [ ] `git diff --name-only origin/main...HEAD` lists only the three scripts, `knowledge-base/project/` files, and (ruled in review) one line each in ADR-289 and the runbook `bastion-host.md`.
 - [ ] A trial `git merge-tree` with #14706's head shows no conflict in the two shared scripts.
 - [ ] PR body and commits use "Ref #14586" and "Ref #12867" and no closing keyword.
 

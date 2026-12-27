@@ -32,3 +32,26 @@
 - constraint: Every production act needs my typed go naming the exact command
 - constraint: First check what my parallel agy session has done. Do not repeat its work
 - constraint: hold 14414 until the epic is done
+
+## Review Phase
+
+- Panel at 7b0f7a1754: 9 of 9 seats returned (class code, tier none from the plan, design-risk no), plus one coverage consult. cto_spawns=2 (the run's maximum).
+- Structural-cause roll-up: findings 1, 2 and 3 are one gap, the guard reads a list of named jobs while the property is "no host changed"; the structural seat listed it. Findings 4 and 5 are one gap, an answer that is short or malformed was read as "nothing happened".
+- Coverage consult: two leads, both dropped after a check. The replace and birth workflows refuse any attempt after the first and share one concurrency group, and the second lead needs a cancel in the seconds between two reads of one preflight.
+
+| # | Severity | Seats | Origin | Finding | Disposition |
+|---|---|---|---|---|---|
+| 1 | P1 | structural | pre-existing | a bastion birth run is not read | fixed inline |
+| 2 | P1 | structural | pre-existing | web-2's data disk can grow in a push apply, unseen | named in the header |
+| 3 | P2 | structural, semgrep, quality, test-design | this PR | the workflow pins miss command forms, a new bastion job, git-data's volume and key, a second apply step | fixed inline (tests) |
+| 4 | P2 | security, structural | pre-existing | run lists are not compared with `total_count`, a run without an id is skipped | fixed inline |
+| 5 | P2 | security, pattern | this PR | a malformed bastion job list reads as "no replace" | fixed inline |
+| 6 | P2 | security, quality, pattern, architecture | this PR | "no boot verdict, replace the bastion" is untrue for an unread or empty log and skips runbook steps | fixed inline |
+| 7 | P2 | architecture | this PR | after a web-2 replace a new arm run fails until the new key pin is merged | fixed inline |
+| 8 | P2 | test-design | this PR | edits that stay green: first page only, cancelled with a runner and no steps, cancelled with READY in the log, order of attempts, one web job missing | fixed inline (rows) |
+| 9 | P3 | pattern, quality, history | this PR | ADR-289, a runbook row and three comments are stale, no census row | fixed inline |
+| 10 | P3 | security | pre-existing | a zero end time counts as before the arm | fixed inline |
+| 11 | P3 | pattern | this PR | `GD_Q` calls a never-started job unreadable, no reason given | reason added |
+| 12 | P3 | simplicity, quality | this PR | `BR_Q` clauses, helper arguments, a dead log fixture, a redundant pin field | fixed inline |
+| 13 | P3 | quality | this PR | `GD_Q` and `_gd_apply_since` are git-data names | no rename (ruled) |
+| 14 | P3 | structural | this PR | a second host-changing step under another name inside a pinned job is not seen | closed: no such step exists, and the pin's comment names what it does not read |

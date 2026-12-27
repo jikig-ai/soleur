@@ -27,7 +27,7 @@ Ref #14586, Ref #12867. No closing keyword. The plan holds the code, the row tab
 ## 3. Verify
 
 - [x] 3.1 Raise `MIN_CASES` in the preflight suite by the assertions added.
-- [ ] 3.2 Run both suites in parallel: `bash scripts/jump-flip-preflight.test.sh` (about 10 minutes, so in the background with no shorter time limit) and `bash scripts/bastion-jump-log-read.test.sh` (4 s).
+- [x] 3.2 Run both suites in parallel: `bash scripts/jump-flip-preflight.test.sh` (about 10 minutes, so in the background with no shorter time limit) and `bash scripts/bastion-jump-log-read.test.sh` (4 s).
 - [x] 3.3 Make each edit named in the two matrices once on a scratch copy; at least one named row goes red. Run the copies in parallel.
 - [x] 3.4 The read-only live check, the 240-character check, the changed-file list and the trial merge with #14706, as in the acceptance criteria.
 
