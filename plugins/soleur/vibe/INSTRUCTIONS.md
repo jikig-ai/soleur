@@ -52,6 +52,7 @@ Canonical Soleur prose names Claude Code tools. Every tool referenced in Soleur'
 | SendMessage / ListAgents | No inter-agent messaging or live subagent enumeration tool exists. Collect `task` results in the root session and re-spawn with updated context when needed |
 | TaskCreate / TaskGet / TaskList / TaskUpdate / TaskStop | Use the built-in `todo` tool for step lists; no separate background-task CRUD API exists |
 | RemoteTrigger / PushNotification / ScheduleWakeup / CronCreate / CronDelete / CronList | No equivalent in Mistral Vibe CLI. Report the unsupported gate explicitly rather than simulating it |
+| EnterWorktree / ExitWorktree | No equivalent, and normally not needed: `worktree-manager.sh` creates the worktree itself. Only its exit code 75 asks for them, when a sandbox keeps `.git/worktrees` read-only. If that exit appears here, rerun the same command outside the sandbox, with approval where that is needed. Report the unsupported gate only if that is refused or not possible; do not commit on the main checkout |
 | NotebookEdit | No dedicated notebook tool; inspect and edit `.ipynb` JSON with `read_file` and `edit` |
 | Workflow scripts | Execute orchestration steps from the root session via `task` fan-outs (depth-1); never run Claude tool calls as shell JavaScript |
 
