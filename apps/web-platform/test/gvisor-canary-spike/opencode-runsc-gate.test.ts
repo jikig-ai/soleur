@@ -112,10 +112,30 @@ describe("Guard 3: synthetic OpenAI-compatible SSE mock server (mock-openai-sse.
       expect(badAuth.status).toBe(403);
 
       const badPath = await fetch(`${srv.baseUrl}/v1/models`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${SYNTHETIC_OPENROUTER_DECOY_KEY}`,
+        },
+        body: JSON.stringify({ model: "mistralai/mistral-5-flash", messages: [] }),
+      });
+      expect(badPath.status).toBe(404);
+
+      const badMethod = await fetch(`${srv.baseUrl}/v1/chat/completions`, {
         method: "GET",
         headers: { authorization: `Bearer ${SYNTHETIC_OPENROUTER_DECOY_KEY}` },
       });
-      expect(badPath.status).toBe(404);
+      expect(badMethod.status).toBe(404);
+
+      const nonObjectJson = await fetch(`${srv.baseUrl}/v1/chat/completions`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${SYNTHETIC_OPENROUTER_DECOY_KEY}`,
+        },
+        body: "null",
+      });
+      expect(nonObjectJson.status).toBe(400);
 
       const oversized = "x".repeat(MAX_MOCK_OPENAI_BODY_BYTES + 128);
       const tooBig = await fetch(`${srv.baseUrl}/v1/chat/completions`, {
@@ -246,7 +266,12 @@ describe("Guard 3: synthetic OpenAI-compatible SSE mock server (mock-openai-sse.
       }),
     }).catch(() => undefined);
 
-    await new Promise((r) => setTimeout(r, 30));
+    // Poll deterministically until emission 0 has been written so close() cancels an active timer
+    const deadline = Date.now() + 2000;
+    while (srv.getEmissions().length < 1 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(srv.getEmissions().length).toBeGreaterThanOrEqual(1);
     const t0 = Date.now();
     await srv.close();
     const closeMs = Date.now() - t0;
@@ -262,6 +287,7 @@ describe("Guard 3: exact-image pin verification, NDJSON parser, & OC-1..OC-7 eva
     expect(isSafeDockerImageRef("--privileged")).toBe(false);
     expect(isSafeDockerImageRef("-v")).toBe(false);
     expect(isSafeDockerImageRef("../evil:latest")).toBe(false);
+    expect(isSafeDockerImageRef("ghcr.io/foo/../bar:latest")).toBe(false);
     expect(isSafeDockerImageRef("ghcr.io/foo/bar;rm -rf /")).toBe(false);
 
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "s0-oc-pin-"));
@@ -381,12 +407,70 @@ describe("Guard 3: exact-image pin verification, NDJSON parser, & OC-1..OC-7 eva
     expect(pluginFail.flipToKataVirtioBlk).toBe(true);
     expect(pluginFail.criteria.find((c) => c.id === "OC-5")?.passed).toBe(false);
 
-    // (e) cross-sandbox leak -> OC-6 FAIL
+    // (e) cross-sandbox leak -> OC-6 FAIL, must NOT set flipToKataVirtioBlk
     const leakFail = evaluateOpencodeRunscGate({
       ...makePassingGateInputs(),
       oc6MemoryAndIsolation: { ...makePassingGateInputs().oc6MemoryAndIsolation, crossSandboxLeaks: 1 },
     });
     expect(leakFail.overallPassed).toBe(false);
+    expect(leakFail.flipToKataVirtioBlk).toBe(false);
     expect(leakFail.criteria.find((c) => c.id === "OC-6")?.passed).toBe(false);
+
+    // (f) OC-1 supply-chain fail -> overallPassed=false, flipToKataVirtioBlk=false
+    const oc1Fail = evaluateOpencodeRunscGate({
+      ...makePassingGateInputs(),
+      oc1SupplyChain: { ...makePassingGateInputs().oc1SupplyChain, opencodeBinarySha256Verified: false },
+    });
+    expect(oc1Fail.overallPassed).toBe(false);
+    expect(oc1Fail.flipToKataVirtioBlk).toBe(false);
+    expect(oc1Fail.criteria.find((c) => c.id === "OC-1")?.passed).toBe(false);
+
+    // (g) OC-7 amendment integrity fail -> overallPassed=false, flipToKataVirtioBlk=false
+    const oc7Fail = evaluateOpencodeRunscGate({
+      ...makePassingGateInputs(),
+      oc7AmendmentIntegrity: { ...makePassingGateInputs().oc7AmendmentIntegrity, historicalS1aFailPreserved: false },
+    });
+    expect(oc7Fail.overallPassed).toBe(false);
+    expect(oc7Fail.flipToKataVirtioBlk).toBe(false);
+    expect(oc7Fail.criteria.find((c) => c.id === "OC-7")?.passed).toBe(false);
+
+    // (h) Zero-sample-count floors & non-finite Infinity bypass rejection
+    const zeroSamples = evaluateOpencodeRunscGate({
+      ...makePassingGateInputs(),
+      oc2CliStartup: { ...makePassingGateInputs().oc2CliStartup, sampleCount: 0 },
+    });
+    expect(zeroSamples.criteria.find((c) => c.id === "OC-2")?.passed).toBe(false);
+
+    const zeroHooks = evaluateOpencodeRunscGate({
+      ...makePassingGateInputs(),
+      oc5BrokerPlugin: { ...makePassingGateInputs().oc5BrokerPlugin, hooksPassedCount: 0, hooksTotalCount: 0 },
+    });
+    expect(zeroHooks.criteria.find((c) => c.id === "OC-5")?.passed).toBe(false);
+
+    const infToolBare = evaluateOpencodeRunscGate({
+      ...makePassingGateInputs(),
+      oc4ShellToolRoundtrip: {
+        ...makePassingGateInputs().oc4ShellToolRoundtrip,
+        bareRoundtripP95Ms: Number.POSITIVE_INFINITY,
+        runscRoundtripP95Ms: 60_000,
+      },
+    });
+    expect(infToolBare.criteria.find((c) => c.id === "OC-4")?.passed).toBe(false);
+
+    const infMemBare = evaluateOpencodeRunscGate({
+      ...makePassingGateInputs(),
+      oc6MemoryAndIsolation: {
+        ...makePassingGateInputs().oc6MemoryAndIsolation,
+        barePeakMemMiB: Number.POSITIVE_INFINITY,
+        runscPeakMemMiB: 500,
+      },
+    });
+    expect(infMemBare.criteria.find((c) => c.id === "OC-6")?.passed).toBe(false);
+
+    const cuseFail = evaluateOpencodeRunscGate({
+      ...makePassingGateInputs(),
+      oc6MemoryAndIsolation: { ...makePassingGateInputs().oc6MemoryAndIsolation, cuseOpenBlocked: false },
+    });
+    expect(cuseFail.criteria.find((c) => c.id === "OC-6")?.passed).toBe(false);
   });
 });

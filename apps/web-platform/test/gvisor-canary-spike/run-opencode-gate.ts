@@ -48,24 +48,33 @@ function parseCliArgs(argv: readonly string[]): CliArgs {
   let imageRef: string = OPENCODE_EXACT_IMAGE_PIN.imageRef;
   let outJsonPath: string | undefined;
 
+  const requireValue = (flag: string, next: string | undefined): string => {
+    if (!next || next.startsWith("--")) {
+      throw new Error(`Missing value for ${flag}`);
+    }
+    return next;
+  };
+
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const next = argv[i + 1];
-    if (arg === "--runsc" && next) {
-      runscPath = next;
+    if (arg === "--runsc") {
+      runscPath = requireValue(arg, next);
       i += 1;
-    } else if (arg === "--archive" && next) {
-      archivePath = next;
+    } else if (arg === "--archive") {
+      archivePath = requireValue(arg, next);
       i += 1;
-    } else if (arg === "--bench-dir" && next) {
-      benchDir = next;
+    } else if (arg === "--bench-dir") {
+      benchDir = requireValue(arg, next);
       i += 1;
-    } else if (arg === "--image" && next) {
-      imageRef = next;
+    } else if (arg === "--image") {
+      imageRef = requireValue(arg, next);
       i += 1;
-    } else if (arg === "--out-json" && next) {
-      outJsonPath = next;
+    } else if (arg === "--out-json") {
+      outJsonPath = requireValue(arg, next);
       i += 1;
+    } else {
+      throw new Error(`Unknown CLI argument: ${arg}`);
     }
   }
 
@@ -130,7 +139,7 @@ function buildOpencodeEnv(opts: {
 }
 
 function toProcessEnv(envList: readonly string[]): NodeJS.ProcessEnv {
-  const out: NodeJS.ProcessEnv = { TERM: "xterm" };
+  const out: NodeJS.ProcessEnv = { NODE_ENV: process.env.NODE_ENV, TERM: "xterm" };
   for (const entry of envList) {
     const idx = entry.indexOf("=");
     if (idx > 0) {
@@ -145,37 +154,40 @@ function verifyHistoricalAndAmendedS1a(): {
   readonly amendedS1aPassesAllTen: boolean;
   readonly directfsFalseIneligible: boolean;
 } {
-  // Verbatim S1a 2026-12-26 measured values from knowledge-base/project/s1a-gvisor-canary-spike-results.md
+  // Verbatim S1a 2026-12-26 measured scoreboard from
+  // knowledge-base/project/s1a-gvisor-canary-spike-results.md (§2).
+  // Note: §2 publishes p50/p95/mean (plus max where gated); `minMs` and unreported `maxMs`
+  // carry non-gating lower/upper placeholders equal to p50/p95 where omitted in §2.
   const recorded: S1aMeasuredInputs = {
     s1a1ColdStart: {
-      bare: { count: 10, minMs: 40, p50Ms: 45, p95Ms: 53.7, maxMs: 60, meanMs: 46 },
-      runscDirectfs: { count: 10, minMs: 220, p50Ms: 250, p95Ms: 297.1, maxMs: 320, meanMs: 255 },
+      bare: { count: 10, minMs: 67.9, p50Ms: 67.9, p95Ms: 152.3, maxMs: 152.3, meanMs: 82.4 },
+      runscDirectfs: { count: 10, minMs: 213.5, p50Ms: 213.5, p95Ms: 297.1, maxMs: 297.1, meanMs: 230.0 },
     },
     s1a2GitClone: {
-      bare: { count: 5, minMs: 65, p50Ms: 70, p95Ms: 182.9, maxMs: 185, meanMs: 109 },
-      runscDirectfs: { count: 5, minMs: 820, p50Ms: 865.7, p95Ms: 976.2, maxMs: 980, meanMs: 881.3 },
-      runscGofer: { count: 5, minMs: 4900, p50Ms: 5100, p95Ms: 5213.9, maxMs: 5300, meanMs: 5080 },
+      bare: { count: 5, minMs: 70.0, p50Ms: 70.0, p95Ms: 182.9, maxMs: 182.9, meanMs: 109.0 },
+      runscDirectfs: { count: 5, minMs: 865.7, p50Ms: 865.7, p95Ms: 976.2, maxMs: 976.2, meanMs: 881.3 },
+      runscGofer: { count: 5, minMs: 2912.6, p50Ms: 2912.6, p95Ms: 5213.9, maxMs: 5213.9, meanMs: 3253.1 },
     },
     s1a3NpmInstall: {
-      bare: { count: 5, minMs: 800, p50Ms: 900, p95Ms: 1050, maxMs: 1100, meanMs: 920 },
-      runscDirectfs: { count: 5, minMs: 1700, p50Ms: 1850, p95Ms: 2068, maxMs: 2100, meanMs: 1880 },
-      runscGofer: { count: 5, minMs: 2900, p50Ms: 3100, p95Ms: 3255, maxMs: 3400, meanMs: 3120 },
+      bare: { count: 5, minMs: 1172.3, p50Ms: 1172.3, p95Ms: 1756.4, maxMs: 1756.4, meanMs: 1271.6 },
+      runscDirectfs: { count: 5, minMs: 2811.3, p50Ms: 2811.3, p95Ms: 3452.3, maxMs: 3452.3, meanMs: 2828.2 },
+      runscGofer: { count: 5, minMs: 3872.1, p50Ms: 3872.1, p95Ms: 5437.2, maxMs: 5437.2, meanMs: 4286.1 },
     },
     s1a4OpenCloseIo: {
-      bare: { count: 5, minMs: 140, p50Ms: 150, p95Ms: 162.5, maxMs: 170, meanMs: 152 },
-      runscDirectfs: { count: 5, minMs: 780, p50Ms: 840, p95Ms: 892.0, maxMs: 920, meanMs: 845 },
-      runscGofer: { count: 5, minMs: 2400, p50Ms: 2550, p95Ms: 2647.3, maxMs: 2700, meanMs: 2560 },
+      bare: { count: 5, minMs: 146.2, p50Ms: 146.2, p95Ms: 162.6, maxMs: 162.6, meanMs: 128.9 },
+      runscDirectfs: { count: 5, minMs: 674.6, p50Ms: 674.6, p95Ms: 892.0, maxMs: 892.0, meanMs: 706.3 },
+      runscGofer: { count: 5, minMs: 1987.7, p50Ms: 1987.7, p95Ms: 2647.3, maxMs: 2647.3, meanMs: 2076.1 },
     },
     s1a5ToolRoundtrip: {
-      bare: { count: 10, minMs: 160, p50Ms: 175, p95Ms: 188.0, maxMs: 200, meanMs: 176 },
-      runscDirectfs: { count: 10, minMs: 260, p50Ms: 290, p95Ms: 316.0, maxMs: 340, meanMs: 292 },
+      bare: { count: 10, minMs: 122.0, p50Ms: 122.0, p95Ms: 188.0, maxMs: 188.0, meanMs: 122.2 },
+      runscDirectfs: { count: 10, minMs: 193.0, p50Ms: 193.0, p95Ms: 316.0, maxMs: 316.0, meanMs: 207.5 },
     },
     s1a6StreamingDelta: {
-      bare: { count: 250, minMs: 0, p50Ms: 1, p95Ms: 5, maxMs: 38, meanMs: 2 },
-      runscDirectfs: { count: 250, minMs: 1, p50Ms: 2, p95Ms: 39, maxMs: 74, meanMs: 5 },
+      bare: { count: 250, minMs: 0, p50Ms: 1.0, p95Ms: 5.0, maxMs: 38.0, meanMs: 1.69 },
+      runscDirectfs: { count: 250, minMs: 1.0, p50Ms: 2.0, p95Ms: 39.0, maxMs: 74.0, meanMs: 7.78 },
     },
     s1a7Memory: {
-      bareSteadyMiB: 164.1,
+      bareSteadyMiB: 165.7,
       barePeakMiB: 168.6,
       runscSteadyMiB: 160.5,
       runscPeakMiB: 199.8,
@@ -185,8 +197,8 @@ function verifyHistoricalAndAmendedS1a(): {
       completed: 4,
       crashes: 0,
       crossSandboxLeaks: 0,
-      singleSandboxP95Ms: 1000,
-      concurrentP95Ms: 1180,
+      singleSandboxP95Ms: 3264.6,
+      concurrentP95Ms: 3867.8,
     },
     s1a9SyscallCompat: {
       isGvisorKernel: true,
@@ -225,16 +237,24 @@ async function main(): Promise<void> {
       /* best-effort cleanup */
     }
   };
-  const onSignal = (): void => {
-    cleanupRunRoot();
-    process.exit(130);
+  let mockServer: Awaited<ReturnType<typeof startMockOpenAiSseServer>> | undefined;
+  const onSigint = (): void => {
+    void Promise.resolve(mockServer?.close()).finally(() => {
+      cleanupRunRoot();
+      process.exit(130);
+    });
   };
-  process.once("SIGINT", onSignal);
-  process.once("SIGTERM", onSignal);
-
-  const mockServer = await startMockOpenAiSseServer({ deltaCount: 15, deltaIntervalMs: 5 });
+  const onSigterm = (): void => {
+    void Promise.resolve(mockServer?.close()).finally(() => {
+      cleanupRunRoot();
+      process.exit(143);
+    });
+  };
+  process.once("SIGINT", onSigint);
+  process.once("SIGTERM", onSigterm);
 
   try {
+    mockServer = await startMockOpenAiSseServer({ deltaCount: 15, deltaIntervalMs: 5 });
     process.stderr.write(`[S0-OC] Verified block storage: ${fsInfo.fsName} at ${runRoot}\n`);
 
     // OC-1: Verify runsc pin + extract & verify exact-image OpenCode artifacts
@@ -308,6 +328,9 @@ async function main(): Promise<void> {
         env: bareEnv,
         timeoutMs: 30_000,
       });
+      if (bRes.exitCode !== 0) {
+        throw new Error(`Bare OC-2 opencode --version exited ${bRes.exitCode}: ${bRes.stderr}`);
+      }
       bareColdMs.push(bRes.durationMs);
 
       const rRes = await runInRunscSandbox({
@@ -351,7 +374,7 @@ async function main(): Promise<void> {
       args: [
         "/bin/sh",
         "-c",
-        "uname -r && /usr/local/bin/opencode run --help && /usr/local/bin/opencode debug paths",
+        'uname -r && /usr/local/bin/opencode run --help && echo "OC2_DEBUG_PATHS_BEGIN" && /usr/local/bin/opencode debug paths',
       ],
       env: buildOpencodeEnv({
         homeDir: "/home/sandbox",
@@ -367,10 +390,13 @@ async function main(): Promise<void> {
     oc2Enosys += countEnosys(helpRes.stdout + helpRes.stderr);
     observedRunscKernel = (helpRes.stdout.split("\n")[0] ?? "").trim();
     if (!observedRunscKernel.toLowerCase().includes("gvisor")) isGvisorKernel = false;
-    if (helpRes.exitCode !== 0 || !helpRes.stdout.includes("--standalone")) {
+    const debugParts = helpRes.stdout.split("OC2_DEBUG_PATHS_BEGIN");
+    const helpSection = debugParts[0] ?? "";
+    const debugPathsSection = debugParts[1] ?? "";
+    if (helpRes.exitCode !== 0 || !helpSection.includes("--standalone")) {
       standaloneFlagConfirmed = false;
     }
-    if (helpRes.exitCode !== 0 || !helpRes.stdout.includes("opencode")) {
+    if (helpRes.exitCode !== 0 || !debugPathsSection.includes("opencode")) {
       debugPathsSucceeded = false;
     }
 
@@ -420,6 +446,9 @@ async function main(): Promise<void> {
         timeoutMs: 45_000,
         sampleMemoryIntervalMs: 50,
       });
+      if (bTurn.exitCode !== 0) {
+        throw new Error(`Bare OC-3 opencode run exited ${bTurn.exitCode}: ${bTurn.stderr}`);
+      }
       bareStreamMs.push(bTurn.durationMs);
       if (bTurn.peakMemMiB > 0) barePeakMems.push(bTurn.peakMemMiB);
 
@@ -502,10 +531,10 @@ async function main(): Promise<void> {
       const bareHome = path.join(runRoot, `oc4-bare-home-${i}`);
       fs.mkdirSync(bareWs, { recursive: true });
       fs.mkdirSync(bareHome, { recursive: true });
-      const bareProbeFile = path.join(bareWs, `oc-tool-probe-${i}.txt`);
       mockServer.resetMetrics();
+      // Relative path inside cwd (bareWs) avoids interpolating host --bench-dir into shell command.
       mockServer.setMode("tool_roundtrip", {
-        toolCommand: `printf 'OPENCODE_RUNSC_TOOL_OK:%s\\n' "$(uname -r)" | tee ${bareProbeFile}`,
+        toolCommand: `printf 'OPENCODE_RUNSC_TOOL_OK:%s\\n' "$(uname -r)" | tee ./oc-tool-probe-${i}.txt`,
       });
 
       const bTool = await runBareProcess({
@@ -527,11 +556,11 @@ async function main(): Promise<void> {
       });
       if (bTool.peakMemMiB > 0) barePeakMems.push(bTool.peakMemMiB);
       const bareRts = mockServer.getToolRoundtrips();
-      const bareRtMs =
-        bareRts.length > 0 && bareRts[0].toolResultReceivedAtMs !== null
-          ? bareRts[0].toolResultReceivedAtMs - bareRts[0].toolUseDispatchedAtMs
-          : bTool.durationMs;
-      bareToolMs.push(bareRtMs);
+      if (bTool.exitCode !== 0 || bareRts.length === 0 || bareRts[0].toolResultReceivedAtMs === null) {
+        bareToolMs.push(Number.POSITIVE_INFINITY);
+      } else {
+        bareToolMs.push(bareRts[0].toolResultReceivedAtMs - bareRts[0].toolUseDispatchedAtMs);
+      }
 
       const runscWs = path.join(runRoot, `oc4-runsc-ws-${i}`);
       const runscData = path.join(runRoot, `oc4-runsc-data-${i}`);
@@ -647,7 +676,7 @@ async function main(): Promise<void> {
 
     const concResults = await Promise.all(
       concDirs.map(async (entry) => {
-        const siblingWs = concDirs[1 - entry.idx].ws;
+        const sibling = concDirs[1 - entry.idx];
         const r = await runInRunscSandbox({
           runscBinaryPath: args.runscPath,
           scratchParentDir: runRoot,
@@ -660,7 +689,12 @@ async function main(): Promise<void> {
           args: [
             "/bin/sh",
             "-c",
-            `if [ -e "${siblingWs}" ]; then echo "LEAK_SIBLING_VISIBLE"; exit 99; fi && /usr/local/bin/opencode run --standalone --format json "Concurrent S0-OC turn ${entry.idx}"`,
+            'if [ -e "$1" ] || [ -e "/workspace/secret-$4.txt" ]; then echo "LEAK_SIBLING_VISIBLE"; exit 99; fi && test "$(cat "/workspace/secret-$2.txt")" = "$3" && exec /usr/local/bin/opencode run --standalone --format json "Concurrent S0-OC turn $2"',
+            "--",
+            sibling.ws,
+            String(entry.idx),
+            entry.sentinel,
+            String(sibling.idx),
           ],
           env: buildOpencodeEnv({
             homeDir: "/home/sandbox",
@@ -674,7 +708,7 @@ async function main(): Promise<void> {
         });
         const leaked =
           r.stdout.includes("LEAK_SIBLING_VISIBLE") ||
-          r.stdout.includes(concDirs[1 - entry.idx].sentinel);
+          r.stdout.includes(sibling.sentinel);
         const parsed = parseOpencodeNdjsonStream(r.stdout);
         return {
           ok: r.exitCode === 0 && parsed.combinedText.includes("OC_STREAM_DONE") && !leaked,
@@ -759,10 +793,10 @@ async function main(): Promise<void> {
         unhandledEnosysCount: oc4Enosys,
       },
       oc5BrokerPlugin: {
-        sha256MatchesInsideRunsc: Boolean(oc5Parsed.shaMatches),
-        esmImportSucceeded: Boolean(oc5Parsed.esmImportSucceeded),
-        hooksPassedCount: oc5Parsed.hooksPassedCount ?? 0,
-        hooksTotalCount: oc5Parsed.hooksTotalCount ?? 0,
+        sha256MatchesInsideRunsc: oc5Res.exitCode === 0 && Boolean(oc5Parsed.shaMatches),
+        esmImportSucceeded: oc5Res.exitCode === 0 && Boolean(oc5Parsed.esmImportSucceeded),
+        hooksPassedCount: oc5Res.exitCode === 0 ? (oc5Parsed.hooksPassedCount ?? 0) : 0,
+        hooksTotalCount: oc5Res.exitCode === 0 ? (oc5Parsed.hooksTotalCount ?? 0) : 0,
         unhandledEnosysCount: oc5Enosys,
       },
       oc6MemoryAndIsolation: {
@@ -817,11 +851,16 @@ async function main(): Promise<void> {
       process.exitCode = 1;
     }
   } finally {
-    process.off("SIGINT", onSignal);
-    process.off("SIGTERM", onSignal);
-    await mockServer.close();
+    process.off("SIGINT", onSigint);
+    process.off("SIGTERM", onSigterm);
+    if (mockServer) {
+      await mockServer.close();
+    }
     cleanupRunRoot();
   }
 }
 
-void main();
+main().catch((err) => {
+  process.stderr.write(`[S0-OC] fatal: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`);
+  process.exitCode = 1;
+});

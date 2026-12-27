@@ -405,7 +405,9 @@ export interface S1aOverallVerdict {
 }
 
 function safeRatio(num: number, den: number): number {
-  if (den <= 0) return Number.POSITIVE_INFINITY;
+  if (!Number.isFinite(num) || !Number.isFinite(den) || num <= 0 || den <= 0) {
+    return Number.POSITIVE_INFINITY;
+  }
   return num / den;
 }
 
@@ -655,18 +657,26 @@ export function evaluateS1aAmendedResults(m: S1aMeasuredInputs): S1aAmendedVerdi
   const s1a2Tight =
     s1a2Pass && (gitRatio > 4.8 || m.s1a2GitClone.runscDirectfs.p95Ms > 1600);
 
-  const streamDelta = m.s1a6StreamingDelta.runscDirectfs.p95Ms - m.s1a6StreamingDelta.bare.p95Ms;
+  const bareStreamP95 = m.s1a6StreamingDelta.bare.p95Ms;
+  const runscStreamP50 = m.s1a6StreamingDelta.runscDirectfs.p50Ms;
+  const runscStreamP95 = m.s1a6StreamingDelta.runscDirectfs.p95Ms;
+  const streamFinite =
+    Number.isFinite(bareStreamP95) &&
+    Number.isFinite(runscStreamP50) &&
+    Number.isFinite(runscStreamP95) &&
+    bareStreamP95 >= 0 &&
+    runscStreamP50 >= 0 &&
+    runscStreamP95 >= 0;
+  const streamDelta = streamFinite ? runscStreamP95 - bareStreamP95 : Number.POSITIVE_INFINITY;
   const s1a6Pass =
+    streamFinite &&
     m.s1a6StreamingDelta.bare.count >= 250 &&
     m.s1a6StreamingDelta.runscDirectfs.count >= 250 &&
-    m.s1a6StreamingDelta.runscDirectfs.p50Ms <= 5 &&
-    m.s1a6StreamingDelta.runscDirectfs.p95Ms <= 50 &&
+    runscStreamP50 <= 5 &&
+    runscStreamP95 <= 50 &&
     streamDelta <= 40;
   const s1a6Tight =
-    s1a6Pass &&
-    (m.s1a6StreamingDelta.runscDirectfs.p50Ms > 4 ||
-      m.s1a6StreamingDelta.runscDirectfs.p95Ms > 40 ||
-      streamDelta > 32);
+    s1a6Pass && (runscStreamP50 > 4 || runscStreamP95 > 40 || streamDelta > 32);
 
   const criteria: CriterionEvaluation[] = base.criteria.map((c) => {
     if (c.id === "S1a-2") {

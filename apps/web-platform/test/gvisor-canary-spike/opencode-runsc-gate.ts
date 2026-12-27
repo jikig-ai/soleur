@@ -7,10 +7,10 @@
  * Zero production imports, zero real credentials, zero host mutations.
  */
 import { execFileSync } from "node:child_process";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { SYNTHETIC_OPENROUTER_DECOY_KEY } from "./mock-openai-sse";
+import { computeFileSha256 } from "./runsc-pin";
 
 /**
  * Exact production image & extracted artifact SHA-256 digests verified empirically
@@ -50,19 +50,7 @@ export function isSafeDockerImageRef(ref: string): boolean {
 }
 
 export function sha256FileHex(filePath: string): string {
-  const hash = crypto.createHash("sha256");
-  const fd = fs.openSync(filePath, "r");
-  try {
-    const buf = Buffer.allocUnsafe(65536);
-    for (;;) {
-      const n = fs.readSync(fd, buf, 0, buf.length, null);
-      if (n <= 0) break;
-      hash.update(n === buf.length ? buf : buf.subarray(0, n));
-    }
-  } finally {
-    fs.closeSync(fd);
-  }
-  return hash.digest("hex");
+  return computeFileSha256(filePath);
 }
 
 export interface ExtractedOpencodePaths {
@@ -156,10 +144,14 @@ export function extractExactImageOpencodeArtifacts(
   fs.mkdirSync(usrLocalShareDir, { recursive: true });
   fs.mkdirSync(etcClaudeCodeDir, { recursive: true });
 
-  const containerId = execFileSync("docker", ["create", imageRef], {
+  // Pass the verified immutable imageIdSha256 (not mutable imageRef) to close tag-repointing TOCTOU.
+  const containerId = execFileSync("docker", ["create", imageIdSha256], {
     encoding: "utf8",
     timeout: 30_000,
   }).trim();
+  if (!/^[a-f0-9]{12,64}$/i.test(containerId)) {
+    throw new Error(`Unexpected docker create container id: ${containerId}`);
+  }
 
   try {
     const copies: readonly [string, string][] = [
@@ -179,18 +171,20 @@ export function extractExactImageOpencodeArtifacts(
     ];
     for (const [srcInImage, destOnHost] of copies) {
       execFileSync("docker", ["cp", `${containerId}:${srcInImage}`, destOnHost], {
-        stdio: "ignore",
+        stdio: "pipe",
         timeout: 60_000,
       });
     }
   } finally {
     try {
       execFileSync("docker", ["rm", "-f", containerId], {
-        stdio: "ignore",
+        stdio: "pipe",
         timeout: 15_000,
       });
-    } catch {
-      /* best-effort container cleanup */
+    } catch (err) {
+      process.stderr.write(
+        `[S0-OC] warning: failed to remove ephemeral container ${containerId}: ${String(err)}\n`,
+      );
     }
   }
 
@@ -267,17 +261,26 @@ export function parseOpencodeNdjsonStream(rawStdout: string): ParsedOpencodeNdjs
   for (const rawLine of rawStdout.split("\n")) {
     const line = rawLine.trim();
     if (!line.startsWith("{")) continue;
-    let parsed: Record<string, unknown>;
+    let parsedRaw: unknown;
     try {
-      parsed = JSON.parse(line) as Record<string, unknown>;
+      parsedRaw = JSON.parse(line);
     } catch {
       continue;
     }
-    eventCount += 1;
+    if (!parsedRaw || typeof parsedRaw !== "object" || Array.isArray(parsedRaw)) {
+      continue;
+    }
+    const parsed = parsedRaw as Record<string, unknown>;
     const type = parsed.type;
+    if (typeof type !== "string") continue;
+    eventCount += 1;
     if (type === "step_start") hasStepStart = true;
     if (type === "step_finish") hasStepFinish = true;
-    const part = parsed.part as Record<string, unknown> | undefined;
+    const rawPart = parsed.part;
+    const part =
+      rawPart && typeof rawPart === "object" && !Array.isArray(rawPart)
+        ? (rawPart as Record<string, unknown>)
+        : undefined;
     if (type === "text" && part && typeof part.text === "string") {
       textParts.push(part.text);
     }
@@ -574,7 +577,13 @@ export function evaluateOpencodeRunscGate(m: OpencodeGateMeasuredInputs): Openco
     summary: `runscSha=${m.oc1SupplyChain.runscSha256Verified}, imageDigest=${m.oc1SupplyChain.imageDigestVerified}, opencodeSha=${m.oc1SupplyChain.opencodeBinarySha256Verified}, pluginSha=${m.oc1SupplyChain.brokerPluginSha256Verified}, ociClean=${m.oc1SupplyChain.ociDevicesStripped}, blockFs=${m.oc1SupplyChain.blockStorageVerified}`,
   });
 
+  const oc2ColdFinite =
+    Number.isFinite(m.oc2CliStartup.bareColdStartP95Ms) &&
+    Number.isFinite(m.oc2CliStartup.runscColdStartP95Ms) &&
+    m.oc2CliStartup.bareColdStartP95Ms > 0 &&
+    m.oc2CliStartup.runscColdStartP95Ms > 0;
   const oc2Pass =
+    oc2ColdFinite &&
     m.oc2CliStartup.sampleCount >= 5 &&
     m.oc2CliStartup.versionMatched &&
     m.oc2CliStartup.standaloneFlagConfirmed &&
@@ -582,7 +591,6 @@ export function evaluateOpencodeRunscGate(m: OpencodeGateMeasuredInputs): Openco
     m.oc2CliStartup.isGvisorKernel &&
     m.oc2CliStartup.sigabrtCount === 0 &&
     m.oc2CliStartup.unhandledEnosysCount === 0 &&
-    m.oc2CliStartup.runscColdStartP95Ms > 0 &&
     m.oc2CliStartup.runscColdStartP95Ms <= 1500;
   criteria.push({
     id: "OC-2",
@@ -607,16 +615,23 @@ export function evaluateOpencodeRunscGate(m: OpencodeGateMeasuredInputs): Openco
     summary: `turns=${m.oc3StreamingSqlite.turnsSucceeded}/${m.oc3StreamingSqlite.turnCount}, ndjson=${m.oc3StreamingSqlite.ndjsonEventsParsed}, sentinel=${m.oc3StreamingSqlite.sentinelMatched}, sqlite=${m.oc3StreamingSqlite.sqliteDbBytes}B, sqliteErrs=${m.oc3StreamingSqlite.sqliteErrorsCount}, enosys=${m.oc3StreamingSqlite.unhandledEnosysCount}`,
   });
 
-  const toolDeltaMs = m.oc4ShellToolRoundtrip.runscRoundtripP95Ms - m.oc4ShellToolRoundtrip.bareRoundtripP95Ms;
+  const oc4LatencyFinite =
+    Number.isFinite(m.oc4ShellToolRoundtrip.bareRoundtripP95Ms) &&
+    Number.isFinite(m.oc4ShellToolRoundtrip.runscRoundtripP95Ms) &&
+    m.oc4ShellToolRoundtrip.bareRoundtripP95Ms > 0 &&
+    m.oc4ShellToolRoundtrip.runscRoundtripP95Ms > 0;
+  const toolDeltaMs = oc4LatencyFinite
+    ? m.oc4ShellToolRoundtrip.runscRoundtripP95Ms - m.oc4ShellToolRoundtrip.bareRoundtripP95Ms
+    : Number.POSITIVE_INFINITY;
   const oc4LatencyOk =
-    m.oc4ShellToolRoundtrip.runscRoundtripP95Ms <= 2000 || toolDeltaMs <= 250;
+    oc4LatencyFinite &&
+    (m.oc4ShellToolRoundtrip.runscRoundtripP95Ms <= 2000 || toolDeltaMs <= 250);
   const oc4Pass =
     m.oc4ShellToolRoundtrip.turnCount >= 3 &&
     m.oc4ShellToolRoundtrip.turnsSucceeded === m.oc4ShellToolRoundtrip.turnCount &&
     m.oc4ShellToolRoundtrip.workspaceFileVerified &&
     m.oc4ShellToolRoundtrip.gvisorKernelInToolResult &&
     m.oc4ShellToolRoundtrip.unhandledEnosysCount === 0 &&
-    m.oc4ShellToolRoundtrip.runscRoundtripP95Ms > 0 &&
     oc4LatencyOk;
   criteria.push({
     id: "OC-4",
@@ -638,10 +653,18 @@ export function evaluateOpencodeRunscGate(m: OpencodeGateMeasuredInputs): Openco
     summary: `sha=${m.oc5BrokerPlugin.sha256MatchesInsideRunsc}, esm=${m.oc5BrokerPlugin.esmImportSucceeded}, hooks=${m.oc5BrokerPlugin.hooksPassedCount}/${m.oc5BrokerPlugin.hooksTotalCount}, enosys=${m.oc5BrokerPlugin.unhandledEnosysCount}`,
   });
 
-  const peakIncMiB = Math.max(0, m.oc6MemoryAndIsolation.runscPeakMemMiB - m.oc6MemoryAndIsolation.barePeakMemMiB);
-  const oc6Pass =
+  const oc6MemFinite =
+    Number.isFinite(m.oc6MemoryAndIsolation.barePeakMemMiB) &&
+    Number.isFinite(m.oc6MemoryAndIsolation.runscPeakMemMiB) &&
+    Number.isFinite(m.oc6MemoryAndIsolation.runscSteadyMemMiB) &&
     m.oc6MemoryAndIsolation.barePeakMemMiB > 0 &&
     m.oc6MemoryAndIsolation.runscPeakMemMiB > 0 &&
+    m.oc6MemoryAndIsolation.runscSteadyMemMiB >= 0;
+  const peakIncMiB = oc6MemFinite
+    ? Math.max(0, m.oc6MemoryAndIsolation.runscPeakMemMiB - m.oc6MemoryAndIsolation.barePeakMemMiB)
+    : Number.POSITIVE_INFINITY;
+  const oc6Pass =
+    oc6MemFinite &&
     m.oc6MemoryAndIsolation.runscPeakMemMiB <= 512 &&
     peakIncMiB <= 256 &&
     m.oc6MemoryAndIsolation.concurrency >= 2 &&

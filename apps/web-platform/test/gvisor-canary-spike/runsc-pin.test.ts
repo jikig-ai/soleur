@@ -388,14 +388,51 @@ describe("S1a Guard 2 — OCI device-node rejection & non-tmpfs block-storage gu
       }),
     ).toThrow(DeviceNodeRejectedError);
 
-    // RED: symlink source resolving to /dev/null rejected at materializeOciBundle
+    // RED: reserved /proc/* and /sys/* sub-paths and empty source rejected
+    expect(() =>
+      buildS1aOciConfig({
+        args: ["/usr/local/bin/opencode", "--version"],
+        workspaceHostDir: "/data/s0-oc-workspace",
+        extraReadOnlyMappedBinds: [{ source: "/data/ok", destination: "/proc/self" }],
+        statfsTypeReader: () => EXT4_SUPER_MAGIC,
+        existingHostPathCheck: () => false,
+      }),
+    ).toThrow(DeviceNodeRejectedError);
+
+    expect(() =>
+      buildS1aOciConfig({
+        args: ["/usr/local/bin/opencode", "--version"],
+        workspaceHostDir: "/data/s0-oc-workspace",
+        extraReadOnlyMappedBinds: [{ source: "", destination: "/usr/local" }],
+        statfsTypeReader: () => EXT4_SUPER_MAGIC,
+        existingHostPathCheck: () => false,
+      }),
+    ).toThrow(DeviceNodeRejectedError);
+
+    // PASS (positive control) + RED (symlink to /dev/null) at materializeOciBundle
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "s0-oc-mapped-sym-"));
     try {
+      const okUsrLocal = path.join(scratch, "usr-local-ok");
+      const okWs = path.join(scratch, "ws-ok");
+      fs.mkdirSync(path.join(okUsrLocal, "bin"), { recursive: true });
+      fs.mkdirSync(okWs, { recursive: true });
+      const okMatCfg = buildS1aOciConfig({
+        args: ["/usr/local/bin/opencode", "--version"],
+        workspaceHostDir: okWs,
+        extraReadOnlyMappedBinds: [{ source: okUsrLocal, destination: "/usr/local" }],
+        statfsTypeReader: () => EXT4_SUPER_MAGIC,
+        existingHostPathCheck: () => false,
+      });
+      const okBundleDir = path.join(scratch, "bundle-ok");
+      const configPath = materializeOciBundle(okBundleDir, okMatCfg);
+      expect(fs.existsSync(configPath)).toBe(true);
+      expect(fs.existsSync(path.join(okBundleDir, "rootfs", "usr", "local"))).toBe(true);
+
       const sym = path.join(scratch, "usr-local-sym");
       fs.symlinkSync("/dev/null", sym);
       const cfg = buildS1aOciConfig({
         args: ["/usr/local/bin/opencode", "--version"],
-        workspaceHostDir: "/data/s0-oc-workspace",
+        workspaceHostDir: okWs,
         extraReadOnlyMappedBinds: [{ source: sym, destination: "/usr/local" }],
         statfsTypeReader: () => EXT4_SUPER_MAGIC,
         existingHostPathCheck: () => false,

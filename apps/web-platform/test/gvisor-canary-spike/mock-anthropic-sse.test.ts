@@ -389,17 +389,17 @@ describe("S1a fixtures, memory accumulator, & CTO T1/T2/T3 threshold evaluator",
   });
 
   it("evaluates CTO R1 amended S1a thresholds while preserving historical evaluateS1aResults FAIL verdict", () => {
-    // Recorded 2026-12-26 S1a measurements: S1a-2 = 976.2ms / 182.9ms (5.34x), S1a-6 = p50 2ms, p95 39ms (+34ms)
+    // Recorded 2026-12-26 S1a measurements (verbatim from s1a-gvisor-canary-spike-results.md §2)
     const recordedS1a: S1aMeasuredInputs = {
       ...makePassingInputs(),
       s1a2GitClone: {
-        bare: { count: 5, minMs: 65, p50Ms: 70, p95Ms: 182.9, maxMs: 185, meanMs: 109 },
-        runscDirectfs: { count: 5, minMs: 820, p50Ms: 865.7, p95Ms: 976.2, maxMs: 980, meanMs: 881.3 },
-        runscGofer: { count: 5, minMs: 4900, p50Ms: 5100, p95Ms: 5213.9, maxMs: 5300, meanMs: 5080 },
+        bare: { count: 5, minMs: 70.0, p50Ms: 70.0, p95Ms: 182.9, maxMs: 182.9, meanMs: 109.0 },
+        runscDirectfs: { count: 5, minMs: 865.7, p50Ms: 865.7, p95Ms: 976.2, maxMs: 976.2, meanMs: 881.3 },
+        runscGofer: { count: 5, minMs: 2912.6, p50Ms: 2912.6, p95Ms: 5213.9, maxMs: 5213.9, meanMs: 3253.1 },
       },
       s1a6StreamingDelta: {
-        bare: { count: 250, minMs: 0, p50Ms: 1, p95Ms: 5, maxMs: 38, meanMs: 2 },
-        runscDirectfs: { count: 250, minMs: 1, p50Ms: 2, p95Ms: 39, maxMs: 74, meanMs: 5 },
+        bare: { count: 250, minMs: 0, p50Ms: 1.0, p95Ms: 5.0, maxMs: 38.0, meanMs: 1.69 },
+        runscDirectfs: { count: 250, minMs: 1.0, p50Ms: 2.0, p95Ms: 39.0, maxMs: 74.0, meanMs: 7.78 },
       },
     };
 

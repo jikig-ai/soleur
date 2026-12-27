@@ -164,22 +164,45 @@ export async function startMockOpenAiSseServer(
   } | null = null;
 
   let closing = false;
-  const activeTimers = new Set<NodeJS.Timeout>();
+  const activeCancelers = new Set<() => void>();
   const activeResponses = new Set<ServerResponse>();
 
-  const cancelableDelay = (ms: number): Promise<boolean> => {
-    if (closing) return Promise.resolve(false);
+  const cancelableDelay = (ms: number, res: ServerResponse): Promise<boolean> => {
+    if (closing || res.destroyed) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const cleanup = (): void => {
+        activeCancelers.delete(cancel);
+        res.off("close", cancel);
+      };
+      const cancel = (): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(t);
+        cleanup();
+        resolve(false);
+      };
       const t = setTimeout(() => {
-        activeTimers.delete(t);
-        resolve(!closing);
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(!closing && !res.destroyed);
       }, ms);
       t.unref();
-      activeTimers.add(t);
+      activeCancelers.add(cancel);
+      res.once("close", cancel);
     });
   };
 
-  const server: Server = http.createServer(async (req, res) => {
+  const safeEndJson = (res: ServerResponse, status: number, payload: unknown): void => {
+    if (res.destroyed || res.writableEnded) return;
+    if (!res.headersSent) {
+      res.writeHead(status, { "content-type": "application/json" });
+    }
+    res.end(JSON.stringify(payload));
+  };
+
+  const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     activeResponses.add(res);
     res.on("close", () => {
       activeResponses.delete(res);
@@ -187,14 +210,12 @@ export async function startMockOpenAiSseServer(
 
     const pathname = (req.url ?? "/").split("?")[0];
     if (req.method !== "POST" || !ALLOWED_OPENAI_PATHS.has(pathname)) {
-      res.writeHead(404, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: { message: "not_found" } }));
+      safeEndJson(res, 404, { error: { message: "not_found" } });
       return;
     }
 
     if (!isAuthorizedDecoy(req)) {
-      res.writeHead(403, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: { message: "invalid_decoy_authorization" } }));
+      safeEndJson(res, 403, { error: { message: "invalid_decoy_authorization" } });
       return;
     }
 
@@ -203,23 +224,26 @@ export async function startMockOpenAiSseServer(
       rawBody = await readRequestBody(req);
     } catch (err) {
       if (err instanceof PayloadTooLargeError) {
-        res.writeHead(413, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: { message: "payload_too_large" } }));
+        safeEndJson(res, 413, { error: { message: "payload_too_large" } });
+        req.destroy();
         return;
       }
-      res.writeHead(400, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: { message: "body_read_failed" } }));
+      safeEndJson(res, 400, { error: { message: "body_read_failed" } });
       return;
     }
 
-    let parsed: ParsedChatRequest;
+    let parsedRaw: unknown;
     try {
-      parsed = JSON.parse(rawBody) as ParsedChatRequest;
+      parsedRaw = JSON.parse(rawBody);
     } catch {
-      res.writeHead(400, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: { message: "invalid_json" } }));
+      safeEndJson(res, 400, { error: { message: "invalid_json" } });
       return;
     }
+    if (!parsedRaw || typeof parsedRaw !== "object" || Array.isArray(parsedRaw)) {
+      safeEndJson(res, 400, { error: { message: "invalid_json_object" } });
+      return;
+    }
+    const parsed = parsedRaw as ParsedChatRequest;
 
     requestCount += 1;
     const reqNum = requestCount;
@@ -403,7 +427,7 @@ export async function startMockOpenAiSseServer(
     for (let i = 0; i < deltaCount; i += 1) {
       if (closing || res.destroyed) return;
       if (i > 0 && deltaIntervalMs > 0) {
-        const cont = await cancelableDelay(deltaIntervalMs);
+        const cont = await cancelableDelay(deltaIntervalMs, res);
         if (!cont || res.destroyed) return;
       }
       const emittedEpochMs = Date.now();
@@ -436,6 +460,18 @@ export async function startMockOpenAiSseServer(
     });
     writeSseDone(res);
     res.end();
+  };
+
+  const server: Server = http.createServer((req, res) => {
+    void handleRequest(req, res).catch(() => {
+      if (!res.destroyed && !res.writableEnded) {
+        try {
+          res.destroy();
+        } catch {
+          /* best-effort shutdown */
+        }
+      }
+    });
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -446,8 +482,11 @@ export async function startMockOpenAiSseServer(
     });
   });
 
-  const addr = server.address() as AddressInfo;
-  const port = addr.port;
+  const addr = server.address();
+  if (!addr || typeof addr === "string") {
+    throw new Error("Mock OpenAI server did not bind to an IPv4 AddressInfo socket");
+  }
+  const port = (addr as AddressInfo).port;
   const baseUrl = `http://127.0.0.1:${port}`;
 
   return {
@@ -481,10 +520,10 @@ export async function startMockOpenAiSseServer(
     },
     async close(): Promise<void> {
       closing = true;
-      for (const timer of activeTimers) {
-        clearTimeout(timer);
+      for (const cancel of [...activeCancelers]) {
+        cancel();
       }
-      activeTimers.clear();
+      activeCancelers.clear();
       for (const res of activeResponses) {
         try {
           res.destroy();
