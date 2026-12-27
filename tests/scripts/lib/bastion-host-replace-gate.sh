@@ -486,6 +486,11 @@ bastion_connector_guard() {
   return 0
 }
 
+# RETRIES (#13918): the two bc_curl reads below retry a transient failure twice (curl's --retry: a timeout, 408, 429 or
+# 5xx), starting none after 60 s. A 401 or 403 is not retried, and neither is a 200 whose body was cut: never add
+# --retry-all-errors. A read that still fails refuses as before. The census is read before Sentry, so a retried Sentry
+# read can widen that existing gap to about a minute.
+#
 # _bhrg_cg_census <body-out>: the census read. The body goes to <body-out>; the HTTP code is printed (000 when no
 # transfer happened, with a cause line on stderr). The token stays in this function's local: bc_curl reads it by name.
 _bhrg_cg_census() {
@@ -505,7 +510,7 @@ _bhrg_cg_census() {
     echo "${m} cause=tunnel_ids_malformed" >&2; echo 000; return 0
   fi
   if ! declare -F bc_curl >/dev/null && ! source "$_BHRG_BC" >/dev/null 2>&1; then echo "${m} cause=bearer_curl_unloaded" >&2; echo 000; return 0; fi
-  code="$(bc_curl bastion-connector-guard 'Authorization:Bearer :_bhrg_cf_tok' -- -sS --max-time 20 -o "$out" -w '%{http_code}' \
+  code="$(bc_curl bastion-connector-guard 'Authorization:Bearer :_bhrg_cf_tok' -- -sS --max-time 20 --retry 2 --retry-max-time 60 -o "$out" -w '%{http_code}' \
     "https://api.cloudflare.com/client/v4/accounts/${acct}/cfd_tunnel/${tun}/connections" 2>/dev/null)" || true
   [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
   [[ "$code" == 200 ]] || echo "${m} cause=http_${code}" >&2
@@ -541,7 +546,7 @@ _bhrg_cg_sent_id() {
   if ! declare -F bc_curl >/dev/null && ! source "$_BHRG_BC" >/dev/null 2>&1; then echo "${m} cause=bearer_curl_unloaded" >&2; echo unread; return 1; fi
   tmp="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bhrg-sentry.XXXXXXXX")" || { echo "${m} cause=mktemp_failed" >&2; echo unread; return 1; }  # lint-trap-ownership: ok sourced lib (a trap would clobber the caller's); rm -f on every return path; RUNNER_TEMP is wiped at job end
   enc="$(printf '%s' "project:${_BHRG_ID_PROJECT} stage:tunnel_connector host_name:soleur-bastion host_id:${sid}" | jq -sRr @uri)"
-  code="$(bc_curl bastion-connector-guard 'Authorization:Bearer :SENTRY_ACTIONS_RO_TOKEN' -- -sS --max-time 20 -o "$tmp" -w '%{http_code}' \
+  code="$(bc_curl bastion-connector-guard 'Authorization:Bearer :SENTRY_ACTIONS_RO_TOKEN' -- -sS --max-time 20 --retry 2 --retry-max-time 60 -o "$tmp" -w '%{http_code}' \
     "https://de.sentry.io/api/0/organizations/jikigai-eu/events/?query=${enc}&statsPeriod=48h&dataset=errors&per_page=100&sort=-timestamp&field=timestamp&field=stage&field=host_name&field=host_id&field=detail" 2>/dev/null)" || true
   [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
   if [[ "$code" != 200 ]] || ! jq -e '.data | arrays' < "$tmp" >/dev/null 2>&1; then

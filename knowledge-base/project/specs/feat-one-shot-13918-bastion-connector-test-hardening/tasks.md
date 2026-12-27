@@ -10,12 +10,12 @@ Rows first, then code. Commit after each phase. No live-byte file changes.
 - [x] 1.4 Item 8d: both wave comments, and the one in `infra-validation.yml` (13 rows, 14 boots; 4, 4 and 5)
 
 ## 2. Items 1, 2, 7 and 8b, the gate
-- [ ] 2.1 F8-T1 timer row (exact `[Timer]` keys) and G1 mutants
-- [ ] 2.2 F8-T2 sender/reader row through `cgread`, and G2 mutants 1, 4 and 5
-- [ ] 2.3 F8-N1..N3 retry rows per read (red first; 503s carry the valid body), F8-R8 for `{"data":{}}`, then
+- [x] 2.1 F8-T1 timer row (exact `[Timer]` keys) and G1 mutants
+- [x] 2.2 F8-T2 sender/reader row through `cgread`, and G2 mutants 1, 4 and 5
+- [x] 2.3 F8-N1..N3 retry rows per read (red first; 503s carry the valid body), F8-R8 for `{"data":{}}`, then
       `--retry 2 --retry-max-time 60` on both reads, with the comment; the EXIT trap stops the server
-- [ ] 2.4 three `cgread` control lines (URL, output, rc); fold F8-24 and `r_f824`; notes on F8-9 and F8-23
-- [ ] 2.5 `MIN_CASES` from a measured run; two new affected-path entries
+- [x] 2.4 three `cgread` control lines (URL, output, rc); fold F8-24 and `r_f824`; notes on F8-9 and F8-23
+- [x] 2.5 `MIN_CASES` from a measured run; two new affected-path entries
 
 ## 3. Item 5, the holders lock
 - [x] 3.1 `bastion.test.sh`: rows evaluating the tftest's own expression on four fixture locks (red on today's regex);

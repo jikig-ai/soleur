@@ -2215,6 +2215,9 @@ AFFECTED_TESTS_SCRIPTS_BASTION_HOST_REPLACE_GATE_PATHS=(
   # (#12867 C-a, F8) the connector guard sources the census classifier; its route sweep reads the web replace job.
   "scripts/tunnel-connector-census.sh"
   ".github/workflows/apply-web-platform-infra.yml"
+  # (#13918) F8-T1 reads the id timer and F8-T2 runs the id sender, both from the files the bastion boots with.
+  "apps/web-platform/infra/bastion-cloud-init.yml"
+  "apps/web-platform/infra/bastion-connector.sh"
 )
 
 # tests/scripts/bastion-host-birth-gate (#12866; #12879 review) — derivation reaches the birth gate but
