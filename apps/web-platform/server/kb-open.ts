@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { kernelRealpathOfTargetSync, kernelRealpathSync } from "./kernel-realpath.mjs";
-import { reportSilentFallback } from "./observability";
+import { hashUserId, reportSilentFallback } from "./observability";
 
 const MAX_OPEN_DIRS = 50;
 
@@ -14,8 +14,8 @@ const refused = (): Error => Object.assign(new Error("ELOOP: not in the knowledg
 
 /**
  * Opens a file of a knowledge base for reading. Fails with ELOOP, as O_NOFOLLOW does, when a link on the way leads out of it,
- * `kbRoot` itself included; a listing then fails with ENOTDIR. On Linux the check is on the open file, so a path that changes
- * meanwhile does not matter.
+ * `kbRoot` itself included. With O_DIRECTORY a link as the last part fails with ENOTDIR. On Linux the check is on the open file,
+ * so a path that changes meanwhile does not matter.
  */
 export async function openInKb(kbRoot: string, relativePath: string, flags = 0): Promise<fs.promises.FileHandle> {
   const fullPath = path.join(kbRoot, relativePath);
@@ -50,7 +50,12 @@ export function reportRefusedRoot(kbRoot: string, err: unknown): void {
   if ((code !== "ELOOP" && code !== "ENOTDIR") || reported.has(kbRoot)) return;
   if (reported.size >= 1000) reported.clear();
   reported.add(kbRoot);
-  reportSilentFallback(err, { feature: "kb-open", op: "root-refused", extra: { workspaceId: path.basename(path.dirname(kbRoot)) } });
+  // Neither the path nor the id: for a founder's own workspace the id is the user id.
+  reportSilentFallback(Object.assign(new Error(`knowledge base refused: ${code}`), { code }), {
+    feature: "kb-open",
+    op: "root-refused",
+    extra: { workspaceIdHash: hashUserId(path.basename(path.dirname(kbRoot))) },
+  });
 }
 
 let openDirs = 0;

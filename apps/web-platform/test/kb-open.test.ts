@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { validateBinaryFile } from "@/server/kb-binary-response";
 import { openInKb, readKbDir, readKbFile } from "@/server/kb-open";
 import { buildTree, KbAccessDeniedError, readContentRaw, searchKb, statKnownPaths } from "@/server/kb-reader";
+import { hashUserId } from "@/server/observability";
 import { tryCreateVision } from "@/server/vision-helpers";
 
 const { report } = vi.hoisted(() => ({ report: vi.fn() }));
@@ -134,7 +135,14 @@ describe("a knowledge base that is a link", () => {
     await buildTree(kb);
     await searchKb(kb, "marker");
     expect(report).toHaveBeenCalledTimes(1);
-    expect(report.mock.calls[0]![1]).toMatchObject({ feature: "kb-open", op: "root-refused" });
+    const [err, options] = report.mock.calls[0]!;
+    expect(options).toMatchObject({ feature: "kb-open", op: "root-refused", extra: { workspaceIdHash: hashUserId("ws") } });
+    expect(String(err)).not.toContain(base);
+  });
+
+  it("is reported by a search too", async () => {
+    await searchKb(kb, "marker");
+    expect(report).toHaveBeenCalledTimes(1);
   });
 
   it("is not reported when it is only missing", async () => {
