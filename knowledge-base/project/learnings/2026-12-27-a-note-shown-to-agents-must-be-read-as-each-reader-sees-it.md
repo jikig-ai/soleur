@@ -48,6 +48,7 @@ A count in a test says how many, not which. When the set is small, assert the se
 - **A PR comment was refused while a commit was unpushed, because its text named a merge** — Recovery: scan, push, then post from a script file. Prevention: hook-enforced already; push before posting.
 - **A `sed` replacement used `#` as its delimiter on a URL that holds `#`** — Recovery: used `|`. Prevention: one-off.
 - **`fix-round-seats.sh` was called with a flag that does not exist (`--findings-seats`)** — Recovery: not needed for the verification pass. Prevention: one-off; the flag is `--finding-seats`.
+- **A test edit started to read the repository outside the app and was not registered in `test/repo-wide-suites.ts`** — the affected test list stayed green through the panel and two fix rounds, because no list named `repo-wide-containment.test.ts`; ship's ready guards found it before CI did. Recovery: one manifest line, then an escalated round. Prevention: already written in `risk-tier-and-fix-rounds.md` (the repo-global ratchets bullet); run that list on the combined tree before the panel, also when the operator says CI is the gate.
 - **The Skill tool loads the main checkout's older skill text** — Recovery: used the worktree's own references and scripts. Prevention: known; the resume brief already says it.
 
 ## Related
