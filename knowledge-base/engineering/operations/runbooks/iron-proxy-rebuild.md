@@ -42,7 +42,7 @@ gh run view <run-id> --log | grep EGRESS_INJECTOR_WATCH
 | `cve_fixable_critical` above 0, or `ghsa_open_count` above 0 | rebuild pull request within 14 days | **flag off within 24 clock hours**, see below; new pin in 2 working days (target) |
 | fixable high or unknown above 0 | rebuild pull request within 14 days | new pin live in 7 days |
 | `upstream_review=overdue` | review upstream's releases, then raise `upstream_reviewed` in a pull request | the same |
-| `reason=reviewed_not_a_release` | `upstream_reviewed` names a tag that is not a published stable release: correct the row in a pull request | the same |
+| `reason=reviewed_not_a_release` | `upstream_reviewed` names a tag that upstream has not published: correct the row in a pull request | the same |
 | `status=fix_state_unknown` | a finding has no fix state. Seen so far: an Alpine package that only NVD lists, with no fix. Read the finding by hand; the strict rule stays | the same |
 | `status=ignored_findings` | something hid findings from the count. Read `appliedIgnoreRules` in a local scan report (section 1): remove a rule of ours; if the scanner excluded the finding by itself, read it by hand and ask the CTO agent | the same, and treat the image as unscanned |
 | `status=system_alert` | the scanner has poor data for the image's system, for example past its end of life: rebuild on a supported base | the same, and treat the image as unscanned |
@@ -204,9 +204,9 @@ instruction wins over this table. "Re-run" means `gh run rerun <run-id> --failed
 | `stage=tag ... already holds` | another image is at our tag | nothing of ours writes other bytes there: follow "Possible tamper" |
 | `stage=tag could not read`, `stage=push` | unchanged, or an unsigned tag | re-run |
 | `sign-ghcr` at `stage=sign`, `reason=infra`, `reason=timeout` or `reason=incomplete` | GHCR holds an unsigned tag; releases refuse it | re-run |
-| `mirror-zot` at `stage=bridge`, `stage=copy`, `reason=infra` or `reason=timeout` | GHCR is complete; zot may hold a signature without an image | re-run |
+| `mirror-zot` at `stage=bridge`, `stage=copy`, `reason=infra`, `reason=timeout` or `reason=incomplete` | GHCR is complete; zot may hold a signature without an image | re-run |
 | any stage with `reason=identity_mismatch` or `reason=not_verified` | a signature that is not ours, or an old trusted root | do not re-run; follow "Possible tamper" |
-| `stage=visibility` | read the line | only `visibility is 'public'` is the case in the last section; for any other text follow the line |
+| `stage=visibility` | read the line | `visibility is 'public'`: follow the last section, not the table. Any other text: follow the line, and delete nothing |
 | anything else | read the line | do what it says; if it says nothing, ask the CTO agent before a re-run |
 
 At least three hours after the run ends, check that zot kept both copies. This is read-only and needs no go:
@@ -244,12 +244,14 @@ image is still at GHCR.
 
 Run `mode=verify` for the pin, or `mode=verify-candidate`, and read the lines of both registries.
 
-- **No verdict yet:** `stage=bridge`, `stage=setup`, `reason=infra`, `reason=timeout` or `reason=incomplete`. Run it again. Only
-  `reason=incomplete` that repeats is a possible tamper.
+- **`visibility is 'public'`:** follow the last section. Read the zot lines of the same run as below.
+- **No verdict yet:** `stage=bridge`, `stage=setup`, `reason=infra`, `reason=timeout`, `reason=incomplete`, or any other
+  `stage=visibility` line except `reads absent`. Run it again. Only `reason=incomplete` that repeats is a possible tamper; for another
+  line that repeats, ask the CTO agent.
 - **Lost copy:** one registry has the right digest with a valid signature, and the other reads `reason=absent`; or the other is zot and
   reads `reason=unsigned` with the right digest. Zot's retention can drop a tag. `stage=visibility ... reads absent` means that the whole
   GHCR package is gone.
-- **Gone from both:** both read `reason=absent`. See step 5 below.
+- **Gone from both:** both read `reason=absent`. Try step 3 below first, then step 5.
 - **Possible tamper:** everything else. That is another digest at a tag, no valid signature at GHCR, or `reason=identity_mismatch` or
   `reason=not_verified` at either registry.
 
@@ -289,14 +291,14 @@ GHCR, releases stop at `SOLEUR_IRON_PROXY_FETCH_FAILED stage=pull`; the running 
 
    Never sign by hand: only the mirror workflow's identity is accepted. If the package had to be created again, read its
    visibility before anything else; it must be `private`.
-5. **Gone from both:** publish the next `-soleur.N` and move the pin. Rebuilding the same recipe gives the same digest, but its
+5. **Gone from both, and step 3 cannot restore it:** publish the next `-soleur.N` and move the pin. Rebuilding the same recipe gives the same digest, but its
    tag may not be reused.
 
 After steps 2 to 4, `mode=verify` must be green. Steps 2 to 4 have not been tried on this package.
 
 ## Possible tamper
 
-Signs: the second case of "Lost copy or tamper?", `stage=tag ... already holds` in a publishing run, or a release that stops at
+Signs: the last case of "Lost copy or tamper?", `stage=tag ... already holds` in a publishing run, or a release that stops at
 `stage=verify` or `stage=sha256`.
 
 1. Do not re-run the release or publish anything, and delete nothing: both copies are evidence.
@@ -312,7 +314,7 @@ Signs: the second case of "Lost copy or tamper?", `stage=tag ... already holds` 
 
 The engine stops with `stage=visibility` and the words `visibility is 'public'`, or the watcher's `VISIBILITY` line says `public` for
 `package=jikig-ai/iron-proxy`. This section is about that package only. Any other
-`stage=visibility` line is a failed read: follow the line. A public package cannot be made private again, so it has to be deleted, which is the
+`stage=visibility` line proves nothing about this: follow the line, and delete nothing. A public package cannot be made private again, so it has to be deleted, which is the
 owner's decision and also removes the pin's copy: run `mode=verify` first (it stays red, and still prints
 `IRON_PROXY_MIRROR` and `IRON_PROXY_MIRROR_SIGNED` lines for a good zot copy) and restore it afterwards (step 4 above). Record how
 long the package was public, and get a CLO ruling under L6 (b) before any re-run (dependency review, ruling R-L8).

@@ -1568,7 +1568,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
   const text = read(ENGINE);
   const stripped = text.split("\n").map(stripComment).join("\n");
   const LIB = path.join(REPO_ROOT, "scripts/lib/bearer-curl.sh");
-  const FUNCS = ["fail", "ghcr_visibility", "assert_ghcr_private", "assert_ghcr_absent_or_private"];
+  const FUNCS = ["fail", "ghcr_visibility", "refuse_visibility", "assert_ghcr_private", "assert_ghcr_absent_or_private"];
   // The variables bc_curl strips from the credentialed curl's environment (scripts/lib/bearer-curl.sh).
   const UNSET_VARS = ["SSLKEYLOGFILE", "CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_HOME", "OPENSSL_CONF", "OPENSSL_MODULES",
     "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH", "HOSTALIASES", "LOCALDOMAIN", "RES_OPTIONS"];
@@ -1773,16 +1773,16 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     expect([r.rc, r.calls]).toEqual([1, 1]);
     expect(r.stderr).toContain("could not reach");
     expect(r.stderr).toContain("re-run the job");
-    expect(r.stderr).not.toContain("delete the package");
+    expect(r.stderr).not.toContain("deleting the package");
   });
 
   it("a 200 body reading `absent` is a visibility, not a missing package: both checks refuse it", () => {
     const post = run("publish-ghcr", "assert_ghcr_private", ['{"visibility":"absent"}', PRIVATE]);
     expect([post.rc, post.calls]).toEqual([1, 1]);
-    expect(post.stderr).toContain("delete the package");
+    expect(post.stderr).toContain("visibility reads 'absent' (no verdict");
     const pre = run("publish-ghcr", "assert_ghcr_absent_or_private", ['{"visibility":"absent"}']);
     expect(pre.rc).toBe(1);
-    expect(pre.stderr).toContain("delete the package");
+    expect(pre.stderr).toContain("visibility reads 'absent' (no verdict");
   });
 
   it("after the push: a lagging 404 is re-read and proceeds on a later 200 private", () => {
@@ -1797,7 +1797,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     expect(r.stdout).not.toContain("REACHED-NEXT-STEP");
     expect(r.stderr).toContain("stage=visibility");
     expect(r.stderr).toContain("still reads absent");
-    expect(r.stderr).not.toContain("delete the package");
+    expect(r.stderr).not.toContain("deleting the package");
   });
 
   it("the read targets the package passed in, not one derived from MIRROR_REPO", () => {
@@ -1807,34 +1807,44 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     expect(r.stdout).toContain("package=jikig-ai/selftest-pkg visibility=private");
   });
 
-  it("verify: a public mirror package fails at once with the delete remedy", () => {
+  // The deletion also removes the pin's copy, so the line sends the reader to the runbook's section, never straight to it.
+  const PUBLIC_STEPS = "visibility is 'public', not private: follow \"The GHCR package reads public\" in knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md";
+  it("verify: a public mirror package fails at once and names the runbook's section", () => {
     const r = run("verify", "assert_ghcr_private", [PUBLIC]);
     expect([r.rc, r.calls]).toEqual([1, 1]);
-    expect(r.stderr).toContain("not private: delete the package");
+    expect(r.stderr).toContain(PUBLIC_STEPS);
   });
 
-  it.each(["verify", "verify-candidate", "sign-ghcr", "mirror-zot"])("%s: a 404 fails on the first read and names the lost-copy steps, never a new push over the pin", (mode) => {
+  it.each(["verify", "verify-candidate", "sign-ghcr", "mirror-zot"])("%s: a 404 fails on the first read and names the lost-copy rule, never a new push over the pin", (mode) => {
     const r = run(mode, "assert_ghcr_private", ["404", PRIVATE]);
     expect([r.rc, r.calls, r.sleeps]).toEqual([1, 1, ""]);
-    expect(r.stderr).toContain("follow the lost-copy steps in knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md");
+    expect(r.stderr).toContain('follow "Lost copy or tamper?" in knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md');
     expect(r.stderr).not.toContain("after the push");
-    expect(r.stderr).not.toContain("delete the package");
+    expect(r.stderr).not.toContain("deleting the package");
   });
 
   for (const [label, answers, calls] of [
     ["public", [PUBLIC], 1],
     ["public after a 404", ["404", PUBLIC], 2],
-    ["internal", ['{"visibility":"internal"}'], 1],
-    ["no visibility field", ["{}"], 1],
   ] as const) {
-    it(`after the push: a 200 reading ${label} fails at once with the delete remedy`, () => {
+    it(`after the push: a 200 reading ${label} fails at once and names the runbook's section`, () => {
       const r = run("publish-ghcr", "assert_ghcr_private", [...answers]);
       expect([r.rc, r.calls]).toEqual([1, calls]);
       expect(r.stdout).not.toContain("REACHED-NEXT-STEP");
-      expect(r.stderr).toContain("not private: delete the package");
+      expect(r.stderr).toContain(PUBLIC_STEPS);
       expect(r.stderr).toContain("L6 (b)");
     });
   }
+
+  it.each([["internal", '{"visibility":"internal"}'], ["unknown", "{}"]])("a 200 reading %s is no verdict: it stops, and nothing may be deleted on it", (value, answer) => {
+    for (const fn of ["assert_ghcr_private", "assert_ghcr_absent_or_private"]) {
+      const r = run("publish-ghcr", fn, [answer]);
+      expect([r.rc, r.calls], fn).toEqual([1, 1]);
+      expect(r.stdout, fn).not.toContain("REACHED-NEXT-STEP");
+      expect(r.stderr, fn).toContain(`visibility reads '${value}' (no verdict; treat as not private). Delete nothing`);
+      expect(r.stderr, fn).not.toContain("reads public");
+    }
+  });
 
   for (const [code, next] of [
     ["500", "re-run the job"],
@@ -1847,7 +1857,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
       expect([r.rc, r.calls]).toEqual([1, 1]);
       expect(r.stderr).toContain("no verdict");
       expect(r.stderr).toContain(next);
-      expect(r.stderr).not.toContain("delete the package");
+      expect(r.stderr).not.toContain("deleting the package");
     });
   }
 
@@ -1886,12 +1896,12 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
       expect([r.rc, r.calls], answer).toEqual([1, 1]);
       expect(r.stdout, answer).not.toContain("REACHED-NEXT-STEP");
       expect(r.stderr, answer).toContain(says);
-      expect(r.stderr, answer).not.toContain("delete the package");
+      expect(r.stderr, answer).not.toContain("deleting the package");
     }
     const pub = run("publish-ghcr", "assert_ghcr_absent_or_private", [PUBLIC]);
     expect(pub.rc).toBe(1);
     expect(pub.stdout).not.toContain("REACHED-NEXT-STEP");
-    expect(pub.stderr).toContain("delete the package");
+    expect(pub.stderr).toContain(PUBLIC_STEPS);
   });
 });
 

@@ -737,14 +737,17 @@ read_case releases-date releases-1.body '[{"tag_name":"v0.57.0","published_at":"
 # A date in the future would hide the release until 21 days after that date.
 read_case releases-future releases-1.body '[{"tag_name":"v0.57.0","published_at":"2026-01-02T00:00:00Z","draft":false,"prerelease":false},{"tag_name":"v0.58.0","published_at":"2027-06-01T00:00:00Z","draft":false,"prerelease":false}]' \
   "${REVIEW_ERR} reason=parse_error" "upstream_review=error upstream_unreviewed=error "
-# upstream_reviewed is no stable release of upstream: mistyped, or only a prerelease.
+# upstream_reviewed is no published release of upstream: mistyped, or only a draft.
 read_case releases-unlisted releases-1.body '[{"tag_name":"v0.56.0","published_at":"2026-01-01T00:00:00Z","draft":false,"prerelease":false}]' \
   "${REVIEW_ERR} reason=reviewed_not_a_release" "upstream_review=error upstream_unreviewed=error "
-read_case releases-unlisted-pre releases-1.body '[{"tag_name":"v0.57.0","published_at":"2026-01-01T00:00:00Z","draft":false,"prerelease":true}]' \
+read_case releases-unlisted-draft releases-1.body '[{"tag_name":"v0.57.0","published_at":"2026-01-01T00:00:00Z","draft":true,"prerelease":false}]' \
   "${REVIEW_ERR} reason=reviewed_not_a_release" "upstream_review=error "
 CVE_LINE_ERR="::error::EGRESS_INJECTOR_WATCH_CVE"
+SPLIT_ERROR="cve_gating_binary=error cve_gating_userland=error "
+# What the five counts read when nothing was found by a scan that cannot be trusted.
+COUNTS_ERROR="cve_fixable_critical=error cve_fixable_high=error cve_fixable_unknown=error ${SPLIT_ERROR}"
 read_case canary-exit canary.exit 1 "${CVE_LINE_ERR} status=canary_error rc=1" "cve_canary=error "
-read_case canary-silent canary.json '{"matches":[]}' "${CVE_LINE_ERR} status=canary_silent" "cve_canary=error "
+read_case canary-silent canary.json '{"matches":[]}' "${CVE_LINE_ERR} status=canary_silent" "$COUNTS_ERROR"
 # Each kind of package must be found: a database without one of them reads the image as clean.
 for kind in go-module stdlib deb apk; do
   read_case "canary-no-${kind}" canary.json \
@@ -754,11 +757,11 @@ done
 read_case canary-shape canary.json '{}' "${CVE_LINE_ERR} status=canary_silent" "cve_canary=error "
 read_case listing-shape listing.json '{}' "${CVE_LINE_ERR} status=listing_invalid" "$CVE_ALL_ERROR"
 read_case listing-no-system listing.json '{"components":[{"purl":"pkg:golang/planted-mod@1"},{"purl":"pkg:golang/stdlib@1.27.5"}]}' \
-  "${CVE_LINE_ERR} status=no_system_packages" "cve_gating_binary=0 "
+  "${CVE_LINE_ERR} status=no_system_packages" "$COUNTS_ERROR"
 read_case listing-no-modules listing.json '{"components":[{"purl":"pkg:golang/stdlib@1.27.5"},{"purl":"pkg:deb/planted-os/planted-sys@1"}]}' \
-  "${CVE_LINE_ERR} status=no_go_modules" "cve_gating_binary=0 "
+  "${CVE_LINE_ERR} status=no_go_modules" "$COUNTS_ERROR"
 read_case listing-no-stdlib listing.json '{"components":[{"purl":"pkg:golang/planted-mod@1"},{"purl":"pkg:deb/planted-os/planted-sys@1"}]}' \
-  "${CVE_LINE_ERR} status=go_version" "cve_gating_binary=0 "
+  "${CVE_LINE_ERR} status=go_version" "$COUNTS_ERROR"
 read_case advisories-500 advisories.code 500 "${GHSA_ERR} http_code=500" "$GHSA_ALL_ERROR"
 read_case advisories-transport advisories.exit 7 "${GHSA_ERR} reason=transport_error" "$GHSA_ALL_ERROR"
 read_case advisories-object advisories.body '{}' "${GHSA_ERR} reason=invalid_json" "$GHSA_ALL_ERROR"
@@ -957,8 +960,6 @@ scan_case() {
 }
 
 CVE_ERR="::error::EGRESS_INJECTOR_WATCH_CVE"
-SPLIT_ERROR="cve_gating_binary=error cve_gating_userland=error "
-COUNTS_ERROR="cve_fixable_critical=error cve_fixable_high=error cve_fixable_unknown=error ${SPLIT_ERROR}"
 
 scan_case split
 assert_contains "$SCAN_OUT" "cve_high=3 " "scan split: counts every high row"
@@ -1066,6 +1067,8 @@ bodies = {
     "not-stable": [rel("v0.58.0", "2026-10-01", draft=True), rel("v0.59.0-rc.1", "2026-10-01", prerelease=True), REVIEWED, OLD],
     # A plain version marked as a prerelease is not skipped.
     "marked": [rel("v0.58.0", "2026-10-01", prerelease=True), REVIEWED, OLD],
+    # Such a release is cleared like any other: by naming it in upstream_reviewed.
+    "marked-reviewed": [rel("v0.57.0", "2026-10-01", prerelease=True), OLD],
     # Newer than upstream_reviewed, but our own build is based on it.
     "based": [rel("v0.65.0", "2026-10-01"), REVIEWED, OLD],
     "full": [OLD] * 100,
@@ -1103,6 +1106,7 @@ review_case day-21 v0.56.0 0 ok/1 "" day-21
 review_case reviewed v0.56.0 0 ok/0 "" reviewed
 review_case not-stable v0.56.0 0 ok/0 "" not-stable
 review_case marked v0.56.0 1 overdue/1 "${REVIEW_ERR} status=overdue unreviewed=1 overdue=1 limit_days=21" marked
+review_case marked-reviewed v0.56.0 0 ok/0 "" marked-reviewed
 review_case based v0.65.0-soleur.1 0 ok/0 "" based
 review_case not-based v0.56.0 1 overdue/1 "${REVIEW_ERR} status=overdue unreviewed=1 overdue=1 limit_days=21" based
 # A full page is followed by the next one, and a full last page is refused.
@@ -1418,6 +1422,6 @@ fi
 # 64 -> 277: the advisory rule, page check, scan report and one-cause read cases (#14436).
 # 277 -> 491: the scanner canary, the package listing, the -soleur.N tag, the release review and the Grype pin (#14436).
 # 491 -> 642: the scanner's settings, unknown fix states, hidden findings, the unreviewed count and the build's refusals (#14436).
-# 642 -> 691: the scanner's own alert, Go's own library in the canary, a marked prerelease and more build refusals (#14436).
-MIN_TESTS=691
+# 642 -> 697: the scanner's own alert, Go's own library in the canary, a marked prerelease and more build refusals (#14436).
+MIN_TESTS=697
 print_results "$MIN_TESTS"

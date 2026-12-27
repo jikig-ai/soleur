@@ -294,14 +294,12 @@ for path in sys.argv[5:]:
         rows += json.load(f)
 if not rows:
     raise ValueError
-stable = [r for r in rows if r["draft"] is not True and r["prerelease"] is not True]
+# A plain vX.Y.Z counts even when upstream marked it a prerelease; an -rc tag does not.
+stable = [r for r in rows if r["draft"] is not True and (r["prerelease"] is not True or re.fullmatch(r"v\d+\.\d+\.\d+", r["tag_name"]))]
 if sys.argv[4] not in [r["tag_name"] for r in stable]:
     print("unlisted")
     sys.exit()
-for r in rows:
-    # A plain vX.Y.Z counts even when upstream marked it a prerelease; an -rc tag does not.
-    if r["draft"] is True or (r["prerelease"] is True and not re.fullmatch(r"v\d+\.\d+\.\d+", r["tag_name"])):
-        continue
+for r in stable:
     # A stable release this cannot read stops the check: it must not pass as reviewed.
     if ver(r["tag_name"]) <= known:
         continue
@@ -477,7 +475,7 @@ else
     CVE_FIXABLE_CRITICAL CVE_FIXABLE_HIGH CVE_FIXABLE_UNKNOWN \
     CVE_UNCLASSIFIED CVE_GATING_BINARY CVE_GATING_USERLAND _ _ <<<"$CVE_LINE"
   # Every problem is reported: one failure must not hide another. A split that cannot be trusted reads error.
-  CVE_GATES=0
+  CVE_GATES=0 CVE_TRUSTED=1
   if [[ "$CVE_PROBLEMS" != "-" ]]; then
     FAILURES=$((FAILURES + 1))
     IFS=',' read -ra CVE_PROBLEM_LIST <<<"$CVE_PROBLEMS"
@@ -488,15 +486,18 @@ else
           printf '::error::EGRESS_INJECTOR_WATCH_CVE status=unclassified_rows count=%s\n' "$CVE_UNCLASSIFIED" >&2
           CVE_GATING_BINARY="error" CVE_GATING_USERLAND="error"
           ;;
-        severity_sum_mismatch | fix_state_unknown | ignored_findings | system_alert)
+        *)
           printf '::error::EGRESS_INJECTOR_WATCH_CVE status=%s\n' "$problem" >&2
-          # A 0 proves nothing now, so it reads error; a higher count is still a finding and stays.
-          for count in CVE_FIXABLE_CRITICAL CVE_FIXABLE_HIGH CVE_FIXABLE_UNKNOWN CVE_GATING_BINARY CVE_GATING_USERLAND; do
-            [[ "${!count}" != "0" ]] || printf -v "$count" error
-          done
+          CVE_TRUSTED=0
           ;;
-        *) printf '::error::EGRESS_INJECTOR_WATCH_CVE status=%s\n' "$problem" >&2 ;;
       esac
+    done
+  fi
+  # Next to a scan or a canary that cannot be trusted, a 0 proves nothing and reads error; a higher count is still a
+  # finding and stays.
+  if [[ "$CVE_TRUSTED" == 0 || "$CVE_CANARY" != "ok" ]]; then
+    for count in CVE_FIXABLE_CRITICAL CVE_FIXABLE_HIGH CVE_FIXABLE_UNKNOWN CVE_GATING_BINARY CVE_GATING_USERLAND; do
+      [[ "${!count}" != "0" ]] || printf -v "$count" error
     done
   fi
   if (( CVE_GATES == 1 )); then

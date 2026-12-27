@@ -259,8 +259,15 @@ ghcr_visibility() {
 }
 
 # A public package cannot be made private again (GitHub), so a public reading is answered by
-# deleting the package and a CLO ruling (L6 (b)) before any re-run, never by flipping it back.
-REMEDY="delete the package (a public package cannot be made private again; an operator action), record how long it was public, and get a CLO ruling under L6 (b) before any re-run (ruling R-L8, knowledge-base/engineering/audits/2026-12-01-iron-proxy-dependency-review.md)"
+# deleting the package and a CLO ruling (L6 (b)) before any re-run, never by flipping it back. The deletion also
+# removes the pin's copy, so the runbook has steps before and after it. Any other value is no proof of a public package.
+REMEDY="follow \"The GHCR package reads public\" in knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md: read zot first, then the owner decides on deleting the package, and a CLO ruling under L6 (b) comes before any re-run (ruling R-L8)"
+
+refuse_visibility() {
+  local package="$1" vis="$2"
+  [[ "$vis" != "public" ]] || fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} visibility is 'public', not private: ${REMEDY}"
+  fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} visibility reads '${vis}' (no verdict; treat as not private). Delete nothing: re-run the job once, and if it repeats ask the CTO agent"
+}
 
 assert_ghcr_private() {
   local package="$1" vis n=0
@@ -279,12 +286,10 @@ assert_ghcr_private() {
     # it, so re-running the same mode can never pass.
     case "$MODE" in
       publish-ghcr) fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} still reads absent (HTTP 404) after the push; no visibility verdict, so nothing is signed and zot is not reached. Nothing public was read: re-run the failed job" ;;
-      *) fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} reads absent (HTTP 404) to this token; this mode pushed nothing to GHCR, so the package was deleted or is not linked to this repository. Confirm the package exists, then follow the lost-copy steps in knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md" ;;
+      *) fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} reads absent (HTTP 404) to this token; this mode pushed nothing to GHCR, so the package was deleted or is not linked to this repository. Confirm the package exists, then follow \"Lost copy or tamper?\" in knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md" ;;
     esac
   fi
-  if [[ "$vis" != "private" ]]; then
-    fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} visibility is '${vis}', not private: ${REMEDY}"
-  fi
+  [[ "$vis" == "private" ]] || refuse_visibility "$package" "$vis"
   echo "IRON_PROXY_VISIBILITY package=${MIRROR_REPO%%/*}/${package} visibility=private"
 }
 
@@ -293,8 +298,7 @@ assert_ghcr_private() {
 assert_ghcr_absent_or_private() {
   local package="$1" vis
   vis="$(ghcr_visibility "$package")" || exit 1
-  [[ "$vis" == "HTTP404" || "$vis" == "private" ]] \
-    || fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} already exists with visibility '${vis}': ${REMEDY}"
+  [[ "$vis" == "HTTP404" || "$vis" == "private" ]] || refuse_visibility "$package" "$vis"
   [[ "$vis" == "HTTP404" ]] && vis="absent"
   echo "IRON_PROXY_VISIBILITY package=${MIRROR_REPO%%/*}/${package} visibility=${vis} phase=before-push"
 }

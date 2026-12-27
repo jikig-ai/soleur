@@ -115,3 +115,15 @@ Class ledger:
 Nine edits to the scan, the watcher and the build script were each seen red in a sandbox before the commit.
 
 CI on `a34cd15300` was red for reasons no seat reported. All are fixed before the verification pass: `lint-bot-statuses` (the watcher suite used `find` on the repository), `quality-guards` (two code blocks without a blank line in the runbook), `test-bun` and `tenant-integration` (runbook `gh api` reads without `--paginate`), CodeQL alerts 423 and 424 (unanchored host patterns in the pin test).
+
+### Verification pass (`530ce1e5af`)
+
+One fresh seat: 0 P1, 2 P2, 3 P3. The watcher suite (691) and the pin suite (511) passed there. The local affected gate did not finish: it reached its 40-minute limit on a machine at load 25 to 60, with 1133 suites ok and one suite red because one of its 39 leaves timed out (`tests/scripts/scratch-residue`, `sh-ship-unpushed`), which this branch does not touch. CI is the gate.
+
+| Finding | Fix |
+|---|---|
+| V1 (P2) two visibility lines advised a deletion without the zot check, one of them on an unreadable answer | `refuse_visibility`: `public` names the runbook's section; any other value says delete nothing |
+| V2 (P2) "Gone from both" skipped GitHub's restore | the runbook tries the restore first, as ruled |
+| V3 (P3) a failed visibility read fell under "possible tamper" | it is "no verdict yet"; `public` has its own case |
+| V4 (P3) an overdue release marked as a prerelease could not be cleared | one list of releases for both checks |
+| V5 (P3) a 0 next to other untrusted results | every problem but `gating` and `unclassified_rows`, and a failed canary, turns a 0 into `error` |
