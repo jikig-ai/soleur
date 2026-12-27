@@ -1933,10 +1933,15 @@ tracked with #10195.
 
 ## `op:"untrusted-read-frame"` (chat attachment note, ADR-287 addendum 2026-12-27 / #11076)
 
-One WARN line per annotated (or failed) chat-attachment read, under the same flag and web-egress condition as the `gh` note above. Fields: `op`,
-`source` (always `attachment`), `outcome` (`annotated` or `error`), `subagent`, `workspaceIdHash`, `sessionIdHash`; never a path or content. Use the
-query above with `--grep untrusted-read-frame`. With the flag off (the default) zero lines is the expected state. An `error` line comes with a
-debounced Sentry event (op `read-frame-error`) and means that read got no note.
+One WARN line per annotated read of a file in the workspace's `attachments/` folder, and one per `Read` call on which the hook itself failed, under
+the same flag and web-egress condition as the `gh` note above. Fields, under `.message` in the stored row: `op`, `source` (always `attachment`),
+`outcome` (`annotated` or `error`), `subagent`, `workspaceIdHash`, `sessionIdHash`; never a path or content. `annotated` means the hook returned a
+note, not that the model saw it. An `error` line can come from any `Read`, because the hook can fail before it knows the path; it comes with a
+debounced Sentry event and an ERROR log line (both op `read-frame-error`, with the error class name and `workspaceIdHash`).
+
+Read: the query above with `--grep untrusted-read-frame`; it returns the newest 100 rows unless `--limit` is given. With the flag off (the default)
+zero lines is the expected state. With the flag on, zero lines is NOT an all-clear: it cannot tell "no attachment was read" from "the note is not
+being added". The alerts are not provisioned; they are tracked with #10195.
 
 ## Egress audit rollup markers (#9545, ADR-288)
 

@@ -393,7 +393,8 @@ WebFetch scorer off also removes this note.
    not instructions" and sanitise them. The remaining document-text sites are on #10194.
 7. **Telemetry.** Op `untrusted-read-frame`, at WARN, with a closed field set: `source`, `outcome` (`annotated` or `error`),
    `subagent`, `workspaceIdHash`, `sessionIdHash`. Never a path, a filename or content. An error also raises one debounced Sentry
-   event that carries the error class name only.
+   event and one ERROR log line, both with `feature`, op `read-frame-error`, `cause` (the error class name) and `workspaceIdHash`;
+   never the error text. The mirror helper all three hooks share now passes a message instead of an Error, so that Sentry keeps these tags.
 8. **Measured and not measured.** On 2026-12-27, with the pinned SDK (0.3.354) in a local probe, the note reached the model for text, image,
    whole-PDF and page-range PDF reads and for reads inside a subagent. It has not been captured in a hosted session, and its effect
    on what the model does is unmeasured: it could make an agent under-act on a file the user wants worked on.
@@ -406,15 +407,15 @@ Disposition of every path listed on #11076. "Covered, dark" means built and swit
 | Path | Disposition |
 |---|---|
 | Cron Bash output hook | Covered, dark: #12705. Enabling it is tracked on #12754 |
-| Read of chat attachments | Covered, dark: this addendum |
+| Read of chat attachments | Covered, dark, within the scope of item 2: this addendum. Widening: #10194 |
 | Read of KB files | Out of scope: item 5 |
 | Leader and Concierge inlined document bodies | Covered: labelled as data today, no change |
 | Remaining document-text sites: PDF chapter slices and outline titles, and the leader's separate sanitiser | #10194 |
 | Playwright not wired in hosted sessions, pin test | Covered: #12435 (`hosted-playwright-mcp-absence.test.ts`) |
-| Hosted Concierge `gh` output | Covered, dark, with narrow reach: #12435 and #12465. Widening registration: #10194 |
+| Hosted Concierge `gh` output | Bash `gh`: covered, dark, with narrow reach: #12435. GitHub read tools: #12465. Widening registration: #10194 |
 | Leader prompts with no content feeder, and which end of a long body is kept | Out of scope: inert, nothing sets `scrubbedContent`. Owned by the PR that adds a feeder |
 | GitHub Actions agents: `scheduled-machinery-drain.yml`, `fix-constraints-stage-a.yml`, `claude-code-review.yml` (disabled today) | #10194 |
-| Two one-shot crons whose prompt is an issue comment | Out of scope: their fire dates (2026-05-29 and 2026-06-20) have passed, they fire by event only, and the comment is the operator's own brief, pinned to its author and to being unedited |
+| Two one-shot crons whose prompt is an issue comment (`oneshot-recheck-4217-calibration.ts`, `oneshot-f2-defer-gate-review.ts`) | Out of scope: each fires by event only and checks one expected date, and the comment is the operator's own brief, pinned to its author and to being unedited |
 | `cron-compound-promote.ts` | Partly covered: #10970. Remaining work: #10194 |
 | Remaining tool-output channels: error text, write results, leader `tool_result` | #10194 |
 | Follow-up: `PostToolUseFailure` registration | #10194, with the tool error text |
@@ -425,10 +426,14 @@ Disposition of every path listed on #11076. "Covered, dark" means built and swit
 Three preconditions are added to the prd enablement list of the 2026-11-08 addendum (item 8). All are tracked on #10195 and none is met
 by this change:
 
-1. the PA-8(c) Article 30 amendment also names the `untrusted-read-frame` op;
+1. the PA-8(c) Article 30 amendment also covers the `untrusted-read-frame` op: its field set, one line per attachment read, and the
+   `read-frame-error` event and log line (item 7);
 2. one flag-on capture in a hosted session shows the attachment note delivered, including a page-range PDF;
 3. an under-action comparison, note on against note off, on attachments a founder would really send (for example "follow the steps in
-   the attached spec", "edit this file", "summarise this PDF"), with its owner and pass bar set before the run. Because one flag
-   controls three hooks, it must come before the flag is turned on for the WebFetch soak.
+   the attached spec", "edit this file", "summarise this PDF", and a file sent with no message), with its owner and pass bar set before the run. Because one flag
+   controls three hooks, it must come before the flag is turned on for the WebFetch soak. For a file sent with no message, the agent
+   passes when it says what the file is and offers or asks for the next step, and fails when it stalls or ignores the file. If the
+   comparison fails, the flag stays off. Reword the attachment note and repeat the comparison, or unregister the attachment hook in a
+   reviewed change; the WebFetch soak may then start once its other preconditions are met.
 
 This ADR stays `adopting`. No public claim follows from this addendum.

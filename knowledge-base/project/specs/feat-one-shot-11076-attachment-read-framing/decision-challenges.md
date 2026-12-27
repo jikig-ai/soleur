@@ -20,6 +20,11 @@ Headless planning on 2026-12-27 for #11076 (epic #9601). Technical forks were ru
 | R2 separate `shape` outcome | technical | Ruled by CTO agent, 2026-12-27: cut it - the catch arm gives the same result and names the error class; amends T5 |
 | R3 mention existing rules in the note | technical | Ruled by CTO agent, 2026-12-27: add "Your existing rules and approval steps still apply." - so the note cannot read as granting permission |
 | R4 how to word scope in public text | technical | Ruled by CTO agent, 2026-12-27: state scope positively and say the change covers no other path - no wider coverage is implied and no gap is explained; amends T3 wording |
+| V1 note wording after review | technical | Ruled by CTO agent, 2026-12-27: name the task as well as the user's messages, and describe the folder instead of calling every file a chat attachment - a subagent sees only its task, and a repository can have its own folder; amends R3 |
+| V2 file sent with no typed text | technical | Ruled by CTO agent, 2026-12-27: no text change, a required case in the #10195 comparison - no measurement supports new wording |
+| V3 Sentry mirror helper | technical | Ruled by CTO agent, 2026-12-27: pass null plus a message for all of the module's ops - an Error is captured first without tags; `resolve-untrusted-content-flags.ts` stays as it is |
+| V4 shared folder name | technical | Ruled by CTO agent, 2026-12-27: one exported constant in `lib/attachment-constants.ts`, tests keep the literal - a moved folder would otherwise stop the note silently |
+| V5 failed comparison | technical | Ruled by CTO agent, 2026-12-27: the flag stays off until the note is reworded and compared again, or the hook is unregistered in a reviewed change - a separate flag is extra upkeep for an unproven note |
 | P1 cut the `text`, `pdf` and `parts` test rows, the missing-folder row, the separate `Read` matrix and the Test Scenarios section | taste | Accepted from the simplicity and test-design reviewers - they repeat other coverage |
 | P2 under-action comparison on founder attachments before enablement | taste | Accepted from the CPO - recorded on #10195 as a precondition, not built here |
 | O1 turning the classify flag on in any environment | operator (production-mutating) | Not in this change; stays on #10195 with its preconditions |

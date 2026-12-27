@@ -269,6 +269,22 @@ const readInput = {
   tool_response: { type: "text", file: { filePath: "f", content: "body", numLines: 1, startLine: 1, totalLines: 1 } },
   tool_use_id: "t",
 };
+// Inputs that make the other PostToolUse hooks answer, so "not a rewriter" is never read off an empty output.
+const skillInput = {
+  hook_event_name: "PostToolUse",
+  tool_name: "Skill",
+  tool_input: { skill: "soleur:frontend-design" }, // declares context_queries
+  tool_response: {},
+  tool_use_id: "t",
+};
+const phaseSkillInput = { ...skillInput, tool_input: { skill: "soleur:work" } }; // has a phase hint
+const readOnlyGitInput = {
+  hook_event_name: "PostToolUse",
+  tool_name: "Bash",
+  tool_input: { command: "git worktree add .git/worktrees/feat-z" },
+  tool_response: { stdout: "", stderr: "fatal: could not create directory of '.git/worktrees/feat-z': Read-only file system", interrupted: false },
+  tool_use_id: "t",
+};
 const ATTACHMENT_NOTE = {
   hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: UNTRUSTED_PREAMBLES.attachment },
 };
@@ -446,13 +462,16 @@ describe("hosted PostToolUse hook census (Guard 1)", () => {
       { webEgress: egress, enableUntrustedContentClassify: true, enableUntrustedContentWrap: true, enablePhaseSurfaceHint: true, enableContextQueries: true },
       { webEgress: egress, enableUntrustedContentClassify: true, enableUntrustedContentWrap: true, egressChainNoticeHook: notice },
     ];
+    vi.stubEnv("SOLEUR_PLUGIN_PATH", join(__dirname, "../../../plugins/soleur"));
     let driven = 0;
+    const sizes: number[] = [];
     for (const cfg of configs) {
       const rewriters: string[] = [];
       const readOutputs: unknown[] = [];
+      const answered = new Set<unknown>();
       for (const entry of postToolUse(buildAgentQueryOptions({ ...minArgs, ...cfg }))) {
         for (const h of entry.hooks) {
-          for (const input of [webFetchInput, ghInput, readInput]) {
+          for (const input of [webFetchInput, ghInput, readInput, skillInput, phaseSkillInput, readOnlyGitInput]) {
             let out: Record<string, unknown>;
             try {
               out = await h(input, "t", sig());
@@ -462,6 +481,7 @@ describe("hosted PostToolUse hook census (Guard 1)", () => {
             driven++;
             expect(out, `${entry.matcher} hook threw`).not.toHaveProperty("THREW");
             const s = JSON.stringify(out);
+            if (s !== "{}") answered.add(h);
             expect(s).not.toContain("classifierContext");
             if (s.includes("updatedToolOutput")) rewriters.push(entry.matcher);
             if (entry.matcher === "Read" && input === readInput) readOutputs.push(out);
@@ -470,8 +490,12 @@ describe("hosted PostToolUse hook census (Guard 1)", () => {
       }
       expect(rewriters).toEqual(["WebFetch"]);
       expect(readOutputs).toEqual([ATTACHMENT_NOTE]); // the attachment read really drove the Read hook
+      sizes.push(answered.size);
     }
-    expect(driven).toBeGreaterThanOrEqual(3 * 3 * 4);
+    vi.unstubAllEnvs();
+    // WebFetch, gh note, Read note and worktree hint; plus both Skill hooks where they are registered.
+    expect(sizes).toEqual([4, 6, 4]);
+    expect(driven).toBeGreaterThanOrEqual(3 * 6 * 4);
   });
 
   it("same input, both Bash entries: the framing hook adds the note and the git-lock hook adds nothing (no duplicated output)", async () => {
