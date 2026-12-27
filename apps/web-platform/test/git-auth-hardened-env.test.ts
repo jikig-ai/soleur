@@ -10,32 +10,44 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 type Call = { cmd: string; args: string[]; opts: { env?: NodeJS.ProcessEnv; cwd?: string; hardened?: unknown } };
-const { calls, mint } = vi.hoisted(() => ({
+const { calls, child, mint } = vi.hoisted(() => ({
   calls: [] as unknown[],
-  mint: vi.fn(async (_id: number) => `ghs_${"a".repeat(40)}`),
+  /** How the next children end: an error for the callback, or a throw from `execFile` itself. */
+  child: { error: null as object | null, throws: false },
+  mint: vi.fn(async (_id: number, ..._rest: unknown[]) => `ghs_${"a".repeat(40)}`),
 }));
 
 vi.mock("child_process", async () => {
   const actual = await vi.importActual<typeof import("child_process")>("child_process");
   return {
     ...actual,
-    execFile: (cmd: string, args: string[], opts: Call["opts"], cb: (e: null, r: { stdout: Buffer; stderr: Buffer }) => void) => {
+    execFile: (cmd: string, args: string[], opts: Call["opts"], cb: (e: object | null, r: { stdout: Buffer; stderr: Buffer }) => void) => {
+      if (child.throws) throw new Error("spawn refused");
       calls.push({ cmd, args, opts });
-      cb(null, { stdout: Buffer.from(""), stderr: Buffer.from("") });
+      cb(child.error, { stdout: Buffer.from(""), stderr: Buffer.from("") });
     },
   };
 });
-vi.mock("../server/github-app", () => ({ generateInstallationToken: (id: number) => mint(id) }));
+vi.mock("../server/github-app", () => ({ generateInstallationToken: (_kind: string, id: number, ...rest: unknown[]) => mint(id, ...rest) }));
 vi.mock("../server/logger", () => ({ createChildLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
 
 import { gitWithInstallationAuth } from "../server/git-auth";
 import { GIT_HARDENING_ARGS, GIT_HARDENING_ENV } from "../server/inngest/functions/_git-hardening";
 import {
   HARDENED_ENV_ALLOWLIST,
+  HARDENED_GIT_ARGS,
   ISOLATED_PUSH_DIR_BRAND,
+  SEALED_PUSH_STORE_BRAND,
+  approvedPushRoot,
+  approvedPushRunName,
+  assertSealedPushStore,
   buildIsolatedGitEnv,
+  buildPreparationGitEnv,
+  buildSealedPushEnv,
   type IsolatedPushDir,
+  type SealedPushStore,
 } from "../server/git-hardened-env";
+import { ISOLATED_LOCAL_TIMEOUT_MS, runIsolatedGitLocal } from "../server/git-isolated-local";
 import { stripComments } from "./approval/source-scan";
 
 // Every secret (and every git/proxy knob) the server process holds or could be handed: none may reach a hardened child. Names, not
@@ -331,10 +343,10 @@ describe("gitWithInstallationAuth child env and argv", () => {
     }
   });
 
-  test("git-hardened-env.ts is a leaf: it imports only node:path and the shared hardening constants, never the creator or fs", () => {
+  test("git-hardened-env.ts is a leaf: it imports only node:path and two import-free constant modules, never the creator or fs", () => {
     const code = stripComments(readFileSync(join(__dirname, "../server/git-hardened-env.ts"), "utf8"));
     const specs = [...code.matchAll(/\bfrom\s*(["'])([^"']+)\1/g)].map((m) => m[2]);
-    expect([...specs].sort()).toEqual(["./inngest/functions/_git-hardening", "node:path"]);
+    expect([...specs].sort()).toEqual(["./inngest/functions/_git-hardening", "./worktree-root-default", "node:path"]);
     expect(code).not.toMatch(/import\s*\(/);
     expect(code).not.toMatch(/^\s*import\s*["']/m); // a side-effect import (`import "node:fs"`) has no `from`
     expect(code).not.toMatch(/\brequire\s*\(/);
@@ -379,5 +391,322 @@ describe("gitWithInstallationAuth child env and argv", () => {
     expect(opts.env?.GIT_COMMON_DIR).toBe("/ws/parent/work/.git");
     expect(opts.env?.GIT_ALLOW_PROTOCOL).toBe("https");
     expect(opts.env?.GIT_WORK_TREE).toBe("/ws/parent/work");
+  });
+});
+
+/** #14597: the sealed form. A store that is complete on its own: no alternate, no workspace path, no `TMPDIR`. */
+describe("the token-free runner of the isolated directory (knowledge-base sync)", () => {
+  let base: string;
+  let iso: IsolatedPushDir;
+
+  beforeEach(() => {
+    calls.length = 0;
+    process.env.SOLEUR_TEST_SECRET_CANARY = "canary-value";
+    base = mkdtempSync(join(tmpdir(), "git-runner-"));
+    const gitDir = join(base, ".soleur-push", "run-test");
+    mkdirSync(gitDir, { recursive: true });
+    iso = { gitDir, alternateObjectDirectory: "/ws/parent/work/.git/objects", [ISOLATED_PUSH_DIR_BRAND]: true } as unknown as IsolatedPushDir;
+  });
+  afterEach(() => {
+    child.error = null;
+    child.throws = false;
+    delete process.env.SOLEUR_TEST_SECRET_CANARY;
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  test("the child runs in the isolated directory with its environment, never the server's, and is always bounded", async () => {
+    expect((await runIsolatedGitLocal(iso, ["rev-parse", "HEAD"])).code).toBe(0);
+    await runIsolatedGitLocal(iso, ["rev-parse", "HEAD"], { timeoutMs: 10_000 });
+    const [first, second] = calls as (Call & { opts: { timeout?: number } })[];
+    expect(first?.args).toEqual([...HARDENED_GIT_ARGS, "rev-parse", "HEAD"]);
+    expect(first?.opts.cwd).toBe(iso.gitDir);
+    expect(first?.opts.env).toEqual(buildIsolatedGitEnv(iso));
+    expect(first?.opts.env?.SOLEUR_TEST_SECRET_CANARY).toBeUndefined();
+    expect(first?.opts.timeout).toBe(ISOLATED_LOCAL_TIMEOUT_MS);
+    expect(second?.opts.timeout).toBe(10_000);
+  });
+
+  test("a killed child is a timeout with code -1, and git's own exit code is passed on", async () => {
+    child.error = { killed: true, signal: "SIGTERM", code: null };
+    expect(await runIsolatedGitLocal(iso, ["rev-parse"])).toMatchObject({ code: -1, timedOut: true });
+    child.error = { code: 1 };
+    expect(await runIsolatedGitLocal(iso, ["rev-parse"])).toMatchObject({ code: 1, timedOut: false });
+    child.error = { code: "ENOENT" };
+    expect(await runIsolatedGitLocal(iso, ["rev-parse"])).toMatchObject({ code: -1, timedOut: false });
+  });
+
+  test("a child that cannot be started is code -1, never an exit code of git, and does not reject", async () => {
+    child.throws = true;
+    expect(await runIsolatedGitLocal(iso, ["rev-parse"])).toMatchObject({ code: -1, timedOut: false });
+  });
+
+  test("the lazy import of child_process is inside the try, so its rejection is a result too", () => {
+    // A rejected import() cannot be caused from a test, so the property is read from the source.
+    const src = stripComments(readFileSync(join(__dirname, "../server/git-isolated-local.ts"), "utf8"));
+    const body = src.slice(src.indexOf("export async function runIsolatedGitLocal("), src.indexOf("export type GitObjectType"));
+    const tryAt = body.indexOf("try {");
+    expect(tryAt).toBeGreaterThan(-1);
+    expect(body.indexOf('await import("node:child_process")')).toBeGreaterThan(tryAt);
+  });
+});
+
+describe("the sealed push store: handle and environment", () => {
+  const WS_ID = "0a1b2c3d-0000-4000-8000-00000000000a";
+  const RUN_ID = "0a1b2c3d-0000-4000-8000-00000000000b";
+  const SHA = "c".repeat(40);
+  const saved: Record<string, string | undefined> = {};
+  const set = (k: string, v: string | undefined) => {
+    if (!(k in saved)) saved[k] = process.env[k];
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  };
+  const dir = (leaf = "push.git") => `/srv/wt/.soleur-push/run-${WS_ID}-${RUN_ID}/${leaf}`;
+  const handle = (over: Record<string | symbol, unknown> = {}): SealedPushStore =>
+    ({ gitDir: dir(), commitSha: SHA, [SEALED_PUSH_STORE_BRAND]: true, ...over }) as never;
+
+  beforeEach(() => set("WORKTREE_ROOT", "/srv/wt"));
+  afterEach(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+      delete saved[k];
+    }
+  });
+
+  test("the root is under the worktree root, never under HOME; a relative root and `/` refuse", () => {
+    expect(approvedPushRoot()).toBe("/srv/wt/.soleur-push");
+    set("WORKTREE_ROOT", undefined);
+    expect(approvedPushRoot()).toBe("/var/lib/soleur/worktrees/.soleur-push");
+    for (const bad of ["relative/root", "/", "//"]) {
+      set("WORKTREE_ROOT", bad);
+      expect(() => approvedPushRoot(), bad).toThrow(/worktree root/);
+    }
+  });
+
+  test("the run name is lower case and takes only two uuids", () => {
+    expect(approvedPushRunName(WS_ID.toUpperCase(), RUN_ID.toUpperCase())).toBe(`run-${WS_ID}-${RUN_ID}`);
+    for (const bad of ["", "x", "..", `${WS_ID}/..`, `${WS_ID}-x`]) {
+      expect(() => approvedPushRunName(bad, RUN_ID), bad).toThrow();
+      expect(() => approvedPushRunName(WS_ID, bad), bad).toThrow();
+    }
+  });
+
+  test("a well-formed handle passes; every other shape refuses", () => {
+    expect(() => assertSealedPushStore(handle())).not.toThrow();
+    const bad: Record<string, unknown> = {
+      true: true,
+      null: null,
+      unbranded: { gitDir: dir(), commitSha: SHA },
+      "an alternate": handle({ alternateObjectDirectory: "/srv/ws/x/.git/objects" }),
+      "an alternate key set to undefined": handle({ alternateObjectDirectory: undefined }),
+      "the staging directory": handle({ gitDir: dir("stage.git") }),
+      "the run directory": handle({ gitDir: dir().replace("/push.git", "") }),
+      "another root": handle({ gitDir: `/home/x/.soleur-push/run-${WS_ID}-${RUN_ID}/push.git` }),
+      "a dot segment": handle({ gitDir: `/srv/wt/.soleur-push/x/../run-${WS_ID}-${RUN_ID}/push.git` }),
+      "a trailing slash": handle({ gitDir: `${dir()}/` }),
+      "no workspace id": handle({ gitDir: `/srv/wt/.soleur-push/run-${RUN_ID}/push.git` }),
+      "upper case": handle({ gitDir: dir().toUpperCase().replace("/SRV/WT/.SOLEUR-PUSH/RUN", "/srv/wt/.soleur-push/run").replace("PUSH.GIT", "push.git") }),
+      "a short sha": handle({ commitSha: "c".repeat(39) }),
+      "an upper-case sha": handle({ commitSha: "C".repeat(40) }),
+    };
+    for (const [name, value] of Object.entries(bad)) expect(() => assertSealedPushStore(value), name).toThrow(/sealed push store/);
+  });
+
+  test("the environment: the store is GIT_DIR and HOME, no alternate, no TMPDIR, no server variable, https only", () => {
+    set("TMPDIR", "/srv/tmp");
+    set("SOLEUR_TEST_SECRET_CANARY", "x");
+    set("GIT_ALTERNATE_OBJECT_DIRECTORIES", "/srv/ws/x/.git/objects");
+    const env = buildSealedPushEnv(handle(), { GIT_ASKPASS: "/a" });
+    expect(env).toMatchObject({ GIT_DIR: dir(), HOME: dir(), GIT_ALLOW_PROTOCOL: "https", GIT_ASKPASS: "/a", ...GIT_HARDENING_ENV });
+    for (const k of ["GIT_ALTERNATE_OBJECT_DIRECTORIES", "TMPDIR", "SOLEUR_TEST_SECRET_CANARY"]) expect(k in env, k).toBe(false);
+    expect(() => buildSealedPushEnv(handle(), { PATH: "/x" })).toThrow(/not allowed/);
+    expect(() => buildSealedPushEnv({ gitDir: dir(), commitSha: SHA } as never)).toThrow(/sealed push store/);
+  });
+
+  test("the preparation environment takes only the two directories of a run, and nothing from the caller", () => {
+    set("TMPDIR", "/srv/tmp");
+    for (const leaf of ["stage.git", "push.git"]) {
+      const env = buildPreparationGitEnv(dir(leaf));
+      expect(env).toMatchObject({ GIT_DIR: dir(leaf), HOME: dir(leaf) });
+      expect("TMPDIR" in env || "GIT_ALTERNATE_OBJECT_DIRECTORIES" in env || "GIT_ASKPASS" in env).toBe(false);
+    }
+    for (const bad of [dir("other.git"), "/srv/ws/x/.git", dir().replace("/push.git", "")]) {
+      expect(() => buildPreparationGitEnv(bad), bad).toThrow(/run directory/);
+    }
+    expect(buildPreparationGitEnv).toHaveLength(1);
+  });
+
+  test("the isolated environment (knowledge-base sync) is what it was, TMPDIR and alternate included", () => {
+    set("TMPDIR", "/srv/tmp");
+    const iso: IsolatedPushDir = { gitDir: "/h/.soleur-push/run-x", alternateObjectDirectory: "/w/a/.git/objects", [ISOLATED_PUSH_DIR_BRAND]: true };
+    const env = buildIsolatedGitEnv(iso, { GIT_ASKPASS: "/a" });
+    const want: Record<string, string> = { GIT_ASKPASS: "/a" };
+    for (const k of HARDENED_ENV_ALLOWLIST) if (process.env[k] !== undefined) want[k] = process.env[k] as string;
+    Object.assign(want, GIT_HARDENING_ENV, {
+      GIT_DIR: iso.gitDir,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: iso.alternateObjectDirectory,
+      GIT_ALLOW_PROTOCOL: "https",
+      HOME: iso.gitDir,
+    });
+    expect(Object.entries(env)).toEqual(Object.entries(want)); // same keys, same values, same order
+  });
+});
+
+/** #14597: the `sealed` form of the call: order, abort, and the moment at which the push counts as started. */
+describe("gitWithInstallationAuth, sealed form", () => {
+  const SHA = "c".repeat(40);
+  const NAME = "run-0a1b2c3d-0000-4000-8000-00000000000a-0a1b2c3d-0000-4000-8000-00000000000b";
+  let base: string;
+  let gitDir: string;
+  let savedRoot: string | undefined;
+  let ac: AbortController;
+  let started: number[];
+  let store: SealedPushStore;
+  const args = ["push", "u", `${SHA}:refs/heads/x`];
+  const call = (over: Record<string, unknown> = {}, top: Record<string, unknown> = {}) =>
+    gitWithInstallationAuth(args, 1, {
+      timeout: 120_000,
+      sealed: { store, signal: ac.signal, onStart: () => started.push(calls.length), ...over },
+      ...top,
+    } as never);
+  const askpass = () => readdirSync(gitDir);
+
+  beforeEach(() => {
+    calls.length = 0;
+    mint.mockReset();
+    mint.mockImplementation(async () => `ghs_${"a".repeat(40)}`);
+    savedRoot = process.env.WORKTREE_ROOT;
+    base = mkdtempSync(join(tmpdir(), "git-auth-sealed-"));
+    process.env.WORKTREE_ROOT = base;
+    gitDir = join(base, ".soleur-push", NAME, "push.git");
+    mkdirSync(gitDir, { recursive: true });
+    store = { gitDir, commitSha: SHA, [SEALED_PUSH_STORE_BRAND]: true };
+    ac = new AbortController();
+    started = [];
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    if (savedRoot === undefined) delete process.env.WORKTREE_ROOT;
+    else process.env.WORKTREE_ROOT = savedRoot;
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  test("the child runs in the store, with the shared arguments, no alternate, no TMPDIR, and without the run's signal", async () => {
+    await call();
+    const { cmd, args: argv, opts } = calls[0] as Call & { opts: { signal?: AbortSignal; timeout?: number; sealed?: unknown } };
+    expect(cmd).toBe("git");
+    expect(argv).toEqual(["-c", "credential.helper=", ...HARDENED_GIT_ARGS, ...args]);
+    expect(opts.cwd).toBe(gitDir);
+    expect(opts.env).toMatchObject({ GIT_DIR: gitDir, HOME: gitDir, GIT_ALLOW_PROTOCOL: "https", GIT_INSTALLATION_TOKEN: `ghs_${"a".repeat(40)}` });
+    for (const k of ["GIT_ALTERNATE_OBJECT_DIRECTORIES", "TMPDIR"]) expect(k in (opts.env ?? {}), k).toBe(false);
+    // A started push is never cut off by an end event; only its own time limit applies.
+    expect("signal" in opts).toBe(false);
+    expect("sealed" in opts).toBe(false);
+    expect(opts.timeout).toBe(120_000);
+    expect(askpass()).toEqual([]);
+  });
+
+  test("a bad handle, a present but undefined key, both forms, a cwd or a signal of the caller refuse before the mint", async () => {
+    await expect(call({ store: true })).rejects.toThrow(/sealed push store/);
+    await expect(call({ store: { ...store, alternateObjectDirectory: "/ws/.git/objects" } })).rejects.toThrow(/sealed push store/);
+    await expect(call({}, { sealed: undefined })).rejects.toThrow(/undefined/);
+    const iso = { gitDir: "/h/.soleur-push/run-x", alternateObjectDirectory: "/w/a/.git/objects", [ISOLATED_PUSH_DIR_BRAND]: true };
+    await expect(call({}, { hardened: iso })).rejects.toThrow(/both/);
+    await expect(call({}, { cwd: "/ws" })).rejects.toThrow(/cwd/);
+    await expect(call({}, { signal: ac.signal })).rejects.toThrow(/signal/);
+    expect(mint).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+  });
+
+  test("`started` is set after the mint and before the child, with nothing in between", async () => {
+    let atMint = -1;
+    mint.mockImplementation(async () => {
+      atMint = started.length;
+      return `ghs_${"a".repeat(40)}`;
+    });
+    await call();
+    expect(atMint).toBe(0);
+    expect(started).toEqual([0]); // no child yet when it was called
+    expect(calls).toHaveLength(1);
+  });
+
+  test("the askpass script is written before the token is requested, and holds none; a store that cannot take it costs no token", async () => {
+    let atMint: string[] = [];
+    mint.mockImplementation(async () => {
+      atMint = askpass();
+      return `ghs_${"a".repeat(40)}`;
+    });
+    await call();
+    expect(atMint).toHaveLength(1);
+    expect(askpass()).toEqual([]);
+    mint.mockClear();
+    rmSync(gitDir, { recursive: true });
+    await expect(call()).rejects.toMatchObject({ code: "ENOENT" });
+    expect(mint).not.toHaveBeenCalled();
+    mkdirSync(gitDir);
+  });
+
+  test("when `onStart` refuses, no child is started", async () => {
+    const why = new Error("ended");
+    await expect(
+      call({
+        onStart: () => {
+          throw why;
+        },
+      }),
+    ).rejects.toBe(why);
+    expect(calls).toEqual([]);
+    expect(askpass()).toEqual([]);
+  });
+
+  test("an end during the token request stops the call at once, also when the request does not listen", async () => {
+    mint.mockImplementation(() => new Promise(() => {}));
+    const why = new Error("ended");
+    const p = call();
+    await Promise.resolve();
+    ac.abort(why);
+    await expect(p).rejects.toBe(why);
+    expect(started).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(askpass()).toEqual([]);
+  });
+
+  test("the token request has a limit of 60 s, and its failure is a closed cause", async () => {
+    vi.useFakeTimers();
+    mint.mockImplementation(() => new Promise(() => {}));
+    const p = call();
+    const seen = expect(p).rejects.toMatchObject({ name: "PushMintError", reason: "timeout" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await seen;
+    expect(started).toEqual([]);
+  });
+
+  test.each([
+    ["GitHub installation token request failed: 401", "http_401"],
+    ["GitHub installation token request failed: 403", "http_403"],
+    ["GitHub installation token request failed: 404", "http_404"],
+    ["GitHub installation token request failed: 502", "http_5xx"],
+    ["GitHub installation token request failed: 422", "other"],
+    ["fetch failed", "network"],
+    ["anything /else", "other"],
+  ])("a mint that fails with %j is %s, and the text of the error does not travel", async (message, reason) => {
+    mint.mockImplementation(async () => {
+      throw message === "fetch failed" ? new TypeError(message) : new Error(message);
+    });
+    const err = await call().catch((e: unknown) => e as Error);
+    expect(err).toMatchObject({ name: "PushMintError", reason });
+    expect((err as Error).message).not.toContain(message);
+    expect((err as Error).cause).toBeUndefined();
+    expect(calls).toEqual([]);
+  });
+
+  test("the token request gets a signal in this form, and none in the others", async () => {
+    await call();
+    expect((mint.mock.calls[0] as unknown[])[1]).toMatchObject({ signal: expect.any(AbortSignal) });
+    mint.mockClear();
+    const root = join(base, "h", ".soleur-push", "run-x");
+    mkdirSync(root, { recursive: true });
+    await gitWithInstallationAuth(args, 1, { hardened: { gitDir: root, alternateObjectDirectory: "/w/a/.git/objects", [ISOLATED_PUSH_DIR_BRAND]: true } });
+    expect((mint.mock.calls[0] as unknown[]).slice(1)).toEqual([]);
   });
 });
