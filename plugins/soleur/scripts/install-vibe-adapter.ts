@@ -89,7 +89,7 @@ function renderVibeEntryShim(name: "go" | "help" | "sync"): string {
     `The user's request is the text following \`/soleur:${name}\`. Treat it as \`$ARGUMENTS\`.`,
     "",
     `1. Read \`vibe/INSTRUCTIONS.md\` and \`${spec.commandFile}\` from this plugin root (\`~/.vibe/plugins/soleur/\` or \`.vibe/plugins/soleur/\`).`,
-    `2. Follow every instruction in \`${spec.commandFile}\` using the Mistral Vibe tool and dispatch table in \`vibe/INSTRUCTIONS.md\`. Note that Vibe \`bash\` tool calls do not export \`CLAUDE_PLUGIN_ROOT\`; substitute the resolved plugin root injected at session start (or \`\${VIBE_HOME:-$HOME/.vibe}/plugins/soleur\`) before running \`\${CLAUDE_PLUGIN_ROOT}/...\` scripts.`,
+    `2. Follow every instruction in \`${spec.commandFile}\` using the Mistral Vibe tool and dispatch table in \`vibe/INSTRUCTIONS.md\`. Note that Vibe \`bash\` tool calls do not export \`CLAUDE_PLUGIN_ROOT\`; substitute the resolved plugin root injected at session start (or \`~/.vibe/plugins/soleur\` / \`./.vibe/plugins/soleur\`) before running \`\${CLAUDE_PLUGIN_ROOT}/...\` scripts.`,
     "3. Invoke routed Soleur skills via the `skill` tool using `soleur:<skill>` (for example `soleur:brainstorm`, `soleur:plan`, `soleur:work`, `soleur:one-shot`).",
     "4. Spawn Soleur agents via the `task` tool using `soleur:<domain>-<name>` (for example `soleur:engineering-cto`). Subagents are depth-1 only.",
     "5. Do not improvise workflow steps when a registered route exists.",
@@ -131,8 +131,9 @@ export function expectedInstalledVibe(pluginRoot: string = PLUGIN_ROOT): Map<str
     });
   }
 
-  // 3. Generated Vibe adapter files (promoted to plugin root: plugin.json, ai.mistral.vibe/*).
-  const generated = expectedVibeAdapter(pluginRoot);
+  // 3. Generated Vibe adapter files (promoted to plugin root: plugin.json, ai.mistral.vibe/*)
+  // with full inlined canonical agent instructions (no outside_workdir read_file prompts).
+  const generated = expectedVibeAdapter(pluginRoot, { inlineBodies: true });
   for (const [relPath, content] of generated) {
     const targetRel = relPath.replace(new RegExp(`^${ADAPTER_DIR}/`), "");
     expected.set(targetRel, { content, executable: false });

@@ -12,6 +12,14 @@ else
   RESOLVED_PLUGIN_ROOT="$(cd -P "${SCRIPT_DIR}/.." && pwd -P)"
 fi
 
+if [[ -f "${RESOLVED_PLUGIN_ROOT}/scripts/lib/context-sanitize.sh" && ! -L "${RESOLVED_PLUGIN_ROOT}/scripts/lib/context-sanitize.sh" ]]; then
+  # shellcheck disable=SC1091
+  . "${RESOLVED_PLUGIN_ROOT}/scripts/lib/context-sanitize.sh"
+fi
+if ! declare -F soleur_ctx_sanitize >/dev/null 2>&1; then
+  soleur_ctx_sanitize() { LC_ALL=C tr -d '\000-\037\177'; }
+fi
+
 emit_deny() {
   local reason="${1:-Blocked by Soleur Vibe PreToolUse hook.}"
   if ! (command -v jq >/dev/null 2>&1 && jq -nc --arg reason "$reason" '{decision: "deny", reason: $reason}' 2>/dev/null); then
@@ -182,8 +190,8 @@ handle_session_start() {
       fi
       if [[ "$check_rc" -ne 0 && "$check_rc" -ne 124 ]]; then
         local safe_src safe_target
-        safe_src="$(printf '%s' "$source_root" | tr -d '\000-\037\177"`$')"
-        safe_target="$(printf '%s' "$RESOLVED_PLUGIN_ROOT" | tr -d '\000-\037\177"`$')"
+        safe_src="$(printf '%s' "$source_root" | soleur_ctx_sanitize | tr -d '"`$')"
+        safe_target="$(printf '%s' "$RESOLVED_PLUGIN_ROOT" | soleur_ctx_sanitize | tr -d '"`$')"
         system_notice="Soleur Vibe adapter is stale relative to ${safe_src}. Run: bun \"${safe_src}/scripts/install-vibe-adapter.ts\" --target \"${safe_target}\" then /reload-plugins (or restart Vibe)."
       fi
     fi

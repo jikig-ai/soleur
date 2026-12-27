@@ -214,6 +214,18 @@ describe("Guard 3 — install-vibe-adapter containment, safety & freshness", () 
       expect(existsSync(join(target, "vibe", "INSTRUCTIONS.md"))).toBe(true);
       expect((statSync(join(target, "vibe-hook-bridge.sh")).mode & 0o111) !== 0).toBe(true);
 
+      // Committed agent TOMLs use thin pointer stubs (no duplicated canonical prose in git),
+      // while materialized agent TOMLs inline the full canonical agent body.
+      const committedCto = Bun.TOML.parse(
+        readFileSync(join(root, "vibe", "ai.mistral.vibe", "agents", "engineering-cto.toml"), "utf-8"),
+      ) as Record<string, unknown>;
+      expect(String(committedCto.instructions)).toContain("canonical definition: agents/engineering/cto.md");
+      expect(String(committedCto.instructions)).not.toContain("Act as CTO.");
+      const installedCto = Bun.TOML.parse(
+        readFileSync(join(target, "ai.mistral.vibe", "agents", "engineering-cto.toml"), "utf-8"),
+      ) as Record<string, unknown>;
+      expect(String(installedCto.instructions)).toContain("Act as CTO.");
+
       // Stripping +x on an executable file is detected as STALE
       chmodSync(join(target, "vibe-hook-bridge.sh"), 0o644);
       expect(installProblems(target, root)).toContain("STALE: vibe-hook-bridge.sh");

@@ -15,6 +15,7 @@ import {
 } from "../lib/harness";
 import { GH_STDOUT_ONLY_READ } from "../lib/pr-merge-poll";
 import { formatSkillRef, workflowFidelityInstructions } from "../lib/workflow-fidelity";
+import { gitFixtureEnv } from "./lib/git-fixture-env";
 
 const PLUGIN_ROOT = resolve(import.meta.dir, "..");
 
@@ -171,28 +172,19 @@ describe("Mistral Vibe shell integrations", () => {
   test("emit-decision.sh records harness=vibe when VIBE_SESSION=1", () => {
     const repo = mkdtempSync(join(tmpdir(), "vibe-emit-decision-"));
     tempDirs.push(repo);
-    const gitInit = spawnSync("git", ["init", "-q", "-b", "main"], { cwd: repo, encoding: "utf-8" });
+    const gitInit = spawnSync("git", ["init", "-q", "-b", "main"], {
+      cwd: repo,
+      encoding: "utf-8",
+      env: gitFixtureEnv(repo),
+    });
     expect(gitInit.status).toBe(0);
 
-    const emit = spawnSync(
-      "bash",
-      [
-        resolve(PLUGIN_ROOT, "scripts/emit-decision.sh"),
-        "--event",
-        "route_decision",
-        "--label",
-        "brainstorm",
-      ],
-      {
-        cwd: repo,
-        encoding: "utf-8",
-        env: {
-          PATH: process.env.PATH,
-          HOME: repo,
-          VIBE_SESSION: "1",
-        },
-      },
-    );
+    const emitArgs = [resolve(PLUGIN_ROOT, "scripts/emit-decision.sh"), "--event", "route_decision", "--label", "brainstorm"];
+    const emit = spawnSync("bash", emitArgs, {
+      cwd: repo,
+      encoding: "utf-8",
+      env: { PATH: process.env.PATH, HOME: repo, VIBE_SESSION: "1" },
+    });
     expect(emit.status).toBe(0);
     const lines = readFileSync(join(repo, ".soleur/decisions.jsonl"), "utf-8").trim().split("\n");
     expect(lines.length).toBe(1);
@@ -221,25 +213,9 @@ describe("Mistral Vibe shell integrations", () => {
     const runDir = mkdtempSync(join(tmpdir(), "vibe-seat-liveness-"));
     tempDirs.push(runDir);
     const seatCli = resolve(PLUGIN_ROOT, "scripts/seat-liveness.sh");
-    const init = spawnSync(
-      "bash",
-      [
-        seatCli,
-        "init",
-        "--run-dir",
-        runDir,
-        "--seat",
-        "seat-vibe",
-        "--role",
-        "soleur:engineering:cto",
-        "--now-ms",
-        "1000000",
-      ],
-      {
-        encoding: "utf-8",
-        env: { PATH: process.env.PATH, HOME: process.env.HOME, VIBE_SESSION: "1" },
-      },
-    );
+    const vibeEnv = { PATH: process.env.PATH, HOME: process.env.HOME, VIBE_SESSION: "1" };
+    const initArgs = [seatCli, "init", "--run-dir", runDir, "--seat", "seat-vibe", "--role", "soleur:engineering:cto", "--now-ms", "1000000"];
+    const init = spawnSync("bash", initArgs, { encoding: "utf-8", env: vibeEnv });
     expect(init.status).toBe(0);
     const seatJson = JSON.parse(readFileSync(join(runDir, "seats/seat-vibe.json"), "utf-8")) as {
       harness: string;
@@ -247,35 +223,27 @@ describe("Mistral Vibe shell integrations", () => {
     expect(seatJson.harness).toBe("vibe");
 
     // Non-nudge harness (vibe) respawns rather than nudging on truncated seat
-    const initTrunc = spawnSync(
-      "bash",
-      [
-        seatCli,
-        "init",
-        "--run-dir",
-        runDir,
-        "--seat",
-        "seat-vibe-trunc",
-        "--role",
-        "soleur:engineering:cto",
-        "--artifact-path",
-        join(runDir, "missing.json"),
-        "--now-ms",
-        "1000000",
-      ],
-      {
-        encoding: "utf-8",
-        env: { PATH: process.env.PATH, HOME: process.env.HOME, VIBE_SESSION: "1" },
-      },
-    );
+    const truncArgs = [
+      seatCli,
+      "init",
+      "--run-dir",
+      runDir,
+      "--seat",
+      "seat-vibe-trunc",
+      "--role",
+      "soleur:engineering:cto",
+      "--artifact-path",
+      join(runDir, "missing.json"),
+      "--now-ms",
+      "1000000",
+    ];
+    const initTrunc = spawnSync("bash", truncArgs, { encoding: "utf-8", env: vibeEnv });
     expect(initTrunc.status).toBe(0);
-    spawnSync(
-      "bash",
-      [seatCli, "sweep", "--run-dir", runDir, "--seat", "seat-vibe-trunc", "--now-ms", "1040000", "--exited", "true", "--exit-code", "0"],
-      { encoding: "utf-8" },
-    );
+    const sweepArgs = [seatCli, "sweep", "--run-dir", runDir, "--seat", "seat-vibe-trunc", "--now-ms", "1040000", "--exited", "true", "--exit-code", "0"];
+    spawnSync("bash", sweepArgs, { encoding: "utf-8", env: vibeEnv });
     const dec = spawnSync("bash", [seatCli, "decide", "--run-dir", runDir, "--seat", "seat-vibe-trunc"], {
       encoding: "utf-8",
+      env: vibeEnv,
     });
     expect(dec.status).toBe(0);
     expect(dec.stdout).toContain("action=respawn");

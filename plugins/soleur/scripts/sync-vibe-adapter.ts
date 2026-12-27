@@ -185,7 +185,7 @@ function renderHooksToml(): string {
   return content;
 }
 
-function renderAgentToml(root: string, agent: CanonicalAgent): string {
+function renderAgentToml(root: string, agent: CanonicalAgent, inlineBody = false): string {
   const fullPath = join(root, agent.path);
   const body = stripFrontmatter(readRegularUtf8(fullPath));
   if (body.length > MAX_VIBE_INSTRUCTIONS_CHARS) {
@@ -195,44 +195,65 @@ function renderAgentToml(root: string, agent: CanonicalAgent): string {
   const displayName = displayNameFor(agent);
   const safety = safetyFor(agent);
 
-  const lines = [
-    `# Generated from ${agent.path} by scripts/sync-vibe-adapter.ts — do not edit by hand.`,
-    "schema_version = 1",
-    'agent_type = "subagent"',
-    `display_name = ${tomlBasicString(displayName)}`,
-    `description = ${tomlBasicString(description)}`,
-    `safety = ${tomlBasicString(safety)}`,
-    'disabled_tools = ["task"]',
-    `instructions = ${tomlBasicString(body)}`,
-    "",
-  ];
-  const content = lines.join("\n");
+  const buildToml = (instructionsText: string): string =>
+    [
+      `# Generated from ${agent.path} by scripts/sync-vibe-adapter.ts — do not edit by hand.`,
+      "schema_version = 1",
+      'agent_type = "subagent"',
+      `display_name = ${tomlBasicString(displayName)}`,
+      `description = ${tomlBasicString(description)}`,
+      `safety = ${tomlBasicString(safety)}`,
+      'disabled_tools = ["task"]',
+      `instructions = ${tomlBasicString(instructionsText)}`,
+      "",
+    ].join("\n");
 
-  const byteLen = Buffer.byteLength(content, "utf-8");
+  // Always validate the full inlined TOML against Vibe's 64 KiB byte cap and strict schema,
+  // even when emitting thin pointer stubs for the committed git tree (avoids duplicating
+  // canonical agent body text across git while guaranteeing materialized installs stay valid).
+  const fullContent = buildToml(body);
+  const byteLen = Buffer.byteLength(fullContent, "utf-8");
   if (byteLen > MAX_VIBE_AGENT_BYTES) {
     throw new Error(`Generated TOML for ${agent.id} exceeds Vibe ${MAX_VIBE_AGENT_BYTES}-byte cap (${byteLen} bytes)`);
   }
 
-  const parsed: unknown = Bun.TOML.parse(content);
-  if (typeof parsed !== "object" || parsed === null) {
-    throw new Error(`Generated TOML for ${agent.id} failed parse`);
-  }
-  const record = parsed as Record<string, unknown>;
-  if (
-    record.schema_version !== 1 ||
-    record.agent_type !== "subagent" ||
-    typeof record.description !== "string" ||
-    record.description.length === 0 ||
-    record.description.length > MAX_VIBE_DESCRIPTION_CHARS ||
-    record.active_model !== undefined
-  ) {
-    throw new Error(`Generated TOML for ${agent.id} failed strict Vibe schema validation`);
+  const content = inlineBody
+    ? fullContent
+    : buildToml(
+        `Soleur agent ${agent.id} (canonical definition: ${agent.path}). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe.`,
+      );
+
+  for (const candidate of inlineBody ? [fullContent] : [fullContent, content]) {
+    const parsed: unknown = Bun.TOML.parse(candidate);
+    if (typeof parsed !== "object" || parsed === null) {
+      throw new Error(`Generated TOML for ${agent.id} failed parse`);
+    }
+    const record = parsed as Record<string, unknown>;
+    if (
+      record.schema_version !== 1 ||
+      record.agent_type !== "subagent" ||
+      typeof record.description !== "string" ||
+      record.description.length === 0 ||
+      record.description.length > MAX_VIBE_DESCRIPTION_CHARS ||
+      record.active_model !== undefined
+    ) {
+      throw new Error(`Generated TOML for ${agent.id} failed strict Vibe schema validation`);
+    }
   }
   return content;
 }
 
-/** Compute the full map of generated files relative to `root` (e.g. `vibe/plugin.json`). */
-export function expectedVibeAdapter(root: string = PLUGIN_ROOT): Map<string, string> {
+/**
+ * Compute the full map of generated files relative to `root` (e.g. `vibe/plugin.json`).
+ * Committed git tree uses thin pointer stubs (`inlineBodies: false`) so canonical agent body
+ * text is never duplicated in git; `install-vibe-adapter.ts` passes `inlineBodies: true` to
+ * materialize full inlined instructions into `~/.vibe/plugins/soleur/`.
+ */
+export function expectedVibeAdapter(
+  root: string = PLUGIN_ROOT,
+  opts: { inlineBodies?: boolean } = {},
+): Map<string, string> {
+  const inlineBodies = opts.inlineBodies ?? false;
   const agents = walkAgents(root);
   if (agents.length === 0) {
     throw new Error(`No canonical agents found under ${join(root, "agents")}`);
@@ -252,7 +273,7 @@ export function expectedVibeAdapter(root: string = PLUGIN_ROOT): Map<string, str
       throw new Error(`Duplicate Vibe agent stem '${stem}' from ${agent.path}`);
     }
     seenStems.add(stem);
-    expected.set(`${ADAPTER_DIR}/ai.mistral.vibe/agents/${stem}.toml`, renderAgentToml(root, agent));
+    expected.set(`${ADAPTER_DIR}/ai.mistral.vibe/agents/${stem}.toml`, renderAgentToml(root, agent, inlineBodies));
   }
   return expected;
 }

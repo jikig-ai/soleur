@@ -28,7 +28,7 @@ All 70 Soleur agents are generated as native Vibe subagent TOML definitions unde
 
 ## Paths and Entry Points
 
-Plugin hooks and MCP processes receive `PLUGIN_ROOT` and `PLUGIN_DATA` automatically, while `bash` tool calls receive `VIBE_SESSION=1` (`vibe/core/utils/shell.py`) and do **not** export `CLAUDE_PLUGIN_ROOT` or substitute `${CLAUDE_PLUGIN_ROOT}` in markdown. The `session_start` hook injects the resolved materialized plugin root into session context; substitute that path (or `${VIBE_HOME:-$HOME/.vibe}/plugins/soleur` / `./.vibe/plugins/soleur` for `--project`) for `${CLAUDE_PLUGIN_ROOT}` before running canonical scripts.
+Plugin hooks and MCP processes receive `PLUGIN_ROOT` and `PLUGIN_DATA` automatically, while `bash` tool calls receive `VIBE_SESSION=1` (`vibe/core/utils/shell.py`) and do **not** export `CLAUDE_PLUGIN_ROOT` or substitute `${CLAUDE_PLUGIN_ROOT}` in markdown. The `session_start` hook injects the resolved materialized plugin root into session context; substitute that path (typically `~/.vibe/plugins/soleur` or `./.vibe/plugins/soleur` for `--project`) for `${CLAUDE_PLUGIN_ROOT}` before running canonical scripts.
 
 ## Telemetry Disclosure
 
