@@ -21,6 +21,9 @@
 #   9. tunnel create (#13300 review, CTO ruling R2)       tunnel_creates: any "create" at
 #                                                        cloudflare_zero_trust_tunnel_cloudflared(_config),
 #                                                        rows T68a-T68c (3)
+#  10. git-data LUKS volume (#14762, ADR-282)            git_data_volume_changes: create/delete/forget/move at
+#                                                        hcloud_volume.git_data_luks; a protection lift counts in
+#                                                        nested_deletes. Rows T69a-T69d (4)
 #
 # Deterministic; no network. Uses synthesized fixtures plus one captured
 # real `terraform show -json` baseline (redacted).
@@ -2359,6 +2362,136 @@ t_apply_job_tunnel_create_halt_executes() { # T68c
   fi
 }
 
+# ── T69 — the git-data LUKS volume (#14762, ADR-282): `git_data_volume_changes`, and the ack on a protection lift ────
+#
+# hcloud_volume.git_data_luks may hold the only copy of users' repositories, and the per-merge apply targets it so its
+# delete protection reaches the live volume. That target may only ever UPDATE it: a create (state lost, volume gone)
+# plans a BLANK replacement that first boot then formats, and a delete detaches the mounted store before Hetzner refuses
+# it. create/delete/forget/move/unreadable HALT outside the destroy_count sum; an update passes, except that switching
+# delete_protection off counts in nested_deletes, so that merge needs [ack-destroy]. TEST-SIDE literal address.
+GDV_ADDR=hcloud_volume.git_data_luks
+_gdv_plan() { # <address> <actions-json> [previous_address] [before-json] [after-json] -> one-entry plan JSON
+  jq -cn --arg a "$1" --argjson v "$2" --arg p "${3:-}" --argjson b "${4:-null}" --argjson n "${5:-null}" \
+    '{resource_changes:[{address:$a,mode:"managed",type:"hcloud_volume",name:"git_data_luks",change:{actions:$v,before:$b,after:$n}} + (if $p == "" then {} else {previous_address:$p} end)]}'
+}
+_gdv_check() { # <filter file> -> mismatch detail (empty = every shape scored as wanted)
+  local filter="$1" row a shape prev want got detail='' tmp; tmp="$(mktemp)"
+  # address | actions | previous_address | want
+  while IFS='|' read -r a shape prev want; do
+    _gdv_plan "$a" "$shape" "$prev" > "$tmp"
+    got="$(jq -f "$filter" "$tmp" | jq -r '.git_data_volume_changes')"
+    [[ "$got" == "$want" ]] || detail="${detail} ${a} ${shape} prev=${prev:-none} got=${got} want=${want};"
+  done <<ROWS
+${GDV_ADDR}|["create"]||1
+${GDV_ADDR}|["delete"]||1
+${GDV_ADDR}|["delete","create"]||1
+${GDV_ADDR}|["create","delete"]||1
+${GDV_ADDR}|["forget"]||1
+${GDV_ADDR}|[]||1
+${GDV_ADDR}[0]|["create"]||1
+module.x.${GDV_ADDR}|["delete"]||1
+hcloud_volume.renamed|["no-op"]|${GDV_ADDR}|1
+hcloud_volume.renamed|["update"]|${GDV_ADDR}[0]|1
+${GDV_ADDR}|["update"]||0
+${GDV_ADDR}|["no-op"]||0
+${GDV_ADDR}|["read"]||0
+${GDV_ADDR}|["no-op"]|hcloud_volume.other|0
+hcloud_volume.git_data_luks2|["create"]||0
+hcloud_volume.workspaces["web-2"]|["create"]||0
+hcloud_volume_attachment.git_data_luks|["delete","create"]||0
+ROWS
+  rm -f "$tmp"
+  printf '%s' "$detail"
+}
+
+t_git_data_volume_counter() { # T69a
+  local d; d="$(_gdv_check "$FILTER")"
+  if [[ -z "$d" ]]; then
+    _report "T69a git_data_volume_changes counts create, delete, replace, forget, a move and an unreadable action at the git-data volume, and 0 on update, no-op, read and neighbours" ok
+  else
+    _report "T69a git_data_volume_changes verb and address table" fail "$d"
+  fi
+}
+
+t_git_data_volume_counter_mutants() { # T69b
+  local mut e detail='' ctl; mut="$(mktemp)"
+  ctl="$(_gdv_check "$FILTER")"; [[ -z "$ctl" ]] || detail=" control red;"
+  for e in 's/\. == "create" or //' 's/ or \. == "delete"//' 's/ or \. == "forget"//' 's/\.previous_address\?/.previous_address_x?/' \
+           's/== 0/== 99/' 's/\. == "create" or/. == "update" or . == "create" or/'; do
+    sed -E "/^  git_data_volume_changes: \\(/,/^  \\),/ ${e}" "$FILTER" > "$mut"
+    if cmp -s "$FILTER" "$mut"; then detail="${detail} mutation did not land: ${e};"
+    elif [[ -z "$(_gdv_check "$mut")" ]]; then detail="${detail} survived: ${e};"; fi
+  done
+  rm -f "$mut"
+  if [[ -z "$detail" ]]; then
+    _report "T69b 6 mutants of git_data_volume_changes (each verb dropped, move dropped, empty actions, update added) are caught by T69a's table (control green)" ok
+  else
+    _report "T69b mutants of git_data_volume_changes are caught" fail "$detail"
+  fi
+}
+
+t_git_data_volume_lift_needs_ack() { # T69c
+  local tmp detail='' row b n want got; tmp="$(mktemp)"
+  while IFS='|' read -r b n want; do
+    _gdv_plan "$GDV_ADDR" '["update"]' "" "$b" "$n" > "$tmp"
+    got="$(jq -f "$FILTER" "$tmp" | jq -r '"\(.nested_deletes):\(.git_data_volume_changes)"')"
+    [[ "$got" == "$want" ]] || detail="${detail} ${b}->${n} got=${got} want=${want};"
+  done <<'ROWS'
+{"delete_protection":true}|{"delete_protection":false}|1:0
+{"delete_protection":true}|{"delete_protection":null}|1:0
+{"delete_protection":true}|{}|1:0
+{"delete_protection":false}|{"delete_protection":true}|0:0
+{"delete_protection":true,"size":20}|{"delete_protection":true,"size":40}|0:0
+ROWS
+  _gdv_plan "$GDV_ADDR" '["update"]' "" '{"delete_protection":true}' '{"delete_protection":false}' > "$tmp"
+  got="$(_run_gate "$tmp" "chore: lift")"; [[ "$got" == *:1 ]] || detail="${detail} un-acked lift passed the gate (${got});"
+  got="$(_run_gate "$tmp" $'chore: lift\n\n[ack-destroy]')"; [[ "$got" == *:0 ]] || detail="${detail} acked lift was refused (${got});"
+  rm -f "$tmp"
+  if [[ -z "$detail" ]]; then
+    _report "T69c switching the git-data volume's delete_protection off needs [ack-destroy]; switching it on, or a size change, does not" ok
+  else
+    _report "T69c a protection lift needs [ack-destroy]" fail "$detail"
+  fi
+}
+
+# EXECUTED (the T68c shape): the REAL apply step up to the destroy_count sum, with [ack-destroy] in HEAD_MSG.
+t_apply_job_git_data_volume_halt_executes() { # T69d
+  local txt plan v i detail=''
+  txt="$(mktemp)"; plan="$(mktemp)"
+  for i in $(seq 1 30); do printf '  # hcloud_volume.noise%s will be created\n' "$i"; done > "$txt"
+  printf '  # hcloud_volume.git_data_luks will be created\nPlan: 1 to add, 0 to change, 0 to destroy.\n' >> "$txt"
+  for v in '["delete"]' '["forget"]' '["create"]'; do
+    _gdv_plan "$GDV_ADDR" "$v" > "$plan"
+    _run_apply_halt_span "$plan" "$txt"
+    [[ "$APPLY_SPAN_RC" == "1" ]] || detail="${detail} ${v}-rc=${APPLY_SPAN_RC}(want 1):${APPLY_SPAN_OUT:0:200};"
+  done
+  grep -q 'only copy' <<<"$APPLY_SPAN_OUT" || detail="${detail} halt-message-missing;"
+  grep -qE '^  # hcloud_volume\.git_data_luks will be created$' <<<"$APPLY_SPAN_OUT" || detail="${detail} grep-output-lacks-the-volume-line;"
+  grep -q 'noise' <<<"$APPLY_SPAN_OUT" && detail="${detail} grep-printed-unrelated-lines;"
+  grep -qF '[skip-web-platform-apply]' <<<"$APPLY_SPAN_OUT" || detail="${detail} UNWEDGE-text-missing;"
+  local -a MUTS=(
+    '/git_data_volume_changes" -gt 0/,/^ *fi *$/ s/^( *)exit 1 *$/\1[[ "$HEAD_MSG" == *"[ack-destroy]"* ]] \&\& exit 0\n\1exit 1/'
+    '/git_data_volume_changes" -gt 0/,/^ *fi *$/ s/^( *)exit 1 *$/\1exit 0/'
+    's/^( *)(git_data_volume_changes=.*)$/\1\2\n\1[[ "$HEAD_MSG" == *"[ack-destroy]"* ]] \&\& git_data_volume_changes=0/'
+    's/"\$git_data_volume_changes" -gt 0 \]\]/"$git_data_volume_changes" -gt 999 ]]/'
+  )
+  local -a MUT_NAMES=(HEAD_MSG-before-exit-1 exit-1-flipped-to-0 HEAD_MSG-counter-rewrite threshold-raised)
+  for i in "${!MUTS[@]}"; do
+    _run_apply_halt_span "$plan" "$txt" "${MUTS[$i]}"
+    [[ "$APPLY_SPAN_RC" == "0" ]] || detail="${detail} instrument-${MUT_NAMES[$i]}-rc=${APPLY_SPAN_RC}(want 0);"
+  done
+  # This PR's own delivery (protection off -> on) must fall through.
+  _gdv_plan "$GDV_ADDR" '["update"]' "" '{"delete_protection":false}' '{"delete_protection":true}' > "$plan"
+  _run_apply_halt_span "$plan" "$txt"
+  [[ "$APPLY_SPAN_RC" == "0" ]] || detail="${detail} protection-on-rc=${APPLY_SPAN_RC}(want 0):${APPLY_SPAN_OUT:0:200};"
+  rm -f "$txt" "$plan"
+  if [[ -z "$detail" ]]; then
+    _report "T69d the REAL apply step exits 1 on a create, delete and forget of the git-data volume despite [ack-destroy], prints its plan line, sees 4 neuter mutations, and lets the protection update through" ok
+  else
+    _report "T69d the real apply step executes the git-data volume HALT as a hard stop" fail "$detail"
+  fi
+}
+
 # ── #6997: the shared fail-closed preamble is INVOKED, not merely sourced ─────────
 #
 # A1/A2 pin the two degraded shapes the retrofit closes. Both PASSED this gate's
@@ -2650,6 +2783,10 @@ t_apply_job_relay_hello_halt_executes
 t_tunnel_creates_counter
 t_tunnel_creates_mutant_config_type_dropped
 t_apply_job_tunnel_create_halt_executes
+t_git_data_volume_counter
+t_git_data_volume_counter_mutants
+t_git_data_volume_lift_needs_ack
+t_apply_job_git_data_volume_halt_executes
 
 # ── T67 — coalesced-commit feed for the kill-switch + [ack-destroy] gates (#12403). ────
 #
@@ -2766,15 +2903,16 @@ _ran=$((pass + fail))
 # _report call per id: a-j behaviour, k-n the four mutant rows, o the executed HALT segment) = 136, + 8 coalesced-feed rows (#12403:
 # T67a-c feed pins + T67d-g executed kill-switch span + T67h apply-side feed pin; renumbered from T66 on the
 # hello-key merge collision) = 144, + 1 T65 cleanup-fixture after-shape row (ADR-321 item 13, #10479) = 145, + 1 T29c bastion create row (#12866) = 146, + 3 tunnel-create rows (#13300 review, CTO ruling R2:
-# T68a verb/type table, T68b config-type mutant, T68c executed HALT) = 149. Exact, not a
-# ceiling: deleting a single arm invocation reports "only 148 assertions ran, floor is 149". The floor sits at the
+# T68a verb/type table, T68b config-type mutant, T68c executed HALT) = 149, + 4 git-data volume rows (#14762: T69a table, T69b mutants,
+# T69c lift needs an ack, T69d executed HALT) = 153. Exact, not a
+# ceiling: deleting a single arm invocation reports "only 152 assertions ran, floor is 153". The floor sits at the
 # current count rather than leaving slack: the review panel showed 3 assertions of headroom absorbed a deleted arm
 # silently, and slack in an anti-vacuity floor is attack budget, not padding. Re-derive with a green run when adding rows.
-if [[ "$_ran" -lt 149 ]]; then
+if [[ "$_ran" -lt 153 ]]; then
   fail=$((fail + 1))
-  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 149. Arms were deleted, skipped, or the suite exited early.\n' "$_ran"
+  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 153. Arms were deleted, skipped, or the suite exited early.\n' "$_ran"
 else
-  printf '  ok   anti-vacuity floor: %s assertions ran (floor 149)\n' "$_ran"
+  printf '  ok   anti-vacuity floor: %s assertions ran (floor 153)\n' "$_ran"
 fi
 
 echo "=== $pass passed, $fail failed ==="

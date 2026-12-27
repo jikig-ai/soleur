@@ -138,6 +138,7 @@ break_glass_git_data_gate() {
       echo "Sanctioned recovery routes (ADR-341):"
       echo "  - hcloud_server.git_data (and its attachment/NIC/firewall/boot-token companion bindings): dispatch apply_target=git-data-host-replace in .github/workflows/apply-web-platform-infra.yml (enforces keyward window, B-3 availability, asset checksums, and root-key arm)."
       echo "  - hcloud_volume.git_data_luks, hcloud_volume_attachment.git_data_luks, random_password.git_data_luks, doppler_secret.git_data_luks_key, doppler_config.git_data_prd, doppler_service_token.git_data: never mutate in break-glass (the LUKS store holds every user's bare repos; apply_target=git-data-host-rotate is destructive and requires served_repos=0)."
+      echo "  - A pending in-place UPDATE of hcloud_volume.git_data_luks is a merged change the per-merge apply has not landed: let that apply finish (or the owner-approved apply_target=manual-rerun), then retry."
       echo "  - hcloud_primary_ip.git_data_v4: managed by the per-merge apply or a reviewed removed {} block only (prevent_destroy = true)."
       echo "  - hcloud_server_network.git_data, hcloud_firewall.git_data, hcloud_firewall_attachment.git_data: managed by git-data-host-create / git-data-host-replace only (detaching severs private git transport or exposes public ingress)."
     } >&2

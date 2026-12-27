@@ -883,15 +883,25 @@ The guard is a floor against the accidental dispatch, not a prohibition on ever 
 
 - **No bypass input.** The workflow offers none and the step carries no `continue-on-error`.
 - **A suspected `GIT_DATA_LUKS_KEY` compromise (a Doppler secret exposure included) is an owner-run break-glass,
-  not a workflow dispatch.** Contain first: revoke access to the secret and detach the volume per the host-incident
-  procedure. Git-data is a replica of what the web hosts hold, so it is re-seeded from them (each workspace's next
-  session end force-pushes every head and tag). Then land a reviewed PR that lifts the guard for one dispatch, with
-  the owner and the CLO named as reviewers, then rotate. The volume's own two protections must be lifted as well, in
-  this order: a first PR sets `delete_protection = false` on `hcloud_volume.git_data_luks` and its merge apply lands
-  it; a second removes `prevent_destroy`; each edits the GDV rows of
-  `plugins/soleur/test/terraform-target-parity.test.ts`. Until both are lifted the rotate plan fails with
-  `Instance cannot be destroyed`. Restore both after the rotate. Containment within hours, re-encryption within days, and
-  Art. 33's 72 hours counted from awareness.
+  not a workflow dispatch.** The volume may hold the only copy of some repositories: work that was never pushed to
+  GitHub and is not on a web host is **not** re-seeded from anywhere. A rotate destroys it. In this order:
+  1. **Contain.** Revoke access to the secret. If the exposure is live, detach the volume (delete protection does not
+     stop a detach). The store is then offline; the data stays on the volume.
+  2. **Copy first.** Copy every repository off the volume and verify the copy. No built route does this yet (copy mode,
+     #8571; backups, #14799). Without a verified copy, stop: only the owner can accept the loss, in writing, on #10175.
+  3. **Open the re-protect issue**, dated, before the first lift PR merges (ADR-282, "Deliberate unprotect"). Nothing
+     else forces the protection back on.
+  4. **Lift the lock.** A reviewed PR sets `delete_protection = false` on `hcloud_volume.git_data_luks`, with the owner
+     and the CLO named as reviewers. Its merge message needs a line `[ack-destroy]`, or the apply refuses it.
+  5. **Read the live volume** ([below](#read-back-the-delete-protection-flag-git-data-volume)). Go on only at
+     `not-protected`. Removing `prevent_destroy` while the lock is still on is worse than a refusal: the plan passes, the
+     apply detaches the live volume, may already have replaced the passphrase, and then fails the delete.
+  6. **Remove `prevent_destroy`** in a second reviewed PR, which also lifts the `store_dirty` guard for one dispatch.
+     Both PRs edit the GDV rows of `plugins/soleur/test/terraform-target-parity.test.ts`.
+  7. **Rotate**: `apply_target=git-data-host-rotate confirm=ROTATE-GIT-DATA`.
+  8. **Restore both protections**, read the volume back as `protected`, then close the re-protect issue.
+
+  Containment within hours, re-encryption within days, and Art. 33's 72 hours counted from awareness.
 - **Accepted residue.** An erased repository is unlinked, not overwritten (ADR-239), so the ordinary Art. 17
   residue stays until a copy mode (#8571) or the "store measured empty" marker (the follow-up below) lands. That
   acceptance is re-evaluated by **2026-11-12**, the date of the plaintext-volume outer-retention decision; a second
@@ -901,11 +911,27 @@ The guard is a floor against the accidental dispatch, not a prohibition on ever 
 Follow-ups, not built here: the mode-unique "store measured empty" marker step in `git-data-cutover.yml`, which is
 the later live proof and the exit from dirty (#10211; blocked on #8571 for a populated store); the pinned-run
 re-baseline, the durable rotate stamp and required reviewers on
-`infra-privileged` (tracker #10216; its `delete_protection` item is declared in `git-data-luks.tf`); #9943 (machine-enforce the
+`infra-privileged` (tracker #10216; its `delete_protection` item is declared in `git-data-luks.tf`, and its
+scheduled read-back is still open); #9943 (machine-enforce the
 heartbeat flip precondition, merged design, a different workflow); #6975 (a per-host heartbeat suffix so a healthy
 web-1 probe cannot mask a dead web-2-to-git-data path, a Terraform fan-out). The web-fed `soleur-git-data-prd`
 heartbeat is not a flip precondition, so #6975 does not block the flip: the binding read is the host's own
 `soleur-git-data-host-prd`.
+
+### Read back the delete-protection flag (git-data volume)
+
+Read-only: one GET of volume `107140231` (`hcloud_volume.git_data_luks`) with the Hetzner Read-permission token, and one
+word of output. Run it after any merge that touches `git-data-luks.tf`, once the push run of
+`apply-web-platform-infra.yml` for that merge has ended. A green merge proves nothing about the live volume.
+
+```bash
+doppler run -p soleur -c prd_terraform --only-secrets HCLOUD_TOKEN_READONLY --no-exit-on-missing-only-secrets -- sh -c '[ -n "$HCLOUD_TOKEN_READONLY" ] || { echo missing-token; exit 3; }; r=$(printf "header = \"Authorization: Bearer %s\"\n" "$HCLOUD_TOKEN_READONLY" | curl --disable --noproxy "*" -sS --config - --max-time 30 -w "\n%{http_code}" https://api.hetzner.cloud/v1/volumes/107140231) || { echo read-failed; exit 2; }; case "$(printf %s "$r" | tail -n 1)" in 200) w=$(printf %s "$r" | sed "\$d" | jq -r "if .volume.protection.delete == true then \"protected\" elif .volume.protection.delete == false then \"not-protected\" else \"read-failed\" end" 2>/dev/null);; 404) w=volume-gone;; *) w=read-failed;; esac; case "$w" in protected) echo protected;; not-protected) echo not-protected; exit 1;; volume-gone) echo volume-gone; exit 4;; *) echo read-failed; exit 2;; esac'
+```
+
+Expected: `protected`. The words mean what the table in
+[workspaces-luks-cutover-6604.md](workspaces-luks-cutover-6604.md#read-back-the-delete-protection-flag-read-only-token)
+says. On `not-protected` outside a reviewed lift, recommend the owner-approved `apply_target=manual-rerun`; it applies the
+whole per-merge plan, so never run it unprompted. No scheduled check reads this volume yet (#10216).
 
 ## What the read-only dispatch does
 
