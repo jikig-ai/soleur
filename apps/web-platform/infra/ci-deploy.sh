@@ -1073,6 +1073,11 @@ SDK_BASH_SMOKE_STATE_FILE="${SDK_BASH_SMOKE_STATE_FILE:-/mnt/data/ci-deploy-sdk-
 # promotion soak, so the passes recorded before that do not count. An older image deployed by this script can still add a bare `ok`;
 # the #10548 follow-through asks for the evidence on the latest pass.
 readonly SDK_BASH_SMOKE_LEDGER_STAMP="sdk-bash-smoke-shim"
+# The deploy gate for ONE smoke verdict: `sdk_bash_smoke_failed` with a `shim_bypassed` reason, i.e. Bash works in the new image but
+# without its isolation. 0 = the smoke row says what the gate would have done (`would_block=`) and the deploy goes on; 1 = the canary
+# is rolled back. A constant: this value is not read from the environment. It decides only what happens after a verdict; a smoke that
+# is skipped (the ledger-alias check below) or finds no probe gives no failed verdict to act on. When to set it to 1: #10548, step 1.
+readonly SDK_BASH_GATE_ARMED=0
 # The probe baked into the image (Dockerfile `COPY --from=builder /app/infra/lib/sdk-bash-probe.mjs`). An image that predates
 # it is `smoke_infra_error reason=probe_absent`; test/sdk-bash-probe-parity.test.ts pins this path to the Dockerfile COPY.
 SDK_BASH_SMOKE_PROBE="${SDK_BASH_SMOKE_PROBE:-/app/infra/lib/sdk-bash-probe.mjs}"
@@ -1435,13 +1440,15 @@ write_sandbox_canary_state() {
 # sandbox_canary_sentry_event: loud, no-SSH page on a faithful-canary FAIL — the
 # signal #5873 lacked (hr-no-ssh-fallback-in-runbooks: never journald-only). Best-
 # effort + env-guarded, mirrors report_cron_drain_timeout. Fail-open under set -e.
+# $5: what happened to the deploy, for a caller that blocked it. Empty = report-only.
 sandbox_canary_sentry_event() {
-  local verdict="$1" reason="$2" sdk_version="${3:-}" op="${4:-sandbox-canary}"
-  logger -t "$LOG_TAG" "SANDBOX_CANARY_FAIL: verdict=$verdict reason=$reason sdk=$sdk_version (op=$op; report-only canary, never gated)"
+  local verdict="$1" reason="$2" sdk_version="${3:-}" op="${4:-sandbox-canary}" outcome="${5:-}"
+  logger -t "$LOG_TAG" "SANDBOX_CANARY_FAIL: verdict=$verdict reason=$reason sdk=$sdk_version (op=$op; ${outcome:-report-only canary, never gated})"
   if [[ -n "${SENTRY_INGEST_DOMAIN:-}" && -n "${SENTRY_PROJECT_ID:-}" && -n "${SENTRY_PUBLIC_KEY:-}" ]]; then
     local payload
     payload="$(jq -n --arg v "$verdict" --arg r "$reason" --arg s "$sdk_version" --arg o "$op" \
-      '{message: (($o | sub("^sandbox-canary"; "sandbox canary"; "i")) + " " + $v + " (" + $r + ")" + (if ($s | length) > 0 then " — SDK " + $s else "" end) + " — report-only canary; deploy NOT rolled back"),
+      --arg d "${outcome:-report-only canary; deploy NOT rolled back}" \
+      '{message: (($o | sub("^sandbox-canary"; "sandbox canary"; "i")) + " " + $v + " (" + $r + ")" + (if ($s | length) > 0 then " — SDK " + $s else "" end) + " — " + $d),
         level: "error", platform: "other", logger: "ci-deploy",
         tags: {feature: "agent-sandbox", op: $o, verdict: $v},
         extra: {reason: $r, sdk_version: $s}}' 2>/dev/null)" || return 0
@@ -3904,7 +3911,10 @@ run_kb_semantic_canary_probe() {
 # Exec envelope: the canary's Config.Env is the FULL prd env and the probe copies process.env into the SDK child, so the exec is
 # `/usr/bin/env -i` with an explicit allowlist and a decoy ANTHROPIC_API_KEY (no `-u`), under a host `timeout`, with the
 # container's real HOME (the transcript mask derives from it; /tmp would silently change it).
+# Gate: sets the global SDK_BASH_GATE_WOULD_BLOCK (1 only for a bypassed shim). The function itself never blocks: the call site
+# reads the global, together with SDK_BASH_GATE_ARMED.
 run_sdk_bash_smoke() {
+  SDK_BASH_GATE_WOULD_BLOCK=0 # before any return: the call site reads it under set -u
   if [[ "$SDK_BASH_SMOKE_LEDGER_ALIAS" == "1" ]]; then
     return 0 # aliased ledger: refuse to write into another canary's ledger
   fi
@@ -3960,6 +3970,8 @@ run_sdk_bash_smoke() {
   if [[ "$err_file" != "/dev/null" ]]; then rm -f "$err_file" 2>/dev/null || true; fi
   # The reason rides journald, Sentry and the deploy-status frame: scrub it (secret shapes, env values, control chars) and cap it.
   reason="$(_cred_err_tail "$reason" | cut -c1-200)"
+  # Decided here, from this run's own verdict: the ledger write below can fail, and a ledger can hold an older deploy's verdict.
+  if [[ "$verdict" == "sdk_bash_smoke_failed" && "$reason" == shim_bypassed* ]]; then SDK_BASH_GATE_WOULD_BLOCK=1; fi
 
   # Stale-probe counter: bumped on an infra error, reset by any other verdict. Foreign-stamped ledgers
   # contribute nothing (the write_sandbox_canary_state guard).
@@ -4005,12 +4017,16 @@ run_sdk_bash_smoke() {
     fi
   fi
   # image_tag: the row history is how a rollback finds the last version that passed with evidence.
-  logger -t "$LOG_TAG" "SDK_BASH_SMOKE: verdict=$verdict reason=$reason coverage=$coverage image_tag=${TAG:-} elapsed_s=$(( $(date +%s) - t0 ))" || true
-  echo "SDK Bash smoke (non-blocking): verdict=$verdict reason=$reason coverage=$coverage"
+  logger -t "$LOG_TAG" "SDK_BASH_SMOKE: verdict=$verdict reason=$reason coverage=$coverage gate_armed=$SDK_BASH_GATE_ARMED would_block=$SDK_BASH_GATE_WOULD_BLOCK image_tag=${TAG:-} elapsed_s=$(( $(date +%s) - t0 ))" || true
+  echo "SDK Bash smoke: verdict=$verdict reason=$reason coverage=$coverage"
   if [[ "$verdict" == "sdk_bash_smoke_failed" ]]; then
     # The page: ONE journald row per failed deploy. Verdict `sandbox_broken` + the `sdk_bash_smoke_failed` reason prefix + op
     # `sandbox-canary` is the contract of the faithful_canary_sandbox_broken alert (its drift guard reads this very line).
-    sandbox_canary_sentry_event sandbox_broken "sdk_bash_smoke_failed: ${reason}" "" "sandbox-canary" || true
+    local outcome=""
+    if [[ "$SDK_BASH_GATE_ARMED" == "1" && "$SDK_BASH_GATE_WOULD_BLOCK" == "1" ]]; then
+      outcome="deploy BLOCKED, the previous container still serves"
+    fi
+    sandbox_canary_sentry_event sandbox_broken "sdk_bash_smoke_failed: ${reason}" "" "sandbox-canary" "$outcome" || true
     # After the page, so a slow bundle never delays it.
     emit_canary_sandbox_diag sdk_smoke || true
   elif [[ "$verdict" == "smoke_infra_error" && "$cie" -ge 3 && "$stale_emitted" != "1" ]]; then
@@ -4532,14 +4548,14 @@ worktrees_luks_canary_check() {
 #     A generation holding a backup-pending marker is RETAINED, narrowed to a KEEP list (#13975 D1,
 #     CTO R4 + CLO M1): only <gen>/worktrees/<ws> and <gen>/worktrees/.soleur-markers/<ws> of each
 #     marked ws stay. Everything else in it goes (all of <gen>/claude, every other working copy and
-#     marker dir, every .dsar-export-*, the .erased tombstones) and is counted as pruned_count. A ws
+#     marker dir, every .dsar-export-*, .soleur-push, the .erased tombstones) and is counted as pruned_count. A ws
 #     whose marker dir is a symlink, not a directory, unreadable or unstatable (per-ws probe error)
 #     is kept (fail closed), and so is a working copy that is a symlink. A generation whose
 #     worktrees / .soleur-markers path is a symlink, not a directory, unreadable, or whose absence
 #     cannot be confirmed by listing its parent, is probe_failed (CLO G1): every working copy and
 #     .soleur-markers stay whole except tombstoned workspaces (see Erasure below; fail closed: never
 #     delete a working copy on a probe that could not read), but every other top-level entry of the generation (all of <gen>/claude) is deleted, and
-#     so is every .dsar-export-* in <gen>/worktrees when that is a non-symlink directory the reap can
+#     so is every .dsar-export-* and .soleur-push (private copies of approved pushes, #14597) in <gen>/worktrees when that is a non-symlink directory the reap can
 #     list. Each deletion counts in pruned_count.
 #     Every delete, in every arm and in single mode, goes through the del helper: a failed rm
 #     (EIO, EBUSY, EROFS) never aborts the set -eu script. It stops further deletion in THAT
@@ -4623,7 +4639,7 @@ reap_worktrees_generations() {
       -v "$WORKTREE_HOST_ROOT":/worktrees-root \
       -e "REAP_MODE=$mode" \
       -e "TARGET_GEN=$target_gen" \
-      "$VERIFIED_REF" -c 'set -eu; case "$TARGET_GEN" in ""|*/*|*..*) exit 2;; esac; nl=$(printf "\nx"); nl=${nl%x}; isin() { case "$nl$1$nl" in *"$nl$2$nl"*) return 0;; esac; return 1; }; low() { printf "%s" "$1" | tr "[:upper:]" "[:lower:]"; }; ers=""; tomb() { if [ -z "$ers" ]; then return 1; fi; h=$(printf "%s" "$(low "$1")" | sha256sum | cut -c1-64); case "$h" in *[!0-9a-f]*|"") return 1;; esac; isin "$ers" "$h"; }; fl=0; del() { if rm -rf -- "$1"; then return 0; fi; fl=$((fl + 1)); why=delete_failed; return 1; }; keep() { k=$((k + 1)); kept="$kept${kept:+,}$base:$why"; }; before=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$before" in ""|*[!0-9]*) before=0;; esac; c=0; k=0; pr=0; kept=""; if [ "$REAP_MODE" = single ]; then p="/worktrees-root/$TARGET_GEN"; if [ -e "$p" ] || [ -L "$p" ]; then base=$TARGET_GEN; if del "$p"; then c=1; else keep; fi; fi; elif [ "$REAP_MODE" = except ]; then bt=""; tg=""; nw=""; ae=""; for g in /worktrees-root/*; do gb=$(basename "$g"); case "$gb" in first-boot|canary-*|prod-*) ;; *) continue;; esac; te="$g/worktrees/.soleur-markers/.erased"; if [ -L "$g" ] || [ -L "$g/worktrees" ] || [ -L "$g/worktrees/.soleur-markers" ] || [ -L "$te" ] || [ ! -d "$te" ]; then continue; fi; if ! ls -A -- "$te" >/dev/null 2>&1; then fl=$((fl + 1)); bt="$bt$nl$gb"; continue; fi; for t in "$te"/*; do n=$(basename "$t"); case "$n" in *[!0-9a-f]*) continue;; esac; if [ "${#n}" -eq 64 ]; then ers="$ers$nl$n"; isin "$tg" "$gb" || tg="$tg$nl$gb"; fi; done; done; if [ -n "$ers" ]; then a="/worktrees-root/$TARGET_GEN/worktrees"; ae="$a/.soleur-markers/.erased"; wf=0; if [ -L "/worktrees-root/$TARGET_GEN" ] || [ -L "$a" ] || [ ! -d "$a" ]; then wf=1; else for x in "$a/.soleur-markers" "$ae"; do if [ -L "$x" ]; then wf=1; break; fi; [ -d "$x" ] || { ( umask 077; mkdir -- "$x" ) && chown -h 1001:1001 "$x"; } || { wf=1; break; }; done; fi; if [ "$wf" = 0 ]; then if [ -L "$ae" ] || [ ! -d "$ae" ]; then wf=1; else for h in $ers; do [ -e "$ae/$h" ] || [ -L "$ae/$h" ] || { ( umask 077; set -C; : > "$ae/$h" ) && chown -h 1001:1001 "$ae/$h" && nw="$nw$nl$h"; } || wf=1; done; fi; fi; if [ "$wf" = 1 ]; then fl=$((fl + 1)); bt="$bt$tg"; fi; fi; for d in /worktrees-root/*; do [ -e "$d" ] || [ -L "$d" ] || continue; base=$(basename "$d"); [ "$base" = "$TARGET_GEN" ] && continue; case "$base" in first-boot|canary-*|prod-*) ;; *) continue;; esac; if [ -L "$d" ]; then if del "$d"; then c=$((c + 1)); else keep; fi; continue; fi; wt="$d/worktrees"; pm="$wt/.soleur-markers"; why=""; wl=""; dl=""; km=""; err=0; if [ -L "$wt" ]; then why=probe_failed; elif [ -e "$wt" ]; then if [ ! -d "$wt" ]; then why=probe_failed; elif ! wl=$(ls -A -- "$wt" 2>/dev/null); then why=probe_failed; elif [ -L "$pm" ]; then why=probe_failed; elif [ -e "$pm" ]; then if [ ! -d "$pm" ] || ! ls -A -- "$pm" >/dev/null 2>&1; then why=probe_failed; else why=scan; fi; elif isin "$wl" .soleur-markers; then why=probe_failed; fi; elif ! dl=$(ls -A -- "$d" 2>/dev/null) || isin "$dl" worktrees; then why=probe_failed; fi; if isin "$bt" "$base"; then why=probe_failed; fi; if [ "$why" = scan ]; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do n=$(basename "$e"); if [ ! -e "$e" ] && [ ! -L "$e" ]; then case "$e" in "$pm/*"|"$pm/.[!.]*"|"$pm/..?*") continue;; esac; km="$km$nl$n"; err=1; continue; fi; if [ "$n" = .erased ] || tomb "$n"; then continue; fi; if [ -L "$e" ] || [ ! -d "$e" ]; then km="$km$nl$n"; err=1; elif hits=$(find "$e" -mindepth 1 -maxdepth 1 -name "backup-pending-*" 2>/dev/null); then if [ -n "$hits" ]; then km="$km$nl$n"; fi; else km="$km$nl$n"; err=1; fi; done; if [ -z "$km" ]; then why=""; elif [ "$err" = 1 ]; then why=ws_probe_failed; else why=marked; fi; fi; if [ -z "$why" ]; then if del "$d"; then c=$((c + 1)); else keep; fi; continue; fi; if [ "$why" = probe_failed ]; then st=0; if [ ! -L "$wt" ] && [ -d "$wt" ] && ls -A -- "$wt" >/dev/null 2>&1; then for e in "$wt"/* "$wt"/.[!.]* "$wt"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; n=$(basename "$e"); if [ "$n" = .soleur-markers ]; then continue; fi; case "$n" in .dsar-export-*) ;; *) tomb "$n" || continue;; esac; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; if [ "$st" = 0 ] && [ ! -L "$pm" ] && [ -d "$pm" ]; then if ls -A -- "$pm" >/dev/null 2>&1; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; tomb "$(basename "$e")" || continue; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; else fl=$((fl + 1)); fi; elif [ "$st" = 0 ] && [ ! -e "$pm" ] && [ ! -L "$pm" ] && isin "$wl" .soleur-markers; then fl=$((fl + 1)); fi; elif [ ! -L "$wt" ] && { [ -d "$wt" ] || isin "$dl" worktrees; }; then fl=$((fl + 1)); fi; if [ "$st" = 0 ]; then if ls -A -- "$d" >/dev/null 2>&1; then for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if [ "$e" = "$wt" ]; then continue; fi; if del "$e"; then pr=$((pr + 1)); else break; fi; done; else fl=$((fl + 1)); fi; fi; else st=0; if ! ls -A -- "$d" >/dev/null 2>&1; then fl=$((fl + 1)); st=1; fi; if [ "$st" = 0 ]; then for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if [ "$e" = "$wt" ]; then continue; fi; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; fi; if [ "$st" = 0 ]; then for e in "$wt"/* "$wt"/.[!.]* "$wt"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; n=$(basename "$e"); if [ "$n" = .soleur-markers ]; then continue; fi; case "$n" in .dsar-export-*) ;; *) if ! tomb "$n" && { [ -L "$e" ] || isin "$km" "$(low "$n")"; }; then continue; fi;; esac; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; fi; if [ "$st" = 0 ]; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if isin "$km" "$(basename "$e")"; then continue; fi; if del "$e"; then pr=$((pr + 1)); else break; fi; done; fi; fi; keep; done; if [ "$fl" -eq 0 ]; then for h in $nw; do rm -f -- "$ae/$h" || fl=$((fl + 1)); done; fi; else exit 3; fi; if [ "$c" -gt 0 ] || [ "$pr" -gt 0 ]; then after=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$after" in ""|*[!0-9]*) after=0;; esac; if [ "$before" -gt "$after" ]; then b=$((before - after)); else b=0; fi; else b=0; fi; printf "reaped_count=%s freed_bytes=%s retained_count=%s pruned_count=%s delete_failed_count=%s retained=%s\n" "$c" "$b" "$k" "$pr" "$fl" "$kept"' 200>&-
+      "$VERIFIED_REF" -c 'set -eu; case "$TARGET_GEN" in ""|*/*|*..*) exit 2;; esac; nl=$(printf "\nx"); nl=${nl%x}; isin() { case "$nl$1$nl" in *"$nl$2$nl"*) return 0;; esac; return 1; }; low() { printf "%s" "$1" | tr "[:upper:]" "[:lower:]"; }; ers=""; tomb() { if [ -z "$ers" ]; then return 1; fi; h=$(printf "%s" "$(low "$1")" | sha256sum | cut -c1-64); case "$h" in *[!0-9a-f]*|"") return 1;; esac; isin "$ers" "$h"; }; fl=0; del() { if rm -rf -- "$1"; then return 0; fi; fl=$((fl + 1)); why=delete_failed; return 1; }; keep() { k=$((k + 1)); kept="$kept${kept:+,}$base:$why"; }; before=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$before" in ""|*[!0-9]*) before=0;; esac; c=0; k=0; pr=0; kept=""; if [ "$REAP_MODE" = single ]; then p="/worktrees-root/$TARGET_GEN"; if [ -e "$p" ] || [ -L "$p" ]; then base=$TARGET_GEN; if del "$p"; then c=1; else keep; fi; fi; elif [ "$REAP_MODE" = except ]; then bt=""; tg=""; nw=""; ae=""; for g in /worktrees-root/*; do gb=$(basename "$g"); case "$gb" in first-boot|canary-*|prod-*) ;; *) continue;; esac; te="$g/worktrees/.soleur-markers/.erased"; if [ -L "$g" ] || [ -L "$g/worktrees" ] || [ -L "$g/worktrees/.soleur-markers" ] || [ -L "$te" ] || [ ! -d "$te" ]; then continue; fi; if ! ls -A -- "$te" >/dev/null 2>&1; then fl=$((fl + 1)); bt="$bt$nl$gb"; continue; fi; for t in "$te"/*; do n=$(basename "$t"); case "$n" in *[!0-9a-f]*) continue;; esac; if [ "${#n}" -eq 64 ]; then ers="$ers$nl$n"; isin "$tg" "$gb" || tg="$tg$nl$gb"; fi; done; done; if [ -n "$ers" ]; then a="/worktrees-root/$TARGET_GEN/worktrees"; ae="$a/.soleur-markers/.erased"; wf=0; if [ -L "/worktrees-root/$TARGET_GEN" ] || [ -L "$a" ] || [ ! -d "$a" ]; then wf=1; else for x in "$a/.soleur-markers" "$ae"; do if [ -L "$x" ]; then wf=1; break; fi; [ -d "$x" ] || { ( umask 077; mkdir -- "$x" ) && chown -h 1001:1001 "$x"; } || { wf=1; break; }; done; fi; if [ "$wf" = 0 ]; then if [ -L "$ae" ] || [ ! -d "$ae" ]; then wf=1; else for h in $ers; do [ -e "$ae/$h" ] || [ -L "$ae/$h" ] || { ( umask 077; set -C; : > "$ae/$h" ) && chown -h 1001:1001 "$ae/$h" && nw="$nw$nl$h"; } || wf=1; done; fi; fi; if [ "$wf" = 1 ]; then fl=$((fl + 1)); bt="$bt$tg"; fi; fi; for d in /worktrees-root/*; do [ -e "$d" ] || [ -L "$d" ] || continue; base=$(basename "$d"); [ "$base" = "$TARGET_GEN" ] && continue; case "$base" in first-boot|canary-*|prod-*) ;; *) continue;; esac; if [ -L "$d" ]; then if del "$d"; then c=$((c + 1)); else keep; fi; continue; fi; wt="$d/worktrees"; pm="$wt/.soleur-markers"; why=""; wl=""; dl=""; km=""; err=0; if [ -L "$wt" ]; then why=probe_failed; elif [ -e "$wt" ]; then if [ ! -d "$wt" ]; then why=probe_failed; elif ! wl=$(ls -A -- "$wt" 2>/dev/null); then why=probe_failed; elif [ -L "$pm" ]; then why=probe_failed; elif [ -e "$pm" ]; then if [ ! -d "$pm" ] || ! ls -A -- "$pm" >/dev/null 2>&1; then why=probe_failed; else why=scan; fi; elif isin "$wl" .soleur-markers; then why=probe_failed; fi; elif ! dl=$(ls -A -- "$d" 2>/dev/null) || isin "$dl" worktrees; then why=probe_failed; fi; if isin "$bt" "$base"; then why=probe_failed; fi; if [ "$why" = scan ]; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do n=$(basename "$e"); if [ ! -e "$e" ] && [ ! -L "$e" ]; then case "$e" in "$pm/*"|"$pm/.[!.]*"|"$pm/..?*") continue;; esac; km="$km$nl$n"; err=1; continue; fi; if [ "$n" = .erased ] || tomb "$n"; then continue; fi; if [ -L "$e" ] || [ ! -d "$e" ]; then km="$km$nl$n"; err=1; elif hits=$(find "$e" -mindepth 1 -maxdepth 1 -name "backup-pending-*" 2>/dev/null); then if [ -n "$hits" ]; then km="$km$nl$n"; fi; else km="$km$nl$n"; err=1; fi; done; if [ -z "$km" ]; then why=""; elif [ "$err" = 1 ]; then why=ws_probe_failed; else why=marked; fi; fi; if [ -z "$why" ]; then if del "$d"; then c=$((c + 1)); else keep; fi; continue; fi; if [ "$why" = probe_failed ]; then st=0; if [ ! -L "$wt" ] && [ -d "$wt" ] && ls -A -- "$wt" >/dev/null 2>&1; then for e in "$wt"/* "$wt"/.[!.]* "$wt"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; n=$(basename "$e"); if [ "$n" = .soleur-markers ]; then continue; fi; case "$n" in .dsar-export-*|.soleur-push) ;; *) tomb "$n" || continue;; esac; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; if [ "$st" = 0 ] && [ ! -L "$pm" ] && [ -d "$pm" ]; then if ls -A -- "$pm" >/dev/null 2>&1; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; tomb "$(basename "$e")" || continue; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; else fl=$((fl + 1)); fi; elif [ "$st" = 0 ] && [ ! -e "$pm" ] && [ ! -L "$pm" ] && isin "$wl" .soleur-markers; then fl=$((fl + 1)); fi; elif [ ! -L "$wt" ] && { [ -d "$wt" ] || isin "$dl" worktrees; }; then fl=$((fl + 1)); fi; if [ "$st" = 0 ]; then if ls -A -- "$d" >/dev/null 2>&1; then for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if [ "$e" = "$wt" ]; then continue; fi; if del "$e"; then pr=$((pr + 1)); else break; fi; done; else fl=$((fl + 1)); fi; fi; else st=0; if ! ls -A -- "$d" >/dev/null 2>&1; then fl=$((fl + 1)); st=1; fi; if [ "$st" = 0 ]; then for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if [ "$e" = "$wt" ]; then continue; fi; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; fi; if [ "$st" = 0 ]; then for e in "$wt"/* "$wt"/.[!.]* "$wt"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; n=$(basename "$e"); if [ "$n" = .soleur-markers ]; then continue; fi; case "$n" in .dsar-export-*|.soleur-push) ;; *) if ! tomb "$n" && { [ -L "$e" ] || isin "$km" "$(low "$n")"; }; then continue; fi;; esac; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; fi; if [ "$st" = 0 ]; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if isin "$km" "$(basename "$e")"; then continue; fi; if del "$e"; then pr=$((pr + 1)); else break; fi; done; fi; fi; keep; done; if [ "$fl" -eq 0 ]; then for h in $nw; do rm -f -- "$ae/$h" || fl=$((fl + 1)); done; fi; else exit 3; fi; if [ "$c" -gt 0 ] || [ "$pr" -gt 0 ]; then after=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$after" in ""|*[!0-9]*) after=0;; esac; if [ "$before" -gt "$after" ]; then b=$((before - after)); else b=0; fi; else b=0; fi; printf "reaped_count=%s freed_bytes=%s retained_count=%s pruned_count=%s delete_failed_count=%s retained=%s\n" "$c" "$b" "$k" "$pr" "$fl" "$kept"' 200>&-
   )" || rc=$?
   if (( rc != 0 )); then
     logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: reap exited non-zero mode=${mode} target=${target_gen} rc=${rc}" || true
@@ -6749,12 +6765,17 @@ case "$COMPONENT" in
 
     # Deploy-time SDK Bash smoke (#10453) — NON-BLOCKING dark-launch (wg-dark-launch-deploy-gates). Two real wrapped Bash calls
     # through the real Agent SDK in the CANARY container: the check the faithful canary cannot make (its replay ends in `-- true`,
-    # the #10445 shape). Records a verdict to its own ledger and pages on a failure, but never gates or rolls back this deploy.
+    # the #10445 shape). Records a verdict to its own ledger and pages on a failure. Only a bypassed shim can roll this deploy
+    # back, and only once SDK_BASH_GATE_ARMED is 1.
     # It runs AFTER the last promotion gates (the key, Inngest link, and KB semantic probe checks above) so that a probe OOM in the memory-capped canary, or a probe
     # still running after a host-cap 124, cannot fail that gate and roll back a healthy deploy, even indirectly (2026-10-19 review ruling; rationale: ADR-079 addendum).
     # `|| true` is LOAD-BEARING: no verdict may abort a deploy under set -e. Promotion is #10548.
     if [[ "$CANARY_HEALTHY" == "true" ]]; then
       run_sdk_bash_smoke || true
+      if [[ "$SDK_BASH_GATE_ARMED" == "1" && "$SDK_BASH_GATE_WOULD_BLOCK" == "1" ]]; then
+        CANARY_FAIL_REASON="canary_shim_bypassed"
+        CANARY_HEALTHY=false
+      fi
     fi
 
     if [[ "$CANARY_HEALTHY" == "true" ]]; then

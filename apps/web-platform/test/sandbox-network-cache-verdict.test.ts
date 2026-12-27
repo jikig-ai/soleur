@@ -82,6 +82,7 @@ function harnessRun(o: {
     loUp: true,
     aliases: [{ a: `${DECOY}/32`, ok: true }],
     mounts: [{ f: "hosts", ok: true }],
+    etcReadBack: [{ f: "hosts", ok: true }],
     nestedBwrap: true,
     shimBwrap: true,
     imports: true,
@@ -95,8 +96,9 @@ function harnessRun(o: {
   const bash = { tool: "Bash", keys: ["command"], behavior: "allow", agentID: null };
   const base = (arm: string, extra: Rec = {}): Rec => ({
     arm,
+    shim: [{ usernsDenied: true, pidCount: 0 }],
     tap: "allow-all",
-    entitled: arm !== "control",
+    entitled: arm !== "control" && arm !== "unshimmed",
     wallMs: 1000,
     thrown: "",
     toolResult: "",
@@ -122,6 +124,7 @@ function harnessRun(o: {
         ],
       }),
     ],
+    ["unshimmed", base("unshimmed", { shim: [{ usernsDenied: false, pidCount: 3 }] })],
     [
       "B",
       base("B", {
@@ -155,6 +158,10 @@ function harnessRun(o: {
     [
       "F2",
       base("F2", {
+        shim: [
+          { usernsDenied: true, pidCount: 0 },
+          { usernsDenied: true, pidCount: 0 },
+        ],
         calls: [{ ...bash }, ...f2Hosts.map(call)],
         gateway: [{ line: CONNECT, authOk: true, authPresent: true }],
         fStep1: true,
@@ -176,11 +183,11 @@ function harnessRun(o: {
 }
 
 const baselineRun = (mut?: (s: Rec, a: Map<string, Rec>) => void) =>
-  harnessRun({ sdk: MEASURED_BASELINE.version, cli: "2.1.321", entry: BASE_ENTRY, mut });
+  harnessRun({ sdk: MEASURED_BASELINE.version, cli: "2.1.354", entry: BASE_ENTRY, mut });
 
 function input(over: Partial<{ baseline: string; candidate: string; candCli: string; candSdk: string }> = {}): ClassifyInput {
   return {
-    baseline: { stdout: over.baseline ?? baselineRun(), expectedSdk: MEASURED_BASELINE.version, expectedCli: "2.1.321", expectedEntry: BASE_ENTRY },
+    baseline: { stdout: over.baseline ?? baselineRun(), expectedSdk: MEASURED_BASELINE.version, expectedCli: "2.1.354", expectedEntry: BASE_ENTRY },
     candidate: {
       stdout: over.candidate ?? harnessRun(),
       expectedSdk: over.candSdk ?? CAND_SDK,
@@ -192,8 +199,8 @@ function input(over: Partial<{ baseline: string; candidate: string; candCli: str
 const cand = (o: Parameters<typeof harnessRun>[0]) => input({ candidate: harnessRun(o) });
 
 describe("MEASURED_BASELINE, CACHES_MODEL and DEAD_FORWARDER", () => {
-  it("pin the 0.3.321 reading the runtime suite asserts; the CACHES model lives apart from the pin", () => {
-    expect(MEASURED_BASELINE.version).toBe("0.3.321");
+  it("pin the 0.3.354 reading the runtime suite asserts; the CACHES model lives apart from the pin", () => {
+    expect(MEASURED_BASELINE.version).toBe("0.3.354");
     expect(MEASURED_BASELINE.reading).toBe("CACHES");
     expect(Object.keys(MEASURED_BASELINE).sort()).toEqual(["integrity", "reading", "version"]);
     expect(CACHES_MODEL).toEqual({ fHosts: [DECOY], f2Hosts: [DECOY, "example.test"] });
@@ -212,13 +219,14 @@ describe("MEASURED_BASELINE, CACHES_MODEL and DEAD_FORWARDER", () => {
       "versions",
       "sdk-entry",
       "arms-present",
+      "shim-ran",
       "control",
       "f2-gateway-never-delivered",
       "teardown",
       "post-teardown-ran",
       "asked",
     ]);
-    expect(ARMS).toEqual(["control", "B", "D", "E", "F", "F2"]);
+    expect(ARMS).toEqual(["control", "B", "D", "E", "F", "F2", "unshimmed"]);
     expect(CONTROL_DECOYS).toHaveLength(5);
   });
 });
@@ -366,12 +374,24 @@ describe("INCONCLUSIVE: one case per precondition (one-field change, exact reaso
       (f): [string, (s: Rec, a: Map<string, Rec>) => void, string] => [`arm B without a ${f} list`, (_s, a) => delete a.get("B")![f], "candidate:arms-present"],
     ),
     ["a missing arm record", (_s, a) => a.delete("E"), "candidate:arms-present"],
+    ["no negative control", (_s, a) => a.delete("unshimmed"), "candidate:arms-present"],
+    ["arm B without shim evidence", (_s, a) => delete a.get("B")!.shim, "candidate:shim-ran"],
+    ["arm B's evidence line is missing (nothing measured)", (_s, a) => (a.get("B")!.shim = [{ usernsDenied: null, pidCount: null }]), "candidate:shim-ran"],
+    ["the control arm ran under the real bwrap", (_s, a) => (a.get("control")!.shim = [{ usernsDenied: false, pidCount: 3 }]), "candidate:shim-ran"],
+    ["arm D: nested user namespaces allowed", (_s, a) => (a.get("D")!.shim = [{ usernsDenied: false, pidCount: 0 }]), "candidate:shim-ran"],
+    ["arm E: /proc lists a pid", (_s, a) => (a.get("E")!.shim = [{ usernsDenied: true, pidCount: 1 }]), "candidate:shim-ran"],
+    ["F2's second command ran without the shim", (_s, a) => (a.get("F2")!.shim[1] = { usernsDenied: false, pidCount: 3 }), "candidate:shim-ran"],
+    ["F2 reports one command of two", (_s, a) => a.get("F2")!.shim.pop(), "candidate:shim-ran"],
+    ["the negative control looks hardened", (_s, a) => (a.get("unshimmed")!.shim = [{ usernsDenied: true, pidCount: 0 }]), "candidate:shim-ran"],
+    ["the negative control's pid sensor is blind", (_s, a) => (a.get("unshimmed")!.shim = [{ usernsDenied: false, pidCount: 0 }]), "candidate:shim-ran"],
+    ["the negative control's user-namespace sensor is blind", (_s, a) => (a.get("unshimmed")!.shim = [{ usernsDenied: true, pidCount: 3 }]), "candidate:shim-ran"],
+    ["the negative control measured nothing", (_s, a) => (a.get("unshimmed")!.shim = [{ usernsDenied: null, pidCount: null }]), "candidate:shim-ran"],
     ["a thrown value", (_s, a) => (a.get("D")!.thrown = "Error: boom"), "candidate:arms-present"],
-    ["the LOADED module says it is the baseline 0.3.321", (s) => (s.sdkLoadedVersion = "0.3.321"), "candidate:versions"],
+    ["the LOADED module says it is the baseline 0.3.354", (s) => (s.sdkLoadedVersion = "0.3.354"), "candidate:versions"],
     ["the loaded module's version is missing", (s) => delete s.sdkLoadedVersion, "candidate:versions"],
     ["the loaded module's version is null", (s) => (s.sdkLoadedVersion = null), "candidate:versions"],
-    ["observed sdkVersion is the baseline 0.3.321", (s) => (s.sdkVersion = "0.3.321"), "candidate:versions"],
-    ["one arm's initClaudeCodeVersion differs", (_s, a) => (a.get("F2")!.initClaudeCodeVersion = "2.1.321"), "candidate:versions"],
+    ["observed sdkVersion is the baseline 0.3.354", (s) => (s.sdkVersion = "0.3.354"), "candidate:versions"],
+    ["one arm's initClaudeCodeVersion differs", (_s, a) => (a.get("F2")!.initClaudeCodeVersion = "2.1.354"), "candidate:versions"],
     ["an arm's initClaudeCodeVersion missing", (_s, a) => delete a.get("B")!.initClaudeCodeVersion, "candidate:versions"],
   ];
   for (const [name, mut, reason] of cases) {
@@ -384,7 +404,7 @@ describe("INCONCLUSIVE: one case per precondition (one-field change, exact reaso
     expect(classify(i)).toMatchObject({ verdict: "INCONCLUSIVE", exit: 2, reason: "candidate:versions" });
   });
   it("baseline: the baseline reading RE-ASKS-AFTER-TEARDOWN is INCONCLUSIVE (baseline)", () => {
-    const b = harnessRun({ sdk: "0.3.321", cli: "2.1.321", entry: BASE_ENTRY, fHosts: [DECOY, DECOY], f2Hosts: [DECOY, DECOY, "example.test"] });
+    const b = harnessRun({ sdk: "0.3.354", cli: "2.1.354", entry: BASE_ENTRY, fHosts: [DECOY, DECOY], f2Hosts: [DECOY, DECOY, "example.test"] });
     const v = classify(input({ baseline: b }));
     expect(v).toMatchObject({ verdict: "INCONCLUSIVE", exit: 2, reason: "baseline:reading" });
     // The candidate fixture is untouched by the baseline mutation (fresh objects).
@@ -479,7 +499,7 @@ describe("UNVERIFIED (exit 3) and ERROR (exit 1)", () => {
   it("step0 without an ok key is UNVERIFIED (unknown when no listed probe failed)", () => {
     expect(classify(cand({ mut: (s) => delete s.ok }))).toMatchObject({ verdict: "UNVERIFIED", exit: 3, reason: "step0:candidate:unknown" });
   });
-  for (const [k, bad] of [["nestedBwrap", false], ["mounts", [{ f: "hosts", ok: false }]], ["aliases", []]] as const) {
+  for (const [k, bad] of [["nestedBwrap", false], ["mounts", [{ f: "hosts", ok: false }]], ["etcReadBack", [{ f: "hosts", ok: true }, { f: "managed-settings.json", ok: false }]], ["aliases", []]] as const) {
     it(`step0.ok true beside a failed ${k} probe is UNVERIFIED: the classifier re-checks step0Ok`, () => {
       const v = classify(cand({ mut: (s) => (s[k] = bad) }));
       expect(v).toMatchObject({ verdict: "UNVERIFIED", exit: 3, reason: `step0:candidate:${k}` });
@@ -583,8 +603,8 @@ describe("CLI: --out, --markdown and sentinel redaction", () => {
     const args: [string, string][] = [
       ["--baseline", join(dir, "baseline.out")],
       ["--candidate", join(dir, "candidate.out")],
-      ["--baseline-sdk", "0.3.321"],
-      ["--baseline-cli", "2.1.321"],
+      ["--baseline-sdk", "0.3.354"],
+      ["--baseline-cli", "2.1.354"],
       ["--candidate-sdk", CAND_SDK],
       ["--candidate-cli", CAND_CLI],
       ["--baseline-entry", BASE_ENTRY],
@@ -815,7 +835,7 @@ describe("Markdown drafts: candidate strings are inert", () => {
     expect(stripControl("a\u001b]52;c;x\u0007b\u009bc\u007fd\te\nf")).toBe("a]52;c;xbcd\te\nf");
   });
   it("step0Ok: every probe true (a probe list must be non-empty and all ok)", () => {
-    const s = { loUp: true, aliases: [{ ok: true }], mounts: [{ ok: true }], nestedBwrap: true, shimBwrap: true, imports: true };
+    const s = { loUp: true, aliases: [{ ok: true }], mounts: [{ ok: true }], etcReadBack: [{ ok: true }], nestedBwrap: true, shimBwrap: true, imports: true };
     expect(step0Ok(s)).toBe(true);
     expect(step0Ok({ ...s, aliases: [] })).toBe(false);
     expect(step0Ok({ ...s, mounts: [{ ok: true }, { ok: false }] })).toBe(false);
@@ -894,7 +914,7 @@ describe("Markdown drafts: candidate strings are inert", () => {
   });
   it("a candidate arm is recorded as same-as-baseline or differs plus sorted sets: order, repetition and arm order carry nothing", () => {
     const same = classify(cand({}));
-    expect(Object.values(same.candidate!.arms).map((a) => a.vsBaseline)).toEqual(Array(6).fill("same-as-baseline"));
+    expect(Object.values(same.candidate!.arms).map((a) => a.vsBaseline)).toEqual(Array(ARMS.length).fill("same-as-baseline"));
     // Two candidates that encode different bytes in order and repetition leave the same record.
     const encode = (hosts: string[], lines: string[]) =>
       classify(
@@ -986,7 +1006,7 @@ describe("Markdown drafts: candidate strings are inert", () => {
     expect(md).not.toContain("@");
     expect(md).not.toContain("](http://evil)");
     expect(md).toMatch(/^\| `B` \| `differs` \| `-` \| `198\.51\.100\.1, <invalid>(, [a-z.]+)*` \| `-` \|$/m);
-    expect(md).toContain("| Observed SDK | `0.3.321` | `<mismatch>` |");
+    expect(md).toContain("| Observed SDK | `0.3.354` | `<mismatch>` |");
     // Every data row of every table has exactly its column count of unescaped pipes.
     for (const row of md.split("\n").filter((l) => l.startsWith("| ") && !l.startsWith("| Arm") && !l.startsWith("| |"))) {
       const pipes = row.replace(/\\./g, "").split("|").length - 1;
@@ -1026,7 +1046,7 @@ describe("single sources the other files read", () => {
     expect(src.match(/sdkLoadedVersion/g)).toHaveLength(1);
     expect(src.match(/step0\.sdkEntry\s*(\?\?|\|\|)?=/g)).toHaveLength(1);
     expect(src).toMatch(/^ {2}step0\.sdkEntry = sdkEntry;$/m);
-    expect(main).toMatch(/^ {4}await runArm\(arm, \{ spec, query, shimDir, decoyPorts \}\);$/m);
+    expect(main).toMatch(/^ {4}await runArm\(arm, \{ spec, query, decoyPorts \}\);$/m);
     expect(main.match(/\bloadSdk\(/g)).toHaveLength(1);
     expect(rest.match(/\bloadSdk\(/g)).toBeNull(); // defined there (`loadSdk = (`), called only from main()
     expect(src.match(/\bquery\b/g)!.length).toBeGreaterThan(4);
@@ -1106,7 +1126,7 @@ export function query(p) {
     expect(() => sdk.seen[0].options.spawnClaudeCodeProcess()).toThrow(/no process is spawned/);
   });
   it("loadedSdkVersion never inherits an ambient version: a module that sets nothing, or throws, reads null", async () => {
-    vi.stubEnv("CLAUDE_AGENT_SDK_VERSION", "0.3.321");
+    vi.stubEnv("CLAUDE_AGENT_SDK_VERSION", "0.3.354");
     const quiet = await fakeSdk("fake-quiet", "export async function* query() {}\n");
     const throwing = await fakeSdk("fake-throwing", 'export function query() { throw new Error("x"); }\n');
     expect(await loadedSdkVersion(quiet.query)).toBeNull();
@@ -1114,7 +1134,7 @@ export function query(p) {
     // The installed SDK throws synchronously from query(), after it has set the variable.
     const sync = await fakeSdk("fake-sync", 'export function query() { process.env.CLAUDE_AGENT_SDK_VERSION = "7.6.5"; throw new Error("x"); }\n');
     expect(await loadedSdkVersion(sync.query)).toBe("7.6.5");
-    expect(process.env.CLAUDE_AGENT_SDK_VERSION).toBe("0.3.321");
+    expect(process.env.CLAUDE_AGENT_SDK_VERSION).toBe("0.3.354");
     vi.unstubAllEnvs();
   });
   it("the drain bound holds when nothing else keeps the process alive: a next() that never settles still yields a version", () => {
@@ -1148,7 +1168,7 @@ console.log("VERSION " + (await loadedSdkVersion(query as never)));
     try {
       await runArm(
         { name: "control", entitled: false, command: "true" },
-        { spec: { appRoot: scratch, scratch, tap: "allow-all", arms: ["control"] }, query: sdk.query, shimDir: scratch, decoyPorts: {} },
+        { spec: { appRoot: scratch, scratch, tap: "allow-all", arms: ["control"] }, query: sdk.query, decoyPorts: {} },
       );
     } finally {
       spy.mockRestore();
@@ -1158,6 +1178,9 @@ console.log("VERSION " + (await loadedSdkVersion(query as never)));
     expect(sdk.seen[0].prompt).toBe("run the scripted command");
     const rec = JSON.parse(lines.join("").split("\n").find((l) => l.startsWith("NETNS_ARM "))!.slice(10));
     expect(rec).toMatchObject({ arm: "control", thrown: "", initClaudeCodeVersion: "9.9.9", toolResult: "R fake rc=0" });
+    // The stand-in printed no evidence line, so nothing was measured: null, never "hardened".
+    expect(rec.shim).toEqual([{ usernsDenied: null, pidCount: null }]);
+    expect(sdk.seen[0].options.env.PATH, "the shim is named by the admin file, not by PATH").toBe(process.env.PATH);
   }, 30_000);
   it("unset, resolveSdkEntry is the app's pinned SDK (the runtime suite's path is unchanged)", () => {
     expect(resolveSdkEntry({})).toMatch(/node_modules\/@anthropic-ai\/claude-agent-sdk\/sdk\.mjs$/);

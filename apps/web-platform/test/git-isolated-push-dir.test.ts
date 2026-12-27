@@ -96,9 +96,9 @@ import { AGENT_SESSION_TMP_ROOT } from "../server/agent-session-tmp";
 import {
   IsolatedPushDirRefusal,
   OBJECT_WALK_ENTRY_CAP,
-  agentWritableRoots,
   createIsolatedPushDir,
 } from "../server/git-isolated-push-dir";
+import { agentWritableRoots } from "../server/git-env-paths";
 import { isSafeGitPath } from "../server/git-hardened-env";
 
 // A spawn of a non-git program (mkfifo, openssl) reads no git configuration; it still gets an explicit, minimal env.

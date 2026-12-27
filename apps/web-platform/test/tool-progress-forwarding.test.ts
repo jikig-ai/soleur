@@ -164,6 +164,23 @@ describe("agent-runner: tool_progress forwarding (FR4 #2861)", () => {
     });
   });
 
+  test("a hook heartbeat is forwarded with a generic label (#14551)", async () => {
+    mockQuery.mockReturnValue({
+      async *[Symbol.asyncIterator]() {
+        yield { ...makeToolProgress("hook-PreToolUse-toolu_h-heartbeat-1", 30), tool_name: "PreToolUse" };
+        yield { type: "result", session_id: "sess-1" };
+      },
+      next: vi.fn(),
+      return: vi.fn(),
+      throw: vi.fn(),
+    } as any);
+    await startAgentSession("11111111-1111-4111-8111-111111111111", "conv-1", "cpo");
+    const sent = mockSendToClient.mock.calls.map(([, msg]) => msg).filter((msg) => msg?.type === "tool_progress");
+    expect(sent).toEqual([
+      expect.objectContaining({ toolUseId: "hook-PreToolUse-toolu_h-heartbeat-1", toolName: "Working…", elapsedSeconds: 30 }),
+    ]);
+  });
+
   test("missing tool_use_id is dropped (defense against SDK shape drift)", async () => {
     mockQuery.mockReturnValue({
       async *[Symbol.asyncIterator]() {
