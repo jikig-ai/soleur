@@ -1952,7 +1952,7 @@ eq "#14586 control: jobs in another file that target only a dependent, git-data'
 # The exception's controls: one edit each to a copy of the real workflow's `apply` job. A mutant that did not land prints
 # why instead of a job list, so its row is red too.
 gd_mut() { # <mutation> [<file name>]: gd_pin over a copy of the real workflow with that one edit
-  local d="$WORK/gdmut"; rm -rf "$d"; mkdir -p "$d/.github/workflows" "$d/apps/web-platform"; assert_fixture_dir "$d"
+  local d="$WORK/gdmut-$1-${2:-$W}"; assert_fixture_dir "$d"; mkdir -p "$d/.github/workflows" "$d/apps/web-platform"
   ln -s "$REPO_ROOT/apps/web-platform/infra" "$d/apps/web-platform/infra"
   python3 - "$REPO_ROOT/.github/workflows/$W" "$1" "$d/.github/workflows/${2:-$W}" <<'PY' && gd_pin "$d"
 import re, sys
