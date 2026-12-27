@@ -409,6 +409,41 @@ describe("S3 Anthropic Model Broker (S3-1, S3-2, S3-3)", () => {
     expect(foundB64.passed).toBe(false);
     expect(foundB64.secretHits.some((h) => h.encoding === "base64")).toBe(true);
 
+    // Offset-2 base64 leak (e.g. "Bearer " is 7 bytes; "xx" + "Bearer " -> 2 mod 3).
+    const offset2Leak = Buffer.from(`ab${DECOY_API_KEY}`, "utf8").toString("base64");
+    const foundB64Offset2 = scanSurfacesForSecrets({
+      surfaces: [{ name: "offset2_b64", content: `CTRL_OK_TOKEN ${offset2Leak}` }],
+      secrets: [{ label: "api_key", raw: DECOY_API_KEY }],
+      plantedControlToken: "CTRL_OK_TOKEN",
+    });
+    expect(foundB64Offset2.positiveControlFound).toBe(true);
+    expect(foundB64Offset2.passed).toBe(false);
+    expect(foundB64Offset2.secretHits.some((h) => h.encoding === "base64")).toBe(true);
+
+    // Hex-encoded leak & JSON-serialized PEM body leak.
+    const hexLeak = Buffer.from(DECOY_API_KEY, "utf8").toString("hex");
+    const foundHex = scanSurfacesForSecrets({
+      surfaces: [{ name: "hex", content: `CTRL_OK_TOKEN ${hexLeak}` }],
+      secrets: [{ label: "api_key", raw: DECOY_API_KEY }],
+      plantedControlToken: "CTRL_OK_TOKEN",
+    });
+    expect(foundHex.positiveControlFound).toBe(true);
+    expect(foundHex.passed).toBe(false);
+    expect(foundHex.secretHits.some((h) => h.encoding === "hex")).toBe(true);
+
+    const syntheticPemBody = "MHcCAQEEIP0123456789abcdef0123456789abcdef0123456789abcdef";
+    const jsonEscapedPem = JSON.stringify({
+      leaked: `-----BEGIN EC PRIVATE KEY-----\n${syntheticPemBody}\n-----END EC PRIVATE KEY-----\n`,
+    });
+    const foundPem = scanSurfacesForSecrets({
+      surfaces: [{ name: "json_pem", content: `CTRL_OK_TOKEN ${jsonEscapedPem}` }],
+      secrets: [{ label: "ca_key", raw: syntheticPemBody.slice(0, 48) }],
+      plantedControlToken: "CTRL_OK_TOKEN",
+    });
+    expect(foundPem.positiveControlFound).toBe(true);
+    expect(foundPem.passed).toBe(false);
+    expect(foundPem.secretHits.some((h) => h.encoding === "raw")).toBe(true);
+
     // URL-encoded leak.
     const foundUrl = scanSurfacesForSecrets({
       surfaces: [{ name: "url", content: `CTRL_OK_TOKEN ${encodeURIComponent(urlSecret)}` }],

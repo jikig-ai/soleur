@@ -23,7 +23,7 @@ Stage-0 Spike S3 (`#9845`, Epic `#9842`, `ADR-355`) measured three remaining Sta
 - Verified empirically on `runsc` `release-20261226.0` that `--network=none --host-uds=open` (never `create` or `all`) permits `connect(2)` to `0600` host sockets (`model.sock`, `egress.sock`) inside a **`ro,nodev,nosuid,noexec`** bind-mounted `/run/soleur-broker` directory, preventing the sandbox from unlinking or planting files in the shared mount while enforcing L3 `--network=none` isolation structurally.
 - Documented the `--bare` vs `CLAUDE_CODE_OAUTH_TOKEN` CLI incompatibility in `knowledge-base/project/s3-credential-broker-spike-results.md` and `ADR-355` as a mandatory Stage-1 `executor-query.ts` invariant (never pass `--bare` on `oauth_token` sessions; enforce `settingSources: []` and `CLAUDE_CONFIG_DIR` instead).
 - Replaced `execFileSync` with async `spawn` (`execFileAsync`) in the sandbox egress helper and used native `/usr/bin/socat` (`nodelay`) for live streaming turns, achieving `7/8` pre-run passes and Conditional GO via CTO Ruling T5 (`2026-12-27`, gated on S2 `#9844` `cpx32` streaming-tail re-measurement).
-- Pinned `OfflineTenantJwtBroker` to exact `tenant.ts:957` `age >= (ttlSec * 1000) / 4` (`150 s` elapsed) and `0.78–10.59 ms` `denied_jti` fail-closed termination (always verifying `isJtiDenied` before caching or pushing `jwt_refresh`).
+- Pinned `OfflineTenantJwtBroker` to exact `tenant.ts:980` `age >= (ttlSec * 1000) / 4` (`150 s` elapsed) and `0.78–1.19 ms` `denied_jti` fail-closed termination (always verifying `isJtiDenied` before caching or pushing `jwt_refresh`).
 
 ## Key Insight
 

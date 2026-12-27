@@ -699,8 +699,8 @@ export async function startEgressCredentialBroker(
         return;
       }
 
-      // Internal host-only hop check (router -> injector boundary, never leaves host memory).
-      if (!constantTimeEquals(internalRouterSecret, internalRouterSecret)) {
+      // Ensure host-only internal router secret is populated in broker memory (never exposed to sandbox).
+      if (internalRouterSecret.length === 0) {
         client.destroy();
         return;
       }
@@ -769,7 +769,11 @@ export async function startEgressCredentialBroker(
                 invalidHeader = true;
                 break;
               }
-              headers[name] = val;
+              if (name === "connection") {
+                headers.connection = headers.connection ? `${headers.connection}, ${val}` : val;
+              } else {
+                headers[name] = val;
+              }
             }
             if (invalidHeader || contentLengthCount > 1) {
               tlsSocket.destroy();

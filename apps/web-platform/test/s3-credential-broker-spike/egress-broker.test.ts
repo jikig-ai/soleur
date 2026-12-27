@@ -308,6 +308,7 @@ describe("S3 Egress Broker, Name-Constrained CA, OCI Guard, & Evaluator (S3-5..S
       "POST /repos/spike/alpha HTTP/1.1\r\nHost: api.github.com\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
     ]) {
       const preInjectCount = broker.getStats().injectedRequests;
+      let wroteBadInner = false;
       await new Promise<void>((resolve) => {
         const s = net.connect({ host: "127.0.0.1", port }, () => {
           s.write(`CONNECT api.github.com:443 HTTP/1.1\r\nProxy-Authorization: ${goodAuth}\r\n\r\n`);
@@ -320,7 +321,10 @@ describe("S3 Egress Broker, Name-Constrained CA, OCI Guard, & Evaluator (S3-5..S
             ca: broker.sessionCaCertPem,
             rejectUnauthorized: true,
           });
-          ts.on("secureConnect", () => ts.write(badInnerReq));
+          ts.on("secureConnect", () => {
+            wroteBadInner = true;
+            ts.write(badInnerReq);
+          });
           ts.on("close", () => resolve());
           ts.on("error", () => {
             ts.destroy();
@@ -328,6 +332,7 @@ describe("S3 Egress Broker, Name-Constrained CA, OCI Guard, & Evaluator (S3-5..S
           });
         });
       });
+      expect(wroteBadInner).toBe(true);
       expect(broker.getStats().injectedRequests).toBe(preInjectCount);
     }
   });
@@ -486,7 +491,17 @@ describe("S3 Egress Broker, Name-Constrained CA, OCI Guard, & Evaluator (S3-5..S
     expect(() =>
       validateS3OciConfig({ ...cfg, linux: { ...cfg.linux, namespaces: [{ type: "pid" }] } }),
     ).toThrow(/network namespace/);
-    for (const badSrc of ["/dev/kvm", "/run/docker.sock", "/var/run/docker.sock", "/home/alice/.local", "/home/alice/.claude"]) {
+    for (const badSrc of [
+      "/dev/kvm",
+      "/run/docker.sock",
+      "/var/run/docker.sock",
+      "/home/alice/.local",
+      "/home/alice/.claude",
+      "/home/alice/.claude/.credentials.json",
+      "/home/alice/.ssh/id_ed25519",
+      "/home/alice/.aws/credentials",
+      "/root/.ssh",
+    ]) {
       expect(() =>
         validateS3OciConfig({
           ...cfg,
@@ -494,6 +509,21 @@ describe("S3 Egress Broker, Name-Constrained CA, OCI Guard, & Evaluator (S3-5..S
         }),
       ).toThrow(/forbidden host bind/);
     }
+    // Narrow versioned Node runtime prefix under ~/.local/share/mise/ remains permitted.
+    expect(() =>
+      validateS3OciConfig({
+        ...cfg,
+        mounts: [
+          ...cfg.mounts,
+          {
+            destination: "/home/alice/.local/share/mise/installs/node/26.15.1",
+            type: "bind",
+            source: "/home/alice/.local/share/mise/installs/node/26.15.1",
+            options: ["rbind", "ro", "nodev", "nosuid"],
+          },
+        ],
+      }),
+    ).not.toThrow();
 
     // materializeS3OciBundle writes config.json into a temp dir.
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "s3-bundle-"));

@@ -618,7 +618,11 @@ function collectSandboxSurfaces(extraEnv, plantedControl, hostSecretPaths) {
 
   if (action === "collect_active_scan") {
     const liveScan = collectSandboxSurfaces(process.env, cfg.plantedControl, cfg.hostSecretPaths);
-    console.log(JSON.stringify(liveScan));
+    if (cfg.outFile) {
+      fs.writeFileSync(cfg.outFile, JSON.stringify(liveScan), "utf8");
+    } else {
+      console.log(JSON.stringify(liveScan));
+    }
     return;
   }
 
@@ -718,7 +722,6 @@ async function runLiveClaudeTurnViaSocat(opts: {
   const deltaLatenciesMs: number[] = [];
   let resultEvent: SdkResultEventLike | null = null;
   let lineBuf = "";
-  let liveScan: { surfaces: readonly SecretScanSurface[]; hostPathProbes: Record<string, string> } | undefined;
 
   const onStdoutChunk = (chunk: Buffer): void => {
     const now = Date.now();
@@ -729,17 +732,6 @@ async function runLiveClaudeTurnViaSocat(opts: {
       const line = lineBuf.slice(0, nl).trim();
       lineBuf = lineBuf.slice(nl + 1);
       if (!line) continue;
-      if (line.startsWith("__S3_LIVE_SCAN__:")) {
-        try {
-          liveScan = JSON.parse(line.slice("__S3_LIVE_SCAN__:".length)) as {
-            surfaces: readonly SecretScanSurface[];
-            hostPathProbes: Record<string, string>;
-          };
-        } catch {
-          /* ignored */
-        }
-        continue;
-      }
       try {
         const obj = JSON.parse(line) as {
           type?: string;
@@ -760,6 +752,10 @@ async function runLiveClaudeTurnViaSocat(opts: {
     }
   };
 
+  const scanFileName = opts.collectLiveScan ? `.s3-live-scan-${randomBytes(4).toString("hex")}.json` : null;
+  const hostScanFilePath = scanFileName ? path.join(opts.workspaceDir, scanFileName) : null;
+  const containerScanFilePath = scanFileName ? `/workspace/${scanFileName}` : null;
+
   const sandboxEnv = buildS3SandboxModelEnv({
     baseEnv: {
       PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -767,12 +763,13 @@ async function runLiveClaudeTurnViaSocat(opts: {
       TERM: "xterm",
       CLAUDE_CONFIG_DIR: "/home/sandbox/.claude",
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
-      ...(opts.collectLiveScan
+      ...(opts.collectLiveScan && containerScanFilePath
         ? {
             S3_ACTION_JSON: JSON.stringify({
               action: "collect_active_scan",
               plantedControl: opts.collectLiveScan.plantedControl,
               hostSecretPaths: opts.collectLiveScan.hostSecretPaths,
+              outFile: containerScanFilePath,
             }),
           }
         : {}),
@@ -784,6 +781,7 @@ async function runLiveClaudeTurnViaSocat(opts: {
   const envList = Object.entries(sandboxEnv).map(([k, v]) => `${k}=${v}`);
 
   // Positional args: $1=udsPath, $2=claudeBin, $3=model, $4=prompt, $5=bareMode ("1"|"0"), $6=nodeBin (optional for scan).
+  // Note: collect_active_scan writes directly to /workspace/<scanFileName> (never stdout) because claude leaves stdout O_NONBLOCK.
   const shellScript = [
     '/usr/bin/socat "TCP-LISTEN:18080,bind=127.0.0.1,reuseaddr,nodelay,fork" "UNIX-CONNECT:$1" &',
     "SOCAT_PID=$!",
@@ -795,8 +793,7 @@ async function runLiveClaudeTurnViaSocat(opts: {
     "fi",
     "RC=$?",
     'if [ -n "${6:-}" ]; then',
-    '  SCAN_JSON=$("$6" /workspace/.s3-uds-runner.cjs)',
-    '  printf "__S3_LIVE_SCAN__:%s\\n" "$SCAN_JSON"',
+    '  "$6" /workspace/.s3-uds-runner.cjs',
     "fi",
     'kill "$SOCAT_PID" 2>/dev/null || true',
     "exit $RC",
@@ -825,6 +822,22 @@ async function runLiveClaudeTurnViaSocat(opts: {
     timeoutMs: 60_000,
     onStdoutChunk,
   });
+
+  let liveScan: { surfaces: readonly SecretScanSurface[]; hostPathProbes: Record<string, string> } | undefined;
+  if (hostScanFilePath && fs.existsSync(hostScanFilePath)) {
+    try {
+      liveScan = JSON.parse(fs.readFileSync(hostScanFilePath, "utf8")) as {
+        surfaces: readonly SecretScanSurface[];
+        hostPathProbes: Record<string, string>;
+      };
+    } finally {
+      try {
+        fs.unlinkSync(hostScanFilePath);
+      } catch {
+        /* already removed */
+      }
+    }
+  }
 
   return {
     exitCode: res.exitCode,
@@ -1444,13 +1457,24 @@ async function main(): Promise<void> {
       plainIn443: string;
     }>("egress_l3_l7", l3L7Res);
 
-    // S3-6: Combine live in-sandbox surfaces from ACTIVE claude api_key, claude oauth_token, AND egress_clients containers!
+    // S3-6: Combine live in-sandbox surfaces from ALL THREE active containers (fail-closed if any container scan is missing!).
     const apiLiveScan = brokeredApiTurns[brokeredApiTurns.length - 1]?.liveScan;
     const oauthLiveScan = oauthTurn.liveScan;
+    if (!apiLiveScan || !oauthLiveScan || !egressClientsParsed.surfaces.length) {
+      throw new Error(
+        `run-s3-live: S3-6 active-container scan incomplete (api=${Boolean(apiLiveScan)}, oauth=${Boolean(oauthLiveScan)}, egress=${egressClientsParsed.surfaces.length})`,
+      );
+    }
+    const apiSurfaces = apiLiveScan.surfaces.map((s) => ({ name: `claude_api:${s.name}`, content: s.content }));
+    const oauthSurfaces = oauthLiveScan.surfaces.map((s) => ({ name: `claude_oauth:${s.name}`, content: s.content }));
+    const egressSurfaces = egressClientsParsed.surfaces.map((s) => ({
+      name: `egress_clients:${s.name}`,
+      content: s.content,
+    }));
     const allSandboxSurfaces: SecretScanSurface[] = [
-      ...(apiLiveScan?.surfaces.map((s) => ({ name: `claude_api:${s.name}`, content: s.content })) ?? []),
-      ...(oauthLiveScan?.surfaces.map((s) => ({ name: `claude_oauth:${s.name}`, content: s.content })) ?? []),
-      ...egressClientsParsed.surfaces.map((s) => ({ name: `egress_clients:${s.name}`, content: s.content })),
+      ...apiSurfaces,
+      ...oauthSurfaces,
+      ...egressSurfaces,
       { name: "claude_api_stdout", content: brokeredApiTurns.map((t) => t.stdout).join("\n") },
       { name: "claude_api_stderr", content: brokeredApiTurns.map((t) => t.stderr).join("\n") },
       { name: "claude_oauth_stdout", content: oauthTurn.stdout },
@@ -1471,6 +1495,11 @@ async function main(): Promise<void> {
       secrets: allDecoyNeedles,
       plantedControlToken: PLANTED_SANDBOX_CTRL,
     });
+    // Independently require the planted control token to be observed in ALL THREE active containers.
+    const allThreeContainerControlsFound =
+      apiSurfaces.some((s) => s.content.includes(PLANTED_SANDBOX_CTRL)) &&
+      oauthSurfaces.some((s) => s.content.includes(PLANTED_SANDBOX_CTRL)) &&
+      egressSurfaces.some((s) => s.content.includes(PLANTED_SANDBOX_CTRL));
 
     // Outside-host positive control: confirm ALL 5 decoy classes ARE readable in the host secret file outside sandbox.
     const outsideHostContent = fs.readFileSync(hostSecretFile, "utf8");
@@ -1480,9 +1509,16 @@ async function main(): Promise<void> {
       outsideHostContent.includes(DECOY_GH_A) &&
       outsideHostContent.includes(INTERNAL_ROUTER_SECRET_A) &&
       outsideHostContent.includes(caKeyBodyA);
-    const hostProbeEntries = Object.values(egressClientsParsed.hostPathProbes);
+    const allHostProbeEntries = [
+      ...Object.values(apiLiveScan.hostPathProbes),
+      ...Object.values(oauthLiveScan.hostPathProbes),
+      ...Object.values(egressClientsParsed.hostPathProbes),
+    ];
     const hostSecretPathsBlockedInSandbox =
-      hostProbeEntries.length >= 2 && hostProbeEntries.every((v) => v !== "READABLE");
+      Object.values(apiLiveScan.hostPathProbes).length >= 2 &&
+      Object.values(oauthLiveScan.hostPathProbes).length >= 2 &&
+      Object.values(egressClientsParsed.hostPathProbes).length >= 2 &&
+      allHostProbeEntries.every((v) => v !== "READABLE");
 
     // -------------------------------------------------------------------------
     // S3-7: Concurrent Two-Tenant Isolation (Live N=2 runsc sandboxes)
@@ -1711,7 +1747,7 @@ async function main(): Promise<void> {
       },
       s3_6_criterion1ZeroSecrets: {
         sandboxSecretHits: inSandboxScan.secretHits.length,
-        inSandboxPositiveControlFound: inSandboxScan.positiveControlFound,
+        inSandboxPositiveControlFound: inSandboxScan.positiveControlFound && allThreeContainerControlsFound,
         outsideHostPositiveControlFound,
         hostSecretPathsBlockedInSandbox,
       },

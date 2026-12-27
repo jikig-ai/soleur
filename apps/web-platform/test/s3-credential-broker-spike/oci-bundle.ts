@@ -98,7 +98,9 @@ function isBindMount(mount: OciMount): boolean {
   return mount.type === "bind" || opts.includes("bind") || opts.includes("rbind");
 }
 
-const FORBIDDEN_HOME_DOTDIR_RE = /^\/home\/[^/]+\/\.(?:local|config|claude|ssh|aws|gnupg)$/;
+const FORBIDDEN_BROAD_LOCAL_RE = /^(?:\/home\/[^/]+|\/root)\/\.local$/;
+const FORBIDDEN_HOME_SECRET_SUBTREE_RE =
+  /^(?:\/home\/[^/]+|\/root)\/\.(?:config|claude|ssh|aws|gnupg)(?:\/|$)/;
 
 function isForbiddenHostSource(posixPath: string): boolean {
   const norm = path.posix.normalize(posixPath);
@@ -114,7 +116,8 @@ function isForbiddenHostSource(posixPath: string): boolean {
     norm.startsWith("/proc/") ||
     norm === "/sys" ||
     norm.startsWith("/sys/") ||
-    FORBIDDEN_HOME_DOTDIR_RE.test(norm)
+    FORBIDDEN_BROAD_LOCAL_RE.test(norm) ||
+    FORBIDDEN_HOME_SECRET_SUBTREE_RE.test(norm)
   );
 }
 

@@ -63,7 +63,7 @@ export type JwtRefreshFrame = z.infer<typeof JwtRefreshFrameSchema>;
 /**
  * S3 spike control-plane revocation notice carrying S4's `runtime_auth_denied_jti` error code
  * (`apps/web-platform/test/remote-query-spike/protocol.ts:28`).
- * Note on Stage-1 wire direction: in S4 `protocol.ts:132-151,216-243`, `FatalFrameSchema` is
+ * Note on Stage-1 wire direction: in S4 `protocol.ts:142-159,216-243`, `FatalFrameSchema` is
  * `Executor -> Parent` only; Stage-1 control-plane revocation either sends S4's existing
  * `Parent -> Executor` `close` frame (`{ type: "close", reason: "runtime_auth_denied_jti" }`)
  * + `SIGTERM`/`SIGKILL` while rejecting the parent `RemoteQuery` iterator directly, or adds a
