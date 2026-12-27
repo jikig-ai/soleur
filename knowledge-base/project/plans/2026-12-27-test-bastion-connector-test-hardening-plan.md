@@ -28,7 +28,7 @@ What the reviews changed:
    Only a `{"data":{}}` body shows it, and there the mutant answers `none`, which is the unsafe answer. That row was added.
 2. The claim behind item 3 was too broad. `main` already catches two of the three original mutants. Joining the origins without a
    space passes every check on `main` and breaks the probe, so that is the case the new row exists for.
-3. About twenty mutants that repeated existing checks were cut. The holders-lock rows no longer re-test the Bash reader.
+3. About twenty planned mutants that repeated existing checks were cut from this plan (none was ever in the code). The holders-lock rows no longer re-test the Bash reader.
 4. `glob:*.sh` matches only files in the repository root. The census suite's edges are now written per directory.
 5. "No third reader of the holders lock" was false: `scripts/jump-flip-preflight.sh` has its own, already strict.
 
@@ -54,14 +54,14 @@ merge redeploy the web app and run the routine infrastructure apply. See `## Ope
 | 1 | id timer vs the guard's 48 h lookback | Not pinned. Timer is `OnCalendar=daily` + `RandomizedDelaySec=1h`; the guard reads `statsPeriod=48h` | **In this PR** | No |
 | 2 | Sender/reader stage parity | Not pinned. Both sides hold their own literal `tunnel_connector` | **In this PR** | No |
 | 3 | Probe/lock parity (C1) | Not pinned. C1 checks the substring `why=unreachable`; no row runs `probe` on the rendered nft | **In this PR** (required before #12868) | No |
-| 4 | Port 20241 metrics in the after-read | Not built. The after-read it gated ran and passed on 2026-12-17 without it | **Deferred to a #13918 comment** (CTO) | Would be: `bastion-connector.sh` |
+| 4 | Port 20241 metrics in the after-read | Not built. The after-read it gated passed without it (activation record `9c3e394ccb`, 2026-12-18) | **Deferred to a #13918 comment** (CTO) | Would be: `bastion-connector.sh` |
 | 5 | tftest lock regex | Still `(?m)…([0-9]+)$` | **In this PR** | No |
 | 6a | Unit hardening: pin what exists | `soleur-cloudflared.service` already has four directives, since `81bd5adf8a`; no row pins them | **In this PR** | No |
 | 6b | Unit hardening: new directives, id unit | None on `bastion-connector-id.service` | **Deferred to a #13918 comment** (CTO) | Would be: `bastion-cloud-init.yml` |
 | 7 | Gate-suite instrument | No `control` row for `cgread`; F8-24 duplicates F8-9 | **In this PR**; F8-23 is kept, it is not redundant | No |
 | 8a | `under_expected` throttle comment | Wording is wrong: every 15-minute run also posts a "Still" comment | **In this PR** | No |
 | 8b | The guard's read retries | One attempt per read | **In this PR** | No (CI-side) |
-| 8c | Holder-swap `_SUITE_BOUNDS` | The map is shrink-only since 2026-12-17 (policy P1, `suite-bounds-ratchet.test.sh`) | **Already done**, closed by policy: no entry may be added, the 360 s default applies | No |
+| 8c | Holder-swap `_SUITE_BOUNDS` | The map is shrink-only (policy P1, 2026-12-17; enforced by `suite-bounds-ratchet.test.sh` since `3f57f6a882`, 2026-12-18) | **Already done**, closed by policy: no entry may be added, the 360 s default applies | No |
 | 8d | Rehearsal wave comment | Stale in three places (one in `infra-validation.yml`). Real: 13 rows, 14 boots (B2 boots twice), waves of 4, 4 and 5 | **In this PR** | No |
 | 8e | PATH host-dependence | The `not_installed` row fails on a machine with a real `cloudflared` in `/usr/bin` | **In this PR** | No |
 | 9 | Guard 2 caller sweep | No row. The issue names three callers; `main` has a fourth, `tests/scripts/lib/web1-mgmt-failover-gate.sh`, through the strict wrapper | **In this PR**, with four files | No |
@@ -80,7 +80,7 @@ these files; #14789, #14796 and #14788 are left alone.
 3. The probe dials exactly the origins in `bastion-connector-origins.lock`, no fewer and no more.
 4. The holders lock is read as one strict value by every reader.
 5. The connector unit keeps the sandboxing it has.
-6. A broken gate-suite helper cannot report success, and one transient read error does not refuse a replace.
+6. A broken gate-suite helper cannot report success, and one transient error on the census or Sentry read does not refuse a replace (the Hetzner read is not retried).
 7. A new caller of the census classifier is noticed.
 8. The suites give the same verdict on any host.
 
@@ -138,9 +138,11 @@ pinned version was not checked.
 What the merge starts, and what it does not:
 
 - **Web app release and deploy.** `web-platform-release.yml` filters on `apps/web-platform/` with no exclusion for `infra/`.
+  It restarts the app the usual way, so work in flight may be interrupted, as on any release.
   Precedent: `4d15b96048` changed only `infra/` files there, and run 52046572319 ran `migrate`, `deploy` and `verify-peer-deploy`.
 - **The routine apply.** `apply-web-platform-infra.yml` triggers on `apps/web-platform/infra/**`. It targets no bastion server
   address. Runs 52068351369 and 52046151530 show "No changes" in both stages.
+- **Nothing else in production.** The other push-triggered workflows are the usual checks, which run on any merge.
 - **No bastion replace.** That needs a `workflow_dispatch` with `apply_target=bastion-host-replace`, a pinned server id and `confirm`.
 - **No new drift.** The 2026-12-27 06:02 UTC drift report on #10835 shows no bastion change, and this PR adds none.
 
@@ -185,8 +187,10 @@ Rows: `connector on: the probe dials exactly the origins lock` (PASS), plus the 
 **File `tests/scripts/lib/bastion-host-replace-gate.sh`** (CI-side, not live bytes):
 
 - Add `--retry 2 --retry-max-time 60` to the `bc_curl` calls in `_bhrg_cg_census` and `_bhrg_cg_sent_id`. Never `--retry-all-errors`.
-- Comment: which failures curl retries (timeouts, 408, 429, 5xx), that 401 and 403 are not retried, and that the census is read
-  before Sentry, so a retry can widen that existing gap to about a minute.
+- Comment: which failures curl retries (timeouts, 408, 429, 500, 502, 503, 504), that 401 and 403 are not retried, and that the census
+  is read before Sentry, so a retry widens that existing gap (one read ends within about 80 s).
+- Added in review: the clock is read before the census, and an id sent at or after that moment is `unread` (Guard 6 row 7). Each
+  refusal names curl's exit code and that curl had already retried.
 - Keep function names, output and the events URL: `scripts/jump-flip-preflight.sh` and `scripts/sentry-events-dataset-pins.test.sh` depend on them.
 
 **File `tests/scripts/test-bastion-host-replace-gate.sh`:**
@@ -209,7 +213,7 @@ Rows: `connector on: the probe dials exactly the origins lock` (PASS), plus the 
   other URL. The shim keeps `bc_curl`'s argument filter in the test. Cases: 503 then 200 passes with two requests; persistent 503
   refuses after three; a 200 with a cut body refuses after exactly one. The 503 answers carry the **same valid body** as the 200, so a
   guard that ignores the status code cannot refuse by luck.
-- Row `F8-R8 a 200 whose data is an object is unread, never none`: `cgread` with `{"data":{}}`, wanting `unread` and rc 1.
+- Row `F8-R12 a 200 whose data is an object is unread, never none`: `cgread` with `{"data":{}}`, wanting `unread` and rc 1.
 - Extend the suite's one EXIT trap to stop the server.
 - Set `MIN_CASES` from a measured run, with the reason.
 
@@ -302,16 +306,23 @@ Text for #13918:
 > bytes the live bastion runs, so they ship with the next planned bastion replace (see also #14586).
 >
 > **Item 4, connector metrics.** This gap is still open. The activation's 10 of 10 dials passed, but never showed which connector
-> served them. The design above does not work as written: cloudflared's request and error counters carry no hostname label, and `id`
-> mode runs at start-up, when they are zero. Corrected design: read the counters on demand before and after dialling one hostname at
-> a time, and compare the difference. This should gate #12868's after-read.
+> served them. The issue's design does not work as written: cloudflared's request and error counters carry no hostname label, and
+> `bastion-connector.sh id` runs at start-up, when they are zero. Corrected design: read the counters before and after dialling one
+> hostname at a time, and compare the difference. The counters are on the bastion's loopback, `127.0.0.1:20241/metrics`. How an
+> off-host caller triggers that read and gets the values back without SSH is not designed yet: settle that first. This should gate
+> #12868's after-read. Background: `knowledge-base/project/plans/2026-12-27-test-bastion-connector-test-hardening-plan.md`.
 >
 > **Item 6, new sandbox directives.** The four directives `soleur-cloudflared.service` already had are now pinned. New ones, and any
 > on `bastion-connector-id.service` (root, no sandboxing today), first need a test that starts the real cloudflared under the unit;
 > the boot rehearsal uses a stub. `ExecStartPost=-+` runs outside the sandbox.
 >
-> Two corrections to the issue text. F8-23 is not redundant: it is the only row that catches guard mutation G4-M2, so only F8-24 was
-> folded. The holder-swap `_SUITE_BOUNDS` entry can no longer be added, because that map is shrink-only since 2026-12-17.
+> **Found in review, for a later change.** One lost daily id send can leave 49 h between sends, and the guard looks back 48 h, so the
+> bastion's id then reads as none. A 72 h lookback closes that; it also changes the tests that pin `48h`. And
+> `scripts/jump-flip-preflight.sh` keeps its own copy of the holders-lock pattern, which nothing ties to `connector_holders_expected`.
+>
+> Two corrections to the issue text. F8-23 is not redundant: it is the only row of `tests/scripts/test-bastion-host-replace-gate.sh`
+> that catches guard mutation G4-M2, so only F8-24 was folded. The holder-swap `_SUITE_BOUNDS` entry can no longer be added, because
+> `suite-bounds-ratchet.test.sh` only lets that map shrink.
 
 ## Scope Check
 
@@ -350,8 +361,11 @@ Text for #13918:
 
 ## User-Brand Impact
 
-**If this lands broken, the user experiences:** nothing directly from the test rows. A retry bug in the replace guard could let a
-bastion replace remove the only live tunnel connector, and then deploys and private access through the tunnel stop.
+**If this lands broken, the user experiences:** nothing at first: `app.soleur.ai` does not use the tunnel. But no fix or rollback can ship
+while `deploy.`, `ssh.` and `registry.` are dark. Two routes lead there. A wrong PASS lets a bastion replace delete, or the boot check
+power off (`scripts/lib/bastion-boot-verify.sh`, one check only), the host of the only live connector. A wrong refusal blocks a needed
+replace until a re-dispatch. The retries make wrong refusals rarer. They also widen the time between the census and the id read, so
+the guard now refuses an id sent inside it.
 **If this leaks, the user's data is exposed via:** no new vector. The guard's tokens still travel only through `bc_curl`'s stdin
 config, and test tokens are synthesized.
 **Brand-survival threshold:** aggregate pattern
@@ -426,7 +440,8 @@ No guard here scans a general grammar, a credential or an egress path, so the co
 **Assembly.** The timer's `[Timer]` section, the service's `ExecStart` and the runcmd enable line, all in `bastion-cloud-init.yml`; and the
 single `statsPeriod=<n>h` in `bastion-host-replace-gate.sh`.
 
-**Threat model.** Accidental drift. Accepted: a host that is down longer than the lookback.
+**Threat model.** Accidental drift. Accepted: a host down, or sends lost, for longer than the lookback. One lost daily send can already leave
+49 h against the 48 h lookback, and then the id reads as `none`.
 
 **Anchor.** None stored: both values are read from their live sources.
 
@@ -442,6 +457,12 @@ single `statsPeriod=<n>h` in `bastion-host-replace-gate.sh`.
 | 6 | a second timer entry with another schedule | RED, two entries |
 | 7 | harness: `statsPeriod` absent from the gate copy | RED, not zero checked |
 | 8 | must-PASS: `RandomizedDelaySec=2h` | PASS |
+| 9 | the timer's `[Install]` section dropped | RED |
+| 10 | `User=` added to the id service | RED |
+| 11 | a second schedule after a blank line | RED |
+| 12 | a second timer entry under a quoted path | RED |
+| 13 | a drop-in for the timer's name prefix | RED |
+| 14 | a later command that disables the timer | RED |
 
 ### Guard 2 — sent stage equals read stage
 
@@ -479,7 +500,7 @@ dial and handshake loops. Two chokepoints: the recorded dial list in `bastion.te
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | the elements joined with `,` and no space | RED; nothing on `main` catches this |
+| 1 | the elements joined with `,` and no space | RED. `main` pins `bastion.tf`'s `join(", ", …)` as text; this row shows what the probe does without the space |
 | 2 | the origin row split into two rules (elements sliced from the input) | RED on the dial list while the probe prints `ok` (CTO; also *existing*: egress lint) |
 | 3 | the script's `s/ \. /:/g` made non-global | RED on the dial list while the probe prints `ok` (CTO; also *existing*: connector suite) |
 | 4 | harness: the lock fixture has no data line, or no `:9443` line | RED with the floor's own message |
@@ -510,7 +531,7 @@ dial and handshake loops. Two chokepoints: the recorded dial list in `bastion.te
 
 ### Guard 5 — the connector unit's sandboxing
 
-**Property.** `soleur-cloudflared.service` keeps its four sandboxing directives, each once, with the exact value, and no drop-in overrides them.
+**Property.** `soleur-cloudflared.service` keeps its four sandboxing directives, each once, with the exact value, and nothing in the render undoes them.
 
 **Assembly.** The `[Service]` section of that unit, and every `write_files` path, in the connector-on render.
 
@@ -527,11 +548,17 @@ dial and handshake loops. Two chokepoints: the recorded dial list in `bastion.te
 | 3 | each directive overridden by a second, later line (four) | RED, key appears twice |
 | 4 | a directive moved to `[Unit]` | RED |
 | 5 | a drop-in under `soleur-cloudflared.service.d/` | RED |
-| 6 | must-PASS: a new unrelated directive in `[Service]` | PASS |
+| 6 | `ExecStart` with a `+` prefix | RED |
+| 7 | a second `User=root` | RED |
+| 8 | `ReadWritePaths=/` | RED |
+| 9 | a line continuation above a directive | RED |
+| 10 | a second copy of the unit in a directory systemd reads first | RED |
+| 11 | a boot command that edits the unit, or writes a drop-in | RED, two rows |
+| 12 | must-PASS: a new unrelated directive in `[Service]` | PASS |
 
 ### Guard 6 — the replace guard's reads and its own helper
 
-**Property.** A transient read error is retried within a fixed bound, every read that does not end in a complete, well-shaped 200 refuses, and
+**Property.** The census is never older than the id judged against it. A transient error on either `bc_curl` read is retried within a fixed bound, every read that does not end in a complete, well-shaped 200 refuses, and
 a neutered `cgread` helper stops the suite.
 
 **Assembly.** The two `bc_curl` calls in `_bhrg_cg_census` and `_bhrg_cg_sent_id`; the three checks inside `cgread`. No third read uses this path.
@@ -547,9 +574,12 @@ a neutered `cgread` helper stops the suite.
 | 1 | `--retry 2` removed from either read | RED, 503 then 200 |
 | 2 | `--retry-all-errors` added to either read | RED, the cut-body row counts three requests, not one (measured) |
 | 3 | either read ignores the final status code | RED, persistent 503 with a valid body |
-| 4 | the Sentry read's `.data` array check removed | RED, F8-R8: the mutant answers `none` (measured) |
+| 4 | the Sentry read's `.data` array check removed | RED, F8-R12: the mutant answers `none` (measured) |
 | 5 | harness: `cgread`'s output, rc or URL check neutered | a `control` line stops the suite, one each |
 | 6 | must-PASS: the first answer is a 200 | PASS with exactly one request |
+| 7 | the refusal of an id sent after the census read began is removed | RED, F8-L13: the mutant passes a bastion replace |
+| 8 | `--max-time 20` removed from either read | RED: the retry mutants' anchor no longer lands |
+| 9 | one `field=` column or `per_page=100` dropped from the Sentry URL | RED, F8-R1's URL list |
 
 ### Guard 7 — the census caller sweep
 
@@ -557,7 +587,8 @@ a neutered `cgread` helper stops the suite.
 
 **Assembly.** Every tracked `*.sh`, `*.yml` and `*.yaml` outside tests and the defining file, searched for the entry-point names.
 
-**Threat model.** Accidental drift. Accepted: a call built from a variable, or from another language.
+**Threat model.** Accidental drift. Accepted: a call built from a variable, from another language or file
+type, or through another function that calls one of the two.
 
 **Anchor.** The four-file list. Adding a caller needs an edit to it, which review sees.
 
@@ -607,6 +638,6 @@ a neutered `cgread` helper stops the suite.
 - **Step 4 will add origins.** C1's detail is about 60 bytes of the 200 available, and the harness check fails loudly if it no longer fits.
 - **Retry timing.** The persistent-503 rows wait about 3 s each. Poll for the test server's port file; do not sleep.
 - **The URL is not curl's last argument.** `bc_curl` appends `--config -`, so the shim must search for the URL. A shim that assumes the last position never reaches the server, and every refuse row then passes for the wrong reason. The request counts catch this.
-- **Census affected edges are per directory.** A new top-level directory with shell files needs a new edge. This affects local
+- **Census affected edges are per directory and extension.** A new pair, such as `apps/**.yaml`, needs a new edge. This affects local
   selection only; CI still runs the suite.
 - A plan whose `## User-Brand Impact` section is empty or a placeholder fails deepen-plan Phase 4.6.

@@ -1392,7 +1392,8 @@ AFFECTED_SCRIPTS_TUNNEL_CONNECTOR_CENSUS_PATHS=(
   "apps/web-platform/infra/tunnel-connector-holders.lock"
   "apps/web-platform/infra/variables.tf"
   ".github/workflows/scheduled-inngest-health.yml"
-  # (#13918) the caller row greps every tracked *.sh, *.yml and *.yaml for a new caller of the census.
+  # (#13918) the caller row greps every tracked *.sh, *.yml and *.yaml for a new caller of the census. One edge per
+  # directory and extension that exists today: a new pair needs a new edge (CI runs the suite either way).
   "glob:.claude/**.sh"
   "glob:.github/**.sh"
   "glob:apps/**.sh"
@@ -2215,7 +2216,10 @@ AFFECTED_TESTS_SCRIPTS_BASTION_HOST_REPLACE_GATE_PATHS=(
   # (#12867 C-a, F8) the connector guard sources the census classifier; its route sweep reads the web replace job.
   "scripts/tunnel-connector-census.sh"
   ".github/workflows/apply-web-platform-infra.yml"
-  # (#13918) F8-T1 reads the id timer and F8-T2 runs the id sender, both from the files the bastion boots with.
+  # (#13918) F8-T1 reads the id timer and F8-T2 runs the id sender, both from the files the bastion boots with; F8-T2
+  # reads the host name from bastion.tf, and the F8-N rows read the live holders lock.
+  "apps/web-platform/infra/bastion.tf"
+  "apps/web-platform/infra/tunnel-connector-holders.lock"
   "apps/web-platform/infra/bastion-cloud-init.yml"
   "apps/web-platform/infra/bastion-connector.sh"
 )

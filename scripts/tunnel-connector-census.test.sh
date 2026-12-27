@@ -802,12 +802,13 @@ echo "=== The census callers are the reviewed set (#13918) ==="
 # two-connector tunnel as a fault, so the set of files that call an entry point is pinned here.
 CENSUS_CALLERS=".github/workflows/scheduled-inngest-health.yml apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh tests/scripts/lib/bastion-host-replace-gate.sh tests/scripts/lib/web1-mgmt-failover-gate.sh"
 # census_callers <repo>: the tracked *.sh, *.yml and *.yaml files with a use of an entry point, sorted, on one line. Not a
-# use: a whole-line comment, a `declare -F <name>` probe, a test, the defining file. classify_connector_census also matches
+# use: a whole-line comment, a `declare -F <name>` probe, a test (*.test.sh, or test-*.sh under tests/), the defining file.
+# Accepted: a call through another function that calls one of the two, a name built from a variable, another file type. classify_connector_census also matches
 # its _strict form. A git error is a word, never an empty list.
 census_callers() {
   local out rc=0
   out="$(unset "${!GIT_@}"; git -C "$1" grep -nE 'classify_connector_census|connector_census_strict_from_lock' -- '*.sh' '*.yml' '*.yaml' \
-    ':(exclude)*.test.sh' ':(exclude,glob)tests/**/test-*.sh' ':(exclude)scripts/tunnel-connector-census.sh' 2>/dev/null)" || rc=$?
+    ':(exclude)*.test.sh' ':(exclude,glob)tests/**/test-*.sh' ':(exclude)scripts/tunnel-connector-census.sh')" || rc=$?
   if [[ "$rc" -gt 1 ]]; then echo "UNREADABLE"; return 0; fi
   awk '{ i = match($0, /:[0-9]+:/); if (!i) next; f = substr($0, 1, i - 1); t = substr($0, i + RLENGTH)
          if (t ~ /^[ \t]*#/) next
@@ -844,7 +845,7 @@ assert_eq "census callers mutant: ... and its declare -F probe is still in the f
 callers_repo
 printf '  # classify_connector_census reads the count\ntrue\n' > "$CALLERS_D/scripts/zz-new.sh"
 assert_eq "census callers must-PASS: a file that names the function only in a comment is not a caller" "$CENSUS_CALLERS" "$(callers_now)"
-assert_eq "census callers: a directory git cannot read is UNREADABLE, never an empty list" "UNREADABLE" "$(census_callers "$LOCK_DIR/absent")"
+assert_eq "census callers: a directory git cannot read is UNREADABLE, never an empty list" "UNREADABLE" "$(census_callers "$LOCK_DIR/absent" 2>/dev/null)"
 
 echo ""
 echo "=== Results: PASS=$PASS FAIL=$FAIL CASES=$CASES ==="

@@ -2424,6 +2424,21 @@ for k, v in (("NoNewPrivileges", "yes"), ("ProtectSystem", "strict"), ("ProtectH
     assert got == [v], "soleur-cloudflared.service [Service] %s is %s, want exactly one %s" % (k, got, v)
 drop = [x["path"] for x in doc["write_files"] if re.search(r"/(soleur-cloudflared\.service|soleur-\.service|service)\.d/", x["path"])]
 assert not drop, "a drop-in overrides soleur-cloudflared.service: %s" % drop
+# What would undo those four while they stay in place (systemd.service(5), systemd.exec(5)): a + or ! prefix runs the
+# daemon outside the sandbox, a second User= wins, ReadWritePaths= and BindPaths= reopen ProtectSystem=strict, a line
+# continuation swallows the next directive, and another copy of the unit or a boot command edits what systemd loads.
+es = [b for a, b in kv if a == "ExecStart"]
+assert len(es) == 1 and es[0].startswith("/usr/bin/cloudflared "), "soleur-cloudflared.service ExecStart is %s, want exactly one /usr/bin/cloudflared line with no prefix" % es
+us = [b for a, b in kv if a == "User"]
+assert us == ["cloudflared"], "soleur-cloudflared.service User is %s, want exactly one cloudflared" % us
+opened = ["%s=%s" % p for p in kv if p[0] in ("ReadWritePaths", "ReadWriteDirectories", "BindPaths")]
+assert not opened, "soleur-cloudflared.service reopens ProtectSystem=strict: %s" % opened
+assert not any(l.endswith("\\") for l in u[0]["content"].splitlines()), "soleur-cloudflared.service has a line continuation, which can swallow a directive"
+units = [x["path"] for x in doc["write_files"] if x["path"].rsplit("/", 1)[-1] == "soleur-cloudflared.service"]
+assert units == ["/etc/systemd/system/soleur-cloudflared.service"], "soleur-cloudflared.service is written at %s" % units
+cmds = [l.strip() for c in (doc.get("bootcmd") or []) + (doc.get("runcmd") or []) for l in (c if isinstance(c, str) else " ".join(map(str, c))).splitlines()]
+named = [l for l in cmds if not l.startswith("#") and re.search(r"soleur-cloudflared|/systemd/", l)]
+assert len(named) == 1 and named[0].startswith("timeout 90 systemctl enable --now soleur-cloudflared.service "), "a boot command other than the one enable line names the connector unit or a systemd directory: %s" % named
 PY
 }
 check "connector on: the token rides only its b64 env file (root:cloudflared 0640, defer), never argv; the unit keeps its sandboxing" PASS tok_ok "$WORK/on.raw"
@@ -2474,6 +2489,31 @@ for d in soleur-cloudflared.service.d soleur-.service.d service.d; do
       [Service]
       ProtectSystem=false
 $UNIT_HEAD"
+done
+unit_row "guard 5 mutant 6: ExecStart with a + prefix" RED "want exactly one /usr/bin/cloudflared line with no prefix" "      ExecStart=/usr/bin/cloudflared" "      ExecStart=+/usr/bin/cloudflared"
+unit_row "guard 5 mutant 7: a second User=root" RED "User is ['cloudflared', 'root'], want exactly one cloudflared" "      PrivateTmp=yes
+" "      PrivateTmp=yes
+      User=root
+"
+unit_row "guard 5 mutant 8: ReadWritePaths=/" RED "reopens ProtectSystem=strict: ['ReadWritePaths=/']" "      PrivateTmp=yes
+" "      PrivateTmp=yes
+      ReadWritePaths=/
+"
+unit_row "guard 5 mutant 9: a line continuation above NoNewPrivileges" RED "has a line continuation" "      NoNewPrivileges=yes
+" "      SyslogIdentifier=soleur-cloudflared \\
+      NoNewPrivileges=yes
+"
+unit_row "guard 5 mutant 10: a second copy of the unit in a directory systemd reads first" RED "is written at ['/etc/systemd/system.control/soleur-cloudflared.service'," "$UNIT_HEAD" "  - path: /etc/systemd/system.control/soleur-cloudflared.service
+    content: |
+      [Service]
+      ProtectSystem=false
+$UNIT_HEAD"
+ENABLE_LINE="      timeout 90 systemctl enable --now soleur-cloudflared.service"
+for c in "sed -i /NoNewPrivileges/d /etc/systemd/system/soleur-cloudflared.service" "printf '[Service]\nPrivateTmp=no\n' > /run/systemd/system/service.d/x.conf"; do
+  if mutate "$WORK/on.raw" "$WORK/bootcmd.raw" "$ENABLE_LINE" "      $c
+$ENABLE_LINE" > "$WORK/m.out"; then
+    EXPECT="a boot command other than the one enable line" check "connector unit: guard 5 mutant 11: a boot command: ${c%% *}" RED tok_ok "$WORK/bootcmd.raw"
+  else cases=$((cases + 1)); fail "connector unit: guard 5 mutant 11: ${c%% *} (did not land)" "$(cat "$WORK/m.out")"; fi
 done
 unit_row "guard 5 must-PASS: a new unrelated directive in [Service]" PASS "" "      PrivateTmp=yes
 " "      PrivateTmp=yes
@@ -2545,7 +2585,7 @@ else cases=$((cases + 2)); fail "connector: web-1 absent (did not land)" "$(cat 
 # the lock, so these rows prove the template's row and the probe's parsing of it; the lock against bastion.tf is the
 # tftest's connector_origins_equal_the_lock. bastion-runcmd-rehearsal.test.sh C1 reads the same list on a real boot.
 # The setpriv fake models the probe's two argvs and records each; any other argv is recorded as refused and exits 64
-# (the probe reports that as an unreachable origin, so probe_ok reads the record, not only the probe's words).
+# (the probe reports that as an unreachable or unverified origin, so probe_ok reads the record, not only the probe's words).
 PB="$WORK/pb"; mkdir -p "$PB/bin"
 printf 'i-fixture-42\n' > "$PB/iid"; : > "$PB/env"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$PB/bin/cloudflared"
@@ -2568,7 +2608,7 @@ probe_ok() {
   [[ -n "$want_dial" ]] || { echo "the origins lock has no data line"; return 1; }
   want_tls="$(grep ':9443$' <<<"$want_dial" | while IFS= read -r t; do printf '%s %s %s\n' "$t" "$WORK/wtls-ca.pem" "${t%:*}"; done)"
   [[ -n "$want_tls" ]] || { echo "the origins lock has no :9443 line"; return 1; }
-  python3 - "$1" "$n.nft" <<'PY' || { echo "the render has no single /etc/soleur/bastion-nftables.conf entry"; return 2; }
+  python3 - "$1" "$n.nft" <<'PY' || { echo "the render's /etc/soleur/bastion-nftables.conf entry was not read (the line above says why)"; return 2; }
 import sys, yaml
 L = open(sys.argv[1]).read().splitlines()
 doc = yaml.safe_load("\n".join(L[1:-1] if L and L[0].startswith("<<") else L))
@@ -2591,6 +2631,7 @@ probe_mut() {
   EXPECT="$2" check "connector probe: $1" RED probe_ok "$3" "$4" "$5"
 }
 # 1: bastion.tf's join(", ") without the space. The egress lint reads the elements either way and passes this render.
+[[ "$ORIGIN_ELEMS" != *" . 9443" ]] || harness "guard 3 mutant 1 needs a last element of the lock that is not :9443 (its expected message is the probe's no_tls_origin)"
 ( ORIGIN_ELEMS="${ORIGIN_ELEMS//, /,}"; CONN=true render "$TPL" "$EGRESS_SH" "$PB/m1.raw" ) || harness "guard 3 mutant 1 did not render"
 probe_mut "guard 3 mutant 1: the origin elements joined with no space" "the probe did not print ok: rc=1 out=why=no_tls_origin" "$PB/m1.raw" "$CONN_SH" "$ORIGINS_LOCK"
 # 2: the origin row split in two, the last element in the second rule (the probe reads the first match). The first
@@ -2638,24 +2679,28 @@ PY
 }
 HOLDERS_EXPR="$(holders_expr "$JUMP_TFTEST")" || harness "the holders-lock expression was not found in $JUMP_TFTEST"
 [[ -n "$HOLDERS_EXPR" ]] || harness "the holders-lock expression is empty"
-# holders_row <label> <want: 2, or the text of terraform's error> <lock>: the lifted expression over that lock.
+# The committed count, so a PR that changes it changes the lock only. The expression must read the same number.
+HOLDERS_N="$(sed -nE 's/^tunnel_connector_holders ([1-9][0-9]*)$/\1/p' "$HOLDERS_LOCK")"
+[[ "$HOLDERS_N" =~ ^[0-9]+$ ]] || harness "$HOLDERS_LOCK does not hold exactly one 'tunnel_connector_holders <n>' line"
+# holders_row <label> <want: a number, or the text of terraform's error> <lock>: the lifted expression over that lock.
 holders_row() {
-  local out rc from='file("tunnel-connector-holders.lock")' to="file(\"$3\")"
+  local out rc err="$WORK/hl.err" from='file("tunnel-connector-holders.lock")' to="file(\"$3\")"
   cases=$((cases + 1))
   printf '%s\n' "${HOLDERS_EXPR/"$from"/"$to"}" > "$WORK/hl.in"
-  out="$(terraform -chdir="$WORK/tf" console < "$WORK/hl.in" 2>&1)"; rc=$?
-  if [[ "$2" == 2 && "$rc" -eq 0 && "$out" == 2 ]] || [[ "$2" != 2 && "$rc" -ne 0 && "$out" == *"$2"* ]]; then pass "holders lock: $1"
-  else fail "holders lock: $1 (want ${2}, rc=$rc)" "$out"; fi
+  out="$(terraform -chdir="$WORK/tf" console < "$WORK/hl.in" 2> "$err")"; rc=$?
+  if [[ "$2" =~ ^[0-9]+$ && "$rc" -eq 0 && "$out" == "$2" ]] || [[ ! "$2" =~ ^[0-9]+$ && "$rc" -ne 0 && "$(cat "$err")" == *"$2"* ]]; then pass "holders lock: $1"
+  else fail "holders lock: $1 (want ${2}, rc=$rc)" "$out $(cat "$err")"; fi
 }
-# A PR that changes the holder count changes the lock's number, this 2 and the three fixtures' anchor together.
-holders_row "the real lock, comments included, reads 2" 2 "$HOLDERS_LOCK"
+holders_row "the real lock, comments included, reads its committed count" "$HOLDERS_N" "$HOLDERS_LOCK"
+hl_ctl="$(passes=0; fails=0; cases=0; holders_row x "pattern did not match" "$HOLDERS_LOCK" >/dev/null; holders_row x "$((HOLDERS_N + 1))" "$HOLDERS_LOCK" >/dev/null; echo "$passes $fails")"
+[[ "$hl_ctl" == "0 2" ]] || harness "holders_row accepted a wrong expectation on the real lock (passes/fails=$hl_ctl)"
 holders_mut() { # <label> <expected error> <the data line's replacement>
-  if ! mutate "$HOLDERS_LOCK" "$WORK/hl.lock" $'\ntunnel_connector_holders 2\n' "$3" > "$WORK/m.out" || cmp -s "$HOLDERS_LOCK" "$WORK/hl.lock"; then cases=$((cases + 1)); fail "holders lock: $1 (did not land)" "$(cat "$WORK/m.out")"; return; fi
+  if ! mutate "$HOLDERS_LOCK" "$WORK/hl.lock" $'\n'"tunnel_connector_holders $HOLDERS_N"$'\n' "$3" > "$WORK/m.out" || cmp -s "$HOLDERS_LOCK" "$WORK/hl.lock"; then cases=$((cases + 1)); fail "holders lock: $1 (did not land)" "$(cat "$WORK/m.out")"; return; fi
   holders_row "$1" "$2" "$WORK/hl.lock"
 }
-holders_mut "guard 4 mutant 1: the value 02 is an error" "pattern did not match" $'\ntunnel_connector_holders 02\n'
-holders_mut "guard 4 mutant 2: the data line duplicated is an error" "must be a list, set, or tuple" $'\ntunnel_connector_holders 2\ntunnel_connector_holders 2\n'
-holders_mut "guard 4 mutant 3: a junk line after the data line is an error" "must be a list, set, or tuple" $'\ntunnel_connector_holders 2\njunk\n'
+holders_mut "guard 4 mutant 1: the value 02 is an error" "pattern did not match" $'\n'"tunnel_connector_holders 0$HOLDERS_N"$'\n'
+holders_mut "guard 4 mutant 2: the data line duplicated is an error" "must be a list, set, or tuple" $'\n'"tunnel_connector_holders $HOLDERS_N"$'\n'"tunnel_connector_holders $HOLDERS_N"$'\n'
+holders_mut "guard 4 mutant 3: a junk line after the data line is an error" "must be a list, set, or tuple" $'\n'"tunnel_connector_holders $HOLDERS_N"$'\njunk\n'
 # 4: an expression that is not found exits 2, which is the harness error above, never a skip.
 cases=$((cases + 1))
 if mutate "$JUMP_TFTEST" "$WORK/hl.tftest.hcl" 'run "holders_count_equals_the_lock" {' 'run "holders_count_renamed" {' > "$WORK/m.out"; then
@@ -2913,11 +2958,11 @@ echo
 # prose-block mutants (P1-P4). +2 (#13782 D4): the connector-on webhook TLS trust-anchor row and its deferred mutant. +2 (#13782 review F5): the rehearsal render-key parity row and its mutant.
 # +7 (#12867 J-b2 R11/U7): live freeze check, bastion+drifted lock RED, co-updated lock+vars RED, mutated ci_ssh RED, non-bastion lock/ci_ssh inert PASS, unreadable holder RED.
 # +2 (#10582 G1b PR-C review): R11 ci_ssh_pubkey index-flip RED + /* ... */ comment-wrapped decoy RED.
-# +31 (#13918): 17 connector-unit sandboxing rows (12 per-directive mutants, the [Unit] move, three drop-in paths, one
-# must-PASS), 9 probe/lock parity rows and 5 holders-lock expression rows; measured, 508 assertions with NFT_RAN=1.
+# +38 (#13918): 24 connector-unit sandboxing rows (12 per-directive mutants, the [Unit] move, three drop-in paths, seven
+# that undo the four in place, one must-PASS), 9 probe/lock parity rows and 5 holders-lock expression rows.
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((505 + 3 * NFT_RAN))
+MIN_CASES=$((512 + 3 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

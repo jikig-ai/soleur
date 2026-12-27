@@ -232,10 +232,11 @@ row "probe: a baseline with no origin row is why=no_origins, never ok" eval '[[ 
 # installed answered this row. The copy's literal is an empty directory; only builtins run before `command -v`.
 mkdir -p "$WORK/emptybin"
 sed "s#PATH=/usr/sbin:/usr/bin:/sbin:/bin\$#PATH=$WORK/emptybin#" "$SUT" > "$WORK/nopath.sh"
+grep -qF "PATH=$WORK/emptybin" "$WORK/nopath.sh" || { echo "HARNESS: the PATH literal in $SUT is not the one the not_installed row edits" >&2; exit 2; }
 mv "$BIN/cloudflared" "$WORK/cloudflared.off"
 run "$WORK/nopath.sh" probe
 mv "$WORK/cloudflared.off" "$BIN/cloudflared"
-row "probe: no cloudflared binary is why=not_installed, no dial" eval '[[ $RC -eq 1 && "$OUT" == why=not_installed && ! -s "$FAKE_DIALS" ]] && ! cmp -s "$SUT" "$WORK/nopath.sh" && grep -qF "PATH=$WORK/emptybin" "$WORK/nopath.sh"'
+row "probe: no cloudflared binary is why=not_installed, no dial" eval '[[ $RC -eq 1 && "$OUT" == why=not_installed && ! -s "$FAKE_DIALS" ]]'
 
 echo "ID"
 DIAG_OK="{\"tunnelID\":\"11111111-2222-4333-8444-555555555555\",\"connectorID\":\"$UUID\",\"connections\":[]}"

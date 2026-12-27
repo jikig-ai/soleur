@@ -29,6 +29,11 @@
 - 8-retries: the reviewers asked to cut the 401 rows, which the ruling never required. Cut. They also found that removing the
   Sentry read's shape check is only visible on a `{"data":{}}` body. Added.
 
+- 8-retries, code review: a restart of the bastion's connector between the census and a retried Sentry read turned a refusal into a
+  PASS. The retries stay as ruled. The guard now reads the clock before the census and refuses an id sent at or after it.
+- 6-sandboxing, code review: a `+` prefix, a second `User=`, `ReadWritePaths=`, a line continuation or a boot command could undo the
+  four pinned directives. Rows added. They only assert on the current unit, so no directive is added to it.
+
 ## Follow-up suggested, not filed
 
 - `web-platform-release.yml` has no path exclusion for `apps/web-platform/infra/`, so test-only infrastructure changes redeploy the

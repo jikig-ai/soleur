@@ -12,7 +12,7 @@ Rows first, then code. Commit after each phase. No live-byte file changes.
 ## 2. Items 1, 2, 7 and 8b, the gate
 - [x] 2.1 F8-T1 timer row (exact `[Timer]` keys) and G1 mutants
 - [x] 2.2 F8-T2 sender/reader row through `cgread`, and G2 mutants 1, 4 and 5
-- [x] 2.3 F8-N1..N3 retry rows per read (red first; 503s carry the valid body), F8-R8 for `{"data":{}}`, then
+- [x] 2.3 F8-N1..N3 retry rows per read (red first; 503s carry the valid body), F8-R12 for `{"data":{}}`, then
       `--retry 2 --retry-max-time 60` on both reads, with the comment; the EXIT trap stops the server
 - [x] 2.4 three `cgread` control lines (URL, output, rc); fold F8-24 and `r_f824`; notes on F8-9 and F8-23
 - [x] 2.5 `MIN_CASES` from a measured run; two new affected-path entries
@@ -32,6 +32,7 @@ Rows first, then code. Commit after each phase. No live-byte file changes.
       per-directory `glob:` edges in `test-affected-paths.sh` (not `ALWAYS_ON_SUITES`)
 
 ## 6. Finish
+
 - [ ] 6.1 Run the suites named in the acceptance criteria
 - [ ] 6.2 PR body: Item Table, live-bytes statement, merge effects, `Ref #13918`
 - [ ] 6.3 Post the deferred comment on #13918 and link it from #12868
