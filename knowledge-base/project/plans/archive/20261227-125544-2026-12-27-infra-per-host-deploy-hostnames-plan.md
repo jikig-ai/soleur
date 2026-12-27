@@ -168,13 +168,14 @@ because a targeted apply skips an address it does not name. After a partial appl
 - [ ] `inngest-key-rotate.sh` and `inngest-link-flip.sh` keep calling `track.sh`; their roster checks read the lock file.
 - [ ] Convert `verify-peer-deploy` into the serial job for the other hosts, and drop its condition that skips it when web-1 was superseded: each host decides for itself. It holds no concurrency group, so web-2's wait cannot delay a web-1 hotfix (C4).
 - [ ] Failure rules. A host that accepts and then fails stops the rollout. An unreachable serving host stops it too. An unreachable drained host is recorded, the rollout continues, and the run ends red. After a 202, a timeout is a failure, never "unreachable" (C5).
-- [ ] A failure on a later host ends the run red, but `live-verify` still runs (C4). The email says production was updated, names the host that was not, and gives the `running_version` read back from it after the failure, or says it could not be confirmed when that is null: a failed swap can leave the host with no app running. It does not say that nothing is stuck. Relabel the `classify verify-peer-deploy` line to match. After a 202 timeout on any host, web-1 included, the email says the result could not be confirmed, because the host may still finish.
+- [ ] A failure on a later host ends the run red, but `live-verify` still runs (C4). The email says production was updated, names the host that was not, and gives the `running_version` read back from it after the failure, or says it could not be confirmed when that is null: a failed swap can leave the host with no app running. It does not say that nothing is stuck. Relabel the `classify verify-peer-deploy` line to match. After a 202 timeout on any host the email says the result could not be confirmed, because the host may still finish. A web-1 failure sends two emails, the outcome email and the `deploy` job's own "[DEPLOY FAILED]"; both follow these rules, and neither says production is still on the previous build unless web-1's version read back shows it.
 - [ ] Prove that rerunning only the failed job retries web-2 without swapping web-1 (C5).
 - [ ] `mode=serve` refuses, before its plan, unless web-1 and web-2 report the same non-null `running_version` (C6). It reads both versions again just before the apply. First confirm that its job can load the deploy credentials.
-- [ ] In `deploy`, cut the public health poll to 5 minutes and update the poll-window parity checks. Both release jobs stay at 90 minutes.
+- [ ] In `deploy`, cut the public health poll to a 5 minute wall-clock deadline, with `--max-time 10` on its curl, and update the poll-window parity checks. One of them runs only inside `web-platform-release.yml` ("Pre-rerun lock probe"), so CI on the pull request does not catch a miss. Both release jobs stay at 90 minutes.
 - [ ] `REDEPLOY_TIMEOUT_S` becomes `track.sh`'s one deadline for all hosts; the 4800 s callers and budgets stay. The vector restart gets `KK_SETTLE_S` + `KK_VECTOR_S` (690 s) for all hosts.
 - [ ] Before PR 3, read recent swap times: three swaps must fit the 900, 1200 and 2400 s callers, or raise the value within its job limit.
-- [ ] Delete `FLIP_LEASE_MARGIN_S` and its tests (A63, B10b, C10): `track.sh` now returns after the last host, so `flip_verify` refuses only a finish later than `FLIP_LEASE_S`. A revert first waits for any deploy the flip left running.
+- [ ] Delete `FLIP_LEASE_MARGIN_S`: `track.sh` now returns after the last host, so `flip_verify` refuses only a finish later than `FLIP_LEASE_S`. Delete tests A63, B10b and C10, move B10d and B10e to 1800 and 1801 s, re-point C1's mutation (it proves the lease check that stays), and drop the margin from the suite's `BUD` line.
+- [ ] A revert still writes `off` first. Its `track.sh` call then waits for any deploy the flip left running, inside the same 4800 s deadline. If that runs out, the verdict stays `revert_incomplete`.
 - [ ] Empty `access_birth_addrs`, once PR 2's apply is green and all four addresses read back.
 - [ ] Close #14362, #14363 and #14364 with this change.
 - [ ] Leave `fan_out_to_peers`, `/hooks/deploy-peer` and `.peers` in place as the way back.
@@ -467,7 +468,7 @@ Single addresses and multi-line lists are out of scope. Suite: `web-hosts-fanout
 ## Open Code-Review Overlap
 
 - #14362, #14363 and #14364: fold into PR 3. All three are false-green reads of peer status, which per-host reads replace.
-- #14386 (release health poll counts attempts): acknowledged. Same workflow, separate fault; it stays open.
+- #14386 (release health poll counts attempts): fold into PR 3, which gives that poll a wall-clock deadline. Close it only if that covers the whole issue.
 - #14367 (empty `--capath` on pinned-CA calls): acknowledged. PR 3 does not touch the fan-out calls it names.
 
 ## Scope Check
@@ -514,7 +515,7 @@ Single addresses and multi-line lists are out of scope. Suite: `web-hosts-fanout
 - [ ] PR 1: a test shows the connector stays off when web-1 is unreachable, and starts with an alert when only web-2 is.
 - [ ] PR 2: `deploy.` is unchanged in the plan, and signed `deploy.` status reads succeed through both connectors after the apply.
 - [ ] PR 3: a test proves one deploy per host per release, and that one host can be retried alone.
-- [ ] PR 3: when only web-2 fails, `live-verify` runs, and the email says production was updated, names the host that was not with the version read back from it, and does not say that nothing is stuck. After a 202 timeout on web-1 it says the result could not be confirmed.
+- [ ] PR 3: when only web-2 fails, `live-verify` runs, and the email says production was updated, names the host that was not with the version read back from it, and does not say that nothing is stuck. When web-1 fails, both emails give its version read back, or say that it could not be confirmed.
 - [ ] PR 3: tests show `mode=serve` refused on a different or unreadable version (C6).
 - [ ] PR 3: one release shows the new version on web-1 and web-2, each read through its own hostname.
 - [ ] PR 3: tests show a red run for a host that fails, a host that is unreachable and a host that reports an old success.

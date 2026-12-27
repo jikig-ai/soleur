@@ -51,9 +51,9 @@ recreate.
   route bounds that risk.
 - Until PR 7, web-1 literals remain. `web-hosts-generic.test.sh` ratchets their count down from the
   2026-11-10 measurement to zero.
-- The bastion (about €4–5 per month) and the private load balancer (about €5–6 per month) are new
-  recurring costs. The owner approved both on 2026-11-10. They are recorded in the ledger in the PRs
-  that create them.
+- As decided on 2026-11-10, the bastion (about €4–5 per month) and the private load balancer (about €5–6
+  per month) were to be new recurring costs. The owner approved both that day. Each is recorded in the
+  ledger in the PR that creates it.
   > **Amended 2026-12-27 (#12868):** only the bastion is a recurring cost. The load balancer is not built, so it has no ledger row.
 
 ## Addendum — 2026-11-18 (#12866, step 2a)
