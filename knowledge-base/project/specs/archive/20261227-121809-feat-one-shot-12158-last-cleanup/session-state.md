@@ -9,7 +9,7 @@ cto_spawns=2
 - Owed after merge: note on #12158 that the "arm-token probe" remark in inngest-arm-write-token.tf is stale.
 
 ## Plan Phase
-- Plan file: knowledge-base/project/plans/2026-12-27-chore-inngest-arm-token-last-cleanup-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261227-121809-2026-12-27-chore-inngest-arm-token-last-cleanup-plan.md
 - Status: complete
 
 ### Errors

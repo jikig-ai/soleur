@@ -1,6 +1,9 @@
 # Tasks: remove the leftovers of the destroyed Inngest arm token (#12158, PR #14793)
 
-Plan: `knowledge-base/project/plans/2026-12-27-chore-inngest-arm-token-last-cleanup-plan.md`. File numbers are the plan's. Export `PU_TIERB=0` for every local suite.
+Plan: `knowledge-base/project/plans/archive/20261227-121809-2026-12-27-chore-inngest-arm-token-last-cleanup-plan.md`. File numbers are the plan's. Export `PU_TIERB=0` for every local suite.
+
+This file is archived before CI's full run and the merge. The boxes still open are confirmed on PR #14793 (CI, the local infra shard, the mint dry-run) and
+on #12158 (after the merge).
 
 ## 1. Red first
 - [x] 1.1 File 3: drop `ARM_TARGET`, add the new row, correct the header and the OK message. Suite red, naming `apply-web-platform-infra.yml`.
