@@ -225,6 +225,7 @@ describe("Guard 3 — install-vibe-adapter containment, safety & freshness", () 
         readFileSync(join(target, "ai.mistral.vibe", "agents", "engineering-cto.toml"), "utf-8"),
       ) as Record<string, unknown>;
       expect(String(installedCto.instructions)).toContain("Act as CTO.");
+      expect(String(installedCto.instructions)).not.toContain("canonical definition:");
 
       // Stripping +x on an executable file is detected as STALE
       chmodSync(join(target, "vibe-hook-bridge.sh"), 0o644);

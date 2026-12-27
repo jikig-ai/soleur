@@ -240,7 +240,8 @@ describe("Mistral Vibe shell integrations", () => {
     const initTrunc = spawnSync("bash", truncArgs, { encoding: "utf-8", env: vibeEnv });
     expect(initTrunc.status).toBe(0);
     const sweepArgs = [seatCli, "sweep", "--run-dir", runDir, "--seat", "seat-vibe-trunc", "--now-ms", "1040000", "--exited", "true", "--exit-code", "0"];
-    spawnSync("bash", sweepArgs, { encoding: "utf-8", env: vibeEnv });
+    const sweep = spawnSync("bash", sweepArgs, { encoding: "utf-8", env: vibeEnv });
+    expect(sweep.status).toBe(0);
     const dec = spawnSync("bash", [seatCli, "decide", "--run-dir", runDir, "--seat", "seat-vibe-trunc"], {
       encoding: "utf-8",
       env: vibeEnv,
