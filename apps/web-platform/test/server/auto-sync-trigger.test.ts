@@ -406,7 +406,7 @@ describe("triggerHeadlessSync — quiet-window kill-switch (#8211, Vehicle #3 Re
     }
   });
 
-  test("shim not enforced: refused in production without the settings file, with no key read, no INSERT and no session", async () => {
+  test("shim not enforced: refused in production without the image's settings file, with no key read, no INSERT and no session", async () => {
     const start = vi.fn().mockResolvedValue(undefined);
     const outside = baseSeams(start);
     expect(await triggerHeadlessSync(USER_ID, REPO_URL, outside.seams)).toBe("started");
@@ -420,7 +420,9 @@ describe("triggerHeadlessSync — quiet-window kill-switch (#8211, Vehicle #3 Re
       // The only per-user trace of a skipped sync (the setup route ignores the outcome); no raw user id in it.
       const rows = mockLogWarn.mock.calls.filter(([o]) => (o as { op?: string })?.op === "agent-sessions-paused-gate");
       expect(rows).toHaveLength(1);
-      expect(rows[0][0]).toMatchObject({ feature: "repo-setup", check: "unreadable", userIdHash: hashUserIdValue(USER_ID) });
+      expect(rows[0][0]).toMatchObject({ feature: "repo-setup", userIdHash: hashUserIdValue(USER_ID) });
+      // "unreadable" where no such file exists; another fault on a machine that has the real-SDK suites' own file (CI).
+      expect(["unreadable", "content", "owner", "mode"]).toContain((rows[0][0] as { check?: string }).check);
       expect(mockReportSilentFallback.mock.calls.filter(([, o]) => o.feature === "repo-setup")).toEqual([]); // the gate already alerts
       expect(JSON.stringify(rows[0])).not.toContain(USER_ID);
     } finally {
