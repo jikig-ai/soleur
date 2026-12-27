@@ -29,6 +29,21 @@ The PR body says `Ref #14460` and never closes it. PR: #14783.
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-27, sized to a six-line text change.
+
+- Every deepen-plan gate was checked. The user-impact and scope sections pass; the observability, encryption, wireframe,
+  guard-contract, downtime and task-design gates do not apply to a documentation-only diff.
+- `origin/main` moved to `d6436717f4` during planning (#14745 merged and edits the register). All ten lines this plan
+  relies on are byte-identical there and at the same line numbers, and the counts of the old name are unchanged.
+- The bracket claims were read back against the mapping row and each cell. The four quoted statements in B1 each occur
+  once in PA-8 (c), in the blocks the bracket names.
+- The text check was run on the scratch copy: it passes the ruled edit, and it fails when one original word is removed
+  and when one bracket word is changed.
+- Not run: the plan-review panel, the per-section research agents and the full review-agent fan-out. One legal owner
+  ruled on the exact text, and there is no code to review.
+
 ## User-Brand Impact
 
 - **If this lands broken, the user experiences:** nothing in the product. A reader of the register (CNIL, counsel) would
@@ -49,8 +64,8 @@ None beyond the pipeline's own plan and spec artifacts.
 
 ## Exact text (ruled by the CLO agent, 2026-12-27)
 
-Paste verbatim. Pick each line by its Processing Activity heading and row label, not by line number: PRs #14745, #14725
-and #8626 also edit this file and can shift it. Do not use a global string replace: the PA-31 and PA-39 endings also
+Paste verbatim. Pick each line by its Processing Activity heading and row label, not by line number: #14745 has just
+merged an edit to this file, and #14725 and #8626 are open with more. Do not use a global string replace: the PA-31 and PA-39 endings also
 occur in PA-42, and the PA-8 amendment ending occurs twice.
 
 ### B1. PA-8 (c) Categories of personal data (line 203 at `f2e63bbe6a`)
