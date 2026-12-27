@@ -578,8 +578,8 @@ failure_modes:
     detection: "in-surface, to the agent only: the script's own message. A hook refusal and a 401 on the batch have their usual lines"
     alert_route: "none, stated on purpose (CTO, 2026-12-26); a blocking item on #13946 before any flag-on, because a marker needs a PostToolUseFailure hook and a CLO record"
   - mode: "one client repeats a refused request without end"
-    detection: "in-surface: each refusal writes one credential-vend warn line, and one child line if the injector logs it at warn, with no limit on their number. Sentry is limited to one event per reason and subreason in 10 minutes"
-    alert_route: "none, stated on purpose; older than this PR and recorded on #13946 with N10. A limit on the audit line needs a CLO ruling"
+    detection: "in-surface: each refusal writes one credential-vend warn line, and one child line if the injector logs it at warn, with no limit on their number, kept 90 days in Better Stack. Only the Sentry warning is limited: one event per reason and subreason in 10 minutes (VEND_REFUSAL_REPORT_TTL_MS)"
+    alert_route: "none, stated on purpose; older than this PR and recorded on #13946 for a decision before the first flag-on. A limit that drops, merges or samples the line goes to the CLO first (CLO, 2026-12-27)"
 logs:
   where: "container stdout to Better Stack through the existing log shipper; no new field (DPIA trigger r3; K8)"
   retention: "90 days"
