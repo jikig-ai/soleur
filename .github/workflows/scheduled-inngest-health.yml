@@ -2113,6 +2113,8 @@ jobs:
         # #6374 relocated-false-positive class). It surfaces in the run log breadcrumb instead.
         # under_expected (#12867 C-a, F7): a committed holder's connector is not live. Between the merge that adds a
         # holder and that holder's activation replace it opens ONE deduplicated issue, closed by the first ok census.
+        # While the verdict holds, every later run (each 15 minutes) adds a "Still" comment to that issue; nothing
+        # throttles those comments.
         if: always() && (steps.census.outputs.verdict == 'multi_connector' || steps.census.outputs.verdict == 'zero_connectors' || steps.census.outputs.verdict == 'under_expected' || steps.census.outputs.verdict == 'expected_invalid')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -54,7 +54,7 @@ PASS=$_st_p; FAIL=$_st_f
 # The floor's bindings sit directly above its `if`, and the exit status is a global, so
 # guard-vacuity-floor.test.sh can cut the block out and build its neutered-counter mutant.
 _census_floor() {
-  MIN_CASES=140  # measured 2026-12-23: 110 + 30 strict fail-closed management-failover assertions (Ref #14081)
+  MIN_CASES=149  # measured 2026-12-27: 110 + 30 strict management-failover (Ref #14081) + 9: one lock row, 8 caller rows (Ref #13918)
   if [[ "${_census_rc:-0}" -eq 0 && $((PASS + FAIL)) -lt "$MIN_CASES" ]]; then
     printf 'tunnel-connector-census.test: FAIL (only %d assertions ran; floor %d)\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
     exit 1
@@ -309,6 +309,7 @@ lockcase "n=0" 'tunnel_connector_holders 0\n' "refused"
 lockcase "a non-numeric n" 'tunnel_connector_holders two\n' "refused"
 lockcase "two data lines" 'tunnel_connector_holders 1\ntunnel_connector_holders 2\n' "refused"
 lockcase "a stray data line" 'tunnel_connector_holders 1\nweb-2\n' "refused"
+lockcase "a leading zero (#13918: the tftest reads the same grammar)" 'tunnel_connector_holders 02\n' "refused"
 lockcase "trailing text on the data line" 'tunnel_connector_holders 1 # web-2\n' "refused"
 assert_eq "lock reader: an absent file is refused" "refused" \
   "$(o=$(connector_holders_expected "$LOCK_DIR/absent" 2>/dev/null) && echo "ok:$o" || echo "refused")"
@@ -794,6 +795,56 @@ fi
 # Backward-compatibility pin: existing classify_connector_census & classify_conn_versions remain rc 0 on soft unreadable inputs
 assert_eq "STRICT-4a: legacy classify_connector_census 500 still returns census_unavailable -1 (rc 0)" "census_unavailable -1" "$(classify_connector_census 500 "$STRICT_TWO_OK" 2)"
 assert_eq "STRICT-4b: legacy classify_conn_versions unreadable still returns version_unreadable 0 1 (rc 0)" "version_unreadable 0 1" "$(classify_conn_versions "$STRICT_VER_UNREAD")"
+
+echo ""
+echo "=== The census callers are the reviewed set (#13918) ==="
+# Each caller decides how many holders it expects (1 by default, or the lock's count). A new caller that forgets reads the
+# two-connector tunnel as a fault, so the set of files that call an entry point is pinned here.
+CENSUS_CALLERS=".github/workflows/scheduled-inngest-health.yml apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh tests/scripts/lib/bastion-host-replace-gate.sh tests/scripts/lib/web1-mgmt-failover-gate.sh"
+# census_callers <repo>: the tracked *.sh, *.yml and *.yaml files with a use of an entry point, sorted, on one line. Not a
+# use: a whole-line comment, a `declare -F <name>` probe, a test, the defining file. classify_connector_census also matches
+# its _strict form. A git error is a word, never an empty list.
+census_callers() {
+  local out rc=0
+  out="$(unset "${!GIT_@}"; git -C "$1" grep -nE 'classify_connector_census|connector_census_strict_from_lock' -- '*.sh' '*.yml' '*.yaml' \
+    ':(exclude)*.test.sh' ':(exclude,glob)tests/**/test-*.sh' ':(exclude)scripts/tunnel-connector-census.sh' 2>/dev/null)" || rc=$?
+  if [[ "$rc" -gt 1 ]]; then echo "UNREADABLE"; return 0; fi
+  awk '{ i = match($0, /:[0-9]+:/); if (!i) next; f = substr($0, 1, i - 1); t = substr($0, i + RLENGTH)
+         if (t ~ /^[ \t]*#/) next
+         gsub(/declare -F [a-z_]+/, "", t)
+         if (t ~ /classify_connector_census|connector_census_strict_from_lock/) print f }' <<<"$out" | LC_ALL=C sort -u | paste -sd' ' -
+}
+assert_eq "census callers: a new or lost caller. Decide its expected holder count (the lock's, or 1), then edit CENSUS_CALLERS" \
+  "$CENSUS_CALLERS" "$(census_callers "$SCRIPT_DIR/..")"
+# The mutants run the same function in a scratch repository holding the four real callers and the defining file.
+CALLERS_D="$LOCK_DIR/callers"
+callers_repo() { # a fresh scratch repository; git grep reads tracked files, so callers_now re-adds before each read
+  rm -rf "${CALLERS_D:?}"; mkdir -p "$CALLERS_D"
+  local f
+  for f in $CENSUS_CALLERS scripts/tunnel-connector-census.sh; do
+    mkdir -p "$CALLERS_D/$(dirname "$f")"; cp "$SCRIPT_DIR/../$f" "$CALLERS_D/$f"
+  done
+  (unset "${!GIT_@}"; git init -q "$CALLERS_D")
+}
+callers_now() { (unset "${!GIT_@}"; git -C "$CALLERS_D" add -A) || { echo "ADD FAILED"; return 0; }; census_callers "$CALLERS_D"; }
+callers_repo
+assert_eq "census callers control: the scratch repository lists the same four" "$CENSUS_CALLERS" "$(callers_now)"
+printf 'read -r v n <<<"$(classify_connector_census "$code" "$body")"\n' > "$CALLERS_D/scripts/zz-new.sh"
+assert_eq "census callers mutant: a fifth file calling classify_connector_census is named" \
+  ".github/workflows/scheduled-inngest-health.yml apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh scripts/zz-new.sh tests/scripts/lib/bastion-host-replace-gate.sh tests/scripts/lib/web1-mgmt-failover-gate.sh" "$(callers_now)"
+callers_repo
+printf 'run: connector_census_strict_from_lock "$code" "$body" "$lock"\n' > "$CALLERS_D/zz-new.yaml"
+assert_eq "census callers mutant: a fifth file calling only the strict wrapper is named" "$CENSUS_CALLERS zz-new.yaml" "$(callers_now)"
+callers_repo
+sed 's/^\([[:space:]]*\)\(connector_census_strict_from_lock "\)/\1# \2/' "$SCRIPT_DIR/../tests/scripts/lib/web1-mgmt-failover-gate.sh" > "$CALLERS_D/tests/scripts/lib/web1-mgmt-failover-gate.sh"
+assert_eq "census callers mutant: a caller left with only its declare -F probe and a commented call is dropped" \
+  "${CENSUS_CALLERS% *}" "$(callers_now)"
+assert_eq "census callers mutant: ... and its declare -F probe is still in the file" "1" \
+  "$(grep -c 'declare -F connector_census_strict_from_lock' "$CALLERS_D/tests/scripts/lib/web1-mgmt-failover-gate.sh")"
+callers_repo
+printf '  # classify_connector_census reads the count\ntrue\n' > "$CALLERS_D/scripts/zz-new.sh"
+assert_eq "census callers must-PASS: a file that names the function only in a comment is not a caller" "$CENSUS_CALLERS" "$(callers_now)"
+assert_eq "census callers: a directory git cannot read is UNREADABLE, never an empty list" "UNREADABLE" "$(census_callers "$LOCK_DIR/absent")"
 
 echo ""
 echo "=== Results: PASS=$PASS FAIL=$FAIL CASES=$CASES ==="

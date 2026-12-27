@@ -1392,6 +1392,25 @@ AFFECTED_SCRIPTS_TUNNEL_CONNECTOR_CENSUS_PATHS=(
   "apps/web-platform/infra/tunnel-connector-holders.lock"
   "apps/web-platform/infra/variables.tf"
   ".github/workflows/scheduled-inngest-health.yml"
+  # (#13918) the caller row greps every tracked *.sh, *.yml and *.yaml for a new caller of the census.
+  "glob:.claude/**.sh"
+  "glob:.github/**.sh"
+  "glob:apps/**.sh"
+  "glob:bin/**.sh"
+  "glob:infra/**.sh"
+  "glob:knowledge-base/**.sh"
+  "glob:plugins/**.sh"
+  "glob:scripts/**.sh"
+  "glob:test/**.sh"
+  "glob:tests/**.sh"
+  "glob:.github/**.yml"
+  "glob:apps/**.yml"
+  "glob:knowledge-base/**.yml"
+  "glob:plugins/**.yml"
+  "glob:scripts/**.yml"
+  "glob:plugins/**.yaml"
+  "glob:*.yml"
+  "glob:*.yaml"
 )
 # apps/web-platform/scripts/home-census-trigger.test.sh — the SUT names the committed
 # CLO record (home-census-trigger.sh:55) and opens it via `git show` at :246; the test's
