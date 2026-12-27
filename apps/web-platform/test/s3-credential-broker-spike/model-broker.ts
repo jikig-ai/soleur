@@ -6,11 +6,12 @@
  * Strictly quarantined under `apps/web-platform/test/s3-credential-broker-spike/`.
  * Zero production imports, zero cross-spike imports, zero real credentials.
  */
-import { createHash, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import http, {
   type IncomingHttpHeaders,
   type IncomingMessage,
+  type OutgoingHttpHeaders,
   type Server,
   type ServerResponse,
 } from "node:http";
@@ -44,18 +45,59 @@ const HOP_BY_HOP: ReadonlySet<string> = new Set([
   "upgrade",
 ]);
 
-/** Headers stripped unconditionally from sandbox requests and upstream responses. */
-const STRIPPED_AUTH_HEADERS: ReadonlySet<string> = new Set([
-  "x-api-key",
-  "authorization",
-]);
+/**
+ * Explicit allowlist of forwardable request headers (`model-broker` -> upstream).
+ * Using a static allowlist guarantees `x-api-key`, `authorization`, hop-by-hop headers,
+ * and untrusted/prototype-polluting header names never cross the boundary.
+ */
+const ALLOWED_REQUEST_HEADER_NAMES: readonly string[] = [
+  "accept",
+  "accept-encoding",
+  "anthropic-beta",
+  "anthropic-dangerous-direct-browser-access",
+  "anthropic-version",
+  "content-length",
+  "content-type",
+  "user-agent",
+  "x-app",
+  "x-stainless-arch",
+  "x-stainless-helper-method",
+  "x-stainless-lang",
+  "x-stainless-os",
+  "x-stainless-package-version",
+  "x-stainless-raw-response",
+  "x-stainless-read-timeout",
+  "x-stainless-retry-count",
+  "x-stainless-runtime",
+  "x-stainless-runtime-version",
+  "x-stainless-timeout",
+];
 
-const STRIPPED_RESPONSE_HEADERS: ReadonlySet<string> = new Set([
-  "x-api-key",
-  "authorization",
-  "set-cookie",
-  "location",
-]);
+/**
+ * Explicit allowlist of forwardable upstream response headers (upstream -> sandbox).
+ * Strips `x-api-key`, `authorization`, `set-cookie`, `location`, hop-by-hop headers,
+ * and any untrusted header names by construction.
+ */
+const ALLOWED_RESPONSE_HEADER_NAMES: readonly string[] = [
+  "content-encoding",
+  "content-type",
+  "content-length",
+  "cache-control",
+  "date",
+  "etag",
+  "request-id",
+  "retry-after",
+  "vary",
+  "x-request-id",
+  "x-should-retry",
+  "anthropic-organization-id",
+  "anthropic-ratelimit-requests-limit",
+  "anthropic-ratelimit-requests-remaining",
+  "anthropic-ratelimit-requests-reset",
+  "anthropic-ratelimit-tokens-limit",
+  "anthropic-ratelimit-tokens-remaining",
+  "anthropic-ratelimit-tokens-reset",
+];
 
 export interface S3BrokerLogEntry {
   readonly event: string;
@@ -96,12 +138,16 @@ export interface ModelBrokerHandle {
   readonly close: () => Promise<void>;
 }
 
-function sha256Buf(value: string): Buffer {
-  return createHash("sha256").update(value, "utf8").digest();
-}
-
 export function constantTimeEquals(a: string, b: string): boolean {
-  return timingSafeEqual(sha256Buf(a), sha256Buf(b));
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  const maxLen = Math.max(bufA.length, bufB.length, 1);
+  const padA = Buffer.alloc(maxLen);
+  const padB = Buffer.alloc(maxLen);
+  bufA.copy(padA);
+  bufB.copy(padB);
+  const bytesEqual = timingSafeEqual(padA, padB);
+  return bytesEqual && bufA.length === bufB.length;
 }
 
 function countRawHeader(rawHeaders: readonly string[], targetLower: string): number {
@@ -115,22 +161,25 @@ function countRawHeader(rawHeaders: readonly string[], targetLower: string): num
 function filterForwardableHeaders(
   headers: IncomingHttpHeaders,
   mode: "request" | "response",
-): IncomingHttpHeaders {
+): OutgoingHttpHeaders {
   const connTokens = new Set(
     String(headers.connection ?? "")
       .split(",")
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean),
   );
-  const out: IncomingHttpHeaders = {};
-  for (const [k, v] of Object.entries(headers)) {
-    const lower = k.toLowerCase();
-    if (HOP_BY_HOP.has(lower) || connTokens.has(lower)) continue;
-    if (mode === "request" && STRIPPED_AUTH_HEADERS.has(lower)) continue;
-    if (mode === "response" && STRIPPED_RESPONSE_HEADERS.has(lower)) continue;
-    out[lower] = v;
+  const allowlist =
+    mode === "request" ? ALLOWED_REQUEST_HEADER_NAMES : ALLOWED_RESPONSE_HEADER_NAMES;
+  const entries: Array<[string, string | string[]]> = [];
+  for (const canonicalName of allowlist) {
+    if (HOP_BY_HOP.has(canonicalName) || connTokens.has(canonicalName)) continue;
+    if (!Object.prototype.hasOwnProperty.call(headers, canonicalName)) continue;
+    const v = headers[canonicalName];
+    if (v !== undefined) {
+      entries.push([canonicalName, v]);
+    }
   }
-  return out;
+  return Object.fromEntries(entries);
 }
 
 function sendJsonError(res: ServerResponse, status: number, type: string, message: string): void {
@@ -178,7 +227,7 @@ export function buildS3SandboxModelEnv(opts: {
 
 /**
  * Starts the host-side Anthropic credential-swapping broker for a single session.
- * - Authenticates the sandbox by per-session socket identity PLUS constant-time SHA-256
+ * - Authenticates the sandbox by per-session socket identity PLUS constant-time
  *   verification of the scheme-appropriate placeholder header (`x-api-key` or `Authorization: Bearer`).
  * - Strips BOTH inbound auth headers before injecting ONLY the session's real decoy header.
  * - Enforces `S3_MODEL_RELAY_PATHS` (`404`), `101` upgrade refusal (`502`), and `CUT_SHORT`
@@ -266,8 +315,8 @@ export async function startAnthropicModelBroker(
       return;
     }
 
-    // Build upstream headers: strip BOTH x-api-key and authorization, then inject ONLY session decoy.
-    const upstreamHeaders: IncomingHttpHeaders = {
+    // Build upstream headers: strict allowlist strips x-api-key and authorization, then inject ONLY session decoy.
+    const upstreamHeaders: OutgoingHttpHeaders = {
       ...filterForwardableHeaders(req.headers, "request"),
       host: upstream.host,
     };

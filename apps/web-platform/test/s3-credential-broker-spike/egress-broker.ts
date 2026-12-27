@@ -748,7 +748,7 @@ export async function startEgressCredentialBroker(
             }
             const method = reqLine[1];
             const reqPath = reqLine[2];
-            const headers: Record<string, string> = {};
+            const headers = new Map<string, string>();
             let contentLengthCount = 0;
             let invalidHeader = false;
             for (const line of lines.slice(1)) {
@@ -770,9 +770,10 @@ export async function startEgressCredentialBroker(
                 break;
               }
               if (name === "connection") {
-                headers.connection = headers.connection ? `${headers.connection}, ${val}` : val;
+                const prev = headers.get("connection");
+                headers.set("connection", prev ? `${prev}, ${val}` : val);
               } else {
-                headers[name] = val;
+                headers.set(name, val);
               }
             }
             if (invalidHeader || contentLengthCount > 1) {
@@ -780,12 +781,13 @@ export async function startEgressCredentialBroker(
               break;
             }
             let contentLen = 0;
-            if (headers["content-length"] !== undefined) {
-              if (!/^\d+$/.test(headers["content-length"])) {
+            const rawContentLen = headers.get("content-length");
+            if (rawContentLen !== undefined) {
+              if (!/^\d+$/.test(rawContentLen)) {
                 tlsSocket.destroy();
                 break;
               }
-              contentLen = Number(headers["content-length"]);
+              contentLen = Number(rawContentLen);
               if (!Number.isSafeInteger(contentLen) || contentLen < 0 || contentLen > MAX_INJECT_BODY_BYTES) {
                 tlsSocket.destroy();
                 break;
@@ -796,18 +798,23 @@ export async function startEgressCredentialBroker(
             const reqBody = reqBuf.subarray(bodyStart, bodyStart + contentLen);
             reqBuf = reqBuf.subarray(bodyStart + contentLen);
 
-            // Strip client authorization and all hop-by-hop / Connection-nominated headers.
+            // Strip client authorization and all hop-by-hop / Connection-nominated / prototype keys.
             const connNominated = new Set(
-              (headers.connection ?? "")
+              (headers.get("connection") ?? "")
                 .split(",")
                 .map((s) => s.trim().toLowerCase())
                 .filter(Boolean),
             );
-            const fwdHeaders: Record<string, string> = {};
-            for (const [k, v] of Object.entries(headers)) {
-              if (INJECT_HOP_BY_HOP.has(k) || connNominated.has(k)) continue;
-              fwdHeaders[k] = v;
-            }
+            const fwdHeaders: Record<string, string> = Object.fromEntries(
+              [...headers.entries()].filter(
+                ([k]) =>
+                  k !== "__proto__" &&
+                  k !== "constructor" &&
+                  k !== "prototype" &&
+                  !INJECT_HOP_BY_HOP.has(k) &&
+                  !connNominated.has(k),
+              ),
+            );
             fwdHeaders.host = host;
             fwdHeaders.authorization =
               host === "github.com"
