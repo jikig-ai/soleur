@@ -695,10 +695,15 @@ read -r _disk_pct _inode_pct < <(df --output=pcent,ipcent "$GIT_DATA_ROOT" 2>/de
 # control's only signal is the ABSENCE of a warning, which notifies nobody.
 # Anchored on the daddr, not the table name: a table that exists with its rule flushed is
 # exactly the state being tested for, and a name-only grep would report it healthy.
+# Capture-then-match, not `nft list | grep -q` under pipefail (#9392, #14762): an early grep -q
+# exit can SIGPIPE nft (rc 141) on Ubuntu 26.04 and misreport nft_metadata_drop=no.
 _nft_drop=no
-if command -v nft >/dev/null 2>&1 &&
-   nft list chain inet soleur_git_data output 2>/dev/null | grep -q '169\.254\.169\.254'; then
-  _nft_drop=yes
+if command -v nft >/dev/null 2>&1; then
+  _nft_out=""
+  if _nft_out="$(nft list chain inet soleur_git_data output 2>/dev/null)" \
+     && [[ "$_nft_out" == *169.254.169.254* ]]; then
+    _nft_drop=yes
+  fi
 fi
 # (#8210) The sixth boolean (the fifth TERMINAL one), MEASURED like nft_metadata_drop and — unlike it — TERMINAL for
 # the rung-2 capture and the boot-signal poll: the runcmd arm item ran `enable --now --no-block`

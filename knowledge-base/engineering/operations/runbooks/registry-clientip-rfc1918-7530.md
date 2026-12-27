@@ -51,8 +51,10 @@ What the alert is not:
   (`SOLEUR_ZOT_LOG_DROPPED`, `SOLEUR_ZOT_LOG_BOOT`, `SOLEUR_PRIVATE_NIC`) match neither anchor, and a host
   renamed in Terraform without the anchor literal moving reads as healthy. The alert suite pins the anchor
   literals to the template and to the server name; it does not enumerate every emitter.
-- The vendor processing the rows is Better Stack s.r.o., whose Data Processing Agreement is
-  **PENDING** (not executed). Quote that status in any legal record.
+- The vendor processing the rows is the Better Stack entity named in the Vendor / Sub-Processor Mapping
+  table of `knowledge-base/legal/article-30-register.md`. Read its Data Processing Agreement status there
+  when you write the record (the latest dated note on the DPA in that row governs, because older notes are
+  kept as history), and quote it with its verification date. Do not copy a name or status from this runbook.
 
 ## Triage, in this order
 

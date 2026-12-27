@@ -599,7 +599,11 @@ wa_main() {
       sleep 1
     done
     # An uncached read through the mapper (the page cache cannot answer for the device) and a root listing.
-    timeout 30 dd if="$MAPPER" of=/dev/null bs=4096 count=1 iflag=direct || die 41 mapper_read_failed
+    # Ubuntu 26.04's uutils dd 0.10.0 fails O_DIRECT on dm-crypt with EINVAL (unaligned buffer, #14762);
+    # prefer gnudd (gnu-coreutils 9.7, page-aligned) when present, else dd (GNU on Ubuntu 24.04).
+    local dd_bin="dd"
+    if command -v gnudd; then dd_bin="gnudd"; fi
+    timeout 30 "$dd_bin" if="$MAPPER" of=/dev/null bs=4096 count=1 iflag=direct || die 41 mapper_read_failed
     ls -A -- "$OLD_ROOT" || die 42 store_root_unreadable
     store_facts
     printf 'wipe_assert %s ok byid=gone mapper_read=ok store_root=ok\n' "$PHASE" >&4
