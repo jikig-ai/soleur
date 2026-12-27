@@ -33,11 +33,12 @@ never listed. It told the reader to write the old name and a pending DPA status 
 would have undone the fix.
 
 - **Search the whole repository first, and state the scope you searched.** Step 3 of the Solution names only legal paths,
-  which is too narrow. Search for the old name, then for every other fact that changed with it (status, location,
-  transfer basis) near the vendor's name: a status word alone matches thousands of lines. Also search one distinctive
-  word of the name, because a name that wraps over two lines escapes a phrase search. Give each hit that still states
-  an old value a verdict, and say which kinds of hit you left out. Searching for the old location later found a counsel
-  pack, marked ready to send, that a search for the name alone could not find.
+  which is too narrow. Search for the old name, one distinctive word of it (a name that wraps over two lines escapes
+  a phrase search) and the tracking issue number. Then search for the topic of every other fact that changed (status,
+  location, transfer basis: "DPA", "Chapter V") within a few lines of the vendor's name: a status word alone matches
+  thousands of lines, and the exact old wording misses paraphrases. Give each hit that still states an old value a
+  verdict, and say which kinds of hit you left out. Searching for the old location later found a counsel pack, marked
+  ready to send, that a search for the name alone could not find; searching for the topic words found several more.
 - **Then sort each hit by what it does, not by its folder or filename.** A record says what was true on a date: leave it,
   or add a dated bracket. An instruction tells someone what to write next: correct it now, and point it at the source row
   instead of quoting the value, so it cannot go stale again. A document that people still rely on and that states the old

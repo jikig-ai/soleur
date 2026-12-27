@@ -249,13 +249,15 @@ This planning phase writes nothing to GitHub, so the parent session files them.
      `knowledge-base/legal/compliance-posture.md` line 212 says the same and needs the same marker.
    - `knowledge-base/legal/audits/2026-08-counsel-review-7440.md` line 21: a re-evaluation trigger still waits for
      "Execution of the Better Stack s.r.o. Vendor DPA (currently PENDING)", which row 479 records as done.
-   - `knowledge-base/legal/audits/2026-09-04-betterstack-source-split-7772.md` line 62: the transfer reasoning rests on
-     "Better Stack s.r.o. is established in the Czech Republic (EEA)". It needs a forward marker.
+   - `knowledge-base/legal/audits/2026-09-04-betterstack-source-split-7772.md` lines 61-62 and 181-192: the transfer
+     reasoning rests on "Better Stack s.r.o. is established in the Czech Republic (EEA)", and the open items still ask for
+     the DPA and put the Chapter V question to counsel. Both were settled on 2026-12-16. It needs a forward marker.
    - `knowledge-base/legal/audits/2026-10-15-dpia-screening-addendum-egress-audit-rollup.md` line 196: a draft for counsel
      that says "Better Stack s.r.o. is its processor under PA-8".
-   - `knowledge-base/finance/cost-model.md` line 104 and `knowledge-base/product/roadmap.md` line 32: both still list the
-     Better Stack DPA (#7529) as outstanding.
-   - `knowledge-base/legal/audits/2026-08-counsel-review-7440.md` line 159: "intra-EU (CZ controller)" is superseded; the
+   - `knowledge-base/finance/cost-model.md` line 104, `knowledge-base/product/roadmap.md` lines 32 and 375 and
+     `knowledge-base/product/business-validation.md` line 32: they still list the Better Stack DPA (#7529) as outstanding.
+     Mark it as met on 2026-12-16; do not delete it.
+   - `knowledge-base/legal/audits/2026-08-counsel-review-7440.md` lines 159-160: "intra-EU (CZ controller)" is superseded; the
      marker for line 21 can cover it.
    - `knowledge-base/legal/audits/2026-09-07-clo-attestation-7786-off-host-log-claims.md` line 30: the trigger was met on
      2026-12-16 and nothing records it. Append that it fired, and re-check limbs 1 and 2 of its conclusion.
@@ -264,14 +266,22 @@ This planning phase writes nothing to GitHub, so the parent session files them.
      starts a Terraform plan.
    - Public pages: the note of 2026-09-07 in `docs/legal/data-protection-disclosure.md` (line 26),
      `docs/legal/gdpr-policy.md` (27) and `docs/legal/privacy-policy.md` (25), and in their three mirrors, says "that
-     instrument is not executed". Each page gives the current status elsewhere. The CLO's text to append:
-     "**[Superseded December 16, 2026 (#7529, #7825), as to "that instrument is not executed":** the Better Stack DPA is
-     auto-incorporated through Better Stack's Terms of Service. The Better Stack entry in this document gives the current
-     status and transfer basis.**]**"
+     instrument is not executed, so that incorporation is retracted". Each page gives the current status elsewhere. That PR
+     also updates `LEGAL_DOC_SHAS`, and first checks that the Better Stack entry on the pages has not changed. The CLO's
+     text to append: "**[Superseded December 16, 2026 (#7529, #7825), as to "that instrument is not executed" and the
+     retraction that rests on it (a sentence added to this note on October 19, 2026):** the Better Stack DPA is
+     auto-incorporated through Better Stack's Terms of Service, and it provides for the EU Standard Contractual Clauses as
+     the fallback to the EU-US Data Privacy Framework. The Better Stack entry in this document gives the current status and
+     transfer basis.**]**"
+   - `knowledge-base/engineering/architecture/decisions/ADR-198-baking-the-better-stack-ingest-token-into-git-data-user-data.md`
+     lines 277-278. The CLO's text to append: "**[Superseded 2026-12-16 (#7529, #7825), as to "Chapter V is not engaged:
+     both sinks are EU-resident", for Better Stack only:** log storage is in Europe, but the contracting entity is
+     `Better Stack, Inc.` (Delaware, United States), so Chapter V applies, under the EU-US DPF with EU SCCs as
+     fallback.**]**"
 
 One live runbook, `knowledge-base/engineering/operations/runbooks/registry-clientip-rfc1918-7530.md`, is corrected in
-this PR, and so are two lines of the counsel pack. Beyond these and the follow-ups above, the mentions found by a
-repository-wide search for the old name, status and location are history, design mocks or test fixtures. The searched scope and the list are in
+this PR, and so are two lines of the counsel pack. The verdict on every other mention, the searched scope and the kinds
+of mention left out are in
 `knowledge-base/project/specs/feat-one-shot-14460-art30-better-stack-entity/decision-challenges.md`.
 
 ## Open Code-Review Overlap
