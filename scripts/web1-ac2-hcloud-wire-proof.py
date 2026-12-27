@@ -133,6 +133,38 @@ def _extract_shell_function_body(script_text: str, func_name: str) -> str:
     return "\n".join(body_lines)
 
 
+def _extract_hcl_block(hcl_text: str, header_re: str) -> str | None:
+    """Extract the balanced-brace body of a top-level HCL block."""
+    match = re.search(header_re, hcl_text, re.MULTILINE)
+    if not match:
+        return None
+    depth = 1
+    idx = match.end()
+    n = len(hcl_text)
+    in_str = False
+    escape = False
+    while idx < n and depth > 0:
+        ch = hcl_text[idx]
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return hcl_text[match.end() : idx]
+        idx += 1
+    return None
+
+
 def run_repo_cross_checks(repo_root: pathlib.Path) -> dict[str, bool]:
     """Verify static repository contracts match the wire-capture target shape."""
     luks_tf = repo_root / "apps" / "web-platform" / "infra" / "workspaces-luks.tf"
@@ -143,13 +175,11 @@ def run_repo_cross_checks(repo_root: pathlib.Path) -> dict[str, bool]:
         if luks_tf.is_file()
         else ""
     )
-    attach_m = re.search(
-        r'^[ \t]*resource\s+"hcloud_volume_attachment"\s+"workspaces_luks"\s*\{(.*?)\n[ \t]*\}',
+    attach_body = _extract_hcl_block(
         luks_text,
-        re.DOTALL | re.MULTILINE,
+        r'^[ \t]*resource\s+"hcloud_volume_attachment"\s+"workspaces_luks"\s*\{',
     )
-    attachment_present = attach_m is not None
-    attach_body = attach_m.group(1) if attach_m else ""
+    attachment_present = attach_body is not None
     prevent_destroy = bool(
         attachment_present
         and re.search(r"^\s*prevent_destroy\s*=\s*true\b", attach_body, re.MULTILINE)
@@ -817,7 +847,8 @@ def _check_scenario_transcript(
                 f"{name}.{field} disagrees with captured_requests transcript"
             )
     raw_body = scenario.get("attach_raw_body")
-    if scenario.get("attach_request_count", 0) > 0:
+    attach_cnt = scenario.get("attach_request_count")
+    if type(attach_cnt) is int and attach_cnt > 0:
         if not isinstance(raw_body, str) or not raw_body:
             errors.append(f"{name}.attach_raw_body must be a non-empty JSON string")
         else:
@@ -826,7 +857,9 @@ def _check_scenario_transcript(
             except ValueError as exc:
                 errors.append(f"{name}.attach_raw_body is invalid JSON: {exc}")
             else:
-                if parsed_raw != scenario.get("attach_body"):
+                if json.dumps(parsed_raw, sort_keys=True) != json.dumps(
+                    scenario.get("attach_body"), sort_keys=True
+                ):
                     errors.append(
                         f"{name}.attach_raw_body does not parse to attach_body"
                     )

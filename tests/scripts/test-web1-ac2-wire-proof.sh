@@ -8,7 +8,7 @@
 #      inverted/deleted Phase R automount==false jq check).
 #   3. Loopback HTTP mock server tests (401 on wrong/missing auth, 201 attach/detach, 400 bad JSON,
 #      403 DELETE volume, 405 PUT/PATCH, Authorization never recorded).
-#   4. Fail-closed --grade-report battery across 14 cmp-verified mutants + no-op self-test +
+#   4. Fail-closed --grade-report battery across 15 cmp-verified mutants + no-op self-test +
 #      duplicate-key & NaN JSON rejection.
 #   5. Public-repo hygiene & ratchet invariants (zero literal double-quoted web-1 key).
 #
@@ -56,7 +56,7 @@ _ac2_floor() {
   local rc="${_ac2_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=27
+  MIN_CASES=28
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-web1-ac2-wire-proof: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -161,13 +161,21 @@ r_a = make_fake_repo(
 )
 assert mod.run_repo_cross_checks(r_a)["workspaces_luks_prevent_destroy"] is False
 
-# Mutant B: automount = true in workspaces-luks.tf must fail
+# Mutant B: automount = true before lifecycle must fail
 r_b = make_fake_repo(
     "repo_b",
     'resource "hcloud_volume_attachment" "workspaces_luks" {\n  automount = true\n  lifecycle {\n    prevent_destroy = true\n  }\n}\n',
     'web1_replace_gate_phase_r() {\n  jq -e ".change.after.automount == false"\n}\n',
 )
 assert mod.run_repo_cross_checks(r_b)["workspaces_luks_no_automount_true"] is False
+
+# Mutant B2: automount = true AFTER nested lifecycle block must also fail (balanced brace scan)
+r_b2 = make_fake_repo(
+    "repo_b2",
+    'resource "hcloud_volume_attachment" "workspaces_luks" {\n  lifecycle {\n    prevent_destroy = true\n  }\n  automount = true\n}\n',
+    'web1_replace_gate_phase_r() {\n  jq -e ".change.after.automount == false"\n}\n',
+)
+assert mod.run_repo_cross_checks(r_b2)["workspaces_luks_no_automount_true"] is False
 
 # Mutant C: Phase R gate inverted to .change.after.automount == true must fail
 r_c = make_fake_repo(
@@ -375,6 +383,7 @@ run_mutant "m11-bearer-leak-case-insensitive" "leaked authorization bearer" 'dat
 run_mutant "m12-invalid-provider-sha" "provider_binary_sha256 must be 64" 'data["provider_binary_sha256"] = "not-a-sha"'
 run_mutant "m13-pass-with-nonempty-errors" "must not carry non-empty errors" 'data["errors"] = ["hidden error"]'
 run_mutant "m14-destroy-with-attach" "must have 0 attach POSTs" 'data["scenarios"]["phase_f_attachment_destroy"]["attach_request_count"] = 1'
+run_mutant "m15-null-attach-count-no-crash" "must capture exactly 1 attach POST" 'data["scenarios"]["phase_r_automount_false"]["attach_request_count"] = None'
 
 # Duplicate-key & non-finite JSON rejection
 DUP_JSON="$TMPD/dup-keys.json"
