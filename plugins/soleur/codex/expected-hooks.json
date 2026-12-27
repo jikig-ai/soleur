@@ -1,6 +1,6 @@
 {
-  "skillsDigest": "954f520da10be501eab95da198c35d343c717d7e79861e4b275f1aff5b9ff314",
-  "digest": "4b38de009a7464b4a92ac49a2be0fbd840e5ca6e23145638365e34e1298e0679",
+  "skillsDigest": "167f46fe812788901fdf81862b6f8b915853807201a6d02990e8bcb06ade7557",
+  "digest": "ad514a365a43267c0b8639f92b40bced747b2ea1615ba4b1a8573533df4736ee",
   "hooks": {
     "PreToolUse": [
       {
