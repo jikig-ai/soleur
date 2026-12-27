@@ -175,17 +175,49 @@ resource "doppler_service_token" "git_data" {
 # region and mkfs.ext4 lays the real FS INSIDE the mapper. Shape: a separate volume + attachment
 # resource pair, attached to hcloud_server.git_data (the retired plaintext pair that this mirrored
 # is no longer declared; its Hetzner device was deleted by a Terraform destroy on 2026-10-27).
+#
+# TREAT AS THE ONLY COPY (#14762, ADR-282). The store has been written since the flip of 2026-11-05, so this
+# volume may hold the only copy of some users' repositories. Two independent destroy guards, the same pair
+# as hcloud_volume.inngest_redis_luks and .workspaces_luks:
+#   - delete_protection = true: Hetzner refuses DELETE /volumes/{id} from every client until someone
+#     holding a write token lifts the lock. It does NOT stop a detach. Setting it is an in-place update.
+#   - prevent_destroy = true: any plan that would destroy or replace this volume fails at plan time.
+#
+# DELIVERY. The per-merge apply targets this address (`-target=hcloud_volume.git_data_luks` in
+# apply-web-platform-infra.yml). The block references no host, so that target pulls in no server. An
+# UNDELIVERED change here is not harmless: the attachment below depends on this volume, so it would ride
+# the next git-data-host-replace plan as a volume update, and that gate refuses it (out_of_scope).
+#
+# WHAT IT CLOSES. `git-data-host-replace` keeps this volume and is unaffected. `git-data-host-rotate`
+# replaces it, so its plan now fails with `Instance cannot be destroyed`: that IS the guard. The rotate
+# has been refused anyway since the store was first written (store_dirty, #10175).
+#
+# ORDERING TRAP for whoever lifts these deliberately: lift delete_protection FIRST, in its own reviewed
+# apply, and only then remove prevent_destroy. If prevent_destroy is removed while delete_protection
+# stays on, a destroy apply detaches the mounted volume and THEN fails the delete: an outage with nothing
+# gained. (Provider v1.63.0, the version .terraform.lock.hcl pins, internal/volume/resource.go
+# resourceVolumeDelete: Detach, then Delete, with no protection check in between.)
 resource "hcloud_volume" "git_data_luks" {
-  name     = "soleur-git-data-luks-store"
-  size     = var.git_data_luks_volume_size
-  location = var.location
-  format   = "ext4"
+  name              = "soleur-git-data-luks-store"
+  size              = var.git_data_luks_volume_size
+  location          = var.location
+  format            = "ext4"
+  delete_protection = true
 
   labels = {
     app = "soleur-web-platform"
   }
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
+# NO `prevent_destroy` HERE, DELIBERATELY. The sanctioned `git-data-host-replace` replaces the server and
+# therefore this attachment (server_id is ForceNew), and a pin would turn that into a plan error. Same
+# reasoning as hcloud_volume_attachment.inngest_redis_luks. Its protection is git_data_host_replace_gate,
+# which requires the attachment to be re-created. plugins/soleur/test/terraform-target-parity.test.ts
+# (GDV-1) pins the absence of a lifecycle block, so adding one is a red row.
 resource "hcloud_volume_attachment" "git_data_luks" {
   volume_id = hcloud_volume.git_data_luks.id
   server_id = hcloud_server.git_data.id

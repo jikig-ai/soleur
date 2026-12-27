@@ -886,7 +886,11 @@ The guard is a floor against the accidental dispatch, not a prohibition on ever 
   not a workflow dispatch.** Contain first: revoke access to the secret and detach the volume per the host-incident
   procedure. Git-data is a replica of what the web hosts hold, so it is re-seeded from them (each workspace's next
   session end force-pushes every head and tag). Then land a reviewed PR that lifts the guard for one dispatch, with
-  the owner and the CLO named as reviewers, then rotate. Containment within hours, re-encryption within days, and
+  the owner and the CLO named as reviewers, then rotate. The volume's own two protections must be lifted as well, in
+  this order: a first PR sets `delete_protection = false` on `hcloud_volume.git_data_luks` and its merge apply lands
+  it; a second removes `prevent_destroy`; each edits the GDV rows of
+  `plugins/soleur/test/terraform-target-parity.test.ts`. Until both are lifted the rotate plan fails with
+  `Instance cannot be destroyed`. Restore both after the rotate. Containment within hours, re-encryption within days, and
   Art. 33's 72 hours counted from awareness.
 - **Accepted residue.** An erased repository is unlinked, not overwritten (ADR-239), so the ordinary Art. 17
   residue stays until a copy mode (#8571) or the "store measured empty" marker (the follow-up below) lands. That
@@ -896,8 +900,8 @@ The guard is a floor against the accidental dispatch, not a prohibition on ever 
 
 Follow-ups, not built here: the mode-unique "store measured empty" marker step in `git-data-cutover.yml`, which is
 the later live proof and the exit from dirty (#10211; blocked on #8571 for a populated store); the pinned-run
-re-baseline, the durable rotate stamp, `delete_protection` on the LUKS volume and required reviewers on
-`infra-privileged` (tracker #10216); #9943 (machine-enforce the
+re-baseline, the durable rotate stamp and required reviewers on
+`infra-privileged` (tracker #10216; its `delete_protection` item is declared in `git-data-luks.tf`); #9943 (machine-enforce the
 heartbeat flip precondition, merged design, a different workflow); #6975 (a per-host heartbeat suffix so a healthy
 web-1 probe cannot mask a dead web-2-to-git-data path, a Terraform fan-out). The web-fed `soleur-git-data-prd`
 heartbeat is not a flip precondition, so #6975 does not block the flip: the binding read is the host's own

@@ -734,3 +734,15 @@ Appended; the status stays `accepted`, and the only edits above are the two date
 - **State still holds keys.** Four service tokens on this config keep their `.key` in Tier-A-readable state (#14331).
 - **The D2 deviation.** Since PR 2 of #12158 the arm token is the only token that the 2026-11-05 deviation still covers, so the deviation ends with that token.
 - **No rotation.** The passphrase is not rotated, and the revoke does not undo an earlier read of it.
+
+## Addendum - 2026-12-27 (#14762, #10216, the git-data volume gets the same volume pair)
+
+Appended; nothing above is edited and the status stays `accepted`. It takes effect when its PR's merge apply has landed one in-place update on `hcloud_volume.git_data_luks` and a read of the live volume returns `protection.delete=true`; until then this is a plan, not a fact.
+
+- **What is protected.** `hcloud_volume.git_data_luks` (`git-data-luks.tf`) gets `delete_protection = true` and `prevent_destroy = true`. The store has been written since the flip of 2026-11-05 and may hold the only copy of some repositories.
+- **The attachment stays unpinned**, for the reason given above: `git-data-host-replace` replaces it.
+- **Delivery is a direct per-merge `-target`**, not a dependency edge. The volume references no host, so the target pulls in no server. Until the update lands, `git-data-host-replace` is refused, because the pending volume update is out of that gate's scope.
+- **`git-data-host-rotate` can no longer plan** until both protections are lifted in the order above. It was already refused since the store was first written (#10175).
+- **Detach under protection is measured.** The residual above that awaited "the first sanctioned host replace" is answered: `inngest-host-replace` run 51981820935 (2026-12-26) detached volume 106903269 in 8 s and re-attached it.
+- **Not included.** The passphrase pair (`random_password.git_data_luks`, `doppler_secret.git_data_luks_key`), the census rows G4h/`G4_PROTECTED`, and a `sole-copy-protection-check` matrix row do not cover git-data.
+- **Guard.** Rows GDV-1 and GDV-2 in `plugins/soleur/test/terraform-target-parity.test.ts`, in the required `test` check.

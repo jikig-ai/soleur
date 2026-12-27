@@ -144,7 +144,8 @@ on:
           # random_password.git_data_luks + doppler_secret.git_data_luks_key all move
           # together (a new passphrase on a retained volume can never luksOpen). The
           # ONLY route that may touch the LUKS store; needs `confirm=ROTATE-GIT-DATA` and
-          # refuses unless the served store is measured empty (served_repos=0).
+          # refuses unless the served store is measured empty (served_repos=0). BLOCKED since the
+          # volume carries prevent_destroy (git-data-luks.tf): lift both protections first, in order.
           - git-data-host-rotate
           - workspaces-luks-cutover
           # RETIRED (#6604 step 7, PR B): kept so an old dispatch fails loud; its job's first step exits 1.
@@ -615,6 +616,7 @@ jobs:
               -target=doppler_secret.git_data_host_heartbeat_url_prd \
               -target=betteruptime_heartbeat.factory_runner_stg \
               -target=hcloud_primary_ip.git_data_v4 \
+              -target=hcloud_volume.git_data_luks \
               -target=betteruptime_heartbeat.bastion \
               -target=doppler_secret.zot_heartbeat_url_prd \
               -target=random_password.inngest_redis_password_prd \

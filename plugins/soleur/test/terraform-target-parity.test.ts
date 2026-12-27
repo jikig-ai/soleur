@@ -198,7 +198,8 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 600 -> 600 (#11637 PR-3d remainder PR 2, #13946 item 4, +0): TR4 rewritten in place (one dispatch-only binder, exact templated allowlist). Exact: grep -cE '^\s*test\(' = 600.
 // 600 -> 599 (#13946 PR 2, -1): TR4 moved to workflow-environment-binders.test.ts. Exact: grep -cE '^\s*test\(' = 599.
 // 599 -> 595 (#13946 PR 2, -4): the fr_s2_probe environment is destroyed, so its two -target tests, HCL protection test and exactly-{main} test leave. Exact: grep -cE '^\s*test\(' = 595.
-const TEST_FLOOR = 595;
+// 595 -> 597 (git-data volume protection, #14762, +2): GDV-1 and GDV-2 (hcloud_volume.git_data_luks carries both protections and the per-merge apply delivers them). Exact: grep -cE '^\s*test\(' = 597.
+const TEST_FLOOR = 597;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -1561,9 +1562,12 @@ const OPERATOR_APPLIED_EXCLUSIONS = new Set<string>([
   //   operator's dashboard click. The prose here used to read "the config does not exist
   //   until the operator creates it (runbook precondition)" — true when written, and the
   //   precondition it referenced has been deleted, not merely automated.
+  //
+  //   `hcloud_volume.git_data_luks` is deliberately NOT in this set: the per-merge apply targets it so that its
+  //   delete protection reaches the live volume (GIT_DATA_PER_MERGE_VOLUME, rows GDV-1/GDV-2). The volume block
+  //   references no host, so that target pulls in no server. The ATTACHMENT stays here: it references the server.
   "random_password.git_data_luks",
   "doppler_secret.git_data_luks_key",
-  "hcloud_volume.git_data_luks",
   "hcloud_volume_attachment.git_data_luks",
   "doppler_service_token.git_data",
   // (#6977) The prd_git_data BRANCH CONFIG itself. An exclusion for the same reason as
@@ -1775,6 +1779,9 @@ const OPERATOR_APPLIED_EXCLUSIONS = new Set<string>([
 // config for host consumption (NOT published into a CI-consumed github_actions_secret),
 // so CI genuinely cannot and must not apply it. Do NOT grow this for a token that feeds
 // a github_actions_secret — that is the #5566 silent-un-applied class and MUST be targeted.
+// The one git-data dispatch address the per-merge apply ALSO targets (in-place updates only; GDV-1/GDV-2). The birth and
+// rotate dispatches name it too, so their "every -target is an exclusion" rows accept exactly this address and no other.
+const GIT_DATA_PER_MERGE_VOLUME = "hcloud_volume.git_data_luks";
 const OPERATOR_APPLIED_TOKEN_EXCLUSIONS = new Set<string>([
   "doppler_service_token.git_data",
   // #6649 (ADR-119) — doppler_service_token.workspaces_luks is DELIBERATELY NOT excluded here: CI publishes it, so it
@@ -3349,8 +3356,10 @@ describe("git-data-host-replace dispatch -target/-replace set (scoped; LUKS volu
   test("every git-data-replace target's base address is an OPERATOR_APPLIED_EXCLUSION", () => {
     for (const t of [...gitDataTargets, ...replaceAddrs, ...gitDataRotateTargets, ...rotateReplaces]) {
       const base = t.replace(/\[.*$/, "");
-      expect(OPERATOR_APPLIED_EXCLUSIONS.has(base)).toBe(true);
+      expect([base, OPERATOR_APPLIED_EXCLUSIONS.has(base) || base === GIT_DATA_PER_MERGE_VOLUME]).toEqual([base, true]);
     }
+    // The plain replace never names the volume: it stays preserved by omission, whatever the per-merge apply targets.
+    expect([...gitDataTargets, ...replaceAddrs]).not.toContain(GIT_DATA_PER_MERGE_VOLUME);
   });
 
   test("the git-data job runs the sourced git_data_host_replace_gate before apply", () => {
@@ -6468,7 +6477,11 @@ const G2E_PINS: readonly G2ePin[] = [
 ];
 
 /** Defects (empty = GREEN) and the number of positive checks evaluated (a pass with zero checks is not a pass). */
-function g2eVerdict(src: { luks: string; host: string }, pins: readonly G2ePin[] = G2E_PINS): { defects: string[]; checks: number } {
+function g2eVerdict(
+  src: { luks: string; host: string },
+  pins: readonly G2ePin[] = G2E_PINS,
+  files: { luks: string; host: string } = { luks: "inngest-redis-luks.tf", host: "inngest-host.tf" },
+): { defects: string[]; checks: number } {
   const defects: string[] = [];
   let checks = 0;
   const stripped = { luks: g2eStrip(src.luks), host: g2eStrip(src.host) };
@@ -6476,7 +6489,7 @@ function g2eVerdict(src: { luks: string; host: string }, pins: readonly G2ePin[]
     const addr = `${pin.type}.${pin.name}`;
     const r = g2eResource(stripped[pin.file], pin.type, pin.name);
     if ("defect" in r) {
-      defects.push(`${addr}: ${r.defect} in ${pin.file === "luks" ? "inngest-redis-luks.tf" : "inngest-host.tf"}`);
+      defects.push(`${addr}: ${r.defect} in ${files[pin.file]}`);
       continue;
     }
     checks++;
@@ -8054,9 +8067,10 @@ describe("git-data-host-create dispatch -target set + birth-gate pairing (#6977)
   test("every -target is an OPERATOR_APPLIED_EXCLUSION (ADR-103)", () => {
     // The property that keeps merging this PR from applying anything to git-data. If a
     // future -target is added here without a matching exclusion, the per-merge apply
-    // would start reaching it.
+    // would start reaching it. The volume is the one reviewed exception (GDV-1): a merge
+    // may update it in place, and the birth gate accepts it as create-or-no-op.
     const missing = GIT_DATA_BIRTH_TARGET_BASES.filter(
-      (a) => !OPERATOR_APPLIED_EXCLUSIONS.has(a),
+      (a) => !OPERATOR_APPLIED_EXCLUSIONS.has(a) && a !== GIT_DATA_PER_MERGE_VOLUME,
     );
     expect(missing).toEqual([]);
   });
@@ -15226,6 +15240,76 @@ describe("git-data primary IPv4: created per merge, never the server (keyward B-
     expect(gitDataPrimaryIpViolations({ ...tree, ...ipBody("ignore_changes  = [assignee_id, assignee_type]", "ignore_changes  = [assignee_type, assignee_id]") })).toEqual([]);
     expect(gitDataPrimaryIpViolations({ ...tree, ...ipBody("ignore_changes  = [assignee_id, assignee_type]", "ignore_changes  = [\n      assignee_id,\n      assignee_type,\n    ]") })).toEqual([]);
     expect(gitDataPrimaryIpViolations({ ...tree, ipTf: `/* ${GIT_DATA_IP_HEADER} } */\n` + sub(tree.ipTf, "  lifecycle {", "  # inline comment before lifecycle\n  lifecycle {") })).toEqual([]);
+  });
+});
+
+// (#14762, ADR-282) hcloud_volume.git_data_luks may hold the only copy of users' repositories. Two properties, both needed: the block
+// carries both protections, and the per-merge apply DELIVERS them. Delivery is half the guard: an undelivered
+// `delete_protection` leaves the live volume deletable, and it rides the next git-data-host-replace plan as a volume update
+// (the attachment depends on the volume), which git_data_host_replace_gate refuses as out_of_scope.
+const GIT_DATA_VOLUME_PINS: readonly G2ePin[] = [
+  { file: "luks", type: "hcloud_volume", name: "git_data_luks", protect: "lifecycle", deleteProtection: true },
+  // No lifecycle on the attachment: the sanctioned host replace replaces it (server_id is ForceNew).
+  { file: "luks", type: "hcloud_volume_attachment", name: "git_data_luks", protect: "none" },
+];
+type GitDataVolumeTree = { wf: string; luksTf: string; exclusions: Set<string> };
+function gitDataVolumeVerdict(t: GitDataVolumeTree): { defects: string[]; checks: number } {
+  const { defects, checks } = g2eVerdict({ luks: t.luksTf, host: "" }, GIT_DATA_VOLUME_PINS, { luks: "git-data-luks.tf", host: "-" });
+  const applyJob = extractJobBlock(t.wf, "apply");
+  if (!stripYamlViaHclRules(applyJob).includes("github.event_name == 'push'")) defects.push("the apply job lost its push clause");
+  const perMerge = extractTargetsWithKeys(applyJob);
+  const n = perMerge.filter((a) => a === GIT_DATA_PER_MERGE_VOLUME).length;
+  if (n !== 1) defects.push(`per-merge apply targets ${GIT_DATA_PER_MERGE_VOLUME} ${n} times (want 1)`);
+  for (const a of ["hcloud_volume_attachment.git_data_luks", "hcloud_server.git_data"]) {
+    if (perMerge.includes(a)) defects.push(`per-merge apply targets ${a}`);
+    if (!t.exclusions.has(a)) defects.push(`${a} left OPERATOR_APPLIED_EXCLUSIONS`);
+  }
+  if (t.exclusions.has(GIT_DATA_PER_MERGE_VOLUME)) defects.push(`${GIT_DATA_PER_MERGE_VOLUME} is an operator-applied exclusion`);
+  const vol = g2eResource(g2eStrip(t.luksTf), "hcloud_volume", "git_data_luks");
+  if ("body" in vol && /\bhcloud_(?:server|volume_attachment)\.[A-Za-z0-9_]+/.test(vol.body)) defects.push("closure: the volume references a host");
+  return { defects, checks };
+}
+describe("git-data LUKS volume: protected, and the protection is delivered per merge (#14762, ADR-282)", () => {
+  const tree: GitDataVolumeTree = {
+    wf: readFileSync(WEB_PLATFORM_WORKFLOW, "utf8"),
+    luksTf: readFileSync(resolve(INFRA_DIR, "git-data-luks.tf"), "utf8"),
+    exclusions: OPERATOR_APPLIED_EXCLUSIONS,
+  };
+
+  test("GDV-1: the live tree holds every property, and the volume's reference closure reaches no host", () => {
+    const v = gitDataVolumeVerdict(tree);
+    expect(v.defects).toEqual([]);
+    expect(v.checks).toBe(10); // volume 6 + attachment 4: a verdict that evaluated nothing is not GREEN
+    const c = refClosure([GIT_DATA_PER_MERGE_VOLUME]);
+    expect(c.has(GIT_DATA_PER_MERGE_VOLUME)).toBe(true); // non-vacuity: the block was found
+    expect([...c].filter((a) => a.startsWith("hcloud_server"))).toEqual([]);
+  });
+
+  test("GDV-2: every mutation is RED for its own reason", () => {
+    const vol = (fn: (b: string) => string) => ({ luksTf: g2eMutate(tree.luksTf, "hcloud_volume", "git_data_luks", fn) });
+    const att = (fn: (b: string) => string) => ({ luksTf: g2eMutate(tree.luksTf, "hcloud_volume_attachment", "git_data_luks", fn) });
+    const TARGET = `              -target=${GIT_DATA_PER_MERGE_VOLUME} \\\n`;
+    expect(tree.wf.split(TARGET).length - 1).toBe(1);
+    const wf = (to: string) => ({ wf: tree.wf.replace(TARGET, () => to) });
+    const rows: Array<[string, Partial<GitDataVolumeTree>, RegExp]> = [
+      ["delete_protection = false", vol((b) => b.replace(/(delete_protection\s*=\s*)true/, "$1false")), /hcloud_volume\.git_data_luks: delete_protection/],
+      ["delete_protection dropped", vol((b) => b.replace(/^[ \t]*delete_protection[ \t]*=.*\n/m, "")), /hcloud_volume\.git_data_luks: delete_protection/],
+      ["prevent_destroy = false", vol((b) => b.replace(/(prevent_destroy\s*=\s*)true/, "$1false")), /hcloud_volume\.git_data_luks: no lifecycle block/],
+      ["prevent_destroy commented out", vol((b) => b.replace(/^([ \t]*)prevent_destroy/m, "$1# prevent_destroy")), /hcloud_volume\.git_data_luks: no lifecycle block/],
+      ["ignore_changes hides a lifted lock", vol((b) => b.replace(/lifecycle \{\n/, "lifecycle {\n    ignore_changes = [delete_protection]\n")), /lifecycle carries ignore_changes/],
+      ["the volume block renamed", { luksTf: tree.luksTf.replace('"hcloud_volume" "git_data_luks"', '"hcloud_volume" "git_data_luks2"') }, /hcloud_volume\.git_data_luks: .* in git-data-luks\.tf/],
+      ["the volume references the host", vol((b) => b.replace("{\n", "{\n  server_id = hcloud_server.git_data.id\n")), /closure: the volume references a host/],
+      ["prevent_destroy added to the attachment", att((b) => b.replace(/\n\}$/, "\n  lifecycle {\n    prevent_destroy = true\n  }\n}")), /hcloud_volume_attachment\.git_data_luks: carries a lifecycle/],
+      ["the per-merge -target dropped", wf(""), /targets hcloud_volume\.git_data_luks 0 times/],
+      ["the per-merge -target commented out", wf(TARGET.replace("-target=", "# -target=")), /targets hcloud_volume\.git_data_luks 0 times/],
+      ["the attachment made a per-merge target", wf(`${TARGET}              -target=hcloud_volume_attachment.git_data_luks \\\n`), /per-merge apply targets hcloud_volume_attachment\.git_data_luks/],
+      ["the volume made an exclusion", { exclusions: new Set([...OPERATOR_APPLIED_EXCLUSIONS, GIT_DATA_PER_MERGE_VOLUME]) }, /is an operator-applied exclusion/],
+      ["the server leaves the exclusions", { exclusions: new Set([...OPERATOR_APPLIED_EXCLUSIONS].filter((a) => a !== "hcloud_server.git_data")) }, /hcloud_server\.git_data left/],
+    ];
+    for (const [name, patch, want] of rows) {
+      const got = gitDataVolumeVerdict({ ...tree, ...patch }).defects;
+      expect([name, got.some((m) => want.test(m))], `${name}: ${JSON.stringify(got)}`).toEqual([name, true]);
+    }
   });
 });
 
