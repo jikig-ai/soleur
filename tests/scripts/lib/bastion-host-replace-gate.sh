@@ -362,8 +362,9 @@ bastion_replace_next_dispatch() {
 #       (run_at <= sent time), else IDENTITY STALE refuses (a restart's new id whose send was lost).
 #     - The census must not be older than the id: the live and plan forms read the clock before the census and take an id
 #       sent at or after that moment as `unread` (cause=sent_after_census). Otherwise a bastion connector that restarts
-#       between the two reads is judged as the old, already gone id and the guard PASSES (#13918 review). Clock skew of
-#       the bastion against the runner is not measured.
+#       between the two reads is judged as the old, already gone id and the guard PASSES (#13918 review). The sent
+#       time is Sentry's receipt time (the event carries none); Sentry's skew against the runner is not measured.
+#     - Residual: the census is taken as current: a dead connector that Cloudflare still lists counts as live.
 #     - Residual: the identity rests on the bastion's own send; a bastion connector live and silent for 48 h (one lost
 #       daily send can reach 49 h) reads as no id. Registered is not serving: the census counts registered connectors.
 #   bastion_connector_guard_live <target> [pin|-]
@@ -428,7 +429,7 @@ bastion_connector_guard() {
   fi
   read -r v n <<<"$(classify_connector_census "$code" "$body")"
   if [[ "$v" == census_unavailable || ! "$n" =~ ^[0-9]+$ ]]; then
-    _bhrg_cg_abort "$g" "CENSUS UNREADABLE: the tunnel's connections did not read (http=${code//[^0-9]/}, verdict ${v:-none}), so whether ${target}'s connector is the only live one is unknown. An unreadable census is never zero connectors."
+    _bhrg_cg_abort "$g" "CENSUS UNREADABLE: the tunnel's connections did not read (http=${code//[^0-9]/}, verdict ${v:-none}), so whether ${target}'s connector is the only live one is unknown. An unreadable census is never zero connectors: fix the read the cause line above names, or wait if curl retries that cause, then re-dispatch."
     return 1
   fi
   ids="$(census_live_client_ids "$body")" || ids=""
@@ -496,8 +497,9 @@ bastion_connector_guard() {
 # --retry-all-errors. A read that still fails refuses as before, naming the last status and curl's exit code. The Hetzner
 # read (_bhrg_cg_bastion_sid) is deliberately not retried. The census is read before Sentry, so a retry widens that gap;
 # _bhrg_cg_judge refuses an id sent inside it.
-_BHRG_RETRIED="(after curl's own retries: up to 2, on a timeout, 408, 429, 500, 502, 503 or 504)"
-#
+# client_rc is bc_curl's exit code: curl's, or 2, 64 or 78 when bc_curl refused and sent nothing.
+_BHRG_RETRIED="(curl retries only a timeout, 408, 429, 500, 502, 503 or 504, up to twice; client_rc 2, 64 or 78 with http_000: bc_curl may have refused before any request)"
+
 # _bhrg_cg_census <body-out>: the census read. The body goes to <body-out>; the HTTP code is printed (000 when no
 # transfer happened, with a cause line on stderr). The token stays in this function's local: bc_curl reads it by name.
 _bhrg_cg_census() {
@@ -520,7 +522,8 @@ _bhrg_cg_census() {
   code="$(bc_curl bastion-connector-guard 'Authorization:Bearer :_bhrg_cf_tok' -- -sS --max-time 20 --retry 2 --retry-max-time 60 -o "$out" -w '%{http_code}' \
     "https://api.cloudflare.com/client/v4/accounts/${acct}/cfd_tunnel/${tun}/connections" 2>/dev/null)" || crc=$?
   [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
-  [[ "$code" == 200 && "$crc" -eq 0 ]] || echo "${m} cause=http_${code} client_rc=${crc} ${_BHRG_RETRIED}" >&2
+  if [[ "$code" != 200 ]]; then echo "${m} cause=http_${code} client_rc=${crc} ${_BHRG_RETRIED}" >&2
+  elif [[ "$crc" -ne 0 ]]; then echo "${m% failed} ended early cause=http_200 client_rc=${crc}; its body is judged as it is" >&2; fi
   echo "$code"
 }
 
@@ -593,8 +596,11 @@ _bhrg_cg_judge() {
     else
       sent="$(_bhrg_cg_sent_id "$sid")" || sent=unread
       read -r bid bt <<<"$sent"; bt="${bt:--}"
-      if [[ "$bt" != - ]] && { [[ ! "$t0" =~ ^[0-9]+$ ]] || (( bt >= t0 )); }; then
-        echo "bastion_connector_guard_live: the bastion's id was sent at ${bt}, not before the census read at ${t0:-unread}, so the census may still show its previous connector cause=sent_after_census" >&2
+      if [[ ! "$t0" =~ ^[1-9][0-9]{0,11}$ ]]; then
+        echo "bastion_connector_guard_live: the clock did not read before the census, so the bastion's id cannot be ordered against it cause=clock_unread" >&2
+        bid=unread; bt=-
+      elif [[ "$bt" != - ]] && (( bt >= t0 )); then
+        echo "bastion_connector_guard_live: the bastion's id was sent at ${bt}, not before the census read at ${t0}, so the census may still show its previous connector cause=sent_after_census" >&2
         bid=unread; bt=-
       fi
     fi

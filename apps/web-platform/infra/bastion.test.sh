@@ -2424,9 +2424,10 @@ for k, v in (("NoNewPrivileges", "yes"), ("ProtectSystem", "strict"), ("ProtectH
     assert got == [v], "soleur-cloudflared.service [Service] %s is %s, want exactly one %s" % (k, got, v)
 drop = [x["path"] for x in doc["write_files"] if re.search(r"/(soleur-cloudflared\.service|soleur-\.service|service)\.d/", x["path"])]
 assert not drop, "a drop-in overrides soleur-cloudflared.service: %s" % drop
-# What would undo those four while they stay in place (systemd.service(5), systemd.exec(5)): a + or ! prefix runs the
-# daemon outside the sandbox, a second User= wins, ReadWritePaths= and BindPaths= reopen ProtectSystem=strict, a line
-# continuation swallows the next directive, and another copy of the unit or a boot command edits what systemd loads.
+# What would undo those four while they stay in place (systemd.service(5), systemd.exec(5)): a + prefix runs the daemon
+# outside the sandbox and a ! prefix as root, a second User= wins, ReadWritePaths= and BindPaths= reopen
+# ProtectSystem=strict, a line continuation swallows the next directive, and another copy of the unit or a boot command
+# edits what systemd loads.
 es = [b for a, b in kv if a == "ExecStart"]
 assert len(es) == 1 and es[0].startswith("/usr/bin/cloudflared "), "soleur-cloudflared.service ExecStart is %s, want exactly one /usr/bin/cloudflared line with no prefix" % es
 us = [b for a, b in kv if a == "User"]
@@ -2437,8 +2438,10 @@ assert not any(l.endswith("\\") for l in u[0]["content"].splitlines()), "soleur-
 units = [x["path"] for x in doc["write_files"] if x["path"].rsplit("/", 1)[-1] == "soleur-cloudflared.service"]
 assert units == ["/etc/systemd/system/soleur-cloudflared.service"], "soleur-cloudflared.service is written at %s" % units
 cmds = [l.strip() for c in (doc.get("bootcmd") or []) + (doc.get("runcmd") or []) for l in (c if isinstance(c, str) else " ".join(map(str, c))).splitlines()]
-named = [l for l in cmds if not l.startswith("#") and re.search(r"soleur-cloudflared|/systemd/", l)]
-assert len(named) == 1 and named[0].startswith("timeout 90 systemctl enable --now soleur-cloudflared.service "), "a boot command other than the one enable line names the connector unit or a systemd directory: %s" % named
+state = lambda l: re.fullmatch(r"(?:timeout [0-9]+ )?systemctl (?:show|status|is-active|is-enabled) [\w.@=, -]+(?: 2>&1 \| tr '\\n' ' ' > \$D \|\| :)?", l)
+named = [l for l in cmds if not l.startswith("#") and re.search(r"soleur-cloudflared|/systemd/", l) and not state(l)]
+assert len(named) == 1 and re.fullmatch(r'timeout [0-9]+ systemctl enable --now [\w.@ -]*\bsoleur-cloudflared\.service\b[\w.@ -]* > \$D 2>&1 \|\| _emit "[^"]*" \w+ warning', named[0]), \
+    "want exactly one boot command naming the connector unit or a systemd directory, the enable line with nothing appended; got %s" % named
 PY
 }
 check "connector on: the token rides only its b64 env file (root:cloudflared 0640, defer), never argv; the unit keeps its sandboxing" PASS tok_ok "$WORK/on.raw"
@@ -2512,9 +2515,16 @@ ENABLE_LINE="      timeout 90 systemctl enable --now soleur-cloudflared.service"
 for c in "sed -i /NoNewPrivileges/d /etc/systemd/system/soleur-cloudflared.service" "printf '[Service]\nPrivateTmp=no\n' > /run/systemd/system/service.d/x.conf"; do
   if mutate "$WORK/on.raw" "$WORK/bootcmd.raw" "$ENABLE_LINE" "      $c
 $ENABLE_LINE" > "$WORK/m.out"; then
-    EXPECT="a boot command other than the one enable line" check "connector unit: guard 5 mutant 11: a boot command: ${c%% *}" RED tok_ok "$WORK/bootcmd.raw"
+    EXPECT="want exactly one boot command naming the connector unit" check "connector unit: guard 5 mutant 11: a boot command: ${c%% *}" RED tok_ok "$WORK/bootcmd.raw"
   else cases=$((cases + 1)); fail "connector unit: guard 5 mutant 11: ${c%% *} (did not land)" "$(cat "$WORK/m.out")"; fi
 done
+if mutate "$WORK/on.raw" "$WORK/bootcmd.raw" "$ENABLE_LINE" "$ENABLE_LINE ; sed -i /NoNewPrivileges/d /etc/systemd/system/soleur-cloudflared.service ;" > "$WORK/m.out"; then
+  EXPECT="want exactly one boot command naming the connector unit" check "connector unit: guard 5 mutant 12: an edit appended to the enable line" RED tok_ok "$WORK/bootcmd.raw"
+else cases=$((cases + 1)); fail "connector unit: guard 5 mutant 12 (did not land)" "$(cat "$WORK/m.out")"; fi
+if mutate "$WORK/on.raw" "$WORK/bootcmd.raw" "$ENABLE_LINE" "      timeout 10 systemctl show -p Result soleur-cloudflared.service 2>&1 | tr '\n' ' ' > \$D || :
+$ENABLE_LINE" > "$WORK/m.out"; then
+  check "connector unit: guard 5 must-PASS: a boot command that only reads the unit's state" PASS tok_ok "$WORK/bootcmd.raw"
+else cases=$((cases + 1)); fail "connector unit: guard 5 must-PASS state read (did not land)" "$(cat "$WORK/m.out")"; fi
 unit_row "guard 5 must-PASS: a new unrelated directive in [Service]" PASS "" "      PrivateTmp=yes
 " "      PrivateTmp=yes
       LimitNOFILE=65536
@@ -2608,7 +2618,7 @@ probe_ok() {
   [[ -n "$want_dial" ]] || { echo "the origins lock has no data line"; return 1; }
   want_tls="$(grep ':9443$' <<<"$want_dial" | while IFS= read -r t; do printf '%s %s %s\n' "$t" "$WORK/wtls-ca.pem" "${t%:*}"; done)"
   [[ -n "$want_tls" ]] || { echo "the origins lock has no :9443 line"; return 1; }
-  python3 - "$1" "$n.nft" <<'PY' || { echo "the render's /etc/soleur/bastion-nftables.conf entry was not read (the line above says why)"; return 2; }
+  python3 - "$1" "$n.nft" 2> "$n.err" <<'PY' || { echo "the render's /etc/soleur/bastion-nftables.conf entry was not read: $(tail -n 1 "$n.err")"; return 2; }
 import sys, yaml
 L = open(sys.argv[1]).read().splitlines()
 doc = yaml.safe_load("\n".join(L[1:-1] if L and L[0].startswith("<<") else L))
@@ -2692,8 +2702,8 @@ holders_row() {
   else fail "holders lock: $1 (want ${2}, rc=$rc)" "$out $(cat "$err")"; fi
 }
 holders_row "the real lock, comments included, reads its committed count" "$HOLDERS_N" "$HOLDERS_LOCK"
-hl_ctl="$(passes=0; fails=0; cases=0; holders_row x "pattern did not match" "$HOLDERS_LOCK" >/dev/null; holders_row x "$((HOLDERS_N + 1))" "$HOLDERS_LOCK" >/dev/null; echo "$passes $fails")"
-[[ "$hl_ctl" == "0 2" ]] || harness "holders_row accepted a wrong expectation on the real lock (passes/fails=$hl_ctl)"
+hl_ctl="$(passes=0; fails=0; cases=0; holders_row x "pattern did not match" "$HOLDERS_LOCK" >/dev/null; holders_row x "$((HOLDERS_N + 1))" "$HOLDERS_LOCK" >/dev/null; printf "tunnel_connector_holders 0%s\n" "$HOLDERS_N" > "$WORK/hl.ctl"; holders_row x "NO-SUCH-ERROR" "$WORK/hl.ctl" >/dev/null; echo "$passes $fails")"
+[[ "$hl_ctl" == "0 3" ]] || harness "holders_row accepted a wrong number, a missing error or another error text (passes/fails=$hl_ctl)"
 holders_mut() { # <label> <expected error> <the data line's replacement>
   if ! mutate "$HOLDERS_LOCK" "$WORK/hl.lock" $'\n'"tunnel_connector_holders $HOLDERS_N"$'\n' "$3" > "$WORK/m.out" || cmp -s "$HOLDERS_LOCK" "$WORK/hl.lock"; then cases=$((cases + 1)); fail "holders lock: $1 (did not land)" "$(cat "$WORK/m.out")"; return; fi
   holders_row "$1" "$2" "$WORK/hl.lock"
@@ -2958,11 +2968,11 @@ echo
 # prose-block mutants (P1-P4). +2 (#13782 D4): the connector-on webhook TLS trust-anchor row and its deferred mutant. +2 (#13782 review F5): the rehearsal render-key parity row and its mutant.
 # +7 (#12867 J-b2 R11/U7): live freeze check, bastion+drifted lock RED, co-updated lock+vars RED, mutated ci_ssh RED, non-bastion lock/ci_ssh inert PASS, unreadable holder RED.
 # +2 (#10582 G1b PR-C review): R11 ci_ssh_pubkey index-flip RED + /* ... */ comment-wrapped decoy RED.
-# +38 (#13918): 24 connector-unit sandboxing rows (12 per-directive mutants, the [Unit] move, three drop-in paths, seven
-# that undo the four in place, one must-PASS), 9 probe/lock parity rows and 5 holders-lock expression rows.
+# +40 (#13918): 26 connector-unit sandboxing rows (12 per-directive mutants, the [Unit] move, three drop-in paths, eight
+# that undo the four in place, two must-PASS), 9 probe/lock parity rows and 5 holders-lock expression rows.
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((512 + 3 * NFT_RAN))
+MIN_CASES=$((514 + 3 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi
