@@ -890,4 +890,4 @@ hostname per web host.
 - **`deploy.` stays on web-1 until step 7.** Config push and the Inngest operations hooks use it.
 - **What would reopen the load balancer.** A measured Inngest step outage caused by the Cloudflare path.
 
-The plan is `knowledge-base/project/plans/2026-12-27-infra-per-host-deploy-hostnames-plan.md`.
+The plan is `knowledge-base/project/plans/archive/20261227-125544-2026-12-27-infra-per-host-deploy-hostnames-plan.md`.

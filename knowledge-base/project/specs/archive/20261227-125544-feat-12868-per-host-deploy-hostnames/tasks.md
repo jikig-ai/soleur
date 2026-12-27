@@ -1,6 +1,6 @@
 # Tasks: per-host deploy hostnames (#12868)
 
-Plan: `knowledge-base/project/plans/2026-12-27-infra-per-host-deploy-hostnames-plan.md`
+Plan: `knowledge-base/project/plans/archive/20261227-125544-2026-12-27-infra-per-host-deploy-hostnames-plan.md`
 Lane: cross-domain · Threshold: single-user incident · Epic: #9421
 
 Every merge and dispatch waits for the owner's typed go on the exact command.
