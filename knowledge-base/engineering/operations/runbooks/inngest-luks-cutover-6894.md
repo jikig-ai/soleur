@@ -323,8 +323,9 @@ no arm-token consumer for it any more. The dated history of the verb stays in AD
 
 - **What stays in force:** §5c (sole-copy protection, key loss, total loss, deliberate unprotect, break-glass, revert) and the
   `op=resume` recovery for an inherited `done` after a host replace. `DOPPLER_TOKEN_INNGEST_ARM` is
-  not revoked by this retirement (that revoke is a separate, owner-reserved act, #12229). `op=rollback` and `op=resume` no longer use it
-  (corrected 2026-12-23, #12158).
+  not revoked by this retirement. `op=rollback` and `op=resume` no longer use it
+  (corrected 2026-12-23, #12158). #14722 removed it from config (2026-12-26); for whether it is
+  live, see "Removal of the arm token" in `inngest-server.md`.
 - **A second LUKS cutover** (for example onto a recreated volume) needs a reviewed re-introduction of the verb: a revert of the
   #9927 item 8 retirement PR, or a new reviewed design. Do not improvise a Doppler write of `INNGEST_LUKS_CUTOVER`; read the
   flag live first, and treat a non-terminal value as an in-flight FSM you must not race.
@@ -491,11 +492,12 @@ The detection and recovery stance of each mode is in the ADR table. The owner of
 Doppler secret and the Terraform state value `random_password.inngest_redis_luks.result`); its writers are the arm token,
 `DOPPLER_TOKEN_TF` and the host boot token `inngest-boot`. **Superseded 2026-12-22 (#14388), as to "TWO independent copies" and "the host boot token `inngest-boot`":** the running host's system disk holds a
 third copy until the host is replaced, and `inngest-boot` has been read-only since 2026-11-11; the current writers are in the
-encryption-posture ledger row `hcloud_volume.inngest_redis_luks`.
+encryption-posture ledger row `hcloud_volume.inngest_redis_luks`. **Superseded 2026-12-26 (#12158), as to the arm token as a
+writer:** #14722 removed it from config; for whether it is live, see "Removal of the arm token" in `inngest-server.md`.
 
 | Mode (ADR table row) | Procedure |
 | --- | --- |
-| Doppler secret deleted | Stop. Deliver a `manual-rerun` of the per-merge apply, with the owner's per-command go-ahead naming it (it applies the whole per-merge plan; "Delivery route") (the create of the Doppler copy alone is legal there and restores the value held in state). Confirm the next drift run shows no pending change at `doppler_secret.inngest_redis_luks_key`. The restored value is the state value, not proven to open the volume: "Before any host replace", at the end of Route B, applies here too. |
+| Doppler secret deleted | Stop. Deliver a `manual-rerun` of the per-merge apply, with the owner's per-command go-ahead naming it (it applies the whole per-merge plan; "Delivery route") (the create of the Doppler copy alone is legal there and restores the value held in state). Confirm the next drift run shows no pending change at `doppler_secret.inngest_redis_luks_key`. The restored value is the state value, not proven to open the volume: "Before any host replace", at the end of Route B, applies here too. **Added 2026-12-26 (#14722):** while either arm-token item is out of config but not yet destroyed, every `manual-rerun` stops at the destroy guard; use Route B then (state: "Removal of the arm token" in `inngest-server.md`). |
 | Doppler secret overwritten | Stop; do not dispatch any apply (a repair is a secret update with `random_password` a no-op, and the per-merge HALT blocks an update of the pair unattended, correctly). Route A: restore the previous value from Doppler version history (plan tier and rollback scope not measured, #9927; never print values or diffs). **Superseded 2026-10-20 (#9927), as to "plan tier and rollback scope not measured":** Route A is **unverified; treat it as unavailable and plan on Route B**. Recorded 2026-10-20: the plan tier is not measurable from the CLI (no plan field); the `soleur-inngest/prd` config log holds 68 entries back to 2026-07-23 (89 days old), which a 3-day activity-log window (documented for the free Developer plan) could not hold; a rollback restores one log entry (a secret add, update or delete), not a whole config (documented, never run); an owner who still chooses Route A reads the entry's age first (it must be inside the 7-day repair horizon stated in the ADR-282 2026-10-22 addendum) and never prints the diff. Route B, when history is unavailable: the Terraform state value is the second, independent copy, so this is NOT total loss; the owner writes it back (below). If the state copy is gone too, follow "Both copies lost" below. **While the Doppler value stays overwritten, every infra-path merge's per-merge apply plans an update of the Doppler copy and halts on the rotation HALT: merge infra PRs with `[skip-web-platform-apply]` until the key is repaired.** |
 | Terraform state entry lost | Stop; do not apply. The per-merge HALT blocks a create of `random_password.inngest_redis_luks` (alone or with the Doppler copy); a create of the Doppler copy alone stays legal. **This halt wedges every merge's per-merge apply, so all infra delivery stops, not only the inngest store, until the owner repairs state** (an `import {}` block is not a route that plans as a no-op: it plans the same replacement); until then merging needs `[skip-web-platform-apply]` and applies nothing. Rehearsed offline by `inngest-redis-luks-import-rehearsal.test.sh`: verified on local state with a synthetic value; not run against R2-backed state. Follow "State-loss recovery: owner procedure" directly below the table; result and limits: the ADR-282 addendum of 2026-10-19. The repository owner decides the repair; no agent applies it. |
 | Both copies lost | **Added 2026-12-22 (#14388):** stop; dispatch no host replace, and do not reboot or stop the host. The store stays readable while the running host keeps the volume open, whatever the probe says, and that host's system disk may hold the last copy of the passphrase: a `SOLEUR_INNGEST_LUKS_KEY_PROBE` row from the current host with `verdict=ok` says the cached key still opens the volume. A missing, stale or `indeterminate` row says nothing either way. No route to read the key off the host is built or rehearsed; escalate to the owner. It is total loss only once the volume is closed and no copy opens it: then follow "After a total loss" below. |
@@ -553,13 +555,12 @@ Preconditions, before the write:
 
 Credentials. The state read takes the R2 backend credentials from `prd_terraform` through `--only-secrets
 AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY`, so the read/write Hetzner token and the other secrets in that config are not
-injected. The write needs a Doppler token scoped to `soleur-inngest/prd` (the owner's own login, or the arm token
-`DOPPLER_TOKEN_INNGEST_ARM`); if a token is used, supply it only as `DOPPLER_TOKEN` on the two `soleur-inngest` commands
-(an exported token for the wrong project would break the first `doppler run`), and never print it. Run from the repository
+injected. The write uses the owner's own Doppler login, which must reach `soleur-inngest/prd`. The block unsets `DOPPLER_TOKEN`:
+an exported token for the wrong project would break the first `doppler run`. Run from the repository
 root:
 
 ```
-( set -o pipefail
+( set -o pipefail; unset DOPPLER_TOKEN
   v=$(doppler run -p soleur -c prd_terraform --only-secrets AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- sh -c 'terraform -chdir=apps/web-platform/infra init -input=false -lockfile=readonly >/dev/null && terraform -chdir=apps/web-platform/infra state pull' | jq -er '[.resources[] | select(.mode == "managed" and .type == "random_password" and .name == "inngest_redis_luks" and .module == null) | .instances[0].attributes.result] | if length == 1 and (.[0] | type == "string" and test("^[A-Za-z0-9]{40}$")) then .[0] else error("no unique 40-char value") end') \
   && printf %s "$v" | doppler secrets set INNGEST_REDIS_LUKS_KEY -p soleur-inngest -c prd --silent \
   && [ "$(printf %s "$(doppler secrets get INNGEST_REDIS_LUKS_KEY -p soleur-inngest -c prd --plain)" | sha256sum)" = "$(printf %s "$v" | sha256sum)" ] \
