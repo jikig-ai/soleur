@@ -198,8 +198,8 @@ run_checks() {
       # gnudd (gnu-coreutils 9.7 on Ubuntu 26.04, page-aligned buffer); fall back to dd on hosts
       # without gnudd (Ubuntu 24.04, where dd is GNU coreutils).
       _i find "$STORE_ROOT" -maxdepth 1 -mindepth 1 -print -quit >/dev/null 2>&1 || rd=1
-      dd_bin=dd
-      if command -v gnudd >/dev/null 2>&1; then dd_bin=gnudd; fi
+      dd_bin="dd"
+      if command -v gnudd >/dev/null 2>&1; then dd_bin="gnudd"; fi
       _i "$dd_bin" if="$STORE_MAPPER" of=/dev/null bs=4096 count=1 iflag=direct >/dev/null 2>&1 || rd=1
       [ "$rd" -eq 0 ] || miss store_unreadable
       if v="$(_pct pcent "$STORE_ROOT")"; then

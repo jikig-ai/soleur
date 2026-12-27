@@ -134,7 +134,7 @@ env:
 jobs:
   cutover:
     if: inputs.mode != 'wipe' && inputs.mode != 'wipe_finish' && inputs.mode != 'wipe_check' && inputs.mode != 'snapshot_clear'
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-26.04 # OpenSSH >= 9.9 for mlkem768x25519-sha256 (#13777)
     timeout-minutes: 120
     environment: web-platform-infra-apply
     concurrency:
@@ -919,7 +919,7 @@ jobs:
   # reaches a child on STDIN (here-string), never as `NAME=value` on an env -i line.
   wipe:
     if: inputs.mode == 'wipe' || inputs.mode == 'wipe_finish' || inputs.mode == 'wipe_check' || inputs.mode == 'snapshot_clear'
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-26.04 # OpenSSH >= 9.9 for mlkem768x25519-sha256 (#13777)
     timeout-minutes: 30
     environment: web-platform-infra-apply
     concurrency:
@@ -1618,7 +1618,7 @@ jobs:
   notify-failure:
     needs: [cutover, wipe]
     if: always() && (((needs.cutover.result == 'failure' || needs.cutover.result == 'cancelled') && needs.cutover.outputs.started != 'false') || ((needs.wipe.result == 'failure' || needs.wipe.result == 'cancelled') && needs.wipe.outputs.started != 'false'))
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-26.04 # OpenSSH >= 9.9 for mlkem768x25519-sha256 (#13777)
     timeout-minutes: 5
     permissions:
       contents: read

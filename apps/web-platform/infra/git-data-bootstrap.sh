@@ -701,7 +701,7 @@ _nft_drop=no
 if command -v nft >/dev/null 2>&1; then
   _nft_out=""
   if _nft_out="$(nft list chain inet soleur_git_data output 2>/dev/null)" \
-     && grep -q '169\.254\.169\.254' <<<"$_nft_out"; then
+     && [[ "$_nft_out" == *169.254.169.254* ]]; then
     _nft_drop=yes
   fi
 fi
