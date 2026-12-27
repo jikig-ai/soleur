@@ -2488,10 +2488,10 @@ t_apply_job_git_data_volume_halt_executes() { # T69d
     [[ "$APPLY_SPAN_RC" == "0" ]] || detail="${detail} instrument-${MUT_NAMES[$i]}-rc=${APPLY_SPAN_RC}(want 0);"
   done
   # Exactly one assignment in the span: a second one could zero the counter under any token or event name.
-  i="$(_job_block "$WORKFLOW_YML" "apply" | grep -vE '^[[:space:]]*#' | grep -cE "git_data_volume_changes=[^']")"
+  i="$(_job_block "$WORKFLOW_YML" "apply" | grep -vE '^[[:space:]]*#' | grep -cE "git_data_volume_changes=[^']" || true)"
   [[ "$i" == "1" ]] || detail="${detail} git_data_volume_changes assigned ${i} times (want 1);"
   # The unlock refusal sits after the span, so its text is read from the job: it must say whose review an ack needs.
-  i="$(_job_block "$WORKFLOW_YML" "apply" | grep -cF "Do NOT ack it yourself: revert it, or get the owner's and the CLO's review first")"
+  i="$(_job_block "$WORKFLOW_YML" "apply" | grep -cF "Do NOT ack it yourself: revert it, or get the owner's and the CLO's review first" || true)"
   [[ "$i" == "1" ]] || detail="${detail} unlock-refusal-text ${i} times (want 1);"
   # This PR's own delivery (protection off -> on) must fall through.
   _gdv_plan "$GDV_ADDR" '["update"]' "" '{"delete_protection":false}' '{"delete_protection":true}' > "$plan"
