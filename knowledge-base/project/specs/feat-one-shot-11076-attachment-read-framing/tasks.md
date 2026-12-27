@@ -11,22 +11,22 @@ Rulings: `decision-challenges.md` in this folder. Load soleur:typescript-node be
 
 ## 1. Tests first
 
-- [ ] 1.1 `apps/web-platform/test/untrusted-content.test.ts`: add the hook's `describe` from plan Phase 2. Include the relative path outside the folder, the unresolvable path inside it, and the throwing getter with an `agent_id`.
-- [ ] 1.2 `apps/web-platform/test/untrusted-content-wiring.test.ts`: `Read` column in the six-row matrix, registered-hook test with both hashed ids, identity `+ 3`, census rows, single-rewriter test.
-- [ ] 1.3 Run the two files and see the new cases fail.
+- [x] 1.1 `apps/web-platform/test/untrusted-content.test.ts`: add the hook's `describe` from plan Phase 2. Include the relative path outside the folder, the unresolvable path inside it, and the throwing getter with an `agent_id`.
+- [x] 1.2 `apps/web-platform/test/untrusted-content-wiring.test.ts`: `Read` column in the six-row matrix, registered-hook test with both hashed ids, identity `+ 3`, census rows, single-rewriter test.
+- [x] 1.3 Run the two files and see the new cases fail.
 
 ## 2. Hook
 
-- [ ] 2.1 `server/untrusted-content.ts`: `attachment` source, preamble, threshold, imports, `emitReadFrame`, `createAttachmentReadFramingHook`, header comments.
-- [ ] 2.2 `server/agent-runner-query-options.ts`: register beside the `gh` entry in the same condition; update both comments (one flag, three hooks).
-- [ ] 2.3 The two test files, `test/untrusted-content-eval.test.ts` and `test/agent-runner-query-options.test.ts` pass locally; typecheck passes.
-- [ ] 2.4 Try each Guard Contract mutation once and confirm the named test goes red.
+- [x] 2.1 `server/untrusted-content.ts`: `attachment` source, preamble, threshold, imports, `emitReadFrame`, `createAttachmentReadFramingHook`, header comments.
+- [x] 2.2 `server/agent-runner-query-options.ts`: register beside the `gh` entry in the same condition; update both comments (one flag, three hooks).
+- [x] 2.3 The two test files, `test/untrusted-content-eval.test.ts` and `test/agent-runner-query-options.test.ts` pass locally; typecheck passes.
+- [x] 2.4 Try each Guard Contract mutation once and confirm the named test goes red.
 
 ## 3. Records
 
-- [ ] 3.1 ADR-287 addendum: scope statement, delivery result, KB reason, document-text result, disposition table, three enablement additions. Do not edit existing ADR text.
-- [ ] 3.2 `model.c4`: one clause in the API Routes description; run `scripts/regenerate-c4-model.sh`; run `plugins/soleur/test/c4-count-parity.test.sh`, `c4-code-syntax.test.ts` and `c4-render.test.ts`.
-- [ ] 3.3 Runbook `betterstack-log-query.md`: two or three lines for `untrusted-read-frame`.
+- [x] 3.1 ADR-287 addendum: scope statement, delivery result, KB reason, document-text result, disposition table, three enablement additions. Do not edit existing ADR text.
+- [x] 3.2 `model.c4`: one clause in the API Routes description; run `scripts/regenerate-c4-model.sh`; run `plugins/soleur/test/c4-count-parity.test.sh`, `c4-code-syntax.test.ts` and `c4-render.test.ts`.
+- [x] 3.3 Runbook `betterstack-log-query.md`: two or three lines for `untrusted-read-frame`.
 
 ## 4. Before merge
 

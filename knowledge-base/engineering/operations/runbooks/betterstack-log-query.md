@@ -1931,6 +1931,13 @@ sandbox is denied its gh credentials (see the ADR addendum, item 3), so `gh` cal
 volume is near zero; a low count cannot tell "working" from "inert". The alerts are not provisioned; they are
 tracked with #10195.
 
+## `op:"untrusted-read-frame"` (chat attachment note, ADR-287 addendum 2026-12-27 / #11076)
+
+One WARN line per annotated (or failed) chat-attachment read, under the same flag and web-egress condition as the `gh` note above. Fields: `op`,
+`source` (always `attachment`), `outcome` (`annotated` or `error`), `subagent`, `workspaceIdHash`, `sessionIdHash`; never a path or content. Use the
+query above with `--grep untrusted-read-frame`. With the flag off (the default) zero lines is the expected state. An `error` line comes with a
+debounced Sentry event (op `read-frame-error`) and means that read got no note.
+
 ## Egress audit rollup markers (#9545, ADR-288)
 
 The egress gateway's decision log is also rolled up in Vector into per-workspace 15-minute buckets and posted to the app (dark until the
