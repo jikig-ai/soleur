@@ -30,6 +30,7 @@ replaceable. The CTO ruled on this on 2026-11-10, and the ruling is binding:
 - **Deploys and Inngest.** One `deploy-<key>.` hostname per web host through the bastion's connector.
   Inngest reaches the web hosts through a private Hetzner load balancer (ADR-100 Decision 1's "private
   VIP when active-active-N").
+  > **Amended 2026-12-27 (#12868):** the private load balancer is dropped. See the addendum of that date.
 - **Retirement.** New hosts take new keys (`web-3`), never a reused `web-1`. Before web-1 is destroyed,
   every dirty worktree is flushed to git-data, and a read-only count of unflushed worktrees must read zero.
 
@@ -52,6 +53,7 @@ recreate.
 - The bastion (about €4–5 per month) and the private load balancer (about €5–6 per month) are new
   recurring costs. The owner approved both on 2026-11-10. They are recorded in the ledger in the PRs
   that create them.
+  > **Amended 2026-12-27 (#12868):** only the bastion is a recurring cost. The load balancer is not built, so it has no ledger row.
 
 ## Addendum — 2026-11-18 (#12866, step 2a)
 
@@ -867,3 +869,25 @@ service token trio into `soleur-ssh-bridge/prd`) supersedes Track B (`apps/web-p
   `.github/workflows/apply-ci-ssh-key-root.yml`, `apps/web-platform/infra/ci-ssh-key-root.test.sh`, and remaining registry
   rows, and closes `#13786` and `#14105`. `prevent_destroy = true` on `cloudflare_zero_trust_access_application.ssh` in `tunnel.tf`
   stays.
+
+## Addendum — 2026-12-27 (#12868, step 4) — the private load balancer is dropped; per-host hostnames stay
+
+The CTO agent ruled on 2026-12-27 that the private Hetzner load balancer should not be built, and the owner
+decided the same day to drop it. The rest of the "Deploys and Inngest" bullet stands: one `deploy-<key>.`
+hostname per web host.
+
+- **Why.** ADR-100's amendment of 2026-11-13 (#10538) had already superseded the private VIP: `--sdk-url` is
+  the public `https://app.soleur.ai/api/inngest`. That URL is the registration poll only. Step calls follow
+  `serveHost` through the Cloudflare load balancer, so a private one would carry almost no traffic.
+- **Cost.** Hetzner listed its smallest load balancer (LB11) at EUR 7.49 per month excluding VAT on 2026-12-27,
+  above the EUR 5-6 approved on 2026-11-10. Nothing was bought, so there is no expense row.
+- **"No Inngest path names web-1" moves to step 7 (#12871).** The pinned step execution
+  (`server/inngest/exec-placement.ts`) follows the ADR-119 workspaces volume, and the Inngest operations hooks
+  behind `deploy.` act on web-1's own units. The census lists each path.
+- **Order against step 3 (#12867).** The bastion must admit every web host's `:9443` before a per-host ingress
+  rule may name it, and that list is baked into its `user_data`. That change and its replace go before the last
+  move of `local.jump_holder` to `bastion`, while web-1 holds the jump, which saves one drain and re-flip.
+- **`deploy.` stays on web-1 until step 7.** Config push and the Inngest operations hooks use it.
+- **What would reopen the load balancer.** A measured Inngest step outage caused by the Cloudflare path.
+
+The plan is `knowledge-base/project/plans/2026-12-27-infra-per-host-deploy-hostnames-plan.md`.
