@@ -23,7 +23,7 @@
  * pass/fail signal isolates the workspace-source change, not a mock gap.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "fs";
+import { mkdtempSync, renameSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 
@@ -128,6 +128,13 @@ afterEach(() => {
 });
 
 describe("Concierge open-document context — active-workspace parity", () => {
+  it("reads nothing when the knowledge base is a link, as the page that shows the document", async () => {
+    const kb = path.join(workspacesRoot, ACTIVE_WS_ID, "knowledge-base");
+    renameSync(kb, `${kb}-moved`);
+    symlinkSync(`${kb}-moved`, kb);
+    expect(await resolveConciergeDocumentContext({ userId: MEMBER_ID, contextPath: "knowledge-base/shared-postmortem.md" })).toEqual({});
+  });
+
   it("resolves the open doc from the ACTIVE workspace, not the solo column", async () => {
     const out = await resolveConciergeDocumentContext({
       userId: MEMBER_ID,

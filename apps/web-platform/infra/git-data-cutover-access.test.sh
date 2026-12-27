@@ -2297,12 +2297,13 @@ check("N-if: notify-failure needs [cutover, wipe] and its if: is EXACTLY always(
       notify.get("needs") == ["cutover", "wipe"] and nif == NIF, (notify.get("needs"), nif))
 JOBKEYS = {"needs", "if", "runs-on", "timeout-minutes", "permissions", "steps"}
 cut_keys = set(job.keys())
-check("N-jobkeys: every job key is on its allowlist — notify-failure carries exactly {needs, if, runs-on, timeout-minutes, permissions, steps} (no environment, concurrency, env, outputs, continue-on-error), and the cutover job carries no continue-on-error, permissions, env or defaults",
+check("N-jobkeys: every job key is on its allowlist — notify-failure carries exactly {needs, if, runs-on, timeout-minutes, permissions, steps} (no environment, concurrency, env, outputs, continue-on-error), the cutover job carries no continue-on-error, permissions, env or defaults, and both pin runs-on: ubuntu-26.04 (OpenSSH >= 9.9 for mlkem768x25519-sha256, #13777)",
       bool(notify) and set(notify.keys()) == JOBKEYS
       and cut_keys <= {"if", "runs-on", "timeout-minutes", "environment", "concurrency", "outputs", "steps"}
+      and job.get("runs-on") == "ubuntu-26.04" and notify.get("runs-on") == "ubuntu-26.04"
       and notify.get("permissions") == {"contents": "read", "issues": "write"}
       and isinstance(notify.get("timeout-minutes"), int) and notify["timeout-minutes"] <= 10,
-      (sorted(set(notify.keys()) ^ JOBKEYS), sorted(cut_keys)))
+      (sorted(set(notify.keys()) ^ JOBKEYS), sorted(cut_keys), job.get("runs-on"), notify.get("runs-on")))
 check("N-secrets: notify-failure references exactly {GITHUB_TOKEN, RESEND_API_KEY} — no Doppler token, no flag-write token",
       bool(notify) and secrets_in(notify) == ["GITHUB_TOKEN", "RESEND_API_KEY"], secrets_in(notify))
 # A `secrets` token that is not `secrets.NAME` (toJSON(secrets), secrets[env.X]) is a binding no census sees, and a
@@ -3757,6 +3758,9 @@ g2n_row g2n-14-body-id-renamed 2 's#^        id: body$#        id: bodz#' "N-ref
 # #10138 — the notify body binds the typed volume id and nothing else from the inputs.
 g2n_row g2n-15-wipe-volume-from-lineage 2 's#^          WIPE_VOLUME_ID: \$\{\{ inputs\.volume_id \}\}$#          WIPE_VOLUME_ID: ${{ inputs.lineage }}#' "N-body:"
 g2n_row g2n-16-second-input-bound 1 's#^          WIPE_VOLUME_ID: \$\{\{ inputs\.volume_id \}\}$#&\n          WIPE_ORIGIN: ${{ inputs.origin_run }}#' "N-body:"
+# #13777 / #14762 — cutover and notify-failure pin runs-on: ubuntu-26.04 (OpenSSH >= 9.9 for mlkem768x25519-sha256).
+g2n_row g2n-17-cutover-runs-on-2404 2 '/^  cutover:$/,/^  wipe:$/s#^    runs-on: ubuntu-26\.04#    runs-on: ubuntu-24.04#' "N-jobkeys:"
+g2n_row g2n-18-notify-runs-on-2404 2 '/^  notify-failure:$/,$s#^    runs-on: ubuntu-26\.04#    runs-on: ubuntu-24.04#' "N-jobkeys:"
 # #9439 — mutants over the runner-side changes (item 8 gc timer + CTO ruling, item 5 probe pre-flight, item 6 unwind marker).
 # The case functions are the SAME ones the MZ rows call (a tightened row tightens its mutant), run against $MUTANT (CASE_SCRIPT).
 # m9439-1: the old warn-and-continue branch is back (a failed restart no longer fails the verb).
@@ -4494,7 +4498,8 @@ fi
 # #11704: plus the six M-ps-* mutants (ps-removed, ps-zero-ignored, ps-empty-passes, ps-fresh-bound, ps-grammar-loosened, ps-token-step-level) = 6, so exactly 188 (measured).
 # #11713 review: plus ps-bound-ge, ps-bound-widened (the exact 75 s bound), ps-limit-1 (the LIMIT 200 pin), ps-trunc-bound (a full 200-row answer refuses), ps-zero-after-age (a =0 row with a bad age is pause_not_on), ps-refused-hidden (the credential-refusal line is surfaced), ps-err-kept (the stderr temp file is removed), ps-secrets-unscoped (--only-secrets) = 8, so exactly 196 (measured).
 # #11713 fix round: plus ps-trunc-retries (a full 200-row answer ends the retry loop at once; the mutant removes the break) = 1, so exactly 197 (measured).
-MUTANT_FLOOR=197
+# #13777 / #14762: plus g2n-17-cutover-runs-on-2404 and g2n-18-notify-runs-on-2404 (job-scoped ubuntu-26.04 runner pins) = 2, so exactly 199 (measured).
+MUTANT_FLOOR=199
 if [ "$MUTANTS_RUN" -ne "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: %s mutants executed, the floor is exactly %s — a matrix row did not land, was deleted, or was added without restating the floor.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -4538,7 +4543,8 @@ fi
 # #12867 J-a: the bridge's generator replaced the workflow's own ssh_config writer; BR 8 -> 7 rows (decode, generate and export run
 # together: one extraction row, two accepted roots x2, the refused address, the terraform branch) and SC 9 -> 8 (SC2 and SC3 merged
 # into one ssh -G row over both hops); the WF/TD/C7/runtime rows were restated in place: 828 -> 826 (measured).
-FLOOR=826
+# #13777 / #14762: plus g2n-17-cutover-runs-on-2404 and g2n-18-notify-runs-on-2404 x 2 = 4: 826 -> 830 (measured).
+FLOOR=830
 _ran=$((passes + fails + SKIPPED))
 if [ "$_ran" -ne "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: %s assertions ran/declared, the floor is exactly %s — cases were deleted, added without restating the floor, skipped, or the suite exited early.\n' "$_ran" "$FLOOR" >&2

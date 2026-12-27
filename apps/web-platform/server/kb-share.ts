@@ -16,6 +16,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
+import { openInKb } from "@/server/kb-open";
 import { isPathInWorkspace } from "@/server/sandbox";
 import { MAX_BINARY_SIZE } from "@/server/kb-limits";
 import {
@@ -236,10 +237,7 @@ export async function createShare(
 
   let handle: fs.promises.FileHandle;
   try {
-    handle = await fs.promises.open(
-      fullPath,
-      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW,
-    );
+    handle = await openInKb(kbRoot, documentPath);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ELOOP" || code === "EMLINK") {
@@ -760,7 +758,12 @@ async function c4ModelExists(
     if (dir.includes("\0") || dir.includes("..")) return false;
     const jsonAbs = path.join(kbRoot, dir, C4_MODEL_JSON);
     if (!isPathInWorkspace(jsonAbs, kbRoot)) return false;
-    return (await fs.promises.stat(jsonAbs)).isFile();
+    const handle = await openInKb(kbRoot, path.join(dir, C4_MODEL_JSON));
+    try {
+      return (await handle.stat()).isFile();
+    } finally {
+      await handle.close().catch(() => {});
+    }
   } catch {
     return false;
   }
