@@ -222,7 +222,7 @@ export async function provisionWorkspaceWithRepo(
   //    cached in memory by `generateInstallationToken` (5-min safety margin),
   //    so the redundant call inside `gitWithInstallationAuth` is free.
   try {
-    await generateInstallationToken(installationId);
+    await generateInstallationToken("customer", installationId);
   } catch (err) {
     throw new Error(`Token generation failed: ${(err as Error).message}`);
   }
@@ -237,7 +237,7 @@ export async function provisionWorkspaceWithRepo(
   const parsed = parseGithubRepoUrl(repoUrl);
   const [access] = await Promise.all([
     parsed
-      ? checkRepoAccess(installationId, parsed.owner, parsed.repo)
+      ? checkRepoAccess("customer", installationId, parsed.owner, parsed.repo)
       : Promise.resolve("degraded" as const),
     (async () => {
       if ((globalThis as Record<symbol, unknown>)[Symbol.for("soleur.kbSemantic.hostedRuntime")]) {

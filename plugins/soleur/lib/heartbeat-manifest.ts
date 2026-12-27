@@ -503,4 +503,16 @@ export const MANIFEST: ManifestEntry[] = [
     exempt_reason:
       "archive-reading repo-side feeder (scripts/deadman-heartbeat-feeder.sh target host-kernel-registry): it queries the Better Stack Logs archive for this host's own SOLEUR_HOST_KERNEL row and beats only when one exists inside the 36 h window, so no host change and no host replace applies to the heartbeat itself (the emitter's delivery is a separate held step, #12386). Not dedicated-host-boot, so ADR-103's replace_target requirement correctly does not fire.",
   },
+  {
+    name: "factory_runner_stg",
+    // #14504 / ADR-352 F23: beat from factory-runner-heartbeat.timer on the factory-runner host
+    // (apps/factory-runner/host, root apps/factory-orchestrator/infra). Born paused; armed only by
+    // `arm-heartbeats.sh --arm-one` after A3. `none` until the A3 flip PR (tracked on #14504) makes it
+    // a fed row.
+    arming: "external-probe",
+    paused: true,
+    feeder: { kind: "none", url_secret: null, tracking_issue: 14504 },
+    exempt_reason:
+      "on-host probe feeder (factory-runner-heartbeat.timer, apps/factory-runner/host) on the dedicated factory-runner host, which belongs to a different Terraform root (apps/factory-orchestrator/infra). The host's only delivery and reprovision path is the attended runner-apply.sh (stages host and host-replace, committed expected sets), which pauses this heartbeat before any apply that removes, replaces or powers off the host. The host is not an apply-web-platform-infra.yml apply_target, so ADR-103's replace_target cannot express it; runner-scripts.test.sh guards that route. In substance a dedicated host boot in another root, classified external-probe because the manifest models only this root's replace routes.",
+  },
 ];

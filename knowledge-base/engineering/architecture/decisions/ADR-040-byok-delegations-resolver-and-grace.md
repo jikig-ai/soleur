@@ -94,3 +94,11 @@ Down migration preserves `audit_byok_use.invocation_id UNIQUE`; everything else 
 - ADR-026 (data-integrity / GDPR boundary): `ADR-026-*.md`
 - WORM precedent: `apps/web-platform/supabase/migrations/048_scope_grants.sql`
 - Lease split: `apps/web-platform/server/byok-lease.ts:101-122`
+
+## Amendment — 2026-12-25 (#14514)
+
+Clarifies the runtime billing and spend-limit boundary recorded in this ADR (OD-08 / `#14514`, reconciling with [ADR-208](./ADR-208-a-delegation-refusal-returns-its-reason-because-a-raise-discards-the-audit-row.md) and the 2026-12-25 amendment to [ADR-045](./ADR-045-byok-delegation-consent-gate-and-in-flight-billing-boundary.md)):
+
+1. **Post-turn accounting RPC, not an instantaneous mid-stream cutoff:** `check_and_record_byok_delegation_use` is invoked by `persistTurnCost` after `messages.create` has already executed against the grantor's Anthropic API key. Per `ADR-208` (`137_byok_cap_breach_audit_row.sql`), refusal branches return a typed `refusal_reason` rather than raising an exception so the `audit_byok_use` row persists instead of rolling back.
+2. **Stop-new-requests / audit-accounting semantics for Decisions #1, #3, #4, and #12:** Hourly and daily delegation limits (`hourly_usd_cap_cents`, `daily_usd_cap_cents`) and revoke-grace checks gate subsequent turn/lease admissions and record attribution — they cannot abort an already-dispatched upstream inference turn, prevent overlapping concurrent requests before settlement, or cap late-reported provider adjustments or taxes. All usage incurred on the grantor's Anthropic API key remains billed directly by Anthropic; grantors should also configure a provider-side spend limit in their Anthropic Console.
+3. **Historical rationale preserved:** The original 2026-05-22 decision table above is preserved verbatim as historical context; any phrasing implying zero provider-side overshoot or instantaneous billing termination is superseded by this amendment and `ADR-208`.

@@ -410,7 +410,7 @@ describe("OpenCode run transport (fake launcher)", () => {
       dataClass: "synthetic",
     });
     await expect(transport.respondToApproval(
-      { runId: "run-1" } as never, "req-1", "allow", lease,
+      { runId: "run-1" } as never, "req-1", "allow",
     )).rejects.toMatchObject({ code: "opencode_approval_unsupported" });
   });
 

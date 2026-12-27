@@ -948,9 +948,9 @@ assert "#9757 smoke: the real curl's own message is a connect failure, with no '
 DASH_ROWS=10
 DASH_SKIPPED=0
 _in_ci_dash() { [[ -n "${GITHUB_ACTIONS:-}" || "${CI:-}" == "1" || "${CI:-}" == "true" ]]; }
-DASH_UBUNTU="$(sed -nE "s/^UBUNTU_BASE='(ubuntu:24\\.04@sha256:[0-9a-f]{64})'\$/\\1/p" "$SCRIPT_DIR/git-data-runcmd-rehearsal.test.sh" 2>/dev/null | sed -n '1p')"
+DASH_UBUNTU="$(sed -nE "s/^UBUNTU_BASE='(ubuntu:26\\.04@sha256:[0-9a-f]{64})'\$/\\1/p" "$SCRIPT_DIR/git-data-runcmd-rehearsal.test.sh" 2>/dev/null | sed -n '1p')"
 assert "#9757 dash row: the ubuntu image is named by tag@sha256:<64-hex> (read from git-data-runcmd-rehearsal.test.sh)" \
-  "[[ '$DASH_UBUNTU' =~ ^ubuntu:24\\.04@sha256:[0-9a-f]{64}\$ ]]"
+  "[[ '$DASH_UBUNTU' =~ ^ubuntu:26\\.04@sha256:[0-9a-f]{64}\$ ]]"
 # Bounded pull retry (3 attempts): a registry hiccup is retried, a persistent failure is the CI FAILURE below.
 dash_image_ready() {
   local i

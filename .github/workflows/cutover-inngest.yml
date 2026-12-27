@@ -92,9 +92,9 @@ jobs:
     # twin op=arm was retired by #9927 item 8). It gates on the `inngest-cutover` GitHub Environment
     # (required-reviewer rule, TF-provisioned in inngest-arm-write-token.tf): declaring `environment: inngest-cutover`
     # holds the run in "Waiting" until a human approves the dispatch — the ack that
-    # hr-menu-option-ack-not-prod-write-auth requires. (DOPPLER_TOKEN_INNGEST_ARM itself is a repo
-    # secret, not an environment secret — the TF App cannot write env secrets; the reviewer gate on
-    # the JOB is what enforces the ack.) Every other op binds `deploy-channel` (the main-only
+    # hr-menu-option-ack-not-prod-write-auth requires. (The write token,
+    # DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE, is a secret of that environment, set by a relay script because
+    # the TF App cannot write env secrets; the reviewer gate on the JOB is what enforces the ack.) Every other op binds `deploy-channel` (the main-only
     # branch-policy environment, #9294 PR-B), which carries no reviewer gate — the trio's
     # delivery channel — preserving their existing no-approval behaviour.
     # #7228: op=resume writes INNGEST_CUTOVER_FLIP=flushed, which AUTHORIZES a prod scheduler
@@ -146,7 +146,7 @@ jobs:
       # #9755: op=backup's Hetzner snapshot credential comes from Tier B (the ADR-241 O10
       # mechanism): the environment-scoped DOPPLER_TOKEN_INFRA_PRIVILEGED, present on
       # inngest-cutover since runbook step O3. The `if:` confines the whole-project export to
-      # backup dispatches; the conditional `with:` mirrors the arm-token injection idiom and
+      # backup dispatches; the conditional `with:` mirrors the write-token injection idiom and
       # gives the op-set parity check a uniform extraction anchor. No `doppler-token-legacy`
       # input is passed: a missing environment secret is the loader's verdict=no_credential_source refusal, never a
       # silent Tier-A fallback (the git-data-cutover.yml::wipe precedent for a
@@ -165,68 +165,55 @@ jobs:
         with:
           doppler-project: soleur-deploy-channel
           doppler-token-deploy-channel: ${{ secrets.DOPPLER_TOKEN_DEPLOY_CHANNEL }}
-      # #6369 — the read/write token for the flip writes to the ISOLATED soleur-inngest/prd
-      # (op=rollback writes INNGEST_CUTOVER_FLIP=rollback; op=resume writes
-      # INNGEST_CUTOVER_FLIP=flushed). op=arm, op=reflush and op=luks-cutover, its other
-      # consumers, were retired by #9927 item 8 — these two are the ONLY remaining consumers, so
-      # the owner-reserved revoke of the token stays blocked on them. It is a REPO secret, so GitHub resolves it on EVERY dispatch — including the
-      # `|| ''` unbound one — and the Tier-B census's `''`-arm clause bans an UNCONDITIONAL
-      # `secrets.` reference to it on a `''`-armed job: the conditional-expression mask this
-      # used to carry was correct behaviour but statically unverifiable. The `if:` is now the
-      # delivery gate the census CAN see (security F2/C5); the `&& secrets … || ''`
-      # expression stays as the op-set parity anchor and a second mask. $GITHUB_ENV carries
-      # the value into the run step below — a step-env var cannot be `if:`-scoped per key,
-      # so the token cannot ride the run step's own env: block. On every other dispatch this
-      # step is SKIPPED and the var stays unset: the script refuses an empty token exactly
-      # as it did under the mask.
-      # It is a repo secret; the op=rollback/op=resume JOB declares `environment: inngest-cutover`,
-      # which holds the run for the required-reviewer approval before any step (incl. this write)
-      # runs — the gate is on the JOB, not the secret (the TF App cannot write env secrets).
-      - name: Export Inngest arm token (gated ops only)
-        if: inputs.op == 'rollback' || inputs.op == 'resume'
-        env:
-          DOPPLER_TOKEN_INNGEST_ARM: ${{ (inputs.op == 'rollback' || inputs.op == 'resume') && secrets.DOPPLER_TOKEN_INNGEST_ARM || '' }}
-        run: echo "DOPPLER_TOKEN_INNGEST_ARM=$DOPPLER_TOKEN_INNGEST_ARM" >> "$GITHUB_ENV"
-      # #9927 step D2-2 / #12158 — the REPLACEMENT write token (design
+      # #9927 step D2-2 / #12158 — the write token for the flip writes to the ISOLATED soleur-inngest/prd
+      # (op=rollback writes INNGEST_CUTOVER_FLIP=rollback, op=resume writes INNGEST_CUTOVER_FLIP=flushed; design
       # arm-token-replacement-design-12158.md, CTO rulings D1/D1b/D1c). It is an
       # ENVIRONMENT secret on `inngest-cutover` — the main-only, required-reviewer-gated
       # environment this job already declares for these two ops — so on an unbound `|| ''`
       # dispatch it does not resolve at all (env-scoped secrets are unreachable with no
-      # environment bound), the strictly narrower delivery versus the arm token's repo
-      # scope. Same injection idiom as the arm export above: the `if:` is the delivery gate
-      # the census sees, the `&& secrets … || ''` ternary is the op-set parity anchor and a
-      # second mask, and $GITHUB_ENV carries the value into the run step. On every other
-      # dispatch this step is SKIPPED and the var stays unset.
+      # environment bound). A repo secret would resolve on EVERY dispatch. The `if:` is the delivery gate because the
+      # Tier-B census can verify it (a masked expression alone it cannot, #9755), the `&& secrets … || ''` ternary is the op-set parity anchor and a
+      # second mask, and $GITHUB_ENV carries the value into the run step (a step-env var cannot be
+      # `if:`-scoped per key). On every other dispatch this step is SKIPPED and the var stays unset.
       - name: Export Inngest write token (gated ops only)
         if: inputs.op == 'rollback' || inputs.op == 'resume'
         env:
           DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE: ${{ (inputs.op == 'rollback' || inputs.op == 'resume') && secrets.DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE || '' }}
         run: echo "DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE=$DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE" >> "$GITHUB_ENV"
-      # The FIRST credential step of rollback and resume (D1c): an authenticated Doppler read
-      # with the NEW token, refusing with the named verdict `write_token_stale` — fail closed.
-      # Two refusal arms, one verdict: the environment secret is unset (never seeded, or the
-      # dispatch bound the '' arm — impossible in practice for these two ops, but the check
-      # states it) or it no longer authenticates against soleur-inngest/prd. A `-replace` of
-      # doppler_service_token.inngest_cutover_write mints a new key and leaves the environment
-      # secret stale; the remedy is re-running the staged relay script, then re-dispatching —
-      # never falling back to the arm token (D1: a missing secret must refuse, no legacy
-      # fallback to Tier A). No value is ever printed: the read target is DOPPLER_PROJECT, a
-      # non-secret config value.
+      # The FIRST credential step of rollback and resume (D1c): an authenticated, bounded Doppler read with
+      # the write token, fail closed. Each outcome has its own verdict and exit code (#12158):
+      #   3 write_token_stale       the environment secret is empty
+      #   4 write_token_stale       Doppler rejected the token. A `-replace` of
+      #                             doppler_service_token.inngest_cutover_write mints a new key and leaves the
+      #                             environment secret stale; the remedy is the relay script, then a new dispatch
+      #   5 write_token_unverified  anything else: the read did not run or finish, or gave an unknown answer
+      # There is no fallback to another token (D1: a missing secret must refuse). Neither the value nor Doppler's
+      # output is ever printed. The read target is DOPPLER_PROJECT, a non-secret config value; success needs exit
+      # code 0 AND a line equal to the project's name, because an empty read with exit code 0 proves nothing.
+      # Recovery: "Recovery order" in knowledge-base/engineering/operations/runbooks/inngest-server.md.
       - name: Write-token freshness check (gated ops only)
         if: inputs.op == 'rollback' || inputs.op == 'resume'
         # No env: — DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE arrives via $GITHUB_ENV from the export
         # step above, so the environment secret's name appears on exactly one step (the
         # op-set parity anchor the census and the G2 pins count).
         run: |
+          rb="'Recovery order' in knowledge-base/engineering/operations/runbooks/inngest-server.md"
           if [[ -z "${DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE:-}" ]]; then
-            echo "::error::verdict=write_token_stale — DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE is empty: the inngest-cutover environment secret did not resolve (approve the environment's required-reviewer gate; if it is genuinely unset, run the relay script knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/relay-inngest-write-token.sh). Refusing BEFORE any write."
-            exit 1
+            echo "::error::verdict=write_token_stale — DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE is empty: the inngest-cutover environment secret did not resolve. Follow $rb. Refusing BEFORE any write."
+            exit 3
           fi
-          if ! DOPPLER_TOKEN="$DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE" doppler secrets get DOPPLER_PROJECT -p soleur-inngest -c prd --plain >/dev/null 2>&1; then
-            echo "::error::verdict=write_token_stale — the inngest-cutover environment secret no longer authenticates against soleur-inngest/prd (a -replace of doppler_service_token.inngest_cutover_write mints a new key and strands this secret). Re-run the relay script knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/relay-inngest-write-token.sh, then re-dispatch. Refusing BEFORE any write."
-            exit 1
+          rc=0
+          out="$(DOPPLER_TOKEN="$DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE" timeout -k 5 30 doppler secrets get DOPPLER_PROJECT -p soleur-inngest -c prd --plain 2>&1)" || rc=$?
+          # The auth patterns are those of read_cause in .github/actions/infra-credentials/action.yml, plus `invalid service token`.
+          if [[ "$rc" -ne 0 ]] && grep -qiE -e 'invalid auth token|unauthorized|invalid service token' -e 'HTTP 40[13]([^0-9]|$)' <<<"$out"; then
+            echo "::error::verdict=write_token_stale — Doppler rejected the inngest-cutover environment secret. Do not replace the token yet. Follow $rb. Refusing BEFORE any write."
+            exit 4
           fi
-          echo "::notice::write-token check OK — the inngest-cutover environment secret authenticates on soleur-inngest/prd."
+          if [[ "$rc" -ne 0 ]] || ! grep -qxF 'soleur-inngest' <<<"$out"; then
+            echo "::error::verdict=write_token_unverified — This read does not show whether the token is good (rc=$rc). rc 124, 126, 127 or 137: the read did not run or finish; do not touch the token, dispatch again; if it repeats, check Doppler's status or the runner's install step. rc 0: Doppler accepted the token but the answer was not the project name; suspect the comparison in this check, do not touch the token, dispatch again once; if it repeats, fix the comparison in a PR. Any other rc: dispatch again once; if it repeats while Doppler is healthy, go to step 2 of $rb. Refusing BEFORE any write."
+            exit 5
+          fi
+          echo "::notice::write-token check OK — the inngest-cutover environment secret reads soleur-inngest/prd. Write access was not tested."
       - name: Run cutover host op via webhook
         env:
           OP: ${{ inputs.op }}

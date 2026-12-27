@@ -557,3 +557,7 @@ its guarded steps anyway.
   module, `scripts/lib/gha_if_split.py`.
 
 Rulings: `knowledge-base/project/specs/archive/20261218-035029-feat-one-shot-14319-cancelled-run-concurrency-locks/decision-challenges.md`.
+
+## Addendum - 2026-12-18 (#14320)
+
+Append-only; nothing above is edited. The A8 exemption keys `apply-sentry-infra.yml:sentry-destroy-required` and `apply-rundevoo-infra.yml:rundevoo-destroy-required` are retired: both workflows left A8 scope when their `concurrency:` block moved from workflow level to the job-level `apply` group (ADR-032 Amendment 2026-12-18), and the `EXEMPT` literal in `pr-fanout-ledger.test.sh` stays the single source of truth for what remains. Where the 2026-09-24 text names the `vendor-pin-required` / `sentry-destroy-required` "aggregators" and `vendor-pin-verify.yml`'s `cancel-in-progress: false` block, read the collapsed single required jobs (their `if: always()` verdict step is what still runs on a reaped run) and no concurrency block on `vendor-pin-verify.yml`.

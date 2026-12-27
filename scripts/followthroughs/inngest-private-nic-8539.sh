@@ -54,9 +54,11 @@ STAGES="$(printf '%s\n' "$ROWS" \
 
 if [[ -z "$STAGES" ]]; then
   echo "TRANSIENT: no private_nic_* emission in 30d — the helper is not on the host yet." >&2
-  echo "           #8539's code merging does not deliver it. It reaches the host only via:" >&2
+  echo "           #8539's code merging does not deliver it. It reaches the host only via a replace." >&2
+  echo "           First do 'Before any replace, rehearse' in knowledge-base/engineering/operations/runbooks/inngest-server.md" >&2
+  echo "           (look for the hold issue, then rehearse to get the server id). Then:" >&2
   echo "             gh workflow run apply-web-platform-infra.yml \\" >&2
-  echo "               -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f reason='deliver the #8539 NIC converge'" >&2
+  echo "               -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed> -f reason='deliver the #8539 NIC converge'" >&2
   echo "               (the job runs the strict-SSL preflight first; read #12742 first)" >&2
   echo "           followed by a human-approved: gh workflow run cutover-inngest.yml -f op=resume" >&2
   exit 2

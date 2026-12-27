@@ -218,7 +218,7 @@ echo "-- consumption census (derived site set, not a member list) --"
 #     class; `rtk git --no-verify` already matches via the space, pre-fragment.
 #   incidents.test.sh:252/258/264 — test-internal assertion literals inside
 #     strip_command_bodies cases (fixture text, not a gate pattern).
-#   pre-closing-technical-fork-gate.test.sh:869 — a stderr-line regex
+#   pre-closing-technical-fork-gate.test.sh:870 — a stderr-line regex
 #     `(^|: )line [0-9]+:`; `rm ` inside `arm ` trips candidacy — not a
 #     command boundary.
 #   resolve-regenerable-conflicts.test.sh:719 — `_PUSH_RE` `[^-[:alnum:]]`
@@ -250,7 +250,7 @@ EXEMPTIONS=(
   ".claude/hooks/lib/incidents.sh:326"
   ".claude/hooks/lib/incidents.sh:331"
   ".claude/hooks/incidents.test.sh:252"
-  ".claude/hooks/pre-closing-technical-fork-gate.test.sh:869"
+  ".claude/hooks/pre-closing-technical-fork-gate.test.sh:870"
   ".claude/hooks/incidents.test.sh:258"
   ".claude/hooks/incidents.test.sh:264"
   "plugins/soleur/scripts/resolve-regenerable-conflicts.test.sh:719"

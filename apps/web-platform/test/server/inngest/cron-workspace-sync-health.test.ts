@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { InstallationNotBoundError } from "@/server/github/installation-errors";
 
 // cron-workspace-sync-health — read-only daily scan that reports workspaces
 // which are repo_status='ready' but github_installation_id IS NULL (so the
@@ -43,6 +44,13 @@ let USERS_ROWS: {
   github_username?: string | null;
 }[] = [];
 let USERS_QUERY_ERROR: { message: string } | null = null;
+// #14378 Part 2: arm-1 solo verification reads `workspace_members`.
+// When null (default), derives solo-owner rows from USERS_ROWS so existing
+// arm-1 fixtures keep working; tests can set explicit rows or an error.
+let WORKSPACE_MEMBERS_ROWS:
+  | { workspace_id: string; user_id: string; role: string }[]
+  | null = null;
+let WORKSPACE_MEMBERS_QUERY_ERROR: { message: string } | null = null;
 // #5470: per-row install is resolved from the user's solo WORKSPACE via
 // resolveInstallationIdForWorkspace (from("workspaces").eq("id", id).maybeSingle()).
 // Backfilled-solo invariant (mig 080): the solo workspace install mirrors the
@@ -127,6 +135,39 @@ const serviceFrom = vi.fn((table: string) => {
     } as Record<string, unknown>;
     return chain;
   }
+  if (table === "workspace_members") {
+    let rangeFrom: number | null = null;
+    let rangeTo: number | null = null;
+    const chain: Record<string, unknown> = {};
+    for (const m of ["select", "in", "order", "eq"]) {
+      chain[m] = () => chain;
+    }
+    chain.range = (from: number, to: number) => {
+      rangeFrom = from;
+      rangeTo = to;
+      return chain;
+    };
+    chain.then = (resolve: (v: unknown) => unknown) => {
+      const err = WORKSPACE_MEMBERS_QUERY_ERROR ?? USERS_QUERY_ERROR;
+      const allRows =
+        WORKSPACE_MEMBERS_ROWS !== null
+          ? WORKSPACE_MEMBERS_ROWS
+          : USERS_ROWS.map((u) => ({
+              workspace_id: u.id,
+              user_id: u.id,
+              role: "owner",
+            }));
+      const sliced =
+        rangeFrom !== null && rangeTo !== null
+          ? allRows.slice(rangeFrom, rangeTo + 1)
+          : allRows;
+      return Promise.resolve({
+        data: err ? null : sliced,
+        error: err,
+      }).then(resolve);
+    };
+    return chain;
+  }
   throw new Error(`unexpected service table ${table}`);
 });
 
@@ -134,10 +175,38 @@ vi.mock("@/lib/supabase/service", () => ({
   createServiceClient: () => ({ from: serviceFrom }),
 }));
 
-const reportSilentFallbackSpy = vi.fn();
+const assertCustomerInstallationBoundSpy = vi.fn();
+vi.mock("@/server/github/customer-bindings", () => ({
+  assertCustomerInstallationBound: (...args: unknown[]) =>
+    assertCustomerInstallationBoundSpy(...args),
+}));
+
+const notifyInboxItemSpy = vi.fn(async (..._args: unknown[]) => "inbox-item-id");
+vi.mock("@/server/notifications", () => ({
+  notifyInboxItem: (...args: unknown[]) => notifyInboxItemSpy(...args),
+}));
+
+const addBreadcrumbSpy = vi.fn();
+vi.mock("@sentry/nextjs", () => ({
+  addBreadcrumb: (breadcrumb: unknown) => addBreadcrumbSpy(breadcrumb),
+  captureException: vi.fn(),
+}));
+
+import { createHash } from "node:crypto";
+const { reportSilentFallbackSpy } = vi.hoisted(() => ({
+  reportSilentFallbackSpy: vi.fn(),
+}));
+const hashUserIdValue = (id: string) =>
+  `h-${createHash("sha256").update(id).digest("hex").slice(0, 12)}`;
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: reportSilentFallbackSpy,
   warnSilentFallback: vi.fn(),
+  hashUserId: (id: string) =>
+    `h-${createHash("sha256").update(id).digest("hex").slice(0, 12)}`,
+}));
+vi.mock("@/server/userid-pseudonymize", () => ({
+  hashUserIdValue: (id: string) =>
+    `h-${createHash("sha256").update(id).digest("hex").slice(0, 12)}`,
 }));
 
 const postSentryHeartbeatSpy = vi.fn(async () => {});
@@ -159,65 +228,33 @@ vi.mock("@/server/github-app", () => ({
     getDefaultBranchHeadCommitAtSpy(...(args as [number, string, string])),
 }));
 
-// Arm-1 reconcile reads the owner's login through resolveGithubLoginForUser,
-// builds the reachable set and asks the binding authority (all mocked here so
-// no real github-app/network IO runs), then backfills via a conditional
-// writeRepoColsToWorkspace (spied to assert the args).
-type ReachableSetShape = {
-  ids: number[];
-  membershipIds: number[];
-  membershipDegraded: boolean;
-  loginLookupDegraded: boolean;
-};
-const EMPTY_REACHABLE: ReachableSetShape = {
-  ids: [],
-  membershipIds: [],
-  membershipDegraded: false,
-  loginLookupDegraded: false,
-};
-const resolveReachableSpy = vi.fn(
-  async (
-    _service: unknown,
-    _userId: string,
-    _login: string | null,
-    _signal?: AbortSignal,
-  ): Promise<ReachableSetShape> => EMPTY_REACHABLE,
-);
-type OwningOutcome =
+// Arm-1 reconcile asks the shared binding authority (checkBindingAuthority,
+// mocked here so no real github-app/network IO runs), then backfills via a
+// conditional writeRepoColsToWorkspace (spied to assert the args).
+type AuthorityOutcome =
   | { outcome: "owned"; installId: number }
   | { outcome: "no-write" }
+  | { outcome: "installation-not-bound" }
   | { outcome: "not-visible" }
+  | { outcome: "identity-required" }
+  | { outcome: "identity-unavailable" }
   | { outcome: "indeterminate"; stage: string };
-const resolveOwningDetailedSpy = vi.fn(
-  async (_args: {
-    reachable: ReachableSetShape;
-    owner: string;
-    repo: string;
-    callerLogin: string;
-    signal?: AbortSignal;
-  }): Promise<OwningOutcome> => ({ outcome: "not-visible" }),
+const checkBindingAuthoritySpy = vi.fn(
+  async (
+    _kind: string,
+    _args: {
+      service: unknown;
+      userId: string;
+      owner: string;
+      repo: string;
+      feature: string;
+    },
+  ): Promise<AuthorityOutcome> => ({ outcome: "not-visible" }),
 );
 vi.mock("@/server/reachable-installations", () => ({
-  resolveReachableInstallationIdsDetailed: (...a: unknown[]) =>
-    resolveReachableSpy(...(a as [unknown, string, string | null])),
-  resolveOwningInstallationForRepoDetailed: (...a: unknown[]) =>
-    resolveOwningDetailedSpy(...(a as [Parameters<typeof resolveOwningDetailedSpy>[0]])),
-}));
-
-// The owner's GitHub login. Default: the USERS_ROWS github_username for that id.
-const resolveGithubLoginForUserSpy = vi.fn(
-  async (
-    _service: unknown,
-    userId: string,
-    _feature: string,
-  ): Promise<{ ok: true; login: string | null } | { ok: false }> => ({
-    ok: true,
-    login: USERS_ROWS.find((r) => r.id === userId)?.github_username ?? null,
-  }),
-);
-vi.mock("@/server/github-login", () => ({
-  resolveGithubLoginForUser: (...a: unknown[]) =>
-    resolveGithubLoginForUserSpy(...(a as [unknown, string, string])),
+  BINDING_AUTHORITY_DEADLINE_MS: 20_000,
+  checkBindingAuthority: (...a: unknown[]) =>
+    checkBindingAuthoritySpy(...(a as Parameters<typeof checkBindingAuthoritySpy>)),
 }));
 
 const writeRepoColsSpy = vi.fn(
@@ -254,9 +291,17 @@ vi.mock("@/server/session-sync", async (importOriginal) => {
       appendKbSyncRowForWorkspaceSpy(...(a as [])),
   };
 });
-// @/server/logger is NOT mocked — syncWorkspace is mocked, so the module logger
-// arg is never exercised, and a wholesale mock would drop named exports
-// (createChildLogger) that sibling real modules need transitively.
+// Keep repeated vi.resetModules() from constructing a pino transport per test.
+// Sibling real modules still receive both logger export shapes (#14411).
+vi.mock("@/server/logger", () => {
+  const makeLogger = () => ({
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    debug: vi.fn(),
+  });
+  return { default: makeLogger(), createChildLogger: makeLogger };
+});
 // node:fs — control workspaceDirExists per test (default: dir present).
 const fsStatSpy = vi.fn(async () => ({ isDirectory: () => true }));
 vi.mock("node:fs", async (importOriginal) => {
@@ -292,8 +337,15 @@ beforeEach(() => {
   READY_WORKSPACE_QUERY_ERROR = null;
   USERS_ROWS = [];
   USERS_QUERY_ERROR = null;
+  WORKSPACE_MEMBERS_ROWS = null;
+  WORKSPACE_MEMBERS_QUERY_ERROR = null;
   WORKSPACE_INSTALL_BY_ID = {};
   serviceFrom.mockClear();
+  notifyInboxItemSpy.mockClear();
+  notifyInboxItemSpy.mockResolvedValue("inbox-item-id");
+  assertCustomerInstallationBoundSpy.mockReset();
+  assertCustomerInstallationBoundSpy.mockResolvedValue(undefined);
+  addBreadcrumbSpy.mockReset();
   wsEqSpy.mockClear();
   usersEqSpy.mockClear();
   usersInSpy.mockClear();
@@ -302,11 +354,8 @@ beforeEach(() => {
   postSentryHeartbeatSpy.mockClear();
   getDefaultBranchHeadCommitAtSpy.mockReset();
   getDefaultBranchHeadCommitAtSpy.mockResolvedValue(null);
-  resolveReachableSpy.mockReset();
-  resolveReachableSpy.mockResolvedValue(EMPTY_REACHABLE);
-  resolveOwningDetailedSpy.mockReset();
-  resolveOwningDetailedSpy.mockResolvedValue({ outcome: "not-visible" });
-  resolveGithubLoginForUserSpy.mockClear();
+  checkBindingAuthoritySpy.mockReset();
+  checkBindingAuthoritySpy.mockResolvedValue({ outcome: "not-visible" });
   writeRepoColsSpy.mockReset();
   writeRepoColsSpy.mockResolvedValue({ written: true });
   syncWorkspaceSpy.mockReset();
@@ -584,6 +633,53 @@ describe("cron-workspace-sync-health — stale-sync-failed (item 2)", () => {
       expect.objectContaining({ feature: "workspace-sync-health", op: "scan-went-quiet" }),
     );
   });
+
+  it("typed-skips an unbound installation instead of reporting stale-sync-failed", async () => {
+    READY_WORKSPACE_ROWS = [{ id: "user-unbound", repo_url: null }];
+    USERS_ROWS = [
+      { id: "user-unbound", kb_sync_history: [okFalse], github_installation_id: 99 },
+    ];
+    assertCustomerInstallationBoundSpy.mockRejectedValueOnce(
+      new InstallationNotBoundError(99),
+    );
+    const handler = await importHandler();
+
+    await handler({ step: makeStep(), logger });
+
+    expect(assertCustomerInstallationBoundSpy).toHaveBeenCalledWith(99);
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(addBreadcrumbSpy).toHaveBeenCalledTimes(1);
+    expect(addBreadcrumbSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: "info",
+        data: expect.objectContaining({ workspaceIdHash: hashUserIdValue("user-unbound") }),
+      }),
+    );
+    expect(JSON.stringify(addBreadcrumbSpy.mock.calls)).not.toContain("user-unbound");
+  });
+
+  it("propagates credential and unknown arm-2 binding-check failures", async () => {
+    READY_WORKSPACE_ROWS = [{ id: "user-binding-error", repo_url: null }];
+    USERS_ROWS = [
+      {
+        id: "user-binding-error",
+        kb_sync_history: [okFalse],
+        github_installation_id: 99,
+      },
+    ];
+    assertCustomerInstallationBoundSpy.mockRejectedValueOnce(
+      new Error("synthetic credential unavailable"),
+    );
+    const handler = await importHandler();
+
+    await expect(handler({ step: makeStep(), logger })).rejects.toThrow(
+      "synthetic credential unavailable",
+    );
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ op: "stale-sync-failed" }),
+    );
+  });
 });
 
 // Item 3 (#4717): the WENT-QUIET class — ready + installed users whose LATEST
@@ -630,7 +726,7 @@ describe("cron-workspace-sync-health — went-quiet (item 3, #4717)", () => {
     const handler = await importHandler();
     await handler({ step: makeStep(), logger });
 
-    expect(getDefaultBranchHeadCommitAtSpy).toHaveBeenCalledWith(123, "acme", "widget");
+    expect(getDefaultBranchHeadCommitAtSpy).toHaveBeenCalledWith("customer", 123, "acme", "widget");
     expect(reportSilentFallbackSpy).toHaveBeenCalledTimes(1);
     expect(reportSilentFallbackSpy).toHaveBeenCalledWith(
       expect.anything(),
@@ -813,7 +909,7 @@ describe("cron-workspace-sync-health — went-quiet (item 3, #4717)", () => {
     await handler({ step: makeStep(), logger });
 
     // Probe runs with the WORKSPACE-resolved install (555), not the NULL users col.
-    expect(getDefaultBranchHeadCommitAtSpy).toHaveBeenCalledWith(555, "acme", "widget");
+    expect(getDefaultBranchHeadCommitAtSpy).toHaveBeenCalledWith("customer", 555, "acme", "widget");
     expect(reportSilentFallbackSpy).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
@@ -873,6 +969,69 @@ describe("cron-workspace-sync-health — went-quiet (item 3, #4717)", () => {
     expect(result).toEqual({ ok: true, findings: [], error: null });
     expect(postSentryHeartbeatSpy).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
   });
+
+  it("typed-skips an unbound installation before the GitHub probe, without went-quiet reports", async () => {
+    USERS_ROWS = [userRow({ id: "user-unbound-q", lastOkDaysAgo: 10 })];
+    assertCustomerInstallationBoundSpy.mockRejectedValueOnce(
+      new InstallationNotBoundError(123),
+    );
+    getDefaultBranchHeadCommitAtSpy.mockResolvedValue(Date.now());
+    const handler = await importHandler();
+
+    const result = await handler({ step: makeStep(), logger });
+
+    expect(result).toEqual({ ok: true, findings: [], error: null });
+    expect(assertCustomerInstallationBoundSpy).toHaveBeenCalledWith(123);
+    expect(getDefaultBranchHeadCommitAtSpy).not.toHaveBeenCalled();
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(addBreadcrumbSpy).toHaveBeenCalledTimes(1);
+    expect(addBreadcrumbSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: "info",
+        data: expect.objectContaining({ workspaceIdHash: hashUserIdValue("user-unbound-q") }),
+      }),
+    );
+    expect(postSentryHeartbeatSpy).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+  });
+
+  it("typed-skips a refusal raised by the probe after the entry re-check, without a probe error report", async () => {
+    USERS_ROWS = [userRow({ id: "user-unbound-race-q", lastOkDaysAgo: 10 })];
+    getDefaultBranchHeadCommitAtSpy.mockRejectedValue(
+      new InstallationNotBoundError(123),
+    );
+    const handler = await importHandler();
+
+    await handler({ step: makeStep(), logger });
+
+    expect(assertCustomerInstallationBoundSpy).toHaveBeenCalledWith(123);
+    expect(getDefaultBranchHeadCommitAtSpy).toHaveBeenCalledTimes(1);
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(addBreadcrumbSpy).toHaveBeenCalledTimes(1);
+    expect(addBreadcrumbSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: "info",
+        data: expect.objectContaining({ workspaceIdHash: hashUserIdValue("user-unbound-race-q") }),
+      }),
+    );
+  });
+
+  it("propagates credential and unknown arm-3 binding-check failures", async () => {
+    USERS_ROWS = [userRow({ id: "user-binding-error-q", lastOkDaysAgo: 10 })];
+    assertCustomerInstallationBoundSpy.mockRejectedValueOnce(
+      new Error("synthetic credential unavailable"),
+    );
+    getDefaultBranchHeadCommitAtSpy.mockResolvedValue(Date.now());
+    const handler = await importHandler();
+
+    await expect(handler({ step: makeStep(), logger })).rejects.toThrow(
+      "synthetic credential unavailable",
+    );
+    expect(getDefaultBranchHeadCommitAtSpy).not.toHaveBeenCalled();
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ op: "went-quiet-probe" }),
+    );
+  });
 });
 
 // #5675: arm-1 is no longer a pure reporter — for a ready+NULL-install SOLO
@@ -881,7 +1040,6 @@ describe("cron-workspace-sync-health — went-quiet (item 3, #4717)", () => {
 // auto-detected). Unresolvable / team findings keep the visible folded signal;
 // a degraded probe no-ops as transient.
 describe("cron-workspace-sync-health — arm-1 reconcile (#5675)", () => {
-  const OWNED_REACHABLE: ReachableSetShape = { ...EMPTY_REACHABLE, ids: [501] };
   const SOLO_URL = "https://github.com/synthetic-owner/synthetic-repo";
 
   function skipReport(workspaceId: string) {
@@ -895,30 +1053,18 @@ describe("cron-workspace-sync-health — arm-1 reconcile (#5675)", () => {
   it("solo owner with write on the repository: conditional backfill of the owned id, no signal", async () => {
     WORKSPACE_ROWS = [{ id: "solo-1", repo_url: SOLO_URL }];
     USERS_ROWS = [{ id: "solo-1", github_username: "synthetic-owner" }];
-    resolveReachableSpy.mockResolvedValue(OWNED_REACHABLE);
-    resolveOwningDetailedSpy.mockResolvedValue({ outcome: "owned", installId: 501 });
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "owned", installId: 501 });
     const handler = await importHandler();
     const step = makeStep();
     await handler({ step, logger });
 
-    // The owner's login comes from the shared login resolver, keyed on the solo id.
-    expect(resolveGithubLoginForUserSpy).toHaveBeenCalledWith(
-      expect.anything(),
-      "solo-1",
-      "workspace-sync-health",
-    );
-    expect(resolveReachableSpy).toHaveBeenCalledWith(
-      expect.anything(),
-      "solo-1",
-      "synthetic-owner",
-      expect.any(AbortSignal),
-    );
-    expect(resolveOwningDetailedSpy).toHaveBeenCalledWith(
+    expect(checkBindingAuthoritySpy).toHaveBeenCalledWith(
+      "customer",
       expect.objectContaining({
-        reachable: OWNED_REACHABLE,
+        userId: "solo-1",
         owner: "synthetic-owner",
         repo: "synthetic-repo",
-        callerLogin: "synthetic-owner",
+        feature: "workspace-sync-health",
       }),
     );
     // Conditional write: only while the installation is still null and the
@@ -936,7 +1082,7 @@ describe("cron-workspace-sync-health — arm-1 reconcile (#5675)", () => {
   it("a conditional write that matched 0 rows: no re-sync and no Sentry event", async () => {
     WORKSPACE_ROWS = [{ id: "solo-1", repo_url: SOLO_URL }];
     USERS_ROWS = [{ id: "solo-1", github_username: "synthetic-owner" }];
-    resolveOwningDetailedSpy.mockResolvedValue({ outcome: "owned", installId: 501 });
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "owned", installId: 501 });
     writeRepoColsSpy.mockResolvedValue({ written: false });
     const handler = await importHandler();
     await handler({ step: makeStep(), logger });
@@ -951,7 +1097,7 @@ describe("cron-workspace-sync-health — arm-1 reconcile (#5675)", () => {
   ] as const)("%s: skip with its reason, no write, the signal kept", async (_label, result, reason) => {
     WORKSPACE_ROWS = [{ id: "solo-2", repo_url: SOLO_URL }];
     USERS_ROWS = [{ id: "solo-2", github_username: "synthetic-owner" }];
-    resolveOwningDetailedSpy.mockResolvedValue(result);
+    checkBindingAuthoritySpy.mockResolvedValue(result);
     const handler = await importHandler();
     await handler({ step: makeStep(), logger });
 
@@ -959,10 +1105,35 @@ describe("cron-workspace-sync-health — arm-1 reconcile (#5675)", () => {
     expect(skipReport("solo-2")?.[1]).toMatchObject({ tags: { reason } });
   });
 
+  it("installation-not-bound: one info breadcrumb with hashed workspaceId, no per-tick report, no write or sync", async () => {
+    WORKSPACE_ROWS = [{ id: "solo-unbound", repo_url: SOLO_URL }];
+    USERS_ROWS = [{ id: "solo-unbound", github_username: "synthetic-owner" }];
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "installation-not-bound" });
+    const handler = await importHandler();
+
+    await handler({ step: makeStep(), logger });
+
+    expect(writeRepoColsSpy).not.toHaveBeenCalled();
+    expect(syncWorkspaceSpy).not.toHaveBeenCalled();
+    expect(skipReport("solo-unbound")).toBeUndefined();
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(addBreadcrumbSpy).toHaveBeenCalledTimes(1);
+    expect(addBreadcrumbSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: "info",
+        data: expect.objectContaining({
+          workspaceIdHash: hashUserIdValue("solo-unbound"),
+          reason: "installation-not-bound",
+        }),
+      }),
+    );
+    expect(JSON.stringify(addBreadcrumbSpy.mock.calls)).not.toContain("solo-unbound");
+  });
+
   it("the skip arm reports through the message path with the reason tag and a per-reason fingerprint", async () => {
     WORKSPACE_ROWS = [{ id: "solo-2", repo_url: SOLO_URL }];
     USERS_ROWS = [{ id: "solo-2", github_username: "synthetic-owner" }];
-    resolveOwningDetailedSpy.mockResolvedValue({ outcome: "no-write" });
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "no-write" });
     const handler = await importHandler();
     await handler({ step: makeStep(), logger });
 
@@ -979,45 +1150,42 @@ describe("cron-workspace-sync-health — arm-1 reconcile (#5675)", () => {
     expect(JSON.stringify(report)).not.toContain("synthetic-repo");
   });
 
-  it("team workspace (finding id is not a users.id): skip(team-workspace-never-auto-detect), no login read, no resolver call", async () => {
+  it("team workspace (finding id is not a users.id): skip(team-workspace-never-auto-detect), no authority call", async () => {
     WORKSPACE_ROWS = [{ id: "team-uuid", repo_url: "https://github.com/synthetic-org/repo" }];
     USERS_ROWS = []; // no users row for this id → not solo
     const handler = await importHandler();
     await handler({ step: makeStep(), logger });
 
-    expect(resolveGithubLoginForUserSpy).not.toHaveBeenCalled();
-    expect(resolveReachableSpy).not.toHaveBeenCalled();
+    expect(checkBindingAuthoritySpy).not.toHaveBeenCalled();
     expect(writeRepoColsSpy).not.toHaveBeenCalled();
     expect(skipReport("team-uuid")?.[1]).toMatchObject({
       tags: { reason: "team-workspace-never-auto-detect" },
     });
   });
 
-  it("an owner with no GitHub login: skip(owner-login-unresolved) with zero GitHub checks", async () => {
+  it("an owner with no GitHub login: skip(owner-login-unresolved)", async () => {
     WORKSPACE_ROWS = [{ id: "solo-3", repo_url: SOLO_URL }];
     USERS_ROWS = [{ id: "solo-3", github_username: null }];
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "identity-required" });
     const handler = await importHandler();
     await handler({ step: makeStep(), logger });
 
-    expect(resolveReachableSpy).not.toHaveBeenCalled();
-    expect(resolveOwningDetailedSpy).not.toHaveBeenCalled();
     expect(writeRepoColsSpy).not.toHaveBeenCalled();
     expect(skipReport("solo-3")?.[1]).toMatchObject({ tags: { reason: "owner-login-unresolved" } });
   });
 
-  it("a degraded login read is transient: no check, no write, no skip signal", async () => {
+  it("a degraded login read is transient: no write, no skip signal", async () => {
     WORKSPACE_ROWS = [{ id: "solo-4", repo_url: SOLO_URL }];
     USERS_ROWS = [{ id: "solo-4", github_username: "synthetic-owner" }];
-    resolveGithubLoginForUserSpy.mockResolvedValueOnce({ ok: false });
+    checkBindingAuthoritySpy.mockResolvedValueOnce({ outcome: "identity-unavailable" });
     const handler = await importHandler();
     await handler({ step: makeStep(), logger });
 
-    expect(resolveOwningDetailedSpy).not.toHaveBeenCalled();
     expect(writeRepoColsSpy).not.toHaveBeenCalled();
     expect(skipReport("solo-4")).toBeUndefined();
   });
 
-  it("an inconclusive answer is transient: no write, one folded arm1-indeterminate signal with the stage and count", async () => {
+  it("an inconclusive answer (including covered-probe) is transient: no write, one folded arm1-indeterminate signal", async () => {
     WORKSPACE_ROWS = [
       { id: "solo-4", repo_url: SOLO_URL },
       { id: "solo-5", repo_url: SOLO_URL },
@@ -1026,7 +1194,7 @@ describe("cron-workspace-sync-health — arm-1 reconcile (#5675)", () => {
       { id: "solo-4", github_username: "synthetic-owner" },
       { id: "solo-5", github_username: "synthetic-owner" },
     ];
-    resolveOwningDetailedSpy.mockResolvedValue({ outcome: "indeterminate", stage: "lookup" });
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "indeterminate", stage: "covered-probe" });
     const handler = await importHandler();
     const step = makeStep();
     await handler({ step, logger });
@@ -1039,7 +1207,7 @@ describe("cron-workspace-sync-health — arm-1 reconcile (#5675)", () => {
     expect(folded[0][0]).toBeNull();
     expect(folded[0][1]).toMatchObject({
       feature: "workspace-sync-health",
-      tags: { stage: "lookup" },
+      tags: { stage: "covered-probe" },
       extra: { count: 2 },
     });
     expect(step.calls).toContainEqual({ name: "report-arm1-indeterminate" });
@@ -1051,7 +1219,7 @@ describe("cron-workspace-sync-health — arm-1 reconcile (#5675)", () => {
   it("arm1-indeterminate is emitted exactly once even when the steps replay", async () => {
     WORKSPACE_ROWS = [{ id: "solo-4", repo_url: SOLO_URL }];
     USERS_ROWS = [{ id: "solo-4", github_username: "synthetic-owner" }];
-    resolveOwningDetailedSpy.mockResolvedValue({ outcome: "indeterminate", stage: "write-check" });
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "indeterminate", stage: "write-check" });
     // Inngest-style memoization: a step that already completed returns its
     // stored result on replay without running its callback again.
     const memo = new Map<string, unknown>();
@@ -1075,7 +1243,7 @@ describe("cron-workspace-sync-health — arm-1 reconcile (#5675)", () => {
     expect(folded).toHaveLength(1);
   });
 
-  it("a repository URL that does not parse strictly: skip(malformed-repo-url), no login read, no resolver call, the signal kept", async () => {
+  it("a repository URL that does not parse strictly: skip(malformed-repo-url), no authority call, the signal kept", async () => {
     WORKSPACE_ROWS = [
       { id: "solo-mal", repo_url: null },
       { id: "solo-mal-2", repo_url: "https://example.com/synthetic-owner/synthetic-repo" },
@@ -1089,8 +1257,7 @@ describe("cron-workspace-sync-health — arm-1 reconcile (#5675)", () => {
     const handler = await importHandler();
     await handler({ step: makeStep(), logger });
 
-    expect(resolveGithubLoginForUserSpy).not.toHaveBeenCalled();
-    expect(resolveReachableSpy).not.toHaveBeenCalled();
+    expect(checkBindingAuthoritySpy).not.toHaveBeenCalled();
     expect(writeRepoColsSpy).not.toHaveBeenCalled();
     for (const id of ["solo-mal", "solo-mal-2", "solo-mal-3"]) {
       expect(skipReport(id)?.[1]).toMatchObject({ tags: { reason: "malformed-repo-url" } });
@@ -1103,8 +1270,7 @@ describe("cron-workspace-sync-health — arm-1 reconcile (#5675)", () => {
       { id: "team-uuid", repo_url: "https://github.com/synthetic-org/repo" }, // skip (team)
     ];
     USERS_ROWS = [{ id: "solo-1", github_username: "synthetic-owner" }];
-    resolveReachableSpy.mockResolvedValue(OWNED_REACHABLE);
-    resolveOwningDetailedSpy.mockResolvedValue({ outcome: "owned", installId: 501 });
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "owned", installId: 501 });
     const handler = await importHandler();
     const result = await handler({ step: makeStep(), logger });
 
@@ -1131,7 +1297,7 @@ describe("cron-workspace-sync-health — arm-1 reconcile (#5675)", () => {
     WORKSPACE_ROWS = [{ id: "solo-1", repo_url: SOLO_URL }];
     READY_WORKSPACE_ROWS = [{ id: "solo-1", repo_url: SOLO_URL }];
     USERS_ROWS = [{ id: "solo-1", github_username: "synthetic-owner", kb_sync_history: [] }];
-    resolveOwningDetailedSpy.mockResolvedValue({ outcome: "owned", installId: 501 });
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "owned", installId: 501 });
     getDefaultBranchHeadCommitAtSpy.mockResolvedValue(Date.now());
     const handler = await importHandler();
     await handler({ step: makeStep(), logger });
@@ -1154,7 +1320,7 @@ describe("cron-workspace-sync-health — arm-1 immediate re-sync after backfill 
   function reconcilable() {
     WORKSPACE_ROWS = [SOLO];
     USERS_ROWS = [{ id: "solo-1", github_username: "synthetic-owner" }];
-    resolveOwningDetailedSpy.mockResolvedValue({ outcome: "owned", installId: 501 });
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "owned", installId: 501 });
   }
 
   it("3.1: reconciled solo → backfills, then syncs live HEAD and writes a reconcile_backfill ok:true audit row; emits NO Inngest event (I6)", async () => {
@@ -1194,6 +1360,48 @@ describe("cron-workspace-sync-health — arm-1 immediate re-sync after backfill 
     expect(step.sendEvent).not.toHaveBeenCalled();
     // Reconciled + synced → no standing failure signal.
     expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+  });
+
+  it("a write-sentinel InstallationNotBoundError becomes a deterministic skip with no sync or audit", async () => {
+    reconcilable();
+    writeRepoColsSpy.mockRejectedValue(new InstallationNotBoundError(501));
+    const handler = await importHandler();
+
+    await expect(handler({ step: makeStep(), logger })).resolves.toEqual({
+      ok: true,
+      findings: [{ workspaceId: "solo-1", repoUrl: SOLO.repo_url }],
+      error: null,
+    });
+
+    expect(syncWorkspaceSpy).not.toHaveBeenCalled();
+    expect(appendKbSyncRowForWorkspaceSpy).not.toHaveBeenCalled();
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(addBreadcrumbSpy).toHaveBeenCalledTimes(1);
+    expect(addBreadcrumbSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: "info",
+        data: expect.objectContaining({
+          workspaceIdHash: hashUserIdValue("solo-1"),
+          reason: "installation-not-bound",
+        }),
+      }),
+    );
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ reconciled: 0, skipped: 1, synced: 0 }),
+      "Arm-1 reconcile complete",
+    );
+  });
+
+  it("a write-sentinel unrelated error is rethrown and never reaches syncWorkspace", async () => {
+    reconcilable();
+    writeRepoColsSpy.mockRejectedValue(new Error("synthetic write failed"));
+    const handler = await importHandler();
+
+    await expect(handler({ step: makeStep(), logger })).rejects.toThrow(
+      "synthetic write failed",
+    );
+    expect(syncWorkspaceSpy).not.toHaveBeenCalled();
+    expect(appendKbSyncRowForWorkspaceSpy).not.toHaveBeenCalled();
   });
 
   it("3.2: reconciled solo with a missing workspace dir → workspace_not_ready audit row, does NOT sync, does not throw", async () => {
@@ -1236,7 +1444,7 @@ describe("cron-workspace-sync-health — arm-1 immediate re-sync after backfill 
       { id: "solo-1", github_username: "synthetic-owner" },
       { id: "solo-2", github_username: "synthetic-owner" },
     ];
-    resolveOwningDetailedSpy.mockResolvedValue({ outcome: "owned", installId: 501 });
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "owned", installId: 501 });
     syncWorkspaceSpy.mockResolvedValueOnce({
       ok: false,
       error: new Error("non-fast-forward"),
@@ -1275,7 +1483,7 @@ describe("cron-workspace-sync-health — arm-1 immediate re-sync after backfill 
   it("D23: a designed hold (`held` set) keeps the ok:false audit row but skips the op:reconcile-backfill-sync capture", async () => {
     WORKSPACE_ROWS = [{ id: "solo-1", repo_url: "https://github.com/synthetic-owner/repo" }];
     USERS_ROWS = [{ id: "solo-1", github_username: "synthetic-owner" }];
-    resolveOwningDetailedSpy.mockResolvedValue({ outcome: "owned", installId: 501 });
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "owned", installId: 501 });
     syncWorkspaceSpy.mockResolvedValueOnce({
       ok: false,
       error: new Error("non-fast-forward with tracked changes in the working tree"),
@@ -1296,6 +1504,204 @@ describe("cron-workspace-sync-health — arm-1 immediate re-sync after backfill 
         trigger: "reconcile_backfill",
         ok: false,
         error_class: "non_fast_forward",
+      }),
+    );
+  });
+
+  it("installation_not_bound keeps the ok:false audit row but skips duplicate op:reconcile-backfill-sync capture", async () => {
+    WORKSPACE_ROWS = [{ id: "solo-1", repo_url: "https://github.com/synthetic-owner/repo" }];
+    USERS_ROWS = [{ id: "solo-1", github_username: "synthetic-owner" }];
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "owned", installId: 501 });
+    syncWorkspaceSpy.mockResolvedValueOnce({
+      ok: false,
+      error: new Error("not bound"),
+      errorClass: "installation_not_bound",
+    });
+    const handler = await importHandler();
+    await handler({ step: makeStep(), logger });
+
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ op: "reconcile-backfill-sync" }),
+    );
+    expect(appendKbSyncRowForWorkspaceSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      "solo-1",
+      expect.objectContaining({
+        trigger: "reconcile_backfill",
+        ok: false,
+        error_class: "installation_not_bound",
+      }),
+    );
+  });
+});
+
+describe("cron-workspace-sync-health — arm-1 solo-owner reconnect notification (#14378 Part 2)", () => {
+  const SOLO_URL = "https://github.com/synthetic-owner/synthetic-repo";
+
+  it.each([
+    ["owner-login-unresolved", { outcome: "identity-required" as const }, SOLO_URL],
+    ["owner-lacks-repo-write", { outcome: "no-write" as const }, SOLO_URL],
+    ["needs-reauth", { outcome: "not-visible" as const }, SOLO_URL],
+    ["malformed-repo-url", { outcome: "not-visible" as const }, "https://example.invalid/not/github"],
+  ])(
+    "verified solo owner skipped for %s: emits action_required inbox notification with static title, #project deep link, and frozen UTC monthly dedup key",
+    async (reason, authorityOutcome, repoUrl) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-25T12:00:00Z"));
+      try {
+        WORKSPACE_ROWS = [{ id: "solo-notify-1", repo_url: repoUrl }];
+        WORKSPACE_MEMBERS_ROWS = [
+          { workspace_id: "solo-notify-1", user_id: "solo-notify-1", role: "owner" },
+        ];
+        checkBindingAuthoritySpy.mockResolvedValue(authorityOutcome);
+        const mod = await import(
+          "@/server/inngest/functions/cron-workspace-sync-health"
+        );
+        await mod.cronWorkspaceSyncHealthHandler({ step: makeStep(), logger });
+
+        expect(notifyInboxItemSpy).toHaveBeenCalledTimes(1);
+        expect(notifyInboxItemSpy).toHaveBeenCalledWith({
+          workspaceId: "solo-notify-1",
+          userId: "solo-notify-1",
+          severity: "action_required",
+          source: "system",
+          title: "Reconnect GitHub in Settings so Soleur can keep your project up to date.",
+          sourceRef: { path: "/dashboard/settings#project" },
+          deepLinkPath: "/dashboard/settings#project",
+          dedupKey: "repo-reconnect:2026-12",
+        });
+        expect(reportSilentFallbackSpy).toHaveBeenCalledWith(
+          null,
+          expect.objectContaining({
+            feature: "workspace-sync-health",
+            op: "ready-null-installation",
+            tags: { reason },
+          }),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("does NOT notify on installation-not-bound authority refusal", async () => {
+    WORKSPACE_ROWS = [{ id: "solo-hold", repo_url: SOLO_URL }];
+    WORKSPACE_MEMBERS_ROWS = [
+      { workspace_id: "solo-hold", user_id: "solo-hold", role: "owner" },
+    ];
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "installation-not-bound" });
+    const handler = await importHandler();
+    await handler({ step: makeStep(), logger });
+    expect(notifyInboxItemSpy).not.toHaveBeenCalled();
+  });
+
+  it("does NOT notify on InstallationNotBoundError thrown from writeRepoColsToWorkspace", async () => {
+    WORKSPACE_ROWS = [{ id: "solo-hold-write", repo_url: SOLO_URL }];
+    WORKSPACE_MEMBERS_ROWS = [
+      { workspace_id: "solo-hold-write", user_id: "solo-hold-write", role: "owner" },
+    ];
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "owned", installId: 501 });
+    writeRepoColsSpy.mockRejectedValueOnce(new InstallationNotBoundError(501));
+    const handler = await importHandler();
+    await handler({ step: makeStep(), logger });
+    expect(writeRepoColsSpy).toHaveBeenCalledTimes(1);
+    expect(notifyInboxItemSpy).not.toHaveBeenCalled();
+  });
+
+  it("does NOT notify when an N2 workspace gained a second member or demoted the founder (not solo)", async () => {
+    WORKSPACE_ROWS = [
+      { id: "n2-team", repo_url: SOLO_URL },
+      { id: "n2-demoted", repo_url: SOLO_URL },
+    ];
+    WORKSPACE_MEMBERS_ROWS = [
+      { workspace_id: "n2-team", user_id: "n2-team", role: "owner" },
+      { workspace_id: "n2-team", user_id: "other-user", role: "member" },
+      { workspace_id: "n2-demoted", user_id: "n2-demoted", role: "member" },
+    ];
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "no-write" });
+    const handler = await importHandler();
+    await handler({ step: makeStep(), logger });
+
+    expect(checkBindingAuthoritySpy).not.toHaveBeenCalled();
+    expect(notifyInboxItemSpy).not.toHaveBeenCalled();
+  });
+
+  it("does NOT notify for team workspaces", async () => {
+    WORKSPACE_ROWS = [{ id: "team-ws", repo_url: SOLO_URL }];
+    WORKSPACE_MEMBERS_ROWS = [
+      { workspace_id: "team-ws", user_id: "owner-u1", role: "owner" },
+    ];
+    const handler = await importHandler();
+    await handler({ step: makeStep(), logger });
+    expect(notifyInboxItemSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["indeterminate lookup", { outcome: "indeterminate" as const, stage: "lookup" }],
+    ["identity-unavailable", { outcome: "identity-unavailable" as const }],
+  ])("does NOT notify on transient outcome (%s)", async (_label, outcome) => {
+    WORKSPACE_ROWS = [{ id: "solo-trans", repo_url: SOLO_URL }];
+    WORKSPACE_MEMBERS_ROWS = [
+      { workspace_id: "solo-trans", user_id: "solo-trans", role: "owner" },
+    ];
+    checkBindingAuthoritySpy.mockResolvedValue(outcome);
+    const handler = await importHandler();
+    await handler({ step: makeStep(), logger });
+    expect(notifyInboxItemSpy).not.toHaveBeenCalled();
+  });
+
+  it("does NOT notify on reconciled outcome", async () => {
+    WORKSPACE_ROWS = [{ id: "solo-ok", repo_url: SOLO_URL }];
+    WORKSPACE_MEMBERS_ROWS = [
+      { workspace_id: "solo-ok", user_id: "solo-ok", role: "owner" },
+    ];
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "owned", installId: 501 });
+    const handler = await importHandler();
+    await handler({ step: makeStep(), logger });
+    expect(notifyInboxItemSpy).not.toHaveBeenCalled();
+  });
+
+  it("fails closed on workspace_members query error (op=scan-arm1-owners, zero notifications)", async () => {
+    WORKSPACE_ROWS = [{ id: "solo-err", repo_url: SOLO_URL }];
+    WORKSPACE_MEMBERS_QUERY_ERROR = { message: "db down" };
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "no-write" });
+    const handler = await importHandler();
+    await handler({ step: makeStep(), logger });
+    expect(notifyInboxItemSpy).not.toHaveBeenCalled();
+    expect(reportSilentFallbackSpy).toHaveBeenCalledWith(
+      { message: "db down" },
+      expect.objectContaining({
+        feature: "workspace-sync-health",
+        op: "scan-arm1-owners",
+      }),
+    );
+  });
+
+  it("scan-arm1-owners paginates workspace_members past 1000 rows and deduplicates cross-page rows", async () => {
+    WORKSPACE_ROWS = [{ id: "solo-page2", repo_url: SOLO_URL }];
+    // 999 filler rows place the two copies of solo-page2 at indices 999 (end of
+    // page 1) and 1000 (start of page 2), exercising cross-page deduplication.
+    const extraMembers = Array.from({ length: 999 }, (_, i) => ({
+      workspace_id: "other-ws",
+      user_id: `other-u-${i}`,
+      role: "member",
+    }));
+    WORKSPACE_MEMBERS_ROWS = [
+      ...extraMembers,
+      { workspace_id: "solo-page2", user_id: "solo-page2", role: "owner" },
+      // Duplicate row simulating cross-page shift must not disqualify solo ownership.
+      { workspace_id: "solo-page2", user_id: "solo-page2", role: "owner" },
+    ];
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "no-write" });
+    const handler = await importHandler();
+    await handler({ step: makeStep(), logger });
+
+    expect(notifyInboxItemSpy).toHaveBeenCalledTimes(1);
+    expect(notifyInboxItemSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceId: "solo-page2",
+        userId: "solo-page2",
       }),
     );
   });

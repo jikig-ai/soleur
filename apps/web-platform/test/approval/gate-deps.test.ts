@@ -27,6 +27,8 @@ const m = vi.hoisted(() => ({
   tenantRpc: vi.fn(async (_fn: string, _args?: Record<string, unknown>) => ({ data: true, error: null }) as { data: unknown; error: unknown }),
   getFreshTenantClient: vi.fn(),
   notifyApprovalRequested: vi.fn(async (_id: string, _ws: string, _exp: string | null) => true),
+  // Set by one case to answer for the DEFAULT commit resolver; otherwise the real module runs.
+  defaultWorkflowRef: { value: null as null | ((a: unknown) => Promise<string>) },
 }));
 
 // A spawn counter over child_process (delegating to the real one): the gate's HEAD read must execute no process at all.
@@ -48,6 +50,10 @@ vi.mock("node:child_process", async () => {
 });
 vi.mock("@/lib/supabase/service", () => ({ createServiceClient: (...a: unknown[]) => m.createServiceClient(...a) }));
 vi.mock("@/lib/supabase/tenant", () => ({ getFreshTenantClient: (...a: unknown[]) => m.getFreshTenantClient(...a) }));
+vi.mock("@/server/workflow-ref", async (orig) => {
+  const real = await orig<typeof import("@/server/workflow-ref")>();
+  return { ...real, resolveWorkflowRefCommit: (a: never) => (m.defaultWorkflowRef.value ?? (real.resolveWorkflowRefCommit as (x: unknown) => Promise<string>))(a) };
+});
 vi.mock("@/server/approval/notify", () => ({ notifyApprovalRequested: (...a: unknown[]) => (m.notifyApprovalRequested as (...x: unknown[]) => Promise<boolean>)(...a) }));
 vi.mock("@/lib/feature-flags/server", () => ({ getRuntimeFlag: (...a: unknown[]) => m.getRuntimeFlag(...a) }));
 vi.mock("@/server/logger", () => {
@@ -69,7 +75,7 @@ vi.mock("@/server/workspace-resolver", () => ({ resolveCurrentWorkspaceId: vi.fn
 import { createApprovalGateDeps } from "@/server/approval/gate";
 import { runApprovalGate, APPROVAL_UNAVAILABLE_DENY } from "@/server/approval/gate-flow";
 import { ExecutionGrants } from "@/server/approval/grants";
-import { canonicalizeAction } from "@/server/approval/canonical";
+import { ApprovalCanonicalError, canonicalizeAction, WorkflowRefError } from "@/server/approval/canonical";
 import { computeActionHash } from "@/server/approval/hash-key";
 import { buildKbShareTools } from "@/server/kb-share-tools";
 import type { ApprovalRpcClient, RpcResult } from "@/server/approval/service";
@@ -78,6 +84,8 @@ import { reportSilentFallback } from "@/server/observability";
 import { APPROVAL_OPS } from "@/server/approval/ops";
 import { CONVERSATION_ID, MESSAGE_ID, OTHER_WORKSPACE_ID, SAMPLES, TOOLS, USER_ID, WORKSPACE_ID } from "./fixtures";
 
+/** A session that is still open. */
+const LIVE = new AbortController().signal;
 const HEAD = "d".repeat(40);
 /** The registered `approval-head-read-failed` op, exactly as `reportApprovalOp` hands it to the sink: own message, reason as tag and extra, no Error. */
 const headReadFailed = (reason: string) =>
@@ -140,23 +148,29 @@ function tenantFake(): TenantFake {
   return t;
 }
 
+/** The commit the injected resolver answers with; different from HEAD so a workflow start can never pass on the workspace's own commit. */
+const REF_COMMIT = "c".repeat(40);
+
 function makeDeps(over: Partial<Parameters<typeof createApprovalGateDeps>[0]> = {}) {
   const grants = new ExecutionGrants();
   const rpc = rpcRecorder(() => ({ data: null, error: null }));
   const tenant = tenantFake();
   const headSha = vi.fn(async (_p: string) => HEAD);
+  const workflowRefSha = vi.fn(async (_a: unknown) => REF_COMMIT);
   const deps = createApprovalGateDeps({
     userId: USER_ID,
     workspaceId: WORKSPACE_ID,
     repoSlug: REPO,
     workspacePath: "/tmp/ws-gate-deps",
+    installationId: 77,
     grants,
     serviceClient: () => rpc.client,
     tenantClient: tenant.client,
     headSha,
+    workflowRefSha,
     ...over,
   });
-  return { deps, grants, rpc, tenant, headSha };
+  return { deps, grants, rpc, tenant, headSha, workflowRefSha };
 }
 
 describe("createApprovalGateDeps: the grants object", () => {
@@ -178,6 +192,7 @@ describe("createApprovalGateDeps: the grants object", () => {
       conversationId: CONVERSATION_ID,
       approval: deps,
       sendToClient: () => true,
+      reserveSlot: () => true,
       hold: async (_id, _s, wait) => wait(),
       allow: (input) => ({ behavior: "allow", updatedInput: input }),
       logDecision: () => {},
@@ -271,41 +286,113 @@ describe("createApprovalGateDeps: RPC forwarding", () => {
 describe("createApprovalGateDeps: resolveServerDerived", () => {
   it("email_reply: the STORED sender of the owner-scoped inbound item, read by the message id the model named", async () => {
     const { deps, tenant } = makeDeps();
-    const out = await deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID });
+    const out = await deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID }, LIVE);
     expect(out).toEqual({ recipient: "sender@example.test" });
     expect(tenant.fromCalls).toEqual([{ table: "email_triage_items", cols: "id, sender", col: "id", val: MESSAGE_ID }]);
   });
 
   it("email_reply: no message id, a read error, or an empty / non-string sender throws (the action is not approvable)", async () => {
     const { deps, tenant } = makeDeps();
-    await expect(deps.resolveServerDerived(TOOLS.emailReply, {})).rejects.toThrow();
-    await expect(deps.resolveServerDerived(TOOLS.emailReply, { messageId: 7 })).rejects.toThrow();
+    await expect(deps.resolveServerDerived(TOOLS.emailReply, {}, LIVE)).rejects.toThrow();
+    await expect(deps.resolveServerDerived(TOOLS.emailReply, { messageId: 7 }, LIVE)).rejects.toThrow();
     tenant.senderRow = { data: { sender: "ok@example.test" }, error: { code: "XX000" } };
-    await expect(deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID })).rejects.toThrow();
+    await expect(deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID }, LIVE)).rejects.toThrow();
     for (const data of [null, { sender: "" }, { sender: null }, { sender: 5 }]) {
       tenant.senderRow = { data, error: null };
-      await expect(deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID })).rejects.toThrow();
+      await expect(deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID }, LIVE)).rejects.toThrow();
     }
+  });
+
+  // #11534 (R7): what the model got wrong is an input fault; what the platform could not read is a server fault.
+  it.each([
+    ["a malformed id", { messageId: "not-a-uuid" }, null],
+    ["no matching row", { messageId: MESSAGE_ID }, { data: null, error: null }],
+    ["an empty sender", { messageId: MESSAGE_ID }, { data: { sender: "" }, error: null }],
+    ["a null sender", { messageId: MESSAGE_ID }, { data: { sender: null }, error: null }],
+  ])("email_reply: %s is an invalid_input canonical error", async (_name, snapshot, senderRow) => {
+    const { deps, tenant } = makeDeps();
+    if (senderRow) tenant.senderRow = senderRow;
+    await expect(deps.resolveServerDerived(TOOLS.emailReply, snapshot, LIVE)).rejects.toSatisfy(
+      (e: unknown) => e instanceof ApprovalCanonicalError && e.code === "invalid_input",
+    );
+    // A malformed id is refused before any database call.
+    expect(tenant.fromCalls).toHaveLength(senderRow ? 1 : 0);
+  });
+
+  it("email_reply: a malformed id is refused before the tenant client is opened, so a denied client cannot change the outcome", async () => {
+    const tenantClient = vi.fn(() => Promise.reject(new Error("denied")));
+    const { deps } = makeDeps({ tenantClient });
+    await expect(deps.resolveServerDerived(TOOLS.emailReply, { messageId: "not-a-uuid" }, LIVE)).rejects.toMatchObject({ code: "invalid_input" });
+    expect(tenantClient).not.toHaveBeenCalled();
+  });
+
+  it("email_reply: a read error (with or without a row) and a failed tenant client are server faults, never invalid input", async () => {
+    const plain = (e: unknown) => e instanceof Error && !(e instanceof ApprovalCanonicalError);
+    const withCode = (code: string) => (e: unknown) => plain(e) && (e as { code?: unknown }).code === code;
+    const { deps, tenant } = makeDeps();
+    for (const data of [null, { sender: "ok@example.test" }]) {
+      tenant.senderRow = { data, error: { code: "XX000" } };
+      await expect(deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID }, LIVE)).rejects.toSatisfy(withCode("XX000"));
+    }
+    const denied = makeDeps({ tenantClient: () => Promise.reject(new Error("denied")) });
+    await expect(denied.deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID }, LIVE)).rejects.toSatisfy(plain);
+    const none = makeDeps({ tenantClient: async () => null });
+    await expect(none.deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID }, LIVE)).rejects.toSatisfy(withCode("no_tenant"));
   });
 
   it("push: the connected repository and the workspace HEAD resolved FROM THE WORKSPACE PATH", async () => {
     const { deps, headSha } = makeDeps();
-    const out = await deps.resolveServerDerived(TOOLS.pushBranch, { branch: "feat-x", force: false });
+    const out = await deps.resolveServerDerived(TOOLS.pushBranch, { branch: "feat-x", force: false }, LIVE);
     expect(out).toEqual({ repo: REPO, headSha: HEAD });
     expect(headSha).toHaveBeenCalledWith("/tmp/ws-gate-deps");
   });
 
-  it("PR and workflow trigger: the connected repository only", async () => {
-    const { deps, headSha } = makeDeps();
-    expect(await deps.resolveServerDerived(TOOLS.createPr, {})).toEqual({ repo: REPO });
-    expect(await deps.resolveServerDerived(TOOLS.triggerWorkflow, {})).toEqual({ repo: REPO });
+  it("PR: the connected repository only", async () => {
+    const { deps, headSha, workflowRefSha } = makeDeps();
+    expect(await deps.resolveServerDerived(TOOLS.createPr, {}, LIVE)).toEqual({ repo: REPO });
     expect(headSha).not.toHaveBeenCalled();
+    expect(workflowRefSha).not.toHaveBeenCalled();
+  });
+
+  it("workflow trigger: the repository and the commit the named branch or tag points to, read on GitHub, never the workspace HEAD", async () => {
+    const { deps, headSha, workflowRefSha } = makeDeps();
+    const signal = new AbortController().signal;
+    expect(await deps.resolveServerDerived(TOOLS.triggerWorkflow, { workflow_id: 1, ref: "release" }, signal)).toEqual({ repo: REPO, headSha: REF_COMMIT });
+    const [owner, repo] = REPO.split("/");
+    expect(workflowRefSha.mock.calls).toEqual([[{ installationId: 77, owner, repo, ref: "release", signal }]]);
+    expect(headSha).not.toHaveBeenCalled();
+  });
+
+  it("workflow trigger: a name that does not resolve is rethrown as it is, so there is no request without a commit", async () => {
+    const refused = new WorkflowRefError({ code: "ref_ambiguous" });
+    const { deps } = makeDeps({ workflowRefSha: () => Promise.reject(refused) });
+    await expect(deps.resolveServerDerived(TOOLS.triggerWorkflow, { ref: "v1" }, LIVE)).rejects.toBe(refused);
+  });
+
+  it("workflow trigger: without the seam the real resolver runs, with the session's installation", async () => {
+    const { deps } = makeDeps({ workflowRefSha: undefined, installationId: null });
+    await expect(deps.resolveServerDerived(TOOLS.triggerWorkflow, { ref: "main" }, LIVE)).rejects.toMatchObject({ name: "WorkflowRefError", code: "no_installation" });
+  });
+
+  it("workflow trigger: the default resolver gets this session's installation, repository, name and signal", async () => {
+    const asked = vi.fn(async (_a: unknown) => REF_COMMIT);
+    m.defaultWorkflowRef.value = asked;
+    try {
+      const { deps } = makeDeps({ workflowRefSha: undefined });
+      const signal = new AbortController().signal;
+      expect(await deps.resolveServerDerived(TOOLS.triggerWorkflow, { ref: "release" }, signal)).toEqual({ repo: REPO, headSha: REF_COMMIT });
+      const [owner, repo] = REPO.split("/");
+      expect(asked.mock.calls).toEqual([[{ installationId: 77, owner, repo, ref: "release", signal }]]);
+      expect((asked.mock.calls[0][0] as { signal: unknown }).signal).toBe(signal);
+    } finally {
+      m.defaultWorkflowRef.value = null;
+    }
   });
 
   it("push / PR / trigger with NO connected repository throw (nothing to bind)", async () => {
     const { deps } = makeDeps({ repoSlug: "" });
     for (const tool of [TOOLS.pushBranch, TOOLS.createPr, TOOLS.triggerWorkflow]) {
-      await expect(deps.resolveServerDerived(tool, {}), tool).rejects.toThrow();
+      await expect(deps.resolveServerDerived(tool, {}, LIVE), tool).rejects.toThrow();
     }
   });
 
@@ -315,9 +402,9 @@ describe("createApprovalGateDeps: resolveServerDerived", () => {
         throw new Error("not a git repository");
       },
     });
-    await expect(deps.resolveServerDerived(TOOLS.pushBranch, {})).rejects.toThrow();
+    await expect(deps.resolveServerDerived(TOOLS.pushBranch, {}, LIVE)).rejects.toThrow();
     for (const tool of [TOOLS.emailSend, TOOLS.emailSuppress, TOOLS.kbShareCreate, TOOLS.setAutonomous]) {
-      expect(await deps.resolveServerDerived(tool, {}), tool).toBeUndefined();
+      expect(await deps.resolveServerDerived(tool, {}, LIVE), tool).toBeUndefined();
     }
   });
 });
@@ -346,21 +433,21 @@ describe("createApprovalGateDeps: the DEFAULT workspace HEAD reader (real git, n
     const b = repo(2);
     expect(a.head).not.toBe(b.head);
     const deps = (dir: string) =>
-      createApprovalGateDeps({ userId: USER_ID, workspaceId: WORKSPACE_ID, repoSlug: REPO, workspacePath: dir, grants: new ExecutionGrants(), tenantClient: tenantFake().client });
-    expect(await deps(a.dir).resolveServerDerived(TOOLS.pushBranch, { branch: "feat-x" })).toEqual({ repo: REPO, headSha: a.head });
-    expect(await deps(b.dir).resolveServerDerived(TOOLS.pushBranch, { branch: "feat-x" })).toEqual({ repo: REPO, headSha: b.head });
+      createApprovalGateDeps({ userId: USER_ID, workspaceId: WORKSPACE_ID, repoSlug: REPO, workspacePath: dir, installationId: 1, grants: new ExecutionGrants(), tenantClient: tenantFake().client });
+    expect(await deps(a.dir).resolveServerDerived(TOOLS.pushBranch, { branch: "feat-x" }, LIVE)).toEqual({ repo: REPO, headSha: a.head });
+    expect(await deps(b.dir).resolveServerDerived(TOOLS.pushBranch, { branch: "feat-x" }, LIVE)).toEqual({ repo: REPO, headSha: b.head });
   });
 
   it("a workspace that is not a git repository (or has no commit) is not approvable: the resolver throws", async () => {
     const empty = mkdtempSync(join(tmpdir(), "gate-deps-nogit-"));
     roots.push(empty);
-    const d = createApprovalGateDeps({ userId: USER_ID, workspaceId: WORKSPACE_ID, repoSlug: REPO, workspacePath: empty, grants: new ExecutionGrants(), tenantClient: tenantFake().client });
-    await expect(d.resolveServerDerived(TOOLS.pushBranch, {})).rejects.toThrow();
+    const d = createApprovalGateDeps({ userId: USER_ID, workspaceId: WORKSPACE_ID, repoSlug: REPO, workspacePath: empty, installationId: 1, grants: new ExecutionGrants(), tenantClient: tenantFake().client });
+    await expect(d.resolveServerDerived(TOOLS.pushBranch, {}, LIVE)).rejects.toThrow();
   });
 
   const depsFor = (dir: string) =>
-    createApprovalGateDeps({ userId: USER_ID, workspaceId: WORKSPACE_ID, repoSlug: REPO, workspacePath: dir, grants: new ExecutionGrants(), tenantClient: tenantFake().client });
-  const bindingFor = (dir: string) => depsFor(dir).resolveServerDerived(TOOLS.pushBranch, { branch: "feat-x" });
+    createApprovalGateDeps({ userId: USER_ID, workspaceId: WORKSPACE_ID, repoSlug: REPO, workspacePath: dir, installationId: 1, grants: new ExecutionGrants(), tenantClient: tenantFake().client });
+  const bindingFor = (dir: string) => depsFor(dir).resolveServerDerived(TOOLS.pushBranch, { branch: "feat-x" }, LIVE);
 
   it("ADR-309 9b: a planted .git/commondir naming another repository does not redirect the bound sha (control: git itself is redirected)", async () => {
     const a = repo(1);
@@ -450,13 +537,13 @@ describe("createApprovalGateDeps: viewerRole", () => {
     expect(await deps.viewerRole()).toBe("member");
     for (const data of [null, undefined, "true", 1, { owner: true }]) {
       tenant.rpcAnswer = { data, error: null };
-      await expect(deps.viewerRole(), String(data)).rejects.toThrow("viewer role read failed");
+      await expect(deps.viewerRole(), String(data)).rejects.toMatchObject({ message: "viewer role read failed", code: "not_boolean" });
     }
   });
 
   it("a null tenant (a denied principal) is a failed read, never a silent member", async () => {
     const { deps } = makeDeps({ tenantClient: async () => null as never });
-    await expect(deps.viewerRole()).rejects.toThrow("viewer role read failed");
+    await expect(deps.viewerRole()).rejects.toMatchObject({ message: "viewer role read failed", code: "no_tenant" });
   });
 
   it("a read error is thrown (the gate reports it and shows the read-only card); it is never an owner", async () => {
@@ -553,6 +640,7 @@ describe("composed: factory deps -> gate -> the real kb_share_create handler, ov
       conversationId: CONVERSATION_ID,
       approval: deps,
       sendToClient: () => true,
+      reserveSlot: () => true,
       hold: async (_id, _s, wait) => wait(),
       allow: (i) => ({ behavior: "allow", updatedInput: i }),
       logDecision: () => {},

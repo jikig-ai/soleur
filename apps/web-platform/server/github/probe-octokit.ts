@@ -26,6 +26,8 @@ import { createChildLogger } from "../logger";
 import { warnSilentFallback } from "@/server/observability";
 import { isRetryableGithubError } from "@/server/github-retry";
 import { normalizeAppPrivateKey, readAppId } from "./app-private-key";
+import { OpsInstallationNotAllowedError } from "./installation-errors";
+import { validateOpsInstallationPayload } from "./ops-bindings";
 import { getSoleurRepoOwner } from "./soleur-repo-owner";
 
 const log = createChildLogger("probe-octokit");
@@ -133,7 +135,11 @@ export async function createProbeOctokit(opts?: { signal?: AbortSignal }) {
         ...(opts?.signal ? { request: { signal: opts.signal } } : {}),
       },
     );
-    return app.getInstallationOctokit(installation.id);
+    const validated = validateOpsInstallationPayload(installation);
+    if (!validated.ok) {
+      throw new OpsInstallationNotAllowedError();
+    }
+    return app.getInstallationOctokit(validated.installationId);
   }
 
   // Diagnostic-capture-then-rethrow. `warnSilentFallback` (warning level, not

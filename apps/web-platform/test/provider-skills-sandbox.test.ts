@@ -259,7 +259,10 @@ describe("Dockerfile & .dockerignore provider-pack bake structure", () => {
     const bakeIdx = instructionLines.findIndex((l) =>
       l.startsWith("COPY _plugin-vendored/providers.lock.json "),
     );
-    const buildShaIdx = instructionLines.findIndex((l) => l.startsWith("ARG BUILD_SHA"));
+    // The builder stage declares its own ARG BUILD_SHA; the cache-ordering rule is about the runner's.
+    const runnerIdx = instructionLines.findIndex((l) => /^FROM .* AS runner$/.test(l));
+    expect(runnerIdx).toBeGreaterThan(-1);
+    const buildShaIdx = instructionLines.findIndex((l, i) => i > runnerIdx && l.startsWith("ARG BUILD_SHA"));
     expect(bakeIdx).toBeGreaterThan(-1);
     expect(buildShaIdx).toBeGreaterThan(bakeIdx);
     expect(instructionLines.some((l) => l.startsWith("COPY _plugin-vendored/scripts/sync-providers.mjs "))).toBe(true);

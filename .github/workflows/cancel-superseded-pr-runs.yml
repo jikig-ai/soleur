@@ -3,8 +3,8 @@ name: Cancel superseded PR runs
 # Reaps this PR's still-queued / still-running workflow runs whose head SHA is no
 # longer the PR head, freeing hosted runners and the dev-Supabase mutex for the new
 # head. It never cancels a run on the PR's current head SHA, so the
-# `cancel-in-progress: false` blocks in tenant-integration.yml / vendor-pin-verify.yml
-# (#5585 R3, a same-ref re-run race) are unaffected. Decision record: ADR-216,
+# `cancel-in-progress: false` block in tenant-integration.yml (#5585 R3, a same-ref
+# re-run race) is unaffected. Decision record: ADR-216,
 # addendum 2026-09-24; selection rules: the script header.
 #
 # SECURITY. This is a pull_request workflow holding `actions: write`, so the executed

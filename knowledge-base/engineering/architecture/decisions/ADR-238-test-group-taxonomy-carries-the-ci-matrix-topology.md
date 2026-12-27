@@ -156,3 +156,48 @@ Consequences above.
    one-time G1/census reconciliation vs emitting serial timing artifacts from a
    serial source); and (c) stripping comment-only `lock:test-all` derivations in
    `scripts/lib/test-suite-lanes.sh`.
+
+## Amendment — 2026-12-24 (#14252): the `W=2` flip failed its reliability gate
+
+`ci.yml` stays serial. The flip to `SOLEUR_TEST_JOBS: "2"` (`#14581`) was closed
+unmerged after a new paired A/B (`W=1` vs `W=2`), run under its own four gates:
+
+- **Series 1** passed all four (5 pairs, median slowest-leg cut 0.384). It could
+  not decide the flip: `main` then moved suites between legs, and the protocol
+  requires both arms to be measured again after such a move.
+- **Series 2** failed reliability: `tests/scripts/scratch-residue` went red in
+  two `W=2` runs, and one suite red twice in that arm fails the gate, with no
+  restart. It stopped there with 2 of 5 pairs complete, so speed had no verdict.
+  Balance passed (this gate limits the change in the mean ratio to 0.15, not the
+  ratio itself to 1.30 as in 2026-12-15), and so did completeness.
+
+`scratch-residue` was already a known flake, first seen in a serial leg
+(`#13330`), and the counts are too small to show that `W=2` makes it more
+frequent. The gate table is on `#14252`, which stays open.
+
+Point 4(b) of the 2026-12-15 amendment is settled: `main-health-monitor.yml`
+uploads serial timing artifacts since `#14513` (ADR-240, 2026-12-21 amendment).
+
+## Amendment — 2026-12-25 (#14252): the second attempt gave no verdict
+
+`ci.yml` stays serial. After the `scratch-residue` fix (`#14627`) the A/B ran
+again from the start, under the same four gates (`#14663`, closed unmerged):
+
+- **Series 3** stopped in its first serial run: `tests/scripts/scratch-session`
+  went red, a flake that was not in the flake table (`#13568`, fixed by
+  `#14670`).
+- **Series 4**, the one restart the protocol allows, stopped in the serial run
+  of pair 3: `tests/scripts/tmp-purge` went red, again not in the table. Two
+  pairs were complete, with the slowest leg 24% and 47% shorter at `W=2`, and
+  the balance gate passed.
+
+An untabled red in the serial arm is NO VERDICT, not a failure of `W=2`: the
+five `W=2` runs that finished, smokes included, were green. Two pairs do not
+prove it safe either. Under this plan the flip ends here. It can be reopened
+only by a material change to the width-2 design (scheduler, lanes, leg topology
+or runner size), under a new plan that starts at 8 pairs. This closes point 4(a)
+of the 2026-12-15 amendment. The results are on `#14252`, which stays open. The
+plan with its gates, the ledger (`ab-measurements.md`) and the rulings (P10,
+P16 and P20 in `decision-challenges.md`) are on the branch of `#14663`
+(`refs/pull/14663/head`), the ledger and the rulings in
+`knowledge-base/project/specs/feat-one-shot-14252-pr-b-test-jobs-2/`.

@@ -194,7 +194,7 @@ mkmut() { # <name> <expected landed lines> <sed args...> -> sets MPATH; the copy
 }
 
 D7="$SANDBOX/fx/names7.json"; D6="$SANDBOX/fx/names6.json"; D5="$SANDBOX/fx/names5.json"
-SEVEN=(INNGEST_SIGNING_KEY INNGEST_EVENT_KEY INNGEST_REDIS_PASSWORD INNGEST_POSTGRES_URI INNGEST_CUTOVER_FLIP INNGEST_HEARTBEAT_URL BETTERSTACK_LOGS_TOKEN)
+SEVEN=(INNGEST_SIGNING_KEY INNGEST_EVENT_KEY INNGEST_REDIS_PASSWORD INNGEST_POSTGRES_URI INNGEST_CUTOVER_FLIP INNGEST_REDIS_LUKS_KEY BETTERSTACK_LOGS_TOKEN)
 mknames "$D7" "${SEVEN[@]}"; mknames "$D6" "${SEVEN[@]:0:6}"; mknames "$D5" "${SEVEN[@]:0:5}"
 CFG_OK="$SANDBOX/fx/config-ok.json"
 mkcfg "$CFG_OK" "PATH=/usr/local/bin:/usr/bin" "INNGEST_CLI_SHA256=$REAL_SHA" "VECTOR_CLI_VERSION=v9.9.9" "INNGEST_CLI_VERSION=$REAL_V" "VECTOR_CLI_SHA256=00"
@@ -561,6 +561,10 @@ a_has "D13: exactly six admitted names passes (i<6, not i<=6)" "names=ok n_total
 runpf "$SCRIPT" "STUB_NAMES_FILE=$D5" -- names
 row_refused "G2 m4 / D13: five admitted names -> [names-floor]" names-floor
 a_has "G2 m4: the floor refusal carries the counts" "n_inngest=5 of n_total=5 admitted"
+# Six admitted names without the Redis disk key pass the boot check's count, and the new host would still be FATAL.
+mknames "$SANDBOX/fx/n-noluks.json" "${SEVEN[@]:0:5}" BETTERSTACK_LOGS_TOKEN
+runpf "$SCRIPT" "STUB_NAMES_FILE=$SANDBOX/fx/n-noluks.json" -- names
+row_refused "DIG-1: six admitted names without INNGEST_REDIS_LUKS_KEY -> [names-luks-key]" names-luks-key
 mknames "$SANDBOX/fx/n-x.json" "${SEVEN[@]}" INNGEST_TRACE_RETENTION_MAX_BATCHES_X
 runpf "$SCRIPT" "STUB_NAMES_FILE=$SANDBOX/fx/n-x.json" -- names
 row_refused "G2 m1: one extra name -> [foreign-secret-name]" foreign-secret-name
@@ -742,9 +746,10 @@ sc_planmiss() { runpf "$1" -- scope --plan "$SANDBOX/fx/p-miss.json"; is_fault s
 sc_downgrade_scope() { RC=0; OUT="$(env -i "${BASE_ENV[@]}" INNGEST_PF_TF="$SANDBOX/fx/tf-bump.tf" INNGEST_PREFLIGHT_REHEARSAL=true GITHUB_EVENT_NAME=workflow_dispatch bash "$1" scope 2>&1)" || RC=$?; is_refused scope-out-of-ledger; }
 sc_downgrade_fault() { runpf "$1" "${REH[@]}" "STUB_DOP_MODE=rc1" -- all; [ "$RC" = 1 ]; }
 sc_foreign() { runpf "$1" "STUB_NAMES_FILE=$SANDBOX/fx/n-x.json" -- names; is_refused foreign-secret-name; }
+sc_luks() { runpf "$1" "STUB_NAMES_FILE=$SANDBOX/fx/n-noluks.json" -- names; is_refused names-luks-key; }
 
 # the real script satisfies every scenario (so a "killed" below is the mutant's doing, not a broken scenario)
-for sc in sc_dup sc_neg sc_nosent sc_twosent sc_arch sc_version sc_shape sc_pairs sc_twoenv sc_substr sc_sha sc_hostile sc_hostile_one sc_seam sc_older sc_planmiss sc_downgrade_scope sc_downgrade_fault sc_foreign; do
+for sc in sc_dup sc_neg sc_nosent sc_twosent sc_arch sc_version sc_shape sc_pairs sc_twoenv sc_substr sc_sha sc_hostile sc_hostile_one sc_seam sc_older sc_planmiss sc_downgrade_scope sc_downgrade_fault sc_foreign sc_luks; do
   if "$sc" "$SCRIPT"; then pass "mutant control: the real script satisfies $sc"; else fail "mutant control: $sc" "rc=$RC out: $(printf '%s' "$OUT" | head -c 300)"; fi
 done
 if sc_all "$SCRIPT"; then pass "mutant control: the real script satisfies sc_all"; else fail "mutant control: sc_all" "$(printf '%s' "$OUT" | head -c 300)"; fi
@@ -772,6 +777,7 @@ mkmut d5b 1 's/^    \*) line="\$name=instrument-fault"; ANY_FAIL=1 ;;$/    *) li
 mkmut x78 1 's/^  \*x\*) printf/  *zzzz*) printf/' && killed "xtrace: dropping the refusal is caught" sc_xtrace "$MPATH"
 mkmut seam 1 's/if \[ -z "\${GITHUB_ACTIONS-}" \] \&\& \[ -n "\${CRANE_BIN-}" \]; then/if [ -n "${CRANE_BIN-}" ]; then/' && killed "D7: honouring CRANE_BIN under GITHUB_ACTIONS is caught" sc_seam "$MPATH"
 mkmut g2f 1 's/^    refuse foreign-secret-name /    true foreign-secret-name /' && killed "G2: dropping the foreign-name refusal is caught" sc_foreign "$MPATH"
+mkmut g2g 1 's/^      jq -e .has("INNGEST_REDIS_LUKS_KEY")./      true/' && killed "DIG-1: dropping the disk-key requirement is caught" sc_luks "$MPATH"
 
 # ================================================================ final accounting
 a_empty "the control stub refusal log stayed empty for the whole run (every stub saw only its modelled argv)" "$REFLOG"
@@ -779,12 +785,12 @@ a_empty "the control stub refusal log stayed empty for the whole run (every stub
 TOTAL=$((passes + fails))
 printf '\n== %d passed, %d failed (%d assertions, %d mutants)\n' "$passes" "$fails" "$TOTAL" "$MUTANTS_RUN"
 # Anti-vacuity floors, reported with printf + exit so a neutered pass()/fail() cannot hide them.
-MIN_ASSERTIONS=261
+MIN_ASSERTIONS=264
 if [ "$passes" -lt "$MIN_ASSERTIONS" ]; then
   printf 'FAIL: assertion floor: only %d assertions passed, floor %d\n' "$passes" "$MIN_ASSERTIONS" >&2
   exit 1
 fi
-MIN_MUTANTS=30
+MIN_MUTANTS=31
 if [ "$fails" -eq 0 ] && [ "$MUTANTS_RUN" -lt "$MIN_MUTANTS" ]; then
   printf 'FAIL: assertion floor: only %d mutants ran, floor %d\n' "$MUTANTS_RUN" "$MIN_MUTANTS" >&2
   exit 1

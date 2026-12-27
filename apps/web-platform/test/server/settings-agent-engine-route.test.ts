@@ -85,6 +85,7 @@ describe("agent engine settings route", () => {
       ["opencode-gemini-vertex-backstop", "register_unverified", "UNKNOWN", ["register_unverified", "fixture_model", "cap_exceeded"]],
       ["opencode-xai-model1", "register_unverified", "UNVERIFIED", ["register_unverified", "fixture_model", "residency", "cap_exceeded"]],
       ["opencode-deepseek-model1", "register_unverified", "EXCLUDED", ["register_unverified", "fixture_model", "residency", "cap_exceeded", "credential_shape_env"]],
+      ["opencode-openrouter-byok", "register_unverified", "UNVERIFIED", ["register_unverified", "residency", "cap_exceeded", "credential_shape_env"]],
     ]);
     // #14222: evaluation context sufficient to reproduce the rows.
     expect(opencode.routeEligibilityContext).toEqual({ euTenant: true, capWithinLimit: false, dataClass: "synthetic" });

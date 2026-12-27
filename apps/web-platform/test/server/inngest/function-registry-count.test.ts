@@ -269,8 +269,9 @@ describe("Inngest function registry — drift guards", () => {
   // 73 -> 74: cron-git-data-erasure-redrive (#8211 PR-B2, pending git-data erasure ledger re-drive).
   // 74 -> 75: cron-agent-spawn-stale-settle (#8839, stale-Working backstop).
   // 75 -> 76: cron-keyward-deploy-watch (#13620, keyward deploy watcher, Guard 2).
+  // 76 -> 77: cron-repo-binding-recheck (#14378, daily read-only repo-binding re-verification).
   it("(a) route.ts functions array has expected count", () => {
-    expect(routeEntries.length).toBe(76);
+    expect(routeEntries.length).toBe(77);
   });
 
   // An event function is invisible to the cron-glob guards; an unserved settle

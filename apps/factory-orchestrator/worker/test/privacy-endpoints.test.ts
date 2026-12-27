@@ -36,10 +36,12 @@ import { MAIN_GUARD_HMAC_DOMAIN } from "../src/main-guard-do.ts";
 import { buildSentryCompatibleEvent } from "../src/telemetry.ts";
 import {
   BoundedNonceStore,
-  CloudflareOrchestratorAdapter,
-  FactoryRunWorkflow,
   createCanonicalHmacHeader,
   verifyCanonicalHmacHeader,
+} from "../../contract/canonical-hmac.ts";
+import {
+  CloudflareOrchestratorAdapter,
+  FactoryRunWorkflow,
   type WorkflowStepPort,
 } from "../src/workflow.ts";
 import {
@@ -49,6 +51,7 @@ import {
   InMemoryRunStateRepository,
   InMemoryTelemetrySink,
   MemStorage,
+  signedRunnerFetcher,
 } from "./helpers.ts";
 
 const WORKER_ORIGIN = "https://factory.internal";
@@ -212,6 +215,7 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
       status: "ok",
       surface: "factory-orchestrator-gate2",
       mode: "staging-qualified",
+      dispatchMode: "staging_sink",
     });
   });
 
@@ -637,6 +641,9 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
       put: async () => {
         throw new Error("simulated R2 outage for tenant-secret-xyz");
       },
+      putIfUnchanged: async () => {
+        throw new Error("simulated R2 outage for tenant-secret-xyz");
+      },
       get: async () => {
         throw new Error("simulated R2 outage for tenant-secret-xyz");
       },
@@ -668,13 +675,15 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
     const clock = new FakeClock("2026-12-15T12:00:00.000Z");
     const rawObjects = new Map<string, string>();
     const nativeR2: CfNativeR2BucketLike = {
-      put: async (k, v) => {
+      put: async (k, v, options) => {
+        if (options?.onlyIf !== undefined) throw new Error("this stub does not model onlyIf");
         rawObjects.set(k, typeof v === "string" ? v : new TextDecoder().decode(v));
+        return {};
       },
       get: async (k) => {
         const val = rawObjects.get(k);
         if (val === undefined) return null;
-        return { key: k, size: val.length, uploaded: new Date(clock.nowMs()), text: async () => val };
+        return { key: k, etag: "e", size: val.length, uploaded: new Date(clock.nowMs()), text: async () => val };
       },
       delete: async (keys) => {
         for (const k of Array.isArray(keys) ? keys : [keys]) rawObjects.delete(k);
@@ -778,6 +787,7 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
     const stickyBucket: R2BucketPort = {
       jurisdiction: "eu",
       put: (k, v) => rawBucket.put(k, v),
+      putIfUnchanged: (k, v, etag) => rawBucket.putIfUnchanged(k, v, etag),
       get: (k) => rawBucket.get(k),
       delete: async () => undefined,
       list: (opts) => rawBucket.list(opts),
@@ -1356,9 +1366,7 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
       telemetry,
       isTenantErased: (t) => store.isTenantErased(t),
       nowMs: () => clock.nowMs(),
-      tunnelFetcher: {
-        fetch: async () => new Response(null, { status: 202 }),
-      },
+      tunnelFetcher: signedRunnerFetcher("dispatch-secret-32-chars-minimum"),
       runRepo: {
         createRun: async () => {},
         getRun: async () => ({
@@ -1414,6 +1422,7 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
       },
       {
         do: async (_name, fn) => fn(),
+        sleep: async () => undefined,
         waitForEvent: async () => {
           // Simulate Art. 17 tombstone installed while workflow was parked in waitForEvent
           await store.installTenantTombstone("tenant-wake");

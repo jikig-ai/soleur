@@ -101,7 +101,7 @@ sentry_count() {
   local q enc url resp status body n
   q="$1"
   enc=$(printf '%s' "$q" | jq -sRr @uri)
-  url="${API}/organizations/${ORG}/events/?query=${enc}&start=${START}&end=${END}&per_page=100&field=title&field=timestamp"
+  url="${API}/organizations/${ORG}/events/?dataset=errors&query=${enc}&start=${START}&end=${END}&per_page=100&field=title&field=timestamp"
   # The bearer rides curl's stdin config channel, never its argument list.
   resp=$(curl --disable --noproxy '*' -sS -w '\nHTTP_STATUS:%{http_code}' \
     -H "Accept: application/json" --config - "$url" 2>/dev/null \

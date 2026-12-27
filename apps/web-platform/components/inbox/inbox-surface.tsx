@@ -35,6 +35,7 @@ import { StaleRefreshBar } from "@/components/ui/stale-refresh-bar";
 import { usePendingAction } from "@/hooks/use-pending-action";
 import { useRowSelection } from "@/hooks/use-row-selection";
 import { swrKeys } from "@/lib/swr-config";
+import { throwIfSignedOut } from "@/lib/auth/revocation-bounce";
 import {
   archiveEligibility,
   isArchiveCandidate,
@@ -57,6 +58,7 @@ export async function fetchMergedInbox([, status]: readonly [
   const res = await fetch(
     `/api/inbox${status === "archived" ? "?status=archived" : ""}`,
   );
+  throwIfSignedOut(res);
   if (!res.ok) throw new Error(`inbox ${res.status}`);
   const body = (await res.json()) as { items: MergedInboxItem[] };
   // Render in API order — the route pins non-archived statutory first

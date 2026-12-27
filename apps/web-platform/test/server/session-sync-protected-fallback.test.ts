@@ -67,6 +67,9 @@ vi.mock("@/server/observability", () => ({
 // The token-bearing arm is never reached here (`publishKbOnly` is the seam); mocked so its module graph loads.
 vi.mock("../../server/git-auth", () => ({ gitWithInstallationAuth: vi.fn() }));
 vi.mock("../../server/resolve-installation-id", () => ({ resolveInstallationId: async () => 42 }));
+vi.mock("@/server/github/customer-bindings", () => ({
+  assertCustomerInstallationBound: vi.fn(async () => undefined),
+}));
 vi.mock("../../server/workspace-repo-mirror", () => ({ writeRepoColsToWorkspace: writeRepoColsSpy }));
 vi.mock("../../server/approval/workspace-head", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../server/approval/workspace-head")>()),

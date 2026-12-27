@@ -27,6 +27,7 @@ import type { Logger } from "pino";
 import { firstAppFrame } from "@/server/error-frame";
 import { validateBranchFormat } from "@/server/branch-validation";
 import { hasUntrackedCollision } from "@/server/workspace-collision";
+import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 import { KB_EXCLUDE_PATHSPEC, KB_ROOT } from "./kb-root";
 
 // Re-declared as local constants typed by the shared union (the union is the
@@ -34,6 +35,8 @@ import { KB_EXCLUDE_PATHSPEC, KB_ROOT } from "./kb-root";
 // so this module stays free of a runtime session-sync import.
 const ERROR_CLASS_NON_FAST_FORWARD: KbSyncErrorClass = "non_fast_forward";
 const ERROR_CLASS_SYNC_FAILED: KbSyncErrorClass = "sync_failed";
+const ERROR_CLASS_INSTALLATION_NOT_BOUND: KbSyncErrorClass =
+  "installation_not_bound";
 
 /**
  * The designed holds of the self-heal (#12600, CTO ruling D16): the workspace keeps local state that is not on GitHub
@@ -73,12 +76,17 @@ export const SELF_HEAL_BUDGET_MS = { route: 15_000, background: 60_000 } as cons
 export const SELF_HEAL_MERGE_START_MIN_MS = { route: 5_000, background: 20_000 } as const;
 
 /**
- * Classify a failed-git error into a {@link KbSyncErrorClass}. Two distinct
- * `git pull --ff-only` aborts (diverged clone, dirty working tree) are
- * self-healable via the same gated `reset --keep refs/remotes/origin/<default>`,
- * so both map to `non_fast_forward`; everything else is `sync_failed`.
+ * Classify a failed-git error into a {@link KbSyncErrorClass}. An unbound
+ * customer GitHub App installation (`InstallationNotBoundError`) maps first to
+ * `installation_not_bound`; two distinct `git pull --ff-only` aborts (diverged
+ * clone, dirty working tree) are self-healable via the same gated
+ * `reset --keep refs/remotes/origin/<default>` and map to `non_fast_forward`;
+ * everything else maps to `sync_failed`.
  */
 function classifyGitSyncError(err: unknown): KbSyncErrorClass {
+  if (isInstallationNotBoundError(err)) {
+    return ERROR_CLASS_INSTALLATION_NOT_BOUND;
+  }
   const text =
     err instanceof Error
       ? `${err.message}\n${(err as { stderr?: string }).stderr ?? ""}`
@@ -251,6 +259,17 @@ async function syncLockedInner(
     return { ok: true };
   } catch (syncError) {
     const errorClass = classifyGitSyncError(syncError);
+
+    if (errorClass === ERROR_CLASS_INSTALLATION_NOT_BOUND) {
+      // Expected fail-closed customer-binding refusal (already mirrored once
+      // per process by assertCustomerInstallationBound): log info only so
+      // expected unbound workspaces do not page Sentry as sync_failed.
+      log.info(
+        { ...who, op: context.op, errorClass },
+        `kb/${context.op}: workspace sync refused — customer installation not bound`,
+      );
+      return { ok: false, error: syncError, errorClass };
+    }
 
     if (errorClass === ERROR_CLASS_NON_FAST_FORWARD) {
       // Self-healable: a diverged clone OR a dirty working tree (e.g. a
@@ -839,6 +858,17 @@ async function selfHealNonFastForward(
     });
     return { ok: true, recovered: true };
   } catch (healError) {
+    if (isInstallationNotBoundError(healError)) {
+      log.info(
+        { ...who, op: context.op, errorClass: ERROR_CLASS_INSTALLATION_NOT_BOUND },
+        `kb/${context.op}: self-heal refused — customer installation not bound`,
+      );
+      return {
+        ok: false,
+        error: healError,
+        errorClass: ERROR_CLASS_INSTALLATION_NOT_BOUND,
+      };
+    }
     // No `err` key (the pino error mirror would capture it untagged first, #8629) and no message (argv): the name and,
     // when one exists, the first app code frame (D20).
     const errName = healError instanceof Error ? healError.name : typeof healError;

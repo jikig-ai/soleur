@@ -1033,3 +1033,24 @@ resource "sentry_cron_monitor" "scheduled_egress_injector_watch" {
   recovery_threshold      = 1
   timezone                = "UTC"
 }
+
+# 2026-12-25 (#14378, Ref #13980): Inngest-fired daily read-only repo-binding re-verification
+# (`apps/web-platform/server/inngest/functions/cron-repo-binding-recheck.ts`).
+# Checks in ok when `status === "ok"` (probe execution completed cleanly); `app-auth-failed`,
+# `select-failed`, `empty-selection`, and `budget-exceeded` check in error. Margins/runtime mirror
+# the pure-TS Inngest small-cron cohort (`cron_workspace_sync_health`: 30-min margin, 10-min runtime).
+#
+# ROUTING: declared in sentry_alert.cron_monitor_failure.monitor_ids (cron-monitor-alerts.tf, Ref #13980);
+# takes effect once apply-sentry-infra.yml applies on merge.
+resource "sentry_cron_monitor" "cron_repo_binding_recheck" {
+  organization            = var.sentry_org
+  project                 = data.sentry_project.web_platform.slug
+  name                    = "cron-repo-binding-recheck"
+  schedule                = { crontab = "11 7 * * *" }
+  checkin_margin_minutes  = 30
+  max_runtime_minutes     = 10
+  failure_issue_threshold = 1
+  recovery_threshold      = 1
+  timezone                = "UTC"
+}
+

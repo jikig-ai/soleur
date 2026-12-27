@@ -34,6 +34,10 @@ afterAll(() => {
 });
 
 vi.mock("../server/observability", () => ({ reportSilentFallback: vi.fn() }));
+vi.mock("../server/github/ops-bindings", () => ({
+  assertOpsInstallationAllowed: vi.fn().mockResolvedValue(undefined),
+  isAllowedOpsInstallationAccount: () => true,
+}));
 
 import { findRepoOwnerInstallationForUser } from "../server/github-app";
 import { loadGithubFixture } from "./fixtures/github/load";
@@ -57,9 +61,9 @@ function mockInstallList(ownerId: number, ownerLogin: string) {
     json: async () => [
       {
         id: PERSONAL_INSTALL.id,
-        account: { login: PERSONAL_INSTALL.account.login, type: "User" },
+        account: { id: 145963795, login: PERSONAL_INSTALL.account.login, type: "User" },
       },
-      { id: ownerId, account: { login: ownerLogin, type: "Organization" } },
+      { id: ownerId, account: { id: 145963795, login: ownerLogin, type: "Organization" } },
     ],
   });
 }
@@ -93,7 +97,7 @@ describe("findRepoOwnerInstallationForUser — entitlement-gated owner selection
     mockInstallList(ownerId, "synthetic-org");
     mockTokenMint();
     mockMembership(204);
-    const result = await findRepoOwnerInstallationForUser(
+    const result = await findRepoOwnerInstallationForUser("ops",
       "synthetic-org",
       PERSONAL_INSTALL.account.login,
     );
@@ -106,7 +110,7 @@ describe("findRepoOwnerInstallationForUser — entitlement-gated owner selection
     mockInstallList(ownerId, "victim-org");
     mockTokenMint();
     mockMembership(404);
-    const result = await findRepoOwnerInstallationForUser(
+    const result = await findRepoOwnerInstallationForUser("ops",
       "victim-org",
       "outside-collaborator",
     );
@@ -118,20 +122,20 @@ describe("findRepoOwnerInstallationForUser — entitlement-gated owner selection
     const ownerId = uniqueOwnerId();
     mockInstallList(ownerId, "octocat");
     // No token mint / membership mock — the self-account path must not probe.
-    const result = await findRepoOwnerInstallationForUser("octocat", "OCTOCAT");
+    const result = await findRepoOwnerInstallationForUser("ops", "octocat", "OCTOCAT");
     expect(result.installationId).toBe(ownerId);
     expect(result.outcome).toBe("personal-repo");
   });
 
   test("returns null when no installation matches the owner account", async () => {
     mockInstallList(uniqueOwnerId(), "some-org");
-    const result = await findRepoOwnerInstallationForUser("absent-org", "user");
+    const result = await findRepoOwnerInstallationForUser("ops", "absent-org", "user");
     expect(result.installationId).toBeNull();
     expect(result.outcome).toBe("no-owner-install");
   });
 
   test("returns null (degrades) when githubLogin is null", async () => {
-    const result = await findRepoOwnerInstallationForUser("synthetic-org", null);
+    const result = await findRepoOwnerInstallationForUser("ops", "synthetic-org", null);
     expect(result.installationId).toBeNull();
     expect(result.outcome).toBe("no-github-login");
     // Must not even list installations without a login to gate on.
@@ -167,7 +171,7 @@ describe("findRepoOwnerInstallationForUser — transient probe robustness (Bug A
       mockTokenMint();
       mockMembership(500); // transient
       mockMembership(204); // recovers on retry
-      const p = findRepoOwnerInstallationForUser(
+      const p = findRepoOwnerInstallationForUser("ops",
         "synthetic-org",
         PERSONAL_INSTALL.account.login,
       );
@@ -190,7 +194,7 @@ describe("findRepoOwnerInstallationForUser — transient probe robustness (Bug A
       mockMembership(500);
       mockMembership(500);
       mockMembership(500); // 3 attempts (MAX_RETRIES=2)
-      const p = findRepoOwnerInstallationForUser(
+      const p = findRepoOwnerInstallationForUser("ops",
         "synthetic-org",
         PERSONAL_INSTALL.account.login,
       );
@@ -215,7 +219,7 @@ describe("findRepoOwnerInstallationForUser — transient probe robustness (Bug A
         .mockRejectedValueOnce(timeoutErr)
         .mockRejectedValueOnce(timeoutErr)
         .mockRejectedValueOnce(timeoutErr);
-      const p = findRepoOwnerInstallationForUser(
+      const p = findRepoOwnerInstallationForUser("ops",
         "synthetic-org",
         PERSONAL_INSTALL.account.login,
       );
@@ -233,7 +237,7 @@ describe("findRepoOwnerInstallationForUser — transient probe robustness (Bug A
     mockInstallList(ownerId, "victim-org");
     mockTokenMint();
     mockMembership(404);
-    const result = await findRepoOwnerInstallationForUser(
+    const result = await findRepoOwnerInstallationForUser("ops",
       "victim-org",
       "outside-collaborator",
     );
@@ -247,7 +251,7 @@ describe("findRepoOwnerInstallationForUser — transient probe robustness (Bug A
     mockInstallList(ownerId, "victim-org");
     mockTokenMint();
     mockMembership(302);
-    const result = await findRepoOwnerInstallationForUser(
+    const result = await findRepoOwnerInstallationForUser("ops",
       "victim-org",
       "outside-collaborator",
     );

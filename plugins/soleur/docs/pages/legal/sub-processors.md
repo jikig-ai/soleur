@@ -8,7 +8,7 @@ permalink: legal/sub-processors/
 <section class="page-hero">
   <div class="container">
     <h1>Sub-processors</h1>
-    <p>Effective December 15, 2026 | Last Updated December 16, 2026</p>
+    <p>Effective December 15, 2026 | Last Updated December 24, 2026</p>
   </div>
 </section>
 
@@ -20,7 +20,7 @@ permalink: legal/sub-processors/
 
 **Effective Date:** December 15, 2026
 
-**Last Updated:** December 16, 2026 *(Updated Better Stack entry to verified contracting entity Better Stack, Inc., Europe log storage region eu-central-1a, auto-incorporated DPA via Terms of Service, and EU-US Data Privacy Framework + EU Standard Contractual Clauses transfer mechanism.)* Previous: December 15, 2026
+**Last Updated:** December 24, 2026 *(The Sentry row now names request timing on a small sample.)* Previous: December 20, 2026 *(Updated GitHub DPA reference and transfer wording; customer-App role and safeguard verification remain pending.)*; December 16, 2026
 
 ---
 
@@ -47,7 +47,7 @@ The following sub-processors support hosting, data storage, edge routing, Jikiga
 | Anthropic PBC | Hosted AI model inference on Jikigai-keyed operational automation, CI, and agreed operator-assisted surfaces (excludes user-BYOK workspaces) | United States | EU Standard Contractual Clauses (Modules 2 and 3) + UK IDTA + Swiss Addendum | Auto-incorporated under Commercial Terms; Commercial Terms verification pending — [Anthropic DPA](https://www.anthropic.com/legal/data-processing-addendum) | Web Platform & Ops |
 | Stripe Inc | Payment processing and subscription billing infrastructure | United States | EU-US Data Privacy Framework + EU Standard Contractual Clauses | Auto-incorporated — [Stripe DPA](https://stripe.com/legal/dpa) | Web Platform |
 | Resend Inc | Transactional notifications, inbound operational email custody, and approved outbound email delivery | United States (EU `eu-west-1` mail transport) | EU-US Data Privacy Framework + EU Standard Contractual Clauses | Auto-incorporated — [Resend DPA](https://resend.com/legal/dpa) | Web Platform & Ops |
-| Sentry (Functional Software GmbH) | Application error tracking and scheduled-job monitoring | European Union (Frankfurt, Germany, `eu.sentry.io`) | Intra-EU processing; EU Standard Contractual Clauses incorporated as belt-and-suspenders | Auto-incorporated — [Sentry DPA](https://sentry.io/legal/dpa/) | Web Platform |
+| Sentry (Functional Software GmbH) | Application error tracking, request timing on a small sample, and scheduled-job monitoring | European Union (Frankfurt, Germany, `eu.sentry.io`) | Intra-EU processing; EU Standard Contractual Clauses incorporated as belt-and-suspenders | Auto-incorporated — [Sentry DPA](https://sentry.io/legal/dpa/) | Web Platform |
 | Bullet Train Limited (Flagsmith) | Runtime feature-flag evaluation (transient identity traits; no server-side identity persistence) | United Kingdom and global AWS edge network | UK Adequacy Decision + UK IDTA + EU Standard Contractual Clauses (Modules 2 and 3) | Auto-incorporated — [Flagsmith Terms of Service](https://www.flagsmith.com/terms-of-service) ([Sub-processors](https://www.flagsmith.com/gdpr-sub-processor-list)) | Web Platform |
 | Doppler Inc | Secrets management and configuration delivery for operational infrastructure | United States | EU-US Data Privacy Framework | Verification pending — [Doppler Security](https://www.doppler.com/security) | Operations & Infra |
 | Better Stack, Inc. | Off-host operational log aggregation (operational log streams with boundary scrubbing and pseudonymisation; see Privacy Policy §5.14, 90-day retention) | United States (EU log storage region `eu-central-1a`) | EU-US Data Privacy Framework + EU Standard Contractual Clauses (Decision (EU) 2021/914) | Auto-incorporated — [Better Stack DPA](https://betterstack.com/dpa) | Web Platform |
@@ -60,7 +60,7 @@ The following service providers support email subscriptions, supply-chain securi
 |---|---|---|---|---|---|
 | Buttondown LLC | Double opt-in newsletter and beta-update mailing lists | United States | EU Standard Contractual Clauses (Module 2 only — not EU-US DPF) | Auto-incorporated — [Buttondown DPA](https://buttondown.com/legal/data-processing-agreement) | Docs & Communications |
 | Google LLC (osv.dev) | Open-source vulnerability advisory lookups (package name, ecosystem, and version metadata only; no personal data) | United States | No personal data transmitted (package metadata only; GDPR Chapter V not engaged) | Non-personal-data public API (no GDPR Article 28 DPA required) — [OSV.dev](https://osv.dev) | Security Scanning |
-| GitHub Inc | Source-code repository hosting, CI/CD workflows, plugin distribution, and GitHub App integrations | United States | EU-US Data Privacy Framework + EU Standard Contractual Clauses (Module 2) | Verification pending — [GitHub DPA](https://docs.github.com/en/site-policy/github-terms/github-dpa-previews) | Operations & Platform |
+| GitHub Inc | Source-code repository hosting, CI/CD workflows, plugin distribution, and operator/legacy GitHub App integrations; no customer-App Jikigai-sub-processor role is asserted while verification is pending | United States | EU-US Data Privacy Framework and/or EU Standard Contractual Clauses (Module 2 or Module 3, as applicable); applicable role and safeguard verification pending | Verification pending — [GitHub DPA](https://github.com/customer-terms/github-data-protection-agreement) | Operations & Platform (operator/legacy roles) |
 | Plausible Analytics (Plausible Insights OÜ) | Privacy-focused aggregate web analytics (no cookies; 24-hour hashed IP processing) | European Union (Estonia entity; EU-hosted) | Intra-EU (no third-country transfer on hosted EU service) | Verification pending — [Plausible DPA](https://plausible.io/dpa) | Operations & Docs |
 | Proton AG | Encrypted mailbox hosting for legal and operational correspondence (`legal@jikigai.com`, `ops@soleur.ai`) | Switzerland | European Commission Adequacy Decision for Switzerland (Article 45 GDPR) | Not executed (no Article 28 DPA in force) — [Proton DPA](https://proton.me/legal/dpa) | Legal & Operations |
 

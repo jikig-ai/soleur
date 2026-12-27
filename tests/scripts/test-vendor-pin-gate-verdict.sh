@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Tests for scripts/vendor-pin-gate-verdict.sh — the fail-closed verdict of
-# the `vendor-pin-required` aggregator gate (#8203).
+# the `vendor-pin-required` gate (#8203), called from the final `always()` step
+# of the single collapsed job (#14320, ADR-032 2026-12-18 amendment).
 #
 # The verdict is an ALLOW-LIST, so the interesting coverage is the DENY side:
 # every state that is not explicitly enumerated must fail closed. A deny-list
 # implementation (`!= 'failure'`) would pass T1/T2 and silently green T4-T11 —
 # which is the point of enumerating them.
 #
-# The third argument is the detector's declared `vendor` flag; the skipped arm
-# is bound to it (skipped is only admissible with vendor='false'), so the
-# matrix exercises the flag on every row that could combine with skipped.
+# The third argument is the detect step's declared `vendor` flag; BOTH pass
+# arms are bound to it (skipped only with vendor='false', success only with
+# vendor='true'), so the matrix exercises the flag on both arms.
 #
 # Mirrors tests/scripts/test-tenant-integration-gate-verdict.sh (#5585) and
 # tests/scripts/test-sentry-destroy-gate-verdict.sh (#6589), including their
@@ -43,6 +44,17 @@ _expect() {
   fi
 }
 
+# ── H1 instrument canary ────────────────────────────────────────────────────
+# The floor at the bottom cannot catch an `_expect` that ignores rc and always
+# records a pass: every cell still increments `pass`. Drive it with a WRONG
+# expectation in a subshell; it must record exactly one failure. Reported with
+# printf + exit, never through `_report`, for the same reason as the floor.
+_canary() { ( pass=0; fail=0; _expect "$1" canary "$2" "$3" "$4" >/dev/null 2>&1; echo "$pass $fail" ); }
+if [[ "$(_canary 0 success skipped true)" != "0 1" || "$(_canary 1 success success true)" != "0 1" ]]; then
+  printf 'FATAL: H1 canary: _expect recorded a pass for a wrong expectation — the comparison helper is disarmed, or the script greens (success,skipped,true) / reds (success,success,true).\n' >&2
+  exit 1
+fi
+
 # ── PASS branches (the only two) ────────────────────────────────────────────
 # T1: vendored-tree PR, every NOTICE upstream-blob-sha resolved upstream.
 _expect 0 "T1 detect=success verify=success flag=true -> PASS" success success true
@@ -58,6 +70,28 @@ _expect 0 "T2 detect=success verify=skipped flag=false -> PASS (unrelated PR / m
 # $GITHUB_OUTPUT produces success+empty+skipped = green without this check).
 _expect 1 "T2b verify=skipped flag=true -> FAIL closed (skipped worker on vendored diff)" success skipped true
 _expect 1 "T2c verify=skipped flag=<empty> -> FAIL closed (skipped worker, flag never emitted)" success skipped ""
+# The success arm is bound too (#14320): a verification that ran while the
+# detect step declared the surface untouched means the guard and the flag
+# disagree — fail closed rather than guess which one is right.
+_expect 1 "T2d verify=success flag=false -> FAIL closed (flag and verify disagree)" success success false
+_expect 1 "T2e verify=success flag=<empty> -> FAIL closed (flag never emitted)" success success ""
+
+# Flag near-misses on both PASS arms: case-folding or whitespace trim would
+# green these while the detect step emitted something never certified.
+for near in True FALSE "true " "false "; do
+  _expect 1 "T-near verify=success flag='$near' -> FAIL closed" success success "$near"
+  _expect 1 "T-near verify=skipped flag='$near' -> FAIL closed" success skipped "$near"
+done
+
+# Missing arguments, called DIRECTLY: `_expect` always passes three args, so a
+# `${3-false}` default would survive a missing-flag row routed through it.
+for argv in "success skipped" "success success" ""; do
+  rc=0
+  # shellcheck disable=SC2086  # word-splitting the argv string IS the point
+  bash "$VERDICT" $argv >/dev/null 2>&1 || rc=$?
+  if [[ "$rc" -eq 1 ]]; then _report "T-argc '${argv:-<none>}' -> FAIL closed" ok
+  else _report "T-argc '${argv:-<none>}' -> FAIL closed" fail "rc=$rc want 1"; fi
+done
 
 # ── FAIL-CLOSED branches ────────────────────────────────────────────────────
 # T3: the verification found an unresolvable upstream blob — the #8181 binding
@@ -113,13 +147,21 @@ t_allowlist_is_loadbearing
 # never ran".
 t_pass_message_names_inputs() {
   local out; out=$(bash "$VERDICT" success skipped false 2>&1)
-  if [[ "$out" == *"detect-changes=success"* && "$out" == *"verify-upstream-blobs=skipped"* ]]; then
-    _report "T13 PASS message names both job results" ok
+  if [[ "$out" == *"detect=success"* && "$out" == *"verify=skipped"* && "$out" == *"flag=false"* ]]; then
+    _report "T13 PASS message names detect, verify and flag" ok
   else
-    _report "T13 PASS message names both job results" fail "got: $out"
+    _report "T13 PASS message names detect, verify and flag" fail "got: $out"
   fi
 }
 t_pass_message_names_inputs
+
+# The flag-bound FAIL names the flag it saw (a guard typo vs a detect fault).
+flag_err=$(bash "$VERDICT" success skipped true 2>&1 >/dev/null) || true
+if [[ "$flag_err" == *"::error::"* && "$flag_err" == *"flag=true"* ]]; then
+  _report "T13b (success,skipped,true) ::error:: names flag=true" ok
+else
+  _report "T13b (success,skipped,true) ::error:: names flag=true" fail "got: $flag_err"
+fi
 
 # ── Skipped-arm disclosure, both directions, with an isolated summary file ──
 # A green required check on a PR where the verification never ran must carry
@@ -144,6 +186,13 @@ if grep -q 'SKIPPED arm' "$_summary_file"; then
   _report "T14c skipped arm lands the disclosure in \$GITHUB_STEP_SUMMARY" ok
 else
   _report "T14c skipped arm lands the disclosure in \$GITHUB_STEP_SUMMARY" fail "summary file: $(cat "$_summary_file")"
+fi
+# The push-duplicate proof (#8919) is gone (#14320): the notice must not cite a
+# mechanism that no longer exists.
+if [[ "$skipped_out" == *"8919"* || "$skipped_out" == *"duplicate"* ]]; then
+  _report "T14d skipped notice no longer cites the retired #8919 duplicate proof" fail "got: $skipped_out"
+else
+  _report "T14d skipped notice no longer cites the retired #8919 duplicate proof" ok
 fi
 
 # Negative half: the verified-success arm must not emit the skipped notice and
@@ -171,27 +220,28 @@ else
   _report "T16 skipped arm still exits 0 and annotates with GITHUB_STEP_SUMMARY unset" fail
 fi
 
-# ── Cancelled arm diagnostics (#7055). `cancelled` still fails closed (T4),
-# but the DIAGNOSTIC must name eviction and the remedy, or the author debugs a
-# verification failure that does not exist — and a FAILED detect must not
-# inherit the eviction explanation, which would misdiagnose a real detection
-# failure as a concurrency artifact. ──
-evict_err=$(bash "$VERDICT" success cancelled true 2>&1 >/dev/null) || true
-if [[ "$evict_err" == *"EVICTION"* ]]; then
-  _report "T17 verify=cancelled diagnostic names concurrency eviction" ok
+# ── Cancelled arm diagnostics (#7055, rewritten #14320). `cancelled` still
+# fails closed (T4), but the DIAGNOSTIC must name the causes that remain once
+# the job-level concurrency group is gone (manual cancel, the superseded-run
+# reaper, runner loss) and the remedy — and must not name the retired eviction.
+# A FAILED detect must not inherit the cancelled explanation, which would
+# misdiagnose a real detection failure. ──
+cancel_err=$(bash "$VERDICT" success cancelled true 2>&1 >/dev/null) || true
+if [[ "$cancel_err" == *"manual cancel, superseded-run reaper, or runner loss"* && "$cancel_err" != *"EVICTION"* ]]; then
+  _report "T17 verify=cancelled diagnostic names the remaining causes, not the retired eviction" ok
 else
-  _report "T17 verify=cancelled diagnostic names concurrency eviction" fail "got: $evict_err"
+  _report "T17 verify=cancelled diagnostic names the remaining causes" fail "got: $cancel_err"
 fi
-if [[ "$evict_err" == *"Re-run failed jobs"* ]]; then
+if [[ "$cancel_err" == *"Re-run failed jobs"* ]]; then
   _report "T17b verify=cancelled diagnostic names the re-run remedy" ok
 else
-  _report "T17b verify=cancelled diagnostic names the re-run remedy" fail "got: $evict_err"
+  _report "T17b verify=cancelled diagnostic names the re-run remedy" fail "got: $cancel_err"
 fi
-noevict_err=$(bash "$VERDICT" failure cancelled true 2>&1 >/dev/null) || true
-if [[ "$noevict_err" == *"EVICTION"* ]]; then
-  _report "T17c detect=failure does not inherit the eviction diagnostic" fail "got: $noevict_err"
+nocancel_err=$(bash "$VERDICT" failure cancelled true 2>&1 >/dev/null) || true
+if [[ "$nocancel_err" == *"superseded-run reaper"* ]]; then
+  _report "T17c detect=failure does not inherit the cancelled diagnostic" fail "got: $nocancel_err"
 else
-  _report "T17c detect=failure does not inherit the eviction diagnostic" ok
+  _report "T17c detect=failure does not inherit the cancelled diagnostic" ok
 fi
 
 # Generic fail paths must surface as an ::error:: annotation, not a silent
@@ -207,7 +257,7 @@ fi
 # row must not red the suite; raise it when you add one. Emitted with printf +
 # exit rather than through _report, because a floor dispatched through the
 # helpers it backstops is disarmed by the same one-line edit that disarms them.
-readonly MIN_ASSERTIONS=26
+readonly MIN_ASSERTIONS=41
 if [[ "$((pass + fail))" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] only %d assertions ran; floor is %d -- the suite was gutted\n' \
     "$((pass + fail))" "$MIN_ASSERTIONS" >&2

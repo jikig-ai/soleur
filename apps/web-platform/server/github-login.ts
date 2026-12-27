@@ -58,11 +58,12 @@ export async function resolveGithubLogin(
 async function readProviderGithubLogin(
   service: AdminClientLike,
   userId: string,
+  opts?: { quiet?: boolean },
 ): Promise<{ login: string | undefined; failed: boolean }> {
   try {
     const { data: adminUser, error: adminError } =
       await service.auth.admin.getUserById(userId);
-    if (adminError) {
+    if (adminError && !opts?.quiet) {
       logger.error(
         { err: adminError, userId },
         "auth.admin.getUserById failed during login resolution",
@@ -75,10 +76,12 @@ async function readProviderGithubLogin(
     const login = typeof raw === "string" && raw ? raw : undefined;
     return { login, failed: !login && Boolean(adminError) };
   } catch (err) {
-    logger.error(
-      { err, userId },
-      "Failed to resolve GitHub identity for login resolution",
-    );
+    if (!opts?.quiet) {
+      logger.error(
+        { err, userId },
+        "Failed to resolve GitHub identity for login resolution",
+      );
+    }
     return { login: undefined, failed: true };
   }
 }
@@ -123,31 +126,37 @@ export async function resolveGithubLoginForUser(
   service: AdminClientLike & UsersReaderLike,
   userId: string,
   feature: string,
+  opts?: { quiet?: boolean },
 ): Promise<GithubLoginForUserResult> {
+  const quiet = opts?.quiet === true;
   const { data: userRow, error } = await (service.from("users") as UsersRowChain)
     .select("github_username")
     .eq("id", userId)
     .single();
   if (error) {
-    reportSilentFallback(error, {
-      feature,
-      op: "read-github-username",
-      extra: { userId },
-      message: "users.github_username read failed during GitHub login resolution",
-    });
+    if (!quiet) {
+      reportSilentFallback(error, {
+        feature,
+        op: "read-github-username",
+        extra: { userId },
+        message: "users.github_username read failed during GitHub login resolution",
+      });
+    }
     return { ok: false };
   }
-  const provider = await readProviderGithubLogin(service, userId);
+  const provider = await readProviderGithubLogin(service, userId, { quiet });
   const login = provider.login || userRow?.github_username || null;
   if (!login && provider.failed) {
-    // Message path (null first argument): the feature/op tags survive on the
-    // Sentry event, which is how a degraded identity read is found per route.
-    reportSilentFallback(null, {
-      feature,
-      op: "read-github-identity",
-      extra: { userId },
-      message: "auth.admin.getUserById failed with no stored GitHub login to fall back on",
-    });
+    if (!quiet) {
+      // Message path (null first argument): the feature/op tags survive on the
+      // Sentry event, which is how a degraded identity read is found per route.
+      reportSilentFallback(null, {
+        feature,
+        op: "read-github-identity",
+        extra: { userId },
+        message: "auth.admin.getUserById failed with no stored GitHub login to fall back on",
+      });
+    }
     return { ok: false };
   }
   return { ok: true, login };

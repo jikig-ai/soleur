@@ -193,21 +193,14 @@ describe("getWorkstreamIssues", () => {
     expect(out[0].creator?.initiatorLogin).toBe("harry");
   });
 
-  it("degrades gracefully (author rendered as human, no throw) + mirrors when getAppSlug fails", async () => {
-    getAppSlug.mockRejectedValue(new Error("GH /app 500"));
+  it("uses static bot slugs without a resolver call", async () => {
     listRepoIssues.mockResolvedValue([
-      rawIssue({ authorLogin: "soleur-ai[bot]" }),
+      rawIssue({ authorLogin: "soleur-customer[bot]" }),
     ]);
     const out = await getWorkstreamIssues("u1");
-    // botSlug unresolved → biases to human (isSoleur false); never throws.
-    expect(out[0].creator?.isSoleur).toBe(false);
-    expect(reportSilentFallback).toHaveBeenCalledWith(
-      expect.any(Error),
-      expect.objectContaining({
-        feature: "workstream",
-        op: "workstream-botslug-degrade",
-      }),
-    );
+    expect(out[0].creator?.isSoleur).toBe(true);
+    expect(getAppSlug).not.toHaveBeenCalled();
+    expect(reportSilentFallback).not.toHaveBeenCalled();
   });
 });
 

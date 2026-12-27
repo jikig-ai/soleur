@@ -1,5 +1,6 @@
 import log from "@/server/logger";
 import { mirrorWithDebounce, reportSilentFallback } from "@/server/observability";
+import { assertCustomerInstallationBound } from "@/server/github/customer-bindings";
 
 /**
  * The ADR-044 repo-connection columns — authoritative on `workspaces` as of the
@@ -19,6 +20,15 @@ export type WorkspaceRepoCols = Partial<{
   // own row type below, so folding them into the fail-closed repo write is a compile error, not a census regex.
 }>;
 
+/** The single combined credential + optimistic-lock write used by repo setup. */
+export type WorkspaceRepoCloningCols = WorkspaceRepoCols & {
+  repo_url: string;
+  github_installation_id: number;
+  repo_status: "cloning";
+  repo_error: null;
+  repo_last_synced_at: string;
+};
+
 interface ServiceClientLike {
   from: (table: string) => {
     update: (patch: WorkspaceRepoCols) => {
@@ -29,6 +39,23 @@ interface ServiceClientLike {
         select: (
           cols: string,
         ) => PromiseLike<{ data: Array<{ id: string }> | null; error: unknown }>;
+      };
+    };
+  };
+}
+
+interface CloningFlipClientLike {
+  from: (table: string) => {
+    update: (patch: WorkspaceRepoCloningCols) => {
+      eq: (col: string, val: string) => {
+        neq: (col: string, val: string) => {
+          select: (cols: string) => {
+            maybeSingle: () => PromiseLike<{
+              data: { id: string } | null;
+              error: unknown;
+            }>;
+          };
+        };
       };
     };
   };
@@ -76,8 +103,8 @@ interface MatchFilterLike {
  * write is treated as a failure class (`cq-silent-fallback-must-mirror-to-sentry`).
  *
  * Best-effort by default — failure is Sentry-mirrored but does not throw.
- * Pass `{ throwOnError: true }` on the DISCONNECT / credential-clear path and on
- * the connect cloning-flip: there a silently-failed write would leave
+ * Pass `{ throwOnError: true }` on the DISCONNECT / credential-clear path: there
+ * a silently-failed write would leave
  * `github_installation_id` (a live GitHub App grant) + `repo_url` readable on the
  * workspaces-only read path AFTER the user "disconnected", or report a connect as
  * succeeded when it never persisted. Failing closed lets the route surface a 500
@@ -91,6 +118,14 @@ interface MatchFilterLike {
  * the call always resolves `{ written }`; without one it resolves `undefined`
  * exactly as before.
  */
+/** Setup's combined credential + optimistic lock; raw results preserve its 500/409 mappings. */
+export async function writeRepoColsToWorkspace(
+  service: CloningFlipClientLike,
+  workspaceId: string,
+  patch: WorkspaceRepoCloningCols,
+  opts: { cloningFlip: true },
+): Promise<{ data: { id: string } | null; error: unknown }>;
+// eslint-disable-next-line no-redeclare -- TypeScript overloads; the base rule does not model them
 export async function writeRepoColsToWorkspace(
   service: ServiceClientLike,
   workspaceId: string,
@@ -106,17 +141,39 @@ export async function writeRepoColsToWorkspace(
 ): Promise<void>;
 // eslint-disable-next-line no-redeclare -- TypeScript overloads; the base rule does not model them
 export async function writeRepoColsToWorkspace(
-  service: ServiceClientLike,
+  service: ServiceClientLike | CloningFlipClientLike,
   workspaceId: string,
   patch: WorkspaceRepoCols,
-  opts?: WriteRepoColsOpts,
-): Promise<{ written: boolean } | void> {
+  opts?: WriteRepoColsOpts & { cloningFlip?: boolean },
+): Promise<
+  | { written: boolean }
+  | { data: { id: string } | null; error: unknown }
+  | void
+> {
   const match = opts?.match;
   // An empty filter would make the "conditional" write unconditional.
   if (match && !Object.values(match).some((v) => v !== undefined)) {
     throw new Error("writeRepoColsToWorkspace: opts.match names no column");
   }
-  const base = service.from("workspaces").update(patch).eq("id", workspaceId);
+  const installationId = patch.github_installation_id;
+  if (installationId !== null && installationId !== undefined) {
+    // A binding refusal is not a best-effort DB failure: it always propagates,
+    // including when throwOnError is false. An id only in opts.match is a filter.
+    await assertCustomerInstallationBound(installationId);
+  }
+  if (opts?.cloningFlip) {
+    return (service as CloningFlipClientLike)
+      .from("workspaces")
+      .update(patch as WorkspaceRepoCloningCols)
+      .eq("id", workspaceId)
+      .neq("repo_status", "cloning")
+      .select("id")
+      .maybeSingle();
+  }
+  const base = (service as ServiceClientLike)
+    .from("workspaces")
+    .update(patch)
+    .eq("id", workspaceId);
   let query: { select: MatchFilterLike["select"] } = base;
   if (match) {
     let filtered = base as unknown as MatchFilterLike;

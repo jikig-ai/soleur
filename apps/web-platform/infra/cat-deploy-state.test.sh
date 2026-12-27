@@ -346,15 +346,15 @@ assert "sdk_bash_smoke.verdict sentinel 'unknown' when no state file" \
   "[[ \$(printf '%s' '$SB_ABSENT' | jq -r .sdk_bash_smoke.verdict) == 'unknown' ]]"
 assert "sdk_bash_smoke sentinel carries coverage '' and consecutive_infra_error 0 and consecutive_pass 0" \
   "[[ \$(printf '%s' '$SB_ABSENT' | jq -c '.sdk_bash_smoke | [.coverage, .consecutive_infra_error, .consecutive_pass]') == '[\"\",0,0]' ]]"
-echo '{"verdict":"pass","reason":"ok","sdk_version":"","checked_at":1751001000,"consecutive_pass":4,"first_pass_at":1750800000,"ledger":"sdk-bash-smoke","coverage":"sdk_wrapper_shim_prodtuple","consecutive_infra_error":0}' > "$TMP/sb-pass.json"
+echo '{"verdict":"pass","reason":"ok","sdk_version":"","checked_at":1751001000,"consecutive_pass":4,"first_pass_at":1750800000,"ledger":"sdk-bash-smoke-shim","coverage":"sdk_wrapper_shim_prodtuple","consecutive_infra_error":0}' > "$TMP/sb-pass.json"
 SB_PASS=$(CI_DEPLOY_STATE="$TMP/ok.state" SDK_BASH_SMOKE_STATE_FILE="$TMP/sb-pass.json" bash "$TARGET")
 assert "sdk_bash_smoke reads verdict, coverage and the soak accumulators from its ledger" \
   "[[ \$(printf '%s' '$SB_PASS' | jq -c '.sdk_bash_smoke | [.verdict, .coverage, .consecutive_pass, .first_pass_at, .consecutive_infra_error]') == '[\"pass\",\"sdk_wrapper_shim_prodtuple\",4,1750800000,0]' ]]"
-echo '{"verdict":"smoke_infra_error","reason":"probe_absent","sdk_version":"","checked_at":1751001100,"consecutive_pass":4,"first_pass_at":1750800000,"ledger":"sdk-bash-smoke","coverage":"replay_only","consecutive_infra_error":3}' > "$TMP/sb-infra.json"
+echo '{"verdict":"smoke_infra_error","reason":"probe_absent","sdk_version":"","checked_at":1751001100,"consecutive_pass":4,"first_pass_at":1750800000,"ledger":"sdk-bash-smoke-shim","coverage":"replay_only","consecutive_infra_error":3}' > "$TMP/sb-infra.json"
 SB_INFRA=$(CI_DEPLOY_STATE="$TMP/ok.state" SDK_BASH_SMOKE_STATE_FILE="$TMP/sb-infra.json" bash "$TARGET")
 assert "sdk_bash_smoke surfaces consecutive_infra_error and a held consecutive_pass" \
   "[[ \$(printf '%s' '$SB_INFRA' | jq -c '.sdk_bash_smoke | [.verdict, .reason, .consecutive_pass, .consecutive_infra_error]') == '[\"smoke_infra_error\",\"probe_absent\",4,3]' ]]"
-echo '{"verdict":"pass","reason":"ok","checked_at":"not-a-number","consecutive_pass":"x","ledger":"sdk-bash-smoke","coverage":"<script>","consecutive_infra_error":"many"}' > "$TMP/sb-bad.json"
+echo '{"verdict":"pass","reason":"ok","checked_at":"not-a-number","consecutive_pass":"x","ledger":"sdk-bash-smoke-shim","coverage":"<script>","consecutive_infra_error":"many"}' > "$TMP/sb-bad.json"
 SB_BAD=$(CI_DEPLOY_STATE="$TMP/ok.state" SDK_BASH_SMOKE_STATE_FILE="$TMP/sb-bad.json" bash "$TARGET")
 assert "malformed sdk_bash_smoke fields fall back to sentinels (numbers 0, unrecognised coverage '')" \
   "[[ \$(printf '%s' '$SB_BAD' | jq -c '.sdk_bash_smoke | [.checked_at, .consecutive_pass, .coverage, .consecutive_infra_error]') == '[0,0,\"\",0]' ]]"

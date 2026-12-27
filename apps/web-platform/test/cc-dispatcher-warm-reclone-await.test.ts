@@ -97,6 +97,11 @@ vi.mock("@/server/cc-reprovision", () => ({
   reprovisionWorkspaceOnDispatch: vi.fn().mockResolvedValue("ok"),
 }));
 
+vi.mock("@/server/workspace-binding-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/workspace-binding-gate")>()),
+  assertActiveWorkspaceBound: vi.fn(async () => {}),
+}));
+
 import {
   dispatchSoleurGo,
   __setCcRunnerForTests,

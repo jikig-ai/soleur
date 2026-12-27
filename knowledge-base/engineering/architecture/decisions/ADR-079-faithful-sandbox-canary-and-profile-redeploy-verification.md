@@ -895,3 +895,14 @@ web-bash-synthetic.timer` line is reached (so no `|| soleur-boot-emit` was added
 **The model table is now guarded in both binaries.** `test/server/inngest/claude-cli-pin-knows-models.test.ts` (Guards 4 and 5) requires every current model id (the `AUTOFIX_PAIRS` targets of `audit-models.sh`, the tier harvest, and the hosted SDK default `AGENT_DEFAULT_MODEL`) and the reviewed `default_effort` rows in the SDK binary as well as the CLI binary, closing #8643.
 
 **New cross-boundary contract (intended, CTO F6r).** Because Guard 4 derives its id set from `AUTOFIX_PAIRS`, a plugin-side retarget of that table, which edits files that run on self-hosted users' own unpinned CLI, now also waits for the hosted app's pins to carry the id: the pin move, its re-proof under this ADR, and the 3-day release-age floor (waived once, by the operator, for this bump only). The only scheduled consumer, `rule-audit.yml`, runs `audit-models.sh --detect` and opens no PR, so no automation is blocked by it.
+
+## Addendum — 2026-12-22 (#9250): the smoke proves the shim from inside the sandbox
+
+**Decision (Ruled by CTO agent, 2026-12-22, F1/G6).** The probe no longer looks for the shim on `PATH`, which says nothing about the binary the CLI started. Its child gets a `PATH` without the shim, and it runs two Bash calls with separate nonces. Each call must show that a nested user namespace is refused with EPERM and that `/proc` lists no process, using the commands and classifiers of `scripts/sandbox-canary.mjs`.
+
+- `pass` now carries `reason="ok evidence=in_sandbox"`. The two coverage literals are unchanged, because host scripts treat them as closed sets.
+- Any unhardened field gives `sdk_bash_smoke_failed` with `reason="shim_bypassed userns_denied=… proc_pid_count=…"`. It is decided before the replay-only hold and pages, and it does not block the deploy yet. Blocking on this one reason comes with the pin bump, after a deploy has recorded a pass with the new evidence.
+- Evidence that could not be measured is `smoke_infra_error` / `shim_evidence_missing`, never a pass.
+- The ledger stamp changes from `sdk-bash-smoke` to `sdk-bash-smoke-shim`. The foreign-ledger guard then restarts the #10548 soak: the passes recorded so far never measured the shim. Until the first smoke after the change, deploy-status shows `foreign_ledger_stamp`.
+
+**Proof.** `infra/sandbox-masked-proc-docker.test.sh` (settings arms) runs the smoke through the real SDK under the production posture. Its controls remove the file, point it at the system `bwrap`, and break each evidence field and the second call alone. Measured on 2026-12-22 on the current pins: 74 of 74 assertions, locally with AppArmor unconfined; CI runs the AppArmor half.

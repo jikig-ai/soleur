@@ -1,7 +1,7 @@
 // Shared responses and the shared binding decision for the repo-connect routes
-// (POST /api/repo/setup, /api/repo/create, /api/repo/install and
-// /api/repo/detect-installation) — authorization hardening on the repo-setup
-// path.
+// (POST /api/repo/setup, /api/repo/create, /api/repo/install,
+// /api/repo/detect-installation, and /api/repo/eligibility) — authorization
+// hardening on the repo-setup path.
 //
 // Every refusal of these routes is built here so the bodies stay identical
 // across refusal reasons (no-write and not-visible share one body), and every
@@ -17,22 +17,42 @@ import { reportSilentFallback } from "@/server/observability";
 import { hashUserIdValue } from "@/server/userid-pseudonymize";
 import {
   GITHUB_IDENTITY_REQUIRED_CODE,
+  INSTALLATION_NOT_BOUND_CODE,
+  INSTALLATION_NOT_BOUND_ERROR,
   REPO_ACCESS_DENIED_CODE,
+  REPO_CREATE_UNAVAILABLE_CODE,
 } from "@/lib/repo-connect-codes";
+export {
+  recordRepoConnectRefusal,
+  repoBindRateLimited,
+  repoBindRateLimitResponse,
+  repoRefusalRateLimited,
+  repoRefusalRateLimitResponse,
+  _resetRepoBindRateLimitsForTesting,
+} from "@/server/repo-bind-rate-limit";
+import { assertCustomerInstallationBound } from "@/server/github/customer-bindings";
+import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 import { parseGithubOwnerRepoStrict } from "@/server/github-repo-parse";
-import {
+import type {
   resolveGithubLoginForUser,
-  type GithubLoginForUserResult,
+  GithubLoginForUserResult,
 } from "@/server/github-login";
 import { isCoveredProbeFault } from "@/server/covered-probe";
 import {
-  resolveOwningInstallationForRepoDetailed,
-  resolveReachableInstallationIdsDetailed,
+  BINDING_AUTHORITY_DEADLINE_MS,
+  checkBindingAuthority,
   type IndeterminateStage,
 } from "@/server/reachable-installations";
 
-/** One deadline shared by every GitHub check of a single request (R3). */
-export const REPO_ACCESS_CHECK_DEADLINE_MS = 20_000;
+/** One deadline shared by every GitHub check of a single request (R3, #14374). */
+export const REPO_ACCESS_CHECK_DEADLINE_MS = BINDING_AUTHORITY_DEADLINE_MS;
+/**
+ * Tighter deadline for the interactive pre-redirect eligibility check.
+ * Paired with `CLIENT_ELIGIBILITY_TIMEOUT_MS` (6_000 ms) in
+ * `app/(auth)/connect-repo/page.tsx` so the server finishes before the client
+ * fails open.
+ */
+export const PRE_REDIRECT_ELIGIBILITY_DEADLINE_MS = 5_000;
 /** `Retry-After` (seconds) on every inconclusive 503. */
 export const REPO_ACCESS_RETRY_AFTER_SECONDS = "30";
 
@@ -42,32 +62,68 @@ export const REPO_CREATE_DENIED_ERROR =
   "Your GitHub account can't create a repository where the Soleur GitHub App is installed. Nothing was created. Connect an existing repository you can make changes to instead.";
 export const REPO_ACCESS_UNAVAILABLE_ERROR =
   "We couldn't check your access to this repository with GitHub just now. Nothing was changed. Try again in a minute.";
+export const REPO_INSTALL_VERIFY_UNAVAILABLE_ERROR =
+  "We couldn't verify your GitHub App installation with GitHub just now. Nothing was changed. Try again in a minute.";
 export const REPO_CREATE_UNAVAILABLE_ERROR =
   "We couldn't check with GitHub whether your account can create a repository here. Nothing was created. Try again in a minute.";
+export const REPO_CREATE_NOT_AVAILABLE_ERROR =
+  "Repository creation is not available with this GitHub App. Nothing was created. Connect an existing repository instead.";
 export const GITHUB_IDENTITY_REQUIRED_ERROR =
   "Connect your GitHub account before connecting a repository.";
 export const GITHUB_IDENTITY_UNAVAILABLE_ERROR = "Failed to resolve GitHub identity";
 
+/** Return the typed code for an unbound/unknown installation, or null when bound. */
+export async function customerBindingErrorCode(
+  installationId: number,
+): Promise<string | null> {
+  try {
+    await assertCustomerInstallationBound(installationId);
+    return null;
+  } catch (err) {
+    if (isInstallationNotBoundError(err)) return INSTALLATION_NOT_BOUND_CODE;
+    throw err;
+  }
+}
+
+/** One typed body for an unbound installation and for bound-but-not-owned refusals. */
+export function installationNotBoundRefusal(): NextResponse {
+  return NextResponse.json(
+    {
+      error: INSTALLATION_NOT_BOUND_ERROR,
+      code: INSTALLATION_NOT_BOUND_CODE,
+    },
+    { status: 403 },
+  );
+}
+
 /** The route a repo-connect response or report belongs to. */
-export type RepoConnectRoute = "connect" | "create" | "install" | "detect";
+export type RepoConnectRoute =
+  | "connect"
+  | "create"
+  | "install"
+  | "detect"
+  | "eligibility";
 
 // Literal Sentry feature/op per route. `caller-write-indeterminate` is the op
 // for every binding check; `caller-create-indeterminate` for Start Fresh.
-const INDETERMINATE_REPORT: Record<
-  RepoConnectRoute,
-  { feature: string; op: string }
-> = {
+export type IndeterminateReportRoute = Exclude<RepoConnectRoute, "eligibility">;
+
+export const INDETERMINATE_REPORT = {
   connect: { feature: "repo-setup", op: "caller-write-indeterminate" },
   install: { feature: "repo-install", op: "caller-write-indeterminate" },
   detect: { feature: "repo-detect", op: "caller-write-indeterminate" },
   create: { feature: "repo-create", op: "caller-create-indeterminate" },
-};
+} as const satisfies Record<
+  IndeterminateReportRoute,
+  { readonly feature: string; readonly op: string }
+>;
 
 /** Why a repo-connect request was refused — logged, never returned. */
 export type RepoConnectRefusalOutcome =
   | "no-write"
   | "not-visible"
   | "identity-required"
+  | "installation-not-bound"
   | "unparseable-repo-url"
   | "other-installation";
 
@@ -95,7 +151,7 @@ export function logRepoConnectRefusal(args: {
  * first argument keeps the feature/op/stage tags on the Sentry event).
  */
 export function reportRepoAccessIndeterminate(
-  route: RepoConnectRoute,
+  route: IndeterminateReportRoute,
   stage: string,
 ): void {
   const { feature, op } = INDETERMINATE_REPORT[route];
@@ -143,6 +199,17 @@ export function repoCreateDenied(args: {
   );
 }
 
+/** 403 when the customer App cannot create repositories by design (G9/S8). */
+export function repoCreateUnavailable(): NextResponse {
+  return NextResponse.json(
+    {
+      error: REPO_CREATE_NOT_AVAILABLE_ERROR,
+      code: REPO_CREATE_UNAVAILABLE_CODE,
+    },
+    { status: 403 },
+  );
+}
+
 /**
  * 503 with `Retry-After: 30` for an inconclusive access check (GitHub fault,
  * degraded membership read, or the shared deadline). Reports once.
@@ -159,6 +226,21 @@ export function repoAccessCheckUnavailable(
           ? REPO_CREATE_UNAVAILABLE_ERROR
           : REPO_ACCESS_UNAVAILABLE_ERROR,
     },
+    {
+      status: 503,
+      headers: { "Retry-After": REPO_ACCESS_RETRY_AFTER_SECONDS },
+    },
+  );
+}
+
+/**
+ * 503 with `Retry-After: 30` when installation ownership verification fails
+ * upstream on `POST /api/repo/detect-installation` (#14377). Does not emit a
+ * duplicate Sentry event — `verifyInstallationOwnership` already reported it.
+ */
+export function repoInstallVerifyUnavailable(): NextResponse {
+  return NextResponse.json(
+    { error: REPO_INSTALL_VERIFY_UNAVAILABLE_ERROR },
     {
       status: 503,
       headers: { "Retry-After": REPO_ACCESS_RETRY_AFTER_SECONDS },
@@ -235,21 +317,47 @@ type RepoUrlReadChain = {
 };
 
 /**
+ * Exhaustive classification of {@link RepoConnectRefusalOutcome} into security
+ * refusals that count against the cross-route refusal limiter (#14373) vs.
+ * non-security preconditions (`identity-required`, `unparseable-repo-url`).
+ */
+export function isSecurityRepoConnectRefusal(
+  outcome: RepoConnectRefusalOutcome,
+): boolean {
+  switch (outcome) {
+    case "installation-not-bound":
+    case "no-write":
+    case "not-visible":
+    case "other-installation":
+      return true;
+    case "identity-required":
+    case "unparseable-repo-url":
+      return false;
+    default: {
+      const unreachable: never = outcome;
+      return unreachable;
+    }
+  }
+}
+
+/**
  * Decide whether `candidateInstallationId` may be written to `workspaceId`.
  * Any write that leaves `repo_url` and `github_installation_id` both non-null
- * completes a binding, so it passes the same authority as the setup route:
- * resolveOwningInstallationForRepoDetailed with the caller's login read by
- * resolveGithubLoginForUser and owner/repo from parseGithubOwnerRepoStrict.
+ * completes a binding, so it passes the same `checkBindingAuthority` helper
+ * used by setup, cron-workspace-sync-health, and recheck-repo-bindings (#14374),
+ * with owner/repo from `parseGithubOwnerRepoStrict`.
  *
- * `identity` may be passed when the route already read the caller's login.
+ * `identity` and `signal` may be passed when the route already resolved the
+ * caller's login or owns a request-level deadline.
  */
 export async function decideInstallationWriteForWorkspace(args: {
   service: InstallationWriteServiceLike;
   workspaceId: string;
   userId: string;
   candidateInstallationId: number;
-  feature: string;
+  feature: (typeof INDETERMINATE_REPORT)["install" | "detect"]["feature"];
   identity?: GithubLoginForUserResult;
+  signal?: AbortSignal;
 }): Promise<InstallationWriteDecision> {
   const { service, workspaceId, userId, candidateInstallationId, feature } = args;
 
@@ -283,46 +391,46 @@ export async function decideInstallationWriteForWorkspace(args: {
   const parsed = parseGithubOwnerRepoStrict(repoUrl);
   if (!parsed) return { kind: "refuse", outcome: "unparseable-repo-url" };
 
-  const identity =
-    args.identity ?? (await resolveGithubLoginForUser(service, userId, feature));
-  // A failed identity read is inconclusive, not a refusal: it must stay visible.
-  if (!identity.ok) return { kind: "indeterminate", stage: "identity" };
-  if (!identity.login) return { kind: "refuse", outcome: "identity-required" };
-
-  const deadline = AbortSignal.timeout(REPO_ACCESS_CHECK_DEADLINE_MS);
-  const reachable = await resolveReachableInstallationIdsDetailed(
+  const owning = await checkBindingAuthority("customer", {
     service,
     userId,
-    identity.login,
-    deadline,
-  );
-  // GitHub path segments are case-insensitive: check the lowercased form, as
-  // the setup route does.
-  const owning = await resolveOwningInstallationForRepoDetailed({
-    reachable,
-    owner: parsed.owner.toLowerCase(),
-    repo: parsed.repo.toLowerCase(),
-    callerLogin: identity.login,
-    signal: deadline,
+    owner: parsed.owner,
+    repo: parsed.repo,
+    feature,
+    identity: args.identity,
+    signal: args.signal,
   });
   switch (owning.outcome) {
     case "owned":
       return owning.installId === candidateInstallationId
         ? { kind: "write", repoUrl }
         : { kind: "refuse", outcome: "other-installation" };
+    case "installation-not-bound":
     case "no-write":
     case "not-visible":
+    case "identity-required":
       return { kind: "refuse", outcome: owning.outcome };
+    case "identity-unavailable":
+      // A failed identity read is inconclusive, not a refusal: it must stay visible.
+      return { kind: "indeterminate", stage: "identity" };
     case "indeterminate":
       // Refused like not-visible so the route's answer cannot show the
       // repo is covered; the fault itself stays visible in Sentry.
       if (isCoveredProbeFault(owning)) {
-        reportSilentFallback(null, {
-          feature,
-          op: "caller-write-indeterminate",
-          tags: { stage: owning.stage },
-          message: "Could not determine the caller's access to the repository",
-        });
+        let route: "install" | "detect";
+        switch (feature) {
+          case "repo-install":
+            route = "install";
+            break;
+          case "repo-detect":
+            route = "detect";
+            break;
+          default: {
+            const unreachable: never = feature;
+            return unreachable;
+          }
+        }
+        reportRepoAccessIndeterminate(route, owning.stage);
         return { kind: "refuse", outcome: "not-visible" };
       }
       return { kind: "indeterminate", stage: owning.stage };

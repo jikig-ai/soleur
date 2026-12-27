@@ -5,6 +5,7 @@ import { useSWRConfig } from "swr";
 import { swrKeys } from "@/lib/swr-config";
 import { sanitizeDisplayString } from "@/lib/sanitize-display";
 import { warnSilentFallback } from "@/lib/client-observability";
+import { isRevocationBounce } from "@/lib/auth/revocation-bounce";
 
 /**
  * feat-session-completion-inline — the inline per-request completion card.
@@ -55,7 +56,7 @@ export function TaskCompletedCard({
       .then((res) => {
         if (res.ok) {
           void globalMutate(swrKeys.inbox("active"));
-        } else {
+        } else if (!isRevocationBounce(res)) {
           warnSilentFallback(null, {
             feature: "task-completed-card",
             op: "task-completed-mark-read",

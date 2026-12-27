@@ -6,8 +6,8 @@ layout: base.njk
 permalink: pricing/
 applyForm: true
 hideNewsletter: true
-date: 2026-12-16
-last_updated: 2026-12-16
+date: 2026-12-25
+last_updated: 2026-12-25
 ---
 {#- Beta Tester application (design-partner-application.pen, approved 2026-12-13).
     The form is a plain HTML POST to the Wave 2a route; every outcome is a 303 to a
@@ -41,12 +41,12 @@ last_updated: 2026-12-16
             <li><span class="apply-step-num" aria-hidden="true">2</span><div><h3>The Soleur team reviews</h3><p>A person reads every application and replies by email.</p></div></li>
             <li><span class="apply-step-num" aria-hidden="true">3</span><div><h3>Read-only assessment first</h3><p>Your AI CTO looks at your code and setup without changing anything, then shows you what is risky.</p></div></li>
             <li><span class="apply-step-num" aria-hidden="true">4</span><div><h3>Pricing, one to one</h3><p>No public prices in beta. We agree scope and price on a call.</p></div></li>
-            <li><span class="apply-step-num" aria-hidden="true">5</span><div><h3>White-glove onboarding</h3><p>We set approvals, spending limits and written service boundaries with you.</p></div></li>
+            <li><span class="apply-step-num" aria-hidden="true">5</span><div><h3>White-glove onboarding</h3><p>We set approvals, monthly spending limits (where new work pauses for your go-ahead) and written service boundaries with you.</p></div></li>
           </ol>
 
           <div class="apply-card" id="how-pricing-works">
             <h2 class="apply-card-title">How pricing works</h2>
-            <p>One monthly plan includes a set amount of AI CTO work. Extra work is billed by use, only after you approve it, and never above the monthly limit you set. Hosting, domains and email services stay directly in your own name &mdash; you pay your providers directly with zero pass-through billing.</p>
+            <p>One monthly plan includes a set amount of AI CTO work. Extra work is estimated upfront and billed by use only after you approve it. You set a monthly spending limit, and we pause starting new work once you reach it until you approve more &mdash; work already running still finishes. Hosting, domains, email and any external model or cloud provider accounts you connect stay directly in your own name under each provider&rsquo;s own billing and spend limits, with zero pass-through billing from Soleur.</p>
             <p class="apply-card-strong">No public prices during beta. We agree scope and terms with you on a call, before any paid work.</p>
           </div>
 
@@ -56,7 +56,7 @@ last_updated: 2026-12-16
               <li><span class="boundary-tag boundary-do">We do</span> Fix bugs and ship features you approve</li>
               <li><span class="boundary-tag boundary-do">We do</span> Watch your app and fix what breaks, with your approval (Mon&ndash;Fri, CET business hours)</li>
               <li><span class="boundary-tag boundary-never">We never</span> Ship a production release without your pull-request approval</li>
-              <li><span class="boundary-tag boundary-never">We never</span> Spend over the limit you set</li>
+              <li><span class="boundary-tag boundary-never">We never</span> Start new paid work past the monthly spending limit you set without your approval</li>
               <li><span class="boundary-tag boundary-never">We never</span> Take ownership of your code, cloud or accounts</li>
             </ul>
             <p class="apply-card-more"><a href="/ai-cto/#service-boundaries">Read the full service boundaries <span aria-hidden="true">&rarr;</span></a></p>
@@ -67,7 +67,7 @@ last_updated: 2026-12-16
             <div class="faq-list">
               <details class="faq-item">
                 <summary class="faq-question">Why are there no public prices during beta?</summary>
-                <p class="faq-answer">We are onboarding 3 to 5 Beta Testers and agree scope, monthly cap and terms one to one on a call before any paid work.</p>
+                <p class="faq-answer">We are onboarding 3 to 5 Beta Testers and agree scope, monthly spending limits (we pause starting new work at your limit until you approve more, while work already running still finishes and your own provider accounts follow their own billing limits) and terms one to one on a call before any paid work.</p>
               </details>
               <details class="faq-item">
                 <summary class="faq-question">Do I keep my code, cloud and domains?</summary>
@@ -257,7 +257,7 @@ last_updated: 2026-12-16
           "name": "Why are there no public prices during beta?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "We are onboarding 3 to 5 Beta Testers and agree scope, monthly cap and terms one to one on a call before any paid work."
+            "text": "We are onboarding 3 to 5 Beta Testers and agree scope, monthly spending limits (we pause starting new work at your limit until you approve more, while work already running still finishes and your own provider accounts follow their own billing limits) and terms one to one on a call before any paid work."
           }
         },
         {

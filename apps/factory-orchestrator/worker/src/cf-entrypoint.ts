@@ -21,12 +21,14 @@ import {
 import {
   createCfRuntimeHandler,
   runFactoryWorkflowEntrypoint,
+  runRunnerPurgeWorkflowEntrypoint,
   type CfRuntimeEnv,
 } from "./cf-runtime.ts";
 import { GuardRefusalError, type CompoundingMessage } from "./contracts.ts";
 import type { QueueBatchPort } from "./compounding-pipeline.ts";
 import { MainGuardDO } from "./main-guard-do.ts";
 import { createDefaultSentrySink } from "./telemetry.ts";
+import type { RunnerPurgeParams } from "./runner-purge-workflow.ts";
 import type { FactoryRunParams } from "./workflow.ts";
 
 export type { CfRuntimeEnv };
@@ -87,6 +89,26 @@ export class FactoryRunWorkflowEntrypoint extends WorkflowEntrypoint<
     step: WorkflowStep,
   ): Promise<unknown> {
     return runFactoryWorkflowEntrypoint(
+      this.env,
+      event,
+      adaptCfWorkflowStep(step),
+    );
+  }
+}
+
+/**
+ * Cloudflare Workflows entrypoint for the runner purge (`cloudflare_workflow.runner_purge`,
+ * binding `RUNNER_PURGE_WORKFLOW`, ADR-352 F6). Params are exactly `{ tenantIdHash, deadlineMs }`.
+ */
+export class RunnerPurgeWorkflowEntrypoint extends WorkflowEntrypoint<
+  CfRuntimeEnv,
+  RunnerPurgeParams
+> {
+  override async run(
+    event: WorkflowEvent<RunnerPurgeParams>,
+    step: WorkflowStep,
+  ): Promise<unknown> {
+    return runRunnerPurgeWorkflowEntrypoint(
       this.env,
       event,
       adaptCfWorkflowStep(step),

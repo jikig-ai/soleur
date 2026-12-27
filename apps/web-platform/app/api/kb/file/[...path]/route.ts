@@ -77,7 +77,12 @@ export async function DELETE(
         { userId: user.id, workspaceId: ctx.workspaceId, op: "delete" },
       );
       if (!sync.ok && !sync.held) {
-        if (sync.errorClass !== "non_fast_forward") Sentry.captureException(sync.error);
+        if (
+          sync.errorClass !== "non_fast_forward" &&
+          sync.errorClass !== "installation_not_bound"
+        ) {
+          Sentry.captureException(sync.error);
+        }
         return NextResponse.json(
           {
             error:
@@ -343,7 +348,12 @@ export async function PATCH(
       { userId: user.id, workspaceId: ctx.workspaceId, op: "rename" },
     );
     if (!sync.ok && !sync.held) {
-      if (sync.errorClass !== "non_fast_forward") Sentry.captureException(sync.error);
+      if (
+        sync.errorClass !== "non_fast_forward" &&
+        sync.errorClass !== "installation_not_bound"
+      ) {
+        Sentry.captureException(sync.error);
+      }
       return NextResponse.json(
         {
           error:

@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-14
-last_reviewed: 2026-12-14
+last_updated: 2026-12-25
+last_reviewed: 2026-12-25
 review_cadence: quarterly
 owner: CMO
 depends_on:
@@ -88,12 +88,12 @@ Grounded, reassuring, concrete, and precise. We speak like a seasoned CTO who re
 **Claim-plus-control rule (mandatory on every Segment B surface):** Every capability claim must sit next to the control that governs it:
 
 - Ships features and fixes → **You approve every change before it ships** *(scoped per CLO 2026-12-12 conditions C1–C2 to production releases via founder PR/repo merge approval — never framed as an unmeasured runtime guarantee)*.
-- Managed execution → **Founder-set monthly spending limit, hard cap, no automatic overage.**
+- Managed execution → **Upfront plain-language estimates and a founder-set monthly spending limit — Soleur pauses starting new work at your limit until you approve more (work already running still finishes, and any external model or cloud provider accounts you connect stay under each provider's own billing and spend limits).**
 - AI CTO + specialized engineering agents → **Human review by the Soleur team during beta.**
 - Takes over ongoing engineering → **You keep full ownership of your code, GitHub repo, cloud accounts, and domains.**
 - Watches your app and fixes what breaks → **Mon–Fri, CET business-hours response during beta.**
 
-**Banned claims (never use outside explicitly badged Phase 2+ vision pages; enforced by Guard 1 in Wave 2b):**
+**Always-banned claims (never use on any surface, including Phase 2+ vision pages; enforced unconditionally by Guard 1, with the OD-08 financial-claim rules also enforced repo-wide by the OD-08 census guard):**
 
 - `"fully autonomous"` — Soleur is founder-approved and human-reviewed during beta.
 - `"24/7"` — beta escalation is Mon–Fri, CET business hours (negated mentions like *"in business hours, not 24/7"* are permitted).
@@ -101,14 +101,19 @@ Grounded, reassuring, concrete, and precise. We speak like a seasoned CTO who re
 - `"automatic rollback"` — Soleur uses feature flags and fix-forward in founder UX; backend safety nets are not promised as founder-facing automatic rollback.
 - Compliance certifications (`"SOC 2 certified"`, `"ISO 27001"`, `"HIPAA compliant"`, `"GDPR certified"`) — Soleur identifies technical readiness gaps and never certifies legal or regulatory compliance.
 - Uncontrolled absolute verbs (`"secures your SaaS"`, `"runs your company"` / `"runs your SaaS"`) — use founder-directed assistance verbs (`"help you ship, operate and maintain your SaaS"`, paired to founder release approval and Mon–Fri CET business-hours boundaries and logged for Wave 3 French-counsel confirmation).
-- Legacy CaaS primary copy on non-vision pages: `"billion-dollar"`, `"Stop hiring"`, `"8 departments"`, `"60+ agents"`, `"Company-as-a-Service"` presented as the current beta offer.
 - Public prices (`$49`, `$149`, `$499`, `$95,000/mo`, `"founder pricing"`) — no public prices during beta; commercial terms are agreed per partner.
+- Never promise unqualified hard-cap or zero-overage guarantees (`"hard cap"`, `"hard monthly cap"`, `"hard spend cap"`, `"hard spending cap"`, `"never above the monthly limit"`, `"no automatic overage"`, or `"no surprise overage"` for metered or BYOK/external-provider execution) — Soleur pauses starting new work at the founder-set monthly limit until the founder approves more, but cannot guarantee an atomic mid-flight cutoff or cap charges billed directly by external model/cloud providers. Always pair spending-limit claims with the boundary (new work pauses; work already running still finishes; external provider accounts follow that provider's own billing and spend limits).
+- Never promise execution-cutoff or billing-precision overclaims (`"stops in-flight billing within one turn"`, `"no middle layer"`, or `"match to the cent"` on hosted flows) — hosted orchestration sits between user intent and upstream model providers, running requests finish before a pause takes effect, and external provider metering/rounding is authoritative on direct or BYOK provider bills.
+
+**Segment B positioning claims (never use outside explicitly badged Phase 2+ vision pages; enforced by Guard 1 in Wave 2b):**
+
+- Legacy CaaS primary copy on non-vision pages: `"billion-dollar"`, `"Stop hiring"`, `"8 departments"`, `"60+ agents"`, `"Company-as-a-Service"` presented as the current beta offer.
 
 ### Do's and Don'ts
 
 **Do:**
 
-- Pair every capability claim with its concrete control (approvals, spending cap, human review during beta, founder ownership)
+- Pair every capability claim with its concrete control (approvals, monthly spending limit that pauses new work with the running-work/provider-billing boundary, human review during beta, founder ownership)
 - Use honest scoping words when boundaries matter (`"during beta"`, `"within agreed service boundaries"`, `"Mon–Fri, CET business hours"`, `"on supported stacks"`) — accuracy beats bravado
 - Frame the founder as the owner and decision-maker, Soleur as the accountable engineering department
 - Use `"Beta Tester"` on public CTAs and application copy (`"Apply as a Beta Tester"`); keep `"design partner"` as the internal term for the first 3–5 hand-picked accounts
@@ -144,7 +149,7 @@ Two registers share the same brand identity (grounded, accountable, clear). They
 **General register** (default for the blog, website, LinkedIn, X/Twitter, Segment B sales & onboarding content):
 
 - Plain language — zero unexplained technical jargon; define any unavoidable term in the same sentence
-- Proof points: readiness checklist before launch, cost/time/risk estimate before work starts, founder-set monthly spending cap, human review during beta, you keep your code and cloud accounts
+- Proof points: readiness checklist before launch, cost/time/risk estimate before work starts, founder-set monthly spending limit (new work pauses at your limit until you approve more; running work finishes and connected provider accounts follow their own billing limits), human review during beta, you keep your code and cloud accounts
 - Use business terms: `"your AI Engineering Department"` or `"your AI CTO"` instead of `"agents"`, `"your product's engineering memory"` instead of `"compounding knowledge base"`, `"go-live safety checklist"` instead of `"CI/CD & security audit"`
 - Key term glossary for inline definitions:
   - **AI CTO** = "your dedicated technical lead that turns business priorities into scoped engineering plans and explains every risk and cost in plain language"
@@ -159,7 +164,7 @@ Two registers share the same brand identity (grounded, accountable, clear). They
 
 - Use: Homepage hero, `/pricing/` (Beta Tester application), `/ai-cto/`, outbound introductions
 - Pitch: "You built an MVP. Now you need to launch it safely, fix what breaks, and keep shipping — without hiring an agency or full-time engineering team. Soleur gives you a persistent AI CTO that assesses your codebase, plans every change with a cost and time estimate, and ships only what you approve."
-- Control pair: "You approve every change before it ships. You set the monthly spending limit. You keep your code and cloud accounts. Human engineers review the work during beta."
+- Control pair: "You approve every production release before it ships. You set a monthly spending limit — we pause starting new work at your limit until you approve more (work already running still finishes, and your own provider accounts bill under their own limits). You keep your code and cloud accounts. Human engineers review the work during beta."
 
 **Memory-continuity variant:** `"An AI CTO that remembers your product"`
 
@@ -177,7 +182,7 @@ Two registers share the same brand identity (grounded, accountable, clear). They
 - "You approve every change before it ships."
 - "Watches your app and fixes what breaks, with your approval. During beta the Soleur team responds Mon–Fri, CET business hours."
 - "No public prices during beta. We agree scope and terms with you on a call, before any paid work."
-- "You set the monthly limit. No automatic overage."
+- "You set a monthly spending limit. We pause starting new work at your limit until you approve more — work already running still finishes, and any provider accounts you connect stay under each provider's own billing and spend limits."
 
 **Community replies:**
 
@@ -327,7 +332,7 @@ Automated weekly post to #releases (Fridays). These are operational rules for un
 - Hook-first: the first tweet must deliver a complete, useful idea. No "I just wrote about..." openers.
 - Links go in the final tweet only. No hashtags in body tweets; at most one or two relevant hashtags in the final tweet (e.g., `#SaaS`, `#buildinpublic`).
 - No emojis in hook tweets. Body tweets may use one structural emoji (arrow, checkmark) if it aids scanning.
-- Always pair capability claims with their control (founder approval, spending cap, human review during beta). Never use banned claims (`"fully autonomous"`, `"24/7"`, `"replace your CTO"`, `"billion-dollar"`, `"Stop hiring"`).
+- Always pair capability claims with their control (founder approval before production releases, monthly spending limit that pauses new work, human review during beta). Never promise banned claims (`"fully autonomous"`, `"24/7"`, `"replace your CTO"`, unqualified `"hard cap"` / `"no automatic overage"`, `"billion-dollar"`, `"Stop hiring"`).
 - **Tagging referenced entities.** Only tag verified official handles; never tag competitors in comparison posts.
 
 #### Ship Tweets (feature-launch)
@@ -399,7 +404,7 @@ These guardrails apply in both automatic mode (fetch-mentions) and manual mode. 
 - Lead with **Segment B: Your AI Engineering Department** on `/`, `/pricing/` (Beta Tester application), `/ai-cto/`, and `/about/`.
 - **Hero pattern (Wave 2b / Wave 3A-2):** Headline (`"Your AI Engineering Department"`) > Sub-line (`"The technical co-founder you never had to hire: an AI CTO and AI engineering team that help you ship, operate and maintain your SaaS."`) > Control line (`"You approve every change before it ships"`) > Primary CTA (`"Apply as a Beta Tester"` → `/pricing/#apply`) + secondary scroll link (`"How it works"`). No audience-filter label and no sample approval card in the hero.
 - **How it works:** Uses `"Get access to an agentic software factory"` (the sole approved search-oriented placement of `"agentic software factory"`), paired with business-hours escalation copy: `"Watches your app and fixes what breaks, with your approval. During beta the Soleur team responds Mon–Fri, CET business hours."`
-- **Pricing (`/pricing/`):** No public prices during beta. Describes the three-part commercial model in plain words (monthly AI CTO plan, capped metered execution only after approval, 100% direct founder-owned third-party infrastructure accounts with zero pass-through billing) and hosts the Beta Tester application form plus an `#existing-customers` line for existing accounts.
+- **Pricing (`/pricing/`):** No public prices during beta. Describes the three-part commercial model in plain words (monthly AI CTO plan, approval-gated metered execution with a founder-set monthly spending limit that pauses new work while work already running finishes, and 100% direct founder-owned third-party infrastructure and provider accounts billed under each provider's own limits with zero pass-through billing) and hosts the Beta Tester application form plus an `#existing-customers` line for existing accounts.
 - **Phase 2+ vision pages (`/vision/`, `/company-as-a-service/`, `/agents/`, `/skills/`):** Keep existing URLs and H1s; display a Phase 2+ long-term vision banner linking to `/ai-cto/`.
 - **Self-hosted CLI (`/getting-started/`, `/claude-code-plugins/`):** Demoted to footer (`"Developers: self-hosted plugin docs"`) and GitHub; accurate BSL 1.1 license.
 - **No public prices, no agent counts on homepage, no banned claims.**
@@ -409,12 +414,12 @@ These guardrails apply in both automatic mode (fetch-mentions) and manual mode. 
 
 The blog is written for the non-technical SaaS founder (Segment B beachhead). Every post starts from a concrete problem that founder faces taking an existing SaaS from MVP to production — getting ready to launch, dealing with a departed freelancer or fragile DIY codebase, handling security questionnaires, controlling engineering spend, or keeping the app reliable — and shows what changes once it is solved. How Soleur solves it comes second.
 
-- **Reader.** A non-technical founder or small team (`≤5` people) running an existing SaaS product who uses everyday AI tools but does not want to manage code or engineers. Write in the General register (see `### Audience Voice Profiles`): explain, don't dumb down. Pair every capability with its control (founder approval, spending cap, human review during beta, ownership retained). Never use agent counts, skill counts, or legacy CaaS slogans (`"Stop hiring"`, `"billion-dollar"`, `"8 departments"`). A technical founder loses nothing reading the same post; the reverse is not true.
+- **Reader.** A non-technical founder or small team (`≤5` people) running an existing SaaS product who uses everyday AI tools but does not want to manage code or engineers. Write in the General register (see `### Audience Voice Profiles`): explain, don't dumb down. Pair every capability with its control (founder approval before production releases, monthly spending limit that pauses new work with the running-work/provider-billing boundary, human review during beta, ownership retained). Never use agent counts, skill counts, or legacy CaaS slogans (`"Stop hiring"`, `"billion-dollar"`, `"8 departments"`). A technical founder loses nothing reading the same post; the reverse is not true.
 - **Before drafting, write the founder sentence.** Put it in your working notes, not in the post: "A SaaS founder has this problem: [the problem]. After reading, they can [the outcome]." If the sentence needs a technical term, or the problem is ours rather than theirs (a bug we fixed, a tool we built, an audit we ran), re-angle the story to the founder's problem underneath it. Our own story can illustrate that problem, but it is never the subject. In an unattended run, always re-angle; never skip or abort. In an interactive run, the author may instead send the story to GitHub or the changelog.
 - **Open with their problem, in their words.** The title, SEO title, meta description and first paragraph name the founder's problem or the outcome, never the mechanism. The founder should recognize their own week in the first two sentences.
-- **Outcome before mechanism.** Show what changes for the founder's product: a blocker caught before launch, a budget kept under cap, a bug fixed without losing a week to a contractor search. Say what the founder still decides and what Soleur does. Then explain the mechanism in plain sentences, only as far as the reader needs to trust the outcome. Section headings follow the same rule.
+- **Outcome before mechanism.** Show what changes for the founder's product: a blocker caught before launch, a budget tracked against a monthly spending limit, a bug fixed without losing a week to a contractor search. Say what the founder still decides and what Soleur does. Then explain the mechanism in plain sentences, only as far as the reader needs to trust the outcome. Section headings follow the same rule.
 - **Jargon limits.** Nothing a reader sees (title, headings, body, FAQ answers) contains backticks or inline code, code blocks, terminal commands or flags, file paths, API names or system limits, internal skill, agent or command names (with or without the `soleur:` prefix), or issue or PR numbers (including the `#1234` shorthand). Define any other unavoidable term in the same sentence, using the General-register glossary. Test: a reader who has never opened a terminal can repeat each paragraph back.
-- **Proof points.** Use concrete outcomes a founder cares about (go-live blockers found, spending caps enforced, changes approved before release), never engineering vanity metrics (PR, issue, commit, agent, or test counts). Use only numbers from a real source you can check; never estimate hours saved or quote unverified competitor revenue.
+- **Proof points.** Use concrete outcomes a founder cares about (go-live blockers found, upfront cost estimates approved, monthly spending limits respected on new work, changes approved before release), never engineering vanity metrics (PR, issue, commit, agent, or test counts). Use only numbers from a real source you can check; never estimate hours saved or quote unverified competitor revenue.
 - **Search.** Target the words a Segment B founder actually types when they have the problem (`"technical cofounder for my SaaS"`, `"fractional CTO alternative"`, `"maintain my Lovable app"`, `"freelancer left my SaaS codebase"`, `"production readiness checklist for SaaS"`), not developer queries (`"Claude Code plugins"`, `"MCP"`, `"agentic engineering"`). Comparison posts keep `"Soleur vs X"` or `"X alternative"` in the title and meta description, because that is the query, and name the founder's problem in the first paragraph.
 - **Where technical detail goes.** The technical half of a story lives on GitHub (the pull request, the architecture decision record, or the README) or in the docs. The post may link it once, at the end, as a full URL behind plain words: "For the technical write-up, see [how we fixed it](<full GitHub URL>)." That URL is the only place a PR or issue number may appear. Do not add an inline technical appendix.
 - **Call to action.** One next step a non-technical founder can take: apply as a Beta Tester (`/pricing/#apply`) or read a related founder post. Never a terminal command, an install step, or a dollar price.

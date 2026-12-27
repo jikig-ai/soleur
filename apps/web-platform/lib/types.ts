@@ -196,7 +196,35 @@ export type WSErrorCode =
   // fine and the composer stays enabled): `unresolved` is deterministic (start a new conversation), `unavailable` is
   // transient (send again). Mirrored in `errorSchema.errorCode` (lib/ws-zod-schemas.ts); `_SchemaCovers` proves it.
   | "auth_mode_unresolved"
-  | "auth_mode_unavailable";
+  | "auth_mode_unavailable"
+  // The server refuses every agent session because a safety check on our side failed. Retry later; nothing for the user to fix.
+  // Accepted here but NOT sent yet: a tab opened before this release rejects a frame with an unknown code and would show nothing.
+  // The two send sites (agent-runner.ts, cc-dispatcher.ts) add it one release later (#14551).
+  | "agent_sessions_paused"
+  | OpencodeRefusalErrorCode;
+
+export const OPENCODE_REFUSAL_ERROR_CODES = [
+  "opencode_unavailable",
+  "opencode_credential_rejected",
+  "opencode_route_mismatch",
+  "opencode_lifecycle_incomplete",
+  "opencode_safety_check_unavailable",
+  "opencode_byok_cap_exceeded",
+  "opencode_unknown_exposure",
+] as const;
+
+export type OpencodeRefusalErrorCode =
+  (typeof OPENCODE_REFUSAL_ERROR_CODES)[number];
+
+const OPENCODE_REFUSAL_ERROR_CODE_SET = new Set<string>(
+  OPENCODE_REFUSAL_ERROR_CODES,
+);
+
+export function isOpencodeRefusalErrorCode(
+  code: string | null | undefined,
+): code is OpencodeRefusalErrorCode {
+  return typeof code === "string" && OPENCODE_REFUSAL_ERROR_CODE_SET.has(code);
+}
 
 /** Single predicate for the credential-blocked pair (#11525): the chat is
  *  blocked (composer disabled, sends refused) iff the error code is one of
@@ -333,6 +361,20 @@ export interface ApprovalCardViewSpan {
   code: boolean;
 }
 
+/**
+ * One member of a REST write's JSON body (#13872). `line` carries text the agent wrote, or Yes or No for a setting it
+ * sent; `box` carries text the agent wrote; `note` is fixed server text only, so typed text can never look like one. A box's `helper` is its size line.
+ */
+export type ApprovalCardVendBodyEntry =
+  | { kind: "line"; label: string; text: string; helper: string | null }
+  | { kind: "box"; label: string; text: string; helper: string }
+  | { kind: "note"; label: string; text: string };
+
+export interface ApprovalCardVendBody {
+  endpoint: "pull-request" | "issue-comment";
+  entries: ApprovalCardVendBodyEntry[];
+}
+
 /** Structural mirror of `VendView` (server/approval/render.ts): the credential vend card (#11637 PR-3a). */
 export interface ApprovalCardVendView {
   kind: "git-push" | "rest";
@@ -360,6 +402,8 @@ export interface ApprovalCardVendView {
   rows: Array<{ label: string; helper: string | null; lines: string[]; inline: boolean; methodChip: string | null; notes: string[] }>;
   /** Repository and refs (push) or repository, method and path (request): the newer-request key, never the hash. */
   targets: string[];
+  /** The content of a REST write (#13872). A pending `rest` view without it offers no Approve. A push never has it. */
+  body?: ApprovalCardVendBody;
 }
 
 export interface ApprovalCardView {
@@ -564,8 +608,8 @@ export type WSMessage =
        */
       actionSha256?: string;
     }
-  // #4672 — a status change of an approval request (server→client). `outcome` is set only on the reply to the socket
-  // that sent `approval_decide`.
+  // #4672 — a status change of an approval request (server→client). `outcome` is set only for the viewer who sent the decision:
+  // by the chat hook from the HTTP answer (#14596), or by the server on the reply to a socket that sent `approval_decide`.
   | {
       type: "approval_status";
       approvalId: string;
@@ -574,6 +618,13 @@ export type WSMessage =
       outcome?: ApprovalDecideOutcomeWire;
       /** Set when the agent's in-session wait state changed (false once it stopped waiting). Absent = unchanged. */
       agentWaiting?: boolean;
+      /**
+       * Set by the chat hook only, never on the wire (the strict schema refuses it): the socket was down when the answer
+       * came, so the card must not say whether the agent stopped waiting (#14596).
+       */
+      agentWaitUnknown?: boolean;
+      /** Set by the chat hook only, like `agentWaitUnknown`: the answer says `expired`, and the row had been approved before (#14596). */
+      expiredAfterApproval?: boolean;
       /** True when the row stays approved but can never be used (its decider or requester lost their standing). Absent = unchanged. */
       unusable?: boolean;
     }
@@ -636,6 +687,15 @@ export type WSMessage =
       // `?? 0` at every consumer. Tighten in a follow-up.
       cacheReadInputTokens?: number;
       cacheCreationInputTokens?: number;
+      /** Stage-2 PR C (W19/W20): additive OpenCode versioned usage provenance fields (legacy frames omit). */
+      usageSchemaVersion?: "opencode.usage.v1";
+      costProvenance?: "reported" | "estimated" | "unavailable";
+      tokensProvenance?: "reported" | "estimated" | "unavailable";
+      upstreamAttempts?: 1;
+      attemptId?: string;
+      reservationId?: string;
+      usageEventId?: string;
+      projectionSchemaVersion?: string;
       /** seq (#5273): server-stamped monotonic replay cursor; optional on the wire for rolling-deploy back-compat. ADR-059. */
       seq?: number;
     }
@@ -767,7 +827,7 @@ export interface User {
 }
 
 export type Provider =
-  | "anthropic" | "openai" | "bedrock" | "vertex"
+  | "anthropic" | "openai" | "openrouter" | "bedrock" | "vertex"
   | "cloudflare" | "stripe" | "plausible" | "hetzner"
   | "github" | "doppler" | "resend"
   | "x" | "linkedin" | "bluesky" | "buttondown";

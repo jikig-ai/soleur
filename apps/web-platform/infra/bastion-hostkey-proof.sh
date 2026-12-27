@@ -1,10 +1,11 @@
 #!/bin/sh
-# soleur-bastion: the host-key + hybrid-PQ KEX proof and the ssh.service start gate (#12867 PR B, #12880, #13771).
+# soleur-bastion: the host-key + ML-KEM-first hybrid-PQ KEX proof and the ssh.service start gate (#12867 PR B, #12880, #13771, #13777).
 #
 # Installed by bastion-cloud-init.yml write_files to /usr/local/sbin/bastion-hostkey-proof.sh
 # (root:root 0700). POSIX sh (dash), no `set -e`. Two callers:
-#   proof  runcmd stage ssh_hostkey: runs bastion_hostkey_proof then bastion_kex_proof; prints one word
-#          (ok | hostkey_* | kex_not_pq | sshd_t_failed | ssh_keygen_absent); rc 0 ok | 1 FATAL | 2 could-not-measure.
+#   proof  runcmd stage ssh_hostkey: runs bastion_hostkey_proof then bastion_kex_proof (requires
+#          mlkem768x25519-sha256 first; Wave-1 sntrup761*-first now returns kex_not_pq); prints one
+#          word (ok | hostkey_* | kex_not_pq | sshd_t_failed | ssh_keygen_absent); rc 0 ok | 1 FATAL | 2 could-not-measure.
 #   gate   ssh.service ExecStartPre and ExecReload: refuses (exit 1, verdict written) unless the
 #          armed marker exists, the printed input chain is exactly the closed chain (policy drop
 #          header first, then the four accept rows, the connector row last), and the proof passes.
@@ -44,7 +45,7 @@ bastion_kex_proof() {
       n++
       if (NF == 2) {
         split(tolower($2), a, ",")
-        if (a[1] == "sntrup761x25519-sha512" || a[1] == "sntrup761x25519-sha512@openssh.com" || a[1] == "mlkem768x25519-sha256") ok = 1
+        if (a[1] == "mlkem768x25519-sha256") ok = 1
       }
     }
     END { exit !(n == 1 && ok == 1) }

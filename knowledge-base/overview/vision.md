@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-12
-last_reviewed: 2026-12-12
+last_updated: 2026-12-25
+last_reviewed: 2026-12-25
 review_cadence: quarterly
 owner: CPO
 depends_on:
@@ -56,7 +56,7 @@ Every capability claim Soleur makes is paired with the control that backs it:
 
 - **Persistent AI CTO + coordinated engineering agents** — paired with **human review by the Soleur team during beta**.
 - **Ships features, fixes bugs, and closes readiness gaps** — paired with **"You approve every change before it ships"** (plan, cost, time, and risk shown before work runs).
-- **Managed execution without hiring an agency or full-time engineers** — paired with **founder-set monthly spending limits with a hard cap and zero automatic overage**.
+- **Managed execution without hiring an agency or full-time engineers** — paired with **founder-set monthly spending limits that pause new billable work until you approve raising the limit**.
 - **Works directly in your existing codebase and hosting** — paired with **full founder ownership** of source code, GitHub org, cloud accounts, and domains.
 - **Watches your app and fixes what breaks, with your approval** — paired with **Mon–Fri, CET business-hours response** during beta (never "24/7" or "fully autonomous").
 
@@ -65,10 +65,10 @@ Every capability claim Soleur makes is paired with the control that backs it:
 Commercial terms are agreed one-to-one with each beta partner before any paid work begins. Every engagement follows three principles:
 
 1. **Monthly AI CTO plan** including a set amount of AI CTO work and ongoing architectural continuity.
-2. **Capped metered execution** for extra engineering work — billed by use, only after founder approval, and never above the monthly hard cap the founder sets.
-3. **Transparent third-party infrastructure** — hosting, domains, and email providers remain in the founder's own accounts (or are passed through at cost).
+2. **Approval-gated metered execution** for extra engineering work — billed by use only after founder approval, pausing new billable work once recorded spend and pending reservations reach the founder's monthly spending limit until the founder approves raising it (already-dispatched upstream inference turns may finish before a pause takes effect; Model 1 commercial settlement terms are finalized in Wave 3 MSA/ToS v3).
+3. **Transparent third-party infrastructure** — hosting, domains, and email providers remain directly in the founder's own accounts under each provider's own billing and spend limits, with zero pass-through billing from Soleur.
 
-*(Bring-Your-Own-Key encryption remains a technical architecture option and exception path under `ADR-004`, not the primary commercial model for Segment B.)*
+*(Bring-Your-Own-Key encryption remains a technical architecture option and exception path under `ADR-004`, not the primary commercial model for Segment B. Where Bring-Your-Own-Key (BYOK) applies — existing Anthropic BYOK accounts, self-hosted BSL 1.1 CLI, or gated design-partner exceptions under `ADR-004` / `#14404` — Soleur enforces stop-new-requests limits only; the customer pays their model provider directly for all usage on their key, including in-flight turns and late-reported adjustments.)*
 
 ---
 

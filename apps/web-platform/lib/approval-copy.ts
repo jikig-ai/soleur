@@ -42,11 +42,11 @@ export const REQUESTER_LABEL_MAX_LENGTH = 320;
 export const APPROVAL_COPY = {
   releasedBadge: "Released to your agent",
   releasedTitle: "Released, your agent is continuing",
-  /** Landing page (no live socket): what the server can honestly say about a consumed request. */
+  /** No word about the agent's wait (the landing page; the chat with its socket down): what the server can honestly say about a consumed request. */
   releasedTitleNeutral: "Released. If your agent is still waiting it will continue.",
   approvedLate: "Approved. Ask your agent again.",
   /**
-   * Landing page (no live socket, so the page cannot know whether the agent is still inside its wait): state-neutral, no
+   * The landing page, and the chat with its socket down: nobody knows whether the agent is still inside its wait. State-neutral, no
    * numeric claim. A push-notified Owner often opens the page within seconds, while the agent is still waiting.
    */
   approvedLateNeutral: "Approved. If your agent is still waiting it will continue; if not, ask it again in this conversation.",
@@ -56,7 +56,9 @@ export const APPROVAL_COPY = {
   revokeTooLate: "Your revoke came too late: your agent had already used this approval",
   revoke: "Revoke approval",
   revokedTitle: "Approval revoked",
+  /** The inbox line, but not for a push or a workflow start, whose repeat can be another request. The card uses `approvedThenExpired`: there the agent can have been waiting, and another Owner can have approved. */
   approvedNeverAsked: "You approved this, but your agent never asked again",
+  approvedThenExpired: "This was approved, but it expired before your agent used it",
   resolvedNothing: "This request ran nothing. Saved for your agent. Asking again with the same arguments is allowed.",
   newerRequestBanner: "A newer request from your agent exists",
   newerRequestBannerDetail: "Check which one you mean to approve.",
@@ -84,6 +86,8 @@ export const APPROVAL_STATE_COPY = {
     waitingForOwner: "Waiting for owner",
     released: "Released to your agent",
     approvedLate: "Approved · ask again",
+    /** When nobody can tell whether the agent still waits: no "ask again". */
+    approvedNeutral: "Approved",
     approvedUnusable: "Approved · unusable",
     denied: "Denied",
     revoked: "Revoked",
@@ -96,6 +100,8 @@ export const APPROVAL_STATE_COPY = {
     withheldSettled: "Not waiting",
   },
   deniedTitle: (noun: string) => `You denied this ${noun}`,
+  /** For a viewer who did not decide: the requester, or another Owner (#14596). */
+  deniedTitleNeutral: (noun: string) => `This ${noun} was denied`,
   expiredTitle: "Nobody decided in time",
   expiredLine: (noun: string) => `This request expired and ran nothing. Ask your agent again if you still want this ${noun}.`,
   expiredAfterApprovalLine:
@@ -105,9 +111,12 @@ export const APPROVAL_STATE_COPY = {
   /** Approved row that can never be consumed: ask the Owner to revoke it or let it expire, then start a new request. */
   approvedUnusableLine:
     "Workspace membership or roles changed after it was approved, so your agent cannot use it. Ask a workspace Owner to revoke it, or wait for it to expire, then start a new request.",
-  /** Landing-page variant of `approvedLateLine`: no wait duration, because the page cannot see the agent's wait. */
+  /** A workflow request approved before approvals covered a commit (#14595): no agent call can use it. */
+  approvedNoCommitLine:
+    "This approval does not cover a commit, so this version of Soleur does not accept it. To start the workflow, ask your agent again; that needs a new approval.",
+  /** Variant of `approvedLateLine` with no wait duration, for a page that cannot see the agent's wait. */
   approvedLateNeutralLine: "Saved for your agent. Asking again with the same arguments is allowed.",
-  /** Landing-page pending sub-line: the page cannot tell whether the agent is still inside its wait. */
+  /** Pending sub-line for a page that cannot tell whether the agent is still inside its wait. */
   pendingSublineNeutral: "If your agent has stopped waiting, ask it again in this conversation once you have decided.",
   /** Offered on an approved request the agent has not used yet; the deny decision on an approved request is a revoke. */
   revokeHint: "Changed your mind? Revoking stops your agent from using this approval.",
@@ -135,6 +144,8 @@ export const APPROVAL_STATE_COPY = {
   recordingDecision: "Recording your decision…",
   /** Static: a decide failure never shows an optimistic state (the reply may have been lost, so it does not claim nothing was recorded). */
   decideFailed: "We couldn't confirm your decision. Reload to see this request's current state, then try again if it still needs you.",
+  /** Shown instead of `decideFailed` when the Owner must sign in again: this decision was refused before it was recorded. */
+  signInAgain: { before: "Your last click was not recorded. ", link: "Sign in again", after: " to see this request's current state.", newTab: " (opens in a new tab)" },
   /** The expiry line for a stored request; the countdown itself is formatted by `formatExpiry`. */
   expired: "Expired",
 } as const;
@@ -179,6 +190,13 @@ export const VEND_CARD_COPY = {
     request: "Request",
     query: "Query",
     body: "Body",
+    prTitle: "Title",
+    prHead: "From branch",
+    prBase: "Into branch",
+    prDraft: "Draft",
+    prMaintainerEdits: "Let maintainers edit",
+    prDescription: "Description",
+    comment: "Comment",
   },
   helper: {
     repository: "The project on GitHub this change goes into.",
@@ -192,6 +210,28 @@ export const VEND_CARD_COPY = {
     query: "Extra details added to the address.",
     body: "Not shown. Your approval covers only a body with this fingerprint:",
     bodyFootnote: "A different body needs a new approval.",
+    bodyFingerprint: "An approval covers only a body with the fingerprint above.",
+  },
+  /**
+   * #13872: the content of a REST write, shown whole under the bound rows. Copy deck rows "REST content (#13872)" (pinned by
+   * test/approval/copy-deck.test.ts). `intro` must never say that only people who can open the repository can read it (CLO L13).
+   */
+  bodyBlock: {
+    heading: "What your agent asked to post",
+    intro:
+      "Written by your agent and shown as plain text. A hidden character appears as a code such as <U+200B>. Anyone who can open this repository on GitHub can read what is posted there.",
+    prScope: "This approval covers opening the pull request only. It does not review the changes on the branch, and the branch can still change.",
+    yes: "Yes",
+    no: "No",
+    notSet: "Not set. GitHub decides.",
+    descriptionAbsent: "No description in this request.",
+    descriptionEmpty: "The description is included but empty.",
+    commentEmpty: "The comment is empty.",
+    size: (lines: number, chars: number) =>
+      `${lines} ${lines === 1 ? "line" : "lines"}, ${chars} ${chars === 1 ? "character" : "characters"} in total. If the text is longer than the box, scroll inside it to read the rest.`,
+    headOwner: "The part before the colon is the GitHub account or organization this branch comes from.",
+    missing:
+      "This card can't show what your agent asked to post, so it can't be approved here. Reload to try again. If this message stays, let the request expire and ask your agent again.",
   },
   chip: { updates: "UPDATES BRANCH", creates: "CREATES BRANCH", deletes: "DELETES BRANCH", forcePush: "FORCE-PUSH" },
   none: "none",
@@ -203,7 +243,7 @@ export const VEND_CARD_COPY = {
     forcePushTitle: "Overwrites the history of",
     forcePushBody:
       "This is a force-push. Instead of adding to the branch, it replaces what is on GitHub now. Work on this branch that your agent's version does not include will no longer be on the branch.",
-    /** `fast_forward: "unknown"` (CTO F51): the same warning, plus this line. Copywriter sign-off owed before flag-on (C4). */
+    /** `fast_forward: "unknown"` (CTO F51): the same warning, plus this line. */
     forcePushUnconfirmed: "Soleur could not confirm this keeps the branch history, so it is shown as a force-push.",
     branchDeleteTitle: "Deletes the branch",
     branchDeleteBody: (repository: string) =>
@@ -260,13 +300,14 @@ export const VEND_CARD_COPY = {
     pushWhat: (n: number, repository: string) => `push to ${n} ${n === 1 ? "branch" : "branches"} in ${repository}`,
     restWhat: (verb: string, path: string, repository: string) => `${verb.toLowerCase()} ${path} in ${repository}`,
     pending: (what: string) => `Approval needed: ${what} with the GitHub access you connected to Soleur`,
-    approved: (what: string) => `You approved: ${what}`,
-    rejected: (what: string) => `You denied: ${what}`,
-    revoked: (what: string) => `You revoked: ${what}`,
+    // The item belongs to the workspace, so another Owner may have decided: no "You" (copywriter, 2026-12-26).
+    approved: (what: string) => `Approved for one use of your GitHub access: ${what}`,
+    rejected: (what: string) => `Denied, so your GitHub access was not used: ${what}`,
+    revoked: (what: string) => `Approval revoked, so your GitHub access can't be used: ${what}`,
     consumed: (what: string) => `Your GitHub access was used once: ${what}`,
     expired: (what: string, kind: VendWhat) => `Approval expired: ${what}. Your GitHub access was not used for this ${kind}.`,
     expiredAfterApproval: (what: string, kind: VendWhat) =>
-      `You approved this, but your agent never asked again: ${what}. Your GitHub access was not used for this ${kind}.`,
+      `Approved, but your agent never asked again: ${what}. Your GitHub access was not used for this ${kind}.`,
   },
 } as const;
 

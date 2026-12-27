@@ -13,7 +13,7 @@ triggers: []
 timing artifacts (ADR-240). The runner only looks labels up; labels the
 table does not know hash onto a leg deterministically, and an absent/stale/
 n-mismatched table degrades to the old positional round-robin — coverage
-never depends on the table. The three heaviest suites live in the dedicated
+never depends on the table. The four heavy suites live in the dedicated
 `test-scripts-heavy` matrix (#8006) with their own manifest
 `scripts/suite-shard-legs-heavy.tsv` under the identical contract; the
 light group runs K=12. Regenerate the manifests when legs skew or when
@@ -34,7 +34,8 @@ rows; for leg-balance corrections use the full
 
 Heavy legs (manifest-assigned, sticky-LPT over measured durations):
 `1/3` → `tests/scripts/registry-gate-mutation-battery`,
-`2/3` → `scripts/battery-tag-authorship-mutations`,
+`2/3` → `scripts/battery-tag-authorship-mutations` + `scripts/jump-flip-preflight`
+(moved from the light group by #12867 PR 2: ~8.5 min, too slow for the ratchet lane),
 `3/3` → `.github/scripts/test/run-all.sh`. If `want_scripts_heavy` gains a
 registration the untabled label hash-falls onto a leg — total but
 unbalanced until a regen; widen the matrix deliberately, and let
@@ -122,6 +123,58 @@ add/remove case precisely to avoid that churn; it never rebalances, so a
 suite that lands on a crowded leg stays put until the next full regen —
 reach for `--runs 5 --write` when leg balance, not membership, is the
 problem.
+
+**Serial-only pricing (#14252, ADR-240 amendment 2026-12-21).** Prices come
+only from serial runs. `scripts/test-all.sh` stamps the effective pool width
+on the start boundary row of every `suite-timings.tsv`
+(`__run_boundary_start__ ... jobs=<N>`; `1` on any serial fallback; an
+unstamped file is legacy serial). Regen parses the stamp in `merge_tsv`;
+`refuse_non_serial` in `main()` refuses `--write` and `--durations-out` before
+opening any output when any file in the window is not `jobs=1` (a malformed
+`jobs=`, `jobs=x`, `jobs=0` or a non-ASCII digit also refuses). The message
+starts `ERROR: refusing to price from a non-serial window:`, lists each run id
+or dir with its `jobs=` value, and ends with a `rerun:` line holding the full
+command for the input mode used. Remedies:
+
+- `--timings-dir`: drop the non-serial dirs; if none is serial, fetch the
+  monitor instead.
+- `--run <id>`: `--run` wins over `--workflow`, so drop `--run` (or pass a
+  monitor run id).
+- ci.yml fetch: re-run with `--workflow main-health-monitor.yml`.
+- Monitor fetch already: no flag fixes it. Dispatch a fresh serial run
+  (`gh workflow run main-health-monitor.yml --ref main -f dry_run=true`), wait
+  for its scripts legs to succeed, then re-run.
+
+- Monitor as source: the monitor's
+  `test-scripts` and `test-scripts-heavy` legs upload the same artifact names
+  as ci.yml (`suite-timings-scripts-<k>`, `suite-timings-scripts-heavy-<k>`)
+  and never set `SOLEUR_TEST_JOBS`. Under that workflow `--event auto` means
+  `--branch main --event workflow_dispatch`; `--event merge_group` or `push`
+  is refused. A monitor run qualifies when every scripts leg concluded
+  `success` and all its artifacts are listed and unexpired; the whole-run
+  conclusion is ignored (`test-infra` has kept it red since 2026-12-10).
+  `--workflow` is refused with `--group infra`, `--incremental` and
+  `--drift-report`.
+- `--timings-dir`: pass serial dirs only. Same-named artifacts of the two
+  workflows are told apart only by run id, so record the run id with each
+  dir. Never pass the `ab-14131-*` A/B dirs: they ran at W=2 before the stamp
+  existed and read as legacy serial.
+
+Every window-loading mode prints `RUN_MODE <group> jobs=<widths>
+source=<ci.yml|main-health-monitor.yml|timings-dir> files=<n>` (stdout for
+`--drift-report`, stderr otherwise). `--drift-report` never refuses. Once
+ci.yml runs W>1, every full regen must pass `--workflow
+main-health-monitor.yml`; until then the newest merge_group runs stay serial
+and priceable. The flip was tried twice and not merged (ADR-238, amendments of
+2026-12-24 and 2026-12-25).
+
+**Lane derivation (#14252).** A suite derives `lock:test-all` only when
+`test-all.sh` appears on a line that is not a full-line `#` comment
+(`^[[:space:]]*#`). "Auto-globbed by test-all.sh" notes no longer serialize a
+suite. The other three signals (`repo:index`, `cpu:pool`, `artifact:_site`)
+still match comments. If `--census-check` goes over budget, move the
+`test-all.sh` mention off a code line or move the heaviest row to `exclude`
+with `cost: <ms> ms`; never raise `CENSUS_WALL_MS`.
 
 **Floor rule (#9232).** A registered label absent from every timing input is
 still tabled — at `floor_ms`, the median of the group's measured labels, or
@@ -280,7 +333,11 @@ heavy table.
    `bash plugins/soleur/test/scripts-shard-manifest.test.sh`,
    `bash scripts/test-all-corpus-weight-budget.test.sh` and
    `bash scripts/test-all-fast-tier-budget.test.sh`
-   (`grep -l 'suite-durations' scripts/*.test.sh plugins/soleur/test/*.sh` lists the rest). A
+   (`git grep -l 'suite-durations' -- '*.test.sh'` lists the rest, `scripts/followthroughs/`
+   included). A consumer can pin a number summed from several rows, which no grep for the old
+   value finds, so run them all. Replace such a pin with an oracle derived from the tables, not a
+   new literal; see
+   `knowledge-base/project/learnings/2026-12-21-a-test-pin-copied-from-a-priced-table-and-the-three-oracles-it-took-to-replace-it.md`. A
    price that crosses the 600000 ms per-suite cap, or makes a `scripts/suite-weight-exemptions.tsv`
    row stale, reconciles that ledger in the same commit (#12419 deleted one). Commit the row, the
    manifest header lines and, on the `--allow-growth` path, the table's changed header lines
@@ -930,11 +987,14 @@ span to the NEXT registered mark.
     and `.github/workflows/main-health-monitor.yml` remain serial today, and
     `scripts/suite-durations.tsv` / `scripts/suite-shard-legs.tsv` are NOT
     re-priced from A/B parallel timings (serial durations remain the canonical
-    manifest baseline while `ci.yml` stays serial). Follow-up `#14252` tracks:
+    manifest baseline while `ci.yml` stays serial). Follow-up `#14252` tracks
+    (the flip was tried twice since and not merged: `ADR-238`, amendments of
+    2026-12-24 and 2026-12-25):
     flipping fixed integer `SOLEUR_TEST_JOBS: "2"` (not `auto`, via step `env:`
     to preserve `run: bash scripts/test-all.sh scripts` verbatim for G2f) after
     `#14159` splits Leg 8/12, settling the post-rollout ADR-240 provenance split
-    (`main-health-monitor.yml` uploads no timing artifacts and `W=2` inflates
+    (at the time `main-health-monitor.yml` uploaded no timing artifacts; it has
+    since `#14513`, see §Serial-only pricing; `W=2` inflates
     `BOUND_PERFECT` by `+18.2%`), and stripping comment-only `lock:test-all`
     derivations in `scripts/lib/test-suite-lanes.sh`.
 
@@ -1025,11 +1085,13 @@ cannot execute.
    pair (the accept-table path retired with S4, 2026-11-09).
 6. **Adding a row to a `ci.yml` `rows:` matrix battery** (no re-split, the
    last arm only grows) still touches every literal mirror of the arm list.
-   For `approval-guard1-mutation` (PR #13848 bumped 430 to 432): in the
+   For `approval-guard1-mutation` (PR #13848 bumped 430 to 432, PR #14584 bumped it to 440, PR #14681 to 466): in the
    battery, `DECLARED_TOTAL`, `MIN_MUTANTS`, the must-kill census check and
    `MIN_KILLED` (when the row is must-kill), and `MIN_CHECKS` with its
-   comment (a new control file or named-detector row also moves the base;
-   a rows arm prints it as `unconditional-check-base=`); the last arm in
+   comment (a new control file or named-detector row also moves the base:
+   raise the floor `MIN_UNCONDITIONAL_CHECKS` to the number a rows arm
+   prints as `unconditional-check-base=`, and its literal in
+   `ci-webplat-mutations-skip.test.sh`; nothing fails if you forget); the last arm in
    `.github/workflows/ci.yml` and in `.github/workflows/main-health-monitor.yml`
    (both `rows:` and the `EXPECTED_LEGS` leg name); and the literal arm lists
    in `plugins/soleur/test/ci-webplat-mutations-skip.test.sh` (including its

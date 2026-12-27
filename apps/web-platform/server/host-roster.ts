@@ -16,17 +16,18 @@
 export function loadHostRoster(
   env: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
+  const empty = Object.create(null) as Record<string, string>;
   const raw = env.SOLEUR_HOST_ROSTER?.trim();
-  if (!raw) return {};
+  if (!raw) return empty;
   try {
     const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const out: Record<string, string> = {};
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return empty;
+    const out = Object.create(null) as Record<string, string>;
     for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
       if (typeof v === "string" && v.length > 0) out[k] = v;
     }
     return out;
   } catch {
-    return {};
+    return empty;
   }
 }

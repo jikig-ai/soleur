@@ -22,7 +22,9 @@ Lands BEFORE migration 053 in the same PR per `requires_adr: true` in the plan f
 
 ## Context
 
+<!-- lint-infra-ignore start: 2026-12-25 (#14421) — false-positive lexical co-occurrence describing automated bwrap sandbox mounts, not a human-run infra step -->
 Soleur shipped its first ~14 months as a solo-founder web app: every Postgres row and every `/workspaces/<userId>/` filesystem tree was keyed on `auth.uid()` = `users.id`. RLS predicates across 17 policy sites in 10 migrations all evaluate `auth.uid() = user_id` (or `founder_id` for audit/cost tables). The bwrap sandbox in `apps/web-platform/server/agent-runner-sandbox-config.ts` mounts `/workspaces/<userId>/` directly into the container.
+<!-- lint-infra-ignore end -->
 
 Two converging pressures invalidate the userId-keyed model:
 
@@ -123,7 +125,9 @@ issueLease({
 
 ### Filesystem (Phase 2)
 
+<!-- lint-infra-ignore start: 2026-12-25 (#14421) — false-positive lexical co-occurrence describing automated bwrap sandbox mounts, not a human-run infra step -->
 bwrap mount in `apps/web-platform/server/agent-runner-sandbox-config.ts` changes from `/workspaces/<userId>` to `/workspaces/<workspace_id>`. Read-only call sites in `dsar-export.ts`, `sandbox.ts`, `tool-labels.ts`, `agent-runner.ts` keep their existing paths; a `realpathSync`-validated symlink `/workspaces/<userId> → /workspaces/<workspace_id>` covers the in-flight transition for one release cycle (CWE-59 defense per `2026-03-20-symlink-escape-cwe59-workspace-sandbox.md`). Filesystem migration is idempotent (`realpathSync` two-sided + `lstatSync` dangling check) and runs inline at deploy time, NOT as a Post-merge operator step.
+<!-- lint-infra-ignore end -->
 
 ### Current organization JWT claim (Phase 5.4, migration 060)
 

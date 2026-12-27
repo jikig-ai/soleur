@@ -66,6 +66,7 @@ import {
   MemStorage,
   makeHealthySignal,
   synthSecret,
+  signedRunnerFetcher,
 } from "./helpers.ts";
 
 const NOW_MS = 1_765_000_000_000;
@@ -575,12 +576,9 @@ describe("ADR-344 §4 — Durability & Recovery (10/10)", () => {
     });
     let dispatchCount = 0;
     const wf = new FactoryRunWorkflow({
-      tunnelFetcher: {
-        fetch: async () => {
-          dispatchCount += 1;
-          return new Response(JSON.stringify({ accepted: true }), { status: 202 });
-        },
-      },
+      tunnelFetcher: signedRunnerFetcher("hmac-secret-0123456789", { fields: { accepted: true } }, () => {
+        dispatchCount += 1;
+      }),
       dispatchUrl: "https://dispatch-staging.soleur.ai/v1/dispatch",
       accessClientId: "id",
       accessClientSecret: "sec",

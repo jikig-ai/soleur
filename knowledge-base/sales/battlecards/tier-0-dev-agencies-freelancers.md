@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-12
-last_reviewed: 2026-12-12
+last_updated: 2026-12-25
+last_reviewed: 2026-12-25
 review_cadence: monthly
 owner: CRO
 depends_on:
@@ -32,7 +32,7 @@ convergence_risk: Low
 | Dimension | Dev Agencies & Freelancers | Soleur (AI Engineering Department) | Advantage |
 |---|---|---|---|
 | **Institutional memory** | Leaves when the contractor rotates or quits; rarely documented | Git-tracked engineering memory inside your own GitHub repo — architecture, decisions, readiness checks, and incident history stay with you | Soleur |
-| **Budget predictability** | Hourly creep, change-order friction, or high fixed retainers | Upfront plain-language cost, time, and risk estimate before work starts; **founder-set monthly hard spend cap, zero automatic overage** | Soleur |
+| **Budget predictability** | Hourly creep, change-order friction, or high fixed retainers | Upfront plain-language cost, time, and risk estimate before work starts; **founder-set monthly spending limit — Soleur pauses new work at your limit until you approve more (work already running still finishes, and your own provider accounts bill under their own limits)** | Soleur |
 | **Approval & visibility** | Status calls and opaque technical jargon | Plain-language approval cards (**you approve every change before it ships**); clear go-live blocker checklist | Soleur |
 | **Quality & security verification** | Depends entirely on the individual contractor's discipline | Automated tests, multi-specialist code & security review, plus **human review by the Soleur team during beta** | Soleur |
 | **Asset ownership** | Agencies sometimes hold repos, domains, or cloud billing | Founder keeps 100% ownership of GitHub repo, cloud accounts, domains, and billing; deploys via your GitHub Actions + Environments | Soleur |
@@ -42,11 +42,11 @@ convergence_risk: Low
 
 ### "I'm thinking about hiring a freelance developer instead."
 
-**Response:** "A good freelancer can be great — until they take a full-time job, get busy with another client, or ship code you have no way to verify. With Soleur, your engineering memory lives as readable files in your own GitHub repo, every task gets a plain-language plan and cost estimate before work starts, automated tests and security checks run on every change, and our team reviews AI CTO output during beta (Mon–Fri, CET business hours). You also set a hard monthly spending limit so there are no surprise invoices."
+**Response:** "A good freelancer can be great — until they take a full-time job, get busy with another client, or ship code you have no way to verify. With Soleur, your engineering memory lives as readable files in your own GitHub repo, every task gets a plain-language plan and cost estimate before work starts, automated tests and security checks run on every change, and our team reviews AI CTO output during beta (Mon–Fri, CET business hours). You also set a monthly spending limit so we pause starting new work once you reach it until you approve more — work already running still finishes and any provider accounts you own bill directly under your own limits, so you never get silently enrolled in unapproved extra work."
 
 ### "My agency quoted $8,000/month to maintain my MVP."
 
-**Response:** "Agencies price for human billable hours and account-management overhead, which is hard to justify at pre-revenue or early MRR. Soleur gives you an AI Engineering Department built for this exact stage: a monthly AI CTO plan with bundled work, capped metered execution only after you approve each task, and third-party hosting billed directly in your own accounts. We agree scope and terms one-to-one after a read-only readiness check — no public price tiers and no automatic overages."
+**Response:** "Agencies price for human billable hours and account-management overhead, which is hard to justify at pre-revenue or early MRR. Soleur gives you an AI Engineering Department built for this exact stage: a monthly AI CTO plan with bundled work, metered execution only after you approve each upfront estimate, a monthly spending limit that pauses new work until you approve more (work already running still finishes), and third-party hosting and any connected provider accounts billed directly in your own name under their own limits. We agree scope and terms one-to-one after a read-only readiness check — no public price tiers."
 
 ### "I already have a freelancer working part-time — does that disqualify me?"
 
@@ -56,4 +56,4 @@ convergence_risk: Low
 
 - **Be honest about beta boundaries:** If the founder runs a regulated workload (health, government, fintech/crypto) or an unsupported stack (outside TypeScript/JS or Python web monoliths), say so immediately — do not oversell against an agency that can legally take it.
 - **No public dollar prices** for Soleur during beta; agree terms per partner after the read-only assessment.
-- **Pair every claim with its control** (approvals, hard monthly cap, human beta review, Mon–Fri CET business hours, founder ownership).
+- **Pair every claim with its control** (approvals, monthly spending limit that pauses new work with the running-work/provider-billing caveat, human beta review, Mon–Fri CET business hours, founder ownership). Never promise unqualified spend-ceiling or zero-overage guarantees (see `brand-guide.md` §Banned claims).

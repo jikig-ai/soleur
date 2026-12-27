@@ -115,7 +115,8 @@
                   "fill": "$text-primary",
                   "content": "CTO",
                   "fontFamily": "Inter",
-                  "fontSize": 14
+                  "fontSize": 14,
+                  "fontWeight": "normal"
                 }
               ]
             },
@@ -150,7 +151,8 @@
                   "fill": "$text-primary",
                   "content": "To approve",
                   "fontFamily": "Inter",
-                  "fontSize": 14
+                  "fontSize": 14,
+                  "fontWeight": "normal"
                 },
                 {
                   "type": "frame",
@@ -215,7 +217,8 @@
                   "fill": "$text-primary",
                   "content": "Roadmap",
                   "fontFamily": "Inter",
-                  "fontSize": 14
+                  "fontSize": 14,
+                  "fontWeight": "normal"
                 }
               ]
             },
@@ -250,7 +253,8 @@
                   "fill": "$text-primary",
                   "content": "Settings",
                   "fontFamily": "Inter",
-                  "fontSize": 14
+                  "fontSize": 14,
+                  "fontWeight": "normal"
                 }
               ]
             }
@@ -386,7 +390,8 @@
                           "fill": "$text-primary",
                           "content": "Analysis done",
                           "fontFamily": "Inter",
-                          "fontSize": 13
+                          "fontSize": 13,
+                          "fontWeight": "normal"
                         }
                       ]
                     },
@@ -459,7 +464,8 @@
                           "fill": "$text-secondary",
                           "content": "Decision",
                           "fontFamily": "Inter",
-                          "fontSize": 13
+                          "fontSize": 13,
+                          "fontWeight": "normal"
                         }
                       ]
                     }
@@ -873,7 +879,7 @@
                       "fill": "$text-secondary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Nothing extra is spent without your approval",
+                      "content": "New work pauses at $400 until you approve more",
                       "fontFamily": "Inter",
                       "fontSize": 14,
                       "fontWeight": "normal"
@@ -2118,7 +2124,8 @@
                           "fill": "$text-primary",
                           "content": "Analysis done",
                           "fontFamily": "Inter",
-                          "fontSize": 12
+                          "fontSize": 12,
+                          "fontWeight": "normal"
                         }
                       ]
                     },
@@ -2191,7 +2198,8 @@
                           "fill": "$text-secondary",
                           "content": "Decision",
                           "fontFamily": "Inter",
-                          "fontSize": 12
+                          "fontSize": 12,
+                          "fontWeight": "normal"
                         }
                       ]
                     }
@@ -2604,7 +2612,7 @@
                       "fill": "$text-secondary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "This month. No extra spend without you.",
+                      "content": "This month · pauses new work at $400",
                       "fontFamily": "Inter",
                       "fontSize": 14,
                       "fontWeight": "normal"
@@ -3425,7 +3433,8 @@
                   "fill": "$text-secondary",
                   "content": "CTO",
                   "fontFamily": "Inter",
-                  "fontSize": 11
+                  "fontSize": 11,
+                  "fontWeight": "normal"
                 }
               ]
             },
@@ -3492,7 +3501,8 @@
                   "fill": "$text-secondary",
                   "content": "To approve",
                   "fontFamily": "Inter",
-                  "fontSize": 11
+                  "fontSize": 11,
+                  "fontWeight": "normal"
                 }
               ]
             },
@@ -3534,7 +3544,8 @@
                   "fill": "$text-secondary",
                   "content": "Roadmap",
                   "fontFamily": "Inter",
-                  "fontSize": 11
+                  "fontSize": 11,
+                  "fontWeight": "normal"
                 }
               ]
             },
@@ -3576,7 +3587,8 @@
                   "fill": "$text-secondary",
                   "content": "Settings",
                   "fontFamily": "Inter",
-                  "fontSize": 11
+                  "fontSize": 11,
+                  "fontWeight": "normal"
                 }
               ]
             }
@@ -3851,7 +3863,7 @@
           "fill": "$text-secondary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "• One key fact per card: app status, % ready, approvals count, budget used. Big numbers, plain labels.",
+          "content": "• One key fact per card: app status, % ready, approvals count, budget used (settled + reserved; unknown renders as —, never $0). Big numbers, plain labels.",
           "lineHeight": 1.5,
           "fontFamily": "Inter",
           "fontSize": 13,

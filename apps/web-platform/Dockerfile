@@ -16,7 +16,6 @@ COPY . .
 ARG NEXT_PUBLIC_SUPABASE_URL
 ARG NEXT_PUBLIC_SUPABASE_ANON_KEY
 ARG NEXT_PUBLIC_SENTRY_DSN
-ARG NEXT_PUBLIC_GITHUB_APP_SLUG
 # Plugin stats (computed by CI from plugins/soleur/agents/)
 ARG NEXT_PUBLIC_AGENT_COUNT
 # Web Push VAPID public key (client-side push subscription)
@@ -30,8 +29,15 @@ ARG SENTRY_PROJECT
 # its slug-parser rewrites org slugs ending in `-eu` per learning
 # `2026-05-17-sentry-eu-region-host-rewrites-slugs-with-eu-suffix.md`.
 ENV SENTRY_URL=https://jikigai-eu.sentry.io/
+# next.config.ts bakes both into the client scripts as the Sentry release name. The runner stage
+# declares its own pair for /health: an ARG does not cross a FROM.
+ARG BUILD_VERSION=dev
+ARG BUILD_SHA=dev
 
 RUN npm run build
+# #14616: fails the image when the scripts every page loads do not hold the browser Sentry start, that is
+# this build's DSN and release. It does not show that the SDK is enabled. It reads the three build arguments above from the environment.
+RUN bash scripts/assert-browser-sentry-start.sh
 # R3 (feat-dev-signin-bypass): post-build tripwire that fails the prd
 # image if dev-only sign-in symbols leak into client chunks or the RSC
 # manifest. Scope is documented inside the script — server-bundle
@@ -51,6 +57,8 @@ RUN ./node_modules/.bin/esbuild server/resolve-sandbox-selector-cli.ts --bundle 
 # metafile inputs must sit on a path-keyed allowlist: no Sentry, logger, service-role, Flagsmith or token module). Every
 # package is inlined, so the runner needs no devDependency to run it.
 RUN node scripts/build-egress-bundles.mjs
+# OpenCode sibling broker & pinned native plugin bundles (Stage-2 PR C, #14404, CTO T43).
+RUN npm run build:opencode-broker
 
 # Egress credential injector bake (PR-3b2 of #11637, CTO R17, CLO L13; ADR-325). Two stages, then ONE COPY into
 # `runner` at the constant spawn path /app/bin/egress-injector (root-owned, 0755: the uid-1001 app cannot replace it).
@@ -306,6 +314,18 @@ RUN node /tmp/providers-bake/sync-providers.mjs hydrate \
     && chmod -R a+rX,a-w /usr/local/share/soleur/providers \
     && rm -rf /tmp/providers-bake
 
+# git-lfs for /usr/local/lib/soleur/lfs-get only (PR-3e of #11637). It stays off PATH so sessions without the broker do
+# not change. Debian's postinst writes a required `filter.lfs` to the system config; with the binary off PATH that
+# filter breaks every checkout of a repository that uses LFS, so the build fails if any `filter.*` is left.
+# Runs after the last apt step, so nothing later can put either back. Guarded by test/dockerfile-git-lfs.test.ts.
+RUN apt-get update && apt-get install -y --no-install-recommends git-lfs && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /usr/local/lib/soleur/git-lfs && mv /usr/bin/git-lfs /usr/local/lib/soleur/git-lfs/git-lfs \
+    && { git config --system --remove-section filter.lfs || true; } \
+    && [ -z "$(git config --system --get-regexp '^filter\.')" ] && [ -z "$(git config --global --get-regexp '^filter\.')" ] \
+    && ! command -v git-lfs && test -s /usr/share/doc/git-lfs/copyright \
+    && /usr/local/lib/soleur/git-lfs/git-lfs version | grep -q '^git-lfs/3\.6\.1 '
+COPY --chmod=0755 infra/lfs-get.sh /usr/local/lib/soleur/lfs-get
+
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
@@ -384,6 +404,14 @@ COPY --from=builder /app/infra/egress-forwarder.mjs ./infra/egress-forwarder.mjs
 # process.cwd()/infra/egress-hook.mjs only for a session whose chain the B-1 seam admits (none until PR-3c).
 COPY --from=builder /app/infra/egress-hook.mjs ./infra/egress-hook.mjs
 
+# OpenCode sibling broker supervisor/sidecar & pinned native plugin bundles (Stage-2 PR C, #14404, CTO T43).
+# Supervisor/sidecar run exclusively inside sibling container `soleur-opencode-broker` (UID/GID 1002:1002);
+# plugin + .sha256 live under /usr/local/share/soleur (inside bwrap's /usr ro-bind).
+COPY --from=builder --chown=0:0 --chmod=0555 /app/infra/opencode-broker-supervisor.mjs /app/infra/opencode-broker-supervisor.mjs
+COPY --from=builder --chown=0:0 --chmod=0555 /app/infra/opencode-broker-sidecar.mjs /app/infra/opencode-broker-sidecar.mjs
+COPY --from=builder --chown=0:0 --chmod=0444 /app/infra/opencode-broker-plugin.mjs /usr/local/share/soleur/opencode-broker-plugin.mjs
+COPY --from=builder --chown=0:0 --chmod=0444 /app/infra/opencode-broker-plugin.sha256 /usr/local/share/soleur/opencode-broker-plugin.sha256
+
 # The egress credential injector binary (PR-3b2 of #11637, CTO R17), sha256-checked twice (the fetch script before
 # the build, the egress-injector-verified stage inside it). The hook spawns it by this absolute constant only.
 COPY --from=egress-injector-verified --chown=0:0 --chmod=0755 /out/egress-injector /app/bin/egress-injector
@@ -416,10 +444,11 @@ RUN install -d -o 1001 -g 1001 -m 0755 /app/node_modules/.vite-temp
 COPY --from=builder /app/infra/agent-outer-wrap-argv.json ./infra/agent-outer-wrap-argv.json
 COPY --from=builder /app/scripts/tenant-isolation-inner-probe.sh ./scripts/tenant-isolation-inner-probe.sh
 
-# Shared nested-userns seccomp filter + bwrap PATH shim (#8752). The Agent SDK
-# resolves `bwrap` via PATH and owns its argv (fd-passing contract is set in
-# stone in the vendored binary), so the shim at /usr/local/bin — which precedes
-# /usr/bin in the Debian default PATH — wraps every SDK spawn: it closes
+# Shared nested-userns seccomp filter + bwrap shim (#8752). The Agent SDK owns
+# the bwrap argv (fd-passing contract is set in stone in the vendored binary),
+# so the shim at /usr/local/bin wraps every SDK spawn: the admin settings file
+# below names it as the sandbox binary (why PATH order is not enough:
+# server/agent-shim-enforcement.ts). It closes
 # inherited fds not referenced by the argv, injects the committed filter via
 # --add-seccomp-fd, then execs the real /usr/bin/bwrap. The C4 render path
 # spawns /usr/bin/bwrap by absolute path (bypassing the shim) and opens this
@@ -430,9 +459,14 @@ COPY --from=builder /app/infra/bwrap-userns-clone3-deny.bpf ./infra/bwrap-userns
 # #10455 (a): the AF_UNIX-deny variant, selected per no-egress session (runtime flag agent-sandbox-unix-deny) via SOLEUR_BWRAP_SECCOMP_BPF.
 COPY --from=builder /app/infra/bwrap-userns-clone3-unixdeny.bpf ./infra/bwrap-userns-clone3-unixdeny.bpf
 COPY --from=builder --chmod=0755 /app/infra/bwrap-shim/bwrap /usr/local/bin/bwrap
+# Root-owned and read-only, so nothing the server runs can point the CLI at another sandbox binary. Asserted after `USER soleur`
+# below, again at every session start (server/agent-shim-enforcement.ts), and in the docker suite.
+# The directory comes first: a COPY that has to create it gives it the file's 0444 too, and then the server's uid cannot open the file.
+RUN install -d -o root -g root -m 0755 /etc/claude-code
+COPY --from=builder --chmod=0444 /app/infra/claude-managed-settings.json /etc/claude-code/managed-settings.json
 
 # Deploy-time SDK Bash smoke probe (#10453, ADR-079 addendum 2026-10-19). ci-deploy.sh `docker exec`s it in the CANARY
-# container (SMOKE=1, under `env -i`) to run one real wrapped Bash call through the real Agent SDK, the shim above and the
+# container (SMOKE=1, under `env -i`) to run two real wrapped Bash calls through the real Agent SDK, the shim above and the
 # production sandbox config. Plain ESM with no build step; it needs only the SDK already in node_modules. An image that
 # predates this line is reported as `smoke_infra_error reason=probe_absent` (never a rollback). Its literal sandbox config
 # is pinned to the production builder by test/sdk-bash-probe-parity.test.ts. The exact-path bang in .dockerignore is the
@@ -565,14 +599,30 @@ RUN set -e; \
 # /home/soleur/.claude and /home/soleur/.claude/projects ensures local/dev runs stay writable and private
 # while keeping /var/lib/soleur root-owned (egress-token mount). git-data-flag-precheck.sh gates the flip
 # on the exact mkdir/chown commands for /var/lib/soleur/worktrees.
-RUN useradd --no-log-init --uid 1001 -m soleur \
+# Sibling broker account (UID/GID 1002:1002, CTO T43) uses `-u`/`-g` so the app user `soleur` remains the sole
+# `--uid 1001` line matched by `infra/sandbox-masked-proc-docker.test.sh` USER_DRIFT.
+RUN groupadd --gid 1002 --system soleur-broker \
+    && useradd --no-log-init -u 1002 -g 1002 --system --shell /usr/sbin/nologin soleur-broker \
+    && useradd --no-log-init --uid 1001 -m soleur \
     && chown -R soleur:soleur .next \
     && mkdir -p /var/lib/soleur/worktrees \
     && chown 1001:1001 /var/lib/soleur/worktrees \
+    && mkdir -p /var/lib/soleur/opencode-telemetry-outbox \
+    && chown 1001:1001 /var/lib/soleur/opencode-telemetry-outbox \
     && mkdir -p /home/soleur/.claude/projects \
     && chown -R 1001:1001 /home/soleur/.claude \
     && chmod 0700 /home/soleur/.claude /home/soleur/.claude/projects
 USER soleur
+# An image whose Claude CLI would not start the bwrap shim must not build. Runs as the server's own uid: it must be able to read the
+# file. infra/sandbox-masked-proc-docker.test.sh extracts this RUN and has one red row for each check.
+RUN set -eu; d=/etc/claude-code; f="$d/managed-settings.json"; \
+    test "$(id -u)" = 1001; \
+    test "$(cat "$f")" = '{"sandbox":{"bwrapPath":"/usr/local/bin/bwrap"}}'; \
+    test "$(stat -c %u:%g:%a "$f")" = 0:0:444; \
+    test "$(stat -c %u:%g:%a "$d")" = 0:0:755; \
+    test "$(ls -A "$d")" = managed-settings.json; \
+    grep -q 'bwrap-shim:' /usr/local/bin/bwrap; test -x /usr/local/bin/bwrap; \
+    test -x /usr/bin/socat
 # Both the agent's git and the server's host-side git (server/host-git.ts) read the identity in
 # /usr/local/share/soleur/agent.gitconfig (#9600; host-side git runs with HOME set to a temp dir). This HOME global
 # identity is kept equal to it for any other process in the image (asserted in test/dockerfile-git-version-floor.test.ts).

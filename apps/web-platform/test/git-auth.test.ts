@@ -1171,7 +1171,7 @@ describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", 
     expect(capturedCalls).toHaveLength(0);
   });
 
-  test("cross-file parity: infra/git-data-container-probe.sh KexAlgorithms matches FALLBACK_KEX and OpenSSH 9.6p1 resolved value", async () => {
+  test("cross-file parity: infra/git-data-container-probe.sh KexAlgorithms matches ML-KEM-first Trixie contract (#13777)", async () => {
     const probeSrc = readFileSync(
       join(__dirname, "..", "infra", "git-data-container-probe.sh"),
       "utf8",
@@ -1179,16 +1179,28 @@ describe("git-data hybrid-PQ SSH KexAlgorithms capability resolution (#13771)", 
     const matches = [...probeSrc.matchAll(/-o\s+KexAlgorithms=([^\s\\]+)/g)];
     expect(matches).toHaveLength(1);
     const probeKex = matches[0]?.[1];
-    expect(probeKex).toBe(FALLBACK_KEX);
+    expect(probeKex).toBe(`mlkem768x25519-sha256,${FALLBACK_KEX}`);
 
+    // The probe runs inside the node:24-trixie-slim app container (OpenSSH 10.0p2), so its
+    // static list leads with mlkem768x25519-sha256 and every token must appear in order in
+    // git-auth's OpenSSH 10 resolved KexAlgorithms list (while FALLBACK_KEX stays 9.6p1-safe).
     const capturedCalls: ExecFileMockArgs[] = [];
-    const execFileSyncMock = vi.fn().mockReturnValue(`${OPENSSH_9_6_Q_KEX}\n`);
+    const execFileSyncMock = vi.fn().mockReturnValue(`${OPENSSH_10_Q_KEX}\n`);
     mockObservability();
     mockExecFile(capturedCalls, "success", execFileSyncMock);
 
     const mod = await import("../server/git-auth");
     await dialHelper("ssh", mod, makeEd25519Pin());
-    expect(extractKexOption("ssh", capturedCalls[0])).toBe(probeKex);
+    const resolvedTokens = (extractKexOption("ssh", capturedCalls[0]) ?? "").split(",");
+    const probeTokens = (probeKex ?? "").split(",");
+    expect(probeTokens[0]).toBe("mlkem768x25519-sha256");
+    expect(resolvedTokens[0]).toBe(probeTokens[0]);
+    let prevIdx = -1;
+    for (const tok of probeTokens) {
+      const idx = resolvedTokens.indexOf(tok);
+      expect(idx).toBeGreaterThan(prevIdx);
+      prevIdx = idx;
+    }
   });
 });
 

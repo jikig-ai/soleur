@@ -7,11 +7,10 @@ import {
 
 describe("github-event-strategies", () => {
   describe("strategy table shape", () => {
-    it("has exactly 4 entries (the 4 event classes)", () => {
+    it("has exactly 3 entries (the 3 active event classes)", () => {
       expect(Object.keys(GITHUB_EVENT_STRATEGIES).sort()).toEqual([
         "engineering.ci_failed",
         "engineering.pr_review_pending",
-        "security.cve_alert",
         "triage.p0p1_issue",
       ]);
     });
@@ -32,10 +31,6 @@ describe("github-event-strategies", () => {
 
     it("ci_failed → engineering (static)", () => {
       expect(resolveOwningDomain("engineering.ci_failed", {})).toBe("engineering");
-    });
-
-    it("cve_alert → security (static)", () => {
-      expect(resolveOwningDomain("security.cve_alert", {})).toBe("security");
     });
 
     it("p0p1_issue with type/feature label → product", () => {
@@ -67,22 +62,22 @@ describe("github-event-strategies", () => {
     it("p0p1_issue uses issue_body", () => {
       expect(GITHUB_EVENT_STRATEGIES["triage.p0p1_issue"].redactSource).toBe("issue_body");
     });
-
-    it("cve_alert uses cve_description", () => {
-      expect(GITHUB_EVENT_STRATEGIES["security.cve_alert"].redactSource).toBe("cve_description");
-    });
   });
 
   describe("isKnownGitHubActionClass type-guard", () => {
-    it("returns true for each registered class", () => {
+    it("returns true for each registered active class", () => {
       expect(isKnownGitHubActionClass("engineering.pr_review_pending")).toBe(true);
-      expect(isKnownGitHubActionClass("security.cve_alert")).toBe(true);
+      expect(isKnownGitHubActionClass("engineering.ci_failed")).toBe(true);
+      expect(isKnownGitHubActionClass("triage.p0p1_issue")).toBe(true);
     });
 
-    it("returns false for unknown strings (including stripe + kb-drift)", () => {
+    it("returns false for retired security.cve_alert, unknown strings, and Object.prototype keys", () => {
+      expect(isKnownGitHubActionClass("security.cve_alert")).toBe(false);
       expect(isKnownGitHubActionClass("finance.payment_failed")).toBe(false);
       expect(isKnownGitHubActionClass("knowledge.kb_drift")).toBe(false);
       expect(isKnownGitHubActionClass("")).toBe(false);
+      expect(isKnownGitHubActionClass("toString")).toBe(false);
+      expect(isKnownGitHubActionClass("constructor")).toBe(false);
     });
   });
 });

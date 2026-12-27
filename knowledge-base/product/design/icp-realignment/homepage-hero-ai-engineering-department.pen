@@ -371,7 +371,7 @@
                       "fill": "$text-secondary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "A monthly cap. Extra spend needs your approval.",
+                      "content": "We pause new work at your monthly limit until you approve more. Running work finishes; your own providers bill directly.",
                       "lineHeight": 1.45,
                       "fontFamily": "Inter",
                       "fontSize": 14,
@@ -590,7 +590,7 @@
                       "fill": "$text-secondary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "It reads your code and setup without changing anything, then shows you what to fix first and what it will cost.",
+                      "content": "It reads your code and setup without changing anything, then shows you what to fix first and an upfront cost estimate.",
                       "lineHeight": 1.5,
                       "fontFamily": "Inter",
                       "fontSize": 15,
@@ -736,7 +736,6 @@
               "name": "How It Works CTA (#14090 Item 1)",
               "width": "fill_container",
               "layout": "vertical",
-              "alignItems": "center",
               "gap": 16,
               "padding": [
                 8,
@@ -744,6 +743,7 @@
                 0,
                 0
               ],
+              "alignItems": "center",
               "children": [
                 {
                   "type": "frame",
@@ -813,13 +813,14 @@
               "id": "w2bWaitDesk",
               "name": "Quiet Beta Updates Line",
               "width": "fill_container",
+              "gap": 8,
               "padding": [
                 8,
                 0,
                 0,
                 0
               ],
-              "gap": 8,
+              "justifyContent": "center",
               "alignItems": "center",
               "children": [
                 {
@@ -842,8 +843,7 @@
                   "fontSize": 14,
                   "fontWeight": "500"
                 }
-              ],
-              "justifyContent": "center"
+              ]
             }
           ]
         },
@@ -1329,7 +1329,7 @@
                       "fill": "$text-secondary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "It reads your code and setup without changing anything, then shows you what to fix first and what it will cost.",
+                      "content": "It reads your code and setup without changing anything, then shows you what to fix first and an upfront cost estimate.",
                       "lineHeight": 1.5,
                       "fontFamily": "Inter",
                       "fontSize": 15,
@@ -1475,7 +1475,6 @@
               "name": "How It Works CTA Mobile (#14090 Item 1)",
               "width": "fill_container",
               "layout": "vertical",
-              "alignItems": "center",
               "gap": 16,
               "padding": [
                 8,
@@ -1483,6 +1482,7 @@
                 0,
                 0
               ],
+              "alignItems": "center",
               "children": [
                 {
                   "type": "frame",
@@ -1535,8 +1535,8 @@
                   "fill": "$gold",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "textAlign": "center",
                   "content": "What the AI CTO does, and what it never does →",
+                  "textAlign": "center",
                   "fontFamily": "Inter",
                   "fontSize": 14,
                   "fontWeight": "500"
@@ -1556,13 +1556,14 @@
               "id": "w2bWaitMob",
               "name": "Quiet Beta Updates Line",
               "width": "fill_container",
+              "gap": 6,
               "padding": [
                 8,
                 0,
                 0,
                 0
               ],
-              "gap": 6,
+              "justifyContent": "center",
               "alignItems": "center",
               "children": [
                 {
@@ -1585,8 +1586,7 @@
                   "fontSize": 14,
                   "fontWeight": "500"
                 }
-              ],
-              "justifyContent": "center"
+              ]
             }
           ]
         },

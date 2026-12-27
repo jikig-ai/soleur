@@ -161,6 +161,8 @@ if [[ "$n_any" -eq 0 ]]; then
   echo "           The host has not booted in the window, or the phone-home token is unstaged." >&2
   echo "           Before delivery this is the EXPECTED reading: PR #7516's arm is inert at merge" >&2
   echo "           and reaches the host only via the apply_target=inngest-host-replace dispatch." >&2
+  echo "           Before that dispatch do 'Before any replace, rehearse' in" >&2
+  echo "           knowledge-base/engineering/operations/runbooks/inngest-server.md (hold issue, server id)." >&2
   exit 2
 fi
 
@@ -169,8 +171,9 @@ if [[ "$n_prezot" -eq 0 ]]; then
   echo "TRANSIENT: reason=not_delivered — ${n_any} boot marker(s) present, so the host IS booting" >&2
   echo "           and the channel answers, but zero pre-zot-pull stages. That stage exists only in" >&2
   echo "           post-#7516 cloud-init, so this host is running an older user_data." >&2
-  echo "           Next: this is a provisioning question, not a wait — dispatch" >&2
-  echo "           apply_target=inngest-host-replace confirm=REPLACE-INNGEST-HOST (#7462 steps 4-6)." >&2
+  echo "           Next: this is a provisioning question, not a wait. First do 'Before any replace, rehearse' in" >&2
+  echo "           knowledge-base/engineering/operations/runbooks/inngest-server.md (hold issue, server id), then dispatch" >&2
+  echo "           apply_target=inngest-host-replace confirm=REPLACE-INNGEST-HOST expected_inngest_server_id=<id the rehearsal printed> (#7462 steps 4-6)." >&2
   exit 2
 fi
 

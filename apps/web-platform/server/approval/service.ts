@@ -45,14 +45,23 @@ export interface ApprovalRpcClient {
   rpc(fn: string, args?: Record<string, unknown>): PromiseLike<RpcResult>;
 }
 
+/**
+ * Why a decision got a 42501, for the report only: `rpc_refused` = the function refused the caller itself, `privilege` = the
+ * database refused the call (a lost grant, or a client without a signed-in user's role).
+ */
+export type DecisionRefusal = "rpc_refused" | "privilege";
+
 export class ApprovalServiceError extends Error {
   readonly fn: string;
   readonly code?: string;
-  constructor(fn: string, code?: string) {
+  /** Set by `decideApproval` on a 42501 only. Never shown to the user. */
+  readonly refusal?: DecisionRefusal;
+  constructor(fn: string, code?: string, refusal?: DecisionRefusal) {
     super(`approval rpc failed: ${fn}`);
     this.name = "ApprovalServiceError";
     this.fn = fn;
     this.code = code;
+    this.refusal = refusal;
   }
 }
 
@@ -135,12 +144,17 @@ export interface CreateApprovalResult {
 
 /**
  * SQLSTATEs `create_approval_request` and `create_vend_approval_request` raise when a pending cap is hit: 5 per
- * conversation, 20 per workspace, each counted within the request's class (mig 198, CTO F7).
+ * conversation, 20 per workspace, each counted within the request's class (mig 198, CTO F7). `AP432` is accepted ahead of its
+ * migration: neither function raises it yet (see `ApprovalCapReachedError`).
  */
-export const APPROVAL_CAP_CODES = { AP429: "conversation", AP430: "workspace" } as const;
+export const APPROVAL_CAP_CODES = { AP429: "conversation", AP430: "workspace", AP432: "requester" } as const;
 export type ApprovalCapScope = (typeof APPROVAL_CAP_CODES)[keyof typeof APPROVAL_CAP_CODES];
 
-/** A pending cap was reached (`code` is AP429 for the conversation cap, AP430 for the workspace cap). */
+/**
+ * A pending cap was reached (`code` is AP429 for the conversation cap, AP430 for the workspace cap, AP432 for the cap of one
+ * requester who is not an Owner). AP432 is raised by `create_approval_request` only, and only once its migration is applied
+ * (#11534 PR 2); the vend half (CTO F24) is still owed before PR-4.
+ */
 export class ApprovalCapReachedError extends ApprovalServiceError {
   readonly scope: ApprovalCapScope;
   constructor(fn: string, code: keyof typeof APPROVAL_CAP_CODES) {
@@ -167,7 +181,7 @@ export async function createApprovalRequest(client: ApprovalRpcClient, p: Create
     data = await call(client, "create_approval_request", args);
   } catch (e) {
     const code = e instanceof ApprovalServiceError ? e.code : undefined;
-    if (code === "AP429" || code === "AP430") throw new ApprovalCapReachedError("create_approval_request", code);
+    if (code === "AP429" || code === "AP430" || code === "AP432") throw new ApprovalCapReachedError("create_approval_request", code);
     throw e;
   }
   return parseCreateApprovalResult("create_approval_request", data);
@@ -246,7 +260,7 @@ export type SubmitResult =
   | { kind: "wait"; approval: ApprovalRow; created: boolean; requestCount: number; notify: boolean; expiresAt: string }
   | { kind: "consume_rejected"; approvalId: string; reason: string; code?: string }
   | { kind: "not_waitable"; approval: ApprovalRow; requestCount: number }
-  /** A pending cap was hit; nothing was saved. `scope` says which cap (5 per conversation, 20 per workspace). */
+  /** A pending cap was hit; nothing was saved. `scope` says which cap (conversation, workspace or requester). */
   | { kind: "cap_reached"; scope: ApprovalCapScope };
 
 /**

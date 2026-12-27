@@ -63,7 +63,10 @@ bad "instrument self-test (fail path, expected)" >/dev/null
 if [ $((PASS - p0)) -ne 1 ] || [ $((FAIL - f0)) -ne 1 ]; then printf 'HALT: the pass/fail helpers did not both move\n'; exit 1; fi
 PASS=$p0 FAIL=$f0
 
-SB="$(mktemp -d "$(dirname "$REPO")/destroy-ask-mut.XXXXXXXX")" || exit 2
+# Keep the sandbox inside the registered checkout: the orphan reaper only
+# traverses unregistered immediate children of .worktrees, and the same mount
+# preserves cp -al hardlinks.
+SB="$(mktemp -d "$REPO/.destroy-ask-mut.XXXXXXXX")" || exit 2
 # Canonical assert_fixture_dir — byte-identical copy (fixture-scan.py requires the verbatim body).
 assert_fixture_dir() {
   case "${1-}" in

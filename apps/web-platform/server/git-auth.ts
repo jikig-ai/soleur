@@ -318,7 +318,7 @@ export async function gitWithInstallationAuth(
     if (execOpts.cwd !== undefined) throw new Error("hardened git invocation takes no cwd of its own");
   }
 
-  const token = await generateInstallationToken(installationId);
+  const token = await generateInstallationToken("customer", installationId);
 
   if (!TOKEN_FORMAT_RE.test(token)) {
     // Log-warn only — NEVER throw. Token format has no documented spec.

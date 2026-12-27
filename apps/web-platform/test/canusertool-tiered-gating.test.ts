@@ -139,6 +139,16 @@ vi.mock("../server/observability", () => ({
   reportSilentFallbackWarning: vi.fn(),
 }));
 
+vi.mock("../server/workspace-binding-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/workspace-binding-gate")>()),
+  assertActiveWorkspaceBound: vi.fn(async () => {}),
+}));
+
+vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/github/customer-bindings")>()),
+  assertCustomerInstallationBound: vi.fn(async () => {}),
+}));
+
 import { startAgentSession } from "../server/agent-runner";
 import { configureInstallationRpc } from "./helpers/agent-runner-mocks";
 import { APPROVAL_UNAVAILABLE_DENY } from "../server/approval/gate-flow";

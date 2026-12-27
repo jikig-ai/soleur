@@ -73,7 +73,9 @@ fi
 # Sets $_rc (the step's exit) and $_out (its GITHUB_OUTPUT contents).
 _rc=0; _out=""
 _drive() {
-  local dir="$TMPD/run.$RANDOM"
+  # mktemp, not $RANDOM: the step APPENDS to out.txt, so two drives that draw the same number would
+  # let the second read the first one's verdict.
+  local dir; dir=$(mktemp -d "$TMPD/run.XXXXXXXX") || { _rc=1; _out="mktemp failed"; return; }
   mkdir -p "$dir/scripts"
   printf '%s' "$1" > "$dir/scripts/sentry-alert-live-fidelity.sh"
   _rc=0
@@ -634,7 +636,7 @@ print(m[0]["run"])
 PYEOF
 }
 _drive_apply() { # $1 = stub body; prints the step's rc
-  local dir="$TMPD/apply.$RANDOM"
+  local dir; dir=$(mktemp -d "$TMPD/apply.XXXXXXXX") || { echo "mktemp failed"; return; }
   mkdir -p "$dir/scripts"
   printf '%s' "$1" > "$dir/scripts/sentry-alert-live-fidelity.sh"
   ( cd "$dir" && RUNNER_TEMP="$dir" bash "$TMPD/apply-probe-step.sh" >/dev/null 2>&1 ); echo "$?"
@@ -644,17 +646,18 @@ t_w18_apply_probe_uptime_fails_closed() {
   run=$(_apply_probe_run 2>&1) || { _report "W18 apply post-apply probe" fail "$run"; return; }
   printf '%s\n' "$run" > "$TMPD/apply-probe-step.sh"
   rc=$(_drive_apply "$STUB_CLEAN");            [[ "$rc" == "0" ]] || why+=("clean marker: rc=$rc (want 0)")
-  rc=$(_drive_apply "$STUB_UP_NOMARKER");      [[ "$rc" != "0" ]] || why+=("no marker went green")
+  # The refusals below want exactly 1: "not 0" would also accept a drive that never ran.
+  rc=$(_drive_apply "$STUB_UP_NOMARKER");      [[ "$rc" == "1" ]] || why+=("no marker: rc=$rc (want 1)")
   rc=$(_drive_apply '#!/usr/bin/env bash
 echo "SENTRY_UPTIME uptime_verdict=unavailable unmanaged=0 live=? declared=1"
 echo "sentry_alert live fidelity: PASS (all 28 in-scope rules match the committed reference field-for-field)"
-exit 0');                                      [[ "$rc" != "0" ]] || why+=("unavailable marker went green")
-  rc=$(_drive_apply "$STUB_FORGED_INDENTED");  [[ "$rc" != "0" ]] || why+=("an indented forged clean marker went green")
+exit 0');                                      [[ "$rc" == "1" ]] || why+=("unavailable marker: rc=$rc (want 1)")
+  rc=$(_drive_apply "$STUB_FORGED_INDENTED");  [[ "$rc" == "1" ]] || why+=("an indented forged clean marker: rc=$rc (want 1)")
   # A token that merely STARTS with clean must not read as clean (the parse is
   # `[^ ]+` and the compare is exact; `[a-z-]+` would truncate clean2 to clean).
   rc=$(_drive_apply '#!/usr/bin/env bash
 echo "SENTRY_UPTIME uptime_verdict=clean2 unmanaged=0 live=1 declared=1"
-exit 0');                                      [[ "$rc" != "0" ]] || why+=("uptime_verdict=clean2 went green")
+exit 0');                                      [[ "$rc" == "1" ]] || why+=("uptime_verdict=clean2: rc=$rc (want 1)")
   if [[ ${#why[@]} -eq 0 ]]; then
     _report "W18 the apply job's post-apply probe greens only on a line-anchored, exact clean uptime marker (no marker, unavailable, a forged indented marker and clean2 all red)" ok
   else _report "W18 apply post-apply probe fails closed" fail "${why[*]}"; fi

@@ -36,6 +36,7 @@ import {
   type EmitVendApprovalCardArgs,
 } from "@/server/approval/vend-card-emit";
 import { stripComments } from "./source-scan";
+import { restVend } from "../helpers/vend-rest-fixture";
 
 const APP = join(__dirname, "..", "..");
 const EMIT_FILE = "server/approval/vend-card-emit.ts";
@@ -48,13 +49,7 @@ const APPROVAL_ID = "44444444-4444-4444-8444-444444444444";
 const HASH = "a".repeat(64);
 const EXPIRES_AT = "2026-12-16T12:00:00Z";
 
-const ACTION = canonicalizeVendAction("rest", "api.github.com", {
-  method: "POST",
-  repository: "acme/widgets",
-  path: "/repos/acme/widgets/pulls",
-  query: "",
-  body_sha256: "b".repeat(64),
-});
+const ACTION = canonicalizeVendAction("rest", "api.github.com", restVend({ endpoint: "pull-request", repository: "acme/widgets" }).fields);
 
 function makeArgs(over: Partial<EmitVendApprovalCardArgs> = {}) {
   const sent: Array<{ userId: string; payload: WSMessage }> = [];
@@ -230,7 +225,7 @@ describe("emitVendApprovalCardAndNotify (CPO P-3c-2)", () => {
     expect(notifyRequested).toHaveBeenCalledTimes(1);
     expect(ops.reports).toHaveLength(1);
     expect(ops.reports[0][0]).toBe("viewerRoleFailed");
-    expect(ops.reports[0][2]).toMatchObject({ extra: { cause: "timeout" } });
+    expect(ops.reports[0][2]).toMatchObject({ extra: { cause: "timeout", code: "role_read_timeout" } });
   });
 
   it("never throws when logApprovalMarker throws, and still delivers WS card and push", async () => {

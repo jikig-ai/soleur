@@ -36,6 +36,7 @@ import {
   computeStatusLabels,
   githubIssueToWorkstreamIssue,
   parseInitiatorLogin,
+  SOLEUR_BOT_SLUGS,
   STATUS_LABELS,
   STATUS_WRITE_LABEL,
   type BoardIssueInput,
@@ -48,7 +49,6 @@ import { parseConnectedRepo } from "@/server/github-repo-parse";
 import { resolveInstallationId } from "@/server/resolve-installation-id";
 import { resolveEffectiveInstallationId } from "@/server/cc-effective-installation";
 import { resolveGithubLogin } from "@/server/github-login";
-import { getAppSlug } from "@/server/github-app";
 import { createServiceClient } from "@/lib/supabase/service";
 import { reportSilentFallback } from "@/server/observability";
 import { createChildLogger } from "@/server/logger";
@@ -116,7 +116,7 @@ export interface WriteContext {
   owner: string;
   repo: string;
   octokit: OctokitLike;
-  botSlug: string | null;
+  botSlug: readonly string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -149,25 +149,11 @@ export async function resolveContext(userId: string): Promise<WriteContext> {
   // The AUDITED seam — every .rest.issues.* call writes an audit row attributed
   // to founderId = userId.
   const octokit = (await createGitHubAppClient(
+    "customer",
     installationId,
     userId,
   )) as unknown as OctokitLike;
-  const botSlug = await safeAppSlug();
-  return { owner: parsed.owner, repo: parsed.repo, octokit, botSlug };
-}
-
-/** Bot slug for creator attribution — degrade-safe (null renders a plain human),
- *  mirrored to Sentry (never throws), matching the read path. */
-async function safeAppSlug(): Promise<string | null> {
-  try {
-    return await getAppSlug();
-  } catch (err) {
-    reportSilentFallback(err, {
-      feature: "workstream",
-      op: "workstream-write-botslug-degrade",
-    });
-    return null;
-  }
+  return { owner: parsed.owner, repo: parsed.repo, octokit, botSlug: SOLEUR_BOT_SLUGS };
 }
 
 /** Server-resolved GitHub login for the initiator marker — NEVER request input.
@@ -208,7 +194,7 @@ function labelNames(labels: GhIssuePayload["labels"]): string[] {
     .filter((n): n is string => n.length > 0);
 }
 
-function toCanonical(raw: GhIssuePayload, botSlug: string | null): WorkstreamIssue {
+function toCanonical(raw: GhIssuePayload, botSlug: readonly string[]): WorkstreamIssue {
   const input: BoardIssueInput = {
     number: raw.number,
     title: raw.title,

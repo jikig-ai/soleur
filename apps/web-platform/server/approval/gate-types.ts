@@ -23,9 +23,10 @@ export interface ApprovalGateDeps {
   grants: ExecutionGrants;
   /**
    * Fields the model cannot supply and the executed action depends on (email_reply recipient, repository, workspace
-   * HEAD). A throw denies: an action whose bound fields cannot be resolved is never approvable.
+   * HEAD, the commit behind a workflow's branch or tag). A throw denies: an action whose bound fields cannot be resolved is
+   * never approvable. `signal` is the session's: an aborted session stops a read that is still running.
    */
-  resolveServerDerived(toolName: string, snapshot: Record<string, unknown>): Promise<ServerDerived | undefined>;
+  resolveServerDerived(toolName: string, snapshot: Record<string, unknown>, signal: AbortSignal): Promise<ServerDerived | undefined>;
   /** Create-or-find the live request; an already-approved live row is consumed at once (service client). */
   submit(p: CreateApprovalParams): Promise<SubmitResult>;
   /** One indexed read of the row status; null = not found (treated as still pending by the wait loop). */
@@ -42,6 +43,11 @@ export interface ApprovalGateDeps {
   onRequested?(p: { approvalId: string; created: boolean; notify: boolean; expiresAt: string }): Promise<void>;
   /** Test seam: deadline of the `onRequested` dispatch (the gate never waits on a push longer than this). */
   onRequestedDeadlineMs?: number;
+  /**
+   * Test seam: deadline of the gate's own two reads (default `GATE_READ_DEADLINE_MS`). A timeout of the role read is the
+   * read-only card; a timeout of the status read that refines a refused consume keeps the original reason.
+   */
+  readDeadlineMs?: number;
   /** Test seam: deadline, clock, sleep and jitter of the wait loop. */
   waitOptions?: Partial<Pick<WaitDeps, "deadlineMs" | "now" | "sleep" | "random">>;
 }

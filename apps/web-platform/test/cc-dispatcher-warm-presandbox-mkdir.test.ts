@@ -294,6 +294,11 @@ vi.mock("@/server/logger", () => ({
 
 vi.mock("@/server/notifications", () => ({ notifyOfflineUser: vi.fn() }));
 
+vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/github/customer-bindings")>()),
+  assertCustomerInstallationBound: vi.fn(async () => {}),
+}));
+
 import { realSdkQueryFactory } from "@/server/cc-dispatcher";
 
 function makeFakeQuery() {

@@ -38,6 +38,9 @@ export const APPROVAL_WIRE_DECIDE_OUTCOMES = [
 ] as const;
 export type ApprovalDecideOutcomeWire = (typeof APPROVAL_WIRE_DECIDE_OUTCOMES)[number];
 
+/** `error` of the decide route's 403 when the database refused a short runtime session: the Owner must sign in again (#14596). */
+export const APPROVAL_WEB_SESSION_REQUIRED = "web_session_required" as const;
+
 export function isApprovalWireStatus(v: unknown): v is ApprovalWireStatus {
   return typeof v === "string" && (APPROVAL_WIRE_STATUSES as readonly string[]).includes(v);
 }

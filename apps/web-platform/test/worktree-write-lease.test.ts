@@ -19,7 +19,8 @@ vi.mock("@/lib/supabase/service", () => ({
 const { reportSilentFallbackMock } = vi.hoisted(() => ({
   reportSilentFallbackMock: vi.fn(),
 }));
-vi.mock("@/server/observability", () => ({
+vi.mock("@/server/observability", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/observability")>()),
   reportSilentFallback: reportSilentFallbackMock,
 }));
 

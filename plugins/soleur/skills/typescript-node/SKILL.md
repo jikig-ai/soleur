@@ -75,6 +75,9 @@ at length.
   before reading properties; attach context with `new Error("…", { cause: err })`.
 - Every promise is awaited, returned, or explicitly handled (`void promise.catch(report)`). An
   unhandled rejection crashes a Node process by default.
+- Code that pipes one HTTP message into another needs an answer for each way either side can stop:
+  finish in the request's `close` handler, and read `reply.complete` to tell a whole reply from a cut
+  one. See `knowledge-base/project/learnings/integration-issues/2026-12-24-a-node-relay-ends-in-more-ways-than-its-happy-path-and-each-way-needs-its-own-answer.md`.
 - Do not pass `async` functions where a `void` callback is expected (`array.forEach`, event
   emitters) — the rejection has nowhere to go. Use `for … of` with `await`, or `Promise.all`.
 - Validate external input (HTTP bodies, env vars, files) once at the boundary with a schema

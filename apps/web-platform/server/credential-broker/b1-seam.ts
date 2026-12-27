@@ -20,11 +20,11 @@
  *     row 4, R6), and `brokerFlagReadsOff`, the F5 warm re-read.
  *
  * It logs nothing itself, and reports one family only. Every refusal goes through `refuseEgressChain`, which records the
- * tombstone the notice hook reads and mirrors `chain-refused`: Sentry for b1-refused, mint-failed and spawn-failed; a pino
- * info line only (log-only) for scope-empty, web-off and flag-unreadable. Each event carries the conversation id in `extra`; a
- * B-1 refusal adds the workspace id and the condition name, and a `spawn-failed` raised here, before any spawn, adds the
- * `step` it failed at (`PRE_SPAWN_STEPS`, never error text). A scope-empty refusal passes the dispatcher's "repository not
- * connected" read to the tombstone's notice marker only, never to the report (CTO R8).
+ * tombstone the notice hook reads and mirrors `chain-refused`: Sentry for b1-refused, mint-failed, spawn-failed and
+ * repository-fork-network; a pino info line only (log-only) for scope-empty, web-off and flag-unreadable. Each event
+ * carries the conversation id in `extra`; a B-1 refusal adds the workspace id and the condition name, and a `spawn-failed`
+ * raised here, before any spawn, adds the `step` it failed at (`PRE_SPAWN_STEPS`, never error text). A scope-empty refusal
+ * passes the dispatcher's "repository not connected" read to the tombstone's notice marker only, never to the report (CTO R8).
  *
  * The one family it reports (CTO R2, fr2 R2): an unreadable flag read (`reportBrokerFlagUnreadable`), with no workspace or
  * conversation id, once per process per mirror value per subreason per 5-minute window: error level while the mirror reads 1

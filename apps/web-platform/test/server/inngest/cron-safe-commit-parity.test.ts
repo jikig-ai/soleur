@@ -79,7 +79,9 @@ const EXEMPT: Record<string, string> = {
 // Anthropic Admin cost_report API and emits a `SOLEUR_CLAUDE_COST_DAILY` marker,
 // holding no git and opening no PR. `cron-keyward-deploy-watch.ts` (#13620, ADR-341) is the
 // same class: GETs against the Cloudflare API with a Read-only token and the keyward source
-// at main, then Sentry. All three are covered by invariant 1's directory
+// at main, then Sentry. `cron-repo-binding-recheck.ts` (#14378, Ref #13980) is the same
+// class: read-only Supabase and customer GitHub App checks emitting counts-only summaries and
+// a Sentry heartbeat, holding no git and opening no PR. All four are covered by invariant 1's directory
 // walk (carry no blanket git-add) and need no MIGRATED/EXEMPT entry. Documented
 // here so the cron-tier2-parity sibling-set sweep sees this dependent
 // acknowledged when EXPECTED_CRON_FUNCTIONS grows with a new read-only probe.
@@ -87,6 +89,7 @@ const READ_ONLY_PROBES = [
   "cron-anthropic-credit-probe.ts",
   "cron-anthropic-cost-report.ts",
   "cron-keyward-deploy-watch.ts",
+  "cron-repo-binding-recheck.ts",
 ];
 
 // Dispatch-hybrid crons (#5872 acknowledgment) — a fourth implicit class beyond

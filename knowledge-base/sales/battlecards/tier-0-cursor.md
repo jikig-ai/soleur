@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-12
-last_reviewed: 2026-12-12
+last_updated: 2026-12-25
+last_reviewed: 2026-12-25
 review_cadence: monthly
 owner: CRO
 depends_on:
@@ -35,7 +35,7 @@ convergence_risk: High
 |---|---|---|---|
 | **Who owns technical decisions** | The user — you must read diffs, debug failures, decide architecture, and verify security yourself | Persistent **AI CTO** translates business goals into scoped plans with cost, time, and risk in plain language; **human team reviews during beta** | Soleur (for non-technical founders) |
 | **Production readiness & go-live gating** | None — Cursor edits files you ask it to edit | Read-only **Production Readiness Checklist** (security, auth, tenant isolation, backups, CI/CD) before launch | Soleur |
-| **Approval & spend governance** | Metered credit pool per editor seat; no business-level change-approval gate | **You approve every change before it ships**; founder-set monthly hard spend cap with zero automatic overage | Soleur |
+| **Approval & spend governance** | Metered credit pool per editor seat; no business-level change-approval gate | **You approve every production release before it ships**; upfront cost estimates and a founder-set monthly spending limit that pauses new work until you approve more (work already running still finishes, and connected provider accounts follow their own billing limits) | Soleur |
 | **Code & infrastructure ownership** | Code stays in your repo; you manage CI/CD, deployments, monitoring, and incidents | Code, GitHub repo, cloud accounts, and domains stay yours; deploys run through your GitHub Actions + Environments with Mon–Fri CET business-hours escalation | Soleur (full lifecycle) |
 | **IDE code-editing speed for engineers** | Best-in-class interactive code editor for full-time developers | Not an IDE — built for founders who want accountable engineering delivery, not a code editor | Cursor (for hands-on developers) |
 | **Works alongside a developer?** | Yes (developer tool) | Yes — having an in-house developer or freelancer is **not** a disqualifier; Soleur provides independent readiness checks and structured delivery | Complementary |
@@ -48,7 +48,7 @@ convergence_risk: High
 
 ### "Why is this different from paying $20–$200/month for Cursor?"
 
-**Response:** "Cursor is a tool for someone who is acting as the engineer. You're still the one debugging broken builds at midnight, answering customer security questionnaires, and figuring out what went wrong after a deploy. Soleur is an engineering department, not an editor — you compare it to hiring a freelancer, an agency, or a fractional CTO, with a founder-set hard monthly cap and full ownership of your repo and cloud accounts."
+**Response:** "Cursor is a tool for someone who is acting as the engineer. You're still the one debugging broken builds at midnight, answering customer security questionnaires, and figuring out what went wrong after a deploy. Soleur is an engineering department, not an editor — you compare it to hiring a freelancer, an agency, or a fractional CTO, with upfront estimates, a founder-set monthly spending limit that pauses new work until you approve more (while running work finishes and your own provider accounts bill under their own limits), and full ownership of your repo and cloud accounts."
 
 ### "My freelancer already uses Cursor."
 
@@ -59,4 +59,4 @@ convergence_risk: High
 - **Never bash Cursor** — acknowledge it is an excellent developer IDE; frame the gap around *non-technical founder accountability and production readiness*, not editor features.
 - **Never quote public Soleur prices** (`$49/$149/$499` are retired; terms are agreed one-to-one during beta).
 - **Never claim full Cursor harness support** for the self-hosted CLI (partial in code; not publicly supported).
-- **Never promise banned claims** (`"fully autonomous"`, `"24/7"`, `"automatic rollback"`, compliance certifications).
+- **Never promise banned claims** (`"fully autonomous"`, `"24/7"`, `"automatic rollback"`, unqualified spend-ceiling or zero-overage guarantees per `brand-guide.md` §Banned claims, compliance certifications).

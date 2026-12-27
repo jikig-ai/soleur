@@ -36,18 +36,17 @@ describe("smokeCoverage names the selector it was asked to verify", () => {
   const unixdeny = probe.SMOKE_SELECTOR_PATHS.unixdeny;
 
   it("the deploy-smoke call shape (no expectedPath) is unchanged: only the pinned unixdeny path is full", () => {
-    expect(probe.smokeCoverage({ shim: true, filter: true, bpfPath: unixdeny })).toBe(probe.SMOKE_COVERAGE_FULL);
-    expect(probe.smokeCoverage({ shim: true, filter: true, bpfPath: base })).toBe(probe.SMOKE_COVERAGE_REPLAY_ONLY);
+    expect(probe.smokeCoverage({ filter: true, bpfPath: unixdeny })).toBe(probe.SMOKE_COVERAGE_FULL);
+    expect(probe.smokeCoverage({ filter: true, bpfPath: base })).toBe(probe.SMOKE_COVERAGE_REPLAY_ONLY);
   });
 
-  it("with an expectedPath, full only when the artifact in use IS that path and shim and filter hold", () => {
-    expect(probe.smokeCoverage({ shim: true, filter: true, bpfPath: base, expectedPath: base })).toBe(probe.SMOKE_COVERAGE_FULL);
-    expect(probe.smokeCoverage({ shim: true, filter: true, bpfPath: unixdeny, expectedPath: unixdeny })).toBe(probe.SMOKE_COVERAGE_FULL);
+  it("with an expectedPath, full only when the artifact in use IS that path and the filter is usable", () => {
+    expect(probe.smokeCoverage({ filter: true, bpfPath: base, expectedPath: base })).toBe(probe.SMOKE_COVERAGE_FULL);
+    expect(probe.smokeCoverage({ filter: true, bpfPath: unixdeny, expectedPath: unixdeny })).toBe(probe.SMOKE_COVERAGE_FULL);
     // the other direction: asking for base but running unixdeny (or the reverse) is not the tuple that was asked for
-    expect(probe.smokeCoverage({ shim: true, filter: true, bpfPath: unixdeny, expectedPath: base })).toBe(probe.SMOKE_COVERAGE_REPLAY_ONLY);
-    expect(probe.smokeCoverage({ shim: true, filter: true, bpfPath: base, expectedPath: unixdeny })).toBe(probe.SMOKE_COVERAGE_REPLAY_ONLY);
-    expect(probe.smokeCoverage({ shim: false, filter: true, bpfPath: base, expectedPath: base })).toBe(probe.SMOKE_COVERAGE_REPLAY_ONLY);
-    expect(probe.smokeCoverage({ shim: true, filter: false, bpfPath: base, expectedPath: base })).toBe(probe.SMOKE_COVERAGE_REPLAY_ONLY);
+    expect(probe.smokeCoverage({ filter: true, bpfPath: unixdeny, expectedPath: base })).toBe(probe.SMOKE_COVERAGE_REPLAY_ONLY);
+    expect(probe.smokeCoverage({ filter: true, bpfPath: base, expectedPath: unixdeny })).toBe(probe.SMOKE_COVERAGE_REPLAY_ONLY);
+    expect(probe.smokeCoverage({ filter: false, bpfPath: base, expectedPath: base })).toBe(probe.SMOKE_COVERAGE_REPLAY_ONLY);
   });
 });
 

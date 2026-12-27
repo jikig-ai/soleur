@@ -6,16 +6,18 @@ import { join } from "node:path";
 
 import { GuardRefusalError, isRecord, readBoundedResponseText, type RunState } from "../src/contracts.ts";
 import {
+  BoundedNonceStore,
+  createCanonicalHmacHeader,
+  verifyCanonicalHmacHeader,
+} from "../../contract/canonical-hmac.ts";
+import {
   CloudflareOrchestratorFactory,
   DISPATCH_ERROR_BODY_CAP_BYTES,
   FactoryRunWorkflow,
-  createCanonicalHmacHeader,
   denormalizeWorkflowEventType,
   dispatchStageOverTunnel,
   isWaitForEventTimeoutError,
   normalizeWorkflowEventType,
-  verifyCanonicalHmacHeader,
-  BoundedNonceStore,
 } from "../src/workflow.ts";
 import worker, { createWorkerFetchHandler, type FactoryWorkerEnv } from "../src/index.ts";
 import { assertStagingSmokeSafe } from "../scripts/live-staging-smoke.ts";
@@ -33,6 +35,8 @@ import {
   InMemoryTelemetrySink,
   mulberry32,
   synthSecret,
+  signedRunnerResponse,
+  type SignableRequest,
 } from "./helpers.ts";
 
 const TEST_HMAC_KEY = "test-hmac-key-01";
@@ -98,7 +102,7 @@ describe("Ask #1: Bijective Cloudflare Workflows Event Codec", () => {
 describe("Ask #1: Directional 9-field HMAC & Async Tunnel Dispatch (HTTP 202 + closed non-202 taxonomy)", () => {
   test("dispatches over in-process Fetcher with CF Access + 9-field HMAC + Soleur-Op-Key and releases on HTTP 202", async () => {
     const clock = new FakeClock();
-    const origin = new FakeTunnelOrigin();
+    const origin = new FakeTunnelOrigin(TEST_HMAC_KEY);
     origin.nextStatus = 202;
     origin.nextBody = { accepted: true, opKey: "run-gate1-001:implement:1:3" };
 
@@ -147,7 +151,7 @@ describe("Ask #1: Directional 9-field HMAC & Async Tunnel Dispatch (HTTP 202 + c
     expect(verified.ok).toBe(true);
   });
 
-  test("classifies every non-202 Tunnel status fail-closed (200/401/403/409/429/502/503/504/524/redirect/timeout)", async () => {
+  test("classifies every non-202 Tunnel status fail-closed (200/400/401/403/409/422/429/502/503/504/524/530/redirect/timeout)", async () => {
     const clock = new FakeClock();
     const cases: ReadonlyArray<{
       readonly status: number;
@@ -159,15 +163,22 @@ describe("Ask #1: Directional 9-field HMAC & Async Tunnel Dispatch (HTTP 202 + c
       { status: 403, expectedKind: "access_or_waf_blocked" },
       { status: 409, body: { code: "duplicate_in_flight" }, expectedKind: "duplicate_in_flight" },
       { status: 409, body: { code: "stale_execution_epoch" }, expectedKind: "stale_epoch_rejected" },
-      { status: 429, expectedKind: "retryable_upstream" },
-      { status: 502, expectedKind: "retryable_upstream" },
+      { status: 409, body: { code: "attempt_in_flight" }, expectedKind: "attempt_in_flight" },
+      { status: 422, body: { code: "tenant_not_admitted" }, expectedKind: "tenant_not_admitted" },
+      { status: 400, body: { code: "stage_timeout_exceeds_runner_cap" }, expectedKind: "stage_timeout_exceeds_runner_cap" },
+      { status: 429, expectedKind: "runner_busy" },
+      // F9: an edge 502 can follow a committed row whose 202 was lost; 530 stays terminal.
+      { status: 502, expectedKind: "reconcile_by_op_key" },
+      { status: 530, expectedKind: "unexpected_status" },
       { status: 503, expectedKind: "retryable_upstream" },
+      { status: 503, body: { code: "nonce_store_fresh" }, expectedKind: "store_unavailable" },
+      { status: 503, body: { code: "state_store_unavailable" }, expectedKind: "store_unavailable" },
       { status: 504, expectedKind: "reconcile_by_op_key" },
       { status: 524, expectedKind: "reconcile_by_op_key" },
     ];
 
     for (const [idx, c] of cases.entries()) {
-      const origin = new FakeTunnelOrigin();
+      const origin = new FakeTunnelOrigin(TEST_HMAC_KEY);
       origin.nextStatus = c.status;
       origin.nextBody = c.body ?? {};
       const res = await dispatchStageOverTunnel({
@@ -192,7 +203,7 @@ describe("Ask #1: Directional 9-field HMAC & Async Tunnel Dispatch (HTTP 202 + c
     }
 
     // Redirect must fail closed via redirect: "error".
-    const redirectOrigin = new FakeTunnelOrigin();
+    const redirectOrigin = new FakeTunnelOrigin(TEST_HMAC_KEY);
     redirectOrigin.simulateRedirect = true;
     const redirOutcome = await dispatchStageOverTunnel({
       fetcher: redirectOrigin,
@@ -215,7 +226,7 @@ describe("Ask #1: Directional 9-field HMAC & Async Tunnel Dispatch (HTTP 202 + c
     expect(redirOutcome.kind).toBe("transport_or_redirect_error");
 
     // Client timeout reconciles by Soleur-Op-Key.
-    const timeoutOrigin = new FakeTunnelOrigin();
+    const timeoutOrigin = new FakeTunnelOrigin(TEST_HMAC_KEY);
     timeoutOrigin.simulateAbortTimeout = true;
     const timeoutOutcome = await dispatchStageOverTunnel({
       fetcher: timeoutOrigin,
@@ -333,7 +344,7 @@ describe("Ask #1: FactoryRunWorkflow waitForEvent/sendEvent, Early-Callback Race
     const runtime = new FakeWorkflowRuntime(clock);
     const runRepo = new InMemoryRunStateRepository();
     const telemetry = new InMemoryTelemetrySink();
-    const origin = new FakeTunnelOrigin();
+    const origin = new FakeTunnelOrigin(TEST_HMAC_KEY);
     await runRepo.createRun(makeBaseRun(clock));
 
     const factory = new CloudflareOrchestratorFactory(runtime, telemetry);
@@ -425,7 +436,7 @@ describe("Ask #1: FactoryRunWorkflow waitForEvent/sendEvent, Early-Callback Race
     runtime.autoTimeoutOnUnbufferedWait = true;
     const runRepo = new InMemoryRunStateRepository();
     const telemetry = new InMemoryTelemetrySink();
-    const origin = new FakeTunnelOrigin();
+    const origin = new FakeTunnelOrigin(TEST_HMAC_KEY);
     await runRepo.createRun(makeBaseRun(clock));
 
     const factory = new CloudflareOrchestratorFactory(runtime, telemetry, runRepo);
@@ -838,7 +849,7 @@ describe("Ask #1: FactoryRunWorkflow waitForEvent/sendEvent, Early-Callback Race
     const runtime = new FakeWorkflowRuntime(clock);
     const runRepo = new InMemoryRunStateRepository();
     const telemetry = new InMemoryTelemetrySink();
-    const origin = new FakeTunnelOrigin();
+    const origin = new FakeTunnelOrigin(TEST_HMAC_KEY);
     await runRepo.createRun(makeBaseRun(clock, { runId: "run-fail-outcome" }));
 
     const provider = new CloudflareOrchestratorFactory(runtime, telemetry, runRepo).createProvider("eu");
@@ -949,7 +960,7 @@ describe("Guard G3 — Bijective Workflow Event Normalization & Timeout Closure 
     await runtime.create({ id: "run-gate1-001", params: {}, jurisdiction: "eu" });
 
     const wf = new FactoryRunWorkflow({
-      tunnelFetcher: new FakeTunnelOrigin(),
+      tunnelFetcher: new FakeTunnelOrigin(TEST_HMAC_KEY),
       dispatchUrl: "https://dispatch-staging.soleur.ai/v1/dispatch",
       accessClientId: TEST_ACCESS_ID,
       accessClientSecret: TEST_ACCESS_KEY,
@@ -1130,7 +1141,8 @@ describe("Guard 3: runner dispatch 410 classification", () => {
     hmacSecret: ["synthetic", "g3-dispatch-hmac", "0203", "r".repeat(12)].join("-"),
   };
 
-  type Responder = () => Response;
+  /** Answers one tunnel request; gets the request so signed answers bind to it (ADR-352 T5). */
+  type Responder = (req: SignableRequest) => Response | Promise<Response>;
 
   /**
    * Worker tombstone state once every scripted response has been served (pre-dispatch
@@ -1170,13 +1182,14 @@ describe("Guard 3: runner dispatch 410 classification", () => {
 
     const paths: string[] = [];
     const fetcher = {
-      async fetch(input: Request | string): Promise<Response> {
-        paths.push(new URL(String(input)).pathname);
+      async fetch(input: Request | string, init?: RequestInit): Promise<Response> {
+        const url = typeof input === "string" ? input : input.url;
+        paths.push(new URL(url).pathname);
         const responder = responses[paths.length - 1];
         if (responder === undefined) {
           throw new Error(`unexpected tunnel request #${paths.length}`);
         }
-        return responder();
+        return responder({ url, headers: { ...((init?.headers ?? {}) as Record<string, string>) } });
       },
     };
     const bridge = createRunnerTunnelBridge({
@@ -1219,13 +1232,46 @@ describe("Guard 3: runner dispatch 410 classification", () => {
     return { result, persisted, telemetry, paths, tenantChecks: () => tenantChecks };
   }
 
-  const res410 = (body: BodyInit | null, headers: Record<string, string> = {}): Responder => () =>
-    new Response(body, { status: 410, headers: { "content-type": "application/json", ...headers } });
+  /**
+   * A runner answer signed with the runner key against the request (T5). A JSON-record body
+   * gets the bound `status` and `opKey` added (as the runner builds every signed body); any
+   * other body is signed as its exact bytes, so it fails the body binding.
+   */
+  const resSigned = (status: number, body: BodyInit | null, headers: Record<string, string> = {}): Responder => async (req) => {
+    const text = typeof body === "string" ? body : body === null ? "" : new TextDecoder().decode(body as Uint8Array);
+    let record: Record<string, unknown> | null = null;
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) record = parsed as Record<string, unknown>;
+    } catch {
+      record = null;
+    }
+    if (record !== null && UTF8_ENCODER_G3.encode(text).byteLength < 60 * 1024) {
+      return signedRunnerResponse({ request: req, secret: G3_CREDENTIALS.hmacSecret, status, fields: record, headers });
+    }
+    const signedRaw = await signedRunnerResponse({ request: req, secret: G3_CREDENTIALS.hmacSecret, status, rawBody: text });
+    // Keep non-UTF-8 bytes byte-exact on the wire.
+    return new Response(typeof body === "string" || body === null ? text : (body as Uint8Array), {
+      status,
+      headers: {
+        "content-type": "application/json",
+        "x-soleur-timestamp": signedRaw.headers.get("x-soleur-timestamp") ?? "",
+        "x-soleur-signature": signedRaw.headers.get("x-soleur-signature") ?? "",
+        ...headers,
+      },
+    });
+  };
+  const res410 = (body: BodyInit | null, headers: Record<string, string> = {}): Responder => resSigned(410, body, headers);
+  /** The same body with no signature (an unsigned 410 is never a runner claim, T5). */
+  const unsigned410 = (body: string): Responder => () =>
+    new Response(body, { status: 410, headers: { "content-type": "application/json" } });
   const res524: Responder = () => new Response("edge timeout", { status: 524 });
-  const resNotFound: Responder = () =>
-    new Response(JSON.stringify({ kind: "not_found", opKey: G3_OP_KEY }), {
+  const resNotFound: Responder = (req) =>
+    signedRunnerResponse({
+      request: req,
+      secret: G3_CREDENTIALS.hmacSecret,
       status: 200,
-      headers: { "content-type": "application/json" },
+      fields: { kind: "not_found", runId: G3_RUN_ID, executionEpoch: 3, stageAttempt: 1, workspace: "absent" },
     });
   const ERASED_BODY = JSON.stringify({ code: "tenant_erased" });
 
@@ -1332,6 +1378,9 @@ describe("Guard 3: runner dispatch 410 classification", () => {
       async do<T>(name: string, fn: () => Promise<T>): Promise<T> {
         return saved.has(name) ? (structuredClone(saved.get(name)) as T) : fn();
       },
+      async sleep(): Promise<void> {
+        throw new Error("replay must not sleep");
+      },
       async waitForEvent(): Promise<never> {
         throw new Error("replay must not wait");
       },
@@ -1342,17 +1391,20 @@ describe("Guard 3: runner dispatch 410 classification", () => {
     expect((await runRepo.getRun(G3_RUN_ID))?.terminationReason).toBe("tenant_erased");
   });
 
-  for (const [label, body, expectedEvents] of [
-    ["{}", "{}", ["dispatch_failed"]],
-    ["non-JSON", "gone", ["dispatch_410_unparseable_body", "dispatch_failed"]],
-    ['{"code":"other"}', JSON.stringify({ code: "other" }), ["dispatch_failed"]],
+  // T5: a signed 410 whose verified body is not a tenant_erased claim is unexpected_status; a
+  // body that fails the signature or its status/opKey binding is response_signature_invalid.
+  for (const [label, responder, expectedKind, expectedEvents] of [
+    ["{}", res410("{}"), "unexpected_status", ["dispatch_410_unparseable_body", "dispatch_failed"]],
+    ['{"code":"other"}', res410(JSON.stringify({ code: "other" })), "unexpected_status", ["dispatch_410_unparseable_body", "dispatch_failed"]],
+    ["non-JSON", res410("gone"), "response_signature_invalid", ["dispatch_response_signature_invalid", "dispatch_failed"]],
+    ["unsigned tenant_erased", unsigned410(JSON.stringify({ status: 410, opKey: G3_OP_KEY, code: "tenant_erased" })), "response_signature_invalid", ["dispatch_response_signature_invalid", "dispatch_failed"]],
   ] as const) {
-    test(`Test 11a: stray dispatch 410 with body ${label} -> failed / dispatch_unexpected_status with extra.status = 410`, async () => {
-      const { result, persisted, telemetry, paths } = await runG3([res410(body)]);
+    test(`Test 11a: stray dispatch 410 with body ${label} -> failed / dispatch_${expectedKind}`, async () => {
+      const { result, persisted, telemetry, paths } = await runG3([responder]);
       expect(result.status).toBe("failed");
-      expect(result.dispatchOutcome).toEqual({ kind: "unexpected_status", status: 410 });
+      expect(result.dispatchOutcome?.kind).toBe(expectedKind);
       expect(persisted?.status).toBe("failed");
-      expect(persisted?.terminationReason).toBe("dispatch_unexpected_status");
+      expect(persisted?.terminationReason).toBe(`dispatch_${expectedKind}`);
       expect(paths).toEqual(["/v1/dispatch"]);
       // The exact event sequence per body: no erasure, no unconfirmed-erasure, no body text.
       expect(telemetry.events.map((e) => e.event)).toEqual([...expectedEvents]);
@@ -1361,32 +1413,33 @@ describe("Guard 3: runner dispatch 410 classification", () => {
       expect(failed[0]).toEqual({
         event: "dispatch_failed",
         level: "error",
-        reason: "unexpected_status",
+        reason: expectedKind,
         surface: "workflow",
         runId: G3_RUN_ID,
-        extra: { status: 410 },
+        ...(expectedKind === "unexpected_status" ? { extra: { status: 410 } } : {}),
       });
-      const unparseable = telemetry.events.filter((e) => e.event === "dispatch_410_unparseable_body");
-      for (const evt of unparseable) {
-        expect(evt).toEqual({
-          event: "dispatch_410_unparseable_body",
-          level: "warning",
-          surface: "workflow",
-          runId: G3_RUN_ID,
-        });
-      }
+      expect(JSON.stringify(telemetry.events)).not.toContain("gone");
     });
   }
 
-  for (const [label, body, expectedKind, unparseableReason] of [
-    ["non-JSON", "busy", "duplicate_in_flight", "parse"],
-    [">64 KiB stale_execution_epoch", `{"pad":"${"y".repeat(64 * 1024)}","code":"stale_execution_epoch"}`, "duplicate_in_flight", "response_too_large"],
-    ["stale_execution_epoch", JSON.stringify({ code: "stale_execution_epoch" }), "stale_epoch_rejected", null],
+  for (const [label, signedBody, expectedKind] of [
+    ["unsigned non-JSON", null, "response_signature_invalid"],
+    ["signed stale_execution_epoch", { code: "stale_execution_epoch" }, "stale_epoch_rejected"],
+    ["signed duplicate_in_flight", { code: "duplicate_in_flight" }, "duplicate_in_flight"],
+    ["signed attempt_in_flight", { code: "attempt_in_flight" }, "attempt_in_flight"],
+    ["signed without code", {}, "unexpected_status"],
   ] as const) {
-    test(`shared error-body reader: 409 body ${label} -> ${expectedKind}, dispatch_409_unparseable_body only when unreadable`, async () => {
+    test(`T5 409 reader: ${label} -> ${expectedKind}`, async () => {
       const telemetry = new InMemoryTelemetrySink();
       const outcome = await dispatchStageOverTunnel({
-        fetcher: { fetch: async () => new Response(body, { status: 409 }) },
+        fetcher: {
+          fetch: async (input, init) => {
+            const req = { url: String(input), headers: { ...((init?.headers ?? {}) as Record<string, string>) } };
+            return signedBody === null
+              ? new Response("busy", { status: 409 })
+              : signedRunnerResponse({ request: req, secret: G3_CREDENTIALS.hmacSecret, status: 409, fields: signedBody });
+          },
+        },
         dispatchUrl: G3_DISPATCH_URL,
         accessClientId: G3_CREDENTIALS.accessClientId,
         accessClientSecret: G3_CREDENTIALS.accessClientSecret,
@@ -1396,20 +1449,10 @@ describe("Guard 3: runner dispatch 410 classification", () => {
         payload: { runId: G3_RUN_ID, tenantId: G3_PARAMS.tenantId, projectId: G3_PARAMS.projectId, stage: "implement", stageAttempt: 1, executionEpoch: 3, opKey: G3_OP_KEY },
         telemetry,
       });
-      expect(outcome).toEqual({ kind: expectedKind, status: 409 });
-      const events = telemetry.events.filter((e) => e.event === "dispatch_409_unparseable_body");
-      if (unparseableReason === null) {
-        expect(telemetry.events.length).toBe(0);
-      } else {
-        expect(telemetry.events.length).toBe(1);
-        expect(events[0]).toEqual({
-          event: "dispatch_409_unparseable_body",
-          level: "warning",
-          surface: "workflow",
-          runId: G3_RUN_ID,
-          ...(unparseableReason === "parse" ? {} : { reason: unparseableReason }),
-        });
-      }
+      expect(outcome.kind).toBe(expectedKind);
+      expect(telemetry.events.some((e) => e.event === "dispatch_response_signature_invalid")).toBe(
+        expectedKind === "response_signature_invalid",
+      );
     });
   }
 
@@ -1419,50 +1462,37 @@ describe("Guard 3: runner dispatch 410 classification", () => {
   test("DISPATCH_ERROR_BODY_CAP_BYTES is 64 KiB", () => {
     expect(DISPATCH_ERROR_BODY_CAP_BYTES).toBe(64 * 1024);
   });
-  for (const [label, body, unparseableReason] of [
-    ['{"code":"tenant_erased "}', JSON.stringify({ code: "tenant_erased " }), null],
-    ['{"code":"TENANT_ERASED"}', JSON.stringify({ code: "TENANT_ERASED" }), null],
-    ['{"error":{"code":"tenant_erased"}}', JSON.stringify({ error: { code: "tenant_erased" } }), null],
-    ['["tenant_erased"]', JSON.stringify(["tenant_erased"]), null],
-    ["non-JSON tenant_erased", "tenant_erased", "parse"],
-    [">64 KiB with code after the cap", CODE_AFTER_CAP_BODY, "response_too_large"],
+  for (const [label, body, expectedKind] of [
+    ['{"code":"tenant_erased "}', JSON.stringify({ code: "tenant_erased " }), "unexpected_status"],
+    ['{"code":"TENANT_ERASED"}', JSON.stringify({ code: "TENANT_ERASED" }), "unexpected_status"],
+    ['{"error":{"code":"tenant_erased"}}', JSON.stringify({ error: { code: "tenant_erased" } }), "unexpected_status"],
+    ['["tenant_erased"]', JSON.stringify(["tenant_erased"]), "response_signature_invalid"],
+    ["non-JSON tenant_erased", "tenant_erased", "response_signature_invalid"],
+    [">64 KiB with code after the cap", CODE_AFTER_CAP_BODY, "response_signature_invalid"],
   ] as const) {
-    test(`TD-3: dispatch 410 body ${label} -> unexpected_status 410, no tenant_erased or unconfirmed commit`, async () => {
+    test(`TD-3: dispatch 410 body ${label} -> ${expectedKind}, no tenant_erased or unconfirmed commit`, async () => {
       const { result, persisted, telemetry, paths } = await runG3([res410(body)]);
-      expect(result.dispatchOutcome).toEqual({ kind: "unexpected_status", status: 410 });
+      expect(result.dispatchOutcome?.kind).toBe(expectedKind);
       expect(result.status).toBe("failed");
-      expect(persisted?.terminationReason).toBe("dispatch_unexpected_status");
+      expect(persisted?.terminationReason).toBe(`dispatch_${expectedKind}`);
       expect(paths).toEqual(["/v1/dispatch"]);
       expect(telemetry.events.filter((e) => e.event === "workflow_tenant_erased_cancelled").length).toBe(0);
       expect(telemetry.events.filter((e) => e.event === "dispatch_runner_erased_unconfirmed").length).toBe(0);
-      const unparseable = telemetry.events.filter((e) => e.event === "dispatch_410_unparseable_body");
-      if (unparseableReason === null) {
-        expect(unparseable.length).toBe(0);
-      } else {
-        expect(unparseable.length).toBe(1);
-        expect(unparseable[0]).toEqual({
-          event: "dispatch_410_unparseable_body",
-          level: "warning",
-          surface: "workflow",
-          runId: G3_RUN_ID,
-          ...(unparseableReason === "parse" ? {} : { reason: unparseableReason }),
-        });
-      }
     });
   }
 
   const OVERSIZE_BODY = JSON.stringify({ code: "tenant_erased", pad: "x".repeat(65 * 1024) });
 
-  test("Test 11b: oversize erasure-shaped 410 body with a declared content-length -> failed / dispatch_unexpected_status after 1 fetch", async () => {
+  test("Test 11b: oversize erasure-shaped 410 body with a declared content-length -> failed / dispatch_response_signature_invalid after 1 fetch", async () => {
     const { result, persisted, paths } = await runG3([
       res410(OVERSIZE_BODY, { "content-length": String(UTF8_ENCODER_G3.encode(OVERSIZE_BODY).byteLength) }),
     ]);
     expect(result.status).toBe("failed");
-    expect(persisted?.terminationReason).toBe("dispatch_unexpected_status");
+    expect(persisted?.terminationReason).toBe("dispatch_response_signature_invalid");
     expect(paths.length).toBe(1);
   });
 
-  test("Test 11b: oversize erasure-shaped 410 body streamed without content-length -> failed / dispatch_unexpected_status after 1 fetch", async () => {
+  test("Test 11b: oversize erasure-shaped 410 body streamed without content-length -> failed / dispatch_response_signature_invalid after 1 fetch", async () => {
     const bytes = UTF8_ENCODER_G3.encode(OVERSIZE_BODY);
     const streamed: Responder = () => {
       let offset = 0;
@@ -1480,7 +1510,7 @@ describe("Guard 3: runner dispatch 410 classification", () => {
     };
     const { result, persisted, paths } = await runG3([streamed]);
     expect(result.status).toBe("failed");
-    expect(persisted?.terminationReason).toBe("dispatch_unexpected_status");
+    expect(persisted?.terminationReason).toBe("dispatch_response_signature_invalid");
     expect(paths.length).toBe(1);
   });
 
@@ -1510,21 +1540,23 @@ describe("Guard 3: runner dispatch 410 classification", () => {
   const resThrows: Responder = () => {
     throw new TypeError("synthetic redirect refusal");
   };
-  for (const [label, responder, kind] of [
-    ["200", resStatus(200, "{}"), "unexpected_sync_200"],
-    ["401", resStatus(401), "auth_rejected"],
-    ["403", resStatus(403), "access_or_waf_blocked"],
-    ["409 stale_execution_epoch", resStatus(409, JSON.stringify({ code: "stale_execution_epoch" })), "stale_epoch_rejected"],
-    ["503", resStatus(503), "retryable_upstream"],
-    ["transport error", resThrows, "transport_or_redirect_error"],
+  // A 503 is retried five times (15/30/60/120/120 s) before the terminal retryable_upstream.
+  const SIX_503 = Array.from({ length: 6 }, () => resStatus(503));
+  for (const [label, responders, kind] of [
+    ["200", [resStatus(200, "{}")], "unexpected_sync_200"],
+    ["401", [resStatus(401)], "auth_rejected"],
+    ["403", [resStatus(403)], "access_or_waf_blocked"],
+    ["409 stale_execution_epoch", [resSigned(409, JSON.stringify({ code: "stale_execution_epoch" }))], "stale_epoch_rejected"],
+    ["503 x6", SIX_503, "retryable_upstream"],
+    ["transport error", [resThrows], "transport_or_redirect_error"],
   ] as const) {
     test(`FR1-1: redispatch ${label} -> failed / redispatch_${kind}, one dispatch_failed event without extra`, async () => {
-      const { result, persisted, telemetry, paths } = await runG3([res524, resNotFound, responder]);
+      const { result, persisted, telemetry, paths } = await runG3([res524, resNotFound, ...responders]);
       expect(result.status).toBe("failed");
       expect(result.dispatchOutcome?.kind).toBe(kind);
       expect(persisted?.status).toBe("failed");
       expect(persisted?.terminationReason).toBe(`redispatch_${kind}`);
-      expect(paths).toEqual(["/v1/dispatch", "/v1/reconcile", "/v1/dispatch"]);
+      expect(paths).toEqual(["/v1/dispatch", "/v1/reconcile", ...responders.map(() => "/v1/dispatch")]);
       const failed = telemetry.events.filter((e) => e.event === "dispatch_failed");
       expect(failed).toEqual([
         { event: "dispatch_failed", level: "error", reason: `redispatch_${kind}`, surface: "workflow", runId: G3_RUN_ID },
@@ -1601,6 +1633,9 @@ describe("Guard 3: runner dispatch 410 classification", () => {
       async do<T>(name: string, fn: () => Promise<T>): Promise<T> {
         return saved.has(name) ? (structuredClone(saved.get(name)) as T) : fn();
       },
+      async sleep(): Promise<void> {
+        throw new Error("replay must not sleep");
+      },
       async waitForEvent(): Promise<never> {
         throw new Error("replay must not wait");
       },
@@ -1634,14 +1669,17 @@ describe("Guard 3: runner dispatch 410 classification", () => {
     ["deep nesting under 64 KiB", DEEP_NESTED],
   ];
   for (const [label, body] of HOSTILE_BODIES) {
-    test(`Test 11d: hostile dispatch 410 body ${label} -> failed / dispatch_unexpected_status, no thrown step error`, async () => {
+    // A record body is verified then refused by the parser; every other body fails the binding.
+    const expectedKind =
+      label === '{"code":["tenant_erased"]}' || label === "deep nesting under 64 KiB" ? "unexpected_status" : "response_signature_invalid";
+    test(`Test 11d: hostile dispatch 410 body ${label} -> failed / dispatch_${expectedKind}, no thrown step error`, async () => {
       if (typeof body === "string") {
         expect(UTF8_ENCODER_G3.encode(body).byteLength).toBeLessThan(64 * 1024);
       }
       const { result, persisted, paths } = await runG3([res410(body)]);
       expect(result.status).toBe("failed");
-      expect(result.dispatchOutcome).toEqual({ kind: "unexpected_status", status: 410 });
-      expect(persisted?.terminationReason).toBe("dispatch_unexpected_status");
+      expect(result.dispatchOutcome?.kind).toBe(expectedKind);
+      expect(persisted?.terminationReason).toBe(`dispatch_${expectedKind}`);
       expect(paths.length).toBe(1);
     });
   }

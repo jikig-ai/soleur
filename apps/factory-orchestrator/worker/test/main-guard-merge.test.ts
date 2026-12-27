@@ -9,7 +9,7 @@ import {
   MainGuardDO,
 } from "../src/main-guard-do.ts";
 import { MergeService } from "../src/merge-service.ts";
-import { createCanonicalHmacHeader } from "../src/workflow.ts";
+import { createCanonicalHmacHeader } from "../../contract/canonical-hmac.ts";
 import {
   FakeClock,
   FakeGitHubMergeQueue,

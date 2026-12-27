@@ -31,7 +31,26 @@ import type { AgentSession } from "./review-gate";
 import { SessionAbortError, type AbortKind } from "./abort-classifier";
 import { reportSilentFallback } from "./observability";
 
-const activeSessions = new Map<string, AgentSession>();
+// Anchor process-local maps on globalThis via Symbol.for so the custom server
+// bundle (`dist/server/index.cjs`) and Next.js App Router bundle (`.next/server/**`)
+// share one live session registry inside the same Node.js process (Vehicle #3,
+// Ref #14081 — mirrors `workspace-reap-guard.ts`).
+const AGENT_SESSION_REGISTRY_KEY = Symbol.for("soleur.agentSessionRegistryState");
+interface AgentSessionRegistryState {
+  activeSessions: Map<string, AgentSession>;
+  userWorkspaces: Map<string, string>;
+  activeTurnConversations: Map<string, string>;
+}
+const registryGlobals = globalThis as typeof globalThis & {
+  [AGENT_SESSION_REGISTRY_KEY]?: AgentSessionRegistryState;
+};
+const registryState = (registryGlobals[AGENT_SESSION_REGISTRY_KEY] ??= {
+  activeSessions: new Map<string, AgentSession>(),
+  userWorkspaces: new Map<string, string>(),
+  activeTurnConversations: new Map<string, string>(),
+});
+
+const activeSessions = registryState.activeSessions;
 
 // Sidecar map for workspace association (feat-team-workspace-multi-user
 // Phase 5.5 / Kieran C5). Keyed by userId (not sessionKey) because a single
@@ -43,7 +62,7 @@ const activeSessions = new Map<string, AgentSession>();
 // abortAllWorkspaceMemberSessions matches `userId AND workspaceId` so that
 // removing Harry from jikigai does NOT abort his sessions in his personal
 // workspace (Kieran C5 correction).
-const userWorkspaces = new Map<string, string>();
+const userWorkspaces = registryState.userWorkspaces;
 
 // feat-stream-since-disconnect (#5273) — sidecar `userId → conversationId`
 // binding for the user's currently-streaming turn. The streaming WS frames
@@ -54,7 +73,7 @@ const userWorkspaces = new Map<string, string>();
 // this registry, not in `sessions`) and is reclaimed at turn teardown
 // (`unregisterSession`). Keyed by userId; multi-leader dispatch shares one
 // conversationId so the binding is unambiguous. See ADR-059.
-const activeTurnConversations = new Map<string, string>();
+const activeTurnConversations = registryState.activeTurnConversations;
 
 /** Compose the registry key for a session. Multi-leader dispatch uses
  *  the 3-segment form so per-leader cancellation is possible without

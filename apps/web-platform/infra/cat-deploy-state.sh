@@ -328,7 +328,8 @@ cron_drain_json() {
 # when the file is absent because a deploy never ran the arm.
 # $2 (optional): expected `ledger` stamp. A file whose stamp is PRESENT but
 # names a different mechanism (an env-alias misconfig interleaving two
-# ledgers' verdict vocabularies) reads as the sentinel — foreign `pass`
+# ledgers' verdict vocabularies, or a stamp changed on purpose to restart a
+# soak) reads as the sentinel — foreign `pass`
 # verdicts must never count toward this arm's soak. An ABSENT stamp is a
 # pre-stamp-era file and is read normally (rolling deploys must not blind
 # the existing soak histories).
@@ -386,10 +387,10 @@ workspace_isolation_json() {
 # DURABLE path, MUST match ci-deploy.sh SDK_BASH_SMOKE_STATE_FILE.
 sdk_bash_smoke_json() {
   local f="${SDK_BASH_SMOKE_STATE_FILE:-/mnt/data/ci-deploy-sdk-bash-smoke.json}" base cov="" cie=0 stamp
-  base="$(canary_state_json "$f" "sdk-bash-smoke")"
+  base="$(canary_state_json "$f" "sdk-bash-smoke-shim")"
   if [[ -f "$f" ]]; then
     stamp="$(jq -r '.ledger // ""' "$f" 2>/dev/null || echo '')"
-    if [[ -z "$stamp" || "$stamp" == "sdk-bash-smoke" ]]; then
+    if [[ -z "$stamp" || "$stamp" == "sdk-bash-smoke-shim" ]]; then
       cov="$(jq -r '.coverage // ""' "$f" 2>/dev/null || echo '')"
       cie="$(jq -r '.consecutive_infra_error // 0' "$f" 2>/dev/null || echo 0)"
     fi

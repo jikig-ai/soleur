@@ -1,4 +1,4 @@
-import type { OwningInstallationOutcome } from "@/server/reachable-installations";
+import type { BindingAuthorityOutcome } from "@/server/reachable-installations";
 
 /**
  * The reachability probe of a covering installation the caller is not known to
@@ -13,7 +13,7 @@ import type { OwningInstallationOutcome } from "@/server/reachable-installations
 export const COVERED_PROBE_STAGE = "covered-probe" as const;
 
 export function isCoveredProbeFault(
-  outcome: OwningInstallationOutcome,
+  outcome: BindingAuthorityOutcome,
 ): outcome is { outcome: "indeterminate"; stage: typeof COVERED_PROBE_STAGE } {
   return outcome.outcome === "indeterminate" && outcome.stage === COVERED_PROBE_STAGE;
 }

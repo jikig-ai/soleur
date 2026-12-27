@@ -223,6 +223,10 @@ export const EXECUTION_PLACEMENT: Readonly<Record<string, { placement: Execution
     placement: "portable",
     reason: "host-free: no host-local marker in its import closure (needs prd secrets only)",
   },
+  "cron-repo-binding-recheck": {
+    placement: "portable",
+    reason: "host-free: read-only Supabase and GitHub App REST checks with counts-only logging and Sentry check-in (needs prd secrets only)",
+  },
   "cron-review-reminder": {
     placement: "portable",
     reason: "host-free: no host-local marker in its import closure (needs prd secrets only)",

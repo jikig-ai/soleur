@@ -270,7 +270,7 @@ export const SENTRY_PROJECT_RE = /^\d+$/;
 export const SENTRY_PUBLIC_KEY_RE = /^[a-f0-9]{32}$/;
 
 export interface HandlerArgs {
-  event?: { name?: string; data?: Record<string, unknown> };
+  event?: { id?: string; name?: string; data?: Record<string, unknown> };
   step: { run<T>(name: string, cb: () => Promise<T>): Promise<T> };
   logger: {
     info: (...a: unknown[]) => void;
@@ -358,7 +358,7 @@ export async function mintInstallationToken(opts: {
     "GET /repos/{owner}/{repo}/installation",
     { owner: REPO_OWNER, repo: REPO_NAME },
   );
-  return generateInstallationToken(installation.id, {
+  return generateInstallationToken("ops", installation.id, {
     minRemainingMs: opts.tokenMinLifetimeMs,
     permissions: opts.permissions,
     repositories: opts.repositories,

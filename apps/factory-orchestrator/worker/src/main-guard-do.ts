@@ -43,7 +43,7 @@ import {
   createCanonicalHmacHeader,
   verifyCanonicalHmacHeader,
   type NonceReplayStore,
-} from "./workflow.ts";
+} from "../../contract/canonical-hmac.ts";
 
 const STATE_ROW_KEY = "repo_guard_state";
 export const MAIN_GUARD_HMAC_DOMAIN = "soleur-factory/v1/main-guard";

@@ -162,12 +162,12 @@ describe("paging-op census — one writer in the app (#13891, Guard 2)", () => {
         "server/ensure-workspace-repo.ts",
         "server/git-data-client.ts", // review D3(b): more than 256 rescue heads at a fresh clone
         "server/git-data-client.ts", // review F2: the rescue-heads fetch failed (the overlay marker stays)
-        "server/git-data-replication.ts",
-        "server/git-data-replication.ts",
+        "server/git-data-replication.ts", // pageUnavailable, at most once per save (#14696): its callers are counted below
         "server/git-data-replication.ts", // review D5: more than 256 store-only heads (the overlay marker stays)
-        "server/git-data-replication.ts", // fix round 2 DISSENT-V4: an indeterminate first membership check
       ].sort(),
     );
+    // The replication catch, the shed, and an unauthorized save (fix round 2 DISSENT-V4: an indeterminate membership check).
+    expect(calls("(?<!function )pageUnavailable")).toEqual(Array(3).fill("server/git-data-replication.ts"));
     expect(calls("reportGitDataStoreTipRescued").sort()).toEqual(
       ["server/ensure-workspace-repo.ts", "server/git-data-replication.ts"].sort(), // review B3: the overlay rescue
     );

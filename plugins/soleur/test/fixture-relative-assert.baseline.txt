@@ -263,7 +263,7 @@
 1	apps/web-platform/infra/inngest-userdata-budget.sh
 1	apps/web-platform/infra/inngest-wiped-volume-verify.sh
 1	apps/web-platform/infra/inngest-wiped-volume-verify.test.sh
-119	apps/web-platform/infra/key-rotate-workflow.test.sh
+122	apps/web-platform/infra/key-rotate-workflow.test.sh
 2	apps/web-platform/infra/keyward-enroll.sh
 3	apps/web-platform/infra/lb-weight-gate.test.sh
 26	apps/web-platform/infra/lb-weight-gate-with-marker.test.sh
@@ -317,8 +317,9 @@
 1	apps/web-platform/scripts/sentry-monitors-audit.sh
 10	apps/web-platform/scripts/sentry-monitors-audit.test.sh
 2	apps/web-platform/scripts/supabase-local.test.sh
-17	apps/web-platform/test/approval-guard1-mutation.test.sh
+27	apps/web-platform/test/approval-guard1-mutation.test.sh
 3	apps/web-platform/test/ci/service-role-allowlist-gate.test.sh
+8	apps/web-platform/test/destroy-ask-mutation.test.sh
 13	apps/web-platform/test/home-census-mutations.test.sh
 146	apps/web-platform/test/remeasure-sdk-sandbox-network-cache.test.sh
 1	.claude/hooks/agent-token-tee.sh
@@ -414,7 +415,7 @@
 11	plugins/soleur/skills/constraint-scaffold/test/boundary.test.sh
 1	plugins/soleur/skills/eval-harness/scripts/gen-models.sh
 2	plugins/soleur/skills/feature-video/scripts/check_deps.sh
-24	plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh
+21	plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh
 1	plugins/soleur/skills/git-worktree/test/lease-protects-active.test.sh
 1	plugins/soleur/skills/git-worktree/test/reap-archive-persistence.test.sh
 1	plugins/soleur/skills/incident/test/redact-sentinel.test.sh
@@ -537,7 +538,7 @@
 3	scripts/ensure-kb-index.sh
 1	scripts/expenses-verify-by-check.test.sh
 1	scripts/follow-through-closure-guard.test.sh
-25	scripts/followthroughs/anthropic-admin-key-6297.test.sh
+57	scripts/followthroughs/anthropic-admin-key-6297.test.sh
 5	scripts/followthroughs/ccla-representative-icla-7922.test.sh
 2	scripts/followthroughs/ci-leg-balance-9232.test.sh
 2	scripts/followthroughs/concierge-strand-754ee124-5733.test.sh
@@ -556,6 +557,7 @@
 1	scripts/followthroughs/t5-skip-persistence-bound-7510.test.sh
 1	scripts/followthroughs/web2-luks-live-6931.test.sh
 2	scripts/followthroughs/zot-soak-6122.test.sh
+5	scripts/fr-s2-probe.sh
 1	scripts/generate-article-30-register.sh
 6	scripts/generate-kb-index.sh
 1	scripts/grok-fidelity-bootstrap.sh
@@ -568,6 +570,7 @@
 4	scripts/key-rotate.sh
 8	scripts/learning-retrieval-bench.sh
 2	scripts/lib/git-data-boot-signal-poll.sh
+1	scripts/lib/infra-triggers.test.sh
 6	scripts/lib/mutation-harness-controls.sh
 2	scripts/lib/scratch-root.sh
 1	scripts/lib/serve-soak-evidence.sh
@@ -600,6 +603,7 @@
 3	scripts/pre-push-ratchet-lane.test.sh
 1	scripts/probe-github-app-mint.sh
 30	scripts/prod-version-drift-check.test.sh
+4	scripts/r2-cla-evidence-move.sh
 5	scripts/raise-tmp-tmpfs-ceiling.sh
 1	scripts/raise-tmp-tmpfs-ceiling.test.sh
 1	scripts/registry-pull-path-health.sh
@@ -619,12 +623,12 @@
 1	scripts/tenant-dpa-register-guard.test.sh
 2	scripts/test-affected-derive-cache.test.sh
 1	scripts/test-affected-kb-consumers.test.sh
-12	scripts/test-all-affected.test.sh
+13	scripts/test-all-affected.test.sh
 7	scripts/test-all-capacity-signal.test.sh
 1	scripts/test-all-infra-coverage-notice.test.sh
 2	scripts/test-all-killed-classification.test.sh
-3	scripts/test-all-orphan-log-retention.test.sh
-7	scripts/test-all-parallel-benchmark.test.sh
+4	scripts/test-all-orphan-log-retention.test.sh
+8	scripts/test-all-parallel-benchmark.test.sh
 8	scripts/test-all-parallel-contention.test.sh
 6	scripts/test-all-parallel-scheduler.test.sh
 1	scripts/test-all-runtime-ceiling.test.sh

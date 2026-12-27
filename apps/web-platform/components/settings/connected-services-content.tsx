@@ -5,8 +5,7 @@ import { Button } from "@/components/ui/button";
 import { usePendingAction } from "@/hooks/use-pending-action";
 import {
   PROVIDER_CONFIG,
-  EXCLUDED_FROM_SERVICES_UI,
-  SERVICE_PROVIDERS,
+  CONNECTED_SERVICES_UI_PROVIDERS,
 } from "@/server/providers";
 import type { Provider } from "@/lib/types";
 
@@ -206,9 +205,10 @@ function ProviderCard({
 export function ConnectedServicesContent({ initialServices }: Props) {
   const [services, setServices] = useState<ServiceRow[]>(initialServices);
 
+  const visibleProviders = new Set<Provider>(CONNECTED_SERVICES_UI_PROVIDERS);
   const connectedMap = new Map(
     services
-      .filter((s) => !EXCLUDED_FROM_SERVICES_UI.has(s.provider as Provider))
+      .filter((s) => visibleProviders.has(s.provider as Provider))
       .map((s) => [s.provider, s]),
   );
 
@@ -248,7 +248,7 @@ export function ConnectedServicesContent({ initialServices }: Props) {
 
   // Group providers by category
   const grouped = new Map<string, Provider[]>();
-  for (const provider of SERVICE_PROVIDERS) {
+  for (const provider of CONNECTED_SERVICES_UI_PROVIDERS) {
     const config = PROVIDER_CONFIG[provider];
     const list = grouped.get(config.category) ?? [];
     list.push(provider);

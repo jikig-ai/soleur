@@ -64,7 +64,7 @@ QUERY_ENC=$(printf '%s' "$QUERY" | jq -sRr @uri)
 START="2026-06-29T16:00:00"
 END=$(date -u +%Y-%m-%dT%H:%M:%S)
 
-URL="${API}/organizations/${ORG}/events/?query=${QUERY_ENC}&start=${START}&end=${END}&per_page=10&field=title&field=timestamp&field=level"
+URL="${API}/organizations/${ORG}/events/?dataset=errors&query=${QUERY_ENC}&start=${START}&end=${END}&per_page=10&field=title&field=timestamp&field=level"
 
 # The bearer rides curl's stdin config channel, never its argument list.
 RESP=$(curl --disable --noproxy '*' -sS -w '\nHTTP_STATUS:%{http_code}' \

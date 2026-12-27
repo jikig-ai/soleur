@@ -25,9 +25,18 @@ import {
 import { createWorkerFetchHandler, type FactoryWorkerEnv } from "./index.ts";
 import type { MainGuardDONamespace } from "./main-guard-do.ts";
 import {
+  createRunnerPurgeClient,
   createRunnerTunnelBridge,
+  resolveDispatchModeName,
   resolveRunnerBridgeConfig,
+  resolveRunnerPurgeConfig,
+  type RunnerPurgeClient,
 } from "./runner-tunnel-bridge.ts";
+import {
+  RunnerPurgeWorkflow,
+  type RunnerPurgeBindingPort,
+  type RunnerPurgeResult,
+} from "./runner-purge-workflow.ts";
 import {
   SupabasePostgrestRunStateRepository,
   type PostgrestFetcher,
@@ -58,6 +67,8 @@ export interface CfRuntimeEnv {
   readonly FACTORY_DISPATCH_MODE?: string;
   readonly FACTORY_RUNNER_TUNNEL_URL?: string;
   readonly FACTORY_RUNNER_RECONCILE_URL?: string;
+  /** Override of the runner purge URL (default `/v1/purge` on the tunnel origin, F6). */
+  readonly FACTORY_RUNNER_PURGE_URL?: string;
   /** Dedicated runner credentials, read only in `hetzner_tunnel` mode (never a staging fallback). */
   readonly FACTORY_RUNNER_ACCESS_CLIENT_ID?: string;
   readonly FACTORY_RUNNER_ACCESS_CLIENT_SECRET?: string;
@@ -65,6 +76,8 @@ export interface CfRuntimeEnv {
   readonly MAIN_GUARD_DO: MainGuardDONamespace;
   readonly CALLBACK_INBOX_DO: CallbackInboxDONamespace;
   readonly FACTORY_WORKFLOW: WorkflowBindingPort;
+  /** `RunnerPurgeWorkflowEntrypoint` binding (ADR-352 F6); optional until the Terraform apply binds it. */
+  readonly RUNNER_PURGE_WORKFLOW?: RunnerPurgeBindingPort;
   readonly ARTIFACT_BUCKET: CfNativeR2BucketLike;
   readonly COMPOUNDING_QUEUE: CfNativeQueueLike<CompoundingMessage>;
 }
@@ -124,13 +137,16 @@ export function toWorkerEnv(
       ...(deps.supabaseFetcher !== undefined ? { fetcher: deps.supabaseFetcher } : {}),
     });
 
+  const dispatchMode = resolveDispatchModeName(env);
   const orchestrator = new CloudflareOrchestratorAdapter(
     env.FACTORY_WORKFLOW,
     "eu",
     telemetry,
     runRepo,
     nowMs,
+    dispatchMode === "hetzner_tunnel" ? "hetzner_tunnel" : "staging_sink",
   );
+  const runnerPurge = resolveRunnerPurgeWiring(env, telemetry);
 
   return {
     WORKER_ORIGIN: env.WORKER_ORIGIN,
@@ -148,7 +164,41 @@ export function toWorkerEnv(
     durableInbox,
     telemetry,
     nowMs,
+    dispatchMode,
+    ...(runnerPurge !== undefined ? { runnerPurge } : {}),
   };
+}
+
+/**
+ * The erase handler's runner purge wiring (F6): `undefined` when no runner purge config
+ * resolves; `misconfigured` (logged, variable names only) when a runner binding exists but
+ * fails resolution or the `RUNNER_PURGE_WORKFLOW` binding is missing.
+ */
+function resolveRunnerPurgeWiring(
+  env: CfRuntimeEnv,
+  telemetry: TelemetrySink,
+): FactoryWorkerEnv["runnerPurge"] {
+  let config;
+  try {
+    config = resolveRunnerPurgeConfig(env);
+  } catch (err) {
+    const reason = err instanceof GuardRefusalError ? err.reason : "runner_purge_config_refused";
+    telemetry.emit({
+      event: "runner_bridge_config_refused",
+      level: "error",
+      reason,
+      surface: "cf_runtime",
+      ...(err instanceof GuardRefusalError && Object.keys(err.safeExtra).length > 0 ? { extra: err.safeExtra } : {}),
+    });
+    return { kind: "misconfigured", reason };
+  }
+  if (config === null) {
+    return undefined;
+  }
+  if (env.RUNNER_PURGE_WORKFLOW === undefined) {
+    return { kind: "misconfigured", reason: "runner_purge_binding_missing" };
+  }
+  return { kind: "configured", binding: env.RUNNER_PURGE_WORKFLOW };
 }
 
 export function createCfRuntimeHandler(
@@ -248,7 +298,55 @@ export async function runFactoryWorkflowEntrypoint(
     isTenantErased: (tenantId) => artifactStore.isTenantErased(tenantId),
     tunnelFetcher,
     nowMs,
+    dispatchMode: bridgeConfig.mode,
   });
 
+  return workflow.run(event.payload, step);
+}
+
+/**
+ * `RunnerPurgeWorkflowEntrypoint` wiring (ADR-352 D9, F6, F19). The purge config is rebuilt
+ * from env on every run; credentials never enter params or a step result. An unresolvable
+ * config leaves the client undefined, so every attempt is unacknowledged and the receipt and
+ * `runner_purge_unacknowledged` say so.
+ */
+export async function runRunnerPurgeWorkflowEntrypoint(
+  env: CfRuntimeEnv,
+  event: { readonly payload: unknown; readonly timestamp: Date },
+  step: WorkflowStepPort,
+  deps: {
+    readonly telemetry?: TelemetrySink;
+    readonly nowMs?: () => number;
+    readonly tunnelFetcher?: TunnelFetcher;
+  } = {},
+): Promise<RunnerPurgeResult> {
+  const nowMs = deps.nowMs ?? (() => Date.now());
+  const telemetry = deps.telemetry ?? createDefaultSentrySink(nowMs);
+  const tunnelFetcher: TunnelFetcher = deps.tunnelFetcher ?? {
+    fetch: (input, init) => fetch(input, { ...init, redirect: "error" }),
+  };
+  let purgeClient: RunnerPurgeClient | undefined;
+  let unconfiguredReason = "purge_config_unresolved";
+  try {
+    const config = resolveRunnerPurgeConfig(env);
+    if (config !== null) {
+      purgeClient = createRunnerPurgeClient({ config, fetcher: tunnelFetcher, nowMs });
+    }
+  } catch (err) {
+    unconfiguredReason = err instanceof GuardRefusalError ? err.reason : "runner_purge_config_refused";
+  }
+  const artifactStore = new CloudflareR2ArtifactStore(
+    adaptCfR2Bucket(env.ARTIFACT_BUCKET, "eu"),
+    telemetry,
+    nowMs,
+  );
+  const workflow = new RunnerPurgeWorkflow({
+    purgeClient,
+    isTenantErasedByHash: (hash) => artifactStore.isTenantErasedByHash(hash),
+    writeReceipt: (input) => artifactStore.writeRunnerPurgeReceipt(input),
+    telemetry,
+    nowMs,
+    unconfiguredReason,
+  });
   return workflow.run(event.payload, step);
 }

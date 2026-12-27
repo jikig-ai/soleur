@@ -201,6 +201,9 @@ const PUSH_TOKEN_SITES = [
   "server/credential-broker/intercept.ts receive-pack cmp",
   "server/credential-broker/vend-agent-text.ts push ConditionalExpression", // the vend agent text's copy selector
   "server/credential-broker/vend-agent-text.ts push cmp", // the same selector compared (`what === "push"`), human text
+  "server/credential-broker/vend-agent-text.ts push cmp", // the same selector compared (`what === "push"`), human text
+  "server/credential-broker/vend-agent-text.ts push cmp", // the same selector compared (`what === "push"`), human text
+  "server/credential-broker/vend-agent-text.ts push cmp", // the same selector compared (`what === "push"`), human text
   "server/credential-broker/vend-audit-keys.ts receive-pack argv@var:VEND_INTERCEPT_SUBREASONS", // a label list (ARGV_ALLOWED)
   "server/destroy-ask-classifier.ts push arg:includes",
   "server/destroy-ask-classifier.ts push arg:indexOf",
@@ -218,6 +221,7 @@ const PUSH_TOKEN_SITES = [
   "server/permission-callback-bash-batch.ts push argv@var:NO_BATCH_GIT_VERBS",
   "server/push-branch.ts push argv@call:gitWithInstallationAuth",
   "server/session-sync.ts push arg:autoCommit", // the auto-commit stage name (human text; #12718 D26(1) shared helper)
+  "server/webhooks/github-customer-pipeline.ts push cmp", // customer webhook event-name comparison (event === "push"), not a git push
 ];
 
 /** Edges into server/git-auth from non-test files outside server/: (file role). Each is a named import of another export. */

@@ -1,10 +1,10 @@
 # Sentry alerting for the web-platform project.
 #
 # THE COUNT, read from this file and never restated from memory (#11637 PR-3d1):
-# 69 `sentry_alert` resources here and 0 `sentry_issue_alert`
-#   grep -cE '^resource +"sentry_alert"' issue-alerts.tf        -> 69
+# 74 `sentry_alert` resources here and 0 `sentry_issue_alert`
+#   grep -cE '^resource +"sentry_alert"' issue-alerts.tf        -> 74
 #   grep -cE '^resource +"sentry_issue_alert"' issue-alerts.tf  -> 0
-# The root holds 70 (cron-monitor-alerts.tf has one more); README.md's opening
+# The root holds 75 (cron-monitor-alerts.tf has one more); README.md's opening
 # rule-count sentence states the root count and test/sentry-git-data-pin-fault-alert-op-contract.test.ts
 # pins it. The rest of this header is the history of the "28 + 2" count it
 # used to state, kept as a dated record and superseded by the two greps above.
@@ -1874,6 +1874,43 @@ resource "sentry_alert" "masked_dir_precreate_failed" {
   }
 }
 
+# server/agent-shim-enforcement.ts refuses a production agent session when /etc/claude-code/managed-settings.json is not exactly the
+# root-owned file the image bakes, because the Claude CLI could then start the system bwrap (that module says why). Every session on that container is refused until it is
+# fixed (check `shim_binary` refuses none, but Bash may then run without isolation), so every event may notify: an empty trigger group always fires, throttled by frequency_minutes per issue (Guard 5, #13559). The emit has
+# feature "agent-sandbox", op "shim-not-enforced" and tag `check`, once at boot and then at most once per fault and 5
+# minutes; the literal `null` keeps it on the MESSAGE path (#8629, see masked_dir_precreate_failed).
+# `check` names the failed property: content | owner | mode | extra_dir | unreadable, or shim_binary (boot only: the settings are right
+# but no usable shim is at the path), or model_relay (server/model-relay.ts is not listening).
+# It is in the message too, so each fault is its own issue. The event carries no user content.
+# Contract: test/sentry-shim-not-enforced-alert-op-contract.test.ts and test/shim-not-enforced-sentry-path.test.ts.
+# Response: runbooks/canary-probe-set.md, "Sentry rule `shim-not-enforced`". Distinct frequency_minutes = 56 (50-55 are taken).
+resource "sentry_alert" "shim_not_enforced" {
+  organization      = var.sentry_org
+  name              = "shim-not-enforced"
+  enabled           = true
+  frequency_minutes = 56
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "agent-sandbox" } },
+        { tagged_event = { key = "op", match = "eq", value = "shim-not-enforced" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
 # server/agent-auth-failure.ts observes the SDK stream of BOTH runners (legacy agent-runner.ts, cc-dispatcher.ts)
 # and emits ONE event when the Claude CLI replies "Not logged in · Please run /login" (or its structured
 # `authentication_failed` code): `reportSilentFallback(null, { feature: "agent-auth", op: "cli-auth-failure", ... })`.
@@ -3111,9 +3148,9 @@ resource "sentry_alert" "haiku_no_text_block_rate" {
 # (server/inngest/functions/cron-approval-expiry.ts) fires the `gate_unanswered` op ONCE per request, 15 minutes after
 # it was created while still pending (sweep_approvals() marks `unanswered_flagged_at`, so a request flags at most once).
 # The agent has stopped waiting at 5 minutes, so a request this old means the Owner's push/inbox nudge did not land.
-# Together with approval_key_unavailable (below) and the Art. 17 anonymise alert, this is one of the only approval
-# alerts: every other approval op is a Sentry warn event whose rate is the rollout metric reviewed at the enabling
-# gate, not a page. The op has its own static message (server/approval/ops.ts),
+# The approval alerts are this one, approval_key_unavailable, approval_vend_unshown, approval_decide_failed and the Art. 17
+# anonymise alert: every other approval op is a Sentry event that emails nobody; its rate is the rollout metric reviewed at
+# the enabling gate. The op has its own static message (server/approval/ops.ts),
 # so the group is one condition; `approval_id` is a row UUID tag, not personal data.
 #
 # Triggers: the event is a message event with no stack trace, so Sentry groups it by message text and EVERY unanswered
@@ -3817,6 +3854,59 @@ resource "sentry_alert" "approval_vend_unshown" {
   }
 }
 
+# (#14596) An Owner's decision was not confirmed, or the server failed to record it. Three reports:
+#   approval-decide-client-failed  sent by the browser (lib/approval-decide-client.ts): no usable answer from the decide
+#                                  route, with one closed reason in the message. A decision reported here can still have been
+#                                  recorded. Silent until the browser SDK starts in the production build (#14616)
+#   approval-decide-failed         sent by the server (server/approval/ops.ts): the RPC failed
+#   approval-decide-refused        sent by the server, only with refusal=privilege: the call itself was refused (a lost grant
+#                                  would stop every Owner)
+# A failed revoke matters most: the approval then stays usable until it expires, and only the Owner who clicked sees it.
+# approval-decide-refused with refusal=rpc_refused is not here: one user can cause it with made-up ids. The two refusals are
+# separate Sentry issues (server/approval/ops.ts, `fingerprintBy`), so that noise can be archived without silencing this rule.
+# Resolve an issue of this rule after triage, never archive it: an archived issue fires no trigger.
+#
+# Empty trigger group: it pages on every matching event, throttled per issue by `frequency_minutes = 57` (unused elsewhere
+# in the root). No threshold on purpose: Sentry refuses the native one on create (README.md, #13559), and the browser client
+# drops an event that equals the one before it, so a count would run short.
+resource "sentry_alert" "approval_decide_failed" {
+  organization      = var.sentry_org
+  name              = "approval-decide-failed"
+  enabled           = true
+  frequency_minutes = 57
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "approval-queue" } },
+        { tagged_event = { key = "op", match = "in", value = "approval-decide-client-failed,approval-decide-failed" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "approval-queue" } },
+        { tagged_event = { key = "op", match = "eq", value = "approval-decide-refused" } },
+        { tagged_event = { key = "refusal", match = "eq", value = "privilege" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
 # egress-chain-dead: `markChainDead` (server/egress-chain.ts), error level, sent when a LIVE credential chain stopped
 # (F3: never for a chain being disposed). Tag `stage` is which process ended or stopped answering (probe-timeout,
 # hook-exit, injector-exit, forwarder-exit, route-latched: the forwarder latched its inject route); fingerprint
@@ -3918,3 +4008,109 @@ resource "sentry_alert" "egress_chain_flag_unreadable" {
     ignore_changes = [environment]
   }
 }
+
+# repo-setup-caller-write-indeterminate (#14379, Ref #13980): pages when a GitHub or membership fault
+# makes the repo-setup / repo-install / repo-detect binding check indeterminate (caller receives 503
+# Retry-After: 30, or uniform 403 on covered-probe faults). Emitted through `INDETERMINATE_REPORT` in
+# `server/repo-connect-responses.ts`. Measured 2026-12-25 (7 days post-#14353 deploy): 0 events over 14d
+# in Sentry Discover and 0 rows over 168h in Better Stack. Empty trigger group (`trigger_conditions = []`,
+# Guard 5 / #13559; see #13563 to restore a count threshold > 1 once action-filter `event_frequency_count`
+# is projected); throttled per issue by UNUSED frequency_minutes = 58.
+# Contract: test/sentry-repo-indeterminate-alert-op-contract.test.ts.
+resource "sentry_alert" "repo_setup_caller_write_indeterminate" {
+  organization      = var.sentry_org
+  name              = "repo-setup-caller-write-indeterminate"
+  enabled           = true
+  frequency_minutes = 58
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "in", value = "repo-setup,repo-install,repo-detect" } },
+        { tagged_event = { key = "op", match = "eq", value = "caller-write-indeterminate" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# repo-create-caller-create-indeterminate (#14379, Ref #13980): pages when a GitHub fault makes the
+# Start Fresh repo-create check indeterminate (caller receives 503 Retry-After: 30). Emitted through
+# `INDETERMINATE_REPORT.create` in `server/repo-connect-responses.ts`. Measured 2026-12-25 (7 days
+# post-#14353 deploy): 0 events over 14d in Sentry Discover and 0 rows over 168h in Better Stack. Empty
+# trigger group (`trigger_conditions = []`, Guard 5 / #13559; see #13563 to restore a count threshold > 1
+# once action-filter `event_frequency_count` is projected); throttled per issue by UNUSED
+# frequency_minutes = 59.
+# Contract: test/sentry-repo-indeterminate-alert-op-contract.test.ts.
+resource "sentry_alert" "repo_create_caller_create_indeterminate" {
+  organization      = var.sentry_org
+  name              = "repo-create-caller-create-indeterminate"
+  enabled           = true
+  frequency_minutes = 59
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "repo-create" } },
+        { tagged_event = { key = "op", match = "eq", value = "caller-create-indeterminate" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# repo-binding-recheck (#14378, Ref #13980): notification layer for the daily read-only
+# repo-binding re-verification cron (`server/inngest/functions/cron-repo-binding-recheck.ts`),
+# mirroring `workspace_sync_health` (#4882). Routes all counts-only signals emitted under
+# `feature = "repo-binding-recheck"` (`op` in {recheck-failed, bindings-failed,
+# bindings-indeterminate}) to issue owners so binding drift or probe failures never sit silent
+# in Sentry (Step 3 deliberately checks in ok:true when status === "ok" even if fail > 0).
+# Empty trigger group (`trigger_conditions = []`, Guard 5 / #13559); throttled per issue by
+# UNUSED frequency_minutes = 64.
+# Contract: test/sentry-repo-indeterminate-alert-op-contract.test.ts.
+resource "sentry_alert" "repo_binding_recheck" {
+  organization      = var.sentry_org
+  name              = "repo-binding-recheck"
+  enabled           = true
+  frequency_minutes = 64
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "repo-binding-recheck" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+

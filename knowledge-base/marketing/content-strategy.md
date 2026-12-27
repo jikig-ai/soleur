@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-17
-last_reviewed: 2026-12-12
+last_updated: 2026-12-25
+last_reviewed: 2026-12-25
 review_cadence: weekly
 owner: CMO
 depends_on:
@@ -24,8 +24,8 @@ This document defines what content Soleur produces, for whom, in what search lan
 Every new blog post and public guide follows `knowledge-base/marketing/brand-guide.md` → `## Channel Notes > ### Blog`:
 
 - **Reader:** A non-technical founder or small team (`≤5` people) with an existing SaaS MVP who wants to launch safely, fix bugs, and ship features without hiring an agency or full-time engineers.
-- **Language:** Plain business language (General register). Zero unexplained technical jargon, zero inline code/commands/file paths/PR numbers in body copy, zero agent counts (`60+ agents`), zero public prices (`$49/$149/$499`), and zero banned claims (`"fully autonomous"`, `"24/7"`, `"replace your CTO"`, `"automatic rollback"`, compliance certifications, `"billion-dollar"`, `"Stop hiring"`, `"8 departments"`).
-- **Claim-plus-control:** Every engineering capability described in content pairs with its control (founder approval before shipping, founder-set monthly hard spend cap, human review during beta, Mon–Fri CET business-hours escalation, founder retains code and cloud ownership).
+- **Language:** Plain business language (General register). Zero unexplained technical jargon, zero inline code/commands/file paths/PR numbers in body copy, zero agent counts (`60+ agents`), zero public prices (`$49/$149/$499`), and zero banned claims — never promise `"fully autonomous"`, `"24/7"`, `"replace your CTO"`, `"automatic rollback"`, unqualified `"hard cap"` / `"no automatic overage"` / `"never above the monthly limit"` / `"no surprise overage"`, compliance certifications, `"billion-dollar"`, `"Stop hiring"`, or `"8 departments"` (see `brand-guide.md` §Banned claims).
+- **Claim-plus-control:** Every engineering capability described in content pairs with its control (founder approval before production releases ship, upfront estimates plus a founder-set monthly spending limit that pauses new work while noting running-work and direct provider billing boundaries, human review during beta, Mon–Fri CET business-hours escalation, founder retains code and cloud ownership).
 - **Search language:** Target the exact words a Segment B founder searches when they hit the MVP-to-production wall — never developer-only plugin queries on the blog:
   - `"technical cofounder for my SaaS"` / `"find a technical cofounder alternative"`
   - `"fractional CTO alternative"` / `"AI CTO for non-technical founders"`
@@ -65,7 +65,7 @@ Second proof point for the same piece (PR #14358, CMO ship-gate 2026-12-18): the
 | Fractional CTO vs. Dev Agency vs. AI Engineering Department: Which Fits an Early-Stage SaaS? | Comparison guide | 2,000–2,500 | **P1** | Comparing advisory-only fractional CTOs, high-retainer agencies, and continuous AI CTO delivery. |
 | Looking for a Technical Cofounder After Building Your MVP? Compare Your Real Options | Founder guide | 1,500–2,000 | **P1** | Giving away 30–50% equity vs. hiring freelancers vs. keeping ownership with an AI Engineering Department. |
 | Why DIY AI App Builders Plateau After Launch (and How to Transition Without Rewriting From Scratch) | Comparison guide | 1,500–2,000 | **P2** | Lovable/Bolt/Cursor DIY speed turns into regression risk once live customers depend on the app. |
-| Keeping Control of Your Engineering Budget: Why Hard Spending Caps Matter More Than Hourly Rates | Commercial explainer | 1,500–2,000 | **P2** | Surprise agency overruns and unpredictable metered AI bills vs. upfront estimates and hard monthly limits. |
+| Keeping Control of Your Engineering Budget: Why Upfront Estimates and Spending Limits Matter More Than Hourly Rates | Commercial explainer | 1,500–2,000 | **P2** | Surprise agency overruns and unpredictable metered AI bills vs. upfront plain-language estimates, monthly spending limits that pause new work, and provider-side spend limits. |
 
 ### Pillar 3: Founder Control, Trust & Engineering Governance
 
@@ -80,7 +80,14 @@ Second proof point for the same piece (PR #14358, CMO ship-gate 2026-12-18): the
 | Your AI Follows Your Cloud Provider's Own Playbook. Who Read It First? (Cloudflare, AWS, Google Cloud, Microsoft Azure, HashiCorp Terraform as plain text, non-endorsement notice beside the names, no skill counts, no logos; Azure/Terraform proof points from #14117: pinned version, Markdown only, live-fetching skill excluded, no upstream scripts, hooks or MCP configs shipped; confirm the #14084 hold still applies; brief #14109) | Trust explainer section | 600–900 | **P3** | Can I rely on what my AI does inside my cloud account? Pinned playbook version, risky install steps removed, no vendor scripts or hooks run, and commands or templates from the playbook are shown to you before they run. |
 | Your AI Moved Your Encryption Key Store. Here Is Every Step It Had to Ask You First. | Founder-control case study | 1,200–1,600 | **P3** | Seeing which irreversible infrastructure acts an engineering agent must hold for the founder's typed go, and why (publish after the #13201 cutover; #14100). |
 | Our Own Safety Check Said "NOT PASSED (PARTIAL)", and We Published It | Trust case study | 1,000–1,400 | **P3** | Telling a safety check that can say no from one that only ever says yes: every check was shown failing on purpose before we trusted it, and the result was published as it stood. Plain-language companion to the "All Clear" explainer above; blog, then X and Discord, not LinkedIn or paid. Publish only after #14326, #14327, #14053 and #14038 complete, and state in the post, as true on the publish date, whether customer work runs on this system and whether it processes customer data. Say "test accounts on a staging system"; the banned wording is the qualification report's `## Wording constraints` list (#14344). |
+| Your Customer Asked You to Delete Their Data. Can You Prove You Did? | Trust explainer | 1,200–1,600 | **P3** | Asking any vendor for proof of deletion and knowing what a real one looks like: an erasure receipt, identifiers scrambled before storage, a server unreachable from the open internet, storage that refuses to start unencrypted. Ends with the Beta Tester call to action; one closing link to ADR-352. Publish only after real (non-synthetic) tenants run through the factory loop (#14503) and a real erasure receipt exists (#14507). |
 | What Happens When You Leave Your Engineering Partner? Your Code, Cloud, and Offboarding Checklist | Ownership guide | 1,200–1,600 | **P2** | Ensuring founder-owned GitHub, cloud, domain, and clean credential revocation from day one. |
+
+Scheduled proof point for *"All Clear" From Your AI: Did It Actually Check, or Did It Just Not Look?* (PR #14418, CMO ship-gate 2026-12-21; brief #14494): passing rehearsed mock checks is not enough when live runtime behavior diverges from assumptions; pair the plain-language lesson with founder approval controls and keep technical details in the GitHub PR/ADR link. Hold publication until PR #14418 merges.
+
+Second proof point for the same explainer (PR #14646, CMO ship-gate 2026-12-24; brief #14494): a quiet error inbox can mean that nothing broke, or that nothing is listening, so make your alarm ring once on purpose. Tell it as a general founder example, not as our own incident. No standalone post, no security or privacy claim, and no link to the PR. Hold until PR #14646 is merged and its live check has passed.
+
+Scheduled proof point for *Four Approvals Every Non-Technical Founder Should Keep When Delegating Engineering* (PR #14747, CMO ship-gate 2026-12-26; release trigger #13946): approving a summary is not approving the message, so read all of what your AI sends in your name before you say yes. What is shown is what is approved, what cannot be shown in full is refused, and if the content is missing there is no Approve button. No standalone post, and no size limits or internal names. Blog, then X, LinkedIn personal, Bluesky and Discord. The guide need not wait for it. Hold until PR #14747 is merged, #13946 and #13871 are closed, and the feature is on in production.
 
 ### Pillar 4: Phase 2+ Vision & Secondary Technical Surfaces
 
@@ -89,6 +96,13 @@ Second proof point for the same piece (PR #14358, CMO ship-gate 2026-12-18): the
 - **Developer/CLI write-ups (BSL 1.1 self-hosted plugin):** Live in GitHub PRs, ADRs, and `/getting-started/` — not on the founder blog.
 
 ---
+
+## Distribution Pipeline
+
+| Piece | Type | Timing | Channels | Status | Tracker |
+|---|---|---|---|---|---|
+| Your Customer Asked You to Delete Their Data. Can You Prove You Did? | trust-explainer | Hold until real tenants run through the factory loop and a real erasure receipt exists (#14503) | Blog, then LinkedIn and X via social-distribute | scheduled | #14507 |
+| A Static Scanner Can Pin a Corpus, Not Prove Runtime Confinement | engineering-deep-dive | Draft; schedule 2–5 days after PR #14248 merges and exact-head verification completes | GitHub/docs, Discord, Bluesky, Hacker News; no founder blog, LinkedIn, or X | draft | #14410 |
 
 ## Guardrails for Automated & Human Content Writers
 

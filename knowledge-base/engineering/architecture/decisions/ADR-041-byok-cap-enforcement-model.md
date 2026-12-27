@@ -351,3 +351,7 @@ make every Haiku turn contribute its full token count, and a single 20K-token tu
 
 `PER_SPAWN_COST_CEILING_CENTS` stays **260**. It is a dollar promise (see the 2026-09-03 ruling),
 and Haiku 5.5 turns sit far below it.
+
+## Addendum — 2026-12-22 (#14404, Stage-2 PR C / W09): Hosted OpenCode request-cap reservation ledger
+
+Migration `211_opencode_request_cap_ledger.sql` and `apps/web-platform/server/opencode-cap-ledger.ts` add a dedicated request-cap reservation and usage ledger (`opencode_budget_policies`, `opencode_cap_reservations`, WORM `opencode_cap_events`, and WORM `opencode_usage_events`) for hosted OpenCode inference behind `FLAG_OPENCODE_OPENROUTER_BYOK=0` (default-zero budget policy). Unlike the legacy integer-cent `audit_byok_use` table, reservations track micro-USD (`1e-6` USD) and enforce the canonical CFO variance identity in SQL `CHECK` constraints (`above_reservation_micro_usd = actual_micro_usd - reserved_micro_usd`, `headroom_delta_micro_usd = reserved_micro_usd - actual_micro_usd = -above_reservation_micro_usd`), operation-scoped idempotency keys, and post-dispatch `unknown_exposure` holds that block further dispatch until reconciled (`opencode-cap-reconciliation.md`). Legacy Anthropic `audit_byok_use` and `PER_SPAWN_COST_CEILING_CENTS` (`260`) remain unchanged.

@@ -53,6 +53,9 @@ or minor improvement.
 
 - **P2** A component defined inside another component.
 - **P2** An effect whose only job is to copy props or state into other state.
+- **P2** A label picked from several sources (stored status, history, the answer to this person's last
+  action) where an early return on one source hides a newer fact from another. Ask for the order of
+  precedence, and for a test that replays event orders through to the label, not only to the store.
 - **P3** Interaction logic in an effect that watches state instead of in the event handler.
 - **P3** An effect dependency array holding a freshly created object or function.
 

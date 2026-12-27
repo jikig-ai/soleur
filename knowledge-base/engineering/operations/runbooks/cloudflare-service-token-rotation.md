@@ -385,6 +385,40 @@ value.
 
 **`ci_ssh` (evicted from Terraform state, #10582).** Out-of-band `/rotate` into single-holder Tier-B Doppler `soleur-ssh-bridge/prd`; see [`ci_ssh` Service Token (`--target ci-ssh`, #10582)](#ci_ssh-service-token---target-ci-ssh-10582) below. The legacy `apply_target=ci-ssh-token-replace` workflow arm and `sync-ci-ssh-access-token.sh` are retired.
 
+## Factory runner token (`soleur-factory-runner-staging`, #14326)
+
+ADR-352's factory runner adds a third Soleur-account service token. It is **built, not provisioned**: the token exists
+only from the runner's A1 stage
+(`knowledge-base/engineering/operations/runbooks/adr-344-factory-runner-tunnel-cutover.md` §3.2).
+
+- **Resource:** `cloudflare_zero_trust_access_service_token.factory_runner[0]` in
+  `apps/factory-orchestrator/infra/runner-access.tf` (Terraform-managed, `duration = "8760h"`,
+  `create_before_destroy`). The Access policy `factory_runner` includes only this token, and it is never
+  `any_valid_service_token` (`main.test.sh` refuses that).
+- **Holders:** Doppler `soleur/dev_factory_staging` `FACTORY_RUNNER_ACCESS_CLIENT_ID` and
+  `FACTORY_RUNNER_ACCESS_CLIENT_SECRET`, written by the same apply (`doppler_secret.runner_worker_access_client_*`).
+  They are read by `runner-access-jwt-probe.sh`, the `--target runner` smoke and the runner DR drill, and from #14327
+  on by the staging Worker's runner bindings. The runner host never holds this token. Its origin-side check validates
+  the Access JWT that the edge mints, not the token.
+- **Expiry monitoring:** `cloudflare_notification_policy.service_token_expiry` (`alert_type =
+  "expiring_service_token_alert"`) in `apps/web-platform/infra/tunnel.tf` sits on the Soleur account and is
+  account-wide there, so it covers this token as well. No policy was added in the factory root. The gate is the
+  cutover runbook §2.2 item 5 read, and after A1 the token's `expires_at` must be more than 30 days out.
+- **Rotation:** no in-place rotation path exists in PR #14442. The resource has no `client_secret_version`, and no
+  `runner-apply.sh` set covers a token-only change. Do not use Cloudflare's `/rotate` endpoint. As with
+  `registry_push` above, state would keep the old secret, the Doppler holders would stay stale, and from #14327 on the
+  Worker would be refused at the edge. Before the token's first expiry (8760 h after A1), a code PR adds
+  `client_secret_version` and a Guard 1 set for its bump. Until that PR lands, renewing the token means the
+  `rollback-access-to-none` path and back up, which the cutover runbook §7.3 orders.
+
+**`CF_API_TOKEN_DNS_EDIT` has a second consumer (#14326).** The factory root manages its one DNS record,
+`cloudflare_dns_record.factory_runner[0]` (`factory-runner-staging.soleur.ai`), through a `cloudflare.dns` provider
+alias. That alias reads `CF_API_TOKEN_DNS_EDIT` from `soleur/prd_terraform` into process memory at plan time, through
+the outer Doppler run of `apps/factory-orchestrator/infra/scripts/runner-apply.sh`. No copy is stored. A rotation
+of that token needs no factory-root change. Revoking the old value before the new one is in `soleur/prd_terraform`
+breaks every factory-root plan at the `host` or `tunnel_up` stage (a guard refuses an empty token there). After a
+rotation, `runner-apply.sh --preflight <stage>` proves the new value against the zone's DNS records.
+
 ## Verification
 
 After any rotation method, run the owner-named canary and probe of that procedure. For the deploy pair that is step 6 of the routine

@@ -70,6 +70,7 @@ import {
   DSAR_TABLE_ALLOWLIST,
   type DsarTableSpec,
 } from "./dsar-export-allowlist";
+import { API_KEY_VERSIONS_NON_CIPHERTEXT_COLUMNS } from "./opencode-credential-lifecycle";
 import { enumerateCoUploaderAttachments } from "./dsar-export-co-uploader";
 import { workspacePathForWorkspaceId } from "./workspace-resolver";
 import {
@@ -1665,6 +1666,28 @@ export async function exportSqlTable(
     results.push({
       table: "credential_broker_b11_notices",
       spec: DSAR_TABLE_ALLOWLIST.credential_broker_b11_notices,
+      rows,
+    });
+  }
+
+  // -- api_key_versions (migration 207, #14404, CTO T44 — non-ciphertext metadata only)
+  {
+    const { data, error, status, statusText } = await service
+      .from("api_key_versions")
+      .select(API_KEY_VERSIONS_NON_CIPHERTEXT_COLUMNS)
+      .eq("credential_owner_user_id", expectedUserId);
+    if (signal.aborted) throw new Error("aborted");
+    if (error)
+      throw new Error(
+        `api_key_versions read failed: ${describeDbError(error, status, statusText)}`,
+      );
+    const rows = (data ?? []) as Record<string, unknown>[];
+    assertReadScope(rows, expectedUserId, "api_key_versions", {
+      ownerField: "credential_owner_user_id",
+    });
+    results.push({
+      table: "api_key_versions",
+      spec: DSAR_TABLE_ALLOWLIST.api_key_versions,
       rows,
     });
   }

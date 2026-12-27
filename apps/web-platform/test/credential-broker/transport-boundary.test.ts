@@ -232,8 +232,8 @@ function oneNormalizer(routeSrc: string, interceptSrc: string): string[] {
  * Review of #13848 (architecture #3, F-g2): one header-name normalizer. handler.ts imports `normalizeHeaderName` from
  * intercept.ts and defines none of its own; intercept.ts re-exports classify.ts's, the one every core check folds names with.
  */
-function oneHeaderNormalizer(handlerSrc: string, interceptSrc: string): string[] {
-  const H = "server/egress-adapters/iron-proxy/handler.ts";
+function oneHeaderNormalizer(handlerSrc: string, interceptSrc: string, handlerPath = "server/egress-adapters/iron-proxy/handler.ts"): string[] {
+  const H = handlerPath;
   const problems: string[] = [];
   const h = censusSource(handlerSrc, H, "normalizeHeaderName", ["server/credential-broker/intercept"]);
   if (!h.some((x) => x.kind === "edge" && x.role === "import") || !h.some((x) => x.kind === "id" && x.role === "import")) problems.push("handler.ts does not import normalizeHeaderName from intercept");
@@ -258,8 +258,12 @@ const ISOLATION_TREES = [...PRODUCTION_TREES, "test"];
 const ISOLATION_FILES = [...PRODUCTION_FILES];
 // PR-3b2 (#11637, CTO R7, a Guard 8 amendment): the dispatcher's chain module, and only it, may name the adapter (it spawns
 // the hook bundle built from server/egress-adapters/iron-proxy/main.ts and renders the injector config).
-const ADMITTED_IMPORTERS: readonly string[] = ["test/credential-broker/conformance/harness-iron-proxy.ts", "server/egress-chain.ts"];
-const ADMITTED_TEST = /^test\/egress-adapters\/iron-proxy\/[^/]+\.test\.ts$/;
+const ADMITTED_IMPORTERS: readonly string[] = [
+  "test/credential-broker/conformance/harness-cloudflare.ts",
+  "test/credential-broker/conformance/harness-iron-proxy.ts",
+  "server/egress-chain.ts",
+];
+const ADMITTED_TEST = /^test\/egress-adapters\/(?:cloudflare|iron-proxy)\/[^/]+\.test\.ts$/;
 
 /** Every JS escape a string literal or identifier can hold, cooked (`\x2d`, `\u002d`, `\u{2d}`, an identity escape, a line continuation). */
 const ESCAPE = /\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|(\r\n|[\n\r\u2028\u2029])|([\s\S]))/g;
@@ -371,7 +375,8 @@ describe("Guard 8: transport boundary", () => {
   });
 
   it("row 9b: handler.ts and the core share one header-name normalizer (architecture #3)", () => {
-    expect(oneHeaderNormalizer(read("server/egress-adapters/iron-proxy/handler.ts"), read(ENTRY))).toEqual([]);
+    expect(oneHeaderNormalizer(read("server/egress-adapters/iron-proxy/handler.ts"), read(ENTRY), "server/egress-adapters/iron-proxy/handler.ts")).toEqual([]);
+    expect(oneHeaderNormalizer(read("server/egress-adapters/cloudflare/handler.ts"), read(ENTRY), "server/egress-adapters/cloudflare/handler.ts")).toEqual([]);
   });
 });
 
@@ -382,8 +387,14 @@ describe("Guard 8 must-PASS rows", () => {
   });
 
   it("every adapter file that reaches the core imports @/server/credential-broker/intercept (the SANCTIONED directory key)", () => {
-    for (const f of ["handler.ts", "route.ts", "translate.ts"]) {
-      const file = `server/egress-adapters/iron-proxy/${f}`;
+    for (const file of [
+      "server/egress-adapters/iron-proxy/handler.ts",
+      "server/egress-adapters/iron-proxy/route.ts",
+      "server/egress-adapters/iron-proxy/translate.ts",
+      "server/egress-adapters/cloudflare/handler.ts",
+      "server/egress-adapters/cloudflare/translate.ts",
+      "server/egress-adapters/cloudflare/types.ts",
+    ]) {
       const specs = moduleEdges(read(file), file).map((e) => e.spec).filter((s) => s?.includes("credential-broker"));
       expect(specs.length, file).toBeGreaterThan(0);
       expect(new Set(specs), file).toEqual(new Set(["@/server/credential-broker/intercept"]));

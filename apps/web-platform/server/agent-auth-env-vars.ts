@@ -24,6 +24,22 @@ export const AGENT_AUTH_ENV_VARS = Object.freeze([
 ] as const);
 
 /**
+ * CTO T1 / W02 (#14404): dedicated legacy-consumer exclusion for providers
+ * scoped strictly to hosted OpenCode (distinct from `EXCLUDED_FROM_SERVICES_UI`).
+ * Excluded from legacy Claude session injection (`ALLOWED_SERVICE_ENV_VARS` and
+ * `getUserServiceTokens`) while explicitly retained in the legacy sandbox tool
+ * deny census (`agent-runner-sandbox-config.ts`). Dependency-free so tests
+ * mocking `server/providers` or `server/agent-env` are unaffected.
+ */
+export const LEGACY_EXCLUDED_SERVICE_PROVIDERS: ReadonlySet<string> = new Set([
+  "openrouter",
+]);
+
+export const LEGACY_EXCLUDED_SERVICE_ENV_VARS: ReadonlySet<string> = new Set([
+  "OPENROUTER_API_KEY",
+]);
+
+/**
  * feat-cloud-harness-sandbox-eligibility (ADR-349) — the ONE derivation point
  * for the OpenCode credential deny census. A route in `env` credential shape
  * puts its provider key in the OpenCode process env, so that env-var NAME

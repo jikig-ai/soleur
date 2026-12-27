@@ -426,9 +426,11 @@ resource "hcloud_server" "web" {
   name        = local.web_host_name[each.key]
   server_type = each.value.server_type
   location    = each.value.location
-  image       = "ubuntu-24.04"
-  keep_disk   = true
-  ssh_keys    = [hcloud_ssh_key.default.id]
+  # (#13777) cloud-init.yml targets ubuntu-26.04 (OpenSSH 10.x ML-KEM + resolute Docker APT);
+  # web-1's ubuntu-24.04 value is state-matching metadata only (protected by ignore_changes).
+  image     = each.value.image
+  keep_disk = true
+  ssh_keys  = [hcloud_ssh_key.default.id]
 
   # Spread across distinct physical hosts within the EU location (HA). Attaching to
   # the RUNNING web-1 forces a power-off → maintenance-window apply (an in-place
@@ -453,7 +455,7 @@ resource "hcloud_server" "web" {
   # residual launcher + call-sites, exactly as git-data adopted it in #5927. NOT a reversal
   # of #5921.
   #
-  # Decode contract (identical to git-data.tf, same ubuntu-24.04 image): Hetzner base64-decodes
+  # Decode contract (identical to git-data.tf, same ubuntu-26.04 image): Hetzner base64-decodes
   # the stored string (DataSourceHetzner.maybe_b64decode, ≥20.3) → raw gzip bytes (magic 1f 8b)
   # → cloud-init auto-gunzips → byte-identical #cloud-config, so every runcmd / write_files /
   # ${host_scripts_content_hash} runs unchanged. base64 is MANDATORY on Hetzner, which makes
@@ -1080,7 +1082,7 @@ resource "terraform_data" "private_nic_guard_install" {
   }
 }
 
-# Runtime Bash synthetic (#10455 b, ADR-079 addendum 2026-10-22) on web-1: one real wrapped Bash call in the RUNNING container every
+# Runtime Bash synthetic (#10455 b, ADR-079 addendum 2026-10-22) on web-1: two real wrapped Bash calls in the RUNNING container every
 # 15 minutes, heartbeat web_bash_synthetic pinged only on a verified pass. Shape of private_nic_guard_install (same connection, trigger
 # hash, probe-first Vector ordering). web-2 is a RUNNING cattle host whose cloud-init never re-runs, so it has its own twin below.
 resource "terraform_data" "web_bash_synthetic_install" {

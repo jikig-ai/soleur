@@ -2,7 +2,7 @@
 title: "What Is Company-as-a-Service?"
 seoTitle: "What Is Company-as-a-Service? The AI Architecture That Replaces Headcount"
 date: 2026-05-12
-description: "Company-as-a-Service is the AI platform architecture that gives a solo founder a full organization — not just a coding tool. Here's what it is, how it works, and why it exists."
+description: "Company-as-a-Service is the AI platform architecture that gives a solo founder a full organization, not just a coding tool. What it is, how it works, and why."
 ogImage: "blog/og-what-is-company-as-a-service.png"
 tags:
   - company-as-a-service

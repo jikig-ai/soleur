@@ -2,7 +2,7 @@ import "./no-network.ts";
 import { describe, expect, test } from "bun:test";
 import { GuardRefusalError, UTF8_ENCODER } from "../src/contracts.ts";
 import { PRIVACY_HMAC_DOMAIN } from "../src/index.ts";
-import { BoundedNonceStore, verifyCanonicalHmacHeader } from "../src/workflow.ts";
+import { BoundedNonceStore, verifyCanonicalHmacHeader } from "../../contract/canonical-hmac.ts";
 import {
   ALLOWED_STAGING_ACCOUNT_ID,
   FORBIDDEN_KEYWARD_ACCOUNT_ID,

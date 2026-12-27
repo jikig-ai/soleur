@@ -28,6 +28,7 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { withRpcDeadline } from "@/lib/supabase/rpc-deadline";
 import { getFreshTenantClient, RuntimeAuthError } from "@/lib/supabase/tenant";
 import {
   hashUserId,
@@ -60,8 +61,10 @@ import logger from "@/server/logger";
 /**
  * Thrown when a git-data access (fetch or push) is refused because the acting
  * user is not a member of the target workspace, or membership could not be
- * confirmed (fail-closed). Distinct type so callers/tests can assert the DENY
- * reason rather than string-matching a generic error.
+ * confirmed (fail-closed). `not-member` also covers a user who no longer exists
+ * and a workspace erased while the save was running (#14696). Distinct type so
+ * callers/tests can assert the DENY reason rather than string-matching a
+ * generic error.
  */
 export class GitDataAuthorizationError extends Error {
   constructor(
@@ -84,6 +87,7 @@ export class GitDataAuthorizationError extends Error {
  * imports the service-role client). Every non-affirmative outcome returns `false`
  * (fail-closed) and mirrors telemetry:
  *   - genuine non-member (data === false)  → `warnSilentFallback` (security)
+ *   - the user no longer exists             → one warn line, `git-data-user-gone`
  *   - RPC/tenant error or exception         → `reportSilentFallback` (error)
  *   - missing userId                        → `reportSilentFallback` (error)
  *
@@ -102,18 +106,38 @@ export async function authorizeGitDataAccess(params: {
 export type GitDataMembership = "member" | "non-member" | "indeterminate";
 
 /**
+ * Whether another try can help. Only a `jwt_mint`: the hourly limit (`rotation`) does not clear in seconds and
+ * `denied_jti` is a revoked session. Not for a user who is gone, and not on GoTrue's per-IP limit: more calls spend what
+ * the other users on this server share.
+ */
+function isRetryableMintFailure(err: unknown): err is RuntimeAuthError {
+  return (
+    err instanceof RuntimeAuthError &&
+    err.cause === "jwt_mint" &&
+    err.mintFailure !== "over_request_rate_limit" &&
+    err.mintFailure !== "user_gone"
+  );
+}
+
+/**
  * The membership answer behind {@link authorizeGitDataAccess}, in three states (review A8, CLO F2): `member` (the RPC
- * said true), `non-member` (the RPC said false: a DEFINITE answer) and `indeterminate` (no userId, an RPC error, an
- * answer that is neither true nor false, or a throw). Every non-member and indeterminate answer is reported exactly as
+ * said true), `non-member` (a DEFINITE answer: the RPC said false, or the user no longer exists) and `indeterminate` (no
+ * userId, an RPC error, an answer that is neither true nor false, or a throw). Every non-member and indeterminate answer is reported exactly as
  * the authorization reports it. A caller that must not lose data on a Supabase blip (the backup-pending marker, which
  * decides whether a redeploy keeps the only copy of unsaved work) acts on `non-member` only.
+ *
+ * (#14696) With `mintRetryDelayMs`, a failed token mint is tried again after each delay, and this function reports only the
+ * final answer. Without it (the session-start fetch, the marker re-check) one failure is final. A user who no longer
+ * exists is logged, not reported as a refused access.
  */
 export async function checkGitDataMembership(params: {
   userId: string | undefined;
   workspaceId: string;
   op: "fetch" | "write";
+  /** The wait before the next check after failed check number `check`, or undefined when that failure is final. */
+  mintRetryDelayMs?: (check: number) => number | undefined;
 }): Promise<GitDataMembership> {
-  const { userId, workspaceId, op } = params;
+  const { userId, workspaceId, op, mintRetryDelayMs } = params;
   const workspaceIdHash = hashUserId(workspaceId);
 
   if (!userId) {
@@ -134,12 +158,34 @@ export async function checkGitDataMembership(params: {
     return "indeterminate";
   }
 
+  let check = 1;
   try {
-    const tenant = await getFreshTenantClient(userId);
-    const { data, error } = await tenant.rpc("is_workspace_member", {
-      p_workspace_id: workspaceId,
-      p_user_id: userId,
-    });
+    let tenant: Awaited<ReturnType<typeof getFreshTenantClient>>;
+    for (; ; check++) {
+      try {
+        tenant = await getFreshTenantClient(userId);
+        break;
+      } catch (err) {
+        if (!isRetryableMintFailure(err)) throw err;
+        const delayMs = mintRetryDelayMs?.(check);
+        if (delayMs === undefined) throw err;
+        logger.warn(
+          {
+            feature: "git-data-authz",
+            op: "git-data-mint-retry",
+            check,
+            cause: err.cause,
+            mintFailure: err.mintFailure,
+            userIdHash: hashUserId(userId),
+          },
+          "git-data membership check could not mint a token; waiting to check again",
+        );
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+    const { data, error } = await withRpcDeadline(
+      tenant.rpc("is_workspace_member", { p_workspace_id: workspaceId, p_user_id: userId }),
+    );
 
     if (error) {
       reportSilentFallback(error, {
@@ -195,10 +241,24 @@ export async function checkGitDataMembership(params: {
       });
       return "indeterminate";
     }
+    if (err.mintFailure === "user_gone") {
+      logger.warn(
+        { feature: "git-data-authz", op: "git-data-user-gone", check, userIdHash: hashUserId(userId) },
+        "git-data membership check: the user no longer exists",
+      );
+      return "non-member";
+    }
     reportSilentFallback(err, {
       feature: "git-data-authz",
       op: `${op}-deny`,
-      extra: { userId, workspaceIdHash, reason: "indeterminate" },
+      extra: {
+        userId,
+        workspaceIdHash,
+        reason: "indeterminate",
+        cause: err.cause,
+        mintFailure: err.mintFailure,
+        check,
+      },
       tags: { sec: "true" },
       message:
         "git-data authorization could not mint a tenant client — denying " +

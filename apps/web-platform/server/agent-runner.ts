@@ -37,6 +37,7 @@ import {
 } from "./notifications";
 import * as Sentry from "@sentry/nextjs";
 import { sanitizeErrorForClient } from "./error-sanitizer";
+import { AgentSessionsPausedError, assertShimEnforced } from "./agent-shim-enforcement";
 import { SDK_STALE_RESUME_SESSION_ID } from "./claude-error-signatures";
 import {
   ERR_ATTACHMENT_NOT_FOUND,
@@ -48,9 +49,14 @@ import {
 } from "./error-messages";
 import { isPathInWorkspace } from "./sandbox";
 import { PROVIDER_CONFIG, EXCLUDED_FROM_SERVICES_UI } from "./providers";
+import {
+  LEGACY_EXCLUDED_SERVICE_ENV_VARS,
+  LEGACY_EXCLUDED_SERVICE_PROVIDERS,
+} from "./agent-auth-env-vars";
 import type { Provider } from "@/lib/types";
 import { abortableReviewGate, validateSelection, type AgentSession } from "./review-gate";
 import { createChildLogger } from "./logger";
+import { requireModelRelay } from "./model-relay";
 import { syncPull, syncPush, type SyncPullResult } from "./session-sync";
 import {
   buildKbSyncHeldAgentLine,
@@ -82,6 +88,14 @@ import { buildWorkspaceSettingsTools } from "./workspace-settings-tools";
 import { buildCrmTools } from "./crm/crm-tools";
 import { getCurrentRepoUrl, getCurrentRepoStatus } from "./current-repo-url";
 import { evaluateRepoReadiness, type RepoReadiness } from "./repo-readiness";
+import {
+  assertActiveWorkspaceBound,
+  isInstallationNotBoundSessionError,
+} from "./workspace-binding-gate";
+import {
+  INSTALLATION_NOT_BOUND_SESSION_MESSAGE,
+  isInstallationNotBoundError,
+} from "./github/installation-errors";
 import {
   resolveActiveWorkspace,
   resolveActiveWorkspacePath,
@@ -418,9 +432,11 @@ export async function getUserServiceTokens(
   const tokens: Record<string, string> = {};
 
   for (const row of data) {
-    // Skip LLM providers (handled by getUserApiKey) and excluded providers
+    // Skip LLM providers (handled by getUserApiKey), multi-value excluded
+    // providers, and dedicated hosted-OpenCode-only legacy exclusions (CTO T1/W02).
     if (row.provider === "anthropic") continue;
     if (EXCLUDED_FROM_SERVICES_UI.has(row.provider as Provider)) continue;
+    if (LEGACY_EXCLUDED_SERVICE_PROVIDERS.has(row.provider)) continue;
 
     const config = PROVIDER_CONFIG[row.provider as Provider];
     if (!config) continue;
@@ -953,14 +969,14 @@ async function startAgentSessionInner(
    *  `userMessage` so `selectChapter` routes on the clean live question. */
   replayPrefix?: string,
 ): Promise<void> {
-  // #8211 quiet-window — refuse a NEW agent session while the kill-switch is on.
-  // MUST be the first statement, ABOVE the repo-readiness read and the
-  // supersede-abort below: a refusal never aborts the user's in-flight prior
-  // session and never registers a dangling one. No lease, no clone, no spawn.
-  // Info breadcrumb only (an owner-set window is not an incident); hashed user
-  // id, no conversation id.
+  // #8211 / Vehicle #3 quiet-window — refuse a NEW agent session while the
+  // kill-switch is on or unreadable. MUST be the first statement, ABOVE the
+  // repo-readiness read and the supersede-abort below: a refusal never aborts
+  // the user's in-flight prior session and never registers a dangling one. No
+  // lease, no clone, no spawn. WARN breadcrumb (`level >= 40` to clear Vector
+  // `app_container_warn_filter`); hashed user id, no conversation id.
   if (await newAgentSessionsRefused({ userId })) {
-    log.info(
+    log.warn(
       {
         feature: "quiet-window",
         op: "refuse-new-session",
@@ -1105,6 +1121,9 @@ async function startAgentSessionInner(
   }> = [];
 
   try {
+    // Before the key lease and the session setup, so a refused session costs neither. The catch below answers it.
+    assertShimEnforced();
+    requireModelRelay();
     // PR-B §1.5.3 (#3244): wrap session body in runWithByokLease.
     // The lease zeroizes the plaintext-key buffer in `finally`, even if
     // the inner body throws or the controller aborts. `lease.getApiKey()`
@@ -1188,8 +1207,11 @@ async function startAgentSessionInner(
       throw new Error(ERR_WORKSPACE_NOT_PROVISIONED);
     }
     const activeWorkspaceId = activeWorkspace.workspaceId;
-    // #4672 — ONE per-session execution-grant object, shared by closure between the approval gate (writer) and the three
-    // tool builders that re-resolve something at execution (reader): github_push_branch, kb_share_create,
+    // D2: refuse an unbound stored customer installation before any clone,
+    // sync, SDK query, or direct router egress on this workspace.
+    await assertActiveWorkspaceBound(userId, sessionTenant, activeWorkspaceId);
+    // #4672 — ONE per-session execution-grant object, shared by closure between the approval gate (writer) and the four
+    // tools that re-resolve something at execution (reader): github_push_branch, github_trigger_workflow, kb_share_create,
     // workspace_set_autonomous. The model has no handle to it.
     const approvalGrants = new ExecutionGrants();
     const workspacePath = await resolveActiveWorkspacePath(
@@ -1559,14 +1581,19 @@ ${READ_TOOL_PDF_CAPABILITY_DIRECTIVE}`;
     // Inject connected services context for service automation tier selection.
     // The agent uses this to decide MCP vs API vs guided instructions.
     // Map env var names to human-readable labels to avoid leaking internals.
-    if (Object.keys(serviceTokens).length > 0) {
+    // CTO T1 / W02: filter hosted-OpenCode-only env vars defensively and scope
+    // the availability copy to Claude sessions only.
+    const legacyServiceEnvVars = Object.keys(serviceTokens).filter(
+      (envVar) => !LEGACY_EXCLUDED_SERVICE_ENV_VARS.has(envVar),
+    );
+    if (legacyServiceEnvVars.length > 0) {
       const envVarToLabel = Object.fromEntries(
         Object.values(PROVIDER_CONFIG).map((c) => [c.envVar, c.label]),
       );
-      const serviceList = Object.keys(serviceTokens)
+      const serviceList = legacyServiceEnvVars
         .map((envVar) => `- ${envVarToLabel[envVar] ?? envVar}: connected`)
         .join("\n");
-      systemPrompt += `\n\n## Connected Services\n${serviceList}`;
+      systemPrompt += `\n\n## Connected Services\n${serviceList}\n\nNote: These connected service tokens are available to this Claude session only; hosted OpenCode-only credentials are excluded from legacy Claude sessions.`;
     }
 
     // W1 (#9601, ADR-272): shared with the Concierge baseline prompt, since the
@@ -1655,8 +1682,9 @@ recipient, and suppression is permanent (no un-suppress).
 Write tools pause for approval. The approval-required ones (pushing, pull
 requests, workflow runs, sending, replying to or suppressing email, sharing and
 autonomy changes) can be approved only by the workspace Owner. If a tool result
-says the action was not performed, tell the user that and do not retry it; if it
-says the request is waiting for the Owner, say so and follow its instructions.`;
+says the action was not performed, tell the user that and follow what the result
+says about retrying; if it says nothing about retrying, do not retry on your own;
+if it says the request is waiting for the Owner, say so and follow its instructions.`;
 
     // ---------------------------------------------------------------------------
     // In-process MCP server for platform tools (PR creation, etc.)
@@ -1764,6 +1792,7 @@ says the request is waiting for the Owner, say so and follow its instructions.`;
           workspacePath,
           workflowRateLimiter,
           grants: approvalGrants,
+          sessionSignal: controller.signal,
         });
         platformTools.push(...github.tools);
         platformToolNames.push(...github.toolNames);
@@ -2314,6 +2343,7 @@ are the requirements to implement.`;
               workspaceId: activeWorkspaceId,
               repoSlug: repoOwner && repoName ? `${repoOwner}/${repoName}` : "",
               workspacePath,
+              installationId,
               grants: approvalGrants,
             }),
             // Closure captures `userId` from the enclosing runAgentSession
@@ -2954,6 +2984,39 @@ are the requirements to implement.`;
         // errors internally (concurrency.ts) — no extra .catch needed.
         await releaseSlot(userId, conversationId);
       }
+    } else if (isInstallationNotBoundSessionError(err) || isInstallationNotBoundError(err)) {
+      log.info(
+        {
+          feature: "agent-runner",
+          op: "session-binding-gate",
+          reason: "installation_not_bound",
+          userIdHash: hashUserId(userId),
+          conversationId,
+          leaderId,
+        },
+        "session binding gate: refused legacy session (installation not bound)",
+      );
+      sendToClient(userId, { type: "error", message: INSTALLATION_NOT_BOUND_SESSION_MESSAGE });
+      await releaseSlot(userId, conversationId);
+    } else if (err instanceof AgentSessionsPausedError) {
+      // The gate already sent its own tagged event (op shim-not-enforced); WARN without `err` is not a second one.
+      log.warn(
+        {
+          feature: "agent-runner",
+          op: "agent-sessions-paused-gate",
+          check: err.fault,
+          userIdHash: hashUserId(userId),
+          conversationId,
+          leaderId,
+        },
+        "agent sessions paused: refused session",
+      );
+      // No errorCode yet: a tab opened before this release drops a frame whose code it does not know (lib/types.ts, #14551).
+      sendToClient(userId, { type: "error", message: sanitizeErrorForClient(err) });
+      await updateConversationStatusIfActive(userId, conversationId, "failed").catch((statusErr) => {
+        log.error({ err: statusErr, conversationId }, "Failed to mark conversation as failed");
+      });
+      await releaseSlot(userId, conversationId);
     } else if (
       resumeSessionId &&
       err instanceof Error &&
@@ -3182,16 +3245,16 @@ async function sendUserMessageInner(
   conversationContext?: import("@/lib/types").ConversationContext,
   attachments?: AttachmentRef[],
 ): Promise<void> {
-  // #8211 quiet-window (review P2): refuse BEFORE this function's own writes. The gate in
-  // startAgentSession sits after the messages INSERT, the attachment download into the user's
-  // working tree, the BYOK routing call and the status flip to active, so gating only there left a
-  // stored message, written files and a conversation stuck "active" with no session. No warm
-  // exemption: every message here ends in startAgentSession, whose gate refuses everyone but the one
-  // configured synthetic account (same `userId` rule at both gates), so a warm exemption would only
-  // move the refusal back below the writes. The prior session is never
+  // #8211 / Vehicle #3 quiet-window (review P2): refuse BEFORE this function's own writes.
+  // The gate in startAgentSession sits after the messages INSERT, the attachment download
+  // into the user's working tree, the BYOK routing call and the status flip to active, so
+  // gating only there left a stored message, written files and a conversation stuck "active"
+  // with no session. No warm or synthetic exemption: every message here ends in
+  // startAgentSession, whose gate refuses all accounts uniformly during a freeze, so an
+  // exemption would only move the refusal back below the writes. The prior session is never
   // touched (nothing below runs), so it stays alive and registered.
   if (await newAgentSessionsRefused({ userId })) {
-    log.info(
+    log.warn(
       {
         feature: "quiet-window",
         op: "refuse-new-session",
@@ -3233,6 +3296,26 @@ async function sendUserMessageInner(
     .single();
 
   if (convErr || !conv) throw new Error(ERR_CONVERSATION_NOT_FOUND);
+
+  // D2: gate the warm legacy path before its message/attachment writes and
+  // before routeMessage can make a direct Anthropic REST call.
+  try {
+    await assertActiveWorkspaceBound(userId, sendTenant);
+  } catch (err) {
+    if (!isInstallationNotBoundSessionError(err)) throw err;
+    log.info(
+      {
+        feature: "agent-runner",
+        op: "session-binding-gate",
+        reason: err.reason,
+        userIdHash: hashUserId(userId),
+        conversationId,
+      },
+      "session binding gate: refused legacy message (installation not bound)",
+    );
+    sendToClient(userId, { type: "error", message: err.message });
+    return;
+  }
 
   // PR-B §1.5.1: tenant-scoped insert. Post-migration 059, RLS on `messages`
   // requires `workspace_id` to be a workspace the caller is a member of
@@ -3306,6 +3389,20 @@ async function sendUserMessageInner(
   const resumeSessionId = activeSession?.sessionId ?? conv.session_id ?? undefined;
 
   const handleSessionError = async (err: unknown): Promise<void> => {
+    if (isInstallationNotBoundSessionError(err) || isInstallationNotBoundError(err)) {
+      log.info(
+        {
+          feature: "agent-runner",
+          op: "session-binding-gate",
+          reason: "installation_not_bound",
+          userIdHash: hashUserId(userId),
+          conversationId,
+        },
+        "session binding gate: refused legacy session (installation not bound)",
+      );
+      sendToClient(userId, { type: "error", message: INSTALLATION_NOT_BOUND_SESSION_MESSAGE });
+      return;
+    }
     // Phase 3.2 AC-D: MissingByokKeyError fires the info-level breadcrumb
     // BEFORE the generic captureException so the workspace context lands
     // on the trail. Returns; we still surface the WS error event below.

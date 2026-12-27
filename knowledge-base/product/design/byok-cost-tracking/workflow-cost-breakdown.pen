@@ -1,5 +1,5 @@
 {
-  "version": "2.9",
+  "version": "2.21",
   "children": [
     {
       "type": "frame",
@@ -29,11 +29,9 @@
           "width": "fill_container",
           "fill": "#141414",
           "cornerRadius": 8,
-          "stroke": {
-            "align": "inside",
-            "thickness": 1,
-            "fill": "#2a2a2a"
-          },
+          "stroke": "#2a2a2a",
+          "strokeWidth": 1,
+          "strokeAlignment": "inner",
           "layout": "vertical",
           "gap": 20,
           "padding": 24,
@@ -68,7 +66,7 @@
                       "fill": "#848484",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Actual spend on your Anthropic key. No markup, no middle layer — you pay the API directly.",
+                      "content": "Recorded spend on your Anthropic API key from Soleur runs. Soleur adds no markup — Anthropic bills you directly for all usage on your key, including in-flight turns and late adjustments.",
                       "fontFamily": "Inter",
                       "fontSize": 13,
                       "fontWeight": "normal"
@@ -552,24 +550,21 @@
               "clip": true,
               "width": "fill_container",
               "cornerRadius": 6,
-              "stroke": {
-                "align": "inside",
-                "thickness": 1,
-                "fill": "#2a2a2a"
-              },
+              "stroke": "#2a2a2a",
+              "strokeWidth": 1,
+              "strokeAlignment": "inner",
               "layout": "vertical",
               "children": [
                 {
                   "type": "frame",
                   "id": "8MFzU",
                   "width": "fill_container",
-                  "stroke": {
-                    "align": "inside",
-                    "thickness": {
-                      "bottom": 1
-                    },
-                    "fill": "#2a2a2a"
+                  "stroke": "#2a2a2a",
+                  "strokeWidth": {
+                    "bottom": 1
                   },
+                  "strokeAlignment": "inner",
+                  "strokeLinejoin": "round",
                   "gap": 16,
                   "padding": [
                     12,
@@ -671,13 +666,12 @@
                   "type": "frame",
                   "id": "efLDL",
                   "width": "fill_container",
-                  "stroke": {
-                    "align": "inside",
-                    "thickness": {
-                      "bottom": 1
-                    },
-                    "fill": "#2a2a2a"
+                  "stroke": "#2a2a2a",
+                  "strokeWidth": {
+                    "bottom": 1
                   },
+                  "strokeAlignment": "inner",
+                  "strokeLinejoin": "round",
                   "gap": 16,
                   "padding": [
                     12,
@@ -884,7 +878,7 @@
               "fill": "#6a6a6a",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Figures come straight from the Anthropic SDK response. Cross-check any row in your Anthropic Console under Usage — the numbers will match to the cent.",
+              "content": "Figures reflect settled token usage returned by the Anthropic SDK for completed turns. Your Anthropic Console and invoice are the billing source of truth — totals here exclude in-flight turns, direct usage outside Soleur, and late provider adjustments or taxes. The Console has no workflow dimension, so it cannot confirm the workflow split, and monthly totals can differ because this page groups a conversation into the month it started while Anthropic groups by day incurred. Conversations from before 2026-05-12 under-report cache-read tokens; newer ones capture all three input tiers.",
               "fontFamily": "Inter",
               "fontSize": 11,
               "fontWeight": "normal"
@@ -898,13 +892,12 @@
           "width": "fill_container",
           "fill": "#141414",
           "cornerRadius": 6,
-          "stroke": {
-            "align": "inside",
-            "thickness": {
-              "left": 3
-            },
-            "fill": "#c9a962"
+          "stroke": "#c9a962",
+          "strokeWidth": {
+            "left": 3
           },
+          "strokeAlignment": "inner",
+          "strokeLinejoin": "round",
           "layout": "vertical",
           "gap": 6,
           "padding": [
@@ -977,11 +970,9 @@
           "width": "fill_container",
           "fill": "#141414",
           "cornerRadius": 8,
-          "stroke": {
-            "align": "inside",
-            "thickness": 1,
-            "fill": "#2a2a2a"
-          },
+          "stroke": "#2a2a2a",
+          "strokeWidth": 1,
+          "strokeAlignment": "inner",
           "layout": "vertical",
           "gap": 20,
           "padding": 24,
@@ -1016,7 +1007,7 @@
                       "fill": "#848484",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Actual spend on your Anthropic key. No markup, no middle layer — you pay the API directly.",
+                      "content": "Recorded spend on your Anthropic API key from Soleur runs. Soleur adds no markup — Anthropic bills you directly for all usage on your key, including in-flight turns and late adjustments.",
                       "fontFamily": "Inter",
                       "fontSize": 13,
                       "fontWeight": "normal"
@@ -1106,24 +1097,21 @@
               "clip": true,
               "width": "fill_container",
               "cornerRadius": 6,
-              "stroke": {
-                "align": "inside",
-                "thickness": 1,
-                "fill": "#2a2a2a"
-              },
+              "stroke": "#2a2a2a",
+              "strokeWidth": 1,
+              "strokeAlignment": "inner",
               "layout": "vertical",
               "children": [
                 {
                   "type": "frame",
                   "id": "NS6Z6",
                   "width": "fill_container",
-                  "stroke": {
-                    "align": "inside",
-                    "thickness": {
-                      "bottom": 1
-                    },
-                    "fill": "#2a2a2a"
+                  "stroke": "#2a2a2a",
+                  "strokeWidth": {
+                    "bottom": 1
                   },
+                  "strokeAlignment": "inner",
+                  "strokeLinejoin": "round",
                   "gap": 16,
                   "padding": [
                     12,
@@ -1330,7 +1318,7 @@
               "fill": "#6a6a6a",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Figures come straight from the Anthropic SDK response. Cross-check any row in your Anthropic Console under Usage — the numbers will match to the cent.",
+              "content": "Figures reflect settled token usage returned by the Anthropic SDK for completed turns. Your Anthropic Console and invoice are the billing source of truth — totals here exclude in-flight turns, direct usage outside Soleur, and late provider adjustments or taxes. The Console has no workflow dimension, so it cannot confirm the workflow split, and monthly totals can differ because this page groups a conversation into the month it started while Anthropic groups by day incurred. Conversations from before 2026-05-12 under-report cache-read tokens; newer ones capture all three input tiers.",
               "fontFamily": "Inter",
               "fontSize": 11,
               "fontWeight": "normal"
@@ -1344,13 +1332,12 @@
           "width": "fill_container",
           "fill": "#141414",
           "cornerRadius": 6,
-          "stroke": {
-            "align": "inside",
-            "thickness": {
-              "left": 3
-            },
-            "fill": "#c9a962"
+          "stroke": "#c9a962",
+          "strokeWidth": {
+            "left": 3
           },
+          "strokeAlignment": "inner",
+          "strokeLinejoin": "round",
           "layout": "vertical",
           "gap": 6,
           "padding": [
@@ -1412,11 +1399,9 @@
           "width": "fill_container",
           "fill": "#141414",
           "cornerRadius": 8,
-          "stroke": {
-            "align": "inside",
-            "thickness": 1,
-            "fill": "#2a2a2a"
-          },
+          "stroke": "#2a2a2a",
+          "strokeWidth": 1,
+          "strokeAlignment": "inner",
           "layout": "vertical",
           "gap": 20,
           "padding": 24,
@@ -1451,7 +1436,7 @@
                       "fill": "#848484",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Actual spend on your Anthropic key. No markup, no middle layer — you pay the API directly.",
+                      "content": "Recorded spend on your Anthropic API key from Soleur runs. Soleur adds no markup — Anthropic bills you directly for all usage on your key, including in-flight turns and late adjustments.",
                       "fontFamily": "Inter",
                       "fontSize": 13,
                       "fontWeight": "normal"
@@ -1543,24 +1528,21 @@
               "clip": true,
               "width": "fill_container",
               "cornerRadius": 6,
-              "stroke": {
-                "align": "inside",
-                "thickness": 1,
-                "fill": "#2a2a2a"
-              },
+              "stroke": "#2a2a2a",
+              "strokeWidth": 1,
+              "strokeAlignment": "inner",
               "layout": "vertical",
               "children": [
                 {
                   "type": "frame",
                   "id": "MlxLf",
                   "width": "fill_container",
-                  "stroke": {
-                    "align": "inside",
-                    "thickness": {
-                      "bottom": 1
-                    },
-                    "fill": "#2a2a2a"
+                  "stroke": "#2a2a2a",
+                  "strokeWidth": {
+                    "bottom": 1
                   },
+                  "strokeAlignment": "inner",
+                  "strokeLinejoin": "round",
                   "gap": 16,
                   "padding": [
                     12,
@@ -1731,7 +1713,7 @@
               "fill": "#6a6a6a",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Figures come straight from the Anthropic SDK response. Cross-check any row in your Anthropic Console under Usage — the numbers will match to the cent.",
+              "content": "Figures reflect settled token usage returned by the Anthropic SDK for completed turns. Your Anthropic Console and invoice are the billing source of truth — totals here exclude in-flight turns, direct usage outside Soleur, and late provider adjustments or taxes. The Console has no workflow dimension, so it cannot confirm the workflow split, and monthly totals can differ because this page groups a conversation into the month it started while Anthropic groups by day incurred. Conversations from before 2026-05-12 under-report cache-read tokens; newer ones capture all three input tiers.",
               "fontFamily": "Inter",
               "fontSize": 11,
               "fontWeight": "normal"
@@ -1745,13 +1727,12 @@
           "width": "fill_container",
           "fill": "#141414",
           "cornerRadius": 6,
-          "stroke": {
-            "align": "inside",
-            "thickness": {
-              "left": 3
-            },
-            "fill": "#c9a962"
+          "stroke": "#c9a962",
+          "strokeWidth": {
+            "left": 3
           },
+          "strokeAlignment": "inner",
+          "strokeLinejoin": "round",
           "layout": "vertical",
           "gap": 6,
           "padding": [
@@ -1824,11 +1805,9 @@
           "width": "fill_container",
           "fill": "#141414",
           "cornerRadius": 8,
-          "stroke": {
-            "align": "inside",
-            "thickness": 1,
-            "fill": "#2a2a2a"
-          },
+          "stroke": "#2a2a2a",
+          "strokeWidth": 1,
+          "strokeAlignment": "inner",
           "layout": "vertical",
           "gap": 20,
           "padding": 24,
@@ -1863,7 +1842,7 @@
                       "fill": "#848484",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Actual spend on your Anthropic key. No markup, no middle layer — you pay the API directly.",
+                      "content": "Recorded spend on your Anthropic API key from Soleur runs. Soleur adds no markup — Anthropic bills you directly for all usage on your key, including in-flight turns and late adjustments.",
                       "fontFamily": "Inter",
                       "fontSize": 13,
                       "fontWeight": "normal"
@@ -1957,11 +1936,9 @@
                   "id": "oooNa",
                   "name": "Try again",
                   "cornerRadius": 6,
-                  "stroke": {
-                    "align": "inside",
-                    "thickness": 1,
-                    "fill": "#2a2a2a"
-                  },
+                  "stroke": "#2a2a2a",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
                   "padding": [
                     6,
                     12
@@ -1987,24 +1964,21 @@
               "clip": true,
               "width": "fill_container",
               "cornerRadius": 6,
-              "stroke": {
-                "align": "inside",
-                "thickness": 1,
-                "fill": "#2a2a2a"
-              },
+              "stroke": "#2a2a2a",
+              "strokeWidth": 1,
+              "strokeAlignment": "inner",
               "layout": "vertical",
               "children": [
                 {
                   "type": "frame",
                   "id": "Kkvvx",
                   "width": "fill_container",
-                  "stroke": {
-                    "align": "inside",
-                    "thickness": {
-                      "bottom": 1
-                    },
-                    "fill": "#2a2a2a"
+                  "stroke": "#2a2a2a",
+                  "strokeWidth": {
+                    "bottom": 1
                   },
+                  "strokeAlignment": "inner",
+                  "strokeLinejoin": "round",
                   "gap": 16,
                   "padding": [
                     12,
@@ -2211,7 +2185,7 @@
               "fill": "#6a6a6a",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Figures come straight from the Anthropic SDK response. Cross-check any row in your Anthropic Console under Usage — the numbers will match to the cent.",
+              "content": "Figures reflect settled token usage returned by the Anthropic SDK for completed turns. Your Anthropic Console and invoice are the billing source of truth — totals here exclude in-flight turns, direct usage outside Soleur, and late provider adjustments or taxes. The Console has no workflow dimension, so it cannot confirm the workflow split, and monthly totals can differ because this page groups a conversation into the month it started while Anthropic groups by day incurred. Conversations from before 2026-05-12 under-report cache-read tokens; newer ones capture all three input tiers.",
               "fontFamily": "Inter",
               "fontSize": 11,
               "fontWeight": "normal"
@@ -2225,13 +2199,12 @@
           "width": "fill_container",
           "fill": "#141414",
           "cornerRadius": 6,
-          "stroke": {
-            "align": "inside",
-            "thickness": {
-              "left": 3
-            },
-            "fill": "#c9a962"
+          "stroke": "#c9a962",
+          "strokeWidth": {
+            "left": 3
           },
+          "strokeAlignment": "inner",
+          "strokeLinejoin": "round",
           "layout": "vertical",
           "gap": 6,
           "padding": [
@@ -2315,11 +2288,9 @@
           "width": "fill_container",
           "fill": "#141414",
           "cornerRadius": 8,
-          "stroke": {
-            "align": "inside",
-            "thickness": 1,
-            "fill": "#2a2a2a"
-          },
+          "stroke": "#2a2a2a",
+          "strokeWidth": 1,
+          "strokeAlignment": "inner",
           "layout": "vertical",
           "gap": 20,
           "padding": 24,
@@ -2354,7 +2325,7 @@
                       "fill": "#848484",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Actual spend on your Anthropic key. No markup, no middle layer — you pay the API directly.",
+                      "content": "Recorded spend on your Anthropic API key from Soleur runs. Soleur adds no markup — Anthropic bills you directly for all usage on your key, including in-flight turns and late adjustments.",
                       "fontFamily": "Inter",
                       "fontSize": 13,
                       "fontWeight": "normal"
@@ -2427,7 +2398,7 @@
                   "fill": "#848484",
                   "textGrowth": "fixed-width",
                   "width": 560,
-                  "content": "Every conversation you run here bills straight to your Anthropic key. Start one and costs show up in this table the moment the response lands.",
+                  "content": "Conversations you run here bill directly to your Anthropic account. Recorded spend appears here after each completed response; in-flight turns and provider adjustments may settle slightly later.",
                   "fontFamily": "Inter",
                   "fontSize": 13,
                   "fontWeight": "normal"
@@ -2464,13 +2435,12 @@
           "width": "fill_container",
           "fill": "#141414",
           "cornerRadius": 6,
-          "stroke": {
-            "align": "inside",
-            "thickness": {
-              "left": 3
-            },
-            "fill": "#c9a962"
+          "stroke": "#c9a962",
+          "strokeWidth": {
+            "left": 3
           },
+          "strokeAlignment": "inner",
+          "strokeLinejoin": "round",
           "layout": "vertical",
           "gap": 6,
           "padding": [
@@ -2521,11 +2491,9 @@
           "width": "fill_container",
           "fill": "#141414",
           "cornerRadius": 8,
-          "stroke": {
-            "align": "inside",
-            "thickness": 1,
-            "fill": "#2a2a2a"
-          },
+          "stroke": "#2a2a2a",
+          "strokeWidth": 1,
+          "strokeAlignment": "inner",
           "layout": "vertical",
           "gap": 20,
           "padding": 24,
@@ -2560,7 +2528,7 @@
                       "fill": "#848484",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Actual spend on your Anthropic key. No markup, no middle layer — you pay the API directly.",
+                      "content": "Recorded spend on your Anthropic API key from Soleur runs. Soleur adds no markup — Anthropic bills you directly for all usage on your key, including in-flight turns and late adjustments.",
                       "fontFamily": "Inter",
                       "fontSize": 13,
                       "fontWeight": "normal"
@@ -2642,11 +2610,9 @@
                   "id": "mmlvg",
                   "fill": "#141414",
                   "cornerRadius": 6,
-                  "stroke": {
-                    "align": "inside",
-                    "thickness": 1,
-                    "fill": "#2a2a2a"
-                  },
+                  "stroke": "#2a2a2a",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
                   "padding": [
                     6,
                     12
@@ -2674,13 +2640,12 @@
           "width": "fill_container",
           "fill": "#141414",
           "cornerRadius": 6,
-          "stroke": {
-            "align": "inside",
-            "thickness": {
-              "left": 3
-            },
-            "fill": "#c9a962"
+          "stroke": "#c9a962",
+          "strokeWidth": {
+            "left": 3
           },
+          "strokeAlignment": "inner",
+          "strokeLinejoin": "round",
           "layout": "vertical",
           "gap": 6,
           "padding": [
@@ -2742,11 +2707,9 @@
           "width": "fill_container",
           "fill": "#141414",
           "cornerRadius": 8,
-          "stroke": {
-            "align": "inside",
-            "thickness": 1,
-            "fill": "#2a2a2a"
-          },
+          "stroke": "#2a2a2a",
+          "strokeWidth": 1,
+          "strokeAlignment": "inner",
           "layout": "vertical",
           "gap": 16,
           "padding": 24,
@@ -2787,11 +2750,9 @@
               "clip": true,
               "width": "fill_container",
               "cornerRadius": 6,
-              "stroke": {
-                "align": "inside",
-                "thickness": 1,
-                "fill": "#2a2a2a"
-              },
+              "stroke": "#2a2a2a",
+              "strokeWidth": 1,
+              "strokeAlignment": "inner",
               "layout": "vertical",
               "children": [
                 {
@@ -2799,13 +2760,12 @@
                   "id": "QZrLq",
                   "width": "fill_container",
                   "fill": "#1c1c1c",
-                  "stroke": {
-                    "align": "inside",
-                    "thickness": {
-                      "bottom": 1
-                    },
-                    "fill": "#2a2a2a"
+                  "stroke": "#2a2a2a",
+                  "strokeWidth": {
+                    "bottom": 1
                   },
+                  "strokeAlignment": "inner",
+                  "strokeLinejoin": "round",
                   "gap": 24,
                   "padding": [
                     10,
@@ -2851,13 +2811,12 @@
                   "type": "frame",
                   "id": "QPyNO",
                   "width": "fill_container",
-                  "stroke": {
-                    "align": "inside",
-                    "thickness": {
-                      "bottom": 1
-                    },
-                    "fill": "#2a2a2a"
+                  "stroke": "#2a2a2a",
+                  "strokeWidth": {
+                    "bottom": 1
                   },
+                  "strokeAlignment": "inner",
+                  "strokeLinejoin": "round",
                   "gap": 24,
                   "padding": [
                     10,
@@ -2903,13 +2862,12 @@
                   "type": "frame",
                   "id": "4mzyA",
                   "width": "fill_container",
-                  "stroke": {
-                    "align": "inside",
-                    "thickness": {
-                      "bottom": 1
-                    },
-                    "fill": "#2a2a2a"
+                  "stroke": "#2a2a2a",
+                  "strokeWidth": {
+                    "bottom": 1
                   },
+                  "strokeAlignment": "inner",
+                  "strokeLinejoin": "round",
                   "gap": 24,
                   "padding": [
                     10,
@@ -2955,13 +2913,12 @@
                   "type": "frame",
                   "id": "HMCWn",
                   "width": "fill_container",
-                  "stroke": {
-                    "align": "inside",
-                    "thickness": {
-                      "bottom": 1
-                    },
-                    "fill": "#2a2a2a"
+                  "stroke": "#2a2a2a",
+                  "strokeWidth": {
+                    "bottom": 1
                   },
+                  "strokeAlignment": "inner",
+                  "strokeLinejoin": "round",
                   "gap": 24,
                   "padding": [
                     10,
@@ -3007,13 +2964,12 @@
                   "type": "frame",
                   "id": "lYwZR",
                   "width": "fill_container",
-                  "stroke": {
-                    "align": "inside",
-                    "thickness": {
-                      "bottom": 1
-                    },
-                    "fill": "#2a2a2a"
+                  "stroke": "#2a2a2a",
+                  "strokeWidth": {
+                    "bottom": 1
                   },
+                  "strokeAlignment": "inner",
+                  "strokeLinejoin": "round",
                   "gap": 24,
                   "padding": [
                     10,
@@ -3059,13 +3015,12 @@
                   "type": "frame",
                   "id": "ICtNC",
                   "width": "fill_container",
-                  "stroke": {
-                    "align": "inside",
-                    "thickness": {
-                      "bottom": 1
-                    },
-                    "fill": "#2a2a2a"
+                  "stroke": "#2a2a2a",
+                  "strokeWidth": {
+                    "bottom": 1
                   },
+                  "strokeAlignment": "inner",
+                  "strokeLinejoin": "round",
                   "gap": 24,
                   "padding": [
                     10,
@@ -3111,13 +3066,12 @@
                   "type": "frame",
                   "id": "DF8cm",
                   "width": "fill_container",
-                  "stroke": {
-                    "align": "inside",
-                    "thickness": {
-                      "bottom": 1
-                    },
-                    "fill": "#2a2a2a"
+                  "stroke": "#2a2a2a",
+                  "strokeWidth": {
+                    "bottom": 1
                   },
+                  "strokeAlignment": "inner",
+                  "strokeLinejoin": "round",
                   "gap": 24,
                   "padding": [
                     10,
@@ -3163,13 +3117,12 @@
                   "type": "frame",
                   "id": "azhRb",
                   "width": "fill_container",
-                  "stroke": {
-                    "align": "inside",
-                    "thickness": {
-                      "bottom": 1
-                    },
-                    "fill": "#2a2a2a"
+                  "stroke": "#2a2a2a",
+                  "strokeWidth": {
+                    "bottom": 1
                   },
+                  "strokeAlignment": "inner",
+                  "strokeLinejoin": "round",
                   "gap": 24,
                   "padding": [
                     10,
@@ -3267,13 +3220,12 @@
           "width": "fill_container",
           "fill": "#141414",
           "cornerRadius": 6,
-          "stroke": {
-            "align": "inside",
-            "thickness": {
-              "left": 3
-            },
-            "fill": "#c9a962"
+          "stroke": "#c9a962",
+          "strokeWidth": {
+            "left": 3
           },
+          "strokeAlignment": "inner",
+          "strokeLinejoin": "round",
           "layout": "vertical",
           "gap": 6,
           "padding": [

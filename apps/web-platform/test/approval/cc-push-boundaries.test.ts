@@ -94,6 +94,7 @@ describe("(c) conversation B cannot consume conversation A's approved row", () =
       workspaceId: WORKSPACE_ID,
       repoSlug: "example-org/example-repo",
       workspacePath: "/tmp/ws",
+      installationId: 1,
       grants: new ExecutionGrants(),
       serviceClient: () => ({ rpc }),
     });

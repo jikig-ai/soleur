@@ -395,10 +395,14 @@ mig_key() { if [[ "$STAGED" == "1" ]]; then printf '%s_NEXT' "$1"; else printf '
 mig_url() { local u="${1//\$ZONE/"$MIG_ZONE"}"; printf '%s' "${u//\$ACCT/"$MIG_ACCT"}"; }
 
 # mig_uses_settings_json <profile>: 0 when one of the profile's write rows is settings-json.
+# It reads every row: returning on the first match closes the pipe under the writer, and where
+# SIGPIPE is ignored bash then prints "printf: write error: Broken pipe" on stderr (#13380).
 mig_uses_settings_json() {
-  local r
-  while IFS= read -r r; do [[ "${r##*|}" == "settings-json" ]] && return 0; done < <(mig_write_rows "$1")
-  return 1
+  local r rc=1
+  while IFS= read -r r; do
+    if [[ "${r##*|}" == "settings-json" ]]; then rc=0; fi
+  done < <(mig_write_rows "$1")
+  return "$rc"
 }
 
 # Static write-table guard (CTO L49 rule 1), before any secret read and before the

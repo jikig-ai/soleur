@@ -56,6 +56,70 @@ describe("resolveActiveWorkspaceKbRoot — active-workspace KB read scoping (ADR
     expect(result.workspacePath).toBe(`${ROOT}/${sharedWs}`);
     expect(result.kbRoot).toBe(`${ROOT}/${sharedWs}/knowledge-base`);
     expect(result.repoStatus).toBe("ready");
+    expect(result.isOwner).toBe(false);
+  });
+
+  it("team workspace owner (workspace_members.role === 'owner') returns isOwner: true", async () => {
+    const userId = randomUUID();
+    const sharedWs = randomUUID();
+    const orgId = randomUUID();
+
+    const supabase = supabaseMulti({
+      user_session_state: mockQueryChain({ current_workspace_id: sharedWs }),
+      workspace_members: mockQueryChain({ user_id: userId, role: "owner" }),
+      workspaces: mockQueryChain({ repo_status: "ready", organization_id: orgId }),
+      organizations: mockQueryChain({ owner_user_id: userId }),
+      users: mockQueryChain({ workspace_status: "ready" }),
+    });
+
+    const result = await resolveActiveWorkspaceKbRoot(userId, supabase);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.activeWorkspaceId).toBe(sharedWs);
+    expect(result.isOwner).toBe(true);
+  });
+
+  it("team workspace member (workspace_members.role === 'member') returns isOwner: false", async () => {
+    const userId = randomUUID();
+    const sharedWs = randomUUID();
+    const orgId = randomUUID();
+    const ownerId = randomUUID();
+
+    const supabase = supabaseMulti({
+      user_session_state: mockQueryChain({ current_workspace_id: sharedWs }),
+      workspace_members: mockQueryChain({ user_id: userId, role: "member" }),
+      workspaces: mockQueryChain({ repo_status: "ready", organization_id: orgId }),
+      organizations: mockQueryChain({ owner_user_id: ownerId }),
+      users: mockQueryChain({ workspace_status: "ready" }),
+    });
+
+    const result = await resolveActiveWorkspaceKbRoot(userId, supabase);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.isOwner).toBe(false);
+  });
+
+  it("team workspace membership with null role fails closed to isOwner: false", async () => {
+    const userId = randomUUID();
+    const sharedWs = randomUUID();
+    const orgId = randomUUID();
+    const ownerId = randomUUID();
+
+    const supabase = supabaseMulti({
+      user_session_state: mockQueryChain({ current_workspace_id: sharedWs }),
+      workspace_members: mockQueryChain({ user_id: userId, role: null }),
+      workspaces: mockQueryChain({ repo_status: "ready", organization_id: orgId }),
+      organizations: mockQueryChain({ owner_user_id: ownerId }),
+      users: mockQueryChain({ workspace_status: "ready" }),
+    });
+
+    const result = await resolveActiveWorkspaceKbRoot(userId, supabase);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.isOwner).toBe(false);
   });
 
   it("null claim falls back to the SOLO workspace (= userId); reads the caller's OWN readiness, no org hop", async () => {
@@ -74,6 +138,7 @@ describe("resolveActiveWorkspaceKbRoot — active-workspace KB read scoping (ADR
     if (!result.ok) return;
     expect(result.activeWorkspaceId).toBe(userId);
     expect(result.kbRoot).toBe(`${ROOT}/${userId}/knowledge-base`);
+    expect(result.isOwner).toBe(true);
   });
 
   it("a claim pointing at a workspace the caller is NOT a member of falls back to SOLO — never reads the sibling (IDOR / cross-tenant guard)", async () => {

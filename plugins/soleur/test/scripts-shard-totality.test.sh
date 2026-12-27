@@ -431,16 +431,16 @@ fi
 
 # === Guard 1b — scripts-heavy group totality =================================================
 #
-# The three cost-heaviest registrations live under `want_scripts_heavy` and are partitioned by
-# the dedicated `test-scripts-heavy` matrix job (one suite per leg). EVERY property asserted for
-# the scripts group above must hold here too — a mis-wired heavy matrix makes all three legs run
-# all three suites (or none) while staying green, and the required `test` check rolls the result
+# The heavy registrations (four since #12867 PR 2) live under `want_scripts_heavy` and are
+# partitioned by the dedicated 3-leg `test-scripts-heavy` matrix job (manifest-placed; one leg may
+# carry two). EVERY property asserted for the scripts group above must hold here too — a mis-wired
+# heavy matrix makes every leg run every heavy suite (or none) while staying green, and the required `test` check rolls the result
 # up the same way.
 #
 # Deliberate differences from the scripts pass, all derived from the group's shape:
 #   - the reference is STATIC-ONLY: the heavy registrations are literal `run_suite`/`skip_suite`
 #     lines, no glob expansion exists under `want_scripts_heavy`;
-#   - the non-vacuity floor is >= 1, not >= 100 — three registrations is the whole point;
+#   - the non-vacuity floor is >= 1, not >= 100 — a handful of registrations is the whole point;
 #   - non-canonical K rows use {2,3} only: K>3 legs are syntactically valid but own nothing, so
 #     they hit the zero-assignment refusal by DESIGN — that boundary is pinned as a refusal row
 #     below rather than traversed as a totality case;

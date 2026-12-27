@@ -14,6 +14,9 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: mockRefresh, push: mockPush }),
 }));
 
+const report = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/client-observability", () => ({ reportSilentFallback: report }));
+
 import { PendingInviteBanner } from "@/components/dashboard/pending-invite-banner";
 
 const baseProps = {
@@ -125,5 +128,33 @@ describe("PendingInviteBanner — dismiss", () => {
 
     expect(screen.queryByText(/invited you to join/i)).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+// Condition C10 of #14616. The banner is shown only to the invited person, so a 403 means that two of our
+// own checks disagree.
+describe.each(["accept", "decline"])("PendingInviteBanner - reports for %s", (op) => {
+  const press = async () => {
+    render(<PendingInviteBanner {...baseProps} />);
+    await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${op}$`, "i") }));
+    expect(screen.getByRole("alert")).toHaveTextContent(`Couldn't ${op} the invite`);
+  };
+
+  it.each([401, 404, 409])("shows a %i and does not report it", async (status) => {
+    fetchMock.mockImplementationOnce(async () => new Response("{}", { status }));
+    await press();
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it.each([400, 403, 500])("reports a %i", async (status) => {
+    fetchMock.mockImplementationOnce(async () => new Response("{}", { status }));
+    await press();
+    expect(report).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a network failure", async () => {
+    fetchMock.mockRejectedValueOnce(new Error("network"));
+    await press();
+    expect(report).toHaveBeenCalledTimes(1);
   });
 });

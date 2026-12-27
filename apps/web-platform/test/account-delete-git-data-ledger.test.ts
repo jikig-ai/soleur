@@ -13,9 +13,11 @@ const mockStorageFrom = vi.fn();
 vi.mock("@/lib/supabase/service", () => ({
   createServiceClient: () => ({
     from: mockFrom,
-    rpc: routeRevokeRead((name, args) =>
-      name === FACTORY_ERASE_RPC ? Promise.resolve(FACTORY_ERASE_SOLO) : mockRpc(name, args),
-    ),
+    rpc: routeRevokeRead((name, args) => {
+      if (name === OPENCODE_LEGAL_HOLD_RPC) return Promise.resolve(OPENCODE_LEGAL_HOLD_CLEAR);
+      if (name === FACTORY_ERASE_RPC) return Promise.resolve(FACTORY_ERASE_SOLO);
+      return mockRpc(name, args);
+    }),
     auth: mockAuth,
     storage: { from: mockStorageFrom },
   }),
@@ -42,6 +44,8 @@ import {
   FACTORY_ERASE_RPC,
   FACTORY_ERASE_SOLO,
   LEDGER_RPC,
+  OPENCODE_LEGAL_HOLD_CLEAR,
+  OPENCODE_LEGAL_HOLD_RPC,
   UID,
   routeRevokeRead,
   setupAccountDeleteFakes,

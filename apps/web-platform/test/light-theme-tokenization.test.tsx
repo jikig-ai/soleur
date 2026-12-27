@@ -31,6 +31,7 @@ const SURFACE_GROUPS: readonly string[] = [
   "components/chat/kb-chat-content.tsx",
   "components/chat/tool-use-chip.tsx",
   "components/chat/routed-leaders-strip.tsx",
+  "components/chat/opencode-refusal-banner.tsx",
 
   // Group B — KB
   "components/kb/file-tree.tsx",
@@ -57,6 +58,13 @@ const SURFACE_GROUPS: readonly string[] = [
   "components/settings/project-setup-card.tsx",
   "components/settings/disconnect-repo-dialog.tsx",
   "components/settings/delete-account-dialog.tsx",
+  "components/settings/opencode/opencode-byok-settings-section.tsx",
+  "components/settings/opencode/opencode-connect-wizard.tsx",
+  "components/settings/opencode/opencode-rotation-status-card.tsx",
+  "components/settings/opencode/opencode-notice-card.tsx",
+  "components/settings/opencode/opencode-delete-dialog.tsx",
+  "components/settings/opencode/opencode-offboarding-panel.tsx",
+  "components/settings/opencode/opencode-budget-panel.tsx",
 
   // Group D — Connect-repo / onboarding
   "components/connect-repo/select-project-state.tsx",

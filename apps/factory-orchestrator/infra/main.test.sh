@@ -35,12 +35,41 @@ fi
 pass=0
 fail=0
 
-# --- 1. terraform fmt + validate + test --------------------------------------
-if [[ -f "$INFRA_DIR/tests/supabase-pin.tftest.hcl" ]]; then
-  ok "tests/supabase-pin.tftest.hcl present"
-else
-  bad "tests/supabase-pin.tftest.hcl missing"
+# One provider cache for every init this gate runs (root, Guard 3 graph copy, F8 fixture), so the
+# locked providers are downloaded once. A caller-set TF_PLUGIN_CACHE_DIR is kept.
+if [[ -z "${TF_PLUGIN_CACHE_DIR:-}" ]]; then
+  TF_PLUGIN_CACHE_DIR="${RUNNER_TF_PLUGIN_CACHE_DIR:-${TMPDIR:-/tmp}/factory-orchestrator-tf-plugin-cache}"
 fi
+mkdir -p "$TF_PLUGIN_CACHE_DIR"
+export TF_PLUGIN_CACHE_DIR
+
+# Whether the tests/tf-1.11 render twin runs on Terraform <version>: prints run, skip or bad (unparseable).
+render_twin_verdict() {
+  if [[ ! "$1" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+([-+].*)?$ ]]; then
+    echo bad
+  elif (( BASH_REMATCH[1] > 1 || (BASH_REMATCH[1] == 1 && BASH_REMATCH[2] >= 11) )); then
+    echo run
+  else
+    echo skip
+  fi
+}
+for row in 1.10.5:skip 1.11.0:run 2.0.0:run :bad garbage:bad; do
+  got="$(render_twin_verdict "${row%%:*}")"
+  if [[ "$got" == "${row#*:}" ]]; then
+    ok "render twin verdict for Terraform '${row%%:*}' is $got"
+  else
+    bad "render twin verdict for Terraform '${row%%:*}' is '$got', want ${row#*:}"
+  fi
+done
+
+# --- 1. terraform fmt + validate + test --------------------------------------
+for tftest in supabase-pin runner-stages; do
+  if [[ -f "$INFRA_DIR/tests/$tftest.tftest.hcl" ]]; then
+    ok "tests/$tftest.tftest.hcl present"
+  else
+    bad "tests/$tftest.tftest.hcl missing"
+  fi
+done
 
 if [[ "$GUARD_ONLY" -eq 0 ]]; then
   if command -v terraform >/dev/null 2>&1; then
@@ -69,6 +98,30 @@ if [[ "$GUARD_ONLY" -eq 0 ]]; then
     else
       bad "terraform test -no-color failed (rc=$TF_TEST_RC)"
       printf '%s\n' "$TF_TEST_OUT" >&2
+    fi
+    # The render twin needs override_during (Terraform >= 1.11); the CI pin (1.10.5) cannot load it, so it lives in
+    # tests/tf-1.11/, which a plain `terraform validate` or `terraform test` does not read, and runs here only on a
+    # new enough binary, with a visible skip line otherwise.
+    TF_VER="$(terraform version -json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["terraform_version"])' 2>/dev/null || true)"
+    TF_TWIN="$(render_twin_verdict "$TF_VER")"
+    if [[ "$TF_TWIN" == run ]]; then
+      TF_RENDER_RC=0
+      TF_RENDER_OUT="$(
+        (
+          unset "${!TF_VAR_@}" "${!TF_CLI_ARGS@}" "${!TF_LOG@}" "${!CLOUDFLARE_@}" "${!DOPPLER_@}" "${!AWS_@}"
+          terraform test -no-color -test-directory=tests/tf-1.11
+        ) 2>&1
+      )" || TF_RENDER_RC=$?
+      if [[ "$TF_RENDER_RC" -eq 0 ]] && grep -qE '^Success![[:space:]]+2[[:space:]]+passed,[[:space:]]+0[[:space:]]+failed\.$' <<<"$TF_RENDER_OUT"; then
+        ok "terraform test -test-directory=tests/tf-1.11 (render twin, Terraform $TF_VER)"
+      else
+        bad "terraform test -test-directory=tests/tf-1.11 failed (rc=$TF_RENDER_RC)"
+        printf '%s\n' "$TF_RENDER_OUT" >&2
+      fi
+    elif [[ "$TF_TWIN" == skip ]]; then
+      printf 'note runner: render twin tests/tf-1.11 not run (Terraform %s < 1.11)\n' "$TF_VER"
+    else
+      bad "render twin tests/tf-1.11 not run: unparseable Terraform version '$TF_VER'"
     fi
   else
     bad "terraform not installed: fmt/validate/test not run"
@@ -110,16 +163,31 @@ PROD_WEB_SUPABASE_REF = "ifsccnjhym" "dmidffkzhl"
 PROD_INNGEST_SUPABASE_REF = "pigsfuxrui" "opinouvjwy"
 
 BLOCK_KINDS = {"terraform", "provider", "variable", "output", "locals", "resource", "data"}
-PROVIDERS = {"cloudflare", "doppler", "random"}
+PROVIDERS = {"cloudflare", "doppler", "random", "hcloud"}
 PROVIDER_ATTRS = {
-    "cloudflare": {"api_token", "retries", "min_backoff", "max_backoff"},
+    "cloudflare": {"api_token", "retries", "min_backoff", "max_backoff", "alias"},
     "doppler": {"doppler_token"},
     "random": set(),
+    "hcloud": {"token"},
 }
 PROVIDER_PINNED_ATTRS = {
     "cloudflare": {"api_token": "var.cf_factory_api_token"},
     "doppler": {"doppler_token": "var.doppler_token_tf"},
+    # ADR-352 CTO ruling F8: a null or "" token gets a 64-zero placeholder (measured: the 1.63.0
+    # provider refuses a null or non-64-character token at configure time).
+    "hcloud": {"token": 'coalesce(var.hcloud_token_factory, format("%064d", 0))'},
 }
+# ADR-352 CTO ruling F7: exactly one aliased cloudflare provider, `dns`, on the Zone.DNS:Edit token,
+# with the same retry trio as the default provider. Its single consumer is pinned in runner-closed-sets.sh.
+PROVIDER_ALIAS_PINNED = {
+    ("cloudflare", "dns"): {
+        "api_token": "var.cf_api_token_dns_edit",
+        "retries": "6",
+        "min_backoff": "15",
+        "max_backoff": "120",
+    },
+}
+PROVIDER_CONFIGS_EXPECTED = {("cloudflare", None), ("cloudflare", "dns"), ("doppler", None), ("hcloud", None)}
 TERRAFORM_ITEMS = {"backend", "required_providers", "required_version"}
 RESOURCE_TYPES = {
     "cloudflare_r2_bucket",
@@ -173,6 +241,7 @@ ORCH_BINDINGS_PINNED = {
     "MAIN_GUARD_DO": ("durable_object_namespace", {"type", "name", "class_name"}, {"class_name": '"MainGuardDOEntrypoint"'}),
     "CALLBACK_INBOX_DO": ("durable_object_namespace", {"type", "name", "class_name"}, {"class_name": '"CallbackInboxDOEntrypoint"'}),
     "FACTORY_WORKFLOW": ("workflow", {"type", "name", "workflow_name", "class_name"}, {"workflow_name": "local.workflow_name", "class_name": '"FactoryRunWorkflowEntrypoint"'}),
+    "RUNNER_PURGE_WORKFLOW": ("workflow", {"type", "name", "workflow_name", "class_name"}, {"workflow_name": "local.runner_purge_workflow_name", "class_name": '"RunnerPurgeWorkflowEntrypoint"'}),
     "ARTIFACT_BUCKET": ("r2_bucket", {"type", "name", "bucket_name", "jurisdiction"}, {"bucket_name": "cloudflare_r2_bucket.factory_artifact_store_eu.name", "jurisdiction": '"eu"'}),
     "COMPOUNDING_QUEUE": ("queue", {"type", "name", "queue_name"}, {"queue_name": "cloudflare_queue.factory_compounding_eu.queue_name"}),
     "WORKER_ORIGIN": ("plain_text", {"type", "name", "text"}, {"text": "var.worker_origin"}),
@@ -217,6 +286,9 @@ OUTPUTS_PINNED = {
     "compounding_dlq_name": "cloudflare_queue.factory_compounding_dlq_eu.queue_name",
     "access_application_domain": "cloudflare_zero_trust_access_application.factory_staging_dispatch.domain",
     "doppler_config": "doppler_config.factory_staging.name",
+    "runner_tunnel_id": "one(cloudflare_zero_trust_tunnel_cloudflared.factory_runner[*].id)",
+    "runner_access_aud": "one(cloudflare_zero_trust_access_application.factory_runner[*].aud)",
+    "runner_server_id": "one(hcloud_server.factory_runner[*].id)",
 }
 LOCALS_PINNED = {
     "cf_account_id": f'"{SOLEUR_ACCOUNT_ID}"',
@@ -225,6 +297,7 @@ LOCALS_PINNED = {
     "script_name": '"soleur-factory-orchestrator-staging"',
     "dispatch_sink_script_name": '"soleur-factory-dispatch-sink-staging"',
     "workflow_name": '"soleur-factory-run-staging"',
+    "runner_purge_workflow_name": '"soleur-factory-runner-purge-staging"',
     "dispatch_hostname": '"dispatch-staging.soleur.ai"',
     "dispatch_url": '"https://${local.dispatch_hostname}/v1/dispatch"',
     "worker_dist_file": '"${path.module}/../worker/dist/index.js"',
@@ -690,6 +763,10 @@ def parse_depends_on_refs(expr):
 def scan_files(tf_map, extra_filenames=()):
     out = []
     for fname in extra_filenames:
+        # runner.auto.tfvars at the root is the one committed tfvars file (ADR-352 F11, F24); its
+        # closed eight-name set is checked by tests/runner-closed-sets.sh.
+        if fname == "runner.auto.tfvars":
+            continue
         if fname.endswith((".tf.json", ".tofu", ".tofu.json", ".tfvars", ".tfvars.json")):
             out.append(f"{fname}: JSON/OpenTofu/tfvars config is disallowed in this root")
     if not tf_map:
@@ -697,6 +774,7 @@ def scan_files(tf_map, extra_filenames=()):
         return out
 
     local_defs = {}
+    provider_configs = []
     backends = []
     resources = []
     outputs_seen = {}
@@ -841,9 +919,27 @@ def scan_files(tf_map, extra_filenames=()):
                     a = i.get("attr") or i.get("block")
                     if "block" in i or a not in PROVIDER_ATTRS.get(name, set()):
                         out.append(f'{rel}: provider "{name}": {a} disallowed (allowlist: {sorted(PROVIDER_ATTRS.get(name, set()))})')
-                for pa, want_pa in PROVIDER_PINNED_ATTRS.get(name, {}).items():
-                    if not pinned(pat.get(pa, []), want_pa):
-                        out.append(f'{rel}: provider "{name}": {pa} must be pinned to {want_pa}')
+                alias = None
+                if "alias" in pat:
+                    try:
+                        alias = literal(pat["alias"])
+                    except NonLiteral:
+                        alias = "<non-literal>"
+                provider_configs.append((name, alias))
+                if alias is None:
+                    for pa, want_pa in PROVIDER_PINNED_ATTRS.get(name, {}).items():
+                        if not pinned(pat.get(pa, []), want_pa):
+                            out.append(f'{rel}: provider "{name}": {pa} must be pinned to {want_pa}')
+                else:
+                    want_alias = PROVIDER_ALIAS_PINNED.get((name, alias))
+                    if want_alias is None:
+                        out.append(f'{rel}: provider "{name}" alias {alias!r} not in closed set')
+                    else:
+                        if set(pat.keys()) != set(want_alias) | {"alias"}:
+                            out.append(f'{rel}: provider "{name}" alias {alias!r} attributes mismatch (got {sorted(pat.keys())})')
+                        for pa, want_pa in want_alias.items():
+                            if not pinned(pat.get(pa, []), want_pa):
+                                out.append(f'{rel}: provider "{name}" alias {alias!r}: {pa} must be pinned to {want_pa}')
             elif kind == "terraform":
                 for i in b["body"]:
                     a = i.get("attr") or i.get("block")
@@ -868,6 +964,10 @@ def scan_files(tf_map, extra_filenames=()):
                         if nb["block"] != "lifecycle":
                             out.append(f"{rel}: resource {rtype}.{name}: nested block {nb['block']} disallowed")
                     resources.append((rel, rtype, name, b["body"]))
+
+    # 0. Provider configurations (closed set, one block each)
+    if sorted(provider_configs, key=str) != sorted(PROVIDER_CONFIGS_EXPECTED, key=str):
+        out.append(f"provider configurations mismatch: got {sorted(provider_configs, key=str)}, expected {sorted(PROVIDER_CONFIGS_EXPECTED, key=str)}")
 
     # 1. Pinned locals (closed set)
     for ln in sorted(set(local_defs) - set(LOCALS_PINNED)):
@@ -975,8 +1075,19 @@ def scan_files(tf_map, extra_filenames=()):
                 out.append(f'{where}: jurisdiction must be "eu"')
         elif rtype == "cloudflare_workflow":
             seen_workflows += 1
-            if not pinned(at.get("workflow_name", []), "local.workflow_name"):
-                out.append(f"{where}: workflow_name must be local.workflow_name")
+            want_wf = {
+                "factory_run": ("local.workflow_name", '"FactoryRunWorkflowEntrypoint"'),
+                "runner_purge": ("local.runner_purge_workflow_name", '"RunnerPurgeWorkflowEntrypoint"'),
+            }.get(name)
+            if want_wf is None:
+                out.append(f"{where}: cloudflare_workflow name {name!r} not in closed set")
+            else:
+                if not pinned(at.get("workflow_name", []), want_wf[0]):
+                    out.append(f"{where}: workflow_name must be {want_wf[0]}")
+                if not pinned(at.get("class_name", []), want_wf[1]):
+                    out.append(f"{where}: class_name must be {want_wf[1]}")
+                if not pinned(at.get("script_name", []), "cloudflare_workers_script.factory_orchestrator.script_name"):
+                    out.append(f"{where}: script_name must reference cloudflare_workers_script.factory_orchestrator.script_name")
             if not pinned(at.get("jurisdiction", []), '"eu"'):
                 out.append(f'{where}: jurisdiction must be "eu"')
         elif rtype == "cloudflare_workers_script":
@@ -1282,7 +1393,7 @@ def scan_files(tf_map, extra_filenames=()):
         or seen_buckets != 1
         or seen_lifecycles != 1
         or seen_queues != 2
-        or seen_workflows != 1
+        or seen_workflows != 2
         or seen_access_apps != 1
         or seen_access_policies != 1
         or seen_doppler_configs != 1
@@ -1303,12 +1414,24 @@ def scan_files(tf_map, extra_filenames=()):
     return out
 
 
-# Read real files once from disk
+# Read real files once from disk. The factory-runner files (runner-*.tf at the root, ADR-352) carry
+# count-gated resources and their own closed sets: tests/runner-closed-sets.sh owns them, so this
+# Gate 2 scanner reads only the other root .tf files. tests/fixtures/** is not part of the root.
+def _gate2_owned(rel_parts):
+    if rel_parts[0] == "tests":
+        return False
+    return not (len(rel_parts) == 1 and rel_parts[0].startswith("runner-") and rel_parts[0].endswith(".tf"))
+
+
 all_files = sorted(
     p for p in infra_root.rglob("*") if p.is_file() and ".terraform" not in p.relative_to(infra_root).parts
 )
-base_tf = {str(p.relative_to(infra_root)): p.read_text() for p in all_files if p.name.endswith(".tf")}
-extra_names = [p.name for p in all_files if not p.name.endswith(".tf")]
+base_tf = {
+    str(p.relative_to(infra_root)): p.read_text()
+    for p in all_files
+    if p.name.endswith(".tf") and _gate2_owned(p.relative_to(infra_root).parts)
+}
+extra_names = [str(p.relative_to(infra_root)) for p in all_files if not p.name.endswith(".tf")]
 
 results = []
 
@@ -1740,6 +1863,40 @@ MUTATIONS = [
      '  lifecycle {\n    prevent_destroy = true\n  }',
      '  lifecycle {\n    prevent_destroy = true\n    precondition {\n      condition     = true\n      error_message = "leak"\n    }\n  }',
      "lifecycle { prevent_destroy = true } is required"),
+    # ADR-352 (factory-runner) edits to the Gate 2 files.
+    ("M87_hcloud_token_unpinned", "main.tf",
+     '  token = coalesce(var.hcloud_token_factory, format("%064d", 0))',
+     '  token = var.hcloud_token_factory',
+     'provider "hcloud": token must be pinned'),
+    ("M88_dns_alias_on_factory_token", "main.tf",
+     '  alias     = "dns"\n  api_token = var.cf_api_token_dns_edit',
+     '  alias     = "dns"\n  api_token = var.cf_factory_api_token',
+     "alias 'dns': api_token must be pinned to var.cf_api_token_dns_edit"),
+    ("M89_rogue_cloudflare_alias", "main.tf",
+     'provider "doppler" {',
+     'provider "cloudflare" {\n  alias     = "rogue"\n  api_token = var.cf_factory_api_token\n}\n\nprovider "doppler" {',
+     "alias 'rogue' not in closed set"),
+    ("M90_runner_purge_workflow_non_eu", "worker.tf",
+     '  class_name    = "RunnerPurgeWorkflowEntrypoint"\n  jurisdiction  = "eu"',
+     '  class_name    = "RunnerPurgeWorkflowEntrypoint"\n  jurisdiction  = "default"',
+     'jurisdiction must be "eu"'),
+    ("M91_runner_purge_binding_wrong_class", "worker.tf",
+     '      workflow_name = local.runner_purge_workflow_name\n      class_name    = "RunnerPurgeWorkflowEntrypoint"',
+     '      workflow_name = local.runner_purge_workflow_name\n      class_name    = "FactoryRunWorkflowEntrypoint"',
+     'RUNNER_PURGE_WORKFLOW binding must reference "RunnerPurgeWorkflowEntrypoint"'),
+    ("M92_runner_purge_workflow_dropped", "worker.tf",
+     'resource "cloudflare_workflow" "runner_purge" {',
+     'resource "cloudflare_workflow" "runner_purge_renamed" {',
+     "cloudflare_workflow name 'runner_purge_renamed' not in closed set"),
+    ("M93_hcloud_provider_dropped", "main.tf",
+     'provider "hcloud" {\n  token = coalesce(var.hcloud_token_factory, format("%064d", 0))\n}',
+     '',
+     "provider configurations mismatch"),
+    # `steady` cannot see a reference inside a dynamic block (terraform show -json drops it), so this rule is the refusal.
+    ("M94_dynamic_block", "worker.tf",
+     "  lifecycle {",
+     '  dynamic "placement" {\n    for_each = [local.script_name]\n    content {}\n  }\n  lifecycle {',
+     "nested block dynamic disallowed"),
 ]
 
 for label, fname, old, new, expect in MUTATIONS:
@@ -1764,6 +1921,14 @@ if empty_viols and "floor: scanned 0 .tf files" in "\n".join(empty_viols):
 else:
     results.append(("FAIL", f"mutation M23_empty_dir_floor: got {empty_viols!r}"))
 
+# M95: the word "dynamic" in a comment is not a block
+commented = base_tf["worker.tf"].replace("  lifecycle {", '  # dynamic "placement" {}: a dynamic block is refused here\n  lifecycle {', 1)
+comment_viols = scan_files(dict(base_tf, **{"worker.tf": commented}))
+if commented != base_tf["worker.tf"] and not comment_viols:
+    results.append(("OK", "mutation M95_dynamic_in_a_comment stays clean"))
+else:
+    results.append(("FAIL", f"mutation M95_dynamic_in_a_comment: got {comment_viols!r}"))
+
 for status, msg in results:
     print(f"{status}\t{msg}")
 PY
@@ -1776,6 +1941,12 @@ while IFS=$'\t' read -r status msg; do
     bad "$msg"
   fi
 done <<< "$PY_OUT"
+
+# --- 4. factory-runner (ADR-352) closed sets, Guard 1 and Guard 3 rows --------
+# Sourced so its rows land in this file's counters; it reads INFRA_DIR, GUARD_ONLY and the one
+# TF_PLUGIN_CACHE_DIR exported above (shared by the root init, the graph copy and the F8 fixture).
+# shellcheck source=tests/runner-closed-sets.sh
+source "$INFRA_DIR/tests/runner-closed-sets.sh"
 
 printf '\nSummary: %d passed, %d failed\n' "$pass" "$fail"
 if [[ "$fail" -ne 0 ]]; then

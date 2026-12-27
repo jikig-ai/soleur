@@ -67,6 +67,7 @@ import { cronMergeQueueStallDispatch } from "@/server/inngest/functions/cron-mer
 import { cronNag4216Readiness } from "@/server/inngest/functions/cron-nag-4216-readiness";
 import { cronOauthProbe } from "@/server/inngest/functions/cron-oauth-probe";
 import { cronPlausibleGoals } from "@/server/inngest/functions/cron-plausible-goals";
+import { cronRepoBindingRecheck } from "@/server/inngest/functions/cron-repo-binding-recheck";
 import { cronReviewReminder } from "@/server/inngest/functions/cron-review-reminder";
 import { cronRoadmapReview } from "@/server/inngest/functions/cron-roadmap-review";
 import { cronRulePrune } from "@/server/inngest/functions/cron-rule-prune";
@@ -177,6 +178,7 @@ const handlers = serve({
     cronNag4216Readiness,
     cronOauthProbe,
     cronPlausibleGoals,
+    cronRepoBindingRecheck,
     cronReviewReminder,
     cronRoadmapReview,
     cronRulePrune,

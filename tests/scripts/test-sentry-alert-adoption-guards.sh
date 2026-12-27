@@ -41,7 +41,7 @@ BINDING="$REPO_ROOT/scripts/sentry-monitor-binding-gate.sh"
 CREATE_GATE="$REPO_ROOT/scripts/sentry-create-gate.sh"
 WF="$REPO_ROOT/.github/workflows/apply-sentry-infra.yml"
 pass=0; fail=0
-EXPECTED_TESTS=91
+EXPECTED_TESTS=93
 
 TMPD=$(mktemp -d); trap 'rm -rf "$TMPD"' EXIT
 
@@ -103,12 +103,33 @@ _err() { "$@" 2>&1 >/dev/null; }
 # Rows A8/A9 are exactly the claim "this invocation exists in THAT job", so
 # counting across the whole file would satisfy both rows from one call — the
 # asymmetry Guard A exists to close. Slice per job.
-_job_region() { # $1=job name -> that job's YAML on stdout
+_job_region() { # $1=job name [$2=workflow path] -> that job's YAML on stdout
   awk -v job="  $1:" '
     $0 == job { injob = 1; next }
     injob && /^  [a-z_-]+:$/ { injob = 0 }
     injob { print }
-  ' "$WF"
+  ' "${2:-$WF}"
+}
+
+# The PR-time plan runs inside the single collapsed `sentry-destroy-required`
+# job (#14320, ADR-032 2026-12-18 amendment). That job also holds the checkout,
+# the detect step, the verdict step and a header comment, so a region-text
+# predicate over it can be satisfied by a COMMENT or by the wrong step (D8c).
+# For that job the predicates read the comment-stripped `run` of its `id: gate`
+# step, parsed from the YAML; `apply` keeps its region greps.
+GATE_JOB=sentry-destroy-required
+_gate_run() { # [$1=workflow path] -> comment-stripped run of jobs.<GATE_JOB> step id=gate
+  python3 - "${1:-$WF}" "$GATE_JOB" <<'PYEOF'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1]))
+steps = [s for s in ((doc.get("jobs") or {}).get(sys.argv[2]) or {}).get("steps") or [] if s.get("id") == "gate"]
+if len(steps) != 1:
+    sys.exit(f"want exactly one id=gate step in jobs.{sys.argv[2]}, found {len(steps)}")
+print("\n".join(l for l in (steps[0].get("run") or "").split("\n") if not l.lstrip().startswith("#")))
+PYEOF
+}
+_guard_text() { # $1=job $2=workflow path -> the text A2/A8/A9 read for that job
+  if [[ "$1" == "$GATE_JOB" ]]; then _gate_run "$2"; else _job_region "$1" "$2"; fi
 }
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -134,6 +155,23 @@ t_a1_issue_alert_create_red() {
 # either alone is satisfiable by an implementation that still greens on an ack:
 # the SCRIPT never reads a commit message, and the workflow INVOCATIONS sit
 # outside every ack-conditional branch.
+# _a2_placement <workflow> -> "ok", or "bad(<job> tw=<n> ack=<n>)". In the
+# collapsed job it reads the comment-stripped gate run, so a comment naming the
+# tripwire above the ack cannot stand in for the call (AG2).
+_a2_placement() {
+  local job
+  for job in "$GATE_JOB" apply; do
+    local region tw ack
+    region=$(_guard_text "$job" "$1")
+    tw=$(grep -n 'sentry-issue-alert-create-tripwire.sh' <<<"$region" | head -1 | cut -d: -f1)
+    ack=$(grep -n '^\s*ack_destroy=false' <<<"$region" | head -1 | cut -d: -f1)
+    if [[ -z "$tw" || -z "$ack" || "$tw" -ge "$ack" ]]; then
+      echo "bad($job tw=${tw:-none} ack=${ack:-none})"
+      return
+    fi
+  done
+  echo ok
+}
 t_a2_not_ack_reachable() {
   local reads_msg structural=ok
   # Anchor on the READ, never on the bare token. The tripwire's own error message
@@ -144,17 +182,7 @@ t_a2_not_ack_reachable() {
     | grep -cE 'HEAD_MSG|POLICY_MSGS|EVENT_MSGS_JSON|ack_destroy|head_commit|git[[:space:]]+log' || true)
   # In both jobs the tripwire call must precede the first `ack_destroy=` line —
   # everything after that point is inside the ack's blast radius.
-  local job
-  for job in plan_pr apply; do
-    local region tw ack
-    region=$(_job_region "$job")
-    tw=$(grep -n 'sentry-issue-alert-create-tripwire.sh' <<<"$region" | head -1 | cut -d: -f1)
-    ack=$(grep -n '^\s*ack_destroy=false' <<<"$region" | head -1 | cut -d: -f1)
-    if [[ -z "$tw" || -z "$ack" || "$tw" -ge "$ack" ]]; then
-      structural="bad($job tw=${tw:-none} ack=${ack:-none})"
-      break
-    fi
-  done
+  structural=$(_a2_placement "$WF")
   if [[ "$reads_msg" -eq 0 && "$structural" == "ok" ]]; then
     _report "A2 [ack-destroy] cannot reach the tripwire (script reads no commit message; both calls precede the ack)" ok
   else
@@ -255,23 +283,28 @@ t_a7_update_green() {
 # A8/A9 — the invocation rows. Rows A1-A7 all run against one fixture through one
 # entry point, so a single wired call would satisfy the entire matrix while
 # reproducing the exact asymmetry Guard A exists to close: before this PR
-# `sentry-create-gate.sh` was invoked once, in `plan_pr`, and the `apply` job
-# computed `$resource_creates` and never read it.
-t_a8_a9_invoked_in_both_jobs() {
-  local missing=()
-  local job
-  for job in plan_pr apply; do
-    local region; region=$(_job_region "$job")
+# `sentry-create-gate.sh` was invoked once, in the PR-time plan job, and the
+# `apply` job computed `$resource_creates` and never read it. The PR-time plan
+# now lives in the collapsed `sentry-destroy-required` job, whose gate step is
+# what is read (D8c), so a comment naming every guard cannot satisfy it (AG1).
+_a8_missing() { # <workflow> -> the missing <job>:<guard> pairs, space-separated
+  local missing=() job
+  for job in "$GATE_JOB" apply; do
+    local region; region=$(_guard_text "$job" "$1")
     grep -q 'sentry-issue-alert-create-tripwire.sh' <<<"$region" || missing+=("$job:tripwire")
     grep -q 'sentry-create-gate.sh'                 <<<"$region" || missing+=("$job:create-gate")
     grep -q 'sentry-adoption-plan-assert.sh'        <<<"$region" || missing+=("$job:adoption-assert")
     grep -q 'sentry-monitor-binding-gate.sh'        <<<"$region" || missing+=("$job:binding-gate")
   done
-  if [[ ${#missing[@]} -eq 0 ]]; then
-    _report "A8/A9 every guard is invoked in BOTH plan_pr and apply (no single-job asymmetry)" ok
+  echo "${missing[*]}"
+}
+t_a8_a9_invoked_in_both_jobs() {
+  local missing; missing=$(_a8_missing "$WF")
+  if [[ -z "$missing" ]]; then
+    _report "A8/A9 every guard is invoked in BOTH the sentry-destroy-required gate step and apply (no single-job asymmetry)" ok
   else
-    _report "A8/A9 every guard is invoked in both plan_pr and apply" fail \
-      "missing: ${missing[*]} — a guard wired into one job only leaves the other arm ungated, which is how the apply arm had no create check at all"
+    _report "A8/A9 every guard is invoked in both the sentry-destroy-required gate step and apply" fail \
+      "missing: ${missing} — a guard wired into one job only leaves the other arm ungated, which is how the apply arm had no create check at all"
   fi
 }
 
@@ -293,17 +326,21 @@ t_a8_a9_invoked_in_both_jobs() {
 # must not sit inside any `if`/`elif` block. Measured by indentation — an
 # invocation nested in a conditional is indented deeper than the `if` that opens
 # it, and the shipped calls sit at the same level as the `if` keyword itself.
-t_a11_guards_are_unconditional() {
-  local nested
-  nested=$(python3 - "$WF" <<'PYEOF'
+_a11_nested() { # <workflow> -> one line per guard that is nested or absent
+  python3 - "$1" "$GATE_JOB" <<'PYEOF'
 import sys, yaml
 GUARDS = ["sentry-issue-alert-create-tripwire.sh",
           "sentry-monitor-binding-gate.sh",
           "sentry-adoption-plan-assert.sh"]
 doc = yaml.safe_load(open(sys.argv[1]))
+gate_job = sys.argv[2]
 bad, seen = [], set()
-for jname in ("plan_pr", "apply"):
+for jname in (gate_job, "apply"):
     for step in (doc["jobs"][jname].get("steps") or []):
+        # In the collapsed job only the `id: gate` step counts (D8c): its other
+        # steps (checkout, detect, verdict) must not supply a guard.
+        if jname == gate_job and step.get("id") != "gate":
+            continue
         run = step.get("run")
         if not run:
             continue
@@ -320,19 +357,87 @@ for jname in ("plan_pr", "apply"):
                     if ind != base:
                         bad.append(f"{jname}:{g} indented {ind} vs base {base}")
                     break
-for jname in ("plan_pr", "apply"):
+for jname in (gate_job, "apply"):
     for g in GUARDS:
         if (jname, g) not in seen:
             bad.append(f"{jname}:{g} ABSENT")
 for b in bad:
     print(b)
 PYEOF
-)
+}
+t_a11_guards_are_unconditional() {
+  local nested
+  nested=$(_a11_nested "$WF")
   if [[ -z "$nested" ]]; then
     _report "A11 the tripwire, binding gate and adoption assert run UNCONDITIONALLY in both jobs" ok
   else
     _report "A11 the guards run unconditionally in both jobs" fail \
       "not at the run-script's top level: ${nested} — a correlated rebind creates nothing, so a guard behind \`if resource_creates > 0\` is unreachable on precisely the plans it exists for"
+  fi
+}
+
+# AG1/AG2 — the D8c re-scope is load-bearing. Each mutant is a copy of the
+# workflow that a region-text grep over the collapsed job would still pass,
+# because a COMMENT supplies the string. The re-scoped predicates must go red.
+# Each mutant is first checked to have LANDED (the region grep is fooled), so a
+# mutation that silently missed cannot report a green row.
+_gate_mutant() { # <mode ag1|ag2> <out path> — textual edit of the gate step
+  python3 - "$WF" "$GATE_JOB" "$1" "$2" <<'PYEOF'
+import re, sys
+src, job, mode, out = sys.argv[1:5]
+lines = open(src).read().split("\n")
+GUARDS = ["sentry-issue-alert-create-tripwire.sh", "sentry-create-gate.sh",
+          "sentry-adoption-plan-assert.sh", "sentry-monitor-binding-gate.sh"]
+start = lines.index(f"  {job}:")
+end = next((i for i in range(start + 1, len(lines)) if re.fullmatch(r"  [a-z_-]+:", lines[i])), len(lines))
+gs = next(i for i in range(start, end) if lines[i].strip() == "- name: Full-root plan + destroy gate")
+ge = next((i for i in range(gs + 1, end) if lines[i].startswith("      - ")), end)
+if mode == "ag1":
+    # A job-head comment names all four guards; the calls leave the gate step,
+    # each replaced by an in-run comment naming it.
+    for i in range(gs, ge):
+        if any(g in lines[i] for g in GUARDS) and not lines[i].lstrip().startswith("#"):
+            ind = lines[i][: len(lines[i]) - len(lines[i].lstrip())]
+            lines[i] = ind + "# removed: " + next(g for g in GUARDS if g in lines[i])
+    lines.insert(start + 1, "    # guards: " + " ".join(GUARDS))
+else:
+    # The tripwire call moves below `ack_destroy=false`; a comment naming it
+    # stays where the call was, above the ack.
+    tw = next(i for i in range(gs, ge) if GUARDS[0] in lines[i] and not lines[i].lstrip().startswith("#"))
+    call = lines[tw]
+    ind = call[: len(call) - len(call.lstrip())]
+    lines[tw] = ind + "# " + GUARDS[0] + " runs on this plan"
+    ack = next(i for i in range(gs, ge) if lines[i].strip() == "ack_destroy=false")
+    lines.insert(ack + 1, call)
+open(out, "w").write("\n".join(lines))
+PYEOF
+}
+t_ag1_comment_cannot_supply_a_guard() {
+  local m="$TMPD/ag1.yml" fooled missing nested
+  _gate_mutant ag1 "$m" || { _report "AG1 mutant could not be built" fail ""; return; }
+  fooled=$(_job_region "$GATE_JOB" "$m" | grep -c 'sentry-create-gate.sh' || true)
+  missing=$(_a8_missing "$m"); nested=$(_a11_nested "$m")
+  if [[ "$fooled" -ge 1 && "$missing" == *"$GATE_JOB:tripwire"* && "$missing" == *"$GATE_JOB:create-gate"* \
+        && "$missing" == *"$GATE_JOB:adoption-assert"* && "$missing" == *"$GATE_JOB:binding-gate"* \
+        && "$nested" == *"$GATE_JOB:sentry-issue-alert-create-tripwire.sh ABSENT"* ]]; then
+    _report "AG1 a comment naming every guard does not satisfy A8/A9/A11 once the calls leave the gate step" ok
+  else
+    _report "AG1 a comment naming every guard does not satisfy A8/A9/A11" fail \
+      "landed(region grep fooled)=$fooled missing='$missing' nested='$nested'"
+  fi
+}
+t_ag2_comment_cannot_place_the_tripwire() {
+  local m="$TMPD/ag2.yml" region tw ack placement
+  _gate_mutant ag2 "$m" || { _report "AG2 mutant could not be built" fail ""; return; }
+  region=$(_job_region "$GATE_JOB" "$m")
+  tw=$(grep -n 'sentry-issue-alert-create-tripwire.sh' <<<"$region" | head -1 | cut -d: -f1)
+  ack=$(grep -n '^\s*ack_destroy=false' <<<"$region" | head -1 | cut -d: -f1)
+  placement=$(_a2_placement "$m")
+  if [[ -n "$tw" && -n "$ack" && "$tw" -lt "$ack" && "$placement" == "bad($GATE_JOB "* ]]; then
+    _report "AG2 a comment naming the tripwire above the ack does not satisfy A2 when the call sits below it" ok
+  else
+    _report "AG2 a comment naming the tripwire above the ack does not satisfy A2" fail \
+      "landed(region tw=${tw:-none} < ack=${ack:-none}) placement='$placement'"
   fi
 }
 
@@ -966,7 +1071,7 @@ case "$path" in
   "repos/o/r/actions/runs/101/jobs?filter=all&per_page=100")
     # A decoy job listed FIRST carrying the same step name, succeeded: the job
     # filter must not credit it.
-    decoy=$(job plan_pr success success)
+    decoy=$(job decoy-not-apply success success)
     case "$LA_MODE" in
       first)      json="{\"jobs\":[$decoy,$(job apply success success)]}" ;;
       skipfirst)  json="{\"jobs\":[$decoy,$(job apply skipped none)]}" ;;
@@ -1630,6 +1735,8 @@ t_a7_update_green
 t_a8_a9_invoked_in_both_jobs
 t_a10_runs_before_apply
 t_a11_guards_are_unconditional
+t_ag1_comment_cannot_supply_a_guard
+t_ag2_comment_cannot_place_the_tripwire
 t_a_harness_three_unrelated_creates_pass
 t_g2_1_legacy_update_red
 t_g2_3_second_member_create_red

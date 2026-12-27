@@ -130,14 +130,17 @@ jobs:
           # even when the archive is unchanged.
           printf '{"manifest_yyyy_mm":"%s","schema_version":"1.0"}\n' "$YYYY_MM" >> out/manifest.jsonl
           for prefix in signatures/ allowlist/ tombstones/; do
-            # ListObjectsV2 paginates; --output json gives a stable structure.
-            aws --endpoint-url "$R2_ENDPOINT" s3api list-objects-v2 \
+            # ListObjectsV2 auto-paginates when --max-items is omitted; --output json
+            # exits 0 with 0-byte stdout on a legitimately empty prefix (e.g. tombstones/).
+            # Fail closed on any aws or jq error (never mask with 2>/dev/null or || true).
+            page_json=$(aws --endpoint-url "$R2_ENDPOINT" s3api list-objects-v2 \
               --bucket "$R2_BUCKET" --prefix "$prefix" \
-              --output json 2>/dev/null \
-              | jq -r --arg p "$prefix" \
-                  '(.Contents // []) | sort_by(.Key) | .[] |
-                   {key: .Key, etag: .ETag, size: .Size, last_modified: .LastModified} |
-                   tojson' >> out/manifest.jsonl || true
+              --output json)
+            if [[ -n "$page_json" ]]; then
+              printf '%s\n' "$page_json" \
+                | jq -r 'if type != "object" then error("expected JSON object from list-objects-v2") else (.Contents // []) end | sort_by(.Key) | .[] | {key: .Key, etag: .ETag, size: .Size, last_modified: .LastModified} | tojson' \
+                >> out/manifest.jsonl
+            fi
           done
           lines=$(wc -l < out/manifest.jsonl)
           sha=$(sha256sum out/manifest.jsonl | awk '{print $1}')

@@ -68,7 +68,7 @@ export const FIELD_LISTS: Record<
   [TOOLS.triggerWorkflow]: {
     builder: "github-tools",
     input: ["workflow_id", "ref", "inputs"],
-    server: ["repo"],
+    server: ["repo", "headSha"],
     defaults: {},
   },
   [TOOLS.kbShareCreate]: {
@@ -142,7 +142,7 @@ export const SAMPLES: Record<string, Sample> = {
   },
   [TOOLS.triggerWorkflow]: {
     input: { workflow_id: 4242, ref: "feat/pricing", inputs: { environment: "preview", notify: "false" } },
-    server: { repo: "example-org/example-repo" },
+    server: { repo: "example-org/example-repo", headSha: SHA40 },
   },
   [TOOLS.kbShareCreate]: {
     input: { documentPath: "knowledge-base/pricing/q4.md" },
@@ -153,6 +153,12 @@ export const SAMPLES: Record<string, Sample> = {
     server: {},
   },
 };
+
+/** A workflow request as it was stored before the commit was part of the action (#14595): the same fields without `headSha`. */
+export function withoutCommit<T extends { fields: object }>(action: T): T {
+  const { headSha: _headSha, ...fields } = action.fields as { headSha?: unknown };
+  return { ...action, fields };
+}
 
 /** The set of input keys of a sample whose change MUST flip the hash, per tool (every field of the tool). */
 export function mutateField(tool: string, field: string): Sample {

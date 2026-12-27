@@ -1,5 +1,6 @@
 import type { ScopedMutator } from "swr";
 import type { SWRConfiguration } from "swr";
+import { throwIfSignedOut } from "@/lib/auth/revocation-bounce";
 
 /**
  * Global SWR configuration for the dashboard client-data cache (ADR-067).
@@ -135,6 +136,7 @@ export async function jsonFetcher<T = unknown>(
 ): Promise<T> {
   const url = Array.isArray(key) ? key[0] : key;
   const res = await fetch(url);
+  throwIfSignedOut(res);
   if (!res.ok) {
     throw new Error(`Request failed: ${res.status} ${url}`);
   }

@@ -2,7 +2,7 @@
 category: operations
 tags: [sentry, better-stack, credential-broker, egress-chain, approval-queue, issue-11637]
 date: 2026-12-11
-updated: 2026-12-16
+updated: 2026-12-26
 ---
 
 # Credential broker alerts (#11637)
@@ -25,10 +25,10 @@ Sentry issue (52, 53, 51, 54 and 55). Every emitter sets a fingerprint, so each 
 `(reason, subreason)`, the approval row, the chain stage, or `(mirror, subreason)`. **Resolve an issue after triage. Never archive it:** an
 archived issue stops paging.
 
-The broker ships dark: `FLAG_CREDENTIAL_BROKER` is off in dev and prd, so none of these alerts can fire until the flag is
-turned on for a workspace. A session's environment and chain are fixed when the session starts, so a flip to on
+The broker ships dark: the `credential-broker` flag is off in Flagsmith, so none of these alerts can fire until it is turned
+on for a workspace. `FLAG_CREDENTIAL_BROKER` is only its environment mirror: reading 0 there does not prove the broker is off. A session's environment and chain are fixed when the session starts, so a flip to on
 takes effect at each conversation's NEXT session. A flip to off also reaches a running session in two ways: the hook
-re-reads the flag on every credentialed request and refuses it (`flag-off`), and a warm re-resolve that reads the flag
+re-reads the flag on every GitHub request, a read it would forward without a credential included, and refuses it (`flag-off`), and a warm re-resolve that reads the flag
 as off disposes the live chain (cause `flag-off`), which sends one notice to the agent and no `egress-chain-dead`.
 
 Every step below reads data. None needs a host shell.
@@ -57,6 +57,13 @@ section below says which of its lines ship.
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1h --grep '<marker or session id>'
 ```
 
+The script returns the newest rows, 100 of them unless `--limit` says otherwise, and the limit counts every row, before `jq` picks
+any. So if a query returns as many rows as its limit, older ones are missing: an empty list or a low count is then no proof.
+Raise `--limit`, or keep `--since`, set `--until` to the time of the oldest row you got (the first line), rounded UP to the next
+whole second (`YYYY-MM-DD HH:MM:SS`, UTC), and repeat until fewer rows than the limit come back. Rows of that second come twice:
+count each once. If the oldest time does not change, raise `--limit`. A shorter `--since` does not help: it returns the same
+newest rows. To check, run the command without its `jq` part and count the rows.
+
 ## credential-vend-refused
 
 **Layer:** Sentry, the warning event `credential-vend refused`. It has two tags, `reason` and `subreason`, and no
@@ -67,11 +74,32 @@ event is debounced to one per (reason, subreason) per 10 minutes per process, so
 in Sentry:
 
 ```bash
-doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 6h --grep 'credential-vend refused'
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 6h --limit 1000 --grep 'credential-vend refused'
 ```
+
+A client that repeats a refused request writes a line each time, so check the limit as "Reading the data" says.
 
 The rule has four disjoint groups. Every other refusal is the broker working as designed and pages nobody (AC-A28).
 That covers no-approval, pending, cap, denied-recently, a consume rejection such as expired, and flag `off`.
+It also covers a REST write whose body the Owner's card cannot show whole (#13872): `body-too-large` / `body-over-card-cap`
+(over 64 KiB) and `invalid-action` / `body-not-showable` (not a plain JSON object of the members the card knows). The agent is
+told how to fix the request. The line never holds the text or its size.
+
+These Sentry events tell why a REST card was not shown, or was shown without its content. None of them pages, except
+`op:approval-key-unavailable`, and none holds the text:
+
+- `op:approval-notify-failed` with `extra.channel` `ws-card`: the first send of the card failed. The inbox row is still there.
+- `op:approval-landing-unverifiable`: the approval's own page could not verify or show the stored request.
+- `op:approval-reattach-failed` (any approval card, not only REST): the server could not send a card again when a viewer
+  reconnected. With `extra.cause`, one card failed and the others are still sent: `render` (the view could not be built),
+  `hash-mismatch` (the stored action does not match its hash, or a row from a release before #13872 has no body) or
+  `no-canonical-action` (the row's action is missing or malformed). Without `extra.cause`, the whole step failed and the
+  remaining cards were not sent.
+- `op:approval-card-content-missing` (browser): a pending REST card arrived without its content, so it has no Approve button.
+  The usual cause is a web host on an older release than the tab. Compare the deployed release across hosts, then reload.
+- `op:approval-vend-flag-read-failed` with `extra.stage` `reattach`: the broker flag could not be read when a viewer reconnected,
+  so the card was not sent again.
+- `op:approval-key-unavailable`: the hash key is unset, so the server sends no card again. Its own alert sends an email.
 
 | Group | reason / subreason | Meaning | Action |
 |---|---|---|---|
@@ -97,6 +125,41 @@ RPC codes (`VEND_RPC_CODES`; any other code is dropped and the subreason is the 
 | `PGRST000`-`PGRST003` | PostgREST could not reach the database or its connection pool timed out |
 | `PGRST301`, `PGRST303` | the JWT PostgREST received was rejected |
 | `bad_payload` | the RPC answered a body the broker could not parse |
+
+### Refused reads
+
+The broker refuses fewer reads since PR-3e. A read of another repository goes on to GitHub without a credential
+(`classifyRequest` in `server/credential-broker/classify.ts`; ADR-325, amendment of 2026-12-26). Such a forwarded read
+writes no `credential-vend` line, so its absence here says nothing about whether it was sent.
+
+A read that is still refused writes the usual line, with `source: intercept`. None of the reasons below pages:
+
+| reason / subreason | The read that gets it |
+|---|---|
+| `graphql-refused` | A GraphQL request, a query included. |
+| `not-allowlisted` / `outside-allowlist` | On another repository: push discovery (`class: push-discovery`), a git address in an unusual spelling, a Git LFS request (a download or listing locks), or a GET or HEAD that carries a body. On `uploads.github.com`: every read. |
+| `not-allowlisted` / `no-repository` | An address that names no repository the broker can read, when it is on `codeload.github.com` or `uploads.github.com`, is push discovery or a Git LFS address, or carries a body. |
+| `unclassified` | On the session's repository: a read on any host that carries a body, a Git LFS request that is not a plain download (listing locks included), a git address in an unusual spelling, or an address on `codeload.github.com` or `uploads.github.com` that has no rule. |
+| `invalid-action` / `method-override` | A GET or HEAD with a method-override header, or with `_method` or the name of such a header in a parameter's name. In a value it no longer refuses. |
+| `invalid-action` / `framing` | A request that asks for a protocol upgrade, or whose length headers disagree with its body. |
+| `invalid-action` / `encoding`, `content-type` | A body encoding or type the broker does not read. |
+| `invalid-action` / `request-target` | An address whose path has an escaped `/` or `%` (`%2F`, `%25`) or an empty segment (`//`), one with a `;` anywhere, or another form the broker does not read. A branch name with a slash in a path, such as `branches/feat%2Fx`, gets it. |
+| `invalid-action` / `placeholder-position` | The session's stand-in somewhere other than the one `Authorization` header. |
+| `body-too-large`, no subreason | A body over 3 MiB, also after unzipping: a `git fetch` that lists very many commits, or a GraphQL request. |
+
+List them, newest last. A `git fetch` and a Git LFS download are POSTs, so the query leaves out what the broker classified as
+a write (`rest`, `git-push`) and does not select on `method`. A request refused before classification, or a write with no rule,
+has class `unknown` and is listed too. The limit counts refused writes as well: see "Reading the data".
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 6h --limit 1000 --grep 'credential-vend refused' \
+  | jq -r '.raw | fromjson | .message | if type == "string" then (fromjson? // empty) else . end | objects
+      | select(.msg == "credential-vend refused" and .class != "rest" and .class != "git-push")
+      | "\(.session) \(.request_id) \(.host) \(.method) \(.class) \(.reason) \(.subreason // "-")"'
+```
+
+**Action.** None for a single line: the agent got the reason in its reply. The same reason in many sessions after a release
+is a regression in the classifier: open an issue with the `request_id`, `reason` and `subreason`, never a path.
 
 ## approval-vend-unshown
 
@@ -125,9 +188,8 @@ Then compare the first timestamp with the latest web-platform deploy (`gh run li
 **Layer:** Sentry, the error event with `feature:egress-chain`, `op:egress-chain-dead`, the tag `stage` and the
 fingerprint `["egress-chain-dead", <stage>]`. `extra` holds `conversationId`, `last_ok_ms` (time since the last
 answered probe), `pid_alive`, `exit_code`, `signal`, `uptime_ms` and `rss_kb_last`. **Better Stack:** the warn line
-`SOLEUR_EGRESS_CHAIN_DEAD session=<conversationId> reason=<stage>`, and the chain's scrubbed child lines at warn or
-above (`egress chain child line`, keyed on `session`, `generation` and `stream`, with only `child_level`, the inject host or
-`other`, `status` and `method`; never a path or a body):
+`SOLEUR_EGRESS_CHAIN_DEAD session=<conversationId> reason=<stage>`, and the chain's scrubbed child lines at warn (see "Child
+lines" below):
 
 ```bash
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2h --grep 'SOLEUR_EGRESS_CHAIN_DEAD'
@@ -156,6 +218,78 @@ stage across several conversations after a release is a regression in the image:
 the latest deploy and roll back through the normal release path if they line up. If the token revoke failed during the
 dispose, a separate `feature:github-app op:revoke-installation-token` issue appears. The token still expires within its one hour.
 
+### Child lines
+
+The injector writes one line per request, and the hook relays it. Soleur logs only the scrubbed form, `egress chain child line`
+(`op:child-line` in `server/egress-chain.ts`, `scrubChildLine` in `server/egress-chain/line-scrub.ts`). Its fields:
+
+| Field | Value |
+|---|---|
+| `feature`, `op` | `egress-chain`, `child-line` |
+| `session` | the conversation id |
+| `generation` | which chain of that conversation |
+| `stream` | `stdout` or `stderr` |
+| `child_level` | the injector's own level, such as `info` or `warn` |
+| `host` | one of the four inject hosts, or `other` |
+| `status`, `method` | the HTTP status and method, when the line has them |
+
+There is never a path, query, header or body. Before PR-3e, real request lines carried no `host`, `status` or `method`: the
+injector nests them in an `audit` object that the scrubber did not read.
+
+A line reaches Better Stack in two cases only:
+
+- `child_level` is `warn` or above.
+- `status` is 401 and `host` is an inject host, at most once per chain, host and method in 5 minutes. `child_level` keeps the
+  injector's value, so it can read `info` on such a line.
+
+Every other line is logged at debug and does not ship. So a 403, 404 or 429 that GitHub gives a forwarded read cannot be seen
+here, GitHub's shared limit for anonymous reads included (CTO N10).
+
+## GitHub answered 401
+
+**Layer:** Better Stack only, the `egress chain child line` with `status` 401 (see "Child lines" above). No alert rule reads
+it. One chain (`session` and `generation`) sends at most one such line per host and method in 5 minutes, unless the injector itself
+wrote the line at `warn`. So a count is no number of requests, and a window shorter than 5 minutes can be empty while requests
+still fail. Look here when an agent reports that GitHub rejects its own repository, or after a release that changes the injector.
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 6h --limit 1000 --grep 'egress chain child line' \
+  | jq -r '.raw | fromjson | .message | if type == "string" then (fromjson? // empty) else . end | objects
+      | select(.feature == "egress-chain" and .op == "child-line" and .status == 401)
+      | "\(.session) gen=\(.generation) \(.stream) \(.child_level) \(.host) \(.method) \(.status)"' \
+  | sort | uniq -c
+```
+
+A refused request writes a child line too, and the limit counts it: see "Reading the data".
+
+**Meaning.** The injector swaps the session's stand-in for the token. If that swap stops working, GitHub receives the
+stand-in and rejects it. A 401 is a sign of that, not proof. GitHub also answers 401 to an anonymous read, and the broker now
+forwards such reads. `/user` gives 401, and so does a `git clone` of a repository that is private or does not exist.
+
+| What the lines show | Reading |
+|---|---|
+| The first 401 line came after a release that changed the injector, the hook or the path rules, in any number of sessions | Possibly the swap, or a path rule that misses a route (`secretsPathRules` in `server/egress-chain.ts`). Follow the Action, starting with step 2, before you close it. |
+| Only `GET` or `HEAD`, no such release before the first line, and no agent reported its own repository as rejected | Probably forwarded reads. Nothing to do. |
+| Any 401 line of a session whose agent reported that GitHub rejects its own repository | Treat it as the swap, even with one session and only `GET`: a clone stops at its first `GET`. Follow the Action, starting with step 2. |
+| `POST`, `PUT`, `PATCH` or `DELETE` on `api.github.com` | Not a forwarded read: the broker never forwards these. GitHub rejected the credential of an approved write. |
+| `POST` on `github.com` | Either: a `git fetch` can be forwarded, a push cannot. |
+
+Do not judge by "few" or "most" sessions. Better Stack cannot tell how many sessions had the broker on: the line that would,
+`op:chain-live`, is logged at info and does not ship. While few sessions use the broker, two sessions can be all of them.
+
+GitHub also rejects a token that it revoked early, for example because the App installation was suspended. Check
+`feature:github-app` Sentry issues from the same window.
+
+**Action.** For rejected writes, for a session whose own repository is rejected, and for 401 lines that start after a release:
+
+1. Compare the first 401 with the latest deploy:
+   `gh run list --workflow web-platform-release.yml --event workflow_run -L 5`.
+2. Read the latest measurement of the injector in the image, which includes the swap:
+   `gh run list --workflow egress-chain-measure.yml -L 5`. To measure `main` again:
+   `gh workflow run egress-chain-measure.yml --ref main`.
+3. If the lines start with a release, roll back through the normal release path. Open an issue with the session ids, hosts and
+   methods.
+
 ## egress-chain-refused
 
 **Layer:** Sentry, the error event with `feature:egress-chain`, `op:chain-refused`, the tag `stage` (`mint-failed` or
@@ -173,23 +307,41 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2h --grep '<conversationId>'
 ```
 
-**Meaning.** A cold-dispatched session had `FLAG_CREDENTIAL_BROKER` on and passed B-1/B-11 admission, but no credential
-chain started. The session took the mint-failed posture (no in-sandbox GitHub egress; platform tools and running sessions
-are unaffected), and the agent received a one-time refusal notice. Non-paging `b1-refused` events reach Sentry under
-their own `["egress-chain-refused", "b1-refused"]` issue and are excluded from this alert; `scope-empty`, `web-off`, and
+**Meaning.** A cold-dispatched session had the `credential-broker` flag on and passed B-1/B-11 admission, but no credential
+chain started. The session took the mint-failed posture (no GitHub token in the sandbox; platform tools and running sessions
+are unaffected), and the agent received a one-time refusal notice. Non-paging `b1-refused` and
+`repository-fork-network` events reach Sentry under their own `["egress-chain-refused", <stage>]` issues and are excluded from
+this alert (see `## Egress-chain Sentry issues with no alert rule`); `scope-empty`, `web-off`, and
 `flag-unreadable` are pino info lines only (`flag-unreadable` at `mirror:1` pages via `## egress-chain-flag-unreadable` below).
+
+**What a refused session still reaches** (PR-3e; `OPEN` and `uncredentialedGithubReads` in `server/cc-dispatcher.ts`). No
+refused session has a GitHub token in its sandbox. If web access was read as on, the plain forwarder started and a GitHub App
+installation is known, its commands still reach `github.com`, `api.github.com`, `registry.npmjs.org` and the Actions log hosts,
+without a credential from Soleur. So public repositories stay readable and the session's own private repository does not. This
+is not read-only access: a command that brings its own GitHub credential can write with it. These requests bypass the injector,
+so they write no `credential-vend` line and no child line. `op:refused-session-egress` records for each refused session whether these
+reads were open (`uncredentialedGithubReads`), but at info: it stays on the host and does not reach Better Stack. The reach described here holds for every `chain-refused` stage except `web-off`; the log line is written for every stage. A
+session whose start was ended by a teardown, or whose session files could not be written (`feature:cc-dispatcher op:broker-session-files`), reaches
+none of these hosts.
 
 | Stage | What failed | Read first / Action |
 |---|---|---|
-| `mint-failed` | The scoped GitHub App installation token could not be minted (or failed repository-scope readback). | Check GitHub's status and `feature:github-app` Sentry issues from the same window (private key, installation access, or GitHub API 5xx). If the GitHub App installation lost access to a listed repo, fix the installation; do not fall back to an unscoped token. |
+| `mint-failed` | The scoped GitHub App installation token could not be minted (or failed repository-scope readback). | Check GitHub's status and `feature:github-app` Sentry issues from the same window (private key, installation access, or GitHub API 5xx). If the GitHub App installation lost access to a listed repo, fix the installation; do not fall back to an unscoped token. For a readback refusal, search Better Stack for `Scoped installation token readback refused` in the event's time window and read `reason` (the line carries `installationId`, not the conversation id). For `repository-fork-fields-missing`, see the exception below the table. |
 | `spawn-failed` (pre-spawn, `extra.step` set) | `startBrokerChain` refused before invoking `spawnEgressChain`: `hash-key` (`SENTRY_USERID_PEPPER` unset/empty), `channel-deps` / `no-channel-deps`, `forwarder-spawn`, `posture`, or `admission`. | For `hash-key`, restore `SENTRY_USERID_PEPPER` in Doppler `prd` and redeploy (same root cause as `approval-key-unavailable`). For `forwarder-spawn` or `channel-deps`, search Better Stack for `<conversationId>` and compare against the latest deploy (`gh run list --workflow web-platform-release.yml --event workflow_run -L 5`). |
-| `spawn-failed` (in-spawn, `op:spawn-step-failed` in Better Stack) | `spawnEgressChain` failed at step `chain-cap`, `root`, `tmpfs`, `certs`, `render`, `hook`, `handshake`, `readiness`, `probe`, or `arm`, and tore down its group, token, and tmpfs dir cleanly. | Read the `step` field on `op:spawn-step-failed` and the session's `egress chain child line` entries in Better Stack. `chain-cap` means the host hit its 4-chain concurrency cap (`MAX_CONCURRENT_EGRESS_CHAINS`); the conversation recovers on next cold dispatch once a slot frees. `tmpfs`/`root` points to `/dev/shm` mount or quota; `hook`/`handshake`/`readiness`/`probe` right after a release points to a broken hook bundle or `iron-proxy` binary in the image. |
+| `spawn-failed` (in-spawn, `op:spawn-step-failed` in Better Stack) | `spawnEgressChain` failed at step `chain-cap`, `root`, `tmpfs`, `certs`, `render`, `hook`, `handshake`, `readiness`, `probe`, or `arm`, and tore down its group, token, and tmpfs dir cleanly. | Read the `step` field on `op:spawn-step-failed` and the session's `egress chain child line` entries in Better Stack. `chain-cap` means the host hit its 4-chain concurrency cap (`MAX_CONCURRENT_EGRESS_CHAINS`); the conversation recovers on next cold dispatch once a slot frees. `render` means the session's repository names, ids or stand-in did not pass the checks before the injector's configuration was written. `tmpfs`/`root` points to `/dev/shm` mount or quota; `hook`/`handshake`/`readiness`/`probe` right after a release points to a broken hook bundle or `iron-proxy` binary in the image. |
 
 **Action.** One event is one session; a new conversation retries cold dispatch cleanly. Repeated `mint-failed` or
 `spawn-failed` events across sessions after a release indicate a deploy regression or broken dependency: compare the first
 event's timestamp with the latest `web-platform-release.yml` deploy, turn off `credential-broker` for the affected
 workspace (`soleur:flag-set-role`) if needed, and roll back through the normal release path. Resolve the Sentry issue
 after triage; never archive it.
+
+**Exception: `reason: repository-fork-fields-missing`.** GitHub's reply for a repository that is not explicitly public lacks
+`private`, `fork`, `forks_count` or `allow_forking`, or sends one in another type. Either the reply changed, or GitHub never sent
+the field for that repository (ADR-325, amendment of 2026-12-24, residual 5). It repeats in every new conversation on such a
+repository, and every restart of an idle one. The Action above does not apply. Leave the check, the `credential-broker` flag and
+the release as they are: changing any of them can give the session a token that never passed the fork-network check. Add the
+refusal to #13946, without the repository's name, and get a CTO ruling. Until then, turn the flag on for no further workspace.
 
 ## egress-chain-flag-unreadable
 
@@ -205,9 +357,9 @@ doppler run -p soleur -c prd -- sh -c 'curl -sS -H "Authorization: Bearer $SENTR
   "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?query=feature:egress-chain+op:flag-unreadable&field=id&field=timestamp&field=mirror&field=subreason&statsPeriod=24h"'
 ```
 
-**User effect** (CPO fix-round-2 P6, P6-c):
+**User effect** (CPO, 2026-12-26; replaces fix-round-2 P6, P6-c):
 
-> New repository sessions lose in-sandbox `git`/`gh` to GitHub. The push and read tools keep working, and running sessions are unaffected.
+> New repository sessions can't use `git` or `gh` on their own private repositories. With Agent web access on, they can still read public repositories, but the GitHub push tool may be missing. With it off, they can't reach GitHub at all: the push and read tools are missing too. In running sessions that use the Owner's GitHub access, `git` and `gh` requests to GitHub may be refused until the flag can be read again. Other running sessions keep their GitHub access.
 
 **Fix.** Restore Flagsmith reads: check Flagsmith's status and the shared reader's own Sentry issue from the same
 window. With `flagsmith_configured: false`, the process has no Flagsmith client, so every read falls back. Restore
@@ -240,6 +392,31 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   level while the mirror reads 1 (paged by `egress-chain-flag-unreadable`, above), a non-paging warning for a failed read
   while it reads 0, nothing for a fallen-back read at mirror 0 (CTO fix-round R2, fix-round-2 R2, CTO-4). Only `mirror:1`
   is an outage. `flagsmith_configured: false` means the process has no Flagsmith client, so every read falls back.
+- **`chain-refused` (`stage: repository-fork-network`)** (fingerprint `["egress-chain-refused", "repository-fork-network"]`).
+  The scoped mint refused the session's token, and tried once to revoke it, because a repository that is not public is a
+  fork, has forks or allows forking (ADR-325, amendment of 2026-12-24). A failed revoke reports on its own as
+  `feature:github-app op:revoke-installation-token`. This is a policy refusal, not an outage. Every new conversation on that
+  repository, and every restart of an idle one, is refused again until the repository changes, so events outnumber
+  conversations. The agent gets the reason in its prompt and tells the user when their request needs GitHub. The matching
+  Better Stack line is `Scoped installation token readback refused` with `reason: repository-fork-network` and
+  `installationId`; neither names the repository or the failing condition.
+  To find both for a production refusal, add `field=issue.id` to the events query, then read `conversationId` from the newest
+  event, the repository, and its settings (keep the name out of issues and pull requests):
+
+  ```bash
+  doppler run -p soleur -c prd -- scripts/sentry-issue.sh --latest-event <issue-id>
+  doppler run -p soleur -c prd -- bash -c 'psql "$DATABASE_URL_POOLER" -At -v ON_ERROR_STOP=1 -c "BEGIN TRANSACTION READ ONLY" -c "$0" -c "ROLLBACK"' \
+    "SELECT w.repo_url, c.repo_url FROM public.conversations c JOIN public.workspaces w ON w.id = c.workspace_id WHERE c.id = '<conversationId>'"
+  gh api "repos/<owner>/<repo>" --jq '{private, fork, forks_count, allow_forking}'
+  ```
+
+  The first URL is the repository that the conversation's workspace has now; the second is the one the conversation was created
+  with. The refused session used the repository of the user's active workspace, which can be another one after a switch. An
+  `allow_forking` of `null` means this reply did not carry it, not that forking is off. The lookup only explains the refusal: if
+  it finds nothing, or settings that would have passed, no on-call step is missing, because the refusal needs none.
+  Turning forking off helps only if the repository is not a fork and has no forks. Deleting a fork is not a fix: its objects
+  may stay readable. Do not turn `credential-broker` off to clear it: with the flag off, the session gets today's unscoped
+  token without this check.
 - **`channel-dep-failed`** (tags `request` and `code` from closed sets; fingerprint
   `["egress-chain-channel-dep-failed", <request>, <code>]`; `extra.conversationId`). A failure inside one of the
   dispatcher-side socketpair channel dependencies (`readFlag`, `readWebAccess`, `listLive`, `consume`, `createVend`),
@@ -251,7 +428,10 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   `in_flight_cap_hits` on the chain end line.
 - **`hook-fault`** (tag `fault_op`, one of `handler-catch`, `uncaught`, `reply-guard`, `header-strip-empty`,
   `connect-refused`, `server-bind`; fingerprint `["egress-chain-hook-fault", <fault_op>]`). A fault notice from the hook.
-  It carries no message and no stack by design. Each chain reports a fault op at most once per 5 minutes; the rest are
+  It carries no message and no stack by design. `reply-guard`: the hook refused its own answer, because the action was unknown,
+  an allowed request came without a rewritten request, or the verdict was one the hook cannot carry out (a passthrough, an
+  unknown outcome, or a token for a host outside the four). `header-strip-empty`: a forwarded read had no header left once the
+  identity headers were removed. The request was refused in both cases. Each chain reports a fault op at most once per 5 minutes; the rest are
   counted in `hook_faults_suppressed` on the chain's end line (`SOLEUR_EGRESS_CHAIN_DEAD`, `token-expiry` or
   `chain-ended`). Those end lines are warn level, so they reach Better Stack, whenever `hook_faults_suppressed` or
   `dep_timeouts` is non-empty, or `in_flight_cap_hits` is non-zero; a flood is visible there. Read the session's child lines in Better Stack around the event. The hook's `injector-spawn` and

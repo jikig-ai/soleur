@@ -98,7 +98,7 @@ resource "betteruptime_heartbeat" "web_nic_guard" {
 }
 
 # §4 — runtime Bash synthetic liveness heartbeat (per host; #10455 b, ADR-079 addendum 2026-10-22). Pinged ONLY on a
-# verified pass of one real wrapped Bash call in the RUNNING web container, so a sandbox that breaks between deploys (the
+# verified pass of two real wrapped Bash calls in the RUNNING web container, so a sandbox that breaks between deploys (the
 # 2026-10-06..16 outage, #10445) stops the beat and pages. PERMANENT and INDEPENDENT of the nic-guard and zot beats (folding
 # would re-introduce OR-masking across distinct failure domains; own URL per unit, never shared).
 # period 900 s = the timer cadence; grace 1800 s: a skipped run (deploy lock, restart, memory skip) plus jitter must not page,

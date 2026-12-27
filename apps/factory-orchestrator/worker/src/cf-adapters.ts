@@ -21,7 +21,8 @@ import {
 } from "./contracts.ts";
 import type { QueueBindingPort, R2BucketPort, R2ListResultPort, R2ObjectPort } from "./compounding-pipeline.ts";
 import type { MainGuardStorage, MainGuardStorageTxn } from "./main-guard-do.ts";
-import type { NonceReplayStore, WorkflowStepPort } from "./workflow.ts";
+import type { NonceReplayStore } from "../../contract/canonical-hmac.ts";
+import type { WorkflowStepPort } from "./workflow.ts";
 
 export const CALLBACK_INBOX_HMAC_DOMAIN = "soleur-factory/v1/callback-inbox";
 
@@ -653,6 +654,7 @@ export function adaptCfWorkflowStep(cfStep: {
     name: string,
     options: { readonly type: string; readonly timeout?: string | number },
   ): Promise<{ readonly payload: T; readonly timestamp: Date; readonly type: string }>;
+  sleep(name: string, duration: number | string): Promise<void>;
 }): WorkflowStepPort {
   return {
     do<T>(name: string, fn: () => Promise<T>): Promise<T> {
@@ -667,6 +669,9 @@ export function adaptCfWorkflowStep(cfStep: {
         timeout: options.timeout,
       });
     },
+    sleep(name: string, durationMs: number): Promise<void> {
+      return cfStep.sleep(name, durationMs);
+    },
   };
 }
 
@@ -680,8 +685,12 @@ export interface CfNativeR2BucketLike {
   put(
     key: string,
     value: string | ArrayBuffer | ArrayBufferView,
-    options?: { readonly customMetadata?: Record<string, string> },
-  ): Promise<unknown>;
+    options?: {
+      readonly customMetadata?: Record<string, string>;
+      /** A refused condition makes `put` resolve `null`. `etagMatches` takes `etag`, not `httpEtag`. */
+      readonly onlyIf?: { readonly etagMatches?: string } | Headers;
+    },
+  ): Promise<object | null>;
   get(key: string): Promise<R2ObjectPort | null>;
   delete(keys: string | string[]): Promise<void>;
   list(options?: {
@@ -697,6 +706,10 @@ export function adaptCfR2Bucket(bucket: CfNativeR2BucketLike, jurisdiction: "eu"
     put: async (key: string, value: string): Promise<{ readonly key: string; readonly size: number }> => {
       await bucket.put(key, value);
       return { key, size: UTF8_ENCODER.encode(value).byteLength };
+    },
+    putIfUnchanged: async (key: string, value: string, etag: string | null): Promise<boolean> => {
+      const onlyIf = etag === null ? new Headers({ "If-None-Match": "*" }) : { etagMatches: etag };
+      return (await bucket.put(key, value, { onlyIf })) !== null;
     },
     get: (key: string) => bucket.get(key),
     delete: (keys: string | ReadonlyArray<string>) =>

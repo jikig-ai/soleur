@@ -2,9 +2,12 @@
 # Stub vendor world for the operator-script suites (ADR-264). SOURCED by:
 #   plugins/soleur/test/operator-agent-runnable.test.sh   (Guard 1)
 #   plugins/soleur/test/operator-9321-stages.test.sh
+#   plugins/soleur/test/operator-script.test.sh
+#   plugins/soleur/test/operator-stage-approval-hook.test.sh
 #
 # It builds PATH-shimmed `doppler`, `gh`, `curl`, `openssl` and `jq` that
-#   - answer from files under $STUB_ROOT (no network, no real vendor, ever),
+#   - answer from files under $STUB_ROOT (no network, no real vendor, ever); `git` is NOT shimmed
+#     here, so a suite whose scripts fetch adds its own (g1_world in operator-agent-runnable),
 #   - LOG every call to $STUB_LOG as  <tool>\t<read|mutating>\t<argv>  — argv only,
 #     never a value (a secret travels on stdin or in a child's environment),
 #   - classify a call as READ only when it is on an explicit allowlist of read verbs and

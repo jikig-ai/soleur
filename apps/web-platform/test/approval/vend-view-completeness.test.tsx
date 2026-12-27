@@ -12,6 +12,9 @@ import { cleanup, render } from "@testing-library/react";
 import { ApprovalRequestCard } from "@/components/chat/approval-request-card";
 import { canonicalizeVendAction, type VendCanonicalAction } from "@/server/approval/canonical";
 import { renderApprovalView } from "@/server/approval/render";
+import { parseVendRestBody, vendRestMemberNames } from "@/server/approval/vend-rest-body";
+import { VEND_CARD_COPY } from "@/lib/approval-copy";
+import { restVend } from "../helpers/vend-rest-fixture";
 
 const Z = "0".repeat(40);
 const A = "4be07d1c9f2a8e6b3d5c7a9e1f0b2d4c6a8e0f13";
@@ -27,13 +30,10 @@ const pushFields = () => ({
   capabilities: ["atomic", "report-status"],
   push_options: ["ci.skip", "label=pricing"],
 });
-const restFields = () => ({
-  method: "POST",
-  repository: "example-org/site",
-  path: "/repos/example-org/site/pulls",
-  query: "",
-  body_sha256: "9c".repeat(32),
-});
+const REPO = "example-org/site";
+/** Every member a pull request body may carry (#13872). */
+const MAXIMAL_PR = '{"title":"Fix the form","head":"feat/form","base":"main","body":"Adds a check.","draft":true,"maintainer_can_modify":true}';
+const restFields = (bodyText: string = MAXIMAL_PR) => restVend({ endpoint: "pull-request", repository: REPO, bodyText }).fields;
 
 /** The card's visible text for one action (Owner, pending). */
 function cardText(action: VendCanonicalAction): string {
@@ -87,10 +87,31 @@ const PUSH_MUTATIONS: Array<[string, () => Record<string, unknown>]> = [
 ];
 
 const REST_MUTATIONS: Array<[string, () => [string, Record<string, unknown>]]> = [
-  ["repository (and its path)", () => ["api.github.com", { ...restFields(), repository: "example-org/other", path: "/repos/example-org/other/pulls" }]],
-  ["path: the other endpoint", () => ["api.github.com", { ...restFields(), path: "/repos/example-org/site/issues/7/comments" }]],
-  ["body_sha256", () => ["api.github.com", { ...restFields(), body_sha256: "4a".repeat(32) }]],
+  ["repository (and its path)", () => ["api.github.com", restVend({ endpoint: "pull-request", repository: "example-org/other", bodyText: MAXIMAL_PR }).fields]],
+  ["path: the other endpoint", () => ["api.github.com", restVend({ repository: REPO }).fields]],
+  ["body and body_sha256", () => ["api.github.com", restFields(MAXIMAL_PR.replace("a check", "one check"))]],
 ];
+
+/** The text of the card's body block alone: the fingerprint row above it changes with any member and would hide a lost one. */
+function bodyRegionText(fields: Record<string, unknown>): string {
+  const { container, unmount } = render(
+    <ApprovalRequestCard
+      approvalId="00000000-0000-4000-8000-000000000006"
+      view={renderApprovalView(canonicalizeVendAction("rest", "api.github.com", fields))}
+      status="pending"
+      expiresAt="2026-10-28T10:54:00Z"
+      requestCount={1}
+      viewerRole="owner"
+      agentWaiting={false}
+      actionSha256={"ab".repeat(32)}
+      onDecide={vi.fn(() => true)}
+      now={() => Date.parse("2026-10-28T10:00:00Z")}
+    />,
+  );
+  const t = container.querySelector('[data-testid="vend-body"]')?.textContent ?? "";
+  unmount();
+  return t;
+}
 
 describe("git-push: each hashed field changes the card (AC-A24)", () => {
   let base = "";
@@ -120,7 +141,7 @@ describe("rest: each hashed field changes the card (AC-A24)", () => {
   });
 
   it("the base card shows every bound value, the single-value method and host included", () => {
-    for (const v of ["POST", "api.github.com", "example-org/site", "/repos/example-org/site/pulls", "9c".repeat(32)]) expect(base, v).toContain(v);
+    for (const v of ["POST", "api.github.com", "example-org/site", "/repos/example-org/site/pulls", restFields().body_sha256]) expect(base, v).toContain(v);
   });
 
   it.each(REST_MUTATIONS)("%s", (_name, build) => {
@@ -133,6 +154,51 @@ describe("rest: each hashed field changes the card (AC-A24)", () => {
   });
 });
 
+describe("rest: each member of the body changes the body block, under its own label (#13872)", () => {
+  const L = VEND_CARD_COPY.label;
+  const C = VEND_CARD_COPY.bodyBlock;
+  /** member -> [its label, a new literal value, how the card shows that value]. */
+  const PR_MEMBERS: Record<string, [string, string, string]> = {
+    title: [L.prTitle, '"Zq title"', "Zq title"],
+    head: [L.prHead, '"zq-head"', "zq-head"],
+    base: [L.prBase, '"zq-base"', "zq-base"],
+    body: [L.prDescription, '"Zq description"', "Zq description"],
+    draft: [L.prDraft, "false", C.no],
+    maintainer_can_modify: [L.prMaintainerEdits, "false", C.no],
+  };
+
+  it("the members are the ones the maximal body parses to: six, none without a row here", () => {
+    const parsed = parseVendRestBody("/repos/{repo}/pulls", MAXIMAL_PR);
+    expect(parsed).not.toBeNull();
+    expect(Object.keys(parsed as object).filter((k) => k !== "endpoint")).toHaveLength(6);
+    expect(Object.keys(JSON.parse(MAXIMAL_PR)).sort()).toEqual(Object.keys(PR_MEMBERS).sort());
+    // The parser's own lists: a member it learns to accept fails here until the card shows it.
+    expect(vendRestMemberNames("/repos/{repo}/pulls").sort()).toEqual(Object.keys(PR_MEMBERS).sort());
+    expect(vendRestMemberNames("/repos/{repo}/issues/{n}/comments")).toEqual(["body"]);
+  });
+
+  it.each(Object.entries(PR_MEMBERS))("%s", (member, [label, literal, shown]) => {
+    const base = bodyRegionText(restFields());
+    const changed = MAXIMAL_PR.replace(new RegExp(`("${member}":)(?:"[^"]*"|true)`), (_m, k: string) => `${k}${literal}`);
+    expect(changed).not.toBe(MAXIMAL_PR);
+    const t = bodyRegionText(restFields(changed));
+    expect(t).not.toBe(base);
+    expect(t).toContain(`${label}${shown}`);
+  });
+
+  it.each(["body", "draft", "maintainer_can_modify"])("%s left out differs from sent", (member) => {
+    const without = MAXIMAL_PR.replace(new RegExp(`,"${member}":(?:"[^"]*"|true)`), "");
+    expect(without).not.toBe(MAXIMAL_PR);
+    expect(bodyRegionText(restFields(without))).not.toBe(bodyRegionText(restFields()));
+  });
+
+  it("a comment's text", () => {
+    const at = (bodyText: string) => bodyRegionText(restVend({ repository: REPO, bodyText }).fields);
+    expect(at('{"body":"one"}')).toContain(`${L.comment}one`);
+    expect(at('{"body":"one"}')).not.toBe(at('{"body":"two"}'));
+  });
+});
+
 describe("the mutation list covers every hashed field (a new field fails here until it has a row)", () => {
   it("git-push fields", () => {
     const a = canonicalizeVendAction("git-push", "github.com", pushFields());
@@ -141,6 +207,6 @@ describe("the mutation list covers every hashed field (a new field fails here un
   });
   it("rest fields", () => {
     const a = canonicalizeVendAction("rest", "api.github.com", restFields());
-    expect(Object.keys(a.fields).sort()).toEqual(["body_sha256", "host", "kind", "method", "path", "query", "repository"]);
+    expect(Object.keys(a.fields).sort()).toEqual(["body", "body_sha256", "host", "kind", "method", "path", "query", "repository"]);
   });
 });

@@ -56,6 +56,14 @@ vi.mock("@/server/observability", () => ({
 import {
   createProbeOctokit,
 } from "../../../server/github/probe-octokit";
+import { OpsInstallationNotAllowedError } from "../../../server/github/installation-errors";
+import { OPS_ALLOWED_ACCOUNT_IDS } from "../../../server/github/ops-bindings";
+
+const ALLOWED_OPS_INSTALLATION = {
+  id: 12345,
+  account: { id: OPS_ALLOWED_ACCOUNT_IDS[0], login: "jikig-ai", type: "Organization" },
+  suspended_at: null,
+};
 
 function httpError(message: string, status: number): Error {
   const err = new Error(message);
@@ -109,7 +117,7 @@ describe("createProbeOctokit retry-on-401", () => {
   });
 
   test("succeeds on first attempt without retry", async () => {
-    mockRequest.mockResolvedValueOnce({ data: { id: 12345 } });
+    mockRequest.mockResolvedValueOnce({ data: ALLOWED_OPS_INSTALLATION });
     const fakeOctokit = { request: vi.fn() };
     mockGetInstallationOctokit.mockResolvedValueOnce(fakeOctokit);
 
@@ -120,6 +128,26 @@ describe("createProbeOctokit retry-on-401", () => {
     expect(mockRequest).toHaveBeenCalledTimes(1);
   });
 
+  test("refuses external, suspended, or missing-account installations immediately without retry", async () => {
+    for (const badData of [
+      { id: 12345, account: { id: 999999999, login: "ext", type: "Organization" }, suspended_at: null },
+      { id: 12345, account: { id: OPS_ALLOWED_ACCOUNT_IDS[0], login: "jikig-ai", type: "Organization" }, suspended_at: "2026-12-23T00:00:00Z" },
+      { id: 12345, account: null, suspended_at: null },
+    ]) {
+      mockRequest.mockReset();
+      mockGetInstallationOctokit.mockReset();
+      MockApp.mockClear();
+      mockRequest.mockResolvedValueOnce({ data: badData });
+
+      await expect(createProbeOctokit()).rejects.toBeInstanceOf(
+        OpsInstallationNotAllowedError,
+      );
+      expect(MockApp).toHaveBeenCalledTimes(1);
+      expect(mockRequest).toHaveBeenCalledTimes(1);
+      expect(mockGetInstallationOctokit).not.toHaveBeenCalled();
+    }
+  });
+
   test("retries once on 401 JWT decode failure, succeeds on second attempt", async () => {
     const err401 = httpError(
       "A JSON web token could not be decoded",
@@ -127,7 +155,7 @@ describe("createProbeOctokit retry-on-401", () => {
     );
     mockRequest
       .mockRejectedValueOnce(err401)
-      .mockResolvedValueOnce({ data: { id: 12345 } });
+      .mockResolvedValueOnce({ data: ALLOWED_OPS_INSTALLATION });
     const fakeOctokit = { request: vi.fn() };
     mockGetInstallationOctokit.mockResolvedValueOnce(fakeOctokit);
 
@@ -146,7 +174,7 @@ describe("createProbeOctokit retry-on-401", () => {
     mockRequest
       .mockRejectedValueOnce(err401)
       .mockRejectedValueOnce(err401)
-      .mockResolvedValueOnce({ data: { id: 12345 } });
+      .mockResolvedValueOnce({ data: ALLOWED_OPS_INSTALLATION });
     const fakeOctokit = { request: vi.fn() };
     mockGetInstallationOctokit.mockResolvedValueOnce(fakeOctokit);
 
@@ -288,7 +316,7 @@ describe("createProbeOctokit retry-on-401", () => {
     );
     mockRequest
       .mockRejectedValueOnce(errTimeout)
-      .mockResolvedValueOnce({ data: { id: 12345 } });
+      .mockResolvedValueOnce({ data: ALLOWED_OPS_INSTALLATION });
     const fakeOctokit = { request: vi.fn() };
     mockGetInstallationOctokit.mockResolvedValueOnce(fakeOctokit);
 
@@ -321,7 +349,7 @@ describe("createProbeOctokit retry-on-401", () => {
 
   test("forwards opts.signal to installation discovery request (#13981)", async () => {
     const controller = new AbortController();
-    mockRequest.mockResolvedValueOnce({ data: { id: 12345 } });
+    mockRequest.mockResolvedValueOnce({ data: ALLOWED_OPS_INSTALLATION });
     const fakeOctokit = { request: vi.fn() };
     mockGetInstallationOctokit.mockResolvedValueOnce(fakeOctokit);
 

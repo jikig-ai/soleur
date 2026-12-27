@@ -57,6 +57,7 @@ vi.mock("../server/tool-path-checker", async (importOriginal) => ({
   isSafeTool: mockIsSafeTool,
 }));
 vi.mock("../server/sandbox", () => ({
+  UNRESOLVED_PATH_HINT: "hint",
   isPathInWorkspace: mockIsPathInWorkspace,
 }));
 vi.mock("../server/tool-tiers", () => ({

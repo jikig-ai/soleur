@@ -72,10 +72,13 @@ ADDITIVE_OK=(
   tls_private_key.rehearsal:create hcloud_ssh_key.rehearsal:create
   doppler_environment.rehearsal:create
   random_id.rehearsal_signing_key:create random_id.rehearsal_event_key:create
-  random_password.rehearsal_redis_password:create
+  random_password.rehearsal_redis_password:create random_password.rehearsal_luks:create
+  tls_private_key.rehearsal_tls:create tls_self_signed_cert.rehearsal_tls:create
   doppler_secret.rehearsal_signing_key:create doppler_secret.rehearsal_event_key:create
   doppler_secret.rehearsal_redis_password:create doppler_secret.rehearsal_diagnostic_boot:create
-  doppler_secret.rehearsal_betterstack_logs_token:create doppler_service_token.rehearsal:create
+  doppler_secret.rehearsal_luks_key:create doppler_secret.rehearsal_betterstack_logs_token:create
+  doppler_secret.rehearsal_tls_key:create doppler_secret.rehearsal_tls_cert:create
+  doppler_service_token.rehearsal:create
   hcloud_volume.rehearsal_inngest_luks:create
   hcloud_firewall.rehearsal:create hcloud_server.rehearsal:create
   hcloud_volume_attachment.rehearsal_inngest_luks:create
@@ -88,11 +91,15 @@ want "additive: the Phase-A birth plan (creates only, rehearsal-scoped) is admit
 # Phase B: second apply of the same root with nic_attached=true — the ONLY change is the
 # counted NIC attachment; the rest of the stack no-ops (or is absent from the plan).
 plan "$TMP/phaseB.json" hcloud_server_network.rehearsal\[0\]:create hcloud_server.rehearsal:no-op \
-  hcloud_volume.rehearsal_inngest_luks:no-op doppler_environment.rehearsal:no-op
+  hcloud_volume.rehearsal_inngest_luks:no-op doppler_environment.rehearsal:no-op \
+  tls_private_key.rehearsal_tls:no-op tls_self_signed_cert.rehearsal_tls:no-op \
+  doppler_secret.rehearsal_tls_key:no-op doppler_secret.rehearsal_tls_cert:no-op
 want "nic-attach: the Phase-B delta (exactly hcloud_server_network.rehearsal[0] created) is admitted" 0 "$TMP/phaseB.json" nic-attach
 # Must-PASS non-canonical: the same delta with refresh reads present.
 plan "$TMP/phaseB-reads.json" hcloud_server_network.rehearsal\[0\]:create data.hcloud_network.private:read \
-  hcloud_server.rehearsal:no-op
+  hcloud_server.rehearsal:no-op \
+  tls_private_key.rehearsal_tls:no-op tls_self_signed_cert.rehearsal_tls:no-op \
+  doppler_secret.rehearsal_tls_key:no-op doppler_secret.rehearsal_tls_cert:no-op
 want "nic-attach: the Phase-B delta alongside a data-source read is admitted" 0 "$TMP/phaseB-reads.json" nic-attach
 
 # ── refused ─────────────────────────────────────────────────────────────────────

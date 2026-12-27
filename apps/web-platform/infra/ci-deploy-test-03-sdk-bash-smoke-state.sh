@@ -54,8 +54,8 @@ assert_sdk_bash_smoke() {
   sbs_check "SBS-1a" "the probe is exec'd once in the canary under env -i with the pinned allowlist, decoy key, real HOME and a 32-hex nonce (no -u, no -e)" \
     "$([[ "$rc" -eq 0 && "$probe_lines" -eq 1 && "$exec_line" =~ $expected_re ]] && echo 0 || echo 1)" "rc=$rc lines=$probe_lines argv: $exec_line"
   sbs_check "SBS-1b" "a green smoke records verdict=pass, coverage, the soak accumulators and the ledger stamp in one record; one SDK_BASH_SMOKE row; no page" \
-    "$([[ "$(sbs_jq "$d/sb-state.json" '[.verdict,.coverage,.consecutive_pass,(.first_pass_at>0),.consecutive_infra_error,.ledger]|@tsv')" == $'pass\tsdk_wrapper_shim_prodtuple\t1\ttrue\t0\tsdk-bash-smoke' \
-        && "$(sbs_count "$d/logger.txt" 'SDK_BASH_SMOKE: verdict=pass')" == 1 && "$(sbs_count "$d/logger.txt" 'SANDBOX_CANARY_FAIL')" == 0 && "$(sbs_sentry_events "$d/sentry.txt" '.tags.op == "sandbox-canary"')" == 0 ]] && echo 0 || echo 1)" \
+    "$([[ "$(sbs_jq "$d/sb-state.json" '[.verdict,.coverage,.consecutive_pass,(.first_pass_at>0),.consecutive_infra_error,.ledger]|@tsv')" == $'pass\tsdk_wrapper_shim_prodtuple\t1\ttrue\t0\tsdk-bash-smoke-shim' \
+        && "$(sbs_count "$d/logger.txt" 'SDK_BASH_SMOKE: verdict=pass')" == 1 && "$(grep -cE 'SDK_BASH_SMOKE: verdict=pass .* image_tag=v[0-9]+\.[0-9]+\.[0-9]+ elapsed_s=[0-9]+$' "$d/logger.txt")" == 1 && "$(sbs_count "$d/logger.txt" 'SANDBOX_CANARY_FAIL')" == 0 && "$(sbs_sentry_events "$d/sentry.txt" '.tags.op == "sandbox-canary"')" == 0 ]] && echo 0 || echo 1)" \
     "state: $(cat "$d/sb-state.json" 2>/dev/null)"
   local smoke_line swap_line faith_line
   smoke_line=$(printf '%s\n' "$out" | { grep -n "SDK Bash smoke (non-blocking)" || true; } | sed -n '1p' | cut -d: -f1)
@@ -101,6 +101,22 @@ assert_sdk_bash_smoke() {
   pg=$({ grep -n 'SANDBOX_CANARY_FAIL:' "$d/logger.txt" || true; } | head -n 1 | cut -d: -f1); dg=$({ grep -n 'SOLEUR_CANARY_SANDBOX_DIAG:' "$d/logger.txt" || true; } | head -n 1 | cut -d: -f1)
   sbs_check "SBS-2d" "the bounded DIAG bundle follows the page (every row carries trigger=sdk_smoke)" \
     "$([[ -n "$pg" && -n "$dg" && "$pg" -lt "$dg" && "$(grep -F 'SOLEUR_CANARY_SANDBOX_DIAG:' "$d/logger.txt" | grep -vc 'trigger=sdk_smoke' || true)" == 0 ]] && echo 0 || echo 1)" "page=$pg diag=$dg"
+  # SBS-2e/2f: at least one Bash call ran without isolation. The line is the probe's own (pinned to its output by
+  # test/sdk-bash-probe-parity.test.ts); it takes the same page and soak reset, and still does not block the deploy.
+  local d2s
+  d2s=$(mktemp -d)
+  run_sbs_deploy "export SDK_BASH_SMOKE_STATE_FILE=\"$d2s/sb.json\"" >/dev/null 2>&1 || true
+  sbs_check "SBS-2e/precondition" "the ledger holds one green before the bypass" \
+    "$([[ "$(sbs_jq "$d2s/sb.json" '.consecutive_pass')" == 1 ]] && echo 0 || echo 1)" "state: $(cat "$d2s/sb.json" 2>/dev/null)"
+  local bypass_line='SDK_BASH_RESULT {"verdict":"sdk_bash_smoke_failed","reason":"shim_bypassed userns_denied=0 proc_pid_count=7","coverage":"replay_only"}'
+  out=$(run_sbs_deploy "export SDK_BASH_SMOKE_STATE_FILE=\"$d2s/sb.json\"; export MOCK_SMOKE_OUT='$bypass_line'") && rc=0 || rc=$?
+  d=$(sbs_dir "$out")
+  sbs_check "SBS-2e" "a bypassed shim is recorded as sdk_bash_smoke_failed with both fields, resets the soak, and the deploy still swaps" \
+    "$([[ "$rc" -eq 0 && "$out" == *"$swap_msg"* && "$(sbs_jq "$d2s/sb.json" '[.verdict,.reason,.coverage,.consecutive_pass,.consecutive_infra_error]|@tsv')" == $'sdk_bash_smoke_failed\tshim_bypassed userns_denied=0 proc_pid_count=7\treplay_only\t0\t0' ]] && echo 0 || echo 1)" \
+    "rc=$rc state: $(cat "$d2s/sb.json" 2>/dev/null)"
+  sbs_check "SBS-2f" "a bypassed shim pages with exactly one row in the alert's shape" \
+    "$([[ "$(sbs_count "$d/logger.txt" 'SANDBOX_CANARY_FAIL:')" == 1 && "$(sbs_count "$d/logger.txt" 'SANDBOX_CANARY_FAIL: verdict=sandbox_broken reason=sdk_bash_smoke_failed: shim_bypassed userns_denied=0 proc_pid_count=7 sdk= (op=sandbox-canary;')" == 1 ]] && echo 0 || echo 1)" \
+    "$({ grep -F 'SANDBOX_CANARY_FAIL:' "$d/logger.txt" || true; } | head -c 400)"
   # SBS-3: a host-timeout (rc 124) is a Bash failure ONLY when the probe printed SDK_BASH_DISPATCHED (Bash was handed to the SDK);
   # before that it is a daemon stall or a wedged node start, which is smoke_infra_error and never pages (the #4941 class).
   out=$(run_sbs_deploy "export MOCK_SMOKE_RC=124; export MOCK_SMOKE_OUT='SDK_BASH_DISPATCHED'") && rc=0 || rc=$?
@@ -324,6 +340,11 @@ PY2
   run_sbs_deploy "export SDK_BASH_SMOKE_STATE_FILE=\"$d6/sb.json\"" >/dev/null 2>&1 || true
   sbs_check "SBS-6c" "a green after the holds resumes the soak (consecutive_pass 3, first_pass_at unchanged) and resets the infra counter" \
     "$([[ "$(sbs_jq "$d6/sb.json" '[.consecutive_pass,.consecutive_infra_error,.first_pass_at]|@tsv')" == "3"$'\t'"0"$'\t'"$fp6_first" ]] && echo 0 || echo 1)" "state: $(cat "$d6/sb.json" 2>/dev/null)"
+  # Passes recorded before the shim evidence existed carry the old stamp: they must not count toward the restarted soak.
+  printf '{"verdict":"pass","reason":"ok","ledger":"sdk-bash-smoke","coverage":"sdk_wrapper_shim_prodtuple","checked_at":1,"consecutive_pass":4,"first_pass_at":1}\n' > "$d6/sb.json"
+  run_sbs_deploy "export SDK_BASH_SMOKE_STATE_FILE=\"$d6/sb.json\"" >/dev/null 2>&1 || true
+  sbs_check "SBS-6d" "four passes from before the shim evidence do not count: the next pass is the first of a new soak" \
+    "$([[ "$(sbs_jq "$d6/sb.json" '[.verdict,.consecutive_pass,(.first_pass_at>1),.ledger]|@tsv')" == $'pass\t1\ttrue\tsdk-bash-smoke-shim' ]] && echo 0 || echo 1)" "state: $(cat "$d6/sb.json" 2>/dev/null)"
 
   # SBS-7: the stale warning at 3 consecutive infra errors: a journald row and a Sentry WARNING, never the page marker.
   local d7 st1 st2 st3
@@ -414,7 +435,7 @@ PY2
   out=$(run_sbs_deploy "export SDK_BASH_SMOKE_STATE_FILE=\"$d9f/sb.json\"; export MOCK_MV_FAIL_DEST=\"$d9f/sb.json\"; export MOCK_SMOKE_OUT='SDK_BASH_RESULT {\"verdict\":\"sdk_bash_smoke_failed\",\"reason\":\"boom\",\"coverage\":\"sdk_wrapper_shim_prodtuple\"}'") && rc=0 || rc=$?
   sbs_check "SBS-8f3" "a failed verdict whose write failed does NOT delete a record stamped by another ledger" \
     "$([[ "$rc" -eq 0 && -e "$d9f/sb.json" && "$(sbs_jq "$d9f/sb.json" '.ledger')" == workspace-isolation ]] && echo 0 || echo 1)" "ledger: $(cat "$d9f/sb.json" 2>/dev/null)"
-  printf '{"verdict":"pass","ledger":"sdk-bash-smoke","checked_at":4102444800,"consecutive_pass":2}\n' > "$d9f/sb.json"
+  printf '{"verdict":"pass","ledger":"sdk-bash-smoke-shim","checked_at":4102444800,"consecutive_pass":2}\n' > "$d9f/sb.json"
   out=$(run_sbs_deploy "export SDK_BASH_SMOKE_STATE_FILE=\"$d9f/sb.json\"; export MOCK_MV_FAIL_DEST=\"$d9f/sb.json\"; export MOCK_SMOKE_OUT='SDK_BASH_RESULT {\"verdict\":\"sdk_bash_smoke_failed\",\"reason\":\"boom\",\"coverage\":\"sdk_wrapper_shim_prodtuple\"}'") && rc=0 || rc=$?
   sbs_check "SBS-8f4" "a failed verdict whose write failed does NOT delete a record that is not older than this run (checked_at >= t0: it landed)" \
     "$([[ "$rc" -eq 0 && -e "$d9f/sb.json" && "$(sbs_jq "$d9f/sb.json" '.checked_at')" == 4102444800 ]] && echo 0 || echo 1)" "ledger: $(cat "$d9f/sb.json" 2>/dev/null)"
@@ -428,11 +449,11 @@ PY2
   # because it is a separate host script, so the two spellings are pinned equal here.
   local stamp_ci stamp_cat_n stamp_cat_ok
   stamp_ci=$(sed -n 's/^readonly SDK_BASH_SMOKE_LEDGER_STAMP="\(.*\)"$/\1/p' "$DEPLOY_SCRIPT")
-  stamp_cat_n=$(grep -c 'sdk-bash-smoke"' "$(dirname "$DEPLOY_SCRIPT")/cat-deploy-state.sh" || true)
-  stamp_cat_ok=$(grep -E 'canary_state_json "\$f" "sdk-bash-smoke"|\$stamp" == "sdk-bash-smoke"' "$(dirname "$DEPLOY_SCRIPT")/cat-deploy-state.sh" | grep -c . || true)
+  stamp_cat_n=$(grep -c 'sdk-bash-smoke-shim"' "$(dirname "$DEPLOY_SCRIPT")/cat-deploy-state.sh" || true)
+  stamp_cat_ok=$(grep -E 'canary_state_json "\$f" "sdk-bash-smoke-shim"|\$stamp" == "sdk-bash-smoke-shim"' "$(dirname "$DEPLOY_SCRIPT")/cat-deploy-state.sh" | grep -c . || true)
   sbs_check "SBS-8h" "the ledger stamp has one spelling in ci-deploy.sh (the readonly variable) and equals cat-deploy-state.sh's literal at both of its uses" \
-    "$([[ "$stamp_ci" == "sdk-bash-smoke" && "$stamp_cat_n" -ge 2 && "$stamp_cat_ok" == 2 \
-        && "$(grep -v '^[[:space:]]*#' "$DEPLOY_SCRIPT" | grep -c "'sdk-bash-smoke'\|\"sdk-bash-smoke\"" || true)" == 1 ]] && echo 0 || echo 1)" \
+    "$([[ "$stamp_ci" == "sdk-bash-smoke-shim" && "$stamp_cat_n" -ge 2 && "$stamp_cat_ok" == 2 \
+        && "$(grep -v '^[[:space:]]*#' "$DEPLOY_SCRIPT" | grep -c "'sdk-bash-smoke[^']*'\|\"sdk-bash-smoke[^\"]*\"" || true)" == 1 ]] && echo 0 || echo 1)" \
     "ci=[$stamp_ci] cat-literals=$stamp_cat_n/$stamp_cat_ok"
 
   # SBS-9: scrubbing. A credential-shaped string in the probe's reason never reaches the ledger or journald (synthesized by concatenation).

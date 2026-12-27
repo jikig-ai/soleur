@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-12
-last_reviewed: 2026-12-12
+last_updated: 2026-12-25
+last_reviewed: 2026-12-25
 review_cadence: quarterly
 owner: CMO
 depends_on:
@@ -43,7 +43,7 @@ Before offering a readiness assessment or beta slot, confirm the founder fits Se
 >
 > Our team of four is building Soleur — an AI Engineering Department led by a persistent AI CTO for founders who already have a SaaS MVP and need to launch safely, fix what breaks, and keep shipping without hiring an agency or full-time engineers.
 >
-> We start with a read-only readiness check on your GitHub repo so you can see what could break before launch, with clear estimates before any code changes. You approve every change before it ships, you set a hard monthly spending cap, you keep your code and cloud accounts, and our human team reviews the work alongside the AI during beta (Mon–Fri, CET business hours).
+> We start with a read-only readiness check on your GitHub repo so you can see what could break before launch, with clear estimates before any code changes. You approve every production release before it ships, you set a monthly spending limit so new work pauses until you approve more (work already running still finishes, and any provider accounts you connect stay under their own billing limits), you keep your code and cloud accounts, and our human team reviews the work alongside the AI during beta (Mon–Fri, CET business hours).
 >
 > We're opening a handful of Beta Tester spots and agreeing terms one-to-one. If [specific pain point — e.g., taking over after your freelancer / hardening your Lovable MVP] is on your plate right now, happy to share the short application or jump on a 15-minute call.
 >
@@ -57,7 +57,7 @@ Before offering a readiness assessment or beta slot, confirm the founder fits Se
 
 > Hi [Name] — saw your post about [specific signal: launching beta / working with freelancers / getting your MVP ready].
 >
-> We're onboarding a small cohort of Beta Testers for Soleur: an AI Engineering Department led by a persistent AI CTO that takes over ongoing engineering on an existing SaaS codebase. You approve every change before it ships, set your own monthly spending limit, keep full ownership of your repo and hosting, and our team reviews every step during beta.
+> We're onboarding a small cohort of Beta Testers for Soleur: an AI Engineering Department led by a persistent AI CTO that takes over ongoing engineering on an existing SaaS codebase. You approve every production release before it ships, set a monthly spending limit that pauses new work until you approve more (work already running still finishes, and your own provider accounts bill under their own limits), keep full ownership of your repo and hosting, and our team reviews every step during beta.
 >
 > Not a fit yet for regulated industries (health, gov, fintech/crypto), and no public prices during beta — we agree scope one-to-one after a read-only check. Worth a quick look? Happy to send the link (`https://soleur.ai/pricing/#apply`).
 
@@ -73,13 +73,13 @@ Before offering a readiness assessment or beta slot, confirm the founder fits Se
 >
 > **2/** We're building Soleur: Your AI Engineering Department, led by a persistent AI CTO that assesses your codebase, flags go-live blockers, and ships only the changes you approve.
 >
-> **3/** During beta, our team reviews the work alongside the AI (Mon–Fri, CET business hours). You set a hard monthly spending cap, and you keep your GitHub repo, cloud accounts, and domains.
+> **3/** During beta, our team reviews the work (Mon–Fri, CET). You set a monthly spending limit so new work pauses for approval (running work still finishes; your own providers bill directly), and you keep your repo, cloud, and domains.
 >
 > **4/** Opening a few Beta Tester spots for non-regulated SaaS products (TypeScript/JS or Python). No public prices during beta — we agree scope one-to-one. Apply here: `https://soleur.ai/pricing/#apply` #SaaS
 
 **Warm DM (1:1):**
 
-> Hey [Name] — saw you're pushing [product] toward launch. We're onboarding a few Beta Testers for Soleur (AI Engineering Department for existing SaaS MVPs: read-only readiness check, founder approval before every ship, hard spend cap, human review during beta). Open to a look?
+> Hey [Name] — saw you're pushing [product] toward launch. We're onboarding a few Beta Testers for Soleur (AI Engineering Department for existing SaaS MVPs: read-only readiness check, founder approval before production releases, monthly spending limit that pauses new work, human review during beta). Open to a look?
 
 ---
 
@@ -95,7 +95,7 @@ Before offering a readiness assessment or beta slot, confirm the founder fits Se
 >
 > - We run a read-only production-readiness check on your GitHub repository and walk you through go-live blockers in plain language.
 > - You approve every change before it ships, with upfront time, cost, and risk estimates.
-> - You set a hard monthly spending limit (no automatic overages) and keep full ownership of your code, cloud accounts, and domains.
+> - You set a monthly spending limit — we pause starting new work at your limit until you approve more (work already running still finishes, and any provider accounts you connect stay under their own billing and spend limits) — and keep full ownership of your code, cloud accounts, and domains.
 > - Our human engineers review the AI CTO's work and respond Mon–Fri, CET business hours.
 >
 > Scope limits for beta: existing SaaS (TypeScript/JS or Python monoliths), founder-owned GitHub repo, and no regulated data (health, government, fintech/crypto). No public prices during beta — scope and terms are agreed one-to-one before any paid work.
@@ -107,7 +107,7 @@ Before offering a readiness assessment or beta slot, confirm the founder fits Se
 ## Outreach Guardrails
 
 - **Personalize every message; never mass-blast.** One message per person; if there is no reply, move on.
-- **Never promise banned claims:** no `"fully autonomous"`, `"24/7"`, `"replace your CTO"`, `"automatic rollback"`, compliance certifications, `"billion-dollar"`, `"Stop hiring"`, `"8 departments"`, `"60+ agents"`, or `"the non-engineering 70%"`.
+- **Never promise banned claims:** no `"fully autonomous"`, `"24/7"`, `"replace your CTO"`, `"automatic rollback"`, unqualified spend-ceiling or zero-overage guarantees (see `brand-guide.md` §Banned claims), compliance certifications, `"billion-dollar"`, `"Stop hiring"`, `"8 departments"`, `"60+ agents"`, or `"the non-engineering 70%"`.
 - **Never quote `$49/$149/$499` or "founder pricing".** No public prices during beta.
-- **Always pair claims with controls** (approvals, hard cap, human review during beta, founder ownership, Mon–Fri CET business hours). Per CLO 2026-12-12 Conditions C1–C2 (`signoffs.md`), whenever referencing `"You approve every change before it ships"`, clarify on follow-up/site copy that `"ships"` means production releases approved via founder PR/repo merge — never imply unmeasured runtime guarantees.
+- **Always pair claims with controls** (approvals, monthly spending limit that pauses new work with the running-work/provider-billing caveat, human review during beta, founder ownership, Mon–Fri CET business hours). Per CLO 2026-12-12 Conditions C1–C2 (`signoffs.md`), whenever referencing `"You approve every change before it ships"`, clarify on follow-up/site copy that `"ships"` means production releases approved via founder PR/repo merge — never imply unmeasured runtime guarantees.
 - **Do not recruit on Hacker News** — HN punishes recruitment posts; use HN only for technical write-ups.

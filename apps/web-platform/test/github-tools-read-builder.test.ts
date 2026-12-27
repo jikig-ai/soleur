@@ -88,6 +88,7 @@ function make(over: { revalidate?: () => Promise<GithubRevalidation>; redact?: b
           repo: over.repo ?? "r",
           defaultBranch: "main",
           workspacePath: "/tmp/ws",
+          sessionSignal: new AbortController().signal,
           workflowRateLimiter: {} as unknown as Parameters<typeof buildGithubTools>[0]["workflowRateLimiter"],
           grants: {} as unknown as Parameters<typeof buildGithubTools>[0]["grants"],
         })

@@ -564,6 +564,12 @@ describe("approval frames (#4672)", () => {
     expect(parseWSMessage({ ...st, status: "maybe" }).ok).toBe(false);
   });
 
+  test.each(["agentWaitUnknown", "expiredAfterApproval"])("%s is set in the browser only: a frame that carries it is refused (#14596)", (field) => {
+    const st = { type: "approval_status", approvalId: ID, conversationId: "c", status: "expired" };
+    expect(parseWSMessage(st).ok).toBe(true);
+    expect(parseWSMessage({ ...st, [field]: true }).ok).toBe(false);
+  });
+
   test("agentWaiting is an optional boolean on both server frames", () => {
     expect(parseWSMessage({ ...request, agentWaiting: true }).ok).toBe(true);
     expect(parseWSMessage({ ...request, agentWaiting: "yes" }).ok).toBe(false);

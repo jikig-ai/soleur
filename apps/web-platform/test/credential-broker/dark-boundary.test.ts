@@ -54,6 +54,8 @@ const SANCTIONED: Record<string, string | readonly string[]> = {
   "server/approval/canonical.ts": "@/server/credential-broker/inject-hosts",
   "server/sentry-scrub.ts": "./credential-broker/vend-audit-keys",
   "server/egress-adapters/iron-proxy/": "@/server/credential-broker/intercept",
+  // #9859 Arm D (ADR-325): the Cloudflare outbound HTTPS Worker adapter reaches the core only through intercept.ts.
+  "server/egress-adapters/cloudflare/": "@/server/credential-broker/intercept",
   // PR-3b2 (#11637, CTO R7): the egress chain's channel protocol, neither core nor adapter, takes TYPES only from the contract
   // seam (protocol.test.ts pins that the import is `import type`), so it adds no core module to any closure.
   "server/egress-chain/protocol.ts": "@/server/credential-broker/intercept-contract",
@@ -146,6 +148,10 @@ describe("dark boundary", () => {
         ["channel-client.ts", "connect.ts", "handler.ts", "hook-service.ts", "main.ts", "route.ts", "translate.ts"].map((f) => `server/egress-adapters/iron-proxy/${f}`),
       ),
     );
+    const cfAdapter = found.filter(([f]) => f.startsWith("server/egress-adapters/cloudflare/")).map(([f]) => f);
+    expect(new Set(cfAdapter)).toEqual(
+      new Set(["handler.ts", "translate.ts", "types.ts"].map((f) => `server/egress-adapters/cloudflare/${f}`)),
+    );
   });
 
   it("the leaves import only import-free modules, so they cannot carry the decision module in (W3, F10)", () => {
@@ -153,7 +159,8 @@ describe("dark boundary", () => {
       const src = stripComments(sources.get(file) ?? "", file);
       expect(src.length).toBeGreaterThan(100);
       expect(src).not.toMatch(/\brequire\b|\bimport\s*\(/);
-      return [...src.matchAll(/\bfrom\s*["'`]([^"'`]*)["'`]|\bimport\s*["'`]([^"'`]*)["'`]/g)].map((m) => m[1] ?? m[2]).sort();
+      // No backtick and no whitespace: a static specifier has neither, and an agent text may hold "from `gh api`" or end a line in "from ".
+      return [...src.matchAll(/\bfrom\s*["']([^"'\s]*)["']|\bimport\s*["']([^"'\s]*)["']/g)].map((m) => m[1] ?? m[2]).sort();
     };
     expect(imports("server/credential-broker/vend-audit-keys.ts")).toEqual(["./inject-hosts", "@/lib/is-uuid"]);
     expect(imports("server/credential-broker/inject-hosts.ts")).toEqual([]);
@@ -161,6 +168,9 @@ describe("dark boundary", () => {
     expect(imports("server/credential-broker/vend-limits.ts")).toEqual([]);
     expect(imports("server/credential-broker/vend-agent-text.ts")).toEqual(["./inject-hosts", "./vend-audit-keys"]);
     expect(imports("lib/is-uuid.ts")).toEqual([]);
+    // #13872: the REST body parser names canonical.ts in a type only, so the two form no import cycle at run time.
+    expect(imports("server/approval/vend-rest-body.ts")).toEqual(["./canonical"]);
+    expect(sources.get("server/approval/vend-rest-body.ts")).toMatch(/^import type \{ VendRestTemplate \} from "\.\/canonical";$/m);
   });
 
   it("the flag is named only by flag.ts, through its one reader (the bulk flag snapshot names no flag)", () => {

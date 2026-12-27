@@ -202,6 +202,7 @@ build_sandbox() {
   # "not measured" is worse than one that refuses. A sandbox without it therefore exits 2 before
   # any arm runs, and every case below would measure that refusal instead of its own subject.
   cp "$REPO_ROOT/scripts/lib/repo-write-boundary.sh" "$(dirname "$out")/lib/" || return 1
+  cp "$REPO_ROOT/scripts/lib/infra-triggers.sh" "$(dirname "$out")/lib/" || return 1
   python3 - "$out" "$arm" "$mutation" "$FIXTURES" <<'PY'
 import sys, re
 path, arm, mutation, fixtures = sys.argv[1:5]

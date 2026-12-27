@@ -123,7 +123,7 @@ inputs:
       #12158 / ADR-241 D2-3. `"true"` hands this job the REAL `DOPPLER_TOKEN_INNGEST_FLIP_READ` (the
       plain name only, never a TF_VAR_ twin), the read service token on `soleur-inngest/prd`, which
       reads the Inngest Redis LUKS passphrase, TLS key and signing and event keys. Only a job that
-      reads that config with it opts in (none until #12158 PR 2); every other job gets no line at all
+      reads that config with it opts in (inngest_host_replace, #12158 PR 2); every other job gets no line at all
       for any key whose name contains INNGEST_FLIP_READ, and an opted-in job that cannot be given the
       value is refused on every arm. Exactly `true` or `false`. Runbook: infra-credential-tiers-8209.md,
       section "Inngest flip-read token: withheld by default (#12158)".

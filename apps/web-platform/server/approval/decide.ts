@@ -127,7 +127,9 @@ export async function decideApproval(
   const { data, error } = await client.rpc("decide_approval", args);
   if (error) {
     if (error.code === APPROVAL_VEND_UNSHOWN_CODE) throw new ApprovalVendUnshownError();
-    throw new ApprovalServiceError("decide_approval", error.code);
+    // Every 42501 the function raises itself starts with `approval: `. The message decides one closed value and goes no further.
+    const refusal = error.code !== "42501" ? undefined : error.message?.startsWith("approval: ") ? "rpc_refused" : "privilege";
+    throw new ApprovalServiceError("decide_approval", error.code, refusal);
   }
   const d = data as { outcome?: unknown; approval?: unknown } | null;
   if (!d || typeof d.outcome !== "string" || !RPC_OUTCOMES.includes(d.outcome)) {

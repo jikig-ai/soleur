@@ -8,13 +8,15 @@ process.env.NEXT_PUBLIC_APP_URL ??= "https://app.soleur.ai";
 // Mock all heavy dependencies (same pattern as agent-runner-tools.test.ts)
 // ---------------------------------------------------------------------------
 
-const { mockFrom, mockRpc, mockQuery, mockReadFileSync, resolveLeaderDocumentContextSpy, mockMessagesInsert } = vi.hoisted(() => ({
+const { mockFrom, mockRpc, mockQuery, mockReadFileSync, resolveLeaderDocumentContextSpy, mockMessagesInsert, mockAssertActiveWorkspaceBound, mockSendToClient } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
   mockQuery: vi.fn(),
   mockReadFileSync: vi.fn(),
   resolveLeaderDocumentContextSpy: vi.fn(),
   mockMessagesInsert: vi.fn((_row: Record<string, unknown>) => ({ error: null })),
+  mockAssertActiveWorkspaceBound: vi.fn(),
+  mockSendToClient: vi.fn(),
 }));
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
@@ -55,7 +57,7 @@ vi.mock("@/lib/supabase/tenant", () => ({
 }));
 
 vi.mock("@sentry/nextjs", () => ({ captureException: vi.fn() }));
-vi.mock("../server/ws-handler", () => ({ sendToClient: vi.fn() }));
+vi.mock("../server/ws-handler", () => ({ sendToClient: mockSendToClient }));
 vi.mock("../server/logger", () => ({
   createChildLogger: () => ({
     info: vi.fn(),
@@ -113,6 +115,10 @@ vi.mock("../server/session-sync", () => ({
   syncPull: vi.fn(async () => ({ heldFiles: 0, onRecovered: 0, pullReason: null, checkedAt: null })),
   syncPush: vi.fn(),
 }));
+vi.mock("@/server/workspace-binding-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/workspace-binding-gate")>()),
+  assertActiveWorkspaceBound: mockAssertActiveWorkspaceBound,
+}));
 vi.mock("../server/github-api", () => ({
   githubApiGet: vi.fn().mockResolvedValue({ default_branch: "main" }),
   githubApiGetText: vi.fn().mockResolvedValue(""),
@@ -126,6 +132,7 @@ vi.mock("../server/service-tools", () => ({
 vi.mock("../server/observability", () => ({
   reportSilentFallback: vi.fn(),
   reportSilentFallbackWarning: vi.fn(),
+  hashUserId: vi.fn(() => "hashed-user"),
 }));
 
 // 2026-05-07 (#3437): the leader artifact-frame branch now resolves
@@ -152,7 +159,15 @@ vi.mock("../server/workspace-resolver", async (importOriginal) => {
   };
 });
 
+vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/github/customer-bindings")>()),
+  assertCustomerInstallationBound: vi.fn(async () => {}),
+}));
+
 import { startAgentSession, sendUserMessage } from "../server/agent-runner";
+import { InstallationNotBoundSessionError } from "@/server/workspace-binding-gate";
+import { INSTALLATION_NOT_BOUND_SESSION_MESSAGE } from "@/server/github/installation-errors";
+import { routeMessage } from "../server/domain-router";
 import type { ConversationContext } from "../lib/types";
 import {
   READ_TOOL_PDF_CAPABILITY_DIRECTIVE,
@@ -202,6 +217,8 @@ const BASE_USER_DATA = {
 describe("agent-runner system prompt context injection", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockAssertActiveWorkspaceBound.mockReset();
+    mockAssertActiveWorkspaceBound.mockResolvedValue(undefined);
     mockReadFileSync.mockImplementation((filePath: string) => {
       if (String(filePath).includes("plugin.json")) {
         return JSON.stringify({ mcpServers: {} });
@@ -232,6 +249,24 @@ describe("agent-runner system prompt context injection", () => {
       .filter((r) => r && r.role === "user");
     expect(userRows.length).toBeGreaterThan(0);
     expect(userRows[0].workspace_id).toBe("ws-B");
+  });
+
+  test("T25: an unbound stored installation refuses a warm send before insert, router, or SDK query", async () => {
+    setupSupabaseMock(BASE_USER_DATA, undefined, "ws-B");
+    setupQueryMockImmediate();
+    mockAssertActiveWorkspaceBound.mockRejectedValue(
+      new InstallationNotBoundSessionError(),
+    );
+
+    await sendUserMessage("user-1", "conv-1", "hello from user");
+
+    expect(mockMessagesInsert).not.toHaveBeenCalled();
+    expect(routeMessage).not.toHaveBeenCalled();
+    expect(mockQuery).not.toHaveBeenCalled();
+    expect(mockSendToClient).toHaveBeenCalledWith("user-1", {
+      type: "error",
+      message: INSTALLATION_NOT_BOUND_SESSION_MESSAGE,
+    });
   });
 
   test("system prompt never contains absolute workspace paths", async () => {

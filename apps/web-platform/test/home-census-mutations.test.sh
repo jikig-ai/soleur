@@ -14,7 +14,9 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP="$(cd "$HERE/.." && pwd)"
 REPO_ROOT="$(cd "$APP/../.." && pwd)"
-SBR="$(mktemp -d "$(dirname "$REPO_ROOT")/home-census-mut.XXXXXXXX")"   # same-filesystem sandbox root: the vitest global setup imports ../../../plugins/soleur/test/lib
+# Same-mount sandbox root inside the registered checkout, outside the orphan
+# reaper traversal; the vitest global setup imports ../../../plugins/soleur/test/lib.
+SBR="$(mktemp -d "$REPO_ROOT/.home-census-mut.XXXXXXXX")"
 SB="$SBR/apps/web-platform"
 trap 'rm -rf "$SBR"' EXIT
 mkdir -p "$SB"
@@ -28,7 +30,7 @@ command -v realpath >/dev/null || { printf 'home-census-mutations: realpath requ
 # ---- sandbox copy ------------------------------------------------------------------------------------------------
 tar -C "$APP" --exclude=node_modules --exclude=.next --exclude=dist -cf - . | tar -C "$SB" -xf -
 # A full byte copy of node_modules is the expensive portable fallback, but a symlink would be a realpath portal back to
-# the checkout. The sandbox is created beside the checkout so GNU cp can hardlink the read-only dependency tree cheaply.
+# the checkout. The sandbox stays inside the registered checkout so GNU cp can hardlink the read-only dependency tree cheaply.
 # This is path hygiene, not OS confinement: absolute host paths remain reachable and are censused mechanically instead.
 cp_err="$(mktemp "$SB/cp-node-modules.XXXXXX")" || exit 2
 if cp -al "$APP/node_modules" "$SB/node_modules" 2>"$cp_err"; then

@@ -54,6 +54,7 @@ import type {
 
 import * as Sentry from "@sentry/nextjs";
 
+import { CLAUDE_ADMIN_SETTINGS_DIR } from "./agent-shim-enforcement";
 import { createChildLogger } from "./logger";
 import { warnSilentFallback } from "./observability";
 
@@ -94,6 +95,9 @@ export interface OuterWrapInputs {
    * the real `/usr/bin/bwrap`.
    */
   bwrapPath?: string;
+  /** Override for the host directory that holds the CLI's admin settings file (default {@link CLAUDE_ADMIN_SETTINGS_DIR}). Always
+   *  mounted at the real path: that is where the CLI looks. Tests and the CI smoke run where the real one does not exist. */
+  adminSettingsDir?: string;
 }
 
 const APP_ROOT = "/app";
@@ -172,6 +176,10 @@ export function buildOuterWrapArgv(inputs: OuterWrapInputs): string[] {
   ]) {
     argv.push("--ro-bind-try", `/etc/${f}`, `/etc/${f}`);
   }
+  // The admin settings file that selects the bwrap shim (agent-shim-enforcement.ts). A strict bind, never a -try: without it the CLI
+  // would start the system bwrap and Bash would still work. No `req()`: that throws while the argv is built, outside the spawn
+  // factory; the spawn preflight below refuses a missing strict source.
+  argv.push("--ro-bind", inputs.adminSettingsDir ?? CLAUDE_ADMIN_SETTINGS_DIR, CLAUDE_ADMIN_SETTINGS_DIR);
   argv.push("--dev", "/dev");
   // Shared container procfs — intentional (arm F): a scoped procfs needs a
   // pidns, and the pidns is measured-incompatible with the inner sandbox.
@@ -657,7 +665,7 @@ export interface RealizedIsolationProbe {
  * --unshare-* is exactly what production spawns. Never throws.
  */
 export function probeRealizedIsolation(
-  deps: { bwrapPath?: string; makeRoot?: () => string; probePath?: string } = {},
+  deps: { bwrapPath?: string; makeRoot?: () => string; probePath?: string; adminSettingsDir?: string } = {},
 ): RealizedIsolationProbe {
   const root = (deps.makeRoot ?? (() => mkdtempSync(path.join(tmpdir(), "aow-realized-"))))();
   try {
@@ -672,7 +680,12 @@ export function probeRealizedIsolation(
     mkdirSync(plugin, { recursive: true });
     const probePath = deps.probePath ?? innerProbePath();
     if (!probePath) return { ok: false, reason: "probe_path_missing" };
-    const argv = buildOuterWrapArgv({ workspacePath: own, home, pluginPath: plugin });
+    const argv = buildOuterWrapArgv({
+      workspacePath: own,
+      home,
+      pluginPath: plugin,
+      adminSettingsDir: deps.adminSettingsDir,
+    });
     const res = spawnSync(
       deps.bwrapPath ?? BWRAP_PATH,
       [...argv, "/bin/bash", "-s", "--", path.dirname(own), own, sibling],

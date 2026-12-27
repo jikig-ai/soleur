@@ -161,6 +161,16 @@ vi.mock("../server/pdf-text-extract", async (importOriginal) => {
   return { ...actual, extractPdfText: extractPdfTextSpy };
 });
 
+vi.mock("../server/workspace-binding-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/workspace-binding-gate")>()),
+  assertActiveWorkspaceBound: vi.fn(async () => {}),
+}));
+
+vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/github/customer-bindings")>()),
+  assertCustomerInstallationBound: vi.fn(async () => {}),
+}));
+
 import { startAgentSession } from "../server/agent-runner";
 import type { ConversationContext } from "../lib/types";
 import type { ChapterIndex } from "../server/pdf-text-extract";

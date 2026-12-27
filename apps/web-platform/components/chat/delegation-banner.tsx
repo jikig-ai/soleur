@@ -106,12 +106,15 @@ export function DelegationBanner({
       {todaySpentCents === null ? (
         <span className="text-soleur-text-muted">
           Today&apos;s spend is unavailable — unknown, not $0.00. Your $
-          {(dailyCapCents / 100).toFixed(0)} daily cap still applies.
+          {(dailyCapCents / 100).toFixed(0)} daily delegation threshold is
+          tracked post-hoc for accounting and attribution only (all usage,
+          including in-flight turns and late adjustments, bills directly to{" "}
+          {grantorDisplayName}&apos;s Anthropic account).
         </span>
       ) : (
-        <span>
+        <span title="Recorded completed turns only — excludes in-flight turns and late provider adjustments. Delegation thresholds are post-hoc accounting controls only (not provider billing caps).">
           ${(todaySpentCents / 100).toFixed(2)} of $
-          {(dailyCapCents / 100).toFixed(0)} today
+          {(dailyCapCents / 100).toFixed(0)} recorded today
         </span>
       )}
       <Button

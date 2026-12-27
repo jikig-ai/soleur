@@ -1038,6 +1038,7 @@ STUB
   rc="$(tls_fetch_run)"
   [[ "$rc" != 0 ]] && pass || fail "a failed re-fetch with a MISMATCHED pair in place must still fail the start (rc=$rc)"
   openssl req -new -x509 -key "$TLS_T/key" -subj /CN=fixture -days 1 -addext "subjectAltName=IP:10.0.1.40" -out "$TLS_T/cert1d" 2>/dev/null
+  sleep 2  # checked in the second it was made, a one-day certificate still has exactly 86400 s left and passes -checkend 86400
   tls_stale staleexp "$TLS_T/key" "$TLS_T/cert1d"
   rc="$(tls_fetch_run)"
   [[ "$rc" != 0 ]] && pass || fail "a failed re-fetch with a pair that expires within a day must still fail the start (rc=$rc)"

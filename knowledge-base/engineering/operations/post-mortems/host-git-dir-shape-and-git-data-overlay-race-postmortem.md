@@ -2,11 +2,11 @@
 title: "Post-Incident Report: Fleet-wide host-git git-dir-shape refusals (#13347) and concurrent git-data-overlay shallow race (#14085)"
 date: 2026-12-13
 incident_pr: 14088
-incident_window: "2026-12-02T00:00:00Z to 2026-12-13T17:00:00Z (pending production deploy of PR #14088)"
-recovery_at: "Pending production deploy of PR #14088 and 24h uf_c_before verification"
+incident_window: "2026-12-02T00:00:00Z to 2026-12-13T20:08:10Z"
+recovery_at: "2026-12-13T20:08:10Z (verified 2026-12-14T20:08:10Z)"
 suspected_change: "@anthropic-ai/claude-agent-sdk@0.3.321 (vendored CLI 2.1.321 tengu_enchanted_kite bwrap ro-bind anchor) + unlocked ensureWorkspaceRepoCloned overlay"
 brand_survival_threshold: single-user incident
-status: ongoing
+status: resolved
 triggers:
   - availability-degradation
   - replication-failure
@@ -30,7 +30,7 @@ Two fleet-wide workspace git faults surfaced during J-b2 preflight (`#12867`) on
 
 ## Status
 
-`ongoing` — fix implemented and verified in PR `#14088`; transitions to `resolved` once PR `#14088` deploys to `web-1` and `web-2` and completes a clean live session + 24h `uf_c_before` window under `#12867`.
+`resolved` — PR `#14088` was live on `web-1` and `web-2` at 2026-12-13T20:08:10Z. Both servers then saved session work, and the next 24 hours had no replication or overlay failure on either.
 
 ## Symptom
 
@@ -41,8 +41,8 @@ Two fleet-wide workspace git faults surfaced during J-b2 preflight (`#12867`) on
 ## Incident Timeline
 
 - **Start time (detected):** 2026-12-02 (initial `#13347` report) / 2026-12-13 (`#14085` captured in J-b2 preflight)
-- **End time (recovered):** Pending deploy of PR `#14088`
-- **Duration (MTTR):** Ongoing until PR `#14088` deploy verification
+- **End time (recovered):** 2026-12-13T20:08:10Z (PR `#14088` live on both web hosts)
+- **Duration (MTTR):** 11 d 20 h 8 min
 
 | Actor | Time (UTC) | Action |
 |---|---|---|
@@ -86,7 +86,14 @@ PR `#14088`:
 
 ## Recovery verification
 
-Verified locally across 16+ Vitest suites (including real-git concurrency and consumer suites), Guard 1 `G1-HD8` mutation kill, `tsc --noEmit`, and `git-data-stale-clone-push.test.sh` (`69/69`). Production recovery will be verified post-deploy via a live session producing `git_data_replication_success=1` on both `web-1` and `web-2` and a clean 24h `uf_c_before` window in `scripts/jump-flip-preflight.sh` (`#12867`).
+Verified locally across 16+ Vitest suites (including real-git concurrency and consumer suites), Guard 1 `G1-HD8` mutation kill, `tsc --noEmit`, and `git-data-stale-clone-push.test.sh` (`69/69`).
+
+Verified in production:
+
+- PR `#14088` merged at 2026-12-13T19:51:15Z. Release run 49156098473 finished `deploy` at 20:06:36Z and `verify-peer-deploy` at 20:08:10Z.
+- `git_data_replication_success=1` appeared first on `web-2` at 2026-12-13T23:55:57Z and on `web-1` at 2026-12-14T00:07:28Z.
+- From the merge to 2026-12-15T23:00:00Z, Better Stack holds no row from either web host for any of the five failure phrases that `uf_c_before` searches for (read again on 2026-12-26).
+- Two session ends on 2026-12-25 failed to save because a sign-in token had expired. That is a separate fault (`#14696`, closed).
 
 ---
 
@@ -103,7 +110,7 @@ Verified locally across 16+ Vitest suites (including real-git concurrency and co
 ## Versions of Components
 
 - **Version(s) that triggered the outage:** `@anthropic-ai/claude-agent-sdk@0.3.321` (CLI `2.1.321`) interacting with `host-git.ts` / `git-isolated-push-dir.ts` and unlocked `ensure-workspace-repo.ts` on `main` (`3f18aaa775`).
-- **Version(s) that restored the service:** PR `#14088` (merge SHA recorded upon landing).
+- **Version(s) that restored the service:** PR `#14088` (merge commit bec67378e1).
 
 ## Impact details
 
@@ -116,7 +123,7 @@ Verified locally across 16+ Vitest suites (including real-git concurrency and co
 - Prospect: No impact.
 - Authenticated app user: Session-end workspace replication to `git-data` failed post-sandbox turn; concurrent cold dispatches could fail workspace overlay and fall back to an incomplete clone state.
 - Legal-document signer: No impact.
-- Admin via Access: Blocked J-b2 jump-holder flip (`#12867`) until both faults are deployed and soaked cleanly for 24h.
+- Admin via Access: Blocked J-b2 jump-holder flip (`#12867`) until both fixes were live. J-b2 merged on 2026-12-14 at 12:56:27Z, about 17 hours after the deploy, so before the planned 24 hours had passed; the full 24 hours were clean when read afterwards.
 - Billing customer: No impact on billing or subscriptions.
 - OAuth installation owner: Workspace git push/sync operations routed through `createIsolatedPushDir` refused post-sandbox workspaces.
 
@@ -150,4 +157,4 @@ Blocked J-b2 cutover (`#12867`); required local real-git + vendored SDK reproduc
 | Issue | Action | Status |
 |---|---|---|
 | #14110 | Propagate `HostGitRefusedError.detail` / PII hashing in untouched `workspace-sync.ts` and `inflight-checkpoint.ts` and close legacy host-git bypasses in `push-branch.ts` and `git-worktree-validity.ts` | open |
-| #12867 | Verify live `git_data_replication_success=1` on both `web-1` and `web-2` and 24h clean `uf_c_before` soak post-deploy of PR `#14088`, then proceed with J-b2 cutover | open |
+| #12867 | Verify live `git_data_replication_success=1` on both `web-1` and `web-2` and 24h clean `uf_c_before` soak post-deploy of PR `#14088`, then proceed with J-b2 cutover | done 2026-12-14 (git_data_replication_success=1 on web-1 and web-2; the 24 h after the #14088 deploy read clean afterwards. J-b2 merged as #14048 about 17 h after that deploy and was drained the same day by #14049. A second flip (#14266, 2026-12-16) was drained by #14272 on 2026-12-17. #14397 flipped the jump again on 2026-12-25, when saved work was read on both servers again, and #14398 returned it to web-1 on 2026-12-26. #12867 itself stays open) |

@@ -490,6 +490,11 @@ vi.mock("@/server/approval/gate", async (importOriginal) => {
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/github/customer-bindings")>()),
+  assertCustomerInstallationBound: vi.fn(async () => {}),
+}));
+
 import { __resetDispatcherForTests, dispatchSoleurGo, handleCcCloseQuery, realSdkQueryFactory } from "@/server/cc-dispatcher";
 import { ccPushPromptAddendum } from "@/server/cc-github-push";
 import { buildKbSyncHeldAgentLine, buildKbSyncMergeBlockedAgentLine } from "@/server/kb-sync-held-agent-line";

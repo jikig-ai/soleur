@@ -718,4 +718,18 @@ describe("PATCH /api/kb/file/[...path]: a designed workspace hold after the GitH
     expect((await res.json()).code).toBe("SYNC_FAILED");
     expect(Sentry.captureException).not.toHaveBeenCalled();
   });
+
+  test("an installation_not_bound refusal stays 500 SYNC_FAILED without a duplicate route-level capture", async () => {
+    scriptRename();
+    vi.mocked(syncWorkspace).mockResolvedValueOnce({
+      ok: false,
+      error: new Error("not bound"),
+      errorClass: "installation_not_bound",
+    });
+    const req = createRequest(["overview", "test.png"], { newName: "renamed.png" });
+    const res = await PATCH(req, { params: createParams(["overview", "test.png"]) });
+    expect(res.status).toBe(500);
+    expect((await res.json()).code).toBe("SYNC_FAILED");
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+  });
 });

@@ -469,6 +469,20 @@ describe("DELETE /api/kb/file/[...path]: a designed workspace hold after the Git
     expect(Sentry.captureException).not.toHaveBeenCalled();
   });
 
+  test("an installation_not_bound refusal stays 500 SYNC_FAILED without a duplicate route-level Sentry capture", async () => {
+    setupFullMocks();
+    vi.mocked(syncWorkspace).mockResolvedValueOnce({
+      ok: false,
+      error: new Error("not bound"),
+      errorClass: "installation_not_bound",
+    });
+    const req = createRequest(["overview", "test.png"], "https://app.soleur.ai");
+    const res = await DELETE(req, { params: createParams(["overview", "test.png"]) });
+    expect(res.status).toBe(500);
+    expect((await res.json()).code).toBe("SYNC_FAILED");
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+  });
+
   test("a sync_failed is still captured at the route", async () => {
     setupFullMocks();
     vi.mocked(syncWorkspace).mockResolvedValueOnce({ ok: false, error: new Error("boom"), errorClass: "sync_failed" });

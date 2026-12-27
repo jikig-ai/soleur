@@ -34,6 +34,8 @@ const ADMITTED_APP_FILES: readonly string[] = [
   "server/approval/is-obj.ts",
   "server/approval/service.ts",
   "server/approval/tools.ts",
+  // #13872: the REST body parser classify.ts and canonical.ts share. A leaf (type imports only).
+  "server/approval/vend-rest-body.ts",
   "server/credential-broker/classify.ts",
   "server/credential-broker/egress-policy.ts",
   "server/credential-broker/fast-forward.ts",
@@ -58,7 +60,7 @@ const ADMITTED_APP_FILES: readonly string[] = [
   "server/egress-adapters/iron-proxy/types.ts",
   "server/egress-chain/protocol.ts",
 ];
-const ADMITTED_COUNT = 28;
+const ADMITTED_COUNT = 29;
 
 /** The packages the hook may inline (by package name). */
 const ADMITTED_PACKAGES: readonly string[] = [
@@ -295,6 +297,8 @@ describe("boot: the built hook bundle", () => {
             requesterUserId: "00000004-0000-4000-8000-000000000004",
           },
           repositories: ["acme/widgets"],
+          repositoryIds: [4242],
+          credentialStandIn: "soleur-stand-in-synthesized",
         },
         subkey: Buffer.alloc(32, 1).toString("base64"),
         routerVerifier: routerCredentialVerifier(ROUTER),

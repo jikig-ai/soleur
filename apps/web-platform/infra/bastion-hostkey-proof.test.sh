@@ -210,33 +210,35 @@ kex_case() {  # <name> <want> <dump-printf>
   printf '%b' "$3" > "$W/kex-dump"
   expect "KEX $1" "$2" "$("$DASH" "$W/kex-run.sh" "$KEX_FN" "$W/kex-dump" 2>&1 | tail -1)"
 }
-kex_case "must-PASS: sntrup761x25519-sha512 first" "0 ok" \
-  "port 22\nkexalgorithms sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256\n"
-kex_case "must-PASS: sntrup761x25519-sha512@openssh.com first" "0 ok" \
-  "kexalgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256\n"
+kex_case "must-PASS: mlkem768x25519-sha256 first with sntrup761 and classical fallback" "0 ok" \
+  "port 22\nkexalgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256\n"
 kex_case "must-PASS: non-canonical mixed-case mlkem768x25519-sha256" "0 ok" \
   "KexAlgorithms MLKEM768x25519-SHA256\n"
-kex_case "must-PASS: leading spaces, tabs, and CRLF" "0 ok" \
-  "  KexAlgorithms\t\tsntrup761x25519-sha512,curve25519-sha256\r\n"
-kex_case "must-PASS: single hybrid-PQ token" "0 ok" \
-  "kexalgorithms sntrup761x25519-sha512\n"
+kex_case "must-PASS: leading spaces, tabs, and CRLF with mlkem768x25519-sha256" "0 ok" \
+  "  KexAlgorithms\t\tMLKEM768X25519-SHA256,curve25519-sha256\r\n"
+kex_case "must-PASS: single mlkem768x25519-sha256 token" "0 ok" \
+  "kexalgorithms mlkem768x25519-sha256\n"
 kex_case "row 1a: missing kexalgorithms line" "1 kex_not_pq" \
   "port 22\nhostkey $W/a\n"
 kex_case "row 1b: classical-first curve25519-sha256" "1 kex_not_pq" \
-  "kexalgorithms curve25519-sha256,sntrup761x25519-sha512\n"
+  "kexalgorithms curve25519-sha256,mlkem768x25519-sha256\n"
+kex_case "row 1c: Wave-1 regression sntrup761x25519-sha512@openssh.com first" "1 kex_not_pq" \
+  "kexalgorithms sntrup761x25519-sha512@openssh.com,mlkem768x25519-sha256,curve25519-sha256\n"
+kex_case "row 1d: bare sntrup761x25519-sha512 first" "1 kex_not_pq" \
+  "kexalgorithms sntrup761x25519-sha512,curve25519-sha256\n"
 kex_case "row 2a: duplicate kexalgorithms (compliant first, classical second)" "1 kex_not_pq" \
-  "kexalgorithms sntrup761x25519-sha512\nkexalgorithms curve25519-sha256\n"
+  "kexalgorithms mlkem768x25519-sha256\nkexalgorithms curve25519-sha256\n"
 kex_case "row 2b: duplicate kexalgorithms (both compliant)" "1 kex_not_pq" \
-  "kexalgorithms sntrup761x25519-sha512\nkexalgorithms sntrup761x25519-sha512@openssh.com\n"
+  "kexalgorithms mlkem768x25519-sha256\nkexalgorithms mlkem768x25519-sha256,curve25519-sha256\n"
 kex_case "row 3a: prefix-spoofed token" "1 kex_not_pq" \
-  "kexalgorithms sntrup761x25519-sha512-fake,curve25519-sha256\n"
+  "kexalgorithms mlkem768x25519-sha256-fake,curve25519-sha256\n"
 kex_case "row 3b: trailing garbage (NF != 2)" "1 kex_not_pq" \
-  "kexalgorithms sntrup761x25519-sha512 extra\n"
+  "kexalgorithms mlkem768x25519-sha256 extra\n"
 kex_case "row 3c: empty kexalgorithms value (NF == 1)" "1 kex_not_pq" \
   "kexalgorithms   \n"
 
 # ── WRAP (bastion_proof) ──────────────────────────────────────────────────────────────────
-printf 'port 22\nhostkey %s\nkexalgorithms sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256\n' "$W/a" > "$W/dump-good"
+printf 'port 22\nhostkey %s\nkexalgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256\n' "$W/a" > "$W/dump-good"
 wrap_case() {  # <name> <want> <sshd-rc> <pin> [dump]
   expect "WRAP $1" "$2" "$(STUB_SSHD_DUMP="${5:-$W/dump-good}" STUB_SSHD_RC="$3" "$DASH" "$W/wrap-run.sh" "$SUT" "$W/stub-sshd" "$4" 2>&1 | tail -1)"
 }
@@ -444,8 +446,8 @@ _dout=$(STUB_SSHD_DUMP="$W/dump-good" "$DASH" "$DC" proof 2>/dev/null); _drc=$?
 expect "DISPATCH: proof arm with the pin absent refuses" "1 hostkey_mismatch" "$_drc $_dout"
 
 # Floor and conservation — printf + exit, never through fail(). Threshold is the literal below.
-if [ "$cases" -lt 98 ]; then
-  printf 'FLOOR: only %s assertions ran (expected at least 98) — rows were lost\n' "$cases"; exit 1
+if [ "$cases" -lt 99 ]; then
+  printf 'FLOOR: only %s assertions ran (expected at least 99) — rows were lost\n' "$cases"; exit 1
 fi
 if [ $((passes + fails)) -ne "$cases" ]; then
   printf 'CONSERVATION: passes(%s) + fails(%s) != cases(%s) — a verdict was discarded\n' "$passes" "$fails" "$cases"; exit 1

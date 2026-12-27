@@ -107,6 +107,26 @@ describe("scrubSentryEvent — userId / user_id rename to userIdHash", () => {
     expect(result.extra).not.toHaveProperty("userId");
   });
 
+  test("both actorUserId/credentialOwnerUserId and preset hashes present → preserve preset hashes and drop raw keys", () => {
+    const event = {
+      extra: {
+        actorUserId: "raw-actor",
+        actorUserIdHash: "preset-actor",
+        credential_owner_user_id: "raw-owner",
+        credentialOwnerUserIdHash: "preset-owner",
+      },
+    };
+    const result = scrubSentryEvent(event) as {
+      extra: Record<string, unknown>;
+    };
+    expect(result.extra).toEqual({
+      actorUserIdHash: "preset-actor",
+      credentialOwnerUserIdHash: "preset-owner",
+    });
+    expect(result.extra).not.toHaveProperty("actorUserId");
+    expect(result.extra).not.toHaveProperty("credential_owner_user_id");
+  });
+
   test("null/undefined userId values resolve to the `pepper_unset_null` sentinel", () => {
     const eventNull = { extra: { userId: null } };
     const resultNull = scrubSentryEvent(eventNull) as {

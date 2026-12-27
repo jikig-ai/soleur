@@ -15,36 +15,42 @@
 // This cron makes that class loud AND self-heals the recoverable subset (#5675):
 // arm-1 is a daily scan of `repo_status='ready' AND github_installation_id IS
 // NULL` workspaces that, for each SOLO finding, asks the same binding
-// authority the setup route uses (the owner's login via
-// resolveGithubLoginForUser, resolveReachableInstallationIdsDetailed →
-// resolveOwningInstallationForRepoDetailed) and, on `owned`, BACKFILLS
+// authority the setup route uses (`checkBindingAuthority` — owner's login via
+// `resolveGithubLoginForUser`, membership-only installation ids, and
+// `resolveOwningInstallationForRepoDetailed` on one shared deadline) and, on `owned`, BACKFILLS
 // github_installation_id via the canonical writeRepoColsToWorkspace boundary,
 // conditionally on the row still having a NULL installation and the same
 // repo_url — so the workspace becomes reachable by the push reconcile and the
 // standing Sentry signal clears on the next scan. Team workspaces (never
 // auto-detect their install — see detect-installation) and findings the
 // authority does not answer `owned` for keep a visible per-reason
-// reportSilentFallback signal (Sentry folds the recurring occurrences into one
-// issue per reason, no daily flood). An inconclusive answer no-ops as transient,
+// reportSilentFallback signal, except typed installation-not-bound refusals,
+// which emit one info breadcrumb without a per-tick Sentry error. Other signals
+// fold recurring occurrences into one issue per reason, no daily flood. An
+// inconclusive answer no-ops as transient,
 // self-recovers next fire, and is folded into one arm1-indeterminate signal
 // per run. It NEVER flips `repo_status` (a state flip to 'error'
 // would 409 the /api/kb/tree read and BLANK the user's tree — strictly worse
 // than a stale-but-visible tree), carrying forward only that narrow ADR-044
-// sub-rule. No migration, no UI change; the only write is the entitlement-scoped
-// solo-only credential backfill.
+// sub-rule. No migration, no UI change; arm-1 writes are limited to the
+// entitlement-scoped solo-only credential backfill (plus its kb_sync_history
+// audit row) and the monthly-deduped solo-owner reconnect inbox notification
+// (#14378).
 //
 // ADR-033 invariants: I1 (all IO inside step.run), I2 (no claude/BYOK),
 // I5 (deterministic step.run return shapes), I6 (emits no Inngest events).
 
+import * as Sentry from "@sentry/nextjs";
 import { inngest } from "@/server/inngest/client";
+import { assertCustomerInstallationBound } from "@/server/github/customer-bindings";
+import { isInstallationNotBoundError } from "@/server/github/installation-errors";
+import { notifyInboxItem } from "@/server/notifications";
+import { selectWorkspaceMembers } from "@/server/repo-binding-recheck";
 import { reportSilentFallback } from "@/server/observability";
 import { getDefaultBranchHeadCommitAt } from "@/server/github-app";
-import {
-  resolveReachableInstallationIdsDetailed,
-  resolveOwningInstallationForRepoDetailed,
-} from "@/server/reachable-installations";
-import { resolveGithubLoginForUser } from "@/server/github-login";
+import { checkBindingAuthority } from "@/server/reachable-installations";
 import { parseGithubOwnerRepoStrict } from "@/server/github-repo-parse";
+import { hashUserIdValue } from "@/server/userid-pseudonymize";
 import { writeRepoColsToWorkspace } from "@/server/workspace-repo-mirror";
 import { resolveInstallationIdForWorkspace } from "@/server/resolve-installation-id-for-workspace";
 import { postSentryHeartbeat, type HandlerArgs } from "./_cron-shared";
@@ -57,6 +63,7 @@ import { syncWorkspace } from "@/server/workspace-sync";
 import { workspacePathForWorkspaceId } from "@/server/workspace-resolver";
 import {
   ERROR_CLASS_WORKSPACE_NOT_READY,
+  ERROR_CLASS_INSTALLATION_NOT_BOUND,
   appendKbSyncRowForWorkspace,
 } from "@/server/session-sync";
 
@@ -75,6 +82,24 @@ async function workspaceDirExists(path: string): Promise<boolean> {
 
 const SENTRY_MONITOR_SLUG = "cron-workspace-sync-health";
 const SENTRY_FEATURE = "workspace-sync-health";
+
+function addInstallationNotBoundBreadcrumb(
+  op: string,
+  workspaceId: string,
+  installationId?: number,
+): void {
+  Sentry.addBreadcrumb({
+    category: "workspace-sync-health",
+    message: "installation-not-bound",
+    level: "info",
+    data: {
+      op,
+      reason: "installation-not-bound",
+      workspaceIdHash: hashUserIdValue(workspaceId),
+      ...(installationId === undefined ? {} : { installationId }),
+    },
+  });
+}
 
 // Arm 3 (#4717) — went-quiet detection tuning.
 // Cross-clock guard: the default-branch HEAD `committer.date` comes from GitHub's
@@ -155,11 +180,11 @@ function parseOwnerRepo(repoUrl: string): [string, string] | null {
 // Arm-1 reconcile decision (#5675). A 3-outcome union (simplicity review):
 //   reconciled → backfill the owned install via a conditional
 //                writeRepoColsToWorkspace.
-//   skip       → keep the visible per-reason reportSilentFallback signal (ALL
-//                skip reasons stay visible — a ready+NULL-install workspace is
-//                stuck regardless of why it is unresolvable, including a
+//   skip       → keep the visible per-reason reportSilentFallback signal,
+//                except installation-not-bound, which gets an info breadcrumb
+//                and no per-tick error. Other reasons stay visible, including a
 //                malformed repo_url; the caller emits op:ready-null-installation
-//                carrying the reason).
+//                carrying the reason.
 //   transient  → an inconclusive answer (identity read, GitHub, membership read
 //                or deadline); no write, no per-finding signal, self-recovers;
 //                folded into one arm1-indeterminate signal per run.
@@ -168,29 +193,68 @@ type Arm1SkipReason =
   | "malformed-repo-url"
   | "owner-login-unresolved"
   | "owner-lacks-repo-write"
+  | "installation-not-bound"
   | "needs-reauth";
 type Arm1Outcome =
   | { kind: "reconciled"; installId: number; repoUrl: string }
   | { kind: "skip"; reason: Arm1SkipReason }
   | { kind: "transient"; stage: string };
 
-// Per-finding cap on the GitHub checks (mirrors the setup route's deadline).
-const ARM1_CHECK_DEADLINE_MS = 20_000;
+/**
+ * Compile-time static, PII-free reconnect prompt for verified solo owners
+ * skipped by arm-1 (#14378, CPO + CLO sign-off).
+ */
+const SOLO_OWNER_RECONNECT_TITLE =
+  "Reconnect GitHub in Settings so Soleur can keep your project up to date.";
 
-// Minimal service shape `decideArm1Reconcile` needs: the PostgREST `.from(...)`
-// chain and the GoTrue admin read used by resolveGithubLoginForUser — avoids a
-// full SupabaseClient dependency here. The caller passes the same client to
-// writeRepoColsToWorkspace separately (its own structural ServiceClientLike).
-type Arm1Service = Parameters<typeof resolveGithubLoginForUser>[0];
+/** Direct anchor to the Settings project card so mobile founders land on Reconnect (#14429). */
+const SOLO_OWNER_RECONNECT_PATH = "/dashboard/settings#project";
+
+/**
+ * Notify a verified solo owner ONLY for owner-actionable skip reasons.
+ * Excludes `installation-not-bound` (#14580 / Gate-A hold) and
+ * `team-workspace-never-auto-detect`.
+ */
+function shouldNotifySoloOwnerOnArm1Skip(
+  isSolo: boolean,
+  reason: Arm1SkipReason,
+): boolean {
+  if (!isSolo) return false;
+  switch (reason) {
+    case "owner-login-unresolved":
+    case "owner-lacks-repo-write":
+    case "needs-reauth":
+    case "malformed-repo-url":
+      return true;
+    case "installation-not-bound":
+    case "team-workspace-never-auto-detect":
+      return false;
+    default: {
+      const unreachable: never = reason;
+      return unreachable;
+    }
+  }
+}
+
+/** Monthly workspace-scoped dedup key for solo-owner reconnect notifications (UTC YYYY-MM). */
+export function soloReconnectDedupKey(now: Date = new Date()): string {
+  return `repo-reconnect:${now.toISOString().slice(0, 7)}`;
+}
+
+// Minimal service shape `decideArm1Reconcile` needs: the service accepted by
+// checkBindingAuthority — avoids a full SupabaseClient dependency here. The
+// caller passes the same client to writeRepoColsToWorkspace separately (its own
+// structural ServiceClientLike).
+type Arm1Service = Parameters<typeof checkBindingAuthority>[1]["service"];
 
 // Decide arm-1's action for ONE finding with the same binding authority as the
-// setup route: the owner's login (user_id == the solo workspace id, ADR-038
-// N2) through resolveGithubLoginForUser, owner/repo from the strict parser,
-// then resolveOwningInstallationForRepoDetailed. Only `owned` is backfilled, so
-// an installation the owner cannot reach, or a repository the owner cannot
-// write, is never bound. Pure decision: it performs NO write and NO signal —
-// the caller does, inside the per-workspace step.run boundary, so the outcome
-// stays a deterministic value.
+// setup route: owner/repo from the strict parser, then checkBindingAuthority
+// (owner's login for user_id == the solo workspace id, ADR-038 N2; membership-
+// only install set; shared 20 s deadline). Only `owned` is backfilled, so an
+// installation the owner cannot reach, or a repository the owner cannot write,
+// is never bound. Pure decision: it performs NO write and NO signal — the
+// caller does, inside the per-workspace step.run boundary, so the outcome stays
+// a deterministic value.
 async function decideArm1Reconcile(
   service: Arm1Service,
   finding: { workspaceId: string; repoUrl: string | null },
@@ -206,34 +270,25 @@ async function decideArm1Reconcile(
   const repoUrl = finding.repoUrl;
   const parsed = repoUrl === null ? null : parseGithubOwnerRepoStrict(repoUrl);
   if (repoUrl === null || !parsed) return { kind: "skip", reason: "malformed-repo-url" };
-  // 3. The owner's GitHub login. A degraded read is transient, never "no login".
-  const identity = await resolveGithubLoginForUser(
+  // 3. The shared binding authority (GitHub path segments are lowercased inside).
+  const owning = await checkBindingAuthority("customer", {
     service,
-    finding.workspaceId,
-    SENTRY_FEATURE,
-  );
-  if (!identity.ok) return { kind: "transient", stage: "identity" };
-  if (!identity.login) return { kind: "skip", reason: "owner-login-unresolved" };
-  // 4. The binding authority (GitHub path segments are case-insensitive).
-  const deadline = AbortSignal.timeout(ARM1_CHECK_DEADLINE_MS);
-  const reachable = await resolveReachableInstallationIdsDetailed(
-    service,
-    finding.workspaceId,
-    identity.login,
-    deadline,
-  );
-  const owning = await resolveOwningInstallationForRepoDetailed({
-    reachable,
-    owner: parsed.owner.toLowerCase(),
-    repo: parsed.repo.toLowerCase(),
-    callerLogin: identity.login,
-    signal: deadline,
+    userId: finding.workspaceId,
+    owner: parsed.owner,
+    repo: parsed.repo,
+    feature: SENTRY_FEATURE,
   });
   switch (owning.outcome) {
     case "owned":
       return { kind: "reconciled", installId: owning.installId, repoUrl };
+    case "identity-unavailable":
+      return { kind: "transient", stage: "identity" };
+    case "identity-required":
+      return { kind: "skip", reason: "owner-login-unresolved" };
     case "no-write":
       return { kind: "skip", reason: "owner-lacks-repo-write" };
+    case "installation-not-bound":
+      return { kind: "skip", reason: "installation-not-bound" };
     case "not-visible":
       return { kind: "skip", reason: "needs-reauth" };
     case "indeterminate":
@@ -284,32 +339,73 @@ export async function cronWorkspaceSyncHealthHandler({
   // install and backfill it; team/unresolvable findings keep the visible folded
   // signal; a degraded probe no-ops. NEVER flips repo_status.
   if (scan.ok && scan.findings.length > 0) {
-    // Solo classification. Solo workspaces satisfy workspaces.id == users.id
-    // (ADR-038 N2); a finding id that is NOT a users.id is a team workspace.
-    // The owner's login is read per finding through resolveGithubLoginForUser.
+    // Solo classification (#14378, P1-1): verify true solo ownership against
+    // `workspace_members` — strictly 1 member row whose `user_id === workspace_id`
+    // AND `role === "owner"`. Checking `users` alone would treat an N2 workspace
+    // that added members or transferred ownership as solo, risking a targeted
+    // reconnect notification to a demoted or former member.
     // On a lookup error we fall back to null → every finding is treated as
-    // non-solo (skip + keep the visible signal) — fail-safe, never a wrong write.
-    const ownerById = await step.run(
+    // non-solo (skip + keep the visible signal, zero notifications, zero writes).
+    const ownerScan = await step.run(
       "scan-arm1-owners",
-      async (): Promise<Record<string, string | null> | null> => {
+      async (): Promise<{
+        soloIds: Record<string, null>;
+        dedupKey: string;
+      } | null> => {
         const { createServiceClient } = await import("@/lib/supabase/service");
         const service = createServiceClient();
-        const ids = scan.findings.map((f) => f.workspaceId);
-        const { data, error } = await service
-          .from("users")
-          .select("id")
-          .in("id", ids);
-        if (error) {
-          reportSilentFallback(error, {
-            feature: SENTRY_FEATURE,
-            op: "scan-arm1-owners",
-            message:
-              "Arm-1 owner lookup failed — treating all findings as non-solo (skip + keep signal)",
-          });
+        const ids = [...new Set(scan.findings.map((f) => f.workspaceId))];
+        const soloIds: Record<string, null> = {};
+        const result = await selectWorkspaceMembers(service, ids, {
+          onChunk: (chunkIds, chunkByWorkspace) => {
+            for (const wsId of chunkIds) {
+              const rows = chunkByWorkspace.get(wsId) ?? [];
+              if (
+                rows.length === 1 &&
+                rows[0].user_id === wsId &&
+                rows[0].role === "owner"
+              ) {
+                soloIds[wsId] = null;
+              }
+            }
+          },
+        });
+        if (!result.ok) {
+          switch (result.reason) {
+            case "error":
+              reportSilentFallback(result.error, {
+                feature: SENTRY_FEATURE,
+                op: "scan-arm1-owners",
+                message:
+                  "Arm-1 owner lookup failed — treating all findings as non-solo (skip + keep signal)",
+              });
+              break;
+            case "page-limit":
+              reportSilentFallback(null, {
+                feature: SENTRY_FEATURE,
+                op: "scan-arm1-owners",
+                message:
+                  "Arm-1 owner lookup exceeded page bound — treating all findings as non-solo (skip + keep signal)",
+              });
+              break;
+            case "budget":
+              reportSilentFallback(null, {
+                feature: SENTRY_FEATURE,
+                op: "scan-arm1-owners",
+                message:
+                  "Arm-1 owner lookup exceeded budget — treating all findings as non-solo (skip + keep signal)",
+              });
+              break;
+            default: {
+              const unreachable: never = result;
+              return unreachable;
+            }
+          }
           return null;
         }
-        const rows = (data as { id: string }[] | null) ?? [];
-        return Object.fromEntries(rows.map((r) => [r.id, null]));
+        // Memoize the UTC YYYY-MM dedup key once per run so a step retry
+        // crossing a month boundary cannot emit a second notification.
+        return { soloIds, dedupKey: soloReconnectDedupKey() };
       },
     );
 
@@ -329,7 +425,19 @@ export async function cronWorkspaceSyncHealthHandler({
             "@/lib/supabase/service"
           );
           const service = createServiceClient();
-          const isSolo = ownerById !== null && f.workspaceId in ownerById;
+          const skipInstallationNotBound = (installationId?: number) => {
+            addInstallationNotBoundBreadcrumb(
+              "ready-null-installation",
+              f.workspaceId,
+              installationId,
+            );
+            return {
+              kind: "skip" as const,
+              reason: "installation-not-bound" as const,
+            };
+          };
+          const isSolo =
+            ownerScan !== null && Object.hasOwn(ownerScan.soloIds, f.workspaceId);
           const decision = await decideArm1Reconcile(service, f, isSolo);
           let didSync: boolean | undefined;
           if (decision.kind === "reconciled") {
@@ -338,12 +446,21 @@ export async function cronWorkspaceSyncHealthHandler({
             // repo_url (a concurrent connect or disconnect wins). A 0-row result
             // under the match is an expected race: no Sentry event, no re-sync.
             // A db error is still mirrored by the helper.
-            const { written } = await writeRepoColsToWorkspace(
-              service,
-              f.workspaceId,
-              { github_installation_id: decision.installId },
-              { match: { github_installation_id: null, repo_url: decision.repoUrl } },
-            );
+            let written: boolean;
+            try {
+              const result = await writeRepoColsToWorkspace(
+                service,
+                f.workspaceId,
+                { github_installation_id: decision.installId },
+                { match: { github_installation_id: null, repo_url: decision.repoUrl } },
+              );
+              written = result.written;
+            } catch (err) {
+              if (isInstallationNotBoundError(err)) {
+                return skipInstallationNotBound(decision.installId);
+              }
+              throw err;
+            }
             if (!written) return { ...decision, raced: true };
             // #5689 item 2 — immediate re-sync. The backfill above COMMITS FIRST
             // (re-entrancy: the row leaves arm-1's ready+NULL-install scan, so a
@@ -386,9 +503,13 @@ export async function cronWorkspaceSyncHealthHandler({
                 });
                 didSync = true;
               } else {
-                // #12600 D23: a designed hold (`held`) is already emitted, tagged and debounced by the self-heal;
-                // skip the duplicate capture and keep the audit row.
-                if (!syncResult.held) {
+                // #12600 D23 / #14429: designed holds (`held`) and expected binding refusals
+                // (`installation_not_bound`) are already emitted upstream; skip duplicate capture
+                // and keep the audit row.
+                if (
+                  !syncResult.held &&
+                  syncResult.errorClass !== ERROR_CLASS_INSTALLATION_NOT_BOUND
+                ) {
                   reportSilentFallback(syncResult.error, {
                     feature: SENTRY_FEATURE,
                     op: "reconcile-backfill-sync",
@@ -405,12 +526,12 @@ export async function cronWorkspaceSyncHealthHandler({
               }
             }
           } else if (decision.kind === "skip") {
-            // Keep a visible signal (op unchanged) for EVERY skip reason — a
-            // ready+NULL-install workspace is stuck regardless of why it is
-            // unresolvable. Message path (null first argument) so the reason tag
-            // survives, and one fingerprint per reason so each reason is its own
-            // standing issue under the feature-only alert.
             const reason = decision.reason;
+            if (reason === "installation-not-bound") {
+              return skipInstallationNotBound();
+            }
+            // Other skip reasons keep their visible per-reason signal. Message
+            // path (null first argument) preserves the reason tag and fingerprint.
             reportSilentFallback(null, {
               feature: SENTRY_FEATURE,
               op: "ready-null-installation",
@@ -419,6 +540,20 @@ export async function cronWorkspaceSyncHealthHandler({
               extra: { workspaceId: f.workspaceId },
               message: "workspace has a repository but no installation binding",
             });
+            // #14378 Part 2: notify verified solo owners on owner-actionable skips
+            // so they can reconnect in Settings (deduplicated monthly per workspace).
+            if (ownerScan !== null && shouldNotifySoloOwnerOnArm1Skip(isSolo, reason)) {
+              await notifyInboxItem({
+                workspaceId: f.workspaceId,
+                userId: f.workspaceId,
+                severity: "action_required",
+                source: "system",
+                title: SOLO_OWNER_RECONNECT_TITLE,
+                sourceRef: { path: SOLO_OWNER_RECONNECT_PATH },
+                deepLinkPath: SOLO_OWNER_RECONNECT_PATH,
+                dedupKey: ownerScan.dedupKey,
+              });
+            }
           }
           return { ...decision, synced: didSync };
         },
@@ -537,6 +672,13 @@ export async function cronWorkspaceSyncHealthHandler({
         // false-negatively excluded them (#5470 Test Scenario 6).
         const install = await resolveInstallationIdForWorkspace(r.id, service);
         if (install === null) continue;
+        try {
+          await assertCustomerInstallationBound(install);
+        } catch (err) {
+          if (!isInstallationNotBoundError(err)) throw err;
+          addInstallationNotBoundBreadcrumb("stale-sync-failed", r.id, install);
+          continue;
+        }
         reportSilentFallback(
           new Error("ready+installed workspace's latest KB sync failed"),
           {
@@ -590,9 +732,9 @@ export async function cronWorkspaceSyncHealthHandler({
   // data can have a legacy tail), but it IS an accepted coverage gap, not health.
   //
   // Heartbeat isolation is STRUCTURAL: the heartbeat is its own later step.run and
-  // consumes only arm-1's `scan.ok` — it never reads arm-3 state. The try/catch
-  // below is belt-and-suspenders (keeps this step's return clean); do NOT fold the
-  // heartbeat into this step on the belief the try/catch alone protects it.
+  // consumes only arm-1's `scan.ok` — it never reads arm-3 state. Unexpected
+  // errors are mirrored and rethrown so credential/unknown failures propagate;
+  // typed installation refusals are handled per row before the GitHub probe.
   await step.run("scan-went-quiet", async (): Promise<{ wentQuiet: number }> => {
     try {
       const { createServiceClient } = await import("@/lib/supabase/service");
@@ -682,15 +824,27 @@ export async function cronWorkspaceSyncHealthHandler({
         // connected → skip, exactly as the old predicate filtered it out.
         const install = await resolveInstallationIdForWorkspace(r.id, service);
         if (install === null) continue;
+        try {
+          await assertCustomerInstallationBound(install);
+        } catch (err) {
+          if (!isInstallationNotBoundError(err)) throw err;
+          addInstallationNotBoundBreadcrumb("went-quiet-probe", r.id, install);
+          continue;
+        }
 
         let headCommitAt: number | null;
         try {
           headCommitAt = await getDefaultBranchHeadCommitAt(
+            "customer",
             install,
             owner,
             repo,
           );
         } catch (err) {
+          if (isInstallationNotBoundError(err)) {
+            addInstallationNotBoundBreadcrumb("went-quiet-probe", r.id, install);
+            continue;
+          }
           // One unreachable repo (revoked install, deleted repo) must not abort
           // the scan for everyone else.
           reportSilentFallback(err, {
@@ -733,7 +887,7 @@ export async function cronWorkspaceSyncHealthHandler({
         op: "scan-went-quiet",
         message: "Went-quiet scan threw unexpectedly",
       });
-      return { wentQuiet: 0 };
+      throw err;
     }
   });
 

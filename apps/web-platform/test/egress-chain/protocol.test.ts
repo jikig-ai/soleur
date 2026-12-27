@@ -8,8 +8,10 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { APPROVAL_STATUSES } from "@/server/approval/service";
+import { VEND_REST_BODY_CAP_BYTES } from "@/server/approval/vend-rest-body";
 import { VEND_AUDIT_KEYS, VEND_FLAG_SUBREASONS, VEND_SUBREASONS } from "@/server/credential-broker/vend-audit-keys";
 import {
+  ChannelSessionSchema,
   CHANNEL_APPROVAL_STATUSES,
   CHANNEL_AUDIT_KEYS,
   CHANNEL_EXIT_SIGNALS,
@@ -35,7 +37,7 @@ const VERIFIER = "a".repeat(64);
 const HANDSHAKE = {
   v,
   type: "handshake",
-  session: { binding: { sessionId: U(1), workspaceId: U(2), conversationId: U(3), requesterUserId: U(4) }, repositories: ["acme/widgets"], credentialStandIn: "soleur-broker-placeholder" },
+  session: { binding: { sessionId: U(1), workspaceId: U(2), conversationId: U(3), requesterUserId: U(4) }, repositories: ["acme/widgets"], repositoryIds: [4242], credentialStandIn: "soleur-broker-placeholder" },
   subkey: SUBKEY,
   routerVerifier: VERIFIER,
 } as const;
@@ -61,7 +63,7 @@ const HOOK_VALID: unknown[] = [
 
 const DISPATCHER_VALID: unknown[] = [
   HANDSHAKE,
-  { ...HANDSHAKE, session: { ...HANDSHAKE.session, credentialStandIn: undefined } },
+  { ...HANDSHAKE, session: { ...HANDSHAKE.session, repositoryIds: [1, Number.MAX_SAFE_INTEGER] } },
   { v, type: "probe", id: 1 },
   { v, type: "readFlag.res", id: 1, flag: { on: true } },
   { v, type: "readFlag.res", id: 1, flag: { on: false, subreason: "fell-back" } },
@@ -132,6 +134,49 @@ describe("a schema miss is refused", () => {
   });
 });
 
+// PR-3e (CTO N7, N8): the one check of the two values the injector's config is rendered from.
+describe("the handshake session's stand-in and repository ids", () => {
+  const withSession = (over: Record<string, unknown>) => {
+    const session: Record<string, unknown> = { ...HANDSHAKE.session, ...over };
+    for (const k of Object.keys(over)) if (over[k] === undefined) delete session[k];
+    return session;
+  };
+  const accepts = (over: Record<string, unknown>) => ChannelSessionSchema.safeParse(withSession(over)).success && DispatcherMessageSchema.safeParse({ ...HANDSHAKE, session: withSession(over) }).success;
+  const refuses = (over: Record<string, unknown>) => !ChannelSessionSchema.safeParse(withSession(over)).success && !DispatcherMessageSchema.safeParse({ ...HANDSHAKE, session: withSession(over) }).success;
+
+  it("control: the unchanged session, 64 ids and the largest safe id pass", () => {
+    expect(accepts({})).toBe(true);
+    expect(accepts({ repositoryIds: Array.from({ length: 64 }, (_, i) => i + 1) })).toBe(true);
+    expect(accepts({ repositoryIds: [Number.MAX_SAFE_INTEGER] })).toBe(true);
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["empty", []],
+    ["zero", [0]],
+    ["negative", [-1]],
+    ["a fraction", [1.5]],
+    ["above the safe range", [Number.MAX_SAFE_INTEGER + 1]],
+    ["a duplicate", [7, 7]],
+    ["65 ids", Array.from({ length: 65 }, (_, i) => i + 1)],
+    ["a string", ["7"]],
+  ])("repositoryIds %s -> refused", (_n, repositoryIds) => {
+    expect(refuses({ repositoryIds })).toBe(true);
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["empty", ""],
+    ["with a space", "stand in"],
+    ["with a newline", "stand\nin"],
+    ["a trailing newline", "standin\n"],
+    ["not ASCII", "stand\u00efn"],
+    ["over 256 characters", "s".repeat(257)],
+  ])("credentialStandIn %s -> refused", (_n, credentialStandIn) => {
+    expect(refuses({ credentialStandIn })).toBe(true);
+  });
+});
+
 describe("frames", () => {
   it("encodeFrame is one JSON line; FrameDecoder splits chunks at newlines and validates each", () => {
     const d = new FrameDecoder(HookMessageSchema);
@@ -186,6 +231,10 @@ describe("frames", () => {
     expect(() =>
       encodeFrame({ v, type: "createVend", id: 1, request: { kind: "rest", host: "api.github.com", fields: { blob: "y".repeat(MAX_FRAME_BYTES) }, bodyBytes: 1 } }),
     ).toThrow(ChannelProtocolError);
+  });
+
+  it("a REST body at the card's cap always fits: JSON in a JSON frame at most doubles (#13872)", () => {
+    expect(2 * VEND_REST_BODY_CAP_BYTES + 8 * 1024).toBeLessThanOrEqual(MAX_FRAME_BYTES);
   });
 });
 

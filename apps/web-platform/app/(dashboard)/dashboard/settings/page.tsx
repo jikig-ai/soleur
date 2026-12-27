@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { SettingsContent } from "@/components/settings/settings-content";
 import type { RepoStatus } from "@/components/settings/project-setup-card";
-import { resolveNeedsReconnect } from "@/lib/repo-status";
+import { resolveRepoConnectionState } from "@/lib/repo-status";
 import { resolveWorkspaceIdentityForSettings } from "@/server/workspace-identity-resolver";
 import { resolveActiveWorkspace } from "@/server/workspace-resolver";
 import { isCcOauthEnabled } from "@/server/cc-oauth-flag";
@@ -112,43 +112,54 @@ export default async function SettingsPage() {
 
   const repoData = wsRes.data;
 
-  const needsReconnect = await resolveNeedsReconnect(
-    repoData?.repo_status ?? null,
-    repoData?.github_installation_id ?? null,
-    user.id,
-  );
-
-  // #12714 (D29(3), D29(5)): the held-files notice and the Disconnect warning (V8). The count is display-only; the
-  // publish-route predicate is asked for the VIEWER (a member's agent is the one that would push) and only when a notice can
-  // render. The predicate never throws (a failed read is "unknown" plus its own debounced warning, tagged with the Settings
-  // feature, obs F11); the catch is belt and braces and reads as "unknown" too, never "unavailable" (V6(3)).
+  // #4916 + #12714 (D29(3), D29(5)): run workspace-identity resolution concurrently with
+  // the read-surface binding check + held-files push-route predicate inside a single
+  // Promise.all so Settings SSR neither serializes independent lookups nor leaves an
+  // unattached promise across an intermediate await. When the stored installation is not
+  // eligible (#14429), pushing through an agent is guaranteed to fail, so force
+  // "unavailable" directly instead of telling owners to cancel Disconnect and ask an agent to push.
   const rawHeldFiles: unknown = heldRes.error ? null : heldRes.data?.kb_sync_held_files;
   const heldFiles = isRenderableHeldCount(rawHeldFiles) ? rawHeldFiles : null;
-  const heldRoutePromise: Promise<HeldRouteState> =
-    active.ok && repoData?.repo_status === "ready" && heldFiles !== null
-      ? resolveCcGithubPushRoute({ userId: user.id, workspaceId: active.workspaceId, feature: "settings" }).catch((err: unknown) => {
-          mirrorWarnWithDebounce(
-            null,
-            {
-              feature: "settings",
-              op: "cc-push-route-check",
-              tags: { failed: "threw" },
-              extra: { userId: user.id, errName: err instanceof Error ? err.name : undefined },
-              message: "publish-route check could not be completed; the transient copy is shown",
-            },
-            "settings:held-files-route-predicate",
-            "cc-push-route-check",
-          );
-          return "unknown" as const;
-        })
-      : Promise.resolve("unknown" as const);
 
-  // #4916: workspace-identity controls (logo + rename), relocated from the
-  // flag-gated Team page so they are reachable for every user.
-  const [workspaceIdentity, heldRoute] = await Promise.all([
-    resolveWorkspaceIdentityForSettings(supabase, service),
-    heldRoutePromise,
-  ]);
+  const [{ needsReconnect, connectionNotEligible, heldRoute }, workspaceIdentity] =
+    await Promise.all([
+      resolveRepoConnectionState(
+        repoData?.repo_status ?? null,
+        repoData?.github_installation_id ?? null,
+        user.id,
+        active.ok ? active.workspaceId : undefined,
+      ).then(async (connectionState) => {
+        const nextHeldRoute: HeldRouteState = connectionState.connectionNotEligible
+          ? "unavailable"
+          : active.ok && repoData?.repo_status === "ready" && heldFiles !== null
+            ? await resolveCcGithubPushRoute({
+                userId: user.id,
+                workspaceId: active.workspaceId,
+                feature: "settings",
+              }).catch((err: unknown) => {
+                mirrorWarnWithDebounce(
+                  null,
+                  {
+                    feature: "settings",
+                    op: "cc-push-route-check",
+                    tags: { failed: "threw" },
+                    extra: {
+                      userId: user.id,
+                      errName: err instanceof Error ? err.name : undefined,
+                    },
+                    message:
+                      "publish-route check could not be completed; the transient copy is shown",
+                  },
+                  "settings:held-files-route-predicate",
+                  "cc-push-route-check",
+                );
+                return "unknown" as const;
+              })
+            : "unknown";
+        return { ...connectionState, heldRoute: nextHeldRoute };
+      }),
+      resolveWorkspaceIdentityForSettings(supabase, service),
+    ]);
 
   // feat-operator-cc-oauth — show the subscription-token toggle ONLY for an
   // operator/internal account (ADMIN_USER_IDS) with the kill-switch on.
@@ -168,6 +179,7 @@ export default async function SettingsPage() {
       repoStatus={(repoData?.repo_status as RepoStatus) ?? "not_connected"}
       repoLastSyncedAt={repoData?.repo_last_synced_at ?? null}
       needsReconnect={needsReconnect}
+      connectionNotEligible={connectionNotEligible}
       canUseOauthCredential={isOperator && ccOauthEnabled}
       hasOauthToken={!!oauthRow}
       // "In effect" = exactly what the lease applies: kill-switch on AND a

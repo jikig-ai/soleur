@@ -107,6 +107,7 @@ variable "web_hosts" {
     location             = string
     private_ip           = string
     server_type          = optional(string, "cx33")
+    image                = optional(string, "ubuntu-26.04")
     lb_weight            = optional(number, 0)
     luks_monitor_profile = optional(string, "standby")
   }))
@@ -198,8 +199,8 @@ variable "web_hosts" {
   # pre-flip hit the empty /workspaces (the sole copy is web-1's volume) = workspace-gone.
   # Keys are IMMUTABLE (moved-block for_each; never rename web-1 — 29 refs / 6 files, ADR-143 D4).
   default = {
-    "web-1" = { location = "hel1", private_ip = "10.0.1.10", lb_weight = 1, luks_monitor_profile = "primary" }
-    "web-2" = { location = "hel1", private_ip = "10.0.1.11", server_type = "cpx22", lb_weight = 1 }
+    "web-1" = { location = "hel1", private_ip = "10.0.1.10", image = "ubuntu-24.04", lb_weight = 1, luks_monitor_profile = "primary" }
+    "web-2" = { location = "hel1", private_ip = "10.0.1.11", server_type = "cpx22", image = "ubuntu-26.04", lb_weight = 1 }
   }
   validation {
     condition     = alltrue([for h in values(var.web_hosts) : contains(["nbg1", "fsn1", "hel1"], h.location)])
@@ -226,6 +227,12 @@ variable "web_hosts" {
   validation {
     condition     = alltrue([for h in values(var.web_hosts) : h.luks_monitor_profile == "primary" || h.luks_monitor_profile == "standby"]) && length([for h in values(var.web_hosts) : h if h.luks_monitor_profile == "primary"]) == 1
     error_message = "web_hosts luks_monitor_profile must be primary or standby, with exactly one primary host."
+  }
+  # (#13777) cloud-init.yml hardcodes ubuntu-26.04 mlkem768x25519-sha256 and resolute Docker APT;
+  # uses == rather than contains() (see test-eu-location-allowset-parity.sh above).
+  validation {
+    condition     = alltrue([for h in values(var.web_hosts) : h.image == "ubuntu-26.04" || (h.luks_monitor_profile == "primary" && h.image == "ubuntu-24.04")])
+    error_message = "web_hosts image must be ubuntu-26.04 for all cattle/standby hosts (cloud-init.yml requires OpenSSH 10.x ML-KEM and resolute Docker APT); ubuntu-24.04 is allowed only on the legacy primary host."
   }
   validation {
     condition     = !contains(keys(var.web_hosts), "bastion")

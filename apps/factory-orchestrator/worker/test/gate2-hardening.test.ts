@@ -31,10 +31,10 @@ import {
   calibrateRunProfileFromTelemetry,
   type StageTelemetrySample,
 } from "../src/metered-cogs.ts";
+import { createCanonicalHmacHeader } from "../../contract/canonical-hmac.ts";
 import {
   CloudflareOrchestratorAdapter,
   FactoryRunWorkflow,
-  createCanonicalHmacHeader,
   type ExternalReconcilePort,
   type TunnelFetcher,
 } from "../src/workflow.ts";
@@ -45,6 +45,7 @@ import {
   InMemoryTelemetrySink,
   MemStorage,
   synthSecret,
+  signedRunnerFetcher,
 } from "./helpers.ts";
 
 const WORKER_ORIGIN = "https://soleur-factory-orchestrator-staging.soleur.workers.dev";
@@ -445,13 +446,15 @@ describe("Gate 2 Hardening #1: Durable Cross-Isolate Nonce & Callback-Dedup Inbo
     const objects = new Map<string, string>();
     const uploaded = new Date(1_765_000_000_000);
     const nativeBucket: CfNativeR2BucketLike = {
-      put: async (key, value) => {
+      put: async (key, value, options) => {
+        if (options?.onlyIf !== undefined) throw new Error("this stub does not model onlyIf");
         objects.set(key, typeof value === "string" ? value : new TextDecoder().decode(value));
+        return {};
       },
       get: async (key) => {
         const val = objects.get(key);
         if (val === undefined) return null;
-        return { key, size: val.length, uploaded, text: async () => val };
+        return { key, size: val.length, uploaded, etag: `etag-${key}`, text: async () => val };
       },
       delete: async (keys) => {
         for (const k of Array.isArray(keys) ? keys : [keys]) objects.delete(k);
@@ -527,13 +530,17 @@ describe("Gate 2 Hardening #2: External reconcile-by-opKey Probe on 504/524", ()
     });
 
     let dispatchCalls = 0;
+    const signedAnswer = signedRunnerFetcher(DISPATCH_SECRET, {
+      status: secondDispatchStatus,
+      fields: secondDispatchStatus === 202 ? { accepted: true } : { code: "stale_execution_epoch" },
+    });
     const tunnelFetcher: TunnelFetcher = {
-      async fetch() {
+      async fetch(input, init) {
         dispatchCalls += 1;
         if (dispatchCalls === 1) {
           return new Response("gateway timeout", { status: 524 });
         }
-        return new Response(JSON.stringify({ accepted: true }), { status: secondDispatchStatus });
+        return signedAnswer.fetch(input, init);
       },
     };
 

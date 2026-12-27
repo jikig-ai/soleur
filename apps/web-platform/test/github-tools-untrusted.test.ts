@@ -61,6 +61,7 @@ function toolByName(name: string): ToolStub {
     repo: "r",
     defaultBranch: "main",
     workspacePath: "/w",
+    sessionSignal: new AbortController().signal,
     workflowRateLimiter: {} as never,
     grants: new ExecutionGrants(),
   });
@@ -133,6 +134,7 @@ describe("every github tool is classified read (framed) or write", () => {
       repo: "r",
       defaultBranch: "main",
       workspacePath: "/w",
+      sessionSignal: new AbortController().signal,
       workflowRateLimiter: {} as never,
       grants: new ExecutionGrants(),
     });
@@ -174,6 +176,7 @@ describe("legacy buildGithubTools is unchanged by the shared read builder (chara
       repo: "r",
       defaultBranch: "main",
       workspacePath: "/w",
+      sessionSignal: new AbortController().signal,
       workflowRateLimiter: {} as never,
       grants: new ExecutionGrants(),
     });

@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-12
-last_reviewed: 2026-12-12
+last_updated: 2026-12-25
+last_reviewed: 2026-12-25
 review_cadence: monthly
 owner: CRO
 depends_on:
@@ -35,7 +35,7 @@ convergence_risk: Critical
 | **Production readiness takeover** | Executes assigned coding tickets; no structured go-live safety checklist | Generalist Flows across company tasks; oriented toward greenfield / broad ops | Dedicated read-only **Production Readiness Checklist** on your existing GitHub repo before production work begins | Soleur |
 | **Where memory lives** | Session/repo context inside Cognition's cloud | Proprietary cloud memory (lossy background consolidation) | **Git-tracked, plain-text engineering memory inside your own GitHub repo** — readable, diffable, owned from day one | Soleur |
 | **Ownership from day one** | Works on your repo, developer manages infra | Hosts in its own cloud until project "graduation" | **Code, GitHub repo, cloud accounts, and domains stay in your name from day one** — no "graduation" handover required | Soleur |
-| **Human review & spend safety** | Metered ACU credits; user is the reviewer | Usage-based overages; AI-only platform | **Founder-set monthly hard spend cap (no automatic overage)** + **human engineering review by the Soleur team during beta** (Mon–Fri CET) | Soleur |
+| **Human review & spend safety** | Metered ACU credits; user is the reviewer | Usage-based overages; AI-only platform | **Upfront estimates + founder-set monthly spending limit (pauses new work until you approve more; running work finishes and connected provider accounts follow their own billing limits)** + **human engineering review by the Soleur team during beta** (Mon–Fri CET) | Soleur |
 
 ## Talk Tracks
 
@@ -45,10 +45,10 @@ convergence_risk: Critical
 
 ### "How are you different from Cofounder (`cofounder.co`)?"
 
-**Response:** "Cofounder is a generalist multi-department platform trying to automate everything from LLC formation to marketing in its own cloud until you 'graduate' out. Soleur starts strictly where non-technical SaaS founders hurt most: safely taking over and maintaining an existing production codebase. Four differences matter immediately: (1) your code and engineering memory live in **your** GitHub repository and your cloud accounts and domains stay in your own name from day one — never locked in a proprietary cloud; (2) we start with a structured, read-only Production Readiness Checklist on your live codebase; (3) you get a hard monthly spend cap with zero automatic overages; and (4) during beta, human Soleur engineers review the AI CTO's work alongside you."
+**Response:** "Cofounder is a generalist multi-department platform trying to automate everything from LLC formation to marketing in its own cloud until you 'graduate' out. Soleur starts strictly where non-technical SaaS founders hurt most: safely taking over and maintaining an existing production codebase. Four differences matter immediately: (1) your code and engineering memory live in **your** GitHub repository and your cloud accounts and domains stay in your own name from day one — never locked in a proprietary cloud; (2) we start with a structured, read-only Production Readiness Checklist on your live codebase; (3) you get upfront plain-language estimates and a founder-set monthly spending limit that pauses new work until you approve more (while running work finishes and any connected provider accounts follow their own billing limits); and (4) during beta, human Soleur engineers review the AI CTO's work alongside you."
 
 ## Guardrails for Reps
 
-- **Acknowledge Cofounder's real strengths honestly** — do not claim Cofounder lacks HITL approvals or locks IP forever (it has HITL gates and graduation). Anchor on **day-one ownership, verbatim git-tracked memory, dedicated Segment B production-readiness depth, hard spend cap, and human beta review**.
+- **Acknowledge Cofounder's real strengths honestly** — do not claim Cofounder lacks HITL approvals or locks IP forever (it has HITL gates and graduation). Anchor on **day-one ownership, verbatim git-tracked memory, dedicated Segment B production-readiness depth, upfront estimates with a monthly spending limit that pauses new work, and human beta review**.
 - **Re-verify live pricing** before citing Devin or Cofounder dollar numbers externally.
-- **No public Soleur prices** during beta; no banned claims (`"fully autonomous"`, `"24/7"`, `"replace your CTO"`, `"automatic rollback"`).
+- **No public Soleur prices** during beta; no banned claims (`"fully autonomous"`, `"24/7"`, `"replace your CTO"`, `"automatic rollback"`, or unqualified spend-ceiling / zero-overage guarantees per `brand-guide.md` §Banned claims).

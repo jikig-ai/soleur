@@ -30,3 +30,9 @@ scripts/capture-bwrap-argv.*
 
 # The egress chain hook bundle (PR-3b2 of #11637): built by scripts/build-egress-bundles.mjs in the image's builder stage.
 infra/egress-hook.mjs
+
+# OpenCode sibling broker & native plugin bundles (Stage-2 PR C, #14404, CTO T43): built by scripts/build-opencode-broker-bundles.mjs.
+infra/opencode-broker-supervisor.mjs
+infra/opencode-broker-sidecar.mjs
+infra/opencode-broker-plugin.mjs
+infra/opencode-broker-plugin.sha256

@@ -1,6 +1,6 @@
 ---
 title: "Terms & Conditions"
-description: "Terms and Conditions governing use of the Soleur platform."
+description: "Soleur's Terms and Conditions: the terms governing use of the Soleur Web Platform, documentation site, and local Plugin."
 layout: base.njk
 permalink: legal/terms-and-conditions/
 ---

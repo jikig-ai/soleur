@@ -23,5 +23,6 @@ plugins/soleur/test/ship-battery-refusal-wait.test.sh	P	if [[ -f "$d/die_after" 
 scripts/cla-startup-failure-check.test.sh	P	kill -TERM "$PPID"; cat "$FIX/$wf.$rd.json"; exit 0 ;;
 scripts/followthroughs/pr-battery-gate-saving-9323.test.sh	P	[[ "$wp" =~ ^[0-9]+$ && "$wp" != "$SOLEUR_TEST_SUITE_PID" ]] && kill -KILL "$wp" 2>/dev/null
 scripts/followthroughs/pr-battery-gate-saving-9323.test.sh	W	hops=$((hops + 1)); wp="$(cut -d' ' -f4 "/proc/$wp/stat" 2>/dev/null)"
+scripts/pre-push-ratchet-lane.test.sh	P	if [[ "${A32_KILL_MAIN_ADD:-}" == 1 ]]; then "$@"; c=$(tr '\0' ' ' < "/proc/$PPID/cmdline" 2>/dev/null) || c=; if [[ -n "${A32_LANE_SUT:-}" && "$c" == *"$A32_LANE_SUT"* ]]; then kill -TERM "$PPID"; else echo "A32 REFUSED kill: parent is not the lane under test" >> "$A32_LOG"; exit 125; fi; exit 124; fi
 scripts/rotate-sentry-actions-ro-token.test.sh	P	kill -TERM "$PPID"
 scripts/rotate-sentry-actions-ro-token.test.sh	P	kill -TERM "$spid"

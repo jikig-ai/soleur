@@ -112,3 +112,11 @@ NULLABLE for the anonymise-to-NULL path.
 - Plan: `knowledge-base/project/plans/archive/20261013-014038-2026-05-29-feat-byok-delegation-consent-enforcement-plan.md`
 - ADR-040 (resolver + grace + dual-end semantics), ADR-026 (gate token budget)
 - Migrations 083 (consent gate), 084 (withdrawal + per-turn re-gate)
+
+## Amendment — 2026-12-25 (#14514)
+
+Reconciles §2's historical phrasing (`"in-flight billing stops within one turn and debits the grantee"` and `"the turn raises and the audit row is written with founder_id = grantee"`) with [ADR-208](./ADR-208-a-delegation-refusal-returns-its-reason-because-a-raise-discards-the-audit-row.md) (migration `137_byok_cap_breach_audit_row.sql`), GDPR Art. 30 register entry `PA-23` limbs `(c)` and `(g)`, and `#14514` (OD-08):
+
+1. **Turn-boundary admission gate, not mid-turn provider cutoff:** `resolve_byok_key_owner` blocks new leases after a consent withdrawal, and `check_and_record_byok_delegation_use` evaluates withdrawal state at turn boundaries — it cannot abort an already-dispatched Anthropic API turn mid-flight. Any turn already in progress completes and is billed by Anthropic directly against the grantor's API key.
+2. **Internal audit attribution vs. external provider billing (`ADR-208` / `PA-23`):** As documented in `ADR-208`, migration `084`'s `RAISE EXCEPTION` rolled back the `audit_byok_use` `INSERT` on refusal. Migration `137` (`ADR-208`) replaced the exception with a returned `refusal_reason` so the post-turn refusal row persists with `founder_id = grantee` and `attribution_shift_reason = 'consent_withdrawn'`, aligning with Art. 30 register `PA-23` limbs `(c)` and `(g)`. That shift updates Soleur's internal audit attribution (and DSAR Art. 15 allocation) only — Soleur does not debit the grantee on Anthropic's invoice.
+3. **Superseded phrasing:** Any reading of §2 above as promising instantaneous in-flight provider billing termination or zero grantor invoice exposure on withdrawal is superseded by this amendment and `ADR-208`.

@@ -1,30 +1,91 @@
+import "./lib/opencode-host-effect-mock";
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
-import {
-  BASH_GUARDS,
+import type { DecideOptions, PermissionEvaluateEvent, ScriptRunner, SetupContext } from "../opencode/plugin";
+
+const { Tool } = await import("@opencode/plugin/effect");
+const {
   claudeToolName,
   compactionDirective,
-  createSetup,
-  decideBash,
-  decidePermission,
+  createSetup: createSetupWithRegistry,
+  decideBash: decideBashWithAuthority,
+  decidePermission: decidePermissionWithAuthority,
   decidesBash,
   decisionMessage,
   guardEnvelope,
   GUARD_RUN_FAILURE,
   parseGuardOutput,
   permissionCommand,
+  readAuthoritySnapshot,
+  readLiveRegistry,
+  validateAuthoritySnapshot,
+  validateLiveRegistry,
   resolveWorkdir,
   rulesInjection,
   stripFrontmatter,
-  type PermissionEvaluateEvent,
-  type ScriptRunner,
-  type SetupContext,
-} from "../opencode/plugin";
+} = await import("../opencode/plugin");
 
 const pluginRoot = resolve(import.meta.dir, "..");
 const repoRoot = resolve(pluginRoot, "../..");
+/** Independent generated-document oracle for legacy guard-count and registration-triangle tests. */
+const RUNTIME_GUARDS = (
+  JSON.parse(readFileSync(join(pluginRoot, "opencode", "opencode.json"), "utf-8")) as {
+    bashGuards: Array<{ id: string; script: string }>;
+  }
+).bashGuards;
+
+function registryForRoot(root: string): unknown {
+  const fixture = join(root, "opencode", "registry.json");
+  if (existsSync(fixture)) return JSON.parse(readFileSync(fixture, "utf-8")) as unknown;
+  const document = JSON.parse(readFileSync(join(root, "opencode", "opencode.json"), "utf-8")) as {
+    agentClassifications: Array<{ opencodeId: string; class: string }>;
+  };
+  return document.agentClassifications.map((entry) => ({
+    id: entry.opencodeId,
+    mode: entry.class === "main" || entry.class === "internal-non-review" ? "primary" : "subagent",
+    hidden: entry.class === "internal-non-review",
+  }));
+}
+
+/** Legacy must-PASS calls name build explicitly; new identity tests override this trailing option. */
+function decideBash(
+  tool: string,
+  input: unknown,
+  cwd: string,
+  runner?: ScriptRunner,
+  root = pluginRoot,
+  options: DecideOptions = {},
+) {
+  return decideBashWithAuthority(tool, input, cwd, runner, root, {
+    agent: "build",
+    registryReader: () => registryForRoot(root),
+    ...options,
+  });
+}
+
+function decidePermission(
+  action: unknown,
+  resources: readonly unknown[],
+  cwd: string,
+  runner?: ScriptRunner,
+  root = pluginRoot,
+  options: DecideOptions = {},
+) {
+  return decidePermissionWithAuthority(action, resources, cwd, runner, root, {
+    agent: "build",
+    registryReader: () => registryForRoot(root),
+    ...options,
+  });
+}
+
+function createSetup(...args: Parameters<typeof createSetupWithRegistry>) {
+  const root = args[1] ?? pluginRoot;
+  const opts = args[5] ?? {};
+  const registryReader = opts.registryReader ?? (() => registryForRoot(root));
+  return createSetupWithRegistry(args[0], args[1], args[2], args[3], args[4], { ...opts, registryReader });
+}
 
 /** A script runner that records its calls and replays canned stdout, one entry per call. */
 function fakeRunner(...outputs: string[]): {
@@ -64,7 +125,16 @@ function fakeContext(options: { tool?: boolean; toolRejects?: boolean; directory
   let subscribed = false;
   const ctx: SetupContext = {
     location: { directory: options.directory ?? process.cwd() },
-    permission: { hook: async (name, handler) => void (handlers[`permission:${name}`] = handler) },
+    permission: {
+      hook: async (name, handler) => {
+        handlers[`permission:${name}`] = (event) => {
+          // Legacy must-PASS events predate identity. Repair only an absent key; an explicitly
+          // present undefined/null/unknown identity remains a default-deny fixture.
+          if (event !== null && typeof event === "object" && !("agent" in event)) event.agent = "build";
+          return handler(event);
+        };
+      },
+    },
     ...(options.tool === false
       ? {}
       : {
@@ -97,12 +167,15 @@ describe("opencode plugin — the load shape the runtime requires", () => {
     expect(typeof module.default.setup).toBe("function");
   });
 
-  test("the module has no runtime dependency — nothing but node: builtins is imported", () => {
+  test("the only non-node import is the host-provided Tool constructor", () => {
     const source = readFileSync(join(pluginRoot, "opencode/plugin.ts"), "utf8");
     const imports = source.split("\n").filter((line) => /^import\b/.test(line));
     expect(imports.length).toBeGreaterThan(0);
-    for (const line of imports) expect(line).toContain('from "node:');
-    expect(source).not.toContain('from "@opencode');
+    const hostImports = imports.filter((line) => line.includes("@opencode"));
+    expect(hostImports).toEqual(['import { Tool } from "@opencode/plugin/effect";']);
+    for (const line of imports.filter((entry) => !entry.includes("@opencode"))) expect(line).toContain('from "node:');
+    expect(imports.some((line) => line.includes("@opencode/schema/tool"))).toBe(false);
+    expect(imports.some((line) => line.includes("sync-opencode-adapter") || line.includes("agent-registry"))).toBe(false);
   });
 });
 
@@ -215,15 +288,15 @@ describe("opencode plugin — decisions", () => {
   test("the first guard to decide ends the walk, and its id is recorded", () => {
     const { runs, run } = fakeRunner(denial("first"));
     const decision = decideBash("shell", { command: "x" }, "/project", run);
-    expect(decision).toEqual({ guard: BASH_GUARDS[0].id, decision: "deny", reason: "first" });
+    expect(decision).toEqual({ guard: RUNTIME_GUARDS[0].id, decision: "deny", reason: "first" });
     expect(runs.length).toBe(1);
-    expect(runs[0].script).toBe(join(pluginRoot, BASH_GUARDS[0].script));
+    expect(runs[0].script).toBe(join(pluginRoot, RUNTIME_GUARDS[0].script));
   });
 
   test("a guard that declines falls through to the next one", () => {
     const { runs, run } = fakeRunner("", denial("second"));
     const decision = decideBash("shell", { command: "x" }, "/project", run);
-    expect(decision?.guard).toBe(BASH_GUARDS[1].id);
+    expect(decision?.guard).toBe(RUNTIME_GUARDS[1].id);
     expect(runs.length).toBe(2);
   });
 
@@ -268,7 +341,7 @@ describe("opencode plugin — the guards themselves fire through the plugin (liv
   });
 
   test("every bound guard script exists in the plugin", () => {
-    for (const guard of BASH_GUARDS) expect(existsSync(join(pluginRoot, guard.script))).toBe(true);
+    for (const guard of RUNTIME_GUARDS) expect(existsSync(join(pluginRoot, guard.script))).toBe(true);
   });
 });
 
@@ -404,7 +477,7 @@ describe("opencode plugin — the per-call workdir reaches the guard envelope (#
     try {
       const { runs, lines, reports } = await drive({ directory: session, workdir });
       const physical = realpathSync(workdir);
-      expect(runs.length).toBe(BASH_GUARDS.length);
+      expect(runs.length).toBe(RUNTIME_GUARDS.length);
       expect(runs[0].cwd).toBe(physical);
       expect(JSON.parse(runs[0].stdin).cwd).toBe(physical);
       expect(lines.filter((line) => line.includes("workdir-correlated")).length).toBe(1);
@@ -492,7 +565,7 @@ describe("opencode plugin — the per-call workdir reaches the guard envelope (#
         source: { type: "rule", id: "call_1", messageID: "msg_1" },
       };
       handlers["permission:evaluate"](event);
-      expect(JSON.parse(runs[BASH_GUARDS.length].stdin).cwd).toBe(session);
+      expect(JSON.parse(runs[RUNTIME_GUARDS.length].stdin).cwd).toBe(session);
       expect(lines.some((line) => line.includes("cause=source-not-tool"))).toBe(true);
     } finally {
       rmSync(session, { recursive: true, force: true });
@@ -512,7 +585,7 @@ describe("opencode plugin — the per-call workdir reaches the guard envelope (#
         source: { type: "tool", id: "call_1" },
       };
       handlers["permission:evaluate"](event);
-      expect(JSON.parse(runs[BASH_GUARDS.length].stdin).cwd).toBe(session);
+      expect(JSON.parse(runs[RUNTIME_GUARDS.length].stdin).cwd).toBe(session);
       expect(lines.some((line) => line.includes("cause=message-id-absent"))).toBe(true);
     } finally {
       rmSync(session, { recursive: true, force: true });
@@ -538,7 +611,7 @@ describe("opencode plugin — the per-call workdir reaches the guard envelope (#
     const workdir = tempDir("oc-vanished-");
     try {
       const { runs, lines, reports, handlers } = await drive({ directory: session, workdir });
-      expect(runs.length).toBe(BASH_GUARDS.length);
+      expect(runs.length).toBe(RUNTIME_GUARDS.length);
       rmSync(workdir, { recursive: true, force: true });
       const event: PermissionEvaluateEvent = {
         action: "shell",
@@ -554,8 +627,8 @@ describe("opencode plugin — the per-call workdir reaches the guard envelope (#
       expect(reports.some((line) => line.includes("not a directory this plugin can use"))).toBe(true);
       // The guards still ran — against the session directory — because their cwd-independent
       // classes must not be skipped when the requested directory is unknown.
-      expect(runs.length).toBe(BASH_GUARDS.length * 2);
-      expect(JSON.parse(runs[BASH_GUARDS.length].stdin).cwd).toBe(session);
+      expect(runs.length).toBe(RUNTIME_GUARDS.length * 2);
+      expect(JSON.parse(runs[RUNTIME_GUARDS.length].stdin).cwd).toBe(session);
     } finally {
       rmSync(session, { recursive: true, force: true });
     }
@@ -627,7 +700,7 @@ describe("opencode plugin — the per-call workdir reaches the guard envelope (#
       };
       handlers["permission:evaluate"](external);
       expect(external.effect).toBe("allow");
-      expect(runs.length).toBe(BASH_GUARDS.length);
+      expect(runs.length).toBe(RUNTIME_GUARDS.length);
       const shell: PermissionEvaluateEvent = {
         action: "shell",
         resources: ["rm -rf build"],
@@ -635,8 +708,8 @@ describe("opencode plugin — the per-call workdir reaches the guard envelope (#
         source: { type: "tool", id: "call_1", messageID: "msg_1" },
       };
       handlers["permission:evaluate"](shell);
-      expect(runs.length).toBe(BASH_GUARDS.length * 2);
-      expect(JSON.parse(runs[BASH_GUARDS.length].stdin).cwd).toBe(realpathSync(workdir));
+      expect(runs.length).toBe(RUNTIME_GUARDS.length * 2);
+      expect(JSON.parse(runs[RUNTIME_GUARDS.length].stdin).cwd).toBe(realpathSync(workdir));
     } finally {
       rmSync(session, { recursive: true, force: true });
       rmSync(workdir, { recursive: true, force: true });
@@ -655,8 +728,8 @@ describe("opencode plugin — the per-call workdir reaches the guard envelope (#
         source: { type: "tool", id: "call_1", messageID: "msg_1" },
       };
       handlers["permission:evaluate"](again);
-      expect(runs.length).toBe(BASH_GUARDS.length * 2);
-      expect(JSON.parse(runs[BASH_GUARDS.length].stdin).cwd).toBe(realpathSync(workdir));
+      expect(runs.length).toBe(RUNTIME_GUARDS.length * 2);
+      expect(JSON.parse(runs[RUNTIME_GUARDS.length].stdin).cwd).toBe(realpathSync(workdir));
     } finally {
       rmSync(session, { recursive: true, force: true });
       rmSync(workdir, { recursive: true, force: true });
@@ -753,7 +826,7 @@ describe("opencode plugin — the per-call workdir reaches the guard envelope (#
         source: { type: "tool", id: "call_2", messageID: "msg_1" },
       };
       handlers["permission:evaluate"](later);
-      expect(JSON.parse(runs[BASH_GUARDS.length].stdin).cwd).toBe(realpathSync(second));
+      expect(JSON.parse(runs[RUNTIME_GUARDS.length].stdin).cwd).toBe(realpathSync(second));
       const earlier: PermissionEvaluateEvent = {
         action: "shell",
         resources: ["rm -rf build"],
@@ -761,7 +834,7 @@ describe("opencode plugin — the per-call workdir reaches the guard envelope (#
         source: { type: "tool", id: "call_1", messageID: "msg_1" },
       };
       handlers["permission:evaluate"](earlier);
-      expect(JSON.parse(runs[BASH_GUARDS.length * 2].stdin).cwd).toBe(realpathSync(first));
+      expect(JSON.parse(runs[RUNTIME_GUARDS.length * 2].stdin).cwd).toBe(realpathSync(first));
     } finally {
       rmSync(session, { recursive: true, force: true });
       rmSync(first, { recursive: true, force: true });
@@ -1002,12 +1075,14 @@ describe("opencode hook disposition ledger", () => {
     for (const row of ledger) expect(allowed.has(row[4])).toBe(true);
   });
 
-  test("every guard the plugin binds has exactly one row, and the binding is the measured one", () => {
-    for (const guard of BASH_GUARDS) {
+  test("every generated guard has one measured row; review-shell stays downgraded pending direct proof", () => {
+    for (const guard of RUNTIME_GUARDS) {
       const rows = ledger.filter((row) => row[5].includes(`${guard.id}.sh`));
       expect(rows.length).toBe(1);
       expect(rows[0][1]).toBe('ctx.permission.hook("evaluate")');
-      expect(rows[0][4]).toBe("bind");
+      const reviewGuard = guard.id === "review-seat-guard";
+      expect(rows[0][4]).toBe(reviewGuard ? "downgraded" : "bind");
+      if (reviewGuard) expect(rows[0][5]).toContain("permanently downgraded");
     }
   });
 
@@ -1023,17 +1098,24 @@ describe("opencode hook disposition ledger", () => {
     expect(operatorStage[0]).toContain("absent-with-reason");
   });
 
-  test("the capture-only binding is recorded as a binding, with what it does and does not deliver", () => {
-    // #10819: `tool.execute.before` used to sit in the rejected-surfaces case above, because it
-    // was unbound. It is bound now — as a capture — and a row that still reads "absent" would be
-    // a false record. All three fields are asserted: disposition, binding call site, and the
-    // reason, because the disposition alone would also pass for a binding that delivers a decision.
+  test("Bash capture and top-level execute have distinct measured ledger rows", () => {
     const rows = ledger.filter((row) => row[1].includes('ctx.tool.hook("execute.before")'));
-    expect(rows.length).toBe(1);
-    expect(rows[0][2]).toBe("PreToolUse");
-    expect(rows[0][4]).toBe("bind");
-    expect(rows[0][5]).toContain("capture-only");
-    expect(rows[0][5]).toContain("delivers no decision");
+    expect(rows.length).toBe(2);
+    const capture = rows.filter((row) => row[3] === "Bash" && row[5].includes("capture-only"));
+    expect(capture.length).toBe(1);
+    expect(capture[0][2]).toBe("PreToolUse");
+    expect(capture[0][4]).toBe("bind");
+    expect(capture[0][5]).toContain("delivers no decision");
+
+    const execute = rows.filter((row) => row[3] === "execute");
+    expect(execute.length).toBe(1);
+    expect(execute[0][2]).toBe("PreToolUse");
+    expect(execute[0][4]).toBe("downgraded");
+    expect(execute[0][5]).toContain("RS-EXECUTE");
+    expect(execute[0][5]).toContain("GUARD_RUN_FAILURE");
+    expect(execute[0][5]).toContain("nested tools retain independent hooks");
+    expect(execute[0][5]).toContain("Non-review execute is not a sandbox");
+    expect(execute[0][5]).toContain("permanently downgraded");
   });
 
   test("the one downgrade that matters is recorded by name", () => {
@@ -1066,15 +1148,21 @@ describe("opencode plugin — a guard that cannot run fails closed (review fix, 
       stdout: "",
       stderr: "bash: /nope/hooks/browser-snapshot-credential-guard.sh: No such file or directory",
     });
-    const decision = decideBash("shell", { command: "rm -rf /" }, "/project", run, "/nope");
+    const decision = decideBash("shell", { command: "rm -rf /" }, "/project", run, "/nope", {
+      authorityReader: () => readAuthoritySnapshot(pluginRoot),
+      registryReader: () => registryForRoot(pluginRoot),
+    });
     expect(decision?.decision).toBe("deny");
     expect(decision?.guard).toBe(GUARD_RUN_FAILURE);
-    expect(decision?.reason).toContain(join("/nope", BASH_GUARDS[0].script));
+    expect(decision?.reason).toContain(join("/nope", RUNTIME_GUARDS[0].script));
   });
 
   test("a timed-out or unspawnable guard (status null) is a deny, never an implicit allow", () => {
     const run: ScriptRunner = () => ({ status: null, stdout: "", stderr: "" });
-    const decision = decideBash("shell", { command: "terraform destroy" }, "/project", run, "/nope");
+    const decision = decideBash("shell", { command: "terraform destroy" }, "/project", run, "/nope", {
+      authorityReader: () => readAuthoritySnapshot(pluginRoot),
+      registryReader: () => registryForRoot(pluginRoot),
+    });
     expect(decision?.decision).toBe("deny");
     expect(decision?.guard).toBe(GUARD_RUN_FAILURE);
   });
@@ -1088,7 +1176,17 @@ describe("opencode plugin — a guard that cannot run fails closed (review fix, 
     const written: string[] = [];
     const run: ScriptRunner = () => ({ status: 127, stdout: "", stderr: "" });
     const { ctx, handlers } = fakeContext();
-    await createSetup(run, "/nope", (line) => void written.push(line))(ctx);
+    await createSetup(
+      run,
+      "/nope",
+      (line) => void written.push(line),
+      undefined,
+      undefined,
+      {
+        authorityReader: () => readAuthoritySnapshot(pluginRoot),
+        registryReader: () => registryForRoot(pluginRoot),
+      },
+    )(ctx);
     const event: PermissionEvaluateEvent = { action: "shell", resources: ["rm -rf /"], effect: "allow" };
     handlers["permission:evaluate"](event);
     expect(event.effect).toBe("deny");
@@ -1171,7 +1269,7 @@ describe("opencode plugin — unkeyed and malformed context events (review fix, 
 });
 
 describe("opencode guard registration triangle (review fix, 2026-10-19)", () => {
-  // The hooks.json ↔ BASH_GUARDS ↔ ledger triangle, closed in the direction that was open. A
+  // The hooks.json ↔ generated runtime bashGuards ↔ ledger triangle, closed in the direction that was open. A
   // third PreToolUse Bash guard added to hooks/hooks.json with a `bind` ledger row used to pass
   // both existing two-way pins while `plugin.ts` never bound it — silently absent on OpenCode,
   // with the ledger asserting that it was bound.
@@ -1182,7 +1280,7 @@ describe("opencode guard registration triangle (review fix, 2026-10-19)", () => 
     .split("\n")
     .filter((line) => line !== "" && !line.startsWith("#"))
     .map((line) => line.split("\t"));
-  const bound = new Set(BASH_GUARDS.map((guard) => guard.script.replace(/^hooks\//, "")));
+  const bound = new Set(RUNTIME_GUARDS.map((guard) => guard.script.replace(/^hooks\//, "")));
 
   /** `hooks/<name>.sh` from a hooks.json command string. */
   const scriptOf = (command: string): string => (command.match(/hooks\/[a-z-]+\.sh/) ?? [""])[0].replace(/^hooks\//, "");
@@ -1325,6 +1423,1018 @@ describe("opencode plugin — adapter freshness collaborator at setup (issue #14
       expect(failed.detail).toContain("Refusing to overwrite");
     } finally {
       rmSync(target, { recursive: true, force: true });
+    }
+  });
+});
+
+interface AuthorityAgentFixture {
+  path: string;
+  id: string;
+  opencodeId: string;
+  class: "non-review" | "review";
+}
+
+const AUTHORITY_AGENTS: readonly AuthorityAgentFixture[] = [
+  { path: "agents/engineering/cto.md", id: "soleur:engineering:cto", opencodeId: "engineering/cto", class: "non-review" },
+  {
+    path: "agents/engineering/review/code-simplicity-reviewer.md",
+    id: "soleur:engineering:review:code-simplicity-reviewer",
+    opencodeId: "engineering/review/code-simplicity-reviewer",
+    class: "review",
+  },
+  {
+    path: "agents/engineering/review/security-sentinel.md",
+    id: "soleur:engineering:review:security-sentinel",
+    opencodeId: "engineering/review/security-sentinel",
+    class: "review",
+  },
+  {
+    path: "agents/engineering/research/git-history-analyzer.md",
+    id: "soleur:engineering:research:git-history-analyzer",
+    opencodeId: "engineering/research/git-history-analyzer",
+    class: "review",
+  },
+];
+
+const BUILT_IN_AUTHORITY = [
+  { opencodeId: "build", canonicalId: null, class: "main" },
+  { opencodeId: "compaction", canonicalId: null, class: "internal-non-review" },
+  { opencodeId: "explore", canonicalId: null, class: "non-review" },
+  { opencodeId: "general", canonicalId: null, class: "non-review" },
+  { opencodeId: "plan", canonicalId: null, class: "main" },
+  { opencodeId: "summary", canonicalId: null, class: "internal-non-review" },
+  { opencodeId: "title", canonicalId: null, class: "internal-non-review" },
+] as const;
+
+function writeAuthorityJson(root: string, path: string, value: unknown): void {
+  const full = join(root, path);
+  mkdirSync(join(full, ".."), { recursive: true });
+  writeFileSync(full, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+/** Synthesized authority only: no real seat, credential, gh, Doppler, or SSH input. */
+function authorityFixture(): string {
+  const root = mkdtempSync(join(tmpdir(), "oc-authority-"));
+  for (const agent of AUTHORITY_AGENTS) {
+    const full = join(root, agent.path);
+    mkdirSync(join(full, ".."), { recursive: true });
+    writeFileSync(full, "---\nname: synthesized\ndescription: Synthesized authority fixture.\nmodel: inherit\n---\n\nFixture.\n");
+  }
+  const registrations = [
+    '${CLAUDE_PLUGIN_ROOT}/hooks/browser-snapshot-credential-guard.sh',
+    '${CLAUDE_PLUGIN_ROOT}/hooks/operator-stage-approval.sh',
+    'bash "${CLAUDE_PLUGIN_ROOT}/hooks/destructive-command-guard.sh"',
+    'bash "${CLAUDE_PLUGIN_ROOT}/hooks/review-seat-guard.sh"',
+  ];
+  writeAuthorityJson(root, "hooks/hooks.json", {
+    hooks: {
+      PreToolUse: registrations.map((command) => ({ matcher: "^Bash$", hooks: [{ type: "command", command }] })),
+    },
+  });
+  for (const id of ["browser-snapshot-credential-guard", "destructive-command-guard", "review-seat-guard"]) {
+    writeFileSync(join(root, "hooks", `${id}.sh`), "#!/usr/bin/env bash\nexit 0\n");
+  }
+  writeAuthorityJson(root, ".claude-plugin/agents.manifest.json", {
+    schemaVersion: 1,
+    plugin: "soleur",
+    count: AUTHORITY_AGENTS.length,
+    agents: AUTHORITY_AGENTS.map((agent) => ({
+      id: agent.id,
+      path: agent.path,
+      name: "synthesized",
+      description: "Synthesized authority fixture.",
+      model: "inherit",
+    })),
+  });
+  writeAuthorityJson(root, "opencode/opencode.json", {
+    skills: [join(root, "skills")],
+    instructions: [join(root, "opencode", "INSTRUCTIONS.md")],
+    bashGuards: [
+      { id: "browser-snapshot-credential-guard", script: "hooks/browser-snapshot-credential-guard.sh" },
+      { id: "destructive-command-guard", script: "hooks/destructive-command-guard.sh" },
+      { id: "review-seat-guard", script: "hooks/review-seat-guard.sh" },
+    ],
+    agentClassifications: [
+      ...BUILT_IN_AUTHORITY,
+      ...AUTHORITY_AGENTS.map((agent) => ({ opencodeId: agent.opencodeId, canonicalId: agent.id, class: agent.class })),
+    ].sort((a, b) => a.opencodeId.localeCompare(b.opencodeId)),
+    defaultPolicy: "deny-unclassified",
+  });
+  writeAuthorityJson(
+    root,
+    "opencode/registry.json",
+    [...BUILT_IN_AUTHORITY, ...AUTHORITY_AGENTS]
+      .map((entry) => ({
+        id: entry.opencodeId,
+        mode: entry.class === "main" || entry.class === "internal-non-review" ? "primary" : "subagent",
+        hidden: entry.class === "internal-non-review",
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+  );
+  return root;
+}
+
+function askDecision(reason: string): string {
+  return guardPayload({
+    hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason },
+  });
+}
+
+function decideIdentity(root: string, agent: unknown, run: ScriptRunner, command = "ls") {
+  return decideBash("shell", { command }, "/project", run, root, { agent });
+}
+
+describe("opencode plugin — fresh identity and review-shell authority", () => {
+  test("verified main, non-review, and hidden internal identities keep first-decision behavior without review scope", () => {
+    const root = authorityFixture();
+    try {
+      for (const agent of ["build", "plan", "general", "explore", "compaction", "title", "summary", "engineering/cto"]) {
+        const { runs, run } = fakeRunner("", "", "");
+        expect(decideIdentity(root, agent, run), agent).toBeUndefined();
+        expect(runs.length, agent).toBe(3);
+        for (const call of runs) expect(JSON.parse(call.stdin).agent_type, agent).toBeUndefined();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("every exact review mapping receives only its canonical agent_type", () => {
+    const root = authorityFixture();
+    try {
+      for (const agent of AUTHORITY_AGENTS.filter((entry) => entry.class === "review")) {
+        const { runs, run } = fakeRunner("", "", "");
+        expect(decideIdentity(root, agent.opencodeId, run), agent.opencodeId).toBeUndefined();
+        expect(runs.length, agent.opencodeId).toBe(3);
+        for (const call of runs) expect(JSON.parse(call.stdin).agent_type).toBe(agent.id);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("review shell evaluates every guard and a later deny beats an earlier ask", () => {
+    const root = authorityFixture();
+    try {
+      const { runs, run } = fakeRunner(askDecision("first-ask"), denial("later-deny"), askDecision("later-ask"));
+      const decision = decideIdentity(root, "engineering/review/code-simplicity-reviewer", run, "echo SEAT_GUARD_CANARY");
+      expect(decision).toEqual({ guard: "destructive-command-guard", decision: "deny", reason: "later-deny" });
+      expect(runs.length).toBe(3);
+      for (const call of runs) {
+        expect(JSON.parse(call.stdin).agent_type).toBe("soleur:engineering:review:code-simplicity-reviewer");
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("verified non-review retains first-decision-wins", () => {
+    const root = authorityFixture();
+    try {
+      const { runs, run } = fakeRunner(askDecision("first-ask"), denial("unused-deny"), denial("unused-later"));
+      expect(decideIdentity(root, "build", run)).toEqual({
+        guard: "browser-snapshot-credential-guard",
+        decision: "ask",
+        reason: "first-ask",
+      });
+      expect(runs.length).toBe(1);
+      expect(JSON.parse(runs[0].stdin).agent_type).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("missing, non-string, malformed, unknown, and canonical-form identities default-deny before guards", () => {
+    const root = authorityFixture();
+    try {
+      for (const agent of [
+        undefined,
+        null,
+        42,
+        "",
+        "unknown/custom",
+        "soleur:engineering:review:code-simplicity-reviewer",
+        { id: "build" },
+        ["build"],
+      ]) {
+        const { runs, run } = fakeRunner("", "", "");
+        const decision = decideIdentity(root, agent, run);
+        expect(decision?.guard, String(agent)).toBe("unclassified-agent");
+        expect(decision?.decision, String(agent)).toBe("deny");
+        expect(runs.length, String(agent)).toBe(0);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("missing, malformed, stale, swapped, extra, and pairwise-mismatched authority denies before guards", () => {
+    const mutations: Array<(root: string) => void> = [
+      (root) => rmSync(join(root, "opencode", "opencode.json")),
+      (root) => writeFileSync(join(root, "opencode", "opencode.json"), "{ not json\n"),
+      (root) => {
+        const path = join(root, "opencode", "opencode.json");
+        const document = JSON.parse(readFileSync(path, "utf-8")) as { defaultPolicy: unknown };
+        document.defaultPolicy = "allow";
+        writeFileSync(path, JSON.stringify(document));
+      },
+      (root) => {
+        const path = join(root, "opencode", "opencode.json");
+        const document = JSON.parse(readFileSync(path, "utf-8")) as { agentClassifications: unknown[] };
+        [document.agentClassifications[0], document.agentClassifications[1]] = [
+          document.agentClassifications[1],
+          document.agentClassifications[0],
+        ];
+        writeFileSync(path, JSON.stringify(document));
+      },
+      (root) => {
+        const path = join(root, "opencode", "opencode.json");
+        const document = JSON.parse(readFileSync(path, "utf-8")) as { agentClassifications: unknown[] };
+        document.agentClassifications.push({ opencodeId: "unknown/custom", canonicalId: null, class: "review" });
+        writeFileSync(path, JSON.stringify(document));
+      },
+      (root) => {
+        const path = join(root, ".claude-plugin", "agents.manifest.json");
+        const manifest = JSON.parse(readFileSync(path, "utf-8")) as { agents: Array<{ path: string }> };
+        [manifest.agents[0].path, manifest.agents[1].path] = [manifest.agents[1].path, manifest.agents[0].path];
+        writeFileSync(path, JSON.stringify(manifest));
+      },
+      (root) => {
+        const path = join(root, "hooks", "hooks.json");
+        const hooks = JSON.parse(readFileSync(path, "utf-8")) as { hooks: { PreToolUse: unknown[] } };
+        [hooks.hooks.PreToolUse[0], hooks.hooks.PreToolUse[2]] = [
+          hooks.hooks.PreToolUse[2],
+          hooks.hooks.PreToolUse[0],
+        ];
+        writeFileSync(path, JSON.stringify(hooks));
+      },
+      (root) => writeFileSync(join(root, "hooks", "review-seat-guard.sh"), ""),
+    ];
+    for (const mutate of mutations) {
+      const root = authorityFixture();
+      try {
+        mutate(root);
+        const { runs, run } = fakeRunner("", "", "");
+        const decision = decideIdentity(root, "build", run);
+        expect(decision?.guard).toBe("authority-invalid");
+        expect(decision?.decision).toBe("deny");
+        expect(runs.length).toBe(0);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test("authority is re-read for every classification rather than cached at setup", () => {
+    const root = authorityFixture();
+    try {
+      const first = fakeRunner("", "", "");
+      expect(decideIdentity(root, "build", first.run)).toBeUndefined();
+      expect(first.runs.length).toBe(3);
+      const path = join(root, "opencode", "opencode.json");
+      const document = JSON.parse(readFileSync(path, "utf-8")) as { defaultPolicy: unknown };
+      document.defaultPolicy = "allow";
+      writeFileSync(path, JSON.stringify(document));
+      const second = fakeRunner("", "", "");
+      expect(decideIdentity(root, "build", second.run)?.guard).toBe("authority-invalid");
+      expect(second.runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the authority reader is injectable and a read failure denies without running guards", () => {
+    const root = authorityFixture();
+    try {
+      let reads = 0;
+      const { runs, run } = fakeRunner("", "", "");
+      const decision = decideBash("shell", { command: "ls" }, "/project", run, root, {
+        agent: "build",
+        authorityReader: () => {
+          reads += 1;
+          throw new Error("synthesized authority read failure");
+        },
+      });
+      expect(decision?.guard).toBe("authority-invalid");
+      expect(reads).toBe(1);
+      expect(runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("review identity survives a usable captured workdir", async () => {
+    const root = authorityFixture();
+    const session = mkdtempSync(join(tmpdir(), "oc-identity-session-"));
+    const workdir = mkdtempSync(join(tmpdir(), "oc-identity-workdir-"));
+    try {
+      const { runs, run } = fakeRunner("", "", "");
+      const { ctx, handlers } = fakeContext({ directory: session });
+      await createSetup(run, root, () => {}, () => {}, () => ({ status: "clean" }))(ctx);
+      handlers["tool:execute.before"]({
+        tool: "shell",
+        id: "call_review",
+        messageID: "msg_review",
+        agent: "engineering/review/code-simplicity-reviewer",
+        input: { workdir },
+      });
+      const event = {
+        action: "shell",
+        resources: ["ls"],
+        agent: "engineering/review/code-simplicity-reviewer",
+        source: { type: "tool", id: "call_review", messageID: "msg_review" },
+        effect: "allow" as const,
+      };
+      handlers["permission:evaluate"](event);
+      expect(event.effect).toBe("allow");
+      expect(runs.length).toBe(3);
+      for (const call of runs) {
+        const envelope = JSON.parse(call.stdin);
+        expect(envelope.cwd).toBe(realpathSync(workdir));
+        expect(envelope.agent_type).toBe("soleur:engineering:review:code-simplicity-reviewer");
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(session, { recursive: true, force: true });
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  });
+
+  test("review identity survives the unusable-workdir branch and an arriving deny is never relaxed", async () => {
+    const root = authorityFixture();
+    const session = mkdtempSync(join(tmpdir(), "oc-identity-session-"));
+    try {
+      const { runs, run } = fakeRunner(askDecision("first-ask"), "", askDecision("later-ask"));
+      const { ctx, handlers } = fakeContext({ directory: session });
+      await createSetup(run, root, () => {}, () => {}, () => ({ status: "clean" }))(ctx);
+      const missing = join(session, "missing");
+      handlers["tool:execute.before"]({
+        tool: "shell",
+        id: "call_review",
+        messageID: "msg_review",
+        agent: "engineering/review/code-simplicity-reviewer",
+        input: { workdir: missing },
+      });
+      const event = {
+        action: "shell",
+        resources: ["ls"],
+        agent: "engineering/review/code-simplicity-reviewer",
+        source: { type: "tool", id: "call_review", messageID: "msg_review" },
+        effect: "deny" as const,
+        message: "arriving-deny",
+      };
+      handlers["permission:evaluate"](event);
+      expect(event.effect).toBe("deny");
+      expect(event.message).toBe("arriving-deny");
+      expect(runs.length).toBe(3);
+      for (const call of runs) {
+        const envelope = JSON.parse(call.stdin);
+        expect(envelope.cwd).toBe(session);
+        expect(envelope.agent_type).toBe("soleur:engineering:review:code-simplicity-reviewer");
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(session, { recursive: true, force: true });
+    }
+  });
+
+  test("the default authority reader enforces its byte bound before classification", () => {
+    const root = authorityFixture();
+    try {
+      const path = join(root, "opencode", "opencode.json");
+      const document = JSON.parse(readFileSync(path, "utf-8")) as { skills: string[] };
+      document.skills[0] = "x".repeat(4 * 1024 * 1024);
+      writeFileSync(path, JSON.stringify(document));
+      const { runs, run } = fakeRunner("", "", "");
+      expect(decideIdentity(root, "build", run)?.guard).toBe("authority-invalid");
+      expect(runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the permission hook forwards an unknown identity to default-deny", async () => {
+    const root = authorityFixture();
+    try {
+      const { runs, run } = fakeRunner("", "", "");
+      const { ctx, handlers } = fakeContext();
+      await createSetup(run, root, () => {}, () => {}, () => ({ status: "clean" }))(ctx);
+      const event = { action: "shell", resources: ["ls"], agent: "unknown/custom", effect: "allow" as const };
+      handlers["permission:evaluate"](event);
+      expect(event.effect).toBe("deny");
+      expect(runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+async function captureToolError(handler: () => unknown): Promise<unknown> {
+  try {
+    await handler();
+    return undefined;
+  } catch (error) {
+    return error;
+  }
+}
+
+function expectStructuredToolError(error: unknown, code: string): void {
+  expect(error).toBeInstanceOf(Tool.Error);
+  if (!(error instanceof Error)) throw new Error("structured Tool.Error was not an Error instance");
+  expect(error.name).toBe("Tool.Error");
+  expect(error.message).toContain(code);
+}
+
+describe("opencode plugin — top-level execute authority", () => {
+  test("an exact review identity receives structured Tool.Error RS-EXECUTE before execution", async () => {
+    const root = authorityFixture();
+    try {
+      const { runs, run } = fakeRunner("", "", "");
+      const { ctx, handlers } = fakeContext();
+      await createSetup(run, root, () => {}, () => {}, () => ({ status: "clean" }))(ctx);
+      const error = await captureToolError(() =>
+        handlers["tool:execute.before"]({
+          tool: "execute",
+          agent: "engineering/review/code-simplicity-reviewer",
+          input: { code: "void 0" },
+        }),
+      );
+      expectStructuredToolError(error, "RS-EXECUTE");
+      expect(runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("verified main, non-review, and hidden internal execute calls remain unchanged", async () => {
+    const root = authorityFixture();
+    try {
+      for (const agent of ["build", "plan", "general", "explore", "compaction", "title", "summary", "engineering/cto"]) {
+        const { runs, run } = fakeRunner("", "", "");
+        const { ctx, handlers } = fakeContext();
+        await createSetup(run, root, () => {}, () => {}, () => ({ status: "clean" }))(ctx);
+        const error = await captureToolError(() =>
+          handlers["tool:execute.before"]({ tool: "execute", agent, input: { code: "void 0" } }),
+        );
+        expect(error, agent).toBeUndefined();
+        expect(runs.length, agent).toBe(0);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("unknown, missing, and malformed execute identities fail closed with GUARD_RUN_FAILURE", async () => {
+    const root = authorityFixture();
+    try {
+      for (const agent of [undefined, null, 42, "", "unknown/custom", { id: "build" }, ["build"]]) {
+        const { runs, run } = fakeRunner("", "", "");
+        const { ctx, handlers } = fakeContext();
+        await createSetup(run, root, () => {}, () => {}, () => ({ status: "clean" }))(ctx);
+        const error = await captureToolError(() =>
+          handlers["tool:execute.before"]({ tool: "execute", agent, input: { code: "void 0" } }),
+        );
+        expectStructuredToolError(error, GUARD_RUN_FAILURE);
+        expect(runs.length).toBe(0);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("invalid or newly stale execute authority fails closed on the next call", async () => {
+    const root = authorityFixture();
+    try {
+      const { runs, run } = fakeRunner("", "", "");
+      const { ctx, handlers } = fakeContext();
+      await createSetup(run, root, () => {}, () => {}, () => ({ status: "clean" }))(ctx);
+      const first = await captureToolError(() =>
+        handlers["tool:execute.before"]({ tool: "execute", agent: "build", input: { code: "void 0" } }),
+      );
+      expect(first).toBeUndefined();
+      const path = join(root, "opencode", "opencode.json");
+      const document = JSON.parse(readFileSync(path, "utf-8")) as { defaultPolicy: unknown };
+      document.defaultPolicy = "allow";
+      writeFileSync(path, JSON.stringify(document));
+      const second = await captureToolError(() =>
+        handlers["tool:execute.before"]({ tool: "execute", agent: "build", input: { code: "void 0" } }),
+      );
+      expectStructuredToolError(second, GUARD_RUN_FAILURE);
+      expect(runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("execute refusal does not disable nested shell capture, permission hooks, or never-throw containment", async () => {
+    const root = authorityFixture();
+    const session = mkdtempSync(join(tmpdir(), "oc-execute-session-"));
+    const workdir = mkdtempSync(join(tmpdir(), "oc-execute-workdir-"));
+    try {
+      const { runs, run } = fakeRunner("", "", "");
+      const { ctx, handlers } = fakeContext({ directory: session });
+      await createSetup(run, root, () => {}, () => {}, () => ({ status: "clean" }))(ctx);
+      const denied = await captureToolError(() =>
+        handlers["tool:execute.before"]({
+          tool: "execute",
+          agent: "engineering/review/code-simplicity-reviewer",
+          input: { code: "void 0" },
+        }),
+      );
+      expectStructuredToolError(denied, "RS-EXECUTE");
+
+      const hostile = await captureToolError(() =>
+        handlers["tool:execute.before"]({ tool: "shell", id: "hostile", messageID: "msg", input: { workdir: 42 } }),
+      );
+      expect(hostile).toBeUndefined();
+      const captured = await captureToolError(() =>
+        handlers["tool:execute.before"]({
+          tool: "shell",
+          id: "call_nested",
+          messageID: "msg_nested",
+          agent: "engineering/review/code-simplicity-reviewer",
+          input: { workdir },
+        }),
+      );
+      expect(captured).toBeUndefined();
+      const event = {
+        action: "shell",
+        resources: ["ls"],
+        agent: "engineering/review/code-simplicity-reviewer",
+        source: { type: "tool", id: "call_nested", messageID: "msg_nested" },
+        effect: "allow" as const,
+      };
+      handlers["permission:evaluate"](event);
+      expect(event.effect).toBe("allow");
+      expect(runs.length).toBe(3);
+      for (const call of runs) {
+        const envelope = JSON.parse(call.stdin);
+        expect(envelope.cwd).toBe(realpathSync(workdir));
+        expect(envelope.agent_type).toBe("soleur:engineering:review:code-simplicity-reviewer");
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(session, { recursive: true, force: true });
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  });
+});
+
+interface RegistryFixtureEntry {
+  id: string;
+  mode?: string;
+  hidden?: boolean;
+}
+
+function readRegistryFixture(root: string): RegistryFixtureEntry[] {
+  return JSON.parse(readFileSync(join(root, "opencode", "registry.json"), "utf-8")) as RegistryFixtureEntry[];
+}
+
+function writeRegistryFixture(root: string, entries: RegistryFixtureEntry[]): void {
+  writeAuthorityJson(root, "opencode/registry.json", entries);
+}
+
+describe("opencode plugin — live registry authority", () => {
+  test("missing, wrong-mode, wrong-hidden, duplicate, and malformed registry data denies before guards", () => {
+    const mutations: Array<(entries: RegistryFixtureEntry[]) => RegistryFixtureEntry[]> = [
+      (entries) => entries.filter((entry) => entry.id !== "build"),
+      (entries) => entries.map((entry) => (entry.id === "build" ? { ...entry, mode: "subagent" } : entry)),
+      (entries) => entries.map((entry) => (entry.id === "compaction" ? { ...entry, hidden: false } : entry)),
+      (entries) => [...entries, { ...entries[0] }],
+      (entries) => entries.map((entry, index) => (index === 0 ? { id: entry.id, hidden: entry.hidden } : entry)),
+    ];
+    for (const mutate of mutations) {
+      const root = authorityFixture();
+      try {
+        writeRegistryFixture(root, mutate(readRegistryFixture(root)));
+        const { runs, run } = fakeRunner("", "", "");
+        expect(decideIdentity(root, "build", run)?.guard).toBe("authority-invalid");
+        expect(runs.length).toBe(0);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test("a valid extra custom registry ID is allowed but remains unclassified when it calls", () => {
+    const root = authorityFixture();
+    try {
+      writeRegistryFixture(root, [
+        ...readRegistryFixture(root),
+        { id: "custom/unknown", mode: "subagent", hidden: false },
+      ]);
+      const ordinary = fakeRunner("", "", "");
+      expect(decideIdentity(root, "build", ordinary.run)).toBeUndefined();
+      expect(ordinary.runs.length).toBe(3);
+      const custom = fakeRunner("", "", "");
+      expect(decideIdentity(root, "custom/unknown", custom.run)?.guard).toBe("unclassified-agent");
+      expect(custom.runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("registry data is re-read for every classification", () => {
+    const root = authorityFixture();
+    try {
+      const first = fakeRunner("", "", "");
+      expect(decideIdentity(root, "build", first.run)).toBeUndefined();
+      expect(first.runs.length).toBe(3);
+      writeRegistryFixture(root, readRegistryFixture(root).filter((entry) => entry.id !== "build"));
+      const second = fakeRunner("", "", "");
+      expect(decideIdentity(root, "build", second.run)?.guard).toBe("authority-invalid");
+      expect(second.runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a registry reader failure denies before guards", () => {
+    const root = authorityFixture();
+    try {
+      let reads = 0;
+      const { runs, run } = fakeRunner("", "", "");
+      const decision = decideBash("shell", { command: "ls" }, "/project", run, root, {
+        agent: "build",
+        registryReader: () => {
+          reads += 1;
+          throw new Error("synthesized registry read failure");
+        },
+      });
+      expect(decision?.guard).toBe("authority-invalid");
+      expect(reads).toBe(1);
+      expect(runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("execute shares live-registry validation and maps failure to GUARD_RUN_FAILURE", async () => {
+    const root = authorityFixture();
+    try {
+      writeRegistryFixture(root, readRegistryFixture(root).filter((entry) => entry.id !== "build"));
+      const { runs, run } = fakeRunner("", "", "");
+      const { ctx, handlers } = fakeContext();
+      await createSetup(run, root, () => {}, () => {}, () => ({ status: "clean" }))(ctx);
+      const error = await captureToolError(() =>
+        handlers["tool:execute.before"]({ tool: "execute", agent: "build", input: { code: "void 0" } }),
+      );
+      expectStructuredToolError(error, GUARD_RUN_FAILURE);
+      expect(runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the registry validator enforces its entry bound even when every expected ID is present", () => {
+    const root = authorityFixture();
+    try {
+      const extras = Array.from({ length: 1025 }, (_, index) => ({
+        id: `custom/extra-${index}`,
+        mode: "subagent",
+        hidden: false,
+      }));
+      writeRegistryFixture(root, [...readRegistryFixture(root), ...extras]);
+      const { runs, run } = fakeRunner("", "", "");
+      expect(decideIdentity(root, "build", run)?.guard).toBe("authority-invalid");
+      expect(runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the default live reader parses bounded CLI output and detects stale registries hermetically", () => {
+    const authority = validateAuthoritySnapshot(readAuthoritySnapshot(pluginRoot));
+    const binDir = mkdtempSync(join(tmpdir(), "opencode-fake-bin-"));
+    const payloadPath = join(binDir, "registry.json");
+    const fakeCli = join(binDir, "opencode");
+    const priorPath = process.env["PATH"];
+    try {
+      writeFileSync(
+        fakeCli,
+        `#!/usr/bin/env bash\nif [[ "$1" == "debug" && "$2" == "agents" ]]; then cat "${payloadPath}"; exit 0; fi\nexit 1\n`,
+      );
+      chmodSync(fakeCli, 0o755);
+      process.env["PATH"] = `${binDir}:${priorPath ?? ""}`;
+
+      const fullRegistry = [...authority.classifications.values()].map((entry) => ({
+        id: entry.opencodeId,
+        mode: entry.class === "main" || entry.class === "internal-non-review" ? "primary" : "subagent",
+        hidden: entry.class === "internal-non-review",
+      }));
+      writeFileSync(payloadPath, JSON.stringify(fullRegistry));
+      const matching = readLiveRegistry();
+      expect(Array.isArray(matching)).toBe(true);
+      expect(() => validateLiveRegistry(authority.classifications, matching)).not.toThrow();
+
+      const staleRegistry = fullRegistry.filter((entry) => entry.id !== "engineering/review/code-simplicity-reviewer");
+      writeFileSync(payloadPath, JSON.stringify(staleRegistry));
+      const stale = readLiveRegistry();
+      expect(Array.isArray(stale)).toBe(true);
+      let error: unknown;
+      try {
+        validateLiveRegistry(authority.classifications, stale);
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeInstanceOf(Error);
+      if (!(error instanceof Error)) throw new Error("registry mismatch was not an Error");
+      expect(error.message).toContain("live registry");
+    } finally {
+      if (priorPath === undefined) {
+        delete process.env["PATH"];
+      } else {
+        process.env["PATH"] = priorPath;
+      }
+      rmSync(binDir, { recursive: true, force: true });
+    }
+  });
+
+  test("in-process ctx.agent.list() feeds fresh shell and execute classification and writes tool-surface attestation", async () => {
+    const root = authorityFixture();
+    const surfaceDir = mkdtempSync(join(tmpdir(), "opencode-surface-"));
+    const surfacePath = join(surfaceDir, "tool-surface.json");
+    const priorSurface = process.env["SOLEUR_OPENCODE_TOOL_SURFACE_FILE"];
+    try {
+      process.env["SOLEUR_OPENCODE_TOOL_SURFACE_FILE"] = surfacePath;
+      let listCalls = 0;
+      const { ctx, handlers } = fakeContext({ directory: "/work" });
+      ctx.app = { version: "2.6.6" };
+      ctx.agent = {
+        async list() {
+          listCalls += 1;
+          return { data: readRegistryFixture(root) };
+        },
+      };
+      const { runs, run } = fakeRunner("", "", "", "", "", "");
+      const setup = createSetupWithRegistry(run, root, () => {}, () => {}, () => ({ status: "clean" }), {
+        authorityReader: readAuthoritySnapshot,
+      });
+      await setup(ctx);
+
+      expect(existsSync(surfacePath)).toBe(true);
+      const surface = JSON.parse(readFileSync(surfacePath, "utf8")) as Record<string, unknown>;
+      expect(surface["tool"]).toBe("execute.before");
+      expect(surface["status"]).toBe("supported");
+      expect(surface["attestation"]).toBe("direct-host-registration");
+      expect(surface["hostVersion"]).toBe("2.6.6");
+      expect(typeof surface["configDigest"]).toBe("string");
+
+      const permEvent: PermissionEvaluateEvent = {
+        action: "shell",
+        resources: ["ls"],
+        agent: "build",
+        source: { type: "tool", id: "c1", messageID: "m1" },
+        effect: "allow",
+      };
+      await handlers["tool:execute.before"]({ tool: "shell", id: "c1", messageID: "m1", agent: "build", input: { command: "ls" } });
+      await handlers["permission:evaluate"](permEvent);
+      expect(listCalls).toBe(1);
+      expect(permEvent.effect).toBe("allow");
+      expect(runs.length).toBe(3);
+
+      let execError: unknown;
+      try {
+        await handlers["tool:execute.before"]({
+          tool: "execute",
+          id: "c2",
+          messageID: "m1",
+          agent: "engineering/review/code-simplicity-reviewer",
+          input: { code: "void 0" },
+        });
+      } catch (caught) {
+        execError = caught;
+      }
+      expect(listCalls).toBe(2);
+      expectStructuredToolError(execError, "RS-EXECUTE");
+
+      // OpenCode v2.6.x strips `unset ...; export ...;` from permission.evaluate resources;
+      // correlated input.command from tool.execute.before preserves the full prefixed command.
+      const fullPrefixed = "unset GH_TOKEN; export HOME=/dev/null/soleur-seat; pwd";
+      const prefixedPerm: PermissionEvaluateEvent = {
+        action: "shell",
+        resources: ["pwd"],
+        agent: "engineering/review/code-simplicity-reviewer",
+        source: { type: "tool", id: "c3", messageID: "m1" },
+        effect: "allow",
+      };
+      await handlers["tool:execute.before"]({
+        tool: "shell",
+        id: "c3",
+        messageID: "m1",
+        agent: "engineering/review/code-simplicity-reviewer",
+        input: { command: fullPrefixed },
+      });
+      await handlers["permission:evaluate"](prefixedPerm);
+      expect(listCalls).toBe(3);
+      expect(prefixedPerm.effect).toBe("allow");
+      expect(runs.length).toBe(6);
+      const lastEnvelope = JSON.parse(runs[runs.length - 1].stdin) as { tool_input: { command: string } };
+      expect(lastEnvelope.tool_input.command).toBe(fullPrefixed);
+    } finally {
+      if (priorSurface === undefined) {
+        delete process.env["SOLEUR_OPENCODE_TOOL_SURFACE_FILE"];
+      } else {
+        process.env["SOLEUR_OPENCODE_TOOL_SURFACE_FILE"] = priorSurface;
+      }
+      rmSync(surfaceDir, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("ctx.agent.list() rejection, synchronous throw, and raw-array return behave fail-closed or pass cleanly", async () => {
+    const root = authorityFixture();
+    try {
+      // Raw-array return passes cleanly
+      {
+        const { ctx, handlers } = fakeContext({ directory: "/work" });
+        ctx.agent = { list: () => readRegistryFixture(root) };
+        const { runs, run } = fakeRunner("", "", "");
+        await createSetupWithRegistry(run, root, () => {}, () => {}, () => ({ status: "clean" }))(ctx);
+        const event: PermissionEvaluateEvent = { action: "shell", resources: ["ls"], agent: "build", effect: "allow" };
+        await handlers["permission:evaluate"](event);
+        expect(event.effect).toBe("allow");
+        expect(runs.length).toBe(3);
+      }
+      // Async rejection fails closed on both shell and execute
+      for (const mode of ["reject", "sync-throw"] as const) {
+        const { ctx, handlers } = fakeContext({ directory: "/work" });
+        ctx.agent = {
+          list() {
+            if (mode === "reject") return Promise.reject(new Error("host list failed"));
+            throw new Error("sync list failed");
+          },
+        };
+        const reports: string[] = [];
+        const logs: string[] = [];
+        const { runs, run } = fakeRunner("", "", "");
+        await createSetupWithRegistry(
+          run,
+          root,
+          (line) => void logs.push(line),
+          (line) => void reports.push(line),
+          () => ({ status: "clean" }),
+        )(ctx);
+        const event: PermissionEvaluateEvent = { action: "shell", resources: ["ls"], agent: "build", effect: "allow" };
+        await handlers["permission:evaluate"](event);
+        expect(event.effect, mode).toBe("deny");
+        expect(event.message, mode).toContain("authority-invalid");
+        expect(runs.length, mode).toBe(0);
+        expect(reports.some((line) => line.includes("authority-invalid")), mode).toBe(true);
+        expect(logs.some((line) => line.includes("\tauthority-invalid\t")), mode).toBe(true);
+
+        const execError = await captureToolError(() =>
+          handlers["tool:execute.before"]({ tool: "execute", agent: "build", input: { code: "void 0" } }),
+        );
+        expectStructuredToolError(execError, GUARD_RUN_FAILURE);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("captured command divergence, duplicate conflict, and empty input.command cannot bypass Bash guards", async () => {
+    const root = authorityFixture();
+    try {
+      const { runs, run } = fakeRunner("", "", "");
+      const { ctx, handlers } = fakeContext({ directory: "/work" });
+      await createSetup(run, root, () => {}, () => {}, () => ({ status: "clean" }))(ctx);
+
+      // 1. Divergent resources (post-capture mutation) fails closed without running guards
+      handlers["tool:execute.before"]({
+        tool: "shell",
+        id: "c_div",
+        messageID: "m1",
+        agent: "build",
+        input: { command: "echo safe" },
+      });
+      const divEvent: PermissionEvaluateEvent = {
+        action: "shell",
+        resources: ["rm -rf /"],
+        agent: "build",
+        source: { type: "tool", id: "c_div", messageID: "m1" },
+        effect: "allow",
+      };
+      handlers["permission:evaluate"](divEvent);
+      expect(divEvent.effect).toBe("deny");
+      expect(divEvent.message).toContain(GUARD_RUN_FAILURE);
+      expect(runs.length).toBe(0);
+
+      // 2. Conflicting duplicate capture for same (messageID, id) fails closed
+      handlers["tool:execute.before"]({
+        tool: "shell",
+        id: "c_dup",
+        messageID: "m1",
+        agent: "build",
+        input: { command: "echo first" },
+      });
+      handlers["tool:execute.before"]({
+        tool: "shell",
+        id: "c_dup",
+        messageID: "m1",
+        agent: "build",
+        input: { command: "echo second" },
+      });
+      const dupEvent: PermissionEvaluateEvent = {
+        action: "shell",
+        resources: ["echo first"],
+        agent: "build",
+        source: { type: "tool", id: "c_dup", messageID: "m1" },
+        effect: "allow",
+      };
+      handlers["permission:evaluate"](dupEvent);
+      expect(dupEvent.effect).toBe("deny");
+      expect(dupEvent.message).toContain(GUARD_RUN_FAILURE);
+      expect(runs.length).toBe(0);
+
+      // 3. Empty input.command never masks non-empty event.resources
+      handlers["tool:execute.before"]({
+        tool: "shell",
+        id: "c_empty",
+        messageID: "m1",
+        agent: "build",
+        input: { command: "" },
+      });
+      const emptyEvent: PermissionEvaluateEvent = {
+        action: "shell",
+        resources: ["rm -rf /"],
+        agent: "build",
+        source: { type: "tool", id: "c_empty", messageID: "m1" },
+        effect: "allow",
+      };
+      handlers["permission:evaluate"](emptyEvent);
+      expect(runs.length).toBe(3);
+      const envelope = JSON.parse(runs[0].stdin) as { tool_input: { command: string } };
+      expect(envelope.tool_input.command).toBe("rm -rf /");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("vendored authority-unverified notice avoids a self-reinstall loop and keeps ordinary work unblocked", async () => {
+    const root = authorityFixture();
+    try {
+      const reports: string[] = [];
+      const logs: string[] = [];
+      const { ctx, handlers } = fakeContext();
+      await createSetup(
+        fakeRunner("", "", "").run,
+        root,
+        (line) => void logs.push(line),
+        (line) => void reports.push(line),
+        () => ({
+          status: "failed",
+          detail: "authority-unverified: vendored enhanced coverage needs independent proof",
+        }),
+      )(ctx);
+      expect(reports.some((line) => line.includes("adapter-authority-unverified"))).toBe(true);
+      expect(reports.some((line) => line.includes("without --check"))).toBe(false);
+      expect(logs.some((line) => line.includes("\tadapter-authority-unverified\t"))).toBe(true);
+      const contextEvent = { sessionID: "s_unverified", cwd: "/work", system: [] as Array<{ type: string; text: string }> };
+      handlers["session:context"](contextEvent);
+      expect(contextEvent.system.some((part) => part.text.includes("adapter-authority-unverified"))).toBe(true);
+      expect(contextEvent.system.some((part) => part.text.includes("without --check"))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("unclassified shell and execute denials emit closed audit notices without leaking raw agent ids", async () => {
+    const root = authorityFixture();
+    try {
+      const reports: string[] = [];
+      const logs: string[] = [];
+      const { ctx, handlers } = fakeContext();
+      await createSetup(
+        fakeRunner("", "", "").run,
+        root,
+        (line) => void logs.push(line),
+        (line) => void reports.push(line),
+        () => ({ status: "clean" }),
+      )(ctx);
+      const event: PermissionEvaluateEvent = {
+        action: "shell",
+        resources: ["ls"],
+        agent: "secret/custom-agent-xyz",
+        effect: "allow",
+      };
+      handlers["permission:evaluate"](event);
+      expect(event.effect).toBe("deny");
+      expect(reports.some((line) => line.includes("unclassified-agent"))).toBe(true);
+      expect(logs.some((line) => line.includes("\tunclassified-agent\t"))).toBe(true);
+      expect([...reports, ...logs].join("\n")).not.toContain("secret/custom-agent-xyz");
+
+      const execErr = await captureToolError(() =>
+        handlers["tool:execute.before"]({
+          tool: "execute",
+          agent: "engineering/review/code-simplicity-reviewer",
+          input: { code: "void 0" },
+        }),
+      );
+      expectStructuredToolError(execErr, "RS-EXECUTE");
+      expect(logs.some((line) => line.includes("review-seat-guard\ttool=execute\tcode=RS-EXECUTE"))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

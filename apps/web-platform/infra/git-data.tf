@@ -424,7 +424,7 @@ resource "hcloud_server" "git_data" {
   # cax11 pin made this host unbornable (#6570).
   server_type = var.git_data_server_type
   location    = var.location
-  image       = "ubuntu-24.04"
+  image       = "ubuntu-26.04"
   keep_disk   = true
   # Default key plus the root key (#8189). hcloud_ssh_keys ids are numbers; ssh_keys is
   # list(string). Create-time only — ignore_changes below keeps the live host inert.

@@ -1,4 +1,5 @@
 import { describe, test, expect, vi, beforeEach } from "vitest";
+import { _resetRepoBindRateLimitsForTesting } from "@/server/repo-bind-rate-limit";
 
 // ---------------------------------------------------------------------------
 // Hoisted mocks — vi.mock is hoisted above imports, so shared refs must use
@@ -8,6 +9,7 @@ import { describe, test, expect, vi, beforeEach } from "vitest";
 const {
   mockScanProjectHealth,
   mockProvisionWorkspaceWithRepo,
+  mockWriteRepoCloningFlipToWorkspace,
   mockSupabaseUpdate,
   mockSupabaseUserUpdate,
   mockSupabaseEq,
@@ -51,6 +53,7 @@ const {
       kbExists: false,
     }),
     mockProvisionWorkspaceWithRepo: vi.fn().mockResolvedValue("/tmp/workspace"),
+    mockWriteRepoCloningFlipToWorkspace: vi.fn(),
     mockSupabaseUpdate,
     mockSupabaseUserUpdate,
     mockSupabaseEq,
@@ -81,7 +84,10 @@ vi.mock("@/server/workspace-resolver", () => ({
 // ADR-044 PR-2: the authoritative repo-connection write now targets the
 // `workspaces` row via writeRepoColsToWorkspace (was the solo-`users` mirror).
 vi.mock("@/server/workspace-repo-mirror", () => ({
-  writeRepoColsToWorkspace: vi.fn(async () => {}),
+  writeRepoColsToWorkspace: (...a: unknown[]) =>
+    (a[3] as { cloningFlip?: boolean } | undefined)?.cloningFlip
+      ? mockWriteRepoCloningFlipToWorkspace(...a)
+      : undefined,
   clearKbSyncHeldCols: vi.fn(async () => {}),
 }));
 
@@ -140,13 +146,8 @@ vi.mock("@/server/github-login", () => ({
   resolveGithubLoginForUser: vi.fn(async () => ({ ok: true, login: "synthetic-caller" })),
 }));
 vi.mock("@/server/reachable-installations", () => ({
-  resolveReachableInstallationIdsDetailed: vi.fn(async () => ({
-    ids: [42],
-    membershipIds: [],
-    membershipDegraded: false,
-    loginLookupDegraded: false,
-  })),
-  resolveOwningInstallationForRepoDetailed: vi.fn(async () => ({
+  BINDING_AUTHORITY_DEADLINE_MS: 20_000,
+  checkBindingAuthority: vi.fn(async () => ({
     outcome: "owned",
     installId: 42,
   })),
@@ -250,8 +251,13 @@ async function flushPromises() {
 describe("setup route — health scanner guard", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    _resetRepoBindRateLimitsForTesting();
 
     mockEvaluateRepoConnect.mockResolvedValue({ outcome: "ok" });
+    mockWriteRepoCloningFlipToWorkspace.mockResolvedValue({
+      data: { id: "user-123" },
+      error: null,
+    });
 
     // Reset the workspaces optimistic-lock chain:
     // .update().eq().neq().select().maybeSingle()
@@ -298,6 +304,7 @@ describe("setup route — health scanner guard", () => {
       makeRequest({ repoUrl: "https://github.com/test/repo", source: "connect_existing" }),
     );
     expect(response.status).toBe(200);
+    expect(mockWriteRepoCloningFlipToWorkspace).toHaveBeenCalledTimes(1);
     await flushPromises();
 
     expect(mockUserHasEffectiveByokKey).toHaveBeenCalledWith(

@@ -1,0 +1,19 @@
+[Unit]
+# Every-boot starter. The secret-fetch units poll without bound (TimeoutStartSec=infinity), so
+# neither they nor anything that Requires= them may be WantedBy=multi-user.target: the target
+# would wait on them across the A2-to-A3 gap. This oneshot only queues their start jobs with
+# --no-block and exits; the units' own Requires=/After= edges do the sequencing. bootstrap.sh
+# issues the same --no-block start on the first boot.
+Description=factory-runner every-boot starter (queues the host chain, never waits on it)
+Wants=network-online.target
+After=network-online.target factory-runner-nftables.service
+
+[Service]
+Type=oneshot
+User=root
+SyslogIdentifier=factory-runner-boot
+ExecStart=/usr/bin/systemctl start --no-block factory-runner-secrets-base.service factory-runner-luks.service factory-runner-vector.service factory-runner-secrets.service factory-runner.service factory-runner-cloudflared.service factory-runner-heartbeat.timer
+ExecStartPost=/bin/echo event=boot_chain_queued
+
+[Install]
+WantedBy=multi-user.target

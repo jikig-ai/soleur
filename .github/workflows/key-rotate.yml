@@ -75,6 +75,7 @@ on:
           - kb_drift_ingest_signing_key
           - egress_audit_ingest_token
           - github_webhook_secret
+          - customer_github_webhook_secret
       confirm:
         description: "rotate only: ROTATE-<KEY>-<YYYY-MM-DD> (KEY upper-cased, the UTC date of this run). A fat-finger guard, NOT the authorization. plan needs none."
         required: false
@@ -85,7 +86,7 @@ on:
         type: boolean
         default: false
       webhook_patch_ready:
-        description: "github_webhook_secret only: the owner has the GitHub App private key at hand to update the App webhook secret right after the redeploy. Readiness, not the authorization."
+        description: "github_webhook_secret and customer_github_webhook_secret: the owner has the GitHub App private key and the update step at hand for use right after the redeploy. Readiness, not the authorization."
         required: false
         type: boolean
         default: false

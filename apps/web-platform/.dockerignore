@@ -42,10 +42,14 @@ infra/
 !infra/bwrap-userns-clone3-deny.bpf
 !infra/bwrap-userns-clone3-unixdeny.bpf
 !infra/bwrap-shim/bwrap
+# The admin settings file that makes the Claude CLI start that shim (COPY → /etc/claude-code/managed-settings.json).
+!infra/claude-managed-settings.json
 # Same three-surface rule for the #10453 deploy-time SDK Bash smoke probe: the runner stage bakes
 # `infra/lib/sdk-bash-probe.mjs` (`COPY --from=builder`) so ci-deploy.sh can `docker exec` it in the canary. Exact path
 # only: a `!infra/lib/` directory bang would re-include the lib siblings (shell helpers, tests).
 !infra/lib/sdk-bash-probe.mjs
+# PR-3e of #11637: the runner stage COPYs this script straight from the context (Git LFS downloads in broker sessions).
+!infra/lfs-get.sh
 # Re-include the host-bootstrap scripts baked into the image (#5921 / ADR-080).
 # The Dockerfile runner stage bakes these into /opt/soleur/host-scripts/ via
 # `COPY --from=builder /app/infra/<file>` so cloud-init can `docker cp` the set
@@ -146,6 +150,8 @@ scripts/
 # found), failing the prd image build. The runner stage is a separate
 # `FROM` so this re-include does NOT bloat the runtime image.
 !scripts/assert-dev-signin-eliminated.sh
+# Same shape: the builder stage runs `bash scripts/assert-browser-sentry-start.sh` (#14616).
+!scripts/assert-browser-sentry-start.sh
 # Re-include the faithful sandbox canary payload (#5875 / ADR-079). The
 # Dockerfile runner stage bakes it in (`COPY --from=builder
 # /app/scripts/sandbox-canary.mjs`) so ci-deploy.sh can `docker exec` it inside
@@ -160,6 +166,9 @@ scripts/
 # #11637 PR-3b2: the builder stage runs `node scripts/build-egress-bundles.mjs` to bundle the per-session
 # egress hook (infra/egress-hook.mjs); without this re-include the RUN step fails with MODULE_NOT_FOUND.
 !scripts/build-egress-bundles.mjs
+# #14404 Stage-2 PR C (CTO T43): the builder stage runs `npm run build:opencode-broker` (`node scripts/build-opencode-broker-bundles.mjs`)
+# to bundle the sibling broker supervisor, sidecar worker, and pinned OpenCode plugin.
+!scripts/build-opencode-broker-bundles.mjs
 # Stage 3 KB semantic (#13311, ADR-337): build-time SHA256 weight baker (run
 # inside /tmp/kb-bake and deleted before runner finalizes) and weight-free
 # deploy-time canary probe (`COPY --from=builder` into /app/scripts/).

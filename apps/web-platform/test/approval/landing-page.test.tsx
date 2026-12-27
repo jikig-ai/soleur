@@ -11,7 +11,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
 import { computeActionHash } from "@/server/approval/hash-key";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
-import { VEND_CARD_COPY, formatExpiryDateTimeTz } from "@/lib/approval-copy";
+import { APPROVAL_COPY, APPROVAL_STATE_COPY, VEND_CARD_COPY, formatExpiryDateTimeTz } from "@/lib/approval-copy";
+import { restVend } from "../helpers/vend-rest-fixture";
 import {
   APPROVAL_ID,
   CONVERSATION_ID,
@@ -24,6 +25,7 @@ import {
   WORKSPACE_ID,
   makeLabelerClient,
   type FakeLabelerWorld,
+  withoutCommit,
 } from "./fixtures";
 
 const h = vi.hoisted(() => ({
@@ -216,6 +218,9 @@ describe("rendering", () => {
     render(await run());
     expect(screen.getByTestId("approval-request-card").getAttribute("data-approval-state")).toBe("approved_late");
     expect(screen.getByRole("button", { name: "Revoke approval" })).toBeTruthy();
+    expect(screen.getByText(APPROVAL_COPY.approvedLateNeutral)).toBeTruthy();
+    expect(screen.queryByText(APPROVAL_STATE_COPY.approvedNoCommitLine)).toBeNull();
+    expect(screen.getByText(APPROVAL_STATE_COPY.revokeHint)).toBeTruthy();
   });
 
   it("a revoked row (rejected with revoked_at) renders the revoked state", async () => {
@@ -289,6 +294,43 @@ describe("rendering", () => {
     }
   });
 
+  describe("a workflow request saved before its commit was part of the approval (#14595)", () => {
+    const old = withoutCommit(canonicalizeAction(TOOLS.triggerWorkflow, SAMPLES[TOOLS.triggerWorkflow].input, SAMPLES[TOOLS.triggerWorkflow].server));
+    const oldRow = (over: Parameters<typeof stored>[0] = {}) =>
+      stored({
+        tool_name: TOOLS.triggerWorkflow,
+        canonical_action: old,
+        action_sha256: computeActionHash({ toolName: TOOLS.triggerWorkflow, workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action: old }),
+        ...over,
+      });
+
+    it("pending: the fixed text, no Approve button, and no fault report", async () => {
+      h.row.value = oldRow();
+      render(await run());
+      expect(screen.getByTestId("approval-unverifiable")).toBeTruthy();
+      expect(screen.queryAllByRole("button")).toHaveLength(0);
+      expect(h.report).not.toHaveBeenCalled();
+    });
+
+    it("pending and changed since: still a hash fault that is reported", async () => {
+      h.row.value = oldRow({ action_sha256: "0".repeat(64) });
+      render(await run());
+      expect(h.report).toHaveBeenCalledWith("landingUnverifiable", null, expect.objectContaining({ extra: { cause: "hash-mismatch" } }));
+    });
+
+    it("approved: Revoke stays, the commit reads as not recorded, and the page does not say to use it", async () => {
+      h.row.value = oldRow({ status: "approved", decided_at: "2026-10-28T10:01:00Z", decided_by: USER_ID });
+      render(await run());
+      expect(screen.getByRole("button", { name: "Revoke approval" })).toBeTruthy();
+      expect(document.body.textContent).toContain("Not recorded");
+      expect(document.body.textContent).toContain("Approved, but this approval can no longer be used");
+      expect(document.body.textContent).not.toContain(APPROVAL_STATE_COPY.revokeHint);
+      expect(document.body.textContent).toContain("ask your agent again; that needs a new approval");
+      expect(document.body.textContent).not.toContain("Asking again with the same arguments is allowed");
+      expect(h.report).not.toHaveBeenCalled();
+    });
+  });
+
   it("a row for a different conversation than the one it was hashed for does not verify either", async () => {
     h.row.value = stored({ conversation_id: "00000000-0000-4000-8000-000000000004" });
     render(await run());
@@ -336,6 +378,17 @@ describe("approving unavailable while the broker is off (AC-B16)", () => {
     expect(screen.getByTestId("approval-info").textContent).toBe(VEND_CARD_COPY.brokerOff.pendingNote("push"));
     expect(h.brokerFlag).toHaveBeenCalledWith({ workspaceId: WORKSPACE_ID });
     expect(h.report).not.toHaveBeenCalled();
+  });
+
+  it("a stored REST write: the page shows its content and Approve (#13872)", async () => {
+    const a = canonicalizeVendAction("rest", "api.github.com", restVend({ endpoint: "pull-request" }).fields);
+    h.row.value = vendRow({
+      canonical_action: a,
+      action_sha256: computeActionHash({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action: a }),
+    });
+    render(await run());
+    expect(screen.getByTestId("vend-body").textContent).toContain("Adds the missing check.");
+    expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
   });
 
   it("flag on, pending: Approve is drawn", async () => {

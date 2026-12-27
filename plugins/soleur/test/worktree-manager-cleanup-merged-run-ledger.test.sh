@@ -99,11 +99,11 @@ mk_repo() {
   fgit -C "$dir/clone" commit -q --allow-empty -m init || { printf 'FATAL: seed commit failed\n' >&2; exit 2; }
   fgit -C "$dir/clone" branch -M main || { printf 'FATAL: branch -M main failed\n' >&2; exit 2; }
   fgit -C "$dir/clone" push -q -u origin main || { printf 'FATAL: seed push failed\n' >&2; exit 2; }
-  printf '.soleur/\n' >> "$dir/clone/.git/info/exclude" || { printf 'FATAL: exclude write failed\n' >&2; exit 2; }
+  printf '.soleur/\n.worktrees/\n' >> "$dir/clone/.git/info/exclude" || { printf 'FATAL: exclude write failed\n' >&2; exit 2; }
 }
 
 # mk_merged_wt <dir> <branch> — a branch merged (--no-ff, an ancestor of main), pushed, its
-# commit backdated past the commit-age grace, checked out in a worktree at <dir>/wt-<branch>.
+# commit backdated past the commit-age grace, checked out in a worktree at <dir>/clone/.worktrees/wt-<branch>.
 mk_merged_wt() {
   local dir="$1" branch="$2" when
   assert_fixture_dir "$dir"
@@ -115,8 +115,8 @@ mk_merged_wt() {
   fgit -C "$dir/clone" checkout -q main || { printf 'FATAL: checkout main failed\n' >&2; exit 2; }
   fgit -C "$dir/clone" merge -q --no-ff "$branch" -m "merge $branch" || { printf 'FATAL: merge failed\n' >&2; exit 2; }
   fgit -C "$dir/clone" push -q origin main || { printf 'FATAL: push main failed\n' >&2; exit 2; }
-  assert_fixture_dir "$dir/wt-$branch"
-  fgit -C "$dir/clone" worktree add -q "$dir/wt-$branch" "$branch" || { printf 'FATAL: worktree add failed\n' >&2; exit 2; }
+  assert_fixture_dir "$dir/clone/.worktrees/wt-$branch"
+  fgit -C "$dir/clone" worktree add -q "$dir/clone/.worktrees/wt-$branch" "$branch" || { printf 'FATAL: worktree add failed\n' >&2; exit 2; }
 }
 
 # put_ledger <worktree> <run> <sealed: true|false> — a synthesized run-health ledger plus a
@@ -235,10 +235,10 @@ build_mutant() {
 scenario_two_runs() {
   local script="$1" d="$2"
   mk_repo "$d"; mk_merged_wt "$d" feat-two
-  put_ledger "$d/wt-feat-two" run-sealed true
-  put_ledger "$d/wt-feat-two" run-open false
-  digest "$d/wt-feat-two/.soleur/runs/run-sealed" > "$d/before-run-sealed.dg"
-  digest "$d/wt-feat-two/.soleur/runs/run-open" > "$d/before-run-open.dg"
+  put_ledger "$d/clone/.worktrees/wt-feat-two" run-sealed true
+  put_ledger "$d/clone/.worktrees/wt-feat-two" run-open false
+  digest "$d/clone/.worktrees/wt-feat-two/.soleur/runs/run-sealed" > "$d/before-run-sealed.dg"
+  digest "$d/clone/.worktrees/wt-feat-two/.soleur/runs/run-open" > "$d/before-run-open.dg"
   arm_reaper "$d/state"
   run_reaper "$script" "$d/clone" "$d/state" "$d/run.log"
 }
@@ -251,8 +251,8 @@ two_runs_ok() { # <dir> -> 0 when both ledgers sit byte-identical under the shar
 scenario_collision() {
   local script="$1" d="$2"
   mk_repo "$d"; mk_merged_wt "$d" feat-coll
-  put_ledger "$d/wt-feat-coll" run-a false
-  digest "$d/wt-feat-coll/.soleur/runs/run-a" > "$d/incoming.dg"
+  put_ledger "$d/clone/.worktrees/wt-feat-coll" run-a false
+  digest "$d/clone/.worktrees/wt-feat-coll/.soleur/runs/run-a" > "$d/incoming.dg"
   arm_reaper "$d/state"
   mkdir -p "$d/state/runs/run-a" "$d/state/runs/run-a-dup-1" || { printf 'FATAL: seed failed\n' >&2; exit 2; }
   printf '{"pre":"existing-a"}\n' > "$d/state/runs/run-a/run_health.json"
@@ -272,7 +272,7 @@ collision_ok() {
 scenario_unmovable() {
   local script="$1" d="$2"
   mk_repo "$d"; mk_merged_wt "$d" feat-stuck
-  put_ledger "$d/wt-feat-stuck" run-s false
+  put_ledger "$d/clone/.worktrees/wt-feat-stuck" run-s false
   arm_reaper "$d/state"
   printf 'not a directory\n' > "$d/state/runs" || { printf 'FATAL: seed failed\n' >&2; exit 2; }
   run_reaper "$script" "$d/clone" "$d/state" "$d/run.log"
@@ -284,7 +284,7 @@ scenario_unmovable() {
 # ===========================================================================================
 echo "L1. merged worktree with a sealed and an unsealed ledger -> reaped, ledgers relocated"
 L1="$TMP/l1"; scenario_two_runs "$SCRIPT" "$L1"
-if [[ ! -d "$L1/wt-feat-two" ]] && ! local_branch_exists "$L1/clone" feat-two; then
+if [[ ! -d "$L1/clone/.worktrees/wt-feat-two" ]] && ! local_branch_exists "$L1/clone" feat-two; then
   pass "L1a: the merged worktree was reaped (rc=$RC)"
 else
   fail "L1a: the merged worktree was NOT reaped (rc=$RC) — $(grep -m1 'feat-two' "$L1/run.log")"
@@ -322,7 +322,7 @@ if [[ "$(digest "$L2/state/runs/run-a-dup-2")" == "$(cat "$L2/incoming.dg")" ]];
 else
   fail "L2b: the incoming ledger is not at run-a-dup-2 byte-identical"
 fi
-if [[ ! -d "$L2/wt-feat-coll" ]]; then
+if [[ ! -d "$L2/clone/.worktrees/wt-feat-coll" ]]; then
   pass "L2c: the worktree is still removed after a collision (skipping would pin it forever)"
 else
   fail "L2c: a name collision pinned the worktree"
@@ -333,7 +333,7 @@ fi
 # ===========================================================================================
 echo "L3. ledger cannot be moved -> worktree kept, skip reported"
 L3="$TMP/l3"; scenario_unmovable "$SCRIPT" "$L3"
-if [[ -f "$L3/wt-feat-stuck/.soleur/runs/run-s/run_health.json" ]] && local_branch_exists "$L3/clone" feat-stuck; then
+if [[ -f "$L3/clone/.worktrees/wt-feat-stuck/.soleur/runs/run-s/run_health.json" ]] && local_branch_exists "$L3/clone" feat-stuck; then
   pass "L3a: the worktree, its ledger and its branch survive a failed move"
 else
   fail "L3a: the worktree (or its ledger) was removed although the ledger could not be moved"
@@ -352,7 +352,7 @@ echo "L4. merged worktree without ledgers -> reaped normally"
 L4="$TMP/l4"; mk_repo "$L4"; mk_merged_wt "$L4" feat-plain
 arm_reaper "$L4/state"
 run_reaper "$SCRIPT" "$L4/clone" "$L4/state" "$L4/run.log"
-if [[ ! -d "$L4/wt-feat-plain" ]] && ! local_branch_exists "$L4/clone" feat-plain; then
+if [[ ! -d "$L4/clone/.worktrees/wt-feat-plain" ]] && ! local_branch_exists "$L4/clone" feat-plain; then
   pass "L4a: a ledger-less merged worktree is still reaped (no blanket refusal)"
 else
   fail "L4a: a ledger-less merged worktree was NOT reaped — $(grep -m1 'feat-plain' "$L4/run.log")"
@@ -370,12 +370,12 @@ fi
 # ===========================================================================================
 echo "H. shared root resolves from git-common-dir"
 H="$TMP/h"; mk_repo "$H"; mk_merged_wt "$H" feat-common
-put_ledger "$H/wt-feat-common" run-c true
-digest "$H/wt-feat-common/.soleur/runs/run-c" > "$H/before.dg"
+put_ledger "$H/clone/.worktrees/wt-feat-common" run-c true
+digest "$H/clone/.worktrees/wt-feat-common/.soleur/runs/run-c" > "$H/before.dg"
 H_ROOT="$(cd -P "$H/clone/.git" && pwd -P)/soleur-session-state"
 arm_reaper "$H_ROOT"
 run_reaper "$SCRIPT" "$H/clone" - "$H/run.log"
-if [[ ! -d "$H/wt-feat-common" ]] && [[ "$(digest "$H_ROOT/runs/run-c")" == "$(cat "$H/before.dg")" ]]; then
+if [[ ! -d "$H/clone/.worktrees/wt-feat-common" ]] && [[ "$(digest "$H_ROOT/runs/run-c")" == "$(cat "$H/before.dg")" ]]; then
   pass "H1: the ledger sits byte-identical at <git-common-dir>/soleur-session-state/runs, outside every worktree"
 else
   fail "H1: the ledger is not at <git-common-dir>/soleur-session-state/runs/run-c after the reap"
@@ -690,7 +690,7 @@ mut_row() { # <id> <scenario> <ok-fn> <desc> <mutator...>
     pass "$id ($desc): killed"
   fi
 }
-unmovable_ok() { [[ -f "$1/wt-feat-stuck/.soleur/runs/run-s/run_health.json" ]]; }
+unmovable_ok() { [[ -f "$1/clone/.worktrees/wt-feat-stuck/.soleur/runs/run-s/run_health.json" ]]; }
 mut_row M1 scenario_two_runs two_runs_ok "relocation call deleted" m_delete_call
 mut_row M2 scenario_two_runs two_runs_ok "relocation moved after git worktree remove" m_after_remove
 mut_row M3 scenario_two_runs two_runs_ok "only the first runs/* dir relocated" m_first_only

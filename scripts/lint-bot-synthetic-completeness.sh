@@ -123,7 +123,7 @@ WORKFLOW_DIR="${WORKFLOW_DIR:-.github/workflows}"
 # EXEMPTIONS_OVERRIDE replaces the table (test fixtures only — in CI the
 # table is embedded here and a PR editing it is review-visible).
 read -r -d '' EMBEDDED_EXEMPTIONS <<'EXEMPTION_TABLE' || true
-6eaaa2914719718a043904226f61f0a2560b0db504fc223aeee5a30f6f0ce137  cla-evidence-timestamp.yml  # creates PRs targeting the unprotected cla-signatures branch, merged directly not through auto-merge — synthetic invariant inapplicable. Audit: #14007
+1f32f3a8df6f53662d6543bb2bde972caab5018b2bbaf57301d0067d24d1ccbf  cla-evidence-timestamp.yml  # creates PRs targeting the unprotected cla-signatures branch, merged directly not through auto-merge — synthetic invariant inapplicable. Audit: #14007, #13199 P6 (#14284, Build manifest fail-closed only)
 e7637436da00ca5c146ed9fdafe1e83e96dbc9ab317f5af563a01869c33c3ad8  fix-constraints-stage-b.yml  # creates draft PRs as recovery artifacts for human pickup; human interaction re-triggers real CI. Audit: #14007
 52521799befcf3d2aeb6ae3571bd5f6fd6cbad43d3b5e9d999a755ec390e913c  merge-queue-cla-synthetics.yml  # re-posts VERIFIED cla-check/cla-evidence results onto merge-queue candidates (success or failure) — the merge_group event cannot re-run the PR-head verification, and the composite creates PRs rather than re-reporting on group shas. Audit: #5780, #9454
 026c0b9c7e541106d4edcbe2e75366117ae6868a8ab8a4e06562540d840b6e3a  scheduled-provider-skills-sync.yml  # opens human-reviewed provider-lockfile bump PRs under the soleur-infra App token (real CI runs, never posts synthetic check-runs, never arms auto-merge). Audit: #14052, #14066, #14094, ADR-347

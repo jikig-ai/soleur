@@ -15,7 +15,7 @@
  *   - any file named `*.test.*` or `*.spec.*` (or under `__tests__`) beneath a scan root: the filter drops it, so a production
  *     module that carries such an infix and is imported from server code is unscanned;
  *   - everything outside the five roots: `scripts/`, `infra/`, `e2e/`, `public/`, and the root-level files (`middleware.ts`,
- *     `instrumentation.ts`, `sentry.*.config.ts`);
+ *     `instrumentation.ts`, `instrumentation-client.ts`, `sentry.*.config.ts`);
  *   - a computed-name access (`R["render" + "ApprovalView"]`, `a["send" + "ToClient"]`) and a dynamic `import(expr)` with a
  *     non-literal specifier (including a template with a substitution), `require.resolve`, `createRequire(...)(...)`.
  */
@@ -548,7 +548,11 @@ describe("reattach.ts: the redaction gate is structural", () => {
       (src.match(/const\s+mayView\s*=\s*canSeeAction\(\s*a\.userId\s*,\s*viewerRole\s*===\s*"owner"\s*,\s*approval\.requested_by_user_id\s*\)/g) ?? []).length,
     ).toBe(1);
     expect((src.match(/toolName:\s*mayView\s*\?\s*approval\.tool_name\s*:\s*"redacted",/g) ?? []).length).toBe(1);
-    expect((src.match(/view:\s*mayView\s*\?\s*renderApprovalView\(action\)\s*:\s*null,/g) ?? []).length).toBe(1);
+    // #13872 (T28): built just before the send, in its own try; the frame carries that one value and nothing else assigns it.
+    expect((src.match(/\bview\s*=\s*mayView\s*\?\s*renderApprovalView\(action\)\s*:\s*null;/g) ?? []).length).toBe(1);
+    expect((src.match(/\bview\s*=(?!=)/g) ?? []).length).toBe(1);
+    expect((src.match(/^\s*view,$/gm) ?? []).length).toBe(1);
+    expect(stripComments(src)).not.toMatch(/\bview:(?!\s*ApprovalView \| null;)/);
   });
 
   it("exactly one canSeeAction( call with exactly those arguments, and one renderApprovalView( call, the latter after the former", () => {

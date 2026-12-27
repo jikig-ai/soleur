@@ -80,7 +80,10 @@ vi.mock("@/server/workspace-identity-resolver", () => ({
   resolveWorkspaceIdentityForSettings: async () => null,
 }));
 vi.mock("@/lib/repo-status", () => ({
-  resolveNeedsReconnect: async () => false,
+  resolveRepoConnectionState: async () => ({
+    needsReconnect: false,
+    connectionNotEligible: false,
+  }),
 }));
 // #12714: the page imports the publish-route predicate; it only runs for a ready repo with a held count, which this
 // file never seeds, so a stub keeps the module graph (and its logger) out of this test.

@@ -7,11 +7,23 @@ import { resolveActiveWorkspace } from "@/server/workspace-resolver";
 import { writeRepoColsToWorkspace } from "@/server/workspace-repo-mirror";
 import { verifiedUserId } from "@/server/request-auth";
 import { GITHUB_IDENTITY_REQUIRED_CODE } from "@/lib/repo-connect-codes";
+import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 import {
+  REPO_ACCESS_CHECK_DEADLINE_MS,
+  REPO_ACCESS_RETRY_AFTER_SECONDS,
+  customerBindingErrorCode,
   decideInstallationWriteForWorkspace,
+  installationNotBoundRefusal,
+  isSecurityRepoConnectRefusal,
   logRepoConnectRefusal,
+  recordRepoConnectRefusal,
   repoAccessCheckUnavailable,
+  repoBindRateLimited,
+  repoBindRateLimitResponse,
+  repoRefusalRateLimited,
+  repoRefusalRateLimitResponse,
 } from "@/server/repo-connect-responses";
+import { hashUserIdValue } from "@/server/userid-pseudonymize";
 import logger from "@/server/logger";
 
 /**
@@ -32,6 +44,12 @@ export async function POST(request: Request) {
 
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (repoRefusalRateLimited("install", userId)) {
+    return repoRefusalRateLimitResponse(userId);
+  }
+  if (repoBindRateLimited("install", userId)) {
+    return repoBindRateLimitResponse();
   }
 
   const body = await request.json().catch(() => null);
@@ -82,19 +100,41 @@ export async function POST(request: Request) {
     );
   }
 
+  if (await customerBindingErrorCode(body.installationId)) {
+    recordRepoConnectRefusal(userId);
+    return installationNotBoundRefusal();
+  }
+
+  // One request-level deadline shared across verification and binding check (#14374).
+  const deadline = AbortSignal.timeout(REPO_ACCESS_CHECK_DEADLINE_MS);
   const verification = await verifyInstallationOwnership(
+    "customer",
     body.installationId,
     githubLogin,
+    deadline,
   );
 
   if (!verification.verified) {
     logger.warn(
-      { userId, installationId: body.installationId, error: verification.error },
+      {
+        userIdHash: hashUserIdValue(userId),
+        installationId: body.installationId,
+        status: verification.status,
+      },
       "Installation ownership verification failed",
     );
+    if (verification.status === 403) {
+      recordRepoConnectRefusal(userId);
+      return installationNotBoundRefusal();
+    }
+    // CTO T1 + CPO Condition 4: keep 502 with Retry-After on upstream verification
+    // faults so bound customers never see Beta-ineligibility UI during outages.
     return NextResponse.json(
       { error: verification.error },
-      { status: verification.status },
+      {
+        status: verification.status,
+        headers: { "Retry-After": REPO_ACCESS_RETRY_AFTER_SECONDS },
+      },
     );
   }
 
@@ -149,6 +189,7 @@ export async function POST(request: Request) {
     candidateInstallationId: body.installationId,
     feature: "repo-install",
     identity: resolution,
+    signal: deadline,
   });
   // Every write is conditional on the repo_url the decision was made against:
   // `null` for no-repo, so a setup that binds a repo in between is not
@@ -163,6 +204,10 @@ export async function POST(request: Request) {
       break;
     case "refuse":
       logRepoConnectRefusal({ route: "install", outcome: decision.outcome, userId });
+      if (isSecurityRepoConnectRefusal(decision.outcome)) {
+        recordRepoConnectRefusal(userId);
+        return installationNotBoundRefusal();
+      }
       return NextResponse.json({ ok: true });
     case "indeterminate":
       return repoAccessCheckUnavailable("install", decision.stage);
@@ -184,6 +229,10 @@ export async function POST(request: Request) {
       { throwOnError: true, match },
     );
   } catch (writeErr) {
+    if (isInstallationNotBoundError(writeErr)) {
+      recordRepoConnectRefusal(userId);
+      return installationNotBoundRefusal();
+    }
     logger.error(
       { err: writeErr, userId, workspaceId: activeWorkspaceId },
       "Failed to store installation ID on the active workspace",

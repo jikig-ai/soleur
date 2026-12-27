@@ -405,3 +405,147 @@ describe("#7186 — file-tree host table (exactly one tree, in the named host)",
     expect(screen.queryByTestId("kb-browse-tree")).not.toBeInTheDocument();
   });
 });
+
+describe("KbLayout — #14429 not-eligible reconnect banner", () => {
+  it("renders not-eligible banner and mobile Not enabled pill on empty state when connectionNotEligible is true", async () => {
+    mockPathname = "/dashboard/kb";
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          tree: { name: "root", type: "directory", path: "", children: [] },
+          needsReconnect: false,
+          connectionNotEligible: true,
+        }),
+    });
+
+    const { default: KbLayout } = await import(
+      "@/app/(dashboard)/dashboard/kb/layout"
+    );
+
+    render(
+      <SwrTestProvider>
+        <KbLayout>
+          <div>content</div>
+        </KbLayout>
+      </SwrTestProvider>,
+    );
+
+    await screen.findByText(/nothing here yet/i);
+    expect(screen.getByTestId("reconnect-notice-not-eligible")).toBeInTheDocument();
+    expect(screen.getByTestId("kb-page-mobile-header")).toHaveTextContent(
+      "Not enabled",
+    );
+  });
+
+  it("ignores omitted or non-boolean connectionNotEligible values in useKbLayoutState", async () => {
+    mockPathname = "/dashboard/kb";
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          tree: { name: "root", type: "directory", path: "", children: [] },
+          needsReconnect: false,
+          connectionNotEligible: "true",
+        }),
+    });
+
+    const { default: KbLayout } = await import(
+      "@/app/(dashboard)/dashboard/kb/layout"
+    );
+
+    render(
+      <SwrTestProvider>
+        <KbLayout>
+          <div>content</div>
+        </KbLayout>
+      </SwrTestProvider>,
+    );
+
+    await screen.findByText(/nothing here yet/i);
+    expect(
+      screen.queryByTestId("reconnect-notice-not-eligible"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("kb-page-mobile-header")).not.toHaveTextContent(
+      "Not enabled",
+    );
+  });
+
+  it.each([
+    [404, /no project/i],
+    [503, /setting up your workspace/i],
+  ] as const)(
+    "suppresses not-eligible banner and mobile Not enabled pill on warm-SWR revalidation HTTP %i",
+    async (errorStatus, expectedText) => {
+      mockPathname = "/dashboard/kb/INDEX.md";
+      let phase: "ok" | "error" = "ok";
+      global.fetch = vi.fn(() => {
+        if (phase === "ok") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                tree: {
+                  name: "root",
+                  type: "directory",
+                  path: "",
+                  children: [
+                    { name: "INDEX.md", type: "file", path: "INDEX.md" },
+                  ],
+                },
+                needsReconnect: false,
+                connectionNotEligible: true,
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ error: "error" }), {
+            status: errorStatus,
+            headers: { "content-type": "application/json" },
+          }),
+        );
+      });
+
+      const { default: KbLayout } = await import(
+        "@/app/(dashboard)/dashboard/kb/layout"
+      );
+      const { useKb } = await import("@/components/kb/kb-context");
+      let triggerRefresh: (() => Promise<void>) | null = null;
+      function RefreshProbe() {
+        const { refreshTree } = useKb();
+        triggerRefresh = refreshTree;
+        return <div>content</div>;
+      }
+
+      // Seed a warm SWR cache with connectionNotEligible: true, then switch
+      // the next response to 404/503 and call refreshTree() so treeData stays
+      // populated while error is set (proving `!error` is load-bearing).
+      render(
+        <SwrTestProvider>
+          <KbLayout>
+            <RefreshProbe />
+          </KbLayout>
+        </SwrTestProvider>,
+      );
+
+      await screen.findByTestId("reconnect-notice-not-eligible");
+
+      phase = "error";
+      const { act } = await import("@testing-library/react");
+      await act(async () => {
+        await triggerRefresh?.();
+      });
+      await screen.findByText(expectedText);
+
+      expect(
+        screen.queryByTestId("reconnect-notice-not-eligible"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId("kb-page-mobile-header")).not.toHaveTextContent(
+        "Not enabled",
+      );
+    },
+  );
+});

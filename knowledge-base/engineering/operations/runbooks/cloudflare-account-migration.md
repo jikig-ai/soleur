@@ -1337,10 +1337,10 @@ is a reviewed PR that deletes its validation (DNSSEC #12982).
      `cloudflare_ruleset.allowlist_ai_crawlers` rule: fix forward in a PR (steps 3 and 4), never in the dashboard. Any
      other `gptbot=>` code, and any other item (a redirect pair, `app-noindex`): no dashboard edit; fix forward
      (steps 3 and 4). `Agent:` re-run the local Verify block after any edit. Never edit the old zone.
-  2. After a 525/526 window, redeliver the window's failed GitHub App webhook deliveries per
+  2. After a 525/526 window, redeliver the window's failed webhook deliveries of the **customer** GitHub App per
      `origin-tls-strict-flip.md` §"After any 525/526 window" (GitHub never retries them). The window runs from the
      apply job's start (rules land mid-apply) to the first passing local Verify after the edit. `Agent:` list the
-     non-2xx deliveries inside it; `Operator-authorizes:` the redelivery (`POST …/attempts` replays events into the app).
+     failed deliveries inside it; `Operator-authorizes:` the redelivery, which is possible for 3 days only.
   3. A fix-forward PR under #12931 (the merge freeze allows it). It carries `[skip-web-platform-apply]` (Phase 1) and the
      edited value in code (for the ssl rule, the edits `origin-tls-strict-flip.md` §Rollback lists for a forward PR).
      The phase to rehearse and re-dispatch is `redirects-dns` when step 1 edited a rule (every address step 1 can edit

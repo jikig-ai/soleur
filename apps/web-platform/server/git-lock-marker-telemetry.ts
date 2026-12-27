@@ -195,8 +195,21 @@ const log = createChildLogger("git-lock-marker-telemetry");
 // extractor is the agent PostToolUse hook (createGitLockMarkerHook on Bash in
 // agent-runner-query-options.ts), not a hosted cron. ok and skip must not page. refuse shares
 // the token, so the token stays out of WEDGE_RE.
+//   - SOLEUR_WORKTREE_ROOT_UNRESOLVED (#14419, ADR-353): worktree-manager.sh could not
+//     unambiguously resolve SHARED_ROOT (failed/malformed/CR-LF Git query, failed self-heal,
+//     or unpinned/invalid `soleur.mainworktree` on a linked non-bare worktree). Path-free.
+//     OUTCOME-DISCRIMINATED: `mode=refused` (mutating verb blocked before first write) is
+//     PAGED in WEDGE_RE; `mode=degraded` (approved read-only verb continuing safely) is
+//     MIRRORED-NOT-PAGED.
+//   - SOLEUR_WORKTREE_CONTAINMENT_REFUSED (#14419, ADR-353): physical direct-child
+//     containment refused a create, copy-env, verify-repair/cleanup, cleanup, orphan-reap,
+//     merged-reap, ensure-gitignore, list, or switch operation (symlink, mountpoint,
+//     out-of-root/prefix-sibling target, or traversal). Path-free. PAGED in WEDGE_RE.
+//   - SOLEUR_WORKTREE_GITIGNORE_SKIPPED (#14419, ADR-353): ensure_gitignore skipped
+//     creating `.gitignore` in a genuine bare admin dir (`reason=genuine-bare-admin-dir`).
+//     Path-free. MIRRORED-NOT-PAGED.
 const MARKER_RE =
-  /^(?:\[[a-z]+\]\s)?(?:SOLEUR_GIT_LOCK_(?:DIAG|UNREMOVABLE|TEMP_WEDGED)\b.*|SOLEUR_GIT_LOCK_IDENTITY_(?:WEDGED|DIAG)\b.*|SOLEUR_GIT_CONFIG_(?:TARGET_MASKED|MASK_SKIP)\b.*|SOLEUR_GIT_BARE_(?:POISON|SELFHEAL|SEED)\b.*|SOLEUR_GIT_WORKTREE_VERIFY_FAILED\b.*|SOLEUR_GIT_REPO_DIAG\b.*|SOLEUR_ORPHAN_(?:UNREMOVABLE|REGISTRY_UNAVAILABLE|SKIP_DESCENDANT)\b.*|SOLEUR_FEATURE_PUSH_FAILED\b.*|SOLEUR_WORKTREE_LEASE_LIB_MISSING\b.*|SOLEUR_WORKTREE_LEASE_ACQUIRE_FAILED\b.*|SOLEUR_SESSION_STATE_UNAVAILABLE\b.*|SOLEUR_WORKTREE_REAPER_ARMED\b.*|SOLEUR_WORKTREE_REAPED\b.*|SOLEUR_WORKTREE_REAP_PARTIAL\b.*|SOLEUR_CLEANUP_GH_QUERY_FAILED\b.*|SOLEUR_WORKTREE_SLUG_COLLISION\b.*|SOLEUR_WORKTREE_INSTALL_(?:SKIPPED|UNBOUNDED)\b.*|SOLEUR_REAP_ARCHIVE_(?:COMMITTED|STAGED|DEFERRED)\b.*|SOLEUR_(?:FLAG_LIST|INCIDENT|LEGAL_GENERATE|LINEAR_FETCH|PRECOMMIT_GUARD|QUESTIONNAIRE|SHIP_PIR_GATE|SNAPSHOT|TRIGGER_CRON)_HALT\b.*|SOLEUR_TMP_SWEEP\b.*|SOLEUR_CLEANUP_SPACE\b.*|SOLEUR_DOCKER_PRUNE\b.*|SOLEUR_OVERLAP\b.*|SOLEUR_TRANSPORT_DIAG\b.*|SOLEUR_CREDENTIAL_REFUSED\b.*|SOLEUR_BOOTSTRAP_[A-Z_]+\b.*|SOLEUR_BARE_ROOT_CWD\b.*|SOLEUR_LAUNCH_CHECK_REPORT_INVALID\b.*|SOLEUR_INCIDENT_PULL\b.*|SOLEUR_CVE_HOST_STATE\b.*|SOLEUR_REVIEW_SCAN_GATE\b.*|NO_GIT_REPOSITORY\b.*|worktree wedge:.*)$/;
+  /^(?:\[[a-z]+\]\s)?(?:SOLEUR_GIT_LOCK_(?:DIAG|UNREMOVABLE|TEMP_WEDGED)\b.*|SOLEUR_GIT_LOCK_IDENTITY_(?:WEDGED|DIAG)\b.*|SOLEUR_GIT_CONFIG_(?:TARGET_MASKED|MASK_SKIP)\b.*|SOLEUR_GIT_BARE_(?:POISON|SELFHEAL|SEED)\b.*|SOLEUR_GIT_WORKTREE_VERIFY_FAILED\b.*|SOLEUR_GIT_REPO_DIAG\b.*|SOLEUR_ORPHAN_(?:UNREMOVABLE|REGISTRY_UNAVAILABLE|SKIP_DESCENDANT)\b.*|SOLEUR_FEATURE_PUSH_FAILED\b.*|SOLEUR_WORKTREE_LEASE_LIB_MISSING\b.*|SOLEUR_WORKTREE_LEASE_ACQUIRE_FAILED\b.*|SOLEUR_SESSION_STATE_UNAVAILABLE\b.*|SOLEUR_WORKTREE_REAPER_ARMED\b.*|SOLEUR_WORKTREE_REAPED\b.*|SOLEUR_WORKTREE_REAP_PARTIAL\b.*|SOLEUR_CLEANUP_GH_QUERY_FAILED\b.*|SOLEUR_WORKTREE_SLUG_COLLISION\b.*|SOLEUR_WORKTREE_INSTALL_(?:SKIPPED|UNBOUNDED)\b.*|SOLEUR_WORKTREE_ROOT_UNRESOLVED\b.*|SOLEUR_WORKTREE_CONTAINMENT_REFUSED\b.*|SOLEUR_WORKTREE_GITIGNORE_SKIPPED\b.*|SOLEUR_REAP_ARCHIVE_(?:COMMITTED|STAGED|DEFERRED)\b.*|SOLEUR_(?:FLAG_LIST|INCIDENT|LEGAL_GENERATE|LINEAR_FETCH|PRECOMMIT_GUARD|QUESTIONNAIRE|SHIP_PIR_GATE|SNAPSHOT|TRIGGER_CRON)_HALT\b.*|SOLEUR_TMP_SWEEP\b.*|SOLEUR_CLEANUP_SPACE\b.*|SOLEUR_DOCKER_PRUNE\b.*|SOLEUR_OVERLAP\b.*|SOLEUR_TRANSPORT_DIAG\b.*|SOLEUR_CREDENTIAL_REFUSED\b.*|SOLEUR_BOOTSTRAP_[A-Z_]+\b.*|SOLEUR_BARE_ROOT_CWD\b.*|SOLEUR_LAUNCH_CHECK_REPORT_INVALID\b.*|SOLEUR_INCIDENT_PULL\b.*|SOLEUR_CVE_HOST_STATE\b.*|SOLEUR_REVIEW_SCAN_GATE\b.*|NO_GIT_REPOSITORY\b.*|worktree wedge:.*)$/;
 
 // MIRRORED-NOT-PAGED: SOLEUR_INCIDENT_PULL. The incident skill prints one stdout
 // line per source. The only extractor is the agent PostToolUse(Bash) hook, not a
@@ -398,7 +411,7 @@ const MARKER_RE =
 // Discriminating with a lookahead rather than a separate marker name matches what this file already
 // does for SOLEUR_GIT_BARE_SELFHEAL (branch=failed) and SOLEUR_SESSION_STATE_UNAVAILABLE.
 const WEDGE_RE =
-  /^(?:\[[a-z]+\]\s)?(?:SOLEUR_GIT_LOCK_(?:UNREMOVABLE|TEMP_WEDGED)\b|SOLEUR_GIT_LOCK_IDENTITY_WEDGED\b|SOLEUR_GIT_CONFIG_TARGET_MASKED\b|SOLEUR_GIT_BARE_SELFHEAL\b(?=[^\n]*\sbranch=failed\s*$)|SOLEUR_GIT_WORKTREE_VERIFY_FAILED\b|SOLEUR_GIT_REPO_DIAG\b(?![^\n]*\ssource=probe-unreachable\b)|SOLEUR_FEATURE_PUSH_FAILED\b|SOLEUR_WORKTREE_LEASE_ACQUIRE_FAILED\b|SOLEUR_SESSION_STATE_UNAVAILABLE\b(?=[^\n]*\sreason=worktree-UNLEASED-and-reapable\s*$)|NO_GIT_REPOSITORY\b|worktree wedge:)/;
+  /^(?:\[[a-z]+\]\s)?(?:SOLEUR_GIT_LOCK_(?:UNREMOVABLE|TEMP_WEDGED)\b|SOLEUR_GIT_LOCK_IDENTITY_WEDGED\b|SOLEUR_GIT_CONFIG_TARGET_MASKED\b|SOLEUR_GIT_BARE_SELFHEAL\b(?=[^\n]*\sbranch=failed\s*$)|SOLEUR_GIT_WORKTREE_VERIFY_FAILED\b|SOLEUR_GIT_REPO_DIAG\b(?![^\n]*\ssource=probe-unreachable\b)|SOLEUR_FEATURE_PUSH_FAILED\b|SOLEUR_WORKTREE_LEASE_ACQUIRE_FAILED\b|SOLEUR_WORKTREE_ROOT_UNRESOLVED\b(?=[^\n]*\smode=refused(?:\s|$))|SOLEUR_WORKTREE_CONTAINMENT_REFUSED\b|SOLEUR_SESSION_STATE_UNAVAILABLE\b(?=[^\n]*\sreason=worktree-UNLEASED-and-reapable\s*$)|NO_GIT_REPOSITORY\b|worktree wedge:)/;
 
 // Bounds: scan at most this many lines, keep at most this many matched markers, and
 // truncate any single marker line to this many chars. A wedged run emits a handful of

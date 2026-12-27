@@ -65,6 +65,9 @@ vi.mock("@/lib/supabase/tenant", () => {
 });
 vi.mock("../server/git-auth", () => ({ gitWithInstallationAuth: vi.fn() }));
 vi.mock("../server/resolve-installation-id", () => ({ resolveInstallationId: async () => 42 }));
+vi.mock("@/server/github/customer-bindings", () => ({
+  assertCustomerInstallationBound: vi.fn(async () => undefined),
+}));
 vi.mock("../server/workspace-repo-mirror", () => ({
   writeRepoColsToWorkspace: vi.fn(async () => undefined),
   writeKbSyncHeldCols: vi.fn(async () => undefined),

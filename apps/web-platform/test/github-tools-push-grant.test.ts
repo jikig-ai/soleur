@@ -42,6 +42,7 @@ function pushTool(grants: ExecutionGrants): ToolStub {
     repo: "r",
     defaultBranch: "main",
     workspacePath: "/w",
+    sessionSignal: new AbortController().signal,
     workflowRateLimiter: {} as never,
     grants,
   });
@@ -59,7 +60,7 @@ describe("github_push_branch + execution grant", () => {
     g.enforcing = true;
     const res = await pushTool(g).handler({ branch: "feat-x", force: false });
     expect(res.isError).toBe(true);
-    // The one refusal shape across the three grant-checked tools: JSON {error, code, status}, error = terminal text.
+    // The one refusal shape across the grant-checked tools: JSON {error, code, status}, error = terminal text.
     expect(JSON.parse(res.content[0].text)).toEqual({ error: GRANT_MISSING_MESSAGE, code: "approval_grant_missing", status: 403 });
     expect(GRANT_MISSING_MESSAGE).toMatch(/Do not retry in this conversation/);
     expect(GRANT_MISSING_MESSAGE).toMatch(/NOT performed/);

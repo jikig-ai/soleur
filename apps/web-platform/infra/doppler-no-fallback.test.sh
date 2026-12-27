@@ -913,7 +913,9 @@ run_row "28 a tracked-tree symlink" red 'FINDING site=r28.yml reason=a tracked s
 m29() { pyedit "$SCN" "    r'|@@\\\\w*DOPPLER\\\\w*@@'\n" "    r''\n"; }
 run_row "29 the sentinel arm deleted from INVOKE_RE (the totality check still reds)" red 'reason=UNPARSED doppler call shape (unknown spelling)' m29
 m30() { pyedit "$SCN" "(?P<verb>run|secrets[ \\\\t]+download)" "(?P<verb>run)"; }
-run_row "30 the secrets-download verb arm deleted from INVOKE_RE (the totality check reds the redactor)" red 'FINDING site=cloud-init-inngest.yml line=640 reason=UNPARSED' m30
+INNGEST_REDACTOR_LINE="$(awk '/^SITE: cloud-init-inngest\.yml::secrets-download line=[0-9]+ flagged=True$/ { sub(/^.*line=/, ""); sub(/ .*/, ""); print; exit }' "$CONTROL_OUT")"
+[[ "$INNGEST_REDACTOR_LINE" =~ ^[1-9][0-9]*$ ]] || { printf 'FATAL: could not resolve cloud-init-inngest.yml::secrets-download line from baseline census\n' >&2; exit 1; }
+run_row "30 the secrets-download verb arm deleted from INVOKE_RE (the totality check reds the redactor)" red "FINDING site=cloud-init-inngest.yml line=${INNGEST_REDACTOR_LINE} reason=UNPARSED" m30
 m31() { addfile "$1/r31.sh" '#!/bin/sh\ndoppler run --no-fallback -- /bin/ok || "$(type -P doppler)" run -- /bin/r31\n'; }
 run_row "31 a compliant call cannot hide an unparsed one on the same line" red 'FINDING site=r31.sh line=2 reason=UNPARSED' m31
 m32() { addfile "$1/r32.sh" '#!/bin/sh\ndoppler --token "$(cat /run/tok)" run --project p -- /bin/r32-target\n'; }

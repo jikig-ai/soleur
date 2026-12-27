@@ -25,6 +25,7 @@ vi.mock("@/server/observability", async (importOriginal) => {
 
 import {
   searchKbHybrid,
+  searchKbSemanticForConcierge,
   pruneDeletedKbSemanticDocs,
   abortAndEvictWorkspaceSemanticIndex,
   disposeHostedKbSemanticRuntime,
@@ -364,16 +365,33 @@ describe("kb-semantic-service (Stage 3 hosted runtime, founder KB & Guard 3)", (
         st.db!.prepare(
           "INSERT INTO documents (path, content_sha256, title, tags, chunk_count, indexed_at) VALUES (?, 'h', 'Outside', '', 0, 1)",
         ).run("knowledge-base/project/linkdir/secret.md");
+        // A link inside the workspace, a directory with a note's name, and a row deeper than any note.
+        const project = path.join(symSubWs, "knowledge-base", "project");
+        mkdirSync(path.join(project, "archive"));
+        writeFileSync(path.join(project, "archive", "old.md"), "# Old\n");
+        symlinkSync("archive", path.join(project, "alias"));
+        mkdirSync(path.join(project, "dir.md"));
+        const deep = [...Array<string>(70).fill("d"), "deep.md"];
+        mkdirSync(path.join(project, ...deep.slice(0, -1)), { recursive: true });
+        writeFileSync(path.join(project, ...deep), "# Deep\n");
+        const deepest = ["learnings", ...Array<string>(64).fill("d"), "deepest.md"].join("/");
+        mkdirSync(path.dirname(path.join(symSubWs, "knowledge-base", "project", deepest)), { recursive: true });
+        writeFileSync(path.join(project, deepest), "# Deepest\n");
+        for (const row of ["alias/old.md", "dir.md", deep.join("/"), deepest]) {
+          st.db!.prepare(
+            "INSERT INTO documents (path, content_sha256, title, tags, chunk_count, indexed_at) VALUES (?, 'h', 'Row', '', 0, 1)",
+          ).run(`knowledge-base/project/${row}`);
+        }
         const genBefore = String((st.db!.prepare("SELECT value FROM meta WHERE key = 'write_gen'").get() as { value?: string })?.value ?? "");
         st.close();
 
         const prunedSymSub = await pruneDeletedKbSemanticDocs(symSubWs, "ws-sym-sub");
-        expect(prunedSymSub).toEqual({ pruned: true, deleted: 1 });
+        expect(prunedSymSub).toEqual({ pruned: true, deleted: 4 });
         const checkSt = mods.store.openStore({ workspaceRoot: symSubWs, modelId: mods.embedder.DEFAULT_MODEL_ID });
         const remaining = checkSt.db!.prepare("SELECT path FROM documents").all().map((r) => String(r.path));
         const genAfter = String((checkSt.db!.prepare("SELECT value FROM meta WHERE key = 'write_gen'").get() as { value?: string })?.value ?? "");
         checkSt.close();
-        expect(remaining).toEqual(["knowledge-base/project/legit.md"]);
+        expect(remaining.sort()).toEqual([`knowledge-base/project/${deepest}`, "knowledge-base/project/legit.md"].sort());
         // write_gen MUST preserve `<instanceId>:<seq>` format and strictly advance
         expect(genAfter).toMatch(/^.+:\d+$/);
         expect(genAfter).not.toBe(genBefore);
@@ -460,6 +478,30 @@ describe("kb-semantic-service (Stage 3 hosted runtime, founder KB & Guard 3)", (
     await new Promise((r) => setTimeout(r, 10));
     expect(__getHostedKbSemanticRuntimeForTests().activeQueryCount).toBe(0);
   });
+
+  it("a knowledge base over the index limit is walked once, not on every search", async () => {
+    const dir = path.join(kbRoot, ...Array<string>(64).fill("d"));
+    mkdirSync(dir, { recursive: true });
+    for (let i = 0; i < 3_200; i++) writeFileSync(path.join(dir, `${i}.md`), "");
+    writeFileSync(path.join(kbRoot, "note.md"), "# Note\nrunway\n");
+    const capWarnings = () => mockMirrorWarnWithDebounce.mock.calls.filter((c) => JSON.stringify(c).includes("E_INDEX_SIZE_CAP")).length;
+
+    for (let i = 0; i < 2; i++) {
+      const page = await searchKbHybrid(tmpDir, kbRoot, "runway", { workspaceId: "ws-cap" });
+      expect(page.results.some((r) => r.path === "note.md")).toBe(true);
+      expect(await searchKbSemanticForConcierge(tmpDir, "runway", { workspaceId: "ws-cap" })).toMatchObject({
+        results: [],
+        degraded: true,
+        reason: "E_INDEX_SIZE_CAP",
+      });
+      expect(capWarnings()).toBe(1);
+    }
+
+    await __resetHostedKbSemanticForTests(null);
+    await searchKbSemanticForConcierge(tmpDir, "runway", { workspaceId: "ws-cap" });
+    await searchKbSemanticForConcierge(tmpDir, "runway", { workspaceId: "ws-cap" });
+    expect(capWarnings()).toBe(2);
+  }, 60_000);
 
   it("degrades to lexical search on integrity tamper and never leaks raw query or workspacePath to Sentry", async () => {
     writeFileSync(path.join(kbRoot, "note.md"), "# Note\nsensitive_query_token_xyz\n");

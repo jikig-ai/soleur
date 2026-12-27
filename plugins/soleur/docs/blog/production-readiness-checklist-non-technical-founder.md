@@ -2,6 +2,7 @@
 title: "The Non-Technical Founder's Production Readiness Checklist (Before Your First 10 Paying Customers)"
 seoTitle: "Production Readiness Checklist for a Non-Technical Founder"
 date: 2026-12-17
+updated: 2026-12-25
 description: "A SaaS launch checklist for non-technical founders: backups, sign-in, billing, error alerts and an off switch, in plain words, before your first paying customers."
 ogImage: "blog/og-what-your-mvp-is-missing.png"
 ogImageAlt: "A short ranked list of launch gaps, drawn as gold bars of falling length"
@@ -68,7 +69,7 @@ Write down each gap, then rank them by what would hurt a paying customer most. F
 
 ## Where Soleur fits
 
-Soleur is an AI Engineering Department for founders who already run a SaaS. During beta, our work follows your approvals: you approve every change before it ships, you set a monthly spending limit with no automatic overage, the Soleur team reviews the work by hand, and you keep full ownership of your code, repository, cloud accounts and domains. Our readiness check produces the kind of ranked gap list described above. It is a list of what is missing, not a certification, and it is not a security review. Response during beta is Monday to Friday, CET business hours.
+Soleur is an AI Engineering Department for founders who already run a SaaS. During beta, our work follows your approvals: you approve every change before it ships, you set a monthly spending limit where new work pauses until you approve more (work already running still finishes, and any provider accounts you connect stay under their own billing and spend limits), the Soleur team reviews the work by hand, and you keep full ownership of your code, repository, cloud accounts and domains. Our readiness check produces the kind of ranked gap list described above. It is a list of what is missing, not a certification, and it is not a security review. Response during beta is Monday to Friday, CET business hours.
 
 If you would like a ranked gap list for your own product, [apply as a Beta Tester](/pricing/#apply). To see what that kind of list covers, read [what your MVP is missing before real users show up](/blog/what-your-mvp-is-missing-before-real-users-show-up/).
 

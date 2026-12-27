@@ -32,6 +32,11 @@
 #              helper, whose unshare(CLONE_NEWUSER) our shim filter denies, and the tool_result is
 #              `apply-seccomp: unshare(CLONE_NEWUSER): Operation not permitted` (the committed RCA reproduction).
 #              TREATMENT (knob set, as the production config sets it): the command's own stdout comes back.
+#   settings   the root-owned /etc/claude-code/managed-settings.json is what makes the Claude CLI start the shim. It is installed as the
+#              production Dockerfile COPY says, the Dockerfile's own assertion is extracted and driven red once per check, the
+#              server's own check (checkShimSettings) accepts the installed file and names a wrong owner, and the
+#              deploy smoke (two real Bash calls, no shim on PATH) reports the shim's effect from inside the sandbox. Controls: without
+#              the file, or with it naming the system bwrap, the same probe reports the bypass; each evidence field flips on its own.
 #   census     (#10445) every pathname socket visible from inside that sandbox is one of the SDK's own proxy bridge
 #              sockets under /tmp; a host runtime socket (docker, dbus) or any other path is a red.
 #
@@ -53,7 +58,7 @@
 #
 # NEVER SELF-SKIPS. An unusable environment fails with a literal token and exit 1 (DOCKER_UNAVAILABLE,
 # APPARMOR_UNAVAILABLE, SYSCTL_UNAVAILABLE, IMAGE_BUILD_FAILED, CONTAINER_START_FAILED, IMAGE_DRIFT, TUPLE_CHECK,
-# FIXTURE_TAIL, BASE_LINEAGE, PATH_ORDER, ELEVATION, USER_DRIFT, DROP_FAILED, SRC_ROOT_REFUSED, MUTATION_UNKNOWN,
+# FIXTURE_TAIL, SETTINGS_COPY, BASE_LINEAGE, PATH_ORDER, ELEVATION, USER_DRIFT, DROP_FAILED, SRC_ROOT_REFUSED, MUTATION_UNKNOWN,
 # MUTATION_NOT_APPLIED) — the opposite of sandbox-canary-regression.test.sh section B, whose never-fail
 # classification is the property that let this class ship.
 #
@@ -99,7 +104,7 @@ die() { echo "$1" >&2; echo "FAIL: $1"; exit 1; }
 
 cleanup() {
   assert_fixture_dir "$WORK"
-  docker rm -f "$CTR" "$CTR-build" "$CTR-ctrl" "$CTR-pos" >/dev/null 2>&1 || true
+  docker rm -f "$CTR" "$CTR-build" "$CTR-ctrl" "$CTR-pos" "$CTR-set" "$CTR-shim1" "$CTR-shim2" >/dev/null 2>&1 || true
   docker rmi -f "$IMG" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
@@ -462,15 +467,28 @@ fi
 # ---------------------------------------------------------------------------
 # Bounded apt (#9395): the image build shares lib/apt-bounded.sh with the git-data suites (one budget of apt seconds,
 # expiry routed to FIXTURE_APT_FAILED + exit 100). Never a skip here: any non-zero rc is IMAGE_BUILD_FAILED.
+# The admin settings file goes in the way production ships it: source, destination and mode come from the Dockerfile's COPY line, and
+# root installs it into the image layer (a bind mount would carry this checkout's owner, which is one of the checked properties).
+# The directory is made by the Dockerfile's own RUN line, never by `install -D`: a COPY that creates it yields mode 0444, not 0755.
+SETTINGS_COPY="$(sed -nE 's#^COPY --from=builder --chmod=([0-7]+) /app/(infra/claude-managed-settings\.json) (/etc/claude-code/managed-settings\.json)$#\1 \2 \3#p' "$DOCKERFILE")"
+read -r SETTINGS_MODE SETTINGS_SRC SETTINGS_DEST <<<"$SETTINGS_COPY"
+[[ "$(grep -c . <<<"$SETTINGS_COPY")" == 1 && -n "${SETTINGS_DEST:-}" && -f "$SRC_ROOT/$SETTINGS_SRC" ]] \
+  || die "SETTINGS_COPY: $DOCKERFILE has no single COPY of infra/claude-managed-settings.json to /etc/claude-code/managed-settings.json with a --chmod (got '$SETTINGS_COPY')"
+SETTINGS_MKDIR="$(grep -B1 -E '^COPY .* /etc/claude-code/managed-settings\.json$' "$DOCKERFILE" | sed -nE 's#^RUN (install -d -o root -g root -m 0755 /etc/claude-code)$#\1#p')"
+[[ -n "$SETTINGS_MKDIR" ]] \
+  || die "SETTINGS_COPY: $DOCKERFILE does not create /etc/claude-code (root, 0755) on the line before the COPY, so COPY --chmod would leave it unreadable"
 assert_fixture_dir "$WORK"
 APT_BUDGET_S=150
 gd_apt_state_arm "$WORK/aptstate" "$APT_BUDGET_S" || { echo "IMAGE_BUILD_FAILED: the shared apt budget could not be armed" >&2; exit 2; }
 # shellcheck disable=SC2016  # single-quoted on purpose: the script expands inside the container
-docker run --name "$CTR-build" -e "APP_UID=$APP_UID" -v "$GD_APT_STATE:/work/apt" "$BASE" bash -c '
+docker run --name "$CTR-build" -e "APP_UID=$APP_UID" -v "$GD_APT_STATE:/work/apt" \
+  -e "SETTINGS_MODE=$SETTINGS_MODE" -e "SETTINGS_DEST=$SETTINGS_DEST" -e "SETTINGS_MKDIR=$SETTINGS_MKDIR" -v "$SRC_ROOT/$SETTINGS_SRC:/work/settings.json:ro" "$BASE" bash -c '
   export DEBIAN_FRONTEND=noninteractive
   . /work/apt/apt-bounded.sh || exit 97
   gd_apt_install_bounded --no-install-recommends bubblewrap procps jq openssh-client socat || exit $?
-  useradd -m -u "$APP_UID" soleur
+  useradd -m -u "$APP_UID" soleur || exit $?
+  $SETTINGS_MKDIR || exit $?
+  install -o root -g root -m "$SETTINGS_MODE" /work/settings.json "$SETTINGS_DEST"
 ' >"$WORK/build.out" 2>&1
 BUILD_RC=$?
 gd_apt_state_summary
@@ -603,7 +621,7 @@ docker rm -f "$CTR-pos" >/dev/null 2>&1 || true
 echo "treatment arm (the shipped shim, docker default masks, no systempaths override):"
 start_container "$CTR"
 
-# Live PATH arm: the shim must be what `bwrap` resolves to for the app uid (the SDK spawns PATH-resolved bwrap).
+# Live PATH arm: the shim must be what `bwrap` resolves to for the app uid (a CLI below 2.1.346, and the replays, find it there).
 LIVE_BWRAP="$(docker exec -u "$APP_UID" "$CTR" bash -c 'command -v bwrap' 2>&1 | tail -1)"
 LIVE_FIRST="$(docker exec -u "$APP_UID" "$CTR" bash -c 'type -a bwrap | head -1' 2>&1 | tail -1)"
 if [[ "$LIVE_BWRAP" == "/usr/local/bin/bwrap" && "$LIVE_FIRST" == "bwrap is /usr/local/bin/bwrap" ]]; then
@@ -826,10 +844,177 @@ else
   fail "environ scan: a process environ is readable from the sandbox or the scan did not run (a W1 regression, ADR-272): $(printf '%s' "$ENV_TXT" | tr '\n' ' ' | head -c 300)"
 fi
 
+# ---------------------------------------------------------------------------
+# Settings arms: only the settings file selects the shim, and only evidence from inside the sandbox shows it (server/agent-shim-enforcement.ts
+# says why). `$CTR-set` is the same posture as `$CTR`, and the
+# arms below change its settings file as root; `settings_reset` puts the image's own copy back between arms.
+# ---------------------------------------------------------------------------
+echo "settings arms (/etc/claude-code/managed-settings.json selects the shim):"
+# Stages for the arms. `proc-real` stands behind the shim and puts the vendor's /proc bind back, on every sandbox or (with
+# STAGE_FROM=2) from the second one on; `plant` opens a descriptor and hands over to the binary named by PLANT_TARGET.
+assert_fixture_dir "$WORK"
+cat > "$WORK/proc-real" <<'EOS'
+#!/usr/bin/bash
+n=0; [ -r /tmp/suite-stage-count ] && read -r n < /tmp/suite-stage-count
+out=(); seen=0
+for a in "$@"; do
+  if [ "$seen" = 0 ] && [ "$a" = "--" ]; then
+    seen=1; n=$((n + 1)); echo "$n" > /tmp/suite-stage-count
+    [ "$n" -ge "${STAGE_FROM:-1}" ] && out+=(--bind /proc /proc)
+  fi
+  out+=("$a")
+done
+exec /usr/bin/bwrap "${out[@]}"
+EOS
+cat > "$WORK/plant" <<'EOS'
+#!/usr/bin/bash
+exec 7</etc/hostname
+exec "$PLANT_TARGET" "$@"
+EOS
+chmod 755 "$WORK/proc-real" "$WORK/plant"
+start_container "$CTR-set" -v "$WORK/proc-real:/usr/local/lib/suite-proc-real:ro" -v "$WORK/plant:/usr/local/lib/suite-plant:ro"
+set_root() { docker exec -u 0 "$CTR-set" sh -c "$1" 2>"$WORK/setroot.err" || die "SETTINGS_ARM: root could not run '$1' in $CTR-set: $(head -c 300 "$WORK/setroot.err")"; }
+settings_reset() { set_root 'rm -rf /etc/claude-code && cp -a /root/claude-code.orig /etc/claude-code'; }
+settings_path() { settings_reset; set_root "printf '%s\n' '{\"sandbox\":{\"bwrapPath\":\"$1\"}}' > /etc/claude-code/managed-settings.json"; }
+set_root 'cp -a /etc/claude-code /root/claude-code.orig'
+
+# The Dockerfile's own assertion, extracted (not copied) and run by the same shell and uid as in the image build. Every red row names
+# the value that must appear in the check that stopped it, so a row cannot pass because of another check.
+ASSERT_CMD="$(awk '/^RUN set -eu; d=\/etc\/claude-code;/ { on = 1; sub(/^RUN /, "") } on { more = sub(/\\$/, ""); printf "%s ", $0; if (!more) exit }' "$DOCKERFILE")"
+run_assert() { ASSERT_OUT="$(docker exec -u "${2:-$APP_UID}" "${1:-$CTR-set}" sh -xc "$ASSERT_CMD" 2>&1)"; }
+if [[ -n "$ASSERT_CMD" ]] && run_assert; then
+  pass "dockerfile assertion: green on the file as the Dockerfile installs it"
+else
+  fail "dockerfile assertion: missing from the Dockerfile, or red on the installed file (last: $(tail -n 2 <<<"$ASSERT_OUT" | tr '\n' ' ' | head -c 300))"
+fi
+assert_red() { # <label> <root command> <text of the failing check> [container] [uid]
+  settings_reset
+  set_root "$2"
+  if run_assert "${4:-}" "${5:-}"; then
+    fail "dockerfile assertion: $1 still builds"
+  elif [[ "$(tail -n 2 <<<"$ASSERT_OUT")" == *"$3"* ]]; then
+    pass "dockerfile assertion: $1 stops the build"
+  else
+    fail "dockerfile assertion: $1 stopped the build at another check (wanted '$3', last: $(tail -n 2 <<<"$ASSERT_OUT" | tr '\n' ' ' | head -c 300))"
+  fi
+}
+assert_red "a file naming the system bwrap" "sed -i 's#/usr/local/bin/bwrap#/usr/bin/bwrap#' /etc/claude-code/managed-settings.json" '"/usr/bin/bwrap"'
+assert_red "a file owned by the app user" "chown $APP_UID /etc/claude-code/managed-settings.json" "$APP_UID:0:444"
+assert_red "an owner-writable file" "chmod 0644 /etc/claude-code/managed-settings.json" "0:0:644"
+assert_red "a directory the app user can write" "chmod 0777 /etc/claude-code" "0:0:777"
+assert_red "a managed-settings.d directory" "mkdir /etc/claude-code/managed-settings.d" "managed-settings.d"
+assert_red "running it as root (which can read anything)" "true" "test 0 = 1001" "$CTR-set" 0
+assert_red "no socat" "mv /usr/bin/socat /root/socat.orig" "test -x /usr/bin/socat"
+set_root 'mv /root/socat.orig /usr/bin/socat'
+# The shim is a read-only mount here, so each wrong one gets its own container.
+assert_fixture_dir "$WORK"
+sed 's/bwrap-shim:/other:/g' "$SHIM" > "$WORK/unmarked-shim"; chmod 755 "$WORK/unmarked-shim"
+SHIM_MOUNT="$WORK/unmarked-shim" start_container "$CTR-shim1"
+assert_red "a binary at the shim's path without the shim's marker" "true" "grep -q bwrap-shim: /usr/local/bin/bwrap" "$CTR-shim1"
+cp "$SHIM" "$WORK/plain-shim"; chmod 644 "$WORK/plain-shim"
+SHIM_MOUNT="$WORK/plain-shim" start_container "$CTR-shim2"
+assert_red "a shim that is not executable" "true" "test -x /usr/local/bin/bwrap" "$CTR-shim2"
+docker rm -f "$CTR-shim1" "$CTR-shim2" >/dev/null 2>&1 || true
+
+# The server's own check over its real filesystem calls, on the file as installed: a false refusal here would stop every session.
+# Bundled inside the container from the TypeScript source; only the Sentry reporter is replaced.
+cat > "$WORK/shim-check.cjs" <<'EOS'
+const { build } = require("/app/node_modules/esbuild");
+build({
+  entryPoints: ["/app/server/agent-shim-enforcement.ts"], bundle: true, platform: "node", format: "cjs", write: false, logLevel: "error",
+  plugins: [{ name: "no-reporter", setup(b) {
+    b.onResolve({ filter: /\/observability$/ }, () => ({ path: "reporter", namespace: "stub" }));
+    b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export const reportSilentFallback = () => {}, mirrorWithDebounce = () => {};" }));
+  } }],
+}).then((r) => {
+  const m = { exports: {} };
+  new Function("module", "exports", "require", r.outputFiles[0].text)(m, m.exports, require);
+  console.log(`SHIM_CHECK=${m.exports.checkShimSettings()}`);
+});
+EOS
+shim_check() { docker exec -i -u "$APP_UID" -w /app "$CTR-set" node - <"$WORK/shim-check.cjs" 2>&1 | tail -1; }
+settings_reset
+SHIM_CHECK="$(shim_check)"
+if [[ "$SHIM_CHECK" == "SHIM_CHECK=null" ]]; then
+  pass "server check: checkShimSettings accepts the file as installed, as the server's uid"
+else
+  fail "server check: checkShimSettings refuses the installed file, so production would refuse every session (got '$(head -c 300 <<<"$SHIM_CHECK")')"
+fi
+set_root "chown $APP_UID /etc/claude-code/managed-settings.json"
+SHIM_CHECK="$(shim_check)"
+if [[ "$SHIM_CHECK" == "SHIM_CHECK=owner" ]]; then
+  pass "server check control: the same file owned by the app user is refused as 'owner'"
+else
+  fail "server check control: wanted 'owner' (got '$(head -c 300 <<<"$SHIM_CHECK")')"
+fi
+
+smoke_set() { # <extra docker exec option...> -> the SDK_BASH_RESULT line of the deploy smoke in $CTR-set (two calls, PATH=/usr/bin:/bin)
+  docker exec -u "$APP_UID" "$CTR-set" rm -f /tmp/suite-stage-count
+  docker exec -u "$APP_UID" -e SMOKE=1 -e "NONCE=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" -e APP=/app -e HOME=/home/soleur "$@" "$CTR-set" \
+    node /app/infra/lib/sdk-bash-probe.mjs 2>"$WORK/smokeset.err" | grep -a '^SDK_BASH_RESULT ' | tail -1
+}
+smoke_expect() { # <label> <regex over the result line> <result line>
+  if [[ "$3" =~ $2 ]]; then
+    pass "$1 ($(grep -oE '"reason":"[^"]*"' <<<"$3"))"
+  else
+    fail "$1: wanted /$2/ (out=$(head -c 300 <<<"$3") err=$(head -c 200 "$WORK/smokeset.err"))"
+  fi
+}
+settings_reset
+smoke_expect "evidence: with no shim on PATH, both Bash calls through the real SDK show nested userns denied and no pid directory" \
+  '"verdict":"pass","reason":"ok evidence=in_sandbox","coverage":"sdk_wrapper_shim_prodtuple"' "$(smoke_set)"
+settings_reset; set_root 'rm /etc/claude-code/managed-settings.json'
+smoke_expect "evidence control: without the file Bash still works and the probe reports the bypass" \
+  '"sdk_bash_smoke_failed","reason":"shim_bypassed userns_denied=0 proc_pid_count=[1-9]' "$(smoke_set)"
+settings_reset
+# RET ALLOW as the one instruction: the shim runs in full and only its filter permits everything.
+docker exec -u "$APP_UID" "$CTR-set" bash -c "printf '\x06\x00\x00\x00\x00\x00\xff\x7f' > /tmp/suite-allow.bpf"
+smoke_expect "evidence control: the shim with an allow-all filter flips the userns field alone" \
+  '"reason":"shim_bypassed userns_denied=0 proc_pid_count=0"' "$(smoke_set -e SDK_BASH_PROBE_BPF=/tmp/suite-allow.bpf)"
+smoke_expect "evidence control: a re-added /proc bind behind the shim flips the pid field alone" \
+  '"reason":"shim_bypassed userns_denied=1 proc_pid_count=[1-9]' "$(smoke_set -e SOLEUR_BWRAP_REAL=/usr/local/lib/suite-proc-real)"
+SECOND_OUT="$(smoke_set -e SOLEUR_BWRAP_REAL=/usr/local/lib/suite-proc-real -e STAGE_FROM=2)"
+SECOND_N="$(docker exec -u "$APP_UID" "$CTR-set" cat /tmp/suite-stage-count 2>&1)"
+if [[ "$SECOND_N" == 2 ]]; then
+  smoke_expect "evidence control: a bypass on the second call only is reported" '"reason":"shim_bypassed userns_denied=1 proc_pid_count=[1-9]' "$SECOND_OUT"
+else
+  fail "evidence control: the second-call arm expected exactly 2 sandboxes and saw '$SECOND_N', so it did not separate the calls (out=$(head -c 300 <<<"$SECOND_OUT"))"
+fi
+
+sdk_bash_set() { # <command> <extra docker exec option...> -> the SDK_BASH_RESULT line; the container PATH, so the shim is first on it
+  local cmd="$1"; shift
+  docker exec -u "$APP_UID" -e APP=/app -e KNOB=1 -e "CMD=$cmd" -e HOME=/home/soleur "$@" "$CTR-set" node /app/infra/lib/sdk-bash-probe.mjs 2>"$WORK/smokeset.err" \
+    | grep -a '^SDK_BASH_RESULT ' | tail -1
+}
+EV_CMD="$(docker exec "$CTR-set" node -e 'import("/app/infra/lib/sdk-bash-probe.mjs").then((m) => process.stdout.write(m.smokeCallCommand("0123456789abcdef")))' 2>"$WORK/evcmd.err")"
+settings_path /usr/bin/bwrap
+SYS_OUT="$(sdk_bash_set "$EV_CMD")"
+if [[ -n "$EV_CMD" && "$SYS_OUT" =~ userns_rc=0\ refused=0\ procdir=1\ pids=[1-9] ]]; then
+  pass "evidence control: a file naming the system bwrap beats a shim that is first on PATH (${BASH_REMATCH[0]})"
+else
+  fail "evidence control: with the file naming /usr/bin/bwrap the shim's effect was still seen, or nothing was measured (out=$(head -c 300 <<<"$SYS_OUT") err=$(head -c 200 "$WORK/smokeset.err"))"
+fi
+
+# Descriptor arm: a descriptor open in the process that starts bwrap must not reach the command. The system bwrap closes nothing.
+settings_path /usr/local/lib/suite-plant
+FD_CMD='if { true <&7; } 2>/dev/null; then echo FD7=open; else echo FD7=closed; fi; echo FD_END'
+FD_SYS="$(sdk_bash_set "$FD_CMD" -e PLANT_TARGET=/usr/bin/bwrap)"
+if [[ "$FD_SYS" == *'"isError":false'* && "$FD_SYS" == *FD7=open* && "$FD_SYS" == *FD_END* ]]; then
+  pass "descriptor control: a planted descriptor is open in a Bash call through the system bwrap"
+else
+  fail "descriptor control: the planted descriptor did not reach the command through the system bwrap, so the arm below proves nothing (out=$(head -c 300 <<<"$FD_SYS"))"
+fi
+FD_SHIM="$(sdk_bash_set "$FD_CMD" -e PLANT_TARGET=/usr/local/bin/bwrap)"
+if [[ "$FD_SHIM" == *'"isError":false'* && "$FD_SHIM" == *FD7=closed* && "$FD_SHIM" == *FD_END* ]]; then
+  pass "descriptor: the same planted descriptor is closed through the shim"
+else
+  fail "descriptor: a planted descriptor survived the shim, or the call did not run (out=$(head -c 300 <<<"$FD_SHIM"))"
+fi
+
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 # Anti-vacuity floor: a literal adjacent to its use (guard-vacuity-floor shape).
-MIN_ASSERTIONS=54
+MIN_ASSERTIONS=74
 if (( PASS + FAIL < MIN_ASSERTIONS )); then
   echo "FAIL: only $((PASS + FAIL)) assertions ran (floor $MIN_ASSERTIONS) — the suite did not exercise its arms"
   exit 1

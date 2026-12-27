@@ -22,6 +22,7 @@ import {
   priorityPillClass,
   roleColorClass,
   roleTitle,
+  SOLEUR_BOT_SLUGS,
   statusLabel,
   statusPillClass,
   type BoardIssueInput,
@@ -427,6 +428,11 @@ describe("isSoleurBotLogin", () => {
   });
   it("is case-insensitive", () => {
     expect(isSoleurBotLogin("Soleur-AI[Bot]", "soleur-ai")).toBe(true);
+  });
+  it("matches both static App bot logins without a resolver", () => {
+    expect(isSoleurBotLogin("soleur-ai[bot]", SOLEUR_BOT_SLUGS)).toBe(true);
+    expect(isSoleurBotLogin("soleur-customer[bot]", SOLEUR_BOT_SLUGS)).toBe(true);
+    expect(isSoleurBotLogin("other-app[bot]", SOLEUR_BOT_SLUGS)).toBe(false);
   });
   it("rejects a human login", () => {
     expect(isSoleurBotLogin("octocat", "soleur-ai")).toBe(false);

@@ -41,6 +41,17 @@ REAL_REF_MD="$REF_MD"
 LIVE_RUNNER="$HERE/../../../scripts/test-all.sh"
 REAL_GIT="$(command -v git)"
 REAL_SLEEP="$(command -v sleep)"
+# The infra trigger list the script reads (#14381). Fixtures carry their OWN copy, committed in the seed commit on
+# main (never on the branch, where its self-entry would match the branch diff); variants are built from its entries.
+REAL_LIB="$HERE/../../../scripts/lib/infra-triggers.sh"
+REAL_LIB_TEXT="$(cat "$REAL_LIB")"
+mapfile -t REAL_ENTRIES < <(env -u SOLEUR_INFRA_TRIGGER_PATHS bash -c 'source "$1" && printf "%s\n" "${SOLEUR_INFRA_TRIGGER_PATHS[@]}"' _ "$REAL_LIB")
+lib_text() { # <entry>... ; prints a declarations-only lib holding exactly these entries
+  local e
+  printf 'SOLEUR_INFRA_TRIGGER_PATHS=(\n'
+  for e in "$@"; do printf '  "%s"\n' "$e"; done
+  printf ')\n'
+}
 
 new_root() { # <out-var> ; assigns, never prints (a $(...) call would register in a subshell)
   local __d
@@ -62,6 +73,10 @@ FAIL=$(( FAIL - 1 ))
 
 if [[ ! -r "$SCRIPT" ]]; then
   printf 'FATAL: script under test not readable at %s\n' "$SCRIPT" >&2
+  exit 1
+fi
+if (( ${#REAL_ENTRIES[@]} < 2 )); then
+  printf 'FATAL: the real trigger list did not load from %s (%s entries)\n' "$REAL_LIB" "${#REAL_ENTRIES[@]}" >&2
   exit 1
 fi
 
@@ -106,10 +121,11 @@ clock_at() { assert_fixture_dir "$STUBS"; printf '%s\n' "$1" > "$STUBS/clock"; :
 slept_total() { awk '{s+=$1} END {print s+0}' "$STUBS/sleeplog"; }
 
 # --- scratch repo with a stub capacity runner ------------------------------------------------
-# A bare origin, a clone on main (carrying scripts/test-all.sh stub + an infra file so a rename
-# SOURCE can be fixtured), and a feature branch with one non-infra change.
-build_repo() { # <out-var-work> <root>
-  local root="$2" origin work
+# A bare origin, a clone on main (carrying scripts/test-all.sh stub, the trigger list, and an infra file so a
+# rename SOURCE can be fixtured), and a feature branch with one non-infra change. The third argument is the
+# lib's CONTENTS (default: the real lib); the literal __NONE__ seeds no lib at all.
+build_repo() { # <out-var-work> <root> [<lib-contents>|__NONE__]
+  local root="$2" origin work lib="${3-$REAL_LIB_TEXT}"
   origin="$root/origin.git"; work="$root/work"
   (
     git_fixture_env "$root" || exit 1
@@ -140,6 +156,7 @@ printf '%s\n' "$line"
 STUB
     printf 'resource "x" "y" {}\n' > apps/web-platform/infra/main.tf
     printf 'seed\n' > README.md
+    if [[ "$lib" != "__NONE__" ]]; then mkdir -p scripts/lib && printf '%s\n' "$lib" > scripts/lib/infra-triggers.sh; fi
     git add -A
     git commit --quiet -m seed
     git branch -M main
@@ -420,9 +437,9 @@ assert_eq "42/100000" "$RC/$W" "B32 a six-digit budget is accepted"
 
 # --- C. infra carve-out, --full ---------------------------------------------------------------
 # Fixtures are built once per shape (the script only reads them) and reused by the mutation rows.
-infra_fixture() { # <out-var> <mutating-shell-snippet>
+infra_fixture() { # <out-var> <mutating-shell-snippet> [<lib-contents>|__NONE__]
   local root; new_root root
-  build_repo "$1" "$root" || { echo "FATAL: fixture build failed" >&2; exit 1; }
+  build_repo "$1" "$root" "${3-$REAL_LIB_TEXT}" || { echo "FATAL: fixture build failed" >&2; exit 1; }
   ( cd "${!1}" && git_fixture_env "${!1}" && bash -c "$2" ) >/dev/null 2>&1
 }
 infra_fixture IW_PREFIX 'printf x >> apps/web-platform/infra/main.tf && git commit -qam infra'
@@ -485,6 +502,60 @@ assert_eq "12/QUEUE_IN_LOCK" "$RC/$V" "C a log carrying AFFECTED_FALLBACK reason
 start_arm; cap "$CAP_BUSY"
 wait_small "$LOG_FB_INDEX"
 assert_eq "11/NOT_WAITABLE" "$RC/$V" "C a broken affected index exits 11 without waiting"
+
+# --- C2. the trigger list (scripts/lib/infra-triggers.sh, #14381) ------------------------------
+# A row expecting 42 is only meaningful while the lib itself is NOT in the branch diff (its self-entry would match).
+lib_in_diff() { git -C "$1" diff --name-only origin/main...HEAD | grep -cxF scripts/lib/infra-triggers.sh; }
+for fx in "$W0" "$IW_SUBSTR_OUT" "$IW_CIYML"; do
+  assert_eq "0" "$(lib_in_diff "$fx")" "C2 the fixture lib is seeded on main, not in the branch diff ($(basename "$(dirname "$fx")"))"
+done
+reason_of() { sed -n 's/.*reason=\([A-Za-z0-9_-]*\).*/\1/p' <<<"$OUT" | tail -1; }
+lib_row() { # <label> <fixture-path> <expected rc/verdict/reason>
+  start_arm; cap "$CAP_BUSY"
+  run_wait "$2" --log "$LOG_SIB1" --state "$STATE" --budget-s 3 --interval-s 1 --probe-timeout-s 5
+  assert_eq "$3" "$RC/$V/$(reason_of)" "C2 $1"
+}
+# Guard 2: an unreadable list answers 12, never 42 (the branch diff is plugins/soleur/thing.md: no entry, no `apps/`).
+infra_fixture LW_NONE ':' __NONE__
+infra_fixture LW_EMPTY ':' 'SOLEUR_INFRA_TRIGGER_PATHS=()'
+infra_fixture LW_SYNTAX ':' 'SOLEUR_INFRA_TRIGGER_PATHS=('
+infra_fixture LW_CHARSET ':' "$(lib_text "${REAL_ENTRIES[@]}" 'apps/web-platform/infra/*')"
+infra_fixture LW_BLANK ':' ''
+lib_row "no lib in the repo -> 12 trigger-set-unreadable" "$LW_NONE" "12/QUEUE_IN_LOCK/trigger-set-unreadable"
+lib_row "an empty array -> 12 trigger-set-unreadable" "$LW_EMPTY" "12/QUEUE_IN_LOCK/trigger-set-unreadable"
+infra_fixture LW_EMPTYENT ':' 'SOLEUR_INFRA_TRIGGER_PATHS=("apps/web-platform/infra/" "")'
+lib_row "a trailing empty entry -> 12 trigger-set-unreadable (review CQ-3)" "$LW_EMPTYENT" "12/QUEUE_IN_LOCK/trigger-set-unreadable"
+lib_row "a lib that fails to source -> 12 trigger-set-unreadable" "$LW_SYNTAX" "12/QUEUE_IN_LOCK/trigger-set-unreadable"
+lib_row "an out-of-charset entry -> 12 trigger-set-unreadable" "$LW_CHARSET" "12/QUEUE_IN_LOCK/trigger-set-unreadable"
+SOLEUR_INFRA_TRIGGER_PATHS=apps/ lib_row "an empty lib file plus an exported SOLEUR_INFRA_TRIGGER_PATHS=apps/ -> 12 (no env stand-in)" "$LW_BLANK" "12/QUEUE_IN_LOCK/trigger-set-unreadable"
+assert_eq "1" "$([[ "$OUT" == *"scripts/lib/infra-triggers.sh unreadable (not an array)"* ]] && echo 1 || echo 0)" "C2 the unreadable verdict names the lib and its cause on stderr"
+# Guard 3: the verdict follows the fixture list, whatever literal the script once held.
+SENTINEL='zz-infra-sentinel/trigger.txt'
+DROPPED='.github/actions/infra-credentials/action.yml'
+REDUCED=(); for e in "${REAL_ENTRIES[@]}"; do [[ "$e" == "$DROPPED" ]] || REDUCED+=("$e"); done
+WIDENED=(); for e in "${REAL_ENTRIES[@]}"; do [[ "$e" == '.github/workflows/apply-web-platform-infra.yml' ]] && e='.github/workflows/'; WIDENED+=("$e"); done
+SHORTENED=(); for e in "${REAL_ENTRIES[@]}"; do [[ "$e" == 'apps/web-platform/infra/' ]] && e='web-platform/infra/'; SHORTENED+=("$e"); done
+REORDERED=(); for (( i=${#REAL_ENTRIES[@]}-1; i>=0; i-- )); do REORDERED+=("${REAL_ENTRIES[$i]}"); done
+SNIP_SENT="mkdir -p zz-infra-sentinel && printf x > $SENTINEL && git add -A && git commit -qm sentinel"
+SNIP_DROP="mkdir -p .github/actions/infra-credentials && printf x > $DROPPED && git add -A && git commit -qm loader"
+infra_fixture LW_SENT_REAL "$SNIP_SENT"
+infra_fixture LW_SENT_LAST "$SNIP_SENT" "$(lib_text "${REAL_ENTRIES[@]}" "$SENTINEL")"
+infra_fixture LW_DROP_REAL "$SNIP_DROP"
+infra_fixture LW_DROP_REDUCED "$SNIP_DROP" "$(lib_text "${REDUCED[@]}")"
+infra_fixture LW_CIYML_WIDE 'mkdir -p .github/workflows && printf x > .github/workflows/ci.yml && git add -A && git commit -qm ci' "$(lib_text "${WIDENED[@]}")"
+infra_fixture LW_NEAR_SHORT 'mkdir -p docs/web-platform/infra && printf x > docs/web-platform/infra/notes.md && git add -A && git commit -qm near' "$(lib_text "${SHORTENED[@]}")"
+infra_fixture LW_WF_REORD 'mkdir -p .github/workflows && printf x > .github/workflows/apply-web-platform-infra.yml && git add -A && git commit -qm wf' "$(lib_text "${REORDERED[@]}")
+# trailing comment line"
+infra_fixture LW_CLEAN_REORD ':' "$(lib_text "${REORDERED[@]}")
+# trailing comment line"
+lib_row "control: the sentinel path under the REAL list is clean" "$LW_SENT_REAL" "42/CI_IS_THE_GATE/sibling-contention-budget-elapsed"
+lib_row "the sentinel placed LAST in the fixture list is a trigger" "$LW_SENT_LAST" "12/QUEUE_IN_LOCK/infra-diff"
+lib_row "control: the loader path under the REAL list is a trigger" "$LW_DROP_REAL" "12/QUEUE_IN_LOCK/infra-diff"
+lib_row "a list without the loader path does not trigger on it (no literal fallback)" "$LW_DROP_REDUCED" "42/CI_IS_THE_GATE/sibling-contention-budget-elapsed"
+lib_row "a list widened to .github/workflows/ triggers on ci.yml" "$LW_CIYML_WIDE" "12/QUEUE_IN_LOCK/infra-diff"
+lib_row "a list holding web-platform/infra/ triggers on docs/web-platform/infra/notes.md" "$LW_NEAR_SHORT" "12/QUEUE_IN_LOCK/infra-diff"
+lib_row "must-pass: a reordered list with a trailing comment still triggers on the workflow file" "$LW_WF_REORD" "12/QUEUE_IN_LOCK/infra-diff"
+lib_row "must-pass: a reordered list with a trailing comment stays clean on a non-trigger diff" "$LW_CLEAN_REORD" "42/CI_IS_THE_GATE/sibling-contention-budget-elapsed"
 
 # --- D. arguments ----------------------------------------------------------------------------
 start_arm; cap "$CAP_BUSY"
@@ -607,10 +678,6 @@ recipe_scn false 1;                         assert_eq "BATTERY DONE, aff=1 afffu
 
 # --- F. parity + wiring ----------------------------------------------------------------------
 assert_eq "1" "$(grep -cF 'sibling full-gate run(s) already in flight' "$LIVE_RUNNER" | awk '{print ($1>=1)}')" "F1 the live runner carries the sibling-refusal clause"
-for lit in 'apps/web-platform/infra/' '.github/workflows/apply-web-platform-infra.yml' 'tests/scripts/lib/apply-refusals.sh' '.github/actions/infra-credentials/action.yml'; do
-  assert_eq "1" "$(grep -cF -- "'$lit'" "$LIVE_RUNNER" | awk '{print ($1>=1)}')" "F infra literal in the live runner: $lit"
-  assert_eq "1" "$(grep -cF -- "'$lit'" "$REAL_SCRIPT" | awk '{print ($1>=1)}')" "F infra literal in the script's CODE (quoted, not the header prose): $lit"
-done
 assert_eq "1" "$(grep -cF 'battery-refusal-wait.sh' "$SKILL_MD" | awk '{print ($1>=1)}')" "F3 SKILL.md names the script"
 assert_eq "1" "$(grep -cF '](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/battery-refusal-wait.md)' "$SKILL_MD" | awk '{print ($1>=1)}')" "F4 SKILL.md links the reference"
 assert_eq "0" "$(grep -c 'go back to waiting' "$SKILL_MD")" "F5 the unbounded 'go back to waiting' prescription is gone"
@@ -622,19 +689,11 @@ assert_eq "0" "$(grep -ciE 'passed|verified' <<<"$PR_LINE")" "F9 the PR Test pla
 assert_eq "1" "$(grep -c 'wait_rc' "$REF_MD" 2>/dev/null | awk '{print ($1>=1)}')" "F10 the recipe names the script status wait_rc, not rc"
 POINTER="$(grep -F 'Under contention, launch first' "$SKILL_MD" | head -1)"
 assert_eq "1" "$([[ "$POINTER" == *'12 (queue inside the lock) or 11 (stop)'* && "$POINTER" == *'only 42 continues'* && "$POINTER" == *'42 (CI is the gate'* && "$POINTER" == *'10 (capacity idle: relaunch)'* && "$POINTER" == *'persistent: true'* ]] && echo 1 || echo 0)" "F11 the SKILL.md pointer states every exit's action, that only 42 continues, and the Monitor mode"
-# The infra trigger SET of the live runner equals the script's (a trigger added to only one side would otherwise go unnoticed).
-RUNNER_LITS="$(awk '/^_infra_in_diff=0/{f=1} f{print} f&&/^fi$/{exit}' "$LIVE_RUNNER" | grep -oE "grep -qF '[^']+'" | sed "s/grep -qF //" | sort | tr '\n' ' ')"
-SCRIPT_LITS="$(grep -E "for lit in " "$REAL_SCRIPT" | grep -oE "'[^']+'" | sort | tr '\n' ' ')"
-assert_eq "1" "$([[ -n "$RUNNER_LITS" && "$RUNNER_LITS" == "$SCRIPT_LITS" ]] && echo 1 || echo 0)" "F13 the live runner's infra trigger set equals the script's (runner: $RUNNER_LITS)"
-# F13 reads only the `grep -qF '<lit>'` form inside the block, so it is a real check only while that is the ONLY form a
-# trigger can take. F13b: every non-comment line in the block that reads `_diff_names` is exactly that form (a `grep -qE`,
-# a `grep -qF -- 'x'` or a `[[ ... ]]` test there would be a trigger F13 cannot see). F13c: test-all sets
-# `_infra_in_diff` in exactly three places (the `=0` init, the block's `=1`, the unreadable-diff fail-safe), counting any
-# `=`/`+=` spelling on a non-comment line, so a trigger assigned after the block's `fi` reds here too (#12158 review
-# TD1, V1). Not covered: a block condition reading another variable, or `(( _infra_in_diff++ ))`; see #14381.
-RUNNER_BAD="$(awk '/^_infra_in_diff=0/{f=1} f{print} f&&/^fi$/{exit}' "$LIVE_RUNNER" | grep -v '^[[:space:]]*#' | grep -F '_diff_names' \
-  | grep -vcE "^(if |[[:space:]]+\|\| )grep -qF '[^']+' <<<\"\\\$_diff_names\"( \\\\|; then)$")" || true  # grep -c exits 1 on a zero count, which is the passing answer here
-assert_eq "0" "$RUNNER_BAD" "F13b every _diff_names read in the runner's infra block is a plain grep -qF '<lit>' (the only form F13 extracts)"
+# The trigger SET is no longer compared as text: both sides read scripts/lib/infra-triggers.sh, and section C2 proves
+# the script follows a fixture list (scripts/lib/infra-triggers.test.sh proves test-all.sh does, #14381). F13c stays:
+# test-all sets `_infra_in_diff` in exactly three places (the `=0` init, the block's `=1`, the unreadable-diff
+# fail-safe), counting any `=`/`+=` spelling on a non-comment line, so a trigger assigned after the block's `fi` reds
+# here (#12158 review TD1, V1).
 assert_eq "3" "$(grep -v '^[[:space:]]*#' "$LIVE_RUNNER" | grep -cE '_infra_in_diff[[:space:]]*\+?=[^=]')" "F13c the runner assigns _infra_in_diff only at the block's init and its two =1 sites (the block and the unreadable-diff fail-safe), in any spelling"
 assert_eq "1" "$([[ -n "$RECIPE" && "$RECIPE" == *'affected-tests.sh'* && "$RECIPE" != *'test-all.sh'* ]] && echo 1 || echo 0)" "F12 the recipe launches the pinned dispatch (affected-tests.sh), never a bare test-all.sh"
 
@@ -727,6 +786,12 @@ scn_big() { start_arm; cap "$CAP_BUSY"; run_wait "$W0" --log "$LOG_SIB1" --state
 scn_ciyml() { scn_infra "$IW_CIYML"; }
 scn_near() { scn_infra "$IW_NEAR"; }
 scn_ignored() { scn_infra "$IW_IGNORED"; }
+scn_lib_none() { scn_infra "$LW_NONE"; }
+scn_lib_empty() { scn_infra "$LW_EMPTY"; }
+scn_lib_charset() { scn_infra "$LW_CHARSET"; }
+scn_lib_standin() { SOLEUR_INFRA_TRIGGER_PATHS=apps/ scn_infra "$LW_BLANK"; }
+scn_lib_reduced() { scn_infra "$LW_DROP_REDUCED"; }
+scn_lib_sentlast() { scn_infra "$LW_SENT_LAST"; }
 real() { "$2"; printf -v "$1" '%s' "$RES"; }
 real REAL_DEFER scn_defer; real REAL_LOWTMP scn_lowtmp; real REAL_UNREAD scn_unread
 real REAL_MIXU scn_mixu; real REAL_MIXF scn_mixf; real REAL_SEL scn_sel; real REAL_SUB scn_sub
@@ -741,6 +806,8 @@ real REAL_IDLEFAIL scn_idlefail
 real REAL_FBM scn_fb_malformed; real REAL_RRFOO scn_rr_foo; real REAL_CNF scn_cnf; real REAL_FB2 scn_fb_two
 real REAL_IDLEFINAL scn_idle_final; real REAL_OKAY scn_okay; real REAL_STDERR scn_stderr; real REAL_STALEEDGE scn_stale_edge
 real REAL_BIG scn_big; real REAL_CIYML scn_ciyml; real REAL_NEAR scn_near; real REAL_IGNORED scn_ignored
+real REAL_LNONE scn_lib_none; real REAL_LEMPTY scn_lib_empty; real REAL_LCHARSET scn_lib_charset
+real REAL_LSTANDIN scn_lib_standin; real REAL_LREDUCED scn_lib_reduced; real REAL_LSENTLAST scn_lib_sentlast
 assert_eq "1" "$([[ "$REAL_DEFER" == 42/CI_IS_THE_GATE/3/3/* ]] && echo 1 || echo 0)" "G0 the unmutated control defers as designed (a red control voids every row)"
 assert_eq "1" "$([[ "$REAL_FLA" == 42/CI_IS_THE_GATE/3/3/* && "$REAL_FLD" == 42/CI_IS_THE_GATE/3/3/* && "$REAL_GITLINK" == 12/QUEUE_IN_LOCK/3/3/* ]] && echo 1 || echo 0)" "G0c the unmutated flag-shim controls defer and the gitlink fixture queues"
 assert_eq "1" "$([[ "$REAL_WF" == 12/QUEUE_IN_LOCK/3/3/* ]] && echo 1 || echo 0)" "G0b the unmutated control keeps the workflow-file diff out of the deferral"
@@ -766,7 +833,6 @@ mutate M6b 1 'verdict NOT_WAITABLE "$RC_NOT_WAITABLE" capacity-unreadable' 'verd
 # 7 REORDER: the epoch is taken from this call and the state is written only AFTER the loop
 mutate M7 1 'init_episode  # EPISODE-INIT' 'EPOCH="$CALL_START"' 'infra="$(infra_state)"' 'init_episode; infra="$(infra_state)"' && mrow M7 "kill mid-wait then re-invoke" "$REAL_MID" scn_midkill
 # 8 infra literal drift / rename-source forms dropped / cwd-relative git / empty-set guard
-mutate M8a 1 '.github/workflows/apply-web-platform-infra.yml' '.github/workflows/apply-web-platform-infra.ymlx' && mrow M8a "the workflow-file row" "$REAL_WF" scn_infra_wf
 mutate M8b 2 'diff --name-status -M' 'diff --name-only' && mrow M8b "the rename-source row" "$REAL_RN" scn_infra_rn
 mutate M8c 1 'git -C "$top" ls-files' 'git ls-files' && mrow M8c "the untracked-file row from a subdirectory" "$REAL_CWD" scn_infra_cwd
 mutate M8d 1 '[[ -n "${names//[[:space:]]/}" ]] || { echo unresolved; return 0; }' ':' && mrow M8d "the empty change set" "$REAL_EMPTY" scn_infra_empty
@@ -804,10 +870,17 @@ mutate M25 1 "CAPACITY_(OK|CONTENDED|UNKNOWN)([[:space:]]|\$)'" "CAPACITY_(OK|CO
 mutate M26 1 '--capacity 2>&1)"' '--capacity)"' && mrow M26 "a stderr-only capacity banner" "$REAL_STDERR" scn_stderr
 mutate M27 1 '(( CALL_START - cur <= STALE_S ))' '(( CALL_START - cur < STALE_S ))' && mrow M27 "the stale-epoch boundary" "$REAL_STALEEDGE" scn_stale_edge
 mutate M28 1 '{0,5}' '{0,4}' && mrow M28 "a six-digit budget" "$REAL_BIG" scn_big
-# 13 the infra clean side: widened triggers and --exclude-standard
-mutate M29 1 "'.github/workflows/apply-web-platform-infra.yml'" "'.github/workflows/'" && mrow M29 "the ci.yml (clean) row" "$REAL_CIYML" scn_ciyml
-mutate M30 1 "'apps/web-platform/infra/'" "'web-platform/infra/'" && mrow M30 "the web-platform/infra/ near miss" "$REAL_NEAR" scn_near
+# 13 the infra clean side: --exclude-standard (the widened-trigger cases are fixture lists in C2 since #14381)
 mutate M31 1 'ls-files --others --exclude-standard' 'ls-files --others' && mrow M31 "the gitignored-file row" "$REAL_IGNORED" scn_ignored
+# 14 the trigger list (#14381): fail-closed on an unreadable list, no literal fallback, every entry read
+mutate M32 1 'verdict QUEUE_IN_LOCK "$RC_QUEUE" trigger-set-unreadable' 'verdict CI_IS_THE_GATE "$RC_CI" trigger-set-unreadable' && mrow M32 "the missing-lib row" "$REAL_LNONE" scn_lib_none
+# The empty-array defense is two layers (exit 5, then the empty line failing the charset): the mutant removes both.
+mutate M33 1 '(( ${#SOLEUR_INFRA_TRIGGER_PATHS[@]} > 0 )) || exit 5; ' '' '    if [[ ! "$lit" =~ ^[A-Za-z0-9._/-]+$ ]]; then' '    if [[ -n "$lit" && ! "$lit" =~ ^[A-Za-z0-9._/-]+$ ]]; then' && mrow M33 "the empty-array row" "$REAL_LEMPTY" scn_lib_empty
+mutate M34 1 '    if [[ ! "$lit" =~ ^[A-Za-z0-9._/-]+$ ]]; then' '    if false; then' && mrow M34 "the out-of-charset row" "$REAL_LCHARSET" scn_lib_charset
+mutate M35 1 'lits="$(env -u SOLEUR_INFRA_TRIGGER_PATHS bash -c' 'lits="$(bash -c' '[[ "$(declare -p SOLEUR_INFRA_TRIGGER_PATHS 2>/dev/null)" == "declare -a"* ]] || exit 4; ' '' && mrow M35 "the exported stand-in row" "$REAL_LSTANDIN" scn_lib_standin
+mutate M36 1 '  if (( hit == 1 )); then echo infra; else echo clean; fi' "  for lit in '.github/actions/infra-credentials/action.yml'; do grep -qF -- \"\$lit\" <<<\"\$names\" && hit=1; done
+  if (( hit == 1 )); then echo infra; else echo clean; fi" && mrow M36 "the reduced-list row (a re-inlined literal)" "$REAL_LREDUCED" scn_lib_reduced
+mutate M37 2 'done <<<"$lits"' 'done <<<"$(head -n 1 <<<"$lits")"' && mrow M37 "the sentinel-last row (first entry only)" "$REAL_LSENTLAST" scn_lib_sentlast
 restore
 
 # Recipe mutants (of a COPY of the reference): each reverts one thing the glue must do.
@@ -873,4 +946,4 @@ assert_eq "$(( PASS + FAIL + 1 ))" "$H1_FLOOR" "H1b the numeric PASS floor equal
 
 # The floor counts the instrument self-test's two rows plus every row above. Set EQUAL to the
 # current count, not below it: slack is budget for a silently deleted row.
-print_results 232
+print_results 243

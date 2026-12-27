@@ -20,6 +20,8 @@ declare module "cloudflare:workers" {
       name: string,
       options: { readonly type: string; readonly timeout?: string | number },
     ): Promise<{ readonly payload: T; readonly timestamp: Date; readonly type: string }>;
+    /** Durable sleep; does not count toward the per-instance step limit. */
+    sleep(name: string, duration: number | string): Promise<void>;
   }
 
   export abstract class WorkflowEntrypoint<Env = unknown, Params = unknown> {

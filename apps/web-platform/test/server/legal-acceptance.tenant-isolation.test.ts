@@ -917,7 +917,8 @@ describe.skipIf(!ENABLED)("migration 185 behaviour (rolled-back real rows)", () 
       }
       expect(await ackRows(t)).toHaveLength(0);
     }));
-  });
+    // About fourteen refused calls in sequence, each several round trips to the dev database: 15.7 s measured (#13146).
+  }, 60_000);
 
   test("AC6: the 185 down file refuses while an acknowledgement exists, and drops nothing", async () => {
     await withScenarioReplay(() => scenario(async (t, c) => {

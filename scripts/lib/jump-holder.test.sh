@@ -25,7 +25,6 @@ TUN="$REPO_ROOT/apps/web-platform/infra/tunnel.tf"
 VARS="$REPO_ROOT/apps/web-platform/infra/variables.tf"
 BRIDGE_ACTION="$REPO_ROOT/.github/actions/cf-tunnel-ssh-bridge/action.yml"
 PROBE_SH="$REPO_ROOT/apps/web-platform/infra/scripts/jump-dial-probe.sh"
-PQ_KEX_SH="$REPO_ROOT/scripts/followthroughs/ssh-pq-kex-13771.sh"
 
 cases=0
 passes=0
@@ -65,7 +64,7 @@ fi
 passes="$ST_P"; fails="$ST_F"; cases="$ST_C"
 
 harness() { printf '[HARNESS] %s\n' "$1" >&2; exit 2; }
-for f in "$LIB" "$TUN" "$VARS" "$BRIDGE_ACTION" "$PROBE_SH" "$PQ_KEX_SH"; do [[ -f "$f" && -r "$f" ]] || harness "missing or unreadable $f"; done
+for f in "$LIB" "$TUN" "$VARS" "$BRIDGE_ACTION" "$PROBE_SH"; do [[ -f "$f" && -r "$f" ]] || harness "missing or unreadable $f"; done
 
 W="$(mktemp -d "${TMPDIR}/jump-holder-test.XXXXXXXX")" || harness "mktemp failed"
 trap 'rm -rf "${W:?}"' EXIT
@@ -195,21 +194,19 @@ ok "wire: no variable \"jump_holder\" in the infra root (no TF_VAR_ override cha
   "$(! grep -qE '^variable "jump_holder"' "$REPO_ROOT"/apps/web-platform/infra/*.tf; echo $?)"
 [[ "$(grep -lE '^  jump_holder[[:space:]]*=' "$REPO_ROOT"/apps/web-platform/infra/*.tf | wc -l)" -eq 1 ]]; _rc=$?
 ok "wire: local.jump_holder is defined in tunnel.tf only (Terraform refuses a duplicate local; the reader reads tunnel.tf)" "$_rc"
-# Five production copies of the holder syntax regex (bastion|web-[0-9]+) (#13764).
+# Four production copies of the holder syntax regex (bastion|web-[0-9]+) (#13764; copy 5/5 ssh-pq-kex-13771.sh retired by #13989).
 # Each check anchors at ^[[:space:]]* on active statement syntax (never matching commented-out lines; cq-assert-anchor-not-bare-token).
 # shellcheck disable=SC2016
-ok "wire: holder-lexer copy 1/5 (scripts/lib/jump-holder.sh) pins (bastion|web-[0-9]+)" \
+ok "wire: holder-lexer copy 1/4 (scripts/lib/jump-holder.sh) pins (bastion|web-[0-9]+)" \
   "$(grep -qE '^[[:space:]]*inb == 1 && match\(\$0, /\^  jump_holder\[ \\t\]\*=\[ \\t\]\*"\(bastion\|web-\[0-9\]\+\)"\[ \\t\]\*\$/\) \{[[:space:]]*$' "$LIB"; echo $?)"
-ok "wire: holder-lexer copy 2/5 (apps/web-platform/infra/variables.tf) pins (bastion|web-[0-9]+)" \
+ok "wire: holder-lexer copy 2/4 (apps/web-platform/infra/variables.tf) pins (bastion|web-[0-9]+)" \
   "$(grep -qE '^[[:space:]]*condition[[:space:]]*=[[:space:]]*alltrue\(\[for k in var\.tunnel_connector_holders : can\(regex\("\^\(bastion\|web-\[0-9\]\+\)\$", k\)\)\]\) &&' "$VARS"; echo $?)"
 # shellcheck disable=SC2016
-ok "wire: holder-lexer copy 3/5 (.github/actions/cf-tunnel-ssh-bridge/action.yml) pins (bastion|web-[0-9]+)" \
+ok "wire: holder-lexer copy 3/4 (.github/actions/cf-tunnel-ssh-bridge/action.yml) pins (bastion|web-[0-9]+)" \
   "$(grep -qE '^[[:space:]]*if ! \[\[ "\$holder" =~ \^\(bastion\|web-\[0-9\]\+\)\$ \]\]; then[[:space:]]*$' "$BRIDGE_ACTION"; echo $?)"
 # shellcheck disable=SC2016
-ok "wire: holder-lexer copy 4/5 (apps/web-platform/infra/scripts/jump-dial-probe.sh) pins (bastion|web-[0-9]+)" \
+ok "wire: holder-lexer copy 4/4 (apps/web-platform/infra/scripts/jump-dial-probe.sh) pins (bastion|web-[0-9]+)" \
   "$(grep -qE '^[[:space:]]*if \[\[ "\$a" == jump && "\$\{#hosts\[@\]\}" -eq 1 && "\$b" =~ \^\(bastion\|web-\[0-9\]\+\)\$ \]\]; then holder="\$b"; fi[[:space:]]*$' "$PROBE_SH"; echo $?)"
-eq "wire: holder-lexer copy 5/5 (scripts/followthroughs/ssh-pq-kex-13771.sh) pins holder=(bastion|web-[0-9]+) in both regexes" \
-  "$(grep -cE '^[[:space:]]*r"holder=\(bastion\|web-\[0-9\]\+\) "[[:space:]]*$' "$PQ_KEX_SH")" 2
 
 # ── 3. Mutation rows ───────────────────────────────────────────────────────────────────────────────────────────
 mut_lib() { # <name> <python edits s>: a mutated copy of the lexer; FATAL when the edit does not land.
@@ -239,7 +236,7 @@ mut_lib m_word 's = s.replace("/^  jump_holder[ \\t]*=", "/^  jump_holder[a-z_]*
 mut_row "the name widened to jump_holder_*" m_word private_ip_only
 
 # ── Anti-vacuity floor ───────────────────────────────────────────────────────────────────────────────────────────
-MIN_CASES=32
+MIN_CASES=31
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-holder: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1

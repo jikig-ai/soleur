@@ -26,6 +26,34 @@ export const QUIET_WINDOW_CODE = "quiet_window" as const;
 // to the "Continue with GitHub" (github_resolve) state; every other refusal stays "interrupted".
 export const GITHUB_IDENTITY_REQUIRED_CODE = "github_identity_required" as const;
 
+export const INSTALLATION_NOT_BOUND_CODE = "installation_not_bound" as const;
+export const INSTALLATION_NOT_BOUND_ERROR =
+  "This GitHub installation can't be connected to your account.";
+
+/**
+ * Returned by `POST /api/repo/eligibility` when the caller is deterministically
+ * ineligible for the customer GitHub App BEFORE being redirected to GitHub.
+ */
+export const CONNECT_NOT_ELIGIBLE_CODE = "connect_not_eligible" as const;
+
+/**
+ * Returned by `POST /api/repo/eligibility` (`403`) when the authenticated caller
+ * is a non-owner member of the active workspace (distinct from Beta refusal and
+ * CSRF/proxy `403`s).
+ */
+export const WORKSPACE_OWNER_REQUIRED_CODE = "workspace_owner_required" as const;
+
+/** True when `code` represents an account-level Beta Tester eligibility refusal. */
+export function isAccountIneligibleCode(
+  code: string | null | undefined,
+): code is typeof INSTALLATION_NOT_BOUND_CODE | typeof CONNECT_NOT_ELIGIBLE_CODE {
+  return (
+    code === INSTALLATION_NOT_BOUND_CODE || code === CONNECT_NOT_ELIGIBLE_CODE
+  );
+}
+
+export const REPO_CREATE_UNAVAILABLE_CODE = "repo_create_unavailable" as const;
+
 // POST /api/repo/setup and /api/repo/create answer 403 with this `code` when the caller's GitHub account
 // cannot connect (or create) the repository: no write permission on it, the Soleur GitHub App does not
 // cover it, (create) the caller cannot administer the account the App is installed on, or (setup) a

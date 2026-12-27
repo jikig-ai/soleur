@@ -90,6 +90,10 @@ vi.mock("@/server/resolve-installation-id", () => ({
   resolveInstallationId: mockResolveInstallationId,
 }));
 
+vi.mock("@/server/github/customer-bindings", () => ({
+  assertCustomerInstallationBound: vi.fn(async () => undefined),
+}));
+
 vi.mock("@/server/workspace-repo-mirror", () => ({
   writeRepoColsToWorkspace: mockWriteRepoCols,
   writeKbSyncHeldCols: mockWriteHeld,

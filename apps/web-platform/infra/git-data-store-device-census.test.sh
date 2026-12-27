@@ -278,7 +278,7 @@ else fail "C2: GIT_DATA_PLAINTEXT_VOLUME_ID is still exported before doppler run
 sshd_env_gaps() { # sshd_env_gaps <cloud-init template>
   local C bad
   C="$(_code "$1")"
-  bad="$(grep -E '^[[:space:]]*AcceptEnv[[:space:]]' <<< "$C" | tr -s ' ' | sed -E 's/^[[:space:]]*AcceptEnv[[:space:]]//' | tr ' ' '\n' | grep -vE '^(LANG|LC_\*|LC_[A-Z_]+|)$' | tr '\n' ' ')"
+  bad="$(grep -iE '^[[:space:]]*AcceptEnv([[:space:]]+|=)' <<< "$C" | tr -s ' ' | sed -E 's/^[[:space:]]*[Aa][Cc][Cc][Ee][Pp][Tt][Ee][Nn][Vv]([[:space:]]+|=)//' | tr ' ' '\n' | grep -vE '^(LANG|LC_\*|LC_[A-Z_]+|)$' | tr '\n' ' ')"
   [ -z "${bad// /}" ] || printf 'acceptenv-widened:%s\n' "${bad% }"
   grep -qE '^[[:space:]]*PermitUserEnvironment[[:space:]]+yes[[:space:]]*$' <<< "$C" && printf 'permituserenvironment-yes\n'
   local ak; ak="$(grep -E '^[[:space:]]*command="/usr/local/bin/git-data-' <<< "$C")"
@@ -290,10 +290,34 @@ if [ -z "${_sgaps// /}" ]; then pass "D1: the rendered sshd_config never widens 
 else fail "D1: the sshd client-environment path is open: ${_sgaps% }"; fi
 # The lint above is a static read of the template; the host ENFORCES the same two facts from
 # `sshd -T` at boot. Pin that the enforcement exists, so the lint cannot become the only reader.
-if grep -qF 'permituserenvironment no' "$TEMPLATE"; then pass "D2: the boot sshd -T stage FATALs unless permituserenvironment reads no"
+_tpl_code="$(_code "$TEMPLATE")"
+if grep -qF 'permituserenvironment no' <<< "$_tpl_code"; then pass "D2: the boot sshd -T stage FATALs unless permituserenvironment reads no"
 else fail "D2: the sshd -T stage no longer enforces permituserenvironment no"; fi
-if grep -qF '$1=="acceptenv"' "$TEMPLATE"; then pass "D3: the boot sshd -T stage FATALs on any acceptenv value outside LANG/LC_*"
-else fail "D3: the sshd -T stage no longer enforces the acceptenv subset"; fi
+_d3_want='$1=="acceptenv"{for(i=2;i<=NF;i++) if($i!="lang" && $i!~/^lc_/ && $i!="colorterm" && $i!="no_color") printf "acceptenv %s; ", $i}'
+_d3_extracted="$(printf '%s\n' "$_tpl_code" | sed -nE "s/.*_env_bad=.*awk '([^']+)'.*/\1/p")"
+_d3_cnt="$(printf '%s\n' "$_d3_extracted" | grep -c . || true)"
+if [ "$_d3_cnt" -eq 1 ] && [ "$_d3_extracted" = "$_d3_want" ]; then
+  pass "D3: the boot sshd -T stage (comment-stripped) pins exact acceptenv subset (LANG/LC_*/COLORTERM/NO_COLOR, CTO T7 #13777)"
+else
+  fail "D3: the sshd -T stage no longer pins the exact acceptenv predicate" "cnt=$_d3_cnt got=[$_d3_extracted]"
+fi
+# D3b (CTO T7 #13777): execute the LIVE extracted predicate from comment-stripped cloud-init-git-data.yml
+# against synthetic sshd -T dumps (including multi-token lines) to prove Ubuntu 26.04 stock tokens pass
+# while store/prefix-spoofed tokens are rejected.
+if [ "$_d3_cnt" -eq 1 ]; then
+  _d3_ok="$(printf 'acceptenv lang\nacceptenv lc_*\nacceptenv lc_all\nacceptenv colorterm\nacceptenv no_color\n' | awk "$_d3_extracted")"
+  _d3_bad_gd="$(printf 'acceptenv lang\nacceptenv git_data_mount_root\n' | awk "$_d3_extracted")"
+  _d3_bad_multi="$(printf 'acceptenv lang colorterm git_data_mount_root\n' | awk "$_d3_extracted")"
+  _d3_bad_ct="$(printf 'acceptenv colorterm_x\n' | awk "$_d3_extracted")"
+  _d3_bad_nc="$(printf 'acceptenv no_color2\n' | awk "$_d3_extracted")"
+  if [ -z "$_d3_ok" ] && [ "$_d3_bad_gd" = "acceptenv git_data_mount_root; " ] && [ "$_d3_bad_multi" = "acceptenv git_data_mount_root; " ] && [ "$_d3_bad_ct" = "acceptenv colorterm_x; " ] && [ "$_d3_bad_nc" = "acceptenv no_color2; " ]; then
+    pass "D3b: extracted acceptenv predicate allows LANG/LC_*/COLORTERM/NO_COLOR and rejects single/multi-token git_data_mount_root, colorterm_x, no_color2"
+  else
+    fail "D3b: extracted acceptenv predicate misclassified tokens" "ok=[$_d3_ok] gd=[$_d3_bad_gd] multi=[$_d3_bad_multi] ct=[$_d3_bad_ct] nc=[$_d3_bad_nc]"
+  fi
+else
+  fail "D3b: skipped because live acceptenv predicate extraction failed (cnt=$_d3_cnt)"
+fi
 # The three forced-command keys carry no-user-rc, the last client-controlled execution path
 # into the git account's environment.
 _akn=$(grep -cE '^[[:space:]]*command="/usr/local/bin/git-data-[a-z-]+\.sh",.*,no-user-rc \$\{git_' "$TEMPLATE")
@@ -529,6 +553,9 @@ else fail "G row6: the prefix mutant did not accept '${STORE_SRC%?}' (rc=$_rc6) 
 M7a="$MUT/row7a.yml"; sed 's|^      AuthorizedKeysFile .ssh/authorized_keys$|      AuthorizedKeysFile .ssh/authorized_keys\n      AcceptEnv GIT_DATA_*|' "$TEMPLATE" > "$M7a"
 _landed "G row7a (AcceptEnv widened)" "$TEMPLATE" "$M7a" 1
 _red "G row7a (AcceptEnv widened)" "$(sshd_env_gaps "$M7a" | tr '\n' ' ')" "acceptenv-widened:GIT_DATA_*"
+M7a2="$MUT/row7a2.yml"; sed 's|^      AuthorizedKeysFile .ssh/authorized_keys$|      AuthorizedKeysFile .ssh/authorized_keys\n      acceptenv=GIT_DATA_*|' "$TEMPLATE" > "$M7a2"
+_landed "G row7a2 (lowercase acceptenv= widened)" "$TEMPLATE" "$M7a2" 1
+_red "G row7a2 (lowercase acceptenv= widened)" "$(sshd_env_gaps "$M7a2" | tr '\n' ' ')" "acceptenv-widened:GIT_DATA_*"
 M7b="$MUT/row7b.yml"; sed 's|^      AuthorizedKeysFile .ssh/authorized_keys$|      AuthorizedKeysFile .ssh/authorized_keys\n      PermitUserEnvironment yes|' "$TEMPLATE" > "$M7b"
 _landed "G row7b (PermitUserEnvironment yes)" "$TEMPLATE" "$M7b" 1
 _red "G row7b (PermitUserEnvironment yes)" "$(sshd_env_gaps "$M7b" | tr '\n' ' ')" "permituserenvironment-yes"
@@ -563,8 +590,8 @@ else fail "G row9: the real script did not fail closed on a findmnt-less PATH (r
 
 # ── FLOOR + LEDGER (ADR-193: reported with printf + exit, never through pass()/fail()) ─────
 # MUTANT_FLOOR = the Guard 1 matrix rows this suite drives as landed mutations: rows 1, 2, 3,
-# 4, 5, 6, 7a, 7b, 7c, 8, 9 = 11.
-MUTANT_FLOOR=11
+# 4, 5, 6, 7a, 7a2, 7b, 7c, 8, 9 = 12.
+MUTANT_FLOOR=12
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -580,7 +607,9 @@ fi
 # rows: slack in a floor is how many assertions can be deleted before the one guard that
 # detects truncation notices. Measured total: 83.
 # +2 (#5274): C2's post-strip GIT_DATA_PLAINTEXT_VOLUME_ID position and its no-export row.
-FLOOR=85
+# +1 (#13777 CTO T7): D3b extracted acceptenv predicate runtime allow/reject row.
+# +2 (#13777 review): G row7a2 lowercase acceptenv= mutant (landed + red).
+FLOOR=88
 _ran=$((passes + fails))
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted, skipped, or the suite exited early.\n' "$_ran" "$FLOOR" >&2

@@ -53,8 +53,11 @@ HOST_RE='s[0-9]+\.[a-z0-9-]+\.betterstackdata\.com'
 # `--untracked` because `git grep` is INDEX-scoped by default: a declaring file
 # the developer just wrote is invisible until staged, so a local or pre-commit
 # run would certify parity over a population that excludes the new file.
+# `:(glob,exclude)**/tests/**`, not `:!tests`: the bare form excludes only the
+# TOP-LEVEL tests/ dir, so an app's nested fixture tree (apps/*/infra/tests/)
+# was read as a production declaration of its synthetic s000000 host.
 mapfile -t FILES < <(git grep -l --untracked -E "$HOST_RE" -- . \
-  ':!knowledge-base' ':!tests' ':!*.test.sh' ':!scripts/fixtures' | sort)
+  ':!knowledge-base' ':(glob,exclude)**/tests/**' ':!*.test.sh' ':!scripts/fixtures' | sort)
 
 # A derived population can be empty for reasons that have nothing to do with the
 # property (a broken regex, a git failure, a bad CWD) -- and empty would otherwise

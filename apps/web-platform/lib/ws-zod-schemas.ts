@@ -29,6 +29,7 @@ import {
   INTERACTIVE_PROMPT_KINDS,
   CONTEXT_RESET_REASONS,
   WORKSPACE_STORAGE_NOTICE_VARIANTS,
+  OPENCODE_REFUSAL_ERROR_CODES,
 } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
@@ -408,6 +409,18 @@ const autonomousPostureSchema = z.strictObject({
 // #4672 — durable approval request card and status (server→client). Not a buffered family: no `seq`.
 const approvalViewSpansSchema = z.array(z.strictObject({ text: z.string(), code: z.boolean() }));
 // #11637 PR-3a: the credential vend card's structured view (mirror of `VendView`, server/approval/render.ts).
+const approvalCardVendBodySchema = z.strictObject({
+  endpoint: z.enum(["pull-request", "issue-comment"]),
+  entries: z
+    .array(
+      z.discriminatedUnion("kind", [
+        z.strictObject({ kind: z.literal("line"), label: z.string(), text: z.string(), helper: z.string().nullable() }),
+        z.strictObject({ kind: z.literal("box"), label: z.string(), text: z.string(), helper: z.string() }),
+        z.strictObject({ kind: z.literal("note"), label: z.string(), text: z.string() }),
+      ]),
+    )
+    .min(1),
+});
 const approvalCardVendViewSchema = z.strictObject({
   kind: z.enum(["git-push", "rest"]),
   what: z.enum(["push", "request"]),
@@ -446,6 +459,8 @@ const approvalCardVendViewSchema = z.strictObject({
     }),
   ),
   targets: z.array(z.string()),
+  // Optional on purpose (#13872, CTO T12): requiring it for `rest` would drop the whole frame; the card hides Approve instead.
+  body: approvalCardVendBodySchema.optional(),
 });
 const approvalCardViewSchema = z.strictObject({
   tool: z.string(),
@@ -545,6 +560,15 @@ const usageUpdateSchema = z.strictObject({
   // Tighten to required in a follow-up after the old build ages out.
   cacheReadInputTokens: z.number().optional(),
   cacheCreationInputTokens: z.number().optional(),
+  // Stage-2 PR C (W19/W20): additive OpenCode versioned usage provenance fields.
+  usageSchemaVersion: z.literal("opencode.usage.v1").optional(),
+  costProvenance: z.enum(["reported", "estimated", "unavailable"]).optional(),
+  tokensProvenance: z.enum(["reported", "estimated", "unavailable"]).optional(),
+  upstreamAttempts: z.literal(1).optional(),
+  attemptId: z.string().min(1).max(128).optional(),
+  reservationId: z.uuid().optional(),
+  usageEventId: z.uuid().optional(),
+  projectionSchemaVersion: z.string().min(1).max(64).optional(),
   seq: replaySeqSchema,
 });
 const fanoutTruncatedSchema = z.strictObject({
@@ -629,6 +653,8 @@ const errorSchema = z.strictObject({
       // #11599 — authentication mode unresolved (deterministic) / unavailable (transient); not credential-blocked.
       "auth_mode_unresolved",
       "auth_mode_unavailable",
+      "agent_sessions_paused",
+      ...OPENCODE_REFUSAL_ERROR_CODES,
     ])
     .optional(),
   gateId: z.string().optional(),
@@ -867,7 +893,11 @@ export function wsMessageTypeLiterals(): ReadonlySet<string> {
 // Bidirectional drift guard — every `WSMessage` variant must be covered by
 // the schema, and every schema-inferred variant must appear in `WSMessage`.
 // The two `_check` consts assert structural equivalence in both directions:
-// either side gaining/losing a field on any variant fails compilation here.
+// either side gaining/losing a REQUIRED field on any variant fails compilation
+// here. An OPTIONAL field that only one side has stays assignable and is not
+// caught. When only `WSMessage` has it, the strict client schema drops the whole
+// frame, so no server may send one (`agentWaitUnknown` and
+// `expiredAfterApproval` on `approval_status` are set in the browser only).
 // ---------------------------------------------------------------------------
 
 type SchemaInferred = z.infer<typeof wsMessageSchema>;

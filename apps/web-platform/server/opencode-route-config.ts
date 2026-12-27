@@ -217,6 +217,26 @@ const OPENCODE_PRODUCTION_ROUTE_ROWS: readonly OpencodeRoute[] = [
     credentialShape: "env",
     egressHosts: ["api.deepseek.com"],
   },
+  // Stage-1 PR B (#14404, W03; updated 2026-12-22 per founder-approved CTO T48
+  // & CLO L1/L3 re-audit): synthetic OpenRouter BYOK route shape targeting GA
+  // MIT open weights natively bundled in OpenCode v2.5.1, pinned strictly to
+  // Google Vertex Verified ZDR (`google-vertex/global`, zero DeepSeek PRC API).
+  // Remains strictly config-off (UNVERIFIED, non-EU, env-shape fails closed
+  // until broker + post-2027-01-10 OpenRouter DPA check + exact-host
+  // qualification pass in PR C/D; zero Phase-1 vendor outreach).
+  {
+    routeId: "opencode-openrouter-byok",
+    engineId: "opencode",
+    providerId: "openrouter",
+    modelId: "openrouter/deepseek/deepseek-v4.1-flash",
+    billingModel: "byok",
+    registerCellState: "UNVERIFIED",
+    registerCellRef: "openrouter-register#1",
+    euEligible: false,
+    credentialEnvVar: "OPENROUTER_API_KEY",
+    credentialShape: "env",
+    egressHosts: ["openrouter.ai"],
+  },
 ];
 
 export const OPENCODE_PRODUCTION_ROUTES: readonly OpencodeRoute[] = Object.freeze(

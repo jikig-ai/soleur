@@ -147,11 +147,18 @@ describe("plain :80 server timeouts (http-timeouts.ts)", () => {
     // CHANNEL_REQUEST_TIMEOUT_MS (channel-client.ts) and the process lives only as long as its chain.
     // egress-chain.ts (#11637 PR-3b2 Phase 5): `net.createServer` only to reserve a free loopback port for the injector's
     // listeners; it binds 127.0.0.1:0 and closes in its own listen callback, never accepting a connection.
+    // model-relay.ts: loopback only, its clients are this server's own CLI processes. Node defaults bound the receipt of a request;
+    // the reply streams unbounded, as it does when the CLI talks to the API itself.
+    // opencode-broker-sidecar.ts (#14404 W08 / CTO T43): sibling-container per-attempt Unix-domain-socket `net.createServer`
+    // (mode 0600, single-attempt capability token, never TCP/HTTP); every accepted socket enforces `socket.setTimeout(idleSocketTimeoutMs)`
+    // and aborts its upstream fetch via `AbortController` on timeout or close.
     expect(creators).toEqual([
       "server/egress-adapters/iron-proxy/main.ts",
       "server/egress-chain.ts",
       "server/index.ts",
       "server/inngest-exec-receiver.ts",
+      "server/model-relay.ts",
+      "server/opencode-broker-sidecar.ts",
       "server/origin-tls.ts",
       "server/session-proxy.ts",
     ]);

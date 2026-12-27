@@ -4,10 +4,41 @@
  * Contains ZERO Cloudflare runtime types so all domain orchestration, fencing,
  * merge-admission, compounding, and cost logic stays portable across
  * OrchestratorProvider implementations (Cloudflare Workflows vs. Hetzner EU Restate).
+ *
+ * The byte helpers, the identifier regexes, the forbidden prototype keys and the envelope key
+ * set live in the shared contract (`apps/factory-orchestrator/contract/`, ADR-352 D4) so the
+ * Worker and the factory runner use one copy; this module imports them and re-exports them.
  */
 
-/** Strict identifier segment regex for tenant/project/run/artifact/repo path segments. */
-export const SEGMENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+import {
+  CONTROL_OR_SEP_RE,
+  UTF8_ENCODER,
+  bytesToHex,
+  hexToBytes,
+  isRecord,
+} from "../../contract/bytes.ts";
+import {
+  ENVELOPE_KEYS,
+  FORBIDDEN_PROTO_KEYS,
+  OP_KEY_RE,
+  RUNNER_MAX_TIMEOUT_MS,
+  SEGMENT_ID_RE,
+  isCallbackReason,
+  isSha256Hex,
+  isStageOutcome,
+  type CallbackReason,
+} from "../../contract/runner-wire.ts";
+
+export {
+  CONTROL_OR_SEP_RE,
+  FORBIDDEN_PROTO_KEYS,
+  OP_KEY_RE,
+  SEGMENT_ID_RE,
+  UTF8_ENCODER,
+  bytesToHex,
+  hexToBytes,
+  isRecord,
+};
 
 /** Single-source-of-truth Gate 2/3 staging sink host and forbidden production Soleur hosts. */
 export const ALLOWED_STAGING_HOST = "dispatch-staging.soleur.ai";
@@ -19,9 +50,6 @@ export const PRODUCTION_FORBIDDEN_HOSTS: ReadonlySet<string> = new Set([
   "deploy-bridge.soleur.ai",
 ]);
 export const RAW_DOT_SEGMENT_RE = /(?:^|[\\/])(?:\.|%2e){1,2}(?:[\\/]|$)/i;
-
-/** Control characters (C0 + C1) and Unicode line/paragraph separators (escape-only form). */
-export const CONTROL_OR_SEP_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
 
 /** Hex git/artifact digest validation regex. */
 export const SHA_RE = /^[a-f0-9]{7,64}$/;
@@ -39,8 +67,13 @@ export const MAX_ARTIFACT_INPUT_BYTES = 256 * 1024;
 /** Maximum stage wait timeout accepted in orchestrator envelopes (24h). */
 export const MAX_STAGE_TIMEOUT_MS = 86_400_000;
 
-/** Shared UTF-8 encoder/decoder singletons to avoid per-call allocations. */
-export const UTF8_ENCODER = new TextEncoder();
+/**
+ * D11: in `hetzner_tunnel` mode the Worker refuses a `timeoutMs` above 23 h at ingress and in the
+ * Workflow (`timeout_ms_exceeds_hetzner_tunnel_cap`), equal to the runner's own cap.
+ */
+export const MAX_HETZNER_TUNNEL_STAGE_TIMEOUT_MS: number = RUNNER_MAX_TIMEOUT_MS;
+
+/** Shared UTF-8 decoder singleton to avoid per-call allocations (the encoder lives in the contract). */
 export const UTF8_DECODER = new TextDecoder();
 
 export type Stage =
@@ -164,7 +197,11 @@ export type GuardRefusalReason =
   | "tenant_erase_refused"
   // Excluded from ALLOWED_GUARD_REFUSAL_REASONS (main-guard-do.ts): Worker-config refusals thrown by resolveRunnerBridgeConfig, never MainGuard DO RPC replies.
   | "runner_credentials_not_configured"
-  | "runner_credentials_reused";
+  | "runner_credentials_reused"
+  // hetzner_tunnel ingress refusals (ADR-352 D11, F21): Workflow-side only, never DO RPC replies.
+  | "timeout_ms_exceeds_hetzner_tunnel_cap"
+  | "op_key_required"
+  | "identifier_embeds_tenant";
 
 export interface HealthSignal {
   readonly source: "ci" | "deploy" | "service_health";
@@ -271,6 +308,27 @@ export interface MinimalOrchestratorEnvelope {
   readonly novel?: boolean;
   readonly escalated?: boolean;
   readonly tsIso?: string;
+  /** Closed failure reason (T6); refused together with `outcome: "succeeded"`. */
+  readonly reason?: CallbackReason;
+}
+
+/**
+ * A `hetzner_tunnel` runner callback (F1, F21): the runner stores hashes only (ADR-352 D9), so
+ * it carries `tenantIdHash` and `projectIdHash` and never the raw `tenantId` or `projectId`.
+ * `outcome` is the closed wire outcome.
+ */
+export interface HashedCallbackEnvelope extends Omit<MinimalOrchestratorEnvelope, "tenantId" | "projectId" | "outcome"> {
+  readonly tenantIdHash: string;
+  readonly projectIdHash: string;
+  readonly outcome?: "succeeded" | "failed";
+}
+
+/** A stage-completion event payload: raw identity (`staging_sink`) or hashed identity (`hetzner_tunnel`). */
+export type StageCallbackPayload = MinimalOrchestratorEnvelope | HashedCallbackEnvelope;
+
+/** Discriminates a hashed-identity callback payload by its `tenantIdHash` field. */
+export function isHashedCallbackPayload(payload: StageCallbackPayload): payload is HashedCallbackEnvelope {
+  return "tenantIdHash" in payload;
 }
 
 export interface TelemetryEvent {
@@ -392,7 +450,7 @@ export interface OrchestratorProvider {
   deliverEvent(input: {
     readonly runId: string;
     readonly domainEventType: string;
-    readonly payload: MinimalOrchestratorEnvelope;
+    readonly payload: StageCallbackPayload;
   }): Promise<{ readonly normalizedType?: string }>;
   cancelRun(runId: string): Promise<void>;
 }
@@ -503,7 +561,7 @@ export interface TenantPurgeResult {
 export interface PrivacyEraseResponse {
   readonly status: "erased" | "incomplete";
   readonly reason?: "art17_purge_incomplete";
-  readonly phase?: "cancel_runs" | "postgres_erase" | "r2_purge";
+  readonly phase?: "runner_purge_schedule" | "cancel_runs" | "postgres_erase" | "r2_purge";
   readonly tenantId: string;
   readonly deletedCount: number;
   readonly pagesScanned: number;
@@ -567,34 +625,6 @@ export class GuardRefusalError extends Error {
   }
 }
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** Encodes bytes to lowercase hexadecimal. */
-export function bytesToHex(bytes: Uint8Array): string {
-  let hex = "";
-  for (let i = 0; i < bytes.length; i += 1) {
-    const b = bytes[i];
-    if (b !== undefined) {
-      hex += b.toString(16).padStart(2, "0");
-    }
-  }
-  return hex;
-}
-
-/** Decodes hexadecimal to an ArrayBuffer-backed Uint8Array, or null on invalid input. */
-export function hexToBytes(hex: string): Uint8Array<ArrayBuffer> | null {
-  if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex)) {
-    return null;
-  }
-  const out = new Uint8Array(new ArrayBuffer(hex.length / 2));
-  for (let i = 0; i < out.length; i += 1) {
-    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
-
 /**
  * Streams a request body up to `maxBytes` without buffering unbounded chunked payloads.
  */
@@ -650,14 +680,15 @@ export async function readCapped(
 const RESPONSE_TEXT_DECODER = new TextDecoder();
 
 /**
- * Streams an outbound HTTP `Response` body up to `maxBytes` UTF-8 bytes without
- * buffering unbounded chunked or compressed payloads into memory.
+ * Streams an outbound HTTP `Response` body up to `maxBytes` bytes and returns the exact raw
+ * bytes (needed to verify a signed runner response over the bytes that were sent, ADR-352 D5).
+ * A declared `content-length` above the cap is refused before reading.
  */
-export async function readBoundedResponseText(
+export async function readBoundedResponseBytes(
   res: Pick<Response, "headers" | "body">,
   maxBytes: number,
 ): Promise<
-  | { readonly ok: true; readonly text: string }
+  | { readonly ok: true; readonly bytes: Uint8Array<ArrayBuffer> }
   | { readonly ok: false; readonly reason: "response_too_large" | "body_read_error"; readonly errName?: string }
 > {
   const cl = res.headers.get("content-length");
@@ -670,7 +701,7 @@ export async function readBoundedResponseText(
   }
   const stream = res.body;
   if (stream === null) {
-    return { ok: true, text: "" };
+    return { ok: true, bytes: new Uint8Array(new ArrayBuffer(0)) };
   }
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
@@ -697,13 +728,29 @@ export async function readBoundedResponseText(
   } finally {
     reader.releaseLock();
   }
-  const merged = new Uint8Array(total);
+  const merged = new Uint8Array(new ArrayBuffer(total));
   let offset = 0;
   for (const chunk of chunks) {
     merged.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return { ok: true, text: RESPONSE_TEXT_DECODER.decode(merged) };
+  return { ok: true, bytes: merged };
+}
+
+/**
+ * Streams an outbound HTTP `Response` body up to `maxBytes` UTF-8 bytes without
+ * buffering unbounded chunked or compressed payloads into memory.
+ */
+export async function readBoundedResponseText(
+  res: Pick<Response, "headers" | "body">,
+  maxBytes: number,
+): Promise<
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly reason: "response_too_large" | "body_read_error"; readonly errName?: string }
+> {
+  const read = await readBoundedResponseBytes(res, maxBytes);
+  if (!read.ok) return read;
+  return { ok: true, text: RESPONSE_TEXT_DECODER.decode(read.bytes) };
 }
 
 /**
@@ -1003,39 +1050,9 @@ const ALLOWED_RETENTION_CLASSES: ReadonlySet<string> = new Set<ArtifactRetention
   "stage-manifests",
 ]);
 
-const ALLOWED_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
-  "runId",
-  "tenantId",
-  "projectId",
-  "repoId",
-  "stage",
-  "stageAttempt",
-  "executionEpoch",
-  "opKey",
-  "timeoutMs",
-  "eventType",
-  "status",
-  "outcome",
-  "headSha",
-  "fencingToken",
-  "guardEpoch",
-  "retryCount",
-  "spendMicroUsd",
-  "artifactKey",
-  "artifactSha256",
-  "retentionClass",
-  "novel",
-  "escalated",
-  "tsIso",
-]);
+/** Closed envelope key set; the list is shared with the runner through `contract/runner-wire.ts`. */
+const ALLOWED_ENVELOPE_KEYS: ReadonlySet<string> = new Set<string>(ENVELOPE_KEYS);
 
-export const FORBIDDEN_PROTO_KEYS: ReadonlySet<string> = new Set([
-  "__proto__",
-  "constructor",
-  "prototype",
-]);
-
-export const OP_KEY_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
 const OUTCOME_RE = /^[a-z0-9_:-]{1,64}$/;
 const EVENT_TYPE_ENVELOPE_RE = /^[a-zA-Z0-9_.-]{1,100}$/;
 
@@ -1097,18 +1114,77 @@ export function isRetentionClass(value: unknown): value is ArtifactRetentionClas
   return typeof value === "string" && ALLOWED_RETENTION_CLASSES.has(value);
 }
 
+type EnvelopeSurface = "workflow" | "coordinator" | "queue" | "dispatch_sink";
+
+/** Fields every envelope shape shares, as rebuilt by {@link validateEnvelope}. */
+type EnvelopeCommon = Omit<MinimalOrchestratorEnvelope, "tenantId" | "projectId">;
+
+function refuseField(field: string, message: string): GuardRefusalError {
+  return new GuardRefusalError("invalid_envelope_value", 400, message, { field });
+}
+
 /**
  * Closed-allowlist object-rebuilding validator for ADR-344 Invariant 8.
  *
  * Refuses custom prototypes, prototype-pollution keys, unknown envelope keys (never echoing
  * raw key text to telemetry/errors), oversized envelopes (>64 KB), control chars / Unicode
  * line separators, and any secret/PII pattern, returning a freshly constructed minimal envelope.
+ *
+ * Raw identity: `tenantId` and `projectId` are required and `tenantIdHash` / `projectIdHash`
+ * are refused (exactly one identity shape per envelope, F1). `reason` must be a
+ * `CALLBACK_REASONS` member and is refused with `outcome: "succeeded"` (T6).
  */
 export function assertMinimalOrchestratorPayload(
   raw: unknown,
-  surface: "workflow" | "coordinator" | "queue" | "dispatch_sink",
+  surface: EnvelopeSurface,
   telemetry?: TelemetrySink,
 ): MinimalOrchestratorEnvelope {
+  const checked = validateEnvelope(raw, surface, telemetry, "raw");
+  if (checked.identity !== "raw") {
+    throw refuseField("tenantId", "Raw-identity envelope required");
+  }
+  return checked.envelope;
+}
+
+/**
+ * The `hetzner_tunnel` callback validator (F1, F21): the same closed allowlist as
+ * {@link assertMinimalOrchestratorPayload}, but the identity is `tenantIdHash` and
+ * `projectIdHash` (64 lowercase hex, both required) and a raw `tenantId` or `projectId` is
+ * refused with 400. `outcome`, when present, must be `succeeded` or `failed`.
+ */
+export function assertHashedCallbackPayload(
+  raw: unknown,
+  surface: EnvelopeSurface,
+  telemetry?: TelemetrySink,
+): HashedCallbackEnvelope {
+  const checked = validateEnvelope(raw, surface, telemetry, "hash");
+  if (checked.identity !== "hash") {
+    throw refuseField("tenantIdHash", "Hashed-identity callback required");
+  }
+  return checked.envelope;
+}
+
+/**
+ * Validates either envelope shape; a payload carrying `tenantIdHash` is checked as a hashed
+ * callback, any other as a raw-identity envelope.
+ */
+export function assertStageCallbackPayload(
+  raw: unknown,
+  surface: EnvelopeSurface,
+  telemetry?: TelemetrySink,
+): StageCallbackPayload {
+  const hashed = isRecord(raw) && Object.hasOwn(raw, "tenantIdHash");
+  return validateEnvelope(raw, surface, telemetry, hashed ? "hash" : "raw").envelope;
+}
+
+function validateEnvelope(
+  raw: unknown,
+  surface: EnvelopeSurface,
+  telemetry: TelemetrySink | undefined,
+  identity: "raw" | "hash",
+):
+  | { readonly identity: "raw"; readonly envelope: MinimalOrchestratorEnvelope }
+  | { readonly identity: "hash"; readonly envelope: HashedCallbackEnvelope } {
   if (!isRecord(raw)) {
     throw new GuardRefusalError(
       "invalid_envelope_value",
@@ -1190,8 +1266,23 @@ export function assertMinimalOrchestratorPayload(
 
   try {
     const runId = assertSegmentId(raw["runId"], "runId");
-    const tenantId = assertSegmentId(raw["tenantId"], "tenantId");
-    const projectId = assertSegmentId(raw["projectId"], "projectId");
+    let tenantId: string | undefined;
+    let projectId: string | undefined;
+    let tenantIdHash: string | undefined;
+    let projectIdHash: string | undefined;
+    if (identity === "raw") {
+      tenantId = assertSegmentId(raw["tenantId"], "tenantId");
+      projectId = assertSegmentId(raw["projectId"], "projectId");
+      if (raw["tenantIdHash"] !== undefined) throw refuseField("tenantIdHash", "Hashed identity refused in a raw envelope");
+      if (raw["projectIdHash"] !== undefined) throw refuseField("projectIdHash", "Hashed identity refused in a raw envelope");
+    } else {
+      if (raw["tenantId"] !== undefined) throw refuseField("tenantId", "Raw tenantId refused in a hashed callback");
+      if (raw["projectId"] !== undefined) throw refuseField("projectId", "Raw projectId refused in a hashed callback");
+      if (!isSha256Hex(raw["tenantIdHash"])) throw refuseField("tenantIdHash", "tenantIdHash must be 64 lowercase hex");
+      if (!isSha256Hex(raw["projectIdHash"])) throw refuseField("projectIdHash", "projectIdHash must be 64 lowercase hex");
+      tenantIdHash = raw["tenantIdHash"];
+      projectIdHash = raw["projectIdHash"];
+    }
 
     let repoId: string | undefined;
     if (raw["repoId"] !== undefined) {
@@ -1250,6 +1341,21 @@ export function assertMinimalOrchestratorPayload(
     let outcome: string | undefined;
     if (raw["outcome"] !== undefined) {
       outcome = assertCleanBoundedString(raw["outcome"], "outcome", 64, OUTCOME_RE);
+      if (identity === "hash" && !isStageOutcome(outcome)) {
+        throw refuseField("outcome", "outcome must be succeeded or failed");
+      }
+    }
+
+    let reason: CallbackReason | undefined;
+    if (raw["reason"] !== undefined) {
+      const rawReason = raw["reason"];
+      if (!isCallbackReason(rawReason)) {
+        throw refuseField("reason", "reason must be a closed CALLBACK_REASONS member");
+      }
+      if (outcome === "succeeded") {
+        throw refuseField("reason", "reason is refused with outcome succeeded");
+      }
+      reason = rawReason;
     }
 
     let headSha: string | undefined;
@@ -1322,10 +1428,8 @@ export function assertMinimalOrchestratorPayload(
       tsIso = assertCleanBoundedString(raw["tsIso"], "tsIso", 64);
     }
 
-    return {
+    const common: EnvelopeCommon = {
       runId,
-      tenantId,
-      projectId,
       ...(repoId !== undefined ? { repoId } : {}),
       ...(stage !== undefined ? { stage } : {}),
       ...(stageAttempt !== undefined ? { stageAttempt } : {}),
@@ -1346,7 +1450,30 @@ export function assertMinimalOrchestratorPayload(
       ...(novel !== undefined ? { novel } : {}),
       ...(escalated !== undefined ? { escalated } : {}),
       ...(tsIso !== undefined ? { tsIso } : {}),
+      ...(reason !== undefined ? { reason } : {}),
     };
+    if (identity === "hash") {
+      if (tenantIdHash === undefined || projectIdHash === undefined) {
+        throw refuseField("tenantIdHash", "Hashed identity missing");
+      }
+      const hashedOutcome = outcome === "succeeded" || outcome === "failed" ? outcome : undefined;
+      const { runId: _hashedRunId, outcome: _rawOutcome, ...rest } = common;
+      return {
+        identity,
+        envelope: {
+          runId,
+          tenantIdHash,
+          projectIdHash,
+          ...rest,
+          ...(hashedOutcome !== undefined ? { outcome: hashedOutcome } : {}),
+        },
+      };
+    }
+    if (tenantId === undefined || projectId === undefined) {
+      throw refuseField("tenantId", "Raw identity missing");
+    }
+    const { runId: _rawRunId, ...afterRunId } = common;
+    return { identity, envelope: { runId, tenantId, projectId, ...afterRunId } };
   } catch (err) {
     if (err instanceof GuardRefusalError && err.reason === "unredacted_payload_refused") {
       telemetry?.emit({

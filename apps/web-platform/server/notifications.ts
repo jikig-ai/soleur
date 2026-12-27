@@ -15,9 +15,15 @@ import {
   reportSilentFallback,
   warnSilentFallback,
 } from "@/server/observability";
+import { hashUserIdValue } from "@/server/userid-pseudonymize";
 import { sanitizeDisplayString } from "@/lib/sanitize-display";
 import { NOT_LEGAL_ADVICE_NOTICE } from "@/lib/email-triage/statutory-rules";
-import { buildInboxDeepLink, type InboxItemSeverity, type InboxItemSource } from "@/lib/inbox-severity";
+import {
+  buildInboxDeepLink,
+  isSafeRelativePath,
+  type InboxItemSeverity,
+  type InboxItemSource,
+} from "@/lib/inbox-severity";
 import {
   APPROVAL_NOTIFY_COPY,
   approvalEmailFootnote,
@@ -76,7 +82,7 @@ function renderBrandedNotificationEmail(opts: {
         <h2 style="margin: 0 0 16px; font-size: 18px; color: ${BRAND_EMAIL_COLORS.textHeading};">${opts.heading}</h2>
         <p style="margin: 0 0 16px; color: ${BRAND_EMAIL_COLORS.textBody}; line-height: 1.5;">${opts.bodyHtml}</p>
         <div style="text-align: center; margin: 8px 0 0;">
-          <a href="${opts.deepLink}" style="${EMAIL_CTA_STYLE}">${opts.ctaLabel}</a>
+          <a href="${escapeHtml(opts.deepLink)}" style="${EMAIL_CTA_STYLE}">${opts.ctaLabel}</a>
         </div>${footnote}
       </div>
     `;
@@ -888,11 +894,6 @@ async function sendInboxItemEmailNotification(
 // Operational inbox emit (feat-severity-ranked-inbox #6007)
 // ---------------------------------------------------------------------------
 
-/** Same-origin relative path only: a `//evil.host` or absolute URL must never reach a push or an email CTA. */
-function isSafeRelativePath(path: string): boolean {
-  return path.startsWith("/") && !path.startsWith("//");
-}
-
 /** Dispatch one payload to the row's recipient (targeted) or to every Owner of the workspace (broadcast). */
 async function dispatchToRecipients(
   supabase: ReturnType<typeof createServiceClient>,
@@ -916,7 +917,7 @@ async function dispatchToRecipients(
       feature: "inbox",
       op: failOp,
       message: "inbox_item broadcast owner lookup failed",
-      extra: { workspaceId: target.workspaceId },
+      extra: { workspaceIdHash: hashUserIdValue(target.workspaceId) },
     });
     return false;
   }
@@ -981,7 +982,10 @@ export async function notifyInboxItem(opts: {
       feature: "inbox",
       op: "inbox-item-bad-deeplink",
       message: "notifyInboxItem rejected a non-relative deepLinkPath",
-      extra: { workspaceId: opts.workspaceId, source: opts.source },
+      extra: {
+        workspaceIdHash: hashUserIdValue(opts.workspaceId),
+        source: opts.source,
+      },
     });
     return null;
   }
@@ -1014,7 +1018,10 @@ export async function notifyInboxItem(opts: {
         feature: "inbox",
         op: failOp,
         message: "inbox_item insert failed",
-        extra: { workspaceId: opts.workspaceId, source: opts.source },
+        extra: {
+          workspaceIdHash: hashUserIdValue(opts.workspaceId),
+          source: opts.source,
+        },
       });
       return null;
     }
@@ -1041,7 +1048,7 @@ export async function notifyInboxItem(opts: {
       feature: "inbox",
       op: failOp,
       message: "notifyInboxItem failed",
-      extra: { workspaceId: opts.workspaceId },
+      extra: { workspaceIdHash: hashUserIdValue(opts.workspaceId) },
     });
     return null;
   }
@@ -1103,7 +1110,10 @@ export async function dispatchInboxPush(
         feature: "inbox",
         op: "inbox-item-bad-deeplink",
         message: "dispatchInboxPush rejected a missing or non-relative deep link",
-        extra: { workspaceId: row.workspace_id, source: row.source },
+        extra: {
+          workspaceIdHash: hashUserIdValue(row.workspace_id),
+          source: row.source,
+        },
       });
       return false;
     }
@@ -1119,12 +1129,28 @@ export async function dispatchInboxPush(
     if (row.source === "approval_required") {
       // Only the two interpolated values the copy deck allows: the workspace name and the expiry date-time (passed in).
       let workspaceName: string | null = null;
+      let nameReadFailed: "threw" | "error" | null = null;
       try {
         const ws = await supabase.from("workspaces").select("name").eq("id", row.workspace_id).maybeSingle();
         const n = (ws.data as { name?: unknown } | null)?.name;
         workspaceName = typeof n === "string" && n.length > 0 ? n : null;
+        if (ws.error) nameReadFailed = "error";
       } catch {
-        // The copy degrades to "your workspace"; it never blocks the nudge.
+        nameReadFailed = "threw";
+      }
+      // The copy degrades to "your workspace" and the nudge is never blocked, but a failed read is visible (#11534). No error
+      // object: it would put database text in the log. A missing row with no error stays silent.
+      if (nameReadFailed) {
+        try {
+          warnSilentFallback(null, {
+            feature: "inbox",
+            op: "inbox-workspace-name-lookup",
+            message: "Approval nudge: the workspace name could not be read; the copy says your workspace",
+            extra: { inboxItemId: row.id, cause: nameReadFailed },
+          });
+        } catch {
+          // Observability must never drop the nudge.
+        }
       }
       payload.approvalCopy = {
         kind: opts.kind ?? "requested",

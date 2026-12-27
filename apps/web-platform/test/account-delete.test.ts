@@ -142,6 +142,9 @@ function setupSupabaseMocks(overrides: {
 }
 
 function defaultRpcResult(name: string): { data: unknown; error: null } {
+  if (name === "has_active_opencode_legal_hold_for_user") {
+    return { data: false, error: null };
+  }
   if (name === "factory_erase_tenant_state") {
     return { data: { tenantErased: true }, error: null };
   }
@@ -836,7 +839,7 @@ describe("deleteAccount", () => {
       if (name === "anonymise_email_triage_items") {
         return { data: null, error: { message: "RPC unavailable" } };
       }
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       return { data: {}, error: null };
@@ -889,7 +892,7 @@ describe("deleteAccount", () => {
       if (name === "erase_egress_audit_rollup") {
         return { data: null, error: { message: "RPC unavailable" } };
       }
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       return { data: {}, error: null };
@@ -915,7 +918,7 @@ describe("deleteAccount", () => {
 
     mockRpc.mockImplementation(async (name: string) => {
       if (name === "erase_egress_audit_rollup") throw new Error("network down");
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       return { data: {}, error: null };
@@ -971,7 +974,7 @@ describe("deleteAccount", () => {
       if (name === "anonymise_approval_request") {
         return { data: null, error: { message: "RPC unavailable", code: "XX000" } };
       }
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       return { data: {}, error: null };
@@ -999,7 +1002,7 @@ describe("deleteAccount", () => {
 
     mockRpc.mockImplementation(async (name: string) => {
       if (name === "anonymise_approval_request") throw new Error("network down");
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       return { data: {}, error: null };
@@ -1052,7 +1055,7 @@ describe("deleteAccount", () => {
       if (name === "erase_credential_broker_b1_b11_user") {
         return { data: null, error: { message: "RPC unavailable", code: "XX000" } };
       }
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
 
     const result = await deleteAccount("user-123", "test@example.com");
@@ -1077,7 +1080,7 @@ describe("deleteAccount", () => {
 
     mockRpc.mockImplementation(async (name: string) => {
       if (name === "erase_credential_broker_b1_b11_user") throw new Error("network down");
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
 
     const result = await deleteAccount("user-123", "test@example.com");
@@ -1222,7 +1225,7 @@ describe("deleteAccount", () => {
 
     mockRpc.mockImplementation(async (name: string, args?: unknown) => {
       if (name === "factory_erase_tenant_state") factoryRpcArgs = args;
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
 
     try {
@@ -1251,8 +1254,11 @@ describe("deleteAccount", () => {
     );
     let factoryDbCalled = false;
     mockRpc.mockImplementation(async (name: string) => {
-      if (name === "factory_erase_tenant_state") factoryDbCalled = true;
-      return { data: { tenantErased: true }, error: null };
+      if (name === "factory_erase_tenant_state") {
+        factoryDbCalled = true;
+        return { data: { tenantErased: true }, error: null };
+      }
+      return defaultRpcResult(name);
     });
     try {
       const res503 = await deleteAccount("user-123", "test@example.com");
@@ -1278,7 +1284,7 @@ describe("deleteAccount", () => {
       if (name === "factory_erase_tenant_state") {
         return { data: null, error: { code: "XX000", message: "boom" } };
       }
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     const resDbErr = await deleteAccount("user-123", "test@example.com");
     expect(resDbErr.success).toBe(false);
@@ -1296,7 +1302,7 @@ describe("deleteAccount", () => {
       if (name === "factory_erase_tenant_state") {
         throw new Error("network reset");
       }
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     const resDbThrow = await deleteAccount("user-123", "test@example.com");
     expect(resDbThrow.success).toBe(false);
@@ -1308,7 +1314,7 @@ describe("deleteAccount", () => {
       if (name === "factory_erase_tenant_state") {
         return { data: { tenantErased: false, deletedRuns: 0, deletedApprovals: 0, deletedIntents: 0 }, error: null };
       }
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     const resRefused = await deleteAccount("user-123", "test@example.com");
     expect(resRefused.success).toBe(false);
@@ -1345,7 +1351,7 @@ describe("deleteAccount", () => {
       if (name === "anonymise_tc_acceptances") {
         return { data: null, error: { message: "RPC unavailable" } };
       }
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
 
     const result = await deleteAccount("user-123", "test@example.com");
@@ -1438,6 +1444,79 @@ describe("deleteAccount", () => {
 
     expect(result.success).toBe(true);
     expect(mockStorageRemove).not.toHaveBeenCalled();
+  });
+
+  test("Art. 17(3)(e) W38 — pauses at step 1.1 on active OpenCode legal hold before any destructive step and emits Art. 12(4) copy", async () => {
+    setupSupabaseMocks({ user: { id: "user-123", email: "test@example.com" } });
+    mockRpc.mockImplementation(async (name: string) => {
+      if (name === "has_active_opencode_legal_hold_for_user") {
+        return { data: true, error: null };
+      }
+      return defaultRpcResult(name);
+    });
+
+    const result = await deleteAccount("user-123", "test@example.com");
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("GDPR Art. 17(3)(e)");
+    expect(result.error).toContain("legal@jikigai.com");
+    expect(result.error).toContain("Jikigai operates Soleur");
+    expect(result.error).toContain("CNIL");
+    expect(mockFrom).not.toHaveBeenCalled();
+    expect(mockDeleteWorkspace).not.toHaveBeenCalled();
+    expect(mockAuth.admin.deleteUser).not.toHaveBeenCalled();
+    expect(mockRpc).toHaveBeenCalledTimes(1);
+    expect(mockRpc).toHaveBeenCalledWith("has_active_opencode_legal_hold_for_user", {
+      p_user_id: "user-123",
+    });
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({
+        feature: "account-delete",
+        op: "opencode-legal-hold-pause",
+      }),
+    );
+  });
+
+  test("Art. 17(3)(e) W38 — fails closed at step 1.1 on RPC error, non-boolean data, or throw, and calls atomic anonymise_opencode_all_with_legal_hold_guard before deleteUser when clear", async () => {
+    for (const badAnswer of [
+      { data: null, error: { code: "57014", message: "timeout" } },
+      { data: 0, error: null },
+      { data: null, error: null },
+    ]) {
+      setupSupabaseMocks({ user: { id: "user-123", email: "test@example.com" } });
+      mockRpc.mockImplementation(async (name: string) => {
+        if (name === "has_active_opencode_legal_hold_for_user") {
+          return badAnswer;
+        }
+        return defaultRpcResult(name);
+      });
+      const res = await deleteAccount("user-123", "test@example.com");
+      expect(res.success).toBe(false);
+      expect(res.error).toContain("could not be verified");
+      expect(mockFrom).not.toHaveBeenCalled();
+      expect(mockAuth.admin.deleteUser).not.toHaveBeenCalled();
+    }
+
+    // Happy path invokes atomic anonymise_opencode_all_with_legal_hold_guard strictly before deleteUser
+    setupSupabaseMocks({ user: { id: "user-123", email: "test@example.com" } });
+    const order: string[] = [];
+    mockRpc.mockImplementation(async (name: string) => {
+      order.push(`rpc:${name}`);
+      return defaultRpcResult(name);
+    });
+    mockAuth.admin.deleteUser.mockImplementation(async () => {
+      order.push("auth:deleteUser");
+      return { data: {}, error: null };
+    });
+
+    const ok = await deleteAccount("user-123", "test@example.com");
+    expect(ok).toEqual({ success: true });
+    expect(order.indexOf("rpc:has_active_opencode_legal_hold_for_user")).toBe(0);
+    expect(order.indexOf("rpc:anonymise_opencode_all_with_legal_hold_guard")).toBeGreaterThan(0);
+    expect(order.indexOf("rpc:anonymise_opencode_all_with_legal_hold_guard")).toBeLessThan(
+      order.indexOf("auth:deleteUser"),
+    );
   });
 });
 

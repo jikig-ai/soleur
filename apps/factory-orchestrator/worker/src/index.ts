@@ -23,16 +23,17 @@ import {
   RAW_DOT_SEGMENT_RE,
   TERMINAL_RUN_STATUSES,
   UTF8_DECODER,
+  assertHashedCallbackPayload,
   assertMinimalOrchestratorPayload,
   assertSegmentId,
   isRecord,
   readCapped,
   type CompoundingMessage,
   type GuardRefusalReason,
-  type MinimalOrchestratorEnvelope,
   type OrchestratorProvider,
   type PrivacyEraseResponse,
   type RunStateRepository,
+  type StageCallbackPayload,
   type TelemetryEvent,
   type TelemetrySink,
   type TenantManifestExportOptions,
@@ -51,11 +52,14 @@ import {
 } from "./compounding-pipeline.ts";
 import { MAIN_GUARD_HMAC_DOMAIN, MainGuardDO, type MainGuardDONamespace } from "./main-guard-do.ts";
 import { buildSentryCompatibleEvent, createDefaultSentrySink } from "./telemetry.ts";
+import { FactoryRunWorkflow, type DispatchMode } from "./workflow.ts";
+import { scheduleRunnerPurge, type RunnerPurgeBindingPort } from "./runner-purge-workflow.ts";
 import {
   BoundedNonceStore,
-  FactoryRunWorkflow,
+  projectIdHash as hashProjectId,
+  tenantIdHash as hashTenantId,
   verifyCanonicalHmacHeader,
-} from "./workflow.ts";
+} from "../../contract/canonical-hmac.ts";
 
 /** Dedicated cryptographic HMAC domain for Worker privacy endpoints (EC-4). */
 export const PRIVACY_HMAC_DOMAIN = "soleur-factory/v1/privacy";
@@ -82,6 +86,20 @@ export interface FactoryWorkerEnv {
   readonly durableInbox?: DurableCallbackInboxPort;
   readonly telemetry?: TelemetrySink;
   readonly nowMs?: () => number;
+  /**
+   * The resolved dispatch mode (`resolveDispatchModeName`), reported by `/health`. In
+   * `hetzner_tunnel` mode stage callbacks carry `tenantIdHash` / `projectIdHash` and a required
+   * `stageAttempt` (F1, F21). Absent means `staging_sink`.
+   */
+  readonly dispatchMode?: DispatchMode | "unresolved";
+  /**
+   * Runner purge scheduling (F6): absent when no runner purge config resolves (nothing is
+   * scheduled); `misconfigured` when a runner binding exists but fails resolution (erase answers
+   * `art17_purge_incomplete` 503 with phase `runner_purge_schedule`).
+   */
+  readonly runnerPurge?:
+    | { readonly kind: "configured"; readonly binding: RunnerPurgeBindingPort }
+    | { readonly kind: "misconfigured"; readonly reason: string };
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -376,7 +394,7 @@ async function handlePrivacyRequest(
         const tombstone = await store.installTenantTombstone(tenantId);
 
         const incompleteEraseResponse = (opts: {
-          readonly phase: "cancel_runs" | "postgres_erase" | "r2_purge";
+          readonly phase: "runner_purge_schedule" | "cancel_runs" | "postgres_erase" | "r2_purge";
           readonly cause?: string;
           readonly errName?: string;
           readonly deletedCount: number;
@@ -423,6 +441,36 @@ async function handlePrivacyRequest(
           };
           return jsonResponse(body, 503);
         };
+
+        // 1b. Schedule the runner purge right after the tombstone (F6), before the phases below,
+        //     each of which can return 503 early. Params carry the hash only (F19).
+        if (env.runnerPurge !== undefined) {
+          if (env.runnerPurge.kind === "misconfigured") {
+            return incompleteEraseResponse({
+              phase: "runner_purge_schedule",
+              cause: env.runnerPurge.reason,
+              deletedCount: 0,
+              pagesScanned: 0,
+              tombstoneExpiresAtIso: tombstone.tombstoneExpiresAtIso,
+            });
+          }
+          const scheduled = await scheduleRunnerPurge({
+            binding: env.runnerPurge.binding,
+            tenantIdHash,
+            nowMs: nowMs(),
+            telemetry: sink,
+          });
+          if (!scheduled.ok) {
+            return incompleteEraseResponse({
+              phase: "runner_purge_schedule",
+              cause: scheduled.cause,
+              errName: scheduled.errName,
+              deletedCount: 0,
+              pagesScanned: 0,
+              tombstoneExpiresAtIso: tombstone.tombstoneExpiresAtIso,
+            });
+          }
+        }
 
         let cancelledRunCount: number | undefined;
         let postgresRowsDeleted: number | undefined;
@@ -686,6 +734,7 @@ function buildWorkerHandler(
             status: "ok",
             surface: "factory-orchestrator-gate2",
             mode: "staging-qualified",
+            dispatchMode: env.dispatchMode ?? "staging_sink",
           });
         }
 
@@ -748,9 +797,14 @@ function buildWorkerHandler(
             return jsonResponse({ reason: "invalid_envelope_value" }, 400);
           }
 
-          let cleanPayload: MinimalOrchestratorEnvelope;
+          // hetzner_tunnel callbacks carry hashed identity only (F1, F21): a raw tenantId or
+          // projectId is a 400 there; staging_sink keeps the raw-identity envelope.
+          const hashedMode = env.dispatchMode === "hetzner_tunnel";
+          let cleanPayload: StageCallbackPayload;
           try {
-            cleanPayload = assertMinimalOrchestratorPayload(parsed, "workflow", sink);
+            cleanPayload = hashedMode
+              ? assertHashedCallbackPayload(parsed, "workflow", sink)
+              : assertMinimalOrchestratorPayload(parsed, "workflow", sink);
           } catch (err) {
             if (err instanceof GuardRefusalError) {
               return jsonResponse({ reason: err.reason }, err.statusCode);
@@ -760,6 +814,18 @@ function buildWorkerHandler(
 
           if (cleanPayload.opKey !== undefined && cleanPayload.opKey !== opKey) {
             return jsonResponse({ reason: "invalid_envelope_value" }, 400);
+          }
+
+          if (hashedMode && cleanPayload.stageAttempt === undefined) {
+            sink.emit({
+              event: "callback_refusal",
+              level: "warning",
+              reason: "stale_execution_epoch",
+              surface: "worker_callback",
+              runId: cleanPayload.runId,
+              extra: { cause: "stage_attempt_required" },
+            });
+            return jsonResponse({ reason: "stale_execution_epoch" }, 409);
           }
 
           if (env.runRepo === undefined) {
@@ -790,7 +856,11 @@ function buildWorkerHandler(
             // return 410 tenant_erased before 404 run_not_found so late callbacks receive the contracted status.
             if (env.artifactBucket !== undefined) {
               const store = new CloudflareR2ArtifactStore(env.artifactBucket, sink, nowMs);
-              if (await store.isTenantErased(cleanPayload.tenantId)) {
+              const erased =
+                "tenantIdHash" in cleanPayload
+                  ? await store.isTenantErasedByHash(cleanPayload.tenantIdHash)
+                  : await store.isTenantErased(cleanPayload.tenantId);
+              if (erased) {
                 sink.emit({
                   event: "callback_refusal",
                   level: "warning",
@@ -815,13 +885,18 @@ function buildWorkerHandler(
             return jsonResponse({ reason: "run_already_terminal" }, 409);
           }
 
-          // Exact executionEpoch === currentExecutionEpoch equality + full run ownership check.
+          // Exact executionEpoch === currentExecutionEpoch equality + full run ownership check
+          // (hashed identity compared with the run's hashes in hetzner_tunnel mode, F1/F21).
+          const identityMatches =
+            "tenantIdHash" in cleanPayload
+              ? cleanPayload.tenantIdHash === (await hashTenantId(run.tenantId)) &&
+                cleanPayload.projectIdHash === (await hashProjectId(run.projectId))
+              : cleanPayload.tenantId === run.tenantId && cleanPayload.projectId === run.projectId;
           if (
             cleanPayload.executionEpoch === undefined ||
             cleanPayload.executionEpoch !== run.executionEpoch ||
             String(cleanPayload.executionEpoch) !== headerEpoch ||
-            cleanPayload.tenantId !== run.tenantId ||
-            cleanPayload.projectId !== run.projectId ||
+            !identityMatches ||
             (cleanPayload.stage !== undefined && cleanPayload.stage !== run.stage) ||
             (cleanPayload.stageAttempt !== undefined && cleanPayload.stageAttempt !== run.stageAttempt)
           ) {
@@ -850,7 +925,11 @@ function buildWorkerHandler(
             }
           }
 
-          const dedupKey = `${run.runId}:${opKey}:${cleanPayload.executionEpoch}`;
+          // The attempt joins the dedup key so an attempt's callback never dedups a later attempt's.
+          const dedupKey =
+            cleanPayload.stageAttempt !== undefined
+              ? `${run.runId}:${opKey}:${cleanPayload.executionEpoch}:${cleanPayload.stageAttempt}`
+              : `${run.runId}:${opKey}:${cleanPayload.executionEpoch}`;
           if (env.durableInbox !== undefined) {
             const claim = await env.durableInbox.claimCallback(dedupKey, currentNowMs, 60_000);
             if (claim === "duplicate") {

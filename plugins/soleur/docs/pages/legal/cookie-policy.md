@@ -8,7 +8,7 @@ permalink: legal/cookie-policy/
 <section class="page-hero">
   <div class="container">
     <h1>Cookie Policy</h1>
-    <p>Effective February 20, 2026 | Last Updated December 13, 2026</p>
+    <p>Effective February 20, 2026 | Last Updated December 24, 2026</p>
   </div>
 </section>
 
@@ -18,7 +18,7 @@ permalink: legal/cookie-policy/
 
 **Soleur -- AI Engineering Department**
 
-**Last updated:** December 13, 2026
+**Last updated:** December 24, 2026
 
 ## 1. Introduction
 
@@ -57,6 +57,8 @@ The Soleur Web Platform at [app.soleur.ai](https://app.soleur.ai) uses a limited
 **Note on OAuth sign-in:** When you sign in via an OAuth provider (Google, Apple, GitHub, or Microsoft), your browser is temporarily redirected to the provider's consent page and back. The Supabase PKCE code verifier cookie listed above binds the OAuth exchange to your browser session to help protect against authorization-code interception. No additional cookies are set by the OAuth providers during this redirect flow.
 
 **Note on CSRF protection:** The Web Platform validates the Origin header on state-changing requests as CSRF protection. This is not a cookie but is documented here for transparency. No CSRF token cookie is set.
+
+**Note on error reports:** When something fails, takes far too long or does not work as expected on the Web Platform, your browser may send an error report to our processor Sentry. This sets no cookie and stores nothing on your device. The report includes technical information from your browser, such as its user agent and the page address. We use it only to find and fix faults in the service you asked for, so we do not ask for consent. See Section 5.10 of the [Privacy Policy](/legal/privacy-policy/).
 
 ## 4. Types of Cookies
 

@@ -89,6 +89,7 @@ export async function resolveSoloFounderForInstallation(
   installationId: number,
   repoUrl: string,
   service: ServiceClient,
+  observability: { appKind?: "ops" | "customer" } = {},
 ): Promise<SoloFounderResolution> {
   const chain = service.from("workspaces") as FounderJoinChain;
   // Solo self-join: workspaces w JOIN workspace_members m
@@ -111,6 +112,9 @@ export async function resolveSoloFounderForInstallation(
     reportSilentFallback(error, {
       feature: "github-webhook",
       op: "founder-resolve",
+      ...(observability.appKind
+        ? { tags: { appKind: observability.appKind } }
+        : {}),
       extra: { installationId },
       message:
         "Solo-founder resolution failed — workspaces self-join read error",

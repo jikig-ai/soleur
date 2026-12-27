@@ -98,6 +98,7 @@ OTHER_ROOTS = frozenset([
     "apps/cla-evidence/infra",
     "apps/factory-orchestrator/infra",
     "apps/keyward/infra",
+    "apps/web-platform/infra/cf-sandbox-trial",
     "apps/web-platform/infra/git-data-root-key",
     "apps/web-platform/infra/inngest-provision-rehearsal",
     "apps/web-platform/infra/lb-staging",

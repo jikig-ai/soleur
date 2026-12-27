@@ -183,6 +183,7 @@ LINT_ORPHAN_BATTERY_PATHS=(
   "scripts/lint-orphan-test-suites.sh"                      # SUT
   "scripts/lib/rows-range.sh"                               # sourced --rows preamble/gate (#11647 S2)
   "scripts/lib/repo-write-boundary.sh"                      # copied into the sandbox
+  "scripts/lib/infra-triggers.sh"                           # copied into the sandbox (#14381)
   "apps/web-platform/infra/run-registered-suites.sh"        # copied; a REQUIRED_RUNNERS registration
   # --- consumed workflows, byte-identical to scripts/lint-orphan-consumed-workflows.txt (#9340) ---
   ".github/workflows/apply-delivery-gap-follower.yml"
@@ -197,6 +198,7 @@ LINT_ORPHAN_BATTERY_PATHS=(
   ".github/workflows/build-inngest-config-bundle.yml"
   ".github/workflows/cancel-superseded-pr-runs.yml"
   ".github/workflows/cf-lb-overlay.yml"
+  ".github/workflows/cf-sandbox-trial.yml"
   ".github/workflows/check-inngest-bootstrap-build.yml"
   ".github/workflows/ci.yml"                                # also rides PR_GATE_MACHINERY_PATHS — listed because the enumeration must stay byte-identical to the .txt
   ".github/workflows/cla-evidence-timestamp.yml"
@@ -286,6 +288,7 @@ TEST_ALL_AFFECTED_BATTERY_PATHS=(
   "${PR_GATE_MACHINERY_PATHS[@]}"
   "scripts/lib/rows-range.sh"                               # sourced --rows preamble/gate (#11647 S2)
   "scripts/lib/repo-write-boundary.sh"                      # RWB_LIB
+  "scripts/lib/infra-triggers.sh"                           # copied by build_sandbox (#14381)
   "scripts/lib/test-affected-derive-cache.sh"               # copied & patched by build_sandbox (#14159)
   "scripts/lint-orphan-test-suites.sh"                      # the census linter the sandbox arms drive
   "scripts/test-all-affected.test.sh"                       # SELF — see the note above

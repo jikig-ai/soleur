@@ -44,7 +44,7 @@
 // (D-new-1), so the whole body is wrapped and the catch emits deny.
 // =============================================================================
 
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -88,33 +88,79 @@ export function deriveWriteRoots(spawnCwd = hookSpawnCwd(), envHome = process.en
   return roots;
 }
 
+// Copy of ../kernel-realpath.mjs, not an import: a file this hook loads would need the same write protection as the hook.
+const O_PATH = 0o10000000; // Linux; Node has no constant for it. The file is found but not opened, so a FIFO does not block.
+
+/**
+ * @param {string} path
+ * @returns {string} the real path; otherwise throws the kernel's error (ENOENT, ELOOP, ENAMETOOLONG, EACCES, ENOTDIR, EMFILE),
+ *   or ESTALE when the file has no path
+ */
+function kernelRealpathSync(path) {
+  if (process.platform !== "linux") return realpathSync.native(path);
+  // A file that another process replaces by rename at this moment fails the check below, so look again before giving up.
+  for (let tries = 3; tries > 0; tries--) {
+    const fd = openSync(path, O_PATH | constants.O_RDONLY);
+    try {
+      let real;
+      try {
+        real = readlinkSync(`/proc/self/fd/${fd}`);
+      } catch (err) {
+        if (/** @type {NodeJS.ErrnoException} */ (err).code !== "ENOENT") throw err;
+        return realpathSync.native(path); // no /proc here; the file itself was found
+      }
+      // The text must lead back to the same file: a pipe reads as `pipe:[1]`, a file removed meanwhile as `<path> (deleted)`.
+      const here = fstatSync(fd);
+      const there = lstatSync(real, { throwIfNoEntry: false });
+      if (there?.ino === here.ino && there.dev === here.dev) return real;
+    } finally {
+      closeSync(fd);
+    }
+  }
+  // Never ENOENT here: callers take that for a file that is yet to be written.
+  throw Object.assign(new Error("ESTALE: the file has no path that leads back to it"), { code: "ESTALE" });
+}
+
+/**
+ * As above, and for a path that does not exist yet: the real path of its deepest existing ancestor plus the missing rest.
+ * Throws when an existing part cannot be resolved, a link without a target included, because a write would follow that link.
+ *
+ * @param {string} path absolute and normalised
+ * @returns {string}
+ */
+function kernelRealpathOfTargetSync(path) {
+  try {
+    return kernelRealpathSync(path);
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code !== "ENOENT") throw err;
+  }
+  // When a prefix exists, every shorter one does too, so the longest is found by halving.
+  const parts = path.split(sep);
+  let found = 1; // "/"
+  let missing = parts.length + 1;
+  while (missing - found > 1) {
+    const mid = (found + missing) >> 1;
+    try {
+      lstatSync(parts.slice(0, mid).join(sep));
+      found = mid;
+    } catch (err) {
+      if (/** @type {NodeJS.ErrnoException} */ (err).code !== "ENOENT") throw err;
+      missing = mid;
+    }
+  }
+  return join(kernelRealpathSync(parts.slice(0, found).join(sep) || sep), ...parts.slice(found));
+}
+// End of the copy.
+
 // The realpath of `abs`'s nearest existing ancestor, with the missing tail re-appended. An existing
 // entry is detected with lstat, not existsSync: a DANGLING symlink in the clone (`repo/x -> /etc/y`)
 // must be realpath'd (and fail), never skipped as "absent" — the write would follow it outward.
 function realpathOfNearestExisting(abs) {
-  let cur = abs;
-  const rest = [];
-  for (;;) {
-    let present = false;
-    try {
-      lstatSync(cur);
-      present = true;
-    } catch {
-      present = false;
-    }
-    if (present) break;
-    const parent = dirname(cur);
-    if (parent === cur) return null;
-    rest.unshift(basename(cur));
-    cur = parent;
-  }
-  let real;
   try {
-    real = realpathSync(cur);
+    return kernelRealpathOfTargetSync(abs);
   } catch {
     return null; // a dangling or looping link: fail closed
   }
-  return rest.length ? resolve(real, ...rest) : real;
 }
 
 /** null when `p` may be written; otherwise the deny reason. Relative paths resolve against spawnCwd. */
@@ -124,14 +170,14 @@ export function writeOutsideRootsReason(p, roots) {
   const shown =
     `write outside run roots: ${String(p).slice(0, 60)} -- write under the working directory` +
     (roots[1] ? ` or under ${roots[1]}` : "") +
-    " instead";
+    " instead; a path whose symlinks cannot be resolved is refused too, so use the real path";
   const real = realpathOfNearestExisting(resolve(roots[0], p));
   if (!real) return shown;
   for (const root of roots) {
     if (!existsSync(root)) continue;
     let rr;
     try {
-      rr = realpathSync(root);
+      rr = kernelRealpathSync(root);
     } catch {
       continue;
     }
@@ -1428,7 +1474,8 @@ export function decide(input, allowPrefixes, opts = {}) {
       // #12847 review — the pattern gate again on the path the write LANDS on: an in-clone symlink
       // aliasing `.claude/` (or any protected name) must not launder a protected write.
       const landed = resolvedWriteTarget(p, roots);
-      if (landed && protectedWriteMatches(landed).length)
+      if (!landed) return denyDecision("write target cannot be resolved (fail-closed)"); // it changed since the check above
+      if (protectedWriteMatches(landed).length)
         return denyDecision(`protected-path write: ${p.slice(0, 60)} (resolves to a protected path)`);
       return allowDecision();
     }
@@ -1543,7 +1590,7 @@ export function classifyNewRuleDeny(toolName, toolInput, writeRoots = null) {
       // #12824 — decide()'s next gate. Id only: the path never leaves this function.
       if (Array.isArray(writeRoots) && writeRoots.length) {
         if (writeOutsideRootsReason(p, writeRoots)) return "write-outside-roots";
-        const landed = resolvedWriteTarget(p, writeRoots); // decide()'s realpath re-check
+        const landed = resolvedWriteTarget(p, writeRoots); // decide()'s realpath re-check; its refusal of null has no rule id
         const landedMatches = landed ? protectedWriteMatches(landed) : [];
         if (landedMatches.length) return newWriteRule(landedMatches);
       }

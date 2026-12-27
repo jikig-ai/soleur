@@ -319,6 +319,7 @@ mkdir -p "$FX/scripts"
 SB="$TMP/sb"; mkdir -p "$SB/lib"
 cp "$TARGET" "$SB/runner.sh" || { echo "FATAL: sandbox copy failed"; exit 2; }
 cp "$REPO_ROOT/scripts/lib/repo-write-boundary.sh" "$SB/lib/" || { echo "FATAL: lib copy repo-write-boundary failed"; exit 2; }
+cp "$REPO_ROOT/scripts/lib/infra-triggers.sh" "$SB/lib/" || { echo "FATAL: lib copy infra-triggers failed"; exit 2; }
 for lib in test-relevance-paths.sh test-affected-paths.sh affected-glob.sh; do
   cp "$REPO_ROOT/scripts/lib/$lib" "$SB/lib/" || { echo "FATAL: lib copy $lib failed"; exit 2; }
 done

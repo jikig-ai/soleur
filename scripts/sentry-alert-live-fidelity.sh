@@ -29,7 +29,8 @@
 #     own, or evidence the apply did not do what it reported — by construction.
 #   * daily job (no Terraform access): the COMMITTED copy at
 #     apps/web-platform/infra/sentry/alert-reference.json, held equal to the
-#     plan by scripts/sentry-alert-reference-gate.sh in `plan_pr`.
+#     plan by scripts/sentry-alert-reference-gate.sh in the
+#     `sentry-destroy-required` plan steps.
 # It used to be a committed live capture; a rule cannot be live-captured before
 # it is applied, which redded `main` after a complete apply twice (#7772 -> #7985,
 # #7989 -> #8050).

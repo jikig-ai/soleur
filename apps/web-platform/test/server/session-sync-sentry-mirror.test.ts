@@ -12,11 +12,21 @@ import { stripHostGitBlock } from "../helpers/host-git-block";
 process.env.NEXT_PUBLIC_SUPABASE_URL ??= "https://test.supabase.co";
 process.env.SUPABASE_SERVICE_ROLE_KEY ??= "test-service-role-key";
 
-const { reportSilentFallbackSpy, gitWithInstallationAuthSpy, captureMessageSpy, childLog, headThrows } = vi.hoisted(() => ({
+const {
+  reportSilentFallbackSpy,
+  gitWithInstallationAuthSpy,
+  captureMessageSpy,
+  addBreadcrumbSpy,
+  assertCustomerInstallationBoundSpy,
+  childLog,
+  headThrows,
+} = vi.hoisted(() => ({
   /** #12718: the pull's outer catch is driven by a throw inside its try (the HEAD read), never by a git error. */
   headThrows: { value: false },
   reportSilentFallbackSpy: vi.fn(),
   captureMessageSpy: vi.fn(),
+  addBreadcrumbSpy: vi.fn(),
+  assertCustomerInstallationBoundSpy: vi.fn(),
   childLog: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   gitWithInstallationAuthSpy: vi.fn<
     (argv: string[]) => Promise<Buffer>
@@ -78,7 +88,11 @@ vi.mock("@/lib/supabase/tenant", () => {
 
 // #12600 AC5: the REAL warn path and debounce (`mirrorWarnWithDebounce` -> `warnSilentFallback` -> Sentry), observed at
 // the Sentry SDK; `reportSilentFallback` stays a spy for the catch-site rows.
-vi.mock("@sentry/nextjs", () => ({ captureMessage: captureMessageSpy, captureException: vi.fn() }));
+vi.mock("@sentry/nextjs", () => ({
+  captureMessage: captureMessageSpy,
+  captureException: vi.fn(),
+  addBreadcrumb: addBreadcrumbSpy,
+}));
 vi.mock("@/server/observability", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/observability")>()),
   reportSilentFallback: reportSilentFallbackSpy,
@@ -87,6 +101,9 @@ vi.mock("@/server/observability", async (importOriginal) => ({
 // The KB sync reaches its isolated directory only through a resolvable repo URL and a readable HEAD.
 vi.mock("../../server/current-repo-url", () => ({ getCurrentRepoUrl: async () => "https://github.com/acme/widget" }));
 vi.mock("../../server/resolve-installation-id", () => ({ resolveInstallationId: async () => 42 }));
+vi.mock("@/server/github/customer-bindings", () => ({
+  assertCustomerInstallationBound: assertCustomerInstallationBoundSpy,
+}));
 vi.mock("../../server/approval/workspace-head", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../server/approval/workspace-head")>()),
   readWorkspaceHeadRef: () => {
@@ -109,6 +126,11 @@ vi.mock("../../server/logger", () => ({
 import { reportPullHeld, syncPull, syncPush } from "../../server/session-sync";
 import { reportPushHeld } from "../../server/kb-sync-publish";
 import { __resetMirrorDebounceForTests } from "../../server/observability";
+import {
+  INSTALLATION_NOT_BOUND_SESSION_MESSAGE,
+  InstallationNotBoundError,
+  isInstallationNotBoundError,
+} from "../../server/github/installation-errors";
 
 // ADR-044 PR-B: syncPull/syncPush take an injected service client + resolved
 // workspace id. These tests force the catch path; a minimal stub suffices.
@@ -129,6 +151,9 @@ beforeEach(() => {
   throwOnPullPush = null;
   headThrows.value = false;
   captureMessageSpy.mockReset();
+  addBreadcrumbSpy.mockReset();
+  assertCustomerInstallationBoundSpy.mockReset();
+  assertCustomerInstallationBoundSpy.mockResolvedValue(undefined);
   childLog.info.mockReset();
   childLog.warn.mockReset();
   __resetMirrorDebounceForTests();
@@ -207,6 +232,32 @@ describe("session-sync — Sentry mirror sweep (#4224 Phase 3)", () => {
     const pushLine = childLog.warn.mock.calls.find(([, msg]) => /Sync push failed/.test(String(msg)));
     expect(pushLine?.[0]).toEqual({ userId: "user-1", errName: "KbSyncError", reason: "isolated_refused" });
     for (const [o] of childLog.warn.mock.calls) expect(Object.keys((o as object) ?? {})).not.toContain("err");
+  });
+});
+
+describe("customer installation binding re-check", () => {
+  test.each([
+    ["syncPull", () => syncPull("user-1", "/tmp/workspace", STUB_SERVICE, "ws-unbound")],
+    ["syncPush", () => syncPush("user-1", "/tmp/workspace", STUB_SERVICE, "ws-unbound")],
+  ] as const)("%s refuses an unbound workspace before token-bearing git", async (op, run) => {
+    assertCustomerInstallationBoundSpy.mockRejectedValue(new InstallationNotBoundError(42));
+
+    const error: unknown = await run().catch((err: unknown) => err);
+    expect(isInstallationNotBoundError(error)).toBe(true);
+    if (!isInstallationNotBoundError(error)) throw new Error("Expected a typed installation refusal");
+    expect(error.message).toBe(INSTALLATION_NOT_BOUND_SESSION_MESSAGE);
+    expect(assertCustomerInstallationBoundSpy).toHaveBeenCalledWith(42);
+    expect(gitWithInstallationAuthSpy).not.toHaveBeenCalled();
+
+    expect(addBreadcrumbSpy).toHaveBeenCalledTimes(1);
+    expect(addBreadcrumbSpy).toHaveBeenCalledWith({
+      category: "session-sync",
+      message: INSTALLATION_NOT_BOUND_SESSION_MESSAGE,
+      level: "info",
+      data: { op, workspaceId: "ws-unbound", reason: "installation_not_bound" },
+    });
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(captureMessageSpy).not.toHaveBeenCalled();
   });
 });
 

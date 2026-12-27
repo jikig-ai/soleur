@@ -159,7 +159,12 @@ export async function writeC4Diagram(
     if (!sync.ok && sync.held) {
       saveHeld = true;
     } else if (!sync.ok) {
-      if (sync.errorClass !== "non_fast_forward") Sentry.captureException(sync.error);
+      if (
+        sync.errorClass !== "non_fast_forward" &&
+        sync.errorClass !== "installation_not_bound"
+      ) {
+        Sentry.captureException(sync.error);
+      }
       return {
         ok: false,
         status: 500,
@@ -550,12 +555,14 @@ async function rerenderAndCommit(
     // workspace was deliberately not updated; the self-heal already emitted it.
     if (!resync.ok && resync.held) return { rerendered: false, workspaceSyncPending: true };
     if (!resync.ok) {
-      reportSilentFallback(null, {
-        feature: "c4-rerender",
-        op: "resync",
-        extra: { userId, relativePath, err: String(resync.error) },
-        message: "c4 re-render: JSON committed but re-sync failed",
-      });
+      if (resync.errorClass !== "installation_not_bound") {
+        reportSilentFallback(null, {
+          feature: "c4-rerender",
+          op: "resync",
+          extra: { userId, relativePath, err: String(resync.error) },
+          message: "c4 re-render: JSON committed but re-sync failed",
+        });
+      }
       // The model IS committed on GitHub but not on this clone, so the page
       // keeps the old diagram until a re-save re-syncs it (#8695).
       return { rerendered: false, diagnostic: RETRY_DIAGNOSTIC };
