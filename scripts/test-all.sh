@@ -3921,6 +3921,9 @@ _affected_edge_token() {
   # or `2>&1` there (the unwalked-SUT learning, 2026-11-02); any other spelling falls to the greedy arm.
   if (( _ET_NOD1 == 0 )) && [[ "$_p" == *'$(cd'* ]] && [[ "$_p" =~ \$\(cd[[:space:]]+\"?([^\"\&\)]+)\"?([[:space:]]+2[>](/dev/null|&1))?[[:space:]]*\&\&[[:space:]]*pwd([[:space:]]+-P)?\) ]]; then
     local _cdm="${BASH_REMATCH[0]}" _cdt="${BASH_REMATCH[1]}"
+    # An unquoted target comes with what stands between it and the `&&`: a blank, or a redirect.
+    _cdt="${_cdt%"${_cdt##*[![:space:]]}"}"
+    if [[ "$_cdt" == *[[:space:]]'2>/dev/null' ]]; then _cdt="${_cdt%2>/dev/null}"; _cdt="${_cdt%"${_cdt##*[![:space:]]}"}"; fi
     # Only a FULLY resolved target is normalised: `cd "$REPO_ROOT/.." && pwd` (a variable rebuilt from a
     # variable) cannot be resolved here, and normpath would collapse its `$REPO_ROOT/..` to `.`, a path that
     # is not what the file means. Such a token keeps the greedy fallback below, exactly as before.
@@ -4139,9 +4142,10 @@ _affected_file_edges_uncached() {
   # stream. At ~440 registrations each fanning out through helpers, per-line
   # subshell+sed pairs were the pre-pass's dominant fork cost.
   # The same shape for all four passes: the output is captured, so the status of every stage is read before a line of it is used,
-  # and the split needs no temp file. The outer redirect hides grep's own messages.
+  # and the split needs no temp file. The outer redirect hides grep's own messages. `-a`: without it GNU grep prints no line of a
+  # file that holds a NUL byte, or an invalid one in a UTF-8 locale.
   local _feed
-  { _feed="$(grep -hE '(^|[[:space:]])(source|\.)[[:space:]]+|from[[:space:]]+["'"'"']|require\(|import[[:space:]]+["'"'"']|import\(|load[[:space:]]+|^[[:space:]]*(import|from)[[:space:]]+[a-zA-Z0-9_.]' "$_f" | sed -E \
+  { _feed="$(grep -ahE '(^|[[:space:]])(source|\.)[[:space:]]+|from[[:space:]]+["'"'"']|require\(|import[[:space:]]+["'"'"']|import\(|load[[:space:]]+|^[[:space:]]*(import|from)[[:space:]]+[a-zA-Z0-9_.]' "$_f" | sed -E \
       -e "s/^.*(source|\.)[[:space:]]+['\"]?(\\\$\\(dirname[^)]*\\)[^'\"[:space:]]*).*/\2/" \
       -e "s/^.*(source|\.)[[:space:]]+['\"]?([^'\"[:space:]]+).*/\2/" \
       -e "s/^.*from[[:space:]]+['\"]([^'\"]+).*/\1/" \
@@ -4170,7 +4174,7 @@ _affected_file_edges_uncached() {
   # substitute against that map. Unresolvable vars die at the -e filter.
   local -a _vn=() _vv=()
   local _vl _an _av
-  { _feed="$(grep -hE '^[[:space:]]*(export[[:space:]]+)?(declare[[:space:]]+-[a-zA-Z]+[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=' "$_f"; _affected_feed_rc "$?")" || _affected_feed_broken "$_f" "$?"; } 2>/dev/null
+  { _feed="$(grep -ahE '^[[:space:]]*(export[[:space:]]+)?(declare[[:space:]]+-[a-zA-Z]+[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=' "$_f"; _affected_feed_rc "$?")" || _affected_feed_broken "$_f" "$?"; } 2>/dev/null
   _affected_split "$_feed" $'\n'
   for _vl in ${_ASL[@]+"${_ASL[@]}"}; do
     # A plain line (ASCII, only blanks before the name) is split with string operations, which cost less than two regex
@@ -4219,7 +4223,7 @@ _affected_file_edges_uncached() {
   local _l _tok _inv_words='source|\.|bash|sh|python3?|node|bun'
   # A leaf follows only the words that load code (`source`, `.`), including through a variable.
   (( _is_leaf )) && _inv_words='source|\.'
-  { _feed="$(grep -hE "(^|[[:space:](&|;])(${_inv_words})[[:space:]]+[\"']?[^[:space:]]" "$_f"; _affected_feed_rc "$?")" || _affected_feed_broken "$_f" "$?"; } 2>/dev/null
+  { _feed="$(grep -ahE "(^|[[:space:](&|;])(${_inv_words})[[:space:]]+[\"']?[^[:space:]]" "$_f"; _affected_feed_rc "$?")" || _affected_feed_broken "$_f" "$?"; } 2>/dev/null
   _affected_split "$_feed" $'\n'
   for _l in ${_ASL[@]+"${_ASL[@]}"}; do
     _affected_resolve_vars "$_l"; _l="$_RV"
@@ -4260,7 +4264,7 @@ _affected_file_edges_uncached() {
   # positions deep, a heredoc payload, or a redirected operand no invocation
   # grep can see. Substitution resolves the vars pass 2 already collected;
   # tokens still carrying an unresolvable `$` die at the -e filter.
-  { _feed="$(grep -ohE '\$[A-Za-z_{][A-Za-z0-9_}]*(/[A-Za-z0-9_.$}{-]+)+' "$_f" | sort -u; _affected_feed_rc "${PIPESTATUS[@]}")" || _affected_feed_broken "$_f" "$?"; } 2>/dev/null
+  { _feed="$(grep -aohE '\$[A-Za-z_{][A-Za-z0-9_}]*(/[A-Za-z0-9_.$}{-]+)+' "$_f" | sort -u; _affected_feed_rc "${PIPESTATUS[@]}")" || _affected_feed_broken "$_f" "$?"; } 2>/dev/null
   _affected_split "$_feed" $'\n'
   for _p in ${_ASL[@]+"${_ASL[@]}"}; do
     _affected_resolve_vars "$_p"; _p="$_RV"

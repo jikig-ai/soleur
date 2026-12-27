@@ -53,3 +53,8 @@ still fails is row 16 (a stalled run and its grandchildren are killed): the imag
 
 Two faults of the tests themselves came up there. The mini repository declared no `TEST_RELEVANCE_PREFIXES`, which bash before 4.4
 calls an unbound variable. And one older row replaced a line with `${text/pattern/}`, which did not finish within ten minutes on 3.2.
+
+## Commit 2: rows first
+
+In `scripts/test-affected-derive.test.sh`, B19 (now asks for `-a`), N1 to N5 (one file with a NUL byte per feed) and U1, U2 (an unquoted
+`cd` target, plain and with `2>/dev/null`) failed before the code and pass after it: 228 of 228. U3 and U4 passed before and still do.

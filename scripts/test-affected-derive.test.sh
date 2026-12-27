@@ -453,7 +453,7 @@ asg_map() { # asg_map <locale> <fast|regex>
     /^  # Index the map for _affected_resolve_vars/ {print "  for (( _k=0; _k<${#_vn[@]}; _k++ )); do printf \"%s=%s;\" \"${_vn[$_k]}\" \"${_vv[$_k]}\"; done; return 0"}
     off == "regex" && index($0, fast) {print "    _an=\" \""; next}
     {print}' "$DERIVE_SRC" > "$_src"
-  LC_ALL="$1" derive_run "$FXW" 'grep() { command grep -a "$@"; }; eval "$(cat "assign-src.'"$2"'")"; _affected_file_edges_uncached assign.sh' 2>&1
+  LC_ALL="$1" derive_run "$FXW" 'eval "$(cat "assign-src.'"$2"'")"; _affected_file_edges_uncached assign.sh' 2>&1
 }
 _asg_want='A=x" y "z;B=plain;E=a;G=tab;H=exp;I=dec;J=k=v=w;K=v;L=;M=1;O=a;'
 _asg_c="$(asg_map C fast)"; _asg_cr="$(asg_map C regex)"
@@ -462,8 +462,8 @@ if [[ "$_asg_n" == "1/1" && "$_asg_c" == "$_asg_cr" && "$_asg_c" == "$_asg_want"
 else
   fail "P1: anchors $_asg_n, fast $(printf '%q' "$_asg_c") regex $(printf '%q' "$_asg_cr")"
 fi
-# In a UTF-8 locale `.` refuses an invalid byte, so such a line belongs to the regexes. GNU grep drops the line there, a grep
-# that does not look for binary text passes it on; asg_map reads with `-a` so the line reaches the loop.
+# In a UTF-8 locale `.` refuses an invalid byte, so such a line belongs to the regexes. The feed reads with `-a`, so grep hands
+# the line on; without it GNU grep calls the file binary there and prints none of its lines.
 if [[ -z "$_r3d_loc" ]]; then
   skip_or_fail "P2" "a UTF-8 locale (C.UTF-8, en_US.UTF-8)"
 else
@@ -1882,8 +1882,8 @@ print(" ".join(out))
 PY
 _cen_want='$(printf |sed $(compgen $(compgen $(grep |sed $(grep $(grep $(grep |sort $(printf |tr'
 cases=$((cases + 1))
-_cen="$(python3 -I "$CENSUS" "$DERIVE_SRC" 2>&1)"
-if [[ "$_cen" == "$_cen_want" ]]; then pass "B19: every command in the derive block is on the reviewed list and reports a failure"; else fail "B19: $(printf '%s' "${_cen:0:900}" | head -20)"; fi
+_cen="$(python3 -I "$CENSUS" "$DERIVE_SRC" need-a 2>&1)"
+if [[ "$_cen" == "$_cen_want" ]]; then pass "B19: every command in the derive block is on the reviewed list and reports a failure, and each grep that reads a file has -a"; else fail "B19: $(printf '%s' "${_cen:0:900}" | head -20)"; fi
 # B20: the scan sees what it is there for. Each line below, added to the block, must change its answer.
 cases=$((cases + 1))
 _b20=""; _b20n=0
@@ -1946,13 +1946,53 @@ cases=$((cases + 1))
 _b27="$(for _fn in _affected_glob_split _affected_split; do bash -c 'set -uo pipefail; source "$1"; eval "$(cat "$2")"; _NL=$'"'"'\n'"'"'; _DEH_SRC=""; _DEH_N=""; _diff_names="a/b.txt"; unset -f "$3"; _diff_edge_hit "glob:kb/*.sh" 2>/dev/null; printf "%s;" "$?"' _ "$REPO_ROOT/scripts/lib/affected-glob.sh" "$DEH_SRC_F" "$_fn"; done)"
 if [[ "$_b27" == "0;0;" ]]; then pass "B27: without either helper a glob edge counts as touched"; else fail "B27: '${_b27:0:80}' (want '0;0;')"; fi
 
+# ---- #14651: a NUL byte hides nothing -----------------------------------------------------------------------
+# One file per feed, so that a feed without `-a` cannot hide behind another one that finds the same path. Each file ends in a NUL
+# byte, which makes GNU grep call the whole file binary; `plain-` is the same text without it.
+FXN="$TESTROOT/fx-nul"
+mkdir -p "$FXN/lib"; assert_fixture_dir "$FXN"
+printf 'echo x\n' > "$FXN/lib/x.sh"; printf 'load y\n' > "$FXN/lib/y.bash"; printf 'export {};\n' > "$FXN/lib/z.ts"
+nul_row() { # nul_row <id> <file name> <text> <wanted edges>
+  local _n="$FXN/$2" _p="$FXN/plain-$2" _a _b
+  printf '%s' "$3" > "$_p"; { printf '%s' "$3"; printf '# \0\n'; } > "$_n"
+  _a="$(derive_run "$FXN" "_affected_reset_edges; _affected_file_edges '$2'; printf '%s ' \${_AC_EDGES[@]+\"\${_AC_EDGES[@]}\"}" 2>&1)"
+  _b="$(derive_run "$FXN" "_affected_reset_edges; _affected_file_edges 'plain-$2'; printf '%s ' \${_AC_EDGES[@]+\"\${_AC_EDGES[@]}\"}" 2>&1)"
+  if [[ "$(LC_ALL=C tr -dc '\000' < "$_n" | wc -c)" -eq 1 && "$_a" == "$4" && "$_b" == "$4" ]]; then
+    pass "$1: $2 has the same edges with and without a NUL byte"
+  else
+    fail "$1: $2: with NUL '${_a:0:200}', without '${_b:0:200}' (want '$4')"
+  fi
+}
+cases=$((cases + 1)); nul_row N1 load.bats $'load \'lib/y.bash\'\n' '^lib/y.bash '
+cases=$((cases + 1)); nul_row N2 imp.ts $'import { z } from \'./lib/z.ts\';\n' '^lib/z.ts '
+cases=$((cases + 1)); nul_row N4 run.sh $'bash lib/x.sh\n' '^lib/x.sh '
+cases=$((cases + 1)); nul_row N5 cat.sh $'cat "$HERE/lib/x.sh"\n' '^lib/x.sh '
+# N3: the assignment feed only fills the variable map, and the feeds that use the map read the same file; so the row reads the map.
+cases=$((cases + 1))
+printf 'NV="lib/x.sh"\n# \0\n' > "$FXN/var.sh"
+cp "$FXB/map-src.sh" "$FXN/map-src.sh"
+_n3="$(DERIVE_BLOCK="$FXN/map-src.sh" derive_run "$FXN" '_affected_file_edges_uncached var.sh' 2>&1)"
+if [[ "$(LC_ALL=C tr -dc '\000' < "$FXN/var.sh" | wc -c)" -eq 1 && "$_n3" == "NV=lib/x.sh;" ]]; then pass "N3: an assignment in a file with a NUL byte enters the variable map"; else fail "N3: map $(printf '%q' "${_n3:0:200}")"; fi
+
+# ---- #14651: an unquoted cd target -----------------------------------------------------------------------------
+# The pattern takes everything up to the `&&`, so an unquoted target came with a blank or a redirect behind it and named no directory.
+cd_row() { # cd_row <id> <assignment> <wanted edges>
+  printf '%s\nbash "$R/x.sh"\n' "$2" > "$FXN/cd-$1.sh"
+  local _a; _a="$(derive_run "$FXN" "_affected_reset_edges; _affected_file_edges 'cd-$1.sh'; printf '%s ' \${_AC_EDGES[@]+\"\${_AC_EDGES[@]}\"}" 2>&1)"
+  if [[ "$_a" == "$3" ]]; then pass "$1: $2 leads to lib/x.sh"; else fail "$1: $2: '${_a:0:200}' (want '$3')"; fi
+}
+cases=$((cases + 1)); cd_row U1 'R="$(cd lib && pwd)"' '^lib/x.sh '
+cases=$((cases + 1)); cd_row U2 'R="$(cd lib 2>/dev/null && pwd)"' '^lib/x.sh '
+cases=$((cases + 1)); cd_row U3 'R="$(cd "lib" 2>/dev/null && pwd)"' '^lib/x.sh '
+cases=$((cases + 1)); cd_row U4 'R="$(cd lib 2>&1 && pwd -P)"' '^lib/x.sh '
+
 # ---- verdict accounting -----------------------------------------------------------------------------
 echo ""
 if (( PASS + FAIL != cases )); then
   echo "[FATAL] verdict mismatch: PASS($PASS)+FAIL($FAIL) != cases($cases) — a row was skipped" >&2
   exit 2
 fi
-MIN_CASES=219
+MIN_CASES=228
 if (( cases + SKIPPED < MIN_CASES )); then
   echo "[FATAL] only $cases cases ran (+$SKIPPED skipped) — below the $MIN_CASES floor" >&2
   exit 2

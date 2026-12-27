@@ -28,16 +28,16 @@ Local runs: `systemd-run --user --scope -q -p CPUQuota=200% -p MemoryMax=4G`, on
 - [x] 2.11 `_sc_lookup`: capture, check, print
 - [x] 2.12 `battery-refusal-wait.sh` arm and header; ADR-196 line; `work/SKILL.md` paragraph at least 37 bytes shorter; failure text of rows `q4` and `d` in `scripts/test-all-affected.test.sh`
 - [x] 2.13 `soleur_scratch_session_begin`: version check first, then `${BASHPID:-}`
-- [ ] 2.14 Raise the case floors with the rows; run the changed suites locally; run the two derive suites and the new selection-cache rows on bash 3.2.57
-- [ ] 2.15 Commit 1
+- [x] 2.14 Raise the case floors with the rows; run the changed suites locally; run the two derive suites and the new selection-cache rows on bash 3.2.57
+- [x] 2.15 Commit 1
 
 ## Phase 3: commit 2, the declared change
 
-- [ ] 3.1 Failing rows: NUL file per feed; unquoted `cd` target, plain and with `2>/dev/null`
-- [ ] 3.2 `-a` on the four feed `grep` calls; census row now requires it
-- [ ] 3.3 Trim the `cd` target and strip the redirect
-- [ ] 3.4 Remove the `grep -a` stand-in from P1 and P2; correct the comment above P2
-- [ ] 3.5 Commit 2
+- [x] 3.1 Failing rows: NUL file per feed; unquoted `cd` target, plain and with `2>/dev/null`
+- [x] 3.2 `-a` on the four feed `grep` calls; census row now requires it
+- [x] 3.3 Trim the `cd` target and strip the redirect
+- [x] 3.4 Remove the `grep -a` stand-in from P1 and P2; correct the comment above P2
+- [x] 3.5 Commit 2
 
 ## Phase 4: records and wording
 
