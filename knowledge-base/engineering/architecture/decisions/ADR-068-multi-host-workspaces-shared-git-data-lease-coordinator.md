@@ -1778,3 +1778,15 @@ fails later writes no marker but still pages. An erasure from before the save st
 The held leases, the saves not yet pushed, the marker epochs and the worktree chains are one set per process on `globalThis`,
 because the custom server and the Next.js bundle each load their own copy of the modules. The SIGTERM drain
 (`releaseAllHeldLeases`) therefore frees the leases of both.
+
+## Addendum — 2026-12-27 (#12870): unsaved work can be counted; its snapshots will be a second kind of ref
+
+ADR-357 decides how work that no save has pushed is counted, and later saved. The count is live. It lists the store from each web host
+over the replication transport and reads worktrees; it takes no lease and writes no ref.
+
+Two statements above stay true today and will change with later pull requests of #12870:
+
+- `refs/checkpoints/*` is never pushed (addendum of 2026-12-02). Snapshots will use `refs/soleur/worktrees/<id>/flush/` instead, which
+  the fence accepts, and a DSAR export will then have to include them.
+- Uncommitted work is lost on an unplanned crash (Phase 4b). Snapshots at a deploy will not change that: a crash between two deploys
+  can still lose it. What they end is the loss at a *planned* deploy, which this ADR never accepted (#14806).

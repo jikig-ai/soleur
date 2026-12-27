@@ -31,6 +31,7 @@
 #   7. apply-web-platform-infra.yml    job `ci_ssh_token_replace`    (#7095 destroys the credential the other members' SSH bridges use)
 #   8. apply-web-platform-infra.yml    job `vector_redeliver`        (#7542 root remote-exec on web-1; restarts vector + systemd-journald)
 #   9. key-rotate.yml                  job `redeploy`                (#11294: the same track.sh canary-then-prod fleet redeploy as member 1, in its own workflow file)
+#  10. web-worktree-flush.yml          job `count`                   (#12870: read-only, but it holds web-1's deploy lock; in its own workflow file)
 # Plus the WORKFLOW-level member: workspaces-luks-cutover.yml (#6604 freeze — stops/repoints web-1's /mnt/data).
 #
 # NOT a member (negative assertion): the routine `apply` job in
@@ -63,13 +64,14 @@ APPLY_INFRA_WF="${WF_DIR}/apply-web-platform-infra.yml"
 PIPELINE_FIX_WF="${WF_DIR}/apply-deploy-pipeline-fix.yml"
 FREEZE_WF="${WF_DIR}/workspaces-luks-cutover.yml"
 KEY_ROTATE_WF="${WF_DIR}/key-rotate.yml"
+FLUSH_WF="${WF_DIR}/web-worktree-flush.yml"
 
 passes=0
 fails=0
 pass() { passes=$((passes + 1)); }
 fail() { fails=$((fails + 1)); echo "FAIL: $1" >&2; }
 
-for f in "$RELEASE_WF" "$APPLY_INFRA_WF" "$PIPELINE_FIX_WF" "$FREEZE_WF" "$KEY_ROTATE_WF"; do
+for f in "$RELEASE_WF" "$APPLY_INFRA_WF" "$PIPELINE_FIX_WF" "$FREEZE_WF" "$KEY_ROTATE_WF" "$FLUSH_WF"; do
   [ -f "$f" ] || { echo "FAIL: workflow not found at $f" >&2; exit 1; }
 done
 
@@ -155,6 +157,10 @@ if [ "$key_rotate_count" -eq 1 ]; then
 else
   fail "key-rotate.yml: expected exactly 1 'group: web-1-swap' (the redeploy job), found $key_rotate_count"
 fi
+
+# #12870: the unflushed count does not swap web-1, but it holds the host's deploy lock for up to 40 minutes, so a swap that overlapped it
+# would be refused. Its own workflow file, like key-rotate.yml, so it is not part of the count below.
+assert_member "$FLUSH_WF"        "count"                   "worktree-flush-count"
 
 # --- The #6604 freeze workflow (workspaces-luks-cutover.yml) carries web-1-swap at
 # WORKFLOW scope (it is a dedicated dispatch, not a job in a shared workflow), so it

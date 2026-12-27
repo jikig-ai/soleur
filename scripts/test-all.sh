@@ -7224,6 +7224,8 @@ if want_scripts; then
   # B1-B5 boundaries, inventory/sinks, DSAR, Phase 2.2 observability, and manual-only AP-024 Q4 workflow.
   run_suite "tests/scripts/web1-quiesce-gate" bash tests/scripts/test-web1-quiesce-gate.sh
   run_suite "tests/scripts/web1-host-quiesce-workflow" bash tests/scripts/test-web1-host-quiesce-workflow.sh
+  # (#12870, ADR-357) The unflushed count: its manual workflow and the script that reads the last result.
+  run_suite "tests/scripts/web-worktree-flush-workflow" bash tests/scripts/test-web-worktree-flush-workflow.sh
   # (#13351, Guard 4) The serve-only pre-dispatch audit gate of cf-lb-overlay.yml and its workflow step body.
   # scripts/*.test.sh is not globbed, so this line is its only registration.
   run_suite "scripts/cf-lb-predispatch-audit-check" bash scripts/cf-lb-predispatch-audit-check.test.sh

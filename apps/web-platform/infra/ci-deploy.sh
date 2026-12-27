@@ -1156,6 +1156,9 @@ GITHUB_APP_KEY_PROBE_REASON=""
 # by the self-gate's failure tail, reset at the top of resolve_inngest_link, and written by write_state as the closed-enum deploy-state key
 # `inngest_link_selfgate_phase` (ABSENT when empty). The run-log reason stays the constant inngest_link_selfgate_failed.
 INNGEST_LINK_SELFGATE_PHASE=""
+# The result of `flush-count` (#12870), the deploy-state key `flush_count` (ABSENT for every other action). Assigned ONLY from the jq
+# reducer in flush_count_reduce, whose output holds integers, booleans and closed-enum words, so write_state may splice it.
+FLUSH_COUNT_JSON=""
 
 # _gak_enum <value> <a|b|…>: <value> when it is one of the alternatives, else `invalid`. write_state
 # splices these fields into JSON unescaped, so only a closed-enum value may reach it.
@@ -1193,6 +1196,8 @@ write_state() {
   if [[ -n "${INNGEST_LINK_SELFGATE_PHASE:-}" ]]; then
     sgp=",\"inngest_link_selfgate_phase\":\"$(_gak_enum "$INNGEST_LINK_SELFGATE_PHASE" 'connect|handshake|verify|ca_file|request|status|unknown')\""
   fi
+  local fc=""
+  if [[ -n "${FLUSH_COUNT_JSON:-}" ]]; then fc=",\"flush_count\":${FLUSH_COUNT_JSON}"; fi
   # #8743 Phase 2 (ADR-068 constraint (c)): persist `fanout_peers` — the
   # EFFECTIVE SOLEUR_DEPLOY_PEERS list (blank-stripped, minus this host's own
   # IPs) — so cat-deploy-state.sh's `peers` merge knows which peer hosts to
@@ -1228,8 +1233,8 @@ write_state() {
   fi
   # start_ts: schema-stable, consumed by web-platform-release.yml elapsed
   # annotation (#3398). Do NOT rename without updating that workflow.
-  printf '{"start_ts":%d,"end_ts":%d,"exit_code":%d,"component":"%s","image":"%s","tag":"%s","reason":"%s"%s%s%s}\n' \
-    "$START_TS" "$(date +%s)" "$exit_code" "${COMPONENT:-}" "${IMAGE:-}" "${TAG:-}" "$reason" "$gak" "$fp" "$sgp" \
+  printf '{"start_ts":%d,"end_ts":%d,"exit_code":%d,"component":"%s","image":"%s","tag":"%s","reason":"%s"%s%s%s%s}\n' \
+    "$START_TS" "$(date +%s)" "$exit_code" "${COMPONENT:-}" "${IMAGE:-}" "${TAG:-}" "$reason" "$gak" "$fp" "$sgp" "$fc" \
     > "$tmp" 2>/dev/null || {
     logger -t "$LOG_TAG" "write_state: printf/redirect failed"
     rm -f "$tmp"
@@ -4672,6 +4677,136 @@ reap_worktrees_generations() {
   return 0
 }
 
+# --- Unflushed-work count (#12870, ADR-357) -------------------------------------------------------------------
+# How many workspace copies on THIS host hold work that the git-data store cannot be shown to have. Read-only: each root is mounted
+# read-only into a one-shot container of the image the app runs, and nothing is pushed, marked or deleted.
+#
+# A total needs a valid result from EVERY root: each generation under WORKTREE_HOST_ROOT, older kept ones included, and the
+# pre-flip trees under /mnt/data/workspaces. One missing or invalid result makes every number `unknown`; a partial sum is never
+# printed. One root per container, because every generation has the same path inside one.
+readonly WORKSPACES_HOST_ROOT="${WORKSPACES_HOST_ROOT:-/mnt/data/workspaces}"
+# Names of files and trees pass through the scratch space, so it is on the encrypted volume. The parent is 0700 and ours; the child is
+# open because the container's uid is not. The container empties it at start and at exit.
+readonly FLUSH_SCRATCH_ROOT="${FLUSH_SCRATCH_ROOT:-/mnt/data/worktree-flush}"
+# Whole-run budget. The deploy lock is held for the run, so a release waits; ci-deploy-wrapper.sh kills at 4800 s.
+readonly FLUSH_COUNT_BUDGET_SECS="${FLUSH_COUNT_BUDGET_SECS:-2400}"
+# The only prd names the executor gets.
+readonly FLUSH_ENV_NAMES='GIT_DATA_STORE_ENABLED|GIT_DATA_SSH_HOST|GIT_DATA_SSH_HOST_KEY|GIT_TRANSPORT_SSH_PRIVATE_KEY|SUPABASE_URL|NEXT_PUBLIC_SUPABASE_URL|SUPABASE_SERVICE_ROLE_KEY|SENTRY_DSN|SENTRY_USERID_PEPPER|SENTRY_TAG_PEPPER|SOLEUR_HOST_ROSTER'
+FLUSH_ENV_FILE=""
+FLUSH_IMAGE=""
+
+# flush_count_root <generation> <host dir> <dir in the container> <seconds>: one line of JSON, {"generation","totals"} or
+# {"generation","reason"}. Only a result that names this host and this generation, has exactly the expected fields and adds up
+# is accepted.
+flush_count_root() {
+  local gen="$1" src="$2" dst="$3" secs="$4" out="" rc=0 lines="" result="" reason=""
+  if [[ "$secs" -le 0 ]]; then
+    reason=timed_out
+  else
+    docker rm -f soleur-worktree-flush >/dev/null 2>&1 || true
+    # --mount, not -v: docker creates a missing -v source, and a root that is not there has to fail.
+    # Single physical line -c script required for docker-run-tuple.py closed-world tokenization.
+    out="$(
+      docker run --rm --name soleur-worktree-flush --log-driver journald --memory 1536m --memory-swap 1536m \
+        --cap-drop ALL --security-opt no-new-privileges --ulimit core=0 --tmpfs /tmp:rw,nosuid,nodev,size=256m -u 1001 --entrypoint /bin/sh \
+        --mount "type=bind,src=$src,dst=$dst,readonly" \
+        --mount "type=bind,src=$FLUSH_SCRATCH_ROOT/scratch,dst=/scratch" \
+        --env-file "$FLUSH_ENV_FILE" \
+        -e HOME=/tmp \
+        -e "SOLEUR_HOST_KEY=$HOST_KEY" \
+        -e "SOLEUR_HOST_PRIVATE_IP=$PROXY_BIND" \
+        -e "SOLEUR_FLUSH_HOST=$HOST_KEY" \
+        -e "SOLEUR_FLUSH_GENERATION=$gen" \
+        -e SOLEUR_FLUSH_SCRATCH=/scratch \
+        -e "FLUSH_SECONDS=$secs" \
+        "$FLUSH_IMAGE" -c 'set -eu; [ -f /app/dist/server/worktree-flush.cjs ] || exit 44; find /scratch -mindepth 1 -delete; rc=0; timeout -k 10 "$FLUSH_SECONDS" node /app/dist/server/worktree-flush.cjs count || rc=$?; find /scratch -mindepth 1 -delete || true; exit "$rc"' 200>&- 2>/dev/null
+    )" || rc=$?
+    case "$rc" in
+      0 | 3) ;; # the executor's own verdicts: complete, unknown
+      44) reason=executor_absent ;;
+      124) reason=timed_out ;;
+      125) reason=container_refused ;;
+      137) reason=killed ;;
+      *) reason=executor_failed ;;
+    esac
+    if [[ -z "$reason" ]]; then
+      # Exactly one result line: two are not one result.
+      lines="$(printf '%s\n' "$out" | sed -n 's/^WORKTREE_FLUSH_RESULT //p')"
+      result="$(printf '%s\n' "$lines" | jq -sce --arg h "$HOST_KEY" --arg g "$gen" --argjson rc "$rc" '
+        def count: type == "number" and . >= 0 and . == floor and . < 1e15;
+        if length != 1 then empty else .[0] end
+        | if .copy != {host: $h, generation: $g} then empty
+        elif $rc == 0 and .status == "complete"
+          and (.totals | keys) == (["listed","system","clean","flushed","settled","unflushed","reflog_only_commits","ignored_trees","index_locks","tmp_packs","backup_pending","overlay_pending","bytes"] | sort)
+          and ([.totals[] | count] | all)
+          and (.totals | .listed == .clean + .flushed + .settled + .unflushed)
+          then {generation: $g, totals: .totals}
+        elif $rc == 3 and .status == "unknown" then
+          (.reasons[0] | select(IN("root_not_mounted","root_proof_failed","root_unreadable","markers_unreadable","listing_unstable","host_unverified","store_disabled","config_missing"))) as $r
+          | {generation: $g, reason: $r}
+        else empty end' 2>/dev/null)" || result=""
+      if [[ -n "$result" ]]; then
+        printf '%s\n' "$result"
+        return 0
+      fi
+      reason=result_invalid
+    fi
+  fi
+  jq -nc --arg g "$gen" --arg r "$reason" '{generation: $g, reason: $r}'
+}
+
+# flush_count_roots: one `<generation> TAB <host dir> TAB <container dir>` line per root this host must answer for. An entry
+# that is no generation is printed too, with an empty host dir, so that it cannot be left out of the count unseen.
+flush_count_roots() {
+  local listing="" name="" type=""
+  printf 'workspaces\t%s\t/workspaces\n' "$WORKSPACES_HOST_ROOT"
+  listing="$(find "${WORKTREE_HOST_ROOT%/}" -mindepth 1 -maxdepth 1 -printf '%y %f\n' 2>/dev/null)" || return 1
+  while read -r type name; do
+    [[ -n "$type" ]] || continue
+    if [[ "$type" == d && "$name" =~ ^(first-boot|(canary|prod)-[0-9]{8}T[0-9]{6}Z-[0-9]+)$ ]]; then
+      printf '%s\t%s\t/var/lib/soleur/worktrees\n' "$name" "${WORKTREE_HOST_ROOT%/}/$name/worktrees"
+    else
+      printf 'unrecognised\t\t\n'
+    fi
+  done <<<"$listing"
+}
+
+# flush_count_reduce <expected roots, one per line> <live mount sources, or "unreadable">: results on stdin, the state object out.
+# The lock files and temporary packs of a stopped generation block nobody, so only a root that a running container mounts counts.
+flush_count_reduce() {
+  jq -sc --arg h "$HOST_KEY" --arg expected "$1" --arg live "$2" --argjson now "$(date +%s)" '
+    ($expected | split("\n") | map(select(length > 0) | split("\t") | {generation: .[0], src: .[1]})) as $want
+    | ($live | split("\n")) as $mounted
+    | . as $got
+    | ([$got[] | .reason // empty] + (if ([$got[].generation] | sort) == ([$want[].generation] | sort) then [] else ["root_missing"] end) | unique) as $bad
+    | def total(f): if ($bad | length) > 0 then "unknown" else ([$got[] | .totals | f] | add // 0) end;
+      def live_total(f): if $live == "unreadable" or ($bad | length) > 0 then "unknown"
+        else ([$got[] | select(.generation as $g | any($want[]; .generation == $g and (.src as $s | any($mounted[]; . == $s)))) | .totals | f] | add // 0) end;
+      total(.unflushed) as $unflushed
+    | {host: $h, verified_at: $now, unflushed_work: $unflushed, dirty_worktrees: $unflushed,
+       git_index_locks: live_total(.index_locks), tmp_packs: live_total(.tmp_packs),
+       backup_pending: total(.backup_pending), overlay_pending: total(.overlay_pending),
+       listed: total(.listed), clean: total(.clean), flushed: total(.flushed), settled: total(.settled), system: total(.system),
+       reflog_only_commits: total(.reflog_only_commits), ignored_trees: total(.ignored_trees), bytes: total(.bytes),
+       roots: ($want | length), reasons: $bad}'
+}
+
+# The live mount sources of every running container, one per line. A container can stop between the two reads, hence the retry.
+flush_live_mounts() {
+  local ids="" out="" try
+  for try in 1 2 3; do
+    ids="$(docker ps -q 2>/dev/null)" || continue
+    [[ -n "$ids" ]] || return 0
+    # shellcheck disable=SC2086 # one word per container id
+    if out="$(docker inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' $ids 2>/dev/null)"; then
+      printf '%s' "$out"
+      return 0
+    fi
+  done
+  : "$try"
+  printf 'unreadable'
+}
+
 # record_github_app_key_verified_ref <digest-ref>: (#8609 c) persist the digest verify_image_signature
 # just verified under the main-pinned identity, for the fresh-boot overlay's equality check (see
 # GITHUB_APP_KEY_VERIFIED_REF_FILE). Atomic (mktemp 0600 beside the target, then mv). Best-effort:
@@ -5575,7 +5710,7 @@ read -r ACTION COMPONENT IMAGE TAG <<< "$SSH_ORIGINAL_COMMAND"
 
 # Validate action
 if [[ "$ACTION" != "deploy" ]] && [[ "$ACTION" != "restart" ]] \
-   && [[ "$ACTION" != "quiesce" ]] && [[ "$ACTION" != "enable" ]]; then
+   && [[ "$ACTION" != "quiesce" ]] && [[ "$ACTION" != "enable" ]] && [[ "$ACTION" != "flush-count" ]]; then
   logger -t "$LOG_TAG" "REJECTED: unknown action '$ACTION'"
   echo "Error: unknown action '$ACTION'" >&2
   final_write_state 1 "action_unknown"
@@ -5613,6 +5748,23 @@ elif [[ "$ACTION" == "enable" ]]; then
     exit 1
   fi
   logger -t "$LOG_TAG" "ACCEPTED: enable $COMPONENT"
+elif [[ "$ACTION" == "flush-count" ]]; then
+  # flush-count <host-key> _ _ — the read-only count of unsaved workspace copies (#12870, ADR-357). It names its host, because the
+  # answer describes one host: a request that reaches another one is refused, and it is never fanned out.
+  if [[ ! "$COMPONENT" =~ ^[a-z][a-z0-9-]{0,30}$ || "$IMAGE" != "_" || "$TAG" != "_" ]]; then
+    logger -t "$LOG_TAG" "REJECTED: flush-count takes a host key and two placeholders"
+    echo "Error: malformed flush-count" >&2
+    COMPONENT="" IMAGE="" TAG=""
+    final_write_state 1 "command_malformed"
+    exit 1
+  fi
+  if [[ -z "$HOST_KEY" || "$COMPONENT" != "$HOST_KEY" ]]; then
+    logger -t "$LOG_TAG" "REJECTED: flush-count for $COMPONENT reached host key '${HOST_KEY:-unresolved}'"
+    echo "Error: flush-count names another host" >&2
+    final_write_state 1 "flush_count_wrong_host"
+    exit 1
+  fi
+  logger -t "$LOG_TAG" "ACCEPTED: flush-count $COMPONENT"
 else
   # deploy action — validate image and tag
   # Validate component exists in allowlist
@@ -6084,6 +6236,69 @@ if [[ "$ACTION" == "enable" ]]; then
 
   logger -t "$LOG_TAG" "SUCCESS: enable $COMPONENT"
   final_write_state 0 "enabled"
+  exit 0
+fi
+
+# --- Unflushed-work count handler (#12870, ADR-357) ---
+# Exits before the disk check, the registry logins and every deploy step, and never calls fan_out_to_peers.
+if [[ "$ACTION" == "flush-count" ]]; then
+  FLUSH_IMAGE="$(docker inspect --format '{{.Image}}' soleur-web-platform 2>/dev/null || true)"
+  if [[ ! "$FLUSH_IMAGE" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    logger -t "$LOG_TAG" "FAILED: flush-count — no app container to take the image from"
+    final_write_state 1 "flush_count_no_image"
+    exit 1
+  fi
+  if ! validate_worktree_host_root; then
+    final_write_state 1 "worktrees_mount_unsafe"
+    exit 1
+  fi
+  # Three reads, because each path could be shadowed by its own mount.
+  for _fl_dir in "$(dirname "${WORKTREE_HOST_ROOT%/}")" "$WORKTREE_HOST_ROOT" "$WORKSPACES_HOST_ROOT"; do
+    verify_worktrees_luks_mount flush_count "$_fl_dir" || exit 1
+  done
+  if [[ -L "$FLUSH_SCRATCH_ROOT" || -L "$FLUSH_SCRATCH_ROOT/scratch" ]] \
+     || ! mkdir -p "$FLUSH_SCRATCH_ROOT/scratch" || ! chmod 0700 "$FLUSH_SCRATCH_ROOT" || ! chmod 0777 "$FLUSH_SCRATCH_ROOT/scratch"; then
+    logger -t "$LOG_TAG" "FAILED: flush-count — scratch space"
+    final_write_state 1 "flush_count_scratch_failed"
+    exit 1
+  fi
+  verify_worktrees_luks_mount flush_scratch "$FLUSH_SCRATCH_ROOT/scratch" || exit 1
+
+  FLUSH_ENV_FILE="$(mktemp /tmp/flush-env.XXXXXX)"
+  ENV_FILE=""
+  # shellcheck disable=SC2064
+  trap 'rc=$?; rm -f "$FLUSH_ENV_FILE" ${ENV_FILE:+"$ENV_FILE"}; docker rm -f soleur-worktree-flush >/dev/null 2>&1 || true; if [ "$rc" -ne 0 ] && [ ! -f "${STATE_FILE}.final" ]; then write_state "$rc" "unhandled"; fi; rm -f "${STATE_FILE}.final"' EXIT
+  ENV_FILE=$(resolve_env_file)
+  grep -E "^(${FLUSH_ENV_NAMES})=" "$ENV_FILE" > "$FLUSH_ENV_FILE" || true
+  rm -f "$ENV_FILE"
+
+  _fl_roots=""
+  if ! _fl_roots="$(flush_count_roots)"; then
+    logger -t "$LOG_TAG" "FAILED: flush-count — cannot list the worktree generations"
+    final_write_state 1 "flush_count_unlistable"
+    exit 1
+  fi
+  _fl_live="$(flush_live_mounts)"
+  _fl_deadline=$((SECONDS + FLUSH_COUNT_BUDGET_SECS))
+  _fl_results=""
+  while IFS=$'\t' read -r _fl_gen _fl_src _fl_dst; do
+    if [[ "$_fl_gen" == unrecognised ]]; then
+      _fl_one='{"generation":"unrecognised","reason":"generation_unrecognised"}'
+    else
+      _fl_one="$(flush_count_root "$_fl_gen" "$_fl_src" "$_fl_dst" "$((_fl_deadline - SECONDS))" </dev/null)"
+    fi
+    if [[ "$_fl_one" == *'"reason"'* ]]; then logger -t "$LOG_TAG" "WORKTREE_FLUSH_ROOT_UNKNOWN: $_fl_one" || true; fi
+    _fl_results+="$_fl_one"$'\n'
+  done <<<"$_fl_roots"
+
+  FLUSH_COUNT_JSON="$(flush_count_reduce "$_fl_roots" "$_fl_live" <<<"$_fl_results")" || FLUSH_COUNT_JSON=""
+  # The latest result outlives the single deploy-state slot here: scripts/worktree-flush-status.sh reads this line.
+  logger -t "$LOG_TAG" "WORKTREE_FLUSH_COUNT: ${FLUSH_COUNT_JSON:-reduce_failed}" || true
+  if ! jq -e '(.unflushed_work | type) == "number"' >/dev/null 2>&1 <<<"$FLUSH_COUNT_JSON"; then
+    final_write_state 1 "flush_count_unknown"
+    exit 1
+  fi
+  final_write_state 0 "flush_counted"
   exit 0
 fi
 

@@ -12,19 +12,19 @@ starts on the owner's go. No production act runs without the owner's typed go na
 
 ## Phase 1 (PR 1): the read-only count
 
-- [ ] 1.1 Real-git tests first, over a store built by the real push path, including a shallow one.
-- [ ] 1.2 `worktree-snapshot.ts`: the reproducible snapshot of one tree, computed from a server-owned git
+- [x] 1.1 Real-git tests first, over a store built by the real push path, including a shallow one.
+- [x] 1.2 `worktree-snapshot.ts`: the reproducible snapshot of one tree, computed from a server-owned git
       directory on the encrypted volume, ignoring the tree's own git config. Needs a snapshot environment
       and linked-worktree support that `git-isolated-push-dir.ts` and `git-hardened-env.ts` lack today.
-- [ ] 1.3 `git-data-flush-refs.ts`: the only builder and parser of the R1 grammar.
-- [ ] 1.4 `worktree-flush-count.ts`: `CountResult` is `complete` with totals or `unknown` with reasons, so a
+- [x] 1.3 `git-data-flush-refs.ts`: the only builder and parser of the R1 grammar.
+- [x] 1.4 `worktree-flush-count.ts`: `CountResult` is `complete` with totals or `unknown` with reasons, so a
       zero without a full read cannot be expressed. An empty listing needs proof that the roots were read.
-- [ ] 1.5 Build the executor as `dist/server/worktree-flush.cjs` in `build:server`; smoke-test it in the
+- [x] 1.5 Build the executor as `dist/server/worktree-flush.cjs` in `build:server`; smoke-test it in the
       image. It starts Sentry and flushes it before exit.
-- [ ] 1.6 `flush-count` in `ci-deploy.sh` and the workflow verb `count`. It names its host, refuses on any
+- [x] 1.6 `flush-count` in `ci-deploy.sh` and the workflow verb `count`. It names its host, refuses on any
       other and is never fanned out. The host adds up one result per root; a missing one is `unknown`.
       Add `scripts/worktree-flush-status.sh`, which reads the latest result; `--self-test` fails if it cannot.
-- [ ] 1.7 ADR, C4 and census corrections.
+- [x] 1.7 ADR, C4 and census corrections.
 - [ ] 1.8 Run the count on web-1 (typed go). Record duration and memory. Before Phase 2 every unsaved tree
       reads as unflushed: this first number measures scale, not progress.
 

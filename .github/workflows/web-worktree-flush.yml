@@ -1,0 +1,100 @@
+# web-worktree-flush — how many workspace copies on a web host hold work that git-data cannot be shown to have (#12870, ADR-357).
+#
+#   gh workflow run web-worktree-flush.yml --ref main -f host=web-1 -f verb=count
+#
+# `count` is read-only: the host mounts each worktree generation read-only into a one-shot container of the image it runs, and
+# answers with totals. Nothing is pushed, marked or deleted. It is dispatched by hand only, and each dispatch needs the owner's go.
+#
+# The answer is the last line of the "Count" step:
+#   VERDICT=FLUSHED     green: nothing is unsaved
+#   VERDICT=UNFLUSHED   red: the number is on the line above
+#   VERDICT=UNKNOWN     red: there is no total; no number is printed
+# This log is public and holds totals only. One row per workspace copy goes to Better Stack, with no id, path or name.
+# scripts/worktree-flush-status.sh reads the last result again without starting a count.
+#
+# The host holds its deploy lock while it counts (at most 40 minutes), so a release waits for it. Hence the shared group, and the
+# check before it: GitHub keeps ONE waiting run per group and cancels the older one, so a count must not queue behind a release that
+# others already wait for.
+
+name: Web Worktree Flush (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      host:
+        description: "Host key. The deploy endpoint reaches web-1 only."
+        required: true
+        type: choice
+        options:
+          - web-1
+      verb:
+        description: "count: read-only"
+        required: true
+        type: choice
+        options:
+          - count
+
+permissions:
+  contents: read
+
+jobs:
+  clear:
+    name: No release is running or waiting
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Refuse while a release holds or awaits the host
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          for wf in web-platform-release.yml apply-deploy-pipeline-fix.yml; do
+            n="$(gh run list --repo "$REPO" --workflow "$wf" --limit 50 --json status \
+              --jq '[.[] | select(.status != "completed")] | length')" || n=""
+            if [[ ! "$n" =~ ^[0-9]+$ ]]; then
+              echo "::error::could not read the runs of ${wf}; the count was not started."
+              echo "VERDICT=UNKNOWN"
+              exit 1
+            fi
+            if [[ "$n" != "0" ]]; then
+              echo "::error::${n} unfinished run(s) of ${wf}; the count was not started. Run it again when they are done."
+              echo "VERDICT=UNKNOWN"
+              exit 1
+            fi
+          done
+
+  count:
+    name: Count
+    needs: clear
+    runs-on: ubuntu-24.04
+    # Above the poll bound below, which is above the host's own budget (FLUSH_COUNT_BUDGET_SECS, 2400 s).
+    timeout-minutes: 55
+    concurrency:
+      group: web-1-swap
+      cancel-in-progress: false
+    environment: deploy-channel
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Load deploy-channel credentials
+        uses: ./.github/actions/infra-credentials
+        with:
+          doppler-project: soleur-deploy-channel
+          doppler-token-deploy-channel: ${{ secrets.DOPPLER_TOKEN_DEPLOY_CHANNEL }}
+      - name: Count
+        env:
+          TRACK_ACTION: flush-count
+          FLUSH_HOST: ${{ inputs.host }}
+          REDEPLOY_TIMEOUT_S: "2700"
+          REDEPLOY_POLL_INTERVAL_S: "15"
+        run: |
+          set -euo pipefail
+          case "$-" in *x*) echo "::error::xtrace refused on a credential-bearing step (#7797)"; exit 78;; esac
+          bash .github/actions/dispatch-web-redeploy/track.sh

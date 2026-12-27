@@ -10,8 +10,8 @@ import { buildReceiptRef, buildSnapshotRef, type FlushCopy, type FlushOutcome } 
 import { countRoot, parseStoreListing, type CountDeps, type StoreListing, type TreeRow } from "@/server/worktree-flush-count";
 import type { SnapshotUnit, WorkspaceSnapshot } from "@/server/worktree-snapshot";
 
-const COPY: FlushCopy = { host: "web-1", generation: "prod-20261201T000000Z-1" };
-const OLDER: FlushCopy = { host: "web-1", generation: "prod-20261130T000000Z-9" };
+const COPY: FlushCopy = { host: "web-3", generation: "prod-20261201T000000Z-1" };
+const OLDER: FlushCopy = { host: "web-3", generation: "prod-20261130T000000Z-9" };
 const WEB2: FlushCopy = { host: "web-2", generation: COPY.generation };
 const TS = "20261227T101112Z";
 const F = "soleur-shared.flush";
@@ -167,7 +167,7 @@ describe("what sits beside the workspaces", () => {
 
   test("the cron clones are a service entry of /workspaces only", async () => {
     mk(".cron");
-    expect(await totals({ copy: { host: "web-1", generation: "workspaces" } })).toMatchObject({ listed: 0, system: 1 });
+    expect(await totals({ copy: { host: "web-3", generation: "workspaces" } })).toMatchObject({ listed: 0, system: 1 });
   });
 
   test("a moved-aside copy is read as a tree of the same workspace", async () => {

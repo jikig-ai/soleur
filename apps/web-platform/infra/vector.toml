@@ -158,7 +158,7 @@ exclude_matches.SYSLOG_IDENTIFIER = [
   "host-kernel-marker",
   "webhook-tls-health",
 ]
-exclude_matches.CONTAINER_NAME = ["soleur-web-platform", "soleur-egress-gw"]
+exclude_matches.CONTAINER_NAME = ["soleur-web-platform", "soleur-worktree-flush", "soleur-egress-gw"]
 journal_directory = "/var/log/journal"
 batch_size = 16
 
@@ -264,7 +264,8 @@ batch_size = 16
 # pino JSON `level` field in `app_container_warn_filter` below instead.
 [sources.app_container_journald]
 type = "journald"
-include_matches.CONTAINER_NAME = ["soleur-web-platform"]
+# soleur-worktree-flush: the one-shot unflushed-work count (#12870, ADR-357). Same pino JSON, same level filter below.
+include_matches.CONTAINER_NAME = ["soleur-web-platform", "soleur-worktree-flush"]
 journal_directory = "/var/log/journal"
 batch_size = 16
 

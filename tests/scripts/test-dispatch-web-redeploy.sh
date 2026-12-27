@@ -331,6 +331,59 @@ if [ "$RC" = 0 ] && ! grep -q '"peers"' "$TLF"; then
   pass "P9: empty WEB_HOST_PRIVATE_IPS -> no peers key in the POST body (single-host lever)"
 else fail "P9: an empty peers env still sent a peers field" "$(grep '  body' "$TLF")"; fi
 
+# F — TRACK_ACTION=flush-count (#12870): one host's count of unsaved workspace copies.
+# fc_frame <start_ts> <exit> <reason> <flush_count json>: a deploy-status frame of our count on web-3.
+fc_frame() { jq -nc --argjson s "$1" --argjson e "$2" --arg r "$3" --argjson f "$4" '{component:"web-3",tag:"_",reason:$r,exit_code:$e,start_ts:$s,flush_count:$f}'; }
+FC_ZERO='{"host":"web-3","verified_at":1,"unflushed_work":0,"dirty_worktrees":0,"git_index_locks":0,"tmp_packs":0,"backup_pending":0,"overlay_pending":0,"listed":4,"clean":4,"flushed":0,"settled":0,"system":1,"reflog_only_commits":2,"ignored_trees":3,"bytes":9,"roots":2,"reasons":[]}'
+fc_run() { # <name> <terminal frame> [VAR=value ...]
+  local name="$1" frame="$2"; shift 2
+  printf '%s\n' '{"start_ts":100}' "$frame" > "$T/$name.seq"
+  run_case "$name" TRACK_ACTION=flush-count FLUSH_HOST=web-3 SHIM_HEALTH_RC=7 "$@"
+}
+fc_is() { # <label> <rc> <VERDICT word> <verdict token or ->
+  local got; got="$(grep -c '^VERDICT=' "$OUT") $(grep '^VERDICT=' "$OUT" | tail -1)"
+  if [ "$RC" = "$2" ] && [ "$got" = "1 VERDICT=$3" ] && { [ "$4" = - ] || [ "$(verdict)" = "$4" ]; } \
+     && { [ "$3" != UNKNOWN ] || ! grep -q 'unflushed=' "$OUT"; }; then pass "$1"
+  else fail "$1" "rc=$RC got='$got' verdict=$(verdict) $(tail -2 "$OUT")"; fi
+}
+fc_run f1-zero "$(fc_frame 101 0 flush_counted "$FC_ZERO")"
+fc_is "F1: a finished count of zero -> VERDICT=FLUSHED" 0 FLUSHED -
+if grep -qF '"command":"flush-count web-3 _ _"' "$TLF" && ! grep -q 'peers' "$TLF" && ! grep -q '/health' "$TLF"; then
+  pass "F2: the request names one host, and sends no peers although WEB_HOST_PRIVATE_IPS is set"
+else fail "F2: wrong request" "$(grep -E 'CURL|body' "$TLF")"; fi
+fc_run f3-some "$(fc_frame 101 0 flush_counted "$(jq -c '.unflushed_work=3 | .dirty_worktrees=3 | .listed=7' <<< "$FC_ZERO")")"
+fc_is "F3: unsaved copies -> VERDICT=UNFLUSHED, the run fails" 1 UNFLUSHED flush_count_unflushed
+fc_run f4-unknown "$(fc_frame 101 1 flush_count_unknown "$(jq -c '.unflushed_work="unknown" | .dirty_worktrees="unknown" | .reasons=["timed_out"]' <<< "$FC_ZERO")")"
+fc_is "F4: the host has no total -> VERDICT=UNKNOWN and no number" 1 UNKNOWN flush_count_failed
+if grep -q 'causes=timed_out' "$OUT"; then pass "F4b: the cause is printed"; else fail "F4b: no cause" "$(tail -2 "$OUT")"; fi
+n=0
+for f in 'del(.unflushed_work)' '.unflushed_work="0"' '.host="web-2"' '.reasons=["timed_out"]' '.roots=0' '.dirty_worktrees=1' '.bytes=null' '.tmp_packs="::error::x"'; do
+  n=$((n + 1))
+  fc_run "f5-$n" "$(fc_frame 101 0 flush_counted "$(jq -c "$f" <<< "$FC_ZERO")")"
+  fc_is "F5: a success frame with $f is no count" 1 UNKNOWN flush_count_malformed
+done
+fc_run f6-none "$(fc_frame 101 0 flush_counted null)"
+fc_is "F6: a success frame without totals is no count" 1 UNKNOWN flush_count_malformed
+fc_run f7-lock "$(fc_frame 101 1 lock_contention null)"
+fc_is "F7: a refused lock is final, not a wait for the other deploy's result" 1 UNKNOWN flush_count_busy
+fc_run f8-stale "$(fc_frame 100 0 flush_counted "$FC_ZERO")" REDEPLOY_TIMEOUT_S=1
+fc_is "F8: an earlier count's zero is never this run's answer" 1 UNKNOWN flush_count_timeout
+fc_run f9-foreign '{"component":"web-platform","tag":"v1.2.3","reason":"ok","exit_code":0,"start_ts":101}' REDEPLOY_TIMEOUT_S=1
+fc_is "F9: a release's ok frame is not a count" 1 UNKNOWN flush_count_timeout
+fc_run f10-running "$(fc_frame 101 -1 running null)
+$(fc_frame 101 0 flush_counted "$FC_ZERO")"
+fc_is "F10: a running frame is waited out" 0 FLUSHED -
+fc_run f11-post "$(fc_frame 101 0 flush_counted "$FC_ZERO")" SHIM_POST_CODE=403
+fc_is "F11: a rejected request -> VERDICT=UNKNOWN" 1 UNKNOWN redeploy_dispatch_rejected
+fc_run f12-inject "$(fc_frame 101 1 flush_count_unknown "$(jq -c '.unflushed_work="unknown" | .reasons=["::error::x","ok_word"]' <<< "$FC_ZERO")")"
+if [ "$RC" = 1 ] && grep -q 'causes=ok_word\.' "$OUT" && ! grep -q '::error::x' "$OUT"; then
+  pass "F12: a cause outside the word shape is not printed"
+else fail "F12: a remote string reached the log" "$(tail -2 "$OUT")"; fi
+run_case f13-host TRACK_ACTION=flush-count 'FLUSH_HOST=web-3 x'
+if [ "$RC" = 2 ] && [ ! -s "$TLF" ]; then pass "F13: a malformed host key is refused before any request"; else fail "F13: rc=$RC"; fi
+run_case f14-action TRACK_ACTION=flush
+if [ "$RC" = 2 ] && [ ! -s "$TLF" ]; then pass "F14: an unknown action is refused before any request"; else fail "F14: rc=$RC"; fi
+
 echo
 if [ "$fails" -gt 0 ]; then
   printf '=== test-dispatch-web-redeploy: %d passed, %d FAILED ===\n' "$passes" "$fails" >&2
