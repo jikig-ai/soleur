@@ -359,3 +359,30 @@ describe("docker build context: build-included sources do not import excluded on
     ).toEqual([]);
   });
 });
+
+/**
+ * The walks above cover whole directories and the context root. A file re-included BY NAME inside an excluded directory
+ * (`!test/sandbox-isolation.test.ts`) is type-checked by `next build` too, and there even a type-only `import("./x")` must
+ * resolve: #14582 failed the image build that way.
+ */
+describe("docker build context: files re-included by name do not import excluded ones", () => {
+  const lines = dockerignoreLines();
+  const named = lines
+    .filter((l) => /^!(?:test|scripts|infra)\/[^*]+\.(?:ts|tsx|mts)$/.test(l))
+    .map((l) => l.slice(1));
+
+  it("finds the re-included TypeScript files", () => {
+    expect(named).toContain("test/sandbox-isolation.test.ts");
+    expect(named).toContain("test/helpers/mock-supabase.ts");
+  });
+
+  it.each(named)("%s imports only files in the build context", (file) => {
+    const src = fs.readFileSync(path.join(APP_ROOT, file), "utf8").replace(/^[ \t]*\/\/[^\n]*/gm, "");
+    const specs = [...src.matchAll(/(?:\bfrom\s+|\bimport\(\s*)["'](\.[^"']+)["']/g)].map((m) => m[1]);
+    const offenders = specs.filter((spec) => {
+      const target = resolveToRepoRelative(file, spec);
+      return target !== null && isExcludedFromContext(target, lines);
+    });
+    expect(offenders).toEqual([]);
+  });
+});

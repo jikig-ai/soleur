@@ -2,10 +2,10 @@
 //
 // With `network.allowedDomains` empty (or GitHub-only), the SDK's host-side sandbox proxy asks `canUseTool` once per
 // host a sandboxed command (curl, git, pip...) tries to reach, as the tool name `SandboxNetworkAccess` with input
-// `{ host }` (measured on 0.3.321: the key set is exactly ["host"], the host bare, without a port). Before this module
+// `{ host }` (measured on 0.3.321 and 0.3.354: the key set is exactly ["host"], the host bare, without a port). Before this module
 // that request fell to the deny-default branch ("Tool not permitted in this environment"), with no reason and no signal.
 //
-// DENY-ALL BY MEASUREMENT (plan Phase 1a, row 6'). Measured on 0.3.321: an allowed host's traffic does transit the egress
+// DENY-ALL BY MEASUREMENT (plan Phase 1a, row 6'). Measured on 0.3.321, the cache again on 0.3.354: an allowed host's traffic does transit the egress
 // forwarder with the session credential, but the SDK caches a per-host allow for the whole CLI session, so revoking web
 // access (toggle-off, forwarder exit) is never re-asked for a host already allowed. The plan pre-decided that a cached
 // allow means only deny-all is safe, so an entitled, live session with a valid host is denied `gateway-unverified`. The

@@ -268,7 +268,6 @@ plugins/soleur/test/flagsmith-stdin-config.test.sh	159	measured
 plugins/soleur/test/flip-credential-broker-org-mirror.test.sh	1740	floor
 plugins/soleur/test/flip-flag-map-parity.test.sh	13	measured
 plugins/soleur/test/flip-update-existing-override.test.sh	602	measured
-plugins/soleur/test/fr-s2-probe.test.sh	280000	estimate
 plugins/soleur/test/gdpr-gate-glob-liveness.test.sh	7	measured
 plugins/soleur/test/gdpr-gate-self-test.test.sh	317	measured
 plugins/soleur/test/generate-kb-index.test.sh	601	measured
@@ -420,6 +419,7 @@ plugins/soleur/test/worktree-manager-hook-deps.test.sh	300	measured
 plugins/soleur/test/worktree-manager-install-bounded.test.sh	5540	measured
 plugins/soleur/test/worktree-manager-no-dev-fd.test.sh	1723	floor
 plugins/soleur/test/worktree-manager-porcelain-sigpipe.test.sh	1239	measured
+plugins/soleur/test/worktree-manager-readonly-admin.test.sh	1723	floor
 plugins/soleur/test/worktree-manager-safe-branch-sanitization.test.sh	3119	measured
 plugins/soleur/test/worktree-manager-sandbox-tmp-sweep.test.sh	102	measured
 plugins/soleur/test/worktree-manager-stale-lock-diag.test.sh	1525	measured
