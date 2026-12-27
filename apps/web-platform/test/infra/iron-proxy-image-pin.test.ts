@@ -2093,7 +2093,7 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
 const MEASURED = {
   upstreamRepo: "docker.io/ironsh/iron-proxy",
   digest: "sha256:727da0cc35a6d73ed2913a38d56c4b9b4476c075149492e4fbf75552e83361ff",
-  run: "https://github.com/jikig-ai/soleur/actions/runs/52001186228",
+  run: "https://github.com/jikig-ai/soleur/actions/runs/52037938849",
 } as const;
 
 describe("Guard 4 — the measured digest equals the production pin", () => {
