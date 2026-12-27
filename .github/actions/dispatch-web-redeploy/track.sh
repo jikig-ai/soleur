@@ -171,9 +171,9 @@ _flush_report() {
     FLUSHED_WITH_REMAINDER) echo "::error::dispatch-web-redeploy: the total on ${FLUSH_HOST} is 0, but work outside it remains: ${left}. verdict=flush_count_remainder" ;;
     *) n="${line%% *}"; echo "::error::dispatch-web-redeploy: ${n#unflushed=} workspace copies on ${FLUSH_HOST} hold work that git-data cannot be shown to have. verdict=flush_count_unflushed" ;;
   esac
-  flush_count_next "$verdict"
+  flush_count_next "$verdict" "$line"
   echo "VERDICT=${verdict}"
-  _summary "**VERDICT=${verdict}** \`${FLUSH_HOST}\`: \`${line}\`${left:+, outside the total: \`${left}\`}"
+  _summary "**VERDICT=${verdict}** \`${FLUSH_HOST}\`: \`${line}\`${left:+, outside the total: \`${left}\`}. ADR-357 lists what the count cannot see."
   [[ "$verdict" == FLUSHED ]] || exit 1
   exit 0
 }
@@ -289,6 +289,11 @@ while :; do
       case "$REASON" in
         lock_contention|adr027_prod_already_running)
           echo "poll: reason=${REASON} (a concurrent deploy holds the lock) — NON-TERMINAL, keep polling for the winner's terminal…"
+          ;;
+        flush_count_running)
+          echo "::error::dispatch-web-redeploy: a read-only count of unsaved work holds web-1's deploy lock, so nothing was swapped. Run this again when the count has ended ('bash scripts/worktree-flush-status.sh' says whether it has; the host stops it after 80 minutes). verdict=redeploy_terminal_failure"
+          _summary "- Redeploy REFUSED: \`flush_count_running\` — a count of unsaved work holds the lock; nothing was swapped."
+          exit 1
           ;;
         *)
           if [[ "$EXIT_CODE" =~ ^-?[0-9]+$ ]] && [[ "$EXIT_CODE" -lt 0 ]]; then

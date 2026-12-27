@@ -279,6 +279,16 @@ if [ "$RC" = 0 ] && grep -q "NON-TERMINAL" "$OUT"; then
   pass "P4: lock_contention -> NON-TERMINAL, polls on to the ok frame"
 else fail "P4: lock_contention was terminal" "$(tail -3 "$OUT")"; fi
 
+# P4b — a count holds the lock: it swaps nothing, so there is no winner's terminal to wait for.
+printf '%s\n' \
+  '{"start_ts":100}' \
+  '{"component":"web-platform","tag":"v1.2.3","reason":"flush_count_running","exit_code":1,"start_ts":101}' \
+  > "$T/p4b-count.seq"
+run_case p4b-count
+if [ "$RC" = 1 ] && grep -q 'nothing was swapped' "$OUT"; then
+  pass "P4b: flush_count_running -> refused at once, and says why"
+else fail "P4b: flush_count_running read as something else (rc=$RC)" "$(tail -3 "$OUT")"; fi
+
 # P5 — a running frame (exit_code<0) is not terminal either.
 printf '%s\n' \
   '{"start_ts":100}' \

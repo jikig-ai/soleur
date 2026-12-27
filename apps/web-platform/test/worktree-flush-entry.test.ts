@@ -102,6 +102,15 @@ describe("worktree-flush count", () => {
     expect(h.listStore).toHaveBeenCalledTimes(3);
   });
 
+  test("a listing that works again starts the three over", async () => {
+    for (let i = 2; i <= 6; i++) fs.mkdirSync(path.join(dir, "root", TREE.replace(/1$/, String(i))));
+    const works = await h.listStore("x");
+    h.listStore.mockReset().mockResolvedValue({ kind: "failed", reason: "store_unreadable" });
+    for (const v of [0, 0, 1]) v === 0 ? h.listStore.mockResolvedValueOnce({ kind: "failed", reason: "store_unreadable" }) : h.listStore.mockResolvedValueOnce(works);
+    await run();
+    expect(h.listStore).toHaveBeenCalledTimes(6);
+  });
+
   test("a failure that nothing foresaw exits 1 without a result", async () => {
     h.members.mockImplementation(() => { throw new Error("x"); });
     h.rpc.mockResolvedValue({ data: true, error: null });

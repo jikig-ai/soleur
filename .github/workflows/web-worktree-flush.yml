@@ -15,7 +15,7 @@
 # Better Stack, with 8 characters of a keyed hash and no id, path or name.
 # scripts/worktree-flush-status.sh reads the last result again without starting a count.
 #
-# The host holds its deploy lock while it counts, for up to about 40 minutes, also when this run is cancelled. The lock refuses, it does not
+# The host holds its deploy lock while it counts, for up to about 40 minutes (80 at the hard limit), also when this run is cancelled. The lock refuses, it does not
 # queue: every other deploy or restart that reaches the host meanwhile fails with reason=flush_count_running. Jobs in the shared
 # group below wait here instead. GitHub keeps ONE waiting run per group and cancels the older one, so `clear` first refuses while any
 # workflow of the group has an unfinished run. Two gaps remain: a run can start between that check and the queue, and while a count

@@ -237,9 +237,12 @@ throwaway store: accepted with the current generation, refused with a stale one 
   member's name and handed out in that member's data export, or a `.env` pushed to GitHub as a branch.
 - **PR 1 alone** writes nothing to a workspace or the store, so the first three harms belong to PR 2 to PR 4. Its own:
   - *A false zero that later authorises wiping the disk.* Every failed read is unflushed, a missing root is
-    `unknown`, and what the total leaves out keeps the verdict from reading `FLUSHED` (Guard 1).
+    `unknown`, and the six numbers beside the total keep the verdict from reading `FLUSHED` (Guard 1). What the count
+    cannot see at all is listed in ADR-357, and act 5 asks for proof of the parts that can hold work.
   - *A slower app, or a restart refused while the count runs.* Memory, process and CPU limits; a 40-minute budget;
-    refused callers are told `flush_count_running`; one hand dispatch at a time.
+    refused callers are told `flush_count_running`; one hand dispatch at a time. During a count `op=rollback` is refused
+    before it stops anything, so a harmful dedicated scheduler keeps running until the count ends. Disk reads have no
+    limit, and cancelling the GitHub run does not stop the count on the host: it ends by itself, after 80 minutes at most.
   - *A workspace id, file name or secret in a log.* The public log holds totals; rows hold a hash prefix; Docker's
     error text is scrubbed of the values the container was given.
 - **Brand-survival threshold:** `single-user incident`

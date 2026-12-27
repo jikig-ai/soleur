@@ -63,6 +63,7 @@ export type UnreadableReason =
   | "special_file"
   | "too_many_entries"
   | "timed_out"
+  | "changed_while_read"
   | "git_failed"
   | "scratch_failed";
 
@@ -103,7 +104,7 @@ export interface SnapshotOptions {
   readonly savedTips: readonly string[];
   /** Called per unsaved working tree while `gitDir` holds every object of the commit. Without it no file content is copied. */
   readonly publish?: (sha: string, gitDir: string) => Promise<void>;
-  /** For all git calls of this workspace together. What is left when it ends is unreadable, `timed_out`. */
+  /** From the start of this read, for all repositories together. No git call runs past it: what is left is unreadable, `timed_out`. */
   readonly timeoutMs?: number;
 }
 
@@ -114,7 +115,7 @@ const REFLOG_MAX_BYTES = 64 * 1024 * 1024;
 const SMALL_MAX_BYTES = 64 * 1024;
 const TAGS_MAX_BYTES = 1024 * 1024;
 const OPERATION_MAX_BYTES = 64 * 1024 * 1024;
-/** A copy can stall git, with a pipe where git follows a `.git` file for example. This keeps one copy from stopping the whole count. */
+/** A copy can stall git, with a pipe where git follows a `.git` file for example. This limits what one copy can cost the count. */
 const WORKSPACE_TIMEOUT_MS = 300_000;
 /** Where the app has the workspaces: before the generations, and since. */
 const APP_ROOTS = ["/workspaces", WORKTREE_ROOT_DEFAULT];
@@ -186,7 +187,10 @@ function readFileOf(path: string, reason: UnreadableReason, max = SMALL_MAX_BYTE
   }
 }
 
-/** The bytes of a plain file, opened without following a link: the user can swap a file for one after it was listed. */
+/**
+ * The bytes of a plain file. The user can swap it for a link after it was listed, and the last part of the path is not followed then.
+ * A folder above it still would be, which matters once the bytes are stored (PR 2) and not in a count, which only hashes them.
+ */
 function readPlainFile(path: string, max: number, reason: UnreadableReason): Buffer {
   let fd: number | undefined;
   try {
@@ -361,7 +365,8 @@ function findRepos(treeDir: string, walk: CopyWalk): Discovery {
     return null;
   };
   /** Where this copy is, or was before it moved to another root or was set aside: only below a root does the id name the copy. */
-  const homes = [treeDir, ...[dirname(treeDir), ...APP_ROOTS].map((r) => join(r, basename(treeDir).split(".")[0]))];
+  const id = basename(treeDir).split(".")[0];
+  const homes = [treeDir, join(dirname(treeDir), id), ...APP_ROOTS.map((r) => join(r, id))];
   /** The recorded folder, relative to the copy; `null` when it lies elsewhere. */
   const recordedFolder = (adminDir: string, back: string): string | null => {
     if (back.includes(REPLACEMENT)) return fail("path_not_utf8");
@@ -438,13 +443,15 @@ function walkFiles(dir: string, visit: (rel: string, path: string) => void, reas
 }
 
 /**
- * Every ref under `<dir>/refs`, and in `packed-refs`. A loose ref beats a packed one, and is read first: `git pack-refs` in a live
- * workspace moves refs from loose to packed, so the other order could miss one in both places.
+ * Every ref under `<dir>/refs`, and in `packed-refs`. A symbolic one has the commit of its target, which may be in `shared`, the refs
+ * of the main checkout: `refs/remotes/x` alone does not count as the user's work, a branch that points there does. A loose ref beats a
+ * packed one, and is read first: `git pack-refs` in a live workspace moves refs from loose to packed, so the other order could miss one
+ * in both places.
  */
-function readRefs(dir: string): Tip[] {
+function readRefs(dir: string, shared: readonly Tip[] = []): Tip[] {
   if (lstatAt(dir, "reftable") !== null) fail("refs_unreadable");
   const refs = new Map<string, string>();
-  const aliases = new Set<string>(); // their targets are listed themselves
+  const aliases = new Map<string, string>();
   walkFiles(
     join(dir, "refs"),
     (rel, path) => {
@@ -452,7 +459,7 @@ function readRefs(dir: string): Tip[] {
       const text = readFileOf(path, "refs_unreadable");
       if (text === null) return; // packed or deleted since the folder was listed
       const body = text.trim();
-      if (body.startsWith("ref: ")) aliases.add(`refs/${rel}`);
+      if (body.startsWith("ref: ")) aliases.set(`refs/${rel}`, body.slice(5).trim());
       else if (HEX40.test(body)) refs.set(`refs/${rel}`, body);
       else fail("refs_unreadable");
     },
@@ -464,6 +471,14 @@ function readRefs(dir: string): Tip[] {
     const m = /^([0-9a-f]{40}) (refs\/.+)$/.exec(line);
     if (m === null) return fail("refs_unreadable");
     if (!refs.has(m[2]) && !aliases.has(m[2])) refs.set(m[2], m[1]);
+  }
+  for (const name of aliases.keys()) {
+    let target = name;
+    for (let hops = 0, next = aliases.get(name); next !== undefined && hops < 5; hops++, next = aliases.get(next)) target = next;
+    const sha = refs.get(target) ?? shared.find((t) => t.name === target)?.sha;
+    // A target that does not exist holds nothing. One outside `refs/`, or a circle, is a place this function does not read.
+    if (sha !== undefined) refs.set(name, sha);
+    else if (!target.startsWith("refs/") || aliases.has(target)) fail("refs_unreadable");
   }
   return [...refs].map(([name, sha]) => ({ name, sha }));
 }
@@ -612,7 +627,10 @@ class SnapshotRepo {
     return out;
   }
 
-  /** Each tag object with every tag it points to, before the commit. Read level by level, sizes first. */
+  /**
+   * Each tag object with every tag it points to, before the commit. Read level by level, sizes first. `shas` has one entry per ref: the
+   * snapshot's message repeats a tag for each ref that leads to it, so the limit is for that sum and not for the objects alone.
+   */
   async tagChains(shas: readonly string[]): Promise<Map<string, NonNullable<Tip["tags"]>>> {
     const objects = new Map<string, { sha: string; raw: Buffer; inner: string | null }>();
     let bytes = 0;
@@ -639,13 +657,17 @@ class SnapshotRepo {
       }
       level = [...new Set([...objects.values()].flatMap((o) => (o.inner !== null && !objects.has(o.inner) ? [o.inner] : [])))];
     }
-    return new Map(
-      shas.map((sha) => {
-        const chain: { sha: string; raw: Buffer }[] = [];
-        for (let o = objects.get(sha); o !== undefined; o = o.inner === null ? undefined : objects.get(o.inner)) chain.push(o);
-        return [sha, chain];
-      }),
-    );
+    const chains = new Map<string, { sha: string; raw: Buffer }[]>();
+    let repeated = 0;
+    for (const sha of shas) {
+      const chain: { sha: string; raw: Buffer }[] = [];
+      for (let o = objects.get(sha); o !== undefined; o = o.inner === null ? undefined : objects.get(o.inner)) {
+        if ((repeated += o.raw.length) > TAGS_MAX_BYTES) fail("tag_too_large");
+        chain.push(o);
+      }
+      chains.set(sha, chain);
+    }
+    return chains;
   }
 
   /** The commits reachable from `from` and not from `not`. */
@@ -778,24 +800,22 @@ async function writeDiskTree(
   /** git never looks inside a submodule folder. With no repository of its own to read, its files belong to this tree. */
   const keepsGitlink = (path: string): boolean =>
     answers(path) || readdirSync(bytesOf(`${latin(workTree)}/${path}`), { encoding: "latin1" }).every((n) => n === ".git");
-  const info: string[] = [];
+  const kept: string[] = [];
   const add: string[] = [];
   try {
     for (const [path, mode] of tracked) {
       const st = parentIsDir(path) ? lstatAt(workTree, path) : null;
       const e = staged.get(path);
-      // Its row goes first: git passes over a file it finds unsafe, and the row of HEAD would then stand for it.
-      if (st !== null && (st.isFile() || st.isSymbolicLink())) {
-        add.push(path);
-        info.push(`0 ${"0".repeat(40)}\t${path}`);
-      } else if (e !== undefined && ((st === null && e.skipWorktree) || (mode === GITLINK && st?.isDirectory() && keepsGitlink(path)))) info.push(`${e.mode} ${e.sha}\t${path}`);
-      else info.push(`0 ${"0".repeat(40)}\t${path}`);
+      if (st !== null && (st.isFile() || st.isSymbolicLink())) add.push(path);
+      else if (e !== undefined && ((st === null && e.skipWorktree) || (mode === GITLINK && st?.isDirectory() && keepsGitlink(path)))) kept.push(`${e.mode} ${e.sha}\t${path}`);
     }
   } catch {
     fail("files_unreadable");
   }
   const update = ["update-index", "--add", "--replace", "--remove", ...(store ? [] : ["--info-only"]), "-z", "--stdin"];
-  await repo.git(["update-index", "-z", "--index-info"], { ...onDisk, input: nulInput(info) });
+  // No row of HEAD stays: git passes over a file it finds unsafe, and the old row would then stand for it.
+  await repo.git(["read-tree", "--empty"], { indexFile });
+  await repo.git(["update-index", "-z", "--index-info"], { ...onDisk, input: nulInput(kept) });
   await repo.git(update, { ...onDisk, input: nulInput(add) });
   const others: string[] = [];
   for (const p of nulList(await repo.git(["ls-files", "-z", "--others", "--exclude-standard"], onDisk))) {
@@ -876,6 +896,18 @@ async function countIgnored(repo: SnapshotRepo, treeDir: string, workTree: strin
   }).length;
 }
 
+/** What the refs and HEADs of a repository say, less what a fetch moves. A commit or a checkout during the read changes it. */
+function refState(r: { readonly gitDir: string | null; readonly checkouts: readonly { readonly kind: SnapshotUnitKind; readonly adminDir: string | null }[] }): string {
+  if (r.gitDir === null) return "";
+  const refs = readRefs(r.gitDir);
+  const own = (tips: readonly Tip[]): string[] => tips.filter((t) => !t.name.startsWith("refs/remotes/")).map((t) => `${t.sha} ${t.name}`).sort();
+  return JSON.stringify([
+    own(refs),
+    readStashTips(r.gitDir),
+    ...r.checkouts.map((c) => (c.adminDir === null ? null : [readHead(c.adminDir, refs), c.kind === "linked" ? own(readRefs(c.adminDir, refs)) : []])),
+  ]);
+}
+
 /**
  * @throws {WorktreeUnreadableError} when the copy as a whole cannot be read, and any error of the file system outside a repository.
  * A repository that cannot be read is a unit with `state: "unreadable"` instead, so the others are still reported.
@@ -898,6 +930,7 @@ export async function snapshotWorkspace(opts: SnapshotOptions): Promise<Workspac
     const done = units.length;
     try {
       repo = SnapshotRepo.create(scratchDir, r.gitDir, deadline);
+      const before = refState(r);
       const refs = r.gitDir === null ? [] : readRefs(r.gitDir);
       const stash = r.gitDir === null ? [] : readStashTips(r.gitDir);
       // The store holds the workspace's own repository only; nothing in it speaks for a nested one.
@@ -906,7 +939,7 @@ export async function snapshotWorkspace(opts: SnapshotOptions): Promise<Workspac
 
       const perCheckout = r.checkouts.map((c) => {
         if (c.adminDir === null) return { c, head: { sha: null, branch: null }, tips: [] as Tip[] };
-        const own = c.kind === "linked" ? readRefs(c.adminDir) : [...refs.filter((t) => !t.name.startsWith("refs/remotes/") && (t.name !== "refs/stash" || stash[0]?.sha !== t.sha)), ...stash];
+        const own = c.kind === "linked" ? readRefs(c.adminDir, refs) : [...refs.filter((t) => !t.name.startsWith("refs/remotes/") && (t.name !== "refs/stash" || stash[0]?.sha !== t.sha)), ...stash];
         const head = readHead(c.adminDir, refs);
         // HEAD can also name a ref that is not a branch, such as refs/remotes/x, whose commits are no tip of their own.
         const detached = head.sha !== null && !head.branch?.startsWith("refs/heads/") ? [{ name: "HEAD", sha: head.sha }] : [];
@@ -931,14 +964,13 @@ export async function snapshotWorkspace(opts: SnapshotOptions): Promise<Workspac
           } else if (!savedShas.has(t.sha)) fail(t.name.startsWith("refs/tags/") && (await objectExists(repo, t.sha)) ? "tag_not_a_commit" : "object_missing");
         }
         if (head.sha !== null && (commits.get(head.sha) ?? null) !== head.sha) fail("object_missing");
-        // The message repeats a tag that several others point to, so this can pass the limit where the objects did not.
-        const tagBytes = unsaved.flatMap((t) => t.tags ?? []).reduce((n, g) => n + g.raw.length, 0);
-        if (tagBytes > TAGS_MAX_BYTES) fail("tag_too_large");
         const work = c.work === null ? null : c.work === "" ? treeDir : join(treeDir, utf8Of(c.work));
         units.push(await snapshotCheckout(repo, c, work, head, unsaved.sort(byNameAndSha), answered, publish));
         if (work !== null) ignoredEntries += await countIgnored(repo, treeDir, work, c.work ?? "", answered);
       }
       if (r.gitDir !== null) reflogOnlyCommits += await countReflogOnly(repo, r.gitDir, [...known, ...saved], refs);
+      // An edit that was committed after the refs were read, on a branch that was then left, is in neither the refs nor the files read here.
+      if (refState(r) !== before) fail("changed_while_read");
     } catch (err) {
       // One unreadable checkout makes its whole repository unreadable: its tips cannot be told apart from saved ones.
       const reason = err instanceof WorktreeUnreadableError ? err.reason : "git_failed";

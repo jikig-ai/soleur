@@ -4727,7 +4727,7 @@ flush_count_root() {
         -e "SOLEUR_FLUSH_GENERATION=$gen" \
         -e SOLEUR_FLUSH_SCRATCH=/scratch \
         -e "FLUSH_SECONDS=$secs" \
-        "$FLUSH_IMAGE" -c 'set -eu; [ -f /app/dist/server/worktree-flush.cjs ] || exit 44; find /scratch -mindepth 1 -delete; rc=0; timeout -k 10 "$FLUSH_SECONDS" node /app/dist/server/worktree-flush.cjs count || rc=$?; find /scratch -mindepth 1 -delete || true; exit "$rc"' 200>&- 2>"$FLUSH_ERR_FILE"
+        "$FLUSH_IMAGE" -c 'set -eu; find /scratch -mindepth 1 -delete; [ -f /app/dist/server/worktree-flush.cjs ] || exit 44; rc=0; timeout -k 10 "$FLUSH_SECONDS" node /app/dist/server/worktree-flush.cjs count || rc=$?; find /scratch -mindepth 1 -delete || true; exit "$rc"' 200>&- 2>"$FLUSH_ERR_FILE"
     )" || rc=$?
     case "$rc" in
       0 | 3) ;; # the executor's own verdicts: complete, unknown
@@ -6279,6 +6279,10 @@ fi
 # Exits before the disk check, the registry logins and every deploy step, and never calls fan_out_to_peers.
 if [[ "$ACTION" == "flush-count" ]]; then
   _fl_started="$(date +%s)"
+  FLUSH_ENV_FILE="" FLUSH_ERR_FILE="" ENV_FILE=""
+  # The holder's name goes last: until this process ends it holds the lock, and a loser must find the name.
+  # shellcheck disable=SC2064
+  trap 'rc=$?; rm -f ${FLUSH_ENV_FILE:+"$FLUSH_ENV_FILE"} ${FLUSH_ERR_FILE:+"$FLUSH_ERR_FILE"} ${ENV_FILE:+"$ENV_FILE"}; docker rm -f soleur-worktree-flush >/dev/null 2>&1 || true; if [ "$rc" -ne 0 ] && [ ! -f "${STATE_FILE}.final" ]; then write_state "$rc" "unhandled"; fi; rm -f "${STATE_FILE}.final"; rm -f "${LOCK_FILE}.holder"' EXIT
   # First, so that a run that ends early leaves this as the newest line, and not an older zero.
   logger -t "$LOG_TAG" "WORKTREE_FLUSH_COUNT: {\"host\":\"$HOST_KEY\",\"started_at\":$_fl_started}" || true
   FLUSH_IMAGE="$(docker inspect --format '{{.Image}}' soleur-web-platform 2>/dev/null || true)"
@@ -6305,9 +6309,6 @@ if [[ "$ACTION" == "flush-count" ]]; then
 
   FLUSH_ENV_FILE="$(mktemp /tmp/flush-env.XXXXXX)"
   FLUSH_ERR_FILE="$(mktemp /tmp/flush-err.XXXXXX)"
-  ENV_FILE=""
-  # shellcheck disable=SC2064
-  trap 'rc=$?; rm -f "$FLUSH_ENV_FILE" "$FLUSH_ERR_FILE" "${LOCK_FILE}.holder" ${ENV_FILE:+"$ENV_FILE"}; docker rm -f soleur-worktree-flush >/dev/null 2>&1 || true; if [ "$rc" -ne 0 ] && [ ! -f "${STATE_FILE}.final" ]; then write_state "$rc" "unhandled"; fi; rm -f "${STATE_FILE}.final"' EXIT
   ENV_FILE=$(resolve_env_file)
   grep -E "^(${FLUSH_ENV_NAMES})=" "$ENV_FILE" > "$FLUSH_ENV_FILE" || true
   rm -f "$ENV_FILE"

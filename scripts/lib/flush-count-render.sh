@@ -10,7 +10,7 @@
 #   rc 1  neither, or a field this reader does not know, which could be work that it would leave unsaid; prints nothing
 # flush_count_remainder <line>     the numbers outside the total that are above 0, as `name=<n> name=<n>`; empty when none is
 # flush_count_verdict <line>       FLUSHED, FLUSHED_WITH_REMAINDER or UNFLUSHED
-# flush_count_next <verdict word> [causes]    one line: what to do about it
+# flush_count_next <verdict word> [the line, or the causes]    one line: what to do about it
 
 # Work the total leaves out, or cannot vouch for. FLUSHED needs every one of them at 0.
 FLUSH_COUNT_SIDE_NUMBERS="reflog_only_commits outside_worktrees ignored_trees backup_pending overlay_pending unknown_data_entries"
@@ -63,13 +63,15 @@ flush_count_verdict() {
 }
 
 flush_count_next() {
-  local rows="doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 1d --limit 5000 --grep worktree-flush-count-tree"
+  local since=1d rows=""
+  if [[ "${2:-}" =~ started=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z) ]]; then since="${BASH_REMATCH[1]}"; fi
+  rows="doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since $since --limit 5000 --grep worktree-flush-count-tree"
   case "$1" in
     FLUSHED) echo "next: nothing that the count can see is unsaved; ADR-357 lists what it cannot see" ;;
-    UNFLUSHED) echo "next: a failed read counts as unflushed too; the reason per copy: $rows" ;;
-    FLUSHED_WITH_REMAINDER) echo "next: these are outside the total; ADR-357 decision 1 says what each one is; the rows behind them: $rows --grep worktree-flush-count-root --grep WORKTREE_FLUSH_UNKNOWN_DATA" ;;
+    UNFLUSHED) echo "next: a failed read counts as unflushed too; the rows of class unflushed name the reason per copy: $rows" ;;
+    FLUSHED_WITH_REMAINDER) echo "next: these are outside the total; ADR-357 decision 1 says what each one is; the rows behind them (ignored files: ignored_entries above 0): $rows --grep worktree-flush-count-root --grep WORKTREE_FLUSH_UNKNOWN_DATA" ;;
     UNKNOWN)
-      case ",${2#causes=}," in
+      case ",${2#*causes=}," in
         *,executor_absent,*) echo "next: the running image has no counter; release one that has, then count again" ;;
         *) echo "next: ADR-357 lists what each cause asks for" ;;
       esac ;;

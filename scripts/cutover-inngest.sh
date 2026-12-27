@@ -96,7 +96,7 @@ _sig_curl() {
 
 # web1_lock_state: whether a run of ci-deploy.sh holds web-1's deploy lock, read from /hooks/deploy-status. The lock refuses and never
 # waits, so a verb that needs it right after a prod write asks first (#12870, ADR-357). Prints `free`, `unreadable` (three tries gave no
-# usable frame) or `busy <reason>`. A frame that started more than 4900 s ago is of no live run: ci-deploy-wrapper.sh kills at 4800 s.
+# usable frame) or `busy <reason> <component> <start as an epoch>`. A frame that started more than 4900 s ago is of no live run: ci-deploy-wrapper.sh kills at 4800 s.
 web1_lock_state() {
   local LSIG="" body="" state="" _try=""
   LSIG=$(printf '' | HMAC_KEY="$WEBHOOK_DEPLOY_SECRET" python3 -I -c 'import hashlib,hmac,os,sys;k=os.environb.get(b"HMAC_KEY");k or sys.exit(1);sys.stdout.write(hmac.new(k,sys.stdin.buffer.read(),hashlib.sha256).hexdigest())') || LSIG=""
@@ -107,7 +107,8 @@ web1_lock_state() {
       elif .exit_code == -1 or (.reason | IN("flush_count_running", "lock_contention")) then
         if (.start_ts | type) != "number" then empty
         elif $now - .start_ts >= 4900 then "free"
-        else "busy " + (.reason | if test("^[a-z_]{1,40}$") then . else "unnamed" end) end
+        else "busy " + ([.reason, .component] | map(if type == "string" and test("^[a-z_-]{1,40}$") then . else "unnamed" end) | join(" "))
+          + " " + (.start_ts | floor | tostring) end
       else "free" end' <<<"$body" 2>/dev/null)" || state=""
     if [[ -n "$state" ]]; then printf '%s' "$state"; return 0; fi
     [[ "$_try" == 3 ]] || sleep 5
@@ -2364,7 +2365,7 @@ case "$OP" in
           # finishes. Keep polling; the timeout message names this reason if it never clears.
           echo "Attempt $i/$QMAX_POLLS: reason=lock_contention — another ci-deploy invocation lost the flock and overwrote the status slot; the in-flight quiesce's verdict will replace it — polling" ;;
         flush_count_running)
-          echo "::error::quiesce-web: a read-only count of unsaved work holds web-1's deploy lock (reason=flush_count_running), so nothing was stopped or disabled. Dispatch op=quiesce-web again when the 'Web Worktree Flush' run is done; it takes about 40 minutes at most."; exit 1 ;;
+          echo "::error::quiesce-web: a read-only count of unsaved work holds web-1's deploy lock (reason=flush_count_running), so nothing was stopped or disabled. Dispatch op=quiesce-web again when the count on web-1 has ended, which can be later than its 'Web Worktree Flush' run: it may take 40 minutes, and the host stops it after 80. 'bash scripts/worktree-flush-status.sh' says whether it has."; exit 1 ;;
         quiesce_capture_failed)
           echo "::error::quiesce-web FAILED (reason=quiesce_capture_failed): the host's pre-stop capture of the still-armed reminders failed or timed out, so NOTHING was stopped or disabled — production scheduling is still running and no quiesce marker was written. Read the capture's scrubbed stderr tail: bash scripts/lib/doppler-read.sh bs bash scripts/betterstack-query.sh --since 1h --grep INNGEST_QUIESCE_CAPTURE_FAILED. If the unit is active but its GraphQL is dead (connection refused / timeout), dispatch 'gh workflow run restart-inngest-server.yml', wait for it to go green, then re-dispatch op=quiesce-web. Do NOT SSH the host."; echo "$BODY" | jq .; exit 1 ;;
         quiesce_capture_unavailable)
@@ -2736,7 +2737,8 @@ case "$OP" in
         case "$RB_LOCK" in
           free) ;;
           busy\ *)
-            echo "::error::op=rollback: another run holds web-1's deploy lock (${RB_LOCK#busy }), so the web scheduler could not be re-enabled now. Nothing was written and nothing was stopped. Dispatch op=rollback again when that run is done; a count of unsaved work ('Web Worktree Flush') takes about 40 minutes at most."; exit 1 ;;
+            read -r _ RB_WHY RB_COMP RB_START <<< "$RB_LOCK"
+            echo "::error::op=rollback: web-1 reports a run (reason=$RB_WHY component=$RB_COMP, reported at $(date -u -d "@$RB_START" +'%Y-%m-%d %H:%M:%S') UTC), so the web scheduler could perhaps not be re-enabled now. Nothing was written and nothing was stopped. Dispatch op=rollback again when that run is done. Without a newer report this refusal ends by itself at $(date -u -d "@$((RB_START + 4900))" +'%Y-%m-%d %H:%M:%S') UTC. A count of unsaved work may take 40 minutes, and the host stops it after 80; 'bash scripts/worktree-flush-status.sh' says whether it has ended."; exit 1 ;;
           *)
             echo "::error::op=rollback: web-1's deploy-status gave no usable answer in three tries, so it is not known whether the web scheduler could be re-enabled. Nothing was written and nothing was stopped. Dispatch op=rollback again once /hooks/deploy-status answers. Do NOT SSH the host."; exit 1 ;;
         esac
@@ -2879,6 +2881,12 @@ case "$OP" in
     RMAX_POLLS=120
     RPOLL_INTERVAL=5
     ENABLED=0
+    LAST_REASON=""
+    # What a failed re-enable leaves behind depends on what became of the dedicated scheduler, in this run or in an earlier one.
+    case "$RB_CUR" in
+      armed|flipping|flushed|done|rollback|rolled-back) RB_LEFT="The dedicated scheduler was told to stop as well, so expect that NO scheduler runs now: dispatch op=rollback again" ;;
+      *) RB_LEFT="This rollback did not touch the dedicated scheduler (flip state '$RB_CUR'). Dispatch op=rollback again" ;;
+    esac
     for i in $(seq 1 "$RMAX_POLLS"); do
       rm -f /tmp/rollback-status
       _sig_curl GSIG -s --max-time 10 -o /tmp/rollback-status -w '%{http_code}' \
@@ -2898,11 +2906,15 @@ case "$OP" in
       if [ "$START_TS" -lt "$FRESH_FLOOR" ]; then
         echo "Attempt $i/$RMAX_POLLS: state predates this trigger (start_ts=$START_TS < floor=$FRESH_FLOOR) — waiting"; sleep "$RPOLL_INTERVAL"; continue
       fi
+      LAST_REASON="$REASON"
       case "$REASON" in
         enabled)
           echo "::notice::rollback: host-side ENABLED confirmed (reason=enabled exit_code=$EXIT_CODE) — inngest re-enabled + serving on web-1 (the deploy tunnel origin)"; ENABLED=1; break ;;
-        flush_count_running|lock_contention)
-          echo "::error::rollback: web-1 is busy (reason=$REASON), so its scheduler was NOT re-enabled. If this rollback stopped the dedicated scheduler, no scheduler runs now: dispatch op=rollback again as soon as the run that holds web-1's deploy lock ends."; echo "$BODY" | jq .; exit 1 ;;
+        lock_contention)
+          # Not terminal, as in the quiesce poll: a loser of the lock overwrites the one status slot while the enable still runs.
+          echo "Attempt $i/$RMAX_POLLS: reason=lock_contention — another run lost web-1's deploy lock, or this enable did — polling" ;;
+        flush_count_running)
+          echo "::error::rollback: a read-only count of unsaved work holds web-1's deploy lock (reason=$REASON), so its scheduler was NOT re-enabled. $RB_LEFT as soon as the count on web-1 has ended; 'bash scripts/worktree-flush-status.sh' says whether it has, and the host stops it after 80 minutes."; echo "$BODY" | jq .; exit 1 ;;
         inngest_enable_failed|inngest_start_failed|inngest_reenable_unverified)
           echo "::error::rollback re-enable FAILED (reason=$REASON): pull reason= from /hooks/deploy-status + Better Stack (logger -t ci-deploy) and investigate. Do NOT SSH the host."; echo "$BODY" | jq .; exit 1 ;;
         enabled_peer_fanout_unaccepted)
@@ -2921,7 +2933,7 @@ case "$OP" in
       sleep "$RPOLL_INTERVAL"
     done
     if [[ "$ENABLED" -ne 1 ]]; then
-      echo "::error::rollback did not reach the terminal 'enabled' verdict within $((RMAX_POLLS * RPOLL_INTERVAL))s. If the webhook was unreachable, re-dispatch; otherwise pull reason= from /hooks/deploy-status + Better Stack. Do NOT SSH the host."; exit 1
+      echo "::error::rollback did not reach the terminal 'enabled' verdict within $((RMAX_POLLS * RPOLL_INTERVAL))s (last reason read: ${LAST_REASON:-<none>}). $RB_LEFT once web-1's deploy lock is free. If the webhook answered and the last reason was not lock_contention, first pull reason= from /hooks/deploy-status + Better Stack. Do NOT SSH the host."; exit 1
     fi
     # web-2 scope (DI-C3): see op=execute SEAM 2.2a — the enable fan-out to web-2 is tolerated
     # (its failure lands on web-2's own slot, unread here); web-1 is the host CI verified.

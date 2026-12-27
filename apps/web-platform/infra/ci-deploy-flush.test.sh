@@ -281,6 +281,7 @@ fl_check "a request with an extra word is refused" fl_refused command_malformed
 fl_new no-image
 fl_run FL_IMAGE_OUT=
 fl_check "no app container, no count" fl_refused flush_count_no_image
+fl_check "and the holder's name goes with the run that ends early" test ! -e "$D/lock.holder"
 fl_new unmounted
 fl_run MOCK_FINDMNT_SOURCE=/dev/sda1
 fl_check "an unmounted volume gives no count, and no scratch directory on the root disk" \
@@ -314,9 +315,10 @@ fl_check "generations that cannot be listed give no count" fl_refused flush_coun
 
 # --- the in-container script, run for real --------------------------------------------------------------------
 fl_new script-absent
-mkdir -p "$D/app"
+mkdir -p "$D/app" "$D/mnt/worktree-flush/scratch/left-over"
 fl_run FL_REAL_SCRIPT=1
 fl_check "an image that predates the executor reports it" fl_unknown executor_absent
+fl_check "and an earlier run's index copies do not wait for one that has it" test ! -e "$D/mnt/worktree-flush/scratch/left-over"
 fl_new script-ok
 mkdir -p "$D/app/dist/server" "$D/mnt/worktree-flush/scratch/left-over/deep" "$D/bin"
 : > "$D/app/dist/server/worktree-flush.cjs"
@@ -389,7 +391,7 @@ fl_mutant "a failed listing of the data volume is read as nothing unknown" "-pri
 echo
 echo "ci-deploy-flush.test.sh: $PASS passed, $FAIL failed ($CASES cases)"
 
-MIN_CASES=69
+MIN_CASES=71
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] assertion floor: ran %s cases, expected at least %s\n' "$CASES" "$MIN_CASES" >&2
   exit 1

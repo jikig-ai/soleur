@@ -154,19 +154,27 @@ check "S1d: what remains is named" grep -qx 'remains outside the total: ignored_
 WFS_NOW=87400 check "S1e: exactly 24 hours after its start a zero still counts" says 0 FLUSHED "$(line "$(obj 0)")"
 WFS_NOW=87401 check "S1f: a second later it is stale" says 5 STALE "$(line "$(obj 0)")"
 WFS_NOW=87401 check "S1g: so is a number above zero" says 5 STALE "$(line "$(obj 2)")"
-check "S1j: a stale answer names the command, and that it needs the owner's go" \
-  grep -qx "next: count again (needs the owner's go): gh workflow run web-worktree-flush.yml --ref main -f host=web-3 -f verb=count" <<<"$LAST_OUT"
+check "S1j: for a host that the endpoint does not reach, a stale answer offers no command" \
+  bash -c '[[ "$1" == *"only web-1 today, so web-3 cannot be counted"* && "$1" != *"gh workflow run"* ]]' _ "$LAST_OUT"
+printf '%s\n' "$DEPLOY" > "$T/rows"
+check "S1k: for web-1 it names the command, and that it needs the owner's go" \
+  grep -qx "next: count again (needs the owner's go): gh workflow run web-worktree-flush.yml --ref main -f host=web-1 -f verb=count" \
+  <<<"$(WFS_TEST=1 WFS_NOW=2000 WFS_QUERY="$T/query" WFS_ROWS="$T/rows" bash scripts/worktree-flush-status.sh --host web-1 2>/dev/null)"
 WFS_NOW=700 check "S1h: a start 300 s ahead is clock skew" says 0 FLUSHED "$(line "$(obj 0)")"
 WFS_NOW=699 check "S1i: further ahead proves nothing" says 3 UNKNOWN "$(line "$(obj 0)")"
 check "S2: a number above zero" says 1 UNFLUSHED "$(line "$(obj 2)")"
+check "S2b: the rows are asked for from the start of that count" grep -q -- '--since 1970-01-01T00:16:40Z .*--grep worktree-flush-count-tree' <<<"$LAST_OUT"
 check "S3: the newest line decides, not an older zero" says 1 UNFLUSHED "$(line "$(obj 0)")"$'\n'"$(line "$(obj 2)")"
 check "S4: a failed count after a zero is unknown" says 3 UNKNOWN "$(line "$(obj 0)")"$'\n'"$(line "$UNKNOWN_OBJ")"
 check "S4e: with its cause and its start" grep -qx 'host=web-3 causes=timed_out started=1970-01-01T00:16:40Z' <<<"$LAST_OUT"
+check "S4k: and where its causes are explained" grep -qx 'next: ADR-357 lists what each cause asks for' <<<"$LAST_OUT"
+check "S4l: an image without the counter has its own next step" says 3 UNKNOWN "$(line "$(flush_count_fixture . executor_absent)")"
+check "S4m: a release, then a count" grep -q 'release one that has' <<<"$LAST_OUT"
 check "S4b: a count that named no host is unknown" says 3 UNKNOWN "$(line "$(obj 0)")"$'\n'"$(line reduce_failed)"
 check "S4c: a count that only started, after a zero, is unknown" says 3 UNKNOWN "$(line "$(obj 0)")"$'\n'"$STARTED"
 check "S4f: it may still run" grep -q 'has no result yet' <<<"$LAST_OUT"
 WFS_NOW=6700 check "S4g: at the wrapper's limit it may still run" says 3 UNKNOWN "$STARTED"
-check "S4h: and reads so" grep -q 'has no result yet' <<<"$LAST_OUT"
+check "S4h: and reads so, with the time at which it is stopped" grep -q 'at 1970-01-01T01:51:40Z the host has stopped it' <<<"$LAST_OUT"
 WFS_NOW=6701 check "S4i: after it the count is dead" says 3 UNKNOWN "$STARTED"
 check "S4j: and the next step is the host's own log" grep -q "ended early, without a result" <<<"$LAST_OUT"
 check "S4d: another host's start is not this host's" says 0 FLUSHED "$(line "$(obj 0)")"$'\n'"${STARTED/web-3/web-2}"
@@ -203,9 +211,9 @@ def cut(start, end): return host[host.index(start):host.index(end, host.index(st
 root, handler = cut("flush_count_root() {", "\n}\n"), cut('if [[ "$ACTION" == "flush-count" ]]; then\n  _fl_started', "\nfi\n")
 words = set(re.findall(r"reason=([a-z_]{4,})", root)) | set(re.findall(r'"([a-z_]+)"', re.search(r"select\(IN\((.*?)\)\)", root).group(1)))
 words |= set(re.findall(r'"reason":"([a-z_]+)"', handler)) | set(re.findall(r'final_write_state 1 "([a-z_]+)"', handler)) | set(re.findall(r'else \["([a-z_]+)"\]', host))
-words |= {"flush_count_running", "unhandled", "worktrees_luks_not_mounted", "reduce_failed"} | set(re.findall(r"_flush_unknown (flush_count_[a-z]+)", track))
+words |= {"flush_count_running", "unhandled", "timeout", "action_unknown", "doppler_unavailable", "doppler_token_missing", "doppler_fetch_failed", "worktrees_luks_not_mounted", "reduce_failed"} | set(re.findall(r"_flush_unknown (flush_count_[a-z]+)", track))
 table = open("knowledge-base/engineering/architecture/decisions/ADR-357-unsaved-work-snapshots-in-git-data.md").read().split("## When there is no total")[1].split("\n## ")[0]
-print(len(words) >= 28, *sorted(w for w in words if "`%s`" % w not in table))
+print(len(words) >= 33, *sorted(w for w in words if "`%s`" % w not in table))
 PY
 check "T3: every cause has a row in ADR-357 (missing: $(cat "$T/words"))" grep -qx True "$T/words"
 check "S11: self-test: deploy lines come back" self_test 0 FLUSH_STATUS_OK "$(row 'anything')"
@@ -215,7 +223,7 @@ check "S13: self-test: rows of other programs prove nothing" self_test 1 "FLUSH_
 echo
 echo "test-web-worktree-flush-workflow.sh: $PASS passed, $FAIL failed ($CASES cases)"
 
-MIN_CASES=60
+MIN_CASES=65
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] assertion floor: ran %s cases, expected at least %s\n' "$CASES" "$MIN_CASES" >&2
   exit 1

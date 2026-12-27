@@ -27,7 +27,10 @@ starts on the owner's go. No production act runs without the owner's typed go na
 - [x] 1.7 ADR, C4 and census corrections.
 - [ ] 1.8 Run the count on web-1 (typed go). Record duration and memory. Before Phase 2 every unsaved tree
       reads as unflushed: this first number measures scale, not progress. Record the app's latency too, and set
-      the 40-minute budget and the 300 seconds per copy from the measured times.
+      the 40-minute budget and the 300 seconds per copy from the measured times. Nothing but the time limits can stop a count without
+      SSH, so choose a quiet hour; if the app's latency doubles, lower the budget before the next count.
+- [ ] 1.9 After the merge: `mint-inngest-bootstrap-tag.yml` cuts the next `vinngest-v*` tag, because `vector.toml` changed; a small PR then
+      moves the pin. Until then exactly one row (GuardA, drifted: `vector.toml`) of `cloud-init-inngest-bootstrap.test.sh` is red by design.
 
 ## Phase 1b (its own PR): keep unsaved copies across a deploy
 
@@ -53,6 +56,10 @@ Needs the owner's go to start and to switch on, and first a CLO ruling on the pu
       through their `.flush` lease rows.
 - [ ] 2.5 `git-data-refs-assert.sh` accepts both R1 shapes, live before the first snapshot is pushed.
 
+- [ ] 2.6 Before the first snapshot is stored: `readPlainFile` must not follow a link in a parent folder either (it would store another
+      workspace's bytes), and `publish` needs a time limit.
+- [ ] 2.7 Cost of the first saves: `git am` patches start one git process per file, and `core.compression = 0` also packs uncompressed.
+
 ## Phase 3 (PR 3): restore
 
 - [ ] 3.1 Wireframe (`.pen`) and copy approved before code (`wg-ui-feature-requires-pen-wireframe`).
@@ -77,13 +84,16 @@ Needs the owner's go to start and to switch on, and first a CLO ruling on the pu
       waits for every PR 4 precondition.
 - [ ] 4.6 Relax `reflog_only_commits` and `ignored_trees` in `tests/scripts/lib/web1-quiesce-gate.sh`, which PR 1 made required zeros;
       step 7 of #9421 cannot pass before that. The CLO rules what proves that their owners were told.
+- [ ] 4.7 `ignored_trees` stops counting tracked files that match an ignore rule, so that no owner is told of a loss that does not exist.
+- [ ] 4.8 The numbers beside the total are read again after the quiesce gate's Q2, not only the total.
 
 ## Phase 5 (PR 5): hold, flush and rehearsal
 
 - [ ] 5.1 `run` takes the hold itself: a root-owned file checked straight after the `flock`. A deploy to a
       held web-1 skips its own swap, still fans out to peers and reports `held_fanout_only`, which the
       release workflow accepts. `run` frees the deploy lock once the hold is written.
-- [ ] 5.2 `run` with `scope=all` refuses to start unless every act 5 condition in Preconditions reads true.
+- [ ] 5.2 `run` with `scope=all` refuses to start unless every act 5 condition in Preconditions reads true. A root check proves that
+      `/mnt/data/lost+found` is empty and that each generation holds only `worktrees` and `claude`; the count sees neither.
 - [ ] 5.3 `run`: stop web-1's app container, flush every generation, erase tombstoned trees,
       verify content (5.6), count. At zero it writes a seal, and web-1 can never restart after that.
 - [ ] 5.4 `release` restarts the same container and removes the hold. It refuses once the seal exists.

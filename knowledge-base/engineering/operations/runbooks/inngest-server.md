@@ -1607,8 +1607,9 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2
 ```
 
 `reason=flush_count_running` is NOT benign in that way: the lock is held by a read-only count of unsaved work (`web-worktree-flush.yml`,
-ADR-357), which makes no component current. Nothing was restarted or enabled. Dispatch again when that run is done, about 40 minutes at
-most. `op=rollback` reads the lock before it stops the dedicated scheduler and refuses while any run holds it.
+ADR-357), which makes no component current. Nothing was restarted or enabled. Dispatch again when the count on web-1
+has ended, which can be later than its GitHub run: `bash scripts/worktree-flush-status.sh` says whether it has, and the host stops it after
+80 minutes. `op=rollback` reads the lock before it stops the dedicated scheduler and refuses while any run holds it.
 
 ### Web scheduler QUIESCED — expected after cutover (NO restart) — #8077
 

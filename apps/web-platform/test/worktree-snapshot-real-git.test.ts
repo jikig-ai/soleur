@@ -519,6 +519,13 @@ describe("work in a place git itself stays silent about", () => {
     expect(show(`${sha}^2`, ".soleur-operation/rebase-apply/0001")).toContain("+theirs");
     fs.symlinkSync("/etc/hostname", path.join(admin, "rebase-apply/link"));
     expect(only(await snap(), kind)).toMatchObject({ state: "unreadable", reason: "operation_unreadable" });
+    fs.rmSync(path.join(admin, "rebase-apply/link"));
+    // Each is below the limit of 64 MiB, both together are not.
+    for (const n of ["big1", "big2"]) {
+      fs.writeFileSync(path.join(admin, "rebase-apply", n), "");
+      fs.truncateSync(path.join(admin, "rebase-apply", n), 40 * 1024 * 1024);
+      expect(only(await snap(), kind).state).toBe(n === "big1" ? "unsaved" : "unreadable");
+    }
   });
 
   test("the text of an annotated tag on a saved commit", async () => {
@@ -542,6 +549,10 @@ describe("work in a place git itself stays silent about", () => {
     expect(only(await snap(), "main").state).toBe("unsaved");
     git(ws, ["tag", "-a", "b3", "-F", path.join(root, "big")]);
     expect(only(await snap(), "main")).toMatchObject({ state: "unreadable", reason: "tag_too_large" });
+    // Two refs on one tag repeat its text in the message, so the objects alone do not show the size.
+    git(ws, ["tag", "-d", "b2", "b3"]);
+    for (const n of ["c1", "c2"]) git(ws, ["update-ref", `refs/tags/${n}`, "refs/tags/b1"]);
+    expect(only(await snap(), "main")).toMatchObject({ state: "unreadable", reason: "tag_too_large" });
   });
 
   test("the newest stash when its own log line was deleted", async () => {
@@ -563,6 +574,31 @@ describe("work in a place git itself stays silent about", () => {
     expect(parents(shaOf(only(await publish(), "main")))).toContain(own);
   });
 
+  test("an unsaved commit that a branch reaches through another ref", async () => {
+    git(ws, ["symbolic-ref", "refs/heads/same", "refs/heads/main"]);
+    git(ws, ["symbolic-ref", "refs/heads/dangling", "refs/remotes/origin/gone"]);
+    expect(only(await snap(), "main").state).toBe("clean");
+    const own = git(ws, ["commit-tree", "-p", "HEAD", "-m", "x", "HEAD^{tree}"]);
+    git(ws, ["update-ref", "refs/remotes/origin/x", own]);
+    git(ws, ["symbolic-ref", "refs/heads/alias", "refs/remotes/origin/x"]);
+    expect(parents(shaOf(only(await publish(), "main")))).toContain(own);
+    write(".git/refs/heads/alias", "ref: MY_HEAD\n");
+    expect(only(await snap(), "main")).toMatchObject({ state: "unreadable", reason: "refs_unreadable" });
+  });
+
+  test("a commit made while the copy is being read", async () => {
+    write("a.txt", "edited\n");
+    const s = await snapshotWorkspace({
+      treeDir: ws,
+      scratchDir: scratch,
+      savedTips: savedTips(),
+      publish: async () => {
+        git(ws, ["commit", "-q", "-a", "-m", "x"]);
+      },
+    });
+    expect(only(s, "main")).toMatchObject({ state: "unreadable", reason: "changed_while_read" });
+  });
+
   test("a linked worktree outside the copy is reported, one that was deleted is not", async () => {
     git(ws, ["worktree", "add", "-q", "--detach", path.join(root, "outside")]);
     fs.writeFileSync(path.join(root, "outside", "a.txt"), "edited\n");
@@ -576,6 +612,9 @@ describe("work in a place git itself stays silent about", () => {
     expect((await snap()).outsideWorktrees).toBe(1);
     git(ws, ["worktree", "remove", "--force", namesake]);
     git(ws, ["worktree", "add", "-q", "--detach", at(".worktrees/feat")]);
+    // Recorded before the copy moved from the app's root of that time.
+    write(".git/worktrees/feat/gitdir", `/workspaces/${path.basename(ws)}/.worktrees/feat/.git\n`);
+    expect((await snap()).outsideWorktrees).toBe(0);
     fs.rmSync(at(".worktrees"), { recursive: true });
     expect((await snap()).outsideWorktrees).toBe(0);
   });
@@ -643,14 +682,18 @@ describe("what cannot be read is never clean", () => {
     await expect(snap()).rejects.toMatchObject({ reason: "special_file" });
   });
 
-  test("a pipe that git reaches through a .git file costs this copy its time limit, not the count", async () => {
-    fs.mkdirSync(at("x"));
-    execFileSync("mkfifo", [at("x/HEAD")]);
-    write("sub/.git", "gitdir: ../x\n");
+  test("a pipe that git reaches through a .git file costs this copy one time limit, however many repositories have one", async () => {
+    for (const dir of ["", "n1/", "n2/", "n3/"]) {
+      if (dir !== "") git(root, ["clone", "-q", `file://${path.join(root, "origin")}`, at(dir)]);
+      fs.mkdirSync(at(dir, "x"));
+      execFileSync("mkfifo", [at(dir, "x/HEAD")]);
+      write(`${dir}sub/.git`, "gitdir: ../x\n");
+    }
     const started = Date.now();
     const s = await snapshotWorkspace({ treeDir: ws, scratchDir: scratch, savedTips: savedTips(), timeoutMs: 4000 });
-    expect(only(s, "main")).toMatchObject({ state: "unreadable", reason: "timed_out" });
-    expect(Date.now() - started).toBeLessThan(20_000);
+    expect(s.units.filter((u) => u.state === "unreadable" && u.reason === "timed_out").length).toBeGreaterThanOrEqual(4);
+    expect(s.units.some((u) => u.state === "clean")).toBe(false);
+    expect(Date.now() - started).toBeLessThan(12_000);
   });
 
   test.each(["info", "logs", "modules", "rebase-apply", "rebase-merge", "refs", "sequencer", "worktrees"])("a link in place of .git/%s is not followed", async (name) => {
