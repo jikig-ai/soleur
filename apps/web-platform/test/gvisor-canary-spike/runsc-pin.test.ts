@@ -323,4 +323,125 @@ describe("S1a Guard 2 — OCI device-node rejection & non-tmpfs block-storage gu
       }),
     ).toThrow(DeviceNodeRejectedError);
   });
+
+  it("Mutation 2c (RED/PASS): validates extraReadOnlyMappedBinds fail-closed on /dev, symlinks, and reserved/duplicate destinations", () => {
+    // Must-PASS: non-reserved canonical mapped read-only bind
+    const okConfig = buildS1aOciConfig({
+      args: ["/usr/local/bin/opencode", "--version"],
+      workspaceHostDir: "/data/s0-oc-workspace",
+      extraReadOnlyMappedBinds: [
+        { source: "/data/extract/usr-local", destination: "/usr/local" },
+      ],
+      statfsTypeReader: () => EXT4_SUPER_MAGIC,
+      existingHostPathCheck: (p) => p === "/usr" || p === "/lib",
+    });
+    const mapped = okConfig.mounts.find((m) => m.destination === "/usr/local");
+    expect(mapped).toBeDefined();
+    expect(mapped?.source).toBe("/data/extract/usr-local");
+    expect(mapped?.options).toContain("ro");
+    expect(mapped?.options).toContain("nodev");
+    expect(mapped?.options).toContain("nosuid");
+
+    // RED: /dev bind source
+    expect(() =>
+      buildS1aOciConfig({
+        args: ["/usr/local/bin/opencode", "--version"],
+        workspaceHostDir: "/data/s0-oc-workspace",
+        extraReadOnlyMappedBinds: [{ source: "/dev", destination: "/usr/local" }],
+        statfsTypeReader: () => EXT4_SUPER_MAGIC,
+        existingHostPathCheck: () => false,
+      }),
+    ).toThrow(DeviceNodeRejectedError);
+
+    // RED: reserved destination collision (/dev, /proc, /workspace)
+    expect(() =>
+      buildS1aOciConfig({
+        args: ["/usr/local/bin/opencode", "--version"],
+        workspaceHostDir: "/data/s0-oc-workspace",
+        extraReadOnlyMappedBinds: [{ source: "/data/ok", destination: "/dev" }],
+        statfsTypeReader: () => EXT4_SUPER_MAGIC,
+        existingHostPathCheck: () => false,
+      }),
+    ).toThrow(DeviceNodeRejectedError);
+
+    expect(() =>
+      buildS1aOciConfig({
+        args: ["/usr/local/bin/opencode", "--version"],
+        workspaceHostDir: "/data/s0-oc-workspace",
+        extraReadOnlyMappedBinds: [{ source: "/data/ok", destination: "/workspace" }],
+        statfsTypeReader: () => EXT4_SUPER_MAGIC,
+        existingHostPathCheck: () => false,
+      }),
+    ).toThrow(DeviceNodeRejectedError);
+
+    // RED: duplicate mapped destination fails closed (never silently skipped)
+    expect(() =>
+      buildS1aOciConfig({
+        args: ["/usr/local/bin/opencode", "--version"],
+        workspaceHostDir: "/data/s0-oc-workspace",
+        extraReadOnlyMappedBinds: [
+          { source: "/data/extract/a", destination: "/usr/local" },
+          { source: "/data/extract/b", destination: "/usr/local" },
+        ],
+        statfsTypeReader: () => EXT4_SUPER_MAGIC,
+        existingHostPathCheck: () => false,
+      }),
+    ).toThrow(DeviceNodeRejectedError);
+
+    // RED: reserved /proc/* and /sys/* sub-paths and empty source rejected
+    expect(() =>
+      buildS1aOciConfig({
+        args: ["/usr/local/bin/opencode", "--version"],
+        workspaceHostDir: "/data/s0-oc-workspace",
+        extraReadOnlyMappedBinds: [{ source: "/data/ok", destination: "/proc/self" }],
+        statfsTypeReader: () => EXT4_SUPER_MAGIC,
+        existingHostPathCheck: () => false,
+      }),
+    ).toThrow(DeviceNodeRejectedError);
+
+    expect(() =>
+      buildS1aOciConfig({
+        args: ["/usr/local/bin/opencode", "--version"],
+        workspaceHostDir: "/data/s0-oc-workspace",
+        extraReadOnlyMappedBinds: [{ source: "", destination: "/usr/local" }],
+        statfsTypeReader: () => EXT4_SUPER_MAGIC,
+        existingHostPathCheck: () => false,
+      }),
+    ).toThrow(DeviceNodeRejectedError);
+
+    // PASS (positive control) + RED (symlink to /dev/null) at materializeOciBundle
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "s0-oc-mapped-sym-"));
+    try {
+      const okUsrLocal = path.join(scratch, "usr-local-ok");
+      const okWs = path.join(scratch, "ws-ok");
+      fs.mkdirSync(path.join(okUsrLocal, "bin"), { recursive: true });
+      fs.mkdirSync(okWs, { recursive: true });
+      const okMatCfg = buildS1aOciConfig({
+        args: ["/usr/local/bin/opencode", "--version"],
+        workspaceHostDir: okWs,
+        extraReadOnlyMappedBinds: [{ source: okUsrLocal, destination: "/usr/local" }],
+        statfsTypeReader: () => EXT4_SUPER_MAGIC,
+        existingHostPathCheck: () => false,
+      });
+      const okBundleDir = path.join(scratch, "bundle-ok");
+      const configPath = materializeOciBundle(okBundleDir, okMatCfg);
+      expect(fs.existsSync(configPath)).toBe(true);
+      expect(fs.existsSync(path.join(okBundleDir, "rootfs", "usr", "local"))).toBe(true);
+
+      const sym = path.join(scratch, "usr-local-sym");
+      fs.symlinkSync("/dev/null", sym);
+      const cfg = buildS1aOciConfig({
+        args: ["/usr/local/bin/opencode", "--version"],
+        workspaceHostDir: okWs,
+        extraReadOnlyMappedBinds: [{ source: sym, destination: "/usr/local" }],
+        statfsTypeReader: () => EXT4_SUPER_MAGIC,
+        existingHostPathCheck: () => false,
+      });
+      expect(() => materializeOciBundle(path.join(scratch, "bundle"), cfg)).toThrow(
+        DeviceNodeRejectedError,
+      );
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  });
 });

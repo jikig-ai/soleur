@@ -340,7 +340,7 @@ describe("S1a Guard 1 — Quarantine & Zero-Production-Leakage Boundary Guard", 
   it("Scan 1 & Scan 2: zero production leakage and zero forbidden imports across all dynamic spike files", () => {
     const result = runS1aBoundaryAudit(memoizedDiskReader);
     expect(result.scannedProdCount).toBeGreaterThanOrEqual(100);
-    expect(result.checkedSpikeCount).toBeGreaterThanOrEqual(9);
+    expect(result.checkedSpikeCount).toBeGreaterThanOrEqual(13);
     expect(result.problems).toEqual([]);
     expect(APP_ROOT.endsWith("web-platform")).toBe(true);
   });
@@ -370,6 +370,15 @@ describe("S1a Guard 1 — Quarantine & Zero-Production-Leakage Boundary Guard", 
     });
     expect(
       runQuarantineScan(escapedMut, { extraProdFiles: ["server/z-s1a-escaped-leak.ts"] }).problems
+        .length,
+    ).toBeGreaterThan(0);
+
+    const ocLeakMut = overlayMemoized({
+      "server/z-s0-oc-prod-leak.ts":
+        'import { OPENCODE_EXACT_IMAGE_PIN } from "../test/gvisor-canary-spike/opencode-runsc-gate";\nexport const p = OPENCODE_EXACT_IMAGE_PIN;\n',
+    });
+    expect(
+      runQuarantineScan(ocLeakMut, { extraProdFiles: ["server/z-s0-oc-prod-leak.ts"] }).problems
         .length,
     ).toBeGreaterThan(0);
 
@@ -440,6 +449,24 @@ describe("S1a Guard 1 — Quarantine & Zero-Production-Leakage Boundary Guard", 
   });
 
   it("Mutation 3 (RED): BYOK resolver import inside workloads.ts fails Scan 2", () => {
+    const ocRouteMut = overlayMemoized({
+      "test/gvisor-canary-spike/opencode-runsc-gate.ts":
+        'import { OPENCODE_BINARY_SHA256 } from "@/server/opencode-route-config";\nexport const s = OPENCODE_BINARY_SHA256;\n',
+    });
+    expect(
+      runSpikeHygieneScan(ocRouteMut).problems.some((p) =>
+        p.includes("server/opencode-route-config"),
+      ),
+    ).toBe(true);
+
+    const ocEvasiveMut = overlayMemoized({
+      "test/gvisor-canary-spike/mock-openai-sse.ts":
+        'export const mod = process?.getBuiltinModule?.("node:module");\n',
+    });
+    expect(
+      runSpikeHygieneScan(ocEvasiveMut).problems.some((p) => p.includes("scan2-evasive-loader")),
+    ).toBe(true);
+
     const byokMut = overlayMemoized({
       "test/gvisor-canary-spike/workloads.ts":
         'import { resolveKeyOwnerThenLease } from "@/server/byok-resolver";\nexport const fn = resolveKeyOwnerThenLease;\n',
