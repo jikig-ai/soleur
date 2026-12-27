@@ -377,6 +377,9 @@ function apiError(
 
 const logger = { warn: vi.fn(), info: vi.fn(), error: vi.fn() };
 
+// The model of makeEvent's default class.
+const REVIEW_MODEL = LEADER_PROMPTS["engineering.pr_review_pending"].model;
+
 // Both report spies' calls, in no particular order.
 function reportCalls(): unknown[][] {
   return [...reportSilentFallbackSpy.mock.calls, ...warnSilentFallbackSpy.mock.calls];
@@ -551,10 +554,13 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
     });
     expect(result).toMatchObject({ acknowledged: true });
 
-    // Step ordering: resolve-installation → turn-1 cap/cost/cancel/progress/
+    // Step ordering: resolve-installation → pin-leader-prompt → turn-1 cap/cost/cancel/progress/
     // claude/tool → turn-2 cap/cost/cancel/progress/claude → mark-acknowledged.
     const names = step.calls.map((c) => c.name);
     expect(names[0]).toBe("resolve-installation");
+    // Right after the (synchronous) kill-switch check, before anything reads a prompt.
+    expect(names[1]).toBe("pin-leader-prompt");
+    expect(names[2]).toBe("check-runtime-pause");
     expect(names).toContain("turn-1-cap-check");
     expect(names).toContain("turn-1-precheck-cost-ceiling");
     expect(names).toContain("turn-1-cancel-check");
@@ -668,6 +674,7 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
         "byok_cap_exceeded",
     );
     expect(failureUpdates.length).toBeGreaterThanOrEqual(1);
+    expect(deadletterTags()).toEqual({ reason: "byok_cap_exceeded", model: REVIEW_MODEL });
   });
 
   it("#7774 Layer 2 is scoped to THIS spawn — the sum excludes rows predating the action send", async () => {
@@ -740,6 +747,7 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
     expect(notifyCalls).toHaveLength(1);
     expect(notifyCalls[0].payload.reason).toBe("cost_ceiling_exceeded");
     expect(notifyCalls[0].payload.which_window).toBe("spawn");
+    expect(deadletterTags()).toEqual({ reason: "cost_ceiling_exceeded", model: REVIEW_MODEL });
   });
 
   it("AC10 cancelled_by_operator: cancellation_requested_at NOT NULL → short-circuit", async () => {
@@ -838,6 +846,7 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
     expect(notifyCalls).toHaveLength(1);
     expect(notifyCalls[0].payload.reason).toBe("cap_check_unavailable");
     expect(notifyCalls[0].payload.which_window).toBe("cap-1h");
+    expect(deadletterTags()).toEqual({ reason: "cap_check_unavailable", model: REVIEW_MODEL });
   });
 
   it("AC3 notify: byok_cap_exceeded fires cost_breaker_tripped BEFORE the action_sends UPDATE", async () => {
@@ -928,7 +937,11 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
       acknowledged: false,
       failureReason: "leader_response_truncated",
     });
-    expect(deadletterTags()).toEqual({ reason: "leader_response_truncated" });
+    expect(deadletterTags()).toEqual({
+      reason: "leader_response_truncated",
+      stop_reason: "max_tokens",
+      model: REVIEW_MODEL,
+    });
   });
 
   it("#8719: a failed persist-failure write is reported with a hashable founder id, never logged raw", async () => {
@@ -982,7 +995,7 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
       logger,
     });
     expect(result).toEqual({ acknowledged: false, failureReason: "leader_tool_invalid" });
-    expect(deadletterTags()).toEqual({ reason: "leader_tool_invalid" });
+    expect(deadletterTags()).toEqual({ reason: "leader_tool_invalid", model: REVIEW_MODEL });
     const call = deadletterCall()!;
     expect((call[1] as { extra: Record<string, unknown> }).extra.tool).toBe("evil?name");
     expect(JSON.stringify(call)).not.toContain("\u2028");
@@ -1014,7 +1027,7 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
       acknowledged: false,
       failureReason: "leader_tool_invalid",
     });
-    expect(deadletterTags()).toEqual({ reason: "leader_tool_invalid" });
+    expect(deadletterTags()).toEqual({ reason: "leader_tool_invalid", model: REVIEW_MODEL });
     expect(
       (deadletterCall()![1] as { extra: Record<string, unknown> }).extra,
     ).toMatchObject({
@@ -1066,6 +1079,7 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
     });
     // 8 anthropic calls, 8 tool invocations.
     expect(anthropicCreateSpy).toHaveBeenCalledTimes(8);
+    expect(deadletterTags()).toEqual({ reason: "leader_max_turns_exceeded", model: REVIEW_MODEL });
   });
 
   it("AC10 byok_lease_unavailable: lease opener throws → persist failure", async () => {
@@ -1402,6 +1416,9 @@ function expectCompliantRequest(params: CreateParams, cls: string): void {
   // assumes the 5-minute default.
   expect(params.cache_control).toEqual({ type: "ephemeral" });
   expect(params.system.at(-1)?.cache_control).toEqual({ type: "ephemeral" });
+  const { effort } = LEADER_PROMPTS[cls as keyof typeof LEADER_PROMPTS];
+  if (effort === null) expect(params).not.toHaveProperty("output_config");
+  else expect(params.output_config).toEqual({ effort });
   // Tools go out exactly as the class module defines them, with no marker.
   expect(params.tools).toEqual(
     LEADER_PROMPTS[cls as keyof typeof LEADER_PROMPTS].tools,
@@ -1547,6 +1564,7 @@ describe("Guard 2 — deterministic rejections are returned from the step (ADR-0
     expect(call![0]).not.toBeInstanceOf(Error);
     expect((call![1] as { tags: Record<string, string> }).tags).toEqual({
       reason: "anthropic_request_rejected",
+      model: REVIEW_MODEL,
     });
     expect((call![1] as { extra: Record<string, unknown> }).extra).toMatchObject({
       status: 400,
@@ -1566,7 +1584,10 @@ describe("Guard 2 — deterministic rejections are returned from the step (ADR-0
       });
       expect(anthropicCreateSpy).toHaveBeenCalledTimes(1);
       expect(deadletterCall()![0]).not.toBeInstanceOf(Error);
-      expect(deadletterTags()).toEqual({ reason: "anthropic_request_rejected" });
+      expect(deadletterTags()).toEqual({
+        reason: "anthropic_request_rejected",
+        model: REVIEW_MODEL,
+      });
     },
   );
 
@@ -1727,6 +1748,7 @@ describe("Guard 2 — deterministic rejections are returned from the step (ADR-0
     expect(paged).toHaveLength(1);
     expect((paged[0][1] as { tags: Record<string, string> }).tags).toEqual({
       reason: "leader_internal_error",
+      model: REVIEW_MODEL,
     });
   });
 
@@ -1816,6 +1838,203 @@ describe("Guard 2 — deterministic rejections are returned from the step (ADR-0
   });
 });
 
+// --- The pinned prompt (ADR-042 §I4) -------------------------------------------
+
+describe("pin-leader-prompt — one prompt for the whole run (ADR-042 §I4)", () => {
+  const CLS = "engineering.pr_review_pending";
+  type LiveModule = (typeof LEADER_PROMPTS)[typeof CLS];
+
+  const comment = (body: string) => ({
+    name: "createComment",
+    input: { owner: "acme", repo: "repo", issue_number: 7, body },
+  });
+
+  /** What a deploy does to the live module, undone after `fn`. */
+  async function withLiveModule<T>(patch: Partial<LiveModule>, fn: () => Promise<T>): Promise<T> {
+    const live = LEADER_PROMPTS[CLS];
+    const before = { ...live };
+    try {
+      Object.assign(live, patch);
+      return await fn();
+    } finally {
+      Object.assign(live, before);
+    }
+  }
+
+  const DEPLOYED: Partial<LiveModule> = {
+    systemPrompt: "A LATER PROMPT",
+    userPromptTemplate: () => "A LATER FIRST MESSAGE",
+    promptVersion: "v99.0.0",
+    tools: [
+      ...LEADER_PROMPTS[CLS].tools,
+      { name: "addLabels", description: "new", input_schema: { type: "object", properties: {} } },
+    ],
+  };
+
+  function capture(responses: unknown[], onCall?: (n: number) => void): CreateParams[] {
+    const captured: CreateParams[] = [];
+    anthropicCreateSpy.mockImplementation(async (p: CreateParams) => {
+      captured.push(structuredClone(p));
+      onCall?.(captured.length);
+      return responses.shift();
+    });
+    return captured;
+  }
+
+  async function runReal(memo: StepMemo = new Map()) {
+    const { agentOnSpawnRequestedHandler } = await import(
+      "@/server/inngest/functions/agent-on-spawn-requested"
+    );
+    const out = await runLikeInngest(
+      ({ step }) =>
+        agentOnSpawnRequestedHandler({
+          event: makeEvent({ sourceRef: "pr-acme:repo:7" }),
+          step,
+          logger,
+        }),
+      { maxAttempts: 1, memo },
+    );
+    return { out, memo };
+  }
+
+  const prefix = (p: CreateParams) => ({
+    system: p.system,
+    tools: p.tools,
+    first: p.messages[0],
+  });
+
+  const recordedPin = (memo: StepMemo) => (memo.get("pin-leader-prompt") as { data: unknown }).data;
+
+  it("a run that spans a prompt and tool change sends the same system, tools and first message", async () => {
+    const original = { ...LEADER_PROMPTS[CLS] };
+    await withLiveModule({}, async () => {
+      const captured = capture(
+        [
+          endTurnResponse({ tools: [comment("1")] }),
+          endTurnResponse({ tools: [comment("2")] }),
+          endTurnResponse(),
+        ],
+        (n) => {
+          if (n === 1) Object.assign(LEADER_PROMPTS[CLS], DEPLOYED);
+        },
+      );
+      const { out, memo } = await runReal();
+      expect(out.value).toMatchObject({ acknowledged: true });
+      expect(captured).toHaveLength(3);
+      expect(captured[0].system[0]).toMatchObject({ text: original.systemPrompt });
+      expect(captured[0].tools).toEqual(original.tools);
+      expect(prefix(captured[1])).toEqual(prefix(captured[0]));
+      expect(prefix(captured[2])).toEqual(prefix(captured[0]));
+      expect(recordedPin(memo)).toEqual({
+        systemPrompt: original.systemPrompt,
+        tools: original.tools,
+        promptVersion: original.promptVersion,
+        userPrompt: captured[0].messages[0].content,
+      });
+    });
+  });
+
+  it("prompt_version is the pinned one, while model and effort stay live", async () => {
+    const pinnedVersion = LEADER_PROMPTS[CLS].promptVersion;
+    const liveModel = LEADER_PROMPTS["triage.p0p1_issue"].model;
+    const { memo } = await (async () => {
+      capture([endTurnResponse()]);
+      return runReal();
+    })();
+    const pinOnly: StepMemo = new Map([["pin-leader-prompt", memo.get("pin-leader-prompt")!]]);
+    updateCalls.length = 0;
+    await withLiveModule({ ...DEPLOYED, model: liveModel, effort: null }, async () => {
+      const captured = capture([endTurnResponse()]);
+      await runReal(pinOnly);
+      const versions = updateCalls
+        .map((u) => (u.patch as Record<string, unknown>).prompt_version)
+        .filter((v) => v !== undefined);
+      expect(versions).toEqual([pinnedVersion]);
+      expect(captured[0].model).toBe(liveModel);
+      expect(captured[0]).not.toHaveProperty("output_config");
+      expect(captured[0].system[0]).not.toMatchObject({ text: DEPLOYED.systemPrompt });
+    });
+  });
+
+  it("a run whose turn 1 predates the step records the pin once on its next replay and goes on", async () => {
+    // Turn 1 as the old code left it: every step memoized, and no pin.
+    capture([endTurnResponse({ tools: [comment("1")] }), endTurnResponse()]);
+    const { memo: full } = await runReal();
+    const inFlight: StepMemo = new Map(
+      [...full].filter(([id]) => id !== "pin-leader-prompt" && !/^(turn-2-|mark-)/.test(id)),
+    );
+    expect(inFlight.has("turn-1-tool-0")).toBe(true);
+    updateCalls.length = 0;
+    toolInvocations.length = 0;
+
+    const captured = capture(
+      [endTurnResponse({ tools: [comment("2")] }), endTurnResponse()],
+      (n) => {
+        // A second deploy, after the replay that recorded the pin.
+        if (n === 1) Object.assign(LEADER_PROMPTS[CLS], DEPLOYED);
+      },
+    );
+    await withLiveModule({}, async () => {
+      const { out, memo } = await runReal(inFlight);
+      expect(out.value).toMatchObject({ acknowledged: true });
+      expect(recordedPin(memo)).toEqual(recordedPin(full));
+      // Turns 2 and 3 only: turn 1 is neither billed nor posted again.
+      expect(captured).toHaveLength(2);
+      expect(toolInvocations).toHaveLength(1);
+      expect(captured[0].messages).toHaveLength(3);
+      expect(prefix(captured[1])).toEqual(prefix(captured[0]));
+      expect(prefix(captured[0]).system[0]).not.toMatchObject({ text: DEPLOYED.systemPrompt });
+    });
+  });
+
+  it("a pinned tool that the live module dropped returns an error result and never runs", async () => {
+    const without = LEADER_PROMPTS[CLS].tools.filter((t) => t.name !== "createComment");
+    await withLiveModule({}, async () => {
+      const captured = capture([endTurnResponse({ tools: [comment("1")] }), endTurnResponse()], (n) => {
+        if (n === 1) LEADER_PROMPTS[CLS].tools = without;
+      });
+      const { out } = await runReal();
+      expect(out.value).toEqual({ acknowledged: true, artifactUrl: "" });
+      expect(toolInvocations).toHaveLength(0);
+      expect(createGitHubAppClientSpy).not.toHaveBeenCalled();
+      const results = captured[1].messages.at(-1)?.content as Record<string, unknown>[];
+      expect(results).toEqual([
+        expect.objectContaining({ type: "tool_result", tool_use_id: "tu_0", is_error: true }),
+      ]);
+      // The model still sees the tool it was given, so the prefix does not change.
+      expect(captured[1].tools).toEqual(captured[0].tools);
+    });
+  });
+
+  it("a tool added after the pin ends the run, although the live module lists it", async () => {
+    await withLiveModule({}, async () => {
+      capture(
+        [
+          endTurnResponse({
+            tools: [
+              { name: "addLabels", input: { owner: "acme", repo: "repo", issue_number: 7, labels: ["x"] } },
+            ],
+          }),
+        ],
+        () => Object.assign(LEADER_PROMPTS[CLS], DEPLOYED),
+      );
+      const { out } = await runReal();
+      expect(out.value).toEqual({ acknowledged: false, failureReason: "leader_tool_invalid" });
+      expect(toolInvocations).toHaveLength(0);
+    });
+  });
+
+  it("a disabled class pins nothing", async () => {
+    vi.stubEnv("LEADER_CLASSES_DISABLED", CLS);
+    try {
+      const { memo } = await runReal();
+      expect(memo.has("pin-leader-prompt")).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 // --- Terminal stop reasons ------------------------------------------------------
 
 describe("stop_reason other than end_turn/tool_use is terminal", () => {
@@ -1823,6 +2042,7 @@ describe("stop_reason other than end_turn/tool_use is terminal", () => {
     ["refusal", "leader_refused"],
     ["model_context_window_exceeded", "leader_response_truncated"],
     ["max_tokens", "leader_response_truncated"],
+    ["schema_enforcement_failed", "leader_response_truncated"],
   ])("%s → %s, with no further create call", async (stopReason, reason) => {
     anthropicCreateSpy.mockResolvedValueOnce({
       ...endTurnResponse(),
@@ -1838,7 +2058,7 @@ describe("stop_reason other than end_turn/tool_use is terminal", () => {
     });
     expect(result).toEqual({ acknowledged: false, failureReason: reason });
     expect(anthropicCreateSpy).toHaveBeenCalledTimes(1);
-    expect(deadletterTags()).toEqual({ reason });
+    expect(deadletterTags()).toEqual({ reason, stop_reason: stopReason, model: REVIEW_MODEL });
   });
 
   // Haiku 5.5 can end a turn with stop_reason "refusal" and a stop_details.category
@@ -1869,7 +2089,12 @@ describe("stop_reason other than end_turn/tool_use is terminal", () => {
     });
     expect(result).toEqual({ acknowledged: false, failureReason: "leader_refused" });
     expect(anthropicCreateSpy).toHaveBeenCalledTimes(1);
-    expect(deadletterTags()).toEqual({ reason: "leader_refused" });
+    expect(deadletterTags()).toEqual({
+      reason: "leader_refused",
+      stop_reason: "refusal",
+      category: "cyber",
+      model: LEADER_PROMPTS["triage.p0p1_issue"].model,
+    });
     // The model on the request is the Haiku tier and no `fallbacks` field is sent.
     const req = anthropicCreateSpy.mock.calls[0][0] as Record<string, unknown>;
     expect(req.model).toBe("claude-haiku-5-5");
@@ -1916,6 +2141,7 @@ describe("stop_reason other than end_turn/tool_use is terminal", () => {
     expect(result).toEqual({ acknowledged: false, failureReason: "leader_response_truncated" });
     expect(JSON.stringify(deadletterCall())).not.toContain("SENTINEL");
     expect(JSON.stringify(deadletterCall())).toContain("stop_reason=unknown");
+    expect(deadletterTags()).toMatchObject({ stop_reason: "unknown" });
   });
 });
 

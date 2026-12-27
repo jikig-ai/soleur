@@ -60,6 +60,9 @@ export const HAIKU_MODEL = "claude-haiku-5-5" as const;
 
 export type AnthropicModelId = typeof SONNET_MODEL | typeof HAIKU_MODEL;
 
+/** Effort levels a leader class may send (`output_config.effort`). */
+export type LeaderEffort = "low" | "medium" | "high";
+
 /** Per-class action discriminator (active leader classes; security.cve_alert retired under #14420). */
 export type LeaderActionClass =
   | "engineering.pr_review_pending"
@@ -96,6 +99,8 @@ export interface LeaderPromptModule {
   userPromptTemplate: (input: ClassInput) => string;
   tools: AnthropicToolDef[];
   model: AnthropicModelId;
+  /** Required, so a change of the vendor's default cannot pass unseen. `null` = not sent. */
+  effort: LeaderEffort | null;
   maxTurns: typeof LEADER_MAX_TURNS;
   maxTokens: typeof LEADER_MAX_TOKENS;
   /**
