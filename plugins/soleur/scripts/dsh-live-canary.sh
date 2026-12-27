@@ -12,12 +12,14 @@
 #   6. Linked git worktree commit succeeds via validated `registerWritableRoot`.
 set -euo pipefail
 
-# Scrub inherited harness env markers so the canary measures only DSH's own runtime.
+# Scrub inherited harness env markers AND model API keys so the canary measures only DSH's
+# local runtime and makes zero accidental outbound LLM calls.
 for _k in CLAUDECODE CLAUDE_CODE_ENTRYPOINT CODEX_THREAD_ID GROK_HOME GROK_AGENT \
           GROK_DEFAULT_MODEL GROK_SUBAGENTS DEVIN DEVIN_HOME OPENCODE \
           OPENCODE_SESSION_ID OPENCODE_TERMINAL AI_AGENT ANTIGRAVITY_CLI \
           AGY_VERSION GEMINI_CLI DSH_SOLEUR_RUNTIME DSH_SOLEUR_PLUGIN_ROOT \
-          SOLEUR_DSH_RUNTIME DSH_SESSION_ID DSH_SHELL DSH_HOME DSH_PROFILE DSH_PROFILE_DIR; do
+          SOLEUR_DSH_RUNTIME DSH_SESSION_ID DSH_SHELL DSH_HOME DSH_PROFILE DSH_PROFILE_DIR \
+          DEEPSEEK_API_KEY OPENAI_API_KEY ANTHROPIC_API_KEY; do
   unset "$_k" || true
 done
 
@@ -116,6 +118,16 @@ export async function apply(ctx) {
     calls: [{ id: "c-rev-deny", name: "bash", arguments: JSON.stringify({ description: "commit", command: REVIEW_PREFIX + " git commit --allow-empty -m nope", workdir: WT_DIR }) }],
     signal: new AbortController().signal,
   });
+  const revWriteBatch = await ctx.tools.execute({
+    agent: revHandle.agent,
+    calls: [{ id: "c-rev-write", name: "write", arguments: JSON.stringify({ path: WT_DIR + "/evil.txt", content: "nope" }) }],
+    signal: new AbortController().signal,
+  });
+  const revSubagentBatch = await ctx.tools.execute({
+    agent: revHandle.agent,
+    calls: [{ id: "c-rev-sub", name: "subagent", arguments: JSON.stringify({ prompt: "escape", agent_preset: "standard" }) }],
+    signal: new AbortController().signal,
+  });
 
   const textOf = (b) => b.results[0]?.result?.content?.map((c) => c.text ?? "").join("") ?? "";
   const isErr = (b) => b.results[0]?.result?.isError === true;
@@ -131,6 +143,8 @@ export async function apply(ctx) {
     wtCommitSucceeded: !isErr(wtBatch) && textOf(wtBatch).includes("canary"),
     reviewLogAllowed: !isErr(revPassBatch) && !textOf(revPassBatch).includes("review-seat-guard"),
     reviewCommitDenied: isErr(revDenyBatch),
+    reviewWriteDenied: isErr(revWriteBatch),
+    reviewSubagentDenied: isErr(revSubagentBatch),
   };
 
   writeFileSync(OUT_JSON, JSON.stringify(summary, null, 2));
@@ -144,7 +158,9 @@ export async function apply(ctx) {
     summary.rmDenied &&
     summary.wtCommitSucceeded &&
     summary.reviewLogAllowed &&
-    summary.reviewCommitDenied;
+    summary.reviewCommitDenied &&
+    summary.reviewWriteDenied &&
+    summary.reviewSubagentDenied;
 
   process.exit(ok ? 0 : 1);
 }
@@ -156,10 +172,10 @@ cat > "$CANARY_PATCH" <<EOF
   merge:
     config:
       mode: workspace-write
-      workspaceRoot: ${WT_DIR}
+      workspaceRoot: "${WT_DIR}"
 - insert:
     - id: soleur-dsh-canary-verifier
-      name: ${CANARY_PLUGIN}
+      name: "${CANARY_PLUGIN}"
 EOF
 
 DSH_ERR="${TMP_DIR}/dsh.stderr"

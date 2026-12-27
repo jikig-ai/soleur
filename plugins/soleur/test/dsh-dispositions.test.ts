@@ -5,9 +5,10 @@ import { resolve } from "node:path";
 /**
  * Guard 3 — DSH Hook Disposition Ledger Completeness (ADR-223, ADR-357).
  *
- * PROPERTY: Every hook registration in `plugins/soleur/hooks/hooks.json` plus
- * `.claude/hooks/session-rules-loader.sh` appears in `.claude/hooks/dsh-dispositions.tsv`
- * with a valid 7-column row and a closed disposition enum.
+ * PROPERTY: Every `(event, script)` registration in `plugins/soleur/hooks/hooks.json` plus
+ * `(SessionStart, .claude/hooks/session-rules-loader.sh)` appears EXACTLY ONCE as the leading
+ * subject of `reason` in `.claude/hooks/dsh-dispositions.tsv` with a valid 7-column row and
+ * closed disposition enum, with zero orphan rows.
  */
 
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -32,24 +33,35 @@ interface LedgerRow {
   evidence: string;
 }
 
-function extractCanonicalHookScripts(hooksJsonText: string): string[] {
+interface CanonicalRegistration {
+  event: string;
+  script: string;
+}
+
+function extractCanonicalRegistrations(hooksJsonText: string): CanonicalRegistration[] {
   const parsed = JSON.parse(hooksJsonText) as {
     hooks?: Record<string, Array<{ hooks?: Array<{ command?: string }> }>>;
   };
-  const scripts = new Set<string>();
+  const out: CanonicalRegistration[] = [];
+  const seen = new Set<string>();
   const events = parsed.hooks ?? {};
-  for (const entries of Object.values(events)) {
+  for (const [event, entries] of Object.entries(events)) {
     for (const entry of entries) {
       for (const hook of entry.hooks ?? []) {
         const cmd = hook.command ?? "";
         const match = cmd.match(/hooks\/([a-z0-9._-]+\.sh)\b/);
         if (match) {
-          scripts.add(`hooks/${match[1]}`);
+          const script = `hooks/${match[1]}`;
+          const key = `${event}|${script}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            out.push({ event, script });
+          }
         }
       }
     }
   }
-  return [...scripts].sort();
+  return out;
 }
 
 function parseDispositionLedger(tsvText: string): { rows: LedgerRow[]; errors: string[] } {
@@ -93,41 +105,60 @@ function validateDispositionCoverage(
   hooksJsonText: string,
   tsvText: string,
 ): { ok: boolean; errors: string[]; canonicalCount: number; rowCount: number } {
-  const canonicalScripts = extractCanonicalHookScripts(hooksJsonText);
+  const canonicalRegs = extractCanonicalRegistrations(hooksJsonText);
   const { rows, errors } = parseDispositionLedger(tsvText);
 
-  if (canonicalScripts.length < 1) {
-    errors.push("vacuous hooks.json parse: extracted 0 hook scripts (AP-023)");
+  if (canonicalRegs.length < 1) {
+    errors.push("vacuous hooks.json parse: extracted 0 hook registrations (AP-023)");
   }
   if (rows.length < 1) {
     errors.push("vacuous ledger parse: extracted 0 disposition rows (AP-023)");
   }
 
-  const searchable = rows.map((r) => `${r.reason}\t${r.evidence}`);
-  for (const script of [...canonicalScripts, "session-rules-loader.sh"]) {
-    const hits = searchable.filter((text) => text.includes(script)).length;
-    if (hits === 0) {
-      errors.push(`missing disposition row for ${script}`);
+  const required: CanonicalRegistration[] = [
+    ...canonicalRegs,
+    { event: "SessionStart", script: ".claude/hooks/session-rules-loader.sh" },
+  ];
+
+  const matchedRows = new Set<number>();
+  for (const req of required) {
+    const hits = rows.filter(
+      (r) =>
+        r.event === req.event &&
+        (r.reason === req.script || r.reason.startsWith(`${req.script} `)),
+    );
+    if (hits.length === 0) {
+      errors.push(`missing disposition row for (${req.event}, ${req.script})`);
+    } else if (hits.length > 1) {
+      errors.push(`duplicate disposition row for (${req.event}, ${req.script})`);
+    } else {
+      matchedRows.add(hits[0].lineNumber);
+    }
+  }
+
+  for (const row of rows) {
+    if (!matchedRows.has(row.lineNumber)) {
+      errors.push(`orphan disposition row at line ${row.lineNumber}: (${row.event}) ${row.reason.slice(0, 60)}`);
     }
   }
 
   return {
     ok: errors.length === 0,
     errors,
-    canonicalCount: canonicalScripts.length,
+    canonicalCount: canonicalRegs.length,
     rowCount: rows.length,
   };
 }
 
 describe("DSH hook disposition ledger (Guard 3)", () => {
-  test("repo ledger covers every canonical hooks.json registration plus session-rules-loader.sh with valid 7-column rows", () => {
+  test("repo ledger covers every canonical (event, script) registration plus session-rules-loader.sh 1:1 with valid 7-column rows", () => {
     const hooksJson = readFileSync(HOOKS_JSON_PATH, "utf8");
     const ledger = readFileSync(LEDGER_PATH, "utf8");
     const verdict = validateDispositionCoverage(hooksJson, ledger);
 
-    // Non-empty floors (AP-023)
-    expect(verdict.canonicalCount).toBeGreaterThanOrEqual(10);
-    expect(verdict.rowCount).toBeGreaterThanOrEqual(10);
+    // Non-empty floors (AP-023): 14 hooks.json registrations + 1 session-rules-loader.sh = 15 rows
+    expect(verdict.canonicalCount).toBeGreaterThanOrEqual(14);
+    expect(verdict.rowCount).toBe(verdict.canonicalCount + 1);
     expect(verdict.errors).toEqual([]);
     expect(verdict.ok).toBe(true);
   });
@@ -144,6 +175,17 @@ describe("DSH hook disposition ledger (Guard 3)", () => {
     const verdict = validateDispositionCoverage(JSON.stringify(hooksObj), ledger);
     expect(verdict.ok).toBe(false);
     expect(verdict.errors.some((e) => e.includes("hooks/new-untracked-guard.sh"))).toBe(true);
+  });
+
+  test("mutation 1b: deleting the session-rules-loader.sh row drives RED even if another row mentions it", () => {
+    const hooksJson = readFileSync(HOOKS_JSON_PATH, "utf8");
+    const ledgerWithoutLoader = readFileSync(LEDGER_PATH, "utf8")
+      .split("\n")
+      .filter((line) => !line.includes("\t.claude/hooks/session-rules-loader.sh "))
+      .join("\n");
+    const verdict = validateDispositionCoverage(hooksJson, ledgerWithoutLoader);
+    expect(verdict.ok).toBe(false);
+    expect(verdict.errors.some((e) => e.includes(".claude/hooks/session-rules-loader.sh"))).toBe(true);
   });
 
   test("mutation 2: vacuous empty hooks.json parse fails the non-empty floor (AP-023)", () => {

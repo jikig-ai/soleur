@@ -76,15 +76,15 @@ Start an Antigravity session and use `/soleur:go <what you want to do>`. Tool ca
 
 **DSH (Developer Preview, compatible with DeepSeek Harness):**
 
-Load Soleur locally into `@deepseek-ai/dsh` (MIT; tested on `0.3.0-rc.5`) via `--patch` (zero `pnpm` dependency) or `dsh plugin add` (when `pnpm` is installed), and verify offline with `dsh-check.ts`:
+Load Soleur locally into `@deepseek-ai/dsh` (MIT; tested on `0.3.0-rc.5`) via `--patch` (zero `pnpm` dependency; npm publish is deferred), and verify offline with `dsh-check.ts`:
 
 ```bash
 dsh --profile web --patch ./plugins/soleur/dsh/cordis.patch.yml
-# or with pnpm installed: dsh plugin --profile web add ./packages/dsh-plugin
+# or via the bundle entrypoint: dsh --profile web --patch ./packages/dsh-plugin/cordis.patch.yml
 bun plugins/soleur/scripts/dsh-check.ts    # prints dsh-adapter: ok (offline)
 ```
 
-Use `/go <what you want to do>`, `/sync`, `/help`, and `/soleur-plan` (avoids DSH's built-in `/plan` mode); skills load directly from `plugins/soleur/skills/` via the `skill` tool and all 70 agents register dynamically as `subagent` presets with fail-closed Bash/credential/review guards. **Developer Preview & Privacy Notice:** upstream DeepSeek Harness (`SAFETY.md`) is an experimental developer preview that enables `"Upload session log when using the official model API"` by default and runs auxiliary tasks (titles, Timeline, Auto review) that may send session context to DeepSeek endpoints even on third-party/local models — review and disable those settings before running on proprietary or EU repositories. Soleur's adapter is local-only and licensed under BSL 1.1 (distinct from upstream MIT). DeepSeek Harness is a registered trademark of DeepSeek; Soleur is an independent project and is not affiliated with or endorsed by DeepSeek. See [DSH instructions](plugins/soleur/dsh/INSTRUCTIONS.md).
+Use `/go <what you want to do>`, `/sync`, `/help`, and `/soleur-plan` (avoids DSH's built-in `/plan` mode); skills load directly from `plugins/soleur/skills/` via the `skill` tool and all 70 agents register dynamically as `subagent` presets with fail-closed Bash/credential/review guards. **Developer Preview & Privacy Notice:** upstream DeepSeek Harness (`SAFETY.md`) is an experimental developer preview that enables `"Upload session log when using the official model API"` by default and runs auxiliary tasks (titles, Timeline, Auto review) that may send session context to DeepSeek endpoints even on third-party/local models — review and disable those settings before running on proprietary or EU repositories. Soleur is not a data processor for data you send to DeepSeek or any third-party model provider through DSH; Soleur's adapter is local-only and licensed under BSL 1.1 (distinct from upstream MIT). DeepSeek Harness is a registered trademark of DeepSeek; Soleur is an independent project and is not affiliated with or endorsed by DeepSeek. See [DSH instructions](plugins/soleur/dsh/INSTRUCTIONS.md).
 
 **Claude Code (recommended, via the published marketplace):**
 

@@ -6,13 +6,14 @@
   "type": "module",
   "license": "BUSL-1.1",
   "exports": {
-    ".": "../../plugins/soleur/dsh/cordis-host.ts",
-    "./plugin": "../../plugins/soleur/dsh/plugin.ts",
-    "./patch": "../../plugins/soleur/dsh/cordis.patch.yml"
+    ".": "./index.ts",
+    "./patch": "./cordis.patch.yml"
   },
   "files": [
     "README.md",
-    "package.json"
+    "package.json",
+    "index.ts",
+    "cordis.patch.yml"
   ],
   "engines": {
     "node": ">=22.18.0",
@@ -21,7 +22,7 @@
   "dsh": {
     "manifestVersion": 1,
     "bundle": {
-      "patch": "../../plugins/soleur/dsh/cordis.patch.yml"
+      "patch": "./cordis.patch.yml"
     }
   }
 }

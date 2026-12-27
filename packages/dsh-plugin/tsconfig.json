@@ -10,6 +10,7 @@
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
     "noImplicitReturns": true,
+    "noImplicitOverride": true,
     "noFallthroughCasesInSwitch": true,
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true,
@@ -18,6 +19,7 @@
     "skipLibCheck": true
   },
   "include": [
+    "./index.ts",
     "../../plugins/soleur/dsh/**/*.ts",
     "../../plugins/soleur/scripts/dsh-check.ts"
   ]

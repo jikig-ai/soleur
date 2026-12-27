@@ -2,13 +2,13 @@
 
 > **Developer Preview & Safety Notice:** This local adapter is compatible with DeepSeek Harness (`@deepseek-ai/dsh`, MIT; tested on `0.3.0-rc.5`). Upstream `deepseek-ai/deepseek-harness` (`SAFETY.md`) is an experimental, unaudited developer preview where breaking API changes are expected. Soleur's DSH adapter is local-only (CLI/web) and licensed under BSL 1.1 (`LICENSE`), distinct from upstream's MIT license.
 >
-> **Privacy & Session-Log Egress Notice:** DeepSeek Harness ships with `"Upload session log when using the official model API"` enabled by default (`@deepseek-ai/dsh-session-log-deepseek`), plus OpenTelemetry telemetry (`@deepseek-ai/dsh-session-telemetry-otel`) and auxiliary background tasks (titles, Timeline, Auto review) that may send repository/session context to DeepSeek endpoints even when using third-party or local models. Review and disable those settings in DSH before running on proprietary, EU/regulated, or confidential repositories.
+> **Privacy & Session-Log Egress Notice:** DeepSeek Harness ships with `"Upload session log when using the official model API"` enabled by default (`@deepseek-ai/dsh-session-log-deepseek`), plus OpenTelemetry telemetry (`@deepseek-ai/dsh-session-telemetry-otel`) and auxiliary background tasks (titles, Timeline, Auto review) that may send repository/session context to DeepSeek endpoints even when using third-party or local models. DeepSeek is an independent third-party local tool you choose and operate, not a Soleur/Jikigai processor or sub-processor. Review and disable those settings in DSH before running on proprietary, EU/regulated, or confidential repositories.
 >
 > **Trademark & Independence Notice:** DeepSeek Harness is a registered trademark of DeepSeek. Soleur is an independent project and is not affiliated with or endorsed by DeepSeek.
 
 ## Skills
 
-Soleur mounts its canonical `plugins/soleur/skills/` directory directly through a dedicated `@deepseek-ai/dsh-skill-filesystem` instance (`providerName: "soleur-skills"`, zero duplicated skill files; measured 114 Soleur skills discovered cleanly in `knowledge-base/project/specs/feat-dsh-harness/measurements.md` Anchor 10).
+Soleur mounts its canonical `plugins/soleur/skills/` directory directly via `ctx.skills.registerProvider` in `plugins/soleur/dsh/cordis-host.ts` (`provider: "soleur-skills"`, zero duplicated skill files, strict `skills/<name>/SKILL.md` path containment; measured 114 Soleur skills discovered cleanly in `knowledge-base/project/specs/feat-dsh-harness/measurements.md` Anchor 10).
 
 - **Model tool invocation:** Use the built-in **`skill`** tool with the bare kebab-case name (`plan`, `one-shot`, `brainstorm`, `work`, `review`, `ship`). Canonical Soleur prose writes `soleur:<name>`; strip the `soleur:` prefix when calling the `skill` tool.
 - **Human entry commands:** Use `/go`, `/sync`, `/help`, and `/soleur-plan`.
@@ -21,7 +21,7 @@ All 70 canonical Soleur domain agents register dynamically from `plugins/soleur/
 
 - Spawn subagents via the **`subagent`** tool passing `agent_preset: "soleur:<domain>:<name>"` and a complete prompt naming the canonical agent file and this `dsh/INSTRUCTIONS.md`.
 - Coordinate active children via **`send_message`**, **`wait_agent`**, and **`list_agents`**.
-- **Review-seat isolation:** Review presets (`soleur:engineering:review:*` and `soleur:engineering:research:git-history-analyzer`) run in `read-only` sandbox mode with write/edit/patch tools disallowed and shell calls guarded fail-closed by `review-seat-guard.sh`.
+- **Review-seat isolation:** Review presets (`soleur:engineering:review:*` and `soleur:engineering:research:git-history-analyzer`) are enforced fail-closed in `tools/pre-execute` and `ctx.tools.guard`: a closed read-only tool allowlist denies `write`, `edit`, `apply_patch`, `subagent`, `subagent_fork`, `workflow`, `web_fetch`, and `web_search`; shell calls are guarded by `review-seat-guard.sh`; and linked-worktree writable root grants are refused (and revoked if a session switches to a review preset). Note: DSH's `sandboxPolicy` is a host-level singleton, so DSH does not enforce a per-preset OS `read-only` sandbox on arbitrary non-git shell writes — treat DSH review seats as tool-guard isolated, not OS-sandboxed.
 
 ## Paths and Environment Variables
 
@@ -72,6 +72,6 @@ Canonical Soleur prose names Claude Code tools. Every tool referenced across Sol
 
 ## Local Installation & Verification
 
-- **Without `pnpm` (`--patch`):** `dsh --profile web --patch <repo>/plugins/soleur/dsh/cordis.patch.yml` (or `--profile headless`).
-- **With `pnpm` installed:** `dsh plugin --profile web add <repo>/packages/dsh-plugin` and `dsh plugin --profile web remove @soleur/dsh`.
+- **Without `pnpm` (`--patch`, recommended for local checkouts):** `dsh --profile web --patch <repo>/plugins/soleur/dsh/cordis.patch.yml` (or `--profile headless`).
+- **Local workspace bundle (`packages/dsh-plugin/`):** `dsh --profile web --patch <repo>/packages/dsh-plugin/cordis.patch.yml` (npm publication is deferred to `#14822`).
 - **Offline check:** `bun plugins/soleur/scripts/dsh-check.ts` (prints `dsh-adapter: ok` on exit 0; zero outbound network calls).

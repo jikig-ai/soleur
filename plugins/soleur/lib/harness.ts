@@ -185,7 +185,7 @@ export function normalizeAgentName(agent: string): string {
 
 /**
  * Detect the active harness from environment markers and process metadata.
- * Detection order: CLAUDECODE → OPENCODE → ANTIGRAVITY_* → GROK_* → CODEX_THREAD_ID → DEVIN_* → process title/argv heuristics.
+ * Detection order: CLAUDECODE → OPENCODE → DSH_* → ANTIGRAVITY_* → GROK_* → CODEX_THREAD_ID → DEVIN_* → process title/argv heuristics.
  *
  * OPENCODE is checked second, and before the config-path markers, on purpose. OpenCode injects it
  * into the environment of every process it spawns as a tool call — and into nothing else: a clean
@@ -597,7 +597,7 @@ export function spawnAgent(agent: string, prompt: string): AgentSpawn {
       prompt: `Read and follow the Soleur agent definition at ${resolve(PLUGIN_ROOT, entry.path)}.\nApply the DSH compatibility instructions at ${resolve(PLUGIN_ROOT, "dsh/INSTRUCTIONS.md")}.\n\n${prompt}`,
       instruction:
         `Spawn via the **subagent** tool with agent_preset \`${entry.id}\` ` +
-        "(registered dynamically with session model inheritance; review seats run read-only). " +
+        "(registered dynamically with session model inheritance; review seats enforce a closed read-only tool allowlist and review-seat-guard.sh). " +
         "Use `send_message`, `wait_agent`, and `list_agents` to coordinate active children. " +
         "Pass the prompt verbatim — do NOT substitute a manual workflow.",
     };
@@ -907,7 +907,7 @@ export function routingInstructions(harness: Harness): string {
         "**Harness: DSH (Developer Preview, compatible with DeepSeek Harness)**",
         "- Entry commands: `/go`, `/sync`, `/help`, and `/soleur-plan` (use `/soleur-plan` instead of DSH's built-in `/plan` mode; if `/plan` was triggered accidentally, exit plan mode and run `/soleur-plan`).",
         "- Skills: the built-in **skill** tool with the bare kebab-case name (`plan`, `one-shot`, `brainstorm`) mounted directly from `plugins/soleur/skills/`.",
-        "- Agents: the **subagent** tool with canonical `agent_preset` id (`soleur:engineering:cto`). Review presets run `read-only` with shell guarded fail-closed. Coordinate active children via `send_message`, `wait_agent`, and `list_agents`.",
+        "- Agents: the **subagent** tool with canonical `agent_preset` id (`soleur:engineering:cto`). Review presets enforce a closed read-only tool allowlist (denying write/edit/apply_patch/subagent/web_fetch) and guard shell calls fail-closed. Coordinate active children via `send_message`, `wait_agent`, and `list_agents`.",
         "- Read dsh/INSTRUCTIONS.md in the installed plugin for tool mappings, guard posture, and privacy/session-log disclosures.",
         "- **Never improvise** when a route names a skill or an agent — load it with the skill tool or spawn it.",
         "",

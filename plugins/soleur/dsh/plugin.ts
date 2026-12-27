@@ -33,6 +33,7 @@ export const DSH_PRIVACY_WARNING =
   "ships OpenTelemetry telemetry, and runs auxiliary background tasks (titles, Timeline, Auto review) that " +
   "may send repository/session context to DeepSeek endpoints even on third-party or local models. " +
   "Review and disable those settings before running on proprietary or EU/regulated repositories. " +
+  "DeepSeek is an independent third-party local tool you choose and operate, not a Soleur/Jikigai processor or sub-processor. " +
   "DeepSeek Harness is a registered trademark of DeepSeek; Soleur is an independent project and is not affiliated with or endorsed by DeepSeek.";
 
 /** Agent classification used for fail-closed guard dispatch and worktree grant checks. */
@@ -55,11 +56,39 @@ export const DSH_REVIEW_EXTRA_AGENTS: ReadonlySet<string> = new Set([
   "soleur:engineering:research:git-history-analyzer",
 ]);
 
-/** Shell wire tool names intercepted and normalized to `"Bash"` for canonical guards. */
-const SHELL_WIRE_TOOLS: ReadonlySet<string> = new Set(["bash", "shell", "pwsh"]);
+/** Lowercase shell wire tool names intercepted and normalized to `"Bash"` for canonical guards. */
+const SHELL_WIRE_TOOLS: ReadonlySet<string> = new Set(["bash", "shell", "pwsh", "exec"]);
 
-/** File-mutation wire tool names unconditionally denied on report-only review presets (ADR-339). */
-const REVIEW_DISALLOWED_TOOLS: ReadonlySet<string> = new Set(["write", "edit", "apply_patch"]);
+/** Lowercase file-mutation wire tool names unconditionally denied on report-only review presets (ADR-339). */
+const REVIEW_WRITE_TOOLS: ReadonlySet<string> = new Set([
+  "write",
+  "edit",
+  "apply_patch",
+  "multiedit",
+  "notebookedit",
+]);
+
+/**
+ * Closed allowlist of non-shell tools permitted on report-only review presets (AP-025).
+ * Excludes `write`/`edit`/`apply_patch`, `subagent`/`subagent_fork` (privilege escalation),
+ * `workflow`, `web_fetch`, and `web_search` (egress bypass of `RS-NET`).
+ */
+const REVIEW_ALLOWED_NON_SHELL_TOOLS: ReadonlySet<string> = new Set([
+  "read",
+  "read_image",
+  "glob",
+  "grep",
+  "skill",
+  "send_message",
+  "list_agents",
+  "wait_agent",
+  "todo_write",
+  "get_goal",
+  "team_task_list",
+  "team_task_get",
+  "job_output",
+  "job_list",
+]);
 
 /** Hooks intentionally excluded from `tools/pre-execute` Bash dispatch (`dsh-dispositions.tsv`). */
 const EXCLUDED_PRE_TOOL_GUARDS: ReadonlySet<string> = new Set(["operator-stage-approval.sh"]);
@@ -68,6 +97,7 @@ const MAX_AUTHORITY_BYTES = 4 * 1024 * 1024;
 const MAX_RULES_BYTES = 512 * 1024;
 const MAX_GITFILE_BYTES = 8 * 1024;
 const GUARD_TIMEOUT_MS = 12_000;
+const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /** Canonical agent entry parsed from `.claude-plugin/agents.manifest.json`. */
 export interface ManifestAgentEntry {
@@ -115,6 +145,7 @@ export interface EvaluateToolCallInput {
   readonly sessionDir: string;
   readonly agentPreset: unknown;
   readonly approvalPolicy: unknown;
+  readonly authority?: CanonicalAuthority;
 }
 
 /** Dynamic DSH `agent_preset` descriptor constructed from canonical `agents.manifest.json`. */
@@ -124,7 +155,6 @@ export interface DshPresetSpec {
   readonly description: string;
   readonly agentPath: string;
   readonly agentClass: DshAgentClass;
-  readonly sandboxMode: "read-only" | "workspace-write";
   readonly disallowedTools: readonly string[];
 }
 
@@ -137,7 +167,7 @@ export interface DshCommandSpec {
   readonly render: (rawInput: string) => string;
 }
 
-/** Canonical Soleur skill summary & lazy body loader for DSH `ctx.skills.registerProvider`. */
+/** Canonical Soleur skill summary for DSH `ctx.skills.registerProvider`. */
 export interface DshCanonicalSkillEntry {
   readonly name: string;
   readonly description: string;
@@ -184,18 +214,16 @@ function isVerifiedSoleurRoot(candidate: string): boolean {
 }
 
 /**
- * Resolve the verified absolute Soleur plugin root from env or `import.meta.dirname`.
+ * Resolve the verified absolute Soleur plugin root from `import.meta.dirname` first
+ * (preventing ambient env vars from hijacking the plugin checkout), falling back to
+ * `DSH_SOLEUR_PLUGIN_ROOT` only if the module-relative root does not verify.
  * Anchors to `"/"` if unresolved so no relative path can ever load attacker-planted hooks.
  */
 export function resolvePluginRoot(
   env: NodeJS.ProcessEnv = process.env,
   moduleDir: string = import.meta.dirname,
 ): string {
-  const candidates = [
-    env["DSH_SOLEUR_PLUGIN_ROOT"],
-    env["CLAUDE_PLUGIN_ROOT"],
-    resolve(moduleDir, ".."),
-  ];
+  const candidates = [resolve(moduleDir, ".."), env["DSH_SOLEUR_PLUGIN_ROOT"]];
   for (const candidate of candidates) {
     if (typeof candidate === "string" && candidate.length > 0 && isVerifiedSoleurRoot(candidate)) {
       return realpathSync(candidate);
@@ -256,7 +284,6 @@ export function loadCanonicalAuthority(
         const scriptName = match[1];
         if (EXCLUDED_PRE_TOOL_GUARDS.has(scriptName) || seenGuards.has(scriptName)) continue;
         const scriptPath = join(pluginRoot, "hooks", scriptName);
-        // Validate each guard script is a non-empty regular non-symlink file.
         readBoundedRegularFile(scriptPath, MAX_AUTHORITY_BYTES);
         seenGuards.add(scriptName);
         bashGuards.push({ id: scriptName, scriptPath });
@@ -333,7 +360,8 @@ export function loadCanonicalAuthority(
 
 /**
  * Classify a DSH session/agent preset against built-ins and canonical `agents.manifest.json`.
- * `null`/`undefined` (headless default main session) classifies as `"main"`; unknown IDs fail closed.
+ * Explicit `null` (verified `presetForSession(session) === null` in headless mode) classifies as
+ * `"main"`; `undefined`, empty string, non-string, or unknown preset IDs fail closed.
  */
 export function classifyDshAgent(
   agentPreset: unknown,
@@ -341,14 +369,14 @@ export function classifyDshAgent(
 ):
   | { readonly ok: true; readonly agentClass: DshAgentClass; readonly canonicalId: string | null }
   | { readonly ok: false; readonly code: "UNCLASSIFIED_AGENT"; readonly reason: string } {
-  if (agentPreset === null || agentPreset === undefined) {
+  if (agentPreset === null) {
     return { ok: true, agentClass: "main", canonicalId: null };
   }
   if (typeof agentPreset !== "string" || agentPreset.length === 0) {
     return {
       ok: false,
       code: "UNCLASSIFIED_AGENT",
-      reason: `malformed agent_preset identity: ${String(agentPreset)}`,
+      reason: `missing or malformed agent_preset identity: ${String(agentPreset)}`,
     };
   }
   const agentClass = authority.classifications.get(agentPreset);
@@ -398,25 +426,43 @@ function correlateWorkdir(toolInput: Record<string, unknown>, sessionDir: string
 }
 
 /**
- * Single fail-closed dispatch chokepoint for DSH shell tool calls (Guard 1).
+ * Single fail-closed dispatch chokepoint for DSH tool calls (Guard 1).
+ *
+ * - Fails closed (`SOLEUR_DSH_GUARD_ERROR`) on empty/malformed `toolName`.
+ * - Enforces closed read-only tool allowlist on `review` presets (denying `write`/`edit`/
+ *   `apply_patch`/`subagent`/`subagent_fork`/`workflow`/`web_fetch`/`web_search`).
+ * - Dispatches shell calls through canonical `bashGuards` via `spawnSync` with `deny > ask > allow`
+ *   aggregation and degrades `ask` to `deny` under `approvalPolicy !== "ask"`.
  */
 export function evaluateToolCall(input: EvaluateToolCallInput): ToolCallDecision {
-  const isShell = SHELL_WIRE_TOOLS.has(input.toolName);
-  const isReviewMutator = REVIEW_DISALLOWED_TOOLS.has(input.toolName);
-  if (!isShell && !isReviewMutator) {
-    return { kind: "allow" };
-  }
-
-  const authRes = loadCanonicalAuthority(input.pluginRoot);
-  if (!authRes.ok) {
+  if (typeof input.toolName !== "string" || input.toolName.trim().length === 0) {
     return {
       kind: "deny",
-      code: authRes.code,
-      reason: `${authRes.code}: ${authRes.reason}`,
+      code: "SOLEUR_DSH_GUARD_ERROR",
+      reason: "SOLEUR_DSH_GUARD_ERROR: missing or empty toolName in tool call payload",
     };
   }
 
-  const classRes = classifyDshAgent(input.agentPreset, authRes.authority);
+  const normalizedTool = input.toolName.trim().toLowerCase();
+  const isShell = SHELL_WIRE_TOOLS.has(normalizedTool);
+
+  const auth = input.authority;
+  let authority: CanonicalAuthority;
+  if (auth !== undefined) {
+    authority = auth;
+  } else {
+    const authRes = loadCanonicalAuthority(input.pluginRoot);
+    if (!authRes.ok) {
+      return {
+        kind: "deny",
+        code: authRes.code,
+        reason: `${authRes.code}: ${authRes.reason}`,
+      };
+    }
+    authority = authRes.authority;
+  }
+
+  const classRes = classifyDshAgent(input.agentPreset, authority);
   if (!classRes.ok) {
     return {
       kind: "deny",
@@ -425,13 +471,22 @@ export function evaluateToolCall(input: EvaluateToolCallInput): ToolCallDecision
     };
   }
 
-  if (isReviewMutator) {
+  if (!isShell) {
     if (classRes.agentClass === "review") {
-      return {
-        kind: "deny",
-        code: "REVIEW_SEAT_WRITE_DENIED",
-        reason: `REVIEW_SEAT_WRITE_DENIED: '${input.toolName}' is disallowed on read-only review preset '${String(input.agentPreset)}' (ADR-339, ADR-357)`,
-      };
+      if (REVIEW_WRITE_TOOLS.has(normalizedTool)) {
+        return {
+          kind: "deny",
+          code: "REVIEW_SEAT_WRITE_DENIED",
+          reason: `REVIEW_SEAT_WRITE_DENIED: '${input.toolName}' is disallowed on report-only review preset '${String(input.agentPreset)}' (ADR-339, ADR-357)`,
+        };
+      }
+      if (!REVIEW_ALLOWED_NON_SHELL_TOOLS.has(normalizedTool)) {
+        return {
+          kind: "deny",
+          code: "REVIEW_SEAT_TOOL_DENIED",
+          reason: `REVIEW_SEAT_TOOL_DENIED: '${input.toolName}' is not in the report-only review preset allowlist (ADR-339, ADR-357)`,
+        };
+      }
     }
     return { kind: "allow" };
   }
@@ -466,15 +521,15 @@ export function evaluateToolCall(input: EvaluateToolCallInput): ToolCallDecision
   const envelopeJson = JSON.stringify(envelope);
 
   let pendingAsk: { reason: string; guardId: string } | null = null;
-  for (const guard of authRes.authority.bashGuards) {
+  for (const guard of authority.bashGuards) {
     const run = spawnSync("bash", [guard.scriptPath], {
       input: envelopeJson,
       encoding: "utf8",
       timeout: GUARD_TIMEOUT_MS,
       env: {
         ...process.env,
-        CLAUDE_PLUGIN_ROOT: authRes.authority.pluginRoot,
-        DSH_SOLEUR_PLUGIN_ROOT: authRes.authority.pluginRoot,
+        CLAUDE_PLUGIN_ROOT: authority.pluginRoot,
+        DSH_SOLEUR_PLUGIN_ROOT: authority.pluginRoot,
         DSH_SOLEUR_RUNTIME: "1",
       },
     });
@@ -540,7 +595,7 @@ function findNearestDotGit(startDir: string): string | null {
 }
 
 /**
- * Validate bidirectional linked-worktree `<session>/.git` <-> `<worktreeGitDir>/gitdir`
+ * Validate bidirectional linked-worktree `<session>/.git` <-> `<gitCommonDir>/worktrees/<name>/gitdir`
  * containment before granting `ctx.sandboxPolicy.registerWritableRoot()` (Guard 2).
  */
 export function resolveValidatedGitCommonDir(
@@ -593,12 +648,12 @@ export function resolveValidatedGitCommonDir(
       return deny("worktree gitdir is symlinked or not a directory");
     }
 
-    // Read <worktreeGitDir>/commondir with O_NOFOLLOW
+    // Read <worktreeGitDir>/commondir with O_NOFOLLOW; genuine git linked worktrees always write "../..".
     const commonRel = readBoundedRegularFile(join(wtGitDir, "commondir"), MAX_GITFILE_BYTES).trim();
-    if (commonRel.length === 0 || commonRel.includes("\0")) {
-      return deny("malformed worktree commondir file");
+    if (commonRel !== "../..") {
+      return deny(`non-canonical worktree commondir refused: '${commonRel}' (expected '../..')`);
     }
-    const gitCommonDir = isAbsolute(commonRel) ? commonRel : resolve(wtGitDir, commonRel);
+    const gitCommonDir = resolve(wtGitDir, commonRel);
     const commonStat = lstatSync(gitCommonDir);
     if (commonStat.isSymbolicLink() || !commonStat.isDirectory()) {
       return deny("resolved git common dir is symlinked or not a directory");
@@ -619,19 +674,31 @@ export function resolveValidatedGitCommonDir(
       return deny("git common dir missing regular HEAD/objects/worktrees markers");
     }
 
-    // Bidirectional linkage check: <worktreeGitDir>/gitdir must resolve back to <session>/.git
-    const backPointerRaw = readBoundedRegularFile(join(wtGitDir, "gitdir"), MAX_GITFILE_BYTES).trim();
+    // Structural containment: realWtGitDir MUST be a direct child of <realGitCommonDir>/worktrees.
+    const realWtGitDir = realpathSync(wtGitDir);
+    const realGitCommonDir = realpathSync(gitCommonDir);
+    if (dirname(realWtGitDir) !== join(realGitCommonDir, "worktrees")) {
+      return deny("worktree gitdir is not a direct child of <gitCommonDir>/worktrees");
+    }
+
+    // Bidirectional linkage check: <worktreeGitDir>/gitdir must be a regular non-symlink file
+    // whose target is a regular non-symlink file resolving to realpathSync(<session>/.git).
+    const backPointerRaw = readBoundedRegularFile(join(realWtGitDir, "gitdir"), MAX_GITFILE_BYTES).trim();
     if (backPointerRaw.length === 0 || backPointerRaw.includes("\0")) {
       return deny("malformed worktree gitdir back-pointer");
     }
     const backPointerPath = isAbsolute(backPointerRaw)
       ? backPointerRaw
-      : resolve(wtGitDir, backPointerRaw);
+      : resolve(realWtGitDir, backPointerRaw);
+    const backPointerStat = lstatSync(backPointerPath);
+    if (backPointerStat.isSymbolicLink() || !backPointerStat.isFile()) {
+      return deny("worktree gitdir back-pointer target is symlinked or not a regular file");
+    }
     if (realpathSync(backPointerPath) !== realpathSync(dotGit)) {
       return deny("cross-repo .git hijack refused: worktree gitdir back-pointer mismatch");
     }
 
-    return { kind: "ok", gitCommonDir: realpathSync(gitCommonDir) };
+    return { kind: "ok", gitCommonDir: realGitCommonDir };
   } catch (err) {
     return deny(`worktree validation failed: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -639,7 +706,7 @@ export function resolveValidatedGitCommonDir(
 
 /**
  * Build all 70 dynamic DSH `agent_preset` specifications from canonical `agents.manifest.json`.
- * Strips Claude `model:` aliases so children inherit the session model and isolates review seats.
+ * Strips Claude `model:` aliases so children inherit the session model.
  */
 export function buildDynamicAgentPresets(
   authority: CanonicalAuthority,
@@ -654,23 +721,42 @@ export function buildDynamicAgentPresets(
       description: agent.description,
       agentPath: join(pluginRoot, agent.path),
       agentClass,
-      sandboxMode: isReview ? "read-only" : "workspace-write",
-      disallowedTools: isReview ? ["write", "edit", "apply_patch"] : [],
+      disallowedTools: isReview
+        ? ["write", "edit", "apply_patch", "subagent", "subagent_fork", "workflow", "web_fetch", "web_search"]
+        : [],
     };
   });
 }
 
 function stripYamlFrontmatter(md: string): string {
-  if (!md.startsWith("---\n")) return md;
-  const end = md.indexOf("\n---\n", 4);
-  if (end === -1) return md;
-  return md.slice(end + 5);
+  const normalized = md.replace(/\r\n/g, "\n");
+  if (!normalized.startsWith("---\n")) return normalized;
+  const end = normalized.indexOf("\n---\n", 4);
+  if (end === -1) return normalized;
+  const candidate = normalized.slice(end + 5);
+  // Over-strip guard: if stripping removes >90% of a substantial file, keep original.
+  if (normalized.length > 200 && candidate.trim().length < normalized.length * 0.1) {
+    return normalized;
+  }
+  return candidate;
+}
+
+function isTrustedSoleurCheckout(repoDir: string, pluginRoot: string): boolean {
+  try {
+    const repoPluginDir = join(repoDir, "plugins", "soleur");
+    const st = lstatSync(repoPluginDir);
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    return realpathSync(repoPluginDir) === realpathSync(pluginRoot);
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Load Soleur's `AGENTS.rules.md` context for stateless `ctx.systemPrompt.section` injection.
- * Silent no-op when absent in non-Soleur repos; refuses symlinked `AGENTS.rules.md`;
- * deduplicates `bare-root-cwd-guard.sh` when `.claude/hooks/session-rules-loader.sh` runs.
+ * Silent no-op when absent in non-Soleur repos; refuses symlinked `AGENTS.rules.md`.
+ * Executes `.claude/hooks/session-rules-loader.sh` ONLY when `repoDir` is the trusted Soleur
+ * checkout matching `pluginRoot` (never executing untrusted repo scripts unsandboxed).
  */
 export function loadSessionRulesContext(
   repoDir: string,
@@ -693,13 +779,27 @@ export function loadSessionRulesContext(
     return { ok: true, text: "" };
   }
 
-  const loaderPath = join(repoDir, ".claude", "hooks", "session-rules-loader.sh");
+  // Only invoke .claude/hooks/session-rules-loader.sh inside the verified Soleur checkout,
+  // with non-symlink checks on every path segment (.claude, .claude/hooks, session-rules-loader.sh).
   let useCanonicalLoader = false;
-  try {
-    const loaderStat = lstatSync(loaderPath);
-    useCanonicalLoader = !loaderStat.isSymbolicLink() && loaderStat.isFile();
-  } catch {
-    useCanonicalLoader = false;
+  const claudeDir = join(repoDir, ".claude");
+  const claudeHooksDir = join(claudeDir, "hooks");
+  const loaderPath = join(claudeHooksDir, "session-rules-loader.sh");
+  if (isTrustedSoleurCheckout(repoDir, pluginRoot)) {
+    try {
+      const s1 = lstatSync(claudeDir);
+      const s2 = lstatSync(claudeHooksDir);
+      const s3 = lstatSync(loaderPath);
+      useCanonicalLoader =
+        !s1.isSymbolicLink() &&
+        s1.isDirectory() &&
+        !s2.isSymbolicLink() &&
+        s2.isDirectory() &&
+        !s3.isSymbolicLink() &&
+        s3.isFile();
+    } catch {
+      useCanonicalLoader = false;
+    }
   }
 
   if (useCanonicalLoader) {
@@ -795,8 +895,6 @@ export function buildCommandOverlays(pluginRoot: string): readonly DshCommandSpe
   });
 }
 
-const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-
 function parseSkillFrontmatter(raw: string): {
   name: string;
   description: string;
@@ -804,22 +902,32 @@ function parseSkillFrontmatter(raw: string): {
   userInvocable: boolean;
   body: string;
 } {
+  const normalized = raw.replace(/\r\n/g, "\n");
   let name = "";
   let description = "";
   let modelInvocable = true;
   let userInvocable = true;
-  let body = raw;
+  let body = normalized;
 
-  if (raw.startsWith("---\n")) {
-    const end = raw.indexOf("\n---\n", 4);
+  if (normalized.startsWith("---\n")) {
+    const end = normalized.indexOf("\n---\n", 4);
     if (end !== -1) {
-      const fm = raw.slice(4, end);
-      body = raw.slice(end + 5);
-      for (const line of fm.split("\n")) {
-        const m = line.match(/^([a-z-]+):\s*(.+?)\s*$/);
-        if (!m || !m[1] || !m[2]) continue;
+      const fmLines = normalized.slice(4, end).split("\n");
+      body = normalized.slice(end + 5);
+      for (let i = 0; i < fmLines.length; i++) {
+        const line = fmLines[i] ?? "";
+        const m = line.match(/^([a-z-]+):\s*(.*?)\s*$/);
+        if (!m || !m[1]) continue;
         const key = m[1];
-        const val = m[2].replace(/^["']|["']$/g, "");
+        let val = (m[2] ?? "").replace(/^["']|["']$/g, "");
+        if ((val === ">" || val === ">-" || val === "|" || val === "|-") && key === "description") {
+          const folded: string[] = [];
+          while (i + 1 < fmLines.length && /^\s+/.test(fmLines[i + 1] ?? "")) {
+            i += 1;
+            folded.push((fmLines[i] ?? "").trim());
+          }
+          val = folded.join(" ").trim();
+        }
         if (key === "name") name = val;
         else if (key === "description") description = val;
         else if (key === "user-invocable" && val === "false") userInvocable = false;
@@ -863,10 +971,26 @@ export function loadCanonicalSkills(pluginRoot: string): readonly DshCanonicalSk
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Read the body of a canonical Soleur skill file with frontmatter stripped. */
-export function readCanonicalSkillBody(skillPath: string): string | undefined {
+/**
+ * Read the body of a canonical Soleur skill file with strict `<pluginRoot>/skills/<name>/SKILL.md`
+ * path containment and `O_NOFOLLOW` enforcement (prevents arbitrary local file reads).
+ */
+export function readCanonicalSkillBody(pluginRoot: string, skillPath: string): string | undefined {
   try {
-    const raw = readBoundedRegularFile(skillPath, MAX_RULES_BYTES);
+    if (!isAbsolute(skillPath) || skillPath.includes("\0")) return undefined;
+    const realSkillsRoot = realpathSync(join(pluginRoot, "skills"));
+    const skillDir = dirname(skillPath);
+    const skillDirStat = lstatSync(skillDir);
+    if (skillDirStat.isSymbolicLink() || !skillDirStat.isDirectory()) return undefined;
+    const realSkillDir = realpathSync(skillDir);
+    if (dirname(realSkillDir) !== realSkillsRoot) return undefined;
+    const dirName = realSkillDir.slice(realSkillsRoot.length + 1);
+    if (!SKILL_NAME_RE.test(dirName)) return undefined;
+    const canonicalPath = join(realSkillDir, "SKILL.md");
+    if (resolve(skillPath) !== canonicalPath && realpathSync(skillPath) !== canonicalPath) {
+      return undefined;
+    }
+    const raw = readBoundedRegularFile(canonicalPath, MAX_RULES_BYTES);
     return parseSkillFrontmatter(raw).body;
   } catch {
     return undefined;

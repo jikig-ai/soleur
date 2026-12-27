@@ -290,7 +290,7 @@ HOW THE SKILLS FIT TOGETHER:
 
 AGENTS: [N] agents across [M] categories
   Spawn via `subagent` with `agent_preset: "soleur:<domain>:<name>"` (e.g. `soleur:engineering:cto`).
-  Review seats run `read-only` with shell guarded fail-closed.
+  Review seats enforce a closed read-only tool allowlist and fail-closed shell guards (no per-preset OS sandbox).
 
 SKILLS: [N] skills (mounted directly from canonical plugins/soleur/skills/)
   Start here: /go <what you want> picks the right skill for you.

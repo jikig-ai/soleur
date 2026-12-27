@@ -1,5 +1,5 @@
 /**
- * Thin Cordis v4 isolation seam for Soleur on DSH (~150 LOC, zero `@deepseek-ai/*` runtime imports).
+ * Thin Cordis v4 isolation seam for Soleur on DSH (zero `@deepseek-ai/*` runtime imports).
  *
  * Isolates all upstream Cordis service/event calls behind local structural interfaces with
  * `unknown` boundary narrowing and `try/catch` fail-closed `deny` handling (`SOLEUR_DSH_GUARD_ERROR`).
@@ -114,6 +114,18 @@ function failClosedError(context: string, err: unknown): string {
   return `SOLEUR_DSH_GUARD_ERROR (${context}): ${msg}. Pinned runtime: @deepseek-ai/dsh@${PINNED_DSH_VERSION}; run 'bun plugins/soleur/scripts/dsh-check.ts' to verify adapter integrity.`;
 }
 
+function extractSessionCwd(session: unknown): string | undefined {
+  if (typeof session !== "object" || session === null) return undefined;
+  const rec = session as Record<string, unknown>;
+  if (typeof rec["cwd"] === "string" && rec["cwd"].length > 0) return rec["cwd"];
+  const header = rec["header"];
+  if (typeof header === "object" && header !== null) {
+    const hRec = header as Record<string, unknown>;
+    if (typeof hRec["cwd"] === "string" && hRec["cwd"].length > 0) return hRec["cwd"];
+  }
+  return undefined;
+}
+
 function extractExecFields(exec: unknown, ctx: CordisHostContext): {
   toolName: string;
   toolInput: unknown;
@@ -122,87 +134,108 @@ function extractExecFields(exec: unknown, ctx: CordisHostContext): {
   agentPreset: unknown;
   approvalPolicy: unknown;
 } {
-  const rec = (typeof exec === "object" && exec !== null ? exec : {}) as Record<string, unknown>;
-  const toolName = typeof rec["name"] === "string" ? rec["name"] : "";
+  if (typeof exec !== "object" || exec === null || Array.isArray(exec)) {
+    throw new Error("malformed exec payload (expected object)");
+  }
+  const rec = exec as Record<string, unknown>;
+  const rawName = rec["name"];
+  if (typeof rawName !== "string" || rawName.trim().length === 0) {
+    throw new Error("missing or non-string exec.name");
+  }
   const toolInput = rec["arguments"];
   const agent = (typeof rec["agent"] === "object" && rec["agent"] !== null ? rec["agent"] : undefined) as
     | Record<string, unknown>
     | undefined;
   const session = agent?.["session"];
-  const sessionObj = (typeof session === "object" && session !== null ? session : undefined) as
-    | Record<string, unknown>
-    | undefined;
-  const sessionDir =
-    typeof sessionObj?.["cwd"] === "string" && sessionObj["cwd"].length > 0
-      ? sessionObj["cwd"]
-      : process.cwd();
-  const agentPreset =
-    session !== undefined && typeof ctx.agentPresets?.presetForSession === "function"
-      ? ctx.agentPresets.presetForSession(session)
-      : null;
+  const sessionDir = extractSessionCwd(session) ?? process.cwd();
+
+  // Fail closed if session or presetForSession is absent: only a genuine
+  // `ctx.agentPresets.presetForSession(session) === null` classifies as headless main.
+  let agentPreset: unknown;
+  if (session !== undefined && typeof ctx.agentPresets?.presetForSession === "function") {
+    agentPreset = ctx.agentPresets.presetForSession(session);
+  } else {
+    agentPreset = undefined;
+  }
+
   const override =
     session !== undefined && typeof ctx.approval?.overrideOf === "function"
       ? ctx.approval.overrideOf(session)
       : undefined;
   const approvalPolicy = override ?? ctx.approval?.config?.policy;
-  return { toolName, toolInput, session, sessionDir, agentPreset, approvalPolicy };
+  return { toolName: rawName, toolInput, session, sessionDir, agentPreset, approvalPolicy };
 }
 
-function tryGrantLinkedWorktreeRoot(
+function syncLinkedWorktreeGrant(
   ctx: CordisHostContext,
   session: unknown,
   sessionDir: string,
   agentPreset: unknown,
   authority: CanonicalAuthority,
-  grantedSessions: WeakSet<object>,
+  grantedDisposers: WeakMap<object, () => void>,
+  checkedSessions: WeakMap<object, "ok" | "absent" | "denied">,
 ): void {
-  if (typeof session !== "object" || session === null || grantedSessions.has(session)) return;
-  if (typeof ctx.sandboxPolicy?.registerWritableRoot !== "function") return;
+  if (typeof session !== "object" || session === null) return;
+
   const classRes = classifyDshAgent(agentPreset, authority);
-  if (!classRes.ok) return;
+  // Immediately revoke any prior writable-root grant if session switched to review or unclassified.
+  if (!classRes.ok || classRes.agentClass === "review") {
+    const existingDispose = grantedDisposers.get(session);
+    if (existingDispose) {
+      existingDispose();
+      grantedDisposers.delete(session);
+      checkedSessions.delete(session);
+    }
+    return;
+  }
+
+  if (checkedSessions.has(session)) return;
+  if (typeof ctx.sandboxPolicy?.registerWritableRoot !== "function") return;
+
   const wt = resolveValidatedGitCommonDir(sessionDir, classRes.agentClass);
   if (wt.kind === "ok") {
-    ctx.sandboxPolicy.registerWritableRoot(session, wt.gitCommonDir);
-    grantedSessions.add(session);
+    const dispose = ctx.sandboxPolicy.registerWritableRoot(session, wt.gitCommonDir);
+    grantedDisposers.set(session, dispose);
+    checkedSessions.set(session, "ok");
+  } else if (wt.kind === "absent") {
+    checkedSessions.set(session, "absent");
+  } else {
+    checkedSessions.set(session, "denied");
+    process.stderr.write(`[soleur-dsh] ${wt.code}: ${wt.reason}\n`);
   }
 }
 
 /**
- * Cordis v4 plugin entry point. Wires fail-closed Bash guards, env markers, stateless
- * `AGENTS.rules.md` prompt injection, 70 dynamic presets, and `/go`/`/sync`/`/help`/`/soleur-plan`.
+ * Cordis v4 plugin entry point. Attaches fail-closed guards FIRST, then isolates optional
+ * Cordis services (`shellEnv`, `systemPrompt`, `commands`, `skills`, `agentPresets`).
  */
 export async function apply(ctx: CordisHostContext): Promise<void> {
   emitPrivacyWarningOnce();
   const pluginRoot = resolvePluginRoot();
-  const grantedSessions = new WeakSet<object>();
+  const grantedDisposers = new WeakMap<object, () => void>();
+  const checkedSessions = new WeakMap<object, "ok" | "absent" | "denied">();
+  const seenByPreExecute = new WeakSet<object>();
 
-  ctx.shellEnv?.register({
-    name: "soleur-dsh-runtime",
-    variables: {
-      DSH_SOLEUR_RUNTIME: { description: "Soleur DSH runtime marker" },
-      DSH_SOLEUR_PLUGIN_ROOT: { description: "Verified absolute path to Soleur plugin root" },
-    },
-    resolve: () => ({
-      DSH_SOLEUR_RUNTIME: "1",
-      DSH_SOLEUR_PLUGIN_ROOT: pluginRoot,
-    }),
-  });
-
-  // Primary fail-closed interception on `tools/pre-execute` waterfall.
+  // 1. Attach primary fail-closed interception FIRST before any optional service registration.
   ctx.on("tools/pre-execute", async (exec, next) => {
     try {
+      if (typeof exec === "object" && exec !== null) {
+        seenByPreExecute.add(exec);
+      }
       const fields = extractExecFields(exec, ctx);
       const authRes = loadCanonicalAuthority(pluginRoot);
-      if (authRes.ok) {
-        tryGrantLinkedWorktreeRoot(
-          ctx,
-          fields.session,
-          fields.sessionDir,
-          fields.agentPreset,
-          authRes.authority,
-          grantedSessions,
-        );
+      if (!authRes.ok) {
+        return { kind: "deny", reason: `${authRes.code}: ${authRes.reason}` };
       }
+      syncLinkedWorktreeGrant(
+        ctx,
+        fields.session,
+        fields.sessionDir,
+        fields.agentPreset,
+        authRes.authority,
+        grantedDisposers,
+        checkedSessions,
+      );
       const decision = evaluateToolCall({
         pluginRoot,
         toolName: fields.toolName,
@@ -210,6 +243,7 @@ export async function apply(ctx: CordisHostContext): Promise<void> {
         sessionDir: fields.sessionDir,
         agentPreset: fields.agentPreset,
         approvalPolicy: fields.approvalPolicy,
+        authority: authRes.authority,
       });
       if (decision.kind === "deny") return { kind: "deny", reason: decision.reason };
       if (decision.kind === "ask") return { kind: "ask", reason: decision.reason };
@@ -219,7 +253,7 @@ export async function apply(ctx: CordisHostContext): Promise<void> {
     }
   });
 
-  // Non-overridable monotonic post-approval guard backstop (`measurements.md` Anchor 4).
+  // 2. Attach non-overridable monotonic post-approval guard backstop (`measurements.md` Anchor 4).
   ctx.tools.guard((exec) => {
     try {
       const fields = extractExecFields(exec, ctx);
@@ -232,83 +266,123 @@ export async function apply(ctx: CordisHostContext): Promise<void> {
         approvalPolicy: fields.approvalPolicy,
       });
       if (decision.kind === "deny") return { reason: decision.reason };
+      // If another plugin short-circuited tools/pre-execute without calling next(), block ask verdicts.
+      if (
+        decision.kind === "ask" &&
+        (typeof exec !== "object" || exec === null || !seenByPreExecute.has(exec))
+      ) {
+        return { reason: `SOLEUR_DSH_GUARD_ERROR (tools.guard): ${decision.reason} bypassed tools/pre-execute` };
+      }
       return undefined;
     } catch (err) {
       return { reason: failClosedError("tools.guard", err) };
     }
   });
 
-  // Stateless system-prompt section preserves AGENTS.rules.md across /compact automatically.
-  ctx.systemPrompt?.section({
-    name: "soleur:rules",
-    order: 500,
-    interpolate: false,
-    text: () => {
-      const loaded = loadSessionRulesContext(process.cwd(), pluginRoot);
-      if (!loaded.ok) {
-        process.stderr.write(`[soleur-dsh] ${loaded.code}: ${loaded.reason}\n`);
-        return "";
+  // 3. Optional Cordis service registrations — each isolated in its own try/catch so upstream
+  // schema drift in an optional service can never abort Guard 1 enforcement.
+  try {
+    ctx.shellEnv?.register({
+      name: "soleur-dsh-runtime",
+      variables: {
+        DSH_SOLEUR_RUNTIME: { description: "Soleur DSH runtime marker" },
+        DSH_SOLEUR_PLUGIN_ROOT: { description: "Verified absolute path to Soleur plugin root" },
+      },
+      resolve: () => ({
+        DSH_SOLEUR_RUNTIME: "1",
+        DSH_SOLEUR_PLUGIN_ROOT: pluginRoot,
+      }),
+    });
+  } catch (err) {
+    process.stderr.write(`[soleur-dsh] shellEnv.register failed: ${err instanceof Error ? err.message : String(err)}\n`);
+  }
+
+  try {
+    ctx.systemPrompt?.section({
+      name: "soleur:rules",
+      order: 500,
+      interpolate: false,
+      text: (assembleContext: unknown) => {
+        const ctxRec =
+          typeof assembleContext === "object" && assembleContext !== null
+            ? (assembleContext as Record<string, unknown>)
+            : undefined;
+        const workspaceDir = extractSessionCwd(ctxRec?.["session"]) ?? process.cwd();
+        const loaded = loadSessionRulesContext(workspaceDir, pluginRoot);
+        if (!loaded.ok) {
+          process.stderr.write(`[soleur-dsh] ${loaded.code}: ${loaded.reason}\n`);
+          return "";
+        }
+        return loaded.text;
+      },
+    });
+  } catch (err) {
+    process.stderr.write(`[soleur-dsh] systemPrompt.section failed: ${err instanceof Error ? err.message : String(err)}\n`);
+  }
+
+  try {
+    if (typeof ctx.commands?.register === "function") {
+      for (const cmd of buildCommandOverlays(pluginRoot)) {
+        ctx.commands.register({
+          name: cmd.name,
+          description: cmd.description,
+          ...(cmd.inputHint.length > 0 ? { input: { hint: cmd.inputHint } } : {}),
+          handler: ({ rawInput }) => ({ kind: "success", text: cmd.render(rawInput) }),
+        });
       }
-      return loaded.text;
-    },
-  });
-
-  // Dynamic entry overlays (`/go`, `/sync`, `/help`, `/soleur-plan`; `/version` omitted).
-  if (typeof ctx.commands?.register === "function") {
-    for (const cmd of buildCommandOverlays(pluginRoot)) {
-      ctx.commands.register({
-        name: cmd.name,
-        description: cmd.description,
-        ...(cmd.inputHint.length > 0 ? { input: { hint: cmd.inputHint } } : {}),
-        handler: ({ rawInput }) => ({ kind: "success", text: cmd.render(rawInput) }),
-      });
     }
+  } catch (err) {
+    process.stderr.write(`[soleur-dsh] commands.register failed: ${err instanceof Error ? err.message : String(err)}\n`);
   }
 
-  // Mount all canonical Soleur skills directly via ctx.skills.registerProvider (zero file duplication).
-  if (typeof ctx.skills?.registerProvider === "function") {
-    ctx.skills.registerProvider(() => ({
-      name: "soleur-skills",
-      async list() {
-        return loadCanonicalSkills(pluginRoot).map((s) => ({
-          name: s.name,
-          description: s.description,
-          path: s.path,
-          invocation: { modelInvocable: s.modelInvocable, userInvocable: s.userInvocable },
-          source: "bundled",
-          provider: "soleur-skills",
-          resourceBase: { kind: "directory", path: s.dirPath },
-          rank: 600,
-          locator: s.path,
-        }));
-      },
-      async get(candidate: unknown) {
-        if (typeof candidate !== "object" || candidate === null) return undefined;
-        const rec = candidate as Record<string, unknown>;
-        const locator = rec["locator"];
-        if (typeof locator !== "string") return undefined;
-        const content = readCanonicalSkillBody(locator);
-        if (content === undefined) return undefined;
-        return { ...rec, content };
-      },
-    }));
+  try {
+    if (typeof ctx.skills?.registerProvider === "function") {
+      ctx.skills.registerProvider(() => ({
+        name: "soleur-skills",
+        async list() {
+          return loadCanonicalSkills(pluginRoot).map((s) => ({
+            name: s.name,
+            description: s.description,
+            path: s.path,
+            invocation: { modelInvocable: s.modelInvocable, userInvocable: s.userInvocable },
+            source: "bundled",
+            provider: "soleur-skills",
+            resourceBase: { kind: "directory", path: s.dirPath },
+            rank: 600,
+            locator: s.path,
+          }));
+        },
+        async get(candidate: unknown) {
+          if (typeof candidate !== "object" || candidate === null) return undefined;
+          const rec = candidate as Record<string, unknown>;
+          const locator = rec["locator"];
+          if (typeof locator !== "string") return undefined;
+          const content = readCanonicalSkillBody(pluginRoot, locator);
+          if (content === undefined) return undefined;
+          return { ...rec, content };
+        },
+      }));
+    }
+  } catch (err) {
+    process.stderr.write(`[soleur-dsh] skills.registerProvider failed: ${err instanceof Error ? err.message : String(err)}\n`);
   }
 
-  // Register 70 dynamic agent presets from canonical agents.manifest.json in parallel.
-  // Review-seat read-only enforcement (write/edit/apply_patch denial + review-seat-guard.sh)
-  // lives fail-closed in tools/pre-execute + tools.guard rather than re-mounting singleton sandboxPolicy.
-  const authRes = loadCanonicalAuthority(pluginRoot);
-  if (authRes.ok && typeof ctx.agentPresets?.register === "function") {
-    const registerPreset = ctx.agentPresets.register.bind(ctx.agentPresets);
-    await Promise.all(
-      buildDynamicAgentPresets(authRes.authority, pluginRoot).map((preset) =>
-        registerPreset({
-          id: preset.id,
-          name: preset.name,
-          description: preset.description,
-          plugins: [],
-        }),
-      ),
-    );
+  try {
+    const authRes = loadCanonicalAuthority(pluginRoot);
+    if (authRes.ok && typeof ctx.agentPresets?.register === "function") {
+      const registerPreset = ctx.agentPresets.register.bind(ctx.agentPresets);
+      await Promise.all(
+        buildDynamicAgentPresets(authRes.authority, pluginRoot).map((preset) =>
+          registerPreset({
+            id: preset.id,
+            name: preset.name,
+            description: preset.description,
+            plugins: [],
+          }),
+        ),
+      );
+    }
+  } catch (err) {
+    process.stderr.write(`[soleur-dsh] agentPresets.register failed: ${err instanceof Error ? err.message : String(err)}\n`);
   }
 }

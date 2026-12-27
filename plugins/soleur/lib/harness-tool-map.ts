@@ -1,6 +1,6 @@
 /**
  * Tool-map coverage — every Claude Code tool an agent-read doc names has a stated
- * Codex, Devin and OpenCode translation (#8318, ADR-245, ADR-291).
+ * Codex, Devin, OpenCode, and DSH translation (#8318, ADR-245, ADR-291, ADR-357).
  *
  * WHY A TABLE AND NOT A BLOCKLIST. #8318's original proposal was a born-blocking
  * blocklist of "bare mechanism nouns" (`Skill tool`, `Task tool`, `subagent_type`).
@@ -10,7 +10,7 @@
  * corpus use it, and if so, do ALL adapter tables translate it?
  *
  * The tables are the translation authority the plugin already ships
- * (`codex/INSTRUCTIONS.md`, `devin/INSTRUCTIONS.md`, `opencode/INSTRUCTIONS.md` §Tools).
+ * (`codex/INSTRUCTIONS.md`, `devin/INSTRUCTIONS.md`, `opencode/INSTRUCTIONS.md`, `dsh/INSTRUCTIONS.md` §Tools).
  * A Codex, Devin or OpenCode session that meets `SendMessage` in a skill body has
  * nothing else to resolve it with, which is exactly the gap #8318 names: `SendMessage`
  * is used in `review` and `work` and had a row in neither table.

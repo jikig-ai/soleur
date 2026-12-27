@@ -4,8 +4,8 @@ seoTitle: "Get Started with Soleur — Install Your AI Organization in Two Comma
 description: "Install the source-available Soleur plugin in two commands and run its AI agents and workflow skills in your own coding harness. The developer path to Soleur."
 layout: base.njk
 permalink: getting-started/
-date: 2026-12-16
-last_updated: 2026-12-16
+date: 2026-12-27
+last_updated: 2026-12-27
 ---
 
     <!-- Hero -->
@@ -125,12 +125,11 @@ npx @soleur/opencode install --check    # prints opencode-install ok when the tr
 
         <h3 class="section-subtitle">DSH (Developer Preview)</h3>
 
-        <p>Local Developer Preview adapter compatible with DeepSeek Harness (<code>@deepseek-ai/dsh</code>, MIT; tested on <code>0.3.0-rc.5</code>). Load via <code>--patch</code> (no <code>pnpm</code> required) or <code>dsh plugin add</code> (with <code>pnpm</code>), then verify offline:</p>
+        <p>Local Developer Preview adapter compatible with DeepSeek Harness (<code>@deepseek-ai/dsh</code>, MIT; tested on <code>0.3.0-rc.5</code>). Load from a local checkout via <code>--patch</code> (zero <code>pnpm</code> dependency), then verify offline:</p>
 
         <!-- verified: 2026-12-27 source: plugins/soleur/dsh/INSTRUCTIONS.md -->
         <div class="quickstart-code">
           <pre><code>dsh --profile web --patch ./plugins/soleur/dsh/cordis.patch.yml
-# or with pnpm: dsh plugin --profile web add ./packages/dsh-plugin
 bun plugins/soleur/scripts/dsh-check.ts    # prints dsh-adapter: ok (offline)</code></pre>
         </div>
 
