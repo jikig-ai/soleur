@@ -58,3 +58,7 @@ Structural-cause roll-up: L1+L2 = "the note names one authority where the turn c
 - P3, declined: one hook list instead of two short copies in `server.ts` and `.env.example` (both are read on their own); `toStrictEqual` (CS-4, no property gained).
 
 Next: one verification pass over all fix commits.
+
+## Verification pass (range 36f318e..24253c2, 1 of 1 seat)
+
+0 P1, 0 P2, 3 P3 on record wording, left as they are: V-1 the plan's disposition row has no scope qualifier (the ADR row has it), V-2 this ledger gave no disposition for L19 and half of L6, V-3 plan P2 and AC2 do not name the debounced ERROR line (ADR item 7 does). L19 (an existing timing test, slow under load) is not touched by this change.

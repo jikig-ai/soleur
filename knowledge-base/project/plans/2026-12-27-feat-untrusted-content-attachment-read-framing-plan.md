@@ -392,14 +392,14 @@ All three model files were checked. The people who send attachments (`founder` a
 
 ## Acceptance Criteria
 
-- [ ] AC1. With web egress and the classify flag on, a `Read` of a file under `<workspace>/attachments/` returns exactly the static note, for absolute, relative and linked paths, whatever the response type.
-- [ ] AC2. Any other read returns `{}` and logs nothing, except one `error` line when the hook itself fails.
-- [ ] AC3. With either condition off, the options object is structurally identical to today's; `git diff origin/main --name-only` does not list `cc-dispatcher.ts`, `agent-runner.ts` or `soleur-go-runner.ts`.
-- [ ] AC4. No configuration has more than one hook that can emit `updatedToolOutput`, and the test drives an attachment read.
-- [ ] AC5. The log line has exactly `source`, `outcome`, `subagent`, `workspaceIdHash`, `sessionIdHash`, `op`, at WARN; a canary path and content appear in no payload.
-- [ ] AC6. Errors return `{}` with one debounced Sentry mirror carrying metadata only.
-- [ ] AC7. The ADR-287 addendum contains the disposition table with no empty cell, the document-text result, the KB reason, the T3 scope statement, and the three enablement additions.
-- [ ] AC8. The C4 render check and `c4-count-parity` pass.
+- [x] AC1. With web egress and the classify flag on, a `Read` of a file under `<workspace>/attachments/` returns exactly the static note, for absolute, relative and linked paths, whatever the response type.
+- [x] AC2. Any other read returns `{}` and logs nothing, except one `error` line when the hook itself fails.
+- [x] AC3. With either condition off, the options object is structurally identical to today's; `git diff origin/main --name-only` does not list `cc-dispatcher.ts`, `agent-runner.ts` or `soleur-go-runner.ts`.
+- [x] AC4. No configuration has more than one hook that can emit `updatedToolOutput`, and the test drives an attachment read.
+- [x] AC5. The log line has exactly `source`, `outcome`, `subagent`, `workspaceIdHash`, `sessionIdHash`, `op`, at WARN; a canary path and content appear in no payload.
+- [x] AC6. Errors return `{}` with one debounced Sentry mirror carrying metadata only.
+- [x] AC7. The ADR-287 addendum contains the disposition table with no empty cell, the document-text result, the KB reason, the T3 scope statement, and the three enablement additions.
+- [x] AC8. The C4 render check and `c4-count-parity` pass.
 - [ ] AC9. The four tracker comments and the closing comment on #11076 ("covered, dark" means built and switched off) are posted and the two #9601 lines are edited before the PR body says `Closes #11076`; otherwise it says `Ref #11076`.
 - [ ] AC10. No public claim of protection, and no text in the ADR, PR, commits or comments explains how a check could be avoided.
 - [ ] AC11. Typecheck and the two edited test files pass locally; CI's required checks pass on the pushed head.
