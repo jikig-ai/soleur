@@ -29,7 +29,7 @@
 # main's tip and invokes plugins/soleur/scripts/cloudflare-readonly.sh tunnel-connections (failing closed as unverified
 # until CF_API_TOKEN_TUNNEL_READ and CF_TUNNEL_ID are provisioned in prd_terraform). With committed holders exactly
 # {bastion, web-2} (#12867 PR 2, ADR-289 addendum 2026-12-21) it wants exactly two live connectors, one of them the
-# bastion's latest identity id for the READY bastion server (the newest replace's ##[notice], via _live_load), read from
+# bastion's latest identity id for the READY bastion server (the newest replace's or birth's ##[notice], via _live_load), read from
 # Sentry bastion-identity (dataset=errors, 48 h) by the production replace guard's own reader _bhrg_cg_sent_id with
 # SENTRY_ISSUE_RO_TOKEN bound only inside an env-scrubbed subshell; the other is web-2 by elimination. A committed set
 # naming more than one web host, or a web host other than web-2, is bad. UF-b NO_SESSIONS is unverified, never ok.
@@ -67,16 +67,23 @@
 # server_id, boot_id and ci_ssh_fp are read live by --record-arm (ci_ssh_fp is the one key_fp of the accepts in the
 # window; none or two refuses): ci_ssh_fp is a consistency check, its provenance rests on C2.
 #   staleness_tuple: the newest PASS line completed at most 7 days ago; its lock and pin hashes equal the files now;
-#     its server_id equals the live server (the newest apply-web-platform-infra dispatch run whose
-#     bastion_host_replace job ran boot-verify, which must have reported READY; its ##[notice] names the server) and
+#     its server_id equals the live server (the newest finished apply-web-platform-infra dispatch run whose
+#     bastion_host_replace or bastion_host_create job may have applied; its boot-verify must have reported READY, a
+#     run without a usable verdict (cancelled, timed out, two attempts that may both have applied) is bad; its
+#     ##[notice] names the server) and
 #     its boot_id equals the live boot (the last `start` that bastion-jump-log-read.sh prints from that run's start
 #     to past now); its git_data_fp equals the `git_data_pin=present fp=` line of the newest successful jump-dial-probe.yml
-#     run on main (any arm), read with gh run view --log; and no git-data host replace, rotate or create apply step
-#     ended at or after its started_at, in any attempt of an apply-web-platform-infra dispatch run of the last 90
-#     days, whatever its job concluded (no readable end time counts as after; an unfinished run is unverified). Not
-#     read: a git-data reboot, a web-2 replace or create before its new pin is merged, a cancelled bastion replace
-#     (#14586). No PASS line, or one over 7 days old, is bad. ci_ssh_fp has no live read: a CI key rotation after the
-#     arm is refused at apply time by C2 (ci_key_rotation_gate, ADR-327).
+#     run on main (any arm), read with gh run view --log; and no git-data host replace, rotate or create, and no
+#     web-host replace or create, apply step ended at or after its started_at, in any attempt of an
+#     apply-web-platform-infra dispatch run of the last 90 days, whatever its job concluded (no readable end time
+#     counts as after; an unfinished run is unverified). The API does not name the web host a run applied, so each one
+#     counts as web-2: a wrong bad costs one rehearsal. No PASS line, or one over 7 days old, is bad. ci_ssh_fp has no
+#     live read: a CI key rotation after the arm is refused at apply time by C2 (ci_key_rotation_gate, ADR-327).
+#     Not read (#14586): a reboot of git-data or web-2, and a host changed outside these runs (break-glass-apply.sh,
+#     the Hetzner console), or an in-place change of web-2's volume size by a push apply (server, address and host key
+#     stay). While a bastion replace or birth run is unfinished, dr2 can read ok and --record-arm can print a line
+#     for the old bastion: staleness_tuple and f7_no_inflight stop the act then, and a line recorded meanwhile fails
+#     afterwards if that run applied.
 #   dr2: the same READY server and start boot equal the newest PASS line's. One episode: the live boot, with the windows
 #     and the last end of the lines, PASS or FAIL, that carry its server_id and boot_id. After the bastion has held the
 #     jump and been drained, wait two minutes, replace or reboot it, then record a new arm run. The read is taken at
@@ -326,6 +333,11 @@ _api1() { # as _api, first page only: for a newest-run (per_page=1) or a total_c
   jq -rs "$2" <<< "$raw" 2> /dev/null
 }
 RUNS_Q='if length > 0 and all(.[]; (.workflow_runs | type) == "array") then [.[].workflow_runs[]] else error("shape") end'
+# as RUNS_Q, for the reads that need every run: a run without an id or a date, or an answer with fewer
+# runs than its total_count, is an error too
+RUNS_ALL_Q='if length > 0 and all(.[]; (.workflow_runs | type) == "array" and (.total_count | type) == "number"
+        and all(.workflow_runs[]; (.id | type) == "number" and (.created_at | type) == "string" and (.created_at | startswith("20"))))
+      and ([.[].workflow_runs[].id] | unique | length) >= ([.[].total_count] | max) then [.[].workflow_runs[]] else error("shape") end'
 _latest_run() { # <workflow file> <query>: "id status conclusion head_sha updated_at" of the newest run, or nothing
   _api1 "repos/$REPO/actions/workflows/$1/runs?$2" "$RUNS_Q | .[0] // empty | [.id, .status, (.conclusion // \"none\"), .head_sha, (.updated_at // \"\")] | @tsv"
 }
@@ -340,6 +352,11 @@ LOG_TS='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z ' # a job-log line starts with its
 _runs_asc() { # <workflow file> <query>: runs oldest first, "id status conclusion head_sha created_at updated_at"
   _api "repos/$REPO/actions/workflows/$1/runs?$2" "$RUNS_Q | sort_by(.created_at) | .[] | [.id, .status, (.conclusion // \"none\"), .head_sha, .created_at, (.updated_at // \"\")] | @tsv"
 }
+# true for a whole job list, every page: each job has an id, a name and a conclusion (all jobs of the 112 runs measured on
+# 2026-12-27 do), and there are as many different jobs as total_count says
+JOBS_WHOLE='def whole: length > 0 and all(.[]; (.total_count | type) == "number" and (.jobs | type) == "array" and all(.jobs[];
+    (.id | type) == "number" and (.name | type) == "string" and .name != "" and (.conclusion | type) == "string"))
+  and ([.[].jobs[].id] | unique | length) >= ([.[].total_count] | max);'
 _jobs() { # <run id> -> $TMPD/jobs.<id>.json (an array of jobs); non-zero when unreadable
   [[ "${1:-}" =~ ^[0-9]+$ ]] || return 1
   local pp out
@@ -855,28 +872,44 @@ _arm_load() {
   [[ -n "$ARM_PASS" ]] || { ARM_ST="bad no PASS arm run in $EVID_REL ($(grep -c . <<< "$ARM_LINES") recorded)"; return; }
   ARM_ST="ok run_id=$(_af run_id "$ARM_PASS")"
 }
-_live_load() { # the READY replace's server id and the live boot_id
+# "<job id> <conclusion>" for every attempt of a bastion replace or birth that may have applied; a jq error when the
+# answer is not whole or a job has no step list (a superseded run has no jobs at all, which is a good answer). A success always counts. Left out: a
+# skipped job, a skipped apply step (plan_only, a refusal), a job that got no runner, and one cancelled while its runner
+# was still being set up. When a workflow job is renamed, add the new name and keep the old one for 90 days, or the runs
+# from before the rename read as "no replace".
+BR_Q='if whole then .[].jobs[] else error("shape") end
+  | {"bastion_host_replace / bastion_host_replace": "Terraform apply (bastion replace)",
+     "bastion_host_create / bastion_host_create": "Terraform apply (bastion birth)"}[.name] as $ap
+  | [.steps[] | {name, conclusion}] as $s
+  | select($ap != null and .conclusion != "skipped")
+  | select([$s[] | select(.name == $ap) | .conclusion] != ["skipped"])
+  | select(.conclusion == "success"
+      or ($s != [{name: "Set up job", conclusion: "cancelled"}] and ($s != [] or (.runner_id // 0) != 0)))
+  | "\(.id) \(.conclusion)"'
+_live_load() { # the live bastion: server id of the newest replace or birth, bad without a READY verdict, and the boot_id
   [[ -n "$LIVE_ST" ]] && return
   LIVE_SERVER=""; LIVE_BOOT=""; READY_RUN=""; READY_T=""; BOOT_T=""; LIVE_EARLY=""
   _bsq_env || { LIVE_ST="unv $NO_BSQ"; return; }
-  local runs id cr jid log found=""
-  runs="$(_api "repos/$REPO/actions/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&status=completed&per_page=100&created=>=$(_iso $((NOW - 90 * 86400)))" "$RUNS_Q | sort_by(.created_at) | reverse | .[] | [.id, .created_at] | @tsv")" \
+  local runs id cr jid log jb nov found=""
+  runs="$(_api "repos/$REPO/actions/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&status=completed&per_page=100&created=>=$(_iso $((NOW - 90 * 86400)))" "$RUNS_ALL_Q | sort_by(.created_at) | reverse | .[] | [.id, .created_at] | @tsv")" \
     || { LIVE_ST="unv apply-web-platform-infra dispatch runs unreadable"; return; }
   while IFS=$'\t' read -r id cr; do
-    [[ "$id" =~ ^[0-9]+$ ]] || continue
-    _jobs "$id" || { LIVE_ST="unv run=$id jobs unreadable"; return; }
-    jid="$(jq -r '.[] | select(.name == "bastion_host_replace / bastion_host_replace" and (.conclusion == "success" or .conclusion == "failure")) | .id' "$TMPD/jobs.$id.json" | head -n 1)"
-    [[ "$jid" =~ ^[0-9]+$ ]] || continue
-    log="$(gh api --allow-escape-sequences "repos/$REPO/actions/jobs/$jid/logs" 2> /dev/null)" || { LIVE_ST="unv run=$id bastion_host_replace log unreadable"; return; }
-    grep -aqE "${LOG_TS}(##\[error\])?bastion-boot-verify: " <<< "$log" || continue   # plan_only, or stopped before the apply
+    [[ -n "$id" ]] || continue   # an empty list
+    jb="$(_api "repos/$REPO/actions/runs/$id/jobs?filter=all&per_page=30" "$JOBS_WHOLE $BR_Q")" || { LIVE_ST="unv run=$id jobs unreadable"; return; }
+    [[ -n "$jb" ]] || continue   # no bastion replace or birth, or its apply never ran
+    nov="bad the latest bastion replace or birth run=$id may have applied and gave no usable boot verdict, only a newer READY replace or birth clears it (bastion-host.md: failed replace, partial or not-ready birth), then record a new arm run"
+    # cancelled, timed out, or two attempts that may both have applied: no verdict
+    [[ "$jb" =~ ^([0-9]+)\ (success|failure)$ ]] || { LIVE_ST="$nov"; return; }
+    jid="${BASH_REMATCH[1]}"
+    _job_log_fetch "$REPO" "$jid" "$TMPD/live.log" && log="$(< "$TMPD/live.log")" || { LIVE_ST="unv run=$id bastion job log unreadable or empty"; return; }
+    grep -aqE "${LOG_TS}(##\[error\])?bastion-boot-verify: " <<< "$log" || { LIVE_ST="$nov"; return; }
     found=1
-    grep -aqE "${LOG_TS}bastion-boot-verify: READY " <<< "$log" || { LIVE_ST="bad the latest bastion replace run=$id did not report READY"; return; }
+    grep -aqE "${LOG_TS}bastion-boot-verify: READY " <<< "$log" || { LIVE_ST="bad the latest bastion replace or birth run=$id did not report READY (bastion-host.md: failed replace, not-ready birth)"; return; }
     LIVE_SERVER="$(grep -aoE "${LOG_TS}##\[notice\]server [0-9]+, fingerprint " <<< "$log" | sed -E 's/.*server ([0-9]+), .*/\1/' | sort -u)"
     [[ "$LIVE_SERVER" =~ ^[0-9]+$ ]] || { LIVE_ST="unv READY run=$id names no single server id (${LIVE_SERVER//$'\n'/,})"; return; }
-    [[ -n "$LIVE_SERVER" ]] || { LIVE_ST="unv READY run=$id names no server id"; return; }
     READY_RUN="$id"; READY_T="$(_epoch "$cr")"; break
   done <<< "$runs"
-  [[ -n "$found" ]] || { LIVE_ST="unv no bastion replace with boot-verify in the apply-web-platform-infra dispatch runs of the last 90 days (the log retention)"; return; }
+  [[ -n "$found" ]] || { LIVE_ST="unv no bastion replace or birth with boot-verify in the apply-web-platform-infra dispatch runs of the last 90 days (the log retention)"; return; }
   local out
   # without an end the reader leaves out a start line newer than every other line: a reboot in the last hour
   out="$(bash "$ROOT/scripts/bastion-jump-log-read.sh" --since "$cr" --until "$(_iso $((NOW + 86400)))" 2> /dev/null)"
@@ -888,29 +921,35 @@ _live_load() { # the READY replace's server id and the live boot_id
   LIVE_EARLY="$(grep -aE "^(EVENT|WARN) [^ ]+ SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$LIVE_BOOT " <<< "$out" | awk -v b="$(_iso "$BOOT_T")" '$2 <= b')"   # for it_dr2
   LIVE_ST="ok ready_run=$READY_RUN server=$LIVE_SERVER boot=${LIVE_BOOT:0:12}"
 }
-# "<job> <end>" for every attempt's git-data apply that ran, then a jq error when the answer is short, lacks either job,
-# or holds a job that was not skipped without exactly one apply step. The applies come first: a proven one is bad.
-GD_Q='if length > 0 and all(.[]; (.jobs | type) == "array") and all(.[]; (.total_count | type) == "number")
-    then . else error("shape") end
-  | ([.[].total_count] | max) as $n | [.[].jobs[]] | length as $got
-  | map(select(.name == "git_data_host_replace" or .name == "git_data_host_create")
-      | {name, conclusion, ap: [.steps[]? | select(.name | startswith("Terraform apply (git-data"))]})
+# "<job> <end>" for every attempt's git-data or web-host apply that ran, then a jq error when the answer is not whole, lacks
+# any of the four jobs, or holds a job that was not skipped without exactly one apply step. The applies come first: a
+# proven one is bad. A job cancelled before it started, or a superseded run with no jobs, is an error too: that fails
+# closed, and a new arm run clears it.
+GD_Q='whole as $whole | [.[].jobs[]]
+  | map(select(.name == "git_data_host_replace" or .name == "git_data_host_create"
+               or .name == "web_host_replace" or .name == "web_host_create")
+      | {name, conclusion, ap: [.steps[]? | select(.name | startswith("Terraform apply (git-data")
+          or startswith("Terraform apply (web-host replace)") or startswith("Terraform apply (web-host birth)"))]})
   | (.[] | .name as $j | .ap[] | select(.conclusion != "skipped") | "\($j) \(.completed_at // "none")"),
-    (if $got >= $n and (map(.name) | unique | length) == 2 and all(.[]; .conclusion == "skipped" or (.ap | length) == 1)
+    (if $whole and (map(.name) | unique | length) == 4 and all(.[]; .conclusion == "skipped" or (.ap | length) == 1)
      then empty else error("jobs") end)'
-_gd_apply_since() { # <arm started_at>: "ok|bad|unv <evidence>": did a git-data host replace, rotate or create apply end at or after it
-  local t0="$1" runs id st up ap j end u=""
+_before_arm() { [[ "$1" =~ ^${ISO_RE}$ && ! "$1" < "$2" && "$1" < "$3" ]]; } # <end> <run created_at> <arm started_at>; an end before its run is unreadable
+_gd_apply_since() { # <arm started_at>: "ok|bad|unv <evidence>": did a git-data or web-host replace, rotate or create apply end at or after it
+  local t0="$1" runs id st cr up ap j end fix u=""
   # 90 days, not the arm's start: a run created before the arm can still apply after it
-  runs="$(_runs_asc apply-web-platform-infra.yml "event=workflow_dispatch&per_page=100&created=>=$(_iso $((NOW - 90 * 86400)))")" && [[ -n "$runs" ]] \
-    || { echo "unv apply-web-platform-infra dispatch runs unreadable or empty (git-data replace read)"; return; }
-  while IFS=$'\t' read -r id st _ _ _ up; do
-    [[ "$st" == completed ]] || { u="${u:-apply-web-platform-infra dispatch run=$id is $st, let it end (cancel it only while it waits for approval)}"; continue; }
-    [[ "$up" =~ ^${ISO_RE}$ && "$up" < "$t0" ]] && continue   # ended before the arm; an unreadable time is not skipped
-    ap="$(_api "repos/$REPO/actions/runs/$id/jobs?filter=all&per_page=30" "$GD_Q")" \
-      || u="${u:-run=$id git-data jobs unreadable, repeat this preflight, and if that stays record a new arm run}"   # an apply printed before the error still counts
+  runs="$(_api "repos/$REPO/actions/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&per_page=100&created=>=$(_iso $((NOW - 90 * 86400)))" "$RUNS_ALL_Q | sort_by(.created_at) | .[] | [.id, .status, .created_at, .updated_at] | map(. // \"none\") | @tsv")" && [[ -n "$runs" ]] \
+    || { echo "unv apply-web-platform-infra dispatch runs unreadable or empty (host replace read)"; return; }
+  while IFS=$'\t' read -r id st cr up; do
+    [[ "$st" == completed ]] || { u="${u:-apply-web-platform-infra dispatch run=$id is $st, let it end, or cancel it while it waits for approval and then record a new arm run}"; continue; }
+    _before_arm "$up" "$cr" "$t0" && continue
+    ap="$(_api "repos/$REPO/actions/runs/$id/jobs?filter=all&per_page=30" "$JOBS_WHOLE $GD_Q")" \
+      || u="${u:-run=$id git-data or web-host jobs unreadable, repeat this preflight, and if that stays record a new arm run}"   # an apply printed before the error still counts
     while read -r j end; do
       [[ -n "$j" ]] || continue
-      [[ "$end" =~ ^${ISO_RE}$ && "$end" < "$t0" ]] || { echo "bad $j applied after the arm run began: run=$id end=$end, record a new arm run"; return; }
+      _before_arm "$end" "$cr" "$t0" && continue
+      fix="record a new arm run"
+      [[ "$j" != web_* ]] || { j+=" (host key not read, counted as web-2)"; fix="if it was web-2 merge its new key pin first, then $fix"; }
+      echo "bad $j applied after the arm run began: run=$id end=$end, $fix"; return
     done <<< "$ap"
   done <<< "$runs"
   if [[ -n "$u" ]]; then echo "unv $u"; else echo "ok"; fi
@@ -944,7 +983,7 @@ it_staleness_tuple() {
   [[ "$LIVE_BOOT" == "$(_af boot_id "$l")" ]] || w+=" boot_id(live ${LIVE_BOOT:0:12})"
   (( READY_T < $(_epoch "$(_af started_at "$l")") && BOOT_T < $(_epoch "$(_af started_at "$l")") )) || w+=" replace_or_boot_after_arm"
   [[ -z "$w" ]] || { bad "changed since run_id=$(_af run_id "$l"):$w, record a new arm run"; return; }
-  ok "run_id=$(_af run_id "$l") PASS $((age / 3600)) h ago; lock, pins, git-data fp (probe run=$pid), server=$LIVE_SERVER, boot=${LIVE_BOOT:0:12} equal, no git-data apply since; ci_ssh_fp not read live: a rotation is refused at apply by C2 ci_key_rotation_gate"
+  ok "run_id=$(_af run_id "$l") PASS $((age / 3600)) h ago; lock, pins, git-data fp (probe run=$pid), server=$LIVE_SERVER, boot=${LIVE_BOOT:0:12} equal, no host apply since; ci_ssh_fp not read live: a rotation is refused at apply by C2 ci_key_rotation_gate"
 }
 it_dr2() {
   _arm_load; [[ "${ARM_ST%% *}" == ok ]] || { _emit3 "$ARM_ST"; return; }
