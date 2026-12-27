@@ -21,7 +21,7 @@ import {
   readSync,
   realpathSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 /** Pinned upstream `@deepseek-ai/dsh` version measured in Slice 0 (`measurements.md`). */
 export const PINNED_DSH_VERSION = "0.3.0-rc.5";
@@ -743,10 +743,12 @@ function stripYamlFrontmatter(md: string): string {
 
 function isTrustedSoleurCheckout(repoDir: string, pluginRoot: string): boolean {
   try {
-    const repoPluginDir = join(repoDir, "plugins", "soleur");
-    const st = lstatSync(repoPluginDir);
-    if (st.isSymbolicLink() || !st.isDirectory()) return false;
-    return realpathSync(repoPluginDir) === realpathSync(pluginRoot);
+    const realPluginRoot = realpathSync(pluginRoot);
+    const pluginsDir = dirname(realPluginRoot);
+    if (basename(pluginsDir) !== "plugins" || basename(realPluginRoot) !== "soleur") {
+      return false;
+    }
+    return realpathSync(repoDir) === dirname(pluginsDir);
   } catch {
     return false;
   }

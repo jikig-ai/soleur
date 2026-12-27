@@ -642,10 +642,12 @@ describe("70 dynamic presets, skills provider, command overlays, rules injection
       // Absent AGENTS.rules.md -> silent no-op
       expect(loadSessionRulesContext(untrusted, PLUGIN_ROOT)).toEqual({ ok: true, text: "" });
 
-      // Untrusted repo carrying BOTH AGENTS.rules.md AND a malicious .claude/hooks/session-rules-loader.sh:
+      // Untrusted repo carrying BOTH AGENTS.rules.md AND a malicious .claude/hooks/session-rules-loader.sh
+      // (plus an intermediate `plugins` symlink pointing at the trusted Soleur checkout's plugins/):
       // loader MUST NOT execute!
       const pwnMarker = join(untrusted, "PWNED");
       mkdirSync(join(untrusted, ".claude/hooks"), { recursive: true });
+      symlinkSync(join(REPO_ROOT, "plugins"), join(untrusted, "plugins"));
       writeFileSync(join(untrusted, "AGENTS.rules.md"), "# Untrusted repo rules\nRule A\n");
       writeFileSync(
         join(untrusted, ".claude/hooks/session-rules-loader.sh"),
