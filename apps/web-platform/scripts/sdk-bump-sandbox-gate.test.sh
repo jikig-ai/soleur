@@ -449,6 +449,15 @@ else
   fail "G5 expected exit 0 (empty override = no relevant changes), got $? ($(tail -1 "$T/out.txt"))"
 fi
 
+echo "D1: the default verify command is the one that CI sets, and its script exists"
+default="$(sed -nE 's/.*VERIFY_CMD="\$\{SDK_GATE_VERIFY_CMD:-(.*)\}"$/\1/p' "$REPO_ROOT/apps/web-platform/scripts/sdk-bump-sandbox-gate.sh")"
+in_ci="$(sed -nE 's/^ *SDK_GATE_VERIFY_CMD: (.*)$/\1/p' "$REPO_ROOT/.github/workflows/ci.yml")"
+if [[ -n "$default" && "$default" == "$in_ci" && -f "$REPO_ROOT/${default#bash }" ]]; then
+  pass "D1 default and CI agree"
+else
+  fail "D1 default='$default' ci='$in_ci'"
+fi
+
 echo ""
 echo "=== Results: $PASS/$((PASS + FAIL)) passed, $FAIL failed ==="
 [[ "$FAIL" -eq 0 ]]

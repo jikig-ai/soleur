@@ -21,7 +21,7 @@
 //   (e) #8603 audit-cron effort pin — "Guard 1", walks G1-a…G1-f below:
 //       every audit-tier argv routes its model AND effort through the one
 //       AUDIT_CLI_ARGS tuple, spread before the `"--"` end-of-options marker,
-//       in exactly the six AUDIT_CRONS; every other `--model` argv names
+//       in exactly the AUDIT_CRONS; every other `--model` argv names
 //       EXECUTION_MODEL, no argv carries a raw `--effort`, and no other
 //       model/effort channel is used. Plus identity pins on AUDIT_EFFORT and
 //       the tuple shape.
@@ -198,6 +198,9 @@ const AUDIT_CRONS = [
   "cron-growth-audit.ts",
   "cron-legal-audit.ts",
   "cron-ux-audit.ts",
+  // Named no model until #14551, so they ran on the CLI's default, which moves with the pin.
+  "oneshot-f2-defer-gate-review.ts",
+  "oneshot-recheck-4217-calibration.ts",
 ];
 
 // Each walk's pattern, exported to the positive controls below so a pattern
@@ -412,7 +415,7 @@ describe("audit-cron effort pin — #8603 Guard 1", () => {
     ).toEqual([]);
   });
 
-  it("G1-d: exactly the six AUDIT_CRONS use the tuple, and only as a whole-line spread", () => {
+  it("G1-d: exactly the AUDIT_CRONS use the tuple, and only as a whole-line spread", () => {
     const spreaders = [...code]
       .filter(([, lines]) => lines.some((l) => WHOLE_LINE_SPREAD.test(l)))
       .map(([f]) => f)
@@ -431,6 +434,42 @@ describe("audit-cron effort pin — #8603 Guard 1", () => {
           !/^import \{ AUDIT_CLI_ARGS \} from "@\/server\/inngest\/model-tiers";$/.test(l.trim()),
       ),
     ).toEqual([]);
+  });
+
+  it("G1-g: every CLAUDE_CODE_FLAGS array names its model (#14551)", () => {
+    // Without --model the CLI uses its own default, so a pin bump would change the model and the price unseen.
+    const unnamed: string[] = [];
+    let arrays = 0;
+    for (const [f, lines] of code) {
+      const open = lines.findIndex((l) => /\bCLAUDE_CODE_FLAGS\b[^=]*=\s*\[/.test(l));
+      if (open === -1) continue;
+      arrays++;
+      const end = lines.findIndex((l, i) => i >= open && /\]/.test(l));
+      const body = lines.slice(open, end + 1).join("\n");
+      if (!/["'`]--model["'`],/.test(body) && !/\.\.\.AUDIT_CLI_ARGS\b/.test(body)) unnamed.push(f);
+    }
+    // Every file that mentions the constant declares one: a declaration that the pattern misses is reported here.
+    expect(arrays).toBe([...code.values()].filter((l) => l.some((x) => /\bCLAUDE_CODE_FLAGS\b/.test(x))).length);
+    expect(arrays).toBeGreaterThanOrEqual(15);
+    expect(unnamed).toEqual([]);
+  });
+
+  it("G1-h: every call of spawnClaudeEval by that name passes that array whole, with the model before its '--'", () => {
+    // spawnClaudeEval refuses at run time; suites that mock it would not notice, and a scheduled job would stop.
+    const bad: string[] = [];
+    let calls = 0;
+    for (const [f, lines] of code) {
+      const src = lines.join("\n");
+      const n = src.match(/(?<!function )\bspawnClaudeEval\(/g)?.length ?? 0;
+      if (n === 0) continue;
+      calls += n;
+      const array = /\bCLAUDE_CODE_FLAGS\b[^=]*=\s*\[([\s\S]*?)\n\]/.exec(src)?.[1] ?? "";
+      const options = array.split(/["'`]--["'`]\s*,/)[0];
+      const whole = src.match(/^\s*flags: CLAUDE_CODE_FLAGS,$/gm)?.length ?? 0;
+      if (whole !== n || !/"--model",\s*EXECUTION_MODEL,|\.\.\.AUDIT_CLI_ARGS,/.test(options)) bad.push(f);
+    }
+    expect(calls).toBeGreaterThanOrEqual(15);
+    expect(bad).toEqual([]);
   });
 
   it("G1-e: in each audit cron the spread sits inside CLAUDE_CODE_FLAGS, once, before the single '--'", () => {

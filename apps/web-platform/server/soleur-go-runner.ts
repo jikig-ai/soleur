@@ -3048,9 +3048,11 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
           // same `!state.closed && !state.awaitingUser`). NEVER touch
           // `state.turnHardCap`: the absolute ceiling
           // (`DEFAULT_MAX_TURN_DURATION_MS`, 45 min) stays anchored on
-          // `firstToolUseAt` (chatty-stall defense, PR #3225). A genuinely HUNG
-          // tool emits NO `tool_progress`, so it still trips `idle_window` —
-          // detection is preserved, not relaxed.
+          // `firstToolUseAt` (chatty-stall defense, PR #3225). Until CLI
+          // 2.1.354 a hung tool sent no `tool_progress` and tripped
+          // `idle_window`. Since then a slow hook (measured on PreToolUse)
+          // sends one every 30 s, named after the hook, so a hung HOOK is
+          // ended by its own timeout or by `turnHardCap` (#14551).
           //
           // Precedent: the sibling runner `agent-runner.ts:1901` already
           // consumes this message. Load-bearing precondition:

@@ -1,4 +1,9 @@
-40  # class-b accept (ADR-129): tracked *.sh calling mktemp with ZERO trap...EXIT.
+42  # class-b accept (ADR-129): tracked *.sh calling mktemp with ZERO trap...EXIT.
+# 40 -> 42 (2026-12-24, #14551 / PR #14582): apps/web-platform/scripts/lib/in-image-bwrap-recorder.sh and
+# apps/web-platform/test/helpers/bwrap-test-wrapper.sh join the population. Both write one record per sandbox call with
+# `mktemp`, and that record IS the deliverable: the test or capture reads it after the process is gone, and both end in
+# `exec`, so an EXIT trap would never run. The recorder lives in a throwaway container; the suite deletes its own record
+# directory. Both sites are annotated `lint-trap-ownership: ok` with that reason.
 # 35 -> 36 (2026-11-03, #11910 / PR #11949): plugins/soleur/skills/launch-check/scripts/lib/issues.sh joins the
 # population. `issues --preview` saves the plan directory with `mktemp -d` and that directory IS the
 # deliverable: `issues --create --plan <dir>` reads it later, and a resumed run reads created.tsv from it, so an
