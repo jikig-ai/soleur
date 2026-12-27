@@ -496,6 +496,7 @@ describe("S3 Egress Broker, Name-Constrained CA, OCI Guard, & Evaluator (S3-5..S
       "/run/docker.sock",
       "/var/run/docker.sock",
       "/home/alice/.local",
+      "/home/alice/.local/",
       "/home/alice/.claude",
       "/home/alice/.claude/.credentials.json",
       "/home/alice/.ssh/id_ed25519",

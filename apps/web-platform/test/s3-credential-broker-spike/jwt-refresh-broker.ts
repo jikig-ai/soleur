@@ -3,7 +3,7 @@
  * Protocol (`RemoteQuery` v1.1 `jwt_refresh` frame, `TTL/4` = `150 s` elapsed, singleflight
  * coalescing, & `<= 100 ms` `denied_jti` fail-closed revocation; CTO T1 & T4).
  *
- * Matches production semantics in `apps/web-platform/lib/supabase/tenant.ts:81-169,624-669,957-963`
+ * Matches production semantics in `apps/web-platform/lib/supabase/tenant.ts:81-169,624-669,974-988`
  * without importing production modules or modifying S4's archived `test/remote-query-spike/`.
  *
  * Strictly quarantined under `apps/web-platform/test/s3-credential-broker-spike/`.
@@ -62,7 +62,7 @@ export type JwtRefreshFrame = z.infer<typeof JwtRefreshFrameSchema>;
 
 /**
  * S3 spike control-plane revocation notice carrying S4's `runtime_auth_denied_jti` error code
- * (`apps/web-platform/test/remote-query-spike/protocol.ts:28`).
+ * (`apps/web-platform/test/remote-query-spike/protocol.ts:32`).
  * Note on Stage-1 wire direction: in S4 `protocol.ts:142-159,216-243`, `FatalFrameSchema` is
  * `Executor -> Parent` only; Stage-1 control-plane revocation either sends S4's existing
  * `Parent -> Executor` `close` frame (`{ type: "close", reason: "runtime_auth_denied_jti" }`)
@@ -248,7 +248,7 @@ interface CachedJwtEntry {
  * Control-plane offline Tenant JWT Refresh Broker for a sandboxed executor session.
  * - Requires ZERO online user WebSocket or user refresh token.
  * - Remints proactively when `now() - entry.mintedAtMs >= (entry.ttlSec * 1000) / 4`
- *   (exact `tenant.ts:957` rule: `150 s` elapsed / `450 s` remaining for `600 s` TTL).
+ *   (exact `tenant.ts:980` rule: `150 s` elapsed / `450 s` remaining for `600 s` TTL).
  * - Coalesces concurrent requests onto a singleflight mint promise.
  * - Checks `isJtiDenied` on every cache-hit and revocation push, emitting a `fatal`
  *   (`runtime_auth_denied_jti`) frame fail-closed in `<= 100 ms`.
@@ -288,7 +288,7 @@ export class OfflineTenantJwtBroker {
     }
 
     const nowMs = this.now();
-    const refreshThresholdMs = (this.ttlSec * 1000) / TENANT_JWT_REFRESH_DIVISOR; // 150_000 ms for 600 s TTL (tenant.ts:957)
+    const refreshThresholdMs = (this.ttlSec * 1000) / TENANT_JWT_REFRESH_DIVISOR; // 150_000 ms for 600 s TTL (tenant.ts:980)
 
     const cached = this.cache;
     if (cached !== null) {

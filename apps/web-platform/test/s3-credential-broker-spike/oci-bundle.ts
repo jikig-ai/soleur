@@ -98,7 +98,7 @@ function isBindMount(mount: OciMount): boolean {
   return mount.type === "bind" || opts.includes("bind") || opts.includes("rbind");
 }
 
-const FORBIDDEN_BROAD_LOCAL_RE = /^(?:\/home\/[^/]+|\/root)\/\.local$/;
+const FORBIDDEN_BROAD_LOCAL_RE = /^(?:\/home\/[^/]+|\/root)\/\.local\/?$/;
 const FORBIDDEN_HOME_SECRET_SUBTREE_RE =
   /^(?:\/home\/[^/]+|\/root)\/\.(?:config|claude|ssh|aws|gnupg)(?:\/|$)/;
 

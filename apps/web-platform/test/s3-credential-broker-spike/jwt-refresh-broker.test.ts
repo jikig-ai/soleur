@@ -50,7 +50,7 @@ describe("S3 Offline 600s Tenant JWT Refresh Broker (S3-4)", () => {
     expect(stub.mintCount()).toBe(1);
     expect(cached.jti).toBe(f1.jti);
 
-    // At 150.000 s elapsed (== TTL/4, 450 s remaining, matching tenant.ts:957), proactive remint!
+    // At 150.000 s elapsed (== TTL/4, 450 s remaining, matching tenant.ts:980), proactive remint!
     clockMs += 1;
     const f2 = await broker.ensureFreshJwt();
     expect(stub.mintCount()).toBe(2);
