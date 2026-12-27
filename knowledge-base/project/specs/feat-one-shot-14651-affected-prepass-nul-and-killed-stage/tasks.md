@@ -48,10 +48,10 @@ Local runs: `systemd-run --user --scope -q -p CPUQuota=200% -p MemoryMax=4G`, on
 
 ## Phase 5: proof, after the last code change
 
-- [ ] 5.1 Commit 1 against the merge-base: per file and whole stream, caches off, tree commit written down, no difference
-- [ ] 5.2 Commit 2 against commit 1: exactly the declared list
-- [ ] 5.3 Reach of the NUL files over all registrations
-- [ ] 5.4 Real tree, stand-in `grep` on feed 1
+- [x] 5.1 Commit 1 against the merge-base: per file and whole stream, caches off, tree commit written down, no difference
+- [x] 5.2 Commit 2 against commit 1: exactly the declared list
+- [x] 5.3 Reach of the NUL files over all registrations
+- [x] 5.4 Real tree, stand-in `grep` on feed 1
 - [ ] 5.5 Any later edit to the runner or its libs, or a merge of `main` that touches them: compare the final head with the merge-base again
 - [ ] 5.6 Re-read #14826, #14800 and #14790 at each merge of `main`
 - [ ] 5.7 Pull request: `Closes #14651` only, Review-Evidence in the machine format, CI's `test` check green

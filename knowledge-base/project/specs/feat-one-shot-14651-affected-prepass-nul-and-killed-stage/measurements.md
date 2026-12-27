@@ -58,3 +58,59 @@ calls an unbound variable. And one older row replaced a line with `${text/patter
 
 In `scripts/test-affected-derive.test.sh`, B19 (now asks for `-a`), N1 to N5 (one file with a NUL byte per feed) and U1, U2 (an unquoted
 `cd` target, plain and with `2>/dev/null`) failed before the code and pass after it: 228 of 228. U3 and U4 passed before and still do.
+
+## Mutations
+
+Each edit was made alone in a clone, then the suite named by the plan ran. 49 edits: 48 turned their suite red, 1 is equivalent. Guard 1 and
+guards 3 and 4 ran on commit 1, guard 2 (the `-a` flags and the `cd` target) on commit 2.
+
+| Guard | Edits | Red row |
+|---|---|---|
+| 1, rows 1 to 3 | the arm of feeds 1 to 4, of the path `sed` and of the label `tr`, once dropped and once replaced by a silent true (12) | 21, 22, 24 (feed 1), B2, B3, 23 and 27 (feed 4), B10, B11, B12 |
+| 1, rows 4 and 5 | only the last status read; status 2 taken as "no match" | 21 and 24; B7 |
+| 1, row 6 | no check after the classify call | 21, 22, 23 |
+| 1, row 7 | no `unrecordable` mark | T27 |
+| 1, row 8 | the reason renamed in the runner | reason table of the refusal-wait suite |
+| 1, row 9 | a fifth feed; a here-string put back | B19 |
+| 1, row 10 | status of the last `awk` not read | 28 |
+| 1, rows 11 and 12 | no check, or no helper test, in receipt mode | B16, B17; B18 |
+| 1, row 13 | the split helper left out of the `unset -f` line, or of the lib test | T26 |
+| 1, row 14 | the zero-selected check not skipped after a stopped walk | 21 to 24 |
+| 1, row 15 | the first bad status returned | B9 |
+| 1, rows 16 and 17 | staged line always, or never; the marker word in the stderr line | 21, 26; 21, 22 |
+| 2, rows 1 to 4 | no `-a` on one feed | B19 and N1 with N2, N3, N4, N5 |
+| 2, rows 5 and 6 | no name check; a leading digit accepted | B21 |
+| 2, row 7 | only blanks stripped; only the redirect stripped | U2; U1 and U2 |
+| 3 | here-string back in either arm; one runner path only; `set -f` left on, or always switched off; globbing on; one function asked for | B23, B24, A5, B22, B27 |
+| 4 | bare `$BASHPID`; order of the two checks; major number only; `$$` as the default | the matching `begin` rows |
+
+The equivalent one: without `_ADC_REC_BAD=1` in `_affected_feed_broken` nothing changes, because the `unrecordable` element alone makes
+the store refuse the record. The older site that marks a bad operand sets the same pair, so it stays.
+
+## Identity comparison (tasks 5.1 to 5.4)
+
+Tree read by every side: `c5f17afa7d`, in two clones. Sides: `base` is the merge-base `384a1ef1ca`, `h1` is commit 1 (`3691317ac1`), `h2` is
+commit 2 (`74a85f0151`; its runner and libs are the ones in `c5f17afa7d`). Each side's runner and libs were copied outside the clones, with
+`SOLEUR_AFFECTED_DERIVE_CACHE=0`. The path list declines none of the 924 registrations and names neither runner file. (A first list did:
+both sides then selected everything, and the comparison showed nothing. The run now stops unless both summaries say `fallback=none`.)
+
+| Comparison | Whole stream, 924 rows | Per file, 2,577 files |
+|---|---|---|
+| `base` against `h1` | byte-identical | byte-identical, 83,873 records |
+| `h1` against `h1`, run again | byte-identical | not repeated |
+| `h1` against `h2` | equal to the declared list | equal to the declared list, 83,929 records |
+
+`check-declared: EQUAL subjects=3502 declared=58 found=58 refused=0 undeclared=0 absent=0`. The files are every path that is an edge of any
+suite on any side, plus every tracked file with a NUL byte that is no image, font or archive.
+
+**Reach of the files with a NUL byte.** The one text file that suites reach, `apps/web-platform/test/infra/vector-pii-scrub.test.sh`, is
+reached by the four suites the plan names: `scripts/ci-kb-archive-gate`, `scripts/ci-parked-hold`,
+`scripts/lint-orphan-test-suites-mutations-a` and `-b`. Four more suites reach a file that really is binary, and gain nothing from it:
+`scripts/jobs1-stopgap-7432` and `scripts/test-all-killed-classification` (`bwrap-userns-clone3-deny.bpf`), and
+`plugins/soleur/test/r2-cla-evidence-move.test.sh` and `apps/cla-evidence/scripts/timestamp.test.sh` (`response.tsr`).
+
+**Real tree with a killed tool.** A stand-in `grep` killed itself once in feed 1, `--print-selection --paths=README.md`:
+
+- first run: `AFFECTED_FALLBACK reason=extraction-failed status=137 at=tests/hooks/test_incidents.sh`, `selected=all`, no stored selection, no
+  stored derive record;
+- next run, same clone: `selected=126 of=904 fallback=none`, one stored selection, 902 derive records.
