@@ -511,7 +511,6 @@ jobs:
               -target=doppler_project_member_service_account.token_drift \
               -target=doppler_service_account_token.token_drift \
               -target=github_actions_secret.doppler_token_drift \
-              -target=doppler_service_token.inngest_arm_write \
               -target=doppler_service_token.inngest_cutover_write \
               -target=doppler_service_token.inngest_flip_read \
               -target=github_repository_environment.inngest_cutover \
@@ -568,7 +567,6 @@ jobs:
               -target=doppler_config.workspaces_luks_marker \
               -target=doppler_service_token.workspaces_luks_marker_write \
               -target=github_actions_secret.doppler_token_workspaces_luks_marker \
-              -target=github_actions_secret.doppler_token_inngest_arm \
               -target=doppler_secret.ghcr_read_user \
               -target=doppler_secret.ghcr_read_token \
               -target=doppler_service_token.ghcr_minter \

@@ -433,8 +433,9 @@ for p, t in sorted(wide.items()):
         continue
     for typ, nm, body in BLOCK.findall(t):
         if typ.startswith("github_actions_") and names(body): v("opener-published")
-# Every name of the retired arm token, bare, so that a declaration counts too: the apply workflow still targets both addresses, so a block
-# that came back would be created, and a `removed` block would turn the planned destroy into a forget (#12158).
+# Every name of the retired arm token, bare, so that a declaration counts too. The token was destroyed on 2026-12-27 and the apply workflow
+# no longer targets it (#12158). For a block that came back in this root, terraform-target-parity.test.ts asks for a `-target` line,
+# and A12-arm-token in test-cf-account-migration-scope.sh refuses that line; in another root neither of the two sees the block.
 arm = re.compile(r"(?i)(?<![\w-])(?:inngest_arm_write|doppler_token_inngest_arm|inngest-cutover-arm)(?![\w-])")
 if any(arm.search(t) for t in wide.values()): v("arm-key-elsewhere")
 PYT
