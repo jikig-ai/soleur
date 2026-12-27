@@ -454,6 +454,15 @@ on hosts that already run; no new vendor.
       `knowledge-base/legal/audits/2026-12-counsel-review-13173.md`, and the temporary `#13844` follow-through probe
       retired.
 
+### Amendment 2026-12-26 (#14597, PR #14725)
+
+33. **The erasure also removes the private copies of approved pushes.** *(Fires on the merge of PR #14725.)*
+    `reapWorkspaceTenantArtifacts` ends the workspace's approved pushes that have not started, waits for a started one inside its
+    deadline, and removes every `WORKTREE_ROOT/.soleur-push/run-<id>-<uuid>` of that workspace, without following a link. A push
+    that does not end before the deadline makes the erasure fail under the label `approved-push`, so it is tried again. The host
+    reap in `infra/ci-deploy.sh` removes `.soleur-push` together with `.dsar-export-*` in a generation it keeps. The decision and
+    its bounds are in the ADR-309 addendum of 2026-12-26.
+
 ## Diagram
 
 The reconciler is modeled as a component inside the web application

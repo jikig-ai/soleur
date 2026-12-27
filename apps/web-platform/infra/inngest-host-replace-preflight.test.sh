@@ -17,7 +17,8 @@
 #   `.key` (no `self.`, provisioner or connection either), and in no other .tf or .tf.json file of the repository does
 #   the secret's name or the output's name appear (another root can read an output through terraform_remote_state).
 #   The sibling rule: no `github_actions_*` resource may directly name a token or generated key value declared in the web
-#   root's .tf files with `project = doppler_project.inngest.*`; the arm secret may name only the arm token.
+#   root's .tf files with `project = doppler_project.inngest.*`. No .tf or .tf.json file may name the
+#   retired arm token by any of its names: `inngest_arm_write`, `doppler_token_inngest_arm` (any case), "inngest-cutover-arm" (#12158).
 #   Whole-line comments are dropped first; .tf.json is read as it is.
 #
 # SCOPE (read before trusting a green): the wiring and scan checks name the SPELLINGS this repo can produce today
@@ -36,11 +37,12 @@
 # a `/* */` comment is not seen. Nor is an upload inside a local composite, or a plain file that a step writes.
 # Not seen for the sibling rule: a value passed through `locals`, a module or another root's output; a literal
 # "soleur-inngest" project; a token declared in .tf.json; a secret type other than github_actions_*; a `}` in column 0
-# inside a heredoc; an inngest-arm-write-token.tf in another folder; a `data "doppler_secrets"` read of the carrier; a
+# inside a heredoc; a `data "doppler_secrets"` read of the carrier; a
 # project written as a quoted template; the block after a one-line resource
 # that holds a quoted `#`, `//` or `/*` inside `${...}` or is followed by a `/*` comment; a block that is not at column 0; a
 # project given through `doppler_environment`; a `doppler_service_account_token`; a value that arrives in a `var.`. The list
-# names the known shapes and is not complete. Top-level .claude, .soleur and .worktrees folders are not scanned at all.
+# names the known shapes and is not complete. For the arm names: a \u escape, a prefixed, suffixed or new
+# name, a name that comes from a .tfvars file, and files under .git, .terraform, node_modules or a symlinked folder. Top-level .claude, .soleur and .worktrees folders are not scanned at all.
 # Not seen by the "sets a GitHub secret" check: folded YAML, the environment-secrets REST path, a pipe before the name.
 #
 # Harness conventions: code-edit rows run as MUTANTS (copy, sed the copy, assert the edit LANDED on the
@@ -357,7 +359,7 @@ scan_viol() {
   # Live control: the write token has exactly one reader, found by the same function that must find none for the other two.
   f="$(readers_of "$gh" doppler_token_inngest_cutover_write)"
   [ "$f" = "cutover-inngest.yml " ] || printf 'VIOL:write-token-readers\n'
-  # Zero readers: no workflow has read the arm secret since #14686 (#12158), and its revoke is a later PR.
+  # Zero readers: no workflow has read the arm secret since #14686, and #14722 removes it from config (#12158).
   f="$(readers_of "$gh" doppler_token_inngest_arm)"
   [ -z "$f" ] || printf 'VIOL:arm-secret-readers\n'
   # Zero readers: the repo secret is gone.
@@ -379,8 +381,6 @@ scan_viol() {
 # else that opens soleur-inngest/prd is published, in every .tf and .tf.json file of the tree. <tf> stands in for the infra
 # dir's own token file, so a mutated copy is read in its place. Only WHOLE-LINE comments are dropped, and one that holds
 # an interpolation stays (it is a heredoc's own line): a comment after code is read, which fails in the safe direction.
-# Residual until the revoke PR of #12158 removes the arm token: a second outlet for its key inside inngest-arm-write-token.tf itself
-# (an output, a doppler_secret, another secret_name) is not judged.
 tf_refs() {
   python3 - "$1" "$2" "$3" "$SECRET_NAME" <<'PYT'
 import os, re, sys
@@ -419,13 +419,12 @@ if any(secret in t.lower() for t in others.values()): v("secret-name-elsewhere")
 hcl = "\n".join(t for p, t in sorted(files.items()) if not p.endswith(".json"))
 # A one-line resource ends in `}` outside strings and comments; a trailing comment may follow it.
 BLOCK = re.compile(r'(?ms)^resource\s+"(\w+)"\s+"([\w-]+)"\s*\{((?:[^\n"#/]|"(?:[^"\\\n]|\\.)*"|/(?![/*]))*\}[ \t]*(?:(?:#|//)[^\n]*)?$|.*?^\})')
-ARM = "doppler_service_token.inngest_arm_write"
 openers = set()
 for typ, nm, body in BLOCK.findall(hcl):
     if not re.search(r"\bproject\s*=\s*doppler_project\.inngest\.", body): continue
     if typ == "doppler_service_token": openers.add("%s.%s" % (typ, nm))
     if typ == "doppler_secret": openers |= {"%s.%s" % (typ, nm)} | set(re.findall(r"\b((?:random_\w+|tls_private_key)\.\w+)", body))
-need = {"doppler_service_token.inngest_flip_read", "doppler_service_token.inngest_arm_write", "random_password.inngest_redis_luks", "tls_private_key.inngest_link"}
+need = {"doppler_service_token.inngest_flip_read", "doppler_service_token.inngest_cutover_write", "random_password.inngest_redis_luks", "tls_private_key.inngest_link"}
 if not need <= openers: v("openers-vacuous")
 names = lambda text: {o for o in openers if re.search(re.escape(o).replace(r"\.", r"\s*\.\s*") + r"(?![\w-])", text)}
 for p, t in sorted(wide.items()):
@@ -433,9 +432,11 @@ for p, t in sorted(wide.items()):
         if "github_actions_" in t and names(t): v("opener-published")
         continue
     for typ, nm, body in BLOCK.findall(t):
-        if typ.startswith("github_actions_") and names(body) - ({ARM} if (typ, nm) == ("github_actions_secret", "doppler_token_inngest_arm") else set()): v("opener-published")
-arm = re.compile(r"doppler_service_token\s*\.\s*inngest_arm_write(?![\w-])")
-if any(arm.search(t) for p, t in wide.items() if os.path.basename(p) != "inngest-arm-write-token.tf"): v("arm-key-elsewhere")
+        if typ.startswith("github_actions_") and names(body): v("opener-published")
+# Every name of the retired arm token, bare, so that a declaration counts too: the apply workflow still targets both addresses, so a block
+# that came back would be created, and a `removed` block would turn the planned destroy into a forget (#12158).
+arm = re.compile(r"(?i)(?<![\w-])(?:inngest_arm_write|doppler_token_inngest_arm|inngest-cutover-arm)(?![\w-])")
+if any(arm.search(t) for t in wide.values()): v("arm-key-elsewhere")
 PYT
 }
 
@@ -770,7 +771,7 @@ PYM
   need "$(tf_viol "$SANDBOX/does-not-exist.tf" "$DRIFT_REAL" "$INVENTORY_REAL")" 'VIOL:tf-missing' "G3 m5: token file path typo -> RED, not vacuous"
   m="$SANDBOX/mut.g3m6"; cp "$TF_REAL" "$m"; printf '\nresource "doppler_service_token" "extra" {\n  access = "read/write"\n}\n' >> "$m"; MUTANTS_RUN=$((MUTANTS_RUN + 1))
   need "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL")" 'VIOL:access-count' "G3 m6: a second, read/write resource after the compliant first -> RED"
-  mutate "$TF_REAL" g3m7 2 's/^  value *= *doppler_service_token\.inngest_flip_read\.key/  value     = doppler_service_token.inngest_arm_write.key/'; m=$MUT; need "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL")" 'VIOL:output-not-own-key' "G3 m7: the output carries the read/write arm key -> RED"
+  mutate "$TF_REAL" g3m7 2 's/^  value *= *doppler_service_token\.inngest_flip_read\.key/  value     = doppler_service_token.inngest_cutover_write.key/'; m=$MUT; need "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL")" 'VIOL:output-not-own-key' "G3 m7: the output carries the read/write cutover key -> RED"
   mutate "$TF_REAL" g3m8 2 's/^  project *= *doppler_project\.inngest\.name/  project = "soleur-inngest"/'; m=$MUT; need "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL")" 'VIOL:project-ref' "G3 m8: project as a string literal -> RED"
 
   mutate "$TF_REAL" g3m16 1 '/^  sensitive *= *true$/d'; need_only "$(tf_viol "$MUT" "$DRIFT_REAL" "$INVENTORY_REAL")" 'VIOL:output-not-sensitive' "G3 m16: sensitive removed from the output -> RED"
@@ -797,10 +798,10 @@ PYM
   printf 'resource "github_actions_secret" "dup" {\n  repository      = "soleur"\n  secret_name     = "%s"\n  plaintext_value = doppler_service_token.inngest_arm_write.key\n}\n' "$SECRET_NAME" > "$im/zz-dup.tf"
   MUTANTS_RUN=$((MUTANTS_RUN + 1)); g="$(tf_viol "$im/inngest-flip-read-token.tf" "$DRIFT_REAL" "$INVENTORY_REAL" "$im" "$imroot")"
   need "$g" 'VIOL:secret-name-elsewhere' "G3 m9: another file publishing the same secret name -> RED"
-  need "$g" 'VIOL:arm-key-elsewhere' "G3 m10: the arm key referenced outside its own file -> RED"
+  need "$g" 'VIOL:arm-key-elsewhere' "G3 m10: the arm key referenced in any file -> RED"
   rm -f "$im/zz-dup.tf"
   printf 'locals {\n  k = jsonencode(doppler_service_token.inngest_arm_write)\n}\n' > "$im/zz-dup.tf"
-  MUTANTS_RUN=$((MUTANTS_RUN + 1)); need "$(tf_viol "$im/inngest-flip-read-token.tf" "$DRIFT_REAL" "$INVENTORY_REAL" "$im" "$imroot")" 'VIOL:arm-key-elsewhere' "G3 m14: the whole arm token resource referenced outside its own file -> RED"
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); need "$(tf_viol "$im/inngest-flip-read-token.tf" "$DRIFT_REAL" "$INVENTORY_REAL" "$im" "$imroot")" 'VIOL:arm-key-elsewhere' "G3 m14: the whole arm token resource referenced in any file -> RED"
   rm -f "$im/zz-dup.tf"
   im_row apps/web-platform/infra/zz-low.tf 'VIOL:secret-name-elsewhere' "G3 m18: the secret name published in lower case -> RED" <<'EOF'
 resource "github_actions_secret" "low" {
@@ -916,10 +917,54 @@ output "zz" {
 }
 EOF
   cp "$im/inngest-arm-write-token.tf" "$SANDBOX/arm.keep"
-  sed -i 's/^\( *plaintext_value *= *\)doppler_service_token.inngest_arm_write.key$/\1"${doppler_service_token.inngest_arm_write.key}${random_password.inngest_redis_luks.result}"/' "$im/inngest-arm-write-token.tf"
-  if cmp -s "$im/inngest-arm-write-token.tf" "$SANDBOX/arm.keep"; then fail "G3 m38: the edit did not land"; fi
-  MUTANTS_RUN=$((MUTANTS_RUN + 1)); need_only "$(im_viol)" 'VIOL:opener-published' "G3 m38: the arm secret also carrying the disk passphrase -> RED"
+  cat >> "$im/inngest-arm-write-token.tf" <<'EOF'
+
+resource "doppler_service_token" "inngest_arm_write" {
+  project = doppler_project.inngest.name
+  config  = doppler_environment.inngest_prd.slug
+  name    = "inngest-cutover-arm"
+  access  = "read/write"
+}
+
+resource "github_actions_secret" "doppler_token_inngest_arm" {
+  repository      = "soleur"
+  secret_name     = "DOPPLER_TOKEN_INNGEST_ARM"
+  plaintext_value = doppler_service_token.inngest_arm_write.key
+}
+EOF
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); need_only "$(im_viol)" $'VIOL:opener-published\nVIOL:arm-key-elsewhere' "G3 m38: both removed blocks back in the file they came from -> RED"
   cp "$SANDBOX/arm.keep" "$im/inngest-arm-write-token.tf"
+  im_row infra/zz-other/zz-arm.tf 'VIOL:arm-key-elsewhere' "G3 m61: the token block alone, by its label, in another Terraform root -> RED" <<'EOF'
+resource "doppler_service_token" "inngest_arm_write" {
+  project = doppler_project.inngest.name
+  config  = doppler_environment.inngest_prd.slug
+  name    = "zz"
+  access  = "read/write"
+}
+EOF
+  im_row apps/web-platform/infra/zz-sub/zz-arm.tf.json 'VIOL:arm-key-elsewhere' "G3 m62: the token block alone, in a .tf.json file of a subfolder -> RED" <<'EOF'
+{"resource":{"doppler_service_token":{"inngest_arm_write":{"project":"x"}}}}
+EOF
+  im_row apps/web-platform/infra/zz-arm.tf 'VIOL:arm-key-elsewhere' "G3 m63: a removed block that would forget the secret instead of destroying it -> RED" <<'EOF'
+removed {
+  from = github_actions_secret.doppler_token_inngest_arm
+  lifecycle { destroy = false }
+}
+EOF
+  im_row apps/web-platform/infra/zz-arm.tf 'VIOL:arm-key-elsewhere' "G3 m64: the secret name published under another label -> RED" <<'EOF'
+resource "github_actions_secret" "zz" {
+  secret_name     = "DOPPLER_TOKEN_INNGEST_ARM"
+  plaintext_value = var.zz
+}
+EOF
+  im_row apps/web-platform/infra/zz-arm.tf 'VIOL:arm-key-elsewhere' "G3 m65: the Doppler token name under another label -> RED" <<'EOF'
+resource "doppler_service_token" "zz" {
+  project = doppler_project.inngest.name
+  config  = doppler_environment.inngest_prd.slug
+  name    = "inngest-cutover-arm"
+  access  = "read/write"
+}
+EOF
   im_row apps/web-platform/infra/zz-bin.tf 'VIOL:tf-scan-failed' "G3 m35: a .tf file the scan cannot read -> RED, not silently clean" < <(printf '\377\376 not utf-8\n')
   im_row apps/web-platform/infra/zz-prose.tf '' "G3 harness: comments naming the token, the output and the secret stay GREEN" <<'EOF'
 # doppler_service_token.inngest_flip_read is read by the relay through inngest_flip_read_token,
@@ -944,13 +989,13 @@ fi
 TOTAL=$((passes + fails))
 printf '\n== %d passed, %d failed (%d assertions, %d stubbed executions in the control, %d mutants)\n' "$passes" "$fails" "$TOTAL" "$CONTROL_ROWS" "$MUTANTS_RUN"
 # Anti-vacuity floors, reported with printf + exit so a neutered pass()/fail() cannot hide them.
-# Measured 2026-12-25 (#12158 consumer PR). Raise both in the edit that adds a row.
-MIN_ASSERTIONS=123
+# Measured 2026-12-26 (#12158 revoke PR). Raise both in the edit that adds a row.
+MIN_ASSERTIONS=128
 if [ "$passes" -lt "$MIN_ASSERTIONS" ]; then
   printf 'FAIL: assertion floor: only %d assertions passed, floor %d\n' "$passes" "$MIN_ASSERTIONS" >&2
   exit 1
 fi
-MIN_MUTANTS=113
+MIN_MUTANTS=118
 if [ "$fails" -eq 0 ] && [ "$MUTANTS_RUN" -lt "$MIN_MUTANTS" ]; then
   printf 'FAIL: assertion floor: only %d mutants ran, floor %d\n' "$MUTANTS_RUN" "$MIN_MUTANTS" >&2
   exit 1

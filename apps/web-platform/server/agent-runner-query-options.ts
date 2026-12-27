@@ -57,6 +57,7 @@ import { createContextQueriesHook } from "./context-queries-hook";
 import { createPhaseSurfaceHook } from "./phase-surface-hook";
 import { createGhBashFramingHook, createUntrustedContentHook } from "./untrusted-content";
 import { createGitLockMarkerHook } from "./git-lock-marker-telemetry";
+import { createWorktreeEnterHintHook, createWorktreeToolGuardHook } from "./worktree-tools";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("agent-query-options");
@@ -155,6 +156,13 @@ export interface AgentQueryOptionsArgs {
    * `gitAskpassScriptPath`. Absent (flag off, or no chain) the options are today's.
    */
   brokerLive?: { brokerPlaceholder: string; caBundlePath: string; noProxy: string; injectHosts: readonly string[] };
+  /**
+   * #11637 PR-3e (CTO E11, N5; CLO L7, K7): a session whose broker chain was refused, with web access on and a known
+   * installation. Its sandboxed commands reach the hosts a session with a token reaches (`ENTITLED_EGRESS_DOMAINS`), and carry
+   * no credential. It opens hosts only: the env, the credential deny census and `NO_PROXY` are those of the closed session.
+   * Requires `webEgress`; never with `ghToken` or `brokerLive`. The dispatcher decides it (`OPEN` in cc-dispatcher.ts).
+   */
+  uncredentialedGithubReads?: boolean;
   /** #11637 PR-3b2 (CTO fork 9, AC-L6): the egress-chain root, denied to sandboxed reads whenever the flag read on. */
   brokerChainRoot?: string;
   /**
@@ -352,10 +360,16 @@ export function buildAgentQueryOptions(
   assertShimEnforced();
   // #11303 — before any side effect (temp dirs, env): a pre-approval that would skip canUseTool fails the session start.
   assertAllowedToolsPreApprovalSafe(args);
+  // #11637 PR-3e: the credential deny census is keyed on the forwarder, so without it these hosts would open uncensused; and a
+  // session that holds a token is not a refused one. With `brokerLive`, buildAgentSandboxConfig throws.
+  if (args.uncredentialedGithubReads === true && (args.webEgress === undefined || args.ghToken)) {
+    throw new Error("buildAgentQueryOptions: uncredentialedGithubReads needs the egress forwarder and no token");
+  }
   const subagentOverride = args.subagentStartPayloadOverride;
   const sanitizeFn = subagentOverride?.sanitizer ?? defaultSubagentSanitize;
   const extraLogFields = subagentOverride?.extraLogFields ?? {};
   const logMessage = subagentOverride?.logMessage ?? "Subagent started";
+  const worktreeEnterHint = createWorktreeEnterHintHook(args.workspacePath);
 
   // Loaded-gun guard, computed ONCE (Slice A + Slice B). Both factories source
   // args.pluginPath from getPluginPath() (an absolute /app/ platform path).
@@ -453,22 +467,21 @@ export function buildAgentQueryOptions(
     systemPrompt: args.systemPrompt,
     env: agentEnv,
     // Sandbox literal lives in `buildAgentSandboxConfig` so legacy + cc
-    // share the same shape — identical except for the token-derived
+    // share the same shape — identical except for the derived
     // `network.allowedDomains` below (drift-guarded by
     // `agent-runner-helpers.test.ts`).
     //
-    // GitHub egress is DERIVED from ghToken presence — both-or-nothing,
-    // same family as the askpass both-or-nothing guard in buildAgentEnv.
-    // An entitled installation token without network egress is the
-    // #5041-followup bug (in-sandbox gh dead at the proxy with
-    // `Post "...": Forbidden`); egress without a token would be
-    // unauthenticated surface for nothing. Deriving (not a separate flag)
-    // makes the half-wired state unrepresentable. The legacy
-    // startAgentSession never passes ghToken → its sandbox stays fully
-    // closed (fail-closed, zero behavior change).
+    // A token always brings GitHub egress with it, same family as the
+    // askpass both-or-nothing guard in buildAgentEnv: an entitled
+    // installation token without network egress is the #5041-followup bug
+    // (in-sandbox gh dead at the proxy with `Post "...": Forbidden`).
+    // Egress without a token: a live broker chain's inject hosts, and a
+    // refused broker session's `uncredentialedGithubReads` (#11637 PR-3e),
+    // so that public repositories stay readable with the flag on. The legacy
+    // startAgentSession passes neither → its sandbox stays fully closed.
     sandbox: buildAgentSandboxConfig(args.workspacePath, {
       sandboxUnixDeny: args.sandboxUnixDeny,
-      allowGithubEgress: Boolean(args.ghToken),
+      allowGithubEgress: Boolean(args.ghToken) || args.uncredentialedGithubReads === true,
       // ADR-113 — support persona runs read-only (allowWrite:[]) so a
       // cwd=pluginPath session cannot write into the shared platform plugin root.
       readOnly: sandboxReadOnly,
@@ -531,6 +544,8 @@ export function buildAgentQueryOptions(
         ...(args.toolAttemptPreToolUseHook
           ? [{ hooks: [args.toolAttemptPreToolUseHook] }]
           : []),
+        // #14551: deny-only. `EnterWorktree({name})` never reaches canUseTool, so the verdict runs here too.
+        { matcher: "EnterWorktree|ExitWorktree", hooks: [createWorktreeToolGuardHook(args.workspacePath)] },
       ],
       // Defense-in-depth: log subagent spawns for audit visibility.
       // If a future SDK version stops routing subagent tool calls
@@ -571,7 +586,9 @@ export function buildAgentQueryOptions(
       //     runs parallel matching hooks and delivers both values. Only the cc-soleur-go
       //     Concierge router opts in.
       PostToolUse: [
-        { matcher: "Bash", hooks: [createGitLockMarkerHook(args.workspacePath)] },
+        // The second hook (#14551) names the EnterWorktree call that helps after a git command failed on the read-only
+        // .git/worktrees. Additive only.
+        { matcher: "Bash", hooks: [createGitLockMarkerHook(args.workspacePath), worktreeEnterHint] },
         // #11076 / ADR-287 addendum — static data-only framing note after read-style `gh` commands
         // run through Bash. A SEPARATE entry (the git-lock entry above is untouched), under the same
         // predicate as the WebFetch hook below. Annotate-only: it never rewrites output.
@@ -605,7 +622,10 @@ export function buildAgentQueryOptions(
         ...(args.egressChainNoticeHook ? [{ matcher: "Bash", hooks: [args.egressChainNoticeHook] }] : []),
       ],
       // #11637 PR-3b2 (F1): a git or gh that failed because the chain died still reaches the notice. Same shared instance.
-      ...(args.egressChainNoticeHook ? { PostToolUseFailure: [{ matcher: "Bash", hooks: [args.egressChainNoticeHook] }] } : {}),
+      // #14551: the worktree hint is needed there too, on every session.
+      PostToolUseFailure: [
+        { matcher: "Bash", hooks: [worktreeEnterHint, ...(args.egressChainNoticeHook ? [args.egressChainNoticeHook] : [])] },
+      ],
     },
     canUseTool: args.canUseTool,
   };

@@ -213,16 +213,18 @@ describe("buildAgentQueryOptions — tool-attempt telemetry per-caller opt-in (#
     });
     // The sandbox entry stays first + unchanged (its matcher is preserved), and
     // the telemetry entry is appended matcher-less (full-surface capture).
-    expect(on.hooks!.PreToolUse).toHaveLength(2);
+    expect(on.hooks!.PreToolUse).toHaveLength(3);
     expect(on.hooks!.PreToolUse![0].matcher).toContain("Bash");
     expect(on.hooks!.PreToolUse![1].matcher).toBeUndefined();
     expect(on.hooks!.PreToolUse![1].hooks).toEqual([telemetryHook]);
+    expect(on.hooks!.PreToolUse![2].matcher).toBe("EnterWorktree|ExitWorktree");
   });
 
-  it("legacy caller (hook absent) keeps exactly ONE PreToolUse entry — the sandbox hook (AC5 byte-unchanged)", () => {
+  it("legacy caller (hook absent) keeps the sandbox hook and the worktree guard (#14551), no telemetry entry (AC5)", () => {
     const off = buildAgentQueryOptions(minArgs);
-    expect(off.hooks!.PreToolUse).toHaveLength(1);
+    expect(off.hooks!.PreToolUse).toHaveLength(2);
     expect(off.hooks!.PreToolUse![0].matcher).toContain("Bash");
+    expect(off.hooks!.PreToolUse![1].matcher).toBe("EnterWorktree|ExitWorktree");
   });
 });
 
@@ -410,6 +412,41 @@ describe("buildAgentQueryOptions — GitHub egress derived from ghToken (#5041 f
   it("absent ghToken → sandbox stays fully closed (legacy runner parity)", () => {
     const opts = buildAgentQueryOptions(minArgs);
     expect(opts.sandbox?.network?.allowedDomains).toEqual([]);
+  });
+
+  // #11637 PR-3e (CTO N5): a refused, open session. The flag opens today's list and nothing else: no credential is added.
+  const webEgress = { workspaceId: "ws-1", token: "tok-abc", port: 28711 };
+  it("uncredentialedGithubReads with a live forwarder and no token → exactly the entitled list, and the same env as without it", () => {
+    vi.mocked(buildAgentEnv).mockClear();
+    const open = buildAgentQueryOptions({ ...minArgs, webEgress, uncredentialedGithubReads: true });
+    const closed = buildAgentQueryOptions({ ...minArgs, webEgress });
+    expect(open.sandbox?.network?.allowedDomains).toEqual(["github.com", "api.github.com", "registry.npmjs.org", ...EXPECTED_SA_ACCOUNTS]);
+    expect(closed.sandbox?.network?.allowedDomains).toEqual([]);
+    const [a, b] = vi.mocked(buildAgentEnv).mock.calls;
+    expect(a).toEqual(b);
+    expect({ ...open.sandbox, network: closed.sandbox?.network }).toEqual(closed.sandbox);
+  });
+
+  it.each([undefined, false])("uncredentialedGithubReads %s → closed without a token, today's list with one", (reads) => {
+    expect(buildAgentQueryOptions({ ...minArgs, webEgress, uncredentialedGithubReads: reads }).sandbox?.network?.allowedDomains).toEqual([]);
+    expect(buildAgentQueryOptions({ ...minArgs, ghToken: "ghs_install_tok", uncredentialedGithubReads: reads }).sandbox?.network?.allowedDomains).toEqual([
+      "github.com",
+      "api.github.com",
+      "registry.npmjs.org",
+      ...EXPECTED_SA_ACCOUNTS,
+    ]);
+  });
+
+  it.each([
+    ["without the forwarder (no credential census)", { uncredentialedGithubReads: true }, /uncredentialedGithubReads/],
+    ["together with a token", { uncredentialedGithubReads: true, webEgress, ghToken: "ghs_install_tok" }, /uncredentialedGithubReads/],
+    [
+      "in a broker-live session",
+      { uncredentialedGithubReads: true, webEgress, brokerLive: { brokerPlaceholder: "soleur-stand-in-x", caBundlePath: "/ca.pem", noProxy: "localhost", injectHosts: ["github.com"] } },
+      /brokerLive with the unscoped GitHub egress/,
+    ],
+  ])("uncredentialedGithubReads throws %s", (_n, extra, message) => {
+    expect(() => buildAgentQueryOptions({ ...minArgs, ...extra })).toThrow(message);
   });
 
   it("empty-string ghToken → fully closed (graceful-degradation parity with GH_TOKEN injection)", () => {

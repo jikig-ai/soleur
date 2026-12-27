@@ -33,6 +33,7 @@ import { inngest } from "@/server/inngest/client";
 import { reportSilentFallback } from "@/server/observability";
 import { CLAUDE_EVAL_THROTTLE } from "@/server/inngest/cron-budgets";
 import { CRON_GIT_CONFIG_PIN } from "@/server/host-git";
+import { AUDIT_CLI_ARGS } from "@/server/inngest/model-tiers";
 
 const FUNCTION_NAME = "oneshot-f2-defer-gate-review";
 
@@ -42,6 +43,7 @@ export const MAX_TURN_DURATION_MS = 20 * 60 * 1000;
 
 const CLAUDE_CODE_FLAGS = [
   "--print",
+  ...AUDIT_CLI_ARGS,
   "--max-turns",
   "25",
   "--allowedTools",

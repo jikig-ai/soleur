@@ -141,7 +141,16 @@ the retry.
 ### Slow or timing-out tests — reduce the work, never the bound
 
 A test or suite that runs past its timeout or per-suite bound is fixed by
-making it do less, never by giving it more time:
+making it do less, never by giving it more time. First find out whether it
+is working or waiting, because splitting a suite that waits removes no work.
+Look for waits in the scripts it runs (`sleep`, `read -t`, `flock -w`,
+`curl --retry`). A wait whose length the test does not check gets a stub
+that records its arguments, and a row asserts the recorded waits, so that a
+removed wait still goes red. A row that proves a timeout, a hang, a lock
+budget or a heartbeat keeps its real wait. **Why:** #14748, a suite that
+served 240 s of real sleeps was filed for a split; see
+`knowledge-base/project/learnings/test-failures/2026-12-26-the-slow-suite-was-waiting-not-working-and-i-filed-a-split.md`.
+When it is working:
 
 - exact-output speedups: the same verdicts from cheaper work (a fast path
   for the common input, a C-backed parser, skipping files that cannot

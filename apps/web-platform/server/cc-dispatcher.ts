@@ -236,9 +236,9 @@ import {
   spawnEgressForwarder,
   teardownEgressForwarder,
 } from "./egress-forwarder";
-import { disposeEgressChain, egressChainStatus, EGRESS_CHAIN_ROOT, isEgressChainLive } from "./egress-chain";
+import { disposeEgressChain, egressChainStatus, EGRESS_CHAIN_ROOT, isEgressChainLive, type ChainRefusedStage } from "./egress-chain";
 import { errnoCode, errorClass } from "./errno-code";
-import { createEgressChainNoticeHook, EGRESS_CHAIN_NOTICES } from "./egress-chain-notice-hook";
+import { createEgressChainNoticeHook, egressChainPromptSection } from "./egress-chain-notice-hook";
 import {
   BROKER_LIVE_PROMPT_ADDENDUM,
   brokerFlagReadsOff,
@@ -258,7 +258,9 @@ import { resolveSandboxUnixDeny } from "./resolve-sandbox-unix-deny";
 import { sessionHasEgress } from "./agent-env";
 import { sandboxPostureOf, usesUnixDenyArtifact } from "./agent-sandbox-seccomp";
 import { parseConnectedRepo } from "./github-repo-parse";
-import { createProtectedBranchResolver, RESOLVE_TIMEOUT_MS } from "./resolve-protected-branches";
+import { createProtectedBranchResolver } from "./resolve-protected-branches";
+import { endApprovedPushRuns } from "./approved-push-runs";
+import { checkConnectedRepo, sharedConnectedRepoCheck } from "./connected-repo-revalidate";
 import { emitDebugEvent } from "./debug-event";
 // feat-bash-autonomous-default-on — first-run consent soft-gate inputs:
 // the ack timestamp (fail-closed null = HOLD) + workspace-ownership (fail-closed
@@ -779,7 +781,7 @@ const GH_NO_NETWORK_PROMPT_ADDENDUM =
 
 // #11637 PR-3b2 review (CPO P4): every OTHER session with no GitHub token: a connected repository whose mint failed, a
 // session that cannot write, a degraded repository read, a flag-1 refusal, an admitted session whose chain did not go live
-// (except a fork-network refusal, which gets GH_FORK_NETWORK_PROMPT_ADDENDUM below).
+// (except a fork-network refusal, which gets its own section: egressChainPromptSection).
 // It names no cause and no remedy, so it never sends an Owner to disconnect a connected repository. GH_NO_NETWORK (the Set
 // Up Project text) is kept only for a session whose repository read says "not connected" and was not degraded.
 const GH_UNAVAILABLE_PROMPT_ADDENDUM =
@@ -788,14 +790,21 @@ const GH_UNAVAILABLE_PROMPT_ADDENDUM =
   "they will fail, and the platform will not retry them. Use the GitHub platform tools if they are in your tool list. If " +
   "the user asks for something those tools can't do, tell them it can't be done from this conversation right now.";
 
-// #13946 item 4 (CTO T6): an admitted session whose mint refused a private repository that is a fork, has forks or allows
-// forking. Unlike GH_UNAVAILABLE (CPO P4) it names the cause, in the notice's own text: GH_UNAVAILABLE forbids the commands
-// that trigger the notice, so an obedient agent would never learn it. The last sentence is for a session whose forwarder also
-// failed: it has neither the web-access section nor the read-tools line, which correct those earlier statements.
-const GH_FORK_NETWORK_PROMPT_ADDENDUM =
-  "## GitHub access unavailable in this session\n" +
-  EGRESS_CHAIN_NOTICES.refusedForkNetwork +
-  " This replaces any earlier statement that `gh` is authenticated, that git is credentialed automatically, or that the platform will retry a GitHub command.";
+/**
+ * #11637 PR-3e (CTO N5; CLO L7, K7): whether a session refused at this stage still reads GitHub without a credential, given
+ * web access on, a live plain forwarder and a known installation. `web-off` stays closed because the Owner turned web access
+ * off; `disposed` because a teardown ended the chain while it started. A new stage does not compile until it is classified.
+ */
+const OPEN = Object.freeze({
+  "b1-refused": true,
+  "scope-empty": true,
+  "mint-failed": true,
+  "spawn-failed": true,
+  "web-off": false,
+  "flag-unreadable": true,
+  "repository-fork-network": true,
+  disposed: false,
+} as const satisfies Record<ChainRefusedStage | "disposed", boolean>);
 
 // feat-open-web-egress (#9534) — appended ONLY to an entitled session (the
 // webEgress handle's presence is the entitled+forwarder-verified condition).
@@ -2307,6 +2316,10 @@ export function handleCcCloseQuery({
   // #12704 D39(a): read before the cleanup below drains it.
   const heldRefresh = _ccHeldRefreshContext.get(makeAckPostureKey(userId, conversationId));
   cleanupCcBashGatesForConversation(userId, conversationId);
+  // #14597: a session end stops an approved push that has not started. A lost connection does not: the user may come back.
+  if (reason !== "disconnected") {
+    endApprovedPushRuns({ userId, conversationId }, { endedBy: "session_end", closeReason: reason ?? "unspecified" });
+  }
   // feat-open-web-egress (#9534) — kill the session's loopback forwarder and
   // delete its token file (the file is the gateway-side validity window).
   // Fires from EVERY close path (emit/reap/bare close) — the token must die
@@ -3286,10 +3299,13 @@ export const realSdkQueryFactory: QueryFactory = async (
         });
       }
     }
-    // Sandbox GitHub egress posture (#5041 follow-up): egress to
-    // github.com/api.github.com is DERIVED from ghToken presence inside
-    // buildAgentQueryOptions (both-or-nothing). Boolean only — NEVER the
-    // token (AC6-class guard from #5041).
+    // Sandbox GitHub egress posture (#5041 follow-up): a ghToken always
+    // opens egress to github.com/api.github.com inside
+    // buildAgentQueryOptions. This line reports the egress WITH a token, so
+    // it says `false` for every session whose broker flag is on (#11637
+    // PR-3e): a live chain logs `chain-live`, a refused one
+    // `refused-session-egress` with the reads it keeps. Boolean only — NEVER
+    // the token (AC6-class guard from #5041).
     log.info(
       {
         userId: args.userId,
@@ -3476,6 +3492,10 @@ export const realSdkQueryFactory: QueryFactory = async (
           workspacePath,
           webEgressEntitled,
           grants: approvalGrants,
+          // #14597: who the push belongs to (what an end event matches on), and its own read of the connection before the token.
+          conversationId: args.conversationId,
+          checkRepo: () =>
+            checkConnectedRepo({ userId: args.userId, workspaceId: activeWorkspaceId, owner, repo, installationId }),
           // D40(2): a precondition that read "no" only because the read failed gives the transient precondition-error.
           degradedReads: heldLineDegradedReads,
         });
@@ -3521,47 +3541,14 @@ export const realSdkQueryFactory: QueryFactory = async (
         installationId: effectiveInstallationId,
         webEgressEntitled,
         // Per-call revalidation: the tools are closed over this Query's repo and installation, so a mid-conversation repo switch
-        // must fail closed. It answers THREE things: `current`, `changed` (a real switch or a disconnect) and `unverifiable` (a read
-        // blip: nothing was confirmed, which is not a switch). It compares repository IDENTITY and the stored installation id only,
-        // never visibility (a named residual). Concurrent tool calls of one turn share ONE in-flight check, whose verdict can
-        // therefore be up to one check old; its two reads run in series so the second hits the tenant client the first just minted
-        // (a cold cache already coalesces, but on a stale entry two parallel callers would each mint a JWT). The whole check is
-        // bounded: a hung read settles as `unverifiable`, so the shared slot always clears. Named residual: `resolveInstallationId`
-        // returns null both for a read error and for a workspace with no installation, so that case reads as `unverifiable`.
-        revalidate: (() => {
-          type Verdict = "current" | "changed" | "unverifiable";
-          let inflight: Promise<Verdict> | null = null;
-          const check = async (): Promise<Verdict> => {
-            const current = await readCurrentRepoUrlResult(args.userId, activeWorkspaceId);
-            if (current.degraded) return "unverifiable";
-            // Identity first: a disconnected or switched repository is a real change whatever the installation read says.
-            const parsed = parseConnectedRepo(current.url);
-            if (parsed?.owner !== connectedOwner || parsed?.repo !== connectedRepo) return "changed";
-            const currentInstallation = await resolveInstallationId(args.userId, activeWorkspaceId);
-            if (currentInstallation === null) return "unverifiable";
-            return currentInstallation === installationId ? "current" : "changed";
-          };
-          const bounded = (): Promise<Verdict> =>
-            new Promise<Verdict>((resolve, reject) => {
-              const timer = setTimeout(() => resolve("unverifiable"), RESOLVE_TIMEOUT_MS);
-              check().then(
-                (v) => {
-                  clearTimeout(timer);
-                  resolve(v);
-                },
-                (e) => {
-                  clearTimeout(timer);
-                  reject(e);
-                },
-              );
-            });
-          return () => {
-            inflight ??= bounded().finally(() => {
-              inflight = null;
-            });
-            return inflight;
-          };
-        })(),
+        // must fail closed. The rules are in the module; the calls of one turn share one running check.
+        revalidate: sharedConnectedRepoCheck({
+          userId: args.userId,
+          workspaceId: activeWorkspaceId,
+          owner: connectedOwner,
+          repo: connectedRepo,
+          installationId,
+        }),
       });
       if (readRegistration.registered) {
         readTools = readRegistration.tools;
@@ -4179,6 +4166,11 @@ export const realSdkQueryFactory: QueryFactory = async (
               extra: { userId: args.userId, workspaceId: activeWorkspaceId },
             },
           );
+          // #14597: this host may no longer write for the workspace, so a push it is still preparing ends as well.
+          endApprovedPushRuns(
+            { userId: args.userId, conversationId: args.conversationId, workspaceId: activeWorkspaceId },
+            { endedBy: "lease_lost" },
+          );
           controller.abort(
             new Error("Worktree write-lease lost (reclaimed by another host)"),
           );
@@ -4236,8 +4228,9 @@ export const realSdkQueryFactory: QueryFactory = async (
     // is the generation the notice hook keys on: the live chain's, or the refusal tombstone's.
     let brokerChain: Extract<BrokerChainOutcome, { kind: "live" }> | undefined;
     let brokerNoticeGeneration: number | undefined = brokerPosture.kind === "refused" ? brokerPosture.generation : undefined;
-    // Kept outside the try, so a later forwarder failure does not lose the cause.
-    let brokerRefusedForkNetwork = false;
+    // Where this session's chain was refused, by the posture or by its start; undefined with the flag off and for a chain that
+    // went live, also when its session files then fail. Kept outside the try, so a later forwarder failure does not lose it.
+    let refusedStage: ChainRefusedStage | "disposed" | undefined = brokerPosture.kind === "refused" ? brokerPosture.stage : undefined;
     if (webEgressEntitled && mode.runRepoLifecycle) {
       try {
         let chainForwarder: { token: string; port: number; pid?: number } | undefined;
@@ -4255,7 +4248,7 @@ export const realSdkQueryFactory: QueryFactory = async (
             brokerChain = started;
             chainForwarder = started.forwarder;
           } else {
-            brokerRefusedForkNetwork = started.stage === "repository-fork-network";
+            refusedStage = started.stage;
           }
         }
         const fwd =
@@ -4327,11 +4320,26 @@ export const realSdkQueryFactory: QueryFactory = async (
         gitAskpassScriptPath = undefined;
       }
     }
+    // #11637 PR-3e (CTO E11, N5): what the flag-off session would have reached, without its token. No installation: the flag-off
+    // session has no GitHub egress either. No forwarder: the credential deny census is keyed on it. A live chain whose session
+    // files failed records no stage, so it stays closed (N6).
+    const uncredentialedGithubReads =
+      webEgress !== undefined && effectiveInstallationId !== null && refusedStage !== undefined && OPEN[refusedStage];
+    if (refusedStage !== undefined) {
+      // The posture line above says `githubEgress: false` for every refused session (no token); this one says what it still reads.
+      log.info(
+        { feature: "egress-chain", op: "refused-session-egress", conversationId: args.conversationId, stage: refusedStage, uncredentialedGithubReads },
+        "refused broker session: what it still reads from GitHub",
+      );
+    }
+    const refusedForkNetwork = refusedStage === "repository-fork-network";
     // An admitted session whose chain did not go live is today's no-token session (F2): it gets the no-network addendum, or,
     // when the mint gave the fork-network refusal, the section that names its cause.
-    const brokerForkNetworkSuffix = brokerRefusedForkNetwork ? `\n\n${GH_FORK_NETWORK_PROMPT_ADDENDUM}` : "";
+    // Where public reads still work, or web access is off, a second section after that one says so (CPO Q1, Q3).
+    const refusedSection = refusedStage ? egressChainPromptSection({ stage: refusedStage, publicReads: uncredentialedGithubReads }) : null;
+    const brokerRefusedSuffix = refusedSection ? `\n\n${refusedSection}` : "";
     const brokerNoNetworkSuffix =
-      brokerPosture.kind === "admitted" && !(brokerChain && brokerCaBundlePath) && !brokerRefusedForkNetwork
+      brokerPosture.kind === "admitted" && !(brokerChain && brokerCaBundlePath) && !refusedForkNetwork
         ? `\n\n${noTokenGithubAddendum}`
         : "";
     const brokerLiveOptions =
@@ -4341,7 +4349,7 @@ export const realSdkQueryFactory: QueryFactory = async (
     // F1, R11 (CTO fork 5): the notice hook rides every session whose flag read on; flag off: no hook, no entry.
     const egressChainNoticeHook =
       brokerPosture.kind !== "off" && brokerNoticeGeneration !== undefined
-        ? createEgressChainNoticeHook({ conversationId: args.conversationId, generation: brokerNoticeGeneration })
+        ? createEgressChainNoticeHook({ conversationId: args.conversationId, generation: brokerNoticeGeneration, publicReads: uncredentialedGithubReads })
         : undefined;
 
     // #12585 — the handle the SandboxNetworkAccess liveness probe closes over (a const: no later reassignment leaks in).
@@ -4390,7 +4398,7 @@ export const realSdkQueryFactory: QueryFactory = async (
           ? ccGithubReadPromptAddendum(brokerPosture.kind)
           : ccGithubReadUnavailableLine(
               // A fork-network refusal already showed that the repository is not public, so "a new conversation tries again" is wrong.
-              brokerRefusedForkNetwork && readRegistration.reason === "visibility-unknown" ? "repo-private" : readRegistration.reason,
+              refusedForkNetwork && readRegistration.reason === "visibility-unknown" ? "repo-private" : readRegistration.reason,
               brokerPosture.kind,
             );
         if (text) githubReadPromptSuffix = `\n\n${text}`;
@@ -4453,7 +4461,7 @@ export const realSdkQueryFactory: QueryFactory = async (
           // failed-to-start line below is empty whenever this is present).
           (brokerLiveOptions ? `\n\n${BROKER_LIVE_PROMPT_ADDENDUM}` : "") +
           // Same place, never both: after the public-repositories-only sentence, so that is not read as the cause.
-          brokerForkNetworkSuffix +
+          brokerRefusedSuffix +
           startFailedSuffix,
         resumeSessionId: safeResumeSessionId,
         // feat-open-web-egress (#9534) — live forwarder handle. Presence IS
@@ -4462,6 +4470,8 @@ export const realSdkQueryFactory: QueryFactory = async (
         webEgress,
         // #11637 PR-3b2 Phase 6: each key present only when the flag read on (chain root, notice) or the chain is live.
         ...(brokerLiveOptions ? { brokerLive: brokerLiveOptions } : {}),
+        // PR-3e: hosts only, for a refused session; false with the flag off.
+        uncredentialedGithubReads,
         ...(brokerPosture.kind !== "off" ? { brokerChainRoot: EGRESS_CHAIN_ROOT } : {}),
         ...(egressChainNoticeHook ? { egressChainNoticeHook } : {}),
         // #4671 / ADR-287 — heuristic injection scan of WebFetch results; only
@@ -4502,7 +4512,7 @@ export const realSdkQueryFactory: QueryFactory = async (
         // cannot emit them. Bash is intentionally NOT in this list — it is
         // sandbox-gated (permission-callback Bash gate / safe-bash /
         // autonomous bypass) and runs inside the SDK bwrap sandbox whose
-        // network egress is token-derived (see buildAgentSandboxConfig).
+        // network egress is derived per session (see buildAgentSandboxConfig).
         // Merged with the canonical [WebSearch, WebFetch] disallowed list.
         //
         // feat-wire-concierge-support-chat (ADR-113): the support persona pins a
@@ -5289,8 +5299,7 @@ async function reportDispatchSoleurGoError(
     });
   } else if (err instanceof AgentSessionsPausedError) {
     // MUST sit ABOVE the generic `else`: nothing ran, so the saved session stays resumable once the fault is fixed.
-    // No errorCode yet: a tab opened before this release drops a frame whose code it does not know (lib/types.ts, #14551).
-    ctx.sendToClient(ctx.userId, { type: "error", message: err.message });
+    ctx.sendToClient(ctx.userId, { type: "error", message: err.message, errorCode: "agent_sessions_paused" });
   } else {
     // #3266 R7 — stale-resume cleanup. The dispatch was attempted with
     // a persisted session_id but the runner rejected for a reason

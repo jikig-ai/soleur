@@ -25,7 +25,7 @@ import { ApprovalCanonicalError, CANONICAL_VERSION, type CanonicalAction, type V
 import { computeActionHash } from "./hash-key";
 import { isApprovalQueueEnabled } from "./flag";
 import { reportApprovalOp } from "./ops";
-import { renderApprovalView } from "./render";
+import { renderApprovalView, type ApprovalView } from "./render";
 import { approvalRequestFrame } from "./card-frame";
 import { canSeeAction, isVerifiedRequester, type RequesterLabelFn } from "./card-visibility";
 import { hasWaiter } from "./waiters";
@@ -207,6 +207,19 @@ export async function reemitLiveApprovals(a: ReemitArgs): Promise<number> {
       } catch {
         requester = undefined; // a lookup never costs the card
       }
+      // #13872 (T28): built on its own, so a view that cannot be built costs this card and not the ones after it.
+      let view: ApprovalView | null;
+      try {
+        view = mayView ? renderApprovalView(action) : null;
+      } catch (err) {
+        reportApprovalOp("reattachFailed", err, {
+          approvalId: approval.id,
+          toolName: approval.tool_name,
+          conversationId: a.conversationId,
+          extra: { cause: "render" },
+        });
+        continue;
+      }
       a.send(
         a.userId,
         approvalRequestFrame({
@@ -214,7 +227,7 @@ export async function reemitLiveApprovals(a: ReemitArgs): Promise<number> {
           conversationId: approval.conversation_id,
           toolName: mayView ? approval.tool_name : "redacted",
           actionSha256: approval.action_sha256,
-          view: mayView ? renderApprovalView(action) : null,
+          view,
           status: approval.status,
           expiresAt: approval.expires_at,
           requestCount,

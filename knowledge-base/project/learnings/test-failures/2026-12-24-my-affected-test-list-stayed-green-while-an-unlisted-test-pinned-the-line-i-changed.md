@@ -12,7 +12,7 @@ pr: 14634
 
 ## Problem
 
-A review fix put one line inside a block of `apps/web-platform/server/cc-dispatcher.ts`. `test/cc-github-read-prompt.test.ts` reads that file as text and pins the shape of the block, so it went red. Four more commits landed before anyone saw it:
+A review fix put one line inside a block of `apps/web-platform/server/cc-dispatcher.ts`. `test/cc-github-read-prompt.test.ts` reads that file as text and pins the shape of the block, so it went red. Five more commits, two of them empty, landed before anyone saw it:
 
 - The fix rounds ran a list of 35 test files that I had built at the start. It passed every time (2,131 tests) and did not hold this file.
 - CI could not show it. A draft PR here skips the web-platform unit suite, so `test` is red only with "full battery owed at ready".
@@ -44,7 +44,7 @@ On a draft PR, check what CI skipped before you read its result as cover for a l
 5. **CTO rulings replaced the planner's dispositions in `decision-challenges.md`.** Recovery: restored beside the rulings. **Prevention:** append to a dated record; do not edit it in place.
 6. **Gate runs were started and then stopped because the tree was about to change.** Recovery: rerun on a settled head. **Prevention:** start the full gate only after the last seat has reported.
 7. **The affected gate hit its 2,400 s limit while another worktree ran heavy suites.** Every suite that failed on a timeout passed alone, or is rerun alone. **Prevention:** none here; check the load before starting it.
-8. **One of three dev token requests in planning lost its connection before the reply, so that token could not be revoked.** It was read-only, for one public repository, and expired within an hour. **Prevention:** none needed.
+8. **One of three dev token requests in planning lost its connection before the reply, so any token minted there could not be revoked.** It would have been read-only, for one public repository, and expired within an hour. **Prevention:** none needed.
 9. **The plan used one review panel of seven for both plan review and deepening, and no committed copy of the CLO L9b result exists.** Recovery: both are stated in `session-state.md`. **Prevention:** commit a domain ruling's text when it is received.
 
 ## Tags

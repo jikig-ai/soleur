@@ -198,8 +198,6 @@ export type WSErrorCode =
   | "auth_mode_unresolved"
   | "auth_mode_unavailable"
   // The server refuses every agent session because a safety check on our side failed. Retry later; nothing for the user to fix.
-  // Accepted here but NOT sent yet: a tab opened before this release rejects a frame with an unknown code and would show nothing.
-  // The two send sites (agent-runner.ts, cc-dispatcher.ts) add it one release later (#14551).
   | "agent_sessions_paused"
   | OpencodeRefusalErrorCode;
 
@@ -361,6 +359,20 @@ export interface ApprovalCardViewSpan {
   code: boolean;
 }
 
+/**
+ * One member of a REST write's JSON body (#13872). `line` carries text the agent wrote, or Yes or No for a setting it
+ * sent; `box` carries text the agent wrote; `note` is fixed server text only, so typed text can never look like one. A box's `helper` is its size line.
+ */
+export type ApprovalCardVendBodyEntry =
+  | { kind: "line"; label: string; text: string; helper: string | null }
+  | { kind: "box"; label: string; text: string; helper: string }
+  | { kind: "note"; label: string; text: string };
+
+export interface ApprovalCardVendBody {
+  endpoint: "pull-request" | "issue-comment";
+  entries: ApprovalCardVendBodyEntry[];
+}
+
 /** Structural mirror of `VendView` (server/approval/render.ts): the credential vend card (#11637 PR-3a). */
 export interface ApprovalCardVendView {
   kind: "git-push" | "rest";
@@ -388,6 +400,8 @@ export interface ApprovalCardVendView {
   rows: Array<{ label: string; helper: string | null; lines: string[]; inline: boolean; methodChip: string | null; notes: string[] }>;
   /** Repository and refs (push) or repository, method and path (request): the newer-request key, never the hash. */
   targets: string[];
+  /** The content of a REST write (#13872). A pending `rest` view without it offers no Approve. A push never has it. */
+  body?: ApprovalCardVendBody;
 }
 
 export interface ApprovalCardView {

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Extract top-level `image = "<literal>"` from an `hcloud_server` HCL block.
 
-Shared by `git-data-rung2-rehearsal.test.sh` and `inngest-provision-rehearsal.test.sh`
-(#13777 Guard 3) so both rehearsal suites share one comment-/heredoc-/string-aware
+Shared by `git-data-rung2-rehearsal.test.sh`, `inngest-provision-rehearsal.test.sh`,
+and `plugins/soleur/test/cloud-init-user-data-size.test.ts`
+(#13777 Guard 3) so all callers share one comment-/heredoc-/string-aware
 HCL extractor and one Terraform override/JSON file refusal check.
 """
 
