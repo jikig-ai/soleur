@@ -168,6 +168,7 @@ None.
 
 - **`apps/web-platform/infra/inngest-arm-write-token.tf`** (by ruling, no `.tf` file). The closing remark "the arm-token probe keeps watching only the arm
   token" goes stale. It is noted on #12158 for the next PR that edits the file. The dated history in its header stays true.
+- **Amended after review (R4, R5):** ADR-282 gets one dated line on condition (7), and `inngest-luks-cutover-6894.md` one marker; the list below is the planning state.
 - **Conditional or dated text that stays true:** ADR-100, ADR-241, ADR-282, `model.c4` and its JSON, `encryption-posture-ledger.json`, the Article 30 register and
   its audit, `inngest-luks-cutover-6894.md`, and the other places in the two runbooks. They say "removed from config by #14722" and point to
   the record or to "Removal of the arm token".
@@ -181,19 +182,22 @@ The PR narrows an existing check; it adds no guard.
 
 ### Guard 1 — A12-arm-token
 
-**Property.** No file under `.github` names the secret `DOPPLER_TOKEN_INNGEST_ARM`, in any letter case.
+**Property (amended by R1 and R2 of `decision-challenges.md`, 2026-12-27).** No parsed workflow string and no other file under `.github` spells the secret
+`DOPPLER_TOKEN_INNGEST_ARM` or the address `INNGEST_ARM_WRITE`, in any letter case.
 
 **Assembly.** Two walks in the suite's analyzer that both feed `arm_bad`: every parsed string of every workflow (`strings(doc)`), and the raw text
 of every other file under `.github` (`os.walk`). A file that does not parse is red through `A12-token`.
 
-**Threat model.** Accidental drift: an old line or a reverted step comes back. Accepted residuals, by ruling: a name built at run time, and
-the token's own address `doppler_service_token.inngest_arm_write`, whose declaration the preflight suite refuses.
+**Threat model.** Accidental drift: an old line or a reverted step comes back. Accepted residuals, by ruling: a YAML comment in a workflow, a
+name escaped in a composite action or built from parts, a file behind a symlinked folder, and the same token under another resource name or in another root,
+which at most the advisory infra suite refuses.
 
 **Mutation matrix:**
 
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | The secret's old `-target` line returns to the apply workflow, after a compliant neighbour (new row) | RED |
+| 1b | The token's old `-target` line returns, at the same place (new row, R1) | RED |
 | 2 | A workflow reads the secret through `secrets.` (existing row) | RED |
 | 3 | A workflow reads it by an escaped name (existing row) | RED |
 | 4 | An action's script and the loader's own folder name it (existing row) | RED |
@@ -292,17 +296,17 @@ no-test-scenarios: the change removes targets, census entries and a probe, and h
 
 ### Pre-merge
 
-- [x] `git diff --numstat "$(git merge-base origin/main HEAD)" HEAD` shows `0 2` for the workflow, `0 2` for the census and `0 1` for each TSV, and lists only the 13 files above plus this branch's plan, spec and learning files.
+- [x] `git diff --numstat "$(git merge-base origin/main HEAD)" HEAD` shows `0 2` for the workflow, `0 2` for the census and `0 1` for each TSV, and lists only the 13 files above, ADR-282 and the LUKS runbook (R4, R5) plus this branch's plan, spec and learning files.
 - [x] `git diff --name-only "$(git merge-base origin/main HEAD)" HEAD -- '*.tf'` prints nothing.
 - [x] `git grep -niE 'inngest_arm_write|doppler_token_inngest_arm' -- .github` prints nothing.
 - [x] `git grep -n 'arm-token-revisit' -- . ':!knowledge-base/project'` and `git grep -n ARM_TARGET -- tests` print nothing.
-- [x] The scope suite ends with `88 passed, 0 failed (88 cases)`, and its output has "the apply workflow targets the arm token's secret again: A12-arm-token RED".
+- [x] The scope suite ends with `89 passed, 0 failed (89 cases)` (88 before the review round), and its output has "the apply workflow targets the arm token's secret again: A12-arm-token RED" and the same for "the arm token again".
 - [x] The other suites in the table pass with unchanged floors.
 - [x] After file 8 is committed and `git fetch --tags origin` has run, `bash .github/scripts/mint-inngest-bootstrap-tag.sh --dry-run` prints `result=noop` (it judges the commit, not the working tree, and exits 0 on `would-mint` too).
 
 **Merge conditions (CTO ruling Q1, 2026-12-27).** With all five true this is an ordinary merge. If any one fails, the merge needs the owner's go.
 
-- [ ] 1. The diff holds only the two `-target` lines, the two census entries, the A12 edit and its row, the probe's deletion with its registrations, the ruled comments, docs and learnings. No `.tf` file and no other workflow line.
+- [ ] 1. The diff holds only the two `-target` lines, the two census entries, the A12 edit (both names) and its two rows, the `mut_row` control, the probe's deletion with its registrations, the ruled comments, docs and learnings, the dated line in ADR-282 and the marker in the LUKS runbook. No `.tf` file and no other workflow line.
 - [ ] 2. The newest push apply on `main` covers every infrastructure commit, and each stage reads "No changes" or applied its whole plan with every change belonging to the merged PR. Run 52082997142 qualifies on 2026-12-27. Read it again just before merging.
 - [ ] 3. No other infrastructure PR is ahead in the merge queue. If one lands, check condition 2 again.
 - [ ] 4. No commit message and no PR body has `[ack-destroy]` or `[skip-web-platform-apply]` alone on a line. This prints `clean`, and the same filter over the PR body does too:

@@ -52,7 +52,8 @@ Separately, a regex one-liner that was meant to extract one test command from th
 3. **The parity test file was over semgrep's 1,000,000-byte limit, and the scan gate refused.** Recovery: two comments shortened (999,412 bytes).
    **Prevention:** already a rule in `risk-tier-and-fix-rounds.md` (second hit, first in #14350); the split of the file is on #14393.
 4. **The scan of one large suite timed out under host load.** Recovery: scanned alone, passed. **Prevention:** run the scan gate when no other suite runs.
-5. **A loop that waited for the load to drop ended about 21 minutes after its deadline.** It had a 420 s deadline and ended by itself after 1668 s.
+5. **A loop that waited for the load to drop ended about 21 minutes after its deadline.** It had a 420 s deadline and ended by itself after 1668 s
+   (both figures are from the session handoff; no file here records them).
    The likely cause, not proven, is that the host was suspended: its journal shows two suspends that day. Recovery: none needed. **Prevention:** a
    loop checks its deadline only while it runs. After a wait, compare the elapsed time with the deadline; if it is far over, read every value again
    before using it.

@@ -1666,12 +1666,13 @@ re-running the apply. Dispatch a fresh run from `main` instead.
 **The same holds for the Inngest arm token (destroyed 2026-12-27, #14722).** Never re-run an apply run from before the merge of
 #14722, and never run `break-glass-apply.sh` from a checkout older than it: either can create
 `doppler_service_token.inngest_arm_write` and the repo secret `DOPPLER_TOKEN_INNGEST_ARM` again, and a create needs no
-`[ack-destroy]`. The command further down looks for the flip-read secret only. After such a run, do the two reads in "Removal of
+`[ack-destroy]`. No alert names either item, and the merge apply no longer looks at them. The command further down looks for the
+flip-read secret only. After such a run, do the two reads in "Removal of
 the arm token" (`inngest-server.md`). If either item is there, follow the recovery below with these changes: use the two arm reads
 wherever it says to run the command, and count the token as gone only when both reads are clean. #14793 removed both arm
 `-target` lines and the `A12-arm-token` exemption, so the recovery PR restores the lines and undoes all of #14793's changes to
-`tests/scripts/test-cf-account-migration-scope.sh` (exemption, row and floor). Once both reads are clean, the follow-up PR puts all of
-that back as #14793 left it. A revert of #14722 needs the same lines and exemption in the same push. If state does not hold an
+`tests/scripts/test-cf-account-migration-scope.sh` (exemption, names, rows and floor). Once both reads are clean, the follow-up PR puts all of
+that back as #14793 left it. A revert of #14722 needs the same lines and the same full undo of that suite in the same push. If state does not hold an
 item, remove it by hand, each on its own owner go: the secret
 `DOPPLER_TOKEN_INNGEST_ARM` at GitHub, and the token `inngest-cutover-arm` at Doppler, by its slug.
 

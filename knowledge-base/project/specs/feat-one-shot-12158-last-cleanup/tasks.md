@@ -21,6 +21,11 @@ Plan: `knowledge-base/project/plans/2026-12-27-chore-inngest-arm-token-last-clea
 - [x] 4.3 After the commit and `git fetch --tags origin`: `mint-inngest-bootstrap-tag.sh --dry-run` prints `result=noop`. The grep criteria of the plan.
 - [ ] 4.4 CI's required `test` check on the pushed head decides the rest (the affected gate selects every suite, because `test-all.sh` changed).
 
+## 4b. Review round (panel of 10 at `6d4201424d`, CTO rulings R1 to R5)
+- [ ] 4b.1 A12-arm-token refuses both names; two rows on one neutral anchor; `mut_row` no-op control; `MIN_ASSERTIONS=89`, measured.
+- [x] 4b.2 ADR-282 line, LUKS runbook marker, tier runbook, #12738 header, preflight comment, learning source.
+- [ ] 4b.3 `sole-copy-drift-check.test.sh`, `inngest-redis-luks-import-rehearsal.test.sh`, preflight suite; mint dry-run on the new commit.
+
 ## 5. Merge (ordinary, under the five conditions)
 - [ ] 5.1 Review; archive plan and spec; PR body with `Ref`, the `.tf` remark, the overlap with #14706 and the residual.
 - [ ] 5.2 Read the newest push apply, the merge queue and every workflow of the concurrency group (the `git grep` in plan phase 5). Commit messages and PR body print `clean`.
