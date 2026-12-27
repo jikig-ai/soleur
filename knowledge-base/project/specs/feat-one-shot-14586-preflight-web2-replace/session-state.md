@@ -74,3 +74,12 @@
 | 24 | P3 | quality, simplicity | mixed | header wording, the rename comment, an unreachable line | fixed inline |
 | 25 | P3 | pattern | this PR | the plan quotes the first version of `BR_Q` | note added in the plan |
 | 26 | P3 | structural | pre-existing | a direct call to the Hetzner API is not seen | closed: named in the header |
+
+### Verification pass (one seat, cedb72db27)
+
+0 P1, 0 P2, 4 P3: every fix closes its finding and no input became `ok` without good reason. The four are wording only and stay as they are, because a code edit after this pass costs a full class panel (`fix-round-cap: escalate escalations=0 cap=2 source=tally shas= post_cap=0`). They go to the comment on #14586:
+
+- V1: the `BR_Q` comment "A success always counts" leaves out the skipped apply step (a `plan_only` birth), which the sentence after it names.
+- V2: `connector_census` still names only "Recovering a failed replace" after a failed birth; the runbook row it leads to names both.
+- V3: a test comment says each short run list reads `ok` without the check; 4 of the 12 rows read `unverified` with another text.
+- V4: row 17 above credits `JOBS_WHOLE` for a missing step list; `.steps[]` in `BR_Q` is what refuses it.
