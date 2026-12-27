@@ -825,7 +825,7 @@ jobs:
           # Git-data volume HALT (#14762): before the destroy_count sum, so [ack-destroy] cannot reach it.
           if [[ "$git_data_volume_changes" -gt 0 ]]; then
             echo "::error::plan would CREATE, DELETE, REPLACE, FORGET or MOVE hcloud_volume.git_data_luks (${git_data_volume_changes} entry), which may hold the only copy of users' repositories. This path may only update it."
-            echo "::error::A CREATE means Terraform state lost the volume, or it is gone: applying would birth a BLANK one that reads as a healthy empty store. Do not apply. Check the live volume first: runbook git-data-luks-cutover-5274.md, 'Read back the delete-protection flag'."
+            echo "::error::A CREATE means Terraform state lost the volume, or it is gone: applying would birth a BLANK one that reads as a healthy empty store. Do not apply; tell the owner. NEXT STEP: runbook git-data-luks-cutover-5274.md, 'Read back the delete-protection flag' (volume exists: re-adopt its id in an owner-reviewed PR; a delete, replace, forget or move: revert the change that caused it)."
             echo "::error::[ack-destroy] does NOT reach this HALT. UNWEDGE: a '[skip-web-platform-apply]' line in the merge commit; it skips the apply, it does not perform it."
             grep -F -e hcloud_volume.git_data_luks -e 'Plan:' tfplan.txt >&2 || true
             exit 1
@@ -901,7 +901,7 @@ jobs:
             ack_destroy=true
           fi
           if [[ "$destroy_count" -gt 0 ]] && [[ "$ack_destroy" != "true" ]]; then
-            echo "::error::terraform plan shows ${destroy_count} destructive change(s) on web-platform infra (${resource_deletes} resource-level delete(s) + ${nested_deletes} nested-block removal(s) + ${reboot_updates} reboot-forcing in-place update(s) on hcloud_server.*)."
+            echo "::error::terraform plan shows ${destroy_count} destructive change(s) on web-platform infra (${resource_deletes} resource-level delete(s) + ${nested_deletes} nested-block removal(s) or git-data volume unlock(s) + ${reboot_updates} reboot-forcing in-place update(s) on hcloud_server.*)."
             # Only surface the generic `[ack-destroy]` instruction when a
             # delete/nested-removal component exists. STEER (#6538 / AC-B5): both
             # options of the pre-#6538 text are wrong during a scoped host
@@ -914,7 +914,7 @@ jobs:
             if [[ "$reboot_updates" -gt 0 ]]; then
               echo "::error::A reboot-forcing hcloud_server.* update is planned. Resolve via the operator maintenance-window apply — do NOT add [ack-destroy] to unblock this unattended apply: the host update is transitively in the saved plan, so ack-through would REBOOT prod unattended."
             fi
-            grep -E 'will be destroyed|Plan:' tfplan.txt | head -20 >&2
+            grep -E 'will be destroyed|hcloud_volume\.git_data_luks|Plan:' tfplan.txt | head -20 >&2
             exit 1
           fi
 
@@ -935,7 +935,7 @@ jobs:
           # construction, is absent from every run where they did.
           if [[ "$destroy_count" -gt 0 ]]; then
             echo "::group::Acked destroy — what this apply is about to remove"
-            grep -E 'will be destroyed|will be replaced|Plan:' tfplan.txt | head -40
+            grep -E 'will be destroyed|will be replaced|hcloud_volume\.git_data_luks|Plan:' tfplan.txt | head -40
             echo "::endgroup::"
           fi
           # Last in the step, after the destroy-guard and its HALTs (whose statement order is pinned by
@@ -3793,8 +3793,7 @@ jobs:
           if printf '%s' "$latest" | grep -cE '"served_repos":"0"' >/dev/null; then
             echo "rotate precondition ok: latest git-data boot emit reports served_repos=0"
             # (#10175) FRESHNESS: that row is emitted once per boot, so it must belong to the CURRENT host. (A row
-            # always carries served_repos=0 -- bootstrap exits before emitting on any non-zero count -- so this
-            # comparison, not the field, is the live check in this step.) Read the
+            # can carry a real non-zero count since #13989; never empty the store to pass this step.) Read the
             # newest boot_complete epoch and the single soleur-git-data server's creation time (Hetzner API, bearer
             # on curl's stdin config, never an argument) and require row > created, strictly. Any read that cannot
             # be made, and any server count other than one, refuses.

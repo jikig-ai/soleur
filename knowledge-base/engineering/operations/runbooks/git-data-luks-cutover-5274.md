@@ -631,7 +631,7 @@ gh issue create --label action-required --milestone "Post-MVP / Later" --title "
 
 **No premature dispatch, so no premature re-run.** A run is dispatched only after (1) R3 read SESSION-ENDED with the companion reads clean (or the first-session case in the "R3 first-session reading"), (2) the R4 rollback run completed, and (3) R5 read `disabled` on both hosts; the Evidence binding below already requires the run's `createdAt` to be later than the R4 run's `createdAt` and than R5's completion. Replication is asynchronous, but R4 cannot start until R3 shows no failed push or shed and no overlay row other than the expected first-session one, so a FAILED word from a run that met these conditions is a verdict on the refs and is never retried. No sentence of this runbook lets the owner re-dispatch after `refs_none`, `refs_repo_absent` or any other FAILED word, and the Verdict map says the same. **Runner-side words** (no host was dialed, so they are not a verdict on the refs, and each is still a red run that counts toward the three): `flag_already_true` is the one carve-out, dispatched once more after R5 reads `disabled` (the flag is off by then) and never a second time; `cutover_frozen` after R4 means the unfreeze did not land, takes the existing `FREEZE_HELD` Abort path and is not re-dispatched; `old_store_unmounted`, `store_not_on_mapper`, `store_unverified` and `access_refused` are not re-dispatched either, and each files the one `action-required` issue below. `refs_repo_absent` is FAILED before the deletion and expected after it.
 
-**The dead end after a FAILED stop.** The synthetic account stays, so the next R0 `proof` reads `store_not_empty`. Deleting the account as cleanup is a runbook policy change that touches Art. 17 and the CLO's sequencing; it is not decided here and the next move is a new decision (recorded in PR #11567). The existing exit: every fix to the host reaches it only through the owner-gated `git-data-host-replace` dispatch, which yields a fresh empty store, and the rehearsal is re-run on it.
+**The dead end after a FAILED stop.** The synthetic account stays, so the next R0 `proof` reads `store_not_empty`. Deleting the account as cleanup is a runbook policy change that touches Art. 17 and the CLO's sequencing; it is not decided here and the next move is a new decision (recorded in PR #11567). The existing exit: every fix to the host reaches it only through the owner-gated `git-data-host-replace` dispatch, which was expected to yield a fresh empty store, and the rehearsal is re-run on it. **Since the flip of 2026-11-05 this is not an exit:** a replace keeps the LUKS volume and its contents.
 
 ### Rehearsal 1 record (2026-10-24)
 
@@ -885,22 +885,36 @@ The guard is a floor against the accidental dispatch, not a prohibition on ever 
 - **A suspected `GIT_DATA_LUKS_KEY` compromise (a Doppler secret exposure included) is an owner-run break-glass,
   not a workflow dispatch.** The volume may hold the only copy of some repositories: work that was never pushed to
   GitHub and is not on a web host is **not** re-seeded from anywhere. A rotate destroys it. In this order:
-  1. **Contain.** Revoke access to the secret. If the exposure is live, detach the volume (delete protection does not
-     stop a detach). The store is then offline; the data stays on the volume.
-  2. **Copy first.** Copy every repository off the volume and verify the copy. No built route does this yet (copy mode,
-     #8571; backups, #14799). Without a verified copy, stop: only the owner can accept the loss, in writing, on #10175.
-  3. **Open the re-protect issue**, dated, before the first lift PR merges (ADR-282, "Deliberate unprotect"). Nothing
-     else forces the protection back on.
-  4. **Lift the lock.** A reviewed PR sets `delete_protection = false` on `hcloud_volume.git_data_luks`, with the owner
-     and the CLO named as reviewers. Its merge message needs a line `[ack-destroy]`, or the apply refuses it.
-  5. **Read the live volume** ([below](#read-back-the-delete-protection-flag-git-data-volume)). Go on only at
-     `not-protected`. Removing `prevent_destroy` while the lock is still on is worse than a refusal: the plan passes, the
-     apply detaches the live volume, may already have replaced the passphrase, and then fails the delete.
-  6. **Remove `prevent_destroy`** in a second reviewed PR, which also lifts the `store_dirty` guard for one dispatch.
-     Both PRs edit the GDV rows of `plugins/soleur/test/terraform-target-parity.test.ts`.
-  7. **Rotate**: `apply_target=git-data-host-rotate confirm=ROTATE-GIT-DATA`.
-  8. **Restore both protections**, read the volume back as `protected`, then close the re-protect issue.
+  1. **Hold web deploys**: `gh workflow disable web-platform-release.yml`
+     ([why](#hold-web-redeploys-while-storage-is-down-13891)). Every PR below would otherwise redeploy the web app, and a
+     redeploy discards unsaved working copies. Keep the hold until step 10.
+  2. **Contain.** Revoke whoever or whatever could read the secret. **Do not delete or change the value of
+     `GIT_DATA_LUKS_KEY`**: without it the data cannot be read or copied. If the exposure is live, shut the git-data host
+     down cleanly, then detach the volume (delete protection does not stop a detach). The data stays on the volume.
+  3. **Stop writes**, and keep them stopped until step 9: the detach of step 2 does it, or `mode=rollback` (row RF7). Work
+     saved to the store after the copy is destroyed by the rotate.
+  4. **Copy every repository off the volume and verify the copy.** No built route does this yet (copy mode, #8571;
+     backups, #14799). Without a verified copy, stop here: only the owner can accept the loss, in writing, on #10175.
+  5. **Open the re-protect issue**, dated (ADR-282, "Deliberate unprotect"). Nothing else forces the protection back on.
+  6. **Lift the lock.** A reviewed PR sets `delete_protection = false` on `hcloud_volume.git_data_luks`, with the owner and
+     the CLO named as reviewers. Its merge message needs a line `[ack-destroy]`, which also accepts any other destroy in
+     that plan, so read the plan first. If its apply fails, re-run that push run: `manual-rerun` cannot carry the line.
+     Then [read the live volume](#read-back-the-delete-protection-flag-git-data-volume) and go on only at `not-protected`.
+     Removing `prevent_destroy` while the lock is on is worse than a refusal: the plan passes, the apply detaches the
+     volume, may already have replaced the passphrase, and then fails the delete.
+  7. **Remove `prevent_destroy`** in a second reviewed PR, which also lifts the `store_dirty` guard for one dispatch. First
+     confirm that every other rotate precondition would pass (the refusal table above, the rung-2 evidence and the
+     plaintext-id interlock). **Never empty the store to make one pass.** From this merge until step 9, one dispatch can
+     delete the store.
+  8. **Rotate**: `apply_target=git-data-host-rotate confirm=ROTATE-GIT-DATA`.
+  9. **Restore all three guards**: `delete_protection`, `prevent_destroy` and `store_dirty`. Do this **also if the rotate was
+     refused, failed or was abandoned**. A rotate gives the volume a new id: look it up by its name,
+     `soleur-git-data-luks-store`, and put it in the read-back command in the same PR, then read `protected`. The old id
+     prints `volume-gone`, which here is not an incident.
+  10. **Load the copy into the new volume and verify it**, turn the store back on, run
+      `gh workflow enable web-platform-release.yml`, and close the re-protect issue.
 
+  Steps 6, 7 and 9 each edit the GDV rows of `plugins/soleur/test/terraform-target-parity.test.ts`.
   Containment within hours, re-encryption within days, and Art. 33's 72 hours counted from awareness.
 - **Accepted residue.** An erased repository is unlinked, not overwritten (ADR-239), so the ordinary Art. 17
   residue stays until a copy mode (#8571) or the "store measured empty" marker (the follow-up below) lands. That
@@ -932,6 +946,16 @@ Expected: `protected`. The words mean what the table in
 [workspaces-luks-cutover-6604.md](workspaces-luks-cutover-6604.md#read-back-the-delete-protection-flag-read-only-token)
 says. On `not-protected` outside a reviewed lift, recommend the owner-approved `apply_target=manual-rerun`; it applies the
 whole per-merge plan, so never run it unprompted. No scheduled check reads this volume yet (#10216).
+
+**If you came here from the apply's git-data volume halt**, the word tells you which case you are in. Tell the owner either
+way, never dispatch `manual-rerun` (it halts again), and put `[skip-web-platform-apply]` in other infra merges until it is
+settled:
+
+- `protected` or `not-protected`: the volume exists. If the plan says *create*, Terraform state lost it: re-adopt it with an
+  owner-reviewed PR that adds an `import` block for the existing id, and read that plan before merging. If the plan says
+  *delete*, *replace*, *forget* or *move*, revert the change that caused it.
+- `volume-gone`: follow that row of the linked table. Do not let any route create a new volume before the owner decides; an
+  empty volume reads as a healthy store.
 
 ## What the read-only dispatch does
 
@@ -2139,7 +2163,7 @@ then re-read the Better Stack `git_data_pin=present` line.
 
 ### Store not empty (`store_not_empty`)
 
-The store was assumed empty by construction (ADR-220 D4, #6976): the flag has never been on, so no
+The store was assumed empty by construction (ADR-220 D4, #6976): the flag had never been on before the flip of 2026-11-05, so no
 repository should exist (after a rehearsal flip that premise no longer holds; see the run sheet's R6 and R7). A non-empty store breaks that assumption. Since ADR-239 the dry run measures
 the served LUKS store, so the entries are there; a deleted user's repository may remain on it. The
 retained plaintext volume is covered by the boot's `plaintext_empty` count, not by this verdict.
@@ -2215,12 +2239,12 @@ this host ships no journal and has no SSH fallback.
 | `config` | `GIT_DATA_LUKS_DEV` or `GIT_DATA_DOPPLER_CONFIG` absent or malformed in `/etc/default/git-data-doppler` | The rendered payload: `bash apps/web-platform/infra/git-data-userdata-budget.sh /tmp/r.yml >/dev/null && grep -A8 'path: /etc/default/git-data-doppler' /tmp/r.yml` | A payload/tfvars defect — both values are template-rendered. Fix the payload, then `git-data-host-replace`. |
 | `key` | `GIT_DATA_LUKS_KEY` was not injected: renamed, deleted, or the token lost the config | `doppler secrets --project soleur --config prd_git_data --only-names` | Re-create the secret under its NAME with the SAME value: `doppler configs logs rollback <log_id> --project soleur --config prd_git_data`, with the id from the `configs logs` read (Doppler logs every rename and delete, so the entry is there). No workflow re-converges it: `doppler_secret.git_data_luks_key` is in the CREATE job's `-target` set only, and `manual-rerun` does not carry it. Never a replace — a replace re-runs first boot, which needs the same key. |
 | `device` | The LUKS volume is not attached, or did not appear within 30 s | `doppler run -p soleur -c prd_terraform -- sh -c 'curl --disable --noproxy "*" -sS -H "Authorization: Bearer $HCLOUD_TOKEN" https://api.hetzner.cloud/v1/servers?name=soleur-git-data' \| jq '.servers[0].volumes'` against `git_data_luks_volume_id` in the git-data tfvars | `POST /v1/volumes/{volume_id}/actions/attach` with `{"server": <server_id>}` under the same token (Hetzner re-attaches in place; no Terraform address re-creates `hcloud_volume_attachment.git_data_luks` short of a replace), then the timer's next ladder re-runs the reopen — or replace. |
-| `header` | The pinned device is not a LUKS header — wrong volume, or a damaged one | The same volume-id read as `device` | **DO NOT REPLACE.** The birth heredoc formats a blank device, so a replace against a damaged or wrong volume destroys the only copy. This is the ADR-115 second-blocker class; the lever is what ADR-068 names as the durable rehydration source — GitHub (every bare repo is a mirror of a user remote, `ensure-workspace-repo.ts`) — re-provisioned onto a recreated volume. **No automated route for that exists yet**; it is a #8211 deliverable, and until it lands the honest state is "store unavailable, data intact upstream, do not replace". |
+| `header` | The pinned device is not a LUKS header — wrong volume, or a damaged one | The same volume-id read as `device` | **DO NOT REPLACE.** The birth heredoc formats a blank device, so a replace against a damaged or wrong volume destroys the only copy. This is the ADR-115 second-blocker class; the lever is what ADR-068 names as the durable rehydration source — GitHub, but it holds only what was pushed there (`ensure-workspace-repo.ts`): **this volume may hold the only copy of the rest, and there is no backup** (#14799). Keep the volume; do not recreate or format it, and tell the owner. **No automated rehydration route exists yet** (#8211). The honest state is "store unavailable, unpushed work at risk, do not replace". |
 | `open` | `luksOpen` refused the passphrase — a mis-rotation | `doppler configs logs --project soleur --config prd_git_data` (the config audit log: when a secret last changed; `doppler activity` takes no `--project`) for when the secret last changed | **DO NOT REPLACE.** `doppler configs logs rollback <log_id> --project soleur --config prd_git_data` with the id from the logs read — and only if the change was out-of-band: `doppler_secret.git_data_luks_key` is Terraform-managed (`git-data-luks.tf`), so a `-replace=random_password.git_data_luks` rotation re-converges to the NEW value on the next create-path apply. A replace with the wrong passphrase dies at the birth heredoc's `luks_open` and leaves the host dark. |
 | `identity` | The mapper is open but backed by a device other than the pin — a stale pin after a volume swap | `GET /v1/servers/{id}` attached volume ids vs the pin | Correct the pin in the payload, then replace. A host-config change is delivered by replace, never in place. |
 | `target` | `/etc/fstab` names the mapper zero times or more than once — a bad #8211 cutover | The rendered payload's fstab line, as for `config` | A payload defect. Fix, then replace. |
-| `mount` | The mount unit failed. `detail` carries the mount unit's journal tail | Read `detail` | `wrong fs type … bad superblock` is **filesystem damage**: the lever is the GitHub rehydration route named in the `header` row, NOT a replace. If `detail` reads `result=timeout` with the mount journal EMPTY, read the `luks_reopen_ok` rows first: a forced full e2fsck (`pass=2`) on a large error-flagged volume can exceed `TimeoutStartSec` (430 since B-2) while PID 1's mount completes, and the next attempt then reads `noop` — silently, so the fatal is never contradicted. A unit/payload defect is a payload fix plus a replace. |
-| `identity-mount` | The target is mounted from something that is not the mapper | Read `detail` — it names the actual source | Same split as `mount`: damage → the GitHub rehydration route (not yet automated); payload defect → fix and replace. |
+| `mount` | The mount unit failed. `detail` carries the mount unit's journal tail | Read `detail` | `wrong fs type … bad superblock` is **filesystem damage**: keep the volume and follow the `header` row, NOT a replace. If `detail` reads `result=timeout` with the mount journal EMPTY, read the `luks_reopen_ok` rows first: a forced full e2fsck (`pass=2`) on a large error-flagged volume can exceed `TimeoutStartSec` (430 since B-2) while PID 1's mount completes, and the next attempt then reads `noop` — silently, so the fatal is never contradicted. A unit/payload defect is a payload fix plus a replace. |
+| `identity-mount` | The target is mounted from something that is not the mapper | Read `detail` — it names the actual source | Same split as `mount`: damage → keep the volume and follow the `header` row; payload defect → fix and replace. |
 | `emit-fallback` | The script was killed while sending the `luks_reopen_fallback` row (unit start timeout); keyward failed and Doppler opened the store, so it is open | Read the `luks_reopen_fallback` row's `fallback_class` / `fallback_reason` (`gh workflow run git-data-host-reboot.yml --ref main -f mode=readback -f kind=reopen -f label=prd`; that run goes red on a newest `luks_reopen_fallback` and prints it). If the kill came mid-send, no fallback row exists and the class cannot be recovered from rows | Treat as the keyward fallback class the row names; with no row the class is lost, and the next reboot's reopen row names it if the fault persists. The restart takes the preopened branch and mounts (D-1) |
 | `emit` | The store is OPEN AND MOUNTED — this row is not a store fault. The emitter returned a STRUCTURAL rc (2, or 126/127 = absent/not executable) after a real reopen, for the `luks_reopen_ok` row or (checked here, after the mount, since B-2's D-1) for the `luks_reopen_fallback` row sent at the decision point; a transient rc=1 is tolerated and never reaches here. **This row is DARK by construction**: the reporter ships through the same emitter, so no `action=emit` event can arrive. The unit exits 3 and `RestartPreventExitStatus=3` keeps it `failed` (a retry would take the silent noop branch and erase the fault). | What an agent sees: at birth, `luks_reopen_unit=no` in `boot_complete` (the boolean requires `ActiveState=active`); after a reboot, the ABSENCE of a `luks_reopen_ok` or `luks_reopen_fallback` row where one is due, with no `luks_reopen` fatal either | A payload defect in the emitter, and an urgent one: every LATER failure on this host would be silent too. Fix the payload, then replace. Do NOT touch the volume — the data path is healthy. |
 | `unit` | The script never ran: `doppler run` failed, exec failed, or the unit hit its start timeout. Key on `result=` (`exit-code` / `timeout` / `signal` / `start-limit-hit`) and `rc=`; `detail` carries the doppler CLI's own error line | `doppler configs --project soleur` (the config exists) and `doppler configs logs --project soleur --config prd_git_data` (the config audit log: when a secret last changed; `doppler activity` takes no `--project`) (when the token was last used) — both read-only CLI reads needing no host access | A token/config fault is corrected in Doppler; no replace. A `timeout` against a healthy Doppler is a slow boot, which the bounded restarts cover — `restarts=` on the next success row records that it recovered. **An ABSENT `/etc/default/git-data-doppler` lands here, not on `config`:** the unit's `EnvironmentFile=-` makes a missing file a no-op rather than an error, so `DOPPLER_TOKEN` is unset and `doppler run` dies before the script reaches a phase. The off-host check is the same rendered-payload read as the `config` row — a `write_files` entry that failed to render leaves no file at all. |

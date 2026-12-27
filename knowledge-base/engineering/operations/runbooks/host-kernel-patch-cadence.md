@@ -113,7 +113,7 @@ The reboot primitive adopted for the registry was **not** adopted for this host 
 and a new reboot route for it would be a new decision superseding that ADR, which is the founder's call and is not authorized here.
 The only sanctioned route is `git-data-host-replace`, held by three interlocks: rung-2 evidence for the current cloud-init, an empty
 plaintext volume id, and the SSH authorization map. Volumes and the volume passphrase are preserved by omission.
-`git-data-host-rotate` is the only route allowed to touch the encrypted store and needs a founder rotation decision, so it is never
+`git-data-host-rotate` is the only route allowed to replace the encrypted store and needs a founder rotation decision, so it is never
 a cadence act. Runbooks: [git-data-rung2-rehearsal.md](./git-data-rung2-rehearsal.md), [git-data-birth.md](./git-data-birth.md),
 [git-data-luks-cutover-5274.md](./git-data-luks-cutover-5274.md).
 

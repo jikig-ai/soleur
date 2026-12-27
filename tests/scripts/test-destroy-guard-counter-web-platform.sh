@@ -2375,7 +2375,7 @@ _gdv_plan() { # <address> <actions-json> [previous_address] [before-json] [after
     '{resource_changes:[{address:$a,mode:"managed",type:"hcloud_volume",name:"git_data_luks",change:{actions:$v,before:$b,after:$n}} + (if $p == "" then {} else {previous_address:$p} end)]}'
 }
 _gdv_check() { # <filter file> -> mismatch detail (empty = every shape scored as wanted)
-  local filter="$1" row a shape prev want got detail='' tmp; tmp="$(mktemp)"
+  local filter="$1" a shape prev want got detail='' tmp; tmp="$(mktemp)"
   # address | actions | previous_address | want
   while IFS='|' read -r a shape prev want; do
     _gdv_plan "$a" "$shape" "$prev" > "$tmp"
@@ -2431,17 +2431,23 @@ t_git_data_volume_counter_mutants() { # T69b
 }
 
 t_git_data_volume_lift_needs_ack() { # T69c
-  local tmp detail='' row b n want got; tmp="$(mktemp)"
-  while IFS='|' read -r b n want; do
-    _gdv_plan "$GDV_ADDR" '["update"]' "" "$b" "$n" > "$tmp"
+  local tmp detail='' a v b n want got; tmp="$(mktemp)"
+  # address | actions | before | after | want nested_deletes:git_data_volume_changes
+  while IFS='|' read -r a v b n want; do
+    _gdv_plan "$a" "$v" "" "$b" "$n" > "$tmp"
     got="$(jq -f "$FILTER" "$tmp" | jq -r '"\(.nested_deletes):\(.git_data_volume_changes)"')"
-    [[ "$got" == "$want" ]] || detail="${detail} ${b}->${n} got=${got} want=${want};"
-  done <<'ROWS'
-{"delete_protection":true}|{"delete_protection":false}|1:0
-{"delete_protection":true}|{"delete_protection":null}|1:0
-{"delete_protection":true}|{}|1:0
-{"delete_protection":false}|{"delete_protection":true}|0:0
-{"delete_protection":true,"size":20}|{"delete_protection":true,"size":40}|0:0
+    [[ "$got" == "$want" ]] || detail="${detail} ${a} ${v} ${b}->${n} got=${got} want=${want};"
+  done <<ROWS
+${GDV_ADDR}|["update"]|{"delete_protection":true}|{"delete_protection":false}|1:0
+${GDV_ADDR}|["update"]|{"delete_protection":true}|{"delete_protection":null}|1:0
+${GDV_ADDR}|["update"]|{"delete_protection":true}|{}|1:0
+${GDV_ADDR}[0]|["update"]|{"delete_protection":true}|{"delete_protection":false}|1:0
+module.x.${GDV_ADDR}|["update"]|{"delete_protection":true}|{"delete_protection":false}|1:0
+${GDV_ADDR}|["update"]|{"delete_protection":false}|{"delete_protection":true}|0:0
+${GDV_ADDR}|["update"]|{"delete_protection":false,"size":20}|{"delete_protection":false,"size":40}|0:0
+${GDV_ADDR}|["update"]|{"delete_protection":true,"size":20}|{"delete_protection":true,"size":40}|0:0
+${GDV_ADDR}|["no-op"]|{"delete_protection":true}|{"delete_protection":false}|0:0
+hcloud_volume.workspaces["web-2"]|["update"]|{"delete_protection":true}|{"delete_protection":false}|0:0
 ROWS
   _gdv_plan "$GDV_ADDR" '["update"]' "" '{"delete_protection":true}' '{"delete_protection":false}' > "$tmp"
   got="$(_run_gate "$tmp" "chore: lift")"; [[ "$got" == *:1 ]] || detail="${detail} un-acked lift passed the gate (${got});"
@@ -2480,6 +2486,9 @@ t_apply_job_git_data_volume_halt_executes() { # T69d
     _run_apply_halt_span "$plan" "$txt" "${MUTS[$i]}"
     [[ "$APPLY_SPAN_RC" == "0" ]] || detail="${detail} instrument-${MUT_NAMES[$i]}-rc=${APPLY_SPAN_RC}(want 0);"
   done
+  # Exactly one assignment in the span: a second one could zero the counter under any token or event name.
+  i="$(_job_block "$WORKFLOW_YML" "apply" | grep -vE '^[[:space:]]*#' | grep -cE "git_data_volume_changes=[^']")"
+  [[ "$i" == "1" ]] || detail="${detail} git_data_volume_changes assigned ${i} times (want 1);"
   # This PR's own delivery (protection off -> on) must fall through.
   _gdv_plan "$GDV_ADDR" '["update"]' "" '{"delete_protection":false}' '{"delete_protection":true}' > "$plan"
   _run_apply_halt_span "$plan" "$txt"
