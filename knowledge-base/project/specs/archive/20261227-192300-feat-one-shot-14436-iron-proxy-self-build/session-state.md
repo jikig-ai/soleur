@@ -1,7 +1,7 @@
 # Session State
 
 ## Plan Phase
-- Plan file: knowledge-base/project/plans/2026-12-27-feat-iron-proxy-self-build-and-repin-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261227-192300-2026-12-27-feat-iron-proxy-self-build-and-repin-plan.md
 - Status: complete
 - Plan artifact: complete (selector=branch)
 - run_health_dir: .soleur/runs/feat-one-shot-14436-iron-proxy-self-build-20261227T082033Z

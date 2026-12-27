@@ -333,7 +333,7 @@ Takes effect on the merge of PR #14745. Appended; the dated text above is edited
 
 ## Amendment — 2026-12-27 (#14436): we build the injector image ourselves
 
-Takes effect on the merge of PR #14790 for the build and publish path, and on the merge of the re-pin pull request for production. Until then the pin stays upstream's v0.56.0 image. Appended; the dated text above is not edited. Rulings: `knowledge-base/project/specs/feat-one-shot-14436-iron-proxy-self-build/decision-challenges.md` (CTO and CLO, 2026-12-27). The owner decided on 2026-12-27 to build now, which ends the CTO's hold until 2027-01-25. Status stays `adopting`; `FLAG_CREDENTIAL_BROKER` stays off.
+Takes effect on the merge of PR #14790 for the build and publish path, and on the merge of the re-pin pull request for production. Until then the pin stays upstream's v0.56.0 image. Appended; the dated text above is not edited. Rulings: `knowledge-base/project/specs/archive/20261227-192300-feat-one-shot-14436-iron-proxy-self-build/decision-challenges.md` (CTO and CLO, 2026-12-27). The owner decided on 2026-12-27 to build now, which ends the CTO's hold until 2027-01-25. Status stays `adopting`; `FLAG_CREDENTIAL_BROKER` stays off.
 
 **Why.** The bar for the image is a whole-image scan with no fixable critical, high or unknown finding. No upstream release meets it: v0.56.0 has 58 such findings and v0.65.0, the newest, has 23 (Grype 0.119.0, database of 2026-12-27). Our build from upstream commit `aa1d2c01`, three commits after v0.65.0, has none.
 

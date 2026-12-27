@@ -1,6 +1,6 @@
 ---
 feature: feat-one-shot-14436-iron-proxy-self-build
-plan: knowledge-base/project/plans/2026-12-27-feat-iron-proxy-self-build-and-repin-plan.md
+plan: knowledge-base/project/plans/archive/20261227-192300-2026-12-27-feat-iron-proxy-self-build-and-repin-plan.md
 issue: 14436
 lane: cross-domain
 ---

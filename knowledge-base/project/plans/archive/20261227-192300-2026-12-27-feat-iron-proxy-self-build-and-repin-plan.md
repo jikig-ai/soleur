@@ -16,7 +16,7 @@ related_issues: [11637, 13946, 13411, 13322]
 # feat: build iron-proxy ourselves and move the pin to it
 
 `Ref #14436`, `Ref #11637`, `Ref #13946`. Never `Closes`. The branch has no `spec.md`, so `lane` takes the
-fail-closed value `cross-domain`. The brief is `knowledge-base/project/specs/feat-one-shot-14436-iron-proxy-self-build/brief.md`.
+fail-closed value `cross-domain`. The brief is `knowledge-base/project/specs/archive/20261227-192300-feat-one-shot-14436-iron-proxy-self-build/brief.md`.
 
 ## Enhancement Summary
 
@@ -827,7 +827,7 @@ The new image carries no upstream names or email addresses, which the v0.56.0 co
 
 ## References
 
-- Rulings: `knowledge-base/project/specs/feat-one-shot-14436-iron-proxy-self-build/decision-challenges.md`
+- Rulings: `knowledge-base/project/specs/archive/20261227-192300-feat-one-shot-14436-iron-proxy-self-build/decision-challenges.md`
 - `apps/web-platform/infra/iron-proxy-image.provenance.md`, `scripts/iron-proxy-image-mirror.sh`, `.github/workflows/inngest-key-rotate.yml` (approval precedent)
 - `knowledge-base/project/specs/archive/20261227-030333-feat-one-shot-11637-pr3e-broker-read-surface/rulings/clo-pin-hold-ruling.md`, section 3
 - Upstream: `github.com/paradigmxyz/iron-proxy`, commit `aa1d2c01`; crane v0.20.2 `cmd/crane/cmd/push.go`
