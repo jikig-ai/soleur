@@ -1890,6 +1890,9 @@ gd_want unverified "$GD_JU" "an answer without total_count"
 # a called script or a composite action, an apply with no target, and a second host-changing step under another name next
 # to the known apply step are not seen; nor is a bare hcloud_server.web followed by anything but the line's end, an option,
 # a redirect, a pipe, `;`, `&` or `)`, because message lines name the class too.
+# One exception (#14762, PR #14804, CTO ruling 2026-12-27): the per-merge `apply` job targets git-data's LUKS volume to
+# update it in place. That changes no server, address, host key or attachment, so a rehearsal stays valid. inplace() holds
+# only while that exact line is the job's one hit and the same step stops with exit 1 on any other action on the volume.
 gd_pin() { # <root>: the git-data and web-host job names of the script and of the workflows under this root
   python3 - "$SUT" "$1" <<'PY'
 import glob, os, re, sys, yaml
@@ -1907,11 +1910,21 @@ while n != len(hosts):
 # a web host: an instance, or the whole class as a real argument (a message that only names the class does not count)
 web = r"""hcloud_server\.web(?:\[|["']?\s*(?:\\?$|-[a-z]|2?>|[&;)|]))"""
 hit = re.compile(r"""-(?:target|replace)[= ]['"]?(?:(?:%s)\b|%s)""" % ("|".join(map(re.escape, sorted(hosts))), web))
+vol = "-target=hcloud_volume.git_data_luks \\"
+halt = re.compile(r"""^if \[\[ "\$git_data_volume_changes" -gt 0 \]\]; then\n(?:  (?:echo|grep) .*\n)*  exit 1\nfi$""", re.M)
+def code(s): return [l.rstrip() for l in str(s.get("run", "")).splitlines() if not l.lstrip().startswith("#")]
+def inplace(f, jid, j, steps):
+    if (os.path.basename(f), jid) != ("apply-web-platform-infra.yml", "apply"): return False
+    hits = [(s, i) for s in steps for i, l in enumerate(code(s)) if hit.search(l)]
+    if len(hits) != 1 or "continue-on-error" in j: return False
+    s, i = hits[0]; ls = code(s)
+    return ("continue-on-error" not in s and ls[i].strip() == vol and bool(halt.search("\n".join(ls[i:])))
+            and not any(l.lstrip().startswith("terraform apply") for l in ls))
 got, bad = [], []
 for f in sorted(glob.glob(sys.argv[2] + "/.github/workflows/*.y*ml")):
     for jid, j in (yaml.safe_load(open(f, encoding="utf-8")).get("jobs") or {}).items():
         steps = j.get("steps") or []
-        if any(hit.search(l) for s in steps for l in str(s.get("run", "")).splitlines() if not l.lstrip().startswith("#")):
+        if any(hit.search(l) for s in steps for l in code(s)) and not inplace(f, jid, j, steps):
             got.append(os.path.basename(f) + ":" + j.get("name", jid))
             if sum(str(s.get("name", "")).startswith(pre) for s in steps) != 1: bad.append(jid)
 print("script=%s dependents=%s workflow=%s not-one-apply-step=%s" % (",".join(want), "yes" if n > seeds else "no", ",".join(sorted(got)), ",".join(bad)))
@@ -1919,7 +1932,7 @@ PY
 }
 W=apply-web-platform-infra.yml
 GD_FOUR="script=git_data_host_create,git_data_host_replace,web_host_create,web_host_replace dependents=yes"
-eq "#14586 the workflow jobs that apply git-data's host, a resource that depends on it, or a web host are the script's four, each with one matching apply step" \
+eq "#14586 the workflow jobs that apply git-data's host, a resource that depends on it, or a web host are the script's four, each with one matching apply step (the push apply's in-place volume update excepted)" \
   "$(gd_pin "$REPO_ROOT")" "$GD_FOUR workflow=$W:git_data_host_create,$W:git_data_host_replace,$W:web_host_create,$W:web_host_replace not-one-apply-step="
 GDT="$WORK/gdpin"; mkdir -p "$GDT/.github/workflows" "$GDT/apps/web-platform"; assert_fixture_dir "$GDT"; ln -s "$REPO_ROOT/apps/web-platform/infra" "$GDT/apps/web-platform/infra"
 cat > "$GDT/.github/workflows/other.yml" <<'YML'
@@ -1936,6 +1949,52 @@ jobs:
 YML
 eq "#14586 control: jobs in another file that target only a dependent, git-data's volume or key, or a web host in five forms, are seen; a message is not" \
   "$(gd_pin "$GDT")" "$GD_FOUR workflow=other.yml:dependent,other.yml:hostkey,other.yml:luks,other.yml:web_class,other.yml:web_class_eol,other.yml:web_instance,other.yml:web_pipe,other.yml:web_semi not-one-apply-step=dependent,luks,hostkey,web_class,web_class_eol,web_pipe,web_semi,web_instance"
+# The exception's controls: one edit each to a copy of the real workflow's `apply` job. A mutant that did not land prints
+# why instead of a job list, so its row is red too.
+gd_mut() { # <mutation> [<file name>]: gd_pin over a copy of the real workflow with that one edit
+  local d="$WORK/gdmut"; rm -rf "$d"; mkdir -p "$d/.github/workflows" "$d/apps/web-platform"; assert_fixture_dir "$d"
+  ln -s "$REPO_ROOT/apps/web-platform/infra" "$d/apps/web-platform/infra"
+  python3 - "$REPO_ROOT/.github/workflows/$W" "$1" "$d/.github/workflows/${2:-$W}" <<'PY' && gd_pin "$d"
+import re, sys
+src, name, out = sys.argv[1:]
+t = open(src, encoding="utf-8").read()
+a = t.index("\n  apply:\n") + 1; b = a + 9 + re.search(r"^  \w+:$", t[a + 9:], re.M).start(); job = t[a:b]
+pad = " " * 14; vol = pad + "-target=hcloud_volume.git_data_luks \\\n"
+halt = re.search(r'''^ {10}if \[\[ "\$git_data_volume_changes" -gt 0 \]\]; then\n.*?^ {10}fi\n''', job, re.S | re.M)[0]
+ssh = pad + "-target=terraform_data.git_data_probe_install \\\n"
+M = {
+  "none": ("", ""),
+  "replace-instead": (vol, vol.replace("-target", "-replace")),
+  "replace-as-well": (vol, vol + vol.replace("-target", "-replace")),
+  "add-network": (vol, vol + pad + "-target=hcloud_server_network.git_data \\\n"),
+  "add-attachment": (vol, vol + pad + "-target=hcloud_volume_attachment.git_data_luks \\\n"),
+  "host-same-line": (vol, vol.replace(" \\\n", " -target=hcloud_server.git_data \\\n")),
+  "add-web-host": (vol, vol + pad + "-target='hcloud_server.web[\"web-2\"]' \\\n"),
+  "halt-removed": (halt, ""),
+  "halt-commented": (halt, re.sub(r"(?m)^ {10}", " " * 10 + "# ", halt)),
+  "halt-no-exit": (halt, halt.replace("            exit 1\n", "")),
+  "halt-exit-0": (halt, halt.replace("            exit 1\n", "            exit 0\n")),
+  "halt-threshold": (halt, halt.replace("-gt 0", "-gt 999")),
+  "ssh-step-too": (ssh, ssh + vol),
+  "job-soft-fail": ("  apply:\n", "  apply:\n    continue-on-error: true\n"),
+  "other-job": ("  apply:\n", "  applyx:\n"),
+}
+old, new = M[name]
+if name != "none":
+    if old == new or job.count(old) != 1: print("mutant %s did not land (%d)" % (name, job.count(old))); sys.exit(1)
+    job = job.replace(old, new)
+open(out, "w", encoding="utf-8").write(t[:a] + job + t[b:])
+PY
+}
+GD_REAL="$W:git_data_host_create,$W:git_data_host_replace,$W:web_host_create,$W:web_host_replace"
+eq "#14762 control: an unedited copy of the workflow keeps the exception" "$(gd_mut none)" "$GD_FOUR workflow=$GD_REAL not-one-apply-step="
+for m in replace-instead replace-as-well add-network add-attachment host-same-line add-web-host halt-removed halt-commented \
+  halt-no-exit halt-exit-0 halt-threshold ssh-step-too job-soft-fail; do
+  eq "#14762 control: the push apply job is listed again after the edit $m" "$(gd_mut "$m")" "$GD_FOUR workflow=$W:apply,$GD_REAL not-one-apply-step=apply"
+done
+eq "#14762 control: the same target under another job key is listed" "$(gd_mut other-job)" "$GD_FOUR workflow=$W:applyx,$GD_REAL not-one-apply-step=applyx"
+eq "#14762 control: the same job in another file is listed" "$(gd_mut none other.yml)" \
+  "$GD_FOUR workflow=other.yml:apply,${GD_REAL//$W/other.yml} not-one-apply-step=apply"
 
 echo "=== review rows: #14586 a completed bastion replace that may have applied and has no boot verdict is bad ==="
 fx_jq() { local v; v="$(jq -ce "$2" "$FX/api/$(key "$1")")" || { fail "fx_jq $2"; return; }; fx "$1" "$v"; } # <url> <jq edit>: change one fixture answer
@@ -2635,7 +2694,7 @@ ok "zero_drift parity mutant: with that exclude only in a dead heredoc, the scop
   "$([[ "$(zd_excl "$ZD_MUT")" != "$zd_wf" ]]; echo $?)"
 
 echo
-MIN_CASES=931
+MIN_CASES=947
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1
