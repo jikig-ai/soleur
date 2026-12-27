@@ -12,7 +12,8 @@ The digest is authoritative. The tag is what keeps the image in zot (retention, 
 re-pin changes the digest and the tag together. The v0.56.0 pin is a whole copy of upstream's image
 index, so its digest is the same at Docker Hub, GHCR and zot.
 
-Since #14436 we build the image ourselves. `candidate` names the recipe under
+From #14436 on, new images are our own builds. None is published by PR #14790, and the pin below is still
+upstream's v0.56.0 image until the re-pin pull request merges. `candidate` names the recipe under
 `apps/web-platform/infra/iron-proxy-build/` that `mode=mirror` publishes, or `none`; publishing never moves
 the pin. `upstream_reviewed` is the newest upstream release that was read and judged; the daily watcher
 fails when an unreviewed one gets too old. How to change either row:
@@ -78,6 +79,9 @@ From PR-3a0 of #11637 (CTO rulings F22 and F36-F50 in
   fails on them with `reason=unsigned` until the first signing `mirror` run.
 - Order after merge: `mirror` (operator go-ahead), then `verify` at least three hours later; both run
   ids are posted on #11637.
+  > **From the merge of PR #14790 (#14436):** `mirror` publishes the candidate, so the check at least three hours later is
+  > `verify-candidate`. `verify` reads only the pin, so it proves nothing about a newly published image until the pin names it.
+  > The recorded runs for the v0.56.0 pin stand.
 - PR-3b must resolve this image only by the pinned digest and verify this signature at build time with
   the same identities (CTO F49). Run ids, the observed digests and the GHCR visibility are posted on #11637 and written
 here by PR-3. Dependency review and the AP-012 record:

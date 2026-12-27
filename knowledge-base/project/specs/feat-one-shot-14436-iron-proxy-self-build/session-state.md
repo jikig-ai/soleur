@@ -76,8 +76,8 @@ Structural-cause roll-up: four causes give 24 of the 80. (1) A guard lists the b
 
 Class ledger:
 
-- class=scan-call-pinned-whole round=1 class-fix=planned run-time-binding=planned
-- class=public-copy-allow-list round=1 class-fix=planned run-time-binding=n/a
-- class=dockerfile-reviewed-lines round=1 class-fix=planned run-time-binding=n/a
-- class=step-fields-pinned round=1 class-fix=planned run-time-binding=n/a
-- class=package-write-allow-list round=1 class-fix=planned run-time-binding=n/a
+- class=scan-call-pinned-whole round=1 class-fix=landed run-time-binding=yes — the watcher suite compares each whole scan command; the canary and `ignored_findings` check it at run time
+- class=public-copy-allow-list round=1 class-fix=landed run-time-binding=n/a — `INJECTOR_ACTIONS` in Guard B3
+- class=dockerfile-reviewed-lines round=1 class-fix=landed run-time-binding=n/a — `DOCKERFILE_LINES` in Guard B1
+- class=step-fields-pinned round=1 class-fix=landed run-time-binding=n/a — `stepProblems` compares ids and repeated steps
+- class=package-write-allow-list round=1 class-fix=landed run-time-binding=n/a — `PACKAGE_WRITERS` in Guard B3

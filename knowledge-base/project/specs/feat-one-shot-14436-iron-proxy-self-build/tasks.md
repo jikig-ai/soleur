@@ -33,6 +33,8 @@ lane: cross-domain
 - [ ] 2.5 `require_tls: true` on every `secrets` rule; second renderer, harness type, exact-rule test
 - [ ] 2.6 Two rows: plain HTTP refused by the hook (session), `require-tls-plain-http` with control (premise)
 - [ ] 2.7 Records of the re-pin (CLO wording, AC17), C4, comments; follow-through script and tracker
+- [ ] 2.9 CLO ruling on linked modules: record each linked module's licence from its source, matched to the built image's package listing; add the MIT notices to this repository; name the prebuilt `core.wasm` (in `github.com/ironsh/onepassword-sdk-go`, not in upstream itself)
+- [ ] 2.10 Re-vendor `transform.proto` with its new version, commit and hash; update the provenance sentence "None is published by PR #14790"
 - [ ] 2.8 `runner-build`, `premise-probe`, `session-rows` green with no skipped row (AC8)
 
 ## 3. Merge PR 1, then the owner gate
@@ -60,4 +62,4 @@ lane: cross-domain
 
 - [x] Rebuild runbook: the flag-on row with its clock, weekend contact, exact flag commands and the exit 4 path (plan, question 4).
 - [x] Confirm from `flip.sh` whether each enabled workspace needs its own `--org` flip before the runbook merges. It does: `prd off` leaves the members of `credential-broker-orgs` enabled and keeps the Doppler mirror at 1 (`compute_role_prd_off_mirror_value`).
-- [ ] Record the two flag-on conditions on #13946 (separate routed monitor for critical findings; a reachable person at weekends).
+- [x] Record the flag-on conditions on #13946: the two from the CTO rulings, then the full list.

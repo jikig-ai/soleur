@@ -1317,7 +1317,7 @@ classifier_problems() {
   local file="$1" n=""
   n="$(grep -vE '^[[:space:]]*#' "$file" | grep -c 'scripts/lib/injector-image-cve\.jq' || true)"
   [[ "$n" == "1" ]] || printf 'uses=%s ' "$n"
-  if grep -vE '^[[:space:]]*#' "$file" | grep -qE '\.vulnerability|\.artifact|ascii_downcase'; then printf 'own-copy '; fi
+  if grep -qE '\.vulnerability|\.artifact|ascii_downcase' < <(grep -vE '^[[:space:]]*#' "$file"); then printf 'own-copy '; fi
   return 0
 }
 for caller in "$WATCH_SCRIPT" "$BUILD_SCRIPT"; do

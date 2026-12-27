@@ -354,6 +354,7 @@ Takes effect on the merge of PR #14790 for the build and publish path, and on th
 - `mode=mirror` cannot restore the v0.56.0 pin any more. The runbook has the restore steps.
 - A BuildKit rotation can make an unpublished recipe unpublishable; it then needs the next tag.
 - The owner's click is a rule, not a wall: an agent session that holds the owner's login could approve through the API. No setting prevents that.
+- The approval covers this workflow on `main`. Someone who can push a branch can also run a changed copy of a workflow there and push an image to our tag. So the claim is "no **signed** image without the approval", not "no image": the signing identity is this workflow on `main`, releases read by digest and check that signature, and a tag that holds other bytes stops the next publish.
 
 **Alternatives considered.**
 

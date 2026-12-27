@@ -78,6 +78,12 @@ re-arms B-2) is the only path.
 Run the `verify` mode of `.github/workflows/iron-proxy-image-mirror.yml` to confirm both copies
 still hold the pin.
 
+> **Superseded on the merge of PR #14790 (#14436), as to the re-mirror and the fork:** no mode mirrors the v0.56.0 pin again, whether or
+> not Docker Hub still has it. A lost copy is restored with "A lost copy of the pin" in
+> `knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md`. The path for any change is our own recipe, not a fork, and a new
+> digest still re-arms B-2. The copies must not be deleted while v0.56.0 is the pin or may be needed for rollback; after that, deletion is
+> the owner's decision (AP-012 item 2).
+
 **Re-review triggers.** Any one of these re-opens this review:
 
 - any change of the pinned version (every re-pin also re-reads the licence at the source tag and
@@ -107,11 +113,11 @@ Three conditions hold every N/A answer below:
 | # | Item | Answer |
 |---|---|---|
 | 1 | Expense ledger | N/A: zero cost, no account, no contract. Storage is under the existing Hetzner Volume (registry, 60 GB) and GitHub rows; operations decides any ledger change. |
-| 2 | DPA | N/A: no new processor. GHCR is used under the existing GitHub terms, zot under the existing Hetzner AVV. The image holds no personal data of our users. Its amd64 build attestation (SLSA provenance layer `sha256:cc74434ef425fdd7e38bf6a430b50e947976720e98132931ad83347c2988b962`, measured 2026-12-01; the arm64 attestation was not read) carries the upstream release actor's GitHub login and id, and the pusher's and head-commit author's names and email addresses, as upstream published them on Docker Hub. The mirror keeps them unchanged because the digest must stay the pin. We make no other use of them. **Superseded on the merge of the re-pin pull request (#14436), as to the attestation data in the pinned image:** the self-built index carries no build attestation, so it holds none of the upstream names and email addresses. The v0.56.0 copies still hold them. They are deleted from GHCR and zot once the new pin is proven and v0.56.0 is no longer needed for rollback, and before any flag-on in production. Tracked in #13322. |
+| 2 | DPA | N/A: no new processor. GHCR is used under the existing GitHub terms, zot under the existing Hetzner AVV. The image holds no personal data of our users. Its amd64 build attestation (SLSA provenance layer `sha256:cc74434ef425fdd7e38bf6a430b50e947976720e98132931ad83347c2988b962`, measured 2026-12-01; the arm64 attestation was not read) carries the upstream release actor's GitHub login and id, and the pusher's and head-commit author's names and email addresses, as upstream published them on Docker Hub. The mirror keeps them unchanged because the digest must stay the pin. We make no other use of them. **Superseded on the merge of the re-pin pull request (#14436), as to the attestation data in the pinned image:** the self-built index carries no build attestation, so it holds none of the upstream names and email addresses. The v0.56.0 copies still hold them. Deleting them from GHCR and zot is an owner decision that has not been made. The owner is asked once the new pin is proven and v0.56.0 is no longer needed for rollback, and before any flag-on in production. Until the owner decides, we do not delete them; zot's own retention may still drop its copy. Tracked in #13322. |
 | 3 | Privacy Policy | N/A: no new recipient, category, basis or activity. |
 | 4 | Data Protection Disclosure 4.2 | N/A: as item 3. |
 | 5 | GDPR Policy 2.2, 3.x, 4.2, 6 and 10 | N/A: as item 3. B-8 owns the register amendment at flag-on. |
-| 6 | International transfer | N/A as to our users' data, and no new transfer instrument. The upstream attestation data in item 2 is copied unchanged from Docker Hub (US) to GHCR (US, under the existing GitHub terms) and zot (EU). **Superseded on the merge of the re-pin pull request (#14436), as to the upstream attestation data:** the new image contains none, so nothing of that kind is copied. The v0.56.0 copies stay as described until deleted (item 2). |
+| 6 | International transfer | N/A as to our users' data, and no new transfer instrument. The upstream attestation data in item 2 is copied unchanged from Docker Hub (US) to GHCR (US, under the existing GitHub terms) and zot (EU). **Superseded on the merge of the re-pin pull request (#14436), as to the upstream attestation data:** the new image contains none, so nothing of that kind is copied. The v0.56.0 copies stay as described unless the owner decides to delete them (item 2). |
 | 7 | Grep the legal documents for blanket statements the change could contradict | Run; nothing new (below). |
 
 > **Addendum 2026-12-27 (#14436; takes effect on the merge of PR #14790; CLO ruling of 2026-12-27):** we build iron-proxy ourselves
@@ -154,11 +160,21 @@ identify the software (section 6).
 > **Addendum 2026-12-27 (#14436, CLO ruling of 2026-12-27):** L3 also covers the self-built image. Compiling an unmodified commit and
 > copying the result privately is reproduction under Apache-2.0 section 2. The sentences on the unmodified image, the same digest and
 > `alpine:latest` describe v0.56.0 only. The new base is `gcr.io/distroless/static-debian13:nonroot` by digest, with base-files,
-> ca-certificates, media-types, netbase and tzdata, some under GPL-2.0 or MPL-2.0. Its copyright files stay in the image, and the
+> ca-certificates, media-types, netbase, tzdata and tzdata-legacy, some under GPL-2.0 or MPL-2.0. Its copyright files stay in the image, and the
 > iron-proxy `LICENSE` is added. The public build recipe is not a copy of the work. A copy in an Actions artifact, an Actions cache or a
 > release asset of this public repository is a public copy and is forbidden. Until the merge of PR #14790, `egress-chain-measure.yml`
 > keeps the upstream v0.56.0 binary in the Actions cache, which anyone able to open a pull request can read. That pull request removes
 > the cache steps; the entries that exist are deleted right after its merge, and the deletion is recorded on #14436.
+
+> **As to the linked Go modules (#14436, CLO ruling of 2026-12-27):** the image does not carry the licence texts of the Go modules
+> linked into the binary, and it has no SBOM. For the modules in the built image's package listing, the public index deps.dev (read
+> 2026-12-27) gives only MIT, BSD, Apache-2.0, MPL-2.0 and CC0-1.0. It has no entry for `github.com/ironsh/onepassword-sdk-go`, whose
+> `LICENSE` at the linked commit is MIT. The notice and source duties of Apache-2.0, BSD and MPL-2.0 attach to distribution, so they do
+> not arise while every copy is private. The MIT text asks for its notice in "all copies" and does not mention distribution. For those
+> modules the missing notice is accepted as a low risk while every copy is private, not as the absence of a duty. The re-pin pull request
+> records each linked module's licence, read from its source and matched to a package listing of the built image, and adds the MIT notices
+> to this repository. It also names the prebuilt `core.wasm` that the 1Password SDK module embeds. A public copy needs a CLO re-ruling
+> first (L3), and would need the modules' notices and the source duties of MPL-2.0 and GPL-2.0.
 
 The engine reads GHCR package visibility before the push (404, no package yet, proceeds; an
 existing non-private package fails before any push) and after it (a 404 is re-read up to three more
@@ -182,6 +198,9 @@ already pulls `ubuntu/squid` this way. Terms: `https://www.docker.com/legal/dock
 (the old `docker-terms-service` URL redirects there); limits:
 `https://docs.docker.com/docker-hub/usage/`. Both retrieved 2026-12-01.
 
+> **Superseded on the merge of PR #14790 (#14436), as to the mirror:** `mirror` mode no longer pulls from Docker Hub. The measure
+> workflow's test mode still does, by digest and anonymously, until the re-pin pull request merges.
+
 **What becomes an operator decision (CLO ruling L6).** Only if (a) an account, click-through or
 paid terms are accepted with Docker, Paradigm or a new provider; (b) a copy is made public; (c) B-9
 or later evidence shows iron-proxy connecting other than through the forwarder; (d) a re-pin lands
@@ -198,6 +217,10 @@ The single list. ADR-325's amendment and the DPIA memo's section 14 point here.
    > Addendum 2026-12-06 (PR-3a0, CTO F36-F50): those runs must also verify both signatures with the
    > pinned identities (`signed=2`). The copies made on 2026-12-02 carry no signature, so they do not
    > satisfy this obligation; the first signing `mirror` run does.
+   > **From the merge of PR #14790 (#14436):** `mirror` publishes the candidate, so the check at least three hours later is
+   > `verify-candidate`, with `signed=2` as above. `verify` reads only the pin, so it proves nothing about a newly published image
+   > until the pin names it. Both runs for a new image are recorded as this obligation says before its re-pin pull request merges.
+   > The recorded runs for the v0.56.0 pin stand.
 2. Production configuration references the image by the pinned digest from zot, never by tag and
    never from Docker Hub.
    > **Addendum 2026-12-10 (PR-3b2, CTO R17, CLO L13):** the injector binary reaches production only inside the app image, which deploys from zot as before. Before `docker build`, the release workflow pulls the image by the pinned digest from the private GHCR mirror with `crane pull`. It then runs `cosign verify --offline` with the pinned identities, issuer and trusted root (`apps/web-platform/infra/iron-proxy-cosign.env`) and checks the binary's sha256 against the committed constant; the Dockerfile checks it again. GHCR is accepted as the build source because it holds the same signed index as zot under the same identity check. Any failure fails the build, with no fallback to a tag or to Docker Hub. The CI measurement's test mode pulls Docker Hub by the same digest without cosign and checks the same sha256. It is not production configuration, and the release workflow cannot select it.
@@ -226,6 +249,7 @@ The single list. ADR-325's amendment and the DPIA memo's section 14 point here.
    coverage for the pinned digest.
    > Addendum 2026-12-10 (PR-3b2, CLO L2): a flag-on condition, not a merge condition. Nothing in production runs the baked binary while the B-1 seam refuses every chain, so PR-3b2 may merge without the poll and the scan. They are tracked in #13946, milestoned with #13871, and must be in place before `FLAG_CREDENTIAL_BROKER` goes on. Merge conditions that stand meanwhile: the follow-up issue exists and is milestoned; the bake copies only the binary, never the image's Alpine userland; the app image package stays private.
    > Addendum 2026-12-26 (#14436, CTO rulings of the same date): the poll and the scan run daily in `scripts/egress-injector-watch.sh`, and the check still fails, so this obligation is not yet met for flag-on. An upstream advisory counts as closed only when the pinned version provably contains the correction for every entry in it; anything unclear counts as open, and a full page of 100 advisories fails the check because more may exist. The scan gate covers the whole image: any finding with an available update that is critical, high or of unknown severity fails it, and so does a scan that cannot name the image's operating system. The report also splits those findings into the shipped binary and the image's base packages, for information only. A scan of the pinned image on 2026-12-26 with the pinned scanner found 58 such findings, 15 in the binary and 43 in the base packages. The re-pin is held, because no published release passes this gate. It is ruled again on 2027-01-25 or when a flag-on date is set, whichever comes first.
+   > **Superseded 2026-12-27 (#14436), as to the hold:** the owner decided on 2026-12-27 to build the image ourselves now, which ends the hold and its 2027-01-25 date (ADR-325, amendment of 2026-12-27). The bar is unchanged: no fixable finding of critical, high or unknown severity in the whole image. From the merge of PR #14790 the daily check is stricter: the scanner must first find a known vulnerable package, it must list the image's Go modules and system packages, and the check fails when an upstream release stays unreviewed for more than 21 days. This obligation stays unmet at least until the re-pin pull request merges and the daily check reads ok on the new pin. The other flag-on conditions on #13946 stand.
 10. Values outside the repository: a production value supplied at run time (a Doppler Terraform
     variable, an image environment override, a break-glass mirror argument) is invisible to Guard 3;
     PR-3 adds a deploy-time check that the running injector's digest equals the pin.

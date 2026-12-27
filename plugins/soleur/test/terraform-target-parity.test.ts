@@ -4709,9 +4709,13 @@ describe("github_repository_environment declares a non-empty reviewers.users (DP
     expect(names).toContain("key_rotate_approval");
     // (#14436) The same for the image-publishing approval. It also refuses an administrator's bypass.
     expect(names).toContain("iron_proxy_publish_approval");
-    expect(
-      stripYamlViaHclRules(readFileSync(resolve(INFRA_DIR, "iron-proxy-publish-approval-environment.tf"), "utf8")),
-    ).toMatch(/^\s*can_admins_bypass\s*=\s*false\s*$/m);
+    const approvalTf = stripYamlViaHclRules(
+      readFileSync(resolve(INFRA_DIR, "iron-proxy-publish-approval-environment.tf"), "utf8"),
+    );
+    expect(approvalTf).toMatch(/^\s*can_admins_bypass\s*=\s*false\s*$/m);
+    // The live check in the workflow asks for a reviewer, not for which one, so the owner's id is pinned here.
+    expect([...approvalTf.matchAll(/^\s*users\s*=\s*(.*?)\s*$/gm)].map((m) => m[1])).toEqual(["[54279]"]);
+    expect([...approvalTf.matchAll(/^\s*branch_pattern\s*=\s*(.*?)\s*$/gm)].map((m) => m[1])).toEqual(['"main"']);
     // And the policy extractor must have found something, or every environment would
     // trivially satisfy the branch-policy limb and the check would pass for the wrong
     // reason. A zero-match extractor is the worst outcome: it still prints a verdict.

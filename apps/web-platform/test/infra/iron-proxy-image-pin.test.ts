@@ -5,6 +5,8 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
+import { gitCleanEnv } from "../../../../plugins/soleur/test/lib/git-clean-env";
+import { gitFixtureEnv } from "../../../../plugins/soleur/test/lib/git-fixture-env";
 
 // Guards for the iron-proxy image pin and its mirror workflow (gate A-5 of the
 // 2026-11-18 DPIA re-screen, PR-2 of #11637). Plan:
@@ -60,10 +62,10 @@ function parsePin(text: string): Pin {
   return pin;
 }
 
-function enginePrintPin(): Pin {
+function enginePrintPin(): Partial<Pin> {
   const r = spawnSync("bash", [ENGINE, "--mode", "print-pin"], { encoding: "utf8", cwd: REPO_ROOT });
   if (r.status !== 0) throw new Error(`engine print-pin exited ${r.status}: ${r.stderr}`);
-  const out = {} as Pin;
+  const out: Partial<Pin> = {};
   for (const line of r.stdout.split("\n")) {
     const m = /^([a-z_]+)=(.*)$/.exec(line);
     if (m && (PIN_FIELDS as readonly string[]).includes(m[1])) out[m[1] as keyof Pin] = m[2];
@@ -150,7 +152,8 @@ describe("Guard 1 — iron-proxy pin shape and retention fit", () => {
   });
 
   it("the engine parses the same pin as this test", () => {
-    expect(enginePrintPin()).toEqual(pin);
+    // The engine reads every row but upstream_repo, which only names where the measured image came from.
+    expect(enginePrintPin()).toEqual(Object.fromEntries(Object.entries(pin).filter(([k]) => k !== "upstream_repo")));
   });
 
   it("the engine refuses any argument shape other than --mode <known> with its usage exit", () => {
@@ -196,21 +199,18 @@ const JOBS = {
     permissions: { contents: "read", packages: "read" },
     environment: "infra-privileged",
   },
+  // Both read-only modes: the pin or the candidate.
   verify: {
-    if: "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'verify'",
-    needs: undefined,
-    permissions: { contents: "read", packages: "read" },
-    environment: undefined,
-  },
-  "verify-candidate": {
-    if: "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'verify-candidate'",
+    if: "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.mode == 'verify' || inputs.mode == 'verify-candidate')",
     needs: undefined,
     permissions: { contents: "read", packages: "read" },
     environment: undefined,
   },
 } as const;
 type JobName = keyof typeof JOBS;
-// Every job but approve runs the engine in the mode of its own name.
+// Every job but approve runs the engine in the mode of its own name; verify runs it in the dispatched mode, which its
+// condition limits to the two in VERIFY_MODES.
+const VERIFY_MODES = ["verify", "verify-candidate"];
 type EngineJob = Exclude<JobName, "approve">;
 const ENGINE_JOBS = (Object.keys(JOBS) as JobName[]).filter((j): j is EngineJob => j !== "approve");
 
@@ -314,20 +314,17 @@ const DONE_SPEC: Record<EngineJob, { done: string; mark: string; n: number; targ
     mark: "IRON_PROXY_MIRROR_SIGNED", n: 2, targets: [["ghcr\\.io/", "GHCR"], ["127\\.0\\.0\\.1:5000/", "zot"]], label: "mirror (zot)",
   },
   verify: {
-    done: "IRON_PROXY_MIRROR_DONE mode=verify targets=2 signed=2 unsigned_refused=0",
-    mark: "IRON_PROXY_MIRROR_SIGNED", n: 2, targets: [["ghcr\\.io/", "GHCR"], ["127\\.0\\.0\\.1:5000/", "zot"]], label: "verify",
-  },
-  "verify-candidate": {
-    done: "IRON_PROXY_MIRROR_DONE mode=verify-candidate targets=2 signed=2 unsigned_refused=0",
-    mark: "IRON_PROXY_MIRROR_SIGNED", n: 2, targets: [["ghcr\\.io/", "GHCR"], ["127\\.0\\.0\\.1:5000/", "zot"]], label: "verify (candidate)",
+    done: "IRON_PROXY_MIRROR_DONE mode=${VERIFY_MODE} targets=2 signed=2 unsigned_refused=0",
+    mark: "IRON_PROXY_MIRROR_SIGNED", n: 2, targets: [["ghcr\\.io/", "GHCR"], ["127\\.0\\.0\\.1:5000/", "zot"]], label: "${VERIFY_MODE}",
   },
 };
 const LOG = '"$RUNNER_TEMP/engine.log"';
 function doneBody(job: EngineJob): string[] {
   const { done, mark, n, targets, label } = DONE_SPEC[job];
+  const quoted = (v: string) => (v.includes("${") ? `"${v}"` : `'${v}'`);
   const out = [
     "set -euo pipefail",
-    `grep -qx '${done}' ${LOG} \\`,
+    `grep -qx ${quoted(done)} ${LOG} \\`,
     '  || { echo "::error::engine did not print its completion line"; exit 1; }',
     `[[ "$(grep -c '^${mark} ' ${LOG})" == "${n}" ]] \\`,
     `  || { echo "::error::engine did not print ${n} ${mark} line(s)"; exit 1; }`,
@@ -336,10 +333,12 @@ function doneBody(job: EngineJob): string[] {
     out.push(`[[ "$(grep -c '^${mark} target=${pat}' ${LOG})" == "1" ]] \\`);
     out.push(`  || { echo "::error::engine did not print exactly one ${mark} line for ${name}"; exit 1; }`);
   }
-  out.push(`{ echo '### iron-proxy image ${label}'; echo '\`\`\`'; grep -E '^IRON_PROXY_(MIRROR|VISIBILITY)' ${LOG}; echo '\`\`\`'; } >> "$GITHUB_STEP_SUMMARY"`);
+  out.push(`{ echo ${quoted(`### iron-proxy image ${label}`)}; echo '\`\`\`'; grep -E '^IRON_PROXY_(MIRROR|VISIBILITY)' ${LOG}; echo '\`\`\`'; } >> "$GITHUB_STEP_SUMMARY"`);
   return out;
 }
-const DONE_LINES = Object.fromEntries(Object.entries(DONE_SPEC).map(([j, s]) => [j, s.done])) as Record<EngineJob, string>;
+// The completion line of each mode the engine runs in, and the job whose step requires it.
+const DONE_LINES: [string, EngineJob, string][] = (Object.keys(DONE_SPEC) as EngineJob[]).flatMap((j) =>
+  (j === "verify" ? VERIFY_MODES : [j]).map((m): [string, EngineJob, string] => [m, j, DONE_SPEC[j].done.replace("${VERIFY_MODE}", m)]));
 
 // The engine's calls that only read files or main: they need no token and print no completion line.
 const PURE_MODES = ["check-candidate", "print-candidate", "print-rehearsal"];
@@ -358,15 +357,17 @@ const JOB_KEYS: Record<JobName, string[]> = {
   "sign-ghcr": ["environment", "if", "needs", "permissions", "runs-on", "steps", "timeout-minutes"],
   "mirror-zot": ["environment", "if", "needs", "permissions", "runs-on", "steps", "timeout-minutes"],
   verify: ["if", "permissions", "runs-on", "steps", "timeout-minutes"],
-  "verify-candidate": ["if", "permissions", "runs-on", "steps", "timeout-minutes"],
 };
 const STEP_KEYS = new Set(["id", "name", "uses", "with", "run", "if", "shell", "env"]);
-const isVerify = (j: JobName) => j === "verify" || j === "verify-candidate";
+const isVerify = (j: JobName) => j === "verify";
+const MODE_ENV = { VERIFY_MODE: "${{ inputs.mode }}" };
+// The --mode a job's engine step passes.
+const modeArg = (j: EngineJob) => (isVerify(j) ? '"$VERIFY_MODE"' : j);
 // The rehearsal holds no token at all; the approval and the pure engine modes need none.
 const ENGINE_STEP_ENV = (j: EngineJob): Record<string, string> | undefined =>
   j === "rehearse"
     ? undefined
-    : { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}", ...(isVerify(j) ? { DOPPLER_TOKEN: "${{ secrets.DOPPLER_TOKEN_PRD }}" } : {}) };
+    : { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}", ...(isVerify(j) ? { DOPPLER_TOKEN: "${{ secrets.DOPPLER_TOKEN_PRD }}", ...MODE_ENV } : {}) };
 // The crane install, the same body in every job: the only INLINE step allowed to write $GITHUB_PATH
 // (cosign-installer and the bridge action write it or $GITHUB_ENV from their own pinned code).
 const CRANE_STEP = "Install crane (pinned, sha256-checked)";
@@ -383,7 +384,7 @@ const CRANE_INSTALL = [
 const ENGINE_STEP_BODY = (j: EngineJob): string[] => [
   "set -euo pipefail",
   (isVerify(j) ? "doppler run --only-secrets ZOT_PULL_USER --only-secrets ZOT_PULL_TOKEN -- env -u DOPPLER_TOKEN " : "") +
-    `bash scripts/iron-proxy-image-mirror.sh --mode ${j} 2>&1 | tee ${LOG}`,
+    `bash scripts/iron-proxy-image-mirror.sh --mode ${modeArg(j)} 2>&1 | tee ${LOG}`,
 ];
 const GRYPE_INSTALL = [
   "set -euo pipefail",
@@ -404,16 +405,17 @@ const APPROVAL_BODY = [
   `jq -e '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length > 0' <<<"$out" >/dev/null \\`,
   refuse("the approval environment lists no reviewer"),
   `jq -e '.can_admins_bypass == false' <<<"$out" >/dev/null \\`,
-  refuse("an administrator can bypass the approval environment"),
+  refuse("can_admins_bypass is not false: an administrator can bypass, or GitHub did not return the field"),
   `pol="$(gh api --paginate "repos/\${GITHUB_REPOSITORY}/environments/${APPROVAL_ENV}/deployment-branch-policies")" \\`,
   refuse("the approval environment's branch policies could not be read"),
-  `jq -e '.branch_policies as $p | ($p | length) > 0 and all($p[]; .type == "branch" and .name == "main")' <<<"$pol" >/dev/null \\`,
+  "# --paginate prints one document per page: -s reads them all, so a rule on a later page counts too.",
+  `jq -es 'map(.branch_policies[]) as $p | ($p | length) > 0 and all($p[]; .type == "branch" and .name == "main")' <<<"$pol" >/dev/null \\`,
   refuse("the approval environment admits more than main"),
   'echo "IRON_PROXY_MIRROR_APPROVAL environment=protected"',
 ];
 // Every step of every job, in order. A step without `run` here has its body pinned elsewhere or, for the
 // throwaway zot and the bridge teardown, not at all.
-type StepSpec = { key: string; run?: string[]; if?: string; env?: Record<string, string>; with?: Record<string, unknown> };
+type StepSpec = { key: string; id?: string; run?: string[]; if?: string; env?: Record<string, string>; with?: Record<string, unknown> };
 const CHECKOUT = "actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5";
 const BUILDX_ACTION = "docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f";
 const BRIDGE = "./.github/actions/cf-tunnel-registry-bridge";
@@ -432,12 +434,18 @@ const checkCandidate: StepSpec = {
 };
 const nameTag = (key: string, mode: string): StepSpec => ({
   key,
+  id: "recipe",
   run: one(`tag="$(bash scripts/iron-proxy-image-mirror.sh --mode ${mode})"\necho "tag=\${tag}" >> "$GITHUB_OUTPUT"`),
 });
 const engineSteps = (j: EngineJob, key: string): StepSpec[] => [
   { key, run: ENGINE_STEP_BODY(j), env: ENGINE_STEP_ENV(j) },
-  { key: "Require the engine's completion line", run: doneBody(j) },
+  { key: "Require the engine's completion line", run: doneBody(j), env: isVerify(j) ? MODE_ENV : undefined },
 ];
+const upstreamCheck: StepSpec = {
+  key: "Check that the source commit is on upstream's main",
+  env: TAG_ENV,
+  run: one('bash scripts/iron-proxy-build.sh --check-upstream "$RECIPE_TAG"'),
+};
 const scan: StepSpec = { key: "Scan the built image", env: TAG_ENV, run: one('bash scripts/iron-proxy-build.sh --scan "$RECIPE_TAG" --out "$RUNNER_TEMP/iron-proxy"') };
 const grype: StepSpec = { key: "Install Grype and its database (pinned, sha256-checked)", run: GRYPE_INSTALL };
 const bridge = (extra: Record<string, unknown> = {}): StepSpec => ({
@@ -463,8 +471,8 @@ const STEPS = (buildkit: string): Record<JobName, StepSpec[]> => ({
     ...tools,
     nameTag("Name the recipe to rehearse", "print-rehearsal"),
     ...[
-      { key: "Check that the source commit is on upstream's main", env: TAG_ENV, run: one('bash scripts/iron-proxy-build.sh --check-upstream "$RECIPE_TAG"') },
-      { key: BUILDX_ACTION, with: { "driver-opts": `image=${buildkit}` } },
+      upstreamCheck,
+      { key: BUILDX_ACTION, id: "buildx", with: { "driver-opts": `image=${buildkit}` } },
       { key: "Build the recipe and run the binary once", env: TAG_ENV, run: one('bash scripts/iron-proxy-build.sh --recipe "$RECIPE_TAG" --out "$RUNNER_TEMP/iron-proxy" --rehearse') },
       grype,
       scan,
@@ -477,23 +485,25 @@ const STEPS = (buildkit: string): Record<JobName, StepSpec[]> => ({
     tools[0],
     checkCandidate,
   ],
+  // No cosign: this job neither signs nor checks a signature.
   "publish-ghcr": [
-    ...tools,
+    ...tools.filter((s) => s.key !== COSIGN_INSTALLER),
     checkCandidate,
     nameTag("Name the candidate", "print-candidate"),
-    { key: BUILDX_ACTION, with: { cleanup: false, "driver-opts": `image=${buildkit}` } },
+    upstreamCheck,
+    { key: BUILDX_ACTION, id: "buildx", with: { cleanup: false, "driver-opts": `image=${buildkit}` } },
     { key: "Build the candidate", env: TAG_ENV, run: one('bash scripts/iron-proxy-build.sh --recipe "$RECIPE_TAG" --out "$RUNNER_TEMP/iron-proxy"') },
     grype,
     scan,
     { key: "Remove the builder", env: { BUILDER: "${{ steps.buildx.outputs.name }}" }, run: one('docker buildx rm --force "$BUILDER"') },
+    checkCandidate,
     ...engineSteps("publish-ghcr", "Push to GHCR"),
   ],
   "sign-ghcr": [...tools, checkCandidate, ...engineSteps("sign-ghcr", "Sign at GHCR")],
   "mirror-zot": [...tools, bridge(), ...engineSteps("mirror-zot", "Copy the signature and the image to zot and verify"), teardown],
   verify: verifySteps("verify", "Verify both copies"),
-  "verify-candidate": verifySteps("verify-candidate", "Verify both copies of the candidate"),
 });
-type Workflow = { on: Record<string, unknown>; permissions?: unknown; defaults?: unknown; concurrency?: unknown; env?: Record<string, unknown>; jobs: Record<string, Job> };
+type Workflow = { "run-name"?: string; on: Record<string, unknown>; permissions?: unknown; defaults?: unknown; concurrency?: unknown; env?: Record<string, unknown>; jobs: Record<string, Job> };
 // The one BuildKit image the workflow's builders use, or a message.
 function workflowBuildkit(text: string): string {
   const all = [...text.matchAll(/^\s*driver-opts:\s*image=(\S+)\s*$/gm)].map((m) => m[1]);
@@ -510,12 +520,15 @@ function stepProblems(wf: Workflow, text: string, j: JobName): string[] {
   const problems: string[] = [];
   if (JSON.stringify(got.map(stepKey)) !== JSON.stringify(want.map((s) => s.key))) problems.push(`${j}: steps are ${JSON.stringify(got.map(stepKey))}`);
   want.forEach((w, i) => {
-    const g = got.find((s) => stepKey(s) === w.key) ?? got[i];
+    // The nth step of a key is compared with the nth one wanted: publish-ghcr reads main twice.
+    const nth = want.slice(0, i).filter((s) => s.key === w.key).length;
+    const g = got.filter((s) => stepKey(s) === w.key)[nth] ?? got[i];
     const at = `${j}/${w.key}`;
     const same = (field: string, a: unknown, b: unknown) => {
       const sorted = (v: unknown) => JSON.stringify(v && typeof v === "object" && !Array.isArray(v) ? Object.entries(v).sort() : v ?? null);
       if (sorted(a) !== sorted(b)) problems.push(`${at}: ${field} is ${sorted(a)}`);
     };
+    same("id", g?.id, w.id);
     same("if", g?.if, w.if);
     same("env", g?.env, w.env);
     same("with", g?.with, w.with);
@@ -551,6 +564,9 @@ describe("Guard 2 — mirror workflow shape", () => {
     expect(dispatch.inputs!.mode.default).toBe("verify");
     expect(dispatch.inputs!.mode.options).toEqual(["verify", "verify-candidate", "mirror"]);
     expect(dispatch.inputs!.index_digest).toMatchObject({ type: "string", required: false, default: "" });
+    // The owner clicks on a run whose title says what it publishes.
+    expect(wf["run-name"]).toBe("${{ github.event_name == 'workflow_dispatch' && format('iron-proxy image {0} {1}', inputs.mode, inputs.index_digest) || '' }}");
+    expect(Object.keys(wf).sort(), "workflow keys").toEqual(["concurrency", "defaults", "env", "jobs", "name", "on", "permissions", "run-name"]);
   });
 
   it("carries no copy of the pin", () => {
@@ -559,7 +575,7 @@ describe("Guard 2 — mirror workflow shape", () => {
     if (pin.candidate !== "none") expect(text).not.toContain(pin.candidate);
   });
 
-  it("has exactly the seven reviewed jobs, each with its exact gate, needs, permissions and environment", () => {
+  it("has exactly the six reviewed jobs, each with its exact gate, needs, permissions and environment", () => {
     expect(wf.permissions).toEqual({});
     // A default shell of `true {0}` would turn every run step into a no-op (test-design review, 2026-12-06;
     // the same spellings .github/scripts/test/test-infra-suite-registration-mutations.sh refuses).
@@ -585,6 +601,50 @@ describe("Guard 2 — mirror workflow shape", () => {
 
   it.each(Object.keys(JOBS) as JobName[])("%s runs exactly its reviewed steps, in order, each with its own body, condition, env and inputs", (j) => {
     expect(stepProblems(wf, text, j)).toEqual([]);
+  });
+
+  it.each([["rehearse", "recipe"], ["publish-ghcr", "recipe"], ["publish-ghcr", "buildx"]] as [JobName, string][])(
+    "%s: another id on the step whose output later steps read (%s) is reported, because GitHub reads an unknown id as empty", (j, id) => {
+      const bad = structuredClone(wf);
+      const s = bad.jobs[j].steps!.find((x) => (x as { id?: string }).id === id) as { id?: string };
+      s.id = `${id}_2`;
+      expect(stepProblems(bad, text, j)).toEqual([expect.stringMatching(new RegExp(`: id is "${id}_2"$`))]);
+    });
+  it("the second read of main in publish-ghcr is compared on its own, not with the first", () => {
+    const bad = structuredClone(wf);
+    const s = bad.jobs["publish-ghcr"].steps!.filter((x) => x.name === checkCandidate.key)[1];
+    s.env = {};
+    expect(stepProblems(bad, text, "publish-ghcr")).toEqual([expect.stringMatching(/still names this candidate: env is /)]);
+  });
+
+  // The approval step's own body, on the answers GitHub gives. gh is a stub; jq is the real one.
+  describe("the approval environment's live check", () => {
+    const body = wf.jobs.approve.steps![0].run!;
+    const env = (over: object = {}) => ({
+      protection_rules: [{ type: "required_reviewers", reviewers: [{ type: "User", reviewer: { id: 1 } }] }, { type: "branch_policy" }],
+      can_admins_bypass: false, ...over,
+    });
+    const main = { branch_policies: [{ name: "main", type: "branch" }] };
+    const page = (name: string, type = "branch") => ({ branch_policies: [{ name, type }] });
+    const run = (e: object, pages: object[]) =>
+      spawnSync("bash", ["-c", `gh() { case "$*" in *deployment-branch-policies*) printf '%s' "$POLICIES" ;; *) printf '%s' "$ENVIRONMENT" ;; esac; }\n${body}\necho PASSED\n`],
+        { encoding: "utf8", timeout: 15_000, env: gitCleanEnv({ GITHUB_REPOSITORY: "o/r", ENVIRONMENT: JSON.stringify(e), POLICIES: pages.map((p) => JSON.stringify(p)).join("") }) as unknown as NodeJS.ProcessEnv });
+    it("passes on a reviewer, no admin bypass and main only", () => expect(run(env(), [main])).toMatchObject({ status: 0, stdout: expect.stringMatching(/PASSED\n$/) }));
+    it.each([
+      ["another branch on the first of two pages", env(), [page("evil/*"), main], /admits more than main/],
+      ["another branch on the second page", env(), [main, page("release")], /admits more than main/],
+      ["a tag named main", env(), [page("main", "tag")], /admits more than main/],
+      ["no policy at all", env(), [{ branch_policies: [] }], /admits more than main/],
+      ["an administrator may bypass", env({ can_admins_bypass: true }), [main], /can_admins_bypass is not false/],
+      ["the bypass field is missing", env({ can_admins_bypass: undefined }), [main], /can_admins_bypass is not false.*did not return the field/],
+      ["no reviewer is listed", env({ protection_rules: [{ type: "required_reviewers", reviewers: [] }, { type: "branch_policy" }] }), [main], /lists no reviewer/],
+      ["no protection rules", env({ protection_rules: [] }), [main], /no required reviewers or no branch policy/],
+    ] as [string, object, object[], RegExp][])("refuses: %s", (_label, e, pages, says) => {
+      const r = run(e, pages);
+      expect(r.status).toBe(1);
+      expect(r.stdout).toMatch(says);
+      expect(r.stdout).not.toContain("PASSED");
+    });
   });
 
   it("every job installs crane with the one pinned body, and no other inline step writes $GITHUB_PATH or $GITHUB_ENV", () => {
@@ -617,7 +677,7 @@ describe("Guard 2 — mirror workflow shape", () => {
       expect(run.trimStart().startsWith("set -euo pipefail\n"), `${j}: pipefail first`).toBe(true);
       expect(run, `${j}: no escape hatch`).not.toMatch(/\|\||set\s+[+]e|exit\s+0|\\\s*\n/);
       const modes = [...run.matchAll(/--mode\s+(\S+)/g)].map((m) => m[1]);
-      expect(modes, `${j}: --mode`).toEqual([j]);
+      expect(modes, `${j}: --mode`).toEqual([modeArg(j)]);
       expect(runLines(run), `${j}: engine step body`).toEqual(ENGINE_STEP_BODY(j));
       expect(run, `${j}: the engine's output goes to the log the completion step reads`).toContain(`2>&1 | tee ${LOG}`);
       const done = steps[at + 1];
@@ -628,11 +688,12 @@ describe("Guard 2 — mirror workflow shape", () => {
     }
   });
 
-  it("each job installs the pinned cosign once, before the engine, and reusable-release.yml pins the same installer and version", () => {
+  it("each job that signs or checks a signature installs the pinned cosign once, before the engine; publish-ghcr installs none; and reusable-release.yml pins the same installer and version", () => {
     for (const j of ENGINE_JOBS) {
       const steps = wf.jobs[j].steps ?? [];
       const installs = steps.map((s, i) => [s, i] as const).filter(([s]) => (s.uses ?? "").startsWith("sigstore/cosign-installer@"));
-      expect(installs.length, `${j}: cosign installer steps`).toBe(1);
+      expect(installs.length, `${j}: cosign installer steps`).toBe(j === "publish-ghcr" ? 0 : 1);
+      if (installs.length === 0) continue;
       const [s, i] = installs[0];
       expect(s.uses, `${j}: installer SHA`).toBe(COSIGN_INSTALLER);
       expect(s.with?.["cosign-release"], `${j}: cosign version`).toBe(COSIGN_RELEASE);
@@ -649,9 +710,8 @@ describe("Guard 2 — mirror workflow shape", () => {
 
   // The completion body run as bash against synthesized logs, so a check line dropped from both the
   // generator and the workflow still reds here.
-  it.each(Object.keys(DONE_SPEC))("%s: the completion step passes only on a log with its line, its count and one marker per target", (j) => {
-    const job = j as EngineJob;
-    const { done, mark, targets } = DONE_SPEC[job];
+  it.each(DONE_LINES)("%s: the completion step passes only on a log with its line, its count and one marker per target", (mode, job, done) => {
+    const { mark, targets } = DONE_SPEC[job];
     const markers = targets.map(([pat]) => `${mark} target=${pat.replace(/\\/g, "")}x@sha256:00`);
     const runDone = (log: string[]) => {
       const dir = mkdtempSync(path.join(tmpdir(), "mirror-done-"));
@@ -660,7 +720,7 @@ describe("Guard 2 — mirror workflow shape", () => {
         return spawnSync("bash", ["-c", doneBody(job).join("\n")], {
           encoding: "utf8",
           timeout: 15_000,
-          env: { PATH: process.env.PATH, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: path.join(dir, "summary") } as unknown as NodeJS.ProcessEnv,
+          env: { PATH: process.env.PATH, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: path.join(dir, "summary"), VERIFY_MODE: mode } as unknown as NodeJS.ProcessEnv,
         }).status;
       } finally {
         rmSync(dir, { recursive: true, force: true });
@@ -668,6 +728,7 @@ describe("Guard 2 — mirror workflow shape", () => {
     };
     expect(runDone([...markers, done]), "good log").toBe(0);
     expect(runDone(markers), "no completion line").toBe(1);
+    expect(runDone([...markers, done.replace(/mode=\S+/, "mode=other")]), "another mode's completion line").toBe(1);
     expect(runDone([done]), "no marker").toBe(1);
     if (markers.length > 1) expect(runDone([markers[0], done]), "a target's marker missing").toBe(1);
     expect(runDone([...markers, markers[0], done]), "a duplicated marker").toBe(1);
@@ -677,10 +738,8 @@ describe("Guard 2 — mirror workflow shape", () => {
 
   it("only the zot jobs run a bridge, the read-only ones without the push login, and no job near a build or the signing token names Doppler", () => {
     const bridges = (j: string) => (wf.jobs[j].steps ?? []).filter((s) => (s.uses ?? "") === BRIDGE);
-    for (const j of ["verify", "verify-candidate"]) {
-      expect(bridges(j).length, j).toBe(1);
-      expect(bridges(j)[0].with?.["skip-docker-login"], j).toBe("true");
-    }
+    expect(bridges("verify").length).toBe(1);
+    expect(bridges("verify")[0].with?.["skip-docker-login"]).toBe("true");
     expect(bridges("mirror-zot").length).toBe(1);
     for (const j of ["rehearse", "approve", "publish-ghcr", "sign-ghcr"]) {
       expect(bridges(j), j).toEqual([]);
@@ -728,18 +787,19 @@ const PIN_INPUT_LINES = [
   'PIN_DIGEST="$(pin_field digest)"',
   'PIN_TAG="$(pin_field mirror_tag)"',
   'CANDIDATE="$(pin_field candidate)"',
-  'UPSTREAM_REPO="$(pin_field upstream_repo)"',
   'MIRROR_REPO="$(pin_field mirror_repo)"',
 ];
 // The one block that turns a mode into an image: the only writer of DIGEST and MIRROR_TAG.
 const SELECTION = [
   'case "${MODE}:${CANDIDATE}" in',
-  'verify:* | rehearse:none) DIGEST="$PIN_DIGEST" MIRROR_TAG="$PIN_TAG" ;;',
+  'verify:*) DIGEST="$PIN_DIGEST" MIRROR_TAG="$PIN_TAG" ;;',
+  // A rehearsal without a candidate checks what was built: another BuildKit writes other index bytes.
+  'rehearse:none) DIGEST="$(layout_digest)" MIRROR_TAG="$PIN_TAG" || exit 1 ;;',
   "*:none) fail STAGE MSG ;;",
   '*) DIGEST="$(recipe_digest "$CANDIDATE")" MIRROR_TAG="$CANDIDATE" || exit 1 ;;',
   "esac",
 ];
-const SELECTION_WRITERS = [SELECTION[1], SELECTION[3]];
+const SELECTION_WRITERS = [SELECTION[1], SELECTION[2], SELECTION[4]];
 
 describe("Guard 2 — the signing identity and every target are pinned in the engine, written once each (PR-3a0)", () => {
   const text = read(ENGINE);
@@ -751,7 +811,7 @@ describe("Guard 2 — the signing identity and every target are pinned in the en
     expect(writersOf(text, name), `${name} writers`).toEqual([want]);
   });
 
-  it.each(["DIGEST", "MIRROR_TAG"])("%s is written only by the two arms of the selection block", (name) => {
+  it.each(["DIGEST", "MIRROR_TAG"])("%s is written only by the three arms of the selection block", (name) => {
     expect(writersOf(text, name)).toEqual(SELECTION_WRITERS);
   });
 
@@ -859,9 +919,9 @@ describe("Guard 2 — the signing identity and every target are pinned in the en
 // - push(), the one write of locally built bytes, is defined once with a pinned body around the one `crane push`
 //   and called by exactly two arm lines; assert_tag_free() is pinned whole, and every mode's arm is pinned
 //   statement by statement, so the tag is read before the push (Guard B4);
-// - cosign is named on exactly four lines (CTO F41 as amended by F45 and F47): the one `cosign sign` inside
+// - cosign is named on exactly five lines (CTO F41 as amended by F45 and F47): the one `cosign sign` inside
 //   sign(), the one `cosign verify` inside cosign_verify(), the `command -v cosign` presence check, and the
-//   tool-integrity loop that names it as data. sign(), cosign_verify() and probe_signature() are each
+//   tool-integrity loop that names it as data and skips it for publish-ghcr. sign(), cosign_verify() and probe_signature() are each
 //   defined once with pinned bodies or callers: sign is called by one bare statement in the sign-ghcr arm,
 //   cosign_verify only from probe_signature, and probe_signature only from assert_signed,
 //   assert_unsigned_refused and sign;
@@ -912,10 +972,15 @@ const VERIFY_ARM = [
   '|| fail setup "crane could not log in to zot through the bridge"',
   "assert_zot_reachable",
   'assert_ghcr_private "$PACKAGE"',
-  'verify_target "$GHCR_REF"',
-  'assert_signed "$GHCR_REPO"',
-  'verify_target "$ZOT_REF"',
-  'assert_signed "$ZOT_REPO"',
+  "bad=0",
+  'check_copy "$GHCR_REF" "$GHCR_REPO" || bad=1',
+  'check_copy "$ZOT_REF" "$ZOT_REPO" || bad=1',
+  '[[ "$bad" -eq 0 ]] || exit 1',
+];
+// The read-only modes' two checks of one copy.
+const CHECK_COPY_BODY = [
+  '( VERIFIED=0 SIGNED=0; verify_target "$1"; assert_signed "$2"; [[ "${VERIFIED} ${SIGNED}" == "1 1" ]] ) || return 1',
+  "VERIFIED=$((VERIFIED + 1)) SIGNED=$((SIGNED + 1))",
 ];
 const ARMS: Record<string, string[]> = {
   rehearse: [
@@ -997,6 +1062,7 @@ const COSIGN_VERIFY_BODY = [
 const COSIGN_PRESENCE_LINE = "command -v cosign >/dev/null || fail STAGE MSG";
 // The tool-integrity loop names cosign and crane as data (CTO F47).
 const TOOLS_LINE = "for tool in cosign crane timeout; do";
+const TOOLS_SKIP_LINE = '[[ "${MODE}:${tool}" != "publish-ghcr:cosign" ]] || continue';
 // cosign_verify is called by exactly this line, inside probe_signature().
 const COSIGN_VERIFY_CALL = 'err="$(cosign_verify "$ref" "$i" 2>&1 >/dev/null)" || rc=$?';
 // probe_signature is called by exactly these lines, one in each function.
@@ -1016,6 +1082,7 @@ const INTEGRITY_LINES = [
   `cosign_env="$(compgen -e | grep -E '^(COSIGN|SIGSTORE|TUF)_' || true)"`,
   `[[ -z "$cosign_env" ]] || fail setup "a COSIGN_*, SIGSTORE_* or TUF_* environment variable is set (\${cosign_env//$'\\n'/ }); cosign reads it to change where it signs, verifies or fetches its trust. Unset it in the calling step"`,
   TOOLS_LINE,
+  TOOLS_SKIP_LINE,
   '[[ "$(type -t "$tool")" == "file" ]] || fail setup "${tool} must resolve to a binary on PATH, not a function, alias or builtin"',
 ];
 // Measured on the engine: 12 crane calls, `command -v crane` and the tool-integrity loop. A normalised
@@ -1047,7 +1114,7 @@ const BC_CURL_LINE =
 const RISKY_TAIL = /crane|\bcopy\b|\bcurl\b|\$\(|`|\beval\b/;
 // Registry tools the engine and the library must not run, refused as a whole word anywhere, so a global
 // flag before the subcommand (`docker --context x push`) or any subcommand (`cosign attach`) is refused
-// too; cosign's four pinned lines above are the only exceptions. A neighbouring `.`, `-`, `$` or word character, or a following `=` or `\`, makes it a different
+// too; cosign's five pinned lines above are the only exceptions. A neighbouring `.`, `-`, `$` or word character, or a following `=` or `\`, makes it a different
 // word: `docker.io`, the engine's `^docker\.io/` pattern, `vnd.docker.`, `skip-docker-login` and `$ctr`
 // stay green. A leading `/` or `\` does not (`/usr/bin/docker`, `\docker`).
 const REGISTRY_TOOLS = /(?<![\w.$-])(?:oras|skopeo|gcrane|regctl|docker|podman|buildah|nerdctl|ctr|cosign|helm)(?![\w.=\\-])/;
@@ -1121,7 +1188,7 @@ function engineProblems(text: string): string[] {
   const problems: string[] = [];
   // bodyOf pins the FIRST definition; bash runs the LAST, so a second one must red.
   const code = shellCode(text);
-  for (const f of ["copy", "retry", "sign", "cosign_verify", "probe_signature", "is_unsigned_answer", "assert_signed", "assert_unsigned_refused", "assert_sig_tag_at_ghcr", "push", "assert_tag_free", "assert_layout", "recipe_digest", "pin_field", "verify_target"]) {
+  for (const f of ["copy", "retry", "sign", "cosign_verify", "probe_signature", "is_unsigned_answer", "assert_signed", "assert_unsigned_refused", "assert_sig_tag_at_ghcr", "push", "assert_tag_free", "assert_layout", "layout_digest", "check_copy", "recipe_digest", "pin_field", "verify_target"]) {
     const n = definitionCount(code, f);
     if (n !== 1) problems.push(`${f}() defined ${n} times (want exactly 1)`);
   }
@@ -1139,6 +1206,8 @@ function engineProblems(text: string): string[] {
   const tf = bodyOf(lines, "assert_tag_free() {");
   if (JSON.stringify(ps.body) !== JSON.stringify(PUSH_BODY)) problems.push(`push() body changed: ${JSON.stringify(ps.body)}`);
   if (JSON.stringify(tf.body) !== JSON.stringify(TAG_FREE_BODY)) problems.push(`assert_tag_free() body changed: ${JSON.stringify(tf.body)}`);
+  const cc = bodyOf(lines, "check_copy() {");
+  if (JSON.stringify(cc.body) !== JSON.stringify(CHECK_COPY_BODY)) problems.push(`check_copy() body changed: ${JSON.stringify(cc.body)}`);
   for (const [mode, want] of Object.entries(ARMS)) {
     const got = armOf(text, mode);
     if (JSON.stringify(got) !== JSON.stringify(want)) problems.push(`the ${mode} arm is not its reviewed statements: ${JSON.stringify(got)}`);
@@ -1148,7 +1217,8 @@ function engineProblems(text: string): string[] {
     (within(sg, i) && collapse(l) === SIGN_LINE) ||
     (within(cv, i) && collapse(l) === COSIGN_VERIFY_BODY[0]) ||
     collapse(l) === COSIGN_PRESENCE_LINE ||
-    collapse(l) === TOOLS_LINE;
+    collapse(l) === TOOLS_LINE ||
+    collapse(l) === TOOLS_SKIP_LINE;
   // sign is called by one bare statement, in the sign-ghcr arm.
   const mirrorArm = { start: lines.findIndex((l) => l === "  sign-ghcr)"), end: -1 };
   mirrorArm.end = mirrorArm.start < 0 ? -1 : lines.findIndex((l, i) => i > mirrorArm.start && l.trim() === ";;");
@@ -1306,7 +1376,7 @@ describe("Guard 2b self-test — the registry-write guard reds on each reviewed 
     ["14h a second push() definition", () => `${text}\nfunction push { :; }\n`, /push\(\) defined 2 times/],
     ["14i the layout check dropped from publish", () => text.replace("    assert_layout\n    ghcr_login\n", "    ghcr_login\n"), /the publish-ghcr arm is not its reviewed statements/],
     ["14j the layout check dropped from the rehearsal", () => text.replace('    assert_layout\n    push "$A"\n', '    push "$A"\n'), /the rehearse arm is not its reviewed statements/],
-    // The four cosign lines (CTO F41 as amended by F45/F47) and nothing wider.
+    // The pinned cosign lines (CTO F41 as amended by F45/F47) and nothing wider.
     ["13a a second cosign sign line inside sign()", () => insertAfter(text, SIGN, '  timeout -k 5 180 cosign sign --yes "${ZOT_REPO}@${DIGEST}" </dev/null || fail sign "x"'), /sign\(\) body changed/],
     ["13b cosign sign outside sign()", () => insertAfter(text, VT, '  cosign sign --yes "${ZOT_REPO}@${DIGEST}"'), /another registry-writing tool/],
     ["13c cosign verify outside cosign_verify()", () => insertAfter(text, VT, '  cosign verify "$1" >/dev/null'), /another registry-writing tool/],
@@ -1314,7 +1384,9 @@ describe("Guard 2b self-test — the registry-write guard reds on each reviewed 
     ["13e cosign copy", () => insertAfter(text, VT, '  cosign copy "$1" "$2"'), /another registry-writing tool/],
     ["13f cosign attach", () => insertAfter(text, VT, '  cosign attach signature "$1"'), /another registry-writing tool/],
     ["13g the pinned sign line moved out of sign()", () => insertAfter(text, VT, '  err="$(timeout -k 5 180 cosign sign --yes "${GHCR_REPO}@${DIGEST}" 2>&1 </dev/null)" || rc=$?'), /another registry-writing tool/],
-    ["13h sign called from the verify arm", () => text.replace('\n    verify_target "$ZOT_REF"\n    assert_signed "$ZOT_REPO"\n    ;;\nesac', '\n    sign\n    verify_target "$ZOT_REF"\n    assert_signed "$ZOT_REPO"\n    ;;\nesac'), SIGN_CALLS],
+    ["13h sign called from the verify arm", () => text.replace("\n    bad=0\n", "\n    sign\n    bad=0\n"), SIGN_CALLS],
+    ["15a the read-only modes stop caring about a bad zot copy", () => text.replace('check_copy "$ZOT_REF" "$ZOT_REPO" || bad=1', 'check_copy "$ZOT_REF" "$ZOT_REPO" || true'), /the verify \| verify-candidate arm is not its reviewed statements/],
+    ["15b check_copy() without the signature", () => text.replace('verify_target "$1"; assert_signed "$2"; ', 'verify_target "$1"; '), /check_copy\(\) body changed/],
     ["13i sign called from the rehearse arm", () => text.replace('    assert_unsigned_refused "$B_REPO"\n', '    assert_unsigned_refused "$B_REPO"\n    sign\n'), SIGN_CALLS],
     ["13i2 sign called from the mirror-zot arm", () => text.replace('    copy "${GHCR_REPO}@${SIG_DIGEST}" "$ZOT_SIG"\n', '    sign\n    copy "${GHCR_REPO}@${SIG_DIGEST}" "$ZOT_SIG"\n'), SIGN_CALLS],
     ["copy 6 the zot image copy reading GHCR by tag", () => text.replace('copy "${GHCR_REPO}@${DIGEST}" "$ZOT_REF"', 'copy "$GHCR_REF" "$ZOT_REF"'), ARM_SET],
@@ -1416,13 +1488,24 @@ describe("Guard 2b — the engine reads GHCR visibility before the push, after i
     expect(idx(a, 'assert_signed "$ZOT_REPO"'), "zot signature verified last").toBe(a.length - 1);
   });
 
-  it("verify: private before any digest verdict, and each target's signature is verified right after its digest check", () => {
+  it("verify: private before any digest verdict, and one bad copy neither hides the other nor passes", () => {
     const a = arm("verify | verify-candidate");
-    const priv = idx(a, 'assert_ghcr_private "$PACKAGE"');
-    expect(priv, "before the GHCR verdict").toBeLessThan(idx(a, 'verify_target "$GHCR_REF"'));
-    expect(priv, "before the zot verdict").toBeLessThan(idx(a, 'verify_target "$ZOT_REF"'));
-    expect(idx(a, 'assert_signed "$GHCR_REPO"')).toBe(idx(a, 'verify_target "$GHCR_REF"') + 1);
-    expect(idx(a, 'assert_signed "$ZOT_REPO"')).toBe(idx(a, 'verify_target "$ZOT_REF"') + 1);
+    const first = idx(a, 'check_copy "$GHCR_REF" "$GHCR_REPO" || bad=1');
+    expect(idx(a, 'assert_ghcr_private "$PACKAGE"'), "before the GHCR verdict").toBeLessThan(first);
+    const def = /^check_copy\(\) \{\n[\s\S]*?\n\}$/m.exec(text)?.[0];
+    expect(def).toBeTruthy();
+    // The engine's own check_copy and arm lines, with the two checks answering per registry: ok, bad, or a check that
+    // returns without counting.
+    const tail = a.slice(first - 1).join("\n");
+    const run = (ghcr: string, zot: string) =>
+      spawnSync("bash", ["-c", `set -euo pipefail\nVERIFIED=0 SIGNED=0 GHCR_REF=g GHCR_REPO=g ZOT_REF=z ZOT_REPO=z\n` +
+        `answer() { local v="$G"; [[ "$1" == g ]] || v="$Z"; echo "read $1"; [[ "$v" != bad ]] || exit 1; [[ "$v" == ok ]]; }\n` +
+        `verify_target() { if answer "$1"; then VERIFIED=$((VERIFIED + 1)); fi; }\nassert_signed() { SIGNED=$((SIGNED + 1)); }\n` +
+        `${def}\n${tail}\necho "counts $VERIFIED $SIGNED"\n`], { encoding: "utf8", timeout: 15_000, env: gitCleanEnv({ G: ghcr, Z: zot }) as unknown as NodeJS.ProcessEnv });
+    expect(run("ok", "ok")).toMatchObject({ status: 0, stdout: "read g\nread z\ncounts 2 2\n" });
+    for (const [g, z] of [["bad", "ok"], ["ok", "bad"], ["bad", "bad"], ["uncounted", "ok"], ["ok", "uncounted"]]) {
+      expect(run(g, z), `${g}/${z}`).toMatchObject({ status: 1, stdout: "read g\nread z\n" });
+    }
   });
 
   it("rehearse: the built bytes are checked before the push, and each copy is checked, asked the release fetch's question and refused by the real cosign", () => {
@@ -1544,7 +1627,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
   const extract = (): string => {
     // The engine's own source line, so deleting it from the engine reds this harness (ADR-280 decision 4).
     const source = /^source "\$ROOT\/scripts\/lib\/bearer-curl\.sh" .*$/m.exec(text)?.[0];
-    const parts = [/^fail\(\) \{.*\}$/m.exec(text)?.[0], source && `ROOT=${JSON.stringify(REPO_ROOT)}\n${source}`, /^REMEDY=.*$/m.exec(text)?.[0]];
+    const parts = [/^fail\(\) \{.*\}$/m.exec(text)?.[0], source && `ROOT="$TEST_ROOT"\n${source}`, /^REMEDY=.*$/m.exec(text)?.[0]];
     for (const f of FUNCS.slice(1)) parts.push(new RegExp(`^${f}\\(\\) \\{\\n[\\s\\S]*?\\n\\}$`, "m").exec(text)?.[0]);
     if (parts.some((p) => !p)) throw new Error("could not extract the engine's visibility functions");
     return parts.join("\n");
@@ -1576,7 +1659,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
       const script = `set -euo pipefail\nMIRROR_REPO=jikig-ai/iron-proxy\nMODE=${mode}\n${extract()}\n${fn} ${pkg}\necho REACHED-NEXT-STEP\n`;
       const r = spawnSync("bash", ["-c", script], {
         encoding: "utf8",
-        env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_TOKEN: token, HOME: dir, ...extraEnv } as unknown as NodeJS.ProcessEnv,
+        env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_TOKEN: token, HOME: dir, TEST_ROOT: REPO_ROOT, ...extraEnv } as unknown as NodeJS.ProcessEnv,
       });
       const opt = (f: string) => (existsSync(path.join(dir, f)) ? readFileSync(path.join(dir, f), "utf8") : "");
       return {
@@ -1821,7 +1904,7 @@ describe("Guard 2d — each cosign answer leads where CTO F36, F39, F42, F43 and
   const ZOT_REPO = "127.0.0.1:5000/jikig-ai/mirror-under-test";
   const GHCR_SIG = `${GHCR_REPO}:sha256-${HEX}`;
   const extract = (): string => {
-    const parts = [/^fail\(\) \{.*\}$/m.exec(text)?.[0], `ROOT=${JSON.stringify(REPO_ROOT)}`];
+    const parts = [/^fail\(\) \{.*\}$/m.exec(text)?.[0], 'ROOT="$TEST_ROOT"'];
     for (const want of IDENTITY_PIN_LINES) parts.push(text.split("\n").find((l) => l === want));
     for (const f of FUNCS) parts.push(new RegExp(`^${f}\\(\\) \\{(?:[^\\n]*\\}$|\\n[\\s\\S]*?\\n\\}$)`, "m").exec(text)?.[0]);
     if (parts.some((p) => !p)) throw new Error("could not extract the engine's signing functions");
@@ -1879,12 +1962,12 @@ describe("Guard 2d — each cosign answer leads where CTO F36, F39, F42, F43 and
       writeFileSync(path.join(bin, "sleep"), "#!/usr/bin/env bash\nexit 0\n");
       for (const b of ["cosign", "crane", "sleep"]) chmodSync(path.join(bin, b), 0o755);
       const script =
-        `set -euo pipefail\nMODE=${mode}\nDIGEST=${DIGEST}\nGHCR_REPO=${GHCR_REPO}\nGHCR_SIG=${GHCR_SIG}\nSIGNED=0\nREFUSED=0\n${extract()}\n` +
+        `set -euo pipefail\nMODE=${mode}\nDIGEST=${DIGEST}\nGHCR_REPO=${GHCR_REPO}\nZOT_REPO=${ZOT_REPO}\nGHCR_SIG=${GHCR_SIG}\nSIGNED=0\nREFUSED=0\n${extract()}\n` +
         `${call}\necho "REACHED-NEXT-STEP signed=$SIGNED refused=$REFUSED sig=\${SIG_DIGEST:-}"\n`;
       const r = spawnSync("bash", ["-c", script], {
         encoding: "utf8",
         timeout: 15_000,
-        env: { PATH: `${bin}:${process.env.PATH}`, HOME: dir } as unknown as NodeJS.ProcessEnv,
+        env: { PATH: `${bin}:${process.env.PATH}`, HOME: dir, TEST_ROOT: REPO_ROOT } as unknown as NodeJS.ProcessEnv,
       });
       return { rc: r.status, stdout: r.stdout, stderr: r.stderr, argv: records(path.join(dir, "argv")), crane: records(path.join(dir, "crane-argv")) };
     } finally {
@@ -1951,9 +2034,11 @@ describe("Guard 2d — each cosign answer leads where CTO F36, F39, F42, F43 and
   it.each([
     ["sign-ghcr", GHCR_REPO, ["unsigned", "unsigned"], /reason=unsigned .*read-after-write lag\. Re-run the failed job/],
     ["mirror-zot", GHCR_REPO, ["unsigned", "unsigned"], /reason=unsigned .*Dispatch the workflow again with mode=mirror/],
-    ["mirror-zot", ZOT_REPO, ["unsigned", "unsigned"], /reason=unsigned .*Escalate/],
-    ["verify", ZOT_REPO, ["unsigned", "unsigned"], /reason=unsigned .*possible tamper and follow .*iron-proxy-rebuild\.md/],
-    ["verify-candidate", GHCR_REPO, ["unsigned", "unsigned"], /reason=unsigned .*For a candidate, mode=mirror has not finished/],
+    ["mirror-zot", ZOT_REPO, ["unsigned", "unsigned"], /reason=unsigned .*Escalate to the CTO agent/],
+    ["verify", GHCR_REPO, ["unsigned", "unsigned"], /reason=unsigned .* carries no signature from the pinned identity pairs: treat it as a possible tamper and follow .*iron-proxy-rebuild\.md/],
+    ["verify", ZOT_REPO, ["unsigned", "unsigned"], /reason=unsigned .*zot lost the signature tag: follow the lost-copy steps\. Otherwise .*possible tamper/],
+    ["verify-candidate", ZOT_REPO, ["unsigned", "unsigned"], /reason=unsigned .*zot lost the signature tag: follow the lost-copy steps\. Otherwise .*possible tamper/],
+    ["verify-candidate", GHCR_REPO, ["unsigned", "unsigned"], /reason=unsigned .*has not finished, let it finish first\. When it was green, .*possible tamper/],
     ["verify", GHCR_REPO, ["wrongid", "wrongid"], /reason=identity_mismatch .*do not re-run/],
     ["verify", GHCR_REPO, ["othersigner", "othersigner"], /reason=not_verified .*trusted root.*Do not re-run/],
     ["verify", GHCR_REPO, ["wrongid", "timeout"], /reason=timeout .*Transient: re-run the failed job/],
@@ -2050,12 +2135,12 @@ describe("Guard 2d — each cosign answer leads where CTO F36, F39, F42, F43 and
       timeout: 15_000,
     });
 
-  it.each(Object.keys(DONE_SPEC))("%s: the engine prints exactly the completion line the workflow requires, and only with its exact counts", (mode) => {
+  it.each(DONE_LINES)("%s: the engine prints exactly the completion line the workflow requires, and only with its exact counts", (mode, _job, done) => {
     expect(tail, "the engine's count check and completion line").toBeTruthy();
-    const [v, s, r] = counts(DONE_LINES[mode as EngineJob]);
+    const [v, s, r] = counts(done);
     const good = runTail(mode, v, s, r);
     expect(good.status, good.stderr).toBe(0);
-    expect(good.stdout.trim()).toBe(DONE_LINES[mode as EngineJob]);
+    expect(good.stdout.trim()).toBe(done);
     for (const [dv, ds, dr] of [[1, 0, 0], [0, 1, 0], [0, 0, 1], [-1, 0, 0]]) {
       const bad = runTail(mode, v + dv, s + ds, r + dr);
       expect(bad.status, `${mode} ${v + dv} ${s + ds} ${r + dr}`).toBe(1);
@@ -2197,6 +2282,8 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     "scripts/iron-proxy-build.sh",
     // the classifier both Grype callers share; names the image in a comment
     "scripts/lib/injector-image-cve.jq",
+    "scripts/lib/injector-scan/canary.jq",
+    "scripts/lib/injector-scan/grype.yaml",
     // the infra-apply target list and reviewer ratchet that names the approval environment (a test)
     "plugins/soleur/test/terraform-target-parity.test.ts",
     // PR-3b2 of #11637: the release BLOCKED-notifier test pins the `iron_proxy_fetch` step wiring and the
@@ -2685,7 +2772,7 @@ describe("AC-B22 / AC-L8 — the fetch script, release mode, against stub crane 
     expect(r.rc).toBe(1);
     expect(r.stderr).toMatch(failLine("pull"));
     expect(r.calls.filter((c) => c.startsWith("crane manifest")).length).toBe(3);
-    for (const c of r.calls) expect(c.includes("docker.io"), c).toBe(false);
+    for (const c of r.calls) expect(c).not.toMatch(/docker\.io/);
   }, 60_000);
 
   it("a failed login, or no token, fails at login before any registry read", () => {
@@ -2866,7 +2953,7 @@ function releaseProblems(text: string): string[] {
   const ctx = (steps[build]?.with as Record<string, unknown> | undefined)?.["build-contexts"];
   if (typeof ctx !== "string" || ctx.trim() !== "egress-injector=${{ steps.iron_proxy_fetch.outputs.dir }}") problems.push("the build does not take the fetched directory as the egress-injector context");
   const code = text.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
-  if (code.includes("docker.io")) problems.push("the release workflow names docker.io");
+  if (/docker\.io/.test(code)) problems.push("the release workflow names docker.io");
   if (/--mode[ =]+test\b|mode test\b/.test(code)) problems.push("the release workflow can select test mode");
   const email = (steps.find((s) => s.name === "Email notification (release FAILED)")?.with as Record<string, string> | undefined)?.body ?? "";
   if (!email.includes("SOLEUR_IRON_PROXY_FETCH_FAILED") || !email.includes("steps.iron_proxy_fetch.outputs.fetch_failed_stage") || !/possible tamper/.test(email)) problems.push("the failure email does not name the fetch stage and the tamper label");
@@ -3019,13 +3106,14 @@ function mutate(text: string, from: string | RegExp, to: string): string {
 }
 // Git settings of a hook that runs this suite must not reach the fixtures' repositories.
 const cleanEnv = (extra: Record<string, string> = {}): NodeJS.ProcessEnv =>
-  ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_KEY|PRIVATE_KEY/.test(k))), ...extra }) as unknown as NodeJS.ProcessEnv;
+  ({ ...Object.fromEntries(Object.entries(gitCleanEnv()).filter(([k]) => !/TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_KEY|PRIVATE_KEY/.test(k))), ...extra }) as unknown as NodeJS.ProcessEnv;
 
 type Recipe = { name: string; text: string };
 type PinTable = Pick<Pin, "digest" | "mirror_tag" | "candidate"> & { binary_sha256: string };
 const IMAGE = /^[a-z0-9.-]+(?:\/[a-z0-9._-]+)+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$/;
 const RECIPE_KEYS: Record<string, RegExp> = {
-  SOURCE_REPO: /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/,
+  // Literal: the ancestry check clones whatever the recipe names, so another owner here would vouch for itself.
+  SOURCE_REPO: /^https:\/\/github\.com\/paradigmxyz\/iron-proxy$/,
   SOURCE_COMMIT: /^[0-9a-f]{40}$/,
   SOURCE_EPOCH: /^[1-9][0-9]{9}$/,
   BASE_TAG: /^v[0-9]+\.[0-9]+\.[0-9]+$/,
@@ -3093,10 +3181,33 @@ function recipeProblems(entries: Recipe[], pin: PinTable, buildkit: string): str
   }
   return problems;
 }
+// The shared Dockerfile's reviewed lines. Any other line is a problem; the patterns below only name the reason.
+const DOCKERFILE_LINES = [
+  "ARG GO_IMAGE",
+  "ARG BASE_IMAGE",
+  "FROM ${GO_IMAGE} AS build",
+  "ARG VERSION",
+  "ARG SOURCE_DATE_EPOCH",
+  "ENV CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org",
+  "WORKDIR /src",
+  "COPY --from=src . .",
+  "RUN git config --global --add safe.directory /src && go mod download && go mod verify",
+  'RUN go build -trimpath -buildvcs=true -ldflags "-s -w -X github.com/ironsh/iron-proxy/internal/version.Version=${VERSION}" -o /out/usr/local/bin/iron-proxy ./cmd/iron-proxy \\',
+  " && install -D -m 0644 LICENSE /out/usr/share/licenses/iron-proxy/LICENSE \\",
+  " && find /out -type d -exec chmod 0755 {} + && chmod 0755 /out/usr/local/bin/iron-proxy \\",
+  ' && find /out -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +',
+  "FROM ${BASE_IMAGE}",
+  "COPY --from=build --chown=0:0 /out/ /",
+  'ENTRYPOINT ["/usr/local/bin/iron-proxy"]',
+];
 // The shared Dockerfile only compiles: no upstream code is generated, run or tested, and nothing is mounted.
 function dockerfileProblems(text: string): string[] {
   const code = text.split("\n").filter((l) => !/^\s*#(?!\s*(?:syntax|escape|check)\s*=)/i.test(l)).join("\n").replace(/\\\n/g, " ");
   const problems: string[] = [];
+  const lines = text.split("\n").filter((l) => l.trim() !== "" && !/^\s*#(?!\s*(?:syntax|escape|check)\s*=)/i.test(l));
+  if (JSON.stringify(lines) !== JSON.stringify(DOCKERFILE_LINES)) {
+    problems.push(`not the reviewed lines: ${JSON.stringify(lines.find((l, i) => l !== DOCKERFILE_LINES[i]) ?? "a line is missing")}`);
+  }
   const froms = [...code.matchAll(/^\s*FROM\s+(.*)$/gim)].map((m) => m[1].trim());
   if (JSON.stringify(froms) !== JSON.stringify(["${GO_IMAGE} AS build", "${BASE_IMAGE}"])) problems.push(`stages are ${JSON.stringify(froms)}`);
   for (const [re, what] of [
@@ -3127,7 +3238,7 @@ describe("Guard B1 — a recipe is complete and names what it builds (#14436)", 
   const recipe = (tag: string, over: Record<string, string | undefined> = {}, tail = ""): Recipe => ({
     name: `${tag}.env`,
     text: `# a comment\n\n${Object.entries({
-      SOURCE_REPO: "https://github.com/up/stream", SOURCE_COMMIT: hex("a", 40), SOURCE_EPOCH: "1797652321", BASE_TAG: tag.replace(/-soleur\..*$/, ""),
+      SOURCE_REPO: "https://github.com/paradigmxyz/iron-proxy", SOURCE_COMMIT: hex("a", 40), SOURCE_EPOCH: "1797652321", BASE_TAG: tag.replace(/-soleur\..*$/, ""),
       BASE_TAG_COMMIT: hex("b", 40), GO_IMAGE: `r.example/go:1@sha256:${hex("1")}`, BASE_IMAGE: `r.example/base:x@sha256:${hex("2")}`,
       BUILDKIT_IMAGE: BK, BINARY_SHA256: hex("c"), INDEX_DIGEST: `sha256:${hex("d")}`, ...over,
     }).flatMap(([k, v]) => (v === undefined ? [] : [`${k}=${v}`])).join("\n")}\n${tail}`,
@@ -3138,6 +3249,11 @@ describe("Guard B1 — a recipe is complete and names what it builds (#14436)", 
 
   it("the committed recipes, pin table and workflow agree", () => {
     expect(recipeProblems(entries, pin, buildkit)).toEqual([]);
+  });
+
+  it("the recipes' repository is the one the daily watcher reads releases and advisories of", () => {
+    const watched = /^readonly UPSTREAM_GH_REPO="([^"]+)"$/m.exec(read(path.join(REPO_ROOT, "scripts/egress-injector-watch.sh")))?.[1];
+    expect(entries.map((e) => parseRecipe(e).values.SOURCE_REPO)).toEqual(entries.map(() => `https://github.com/${watched}`));
   });
 
   it("the build script's parser reads every committed recipe the way this test does", () => {
@@ -3166,6 +3282,7 @@ describe("Guard B1 — a recipe is complete and names what it builds (#14436)", 
     ["1 a key set twice", [recipe(T, {}, `SOURCE_EPOCH=1797652321\n`)], P, /SOURCE_EPOCH is set twice/, true],
     ["1 a line that is not KEY=value", [recipe(T, {}, "export X=1\n")], P, /not KEY=value/, true],
     ["1 an image without a digest", [recipe(T, { GO_IMAGE: "r.example/go:1" })], P, /GO_IMAGE has the wrong shape/, true],
+    ["1 another repository than upstream's", [recipe(T, { SOURCE_REPO: "https://github.com/other/iron-proxy" })], P, /SOURCE_REPO has the wrong shape/, false],
     ["2 BASE_TAG differs from the file name", [recipe(T, { BASE_TAG: "v0.64.0" })], P, /BASE_TAG is v0\.64\.0/, true],
     ["3 the candidate names a missing recipe", [recipe("v0.66.0-soleur.1")], P, /has no recipe/, false],
     ["3 the candidate row is empty", [recipe(T)], { ...P, candidate: "" }, /neither one .* tag nor none/, false],
@@ -3180,6 +3297,7 @@ describe("Guard B1 — a recipe is complete and names what it builds (#14436)", 
     ["8 the pin has no recipe", [recipe("v0.66.0-soleur.1")], OWN, /has no recipe/, false],
     ["8 an upstream pin other than the reviewed one", [recipe(T)], { ...P, mirror_tag: "v0.65.0", candidate: "none" }, /neither our own build nor the reviewed/, false],
   ];
+  it("no row is lost", () => expect(rows.length).toBeGreaterThanOrEqual(28));
   it.each(rows)("row %s", (_label, list, table, reason, scriptToo) => {
     expect(recipeProblems(list, table, BK)).toEqual(expect.arrayContaining([expect.stringMatching(reason)]));
     if (!scriptToo) return;
@@ -3217,6 +3335,12 @@ describe("Guard B1 — a recipe is complete and names what it builds (#14436)", 
     ["a syntax line", () => `# syntax=docker/dockerfile:1\n${dockerfile}`, /another Dockerfile frontend/],
     ["a third stage", () => `${dockerfile}\nFROM alpine:latest\n`, /stages are/],
     ["the checksum database switched off", () => mutate(dockerfile, "GOSUMDB=sum.golang.org", "GOSUMDB=off"), /GOSUMDB=sum\.golang\.org is not set/],
+    ["a later ENV line that overrides the first", () => mutate(dockerfile, "WORKDIR /src", "ENV GOSUMDB=off CGO_ENABLED=1\nWORKDIR /src"), /not the reviewed lines: "ENV GOSUMDB=off/],
+    ["modules left out of the checksum database", () => mutate(dockerfile, "GOSUMDB=sum.golang.org", "GOSUMDB=sum.golang.org GONOSUMDB=*"), /not the reviewed lines: "ENV /],
+    ["the checksum database off for one command", () => mutate(dockerfile, "go mod download", "GOSUMDB=off go mod download"), /not the reviewed lines: "RUN git config/],
+    ["go generate behind a flag", () => mutate(dockerfile, "RUN go build", "RUN go -C /src generate ./... && go build"), /not the reviewed lines: "RUN go -C/],
+    ["a file from another image", () => mutate(dockerfile, "ENTRYPOINT", "COPY --from=docker.io/x/y:latest /a /b\nENTRYPOINT"), /not the reviewed lines: "COPY --from=docker\.io/],
+    ["the last line lost", () => mutate(dockerfile, 'ENTRYPOINT ["/usr/local/bin/iron-proxy"]\n', ""), /a line is missing/],
   ] as [string, () => string, RegExp][])("row 7: %s", (_label, make, reason) => {
     expect(dockerfileProblems(make())).toEqual(expect.arrayContaining([expect.stringMatching(reason)]));
   });
@@ -3240,10 +3364,11 @@ function mirrorWorkflowProblems(text: string): string[] {
     if (s.if !== undefined || s["continue-on-error"] !== undefined) problems.push(`${what} can be skipped or ignored`);
   };
   const CHECK = /--mode check-candidate/;
-  const candidateCheck = (j: string) => {
-    const s = stepsOf(j)[find(j, CHECK)];
-    body(s, checkCandidate.run!, `${j}: the still-candidate check`);
-    if (s && s.env?.APPROVED_INDEX_DIGEST !== "${{ inputs.index_digest }}") problems.push(`${j}: the still-candidate check does not get the approved digest`);
+  const checks = (j: string): number[] => stepsOf(j).flatMap((s, i) => (CHECK.test(s.run ?? "") ? [i] : []));
+  const candidateCheck = (j: string, i: number | undefined, what = "the still-candidate check") => {
+    const s = i === undefined ? undefined : stepsOf(j)[i];
+    body(s, checkCandidate.run!, `${j}: ${what}`);
+    if (s && s.env?.APPROVED_INDEX_DIGEST !== "${{ inputs.index_digest }}") problems.push(`${j}: ${what} does not get the approved digest`);
   };
   if (CREDENTIAL.test(JSON.stringify(wf!.env ?? {}))) problems.push("the workflow env holds a credential");
   for (const [j, job] of jobs) {
@@ -3272,10 +3397,12 @@ function mirrorWorkflowProblems(text: string): string[] {
   }
   if (wf!.jobs.approve?.environment !== APPROVAL_ENV) problems.push("approve does not wait in the approval environment");
   body(stepsOf("approve")[0], APPROVAL_BODY, "approve: the live check of the environment");
-  for (const j of ["approve", "publish-ghcr", "sign-ghcr"]) candidateCheck(j);
-  if (find("publish-ghcr", CHECK) > find("publish-ghcr", BUILDS)) problems.push("publish-ghcr reads main only after the build starts");
+  for (const j of ["approve", "sign-ghcr"]) candidateCheck(j, checks(j)[0]);
   if (find("sign-ghcr", CHECK) > find("sign-ghcr", /--mode sign-ghcr/)) problems.push("sign-ghcr reads main only after the signature");
   const push = find("publish-ghcr", /--mode publish-ghcr/);
+  // Twice: a withdrawn candidate is not built, and one withdrawn during the build and the scan is not pushed.
+  candidateCheck("publish-ghcr", checks("publish-ghcr").find((i) => i < find("publish-ghcr", BUILDS)), "the still-candidate check before the build");
+  candidateCheck("publish-ghcr", checks("publish-ghcr").find((i) => i === push - 1), "the still-candidate check right before the push");
   const order: [string, RegExp][] = [["the build", /iron-proxy-build\.sh --recipe/], ["the scan", /iron-proxy-build\.sh --scan/], ["the builder's removal", /docker buildx rm/]];
   let prev = -1;
   for (const [what, re] of order) {
@@ -3283,8 +3410,10 @@ function mirrorWorkflowProblems(text: string): string[] {
     if (at < 0 || at <= prev || at >= push) problems.push(`publish-ghcr: ${what} is missing or out of order`);
     prev = at;
   }
-  const up = find("rehearse", /iron-proxy-build\.sh --check-upstream/);
-  if (up < 0 || up > find("rehearse", /iron-proxy-build\.sh --recipe/)) problems.push("rehearse does not check upstream's history before the build");
+  for (const j of ["rehearse", "publish-ghcr"]) {
+    const up = find(j, /iron-proxy-build\.sh --check-upstream/);
+    if (up < 0 || up > find(j, /iron-proxy-build\.sh --recipe/)) problems.push(`${j} does not check upstream's history before the build`);
+  }
   return problems;
 }
 // The ancestry check reads its own clone, never fetches a missing commit on demand, and fails on either answer.
@@ -3335,7 +3464,7 @@ describe("Guard B2 — no credential near a foreign build, no build near the sig
 
   it("the committed workflow has every property; a longer limit and a comment change nothing", () => {
     expect(mirrorWorkflowProblems(text)).toEqual([]);
-    expect(mirrorWorkflowProblems(`# a comment\n${mutate(text, "timeout-minutes: 60", "timeout-minutes: 90")}`)).toEqual([]);
+    expect(mirrorWorkflowProblems(`# a comment\n${mutate(text, "timeout-minutes: 90", "timeout-minutes: 120")}`)).toEqual([]);
     expect(upstreamCheckProblems(script)).toEqual([]);
   });
 
@@ -3359,7 +3488,7 @@ describe("Guard B2 — no credential near a foreign build, no build near the sig
     ]),
     ["4 a job outside the chain that can write packages", (w) => grant(w, "verify", { packages: "write" }), /verify can publish without the approval/],
     ["5 the reviewer check removed", (w) => { const s = step(w, "approve", /gh api/); s.run = mutate(s.run!, /jq -e '\[\.protection_rules\[\]\? \| select[\s\S]*?exit 1; \}\n/, ""); }, /the live check of the environment is changed/],
-    ["5 the branch check removed", (w) => { const s = step(w, "approve", /gh api/); s.run = mutate(s.run!, /jq -e '\.branch_policies[\s\S]*?exit 1; \}\n/, ""); }, /the live check of the environment is changed/],
+    ["5 the branch check removed", (w) => { const s = step(w, "approve", /gh api/); s.run = mutate(s.run!, /jq -es 'map\(\.branch_policies[\s\S]*?exit 1; \}\n/, ""); }, /the live check of the environment is changed/],
     ["5 a check softened with || true", (w) => { const s = step(w, "approve", /gh api/); s.run = mutate(s.run!, "exit 1; }", "true; }"); }, /the live check of the environment is changed/],
     ["5 the check under a step condition", (w) => void (step(w, "approve", /gh api/).if = "false"), /the live check of the environment can be skipped/],
     ["5 the check with continue-on-error", (w) => void (step(w, "approve", /gh api/)["continue-on-error"] = true), /the live check of the environment can be skipped/],
@@ -3370,16 +3499,23 @@ describe("Guard B2 — no credential near a foreign build, no build near the sig
     ["6 the build, with its sha256 check, after the push", (w) => move(w, "publish-ghcr", BUILD, null), /publish-ghcr: the build is missing or out of order/],
     ["6 the builder still running at the push", (w) => drop(w, "publish-ghcr", /docker buildx rm/), /publish-ghcr: the builder's removal is missing/],
     ["7 publish-ghcr in an environment with secrets", (w) => void (w.jobs["publish-ghcr"].environment = "infra-privileged"), /publish-ghcr builds inside an environment/],
-    ...(["approve", "publish-ghcr", "sign-ghcr"] as const).map((j): [string, Edit, RegExp] => [`9 the still-candidate check removed from ${j}`, (w) => drop(w, j, CHECK), new RegExp(`${j}: the still-candidate check is missing`)]),
-    ["9 the check after the build", (w) => move(w, "publish-ghcr", CHECK, null), /publish-ghcr reads main only after the build starts/],
+    ...(["approve", "sign-ghcr"] as const).map((j): [string, Edit, RegExp] => [`9 the still-candidate check removed from ${j}`, (w) => drop(w, j, CHECK), new RegExp(`${j}: the still-candidate check is missing`)]),
+    ["9 publish-ghcr without the check before the build", (w) => drop(w, "publish-ghcr", CHECK), /publish-ghcr: the still-candidate check before the build is missing/],
+    ["9 publish-ghcr without the check right before the push", (w) => { const s = w.jobs["publish-ghcr"].steps!; s.splice(s.findLastIndex((x) => CHECK.test(x.run ?? "")), 1); }, /publish-ghcr: the still-candidate check right before the push is missing/],
+    ["9 the second check without the digest", (w) => void delete w.jobs["publish-ghcr"].steps!.findLast((x) => CHECK.test(x.run ?? ""))!.env, /right before the push does not get the approved digest/],
     ["9 the check after the signature", (w) => move(w, "sign-ghcr", CHECK, null), /sign-ghcr reads main only after the signature/],
     ["10 publish-ghcr runs the binary through the script", (w) => { const s = step(w, "publish-ghcr", BUILD); s.run = mutate(s.run!, '/iron-proxy"', '/iron-proxy" --rehearse'); }, /publish-ghcr can execute the built binary/],
     ["10 publish-ghcr runs the binary itself", (w) => void w.jobs["publish-ghcr"].steps!.push({ name: "x", run: '"$RUNNER_TEMP/iron-proxy/iron-proxy" --version' }), /publish-ghcr can execute the built binary/],
-    ["11 the ancestry check removed", (w) => drop(w, "rehearse", /--check-upstream/), /rehearse does not check upstream's history/],
+    ...(["rehearse", "publish-ghcr"] as const).map((j): [string, Edit, RegExp] => [`11 the ancestry check removed from ${j}`, (w) => drop(w, j, /--check-upstream/), new RegExp(`${j} does not check upstream's history`)]),
     ["12 no jobs", (w) => void (w.jobs = {}), /no jobs to judge/],
   ];
+  it("no row is lost", () => expect(rows.length).toBeGreaterThanOrEqual(47));
   it.each(rows)("row %s", (_label, edit, reason) => {
     expect(mirrorWorkflowProblems(edited(edit))).toEqual(expect.arrayContaining([expect.stringMatching(reason)]));
+  });
+  it("the workflow, its checks and Terraform name one approval environment", () => {
+    const tf = read(path.join(REPO_ROOT, "apps/web-platform/infra/iron-proxy-publish-approval-environment.tf"));
+    expect([...tf.matchAll(/^ {2}environment\s*=\s*"([^"]*)"$/gm)].map((m) => m[1])).toEqual([APPROVAL_ENV]);
   });
   it("row 12: empty text", () => expect(mirrorWorkflowProblems("")).toEqual(["no jobs to judge"]));
 
@@ -3402,68 +3538,129 @@ describe("Guard B2 — no credential near a foreign build, no build near the sig
   });
 });
 
-// Guard B3. Every workflow that builds the image or fetches the binary for tests, found by search.
+// Guard B3. Three closed sets, so a new way in is a change of a list and not a gap in a pattern: the jobs that may
+// write packages, and, for every workflow that builds the image or fetches the binary for a test, the actions it may
+// use. Stated limit: a `run` line in a reviewed file (`gh release upload`, `base64`, `curl`) is caught by review.
+const PACKAGE_WRITERS = [
+  "build-inngest-bootstrap-image.yml *",
+  "build-inngest-bootstrap-image.yml build",
+  "build-inngest-config-bundle.yml build-sign-publish",
+  "iron-proxy-image-mirror.yml publish-ghcr",
+  "iron-proxy-image-mirror.yml sign-ghcr",
+  "reusable-release.yml release",
+  "version-bump-and-release.yml *",
+  "version-bump-and-release.yml release",
+  "web-platform-release.yml *",
+  "web-platform-release.yml release",
+];
+// `*` is a grant at the top of the file, which covers every job without a block of its own.
+function packageWriters(files: { path: string; text: string }[]): string[] {
+  const writes = (p: unknown) => p === "write-all" || (typeof p === "object" && p !== null && (p as Record<string, string>).packages === "write");
+  return files.flatMap((f) => {
+    const wf = parseYaml(f.text) as Workflow | null;
+    return [...(writes(wf?.permissions) ? [`${f.path} *`] : []), ...Object.entries(wf?.jobs ?? {}).flatMap(([j, job]) => (writes(job.permissions) ? [`${f.path} ${j}`] : []))];
+  }).sort();
+}
+// In lower case, as GitHub compares them. No upload action is here, and setup-node caches npm only.
+const INJECTOR_ACTIONS = [
+  "./.github/actions/cf-tunnel-registry-bridge", "actions/checkout", "actions/setup-node", "docker/build-push-action",
+  "docker/setup-buildx-action", "dopplerhq/cli-action", "sigstore/cosign-installer",
+];
 function publicCopyProblems(files: { path: string; text: string }[]): string[] {
   const problems: string[] = [];
   let judged = 0;
   for (const f of files) {
-    const steps = Object.values((parseYaml(f.text) as Workflow | null)?.jobs ?? {}).flatMap((j) => j.steps ?? []);
-    if (!steps.some((s) => /iron-proxy-build\.sh\b|fetch-iron-proxy-binary\.sh\s+--mode\s+test\b/.test((s.run ?? "").replace(/\\\n\s*/g, " ")))) continue;
+    const jobs = Object.values((parseYaml(f.text) as Workflow | null)?.jobs ?? {});
+    // Any spelling of the test fetch counts: only the literal release form, whose job reads the published image, does not.
+    const code = JSON.stringify(jobs).replaceAll("fetch-iron-proxy-binary.sh --mode release ", "");
+    if (!/iron-proxy-build\.sh|fetch-iron-proxy-binary\.sh/.test(code)) continue;
     judged++;
-    for (const s of steps) {
-      const uses = s.uses ?? "";
-      if (/^actions\/cache(?:\/save|\/restore)?@/.test(uses)) problems.push(`${f.path}: a cache step`);
-      if (/^actions\/setup-go@/.test(uses)) problems.push(`${f.path}: setup-go caches the build`);
-      if (/type=gha\b/.test(JSON.stringify(s))) problems.push(`${f.path}: a public build cache`);
-      // Only named result files may be uploaded, never a directory or a pattern.
-      const paths = String(s.with?.path ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
-      if (/^actions\/upload-artifact@/.test(uses) && !(paths.length > 0 && paths.every((x) => /^[^*?]+\.json$/.test(x)))) problems.push(`${f.path}: an upload that is not limited to result files`);
+    for (const job of jobs) {
+      const called = (job as { uses?: string }).uses;
+      if (called !== undefined) problems.push(`${f.path}: calls the workflow ${called}`);
+      for (const s of job.steps ?? []) {
+        const name = (s.uses ?? "").replace(/@.*$/, "").toLowerCase();
+        const all = JSON.stringify(s);
+        if (s.uses !== undefined && !INJECTOR_ACTIONS.includes(name)) problems.push(`${f.path}: ${name} is not a reviewed action`);
+        if (/cache-to|type=gha\b/i.test(all)) problems.push(`${f.path}: a build cache is written`);
+        if (!["undefined", "false"].includes(String(s.with?.push)) || /type=registry|--push\b/.test(all)) problems.push(`${f.path}: a build is pushed`);
+        if (name === "docker/build-push-action" && s.env?.DOCKER_BUILD_RECORD_UPLOAD !== "false") problems.push(`${f.path}: the build record is uploaded`);
+      }
     }
   }
   if (judged === 0) problems.push("no workflow that builds or fetches the injector was found");
   return problems;
 }
 
-describe("Guard B3 — no public copy of the injector (#14436)", () => {
+describe("Guard B3 — no public copy of the injector, and no other job that can publish it (#14436)", () => {
   const dir = path.join(REPO_ROOT, ".github/workflows");
   const files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).map((f) => ({ path: f, text: read(path.join(dir, f)) }));
   const measure = path.basename(MEASURE_WF);
-  // Add one step to one job of a workflow.
-  const withStep = (name: string, job: string, step: Step) =>
+  // Edit one parsed workflow; an edit that changes nothing is an error.
+  const withEdit = (name: string, edit: (wf: Workflow) => void) =>
     files.map((f) => {
       if (f.path !== name) return f;
       const wf = parseYaml(f.text) as Workflow;
-      if (!wf.jobs[job]?.steps) throw new Error(`no job ${job} in ${name}`);
-      wf.jobs[job].steps!.push(step);
+      const before = JSON.stringify(wf);
+      edit(wf);
+      if (JSON.stringify(wf) === before) throw new Error(`the edit of ${name} changed nothing`);
       return { ...f, text: JSON.stringify(wf) };
     });
+  const withStep = (name: string, job: string, step: Step) => withEdit(name, (wf) => void wf.jobs[job].steps!.push(step));
+  const other = (wf: object) => [...files, { path: "other.yml", text: JSON.stringify(wf) }];
 
-  it("no workflow that builds or fetches it for tests caches or uploads it; reusable-release.yml is not one of them", () => {
+  it("the jobs that can write packages are the reviewed ones", () => {
     expect(files.length).toBeGreaterThan(20);
+    expect(packageWriters(files)).toEqual(PACKAGE_WRITERS);
+  });
+  it.each([
+    ["a new job in the measurement workflow", () => withEdit(measure, (w) => void (w.jobs.x = { permissions: { packages: "write" }, steps: [] } as never)), `${measure} x`],
+    ["a new job in a file that already has one", () => withEdit("reusable-release.yml", (w) => void (w.jobs.x = { permissions: { packages: "write" }, steps: [] } as never)), "reusable-release.yml x"],
+    ["every scope", () => other({ jobs: { a: { permissions: "write-all" } } }), "other.yml a"],
+    ["a grant for a whole file", () => other({ permissions: { packages: "write" }, jobs: { a: {} } }), "other.yml *"],
+  ] as [string, () => typeof files, string][])("reports %s", (_label, make, who) => {
+    expect(packageWriters(make()).filter((w) => !PACKAGE_WRITERS.includes(w))).toEqual([who]);
+  });
+
+  it("no workflow that builds or fetches it for tests can cache, upload or push it; reusable-release.yml is not one of them", () => {
     expect(files.map((f) => f.path)).toEqual(expect.arrayContaining([WORKFLOW_FILE, measure, "reusable-release.yml"]));
     expect(publicCopyProblems(files)).toEqual([]);
     // It judges both workflows, each on its own.
     for (const name of [WORKFLOW_FILE, measure]) expect(publicCopyProblems(files.filter((f) => f.path === name)), name).toEqual([]);
     expect(publicCopyProblems(files.filter((f) => f.path === "reusable-release.yml"))).toEqual(["no workflow that builds or fetches the injector was found"]);
+    // Every action on the list is used, so a dropped one leaves the list too.
+    const used = files.filter((f) => [WORKFLOW_FILE, measure].includes(f.path)).flatMap((f) => Object.values((parseYaml(f.text) as Workflow).jobs).flatMap((j) => (j.steps ?? []).flatMap((s) => (s.uses ? [s.uses.replace(/@.*$/, "").toLowerCase()] : []))));
+    expect([...new Set(used)].sort()).toEqual(INJECTOR_ACTIONS);
   });
-  it("setup-node's npm cache and an upload of the results JSON pass", () => {
+  it("setup-node's npm cache passes", () => {
     expect(publicCopyProblems(withStep(measure, "runner-build", { uses: "actions/setup-node@x", with: { cache: "npm" } }))).toEqual([]);
-    expect(publicCopyProblems(withStep(measure, "session-rows", { uses: "actions/upload-artifact@x", with: { path: "${{ runner.temp }}/session-rows.json" } }))).toEqual([]);
   });
   it.each([
-    ["1 actions/cache", measure, "runner-build", { uses: "actions/cache@x", with: { path: "x", key: "k" } }, /a cache step/],
-    ["1 actions/cache/save", WORKFLOW_FILE, "publish-ghcr", { uses: "actions/cache/save@x", with: { path: "x", key: "k" } }, /a cache step/],
-    ["2 the binary's directory uploaded", measure, "premise-probe", { uses: "actions/upload-artifact@x", with: { path: "${{ runner.temp }}/egress-injector" } }, /not limited to result files/],
-    ["2 the binary uploaded next to the results", measure, "session-rows", { uses: "actions/upload-artifact@x", with: { path: "a.json\n${{ runner.temp }}/egress-injector/iron-proxy" } }, /not limited to result files/],
-    ["3 setup-go", WORKFLOW_FILE, "rehearse", { uses: "actions/setup-go@x" }, /setup-go caches/],
-    ["3 a type=gha cache option", measure, "runner-build", { uses: "docker/build-push-action@x", with: { "cache-to": "type=gha,mode=max" } }, /a public build cache/],
-    ["3 a type=gha flag in a run step", WORKFLOW_FILE, "rehearse", { run: "docker buildx build --cache-to type=gha ." }, /a public build cache/],
+    ["1 actions/cache", measure, "runner-build", { uses: "actions/cache@x", with: { path: "x", key: "k" } }, /actions\/cache is not a reviewed action/],
+    ["1 actions/cache/save", WORKFLOW_FILE, "publish-ghcr", { uses: "actions/cache/save@x", with: { path: "x", key: "k" } }, /actions\/cache\/save is not/],
+    ["1 another publisher's cache", measure, "runner-build", { uses: "buildjet/cache@v4" }, /buildjet\/cache is not/],
+    ["1 a cache in capitals", measure, "runner-build", { uses: "Actions/Cache@x" }, /actions\/cache is not/],
+    ["2 an upload", measure, "premise-probe", { uses: "actions/upload-artifact@x", with: { path: "a.json" } }, /actions\/upload-artifact is not/],
+    ["2 an upload to Pages", measure, "premise-probe", { uses: "actions/upload-pages-artifact@x", with: { path: "x" } }, /upload-pages-artifact is not/],
+    ["2 a local action", measure, "premise-probe", { uses: "./.github/actions/x" }, /\.\/\.github\/actions\/x is not/],
+    ["3 setup-go", WORKFLOW_FILE, "rehearse", { uses: "actions/setup-go@x" }, /actions\/setup-go is not/],
+    ["3 a cache-to option", measure, "runner-build", { uses: "docker/build-push-action@x", env: { DOCKER_BUILD_RECORD_UPLOAD: "false" }, with: { "cache-to": "type=local,dest=x" } }, /a build cache is written/],
+    ["3 a type=gha flag in a run step", WORKFLOW_FILE, "rehearse", { run: "docker buildx build --cache-from type=gha ." }, /a build cache is written/],
+    ["3 a pushed build", measure, "runner-build", { uses: "docker/build-push-action@x", env: { DOCKER_BUILD_RECORD_UPLOAD: "false" }, with: { push: true } }, /a build is pushed/],
+    ["3 an uploaded build record", measure, "runner-build", { uses: "docker/build-push-action@x" }, /the build record is uploaded/],
   ] as [string, string, string, Step, RegExp][])("row %s", (_label, name, job, step, reason) => {
-    expect(publicCopyProblems(withStep(name, job, step))).toEqual(expect.arrayContaining([expect.stringMatching(reason)]));
+    expect(publicCopyProblems(withStep(name, job, step))).toEqual([expect.stringMatching(reason)]);
   });
-  it("row 4: a second workflow that calls the build script and caches", () => {
-    const extra = { path: "other.yml", text: JSON.stringify({ jobs: { a: { steps: [{ run: "bash scripts/iron-proxy-build.sh --recipe x --out y" }, { uses: "actions/cache@x" }] } } }) };
-    expect(publicCopyProblems([...files, extra])).toEqual(["other.yml: a cache step"]);
+  it.each([
+    ["the build script", "bash scripts/iron-proxy-build.sh --recipe x --out y"],
+    ["a quoted test fetch", 'bash apps/web-platform/infra/fetch-iron-proxy-binary.sh --mode "test" --out x'],
+    ["a test fetch through a variable", 'bash apps/web-platform/infra/fetch-iron-proxy-binary.sh --mode "$MODE" --out x'],
+    ["a release fetch next to a test fetch", "fetch-iron-proxy-binary.sh --mode release --out x\nfetch-iron-proxy-binary.sh --mode test --out x"],
+  ])("row 4: a second workflow with %s and a cache", (_label, run) => {
+    expect(publicCopyProblems(other({ jobs: { a: { steps: [{ run }, { uses: "actions/cache@x" }] } } }))).toEqual(["other.yml: actions/cache is not a reviewed action"]);
+  });
+  it("row 4: a workflow that hands the build to another workflow", () => {
+    expect(publicCopyProblems(other({ jobs: { a: { steps: [{ run: "scripts/iron-proxy-build.sh" }] }, b: { uses: "./.github/workflows/x.yml" } } }))).toEqual(["other.yml: calls the workflow ./.github/workflows/x.yml"]);
   });
   it("row 5: a search that matches no file", () => expect(publicCopyProblems([])).toEqual([expect.stringMatching(/was found$/)]));
 });
@@ -3480,6 +3677,8 @@ describe("Guard B4 — a tag never changes its bytes, and verify means the pin (
   const bash = (script: string, env: Record<string, string> = {}) => spawnSync("bash", ["-c", script], { encoding: "utf8", timeout: 15_000, env: cleanEnv(env) });
   const PIN = { digest: `sha256:${"1".repeat(64)}`, tag: "v0.56.0" };
   const CAND = { digest: `sha256:${"2".repeat(64)}`, tag: "v0.65.0-soleur.1" };
+  // A rehearsal without a candidate: the pin's tag, and the digest of the layout that was built.
+  const BUILT = { digest: `sha256:${"3".repeat(64)}`, tag: PIN.tag };
 
   // What the selection block picks for each mode, with and without a candidate.
   const selectionProblems = (engine: string): string[] => {
@@ -3489,28 +3688,33 @@ describe("Guard B4 — a tag never changes its bytes, and verify means the pin (
     const problems = JSON.stringify(code) === JSON.stringify(SELECTION) ? [] : ["the selection block is not its reviewed lines"];
     const want: [string, typeof PIN | null, typeof PIN | null][] = [
       // mode, with a candidate, with candidate = none
-      ["verify", PIN, PIN], ["rehearse", CAND, PIN], ["check-candidate", CAND, null], ["publish-ghcr", CAND, null],
+      ["verify", PIN, PIN], ["rehearse", CAND, BUILT], ["check-candidate", CAND, null], ["publish-ghcr", CAND, null],
       ["sign-ghcr", CAND, null], ["mirror-zot", CAND, null], ["verify-candidate", CAND, null], ["print-candidate", CAND, null],
     ];
     const script = want.flatMap(([mode]) => [CAND.tag, "none"].map((c) =>
       `( MODE=${mode} CANDIDATE=${c}\n${block}\nprintf '%s %s %s %s\\n' ${mode} ${c} "$DIGEST" "$MIRROR_TAG" ) 2>/dev/null || printf '%s %s refused\\n' ${mode} ${c}`)).join("\n");
-    const out = bash(`set -euo pipefail\n${failLine}\nPIN_DIGEST=${PIN.digest} PIN_TAG=${PIN.tag}\nrecipe_digest() { [[ "$1" == ${CAND.tag} ]] && printf '%s' ${CAND.digest}; }\n${script}\n`).stdout;
+    const out = bash(`set -euo pipefail\n${failLine}\nPIN_DIGEST=${PIN.digest} PIN_TAG=${PIN.tag}\nrecipe_digest() { [[ "$1" == ${CAND.tag} ]] && printf '%s' ${CAND.digest}; }\nlayout_digest() { printf '%s' ${BUILT.digest}; }\n${script}\n`).stdout;
     for (const [mode, withOne, without] of want) {
       for (const [c, w] of [[CAND.tag, withOne], ["none", without]] as const) {
         const line = `${mode} ${c} ${w ? `${w.digest} ${w.tag}` : "refused"}`;
-        if (!out.split("\n").includes(line)) problems.push(`${mode} with candidate ${c} does not select ${w ? w.tag : "nothing"}`);
+        if (!out.split("\n").includes(line)) problems.push(`${mode} with candidate ${c} does not select ${w === BUILT ? "the built digest" : w ? w.tag : "nothing"}`);
       }
     }
+    // No layout: the rehearsal stops, it does not go on with an empty digest.
+    const none = bash(`set -euo pipefail\n${failLine}\nPIN_DIGEST=${PIN.digest} PIN_TAG=${PIN.tag} MODE=rehearse CANDIDATE=none\nlayout_digest() { fail layout x; }\n${block}\necho WENT-ON`);
+    if (none.status !== 1 || none.stdout.includes("WENT-ON")) problems.push("a rehearsal without a layout goes on");
     return problems;
   };
-  it("verify selects the pin; every publishing mode selects the candidate and refuses when there is none; a rehearsal falls back to the pin", () => {
+  it("verify selects the pin; every publishing mode selects the candidate and refuses when there is none; a rehearsal without one takes the pin's tag and the built digest", () => {
     expect(selectionProblems(text)).toEqual([]);
   });
   it.each([
-    ["5 verify resolves the candidate", () => mutate(text, "  verify:* | rehearse:none) DIGEST", "  verify:none | rehearse:none) DIGEST"), /^verify with candidate v0\.65\.0-soleur\.1 does not select v0\.56\.0$/],
-    ["5 verify-candidate resolves the pin", () => mutate(text, "  verify:* | rehearse:none) DIGEST", "  verify*:* | rehearse:none) DIGEST"), /^verify-candidate with candidate v0\.65\.0-soleur\.1 does not select v0\.65\.0-soleur\.1$/],
-    ["6 a publishing mode falls back to the pin", () => mutate(text, "  verify:* | rehearse:none) DIGEST", "  verify:* | *:none) DIGEST"), /^publish-ghcr with candidate none does not select nothing$/],
-    ["6 verify-candidate falls back to the pin", () => mutate(text, "  verify:* | rehearse:none) DIGEST", "  verify:* | verify-candidate:none | rehearse:none) DIGEST"), /^verify-candidate with candidate none does not select nothing$/],
+    ["5 verify resolves the candidate", () => mutate(text, "  verify:*) DIGEST", "  verify:none) DIGEST"), /^verify with candidate v0\.65\.0-soleur\.1 does not select v0\.56\.0$/],
+    ["5 verify-candidate resolves the pin", () => mutate(text, "  verify:*) DIGEST", "  verify*:*) DIGEST"), /^verify-candidate with candidate v0\.65\.0-soleur\.1 does not select v0\.65\.0-soleur\.1$/],
+    ["6 a publishing mode falls back to the pin", () => mutate(text, "  verify:*) DIGEST", "  verify:* | *:none) DIGEST"), /^publish-ghcr with candidate none does not select nothing$/],
+    ["6 verify-candidate falls back to the pin", () => mutate(text, "  verify:*) DIGEST", "  verify:* | verify-candidate:none) DIGEST"), /^verify-candidate with candidate none does not select nothing$/],
+    ["7 a rehearsal without a candidate expects the pin's digest, which a newer BuildKit does not give", () => mutate(text, 'rehearse:none) DIGEST="$(layout_digest)"', 'rehearse:none) DIGEST="$PIN_DIGEST"'), /^rehearse with candidate none does not select the built digest$/],
+    ["7 a rehearsal without a layout goes on", () => mutate(text, 'MIRROR_TAG="$PIN_TAG" || exit 1 ;;', 'MIRROR_TAG="$PIN_TAG" || true ;;'), /^a rehearsal without a layout goes on$/],
     ["no block", () => "", /no selection block/],
   ] as [string, () => string, RegExp][])("row %s", (_label, make, reason) => {
     expect(selectionProblems(make())).toEqual(expect.arrayContaining([expect.stringMatching(reason)]));
@@ -3539,12 +3743,27 @@ describe("Guard B4 — a tag never changes its bytes, and verify means the pin (
     expect(tagFree(bad, ANSWERS[4][1]).stdout).toContain("PUSHED");
   });
 
+  // The read of a published copy: absent and unreadable have different remedies.
+  it.each([
+    ["the right digest", `echo ${CAND.digest}`, 0, /^IRON_PROXY_MIRROR target=\S+ digest=sha256:2+ children=ok platforms=1 attestations=0$/m],
+    ["another digest", `echo ${PIN.digest}`, 1, new RegExp(`stage=verify digest at \\S+ is ${PIN.digest}, expected ${CAND.digest}`)],
+    ["absent", 'echo "Error: GET x: MANIFEST_UNKNOWN: manifest unknown" >&2; return 1', 1, /stage=verify reason=absent .*re-run the failed job once.*lost-copy steps/],
+    ["a server error", 'echo "Error: GET x: unexpected status code 503 Service Unavailable" >&2; return 1', 1, /stage=verify reason=infra .*503.*Re-run the failed job/],
+    ["absent once, then a timeout", 'echo "Error: MANIFEST_UNKNOWN" >&2; echo "Error: context deadline exceeded" >&2; return 1', 1, /stage=verify reason=infra /],
+    ["an empty success", ":", 1, /stage=verify .*unexpected shape/],
+  ] as [string, string, number, RegExp][])("a published copy reads %s", (_label, answer, rc, says) => {
+    const r = bash(`set -euo pipefail\n${failLine}\nretry() { "$@"; }\ntimeout() { shift 3; "$@"; }\ncrane() { if [[ "$1" == digest ]]; then ${answer}; else printf '%s' '{"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"platform":{"os":"linux","architecture":"amd64"},"digest":"${CAND.digest}"}]}'; fi; }\n` +
+      `DIGEST=${CAND.digest} VERIFIED=0\n${/^INDEX_TYPES=.*$/m.exec(text)![0]}\n${fn(text, "verify_target")}\nverify_target ghcr.io/jikig-ai/x:v1\n`);
+    expect(r.status, r.stderr).toBe(rc);
+    expect(`${r.stdout}${r.stderr}`).toMatch(says);
+  });
+
   it("the layout check passes only on the recipe's index and on blobs that hash to their names", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "layout-"));
     const sha = (v: string) => createHash("sha256").update(v).digest("hex");
     try {
       const blobs = path.join(dir, "blobs/sha256");
-      const run = (digest: string) => bash(`set -euo pipefail\n${failLine}\nLAYOUT=${dir} DIGEST=${digest}\n${fn(text, "assert_layout")}\nassert_layout\n`);
+      const run = (digest: string) => bash(`set -euo pipefail\n${failLine}\nLAYOUT=${dir} DIGEST=${digest}\n${fn(text, "layout_digest")}\n${fn(text, "assert_layout")}\nassert_layout\n`);
       const good = `sha256:${sha("index")}`;
       expect(run(good).stderr, "no layout").toMatch(/stage=layout no built layout/);
       mkdirSync(blobs, { recursive: true });
@@ -3565,7 +3784,7 @@ describe("Guard B4 — a tag never changes its bytes, and verify means the pin (
     const dir = mkdtempSync(path.join(tmpdir(), "candidate-"));
     try {
       const git = (...args: string[]) => {
-        const r = spawnSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", timeout: 15_000, env: cleanEnv({ GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" }) });
+        const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", timeout: 15_000, env: gitFixtureEnv(dir) });
         if (r.status !== 0) throw new Error(`git ${args[0]}: ${r.stderr}`);
         return r.stdout.trim();
       };

@@ -15,10 +15,14 @@
 #                    an empty line and a note.
 #   check-candidate  before publishing: APPROVED_INDEX_DIGEST (the digest the owner read) equals the recipe's,
 #                    and main, read again now, still names this candidate with a byte-identical recipe. A re-run
-#                    of a failed job does not ask for the owner's click again, so each publishing job runs this.
+#                    of a failed job does not ask for the owner's click again, so publish-ghcr (before the build
+#                    and again before the push) and sign-ghcr run this. mirror-zot does not: it copies an image
+#                    that is already signed.
 #   rehearse         push the built layout to a throwaway registry inside the runner, copy it once more, check
 #                    both copies as production is checked, and require the real cosign to REFUSE each unsigned
-#                    copy (no OIDC here, so nothing signs). Needs no token.
+#                    copy (no OIDC here, so nothing signs). Needs no token. With no candidate it rehearses the
+#                    pin's recipe and takes the expected digest from the built layout, because a newer BuildKit
+#                    writes other index bytes; the build script alone compares those with the recipe.
 #   publish-ghcr     push the built layout to ghcr.io/<mirror_repo>:<tag>, unless that tag already holds other
 #                    bytes. The job that runs it built the layout and has no id-token. PRODUCTION WRITE:
 #                    operator go-ahead only.
@@ -28,7 +32,8 @@
 #   mirror-zot       re-checks the GHCR copy and its signature, then copies the signature tag and THEN the
 #                    image to 127.0.0.1:5000/<mirror_repo> (zot through the cf-tunnel bridge) and verifies
 #                    both. Runs after sign-ghcr, in a job with no id-token. PRODUCTION WRITE.
-#   verify           read-only re-check of both production copies of the PIN and both signatures.
+#   verify           read-only re-check of both production copies of the PIN and both signatures. Both copies are
+#                    read even when the first one fails, so one run says which registry is affected.
 #   verify-candidate the same for the candidate (run >= 3 h after publishing, so zot retention has had its
 #                    chance to prune).
 #
@@ -50,9 +55,10 @@
 # scripts/registry-restore-from-ghcr.sh).
 #
 # Exit codes: 0 every target verified; 1 a copy or a check failed (with one
-# `::error::IRON_PROXY_MIRROR_FAIL stage=<stage> ...` line on stderr; signature failures carry a
-# `reason=` token: unsigned, identity_mismatch, not_verified, timeout, infra, accepted, unexpected_answer,
-# sig_tag_absent; each failure names the remedy for its reason); 64 usage;
+# `::error::IRON_PROXY_MIRROR_FAIL stage=<stage> ...` line on stderr, one per bad copy in the verify modes.
+# Signature failures carry a `reason=` token: unsigned, identity_mismatch, not_verified, timeout, infra, accepted,
+# unexpected_answer, sig_tag_absent; a tag that could not be read carries reason=absent or reason=infra. Each
+# failure names the remedy for its reason); 64 usage;
 # 78 refused to run under xtrace (#7797).
 # Output contract: one `IRON_PROXY_MIRROR target=<ref> digest=<D> children=ok ...` line per verified
 # target, one `IRON_PROXY_MIRROR_SIGNED target=<repo>@<D> pair=<org/repo>` per verified signature or
@@ -115,12 +121,10 @@ pin_field() {
 
 [[ -r "$SIDECAR" ]] || fail pin "pin file not readable: $SIDECAR"
 PIN_DIGEST="$(pin_field digest)"
-UPSTREAM_REPO="$(pin_field upstream_repo)"
 MIRROR_REPO="$(pin_field mirror_repo)"
 PIN_TAG="$(pin_field mirror_tag)"
 CANDIDATE="$(pin_field candidate)"
 [[ "$PIN_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || fail pin "digest has the wrong shape"
-[[ "$UPSTREAM_REPO" =~ ^docker\.io/[a-z0-9._-]+/[a-z0-9._-]+$ ]] || fail pin "upstream_repo has the wrong shape"
 [[ "$MIRROR_REPO" =~ ^jikig-ai/[a-z0-9._-]+$ ]] || fail pin "mirror_repo has the wrong shape"
 [[ "$PIN_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-soleur\.[1-9][0-9]*)?$ ]] || fail pin "mirror_tag has the wrong shape"
 [[ "$CANDIDATE" == "none" || "$CANDIDATE" =~ $OWN_TAG_RE ]] || fail pin "candidate must be one vX.Y.Z-soleur.N tag or none"
@@ -134,9 +138,18 @@ recipe_digest() {
   printf '%s' "$lines"
 }
 
+LAYOUT="${RUNNER_TEMP:-/nonexistent}/iron-proxy/layout"
+# The digest of the built layout: index.json is what the registry will serve under it.
+layout_digest() {
+  local got
+  [[ -f "$LAYOUT/index.json" ]] || fail layout "no built layout at ${LAYOUT}"
+  got="$(sha256sum "$LAYOUT/index.json")" || fail layout "could not hash the layout's index"
+  printf 'sha256:%s' "${got%% *}"
+}
+
 case "$MODE" in
   print-pin)
-    printf 'digest=%s\nupstream_repo=%s\nmirror_repo=%s\nmirror_tag=%s\ncandidate=%s\n' "$PIN_DIGEST" "$UPSTREAM_REPO" "$MIRROR_REPO" "$PIN_TAG" "$CANDIDATE"
+    printf 'digest=%s\nmirror_repo=%s\nmirror_tag=%s\ncandidate=%s\n' "$PIN_DIGEST" "$MIRROR_REPO" "$PIN_TAG" "$CANDIDATE"
     exit 0
     ;;
   print-rehearsal)
@@ -154,9 +167,10 @@ esac
 
 # --- selection: the only writer of DIGEST and MIRROR_TAG. `verify` always means the pin, because the release
 # failure message sends people to it after a possible tamper. Nothing else falls back to the pin, except a
-# rehearsal with no candidate.
+# rehearsal with no candidate: it uses the pin's tag and the digest that was built.
 case "${MODE}:${CANDIDATE}" in
-  verify:* | rehearse:none) DIGEST="$PIN_DIGEST" MIRROR_TAG="$PIN_TAG" ;;
+  verify:*) DIGEST="$PIN_DIGEST" MIRROR_TAG="$PIN_TAG" ;;
+  rehearse:none) DIGEST="$(layout_digest)" MIRROR_TAG="$PIN_TAG" || exit 1 ;;
   *:none) fail candidate "the pin file names no candidate (candidate = none), so there is nothing to publish or to check. To publish, set the row to a recipe's tag in a pull request" ;;
   *) DIGEST="$(recipe_digest "$CANDIDATE")" MIRROR_TAG="$CANDIDATE" || exit 1 ;;
 esac
@@ -191,8 +205,11 @@ fi
 
 command -v crane >/dev/null || fail setup "crane is not installed"
 command -v jq >/dev/null || fail setup "jq is not installed"
-command -v cosign >/dev/null || fail setup "cosign is not installed"
-[[ -r "$TRUSTED_ROOT" ]] || fail setup "the cosign trusted root is not readable: ${TRUSTED_ROOT}"
+# publish-ghcr neither signs nor checks a signature, so its job does not install cosign.
+if [[ "$MODE" != "publish-ghcr" ]]; then
+  command -v cosign >/dev/null || fail setup "cosign is not installed"
+  [[ -r "$TRUSTED_ROOT" ]] || fail setup "the cosign trusted root is not readable: ${TRUSTED_ROOT}"
+fi
 
 # Bounded retry around registry restarts and tunnel resets; keeps the last exit status. Never use
 # it inside a pipe. A $(...) capture keeps every attempt's output, so a partial failed try is
@@ -300,11 +317,20 @@ INDEX_TYPES=" application/vnd.oci.image.index.v1+json application/vnd.docker.dis
 ATTESTATION_BLOBS_JQ='[.config.digest] as $c | [.layers[]?.digest] as $l | select(($l | length) >= 1 and all(($c + $l)[]; type == "string")) | ($c + $l)[]'
 # verify_target <ref with tag>
 verify_target() {
-  local ref="$1" repo got manifest media_type rows total child child_type ref_type arch plat=0 att=0 child_manifest blobs blob
+  local ref="$1" repo got rc=0 manifest media_type rows total child child_type ref_type arch plat=0 att=0 child_manifest blobs blob
   repo="${ref%:*}"
-  got="$(retry timeout -k 5 60 crane digest "$ref")" || fail verify "crane digest failed for ${ref}"
+  got="$(retry timeout -k 5 60 crane digest "$ref" 2>&1 </dev/null)" || rc=$?
+  [[ "$got" == *$'\n'* ]] && printf '%s\n' "${got%$'\n'*}" >&2
+  # The last attempt only, as in assert_sig_tag_at_ghcr: absent and unreadable have different remedies.
+  got="${got##*$'\n'}"
+  if [[ "$rc" -ne 0 ]]; then
+    case "$got" in
+      *MANIFEST_UNKNOWN* | *NAME_UNKNOWN* | *"404 Not Found"*) fail verify "reason=absent the registry has no image at ${ref}. Right after a push or a copy, re-run the failed job once. Otherwise a copy is lost: follow the lost-copy steps in knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md" ;;
+      *) fail verify "reason=infra ${ref} could not be read (rc=${rc}): ${got}. Re-run the failed job" ;;
+    esac
+  fi
   [[ "$got" =~ ^sha256:[0-9a-f]{64}$ ]] || fail verify "crane digest returned an unexpected shape for ${ref}"
-  [[ "$got" == "$DIGEST" ]] || fail verify "digest at ${ref} is ${got}, pin is ${DIGEST}"
+  [[ "$got" == "$DIGEST" ]] || fail verify "digest at ${ref} is ${got}, expected ${DIGEST}"
   manifest="$(retry timeout -k 5 60 crane manifest "${repo}@${DIGEST}")" || fail verify "could not read the index at ${repo}@${DIGEST}"
   media_type="$(jq -r '.mediaType // "-"' <<<"$manifest")" || fail verify "the index at ${ref} is not JSON"
   [[ "$INDEX_TYPES" == *" ${media_type} "* ]] || fail verify "${ref} is not an image index (mediaType ${media_type})"
@@ -421,8 +447,10 @@ assert_signed() {
   case "${verdict}:${MODE}:${repo}" in
     "unsigned:sign-ghcr:${GHCR_REPO}") fail signature "reason=unsigned ${repo}@${DIGEST} reads unsigned right after it was signed: GHCR read-after-write lag. Re-run the failed job; it signs again only if the signature is still absent" ;;
     "unsigned:mirror-zot:${GHCR_REPO}") fail signature "reason=unsigned ${repo}@${DIGEST} lost the signature sign-ghcr verified. Dispatch the workflow again with mode=mirror (a re-run of mirror-zot alone cannot sign)" ;;
-    "unsigned:verify:"* | "unsigned:verify-candidate:"*) fail signature "reason=unsigned ${repo}@${DIGEST} carries no signature from the pinned identity pairs. For a candidate, mode=mirror has not finished; for the pin, treat it as a possible tamper and follow knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md" ;;
-    unsigned:*) fail signature "reason=unsigned ${repo}@${DIGEST} carries no signature although its signature tag was just written there. Escalate: a re-run does not sign at zot" ;;
+    "unsigned:verify:${ZOT_REPO}" | "unsigned:verify-candidate:${ZOT_REPO}") fail signature "reason=unsigned ${repo}@${DIGEST} carries no signature. When this same run found the GHCR copy right and signed, zot lost the signature tag: follow the lost-copy steps. Otherwise treat it as a possible tamper. Both are in knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md" ;;
+    "unsigned:verify-candidate:"*) fail signature "reason=unsigned ${repo}@${DIGEST} carries no signature. When the mode=mirror run of this candidate has not finished, let it finish first. When it was green, treat this as a possible tamper and follow knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md" ;;
+    "unsigned:verify:"*) fail signature "reason=unsigned ${repo}@${DIGEST} carries no signature from the pinned identity pairs: treat it as a possible tamper and follow knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md" ;;
+    unsigned:*) fail signature "reason=unsigned ${repo}@${DIGEST} carries no signature although its signature tag was just written there. Escalate to the CTO agent with this line: a re-run does not sign at zot" ;;
     "refused reason=identity_mismatch "*) fail signature "${verdict#refused } at ${repo}@${DIGEST}. A signature from another workflow identity: do not re-run; compare the pinned identity pairs with the repository and org names" ;;
     "refused reason=not_verified "*) fail signature "${verdict#refused } at ${repo}@${DIGEST}. A signature exists but does not verify: the shared trusted root (apps/web-platform/infra/cosign-trusted-root.json, also read by ci-deploy.sh) may be stale after a Sigstore key rotation, or a foreign signature sits at the sha256-<hex> tag. Do not re-run; refresh the root or inspect the tag (CTO F48)" ;;
     "refused "*) fail signature "${verdict#refused } at ${repo}@${DIGEST}. Transient: re-run the failed job" ;;
@@ -490,6 +518,14 @@ assert_sig_tag_at_ghcr() {
   echo "IRON_PROXY_MIRROR_SIG tag=${GHCR_SIG} digest=${SIG_DIGEST}"
 }
 
+# One production copy, both checks, for the read-only modes. A subshell, so a bad copy does not stop the read of the
+# other one; its counts must be exactly one image and one signature before they are added here.
+# shellcheck disable=SC2030,SC2031 # the subshell's counts are meant to stay in it
+check_copy() {
+  ( VERIFIED=0 SIGNED=0; verify_target "$1"; assert_signed "$2"; [[ "${VERIFIED} ${SIGNED}" == "1 1" ]] ) || return 1
+  VERIFIED=$((VERIFIED + 1)) SIGNED=$((SIGNED + 1))
+}
+
 copy() {
   local src="$1" dst="$2"
   echo "IRON_PROXY_MIRROR_COPY src=${src} dst=${dst}"
@@ -500,9 +536,8 @@ copy() {
 # under the digest, and every blob file must hash to its own name.
 assert_layout() {
   local got blob n=0
-  [[ -f "$LAYOUT/index.json" ]] || fail layout "no built layout at ${LAYOUT}"
-  got="$(sha256sum "$LAYOUT/index.json")" || fail layout "could not hash the layout's index"
-  [[ "sha256:${got%% *}" == "$DIGEST" ]] || fail layout "the built index hashes to sha256:${got%% *}, the recipe says ${DIGEST}"
+  got="$(layout_digest)" || exit 1
+  [[ "$got" == "$DIGEST" ]] || fail layout "the built index hashes to ${got}, the recipe says ${DIGEST}"
   while IFS= read -r blob; do
     got="$(sha256sum "$blob")" || fail layout "could not hash a blob of the layout"
     [[ "${got%% *}" == "${blob##*/}" ]] || fail layout "blob ${blob##*/} does not hash to its name"
@@ -553,7 +588,6 @@ ghcr_login() {
     || fail setup "crane could not log in to ghcr.io"
 }
 
-LAYOUT="${RUNNER_TEMP:-/nonexistent}/iron-proxy/layout"
 GHCR_REPO="ghcr.io/${MIRROR_REPO}"
 ZOT_REPO="${ZOT}/${MIRROR_REPO}"
 GHCR_REF="${GHCR_REPO}:${MIRROR_TAG}"
@@ -570,6 +604,7 @@ PACKAGE="${MIRROR_REPO#*/}"
 cosign_env="$(compgen -e | grep -E '^(COSIGN|SIGSTORE|TUF)_' || true)"
 [[ -z "$cosign_env" ]] || fail setup "a COSIGN_*, SIGSTORE_* or TUF_* environment variable is set (${cosign_env//$'\n'/ }); cosign reads it to change where it signs, verifies or fetches its trust. Unset it in the calling step"
 for tool in cosign crane timeout; do
+  [[ "${MODE}:${tool}" != "publish-ghcr:cosign" ]] || continue
   [[ "$(type -t "$tool")" == "file" ]] || fail setup "${tool} must resolve to a binary on PATH, not a function, alias or builtin"
 done
 
@@ -634,10 +669,10 @@ case "$MODE" in
       || fail setup "crane could not log in to zot through the bridge"
     assert_zot_reachable
     assert_ghcr_private "$PACKAGE"
-    verify_target "$GHCR_REF"
-    assert_signed "$GHCR_REPO"
-    verify_target "$ZOT_REF"
-    assert_signed "$ZOT_REPO"
+    bad=0
+    check_copy "$GHCR_REF" "$GHCR_REPO" || bad=1
+    check_copy "$ZOT_REF" "$ZOT_REPO" || bad=1
+    [[ "$bad" -eq 0 ]] || exit 1
     ;;
 esac
 
