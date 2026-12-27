@@ -15,17 +15,18 @@ requires_cpo_signoff: true
 
 ## Enhancement Summary
 
-**Deepened on:** 2026-12-18; re-scope finalized in the resumed 2026-12-19 session
+**Deepened on:** 2026-12-18; re-scope finalized in the resumed 2026-12-19 session; **semantic-rebase correction applied on 2026-12-27** (CTO Rulings Item 1 & Item 2, `Ref #14081`)
 **Sections enhanced:** 15
-**Research agents used:** 26 deepen-plan research/review/design seats (agent-native, DDD, DHH/style, institutional learnings, performance, test design, legacy modification, observability, user impact, platform, Terraform, architecture, ledger migration/data integrity, simplicity, security, deployment verification, pattern recognition, code quality/conventions, framework docs, repository research, infrastructure security, git history, and best practices), the initial domain-review panel, and two CTO re-scope rulings.
+**Research agents used:** 26 deepen-plan research/review/design seats (agent-native, DDD, DHH/style, institutional learnings, performance, test design, legacy modification, observability, user impact, platform, Terraform, architecture, ledger migration/data integrity, simplicity, security, deployment verification, pattern recognition, code quality/conventions, framework docs, repository research, infrastructure security, git history, and best practices), the initial domain-review panel, two 2026-12-18 CTO re-scope rulings, and the 2026-12-27 CTO semantic-rebase rulings (Item 1 & Item 2).
 
 ### Key Improvements
 
 1. Replaced the unapproved 31-file in-place package with **zero listener/product edits now** and a maximum **11-file listener/records diff later**, after separate prerequisites and fresh operator authorization.
 2. Ruled out the in-place deviation, merged prep PR, new manifest collector, new canary/dependency, and workflow automation. Immutable host replacement is the only compliant later delivery path.
-3. Resolved the second-apply, release-ordering, prep-trigger, and dark-launch contradictions; deferred the alert-file edit rather than creating a second production apply.
-4. Selected `Ref #14081` with delayed closure and recorded that the operator declined an entry-risk waiver.
-5. Corrected ledger evidence direction/KEX wording and the tmpfs premise; added the genuine discoverability declaration's 122→123 metadata update to this planning diff.
+3. **2026-12-27 semantic-rebase correction (discharging the PR #14414 CTO follow-up Item 9 sequencing contradiction):** Replaced the superseded pre-replacement `listener merge -> wildcard release -> web-2-first / web-1-last` order with a strict **post-replacement, two-stage immutable loopback delivery sequence** aligned with merged Vehicles #1–#5 on `main` (PR #14575, PR #14565, PR #14592, PR #14684, PR #14743) and PR #14414 `AC14`/`AC15`. Live web-1 immutable replacement MUST finish first on the still-wildcard listener configuration; replacement and loopback narrowing are never combined.
+4. Resolved the second-apply, release-ordering, prep-trigger, and dark-launch contradictions; deferred the alert-file edit rather than creating a second production apply.
+5. Selected `Ref #14081` with delayed closure and recorded that the operator declined an entry-risk waiver; explicitly bound **AC15 listener-owned runtime verification** and mandatory `#14409` / `#14367` non-overclaim boundaries.
+6. Corrected ledger evidence direction/KEX wording and the tmpfs premise; synced the genuine discoverability declaration baseline with `origin/main` (`131 -> 132`) in this planning-only diff.
 
 ### New Considerations Discovered
 
@@ -39,11 +40,13 @@ requires_cpo_signoff: true
 
 ## Overview
 
-**Current status: HOLD FOR RE-SCOPE.** This planning diff records the operator dispositions and CTO rulings; it does not authorize listener implementation, a prep-PR merge, production apply/replace, release dispatch, or issue closure. The only current test-metadata edit is the discoverability baseline required by this plan's genuine credential declaration.
+**Current status: HOLD — SEMANTIC-REBASE CORRECTED (2026-12-27), PLANNING ONLY.** This planning diff records the operator dispositions, the 2026-12-18 CTO re-scope rulings, and the 2026-12-27 CTO semantic-rebase delivery correction (Item 1 & Item 2); it does not authorize listener implementation, a prep-PR merge, production apply/replace, release dispatch, or issue closure. PR #14408 remains OPEN DRAFT under HOLD (matching PR #14414's planning-HOLD convention). The only current test-metadata edit is the discoverability baseline (`131 -> 132`) required by this plan's genuine credential declaration after syncing with `origin/main`.
 
-If implementation is later authorized, PR 2b narrows the existing webhook backend to `127.0.0.1:9000` after PR 2a's verified HTTPS `:9443` peer cutover. The later listener/records diff is capped at 11 files and must use immutable host replacement, not the withdrawn in-place delivery deviation.
+All five non-destructive web-1 replacement prerequisite vehicles have now merged to `main`: Vehicle #1 PR #14575 (`8fd0813cb2`, #14419 worktree-root containment), Vehicle #3 PR #14565 (`4e09dd722d`, `web1-freeze-admission-prerequisite`), Vehicle #4 PR #14592 (`4fba183cd3`, `web1-mgmt-failover.yml`), Vehicle #5 PR #14684 (`f791b0b2f9`, `web1-hostkey-capture.yml`), and Vehicle #2 PR #14743 (`7153092b48`, `v3.471.3`, `web1-host-quiesce.yml` + Phase 2.1–2.2 replacement/recovery/stock/LB/observability gates). Live web-1 immutable replacement itself remains on HOLD pending exact-tuple AC2 proof, tested Art. 32 personal-data restore, CFO expense-ledger reconciliation, and verbatim per-command operator authorization.
 
-Closure uses `Ref #14081`; #14081 stays open until every required post-replacement acceptance criterion has fresh green live evidence. Exact runtime socket/private-interface proof remains qualified by #14409, the compiled-CA/roster-target boundary by #14367, and the deferred alert prose is explicitly incomplete.
+Once live web-1 immutable replacement completes on the still-wildcard `0.0.0.0:9000` configuration and produces an evidence-complete handoff (PR #14414 `AC14`), and implementation is separately authorized, PR 2b narrows the existing webhook backend to `127.0.0.1:9000` after PR 2a's verified HTTPS `:9443` peer cutover. The later listener/records diff remains strictly capped at **maximum 11 files**, preserves `soleur-wait-ready port 9000 webhook_bound || exit 1`, `DENIED_PORTS = (9000, 9443)`, existing TLS 1.3 `:9443` client transport, and `disclosed_as: "not-publicly-claimed"` (for genuinely new posture claims only; existing public LUKS disclosures are preserved), never touches `apps/web-platform/infra/tunnel.tf`, triggers zero live `apply-web-platform-infra.yml` push applies, and delivers immutably post-replacement rather than via the withdrawn in-place deviation or the superseded listener-first/web-2-first order.
+
+Closure uses `Ref #14081` (never an auto-close keyword for `#14081`); #14081 stays open until every required post-replacement and listener-owned **AC15** runtime verification criterion has fresh green live evidence bound to exact merge/apply/replace/release run IDs and every merge-time holder. Exact runtime socket/private-interface refusal proof remains qualified by `#14409`, the compiled-CA/roster-target boundary by `#14367`, and the deferred alert `incident_cause` prose is explicitly incomplete.
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
@@ -51,10 +54,11 @@ Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
 ### Premise Validation
 
-- #14081 is OPEN. PR 1 #14307 merged as `7d800c525ebeb2eac4050f736cc0205080cc2ed9`; PR 2a #14349 merged as `df242a4cd5544e2d27b14c208f89f94ea063a80e` at 2026-12-18T16:31:44Z. Branch base was `1921819ef80589a824c93931f58918fe2ce57fbf`; initialization commit `5a90d1b53c7f788c480e9003182261d471701177` is the last pushed SHA.
+- #14081 is OPEN. PR 1 #14307 merged as `7d800c525ebeb2eac4050f736cc0205080cc2ed9`; PR 2a #14349 merged as `df242a4cd5544e2d27b14c208f89f94ea063a80e` at 2026-12-18T16:31:44Z. On 2026-12-27, PR #14408 was synced with `origin/main` (`d6436717f46593be12a776c3aaaaec4ba381baa5`), which already carries all five completed non-destructive web-1 replacement prerequisites: Vehicle #1 PR #14575 (`8fd0813cb2`), Vehicle #3 PR #14565 (`4e09dd722d`), Vehicle #4 PR #14592 (`4fba183cd3`), Vehicle #5 PR #14684 (`f791b0b2f9`), and Vehicle #2 PR #14743 (`7153092b48`, `v3.471.3`). PR #14397 (`feat-12867-jump-d-flip`) has also merged on `main`, though PR #14408 still never touches `apps/web-platform/infra/tunnel.tf`.
+- **2026-12-27 live read-only sanity check (non-mutating baseline, NOT entry authorization for a later merge):** Cloudflare tunnel connector census returned 2 live connectors matching `tunnel-connector-holders.lock` (`2`), each with 4 active QUIC connections at `2026.10.4`; Better Stack 30-minute readback showed `SOLEUR_WEBHOOK_TLS_HEALTH` rows on both `soleur-web-platform` (peer sessions observed from both `10.0.1.70` and `10.0.1.11`, `tls13_ok=1`, `tls12_refused=1`, `self_sessions=4`; note `fetch_rc=93` on `soleur-web-platform` must be evaluated before any live entry) and `soleur-web-2` (`fetch_rc=0`, `tls13_ok=1`, `tls12_refused=1`, `self_sessions=4`). Any later listener implementation still requires a fresh bounded post-replacement holder-specific health/check read at merge time.
 - Entry evidence is MEMBER comment `7847718706` on #14081 plus holder-specific evidence for web-2 and bastion. The comment records apply runs `50338978136`/`50338978119`, release run `50339713894`, accepted `via=https:9443`, and healthy rows. Independent Better Stack readback found 34 post-merge web-1 rows containing bastion `10.0.1.70` in `peer_sessions`, first 2026-12-18 16:43:51 UTC and last 21:14:37 UTC.
 - **No entry-risk waiver:** PR 2a's required 60-minute pre-merge health window was missed (14:47Z read, 16:31Z merge, 17:06Z post-merge read), and runs `50318735807` and `50355628968` are red. Any later implementation requires green required checks and a fresh bounded holder-specific health/check read.
-- Both unit copies still contain `-ip 0.0.0.0`; current clients already use HTTPS `:9443`. Preserve `soleur-wait-ready port 9000 webhook_bound || exit 1`, `DENIED_PORTS = (9000, 9443)`, the existing TLS client transport, and `disclosed_as: "not-publicly-claimed"`.
+- Both unit copies still contain `-ip 0.0.0.0`; current clients already use HTTPS `:9443`. Preserve `soleur-wait-ready port 9000 webhook_bound || exit 1`, `DENIED_PORTS = (9000, 9443)`, the existing TLS client transport, and `disclosed_as: "not-publicly-claimed"` (for genuinely new posture claims / the two webhook ledger rows only; existing public LUKS disclosures preserved).
 - Baseline ledger census: 28 stores, 33 uniquely named connections, 9 `non_iac_stores`, and no tmpfs entry in `stores[].at_rest` or `non_iac_stores`. The later minimal ledger edit adds no rows and no store kind.
 - Existing measured guards include firewall `FLOOR=18`, webhook TLS `FLOOR=193`, `WEB_GZIP_BUDGET=25_900`, `IP_CEIL=292`, and `KEY_CEIL=437`; re-measure all affected values on the later implementation head rather than copying them forward.
 
@@ -83,11 +87,18 @@ PR 2a moved `fan_out_to_peers` and `_peer_fetch` to verified HTTPS on `:9443`, b
 
 ## Proposed Solution & Delivery Sequencing
 
-1. **Now:** land only the planning artifacts and the 122→123 discoverability metadata update after targeted G1 passes on the exact head. Keep PR #14408 draft.
-2. **Before any listener edit:** obtain fresh green entry evidence, a separate compliant web-1 immutable-replacement design resolving the #6964 barriers, scoped web-2/web-1 replacement plans with attachments/stock/connector safety/tested rollback, a released coherent image for the exact apply SHA, trigger containment, fresh operator scope approval, and explicit per-command production authorization.
-3. **Later listener/records diff:** maximum 11 files listed below; no prep PR and no alert/workflow/server/manifest edits.
-4. **Later delivery:** merge with both in-place apply skip markers on their own merge-commit lines; run and verify a normal release to the still-wildcard hosts; prove image coherence; replace one host at a time (web-2 first only while another live connector holder is proven, web-1 last through the new compliant path); verify boot/peer evidence; run a final normal release and fresh holder-specific readback.
-5. **Closure:** keep `Ref #14081` and close only after the per-AC live-evidence matrix is green. Missing, unrun, or red evidence keeps the issue open and requires action-required handling.
+1. **Now (Planning & Semantic-Rebase Correction ONLY — PR #14408 stays OPEN DRAFT):** Sync PR #14408 with `origin/main` (`BASELINE_DECLARED_PROBES` `131 -> 132`), encode the CTO Item 1 post-replacement immutable loopback delivery sequence and AC15 runtime verification contract, pass all local pre-ready/ratchet/CLO checks, push, and watch CI to terminal state. Zero edits to `apps/web-platform/infra/**`, `.github/workflows/**`, `tunnel.tf`, `scripts/encryption-posture-ledger.json`, or any of the 11 later listener/records files.
+2. **Prerequisite Separation (PR #14414 `AC14` — non-negotiable):** Live web-1 immutable replacement (`W4 -> W5 -> W6` of PR #14414 using merged Vehicles #1–#5: `web1-mgmt-failover.yml`, exact-tuple AC2 proof, `Q1 -> Q2 -> B1 -> Q3 -> B2 -> Q4` via `web1-host-quiesce.yml`, `F` detach + unassigned readback, `R` create + `soleur.identity_attestation.v1`, post-R `web1-hostkey-capture.yml` + 28-web-1/10-web-2 parity, `B3` LB repoint -> fresh apex package -> `B4` weight restore -> deploy-only failback -> `FINAL_RELEASE` -> `B5` exact inventory baseline -> `UNPAUSE`) MUST complete FIRST on the still-wildcard `0.0.0.0:9000` configuration and produce an exact evidence-complete handoff. Never combine web-1 replacement with listener narrowing.
+3. **Post-Replacement Rebase & Fresh Entry Gate (AC1):** After the evidence-complete replacement handoff and fresh operator scope approval, rebase the max-11-file listener/records PR onto post-replacement `main` (preserving Vehicle #2's web-1/web-class cloud-init conditional; any textual or semantic conflict is HOLD, never auto-resolved). Re-read live connector holders via `scripts/tunnel-connector-census.sh` (accounting for `#14397` jump-holder state) and fresh Better Stack trailing-16-minute per-holder unions (`via=https:9443` / `SOLEUR_WEBHOOK_TLS_HEALTH`, never summed counts); require green required checks (no entry-risk waiver).
+4. **Later Listener/Records Diff (Maximum 11 Files, Not Authorized Now):** Edit only the 11 settled files listed below (no prep PR, no `tunnel.tf`, no `betterstack-logs-alerts.tf`, no `server.tf`, no apply/release workflow edits, no new collector/canary, no new ledger connections).
+5. **Post-Replacement Two-Stage Immutable Loopback Delivery (Steps A–E):**
+   - **Step A (Trigger-contained merge):** Merge the max-11-file listener/records PR to `main` with `[skip-web-platform-apply]` and `[skip-deploy-fix-apply]` each on its own merge-commit line; verify both push-apply workflows conclude `skipped`.
+   - **Step B (Still-wildcard normal release & image coherence):** Run and verify a normal `web-platform-release.yml` release from the exact listener merge SHA to the still-wildcard hosts (`verify-peer-deploy` green over HTTPS `:9443`), then prove `apps/web-platform/infra/scripts/host-image-coherence-preflight.sh` green on that exact released image digest and merge SHA before any destroy.
+   - **Step C (One-host-at-a-time immutable delivery — one command at a time, each bound by its own RFC 8785 `soleur.command_manifest.v1` digest, nonreusable evidence bundle, AP-024 read-only preview vs independently credentialed actuation separation, verbatim operator approval, and same-turn terminal watch):**
+     - **C1 (`web-2` first):** Prove surviving connector holder via `scripts/tunnel-connector-census.sh` / `bastion-host-replace-gate.sh connector-guard` (`census_unavailable`/`version_unreadable` -> UNKNOWN/HOLD), fresh exact-type/location stock, escrow preflight, and image coherence. Replace `web-2` via `web-host-replace`, record GDPR Art. 5(2) retained root-disk (`keep_disk=true`) / D38 (`#13365`) disposition accountability and DSAR (Art. 15/17/20) / cross-host workspace erasure reconciler (`RECONCILER_OK`) continuity, and prove strict `fresh-host-boot-trail.sh` + post-replace web-2 host-key capture/reviewed pin merge + 10-web-2 parity + LB origin reconcile at weight 0 + full serve-gate / workspace-read / holder-health / `SOLEUR_WEBHOOK_TLS_HEALTH` eligibility BEFORE touching `web-1`.
+     - **C2 (`web-1` last via Vehicles #2–#5 `Q -> F(detach) -> R` contract):** Execute the full compliant web-1 sequence from the exact listener merge SHA + coherent digest: pre-Q `web1-mgmt-failover.yml` (`ssh.` -> bastion, `deploy.` -> verified loopback-narrowed web-2, retained proxied apex/fallback -> eligible web-2) -> `Q1` freeze -> `Q2` drain -> `B1` connection-class/zero-unflushed proof -> atomic `Q3` weight apply -> `B2` weight/health readback -> `Q4` via `web1-host-quiesce.yml` (off-host positive controls + actual Hetzner `status="off"` + DSAR/erasure continuity) -> Q4-exit/F-entry proof -> `F` singleton `hcloud_volume_attachment.workspaces_luks` detach + unassigned/protection-intact readback -> `R` pre-create manifest (`new_server_id=null`, graded `hcloud_server.web["web-1"].id`, create-time `hcloud_placement_group.web_spread`, same `hcloud_volume.workspaces_luks`, `automount=false`, `prevent_destroy=true`) -> `R` create + read-only `soleur.identity_attestation.v1` + GDPR Art. 5(2) retained root-disk (`keep_disk=true`) / D38 (`#13365`) disposition accountability -> post-R `web1-hostkey-capture.yml` (non-dial boot -> off-host ECDSA-P256 fingerprint -> `ADMIN_IPS` comparison -> reviewed pin merge with trigger containment -> fresh freeze revalidation -> 28-web-1/10-web-2 parity) -> exact pre/post inventory + mapper/sentinel proof -> `B3` LB origin repoint + readback -> fresh apex-specific package + apex update + readback -> `B4` weight restoration + readback -> separate deploy-only failback to new web-1.
+   - **Step D (`FINAL_RELEASE`, `B5`, `UNPAUSE`, and AC15 listener-owned runtime verification):** Run `FINAL_RELEASE` (`web-platform-release.yml` with explicit approved peer target matrix) verifying `verify-peer-deploy` between loopback-narrowed web-1 and web-2 over HTTPS `:9443`. Collect `B5` (restoration/deploy-failback/final-release readbacks, post-restoration web-2 drain to `0` open customer HTTP/WebSocket connections, served SHA, active-LB/fallback/direct censuses, DSAR Art. 15/17/20 export & cross-host erasure reconciler `RECONCILER_OK` continuity verification, per-holder trailing-16-minute Better Stack unions whose entire lookback postdates both hosts' restarts — never summing overlapping counts — and original-plus-release-delta exact inventory), then execute `UNPAUSE` as its own manifest command. Bind **AC15** to exact merge/apply/replace/release run IDs and preserve `#14409`/`#14367` and deferred-alert non-overclaim boundaries.
+   - **Step E (Host-scoped rollback R8 & delayed `Ref #14081` closure):** Rollback is host-scoped immutable recovery from the last-known-good coherent post-prerequisite config/image pair (never whole-PR revert), preserving R8 (restore wildcard `0.0.0.0:9000` on every affected host + green post-restoration release before any PR 2a or older cleartext revert). Keep `Ref #14081` open until every required post-replacement and AC15 live-evidence matrix row is green; missing, unrun, or red evidence requires action-required handling.
 
 ## Technical Approach
 
@@ -105,7 +116,7 @@ flowchart LR
 - Create `knowledge-base/project/plans/2026-12-18-feat-webhook-loopback-narrowing-plan.md`.
 - Create `knowledge-base/project/specs/feat-one-shot-14081-webhook-loopback-pr2b/tasks.md`, `decision-challenges.md`, and `session-state.md`.
 - Create `knowledge-base/project/learnings/workflow-issues/2026-12-18-opencode-pr2b-pipeline-recovery-notes.md`.
-- Edit `plugins/soleur/test/preflight-discoverability-test.test.ts` only for the CTO-ruled 122→123 baseline and PLACEMENT/TRUTH/NO-SUBSTITUTE comment. No plugin component, manifest, version, README count, or skill description changes.
+- Edit `plugins/soleur/test/preflight-discoverability-test.test.ts` only for the CTO-ruled `131 -> 132` baseline (synced against `origin/main` at `131`) and PLACEMENT/TRUTH/NO-SUBSTITUTE comment. No plugin component, manifest, version, README count, or skill description changes.
 
 ### Later Listener/Records Diff — Maximum 11 Files, Not Authorized
 
@@ -125,18 +136,20 @@ Keep `webhook-tls.test.sh` unchanged by preserving the deferred alert text and t
 
 ### Implementation Phases
 
-#### Phase 0 — Current Re-scope and Planning Gate
+#### Phase 0 — Current Re-scope, Semantic-Rebase Correction, and Planning Gate
 
-- Record the operator's no-waiver, hold-for-re-scope, and `Ref #14081` decisions and the CTO's immutable-replacement ruling.
-- Land the discoverability baseline/comment with this plan and run targeted G1 on the exact head before pushing.
-- Do not start listener implementation or create the withdrawn collector/canary/workflow files.
+- Record the operator's no-waiver, hold-for-re-scope, and `Ref #14081` decisions, the 2026-12-18 CTO re-scope rulings, and the 2026-12-27 CTO semantic-rebase delivery correction (Item 1 & Item 2).
+- Sync `plugins/soleur/test/preflight-discoverability-test.test.ts` with `origin/main` (`131 -> 132`) with the required PLACEMENT/TRUTH/NO-SUBSTITUTE comment, run local pre-ready/ratchet/CLO checks on the exact head, push, watch CI to terminal state, and keep PR #14408 OPEN DRAFT under HOLD.
+- Do not start listener implementation, touch `apps/web-platform/infra/tunnel.tf` or any live infra file, or create the withdrawn collector/canary/workflow files.
 
 #### Phase 1 — Prerequisites Before Any Later Listener Edit
 
-- Obtain green required checks and a fresh bounded health/check read for every current connector holder.
-- Produce a separate compliant web-1 replacement design resolving #6964, LUKS/attachment, apex-DNS, pinned-provisioner, and unopened-mapper boot barriers; scope web-2 and web-1 plans with dependent attachments, fresh target-type/location stock, connector safety, and named tested rollback.
-- Require a released immutable image passing `apps/web-platform/infra/scripts/host-image-coherence-preflight.sh` for the exact apply SHA.
-- Prove trigger containment and obtain fresh operator scope approval plus explicit authorization for each production command. These prerequisites are not satisfied by this planning diff.
+- **Completed non-destructive code/test prerequisites on `main`:** Vehicle #1 (`#14575`), Vehicle #3 (`#14565`), Vehicle #4 (`#14592`), Vehicle #5 (`#14684`), and Vehicle #2 (`#14743`, `web1-host-quiesce.yml` + Phase 2.1–2.2 replacement/recovery/stock/LB/observability gates).
+- **Still required before any later listener edit:**
+  1. Completed live web-1 immutable replacement on the still-wildcard `0.0.0.0:9000` configuration with an evidence-complete handoff (PR #14414 `AC14` — including exact-tuple AC2 proof, tested Art. 32 personal-data restore, CFO expense-ledger reconciliation, and full `W4 -> W5 -> W6` verification).
+  2. Post-replacement rebase of the max-11-file listener/records PR onto post-replacement `main` (preserving Vehicle #2's web-1/web-class cloud-init conditional; any textual/semantic conflict is HOLD).
+  3. Fresh green required checks and bounded post-replacement holder-specific health/check read (`scripts/tunnel-connector-census.sh` + Better Stack trailing-16-minute per-holder unions, accounting for `#14397` jump-holder state).
+  4. Exact-SHA released immutable image passing `apps/web-platform/infra/scripts/host-image-coherence-preflight.sh`, trigger containment proof, fresh operator scope approval, mandatory CLO compliance re-review on the listener PR diff, and verbatim per-command authorization for each production command. These prerequisites are not satisfied by this planning diff.
 
 #### Phase 2 — Later RED Guards
 
@@ -151,19 +164,19 @@ Keep `webhook-tls.test.sh` unchanged by preserving the deferred alert text and t
 - Edit only the two existing ledger rows required by Stage 3; append the ADR-346 cutover record; update `model.c4` and regenerate `model.likec4.json`.
 - Leave the alert file and its stale `incident_cause` unchanged. Record that deferral in the PR and closure matrix.
 
-#### Phase 4 — Later Immutable Delivery and Closure
+#### Phase 4 — Later Post-Replacement Immutable Delivery, AC15 Verification, and Closure
 
-- Use the exact order in Proposed Solution item 4. Skip markers suppress only the two in-place push applies; they do not order the independent release workflow, so run sequencing must be explicit.
-- Require separate explicit authorization for every real replace/dispatch. No rerun, manual apply, bounded re-push, concurrent host replacement, or second attempt is covered by the same authorization.
-- Bind closure evidence to the exact merge SHA and apply/replace/release run IDs. Health rows have a trailing lookback: require session-level correlation or a valid window whose entire lookback postdates the applicable restart; never sum overlapping `peer_sessions` counts.
+- Execute Steps A–E of Proposed Solution & Delivery Sequencing in exact order ONLY after live web-1 replacement has produced an evidence-complete handoff (PR #14414 `AC14`). Skip markers (`[skip-web-platform-apply]` and `[skip-deploy-fix-apply]`) suppress only the two in-place push applies; they do not order the independent release workflow, so Step B's still-wildcard release and image-coherence preflight must be sequenced explicitly before Step C.
+- Enforce one-command-at-a-time execution under RFC 8785 `soleur.command_manifest.v1`, nonreusable evidence bundles (`B1`–`B5`), AP-024 read-only preview vs independently credentialed actuation separation, and separate verbatim authorization + same-turn terminal watch for every real replace/dispatch (C1 `web-2` first with proven surviving connector holder, boot trail, post-replace host-key pin/10-web-2 parity, LB reconcile at weight 0, and full serve-gate eligibility; then C2 `web-1` last via Vehicles #2–#5 `web1-mgmt-failover.yml` -> `Q1`–`Q4` via `web1-host-quiesce.yml` -> `F` detach -> `R` create + `soleur.identity_attestation.v1` -> post-R `web1-hostkey-capture.yml` + 28/10 parity -> `B3` -> apex -> `B4` -> deploy-only failback). No rerun, manual apply, bounded re-push, concurrent host replacement, or second attempt is covered by a prior authorization.
+- Run Step D (`FINAL_RELEASE` with explicit approved peer target matrix + `B5` post-restoration web-2 zero-connection drain and exact inventory + `UNPAUSE`) and bind **AC15** listener-owned runtime verification to exact merge/apply/replace/release run IDs, `soleur.identity_attestation.v1` / strict `boot_id` on both hosts, `infra-config` digest/parity lockstep, green `verify-peer-deploy` (`via=https:9443`), and trailing-16-minute per-holder Better Stack unions whose entire lookback postdates both hosts' restarts (never summing overlapping `peer_sessions` counts). Preserve the `#14409`, `#14367`, and deferred-alert non-overclaim boundaries.
 
 ## Infrastructure (IaC)
 
-- Later delivery must use cloud-init/Terraform immutable re-provisioning in the existing R2-backed root. The withdrawn option-C in-place deviation is not implementation authority.
-- The 11-file listener/records diff adds no Terraform resource, provider, variable, secret, firewall rule, alert, workflow target, or workflow automation. Any compliant web-1 replacement-path engineering is a separate prerequisite plan/PR and is not authorized here.
-- On the later listener merge commit, put `[skip-web-platform-apply]` and `[skip-deploy-fix-apply]` each on its own line. Verify both in-place applies skip; explicitly sequence the independent normal release afterward.
-- Consume the released coherent digest before any destroy. Replace one host at a time; web-2 first only while the connector guard proves another live holder, then web-1 last through the separate compliant #6964 path.
-- Existing replace destroys before create. Fresh target-type/location stock, dependent attachments, connector identity/safety, and named rollback are mandatory. Every real replace/dispatch needs separate explicit per-command authorization.
+- Later delivery must use cloud-init/Terraform immutable re-provisioning in the existing R2-backed root AFTER live web-1 immutable replacement has already landed on the still-wildcard configuration (PR #14414 `AC14`). The withdrawn option-C in-place deviation and the superseded listener-first/web-2-first sequence are not implementation authority.
+- The 11-file listener/records diff adds no Terraform resource, provider, variable, secret, firewall rule, alert, workflow target, or workflow automation, and never touches `apps/web-platform/infra/tunnel.tf`. Vehicles #1–#5 non-destructive web-1 replacement code/tests (`#14575`, `#14565`, `#14592`, `#14684`, `#14743`) are already merged on `main`; live replacement execution remains separately gated.
+- On the later listener merge commit, put `[skip-web-platform-apply]` and `[skip-deploy-fix-apply]` each on its own line. Verify both in-place applies conclude `skipped`; explicitly sequence the independent normal release and `host-image-coherence-preflight.sh` check afterward before any destroy.
+- Consume the released coherent digest before any destroy. Deliver one host at a time (`web-2` first in C1 only while the connector guard proves another live holder and full post-replace serve-gate/host-key/10-web-2 parity passes, then `web-1` last in C2 through the landed Vehicles #2–#5 `Q -> F(detach) -> R` + `soleur.command_manifest.v1` + `soleur.identity_attestation.v1` + `B1`–`B5` + AP-024 contract).
+- Existing replace destroys before create. Fresh target-type/location stock, dependent attachments, connector identity/safety, and named host-scoped rollback are mandatory. Every real replace/dispatch needs separate verbatim per-command authorization and same-turn terminal watch.
 
 ## Downtime & Cutover
 
@@ -178,7 +191,7 @@ Keep `webhook-tls.test.sh` unchanged by preserving the deferred alert text and t
 2. **Public firewall — static evidence only.** The existing HCL/mutation battery covers repository configuration, not live Hetzner firewall/attachment readback or guest nftables.
 3. **DNS/routing and TLS — PR 2a evidence exists but is stale for a later merge.** Comment `7847718706` and run `50116132731` support the prior path; fresh holder-specific evidence is mandatory.
 4. **Application path — prior evidence exists, changed path unproven.** Run `50339713894` passed `verify-peer-deploy`; later replacement requires a new final release and fresh peer evidence.
-5. **Immutable web-1 path — unverified and currently blocking.** Existing replacement refuses the documented web-1 barriers; no compliant rehearsed path exists in this plan yet.
+5. **Immutable web-1 path — non-destructive prerequisites landed, live replacement still blocking.** Non-destructive Vehicles #1–#5 (`#14575`, `#14565`, `#14592`, `#14684`, `#14743`) are merged on `main`, but live web-1 replacement remains HOLD pending exact-tuple AC2 proof, tested Art. 32 personal-data restore, CFO expense-ledger reconciliation, and verbatim per-command operator authorization. Listener narrowing stays strictly post-replacement (`AC14`).
 
 ## Architecture Decision (ADR/C4)
 
@@ -288,6 +301,8 @@ Tmpfs is already absent from `stores[].at_rest` and `non_iac_stores`. Preserve t
 
 **Anchor.** The standalone unit is canonical only as the byte input to `SERVICE_SHA256`; this does not erase the existing cloud-init source-of-truth comment or the independent mirror/parity consumers. A weakening must move unit, mirror, digest, and independently reviewed expected argv together.
 
+**Threat model.** accidental drift (residuals explicitly accepted and tracked: runtime socket/drop-in/activation divergence in `#14409`; compiled-CA directory boundary in `#14367`; deferred alert `incident_cause` prose in `betterstack-logs-alerts.tf`).
+
 ## Scope Check
 
 ### Ask Mapping
@@ -314,12 +329,12 @@ Tmpfs is already absent from `stores[].at_rest` and `non_iac_stores`. Preserve t
 | Alert-file prose | Archived Stage 3 | descoped — justification: avoids a second production apply under the operator's re-scope hold; deferral is explicit in AC5/AC10 |
 | ADR-346 and C4 mirror | Archived Stage 3 | asked |
 | Immutable replacement and skip/release sequencing | `hr-prod-host-config-change-immutable-redeploy`, `wg-dark-launch-deploy-gates`, CTO Re-scope Items 2/3/5 | inferred — justification: mandatory compliance with running-host and deploy-gating rules |
-| Discoverability 122→123 metadata | G1 corpus measurement and CTO follow-up ruling | inferred — justification: the new genuine credential declaration otherwise leaves the planning head red |
+| Discoverability `131 -> 132` metadata (originally `122 -> 123`) | G1 corpus measurement and CTO follow-up / semantic-rebase rulings | inferred — justification: the new genuine credential declaration otherwise leaves the planning head red |
 | Session-error learning file | `wg-every-session-error-must-produce-either` | inferred — justification: durable record of failed children, invocation errors, and scan refusal |
 
 ### Split Assessment
 
-- **Current planning diff:** 2 subsystem roots (`knowledge-base`, `plugins/soleur`), 6 files, 639 insertions and 1 deletion in the staged planning diff.
+- **Current planning diff:** 2 subsystem roots (`knowledge-base`, `plugins/soleur`), 6 files vs `origin/main` (planning/spec/learning artifacts + `131 -> 132` discoverability metadata).
 - **Later listener/records diff:** 4 subsystem roots (`apps/web-platform`, `plugins/soleur`, `scripts`, `knowledge-base`), maximum 11 files, approximately 400 lines including the generated C4 mirror; re-measure on the final head.
 - **Recommendation:** push only the current planning diff after targeted G1 passes on the exact head. Do not create a merged prep PR. Keep any later listener/records change in one PR with both in-place apply skip markers; separate immutable-replacement prerequisite engineering requires its own plan, scope, and authorization. No second production apply is authorized.
 
@@ -327,20 +342,20 @@ Tmpfs is already absent from `stores[].at_rest` and `non_iac_stores`. Preserve t
 
 ### Current Planning Gate
 
-- [ ] **AC0 — Planning-head integrity:** `BASELINE_DECLARED_PROBES = 123` has the required 122→123 PLACEMENT/TRUTH/NO-SUBSTITUTE comment; targeted G1 passes on the exact pushed head; the PR body uses `Ref #14081` and includes `## Changelog`; no listener/product file or production dispatch is included.
+- [ ] **AC0 — Planning-head integrity:** `BASELINE_DECLARED_PROBES = 132` (synced against `origin/main` at `131`) has the required `131 -> 132` PLACEMENT/TRUTH/NO-SUBSTITUTE comment; targeted G1, pre-ready checks, ratchet lane, and mandatory CLO compliance re-review pass on the exact pushed head; the PR body uses `Ref #14081` (never an auto-close keyword for `#14081`) and includes `## Changelog`; PR #14408 remains OPEN DRAFT under HOLD; no listener/product file, `tunnel.tf`, or production dispatch is included.
 
 ### Later Functional Requirements — Not Authorized
 
-- [ ] **AC1 — Fresh entry gate:** required checks and a fresh bounded health/check read are green for every current connector holder; the holder set and holder-specific evidence are re-read at merge time. No entry-risk waiver is claimed.
+- [ ] **AC1 — Fresh post-replacement entry gate:** live web-1 immutable replacement has produced an evidence-complete handoff (`AC14`), the max-11-file listener/records PR is rebased cleanly onto post-replacement `main` (preserving Vehicle #2's cloud-init conditional; any conflict is HOLD), required checks are green, and a fresh bounded holder-specific health/check read (`scripts/tunnel-connector-census.sh` + Better Stack trailing-16-minute per-holder unions, accounting for `#14397` jump-holder state) is green for every merge-time connector holder. No entry-risk waiver is claimed.
 - [ ] **AC2 — Loopback lockstep:** both unit copies contain exactly one usable `ExecStart` with `-port 9000 -ip 127.0.0.1`; `soleur-wait-ready port 9000 webhook_bound || exit 1` is byte-identical and no banned service literal is introduced.
 - [ ] **AC3 — Delivery digest:** `SERVICE_SHA256` equals the final standalone unit digest and `infra-config-install.test.sh` passes without a hardcoded test-digest edit.
 - [ ] **AC4 — Guard proof:** `DENIED_PORTS = (9000, 9443)` is unchanged; compliant controls exit zero; wildcard and omitted `-ip` on each copy and every harness/final-exit mutant exit nonzero for the intended reason; vacuity/conservation cannot pass empty; `FLOOR` equals the measured final battery.
-- [ ] **AC5 — Minimal record integrity:** alert SQL/file and `webhook-tls.test.sh` remain unchanged; named runbook heading/traffic/530 anchors and verify-script success output remain intact; the PR and closure matrix explicitly state that alert `incident_cause` prose is deferred.
-- [ ] **AC6 — Honest minimal ledger:** exactly the two existing Stage 3 rows change and no connection/store row is added; existing PQC classifications and `not-publicly-claimed` remain; custody, impersonation, revocation, telemetry, #14367, and #14409 disclosures remain; run directions and unmeasured forward KEX are stated honestly; tmpfs store absence and residual prose are preserved. Re-measure the baseline count on the implementation head.
-- [ ] **AC7 — Architecture records:** ADR-346 and `model.c4` reflect the accepted state without recording the withdrawn deviation; `model.likec4.json` is generator-fresh and all C4 checks pass.
-- [ ] **AC8 — Immutable delivery prerequisites and order:** a separate compliant web-1/#6964 path and scoped web-2/web-1 plans exist with attachments, fresh stock, connector safety, and tested rollback; both in-place applies skip on the merge commit; the normal release to still-wildcard hosts passes `verify-peer-deploy`; the exact-SHA released image passes coherence before destroy; web-2 then web-1 replace one at a time with explicit per-command authorization; post-replacement boot/peer evidence and a final normal release are green.
-- [ ] **AC9 — Host-scoped rollback:** destroy-landed/create-failed and create-succeeded/verification-failed recovery cases are rehearsed with the last-known-good released image and parent Terraform configuration; no whole-PR revert is used; wildcard restoration on every affected host and a green post-restoration release precede any PR 2a/older revert.
-- [ ] **AC10 — Qualified delayed closure:** a per-AC matrix binds fresh evidence to exact merge SHA and apply/replace/release run IDs, including post-replacement boot/peer evidence, final release, every merge-time holder's `via=https:9443`/`peer_sessions`, and valid post-restart health rows for every roster host. Lookback windows postdate the applicable restart or sessions are correlated; overlapping counts are never summed. #14409, #14367, and the alert deferral remain explicit; no residual-removed-live claim is made without runtime evidence. Close `Ref #14081` only when every required row is green.
+- [ ] **AC5 — Minimal record integrity:** alert SQL/file and `webhook-tls.test.sh` remain unchanged; `apps/web-platform/infra/tunnel.tf` remains untouched; named runbook heading/traffic/530 anchors and verify-script success output remain intact; the PR and closure matrix explicitly state that alert `incident_cause` prose is deferred.
+- [ ] **AC6 — Honest minimal ledger:** exactly the two existing Stage 3 rows change and no connection/store row is added; existing PQC classifications and `not-publicly-claimed` (for new posture claims only; existing public LUKS disclosures preserved) remain; custody, impersonation, revocation, telemetry, `#14367`, and `#14409` disclosures remain; run directions and unmeasured forward KEX are stated honestly; tmpfs store absence and residual prose are preserved. Re-measure the baseline count on the implementation head.
+- [ ] **AC7 — Architecture records:** ADR-346 and `model.c4` reflect the accepted post-replacement immutable state without recording the withdrawn deviation; `model.likec4.json` is generator-fresh and all C4 checks pass.
+- [ ] **AC8 — Post-replacement immutable delivery prerequisites and order (Steps A–D):** live web-1 immutable replacement has already completed on still-wildcard config (`AC14`, never combined with narrowing); both in-place applies conclude `skipped` on the listener merge commit (Step A); the still-wildcard normal release passes `verify-peer-deploy` and the exact-SHA released image passes `host-image-coherence-preflight.sh` before any destroy (Step B); Step C1 replaces `web-2` first with surviving connector proof, fresh stock, escrow preflight, boot trail, post-replace host-key pin/10-web-2 parity, LB reconcile at weight 0, full serve-gate eligibility, and GDPR Art. 5(2) retained root-disk (`keep_disk=true`) / D38 (`#13365`) disposition accountability + DSAR/erasure-reconciler (`RECONCILER_OK`) continuity; Step C2 replaces `web-1` last via Vehicles #2–#5 (`web1-mgmt-failover.yml` -> `Q1`–`Q4` via `web1-host-quiesce.yml` -> `F` detach -> `R` create + `soleur.identity_attestation.v1` + Art. 5(2) retained root-disk / D38 disposition accountability -> post-R `web1-hostkey-capture.yml` + 28/10 parity -> `B3` -> apex -> `B4` -> deploy-only failback), each command bound by its own RFC 8785 `soleur.command_manifest.v1`, nonreusable evidence bundle, AP-024 separation, verbatim operator approval, and same-turn terminal watch.
+- [ ] **AC9 — Host-scoped rollback (R8):** destroy-landed/create-failed and create-succeeded/verification-failed recovery cases use host-scoped immutable recovery from the last-known-good coherent post-prerequisite image and parent Terraform configuration; no whole-PR revert is used; wildcard `0.0.0.0:9000` restoration on every affected host and a green post-restoration release precede any PR 2a or older cleartext revert.
+- [ ] **AC10 & AC15 — Listener-owned runtime verification and delayed qualified closure:** a per-AC matrix binds fresh live evidence to the exact listener merge SHA, exact apply/replace/release run IDs, `soleur.identity_attestation.v1` / strict `boot_id` on both hosts, `infra-config` digest/parity lockstep, `FINAL_RELEASE` `verify-peer-deploy` (`via=https:9443`), `B5` post-restoration web-2 zero-connection drain + DSAR (Art. 15/17/20) export and cross-host workspace erasure reconciler (`RECONCILER_OK`) continuity + Art. 5(2) retained root-disk (`keep_disk=true`) / D38 (`#13365`) disposition records + exact original-plus-release-delta inventory, `UNPAUSE`, and trailing-16-minute per-holder Better Stack unions whose entire lookback postdates both hosts' restarts (never summing overlapping counts). Static argv + port-9000 readiness + `:9443` peer success do NOT prove effective runtime socket bind / private-interface refusal / absence of drop-ins or socket activation without a separate `#14409` runtime bind probe: `#14409`, `#14367`, and the deferred alert prose remain explicit, and no "residual-removed-live" or public security/PQ/loopback-verified/pinned-CA/universal-encryption claim is made. Keep `Ref #14081` open until every required post-replacement and AC15 row is green.
 
 ### Non-Functional Requirements
 
@@ -360,8 +375,8 @@ Tmpfs is already absent from `stores[].at_rest` and `non_iac_stores`. Preserve t
 
 ### Engineering (CTO)
 
-**Status:** re-scope ruled; implementation HOLD.
-**Assessment:** immutable replacement is the only compliant later path. Expanded Items 1 and 4–6 are withdrawn as implementation authority, Item 2's two-new-row requirement is rejected, and Item 3 is corrected to preserve the already-absent tmpfs store entry. The later listener/records maximum is 11 files; the current planning metadata baseline is separate.
+**Status:** 2026-12-18 re-scope ruled and 2026-12-27 semantic-rebase delivery correction ruled (Item 1 & Item 2); implementation and production HOLD.
+**Assessment:** post-replacement two-stage immutable loopback delivery (Steps A–E) reusing merged Vehicles #1–#5 (`#14575`, `#14565`, `#14592`, `#14684`, `#14743`) is the only compliant later path. Replacement and loopback narrowing are never combined (`AC14`). Expanded Items 1 and 4–6 remain withdrawn, Item 2's two-new-row requirement remains rejected, and Item 3 preserves the already-absent tmpfs store entry. The later listener/records maximum remains 11 files; PR #14408 stays OPEN DRAFT under HOLD with `BASELINE_DECLARED_PROBES` synced to `131 -> 132`.
 
 ### Operations (COO + Terraform Architect)
 
@@ -370,8 +385,8 @@ Tmpfs is already absent from `stores[].at_rest` and `non_iac_stores`. Preserve t
 
 ### Legal (CLO + GDPR Gate)
 
-**Status:** conditional advisory pass for the reduced scope.
-**Assessment:** no new processing purpose, recipient, sub-processor, transfer, payload field, artifact store, or retention change is proposed. Preserve honest residual wording and `not-publicly-claimed`; no legal-document edit or public claim is authorized.
+**Status:** 2026-12-27 CLO internal compliance re-review `CONDITIONAL PASS` (OPEN DRAFT / HOLD — planning-only semantic-rebase correction); all P2/P3 findings addressed inline.
+**Assessment:** no new processing purpose, recipient, sub-processor, transfer, payload field, artifact store, or retention change is proposed. Preserve honest residual wording and `disclosed_as: "not-publicly-claimed"` (for genuinely new posture claims / the two webhook ledger rows only; existing public LUKS disclosures preserved); preserve tested Art. 32 restore, GDPR Art. 5(2) retained root-disk (`keep_disk=true`) / D38 (`#13365`) disposition accountability, and DSAR (Art. 15/17/20) + cross-host erasure reconciler (`RECONCILER_OK`) continuity across Step C1/C2/`B5`; fresh mandatory CLO re-review required on the later 11-file listener/records PR diff before merge. No legal-document edit or public claim is authorized.
 
 ### Product (CPO)
 
@@ -381,7 +396,7 @@ Tmpfs is already absent from `stores[].at_rest` and `non_iac_stores`. Preserve t
 ### Plan Review Panel
 
 **Status:** deepen-plan and CTO re-scope complete; no implementation review claimed.
-**Mechanical findings applied:** second-apply/alert deferral, prep-PR withdrawal, immutable-only delivery, explicit release sequencing, dark-launch compliance, minimal 11-file later scope, two-existing-row ledger correction, tmpfs correction, process-exit mutation contract, and 122→123 planning metadata.
+**Mechanical findings applied:** second-apply/alert deferral, prep-PR withdrawal, immutable-only post-replacement delivery (Steps A–E), explicit release sequencing, dark-launch compliance, minimal 11-file later scope, two-existing-row ledger correction, tmpfs correction, process-exit mutation contract, Art. 5(2)/D38/DSAR continuity clauses, and `131 -> 132` planning metadata sync.
 **Taste dispositions:** independent bind semantics remain in the firewall suite with explicit parser ownership (CTO-ruled); ledger templating/new rows and the historical sweep are rejected; marketing excerpting guardrails remain; no public reuse is authorized.
 **Evidence limitation:** both SAST copies returned `refuse`; 70 rows and the high-load unscannable file are recorded in `session-state.md`, not claimed clean or classified without a baseline comparison.
 
@@ -400,17 +415,18 @@ Tmpfs is already absent from `stores[].at_rest` and `non_iac_stores`. Preserve t
 
 ## Success Metrics
 
-- Current planning head: targeted G1 reports 123 intentional declarations and passes before push; no listener/product diff exists.
+- Current planning head: targeted G1 reports 132 intentional declarations (131 on `origin/main` + 1 for this plan) and passes before push; no listener/product diff exists.
 - Later guard: every ruled mutant is rejected for its intended reason; this proves detector sensitivity, not zero deployed defects or runtime socket state.
 - Later ledger: exactly two existing rows change, with no new connection/store kind and no tmpfs inventory change.
-- Closure: every AC row has fresh live evidence bound to exact SHAs/run IDs; health rows alone, merge alone, and synthesized fixtures never satisfy closure.
+- Closure (`AC10`/`AC15`): every post-replacement and listener-owned AC row has fresh live evidence bound to exact SHAs/run IDs; health rows alone, merge alone, and synthesized fixtures never satisfy closure, and `#14409`/`#14367` + deferred alert prose stay explicit.
 
 ## Dependencies & Prerequisites
 
 - PR 1 #14307 and PR 2a #14349 are merged; comment `7847718706` is historical entry evidence, not a waiver for a later merge.
-- #14409 tracks exact runtime bind/readiness hardening; #14367 tracks compiled-CA-directory and peer-target trust boundaries. Both qualifications remain visible.
-- A separate compliant web-1 immutable-replacement design resolving #6964 and its LUKS/attachment/boot barriers is a prerequisite and is not authorized by this plan.
-- Fresh operator scope approval and explicit per-command production authorization are required after all technical prerequisites are met.
+- Non-destructive replacement prerequisite Vehicles #1–#5 are merged on `main`: PR #14575 (`8fd0813cb2`), PR #14565 (`4e09dd722d`), PR #14592 (`4fba183cd3`), PR #14684 (`f791b0b2f9`), and PR #14743 (`7153092b48`, `v3.471.3`). PR #14397 is also merged on `main`, while `apps/web-platform/infra/tunnel.tf` remains untouched here.
+- Live web-1 immutable replacement on still-wildcard config (`AC14`), exact-tuple AC2 proof, tested Art. 32 personal-data restore, CFO expense-ledger reconciliation, and an evidence-complete replacement handoff remain mandatory prerequisites before any listener edit.
+- `#14409` tracks exact runtime bind/readiness hardening; `#14367` tracks compiled-CA-directory and peer-target trust boundaries. Both qualifications remain visible.
+- Fresh operator scope approval, mandatory CLO compliance re-review on the later listener PR diff, and verbatim per-command production authorization are required after all technical prerequisites are met.
 
 ## Risk Analysis & Mitigation
 
@@ -450,4 +466,6 @@ The earlier #14366/#12784 overlaps concerned `betterstack-logs-alerts.tf`, which
 
 - PR 1 #14307 (`7d800c525e`) — terminator staging and fresh-host activation.
 - PR 2a #14349 (`df242a4cd5`) — peer client TLS cutover and N-host alert.
+- PR #14414 (`feat-one-shot-14081-web1-immutable-replacement`) — controlling immutable web-1 replacement prerequisite plan (`AC14`, `AC15`, CTO follow-up Item 9).
+- Merged non-destructive prerequisite Vehicles #1–#5 on `main`: PR #14575 (`8fd0813cb2`, Vehicle #1), PR #14565 (`4e09dd722d`, Vehicle #3), PR #14592 (`4fba183cd3`, Vehicle #4), PR #14684 (`f791b0b2f9`, Vehicle #5), and PR #14743 (`7153092b48`, `v3.471.3`, Vehicle #2).
 - Runs `49059146124`, `50116132731`, and `50339713894` — reverse terminator, forward terminator, and authenticated application evidence respectively; none is direct forward-KEX measurement.
