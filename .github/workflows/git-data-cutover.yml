@@ -1618,7 +1618,7 @@ jobs:
   notify-failure:
     needs: [cutover, wipe]
     if: always() && (((needs.cutover.result == 'failure' || needs.cutover.result == 'cancelled') && needs.cutover.outputs.started != 'false') || ((needs.wipe.result == 'failure' || needs.wipe.result == 'cancelled') && needs.wipe.outputs.started != 'false'))
-    runs-on: ubuntu-26.04 # OpenSSH >= 9.9 for mlkem768x25519-sha256 (#13777)
+    runs-on: ubuntu-26.04 # aligned with cutover/wipe runner (#13777)
     timeout-minutes: 5
     permissions:
       contents: read

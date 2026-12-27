@@ -393,14 +393,19 @@ for _p in "$SH"/*; do
   ln -s _shim "$SH_NOGNUDD/$_b" || instrument "ln shim-nognudd $_b failed"
 done
 NOGNUDD_SYSBIN="$T/nognudd-sysbin"; assert_fixture_dir "$NOGNUDD_SYSBIN"; mkdir -p "$NOGNUDD_SYSBIN" || instrument "mkdir nognudd-sysbin failed"
-for _sysdir in /usr/bin /bin; do
-  [ -d "$_sysdir" ] || continue
-  for _p in "$_sysdir"/*; do
-    _b="${_p##*/}"
-    [ "$_b" = gnudd ] && continue
-    [ -e "$NOGNUDD_SYSBIN/$_b" ] || [ -L "$NOGNUDD_SYSBIN/$_b" ] || ln -s "$_p" "$NOGNUDD_SYSBIN/$_b" || instrument "ln nognudd-sysbin $_b failed"
-  done
-done
+python3 -I - "$NOGNUDD_SYSBIN" <<'PY' || instrument "populate nognudd-sysbin failed"
+import os, sys
+dst = sys.argv[1]
+seen = set()
+for d in ("/usr/bin", "/bin"):
+    if not os.path.isdir(d):
+        continue
+    for name in os.listdir(d):
+        if name == "gnudd" or name in seen:
+            continue
+        seen.add(name)
+        os.symlink(os.path.join(d, name), os.path.join(dst, name))
+PY
 
 # world <name> — a fresh simulated host in the CLEAN state. Sets W.
 world() {
@@ -1489,6 +1494,8 @@ world a-postdd-nognudd-fail
 touch "$W/byid_gone" "$W/no_gnudd" "$W/fail_dd"
 run_script post_detach
 expect_refuse "A103e (#14762) when gnudd is absent and dd fails, fails closed with rc=41" 41 mapper_read_failed
+if contract_has "$W" 'dd|if=/dev/mapper/git-data|of=/dev/null|bs=4096|count=1|iflag=direct' 1; then ok "A103e contract (gnudd absent fail): rc=41 came from dd if=<mapper> of=/dev/null iflag=direct"
+else no "A103e contract (gnudd absent fail): recorded argv differs: $(argv_norm "$W" | tr '\n' ';' | cut -c1-600)"; fi
 world a-postroot
 touch "$W/byid_gone" "$W/fail_ls_root"
 run_script post_detach
@@ -2969,8 +2976,8 @@ fi
 # touch-list rows (dm, dmn, src, got, want, lf, lk, BYID, BYID_LUKS, MAPPER), 6 for the three emit rows (`>&03`, `say${IFS}"x"`, `say;`) and
 # 5 net in H6 (two allowed `<&3` forms and three flagged `&&<` forms)).
 # Equal to the executed count of that run, so the merge gate relies on the CI run in which tier C executes and lifts `executed`.
-# 1381 -> 1406 (#14762): +25 = A103b (gnudd-ok, 5 invariant assertions), A103c (gnudd-fail, 5), A103d (nognudd-ok + contract, 6), A103e (nognudd-fail, 5), m26b + m26c (2), and m-hk-rd-ddbin-static control + mutant (2).
-MIN_ASSERTIONS=1406
+# 1381 -> 1407 (#14762): +26 = A103b (gnudd-ok, 5 invariant assertions), A103c (gnudd-fail, 5), A103d (nognudd-ok + contract, 6), A103e (nognudd-fail + contract, 6), m26b + m26c (2), and m-hk-rd-ddbin-static control + mutant (2).
+MIN_ASSERTIONS=1407
 if [ "$executed" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] anti-vacuity floor: only %s assertions ran, floor is %s — rows were deleted, skipped, or the suite exited early\n' "$executed" "$MIN_ASSERTIONS" >&2
   exit 1

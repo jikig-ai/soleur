@@ -845,7 +845,7 @@ chmod +x "$_nft_shim/nft"
 # Negative control: prove the old `nft list ... | grep -q` pipeline actually trips SIGPIPE (rc 141)
 # under set -euo pipefail against the same mock (with default SIGPIPE disposition restored).
 _old_pipe_rc=0
-PATH="$_nft_shim:/usr/bin:/bin" bash -c "trap - PIPE; set -euo pipefail; nft list chain inet soleur_git_data output 2>/dev/null | grep -q '169\.254\.169\.254'" >/dev/null 2>&1 || _old_pipe_rc=$?
+PATH="$_nft_shim:/usr/bin:/bin" bash -c "trap - PIPE; set -euo pipefail; nft list chain inet soleur_git_data output 2>/dev/null | grep -q '169\.254\.169\.254'" >/dev/null 2>&1 || _old_pipe_rc=$? # sigpipe-demo: intentional (negative control reproducing old nft|grep -q SIGPIPE under pipefail, #14762)
 if [ "$_old_pipe_rc" -ne 0 ]; then
   pass
 else

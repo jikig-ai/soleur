@@ -241,25 +241,39 @@ new_fixture() {  # <name>
   NOW_T=1000000
 }
 
-# Build a host-system bin view omitting /usr/bin/gnudd so gnudd-absent fallback tests work
-# identically on Ubuntu 24.04 (no host gnudd) and Ubuntu 26.04 (host /usr/bin/gnudd present).
+# Build a host-system bin view omitting gnudd so gnudd-absent fallback tests work identically
+# on Ubuntu 24.04 (no host gnudd) and Ubuntu 26.04 (host /usr/bin/gnudd present).
 NOGNUDD_SYSBIN="$SCRATCH/nognudd-sysbin"
 mkdir -p "$NOGNUDD_SYSBIN"
-for _sysdir in /usr/bin /bin; do
-  [ -d "$_sysdir" ] || continue
-  for _p in "$_sysdir"/*; do
-    _b="${_p##*/}"
-    [ "$_b" = gnudd ] && continue
-    [ -e "$NOGNUDD_SYSBIN/$_b" ] || [ -L "$NOGNUDD_SYSBIN/$_b" ] || ln -s "$_p" "$NOGNUDD_SYSBIN/$_b"
-  done
-done
+python3 -I - "$NOGNUDD_SYSBIN" <<'PY'
+import os, sys
+dst = sys.argv[1]
+seen = set()
+for d in ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/sbin", "/usr/bin", "/bin"):
+    if not os.path.isdir(d):
+        continue
+    for name in os.listdir(d):
+        if name == "gnudd" or name in seen:
+            continue
+        seen.add(name)
+        os.symlink(os.path.join(d, name), os.path.join(dst, name))
+PY
 
 run_feeder() {  # [VAR=value ...] — sets RC, ELAPSED; output in $FX/out
   assert_fixture_dir "$FX"
-  local t0 t1 base_path="/usr/bin:/bin"
+  local t0 t1 base_path="/usr/bin:/bin" sut_run="$SUT"
   if [ "${GDL_NO_GNUDD:-0}" = 1 ]; then
     rm -f "$FX/bin/gnudd"
     base_path="$NOGNUDD_SYSBIN"
+    # git-data-liveness.sh resets PATH to include /usr/local/sbin:.../bin; rewrite only that
+    # hardcoded system tail in a fixture copy so host /usr/bin/gnudd on Ubuntu 26.04 cannot leak.
+    sut_run="$FX/sut.nognudd.sh"
+    sed "s|/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin|${NOGNUDD_SYSBIN}|g" "$SUT" > "$sut_run"
+    if cmp -s "$SUT" "$sut_run"; then
+      echo "FAIL INSTRUMENT: GDL_NO_GNUDD PATH-tail substitution did not land in $SUT" >&2
+      exit 1
+    fi
+    chmod +x "$sut_run"
   fi
   t0=$(date +%s)
   RC=0
@@ -267,7 +281,7 @@ run_feeder() {  # [VAR=value ...] — sets RC, ELAPSED; output in $FX/out
     GIT_DATA_LIVENESS_PATH_PREPEND="$FX/bin" GIT_DATA_LIVENESS_RUN="$FX/run" \
     GIT_DATA_LIVENESS_EMIT="$FX/bin/git-data-emit" GIT_DATA_LIVENESS_ROOT="$FX/store" \
     GIT_DATA_LIVENESS_SSH_PORT="$GOOD_PORT" GIT_DATA_DOPPLER_CONFIG="$CFG" \
-    GIT_DATA_LIVENESS_NOW="$NOW_T" "$@" bash "$SUT" > "$FX/out" 2>&1 || RC=$?
+    GIT_DATA_LIVENESS_NOW="$NOW_T" "$@" bash "$sut_run" > "$FX/out" 2>&1 || RC=$?
   t1=$(date +%s)
   ELAPSED=$((t1 - t0))
 }
@@ -347,7 +361,8 @@ new_fixture t3r4g3; echo 0 > "$FX/dd_rc"; GDL_NO_GNUDD=1 run_feeder
 ok "$(( $(pings) != 1 ))" "T3r-14762 when gnudd is absent (Ubuntu 24.04) it falls back to dd and pings healthy (pings=$(pings) bin=$(cat "$FX/dd.bin" 2>/dev/null))"
 ok "$([ "$(cat "$FX/dd.bin" 2>/dev/null)" = "dd" ]; echo $?)" "T3r-14762 …and invokes dd (got $(cat "$FX/dd.bin" 2>/dev/null))"
 new_fixture t3r4g4; echo 1 > "$FX/dd_rc"; GDL_NO_GNUDD=1 run_feeder
-ok "$(( $(pings) != 0 ))" "T3r-14762 when gnudd is absent and dd fails, it withholds the ping (pings=$(pings))"
+ok "$(( $(pings) != 0 ))" "T3r-14762 when gnudd is absent and dd fails, it withholds the ping (pings=$(pings) bin=$(cat "$FX/dd.bin" 2>/dev/null))"
+ok "$([ "$(cat "$FX/dd.bin" 2>/dev/null)" = "dd" ]; echo $?)" "T3r-14762 …and invokes dd on that failing read (got $(cat "$FX/dd.bin" 2>/dev/null))"
 ok "$(grep -qF 'code=store_unreadable' <<<"$(last_emit)"; echo $?)" "T3r-14762 …and names store_unreadable"
 new_fixture t3r5; echo /dev/mapper/git-data > "$FX/findmnt_out"; : > "$FX/findmnt_nospace"; run_feeder
 ok "$(grep -qF 'code=unmeasured:mount_source' <<<"$(last_emit)"; echo $?)" "T3r a findmnt line with no options field is unmeasured, NOT store_readonly"
@@ -944,7 +959,7 @@ if [ "$passes" -ne $((_can_p0 + 2)) ] || [ "$fails" -ne $((_can_f0 + 2)) ] || [ 
 fi
 passes=$_can_p0; fails=$_can_f0; cases=$_can_c0
 
-MIN_ASSERTIONS=296
+MIN_ASSERTIONS=297
 total=$((passes + fails))
 if [ "$cases" -lt "$MIN_ASSERTIONS" ]; then
   printf 'FAIL: ran only %s assertion call sites (floor %s) — suite did not execute fully\n' "$cases" "$MIN_ASSERTIONS" >&2
