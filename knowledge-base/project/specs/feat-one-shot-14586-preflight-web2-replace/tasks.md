@@ -12,7 +12,7 @@ Ref #14586, Ref #12867. No closing keyword. The plan holds the code, the row tab
 
 - [ ] 1.1 `scripts/jump-flip-preflight.test.sh` fixtures: filler, `gd_job`, the four hand-written job lists, the job lists of runs 9901 to 9903.
 - [ ] 1.2 Rows A and B, the two changed rows, and the new words in `GD_OK`, `GD_JU` and the `run=9909` text.
-- [ ] 1.3 Rows C to H, and the evidence check on X5.
+- [ ] 1.3 Rows C to J, and the evidence check on X5.
 - [ ] 1.4 `gd_pin` with its control; the bastion pin with its control.
 - [ ] 1.5 `scripts/bastion-jump-log-read.test.sh`: the start-line row, `MIN_CASES` 63. It passes at once, because the reader does not change.
 - [ ] 1.6 See the rows that expect a change go red on the unedited script.

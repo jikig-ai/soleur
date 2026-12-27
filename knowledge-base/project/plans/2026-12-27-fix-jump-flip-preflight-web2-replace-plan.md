@@ -21,7 +21,7 @@ Deepened 2026-12-27 by three reviews (correctness, simplicity, test design) and 
 
 1. A bastion job cancelled inside "Set up job" no longer reads `bad`; only another production replace would have cleared that.
 2. An answer without `total_count` is an error in `BR_Q` too.
-3. About 26 planned script runs became 8, and `GD_Q` keeps its shape.
+3. About 26 planned script runs became 10 (rows A to J), and `GD_Q` keeps its shape.
 4. Existing row X5 would have lost part of its meaning; it now also checks its evidence text.
 5. Limit found and accepted: a replace run that has not finished is not in `_live_load`'s list (Guard 2).
 
@@ -70,7 +70,7 @@ By the CTO agent, 2026-12-27: `knowledge-base/project/specs/feat-one-shot-14586-
 
 ### `scripts/jump-flip-preflight.sh`
 
-**`GD_Q`.** Only the `map(...)` lines and the count change. The two web step names join the git-data prefix. The filter does not tie a step to its job; the pin checks that each job has exactly one matching step.
+**`GD_Q`.** Only the `map(...)` lines and the count change. The two web step names join the git-data prefix. The filter does not tie a step to its job; the pin counts the steps that match any of the three names and wants exactly one in each of the four jobs.
 
 ```bash
   | map(select(.name == "git_data_host_replace" or .name == "git_data_host_create" or .name == "web_host_replace" or .name == "web_host_create")
@@ -120,7 +120,7 @@ The `boot-verify` line's `|| continue` becomes `|| { LIVE_ST="$nov"; return; }`.
 - **`gd_job`** learns the two web step names. `GD_OK`, `GD_JU` and the written-out `run=9909 git-data jobs unreadable` follow the new words.
 - **Job lists** of runs 9901, 9902 and 9903 move to `filter=all&per_page=30`, state `total_count` and gain the apply step: `success` on 9901 and 9903, `skipped` on 9902.
 - **X5** also checks its evidence, `run=9903 did not report READY`. `_live_load` now has two ways to say `bad`, so the bare word no longer proves the boot-verify read.
-- **New rows:** A to H in the two matrices. `gd_want` matches with `grep -E`, so write `\(host key not read, counted as web-2\)`.
+- **New rows:** A to J in the two matrices. `gd_want` matches with `grep -E`, so write `\(host key not read, counted as web-2\)`.
 - **Changed rows, no new run:** "a replace before the arm, then a failed create after it" uses the web pair, and "a waiting run last updated before the arm" wants the full new sentence.
 - **`gd_pin`** reads the four job names and all three step prefixes from `GD_Q`. Beside git-data's set it looks for `hcloud_server\.web(?:\[|["']?\s*(?:\\?$|-[a-z]))`: an instance, or the bare class as a real argument. The bare name inside a message, which `apply-deploy-pipeline-fix.yml` prints, does not count. The control fixture gains a job that targets `hcloud_server.web["..."]`.
 - **Bastion pin**, one row and one control. It reads `<caller> / <called>` and the step name from `BR_Q`. The caller in `apply-web-platform-infra.yml` calls `bastion-host-replace.yml`, the called job has exactly one step of that name, and neither job has a `name:`. Control: a copy with the step renamed.
@@ -171,6 +171,8 @@ One row beside "a start line after --until is not a tail proof": `alive` at T0+3
 | F | bastion job missing, fewer jobs than `total_count` | unverified | the completeness check dropped |
 | G | six runs, newest first: apply `skipped`; no steps with `runner_id` 0; the same with `null`; only `Set up job` `cancelled` with a runner; then READY 9901 with an older run cancelled mid-apply | ok, and the four newer job lists were read | counting every cancelled job; any one "never started" form missed; scanning past the READY run |
 | H | cancelled, only `Set up job` `success`, a runner | bad | exempting set-up whatever its conclusion; "has steps, apply absent" read as not run |
+| I | no `total_count`, no bastion job | unverified | the `total_count` type check dropped |
+| J | attempt 1 `cancelled`, attempt 2 `success` and READY, both with apply `success` | bad | the `^` dropped in the `jb` match |
 
 **Harness rows.** The bastion pin and its control. `filter=latest` turns the base row red. Must pass: row G, and run 9902 (plan_only) in the base fixture.
 
