@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { parseFrontMatterSafe } from "./front-matter-guard";
-import { openInKb, readKbDir } from "./kb-open";
+import { openInKb, readKbDir, reportRefusedRoot } from "./kb-open";
 import { isPathInWorkspace } from "./sandbox";
 import {
   KB_MAX_FILE_SIZE,
@@ -147,7 +147,8 @@ async function collectSearchableFiles(
   let entries: fs.Dirent[];
   try {
     entries = await readKbDir(relativeTo, path.relative(relativeTo, dir));
-  } catch {
+  } catch (err) {
+    if (dir === relativeTo) reportRefusedRoot(dir, err);
     return files;
   }
   const dirPromises: Promise<{ relativePath: string; ext: string }[]>[] = [];
@@ -208,7 +209,8 @@ export async function buildTree(
   let entries: fs.Dirent[];
   try {
     entries = await readKbDir(effectiveTopRoot, path.relative(effectiveTopRoot, kbRoot));
-  } catch {
+  } catch (err) {
+    if (kbRoot === effectiveTopRoot) reportRefusedRoot(kbRoot, err);
     return root;
   }
 

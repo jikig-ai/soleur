@@ -136,9 +136,9 @@ export async function GET(
           404,
         );
       }
-      // O_NOFOLLOW on a symlink → ELOOP; treat as a rejected unsafe/oversized model.
+      // A link where a file or the knowledge base should be: the same answer as for a shared note.
       if (code === "ELOOP") {
-        return jsonNoStore({ error: "Diagram model too large" }, 413);
+        return jsonNoStore({ error: "Access denied" }, 403);
       }
       throw e;
     } finally {

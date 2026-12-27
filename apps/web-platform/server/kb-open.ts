@@ -1,17 +1,21 @@
 import fs from "node:fs";
 import path from "node:path";
 import { kernelRealpathOfTargetSync, kernelRealpathSync } from "./kernel-realpath.mjs";
+import { reportSilentFallback } from "./observability";
 
 const MAX_OPEN_DIRS = 50;
 
 /** Where the notes of this workspace are: its own `knowledge-base` directory, never what a link there points to. */
 const realKbRoot = (kbRoot: string): string => path.join(kernelRealpathOfTargetSync(path.dirname(kbRoot)), path.basename(kbRoot));
 
+const inside = (root: string, real: string): boolean => real === root || real.startsWith(root + path.sep);
+
 const refused = (): Error => Object.assign(new Error("ELOOP: not in the knowledge base"), { code: "ELOOP" });
 
 /**
  * Opens a file of a knowledge base for reading. Fails with ELOOP, as O_NOFOLLOW does, when a link on the way leads out of it,
- * `kbRoot` itself included. The check is on the open file, so a path that changes meanwhile does not matter.
+ * `kbRoot` itself included; a listing then fails with ENOTDIR. On Linux the check is on the open file, so a path that changes
+ * meanwhile does not matter.
  */
 export async function openInKb(kbRoot: string, relativePath: string, flags = 0): Promise<fs.promises.FileHandle> {
   const fullPath = path.join(kbRoot, relativePath);
@@ -20,12 +24,33 @@ export async function openInKb(kbRoot: string, relativePath: string, flags = 0):
   try {
     const root = realKbRoot(kbRoot);
     const real = process.platform === "linux" ? fs.readlinkSync(`/proc/self/fd/${handle.fd}`) : kernelRealpathSync(fullPath);
-    if (real !== root && !real.startsWith(root + path.sep)) throw refused();
+    if (!inside(root, real)) throw refused();
     return handle;
   } catch (err) {
     await handle.close().catch(() => {});
     throw err;
   }
+}
+
+/** The content of a file of a knowledge base, opened with the same check. */
+export async function readKbFile(kbRoot: string, relativePath: string): Promise<Buffer> {
+  const handle = await openInKb(kbRoot, relativePath);
+  try {
+    return await handle.readFile();
+  } finally {
+    await handle.close().catch(() => {});
+  }
+}
+
+const reported = new Set<string>();
+
+/** Tells us, once per process, about a knowledge base that is refused as a whole: its founder sees an empty one. */
+export function reportRefusedRoot(kbRoot: string, err: unknown): void {
+  const { code } = err as NodeJS.ErrnoException;
+  if ((code !== "ELOOP" && code !== "ENOTDIR") || reported.has(kbRoot)) return;
+  if (reported.size >= 1000) reported.clear();
+  reported.add(kbRoot);
+  reportSilentFallback(err, { feature: "kb-open", op: "root-refused", extra: { workspaceId: path.basename(path.dirname(kbRoot)) } });
 }
 
 let openDirs = 0;
@@ -50,7 +75,7 @@ export async function readKbDir(kbRoot: string, relativePath: string): Promise<f
   }
 }
 
-/** Throws ELOOP when a write to this path, which need not exist yet, would land anywhere else than at this path. */
+/** Throws ELOOP when a write to this path, which need not exist yet, would land outside the knowledge base. */
 export function assertWritesInKb(kbRoot: string, relativePath: string): void {
-  if (kernelRealpathOfTargetSync(path.join(kbRoot, relativePath)) !== path.join(realKbRoot(kbRoot), relativePath)) throw refused();
+  if (!inside(realKbRoot(kbRoot), kernelRealpathOfTargetSync(path.join(kbRoot, relativePath)))) throw refused();
 }
