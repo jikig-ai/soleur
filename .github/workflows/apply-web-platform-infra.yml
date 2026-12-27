@@ -910,6 +910,7 @@ jobs:
             echo "::error::If a scoped host retirement is in flight (config drops a host that is still in state), do NOT ack this. Add a line containing exactly '[skip-web-platform-apply]' to the merge commit message: it suppresses this merge's apply so the supervised full-scope apply can complete the retirement. Reverting the trigger commit does NOT help — the trigger is an innocent merge; every merge trips this until the retirement lands."
             if [[ "$resource_deletes" -gt 0 || "$nested_deletes" -gt 0 ]]; then
               echo "::error::Otherwise, for an ordinary intentional delete, add a line containing exactly '[ack-destroy]' to the merge commit message. WARNING: [ack-destroy] authorizes ONLY what this apply's -target scope reaches, which may be a PARTIAL destroy — e.g. a server deleted while its data volume is out of scope and survives, attached to nothing and still billing. Read the 'will be destroyed' list below and confirm it is the WHOLE intended change before acking."
+              echo "::error::If hcloud_volume.git_data_luks is listed below as an update, this merge turns OFF the delete protection of a volume that may hold the only copy of users' repositories. Do NOT ack it yourself: revert it, or get the owner's and the CLO's review first (runbook git-data-luks-cutover-5274.md, 'When a rotate is needed after the flip')."
             fi
             if [[ "$reboot_updates" -gt 0 ]]; then
               echo "::error::A reboot-forcing hcloud_server.* update is planned. Resolve via the operator maintenance-window apply — do NOT add [ack-destroy] to unblock this unattended apply: the host update is transitively in the saved plan, so ack-through would REBOOT prod unattended."
@@ -3793,7 +3794,7 @@ jobs:
           if printf '%s' "$latest" | grep -cE '"served_repos":"0"' >/dev/null; then
             echo "rotate precondition ok: latest git-data boot emit reports served_repos=0"
             # (#10175) FRESHNESS: that row is emitted once per boot, so it must belong to the CURRENT host. (A row
-            # can carry a real non-zero count since #13989; never empty the store to pass this step.) Read the
+            # can carry a real non-zero count since #14534; never empty the store to pass this step.) Read the
             # newest boot_complete epoch and the single soleur-git-data server's creation time (Hetzner API, bearer
             # on curl's stdin config, never an argument) and require row > created, strictly. Any read that cannot
             # be made, and any server count other than one, refuses.

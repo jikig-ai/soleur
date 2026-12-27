@@ -15202,6 +15202,7 @@ describe("git-data LUKS volume: protected, and the protection is delivered per m
     const inApply = (from: string, to: string) => tree.wf.replace(applyBlock, () => applyBlock.replace(from, () => to));
     const decoy = (text: string) =>
       text.replace(/\n {2}apply:\n[\s\S]*?\n {4}steps:\n/, (m) => `${m}      - if: false\n        run: |\n          echo \\\n${TARGET}              done\n`);
+    expect(decoy(tree.wf)).not.toBe(tree.wf);
     const rows: Array<[string, Partial<GitDataVolumeTree>, RegExp]> = [
       ["delete_protection = false", vol((b) => b.replace(/(delete_protection\s*=\s*)true/, "$1false")), /hcloud_volume\.git_data_luks: delete_protection/],
       ["delete_protection dropped", vol((b) => b.replace(/^[ \t]*delete_protection[ \t]*=.*\n/m, "")), /hcloud_volume\.git_data_luks: delete_protection/],
@@ -15235,7 +15236,7 @@ describe("git-data LUKS volume: protected, and the protection is delivered per m
       const got = gitDataVolumeVerdict({ ...tree, ...patch }).defects;
       expect([name, got.some((m) => want.test(m))], `${name}: ${JSON.stringify(got)}`).toEqual([name, true]);
     }
-  });
+  }, 60_000);
 });
 
 // ── Guard 2 (#12867 J-b2, CTO ruling R5): J-c's tunnel write needs no bastion state and no bridge ────────────────

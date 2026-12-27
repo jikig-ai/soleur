@@ -140,7 +140,7 @@ The modes exist (PR2). The `flip` dispatch is refused unless all of these hold, 
   below remains the human check around the machine gate.
 - **No post-flip rotate route is accepted, in writing (#10175).** The owner has recorded that from the first flip no
   workflow dispatch can rotate the LUKS key until #8571 or the "store measured empty" marker lands, and names the
-  [break-glass](#when-a-rotate-is-needed-after-the-flip-10175) as the only route for a key compromise.
+  [break-glass](#when-a-rotate-is-needed-after-the-flip-10175) as the only route for a key compromise (containment only until #8571).
 - **#8101** — remaining: the hooks copy, the post-copy fence readback and the wrappers' mapper
   assertion, carried in #8211 ("Carried from #8101"). The wrapper edit is hash-bound, so it follows
   the [two-PR sequence](git-data-rung2-rehearsal.md#changing-the-payload-the-two-pr-sequence). The
@@ -394,7 +394,7 @@ from that account's own session. An agent cannot drive any of these steps and do
   hold the only copy of the replicated repositories; the rotate guard refuses it with `store_dirty` once any run executed
   the flag-write step, and the rehearsal flip is such a run once it reaches the flag write, so after R1 no rotate is
   dispatchable (the break-glass is
-  [When a rotate is needed after the flip](#when-a-rotate-is-needed-after-the-flip-10175), and it is the one route after the flip). The
+  [When a rotate is needed after the flip](#when-a-rotate-is-needed-after-the-flip-10175), and it is the one route after the flip, containment only until #8571). The
   credential rotations are the owner's priority call and the rehearsal does not technically depend on them
   (`precondition_8209_open` reads only that `DOPPLER_TOKEN_INFRA_PRIVILEGED` is present), but they, and their credential canaries,
   are done before R1. A credential canary that is an `apply-web-platform-infra.yml` dispatch (the no-op apply of step 2c of `knowledge-base/project/specs/archive/20261019-105503-feat-git-data-cutover-recheck-8211/owner-command-chain.md`, the owner's credential-rotation chain)
@@ -889,15 +889,24 @@ The guard is a floor against the accidental dispatch, not a prohibition on ever 
   backups, #14799), and none turns a loaded store back on (`mode=flip` refuses it with `store_not_empty`).
 
   **Do now:**
-  1. Revoke whoever or whatever could read the secret, and tell the owner and the CLO.
-  2. **Do not delete or change the value of `GIT_DATA_LUKS_KEY`.** Without it the data cannot be read or copied.
-  3. Only if someone could be using the key right now, and with the owner's go: shut the git-data host down cleanly, then
-     detach the volume (delete protection does not stop a detach). The data stays on it, and no user can save to the store. Work the app has not yet saved to the store is then at risk
-     from any web redeploy: follow [Hold web redeploys](#hold-web-redeploys-while-storage-is-down-13891).
-  4. Stop, and escalate on #8571 and #10175. Without a verified copy, only the owner can accept the loss, in writing, on
+  1. Tell the owner and the CLO, and remove the exposed copy (log, paste, message).
+  2. **Keep `GIT_DATA_LUKS_KEY` in Doppler as it is**: do not delete or change its value, or its `prd_git_data` config.
+     Without it the data cannot be read or copied.
+  3. Revoke whoever or whatever leaked the value. The leaked value still opens this volume until the data is re-encrypted,
+     so also replace anything exposed with it that can reach the volume: the Hetzner write token first, then root access to
+     the host. Leave the host's own boot token alone unless it is the leak: without it the store does not open at the next
+     boot.
+  4. If someone could be using the key right now, and with the owner's go: first
+     [hold web redeploys](#hold-web-redeploys-while-storage-is-down-13891) and check that no release run is in progress,
+     because work not yet saved to the store is lost in a redeploy. Then shut the git-data host down cleanly, and detach the
+     volume (delete protection does not stop a detach). The data stays on it, and no user can save to the store. No
+     dispatch is built for the shutdown or the detach.
+  5. Stop, and escalate on #8571 and #10175. Without a verified copy, only the owner can accept the loss, in writing, on
      #10175.
 
   **What a rotate procedure must satisfy** (to be written with the copy route, #8571):
+  - Before the rotate is dispatched, a copy held off this volume is verified complete, with writes off. The PR that lifts the
+    `store_dirty` guard replaces it, and the `served_repos=0` check, with a check of that copy. It does not just remove them.
   - Writes to the store are off before the copy starts and stay off until the copy is loaded into the new volume and
     verified. A detach alone does not do that: the store flag stays on, so the app would write to the new blank volume.
   - `mode=rollback` and the rotate each redeploy the web app themselves, and disabling `web-platform-release.yml` does not
@@ -906,11 +915,14 @@ The guard is a floor against the accidental dispatch, not a prohibition on ever 
   - A dated re-protect issue is open before any protection comes off (ADR-282, "Deliberate unprotect").
   - The lock comes off first, in its own reviewed PR: `delete_protection = false`, with the owner and the CLO as reviewers
     and a line `[ack-destroy]` in the merge message. That line also accepts any other destroy in the plan, so read the plan.
-    If its apply fails, re-run that push run: `manual-rerun` cannot carry the line. Go on only when the
+    If its apply fails, re-run that push run, and only if no later infra merge has applied: `manual-rerun` cannot carry the
+    line. An unlock that was refused stays pending, and the next merge that carries the line applies it. Go on only when the
     [read-back](#read-back-the-delete-protection-flag-git-data-volume) says `not-protected`.
   - `prevent_destroy` and the `store_dirty` guard come off in a second reviewed PR, after every other rotate precondition is
-    known to pass. With the lock still on, the plan would pass, and the apply would detach the volume and then fail the
+    known to pass. One cannot be known beforehand: the job waits for a single-use key window (ADR-341). With the lock still on, the plan would pass, and the apply would detach the volume and then fail the
     delete, possibly after replacing the passphrase.
+  - If the rotate deletes the volume and does not create the new one, every per-merge apply halts, the re-protect PR's
+    included. That PR then merges with `[skip-web-platform-apply]`, and `git-data-host-create` creates the volume protected.
   - All three guards go back on straight after, also if the rotate is refused, fails or is abandoned. The new volume has a
     new id: look it up by name, `soleur-git-data-luks-store`, and update the read-back command in the same PR.
 
@@ -949,13 +961,14 @@ whole per-merge plan, so never run it unprompted. No scheduled check reads this 
 
 **If you came here from the apply's git-data volume halt**, the word tells you which case you are in. Tell the owner either
 way, never dispatch `manual-rerun` (it halts again), and put `[skip-web-platform-apply]` in other infra merges until it is
-settled:
+settled (not in the PR that fixes it):
 
 - `protected` or `not-protected`: the volume exists. If the plan says *create*, Terraform state lost it: re-adopt it with an
   owner-reviewed PR that adds an `import` block for the existing id, and read that plan before merging. If the plan says
   *delete*, *replace*, *forget* or *move*, revert the change that caused it.
 - `volume-gone`: follow that row of the linked table. Do not let any route create a new volume before the owner decides; an
   empty volume reads as a healthy store.
+- `read-failed`, `missing-token` or nothing: the read did not happen. Decide nothing from it; fix the read first.
 
 ## What the read-only dispatch does
 

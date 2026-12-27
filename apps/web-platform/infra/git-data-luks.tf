@@ -87,7 +87,8 @@ resource "doppler_config" "git_data_prd" {
   name        = "prd_git_data"
 }
 
-# Rotate the boot key via `terraform apply -replace=random_password.git_data_luks`.
+# Do NOT rotate this key with `-replace` on the populated volume: the new passphrase would not open it. Runbook
+# git-data-luks-cutover-5274.md, "When a rotate is needed after the flip".
 resource "doppler_secret" "git_data_luks_key" {
   project    = doppler_config.git_data_prd.project
   config     = doppler_config.git_data_prd.name
@@ -188,7 +189,7 @@ resource "doppler_service_token" "git_data" {
 #
 # ORDERING TRAP: lift delete_protection FIRST, in its own apply, confirm it on the live volume, and only then
 # remove prevent_destroy. In the other order a destroy detaches the mounted volume and THEN fails the delete
-# (provider v1.63.0, internal/volume/resource.go resourceVolumeDelete). Steps: runbook git-data-luks-cutover-5274.md,
+# (provider v1.63.0, internal/volume/resource.go resourceVolumeDelete). Constraints: runbook git-data-luks-cutover-5274.md,
 # "When a rotate is needed after the flip". A tainted volume also fails every plan here: untaint it, never replace it.
 resource "hcloud_volume" "git_data_luks" {
   name              = "soleur-git-data-luks-store"

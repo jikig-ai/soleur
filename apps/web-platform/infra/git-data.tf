@@ -14,7 +14,7 @@
 # (hr-fresh-host-provisioning-reachable-from-terraform-apply).
 #
 # REPROVISION-PATH (ADR-103, #6242): git-data resources are OPERATOR_APPLIED_EXCLUSIONS
-# (never touched per-PR; the exceptions are the web-host-fed heartbeat pair below since #8754, the primary
+# (never touched per-PR; the exceptions are the two git-data heartbeats and their URL secrets, the primary
 # IPv4, and hcloud_volume.git_data_luks, which the per-merge apply may only update, #14762),
 # and the per-PR path bridges over SSH to the EXISTING web host so
 # it cannot reprovision this host at all. A sanctioned dispatch-only `git-data-host-replace`

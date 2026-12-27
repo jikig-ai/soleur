@@ -2388,6 +2388,7 @@ ${GDV_ADDR}|["delete","create"]||1
 ${GDV_ADDR}|["create","delete"]||1
 ${GDV_ADDR}|["forget"]||1
 ${GDV_ADDR}|[]||1
+${GDV_ADDR}|{}||1
 ${GDV_ADDR}[0]|["create"]||1
 module.x.${GDV_ADDR}|["delete"]||1
 hcloud_volume.renamed|["no-op"]|${GDV_ADDR}|1
@@ -2470,8 +2471,8 @@ t_apply_job_git_data_volume_halt_executes() { # T69d
     _gdv_plan "$GDV_ADDR" "$v" > "$plan"
     _run_apply_halt_span "$plan" "$txt"
     [[ "$APPLY_SPAN_RC" == "1" ]] || detail="${detail} ${v}-rc=${APPLY_SPAN_RC}(want 1):${APPLY_SPAN_OUT:0:200};"
+    grep -q 'only copy' <<<"$APPLY_SPAN_OUT" || detail="${detail} ${v}-halt-message-missing;"
   done
-  grep -q 'only copy' <<<"$APPLY_SPAN_OUT" || detail="${detail} halt-message-missing;"
   grep -qE '^  # hcloud_volume\.git_data_luks will be created$' <<<"$APPLY_SPAN_OUT" || detail="${detail} grep-output-lacks-the-volume-line;"
   grep -q 'noise' <<<"$APPLY_SPAN_OUT" && detail="${detail} grep-printed-unrelated-lines;"
   grep -qF '[skip-web-platform-apply]' <<<"$APPLY_SPAN_OUT" || detail="${detail} UNWEDGE-text-missing;"
@@ -2489,6 +2490,9 @@ t_apply_job_git_data_volume_halt_executes() { # T69d
   # Exactly one assignment in the span: a second one could zero the counter under any token or event name.
   i="$(_job_block "$WORKFLOW_YML" "apply" | grep -vE '^[[:space:]]*#' | grep -cE "git_data_volume_changes=[^']")"
   [[ "$i" == "1" ]] || detail="${detail} git_data_volume_changes assigned ${i} times (want 1);"
+  # The unlock refusal sits after the span, so its text is read from the job: it must say whose review an ack needs.
+  i="$(_job_block "$WORKFLOW_YML" "apply" | grep -cF "Do NOT ack it yourself: revert it, or get the owner's and the CLO's review first")"
+  [[ "$i" == "1" ]] || detail="${detail} unlock-refusal-text ${i} times (want 1);"
   # This PR's own delivery (protection off -> on) must fall through.
   _gdv_plan "$GDV_ADDR" '["update"]' "" '{"delete_protection":false}' '{"delete_protection":true}' > "$plan"
   _run_apply_halt_span "$plan" "$txt"
