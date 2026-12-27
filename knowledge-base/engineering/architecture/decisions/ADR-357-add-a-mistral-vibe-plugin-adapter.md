@@ -20,7 +20,7 @@ This decision **supersedes `#9650`** (October 2026 skills-only deferral when Vib
 
 Ordinal census on 2026-12-27 across `origin/main` and `refs/remotes/origin/*`: highest on `origin/main` is `ADR-355`, `ADR-356` is claimed on `origin/feat-14799-git-data-backup-adr`, so `ADR-357` is reserved cleanly with zero collisions.
 
-Every Mistral Vibe `v3.2.9` runtime fact below was measured locally against `mistral-vibe==3.2.9` and is recorded in `knowledge-base/project/specs/feat-mistral-vibe-harness/measurements.md`.
+Every Mistral Vibe `v3.2.9` runtime fact below was measured locally against `mistral-vibe==3.2.9` and is recorded in `knowledge-base/project/specs/archive/20261227-151412-feat-mistral-vibe-harness/measurements.md`.
 
 ## Context
 
