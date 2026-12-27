@@ -74,8 +74,9 @@ rows() { LC_ALL=C awk -F'\t' '
   END { if (bad || !n || !q) exit 1 }' "$1"; }
 
 self_test() {
-  local d rc bad=0 i want
-  d="$(mktemp -d)" || return 2
+  local rc bad=0 i want
+  d="$(mktemp -d)" || return 2   # not local: the trap runs after this function has returned
+  trap 'rm -rf "$d"' EXIT
   base() { printf 'f\tseen\t-\nf\tedge\t^a\nf\tedge\t^b\nf\tprobe\te 0 a\nlabel:x\tbit\t0\nlabel:x\tclass\tedge:derived\n'; }
   base > "$d/base"
   printf 'f\t+edge\t^c\n' > "$d/list"
@@ -92,7 +93,7 @@ self_test() {
   printf 'f\t-edge\t^b\n' >> "$d/list"                                                       # a listed loss is not listable
   rc=0; compare "$d/base" "$d/head4" "$d/list" > "$d/out6" 2>&1 || rc=$?
   echo "input 4, loss listed: rc=$rc want=1 $(tail -1 "$d/out6")"; [[ $rc == 1 ]] || bad=1
-  rm -rf "$d"; return "$bad"
+  return "$bad"
 }
 
 case "${1-}" in
