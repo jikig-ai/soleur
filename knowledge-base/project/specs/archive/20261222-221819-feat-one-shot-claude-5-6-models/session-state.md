@@ -91,3 +91,7 @@ run_health_dir: .soleur/runs/feat-one-shot-claude-5-6-models-20261222T102531Z
 - 16 of 16 seats returned: 0 P1, 0 P2, 17 P3 (9 distinct). V-1 to V-7 are closed. No dissent from F1 to G8.
 - Two seats (structural-enumeration, nextjs-react) stopped at the canary because the lead briefed them `guard-scope: yes`; general-purpose seats are `guard-scope: no`. Both were corrected and resumed. Their `npx` runs probably contacted the npm registry, and a few of their first read-only commands ran without the credential prefix.
 - The 9 P3 moved to task 1b.11 (list in the #14551 comment): a fix here needs another full panel. The step 2 item blocks turning on `agent-sandbox-unix-deny` (#10548).
+
+## Addendum: 2026-12-23 (#14551)
+
+- The PR 2 comparison spend is no longer pending. The owner approved at most about $15.30 on 2026-12-22 (#14563).

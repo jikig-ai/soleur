@@ -86,7 +86,14 @@ export const GIT_CARRIER_ENV_PIN: Readonly<Record<string, string>> = Object.free
   GIT_CONFIG_VALUE_0: "explicit",
 });
 
+/**
+ * At most 20 subagents at once per session or scheduled run. CLI 2.1.354 raised its own default from 20 to 32 or 64, which one
+ * host shared by several sessions cannot carry (#14551).
+ */
+export const SUBAGENT_LIMIT_ENV = Object.freeze({ CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "20" });
+
 const AGENT_ENV_OVERRIDES = Object.freeze({
+  ...SUBAGENT_LIMIT_ENV,
   DISABLE_AUTOUPDATER: "1",
   DISABLE_TELEMETRY: "1",
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",

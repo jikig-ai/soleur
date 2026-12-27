@@ -85,7 +85,8 @@ FULL=sdk_wrapper_shim_prodtuple
 run 5 PASS "5 greens over 4 days, latest pass, full coverage -> PASS (exit 5, never 0)" "$(body pass 5 "$FIRST" $((FIRST + 4 * DAY)) "$FULL")"
 run 5 PASS "exactly 5 greens over exactly 3 days -> PASS (the boundary)" "$(body pass 5 "$FIRST" $((FIRST + 3 * DAY)) "$FULL")"
 run 5 PASS "a long soak (9 greens over 30 days) is still exit 5, not 0" "$(body pass 9 "$FIRST" $((FIRST + 30 * DAY)) "$FULL")"
-if grep -qF 'ACTION REQUIRED: soak complete' <<<"$LAST_ERR" && grep -qF 'decide the agent-sandbox-unix-deny flag enablement' <<<"$LAST_ERR" && grep -qF 'exits 5, never 0' <<<"$LAST_ERR"; then PASSES=$((PASSES + 1)); echo "  ok: the PASS path says ACTION REQUIRED on stderr (promote + decide the flag; the tracker stays open)"
+if grep -qF 'ACTION REQUIRED: soak complete' <<<"$LAST_ERR" && grep -qF 'decide the agent-sandbox-unix-deny flag enablement' <<<"$LAST_ERR" && grep -qF 'exits 5, never 0' <<<"$LAST_ERR" \
+  && grep -qF 'This is web-1 only' <<<"$LAST_ERR" && grep -qF 'Step 1: arm the gate for shim_bypassed' <<<"$LAST_ERR" && grep -qF 'only then remove the alert' <<<"$LAST_ERR"; then PASSES=$((PASSES + 1)); echo "  ok: the PASS path says ACTION REQUIRED on stderr (web-1 only, two steps, decide the flag; the tracker stays open)"
 else FAIL_N=$((FAIL_N + 1)); FAILURES+=("PASS stderr lacks the ACTION REQUIRED text: $LAST_ERR"); echo "  FAIL: PASS stderr text"; fi
 # The script must have no path that exits 0 (a literal `exit 0` would let the sweeper close #10548 on a complete soak).
 # Precise scan: EVERY non-comment `exit <arg>` must carry a literal from the allowed set (1, 2, 5, and 78 for the xtrace refusal). A

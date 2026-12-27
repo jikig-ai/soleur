@@ -321,6 +321,12 @@ describe("Dockerfile vitest global-install pin parity", () => {
     ]) {
       expect(literals, `extractor must find ${known} (vacuity floor)`).toContain(known);
     }
-    expect(unresolvable).toEqual([]);
+    // One reviewed exception: the query() tier loads test/helpers/bwrap-log.ts by computed path. The image has no such file, and
+    // its run never gets there, because that tier needs ANTHROPIC_API_KEY. The import must stay inside that tier.
+    const suite = stripComments(read("test/sandbox-isolation.test.ts"), "test/sandbox-isolation.test.ts");
+    const tier = suite.indexOf("describe.runIf(!queryProbe.skip)(");
+    expect(tier, "the query() tier must be found").toBeGreaterThan(-1);
+    expect(suite.search(/\bimport\s*\(/), "a computed import before the query() tier").toBeGreaterThan(tier);
+    expect(unresolvable).toEqual(["test/sandbox-isolation.test.ts → non-literal specifier (helper)"]);
   });
 });

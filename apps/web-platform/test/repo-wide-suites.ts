@@ -37,6 +37,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/approval/gate-deps.test.ts",
   "test/approval/workspace-head.test.ts",
   "test/build-allowed-tools-census.test.ts",
+  "test/bwrap-test-wrapper.test.ts",
   "test/c4-canonical-mirror.test.ts",
   "test/c4-config-name-parity.test.ts",
   "test/c4-diagram-path-scope.test.ts",
@@ -118,6 +119,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/resend-sender-domain.test.ts",
   "test/safe-bash.test.ts",
   "test/safe-return-to.test.ts",
+  "test/sandbox-capture.test.ts",
   "test/sdk-bash-probe-runtime.test.ts",
   "test/bwrap-shim.test.ts",
   "test/sandbox-network-cache-verdict.test.ts",
@@ -188,6 +190,9 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   // PR #13387 review (E10): reads the flag-set-role flip map under plugins/ to pin the pause-flag wiring
   "test/workspace-tree-erasure-wiring.test.ts",
   "test/worktree-config-seed.test.ts",
+  // #14551: both use files under plugins/soleur (the git fixture helper, the real worktree-manager.sh)
+  "test/worktree-enter-sandbox.test.ts",
+  "test/worktree-tools.test.ts",
   "test/worktree-id-validation.test.ts",
   "test/ws-context-validation.test.ts",
   "test/ws-resume-by-context-path.test.ts",
