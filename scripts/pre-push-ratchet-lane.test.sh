@@ -91,7 +91,7 @@ new_fixture() {
 # _fixture_copy <template> <case dir> — the template's repo and origin copied whole, origin's url re-pointed at the copy's own
 # bare repo (a copy still naming the template's origin would let one case push into the next).
 # The template's checksum is taken before its first copy and compared at the end of the suite.
-_tmpl_sum() { ( cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum ) | cksum; }
+_tmpl_sum() { ( cd "$1" && { find . -printf '%P %m %y %l\n'; find . -type f -exec cksum {} +; } | LC_ALL=C sort ) | cksum; }
 _fixture_copy() {
   local t="$1" d="$2"
   assert_fixture_dir "$t"
@@ -106,7 +106,7 @@ _fixture_build() {
   local d="$1"
   assert_fixture_dir "$d"
   mkdir -p "$d"
-  git init -q -b main "$d/repo"
+  git init -q -b main "$d/repo"; git -C "$d/repo" config maintenance.auto false  # nothing may touch a template after its commit returns
   git init -q --bare "$d/origin.git"
   g "$d/repo" remote add origin "$d/origin.git"
   printf 'seed\n' > "$d/repo/seed.txt"

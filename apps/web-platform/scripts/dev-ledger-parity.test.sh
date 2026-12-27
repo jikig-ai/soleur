@@ -115,8 +115,9 @@ suite_exit() {
   rm -rf "$tmp"
 }
 trap suite_exit EXIT
-# `timeout` sends TERM twice; without a trap of its own the second one ends bash in the middle of suite_exit.
-trap 'exit 143' TERM
+# `timeout` sends TERM twice; without a trap of its own the second one ends bash in the middle of suite_exit. Not in the second
+# half: a trap waits for the running command, and the first half would wait with it.
+[[ -n "$IS_HALF2" ]] || trap 'exit 143' TERM
 assert_fixture_dir "$tmp"
 if [[ -z "$IS_HALF2" ]]; then
   mkdir "$tmp/half2"

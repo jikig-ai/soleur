@@ -355,12 +355,12 @@ Use this when the PR itself changes what suites cost. The runs `--runs 5` fetche
 measured the code before the PR. The rules and their reasons are in ADR-240,
 "Amended 2026-12-26 (#14478)". The steps:
 
-1. Finish every suite edit, merge main and push. That commit is **S**. Keep the PR a
+1. Commit two things: the number of runs (nine for #14478, never fewer than five) and
+   the list of suites whose growth may be acknowledged. Only a suite that gained
+   coverage may be on the list.
+2. Finish every suite edit, merge main and push. That commit is **S**. Keep the PR a
    draft with auto-merge off, and push nothing until the window is full: a dispatch
    runs the branch head.
-2. Commit two things no later than S: the number of runs (nine for #14478, never
-   fewer than five) and the list of suites whose growth may be acknowledged. Only a
-   suite that gained coverage may be on the list.
 3. Dispatch one run per workflow at a time. `ci.yml` groups dispatches by commit and
    the monitor has one dry-run group for all branches, so a third run cancels the
    pending one:
@@ -376,6 +376,7 @@ measured the code before the PR. The rules and their reasons are in ADR-240,
    run for being slow.
 
    ```bash
+   W="$(mktemp -d)"   # once; keep it for step 5
    gh api repos/jikig-ai/soleur/actions/runs/$RUN -q '[.head_sha,.event]|@tsv'
    gh api "repos/jikig-ai/soleur/actions/runs/$RUN/jobs?per_page=100" --paginate \
      -q '.jobs[]|select(.name|test("^test-scripts"))|[.name,.conclusion]|@tsv'
@@ -383,13 +384,14 @@ measured the code before the PR. The rules and their reasons are in ADR-240,
    find "$W/r$RUN" -name suite-timings.tsv | wc -l   # one per leg
    ```
 
-5. Merge main, commit the merge, then regenerate. `--allow-growth` acknowledges every
+5. Merge main, commit the merge, then regenerate. The merge comes first because the gate
+   compares with the merge base of `origin/main`. `--allow-growth` acknowledges every
    violation in that write, so compare the refusal with the list first. A refused
    `--write` leaves the tables untouched.
 
    ```bash
    DIRS=(); for r in <run ids>; do DIRS+=(--timings-dir "$W/r$r"); done
-   LISTED="'(<label regex>|<label regex>)':"   # the list from step 2
+   LISTED="'(<label regex>|<label regex>)':"   # the list from step 1, as full labels: plugins/soleur/test/r2-state-move\.test\.sh
    python3 scripts/regenerate-shard-manifest.py --group heavy "${DIRS[@]}" --write || exit 1
    python3 scripts/regenerate-shard-manifest.py "${DIRS[@]}" --write 2>"$W/refusal.txt"; rc=$?
    cat "$W/refusal.txt"
@@ -399,10 +401,12 @@ measured the code before the PR. The rules and their reasons are in ADR-240,
    fi
    ```
 
-   A refusal that names any other suite: make that suite faster, then take a new S
+   A refusal that names any other suite, or the total weight: make that suite faster, then take a new S
    and a new window. Do not add runs, drop runs or extend the list.
 6. If main changes a shard table before the PR lands, take main's tables, commit the
-   merge and repeat step 5 on the same runs. Never merge the tables by hand.
+   merge and repeat step 5 on the same runs. Never merge the tables by hand. The write
+   replaces every row that main priced after S, with the floor when S never ran that
+   suite: name those rows in the commit, and put an `estimate` row back after the write.
 7. After landing, do not re-price from `merge_group` runs until five of them contain
    the landing commit, and do not act on a drift-watch finding from older runs: they
    measured the code before the PR. A growth refusal in that time is not a reason to
@@ -437,7 +441,8 @@ flagged-set hash changes, resolution comment + close on all-clear.
 Why `merge_group` and `--timings-dir`, not `--runs`: `push-dedupe` elides the
 shards job on main `push` runs, so they routinely carry no timings artifacts;
 merge_group runs are the canonical as-merged full-matrix run and artifacts
-live 14 days. To re-price the whole table from the probe's population:
+live 14 days. After a branch re-price, first wait as step 7 above says. To re-price the
+whole table from the probe's population:
 `gh run download <id> -R jikig-ai/soleur -p 'suite-timings-scripts-*' -D <dir>`
 per run, then `--timings-dir <dir> … --write` (without `--drift-report`; the
 probe's measurement path and the regen path are one generator). That
@@ -1088,7 +1093,8 @@ span to the NEXT registered mark.
     this PR; the saving from the faster suites comes on top.
   - **Heavy.** 4 suites, all measured, total 835.0 s. Predicted legs: 238.6, 296.0 and 300.3 s. Spread
     **61.7 s**; `battery-tag-authorship-mutations` moved to leg 1/3. Accepted without `--allow-growth`.
-  - **Refused, then acknowledged** (both on the list above): `r2-state-move` 28.2 s → 93.9 s (3.3x, for
+  - **Refused, then acknowledged** (both on the list above; these are the medians of the nine runs, after the
+    speed-ups): `r2-state-move` 28.2 s → 93.9 s (3.3x, for
     2.15x the assertions) and `lint-encryption-posture` 24.1 s → 37.3 s (1.55x, for 1.19x).
     `pre-push-ratchet-lane` priced at 133.8 s (1.24x) and was not refused.
   - **Caps.** `test-all-infra-coverage-notice` prices at 201.0 s against the 600 s cap.

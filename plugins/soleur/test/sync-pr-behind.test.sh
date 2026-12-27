@@ -95,7 +95,7 @@ build_pair() {
 # without the second clone). A copy is its own origin and clone: copy_pair repoints the clone's remote, so a row's push lands in the
 # row's origin.git, and tpl_check (end of the suite) fails the run if any row wrote to a template.
 TPL_ROOT=""; GQL_STUB=""; RULES_STUB=""; CHECKS_STUB=""   # the stub texts, each read once by its install_* function
-tpl_sum() { ( cd "$TPL_ROOT/$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum ) | cksum; }
+tpl_sum() { ( cd "$TPL_ROOT/$1" && { find . -printf '%P %m %y %l\n'; find . -type f -exec cksum {} +; } | LC_ALL=C sort ) | cksum; }
 tpl_build() {  # <plain|ahead>
   local t
   [[ -n "$TPL_ROOT" ]] || { TPL_ROOT="$(mktemp -d "$TMPDIR/sync-behind-tpl.XXXXXXXX")"; FIXTURES+=("$TPL_ROOT"); }

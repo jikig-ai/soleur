@@ -198,6 +198,8 @@ STUB_GIT
   } > "$d/bin/git" && chmod +x "$d/bin/git"
 }
 g1_world_base || { printf 'HARNESS: the stub world could not be built\n' >&2; exit 2; }
+world_sum() { ( cd "$SB/world-base" && { find . -printf '%P %m %y %l\n'; find . -type f -exec cksum {} +; } | LC_ALL=C sort ) | cksum; }
+WORLD_SUM="$(world_sum)"
 g1_skipvars() { # <script> — every class-1/class-3 skip variable the script names (quoted or not)
   grep -ohE "soleur_op_(barrier|value)[[:space:]]+[\"']?SOLEUR_BOOTSTRAP_[A-Z0-9_]+" "$1" 2>/dev/null | grep -oE 'SOLEUR_BOOTSTRAP_[A-Z0-9_]+' | sort -u
 }
@@ -603,6 +605,10 @@ ASSERT_TOTAL=$((PASS_COUNT + FAIL_COUNT))
 # running now reds this floor; lower it only with the row that was retired, in the same edit.
 FLOOR=46
 G1_DRIVEN_TOTAL="$(awk '{ s += $1 } END { print s + 0 }' "$SB/driven.count" 2>/dev/null)"
+if [[ "$(world_sum)" != "$WORLD_SUM" ]]; then
+  printf '  [FAIL] the pristine stub world changed during the run: a row wrote outside its own copy\n' >&2
+  exit 1
+fi
 if [[ "${G1_DRIVEN_TOTAL:-0}" -lt 1 ]]; then
   printf '  [FAIL] anti-vacuity: the guard drove ZERO stages across the whole run\n' >&2
   printf 'Total: %s assertions, %s failed\n' "$ASSERT_TOTAL" "$((FAIL_COUNT + 1))"

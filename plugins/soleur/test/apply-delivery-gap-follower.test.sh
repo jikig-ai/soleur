@@ -201,7 +201,7 @@ inj() { # key rc err [out] [count]
 }
 
 CASE="" SUT_RC=0
-tpl_sum() { ( cd "$SANDBOX/.tpl" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum ) | cksum; }
+tpl_sum() { ( cd "$SANDBOX/.tpl" && { find . -printf '%P %m %y %l\n'; find . -type f -exec cksum {} +; } | LC_ALL=C sort ) | cksum; }
 mk_case() { # <name> [scenario]
   CASE="$1"; ST="$SANDBOX/$1"; assert_fixture_dir "$ST"
   # The part every case shares (base fixtures, shim, empty logs) is assembled once and copied; no case writes to the template

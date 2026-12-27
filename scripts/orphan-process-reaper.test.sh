@@ -175,6 +175,8 @@ ln -s "$DELSCRIPT" "$TPL/anchor/fd/255"
 # makes an fd/1-veto mutation non-equivalent — and it is also the fixture the
 # cut stdout-veto would have refused, which is how that veto was falsified.
 ln -s /dev/null "$TPL/anchor/fd/1"
+tpl_sum() { ( cd "$TPL" && { find . -printf '%P %m %y %l\n'; find . -type f -exec cksum {} +; } | LC_ALL=C sort ) | cksum; }
+TPL_SUM="$(tpl_sum)"
 
 # A copy, never a link, so no arm can write through to the template. `cp` into
 # an entry that exists would nest instead of replace, so that is refused.
@@ -1538,5 +1540,9 @@ if [[ "$fails" -ne $((_f1 + 1)) || "$cases" -ne $((_c1 + 1)) ]]; then
 fi
 pass_n="$_p1"; fails="$_f1"; cases="$_c1"; RR_OUT="$_rr"
 
+if [[ "$(tpl_sum)" != "$TPL_SUM" ]]; then
+  printf '\n[FATAL] the fixture template changed during the run: an arm wrote outside its own copy.\n' >&2
+  exit 1
+fi
 echo "=== orphan-process-reaper: $pass_n passed, $fails failed ($cases assertions) ==="
 [[ "$fails" -eq 0 ]] || exit 1

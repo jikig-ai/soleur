@@ -292,22 +292,30 @@ ERROR: weight drift refusal — committed durations table exceeds thresholds vs 
 ## Review fixes, and a third window
 
 The review panel found no lost check. Its smaller findings are all fixed in this PR, and the fixes touch priced
-suites, so the second window's prices no longer describe the code. Main also changed `jump-flip-preflight` after
-S. By the "After S" rule in ADR-240 that means a new S and a fresh window.
+suites. By the "After S" rule in ADR-240 that means a new S and a fresh window. (Main's own later edits, such as
+the one to `jump-flip-preflight`, would not have required it.)
 
 - `apply-delivery-gap-follower`: the control children now run under the early stop too. Arming it too early turns
   44 lines red in a scratch copy; before, nothing noticed. `fgrepq` hands a file with a NUL byte to `grep`.
 - `worktree-manager-bare` and `dev-ledger-parity`: a run that is stopped prints what its background half had so
   far. 15 of 15 stopped runs did.
-- `apply-delivery-gap-follower`, `ship-unpushed-commits-gate`, `token-sweep-registry` and `pre-push-ratchet-lane`:
-  the shared fixture template is checksummed, and a change to it fails the suite. A stray file written to the
-  template turned the second and third red in a scratch copy.
+- `apply-delivery-gap-follower`, `ship-unpushed-commits-gate`, `token-sweep-registry`, `pre-push-ratchet-lane`,
+  `operator-agent-runnable` and `orphan-process-reaper`: the shared fixture template is checksummed (contents,
+  names, modes and links), and a change to it fails the suite. A planted change
+  turned each one red in a scratch copy: a stray file, a stray directory (`orphan-process-reaper`) or a changed mode
+  (`operator-agent-runnable`); for `pre-push-ratchet-lane` the check ran on its extracted code. `changed-path-readers` and `jump-flip-preflight` had unchecked templates before this
+  PR and still do.
 - `dev-ledger-reconcile.sh`: `check` and `scan` now share one decode-and-judge function.
 - `lint-workflow-errexit-capture.py` refuses a workflow nested too deep to walk (rc 2) instead of ending in a
   traceback. Two rows are new there (floor 40) and one in `lint-workflow-local-action-checkout` (floor 126), for
   the TAB after a key that libyaml reads and PyYAML's own loader refuses.
 - `image-cve-verdict`: a "stays green" row also needs all 66 checker rows, so a checker that dies is not green.
-- `jump-flip-preflight.sh`: up to eight run ids each get their own worker again; only longer lists are batched.
+- `jump-flip-preflight.sh`: up to eight run ids each get their own worker again; a longer list is split evenly.
+- `test-git-data-birth-readiness-gate`: each harness mutant (M0a to M0d) must now fail at the row it targets (R1, R12,
+  S2, ILS). Before, any failure counted, on main too.
+- Known limit: a stop signal waits for the running command, so a suite stopped inside a nested `timeout` and then
+  killed by `timeout -k` still loses its last lines. The run is red either way.
+- The runbook entry keeps the run ids and leg predictions, because acceptance criterion AC11 asks for them there.
 - Reverted because they bought little: all of `lint-legal-registers.sh`, the parse cache of
   `cf-account-migration-scope`, and small guards in `trio-baseline-census` and `sync-pr-behind`.
 

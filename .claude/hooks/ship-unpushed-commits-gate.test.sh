@@ -62,7 +62,7 @@ command -v git >/dev/null 2>&1 || { echo "UNRESOLVED: git missing — this suite
 init_git_repo() {
   local dir="$1"
   assert_fixture_dir "$dir"
-  git -C "$dir" init -q
+  git -C "$dir" init -q; git -C "$dir" config maintenance.auto false  # nothing may touch a template after its commit returns
   git -C "$dir" symbolic-ref HEAD refs/heads/main
   git -C "$dir" config user.email test@test.local
   git -C "$dir" config user.name "Test User"
@@ -98,7 +98,7 @@ _build_synced_branch() {
 # half way is never copied. Kept in files because every caller runs this in a subshell.
 # A row that writes to the template would change every later row: _tpl_check notes that in $SUITE_TMP/tpl-changed
 # (before a rebuild and at the end of the suite), and the suite then fails.
-_tpl_sum() { ( cd "$1/tree" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum ) | cksum; }
+_tpl_sum() { ( cd "$1/tree" && { find . -printf '%P %m %y %l\n'; find . -type f -exec cksum {} +; } | LC_ALL=C sort ) | cksum; }
 _tpl_check() { [[ ! -f "$1/branch" || "$(_tpl_sum "$1")" == "$(<"$1/sum")" ]] || : > "$SUITE_TMP/tpl-changed"; }
 make_synced_branch() {
   local tmp="$1" branch="$2" tpl="$SUITE_TMP/synced-template"

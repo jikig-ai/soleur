@@ -568,15 +568,15 @@ _reh_runs() { # <repo> <run id> <tmp>: the run's concluded rehearsal jobs (3 rou
 }
 REH=""; REH_OUT=""
 # _reh_pool <worker function>: runs it for every id on stdin, PAR worker shells at a time. Up to PAR ids each get their own
-# shell; above that a shell takes several, at most 4, so no id waits behind more others than with one shell per id. It fails
-# when any id does.
+# shell; a longer list is split evenly over at most PAR shells, which is no more rounds than one shell per id. It fails when any
+# id does.
 # shellcheck disable=SC2016  # the worker expands these
 REH_EACH='f=$1 r=$2 t=$3 rc=0; shift 3; for i; do "$f" "$r" "$i" "$t" || rc=1; done; exit "$rc"'
 _reh_pool() {
   local -a pool; local n
   mapfile -t pool; n=$(( (${#pool[@]} + PAR - 1) / PAR ))
   (( n > 0 )) || return 1
-  printf '%s\n' "${pool[@]}" | xargs -P "$PAR" -n "$(( n < 4 ? n : 4 ))" bash -c "$REH_EACH" _ "$1" "$REPO" "$TMPD"
+  printf '%s\n' "${pool[@]}" | xargs -P "$PAR" -n "$n" bash -c "$REH_EACH" _ "$1" "$REPO" "$TMPD"
 }
 _reh_load() { # sets REH (ok or err:<why>) and REH_OUT (the metrics line); once per run
   [[ -n "$REH" ]] && return 0

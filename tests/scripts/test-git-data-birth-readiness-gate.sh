@@ -957,8 +957,9 @@ mutate_r2() {
 #   can only edit $GATE. Without it a stub that answers every question identically, or an
 #   assertion helper that always takes the pass branch, is indistinguishable from a healthy
 #   run (the #7275 shape).
+# <label> <sed expression> <start of the row that must fail>: another row's failure does not count.
 mutate_suite() {
-  local label="$1" sed_expr="$2"
+  local label="$1" sed_expr="$2" row="$3"
   local mutated out rc got
   # RECURSION BREAKER, and it PASSES rather than returning silently. A mutant that simply
   # skipped these rows would run fewer assertions than the floor, red for THAT reason, and
@@ -978,13 +979,13 @@ mutate_suite() {
   # SOLEUR_RUNG2_SUITE_MUTANT breaks the recursion: the mutant must not re-enter this battery.
   out="$(SOLEUR_RUNG2_SUITE_MUTANT=1 SOLEUR_SUITE_ROOT_OVERRIDE="$ROOT" bash "$mutated" 2>&1)"; rc=$?
   got="$(printf '%s\n' "$out" | sed -n 's/^=== [0-9]* passed, \([0-9]*\) failed ===$/\1/p' | tail -1)"
-  if [[ -n "$got" && "$got" -ge 1 ]]; then
-    pass "$label (harness row: the mutant reports ${got} failure(s))"
+  if [[ -n "$got" && "$got" -ge 1 && $'\n'"$out" == *$'\n'"  FAIL $row"* ]]; then
+    pass "$label (harness row: the mutant reports ${got} failure(s), at $row)"
   else
     # REPORT THE MUTANT'S OWN TAIL. Without it a mutant that ABORTED (rc 2, no summary line)
     # is indistinguishable from one that ran green, and the row's message asserts the second —
     # which is a confident wrong diagnosis, the class this suite exists to remove.
-    fail "$label — the mutated SUITE did not red; the assertion it guards is vacuous" "$rc" "reported failures='${got:-none}'; mutant tail: $(printf '%s\n' "$out" | tail -4 | tr '\n' ' ')"
+    fail "$label — the mutated SUITE did not red at '$row'; the assertion it guards is vacuous" "$rc" "reported failures='${got:-none}'; mutant tail: $(printf '%s\n' "$out" | tail -4 | tr '\n' ' ')"
   fi
 }
 
@@ -3246,13 +3247,16 @@ mutate_r2 "M3c: neutering the raw-'#' check releases on a reason the strip inven
 # the pass branch, is indistinguishable from a healthy run. These are the only rows that
 # can see that.
 mutate_suite "M0a: a stub that answers 200-with-evidence for EVERY id reds this suite" \
-  's|^\[\[ -f "\$body" \]\] \|\| exit 7$|[[ -f "$body" ]] \|\| { printf "{\\\\"id\\\\":1}\\\\n200\\\\n"; exit 0; }|'
+  's|^\[\[ -f "\$body" \]\] \|\| exit 7$|[[ -f "$body" ]] \|\| { printf "{\\\\"id\\\\":1}\\\\n200\\\\n"; exit 0; }|' \
+  "R1:"
 
 mutate_suite "M0b: a _stub_run that ignores its conclusion= key reds this suite" \
-  's|^      conclusion=\*)  conclusion="\${kv#\*=}" ;;$|      conclusion=*)  : ;;|'
+  's|^      conclusion=\*)  conclusion="\${kv#\*=}" ;;$|      conclusion=*)  : ;;|' \
+  "R12:"
 
 mutate_suite "M0c: an evidence writer that ignores the Sentry verdict argument reds this suite" \
-  's|"\$2" "\$3" "\$4" "\${5:-none}" "\${6-CLEAN}" > "\$1"|"$2" "$3" "$4" "${5:-none}" "CLEAN" > "$1"|'
+  's|"\$2" "\$3" "\$4" "\${5:-none}" "\${6-CLEAN}" > "\$1"|"$2" "$3" "$4" "${5:-none}" "CLEAN" > "$1"|' \
+  "S2:"
 
 # ── (#11194, ADR-239 Amendment 2026-10-28) Guard 4 — the plaintext-id interlock ───────────────────
 #
@@ -3467,7 +3471,8 @@ MUTATE_G_NEEDLE="PASS" mutate_g "IM11: counting braces on the string-blanked cop
 # M0d — harness row: mutate THIS SUITE's _il_chk to `if true`. Without the ILS self-test no IL* row can
 # see it (every call would pass). The mutant must report at least one failure.
 mutate_suite "M0d: an _il_chk whose condition is 'if true' reds this suite (ILS is the probe)" \
-  's|^  if \[\[ "\$rc" -eq "\$want" \&\& "\$out" == \*"\$needle"\* \]\] \&\& { \[\[ -z "\$forbid" \]\] .*; then$|  if true; then|'
+  's|^  if \[\[ "\$rc" -eq "\$want" \&\& "\$out" == \*"\$needle"\* \]\] \&\& { \[\[ -z "\$forbid" \]\] .*; then$|  if true; then|' \
+  "ILS "
 
 # ── (B-2) Guard 6: the fileexists-guarded absent payload, and the moved liveness/keyward files ──
 #
