@@ -285,10 +285,10 @@ breach entry or new check is needed.
 
 ## Acceptance Criteria
 
-- [ ] The text check prints `changed 6 old-name 15 -> 21` and exits 0. This proves that each bracket is the ruled text,
+- [x] The text check prints `changed 6 old-name 15 -> 21` and exits 0. This proves that each bracket is the ruled text,
       that no original wording changed, and that no line was added or removed. (If `main` changed the count of the old
       name, the first number moves and the second must be six higher.)
-- [ ] The changed lines are PA-8 (c), PA-8 (e), the PA-8 2026-10-15 amendment, PA-31 (d), PA-36 (d) and PA-39 (d).
+- [x] The changed lines are PA-8 (c), PA-8 (e), the PA-8 2026-10-15 amendment, PA-31 (d), PA-36 (d) and PA-39 (d).
 - [ ] The four local checks pass, and the required CI checks are green on the pushed head.
 - [ ] The diff touches only the register, this plan, the branch's spec directory, and any index the pipeline generates.
 - [ ] The PR body says `Ref #14460`, has no closing keyword for it, and explains why there are six brackets, not seven.
