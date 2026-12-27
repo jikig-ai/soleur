@@ -17,7 +17,7 @@ job lists to learn whether a host was replaced after the rehearsal. An answer th
 "nothing was replaced", so it can turn into a wrong `ok`.
 
 The review panel found that the bastion read accepted malformed job lists. The fix made that read count different job
-ids and want an id and a name per job. The next review round then found the same gap ten lines away: the read of
+ids and want an id and a name per job. The next review round then found the same gap 51 lines further down: the read of
 git-data and web-host jobs still counted rows, so one job listed twice hid a missing one. The run list had a third
 form of it: a newest run without a date sorts last, so an older healthy run was read instead.
 
@@ -26,6 +26,10 @@ form of it: a newest run without a date sorts last, so an older healthy run was 
 One jq definition, `JOBS_WHOLE`, says what a whole job list is, and both reads use it. `RUNS_ALL_Q` does the same for
 run lists: every run has a numeric id and a date, and there are as many different runs as `total_count` says.
 Twelve rows drive six malformed forms through each of the two run-list reads.
+
+Two older helpers keep their looser checks on purpose (ruled by the CTO agent, to leave shared code alone for #14706):
+`_jobs` does not compare with `total_count`, and `_runs_asc` still sorts by a date it does not check. The two host
+reads use neither.
 
 ## Key Insight
 
