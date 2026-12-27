@@ -89,6 +89,16 @@ model {
   founder -> cursorCli "Runs Soleur from the local Cursor CLI"
   cursorCli -> platform.plugin "Loads generated skill and agent stubs from the plugin root" { technology "File I/O" }
 
+  // External system — local DSH (compatible with DeepSeek Harness, Developer Preview, ADR-357).
+  // Strictly local CLI/web only; zero hosted Concierge sandbox or web-platform integration.
+  dsh = system "DSH (Developer Preview)" {
+    #external
+    description "Local DSH CLI/web runtime (compatible with DeepSeek Harness, MIT, Developer Preview; ADR-357). Mounts canonical Soleur skills directly via Cordis and loads plugins/soleur/dsh/cordis-host.ts + plugin.ts for fail-closed Bash/credential/review guards, stateless AGENTS.rules.md injection, dynamic agent presets, and bidirectional linked-worktree gitdir grants. operator-stage-approval.sh is absent here (staged --apply exits 75; operator-script.sh blocks pty typed-yes) and Stop completion markers are advisory. Upstream DSH enables session-log upload on official API calls by default; local-only scope with zero hosted Concierge or web-platform changes."
+  }
+
+  founder -> dsh "Runs local Soleur workflows in DSH (Developer Preview)"
+  dsh -> platform.plugin "Mounts canonical skills, reads canonical hooks and agent manifests, and runs fail-closed Bash guards via Cordis plugin" { technology "File I/O" }
+
   // DRIFT (2026-10-25 audit, re-confirmed 2026-11-01, 2026-11-08, 2026-11-22, 2026-11-29, 2026-12-06 and 2026-12-27): two more harnesses load the plugin and have no element here.
   // (1) OpenCode V2 (ADR-291, accepted 2026-10-20, shipped v3.342.0 / PR #10571): `opencode` is a
   // member of the Harness union in plugins/soleur/lib/harness.ts; the adapter is

@@ -22,23 +22,23 @@
 
 ## Phase 1: Core Harness Registration, Honest Dispositions & ADR/C4 (Slice 1 — PR 1)
 
-- [ ] 1.1 Write failing unit/parity tests first (`cq-write-failing-tests-before`):
-  - [ ] 1.1.1 Update `plugins/soleur/test/harness.test.ts` (`savedEnv` isolation + `"dsh"` detection precedence, formatters, spawn, poll, routing).
-  - [ ] 1.1.2 Update `plugins/soleur/test/workflow-fidelity.test.ts` (`HARNESS_ENV_KEYS` + `"dsh"` `formatSkillRef` / `workflowFidelityInstructions`).
-  - [ ] 1.1.3 Update `plugins/soleur/test/harness-tool-map.test.ts` (add `{ harness: "dsh", table: dsh }` to `TABLES`), `plugins/soleur/test/agent-liveness.test.ts` (`ALL_HARNESSES`), and `plugins/soleur/test/pr-merge-poll.test.ts` (hardcoded harness arrays).
-  - [ ] 1.1.4 Create `plugins/soleur/test/dsh-dispositions.test.ts` covering Guard 3 mutation matrix (1:1 `hooks.json` + `session-rules-loader.sh` set equality, non-empty floor, 7-column enum validation).
-- [ ] 1.2 Implement core harness widening and stage-approval guard:
-  - [ ] 1.2.1 Update `plugins/soleur/lib/harness.ts` (`"dsh"` union member, `DSH_RUNTIME_ENV_MARKERS`, `LIVENESS_CAPABILITIES`, `detectHarness()`, `formatSkillInvocation()` with `plan -> "/soleur-plan"`, `invokeSkill()`, `formatAgentSpawn()`, `spawnAgent()`, `pollInstructions()`, `routingInstructions()`, exhaustive `never` switches).
-  - [ ] 1.2.2 Export `DSH_INSTRUCTIONS` in `plugins/soleur/lib/harness-tool-map.ts` and add `"dsh"` arms in `plugins/soleur/lib/workflow-fidelity.ts`.
-  - [ ] 1.2.3 Add `SOLEUR_DSH_RUNTIME` (and any Slice-0 native DSH marker) to `soleur_op_in_agent_harness()` in `plugins/soleur/scripts/lib/operator-script.sh`.
-- [ ] 1.3 Author DSH instructions, honest PR 1 dispositions, and command/skill headers:
-  - [ ] 1.3.1 Create `plugins/soleur/dsh/INSTRUCTIONS.md` (all 47 `CLAUDE_CODE_TOOLS` rows, `/go` + `/soleur-plan` + accidental-`/plan` recovery note, Developer Preview + `SAFETY.md` notice, default-ON session-log upload & auxiliary-task DeepSeek egress warning, trademark/non-endorsement notice).
-  - [ ] 1.3.2 Create `.claude/hooks/dsh-dispositions.tsv` (7-column ADR-223 ledger, honestly marking runtime plugin hooks `absent-with-reason` until PR 2 lands).
-  - [ ] 1.3.3 Update `plugins/soleur/commands/go.md` (3 `<!-- harness-forms -->` blocks only — zero edits inside `<!-- eval-gate:block:go-routing -->`), `plugins/soleur/commands/help.md` (`### DSH (Developer Preview)`), `plugins/soleur/skills/{go,sync,help}/SKILL.md` headers (keep `user-invocable: false`; check `scripts/lint-skill-body-budget.py`), and `plugins/soleur/test/harness-parity-tree.test.ts` (`result.totals.EXEMPT`).
-- [ ] 1.4 Author ADR and update C4 model:
-  - [ ] 1.4.1 Verify next free ADR ordinal against `origin/main` (`scripts/check-adr-ordinals.sh`) and create `knowledge-base/engineering/architecture/decisions/ADR-357-add-a-dsh-plugin-adapter.md` (`status: adopting`, rich 8 sections, citing `measurements.md`, ADR-339, `AP-012`/`AP-020`/`AP-021`/`AP-023`/`AP-025`, and Developer Preview graduation criteria).
-  - [ ] 1.4.2 Update `knowledge-base/engineering/architecture/diagrams/model.c4` (add `#external` `dsh` system + edges without C8 `[0-9]+ domain agents across` collision) and `views.c4` (include `dsh` in `context` and `containers`), run `scripts/regenerate-c4-model.sh`, and verify `plugins/soleur/test/c4-count-parity.test.sh` + `apps/web-platform/test/{c4-code-syntax.test.ts,c4-render.test.ts}`.
-- [ ] 1.5 Verify PR 1 affected gates (`bun test plugins/soleur/test/{harness,workflow-fidelity,harness-tool-map,agent-liveness,pr-merge-poll,harness-parity-tree,dsh-dispositions}.test.ts`, `go-session-gates.test.sh`, `go-hold-routing.test.sh`, `apps/web-platform/test/plugin-root-anchoring.test.ts`, `lint-skill-body-budget.py`, `check-adr-ordinals.sh`) and confirm CI's required `test` check is green on the pushed head.
+- [x] 1.1 Write failing unit/parity tests first (`cq-write-failing-tests-before`):
+  - [x] 1.1.1 Update `plugins/soleur/test/harness.test.ts` (`savedEnv` isolation + `"dsh"` detection precedence, formatters, spawn, poll, routing).
+  - [x] 1.1.2 Update `plugins/soleur/test/workflow-fidelity.test.ts` (`HARNESS_ENV_KEYS` + `"dsh"` `formatSkillRef` / `workflowFidelityInstructions`).
+  - [x] 1.1.3 Update `plugins/soleur/test/harness-tool-map.test.ts` (add `{ harness: "dsh", table: dsh }` to `TABLES`), `plugins/soleur/test/agent-liveness.test.ts` (`ALL_HARNESSES`), and `plugins/soleur/test/pr-merge-poll.test.ts` (hardcoded harness arrays).
+  - [x] 1.1.4 Create `plugins/soleur/test/dsh-dispositions.test.ts` covering Guard 3 mutation matrix (1:1 `hooks.json` + `session-rules-loader.sh` set equality, non-empty floor, 7-column enum validation).
+- [x] 1.2 Implement core harness widening and stage-approval guard:
+  - [x] 1.2.1 Update `plugins/soleur/lib/harness.ts` (`"dsh"` union member, `DSH_RUNTIME_ENV_MARKERS`, `LIVENESS_CAPABILITIES`, `detectHarness()`, `formatSkillInvocation()` with `plan -> "/soleur-plan"`, `invokeSkill()`, `formatAgentSpawn()`, `spawnAgent()`, `pollInstructions()`, `routingInstructions()`, exhaustive `never` switches).
+  - [x] 1.2.2 Export `DSH_INSTRUCTIONS` in `plugins/soleur/lib/harness-tool-map.ts` and add `"dsh"` arms in `plugins/soleur/lib/workflow-fidelity.ts`.
+  - [x] 1.2.3 Add `SOLEUR_DSH_RUNTIME` (and any Slice-0 native DSH marker) to `soleur_op_in_agent_harness()` in `plugins/soleur/scripts/lib/operator-script.sh`.
+- [x] 1.3 Author DSH instructions, honest PR 1 dispositions, and command/skill headers:
+  - [x] 1.3.1 Create `plugins/soleur/dsh/INSTRUCTIONS.md` (all 47 `CLAUDE_CODE_TOOLS` rows, `/go` + `/soleur-plan` + accidental-`/plan` recovery note, Developer Preview + `SAFETY.md` notice, default-ON session-log upload & auxiliary-task DeepSeek egress warning, trademark/non-endorsement notice).
+  - [x] 1.3.2 Create `.claude/hooks/dsh-dispositions.tsv` (7-column ADR-223 ledger, honestly marking runtime plugin hooks `absent-with-reason` until PR 2 lands).
+  - [x] 1.3.3 Update `plugins/soleur/commands/go.md` (3 `<!-- harness-forms -->` blocks only — zero edits inside `<!-- eval-gate:block:go-routing -->`), `plugins/soleur/commands/help.md` (`### DSH (Developer Preview)`), `plugins/soleur/skills/{go,sync,help}/SKILL.md` headers (keep `user-invocable: false`; check `scripts/lint-skill-body-budget.py`), and `plugins/soleur/test/harness-parity-tree.test.ts` (`result.totals.EXEMPT`).
+- [x] 1.4 Author ADR and update C4 model:
+  - [x] 1.4.1 Verify next free ADR ordinal against `origin/main` (`scripts/check-adr-ordinals.sh`) and create `knowledge-base/engineering/architecture/decisions/ADR-357-add-a-dsh-plugin-adapter.md` (`status: adopting`, rich 8 sections, citing `measurements.md`, ADR-339, `AP-012`/`AP-020`/`AP-021`/`AP-023`/`AP-025`, and Developer Preview graduation criteria).
+  - [x] 1.4.2 Update `knowledge-base/engineering/architecture/diagrams/model.c4` (add `#external` `dsh` system + edges without C8 `[0-9]+ domain agents across` collision) and `views.c4` (include `dsh` in `context` and `containers`), run `scripts/regenerate-c4-model.sh`, and verify `plugins/soleur/test/c4-count-parity.test.sh` + `apps/web-platform/test/{c4-code-syntax.test.ts,c4-render.test.ts}`.
+- [x] 1.5 Verify PR 1 affected gates (`bun test plugins/soleur/test/{harness,workflow-fidelity,harness-tool-map,agent-liveness,pr-merge-poll,harness-parity-tree,dsh-dispositions}.test.ts`, `go-session-gates.test.sh`, `go-hold-routing.test.sh`, `apps/web-platform/test/plugin-root-anchoring.test.ts`, `lint-skill-body-budget.py`, `check-adr-ordinals.sh`) and confirm CI's required `test` check is green on the pushed head.
 
 ## Phase 2: Thin Cordis Seam, Fail-Closed Plugin, Local Bundle, Docs & Canary (Slice 2 — PR 2)
 

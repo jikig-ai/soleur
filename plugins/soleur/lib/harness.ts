@@ -7,6 +7,7 @@
  * Devin:  Skill tool (`soleur:<skill>`), run_subagent (agents), `/soleur:<command>` slash commands.
  * Cursor: `/go` and `/sync` stay bare; every other skill and agent is `/soleur-<name>`. Slice 1 does not detect this harness.
  * OpenCode: bare skill ids (the registration key), agents via the subagent tool keyed on the path id.
+ * DSH: `/go`, `/sync`, `/help`, `/soleur-plan` entry overlays; `skill` tool with bare kebab-case id; `subagent` tool with canonical `agent_preset` id.
  *
  * Skills and go.md must call these helpers (or follow routingInstructions) — never improvise workflows.
  */
@@ -23,7 +24,15 @@ import { cursorAgentSlash, cursorSkillSlash } from "../scripts/sync-cursor-name-
 import { behindSyncInstructions, GH_STDOUT_ONLY_READ } from "./pr-merge-poll";
 import { pipelineInvocationSuffix, workflowFidelityInstructions } from "./workflow-fidelity";
 
-export type Harness = "claude" | "grok" | "codex" | "devin" | "cursor" | "opencode" | "antigravity" | "unknown";
+export type Harness = "claude" | "grok" | "codex" | "devin" | "cursor" | "opencode" | "antigravity" | "dsh" | "unknown";
+
+/** Active runtime env vars injected by DSH (measured Anchor 3 — never ambient DSH_HOME alone). */
+export const DSH_RUNTIME_ENV_MARKERS = [
+  "DSH_SOLEUR_RUNTIME",
+  "SOLEUR_DSH_RUNTIME",
+  "DSH_SESSION_ID",
+  "DSH_SHELL",
+] as const;
 
 /** Env vars set by Antigravity CLI / Google Gemini CLI. */
 const ANTIGRAVITY_ENV_MARKERS = [
@@ -94,6 +103,13 @@ const LIVENESS_CAPABILITIES: Record<Harness, LivenessCapabilities> = {
   },
   antigravity: {
     harness: "antigravity",
+    inBandNudge: true,
+    asyncWait: true,
+    childDiskHeartbeat: true,
+    subagentHooks: false,
+  },
+  dsh: {
+    harness: "dsh",
     inBandNudge: true,
     asyncWait: true,
     childDiskHeartbeat: true,
@@ -190,6 +206,12 @@ export function detectHarness(env: NodeJS.ProcessEnv = process.env): Harness {
     return "opencode";
   }
 
+  for (const key of DSH_RUNTIME_ENV_MARKERS) {
+    if (env[key]) {
+      return "dsh";
+    }
+  }
+
   for (const key of ANTIGRAVITY_ENV_MARKERS) {
     if (env[key]) {
       return "antigravity";
@@ -262,6 +284,13 @@ export function formatSkillInvocation(skill: string, args?: string): string {
   if (harness === "antigravity") {
     const command = trimmedArgs ? `/soleur:${name} ${trimmedArgs}` : `/soleur:${name}`;
     return command;
+  }
+
+  if (harness === "dsh") {
+    // DSH ships a built-in `/plan` command (@deepseek-ai/dsh-plan-mode), so human-typed
+    // planning uses `/soleur-plan` while other skills use `/<name>` (measurements.md Anchor 10).
+    const slash = name === "plan" ? "/soleur-plan" : `/${name}`;
+    return trimmedArgs ? `${slash} ${trimmedArgs}` : slash;
   }
 
   // Claude's operator-typed form is the slash command, exactly as the codex/grok/devin arms
@@ -356,6 +385,21 @@ export function invokeSkill(skill: string, args?: string): SkillInvocation {
     };
   }
 
+  if (harness === "dsh") {
+    return {
+      harness,
+      tool: "skill",
+      command: name,
+      args: trimmedArgs,
+      instruction:
+        `Load the registered Soleur skill \`${name}\` with the **skill** tool (DSH keys skills by bare kebab-case name; ` +
+        `if unavailable, read \`plugins/soleur/skills/${name}/SKILL.md\` and run the entire workflow). ` +
+        "Do NOT improvise a subset of its steps." +
+        (trimmedArgs ? ` Use these arguments as $ARGUMENTS: ${trimmedArgs}` : "") +
+        pipelineSuffix,
+    };
+  }
+
   const command = `soleur:${name}`;
   return {
     harness: harness === "claude" ? "claude" : harness,
@@ -415,6 +459,13 @@ export function formatAgentSpawn(agent: string, prompt: string): string {
     return (
       `Use the **subagent** tool with subagent_type \`${pathId}\` ` +
       `(OpenCode's path-derived id; canonical id \`${agentId}\`) and this prompt:\n\n${prompt}`
+    );
+  }
+
+  if (harness === "dsh") {
+    return (
+      `Use the **subagent** tool with agent_preset \`${agentId}\` ` +
+      `(registered dynamically from canonical agents.manifest.json) and this prompt:\n\n${prompt}`
     );
   }
 
@@ -527,6 +578,27 @@ export function spawnAgent(agent: string, prompt: string): AgentSpawn {
         `Spawn via the **subagent** tool with subagent_type \`${pathId}\` ` +
         `(OpenCode's path-derived id for \`${entry.id}\`; a path id needs \`mode: subagent\`, which ` +
         "the generated tree sets). Inherit the session model and permissions. " +
+        "Pass the prompt verbatim — do NOT substitute a manual workflow.",
+    };
+  }
+
+  if (harness === "dsh") {
+    const entries = discoverAgentEntries().filter(
+      (entry) => entry.id === agentId || entry.name === agentId,
+    );
+    if (entries.length !== 1) {
+      throw new Error(`Unknown or ambiguous Soleur agent: ${agent}`);
+    }
+    const entry = entries[0];
+    return {
+      harness,
+      tool: "subagent",
+      agent: entry.id,
+      prompt: `Read and follow the Soleur agent definition at ${resolve(PLUGIN_ROOT, entry.path)}.\nApply the DSH compatibility instructions at ${resolve(PLUGIN_ROOT, "dsh/INSTRUCTIONS.md")}.\n\n${prompt}`,
+      instruction:
+        `Spawn via the **subagent** tool with agent_preset \`${entry.id}\` ` +
+        "(registered dynamically with session model inheritance; review seats run read-only). " +
+        "Use `send_message`, `wait_agent`, and `list_agents` to coordinate active children. " +
         "Pass the prompt verbatim — do NOT substitute a manual workflow.",
     };
   }
@@ -697,7 +769,20 @@ export function pollInstructions(harness: Harness): string {
         behind,
       ].join("\n");
 
-    default:
+    case "dsh":
+      return [
+        "**Merge/deploy polling (DSH — Developer Preview)**",
+        "- Poll `gh pr view --json state,mergeStateStatus` on every tick — **pending checks alone miss BEHIND**.",
+        `- ${GH_STDOUT_ONLY_READ}`,
+        "- Use the **bash** tool for bounded `gh` probes (`run_in_background: true` + `job_output` / `job_list` / `job_kill`, or a background `subagent` watched via `wait_agent`). Give every poll loop a deadline exit and a probe-error exit.",
+        "- NEVER ask the operator to monitor merge, CI, or deploy — you own the wait.",
+        "- After `ship` merges: poll the release workflows, invoke `postmerge`, then emit `<promise>DONE</promise>` (advisory on DSH — `agent/turn-stopping` is void-observer only; ADR-357).",
+        "- FORBIDDEN: heartbeating on CI while `mergeStateStatus` is `BEHIND` — except when `main` has a merge queue and the PR is armed (the Phase 7 poll prints `[ship.phase7.queue_wait]`: GitHub enqueues it; never sync it by hand until `[ship.phase7.queue_wait_expired]`, a push line, MERGED, a dequeue or any poll exit except `[ship.phase7.disarmed]` (a stop: never sync after it)).",
+        "",
+        behind,
+      ].join("\n");
+
+    case "unknown":
       return [
         "**Merge/deploy polling**",
         "- Poll PR state + mergeStateStatus; resync on BEHIND before watching checks (except when `main` has a merge queue and the PR is armed (the Phase 7 poll prints `[ship.phase7.queue_wait]`): GitHub then enqueues it).",
@@ -706,6 +791,11 @@ export function pollInstructions(harness: Harness): string {
         "",
         behind,
       ].join("\n");
+
+    default: {
+      const _exhaustive: never = harness;
+      return _exhaustive;
+    }
   }
 }
 
@@ -812,7 +902,21 @@ export function routingInstructions(harness: Harness): string {
         polling,
       ].join("\n");
 
-    default:
+    case "dsh":
+      return [
+        "**Harness: DSH (Developer Preview, compatible with DeepSeek Harness)**",
+        "- Entry commands: `/go`, `/sync`, `/help`, and `/soleur-plan` (use `/soleur-plan` instead of DSH's built-in `/plan` mode; if `/plan` was triggered accidentally, exit plan mode and run `/soleur-plan`).",
+        "- Skills: the built-in **skill** tool with the bare kebab-case name (`plan`, `one-shot`, `brainstorm`) mounted directly from `plugins/soleur/skills/`.",
+        "- Agents: the **subagent** tool with canonical `agent_preset` id (`soleur:engineering:cto`). Review presets run `read-only` with shell guarded fail-closed. Coordinate active children via `send_message`, `wait_agent`, and `list_agents`.",
+        "- Read dsh/INSTRUCTIONS.md in the installed plugin for tool mappings, guard posture, and privacy/session-log disclosures.",
+        "- **Never improvise** when a route names a skill or an agent — load it with the skill tool or spawn it.",
+        "",
+        fidelity,
+        "",
+        polling,
+      ].join("\n");
+
+    case "unknown":
       return [
         "**Harness: unknown** — default to Claude conventions.",
         "- Skills: Skill tool (`soleur:<skill>`). Agents: Task tool.",
@@ -822,5 +926,10 @@ export function routingInstructions(harness: Harness): string {
         "",
         polling,
       ].join("\n");
+
+    default: {
+      const _exhaustive: never = harness;
+      return _exhaustive;
+    }
   }
 }

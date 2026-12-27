@@ -108,6 +108,7 @@ export const CODEX_INSTRUCTIONS = resolve(PLUGIN_ROOT, "codex/INSTRUCTIONS.md");
 export const DEVIN_INSTRUCTIONS = resolve(PLUGIN_ROOT, "devin/INSTRUCTIONS.md");
 export const ANTIGRAVITY_INSTRUCTIONS = resolve(PLUGIN_ROOT, "antigravity/INSTRUCTIONS.md");
 export const OPENCODE_INSTRUCTIONS = resolve(PLUGIN_ROOT, "opencode/INSTRUCTIONS.md");
+export const DSH_INSTRUCTIONS = resolve(PLUGIN_ROOT, "dsh/INSTRUCTIONS.md");
 
 /**
  * The names a `## Tools` table's FIRST column translates.

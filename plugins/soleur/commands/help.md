@@ -263,6 +263,44 @@ Quick start: /go <what you want to do>
 Full docs:   See plugins/soleur/cursor/INSTRUCTIONS.md
 ```
 
+### DSH (Developer Preview)
+
+```text
+Soleur - Your AI Engineering Department (DSH Developer Preview, compatible with DeepSeek Harness)
+
+COMMANDS:
+  /go <what you want>         The recommended way to use Soleur
+  /sync                       Populate knowledge-base from existing codebase
+  /help                       This help listing
+  /soleur-plan <feature>      Create an implementation plan (avoids DSH built-in /plan)
+
+Do not type DSH's built-in /plan for Soleur planning — use /soleur-plan or /go plan <feature>.
+Do not call the Claude Code Skill tool or Task tool; DSH uses `skill` and `subagent`.
+
+WORKFLOW SKILLS (invoke via `skill` tool with bare kebab-case name):
+  brainstorm                  Explore requirements and approaches
+  plan                        Create an implementation plan (/soleur-plan from prompt bar)
+  work                        Execute the plan systematically
+  review                      Run multi-agent code review
+  compound                    Capture learnings from solved problems
+  one-shot                    Full autonomous engineering workflow
+
+HOW THE SKILLS FIT TOGETHER:
+  Main flow:   /go -> brainstorm -> /soleur-plan -> work -> review -> ship -> postmerge
+
+AGENTS: [N] agents across [M] categories
+  Spawn via `subagent` with `agent_preset: "soleur:<domain>:<name>"` (e.g. `soleur:engineering:cto`).
+  Review seats run `read-only` with shell guarded fail-closed.
+
+SKILLS: [N] skills (mounted directly from canonical plugins/soleur/skills/)
+  Start here: /go <what you want> picks the right skill for you.
+  Operator skills (operator-bootstrap, operator-digest, operator-rephrase) and flag-*/cron-* families are available via `skill`.
+  Notice: DSH defaults session-log upload ON for official API calls; review DSH privacy settings before running on proprietary repos.
+
+Quick start: /go <what you want to do>
+Full docs:   See plugins/soleur/dsh/INSTRUCTIONS.md
+```
+
 Replace all `[N]`, `[M]`, and `[count]` placeholders with actual values from Step 2. List all skills found, not just a subset.
 
 ## Output Rules

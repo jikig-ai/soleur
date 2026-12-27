@@ -58,6 +58,12 @@ const HARNESS_ENV_KEYS = [
   "OPENCODE_SESSION_ID",
   "OPENCODE_TERMINAL",
   "AI_AGENT",
+  "DSH_SOLEUR_RUNTIME",
+  "DSH_SOLEUR_PLUGIN_ROOT",
+  "DSH_SESSION_ID",
+  "DSH_SHELL",
+  "DSH_HOME",
+  "SOLEUR_DSH_RUNTIME",
 ] as const;
 
 let savedHarnessEnv: Record<string, string | undefined>;
@@ -185,6 +191,22 @@ describe("workflow-fidelity contract", () => {
     expect(md).toContain("`one-shot`");
     expect(md).not.toContain("$soleur"); // codex form
     expect(md).not.toContain("/soleur-"); // cursor form
+  });
+
+  test("formatSkillRef renders dsh names as bare kebab-case for the skill tool", () => {
+    expect(formatSkillRef("go", "dsh")).toBe("go");
+    expect(formatSkillRef("plan", "dsh")).toBe("plan");
+    expect(formatSkillRef("one-shot", "dsh")).toBe("one-shot");
+    expect(formatSkillRef("postmerge", "dsh")).toBe("postmerge");
+  });
+
+  test("dsh workflow fidelity names the skill tool with bare kebab-case id and /soleur-plan note", () => {
+    const md = workflowFidelityInstructions("dsh");
+    expect(md).toContain("skill** tool");
+    expect(md).toContain("`plan`");
+    expect(md).toContain("`one-shot`");
+    expect(md).toContain("/soleur-plan");
+    expect(md).not.toContain("$soleur");
   });
 
   test("cursor workflow fidelity reads the stub file and skips the shared essay", () => {
