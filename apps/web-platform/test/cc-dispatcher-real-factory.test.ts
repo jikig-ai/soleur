@@ -3109,6 +3109,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       DISABLE_AUTOUPDATER: "1",
       DISABLE_TELEMETRY: "1",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "20", // added by hand: #14551 keeps the limit that CLI 2.1.321 had in this container
       SOLEUR_DISABLE_UNKEPT_PROMISE_HOOK: "1",
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: "/usr/local/share/soleur/agent.gitconfig",
@@ -3361,7 +3362,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       expectTexts(s.prompt, "scope-empty", open);
       // The notice of the real hook the session registered, reading the real tombstone.
       const hooks = mockQuery.mock.calls.at(-1)![0].options.hooks as Record<string, Array<{ hooks: Array<(i: unknown) => Promise<unknown>> }>>;
-      expect(await hooks.PostToolUseFailure![0]!.hooks[0]!({ hook_event_name: "PostToolUseFailure", tool_name: "Bash" })).toEqual({
+      expect(await hooks.PostToolUseFailure![0]!.hooks.at(-1)!({ hook_event_name: "PostToolUseFailure", tool_name: "Bash" })).toEqual({
         hookSpecificOutput: { hookEventName: "PostToolUseFailure", additionalContext: EGRESS_CHAIN_NOTICES[noticeKey] },
       });
     });
