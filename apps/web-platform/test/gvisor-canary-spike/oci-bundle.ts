@@ -245,6 +245,7 @@ export interface BuildS1aOciConfigOptions {
   readonly cwd?: string;
   readonly env?: readonly string[];
   readonly extraReadOnlyBinds?: readonly string[];
+  readonly extraReadOnlyMappedBinds?: readonly { readonly source: string; readonly destination: string }[];
   readonly extraReadWriteBinds?: readonly { readonly source: string; readonly destination: string }[];
   readonly networkMode?: "none" | "host";
   readonly statfsTypeReader?: StatfsTypeReader;
@@ -347,6 +348,47 @@ export function buildS1aOciConfig(opts: BuildS1aOciConfigOptions): OciConfig {
     options: ["rbind", "rw", "nodev", "nosuid"],
   });
   seenDestinations.add(workspaceContainerDir);
+
+  for (const roMapped of opts.extraReadOnlyMappedBinds ?? []) {
+    const rawDest = roMapped.destination;
+    const dest = path.posix.normalize(rawDest);
+    if (
+      !rawDest.startsWith("/") ||
+      rawDest === "/" ||
+      rawDest.endsWith("/") ||
+      dest !== rawDest ||
+      rawDest.split("/").includes("..")
+    ) {
+      throw new DeviceNodeRejectedError(
+        `extraReadOnlyMappedBinds destination must be a non-root canonical absolute POSIX path: ${rawDest}`,
+      );
+    }
+    if (
+      dest === "/dev" ||
+      dest.startsWith("/dev/") ||
+      dest === "/proc" ||
+      dest === "/sys" ||
+      dest === containerTmpDir ||
+      dest === "/home/sandbox" ||
+      dest === workspaceContainerDir
+    ) {
+      throw new DeviceNodeRejectedError(
+        `extraReadOnlyMappedBinds destination collides with reserved mount destination: ${dest}`,
+      );
+    }
+    if (seenDestinations.has(dest)) {
+      throw new DeviceNodeRejectedError(
+        `extraReadOnlyMappedBinds destination collides with an already-mounted destination: ${dest}`,
+      );
+    }
+    seenDestinations.add(dest);
+    mounts.push({
+      destination: dest,
+      type: "bind",
+      source: path.resolve(roMapped.source),
+      options: ["rbind", "ro", "nodev", "nosuid"],
+    });
+  }
 
   for (const rwBind of opts.extraReadWriteBinds ?? []) {
     const dest = path.posix.normalize(rwBind.destination);

@@ -17,6 +17,7 @@ import {
   computeLatencySummary,
   createOfflineNpmFixture,
   createRepresentativeBareGitFixture,
+  evaluateS1aAmendedResults,
   evaluateS1aResults,
   extractDeltaLatenciesFromStreamLine,
   type S1aMeasuredInputs,
@@ -385,5 +386,85 @@ describe("S1a fixtures, memory accumulator, & CTO T1/T2/T3 threshold evaluator",
     });
     expect(tightVerdict.overallPassed).toBe(true);
     expect(tightVerdict.tightMarginCriteria).toContain("S1a-1");
+  });
+
+  it("evaluates CTO R1 amended S1a thresholds while preserving historical evaluateS1aResults FAIL verdict", () => {
+    // Recorded 2026-12-26 S1a measurements: S1a-2 = 976.2ms / 182.9ms (5.34x), S1a-6 = p50 2ms, p95 39ms (+34ms)
+    const recordedS1a: S1aMeasuredInputs = {
+      ...makePassingInputs(),
+      s1a2GitClone: {
+        bare: { count: 5, minMs: 65, p50Ms: 70, p95Ms: 182.9, maxMs: 185, meanMs: 109 },
+        runscDirectfs: { count: 5, minMs: 820, p50Ms: 865.7, p95Ms: 976.2, maxMs: 980, meanMs: 881.3 },
+        runscGofer: { count: 5, minMs: 4900, p50Ms: 5100, p95Ms: 5213.9, maxMs: 5300, meanMs: 5080 },
+      },
+      s1a6StreamingDelta: {
+        bare: { count: 250, minMs: 0, p50Ms: 1, p95Ms: 5, maxMs: 38, meanMs: 2 },
+        runscDirectfs: { count: 250, minMs: 1, p50Ms: 2, p95Ms: 39, maxMs: 74, meanMs: 5 },
+      },
+    };
+
+    // Historical evaluator MUST still record FAIL (8/10) with Flip Fact F2 fired
+    const historical = evaluateS1aResults(recordedS1a);
+    expect(historical.overallPassed).toBe(false);
+    expect(historical.flipFactF2Fired).toBe(true);
+    expect(historical.criteria.filter((c) => c.passed).length).toBe(8);
+
+    // CTO R1 amended evaluator marks the identical recorded measurements PASS (10/10)
+    // and keeps --directfs=false permanently ineligible
+    const amended = evaluateS1aAmendedResults(recordedS1a);
+    expect(amended.overallPassed).toBe(true);
+    expect(amended.flipFactF2Fired).toBe(false);
+    expect(amended.directfsFalseEligible).toBe(false);
+    expect(amended.criteria.filter((c) => c.passed).length).toBe(10);
+
+    // Amended S1a-2 rejects ratio > 6.0x OR p95 > 2,000 ms
+    const gitRatioBreach = evaluateS1aAmendedResults({
+      ...recordedS1a,
+      s1a2GitClone: {
+        ...recordedS1a.s1a2GitClone,
+        runscDirectfs: { count: 5, minMs: 1000, p50Ms: 1100, p95Ms: 1150, maxMs: 1200, meanMs: 1090 },
+      },
+    });
+    expect(gitRatioBreach.overallPassed).toBe(false);
+    expect(gitRatioBreach.criteria.find((c) => c.id === "S1a-2")?.passed).toBe(false);
+
+    const gitAbsBreach = evaluateS1aAmendedResults({
+      ...recordedS1a,
+      s1a2GitClone: {
+        bare: { count: 5, minMs: 400, p50Ms: 450, p95Ms: 500, maxMs: 510, meanMs: 450 },
+        runscDirectfs: { count: 5, minMs: 1900, p50Ms: 2050, p95Ms: 2100, maxMs: 2200, meanMs: 2040 },
+        runscGofer: recordedS1a.s1a2GitClone.runscGofer,
+      },
+    });
+    expect(gitAbsBreach.overallPassed).toBe(false);
+    expect(gitAbsBreach.criteria.find((c) => c.id === "S1a-2")?.passed).toBe(false);
+
+    // Amended S1a-6 rejects p50 > 5 ms, total p95 > 50 ms, OR delta p95 > 40 ms
+    const p50Breach = evaluateS1aAmendedResults({
+      ...recordedS1a,
+      s1a6StreamingDelta: {
+        bare: recordedS1a.s1a6StreamingDelta.bare,
+        runscDirectfs: { count: 250, minMs: 2, p50Ms: 6, p95Ms: 39, maxMs: 50, meanMs: 10 },
+      },
+    });
+    expect(p50Breach.criteria.find((c) => c.id === "S1a-6")?.passed).toBe(false);
+
+    const deltaBreach = evaluateS1aAmendedResults({
+      ...recordedS1a,
+      s1a6StreamingDelta: {
+        bare: recordedS1a.s1a6StreamingDelta.bare,
+        runscDirectfs: { count: 250, minMs: 1, p50Ms: 2, p95Ms: 46, maxMs: 60, meanMs: 8 },
+      },
+    });
+    expect(deltaBreach.criteria.find((c) => c.id === "S1a-6")?.passed).toBe(false);
+
+    const totalBreach = evaluateS1aAmendedResults({
+      ...recordedS1a,
+      s1a6StreamingDelta: {
+        bare: { count: 250, minMs: 5, p50Ms: 10, p95Ms: 20, maxMs: 30, meanMs: 11 },
+        runscDirectfs: { count: 250, minMs: 1, p50Ms: 2, p95Ms: 51, maxMs: 65, meanMs: 10 },
+      },
+    });
+    expect(totalBreach.criteria.find((c) => c.id === "S1a-6")?.passed).toBe(false);
   });
 });
