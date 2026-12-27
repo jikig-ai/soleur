@@ -17,13 +17,13 @@ Every merge and dispatch waits for the owner's typed go on the exact command.
 - [ ] G1 #13918 item 3 is merged
 - [ ] G2 Step 3 re-checks in the plan all pass
 
-## PR 1 — bastion origins and one host list
+## PR 1 — bastion origins and start rule
 
-- [ ] 1.1 Failing tests for Guards 1 and 2
-- [ ] 1.2 `web-hosts.lock` and the `deploy` flag
-- [ ] 1.3 Workflows read the roster file
-- [ ] 1.4 Bastion origins for every deploying host
-- [ ] 1.5 Probe start rule, and one or two certificates
+- [ ] 1.1 Failing tests for Guard 2
+- [ ] 1.2 Bastion origins for every roster host, and `DEPLOY_ORIGIN`
+- [ ] 1.3 Probe start rule
+- [ ] 1.4 `tunnel_connector_degraded` stage and its Sentry rule
+- [ ] 1.5 Stricter replace route
 - [ ] 1.6 After the merge: replace rehearsal, then the real replace, then the after-read
 
 ## Gate before PR 2
@@ -41,7 +41,9 @@ Every merge and dispatch waits for the owner's typed go on the exact command.
 
 ## PR 3 — releases per host
 
-- [ ] 3.1 Failing tests for Guard 5
-- [ ] 3.2 Per-host release jobs
-- [ ] 3.3 `track.sh` and `key-rotate.sh` (#14362, #14363, #14364)
-- [ ] 3.4 After the merge: one release verified on both hosts
+- [ ] 3.1 Failing tests for Guards 1 and 5
+- [ ] 3.2 `web-hosts.lock` and the shared dispatch helper
+- [ ] 3.3 Per-host release jobs
+- [ ] 3.4 `track.sh`, `key-rotate.sh` and the two Inngest senders (#14362, #14363, #14364)
+- [ ] 3.5 Empty `access_birth_addrs`
+- [ ] 3.6 After the merge: one release verified on both hosts

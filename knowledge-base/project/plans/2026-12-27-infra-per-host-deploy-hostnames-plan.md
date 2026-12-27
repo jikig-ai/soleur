@@ -39,13 +39,17 @@ its PR #14800 is an empty draft. The collision check found no pull request that 
 - P2: a host that did not take the release turns the run red, whichever host it is.
 - P3: a hostname can never be answered by the wrong host.
 - P4: one host being down does not take the bastion's connector down.
-- P5: adding web-3 is one roster entry plus the rows the census names.
+- P5: adding web-3 is one reviewed PR that a parity test checks for completeness.
 
 **Cut list.**
 
 - Private load balancer: buys nothing the Cloudflare load balancer does not already give (ADR-100).
 - Wildcard `deploy-*` Access app: would cover hostnames nobody reviewed.
 - Removing the host-to-host fan-out now: it is PR 3's way back.
+- A `deploy` flag in this step: both hosts deploy, so it arrives with web-3 in step 5.
+- Accepting two certificates in the bastion probe: the ADR-346 rotation owns it, and that rotation replaces the bastion anyway.
+- A concurrency group per release leg: the lock on each host already refuses overlap, and a group can cancel a waiting leg.
+- New single-host retry machinery: `gh run rerun --failed` reruns only the failed job.
 
 **Learnings that apply.**
 
@@ -62,7 +66,7 @@ its PR #14800 is an empty draft. The collision check found no pull request that 
 | A private load balancer replaces the web-1 Inngest SDK URL | The SDK URL has been public since ADR-100's 2026-11-13 amendment | Dropped; records corrected in PR 0 |
 | No Inngest path names web-1 after step 4 | Pinned step execution follows the workspaces volume | Moved to step 7 |
 | Hostnames go "through the bastion's connector" | One tunnel, two connectors (web-2 and the bastion); either may answer | Both must reach every origin; PR 1 widens the bastion's list first |
-| New Access apps are an ordinary Terraform addition | `deploy-policy-gate.sh` refuses any Access create on a routine apply | PR 2 carries a reviewed create rule for exact addresses |
+| New Access apps are an ordinary Terraform addition | The Access guard refuses every create, and treats an indexed (`for_each`) address as unknown | One static pair per host, admitted by an exact address list |
 | (not in the issue) | `web1-mgmt-failover-gate.sh` demands exactly four ingress rules | PR 2 updates it to the exact new set |
 
 ## User-Brand Impact
@@ -97,44 +101,58 @@ Re-check before PR 2 starts: #12867 is closed, and the live bastion was built fr
 
 No live effect. Revert: plain.
 
-### PR 1 — bastion origins and one host list
+### PR 1 — bastion origins and start rule
 
-- [ ] Add `apps/web-platform/infra/web-hosts.lock` (key, private IP, deploy flag), pinned by test to `var.web_hosts`.
-- [ ] Add a `deploy` boolean to `var.web_hosts`, true for web-1 and web-2.
-- [ ] Read that file in the workflows that hardcode the IP list today, except `cutover-inngest.yml`, which step 7 owns.
-- [ ] List every deploying host's `:9443` in `local.bastion_connector_origins` and in `bastion-connector-origins.lock`.
-- [ ] Change the probe in `bastion-connector.sh`. The host that `deploy.` targets (web-1) must still verify, or the connector stays off. Any other unreachable origin becomes a named warning that alerts through Sentry. A certificate fault stays fatal (CPO condition C1).
-- [ ] Accept one or two certificates in the trust anchor. A rotation (ADR-346) holds two, and today's probe demands exactly one.
-- [ ] Keep the replace route strict: it fails unless each unreachable origin is declared down or not yet born.
+- [ ] List every `var.web_hosts` key's `:9443` in `local.bastion_connector_origins` and in `bastion-connector-origins.lock`.
+- [ ] Write `DEPLOY_ORIGIN=<ip>:9443` into the bastion connector's env file, derived from `var.web_hosts`. A test pins it equal to `local.tunnel_origin_deploy`. The probe fails if it is empty or absent from the nft set.
+- [ ] New start rule in `bastion-connector.sh`:
+  - Any unreachable origin on the `deploy.` target's own address keeps the connector off. Today that is web-1 `:9443` and `:22` (CPO condition C1).
+  - An unreachable registry, or another host's `:9443`, is a warning.
+  - Any reachable `:9443` that fails verification keeps the connector off.
+- [ ] Alerting: send a new stage, `tunnel_connector_degraded`, when the connector starts with an origin missing. Add one Sentry rule for the install, probe, start and degraded stages. It leaves out plain `tunnel_connector`, the healthy message.
+- [ ] The replace route tolerates no unreachable origin. It also requires the new server's connector id, and no degraded or probe event.
 
 Inert until the bastion is replaced: its `user_data` is read only at birth. After the merge comes a `plan_only` rehearsal,
 then the real replace, each on its own go. Revert: plain before the replace, or a second replace after it.
 
 ### PR 2 — hostnames
 
-- [ ] One Access app and one policy per deploying host, using `local.deploy_service_token_ids`.
-- [ ] One proxied DNS record per host, with `depends_on` its policy, so no hostname exists before its gate.
+- [ ] One static Access app, policy and DNS record per host, named with underscores (`deploy_web_1`, `deploy_web_2`), using `local.deploy_service_token_ids`. The target parity test reads only underscore names.
+- [ ] Each DNS record is proxied and has `depends_on` its policy, so no hostname exists before its gate.
 - [ ] One tunnel ingress rule per host above the 404 rule, with the same `ca_pool`, verification and timeouts as `deploy.`.
 - [ ] Extend the origin precondition in `tunnel.tf` to every per-host rule.
-- [ ] A one-time create rule for the exact new addresses in the Access guard. It allows only `non_identity` and the committed token list.
+- [ ] Access guard:
+  - Add the four addresses to `access_family_table` and to a new literal `access_birth_addrs` list, which admits only a pure create in the committed shape.
+  - Turn `_` into `-` before the domain check.
+  - Compare token ids for every policy that references `local.deploy_service_token_ids`. Today only the original policy gets that check.
 - [ ] Update `web1-mgmt-failover-gate.sh` to the exact new ingress set, still closed.
 - [ ] Show in the plan output that `deploy.`'s own Access app, policy, DNS record and ingress rule do not change (C2).
-- [ ] Per-host rows in `verify-tunnel-ingress-origin.sh`, plus `-target` lines, the `noindex` rule and the factory deny lists.
+- [ ] Per-host rows and a `host_id` comparison in `verify-tunnel-ingress-origin.sh`, plus `-target` lines, the `noindex` rule and the factory deny lists.
 - [ ] Update the C4 edge and the encryption ledger, and cite the bastion replace run's probe result in the PR.
 
-`deploy.` keeps pointing at web-1 until step 7. Revert: an acknowledged destroy, with DNS and ingress removed before Access.
+The merge commit needs `[ack-deploy-policy]` alone on a line, because a gated create counts as a policy change.
+`deploy.` keeps pointing at web-1 until step 7.
+
+Revert: remove only DNS and ingress, with `[ack-destroy]`. The Access pairs stay, because the guard refuses their deletion and no
+acknowledgement admits it. An Access app without a hostname exposes nothing.
 
 ### PR 3 — releases per host
 
 - [ ] Before the PR: read `deploy-status` through each hostname and match `host_id` to the right host.
+- [ ] Add `web-hosts.lock` (key, private IP), pinned by test to `var.web_hosts`. The release workflows and senders read it, and the hardcoded IP lists go. `MIN_COPIES=8` becomes a check that none remain outside a named allow-list.
 - [ ] Order hosts by serving weight, serving hosts first. Today that means web-1, then web-2 (C5).
-- [ ] Keep the `deploy` job for the serving host, sent through its own hostname without `peers`, so each host is deployed once (C3).
-- [ ] Replace `verify-peer-deploy` with a separate serial job for the other hosts. Each leg posts to its own hostname and reads its own `deploy-status`.
+- [ ] One shared per-host dispatch helper in `scripts/lib/`, used by both release jobs, `track.sh` and `key-rotate.sh`:
+  1. Wait until the host's last deploy has settled.
+  2. For a release, re-check that host's version. If a newer one is there, end green as superseded.
+  3. Post without `peers`, then poll for this run's own result, so each host is deployed once (C3).
+  4. On `lock_contention`, wait and start again, within a time limit.
+- [ ] Keep the `deploy` job for the serving host. Convert `verify-peer-deploy` into the serial job for the other hosts. It holds no concurrency group, so web-2's wait cannot delay a web-1 hotfix (C4).
 - [ ] Failure rules. A host that accepts and then fails stops the rollout. An unreachable serving host stops it too. An unreachable drained host is recorded, the rollout continues, and the run ends red. After a 202, a timeout is a failure, never "unreachable" (C5).
-- [ ] A failure on a later host ends the run red, but `live-verify` still runs and the email says production was updated. Its wait does not hold web-1's lock (C4).
-- [ ] Allow a retry of one host without swapping the others (C5).
-- [ ] Each leg has its own concurrency group and its own check against moving that host to an older version.
-- [ ] Move `track.sh` and `key-rotate.sh` to the per-host loop. This closes #14362, #14363 and #14364.
+- [ ] A failure on a later host ends the run red, but `live-verify` still runs and the email says production was updated (C4).
+- [ ] Prove that rerunning only the failed job retries web-2 without swapping web-1 (C5).
+- [ ] Recompute the callers' time limits (900, 1200 and 2400 seconds, and `KK_SETTLE_S`), since `track.sh` now confirms each host in turn.
+- [ ] Empty `access_birth_addrs`, once PR 2's apply is green and all four addresses read back.
+- [ ] Close #14362, #14363 and #14364 with this change.
 - [ ] Leave `fan_out_to_peers`, `/hooks/deploy-peer` and `.peers` in place as the way back.
 
 Revert: plain. It brings `peers` and the old fan-out back together.
@@ -142,36 +160,48 @@ Revert: plain. It brings `peers` and the old fan-out back together.
 ## How step 5 (#12869) adds web-3
 
 1. Rotate the webhook certificate to include web-3's IP (ADR-346, three PRs). `webhook-tls.tf` refuses the roster change without it.
-   Every connector must load the two-certificate bundle, which may itself need a bastion replace.
+   The rotation also teaches the bastion probe to accept two certificates, and it replaces the bastion to deliver both.
 2. If the bastion holds the jump, merge the drain to web-1.
-3. Merge the web-3 entry with `lb_weight = 0` and `deploy = false`, its `host_kernel_web_3` heartbeat (C4) and its expense rows.
-4. Replace the bastion, then the Inngest host, whose allowlist names web hosts. Then switch the jump back.
-5. Create web-3. Then the C6 roster values, a fleet redeploy (C5) and the host-key pin (C7).
-6. Set `deploy = true`: the hostname, Access gate, ingress rule and release leg all appear from that one flag. Check `host_id`, then run one release.
-7. Before any host's weight is raised, the serve gate must refuse a host whose version differs from the serving host's (C6).
+3. Merge the web-3 entry with `lb_weight = 0`, its `host_kernel_web_3` heartbeat (census C4) and its expense rows. This PR adds the
+   `deploy` flag, false for web-3. The bastion's origins include web-3 at once, because they cover every roster host.
+4. Replace the bastion. The route tolerates an unreachable origin only for a `deploy = false` host. Then replace the Inngest host, whose
+   allowlist names web hosts. Then switch the jump back.
+5. Create web-3. Then set the roster values (census C6), redeploy the fleet (census C5) and commit the host-key pin (census C7).
+6. One reviewed PR gives web-3 its Access pair, DNS record and ingress rule, admits those two Access addresses, and sets `deploy = true`.
+   A parity test requires all of them for a deploying host, and none for the others. Check `host_id`, then run one release.
+7. Before any host's weight is raised, the serve gate must refuse a host whose version differs from the serving host's (CPO condition C6).
 8. After the 3-day soak, serve it. A third Cloudflare load balancer endpoint is a new purchase for the owner to approve.
 
 ## Files to Edit
 
 - PR 0: ADR-327, ADR-100, `knowledge-base/engineering/operations/web-host-bound-state-census.md`.
 - PR 1:
-  - `apps/web-platform/infra/`: `variables.tf`, `bastion.tf`, `bastion-connector.sh`, `bastion-connector-origins.lock`,
-    `bastion-connector.test.sh`, `bastion.test.sh`, `bastion-runcmd-rehearsal.test.sh`, `web-hosts-fanout-parity.test.sh`
-  - `tests/scripts/lib/bastion-host-replace-gate.sh`
-  - `.github/workflows/`: `web-platform-release.yml`, `key-rotate.yml`, `inngest-key-rotate.yml`, `inngest-link-flip.yml`,
-    `git-data-cutover.yml`, `apply-web-platform-infra.yml`
+  - `apps/web-platform/infra/`: `bastion.tf`, `bastion-cloud-init.yml`, `bastion-connector.sh`, `bastion-connector-origins.lock`,
+    `bastion-connector.test.sh`, `bastion.test.sh`, `bastion-runcmd-rehearsal.test.sh`, `tests/bastion-jump-locals.tftest.hcl`,
+    `sentry/issue-alerts.tf` and its contract test
+  - `scripts/lib/bastion-boot-verify.sh`, `tests/scripts/lib/bastion-host-replace-gate.sh`, `.github/workflows/bastion-host-replace.yml`
 - PR 2:
   - `apps/web-platform/infra/`: `tunnel.tf`, `dns.tf`, `seo-rulesets.tf`, `scripts/verify-tunnel-ingress-origin.sh`,
-    `tunnel-origin-relative-ingress.test.sh`, `tunnel-origin-request-types.test.sh`
+    `tunnel-origin-relative-ingress.test.sh`, `tunnel-origin-request-types.test.sh`, `ci-deploy-test-06-ghcr-retirement-key-overlay.sh`
   - `tests/scripts/lib/`: `destroy-guard-filter-web-platform.jq`, `deploy-policy-gate.sh`, `web1-mgmt-failover-gate.sh`
+  - `tests/scripts/`: `test-deploy-access-token-forget.sh`, `test-destroy-guard-counter-web-platform.sh`,
+    `test-web1-mgmt-failover-gate.sh`, `argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh`
+  - `apps/factory-orchestrator/worker/src/contracts.ts`, `apps/factory-orchestrator/infra/main.test.sh`,
+    `apps/web-platform/server/factory-orchestrator-privacy.ts`
   - `.github/workflows/apply-web-platform-infra.yml`, `scripts/encryption-posture-ledger.json`,
-    `apps/factory-orchestrator/worker/src/contracts.ts`, `knowledge-base/engineering/architecture/diagrams/model.c4`
-- PR 3: `.github/workflows/web-platform-release.yml`, `apps/web-platform/infra/web-platform-release-peer-gate.test.sh`,
-  `.github/actions/dispatch-web-redeploy/track.sh`, `scripts/key-rotate.sh`
+    `knowledge-base/engineering/architecture/diagrams/model.c4`
+- PR 3:
+  - `.github/workflows/`: `web-platform-release.yml`, `key-rotate.yml`, `inngest-key-rotate.yml`, `inngest-link-flip.yml`,
+    `git-data-cutover.yml`, `apply-web-platform-infra.yml`
+  - `.github/actions/dispatch-web-redeploy/track.sh`, `scripts/key-rotate.sh`, `scripts/inngest-key-rotate.sh`, `scripts/inngest-link-flip.sh`
+  - `apps/web-platform/infra/`: `web-hosts-generic.test.sh`, `web-hosts-fanout-parity.test.sh`, `web-platform-release-peer-gate.test.sh`,
+    `cutover-inngest-workflow.test.sh`, `key-rotate-workflow.test.sh`, `inngest-key-rotate-workflow.test.sh`, `inngest-link-flip-workflow.test.sh`
+  - `tests/scripts/test-dispatch-web-redeploy.sh`, `tests/scripts/lib/destroy-guard-filter-web-platform.jq`
 
 ## Files to Create
 
-- `apps/web-platform/infra/web-hosts.lock` (PR 1)
+- `apps/web-platform/infra/web-hosts.lock` (PR 3)
+- `scripts/lib/web-host-dispatch.sh` (PR 3)
 
 ## Infrastructure (IaC)
 
@@ -189,7 +219,7 @@ No SSH provisioner is added or changed.
 
 ### Distinctness / drift safeguards
 
-The roster file is pinned to `var.web_hosts`, and the origins lock to `local.bastion_connector_origins`.
+The origins lock is pinned to `local.bastion_connector_origins` (PR 1), and the roster file to `var.web_hosts` (PR 3).
 
 ### Vendor-tier reality check
 
@@ -230,8 +260,8 @@ failure_modes:
     detection: host_id mismatch in verify-tunnel-ingress-origin.sh
     alert_route: red apply run
   - mode: the bastion connector started with an origin unreachable
-    detection: named warning from bastion-connector.sh probe
-    alert_route: Sentry, stage tunnel_connector
+    detection: Sentry event at stage tunnel_connector_degraded, sent by the bastion itself and naming the origin
+    alert_route: new Sentry issue alert in apps/web-platform/infra/sentry/issue-alerts.tf
 logs:
   where: GitHub Actions run logs and Better Stack
   retention: 90 days
@@ -283,9 +313,11 @@ Each record changes in the PR that makes it true.
 
 ### Guard 1 — web host roster
 
-**Property.** Every workflow and Terraform consumer deploys to exactly the hosts `var.web_hosts` marks `deploy = true`.
+**Property.** Every release and redeploy sender reaches exactly the hosts in `var.web_hosts`.
 
-**Assembly.** `var.web_hosts` is the source. `web-hosts.lock` is the only copy, and a sweep of `.github/` and `scripts/` for web host IP lists finds every reader.
+**Assembly.** `var.web_hosts` is the source, and senders get hosts only through the shared dispatch helper, which reads `web-hosts.lock`. A sweep of
+`.github/` and `scripts/` for web host addresses finds any other copy. Copies with another owner sit on a named allow-list: `CUTOVER_HOSTS` in
+`cutover-inngest.yml`, `write-ssh-config.sh`, `command-manifest.py` and `web1-mgmt-failover-gate.sh`.
 
 **Threat model.** Accidental drift. A deliberate edit of both the variable and the file in one PR is accepted, because review sees it.
 
@@ -301,9 +333,9 @@ Each record changes in the PR that makes it true.
 
 ### Guard 2 — bastion connector start rule
 
-**Property.** The connector starts only if the `deploy.` target's `:9443` verifies and no reachable `:9443` origin fails verification.
+**Property.** The connector starts only if every origin on the `deploy.` target's address is reachable and no reachable `:9443` origin fails verification.
 
-**Assembly.** The single `probe` mode of `bastion-connector.sh`, which reads its origins from the rendered nft set, the same set the kernel enforces.
+**Assembly.** The single `probe` mode of `bastion-connector.sh`, which reads its origins from the rendered nft set, the same set the kernel enforces, and the target from `DEPLOY_ORIGIN` in the env file Terraform renders.
 
 **Threat model.** Accidental drift.
 
@@ -316,13 +348,15 @@ Each record changes in the PR that makes it true.
 | 3 | The parser returns fewer origins than the lock file | RED |
 | 4 | The parser returns no origins | RED |
 | 5 | Suite: the fake dialer always succeeds | RED |
-| 6 | web-2 unreachable, web-1 verified | PASS with a named warning |
+| 6 | `DEPLOY_ORIGIN` empty, or absent from the nft set | RED |
+| 7 | web-1 `:22` unreachable while its `:9443` verifies | RED |
+| 8 | web-2 unreachable, web-1 verified | PASS with a named warning |
 
 ### Guard 3 — Access create rule
 
 **Property.** A routine apply can create only the exact per-host Access addresses, each bound to the committed deploy token list.
 
-**Assembly.** `access_family_table` in the destroy-guard filter, which every planned Access change passes through, and `deploy-policy-gate.sh`, which judges it.
+**Assembly.** The destroy-guard filter, which every planned Access change passes through: `access_family_table` and `access_birth_addrs`. `deploy-policy-gate.sh` judges its counts, and Q12 pins the table to the static resource blocks.
 
 **Threat model.** Deliberate evasion as well as drift: this gate fronts the deploy webhook.
 
@@ -335,7 +369,8 @@ Each record changes in the PR that makes it true.
 | 3 | A policy with decision `allow` or `bypass` | RED |
 | 4 | A create together with a delete of an existing gated app | RED |
 | 5 | The filter counts zero Access changes on a plan that has some | RED |
-| 6 | Suite: drop the token comparison | RED |
+| 6 | A create at an address in the table but not in `access_birth_addrs` | RED |
+| 7 | Suite: drop the token comparison | RED |
 
 ### Guard 4 — closed ingress set
 
@@ -360,7 +395,7 @@ Each record changes in the PR that makes it true.
 
 **Property.** A release run is green only if every deploying host reported this run's version from its own `deploy-status`.
 
-**Assembly.** The release job for web-1 and the serial job for the other hosts, both fed from `web-hosts.lock`.
+**Assembly.** The shared dispatch helper, the only code that posts a release and reads its result. Both release jobs call it with hosts from `web-hosts.lock`.
 
 **Threat model.** Accidental drift.
 
@@ -375,7 +410,8 @@ Each record changes in the PR that makes it true.
 | 5 | The host list is empty | RED |
 | 6 | A host accepts with 202, then the poll times out | RED |
 | 7 | The request carries `peers`, so web-2 is deployed twice | RED |
-| 8 | Suite: the status fixture is always success | RED |
+| 8 | `lock_contention` is read as this run's own failure or success | RED |
+| 9 | Suite: the status fixture is always success | RED |
 
 ## Open Code-Review Overlap
 
@@ -405,23 +441,23 @@ Each record changes in the PR that makes it true.
 |-----------|-----------------------------------|---------|
 | PR 0 | "Drop the load balancer, move the Inngest criterion to step 7" | asked |
 | PR 1 origins and bastion replace | "PR 1 before step 3's switch" | asked |
-| PR 1 probe change | — | inferred — justification: with every host listed, one host down would leave the bastion's connector off |
-| PR 1 roster file | "how step 5 (#12869) adds web-3 to both" | asked |
+| PR 1 probe change and its alert | — | inferred — justification: with every host listed, one host down would leave the bastion's connector off |
 | PR 2 | "one deploy-<key>. hostname per web host" | asked |
 | PR 2 guard updates | — | inferred — justification: two existing guards refuse the new resources |
 | PR 3 | "a release deploying to every web host" | asked |
+| PR 3 roster file and dispatch helper | — | inferred — justification: five senders deploy to web hosts, and separate copies are how they drifted before |
 
 ### Split Assessment
 
 - Subsystems touched: 6 — apps/web-platform, apps/factory-orchestrator, .github, scripts, tests, knowledge-base
-- Planned files: about 35 | Estimated changed lines: about 1500
+- Planned files: about 50 | Estimated changed lines: about 1800
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: split — PR 0, 1, 2 and 3 as above
 
 ## Acceptance Criteria
 
 - [ ] PR 0: ADR-327, ADR-100, the census and the four issues state the owner's decisions of 2026-12-27.
-- [ ] PR 1: after the bastion replace, the tunnel census reads two connectors, and the probe result names every deploying host's `:9443` as verified.
+- [ ] PR 1: after the bastion replace, the tunnel census reads two connectors, and the probe result names every roster host's `:9443` as verified.
 - [ ] PR 2: `deploy-status` through each `deploy-<key>.` hostname returns that host's `host_id`, repeated enough to be served by both connectors.
 - [ ] PR 2: a request without the service token gets 403 on every new hostname.
 - [ ] PR 1: a test shows the connector stays off when web-1 is unreachable, and starts with an alert when only web-2 is.
@@ -440,8 +476,9 @@ Each record changes in the PR that makes it true.
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** The CTO agent ruled ten forks on 2026-12-27. Do not build the load balancer. Dispatch per host, serially, web-1 first. One
-Access app per host. Keep `deploy.` until step 7. Replace the bastion before the last jump switch. #14081 does not block step 4.
+**Assessment:** The CTO agent ruled ten forks on 2026-12-27, and four more after two plan reviews the same day. Do not build the load balancer.
+Dispatch per host, serially, serving host first. One static Access app per host. Keep `deploy.` until step 7. Replace the bastion before the
+last jump switch. #14081 does not block step 4.
 
 ### Product
 
@@ -452,7 +489,8 @@ Access app per host. Keep `deploy.` until step 7. Replace the bastion before the
 
 - **web-1's future is undecided.** #14081 plans to replace web-1 in place, and ADR-327 says to retire it. This does not block step 4.
   The owner must settle it before any web-1 replacement.
-- **A tolerant probe can serve errors for one host.** The named warning and the per-host release verdict are what surface it.
+- **A tolerant probe can serve errors for one host.** The Sentry alert and the per-host release verdict are what surface it.
+- **PR 2 has no full revert.** Its Access pairs stay behind, unused.
 - **The apply workflow is near its size gate** (`workflow-file-size.test.ts`). New `-target` lines stay minimal.
 
 ## Sharp Edges

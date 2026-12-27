@@ -36,9 +36,10 @@ Recorded 2026-12-27 (#12868). Step 4 of #9421 cannot remove these, so step 7 (#1
 
 | Path | Where | Moves when |
 |---|---|---|
-| Pinned step execution (`EXEC_HOST_PRIVATE_IP`, `EXEC_FORWARD_URL`) | `apps/web-platform/server/inngest/exec-placement.ts` | With the ADR-119 workspaces volume, between steps 6 and 7 |
+| Pinned step execution (`EXEC_HOST_PRIVATE_IP`, `EXEC_FORWARD_URL`), and the `:8445` egress rule that admits it | `apps/web-platform/server/inngest/exec-placement.ts`, `apps/web-platform/infra/cron-egress-nftables.sh` | With the ADR-119 workspaces volume, between steps 6 and 7 |
 | Fallback `app` A record, used when the Cloudflare load balancer is off | `apps/web-platform/infra/dns.tf` (`cloudflare_record.app`) | Step 7, once another host serves |
-| Inngest operations hooks sent to `deploy.` | `restart-inngest-server.yml`, `deploy-inngest-image.yml`, `scheduled-inngest-health.yml`, `scripts/cutover-inngest.sh` | Step 7: retired or re-homed. They act on web-1's own units, and web-2 runs no scheduler |
+| The `/hooks/inngest-*` hooks, and the Inngest `restart` and `deploy` commands, sent to `deploy.` | Hooks: `apps/web-platform/infra/hooks.json.tmpl`. Callers include `restart-inngest-server.yml`, `deploy-inngest-image.yml`, `scheduled-inngest-health.yml`, `scripts/cutover-inngest.sh` and `scripts/inngest-link-flip.sh` | Step 7: retired or re-homed. They run on web-1, and web-2 runs no scheduler |
+| Consumer probe that feeds the Inngest consumer heartbeat | `apps/web-platform/infra/server.tf` (`terraform_data.inngest_consumer_probe_install`) | Step 7: moved to a host that stays |
 
 ## Before the `web-3` PR
 
