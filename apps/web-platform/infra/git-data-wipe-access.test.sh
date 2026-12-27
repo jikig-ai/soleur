@@ -91,7 +91,7 @@ mkdir -p "$T/cz" "$T/mut" "$T/sim" "$T/specs" "$T/cases" || { printf 'FAIL SETUP
 
 printf '\n=== git-data wipe job census (plan Phase 4/5, Guard Contract 1-8) ===\n\n'
 
-MUTANT_FLOOR=194
+MUTANT_FLOOR=195
 cat > "$T/wfsim.py" <<'PYEOF'
 #!/usr/bin/env python3
 # wfsim: a tiny GitHub-Actions expression engine, the wipe-job census, a step-by-step simulator that runs the
@@ -508,8 +508,8 @@ class Census:
 
         # ---- WS: structure ---------------------------------------------------------------------------------
         c("WS-jobs: the jobs are exactly cutover, notify-failure and wipe", sorted(jobs) == ["cutover", "notify-failure", "wipe"], sorted(jobs))
-        c("WS-job-keys: the wipe job carries exactly {if, runs-on, timeout-minutes, environment, concurrency, env, outputs, steps} on ubuntu-24.04 (no name override, permissions, container, services, defaults, continue-on-error, needs)",
-          set(wipe) == {"if", "runs-on", "timeout-minutes", "environment", "concurrency", "env", "outputs", "steps"} and wipe.get("runs-on") == "ubuntu-24.04", sorted(wipe))
+        c("WS-job-keys: the wipe job carries exactly {if, runs-on, timeout-minutes, environment, concurrency, env, outputs, steps} on ubuntu-26.04 (OpenSSH >= 9.9 for mlkem768x25519-sha256, #13777; no name override, permissions, container, services, defaults, continue-on-error, needs)",
+          set(wipe) == {"if", "runs-on", "timeout-minutes", "environment", "concurrency", "env", "outputs", "steps"} and wipe.get("runs-on") == "ubuntu-26.04", (sorted(wipe), wipe.get("runs-on")))
         orig_job = re.search(r"^readonly WIPE_ORIGIN_JOB=(\S+)$", libtext, re.M)
         det_step = re.search(r"^readonly WIPE_ORIGIN_DETACH_STEP=(\S+)$", libtext, re.M)
         del_step = re.search(r"^readonly WIPE_ORIGIN_DELETE_STEP=(\S+)$", libtext, re.M)
@@ -1925,6 +1925,7 @@ MUTANTS = {
     # naming / misc
     "n-1a-detach-gate-name-differs": [S("wipe_detach_gate", "name: wipe_detach_gate", "name: Detach marker and W7-epoch bound (W9a)")],
     "n-1b-delete-gate-name-differs": [S("wipe_delete_gate", "name: wipe_delete_gate", "name: Delete marker and W10b-epoch bound (W11a)")],
+    "wipe-runs-on-2404": [J("wipe", "runs-on: ubuntu-26.04", "runs-on: ubuntu-24.04")],
     "n-2-chain-with-identity": [J("wipe", "|| steps.wipe_detach_gate.outputs.phase }}", "|| steps.wipe_detach_gate.outputs.phase || steps.wipe_identity.outputs.phase }}")],
     "g3-9a-wipe-unknown-not-in-family": [J("notify", 'case "$MODE" in wipe|wipe_finish|wipe_check|snapshot_clear|wipe_unknown)\n', 'case "$MODE" in wipe|wipe_finish|wipe_check|snapshot_clear)\n')],
     "g3-9b-lost-runner-setter-removed": [J("notify", 'if [ -z "$MODE" ] && [ "${CUTOVER_RESULT:-}" = skipped ]; then MODE=wipe_unknown; fi\n', "")],
@@ -2087,7 +2088,7 @@ declare -A WANT=(
   [g3-5-mode-before-refusal]=1 [g3-6-unfreeze-in-word]=2 [g3-7a-refusal-dropped]=2 [g3-7b-no-finish-command]=2 [g3-8-phase-arm-removed]=2
   [g4-1-cutover-if-operand]=2 [g4-2-fourth-mode]=2 [g4-3-volume-id-in-flip]=2 [g4-4-attempt-in-one-mode]=2 [g4-5-runname-trailing-id]=2
   [g4h-a-volume-id-input-deleted]=5 [g6-1-flag-mode-mapping]=2 [g7-1-precheck-removed]=93 [g8-2a-forbidden-summary]=2
-  [g8-2b-forbidden-notify-word]=2 [g8-names-echo]=1 [g8-3-helper-new-word]=1 [n-1a-detach-gate-name-differs]=2 [n-1b-delete-gate-name-differs]=2 [n-2-chain-with-identity]=2 [g3-9a-wipe-unknown-not-in-family]=2 [g3-9b-lost-runner-setter-removed]=3 [g3-9c-wipe-unknown-not-in-whitelist]=2
+  [g8-2b-forbidden-notify-word]=2 [g8-names-echo]=1 [g8-3-helper-new-word]=1 [n-1a-detach-gate-name-differs]=2 [n-1b-delete-gate-name-differs]=2 [wipe-runs-on-2404]=2 [n-2-chain-with-identity]=2 [g3-9a-wipe-unknown-not-in-family]=2 [g3-9b-lost-runner-setter-removed]=3 [g3-9c-wipe-unknown-not-in-whitelist]=2
   [c-step-env-bash-env]=2 [c-step-shell]=1 [c-step-workdir]=1 [d-echo-tok]=1 [e-shkc-lax]=4 [e-forward-agent]=4 [e-hostkeyalias]=2 [e-updatehostkeys]=4 [e-gd-key-ci]=2 [e-gd-no-proxyjump]=2 [e-gd-alg]=2
   [e-copy-pin-path]=2 [e-copy-key-dropped]=1 [e-copy-server-ip]=2 [e-copy-keyfetch-path]=2 [e-access-bridge-first]=+ [e-access-step-env]=1
   [e-teardown-keyfile-dropped]=2 [e-teardown-rootkey-kept]=2 [e-teardown-can-fail]=2 [e-bridge-cfg-renamed]=2
@@ -2255,6 +2256,7 @@ cmut g8-3-helper-new-word helper "G8-parity:"
 # the naming contract with the run lib and the identity phase in the chain are permanent pins now
 cmut n-1a-detach-gate-name-differs wf "WS-naming-steps:"
 cmut n-1b-delete-gate-name-differs wf "WS-naming-steps:"
+cmut wipe-runs-on-2404 wf "WS-job-keys:"
 cmut n-2-chain-with-identity wf "G3-outputs:" "G3-phase-writers:" "G3-phase-chain-eval:"
 cmut g3-9a-wipe-unknown-not-in-family wf "G3-notify-wipe-block:"
 cmut g3-9b-lost-runner-setter-removed wf "G3-notify-lost-runner:"
@@ -3378,7 +3380,7 @@ chk_floor "notify words derived" "$NWORDS_LIVE" 10
 chk_floor "W1 and cutover cases executed" "$CASES_RUN" 52
 chk_floor "notify cases executed" "$NOTIFY_CASES_N" 62
 chk_floor "simulator runs" "$SIMS_RUN" 129
-MIN_ASSERTIONS=631
+MIN_ASSERTIONS=633
 if [ "$passes" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] anti-vacuity floor: only %s assertions passed, floor is %s — rows were deleted, skipped, or the suite exited early\n' "$passes" "$MIN_ASSERTIONS" >&2
   exit 1

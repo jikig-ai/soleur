@@ -15,6 +15,9 @@ packages:
   # (#5274) The plaintext count reads the retained volume through a dm snapshot. dmsetup arrives
   # today only as a Depends of cryptsetup; the bootstrap calls it directly, so it is listed.
   - dmsetup
+  # (#14762) gnu-coreutils ships gnudd (page-aligned O_DIRECT; uutils dd 0.10.0 fails EINVAL on
+  # dm-crypt). Arrives today via coreutils-from-uutils Pre-Depends; liveness/wipe call it directly.
+  - gnu-coreutils
   # (#6982) The emit chain is a curl POST; a failed install is non-fatal to cloud-init.
   - curl
   # (#7772 item 2) Host-local packet filter for the metadata-endpoint drop below. This host
