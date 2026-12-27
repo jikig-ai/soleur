@@ -29,13 +29,13 @@ rows; for leg-balance corrections use the full
 | Job | Legs | Contents | Worst leg |
 |---|---|---|---|
 | `test-scripts` | K=12 | light `scripts` group, manifest lookup + hash fallback | read the committed `scripts/suite-shard-legs.tsv` totals — per-leg predicted suite time drifts with every regen (the ~9.5-min figure once written here measured 54.9 min on the worst leg by #11562). Post-#11562 the atomic mega-suites register as `--rows` arms: `scripts/test-all-affected-{a,b,c,d}` (DECLARED_TOTAL=38 → 1-13/14-32/33-35/36-38); the orphan-suite battery is two `--rows` halves (Measured history 2026-09-26). The replay triple's arms retired with S4 on 2026-11-09. |
-| `test-scripts-heavy` | K=3 | heavy manifest lookup + hash fallback | read `scripts/suite-durations-heavy.tsv` (atomic floor ≈ 12.4 min + setup on 2026-12-14 medians) |
+| `test-scripts-heavy` | K=3 | heavy manifest lookup + hash fallback | read `scripts/suite-durations-heavy.tsv` (atomic floor ≈ 5.0 min + setup on 2026-12-27 medians) |
 | `shard-totality-mutations` | 3 | battery rows split `--rows 1-14` / `15-28` / `29-42` | ~6 min each + setup |
 
 Heavy legs (manifest-assigned, sticky-LPT over measured durations):
-`1/3` → `tests/scripts/registry-gate-mutation-battery`,
-`2/3` → `scripts/battery-tag-authorship-mutations` + `scripts/jump-flip-preflight`
-(moved from the light group by #12867 PR 2: ~8.5 min, too slow for the ratchet lane),
+`1/3` → `tests/scripts/registry-gate-mutation-battery` + `scripts/battery-tag-authorship-mutations`,
+`2/3` → `scripts/jump-flip-preflight`
+(moved from the light group by #12867 PR 2: then ~8.5 min, too slow for the ratchet lane),
 `3/3` → `.github/scripts/test/run-all.sh`. If `want_scripts_heavy` gains a
 registration the untabled label hash-falls onto a leg — total but
 unbalanced until a regen; widen the matrix deliberately, and let
@@ -997,7 +997,7 @@ span to the NEXT registered mark.
     since `#14513`, see §Serial-only pricing; `W=2` inflates
     `BOUND_PERFECT` by `+18.2%`), and stripping comment-only `lock:test-all`
     derivations in `scripts/lib/test-suite-lanes.sh`.
-- **#14478 (full light and heavy re-price, 2026-12-26):**
+- **#14478 (full light and heavy re-price, 2026-12-27):**
   - **Growth acknowledged for this re-price (list fixed before any pricing run):**
     `plugins/soleur/test/r2-state-move.test.sh`, `scripts/pre-push-ratchet-lane`
     and `scripts/lint-encryption-posture`. Each one gained real coverage since its
@@ -1010,6 +1010,28 @@ span to the NEXT registered mark.
     | `r2-state-move` | the second state-move phase and its index pins (`b6a9003d69`, `c706e51402`) | 1343 → 2893 (2.15x) | 28 s → 95 s (3.4x) |
     | `pre-push-ratchet-lane` | duration-scaled bounds, host-overload sampling and the `origin/main` comparison (#14357, #14407, #14476, #14477) | 304 → 386 (1.27x) | 108 s → 185 s (1.7x) |
     | `lint-encryption-posture` | the stage-runner ledger rows (#14442) | 394 → 468 (1.19x) | 24 s → 43 s (1.8x) |
+
+  - **Runs.** Nine `workflow_dispatch` runs of one commit, `e4960b94e5`, on two workflows: `ci.yml`
+    52089540677, 52093831063, 52097729854, 52106278700 and `main-health-monitor.yml` (dry run)
+    52089545919, 52094451358, 52098407734, 52104546535, 52110451073. The count was fixed before the
+    first dispatch and no price was read before the last run ended. No run was replaced or dropped. An
+    earlier nine-run window on `d07c3142f6` was refused on five unlisted suites; those five and 13
+    others were made faster and the window was run again.
+  - **Light.** 895 suites, all measured, 0 at floor, total 14956.0 s. Predicted legs 1 to 12: 1270.8,
+    1249.1, 1234.5, 1231.5, 1237.8, 1265.4, 1239.7, 1274.3, 1175.5, 1262.5, 1239.1 and 1275.9 s. Spread
+    **100.3 s**; 69 rows moved. The previous assignment at these same prices has a slowest leg of 1715 s
+    and a spread of 932 s, so the slowest light leg drops by 26%.
+  - **Heavy.** 4 suites, all measured, total 835.0 s. Predicted legs: 238.6, 296.0 and 300.3 s. Spread
+    **61.7 s**; `battery-tag-authorship-mutations` moved to leg 1/3. Accepted without `--allow-growth`.
+  - **Refused, then acknowledged** (both on the list above): `r2-state-move` 28.2 s → 93.9 s (3.3x, for
+    2.15x the assertions) and `lint-encryption-posture` 24.1 s → 37.3 s (1.55x, for 1.19x).
+    `pre-push-ratchet-lane` priced at 133.8 s (1.24x) and was not refused.
+  - **Caps.** `test-all-infra-coverage-notice` prices at 201.0 s against the 600 s cap.
+    `registry-gate-mutation-battery` prices at 175.0 s, so its 961 s exemption row is gone (#11679). No
+    cap, bound or timeout was raised.
+  - **Reading a slow leg.** One leg of run 52097729854 took 58 min because `actions/checkout` hung for
+    1713 s; its suites took 1718 s, as usual. Read the step times before blaming a suite. Runner speed
+    moves a whole leg by 0.76x to 1.51x between runs, which is why nine runs were used and not five.
 
 ## Runner-availability data (why extra legs are not free)
 
