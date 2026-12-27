@@ -6,22 +6,26 @@
 // platform.infra.egressGw and publicInternet (#9534, ADR-278) exist in model.c4 but are
 // included in NO view, so the egress path does not render. Adding them changes the layout,
 // so it needs a regenerate-c4-model.sh run in the same change (c4-model-freshness gate).
+// Update (2026-12-27 audit): "NO view" is now partly stale. platform.webapp.egressForwarder is included in the
+// static opencodeEngineComponents view (ADR-349) and in the dynamic egressChainFlagOn view; platform.infra.egressGw
+// appears only in egressChainFlagOn; publicInternet is still in no view. The containers view still draws none of
+// the three, so the static egress path (forwarder -> gateway -> public internet) still does not render there.
 // The same holds for platform.webapp.egressInjector and platform.webapp.egressHook (#11637 PR-3b2, ADR-325
 // amendment 2026-12-11): no static view includes them. The flag-on request path renders only in the dynamic
 // view egressChainFlagOn below.
-// GAP (2026-10-18 audit, re-confirmed 2026-10-25, 2026-11-01, 2026-11-08, 2026-11-22, 2026-11-29 and 2026-12-06): when the `version` command component noted in model.c4 is added,
+// GAP (2026-10-18 audit, re-confirmed 2026-10-25, 2026-11-01, 2026-11-08, 2026-11-22, 2026-11-29, 2026-12-06 and 2026-12-27): when the `version` command component noted in model.c4 is added,
 // it also needs a `platform.plugin.version` include in the components view below.
-// GAP (2026-10-25 audit, re-confirmed 2026-11-01, 2026-11-08, 2026-11-22, 2026-11-29 and 2026-12-06): when the OpenCode harness element noted in model.c4 ("DRIFT (2026-10-25")
+// GAP (2026-10-25 audit, re-confirmed 2026-11-01, 2026-11-08, 2026-11-22, 2026-11-29, 2026-12-06 and 2026-12-27): when the OpenCode harness element noted in model.c4 ("DRIFT (2026-10-25")
 // is added, include it in BOTH the context and containers views next to cursorCli. Its
 // founder and platform.plugin endpoints are already listed in both, so its edges render (#7332).
-// GAP (2026-12-06 audit): platform.plugin.launchcheck (the launch-check skill, ADR-314;
+// GAP (2026-12-06 audit, re-confirmed 2026-12-27): platform.plugin.launchcheck (the launch-check skill, ADR-314;
 // plugins/soleur/skills/launch-check/SKILL.md exists) is defined in model.c4 but has NO relationship
 // and is included in NO view, so it does not render anywhere. Adding it to the components view alone
 // would draw a disconnected box (#7332, ADR-171), so it needs an edge as well. The likely edge is to
 // platform.plugin.verificationscaffold, whose guard manifest it baselines against, or to a
 // customer-repo target. Add the edge, the components-view include and a regenerate-c4-model.sh run
 // in the same change.
-// last-verified: 2026-12-06
+// last-verified: 2026-12-27
 views {
 
   // ---- C4 L1: System Context --------------------------------------------
