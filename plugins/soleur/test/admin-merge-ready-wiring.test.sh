@@ -67,6 +67,8 @@ lint() {
         | xargs -0 -r awk -v ROOT="$root/" '
             FNR == 1 { seen = 0 }
             /^[[:space:]]*```/ { seen = 0; next }
+            # Every rule below needs the text "merge" on the line or on its continuation: skip the other lines cheaply.
+            !/merge|\\[[:space:]]*$/ { next }
             {
               line = $0
               while (sub(/\\[[:space:]]*$/, "", line)) { if ((getline nxt) <= 0) break; line = line " " nxt }

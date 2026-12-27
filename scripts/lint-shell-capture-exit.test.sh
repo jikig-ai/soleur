@@ -367,6 +367,15 @@ EOF
 )"
 assert_fires "$f" 4 S3 "S3e: rc=\${PIPESTATUS[0]} is the same read"
 
+f="$(write_fix s3-braced-status <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+risky_call
+rc=${?}
+EOF
+)"
+assert_fires "$f" 4 S3 "S3: rc=\${?} is the same read"
+
 f="$(write_fix s3-clear-after <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -1430,6 +1439,37 @@ count=$(grep -c pat "$1")
 EOF
 )"
 assert_fires "$f" 4 S1 "S1: arithmetic shift is not a heredoc"
+
+# --- quote-scan runs ---------------------------------------------------------
+# _quote_scan copies runs of plain characters in one step. With the run patterns disabled it walks character by
+# character; both walks must agree on every line under every carried quote stack.
+LINT_RC=0
+LINT_OUT="$(python3 -B - "$LINTER" 2>&1 <<'PYEOF'
+import importlib.util, re, sys
+spec = importlib.util.spec_from_file_location("linter", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+LINES = [
+    r"""ab 'c"d\' "e'f$(g 'h' "i" (j) k)l" m # n 'o'""",
+    r"""ab \" c "d \" e" f \' g; h$(i (j) k) # l""",
+    r"""a "b $(c "d $(e) f" g) h" i ${#j} k""",
+    r"""ab) cd" ef' gh $(ij kl) mn""",
+]
+STACKS = [[], ["sq"], ["dq"], ["dq", "sub"], ["sub", "paren"], ["dq", "sub", "sq"], ["dq", "sub", "dq"]]
+def walk():
+    return [m._quote_scan(line, list(st)) for line in LINES for st in STACKS]
+fast = walk()
+names = [n for n in vars(m) if n.startswith("_PLAIN_RUN_")]
+for n in names:
+    setattr(m, n, re.compile(r"(?!)"))
+sys.exit(0 if len(names) == 3 and fast == walk() else 1)
+PYEOF
+)" || LINT_RC=$?
+if [[ $LINT_RC -eq 0 ]]; then
+  pass "quote scan: copying plain runs equals the character-by-character walk"
+else
+  fail "quote scan: copying plain runs equals the character-by-character walk" "exit 0" "exit $LINT_RC: $LINT_OUT"
+fi
 
 # --- baseline behaviour ------------------------------------------------------
 # --write-baseline refuses explicit paths (a subset scan would truncate the

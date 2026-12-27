@@ -200,6 +200,30 @@ its refusal line (52 s and 79 s) at the expected cost.
   byte-identical to main. All three trials had it on slow legs, and it was still about 28% above the slow-leg
   queue median. Look at its price again when the window closes.
 
+## First nine-run window (S = `d07c3142f6`): refused
+
+Nine dispatched, nine qualified, no replacement used: 52028516916, 52028520266, 52035024900, 52035236612,
+52039373284, 52040588596, 52044715016, 52045035167 and 52048356521. The window was closed before any price
+was read, and every run was used.
+
+- **Heavy** was accepted: total 836489 ms, legs 232.4, 241.8 and 362.2 s, spread 129.8 s.
+- **Light** was refused on seven rows. Two are listed (`r2-state-move`, `lint-encryption-posture`). Five are
+  not, so R8 applies: no extra or dropped run, no acknowledgement, those suites get faster, new S, new window.
+
+| Unlisted row | Old price | New median | Refusal line |
+| --- | --- | --- | --- |
+| `real-sdk-ask-probe-workflow` | 279.2 s | 477.5 s | 418.8 s |
+| `inngest-luks-sole-copy` | 24.7 s | 37.2 s | 37.0 s |
+| `ci-kb-archive-gate` | 22.8 s | 34.6 s | 34.2 s |
+| `lint-shell-capture-exit-live` | 14.7 s | 27.0 s | 24.7 s |
+| `test-suite-lanes` | 4.8 s | 14.9 s | 14.8 s |
+
+- All five run on leg 12, which drew a slow runner (1.29 to 1.32x) in five of the nine runs, so the median
+  itself came from a slow runner. The four other runs of that leg were at 0.90 to 1.11x.
+- With the light table written anyway in a scratch clone, the fast tier passes, the consumer census is
+  387912 ms of 450000, and the corpus budget is red only on the registry battery's exemption row, which this
+  change deletes. `test-all-infra-coverage-notice` prices at 183.9 s and `token-sweep-registry` at 23.5 s.
+
 ## One-off proofs
 
 Each ran in a scratch clone.
