@@ -6470,5 +6470,6 @@ AFFECTED_TESTS_SCRIPTS_WEB1_AC2_WIRE_PROOF_PATHS=(
   "apps/web-platform/infra/workspaces-luks.tf"
   "tests/scripts/lib/web-host-replace-gate.sh"
   "tests/scripts/test-web1-ac2-wire-proof.sh"
+  "tests/scripts/live-web1-ac2-wire-proof.sh"
   "scripts/lib/test-affected-paths.sh"
 )
