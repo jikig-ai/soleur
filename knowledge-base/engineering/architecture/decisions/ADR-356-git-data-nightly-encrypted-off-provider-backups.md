@@ -3,7 +3,7 @@ title: "git-data nightly encrypted off-provider backups with a tested restore"
 status: adopting
 date: 2026-12-27
 issue: 14799
-related: [13350, 13633, 14711, 14712, 14762, 14796]
+related: [13350, 13633, 14711, 14712, 14762, 14796, 14810]
 related_adrs: [ADR-068, ADR-117, ADR-140, ADR-198, ADR-239, ADR-282, ADR-283, ADR-329, ADR-338, ADR-341, ADR-343, ADR-344]
 related_runbooks: [git-data-luks-cutover-5274.md]
 brand_survival_threshold: single-user incident
@@ -15,7 +15,7 @@ brand_survival_threshold: single-user incident
 
 Sources: issue #14799 and its three comments (CTO agent design, CLO agent ruling, and the owner's acceptance of two risks), then the CTO agent's and the CLO agent's rulings on the first draft of this record, and the CLO agent's confirmation. All are dated 2026-12-27. Code claims were read on `origin/main` at `06f0974c78`. Vendor claims were read on 2026-12-27 and are linked under "Sources read".
 
-**Who decided what.** Every design point below is ruled by the CTO agent and every legal point by the CLO agent, on 2026-12-27; "Rulings" lists them. "Drafting note" marks a point found while writing the rulings down, which the build must respect. Three things are left to the owner; see "Still open". **The owner has not yet agreed to the new Cloudflare account, so it is written here as proposed.**
+**Who decided what.** Every design point below is ruled by the CTO agent and every legal point by the CLO agent, on 2026-12-27; "Rulings" lists them. "Drafting note" marks a point found while writing the rulings down, which the build must respect. Four of them are conditions (C1 to C4) that the CTO must answer before the step they affect; see "Conditions on the build". Three things are left to the owner; see "Still open". **The owner has not yet agreed to the new Cloudflare account, so it is written here as proposed.**
 
 ## Context
 
@@ -76,8 +76,8 @@ The root disk is never copied.
 **The file list is signed** with the host's SSH key (`ssh-keygen -Y sign`) and then encrypted. A restore checks the signature. `age` does not prove who wrote a file, so without this anyone holding a stolen upload key could plant a forged set.
 
 - It does not stop a broken-into host, which holds the key.
-- Drafting note: the private half is also in Terraform state and in the host's boot configuration (the comment on `tls_private_key.git_data_host_ssh` in `git-data.tf` says so), so a reader of either can sign too.
-- Drafting note: this key changes with every host replacement, and the published copy is overwritten. Old public keys must be archived on purpose for 30 days, or the sets made before a replacement can no longer be checked.
+- Drafting note (condition C3): the private half is also in Terraform state and in the host's boot configuration (the comment on `tls_private_key.git_data_host_ssh` in `git-data.tf` says so), so a reader of either can sign too.
+- Drafting note (condition C3): this key changes with every host replacement, and the published copy is overwritten. Old public keys must be archived on purpose for 30 days, or the sets made before a replacement can no longer be checked.
 
 **Encryption.** Each object is encrypted on the host with `age` before upload. Plaintext never touches the root disk, which is not encrypted; only ciphertext may wait there. git runs as the `git` account, not as root, because that account can write to the repositories' own configuration. The upload key is never in git's environment.
 
@@ -95,7 +95,7 @@ The root disk is never copied.
 - `git-data-remove.sh` does not change, and every way of removing a repository is caught. If the volume is lost, removals from the last 5 minutes or so can be missed.
 - Drafting note: the ruling signs the file lists, not these records. A forged record made with a stolen upload key could therefore hold back a restore, but not delete or restore anything.
 - **It cannot see a removal that never happened.** Section 7 covers that case.
-- Drafting note: if the last-seen list is ever moved to a new volume together with the repositories, every inode differs, and the timer would record them all as removed. The list must carry the filesystem's UUID and start afresh when it does not match.
+- Drafting note (condition C4): if the last-seen list is ever moved to a new volume together with the repositories, every inode differs, and the timer would record them all as removed. The list must carry the filesystem's UUID and start afresh when it does not match.
 
 ### 2. A consistent copy while saves are running
 
@@ -183,21 +183,21 @@ Not during a nightly run, and never while a break-in on the host is suspected, b
 - **Also check the Sentry events for unconfirmed removals** (kept 90 days). The timer cannot see a removal that failed, and the database restore can lose the row that says it is still pending.
 - **A match is held for a decision,** and the repository stays unrestored until then. A match never deletes anything by itself, because of #14712.
 - **For the owner's own workspaces,** the owner also confirms each one by hand after a database restore.
-- **Not covered here:** the records are about repositories, not accounts. Deleting those *accounts* again after a database restore is a gap that exists today. It is outside this ADR and gets its own issue (number to follow). It does not block the backups.
+- **Not covered here:** the records are about repositories, not accounts. Deleting those *accounts* again after a database restore is a gap that exists today. It is outside this ADR and is tracked in #14810. It does not block the backups.
 - **After a loss, stop the clock first.** The remaining copies keep expiring while you work. Download the newest good sets to an encrypted EU host before anything else.
 
 **Steps for one repository:** decrypt in memory, check the list's signature and the object's SHA-256, create an empty repository, put the `shallow` file in place, fetch all refs from the bundle, set the counters, compare.
 
 **The counters: one rule for every restore.** Saving is stopped first. For each worktree, G is the higher of the database value and the backup value, plus 1. Write G to both, creating the database row if it is missing. Set the lease holder to a dummy name and expire the lease. The next save then takes G+1. A counter is never lowered. This needs a test.
 
-Drafting note: `acquire_worktree_lease` does raise the counter when an expired lease has another holder, so the rule works as the code stands. But "every older writer is refused" is only true if no session from before the restore is still running. When both the database copy and the backup are older than the last lease, such a session can hold a number above G. The store would accept its save and then refuse the new ones. "Saving is stopped" therefore has to include ending those sessions.
+Drafting note (condition C1): `acquire_worktree_lease` does raise the counter when an expired lease has another holder, so the rule works as the code stands. But "every older writer is refused" is only true if no session from before the restore is still running. When both the database copy and the backup are older than the last lease, such a session can hold a number above G. The store would accept its save and then refuse the new ones. "Saving is stopped" therefore has to include ending those sessions.
 
 **Rehearsal**
 
 1. **Synthetic, before the first real backup.** On a throwaway encrypted host in the EU, using the existing rung-2 rehearsal root (`apps/web-platform/infra/rung2-rehearsal/`), with made-up repositories and a throwaway key. It must include a shallow repository, an empty one, one with tags, one with several worktrees, one deleted between two runs, and one replay of a removal record after a pretended database restore.
 2. **Real, before any public promise, then every quarter.** A throwaway encrypted EU host, destroyed the same day. The owner's machine streams the private key over SSH, with post-quantum key exchange, to a host whose key is pinned. It is held in memory only, with swap and core dumps off, and never passes through GitHub Actions, Doppler or Cloudflare in a readable form.
 
-Drafting note: that rehearsal root refuses every inbound connection today (`hcloud_firewall.rehearsal` has no rules), so streaming a key to such a host needs a narrow, temporary way in.
+Drafting note (condition C2): that rehearsal root refuses every inbound connection today (`hcloud_firewall.rehearsal` has no rules), so streaming a key to such a host needs a narrow, temporary way in.
 
 **What is compared:** the number of repositories restored against the list; for each repository, the full set of ref names and commit ids; the shallow boundaries; the counters; and `git fsck` last. A repository with zero refs fails unless the list says it was empty. Nobody opens user files. The run also records how long the restore took.
 
@@ -308,17 +308,28 @@ Eleven copies are kept (7 daily and 4 weekly), each a full copy, with no sharing
 | 4 | Terraform root merged, not applied | no | 1 |
 | 5 | **Open the new Cloudflare account** and record the items in list A | **the owner's own agreement and own hands** (sign-up, card, second factor) | 1 |
 | 6 | **Create the bucket, its rules and the host's key**; read everything back; test the three refusals in section 4 | **go** | list A, 3, 4, 5 |
-| 7 | Backup, restore and removal-record scripts, the pinned archive, the outside check and the paused heartbeat merged | no | 1 |
-| 8 | **Synthetic rehearsal** on a throwaway host, including the early-deletion drill and the removal replay | **go** | 6, 7 |
-| 9 | **Replace the git-data host** to install the jobs, switched off | **go** | 8 |
+| 7 | Backup, restore and removal-record scripts, the pinned archive, the outside check and the paused heartbeat merged | no | 1; **C1, C3 and C4 answered** |
+| 8 | **Synthetic rehearsal** on a throwaway host, including the early-deletion drill and the removal replay | **go** | 6, 7; **C2 answered**; C1 and C4 tested here |
+| 9 | **Replace the git-data host** to install the jobs, switched off | **go** | 8; **the C3 archive in place**, because this step changes the key |
 | 10 | **Publish the legal texts, W12 included, and send the notice**; the 30 days start | **go** | 2 |
 | 11 | **Switch on for the owner's own workspaces**, removal records first | **go** | 9, 10, list B |
 | 12 | **Arm the heartbeat** after a measured ping | **go** | 11 |
 | 13 | **Switch on for everyone**, day 30 at the earliest | **go** | 12, all of list B |
-| 14 | **Real rehearsal**, then every quarter | **go** | 13 |
+| 14 | **Real rehearsal**, then every quarter | **go** | 13; **C2 confirmed for the real key** |
 | 15 | **Public promise** | **go** | list C, 14, one measured 28-day cycle |
 
 The host reads a switch at run time with three positions: off, the owner's workspaces, everyone. Backups and removal records follow the same switch. Without it, steps 11 and 13 would each cost a host replacement.
+
+### Conditions on the build
+
+The code contradicts or limits four of the CTO's rulings. **The CTO owns each condition. The step named here does not start until the CTO's answer is written into this ADR.** An owner's go for a step does not replace that answer.
+
+| # | What the code shows | What the CTO must settle | Blocks |
+| --- | --- | --- | --- |
+| C1 | The counter rule refuses every older writer only if no session from before the restore is still running (section 7) | How a restore ends every such session and proves it before the counters are written. The test includes an old session holding a number above G. | Step 7; tested in step 8 |
+| C2 | The rehearsal host refuses every inbound connection, so the key cannot be streamed to it (section 7) | How the way in is opened: from which address, for how long, and how its closing is checked | Step 8, and step 14 for the real key |
+| C3 | The key that signs the file lists is also in Terraform state and in the host's boot configuration, and every host replacement changes it (section 1) | Whether this key is still acceptable or a separate signing key is needed, and where old public keys are archived for at least 30 days | Step 7; the archive must exist before step 9 |
+| C4 | Moving the last-seen list to a new volume would record every repository as removed (section 1) | That the list is tied to its filesystem's UUID and starts afresh on a mismatch, with a test | Step 7; tested in step 8 |
 
 **Where the rulings differ, the stricter one is used.** The CLO lets the owner's own workspaces start without a removal record. The CTO makes it a condition of step 11, because adding it later costs another host replacement.
 
@@ -332,15 +343,17 @@ All made on 2026-12-27. The numbers are those of the first draft's open decision
 | 2 | Which Cloudflare account? | CTO; the CLO allows either and prefers a separate one | A new account for the backups only. **Proposed until the owner agrees.** |
 | 3 | Does the ADR-282 bar carry over? | CLO | No. ADR-282 is unchanged for Inngest. |
 | 4 | The LUKS header and #13633 | CTO, confirmed by the CLO | No header; #13633 is not amended. The header item of #13350 is met this way. |
-| 5 | Record of removals outside the database | CTO (mechanism), CLO (content and retention) | The 5-minute timer. Workspace id and time, nothing else. 35 days, which replaces the CTO's 28. |
+| 5 | Record of removals outside the database | CTO (mechanism), CLO (content and retention) | The 5-minute timer. Workspace id and time, nothing else. 35 days, which replaces the CTO's 28. Condition C4. |
 | 6 | May file lists keep naming an early-deleted workspace? | CLO | Yes, until they expire, with the exception in section 6. |
-| 7 | How the key reaches the rehearsal host | CTO | Streamed over SSH from the owner's machine into memory only |
-| 8 | Sign the file list | CTO | Yes, with the host's SSH key; old public keys kept 30 days |
-| 9 | Counters after a restore | CTO | One rule: the higher value plus 1, written to both sides |
+| 7 | How the key reaches the rehearsal host | CTO | Streamed over SSH from the owner's machine into memory only. Condition C2. |
+| 8 | Sign the file list | CTO | Yes, with the host's SSH key; old public keys kept 30 days. Condition C3. |
+| 9 | Counters after a restore | CTO | One rule: the higher value plus 1, written to both sides. Condition C1. |
 | 10 | How the upload key is made | CTO | In the dashboard |
 | 11 | One pinned archive with the liveness files | CTO | Yes |
 
-## Still open, all with the owner
+## Still open with the owner
+
+The four build conditions above are with the CTO. These three are with the owner:
 
 1. **Agree to the new Cloudflare account and open it.** Only the owner can do this: sign-up, card and second factor. $0 a month at today's size.
 2. **Where the two copies of the recovery key are kept:** two places in the EEA.
