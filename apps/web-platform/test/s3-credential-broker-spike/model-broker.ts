@@ -19,6 +19,8 @@ import path from "node:path";
 
 export type AnthropicAuthScheme = "api_key" | "oauth_token";
 
+export const S3_DEFAULT_MODEL = "claude-sonnet-4-6";
+
 /** Matches `apps/web-platform/server/model-relay.ts:19` (`MODEL_RELAY_PATHS`). */
 export const S3_MODEL_RELAY_PATHS: ReadonlySet<string> = new Set([
   "/v1/messages",
@@ -42,10 +44,17 @@ const HOP_BY_HOP: ReadonlySet<string> = new Set([
   "upgrade",
 ]);
 
-/** Headers stripped unconditionally from sandbox requests before credential injection. */
+/** Headers stripped unconditionally from sandbox requests and upstream responses. */
 const STRIPPED_AUTH_HEADERS: ReadonlySet<string> = new Set([
   "x-api-key",
   "authorization",
+]);
+
+const STRIPPED_RESPONSE_HEADERS: ReadonlySet<string> = new Set([
+  "x-api-key",
+  "authorization",
+  "set-cookie",
+  "location",
 ]);
 
 export interface S3BrokerLogEntry {
@@ -91,11 +100,22 @@ function sha256Buf(value: string): Buffer {
   return createHash("sha256").update(value, "utf8").digest();
 }
 
-function constantTimeEquals(a: string, b: string): boolean {
+export function constantTimeEquals(a: string, b: string): boolean {
   return timingSafeEqual(sha256Buf(a), sha256Buf(b));
 }
 
-function filterForwardableHeaders(headers: IncomingHttpHeaders, stripAuth: boolean): IncomingHttpHeaders {
+function countRawHeader(rawHeaders: readonly string[], targetLower: string): number {
+  let count = 0;
+  for (let i = 0; i < rawHeaders.length; i += 2) {
+    if (rawHeaders[i]?.toLowerCase() === targetLower) count += 1;
+  }
+  return count;
+}
+
+function filterForwardableHeaders(
+  headers: IncomingHttpHeaders,
+  mode: "request" | "response",
+): IncomingHttpHeaders {
   const connTokens = new Set(
     String(headers.connection ?? "")
       .split(",")
@@ -106,7 +126,8 @@ function filterForwardableHeaders(headers: IncomingHttpHeaders, stripAuth: boole
   for (const [k, v] of Object.entries(headers)) {
     const lower = k.toLowerCase();
     if (HOP_BY_HOP.has(lower) || connTokens.has(lower)) continue;
-    if (stripAuth && STRIPPED_AUTH_HEADERS.has(lower)) continue;
+    if (mode === "request" && STRIPPED_AUTH_HEADERS.has(lower)) continue;
+    if (mode === "response" && STRIPPED_RESPONSE_HEADERS.has(lower)) continue;
     out[lower] = v;
   }
   return out;
@@ -167,7 +188,13 @@ export function buildS3SandboxModelEnv(opts: {
 export async function startAnthropicModelBroker(
   cfg: ModelBrokerSessionConfig,
 ): Promise<ModelBrokerHandle> {
+  if (!cfg.placeholderToken || !cfg.realDecoyCredential) {
+    throw new Error("model-broker: placeholderToken and realDecoyCredential must be non-empty");
+  }
   const upstream = new URL(cfg.upstreamBaseUrl);
+  if (upstream.protocol !== "http:") {
+    throw new Error(`model-broker: unsupported upstream protocol (expected http:): ${upstream.protocol}`);
+  }
   const logs: S3BrokerLogEntry[] = [];
   let totalRequests = 0;
   let swappedRequests = 0;
@@ -197,6 +224,9 @@ export async function startAnthropicModelBroker(
     }
 
     // Extract and verify scheme-specific placeholder token in constant time.
+    // Also reject duplicate x-api-key or authorization headers via rawHeaders.
+    const apiKeyHeaderCount = countRawHeader(req.rawHeaders, "x-api-key");
+    const authHeaderCount = countRawHeader(req.rawHeaders, "authorization");
     const rawApiKey = typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"] : null;
     const rawAuth = typeof req.headers.authorization === "string" ? req.headers.authorization : null;
     const bearerMatch = rawAuth ? /^Bearer\s+(\S+)$/i.exec(rawAuth) : null;
@@ -204,14 +234,18 @@ export async function startAnthropicModelBroker(
 
     let placeholderValid = false;
     if (cfg.authScheme === "api_key") {
-      // Strictly require matching x-api-key placeholder and refuse foreign Authorization header.
+      // Strictly require single matching x-api-key placeholder and refuse ANY Authorization header.
       placeholderValid =
+        apiKeyHeaderCount === 1 &&
+        authHeaderCount === 0 &&
         rawApiKey !== null &&
-        presentedBearer === null &&
+        rawAuth === null &&
         constantTimeEquals(rawApiKey, cfg.placeholderToken);
     } else {
-      // Strictly require matching Bearer placeholder and refuse foreign x-api-key header.
+      // Strictly require single matching Bearer placeholder and refuse ANY x-api-key header.
       placeholderValid =
+        authHeaderCount === 1 &&
+        apiKeyHeaderCount === 0 &&
         presentedBearer !== null &&
         rawApiKey === null &&
         constantTimeEquals(presentedBearer, cfg.placeholderToken);
@@ -234,7 +268,7 @@ export async function startAnthropicModelBroker(
 
     // Build upstream headers: strip BOTH x-api-key and authorization, then inject ONLY session decoy.
     const upstreamHeaders: IncomingHttpHeaders = {
-      ...filterForwardableHeaders(req.headers, true),
+      ...filterForwardableHeaders(req.headers, "request"),
       host: upstream.host,
     };
     if (cfg.authScheme === "api_key") {
@@ -270,7 +304,7 @@ export async function startAnthropicModelBroker(
       }
 
       try {
-        res.writeHead(upstreamStatus ?? 502, filterForwardableHeaders(reply.headers, false));
+        res.writeHead(upstreamStatus ?? 502, filterForwardableHeaders(reply.headers, "response"));
       } catch {
         out.destroy();
         return;
@@ -341,19 +375,29 @@ export async function startAnthropicModelBroker(
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     if (cfg.unixSocketPath) {
-      unixSocketPath = path.resolve(cfg.unixSocketPath);
-      fs.mkdirSync(path.dirname(unixSocketPath), { recursive: true, mode: 0o700 });
+      const resolvedSock = path.resolve(cfg.unixSocketPath);
+      unixSocketPath = resolvedSock;
+      fs.mkdirSync(path.dirname(resolvedSock), { recursive: true, mode: 0o700 });
       try {
-        fs.unlinkSync(unixSocketPath);
+        fs.unlinkSync(resolvedSock);
       } catch {
         /* absent */
       }
-      server.listen(unixSocketPath, () => {
-        fs.chmodSync(unixSocketPath as string, 0o600);
-        resolve();
+      server.listen(resolvedSock, () => {
+        server.off("error", reject);
+        server.on("error", () => {});
+        try {
+          fs.chmodSync(resolvedSock, 0o600);
+          resolve();
+        } catch (err) {
+          server.close();
+          reject(err);
+        }
       });
     } else {
       server.listen(0, "127.0.0.1", () => {
+        server.off("error", reject);
+        server.on("error", () => {});
         port = (server.address() as AddressInfo).port;
         resolve();
       });
@@ -469,7 +513,9 @@ export async function startUpstreamAnthropicStub(opts: {
 
   const server = http.createServer((req, res) => {
     res.socket?.setNoDelay(true);
+    res.on("error", () => {});
     void (async () => {
+      try {
       const pathname = (req.url ?? "/").split("?", 1)[0] ?? "/";
       const receivedApiKey = typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"] : null;
       const receivedAuthorization =
@@ -478,10 +524,18 @@ export async function startUpstreamAnthropicStub(opts: {
       // Consume request body cleanly and check whether client requested streaming.
       const bodyChunks: Buffer[] = [];
       await new Promise<void>((resolve) => {
+        let settled = false;
+        const done = (): void => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
         req.on("data", (c: Buffer) => bodyChunks.push(c));
-        req.on("end", resolve);
-        req.on("error", () => resolve());
+        req.on("end", done);
+        req.on("error", done);
+        req.on("close", done);
       });
+      if (res.destroyed) return;
       let wantsStream = true;
       try {
         const parsed = JSON.parse(Buffer.concat(bodyChunks).toString("utf8")) as { stream?: boolean };
@@ -561,7 +615,7 @@ export async function startUpstreamAnthropicStub(opts: {
           id: `msg_s3_sync_${msgSeq}`,
           type: "message",
           role: "assistant",
-          model: "claude-sonnet-4-5-20250929",
+          model: S3_DEFAULT_MODEL,
           content: [{ type: "text", text: "S3_SYNC_OK" }],
           stop_reason: "end_turn",
           stop_sequence: null,
@@ -587,7 +641,7 @@ export async function startUpstreamAnthropicStub(opts: {
           id: `msg_s3_${msgSeq}`,
           type: "message",
           role: "assistant",
-          model: "claude-sonnet-4-5-20250929",
+          model: S3_DEFAULT_MODEL,
           content: [],
           stop_reason: null,
           stop_sequence: null,
@@ -631,6 +685,7 @@ export async function startUpstreamAnthropicStub(opts: {
         }
       }
 
+      if (closing || res.destroyed) return;
       writeSse(res, "content_block_stop", { type: "content_block_stop", index: 0 });
       writeSse(res, "message_delta", {
         type: "message_delta",
@@ -639,12 +694,19 @@ export async function startUpstreamAnthropicStub(opts: {
       });
       writeSse(res, "message_stop", { type: "message_stop" });
       res.end();
+      } catch {
+        if (!res.destroyed) res.destroy();
+      }
     })();
   });
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve());
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      server.on("error", () => {});
+      resolve();
+    });
   });
   const port = (server.address() as AddressInfo).port;
 

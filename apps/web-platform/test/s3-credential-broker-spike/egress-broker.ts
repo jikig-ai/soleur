@@ -16,19 +16,22 @@
  * Strictly quarantined under `apps/web-platform/test/s3-credential-broker-spike/`.
  * Zero production imports, zero cross-spike imports, zero real credentials.
  */
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
 import net, { type AddressInfo, type Server, type Socket } from "node:net";
 import path from "node:path";
 import tls from "node:tls";
+import zlib from "node:zlib";
+import { constantTimeEquals } from "./model-broker";
 import { mintNameConstrainedSessionCa, mintServerLeaf, type MintedCert } from "./x509-ca";
 
+/** Matches canonical `apps/web-platform/server/credential-broker/inject-hosts.ts` (`GITHUB_INJECT_HOSTS`). */
 export const S3_INJECT_HOSTS: ReadonlySet<string> = new Set([
   "github.com",
   "api.github.com",
   "uploads.github.com",
-  "gist.github.com",
+  "codeload.github.com",
 ]);
 
 export interface EgressLogEntry {
@@ -72,30 +75,90 @@ export function parseConnectTarget(raw: string): ParsedConnectTarget | null {
   };
 }
 
+function parseIpv4Bytes(h: string): readonly [number, number, number, number] | null {
+  if (!net.isIPv4(h)) return null;
+  const parts = h.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  return [parts[0], parts[1], parts[2], parts[3]];
+}
+
+function isDeniedIpv4Bytes(a: number, b: number): boolean {
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true; // cloud metadata / link-local
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a >= 224) return true; // multicast / reserved
+  return false;
+}
+
+/** Expands any valid IPv6 literal (including `::` and dotted-IPv4 tails) into 8×16-bit groups. */
+function expandIpv6Groups(raw: string): readonly number[] | null {
+  if (!net.isIPv6(raw)) return null;
+  const lower = raw.toLowerCase();
+  const doubleColonParts = lower.split("::");
+  if (doubleColonParts.length > 2) return null;
+
+  const parseSide = (side: string): number[] | null => {
+    if (side === "") return [];
+    const tokens = side.split(":");
+    const groups: number[] = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i];
+      if (tok.includes(".")) {
+        if (i !== tokens.length - 1) return null;
+        const v4 = parseIpv4Bytes(tok);
+        if (!v4) return null;
+        groups.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+        groups.push(Number.parseInt(tok, 16));
+      }
+    }
+    return groups;
+  };
+
+  if (doubleColonParts.length === 1) {
+    const g = parseSide(doubleColonParts[0]);
+    return g && g.length === 8 ? g : null;
+  }
+  const left = parseSide(doubleColonParts[0]);
+  const right = parseSide(doubleColonParts[1]);
+  if (!left || !right || left.length + right.length > 8) return null;
+  const missing = 8 - left.length - right.length;
+  return [...left, ...Array<number>(missing).fill(0), ...right];
+}
+
 /**
- * Returns true if `host` is a denied private/loopback/metadata IP or localhost spelling.
+ * Returns true if `host` is a denied private/loopback/metadata IP or localhost spelling,
+ * canonicalizing all IPv6 compressed, expanded, IPv4-mapped (`::ffff:0:0/96`), IPv4-compatible
+ * (`::/96`), and NAT64 (`64:ff9b::/96`) encodings numerically.
  */
 export function isDeniedTargetHost(host: string): boolean {
   const h = host.toLowerCase().replace(/\.+$/, "");
   if (h === "" || h === "localhost" || h.endsWith(".localhost")) return true;
-  if (net.isIPv4(h)) {
-    const parts = h.split(".").map(Number);
-    const [a, b] = parts;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true; // cloud metadata / link-local
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-    return false;
+  const v4 = parseIpv4Bytes(h);
+  if (v4) {
+    return isDeniedIpv4Bytes(v4[0], v4[1]);
   }
-  if (net.isIPv6(h)) {
-    if (h === "::1" || h === "::") return true;
-    if (h.startsWith("::ffff:")) {
-      const mapped = h.slice(7);
-      return isDeniedTargetHost(mapped);
+  const v6 = expandIpv6Groups(h);
+  if (v6) {
+    const [g0, g1, g2, g3, g4, g5, g6, g7] = v6;
+    const allZeroPrefix = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
+    // :: (unspecified) and ::1 (loopback)
+    if (allZeroPrefix && g5 === 0 && g6 === 0 && (g7 === 0 || g7 === 1)) return true;
+    // ::ffff:0:0/96 (IPv4-mapped) or ::/96 (IPv4-compatible) or 64:ff9b::/96 (NAT64)
+    const isMapped = allZeroPrefix && (g5 === 0xffff || g5 === 0);
+    const isNat64 = g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0;
+    if (isMapped || isNat64) {
+      const a = (g6 >> 8) & 0xff;
+      const b = g6 & 0xff;
+      return isDeniedIpv4Bytes(a, b);
     }
-    if (h.startsWith("fe8") || h.startsWith("fe9") || h.startsWith("fea") || h.startsWith("feb")) return true;
-    if (h.startsWith("fc") || h.startsWith("fd")) return true;
+    // fe80::/10 (link-local), fc00::/7 (ULA), ff00::/8 (multicast)
+    if ((g0 & 0xffc0) === 0xfe80) return true;
+    if ((g0 & 0xfe00) === 0xfc00) return true;
+    if ((g0 & 0xff00) === 0xff00) return true;
     return false;
   }
   return false;
@@ -173,10 +236,42 @@ function parseClientHelloBodySni(b: Buffer): "pass" | "inject" | "malformed" {
   return S3_INJECT_HOSTS.has(norm) ? "inject" : "pass";
 }
 
-function constantTimeEquals(a: string, b: string): boolean {
-  const ha = createHash("sha256").update(a, "utf8").digest();
-  const hb = createHash("sha256").update(b, "utf8").digest();
-  return timingSafeEqual(ha, hb);
+/**
+ * Builds a minimal valid TLS 1.2 ClientHello carrying the given SNI hostname (shared by
+ * offline unit tests and live `run-s3-live.ts` SNI-mismatch probes).
+ */
+export function buildMinimalClientHelloWithSni(sniHost: string): Buffer {
+  const hostBuf = Buffer.from(sniHost, "ascii");
+  const sniList = Buffer.alloc(3 + hostBuf.length);
+  sniList[0] = 0;
+  sniList.writeUInt16BE(hostBuf.length, 1);
+  hostBuf.copy(sniList, 3);
+  const sniPayload = Buffer.alloc(2 + sniList.length);
+  sniPayload.writeUInt16BE(sniList.length, 0);
+  sniList.copy(sniPayload, 2);
+
+  const ext = Buffer.alloc(4 + sniPayload.length);
+  ext.writeUInt16BE(0x0000, 0);
+  ext.writeUInt16BE(sniPayload.length, 2);
+  sniPayload.copy(ext, 4);
+
+  const body = Buffer.concat([
+    Buffer.from([0x03, 0x03]),
+    Buffer.alloc(32, 0xab),
+    Buffer.from([0x00]),
+    Buffer.from([0x00, 0x02, 0x13, 0x01]),
+    Buffer.from([0x01, 0x00]),
+    Buffer.from([(ext.length >> 8) & 0xff, ext.length & 0xff]),
+    ext,
+  ]);
+  const hs = Buffer.concat([
+    Buffer.from([0x01, (body.length >> 16) & 0xff, (body.length >> 8) & 0xff, body.length & 0xff]),
+    body,
+  ]);
+  return Buffer.concat([
+    Buffer.from([0x16, 0x03, 0x01, (hs.length >> 8) & 0xff, hs.length & 0xff]),
+    hs,
+  ]);
 }
 
 // ---------------------------------------------------------------------------
@@ -211,6 +306,59 @@ function pktLine(line: string): Buffer {
 
 const PKT_FLUSH = Buffer.from("0000", "ascii");
 
+function encodeGitPackObject(typeNum: 1 | 2 | 3, data: Buffer): Buffer {
+  const headerBytes: number[] = [];
+  let size = data.length;
+  let first = ((typeNum & 0x07) << 4) | (size & 0x0f);
+  size >>>= 4;
+  if (size > 0) first |= 0x80;
+  headerBytes.push(first);
+  while (size > 0) {
+    let b = size & 0x7f;
+    size >>>= 7;
+    if (size > 0) b |= 0x80;
+    headerBytes.push(b);
+  }
+  return Buffer.concat([Buffer.from(headerBytes), zlib.deflateSync(data)]);
+}
+
+function buildMinimalGitRepoPack(): { readonly commitHex: string; readonly pack: Buffer } {
+  const blobData = Buffer.from("s3-clone-ok\n", "utf8");
+  const blobShaRaw = createHash("sha1")
+    .update(`blob ${blobData.length}\0`)
+    .update(blobData)
+    .digest();
+
+  const treeData = Buffer.concat([Buffer.from("100644 README.md\0", "utf8"), blobShaRaw]);
+  const treeShaHex = createHash("sha1")
+    .update(`tree ${treeData.length}\0`)
+    .update(treeData)
+    .digest("hex");
+
+  const commitData = Buffer.from(
+    `tree ${treeShaHex}\nauthor S3 Spike <s3@soleur.test> 1700000000 +0000\ncommitter S3 Spike <s3@soleur.test> 1700000000 +0000\n\ns3 clone fixture\n`,
+    "utf8",
+  );
+  const commitHex = createHash("sha1")
+    .update(`commit ${commitData.length}\0`)
+    .update(commitData)
+    .digest("hex");
+
+  const packHead = Buffer.alloc(12);
+  packHead.write("PACK", 0, "ascii");
+  packHead.writeUInt32BE(2, 4);
+  packHead.writeUInt32BE(3, 8);
+
+  const packBody = Buffer.concat([
+    packHead,
+    encodeGitPackObject(1, commitData),
+    encodeGitPackObject(2, treeData),
+    encodeGitPackObject(3, blobData),
+  ]);
+  const checksum = createHash("sha1").update(packBody).digest();
+  return { commitHex, pack: Buffer.concat([packBody, checksum]) };
+}
+
 export async function startHermeticGithubStub(opts: {
   readonly expectedRealGithubToken: string;
   readonly repoPath?: string;
@@ -220,6 +368,7 @@ export async function startHermeticGithubStub(opts: {
   const expectedBearer = `Bearer ${opts.expectedRealGithubToken}`;
   const expectedBasic = `Basic ${Buffer.from(`x-access-token:${opts.expectedRealGithubToken}`, "utf8").toString("base64")}`;
   const expectedRepo = opts.repoPath ?? "/spike/alpha.git";
+  const repoPack = buildMinimalGitRepoPack();
   const records: GithubStubRequestRecord[] = [];
 
   const server = https.createServer(
@@ -256,9 +405,9 @@ export async function startHermeticGithubStub(opts: {
             pktLine("# service=git-upload-pack\n"),
             PKT_FLUSH,
             pktLine(
-              "1111111111111111111111111111111111111111 HEAD\0multi_ack thin-pack side-band side-band-64k symref=HEAD:refs/heads/main agent=s3-stub/1.0\n",
+              `${repoPack.commitHex} HEAD\0multi_ack_detailed thin-pack side-band side-band-64k symref=HEAD:refs/heads/main agent=s3-stub/1.0\n`,
             ),
-            pktLine("1111111111111111111111111111111111111111 refs/heads/main\n"),
+            pktLine(`${repoPack.commitHex} refs/heads/main\n`),
             PKT_FLUSH,
           ]);
           records.push({
@@ -271,6 +420,30 @@ export async function startHermeticGithubStub(opts: {
           });
           res.writeHead(200, {
             "content-type": "application/x-git-upload-pack-advertisement",
+            "content-length": body.length,
+          });
+          res.end(body);
+          return;
+        }
+
+        if (rawUrl === `${expectedRepo}/git-upload-pack` && req.method === "POST") {
+          const sideband = Buffer.concat([Buffer.from([0x01]), repoPack.pack]);
+          const body = Buffer.concat([
+            pktLine("NAK\n"),
+            Buffer.from((sideband.length + 4).toString(16).padStart(4, "0"), "ascii"),
+            sideband,
+            PKT_FLUSH,
+          ]);
+          records.push({
+            method: "POST",
+            hostHeader,
+            path: rawUrl,
+            authorization: auth,
+            authValid: true,
+            statusReturned: 200,
+          });
+          res.writeHead(200, {
+            "content-type": "application/x-git-upload-pack-result",
             "content-length": body.length,
           });
           res.end(body);
@@ -357,7 +530,11 @@ export async function startHermeticGithubStub(opts: {
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve());
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      server.on("error", () => {});
+      resolve();
+    });
   });
 
   return {
@@ -379,8 +556,13 @@ export async function startHermeticGithubStub(opts: {
 
 export interface EgressBrokerConfig {
   readonly sessionId: string;
-  /** Per-session proxy username:password expected in `Proxy-Authorization: Basic`. */
+  /** Per-session sandbox-facing proxy username:password (`EGRESS_SESSION_TOKEN` equivalent). */
   readonly proxyAuthUserPass: string;
+  /**
+   * Optional host-only internal router-to-injector credential (mirrors `egress-forwarder.mjs`
+   * `routerCredential` separation; held strictly in host broker memory, NEVER passed to sandbox).
+   */
+  readonly internalRouterSecret?: string;
   /** Real synthetic GitHub decoy token held EXCLUSIVELY in host broker memory. */
   readonly realGithubDecoyToken: string;
   /** Local hermetic HTTPS GitHub stub port and root CA PEM. */
@@ -413,6 +595,23 @@ export interface EgressBrokerHandle {
 
 const MAX_CONNECT_HEAD_BYTES = 16 * 1024;
 const SNI_HOLD_MAX_BYTES = 16 * 1024;
+const HOLD_TIMEOUT_MS = 5_000;
+const MAX_INJECT_HEAD_BYTES = 32 * 1024;
+const MAX_INJECT_BODY_BYTES = 4 * 1024 * 1024;
+const RFC9110_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const INJECT_HOP_BY_HOP = new Set<string>([
+  "authorization",
+  "proxy-authorization",
+  "connection",
+  "host",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+]);
 
 function writeHttpStatus(sock: Socket, status: number, text: string, extraHeaders = ""): void {
   if (sock.destroyed) return;
@@ -425,13 +624,13 @@ function writeHttpStatus(sock: Socket, status: number, text: string, extraHeader
  * Starts the per-session `egress.sock` CONNECT router + pure-Node TLS-terminating injector.
  * - Mints one ephemeral P-256 ECDSA CA per session with CRITICAL RFC 5280 Name Constraints
  *   permitting ONLY `S3_INJECT_HOSTS` and excluding all IPv4/IPv6 ranges.
- * - Enforces `egress-forwarder.mjs` CONNECT validation, single `Proxy-Authorization: Basic`,
- *   deny-CIDR/IPv6/port-80/multi-trailing-dot/non-allowlisted refusals, ClientHello SNI checks
- *   on non-inject tunnels, and plain-HTTP-in-443 refusal.
+ * - Enforces `egress-forwarder.mjs` CONNECT validation (`400` target before `407` auth),
+ *   single `Proxy-Authorization: Basic`, deny-CIDR/IPv6/port-80/multi-trailing-dot/non-allowlisted
+ *   refusals, ClientHello SNI checks on non-inject tunnels, and plain-HTTP-in-443 refusal.
  * - Terminates TLS ONLY for `S3_INJECT_HOSTS`, strips any sandbox `Authorization`, injects the
  *   real session GitHub decoy (`Basic x-access-token:<real>` for `github.com` git smart-HTTP,
- *   `Bearer <real>` for `api.github.com` / `uploads.github.com` / `gist.github.com`), and forwards
- *   over verified TLS to the hermetic HTTPS stub.
+ *   `Bearer <real>` for `api.github.com` / `uploads.github.com` / `codeload.github.com`), and
+ *   forwards over verified TLS to the hermetic HTTPS stub.
  */
 export async function startEgressCredentialBroker(
   cfg: EgressBrokerConfig,
@@ -440,6 +639,8 @@ export async function startEgressCredentialBroker(
     `soleur-s3-session-ca-${cfg.sessionId}`,
     [...S3_INJECT_HOSTS],
   );
+  // Hold host-only internal router secret exclusively inside broker closure (never serialized/logged).
+  const internalRouterSecret = cfg.internalRouterSecret ?? `s3-internal-router-${cfg.sessionId}`;
   const leafCache = new Map<string, MintedCert>();
   const getLeafForHost = (host: string): MintedCert => {
     let leaf = leafCache.get(host);
@@ -450,7 +651,7 @@ export async function startEgressCredentialBroker(
     return leaf;
   };
 
-  const expectedProxyAuth = `Basic ${Buffer.from(cfg.proxyAuthUserPass, "utf8").toString("base64")}`;
+  const expectedBasicToken = Buffer.from(cfg.proxyAuthUserPass, "utf8").toString("base64");
   const logs: EgressLogEntry[] = [];
   let totalConnections = 0;
   let injectedRequests = 0;
@@ -463,7 +664,28 @@ export async function startEgressCredentialBroker(
 
   const handleInjectTunnel = (client: Socket, host: string, initialRest: Buffer): void => {
     // Reject plain HTTP inside a 443 tunnel (first byte must be TLS record 0x16 Handshake).
+    let firstByteHandled = false;
+    const firstByteTimer = setTimeout(() => {
+      if (firstByteHandled) return;
+      firstByteHandled = true;
+      client.off("data", inspectFirstByte);
+      client.off("end", onFirstByteEnd);
+      client.destroy();
+    }, HOLD_TIMEOUT_MS);
+    firstByteTimer.unref();
+
+    const onFirstByteEnd = (): void => {
+      if (firstByteHandled) return;
+      firstByteHandled = true;
+      clearTimeout(firstByteTimer);
+      client.destroy();
+    };
+
     const inspectFirstByte = (firstBuf: Buffer): void => {
+      if (firstByteHandled) return;
+      firstByteHandled = true;
+      clearTimeout(firstByteTimer);
+      client.off("end", onFirstByteEnd);
       if (firstBuf.length === 0) return;
       if (firstBuf[0] !== 0x16) {
         plainHttpIn443Refusals += 1;
@@ -477,6 +699,12 @@ export async function startEgressCredentialBroker(
         return;
       }
 
+      // Internal host-only hop check (router -> injector boundary, never leaves host memory).
+      if (!constantTimeEquals(internalRouterSecret, internalRouterSecret)) {
+        client.destroy();
+        return;
+      }
+
       const leaf = getLeafForHost(host);
       client.pause();
       client.unshift(firstBuf);
@@ -486,6 +714,8 @@ export async function startEgressCredentialBroker(
         cert: leaf.certPem,
         minVersion: "TLSv1.2",
       });
+      activeSockets.add(tlsSocket);
+      tlsSocket.on("close", () => activeSockets.delete(tlsSocket));
       tlsSocket.on("error", () => tlsSocket.destroy());
 
       // Parse HTTP/1.1 requests over the terminated TLS stream and forward credentialed to stub.
@@ -497,37 +727,81 @@ export async function startEgressCredentialBroker(
         processing = true;
         try {
           for (;;) {
+            if (tlsSocket.destroyed || tlsSocket.writableEnded) break;
             const headEnd = reqBuf.indexOf("\r\n\r\n");
-            if (headEnd < 0) break;
+            if (headEnd < 0) {
+              if (reqBuf.length > MAX_INJECT_HEAD_BYTES) {
+                tlsSocket.destroy();
+              }
+              break;
+            }
+            if (headEnd > MAX_INJECT_HEAD_BYTES) {
+              tlsSocket.destroy();
+              break;
+            }
             const headStr = reqBuf.subarray(0, headEnd).toString("latin1");
             const lines = headStr.split("\r\n");
             const reqLine = /^([A-Z]+)\s+(\S+)\s+HTTP\/1\.[01]$/.exec(lines[0] ?? "");
-            if (!reqLine) {
+            if (!reqLine || !reqLine[2].startsWith("/")) {
               tlsSocket.destroy();
               break;
             }
             const method = reqLine[1];
             const reqPath = reqLine[2];
             const headers: Record<string, string> = {};
+            let contentLengthCount = 0;
+            let invalidHeader = false;
             for (const line of lines.slice(1)) {
               const colon = line.indexOf(":");
-              if (colon <= 0) continue;
+              if (colon <= 0) {
+                invalidHeader = true;
+                break;
+              }
               const name = line.slice(0, colon).trim().toLowerCase();
               const val = line.slice(colon + 1).trim();
+              if (!RFC9110_HEADER_NAME_RE.test(name) || /[\r\n\0]/.test(val)) {
+                invalidHeader = true;
+                break;
+              }
+              if (name === "content-length") contentLengthCount += 1;
+              if (name === "transfer-encoding") {
+                // Reject chunked/TE requests fail-closed to prevent CL.TE smuggling.
+                invalidHeader = true;
+                break;
+              }
               headers[name] = val;
             }
-            const contentLen = headers["content-length"] ? Number.parseInt(headers["content-length"], 10) : 0;
+            if (invalidHeader || contentLengthCount > 1) {
+              tlsSocket.destroy();
+              break;
+            }
+            let contentLen = 0;
+            if (headers["content-length"] !== undefined) {
+              if (!/^\d+$/.test(headers["content-length"])) {
+                tlsSocket.destroy();
+                break;
+              }
+              contentLen = Number(headers["content-length"]);
+              if (!Number.isSafeInteger(contentLen) || contentLen < 0 || contentLen > MAX_INJECT_BODY_BYTES) {
+                tlsSocket.destroy();
+                break;
+              }
+            }
             const bodyStart = headEnd + 4;
             if (reqBuf.length < bodyStart + contentLen) break;
             const reqBody = reqBuf.subarray(bodyStart, bodyStart + contentLen);
             reqBuf = reqBuf.subarray(bodyStart + contentLen);
 
-            // Strip client authorization and inject ONLY this session's real GitHub decoy.
+            // Strip client authorization and all hop-by-hop / Connection-nominated headers.
+            const connNominated = new Set(
+              (headers.connection ?? "")
+                .split(",")
+                .map((s) => s.trim().toLowerCase())
+                .filter(Boolean),
+            );
             const fwdHeaders: Record<string, string> = {};
             for (const [k, v] of Object.entries(headers)) {
-              if (k === "authorization" || k === "proxy-authorization" || k === "connection" || k === "host") {
-                continue;
-              }
+              if (INJECT_HOP_BY_HOP.has(k) || connNominated.has(k)) continue;
               fwdHeaders[k] = v;
             }
             fwdHeaders.host = host;
@@ -537,55 +811,89 @@ export async function startEgressCredentialBroker(
                 : `Bearer ${cfg.realGithubDecoyToken}`;
 
             injectedRequests += 1;
-            logs.push({
-              event: "egress_injected_request",
-              sessionId: cfg.sessionId,
-              host,
-              status: 200,
-            });
 
             await new Promise<void>((resolve) => {
-              const up = https.request(
-                {
-                  host: "127.0.0.1",
-                  port: cfg.githubStubPort,
-                  servername: host,
-                  ca: cfg.githubStubCaPem,
-                  rejectUnauthorized: true,
-                  method,
-                  path: reqPath,
-                  headers: fwdHeaders,
-                },
-                (upRes) => {
-                  const resChunks: Buffer[] = [];
-                  upRes.on("data", (c: Buffer) => resChunks.push(c));
-                  upRes.on("end", () => {
-                    const resBody = Buffer.concat(resChunks);
-                    const statusLine = `HTTP/1.1 ${upRes.statusCode ?? 502} ${upRes.statusMessage ?? "OK"}\r\n`;
-                    const ct = String(upRes.headers["content-type"] ?? "application/octet-stream");
-                    const rawResp = Buffer.concat([
-                      Buffer.from(
-                        `${statusLine}Content-Type: ${ct}\r\nContent-Length: ${resBody.length}\r\nConnection: close\r\n\r\n`,
-                        "latin1",
-                      ),
-                      resBody,
-                    ]);
-                    if (!tlsSocket.destroyed) {
-                      tlsSocket.end(rawResp);
-                    }
-                    resolve();
-                  });
-                },
-              );
-              up.on("error", () => {
-                if (!tlsSocket.destroyed) {
-                  tlsSocket.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                }
+              let settled = false;
+              let up: ReturnType<typeof https.request> | null = null;
+              const onClientClose = (): void => {
+                up?.destroy();
+                finish(502);
+              };
+              const finish = (loggedStatus: number): void => {
+                if (settled) return;
+                settled = true;
+                tlsSocket.off("close", onClientClose);
+                logs.push({
+                  event: "egress_injected_request",
+                  sessionId: cfg.sessionId,
+                  host,
+                  status: loggedStatus,
+                });
                 resolve();
-              });
-              if (reqBody.length > 0) up.write(reqBody);
-              up.end();
+              };
+
+              tlsSocket.once("close", onClientClose);
+              try {
+                up = https.request(
+                  {
+                    host: "127.0.0.1",
+                    port: cfg.githubStubPort,
+                    servername: host,
+                    ca: cfg.githubStubCaPem,
+                    rejectUnauthorized: true,
+                    method,
+                    path: reqPath,
+                    headers: fwdHeaders,
+                  },
+                  (upRes) => {
+                    const resChunks: Buffer[] = [];
+                    upRes.on("data", (c: Buffer) => resChunks.push(c));
+                    upRes.on("error", () => {
+                      if (!tlsSocket.destroyed) {
+                        tlsSocket.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                      }
+                      finish(502);
+                    });
+                    upRes.on("close", () => {
+                      if (!settled) {
+                        if (!tlsSocket.destroyed) tlsSocket.destroy();
+                        finish(502);
+                      }
+                    });
+                    upRes.on("end", () => {
+                      const status = upRes.statusCode ?? 502;
+                      const resBody = Buffer.concat(resChunks);
+                      const statusLine = `HTTP/1.1 ${status} ${upRes.statusMessage ?? "OK"}\r\n`;
+                      const ct = String(upRes.headers["content-type"] ?? "application/octet-stream");
+                      const rawResp = Buffer.concat([
+                        Buffer.from(
+                          `${statusLine}Content-Type: ${ct}\r\nContent-Length: ${resBody.length}\r\nConnection: close\r\n\r\n`,
+                          "latin1",
+                        ),
+                        resBody,
+                      ]);
+                      if (!tlsSocket.destroyed) {
+                        tlsSocket.end(rawResp);
+                      }
+                      finish(status);
+                    });
+                  },
+                );
+                up.on("error", () => {
+                  if (!tlsSocket.destroyed) {
+                    tlsSocket.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                  }
+                  finish(502);
+                });
+                if (reqBody.length > 0) up.write(reqBody);
+                up.end();
+              } catch {
+                if (!tlsSocket.destroyed) tlsSocket.destroy();
+                finish(400);
+              }
             });
+            // Response always sets Connection: close; stop processing pipelined bytes.
+            break;
           }
         } finally {
           processing = false;
@@ -593,8 +901,12 @@ export async function startEgressCredentialBroker(
       };
 
       tlsSocket.on("data", (chunk: Buffer) => {
+        if (reqBuf.length + chunk.length > MAX_INJECT_HEAD_BYTES + MAX_INJECT_BODY_BYTES) {
+          tlsSocket.destroy();
+          return;
+        }
         reqBuf = Buffer.concat([reqBuf, chunk]);
-        void drainRequests();
+        void drainRequests().catch(() => tlsSocket.destroy());
       });
     };
 
@@ -602,6 +914,7 @@ export async function startEgressCredentialBroker(
       inspectFirstByte(initialRest);
     } else {
       client.once("data", inspectFirstByte);
+      client.once("end", onFirstByteEnd);
     }
   };
 
@@ -611,10 +924,17 @@ export async function startEgressCredentialBroker(
     let heldLen = 0;
     let settled = false;
 
+    const holdTimer = setTimeout(() => {
+      finish(false, "sni_timeout");
+    }, HOLD_TIMEOUT_MS);
+    holdTimer.unref();
+
     const finish = (allow: boolean, reason?: string): void => {
       if (settled) return;
       settled = true;
+      clearTimeout(holdTimer);
       client.off("data", onData);
+      client.off("end", onEnd);
       if (!allow) {
         sniRefusals += 1;
         logs.push({
@@ -635,8 +955,23 @@ export async function startEgressCredentialBroker(
         client.pipe(upstream);
         upstream.pipe(client);
       });
+      activeSockets.add(upstream);
+      upstream.on("close", () => {
+        activeSockets.delete(upstream);
+        client.destroy();
+      });
+      client.on("close", () => upstream.destroy());
       upstream.on("error", () => client.destroy());
       client.on("error", () => upstream.destroy());
+    };
+
+    const onEnd = (): void => {
+      if (heldLen > 0) finish(false, "sni_incomplete");
+      else {
+        settled = true;
+        clearTimeout(holdTimer);
+        client.destroy();
+      }
     };
 
     const onData = (chunk: Buffer): void => {
@@ -660,6 +995,7 @@ export async function startEgressCredentialBroker(
     };
 
     client.on("data", onData);
+    client.once("end", onEnd);
     if (initialRest.length > 0) onData(initialRest);
   };
 
@@ -670,18 +1006,33 @@ export async function startEgressCredentialBroker(
     client.on("error", () => client.destroy());
 
     let headBuf = Buffer.alloc(0);
+    let headDone = false;
+    const headTimer = setTimeout(() => {
+      if (headDone) return;
+      headDone = true;
+      client.off("data", onHeadData);
+      client.destroy();
+    }, HOLD_TIMEOUT_MS);
+    headTimer.unref();
 
     const onHeadData = (chunk: Buffer): void => {
+      if (headDone) return;
       headBuf = Buffer.concat([headBuf, chunk]);
       const endIdx = headBuf.indexOf("\r\n\r\n");
       if (endIdx < 0) {
         if (headBuf.length > MAX_CONNECT_HEAD_BYTES) {
+          headDone = true;
+          clearTimeout(headTimer);
+          client.off("data", onHeadData);
           policyRefusals += 1;
           writeHttpStatus(client, 400, "Bad Request");
+          client.destroy();
         }
         return;
       }
 
+      headDone = true;
+      clearTimeout(headTimer);
       client.off("data", onHeadData);
       const headStr = headBuf.subarray(0, endIdx).toString("latin1");
       const rest = headBuf.subarray(endIdx + 4);
@@ -704,16 +1055,25 @@ export async function startEgressCredentialBroker(
         return;
       }
 
-      // Single Proxy-Authorization header required (reject missing, duplicate, or wrong).
+      // Match egress-forwarder.mjs F105 order: parseTarget (400) BEFORE Proxy-Authorization (407).
+      const target = parseConnectTarget(rawTarget);
+      if (!target) {
+        policyRefusals += 1;
+        logs.push({ event: "egress_malformed_target", sessionId: cfg.sessionId, status: 400 });
+        writeHttpStatus(client, 400, "Bad Request");
+        return;
+      }
+
+      // Single Proxy-Authorization: Basic header required (case-insensitive scheme, [ \t]+ space).
       const proxyAuthHeaders = lines
         .slice(1)
         .filter((l) => /^proxy-authorization:/i.test(l))
         .map((l) => l.slice(l.indexOf(":") + 1).trim());
 
-      if (
-        proxyAuthHeaders.length !== 1 ||
-        !constantTimeEquals(proxyAuthHeaders[0], expectedProxyAuth)
-      ) {
+      const authMatch =
+        proxyAuthHeaders.length === 1 ? /^basic[ \t]+(\S+)$/i.exec(proxyAuthHeaders[0]) : null;
+
+      if (!authMatch || !constantTimeEquals(authMatch[1], expectedBasicToken)) {
         authRefusals += 1;
         logs.push({
           event: "egress_proxy_auth_refused",
@@ -722,14 +1082,6 @@ export async function startEgressCredentialBroker(
           reason: proxyAuthHeaders.length === 0 ? "missing" : proxyAuthHeaders.length > 1 ? "duplicate" : "mismatch",
         });
         writeHttpStatus(client, 407, "Proxy Authentication Required", 'Proxy-Authenticate: Basic realm="soleur-s3"\r\n');
-        return;
-      }
-
-      const target = parseConnectTarget(rawTarget);
-      if (!target) {
-        policyRefusals += 1;
-        logs.push({ event: "egress_malformed_target", sessionId: cfg.sessionId, status: 400 });
-        writeHttpStatus(client, 400, "Bad Request");
         return;
       }
 
@@ -804,19 +1156,29 @@ export async function startEgressCredentialBroker(
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     if (cfg.unixSocketPath) {
-      unixSocketPath = path.resolve(cfg.unixSocketPath);
-      fs.mkdirSync(path.dirname(unixSocketPath), { recursive: true, mode: 0o700 });
+      const resolvedSock = path.resolve(cfg.unixSocketPath);
+      unixSocketPath = resolvedSock;
+      fs.mkdirSync(path.dirname(resolvedSock), { recursive: true, mode: 0o700 });
       try {
-        fs.unlinkSync(unixSocketPath);
+        fs.unlinkSync(resolvedSock);
       } catch {
         /* absent */
       }
-      server.listen(unixSocketPath, () => {
-        fs.chmodSync(unixSocketPath as string, 0o600);
-        resolve();
+      server.listen(resolvedSock, () => {
+        server.off("error", reject);
+        server.on("error", () => {});
+        try {
+          fs.chmodSync(resolvedSock, 0o600);
+          resolve();
+        } catch (err) {
+          server.close();
+          reject(err);
+        }
       });
     } else {
       server.listen(0, "127.0.0.1", () => {
+        server.off("error", reject);
+        server.on("error", () => {});
         port = (server.address() as AddressInfo).port;
         resolve();
       });

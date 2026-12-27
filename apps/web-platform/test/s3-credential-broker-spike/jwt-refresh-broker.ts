@@ -12,8 +12,11 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod/v4";
 
 export const TENANT_JWT_DEFAULT_TTL_SEC = 600;
+export const TENANT_JWT_REFRESH_DIVISOR = 4;
+export const TENANT_JWT_REFRESH_ELAPSED_SEC = TENANT_JWT_DEFAULT_TTL_SEC / TENANT_JWT_REFRESH_DIVISOR;
 export const TENANT_JWT_AUDIENCE = "soleur-runtime" as const;
 export const TENANT_JWT_HOURLY_MINT_CEILING = 60;
+export const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -57,7 +60,15 @@ export const JwtRefreshFrameSchema = z.strictObject({
 });
 export type JwtRefreshFrame = z.infer<typeof JwtRefreshFrameSchema>;
 
-/** Matches S4 `protocol.ts:28` (`runtime_auth_denied_jti`). */
+/**
+ * S3 spike control-plane revocation notice carrying S4's `runtime_auth_denied_jti` error code
+ * (`apps/web-platform/test/remote-query-spike/protocol.ts:28`).
+ * Note on Stage-1 wire direction: in S4 `protocol.ts:132-151,216-243`, `FatalFrameSchema` is
+ * `Executor -> Parent` only; Stage-1 control-plane revocation either sends S4's existing
+ * `Parent -> Executor` `close` frame (`{ type: "close", reason: "runtime_auth_denied_jti" }`)
+ * + `SIGTERM`/`SIGKILL` while rejecting the parent `RemoteQuery` iterator directly, or adds a
+ * dedicated `jwt_revoked` variant alongside `jwt_refresh` in `ParentToExecutorFrameSchema`.
+ */
 export const JwtFatalFrameSchema = z.strictObject({
   type: z.literal("fatal"),
   code: z.enum(["runtime_auth_denied_jti", "auth_failed"]),
@@ -74,6 +85,9 @@ export type BrokerControlFrame = z.infer<typeof BrokerControlFrameSchema>;
 /** 4-byte uint32BE length-prefixed UTF-8 JSON framing matching S4 (`MAX_FRAME_BYTES = 4 MiB`). */
 export function encodeLengthPrefixedFrame(frame: BrokerControlFrame): Buffer {
   const payload = Buffer.from(JSON.stringify(frame), "utf8");
+  if (payload.length === 0 || payload.length > MAX_FRAME_BYTES) {
+    throw new Error(`frame payload exceeds MAX_FRAME_BYTES (${MAX_FRAME_BYTES})`);
+  }
   const header = Buffer.allocUnsafe(4);
   header.writeUInt32BE(payload.length, 0);
   return Buffer.concat([header, payload]);
@@ -82,7 +96,10 @@ export function encodeLengthPrefixedFrame(frame: BrokerControlFrame): Buffer {
 export function decodeLengthPrefixedFrame(buf: Buffer): BrokerControlFrame {
   if (buf.length < 4) throw new Error("truncated frame header");
   const len = buf.readUInt32BE(0);
-  if (buf.length < 4 + len) throw new Error("truncated frame body");
+  if (len === 0 || len > MAX_FRAME_BYTES) {
+    throw new Error(`invalid frame length: ${len}`);
+  }
+  if (buf.length !== 4 + len) throw new Error("truncated or trailing frame body");
   const raw: unknown = JSON.parse(buf.subarray(4, 4 + len).toString("utf8"));
   return BrokerControlFrameSchema.parse(raw);
 }
@@ -219,6 +236,7 @@ export function createOfflineGoTrueMintStub(opts?: {
 }
 
 interface CachedJwtEntry {
+  readonly epoch: number;
   readonly jwt: string;
   readonly jti: string;
   readonly mintedAtMs: number;
@@ -270,22 +288,26 @@ export class OfflineTenantJwtBroker {
     }
 
     const nowMs = this.now();
-    const refreshThresholdMs = (this.ttlSec * 1000) / 4; // 150_000 ms for 600 s TTL (tenant.ts:957)
+    const refreshThresholdMs = (this.ttlSec * 1000) / TENANT_JWT_REFRESH_DIVISOR; // 150_000 ms for 600 s TTL (tenant.ts:957)
 
-    if (this.cache !== null) {
-      if (await this.mintStub.isJtiDenied(this.cache.jti)) {
+    const cached = this.cache;
+    if (cached !== null) {
+      if (await this.mintStub.isJtiDenied(cached.jti)) {
         this.emitRevocationFatal("Cached tenant JWT jti was revoked");
         throw new S3RuntimeAuthError("denied_jti", "Cached tenant JWT jti was revoked");
       }
-      const ageMs = nowMs - this.cache.mintedAtMs;
+      if (this.revoked) {
+        throw new S3RuntimeAuthError("denied_jti", "Session revoked during cache verification");
+      }
+      const ageMs = nowMs - cached.mintedAtMs;
       if (ageMs < refreshThresholdMs) {
         return {
           type: "jwt_refresh",
-          epoch: this.epoch,
-          jwt: this.cache.jwt,
-          jti: this.cache.jti,
-          expiresAtMs: this.cache.expiresAtMs,
-          refreshedAtMs: this.cache.mintedAtMs,
+          epoch: cached.epoch,
+          jwt: cached.jwt,
+          jti: cached.jti,
+          expiresAtMs: cached.expiresAtMs,
+          refreshedAtMs: cached.mintedAtMs,
         };
       }
     }
@@ -297,14 +319,13 @@ export class OfflineTenantJwtBroker {
       });
     }
     const entry = await this.inFlightMint;
-    if (await this.mintStub.isJtiDenied(entry.jti)) {
-      this.emitRevocationFatal("Newly minted tenant JWT jti was revoked");
-      throw new S3RuntimeAuthError("denied_jti", "Newly minted tenant JWT jti was revoked");
+    if (this.revoked) {
+      throw new S3RuntimeAuthError("denied_jti", "Session revoked during offline mint");
     }
 
     return {
       type: "jwt_refresh",
-      epoch: this.epoch,
+      epoch: entry.epoch,
       jwt: entry.jwt,
       jti: entry.jti,
       expiresAtMs: entry.expiresAtMs,
@@ -318,12 +339,13 @@ export class OfflineTenantJwtBroker {
    */
   async checkRevocationNow(): Promise<{ readonly revoked: boolean; readonly latencyMs: number }> {
     const start = performance.now();
-    if (!this.cache) return { revoked: false, latencyMs: performance.now() - start };
-    if (await this.mintStub.isJtiDenied(this.cache.jti)) {
+    const cached = this.cache;
+    if (!cached) return { revoked: this.revoked, latencyMs: performance.now() - start };
+    if (await this.mintStub.isJtiDenied(cached.jti)) {
       this.emitRevocationFatal("Tenant JWT jti denied; terminating executor session");
       return { revoked: true, latencyMs: performance.now() - start };
     }
-    return { revoked: false, latencyMs: performance.now() - start };
+    return { revoked: this.revoked, latencyMs: performance.now() - start };
   }
 
   /** Validates that a sandbox-presented JWT belongs exclusively to `expectedUserId`. */
@@ -343,13 +365,26 @@ export class OfflineTenantJwtBroker {
 
   private async performOfflineMint(nowMs: number): Promise<CachedJwtEntry> {
     const minted = await this.mintStub.mintViaServiceRoleOffline(this.userId, nowMs, this.ttlSec);
+    if (this.revoked) {
+      throw new S3RuntimeAuthError("denied_jti", "Session revoked while offline mint was in flight");
+    }
     // Validate claims strictly before caching or emitting.
     const claims = OfflineTenantJwtBroker.assertTenantSubMatch(minted.jwt, this.userId);
     if (claims.exp - claims.iat !== this.ttlSec) {
       throw new S3RuntimeAuthError("jwt_mint", `Unexpected TTL: ${claims.exp - claims.iat} !== ${this.ttlSec}`);
     }
+    // Verify newly minted jti is NOT denied BEFORE caching or pushing onto the wire.
+    if (await this.mintStub.isJtiDenied(claims.jti)) {
+      this.emitRevocationFatal("Newly minted tenant JWT jti was revoked");
+      throw new S3RuntimeAuthError("denied_jti", "Newly minted tenant JWT jti was revoked");
+    }
+    if (this.revoked) {
+      throw new S3RuntimeAuthError("denied_jti", "Session revoked prior to jwt_refresh emit");
+    }
 
+    this.epoch += 1;
     const entry: CachedJwtEntry = {
+      epoch: this.epoch,
       jwt: minted.jwt,
       jti: claims.jti,
       mintedAtMs: nowMs,
@@ -357,12 +392,11 @@ export class OfflineTenantJwtBroker {
       expiresAtMs: claims.exp * 1000,
     };
     this.cache = entry;
-    this.epoch += 1;
 
     // Emit ONLY sanitized `jwt_refresh` frame — never `internalOtpHash` or service-role key.
     const frame: JwtRefreshFrame = JwtRefreshFrameSchema.parse({
       type: "jwt_refresh",
-      epoch: this.epoch,
+      epoch: entry.epoch,
       jwt: entry.jwt,
       jti: entry.jti,
       expiresAtMs: entry.expiresAtMs,

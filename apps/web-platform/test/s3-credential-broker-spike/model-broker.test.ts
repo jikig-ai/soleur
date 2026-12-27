@@ -2,11 +2,15 @@
  * Stage 0 Spike S3 (#9845, Epic #9842, ADR-355) — Offline Unit & Integration Tests
  * for Anthropic Model Broker (`S3-1`–`S3-3`), `cost-writer` Parity, & Secret Scanner (`S3-6`).
  */
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildS3SandboxModelEnv,
   evaluateCostWriterDecision,
+  S3_DEFAULT_MODEL,
   S3_EXPECTED_USAGE,
   startAnthropicModelBroker,
   startUpstreamAnthropicStub,
@@ -53,7 +57,7 @@ function postLocal(opts: {
       },
     );
     req.on("error", reject);
-    req.end(opts.body ?? JSON.stringify({ model: "claude-sonnet-4-5-20250929", stream: true, messages: [] }));
+    req.end(opts.body ?? JSON.stringify({ model: S3_DEFAULT_MODEL, stream: true, messages: [] }));
   });
 }
 
@@ -61,10 +65,8 @@ describe("S3 Anthropic Model Broker (S3-1, S3-2, S3-3)", () => {
   const handles: Array<{ close: () => Promise<void> }> = [];
 
   afterEach(async () => {
-    while (handles.length > 0) {
-      const h = handles.pop();
-      if (h) await h.close();
-    }
+    const toClose = handles.splice(0).reverse();
+    await Promise.allSettled(toClose.map((h) => h.close()));
   });
 
   it("buildS3SandboxModelEnv enforces api_key XOR oauth_token and ADR-354 invariants", () => {
@@ -73,6 +75,7 @@ describe("S3 Anthropic Model Broker (S3-1, S3-2, S3-3)", () => {
         PATH: "/usr/bin",
         ANTHROPIC_API_KEY: DECOY_API_KEY,
         CLAUDE_CODE_OAUTH_TOKEN: DECOY_OAUTH,
+        ANTHROPIC_AUTH_TOKEN: "stale-auth-token",
         CLAUDE_CODE_USE_BEDROCK: "1",
         ANTHROPIC_UNIX_SOCKET: "/evil.sock",
         _CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL: "1",
@@ -83,6 +86,7 @@ describe("S3 Anthropic Model Broker (S3-1, S3-2, S3-3)", () => {
     });
     expect(apiEnv.ANTHROPIC_API_KEY).toBe(PLACEHOLDER_API);
     expect(apiEnv.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(apiEnv.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
     expect(apiEnv.CLAUDE_CODE_USE_BEDROCK).toBeUndefined();
     expect(apiEnv.ANTHROPIC_UNIX_SOCKET).toBeUndefined();
     expect(apiEnv._CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL).toBeUndefined();
@@ -148,13 +152,19 @@ describe("S3 Anthropic Model Broker (S3-1, S3-2, S3-3)", () => {
     });
     expect(badRes.status).toBe(401);
 
-    // Cross-scheme Bearer header alongside x-api-key refused 401.
+    // Cross-scheme Bearer or non-Bearer Authorization header alongside x-api-key refused 401.
     const crossScheme = await postLocal({
       port,
       path: "/v1/messages",
       headers: { "x-api-key": PLACEHOLDER_API, authorization: `Bearer ${PLACEHOLDER_OAUTH}` },
     });
     expect(crossScheme.status).toBe(401);
+    const nonBearerAuth = await postLocal({
+      port,
+      path: "/v1/messages",
+      headers: { "x-api-key": PLACEHOLDER_API, authorization: "Basic dGVzdDp0ZXN0" },
+    });
+    expect(nonBearerAuth.status).toBe(401);
 
     // Non-allowlisted path & GET refused 404 (matching model-relay.ts).
     const badPath = await postLocal({
@@ -227,6 +237,35 @@ describe("S3 Anthropic Model Broker (S3-1, S3-2, S3-3)", () => {
     expect(okRes.status).toBe(200);
     expect(upstream.getObservedRequests()[0]?.receivedAuthorization).toBe(`Bearer ${DECOY_OAUTH}`);
     expect(upstream.getObservedRequests()[0]?.receivedApiKey).toBeNull();
+
+    // Negative oauth_token auth checks: wrong Bearer, non-Bearer, and cross-scheme x-api-key all 401.
+    expect(
+      (
+        await postLocal({
+          port,
+          path: "/v1/messages",
+          headers: { authorization: "Bearer wrong-oauth-placeholder" },
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await postLocal({
+          port,
+          path: "/v1/messages",
+          headers: { authorization: "Basic dGVzdDp0ZXN0" },
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await postLocal({
+          port,
+          path: "/v1/messages",
+          headers: { authorization: `Bearer ${PLACEHOLDER_OAUTH}`, "x-api-key": PLACEHOLDER_API },
+        })
+      ).status,
+    ).toBe(401);
 
     // 429 Retry-After then 200 retry semantics.
     upstream.setScenario("retry_429_then_ok");
@@ -303,15 +342,82 @@ describe("S3 Anthropic Model Broker (S3-1, S3-2, S3-3)", () => {
     });
   });
 
-  it("secret-scanner detects raw, base64, and URL-encoded leaks and fails closed without positive control", () => {
-    const b64Leak = Buffer.from(DECOY_API_KEY, "utf8").toString("base64").replace(/=+$/, "");
-    const foundLeak = scanSurfacesForSecrets({
-      surfaces: [{ name: "leaked", content: `CTRL_OK ${b64Leak}` }],
+  it("listens on a 0600 Unix domain socket (model.sock) and cleans up on close", async () => {
+    const upstream = await startUpstreamAnthropicStub({
+      expectedScheme: "api_key",
+      expectedRealDecoy: DECOY_API_KEY,
+      deltaCount: 2,
+      deltaIntervalMs: 0,
+    });
+    handles.push(upstream);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "s3-model-uds-"));
+    const sockPath = path.join(tmpDir, "model.sock");
+    try {
+      const broker = await startAnthropicModelBroker({
+        sessionId: "sess-uds-1",
+        authScheme: "api_key",
+        placeholderToken: PLACEHOLDER_API,
+        realDecoyCredential: DECOY_API_KEY,
+        upstreamBaseUrl: upstream.baseUrl,
+        unixSocketPath: sockPath,
+      });
+      expect(fs.statSync(sockPath).mode & 0o777).toBe(0o600);
+      const status = await new Promise<number>((resolve, reject) => {
+        const req = http.request(
+          {
+            socketPath: sockPath,
+            method: "POST",
+            path: "/v1/messages/count_tokens",
+            headers: { "content-type": "application/json", "x-api-key": PLACEHOLDER_API },
+          },
+          (res) => {
+            res.resume();
+            res.on("end", () => resolve(res.statusCode ?? 0));
+          },
+        );
+        req.on("error", reject);
+        req.end("{}");
+      });
+      expect(status).toBe(200);
+      await broker.close();
+      expect(fs.existsSync(sockPath)).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("secret-scanner detects raw, base64, offset-1/2 Basic-Auth base64, hex, URL-encoded, and JSON-escaped PEM leaks and fails closed without positive control", () => {
+    const urlSecret = "s3/decoy+key:001=";
+    const rawLeak = scanSurfacesForSecrets({
+      surfaces: [{ name: "raw", content: `CTRL_OK_TOKEN ${DECOY_API_KEY}` }],
       secrets: [{ label: "api_key", raw: DECOY_API_KEY }],
       plantedControlToken: "CTRL_OK_TOKEN",
     });
-    expect(foundLeak.passed).toBe(false);
-    expect(foundLeak.secretHits.some((h) => h.encoding === "base64")).toBe(true);
+    expect(rawLeak.positiveControlFound).toBe(true);
+    expect(rawLeak.passed).toBe(false);
+    expect(rawLeak.secretHits.some((h) => h.encoding === "raw")).toBe(true);
+
+    // Offset-1 base64 leak (e.g. Basic Auth "s3tenantA:<secret>" where prefix is 10 bytes == 1 mod 3).
+    const basicOffsetLeak = Buffer.from(`s3tenantA:${DECOY_API_KEY}`, "utf8").toString("base64");
+    const foundB64 = scanSurfacesForSecrets({
+      surfaces: [{ name: "basic_b64", content: `CTRL_OK_TOKEN Basic ${basicOffsetLeak}` }],
+      secrets: [{ label: "api_key", raw: DECOY_API_KEY }],
+      plantedControlToken: "CTRL_OK_TOKEN",
+    });
+    expect(foundB64.positiveControlFound).toBe(true);
+    expect(foundB64.passed).toBe(false);
+    expect(foundB64.secretHits.some((h) => h.encoding === "base64")).toBe(true);
+
+    // URL-encoded leak.
+    const foundUrl = scanSurfacesForSecrets({
+      surfaces: [{ name: "url", content: `CTRL_OK_TOKEN ${encodeURIComponent(urlSecret)}` }],
+      secrets: [{ label: "url_secret", raw: urlSecret }],
+      plantedControlToken: "CTRL_OK_TOKEN",
+    });
+    expect(foundUrl.positiveControlFound).toBe(true);
+    expect(foundUrl.passed).toBe(false);
+    expect(foundUrl.secretHits.some((h) => h.encoding === "url")).toBe(true);
 
     // Missing planted positive control fails closed even with 0 secret hits (anti-vacuity).
     const vacuous = scanSurfacesForSecrets({
@@ -322,5 +428,21 @@ describe("S3 Anthropic Model Broker (S3-1, S3-2, S3-3)", () => {
     expect(vacuous.secretHits).toEqual([]);
     expect(vacuous.positiveControlFound).toBe(false);
     expect(vacuous.passed).toBe(false);
+
+    // Input validation fails closed.
+    expect(() =>
+      scanSurfacesForSecrets({
+        surfaces: [{ name: "x", content: "short" }],
+        secrets: [{ label: "a", raw: DECOY_API_KEY }],
+        plantedControlToken: "short",
+      }),
+    ).toThrow(/plantedControlToken/);
+    expect(() =>
+      scanSurfacesForSecrets({
+        surfaces: [{ name: "x", content: "CTRL_OK_TOKEN" }],
+        secrets: [],
+        plantedControlToken: "CTRL_OK_TOKEN",
+      }),
+    ).toThrow(/non-empty/);
   });
 });

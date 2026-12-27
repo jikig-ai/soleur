@@ -6,6 +6,8 @@
  * Zero production imports, zero external packages, zero `openssl` CLI dependency.
  */
 import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
+import type net from "node:net";
+import tls from "node:tls";
 
 function derLen(n: number): Buffer {
   if (n < 0x80) return Buffer.from([n]);
@@ -215,4 +217,59 @@ export function mintServerLeaf(
       ...(sanEntries.length > 0 ? [extension(OID.subjectAltName, false, seq(...sanEntries))] : []),
     ],
   });
+}
+
+/**
+ * Verifies a minted TLS server leaf against `caCertPem` using a real local Node TLS
+ * handshake (tracking & tearing down server-side sockets cleanly so `srv.close()` never hangs).
+ */
+export async function verifyLeafAgainstCa(
+  leaf: { readonly keyPem: string; readonly certPem: string },
+  caCertPem: string,
+  servername?: string,
+): Promise<boolean> {
+  const sockets = new Set<net.Socket>();
+  const srv = tls.createServer({ key: leaf.keyPem, cert: leaf.certPem }, (s) => {
+    sockets.add(s);
+    s.on("close", () => sockets.delete(s));
+    s.on("error", () => s.destroy());
+    s.end("ok");
+  });
+  srv.on("tlsClientError", (_err, s) => s.destroy());
+  srv.on("error", () => {});
+  await new Promise<void>((resolve, reject) => {
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      srv.off("error", reject);
+      resolve();
+    });
+  });
+  const port = (srv.address() as net.AddressInfo).port;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const cli = tls.connect(
+        {
+          host: "127.0.0.1",
+          port,
+          ca: caCertPem,
+          rejectUnauthorized: true,
+          ...(servername ? { servername } : {}),
+        },
+        () => {
+          cli.end();
+          resolve();
+        },
+      );
+      cli.on("error", (err) => {
+        cli.destroy();
+        reject(err);
+      });
+    });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    for (const s of sockets) s.destroy();
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
 }

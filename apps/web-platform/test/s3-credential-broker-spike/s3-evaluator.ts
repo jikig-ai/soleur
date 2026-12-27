@@ -5,6 +5,11 @@
  * Strictly quarantined under `apps/web-platform/test/s3-credential-broker-spike/`.
  */
 
+import {
+  TENANT_JWT_DEFAULT_TTL_SEC,
+  TENANT_JWT_REFRESH_ELAPSED_SEC,
+} from "./jwt-refresh-broker";
+
 export const S3_THRESHOLDS = Object.freeze({
   minStreamingTurns: 5,
   minDeltasPerTurn: 50,
@@ -12,10 +17,13 @@ export const S3_THRESHOLDS = Object.freeze({
   maxIncrementalBrokerP95Ms: 15,
   maxTotalLocalP95Ms: 50,
   maxLocalP50Ms: 5,
-  expectedJwtTtlSec: 600,
-  expectedJwtRefreshElapsedSec: 150,
+  expectedJwtTtlSec: TENANT_JWT_DEFAULT_TTL_SEC,
+  expectedJwtRefreshElapsedSec: TENANT_JWT_REFRESH_ELAPSED_SEC,
   maxDeniedJtiLatencyMs: 100,
 });
+
+const isNonNegFinite = (n: number): boolean => Number.isFinite(n) && n >= 0;
+const isNonNegInt = (n: number): boolean => Number.isSafeInteger(n) && n >= 0;
 
 export interface S3GateMeasurements {
   readonly s3_1_modelBrokerSwap: {
@@ -26,10 +34,12 @@ export interface S3GateMeasurements {
     readonly wrongPlaceholderRejected: boolean;
     readonly crossSchemeHeaderRejected: boolean;
     readonly nonAllowlistedPath404: boolean;
+    readonly nonPostMethod404: boolean;
     readonly upgrade101Refused502: boolean;
   };
   readonly s3_2_streamingAndRetry: {
     readonly turnsCompleted: number;
+    readonly minDeltasPerTurnObserved: number;
     readonly totalDeltasReceived: number;
     readonly droppedOrCorruptedDeltas: number;
     readonly directRunscP95Ms: number;
@@ -51,7 +61,9 @@ export interface S3GateMeasurements {
   readonly s3_4_offlineJwtRefresh: {
     readonly ttlSec: number;
     readonly audienceMatches: boolean;
+    readonly jtiUuidValid: boolean;
     readonly offlineZeroWsMintSucceeded: boolean;
+    readonly refreshElapsedSec: number;
     readonly proactiveRefreshAt150sElapsed: boolean;
     readonly singleflightCoalescedToOneMint: boolean;
     readonly deniedJtiFailClosed: boolean;
@@ -62,6 +74,7 @@ export interface S3GateMeasurements {
   readonly s3_5_gvisorEgressCarrier: {
     readonly curlInjectedThroughUds: boolean;
     readonly gitLsRemoteInjectedThroughUds: boolean;
+    readonly gitCloneInjectedThroughUds: boolean;
     readonly gitPushInjectedThroughUds: boolean;
     readonly nodeFetchInjectedThroughUds: boolean;
     readonly nonInjectCertRejected: boolean;
@@ -87,9 +100,13 @@ export interface S3GateMeasurements {
     readonly directPrivateNetBlockedInSandbox: boolean;
     readonly proxyDenyCidrsRefused403: boolean;
     readonly proxyPort80Refused403: boolean;
+    readonly proxyNonAllowlistedHostRefused403: boolean;
     readonly proxyMultiDotSpellingRefused403: boolean;
     readonly proxySniMismatchRefused: boolean;
     readonly proxyBadAuthRefused407: boolean;
+    readonly proxyMissingAuthRefused407: boolean;
+    readonly proxyNonConnectRefused405: boolean;
+    readonly proxyMalformedTargetRefused400: boolean;
     readonly proxyPlainHttpIn443Refused: boolean;
     readonly logSecretHits: number;
     readonly logBodyHits: number;
@@ -120,15 +137,25 @@ export function evaluateS3Measurements(m: S3GateMeasurements): S3EvaluationSumma
     s1.wrongPlaceholderRejected &&
     s1.crossSchemeHeaderRejected &&
     s1.nonAllowlistedPath404 &&
+    s1.nonPostMethod404 &&
     s1.upgrade101Refused502;
 
   const s2 = m.s3_2_streamingAndRetry;
   const g2 =
+    isNonNegInt(s2.turnsCompleted) &&
     s2.turnsCompleted >= S3_THRESHOLDS.minStreamingTurns &&
+    isNonNegInt(s2.minDeltasPerTurnObserved) &&
+    s2.minDeltasPerTurnObserved >= S3_THRESHOLDS.minDeltasPerTurn &&
+    isNonNegInt(s2.totalDeltasReceived) &&
     s2.totalDeltasReceived >= S3_THRESHOLDS.minTotalDeltas &&
+    isNonNegInt(s2.droppedOrCorruptedDeltas) &&
     s2.droppedOrCorruptedDeltas === 0 &&
+    isNonNegFinite(s2.directRunscP95Ms) &&
+    isNonNegFinite(s2.incrementalBrokerP95Ms) &&
     s2.incrementalBrokerP95Ms <= S3_THRESHOLDS.maxIncrementalBrokerP95Ms &&
+    isNonNegFinite(s2.brokeredRunscP95Ms) &&
     s2.brokeredRunscP95Ms <= S3_THRESHOLDS.maxTotalLocalP95Ms &&
+    isNonNegFinite(s2.brokeredRunscP50Ms) &&
     s2.brokeredRunscP50Ms <= S3_THRESHOLDS.maxLocalP50Ms &&
     s2.retry429PassedThrough &&
     s2.retry529PassedThrough &&
@@ -145,12 +172,17 @@ export function evaluateS3Measurements(m: S3GateMeasurements): S3EvaluationSumma
 
   const s4 = m.s3_4_offlineJwtRefresh;
   const g4 =
+    isNonNegInt(s4.ttlSec) &&
     s4.ttlSec === S3_THRESHOLDS.expectedJwtTtlSec &&
     s4.audienceMatches &&
+    s4.jtiUuidValid &&
     s4.offlineZeroWsMintSucceeded &&
+    isNonNegInt(s4.refreshElapsedSec) &&
+    s4.refreshElapsedSec === S3_THRESHOLDS.expectedJwtRefreshElapsedSec &&
     s4.proactiveRefreshAt150sElapsed &&
     s4.singleflightCoalescedToOneMint &&
     s4.deniedJtiFailClosed &&
+    isNonNegFinite(s4.deniedJtiLatencyMs) &&
     s4.deniedJtiLatencyMs <= S3_THRESHOLDS.maxDeniedJtiLatencyMs &&
     s4.rateLimitMappedToRotation &&
     s4.zeroServiceRoleOrOtpLeaked;
@@ -159,6 +191,7 @@ export function evaluateS3Measurements(m: S3GateMeasurements): S3EvaluationSumma
   const g5 =
     s5.curlInjectedThroughUds &&
     s5.gitLsRemoteInjectedThroughUds &&
+    s5.gitCloneInjectedThroughUds &&
     s5.gitPushInjectedThroughUds &&
     s5.nodeFetchInjectedThroughUds &&
     s5.nonInjectCertRejected &&
@@ -166,6 +199,7 @@ export function evaluateS3Measurements(m: S3GateMeasurements): S3EvaluationSumma
 
   const s6 = m.s3_6_criterion1ZeroSecrets;
   const g6 =
+    isNonNegInt(s6.sandboxSecretHits) &&
     s6.sandboxSecretHits === 0 &&
     s6.inSandboxPositiveControlFound &&
     s6.outsideHostPositiveControlFound &&
@@ -187,11 +221,17 @@ export function evaluateS3Measurements(m: S3GateMeasurements): S3EvaluationSumma
     s8.directPrivateNetBlockedInSandbox &&
     s8.proxyDenyCidrsRefused403 &&
     s8.proxyPort80Refused403 &&
+    s8.proxyNonAllowlistedHostRefused403 &&
     s8.proxyMultiDotSpellingRefused403 &&
     s8.proxySniMismatchRefused &&
     s8.proxyBadAuthRefused407 &&
+    s8.proxyMissingAuthRefused407 &&
+    s8.proxyNonConnectRefused405 &&
+    s8.proxyMalformedTargetRefused400 &&
     s8.proxyPlainHttpIn443Refused &&
+    isNonNegInt(s8.logSecretHits) &&
     s8.logSecretHits === 0 &&
+    isNonNegInt(s8.logBodyHits) &&
     s8.logBodyHits === 0 &&
     s8.logScannerPositiveControlFound;
 
@@ -199,12 +239,12 @@ export function evaluateS3Measurements(m: S3GateMeasurements): S3EvaluationSumma
     {
       gate: "S3-1",
       passed: g1,
-      detail: `api_key=${s1.apiKeyTurnSucceeded}, oauth_token=${s1.oauthTokenTurnSucceeded}, xor=${s1.xorEnvVerified}, 404=${s1.nonAllowlistedPath404}, 101->502=${s1.upgrade101Refused502}`,
+      detail: `api_key=${s1.apiKeyTurnSucceeded}, oauth_token=${s1.oauthTokenTurnSucceeded}, xor=${s1.xorEnvVerified}, 404=${s1.nonAllowlistedPath404 && s1.nonPostMethod404}, 101->502=${s1.upgrade101Refused502}`,
     },
     {
       gate: "S3-2",
       passed: g2,
-      detail: `turns=${s2.turnsCompleted}, deltas=${s2.totalDeltasReceived}, dropped=${s2.droppedOrCorruptedDeltas}, p50=${s2.brokeredRunscP50Ms.toFixed(2)}ms, p95=${s2.brokeredRunscP95Ms.toFixed(2)}ms, incP95=${s2.incrementalBrokerP95Ms.toFixed(2)}ms`,
+      detail: `turns=${s2.turnsCompleted}, minPerTurn=${s2.minDeltasPerTurnObserved}, deltas=${s2.totalDeltasReceived}, dropped=${s2.droppedOrCorruptedDeltas}, p50=${s2.brokeredRunscP50Ms.toFixed(2)}ms, p95=${s2.brokeredRunscP95Ms.toFixed(2)}ms, incP95=${s2.incrementalBrokerP95Ms.toFixed(2)}ms`,
     },
     {
       gate: "S3-3",
@@ -214,12 +254,12 @@ export function evaluateS3Measurements(m: S3GateMeasurements): S3EvaluationSumma
     {
       gate: "S3-4",
       passed: g4,
-      detail: `ttl=${s4.ttlSec}s, refresh150s=${s4.proactiveRefreshAt150sElapsed}, coalesced=${s4.singleflightCoalescedToOneMint}, deniedJtiMs=${s4.deniedJtiLatencyMs.toFixed(2)}ms`,
+      detail: `ttl=${s4.ttlSec}s, refreshAt=${s4.refreshElapsedSec}s, jtiUuid=${s4.jtiUuidValid}, coalesced=${s4.singleflightCoalescedToOneMint}, deniedJtiMs=${s4.deniedJtiLatencyMs.toFixed(2)}ms`,
     },
     {
       gate: "S3-5",
       passed: g5,
-      detail: `curl=${s5.curlInjectedThroughUds}, gitLsRemote=${s5.gitLsRemoteInjectedThroughUds}, gitPush=${s5.gitPushInjectedThroughUds}, fetch=${s5.nodeFetchInjectedThroughUds}, ncReject=${s5.nonInjectCertRejected && s5.ipLiteralCertRejected}`,
+      detail: `curl=${s5.curlInjectedThroughUds}, gitLsRemote=${s5.gitLsRemoteInjectedThroughUds}, gitClone=${s5.gitCloneInjectedThroughUds}, gitPush=${s5.gitPushInjectedThroughUds}, fetch=${s5.nodeFetchInjectedThroughUds}, ncReject=${s5.nonInjectCertRejected && s5.ipLiteralCertRejected}`,
     },
     {
       gate: "S3-6",
@@ -234,7 +274,7 @@ export function evaluateS3Measurements(m: S3GateMeasurements): S3EvaluationSumma
     {
       gate: "S3-8",
       passed: g8,
-      detail: `l3Blocked=${s8.directLoopbackBlockedInSandbox && s8.directMetadataBlockedInSandbox && s8.directPrivateNetBlockedInSandbox}, l7Controls=${s8.proxyDenyCidrsRefused403 && s8.proxyMultiDotSpellingRefused403 && s8.proxySniMismatchRefused && s8.proxyPlainHttpIn443Refused}, logHits=${s8.logSecretHits}/${s8.logBodyHits}`,
+      detail: `l3Blocked=${s8.directLoopbackBlockedInSandbox && s8.directMetadataBlockedInSandbox && s8.directPrivateNetBlockedInSandbox}, l7Controls=${s8.proxyDenyCidrsRefused403 && s8.proxyPort80Refused403 && s8.proxyNonAllowlistedHostRefused403 && s8.proxyMultiDotSpellingRefused403 && s8.proxySniMismatchRefused && s8.proxyBadAuthRefused407 && s8.proxyMissingAuthRefused407 && s8.proxyNonConnectRefused405 && s8.proxyMalformedTargetRefused400 && s8.proxyPlainHttpIn443Refused}, logHits=${s8.logSecretHits}/${s8.logBodyHits}`,
     },
   ];
 

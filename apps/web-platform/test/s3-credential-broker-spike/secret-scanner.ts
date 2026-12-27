@@ -19,7 +19,7 @@ export interface SecretScanSurface {
 export interface SecretScanHit {
   readonly surface: string;
   readonly label: string;
-  readonly encoding: "raw" | "base64" | "url";
+  readonly encoding: "raw" | "base64" | "base64url" | "hex" | "url";
 }
 
 export interface SecretScanResult {
@@ -32,24 +32,60 @@ export interface SecretScanResult {
 }
 
 /**
- * Generates all encoded variants of a secret needle (raw, base64, URL-encoded)
- * so an attacker or serializer cannot smuggle a secret past a literal-only scan.
+ * Generates all encoded variants of a secret needle (raw, 0/1/2-byte phase-aligned
+ * interior base64 & base64url slices so Basic/Bearer prefixed encodings are caught,
+ * hex, and URL-encoded) so an attacker or serializer cannot smuggle a secret past
+ * a literal-only scan.
  */
 function expandNeedleVariants(needle: SecretNeedle): readonly {
   readonly label: string;
-  readonly encoding: "raw" | "base64" | "url";
+  readonly encoding: "raw" | "base64" | "base64url" | "hex" | "url";
   readonly value: string;
 }[] {
-  const variants: { label: string; encoding: "raw" | "base64" | "url"; value: string }[] = [
-    { label: needle.label, encoding: "raw", value: needle.raw },
-  ];
-  const b64 = Buffer.from(needle.raw, "utf8").toString("base64").replace(/=+$/, "");
-  if (b64.length >= 12 && b64 !== needle.raw) {
-    variants.push({ label: needle.label, encoding: "base64", value: b64 });
+  const seen = new Set<string>();
+  const variants: { label: string; encoding: "raw" | "base64" | "base64url" | "hex" | "url"; value: string }[] = [];
+  const push = (encoding: "raw" | "base64" | "base64url" | "hex" | "url", value: string): void => {
+    if (value.length === 0) return;
+    const key = `${encoding}:${value}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    variants.push({ label: needle.label, encoding, value });
+  };
+
+  push("raw", needle.raw);
+
+  const rawBuf = Buffer.from(needle.raw, "utf8");
+  const b64Aligned0 = rawBuf.toString("base64").replace(/=+$/, "");
+  if (b64Aligned0.length >= 12 && b64Aligned0 !== needle.raw) {
+    push("base64", b64Aligned0);
+    const b64Url0 = b64Aligned0.replace(/\+/g, "-").replace(/\//g, "_");
+    if (b64Url0 !== b64Aligned0) push("base64url", b64Url0);
   }
+  // Phase-shifted base64/base64url interior substrings (offsets 0, 1, 2) catch Basic/Bearer-prefixed
+  // encodings such as base64("x-access-token:" + secret) or base64("Bearer " + secret).
+  if (rawBuf.length >= 9) {
+    for (const prefixLen of [0, 1, 2]) {
+      const padded = Buffer.concat([Buffer.alloc(prefixLen, 0x41), rawBuf]);
+      const fullB64 = padded.toString("base64");
+      const startChars = prefixLen === 0 ? 0 : 4;
+      const endChars = Math.floor(padded.length / 3) * 4;
+      const interior = fullB64.slice(startChars, endChars);
+      if (interior.length >= 12) {
+        push("base64", interior);
+        const interiorUrl = interior.replace(/\+/g, "-").replace(/\//g, "_");
+        if (interiorUrl !== interior) push("base64url", interiorUrl);
+      }
+    }
+  }
+
+  const hex = rawBuf.toString("hex");
+  if (hex.length >= 16) {
+    push("hex", hex);
+  }
+
   const urlEnc = encodeURIComponent(needle.raw);
   if (urlEnc !== needle.raw) {
-    variants.push({ label: needle.label, encoding: "url", value: urlEnc });
+    push("url", urlEnc);
   }
   return variants;
 }

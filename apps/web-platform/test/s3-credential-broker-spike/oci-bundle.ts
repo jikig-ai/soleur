@@ -98,9 +98,24 @@ function isBindMount(mount: OciMount): boolean {
   return mount.type === "bind" || opts.includes("bind") || opts.includes("rbind");
 }
 
+const FORBIDDEN_HOME_DOTDIR_RE = /^\/home\/[^/]+\/\.(?:local|config|claude|ssh|aws|gnupg)$/;
+
 function isForbiddenHostSource(posixPath: string): boolean {
   const norm = path.posix.normalize(posixPath);
-  return norm === "/" || norm === "/dev" || norm.startsWith("/dev/") || norm === "/run" || norm === "/var/run";
+  return (
+    norm === "/" ||
+    norm === "/dev" ||
+    norm.startsWith("/dev/") ||
+    norm === "/run" ||
+    norm.startsWith("/run/") ||
+    norm === "/var/run" ||
+    norm.startsWith("/var/run/") ||
+    norm === "/proc" ||
+    norm.startsWith("/proc/") ||
+    norm === "/sys" ||
+    norm.startsWith("/sys/") ||
+    FORBIDDEN_HOME_DOTDIR_RE.test(norm)
+  );
 }
 
 /**
