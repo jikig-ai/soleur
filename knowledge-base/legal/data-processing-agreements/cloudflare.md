@@ -64,8 +64,20 @@ Every Cloudflare resource declared for `PA-42` is pinned by the closed-set HCL g
 The scope statements in the frontmatter (`scope_note`, `register_activity_refs`) and in the opening paragraph describe sections 1 to 4 only.
 
 - **Role:** Cloudflare, Inc. is a processor for this storage, and a sub-processor where a customer DPA applies.
-- **Data:** encrypted repository content and history. The copies are encrypted before upload and Cloudflare holds no key.
-- **Storage:** a dedicated R2 bucket on the `Soleur` account with jurisdiction `eu`. The jurisdiction fixes the storage location. It is not the transfer safeguard.
+- **Data:** encrypted repository content and history, workspace identifiers and removal times. The copies are encrypted before upload and Cloudflare holds no key.
+- **Storage:** a dedicated R2 bucket with jurisdiction `eu`, in a separate Cloudflare account that holds only this bucket. The jurisdiction fixes the storage location. It is not the transfer safeguard.
 - **Transfer:** Chapter V GDPR applies, because Cloudflare, Inc. is a US importer. Mechanism: EU-US DPF, with SCCs as fallback.
 - **Instrument:** no new contract. Customer DPA v6.4 defines its services broadly enough to include R2 (CLO ruling on #14799).
-- **Not verified:** the live DPF listing, and the DPA acceptance record on the `Soleur` account. Both go into the TIA note, which must be filed before the first real backup.
+- **Terms:** the same standard terms and DPA as the first account, with no separate DPA to sign. The first account's acceptance is not assumed to carry over (CLO confirmation of 2026-12-27).
+- **Not verified:** the live DPF listing, and the account record below. Both go into the TIA note, which must be filed before the first real backup.
+
+**Account record. NOT FILLED IN: the account does not exist in this record yet.** Fill in every row before the bucket is created. Updated Cloudflare terms take effect on 2027-01-15: read them again then, and before the first real backup if that is later.
+
+| Field | Value |
+|---|---|
+| Account id | `[TO FILL IN: account id]` |
+| Contracting entity and country (billing profile) | `[TO FILL IN: contracting entity and country]` |
+| Acceptance date | `[TO FILL IN: acceptance date]` |
+| Terms version | `[TO FILL IN: terms version]` |
+| DPA version (6.4 when the CLO read it) | `[TO FILL IN: DPA version]` |
+| Holds only this bucket | `[TO FILL IN: confirmed on date]` |

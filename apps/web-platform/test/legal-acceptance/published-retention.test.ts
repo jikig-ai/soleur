@@ -44,6 +44,10 @@ const COUNTS_PRESENT = [
   "it returns the name of the text, the current text's fingerprint, the total number of records, for each text fingerprint how many records carry it, and whether every record carries the current text's fingerprint.",
   "Unlike the status check, which answers only about the one configured account and only for a text fingerprint that the caller supplies, it is not limited to one account and it shows which text fingerprints the records carry",
 ];
+// The backup removal record (#14799) also ends "and nothing else". That sentence is about another
+// record, so exactly it, and no other use of the phrase, is left out of the COUNTS_ABSENT check.
+const REMOVAL_RECORD_SENTENCE =
+  "For each one it makes a record of the workspace identifier and the time it noticed the removal, and nothing else.";
 const COUNTS_ABSENT = ["and nothing else", "which the status check already gives to the same reader"];
 const MONITORING_NEW = [
   "which of the following an event carries depends on the event, and no event carries all of them: the name of the text, the version,",
@@ -200,7 +204,8 @@ describe.each(DOCS)("published %s", (doc) => {
     for (const o of MONITORING_OLD) expect(body).not.toContain(o);
     expect(body).not.toContain("choice, text fingerprint, record age");
     for (const m of COUNTS_PRESENT) expect(count(body, m)).toBe(1);
-    for (const a of COUNTS_ABSENT) expect(body).not.toContain(a);
+    const withoutRemovalRecord = body.replace(REMOVAL_RECORD_SENTENCE, "");
+    for (const a of COUNTS_ABSENT) expect(withoutRemovalRecord).not.toContain(a);
   });
 
   if (doc === "privacy-policy") {
