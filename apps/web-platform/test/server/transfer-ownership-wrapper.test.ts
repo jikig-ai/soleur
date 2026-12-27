@@ -78,6 +78,16 @@ describe("transferWorkspaceOwnership wrapper", () => {
     });
   });
 
+  test("(#14597) a transfer ends the former owner's sessions and preparing pushes in this workspace; a refused one ends nothing", async () => {
+    const transfer = { callerUserId: CALLER_ID, workspaceId: WORKSPACE_ID, newOwnerUserId: NEW_OWNER_ID, attestationText: ATTESTATION };
+    await transferWorkspaceOwnership(transfer);
+    expect(mockAbortSessions.mock.calls).toEqual([[WORKSPACE_ID, CALLER_ID]]);
+    mockAbortSessions.mockClear();
+    mockRpc.mockResolvedValue({ data: null, error: { message: "caller is not the workspace owner" } });
+    await transferWorkspaceOwnership(transfer);
+    expect(mockAbortSessions).not.toHaveBeenCalled();
+  });
+
   test("short-circuits self-transfer before reaching the RPC", async () => {
     const result = await transferWorkspaceOwnership({
       callerUserId: CALLER_ID,

@@ -307,7 +307,7 @@ export type ReapDeps = Pick<ReconcilerDeps, "reap" | "abortSessions" | "drainSes
 export function defaultReapDeps(): ReapDeps {
   return {
     reap: (id) => reapWorkspaceTenantArtifacts(id),
-    abortSessions: (id) => abortAllSessionsForWorkspace(id),
+    abortSessions: (id) => abortAllSessionsForWorkspace(id, "workspace_erased"),
     drainSessions: (id) =>
       drainBeforeReap(() => waitForWorkspaceSessionsToDeregister(id), log, { workspaceIdHashPrefix: idHashPrefix(id) }),
     holdsLease: (id) => holdsWorktreeLeaseFor(id),

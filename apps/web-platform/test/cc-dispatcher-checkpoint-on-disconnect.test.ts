@@ -53,7 +53,8 @@ import {
   __resetDispatcherForTests,
   __setCcRunnerForTests,
 } from "@/server/cc-dispatcher";
-import type { SoleurGoRunner } from "@/server/soleur-go-runner";
+import type { CloseQueryReason, SoleurGoRunner } from "@/server/soleur-go-runner";
+import { __resetApprovedPushRunsForTests, beginApprovedPushRun } from "@/server/approved-push-runs";
 
 function seedBashGate(userId: string, conversationId: string) {
   const session = {
@@ -139,6 +140,35 @@ describe("#5356 handleCcCloseQuery", () => {
     expect(mockCheckpointForConversation).toHaveBeenCalledTimes(1);
     // Drained synchronously, independent of the still-pending checkpoint.
     expect(gateIsLive("u-s", "conv-s")).toBe(false);
+  });
+});
+
+describe("#14597 a session end stops an approved push that has not started", () => {
+  const run = (userId = "u-p", conversationId = "conv-p") => beginApprovedPushRun({ userId, conversationId, workspaceId: "ws-p" });
+  beforeEach(() => {
+    __resetDispatcherForTests();
+    __resetApprovedPushRunsForTests();
+  });
+  afterEach(() => __resetApprovedPushRunsForTests());
+
+  it.each<[CloseQueryReason | undefined, string]>([
+    [undefined, "unspecified"],
+    ["stale-resume", "stale-resume"],
+    ["auth-failed", "auth-failed"],
+    ["workspace-recloned", "workspace-recloned"],
+    ["installation-not-bound", "installation-not-bound"],
+  ])("reason %s: ended as session_end with the close reason, every run of that conversation and no other", (reason, closeReason) => {
+    const [a, b, otherConversation, otherUser] = [run(), run(), run("u-p", "conv-q"), run("u-q", "conv-p")];
+    handleCcCloseQuery({ conversationId: "conv-p", userId: "u-p", reason });
+    for (const r of [a, b]) expect(r.ended).toMatchObject({ endedBy: "session_end", closeReason });
+    expect([otherConversation.ended, otherUser.ended]).toEqual([undefined, undefined]);
+  });
+
+  it("a lost connection does not end it", () => {
+    const r = run();
+    handleCcCloseQuery({ conversationId: "conv-p", userId: "u-p", reason: "disconnected" });
+    expect(r.ended).toBeUndefined();
+    expect(r.signal.aborted).toBe(false);
   });
 });
 

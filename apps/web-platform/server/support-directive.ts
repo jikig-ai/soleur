@@ -80,6 +80,8 @@ export const SUPPORT_EXTRA_DISALLOWED_TOOLS: readonly string[] = [
   "AskUserQuestion",
   "TodoWrite",
   "ExitPlanMode",
+  "EnterWorktree",
+  "ExitWorktree",
 ];
 
 /**
