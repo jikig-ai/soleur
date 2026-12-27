@@ -7,6 +7,7 @@
  * Devin:  Skill tool (`soleur:<skill>`), run_subagent (agents), `/soleur:<command>` slash commands.
  * Cursor: `/go` and `/sync` stay bare; every other skill and agent is `/soleur-<name>`. Slice 1 does not detect this harness.
  * OpenCode: bare skill ids (the registration key), agents via the subagent tool keyed on the path id.
+ * Vibe:     `skill` tool (`soleur:<skill>`) / `/soleur:<skill>`, `task` tool (`soleur:<hyphen-stem>`), `/soleur:<command>` slash commands.
  *
  * Skills and go.md must call these helpers (or follow routingInstructions) — never improvise workflows.
  */
@@ -20,10 +21,11 @@ import {
   PLUGIN_ROOT,
 } from "./agent-registry";
 import { cursorAgentSlash, cursorSkillSlash } from "../scripts/sync-cursor-name-map";
+import { agentIdToVibeSubagent } from "../scripts/sync-vibe-adapter";
 import { behindSyncInstructions, GH_STDOUT_ONLY_READ } from "./pr-merge-poll";
 import { pipelineInvocationSuffix, workflowFidelityInstructions } from "./workflow-fidelity";
 
-export type Harness = "claude" | "grok" | "codex" | "devin" | "cursor" | "opencode" | "antigravity" | "unknown";
+export type Harness = "claude" | "grok" | "codex" | "devin" | "cursor" | "opencode" | "antigravity" | "vibe" | "unknown";
 
 /** Env vars set by Antigravity CLI / Google Gemini CLI. */
 const ANTIGRAVITY_ENV_MARKERS = [
@@ -56,7 +58,7 @@ export interface SkillInvocation {
 
 export interface AgentSpawn {
   harness: Harness;
-  tool: "Task" | "spawn_subagent" | "spawn_agent" | "run_subagent" | "invoke_subagent" | "subagent";
+  tool: "Task" | "spawn_subagent" | "spawn_agent" | "run_subagent" | "invoke_subagent" | "subagent" | "task";
   agent: string;
   prompt: string;
   instruction: string;
@@ -127,6 +129,13 @@ const LIVENESS_CAPABILITIES: Record<Harness, LivenessCapabilities> = {
     childDiskHeartbeat: false,
     subagentHooks: false,
   },
+  vibe: {
+    harness: "vibe",
+    inBandNudge: false,
+    asyncWait: true,
+    childDiskHeartbeat: true,
+    subagentHooks: true,
+  },
   unknown: {
     harness: "unknown",
     inBandNudge: false,
@@ -169,13 +178,13 @@ export function normalizeAgentName(agent: string): string {
 
 /**
  * Detect the active harness from environment markers and process metadata.
- * Detection order: CLAUDECODE → OPENCODE → ANTIGRAVITY_* → GROK_* → CODEX_THREAD_ID → DEVIN_* → process title/argv heuristics.
+ * Detection order: CLAUDECODE → OPENCODE → VIBE_SESSION → ANTIGRAVITY_* → GROK_* → CODEX_THREAD_ID → DEVIN_* → process title/argv heuristics.
  *
- * OPENCODE is checked second, and before the config-path markers, on purpose. OpenCode injects it
- * into the environment of every process it spawns as a tool call — and into nothing else: a clean
- * env, `opencode serve`, `opencode acp`, and the session runtime process itself all lack it
- * (measurements.md §1.1). GROK_HOME / DEVIN_HOME are installation *paths* that a shell profile can
- * export into any session, so they must not be able to shadow a marker OpenCode injects itself.
+ * OPENCODE and VIBE_SESSION are checked before the config-path markers on purpose. OpenCode
+ * injects OPENCODE and Mistral Vibe injects VIBE_SESSION=1 (`vibe/core/utils/shell.py`) into the
+ * environment of every tool/hook subprocess — and into nothing else. GROK_HOME / DEVIN_HOME /
+ * VIBE_HOME are installation or config *paths* that a shell profile can export into any session,
+ * so they must not shadow a session-injected marker (and VIBE_HOME alone never classifies as vibe).
  * CLAUDECODE keeps the first position the existing precedence tests pin.
  *
  * `AI_AGENT=opencode` is present in the same arm but is deliberately NOT the predicate: the name is
@@ -188,6 +197,10 @@ export function detectHarness(env: NodeJS.ProcessEnv = process.env): Harness {
 
   if (env.OPENCODE) {
     return "opencode";
+  }
+
+  if (env.VIBE_SESSION) {
+    return "vibe";
   }
 
   for (const key of ANTIGRAVITY_ENV_MARKERS) {
@@ -226,6 +239,9 @@ export function detectHarness(env: NodeJS.ProcessEnv = process.env): Harness {
     if (title.includes("devin") || /\bdevin\b/.test(argv)) {
       return "devin";
     }
+    if (title.includes("vibe") || /\bvibe\b/.test(argv)) {
+      return "vibe";
+    }
   }
 
   return "unknown";
@@ -262,6 +278,10 @@ export function formatSkillInvocation(skill: string, args?: string): string {
   if (harness === "antigravity") {
     const command = trimmedArgs ? `/soleur:${name} ${trimmedArgs}` : `/soleur:${name}`;
     return command;
+  }
+
+  if (harness === "vibe") {
+    return trimmedArgs ? `/soleur:${name} ${trimmedArgs}` : `/soleur:${name}`;
   }
 
   // Claude's operator-typed form is the slash command, exactly as the codex/grok/devin arms
@@ -356,6 +376,24 @@ export function invokeSkill(skill: string, args?: string): SkillInvocation {
     };
   }
 
+  if (harness === "vibe") {
+    const command = `soleur:${name}`;
+    return {
+      harness,
+      tool: "skill",
+      command,
+      args: trimmedArgs,
+      instruction:
+        `Load the registered Soleur skill \`${command}\` via the **skill** tool (or slash command \`/${command}\`). ` +
+        "If unavailable, read the installed `skills/" +
+        name +
+        "/SKILL.md` under the materialized Vibe plugin directory and follow every required phase. " +
+        "Do NOT improvise workflow steps." +
+        (trimmedArgs ? ` Use these arguments as $ARGUMENTS: ${trimmedArgs}` : "") +
+        pipelineSuffix,
+    };
+  }
+
   const command = `soleur:${name}`;
   return {
     harness: harness === "claude" ? "claude" : harness,
@@ -415,6 +453,14 @@ export function formatAgentSpawn(agent: string, prompt: string): string {
     return (
       `Use the **subagent** tool with subagent_type \`${pathId}\` ` +
       `(OpenCode's path-derived id; canonical id \`${agentId}\`) and this prompt:\n\n${prompt}`
+    );
+  }
+
+  if (harness === "vibe") {
+    const vibeId = agentIdToVibeSubagent(agentId);
+    return (
+      `Use the **task** tool with agent \`${vibeId}\` ` +
+      `(Mistral Vibe plugin subagent id; canonical id \`${agentId}\`; depth-1 — subagents cannot spawn nested subagents) and this prompt:\n\n${prompt}`
     );
   }
 
@@ -527,6 +573,27 @@ export function spawnAgent(agent: string, prompt: string): AgentSpawn {
         `Spawn via the **subagent** tool with subagent_type \`${pathId}\` ` +
         `(OpenCode's path-derived id for \`${entry.id}\`; a path id needs \`mode: subagent\`, which ` +
         "the generated tree sets). Inherit the session model and permissions. " +
+        "Pass the prompt verbatim — do NOT substitute a manual workflow.",
+    };
+  }
+
+  if (harness === "vibe") {
+    const entries = discoverAgentEntries().filter(
+      (entry) => entry.id === agentId || entry.name === agentId,
+    );
+    if (entries.length !== 1) {
+      throw new Error(`Unknown or ambiguous Soleur agent: ${agent}`);
+    }
+    const entry = entries[0];
+    const vibeId = agentIdToVibeSubagent(entry.id);
+    return {
+      harness,
+      tool: "task",
+      agent: vibeId,
+      prompt: `Apply the Mistral Vibe compatibility instructions at ${resolve(PLUGIN_ROOT, "vibe/INSTRUCTIONS.md")}.\n\n${prompt}`,
+      instruction:
+        `Spawn via the **task** tool with agent \`${vibeId}\` ` +
+        `(Mistral Vibe plugin subagent for \`${entry.id}\`; subagents are depth-1 and inherit the session model). ` +
         "Pass the prompt verbatim — do NOT substitute a manual workflow.",
     };
   }
@@ -697,6 +764,19 @@ export function pollInstructions(harness: Harness): string {
         behind,
       ].join("\n");
 
+    case "vibe":
+      return [
+        "**Merge/deploy polling (Mistral Vibe)**",
+        "- Poll `gh pr view --json state,mergeStateStatus` on every tick — **pending checks alone miss BEHIND**.",
+        `- ${GH_STDOUT_ONLY_READ}`,
+        "- Use the **bash** tool with bounded `gh` probes. Mistral Vibe has no Monitor or AwaitShell primitive, so run the canonical sync block inside a bounded foreground loop with a deadline exit and a probe-error exit.",
+        "- NEVER ask the operator to monitor merge, CI, or deploy — you own the wait.",
+        "- After `/soleur:ship` merges: poll release workflows, invoke `/soleur:postmerge`, then emit `<promise>DONE</promise>` (advisory on this harness — `session_end` hooks are non-blocking, ADR-357).",
+        "- FORBIDDEN: heartbeating on CI while `mergeStateStatus` is `BEHIND` — except when `main` has a merge queue and the PR is armed (the Phase 7 poll prints `[ship.phase7.queue_wait]`: GitHub enqueues it; never sync it by hand until `[ship.phase7.queue_wait_expired]`, a push line, MERGED, a dequeue or any poll exit except `[ship.phase7.disarmed]` (a stop: never sync after it)).",
+        "",
+        behind,
+      ].join("\n");
+
     default:
       return [
         "**Merge/deploy polling**",
@@ -806,6 +886,20 @@ export function routingInstructions(harness: Harness): string {
         "- If a bare id is ambiguous, read `plugins/soleur/skills/<name>/SKILL.md` and follow it in full.",
         "- Read opencode/INSTRUCTIONS.md in the installed plugin for the tool and path mappings.",
         "- **Never improvise** when a route names a skill or an agent — load it with the skill tool or spawn it.",
+        "",
+        fidelity,
+        "",
+        polling,
+      ].join("\n");
+
+    case "vibe":
+      return [
+        "**Harness: Mistral Vibe**",
+        "- Entry points: `/soleur:go`, `/soleur:sync`, `/soleur:help` (Vibe namespaces plugin skills as `soleur:<skill>`).",
+        "- Skills: load via the built-in **skill** tool (`soleur:<skill>`) or `/soleur:<skill>` slash command. Never improvise steps.",
+        "- Agents: spawn via the built-in **task** tool using the plugin subagent id `soleur:<hyphen-stem>` (e.g. `soleur:engineering-cto`). Subagents are depth-1 (cannot spawn nested subagents).",
+        "- Hooks: `pre_tool` enforces fail-closed Bash guards (2-state allow/deny; no `ask` state); `session_end` is non-blocking so `<promise>DONE</promise>` is advisory.",
+        "- Read vibe/INSTRUCTIONS.md in the installed plugin for tool mappings, plugin root resolution, and telemetry opt-out.",
         "",
         fidelity,
         "",

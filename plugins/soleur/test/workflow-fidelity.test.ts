@@ -58,6 +58,8 @@ const HARNESS_ENV_KEYS = [
   "OPENCODE_SESSION_ID",
   "OPENCODE_TERMINAL",
   "AI_AGENT",
+  "VIBE_SESSION",
+  "VIBE_HOME",
 ] as const;
 
 let savedHarnessEnv: Record<string, string | undefined>;
@@ -488,7 +490,7 @@ describe("workflow-fidelity sentinel markers in skills", () => {
   // Asserted per harness because grok/codex/devin/opencode have no blocking Stop hook
   // (OpenCode's `session.idle` is advisory — ADR-291 D3), so for them this string IS the
   // enforcement; claude asserts the same block for parity.
-  for (const harness of ["grok", "codex", "devin", "claude", "opencode"] as const) {
+  for (const harness of ["grok", "codex", "devin", "claude", "opencode", "vibe"] as const) {
     test(`${harness} instructions carry the parked-deliverable contract`, () => {
       const md = workflowFidelityInstructions(harness);
       expect(md).toMatch(/Parking finished work is not a hand-off/i);

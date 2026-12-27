@@ -42,6 +42,8 @@ beforeEach(() => {
     OPENCODE_SESSION_ID: process.env.OPENCODE_SESSION_ID,
     OPENCODE_TERMINAL: process.env.OPENCODE_TERMINAL,
     AI_AGENT: process.env.AI_AGENT,
+    VIBE_SESSION: process.env.VIBE_SESSION,
+    VIBE_HOME: process.env.VIBE_HOME,
   };
   delete process.env.CLAUDECODE;
   delete process.env.CODEX_THREAD_ID;
@@ -55,6 +57,8 @@ beforeEach(() => {
   delete process.env.OPENCODE_SESSION_ID;
   delete process.env.OPENCODE_TERMINAL;
   delete process.env.AI_AGENT;
+  delete process.env.VIBE_SESSION;
+  delete process.env.VIBE_HOME;
 });
 
 afterEach(() => {
@@ -197,6 +201,7 @@ describe("formatSkillInvocation", () => {
       // OpenCode's form is the BARE id — an empty prefix is asserted explicitly below, and
       // `toContain("(args:")` still guards the display-form regression.
       ["OPENCODE", ""],
+      ["VIBE_SESSION", "/soleur:"],
     ] as const) {
       for (const k of [
         "CLAUDECODE",
@@ -204,6 +209,7 @@ describe("formatSkillInvocation", () => {
         "CODEX_THREAD_ID",
         "DEVIN",
         "OPENCODE",
+        "VIBE_SESSION",
       ]) delete process.env[k];
       process.env[env] = "1";
       const out = formatSkillInvocation("plan", "#123");
@@ -473,7 +479,7 @@ describe("routingInstructions", () => {
 
 describe("pollInstructions", () => {
   test("every harness carries the queue-mode exception beside its BEHIND instruction (#9710)", () => {
-    for (const h of ["claude", "grok", "codex", "devin", "opencode", "unknown"] as const) {
+    for (const h of ["claude", "grok", "codex", "devin", "opencode", "vibe", "unknown"] as const) {
       expect(pollInstructions(h)).toContain("[ship.phase7.queue_wait]");
     }
   });

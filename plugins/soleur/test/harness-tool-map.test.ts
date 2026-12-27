@@ -9,6 +9,7 @@ import {
   CODEX_INSTRUCTIONS,
   DEVIN_INSTRUCTIONS,
   OPENCODE_INSTRUCTIONS,
+  VIBE_INSTRUCTIONS,
   isEmptyTranslation,
   parseToolsTable,
   readToolsTable,
@@ -36,12 +37,14 @@ import {
 const codex = readToolsTable(CODEX_INSTRUCTIONS);
 const devin = readToolsTable(DEVIN_INSTRUCTIONS);
 const opencode = readToolsTable(OPENCODE_INSTRUCTIONS);
+const vibe = readToolsTable(VIBE_INSTRUCTIONS);
 
 /** Every adapter table, in one place, so a new harness cannot be added without joining the gate. */
 const TABLES: ReadonlyArray<{ harness: string; table: Map<string, string> }> = [
   { harness: "codex", table: codex },
   { harness: "devin", table: devin },
   { harness: "opencode", table: opencode },
+  { harness: "vibe", table: vibe },
 ];
 
 /** The agent-read corpus is the census population (skills, commands, shims, references, agent bodies). */

@@ -196,7 +196,9 @@ describe("harness-parity tree census (Guard 3)", () => {
     // 2026-10-06: Cursor spellings inside the three existing regions move 21 to 44.
     // 2026-10-19: OpenCode spellings inside the same three regions move 44 to 48 — one `soleur:`
     // site per region plus the Step 2.0 table row; the region count and the file set are unchanged.
-    expect(result.totals.EXEMPT).toBe(48);
+    // 2026-12-27: Mistral Vibe spellings inside the same three regions move 48 to 55 (ADR-357);
+    // the region count (3) and file set (go.md only) are unchanged.
+    expect(result.totals.EXEMPT).toBe(55);
     const goMd = docs.find((d) => d.path === "plugins/soleur/commands/go.md");
     expect(goMd).toBeDefined();
     const starts = (goMd as { text: string }).text.match(/^<!-- harness-forms:start -->$/gm) ?? [];
