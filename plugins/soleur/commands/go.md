@@ -423,7 +423,7 @@ else
     # releases it after the merge, or it expires).
     LEASE_BRANCH="$(git branch --show-current 2>/dev/null)"
     case "$(git rev-parse --show-toplevel 2>/dev/null)" in
-      */.worktrees/*)
+      */.worktrees/*|*/.claude/worktrees/*)
         if [ -n "$LEASE_BRANCH" ]; then
           LEASE_KEY="${LEASE_BRANCH//\//-}"
           if [ -f "${ROOT}/scripts/lib/session-state.sh" ]; then
@@ -593,13 +593,13 @@ See `knowledge-base/project/learnings/2026-05-11-bundle-brainstorm-deliberate-re
 
 ## Step 1: Worktree Context
 
-Run `pwd`. If the path contains `.worktrees/`, extract the feature name and mention it:
+Run `pwd`. If the path contains `worktrees/`, extract the feature name and mention it:
 
 "You're in worktree **feat-[name]**. Want to continue working on this, or start something new?"
 
 If the user wants to continue the current feature, delegate to `soleur:work`. **Claude:** Skill tool (`soleur:work`) with the user input as arguments. **Grok:** Read `plugins/soleur/skills/work/SKILL.md` in this process and run it to completion. Then stop.
 
-**Bare-repo CWD guard.** If `pwd` is NOT inside `.worktrees/` AND `git rev-parse --is-bare-repository` returns `true`, the CWD is a bare-repo root with no working tree. Any Edit/Write to files visible at this path lands on stray untracked content not on any branch, and `node_modules` is not hydrated so typecheck/dev-server commands fail. For file-touching intents (the `fix`/`implement`/`drain`/`review` rows in Step 2), do NOT edit in place — route through `soleur:one-shot` so a proper worktree is created via `worktree-manager.sh`. For read-only intents (questions, exploration, `clo-attestation`, `legal-threshold`), proceed without worktree creation. See `knowledge-base/project/learnings/2026-05-19-bare-repo-grep-and-subagent-infra-claim-verification.md`. Since #10383 an earlier layer exists: `session-rules-loader.sh` emits the `SOLEUR_BARE_ROOT_CWD` marker + `[bare-root-cwd]` redirect block at session start, before any routing — this Step-1 check remains the in-`go` backstop.
+**Bare-repo CWD guard.** If `pwd` is NOT inside a `worktrees/` directory AND `git rev-parse --is-bare-repository` returns `true`, the CWD is a bare-repo root with no working tree. Any Edit/Write to files visible at this path lands on stray untracked content not on any branch, and `node_modules` is not hydrated so typecheck/dev-server commands fail. For file-touching intents (the `fix`/`implement`/`drain`/`review` rows in Step 2), do NOT edit in place — route through `soleur:one-shot` so a proper worktree is created via `worktree-manager.sh`. For read-only intents (questions, exploration, `clo-attestation`, `legal-threshold`), proceed without worktree creation. See `knowledge-base/project/learnings/2026-05-19-bare-repo-grep-and-subagent-infra-claim-verification.md`. Since #10383 an earlier layer exists: `session-rules-loader.sh` emits the `SOLEUR_BARE_ROOT_CWD` marker + `[bare-root-cwd]` redirect block at session start, before any routing — this Step-1 check remains the in-`go` backstop.
 
 ## Step 1.5: Hold routing (pre-route)
 

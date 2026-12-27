@@ -7,7 +7,8 @@
 1. **Create worktree:**
    - Derive feature name: use the first 2-3 descriptive words from the feature description in kebab-case (e.g., "validate my SaaS idea" -> `validate-saas`). If the description is fewer than 3 words, default to `business-validation`.
    - Run `"${CLAUDE_PLUGIN_ROOT}/skills/git-worktree/scripts/worktree-manager.sh" feature <name>`
-   - Set `WORKTREE_PATH`
+   - Exit code 75 is not a failure: do the steps it prints, then work in the directory `EnterWorktree` printed.
+   - Set `WORKTREE_PATH` to the absolute worktree path that was printed
 
 2. **Handle issue:**
    - Parse feature_description for existing issue reference (`#N` pattern)
@@ -18,7 +19,7 @@
 
 3. **Navigate to worktree and create draft PR:**
 
-   Run `cd` to the worktree path from step 1 (e.g., `.worktrees/feat-<name>`), then run `pwd` to verify the path shows `.worktrees/feat-<name>`.
+   Run `cd` to `WORKTREE_PATH` from step 1, then verify that `pwd` prints `WORKTREE_PATH`.
 
    After verifying the path, create a draft PR:
 
@@ -57,7 +58,7 @@
    Validation report: knowledge-base/product/business-validation.md
    Issue: #N (using existing) | #N (created)
    Branch: feat-<name> (if worktree created)
-   Working directory: .worktrees/feat-<name>/ (if worktree created)
+   Working directory: <WORKTREE_PATH> (if worktree created)
 
    Next: Review the validation report. If verdict is GO, run soleur:plan to start building.
    ```

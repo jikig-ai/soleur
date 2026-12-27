@@ -122,6 +122,8 @@ eq "a gap since=unknown reaches back to the line before it, even past 2 h" "$RC/
 
 reset; row $((T0 - 600)) 'alive'; row $((T0 + 3000)) 'alive'; row $((T0 + 3700)) 'start cursor=resumed'; run --until '2026-12-16 03:00:00'
 eq "a start line after --until is not a tail proof" "$RC/$VERDICT/$REASON" "2/not-flowing/tail-unproven"
+reset; row $((T0 - 600)) 'alive'; row $((T0 + 3000)) 'alive'; row $((T0 + 9000)) 'start cursor=resumed'; run --until '2026-12-16 06:00:00'
+ok "a start line newer than every other line is printed when --until is past now" "$(grep -qE '^WARN .* event=start cursor=resumed$' <<< "$OUT"; echo $?)"
 reset; row $((T0 - 600)) 'alive'; row $((T0 + 3000)) 'alive'; row $((T0 + 3700)) "gap since=$((T0 + 3650))000000"; run --until '2026-12-16 03:00:00'
 eq "a gap line after --until is not a tail proof" "$RC/$VERDICT/$REASON" "2/not-flowing/tail-unproven"
 reset; row $((T0 - 600)) 'alive'; row $((T0 + 3000)) 'alive'; row $((T0 + 3650)) 'start cursor=fresh'; row $((T0 + 4000)) 'alive'; run --until '2026-12-16 03:00:00'
@@ -185,7 +187,7 @@ reset; run --until '2026-12-16 03:00:00'
 ok "with --until the fetch is bounded a day past it" "$([[ "$(cat "$WORK/argv")" == *"dt <= toDateTime('2026-12-17 03:00:00')"* ]]; echo $?)"
 
 echo
-MIN_CASES=62
+MIN_CASES=63
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion-jump-log-read: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

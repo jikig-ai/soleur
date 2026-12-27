@@ -191,7 +191,7 @@ export async function DELETE(request: Request) {
   // gets ENOENT mid-operation). Owner-only disconnect, so tearing down the shared
   // clone for everyone is intended. No-op when no session is bound (e.g. solo).
   try {
-    abortAllSessionsForWorkspace(activeWorkspaceId);
+    abortAllSessionsForWorkspace(activeWorkspaceId, "repo_disconnected");
   } catch (abortErr) {
     logger.warn(
       { err: abortErr, userId, workspaceId: activeWorkspaceId },
