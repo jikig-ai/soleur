@@ -3,7 +3,7 @@
 #
 # Every row runs the REAL guard against a TEMP COPY of the tree (tracked + new files,
 # minus knowledge-base/**), mutated one way, then restored from the copy's index. The
-# real worktree is never written.
+# real worktree is never written. Files holding nothing the guard looks for are emptied in the copy (_slim_copy).
 #
 #   (SHKC = the StrictHost-KeyChecking option, UKHF = the UserKnown-HostsFile option,
 #   KHC = the KnownHosts-Command option; spelled split here so this header is not itself
@@ -186,6 +186,10 @@ _track_edit() {
     echo "FATAL: _track_edit expects a path inside \$COPY, got '$1'" >&2
     exit 2
   fi
+  if [[ -f "$COPY/$_rel" && ! -s "$COPY/$_rel" ]]; then
+    echo "FATAL: '$_rel' was emptied by _slim_copy; add it to SLIM_KEEP so this row mutates the real file" >&2
+    exit 2
+  fi
   if [[ -z "${_MODIFIED_SET[$_rel]:-}" ]]; then
     _MODIFIED_SET["$_rel"]=1
     _MODIFIED_FILES+=("$_rel")
@@ -248,9 +252,24 @@ fi
 
 # Baseline: the unmutated copy must be green. Pin NO_TOFU_SCANNER=rg when ripgrep is present so
 # PARITY-baseline can never degrade into a tautological git-vs-git comparison.
+# This run's `rg` is a pass-through that also records what the guard's stage 1 selected (_slim_copy).
 if (( _HAS_RG )); then
+  mkdir -p "$WORK/tee-rg-bin"
+  _REAL_RG="$(command -v rg)"
+  cat > "$WORK/tee-rg-bin/rg" <<SHIM
+#!/usr/bin/env bash
+for _a in "\$@"; do
+  [[ "\$_a" != "--version" ]] || exec "$_REAL_RG" "\$@"
+done
+rc=0
+"$_REAL_RG" "\$@" > "$WORK/rg.out" || rc=\$?
+cat "$WORK/rg.out" >> "$WORK/rg-selected.z"
+cat "$WORK/rg.out"
+exit "\$rc"
+SHIM
+  chmod +x "$WORK/tee-rg-bin/rg"
   _base_ok=0
-  NO_TOFU_SCANNER=rg _run_guard || _base_ok=$?
+  PATH="$WORK/tee-rg-bin:$PATH" NO_TOFU_SCANNER=rg _run_guard || _base_ok=$?
   if (( _base_ok != 0 )); then
     echo "FAIL: baseline copy is RED under NO_TOFU_SCANNER=rg, so no mutation row can be interpreted. Guard output:" >&2
     sed 's/^/    /' "$WORK/out" >&2
@@ -265,6 +284,46 @@ else
 fi
 cp "$WORK/out" "$WORK/baseline-rg.out"
 _report "baseline (unmutated copy) -> PASS" ok
+
+# _slim_copy: make each row cheap WITHOUT changing what the guard decides. Both scanners have now read the
+# full copy (rg above, git here, compared in PARITY-baseline). Every row would read the same ~9k unmutated
+# files again, and all but a few dozen hold nothing the guard looks at. Those are emptied, never removed, so
+# the universe, its counts and its floors stay the same. Kept whole: what the guard's own stage 1 selected
+# (above), every .github file naming the bridge (guard 7), and SLIM_KEEP. Proof, on every run: the guard's output
+# over the slim copy must be byte-identical to the full copy's, or the harness stops.
+SLIM_KEEP=(
+  "$GUARD_REL"
+  tests/scripts/test-no-tofu-ssh-allowlist.tsv
+  # Files a row edits (_track_edit refuses an emptied one).
+  apps/web-platform/infra/tests/bastion-jump-locals.tftest.hcl
+  apps/web-platform/package.json
+  apps/web-platform/server/git-auth.ts
+  scripts/jump-flip-preflight.test.sh
+)
+_slim_copy() {
+  { cat "$WORK/rg-selected.z"; git -C "$COPY" grep -lzF -e cf-tunnel-ssh-bridge -- .github; printf '%s\0' "${SLIM_KEEP[@]}"; } > "$WORK/slim-keep.z"
+  git -C "$COPY" ls-files -z > "$WORK/slim-all.z"
+  python3 -I - "$COPY" "$WORK/slim-keep.z" "$WORK/slim-all.z" <<'PY'
+import os, stat, sys
+root = os.fsencode(sys.argv[1])
+keep, every = ({p.removeprefix(b"./") for p in open(f, "rb").read().split(b"\0") if p} for f in sys.argv[2:4])
+for rel in every - keep:
+    path = os.path.join(root, rel)
+    if stat.S_ISREG(os.lstat(path).st_mode):
+        os.truncate(path, 0)
+PY
+  git -C "$COPY" add -A >/dev/null 2>&1
+}
+if (( _HAS_RG )); then
+  _pg_rc=0
+  NO_TOFU_SCANNER=git bash "$GUARD" >"$WORK/baseline-git.out" 2>&1 || _pg_rc=$?
+  _slim_copy
+  if ! _check_pass || ! cmp -s "$WORK/out" "$WORK/baseline-rg.out"; then
+    echo "FAIL: the guard reads the slim copy differently from the full copy, so no mutation row can be interpreted:" >&2
+    diff "$WORK/baseline-rg.out" "$WORK/out" | sed 's/^/    /' >&2 || true
+    exit 1
+  fi
+fi
 
 # Since J-a (#12867) the bridge's ONLY ssh_config writer is the generator; its final `Host *` block
 # prints the pin as the quoted directive `'SHKC yes'` (one printf argument per directive).
@@ -714,9 +773,7 @@ SHIM
     sed 's/^/    /' "$WORK/out" >&2
   fi
 
-  # PARITY-baseline (1x git, reusing pinned NO_TOFU_SCANNER=rg baseline stdout): byte-identical stdout.
-  _pg_rc=0
-  NO_TOFU_SCANNER=git bash "$GUARD" >"$WORK/baseline-git.out" 2>&1 || _pg_rc=$?
+  # PARITY-baseline (both baselines ran over the FULL copy, before _slim_copy): byte-identical stdout.
   if (( _pg_rc == 0 )) && cmp -s "$WORK/baseline-rg.out" "$WORK/baseline-git.out"; then
     _report "PARITY-baseline rg vs git byte-identical stdout -> PASS" ok
   else

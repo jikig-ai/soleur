@@ -81,15 +81,15 @@ trap cleanup_suite EXIT
 # directory, never a symlink. The general case (every sourced helper, e.g. the ~50 suites on
 # test-helpers.sh) is NOT followed: it would move the population by an unmeasured amount.
 increments_of() { # <file> -> counter names incremented in THIS file
-  {
-    { grep -aoE '\b[A-Za-z_][A-Za-z0-9_]*=\$\(\( *[A-Za-z_][A-Za-z0-9_]* *\+ *1 *\)\)' "$1" || true; } | cut -d= -f1
-    { grep -aoE '\(\( *[A-Za-z_][A-Za-z0-9_]*\+\+ *\)\)' "$1" || true; } | tr -d '()+ '
-  }
+  { grep -aoE '\b[A-Za-z_][A-Za-z0-9_]*=\$\(\( *[A-Za-z_][A-Za-z0-9_]* *\+ *1 *\)\)|\(\( *[A-Za-z_][A-Za-z0-9_]*\+\+ *\)\)' "$1" || true; } \
+    | sed 's/=.*//; s/[()+ ]//g'
 }
 harnesses_of() { # <file> -> the sibling *-harness.sh files it sources, one path per line
-  local d h
+  local d h srcs
+  srcs="$(grep -aoE '^[[:space:]]*(\.|source)[[:space:]]+"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/[A-Za-z0-9_.-]+-harness\.sh"' "$1" || true)"
+  [[ -n "$srcs" ]] || return 0
   d="$(dirname "$1")"
-  { grep -aoE '^[[:space:]]*(\.|source)[[:space:]]+"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/[A-Za-z0-9_.-]+-harness\.sh"' "$1" || true; } \
+  printf '%s\n' "$srcs" \
     | sed -E 's|.*/([A-Za-z0-9_.-]+-harness\.sh)"$|\1|' | sort -u \
     | while IFS= read -r h; do
         if [[ -n "$h" && -f "$d/$h" && ! -L "$d/$h" ]]; then printf '%s\n' "$d/$h"; fi
@@ -186,15 +186,12 @@ heredoc_lines_of() { # <file> -> one line number per line inside a heredoc body
 #     cannot be: it is absent from both scopes and from `n_total`, so every arithmetic
 #     identity in this file still balances. Widen the pattern when you add a floor form, and
 #     expect ARM 3's ratchet to be raised in the same commit.
+FLOOR_OPENER_RE='^[[:space:]]*(el)?if[[:space:]]+((\[\[|\[)[^]]*(-lt|-le|-ge)[^]]*\]|\(\([^)]*(<|<=|>=)[^)]*\)\))'
 floor_lines_of() { # <file> -> "lineno:text" per candidate
-  local f="$1" base derived all alt c hd
+  local f="$1" base derived all alt hd
   base="$(counters_of "$f")"
   [[ -n "$base" ]] || return 0
-  derived=""
-  while IFS= read -r c; do
-    [[ -n "$c" ]] || continue
-    derived+="$( { grep -aoE "\b[A-Za-z_][A-Za-z0-9_]*=\\\$\\(\\([^)]*\\b${c}\\b[^)]*\\)\\)" "$f" || true; } | cut -d= -f1)"$'\n'
-  done <<< "$base"
+  derived="$( { grep -aoE "\b[A-Za-z_][A-Za-z0-9_]*=\\\$\\(\\([^)]*\\b(${base//$'\n'/|})\\b[^)]*\\)\\)" "$f" || true; } | cut -d= -f1)"
   # `{ grep || true; }` — the BRACE form, inside the pipeline. A no-match here is a normal
   # answer (a file whose only counters are undeclared), not an error. A trailing `|| true`
   # on the whole pipeline would bind to `sort` alone and leave this exact trap open: under
@@ -205,14 +202,16 @@ floor_lines_of() { # <file> -> "lineno:text" per candidate
   alt="$(printf '%s' "$all" | paste -sd'|' -)"
   [[ -n "$alt" ]] || return 0
   hd="$(heredoc_lines_of "$f" | paste -sd',' -)"
-  { grep -anE '^[[:space:]]*(el)?if[[:space:]]+((\[\[|\[)[^]]*(-lt|-le|-ge)[^]]*\]|\(\([^)]*(<|<=|>=)[^)]*\)\))' "$f" || true; } \
+  { grep -anE "$FLOOR_OPENER_RE" "$f" || true; } \
     | grep -aE "\b(${alt})\b" \
     | awk -v hd="$hd" -F: '
         BEGIN { n = split(hd, a, ","); for (i = 1; i <= n; i++) if (a[i] != "") skip[a[i]] = 1 }
         !($1 in skip)' || true
 }
 
-is_floor_bearing() { [[ -n "$(floor_lines_of "$1")" ]]; }
+# Remembers the lines it found in FLOOR_LINES, so classify_suite does not derive them a second time.
+declare -A FLOOR_LINES=()
+is_floor_bearing() { FLOOR_LINES["$1"]="$(floor_lines_of "$1")"; [[ -n "${FLOOR_LINES["$1"]}" ]]; }
 
 # The repo-wide sweep. Recursive over TRACKED files, so a new floor-bearing suite in a
 # directory nobody anticipated is found rather than missed.
@@ -223,6 +222,8 @@ SELF_REL="scripts/$(basename "${BASH_SOURCE[0]}")"
 
 FLOOR_ALL="$SUITE_TMP/floor-all.txt"
 : > "$FLOOR_ALL"
+# A suite with no opener line at all cannot have a candidate (floor_lines_of starts from that same
+# FLOOR_OPENER_RE), so one grep over the whole list drops those before the per-suite derivation.
 while IFS= read -r f; do
   [[ -f "$f" ]] || continue
   # A symlink is not read-and-executed. `git ls-files` can name one, `[[ -f ]]` follows it,
@@ -234,7 +235,7 @@ while IFS= read -r f; do
   # and NO_FIRE in another, both wrong. Its own floor is asserted directly at the bottom.
   [[ "$f" == "$SELF_REL" ]] && continue
   is_floor_bearing "$f" && printf '%s\n' "$f" >> "$FLOOR_ALL"
-done < "$ALL_SUITES"
+done < <(xargs -r -d '\n' grep -slaE "$FLOOR_OPENER_RE" -- < "$ALL_SUITES" || true)
 
 # COVERED scope: the directories this guard mutation-tests. `plugins/soleur/scripts/`
 # joined for #8159 (precommit-guard.test.sh): its floor is a literal bound adjacent
@@ -1346,22 +1347,27 @@ n_double=$(wc -l < "$DOUBLE")
 # Only COUNTER variables are zeroed. Thresholds keep their real values: zeroing a
 # threshold inverts a `-ge` floor's polarity and destroys discrimination.
 build_mutant() { # <suite> <floor-lineno> <out>
-  local src="$1" ln="$2" out="$3" ifline indent end start prev t
-  ifline="$(sed -n "${ln}p" "$src")"
-  indent="$(printf '%s' "$ifline" | sed -E 's/^([[:space:]]*).*/\1/')"
-  end="$(awk -v s="$ln" -v ind="^${indent}fi[[:space:]]*$" 'NR>=s && $0 ~ ind {print NR; exit}' "$src")"
-  [[ -n "$end" ]] || return 1
+  local src="$1" ln="$2" out="$3" end start prev t fi_re
+  local assign_re='^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=[^;]*$' cmdsub_re='\$\([^(]'
+  local -a lines   # lines[n-1] is line n
+  mapfile -t lines < "$src"
+  [[ "${lines[ln-1]}" =~ ^[[:space:]]* ]]
+  fi_re="^${BASH_REMATCH[0]}fi[[:space:]]*$"
+  end="$ln"
+  while [[ ! "${lines[end-1]}" =~ $fi_re ]]; do
+    end=$((end + 1))
+    [[ "$end" -le "${#lines[@]}" ]] || return 1
+  done
   start="$ln"
   while [[ "$start" -gt 1 ]]; do
     prev=$((start - 1))
-    t="$(sed -n "${prev}p" "$src")"
+    t="${lines[prev-1]}"
     # `$((` is ARITHMETIC expansion and is safe to carry into the mutant; `$(` is COMMAND
     # substitution and is not (it would run the suite's setup). The first version rejected
     # both, so a floor preceded by `total=$((passes + fails))` lost its threshold binding and
     # the mutant died unbound — reported as a construction failure for a fully compliant
     # floor. Same `$((` vs `$(` distinction the conservation arm makes.
-    if printf '%s' "$t" | grep -cE >/dev/null '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=[^;]*$' \
-       && ! printf '%s' "$t" | grep -cE >/dev/null '\$\([^(]'; then
+    if [[ "$t" =~ $assign_re && ! "$t" =~ $cmdsub_re ]]; then
       start="$prev"
     else
       break
@@ -1372,7 +1378,7 @@ build_mutant() { # <suite> <floor-lineno> <out>
     printf '%s\n' 'set -euo pipefail'
     # THE NEUTERING. This is the fault under test.
     printf '%s\n' 'command_not_found_handle() { return 0; }'
-    counters_of "$src" | while IFS= read -r c; do printf '%s=0\n' "$c"; done
+    counters_of "$src" | sed 's/$/=0/'
     sed -n "${start},${end}p" "$src"
     # Appended rather than reconstructing each suite's trailer: this tests the property
     # directly — does the floor block ITSELF exit non-zero?
@@ -1447,7 +1453,7 @@ classify_mutant() { # <mutant> -> prints FIRES|NO_FIRE|CONSTRUCTION
 # candidate sits inside a helper that reads `$1`).
 classify_suite() { # <suite> -> FIRES|NO_FIRE|CONSTRUCTION
   local f="$1" best="CONSTRUCTION" ln verdict m i=0
-  while IFS= read -r ln; do
+  while IFS=: read -r ln _; do
     [[ -n "$ln" ]] || continue
     i=$((i + 1))
     m="$SUITE_TMP/mut.$$.${i}.sh"
@@ -1457,7 +1463,7 @@ classify_suite() { # <suite> -> FIRES|NO_FIRE|CONSTRUCTION
       FIRES) printf 'FIRES\n'; return 0 ;;
       NO_FIRE) best="NO_FIRE" ;;
     esac
-  done < <(floor_lines_of "$f" | cut -d: -f1)
+  done < <(if [[ -n "${FLOOR_LINES["$f"]:-}" ]]; then printf '%s\n' "${FLOOR_LINES["$f"]}"; else floor_lines_of "$f"; fi)
   printf '%s\n' "$best"
 }
 

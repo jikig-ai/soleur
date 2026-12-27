@@ -224,6 +224,50 @@ was read, and every run was used.
   387912 ms of 450000, and the corpus budget is red only on the registry battery's exemption row, which this
   change deletes. `test-all-infra-coverage-notice` prices at 183.9 s and `token-sweep-registry` at 23.5 s.
 
+## Fifth and sixth rounds of speed-ups (after the refusal)
+
+The five refused suites, the eight closest to their refusal lines, and then the five that a model using each
+leg's own speed history still put at risk. CPU time, old to new, medians of local pairs:
+
+| Suite | Old | New | Cut |
+| --- | --- | --- | --- |
+| `real-sdk-ask-probe-workflow` | 300 s | 33 s | 89% |
+| `lint-shell-capture-exit-live` | 21.6 s | 11.5 s | 47% |
+| `test-suite-lanes` | 19.2 s | 10.5 s | 46% |
+| `inngest-luks-sole-copy` | 46.8 s | 21.9 s | 53% |
+| `ci-kb-archive-gate` | 36.7 s | 27.7 s | 24% |
+| `image-cve-verdict` | 60.5 s | 44.6 s | 26% |
+| `cto-interface-selector` | 37.1 s | 7.4 s | 80% |
+| `cf-lb-overlay-gate` | 46.2 s | 30.1 s | 35% |
+| `operator-agent-runnable` | 47.5 s | 30.5 s | 36% |
+| `lint-trap-tempfile-ownership` | 27.5 s | 19.0 s | 31% |
+| `admin-merge-ready-wiring` | 30.2 s | 11.7 s | 61% |
+| `learning-retrieval-bench` | 46.2 s | 26.9 s | 42% |
+| `changed-path-readers` | 40.4 s | 29.3 s | 27% |
+| `lint-gh-argv-arg-live` | 12.3 s | 0.6 s | 95% |
+| `no-tofu-ssh-mutation` | 130 s | 79 s | 39% (28% in wall time) |
+| `guard-vacuity-floor` | 66 s | 27 s | 59% |
+| `apply-delivery-gap-follower` | 107.5 s | 69.2 s | 36% (18% in wall time on four cores) |
+| `guardrails` | 44.9 s | 34.1 s | 24% |
+
+- Row counts are unchanged, except that the unit suites of `lint-shell-capture-exit` and `lint-gh-argv-arg`
+  gain two and three rows for the new shortcuts. Their floors rise with them, to 135 and 32.
+- Four tested tools changed: `lint-shell-capture-exit.py`, `lint-trap-tempfile-ownership.py`,
+  `lint-gh-argv-arg.py` and `learning-retrieval-bench.sh`. Old and new output is identical over the
+  repository, the benchmark's apart from its timestamp.
+- `operator-agent-runnable` skips the undeclared-stage probes for a must-fail row that already failed for its
+  named reason. A violation is never taken back, so the verdict cannot change.
+- `no-tofu-ssh-mutation` empties files the guard has no interest in, after both scanners have read the full
+  copy. On every run the guard's output over the slim copy must equal its output over the full copy.
+- `guardrails` reuses one hook run when a verdict row and its reason twin share a command. That is nine
+  reuses, none of a command that reads repository state. After its self-test the hook inherits a shell
+  `dirname`, which is compared with the real program at start-up.
+- `apply-delivery-gap-follower` stops a mutant's child run at its first failed assertion.
+- `guard-vacuity-floor` misses two hand-made breakages (`((x++))` counters ignored, `$(...)` lines carried
+  into a mutant). Main's version misses them too.
+
+The second window is again nine runs, fixed here before the first dispatch, under the same R8 rules.
+
 ## One-off proofs
 
 Each ran in a scratch clone.

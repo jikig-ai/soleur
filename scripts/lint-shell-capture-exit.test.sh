@@ -26,7 +26,7 @@ trap 'rm -rf "$TMP"' EXIT INT TERM HUP
 PASS=0
 FAIL=0
 # Anti-vacuity floor. Raise deliberately when adding fixtures.
-MIN_ASSERTIONS="${CAPTURE_LINT_MIN_ASSERTIONS:-133}"
+MIN_ASSERTIONS="${CAPTURE_LINT_MIN_ASSERTIONS:-135}"
 
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
 fail() {

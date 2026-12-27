@@ -21,7 +21,8 @@
 #
 # Knobs (tests only): ADG_ONLY=<ids> run only those groups/sub-cases; ADG_NO_META=1 skip the self-referential groups
 # (H1 and M; children set it); ADG_SUT=<path> run against another script copy; ADG_WF=<path> run the wiring leg against
-# another workflow copy; ADG_RUNBOOK=<path> read the flip-evidence recipe from another runbook copy; ADG_MUT_LOGS=<dir> keep the per-mutant logs there; ADG_PRINT_COUNTS=1 print per-group assertion counts (used to record the floor table).
+# another workflow copy; ADG_RUNBOOK=<path> read the flip-evidence recipe from another runbook copy; ADG_MUT_LOGS=<dir> keep the per-mutant logs there; ADG_FAIL_FAST=1 stop with rc 1
+# at the first failed assertion (set for the mutant children only: one failure already is the verdict); ADG_PRINT_COUNTS=1 print per-group assertion counts (used to record the floor table).
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
 set -uo pipefail
@@ -64,9 +65,10 @@ META_GROUPS="H1 M"
 # EXPECTED_GROUPS together with its block, still reds. Raise it when a group is added; never lower it.
 EXPECTED_GROUPS_MIN=73
 TOTAL_FLOOR=600
+FAIL_FAST=""   # armed from ADG_FAIL_FAST only after the helper controls below, which drive fail() on purpose
 ASSERTS=0 passes=0 fails=0 FAILED=()
 pass() { passes=$((passes + 1)); ASSERTS=$((ASSERTS + 1)); }
-fail() { fails=$((fails + 1)); ASSERTS=$((ASSERTS + 1)); FAILED+=("$1"); echo "  FAIL: $1" >&2; }
+fail() { fails=$((fails + 1)); ASSERTS=$((ASSERTS + 1)); FAILED+=("$1"); echo "  FAIL: $1" >&2; [[ -z "$FAIL_FAST" ]] || exit 1; }
 
 # Instrument self-test: both verdict helpers must record before anything is trusted.
 _iv_p="$passes"; _iv_f="$fails"; _iv_n="${#FAILED[@]}"; _iv_a="$ASSERTS"
@@ -102,9 +104,17 @@ trap 'cleanup; exit 143' TERM
 t()  { local d="$1"; shift; if "$@" >/dev/null 2>&1; then pass "$d"; else fail "$d"; fi; }
 tn() { local d="$1"; shift; if "$@" >/dev/null 2>&1; then fail "$d"; else pass "$d"; fi; }
 eq() { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1 (got <$2> want <$3>)"; fi; }
-has() { if grep -qF -- "$3" "$2" 2>/dev/null; then pass "$1"; else fail "$1 (missing <$3> in $(basename "$2"))"; fi; }
-lacks() { if grep -qF -- "$3" "$2" 2>/dev/null; then fail "$1 (unexpected <$3> in $(basename "$2"))"; else pass "$1"; fi; }
-hasre() { if grep -qE -- "$3" "$2" 2>/dev/null; then pass "$1"; else fail "$1 (no match <$3> in $(basename "$2"))"; fi; }
+# fgrepq <literal> <file>: `grep -qF` without a process. A missing file reads as empty. An empty or multi-line literal means
+# something else to grep, so it keeps grep.
+fgrepq() {
+  local _txt=""
+  if [[ -z "$1" || "$1" == *$'\n'* ]]; then grep -qF -- "$1" "$2" 2>/dev/null; return; fi
+  { IFS= read -r -d '' _txt <"$2"; } 2>/dev/null
+  [[ "$_txt" == *"$1"* ]]
+}
+has() { if fgrepq "$3" "$2"; then pass "$1"; else fail "$1 (missing <$3> in ${2##*/})"; fi; }
+lacks() { if fgrepq "$3" "$2"; then fail "$1 (unexpected <$3> in ${2##*/})"; else pass "$1"; fi; }
+hasre() { if grep -qE -- "$3" "$2" 2>/dev/null; then pass "$1"; else fail "$1 (no match <$3> in ${2##*/})"; fi; }
 
 # Positive controls for the verdict-owning helpers (a helper neutered to a no-op must RED the suite).
 verdict_helper_controls() {
@@ -152,8 +162,18 @@ TITLE='infra: apply delivery gap - trigger-file change not applied'
 DEGRADED_TITLE='infra: apply delivery gap follower degraded'
 # sha <N>: 40 hex whose FIRST seven characters are N zero-padded, so the sha7 a row prints is distinguishable
 sha() { printf '%07x%033x' "$1" 0; }
-ago() { date -u -d "$NOW_ISO - $1 minutes" +%Y-%m-%dT%H:%M:%SZ; }
+NOW_S="$(date -u -d "$NOW_ISO" +%s)"
+ago() { local -x TZ=UTC0; printf '%(%Y-%m-%dT%H:%M:%SZ)T\n' "$((NOW_S - $1 * 60))"; }
 mkrun() { # id event branch status conclusion|- shaN created updated [started] [message|@null]
+  local _m="${10-synthetic commit message}" _s _c=null
+  # Plain values (nothing JSON would escape) are printed directly, byte for byte what the jq call below prints.
+  if [[ "$1" =~ ^[1-9][0-9]*$ && "$2$3$4$5$7$8${9-}$_m" != *[!A-Za-z0-9\ _.:/\[\]-]* ]]; then
+    printf -v _s '%07x%033x' "$6" 0
+    [[ "$5" == "-" ]] || _c="\"$5\""
+    printf '{"id":%s,"event":"%s","head_branch":"%s","status":"%s","conclusion":%s,"head_sha":"%s","created_at":"%s","run_started_at":"%s","updated_at":"%s","run_attempt":1,"head_commit":{"message":"%s"}}\n' \
+      "$1" "$2" "$3" "$4" "$_c" "$_s" "$7" "${9:-$7}" "$8" "$_m"
+    return
+  fi
   jq -cn --argjson id "$1" --arg ev "$2" --arg br "$3" --arg st "$4" --arg co "$5" --arg sha "$(sha "$6")" --arg cr "$7" --arg up "$8" \
     --arg sd "${9:-$7}" --arg msg "${10-synthetic commit message}" \
     '{id:$id,event:$ev,head_branch:$br,status:$st,conclusion:(if $co=="-" then null else $co end),head_sha:$sha,created_at:$cr,run_started_at:$sd,updated_at:$up,run_attempt:1,head_commit:(if $msg=="@null" then null else {message:$msg} end)}'
@@ -168,8 +188,8 @@ mkjobs() { local f="$ST/jobs.$1.json" total="$2" x rest; shift 2; local j=()
     if [[ "$rest" == *:* ]]; then j+=("{\"name\":\"${x%%:*}\",\"conclusion\":\"${rest%%:*}\",\"steps\":[{\"name\":\"$SSH_STEP_NAME\",\"conclusion\":\"${rest#*:}\"}]}")
     else j+=("{\"name\":\"${x%%:*}\",\"conclusion\":\"$rest\"}"); fi
   done
-  if ((${#j[@]})); then printf '%s\n' "${j[@]}" | jq -cs --argjson t "$total" '{total_count:$t,jobs:.}' >"$f"; else printf '{"total_count":%s,"jobs":[]}\n' "$total" >"$f"; fi; }
-mkcmp() { printf '{"status":"%s"}\n' "$3" >"$ST/compare.$(sha "$1").$(sha "$2").json"; }
+  local IFS=,; printf '{"total_count":%s,"jobs":[%s]}\n' "$total" "${j[*]}" >"$f"; }
+mkcmp() { local s r; printf -v s '%07x%033x' "$1" 0; printf -v r '%07x%033x' "$2" 0; printf '{"status":"%s"}\n' "$3" >"$ST/compare.$s.$r.json"; }
 mkissue() { # number title labels-csv login is_bot [state] [body]
   jq -cn --argjson n "$1" --arg t "$2" --arg l "$3" --arg lg "$4" --argjson bot "$5" --arg s "${6:-open}" --arg b "${7:-stale body}" \
     '{number:$n,title:$t,state:$s,labels:($l|split(",")|map(select(length>0))|map({name:.})),author:{login:$lg,is_bot:$bot},body:$b,comments:[]}'
@@ -183,11 +203,15 @@ inj() { # key rc err [out] [count]
 CASE="" SUT_RC=0
 mk_case() { # <name> [scenario]
   CASE="$1"; ST="$SANDBOX/$1"; assert_fixture_dir "$ST"
-  rm -rf "$ST"; mkdir -p "$ST/bin" "$ST/tmp" "$ST/out" || exit 2
-  cp -R "$FIX/base/." "$ST/" || exit 2
+  # The part every case shares (base fixtures, shim, empty logs) is assembled once and copied; no case writes to the template.
+  if [[ ! -d "$SANDBOX/.tpl" ]]; then
+    mkdir -p "$SANDBOX/.tpl/bin" "$SANDBOX/.tpl/tmp" "$SANDBOX/.tpl/out" && cp -R "$FIX/base/." "$SANDBOX/.tpl/" || exit 2
+    cp "$FIX/shim/gh" "$SANDBOX/.tpl/bin/gh" && chmod +x "$SANDBOX/.tpl/bin/gh" || exit 2
+    : >"$SANDBOX/.tpl/out/reads.log"; : >"$SANDBOX/.tpl/out/actions.log"; : >"$SANDBOX/.tpl/out/refusals.log"
+  fi
+  [[ ! -e "$ST" ]] || rm -rf "$ST"
+  cp -R "$SANDBOX/.tpl" "$ST" || exit 2
   [[ -z "${2-}" ]] || cp -R "$FIX/$2/." "$ST/" || { echo "[FATAL] scenario $2 missing" >&2; exit 2; }
-  cp "$FIX/shim/gh" "$ST/bin/gh" && chmod +x "$ST/bin/gh" || exit 2
-  : >"$ST/out/reads.log"; : >"$ST/out/actions.log"; : >"$ST/out/refusals.log"
 }
 reset_logs() { : >"$ST/out/reads.log"; : >"$ST/out/actions.log"; : >"$ST/out/refusals.log"; }
 
@@ -244,6 +268,7 @@ reader_helper_controls() {
   if [[ -n "$bad" ]]; then printf '[FATAL] reader/harness helper positive control failed:%s\n' "$bad" >&2; exit 2; fi
 }
 reader_helper_controls
+FAIL_FAST="${ADG_FAIL_FAST:-}"
 
 # expect_fail <reason> <class read|issue>: the failure contract of S8.
 expect_fail() {
@@ -1453,9 +1478,9 @@ fi
 if cmp -s "$pristine" "$dst"; then printf 'ERROR\tmutant is identical to the pristine file\n' >"$MD/$id.res"; exit 0; fi
 rc=0
 if [[ "$target" == "script" ]]; then
-  ADG_SUT="$dst" ADG_ONLY="$pins" ADG_NO_META=1 timeout -k 5 150 bash "$SELF" >"$MD/$id.log" 2>&1 || rc=$?
+  ADG_SUT="$dst" ADG_ONLY="$pins" ADG_NO_META=1 ADG_FAIL_FAST=1 timeout -k 5 150 bash "$SELF" >"$MD/$id.log" 2>&1 || rc=$?
 else
-  ADG_WF="$dst" ADG_ONLY="$pins" ADG_NO_META=1 timeout -k 5 150 bash "$SELF" >"$MD/$id.log" 2>&1 || rc=$?
+  ADG_WF="$dst" ADG_ONLY="$pins" ADG_NO_META=1 ADG_FAIL_FAST=1 timeout -k 5 150 bash "$SELF" >"$MD/$id.log" 2>&1 || rc=$?
 fi
 case "$rc" in
   1) printf 'CAUGHT\t\n' >"$MD/$id.res" ;;

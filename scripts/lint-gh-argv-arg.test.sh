@@ -44,7 +44,7 @@ assert_fixture_dir "$TMP"
 PASS=0
 FAIL=0
 # Anti-vacuity floor. Raise deliberately when adding fixtures.
-MIN_ASSERTIONS="${GH_ARGV_LINT_MIN_ASSERTIONS:-29}"
+MIN_ASSERTIONS="${GH_ARGV_LINT_MIN_ASSERTIONS:-32}"
 
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
 fail() {
@@ -181,6 +181,15 @@ echo "$a $b"
 SH
 assert_fires "F4 --argjson FIRES" "$r" 2
 assert_fires "F4b --slurpfile FIRES" "$r" 3
+
+# The linter skips a file, then a line, that holds no flag spelling. One row per
+# remaining spelling, each alone in its file, so a spelling lost from that
+# pre-check is seen here. (Its other half, `<<` lines are never skipped, is G4b.)
+for spelling in "--argfile f x.json" "--rawfile f x.txt" "--arg=t v"; do
+  r="$(mkfix lone_spelling)"
+  printf '#!/usr/bin/env bash\ngh api x %s\n' "$spelling" > "$r/scripts/fx.sh"
+  assert_fires "F4c a lone '${spelling%% *}' FIRES" "$r" 2
+done
 
 # F5 -- behind wrapper prefixes: timeout / env / ! must not hide the command.
 r="$(mkfix wrappers)"
@@ -389,7 +398,7 @@ fi
 # directly above the `if` so guard-vacuity-floor's mutant slice carries them
 # (an unbound var in the slice scores CONSTRUCTION, not FIRES).
 TOTAL=$((PASS + FAIL))
-MIN_ASSERTIONS="${GH_ARGV_LINT_MIN_ASSERTIONS:-29}"
+MIN_ASSERTIONS="${GH_ARGV_LINT_MIN_ASSERTIONS:-32}"
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   echo "FAILED: assertion count $TOTAL regressed below MIN_ASSERTIONS=$MIN_ASSERTIONS — a fixture block was deleted" >&2
   exit 1
