@@ -7,6 +7,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { ApprovalLanding } from "@/components/approvals/approval-landing";
 import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
 import { renderApprovalView } from "@/server/approval/render";
+import { VEND_CARD_COPY } from "@/lib/approval-copy";
+import { restVend } from "../helpers/vend-rest-fixture";
 import { SAMPLES, TOOLS } from "../approval/fixtures";
 
 const ID = "00000000-0000-4000-8000-000000000006";
@@ -242,6 +244,39 @@ describe("ApprovalLanding, credential vend row", () => {
     render(<ApprovalLanding approvalId={ID} view={vendView} initial={initial} requestCount={1} actionSha256={HASH} />);
     expect(screen.getByRole("heading").textContent).toBe("Push to main in example-org/site");
     expect(screen.getAllByTestId("vend-warning")).toHaveLength(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  // #13872: the page an Owner opens from a push or an email shows the whole content too, and never an Approve without it.
+  it("a REST request shows every member of its body before any decision; without the content there is no Approve", () => {
+    const restView = (endpoint: "pull-request" | "issue-comment", bodyText: string) =>
+      renderApprovalView(canonicalizeVendAction("rest", "api.github.com", restVend({ endpoint, repository: "example-org/site", bodyText }).fields));
+    const pr = restView("pull-request", '{"title":"Fix the form","head":"feat/form","base":"main","body":"Adds a check.","draft":true,"maintainer_can_modify":false}');
+    const page = (v: typeof pr) => render(<ApprovalLanding approvalId={ID} view={v} initial={initial} requestCount={1} actionSha256={HASH} />);
+
+    const first = page(pr);
+    const L = VEND_CARD_COPY.label;
+    const rows = [...screen.getByTestId("vend-body").querySelectorAll("dt")].map((d) => [d.textContent, d.nextElementSibling?.firstElementChild?.textContent]);
+    expect(rows).toEqual([
+      [L.prTitle, "Fix the form"],
+      [L.prHead, "feat/form"],
+      [L.prBase, "main"],
+      [L.prDraft, "Yes"],
+      [L.prMaintainerEdits, "No"],
+      [L.prDescription, "Adds a check."],
+    ]);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
+    first.unmount();
+
+    const second = page(restView("issue-comment", '{"body":"Looks good."}'));
+    expect(screen.getByRole("region", { name: L.comment }).textContent).toBe("Looks good.");
+    second.unmount();
+
+    const { body: _body, ...vend } = pr.vend as NonNullable<typeof pr.vend>;
+    page({ ...pr, vend });
+    expect(screen.getByTestId("vend-body-missing").textContent).toBe(VEND_CARD_COPY.bodyBlock.missing);
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
