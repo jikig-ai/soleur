@@ -67,8 +67,9 @@ Plan: `knowledge-base/project/plans/2026-12-26-feat-credential-broker-pr3e-read-
 ## 9. Prove, attest, merge
 
 - [x] 9.1 #14744 on main; main merged; main still pins v0.56.0 (the owner lifted #14436 for the merge, 2026-12-26)
-- [ ] 9.2 `egress-chain-measure.yml` green on the final head, every row run
-- [ ] 9.3 Full code review, fixes, workflow green again
-- [ ] 9.4 CLO re-screen and attestation with three pointers; workflow green on the last head
+- [x] 9.2 `egress-chain-measure.yml` green on the reviewed head `f584172264` (run 52037938849: 43 of 43 session rows, 31 of 31 probe rows)
+- [x] 9.3 Full code review, fixes, workflow green again
+- [x] 9.4 CLO re-screen and attestation with three pointers (`2026-12-counsel-review-11637-pr3e.md`, 2026-12-27)
+- [ ] 9.4a At ship: CI and `egress-chain-measure.yml` green on the last head before the PR is marked ready (attestation C1, C2)
 - [ ] 9.5 PR body: `Ref` lines, `Closes #13871`, the web-access-off exception, guard-row list
 - [ ] 9.6 After the merge: postmerge check, the eight items on #13946, two new issues, #13618 part 1

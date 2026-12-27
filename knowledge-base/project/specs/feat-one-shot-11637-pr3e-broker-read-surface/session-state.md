@@ -54,3 +54,12 @@ cto_spawns=2 (Git LFS lock listing; batch ruling on the review), 2026-12-26
 - Drafts in the run directory (not committed): `pr-body-draft.md`, `comment-13946-draft.md`.
 
 cto_spawns note: the pin-hold ruling resumed the existing CTO agent; no new spawn.
+
+## State on 2026-12-27
+
+- #14747 merged at 01:25 UTC and is in this branch. Review closed at the escalation cap: 0 open P1 or P2; VC-1 to VC-3 (P3) are
+  in the comment draft for #13946.
+- The CLO signed on 2026-12-27 for `6bf9ed712e`. Conditions C1 to C5 are in the attestation; C5: the notice date and its history
+  date are the UTC day of the merge.
+- Compound done (learning of 2026-12-27). The spec directory is archived by ship, after its last read of `decision-challenges.md`.
+- Next: `soleur:ship`.
