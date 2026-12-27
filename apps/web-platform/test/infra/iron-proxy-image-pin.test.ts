@@ -31,7 +31,7 @@ import { gitFixtureEnv } from "../../../../plugins/soleur/test/lib/git-fixture-e
 /** Escape every RegExp metacharacter (backslash included) so a fixture value matches only itself. */
 const reEscape = (v: string): string => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Whether a text names Docker Hub, compared word by word. */
-const namesDockerHub = (v: string): boolean => v.split(/[^\w.-]+/).some((w) => w === "docker.io" || w.endsWith(".docker.io"));
+const namesDockerHub = (v: string): boolean => v.split(/[^\w.-]+/).map((w) => w.replace(/^[.-]+/, "")).some((w) => w === "docker.io" || w.endsWith(".docker.io"));
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..", "..");
 const SIDECAR = path.join(REPO_ROOT, "apps/web-platform/infra/iron-proxy-image.provenance.md");
 const ENGINE = path.join(REPO_ROOT, "scripts/iron-proxy-image-mirror.sh");
@@ -951,20 +951,20 @@ const PUSH_BODY = [
 ];
 // A published tag never changes its bytes: only "absent" and "the same digest" let the push go on.
 const TAG_FREE_BODY = [
-  "local out rc=0 last",
-  'out="$(retry timeout -k 5 60 crane digest "$GHCR_REF" 2>&1 </dev/null)" || rc=$?',
+  'local ref="$1" out rc=0 last',
+  'out="$(retry timeout -k 5 60 crane digest "$ref" 2>&1 </dev/null)" || rc=$?',
   `last="\${out##*$'\\n'}"`,
   'if [[ "$rc" -ne 0 ]]; then',
   'case "$last" in',
   '*MANIFEST_UNKNOWN* | *NAME_UNKNOWN* | *"404 Not Found"*)',
-  'echo "IRON_PROXY_MIRROR_TAG target=${GHCR_REF} state=absent"',
+  'echo "IRON_PROXY_MIRROR_TAG target=${ref} state=absent"',
   "return 0",
   ";;",
   "esac",
   "fail STAGE MSG",
   "fi",
   '[[ "$last" == "$DIGEST" ]] || fail STAGE MSG',
-  'echo "IRON_PROXY_MIRROR_TAG target=${GHCR_REF} state=same"',
+  'echo "IRON_PROXY_MIRROR_TAG target=${ref} state=same"',
 ];
 // Each mode's statements, in order.
 const VERIFY_ARM = [
@@ -1004,7 +1004,7 @@ const ARMS: Record<string, string[]> = {
     "assert_layout",
     "ghcr_login",
     'assert_ghcr_absent_or_private "$PACKAGE"',
-    "assert_tag_free",
+    'assert_tag_free "$GHCR_REF"',
     'push "$GHCR_REF"',
     'assert_ghcr_private "$PACKAGE"',
     'verify_target "$GHCR_REF"',
@@ -1024,6 +1024,7 @@ const ARMS: Record<string, string[]> = {
     'verify_target "$GHCR_REF"',
     'assert_signed "$GHCR_REPO"',
     "assert_sig_tag_at_ghcr",
+    'assert_tag_free "$ZOT_REF"',
     'copy "${GHCR_REPO}@${SIG_DIGEST}" "$ZOT_SIG"',
     'copy "${GHCR_REPO}@${DIGEST}" "$ZOT_REF"',
     'verify_target "$ZOT_REF"',
@@ -1369,9 +1370,10 @@ describe("Guard 2b self-test — the registry-write guard reds on each reviewed 
     ["12a a second plain curl", () => insertAfter(text, VT, '  curl -s "http://${ZOT}/v2/"'), /not the pinned zot reachability read/],
     ["12b curl -X PUT", () => insertAfter(text, VT, '  curl -X PUT "http://${ZOT}/v2/x/manifests/y"'), /not the pinned zot reachability read/],
     // The one push of built bytes, and the read that guards its tag (Guard B4 rows 1 to 4).
-    ["14a the read of the existing tag removed", () => text.replace("    assert_tag_free\n", ""), /the publish-ghcr arm is not its reviewed statements/],
+    ["14a the read of the existing tag removed", () => text.replace('    assert_tag_free "$GHCR_REF"\n', ""), /the publish-ghcr arm is not its reviewed statements/],
     ["14b an unreadable answer treated as absent", () => text.replace('*MANIFEST_UNKNOWN* | *NAME_UNKNOWN* | *"404 Not Found"*)\n        echo "IRON_PROXY_MIRROR_TAG', '*)\n        echo "IRON_PROXY_MIRROR_TAG'), /assert_tag_free\(\) body changed/],
-    ["14c the read moved after the push", () => text.replace('    assert_tag_free\n    push "$GHCR_REF"\n', '    push "$GHCR_REF"\n    assert_tag_free\n'), /the publish-ghcr arm is not its reviewed statements/],
+    ["14c the read moved after the push", () => text.replace('    assert_tag_free "$GHCR_REF"\n    push "$GHCR_REF"\n', '    push "$GHCR_REF"\n    assert_tag_free "$GHCR_REF"\n'), /the publish-ghcr arm is not its reviewed statements/],
+    ["14j the read of the tag at zot removed", () => text.replace('    assert_tag_free "$ZOT_REF"\n', ""), /the mirror-zot arm is not its reviewed statements/],
     ["14d a second push after the guarded one", () => text.replace('    push "$GHCR_REF"\n', '    push "$GHCR_REF"\n    push "${GHCR_REPO}:latest"\n'), /push calls .* are not exactly the two reviewed arm lines/],
     ["14e a push from another function", () => insertAfter(text, VT, '  push "$GHCR_REF"'), /push calls .* are not exactly the two reviewed arm lines/],
     ["14f crane push outside push()", () => insertAfter(text, VT, '  crane push --index "$LAYOUT" "$1"'), /crane push is not an allowed/],
@@ -1467,7 +1469,7 @@ describe("Guard 2b — the engine reads GHCR visibility before the push, after i
     const push = idx(a, 'push "$GHCR_REF"');
     expect(idx(a, "assert_layout"), "the built bytes are checked before the login").toBeLessThan(idx(a, "ghcr_login"));
     expect(idx(a, 'assert_ghcr_absent_or_private "$PACKAGE"'), "pre-push visibility read").toBeLessThan(push);
-    expect(idx(a, "assert_tag_free"), "the tag is read on the line right before the push").toBe(push - 1);
+    expect(idx(a, 'assert_tag_free "$GHCR_REF"'), "the tag is read on the line right before the push").toBe(push - 1);
     expect(idx(a, 'assert_ghcr_private "$PACKAGE"'), "post-push read on the line right after the push").toBe(push + 1);
   });
 
@@ -1486,7 +1488,8 @@ describe("Guard 2b — the engine reads GHCR visibility before the push, after i
     const imgCopy = idx(a, 'copy "${GHCR_REPO}@${DIGEST}" "$ZOT_REF"');
     expect(idx(a, "assert_zot_reachable"), "a dead bridge fails before any write").toBeLessThan(sigCopy);
     expect(idx(a, 'assert_signed "$GHCR_REPO"'), "GHCR signature verified before any zot write").toBeLessThan(sigCopy);
-    expect(idx(a, "assert_sig_tag_at_ghcr"), "signature tag confirmed right before the first zot write").toBe(sigCopy - 1);
+    expect(idx(a, "assert_sig_tag_at_ghcr"), "signature tag confirmed before the first zot write").toBe(sigCopy - 2);
+    expect(idx(a, 'assert_tag_free "$ZOT_REF"'), "the tag at zot is read right before the first zot write").toBe(sigCopy - 1);
     expect(imgCopy, "this run writes the image tag at zot only after its signature tag").toBe(sigCopy + 1);
     expect(idx(a, 'assert_signed "$ZOT_REPO"'), "zot signature verified last").toBe(a.length - 1);
   });
@@ -1773,7 +1776,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     expect([r.rc, r.calls]).toEqual([1, 1]);
     expect(r.stderr).toContain("could not reach");
     expect(r.stderr).toContain("re-run the job");
-    expect(r.stderr).not.toContain("deleting the package");
+    expect(r.stderr).not.toMatch(/delet(?:e|ing) the package/);
   });
 
   it("a 200 body reading `absent` is a visibility, not a missing package: both checks refuse it", () => {
@@ -1797,7 +1800,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     expect(r.stdout).not.toContain("REACHED-NEXT-STEP");
     expect(r.stderr).toContain("stage=visibility");
     expect(r.stderr).toContain("still reads absent");
-    expect(r.stderr).not.toContain("deleting the package");
+    expect(r.stderr).not.toMatch(/delet(?:e|ing) the package/);
   });
 
   it("the read targets the package passed in, not one derived from MIRROR_REPO", () => {
@@ -1820,7 +1823,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     expect([r.rc, r.calls, r.sleeps]).toEqual([1, 1, ""]);
     expect(r.stderr).toContain('follow "Lost copy or tamper?" in knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md');
     expect(r.stderr).not.toContain("after the push");
-    expect(r.stderr).not.toContain("deleting the package");
+    expect(r.stderr).not.toMatch(/delet(?:e|ing) the package/);
   });
 
   for (const [label, answers, calls] of [
@@ -1857,7 +1860,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
       expect([r.rc, r.calls]).toEqual([1, 1]);
       expect(r.stderr).toContain("no verdict");
       expect(r.stderr).toContain(next);
-      expect(r.stderr).not.toContain("deleting the package");
+      expect(r.stderr).not.toMatch(/delet(?:e|ing) the package/);
     });
   }
 
@@ -1896,7 +1899,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
       expect([r.rc, r.calls], answer).toEqual([1, 1]);
       expect(r.stdout, answer).not.toContain("REACHED-NEXT-STEP");
       expect(r.stderr, answer).toContain(says);
-      expect(r.stderr, answer).not.toContain("deleting the package");
+      expect(r.stderr, answer).not.toMatch(/delet(?:e|ing) the package/);
     }
     const pub = run("publish-ghcr", "assert_ghcr_absent_or_private", [PUBLIC]);
     expect(pub.rc).toBe(1);
@@ -3596,15 +3599,18 @@ const MIRROR_ACTIONS = ["./.github/actions/cf-tunnel-registry-bridge", "actions/
 const MEASURE_ACTIONS = ["actions/checkout", "actions/setup-node", "docker/build-push-action", "docker/setup-buildx-action", "sigstore/cosign-installer"];
 const injectorActions = (file: string) => (file === path.basename(WORKFLOW) ? MIRROR_ACTIONS : MEASURE_ACTIONS);
 // The release job reads the published, private image. No step but the fetch, the build and the two failure notices may
-// name the folder or the fetch step, and a cache or an upload may hold only the reviewed release-outputs file.
+// name the folder or the fetch step, no step may use another action, and the one upload holds only the release-outputs file.
+const RELEASE_ACTIONS = ["./.github/actions/cf-tunnel-registry-bridge", "./.github/actions/notify-ops-email", "actions/checkout", "actions/upload-artifact", "docker/build-push-action", "docker/login-action", "docker/setup-buildx-action", "dopplerhq/cli-action", "sigstore/cosign-installer"];
 const RELEASE_FETCH_STEPS = ["Fetch and verify the egress injector binary", "Build and push Docker image", "Email notification (release FAILED)", "Post to Slack (release BLOCKED)"];
 function releaseCopyProblems(text: string): string[] {
   const steps = Object.values((parseYaml(text) as Workflow).jobs).flatMap((j) => j.steps ?? []);
   const named = steps.filter((s) => /egress-injector|iron_proxy_fetch/.test(JSON.stringify(s))).map((s) => s.name ?? "a step without a name");
-  const stored = steps.filter((s) => /cache|artifact/i.test((s.uses ?? "").replace(/@.*$/, ""))).map((s) => `${s.name}: ${String(s.with?.path)}`);
+  const used = steps.flatMap((s) => (s.uses ? [{ name: s.name, action: s.uses.replace(/@.*$/, "").toLowerCase(), path: String(s.with?.path) }] : []));
+  const stored = used.filter((u) => u.action === "actions/upload-artifact").map((u) => `${u.name}: ${u.path}`);
   return [
+    ...used.filter((u) => !RELEASE_ACTIONS.includes(u.action)).map((u) => `${u.name}: ${u.action} is not a reviewed action`),
     ...named.filter((n) => !RELEASE_FETCH_STEPS.includes(n)).map((n) => `${n}: names the fetched binary`),
-    ...RELEASE_FETCH_STEPS.filter((n) => !named.includes(n)).map((n) => `${n}: not found`),
+    ...RELEASE_FETCH_STEPS.filter((n) => named.filter((m) => m === n).length !== 1).map((n) => `${n}: not found exactly once`),
     ...stored.filter((s) => s !== "Upload release outputs artifact: ${{ runner.temp }}/release-outputs/release-outputs.json").map((s) => `${s}: stored outside the job`),
   ];
 }
@@ -3682,11 +3688,17 @@ describe("Guard B3 — no public copy of the injector, and no other job that can
     const release = (step?: Step) => releaseCopyProblems((step ? withStep("reusable-release.yml", "release", step) : files).find((f) => f.path === "reusable-release.yml")!.text);
     expect(release()).toEqual([]);
     expect(release({ name: "x", uses: "actions/cache@x", with: { path: "${{ runner.temp }}/egress-injector", key: "k" } })).toEqual([
-      "x: names the fetched binary", "x: ${{ runner.temp }}/egress-injector: stored outside the job",
+      "x: actions/cache is not a reviewed action", "x: names the fetched binary",
     ]);
+    expect(release({ name: "x", uses: "softprops/action-gh-release@x", with: { files: "${{ runner.temp }}/**" } })).toEqual(["x: softprops/action-gh-release is not a reviewed action"]);
+    expect(release({ name: RELEASE_FETCH_STEPS[1], run: 'cp -R "$RUNNER_TEMP/egress-injector" .' })).toEqual([`${RELEASE_FETCH_STEPS[1]}: not found exactly once`]);
     expect(release({ name: "x", uses: "actions/upload-artifact@x", with: { path: "${{ runner.temp }}" } })).toEqual(["x: ${{ runner.temp }}: stored outside the job"]);
     expect(release({ name: "x", run: 'cat "$RUNNER_TEMP/egress-injector/iron-proxy" | base64' })).toEqual(["x: names the fetched binary"]);
     expect(releaseCopyProblems("jobs: {}")).toHaveLength(RELEASE_FETCH_STEPS.length);
+  });
+  it("Docker Hub's name is found as a default value and as a mirror host, and not inside another word", () => {
+    for (const v of ["docker.io/x", 'REG="${X:-docker.io}"', "https://registry-1.docker.io/v2/"]) expect(namesDockerHub(v), v).toBe(true);
+    for (const v of ["vnd.docker.image", "mydocker.io", "docker.iox"]) expect(namesDockerHub(v), v).toBe(false);
   });
   it("setup-node's npm cache passes", () => {
     expect(publicCopyProblems(withStep(measure, "runner-build", { uses: "actions/setup-node@x", with: { cache: "npm" } }))).toEqual([]);
@@ -3781,13 +3793,13 @@ describe("Guard B4 — a tag never changes its bytes, and verify means the pin (
 
   const REF = "ghcr.io/jikig-ai/x:v1";
   const tagFree = (engine: string, craneScript: string) =>
-    bash(`set -euo pipefail\n${failLine}\nretry() { "$@"; }\ntimeout() { shift 3; "$@"; }\ncrane() { ${craneScript}; }\nGHCR_REF=${REF} DIGEST=${CAND.digest}\n${fn(engine, "assert_tag_free")}\nassert_tag_free\necho PUSHED\n`);
+    bash(`set -euo pipefail\n${failLine}\nretry() { "$@"; }\ntimeout() { shift 3; "$@"; }\ncrane() { ${craneScript}; }\nDIGEST=${CAND.digest}\n${fn(engine, "assert_tag_free")}\nassert_tag_free ${REF}\necho PUSHED\n`);
   const ANSWERS: [string, string, boolean, RegExp][] = [
     ["absent (MANIFEST_UNKNOWN)", 'echo "Error: GET x: MANIFEST_UNKNOWN: manifest unknown" >&2; return 1', true, /state=absent/],
     ["absent (NAME_UNKNOWN)", 'echo "Error: GET x: NAME_UNKNOWN: repository name not known" >&2; return 1', true, /state=absent/],
     ["the same digest", `echo ${CAND.digest}`, true, /state=same/],
     ["another digest", `echo ${PIN.digest}`, false, /stage=tag .* already holds .*possible tamper.*next -soleur\.N recipe/],
-    ["a server error", 'echo "Error: GET x: unexpected status code 503 Service Unavailable" >&2; return 1', false, /stage=tag could not read .*Nothing was pushed/],
+    ["a server error", 'echo "Error: GET x: unexpected status code 503 Service Unavailable" >&2; return 1', false, /stage=tag could not read .*Nothing was written/],
     ["no permission", 'echo "Error: GET x: DENIED: requested access to the resource is denied" >&2; return 1', false, /stage=tag could not read/],
     ["nothing at all", "return 1", false, /stage=tag could not read/],
     ["an empty success", ":", false, /stage=tag .* already holds/],
@@ -3802,19 +3814,40 @@ describe("Guard B4 — a tag never changes its bytes, and verify means the pin (
     expect(tagFree(bad, ANSWERS[4][1]).stdout).toContain("PUSHED");
   });
 
+  // One platform child and one attestation. A call that starts with `broken` fails.
+  const readCopy = (answer: string, broken = "none") => {
+    const index = JSON.stringify({ mediaType: "application/vnd.oci.image.index.v1+json", manifests: [
+      { platform: { os: "linux", architecture: "amd64" }, digest: CAND.digest },
+      { platform: { os: "unknown", architecture: "unknown" }, digest: PIN.digest, annotations: { "vnd.docker.reference.type": "attestation-manifest" } },
+    ] });
+    const attestation = JSON.stringify({ config: { digest: CAND.digest }, layers: [{ digest: PIN.digest }] });
+    return bash(`set -euo pipefail\n${failLine}\nretry() { "$@"; }\ntimeout() { shift 3; "$@"; }\n` +
+      `crane() {\n  if [[ "$*" == "${broken}"* ]]; then return 1; fi\n  case "$1 $2" in\n    digest*) ${answer} ;;\n    "manifest "*@${PIN.digest}) printf '%s' '${attestation}' ;;\n    manifest*) printf '%s' '${index}' ;;\n  esac\n}\n` +
+      `DIGEST=${CAND.digest} VERIFIED=0\n${["INDEX_TYPES", "INCOMPLETE", "ATTESTATION_BLOBS_JQ"].map((v) => new RegExp(`^${v}=.*$`, "m").exec(text)![0]).join("\n")}\n${fn(text, "verify_target")}\nverify_target ghcr.io/jikig-ai/x:v1\n`);
+  };
   // The read of a published copy: absent and unreadable have different remedies.
   it.each([
-    ["the right digest", `echo ${CAND.digest}`, 0, /^IRON_PROXY_MIRROR target=\S+ digest=sha256:2+ children=ok platforms=1 attestations=0$/m],
+    ["the right digest", `echo ${CAND.digest}`, 0, /^IRON_PROXY_MIRROR target=\S+ digest=sha256:2+ children=ok platforms=1 attestations=1$/m],
     ["another digest", `echo ${PIN.digest}`, 1, new RegExp(`stage=verify digest at \\S+ is ${PIN.digest}, expected ${CAND.digest}`)],
     ["absent", 'echo "Error: GET x: MANIFEST_UNKNOWN: manifest unknown" >&2; return 1', 1, /stage=verify reason=absent .*re-run the failed job once.*Lost copy or tamper\?/],
     ["a server error", 'echo "Error: GET x: unexpected status code 503 Service Unavailable" >&2; return 1', 1, /stage=verify reason=infra .*503.*Re-run the failed job/],
     ["absent once, then a timeout", 'echo "Error: MANIFEST_UNKNOWN" >&2; echo "Error: context deadline exceeded" >&2; return 1', 1, /stage=verify reason=infra /],
     ["an empty success", ":", 1, /stage=verify .*unexpected shape/],
   ] as [string, string, number, RegExp][])("a published copy reads %s", (_label, answer, rc, says) => {
-    const r = bash(`set -euo pipefail\n${failLine}\nretry() { "$@"; }\ntimeout() { shift 3; "$@"; }\ncrane() { if [[ "$1" == digest ]]; then ${answer}; else printf '%s' '{"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"platform":{"os":"linux","architecture":"amd64"},"digest":"${CAND.digest}"}]}'; fi; }\n` +
-      `DIGEST=${CAND.digest} VERIFIED=0\n${/^INDEX_TYPES=.*$/m.exec(text)![0]}\n${fn(text, "verify_target")}\nverify_target ghcr.io/jikig-ai/x:v1\n`);
+    const r = readCopy(answer);
     expect(r.status, r.stderr).toBe(rc);
     expect(`${r.stdout}${r.stderr}`).toMatch(says);
+  });
+  // The runbook tells a retry from a possible tamper by this word, so each read of a part of the image is driven to it.
+  it.each([
+    ["the platform child", "validate", /stage=verify reason=incomplete platform child sha256:\S+ failed crane validate at \S+\. Re-run the failed job once\. If it repeats, treat it as a possible tamper/],
+    ["an attestation blob", "blob", /stage=verify reason=incomplete attestation blob sha256:\S+ .*Re-run the failed job once\. If it repeats/],
+    ["an attestation manifest", `manifest ghcr.io/jikig-ai/x@${PIN.digest}`, /stage=verify reason=incomplete could not read attestation manifest .*Re-run the failed job once\. If it repeats/],
+    ["the index", `manifest ghcr.io/jikig-ai/x@${CAND.digest}`, /stage=verify reason=infra could not read the index at .*Re-run the failed job/],
+  ] as [string, string, RegExp][])("a copy whose %s cannot be read says what to do", (_label, broken, says) => {
+    const r = readCopy(`echo ${CAND.digest}`, broken);
+    expect(r.status, r.stderr).toBe(1);
+    expect(r.stderr).toMatch(says);
   });
 
   it("the layout check passes only on the recipe's index and on blobs that hash to their names", () => {

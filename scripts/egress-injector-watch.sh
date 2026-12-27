@@ -273,7 +273,7 @@ for (( page = 1; page <= RELEASE_PAGES; page++ )); do
 done
 if [[ -z "$RELEASES_REASON" ]]; then
   # Prints how many releases are newer than both tags, and how many of those are past the limit, or `unlisted`
-  # when the reviewed tag is no stable release of upstream.
+  # when the reviewed tag is no published release of upstream.
   if REVIEW_LINE="$(python3 -I - "$NOW_EPOCH" "$REVIEW_DAYS" "$BASE_TAG" "$UPSTREAM_REVIEWED" "${SCRATCH_DIR}"/releases-*.json 2>/dev/null <<'PY'
 import datetime, json, re, sys
 
@@ -496,7 +496,8 @@ else
   # Next to a scan or a canary that cannot be trusted, a 0 proves nothing and reads error; a higher count is still a
   # finding and stays.
   if [[ "$CVE_TRUSTED" == 0 || "$CVE_CANARY" != "ok" ]]; then
-    for count in CVE_FIXABLE_CRITICAL CVE_FIXABLE_HIGH CVE_FIXABLE_UNKNOWN CVE_GATING_BINARY CVE_GATING_USERLAND; do
+    for count in CVE_CRITICAL CVE_HIGH CVE_MEDIUM CVE_LOW CVE_NEGLIGIBLE CVE_UNKNOWN \
+      CVE_FIXABLE_CRITICAL CVE_FIXABLE_HIGH CVE_FIXABLE_UNKNOWN CVE_GATING_BINARY CVE_GATING_USERLAND; do
       [[ "${!count}" != "0" ]] || printf -v "$count" error
     done
   fi

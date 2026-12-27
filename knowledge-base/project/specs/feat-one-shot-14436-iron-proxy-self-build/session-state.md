@@ -77,7 +77,7 @@ Structural-cause roll-up: four causes give 24 of the 80. (1) A guard lists the b
 Class ledger:
 
 - class=scan-call-pinned-whole round=1 class-fix=landed run-time-binding=yes — the watcher suite compares each whole scan command; the canary and `ignored_findings` check it at run time
-- class=public-copy-allow-list round=1 class-fix=landed run-time-binding=n/a — `INJECTOR_ACTIONS` in Guard B3
+- class=public-copy-allow-list round=1 class-fix=landed run-time-binding=n/a — `INJECTOR_ACTIONS` in Guard B3, two lists since round 2
 - class=dockerfile-reviewed-lines round=1 class-fix=landed run-time-binding=n/a — `DOCKERFILE_LINES` in Guard B1
 - class=step-fields-pinned round=1 class-fix=landed run-time-binding=n/a — `stepProblems` compares ids and repeated steps
 - class=package-write-allow-list round=1 class-fix=landed run-time-binding=n/a — `PACKAGE_WRITERS` in Guard B3
@@ -110,7 +110,7 @@ Class ledger:
 | build refusals, reviewer team | TD2-3, TD2-4 | five build rows, one assertion |
 
 - class=injector-actions-per-workflow round=2 class-fix=landed run-time-binding=n/a — `MIRROR_ACTIONS` and `MEASURE_ACTIONS` in Guard B3
-- class=untrusted-scan-never-prints-zero round=2 class-fix=landed run-time-binding=yes — the watcher suite checks every count for each problem word
+- class=untrusted-scan-never-prints-zero round=2 class-fix=landed run-time-binding=yes — the watcher; since the escalated round all eleven counts
 
 Nine edits to the scan, the watcher and the build script were each seen red in a sandbox before the commit.
 
@@ -127,3 +127,26 @@ One fresh seat: 0 P1, 2 P2, 3 P3. The watcher suite (691) and the pin suite (511
 | V3 (P3) a failed visibility read fell under "possible tamper" | it is "no verdict yet"; `public` has its own case |
 | V4 (P3) an overdue release marked as a prerelease could not be cleared | one list of releases for both checks |
 | V5 (P3) a 0 next to other untrusted results | every problem but `gating` and `unclassified_rows`, and a failed canary, turns a 0 into `error` |
+
+### Escalated round (`6f6213858d`)
+
+`fix-round-cap: escalate escalations=0 cap=2 source=tally shas= post_cap=0`
+
+Fourteen of 14 seats: 0 P1, 2 P2, 32 P3, many of them the same finding from several seats.
+
+| Finding | Ids | Fix |
+|---|---|---|
+| after a public package is deleted, the lost-copy steps restore it from GitHub (P2) | AN3-1, C1, L11, PAT-R3-1, UI2-1 | the public section has its own steps; step 3 excludes it; visibility is read after every restore |
+| a first `reason=incomplete` reads as a possible tamper (P2) | AN3-2, UI2-2 | only the three proven signs go there |
+| a package created again is not linked to the repository | C2, SEC-7, AN3-6 | step 4 says so; "reads absent" has a check that tells the two apart |
+| rows for a failed upstream read, other visibility values, `http_code=`; a candidate; lines that are no verdict | AN3-3, AN3-4, AN3-5, AN3-6, PAT-R3-3 | one ordered list, first match wins |
+| flag-off: dashboard fallback, planned mirror value, unscanned days | UI2-3, UI2-4, UI2-5 | text; the number of days is a CTO ruling due before flag-on |
+| licence read at the tag, not at the commit | L12 | runbook and dependency review |
+| `mirror-zot` overwrites other bytes at our zot tag | T2 | `assert_tag_free` reads zot too |
+| the release job's actions were matched by name pattern | T1, TS-9, TD3-2 | closed list, each fetch step exactly once |
+| six severity counts still read 0 | T3, DI3-1, PAT-R3-2, CQR3-1 | all eleven counts |
+| untested words `reason=incomplete` and `digest=checked` | TD3-1, S6 | five rows |
+| stale comments, a literal, a narrowed negative, a missed host form | CQR3-2, PERF-7, GH-1, GH-2, GH-3 | corrected |
+
+GH-4 is a commit message; it stays. The user-impact seat could not read the flag script (a guard refused it) and finished from an excerpt.
+Its open question is settled by reading the script: `prd off` keeps the mirror at `1` on every failed lookup.

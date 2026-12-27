@@ -29,8 +29,8 @@
 #   sign-ghcr        keyless-sign that image with the mirror workflow's own identity (only if no signature
 #                    already verifies), verify it, and confirm the signature tag is present. Runs in the
 #                    workflow's only job with id-token: write, which builds nothing. PRODUCTION WRITE.
-#   mirror-zot       re-checks the GHCR copy and its signature, then copies the signature tag and THEN the
-#                    image to 127.0.0.1:5000/<mirror_repo> (zot through the cf-tunnel bridge) and verifies
+#   mirror-zot       re-checks the GHCR copy and its signature, refuses when the tag at zot already holds other
+#                    bytes, then copies the signature tag and THEN the image to 127.0.0.1:5000/<mirror_repo> (zot through the cf-tunnel bridge) and verifies
 #                    both. Runs after sign-ghcr, in a job with no id-token. PRODUCTION WRITE.
 #   verify           read-only re-check of both production copies of the PIN and both signatures. Both copies are
 #                    read even when the package is not private or the first copy fails, so one run says which
@@ -56,7 +56,8 @@
 # scripts/registry-restore-from-ghcr.sh).
 #
 # Exit codes: 0 every target verified; 1 a copy or a check failed (with one
-# `::error::IRON_PROXY_MIRROR_FAIL stage=<stage> ...` line on stderr, one per bad copy in the verify modes.
+# `::error::IRON_PROXY_MIRROR_FAIL stage=<stage> ...` line on stderr; the verify modes print one per
+# bad copy, and one more when the package is not private.
 # Signature failures carry a `reason=` token: unsigned, identity_mismatch, not_verified, timeout, infra, accepted,
 # unexpected_answer, sig_tag_absent; a tag that could not be read carries reason=absent or reason=infra. Each
 # failure names the remedy for its reason); 64 usage;
@@ -261,7 +262,7 @@ ghcr_visibility() {
 # A public package cannot be made private again (GitHub), so a public reading is answered by
 # deleting the package and a CLO ruling (L6 (b)) before any re-run, never by flipping it back. The deletion also
 # removes the pin's copy, so the runbook has steps before and after it. Any other value is no proof of a public package.
-REMEDY="follow \"The GHCR package reads public\" in knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md: read zot first, then the owner decides on deleting the package, and a CLO ruling under L6 (b) comes before any re-run (ruling R-L8)"
+REMEDY="follow \"The GHCR package reads public\" in knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md: read zot first, then the owner decides on deleting the package, and a CLO ruling under L6 (b) comes before anything is written to GHCR again (ruling R-L8)"
 
 refuse_visibility() {
   local package="$1" vis="$2"
@@ -555,23 +556,23 @@ assert_layout() {
   echo "IRON_PROXY_MIRROR_LAYOUT digest=${DIGEST} blobs=${n}"
 }
 
-# A published tag never changes its bytes. Reads the tag before the push: absent or the same digest goes on,
+# A published tag never changes its bytes, at GHCR or at zot. Reads the tag before the write: absent or the same digest goes on,
 # another digest refuses, and an answer that is neither is a failure, never "absent".
 assert_tag_free() {
-  local out rc=0 last
-  out="$(retry timeout -k 5 60 crane digest "$GHCR_REF" 2>&1 </dev/null)" || rc=$?
+  local ref="$1" out rc=0 last
+  out="$(retry timeout -k 5 60 crane digest "$ref" 2>&1 </dev/null)" || rc=$?
   last="${out##*$'\n'}"
   if [[ "$rc" -ne 0 ]]; then
     case "$last" in
       *MANIFEST_UNKNOWN* | *NAME_UNKNOWN* | *"404 Not Found"*)
-        echo "IRON_PROXY_MIRROR_TAG target=${GHCR_REF} state=absent"
+        echo "IRON_PROXY_MIRROR_TAG target=${ref} state=absent"
         return 0
         ;;
     esac
-    fail tag "could not read ${GHCR_REF} before the push (rc=${rc}): ${last}. Nothing was pushed; re-run the failed job"
+    fail tag "could not read ${ref} before the write (rc=${rc}): ${last}. Nothing was written; re-run the failed job"
   fi
-  [[ "$last" == "$DIGEST" ]] || fail tag "${GHCR_REF} already holds ${last}, not ${DIGEST}. A published tag never changes. Nothing was pushed. Treat it as a possible tamper and follow knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md; new bytes of ours get the next -soleur.N recipe"
-  echo "IRON_PROXY_MIRROR_TAG target=${GHCR_REF} state=same"
+  [[ "$last" == "$DIGEST" ]] || fail tag "${ref} already holds ${last}, not ${DIGEST}. A published tag never changes. Nothing was written. Treat it as a possible tamper and follow knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md; new bytes of ours get the next -soleur.N recipe"
+  echo "IRON_PROXY_MIRROR_TAG target=${ref} state=same"
 }
 
 # The one registry write of locally built bytes.
@@ -639,7 +640,7 @@ case "$MODE" in
     # before the push, and read the package's visibility right after it, before any check
     # that could fail first.
     assert_ghcr_absent_or_private "$PACKAGE"
-    assert_tag_free
+    assert_tag_free "$GHCR_REF"
     push "$GHCR_REF"
     assert_ghcr_private "$PACKAGE"
     verify_target "$GHCR_REF"
@@ -660,6 +661,7 @@ case "$MODE" in
     verify_target "$GHCR_REF"
     assert_signed "$GHCR_REPO"
     assert_sig_tag_at_ghcr
+    assert_tag_free "$ZOT_REF"
     # This run writes the signature tag before the image tag, so it never leaves the image tag at zot
     # without its signature tag (copies made before signing landed stay unsigned until the first
     # mirror-zot run). zot accepts a referrer before its subject (measured 2026-12-06); if the image copy

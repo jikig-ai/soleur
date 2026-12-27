@@ -159,7 +159,7 @@ if [[ "$MODE" == "upstream" ]]; then
   trap 'rm -rf "$scratch"' EXIT
   for try in 1 2 3; do
     timeout -k 5 300 git clone -q --bare --filter=tree:0 --no-tags --single-branch --branch main "${R[SOURCE_REPO]}" "$scratch/up.git" && break
-    [[ "$try" -lt 3 ]] || fail upstream "could not read upstream's main in 3 tries"
+    [[ "$try" -lt 3 ]] || fail upstream "could not read upstream's main in 3 tries: run it again"
     rm -rf "$scratch/up.git"
     sleep $((try * 5))
   done

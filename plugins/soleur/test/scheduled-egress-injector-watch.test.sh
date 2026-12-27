@@ -746,8 +746,10 @@ CVE_LINE_ERR="::error::EGRESS_INJECTOR_WATCH_CVE"
 SPLIT_ERROR="cve_gating_binary=error cve_gating_userland=error "
 # What the five counts read when nothing was found by a scan that cannot be trusted.
 COUNTS_ERROR="cve_fixable_critical=error cve_fixable_high=error cve_fixable_unknown=error ${SPLIT_ERROR}"
+# The same scan with its one low and one unknown finding: only the zeros change.
+ZEROS_ERROR="cve_critical=error cve_high=error cve_medium=error cve_low=1 cve_negligible=error cve_unknown=1 ${COUNTS_ERROR}"
 read_case canary-exit canary.exit 1 "${CVE_LINE_ERR} status=canary_error rc=1" "cve_canary=error "
-read_case canary-silent canary.json '{"matches":[]}' "${CVE_LINE_ERR} status=canary_silent" "$COUNTS_ERROR"
+read_case canary-silent canary.json '{"matches":[]}' "${CVE_LINE_ERR} status=canary_silent" "$ZEROS_ERROR"
 # Each kind of package must be found: a database without one of them reads the image as clean.
 for kind in go-module stdlib deb apk; do
   read_case "canary-no-${kind}" canary.json \
@@ -757,11 +759,11 @@ done
 read_case canary-shape canary.json '{}' "${CVE_LINE_ERR} status=canary_silent" "cve_canary=error "
 read_case listing-shape listing.json '{}' "${CVE_LINE_ERR} status=listing_invalid" "$CVE_ALL_ERROR"
 read_case listing-no-system listing.json '{"components":[{"purl":"pkg:golang/planted-mod@1"},{"purl":"pkg:golang/stdlib@1.27.5"}]}' \
-  "${CVE_LINE_ERR} status=no_system_packages" "$COUNTS_ERROR"
+  "${CVE_LINE_ERR} status=no_system_packages" "$ZEROS_ERROR"
 read_case listing-no-modules listing.json '{"components":[{"purl":"pkg:golang/stdlib@1.27.5"},{"purl":"pkg:deb/planted-os/planted-sys@1"}]}' \
-  "${CVE_LINE_ERR} status=no_go_modules" "$COUNTS_ERROR"
+  "${CVE_LINE_ERR} status=no_go_modules" "$ZEROS_ERROR"
 read_case listing-no-stdlib listing.json '{"components":[{"purl":"pkg:golang/planted-mod@1"},{"purl":"pkg:deb/planted-os/planted-sys@1"}]}' \
-  "${CVE_LINE_ERR} status=go_version" "$COUNTS_ERROR"
+  "${CVE_LINE_ERR} status=go_version" "$ZEROS_ERROR"
 read_case advisories-500 advisories.code 500 "${GHSA_ERR} http_code=500" "$GHSA_ALL_ERROR"
 read_case advisories-transport advisories.exit 7 "${GHSA_ERR} reason=transport_error" "$GHSA_ALL_ERROR"
 read_case advisories-object advisories.body '{}' "${GHSA_ERR} reason=invalid_json" "$GHSA_ALL_ERROR"
@@ -1163,6 +1165,16 @@ LAYOUT_INDEX="sha256:$(printf '{}\n' | sha256sum | cut -d' ' -f1)"
 SCAN_FAIL="::error::IRON_PROXY_BUILD_FAIL stage=scan status="
 SCAN_ZERO="total=0 critical=0 high=0 medium=0 low=0 negligible=0 unknown=0 fixable_critical=0 fixable_high=0 fixable_unknown=0 unclassified=0 gating_binary=0 gating_userland=0"
 build_scan_case clean 0 "IRON_PROXY_SCAN_DONE tag=${CANDIDATE//./\\.} index=${LAYOUT_INDEX} digest=not_checked ${SCAN_ZERO} go_modules=1 system_packages=1"
+# With a recipe that names this layout, the line says that the digest was checked.
+CHECKED_TREE="${TMP_ROOT}/checked-tree"
+assert_fixture_dir "$CHECKED_TREE"
+mkdir -p "${CHECKED_TREE}/scripts" "${CHECKED_TREE}/apps/web-platform/infra"
+cp "$BUILD_SCRIPT" "${CHECKED_TREE}/scripts/"
+cp -R "$REPO_ROOT/scripts/lib" "${CHECKED_TREE}/scripts/lib"
+cp -R "$REPO_ROOT/apps/web-platform/infra/iron-proxy-build" "${CHECKED_TREE}/apps/web-platform/infra/"
+sed -i -E "s|^INDEX_DIGEST=.*|INDEX_DIGEST=${LAYOUT_INDEX}|" "${CHECKED_TREE}/apps/web-platform/infra/iron-proxy-build/${CANDIDATE}.env"
+BUILD_SCRIPT="${CHECKED_TREE}/scripts/iron-proxy-build.sh" \
+  build_scan_case checked 0 "IRON_PROXY_SCAN_DONE tag=${CANDIDATE//./\\.} index=${LAYOUT_INDEX} digest=checked ${SCAN_ZERO} go_modules=1 system_packages=1"
 build_scan_case gating 1 "${SCAN_FAIL}gating total=5 critical=2 high=3 .*" grype.json "$(cat "${PLANTED}/scan-split.json")"
 build_scan_case deb 1 "${SCAN_FAIL}gating total=1 .* gating_binary=0 gating_userland=1 .*" grype.json "$(cat "${PLANTED}/scan-deb.json")"
 build_scan_case unclassified 1 "${SCAN_FAIL}unclassified_rows total=1 .*" grype.json "$(cat "${PLANTED}/scan-unclassified.json")"
@@ -1422,6 +1434,6 @@ fi
 # 64 -> 277: the advisory rule, page check, scan report and one-cause read cases (#14436).
 # 277 -> 491: the scanner canary, the package listing, the -soleur.N tag, the release review and the Grype pin (#14436).
 # 491 -> 642: the scanner's settings, unknown fix states, hidden findings, the unreviewed count and the build's refusals (#14436).
-# 642 -> 697: the scanner's own alert, Go's own library in the canary, a marked prerelease and more build refusals (#14436).
-MIN_TESTS=697
+# 642 -> 700: the scanner's own alert, Go's own library in the canary, a marked prerelease and more build refusals (#14436).
+MIN_TESTS=700
 print_results "$MIN_TESTS"

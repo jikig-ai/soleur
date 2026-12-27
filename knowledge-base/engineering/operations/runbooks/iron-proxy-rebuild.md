@@ -48,8 +48,9 @@ gh run view <run-id> --log | grep EGRESS_INJECTOR_WATCH
 | `status=system_alert` | the scanner has poor data for the image's system, for example past its end of life: rebuild on a supported base | the same, and treat the image as unscanned |
 | `status=canary_...`, `scan_error`, `jq_error`, `unclassified_rows` | the scan proves nothing: fix the scanner first | the same, and treat the image as unscanned |
 | `EGRESS_INJECTOR_WATCH_VISIBILITY` with `package=jikig-ai/iron-proxy` and `visibility=public` | see "The GHCR package reads public" | the same |
+| the same line with `package=jikig-ai/iron-proxy` and any other visibility | delete nothing. `http_404`: run `mode=verify` and use "Lost copy or tamper?". Otherwise start the watcher again; if it repeats, ask the CTO agent | the same |
 | the same line with **another package** | nothing in this runbook applies. Delete nothing; ask the CTO and CLO agents the same day | the same |
-| any other `status=`, `reason=` or `EGRESS_INJECTOR_WATCH_FAIL` line, or **no line at all** | that check did not finish and proves nothing. Read `gh run view <run-id> --log-failed`, fix it the same day, and count the day as unscanned | the same |
+| any other `::error::EGRESS_INJECTOR_WATCH` line that shows no counts, or **no line at all** | that check did not finish and proves nothing. Read `gh run view <run-id> --log-failed`, fix it the same day, and count the day as unscanned | the same |
 
 An upstream release is reviewed within 30 days even when nothing is found. The check turns red when the oldest
 unreviewed stable release is more than 21 days old. Reviewing means: read its notes and diff for a security fix or a
@@ -87,12 +88,15 @@ bash "$F" credential-broker prd off --org 11111111-1111-4111-8111-111111111111 -
 ```
 
 `soleur:flag-list --json` does **not** list members, and it still shows the segment as enabled when the segment is empty. The flag is off
-when all three hold: the dry run says `(empty)`, `soleur:flag-list --json` reads the role off, and both Doppler configs read `0`.
+when all three hold: the dry run says `(empty)`, `soleur:flag-list --json` reads the role off, and both Doppler configs read `0`
+there. The mirror value that a dry run prints is only a plan, not a reading.
 
 If the script ends with **any exit code but 0, treat the flag as still on**. Exit 3 can mean that the development side changed and
 production did not; exit 4 that Flagsmith and Doppler disagree. The agent reads the state with the two commands above and prepares the
-same command again for the owner. Only if it fails again: the owner turns the flag off in the Flagsmith dashboard, the agent records
-that on the issue, and the owner runs the same command once more so that Doppler follows. With the flag off, sessions get today's
+same command again for the owner. Only if it fails again: the owner turns the flag off in the Flagsmith dashboard, by removing every
+workspace from the `credential-broker-orgs` segment and switching the `role-prd` override off. Switching that segment's own override
+off is not enough: the script switches it on again. The agent records that on the issue, and the owner runs the same command once more
+so that Doppler follows. With the flag off, sessions get today's
 unscoped GitHub token again.
 
 ### Before the flag is ever turned on
@@ -101,6 +105,7 @@ All of these, tracked on #13946:
 
 - critical findings and open advisories have their own routed monitor, because one that stays red emails only once;
 - a person who can turn the flag off is reachable at weekends;
+- the CTO has ruled after how many days with an unscanned image the flag goes off;
 - the watcher's alert is routed (PR 3 of #14436) and its daily check reads ok on the live pin;
 - the CTO has ruled again on the source commit, because upstream #348 and #333 are not in the current recipe;
 - the legal re-check is done on the live pin;
@@ -155,7 +160,7 @@ next `-soleur.N` with images that exist.
 Open a second pull request that moves the pin, as a **draft**, before asking the owner. It changes `digest` and `mirror_tag` in
 `apps/web-platform/infra/iron-proxy-image.provenance.md`, both sha256 copies (`apps/web-platform/infra/fetch-iron-proxy-binary.sh` and
 `apps/web-platform/Dockerfile`), and sets `candidate` to `none`. `apps/web-platform/test/infra/iron-proxy-image-pin.test.ts` names every copy
-that disagrees. Read the licences again too: the source tag, the base packages and the linked Go modules (dependency review, "Re-review
+that disagrees. Read the licences again too: the source commit (`SOURCE_COMMIT`, not the tag), the base packages and the linked Go modules (dependency review, "Re-review
 triggers"). Its jobs `runner-build`, `premise-probe`
 and `session-rows` must be green with no skipped row. Never arm auto-merge on it: a merge before the image is
 published breaks every web-platform release.
@@ -188,8 +193,8 @@ If something fails, read the line first. It starts with `IRON_PROXY_MIRROR_FAIL`
 gh run view <run-id> --log-failed
 ```
 
-A line that names `identity_mismatch`, `not_verified` or a possible tamper always goes to "Possible tamper". For the rest, the line's own
-instruction wins over this table. "Re-run" means `gh run rerun <run-id> --failed`; the same go covers it.
+A line with `reason=identity_mismatch`, `reason=not_verified` or `already holds` always goes to "Possible tamper". For every other line,
+`reason=incomplete` included, the line's own instruction wins over this table. "Re-run" means `gh run rerun <run-id> --failed`; the same go covers it.
 
 | Job and stage | State at the registries | Do |
 |---|---|---|
@@ -197,7 +202,8 @@ instruction wins over this table. "Re-run" means `gh run rerun <run-id> --failed
 | `stage=approval` with `could not be read` | unchanged | re-run |
 | any other `stage=approval` | unchanged | the environment is not protected as the line says. Correct it in `apps/web-platform/infra/iron-proxy-publish-approval-environment.tf`, never by hand, and let the infra apply run. Then a new dispatch |
 | `stage=candidate`: withdrawn or changed on main | unchanged, or an unsigned tag | do not re-run; a new dispatch needs a new go. A re-run of `mirror-zot` does not check this and still copies the signed image |
-| `stage=upstream` | unchanged | the commit is not on upstream's `main`, or not after the base tag: do not publish; read upstream's history |
+| `stage=upstream` with `could not read` | unchanged | re-run |
+| any other `stage=upstream` | unchanged | the commit is not on upstream's `main`, or not after the base tag: do not publish; read upstream's history |
 | `stage=sha256`, `stage=digest`, `stage=layout`: the build differs from the recipe | unchanged | do not re-run; find the cause. Correct the recipe, under the next tag if this one was published, and ask again |
 | `stage=scan` with counts, or `status=ignored_findings` | unchanged, or an unsigned tag from an earlier attempt | do not re-run; a finding needs the next `-soleur.N` and a new go |
 | `stage=scan` with `status=scan_error` or `canary_...`; `stage=source`, `stage=build` or a download step with a network error | unchanged | re-run |
@@ -216,7 +222,7 @@ gh workflow run iron-proxy-image-mirror.yml --ref main -f mode=verify-candidate
 ```
 
 Green means `targets=2 signed=2`. Once both registries answer, a red run prints one line for each bad copy. On `stage=bridge`,
-`stage=setup`, `reason=infra`, `reason=timeout` or `reason=incomplete`, dispatch it again. For a missing image or signature, use the rule in "Lost copy or tamper?".
+`stage=setup`, `reason=infra`, `reason=timeout` or `reason=incomplete`, dispatch it again. For any other line, use "Lost copy or tamper?".
 
 If zot lost its copy of a published candidate, run that one job again. The run is green, so `--failed` has nothing to repeat:
 
@@ -242,18 +248,25 @@ image is still at GHCR.
 
 ## Lost copy or tamper?
 
-Run `mode=verify` for the pin, or `mode=verify-candidate`, and read the lines of both registries.
+Run `mode=verify` for the pin, or `mode=verify-candidate`, and read the lines of both registries. Take the **first** case that fits:
 
-- **`visibility is 'public'`:** follow the last section. Read the zot lines of the same run as below.
-- **No verdict yet:** `stage=bridge`, `stage=setup`, `reason=infra`, `reason=timeout`, `reason=incomplete`, or any other
-  `stage=visibility` line except `reads absent`. Run it again. Only `reason=incomplete` that repeats is a possible tamper; for another
-  line that repeats, ask the CTO agent.
-- **Lost copy:** one registry has the right digest with a valid signature, and the other reads `reason=absent`; or the other is zot and
-  reads `reason=unsigned` with the right digest. Zot's retention can drop a tag. `stage=visibility ... reads absent` means that the whole
-  GHCR package is gone.
-- **Gone from both:** both read `reason=absent`. Try step 3 below first, then step 5.
-- **Possible tamper:** everything else. That is another digest at a tag, no valid signature at GHCR, or `reason=identity_mismatch` or
-  `reason=not_verified` at either registry.
+1. **Not published yet:** the candidate's `mode=mirror` run was never green, and every bad line says `reason=absent` or `reason=unsigned`.
+   Nothing is lost; finish section 3.
+2. **Possible tamper:** `reason=identity_mismatch` or `reason=not_verified` at either registry, another digest at a tag
+   (`digest at ... is ...`), or `reason=unsigned` at GHCR.
+3. **Public:** `visibility is 'public'`. See the last section.
+4. **No verdict yet:** `stage=bridge`, `stage=setup`, `reason=infra`, `reason=timeout`, `reason=incomplete`, or a `stage=visibility` line other
+   than `reads absent`. Run it again. `reason=incomplete` that repeats is a possible tamper; for another line that repeats, ask the
+   CTO agent.
+5. **The package cannot be read:** `stage=visibility ... reads absent`. It is deleted, or this repository has no access to it. An
+   organisation owner's token tells them apart: `gh api --paginate /orgs/jikig-ai/packages/container/iron-proxy --jq .visibility`. An answer
+   means that only the access is missing: do the last part of step 4 below. HTTP 404 means that it is deleted: treat GHCR as absent.
+6. **Lost copy:** one registry has the right digest with a valid signature, and the other reads `reason=absent`; or the other is zot and
+   reads `reason=unsigned` with the right digest. Zot's retention can drop a tag.
+7. **Gone from both:** both read `reason=absent`. Try step 3 below first, then step 5.
+8. **Any other line:** do what it says; if it says nothing, ask the CTO agent.
+
+The steps below are written for the pin. For a published candidate, use its digest and tag instead; the pin does not move.
 
 ## A lost copy of the pin
 
@@ -262,7 +275,7 @@ GHCR, releases stop at `SOLEUR_IRON_PROXY_FETCH_FAILED stage=pull`; the running 
 
 1. Find out what is missing: `gh workflow run iron-proxy-image-mirror.yml --ref main -f mode=verify`, then its log.
 2. **Missing at zot only:** no release and no host reads this image from zot. If the pin is one of our builds and its publishing run is
-   less than 30 days old, run its `mirror-zot` job again (section 3). Otherwise copy it from GHCR on the owner's go, with the
+   less than 30 days old, run its `mirror-zot` job again (section 3); that job refuses a public package. Otherwise copy it from GHCR on the owner's go, with the
    bridge of step 4 and the write login that CI uses (`ZOT_PUSH_USER` and `ZOT_PUSH_TOKEN` in Doppler `soleur/prd`), the signature first:
 
    ```bash
@@ -270,7 +283,7 @@ GHCR, releases stop at `SOLEUR_IRON_PROXY_FETCH_FAILED stage=pull`; the running 
    crane copy ghcr.io/jikig-ai/iron-proxy@sha256:<pin hex> 127.0.0.1:15000/jikig-ai/iron-proxy:<mirror_tag>
    ```
 
-3. **Deleted at GHCR within the last 30 days:** GitHub can restore it. The digest and signature come back unchanged. The agent runs these
+3. **Deleted at GHCR within the last 30 days, but not because it was public:** GitHub can restore it. The digest and signature come back unchanged. The agent runs these
    on the owner's go, with a token of an organisation owner or package admin:
 
    ```bash
@@ -279,7 +292,9 @@ GHCR, releases stop at `SOLEUR_IRON_PROXY_FETCH_FAILED stage=pull`; the running 
    gh api -X POST /orgs/jikig-ai/packages/container/iron-proxy/restore                 # if the whole package was deleted
    ```
 
-4. **Not restorable:** copy it back from zot, on the owner's go. Open the bridge on port 15000 as in
+   Then read the visibility before anything else; it must be `private`. GitHub does not document which visibility a restored
+   package gets.
+4. **Not restorable, or deleted because it was public:** copy it back from zot, on the owner's go. Open the bridge on port 15000 as in
    [zot-registry-revert.md](zot-registry-revert.md), with a GHCR login that may write the package
    and a zot login that may read it (`ZOT_PULL_USER` and `ZOT_PULL_TOKEN`, same place). Copy the signature
    tag first, then the image, both by digest:
@@ -290,15 +305,16 @@ GHCR, releases stop at `SOLEUR_IRON_PROXY_FETCH_FAILED stage=pull`; the running 
    ```
 
    Never sign by hand: only the mirror workflow's identity is accepted. If the package had to be created again, read its
-   visibility before anything else; it must be `private`.
-5. **Gone from both, and step 3 cannot restore it:** publish the next `-soleur.N` and move the pin. Rebuilding the same recipe gives the same digest, but its
+   visibility before anything else; it must be `private`. Then the owner gives the repository `jikig-ai/soleur` access to it (the package's
+   settings, "Manage Actions access", role Write). Without that, releases and `mode=verify` cannot read it.
+5. **Gone from both, and step 3 does not apply or fails:** publish the next `-soleur.N` and move the pin. Rebuilding the same recipe gives the same digest, but its
    tag may not be reused.
 
 After steps 2 to 4, `mode=verify` must be green. Steps 2 to 4 have not been tried on this package.
 
 ## Possible tamper
 
-Signs: the last case of "Lost copy or tamper?", `stage=tag ... already holds` in a publishing run, or a release that stops at
+Signs: case 2 of "Lost copy or tamper?", `stage=tag ... already holds` in a publishing run, or a release that stops at
 `stage=verify` or `stage=sha256`.
 
 1. Do not re-run the release or publish anything, and delete nothing: both copies are evidence.
@@ -313,8 +329,17 @@ Signs: the last case of "Lost copy or tamper?", `stage=tag ... already holds` in
 ## The GHCR package reads public
 
 The engine stops with `stage=visibility` and the words `visibility is 'public'`, or the watcher's `VISIBILITY` line says `public` for
-`package=jikig-ai/iron-proxy`. This section is about that package only. Any other
-`stage=visibility` line proves nothing about this: follow the line, and delete nothing. A public package cannot be made private again, so it has to be deleted, which is the
-owner's decision and also removes the pin's copy: run `mode=verify` first (it stays red, and still prints
-`IRON_PROXY_MIRROR` and `IRON_PROXY_MIRROR_SIGNED` lines for a good zot copy) and restore it afterwards (step 4 above). Record how
-long the package was public, and get a CLO ruling under L6 (b) before any re-run (dependency review, ruling R-L8).
+`package=jikig-ai/iron-proxy`. This section is about that package only. Any other `stage=visibility` line proves nothing about this:
+follow the line, and delete nothing.
+
+A public package cannot be made private again, so it has to be deleted. That is the owner's decision. It also removes the pin's copy, and
+releases stop until that is back.
+
+1. Run `mode=verify`. It stays red, and still prints `IRON_PROXY_MIRROR` and `IRON_PROXY_MIRROR_SIGNED` lines for each good copy. If it shows
+   a possible tamper, ask the CTO agent before the deletion: the copies are evidence.
+2. If zot has no good copy, make one first, on the owner's go: the two commands of step 2 of "A lost copy of the pin". Then run `mode=verify`
+   again. If GHCR has no good copy either, tell the owner that releases will stop until step 5 there is done.
+3. The owner deletes the package. If GitHub refuses, for example because of its download count, ask GitHub's support.
+4. Record the time from the push to the deletion, and get a CLO ruling under L6 (b) before anything is written to GHCR again, by a re-run or
+   by hand ([dependency review](../../audits/2026-12-01-iron-proxy-dependency-review.md), ruling R-L8).
+5. Restore the pin with step 4 of "A lost copy of the pin", never with step 3: that could bring the public package back.

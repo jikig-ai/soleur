@@ -88,8 +88,9 @@ still hold the pin.
 
 - any change of the pinned version (every re-pin also re-reads the licence at the source tag and
   the package licences in the image's SBOM);
-  > **Superseded on the merge of PR #14790 (#14436), as to the SBOM:** a self-built image has none. For it, the re-pin re-reads the
-  > licences of the base packages and of the linked Go modules, matched to a package listing of the built image.
+  > **Superseded on the merge of PR #14790 (#14436), as to the SBOM and the source tag:** a self-built image has no SBOM and may be
+  > built from a commit after the tag. For it, the re-pin re-reads the licence at the source commit, and the licences of the base
+  > packages and of the linked Go modules, matched to a package listing of the built image.
 - before the broker flag leaves dark;
 - the maintainer leaves, or the repository is archived, transferred or relicensed;
 - 90 days with no release;
