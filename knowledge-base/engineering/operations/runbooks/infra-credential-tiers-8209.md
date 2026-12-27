@@ -1666,7 +1666,8 @@ re-running the apply. Dispatch a fresh run from `main` instead.
 **The same holds for the Inngest arm token (destroyed 2026-12-27, #14722).** Never re-run an apply run from before the merge of
 #14722, and never run `break-glass-apply.sh` from a checkout older than it: either can create
 `doppler_service_token.inngest_arm_write` and the repo secret `DOPPLER_TOKEN_INNGEST_ARM` again, and a create needs no
-`[ack-destroy]`. No alert names either item, and the merge apply no longer looks at them. The command further down looks for the
+`[ack-destroy]`. No alert names either item, and the merge apply no longer looks at them; the 12-hour drift check may list
+them, but absence there proves nothing (next paragraph). The command further down looks for the
 flip-read secret only. After such a run, do the two reads in "Removal of
 the arm token" (`inngest-server.md`). If either item is there, follow the recovery below with these changes: use the two arm reads
 wherever it says to run the command, and count the token as gone only when both reads are clean. #14793 removed both arm
@@ -1684,7 +1685,7 @@ shows a secret that Terraform state does not hold. After such a run,
 must print `0`; no output means the read failed. (While PR 2 is reverted, `1` is right: Revert rule, step 2.)
 
 If it prints `1`, a PR must restore the bare `-target` line and carry `[ack-destroy]` alone on a line of a commit body, on a
-new owner go. A PR that also deletes the resource block (PR 2 landed again after a revert) needs the census entry too. The
+new owner go. That ack releases every pending destroy, so the go must name each one. A PR that also deletes the resource block (PR 2 landed again after a revert) needs the census entry too. The
 ack counts only for that one push, and a `manual-rerun` dispatch cannot carry it.
 
 If that push's apply is displaced or fails, do not re-run it: follow § Re-running in `apply-web-platform-infra-red-run.md`.

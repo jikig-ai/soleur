@@ -27,8 +27,8 @@
 #       non-NARROW_SECRETS names the job references (an unused extra is RED).
 #       A12-arm-token: no parsed string of any workflow, and no other file under .github, spells the
 #       retired Inngest arm token's repo secret or its Terraform address. No exception: both were destroyed on
-#       2026-12-27 (#12158). RESIDUAL, not checked: a YAML comment in a workflow; an escaped name in a composite
-#       action; a name built from parts; a file behind a symlinked folder; the same token under another resource
+#       2026-12-27 (#12158). RESIDUAL, not checked: a YAML comment in a workflow; an escaped name in any other
+#       file; a name built from parts; the token's Doppler name (inngest-cutover-arm); a file behind a symlinked folder; the same token under another resource
 #       name or a block in another Terraform root (refused at most by the advisory infra suite).
 #       RESIDUAL, not checked: what the soleur-deploy-channel project itself holds (a broad credential
 #       seeded there is exported by the narrow arm); a credential that reaches a later step through an
@@ -299,7 +299,9 @@ SECRET_TOKEN = re.compile(r"(?<![A-Za-z0-9_-])secrets(?![A-Za-z0-9_-])", re.I)
 SECRET_REF = re.compile(r"secrets\.([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_.-])")
 CHANNEL_TOKEN = "DOPPLER_TOKEN_DEPLOY_CHANNEL"
 ARM_NAMES = ("DOPPLER_TOKEN_INNGEST_ARM", "INNGEST_ARM_WRITE")
-def names_arm(s): return any(n in s.upper() for n in ARM_NAMES)
+def names_arm(s):
+    u = s.upper()
+    return any(n in u for n in ARM_NAMES)
 arm_bad = []
 def strings(x):
     if isinstance(x, dict):
@@ -396,7 +398,7 @@ out("RED" if unclassified else "OK", "A12-classify",
     else "every loader call in every workflow is broad or narrow")
 out("RED" if token_bad else "OK", "A12-token", ("a token outside a narrow load step, or a file that cannot be checked: " + "; ".join(token_bad[:5])) if token_bad
     else "the deploy-channel token appears only as a narrow load's input")
-out("RED" if arm_bad else "OK", "A12-arm-token", ("%s or %s is spelled by: " % ARM_NAMES + "; ".join(arm_bad[:5])) if arm_bad
+out("RED" if arm_bad else "OK", "A12-arm-token", ("%s is spelled by: " % " or ".join(ARM_NAMES) + "; ".join(arm_bad[:5])) if arm_bad
     else "no workflow string and no other file under .github spells the retired Inngest arm token's secret or address")
 narrow.sort()
 extra = [p for p in sorted(set(narrow)) if narrow.count(p) > NARROW_WANT.count(p)]
@@ -781,7 +783,8 @@ fi
 # rows (four on the mixed cutover job, one unused MIXED_OK extra, three A11 conjunct drive rows).
 # 82 -> 83 (2026-12-07, #13627): the load step back on the builtin bash is refused. Measured: 83 ran.
 # 83 -> 87 (#14686): the A12-arm-token check and its three mutation rows.
-# 87 -> 89 (#14793): the two rows that put the old -target lines of the arm secret and the arm token back. Measured: 89 ran.
+# 87 -> 89 (#14793): the two rows that put the old -target lines of the arm secret and the arm token back. 88 ran when
+# measured with the first row; the second adds one.
 MIN_ASSERTIONS=89
 TOTAL=$((PASS + FAIL))
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then

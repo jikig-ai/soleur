@@ -85,7 +85,8 @@ catalogue of `soleur:plan` was searched for entries about deletions, floors and 
    `-target=github_actions_secret.doppler_token_inngest_arm \`. Nothing else.
 2. `tests/scripts/test-infra-privileged-tier-census.sh`: delete the two `"#12158 revoke PR"` entries of `INTENDED_DESTROYS`. The four
    `ghcr_*` and the two `fr_s2_probe` entries stay.
-3. `tests/scripts/test-cf-account-migration-scope.sh`:
+3. `tests/scripts/test-cf-account-migration-scope.sh` (**amended after review by R1 and R2 of `decision-challenges.md`:** both names, two rows on a neutral anchor,
+   a `mut_row` no-op control, floor 89 and a narrower message; the bullets below are the planning state):
    - header: "`A12-arm-token`: no parsed string of any workflow, and no other file under .github, names the retired Inngest arm token's
      repo secret. No exception: the token was destroyed on 2026-12-27 (#12158)."
    - `ARM_TOKEN = "DOPPLER_TOKEN_INNGEST_ARM"`, without `ARM_TARGET`; the check becomes `ARM_TOKEN in s.upper()`.
@@ -300,9 +301,9 @@ no-test-scenarios: the change removes targets, census entries and a probe, and h
 - [x] `git diff --name-only "$(git merge-base origin/main HEAD)" HEAD -- '*.tf'` prints nothing.
 - [x] `git grep -niE 'inngest_arm_write|doppler_token_inngest_arm' -- .github` prints nothing.
 - [x] `git grep -n 'arm-token-revisit' -- . ':!knowledge-base/project'` and `git grep -n ARM_TARGET -- tests` print nothing.
-- [x] The scope suite ends with `89 passed, 0 failed (89 cases)` (88 before the review round), and its output has "the apply workflow targets the arm token's secret again: A12-arm-token RED" and the same for "the arm token again".
-- [x] The other suites in the table pass with unchanged floors.
-- [x] After file 8 is committed and `git fetch --tags origin` has run, `bash .github/scripts/mint-inngest-bootstrap-tag.sh --dry-run` prints `result=noop` (it judges the commit, not the working tree, and exits 0 on `would-mint` too).
+- [ ] In CI at the final head: the scope suite ends with `89 passed, 0 failed (89 cases)` (88 before the review round), and its output has "the apply workflow targets the arm token's secret again: A12-arm-token RED" and the same for "the arm token again".
+- [ ] In CI at the final head: the other suites in the table pass with unchanged floors.
+- [ ] At the final head, after file 8 is committed and `git fetch --tags origin` has run, `bash .github/scripts/mint-inngest-bootstrap-tag.sh --dry-run` prints `result=noop` (it judges the commit, not the working tree, and exits 0 on `would-mint` too).
 
 **Merge conditions (CTO ruling Q1, 2026-12-27).** With all five true this is an ordinary merge. If any one fails, the merge needs the owner's go.
 

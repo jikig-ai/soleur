@@ -54,7 +54,8 @@ Separately, a regex one-liner that was meant to extract one test command from th
 4. **The scan of one large suite timed out under host load.** Recovery: scanned alone, passed. **Prevention:** run the scan gate when no other suite runs.
 5. **A loop that waited for the load to drop ended about 21 minutes after its deadline.** It had a 420 s deadline and ended by itself after 1668 s
    (both figures are from the session handoff; no file here records them).
-   The likely cause, not proven, is that the host was suspended: its journal shows two suspends that day. Recovery: none needed. **Prevention:** a
+   The likely cause, not proven, is that the host was suspended: its journal shows two suspends that day (11:12 to
+   12:10 and 12:34 to 13:00, local time). Recovery: none needed. **Prevention:** a
    loop checks its deadline only while it runs. After a wait, compare the elapsed time with the deadline; if it is far over, read every value again
    before using it.
 6. **The formatter gate hit a 250 s foreground timeout.** Recovery: rerun in the background, passed. **Prevention:** start it in the background.
