@@ -1,7 +1,7 @@
 # Session State
 
 ## Plan Phase
-- Plan file: knowledge-base/project/plans/2026-12-27-feat-untrusted-content-attachment-read-framing-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261227-231911-2026-12-27-feat-untrusted-content-attachment-read-framing-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-11076-attachment-read-framing-20261227T203919Z
 - cto_spawns=1 in the parent run (planning used one CTO batch in two rounds)
@@ -71,7 +71,8 @@ Next: one verification pass over all fix commits.
   - <https://github.com/jikig-ai/soleur/issues/12754#issuecomment-8131866984>
   - <https://github.com/jikig-ai/soleur/issues/9601#issuecomment-8131867291>
   - <https://github.com/jikig-ai/soleur/issues/11076#issuecomment-8131872237>
-- Wording change made at archive time, not named in commit 7221410615: the plan's two mentions of the "WebFetch soak" now say "WebFetch trial". The soak follow-through gate reads the linked plan, and that word would have made it treat the soak as a close criterion of this PR. It is not one: it is the observation period that starts when the classify flag is turned on, tracked on #10195. The ship reference on rendering decisions prescribes rewording for this case. ADR-287 keeps the word "soak"; both names mean the same period. Found by the reviewer of the last two commits (P2).
+- Wording change made at archive time, not named in commit 7221410615: the plan's two mentions of the "WebFetch soak" now say "WebFetch trial". ADR-287 keeps the word "soak"; both names mean the same period. It starts when the classify flag is turned on, is tracked on #10195, and is not a criterion of this PR.
+- Escalated panel over 11d1a93..8e6ecef (15 of 15 seats): 0 P1, 1 P2, P3s on record wording and one optional test change. It ran because 8e6ecefbb6 registered the wiring suite in `test/repo-wide-suites.ts` after the verification pass. The P2 and the wording P3s are fixed in the commit that adds this line. Declined: a temporary plugin folder in place of the real skill in the one-rewriter case, and a row for that skill file in the local test selector; the registration is correct, and `test-all.sh` runs the repo-wide project ungated.
 - AC11 and task 4.3 stay unticked here: CI runs on the pushed head, after this file is archived. The PR's checks are the record.
 - Formatter gate, preflight and the pre-ready guards are recorded in the PR Test plan.
 - The advisor consult and the content consult found nothing to change; content decision: skip.

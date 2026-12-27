@@ -2,7 +2,7 @@
 feature: untrusted-content-attachment-read-framing
 issue: 11076
 lane: cross-domain
-plan: knowledge-base/project/plans/2026-12-27-feat-untrusted-content-attachment-read-framing-plan.md
+plan: knowledge-base/project/plans/archive/20261227-231911-2026-12-27-feat-untrusted-content-attachment-read-framing-plan.md
 ---
 
 # Tasks: data-only framing for Read of chat attachments
