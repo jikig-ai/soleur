@@ -830,6 +830,7 @@ Takes effect on the merge of PR #14747; describes production only from the first
 - **(m) Rejected or left for later.** A per-tenant uid (it changes the ownership of every workspace and is not needed for this property); a separate reader sandbox (a possible later item for the first import step); a direct `git fetch` between the two directories (no size bound); refetching from GitHub; a second full copy after a repack (one pass over packs, loose objects and new packs was complete in 18 of 18 cases); a flag (it would keep the old form selectable; rollback is a revert). The knowledge-base sync keeps its directory for now (#14738). Stop still does not end the rest of a Concierge turn (#14741).
 - **(n) What this does not change.** The approval request, its card, its texts and its lifetime are the same. Items 1 to 8 and 10 to 12 of the flip checklist, and the live probe of item 9, stay open.
 - **(o) Battery.** Guard 1 gains `G1-APS1` to `G1-APS53`, `G1-APE1` to `G1-APE12` and `G1-APR1` to `G1-APR11`, and loses `G1-ISO4`, `G1-ISO5` and `G1-ISO37`, whose guard is gone or has a new row: 543 rows, 537 must-kill.
+
 ## Diagram
 
 C4: `platform.infra.approvalStore` ("Approval Requests") with `webapp -> approvalStore` and `engine -> approvalStore`, included in the `containers` view.
