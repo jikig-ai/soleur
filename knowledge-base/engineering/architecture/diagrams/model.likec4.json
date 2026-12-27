@@ -1420,7 +1420,7 @@
 },
 "technology": "Cloudflare R2 (EU jurisdiction)",
 "description": {
-"txt": "PLANNED, NOT BUILT (#14799, ADR-356, status adopting). Dedicated EU-jurisdiction R2 bucket for nightly git-data backups: each repository, the LUKS header and the file list are encrypted with age on the git-data host before upload, under opaque object names. Seven daily and four weekly copies, held by bucket lock rules of 7 and 28 days and removed by matching expiry rules. The recovery key is kept offline by the owner; Cloudflare, Doppler and GitHub never hold it. No bucket, key or job exists until the owner's separate typed go for each step."
+"txt": "PLANNED, NOT BUILT (#14799, ADR-356, status adopting). Dedicated EU-jurisdiction R2 bucket, proposed on a separate Cloudflare account that holds only these backups and that no CI job can write to (the owner has not agreed to that account yet). Nightly sets: each repository (git bundle, shallow file, save-ordering counters) and the signed file list. Also removal records, so that a restore does not bring back a removed repository. Everything is encrypted with age on the git-data host before upload, under opaque object names. The LUKS header and the root disk are not copied. Lock and expiry: daily 7 days, weekly 28 days, removal records 35 days. The recovery key is kept offline by the owner; Cloudflare, Doppler and GitHub never hold it. No account, bucket, key or job exists until the owner's separate typed go for each step."
 },
 "title": "git-data Backup Store (planned, not built)",
 "kind": "database",
@@ -2100,6 +2100,17 @@
 },
 "id": "1g1s2vcjdplnn",
 "title": "Places/routes sessions (lease-keyed)"
+},
+"1gen4hikgssew": {
+"technology": "S3 API over HTTPS (eu.r2.cloudflarestorage.com)",
+"source": {
+"model": "platform.infra.gitDataStore"
+},
+"target": {
+"model": "platform.infra.gitDataBackupStore"
+},
+"id": "1gen4hikgssew",
+"title": "Planned (#14799, ADR-356): uploads the nightly age-encrypted set, and a removal record within minutes when a repository is gone, with a key for this one bucket. The key cannot change lock or expiry rules; the bucket lock, not the key, refuses deletion inside the retention period"
 },
 "1gpyh0umep7aw": {
 "technology": "HTTPS (git clone)",
@@ -4478,17 +4489,6 @@
 },
 "id": "sbmmme41eylm",
 "title": "Reads active non-archive Markdown (ADR-174/300 + INDEX.md exclusions)"
-},
-"sohdewzadw41": {
-"technology": "S3 API over HTTPS (eu.r2.cloudflarestorage.com)",
-"source": {
-"model": "platform.infra.gitDataStore"
-},
-"target": {
-"model": "platform.infra.gitDataBackupStore"
-},
-"id": "sohdewzadw41",
-"title": "Planned (#14799, ADR-356): uploads the nightly age-encrypted set with a key for this one bucket. The key cannot change lock or expiry rules; the bucket lock, not the key, refuses deletion inside the retention period"
 },
 "sy070a0xzkr6": {
 "technology": "HTTPS (cosign)",
@@ -21049,7 +21049,7 @@
 "size": "md"
 },
 "description": {
-"txt": "PLANNED, NOT BUILT (#14799, ADR-356, status adopting). Dedicated EU-jurisdiction R2 bucket for nightly git-data backups: each repository, the LUKS header and the file list are encrypted with age on the git-data host before upload, under opaque object names. Seven daily and four weekly copies, held by bucket lock rules of 7 and 28 days and removed by matching expiry rules. The recovery key is kept offline by the owner; Cloudflare, Doppler and GitHub never hold it. No bucket, key or job exists until the owner's separate typed go for each step."
+"txt": "PLANNED, NOT BUILT (#14799, ADR-356, status adopting). Dedicated EU-jurisdiction R2 bucket, proposed on a separate Cloudflare account that holds only these backups and that no CI job can write to (the owner has not agreed to that account yet). Nightly sets: each repository (git bundle, shallow file, save-ordering counters) and the signed file list. Also removal records, so that a restore does not bring back a removed repository. Everything is encrypted with age on the git-data host before upload, under opaque object names. The LUKS header and the root disk are not copied. Lock and expiry: daily 7 days, weekly 28 days, removal records 35 days. The recovery key is kept offline by the owner; Cloudflare, Doppler and GitHub never hold it. No account, bucket, key or job exists until the owner's separate typed go for each step."
 },
 "tags": [],
 "notation": "Data store",
@@ -25001,7 +25001,7 @@
 "id": "zxa4pw",
 "source": "platform.infra.gitDataStore",
 "target": "platform.infra.gitDataBackupStore",
-"label": "Planned (#14799, ADR-356): uploads the \nnightly age-encrypted set with a key for \nthis one bucket. The key cannot change \nlock or expiry rules; the bucket lock, \nnot the key, refuses deletion inside the ",
+"label": "Planned (#14799, ADR-356): uploads the \nnightly age-encrypted set, and a removal \nrecord within minutes when a repository \nis gone, with a key for this one bucket. \nThe key cannot change lock or expiry ",
 "points": [
 [
 10641,
@@ -25028,7 +25028,7 @@
 },
 "parent": "platform.infra",
 "relations": [
-"sohdewzadw41"
+"1gen4hikgssew"
 ],
 "color": "gray",
 "line": "dashed",
