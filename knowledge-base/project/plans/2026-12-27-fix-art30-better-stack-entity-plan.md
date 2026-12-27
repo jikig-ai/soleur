@@ -20,7 +20,7 @@ pr: 14783
 `knowledge-base/legal/article-30-register.md` still names `Better Stack s.r.o.` as a current recipient outside PA-42.
 The verified contracting entity is `Better Stack, Inc.` (verified 2026-12-16, #7529 and #7825, both closed). This plan
 adds one dated Superseded bracket at each of **six** places and changes no existing wording there. It also corrects one
-bullet of a live runbook (added at review, ruling L11).
+bullet of a live runbook and two lines of a counsel pack that is marked ready to send (added at review, ruling L11).
 
 The task named seven places. The CLO ruled that the seventh, PA-8 (d), already does the job: its 2026-12-16 note names
 the new entity, says the prior `Better Stack s.r.o.` text "is preserved unaltered as the historical record", and points
@@ -61,9 +61,9 @@ Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 - `knowledge-base/engineering/operations/runbooks/registry-clientip-rfc1918-7530.md`: one bullet. It told readers to
   quote the old name and a **PENDING** DPA in legal records; it now points at the mapping row (added at review, ruling
   L11).
-- `knowledge-base/legal/audits/2026-12-26-d7-02b-french-counsel-retention-pack.md`: two phrases. The pack is marked ready
-  for outside counsel and still placed the log storage in Germany, a locality withdrawn on 2026-09-04 (added at review,
-  ruling L11).
+- `knowledge-base/legal/audits/2026-12-26-d7-02b-french-counsel-retention-pack.md`: two lines. The pack is marked ready
+  for outside counsel and still placed the log storage in Germany, a locality withdrawn on 2026-09-04. Line 62 now also
+  names the Art. 28 DPA (added at review, ruling L11).
 - `knowledge-base/project/learnings/2026-12-16-vendor-invoice-entity-check-and-append-only-dpa-status.md` and
   `plugins/soleur/skills/plan/references/plan-sharp-edges.md`: the learning and its one-line rule (added by the compound
   step).
@@ -232,7 +232,7 @@ would fail on correct text.
 
 ## Follow-ups (not in this PR)
 
-Neither changes a public page. This planning phase writes nothing to GitHub, so the parent session files them.
+This planning phase writes nothing to GitHub, so the parent session files them.
 
 1. **Transfer memo, own issue, linked to #14053, needed before Gate 3 and before the memo goes to counsel.**
    `knowledge-base/legal/audits/2026-12-15-cloudflare-factory-tia-controller-memo.md` flow leg 7 lists Better Stack as
@@ -240,12 +240,13 @@ Neither changes a public page. This planning phase writes nothing to GitHub, so 
    memo never assesses Better Stack as a US importer. It needs a transfer assessment, not only a name change. No
    present harm: PA-42 is not live for personal data. The counsel brief
    `knowledge-base/legal/drafts/2026-12-15-counsel-brief-14053-ec1-ec5.md` lists the memo as ready for review.
-2. **Low priority, comment on #14460.** Stale wording that gives the wrong entity name, status, transfer basis or location. None of it
-   is on a public page.
+2. **Low priority, comment on #14460.** Stale wording that gives the wrong entity name, status, transfer basis or location. One item
+   is on public pages.
    - Register PA-8 (g), line 209: one bracket for three statements: the DPA "remains **NOT EXECUTED**", it "remains
      PENDING (#7529)", and "intra-EU per §(e), Chapter V not engaged".
    - Register line 474 (Hetzner mapping row, note of 2026-07-24): "A separate Better Stack log-ingest cluster in
      `eu-fsn-3` (Falkenstein)". The German locality was withdrawn on 2026-09-04 (#7772).
+     `knowledge-base/legal/compliance-posture.md` line 212 says the same and needs the same marker.
    - `knowledge-base/legal/audits/2026-08-counsel-review-7440.md` line 21: a re-evaluation trigger still waits for
      "Execution of the Better Stack s.r.o. Vendor DPA (currently PENDING)", which row 479 records as done.
    - `knowledge-base/legal/audits/2026-09-04-betterstack-source-split-7772.md` line 62: the transfer reasoning rests on
@@ -258,12 +259,19 @@ Neither changes a public page. This planning phase writes nothing to GitHub, so 
      marker for line 21 can cover it.
    - `knowledge-base/legal/audits/2026-09-07-clo-attestation-7786-off-host-log-claims.md` line 30: the trigger was met on
      2026-12-16 and nothing records it. Append that it fired, and re-check limbs 1 and 2 of its conclusion.
-   - `apps/web-platform/infra/vector.toml` line 955: a comment that says "Hetzner Falkenstein cluster `eu-fsn-3`". Fix it
-     with the next edit of that file, because a PR that touches this root starts a Terraform plan.
+   - `apps/web-platform/infra/vector.toml` line 955 and `apps/web-platform/infra/zot-registry.tf` line 118: comments that
+     call `eu-fsn-3` a Falkenstein cluster. Fix each with the next edit of its file, because a PR that touches this root
+     starts a Terraform plan.
+   - Public pages: the note of 2026-09-07 in `docs/legal/data-protection-disclosure.md` (line 26),
+     `docs/legal/gdpr-policy.md` (27) and `docs/legal/privacy-policy.md` (25), and in their three mirrors, says "that
+     instrument is not executed". Each page gives the current status elsewhere. The CLO's text to append:
+     "**[Superseded December 16, 2026 (#7529, #7825), as to "that instrument is not executed":** the Better Stack DPA is
+     auto-incorporated through Better Stack's Terms of Service. The Better Stack entry in this document gives the current
+     status and transfer basis.**]**"
 
 One live runbook, `knowledge-base/engineering/operations/runbooks/registry-clientip-rfc1918-7530.md`, is corrected in
-this PR, and so are two phrases in the counsel pack. The other mentions found by a repository-wide search for the old
-name, status and location are history, design mocks or test fixtures. The searched scope and the list are in
+this PR, and so are two lines of the counsel pack. Beyond these and the follow-ups above, the mentions found by a
+repository-wide search for the old name, status and location are history, design mocks or test fixtures. The searched scope and the list are in
 `knowledge-base/project/specs/feat-one-shot-14460-art30-better-stack-entity/decision-challenges.md`.
 
 ## Open Code-Review Overlap
@@ -311,7 +319,7 @@ breach entry or new check is needed.
 | B1 to B6 | asks 1–2 | asked |
 | Stale words beside the name (DPA status, "CZ", storage region) in B1, B2, B4, B6 | — | inferred — justification: the CLO ruled that correcting only the name would leave the words next to it looking confirmed |
 | Runbook bullet | — | inferred — justification: review found it and the CLO ruled it in (L11), because it told readers to write the wrong name and status into legal records |
-| Counsel pack phrases | — | inferred — justification: a review-time search on the old location found them and the CLO ruled them in (L11), because the pack is marked ready to send |
+| Counsel pack, two lines | — | inferred — justification: a review-time search on the old location found them and the CLO ruled them in (L11), because the pack is marked ready to send |
 | Learning and its one-line planning rule | — | inferred — justification: the pipeline's compound step records what the review found |
 | Text check | ask 2 | asked |
 

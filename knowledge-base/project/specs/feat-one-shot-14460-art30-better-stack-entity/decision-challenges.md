@@ -17,14 +17,18 @@ line numbers are at `f2e63bbe6a`.
 | L8 condition wording | technical | Ruled by CLO agent, 2026-12-27: do not write "on the merge of PR" - the entity fact has held since 2026-12-16 and does not depend on this merge |
 | L9 mapping row (479) and PA-42 (d) (973) | technical | Ruled by CLO agent, 2026-12-27: leave both - already corrected, and the PA-42 sentence on other mentions stays true of #14442 |
 | L10 PA-8 (g), line 209 | technical | Ruled by CLO agent, 2026-12-27: do not edit here, low-priority follow-up on #14460 - stale DPA wording but no old entity name. Line 474 joins that follow-up (added at review): it still gives the withdrawn Falkenstein locality, without the old name |
-| L11 mentions outside the register | technical | Ruled by CLO agent, 2026-12-27: correct one live runbook in this PR (amended at review: the first ruling missed it), because it told readers to write the wrong name and status into legal records, and two phrases in the French counsel pack (added at the second review round), because it is marked ready to send and stated the withdrawn German locality; one required follow-up (transfer memo), the low-priority ones in the table below, the rest correct as history |
+| L11 mentions outside the register | technical | Ruled by CLO agent, 2026-12-27: correct one live runbook in this PR (amended at review: the first ruling missed it), because it told readers to write the wrong name and status into legal records, and two lines of the French counsel pack (added at the second review round), because it is marked ready to send and stated the withdrawn German locality (amended at the third round: line 62 also names the Art. 28 DPA); one required follow-up (transfer memo), the low-priority ones in the table below, the rest correct as history |
 | L12 notices, dates and checks | technical | Ruled by CLO agent, 2026-12-27: no notice, `TC_VERSION` bump, `last_reviewed` bump, posture row, breach entry or new check - the recipient is unchanged, and a ban on the old name would fail on correct history |
 
 ## Mentions outside the register
 
 Searched: every tracked file, for the old name (also `s.r.o.` alone, because the name can wrap), then for the vendor name
-beside the old status (pending, not executed, #7529) or the old location (Czech, CZ, Falkenstein, intra-EU). Line numbers
-are at this branch's head.
+beside the old status (pending, not executed, #7529) or the old location (Czech, CZ, Falkenstein, Germany, intra-EU). Line
+numbers are at this branch's head.
+
+The table lists the hits that needed a ruling; it is not a list of every hit. These have no row: register lines, which
+are ruled in L1 to L10; text that already gives the current entity, status or region; `eu-fsn-3` used only as a hostname
+or cluster name, with no country or city; files in `archive/` folders; and this PR's own plan, spec and learning files.
 
 | Location | CLO verdict |
 |---|---|
@@ -36,19 +40,22 @@ are at this branch's head.
 | `audits/2026-09-04-betterstack-source-split-7772.md` 62 | Follow-up (low): the transfer reasoning rests on Czech establishment and has no forward marker |
 | `audits/2026-10-15-dpia-screening-addendum-egress-audit-rollup.md` 196 | Follow-up (low): still a draft awaiting counsel |
 | `audits/2026-12-15-cloudflare-factory-tia-controller-memo.md` 28 | Follow-up (required before Gate 3): records the telemetry leg as intra-EU, which PA-42 (e) contradicts |
-| `audits/2026-12-counsel-review-wave-3a-1-subprocessors-legal-hub.md` 13, 16, 37 | Correct as history |
+| `audits/2026-12-counsel-review-wave-3a-1-subprocessors-legal-hub.md` 13, 16, 30, 37 | Correct as history |
 | `audits/2026-12-counsel-review-wave-3a-2-gate-a-better-stack.md` 26 | Correct as history |
 | `docs/legal/`: data protection disclosure 21, 212 (twice); GDPR policy 22; privacy policy 20, 578 | Correct as history: each mention is itself a correction note |
 | `plugins/soleur/docs/pages/legal/`: the mirrors, 30, 221 (twice); 31; 29, 587 | Correct as history |
-| `audits/2026-12-26-d7-02b-french-counsel-retention-pack.md` 62, 79 | Corrected in this PR: marked ready to send, and it stated the withdrawn German locality |
+| `audits/2026-12-26-d7-02b-french-counsel-retention-pack.md` 62, 79 | Corrected in this PR: marked ready to send, and it stated the withdrawn German locality. Line 62 now also names the Art. 28 DPA |
 | `audits/2026-08-counsel-review-7440.md` 159 | Follow-up (low): the transfer reasoning rests on Czech establishment |
 | `audits/2026-08-counsel-review-7440.md` 166, 416, 424, 436, 452, 459 | Correct as history: dated, signed statements |
 | `audits/2026-09-07-clo-attestation-7786-off-host-log-claims.md` 30 | Follow-up (low): the trigger was met on 2026-12-16 and nothing records it |
 | `audits/2026-09-07-clo-attestation-7786-off-host-log-claims.md` 432; `audits/2026-09-08-clo-attestation-7500-zot-last-err-redaction.md` 263 | Correct as history: dated checks |
 | `audits/2026-08-20-clo-review-7624-corpus-transfer-reconciliation.md` 235 | Correct as history: proposed text; the live DPA template is already corrected |
-| `compliance-posture.md` 34, 212, 328 | Correct as history |
+| `compliance-posture.md` 34, 328, 370 | Correct as history |
+| `compliance-posture.md` 212 | Follow-up (low): still gives the withdrawn Falkenstein locality, like register line 474 |
+| `docs/legal/`: data protection disclosure 26; GDPR policy 27; privacy policy 25; and the mirrors in `plugins/soleur/docs/pages/legal/`, 35, 36, 34 | Follow-up (low): the note of 2026-09-07 says "that instrument is not executed" with no later marker; the same pages give the current status elsewhere |
+| `audits/2026-08-counsel-review-7440.md` 349-353; `audits/2026-09-03-clo-attestation-7717-art-33-5-register.md` 508-509; `audits/2026-09-counsel-review-7717.md` 174-177; `audits/2026-09-07-clo-attestation-7786-off-host-log-claims.md` 449-462 | Correct as history: dated, signed statements |
 | ADR-211, 359; ADR-218, 495 | Correct as history: dated 2026-10-16 |
-| `apps/web-platform` | No mention of the old name. `infra/vector.toml` 955 still says "Hetzner Falkenstein cluster `eu-fsn-3`": follow-up (low), with the next edit of that file |
+| `apps/web-platform` | No mention of the old name. `infra/vector.toml` 955 and `infra/zot-registry.tf` 118 still call `eu-fsn-3` a Falkenstein cluster: follow-up (low), with the next edit of each file |
 | `engineering/operations/runbooks/registry-clientip-rfc1918-7530.md` 54 | Corrected in this PR: a live instruction, not a record |
 | `product/design/legal/wave-3a-legal-hub-and-sub-processors.pen` 507 | Leave: design mock; the published `docs/legal/sub-processors.md` row is correct |
 | ADR-352, 937 | Leave: accurate record of what #14442 covered |
