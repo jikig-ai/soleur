@@ -61,6 +61,9 @@ Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 - `knowledge-base/engineering/operations/runbooks/registry-clientip-rfc1918-7530.md`: one bullet. It told readers to
   quote the old name and a **PENDING** DPA in legal records; it now points at the mapping row (added at review, ruling
   L11).
+- `knowledge-base/legal/audits/2026-12-26-d7-02b-french-counsel-retention-pack.md`: two phrases. The pack is marked ready
+  for outside counsel and still placed the log storage in Germany, a locality withdrawn on 2026-09-04 (added at review,
+  ruling L11).
 - `knowledge-base/project/learnings/2026-12-16-vendor-invoice-entity-check-and-append-only-dpa-status.md` and
   `plugins/soleur/skills/plan/references/plan-sharp-edges.md`: the learning and its one-line rule (added by the compound
   step).
@@ -175,7 +178,8 @@ Bracket:
 3. Run the check below, then the light local lints. CI runs the full battery.
 
 Text check, run from the repo root as `python3 -I <script> <this plan file>`. Keep the script in the scratchpad and do
-not commit it. It compares with the merge base, so commits from `main` do not disturb it.
+not commit it. It compares with the merge base, but it pins six line numbers: if merged commits from `main` move those
+lines, it fails loudly and the numbers must be derived again.
 
 ```python
 import subprocess, sys
@@ -250,11 +254,16 @@ Neither changes a public page. This planning phase writes nothing to GitHub, so 
      that says "Better Stack s.r.o. is its processor under PA-8".
    - `knowledge-base/finance/cost-model.md` line 104 and `knowledge-base/product/roadmap.md` line 32: both still list the
      Better Stack DPA (#7529) as outstanding.
+   - `knowledge-base/legal/audits/2026-08-counsel-review-7440.md` line 159: "intra-EU (CZ controller)" is superseded; the
+     marker for line 21 can cover it.
+   - `knowledge-base/legal/audits/2026-09-07-clo-attestation-7786-off-host-log-claims.md` line 30: the trigger was met on
+     2026-12-16 and nothing records it. Append that it fired, and re-check limbs 1 and 2 of its conclusion.
    - `apps/web-platform/infra/vector.toml` line 955: a comment that says "Hetzner Falkenstein cluster `eu-fsn-3`". Fix it
      with the next edit of that file, because a PR that touches this root starts a Terraform plan.
 
 One live runbook, `knowledge-base/engineering/operations/runbooks/registry-clientip-rfc1918-7530.md`, is corrected in
-this PR. The other mentions found by a repository-wide search are history, design mocks or test fixtures. The list is in
+this PR, and so are two phrases in the counsel pack. The other mentions found by a repository-wide search for the old
+name, status and location are history, design mocks or test fixtures. The searched scope and the list are in
 `knowledge-base/project/specs/feat-one-shot-14460-art30-better-stack-entity/decision-challenges.md`.
 
 ## Open Code-Review Overlap
@@ -302,12 +311,14 @@ breach entry or new check is needed.
 | B1 to B6 | asks 1–2 | asked |
 | Stale words beside the name (DPA status, "CZ", storage region) in B1, B2, B4, B6 | — | inferred — justification: the CLO ruled that correcting only the name would leave the words next to it looking confirmed |
 | Runbook bullet | — | inferred — justification: review found it and the CLO ruled it in (L11), because it told readers to write the wrong name and status into legal records |
+| Counsel pack phrases | — | inferred — justification: a review-time search on the old location found them and the CLO ruled them in (L11), because the pack is marked ready to send |
+| Learning and its one-line planning rule | — | inferred — justification: the pipeline's compound step records what the review found |
 | Text check | ask 2 | asked |
 
 ### Split Assessment
 
-- Subsystems touched: 1 — `knowledge-base`
-- Planned files: 2 | Estimated changed lines: 12
+- Subsystems touched: 2 — `knowledge-base`, `plugins/soleur`
+- Planned files: 5 (register, runbook, counsel pack, learning, planning rule), plus the plan and spec files | Estimated changed lines: about 60
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR
 
@@ -318,6 +329,6 @@ breach entry or new check is needed.
       `main` changed the count of the old name, the first count moves and the second must be six higher.)
 - [x] The changed lines are PA-8 (c), PA-8 (e), the PA-8 2026-10-15 amendment, PA-31 (d), PA-36 (d) and PA-39 (d).
 - [ ] The four local checks pass, and the required CI checks are green on the pushed head.
-- [x] The diff touches only the register, the runbook named under Files to Edit, the learning and its rule, this plan, the branch's spec directory, and any index the pipeline generates.
+- [x] The diff touches only the register, the runbook and the counsel pack named under Files to Edit, the learning and its rule, this plan, the branch's spec directory, and any index the pipeline generates.
 - [x] The PR body says `Ref #14460`, has no closing keyword for it, and explains why there are six brackets, not seven.
 - [x] Follow-up 1 has its own issue linked to #14053 (#14785), and follow-up 2 is recorded on #14460 (comment 8114197835).

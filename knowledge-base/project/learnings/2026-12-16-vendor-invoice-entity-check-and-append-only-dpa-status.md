@@ -24,30 +24,37 @@ While closing `#7529` / `#7825` (Wave 3A-2, PR `#14267`), two distinct legal-reg
 3. **Sweep every sibling occurrence before closing a vendor DPA issue:** Grep the vendor name across `docs/legal/*.md`, `plugins/soleur/docs/pages/legal/*.md`, and all `PA-*` rows in `knowledge-base/legal/article-30-register.md` to recast historical Art. 33/34 assessment sentences into past tense and append dated closure brackets to every PA referencing that vendor.
 4. **Keep parity linters symmetric:** Reject `_NOT_EXECUTED_CUE_RE` in `scripts/lint-subprocessors-parity.py` under both `p_status == "auto"` and `p_status == "signed"` so a vendor flipped to `AUTO`/`SIGNED` in `compliance-posture.md` cannot stay stale as `"Not executed"` on `/legal/sub-processors/`.
 
-## Addendum — 2026-12-27 (#14460, PR #14783): a leftover mention is a record or an instruction
+## Addendum — 2026-12-27 (#14460, PR #14783): search the whole repository, then sort each leftover mention
 
 Six register cells still named the old entity eleven days after the correction above, so step 3 of the Solution had not
-been finished. The follow-up sweep then made its own mistake. It sorted the mentions outside the register by folder and
-ruled that "every other mention is history". One was a live runbook, `registry-clientip-rfc1918-7530.md`, which told the
-reader to write the old name and a pending DPA status into the legal records. Followed, it would have undone the fix.
+been finished. The follow-up sweep then made its own mistake. It listed only the legal folders and the web app, yet
+claimed to cover every mention outside the register. A live runbook, `registry-clientip-rfc1918-7530.md`, was therefore
+never listed. It told the reader to write the old name and a pending DPA status into the legal records. Followed, it
+would have undone the fix.
 
-- **Sort each hit by what it does, not by where it is.** A record says what was true on a date: leave it, or add a dated
-  bracket. An instruction tells someone what to write next: correct it now, and point it at the source row instead of
-  quoting the value, so it cannot go stale again.
+- **Search the whole repository first, and state the scope you searched.** Step 3 of the Solution names only legal paths,
+  which is too narrow. Search for the old name and the old status with `git grep -n`, and also for one distinctive word
+  of each, because a name that wraps over two lines escapes a phrase search. Give every hit a row. Searching for the old
+  location later found a counsel pack, marked ready to send, that a search for the name alone could not find.
+- **Then sort each hit by what it does, not by its folder or filename.** A record says what was true on a date: leave it,
+  or add a dated bracket. An instruction tells someone what to write next: correct it now, and point it at the source row
+  instead of quoting the value, so it cannot go stale again. A document that people still rely on and that states the old
+  value as current (a draft, a transfer memo, a cost model, a roadmap) is neither: correct it, or file a tracked
+  follow-up, even when its filename carries a date.
 - **Read a correction bracket against its own cell and against the source row.** Two of the six brackets were true alone
   and wrong in place. One called the vendor "the recipient" in a cell that says it is not a recipient of that activity's
   data. One called a hostname old while the source row keeps it as an alias that is still in use.
 
 ## Session Errors
 
-1. **The sweep outside the register was sorted by folder and missed a live runbook.** Recovery: legal ruling amended,
-   runbook corrected. **Prevention:** the record-or-instruction test above, routed to `plan-sharp-edges.md`.
+1. **The sweep outside the register searched only some folders and missed a live runbook.** Recovery: legal ruling
+   amended, runbook corrected. **Prevention:** the first two bullets above, routed to `plan-sharp-edges.md`.
 2. **Two brackets contradicted the cell or the row beside them.** Recovery: reworded at review.
-   **Prevention:** the second bullet above.
-3. **The issue comment counted seven places; one was already corrected.** Recovery: legal ruling, six brackets.
+   **Prevention:** the third bullet above.
+3. **The issue comment listed seven places; one was already corrected.** Recovery: legal ruling, six brackets.
    **Prevention:** existing rule in the work skill: a claim lifted from an issue comment is a precondition, not a source.
 4. **The planning agent skipped its research and review seats.** Recovery: six review seats read the text independently.
-   **Prevention:** none needed; the plan disclosed it and named the review as the independent read.
+   **Prevention:** none needed; the plan disclosed it, and the session state named the review as the independent read.
 5. **The plan recorded a sentence of the session's own brief as a user request.** Recovery: relabelled.
    **Prevention:** quote the user's message when filling the Ask Mapping table.
 6. **A commit was refused because the same command piped a script into a shell.** Recovery: committed in its own call.

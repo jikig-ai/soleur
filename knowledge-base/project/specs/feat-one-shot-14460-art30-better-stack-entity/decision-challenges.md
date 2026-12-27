@@ -17,10 +17,14 @@ line numbers are at `f2e63bbe6a`.
 | L8 condition wording | technical | Ruled by CLO agent, 2026-12-27: do not write "on the merge of PR" - the entity fact has held since 2026-12-16 and does not depend on this merge |
 | L9 mapping row (479) and PA-42 (d) (973) | technical | Ruled by CLO agent, 2026-12-27: leave both - already corrected, and the PA-42 sentence on other mentions stays true of #14442 |
 | L10 PA-8 (g), line 209 | technical | Ruled by CLO agent, 2026-12-27: do not edit here, low-priority follow-up on #14460 - stale DPA wording but no old entity name. Line 474 joins that follow-up (added at review): it still gives the withdrawn Falkenstein locality, without the old name |
-| L11 mentions outside the register | technical | Ruled by CLO agent, 2026-12-27: correct one live runbook in this PR (amended at review: the first ruling missed it), because it told readers to write the wrong name and status into legal records; one required follow-up (transfer memo), the low-priority ones in the table below, the rest correct as history |
+| L11 mentions outside the register | technical | Ruled by CLO agent, 2026-12-27: correct one live runbook in this PR (amended at review: the first ruling missed it), because it told readers to write the wrong name and status into legal records, and two phrases in the French counsel pack (added at the second review round), because it is marked ready to send and stated the withdrawn German locality; one required follow-up (transfer memo), the low-priority ones in the table below, the rest correct as history |
 | L12 notices, dates and checks | technical | Ruled by CLO agent, 2026-12-27: no notice, `TC_VERSION` bump, `last_reviewed` bump, posture row, breach entry or new check - the recipient is unchanged, and a ban on the old name would fail on correct history |
 
 ## Mentions outside the register
+
+Searched: every tracked file, for the old name (also `s.r.o.` alone, because the name can wrap), then for the vendor name
+beside the old status (pending, not executed, #7529) or the old location (Czech, CZ, Falkenstein, intra-EU). Line numbers
+are at this branch's head.
 
 | Location | CLO verdict |
 |---|---|
@@ -36,7 +40,15 @@ line numbers are at `f2e63bbe6a`.
 | `audits/2026-12-counsel-review-wave-3a-2-gate-a-better-stack.md` 26 | Correct as history |
 | `docs/legal/`: data protection disclosure 21, 212 (twice); GDPR policy 22; privacy policy 20, 578 | Correct as history: each mention is itself a correction note |
 | `plugins/soleur/docs/pages/legal/`: the mirrors, 30, 221 (twice); 31; 29, 587 | Correct as history |
-| `apps/web-platform` | No mention |
+| `audits/2026-12-26-d7-02b-french-counsel-retention-pack.md` 62, 79 | Corrected in this PR: marked ready to send, and it stated the withdrawn German locality |
+| `audits/2026-08-counsel-review-7440.md` 159 | Follow-up (low): the transfer reasoning rests on Czech establishment |
+| `audits/2026-08-counsel-review-7440.md` 166, 416, 424, 436, 452, 459 | Correct as history: dated, signed statements |
+| `audits/2026-09-07-clo-attestation-7786-off-host-log-claims.md` 30 | Follow-up (low): the trigger was met on 2026-12-16 and nothing records it |
+| `audits/2026-09-07-clo-attestation-7786-off-host-log-claims.md` 432; `audits/2026-09-08-clo-attestation-7500-zot-last-err-redaction.md` 263 | Correct as history: dated checks |
+| `audits/2026-08-20-clo-review-7624-corpus-transfer-reconciliation.md` 235 | Correct as history: proposed text; the live DPA template is already corrected |
+| `compliance-posture.md` 34, 212, 328 | Correct as history |
+| ADR-211, 359; ADR-218, 495 | Correct as history: dated 2026-10-16 |
+| `apps/web-platform` | No mention of the old name. `infra/vector.toml` 955 still says "Hetzner Falkenstein cluster `eu-fsn-3`": follow-up (low), with the next edit of that file |
 | `engineering/operations/runbooks/registry-clientip-rfc1918-7530.md` 54 | Corrected in this PR: a live instruction, not a record |
 | `product/design/legal/wave-3a-legal-hub-and-sub-processors.pen` 507 | Leave: design mock; the published `docs/legal/sub-processors.md` row is correct |
 | ADR-352, 937 | Leave: accurate record of what #14442 covered |
