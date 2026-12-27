@@ -6,6 +6,8 @@
 #   fetch   Fetch WEBHOOK_TLS_KEY & WEBHOOK_TLS_CERT from isolated Doppler project
 #           soleur-webhook-tls/prd into tmpfs RuntimeDirectory /run/soleur-webhook-tls
 #           (0640 root:stunnel4 key, 0644 cert, DOPPLER_CONFIG_DIR inside tmpfs per #13634).
+#           Each Doppler read is retried within one bounded budget (#14797); a read that still fails logs one
+#           user.warning SOLEUR_WEBHOOK_TLS_FETCH_FAILED row with a classified reason, never the CLI's own text.
 #           On Doppler failure, preserves a valid matching tmpfs keypair (> 24h remaining, notBefore <= now + 300s).
 #   health  (default) Probes soleur-webhook-tls.service liveness, :9443 bind, TLS 1.3
 #           verification against /etc/soleur/webhook-tls-ca.pem, TLS 1.2 refusal, served
@@ -128,12 +130,43 @@ if [ "${1:-health}" = "fetch" ]; then
   fi
   [ -n "$_tok" ] || die 90
 
+  # Fixed words only: the CLI's stderr is matched here and never printed, so no secret or token can reach a log.
+  _fetch_reason() {
+    local rc="$1" err="${2,,}"
+    case "$rc" in 124|137) printf 'timeout'; return ;; esac
+    case "$err" in
+      *"dial tcp: lookup "*) printf 'dns' ;;
+      *"x509:"*|*"tls: "*) printf 'tls' ;;
+      *"invalid service token"*|*"invalid auth token"*|*unauthorized*) printf 'auth' ;;
+      *"dial tcp "*) printf 'network' ;;
+      *) printf 'other' ;;
+    esac
+  }
+
+  # #14797: a daemon restart can close the DNS resolver for a few seconds, and one failed read latched fetch.rc until
+  # the next restart. Both reads share ONE retry budget: at most 2 + 3 attempts of 12s (10s limit + 2s kill) plus
+  # 2+4+8s of sleep = 74s, under the unit's TimeoutStartSec=90. If systemd killed this fetch instead, die() would not
+  # run: no fetch.rc and no tmpfs fallback. Changing a number here means re-checking that sum (webhook-tls.test.sh T3b3).
+  _RETRY_DELAYS=(2 4 8)
+  _retries_used=0
   _doppler_get() {
-    local key_name="$1" out_file="$2"
+    local key_name="$1" out_file="$2" attempts=0 rc err
     assert_fixture_dir "$out_file"
-    DOPPLER_TOKEN="$_tok" \
-      timeout -k 5 30 doppler secrets get "$key_name" \
-        --project soleur-webhook-tls --config prd --plain --raw 2>/dev/null > "$out_file"
+    while :; do
+      attempts=$((attempts + 1))
+      rc=0
+      # stderr goes to $err, the secret value goes only to the file.
+      err="$(DOPPLER_TOKEN="$_tok" \
+        timeout -k 2 10 doppler secrets get "$key_name" \
+          --project soleur-webhook-tls --config prd --plain --raw 2>&1 >"$out_file")" || rc=$?
+      [ "$rc" -ne 0 ] || return 0
+      [ "$_retries_used" -lt "${#_RETRY_DELAYS[@]}" ] || break
+      sleep "${_RETRY_DELAYS[$_retries_used]}"
+      _retries_used=$((_retries_used + 1))
+    done
+    logger -p user.warning -t "$LOG_TAG" \
+      "SOLEUR_WEBHOOK_TLS_FETCH_FAILED secret=$key_name attempts=$attempts rc=$rc reason=$(_fetch_reason "$rc" "$err")" || true
+    return 1
   }
 
   _doppler_get WEBHOOK_TLS_KEY "$FETCH_TMP/key.pem" || die 93

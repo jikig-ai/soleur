@@ -347,9 +347,14 @@ def check_all(tf_path, conf_path, svc_path, hsvc_path, htmr_path, srv_path, whsv
         ("RestrictAddressFamilies", "AF_INET AF_INET6 AF_UNIX"),
         ("SystemCallFilter", "@system-service"),
         ("MemoryDenyWriteExecute", "yes"),
+        ("TimeoutStartSec", "90"),
     ):
         if svc_map.get(req_k) != req_v:
             errs.append(f"soleur-webhook-tls.service [Service] missing {req_k}={req_v}")
+    svc_after = " ".join(v for k, v in svc_sec.get("Unit", []) if k == "After").split()
+    for dep in ("network-online.target", "systemd-resolved.service"):
+        if dep not in svc_after:
+            errs.append(f"soleur-webhook-tls.service [Unit] After= missing {dep}")
     all_svc_keys = {k for pairs in svc_sec.values() for k, _ in pairs}
     for forbid in ("EnvironmentFile", "User", "ConditionPathExists"):
         if forbid in all_svc_keys:
@@ -562,6 +567,8 @@ if __name__ == "__main__":
             ("M4d: drop ignore_changes on cert", "webhook-tls.tf", 's = s.replace("ignore_changes = [ip_addresses]", "# removed")', 1, "ignore_changes = [ip_addresses]"),
             ("M4e: EnvironmentFile= added to service", "soleur-webhook-tls.service", 's = s + "\\nEnvironmentFile=/etc/default/webhook-tls-doppler\\n"', 1, "EnvironmentFile="),
             ("M4f: ConditionPathExists= added to service", "soleur-webhook-tls.service", 's = s + "\\nConditionPathExists=/etc/default/webhook-tls-doppler\\n"', 1, "ConditionPathExists="),
+            ("M4k: After= drops systemd-resolved.service", "soleur-webhook-tls.service", 's = s.replace(" systemd-resolved.service", "", 1)', 1, "After= missing systemd-resolved.service"),
+            ("M4l: TimeoutStartSec= lowered under the fetch bound", "soleur-webhook-tls.service", 's = s.replace("TimeoutStartSec=90", "TimeoutStartSec=60", 1)', 1, "missing TimeoutStartSec=90"),
             ("M4g: activator moved above nonlocal-bind", "cloud-init.yml", 's = s.replace("  - sysctl -p /etc/sysctl.d/99-soleur-nonlocal-bind.conf\\n  - /usr/local/bin/soleur-webhook-tls-activate || exit 1", "  - /usr/local/bin/soleur-webhook-tls-activate || exit 1\\n  - sysctl -p /etc/sysctl.d/99-soleur-nonlocal-bind.conf", 1)', 1, "strictly after env write, webhook_bound, and 99-soleur-nonlocal-bind.conf"),
             ("M4h: activator || exit 1 dropped", "cloud-init.yml", 's = s.replace("/usr/local/bin/soleur-webhook-tls-activate || exit 1", "/usr/local/bin/soleur-webhook-tls-activate", 1)', 1, "fail-closed /usr/local/bin/soleur-webhook-tls-activate"),
             ("M4i: rm -f $0 dropped from webhook_tls_install_web2", "server.tf", 'i = s.index("resource \\"terraform_data\\" \\"webhook_tls_install_web2\\""); s = s[:i] + s[i:].replace("rm -f -- \\\\\\"$0\\\\\\"", "true", 1)', 1, "secret remote-exec missing or out-of-order"),
@@ -699,7 +706,15 @@ cat > "$SBX/bin/doppler" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$DOPPLER_CONFIG_DIR" > "$SBX_ROOT/doppler_config_dir.seen"
 printf '%s\n' "$*" >> "$SBX_ROOT/doppler.invoked"
-[[ "${MOCK_DOPPLER_FAIL:-0}" == "1" ]] && exit 1
+printf 'x\n' >> "$SBX_ROOT/doppler.calls"
+_n="$(wc -l < "$SBX_ROOT/doppler.calls")"
+# MOCK_DOPPLER_FAIL=1 fails every call. MOCK_DOPPLER_FAIL_CALLS=" 1 2 " fails those calls only (counted from the last
+# reset of doppler.calls), after writing half a value to stdout as an interrupted download would.
+if [[ "${MOCK_DOPPLER_FAIL:-0}" == "1" || "${MOCK_DOPPLER_FAIL_CALLS:-}" == *" $_n "* ]]; then
+  printf 'PARTIAL\n'
+  printf '%s\n' "${MOCK_DOPPLER_STDERR:-}" >&2
+  exit "${MOCK_DOPPLER_FAIL_RC:-1}"
+fi
 if [[ "${DOPPLER_TOKEN:-}" != "dp.st.test.synthesized000" ]]; then
   echo "SHIM_REFUSED(doppler): unexpected DOPPLER_TOKEN" >> "$SBX_ROOT/shim-refusals.log"
   exit 64
@@ -716,6 +731,26 @@ case "$3" in
     else cat "$SBX_ROOT/src-cert.pem"; fi ;;
   *) echo "SHIM_REFUSED(doppler): unexpected secret $3" >> "$SBX_ROOT/shim-refusals.log"; exit 64 ;;
 esac
+SH
+
+# The fetch retry bound (#14797): sleep is recorded and never slept; timeout is recorded for doppler calls, then real.
+cat > "$SBX/bin/sleep" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$SBX_ROOT/sleep.log"
+SH
+REAL_TIMEOUT="$(command -v timeout)"
+cat > "$SBX/bin/timeout" <<SH
+#!/usr/bin/env bash
+# Doppler calls must be "timeout -k <kill> <limit> doppler ...": record kill + limit, the most one attempt can take.
+if [[ "\$*" == *" doppler "* ]]; then
+  if [[ "\$1" == "-k" && "\$2" =~ ^[0-9]+\$ && "\$3" =~ ^[0-9]+\$ && "\$4" == "doppler" ]]; then
+    printf '%s\n' "\$((\$2 + \$3))" >> "\$SBX_ROOT/timeout.log"
+  else
+    echo "SHIM_REFUSED(timeout): doppler call without -k <n> <n>: \$*" >> "\$SBX_ROOT/shim-refusals.log"
+    exit 64
+  fi
+fi
+exec "$REAL_TIMEOUT" "\$@"
 SH
 
 cat > "$SBX/bin/systemctl" <<'SH'
@@ -856,6 +891,68 @@ cases=$((cases + 1))
 if MOCK_DOPPLER_FAIL=1 _run_wtls fetch && [[ "$(cat "$SBX/run/fetch.rc")" == "93" ]]; then
   pass
 else fail "T3b: fetch fallback on transient Doppler failure did not preserve valid pair"; fi
+
+# T3b1..T3b4 (#14797): bounded retry of the Doppler reads. _fetch_reset clears the call, sleep, timeout and log records.
+_fetch_reset() { rm -f "$SBX/doppler.calls" "$SBX/sleep.log" "$SBX/timeout.log"; : > "$SBX/logger.log"; }
+_sleeps() { cat "$SBX/sleep.log" 2>/dev/null | paste -sd' ' -; }
+_calls() { cat "$SBX/doppler.calls" 2>/dev/null | wc -l; }
+
+# T3b1: one failed first read (the 2026-12-25 DNS gap) recovers: fetch.rc goes from a latched 93 back to 0, the installed
+# key is the served one (no bytes of the failed attempt), and no fetch failure is logged.
+cases=$((cases + 1))
+_fetch_reset
+printf '93\n' > "$SBX/run/fetch.rc"
+_t_rc=0; MOCK_DOPPLER_FAIL_CALLS=" 1 " _run_wtls fetch || _t_rc=$?
+if [[ "$_t_rc" -eq 0 && "$(cat "$SBX/run/fetch.rc")" == "0" && "$(_calls)" -eq 3 && "$(_sleeps)" == "2" ]] \
+   && cmp -s "$SBX/run/key.pem" "$SBX/src-key.pem" && [[ ! -s "$SBX/logger.log" ]]; then
+  pass
+else fail "T3b1: transient first read did not recover (rc=$_t_rc fetch.rc=$(cat "$SBX/run/fetch.rc") calls=$(_calls) sleeps=$(_sleeps) log=$(cat "$SBX/logger.log"))"; fi
+
+# T3b2: a permanent failure stops after 4 attempts, keeps the tmpfs pair (exit 0, fetch.rc=93), and the next health probe
+# still ends in the same refusal marker.
+cases=$((cases + 1))
+_fetch_reset
+_p_rc=0; MOCK_DOPPLER_FAIL=1 _run_wtls fetch || _p_rc=$?
+_p_calls="$(_calls)"; _p_sleeps="$(_sleeps)"; _p_frc="$(cat "$SBX/run/fetch.rc")"
+_run_wtls || _p_rc=99
+if [[ "$_p_rc" -eq 0 && "$_p_frc" == "93" && "$_p_calls" -eq 4 && "$_p_sleeps" == "2 4 8" ]] \
+   && cmp -s "$SBX/run/key.pem" "$SBX/src-key.pem" \
+   && grep -q 'user\.crit.*SOLEUR_WEBHOOK_TLS_REFUSED reason=fetch_failed unit=active fetch_rc=93 ' "$SBX/logger.log"; then
+  pass
+else fail "T3b2: permanent failure mismatch (rc=$_p_rc fetch.rc=$_p_frc calls=$_p_calls sleeps=$_p_sleeps): $(cat "$SBX/logger.log")"; fi
+
+# T3b3: hard bound. Slowest path: the key succeeds on the last retry, then the cert fails. Both reads share ONE retry
+# budget (5 calls, not 8), and the sum of every attempt limit and every sleep stays 10s or more under the unit's own
+# TimeoutStartSec (systemd killing the fetch would skip the tmpfs fallback and leave no fetch.rc).
+cases=$((cases + 1))
+_fetch_reset
+_b_rc=0; MOCK_DOPPLER_FAIL_CALLS=" 1 2 3 5 6 7 8 9 " _run_wtls fetch || _b_rc=$?
+_b_start="$(sed -n 's/^TimeoutStartSec=\([0-9][0-9]*\)$/\1/p' "$SVC")"
+_b_sum="$(cat "$SBX/timeout.log" "$SBX/sleep.log" 2>/dev/null | awk '{s += $1} END {print s + 0}')"
+if [[ "$_b_rc" -eq 0 && "$(cat "$SBX/run/fetch.rc")" == "94" && "$(_calls)" -eq 5 && "$(_sleeps)" == "2 4 8" ]] \
+   && [[ "$(wc -l < "$SBX/timeout.log")" -eq 5 && "$_b_start" =~ ^[0-9]+$ ]] && (( _b_sum + 10 <= _b_start )); then
+  pass
+else fail "T3b3: fetch bound (rc=$_b_rc fetch.rc=$(cat "$SBX/run/fetch.rc") calls=$(_calls) sleeps=$(_sleeps) worst=${_b_sum}s start_timeout=${_b_start:-unset})"; fi
+
+# T3b4: the final failure logs one classified row, never the CLI's own text. Every fixture carries a synthesized token
+# and a key header; the row must equal the expected line exactly, so nothing from stderr can ride along.
+_fetch_reason_row() { # <label> <doppler rc> <stderr> <expected reason>
+  cases=$((cases + 1))
+  _fetch_reset
+  MOCK_DOPPLER_FAIL=1 MOCK_DOPPLER_FAIL_RC="$2" \
+    MOCK_DOPPLER_STDERR="$3 dp.st.test.synthesized000 PRIVATE KEY" _run_wtls fetch >"$SBX/fetch.out" 2>&1 || true
+  if [[ "$(cat "$SBX/logger.log")" == "-p user.warning -t webhook-tls-health SOLEUR_WEBHOOK_TLS_FETCH_FAILED secret=WEBHOOK_TLS_KEY attempts=4 rc=$2 reason=$4" \
+        && ! -s "$SBX/fetch.out" ]]; then
+    pass
+  else fail "T3b4 $1: expected reason=$4, got: $(cat "$SBX/logger.log" "$SBX/fetch.out")"; fi
+}
+# The dns, network and tls texts are the CLI's real ones (v3.77.1, captured offline against a closed resolver and port).
+_fetch_reason_row dns 1 'Doppler Error: Get "https://api.doppler.com/v3/configs/config/secrets": dial tcp: lookup api.doppler.com on 127.0.0.53:53: read udp 127.0.0.1:32852->127.0.0.53:53: read: connection refused' dns
+_fetch_reason_row network 1 'Doppler Error: Get "https://api.doppler.com/v3/configs/config/secrets": dial tcp 192.0.2.1:443: connect: connection refused' network
+_fetch_reason_row tls 1 'Doppler Error: Get "https://api.doppler.com/v3/configs/config/secrets": tls: failed to verify certificate: x509: certificate has expired' tls
+_fetch_reason_row auth 1 'Doppler Error: Invalid Service token' auth
+_fetch_reason_row timeout 124 '' timeout
+_fetch_reason_row other 1 'Doppler Error: something new' other
 
 # Restore fetch.rc=0 via happy fetch
 _run_wtls fetch >/dev/null
@@ -2726,8 +2823,9 @@ else fail "T3o: shim refusals recorded: $(cat "$SBX/shim-refusals.log")"; fi
 # #14081 PR 2a fix round 2: +2 (193, measured 2026-12-18 in a sandbox): T4c's TD-8 mutants pcb (the postcondition
 # wrapped in a block comment) and pcs (the postcondition commented out with //), red now that hcl_strip blanks every
 # HCL comment form.
+# #14797: +11 (204): the retry rows T3b1, T3b2, T3b3 and T3b4's six reasons (202), then the unit mutants M4k and M4l (204).
 # Keep the FLOOR line free of a semicolon (guard-vacuity-floor).
-FLOOR=193
+FLOOR=204
 if [[ "$cases" -lt "$FLOOR" ]]; then
   printf '[FATAL] webhook-tls.test.sh anti-vacuity floor: only %d cases ran (floor %d)\n' "$cases" "$FLOOR" >&2
   exit 1
