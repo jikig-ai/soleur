@@ -75,12 +75,13 @@ Read-only, with the developer's own login unless stated. gh 2.106.0 ran; the sou
 | 2 | Option A: closed field table by path, deny by default, re-serialized body. POST to exactly `/graphql`, one operation of type `query`, keys `query`, `variables`, `operationName`; directives and unresolved variables refused | Ruled by CTO agent |
 | 3 | Links to other repositories are references, not targets: only id, number, title, URL, state and repository or owner name are selectable, one level deep. A repository's `parent` may also give the settings `gh repo clone` requests | Ruled by CTO agent; accepted by CLO agent on conditions |
 | 4 | A private linked item shows nothing, and never blocks the own issue. The agent says that some links may be missing | CPO agent |
-| 5 | Later pages: the hook rewrites `id` to `id: url` and accepts only an exact own-repository URL, forwarded as `resource(url:)`. Real node ids, `nodes` and client-sent `resource` are refused. Fallback: refuse, with the REST form in the text | Ruled by CTO agent; CLO confirmation in Open Questions |
+| 5 | Later pages: the hook rewrites `id` to `id: url` and accepts only an exact own-repository URL, forwarded as `resource(url:)`. Real node ids, `nodes` and client-sent `resource` are refused. Fallback: refuse, with the REST form in the text | Ruled by CTO agent; confirmed by CLO agent, 2026-12-28 (r3 and r9 do not fire), on the transfer condition in decision 11 |
 | 6 | Refuse `search`, `viewer`, `organization`, `user`, `__schema`. Allow `__type` with a literal name and field names, and `projectItems` under an own issue or pull request | Ruled by CTO agent |
 | 7 | No GraphQL writes. Pull requests go over REST with the existing card. `gh pr create` itself stays refused, and the text names the replacement | Ruled by CTO agent; CPO and CLO agents agree |
 | 8 | Refusal text names the refused form and its exact REST replacement. It never calls GraphQL as a whole refused, or a filtered list complete | CPO agent |
 | 9 | An allowed GraphQL read writes no audit line, like a REST read. A refusal uses the existing keys with a closed set of subreasons. Query text, variables, names, node ids and operation names are never logged | CLO agent |
 | 10 | The measurement gates PR 4. The workflow token is enough to start and to merge dark; a Soleur App token on a private own repository is needed before flag-on | Ruled by CTO agent |
+| 11 | A transferred issue is not covered by decision 3, because later pages return comments and authors. PR 3 measures whether `repository.issue(number:)` or `resource(url:)` follows a transfer. If one does, that form is refused or replaced; if neither is possible, the CLO rules again | CLO agent |
 
 ## Non-Goals
 
@@ -90,8 +91,7 @@ Read-only, with the developer's own login unless stated. gh 2.106.0 ran; the sou
 
 ## Open Questions
 
-- CLO: does decision 5 meet the condition that node lookups are refused, and does a DPIA trigger fire?
-- A URL of a transferred issue may lead to another repository. Refuse, or measure and accept as a link?
+- Does a transferred issue lead to another repository, in the first query or on a later page? PR 3 measures it (decision 11).
 - How much memory graphql-js adds to the hook, whose chain budget is 256 MiB. Measure in PR 4.
 - `gh pr create`'s sign-off: the CPO ruled today's "open it on GitHub" text, so PR 2 needs the CPO's approval of the new text and
   the copywriter sign-off of #13618.

@@ -77,6 +77,7 @@ A closed table keyed by path, deny by default. Root fields: `repository` with ow
 ### TR3: re-serialized body
 
 The hook forwards its own printed query and variables, never the client's bytes. The stand-in check runs on the new body.
+This is for GraphQL reads only: an approved write still goes on byte for byte.
 
 ### TR4: later pages
 
@@ -95,10 +96,13 @@ With a repository-limited token:
 2. another private repository in the organization returns nothing through `repository`, `resource`, `node`, a linked item, a count such as
    `totalCount`, or `owner{repositories}`. An authorized account first confirms that each target exists;
 3. no private organization data is returned;
-4. `projectItems` returns data, or an error that gh ignores ("Resource not accessible by").
+4. `projectItems` returns data, or an error that gh ignores ("Resource not accessible by");
+5. whether `repository.issue(number:)` and `resource(url:)` follow an issue that was transferred to another repository. A form that follows is
+   refused or replaced by one that does not; if neither is possible, the CLO rules again before PR 4 merges.
 
-A failure of 2 or 3 stops PR 4. The logs are public: record outcomes only, never the private repository's name. Before flag-on, repeat with
-a Soleur App token on a private own repository.
+A failure of 2 or 3 stops PR 4. The logs are public: record outcomes only, never the private repository's name. Before any
+flag-on, dev included, repeat with a Soleur App token that has the broker's own permissions, on a private own repository (recorded on #13946).
+Until then ADR-325 and section 19 call the App token's reach inferred.
 
 ### TR6: controls that change
 
@@ -115,11 +119,13 @@ controls on that path, and that an `inject` verdict can carry a rewritten body.
 ### TR8: audit
 
 An allowed read writes no line. A refusal uses the existing keys with `class: graphql` and a closed set of subreasons. Never logged: query
-text, variables, repository or owner names, node ids, aliases, operation names, parser errors, response content.
+text, variables, the URL value, repository or owner names, node ids, aliases, operation names, parser errors, response content.
 
 ### TR9: legal records (PR 4)
 
 - DPIA memo section 19, with markers at B-6, B-10, R2, section 15 item 10 and section 18 items 1 to 3.
+- Section 19 has its own item for the rewritten query, and states that for r10 and section 6 "the vend decision" includes the rewriting.
+- Notice section 1.1, "Send with the token": Soleur rewrites the query, and the agent sees a URL as `id`.
 - Notice `b11-v4`, `B11_NOTICE_VERSION`, the PA-43 tokens and the LIA re-read note.
 - ADR-325's R38 text.
 - CLO design ruling at plan time, and an attestation on the final head.
