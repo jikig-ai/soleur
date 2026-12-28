@@ -52,6 +52,9 @@ Local runs: `systemd-run --user --scope -q -p CPUQuota=200% -p MemoryMax=4G`, on
 - [x] 5.2 Commit 2 against commit 1: exactly the declared list
 - [x] 5.3 Reach of the NUL files over all registrations
 - [x] 5.4 Real tree, stand-in `grep` on feed 1
+- [x] 5.4a Review fixes, class 1 (`1c2e6b2a62`): record sum from memory, mark read in the store, both key `awk` calls and the `cat`, infra list as a string test, advice texts, wider B19
+- [x] 5.4b Review fix, class 2 (`ecc955c814`): `LC_ALL=C sed` in feed 1; nothing added to `declared-differences.tsv`, decided before the comparison ran
+- [x] 5.4c Contract, skill, ADR and plan texts follow the rulings of 2026-12-28
 - [ ] 5.5 Any later edit to the runner or its libs, or a merge of `main` that touches them: compare the final head with the merge-base again
 - [ ] 5.6 Re-read #14826, #14800 and #14790 at each merge of `main`
 - [ ] 5.7 Pull request: `Closes #14651` only, Review-Evidence in the machine format, CI's `test` check green

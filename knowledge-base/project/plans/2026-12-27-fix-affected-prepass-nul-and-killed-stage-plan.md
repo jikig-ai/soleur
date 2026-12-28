@@ -164,7 +164,7 @@ Write the failing rows first, then the code.
    | Status | Text | Under staged scope also |
    |---|---|---|
    | 129 to 192 | "killed by signal `<n>`; not caused by the diff; run the same command again, once. If it repeats, the machine is probably short of memory: wait for the other runs." | "nothing is wrong with the commit; stop this run and commit again" |
-   | any other | "could not be read or processed (status `<n>`); until this is fixed every run selects the full battery. Check that file, that grep, sed, sort and tr work, and that the temp directory has space. Running again will probably not help." | "do not commit again before fixing it" |
+   | any other (ruling CQ-1, 2026-12-28) | "could not be read or processed (status `<n>`); run the same command once more. If the same status and file come back, it is a real fault, and every run selects the full battery until it is fixed: check that file or label, that grep, sed, sort and tr work, free memory, and space in the temp directory." | "stop this run and commit again, once; if the same status and file come back, fix that first" |
 
    The stderr lines must not contain `AFFECTED_FALLBACK`, `AFFECTED_UNRESOLVED`, `[FAIL]`, `[KILLED]`, `command not found` or `mise ERROR`: `battery-refusal-wait.sh` scans the whole log and would stop waiting.
 8. **Receipt mode.** `_affected_emit_receipt` first tests `declare -F _affected_split`. If it is missing it prints `ERROR: affected derive failed: _affected_split is not defined` and exits 2; without this test it would print a wrong class with exit 0. After classifying, a set mark prints one line on stdout and exits 2: `ERROR: affected derive failed: status <n> while reading <file or label>; the --print-affected-set flag is present and no classification is wrong; <text from the table in step 7>`. The linter keeps only stdout, shows lines that start with `ERROR:`, and prints its own advice to restore the flag above them, so the line must say that this advice does not apply.
@@ -302,7 +302,7 @@ No C4 change. All three model files were read. Checked against them: no new exte
 
 **Property.** If any command that feeds the derive fails, the run degrades to the full battery, no selection is stored, and no derive record is stored for the suite being read.
 
-**Assembly.** Every external command inside the derive span and `_affected_classify`: the four feeds (`grep` four times, `sed`, `sort`), the path `sed` and the label `tr`. They all report through one function, `_affected_feed_broken`. Its variable is read in two places: the selection walk and `_affected_emit_receipt`. Readers of the reason: `_sc_store` and `battery-refusal-wait.sh`; `audit-suite-reads.sh` does not read it (F3). `lint-orphan-test-suites.sh` sees only receipt mode's exit status and `ERROR:` line. The replay side has one more tool, the last `awk` of `_sc_lookup`.
+**Assembly.** Every external command inside the derive span and `_affected_classify`: the four feeds (`grep` four times, `sed`, `sort`), the path `sed` and the label `tr`. They all report through one function, `_affected_feed_broken`. Its variable is read in three places: the selection walk, `_affected_emit_receipt`, and since the review `_adc_store`, which stores nothing once it is set and certifies a record from the text in memory, not from the file. Readers of the reason: `_sc_store` and `battery-refusal-wait.sh`; `audit-suite-reads.sh` does not read it (F3). `lint-orphan-test-suites.sh` sees only receipt mode's exit status and `ERROR:` line. The replay side has one more tool, the last `awk` of `_sc_lookup`.
 
 **Threat model.** Accidental: a tool killed for memory, a read error, a full disk, or a later edit that adds a command without a status check. Not covered: someone who removes the check on purpose, and another `grep` on `PATH` that gives a wrong answer with status 0.
 
@@ -316,7 +316,7 @@ No C4 change. All three model files were read. Checked against them: no new exte
 | 4 | `_affected_feed_rc` checks only the last status | RED: `grep` killed in front of a healthy `sed` |
 | 5 | Treat status 2 as "no match" | RED: a stand-in `grep` that exits 2 for the feed (an unreadable file proves nothing for root in a container) |
 | 6 | Remove the check after the classify call in the walk | RED: no `AFFECTED_FALLBACK` line |
-| 7 | Do not append `unrecordable` | RED: derive-cache suite, two suites classified in one process where the second replays the broken file |
+| 7 | Remove the test of the mark in `_adc_store` (the `unrecordable` element was dropped by ruling S1) | RED: derive-cache suite T27, a healthy suite and then two that read the broken file, in one process |
 | 8 | Add, rename or drop a reason in the runner only | RED: a table of reason and expected class in the refusal-wait suite no longer equals the `_aff_fallback="…"` literals of the runner (six with this change) |
 | 9 | Add a fifth feed without an arm, or put back a `< <(` or a `<<<` | RED: census row |
 | 10 | Serve a cache hit without reading the last `awk`'s status | RED: that `awk` prints one row and dies |
@@ -332,7 +332,7 @@ Rows 1 to 3 run each mutation twice: the arm dropped, and the arm replaced by `|
 
 Two more rows show exit 4 for the new reason, with `SOLEUR_SUBAGENT=1` and with a sibling, in `plugins/soleur/test/fanout-suite-scope.test.sh` after arm 11g. They check exit 4, the reason line and the refusal text, not `ARM_SUITES`: the nested enumeration writes to the same record file.
 
-The census row reads the span and `_affected_classify`, lists every `$(`, backtick, `<(`, `<<<` and pipe outside comments, and compares them with a reviewed list written in the row. Anything not on that list fails, whatever the tool is called. Each listed command must have a broken-mark arm, and from commit 2 on each `grep` that reads a file must have `-a`.
+The census row reads the span and `_affected_classify`, lists every `$(`, backtick, `<(`, `<<<` and pipe outside comments, and compares them with a reviewed list written in the row. Anything it finds that is not on that list fails. B19 reports every substitution, pipe, here-string and input redirect, and the commands it names. It does not see a command held in a variable, a tool outside its list, a helper defined outside the block, or a second command inside a reviewed substitution (ruling TD-2). Each listed command must have a broken-mark arm, and from commit 2 on each `grep` that reads a file must have `-a`.
 
 **Harness rows.** Removing the stand-in from `PATH` must turn the killed-tool rows red: each checks a log the stand-in writes outside the runner. Must pass: a file with no match in any feed (statuses 1, 0) keeps the normal selection and stores a record; a file name with a space; a run with the cache switched off.
 
@@ -370,7 +370,7 @@ Rows 5 and 6 share one fixture and use a stand-in `grep` for feed 2 that prints 
 
 **Property.** A path that is in the diff is reported as touched, even when no temp file can be made.
 
-**Assembly.** `_diff_edge_hit` (both `glob:` arms and the plain arms) and the two runner-in-the-diff tests. `_infra_trigger_hit` asks the same question and stays a stated limit (E8).
+**Assembly.** `_diff_edge_hit` (both `glob:` arms and the plain arms) and the two runner-in-the-diff tests. `_infra_trigger_hit` asks the same question; it was a stated limit (E8) and is fixed since ruling SE-4 (2026-12-28).
 
 **Threat model.** Accidental: a full disk, a file-size limit, a killed `grep`. Not covered: the git commands that build the list, which get their own issue.
 

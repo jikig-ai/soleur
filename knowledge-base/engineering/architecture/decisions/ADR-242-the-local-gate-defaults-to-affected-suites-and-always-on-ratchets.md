@@ -1489,7 +1489,7 @@ pass, through the shared whole-selection cache. The numbers are in the pull requ
   4. there is no unexplained difference. One brings the full bench back before merge.
 
   The full bench stays the contract for a change that is meant to alter selection (`--leaf-files`), and for a change that has no
-  function-level oracle. It is an operator-run tool with no CI job.
+  function-level oracle. (Amended 2026-12-27, #14651: a third way covers a change whose whole effect is listed beforehand.) It is an operator-run tool with no CI job.
 - **Two traps in measuring this code.** The derive cache keys on the code of the worktree it runs in, not on the runner that is
   running, so two runners started in one worktree share records and the second replays the first: an identity check done
   that way proves nothing. And the bench's median mixes its one cold run with warm repeats, so it does not show the cold cost.
@@ -1524,7 +1524,7 @@ pass, through the shared whole-selection cache. The numbers are in the pull requ
   selected suites is not. Following a new file into `node_modules` was not measured. (4) A `grep`, `sed` or `sort` that is killed during
   extraction looks like "no match", so a narrower record can be stored, and a narrower selection can enter the shared cache for
   every worktree on the same tree. No real case is known; `SOLEUR_AFFECTED_DERIVE_CACHE=0` turns both caches off, and #14651 carries
-  the fix. (5) Neither key names the tools: another `grep`, `sed`, `sort` or `tr` on `PATH`, an exported function with such a name, or a
+  the fix (closed 2026-12-27, see that amendment). (5) Neither key names the tools: another `grep`, `sed`, `sort` or `tr` on `PATH`, an exported function with such a name, or a
   locale installed later can change a fresh result while old records still match.
 - **Growth is held by a work count, not a time.** `scripts/test-affected-derive.test.sh` counts trace lines at one size and at twice that size
   for the variable lookup, the memo lookup and the store. A shell loop put back into any of them fails the row on any host.
@@ -1540,12 +1540,13 @@ word.
 
 - **Decision 3, a new reason.** `reason=extraction-failed` is printed with two more fields, `status=<n>` and `at=<file or label>`, when a
   command that feeds the derive fails. The walk stops there, nothing derived from that file is stored, and the run is the full
-  battery. A status of 129 to 192 is a signal (run the same command again); any other one is a fault that stays until it is fixed,
-  and until then every run selects the full battery. The text on stderr says which. Receipt mode (`--print-affected-set`) ends with
+  battery. Both texts on stderr say to run the same command once more. A status of 129 to 192 is a signal, probably memory. Any other one
+  may be a shortage too (`grep` ends with 2 and a tool that cannot load its libraries with 127 when memory is short); if the same status and
+  file come back it is a real fault, and every run selects the full battery until it is fixed. Receipt mode (`--print-affected-set`) ends with
   exit 2 and an `ERROR:` line instead of printing a class.
 - **Decision 10, what the staged scope covers.** The bounded walk under `--affected-scope=staged` replaces the full battery for
   `runner-changed` only. A broken tool there means the full battery inside the commit hook, or exit 4 when a sibling full run
-  exists. That was accepted because no real case is known; one real case reopens it.
+  exists or `SOLEUR_SUBAGENT=1` is set. That was accepted because no real case is known; one real case reopens it.
 - **Decision 16, a third way to certify,** for a change whose whole effect on selection can be listed beforehand. All of these must hold:
   1. the list is committed before the comparison runs, and a script checks for exact equality with it, in both directions;
   2. the list covers ordered edges, probes and recorded reads, and only gained edges, gained probes or reads, changed order, and a selected
@@ -1556,13 +1557,25 @@ word.
      `SOLEUR_AFFECTED_DERIVE_CACHE=0`, which turns both caches off;
   6. all of it runs again when the runner or its libs change before the merge, through `main` or through a review fix.
 
+  The script used here is `check-declared.sh`; it sits beside the list and `measurements.md`, which holds the source of the record maker, in
+  the spec directory `feat-one-shot-14651-affected-prepass-nul-and-killed-stage` (under `archive/` after the merge).
+
   A lost edge, probe or read, a changed class, or a bit that goes from 1 to 0 still needs the full bench. This amends the sentence "The full
   bench stays the contract for a change that is meant to alter selection" in the amendment of 2026-12-24.
 - **Limit 4 of that amendment is closed.** Every external command in the derive ends in a check, and row B19 of
-  `scripts/test-affected-derive.test.sh` fails when one is added without it. What remains: the git commands that build the diff
-  in the runner do not all report a failure, and `audit-suite-reads.sh --cover-from-selection` accepts a summary of a run that fell back (both
-  in #14837). BSD `sed` and `sort` may refuse invalid UTF-8; that was not tested, and it would
+  `scripts/test-affected-derive.test.sh` fails when one is added without it. B19 reports every substitution, pipe, here-string
+  and input redirect, and the commands it names. It does not see a command held in a variable, a tool outside its list, a helper defined outside the block, or a second command inside a reviewed
+  substitution. What remains: the git commands that build the diff in the runner do not all report a failure, and
+  `audit-suite-reads.sh --cover-from-selection` accepts a summary of a run that fell back (both in #14837, with the smaller cases found in
+  review). The check for registration-only changes still reads a failed tool as an answer in two places, the `tr` of `_aff_label_map` and a
+  `grep -q`. That is accepted: the check runs only without `--paths` and the whole-selection cache stores only with it, so neither
+  can put a narrower selection there. BSD `sed` and `sort` may refuse invalid UTF-8; that was not tested, and it would
   select everything.
+- **Limit: if no file descriptor is free when a command substitution starts, bash returns status 0 and empty text.** No mark is set, and a
+  narrower record or selection can be stored. The same holds for the git reads that build the diff.
+- **Decision 21, how a record is written.** `_adc_store` builds the body in a variable, takes the checksum from that variable and writes
+  everything with one checked `printf`; before, the checksum came from the file, so a line lost in the write was certified as well. It
+  stores nothing once a feed has failed in that run. A key that cannot be computed turns the derive cache off.
 - **Limit 3 of that amendment, with its method.** The counts there are of that day. To take them again: collect every probed path from the
   derive records; drop those that start with `:`, `/`, `~` or `../` or that hold shell syntax; filter the rest with
   `git check-ignore -z --stdin` and read its exit status (it stops at a path that git reads as pathspec magic); then extract the edges

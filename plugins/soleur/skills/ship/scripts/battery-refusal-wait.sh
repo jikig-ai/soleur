@@ -74,7 +74,7 @@
 # never started. AFFECTED_FALLBACK is classified by its reason (CTO ruling, 2026-10-28):
 # index-missing and enumerate-unavailable are a broken tool (stop); force-all is the operator's
 # whole-battery lever, the twin of --full (QUEUE_IN_LOCK); runner-changed, undecidable-diff and
-# extraction-failed (a tool died while the selection was derived) stay waitable; an unknown reason stops.
+# extraction-failed (a tool died or failed while the selection was derived, whatever its status) stay waitable; an unknown reason stops.
 #
 # KNOWN LIMIT. Idle is read from `--capacity`, which still counts a stale orphan past the
 # runtime ceiling and low /tmp, while the refusal counts fresh siblings only. After the fresh

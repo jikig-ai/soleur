@@ -42,7 +42,13 @@ delegates `--affected` / `--full` and maps the runner's exit codes:
 | 1 | a selected suite failed | rc 1 |
 | 2 | usage error / unrecognized flag | rc 4 `runner-refused` |
 | 3 | zero failed but ≥1 suite signal-killed or declined | rc 1 `runner-signal` |
-| 4 | refused — nothing ran (when the log shows `N sibling full-gate run(s) already in flight`, the bounded wait in [battery-refusal-wait.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/battery-refusal-wait.md) applies; every other cause stays stop-and-fix) | rc 4 `runner-refused` |
+| 4 | refused — nothing ran (when the log shows `N sibling full-gate run(s) already in flight`, the bounded wait in [battery-refusal-wait.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/battery-refusal-wait.md) applies; every other cause stays stop-and-fix, except `extraction-failed`, see below) | rc 4 `runner-refused` |
+
+**`reason=extraction-failed`**: a command failed while the selection was derived. Stdout has `status=` and `at=`;
+the next step is on stderr, on the line starting `[affected] <file or label>:`. Any status: run the same command once
+more. Status 129 to 192 is a signal, probably memory. For any other status, if the same status and file come back, fix
+that file or tool. If the run goes on as the full battery, let it finish or stop it first. Do this before
+`SOLEUR_ALLOW_FULL_GATE=1`.
 
 `--print-selection` must print the affected selection and exit before any suite
 runs. A runner that cannot honour this table must not register the flag — the
@@ -54,7 +60,7 @@ gate probes registration, not presence.
 |----|---------|--------------|
 | 0 | Selected tests passed, or `NO_TESTS_AFFECTED` (all-inert diff) | proceed |
 | 1 | A selected test failed / runner signal-killed / the content-trigger command failed (`reason=content-trigger-failed`) / the budget killed the runner AFTER it printed a red (`reason=failed-before-budget`) | stop; report failures (for `content-trigger-failed`, re-run the `content_trigger_command` directly; for `failed-before-budget`, re-run each suite whose `[run] … done (rc=N` line shows a non-zero rc in the log (pool mode), or whose `[FAIL]` line printed (serial mode)); `runner-signal` under contention with no red: see [rc 1 runner-signal under contention](#rc-1-runner-signal-under-contention) |
-| 4 | `AFFECTED_GATE_REFUSED reason=<no-stack\|bad-config\|vacuous-test-command\|no-base-ref\|not-a-repo\|toolchain-missing\|runner-refused\|unmerged-index\|unmerged-index-unreadable>` + a `remedy:` line | stop; fix the named cause — never retry blindly. `unmerged-index`: `git ls-files -u` lists an entry (a merge left half-resolved); `git add` the resolved paths, or commit the merge. `unmerged-index-unreadable`: that read failed (a corrupt index), and the gate fails closed. The gate ships to customer repos, so they see these refusals too |
+| 4 | `AFFECTED_GATE_REFUSED reason=<no-stack\|bad-config\|vacuous-test-command\|no-base-ref\|not-a-repo\|toolchain-missing\|runner-refused\|unmerged-index\|unmerged-index-unreadable>` + a `remedy:` line | stop; fix the named cause — never retry blindly, except `extraction-failed` in the log above (see the runner table). `unmerged-index`: `git ls-files -u` lists an entry (a merge left half-resolved); `git add` the resolved paths, or commit the merge. `unmerged-index-unreadable`: that read failed (a corrupt index), and the gate fails closed. The gate ships to customer repos, so they see these refusals too |
 | 6 | `AFFECTED_GATE_BUDGET_DEFERRED` — budget expired AND a CI test workflow exists AND the runner had recorded no red before the kill (with `content_trigger=deferred` the selected tests passed and only the content-trigger command is owed to CI) | proceed to CI; record CI as the authoritative gate; never label the run passed |
 | 7 | No test suite detected at all | proceed with the disclosed note; never label passed |
 
