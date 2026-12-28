@@ -572,7 +572,7 @@ jobs:
           #   - infra/rundevoo-run, by exact name: `rundevoo-destroy-required` plans it against its own state, as a
           #     required check. One entry only; a second root belongs in a sentinel.
           #   - a root that exists on neither side (the keyward append above names a root without looking).
-          # `validate` still covers the excluded roots offline, and each exclusion prints a `::warning::`.
+          # `validate` still covers the excluded roots offline, and the first two exclusions print a `::warning::`.
           # Tested on these shipped lines: plugins/soleur/test/infra-validation-detect.test.sh (TS9 and later).
           is_plan_skipped() { [ -f "$1/.pr-plan-skip" ] && [ -s "$1/.pr-plan-skip" ]; }
           is_planned_elsewhere() { [ "$1" = "infra/rundevoo-run" ]; }
@@ -1948,8 +1948,7 @@ jobs:
             printf 'TF_VAR_hcloud_token<<%s\n%s\n%s\n' "$rodelim" "$RO" "$rodelim"
           } >> "$GITHUB_ENV"
 
-      # (#14331) No Terraform state, no Doppler. The script plans the PR's base and head cold, on an empty local backend,
-      # and writes names only to comment.md; its header holds the rules. Terraform's own text stays in this run log.
+      # (#14331) No Terraform state, no Doppler: the script's header holds the rules. Terraform's own text stays in this run log.
       - name: Compare base and head without state
         id: plan
         continue-on-error: true

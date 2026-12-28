@@ -1300,9 +1300,7 @@ DEFERRED_DIRS='^(apps/web-platform/infra/|apps/web-platform/scripts/|apps/web-pl
 # `apps/web-platform/infra/pr-stateless-plan.test.sh` added by #14331 (Guards 1-2: the state-free PR plan comparison and
 # its comment). `apps/web-platform/infra/` is a deferred directory; PROMOTED as a FILE, and not by raising shrink-only
 # MAX_DEFERRED. It qualifies: `-lt "$MIN_CASES"` over `$cases` via `printf >&2` + `exit 1` (ADR-193), an instrument
-# self-test that drives ok() and fail() once each, a `passes + fails == cases` conservation check after the floor, and the
-# `MIN_CASES=$((51 + 95 * FULL_RAN))` (51 with --projection-only, 146 in full) directly above the `if` (FULL_RAN re-bound
-# in the block so it stands alone).
+# self-test that drives both verdict helpers, and a `passes + fails == cases` conservation check after the floor.
 # count pin below reds ANY second assignment-shaped site: an indented `  PROMOTED_FILES=…`,
 # a double-quoted `PROMOTED_FILES="…"`, or a `PROMOTED_FILES+=` append all count, so a
 # drift site cannot be smuggled past the anchor by shape. (#11899 deleted the three stale

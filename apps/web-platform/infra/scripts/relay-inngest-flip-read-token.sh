@@ -40,7 +40,8 @@
 #
 # WHICH KEYS READ THE STATE (#14331). The main-only Tier-B pair TF_STATE_AWS_* of
 # soleur-infra-privileged/prd, and only those two names. The pair can write state; `terraform output`
-# does not. A login that cannot read that config is refused with output_unreadable before any write.
+# does not. When the read fails, one names-only read of that config decides the verdict: tierb_unreadable
+# (this login, or the network) or output_unreadable (the login works). Both refuse before any write.
 #
 # AFTER ANY KEY CHANGE (rotation waits for #14331; a state-loss `-replace`): re-run the write stage
 # and then verify, before you revoke an orphaned old key. The Inngest host replace is blocked as soon
@@ -179,9 +180,10 @@ readonly TF_MIN_MAJOR=1
 readonly TF_MIN_MINOR=7
 readonly DOPPLER_API_HOST_WANT="https://api.doppler.com"
 # The init remedy as one copyable line: the same pair, unset list and clean shell as tf_output_value.
+# `-reconfigure` lets the same line repair a fresh checkout and one initialised for an older backend.
 # The relay suite runs this text and pins its argv, so the two cannot drift apart.
 # shellcheck disable=SC2016 # printed text; the inner shell expands it
-readonly TF_INIT_FIX='(cd apps/web-platform/infra && doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 -u TF_LOG -u TF_LOG_CORE -u TF_LOG_PROVIDER -u TF_LOG_PATH -u TF_CLI_ARGS -u TF_CLI_ARGS_output -u TF_DATA_DIR -u TF_WORKSPACE -u AWS_SESSION_TOKEN -u AWS_PROFILE -u AWS_DEFAULT_PROFILE /usr/bin/bash --noprofile --norc -p -c '"'"'export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}"; unset TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY; exec terraform init -input=false -lockfile=readonly'"'"')'
+readonly TF_INIT_FIX='(cd apps/web-platform/infra && doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 -u TF_LOG -u TF_LOG_CORE -u TF_LOG_PROVIDER -u TF_LOG_PATH -u TF_CLI_ARGS -u TF_CLI_ARGS_output -u TF_DATA_DIR -u TF_WORKSPACE -u AWS_SESSION_TOKEN -u AWS_PROFILE -u AWS_DEFAULT_PROFILE /usr/bin/bash --noprofile --norc -p -c '"'"'export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}"; unset TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY; exec terraform init -input=false -lockfile=readonly -reconfigure'"'"')'
 readonly IN_FLIGHT_STATUSES=(queued in_progress pending waiting requested)
 
 : "${SOLEUR_BOOTSTRAP_LEDGER:=${SCRIPT_DIR}/bootstrap-runs.jsonl}"
@@ -374,6 +376,17 @@ tf_output_value() {
       exec terraform output -no-color -raw "$1"' _ "$TF_OUTPUT" 2>/dev/null
 }
 
+# tf_read_failed <rc>: names why tf_output_value failed; always returns 1. ONE names-only read of the
+# config that holds the state pair splits the causes. It runs on this path only, so a read that
+# succeeds makes no extra Doppler call.
+tf_read_failed() {
+  if ! tierb_names >/dev/null; then
+    why tierb_unreadable "INCONCLUSIVE: the Terraform output ${TF_OUTPUT} could not be read (the read exited ${1}), and neither could the name list of ${TIERB_PROJECT}/${TIERB_CONFIG}, which holds the state credentials. Either this Doppler login cannot read ${TIERB_PROJECT}/${TIERB_CONFIG} (run doppler login with the owner identity), or a network fault stopped both reads. Fix whichever it is, then run the stage again."
+    return 1
+  fi
+  why output_unreadable "The Terraform output ${TF_OUTPUT} could not be read (the read exited ${1}), although this Doppler login can list the names in ${TIERB_PROJECT}/${TIERB_CONFIG}. Either the output is not recorded yet (check the latest push run of apply-web-platform-infra.yml on main), or the state key pair was refused (revoked or rotated), or this checkout was initialised before the state bucket moved, or it was a network fault. If that push run is green, run this init from the repository root; it repairs a stale checkout and prints Terraform's own error otherwise: ${TF_INIT_FIX}, then run the stage again."
+}
+
 # tf_value_sha -> sets TF_VALUE_SHA (the SHA-256 of the output) or refuses. The value lives only
 # in this function's local and is unset before it returns.
 TF_VALUE_SHA=""
@@ -383,7 +396,7 @@ tf_value_sha() {
   v="$(tf_output_value)" || rc=$?
   if (( rc != 0 )); then
     unset v
-    why output_unreadable "The Terraform output ${TF_OUTPUT} could not be read (the read exited ${rc}). Either this Doppler login cannot read ${TIERB_PROJECT}/${TIERB_CONFIG}, which holds the state credentials (run doppler login with the owner identity), or the output is not recorded yet (check the latest push apply of apply-web-platform-infra.yml on main). A network fault looks the same. Fix whichever it is, then run the stage again."
+    tf_read_failed "$rc"
     return 1
   fi
   if [[ -z "$v" ]]; then
@@ -829,14 +842,18 @@ recorded_plan_value() { # <plan-digest> -> the newest recorded value digest for 
 }
 
 apply_relay_tierb_secret() {
-  local v="" want="" errf names
+  local v="" want="" errf names rc=0
   # The seed-order check again, inside the approved run and immediately before the write.
   d1_seed_order_check || write_refusal
   doppler_hygiene || write_refusal
-  v="$(tf_output_value)" || v=""
+  v="$(tf_output_value)" || rc=$?
+  if (( rc != 0 )); then
+    unset v
+    tf_read_failed "$rc" || { WHY_TEXT="${WHY_TEXT} Nothing was written, so leave --apply out when you do."; write_refusal; }
+  fi
   if [[ -z "$v" || ! "$v" =~ ^dp\.st\.[A-Za-z0-9._-]+$ ]]; then
     unset v
-    refuse_write output_empty "The Terraform output ${TF_OUTPUT} is empty, unreadable or not token-shaped at apply time; nothing was written. Run the stage again without --apply."
+    refuse_write output_empty "The Terraform output ${TF_OUTPUT} is empty or not token-shaped at apply time; nothing was written. Run the stage again without --apply."
   fi
   want="$(recorded_plan_value "$PLAN_DIGEST")"
   if [[ -z "$want" ]]; then
@@ -1034,6 +1051,7 @@ read_verify() {
   loader_population || { refuse_read; return 1; }
   verify_evidence || { refuse_read; return 1; }
   doppler_hygiene || { refuse_read; return 1; }
+  init_check || { refuse_read; return 1; }
   tf_value_sha || { refuse_read; return 1; }
   tierb_state "$TF_VALUE_SHA" || { TF_VALUE_SHA=""; refuse_read; return 1; }
   TF_VALUE_SHA=""

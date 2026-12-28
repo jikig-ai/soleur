@@ -1842,9 +1842,11 @@ Appended; no status and no decision in this ADR changes, and **R2 stays open**. 
   empty local backend with `-refresh=false`, and posts the addresses added, the addresses removed and the names of changed attributes. It
   posts no value and no plan text. The job no longer extracts the `AWS_*` pair, and it lost `actions: read`. It still holds the Tier-A
   `DOPPLER_TOKEN` (for `HCLOUD_TOKEN_READONLY`) and `pull-requests: write`.
-- **Accepted loss.** A replace or a destroy that only live state shows is no longer visible before the merge. The comment says so, and the
-  destroy guard of the apply on `main` judges it. The drift job still owns drift. `sentry-destroy-required` and `rundevoo-destroy-required` keep their
-  stateful plans.
+- **Accepted loss.** A replace or a destroy that only live state shows is no longer visible before the merge, and neither is a failed
+  precondition on a value that is unknown until apply (for example the size of a server's `user_data`; the budget jobs measure that offline). The
+  comment says so. The destroy guard of the apply on `main` judges only the addresses that apply targets. The git-data, Inngest, registry
+  and bastion hosts are not among them: they are judged when their own dispatch runs, and until then the drift job is what shows a pending
+  replace. `sentry-destroy-required` and `rundevoo-destroy-required` keep their stateful plans.
 - **The relays.** `relay-inngest-flip-read-token.sh` and `relay-inngest-write-token.sh` read the Terraform output with `TF_STATE_AWS_*` from
   `soleur-infra-privileged/prd`, under `--only-secrets`, in a clean shell. Neither uses `prd_terraform` for state any more. That pair can write state; the
   relays run `terraform output` only.

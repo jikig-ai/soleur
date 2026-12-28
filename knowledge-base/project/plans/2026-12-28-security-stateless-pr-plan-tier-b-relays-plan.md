@@ -201,23 +201,25 @@ how many entries it left out; the counts are always exact.
 ```text
 ### Terraform comparison: `<root>`
 
-**Not compared with live state. Replace and destroy are judged by the apply on main.**
+**Not compared with live state. Replace and destroy are not shown here.** The apply on main refuses an
+unacknowledged destroy only for the addresses it plans. A resource that only a manual dispatch applies, such as
+a host, can have a replace pending while that apply is green.
 
 <headline>  (base <short id>: 414 resources, head <short id>: 415 resources)   run: <link>
 
 Added / Removed / Changed: names only
-<details> Files that may feed values not compared here
+<details> Changed files. Only attributes of managed resources are compared
 <details> Attributes unknown until apply, so not compared (address: names)
 <details> Import blocks left out
 Changed but not compared here: <nested roots>
 
-Not shown: drift, replacements, and preconditions on values unknown until apply (for example the size of a server's
-user_data). A moved block shows as one address removed and one added.
+Not shown: drift, replacements, outputs, provisioners, lifecycle, provider and backend settings, data sources,
+remote-state reads, and preconditions on values unknown until apply (for example the size of a server's user_data). A moved block shows as one address removed and one added.
 ```
 
-The headline never says "no changes". With an empty comparison it says: "No address was added or removed, and no comparable
-attribute changed." If the PR changed a file under the root that is neither `.tf` nor a test, it adds: "The files below may still
-change a host." A changed `.tf` file below the root's top level, except under
+The headline never says "no changes". With an empty comparison it says: "No address was added or removed, and no compared
+attribute of a managed resource changed." If the PR changed a file of the root that is not a test, a `.tf` file included, it adds: "The files below may still
+change a host." (Amended by ruling V2, 2026-12-28.) A file that the root reads from outside its directory is extracted, compared and listed too (ruling V3). A changed `.tf` file below the root's top level, except under
 `modules/`, belongs to another root (`sentry/`, `git-data-root-key/`, `cf-sandbox-trial/`). Its directory is named on the "Changed but not compared
 here" line. The commit ids show when a comment is older than the PR's head, for example because a later run failed before this step.
 
@@ -263,7 +265,7 @@ doppler run --no-fallback -p soleur-infra-privileged -c prd \
 Terraform then gets two secrets instead of the whole `prd_terraform` config. The pair can write, but `terraform output` does not.
 
 - **Flip-read relay.** `tf_output_value` changes as above. `tiera_read_check`, its verdict `prd_terraform_unreadable` and the `TIERA_*` constants go: at all three
-  call sites the next line is the output read, which refuses with `output_unreadable` before any write. That message now names both causes: this login cannot
+  call sites the next line is the output read, which refuses before any write. (Amended by ruling V4: a names-only read on the failure path tells `tierb_unreadable`, the login or the network, from `output_unreadable`, everything else, in both relays.) The message names the causes: this login cannot
   read `soleur-infra-privileged/prd` (run `doppler login`), or the output is not recorded yet. The printed `terraform init` remedy uses the same pair, the
   same unset list and the same shell form.
 - **Write relay.** Moves with `git mv` to `apps/web-platform/infra/scripts/relay-inngest-write-token.sh`. `tf_output_hash` and `apply_relay_env_secret` both call
@@ -299,7 +301,7 @@ Taken from every workflow's `on.push.paths` against the file list below.
 | Workflow | Why it fires | Expected |
 |---|---|---|
 | `apply-web-platform-infra.yml` | `apps/web-platform/infra/**` | 0 added, 0 changed, 0 destroyed in both stages. Any drift already waiting in that root would be applied by this merge |
-| `mint-inngest-bootstrap-tag.yml` | `inngest-arm-write-token.tf` (a comment) | `result=noop`, as after #14793 |
+| `mint-inngest-bootstrap-tag.yml` | `inngest-arm-write-token.tf` and `inngest-host.tf` (comments) | `result=noop`, as after #14793 |
 | `validate-vector-config.yml`, `codex-marketplace.yml` | `apps/web-platform/infra/*.sh`, `plugins/soleur/**` | green; checks only |
 | `apply-delivery-gap-follower.yml` | runs after the apply above | nothing to do; it can re-dispatch `apply-deploy-pipeline-fix.yml` if a run of that workflow was evicted |
 | `web-platform-release.yml`, `version-bump-and-release.yml` | `apps/web-platform/**`, `plugins/soleur/**` | the usual release |
@@ -424,7 +426,7 @@ PR plan passes `github.token`; that is stale after this PR and goes on a list on
 |---|---------------------|-----------|--------|
 | 1 | "replace the stateful plan with a stateless comparison. Plan the PR base and the PR head, each against an empty local backend with `-refresh=false`" | Part 1, Phases 1 and 2 | mapped |
 | 2 | "Post only addresses added, addresses removed and names of changed attributes; never values, never plan JSON" | Part 1 projection, Guard 1 | mapped |
-| 3 | "The comment header must say: \"Not compared with live state. Replace and destroy are judged by the apply on main.\"" | Part 1 comment | mapped |
+| 3 | "The comment header must say: \"Not compared with live state. Replace and destroy are judged by the apply on main.\"" | Part 1 comment | mapped; the second sentence was false for hosts, so ruling V1 replaced it |
 | 4 | "The Sentry and rundevoo roots keep their stateful plan" | F2a: each keeps it in its own required check | mapped |
 | 5 | "`sentry-destroy-required` and `rundevoo-destroy-required` are required checks: leave them unchanged" | no edit to either workflow; AC 11 | mapped |
 | 6 | "First MEASURE whether a cold plan of the web-platform root works" | Measurements | mapped |
@@ -468,7 +470,8 @@ PR plan passes `github.token`; that is stale after this PR and goes on a list on
 
 - **If this lands broken, the user experiences:** a delayed recovery of scheduled jobs and reminders. The write relay delivers the token
   that `op=rollback` and `op=resume` need, so a relay that cannot read state holds up an Inngest recovery. The merge also starts a production
-  apply: drift that was already waiting could change or restart a host and interrupt users' sessions.
+  apply: drift that was already waiting could change or restart a host and interrupt users' sessions. A replace of a host that only a
+  dispatch applies is no longer visible on the PR; the comment says so (ruling V1).
 - **If this leaks, the user's data is exposed via:** a comment on a public pull request. Today a leaked `prd_terraform` value could open users'
   stored data. After this PR the only live credential that the `plan` job gives Terraform is the read-only Hetzner token, which exposes
   infrastructure details. A branch can still read the old state pair directly until O3.
@@ -499,7 +502,7 @@ failure_modes:
     detection: "the resource counts in the headline, the red rule for 0 and 0, and Guard 2"
     alert_route: "red plan job on the PR"
   - mode: "a relay cannot read state with the Tier-B pair"
-    detection: "the flip-read relay prints verdict=output_unreadable; the write relay prints its precondition failure; both before any write"
+    detection: "both relays print verdict=tierb_unreadable (login or network) or verdict=output_unreadable (the login works), before any write"
     alert_route: "the person or agent that runs the stage; the relays run attended only"
   - mode: "the merge apply is not 0/0/0"
     detection: "the apply run's summary, read after the merge (AC 15)"
@@ -587,7 +590,7 @@ read the credential directly. O3 closes that. Accepted: literal strings used as 
 
 **Property.** A green comment means that both sides were planned from the code of that side, without remote state, with the same inputs.
 
-**Assembly.** The two calls of one function `plan_side`, the backend check after `init`, the refusal of an unknown remote-state source before `init`, the closed
+**Assembly.** The two calls of one function `plan_side`, the backend check after `init`, the refusal of an unknown remote-state source before `init`, the list of files read from outside the root, the closed
 environment list, and the case table in Part 1. Fixtures use `terraform_data`, which needs no provider download.
 
 **Threat model.** Accidental drift. A root that computes something from the clock would differ between the sides; none does today (searched).
@@ -609,6 +612,11 @@ environment list, and the case table in Part 1. Fixtures use `terraform_data`, w
 | 11 | the script ends green without planning the head because the base has a `.pr-plan-skip` that the PR removes | RED |
 | 12 | the closing `::stop-commands::` marker is missing after a failed plan | RED |
 | 13 | only a nested root's `.tf` file changed, and the comment does not name its directory | RED |
+| 15 | an import block of an unexpected shape is accepted | RED |
+| 16 | an attribute that is unknown until apply, or goes from null to unknown, is no longer reported (index, module, null) | RED |
+| 17 | a root reads a file from outside its directory that is not on the list, or the list has a stale entry | RED |
+| 18 | a link committed under the override's name is followed | RED |
+| 19 | only top-level `.tf` code changed (a backend, an output) and the headline has no warning | RED |
 | 14 | must PASS: a new root, a deleted root, a deleted root whose base does not plan, a base without the fixture | PASS |
 
 ### Guard 3 - the fixture is complete, inert and read by one consumer
@@ -658,8 +666,8 @@ for forbidden names, because `doppler run --name-transformer tf-var` or the `inf
 
 ### Before the merge
 
-- [ ] 1. On PR #14866 the `plan` job for `apps/web-platform/infra` is green, and its comment has the exact sentence "Not compared with live state.
-  Replace and destroy are judged by the apply on main." and non-zero resource counts for both sides.
+- [ ] 1. On PR #14866 the `plan` job for `apps/web-platform/infra` is green, and its comment has the exact header text of Part 1 (amended by
+  ruling V1) and non-zero resource counts for both sides.
 - [ ] 2. The run log of that job shows the backend check with `local` for both sides. The job makes one Doppler call, and its
   permissions are exactly `contents: read` and `pull-requests: write` (Guard 4).
 - [ ] 3. `apps/web-platform/infra/pr-stateless-plan.test.sh`, `pr-plan-inert-tfvars.test.sh` and `plugins/soleur/test/infra-validation-detect.test.sh` pass, and
@@ -675,7 +683,7 @@ for forbidden names, because `doppler run --name-transformer tf-var` or the `inf
 - [ ] 8. ADR-228, ADR-241, ADR-320 and ADR-341 have their dated entries, and `git diff` shows no change of a status line.
 - [ ] 9. The stale passages in `inngest-arm-write-token.tf`, `inngest-server.md` (three `op=arm` passages, including step 3b) and `model.c4` are fixed. ADR-100 stays
   listed on #12158. `c4-count-parity.test.sh` passes on the regenerated JSON.
-- [ ] 10. The diffs of `inngest-arm-write-token.tf` and `main.tf` have comment lines only, and no other `.tf` file is in the diff.
+- [ ] 10. The diffs of `inngest-arm-write-token.tf`, `inngest-host.tf` and `main.tf` have comment lines only (amended by ruling V6), and no other `.tf` file is in the diff.
 - [ ] 11. The diff touches none of: `apps/web-platform/infra/variables.tf`, `zot-registry.tf`, `cloud-init-registry.yml`, `infra/github/**`, `infra/rundevoo-run/**`,
   `apps/web-platform/infra/sentry/**`, any `apply-*.yml`, and the infra-credentials loader's `action.yml`. On the final diff, no workflow
   in the "Not started" list matches a changed path.
@@ -690,7 +698,8 @@ for forbidden names, because `doppler run --name-transformer tf-var` or the `inf
 - [ ] 15. The push apply of `apply-web-platform-infra.yml` reads 0 added, 0 changed, 0 destroyed in both stages. If not: stop, report the numbers on #14331, and
   re-run nothing. `mint-inngest-bootstrap-tag.yml` reads `result=noop`.
 - [ ] 16. A comment on #14331 records the merge, both run links, and two lists. For PR C: replace the named rundevoo exclusion with `.pr-plan-skip` and fix
-  line 28 of its README. For the next PR that edits each file: the stale comments about `github.token` in the files under "Not edited".
+  line 28 of its README. For the next PR that edits each file: the stale comments about `github.token` in the files under "Not edited", and the stale
+  passages about the PR plan in `inngest-tls.tf`, `server.tf` and `apply-web-platform-infra.yml` (ruling V6).
 
 ## Test Scenarios
 
@@ -734,7 +743,8 @@ new store. It narrows what a public comment can carry. No register entry changes
 
 | Risk | Handling |
 |---|---|
-| A change that forces a replace no longer shows before the merge | Accepted by the design ruling. The apply on main stops it, and the list of unknown attributes and files says where to look |
+| A change that forces a replace no longer shows before the merge | Accepted by the design ruling. The apply on main stops an unacknowledged destroy only for the addresses it targets. A host that only a dispatch applies (git-data, Inngest, registry, bastion) is judged when that dispatch runs; until then the drift job shows the pending replace. The comment says so, and its lists say where to look (ruling V1) |
+| The owner's login cannot read `soleur-infra-privileged/prd`, so a relay fails during a recovery | An owner-authorized `verify` on 2026-12-22 read that config (archived plan of the flip-read cutover, `tierb_copy=equal`). The next owner-approved relay `preflight` measures it again. A relay names this cause as `tierb_unreadable` (rulings V4, V5) |
 | The real Hetzner catalogue answers differently from the stub | The PR's own `plan` run measures it (AC 1). If the web-platform root cannot plan cold in CI, stop and take it to the CTO agent; do not restore a state read |
 | A pin suite outside the affected set goes red only in CI | Files to Edit names the pins found by search; the full required checks run on the pushed head |
 | PR #14800 changes the same workflow | Merge main before shipping; run Guards 3 and 4 again after the merge |
@@ -752,4 +762,4 @@ filed here.
 
 **Other readers of the old pair, found in the sweep.** They keep working until O3 and are not named in the scope of PR A. They must be moved before O3, so AC 16's comment
 lists them too: `scripts/capture-bastion-host-key.sh`; the runbooks `bastion-host.md`, `inngest-luks-cutover-6894.md`, `cf-lb-a-record-gaplessness-verify.md` and
-`vector-redeliver.md`; `apps/web-platform/infra/sentry/README.md`; `infra/github/README.md`; `plugins/soleur/skills/admin-ip-refresh/SKILL.md`.
+`vector-redeliver.md`; `apps/web-platform/infra/sentry/README.md`; `infra/github/README.md`; `plugins/soleur/skills/admin-ip-refresh/SKILL.md`; `scripts/lib/doppler-read.sh`, mode `tf`.

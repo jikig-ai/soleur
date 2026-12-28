@@ -564,7 +564,9 @@ resource "hcloud_server" "inngest" {
     #      6,040 B against terraform's 12,588 B for git-data, i.e. ~2x off;
     #   2. it evaluates inside `terraform plan`, which EVERY path that can destroy this host
     #      traverses: the `workflow_dispatch` apply targets that plan the resource, and the
-    #      unscoped drift plan in infra-validation.yml. A failed precondition aborts the plan
+    #      untargeted plan in scheduled-terraform-drift.yml (the PR plan in infra-validation.yml is
+    #      cold since #14331 and always defers this check; the `inngest-userdata-budget` job measures
+    #      the size on a PR). A failed precondition aborts the plan
     #      BEFORE the destroy is executed — WHEN EVERY INPUT IS KNOWN AT PLAN TIME. When a token
     #      `.key` feeding `user_data` is unknown at plan time (a Doppler service token that is
     #      being created or replaced in the same plan, as on the first replace after the flip-token

@@ -4434,6 +4434,7 @@ describe("keyward-admin preflight (CTO D7)", () => {
     ["state.etag readable by others", "state.etag", (p) => chmodSync(p, 0o644), /state\.etag: mode 644 is readable by group or others/],
     ["state.etag.pending readable by others", "state.etag.pending", (p) => chmodSync(p, 0o644), /state\.etag\.pending: mode 644 is readable by group or others/],
     ["state.etag a directory", "state.etag", (p) => (rmSync(p), mkdirSync(p)), /not a regular file: \S+state\.etag$/],
+    ["an empty state.etag", "state.etag", (p) => writeFileSync(p, "\n"), /empty pin file: .*state\.etag/],
   ])("a pin file that cannot be read refuses (exit 1): %s", async (_, name, spoil, re) => {
     const w = deployWorld();
     const p = join(w.home, name);

@@ -128,7 +128,11 @@ replay the root login.
   PR-reachable surfaces. The web-platform root state is one: PR-branch `terraform plan` runs
   (`infra-validation.yml`'s `plan` job) read it, and it already holds the web-1 root key and the CF
   Access token. So the keypair is minted in a **separate Terraform root**
-  (`hr-every-new-terraform-root-must-include-an`). #8189 must deliver that root with:
+  (`hr-every-new-terraform-root-must-include-an`).
+  > **Amended 2026-12-28 (#14331):** the `plan` job no longer reads that state. A branch still can, with the Tier-A pair, until that pair is
+  > revoked, so the conclusion stands. See the ADR-241 entry of the same date.
+
+  #8189 must deliver that root with:
   1. a dedicated R2 bucket and its own token. Both roots use `soleur-terraform-state` today, and R2
      tokens are scoped per bucket, so a separate key prefix isolates nothing;
   2. exclusion from `infra-validation.yml`'s `detect-changes`/`plan` job (or planning only in an

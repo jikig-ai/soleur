@@ -65,7 +65,8 @@ def project($base; $head):
 
 # ---- render ----------------------------------------------------------------------------------------------------------
 
-def safe: gsub("[^A-Za-z0-9_.\\-\\[\\]\"/: ]"; "?");
+# Cut first: the filter is slow on a very long name.
+def safe: (if length > 2000 then .[0:2000] + "..." else . end) | gsub("[^A-Za-z0-9_.\\-\\[\\]\"/: ]"; "?");
 def clipped($n): if length > $n then .[0:$n] + "..." else . end;
 def named: .address + ": " + (.attributes | join(", "));
 
@@ -90,7 +91,7 @@ def headline:
     | if ($p.added + $p.removed + $p.changed | length) > 0 then
         "Added \($p.added | length), removed \($p.removed | length), changed \($p.changed | length)."
       else
-        "No address was added or removed, and no comparable attribute changed."
+        "No address was added or removed, and no compared attribute of a managed resource changed."
         + (if (.files | length) > 0 then " The files below may still change a host." else "" end)
       end
   elif .case == "base_unplanned" then "Comparison not available: the base does not plan. The head's addresses are listed below."
@@ -107,7 +108,7 @@ def counted($p):
 def body:
   (.projection // {added: [], removed: [], changed: [], unknown: []}) as $p
   | [ "### Terraform comparison: `\(.root)`",
-      "**Not compared with live state. Replace and destroy are judged by the apply on main.**",
+      "**Not compared with live state. Replace and destroy are not shown here.** The apply on main refuses an unacknowledged destroy only for the addresses it plans. A resource that only a manual dispatch applies, such as a host, can have a replace pending while that apply is green.",
       headline,
       counted($p) + (if .run_url == "" then "" else " ([run log](\(.run_url)))" end),
       (if .case == "compared" then
@@ -118,11 +119,13 @@ def body:
         ($p.added | listed("Addresses at the head"; 20000))
       else empty end),
       (if .case == "compared" or .case == "base_unplanned" then
-        (.files | folded("Files that may feed values not compared here"; 6000)),
+        (.files | folded("Changed files. Only attributes of managed resources are compared"; 6000)),
         ($p.unknown | map(named) | folded("Attributes unknown until apply, wholly or in part. Only a known part is compared"; 14000)),
         (.imports | folded("Import blocks left out"; 3000)),
         (.nested | listed("Changed but not compared here"; 2000)),
-        "Not shown: drift, replacements, and preconditions on values unknown until apply (for example the size of a server's user_data). A moved block shows as one address removed and one added."
+        "Not shown: drift, replacements, outputs, provisioners, lifecycle, provider and backend settings, data sources, remote-state reads, and preconditions on values unknown until apply (for example the size of a server's user_data). A moved block shows as one address removed and one added."
+      elif .case == "head_unplanned" then
+        "Terraform's error is in the run log. A new variable without a default needs an inert line in the variables file that the log names. A root that cannot plan cold needs a `.pr-plan-skip` with its reason."
       else empty end)
     ] | join("\n\n");
 

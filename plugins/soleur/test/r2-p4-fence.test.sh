@@ -1247,7 +1247,7 @@ CZ_CLASSES=(
   '.github/workflows/scheduled-zot-restart-loop.yml|excluded|no terraform command, text only'
   '.github/actions/infra-credentials/action.yml|excluded|an output description names init; runs no terraform'
   'apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh|excluded|names init only in its root_uninitialised remedy text; runs terraform version and output, never init (#12158)'
-  'apps/web-platform/infra/scripts/relay-inngest-write-token.sh|excluded|names init only in its root_uninitialised remedy text; runs terraform version and output, never init (#14331)'
+  'apps/web-platform/infra/scripts/relay-inngest-write-token.sh|excluded|names init only in its root_uninitialised remedy text; runs terraform output only, never init (#14331)'
   'scripts/pr-stateless-plan.sh|excluded|inits a copy of the root whose backend is overridden to local and refuses any other; reads no remote state (#14331)'
   'apps/keyward/bin/keyward-admin.ts|attended|Operator-reserved hold'
   'apps/cla-evidence/infra/bootstrap.sh|attended|Operator-reserved hold'

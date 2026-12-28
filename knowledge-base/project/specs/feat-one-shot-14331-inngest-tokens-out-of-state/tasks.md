@@ -5,7 +5,7 @@ Lane: cross-domain. Export `PU_TIERB=0` for every local run. Never run a relay s
 
 ## Phase 0: preconditions
 
-- [ ] 0.1 Merge `origin/main`; re-read the file lists of PRs #14800 and #14706
+- [x] 0.1 Merge `origin/main`; re-read the file lists of PRs #14800 and #14706
 - [x] 0.2 Check the planned files against every `on.push.paths`; no workflow of the plan's "Not started" list may match
 
 ## Phase 1: the stateless comparison

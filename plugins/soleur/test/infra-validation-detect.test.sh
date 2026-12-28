@@ -289,13 +289,17 @@ echo ""
 # --- TS18: the plan job's credentials and permissions (#14331 Guard 4) ---
 # PROPERTY. The job has exactly one way to a secret: one Doppler call that fetches HCLOUD_TOKEN_READONLY. The check allows
 # that and refuses every other form, instead of looking for forbidden names: `doppler run --name-transformer tf-var` or the
-# infra-credentials action would bring the Terraform state pair back without naming it.
+# infra-credentials action would bring the Terraform state pair back without naming it. A secret or job token counts in every
+# expression form (`secrets.X`, `toJSON(secrets)`, `github['token']`, `toJSON(github)`), in a step or in the workflow's own
+# top-level keys. Accepted: the implicit token that a listed action reads by itself.
 echo "TS18: the plan job has one way to a secret, two permissions and a pull-request-only condition"
 plan_job_violations() { # <workflow>
   python3 - "$1" <<'PY'
 import re, sys, yaml
+TOKEN = re.compile(r"""\$\{\{[^}]*?(?:\bsecrets\b[^\s}]*|\bgithub\s*(?:\.\s*token\b|\[['"\s]*token|\)))""", re.I)
 try:
-    job = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]["plan"]
+    workflow = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+    job = workflow["jobs"]["plan"]
     steps = job["steps"]
 except Exception as exc:  # noqa: BLE001 - a shape failure is the violation
     print("parse: %s" % type(exc).__name__)
@@ -313,6 +317,9 @@ for need in ("!cancelled()", "needs.detect-changes.result == 'success'", "needs.
 for key in job:
     if key not in {"needs", "if", "runs-on", "timeout-minutes", "permissions", "strategy", "concurrency", "steps"}:
         print("job key: %s" % key)
+for key, value in workflow.items():
+    if key != "jobs" and TOKEN.search(yaml.safe_dump({"value": value})):
+        print("workflow %s: holds a secret" % key)
 calls, holders, scripts = [], [], 0
 for index, step in enumerate(steps):
     uses = str(step.get("uses", "")).split("@")[0]
@@ -328,12 +335,11 @@ for index, step in enumerate(steps):
     if re.search(r"\bterraform\b", code):
         print("run %d: calls terraform outside the script" % index)
     rest = yaml.safe_dump({k: v for k, v in step.items() if k != "run"}) + code
-    if "secrets." in rest or "github.token" in rest or "secrets[" in rest:
-        holders.append(rest)
+    holders += TOKEN.findall(rest)
 if [c.strip() for c in calls] != ["doppler secrets get HCLOUD_TOKEN_READONLY --plain 2>/dev/null"]:
     print("doppler calls: %s" % calls)
-if len(holders) != 1 or re.findall(r"secrets\S*|github\.token", holders[0]) != ["secrets.DOPPLER_TOKEN", "secrets"]:
-    print("secret holders: %d" % len(holders))
+if holders != ["${{ secrets.DOPPLER_TOKEN"]:
+    print("secret holders: %s" % holders)
 if scripts != 1:
     print("the comparison script is called %d times" % scripts)
 PY
@@ -359,6 +365,20 @@ job_mutant "a second doppler secrets get" "$STEP" $'      - run: KEY_ID=$(dopple
 job_mutant "doppler run with the tf-var transformer" "$STEP" $'      - run: doppler run --name-transformer tf-var -- true\n'"$STEP"
 job_mutant "the infra-credentials action" "$STEP" $'      - uses: ./.github/actions/infra-credentials\n'"$STEP"
 job_mutant "a second step with the Doppler token" "$STEP" $'      - run: "true"\n        env:\n          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}\n'"$STEP"
+for form in 'toJSON(secrets)' "github['token']" 'toJSON(github)' "secrets['ANY']" 'github.token'; do
+  job_mutant "a step env with $form" "$STEP" $'      - run: "true"\n        env:\n          X: ${{ '"$form"$' }}\n'"$STEP"
+done
+workflow_env_mutant() { # <expression>: a secret in the workflow's top-level env reaches every step of the job
+  python3 - "$WORKFLOW" "$FIX_PLAN/mutant.yml" "$1" <<'PY2'
+import sys
+src, out, expression = sys.argv[1:4]
+text = open(src, encoding="utf-8").read()
+open(out, "w", encoding="utf-8").write(text.replace("\nenv:\n", "\nenv:\n  X: ${{ %s }}\n" % expression, 1) if text.count("\nenv:\n") == 1 else "")
+PY2
+  assert_eq "workflow env: holds a secret" "$(plan_job_violations "$FIX_PLAN/mutant.yml")" "top-level env with $1 RED"
+}
+workflow_env_mutant 'secrets.ANY'
+workflow_env_mutant 'github.token'
 job_mutant "a Terraform call next to the script" "$STEP" $'      - run: terraform init\n'"$STEP"
 job_mutant "actions: read comes back" '      pull-requests: write' $'      pull-requests: write\n      actions: read'
 job_mutant "a second write scope" '      contents: read' '      contents: write'

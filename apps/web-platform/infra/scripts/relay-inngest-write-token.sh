@@ -41,13 +41,15 @@
 #
 # WHICH KEYS READ THE STATE (#14331). The main-only Tier-B pair TF_STATE_AWS_* of
 # soleur-infra-privileged/prd, and only those two names. The pair can write state;
-# `terraform output` does not. Because an ambient setting could otherwise steer the call
+# `terraform output` does not. When the read fails, one names-only read of that config decides the
+# verdict: tierb_unreadable (this login, or the network) or output_unreadable (the login works).
+# Because an ambient setting could otherwise steer the call
 # that fetches it, every non-empty DOPPLER_* variable is refused, the Doppler CLI's
 # api-host and verify-tls are checked first, and Terraform starts from a clean shell.
 #
 # THE RECORD. The .env beside this script (git-ignored) holds the SHA-256 of the key that was
-# relayed from THIS checkout. Without it, `verify` fails "the recorded relay hash matches" until
-# the relay stage runs again; nobody writes the hash by hand.
+# relayed from THIS checkout. Without it, `verify` fails "the recorded relay hash matches", says that
+# there is no record, and stays red until the relay stage runs again; nobody writes the hash by hand.
 set -euo pipefail
 
 # --- PROLOGUE (must stay ABOVE the `source` line) ----------------------------
@@ -176,9 +178,10 @@ readonly TIERB_PROJECT="soleur-infra-privileged"
 readonly TIERB_CONFIG="prd"
 readonly DOPPLER_API_HOST_WANT="https://api.doppler.com"
 # The init remedy as one copyable line: the same pair, unset list and clean shell as tf_output_value.
+# `-reconfigure` lets the same line repair a fresh checkout and one initialised for an older backend.
 # The relay suite runs this text and pins its argv, so the two cannot drift apart.
 # shellcheck disable=SC2016 # printed text; the inner shell expands it
-readonly TF_INIT_FIX='(cd apps/web-platform/infra && doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 -u TF_LOG -u TF_LOG_CORE -u TF_LOG_PROVIDER -u TF_LOG_PATH -u TF_CLI_ARGS -u TF_CLI_ARGS_output -u TF_DATA_DIR -u TF_WORKSPACE -u AWS_SESSION_TOKEN -u AWS_PROFILE -u AWS_DEFAULT_PROFILE /usr/bin/bash --noprofile --norc -p -c '"'"'export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}"; unset TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY; exec terraform init -input=false -lockfile=readonly'"'"')'
+readonly TF_INIT_FIX='(cd apps/web-platform/infra && doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 -u TF_LOG -u TF_LOG_CORE -u TF_LOG_PROVIDER -u TF_LOG_PATH -u TF_CLI_ARGS -u TF_CLI_ARGS_output -u TF_DATA_DIR -u TF_WORKSPACE -u AWS_SESSION_TOKEN -u AWS_PROFILE -u AWS_DEFAULT_PROFILE /usr/bin/bash --noprofile --norc -p -c '"'"'export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}"; unset TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY; exec terraform init -input=false -lockfile=readonly -reconfigure'"'"')'
 ENV_FILE="${ENV_FILE:-${SCRIPT_DIR}/.env}"
 : "${SOLEUR_BOOTSTRAP_LEDGER:=${SCRIPT_DIR}/bootstrap-runs.jsonl}"
 export SOLEUR_BOOTSTRAP_LEDGER
@@ -396,6 +399,23 @@ tf_output_value() {
       exec terraform output -no-color -raw "$1"' _ "$TF_OUTPUT" 2>/dev/null
 }
 
+# tierb_names_readable: can this login list the names in the config that holds the state pair? The
+# output is discarded, and it runs from the infra root like the state read, so both calls use the
+# same Doppler CLI scope.
+tierb_names_readable() {
+  ( cd "$INFRA_DIR" && doppler secrets --only-names --json -p "$TIERB_PROJECT" -c "$TIERB_CONFIG" ) >/dev/null 2>&1
+}
+
+# tf_read_failed <rc>: names why tf_output_value failed; always returns 1. ONE names-only read splits
+# the causes. It runs on this path only, so a read that succeeds makes no extra Doppler call.
+tf_read_failed() {
+  if ! tierb_names_readable; then
+    why tierb_unreadable "INCONCLUSIVE: the Terraform output ${TF_OUTPUT} could not be read (the read exited ${1}), and neither could the name list of ${TIERB_PROJECT}/${TIERB_CONFIG}, which holds the state credentials. Either this Doppler login cannot read ${TIERB_PROJECT}/${TIERB_CONFIG} (run doppler login with the owner identity), or a network fault stopped both reads. Fix whichever it is, then run the stage again."
+    return 1
+  fi
+  why output_unreadable "The Terraform output ${TF_OUTPUT} could not be read (the read exited ${1}), although this Doppler login can list the names in ${TIERB_PROJECT}/${TIERB_CONFIG}. Either the output is not recorded yet (the merge apply has not created ${TOKEN_ADDR}; check the latest push run of apply-web-platform-infra.yml on main), or the state key pair was refused (revoked or rotated), or this checkout was initialised before the state bucket moved, or it was a network fault. If that push run is green, run this init from the repository root; it repairs a stale checkout and prints Terraform's own error otherwise: ${TF_INIT_FIX}, then run the stage again."
+}
+
 # tf_output_hash -> sets TF_OUTPUT_SHA (the SHA-256 of the sensitive Terraform output) or refuses
 # through `why`. The value is captured, hashed and dropped; the hash is compared in-process and
 # NEVER printed.
@@ -406,7 +426,7 @@ tf_output_hash() {
   v="$(tf_output_value)" || rc=$?
   if (( rc != 0 )); then
     unset v
-    why output_unreadable "The Terraform output ${TF_OUTPUT} could not be read (the read exited ${rc}). Either this Doppler login cannot read ${TIERB_PROJECT}/${TIERB_CONFIG}, which holds the state credentials (run doppler login with the owner identity), or the output is not recorded yet (the merge apply has not created ${TOKEN_ADDR}; check the latest push apply of apply-web-platform-infra.yml on main). A network fault looks the same. Fix whichever it is, then run the stage again."
+    tf_read_failed "$rc"
     return 1
   fi
   if [[ ! "$v" =~ ^dp\.st\.[A-Za-z0-9._-]+$ ]]; then
@@ -509,15 +529,19 @@ plan_relay_env_secret() {
 
 # shellcheck disable=SC2319 # check() takes the condition's own status by design
 apply_relay_env_secret() {
-  local tokval=""
+  local tokval="" rc=0
   # EVERY refusal sits above mark_changed and the `gh secret set`: a refusal says that nothing was
   # written, so it must not be reachable once a write may have started.
   decide_relay || write_refusal
   [[ "$RELAY_MODE" == "relay" ]] || return 0
-  tokval="$(tf_output_value)" || tokval=""
+  tokval="$(tf_output_value)" || rc=$?
+  if (( rc != 0 )); then
+    unset tokval
+    tf_read_failed "$rc" || { WHY_TEXT="${WHY_TEXT} Nothing was written, so leave --apply out when you do."; write_refusal; }
+  fi
   if [[ ! "$tokval" =~ ^dp\.st\.[A-Za-z0-9._-]+$ ]]; then
     unset tokval
-    refuse_write output_shape "The Terraform output ${TF_OUTPUT} is empty, unreadable or not token-shaped at write time; nothing was written. Run the stage again without --apply."
+    refuse_write output_shape "The Terraform output ${TF_OUTPUT} is empty or not token-shaped at write time; nothing was written. Run the stage again without --apply."
   fi
   # This compares two reads made at APPLY time: RELAY_HASH (decide_relay, just above) is what gets
   # recorded in the .env, and tokval is what gets stored. It is NOT a comparison with the value the
@@ -547,7 +571,7 @@ apply_relay_env_secret() {
 # shellcheck disable=SC2319 # check() takes the condition's own status by design
 read_verify() {
   state_read_ready || { refuse_read; return 1; }
-  local names
+  local names recorded
   check "the ${GH_ENVIRONMENT} environment lists ${ENV_SECRET}" "$(has_env_secret; echo $?)"
   if names="$(repo_secret_names)"; then
     check "the repository level does NOT list ${ENV_SECRET}" "$(grep -qxF "$ENV_SECRET" <<<"$names"; echo $((1 - $? )))"
@@ -555,8 +579,14 @@ read_verify() {
     check "the repository-level secret list is readable (INCONCLUSIVE otherwise)" 1
   fi
   if tf_output_hash; then
-    check "the recorded relay hash matches the current Terraform output (a -replace without a re-relay, or a checkout that never relayed, reads stale)" \
-      "$([[ "$TF_OUTPUT_SHA" == "$(env_get RELAY_TOKEN_SHA256)" ]]; echo $?)"
+    recorded="$(env_get RELAY_TOKEN_SHA256)"
+    if [[ -z "$recorded" ]]; then
+      check "the recorded relay hash matches the current Terraform output (no record: this checkout holds no hash of an earlier relay, so nothing was compared and this says nothing about the token; run relay-env-secret here once)" 1
+    elif [[ "$TF_OUTPUT_SHA" != "$recorded" ]]; then
+      check "the recorded relay hash matches the current Terraform output (stale: the token in state is not the one this checkout relayed last, as after a -replace; run relay-env-secret again)" 1
+    else
+      check "the recorded relay hash matches the current Terraform output" 0
+    fi
     TF_OUTPUT_SHA=""
   else
     say_verdict; soleur_op_red "  ${WHY_TEXT}"
@@ -620,7 +650,7 @@ dispatch_stage() {
 }
 
 main() {
-  soleur_op_require_bins grep mktemp printenv sed date od id stat cut tr awk find git gh doppler terraform jq sha256sum
+  soleur_op_require_bins grep mktemp printenv sed date od id stat cut tr awk find wc tail git gh doppler terraform jq sha256sum
   soleur_op_ledger_init 1 "relay-inngest-write-token.sh"
   dispatch_stage "$STAGE"
 }

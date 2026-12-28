@@ -130,7 +130,7 @@ fi
 if [[ $# -eq 7 && "$1 $2 $3 $4 $6" == "secrets --only-names --json -p -c" ]]; then
   case "$5/$7" in
     soleur-infra-privileged/prd)
-      [[ ! -f "$D/nolist" ]] || exit 1
+      [[ ! -f "$D/nolist" && ! -f "$D/tiera-only" ]] || exit 1
       if [[ -f "$D/nolist-after-set" && -s "$D/writes.log" ]]; then exit 1; fi
       ( shopt -s nullglob; for f in "$D/store/"*; do printf '%s\n' "${f##*/}"; done ) | "$JQ" -Rn '[inputs | {(.): {}}] | add // {}'
       exit 0 ;;
@@ -174,7 +174,7 @@ if [[ "${1:-}" == "run" ]]; then
   if [[ "$got" == "$body output -no-color -raw \"\$1\"" ]]; then
     [[ $# -eq $((n + 3)) && "${@:n+2:1}" == "_" && "${@:n+3:1}" == "inngest_flip_read_token" ]] || no "$@"
   else
-    [[ "$got" == "$body init -input=false -lockfile=readonly" && $# -eq $((n + 1)) ]] || no "$@"
+    [[ "$got" == "$body init -input=false -lockfile=readonly -reconfigure" && $# -eq $((n + 1)) ]] || no "$@"
   fi
   [[ ! -f "$D/run-deny" && ! -f "$D/tiera-only" ]] || exit 1
   shift 9
@@ -211,10 +211,12 @@ clean_state_env() {
     *) no "$1 without the Tier-B state pair" ;;
   esac
 }
-if [[ "$*" == "init -input=false -lockfile=readonly" ]]; then clean_state_env init; printf 'init\n' >> "$D/tf-init.log"; exit 0; fi
+if [[ "$*" == "init -input=false -lockfile=readonly -reconfigure" ]]; then clean_state_env init; printf 'init\n' >> "$D/tf-init.log"; exit 0; fi
 if [[ "$*" == "output -no-color -raw inngest_flip_read_token" ]]; then
   [[ -f "$D/tiera-only" ]] || clean_state_env output
-  [[ -f "$D/tf-output" ]] || exit 1
+  # tf-fail.<n> fails the n-th output read of the run.
+  printf 'read\n' >> "$D/tf-reads"
+  [[ ! -f "$D/tf-fail.$(grep -c . "$D/tf-reads")" && -f "$D/tf-output" ]] || exit 1
   cat "$D/tf-output"
   exit 0
 fi
@@ -485,6 +487,7 @@ make_clone() {
 run_relay() {
   assert_fixture_dir "$D"
   local rc=0 nonce="${RELAY_NONCE:-}"
+  : > "$D/tf-reads"
   env -i HOME="$D/home" PATH="${BIN}:$SBX/sys" TMPDIR="$D/tmp" LC_ALL=C \
     STUB_DIR="$D" STUB_JQ="$REAL_JQ" STUB_INFRA="$INFRA" XDG_STATE_HOME="$D/xdg" \
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
@@ -530,6 +533,8 @@ apply_now() {
 has() { grep -qF -- "$1" "$D/out"; }
 verdict() { grep -qxF -- "SOLEUR_RELAY_VERDICT stage=$1 verdict=$2" "$D/out"; }
 no_writes() { [[ ! -s "$D/writes.log" ]] && ! grep -q '^dp secrets set' "$D/argv.log"; }
+# dp_calls -> every Doppler call of the case in order, one word each. A call of any other shape prints whole.
+dp_calls() { sed -nE 's/^dp configure get ([a-z-]+) --plain --scope .*/\1/;t p;s/^dp run --no-fallback -p soleur-infra-privileged -c prd --only-secrets .*/state/;t p;s/^dp secrets --only-names .*/names/;t p;s/^dp secrets download .*/download/;t p;s/^(dp .*)/\1/;t p;b;:p;p' "$D/argv.log" | paste -sd, -; }
 # names_next: the refusal sentence names the next action.
 names_next() { grep -qE 'then (re-run preflight|run the stage again)' "$D/out"; }
 refused_write() { # <verdict>
@@ -657,18 +662,26 @@ check "$r" "pf.8b (#14331) the printed terraform init remedy runs as printed, wi
 # (#14331) A login that reads soleur/prd_terraform but not soleur-infra-privileged/prd. The stubs WOULD
 # serve the output through Tier A, so a relay that still read it that way passes and reds the row.
 tiera_only() { assert_fixture_dir "$D"; : > "$D/tiera-only"; }
-tierb_only_refusal() { # the sentence names both causes, and Tier A was never asked
-  has 'cannot read soleur-infra-privileged/prd' && has 'run doppler login' && has 'the output is not recorded yet' && ! grep -qE '^dp .*-p soleur ' "$D/argv.log"
+# The state read fails, and so does the names-only read: the login or the network, never the output. Tier A was never asked.
+login_refusal() {
+  has INCONCLUSIVE && has 'this Doppler login cannot read soleur-infra-privileged/prd' && has 'run doppler login with the owner identity' && has 'a network fault' && ! has output_unreadable \
+    && [[ "$(grep -c '^dp secrets --only-names' "$D/argv.log")" -eq 1 ]] && ! grep -qE '^dp .*-p soleur ' "$D/argv.log"
+}
+# The state read fails although the login works: every other cause is named, with the init that repairs a stale checkout.
+output_refusal() {
+  has 'the output is not recorded yet' && has 'latest push run of apply-web-platform-infra.yml' && has 'state key pair was refused' && has 'initialised before the state bucket moved' \
+    && has 'network fault' && has 'terraform init -input=false -lockfile=readonly -reconfigure' && ! has tierb_unreadable && ! has 'doppler login' \
+    && [[ "$(grep -c '^dp secrets --only-names' "$D/argv.log")" -eq 1 ]]
 }
 new_case pf-tiera; make_clone; assert_fixture_dir "$D"; tiera_only
 run_relay --stage preflight
-r=1; refused_read preflight output_unreadable && tierb_only_refusal && no_writes && r=0
-check "$r" "pf.9 (#14331) only the Tier-A read works: preflight refuses output_unreadable, names the login and the unrecorded output, and never asks Tier A"
+r=1; refused_read preflight tierb_unreadable && login_refusal && no_writes && r=0
+check "$r" "pf.9 (#14331) only the Tier-A read works: preflight refuses tierb_unreadable, names the login and the network, and never asks Tier A"
 
 new_case w-tiera; make_clone; assert_fixture_dir "$D"; tiera_only
 plan_only
-r=1; refused_write output_unreadable && tierb_only_refusal && [[ -z "$DIG" ]] && r=0
-check "$r" "pf.9b (#14331) only the Tier-A read works: the write plan refuses, prints no digest and writes nothing"
+r=1; refused_write tierb_unreadable && login_refusal && [[ -z "$DIG" ]] && r=0
+check "$r" "pf.9b (#14331) only the Tier-A read works: the write plan refuses tierb_unreadable, prints no digest and writes nothing"
 
 # hostile_env: the caller's shell and Terraform steering. The BASH_ENV file records, each time any
 # bash sources it, whether a state key is in that shell's environment.
@@ -703,8 +716,24 @@ check "$r" "pf.11 an output that is not dp.st.-shaped is refused without echoing
 new_case pf-unreadable; make_clone; assert_fixture_dir "$D"
 rm -f "$D/tf-output"
 run_relay --stage preflight
-r=1; refused_read preflight output_unreadable && has 'exited 1' && ! has 'read back empty' && r=0
-check "$r" "pf.10b (CQ-2) a failed output read is output_unreadable with its exit status, never 'not recorded' as fact"
+r=1; refused_read preflight output_unreadable && has 'exited 1' && ! has 'read back empty' && output_refusal && r=0
+check "$r" "pf.10b (CQ-2) the login works and the output read fails: output_unreadable with its exit status and the other causes, never 'not recorded' as fact"
+
+new_case w-unreadable; make_clone; assert_fixture_dir "$D"
+rm -f "$D/tf-output"
+plan_only
+r=1; refused_write output_unreadable && output_refusal && [[ -z "$DIG" ]] && r=0
+check "$r" "pf.10c the login works and the output read fails: the write plan refuses output_unreadable and prints no digest"
+
+# The success path makes exactly these Doppler calls: a names read appears only where the stage itself lists names (preflight's end).
+new_case pf-calls; make_clone; assert_fixture_dir "$D"
+run_relay --stage preflight; got="$(dp_calls)"
+r=1; [[ "$RC" -eq 0 && "$got" == "api-host,verify-tls,state,names" ]] && r=0
+check "$r" "pf.17 a state read that works adds no Doppler call to preflight (got ${got})"
+new_case w-calls; make_clone; assert_fixture_dir "$D"
+plan_only; got="$(dp_calls)"
+r=1; [[ "$PLAN_RC" -eq 0 && "$got" == "api-host,verify-tls,state,download" ]] && r=0
+check "$r" "pf.17b nor to the write plan (got ${got})"
 
 new_case pf-names-unreadable; make_clone; assert_fixture_dir "$D"
 : > "$D/nolist"
@@ -931,6 +960,16 @@ printf '%s' "$S_V2" > "$D/tf-output"
 apply_now
 r=1; refused_write value_changed && r=0
 check "$r" "w.13 (D12/E2) the output changed between plan and apply: refused, zero writes"
+
+# Inside the approved apply, read 1 is the plan's and read 2 is the value to write.
+for want in output_unreadable tierb_unreadable; do
+  new_case "w-late-$want"; make_clone; assert_fixture_dir "$D"
+  plan_only
+  : > "$D/tf-fail.2"; [[ "$want" == "output_unreadable" ]] || : > "$D/nolist"
+  apply_now
+  r=1; refused_write "$want" && has 'Nothing was written' && [[ "$(grep -c . "$D/tf-reads")" -eq 2 && "$(grep -c '^dp secrets --only-names' "$D/argv.log")" -eq 1 ]] && r=0
+  check "$r" "w.20 the read of the value to write fails inside the approved apply: refused with ${want}, zero writes"
+done
 
 new_case w-record-missing; make_clone; assert_fixture_dir "$D"
 plan_only
@@ -1195,6 +1234,29 @@ run_relay --stage verify
 r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY evidence=key_removal' && has 'run=519' && has 'head_predates_pr1=yes' && r=0
 check "$r" "v.19 (DI-8, must-stay-closed) with a seed record, a post-seed run on a pre-PR-1 head is key_removal whatever its log says"
 
+# verify's own state read: the same checks and the same two verdicts as the other stages.
+seeded_case v-uninit; assert_fixture_dir "$D"
+rm -f "$INFRA/.terraform/terraform.tfstate"
+run_relay --stage verify
+r=1; refused_read verify root_uninitialised && has 'terraform init -input=false -lockfile=readonly -reconfigure' && ! grep -qE '^dp (run|secrets)' "$D/argv.log" && r=0
+check "$r" "v.20 verify on an uninitialised root refuses root_uninitialised before the state read, and the printed init holds -reconfigure"
+
+seeded_case v-tiera; assert_fixture_dir "$D"; tiera_only
+run_relay --stage verify
+r=1; refused_read verify tierb_unreadable && login_refusal && ! has 'tierb_copy=' && no_writes && r=0
+check "$r" "v.21 only the Tier-A read works: verify refuses tierb_unreadable, names the login and the network, and never asks Tier A"
+
+seeded_case v-unreadable; assert_fixture_dir "$D"
+rm -f "$D/tf-output"
+run_relay --stage verify
+r=1; refused_read verify output_unreadable && output_refusal && ! has 'tierb_copy=' && r=0
+check "$r" "v.22 the login works and the output read fails: verify refuses output_unreadable"
+
+seeded_case v-calls; assert_fixture_dir "$D"
+run_relay --stage verify; got="$(dp_calls)"
+r=1; has 'SOLEUR_RELAY_VERIFY tierb_copy=equal' && [[ "$got" == "api-host,verify-tls,state,download" ]] && r=0
+check "$r" "v.23 a state read that works adds no Doppler call to verify (got ${got})"
+
 seeded_case v-parse-post; assert_fixture_dir "$D"
 add_post_seed_run 520 "$PR1_SHA" 1 withheld
 awk_failing_on '$3 > b || ('
@@ -1309,9 +1371,9 @@ r=1; [[ -z "$refused" ]] && r=0
 check "$r" "lk.3 zero unmodelled stub calls across all runs (no -json, no TF_LOG reaching terraform)${refused:+ (refused:$refused)}"
 
 printf '\nrelay-inngest-flip-read-token: %d passed, %d failed\n' "$PASS" "$FAIL"
-# Measured: 117 cases (#14331 added pf.8b, pf.9b, pf.15 and pf.16 to the 113 of #12158 PR 2). Exact, no slack: a
-# vanished row reds the floor. Raise it in the same edit that adds a row.
-MIN_CASES=117
+# Measured: 126 cases (#14331 added pf.8b, pf.9b, pf.10c, pf.15, pf.16, pf.17, pf.17b, w.20 twice and v.20 to v.23
+# to the 113 of #12158 PR 2). Exact, no slack: a vanished row reds the floor. Raise it in the same edit that adds a row.
+MIN_CASES=126
 if [[ "$((PASS + FAIL))" -lt "$MIN_CASES" ]]; then
   printf '[VACUITY] only %d cases ran, floor %d\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
   exit 1

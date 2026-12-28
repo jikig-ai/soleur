@@ -29,7 +29,7 @@ source "$REPO_TOP/plugins/soleur/test/lib/git-fixture-env.sh" || { printf '[FATA
 SH_REL='scripts/pr-stateless-plan.sh'
 JQ_REL='scripts/lib/pr-stateless-plan.jq'
 WF="$REPO_TOP/.github/workflows/infra-validation.yml"
-SENTENCE='**Not compared with live state. Replace and destroy are judged by the apply on main.**'
+SENTENCE='**Not compared with live state. Replace and destroy are not shown here.** The apply on main refuses an unacknowledged destroy only for the addresses it plans. A resource that only a manual dispatch applies, such as a host, can have a replace pending while that apply is green.'
 
 MODE=full
 case "${1-}" in
@@ -157,7 +157,8 @@ document() { # <side: b|h>
         one("t.block"; {rule: [{($s): $side}]}; {rule: [{id: true}]}),
         one("t.same[0]"; {input: $s}; {id: true, user_data: true, tags: [false, true], plain: false}),
         one("t.known"; (if $side == "b" then {input: $s} else {} end); (if $side == "b" then {} else {input: true} end)),
-        one($nested; {input: $side}; {}),
+        one("t.nullflip"; (if $side == "b" then {ip: null} else {} end); (if $side == "b" then {} else {ip: true} end)),
+        one($nested; {input: $side}; {user_data: true}),
         {address: "data.t.read", mode: "data", change: {after: {($s): $side}, after_unknown: {}}}
       ] + (if $side == "b" then [one("t.gone"; {input: $s}; {})] else [one("t.new[\"x\"]"; {input: $s}; {}), one("module.outer.t.new"; {}; {})] end)),
       configuration: {
@@ -165,9 +166,10 @@ document() { # <side: b|h>
         root_module: {
           resources: [
             {mode: "managed", type: "t", name: "same", expressions: {input: {constant_value: $s}, user_data: {references: ["x"]}, tags: {}, plain: {}}},
+            {mode: "managed", type: "t", name: "known", expressions: {input: {}}},
             {mode: "data", type: "t", name: "read", expressions: {($s): {}}}],
           module_calls: {outer: {expressions: {($s): {}}, module: {resources: [], module_calls: {inner: {module: {
-            resources: [{mode: "managed", type: "terraform_data", name: "deep", expressions: {input: {}}}]}}}}}}
+            resources: [{mode: "managed", type: "terraform_data", name: "deep", expressions: {input: {}, user_data: {}}}]}}}}}}
         }}}'
 }
 document b > "$WORK/doc.b.json"
@@ -178,17 +180,17 @@ projection() { # <pair directory> <out file>
   jq -n --arg mode project --slurpfile base "$WORK/doc.b.json" --slurpfile head "$WORK/doc.h.json" -f "$1/$JQ_REL" > "$2" 2> /dev/null
 }
 EXPECTED="$(jq -cn --arg nested "$NESTED" '{
-  base_count: 7, head_count: 8,
+  base_count: 8, head_count: 9,
   added: ["module.outer.t.new", "t.new[\"x\"]"],
   removed: ["t.gone"],
   changed: [{address: $nested, attributes: ["input"]}, {address: "t.block", attributes: ["rule"]}, {address: "t.known", attributes: ["input"]},
-            {address: "t.mapkey", attributes: ["labels"]}, {address: "t.value", attributes: ["input"]}],
-  unknown: [{address: "t.same[0]", attributes: ["tags", "user_data"]}]}')"
+            {address: "t.mapkey", attributes: ["labels"]}, {address: "t.nullflip", attributes: ["ip"]}, {address: "t.value", attributes: ["input"]}],
+  unknown: [{address: $nested, attributes: ["user_data"]}, {address: "t.same[0]", attributes: ["tags", "user_data"]}]}')"
 projection "$REPO_TOP" "$WORK/projection.json"
 eq "the projection returns exactly the expected names (a nested module address with quoted keys included)" "$(jq -c . "$WORK/projection.json")" "$EXPECTED"
 hasnt "the projection holds no planted secret" "$WORK/projection.json" "$PLANTED"
 jq -n --arg mode project --slurpfile base /dev/null --slurpfile head "$WORK/doc.h.json" -f "$REPO_TOP/$JQ_REL" > "$WORK/new.json"
-eq "a side without a plan counts as empty" "$(jq -c '[.base_count, .head_count, (.added | length), (.removed | length), (.changed | length)]' "$WORK/new.json")" "[0,8,8,0,0]"
+eq "a side without a plan counts as empty" "$(jq -c '[.base_count, .head_count, (.added | length), (.removed | length), (.changed | length)]' "$WORK/new.json")" "[0,9,9,0,0]"
 
 projection_mutant() { # <row name> <old> <new>: the secret must now be found
   local dir; dir="$(mutant "$1" jq "$2" "$3")"
@@ -205,6 +207,18 @@ projection_mutant "G1.2-map-keys" '    | $name ];
 # Names the code sets'
 projection_mutant "G1.4-data-sources" '(.resource_changes // [])[] | select(.mode == "managed")) as $r' \
   '(.resource_changes // [])[]) as $r'
+
+projection_loses() { # <row name> <old> <new> <address that the shipped projection lists under unknown or changed>
+  local dir; dir="$(mutant "$1" jq "$2" "$3")"
+  landed "$1" "$dir"
+  projection "$dir" "$WORK/$1.json"
+  eq "$1 RED: '$4' is no longer reported" \
+    "$(jq --arg a "$4" '[.changed[], .unknown[]] | map(select(.address == $a)) | length' "$WORK/$1.json")" "$5"
+}
+# The nested address is listed twice (input differs, user_data is unknown), t.same[0] and t.nullflip once.
+projection_loses "G2.16-indexes-kept" 'set: ($set[$r.address | unindexed] // [])' 'set: ($set[$r.address] // [])' 't.same[0]' 0
+projection_loses "G2.16-modules-skipped" 'settings($prefix + "module." + $name + ".")' 'settings($prefix)' "$NESTED" 1
+projection_loses "G2.16-null-to-unknown" ' or ($b.unknown[$name] // null) != ($h.unknown[$name] // null))' ')' 't.nullflip' 0
 
 # ---------------------------------------------------------------------------------------------------------------------
 echo "=== Guard 1: the comment writer (jq only) ==="
@@ -227,6 +241,11 @@ eq "hostile text never reaches the comment unfiltered" "$(raw_hits "$WORK/commen
 for kind in infra/ added. removed. changed. attribute. unknown. file. import. nested.; do
   has "the comment shows the filtered '$kind' entry on one line" "$WORK/comment.md" "$kind$CLEAN"
 done
+ASCII="$(printf '%b' "$(printf '\\%03o' {32..126})")"
+jq --arg a "$ASCII" '.files = [$a]' "$WORK/facts.json" > "$WORK/ascii.json"
+render "$REPO_TOP" "$WORK/ascii.json" "$WORK/ascii.md"
+has "the filter keeps exactly this set of printable characters" "$WORK/ascii.md" \
+  $'```text\n ?"??????????-./0123456789:??????ABCDEFGHIJKLMNOPQRSTUVWXYZ[?]?_?abcdefghijklmnopqrstuvwxyz????\n```'
 has "the comment carries the ruled sentence" "$WORK/comment.md" "$SENTENCE"
 has "the comment states exact counts" "$WORK/comment.md" "base aaaaaaaaaa: 3 resources, head bbbbbbbbbb: 4 resources"
 eq "every code fence is closed" "$(($(grep -c '^```' "$WORK/comment.md") % 2))" "0"
@@ -254,6 +273,9 @@ has "a cut list says how many entries it left out" "$WORK/long.md" "more not lis
 listed_added="$(grep -c '^t\.added\[' "$WORK/long.md")"
 has "the listed and the left-out entries add up" "$WORK/long.md" "$((5000 - listed_added)) more not listed. See the run log."
 
+has "the footer names what is not shown" "$WORK/comment.md" "Not shown: drift, replacements, outputs, provisioners, lifecycle, provider and backend settings, data sources, remote-state reads, and preconditions on values unknown until apply"
+has "the list of changed files says what is compared" "$WORK/comment.md" "Changed files. Only attributes of managed resources are compared (1)"
+
 headline() { # <jq edit of the facts> -> the headline line
   jq "$1" "$WORK/facts.json" > "$WORK/h.json"
   render "$REPO_TOP" "$WORK/h.json" "$WORK/h.md"
@@ -261,9 +283,9 @@ headline() { # <jq edit of the facts> -> the headline line
 }
 EMPTY='.projection.added = [] | .projection.removed = [] | .projection.changed = []'
 eq "headline: a difference" "$(headline .)" "Added 1, removed 1, changed 1."
-eq "headline: no difference and no other file" "$(headline "$EMPTY | .files = []")" "No address was added or removed, and no comparable attribute changed."
+eq "headline: no difference and no other file" "$(headline "$EMPTY | .files = []")" "No address was added or removed, and no compared attribute of a managed resource changed."
 eq "headline: no difference, but a file that may change a host" "$(headline "$EMPTY")" \
-  "No address was added or removed, and no comparable attribute changed. The files below may still change a host."
+  "No address was added or removed, and no compared attribute of a managed resource changed. The files below may still change a host."
 eq "headline: the base does not plan" "$(headline '.case = "base_unplanned"')" "Comparison not available: the base does not plan. The head's addresses are listed below."
 eq "headline: a deleted root whose base does not plan" "$(headline '.case = "deleted_unplanned"')" "Root deleted; its base does not plan."
 eq "headline: the head does not plan" "$(headline '.case = "head_unplanned"')" "The head does not plan without state. See the run log."
@@ -322,6 +344,57 @@ workflow_mutant "G1.8-summary" "$STICKY_PATH" "$STICKY_PATH"$'\n      - run: cat
 workflow_mutant "G1.8-artifact" "$STICKY_PATH" "$STICKY_PATH"$'\n      - uses: actions/upload-artifact@0000000000000000000000000000000000000000'
 
 # ---------------------------------------------------------------------------------------------------------------------
+echo "=== Guard 2: the files that a planned root reads from outside its directory ==="
+# ---------------------------------------------------------------------------------------------------------------------
+
+outside_reads() { # <script> <repository>: every path that leaves a planned root and is not in OUTSIDE, and every stale entry
+  python3 - "$1" "$2" <<'PY'
+import os, re, sys
+script, top = sys.argv[1:3]
+text = open(script, encoding="utf-8").read()
+block = re.search(r'^OUTSIDE="\n(.*?)^"$', text, re.S | re.M)
+listed = {tuple(line.split()) for line in block.group(1).splitlines()} if block else set()
+roots = []
+for parent in ("apps", "infra"):
+    for name in sorted(os.listdir(os.path.join(top, parent))):
+        root = "apps/%s/infra" % name if parent == "apps" else "infra/%s" % name
+        directory = os.path.join(top, root)
+        if root != "infra/rundevoo-run" and os.path.isdir(directory) and not os.path.isfile(os.path.join(directory, ".pr-plan-skip")):
+            if any(f.endswith(".tf") for f in os.listdir(directory)):
+                roots.append(root)
+if len(roots) < 2:
+    print("only %d planned roots found" % len(roots))
+seen = set()
+for root in roots:
+    files = [os.path.join(top, root, f) for f in os.listdir(os.path.join(top, root))]
+    for directory, _, names in os.walk(os.path.join(top, root, "modules")):
+        files += [os.path.join(directory, f) for f in names]
+    for path in sorted(files):
+        if not path.endswith(".tf"):
+            continue
+        code = "\n".join(re.sub(r"^\s*(#|//).*", "", line) for line in open(path, encoding="utf-8").read().split("\n"))
+        where = os.path.relpath(path, top)
+        for word in re.findall(r"\bpath\.(?:root|cwd)\b|\b(?:abspath|pathexpand)\(", code):
+            print("%s uses %s, which this check cannot follow" % (where, word))
+        for relative in re.findall(r'\$\{path\.module\}(/[^"$]*)', code) + re.findall(r'"(\.\./[^"]*)"', code):
+            target = os.path.relpath(os.path.join(os.path.dirname(path), relative.lstrip("/")), top)
+            if not (target + "/").startswith(root + "/"):
+                seen.add((root, target))
+for root, target in sorted(seen - listed):
+    print("not listed: %s %s" % (root, target))
+for entry in sorted(listed - seen):
+    print("stale: %s" % " ".join(entry))
+PY
+}
+eq "every file read from outside a planned root is listed, and no entry is stale" "$(outside_reads "$REPO_TOP/$SH_REL" "$REPO_TOP")" ""
+dir="$(mutant "G2.17-unlisted" sh $'apps/web-platform/infra apps/keyward/host/release-generation\n' '')"
+landed "G2.17-unlisted" "$dir"
+eq "G2.17 RED: an unlisted read" "$(outside_reads "$dir/$SH_REL" "$REPO_TOP")" "not listed: apps/web-platform/infra apps/keyward/host/release-generation"
+dir="$(mutant "G2.17-stale" sh $'apps/web-platform/infra apps/keyward/host/release-generation\n' $'apps/web-platform/infra apps/keyward/host/release-generation\ninfra/github gone\n')"
+landed "G2.17-stale" "$dir"
+eq "G2.17 RED: a stale entry" "$(outside_reads "$dir/$SH_REL" "$REPO_TOP")" "stale: infra/github gone"
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Full mode: the real script on scratch repositories with a real merge commit
 # ---------------------------------------------------------------------------------------------------------------------
 if [[ "$MODE" == full ]]; then
@@ -335,6 +408,15 @@ if [[ "$MODE" == full ]]; then
     printf 'pr-stateless-plan: SKIP (terraform is not installed; only the --projection-only rows ran)\n' >&2
     exit 1
   fi
+
+  # A machine without Terraform: a failure in CI, never a skip. The call ends at the check above, before any case runs.
+  mkdir -p "$WORK/no-terraform"
+  for tool in bash cat cp cut date dirname find git grep head jq mkdir mktemp python3 realpath rm sed sort stat tr uname wc; do
+    found="$(command -v "$tool")" && [[ "$found" == /* ]] && ln -s "$found" "$WORK/no-terraform/$tool"
+  done
+  timeout 120 env PATH="$WORK/no-terraform" CI=true "$BASH" "$SCRIPT_DIR/pr-stateless-plan.test.sh" > "$WORK/no-terraform.log" 2>&1
+  eq "without Terraform in CI the suite is red" "$?" "1"
+  has "and it says why" "$WORK/no-terraform.log" "FAIL (terraform is missing in CI; the comparison rows did not run)"
 
   ROOT='infra/demo'
   # commit_side <repository> <files directory> <message>: make the tree equal to the files directory
@@ -439,9 +521,38 @@ EOF
   done
   build_case
 
+  # --- only top-level code that the comparison cannot see: a backend and an output ---
+  new_case code-only
+  for side in base head; do
+    printf 'terraform {\n  backend "s3" {\n    bucket = "%s"\n    key    = "k"\n    region = "auto"\n  }\n}\nresource "terraform_data" "a" {}\noutput "o" {\n  value = "%s"\n}\n' \
+      "$side" "$side" > "$CASE_DIR/$side/$ROOT/main.tf"
+  done
+  build_case
+
+  # --- a file outside the root that the root reads; the base does not have the second file ---
+  new_case outside
+  for side in base head; do
+    mkdir -p "$CASE_DIR/$side/shared"
+    printf '%s\n' "$side" > "$CASE_DIR/$side/shared/pin"
+    printf 'resource "terraform_data" "a" {\n  input = file("${path.module}/../../shared/pin")\n}\n' > "$CASE_DIR/$side/$ROOT/main.tf"
+  done
+  printf 'new\n' > "$CASE_DIR/head/shared/late"
+  build_case
+
+  # --- a link committed under the override's name; one case for the shipped script and one for its mutant ---
+  for c in override-link override-link-mutant; do
+    new_case "$c"
+    for side in base head; do printf 'resource "terraform_data" "a" {}\n' > "$CASE_DIR/$side/$ROOT/main.tf"; done
+    printf 'untouched\n' > "$WORK/$c.victim"
+    ln -s "$WORK/$c.victim" "$CASE_DIR/head/$ROOT/zz_pr_stateless_override.tf"
+    build_case
+  done
+
   # --- new, deleted, deleted without a plan ---
+  # The new root brings its own fixture, which the base does not have.
   new_case new
-  printf 'resource "terraform_data" "a" {}\n' > "$CASE_DIR/head/$ROOT/main.tf"
+  printf 'variable "x" {}\nresource "terraform_data" "a" {\n  input = var.x\n}\n' > "$CASE_DIR/head/$ROOT/main.tf"
+  mkdir -p "$CASE_DIR/head/$ROOT/tests" && printf 'x = "placeholder"\n' > "$CASE_DIR/head/$ROOT/tests/pr-plan-inert.tfvars"
   build_case
   new_case deleted
   printf 'resource "terraform_data" "a" {}\n' > "$CASE_DIR/base/$ROOT/main.tf"
@@ -476,6 +587,27 @@ EOF
   for side in base head; do printf 'resource "terraform_data" "a" {}\n' > "$CASE_DIR/$side/$ROOT/main.tf"; done
   printf 'data "terraform_remote_state" "sentry" {\n  backend = "local"\n}\ndata "terraform_remote_state" "other" {\n  backend = "local"\n}\n' >> "$CASE_DIR/head/$ROOT/main.tf"
   build_case
+  new_case module-state
+  for side in base head; do
+    mkdir -p "$CASE_DIR/$side/$ROOT/modules/m"
+    printf 'module "m" {\n  source = "./modules/m"\n}\n' > "$CASE_DIR/$side/$ROOT/main.tf"
+    printf 'resource "terraform_data" "a" {}\n' > "$CASE_DIR/$side/$ROOT/modules/m/main.tf"
+  done
+  printf 'data "terraform_remote_state" "other" {\n  backend = "local"\n}\n' >> "$CASE_DIR/head/$ROOT/modules/m/main.tf"
+  build_case
+  # Import blocks: two shapes and a JSON file that are refused, then legal shapes (a provider argument, and comments on the
+  # lines of the braces and of `to`).
+  for c in json-import one-line-import import-without-to import-shapes; do
+    new_case "$c"
+    for side in base head; do printf 'resource "terraform_data" "a" {}\n' > "$CASE_DIR/$side/$ROOT/main.tf"; done
+    case "$c" in
+      json-import) printf '{"import": [{"to": "terraform_data.a", "id": "x"}]}\n' > "$CASE_DIR/head/$ROOT/more.tf.json" ;;
+      one-line-import) printf 'import { to = terraform_data.a }\n' >> "$CASE_DIR/head/$ROOT/main.tf" ;;
+      import-without-to) printf 'import {\n  id = "x"\n}\n' >> "$CASE_DIR/head/$ROOT/main.tf" ;;
+      import-shapes) printf 'import { # why\n  provider = terraform\n  to       = terraform_data.a # which\n  id       = "x"\n} # end\n' >> "$CASE_DIR/head/$ROOT/main.tf" ;;
+    esac
+    build_case
+  done
   new_case odd-import
   for side in base head; do printf 'resource "terraform_data" "a" {}\n' > "$CASE_DIR/$side/$ROOT/main.tf"; done
   printf 'import {\n  to = terraform_data.a\n  id = "x"\n  }\nresource "terraform_data" "swallowed" {\n}\n' >> "$CASE_DIR/head/$ROOT/main.tf"
@@ -493,6 +625,7 @@ EOF
 printf '%s\n' "$*" >> "$record/argv"
 compgen -e >> "$record/names"
 printf '%s\n' "${TF_VAR_hcloud_token-unset}" >> "$record/token"
+if [[ -e "$record/slow" ]]; then sleep 60; fi
 if [[ "$1" == show ]]; then "$real" "$@" | tee -a "$record/show.json"; exit "${PIPESTATUS[0]}"; fi
 exec "$real" "$@"
 WRAP
@@ -529,6 +662,7 @@ WRAP
     '-out="$WORK/$side.tfplan" "${args[@]}" > "$WORK/text" 2>&1 || { rc=$?; jq -Rs "split(\"\n\")" "$WORK/text" > "$WORK/files.json"; JQ_PROGRAM="$WORK/leaky.jq"; sed "s/if .case == \"compared\" or .case == \"base_unplanned\" then/if true then/" "$SCRIPT_DIR/lib/pr-stateless-plan.jq" > "$JQ_PROGRAM"; }'
   script_mutant "G2.1-head-twice" main "extract_side base 'HEAD^1'" 'extract_side base HEAD'
   script_mutant "G2.2-no-backend-override" main 'terraform {\n  backend "local" {}\n}\n' '# none\n'
+  script_mutant "G2.2-backend-check" quiet 'terraform {\n  backend "local" {}\n}\n' '# none\n'
   script_mutant "G2.3-second-state" second-state '&& "$names" != sentry ]]' '&& "$names" != *sentry* ]]'
   script_mutant "G2.4-first-import-only" main '    !inside && /^[ \t]*import' '    !inside && !once++ && /^[ \t]*import'
   script_mutant "G2.5-open-environment" main '    [[ "$FORWARDED" == *" $name "* ]] || unset' '    [[ "$FORWARDED$name" == *[A-Z]* ]] || unset'
@@ -538,17 +672,25 @@ WRAP
   script_mutant "G2.7-base-plan-red" base-unplanned "so there is no comparison\\n' \"\$(printable \"\$ROOT\")\"
   exit 0" "so there is no comparison\\n' \"\$(printable \"\$ROOT\")\"
   exit 1"
-  script_mutant "G2.7-base-init-green" base-init '|| refuse init_failed "terraform init failed on the $side"' '|| return 2'
+  script_mutant "G2.7-base-init-green" base-init '|| refuse init_failed "terraform init failed on the $side; its error is above"' '|| return 2'
   script_mutant "G2.8-empty-green" empty '&& "$counts" == "0 0" ]]' '&& "$counts" == "none" ]]'
   script_mutant "G2.9-no-changes" quiet 'The files below may still change a host.' '' jq
   script_mutant "G2.11-skip-honoured" base-unplanned 'base_exists=0 head_exists=0 base_planned=0' \
     '[[ ! -f "$(side_dir base)/.pr-plan-skip" ]] || exit 0
 base_exists=0 head_exists=0 base_planned=0'
   script_mutant "G2.12-fence-open" head-unplanned '  log_fence_close
+  in_time "$rc" "$side"
   [[ $rc -eq 0 ]] || return 2' '  [[ $rc -eq 0 ]] || { LOG_TOKEN=""; return 2; }
   log_fence_close'
-  script_mutant "G2.13-nested-unnamed" quiet '| select(test("/")) | select(startswith("modules/") | not)' '| select(startswith("modules/"))'
-  script_mutant "G2.15-odd-import" odd-import '{ bad = 1; exit }' '{ next }'
+  script_mutant "G2.13-nested-unnamed" quiet 'and (startswith("modules/") | not); ' 'and startswith("modules/"); '
+  script_mutant "G2.15-odd-import" odd-import 'removed)[ \t]*\{)/ { bad = 1; exit }' 'removed)[ \t]*\{)/ { next }'
+
+  script_mutant "G2.14-code-unlisted" code-only '| select(nested | not)' '| select(test("[.]tf$") | not)'
+  script_mutant "G2.18-link-followed" override-link-mutant 'rm -f -- "$dir/$OVERRIDE"' ':'
+  # Not faults: the same script with a list and a budget that fit a scratch root.
+  script_mutant "variant-outside" outside $'OUTSIDE="\n' $'OUTSIDE="\ninfra/demo shared/pin\ninfra/demo shared/late\n'
+  script_mutant "variant-budget" quiet 'TERRAFORM_BUDGET=420' 'TERRAFORM_BUDGET=2'
+  mkdir -p "$WORK/run-variant-budget" && : > "$WORK/run-variant-budget/slow"
 
   # Bounded parallel runs; every run writes its own directory.
   JOBS=4
@@ -558,7 +700,8 @@ base_exists=0 head_exists=0 base_planned=0'
     running=$((running + 1))
     if [[ $running -ge $JOBS ]]; then wait -n; running=$((running - 1)); fi
   }
-  for c in main quiet new deleted deleted-unplanned base-unplanned head-unplanned base-init empty second-state odd-import; do start "$c" "$c" "$REPO_TOP"; done
+  for c in main quiet new deleted deleted-unplanned base-unplanned head-unplanned base-init empty second-state odd-import \
+    code-only outside override-link module-state json-import one-line-import import-without-to import-shapes; do start "$c" "$c" "$REPO_TOP"; done
   for m in "${!MUTANT_DIR[@]}"; do [[ -d "${MUTANT_DIR[$m]}" ]] && start "$m" "${MUTANT_CASE[$m]}" "${MUTANT_DIR[$m]}"; done
   wait
 
@@ -596,6 +739,7 @@ base_exists=0 head_exists=0 base_planned=0'
   eq "main: the live token reaches Terraform (positive control)" "$(sort -u "$WORK/run-main/token")" "$LIVE"
   hasnt "main: the live token is on no command line" "$WORK/run-main/argv" "$LIVE"
   eq "main: both sides are planned with both fixtures, in the same order" "$(plan_inputs main)" "$INPUT"$'\n'"$INPUT"
+  has "main: the run log holds the full lists" "$WORK/run-main/log" '"terraform_data.new_name"'
   eq "main: the work directory is gone" "$(find "$WORK/run-main/temp" -mindepth 1 -maxdepth 1 | wc -l)" "1"
 
   C="$(comment_of quiet)"
@@ -603,7 +747,21 @@ base_exists=0 head_exists=0 base_planned=0'
   has "quiet: the headline warns about the file" "$C" "The files below may still change a host."
   has "quiet: the cloud-init file is listed" "$C" "cloud-init.yml"
   has "quiet: the nested root is named" "$C" $'**Changed but not compared here (1)**\n\n```text\nsentry'
+  C="$(comment_of code-only)"
+  eq "code only: green" "$(rc_of code-only)" "0"
+  has "code only: the headline warns" "$C" "no compared attribute of a managed resource changed. The files below may still change a host."
+  has "code only: the .tf file is listed" "$C" $'```text\nmain.tf\n```'
+  C="$(comment_of variant-outside)"
+  eq "outside file: green" "$(rc_of variant-outside)" "0"
+  has "outside file: its content is compared" "$C" "terraform_data.a: input"
+  has "outside file: both files are listed, the new one too" "$C" $'```text\nshared/late\nshared/pin\n```'
+  eq "outside file: a root whose read is not listed is red" "$(rc_of outside)" "1"
+  eq "a link under the override's name: green" "$(rc_of override-link)" "0"
+  eq "a link under the override's name is not followed" "$(cat "$WORK/override-link.victim")" "untouched"
+  eq "legal import shapes: green" "$(rc_of import-shapes)" "0"
+  has "legal import shapes: the address has no comment text" "$(comment_of import-shapes)" $'```text\nterraform_data.a\n```'
   eq "new root: green" "$(rc_of new)" "0"
+  eq "new root: its own fixture is used" "$(plan_inputs new)" "plan -refresh=false -lock=false -input=false -no-color -var-file=head/$ROOT/tests/pr-plan-inert.tfvars"
   has "new root: all added" "$(comment_of new)" "Added 1, removed 0, changed 0."
   eq "deleted root: green" "$(rc_of deleted)" "0"
   has "deleted root: all removed" "$(comment_of deleted)" "Added 0, removed 1, changed 0."
@@ -618,6 +776,8 @@ base_exists=0 head_exists=0 base_planned=0'
   echo "=== the real script: must refuse ==="
   eq "head unplanned: red" "$(rc_of head-unplanned)" "1"
   has "head unplanned: headline" "$(comment_of head-unplanned)" "The head does not plan without state. See the run log."
+  has "head unplanned: the comment names the next step" "$(comment_of head-unplanned)" "A new variable without a default needs an inert line in"
+  has "head unplanned: the log names it too" "$WORK/run-head-unplanned/log" "verdict=head_unplanned the head of infra/demo does not plan without state: terraform plan failed on the head, and its error is above."
   has "head unplanned: the secret is in Terraform's error text" "$WORK/run-head-unplanned/log" "$PLANTED"
   hasnt "head unplanned: and not in the comment" "$(comment_of head-unplanned)" "$PLANTED"
   refused() { # <case> <verdict>
@@ -629,6 +789,12 @@ base_exists=0 head_exists=0 base_planned=0'
   refused empty no_resources
   refused second-state undeclared_state_read
   refused odd-import import_not_stripped
+  refused one-line-import import_not_stripped
+  refused import-without-to import_not_stripped
+  refused module-state undeclared_state_read
+  refused json-import unread_tf_json
+  refused variant-budget timed_out
+  refused G2.2-backend-check backend_not_local
   for c in main head-unplanned base-init; do eq "$c: every log fence is closed" "$(fences_closed "$c")" "closed"; done
 
   # HEAD is not a merge commit
@@ -644,34 +810,37 @@ base_exists=0 head_exists=0 base_planned=0'
   eq "an --out outside RUNNER_TEMP is refused" "$?:$([[ "$outside" == *verdict=out_not_private* ]] && echo named)" "1:named"
 
   echo "=== the real script: mutants ==="
-  red() { # <mutant> <what was seen> <what the shipped script gives>: the mutant must differ
-    cases=$((cases + 1))
-    if [[ "$2" != "$3" ]]; then pass "$1 RED"; else fail "$1 stayed green ([$2])"; fi
+  red() { # <mutant> <what was seen> <what this fault gives>: an exact value, so a mutant that crashed is not a catch
+    eq "$1 RED" "$2" "$3"
   }
   has "G1.3 RED: Terraform's error text reaches the comment" "$(comment_of G1.3-error-text)" "$PLANTED"
-  red "G2.1-head-twice" "$(sed -n 5p "$(comment_of G2.1-head-twice)")" "$(sed -n 5p "$(comment_of main)")"
-  red "G2.2-no-backend-override" "$(rc_of G2.2-no-backend-override)" "0"
-  red "G2.3-second-state" "$(grep -c 'verdict=undeclared_state_read' "$WORK/run-G2.3-second-state/log")" "1"
-  red "G2.4-first-import-only" "$(rc_of G2.4-first-import-only)" "0"
-  red "G2.5-open-environment" "$(environment_of G2.5-open-environment)" "$ENVIRONMENT"
+  verdict_of() { grep -oE '^::error title=pr-stateless-plan::verdict=[a-z_]+' "$WORK/run-$1/log" | sed 's/.*=//'; }
+  red "G2.1-head-twice" "$(sed -n 5p "$(comment_of G2.1-head-twice)")" "No address was added or removed, and no compared attribute of a managed resource changed. The files below may still change a host."
+  red "G2.2-no-backend-override" "$(verdict_of G2.2-no-backend-override)" "init_failed"
+  red "G2.3-second-state" "$(verdict_of G2.3-second-state)" "head_unplanned"
+  red "G2.4-first-import-only" "$(verdict_of G2.4-first-import-only)" "import_not_stripped"
+  red "G2.5-open-environment" "$(environment_of G2.5-open-environment | tr ' ' '\n' | grep -cx 'AWS_ACCESS_KEY_ID')" "1"
+  red "G2.14-code-unlisted" "$(sed -n 5p "$(comment_of G2.14-code-unlisted)")" "No address was added or removed, and no compared attribute of a managed resource changed."
+  red "G2.18-link-followed" "$(head -n 1 "$WORK/override-link-mutant.victim")" 'terraform {'
   has "G2.5-token-argv RED" "$WORK/run-G2.5-token-argv/argv" "$LIVE"
-  red "G2.6-own-fixture-only" "$(plan_inputs G2.6-own-fixture-only)" "$INPUT"$'\n'"$INPUT"
-  red "G2.6-base-fixture-only" "$(plan_inputs G2.6-base-fixture-only)" "$INPUT"$'\n'"$INPUT"
-  red "G2.7-base-plan-red" "$(rc_of G2.7-base-plan-red)" "0"
-  red "G2.7-base-init-green" "$(rc_of G2.7-base-init-green)" "1"
-  red "G2.8-empty-green" "$(rc_of G2.8-empty-green)" "1"
-  red "G2.9-no-changes" "$(sed -n 5p "$(comment_of G2.9-no-changes)")" "$(sed -n 5p "$(comment_of quiet)")"
-  red "G2.11-skip-honoured" "$(grep -c 'terraform_data.headonly' "$(comment_of G2.11-skip-honoured)")" "1"
-  red "G2.12-fence-open" "$(fences_closed G2.12-fence-open)" "closed"
-  red "G2.13-nested-unnamed" "$(grep -c '^sentry$' "$(comment_of G2.13-nested-unnamed)")" "1"
-  red "G2.15-odd-import" "$(grep -c 'has an unexpected shape' "$WORK/run-G2.15-odd-import/log")" "1"
+  ONE="plan -refresh=false -lock=false -input=false -no-color -var-file="
+  red "G2.6-own-fixture-only" "$(plan_inputs G2.6-own-fixture-only)" "${ONE}base/$ROOT/tests/pr-plan-inert.tfvars"$'\n'"${ONE}head/$ROOT/tests/pr-plan-inert.tfvars"
+  red "G2.6-base-fixture-only" "$(plan_inputs G2.6-base-fixture-only)" "${ONE}base/$ROOT/tests/pr-plan-inert.tfvars"$'\n'"${ONE}base/$ROOT/tests/pr-plan-inert.tfvars"
+  red "G2.7-base-plan-red" "$(rc_of G2.7-base-plan-red):$(sed -n 5p "$(comment_of G2.7-base-plan-red)")" "1:Comparison not available: the base does not plan. The head's addresses are listed below."
+  red "G2.7-base-init-green" "$(rc_of G2.7-base-init-green):$(sed -n 5p "$(comment_of G2.7-base-init-green)")" "0:Comparison not available: the base does not plan. The head's addresses are listed below."
+  red "G2.8-empty-green" "$(rc_of G2.8-empty-green)" "0"
+  red "G2.9-no-changes" "$(sed -n 5p "$(comment_of G2.9-no-changes)")" "No address was added or removed, and no compared attribute of a managed resource changed. "
+  red "G2.11-skip-honoured" "$(rc_of G2.11-skip-honoured):$(sed -n 5p "$(comment_of G2.11-skip-honoured)")" "0:The comparison did not finish. See the run log."
+  red "G2.12-fence-open" "$(fences_closed G2.12-fence-open)" "open"
+  red "G2.13-nested-unnamed" "$(rc_of G2.13-nested-unnamed):$(grep -c '^sentry$' "$(comment_of G2.13-nested-unnamed)")" "0:0"
+  red "G2.15-odd-import" "$(rc_of G2.15-odd-import)" "0"
 fi
 
 echo
-# Measured counts, moved up by hand when rows are added: 51 rows in both modes, 95 more in the full mode.
+# Measured counts, moved up by hand when rows are added: 65 rows in both modes, 137 more in the full mode.
 # FULL_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 FULL_RAN="${FULL_RAN:-0}"
-MIN_CASES=$((51 + 95 * FULL_RAN))
+MIN_CASES=$((65 + 137 * FULL_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'pr-stateless-plan: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1

@@ -10,8 +10,9 @@
 # credential: do not add one here. A root that cannot be planned cold gets a .pr-plan-skip, never a state read.
 #
 # Exit 0: compared, or the base could not be planned (a ::warning:: says so). Exit 1: the head does not plan, or the
-# comparison did not finish; the named verdict is in the run log. Once the arguments are accepted, every exit path leaves a
-# comment.md.
+# comparison did not finish; the named verdict is in the run log. From the moment the work directory exists, every exit
+# path writes a comment.md, except when the writing itself fails; then an old one is removed. HEAD must be the pull request's
+# merge commit (refs/pull/<n>/merge), whose first parent is the base.
 #
 # The caller supplies the five TF_VAR_* names in FORWARDED. Terraform sees those, a temporary HOME and nothing else.
 #
@@ -25,10 +26,19 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 JQ_PROGRAM="$SCRIPT_DIR/lib/pr-stateless-plan.jq"
 FIXTURE="tests/pr-plan-inert.tfvars"
 OVERRIDE="zz_pr_stateless_override.tf"
+# All Terraform calls together, in seconds. Below the job's own limit, so that a stalled download still ends in a verdict
+# and a comment.
+TERRAFORM_BUDGET=420
+# Files that a root reads from outside its own directory, one "<root> <path>" a line. They are extracted next to the root and
+# listed when they change. Guard 2 compares these lines with the paths in the code.
+OUTSIDE="
+apps/web-platform/infra apps/keyward/host/keyward-host.sha256
+apps/web-platform/infra apps/keyward/host/release-generation
+"
 # The credentials step of the plan job writes exactly these.
 FORWARDED=" TF_VAR_github_plan_actions_credential TF_VAR_doppler_token_tf TF_VAR_cf_api_token_r2 TF_VAR_cf_api_token_r2_soleur TF_VAR_hcloud_token "
 
-ROOT="" OUT="" WORK="" LOG_TOKEN="" CASE="unfinished"
+ROOT="" OUT="" WORK="" LOG_TOKEN="" CASE="unfinished" READS=()
 BASE_ID="unknown" HEAD_ID="unknown"
 
 printable() { printf '%s' "$1" | LC_ALL=C tr -c 'A-Za-z0-9_./-' '?'; }
@@ -87,6 +97,12 @@ write_comment() {
   mv -fT -- "$OUT/.comment.md.new" "$OUT/comment.md" || return 1
   [[ -f "$OUT/comment.md" && ! -L "$OUT/comment.md" ]]
 }
+# The same names, uncut, for the run log: the comment's lists are cut and point here.
+log_lists() (
+  log_fence_open
+  jq . "$WORK/facts.json"
+  log_fence_close
+)
 
 finish() {
   local rc=$?
@@ -97,6 +113,8 @@ finish() {
       rm -f -- "$OUT/comment.md"
       printf '::error title=pr-stateless-plan::verdict=comment_not_written the comment could not be written\n'
       rc=1
+    else
+      log_lists
     fi
     rm -rf -- "$WORK"
   fi
@@ -108,14 +126,17 @@ finish() {
 terraform_closed() ( # <directory> <arguments...>
   cd "$1" || exit 1
   shift
-  name="" cache="${TF_PLUGIN_CACHE_DIR:-$WORK/plugin-cache}" home="$WORK/home" path="$PATH"
+  name="" left=$((TERRAFORM_BUDGET - SECONDS)) cache="${TF_PLUGIN_CACHE_DIR:-$WORK/plugin-cache}" home="$WORK/home" path="$PATH"
   while read -r _ _ name; do unset -f "$name"; done < <(declare -Fx)
   while IFS= read -r name; do
     [[ "$FORWARDED" == *" $name "* ]] || unset "$name" 2> /dev/null || export -n "${name?}"
   done < <(compgen -e)
   export PATH="$path" HOME="$home" LC_ALL=C.UTF-8 TF_IN_AUTOMATION=1 CHECKPOINT_DISABLE=1 TF_PLUGIN_CACHE_DIR="$cache"
-  exec terraform "$@"
+  exec timeout -k 10 "$((left > 1 ? left : 1))" terraform "$@"
 )
+in_time() { # <exit status of terraform_closed> <side>
+  [[ "$1" -ne 124 && "$1" -ne 137 ]] || refuse timed_out "terraform did not finish on the $2 within $TERRAFORM_BUDGET seconds in all"
+}
 
 side_dir() { printf '%s/%s/%s' "$WORK" "$1" "$ROOT"; }
 has_root() { # <side>: the side has Terraform code at the root's top level
@@ -124,17 +145,26 @@ has_root() { # <side>: the side has Terraform code at the root's top level
 
 extract_side() { # <side> <commit>
   mkdir -p "$WORK/$1" || return 1
-  git cat-file -e "$2:$ROOT" 2> /dev/null || return 0
-  git archive --format=tar "$2" -- "$ROOT" | tar -x -C "$WORK/$1"
+  local path found
+  for path in "$ROOT" "${READS[@]}"; do
+    found="$(git ls-tree --name-only "$2" -- "$path")" || return 1
+    [[ -n "$found" ]] || continue # a new or a deleted path
+    git archive --format=tar "$2" -- "$path" | tar -x -C "$WORK/$1" || return 1
+  done
 }
 
 # An import block makes a live provider read even without a refresh. Remove the blocks and record their `to` addresses.
+# The reader is a line pattern, not an HCL parser: what it does not recognise as a whole import block it refuses.
 strip_imports() { # <file>; appends to $WORK/imports.txt; non-zero when a block has an unexpected shape
+  rm -f -- "$1.stripped" || return 1
   awk -v found="$WORK/imports.txt" '
-    !inside && /^[ \t]*import[ \t]*\{[ \t]*((#|\/\/).*)?\r?$/ { match($0, /^[ \t]*/); indent = substr($0, 1, RLENGTH); inside = 1; next }
-    inside && index($0, indent "}") == 1 { inside = 0; next }
-    inside && /^[ \t]*(resource|data|module|variable|locals|output|provider|terraform|import|moved|removed|check|ephemeral)[ \t"{]/ { bad = 1; exit }
-    inside { if ($0 ~ /^[ \t]*to[ \t]*=/) { sub(/^[ \t]*to[ \t]*=[ \t]*/, ""); print >> found } next }
+    !inside && /^[ \t]*import[ \t]*\{[ \t]*((#|\/\/).*)?\r?$/ { match($0, /^[ \t]*/); indent = substr($0, 1, RLENGTH); inside = 1; to = 0; next }
+    inside && index($0, indent "}") == 1 {
+      if (!to || substr($0, length(indent) + 2) !~ /^[ \t]*((#|\/\/).*)?\r?$/) { bad = 1; exit }
+      inside = 0; next
+    }
+    inside && /^[ \t]*((resource|data|module|variable|output|provider|check|ephemeral)[ \t]+"|(locals|terraform|import|moved|removed)[ \t]*\{)/ { bad = 1; exit }
+    inside { if ($0 ~ /^[ \t]*to[ \t]*=/) { to = 1; sub(/^[ \t]*to[ \t]*=[ \t]*/, ""); sub(/[ \t]+(#|\/\/).*$/, ""); print >> found } next }
     { print }
     END { exit (bad || inside) ? 1 : 0 }' "$1" > "$1.stripped" || return 1
   mv -f -- "$1.stripped" "$1"
@@ -144,14 +174,14 @@ prepare_side() { # <side>: strip imports, refuse an unknown remote state, write 
   local side="$1" dir file names
   dir="$(side_dir "$side")"
   rm -rf -- "$dir/.terraform" "$dir/terraform.tfstate" "$dir/terraform.tfstate.backup"
-  if [[ -n "$(find "$dir" -maxdepth 1 -name '*.tf.json' -exec grep -lE '"(import|terraform_remote_state)"' {} +)" ]]; then
+  if [[ -n "$(find "$dir" -maxdepth 1 -name '*.tf.json' -exec grep -lE '"(import|terraform_remote_state)"' {} + 2> /dev/null)" ]]; then
     refuse unread_tf_json "the $side has a .tf.json file with an import or a remote state, which this comparison does not read"
   fi
   for file in "$dir"/*.tf; do
     [[ -f "$file" && ! -L "$file" ]] || continue
     strip_imports "$file" || refuse import_not_stripped "an import block of the $side has an unexpected shape"
   done
-  if grep -qE '^[[:space:]]*import[[:space:]]*\{[[:space:]]*((#|//).*)?$' "$dir"/*.tf 2> /dev/null; then
+  if grep -qE '^[[:space:]]*import[[:space:]]*(\{|/\*)' "$dir"/*.tf 2> /dev/null; then
     refuse import_not_stripped "an import block of the $side is left"
   fi
   names="$(
@@ -163,6 +193,7 @@ prepare_side() { # <side>: strip imports, refuse an unknown remote state, write 
     refuse undeclared_state_read "the $side reads a remote state other than sentry. Give the root a .pr-plan-skip, or add an inert default here"
   fi
   assert_fixture_dir "$dir"
+  rm -f -- "$dir/$OVERRIDE" # a link committed under this name must not be followed
   {
     printf 'terraform {\n  backend "local" {}\n}\n'
     if [[ "$names" == sentry ]]; then
@@ -174,7 +205,7 @@ prepare_side() { # <side>: strip imports, refuse an unknown remote state, write 
 }
 
 plan_side() { # <side>: 0 planned, 2 the plan failed; everything else ends the run
-  local side="$1" dir fixture_side rc=0 args=()
+  local side="$1" dir fixture_side backend rc=0 args=()
   dir="$(side_dir "$side")"
   assert_fixture_dir "$WORK"
   prepare_side "$side"
@@ -187,36 +218,39 @@ plan_side() { # <side>: 0 planned, 2 the plan failed; everything else ends the r
   log_fence_open
   terraform_closed "$dir" init -input=false -no-color -lockfile=readonly 2>&1 || rc=$?
   log_fence_close
-  [[ $rc -eq 0 ]] || refuse init_failed "terraform init failed on the $side"
-  [[ "$(jq -r '.backend.type' "$dir/.terraform/terraform.tfstate" 2> /dev/null)" == local ]] \
-    || refuse backend_not_local "the backend of the $side is not local after init"
-  printf 'pr-stateless-plan: side=%s backend=local\n' "$side"
+  in_time "$rc" "$side"
+  [[ $rc -eq 0 ]] || refuse init_failed "terraform init failed on the $side; its error is above"
+  backend="$(jq -r '.backend.type' "$dir/.terraform/terraform.tfstate" 2> /dev/null)"
+  printf 'pr-stateless-plan: side=%s backend=%s\n' "$side" "$(printable "${backend:-none}")"
+  [[ "$backend" == local ]] || refuse backend_not_local "the backend of the $side is not local after init"
   log_fence_open
   terraform_closed "$dir" plan -refresh=false -lock=false -input=false -no-color -out="$WORK/$side.tfplan" "${args[@]}" 2>&1 || rc=$?
   log_fence_close
+  in_time "$rc" "$side"
   [[ $rc -eq 0 ]] || return 2
   log_fence_open
   terraform_closed "$dir" show -json "$WORK/$side.tfplan" > "$WORK/$side.json" || rc=$?
   log_fence_close
+  in_time "$rc" "$side"
   [[ $rc -eq 0 ]] || refuse show_failed "terraform show failed on the $side"
-  jq -e '.format_version' "$WORK/$side.json" > /dev/null || refuse show_failed "the plan document of the $side does not parse"
+  jq -e '.format_version' "$WORK/$side.json" > /dev/null 2>&1 || refuse show_failed "the plan document of the $side does not parse"
 }
 
-# Changed files that the comparison cannot see: files that may feed a value, and Terraform code of nested roots.
+# The changed files, because the comparison sees attributes of managed resources only, and the nested roots with changed code.
 list_changed_files() {
+  local nested='def nested: test("\\.tf(\\.json)?$") and test("/") and (startswith("modules/") | not); '
   assert_fixture_dir "$WORK"
-  git diff -z --no-renames --ignore-submodules=none --name-only 'HEAD^1' HEAD -- "$ROOT/" > "$WORK/changed" || return 1
+  git diff -z --no-renames --ignore-submodules=none --name-only 'HEAD^1' HEAD -- "$ROOT/" "${READS[@]}" > "$WORK/changed" || return 1
   jq -Rs --arg prefix "$ROOT/" 'split("\u0000")[:-1] | map(ltrimstr($prefix))' "$WORK/changed" > "$WORK/changed.json" || return 1
-  jq '[.[] | select(test("\\.tf(\\.json)?$") | not)
-           | select(test("(^|/)(tests?|test-fixtures|__tests__)/|\\.(test|spec)\\.[^/]*$|\\.tftest\\.(hcl|json)$") | not)]' \
+  jq "$nested"'[.[] | select(nested | not)
+      | select(test("(^|/)(tests?|test-fixtures|__tests__)/|\\.(test|spec)\\.[^/]*$|\\.tftest\\.(hcl|json)$") | not)]' \
     "$WORK/changed.json" > "$WORK/files.json" || return 1
-  jq '[.[] | select(test("\\.tf(\\.json)?$")) | select(test("/")) | select(startswith("modules/") | not) | sub("/[^/]*$"; "")] | unique' \
-    "$WORK/changed.json" > "$WORK/nested.json"
+  jq "$nested"'[.[] | select(nested) | sub("/[^/]*$"; "")] | unique' "$WORK/changed.json" > "$WORK/nested.json"
 }
 
-project() { # <base document> <head document>
+project() { # <base document> <head document>; jq's error text can quote a value, so it is dropped
   assert_fixture_dir "$WORK"
-  jq -n --arg mode project --slurpfile base "$1" --slurpfile head "$2" -f "$JQ_PROGRAM" > "$WORK/projection.json" \
+  jq -n --arg mode project --slurpfile base "$1" --slurpfile head "$2" -f "$JQ_PROGRAM" > "$WORK/projection.json" 2> /dev/null \
     || refuse projection_failed "the comparison of the two plans failed"
 }
 
@@ -233,9 +267,12 @@ case "/$ROOT/" in //*|*/../*|*/./*|/-*) refuse usage "--root must be a directory
 RUNNER_TEMP="$(cd "$RUNNER_TEMP" && pwd -P)" || exit 1
 OUT="$(realpath -m -- "${OUT:-/}")" || exit 1
 [[ "$OUT" == "$RUNNER_TEMP"/?* ]] || refuse out_not_private "--out must be below RUNNER_TEMP"
-for tool in git tar jq terraform awk; do
+for tool in git tar jq terraform awk timeout; do
   command -v "$tool" > /dev/null || refuse tool_missing "$tool is not on PATH"
 done
+while read -r reader path; do
+  [[ "$reader" != "$ROOT" ]] || READS+=("$path")
+done <<< "$OUTSIDE"
 mkdir -p -- "$OUT" || refuse out_not_private "--out could not be created"
 
 umask 077
@@ -263,7 +300,7 @@ sort -u "$WORK/imports.txt" | jq -Rs 'split("\n") | map(select(. != ""))' > "$WO
 
 if [[ $head_exists -eq 1 && $head_planned -eq 0 ]]; then
   CASE=head_unplanned
-  refuse head_unplanned "the head of $(printable "$ROOT") does not plan without state"
+  refuse head_unplanned "the head of $(printable "$ROOT") does not plan without state: terraform plan failed on the head, and its error is above. A new variable without a default needs an inert line in $FIXTURE; a root that cannot plan cold needs a .pr-plan-skip with its reason"
 fi
 if [[ $base_exists -eq 1 && $base_planned -eq 0 ]]; then
   if [[ $head_exists -eq 0 ]]; then

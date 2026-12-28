@@ -98,6 +98,13 @@ if [[ $# -eq 6 && "$1 $2 $4 $5" == "configure get --plain --scope" ]]; then
   esac
   exit 0
 fi
+# The names-only read of the state pair's config, which the relay makes only after a failed state read.
+if [[ "$*" == "secrets --only-names --json -p soleur-infra-privileged -c prd" ]]; then
+  [[ "$PWD" == "${STUB_INFRA:?}" ]] || no "names read outside the infra root: $PWD"
+  [[ ! -f "$D/tiera-only" && ! -f "$D/nolist" ]] || exit 1
+  printf '{"TF_STATE_AWS_ACCESS_KEY_ID":{},"SYNTH_LISTED_NAME":{}}\n'
+  exit 0
+fi
 if [[ "${1:-}" == "run" ]]; then
   # A world whose login reads Tier A only: soleur/prd_terraform answers (any child), Tier B does not.
   if [[ -f "$D/tiera-only" && " $* " == *" -p soleur -c prd_terraform "* ]]; then
@@ -121,7 +128,7 @@ if [[ "${1:-}" == "run" ]]; then
   if [[ "$got" == "$body output -no-color -raw \"\$1\"" ]]; then
     [[ $# -eq $((n + 3)) && "${@:n+2:1}" == "_" && "${@:n+3:1}" == "inngest_cutover_write_token" ]] || no "$@"
   else
-    [[ "$got" == "$body init -input=false -lockfile=readonly" && $# -eq $((n + 1)) ]] || no "$@"
+    [[ "$got" == "$body init -input=false -lockfile=readonly -reconfigure" && $# -eq $((n + 1)) ]] || no "$@"
   fi
   [[ ! -f "$D/tiera-only" ]] || exit 1
   shift 9
@@ -154,12 +161,13 @@ clean_state_env() {
     *) no "$1 without the Tier-B state pair" ;;
   esac
 }
-if [[ "$*" == "init -input=false -lockfile=readonly" ]]; then clean_state_env init; printf 'init\n' >> "$D/tf-init.log"; exit 0; fi
+if [[ "$*" == "init -input=false -lockfile=readonly -reconfigure" ]]; then clean_state_env init; printf 'init\n' >> "$D/tf-init.log"; exit 0; fi
 if [[ "$*" == "output -no-color -raw inngest_cutover_write_token" ]]; then
   [[ -f "$D/tiera-only" ]] || clean_state_env output
   printf 'read\n' >> "$D/tf-reads"
-  # tf-output.<n> answers the n-th read of the run, tf-output every other one.
-  f="$D/tf-output.$(grep -c . "$D/tf-reads")"; [[ -f "$f" ]] || f="$D/tf-output"
+  # tf-output.<n> answers the n-th read of the run, tf-output every other one; tf-fail.<n> fails it.
+  k="$(grep -c . "$D/tf-reads")"; [[ ! -f "$D/tf-fail.$k" ]] || exit 1
+  f="$D/tf-output.$k"; [[ -f "$f" ]] || f="$D/tf-output"
   [[ -f "$f" ]] || exit 1
   cat "$f"
   exit 0
@@ -209,13 +217,13 @@ new_case() {
   printf 'resource "doppler_service_token" "inngest_cutover_write" {\n}\n' > "$INFRA/inngest-arm-write-token.tf"
   printf '{"version":3,"backend":{"type":"s3","config":{}}}\n' > "$INFRA/.terraform/terraform.tfstate"
   printf '%s' "$S_V1" > "$D/tf-output"
-  SUT="$D/clone/$RELAY_REL"; ENVF="$INFRA/scripts/.env"; EXTRA_ENV=()
+  SUT="$D/clone/$RELAY_REL"; ENVF="$INFRA/scripts/.env"; EXTRA_ENV=(); SYS="$SBX/sys"
 }
 run_relay() {
   assert_fixture_dir "$D"
   local rc=0 nonce="${RELAY_NONCE:-}"
   : > "$D/tf-reads"
-  env -i HOME="$D/home" PATH="$SBX/bin:$SBX/sys" TMPDIR="$D/tmp" LC_ALL=C \
+  env -i HOME="$D/home" PATH="$SBX/bin:$SYS" TMPDIR="$D/tmp" LC_ALL=C \
     STUB_DIR="$D" STUB_INFRA="$INFRA" XDG_STATE_HOME="$D/xdg" \
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CEILING_DIRECTORIES="$SBX" \
     ${nonce:+SOLEUR_APPROVAL_NONCE="$nonce"} \
@@ -255,6 +263,8 @@ refused_write() { [[ "$RC" -eq 1 ]] && has 'SOLEUR_BOOTSTRAP_PRECONDITION_FAILED
 refused_read() { [[ "$RC" -eq 1 ]] && has "SOLEUR_BOOTSTRAP_STAGE_FAILED stage=$1" && verdict "$1" "$2" && no_writes; }
 # No Doppler call that carries a secret was made.
 no_state_read() { ! grep -qE '^dp (run|secrets)' "$D/argv.log"; }
+# dp_calls -> every Doppler call of the case in order, one word each. A call of any other shape prints whole.
+dp_calls() { sed -nE 's/^dp configure get ([a-z-]+) --plain --scope .*/\1/;t p;s/^dp run --no-fallback -p soleur-infra-privileged -c prd --only-secrets .*/state/;t p;s/^dp secrets --only-names .*/names/;t p;s/^(dp .*)/\1/;t p;b;:p;p' "$D/argv.log" | paste -sd, -; }
 relay_env() { sed -n "s/^$1=//p" "$ENVF" 2>/dev/null | tail -n 1; }
 
 # =============================================================================
@@ -293,6 +303,15 @@ rm -f "$D/clone/$LIB_REL"; run_relay --help
 r=1; [[ "$rc" -eq 0 && "$RC" -eq 64 ]] && has "SOLEUR_BOOTSTRAP_LIB_MISSING path=$D/clone/$LIB_REL" && r=0
 check "$r" "ct.8 the library resolves from the relay's own repository root, and its absence exits 64 naming that path"
 
+# The relay's own checks use wc and tail, so a machine without one stops before any call.
+for b in wc tail; do
+  new_case "no-$b"; assert_fixture_dir "$D"
+  cp -a "$SBX/sys" "$D/sys" && rm -f "$D/sys/$b" || exit 2
+  SYS="$D/sys"; run_relay --stage preflight
+  r=1; [[ "$RC" -eq 64 && ! -s "$D/argv.log" ]] && has "SOLEUR_BOOTSTRAP_MISSING_BINARY bin=$b" && r=0
+  check "$r" "ct.10 ${b} missing from PATH is named and exits 64 before any call"
+done
+
 # =============================================================================
 printf '[preflight and refusals before any state read]\n'
 new_case pf-ok; run_relay --stage preflight
@@ -325,15 +344,34 @@ rc=0; ( cd "$D/clone" && env -i PATH="$SBX/bin:$SBX/sys" STUB_DIR="$D" STUB_INFR
   TF_DATA_DIR=/nonexistent TF_WORKSPACE=other AWS_PROFILE=other bash -c "${fix:-exit 9}" ) >> "$D/out" 2>&1 || rc=$?
 r=1; [[ "$rc" -eq 0 && "$(cat "$D/tf-init.log" 2>/dev/null)" == "init" ]] && r=0
 check "$r" "pf.7 the printed terraform init remedy runs as printed, with the Tier-B pair and the same clean shell"
+new_case uninit-verify; rm -f "$INFRA/.terraform/terraform.tfstate"; run_relay --stage verify
+r=1; refused_read verify root_uninitialised && has 'terraform init -input=false -lockfile=readonly -reconfigure' && no_state_read && r=0
+check "$r" "pf.8 verify on an uninitialised root refuses before the state read, and the printed init holds -reconfigure"
 
 # =============================================================================
 printf '[the state read]\n'
+# The state read fails, and so does the names-only read: the login or the network, never the output.
+login_refusal() {
+  has INCONCLUSIVE && has 'this Doppler login cannot read soleur-infra-privileged/prd' && has 'run doppler login with the owner identity' && has 'a network fault' && ! has output_unreadable \
+    && [[ "$(grep -c '^dp secrets --only-names' "$D/argv.log")" -eq 1 ]]
+}
+# The state read fails although the login works: every other cause is named, with the init that repairs a stale checkout.
+output_refusal() {
+  has 'the output is not recorded yet' && has 'check the latest push run of apply-' && has 'state key pair was refused' && has 'initialised before the state bucket moved' \
+    && has 'network fault' && has 'terraform init -input=false -lockfile=readonly -reconfigure' && ! has tierb_unreadable && ! has 'doppler login' && ! has SYNTH_LISTED_NAME \
+    && [[ "$(grep -c '^dp secrets --only-names' "$D/argv.log")" -eq 1 ]]
+}
 for st in preflight relay-env-secret verify; do
-  new_case "tiera-$st"; : > "$D/tiera-only"; run_relay --stage "$st"
+  new_case "tiera-$st"; assert_fixture_dir "$D"; : > "$D/tiera-only"; run_relay --stage "$st"
   r=1
-  if [[ "$RC" -eq 1 ]] && verdict "$st" output_unreadable && has 'cannot read soleur-infra-privileged/prd' && has 'run doppler login' \
-    && has 'the output is not recorded yet' && ! grep -qE '^dp .*-p soleur ' "$D/argv.log" && no_writes; then r=0; fi
-  check "$r" "st.1 only the Tier-A read works: ${st} refuses, names the login and the unrecorded output, never asks Tier A and writes nothing"
+  if [[ "$RC" -eq 1 ]] && verdict "$st" tierb_unreadable && login_refusal && ! grep -qE '^dp .*-p soleur ' "$D/argv.log" && no_writes; then r=0; fi
+  check "$r" "st.1 only the Tier-A read works: ${st} refuses tierb_unreadable, names the login and the network, never asks Tier A and writes nothing"
+  new_case "unrecorded-$st"; rm -f "$D/tf-output"; run_relay --stage "$st"
+  r=1; [[ "$RC" -eq 1 ]] && verdict "$st" output_unreadable && output_refusal && no_writes && r=0
+  check "$r" "st.7 the login works and the output read fails: ${st} refuses output_unreadable, names the other causes and discards the name list"
+  new_case "calls-$st"; run_relay --stage "$st"; got="$(dp_calls)"
+  r=1; [[ "$got" == "api-host,verify-tls,state" ]] && r=0
+  check "$r" "st.8 a state read that works makes no names read: ${st} calls Doppler exactly for api-host, verify-tls and the state (got ${got})"
 done
 
 # The BASH_ENV file records, each time any bash sources it, whether a state key is in that shell's environment.
@@ -368,17 +406,21 @@ r=1; [[ "$RC" -eq 75 ]] && has 'SOLEUR_BOOTSTRAP_APPROVAL_REQUIRED stage=relay-e
 check "$r" "w.2 --apply without a receipt exits 75 with zero writes"
 apply_now
 r=1; [[ "$RC" -eq 0 && "$(grep -c . "$D/writes.log")" -eq 1 && "$(cat "$D/env-secret")" == "$S_V1" && "$(relay_env RELAY_TOKEN_SHA256)" == "$(sha "$S_V1")" ]] \
-  && [[ "$(grep -c . "$D/tf-reads")" -eq 3 ]] && ! grep -qF "$S_V1" "$ENVF" && r=0
-check "$r" "w.3 the approved apply stores the key over stdin exactly once and records only its SHA-256 (3 state reads: plan, decision, write)"
+  && [[ "$(grep -c . "$D/tf-reads")" -eq 3 ]] && ! grep -qF "$S_V1" "$ENVF" && ! grep -q '^dp secrets' "$D/argv.log" && r=0
+check "$r" "w.3 the approved apply stores the key over stdin exactly once and records only its SHA-256 (3 state reads: plan, decision, write; no names read)"
 run_relay --stage verify
 r=1; [[ "$RC" -eq 0 ]] && has 'PASS: the recorded relay hash matches' && r=0
 check "$r" "w.4 verify passes in the checkout that relayed"
+printf '%s' "$S_V2" > "$D/tf-output"; run_relay --stage verify
+r=1; [[ "$RC" -eq 1 ]] && has 'FAIL: the recorded relay hash matches the current Terraform output (stale:' && ! has 'no record' && r=0
+check "$r" "w.11 a token replaced after the relay: verify fails the hash check as stale, not as a missing record"
+printf '%s' "$S_V1" > "$D/tf-output"
 plan_only
 r=1; [[ "$RC" -eq 0 ]] && has 'operations=0' && has 'SOLEUR_BOOTSTRAP_STAGE_OK stage=relay-env-secret changed=0' && r=0
 check "$r" "w.5 secret present and hash equal: nothing to do, no approval"
 rm -f "$ENVF"; run_relay --stage verify
-r=1; [[ "$RC" -eq 1 ]] && has 'FAIL: the recorded relay hash matches' && r=0
-check "$r" "w.6 (R4) without the git-ignored record, verify fails the recorded-hash check"
+r=1; [[ "$RC" -eq 1 ]] && has 'FAIL: the recorded relay hash matches the current Terraform output (no record:' && ! has '(stale:' && r=0
+check "$r" "w.6 (R4) without the git-ignored record, verify fails the recorded-hash check and says that there is no record"
 
 # The third read of an apply run is the value that would be stored. It must equal the one that gets recorded.
 for kind in differs empty shape; do
@@ -395,6 +437,13 @@ done
 new_case late-unreadable; plan_only; : > "$D/tf-output.2"; apply_now
 r=1; refused_write output_shape && r=0
 check "$r" "w.8 the decision read failing inside the approved apply refuses, zero writes"
+for want in output_unreadable tierb_unreadable; do
+  new_case "late-$want"; plan_only; : > "$D/tf-fail.3"
+  [[ "$want" == "output_unreadable" ]] || : > "$D/nolist"
+  apply_now
+  r=1; refused_write "$want" && has 'Nothing was written' && [[ "$(grep -c . "$D/tf-reads")" -eq 3 && "$(grep -c '^dp secrets --only-names' "$D/argv.log")" -eq 1 ]] && r=0
+  check "$r" "w.12 the read of the value to write fails inside the approved apply: refused with ${want}, zero writes"
+done
 new_case setfail; plan_only; : > "$D/setfail"; apply_now
 r=1; [[ "$RC" -eq 1 && ! -e "$ENVF" ]] && has 'may have changed production' && r=0
 check "$r" "w.9 a failed gh secret set reports a possible change and records no hash"
@@ -430,7 +479,7 @@ check "$r" "lk.2 zero unmodelled stub calls across all runs${refused:+ (refused:
 
 printf '\n=== Results: %d passed, %d failed ===\n' "$PASS" "$FAIL"
 # Exact, no slack: a vanished row reds the floor. Raise it in the same edit that adds a row.
-MIN_CASES=42
+MIN_CASES=54
 if [[ "$((PASS + FAIL))" -lt "$MIN_CASES" ]]; then
   printf '[VACUITY] only %d cases ran, floor %d\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
   exit 1

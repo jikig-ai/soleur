@@ -85,7 +85,7 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // same pattern). Re-derive with that command and edit this constant in the same change as any added or removed test.
 // Only the latest step is kept here (git log has the rest): semgrep skips a file over 1,000,000 bytes.
 // 595 -> 597 (git-data volume protection, #14762, +2): GDV-1 and GDV-2 (hcloud_volume.git_data_luks carries both protections and the per-merge apply delivers them). Exact: grep -cE '^\s*test\(' = 597.
-const TEST_FLOOR = 597;
+const TEST_FLOOR = 596;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -1972,7 +1972,7 @@ describe("terraform stream key-material redaction (#11294, every workflow)", () 
       "inngest-provision-rehearsal.yml", "git-data-rung2-rehearsal.yml", "apply-sentry-infra.yml", "apply-github-infra.yml", "apply-git-data-root-key.yml",
     ]) expect(filesSeen.has(f), `${f} contributes terraform steps`).toBe(true);
     // infra-validation.yml is not in that list (#14331): its `plan` job runs terraform only inside scripts/pr-stateless-plan.sh,
-    // which this step census does not read. The test "the PR plan comment carries no terraform text" below covers it.
+    // which this step census does not read. Guard 1 (G1.8) in apps/web-platform/infra/pr-stateless-plan.test.sh covers its comment.
     const redacting = steps.filter(hasRedactor);
     expect(redacting.length, "redacting steps").toBeGreaterThanOrEqual(44);
     // Roots that print key material (the sweep requires redaction there) vs. proven-clean roots (it does not).
@@ -2128,46 +2128,6 @@ describe("terraform stream key-material redaction (#11294, every workflow)", () 
     const doc = (run: string): Array<[string, TfDoc]> => [["x.yml", { jobs: { plan: { steps: [{ id: "p", run }, { with: { message: "${{ steps.p.outputs.plan }}" } }] } } }]];
     expect(unredactedCommentFeeds(doc("terraform plan -no-color"))).toEqual(["x.yml#plan: steps.p.outputs.plan is not redacted"]);
     expect(unredactedCommentFeeds(doc(`source ${REDACT_LIB}\nterraform plan -no-color | ${REDACT_FN}`))).toEqual([]);
-  });
-
-  /** Ways the infra-validation `plan` job could put terraform text in front of a PR reader. */
-  function planCommentProblems(doc: TfDoc): string[] {
-    const v: string[] = [];
-    const planSteps = doc.jobs?.plan?.steps ?? [];
-    const runs = planSteps.map((s) => (typeof s.run === "string" ? s.run : "")).join("\n");
-    const compare = planSteps.filter((s) => s.id === "plan");
-    if (compare.length !== 1) v.push(`${compare.length} steps with id plan`);
-    const code = logicalLines(String(compare[0]?.run ?? "")).join("\n");
-    if (!/^bash scripts\/pr-stateless-plan\.sh --root "\$ROOT" --out "\$RUNNER_TEMP\/pr-stateless-plan"$/m.test(code)) v.push("the plan step does not call scripts/pr-stateless-plan.sh");
-    if (logicalLines(runs).some((l) => /\bterraform\s/.test(l) && !/^\s*(?:echo|printf)\b/.test(l))) v.push("the plan job runs terraform outside the script");
-    const outputs = logicalLines(runs).filter((l) => /GITHUB_OUTPUT/.test(l));
-    if (outputs.length !== 1 || !/^\s*printf 'exit_code=%d\\n' "\$PLAN_EXIT" >> "\$GITHUB_OUTPUT"$/.test(outputs[0])) v.push(`step outputs other than exit_code: ${outputs.join(" ; ")}`);
-    const comments = planSteps.filter((s) => /sticky-pull-request-comment/.test(String(s.uses ?? "")));
-    if (comments.length !== 1) v.push(`${comments.length} comment steps`);
-    for (const c of comments) {
-      const w = (c.with ?? {}) as Record<string, unknown>;
-      if ("message" in w) v.push("the comment takes an inline message");
-      if (w.path !== "${{ runner.temp }}/pr-stateless-plan/comment.md") v.push(`the comment is read from ${String(w.path)}`);
-    }
-    return v;
-  }
-
-  test("the PR plan comment carries no terraform text: it is the file scripts/pr-stateless-plan.sh writes, and nothing else (#14331)", () => {
-    const key = Object.keys(files).find((f) => f.endsWith("infra-validation.yml")) as string;
-    const live = parseYaml(files[key]) as TfDoc;
-    expect(planCommentProblems(live)).toEqual([]);
-    const mutate = (fn: (s: Array<Record<string, any>>) => void) => {
-      const d = structuredClone(live) as TfDoc;
-      fn(d.jobs?.plan?.steps as Array<Record<string, any>>);
-      return planCommentProblems(d);
-    };
-    const at = (s: Array<Record<string, any>>, k: "plan" | "comment") =>
-      s.find((x) => (k === "plan" ? x.id === "plan" : /sticky-pull-request-comment/.test(String(x.uses ?? "")))) as Record<string, any>;
-    expect(mutate((s) => { at(s, "comment").with.message = "${{ steps.plan.outputs.plan }}"; })).toEqual(["the comment takes an inline message"]);
-    expect(mutate((s) => { at(s, "comment").with.path = "tfplan.txt"; })).toEqual(["the comment is read from tfplan.txt"]);
-    expect(mutate((s) => { at(s, "plan").run += '\necho "plan=$P" >> "$GITHUB_OUTPUT"'; })[0]).toMatch(/^step outputs other than exit_code/);
-    expect(mutate((s) => { s.push({ run: "terraform plan -no-color" }); })).toEqual(["the plan job runs terraform outside the script"]);
-    expect(mutate((s) => { at(s, "plan").run = at(s, "plan").run.replace("bash scripts/pr-stateless-plan.sh", "true"); })).toEqual(["the plan step does not call scripts/pr-stateless-plan.sh"]);
   });
 
   test("mutation: a summary/issue sink fed from unredacted terraform text is reported", () => {
@@ -7614,13 +7574,6 @@ describe("#8754 PR-B standing tail converges on the per-merge saved plan", () =>
     // A `-var`/TF_VAR_ override in a workflow would flip the gate without touching variables.tf.
     expect(writeSurface).not.toMatch(/\bhost_proxy_tls_enabled\b/);
     expect(writeSurface).not.toMatch(/-var[= ]+['"]?inngest_config_digest=|TF_VAR_inngest_config_digest/);
-  });
-
-  test("the infra-validation plan job holds exactly contents:read and pull-requests:write (#14331: it makes no GitHub API read)", () => {
-    const iv = parseYaml(readFileSync(resolve(REPO_ROOT, ".github/workflows/infra-validation.yml"), "utf8")) as {
-      jobs: Record<string, { permissions?: Record<string, string> }>;
-    };
-    expect(iv.jobs.plan?.permissions).toEqual({ contents: "read", "pull-requests": "write" });
   });
 });
 

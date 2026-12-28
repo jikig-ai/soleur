@@ -387,8 +387,9 @@ secret. When the read does not show whether the token is good, it refuses `verdi
    - The refusal covers this run only. If an earlier rollback run already wrote the flag (its log shows the flag write), no
      scheduler may be running: escalate to the owner at once, then go on as the exit code above says.
 2. Re-run the relay script from the root of a checkout of `main`:
-   `bash apps/web-platform/infra/scripts/relay-inngest-write-token.sh --list` prints its stages. Run them in order: `preflight`,
-   `relay-env-secret` (plan, then the apply command it prints), `verify`. The relay reads the token from Terraform state with the Tier-B
+   `bash apps/web-platform/infra/scripts/relay-inngest-write-token.sh --list` prints its stages. Run one stage at a time with
+   `bash apps/web-platform/infra/scripts/relay-inngest-write-token.sh --stage <name>`, in this order: `preflight`,
+   `relay-env-secret` (this prints the plan; then run the apply command it prints), `verify`. The relay reads the token from Terraform state with the Tier-B
    pair in `soleur-infra-privileged/prd`, so the Doppler login on that machine must be able to read that project (#14331).
    A fresh checkout needs `terraform init` first; `preflight` then refuses with `root_uninitialised` and prints the exact command.
 
@@ -400,7 +401,11 @@ secret. When the read does not show whether the token is good, it refuses `verdi
    `relay-env-secret` again. A green `verify` does not prove that Doppler accepts the token.
 
    **If the relay itself fails, do not replace the token:** a relay that delivered nothing says nothing about the token.
-   Fix the relay first.
+   Fix the relay first. Two verdicts say that it could not read the token from Terraform state:
+   - `tierb_unreadable`: the Doppler login or the network. Run `doppler login` as the owner identity, then run the stage again.
+   - `output_unreadable`: the login works. Look at the last apply on `main`
+     (`gh run list --workflow apply-web-platform-infra.yml --branch main --event push -L 1`). If it failed, fix that first.
+     If it is green, run the init command that the relay prints, then run the stage again.
 
    When the relay has reported its write, dispatch the op again. If it refuses with exit 3: stop, do not replace the token.
    The environment binding is at fault; fix it in a PR. If it refuses with exit 4, or with exit 5 and `rc=1`, dispatch once more.

@@ -1636,7 +1636,9 @@ export function readPin(path: string): string | null {
     if (e?.code === "ENOENT") return null;
     throw new AdminError(`cannot stat ${path}: ${e?.message ?? e}`);
   }
-  return normEtag(readSecretFile(path));
+  const etag = normEtag(readSecretFile(path));
+  if (etag === "") throw new AdminError(`empty pin file: ${path}: refusing`);
+  return etag;
 }
 
 // Written to a fresh, randomly named temp file (O_EXCL, so a stale or planted file
@@ -1664,16 +1666,6 @@ export function writePin(path: string, etag: string) {
 }
 
 const describeHead = (h: StateHead | null) => (h ? `ETag ${h.etag}${h.lastModified ? `, last modified ${h.lastModified}` : ""}` : "absent");
-
-// A Guard 6 refusal; `live` is the state the guard saw, null when absent or not read.
-export class StateRefused extends AdminError {
-  constructor(
-    message: string,
-    readonly live: StateHead | null,
-  ) {
-    super(message);
-  }
-}
 
 async function liveHead(store: StateStore): Promise<StateHead | null> {
   let h: StateHead | null;
@@ -1703,13 +1695,13 @@ export async function stateGuard(
   if (accept !== undefined) {
     const want = normEtag(accept);
     if (pending !== null) {
-      if (want !== pending) throw new StateRefused(`--accept-state-etag ${want} is not the pending ETag ${pending} in ${pendingFile}: refusing. ${recoveryHint(pinFile)}`, null);
+      if (want !== pending) throw new AdminError(`--accept-state-etag ${want} is not the pending ETag ${pending} in ${pendingFile}: refusing. ${recoveryHint(pinFile)}`);
     } else if (pin !== null) {
-      throw new StateRefused(`--accept-state-etag is only for a lost pin or a pending ETag, and ${pinFile} exists with nothing pending (pin ETag ${pin}): refusing`, null);
+      throw new AdminError(`--accept-state-etag is only for a lost pin or a pending ETag, and ${pinFile} exists with nothing pending (pin ETag ${pin}): refusing`);
     }
     const live = await liveHead(store);
-    if (live === null) throw new StateRefused(`--accept-state-etag given but ${STATE_KEY} is absent: nothing to accept`, null);
-    if (live.etag !== want) throw new StateRefused(`--accept-state-etag ${want} does not match the live state (${describeHead(live)}): refusing. ${recoveryHint(pinFile)}`, live);
+    if (live === null) throw new AdminError(`--accept-state-etag given but ${STATE_KEY} is absent: nothing to accept`);
+    if (live.etag !== want) throw new AdminError(`--accept-state-etag ${want} does not match the live state (${describeHead(live)}): refusing. ${recoveryHint(pinFile)}`);
     return { pin: live.etag, live, accepted: true };
   }
   if (pending !== null) {
@@ -1720,17 +1712,15 @@ export async function stateGuard(
       // Never printed as "absent": an unreadable state is not a measurement.
       throw new Unmeasured(`a failed apply changed the state: ${pendingFile} holds ETag ${pending}, and the live state could not be read (${err?.message ?? err}): refusing`);
     }
-    throw new StateRefused(
+    throw new AdminError(
       `a failed apply changed the state: ${pendingFile} holds ETag ${pending} (live: ${describeHead(live)}; pin: ${pin ?? "none"}). Check that the change is the failed apply's own, then pass --accept-state-etag ${pending}: refusing`,
-      live,
     );
   }
   if (pin === null) {
     const live = await liveHead(store);
     if (live !== null)
-      throw new StateRefused(
+      throw new AdminError(
         `${STATE_KEY} exists (${describeHead(live)}) but this machine has no pin (${pinFile}): refusing. If this machine lost its pin, compare that ETag with the one recorded at your last re-pin, then pass --accept-state-etag <etag>`,
-        live,
       );
     let n: number;
     try {
@@ -1738,16 +1728,15 @@ export async function stateGuard(
     } catch (err: any) {
       throw new Unmeasured(`cannot list ${WORKSPACE_PREFIX} in ${STATE_BUCKET} (${err?.message ?? err}); refusing: a failed list is never read as empty`);
     }
-    if (n !== 0) throw new StateRefused(`keyward state exists in ${n} workspace(s) (${WORKSPACE_PREFIX}<workspace>/${STATE_KEY}) but this machine has no pin (${pinFile}): refusing`, null);
+    if (n !== 0) throw new AdminError(`keyward state exists in ${n} workspace(s) (${WORKSPACE_PREFIX}<workspace>/${STATE_KEY}) but this machine has no pin (${pinFile}): refusing`);
     return { pin: null, live: null };
   }
   const live = await liveHead(store);
   if (live === null)
-    throw new StateRefused(`${STATE_KEY} is pinned (ETag ${pin}) but ${STATE_KEY} is absent: someone removed the state; refusing. Only if you removed it yourself: rm -f ${pinFile} ${pendingFile}, then deploy again`, null);
+    throw new AdminError(`${STATE_KEY} is pinned (ETag ${pin}) but ${STATE_KEY} is absent: someone removed the state; refusing. Only if you removed it yourself: rm -f ${pinFile} ${pendingFile}, then deploy again`);
   if (live.etag !== pin)
-    throw new StateRefused(
+    throw new AdminError(
       `the live state (${describeHead(live)}) does not match this machine's pin (ETag ${pin}): someone else wrote the state since this machine's last apply, or this machine's own re-pin failed; refusing. ${recoveryHint(pinFile)}`,
-      live,
     );
   return { pin, live };
 }
@@ -1757,7 +1746,7 @@ export async function stateGuard(
 export async function recheckState(store: StateStore, guardPin: string | null): Promise<void> {
   const live = await liveHead(store);
   if ((live?.etag ?? null) !== guardPin)
-    throw new StateRefused(`the state changed after the guard (guard saw ${guardPin === null ? "no state" : `ETag ${guardPin}`}, now ${describeHead(live)}): refusing; nothing applied`, live);
+    throw new AdminError(`the state changed after the guard (guard saw ${guardPin === null ? "no state" : `ETag ${guardPin}`}, now ${describeHead(live)}): refusing; nothing applied`);
 }
 
 // prePin: the ETag the guard (and the re-check) saw right before apply, null when absent.
@@ -2276,7 +2265,7 @@ type Check = { status: Verdict; reason?: string; [k: string]: unknown };
 const WORST: Record<Verdict, number> = { skipped: 0, pass: 0, unmeasured: 1, refused: 2 };
 
 // preflight's state step: this machine's pin files only. A pending ETag refuses, as
-// stateGuard would. Otherwise nothing was measured, so the step is skipped, never pass.
+// stateGuard would, and so does a pin file that cannot be read safely. Otherwise nothing was measured, so the step is skipped, never pass.
 function localStateCheck(home: string): Check {
   const pinPath = join(home, "state.etag");
   const pendingPath = pendingPathFor(pinPath);
@@ -2464,8 +2453,8 @@ commands:
                                one JSON line {preflight,env,git,account,pq,state}, each
                                check {status,reason?}. state runs unless the environment
                                check refused: refused while
-                               $KEYWARD_HOME/state.etag.pending exists, otherwise
-                               skipped, "live state not checked; deploy checks it", with
+                               $KEYWARD_HOME/state.etag.pending exists or a pin file
+                               cannot be read safely, otherwise skipped, "live state not checked; deploy checks it", with
                                {pinned,pinnedEtag} (this machine's own pin, never an
                                off-machine record). A skipped check does not change the
                                verdict; exit 1 if any check refused, else 2 if any could
