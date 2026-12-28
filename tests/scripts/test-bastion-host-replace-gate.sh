@@ -616,6 +616,8 @@ T_RUN=1796810400; T_BEFORE=$((T_RUN - 3600)); T_AFTER=$((T_RUN + 3600))
 cg_e() { printf '{"id":"e-%s"%s,"conns":[{"colo_name":"hel1","client_id":"%s"}]}' "$1" "${2:+,\"run_at\":\"$2\"}" "$1"; }
 # cg_p <client_id> [run_at] [n]: the same entry cut off: each of its n (1) conns is marked is_pending_reconnect.
 cg_p() { cg_e "$@" | jq -c --argjson n "${3:-1}" '.conns = [range($n) as $i | .conns[0] + {is_pending_reconnect: true}]'; }
+# cg_mix <live id> <cut id> [run_at]: one entry with a live conn of the first id, unmarked, and a cut conn of the second.
+cg_mix() { cg_e "$1" "${3-}" | jq -c --arg c "$2" '.conns += [{client_id: $c, is_pending_reconnect: true}]'; }
 cg_b() { local IFS=,; printf '{"success":true,"errors":[],"messages":[],"result":[%s]}' "$*"; }
 RUN_EARLY=2026-12-09T09:00:00.5Z; RUN_AT=2026-12-09T10:00:00.5Z; RUN_LATE=2026-12-09T11:00:00.5Z; RUN_ZERO=0001-01-01T00:00:00Z
 E_NOCONNS='{"id":"e-noconns","run_at":"2026-12-09T10:00:00Z"}'; E_NULL='{"id":"e-null","conns":null}'; E_STR='{"id":"e-str","conns":"x"}'
@@ -673,6 +675,7 @@ cgrow "F8-16 two live connectors and no bastion id: active, and no target's conn
 cgrow "F8-17 a zero-conn entry carrying the bastion's id is not live: web-2's is the sole one and refuses" RED "$SOLE" web-2 - 200 "$C_WZB" "$CID_B"
 r_f818() { cgrow "F8-18 two live entries, one without a readable client_id: they may be one connector, refuses" RED "$IDS_UNREAD" bastion "$PIN" 200 "$C_NOID" "$CID_B"; }
 r_f818
+say "F8-18 the refusal offers the power-off only after web-2's connector is confirmed" "$("$CG_FN" bastion "$PIN" 200 "$C_NOID" "$CID_B" 2 - 2>&1)" "$IDS_UNREAD" "take it to the owner" "only once web-2's connector is confirmed to be the live one" "$RB_POFF" "$POFF"
 cgrow "F8-19 a malformed target refuses" RED "argument malformed" web-x - 200 "$C_W" none
 cgrow "F8-20 a malformed bastion pin refuses" RED "argument malformed" bastion 12a 200 "$C_W" none
 cgrow "F8-21 a malformed bastion id refuses (never read as none)" RED "argument malformed" web-2 - 200 "$C_W" "not-a-uuid"
@@ -694,6 +697,7 @@ cgrow "F8-33 bastion replace, its sent id not live and no sent time: refuses (st
 cgrow "F8-37 the live connector started one second before the server was created: passes" PASS "started before this server was created" bastion "$PIN" 200 "$C_W" none 2 - $((T_RUN + 1))
 r_f838() { cgrow "F8-38 the live connector started in the second the server was created: refuses" RED "IDENTITY UNKNOWN" bastion "$PIN" 200 "$C_W" none 2 - "$T_RUN"; }
 r_f838
+say "F8-38 a state that did read is never called unread" "$("$CG_FN" bastion "$PIN" 200 "$C_W" none 2 - "$T_RUN" 2>&1)" "created $T_RUN" '!did not read'
 r_f840b1() { cgrow "F8-40b the live connector listed twice, one run_at early and one missing: refuses" RED "IDENTITY UNKNOWN" bastion "$PIN" 200 "$(cg_b "$(cg_e "$CID_W" "$RUN_EARLY")" "$(cg_e "$CID_W")")" none 2 - "$T_AFTER"; }
 r_f840b2() { cgrow "F8-40b the live connector listed twice, one run_at early and one the zero date: refuses" RED "IDENTITY UNKNOWN" bastion "$PIN" 200 "$(cg_b "$(cg_e "$CID_W" "$RUN_EARLY")" "$(cg_e "$CID_W" "$RUN_ZERO")")" none 2 - "$T_AFTER"; }
 r_f840b1; r_f840b2
@@ -760,6 +764,19 @@ r_f863() { cgrow "F8-63 one of a connector's four conns is cut: it is live, and 
 r_f863
 r_f864() { cgrow "F8-64 a result that is an object is no census: refuses, never zero connectors" RED "CENSUS UNREADABLE: the tunnel's connections did not read" bastion "$PIN" 200 '{"success":true,"result":{}}' none 2 -; }
 r_f864
+# A cut conn's id never counts, not even inside an entry that serves (review of #14902, round 1).
+r_f865() { cgrow "F8-65 the bastion's id live in two entries, one of which also holds a cut conn with web-2's id: one live connector, refuses" RED "$SOLE" bastion "$PIN" 200 \
+  "$(cg_b "$(cg_mix "$CID_B" "$CID_W" "$RUN_AT")" "$(cg_e "$CID_B" "$RUN_AT")")" "$CID_B" 2 "$T_AFTER"; }
+r_f866() { cgrow "F8-66 web-2's id live since before the send and listed again, cut, with a later start: refuses" RED "IDENTITY STALE" bastion "$PIN" 200 \
+  "$(cg_b "$(cg_e "$CID_W" "$RUN_EARLY")" "$(cg_p "$CID_W" "$RUN_LATE")")" "$CID_B" 2 "$T_RUN"; }
+r_f867() { cgrow "F8-67 the bastion's connector was just cut and web-2's is live since before the send: a bastion replace passes" PASS "before its last send" bastion "$PIN" 200 \
+  "$(cg_b "$(cg_e "$CID_W" "$RUN_EARLY")" "$(cg_p "$CID_B" "$RUN_AT")")" "$CID_B" 2 "$T_RUN"; }
+r_f868() { cgrow "F8-68 a second entry that may list the live connector, with a later start and two ids: its start is unread, refuses" RED "IDENTITY STALE" bastion "$PIN" 200 \
+  "$(cg_b "$(cg_e "$CID_W" "$RUN_EARLY")" "$(cg_mix "$CID_W" "$CID_X" "$RUN_LATE")")" "$CID_B" 2 "$T_RUN"; }
+r_f865; r_f866; r_f867; r_f868
+cgrow "F8-69 every listed entry has an empty conns array: zero connectors, passes" PASS "0 live" bastion "$PIN" 200 "$(cg_census "zero:$CID_B" "zero:$CID_W")" "$CID_B" 2 "$T_AFTER"
+say "F8-70 the log counts the conns without a mark" "$("$CG_FN" bastion "$PIN" 200 "$(cg_b "$(cg_mix "$CID_B" "$CID_B" "$RUN_AT")" "$(cg_e "$CID_W" | jq -c '.conns[0].is_pending_reconnect = false')")" - - - - 2>&1)" "serving=2 pending=0 unmarked=1" "PASS"
+say "F8-3 the web route's refusal says that the connector may be the bastion's" "$("$CG_FN" web-2 - 200 "$C_W" "$CID_B" 2 - 2>&1)" "$SOLE" "After a bastion restart whose send was lost it is the bastion's" "next daily send"
 # The marker line names what was measured, with ids shortened to 8 characters.
 cases=$((cases + 1))
 o="$("$CG_FN" web-2 - 200 "$C_WB" "$CID_B" 1 - 2>&1)"
@@ -995,7 +1012,7 @@ cgmrow "G4-M6 the bastion id judged at n >= 2 (an unread id there must not refus
   '  if [[ "$n" -ge 2 ]]; then' \
   '  if [[ "$n" -ge 2 && "$bid" != unread ]]; then' r_f815 r_f830
 cgmrow "G4-M7 the unread abort above the zero-live pass (the census page's recovery must pass) [ruling 1]" \
-  '  echo "${g}: target=${target} live=${n/#-1/unknown} ids=${short} bastion_id=${bid:0:8} expected=${expected} serving=${serving} pending=${pending}"' \
+  '  echo "${g}: target=${target} live=${n/#-1/unknown} ids=${short} bastion_id=${bid:0:8} expected=${expected} serving=${serving} pending=${pending} unmarked=${unmarked}"' \
   '  echo "${g}: target=${target} live=${n}"; if [[ "$bid" == unread ]]; then _bhrg_cg_abort "$g" "mutant"; return 1; fi' r_f826
 cgmrow "G4-M8 the stale-id check dropped (a restart's lost send must refuse) [ruling C]" \
   '  if [[ "$bt" == - || "$ra" == unread ]] || (( ra + _BHRG_SEND_MARGIN >= bt )); then' \
@@ -1014,7 +1031,7 @@ cgmrow "G4-M12 entries counted, not distinct ids (limit 2)" \
 cgmrow "G4-M13 the distinct ids counted even when they are more than the entries" \
   'if $k >= 2 and $n >= 2 then "ok \([$k, $n] | min)"' 'if $k >= 2 then "ok \($k)"' r_f854
 cgmrow "G4-M14 the entries whose conns is no array kept in the count" \
-  'select((.conns | type) == "array" and any(' 'select(any(' r_f846a
+  'select((.conns | type) == "array") | .conns |= map(' 'select(.conns != null) | .conns |= map(' r_f846a
 cgmrow "G4-M15 only the first entry checked for a conns array (limit 3)" \
   'any(.result[]; (.conns | type) != "array")' 'any(.result[:1][]; (.conns | type) != "array")' r_f844 r_f845
 cgmrow "G4-M16 the latest start taken over the readable entries only" \
@@ -1034,11 +1051,17 @@ cgmrow "G4-M29 two live entries without two readable ids taken as one connector"
 cgmrow "G4-M30 is_pending_reconnect ignored" \
   '(try .is_pending_reconnect catch null) != true' 'true' r_f861 r_f861w r_f862 r_f8l24
 cgmrow "G4-M31 one cut conn takes the whole connector for cut" \
-  'any(.conns[]; (try' 'all(.conns[]; (try' r_f863
+  '.conns |= map(select((try .is_pending_reconnect catch null) != true))' '.conns |= (if any(.[]; (try .is_pending_reconnect catch null) == true) then [] else . end)' r_f863
 cgmrow "G4-M32 every connector cut read as zero connectors" \
   'elif $n == 0 and $listed > 0 then' 'elif false then' r_f862
 cgmrow "G4-M33 the ids read from the cut connectors too" \
   '"$(jq -c ".result |= map(${_BHRG_SERVING})" <<<"$body" 2>/dev/null)"' '"$body"' r_f861 r_f861w
+cgmrow "G4-M36 a cut conn's id counted when its entry serves" \
+  '.conns |= map(select((try .is_pending_reconnect catch null) != true)) | select(.conns | length > 0)' 'select(any(.conns[]; (try .is_pending_reconnect catch null) != true))' r_f865
+cgmrow "G4-M37 the starts read from the live entries only" \
+  "jq -r '.result[] | select((.conns | type) == \"array\" and (.conns | length) > 0)" "jq -r '.result[] | '\"\$_BHRG_SERVING\"'" r_f866
+cgmrow "G4-M38 an entry that may list the live connector ignored" '$1 == "?" { bad = 1 } ' '' r_f868
+cgmrow "G4-M39 a bastion replace refused while any entry is cut" '(( ra + _BHRG_SEND_MARGIN >= bt ))' '(( pending > 0 || ra + _BHRG_SEND_MARGIN >= bt ))' r_f867
 cgmrow "G4-M34 the raw body not classified first (an object result walks as an empty census)" \
   '  if [[ "$v" == census_unavailable ]]; then echo "$v $n"; return 0; fi' '  :' r_f864
 cgmrow "G4-M21 any status but running taken as off" \
@@ -1061,8 +1084,8 @@ cases=$((cases + 1))
 # shellcheck disable=SC2329  # cg_neutered is called through CG_FN
 r="$(cg_neutered() { echo "neutered: PASS"; return 0; }; CG_FN=cg_neutered; passes=0; fails=0
      for a in "${CG_RED_ARGS[@]}"; do eval "cgrow $a" >/dev/null 2>&1; done; printf '%s %s' "$passes" "$fails")"
-if [[ "${#CG_RED_ARGS[@]}" -ge 44 && "$r" == "0 ${#CG_RED_ARGS[@]}" ]]; then pass "F8-H1: all ${#CG_RED_ARGS[@]} RED rows fail against a neutered guard"
-else fail "F8-H1: RED rows=${#CG_RED_ARGS[@]} (floor 44), neutered passes/fails=$r"; fi
+if [[ "${#CG_RED_ARGS[@]}" -ge 47 && "$r" == "0 ${#CG_RED_ARGS[@]}" ]]; then pass "F8-H1: all ${#CG_RED_ARGS[@]} RED rows fail against a neutered guard"
+else fail "F8-H1: RED rows=${#CG_RED_ARGS[@]} (floor 47), neutered passes/fails=$r"; fi
 
 # ── F8-T (#13918 items 1 and 2): the host's sender against this guard's reader, both read from their live files ────
 BC_CI="$ROOT/apps/web-platform/infra/bastion-cloud-init.yml"
@@ -1943,7 +1966,7 @@ if h1_ok "$(h1_replay "$GATE_FN")"; then
 fi
 
 echo
-MIN_CASES=479  # measured 2026-12-29 (review of #14902): 450 -> 479, F8-55 to F8-64, L24, L25, P22, G4-M25 to M35, less three duplicate rows; 2026-12-28 (#13918 limits 1 to 6): 383 -> 450, F8-37 to F8-54, L17 to L23, R13, R16, G4-M9 to M24 and their controls; 2026-12-27 (#13918 review): 367 -> 383, F8-L13, F8-L13-M1, F8-L14..L16, F8-T1-M10..M20; (#13918 items 1, 2, 7, 8b): 339 -> 367, F8-T1 and its 9 mutants, F8-T2 and its 3, F8-N1..N4 (7 rows) and 7 mutants, F8-R12, less F8-24 (the same call as F8-9); #13894 review round 2: 313 -> 339, F8-P1..P21 and F8-X1..X5 (ruling E, the plan guard and the executed rows); 300 -> 313, F8-I1..I5, the identity control and 7 identity mutations (ruling A); #13894 review: 280 -> 300, F8-O1 x3, F8-26..34, L9-L12, R11, G4-M6..M8; #12867 C-a: 223 -> 280, the F8 / Guard 4 rows (F8-1..25, L1-L8, R1-R10, G4-M1/M2/M3/M5, F8-H1, S1-S6, E1-E3); measured 2026-12-08 (#12867 J-a review D1: 233 -> 223, R10-4/R10-6, R10-T1..T6 and M50/M51 deleted); 2026-12-07 (#12867 J-a: 211 -> 233, the R10, TOCTOU re-check and DR-1 rows and M50/M51; 2026-11-29 #13113: 195 -> 211, the Guard 2 heartbeat rows and M44-M49; 2026-11-28 H3; round 3: 193, the live-binding rows and M28-M43; review: 121 -> 136, the Guard 2 grep rows moved to the workflow suite, Q-R1/Q-R2/B5/B6 rows and mutations added; round 2: 144, the before.firewall_id rows and M26/M27)
+MIN_CASES=492  # measured 2026-12-29 (review of #14902): 450 -> 492, F8-55 to F8-70, L24, L25, P22, G4-M25 to M39, less three duplicate rows; 2026-12-28 (#13918 limits 1 to 6): 383 -> 450, F8-37 to F8-54, L17 to L23, R13, R16, G4-M9 to M24 and their controls; 2026-12-27 (#13918 review): 367 -> 383, F8-L13, F8-L13-M1, F8-L14..L16, F8-T1-M10..M20; (#13918 items 1, 2, 7, 8b): 339 -> 367, F8-T1 and its 9 mutants, F8-T2 and its 3, F8-N1..N4 (7 rows) and 7 mutants, F8-R12, less F8-24 (the same call as F8-9); #13894 review round 2: 313 -> 339, F8-P1..P21 and F8-X1..X5 (ruling E, the plan guard and the executed rows); 300 -> 313, F8-I1..I5, the identity control and 7 identity mutations (ruling A); #13894 review: 280 -> 300, F8-O1 x3, F8-26..34, L9-L12, R11, G4-M6..M8; #12867 C-a: 223 -> 280, the F8 / Guard 4 rows (F8-1..25, L1-L8, R1-R10, G4-M1/M2/M3/M5, F8-H1, S1-S6, E1-E3); measured 2026-12-08 (#12867 J-a review D1: 233 -> 223, R10-4/R10-6, R10-T1..T6 and M50/M51 deleted); 2026-12-07 (#12867 J-a: 211 -> 233, the R10, TOCTOU re-check and DR-1 rows and M50/M51; 2026-11-29 #13113: 195 -> 211, the Guard 2 heartbeat rows and M44-M49; 2026-11-28 H3; round 3: 193, the live-binding rows and M28-M43; review: 121 -> 136, the Guard 2 grep rows moved to the workflow suite, Q-R1/Q-R2/B5/B6 rows and mutations added; round 2: 144, the before.firewall_id rows and M26/M27)
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'test-bastion-host-replace-gate: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

@@ -35,3 +35,5 @@ Full text: [cto-ruling-2026-12-28.md](./cto-ruling-2026-12-28.md); on the review
 | UI-2-r / AN-3-r, proof after the power-off | technical | Ruled by CTO agent, 2026-12-28: amended - one successful canary-status.yml run dispatched after the power-off reads success; a census listing proves nothing for minutes |
 | ARCH-1-r, neither proof can hold | technical | Ruled by CTO agent, 2026-12-28: amended - an owner-accepted power-off trial, with the power-on approved beforehand |
 | UI-4-r, run summaries that say to power off now | technical | Ruled by CTO agent, 2026-12-28: amended - the runbook says to ignore them until #12868 PR 1 fixes the workflow texts |
+| AN-1-r, the text of the 90-day check (fix round 1: SEC-F1, OBS-F1, AN-F1, PAT-7) | taste | Lead, 2026-12-29: the ruling stands; its command gets `set -o pipefail` and an array check, because a failed read with a JSON error body printed `SHOWN` |
+| PEND-1-r, a cut conn inside an entry that serves (fix round 1: STR-F1, DI-4) | taste | Lead, 2026-12-29: the ruling stands (two distinct ids that serve); the filter now drops cut conns inside an entry too, which only refuses more |

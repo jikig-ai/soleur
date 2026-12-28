@@ -35,4 +35,4 @@ Rulings: `decision-challenges.md` beside this file. `Ref #13918`, never `Closes`
 
 ## 6. At ship (owner's typed go for every merge)
 - [ ] 6.1 PR body: `Ref #13918`, no closing keyword
-- [ ] 6.2 One comment on #13918: what landed, the "Left out" list, the workflow texts due in #12868 PR 1, the census page text
+- [ ] 6.2 One comment on #13918: what landed, the "Left out" list, the workflow texts due in #12868 PR 1, the three census page texts that say 48 h (`scheduled-inngest-health.yml` 2141, 2168, 2234)

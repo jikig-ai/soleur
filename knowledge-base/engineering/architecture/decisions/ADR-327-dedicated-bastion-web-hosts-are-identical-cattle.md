@@ -914,7 +914,9 @@ live at merge. The mechanics are in the F8 header of `tests/scripts/lib/bastion-
   in a row leave it up to 73 h old, so it can read as none for up to an hour before the next send; three in a row do not fit.
 - **Rejected: a plain refusal whenever there is no id.** A bastion whose sends are broken could then never be replaced, and
   the replace is what repairs it. The two proofs leave a way out that a reader can check.
-- **Accepted residuals.** A dead connector counts as live only while Cloudflare lists it without `is_pending_reconnect`.
+- **Accepted residuals.** A dead connector counts as live only while Cloudflare lists it without `is_pending_reconnect` (an
+  earlier bastion's included), and then as another host's when its id is not the sent one. A connector that stops between the
+  guard's reads and the apply is not seen.
   `run_at` and the server's creation time are compared without a margin, and a sender that waits above about 100 s outlasts
   the 120 s. The hand power-off runs outside the guard, on written proofs, the owner's go and a deploy dial. With one
   committed holder, a bastion replace with no id still passes unproven, so the drain has a precondition: just before that

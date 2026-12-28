@@ -392,13 +392,13 @@ error_reporting:
 failure_modes:
   - mode: "the pinned server's state does not read"
     detection: "cause=hetzner_read, server_unreadable, boot_verify_unloaded or mktemp_failed, and an IDENTITY UNKNOWN verdict that prints created as unread"
-    alert_route: "the failed dispatch or apply job"
+    alert_route: "workflow run log (layer 6): the failed dispatch or apply job"
   - mode: "Sentry answers without its columns, or with a full page"
     detection: "cause=columns_missing or cause=page_full"
-    alert_route: "the failed dispatch or apply job; the preflight prints the same cause word"
+    alert_route: "workflow run log (layer 6): the failed dispatch or apply job; the preflight prints the same cause word"
   - mode: "Cloudflare lists an entry without conns, or an answer without run_at"
     detection: "CENSUS UNREADABLE naming the missing conns, or unread in the run_at log line"
-    alert_route: "the failed dispatch or apply job"
+    alert_route: "workflow run log (layer 6): the failed dispatch or apply job"
 logs:
   where: "GitHub Actions logs; Sentry bastion-identity"
   retention: "GitHub and Sentry defaults, unchanged"

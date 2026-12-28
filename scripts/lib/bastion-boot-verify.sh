@@ -156,7 +156,7 @@ _bbv_poweroff() {  # <pre-ids>: power off the one soleur-bastion outside the pre
     _BBV_POWEROFF=refused_connector_guard
     return 1
   fi
-  _BBV_ADVICE="The connector guard passed for server ${_BBV_SERVER_ID}: read its status, and if it is not off, power it off on the owner's typed go (bastion-host.md 'Powering the bastion off to pass the guard' has the command)."
+  _BBV_ADVICE="The connector guard did not refuse server ${_BBV_SERVER_ID} in this run. Read its status; if it is not off, confirm that web-2's connector is still live, then power it off on the owner's typed go (bastion-host.md 'Powering the bastion off to pass the guard' has the reads and the command)."
   resp="$(_bbv_call POST "https://api.hetzner.cloud/v1/servers/${_BBV_SERVER_ID}/actions/poweroff")"
   code="${resp##*$'\n'}"
   if [[ "$code" != 201 && "$code" != 200 ]]; then
