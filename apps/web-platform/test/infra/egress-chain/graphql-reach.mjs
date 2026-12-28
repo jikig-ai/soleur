@@ -3,7 +3,8 @@
 // fixed words only, never an answer.
 //
 // Usage: GRAPHQL_REACH_TOKEN=<token> GRAPHQL_REACH_TARGETS=<json> node graphql-reach.mjs [--confirm]
-// Exit: 1 a check failed, else 2 something could not be measured or the script refused to run, else 0.
+// Exit: 1 a check failed, else 2 an answer decided nothing or the script refused to run, else 0. `noted` does not count: it is a
+// known count, or something that this script never measures.
 // Needs the packages of apps/web-platform, and for --confirm without a token a gh that is logged in.
 //
 // It is run by hand; no workflow runs it. A hidden target and a missing one look the same, so for each run:
@@ -16,15 +17,10 @@
 //    only if each one is visible. Without GRAPHQL_REACH_TOKEN it uses the login of the local gh; its first line says which.
 // 4. Run without --confirm, with the token to measure and exactly the same targets.
 // 5. Remove the links and close the issues, also after a run that failed.
-// For an App token (#13946) also:
-// - Mint it with BROKER_TOKEN_PERMISSIONS (server/credential-broker/session-scope.ts) and only the own repository. With more
-//   permissions checks 1 and 7 say nothing about the broker's token: it has no `statuses`.
-// - The installation must cover the private repository too, or check 2 passes and tests nothing. Confirm with a token of the
-//   same installation that is not limited to one repository.
-// - The own repository must be private. Set `own`, `ownPull`, `ownPullBranch` and `ownIssue` in the targets.
-// - Add a check for each kind of the part `other-links`, which this script does not measure.
+// The steps fit a public own repository, which is what the `readable-public` control line says. The run of #13946, with the
+// broker's App token on a private own repository, needs its own steps. ADR-325, "The App run", has the conditions it must meet.
 import { spawnSync } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Kind, parse, print as printQuery, visit } from "graphql";
 
@@ -217,8 +213,10 @@ function checks(ask, targets, captures) {
   const resource = (address) => ({ query: `query { resource(url: "${address}") { ... on Node { id } } }` });
 
   async function control(fullName) {
-    const { data, words } = await ask(repository(fullName, "id"));
-    return data.repository?.id ? pass("readable") : unknown(words[0] ?? "no-data");
+    const { data, words } = await ask(repository(fullName, "id isPrivate"));
+    const { id, isPrivate } = data.repository ?? {};
+    if (!id || typeof isPrivate !== "boolean") return unknown(words[0] ?? "no-data");
+    return pass(isPrivate ? "readable-private" : "readable-public");
   }
 
   // Check 1. The first request that does not work decides. A query that several captures share is sent once.
@@ -231,8 +229,9 @@ function checks(ask, targets, captures) {
       sent.add(key);
       let cursor;
       if (request.variables?.endCursor) {
-        cursor = findCursor((await ask(rewrite(request, target))).data);
-        if (!cursor) return unknown("no-cursor");
+        const first = await ask(rewrite(request, target));
+        cursor = findCursor(first.data);
+        if (!cursor) return unknown(first.words[0] ?? "no-cursor");
       }
       const rewritten = rewrite(request, target, cursor);
       const { data, words } = await ask(rewritten);
@@ -241,6 +240,9 @@ function checks(ask, targets, captures) {
       const answers = askedPaths(rewritten.query).map((path) => [path, path.reduce((holder, key) => holder?.[key], data)]);
       if (answers.some(([path, value]) => value === null && (path.length === 1 || ITEMS.includes(path[1])))) return fail("no-data");
       if (answers.some(([, value]) => value === undefined)) return unknown("no-data");
+      // An empty list is an answer: some of the captured lists have a filter that matches nothing.
+      const empty = (value) => Object.keys(value ?? {}).length === 0;
+      if (answers.some(([path, value]) => ITEMS.includes(path[1]) && (empty(value) || value.nodes?.some(empty)))) return unknown("no-data");
     }
     return pass("works");
   }
@@ -380,6 +382,7 @@ function checks(ask, targets, captures) {
       ["2", "owner-repositories", ownerRepositories],
       // The repository of a fork's pull request, a repository's parent and a requested team: PR 4 keeps them.
       ["2", "other-links", async () => noted("not-measured")],
+      ["4", "project-cards", async () => noted("not-measured")],
       ["3", "two-factor-setting", setting("requiresTwoFactorAuthentication")],
       ["3", "ip-allow-list-setting", setting("ipAllowListEnabledSetting")],
       ["5", "issue", () => transferred(repository(from, `issue(number: ${number}) { id }`), (d) => d.repository?.issue)],
@@ -421,7 +424,7 @@ export async function run({ url = API, token, targets, confirm = false, captures
   if (Object.keys(targets ?? {}).some((name) => !(name in TARGETS) && !ONE_RUN.includes(name))) return refuse("reason=unknown-target");
   const unset = ONE_RUN.filter((name) => !targets?.[name]);
   if (unset.length > 0) return refuse("reason=targets-unset", ...unset.map((name) => name.toLowerCase()));
-  say(`mode=${confirm ? "confirm" : "measure"}`, `identity=${token === undefined ? "local-login" : "token"}`);
+  say(`mode=${confirm ? "confirm" : "measure"}`, `identity=${token ? "token" : "local-login"}`);
   const results = new Set();
   const measure = async ([check, part, measureOne]) => {
     let outcome;
@@ -446,7 +449,7 @@ export async function run({ url = API, token, targets, confirm = false, captures
   return code;
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const { GRAPHQL_REACH_TOKEN: token, GRAPHQL_REACH_TARGETS: json = "{}" } = process.env;
     process.exitCode = await run({ token, targets: JSON.parse(json), confirm: process.argv.includes("--confirm") });

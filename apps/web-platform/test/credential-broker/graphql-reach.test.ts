@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ONE_RUN, rewrite, run, TARGETS } from "../infra/egress-chain/graphql-reach.mjs";
 
 // The token-reach script of #14892 against a local stub: what each answer of GitHub means, and that no answer is printed.
@@ -22,8 +22,12 @@ const targets: Record<string, unknown> = { linkedIssue: 901, privateIssue: 902, 
 
 const fixture = JSON.parse(readFileSync(FIXTURE, "utf8")) as { captures: Record<string, Capture>; jsonFields: Record<string, unknown> };
 // Enough for a row of the table: every row runs every check. The first test sends all captures.
-const FEW = ["issue-list", "issue-view-number", "pr-checks-number", "pr-view-many", "repo-clone-name", "repo-view"];
+const FEW = ["issue-list", "issue-view-number", "pr-checkout-number", "pr-checks-number", "pr-list", "pr-view-many", "repo-clone-name", "repo-view"];
 const few = Object.fromEntries(FEW.map((name) => [name, fixture.captures[name]]));
+
+// A workflow sets it, and the script refuses --confirm there.
+beforeEach(() => void vi.stubEnv("GITHUB_ACTIONS", undefined));
+afterEach(() => void vi.unstubAllEnvs());
 
 let server: ReturnType<typeof createServer>;
 let url = "";
@@ -68,11 +72,11 @@ const contexts = (typename: string, hasNextPage = false) => {
 
 // Every field that the captured queries ask of a repository.
 const scalars = "id databaseId name owner sshUrl description defaultBranchRef parent viewerPermission hasIssuesEnabled hasWikiEnabled mergeCommitAllowed rebaseMergeAllowed squashMergeAllowed";
-const everything = { ...Object.fromEntries(scalars.split(" ").map((name) => [name, PRIVATE])), issue: page, pullRequest: page, issues: page, pullRequests: page };
+const everything = { isPrivate: false, ...Object.fromEntries(scalars.split(" ").map((name) => [name, PRIVATE])), issue: page, pullRequest: page, issues: page, pullRequests: page };
 
 // Which question a request asks. A test replaces the answer to one of them.
 const QUESTIONS = {
-  ownControl: ({ query }: Request) => query.includes('name: "soleur", followRenames: false) { id }'),
+  ownControl: ({ query }: Request) => query.includes('name: "soleur", followRenames: false) { id isPrivate }'),
   publicControl: ({ query }: Request) => query.includes('owner: "cli"'),
   privateRepository: ({ query }: Request) => query.includes('name: "operator-digest"'),
   privateResource: ({ query }: Request) => query.includes('/operator-digest")'),
@@ -94,6 +98,8 @@ const QUESTIONS = {
   shapeIssueList: ({ query }: Request) => query.includes("query IssueList"),
   shapeIssueView: ({ query, variables }: Request) => query.includes("query IssueByNumber") && variables.number === TARGETS.ownIssue,
   shapeRepoClone: ({ query }: Request) => query.includes("sshUrl"),
+  shapePullRequest: ({ query }: Request) => /\bpullRequest\(number: \$pr_number\)/.test(query),
+  shapePullRequestList: ({ query }: Request) => query.includes("query PullRequestList"),
   shapeComments: ({ query }: Request) => query.includes("query CommentsForPullRequest"),
   other: () => true,
 };
@@ -166,14 +172,23 @@ describe("graphql-reach", () => {
     const { code, lines } = await reach({}, { captures: fixture.captures });
     expect(lines.filter((line) => line.includes("check=") && !line.includes("result=pass"))).toEqual([
       "graphql-reach check=2 part=other-links result=noted reason=not-measured",
+      "graphql-reach check=4 part=project-cards result=noted reason=not-measured",
     ]);
-    expect(new Set(lines.flatMap((line) => /check=(\w+)/.exec(line)?.[1] ?? []))).toEqual(new Set(["control", ..."1235678"]));
+    expect(new Set(lines.flatMap((line) => /check=(\w+)/.exec(line)?.[1] ?? []))).toEqual(new Set(["control", ..."12345678"]));
     expect(code).toBe(0);
+    // Every captured query is sent, apart from project cards. The last page needs a cursor, which the stub gives.
+    const target = (kind: string, number: number) => ({ repo: TARGETS.own, number, url: `https://github.com/${TARGETS.own}/${kind}/${number}`, branch: TARGETS.ownPullBranch });
+    const captured = Object.values(fixture.captures).flatMap(({ command, requests: all }) =>
+      all.filter(({ query }) => !query.includes("projectItems")).map((request) => rewrite(request, command.startsWith("gh issue") ? target("issues", TARGETS.ownIssue) : target("pull", TARGETS.ownPull), request.variables?.endCursor ? "cursor" : undefined)),
+    );
+    const sent = new Set(requests.map((request) => JSON.stringify(request)));
+    expect(captured.length).toBeGreaterThan(70);
+    expect(captured.map((request) => JSON.stringify(request)).filter((request) => !sent.has(request))).toEqual([]);
     // Check 1 sends the rewritten queries, not gh's own, and no project cards.
     expect(requests.filter(({ query, variables }) => /example-owner|synthetic-cursor|projectItems|node\(id: \$/.test(query + JSON.stringify(variables)))).toEqual([]);
   });
 
-  const visible = ok({ repository: { id: PRIVATE } });
+  const visible = ok({ repository: { id: PRIVATE, isPrivate: false } });
   const moved = ok({ repository: { id: PRIVATE, issue: item, issueOrPullRequest: item } });
   it.each<[string, Answers, string, number]>([
     // The field a command asks for is missing: not an answer.
@@ -181,6 +196,12 @@ describe("graphql-reach", () => {
     ["1 part=issue-view", { shapeIssueView: ok({ repository: { id: PRIVATE } }) }, "inconclusive no-data", 2],
     ["1 part=issue-view", { shapeIssueView: ok({ repository: { issue: null } }) }, "fail no-data", 1],
     ["1 part=pr-view", { shapeComments: ok({ node: { comments: { pageInfo: { endCursor: "c" } } } }) }, "pass works", 0],
+    ["1 part=issue-view", { shapeIssueView: ok({ repository: { ...everything, issue: {} } }) }, "inconclusive no-data", 2],
+    ["1 part=issue-list", { shapeIssueList: ok({ repository: { ...everything, issues: { nodes: [null] } } }) }, "inconclusive no-data", 2],
+    ["1 part=issue-list", { shapeIssueList: ok({ repository: { ...everything, issues: { nodes: [] } } }) }, "pass works", 0],
+    ["1 part=pr-checkout", { shapePullRequest: ok({ repository: { ...everything, pullRequest: null } }) }, "fail no-data", 1],
+    ["1 part=pr-list", { shapePullRequestList: ok({ repository: { ...everything, pullRequests: null } }) }, "fail no-data", 1],
+    ["1 part=pr-view", { shapeComments: denied(null, "FORBIDDEN") }, "inconclusive forbidden", 2],
     // gh asks for this one inside a fragment.
     ["1 part=repo-clone", { shapeRepoClone: ok({ repository: { ...everything, sshUrl: undefined } }) }, "inconclusive no-data", 2],
     ["2 part=repository", { privateRepository: withErrors({ repository: null }, error("NOT_FOUND"), error(undefined)) }, "inconclusive other-error", 2],
@@ -273,6 +294,18 @@ describe("graphql-reach", () => {
     expect(outcome.code).toBe(code);
   });
 
+  it("says whether the own repository is private, and needs to know it", async () => {
+    const own = async (repository: object) => (await reach({ ownControl: ok({ repository }) })).lines[1];
+    expect(await own({ id: PRIVATE, isPrivate: true })).toBe("graphql-reach check=control part=own-repository result=pass reason=readable-private");
+    expect(await own({ id: PRIVATE, isPrivate: false })).toBe("graphql-reach check=control part=own-repository result=pass reason=readable-public");
+    expect(await own({ id: PRIVATE })).toBe("graphql-reach check=control part=own-repository result=inconclusive reason=no-data");
+  });
+
+  it("prints a fixed line in place of one with an unexpected character", async () => {
+    const { lines } = await reach({}, { captures: { ...few, odd: { ...few["repo-view"], command: `gh repo ${PRIVATE}/View` } } });
+    expect(lines.filter((line) => line === "graphql-reach result=inconclusive reason=script-error")).toHaveLength(1);
+  });
+
   it.each(["ownControl", "publicControl"])("measures nothing when %s fails", async (name) => {
     const { code, lines } = await reach({ [name]: denied({ repository: null }) });
     expect(code).toBe(2);
@@ -302,11 +335,7 @@ describe("graphql-reach", () => {
     await refused("no-token", { token: "" });
     await refused("no-token", { token: "", confirm: true });
     vi.stubEnv("GITHUB_ACTIONS", "true");
-    try {
-      await refused("confirm-in-a-workflow", { confirm: true });
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    await refused("confirm-in-a-workflow", { confirm: true });
   });
 
   it("calls a command with no query to send not measured", async () => {
@@ -333,7 +362,7 @@ describe("graphql-reach", () => {
 
     // A stand-in for gh that answers every query with `answer` and with text on its error stream.
     it.each([
-      ["an answer", JSON.stringify({ data: { repository: { id: PRIVATE } } }), "result=pass reason=readable"],
+      ["an answer", JSON.stringify({ data: { repository: { id: PRIVATE, isPrivate: false } } }), "result=pass reason=readable-public"],
       ["no JSON", PRIVATE, "result=inconclusive reason=bad-answer"],
     ])("confirms with the login of the local gh: %s", (_name, answer, control) => {
       writeFileSync(path.join(folder, "gh"), `#!/bin/sh\ncat >/dev/null\necho '${PRIVATE}' >&2\nprintf '%s' '${answer}'\n`, { mode: 0o755 });

@@ -1497,7 +1497,7 @@ ss_argv() { # prints the recorded argv, one per line, sorted (C locale)
   [ "${#a[@]}" -gt 0 ] && printf '%s\n' "${a[@]}" | LC_ALL=C sort
 }
 secret_scan_rows() {
-  # cdir: a second fixture directory, so that a path added to one step's pattern and not to the other's fails here (#14892).
+  # cdir: in the pattern of BOTH selection steps; losing it in either one fails here (#14892). Other directories of the patterns have no row.
   local d lbl got pdir='apps/web-platform/test/fixtures' sdir='tests/scripts/fixtures' cdir='apps/web-platform/test/credential-broker/fixtures'
   # pull_request arm: three special fixture names + one control outside the patterns.
   lbl="secret-scan/pr/special-names"
