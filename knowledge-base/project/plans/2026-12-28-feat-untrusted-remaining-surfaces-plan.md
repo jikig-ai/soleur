@@ -548,20 +548,20 @@ Turn the flag off (the label and the notes stop at the next session start), unse
 
 ### Pre-merge
 
-- [ ] AC1. With `labelAsData` true, the label appears once, ahead of the document text, at all five sites (`document` at four, `document_outline` in the routing prompt); with it false or absent, each prompt equals the literal of today's text. The three new test files.
-- [ ] AC2. The dispatcher resolves the flag once, before the status write, when the document has chapters, and never otherwise; the leader once per session start with chapters, so once per message. A failed or slow read gives the unlabelled prompt.
-- [ ] AC3. The leader uses the shared sanitiser only when the label is on; `sanitizeDocumentBody` with one argument is unchanged.
-- [ ] AC4. A failed read-style `gh` command returns exactly the static note with event name `PostToolUseFailure`, only with web egress and the flag on; with either off the options object is structurally identical to today's.
-- [ ] AC5. Every `untrusted-gh-frame` line carries `subagent` and `failed` as booleans within the closed key set; a canary in `error` reaches no payload.
-- [ ] AC6. No configuration has more than one hook that can emit `updatedToolOutput`; the test also drives a failure event.
-- [ ] AC7. With `MACHINERY_DRAIN_GH_FRAMING` unset the drain's arguments are today's, `--model` and the model id, nothing else; the copied label equals the module's. `gh variable list` and `gh api orgs/jikig-ai/actions/variables` do not list the variable (if the second is not permitted, say so).
-- [ ] AC8. The keys of the six leader tools' results and of the failed-call shape are pinned.
-- [ ] AC8b. With the flag on, each of the five board write tools returns the label block and then the same JSON as today; with it off, today's literal. A failed write never reads the flag, and a fault in the read or label never turns a saved write into an error.
-- [ ] AC8c. A failed flag read sends the `flag-unresolved` event with a null error and a cause name; a timeout and a database fault have different causes.
-- [ ] AC9. The ADR-287 addendum holds the disposition table with no empty cell, the live-or-dark statement, the entries it changes, and the three enablement additions; the C4 render and count-parity checks pass.
-- [ ] AC10. The #14836 row and comment and the #10195 comment are posted; the PR body says `Ref #10194` and `Ref #9601`, and `Closes` for neither.
-- [ ] AC11. The follow-up defect is filed with its reproduction, or the PR body records that it did not reproduce.
-- [ ] AC12. `git diff origin/main...HEAD --name-only` lists no migration, no file under `server/approval/`, and not `cron-compound-promote.ts`, `agent-on-spawn-requested.ts`, `fix-constraints-stage-a.yml` or its template.
+- [x] AC1. With `labelAsData` true, the label appears once, ahead of the document text, at all five sites (`document` at four, `document_outline` in the routing prompt); with it false or absent, each prompt equals the literal of today's text. The three new test files.
+- [x] AC2. The dispatcher resolves the flag once, before the status write, when the document has chapters, and never otherwise; the leader once per session start with chapters, so once per message. A failed or slow read gives the unlabelled prompt.
+- [x] AC3. The leader uses the shared sanitiser only when the label is on; `sanitizeDocumentBody` with one argument is unchanged.
+- [x] AC4. A failed read-style `gh` command returns exactly the static note with event name `PostToolUseFailure`, only with web egress and the flag on; with either off the options object is structurally identical to today's.
+- [x] AC5. Every `untrusted-gh-frame` line carries `subagent` and `failed` as booleans within the closed key set; a canary in `error` reaches no payload.
+- [x] AC6. No configuration has more than one hook that can emit `updatedToolOutput`; the test also drives a failure event.
+- [x] AC7. With `MACHINERY_DRAIN_GH_FRAMING` unset the drain's arguments are today's, `--model` and the model id, nothing else; the copied label equals the module's. `gh variable list` and `gh api orgs/jikig-ai/actions/variables` do not list the variable (if the second is not permitted, say so).
+- [x] AC8. The keys of the six leader tools' results and of the failed-call shape are pinned.
+- [x] AC8b. With the flag on, each of the five board write tools returns the label block and then the same JSON as today; with it off, today's literal. A failed write never reads the flag, and a fault in the read or label never turns a saved write into an error.
+- [x] AC8c. A failed flag read sends the `flag-unresolved` event with a null error and a cause name; a timeout and a database fault have different causes.
+- [x] AC9. The ADR-287 addendum holds the disposition table with no empty cell, the live-or-dark statement, the entries it changes, and the three enablement additions; the C4 render and count-parity checks pass.
+- [x] AC10. The #14836 row and comment and the #10195 comment are posted; the PR body says `Ref #10194` and `Ref #9601`, and `Closes` for neither.
+- [x] AC11. The follow-up defect is filed with its reproduction, or the PR body records that it did not reproduce.
+- [x] AC12. `git diff origin/main...HEAD --name-only` lists no migration, no file under `server/approval/`, and not `cron-compound-promote.ts`, `agent-on-spawn-requested.ts`, `fix-constraints-stage-a.yml` or its template.
 - [ ] AC13. Typecheck and the named test files pass locally; CI's required checks pass on the pushed head.
 
 ### Post-merge (posted by the agent)

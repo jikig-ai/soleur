@@ -11,52 +11,52 @@ The plan holds the exact texts, call sites and reasons. Write each phase's tests
 
 ## Phase 0: setup
 
-- [ ] 0.1 Check that dependencies are installed in the worktree; load soleur:typescript-node
-- [ ] 0.2 Fetch `origin/main`; check whether #14839 has merged and rebase if it has
+- [x] 0.1 Check that dependencies are installed in the worktree; load soleur:typescript-node
+- [x] 0.2 Fetch `origin/main`; check whether #14839 has merged and rebase if it has
 
 ## Phase 1: the document label
 
-- [ ] 1.1 Tests: `untrusted-document-label.test.ts` (prompt, slice, routing), `cc-dispatcher-document-label.test.ts`, `agent-runner-chapter-label.test.ts`; mock the resolver in the two existing leader chapter suites
-- [ ] 1.2 `untrusted-content.ts`: sources `document` and `document_outline`, thresholds, texts, `documentLabelLines`
-- [ ] 1.3 `kb-document-resolver.ts`: `labelAsData?` on `DocumentExtractMeta`
-- [ ] 1.4 `cc-dispatcher.ts`: read the flag before the status write, only with chapters; pass a new object
-- [ ] 1.5 `soleur-go-runner.ts`: system prompt, required boolean on the chapter context (both build sites), slice, `selectChapter`
-- [ ] 1.6 `pdf-chapter-router.ts`: `document_outline` directly before "Table of contents:"
-- [ ] 1.7 `agent-runner.ts`: flag read, both sites, `selectChapter`, shared sanitiser when the label is on
-- [ ] 1.8 `sanitize-document.ts`: optional second argument
-- [ ] 1.9 `resolve-untrusted-content-flags.ts`: null error plus cause name, timeout error name, message, comment (R10); test in the wiring suite
+- [x] 1.1 Tests: `untrusted-document-label.test.ts` (prompt, slice, routing), `cc-dispatcher-document-label.test.ts`, `agent-runner-chapter-label.test.ts`; mock the resolver in the two existing leader chapter suites
+- [x] 1.2 `untrusted-content.ts`: sources `document` and `document_outline`, thresholds, texts, `documentLabelLines`
+- [x] 1.3 `kb-document-resolver.ts`: `labelAsData?` on `DocumentExtractMeta`
+- [x] 1.4 `cc-dispatcher.ts`: read the flag before the status write, only with chapters; pass a new object
+- [x] 1.5 `soleur-go-runner.ts`: system prompt, required boolean on the chapter context (both build sites), slice, `selectChapter`
+- [x] 1.6 `pdf-chapter-router.ts`: `document_outline` directly before "Table of contents:"
+- [x] 1.7 `agent-runner.ts`: flag read, both sites, `selectChapter`, shared sanitiser when the label is on
+- [x] 1.8 `sanitize-document.ts`: optional second argument
+- [x] 1.9 `resolve-untrusted-content-flags.ts`: null error plus cause name, timeout error name, message, comment (R10); test in the wiring suite
 
 ## Phase 2: the gh note on failed commands
 
-- [ ] 2.1 Tests in `untrusted-content.test.ts` and `untrusted-content-wiring.test.ts`
-- [ ] 2.2 Hook handles `PostToolUseFailure`; `subagent` and `failed` declared outside the `try`, assigned right after the event check
-- [ ] 2.3 `emitGhFrame` gains both fields; the error text is never read
-- [ ] 2.4 `agent-runner-query-options.ts`: one shared hook instance, second failure entry under the same condition; update comments
+- [x] 2.1 Tests in `untrusted-content.test.ts` and `untrusted-content-wiring.test.ts`
+- [x] 2.2 Hook handles `PostToolUseFailure`; `subagent` and `failed` declared outside the `try`, assigned right after the event check
+- [x] 2.3 `emitGhFrame` gains both fields; the error text is never read
+- [x] 2.4 `agent-runner-query-options.ts`: one shared hook instance, second failure entry under the same condition; update comments
 
 ## Phase 3: the weekly machinery drain
 
-- [ ] 3.1 Assertions in `cron-untrusted-preamble.test.ts`; message in `claude-pin-lockstep.test.ts`
-- [ ] 3.2 `scheduled-machinery-drain.yml`: `UNTRUSTED_GH_PREAMBLE` and the gated argument; run `actionlint`. Do not set the variable, do not dispatch the workflow
+- [x] 3.1 Assertions in `cron-untrusted-preamble.test.ts`; message in `claude-pin-lockstep.test.ts`
+- [x] 3.2 `scheduled-machinery-drain.yml`: `UNTRUSTED_GH_PREAMBLE` and the gated argument; run `actionlint`. Do not set the variable, do not dispatch the workflow
 
 ## Phase 4: results of write tools
 
-- [ ] 4.1 Tests in `workstream-write-tools.test.ts`; then `writeResult` in `workstream-tools.ts`, flag read and label after the write's `try`; run `workstream-tools.test.ts` and `approval/decide-boundary.test.ts`
-- [ ] 4.2 Leader result keys in `agent-on-spawn-requested-leader-loop.test.ts`; no source edit
+- [x] 4.1 Tests in `workstream-write-tools.test.ts`; then `writeResult` in `workstream-tools.ts`, flag read and label after the write's `try`; run `workstream-tools.test.ts` and `approval/decide-boundary.test.ts`
+- [x] 4.2 Leader result keys in `agent-on-spawn-requested-leader-loop.test.ts`; no source edit
 
 ## Phase 5: records
 
-- [ ] 5.1 ADR-287 addendum 2026-12-28 with the disposition table and the live-or-dark statement
-- [ ] 5.2 `model.c4` clause, then `scripts/regenerate-c4-model.sh`
-- [ ] 5.3 Runbook `betterstack-log-query.md`, `gh` section and `flag-unresolved`
-- [ ] 5.4 Comment in `lib/feature-flags/server.ts`; note in the PR body that `.env.example` was not edited, and why
+- [x] 5.1 ADR-287 addendum 2026-12-28 with the disposition table and the live-or-dark statement
+- [x] 5.2 `model.c4` clause, then `scripts/regenerate-c4-model.sh`
+- [x] 5.3 Runbook `betterstack-log-query.md`, `gh` section and `flag-unresolved`
+- [x] 5.4 Comment in `lib/feature-flags/server.ts`; note in the PR body that `.env.example` was not edited, and why
 
 ## Phase 6: before the PR is ready
 
-- [ ] 6.1 Reproduce the follow-up message defect with a throwaway test; file it as its own live bug, or record that it did not reproduce
-- [ ] 6.2 Post on #14836 (row O1 and comment) and #10195 (three preconditions)
-- [ ] 6.3 Typecheck and the named test files locally; the full suite is CI's job
-- [ ] 6.4 PR body: opens with "Built and switched off. It protects nobody yet.", `Ref #10194`, `Ref #9601`, no `Closes`
-- [ ] 6.5 Check AC7 (variable not set) and AC12 (files that must not change); read the diff for public wording
+- [x] 6.1 Reproduce the follow-up message defect with a throwaway test; file it as its own live bug, or record that it did not reproduce
+- [x] 6.2 Post on #14836 (row O1 and comment) and #10195 (three preconditions)
+- [x] 6.3 Typecheck and the named test files locally; the full suite is CI's job
+- [x] 6.4 PR body: opens with "Built and switched off. It protects nobody yet.", `Ref #10194`, `Ref #9601`, no `Closes`
+- [x] 6.5 Check AC7 (variable not set) and AC12 (files that must not change); read the diff for public wording
 
 ## Phase 7: after the merge
 
