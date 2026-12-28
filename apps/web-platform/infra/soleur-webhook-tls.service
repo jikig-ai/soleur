@@ -9,7 +9,7 @@ RuntimeDirectory=soleur-webhook-tls
 RuntimeDirectoryMode=0750
 RuntimeDirectoryPreserve=restart
 ExecStartPre=+/usr/local/bin/soleur-webhook-tls fetch
-# The systemd default, pinned (#14797): the fetch's retries are bounded at 74s and must end before this kills them.
+# The systemd default, pinned (#14797): the fetch's retries are bounded below this value (webhook-tls.test.sh T3b3).
 TimeoutStartSec=90
 ExecStart=/usr/bin/stunnel4 /etc/soleur/webhook-tls.conf
 Restart=on-failure
