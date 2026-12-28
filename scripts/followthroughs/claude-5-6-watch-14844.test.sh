@@ -158,6 +158,7 @@ check "no Better Stack password" 3 "BETTERSTACK_QUERY_PASSWORD" 9 BETTERSTACK_QU
 check "the release is still deploying" 2 "still deploying" 0 FT14844_MERGE_EPOCH="$(date -u +%s)"
 
 # The merge commit, looked up in a small repository: the squash commit nine days ago, then commits that only quote it.
+REPO="$SCRATCH/repo"
 commit() { # days ago, message...
   local when
   when="$(($(date -u +%s) - $1 * DAY - 2760)) +0000"
@@ -165,7 +166,6 @@ commit() { # days ago, message...
   GIT_AUTHOR_DATE="$when" GIT_COMMITTER_DATE="$when" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
     git -C "$REPO" -c user.name=t -c user.email=t@example.test commit -q --allow-empty "$@"
 }
-REPO="$SCRATCH/repo"
 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q "$REPO"
 commit 10 -m "chore: before"
 check "no merge commit" 3 "no commit whose subject ends in (#14839)" 9 FT14844_MERGE_EPOCH= FT14844_REPO="$REPO"
