@@ -1935,7 +1935,7 @@ done <<'MUT'
   jq . "$_f"
   perl -ne 1 "$_f"
   rg x "$_f"
-  comm -12 a b
+  comm a b
   eval "$_f"
   source "$_f"
   . "$_f"
