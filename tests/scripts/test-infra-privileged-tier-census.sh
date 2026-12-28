@@ -1693,14 +1693,15 @@ RETIRED_STATE_ABSENT = {
     },
 }
 # Never destroyable and never "retired": the App identity (forget-only) and the SOLE-COPY live stores (the Inngest LUKS
-# volume, its attachment, passphrase and key secret, web-1's workspaces LUKS volume and its attachment, and the two
-# Inngest Doppler parents doppler_project.inngest and doppler_environment.inngest_prd, #9879). A later PR that lists one of these
+# volume, its attachment, passphrase and key secret, web-1's workspaces LUKS volume and its attachment, the git-data LUKS
+# volume (#14762; its attachment and passphrase pair are not pinned here), and the two Inngest Doppler parents doppler_project.inngest and doppler_environment.inngest_prd, #9879). A later PR that lists one of these
 # in INTENDED_DESTROYS or RETIRED_STATE_ABSENT trips G4f instead of silently masking its destroy (#8285 PR B review).
 G4_PROTECTED = {
     "doppler_secret.github_app_id", "doppler_secret.github_app_private_key",
     "hcloud_volume.inngest_redis_luks", "hcloud_volume_attachment.inngest_redis_luks",
     "random_password.inngest_redis_luks", "doppler_secret.inngest_redis_luks_key",
     "hcloud_volume.workspaces_luks", "hcloud_volume_attachment.workspaces_luks",
+    "hcloud_volume.git_data_luks",
     # #9879: the Inngest Doppler parents. Replacing either strands the LUKS passphrase secret above it (the sole copy of
     # the key). One address per line: the mutation row deletes exactly one.
     "doppler_project.inngest",
@@ -1787,6 +1788,7 @@ G4H_EXPECTED = frozenset({
         "hcloud_volume.inngest_redis_luks", "hcloud_volume_attachment.inngest_redis_luks",
         "random_password.inngest_redis_luks", "doppler_secret.inngest_redis_luks_key",
         "hcloud_volume.workspaces_luks", "hcloud_volume_attachment.workspaces_luks",
+        "hcloud_volume.git_data_luks",
         "doppler_project.inngest", "doppler_environment.inngest_prd",
 })
 g4h_drift = sorted((G4H_SOLE_COPY ^ G4H_EXPECTED)) + sorted(G4_APP_IDENTITY - G4_PROTECTED)

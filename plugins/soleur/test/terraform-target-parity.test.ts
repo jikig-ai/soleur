@@ -83,122 +83,9 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 /** Suite-level cardinality floor — see the final describe in this file (#7656 C8). */
 // Exactly `grep -cE '^\s*test\(' plugins/soleur/test/terraform-target-parity.test.ts` (the final describe counts the
 // same pattern). Re-derive with that command and edit this constant in the same change as any added or removed test.
-// 278 -> 266 (#8285 PR B, -12): the "inngest-backstop-retire dispatch" describe (17 tests: registration, id-pin ordering,
-// confirm literal, environment, phase gating, destroy preconditions, literal state-only -targets, mutex, timeout, strip,
-// ...) was replaced by a 5-test describe (G1 "stays retired" across every workflow, G1b deleted files/variables, B9 mutex
-// over the three surviving surfaces, B6, B5): the job those rows graded no longer exists. The floor is exact
-// (grep -cE '^\s*test\(' = 266). Each deleted row's mutation, and what kills it now, is in the PR B plan
-// (knowledge-base/project/plans/archive/20261009-235733-2026-10-09-chore-pr-b-retire-inngest-backstop-wipe-apparatus-plan.md).
-// 266 -> 271 (#9879, +5): G2 reachability (sole-copy census) rows G2 live/mutation/spelling/scripts/harness in the B5/B6 describe.
-// 271 -> 277 (#9879 review fixes, +6): G2 destroy spellings + sub-root normalisation, G2 scanner linearity, and the G2e attribute pin
-// (live, mutation matrix, comment-stripper robustness, per-merge edge to the volume).
-// 277 -> 278 (#9879 review round 2, +1): G2e lexer/scanner linearity.
-// 278 -> 276 (#9372 retirement): the declared count was 279 (floor 278, one row loose); the single-use rebirth workflow's five-target describe (three tests) retired with the workflow and the G2 test was rewritten in place, so 279 - 3 = 276.
-// Exact again: grep -cE '^\s*test\(' = 276.
-// 276 -> 279 (#10166, +3): the d6 rotate marker / flip gate wiring describe (real-tree pins, twelve-mutant battery, the executed gate block). The 2 rows of slack were already there (declared 278 vs floor 276 on main).
-// 279 -> 286 (#10175, +7): the rotate's store-never-written gate describe (real-tree pins, the wiring mutation battery, the no-other-flag-writer scan, the flag-seam credential enumeration, the census pin, and the two executed-step tests). The 2 rows of slack above are unchanged (declared 288).
-// 296 -> 297 (#10697 fix round, +1): the web_bash_synthetic beat's period/grace/alerting-attribute pins and the URL-secret name tie.
-// 297 -> 299 (2026-10-27 eMudhra cloudflared plan, +2; the 311 on main counted the +12 of #11179, whose destroy-workflow pins left with the workflow at #11195): the hardcoded 3-file PIN_WORKFLOWS test was replaced by the
-// .github/-wide pin census describe (census+parity, canonical source) plus its mutation-battery describe — 3 tests in, 1 out.
-// 299 -> 310 (#10540 +6 on this branch; main stood at 304 with #11194). #10540: the "inngest key rotation derivation" describe (app copies derive from the dedicated random_id, the per-merge
-// closure edge without an hcloud_* member, the per-merge target pins, the inngest_host shape gate still refusing a random_id touch,
-// and the existsSync-guarded pins on inngest-key-rotate.yml). #11194: the plaintext-id interlock wire pins (replace job incl. rotate; create job),
-// the wiring-predicate mutation battery and the executed-step test; the retired-address assertion REPLACED the GIT_DATA_PRESERVED_VOLUMES test
-// one-for-one (declared count unchanged by it). Exact: grep -cE '^\s*test\(' = 310.
-// 310 -> 320 (#11294, +10): the "terraform stream key-material redaction" describe (sweep over every workflow, non-vacuity, no-escape rule,
-// mutation battery over every redacting step, drift ordering, variable-captured plans, and four public-sink tests: issue/comment/summary sinks, plan-output.txt writers, sticky PR comment feeds, sink mutation).
-// 320 -> 321 (#11294 follow-up, +1): the ANSI-colour pin (steps without -no-color print coloured lines; the filter strips colour first).
-// 321 -> 324 (#11766 fix round 2, +3): cf-lb-overlay ga_pool_update pins — the Plan gate step carries no `if:`, the
-// arm's -target set ⊇ {pool, LB, policy}, and the web-2 health precondition step exists/serve-gated/pre-plan.
-// 324 -> 349 (#11294 key-rotate route, +9): the "key-rotate route: the gate table versus the HCL (Guard 5)" describe (real conformance, the literal -target pin on key-rotate.yml,
-// the parser floor, the must-PASS prose fixture and five mutation rows). main stood at 340 declared against a floor of 324; the 16 rows of slack are absorbed here, so it is exact again:
-// grep -cE '^\s*test\(' = 349.
-// 349 -> 353 (#9927 item 10, +4): the G2f registration pin (live, mutation matrix, must-PASS rows) and its ci.yml wiring pin - Guard 1 stays registered in the required test-scripts leg.
-// Exact: grep -cE '^\s*test\(' = 353.
-// 353 -> 354 (#11857, +1): token_drift ordering and closure row (inventory-named doppler_config blocks vs depends_on, the per-merge -target list and the operator-applied exclusions; mutants and a must-pass fixture run through the same function). Exact: 354.
-// 354 -> 358 (#8780, +4): the publish-admission pins — the exactly-{main} membership pin for
-// inngest_config_signing + release_publish inside DP-11 F8, the two job<->environment bindings
-// (reusable-release.yml::release, build-inngest-bootstrap-image.yml::build), and the three
-// -target= presence pins for the new environment resources.
-// 358 -> 366 (#11923/#11920, +6 incl. the #8780 merge, exact): the key-rotate-approval + egress-PREVIOUS -target pins (2) and the
-// Guard-5 satellite derivation rows (the must-PASS satellite conformance + three mutation rows).
-// 366 -> 367 (#12167 PR-G, +1): the nonlocal_bind_sysctl pair test (both resources SSH-provisioned and targeted by the SSH stage of
-// apply-web-platform-infra.yml). This change adds exactly one test row, so the floor moves by exactly one.
-// 367 -> 376 (#12363 A-0, +9): main declared 372 against this floor of 367 (5 rows of slack, absorbed here so it is exact again) and this change adds
-// 4 rows for the relay hello-signing pair (count gate, saved-plan membership, shape and no-output pin, two-mutant battery).
-// Exact: grep -cE '^\s*test\(' = 376.
-// 376 -> 397 (FIX B handed to the vendor, 2026-11-16, +21): main declared 395 against this floor of 376 (19 rows of slack,
-// absorbed here so it is exact again) and the one-row FIX B describe becomes the three-row forget pin (a/b/c).
-// Exact: grep -cE '^\s*test\(' = 397.
-// 397 -> 414 (#12879 bastion-host-replace, 2026-11-28, +6): main declared 408 against this floor of 397 (11 rows of slack,
-// absorbed here so it is exact again); the bastion block's three per-route tests now loop over both routes (same three
-// declarations) and the Guard 2 wiring describe adds six declarations (live, caller if, tokens, the mutant loop, must-PASS,
-// renamed step). Exact: grep -cE '^\s*test\(' = 414.
-// 414 -> 418 (#12931 Phase 5 cleanup, +0 declarations): main declared 418 against this floor of 414 (4 rows of slack,
-// absorbed here so it is exact again); the main-root census test's positive control moved from the deleted migration
-// workflow to synthesized fixtures inside the same test (no declaration added or removed).
-// Exact: grep -cE '^\s*test\(' = 418.
-// 414 -> 420 (#13113 bastion heartbeat, 2026-11-29, +4): main declared 416 against this floor of 414 (2 rows of slack,
-// absorbed here so it is exact again); the Guard 3 describe adds four (live, reference closure, the mutation table, must-PASS).
-// Exact: grep -cE '^\s*test\(' = 420.
-// Merged 2026-12-02: main's 418 plus this branch's four Guard 3 declarations. Exact: grep -cE '^\s*test\(' = 422.
-// 423 -> 425 (#13623-A, 2026-12-07, +1): main declared 424 against this floor of 423 (1 row of slack, absorbed here so it is
-// exact again) and the pinned isolated-R2-token-project row adds one. Exact: grep -cE '^\s*test\(' = 425.
-// 425 -> 450 (#13737 item 1, 2026-12-09, +21): main declared 429 against this floor of 425 (4 rows of slack, absorbed here so
-// it is exact again) and the un-graded bridge apply describe adds 21 (live, census, M1-M12 incl. M6a-c and two runtime
-// controls, H1-H3). Exact: grep -cE '^\s*test\(' = 450.
-// 450 -> 461 (#13737 review fixes, 2026-12-09, +11): the bridge describe adds M6d-f, M9b-c, M11b, M13a-d and M14.
-// 461 -> 469 (#13737 review round 2, ruling E1, 2026-12-09, +8): M6g-h (the main apply's prelude copy), M13e and M15a-e
-// (step env/shell/working-directory, workflow- and job-level env names).
-// 469 -> 471 (#13737 review round 3, 2026-12-09, +2): M15f (the one step-key helper on both apply steps) and M14b (the
-// workspace refusal survives a failing read and quotes the name through %q). M15d/e became closed-set rows in place.
-// 471 -> 482 (#13737 escalated review, 2026-12-09, +11): M16a-f (the graded main apply line's words and exact args),
-// M17a-b (the apply job's closed key set and runner; the INFRA_DIR value), M18 (a .tf not in the commit, executed),
-// M14c (each failing git read refuses on its own) and M6i (the new refusal in the main copy).
-// Exact: grep -cE '^\s*test\(' = 482.
-// 482 -> 488 (#13737 adapted to PR #13684, #12867 J-a, 2026-12-10, +6): the merge of main brought 483 against this floor of 482 (1 row
-// of slack, absorbed here so it is exact again) and the bridge describe adds M19a-e (the bridge apply's exact args, its
-// plan file, the plan/gate/apply shape, the J-a gate lines in both steps, a refusal after the main C2 tail).
-// Exact: grep -cE '^\s*test\(' = 488.
-// 488 -> 515 (#13826 fix round 7, 2026-12-10, +27): the refusals moved into tests/scripts/lib/apply-refusals.sh; the bridge
-// describe adds the inngest_link_flag extraction row, T1/T2b/T4/DI-1 (the reach walk's data, hyphen, provider and
-// prevent-destroy paths), M13f (a quoted command word on the bridge lines), M15g (a non-bash shell), M19c/M19d split one
-// row per mutant (+3 and +6), M19c5 (bridge apply deleted), M19f-g (the main head stops at its apply; nothing after it),
-// Q1-Q3 (quoted spellings and mutants F, G2), W1-W4 (one graded apply per job, each after the C2 bound) and H1b (the
-// -out spellings). Exact: grep -cE '^\s*test\(' = 515.
-// 515 -> 520 (#13826 verification of fix round 7, 2026-12-10, +5): N1, N2, N4 (heredoc `#` and `//`, blanks around a
-// reference's dots) and N5, N6 (a U+00A0-led `# ||` line in the main step and in the script; bash blanks are space and
-// tab only, and every byte of both steps' run: and the script must be printable ASCII). Exact: grep -cE '^\s*test\(' = 520.
-// 520 -> 531 (#13826 panel 4, CTO ruling C, 2026-12-10, +11): P4a-P4k (a comment inside a continuation ends the command;
-// no comment among the script's code; template-aware strings; `"}"` in a string; hyphenated heredoc delimiters; RED on
-// unreadable HCL; duplicate declarations; a heredoc `locals {`; heredoc text that only looks like a reference; bound(a)
-// reads references; the dropped ls-files --others refusal). Exact: grep -cE '^\s*test\(' = 531.
-// 531 -> 540 (#13826 panel 5, 2026-12-10, +9): P5a-P5i (lexer state carried across lines for a `${…}` spanning lines; an
-// ephemeral block reference; nested `data {}` and a `for` named data stay GREEN; one RED per /* */; a duplicate local;
-// a data.hcloud_server.web lookup is not a reach; a -target only in an echo or comment is not one). Exact: 540.
-// 540 -> 546 (#13826 panel 6, +6): P5j-P5o (one lexer state for the stripper and the lexer: a comment or a URL on the
-// closing line of a multi-line `${…}`; only the graded -out=tfplan plan's targets count; an odd `"` in heredoc text; a `.` split inside `${…}`; a mention after a multi-line `${…}`). Exact: 546.
-// 546 -> 548 (#13826 panel 7, +2): P5p-P5q (a `.` split inside a heredoc interpolation; a comment inside `${…}`).
-// Exact: 548. 548 -> 549 (verification seat, +1): P5r (a heredoc comment ending in `word.`). Exact: grep -cE '^\s*test\(' = 549.
-// 549 -> 555 (#13917 slice 3, +6): Guard 4 rows G4-1..G4-5 and G4-H1 (hclBlockEnd, the one block-end reader). Exact: grep -cE '^\s*test\(' = 555.
-// 555 -> 556 (#13917 slice 4, +1): SL-1 (g2Code reads shell through shellLogicalLines, bash order). Exact: grep -cE '^\s*test\(' = 556.
-// 556 -> 562 (#13917 slice 6, +6): Guard 5 rows G5-1, G5-2, G5-4, G5-5, G5-H1, G5-H2 (whole connection and lifecycle blocks on blank text; row 3 is the existing MIN_SSH_PROVISIONED live row). Exact: grep -cE '^\s*test\(' = 562.
-// 562 -> 563 (#13917 slice 7, +1): NB-1, the walk's null-body arm (a bridge target whose block the walk cannot find). Exact: grep -cE '^\s*test\(' = 563.
-// 563 -> 567 (#13917 slice 8, +4): Guard 6 rows M6-1..M6-4 (memoText bounded by key characters held). Exact: grep -cE '^\s*test\(' = 567.
-// 567 -> 569 (#13917 Phase 9 item 2, +2): P5s (bare heredoc text after a `word.` is still a reach) and HT-1 (hclLexText passes hclText = true). Exact: grep -cE '^\s*test\(' = 569.
-// 569 -> 570 (#13782 D14, +1): D14 (tunnel_verify runs after a failed, not skipped/cancelled, Leg 1 apply). Exact: 570.
-// 570 -> 573 (#14073 review round Q7, +3): D13 RED, D13 parse RED, D13 parse PASS (the tunnel verify's post-pickup wait priced in the ARM ladder). Exact: 573.
-// 573 -> 578 (#14073 fix round 2, +5): D13 parse FAIL rows (--retry on the probe curl; sleep "$EXTRA"; sleep 10.9; guard text in a comment; timeout 300 x). Exact: grep -cE '^\s*test\(' = 578.
-// 578 -> 582 (#14073 escalated panel fix, +4): D13 parse FAIL rows (a statement chained on the closing done; a second deploy_status_probe definition; a second curl, sleep or loop in the probe body; a --max-time outside the curl line or fractional). Exact: grep -cE '^\s*test\(' = 582.
-// 582 -> 586 (#14073 escalated panel 2, CTO ruling 2026-12-14, +4): D13 parse FAIL rows (a second --max-time on the probe curl's continuation line; --max-time 15 --max-time 300.5; --max-time only inside a quoted -w string; the -m short form). Exact: grep -cE '^\s*test\(' = 586.
-// 586 -> 591 (merge of #12867 J-b2 Guard 2 from main, +5): tunnel config refClosure/tlsDependencyClosure bastion-free, tunnel write step order and ungated if:, mutations M1-M5, anti-vacuity, must-PASS control. Exact: grep -cE '^\s*test\(' = 591.
-// 591 -> 592 (merge of #10582 G1b PR-B from main, +1): apply::ssh_token_gate reads soleur-ssh-bridge/prd and retired Tier-A sync steps are absent. Exact: grep -cE '^\s*test\(' = 592.
-// 592 -> 595 (merge of keyward B-2 #13890 from main, +3): Guard 7 rows GD7-1 and GD7-2 (the git-data primary IPv4 is per-merge only) plus the release-publish pin for the two pinned-release publishers (one looped test( line, two runtime tests). Exact: grep -cE '^\s*test\(' = 595.
-// 595 -> 600 (#11637 PR-3d3b Part 1, #13946, +5): fr_s2_probe saved-plan/per-merge -target pins, per-block HCL protection pin, TR4 two-PR workflow scan, and exactly-{main} policy membership pin. Exact: grep -cE '^\s*test\(' = 600.
-// 600 -> 600 (#11637 PR-3d remainder PR 2, #13946 item 4, +0): TR4 rewritten in place (one dispatch-only binder, exact templated allowlist). Exact: grep -cE '^\s*test\(' = 600.
-// 600 -> 599 (#13946 PR 2, -1): TR4 moved to workflow-environment-binders.test.ts. Exact: grep -cE '^\s*test\(' = 599.
-// 599 -> 595 (#13946 PR 2, -4): the fr_s2_probe environment is destroyed, so its two -target tests, HCL protection test and exactly-{main} test leave. Exact: grep -cE '^\s*test\(' = 595.
-const TEST_FLOOR = 595;
+// Only the latest step is kept here (git log has the rest): semgrep skips a file over 1,000,000 bytes.
+// 595 -> 597 (git-data volume protection, #14762, +2): GDV-1 and GDV-2 (hcloud_volume.git_data_luks carries both protections and the per-merge apply delivers them). Exact: grep -cE '^\s*test\(' = 597.
+const TEST_FLOOR = 597;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -1408,8 +1295,8 @@ function stripDispatchJobs(workflowText: string): string {
   // git_data_host_create (#6977, ADR-149): the dispatch-only git-data BIRTH path. Stripped
   // for the uniform reason every dispatch job is — a dispatch writer surface must never
   // broaden the per-merge coverage anchor — and here the strip is genuinely load-bearing
-  // rather than merely uniform: ALL EIGHTEEN of its -targets are
-  // OPERATOR_APPLIED_EXCLUSIONS (ADR-103), so folding them into `allTargets` would assert
+  // rather than merely uniform: all of its -targets but the LUKS volume
+  // are OPERATOR_APPLIED_EXCLUSIONS (ADR-103), so folding them into `allTargets` would assert
   // per-merge coverage for a fan-out the per-merge apply deliberately never touches.
   // inngest_link_flag (#10136, CTO G1): the Tier-B flag actuator. Its ONE -target is
   // doppler_secret.inngest_link_tls, an OPERATOR_APPLIED_EXCLUSION on purpose: a merge must never flip the
@@ -1545,7 +1432,7 @@ const OPERATOR_APPLIED_EXCLUSIONS = new Set<string>([
   // forces).
   "cloudflare_api_token.gh_pages_cert_reissue_dns_edit",
   "doppler_secret.cf_api_token_dns_edit",
-  // #5274 Sub-PR 3.D (ADR-068) — the fresh LUKS git-data volume + its at-rest key +
+  // #5274 Sub-PR 3.D (ADR-068) — at BIRTH, the fresh LUKS git-data volume + its at-rest key +
   // its scoped read-only token ALL ride the operator's MAINTENANCE-WINDOW cutover apply
   // (the volume attaches to the RUNNING git-data host; guest-side cryptsetup unlocks it
   // at boot), NOT the #5566 per-PR-CI class. Same class as the git-data doppler_secrets above.
@@ -1561,9 +1448,12 @@ const OPERATOR_APPLIED_EXCLUSIONS = new Set<string>([
   //   operator's dashboard click. The prose here used to read "the config does not exist
   //   until the operator creates it (runbook precondition)" — true when written, and the
   //   precondition it referenced has been deleted, not merely automated.
+  //
+  //   `hcloud_volume.git_data_luks` is deliberately NOT in this set: the per-merge apply targets it so that its
+  //   delete protection reaches the live volume (GIT_DATA_PER_MERGE_VOLUME, rows GDV-1/GDV-2). The volume block
+  //   references no host, so that target pulls in no server. The ATTACHMENT stays here: it references the server.
   "random_password.git_data_luks",
   "doppler_secret.git_data_luks_key",
-  "hcloud_volume.git_data_luks",
   "hcloud_volume_attachment.git_data_luks",
   "doppler_service_token.git_data",
   // (#6977) The prd_git_data BRANCH CONFIG itself. An exclusion for the same reason as
@@ -1770,6 +1660,9 @@ const OPERATOR_APPLIED_EXCLUSIONS = new Set<string>([
   "hcloud_server_network.bastion",
   "hcloud_firewall_attachment.bastion",
 ]);
+// The one git-data dispatch address the per-merge apply ALSO targets, for updates only (GDV-1/GDV-2). The birth and rotate
+// dispatches name it too, so their "every -target is an exclusion" rows accept exactly this address.
+const GIT_DATA_PER_MERGE_VOLUME = "hcloud_volume.git_data_luks";
 // Operator-applied doppler_service_token exceptions to the "every token is CI-targeted"
 // assertion (#5566). A token belongs here ONLY when it is minted into an operator-created
 // config for host consumption (NOT published into a CI-consumed github_actions_secret),
@@ -3346,11 +3239,13 @@ describe("git-data-host-replace dispatch -target/-replace set (scoped; LUKS volu
     expect(declared('# resource "hcloud_volume" "git_data" {')).toHaveLength(0);
   });
 
-  test("every git-data-replace target's base address is an OPERATOR_APPLIED_EXCLUSION", () => {
+  test("every git-data-replace target's base address is an OPERATOR_APPLIED_EXCLUSION or the volume", () => {
     for (const t of [...gitDataTargets, ...replaceAddrs, ...gitDataRotateTargets, ...rotateReplaces]) {
       const base = t.replace(/\[.*$/, "");
-      expect(OPERATOR_APPLIED_EXCLUSIONS.has(base)).toBe(true);
+      expect([base, OPERATOR_APPLIED_EXCLUSIONS.has(base) || base === GIT_DATA_PER_MERGE_VOLUME]).toEqual([base, true]);
     }
+    // The plain replace never names the volume: it stays preserved by omission, whatever the per-merge apply targets.
+    expect([...gitDataTargets, ...replaceAddrs]).not.toContain(GIT_DATA_PER_MERGE_VOLUME);
   });
 
   test("the git-data job runs the sourced git_data_host_replace_gate before apply", () => {
@@ -6483,7 +6378,11 @@ const G2E_PINS: readonly G2ePin[] = [
 ];
 
 /** Defects (empty = GREEN) and the number of positive checks evaluated (a pass with zero checks is not a pass). */
-function g2eVerdict(src: { luks: string; host: string }, pins: readonly G2ePin[] = G2E_PINS): { defects: string[]; checks: number } {
+function g2eVerdict(
+  src: { luks: string; host: string },
+  pins: readonly G2ePin[] = G2E_PINS,
+  files: { luks: string; host: string } = { luks: "inngest-redis-luks.tf", host: "inngest-host.tf" },
+): { defects: string[]; checks: number } {
   const defects: string[] = [];
   let checks = 0;
   const stripped = { luks: g2eStrip(src.luks), host: g2eStrip(src.host) };
@@ -6491,7 +6390,7 @@ function g2eVerdict(src: { luks: string; host: string }, pins: readonly G2ePin[]
     const addr = `${pin.type}.${pin.name}`;
     const r = g2eResource(stripped[pin.file], pin.type, pin.name);
     if ("defect" in r) {
-      defects.push(`${addr}: ${r.defect} in ${pin.file === "luks" ? "inngest-redis-luks.tf" : "inngest-host.tf"}`);
+      defects.push(`${addr}: ${r.defect} in ${files[pin.file]}`);
       continue;
     }
     checks++;
@@ -6595,8 +6494,10 @@ describe("G2e attribute pin (#9879): the sole-copy attributes on EFFECTIVE text,
     expect(G2E_PINS.map((p) => `${p.type}.${p.name}`).sort()).toEqual([...SOLE_COPY_ADDRS].sort());
     const census = readFileSync(resolve(REPO_ROOT, "tests/scripts/test-infra-privileged-tier-census.sh"), "utf8");
     const g4h = [...(/G4H_EXPECTED = frozenset\(\{([^}]*)\}\)/.exec(census)?.[1] ?? "").matchAll(/"([a-z_]+\.[a-z_]+)"/g)].map((m) => m[1]);
-    expect(g4h.length, "G4H_EXPECTED is not found, not parsed or not the eight addresses (six inngest + two workspaces_luks) in the census suite").toBe(8); // six inngest + the two workspaces_luks entries
-    expect(g4h.filter((a) => !a.endsWith(".workspaces_luks")).sort()).toEqual([...SOLE_COPY_ADDRS].sort());
+    expect(g4h.length, "G4H_EXPECTED is not found, not parsed or not the nine addresses (six inngest, two workspaces_luks, the git-data volume) in the census suite").toBe(9);
+    // The git-data volume's attributes are pinned by GDV-1, in this file.
+    expect(g4h).toContain(GIT_DATA_PER_MERGE_VOLUME);
+    expect(g4h.filter((a) => !a.endsWith(".workspaces_luks") && a !== GIT_DATA_PER_MERGE_VOLUME).sort()).toEqual([...SOLE_COPY_ADDRS].sort());
     const v = g2eVerdict(live);
     expect(v.defects).toEqual([]);
     expect(v.checks).toBe(LIVE_CHECKS); // a verdict that evaluated nothing is not GREEN
@@ -8066,12 +7967,13 @@ describe("git-data-host-create dispatch -target set + birth-gate pairing (#6977)
     expect(targets.has("hcloud_server.git_data")).toBe(true);
   });
 
-  test("every -target is an OPERATOR_APPLIED_EXCLUSION (ADR-103)", () => {
+  test("every -target is an OPERATOR_APPLIED_EXCLUSION or the volume (ADR-103)", () => {
     // The property that keeps merging this PR from applying anything to git-data. If a
     // future -target is added here without a matching exclusion, the per-merge apply
-    // would start reaching it.
+    // would start reaching it. The volume is the one reviewed exception (GDV-1): a merge
+    // may update it in place, and the birth gate accepts it as create-or-no-op.
     const missing = GIT_DATA_BIRTH_TARGET_BASES.filter(
-      (a) => !OPERATOR_APPLIED_EXCLUSIONS.has(a),
+      (a) => !OPERATOR_APPLIED_EXCLUSIONS.has(a) && a !== GIT_DATA_PER_MERGE_VOLUME,
     );
     expect(missing).toEqual([]);
   });
@@ -8184,7 +8086,7 @@ describe("git-data-host-create dispatch -target set + birth-gate pairing (#6977)
 
   test("stripDispatchJobs removes the job's targets from the coverage set", () => {
     const stripped = extractAllTargets(stripDispatchJobs(wf));
-    // All are exclusions, so folding them in would assert per-merge coverage for
+    // All but the LUKS volume are exclusions, so folding them in would assert per-merge coverage for
     // a fan-out the per-merge apply deliberately never touches.
     expect(stripped.has("doppler_config.git_data_prd")).toBe(false);
     // Non-vacuity for the strip: the job block genuinely carries the target.
@@ -10320,6 +10222,9 @@ function missingAddrs(text: string, addrs: string[]): string[] {
 /** Join `\`-continued physical lines into logical lines (whitespace collapsed), as the shell reads them. */
 const joinContinuations = (t: string): string => t.replace(/\\\r?\n[ \t]*/g, " ");
 
+// Every counter the apply job validates as numeric.
+const COUNTERS = ["resource_deletes", "nested_deletes", "reboot_updates", "host_creates", "apex_move_orphans", "luks_rotations", "undecidable_entries", "relay_hello_key_changes", "tunnel_creates", "git_data_volume_changes"];
+
 /**
  * ALLOW-LIST of the statements permitted from the START of the apply step's `run:` block through the end of the luks
  * HALT. A deny-list ("no line with exit/return") cannot see `[[ "$HEAD_MSG" == *"[ack-luks]"* ]] && luks_rotations=0`
@@ -10345,7 +10250,6 @@ function destroyGuardPrefixViolations(lines: string[], readIdx: number, start: n
   const COUNTS = 'counts=$(jq -f "${GITHUB_WORKSPACE}/tests/scripts/lib/destroy-guard-filter-web-platform.jq" < tfplan.json)';
   const READ_RE = /^([a-z_]+)=\$\(echo "\$counts" \| jq -r '\.([a-z_]+)'\)$/;
   const GREP_RE = /^grep -F( -e (?:random_password|doppler_secret)\.[a-z_]+){6} -e 'Plan:' tfplan\.txt >&2 \|\| true$/;
-  const COUNTERS = ["resource_deletes", "nested_deletes", "reboot_updates", "host_creates", "apex_move_orphans", "luks_rotations", "undecidable_entries", "relay_hello_key_changes", "tunnel_creates"];
   // The hello-key HALT carries its OWN plan-line grep (two addresses); the luks block keeps the literal six-address form above.
   const RELAY_GREP_RE = /^grep -F -e random_bytes\.proxy_hello_hmac -e doppler_secret\.proxy_hello_hmac_key -e 'Plan:' tfplan\.txt >&2 \|\| true$/;
   const READS = [...COUNTERS, "plan_ok"];
@@ -10743,7 +10647,7 @@ describe("the web-class passphrase pair is reachable only from the apply job, wh
       expect(luksHaltViolations(m).join("\n")).toContain("numeric validation");
     });
     test("removing ANY single counter from the numeric validation is refused", () => {
-      for (const c of ["resource_deletes", "nested_deletes", "reboot_updates", "host_creates", "apex_move_orphans", "luks_rotations", "undecidable_entries", "relay_hello_key_changes", "tunnel_creates"]) {
+      for (const c of COUNTERS) {
         const m = mutate(applyCode, (l) => {
           const n = l.findIndex((x) => x.includes(`! "$${c}" =~ ^[0-9]+$`));
           const before = l[n];
@@ -15242,6 +15146,112 @@ describe("git-data primary IPv4: created per merge, never the server (keyward B-
     expect(gitDataPrimaryIpViolations({ ...tree, ...ipBody("ignore_changes  = [assignee_id, assignee_type]", "ignore_changes  = [\n      assignee_id,\n      assignee_type,\n    ]") })).toEqual([]);
     expect(gitDataPrimaryIpViolations({ ...tree, ipTf: `/* ${GIT_DATA_IP_HEADER} } */\n` + sub(tree.ipTf, "  lifecycle {", "  # inline comment before lifecycle\n  lifecycle {") })).toEqual([]);
   });
+});
+
+// (#14762, ADR-282) hcloud_volume.git_data_luks may hold the only copy of users' repositories. Two properties, both needed: the block
+// carries both protections, and the per-merge apply DELIVERS them. Delivery is half the guard: an undelivered
+// `delete_protection` leaves the live volume deletable, and it rides the next git-data-host-replace plan as a volume update
+// (the attachment depends on the volume), which git_data_host_replace_gate refuses as out_of_scope.
+const GIT_DATA_VOLUME_PINS: readonly G2ePin[] = [
+  { file: "luks", type: "hcloud_volume", name: "git_data_luks", protect: "lifecycle", deleteProtection: true },
+  // No lifecycle on the attachment: the sanctioned host replace replaces it (server_id is ForceNew).
+  { file: "luks", type: "hcloud_volume_attachment", name: "git_data_luks", protect: "none" },
+];
+type GitDataVolumeTree = { wf: string; luksTf: string; exclusions: ReadonlySet<string> };
+const GIT_DATA_APPLY_IF = "needs.preflight.outputs.skip != 'true' && (github.event_name == 'push' || inputs.apply_target == 'manual-rerun')";
+function gitDataVolumeVerdict(t: GitDataVolumeTree): { defects: string[]; checks: number } {
+  const { defects, checks } = g2eVerdict({ luks: t.luksTf, host: "" }, GIT_DATA_VOLUME_PINS, { luks: "git-data-luks.tf", host: "-" });
+
+  // Delivered by the saved plan of the push apply, not by any other step.
+  const doc = parseYaml(t.wf) as { on?: { push?: { branches?: string[]; paths?: string[] } }; jobs: { apply: { if?: string } } };
+  const paths = doc.on?.push?.paths ?? [];
+  // A negated path is fine for a separate root (`!…/infra/<dir>/**`), never for a file of this one.
+  const negated = paths.filter((x) => x.startsWith("!") && !/^!apps\/web-platform\/infra\/[a-z0-9-]+\/\*\*$/.test(x));
+  if (!doc.on?.push?.branches?.includes("main") || !paths.includes("apps/web-platform/infra/**") || negated.length) defects.push("the workflow no longer runs on an infra push to main");
+  if (doc.jobs.apply.if !== GIT_DATA_APPLY_IF) defects.push(`the apply job's if reads ${JSON.stringify(doc.jobs.apply.if)}`);
+  const applyJob = stripYamlViaHclRules(extractJobBlock(t.wf, "apply"));
+  const n = extractTargetsWithKeys(commandIn(applyJob, /^\s*terraform plan\b.*-out=tfplan/)).filter((a) => a === GIT_DATA_PER_MERGE_VOLUME).length;
+  if (n !== 1) defects.push(`the saved plan targets ${GIT_DATA_PER_MERGE_VOLUME} ${n} times (want 1)`);
+
+  // Nothing pulls the host in: no target in the job (either flag spelling), no lost exclusion.
+  for (const a of ["hcloud_volume_attachment.git_data_luks", "hcloud_server.git_data"]) {
+    if (new RegExp(`-target(?:=\\s*|\\s+)['"]?${escRe(a)}(?![A-Za-z0-9_-])`).test(joinContinuations(applyJob))) defects.push(`the apply job targets ${a}`);
+    if (!t.exclusions.has(a)) defects.push(`${a} left OPERATOR_APPLIED_EXCLUSIONS`);
+  }
+  if (t.exclusions.has(GIT_DATA_PER_MERGE_VOLUME)) defects.push(`${GIT_DATA_PER_MERGE_VOLUME} is an operator-applied exclusion`);
+
+  // Only `var.` references: any other can carry a host into the -target closure. server_id/automount would let a merge
+  // detach the store in place.
+  const vol = g2eResource(g2eStrip(t.luksTf), "hcloud_volume", "git_data_luks");
+  if ("body" in vol) {
+    const refs = [...vol.body.matchAll(/\b(?:local|data|module|[a-z0-9]+_[a-z0-9_]+)\.[A-Za-z0-9_]+/g)].map((m) => m[0]);
+    if (refs.length) defects.push(`closure: the volume references ${refs.join(", ")}`);
+    for (const k of ["server_id", "automount"]) if (new RegExp(`^\\s*${k}\\s*=`, "m").test(vol.body)) defects.push(`the volume sets ${k}`);
+  }
+  return { defects, checks };
+}
+describe("git-data LUKS volume: protected, and the protection is delivered per merge (#14762, ADR-282)", () => {
+  const tree: GitDataVolumeTree = {
+    wf: readFileSync(WEB_PLATFORM_WORKFLOW, "utf8"),
+    luksTf: readFileSync(resolve(INFRA_DIR, "git-data-luks.tf"), "utf8"),
+    exclusions: OPERATOR_APPLIED_EXCLUSIONS,
+  };
+
+  test("GDV-1: the live tree holds every property, and the volume's reference closure reaches no host", () => {
+    const v = gitDataVolumeVerdict(tree);
+    expect(v.defects).toEqual([]);
+    expect(v.checks).toBe(10); // volume 6 + attachment 4: a verdict that evaluated nothing is not GREEN
+    const c = refClosure([GIT_DATA_PER_MERGE_VOLUME]);
+    expect(c.has(GIT_DATA_PER_MERGE_VOLUME)).toBe(true); // non-vacuity: the block was found
+    expect([...c].filter((a) => a.startsWith("hcloud_server"))).toEqual([]);
+  });
+
+  test("GDV-2: every mutation is RED for its own reason", () => {
+    const vol = (fn: (b: string) => string) => ({ luksTf: g2eMutate(tree.luksTf, "hcloud_volume", "git_data_luks", fn) });
+    const att = (fn: (b: string) => string) => ({ luksTf: g2eMutate(tree.luksTf, "hcloud_volume_attachment", "git_data_luks", fn) });
+    const TARGET = `              -target=${GIT_DATA_PER_MERGE_VOLUME} \\\n`;
+    expect(tree.wf.split(TARGET).length - 1).toBe(1);
+    const wf = (to: string) => ({ wf: tree.wf.replace(TARGET, () => to) });
+    const without = (gone: string) => ({ exclusions: new Set([...OPERATOR_APPLIED_EXCLUSIONS].filter((a) => a !== gone)) });
+    const applyBlock = extractJobBlock(tree.wf, "apply");
+    const inApply = (from: string, to: string) => tree.wf.replace(applyBlock, () => applyBlock.replace(from, () => to));
+    const decoy = (text: string) =>
+      text.replace(/\n {2}apply:\n[\s\S]*?\n {4}steps:\n/, (m) => `${m}      - if: false\n        run: |\n          echo \\\n${TARGET}              done\n`);
+    expect(decoy(tree.wf)).not.toBe(tree.wf);
+    const rows: Array<[string, Partial<GitDataVolumeTree>, RegExp]> = [
+      ["delete_protection = false", vol((b) => b.replace(/(delete_protection\s*=\s*)true/, "$1false")), /hcloud_volume\.git_data_luks: delete_protection/],
+      ["delete_protection dropped", vol((b) => b.replace(/^[ \t]*delete_protection[ \t]*=.*\n/m, "")), /hcloud_volume\.git_data_luks: delete_protection/],
+      ["prevent_destroy = false", vol((b) => b.replace(/(prevent_destroy\s*=\s*)true/, "$1false")), /hcloud_volume\.git_data_luks: no lifecycle block/],
+      ["prevent_destroy commented out", vol((b) => b.replace(/^([ \t]*)prevent_destroy/m, "$1# prevent_destroy")), /hcloud_volume\.git_data_luks: no lifecycle block/],
+      ["ignore_changes hides a lifted lock", vol((b) => b.replace(/lifecycle \{\n/, "lifecycle {\n    ignore_changes = [delete_protection]\n")), /lifecycle carries ignore_changes/],
+      ["the volume block renamed", { luksTf: tree.luksTf.replace('"hcloud_volume" "git_data_luks"', '"hcloud_volume" "git_data_luks2"') }, /hcloud_volume\.git_data_luks: .* in git-data-luks\.tf/],
+      ["the volume references the host", vol((b) => b.replace("{\n", "{\n  server_id = hcloud_server.git_data.id\n")), /closure: the volume references hcloud_server\.git_data/],
+      ["the volume reaches the host through a local", vol((b) => b.replace("{\n", "{\n  name = local.gdv_name\n")), /closure: the volume references local\.gdv_name/],
+      ["the volume attached in place", vol((b) => b.replace("{\n", "{\n  server_id = var.git_data_host\n")), /the volume sets server_id/],
+      ["the volume auto-mounted", vol((b) => b.replace("{\n", "{\n  automount = true\n")), /the volume sets automount/],
+      ["prevent_destroy added to the attachment", att((b) => b.replace(/\n\}$/, "\n  lifecycle {\n    prevent_destroy = true\n  }\n}")), /hcloud_volume_attachment\.git_data_luks: carries a lifecycle/],
+      ["the per-merge -target dropped", wf(""), /saved plan targets hcloud_volume\.git_data_luks 0 times/],
+      ["the per-merge -target commented out", wf(TARGET.replace("-target=", "# -target=")), /saved plan targets hcloud_volume\.git_data_luks 0 times/],
+      ["the attachment made a per-merge target", wf(`${TARGET}              -target=hcloud_volume_attachment.git_data_luks \\\n`), /apply job targets hcloud_volume_attachment\.git_data_luks/],
+      ["the server made a target, space form", wf(`${TARGET}              -target hcloud_server.git_data \\\n`), /apply job targets hcloud_server\.git_data/],
+      ["the -target doubled", wf(TARGET + TARGET), /saved plan targets hcloud_volume\.git_data_luks 2 times/],
+      ["the -target moved to a step that never runs", { wf: decoy(wf("").wf) }, /saved plan targets hcloud_volume\.git_data_luks 0 times/],
+      ["the push clause neutered", { wf: inApply("(github.event_name == 'push' || inputs", "((github.event_name == 'push' && false) || inputs") }, /the apply job's if reads/],
+      ["the server made a target across a line break", wf(`${TARGET}              -target \\\n              hcloud_server.git_data \\\n`), /apply job targets hcloud_server\.git_data/],
+      ["the push trigger skips the file", { wf: tree.wf.replace(/^( +- )(['"]?)apps\/web-platform\/infra\/\*\*\2\n/m, "$&$1'!apps/web-platform/infra/git-data-luks.tf'\n") }, /no longer runs on an infra push/],
+      ["the push trigger lost main", { wf: tree.wf.replace(/^( +branches: *)\[ *main *\]|^( +branches:\n +- )main$/m, "$1$2[other]") }, /no longer runs on an infra push/],
+      ["the push trigger lost the infra path", { wf: tree.wf.replace(/^ +- ['"]?apps\/web-platform\/infra\/\*\*['"]?\n/m, "") }, /no longer runs on an infra push/],
+      ["the volume made an exclusion", { exclusions: new Set([...OPERATOR_APPLIED_EXCLUSIONS, GIT_DATA_PER_MERGE_VOLUME]) }, /is an operator-applied exclusion/],
+      ["the attachment leaves the exclusions", without("hcloud_volume_attachment.git_data_luks"), /hcloud_volume_attachment\.git_data_luks left/],
+      ["the server leaves the exclusions", without("hcloud_server.git_data"), /hcloud_server\.git_data left/],
+    ];
+    expect(rows.length).toBe(25); // a dropped row is a dropped proof
+    for (const [name, patch, want] of rows) {
+      for (const k of ["wf", "luksTf"] as const) if (patch[k] !== undefined) expect([name, patch[k] !== tree[k]]).toEqual([name, true]);
+      const got = gitDataVolumeVerdict({ ...tree, ...patch }).defects;
+      expect([name, got.some((m) => want.test(m))], `${name}: ${JSON.stringify(got)}`).toEqual([name, true]);
+    }
+  }, 60_000);
 });
 
 // ── Guard 2 (#12867 J-b2, CTO ruling R5): J-c's tunnel write needs no bastion state and no bridge ────────────────
