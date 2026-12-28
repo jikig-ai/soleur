@@ -122,7 +122,7 @@ ask_remote() {
   return 0
 }
 
-ask_remote || say "NOT PUSHED: no answer from the remote (offline, no access or timed out); the commit is safe locally"
+ask_remote || say "NOT PUSHED: no answer from the remote (offline, no access or timed out); the commit is saved, but only on this machine"
 [ -n "$R_DEFAULT" ] || say "NOT PUSHED: the remote does not name a default branch"
 [ "$BRANCH" != "$R_DEFAULT" ] || say "skipped: $B is the default branch"
 [ "$R_TIP" != "$HEAD_SHA" ] || say "up to date: $B is at $HEAD_SHA"
@@ -153,7 +153,7 @@ fi
 # rewrite, can come from another fetch URL, and does not exist in a bare or single-branch clone.
 have_base() { [ -n "$R_BASE" ] && git cat-file -e "$R_BASE^{commit}" 2>/dev/null; }
 have_base || bounded 40 git fetch --no-tags -q --recurse-submodules=no -- "$URLS" "refs/heads/$R_DEFAULT" </dev/null >/dev/null 2>&1
-have_base || say "NOT PUSHED: could not fetch the remote's default branch to compare with; the commit is safe locally"
+have_base || say "NOT PUSHED: could not fetch the remote's default branch to compare with; the commit is saved, but only on this machine"
 SCAN="$HERE/../../ship/scripts/prepush-secret-scan.sh"
 # stderr is captured with stdout for one fixed sentence; nothing from it is ever printed.
 S_OUT="$(SOLEUR_PREPUSH_SCAN_TIMEOUT=60 bash "$SCAN" --no-fetch --base "$R_BASE" 2>&1 </dev/null)"
@@ -170,7 +170,7 @@ case "$S_RC" in
   43)
     [ -n "$REASON" ] || say "NOT PUSHED: the secret scan gave no reason for not running"
     # A floor for a repository without a scan, by file name only: a second content scanner would drift.
-    NAMES="$(git log --no-merges --no-renames --diff-filter=A --name-only --format= -z "$HEAD_SHA" --not "$R_BASE" ${R_TIP:+"$R_TIP"} 2>/dev/null | tr '\0' '\n')" \
+    NAMES="$(git log --no-merges --no-renames --ignore-submodules=none --diff-filter=A --name-only --format= -z "$HEAD_SHA" --not "$R_BASE" ${R_TIP:+"$R_TIP"} 2>/dev/null | tr '\0' '\n')" \
       || say "NOT PUSHED: could not list the files in the unpushed commits"
     if printf '%s\n' "$NAMES" | LC_ALL=C grep -E '(^|/)(\.env(\.[^/]+)?|[^/]+\.(pem|key)|id_(rsa|dsa|ecdsa|ed25519))$' \
       | LC_ALL=C grep -Ev '\.(example|sample|template|dist)$' >/dev/null; then
@@ -186,11 +186,11 @@ case "$S_RC" in
     case "$S_OUT" in
       *"No finding commit is on origin"*)
         if [ "$(field published)" != '?' ] && { [ -z "$R_TIP" ] || [ "$R_TIP" = "$TRACKED" ]; }; then
-          say "NOT PUSHED: the secret scan found something; it is not published yet, so remove it from the commit$KEEP"
+          say "NOT PUSHED: the secret scan found a possible password or key; it is not published yet, so remove it from the commit$KEEP"
         fi
         ;;
     esac
-    say "NOT PUSHED: the secret scan found something; treat it as published and rotate it first$KEEP"
+    say "NOT PUSHED: the secret scan found a possible password or key; it may already be public, so first replace it with a new one at the service it belongs to$KEEP"
     ;;
   *) say "NOT PUSHED: the secret scan did not finish (exit $S_RC ${REASON:-no reason})" ;;
 esac
@@ -202,8 +202,8 @@ bounded 60 git push --no-follow-tags --recurse-submodules=no origin "$HEAD_SHA:$
 P_RC=$?
 if [ "$P_RC" -ne 0 ]; then
   # A push can arrive and still report failure (a dropped connection, a timeout).
-  ask_remote || say "NOT PUSHED: the remote stopped answering during the push; the commit is safe locally"
+  ask_remote || say "NOT PUSHED as far as we can tell: the remote stopped answering during the push; the commit is saved on this machine"
   [ "$R_TIP" = "$HEAD_SHA" ] \
-    || say "NOT PUSHED: refused by the remote or by a pre-push hook, or cut off after 60 seconds; the commit is safe locally. If it happens again, find the cause (a secret in a commit is one): every later push will fail too"
+    || say "NOT PUSHED: refused by the remote or by a pre-push hook, or cut off after 60 seconds; the commit is saved, but only on this machine. If it happens again, find the cause (a secret in a commit is one): every later push will fail too"
 fi
 say "pushed $HEAD_SHA to $B$NOTE"

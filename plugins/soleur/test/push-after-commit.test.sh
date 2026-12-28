@@ -239,13 +239,13 @@ world; P="$(mirror public)"; assert_fixture_dir "$P"; w remote set-url --push or
 eq "another push URL: both commits arrived there" "$(git -C "$P" rev-parse refs/heads/feat)" "$(head_of)"; eq "another push URL: the fetch side is untouched" "$(tip feat)" none
 w checkout -q main; script "$W/secret.txt" <<<SECRETMARK; w add secret.txt; w commit -q -m private; w push -q "$O" main; w fetch -q origin
 w checkout -q -b feat3; add "$W" src/three.txt; run STUB_FIND=SECRETMARK
-has "private main, public push URL: the scan sees it" "NOT PUSHED: the secret scan found something"
+has "private main, public push URL: the scan sees it" "NOT PUSHED: the secret scan found a possible password or key"
 if git -C "$P" rev-parse --verify --quiet refs/heads/feat3 >/dev/null; then fail "private main: it was published"; else pass "private main: nothing published"; fi
 
 world; w checkout -q main; script "$W/secret.txt" <<<SECRETMARK; w add secret.txt; w commit -q -m oops; w push -q origin main; w fetch -q origin
 w checkout -q -b late; add "$W" src/late.txt; other; x reset -q --hard HEAD~1; x push -q -f origin main
 run STUB_FIND=SECRETMARK
-has "main was purged on the remote: a stale clone does not bring it back" "NOT PUSHED: the secret scan found something"; eq "purged main: untouched" "$(tip late)" none
+has "main was purged on the remote: a stale clone does not bring it back" "NOT PUSHED: the secret scan found a possible password or key"; eq "purged main: untouched" "$(tip late)" none
 
 world; other; add "$X" theirs.txt; x push -q origin main; run PATH="$SANDBOX/shim:$PATH" SHIM_LOG="$SANDBOX/shim.log" SHIM_NOFETCH=1
 has "the base cannot be fetched: not pushed" "NOT PUSHED: could not fetch the remote's default branch"; eq "no base: untouched" "$(tip feat)" none; eq "no base: no scan" "$(calls)" 0
@@ -324,15 +324,15 @@ has "the scan read another commit" "NOT PUSHED: the secret scan read another com
 UNPUB="No finding commit is on origin (as far as the local remote-tracking refs know)"
 eq "the real scan still prints that sentence" "$(grep -c 'No finding commit is on origin' "$SCAN_SRC")" 1
 world; run STUB_RC=1 STUB_ERR="$UNPUB" STUB_REASON="t published=?"
-has "finding, the scan could not tell whether it is published" "treat it as published"
+has "finding, the scan could not tell whether it is published" "it may already be public"
 world; run STUB_RC=1 STUB_ERR="$UNPUB"
 has "finding, nothing published" "not published yet"; not "finding, nothing published: no tip to keep" "rewrite only"
 world; run; w fetch -q origin; t="$(tip feat)"; add "$W" src/two.txt; run STUB_RC=1 STUB_ERR="$UNPUB"
 has "finding after a push: keep the published part" "not published yet, so remove it from the commit; rewrite only commits after $t"
 w update-ref -d refs/remotes/origin/feat; run STUB_RC=1 STUB_ERR="$UNPUB"
-has "finding, no local copy of the branch: treat as published" "treat it as published and rotate it first; rewrite only commits after $t"
+has "finding, no local copy of the branch: treat as published" "at the service it belongs to; rewrite only commits after $t"
 world; run STUB_RC=1 STUB_ERR="secret SECRET-TEXT"
-has "finding, not said to be unpublished" "treat it as published"; not "the scan's text is not repeated" "SECRET-TEXT"
+has "finding, not said to be unpublished" "it may already be public"; not "the scan's text is not repeated" "SECRET-TEXT"
 
 script "$SANDBOX/do-commit.sh" <<'DO'
 echo late > late.txt; git add late.txt; git commit -q -m late
