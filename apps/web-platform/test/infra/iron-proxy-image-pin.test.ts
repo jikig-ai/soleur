@@ -2313,6 +2313,9 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     "scripts/iron-proxy-image-mirror.sh",
     // #14436: builds and scans our own image from a recipe; publishes nothing
     "scripts/iron-proxy-build.sh",
+    // The tag-authorship guard and its mutation rows: they declare the build script's one fetch of upstream's release tag.
+    "scripts/battery-tag-authorship.test.sh",
+    "scripts/battery-tag-authorship-mutations.test.sh",
     // the classifier both Grype callers share; names the image in a comment
     "scripts/lib/injector-image-cve.jq",
     "scripts/lib/injector-scan/canary.jq",
@@ -3287,6 +3290,35 @@ describe("Guard B1 — a recipe is complete and names what it builds (#14436)", 
   it("the recipes' repository is the one the daily watcher reads releases and advisories of", () => {
     const watched = /^readonly UPSTREAM_GH_REPO="([^"]+)"$/m.exec(read(path.join(REPO_ROOT, "scripts/egress-injector-watch.sh")))?.[1];
     expect(entries.map((e) => parseRecipe(e).values.SOURCE_REPO)).toEqual(entries.map(() => `https://github.com/${watched}`));
+  });
+
+  // A git hook exports GIT_DIR, and it beats `git -C`: the build's fetch would write upstream's tag into that repository. The stub
+  // git stops the script at its first `git init` and says which repository variables were still set there.
+  it("the build script's own git never works in the caller's repository", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gitdir-"));
+    try {
+      const bin = path.join(dir, "bin");
+      mkdirSync(bin);
+      const realGit = spawnSync("bash", ["-c", "command -v git"], { encoding: "utf8", env: childEnv() }).stdout.trim();
+      expect(realGit).toMatch(/^\//);
+      writeFileSync(path.join(bin, "docker"), `#!/usr/bin/env bash\necho 'Driver Options: image="${BK}"'\n`);
+      writeFileSync(
+        path.join(bin, "git"),
+        `#!/usr/bin/env bash\n[[ "$1" == init ]] || exec "${realGit}" "$@"\necho "INIT dir=\${GIT_DIR-unset} work=\${GIT_WORK_TREE-unset} index=\${GIT_INDEX_FILE-unset}" >&2\nexit 1\n`,
+      );
+      for (const t of ["docker", "git"]) chmodSync(path.join(bin, t), 0o755);
+      const caller = path.join(dir, "caller");
+      const r = spawnSync("bash", [BUILD_SCRIPT, "--recipe", entries[0].name.replace(/\.env$/, ""), "--out", path.join(dir, "out")], {
+        encoding: "utf8",
+        timeout: 15_000,
+        env: cleanEnv({ PATH: `${bin}:${process.env.PATH}`, GIT_DIR: caller, GIT_WORK_TREE: caller, GIT_INDEX_FILE: path.join(caller, "index") }),
+      });
+      expect(r.stderr).toMatch(/^INIT dir=unset work=unset index=unset$/m);
+      expect(r.stderr).toMatch(/stage=source git init failed/);
+      expect(existsSync(caller)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("the build script's parser reads every committed recipe the way this test does", () => {

@@ -153,7 +153,8 @@ if [[ "$MODE" == "scan" ]]; then
   exit 0
 fi
 
-# The caller's git settings change nothing below.
+# The caller's git settings change nothing below. A preset GIT_DIR would: it beats `git -C`, so the build's fetch would write
+# upstream's tag into the caller's repository.
 while IFS= read -r name; do unset "$name"; done < <(compgen -e | grep '^GIT_' || true)
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0
 
@@ -192,6 +193,7 @@ SRC="$OUT/src" LAYOUT="$OUT/layout"
 [[ "$REHEARSE" -eq 0 ]] || umask 077
 git init -q "$SRC" || fail source "git init failed"
 for try in 1 2 3; do
+  # repo-boundary-tag-exempt: writes upstream's release tag into the new repository this script made under --out, never the caller's; re-review trigger: void if $SRC stops being that new repository or the GIT_* unset above goes
   timeout -k 5 180 git -C "$SRC" fetch -q --no-tags "${R[SOURCE_REPO]}" "${R[SOURCE_COMMIT]}" "refs/tags/${R[BASE_TAG]}:refs/tags/${R[BASE_TAG]}" && break
   [[ "$try" -lt 3 ]] || fail source "could not fetch ${R[SOURCE_COMMIT]} and ${R[BASE_TAG]} from ${R[SOURCE_REPO]} in 3 tries"
   sleep $((try * 5))
