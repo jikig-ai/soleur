@@ -395,17 +395,17 @@ discoverability_test:
 
 ### Pre-merge (PR)
 
-- [ ] AC1. `python3 scripts/regenerate-shard-manifest.py` with the qualifying runs as `--timings-dir` inputs (nine; at least five) and `--write` was run for both groups; both table headers name those runs, and both summaries say `0 at floor` apart from suites named in the commit message.
-- [ ] AC2. Each pricing run has head commit S, event `workflow_dispatch`, 15 of 15 shard legs successful and `jobs=1` in every file. The PR body lists S and the run ids.
-- [ ] AC3. `bash scripts/test-all-corpus-weight-budget.test.sh` passes, and `grep -c '^tests/scripts/registry-gate-mutation-battery' scripts/suite-weight-exemptions.tsv` prints 0.
-- [ ] AC4. The saved refusal output, pasted in the PR body, names only rows among `r2-state-move`, `pre-push-ratchet-lane` and `lint-encryption-posture`, and the runbook gives each one's reason.
-- [ ] AC5. `bash scripts/test-all-fast-tier-budget.test.sh` and `bash scripts/workflow-consumer-suites.sh --census-check` pass.
-- [ ] AC6. `git diff origin/main` raises no cap, bound, timeout or exemption cap: `CORPUS_SUITE_CAP_MS`, `LOCAL_FAST_CAP_MS`, `LOCAL_FAST_TOTAL_CAP_MS`, `CENSUS_BUDGET_MS`, `CENSUS_WALL_MS`, `_suite_budget_ms`, `timeout 300`.
-- [ ] AC7. For every suite in the table, the sorted row labels before and after are identical apart from temp paths, and no floor or expected count was lowered. The counts are in the PR body.
-- [ ] AC8. Registry battery: 74 caught, 0 survived, 4 documented-unreachable, 78 dispatched, with per-label verdicts identical with the flag on and off.
-- [ ] AC9. The one-off proofs in Guards 1 to 4 are in the PR body: the real deletion of Case 23, the same files installed with and without `gitleaks`, and byte-identical output from the shell-trace lint.
-- [ ] AC10. `test-all-infra-coverage-notice` prices under 600000 ms with no exemption row.
-- [ ] AC11. The runbook entry records per-leg predictions and the spread for both groups; ADR-240 carries the amendment; `prototypes/` is gone.
+- [x] AC1. `python3 scripts/regenerate-shard-manifest.py` with the qualifying runs as `--timings-dir` inputs (nine; at least five) and `--write` was run for both groups; both table headers name those runs, and both summaries say `0 at floor` apart from suites named in the commit message.
+- [x] AC2. Each pricing run has head commit S, event `workflow_dispatch`, 15 of 15 shard legs successful and `jobs=1` in every file. The PR body lists S and the run ids.
+- [x] AC3. `bash scripts/test-all-corpus-weight-budget.test.sh` passes, and `grep -c '^tests/scripts/registry-gate-mutation-battery' scripts/suite-weight-exemptions.tsv` prints 0.
+- [x] AC4. The saved refusal output, pasted in the PR body, names only rows among `r2-state-move`, `pre-push-ratchet-lane` and `lint-encryption-posture`, and the runbook gives each one's reason.
+- [x] AC5. `bash scripts/test-all-fast-tier-budget.test.sh` and `bash scripts/workflow-consumer-suites.sh --census-check` pass.
+- [x] AC6. `git diff origin/main` raises no cap, bound, timeout or exemption cap: `CORPUS_SUITE_CAP_MS`, `LOCAL_FAST_CAP_MS`, `LOCAL_FAST_TOTAL_CAP_MS`, `CENSUS_BUDGET_MS`, `CENSUS_WALL_MS`, `_suite_budget_ms`, `timeout 300`.
+- [x] AC7. For every suite in the table, the sorted row labels before and after are identical apart from temp paths, and no floor or expected count was lowered. The counts are in the PR body.
+- [x] AC8. Registry battery: 74 caught, 0 survived, 4 documented-unreachable, 78 dispatched, with per-label verdicts identical with the flag on and off.
+- [x] AC9. The one-off proofs in Guards 1 to 4 are in the PR body: the real deletion of Case 23, the same files installed with and without `gitleaks`, and byte-identical output from the shell-trace lint.
+- [x] AC10. `test-all-infra-coverage-notice` prices under 600000 ms with no exemption row.
+- [x] AC11. The runbook entry records per-leg predictions and the spread for both groups; ADR-240 carries the amendment; `prototypes/` is gone.
 - [ ] AC12. The PR body has `Closes #14478`, `Ref #11556`, `Ref #14345`, `Ref #11679`, and the PR's own required checks are green.
 
 ### Post-merge
@@ -427,7 +427,7 @@ All of these run from the command line, by the agent that ships the PR.
 
 ## Test Scenarios
 
-The Guard Contract holds the scenarios for the changed suites. The generator's own behaviour is covered by `scripts/regenerate-shard-manifest.test.sh`, which passes on fresh tables (239 of 239).
+The Guard Contract holds the scenarios for the changed suites. The generator's own behaviour is covered by `plugins/soleur/test/regenerate-shard-manifest.test.sh`, which passes on fresh tables (239 of 239).
 
 ## Risks and Sharp Edges
 

@@ -358,9 +358,10 @@ measured the code before the PR. The rules and their reasons are in ADR-240,
 1. Commit two things: the number of runs (nine for #14478, never fewer than five) and
    the list of suites whose growth may be acknowledged. Only a suite that gained
    coverage may be on the list.
-2. Finish every suite edit, merge main and push. That commit is **S**. Keep the PR a
-   draft with auto-merge off, and push nothing until the window is full: a dispatch
-   runs the branch head.
+2. Finish every suite edit **and the code review**, merge main and push. That commit is
+   **S**. A review fix to a priced suite after S voids the window: it cost #14478 nine
+   runs. Keep the PR a draft with auto-merge off, and push nothing until the window is
+   full, review attestation commits included: a dispatch runs the branch head.
 3. Dispatch one run per workflow at a time. `ci.yml` groups dispatches by commit and
    the monitor has one dry-run group for all branches, so a third run cancels the
    pending one:
