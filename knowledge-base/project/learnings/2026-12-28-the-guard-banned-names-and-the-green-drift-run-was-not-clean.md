@@ -23,9 +23,9 @@ tags:
 PR A of #14331 takes the Terraform state key away from the pull-request `plan` job and from two token relays. Two things in it
 looked finished and were not.
 
-1. **The guard on the job.** Its property is "one way to a secret". The first version looked for three literal strings. Reviewers
-   passed `toJSON(secrets)`, `github['token']` and `format()` through it. The second version refused every expression that was not
-   listed, and a script that the credentials step starts could still hold the token. The third version pins that step.
+1. **The guard on the job.** Its property is "one way to a secret". The first version looked for three literal strings; `toJSON(secrets)`
+   and `github['token']` passed. The second matched a pattern of known spellings; `format()` passed. The third refused every expression that
+   was not listed, and a script that the credentials step starts could still hold the token. The fourth pins that step.
 2. **The drift condition.** The acceptance criterion said "the latest drift run is clean". The run was green. Its log said
    `Drift detected in web-platform`, with six pending changes, one of them a replace of the bastion server. The drift workflow
    ends green when it finds drift; it reports the drift in a standing issue (#10835).
@@ -33,7 +33,7 @@ looked finished and were not.
 ## Solution
 
 1. A closed list of what is allowed (expressions, step keys, workflow keys, `env` blocks) plus a digest of the one step that holds the
-   token. The header names the threat model (accidental drift) and every shape that the guard does not see.
+   token. The header names the threat model (accidental drift) and the shapes known not to be seen.
 2. The criterion now tests the property that it stood for: no pending change is one that this merge applies. The evidence is the
    list of addresses in the drift run, the push apply's `-target` list with its dependencies, and the last push apply, which left the
    same six untouched. The PR body names all six.
@@ -52,7 +52,7 @@ looked finished and were not.
 
 ## Session Errors
 
-1. **The credential guard was fixed by instance twice before it was fixed by class.** Recovery: closed lists and a digest in round 3.
+1. **The credential guard was fixed by instance twice before it was fixed by class.** Recovery: closed lists in round 2 and a digest in round 3.
    **Prevention:** for a guard with an "only" in its property, start from the list of allowed forms, and ask what the allowed code can start.
 2. **Two Python checks inside shell suites crashed, and their rows passed on empty output.** Recovery: `|| echo "the census did not run"`,
    so that a crash prints a violation. **Prevention:** a check that passes on empty output needs a line that proves that it ran.
