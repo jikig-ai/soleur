@@ -210,8 +210,8 @@ env:
   # documentation or AI output per the 2026-03-21 server-provisioning learning,
   # Session Error #4; re-verified at /work time). Kept byte-identical to
   # apply-deploy-pipeline-fix.yml's pins so both bridges install the same binary.
-  CLOUDFLARED_VERSION: "2026.10.4"
-  CLOUDFLARED_SHA256: "ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42"
+  CLOUDFLARED_VERSION: "2026.12.0"
+  CLOUDFLARED_SHA256: "55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef"
 
 jobs:
   preflight:
@@ -529,6 +529,8 @@ jobs:
               -target=github_repository_environment_deployment_policy.infra_privileged_main \
               -target=github_repository_environment.key_rotate_approval \
               -target=github_repository_environment_deployment_policy.key_rotate_approval_main \
+              -target=github_repository_environment.iron_proxy_publish_approval \
+              -target=github_repository_environment_deployment_policy.iron_proxy_publish_approval_main \
               -target=github_repository_environment.fr_s2_probe \
               -target=github_repository_environment_deployment_policy.fr_s2_probe_main \
               -target=github_repository_environment_deployment_policy.workspaces_luks_cutover_main \
@@ -3520,8 +3522,8 @@ jobs:
           # and `secrets: inherit` does not apply because this is not a reusable-workflow call.
           doppler-token: ${{ secrets.DOPPLER_TOKEN_PRD }}
           # Kept in step with reusable-release.yml's invocation; both are SHA-pinned.
-          cloudflared-version: "2026.10.4"
-          cloudflared-sha256: "ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42"
+          cloudflared-version: "2026.12.0"
+          cloudflared-sha256: "55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef"
 
       - name: Restore production's pinned image set from GHCR
         # NO `continue-on-error`. This is the step that ends the empty-store window; a

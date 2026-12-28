@@ -1,0 +1,4 @@
+# The Grype settings for every scan of the iron-proxy image (the daily watcher and the build's scan). Both pass
+# it with --config, so that a .grype.yaml in the working or home directory, which could hide findings, is not read.
+# It must hold no ignore rule (plugins/soleur/test/scheduled-egress-injector-watch.test.sh).
+ignore: []
