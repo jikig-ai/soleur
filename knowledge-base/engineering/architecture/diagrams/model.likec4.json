@@ -1465,7 +1465,7 @@
 },
 "technology": "Cloudflare R2 (EU jurisdiction)",
 "description": {
-"txt": "PLANNED, NOT BUILT (#14799, ADR-356, status adopting). Dedicated EU-jurisdiction R2 bucket, proposed on a separate Cloudflare account that holds only backup buckets and whose real bucket no CI job can write to (the owner has not agreed to that account yet). Nightly sets: each repository (git bundle, shallow file, save-ordering counters) and the file list, whose digest the host reports to Better Stack. Everything is encrypted with age on the git-data host before upload, under opaque object names. The LUKS header and the root disk are not copied. Lock and expiry: daily 7 days, weekly 28 days; handover 7 days without a lock; anything else expires after 30 days. The recovery key is kept offline by the owner; Cloudflare, Doppler and GitHub never hold it. No account, bucket, key or job exists until the owner's separate typed go for each step."
+"txt": "PLANNED, NOT BUILT, postponed by the owner on 2026-12-28 (#14799, ADR-356, status proposed). Dedicated EU-jurisdiction R2 bucket, proposed on a separate Cloudflare account that holds only backup buckets and whose real bucket no CI job can write to (the owner has not agreed to that account yet). Nightly sets: each repository (git bundle, shallow file, save-ordering counters) and the file list, whose digest the host reports to Better Stack. Everything is encrypted with age on the git-data host before upload, under opaque object names. The LUKS header and the root disk are not copied. Lock and expiry: daily 7 days, weekly 28 days; handover 7 days without a lock; anything else expires after 30 days. The recovery key is kept offline by the owner; Cloudflare, Doppler and GitHub never hold it. No account, bucket, key or job exists until the owner's separate typed go for each step."
 },
 "title": "git-data Backup Store (planned, not built)",
 "kind": "database",
@@ -22358,20 +22358,20 @@
 "size": "md"
 },
 "description": {
-"txt": "PLANNED, NOT BUILT (#14799, ADR-356, status adopting). Dedicated EU-jurisdiction R2 bucket, proposed on a separate Cloudflare account that holds only backup buckets and whose real bucket no CI job can write to (the owner has not agreed to that account yet). Nightly sets: each repository (git bundle, shallow file, save-ordering counters) and the file list, whose digest the host reports to Better Stack. Everything is encrypted with age on the git-data host before upload, under opaque object names. The LUKS header and the root disk are not copied. Lock and expiry: daily 7 days, weekly 28 days; handover 7 days without a lock; anything else expires after 30 days. The recovery key is kept offline by the owner; Cloudflare, Doppler and GitHub never hold it. No account, bucket, key or job exists until the owner's separate typed go for each step."
+"txt": "PLANNED, NOT BUILT, postponed by the owner on 2026-12-28 (#14799, ADR-356, status proposed). Dedicated EU-jurisdiction R2 bucket, proposed on a separate Cloudflare account that holds only backup buckets and whose real bucket no CI job can write to (the owner has not agreed to that account yet). Nightly sets: each repository (git bundle, shallow file, save-ordering counters) and the file list, whose digest the host reports to Better Stack. Everything is encrypted with age on the git-data host before upload, under opaque object names. The LUKS header and the root disk are not copied. Lock and expiry: daily 7 days, weekly 28 days; handover 7 days without a lock; anything else expires after 30 days. The recovery key is kept offline by the owner; Cloudflare, Doppler and GitHub never hold it. No account, bucket, key or job exists until the owner's separate typed go for each step."
 },
 "tags": [],
 "notation": "Data store",
 "technology": "Cloudflare R2 (EU jurisdiction)",
 "kind": "database",
-"x": 10528,
+"x": 10523,
 "y": 2763,
-"width": 375,
+"width": 386,
 "height": 233,
 "labelBBox": {
 "x": 18,
 "y": 34,
-"width": 339,
+"width": 351,
 "height": 163
 }
 },
@@ -26088,16 +26088,16 @@
 2688
 ],
 [
-13030,
+13034,
 2824
 ],
 [
-11461,
+11472,
 2865
 ],
 [
-10915,
-2876
+10921,
+2875
 ]
 ],
 "labelBBox": {
@@ -28542,15 +28542,15 @@
 2503
 ],
 [
-9001,
-2768
+9000,
+2767
 ],
 [
-10069,
-2849
+10060,
+2848
 ],
 [
-10517,
+10512,
 2871
 ]
 ],

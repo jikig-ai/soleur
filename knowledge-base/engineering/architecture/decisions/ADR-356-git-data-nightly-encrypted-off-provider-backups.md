@@ -1,6 +1,6 @@
 ---
 title: "git-data nightly encrypted off-provider backups with a tested restore"
-status: adopting
+status: proposed
 date: 2026-12-27
 issue: 14799
 related: [8571, 13350, 13633, 14711, 14712, 14762, 14796, 14804, 14810, 14811]
@@ -11,7 +11,11 @@ brand_survival_threshold: single-user incident
 
 # ADR-356: git-data nightly encrypted off-provider backups with a tested restore
 
-> **Status: adopting. Nothing described here exists yet:** no bucket, key, script, alert or host change. Every step in "Order of work" marked "go" needs its own typed go from the owner. The CTO set this rule: `accepted` only after step 12 has passed and one full 28-day cycle has been measured.
+> **Status: proposed, and postponed by the owner on 2026-12-28.** The design is finished, but nothing is being built and no step below may start. **Pick it up again before any step that could remove the web hosts' working copies, such as replacing web-1 (#14081).** It then needs about a month of lead time for the notice to users, plus the build. Until then, the build phase of the Soleur workflow is to push after each commit, so that less work exists only on our servers.
+>
+> **Why it can wait.** The web hosts keep each workspace's working copy on their own volumes, so losing the git-data volume alone should lose little or nothing. The last recorded count (2026-12-02) found no account of an outside user. **What stays at risk:** both copies are at Hetzner, a user can skip connecting GitHub, and the automatic sync sends only `knowledge-base/` there.
+>
+> **Nothing described here exists yet:** no bucket, key, script, alert or host change. Every step in "Order of work" marked "go" needs its own typed go from the owner. The CTO set this rule: `accepted` only after step 12 has passed and one full 28-day cycle has been measured.
 
 **Sources.** On 2026-12-27: issue #14799 and its three comments (CTO agent design, CLO agent ruling, the owner's acceptance of two risks), then one ruling by each agent on the first draft. On 2026-12-28, after two reviews of PR #14803: two more by the CTO and three by the CLO. Where they differ, the later one holds. Code claims were read on `origin/main` at `06f0974c78`, and those new on 2026-12-28 at `a8c24414d9` and `800912415c`. Vendor claims were read on 2026-12-27.
 
@@ -19,7 +23,7 @@ brand_survival_threshold: single-user incident
 
 ## Context
 
-The git-data store holds one bare repository per workspace on a single encrypted Hetzner volume (`hcloud_volume.git_data_luks`, 10 GB). It has no second copy: the audit of 2026-12-23 (`knowledge-base/legal/audits/2026-12-23-od12-backup-window-verification-14404.md`) read zero Hetzner snapshots and backups. Since 2026-12-28 (#14804) the volume is protected against deletion, but that is not a copy. If it is lost, so is every piece of saved work that is not also on GitHub.
+The git-data store holds one bare repository per workspace on a single encrypted Hetzner volume (`hcloud_volume.git_data_luks`, 10 GB). It has no second copy: the audit of 2026-12-23 (`knowledge-base/legal/audits/2026-12-23-od12-backup-window-verification-14404.md`) read zero Hetzner snapshots and backups. Since 2026-12-28 (#14804) the volume is protected against deletion, but that is not a copy. The web hosts hold the working copies on their own volumes, so work is lost for good when both the store and the web host's copy are gone and the work is not on GitHub. All of these volumes are at Hetzner.
 
 Constraints that shaped the design:
 
@@ -372,6 +376,8 @@ Rulings 1 to 11 were made on 2026-12-27; four of them were changed on 2026-12-28
 | 20 | Can a changed setting redirect the backups? | CTO | No: bucket, address and recipient are constants in the pinned download (section 5). |
 
 ## Still open with the owner
+
+Not needed while the design is postponed (2026-12-28). They come back when it is picked up again.
 
 1. **Open a separate Cloudflare account?** The CTO recommends yes: it costs $0 a month at today's size, and with the existing account one of our automated jobs could delete both the data and its backups. The CLO allows either and also prefers a separate one.
 2. **Where do the two copies of the recovery key live?** Two offline copies in two buildings, both in the EEA. The CTO and the CLO advise the owner directly. The places chosen are recorded privately and never in this repository, which is public. The list A record says only that the condition is met, and on which date.
