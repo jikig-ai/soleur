@@ -20,7 +20,6 @@ import {
   codeTree,
   diskReader,
   globPrefix,
-  importClosure,
   moduleEdges,
   overlay,
   PRODUCTION_FILES,
@@ -55,6 +54,7 @@ const IMPORT_META_GLOB_RE =
   /\bimport\b[\s\S]{0,80}\.\s*meta\b[\s\S]{0,80}(?:\.\s*glob(?:Eager)?\b|\[\s*["'`]glob(?:Eager)?["'`])/;
 
 const scan1FileCache = new Map<string, { src: string; problems: string[] }>();
+const scan2EdgesCache = new Map<string, { src: string; edges: ReturnType<typeof moduleEdges>; evasive: boolean }>();
 const diskContentCache = new Map<string, string | undefined>();
 const memoizedDiskReader: SourceReader = (file) => {
   if (diskContentCache.has(file)) return diskContentCache.get(file);
@@ -194,14 +194,22 @@ function runScan2(read: SourceReader, extraSpikeFiles: readonly string[] = []): 
     checkedCount += 1;
     const isTest = file.endsWith(".test.ts");
 
-    const stripped = stripComments(src, file);
-    if (file !== `${SPIKE_PREFIX}boundary-guard.test.ts` && file !== `${SPIKE_PREFIX}second-bundle-gate.ts`) {
-      if (EVASIVE_LOADER_RE.test(stripped)) {
-        problems.push(`scan2-evasive-loader: ${file}`);
-      }
+    let cached = scan2EdgesCache.get(file);
+    if (!cached || cached.src !== src) {
+      const stripped = decodeJsEscapes(stripComments(src, file));
+      const evasive =
+        file !== `${SPIKE_PREFIX}boundary-guard.test.ts` &&
+        file !== `${SPIKE_PREFIX}second-bundle-gate.ts` &&
+        EVASIVE_LOADER_RE.test(stripped);
+      cached = { src, edges: moduleEdges(src, file), evasive };
+      scan2EdgesCache.set(file, cached);
     }
 
-    for (const edge of moduleEdges(src, file)) {
+    if (cached.evasive) {
+      problems.push(`scan2-evasive-loader: ${file}`);
+    }
+
+    for (const edge of cached.edges) {
       if (edge.spec === null) {
         problems.push(`scan2-computed-import: ${file}`);
         continue;
@@ -226,15 +234,48 @@ function runScan2(read: SourceReader, extraSpikeFiles: readonly string[] = []): 
     }
   }
 
-  // Also check closure stays strictly inside spike + source-scan
-  const cl = importClosure(spikeFiles, read, {
-    types: true,
-    stopAt: (f) => f === SOURCE_SCAN_HELPER,
-  });
-  for (const u of cl.unresolved) {
-    problems.push(`scan2-closure-unresolved: ${u}`);
+  // Also check closure stays strictly inside spike + source-scan (reusing cached edges)
+  const seen = new Set<string>();
+  const queue = [...spikeFiles];
+  while (queue.length > 0) {
+    const file = queue.shift() as string;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    if (file === SOURCE_SCAN_HELPER) continue;
+    const src = read(file);
+    if (src === undefined) {
+      problems.push(`scan2-closure-unresolved: ${file}: unreadable`);
+      continue;
+    }
+    let cached = scan2EdgesCache.get(file);
+    if (!cached || cached.src !== src) {
+      const stripped = decodeJsEscapes(stripComments(src, file));
+      const evasive =
+        file !== `${SPIKE_PREFIX}boundary-guard.test.ts` &&
+        file !== `${SPIKE_PREFIX}second-bundle-gate.ts` &&
+        EVASIVE_LOADER_RE.test(stripped);
+      cached = { src, edges: moduleEdges(src, file), evasive };
+      scan2EdgesCache.set(file, cached);
+    }
+    for (const e of cached.edges) {
+      if (e.spec === null) {
+        problems.push(`scan2-closure-unresolved: ${file}: computed import specifier`);
+        continue;
+      }
+      if (e.glob && /[*?[{!]/.test(e.spec)) {
+        problems.push(`scan2-closure-unresolved: ${file}: glob ${e.spec}`);
+        continue;
+      }
+      const target = resolveModuleFile(file, e.spec, read);
+      if (target === null) continue;
+      if (target === undefined) {
+        problems.push(`scan2-closure-unresolved: ${file}: unresolved ${e.spec}`);
+        continue;
+      }
+      if (!seen.has(target)) queue.push(target);
+    }
   }
-  for (const f of cl.files) {
+  for (const f of seen) {
     if (!f.startsWith(SPIKE_PREFIX) && f !== SOURCE_SCAN_HELPER) {
       problems.push(`scan2-closure-escape: ${f}`);
     }

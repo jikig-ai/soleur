@@ -34,6 +34,14 @@ export const MIN_DISCOVERED_TOOLS_FLOOR = 50;
 export const MIN_SECOND_BUNDLE_MUTATIONS_FLOOR = 6;
 export const MAX_OFFLINE_DURATION_MS = 10_000;
 
+const REQUIRED_NON_NONE_REMOTE_FS_FAMILIES = [
+  "github-cc-push",
+  "c4-concierge",
+  "kb-share",
+  "kb-semantic",
+  "account",
+] as const;
+
 export function evaluateS8Criteria(input: S8GateInput): S8EvaluationReport {
   const { inventory, resume } = input;
 
@@ -41,17 +49,28 @@ export function evaluateS8Criteria(input: S8GateInput): S8EvaluationReport {
   const convUnwiredFamily = inventory.familyReports.find(
     (f) => f.familyId === "conversations-unwired-siblings",
   );
+  const convUnwiredCount = convUnwiredFamily?.unwiredTools.length ?? 0;
   const s81Pass =
     inventory.discoveredTools.length >= MIN_DISCOVERED_TOOLS_FLOOR &&
+    inventory.tierEntries.length >= MIN_DISCOVERED_TOOLS_FLOOR &&
+    inventory.unresolvedToolCalls.length === 0 &&
+    inventory.duplicateTools.length === 0 &&
     inventory.unclassifiedTools.length === 0 &&
     inventory.phantomSpecTools.length === 0 &&
     inventory.unmappedTierTools.length === 0 &&
+    inventory.discoveredTools.every((d) => d.line > 0) &&
+    inventory.tierEntries.every((t) => t.line > 0) &&
+    inventory.runnerWiring.agentRunnerReadsPluginMcpServers &&
+    inventory.runnerWiring.agentRunnerSpreadsConversationsTools &&
     inventory.runnerWiring.agentRunnerPushesConversationsLookupOnly &&
+    inventory.runnerWiring.ccDispatcherPinsEmptyPluginMcp &&
+    inventory.runnerWiring.ccSoleurPlatformToolsBuilders.length >= 4 &&
     (convUnwiredFamily?.discoveredTools.length ?? 0) === 4 &&
-    (convUnwiredFamily?.unwiredTools.length ?? 0) === 4 &&
+    convUnwiredCount === 4 &&
     inventory.pluginHttpMcpServers.length === 4;
 
   // S8-2: Transitive import-closure & secret-custody proof
+  const byId = new Map(inventory.familyReports.map((f) => [f.familyId, f]));
   const inExecutorFamilies = inventory.familyReports.filter((f) => f.placement === "in-executor");
   const inExecutorAllPure =
     inExecutorFamilies.length === 1 &&
@@ -60,8 +79,15 @@ export function evaluateS8Criteria(input: S8GateInput): S8EvaluationReport {
     inExecutorFamilies[0].unresolvedEdges.length === 0;
   const rpcProxyFamilies = inventory.familyReports.filter((f) => f.placement === "rpc-proxy");
   const rpcProxyAllEvidenced =
-    rpcProxyFamilies.length >= 13 &&
+    rpcProxyFamilies.length >= 14 &&
     rpcProxyFamilies.every((f) => f.sensitiveCapabilities.length > 0);
+  const remoteFsDispositionsComplete = REQUIRED_NON_NONE_REMOTE_FS_FAMILIES.every((id) => {
+    const fam = byId.get(id);
+    return fam !== undefined && fam.remoteFsDisposition !== "none" && fam.remoteFsDisposition !== "n/a";
+  });
+  const credentialVendBlocked = inventory.tierEntries.some(
+    (t) => t.shortName === "credential_vend" && t.tier === "blocked",
+  );
   const leftOutIds = new Set(
     inventory.familyReports.filter((f) => f.placement === "left-out").map((f) => f.familyId),
   );
@@ -70,8 +96,14 @@ export function evaluateS8Criteria(input: S8GateInput): S8EvaluationReport {
     leftOutIds.has("credential-vend-sentinel") &&
     leftOutIds.has("plugin-http-mcp-servers") &&
     leftOutIds.has("conversations-unwired-siblings") &&
-    inventory.runnerWiring.ccRouterTier3Denylist.length >= 3;
-  const s82Pass = inExecutorAllPure && rpcProxyAllEvidenced && leftOutComplete;
+    credentialVendBlocked &&
+    inventory.runnerWiring.ccRouterTier3Denylist.length >= 3 &&
+    inventory.runnerWiring.ccDispatcherPinsEmptyPluginMcp;
+  const s82Pass =
+    inExecutorAllPure &&
+    rpcProxyAllEvidenced &&
+    remoteFsDispositionsComplete &&
+    leftOutComplete;
 
   // S8-3: Transitive second-bundle import-boundary gate & >= 6 negative mutation rows + unresolved===0
   const s83Pass =
@@ -79,10 +111,14 @@ export function evaluateS8Criteria(input: S8GateInput): S8EvaluationReport {
     input.secondBundleMutationPassCount >= MIN_SECOND_BUNDLE_MUTATIONS_FLOOR &&
     input.secondBundleUnresolvedCount === 0;
 
-  // S8-4: Resume & transcript persistence simulation (both cc-dispatcher and legacy agent-runner)
-  const s84Pass = resume.allPassed;
+  // S8-4: Resume & transcript persistence simulation (cc, support, legacy)
+  const s84Pass =
+    resume.allPassed &&
+    resume.crossTenantLeakCount === 0 &&
+    resume.wedgedLoopCount === 0 &&
+    resume.prefill400Count === 0;
 
-  // S8-5: Complete in-process residual exposure inventory + zero legal file mutations
+  // S8-5: Complete in-process residual exposure inventory + verified file:line + zero legal file mutations
   const residualFiles = new Set(inventory.residuals.map((r) => r.file));
   const hasCronResidual = inventory.residuals.some((r) => r.mechanism === "cron-claude-cli-spawn");
   const s85Pass =
@@ -91,13 +127,14 @@ export function evaluateS8Criteria(input: S8GateInput): S8EvaluationReport {
     residualFiles.has("server/agent-prefill-guard.ts") &&
     residualFiles.has("server/inngest/functions/agent-on-spawn-requested.ts") &&
     hasCronResidual &&
+    inventory.residuals.every((r) => r.line > 0) &&
     input.legalFilesMutated === 0;
 
-  // S8-6: Quarantine, CI determinism, & zero production mutation
+  // S8-6: Quarantine, CI determinism (< 10 s), & zero production mutation
   const s86Pass =
     input.quarantinePassed &&
     input.offlineDurationMs >= 0 &&
-    input.offlineDurationMs <= MAX_OFFLINE_DURATION_MS &&
+    input.offlineDurationMs < MAX_OFFLINE_DURATION_MS &&
     input.productionFilesMutated === 0 &&
     input.legalFilesMutated === 0;
 
@@ -105,12 +142,12 @@ export function evaluateS8Criteria(input: S8GateInput): S8EvaluationReport {
     {
       id: "S8-1",
       pass: s81Pass,
-      summary: `discovered=${inventory.discoveredTools.length} tools, tierMap=${inventory.tierEntries.length}, unclassified=${inventory.unclassifiedTools.length}, phantom=${inventory.phantomSpecTools.length}, unmappedTier=${inventory.unmappedTierTools.length}, convUnwired=4`,
+      summary: `discovered=${inventory.discoveredTools.length} tools, tierMap=${inventory.tierEntries.length}, unclassified=${inventory.unclassifiedTools.length}, phantom=${inventory.phantomSpecTools.length}, unmappedTier=${inventory.unmappedTierTools.length}, convUnwired=${convUnwiredCount}`,
     },
     {
       id: "S8-2",
       pass: s82Pass,
-      summary: `inExecutor=${inExecutorFamilies.length} (pure=${inExecutorAllPure}), rpcProxy=${rpcProxyFamilies.length} (allEvidenced=${rpcProxyAllEvidenced}), leftOut=${leftOutIds.size} (complete=${leftOutComplete})`,
+      summary: `inExecutor=${inExecutorFamilies.length} (pure=${inExecutorAllPure}), rpcProxy=${rpcProxyFamilies.length} (allEvidenced=${rpcProxyAllEvidenced}, remoteFs=${remoteFsDispositionsComplete}), leftOut=${leftOutIds.size} (complete=${leftOutComplete})`,
     },
     {
       id: "S8-3",
@@ -125,7 +162,7 @@ export function evaluateS8Criteria(input: S8GateInput): S8EvaluationReport {
     {
       id: "S8-5",
       pass: s85Pass,
-      summary: `residuals=${inventory.residuals.length} (agent-runner, pdf-chapter-router, agent-prefill-guard, agent-on-spawn-requested, crons), legalMutated=${input.legalFilesMutated}`,
+      summary: `residuals=${inventory.residuals.length} (agent-runner, pdf-chapter-router, agent-prefill-guard, agent-on-spawn-requested, email-triage/summarize, crons), legalMutated=${input.legalFilesMutated}`,
     },
     {
       id: "S8-6",

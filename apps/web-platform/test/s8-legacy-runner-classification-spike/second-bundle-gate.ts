@@ -2,39 +2,48 @@
  * Stage-0 Spike S8 (#9850, Epic #9842, ADR-355) — Second-Bundle Transitive Import-Boundary Gate
  * Prototype (extending `apps/web-platform/.service-role-allowlist`).
  *
- * Why `.service-role-allowlist` alone is insufficient for the Stage-1 executor bundle:
- *   `service-role-allowlist-gate.sh` checks ONLY direct `createServiceClient|getServiceClient`
- *   matches per file. A file that imports `lib/supabase/tenant.ts`, `server/workspace-resolver.ts`,
- *   or `server/crm/crm-tools.ts` passes the direct grep while transitively pulling
- *   `lib/supabase/service.ts` and master signing secrets into the executor bundle.
- *
- * This prototype enforces a strict, fail-closed transitive closure boundary:
- *   1. Closed runtime package allowlist (Node built-ins minus `node:module`/`node:vm` + `zod/v4`).
- *   2. Closed type-only package allowlist (`@anthropic-ai/claude-agent-sdk` may only be `import type`
- *      for pure leaf helpers, or explicitly permitted only on the designated executor runtime entry).
- *   3. Zero transitive edges into forbidden control-plane/secret prefixes or any path listed in
- *      `apps/web-platform/.service-role-allowlist`.
+ * Enforces a strict, fail-closed transitive closure boundary for Stage-1 executor modules:
+ *   1. Closed runtime package allowlist (pure Node built-ins minus `node:module`/`node:vm` + `zod/v4`).
+ *   2. Closed type-only package allowlist (`@anthropic-ai/claude-agent-sdk` type-only unless
+ *      explicitly listed in `runtimeSdkPermittedFiles`).
+ *   3. Canonical path normalization (`path.posix.normalize`) so unnormalized `@/./...`, `@/a//b`,
+ *      `@/a/../b`, or leading-`/` absolute-path specifiers cannot bypass `.service-role-allowlist`,
+ *      `forbiddenModulePrefixes`, or `stopAt`.
  *   4. Fail-closed `unresolved.length === 0` (CTO T1 dissent: computed `import(expr)`, wildcard
- *      `import.meta.glob`, or unresolvable paths fail the gate).
- *   5. Evasive loader scan on comment-stripped source (`process.getBuiltinModule`, `createRequire`,
- *      `process.dlopen`, `module.require`, `globalThis.require`, `new Function`, `eval`, bracket glob).
+ *      `import.meta.glob`, absolute-path imports, or unresolvable paths fail the gate).
+ *   5. JS escape decoding + evasive-loader scan on comment-stripped source (`getBuiltinModule`,
+ *      `createRequire`, `process.dlopen`, `process.binding`, `_linkedBinding`, `mainModule`,
+ *      bare `require`, direct/indirect `eval`, `Function(...)`, bracket `import.meta["glob"]`).
  */
+import path from "node:path";
 import {
   diskReader,
-  importClosure,
   moduleEdges,
+  resolveModuleFile,
+  resolveSpecifier,
   stripComments,
   type ModuleEdge,
   type SourceReader,
 } from "../approval/source-scan";
 
 const moduleEdgeCache = new Map<string, { readonly src: string; readonly edges: readonly ModuleEdge[] }>();
+const evasiveScanCache = new Map<string, { readonly src: string; readonly hasEvasive: boolean }>();
+
 function cachedModuleEdges(src: string, file: string): readonly ModuleEdge[] {
   const hit = moduleEdgeCache.get(file);
   if (hit !== undefined && hit.src === src) return hit.edges;
   const edges = moduleEdges(src, file);
   moduleEdgeCache.set(file, { src, edges });
   return edges;
+}
+
+function cachedHasEvasiveLoader(src: string, file: string): boolean {
+  const hit = evasiveScanCache.get(file);
+  if (hit !== undefined && hit.src === src) return hit.hasEvasive;
+  const stripped = decodeJsEscapes(stripComments(src, file));
+  const hasEvasive = EVASIVE_LOADER_RE.test(stripped);
+  evasiveScanCache.set(file, { src, hasEvasive });
+  return hasEvasive;
 }
 
 export type BoundaryViolationKind =
@@ -52,15 +61,10 @@ export interface BoundaryViolation {
 }
 
 export interface SecondBundlePolicy {
-  /** Runtime external/Node packages permitted inside executor bundle modules. */
   readonly allowedRuntimePackages: ReadonlySet<string>;
-  /** Packages permitted ONLY via type-only imports (`!edge.runtime`). */
   readonly typeOnlyPackages: ReadonlySet<string>;
-  /** In-repo path prefixes that are strictly forbidden anywhere in the transitive closure. */
   readonly forbiddenModulePrefixes: readonly string[];
-  /** Paths listed in `.service-role-allowlist` (normalized relative to `apps/web-platform`). */
   readonly serviceRoleAllowlist: ReadonlySet<string>;
-  /** Optional explicit files permitted to import `@anthropic-ai/claude-agent-sdk` at runtime (e.g. `narrate-tool.ts`). */
   readonly runtimeSdkPermittedFiles?: ReadonlySet<string>;
 }
 
@@ -72,7 +76,7 @@ export interface SecondBundleAuditResult {
   readonly violations: readonly BoundaryViolation[];
 }
 
-export const DEFAULT_ALLOWED_RUNTIME_PACKAGES = new Set<string>([
+export const DEFAULT_ALLOWED_RUNTIME_PACKAGES: ReadonlySet<string> = new Set<string>([
   "node:buffer",
   "node:crypto",
   "node:events",
@@ -87,9 +91,9 @@ export const DEFAULT_ALLOWED_RUNTIME_PACKAGES = new Set<string>([
 ]);
 
 const TYPE_ONLY_PACKAGES_LIST: readonly string[] = ["@anthropic-ai/claude-agent-sdk"];
-export const DEFAULT_TYPE_ONLY_PACKAGES = new Set<string>(TYPE_ONLY_PACKAGES_LIST);
+export const DEFAULT_TYPE_ONLY_PACKAGES: ReadonlySet<string> = new Set<string>(TYPE_ONLY_PACKAGES_LIST);
 
-export const DEFAULT_FORBIDDEN_MODULE_PREFIXES: readonly string[] = [
+export const DEFAULT_FORBIDDEN_MODULE_PREFIXES: readonly string[] = Object.freeze([
   "lib/supabase/",
   "server/byok",
   "server/github-app",
@@ -113,10 +117,29 @@ export const DEFAULT_FORBIDDEN_MODULE_PREFIXES: readonly string[] = [
   "server/crm/",
   "server/c4-writer",
   "server/push-branch",
-];
+]);
+
+/**
+ * Decode JS string/template escape forms (line-continuation, `\u{...}`, `\uXXXX`, `\xXX`,
+ * and identity backslash escapes) so hex/unicode-obfuscated loader tokens cannot evade scanning.
+ */
+export function decodeJsEscapes(src: string): string {
+  if (!src.includes("\\")) return src;
+  return src
+    .replace(/\\\r?\n/g, "")
+    .replace(
+      /\\u\{([0-9a-fA-F]{1,6})\}|\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})/g,
+      (_m, uBrace: string | undefined, u4: string | undefined, x2: string | undefined) => {
+        const hex = uBrace ?? u4 ?? x2 ?? "0";
+        const cp = Number.parseInt(hex, 16);
+        return Number.isFinite(cp) && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+      },
+    )
+    .replace(/\\([^ux0-7])/g, "$1");
+}
 
 const EVASIVE_LOADER_RE =
-  /(?:\bgetBuiltinModule\b|["'`]getBuiltinModule["'`])|\bcreateRequire\b|["'`]createRequire["'`]|\bprocess\s*(?:\?\.|\.)\s*dlopen\b|\bprocess\s*\[\s*["'`]dlopen["'`]\s*\]|\b(?:module|globalThis)\s*(?:\?\.|\.)\s*require\b|\b(?:module|globalThis)\s*\[\s*["'`]require["'`]\s*\]|\(\s*require\s*\)|\bnew\s+Function\b|\beval\s*\(|import\s*(?:\/\*[\s\S]*?\*\/\s*)?\.\s*meta\s*\[\s*["'`]glob/;
+  /(?:\bgetBuiltinModule\b|["'`]getBuiltinModule["'`])|\bcreateRequire\b|["'`]createRequire["'`]|\b(?:dlopen|binding|_linkedBinding|mainModule)\b|["'`](?:dlopen|binding|_linkedBinding|mainModule)["'`]|\brequire\b|\beval\b|\bFunction\s*\(|import\s*(?:\/\*[\s\S]*?\*\/\s*)?\.\s*meta\s*\[\s*["'`]glob/;
 
 function loadAllowlist(read: SourceReader): Set<string> {
   const raw = read(".service-role-allowlist") ?? "";
@@ -138,33 +161,41 @@ export function createDefaultSecondBundlePolicy(
   opts?: { readonly runtimeSdkPermittedFiles?: readonly string[] },
 ): SecondBundlePolicy {
   return {
-    allowedRuntimePackages: DEFAULT_ALLOWED_RUNTIME_PACKAGES,
-    typeOnlyPackages: DEFAULT_TYPE_ONLY_PACKAGES,
-    forbiddenModulePrefixes: DEFAULT_FORBIDDEN_MODULE_PREFIXES,
+    allowedRuntimePackages: new Set(DEFAULT_ALLOWED_RUNTIME_PACKAGES),
+    typeOnlyPackages: new Set(DEFAULT_TYPE_ONLY_PACKAGES),
+    forbiddenModulePrefixes: [...DEFAULT_FORBIDDEN_MODULE_PREFIXES],
     serviceRoleAllowlist: loadAllowlist(read),
     runtimeSdkPermittedFiles: new Set(opts?.runtimeSdkPermittedFiles ?? []),
   };
 }
 
-function isInRepoSpecifier(spec: string): boolean {
-  return spec.startsWith("./") || spec.startsWith("../") || spec.startsWith("@/") || spec.startsWith("/");
+function canonicalizeAppPath(raw: string): string {
+  return path.posix.normalize(raw).replace(/^\.\//, "");
+}
+
+function isEscapingOrUnnormalizedPath(raw: string, normalized: string): boolean {
+  return (
+    normalized.startsWith("..") ||
+    normalized.startsWith("/") ||
+    raw.startsWith("/") ||
+    raw.includes("//") ||
+    raw !== normalized
+  );
 }
 
 function isForbiddenFile(file: string, policy: SecondBundlePolicy): boolean {
-  if (policy.serviceRoleAllowlist.has(file)) return true;
+  const normalized = canonicalizeAppPath(file);
+  if (isEscapingOrUnnormalizedPath(file, normalized)) return true;
+  if (policy.serviceRoleAllowlist.has(normalized)) return true;
   return policy.forbiddenModulePrefixes.some(
-    (prefix) => file === prefix || file.startsWith(prefix),
+    (prefix) => normalized === prefix || normalized.startsWith(prefix),
   );
 }
 
 /**
  * Audit executor-bundle entry files across their full transitive import closure (runtime + types).
  * Fails closed on any forbidden module, forbidden package, `.service-role-allowlist` path,
- * evasive loader token, or unresolved edge (`unresolved.length > 0`).
- *
- * Uses `stopAt` once a forbidden control-plane module is reached (still recording the module
- * itself and its violation) so auditing massive control-plane trees stays fast without weakening
- * soundness on any compliant executor bundle.
+ * absolute/unnormalized path specifier, evasive loader token, or unresolved edge (`unresolved.length > 0`).
  */
 export function auditExecutorBundleBoundary(
   entries: readonly string[],
@@ -178,10 +209,43 @@ export function auditExecutorBundleBoundary(
     cache.set(file, val);
     return val;
   };
-  const closure = importClosure(entries, read, {
-    types: true,
-    stopAt: (file) => isForbiddenFile(file, policy),
-  });
+  // Cached BFS matching `source-scan.ts:importClosure(..., { types: true, stopAt })`
+  // while reusing `cachedModuleEdges` across repeated gate runs and mutation rows.
+  const entrySet = new Set(entries);
+  const seen = new Set<string>();
+  const edges: Array<[string, string]> = [];
+  const unresolved: string[] = [];
+  const queue = [...entries];
+  while (queue.length > 0) {
+    const file = queue.shift() as string;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    if (isForbiddenFile(file, policy) && !entrySet.has(file)) continue;
+    const src = read(file);
+    if (src === undefined) {
+      unresolved.push(`${file}: unreadable`);
+      continue;
+    }
+    for (const e of cachedModuleEdges(src, file)) {
+      if (e.spec === null) {
+        unresolved.push(`${file}: computed import specifier`);
+        continue;
+      }
+      if (e.glob && /[*?[{!]/.test(e.spec)) {
+        unresolved.push(`${file}: glob ${e.spec}`);
+        continue;
+      }
+      const target = resolveModuleFile(file, e.spec, read);
+      if (target === null) continue;
+      if (target === undefined) {
+        unresolved.push(`${file}: unresolved ${e.spec}`);
+        continue;
+      }
+      edges.push([file, target]);
+      if (!seen.has(target)) queue.push(target);
+    }
+  }
+  const closure = { files: [...seen].sort(), edges, unresolved };
   const violations: BoundaryViolation[] = [];
 
   for (const unresolvedEntry of closure.unresolved) {
@@ -195,19 +259,27 @@ export function auditExecutorBundleBoundary(
   }
 
   for (const file of closure.files) {
-    if (policy.serviceRoleAllowlist.has(file)) {
+    const normalized = canonicalizeAppPath(file);
+    if (isEscapingOrUnnormalizedPath(file, normalized)) {
+      violations.push({
+        kind: "forbidden-module",
+        file: normalized,
+        detail: `${file} uses an unnormalized or escaping app path (canonical: ${normalized})`,
+      });
+    }
+    if (policy.serviceRoleAllowlist.has(normalized)) {
       violations.push({
         kind: "forbidden-service-role-allowlisted-module",
-        file,
-        detail: `${file} is listed in apps/web-platform/.service-role-allowlist`,
+        file: normalized,
+        detail: `${normalized} is listed in apps/web-platform/.service-role-allowlist`,
       });
     }
     for (const prefix of policy.forbiddenModulePrefixes) {
-      if (file === prefix || file.startsWith(prefix)) {
+      if (normalized === prefix || normalized.startsWith(prefix)) {
         violations.push({
           kind: "forbidden-module",
-          file,
-          detail: `${file} matches forbidden control-plane prefix ${prefix}`,
+          file: normalized,
+          detail: `${normalized} matches forbidden control-plane prefix ${prefix}`,
         });
         break;
       }
@@ -217,26 +289,33 @@ export function auditExecutorBundleBoundary(
     if (src === undefined) continue;
 
     // Skip expensive comment-stripping on files already flagged as forbidden control-plane modules.
-    if (!isForbiddenFile(file, policy)) {
-      const stripped = stripComments(src, file);
-      if (EVASIVE_LOADER_RE.test(stripped)) {
-        violations.push({
-          kind: "evasive-loader",
-          file,
-          detail: `${file} contains dynamic/evasive module loader construct`,
-        });
-      }
+    if (!isForbiddenFile(file, policy) && cachedHasEvasiveLoader(src, file)) {
+      violations.push({
+        kind: "evasive-loader",
+        file: normalized,
+        detail: `${normalized} contains dynamic/evasive module loader construct`,
+      });
     }
 
     for (const edge of cachedModuleEdges(src, file)) {
-      if (edge.spec === null || isInRepoSpecifier(edge.spec)) continue;
+      if (edge.spec === null) continue;
+      if (edge.spec.startsWith("/")) {
+        violations.push({
+          kind: "forbidden-module",
+          file: normalized,
+          detail: `${normalized} uses forbidden absolute-path specifier ${edge.spec}`,
+        });
+        continue;
+      }
+      // Partition identically to `source-scan.ts:resolveSpecifier` so no specifier slips between closure and package checks.
+      if (resolveSpecifier(file, edge.spec) !== null) continue;
       if (policy.typeOnlyPackages.has(edge.spec)) {
-        const runtimePermitted = policy.runtimeSdkPermittedFiles?.has(file) ?? false;
+        const runtimePermitted = policy.runtimeSdkPermittedFiles?.has(normalized) ?? false;
         if (edge.runtime && !runtimePermitted) {
           violations.push({
             kind: "runtime-import-of-type-only-package",
-            file,
-            detail: `${file} imports ${edge.spec} at runtime without explicit runtimeSdkPermittedFiles entry`,
+            file: normalized,
+            detail: `${normalized} imports ${edge.spec} at runtime without explicit runtimeSdkPermittedFiles entry`,
           });
         }
         continue;
@@ -244,8 +323,8 @@ export function auditExecutorBundleBoundary(
       if (!policy.allowedRuntimePackages.has(edge.spec)) {
         violations.push({
           kind: "forbidden-package",
-          file,
-          detail: `${file} imports unallowlisted package ${edge.spec}`,
+          file: normalized,
+          detail: `${normalized} imports unallowlisted package ${edge.spec}`,
         });
       }
     }
