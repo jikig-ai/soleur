@@ -1,0 +1,21 @@
+# Decisions: push after each commit
+
+Rulings by the CTO agent on 2026-12-28, during planning. Evidence and measurements are in the plan
+(`knowledge-base/project/plans/2026-12-28-feat-work-push-after-each-commit-plan.md`).
+
+## Decision Classes
+
+| Item | Class | Ruling |
+|---|---|---|
+| R1 how often to push | technical | Ruled by CTO agent, 2026-12-28: push after every commit, one push after the last of several made in a row - most extra pushes are replaced within minutes, and a time window would leave the newest commits on one machine; fall back to one push per 10 minutes if queue wait clearly rises |
+| R2 secret scan | technical | Ruled by CTO agent, 2026-12-28: full-range scan before each push, continue on 0 and 43 (with a note), never on any other code - it takes about 2 seconds, and review already publishes the same commits on 43 |
+| R3 rejected push after a rebase or amend | technical | Ruled by CTO agent, 2026-12-28: print the advice `git merge -s ours` and only when the remote tip is in this branch's reflog, else report only - a plain merge brought back a deleted file in a test; the script never merges and never forces |
+| R4 Phase 4 entry guard | technical | Ruled by CTO agent, 2026-12-28: compare the branch with the default branch, leaving out plans and specs, with an exit for plans whose deliverable is a spec - a commit count is always above zero in one-shot |
+| R5 `ci_cycles` | technical | Ruled by CTO agent, 2026-12-28: these pushes do not count - the cap limits CI cycles a run waits on, and counting them would halt a healthy run at 8 commits |
+| R6 web platform | technical | Ruled by CTO agent, 2026-12-28: skip in hosted sessions, detected by `GIT_INSTALLATION_TOKEN` or a plugin under `/app/` - every push there asks the Owner for an approval |
+| R7 Grok Build | technical | Ruled by CTO agent, 2026-12-28: skip there with one line - an exemption would weaken a check that one-shot and ship call mandatory |
+| R8 script or prose | technical | Ruled by CTO agent, 2026-12-28: a script with a behaviour test - a text search cannot prove refusals or exit codes |
+| R9 base of the affected-tests gate | technical | Ruled by CTO agent, 2026-12-28: fix it in this PR, `@{upstream}` is not a base when it is the branch's own remote copy - with per-commit pushes the gate can report "no tests affected" for untested code in a user's repository. Dissent: if this is refused, do not ship the push to users' repositories |
+| R4a which directories the entry guard leaves out | technical | Ruled by CTO agent, 2026-12-28: plans, specs, brainstorms and product/design, anchored to the repository root; a planned deliverable there passes only when the plan names that exact path and it changed - all four are committed before work starts, and "some file exists there" would make the guard empty again |
+| R10 Class R delegation | technical | Ruled by CTO agent, 2026-12-28: one clause in the bullet, no detection in the script - an ordinary build is not a Class R act, and the script cannot see which authority a session acts under |
+| R9 is wider than the request | operator (scope) | Adds a small fix to `plugins/soleur/scripts/affected-tests.sh` to a request for one small instruction change plus its test (technical row R9). It goes ahead unless the owner objects |
