@@ -53,6 +53,7 @@ export const REAL_SDK_FILES: Record<string, { class: Class; why?: string }> = {
   "test/remeasure-sdk-sandbox-network-cache.test.sh": { class: "no session", why: "runs the script on a stand-in SDK, harness and binary" },
   "test/remote-query-spike/boundary-guard.test.ts": { class: "no session", why: "source text for its own detector" },
   "test/s8-legacy-runner-classification-spike/second-bundle-gate.ts": { class: "no session", why: "source text for its own second-bundle boundary detector" },
+  "test/s8-legacy-runner-classification-spike/tool-inventory.test.ts": { class: "no session", why: "source text for its own AST residual regression test" },
   "test/s8-legacy-runner-classification-spike/tool-inventory.ts": { class: "no session", why: "source text for its own AST tool-family and residual inventory" },
   "test/sandbox-canary.test.ts": { class: "no session", why: "compares the pin with the fixture; its live arm runs bwrap itself, without the SDK" },
   "test/sandbox-startup-classifier.test.ts": { class: "no session", why: "reads the bytes of the vendored binaries" },

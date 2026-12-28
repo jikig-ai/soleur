@@ -1,6 +1,6 @@
 /**
  * Stage-0 Spike S8 (#9850, Epic #9842, ADR-355) — Second-Bundle Transitive Import-Boundary Gate
- * Positive Controls + 14-Row Negative Mutation Suite (S8-3).
+ * Positive Controls + 11-Row Negative Mutation Suite (14 test cases, S8-3).
  */
 import { describe, expect, it } from "vitest";
 import { overlay } from "../approval/source-scan";

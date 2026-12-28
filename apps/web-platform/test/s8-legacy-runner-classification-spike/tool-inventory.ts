@@ -1078,6 +1078,12 @@ export function discoverInProcessResiduals(
         stmt.moduleSpecifier &&
         ts.isStringLiteral(stmt.moduleSpecifier)
       ) {
+        const clause = stmt.exportClause;
+        const hasRuntimeExport =
+          !clause ||
+          ts.isNamespaceExport(clause) ||
+          clause.elements.some((el) => !el.isTypeOnly);
+        if (!hasRuntimeExport) continue;
         const spec = stmt.moduleSpecifier.text;
         const line = lineOfOffset(sf, stmt.getStart(sf));
         if (matchesPackage(spec, ANTHROPIC_SDK_PKG)) {
@@ -1089,26 +1095,86 @@ export function discoverInProcessResiduals(
             remediationStage: "Stage 2",
             notes: "Runtime re-export of `@anthropic-ai/sdk`.",
           });
+        } else if (matchesPackage(spec, CLAUDE_SDK_PKG) && file !== "server/cc-dispatcher.ts") {
+          const exportedNames = new Set<string>();
+          const isWildcard = !clause || ts.isNamespaceExport(clause);
+          if (clause && ts.isNamedExports(clause)) {
+            for (const el of clause.elements) {
+              if (!el.isTypeOnly) {
+                exportedNames.add(el.propertyName ? el.propertyName.text : el.name.text);
+              }
+            }
+          }
+          if (isWildcard || [...exportedNames].some((n) => CLAUDE_SDK_SESSION_EXPORTS.has(n))) {
+            pushResidual({
+              file,
+              line,
+              mechanism: "claude-agent-sdk-query",
+              stage1Exposed: true,
+              remediationStage: "Stage 3",
+              notes: "Runtime re-export of `@anthropic-ai/claude-agent-sdk` session-starting API.",
+            });
+          }
+          if (exportedNames.has("getSessionMessages")) {
+            pushResidual({
+              file,
+              line,
+              mechanism: "claude-agent-sdk-session-messages",
+              stage1Exposed: true,
+              remediationStage: "Stage 1",
+              notes: "Runtime re-export of `getSessionMessages` from `@anthropic-ai/claude-agent-sdk`.",
+            });
+          }
         }
       }
     }
 
-    // Also catch dynamic `import(...)` / `require(...)` of `@anthropic-ai/sdk` via `moduleEdges`
-    if (src.includes(ANTHROPIC_SDK_PKG)) {
-      for (const edge of moduleEdges(src, file)) {
-        if (!edge.runtime || edge.spec === null) continue;
-        if (matchesPackage(edge.spec, ANTHROPIC_SDK_PKG)) {
-          pushResidual({
-            file,
-            line: 1,
-            mechanism: "anthropic-sdk-direct",
-            stage1Exposed: true,
-            remediationStage: "Stage 2",
-            notes: "Dynamic/require runtime load of `@anthropic-ai/sdk`.",
-          });
-        }
+    // Walk AST for dynamic `import(...)`, `require(...)`, and `import x = require(...)` of either SDK
+    // (never re-scanning `ImportDeclaration`s already filtered by `hasAnyRuntimeBinding`).
+    const recordDynamicLoad = (spec: string, node: ts.Node): void => {
+      const line = lineOfOffset(sf, node.getStart(sf));
+      if (matchesPackage(spec, ANTHROPIC_SDK_PKG)) {
+        pushResidual({
+          file,
+          line,
+          mechanism: "anthropic-sdk-direct",
+          stage1Exposed: true,
+          remediationStage: "Stage 2",
+          notes: "Dynamic/require runtime load of `@anthropic-ai/sdk`.",
+        });
+      } else if (matchesPackage(spec, CLAUDE_SDK_PKG) && file !== "server/cc-dispatcher.ts") {
+        pushResidual({
+          file,
+          line,
+          mechanism: "claude-agent-sdk-query",
+          stage1Exposed: true,
+          remediationStage: "Stage 3",
+          notes: "Dynamic/require runtime load of `@anthropic-ai/claude-agent-sdk`.",
+        });
       }
-    }
+    };
+
+    const visitDynamic = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+        const isDynImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+        const isRequireCall = ts.isIdentifier(node.expression) && node.expression.text === "require";
+        if (isDynImport || isRequireCall) {
+          const arg = unwrapExpression(node.arguments[0]);
+          if (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) {
+            recordDynamicLoad(arg.text, node);
+          }
+        }
+      } else if (
+        ts.isImportEqualsDeclaration(node) &&
+        !node.isTypeOnly &&
+        ts.isExternalModuleReference(node.moduleReference) &&
+        ts.isStringLiteral(node.moduleReference.expression)
+      ) {
+        recordDynamicLoad(node.moduleReference.expression.text, node);
+      }
+      ts.forEachChild(node, visitDynamic);
+    };
+    visitDynamic(sf);
   }
 
   return residuals.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);

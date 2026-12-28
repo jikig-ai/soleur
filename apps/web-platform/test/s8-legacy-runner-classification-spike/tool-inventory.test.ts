@@ -3,7 +3,9 @@
  * Classification, & In-Process Residual Exposure Tests (S8-1, S8-2, S8-5).
  */
 import { beforeAll, describe, expect, it } from "vitest";
+import { overlay } from "../approval/source-scan";
 import {
+  discoverInProcessResiduals,
   KNOWN_PLUGIN_HTTP_MCP_SERVERS,
   runS8Inventory,
   type S8InventoryReport,
@@ -149,5 +151,27 @@ describe("S8-1, S8-2, S8-5: Live AST MCP tool-family classification & residual e
     }
 
     expect(TOOL_FAMILY_SPECS.length).toBe(21);
+
+    // Regression check: inline type-only `@anthropic-ai/sdk` import is NOT misclassified as a runtime residual,
+    // while dynamic `import(...)` and runtime re-exports of either SDK ARE caught with accurate line numbers.
+    const claudePkg = ["@anthropic-ai", "claude-agent-sdk"].join("/");
+    const anthropicPkg = ["@anthropic-ai", "sdk"].join("/");
+    const syntheticRead = overlay({
+      "server/__s8_inline_type_only.ts": `import { type MessageParam } from "${anthropicPkg}";\nexport type T = MessageParam;\n`,
+      "server/__s8_dynamic_claude.ts": `export async function f() {\n  return import("${claudePkg}");\n}\n`,
+      "server/__s8_reexport_claude.ts": `export { query } from "${claudePkg}";\n`,
+    });
+    const syntheticResiduals = discoverInProcessResiduals(syntheticRead, [
+      "server/__s8_inline_type_only.ts",
+      "server/__s8_dynamic_claude.ts",
+      "server/__s8_reexport_claude.ts",
+    ]);
+    expect(syntheticResiduals.some((r) => r.file === "server/__s8_inline_type_only.ts")).toBe(false);
+    expect(
+      syntheticResiduals.find((r) => r.file === "server/__s8_dynamic_claude.ts"),
+    ).toMatchObject({ line: 2, mechanism: "claude-agent-sdk-query" });
+    expect(
+      syntheticResiduals.find((r) => r.file === "server/__s8_reexport_claude.ts"),
+    ).toMatchObject({ line: 1, mechanism: "claude-agent-sdk-query" });
   });
 });
