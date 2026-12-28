@@ -4506,7 +4506,7 @@ _affected_classify() {
 _affected_feed_advice() { # sets _AFA (what happened, what to do) and _AFA_STAGED (what to do with the commit) from the mark
   local _st="${_AFF_FEED_BROKEN%% *}"
   if (( _st > 128 && _st <= 192 )); then
-    _AFA="killed by signal $(( _st - 128 )); not caused by the diff; run the same command again, once. If it repeats, the machine is probably short of memory: wait for the other runs."
+    _AFA="killed by signal $(( _st - 128 )); run the same command again, once. If it repeats, the machine is probably short of memory: wait for the other runs."
     _AFA_STAGED="nothing is wrong with the commit; stop this run and commit again"
   else
     # Not called permanent: a shortage of memory can also end as status 2 (grep) or 127 (a tool that cannot load its libraries).

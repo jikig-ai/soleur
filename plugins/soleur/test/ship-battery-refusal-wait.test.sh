@@ -309,8 +309,10 @@ FB_TABLE="enumerate-unavailable=class=not-waitable extraction-failed=class=conte
 FB_GOT=""
 for r in $(grep -oE '_aff_fallback="[^"]+"' "$HERE/../../../scripts/test-all.sh" | cut -d'"' -f2 | sort -u); do FB_GOT+="${FB_GOT:+ }$r=$(classify "$(fb_log "$r")")"; done
 assert_eq "$FB_TABLE" "$FB_GOT" "A35 every fallback reason of the runner has its reviewed class"
+assert_fixture_dir "$LOGROOT"
 printf 'AFFECTED_FALLBACK\treason=extraction-failed\tstatus=137\tat=label:my?suite\n%s\n' "$SIB1" > "$LOGROOT/fb-fields.log"
 assert_eq "class=contention" "$(classify "$LOGROOT/fb-fields.log")" "A36 the fields after the reason (status, file) do not change the class"
+assert_fixture_dir "$LOGROOT"
 printf 'AFFECTED_FALLBACK\treason=extraction-failed\tstatus=2\tat=scripts/foo.test.sh\n%s\n' "$SIB1" > "$LOGROOT/fb-status2.log"
 assert_eq "class=contention" "$(classify "$LOGROOT/fb-status2.log")" "A37 extraction-failed waits for any status: the advice is to run once more, and that needs a free machine"
 

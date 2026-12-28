@@ -877,6 +877,7 @@ standin_once() { # standin_once <tool> <match> <command to run on the one hit>
 }
 mini_sel() { # mini_sel <out> <err> <dir> [env...] : one --print-selection run; prints its status
   local _o="$1" _e="$2" _d="$3" _rc=0; shift 3
+  assert_fixture_dir "$_o"
   ( cd "$_d" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 "$@" \
       bash "$_d/scripts/test-all.sh" --print-selection --paths=README.md ${MINI_ARGV:+"$MINI_ARGV"} ) >"$_o" 2>"$_e" || _rc=$?
   printf '%s' "$_rc"

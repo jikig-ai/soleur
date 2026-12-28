@@ -885,8 +885,11 @@ PY
   # an array name. The stand-in kills the first of those and logs it. 11i also hands the runner's own output to the refusal classifier: a line of the new message that trips
   # one of its "do not wait" patterns would turn a wait into a stop.
   mkdir -p "$TMP/kill-bin"
-  { printf '#!/usr/bin/env bash\ncase "$*" in *"a-z A-Z"*) if [ ! -e "$KILL_LOG" ]; then echo hit > "$KILL_LOG"; kill -KILL $$; fi ;; esac\n'
-    printf 'exec %q "$@"\n' "$(command -v tr)"; } > "$TMP/kill-bin/tr"
+  cat > "$TMP/kill-bin/tr" <<'SHIM'
+#!/usr/bin/env bash
+case "$*" in *"a-z A-Z"*) if [ ! -e "$KILL_LOG" ]; then echo hit > "$KILL_LOG"; kill -KILL $$; fi ;; esac
+SHIM
+  printf 'exec %q "$@"\n' "$(command -v tr)" >> "$TMP/kill-bin/tr"
   chmod +x "$TMP/kill-bin/tr"
   ARM_SANDBOX=$SANDBOX_AFF ARM_ARGV=--affected
   run_arm killed-subagent SOLEUR_SUBAGENT=1 SOLEUR_SELECTION_CACHE=0 SOLEUR_AFFECTED_DERIVE_CACHE=0 KILL_LOG="$TMP/kill-h.log" PATH="$TMP/kill-bin:$PATH"

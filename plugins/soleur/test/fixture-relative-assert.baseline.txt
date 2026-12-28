@@ -573,7 +573,7 @@
 6	scripts/lib/mutation-harness-controls.sh
 2	scripts/lib/scratch-root.sh
 1	scripts/lib/serve-soak-evidence.sh
-3	scripts/lib/test-affected-derive-cache.sh
+2	scripts/lib/test-affected-derive-cache.sh
 4	scripts/lib/test-contention.sh
 18	scripts/lib/trusted-verdict.test.sh
 1	scripts/lib/web2-luks-rows.sh
