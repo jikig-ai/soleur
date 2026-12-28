@@ -519,7 +519,7 @@ The prices are equal, so `MODEL_PRICING` keeps its four Sonnet values under the 
 move, because a model can use more tokens or more turns.
 
 **Measured before the swap.** Hosted chat and the leader loop act for a founder, so they moved only after a paid
-comparison of both models (38 runs, $2.87, [results](../../../project/specs/feat-one-shot-14551-claude-5-6-model-swap/comparison-results.md)).
+comparison of both models (38 runs, $2.87, [results](../../../project/specs/archive/20261228-175046-feat-one-shot-14551-claude-5-6-model-swap/comparison-results.md)).
 All runs passed. Chat cost the same (ratio 1.00). The leader loop cost 44% more over its four production-prompt runs
 ($0.0256 to $0.0369), all of it in pull request review: 5.6 posts a comment that says the review was not performed,
 and 5.5 posted nothing. The cause is a gap that both models meet: the diff never reaches the prompt (#14847). The CPO accepted
