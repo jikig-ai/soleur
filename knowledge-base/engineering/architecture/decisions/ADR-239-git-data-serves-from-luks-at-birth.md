@@ -508,6 +508,10 @@ plaintext-volume outer retention. The exits are #8571 (copy mode) for a populate
 "store measured empty" marker). The guard does not defend against a hostile owner, a flag set outside the workflow, or
 a re-run of a rotate run that predates it (the owner deletes those run records). Follow-ups: #10216.
 
+> **Superseded in part 2026-12-27 (#14762):** the break-glass now needs two reviewed PRs in order, three guards restored
+> and a verified copy, and only containment can be done until #8571. See ADR-282, addendum of that date, and runbook
+> `git-data-luks-cutover-5274.md`, "When a rotate is needed after the flip".
+
 ## Amendment 2026-10-13 — first boot may precede the volume attachments (#10138)
 
 **Context (measured 2026-10-13: the apply log of run 38384137515 and Sentry; nothing was read from a

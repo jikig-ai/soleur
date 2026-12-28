@@ -80,8 +80,8 @@
 #     counts as web-2: a wrong bad costs one rehearsal. No PASS line, or one over 7 days old, is bad. ci_ssh_fp has no
 #     live read: a CI key rotation after the arm is refused at apply time by C2 (ci_key_rotation_gate, ADR-327).
 #     Not read (#14586): a reboot of git-data or web-2, and a host changed outside these runs (break-glass-apply.sh,
-#     the Hetzner console), or an in-place change of web-2's volume size by a push apply (server, address and host key
-#     stay). While a bastion replace or birth run is unfinished, dr2 can read ok and --record-arm can print a line
+#     the Hetzner console), or an in-place change by a push apply of web-2's volume size or of git-data's LUKS volume
+#     (server, address and host key stay). While a bastion replace or birth run is unfinished, dr2 can read ok and --record-arm can print a line
 #     for the old bastion: staleness_tuple and f7_no_inflight stop the act then, and a line recorded meanwhile fails
 #     afterwards if that run applied.
 #   dr2: the same READY server and start boot equal the newest PASS line's. One episode: the live boot, with the windows

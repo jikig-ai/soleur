@@ -1273,7 +1273,7 @@ pty_drive() {
   local cmd
   printf -v cmd '%q ' bash "$SB/drive.sh" "$@"
   # A person's own terminal: no agent-harness variable (the suite itself may run under one).
-  printf '%s' "$answer" | SOLEUR_BOOTSTRAP_LEDGER="$ledger" timeout 5 env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u OPENCODE script -qec "$cmd" /dev/null 2>&1 | tr -d '\r'
+  printf '%s' "$answer" | SOLEUR_BOOTSTRAP_LEDGER="$ledger" timeout 5 env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u OPENCODE -u VIBE_SESSION script -qec "$cmd" /dev/null 2>&1 | tr -d '\r'
   return "${PIPESTATUS[1]}"
 }
 # The same pty, but INSIDE an agent harness: what an agent that allocates a pseudo-terminal
@@ -1282,14 +1282,14 @@ pty_drive_agent() {
   local answer="$1" ledger="$2"; shift 2
   local cmd
   printf -v cmd '%q ' bash "$SB/drive.sh" "$@"
-  printf '%s' "$answer" | SOLEUR_BOOTSTRAP_LEDGER="$ledger" timeout 5 env -u OPENCODE CLAUDECODE=1 CLAUDE_CODE_ENTRYPOINT=cli script -qec "$cmd" /dev/null 2>&1 | tr -d '\r'
+  printf '%s' "$answer" | SOLEUR_BOOTSTRAP_LEDGER="$ledger" timeout 5 env -u OPENCODE -u VIBE_SESSION CLAUDECODE=1 CLAUDE_CODE_ENTRYPOINT=cli script -qec "$cmd" /dev/null 2>&1 | tr -d '\r'
   return "${PIPESTATUS[1]}"
 }
 pty_drive_opencode() {
   local answer="$1" ledger="$2"; shift 2
   local cmd
   printf -v cmd '%q ' bash "$SB/drive.sh" "$@"
-  printf '%s' "$answer" | SOLEUR_BOOTSTRAP_LEDGER="$ledger" timeout 5 env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT OPENCODE=1 script -qec "$cmd" /dev/null 2>&1 | tr -d '\r'
+  printf '%s' "$answer" | SOLEUR_BOOTSTRAP_LEDGER="$ledger" timeout 5 env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u VIBE_SESSION OPENCODE=1 script -qec "$cmd" /dev/null 2>&1 | tr -d '\r'
   return "${PIPESTATUS[1]}"
 }
 
@@ -2349,7 +2349,7 @@ g11_pty() {
   while [[ "${1:-}" != "--" ]]; do envs[${#envs[@]}]="$1"; shift; done
   shift
   printf -v cmd '%q ' bash "$G11_DIR/driver.sh" "$@"
-  printf 'yes\n' | env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u OPENCODE "PATH=${G11_ROOT}/bin:${PATH}" "G11_LIB=$lib" "G11_SCRIPT=$G11_SCRIPT" "${envs[@]+"${envs[@]}"}" \
+  printf 'yes\n' | env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u OPENCODE -u VIBE_SESSION "PATH=${G11_ROOT}/bin:${PATH}" "G11_LIB=$lib" "G11_SCRIPT=$G11_SCRIPT" "${envs[@]+"${envs[@]}"}" \
     timeout 20 script -qec "$cmd" /dev/null > "$G11_ROOT/pty.out" 2>&1
   G11_RC=${PIPESTATUS[1]}   # (read here, not inside a $(...): a capture loses PIPESTATUS)
   G11_OUT="$(tr -d '\r' < "$G11_ROOT/pty.out")"
