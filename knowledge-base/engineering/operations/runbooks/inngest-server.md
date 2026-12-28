@@ -370,9 +370,8 @@ doppler configs tokens -p soleur-inngest -c prd --json | jq -r '.[].name' | sort
 *Dated note, 2026-11-13 (#9927 step D2-2):* the replacement exists. `op=rollback` and `op=resume`
 now write with `DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE`, an `inngest-cutover` **environment** secret
 (main-only + required-reviewer) relayed from `doppler_service_token.inngest_cutover_write` by the
-staged script `knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/relay-inngest-write-token.sh`
-(path corrected 2026-12-17, #12158: the ship-time archive moved the spec directory, and the earlier live path no
-longer exists; a standing relay now lives beside its root, ADR-228 amendment log).
+standing relay `apps/web-platform/infra/scripts/relay-inngest-write-token.sh`
+(moved 2026-12-28, #14331; a standing relay lives beside the root it serves, ADR-228 amendment log).
 The first credential step of both ops refuses `verdict=write_token_stale` when the secret is unset
 or no longer authenticates — a `-replace` of the token mints a new key and strands the environment
 secret. When the read does not show whether the token is good, it refuses `verdict=write_token_unverified`.
@@ -387,14 +386,15 @@ secret. When the read does not show whether the token is good, it refuses `verdi
      `rc=0` twice: stop, do not touch the token; fix the comparison in a PR.
    - The refusal covers this run only. If an earlier rollback run already wrote the flag (its log shows the flag write), no
      scheduler may be running: escalate to the owner at once, then go on as the exit code above says.
-2. Re-run the relay script. It cannot run from its archived folder: it looks for the
-   repository root four levels up, and the archive move added a level. In a checkout of `main`, copy it to a new folder
-   directly under `knowledge-base/project/specs/` and run its stages there in order: `preflight`, `relay-env-secret` (plan,
-   then the apply command it prints), `verify`. If it asks for `SOLEUR_OP_LIB`, give the absolute path of
-   `plugins/soleur/scripts/lib/operator-script.sh`. (Read from the code on 2026-12-23; the copy was not run.)
-   A fresh checkout needs `terraform init` before that. Without it `preflight` says that the output is not readable, which
-   looks as if the token had never been created:
-   `doppler run -p soleur -c prd_terraform --only-secrets AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- terraform -chdir=apps/web-platform/infra init -input=false -lockfile=readonly`
+2. Re-run the relay script from the root of a checkout of `main`:
+   `bash apps/web-platform/infra/scripts/relay-inngest-write-token.sh --list` prints its stages. Run them in order: `preflight`,
+   `relay-env-secret` (plan, then the apply command it prints), `verify`. The relay reads the token from Terraform state with the Tier-B
+   pair in `soleur-infra-privileged/prd`, so the Doppler login on that machine must be able to read that project (#14331).
+   A fresh checkout needs `terraform init` first; `preflight` then refuses with `root_uninitialised` and prints the exact command.
+
+   The relay keeps the hash of the last relayed token in a git-ignored `.env` beside the script. That record did not move with the
+   script (2026-12-28, #14331), and a fresh checkout has none, so `verify` fails its hash check until `relay-env-secret` has run once on that
+   machine. That is expected, and it says nothing about the token. Never write the hash by hand.
 
    `verify` checks names, and that the token in state is the one that was relayed. If that hash check is red, run
    `relay-env-secret` again. A green `verify` does not prove that Doppler accepts the token.
@@ -4036,7 +4036,7 @@ ADR-100, amendment 2026-09-14.
      `soleur-inngest/prd` URI, uses the `:5432` session pooler (never `:6543`), and targets the
      prod host — all value-silent.
    - **G3.5 channel-key parity HARD GATE (#6178 durability):** sha256-compares the app
-     (`soleur/prd`, read-through) vs host (`soleur-inngest/prd`, arm token) `INNGEST_EVENT_KEY`
+     (`soleur/prd`, read-through) vs host (`soleur-inngest/prd`, read with the arm token, since destroyed) `INNGEST_EVENT_KEY`
      **and** `INNGEST_SIGNING_KEY` — value-silent (AC-NOBODY; only MATCH/MISMATCH reaches the log)
      — and **refuses to arm** if either diverges. These keys are a **SHARED app↔host channel
      token** (ADR-100 §4 Amendment), so a mismatch is the exact #6178 cutover-502 (post-repoint
@@ -4165,9 +4165,9 @@ ADR-100, amendment 2026-09-14.
    > `soleur-inngest/prd` — measured 2026-08-20 they are byte-identical (sha256 `7968f3d658c2`),
    > which is the documented post-first-arm steady state, not drift. So op=arm
    > reads it **read-through** — there is **no `INNGEST_POSTGRES_URI_PROD` seed and no pre-window
-   > human write**. The only new credential is the TF-provisioned read/write token
-   > (`doppler_service_token.inngest_arm_write`) published as the `inngest-cutover` **environment**
-   > secret `DOPPLER_TOKEN_INNGEST_ARM` (required-reviewer gated).
+   > human write**. The only new credential was the TF-provisioned read/write token
+   > (`doppler_service_token.inngest_arm_write`), published as the secret
+   > `DOPPLER_TOKEN_INNGEST_ARM`. Both are destroyed (run 52041368175; "Removal of the arm token" above).
 
 3. **Independent confirm / troubleshooting (optional — op=arm already gates on this).** op=arm
    only exits 0 after Better Stack shows the FSM `done`. To re-read the line yourself
@@ -4189,9 +4189,9 @@ ADR-100, amendment 2026-09-14.
 3b. **Post-cutover: the arm-write token (#6369, security F4/D6). History only; nothing to run.**
 
    > **Status 2026-11-05 (#9927 item 8): NOT done, and not authorized by the retirement.** The
-   > verbs this step was written around (`op=arm` and friends) are gone, but `op=rollback` and
-   > `op=resume` still consume `DOPPLER_TOKEN_INNGEST_ARM` (`doppler_service_token.inngest_arm_write`),
-   > so revoking it now would break the inherited-`done` recovery and the web
+   > verbs this step was written around (`op=arm` and friends) are gone, but on that date `op=rollback` and
+   > `op=resume` still consumed `DOPPLER_TOKEN_INNGEST_ARM` (`doppler_service_token.inngest_arm_write`),
+   > so revoking it then would have broken the inherited-`done` recovery and the web
    > scheduler re-enable (a `-replace` rotation propagates a new key to the repo secret in the same apply, but orphans the old key until it is revoked by slug). The revoke stays an owner-reserved act, blocked on a replacement
    > write-credential design for those two verbs. The recipe below is the historical one.
    > **Superseded 2026-12-23 (#12158), as to what those two verbs consume:** since #9927 step D2-2 both write with
