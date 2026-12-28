@@ -71,4 +71,9 @@ Wording:
 - AN-15: `import_not_stripped` and `unread_tf_json` name the file and the way out.
 - R3-ARCH-1: `inngest-server.md`, "The source key is what every untargeted plan reads" still names infra-validation.
 
-Conditions: PR B needs its own clean drift run and a 0/0/0 or bucket-only expectation, because its paths start the push apply.
+Skill edits from the learning `2026-12-28-the-guard-banned-names-and-the-green-drift-run-was-not-clean.md` (one bullet each, not in PR A because of ruling X4):
+
+- `plan-sharp-edges.md`: run each acceptance criterion's command once while planning; "the drift run is clean" has not been true since October (#10835).
+- `ship`: before the merge, search the PR title, body and branch commits for the destroy marker; read a drift run from its log, not from its conclusion.
+
+Conditions: PR B needs its own reading of the drift run (as the amended AC 14) and a 0/0/0 or bucket-only expectation, because its paths start the push apply.
