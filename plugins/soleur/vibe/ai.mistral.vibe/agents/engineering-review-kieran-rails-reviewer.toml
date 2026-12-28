@@ -1,0 +1,8 @@
+# Generated from agents/engineering/review/kieran-rails-reviewer.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Kieran Rails Reviewer"
+description = "Use this agent when you need to review Rails code changes with an extremely high quality bar. Applies Kieran's strict Rails conventions and taste preferences. Use soleur:engineering:review:dhh-rails-reviewer for opinionated architectural critique; use this agent for strict convention and quality..."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:review:kieran-rails-reviewer (canonical definition: agents/engineering/review/kieran-rails-reviewer.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

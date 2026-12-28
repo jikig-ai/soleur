@@ -1,0 +1,8 @@
+# Generated from agents/engineering/review/pattern-recognition-specialist.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Pattern Recognition Specialist"
+description = "Use this agent when you need to analyze code for design patterns, anti-patterns, naming conventions, and code duplication. This agent excels at identifying architectural patterns, detecting code smells, and ensuring consistency across the codebase."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:review:pattern-recognition-specialist (canonical definition: agents/engineering/review/pattern-recognition-specialist.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

@@ -1,0 +1,8 @@
+# Generated from agents/engineering/review/security-sentinel.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Security Sentinel"
+description = "Use this agent when you need to perform security audits, vulnerability assessments, or security reviews of code. This includes checking for common security vulnerabilities, validating input handling, reviewing authentication/authorization implementations, scanning for hardcoded secrets, and..."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:review:security-sentinel (canonical definition: agents/engineering/review/security-sentinel.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

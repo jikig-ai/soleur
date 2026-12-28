@@ -1,0 +1,8 @@
+# Generated from agents/operations/ops-advisor.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "OPS Advisor"
+description = "Use this agent when you need to track operational expenses, manage domain registrations, or get hosting recommendations. Use soleur:operations:ops-research for live research and provider comparison; use soleur:operations:ops-provisioner for account setup; use soleur:finance:cfo for financial..."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:operations:ops-advisor (canonical definition: agents/operations/ops-advisor.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

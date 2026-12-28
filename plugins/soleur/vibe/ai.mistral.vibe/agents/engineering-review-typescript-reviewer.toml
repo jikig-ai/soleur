@@ -1,0 +1,8 @@
+# Generated from agents/engineering/review/typescript-reviewer.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Typescript Reviewer"
+description = "Use this agent when you need to review TypeScript or Node.js changes against the typescript-node skill. Use soleur:engineering:review:code-quality-analyst for language-agnostic smells; use this agent for TypeScript-specific conventions."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:review:typescript-reviewer (canonical definition: agents/engineering/review/typescript-reviewer.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."
