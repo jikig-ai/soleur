@@ -16,7 +16,10 @@
 //     present; runtime enforcement is the model's responsibility
 //     under the directive.
 
-import { vi, describe, test, expect, beforeEach } from "vitest";
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+
+import { vi, describe, test, expect, beforeEach, afterEach } from "vitest";
 
 process.env.NEXT_PUBLIC_SUPABASE_URL ??= "https://test.supabase.co";
 process.env.NEXT_PUBLIC_APP_URL ??= "https://app.soleur.ai";
@@ -266,42 +269,59 @@ describe("agent-runner leader chapter-chunked dispatch (Phase 3.B)", () => {
     expect(sysPrompt).toContain("Table of contents:");
   });
 
-  // The path that is read has its control characters stripped, so a folder named `.\u0001.` becomes `..`.
-  test.each([
-    ["climbs out of the workspace once stripped", "knowledge-base/.\u0001./.\u0001./other-workspace/big-book.pdf", false],
-    ["stays in the workspace once stripped", "knowledge-base/a\u0001b/big-book.pdf", true],
-  ])("a document path that %s", async (_case, contextPath, read) => {
-    const { isPathInWorkspace: real } = await vi.importActual<typeof import("../server/sandbox")>("../server/sandbox");
-    vi.mocked(isPathInWorkspace).mockImplementation(real);
-    try {
-      expect(real(`${BASE_USER_DATA.workspace_path}/${contextPath}`, BASE_USER_DATA.workspace_path)).toBe(true);
+  // Control characters are stripped from the document path, so a folder named `.\u0001.` becomes `..`. Real files, the real
+  // containment check and real reads: a check on one form of the path says nothing about a read of another.
+  describe("a document path with control characters", () => {
+    const OWN = randomUUID();
+    const OTHER = randomUUID();
+    const root = process.env.WORKSPACES_ROOT!;
+    let fs: typeof import("fs");
+    const put = (file: string, body: string) => {
+      fs.mkdirSync(join(file, ".."), { recursive: true });
+      fs.writeFileSync(file, body);
+    };
+
+    beforeEach(async () => {
+      fs = await vi.importActual<typeof import("fs")>("fs");
+      const { isPathInWorkspace: real } = await vi.importActual<typeof import("../server/sandbox")>("../server/sandbox");
+      vi.mocked(isPathInWorkspace).mockImplementation(real);
+      mockReadFile.mockImplementation(async (file: string) => fs.readFileSync(file));
+      put(join(root, OTHER, "knowledge-base/book.pdf"), "OTHER WORKSPACE");
+      put(join(root, OWN, "knowledge-base/ab/book.pdf"), "OWN");
+      fs.symlinkSync("..", join(root, OWN, "knowledge-base/link"));
+      fs.symlinkSync(join("../..", OTHER, "knowledge-base"), join(root, OWN, "knowledge-base/out"));
+    });
+    afterEach(() => {
+      vi.mocked(isPathInWorkspace).mockImplementation(() => true);
+      for (const id of [OWN, OTHER]) fs.rmSync(join(root, id), { recursive: true, force: true });
+    });
+
+    test.each([
+      ["folders that become `..`", `knowledge-base/.\u0001./.\u0001./${OTHER}/knowledge-base/book.pdf`, []],
+      ["a link to the own root, then a folder that becomes `..`", `knowledge-base/link/.\u0001./${OTHER}/knowledge-base/book.pdf`, []],
+      ["a name that becomes a link to the other workspace", "knowledge-base/o\u0001ut/book.pdf", []],
+      ["a name that stays inside", "knowledge-base/a\u0001b/book.pdf", ["OWN"]],
+    ])("%s", async (_case, contextPath, read) => {
       resolveLeaderDocumentContextSpy.mockResolvedValue({
         artifactPath: contextPath,
         documentKind: "pdf",
         documentExtractMeta: { numPages: 403, chapters: SAMPLE_CHAPTERS, fullExtractedText: "(extracted body)" },
       });
       selectChapterSpy.mockResolvedValue({ kind: "selected", chapterIndex: 1, routingCostUsd: 0.001 });
-      mockReadFile.mockResolvedValue(Buffer.from("fake-pdf"));
       extractPdfTextSpy.mockResolvedValue({ text: "Chapter body.", truncated: false, pageCount: 35 });
 
-      await startAgentSession(
-        "11111111-1111-4111-8111-111111111111",
-        "conv-stripped-path",
-        "cpo",
-        undefined,
-        "Tell me about the architecture",
-        { path: contextPath, type: "kb-viewer" },
-      );
+      await startAgentSession(OWN, "conv-stripped-path", "cpo", undefined, "Tell me about the architecture", {
+        path: contextPath,
+        type: "kb-viewer",
+      });
 
-      const { prompt, options } = mockQuery.mock.calls[0][0];
-      expect(mockReadFile.mock.calls.map(([file]) => file)).toEqual(
-        read ? [expect.stringMatching(/\/knowledge-base\/ab\/big-book\.pdf$/)] : [],
-      );
-      expect(prompt.includes("Chapter body.")).toBe(read);
-      expect(options.systemPrompt).not.toContain("other-workspace");
-    } finally {
-      vi.mocked(isPathInWorkspace).mockImplementation(() => true);
-    }
+      expect(mockQuery).toHaveBeenCalledTimes(1);
+      expect(extractPdfTextSpy.mock.calls.map(([buffer]) => String(buffer))).toEqual(read);
+      // No Read instruction may name the other workspace either.
+      for (const [, said] of mockQuery.mock.calls[0][0].options.systemPrompt.matchAll(/Read tool to read "([^"]+)"/g)) {
+        expect(said.startsWith(join(root, OWN) + "/")).toBe(true);
+      }
+    });
   });
 
   test("ambiguous: emits clarification text via stream + does NOT rewrite prompt", async () => {

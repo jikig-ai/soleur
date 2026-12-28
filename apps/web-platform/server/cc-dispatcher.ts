@@ -6040,6 +6040,7 @@ async function dispatchSoleurGoInner(
   }
 
   const events: DispatchEvents = {
+    onTextSoFar: (text) => state.setText(text),
     onText: (text) => {
       // #3603 W8 — replace, not append. Mirrors chat-state-machine REPLACE
       // semantic so persisted content matches the UI's live render.

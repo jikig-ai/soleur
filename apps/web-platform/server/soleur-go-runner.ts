@@ -908,6 +908,11 @@ void _exhaustiveWorkflowEndStatusCheck;
 
 export interface DispatchEvents {
   onText: (text: string) => void;
+  /**
+   * #14551: a new message takes over the events of an answer that is still running. This is the text that answer has shown so
+   * far: on screen already, but saved only when the turn ends, and that end now comes here.
+   */
+  onTextSoFar?: (text: string) => void;
   onToolUse: (block: {
     name: string;
     input: Record<string, unknown>;
@@ -2412,19 +2417,14 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       const hadParked = state.parkedUserMessage !== null;
       state.parkedUserMessage = null;
       notifyAwaitingUser(state.conversationId, false);
-      try {
-        state.events.onText(
-          hadParked
-            ? "(Cost-cap prompt expired — your message wasn't sent. Send it again to raise the cap and continue.)"
-            : "(Cost-cap prompt expired — send a message to raise the cap and continue.)",
-        );
-      } catch (err) {
-        reportSilentFallback(err, {
-          feature: "soleur-go-runner",
-          op: "capPromptParkTimer.onText",
-          extra: { conversationId: state.conversationId },
-        });
-      }
+      sayBesideAnswer(
+        state,
+        state.events,
+        hadParked
+          ? "(Cost-cap prompt expired — your message wasn't sent. Send it again to raise the cap and continue.)"
+          : "(Cost-cap prompt expired — send a message to raise the cap and continue.)",
+        "capPromptParkTimer.onText",
+      );
     }, CAP_PROMPT_PARK_MS);
   }
 
@@ -2947,6 +2947,27 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       { conversationId: state.conversationId, kind: friendly.kind, scheme: state.authScheme },
       "agent-auth: replaced the CLI sign-in failure reply with server-authored copy",
     );
+  }
+
+  /**
+   * #14551: a text of our own that is no part of an answer. A running answer shares the bubble and the saved row, and would
+   * replace the text or be replaced by it. So the text then gets its own end, and the answer its bubble back.
+   */
+  function sayBesideAnswer(state: ActiveQuery, events: DispatchEvents, text: string, op: string): void {
+    const bubble = state.turnTracker.bubble();
+    const running = bubble !== "" || [...state.unanswered.values()].includes("sent");
+    try {
+      events.onText(text);
+      if (!running) return;
+      events.onTextTurnEnd?.({ authFailure: false, failed: true });
+      if (bubble !== "") state.events.onText(bubble);
+    } catch (err) {
+      reportSilentFallback(err, {
+        feature: "soleur-go-runner",
+        op,
+        extra: { conversationId: state.conversationId },
+      });
+    }
   }
 
   /**
@@ -3715,6 +3736,8 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       // runaway-fire payload if the prior turn never produced a result
       // (e.g., dropped/delayed result + immediate user follow-up).
       state.events = events;
+      const textSoFar = state.turnTracker.bubble();
+      if (textSoFar !== "") events.onTextSoFar?.(textSoFar);
       // feat-cc-cap-raise-resume — the persist writer flows per-dispatch
       // like `events`; refresh it so a raise lands on the latest wiring.
       state.persistCostCapOverride = args.persistCostCapOverride ?? null;
@@ -3815,17 +3838,12 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       // A second send while a parked message is still held replaces it —
       // say so honestly instead of silently dropping the first.
       if (state.parkedUserMessage !== null) {
-        try {
-          state.events.onText(
-            "(Your previous unsent message was replaced by this one.)",
-          );
-        } catch (err) {
-          reportSilentFallback(err, {
-            feature: "soleur-go-runner",
-            op: "dispatch.parked-replace",
-            extra: { conversationId: state.conversationId },
-          });
-        }
+        sayBesideAnswer(
+          state,
+          state.events,
+          "(Your previous unsent message was replaced by this one.)",
+          "dispatch.parked-replace",
+        );
       }
       state.parkedUserMessage = {
         text: userMessage,
@@ -3980,7 +3998,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
             });
             // The answer to an earlier message is still running, and our text took its bubble.
             const bubble = state.turnTracker.bubble();
-            if (!replaced && bubble !== "") events.onText(bubble);
+            if (bubble !== "") state.events.onText(bubble);
           } catch (err) {
             reportSilentFallback(err, {
               feature: "soleur-go-runner",
@@ -4036,17 +4054,12 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       case "ambiguous": {
         state.totalCostUsd += result.routingCostUsd;
         consumeSynthRotation();
-        try {
-          events.onText(
-            `${synthRotationNotice}I can answer from multiple chapters — could you clarify which chapter you'd like me to use?`,
-          );
-        } catch (err) {
-          reportSilentFallback(err, {
-            feature: "soleur-go-runner",
-            op: "onText.chapter-ambiguous",
-            extra: { conversationId: state.conversationId },
-          });
-        }
+        sayBesideAnswer(
+          state,
+          events,
+          `${synthRotationNotice}I can answer from multiple chapters — could you clarify which chapter you'd like me to use?`,
+          "onText.chapter-ambiguous",
+        );
         return;
       }
       case "ambiguous-which-document": {
@@ -4054,17 +4067,12 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         state.totalCostUsd += result.routingCostUsd;
         const list = result.candidateTitles.map((t) => `- ${t}`).join("\n");
         consumeSynthRotation();
-        try {
-          events.onText(
-            `${synthRotationNotice}I see multiple chapter-chunked PDFs in this conversation:\n${list}\n\nWhich one would you like me to answer from?`,
-          );
-        } catch (err) {
-          reportSilentFallback(err, {
-            feature: "soleur-go-runner",
-            op: "onText.chapter-ambiguous-which-document",
-            extra: { conversationId: state.conversationId },
-          });
-        }
+        sayBesideAnswer(
+          state,
+          events,
+          `${synthRotationNotice}I see multiple chapter-chunked PDFs in this conversation:\n${list}\n\nWhich one would you like me to answer from?`,
+          "onText.chapter-ambiguous-which-document",
+        );
         return;
       }
       case "selected": {
@@ -4118,17 +4126,12 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
               extra: { conversationId: state.conversationId },
             });
             consumeSynthRotation();
-            try {
-              events.onText(
-                `${synthRotationNotice}The source PDF for this conversation was deleted; please re-attach it to continue.`,
-              );
-            } catch (emitErr) {
-              reportSilentFallback(emitErr, {
-                feature: "soleur-go-runner",
-                op: "onText.chapter-pdf-deleted",
-                extra: { conversationId: state.conversationId },
-              });
-            }
+            sayBesideAnswer(
+              state,
+              events,
+              `${synthRotationNotice}The source PDF for this conversation was deleted; please re-attach it to continue.`,
+              "onText.chapter-pdf-deleted",
+            );
             return;
           }
           // Any other read error → slice-failure branch.
@@ -4269,15 +4272,12 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     const copy = overCap
       ? `${rotationNotice}I can't extract chapters from this PDF — please re-attach or pick a different document.`
       : `${rotationNotice}I have the TOC but that chapter failed to extract — try a different chapter or re-attach the PDF.`;
-    try {
-      events.onText(copy);
-    } catch (emitErr) {
-      reportSilentFallback(emitErr, {
-        feature: "soleur-go-runner",
-        op: "onText.chapter-slice-failure",
-        extra: { conversationId: state.conversationId },
-      });
-    }
+    sayBesideAnswer(
+      state,
+      events,
+      copy,
+      "onText.chapter-slice-failure",
+    );
   }
 
   /**
@@ -4530,19 +4530,14 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       const dropped = state.parkedUserMessage !== null;
       state.parkedUserMessage = null;
       notifyAwaitingUser(args.conversationId, false);
-      try {
-        state.events.onText(
-          dropped
-            ? "(Cost cap unchanged — your message wasn't sent. Send it again and raise the cap to continue.)"
-            : "(Cost cap unchanged — send a message to raise it and continue.)",
-        );
-      } catch (err) {
-        reportSilentFallback(err, {
-          feature: "soleur-go-runner",
-          op: "applyCostCapRaise.keep-cap",
-          extra: { conversationId: args.conversationId },
-        });
-      }
+      sayBesideAnswer(
+        state,
+        state.events,
+        dropped
+          ? "(Cost cap unchanged — your message wasn't sent. Send it again and raise the cap to continue.)"
+          : "(Cost cap unchanged — send a message to raise it and continue.)",
+        "applyCostCapRaise.keep-cap",
+      );
       return true;
     }
     const match = /^Raise to \$(\d+(?:\.\d+)?)$/.exec(response);
@@ -4576,17 +4571,12 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         });
       });
     }
-    try {
-      state.events.onText(
-        `(Cost cap raised to $${tier} — continuing.)`,
-      );
-    } catch (err) {
-      reportSilentFallback(err, {
-        feature: "soleur-go-runner",
-        op: "applyCostCapRaise.confirm",
-        extra: { conversationId: args.conversationId },
-      });
-    }
+    sayBesideAnswer(
+      state,
+      state.events,
+      `(Cost cap raised to $${tier} — continuing.)`,
+      "applyCostCapRaise.confirm",
+    );
     // Release the parked message chapter-aware: chapter-chunked
     // conversations bypass pushUserMessage deliberately (the release
     // must re-enter dispatchChapterRouted).

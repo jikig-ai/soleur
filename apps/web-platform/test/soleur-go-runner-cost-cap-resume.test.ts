@@ -23,6 +23,7 @@ import {
 import {
   createMockQueryLean as createMockQuery,
   flushMicrotasks,
+  makeAssistant,
   makeResult,
 } from "./helpers/soleur-go-fixtures";
 import {
@@ -423,6 +424,49 @@ describe("soleur-go-runner resumable cost cap (#9565)", () => {
 
     // Prompt path fires — the cap is enforced (fail toward protective).
     expect(promptEvents).toHaveLength(1);
+    mock.finish();
+    await flushMicrotasks(5);
+  });
+
+  // #14551: the message after the one that crossed the cap was sent already, and its answer runs while the founder decides.
+  it.each<[string, string, (r: ReturnType<typeof createSoleurGoRunner>, send: (m: string) => Promise<unknown>) => unknown]>([
+    ["raising the cap", "Cost cap raised", (r) => r.applyCostCapRaise({ conversationId: "conv-cap", response: "Raise to $10" })],
+    ["keeping the cap", "Cost cap unchanged", (r) => r.applyCostCapRaise({ conversationId: "conv-cap", response: "Keep the cap" })],
+    ["letting the question expire", "prompt expired", () => vi.advanceTimersByTime(CAP_PROMPT_PARK_MS + 1000)],
+    ["sending two more messages", "was replaced", async (_r, send) => (await send("three"), await send("four"))],
+  ])("%s beside a running answer: our text gets its own end, and the answer its bubble back", async (_name, ours, act) => {
+    const mock = createMockQuery();
+    const ids: Array<string | undefined> = [];
+    const factory = vi.fn<QueryFactory>((args) => {
+      args.setAuthScheme?.("api_key");
+      void (async () => {
+        for await (const m of args.prompt) ids.push(m.uuid);
+      })();
+      return mock.query;
+    });
+    const runner = createSoleurGoRunner({
+      queryFactory: factory,
+      now: () => Date.now(),
+      defaultCostCaps: { perWorkflow: {}, default: 1.0 },
+      pendingPrompts: registry,
+      emitInteractivePrompt,
+    });
+    const log: unknown[] = [];
+    const events = { ...makeEvents(), onText: (t: string) => void log.push(t), onTextTurnEnd: (t: unknown) => void log.push(t) };
+    const send = async (userMessage: string) => {
+      await runner.dispatch(makeDispatchArgs({ events, userMessage }));
+      await flushMicrotasks(10);
+    };
+    await send("one");
+    await send("two");
+    mock.emit({ ...makeResult({ totalCostUsd: 1.5 }), user_message_uuids: [ids[0]] } as never);
+    mock.emit(makeAssistant({ content: [{ type: "text", text: "Answer to two" }] }));
+    await flushMicrotasks(10);
+    expect(promptEvents).toHaveLength(1);
+    log.length = 0;
+    await act(runner, send);
+    await flushMicrotasks(10);
+    expect(log).toEqual([expect.stringContaining(ours), { authFailure: false, failed: true }, "Answer to two"]);
     mock.finish();
     await flushMicrotasks(5);
   });

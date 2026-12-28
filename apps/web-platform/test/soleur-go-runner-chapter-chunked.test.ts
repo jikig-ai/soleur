@@ -447,8 +447,46 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     await t.ask("one").route(chapter);
     const two = t.ask("two");
     await two.route({ kind: "ambiguous", routingCostUsd: 0 });
+    // The question ends as a text of its own: no status and no inbox item, the first message is still being answered.
+    const question = { authFailure: false, failed: true };
+    expect(two.ends).toEqual([question]);
     await t.refuse(0);
-    expect(two.ends).toEqual([{ ...failedTurn, status: "waiting_for_user" }]);
+    expect(two.ends).toEqual([question, { ...failedTurn, status: "waiting_for_user" }]);
+  });
+
+  it("Case 6l: with no answer running, the question which chapter to use is not the end of a turn", async () => {
+    const t = await runningConversation();
+    const one = t.ask("one");
+    await one.route({ kind: "ambiguous", routingCostUsd: 0 });
+    expect(one.text).toHaveLength(1);
+    expect(one.ends).toEqual([]);
+  });
+
+  it("Case 6l-2: a turn that the CLI started by itself, with no message of the founder, keeps its bubble too", async () => {
+    const t = await runningConversation();
+    await t.ask("one").route(chapter);
+    await t.refuse(0);
+    t.mock.emit(makeAssistant("The background task has finished"));
+    await flushMicrotasks(20);
+    const two = t.ask("two");
+    await two.route({ kind: "ambiguous", routingCostUsd: 0 });
+    expect(two.text).toEqual([expect.stringContaining("which chapter"), "The background task has finished"]);
+    expect(two.ends).toEqual([{ authFailure: false, failed: true }]);
+  });
+
+  it("Case 6m: the running answer goes back to the newest message, not to the older one that got our text", async () => {
+    const t = await runningConversation();
+    await t.ask("one").route(chapter);
+    t.mock.emit(makeAssistant("Half an answer"));
+    await flushMicrotasks(20);
+    const [two, three, four] = [t.ask("two"), t.ask("three"), t.ask("four")];
+    await two.route({ kind: "ambiguous", routingCostUsd: 0 });
+    expect(two.text).toEqual([expect.stringContaining("which chapter")]);
+    expect(four.text).toEqual([expect.stringContaining("Half an answer")]);
+    await three.route(ownAccountStop("billing"));
+    expect(three.text).toEqual([stoppedTurnCopy("errored")]);
+    expect(three.ends).toEqual([{ ...failedTurn, replaced: true }]);
+    expect(four.text).toHaveLength(2);
   });
 
   it("Case 6i: a message whose chapter is still being picked keeps the conversation open when a later one ends first", async () => {
