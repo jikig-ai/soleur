@@ -966,6 +966,11 @@ doppler run -p soleur -c prd_terraform -- \
   `postAnthropicMessage` HTTP transport (`cron:<name>`, tokens-only). A
   `capture_status != "ok"` row is a *shipped* capture-failure event — NOT
   row-absence — so "capture broke" is distinguishable from "genuinely \$0".
+  - **Hosted chat (`agent-runner`, `cc-soleur-go`):** one marker is one turn that
+    reached a result, so count markers per `model` to count turns. `model` is the
+    model the turn was asked to run on, also after a refusal fallback. The token
+    fields cover that turn. **Never sum `cost_usd` for these two sources**: it is
+    the running total of the SDK session.
 - **`SOLEUR_CLAUDE_COST_DAILY`** — the once-a-day Admin cost-report cron
   (`cron-anthropic-cost-report`), carrying the org-total `cost_usd` + a per-model
   array. A `{status:"key-missing"}` row is the correct **dark** signal while
