@@ -2075,9 +2075,11 @@ describe("terraform stream key-material redaction (#11294, every workflow)", () 
     expect(steps.length, "terraform steps found").toBeGreaterThanOrEqual(55);
     const filesSeen = new Set(steps.map((s) => s.file.split("/").pop()));
     for (const f of [
-      "apply-web-platform-infra.yml", "apply-deploy-pipeline-fix.yml", "scheduled-terraform-drift.yml", "infra-validation.yml",
+      "apply-web-platform-infra.yml", "apply-deploy-pipeline-fix.yml", "scheduled-terraform-drift.yml",
       "inngest-provision-rehearsal.yml", "git-data-rung2-rehearsal.yml", "apply-sentry-infra.yml", "apply-github-infra.yml", "apply-git-data-root-key.yml",
     ]) expect(filesSeen.has(f), `${f} contributes terraform steps`).toBe(true);
+    // infra-validation.yml is not in that list (#14331): its `plan` job runs terraform only inside scripts/pr-stateless-plan.sh,
+    // which this step census does not read. The test "the PR plan comment carries no terraform text" below covers it.
     const redacting = steps.filter(hasRedactor);
     expect(redacting.length, "redacting steps").toBeGreaterThanOrEqual(44);
     // Roots that print key material (the sweep requires redaction there) vs. proven-clean roots (it does not).
@@ -2147,10 +2149,7 @@ describe("terraform stream key-material redaction (#11294, every workflow)", () 
     expect(existsSync(resolve(REPO_ROOT, REDACT_LIB))).toBe(true);
   });
 
-  test("variable-captured plans (PR comment, post-apply drift) are redacted before the value leaves the step", () => {
-    const prComment = steps.find((s) => s.file.endsWith("infra-validation.yml") && s.job === "plan") as TfStep;
-    expect(prComment.code).toMatch(/PLAN_OUTPUT=\$\(printf '%s' "\$PLAN_OUTPUT" \| tf_redact_random_ids\)/);
-    expect(prComment.code.indexOf("tf_redact_random_ids)")).toBeLessThan(prComment.code.indexOf("GITHUB_OUTPUT"));
+  test("the variable-captured post-apply drift plan is redacted before the value leaves the step", () => {
     const post = steps.find((s) => s.file.endsWith("apply-deploy-pipeline-fix.yml") && /^Post-apply full-root drift plan/.test(s.name)) as TfStep;
     expect(post.code).toMatch(/PLAN_OUTPUT=\$\(printf '%s' "\$PLAN_OUTPUT" \| tf_redact_random_ids\)/);
   });
@@ -2211,10 +2210,10 @@ describe("terraform stream key-material redaction (#11294, every workflow)", () 
     expect(writers.filter((w) => !/\|\s*tf_redact_random_ids\b[^>]*>/.test(w))).toEqual([]);
   });
 
-  test("a sticky PR comment that interpolates a step's plan output is fed by a redacting step", () => {
-    const fed: string[] = [];
-    for (const [file, text] of Object.entries(files)) {
-      const doc = parseYaml(text) as TfDoc;
+  /** Comment messages that interpolate `steps.<id>.outputs.plan` from a step that does not redact. */
+  function unredactedCommentFeeds(docs: Array<[string, TfDoc]>): string[] {
+    const v: string[] = [];
+    for (const [file, doc] of docs) {
       for (const [job, def] of Object.entries(doc?.jobs ?? {})) {
         const stepsOfJob = def?.steps ?? [];
         for (const st of stepsOfJob) {
@@ -2222,14 +2221,60 @@ describe("terraform stream key-material redaction (#11294, every workflow)", () 
           for (const m of msg.matchAll(/steps\.([A-Za-z0-9_-]+)\.outputs\.plan\b/g)) {
             const prod = stepsOfJob.find((p) => p.id === m[1]);
             const run = typeof prod?.run === "string" ? prod.run : "";
-            if (!(new RegExp(`\\|\\s*${REDACT_FN}\\b`).test(run) && run.includes(REDACT_LIB))) fed.push(`${file}#${job}: steps.${m[1]}.outputs.plan is not redacted`);
-            else fed.push(`ok:${file}#${job}`);
+            if (!(new RegExp(`\\|\\s*${REDACT_FN}\\b`).test(run) && run.includes(REDACT_LIB))) v.push(`${file}#${job}: steps.${m[1]}.outputs.plan is not redacted`);
           }
         }
       }
     }
-    expect(fed.length, "the PR plan comment exists").toBeGreaterThanOrEqual(1);
-    expect(fed.filter((x) => !x.startsWith("ok:"))).toEqual([]);
+    return v;
+  }
+
+  test("a sticky PR comment that interpolates a step's plan output is fed by a redacting step", () => {
+    expect(unredactedCommentFeeds(Object.entries(files).map(([f, text]) => [f, parseYaml(text) as TfDoc]))).toEqual([]);
+    // No live workflow interpolates plan output any more (#14331), so the predicate is proven on synthesized documents.
+    const doc = (run: string): Array<[string, TfDoc]> => [["x.yml", { jobs: { plan: { steps: [{ id: "p", run }, { with: { message: "${{ steps.p.outputs.plan }}" } }] } } }]];
+    expect(unredactedCommentFeeds(doc("terraform plan -no-color"))).toEqual(["x.yml#plan: steps.p.outputs.plan is not redacted"]);
+    expect(unredactedCommentFeeds(doc(`source ${REDACT_LIB}\nterraform plan -no-color | ${REDACT_FN}`))).toEqual([]);
+  });
+
+  /** Ways the infra-validation `plan` job could put terraform text in front of a PR reader. */
+  function planCommentProblems(doc: TfDoc): string[] {
+    const v: string[] = [];
+    const planSteps = doc.jobs?.plan?.steps ?? [];
+    const runs = planSteps.map((s) => (typeof s.run === "string" ? s.run : "")).join("\n");
+    const compare = planSteps.filter((s) => s.id === "plan");
+    if (compare.length !== 1) v.push(`${compare.length} steps with id plan`);
+    const code = logicalLines(String(compare[0]?.run ?? "")).join("\n");
+    if (!/^bash scripts\/pr-stateless-plan\.sh --root "\$ROOT" --out "\$RUNNER_TEMP\/pr-stateless-plan"$/m.test(code)) v.push("the plan step does not call scripts/pr-stateless-plan.sh");
+    if (logicalLines(runs).some((l) => /\bterraform\s/.test(l) && !/^\s*(?:echo|printf)\b/.test(l))) v.push("the plan job runs terraform outside the script");
+    const outputs = logicalLines(runs).filter((l) => /GITHUB_OUTPUT/.test(l));
+    if (outputs.length !== 1 || !/^\s*printf 'exit_code=%d\\n' "\$PLAN_EXIT" >> "\$GITHUB_OUTPUT"$/.test(outputs[0])) v.push(`step outputs other than exit_code: ${outputs.join(" ; ")}`);
+    const comments = planSteps.filter((s) => /sticky-pull-request-comment/.test(String(s.uses ?? "")));
+    if (comments.length !== 1) v.push(`${comments.length} comment steps`);
+    for (const c of comments) {
+      const w = (c.with ?? {}) as Record<string, unknown>;
+      if ("message" in w) v.push("the comment takes an inline message");
+      if (w.path !== "${{ runner.temp }}/pr-stateless-plan/comment.md") v.push(`the comment is read from ${String(w.path)}`);
+    }
+    return v;
+  }
+
+  test("the PR plan comment carries no terraform text: it is the file scripts/pr-stateless-plan.sh writes, and nothing else (#14331)", () => {
+    const key = Object.keys(files).find((f) => f.endsWith("infra-validation.yml")) as string;
+    const live = parseYaml(files[key]) as TfDoc;
+    expect(planCommentProblems(live)).toEqual([]);
+    const mutate = (fn: (s: Array<Record<string, any>>) => void) => {
+      const d = structuredClone(live) as TfDoc;
+      fn(d.jobs?.plan?.steps as Array<Record<string, any>>);
+      return planCommentProblems(d);
+    };
+    const at = (s: Array<Record<string, any>>, k: "plan" | "comment") =>
+      s.find((x) => (k === "plan" ? x.id === "plan" : /sticky-pull-request-comment/.test(String(x.uses ?? "")))) as Record<string, any>;
+    expect(mutate((s) => { at(s, "comment").with.message = "${{ steps.plan.outputs.plan }}"; })).toEqual(["the comment takes an inline message"]);
+    expect(mutate((s) => { at(s, "comment").with.path = "tfplan.txt"; })).toEqual(["the comment is read from tfplan.txt"]);
+    expect(mutate((s) => { at(s, "plan").run += '\necho "plan=$P" >> "$GITHUB_OUTPUT"'; })[0]).toMatch(/^step outputs other than exit_code/);
+    expect(mutate((s) => { s.push({ run: "terraform plan -no-color" }); })).toEqual(["the plan job runs terraform outside the script"]);
+    expect(mutate((s) => { at(s, "plan").run = at(s, "plan").run.replace("bash scripts/pr-stateless-plan.sh", "true"); })).toEqual(["the plan step does not call scripts/pr-stateless-plan.sh"]);
   });
 
   test("mutation: a summary/issue sink fed from unredacted terraform text is reported", () => {
@@ -3682,7 +3727,8 @@ describe("host-key pinning: per-PR list, merge-time probe, pin redeploy (#7226)"
       })
       .sort();
     // Exact: one planner is invisible to this YAML census and listed by hand —
-    // infra-validation.yml (its matrix is computed at runtime from a changed-files job). The
+    // infra-validation.yml (its matrix is computed at runtime from a changed-files job, and its plan runs
+    // in scripts/pr-stateless-plan.sh through a `terraform "$@"` wrapper, residual 6 below). The
     // #12931 migration workflow, which planned through a repo script, was the other until it was
     // deleted with the migration machinery. Every other entry must be found, and nothing else may be.
     const HAND_LISTED = ["infra-validation.yml"];
@@ -7669,15 +7715,11 @@ describe("#8754 PR-B standing tail converges on the per-merge saved plan", () =>
     expect(writeSurface).not.toMatch(/-var[= ]+['"]?inngest_config_digest=|TF_VAR_inngest_config_digest/);
   });
 
-  test("the infra-validation plan job can read deployment policies, and gains no write scope", () => {
+  test("the infra-validation plan job holds exactly contents:read and pull-requests:write (#14331: it makes no GitHub API read)", () => {
     const iv = parseYaml(readFileSync(resolve(REPO_ROOT, ".github/workflows/infra-validation.yml"), "utf8")) as {
       jobs: Record<string, { permissions?: Record<string, string> }>;
     };
-    const perms = iv.jobs.plan?.permissions ?? {};
-    expect(perms.actions).toBe("read");
-    expect(perms.contents).toBe("read");
-    const writes = Object.entries(perms).filter(([, v]) => v === "write").map(([k]) => k);
-    expect(writes).toEqual(["pull-requests"]);
+    expect(iv.jobs.plan?.permissions).toEqual({ contents: "read", "pull-requests": "write" });
   });
 });
 
