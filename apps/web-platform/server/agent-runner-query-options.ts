@@ -258,7 +258,9 @@ export interface AgentQueryOptionsArgs {
    * (`additionalContext`). Resolved per session from the `untrusted-content-classify`
    * Flagsmith flag by the cc dispatcher; crons never pass `webEgress`, so they are
    * untouched. Annotate-only: never blocks. The same flag (with web egress) also gates the
-   * static framing notes after `gh` Bash reads and chat-attachment reads (#11076): one flag, three hooks.
+   * static framing notes after `gh` Bash reads, successful or failed, and chat-attachment reads (#11076,
+   * #10194): three hooks. Outside this builder, and without web egress, the same Flagsmith flag also
+   * labels long-PDF text in prompts and board write results (ADR-287 addendum 2026-12-28).
    */
   enableUntrustedContentClassify?: boolean;
   /**
@@ -374,6 +376,11 @@ export function buildAgentQueryOptions(
   const extraLogFields = subagentOverride?.extraLogFields ?? {};
   const logMessage = subagentOverride?.logMessage ?? "Subagent started";
   const worktreeEnterHint = createWorktreeEnterHintHook(args.workspacePath);
+  // #11076, #10194 / ADR-287: one instance (it holds no state) for both events; no entry without web egress and the flag.
+  const ghFramingEntry =
+    args.webEgress && args.enableUntrustedContentClassify
+      ? [{ matcher: "Bash", hooks: [createGhBashFramingHook({ ...args.untrustedContentTelemetry })] }]
+      : [];
 
   // Loaded-gun guard, computed ONCE (Slice A + Slice B). Both factories source
   // args.pluginPath from getPluginPath() (an absolute /app/ platform path).
@@ -584,7 +591,8 @@ export function buildAgentQueryOptions(
       //   - Flag-gated (web egress AND the classify flag): a second matcher "Bash" entry that adds
       //     the static github data-only note after read-style `gh` commands, and a matcher "Read"
       //     entry that adds the attachment note after a read under `attachments/` (#11076). Additive
-      //     `additionalContext` only; neither rewrites, so the single-rewriter rule below holds.
+      //     `additionalContext` only; neither rewrites, so the single-rewriter rule below holds. The gh
+      //     note is also registered on PostToolUseFailure below (#10194).
       //   - Per-caller opt-ins (matcher "Skill"), each additive `additionalContext`:
       //     the L3 phase-surface hint (#5772 lever 1, ADR-070) and the declarative
       //     context_queries injection (#6046, ADR-086). Both use matcher "Skill"; the SDK
@@ -600,7 +608,7 @@ export function buildAgentQueryOptions(
         // they never rewrite output.
         ...(args.webEgress && args.enableUntrustedContentClassify
           ? [
-              { matcher: "Bash", hooks: [createGhBashFramingHook({ ...args.untrustedContentTelemetry })] },
+              ...ghFramingEntry,
               {
                 matcher: "Read",
                 hooks: [
@@ -642,6 +650,8 @@ export function buildAgentQueryOptions(
       // #14551: the worktree hint is needed there too, on every session.
       PostToolUseFailure: [
         { matcher: "Bash", hooks: [worktreeEnterHint, ...(args.egressChainNoticeHook ? [args.egressChainNoticeHook] : [])] },
+        // #10194: a failed gh read gets the same note.
+        ...ghFramingEntry,
       ],
     },
     canUseTool: args.canUseTool,

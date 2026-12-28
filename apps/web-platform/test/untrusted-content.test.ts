@@ -663,6 +663,22 @@ function deepFreeze<T>(o: T): T {
   return o;
 }
 
+/** What the SDK sends when a Bash command fails: an error string, no tool_response. */
+const failInput = (command: unknown, over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  hook_event_name: "PostToolUseFailure",
+  tool_name: "Bash",
+  tool_input: { command },
+  error: "exit status 1",
+  tool_use_id: "tu_f",
+  ...over,
+});
+const throwingToolInput = (input: Record<string, unknown>) =>
+  Object.defineProperty(input, "tool_input", {
+    get() {
+      throw new Error("boom");
+    },
+  });
+
 describe("createGhBashFramingHook", () => {
   it("annotates a read-style gh result with exactly the github preamble and nothing else", async () => {
     const out = await call(ghHook(), bashInput("gh issue view 12 --json body", okResp()));
@@ -700,20 +716,70 @@ describe("createGhBashFramingHook", () => {
     expect(ghLines()[0]).not.toHaveProperty("verb");
   });
 
-  it("ignores other tools and other events (PostToolUseFailure is a documented uncovered path)", async () => {
+  it("ignores other tools, other events and a null input", async () => {
     log.warn.mockClear();
     expect(await call(ghHook(), bashInput("gh issue view 1", okResp(), { tool_name: "WebFetch" }))).toEqual({});
-    expect(
-      await call(ghHook(), {
-        hook_event_name: "PostToolUseFailure",
-        tool_name: "Bash",
-        tool_input: { command: "gh api repos/o/r/issues/1" },
-        error: "exit status 1",
-        tool_use_id: "tu_f",
-      }),
-    ).toEqual({});
+    expect(await call(ghHook(), bashInput("gh issue view 1", okResp(), { hook_event_name: "PreToolUse" }))).toEqual({});
+    expect(await call(ghHook(), failInput("gh issue view 1", { tool_name: "WebFetch" }))).toEqual({});
     expect(await call(ghHook(), null)).toEqual({});
     expect(ghLines()).toHaveLength(0);
+  });
+
+  describe("a failed command (PostToolUseFailure)", () => {
+    it("a read-style gh command gets exactly the note, under the failure event's name", async () => {
+      log.warn.mockClear();
+      expect(await call(ghHook(), failInput("gh api repos/o/r/issues/1"))).toEqual({
+        hookSpecificOutput: { hookEventName: "PostToolUseFailure", additionalContext: UNTRUSTED_PREAMBLES.github },
+      });
+      expect(ghLines()).toHaveLength(1);
+      expect(ghLines()[0]).toMatchObject({
+        outcome: "annotated",
+        verb: "api",
+        stdoutLength: null,
+        stderrLength: null,
+        persisted: false,
+        failed: true,
+        subagent: false,
+      });
+    });
+
+    it("a command that is not gh gets nothing and logs nothing", async () => {
+      log.warn.mockClear();
+      expect(await call(ghHook(), failInput("ls /nope"))).toEqual({});
+      expect(ghLines()).toHaveLength(0);
+    });
+
+    it("a gh command that is not a read is logged as skipped and failed", async () => {
+      log.warn.mockClear();
+      expect(await call(ghHook(), failInput("gh auth status"))).toEqual({});
+      expect(ghLines()[0]).toMatchObject({ outcome: "skipped", failed: true });
+    });
+
+    it("the error text reaches no log or mirror payload, on any outcome", async () => {
+      log.warn.mockClear();
+      obs.mirrorWithDebounce.mockClear();
+      const error = "CANARY_ERROR_7f3a";
+      const out = [
+        await call(ghHook(), failInput("gh issue view 1", { error })), // annotated
+        await call(ghHook(), failInput("gh auth status", { error })), // skipped
+        await call(ghHook(), failInput(42, { error })), // shape
+        await call(ghHook(), throwingToolInput(failInput("gh issue view 1", { error }))), // error
+      ];
+      expect(ghLines().map((l) => l.outcome)).toEqual(["annotated", "skipped", "shape", "error"]);
+      expect(JSON.stringify([out, log.warn.mock.calls, obs.mirrorWithDebounce.mock.calls])).not.toContain(error);
+    });
+  });
+
+  it.each([
+    ["a success in the main agent", () => bashInput("gh issue view 1", okResp()), { subagent: false, failed: false }],
+    ["a success in a subagent", () => bashInput("gh issue view 1", okResp(), { agent_id: "agent-SENTINEL-7f3a" }), { subagent: true, failed: false }],
+    ["an empty agent id", () => bashInput("gh issue view 1", okResp(), { agent_id: "" }), { subagent: false, failed: false }],
+    ["a failure in a subagent", () => failInput("gh issue view 1", { agent_id: "agent-SENTINEL-7f3a" }), { subagent: true, failed: true }],
+  ])("subagent and failed are booleans on the line: %s", async (_n, input, expected) => {
+    log.warn.mockClear();
+    await call(ghHook(), input());
+    expect(ghLines()[0]).toMatchObject(expected);
+    expect(JSON.stringify(log.warn.mock.calls)).not.toContain("agent-SENTINEL-7f3a");
   });
 
   it("frames a 300 KB result; the persisted file path is flagged but never logged", async () => {
@@ -816,10 +882,16 @@ describe("createGhBashFramingHook", () => {
       // The error line is held to the same exact key set (no verb: nothing was parsed), and the Sentry
       // event carries the error CLASS NAME only, like the WebFetch hook.
       expect(Object.keys(ghLines()[0]!).sort()).toEqual(
-        ["fallback", "op", "outcome", "persisted", "sessionIdHash", "source", "stderrLength", "stdoutLength", "workspaceIdHash"],
+        ["failed", "fallback", "op", "outcome", "persisted", "sessionIdHash", "source", "stderrLength", "stdoutLength", "subagent", "workspaceIdHash"],
       );
       expect(obs.mirrorWithDebounce.mock.calls[0]?.[0]).toBeNull();
       expect(obs.mirrorWithDebounce.mock.calls[0]?.[1]).toMatchObject({ extra: { cause: "Error" } });
+    });
+
+    it("the error line of a failed subagent command still says both (they are set before tool_input is read)", async () => {
+      log.warn.mockClear();
+      expect(await call(ghHook(), throwingToolInput(failInput("gh issue view 1", { agent_id: "agent-1" })))).toEqual({});
+      expect(ghLines()[0]).toMatchObject({ outcome: "error", failed: true, subagent: true });
     });
 
     it("a throwing logger never changes the result (telemetry is best-effort)", async () => {
@@ -899,7 +971,7 @@ describe("createGhBashFramingHook", () => {
   });
 
   describe("telemetry: a closed field set, content-free", () => {
-    const FULL_KEYS = ["fallback", "op", "outcome", "persisted", "sessionIdHash", "source", "stderrLength", "stdoutLength", "verb", "workspaceIdHash"];
+    const FULL_KEYS = ["failed", "fallback", "op", "outcome", "persisted", "sessionIdHash", "source", "stderrLength", "stdoutLength", "subagent", "verb", "workspaceIdHash"];
 
     it("annotated: exactly the closed key set; op is untrusted-gh-frame; ids appear only as hashes", async () => {
       log.warn.mockClear();
@@ -918,7 +990,7 @@ describe("createGhBashFramingHook", () => {
       log.warn.mockClear();
       await call(createGhBashFramingHook({}), bashInput("# it's\ngh pr view 2", okResp()));
       const f = ghLines()[0]!;
-      expect(Object.keys(f).sort()).toEqual(["fallback", "op", "outcome", "persisted", "source", "stderrLength", "stdoutLength"]);
+      expect(Object.keys(f).sort()).toEqual(["failed", "fallback", "op", "outcome", "persisted", "source", "stderrLength", "stdoutLength", "subagent"]);
     });
 
     it("shape and error lines carry the same closed set (lengths null)", async () => {
