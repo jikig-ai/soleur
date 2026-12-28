@@ -227,7 +227,7 @@ describe("redactOutputForDisplay", () => {
     ["an unknown code inside a value", `API_KEY=${ESC}%Ghunter2hunter2`],
     ["a title code before a split token", `${ESC}]0;${GHS.slice(0, 12)}${ESC}[0m${GHS.slice(12)}`],
     ["a link code", `see ${ESC}]8;;https://a.example${ESC}\\\\here${ESC}]8;;${ESC}\\\\`],
-  ])("%s: not safe to judge, so only that line is hidden", (_name, line) => {
+  ])("%s: not safe to judge, so that line and the next are hidden", (_name, line) => {
     expect(redactOutputForDisplay(`before\n${line}\nnext\nafter`)).toBe("before\n[line hidden]\n[line hidden]\nafter");
   });
 
@@ -239,6 +239,7 @@ describe("redactOutputForDisplay", () => {
     ["a name that a cut code starts", `${ESC}[Authorization:\n Bearer hunter2hunter2`],
     ["a flag behind a title code", `${ESC}]0;t\u0007 gh --token\nhunter2hunter2`],
     ["empty lines between them", `${ESC}%G API_KEY=\n\n${ESC}[0m\nhunter2hunter2`],
+    ["lines of blanks between them", `${ESC}%G API_KEY=\r\n\r\n  \nhunter2hunter2`],
   ])("the value on the line after a hidden name: %s", (_name, output) => {
     const shown = redactOutputForDisplay(`${output}\nafter`);
     expect(shown).not.toContain("hunter2");
@@ -247,6 +248,16 @@ describe("redactOutputForDisplay", () => {
 
   test("a hidden line that holds the name of the value below it hides that one too", () => {
     expect(redactOutputForDisplay(`${ESC}%G x\ny API_KEY=\nhunter2hunter2\nafter`)).toBe("[line hidden]\n[line hidden]\n[line hidden]\nafter");
+  });
+
+  test("hiding stops after the next line, before a secret of its own further down", () => {
+    expect(redactOutputForDisplay(`${ESC}%G x\none\ntwo\nGH_TOKEN=${GHS}`)).toBe("[line hidden]\n[line hidden]\ntwo\nGH_TOKEN=[redacted-key]");
+  });
+
+  test("a code of thousands of digits is judged in reasonable time", () => {
+    const start = process.cpuUsage().user;
+    expect(redactOutputForDisplay(`${ESC}[${"99999:".repeat(1360)}A x`)).toBe(" x");
+    expect((process.cpuUsage().user - start) / 1000).toBeLessThan(1000);
   });
 
   test("a value on the next line is redacted, and a line after it is still judged by its own codes", () => {

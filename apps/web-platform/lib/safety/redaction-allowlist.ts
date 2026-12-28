@@ -254,8 +254,8 @@ const redactionMarks = (text: string): string[] => redactCommandForDisplay(text)
 /** Whether a secret appears once the end of a code counts as the start of the text behind it. */
 function codeTookAStart(code: string, behind: string): boolean {
   const without = redactionMarks(behind);
-  // A to D can also be a hex digit of an id or address, with the digits before it.
-  const digits = /[0-9:]*(?=[A-D]$)/.exec(code)?.[0].length ?? 0;
+  // A to D can also be a hex digit of an id or address, with the digits before it (39 characters at most, the longest address).
+  const digits = /[0-9:]{0,39}(?=[A-D]$)/.exec(code)?.[0].length ?? 0;
   for (let taken = 1; taken <= digits + 1; taken++) {
     const kinds = redactionMarks(code.slice(-taken) + behind);
     if (kinds.some((kind) => kinds.filter((k) => k === kind).length > without.filter((k) => k === kind).length)) return true;
@@ -288,8 +288,9 @@ const runsOn = (line: string, behind: string): boolean =>
  * line can hold the name of a value on the next line, so the next line with text is hidden too.
  * (`[line hidden]` is not a `[redacted-*]` mark: those name a kind of secret.) Cost: a coloured name with its value in another
  * colour can be hidden, with the line after it.
- * Left open: a token that a code splits, or takes the start of, and that a letter, digit or `_` touches; a token behind the rest
- * of a code whose start was cut away; a value two lines below a name in a hidden line.
+ * Left open, all rare: a secret that a code splits, or takes the start of, and that a letter, digit or `_` touches; a secret
+ * behind the rest of a code whose start was cut away, or behind a name that a cut code broke; a value two lines, or further than
+ * SECRET_START, below its name; and whatever the same text without codes shows.
  * Not for a command an approver reads: there a dropped code could hide a part of what runs.
  */
 export function redactOutputForDisplay(output: string): string {
