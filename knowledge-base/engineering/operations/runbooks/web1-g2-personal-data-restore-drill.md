@@ -50,6 +50,7 @@ A completed Gate G2 evidence bundle is valid **only** when **all** of the follow
 ### Arm (a) — Isolated Non-Production Supabase Postgres Restore Drill
 
 **Hard safety fences (must hold before any API call):**
+
 - Source backup project ref MUST be `ifsccnjhymdmidffkzhl` (`eu-west-1`, read-only source).
 - Restore target project ref MUST be a newly provisioned disposable non-production project (`target_project_ref != ifsccnjhymdmidffkzhl`, `target_environment == "isolated_nonprod"`).
 - **FORBIDDEN endpoint:** NEVER invoke `POST /v1/projects/ifsccnjhymdmidffkzhl/database/backups/restore` — that endpoint performs an **in-place overwrite** of production `ifsccnjhymdmidffkzhl`.
@@ -59,12 +60,14 @@ A completed Gate G2 evidence bundle is valid **only** when **all** of the follow
 **Execution sequence (requires separate verbatim operator authorization and any incremental Supabase project spend approval):**
 
 1. **Read-only source backup metadata check:** Query the Supabase Management API via `curl --config -` (bearer supplied from Doppler `soleur/prd` stdin; zero secret values echoed):
+
    ```bash
    doppler run --no-fallback -p soleur -c prd --only-secrets SUPABASE_ACCESS_TOKEN -- \
      bash -c 'printf "header = \"Authorization: Bearer %s\"\n" "$SUPABASE_ACCESS_TOKEN" | \
        curl -fsS --config - "https://api.supabase.com/v1/projects/ifsccnjhymdmidffkzhl/database/backups"' \
      | jq '{pitr_enabled, latest: (.backups | map(select(.is_physical_backup == true)) | sort_by(.inserted_at) | last | {status, inserted_at, is_physical_backup})}'
    ```
+
    Record `backup_created_at`, `backup_type: "physical_daily"`, `backup_status: "COMPLETED"`, `pitr_enabled: false`, and compute `rpo_seconds` matching `(restore_started_at - backup_created_at)` (`<= 129600`).
 2. **Restore into a brand-new isolated EEA non-production project (operator-reserved):** Record UTC `restore_started_at`. In the Supabase Dashboard under project `ifsccnjhymdmidffkzhl` -> **Database -> Backups -> Restore to a New Project**, select the latest `COMPLETED` physical backup and an allowlisted EEA region (`eu-west-1`, `eu-west-3`, `eu-central-1`, or `eu-north-1`) to provision a brand-new isolated project with a newly assigned 20-character `target_project_ref` (`target_project_ref != ifsccnjhymdmidffkzhl`). Wait for project status `ACTIVE_HEALTHY`, immediately verify/pause any restored `pg_cron` jobs or database webhooks on the isolated target so it cannot emit side-effects, and record UTC `restore_completed_at` (`rto_seconds` matching `(restore_completed_at - restore_started_at)`, `<= 14400`).
 3. **Read-only post-restore schema, RLS, WORM, and availability checks (counts & booleans ONLY — zero PII, emails, user UUIDs, message bodies, or decrypted keys recorded):**
@@ -77,6 +80,7 @@ A completed Gate G2 evidence bundle is valid **only** when **all** of the follow
    - **Non-PII personal-data availability counts:** Query integer counts ONLY (`SELECT count(*) FROM auth.users`, `public.users`, `public.workspaces`, `public.conversations`, `public.messages`) and verify `byok_ciphertext_rows_intact: true` against `public.api_keys` (confirming non-null ciphertext/IV/tag columns exist on `public.api_keys` — not dark 0-row `public.api_key_versions` — without ever decrypting or selecting raw ciphertext).
    - Record UTC `verify_completed_at`.
 4. **Mandatory teardown & zero-residue proof:** Delete the isolated non-production restore target immediately after verification via the Supabase Management API (never targeting `ifsccnjhymdmidffkzhl`), confirm HTTP `404` on follow-up `GET`, shred any local scratch query output (`local_artifacts_shredded: true`), and record UTC `teardown_completed_at` with `(teardown_completed_at - restore_started_at) <= 14400s` (4-hour maximum non-production retention dwell):
+
    ```bash
    [[ -n "${TARGET_REF:-}" && "$TARGET_REF" != "ifsccnjhymdmidffkzhl" ]] || exit 1
    doppler run --no-fallback -p soleur -c prd --only-secrets SUPABASE_ACCESS_TOKEN -- \
@@ -104,6 +108,7 @@ doppler run --no-fallback -p soleur -c prd_workspaces_luks \
 ```
 
 Map the output and fail-closed preconditions into `r2_header_proof`:
+
 - **Emitted by `do_restore_proof`:** `bucket_class` (`"web1"`), `restore_proof` (`"ok"`), `count` -> `header_count` (`>= 1`), `matched_count` (`>= 1`, `<= header_count`), `luks_version` (`2`), `uuid_match` (`"equal"`), `header_restore` (`"ok"`), `passphrase_test` (`"ok"`), `neg_control` (`"refused"`, wrong passphrase exit `2`), `manifest` -> `manifest_sha256` (64-hex), and 8-hex `uuid_prefix` ONLY (never a full LUKS UUID).
 - **Enforced internally as fail-closed preconditions by `scripts/r2-luks-header-move.sh`:** `script: "scripts/r2-luks-header-move.sh"`, `soleur_endpoint_verified: true` (`WORKSPACES_HEADER_R2_ENDPOINT == SOLEUR_HOST`), `cipher: "aes-xts-plain64"`, and `tmpfs_shm_only: true` (`/dev/shm` scratch with trap cleanup).
 
