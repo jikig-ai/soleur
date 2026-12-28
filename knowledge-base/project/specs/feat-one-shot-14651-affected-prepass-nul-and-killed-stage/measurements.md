@@ -162,3 +162,34 @@ caches off, the same path list as above. Sides: `base` is the merge-base `19a5a7
 | `base` against `n2` (the whole change) | equal to the declared list | equal to the declared list |
 
 `check-declared: EQUAL subjects=3503 declared=58 found=58 refused=0 undeclared=0 absent=0`. The files with a NUL byte are reached by the same eight suites as before.
+
+## Fix round 1 (class 1 `f94bcd9962`, class 2 `d713210535`)
+
+On 2026-12-28 the operator asked to rely on CI for whole suites while the machine is busy. So only the changed rows ran here, cut out of their suites
+with the setup they need, against three trees: the code before the round (`4e9d751d81`), class 1 alone, and both. The whole suites have not run on this
+code yet; CI runs them.
+
+| Row | Before | Class 1 | Both | bash 3.2.57 (container), both |
+|---|---|---|---|---|
+| T29c (options in the key), T30 (lost probe list) | red | green | green | green |
+| N13 (invalid byte in front of a `..`) | red | red | green | green |
+| NB3 (invalid byte behind the invocation word) | red | red | green | skipped, no such locale |
+| T28 (two), T29a, T29b, N14, B19, B20, NB1 | green | green | green | green |
+| NB2 | green | green | green | skipped, no such locale |
+
+B20 has 26 spellings now. By their floors the derive suite has 233 cases and the derive-cache suite 48.
+
+**Declared list.** Nothing was added to `declared-differences.tsv`. The class 2 commit message says so ("Declared effect: none"), and it was committed
+before the comparison ran.
+
+**Identity comparison.** Tree read by every side: `d713210535`, two clones, both caches off, the same path list. Sides: `base` is the merge-base
+`19a5a7861e`; `old` is the code of `ecc955c814`, which the round reviewed; `n1` is `f94bcd9962`; `n2` is `d713210535`. All four summaries say
+`selected=638 of=924 fallback=none`. The commits after `d713210535` change texts only.
+
+| Comparison | Whole stream, 924 rows | Per file, 2,578 files |
+|---|---|---|
+| `old` against `n1` (class 1) | byte-identical | byte-identical, 84,376 records |
+| `n1` against `n2` (class 2) | byte-identical | byte-identical, 84,376 records |
+| `base` against `n2` (the whole change) | equal to the declared list | equal to the declared list |
+
+`check-declared: EQUAL subjects=3503 declared=58 found=58 refused=0 undeclared=0 absent=0`. The files with a NUL byte are reached by the same eight suites as before.
