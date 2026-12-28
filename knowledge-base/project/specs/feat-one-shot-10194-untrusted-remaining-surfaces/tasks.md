@@ -40,7 +40,7 @@ The plan holds the exact texts, call sites and reasons. Write each phase's tests
 
 ## Phase 4: results of write tools
 
-- [x] 4.1 Tests in `workstream-write-tools.test.ts`; then `writeResult` in `workstream-tools.ts`, flag read and label after the write's `try`; run `workstream-tools.test.ts` and `approval/decide-boundary.test.ts`
+- [x] 4.1 Tests in `workstream-write-tools.test.ts`; then `writeResult` in `workstream-tools.ts`, flag read started before the write, awaited and applied after its `try` (D1); run `workstream-tools.test.ts` and `approval/decide-boundary.test.ts`
 - [x] 4.2 Leader result keys in `agent-on-spawn-requested-leader-loop.test.ts`; no source edit
 
 ## Phase 5: records

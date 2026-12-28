@@ -251,6 +251,14 @@ describe("the untrusted-text label on a saved write (#10194)", () => {
     });
   });
 
+  it("a failed write with a failed flag read gives the write's error only", async () => {
+    resolveUntrustedContentFlags.mockRejectedValue(new Error("flag read broke"));
+    createWorkstreamIssue.mockRejectedValueOnce(new Error("403 no write"));
+    const res = await tool("workstream_issue_create").handler({ title: "x" });
+    expect(res.isError).toBe(true);
+    expect(res.content[0].text).toContain("403 no write");
+  });
+
   it("starts the flag read before the write settles, and waits for both", async () => {
     let releaseWrite!: () => void;
     let releaseFlag!: () => void;

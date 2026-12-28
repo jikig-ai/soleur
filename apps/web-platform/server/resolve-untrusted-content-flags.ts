@@ -63,9 +63,10 @@ async function resolve(userId: string): Promise<UntrustedContentFlags> {
  * Flagsmith identifier is `role:<role>` and orgId is null, so this selects dev vs prd, not a
  * per-user canary). FAIL-OPEN to OFF: a throw or a 2 s timeout counts as off for that read (the scan,
  * notes and labels are annotate-only and best-effort, so "off" is the safe degraded state) and emits
- * ONE debounced Sentry event (`flag-unresolved`). Two faults do not get here: a `users.role` query error
- * (op `role-read`) resolves as the prd segment, and a Flagsmith error (op `flagsmith.getIdentityFlags`)
- * uses the env mirror. Never rejects.
+ * ONE debounced Sentry event (`flag-unresolved`). Two faults can end without it: a `users.role` query error
+ * (op `role-read`) resolves as the prd segment, and a Flagsmith error answered within the cap (op
+ * `flagsmith.getIdentityFlags`) uses the env mirror. An unreachable Flagsmith is retried past the cap, so
+ * it counts as off here. Never rejects.
  *
  * Callers, each with its own read:
  *   - the Concierge query factory, once per COLD conversation with web access (skipped on warm reuse), so a

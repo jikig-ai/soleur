@@ -204,7 +204,7 @@ files, and rebase just before queueing.
 5. `server/pdf-chapter-router.ts`: optional `labelAsData` on `SelectChapterArgs`, passed to `buildRouterSystemPrompt`, which spreads `documentLabelLines(labelAsData, "document_outline")` directly before "Table of contents:".
 6. `server/agent-runner.ts`: inside `if (chapters && chapters.length > 0)` read the flag with the same resolver and keep it as a required `labelAsData: boolean` on `leaderChapterRouting`; spread the lines before "This PDF is too long to inline" and before the chapter heading; pass the value to `selectChapter`. In the flag-on branch use `sanitizeDocumentBody(text, "chapter-content")`; the current expression stays as the off branch, marked for removal with the flag. Do not write `PostToolUse` or `enableUntrustedContent` in this file, even in a comment: a source test forbids it (`PostToolUse` also in `cc-dispatcher.ts`).
 7. `server/sanitize-document.ts`: optional second argument `tag: "document" | "chapter-content" = "document"`. One-argument output does not change.
-8. `server/resolve-untrusted-content-flags.ts`, `flag-unresolved` only (R10): pass `null` instead of the Error, with the error's class name in `extra.cause`, as the #8629 fix does in `apply.ts` and `route.ts` (#8629: the logger's own mirror takes an Error first and the tagged event is lost). Give the timeout its own error name, so that it differs from a database fault. New message: "untrusted-content flag resolve failed; this read treated as off" (no alert rule, runbook or test matches the old text). `role-read` stays: it passes a plain object and its tags already arrive. Test: the argument is null, and the two causes differ. Update the comment on when the resolver runs: a cold Concierge start with a chaptered PDF and web access resolves twice, once in the dispatcher and once in the query factory; the two can differ, and both fail to off (accepted).
+8. `server/resolve-untrusted-content-flags.ts`, `flag-unresolved` only (R10): pass `null` instead of the Error, with the error's class name in `extra.cause`, a null argument as at the #8629 call sites in `apply.ts` and `route.ts`, and the class name as in `mirrorOnce` (#8629: the logger's own mirror takes an Error first and the tagged event is lost). Give the timeout its own error name, so that it differs from a database fault. New message: "untrusted-content flag resolve failed; this read treated as off" (no alert rule, runbook or test matches the old text). `role-read` stays: it passes a plain object and its tags already arrive. Test: the argument is null, and the two causes differ. Update the comment on when the resolver runs: a cold Concierge start with a chaptered PDF and web access resolves twice, once in the dispatcher and once in the query factory; the two can differ, and both fail to off (accepted).
 
 Tests. `vi.mock` applies to a whole file, so there are three new ones:
 
@@ -259,7 +259,7 @@ Tests, added to `apps/web-platform/test/server/inngest/cron-untrusted-preamble.t
 
 ### Phase 4: results of write tools
 
-**4.1 Board write tools** (R9), `apps/web-platform/server/workstream/workstream-tools.ts`, `writeResult`: when the write has succeeded, read the classify flag with the shared resolver and, if it is on, return `untrustedRowsResponse("github", { issue })`, as the list tool does; if it is off, return today's response. The read and the label go after the write's `try`, never inside it: a fault there must not report a saved write as `workstream_write_error`, because a retry could create a second issue. The error path does not change. `writeResult` needs the user id, which `buildWorkstreamTools` already has.
+**4.1 Board write tools** (R9), `apps/web-platform/server/workstream/workstream-tools.ts`, `writeResult`: start the classify flag read with the shared resolver just before the write and await it once the write has succeeded (D1); if it is on, return `untrustedRowsResponse("github", { issue })`, as the list tool does; if it is off, return today's response. The await and the label go after the write's `try`, never inside it: a fault there must not report a saved write as `workstream_write_error`, because a retry could create a second issue. The error path does not change. `writeResult` needs the user id, which `buildWorkstreamTools` already has.
 
 Tests in `apps/web-platform/test/workstream-write-tools.test.ts`, with the resolver mocked and off by default: for each of the five write tools, off equals today's literal and on is the label block followed by the same JSON; a failed write does not wait for the resolver and keeps its error shape, and the read starts before the write settles. `workstream-tools.test.ts` and `approval/decide-boundary.test.ts` import this module too: run both, and add the same mock if they need it.
 
@@ -385,7 +385,7 @@ failure_modes:
     detection: "Sentry op flag-unresolved and a Better Stack ERROR line with the same op, with the cause name, emitted by the resolver in the web server; that read counts as off"
     alert_route: "Sentry issue"
   - mode: "the flag service or the role query fails, and the read ends in its default"
-    detection: "op flagsmith.getIdentityFlags (feature feature-flags) or op role-read, both existing; neither says flag-unresolved"
+    detection: "op flagsmith.getIdentityFlags (feature feature-flags) or op role-read, both existing, for a failure answered within 2 s; an unreachable Flagsmith shows as flag-unresolved"
     alert_route: "Sentry issue"
   - mode: "the hook throws on a failure event"
     detection: "outcome error line with failed true, and Sentry op gh-frame-error, emitted by the hook itself"
@@ -535,7 +535,7 @@ The two parity assertions for the drain extend an existing guard (`cron-untruste
 
 ## Rollback
 
-Turn the flag off (the label and the notes stop at the next session start), unset the variable, or revert the PR. The flag read itself is live and goes away only with a revert. No database state.
+Turn the flag off (the notes and the document label stop at the next session start, the board label at the next write), unset the variable, or revert the PR. The flag read itself is live and goes away only with a revert. No database state.
 
 ## Sharp Edges
 

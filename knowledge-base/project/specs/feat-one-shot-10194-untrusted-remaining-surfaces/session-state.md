@@ -63,3 +63,15 @@ soleur:plan, soleur:deepen-plan, CTO, CPO, CLO, simplicity, typescript, architec
 | SIM-4, SIM-5, SIM-6 repeated fields, condition and flag list | P3 | simplicity | fixed |
 | SIM-1 merge the leader label suite into the chunked suite | P3 | simplicity | declined: separate suites with their own mocks are the pattern here, and the two need different resolver mocks |
 | SIM-2, SIM-3 trim test rows | P3 | simplicity | declined: the rows are the plan's test matrix |
+
+- Fix round 1 over `f2e0c32cf1..6e2879ed9c`: 13 of 13 seats, P1 0, P2 0, P3 8.
+
+| Key | Sev | Seats | Disposition |
+|---|---|---|---|
+| CQ-4 = UI-4 an unreachable Flagsmith does raise `flag-unresolved` | P3 | code-quality, user-impact | fixed in the resolver comment and the runbook (corrects the CQ-1, CQ-2 row) |
+| PERF-3 plan and task 4.1 still gave the old order | P3 | performance | fixed |
+| H1-a, H1-b which code the null-argument wording cites | P3 | git-history | fixed |
+| UI-5 when the board label stops | P3 | user-impact | fixed |
+| ST-4 "not instructions to you" unpinned in two labels | P3 | structural | fixed |
+| T6 failed write together with a failed flag read | P3 | test-design | fixed |
+| FX-1 two catches for one fault | P3 | simplicity | kept: D1 requires the catch where the read starts, and T6 now covers it |
