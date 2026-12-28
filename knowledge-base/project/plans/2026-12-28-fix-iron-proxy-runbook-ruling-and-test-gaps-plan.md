@@ -433,6 +433,7 @@ Two review rounds changed this plan's result as follows: of `cdab1eb574` (nine s
 | Swapped `medium`, `negligible` and `unknown`, or `fixable_high` and `fixable_unknown`, in the build's printed line could stay unseen | `placement` and `gating` name every count; new row `medium`; `MIN_TESTS` 709. No row tells six other pairs apart, so a swap of those stays unseen |
 | ADR-207 did not mention the array form | one sentence for both forms |
 | What the release guard does not read was not written at the guard | a comment there |
+| ADR-207 section 5 said how many more places an array-form entry needs | that sentence is gone; the paragraph covers both forms and names their rows |
 | Small points | the traced shell gets no credential-named variable; `Job` has a `with`; an unnamed step is named as such; a ledger comment names the workflow |
 | Left as they are | the runbook's loop when only the access is missing (nothing is written; the watcher and `mode=verify` lead to case 4); case 4 without a branch for other answers (section 3 and case 8 have one); the repeated words in case 1 |
 
