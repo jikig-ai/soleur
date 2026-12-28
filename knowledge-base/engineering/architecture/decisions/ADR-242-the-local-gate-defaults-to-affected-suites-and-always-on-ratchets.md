@@ -5,7 +5,7 @@ date: 2026-09-18
 amends: ADR-181, ADR-183, ADR-196, ADR-133
 related_adrs: [ADR-181, ADR-183, ADR-196, ADR-133, ADR-177, ADR-312]
 amended_by:
-  - "#14651 (2026-12-27) — decision 3 gains the reason `extraction-failed`: a tool that dies while a file is read selects the full battery; decision 16 gains a third way to certify, for a change whose whole effect on selection is listed beforehand; #13221's limit 4 is closed and its limit 3 gets its method; see ## Amendment — 2026-12-27 (#14651)"
+  - "#14651 (2026-12-27) — decision 3 gains the reason `extraction-failed`: a tool that dies or fails while a file is read selects the full battery; decision 10 names what the staged scope covers; decision 21 says how a record is written and when none is; decision 16 gains a third way to certify, for a change whose whole effect on selection is listed beforehand; #13221's limit 4 is closed and its limit 3 gets its method; see ## Amendment — 2026-12-27 (#14651)"
   - "#13221 (2026-12-24) — the derive's lookups are indexed and its probe recording is append-only; decision 16 gains a second way to certify an identity-preserving change without the full bench (four conditions); decision 18 points at it; decision 21 keeps the per-worktree cache, rejects a shared tier, and has two claims corrected (a memo slice under-recorded, so a cached record could narrow); see ## Amendment — 2026-12-24 (#13221)"
   - "#14462 (2026-12-21) — a measured branch-tier TIMEOUT at overloaded=no is compared against origin/main under the same bound (main=timeout|unchecked soft, host_slow= on UNMEASURED; pass|red|absent|unavailable hard); non-default runs lift the derived bound to 3x measured; the ready path prints host-slow and spends the ladder on a host-slow retry; see ## Amendment — 2026-12-21 (#14462)"
   - "#14437 (2026-12-21) — window-peak load1 sampling across each ratchet-lane member run (`PREPUSH_LANE_LOAD_SAMPLE_INTERVAL`, default 5 s), shared tree-keyed `--print-selection --paths=<P>` snapshot cache under `<git-common-dir>/soleur-cache/selection/v1/` (`scripts/lib/test-selection-cache.sh`), `_ENUM_WD_PID` deadline watchdog extended to `_PRINT_SELECTION == 1`, and signal-exiting traps in `test-affected-kb-consumers.test.sh`; see ## Amendment — 2026-12-21 (#14437)"
@@ -1563,19 +1563,22 @@ word.
   A lost edge, probe or read, a changed class, or a bit that goes from 1 to 0 still needs the full bench. This amends the sentence "The full
   bench stays the contract for a change that is meant to alter selection" in the amendment of 2026-12-24.
 - **Limit 4 of that amendment is closed.** Every external command in the derive ends in a check, and row B19 of
-  `scripts/test-affected-derive.test.sh` fails when one is added without it. B19 reports every substitution, pipe, here-string
-  and input redirect, and the commands it names. It does not see a command held in a variable, a tool outside its list, a helper defined outside the block, or a second command inside a reviewed
-  substitution. What remains: the git commands that build the diff in the runner do not all report a failure, and
+  `scripts/test-affected-derive.test.sh` fails when one that its scan can see is added without it. B19 reports the substitutions, pipes,
+  here-strings and input redirects it finds, and the commands it names. It finds a forgotten check and proves nothing. Not seen, for
+  example: a command held in a variable, in quotes or right behind a `)`, a tool outside its list, a helper defined outside the block, a
+  second command inside a reviewed substitution, and a pipe that reads like a `case` pattern (`a|b ... )`). What remains: the git commands that build the diff in the runner do not all report a failure, and
   `audit-suite-reads.sh --cover-from-selection` accepts a summary of a run that fell back (both in #14837, with the smaller cases found in
   review). The check for registration-only changes still reads a failed tool as an answer in two places, the `tr` of `_aff_label_map` and a
   `grep -q`. That is accepted: the check runs only without `--paths` and the whole-selection cache stores only with it, so neither
-  can put a narrower selection there. BSD `sed` and `sort` may refuse invalid UTF-8; that was not tested, and it would
-  select everything.
+  can put a narrower selection there. An invalid UTF-8 byte is read like any other: every `sed` of the derive and the feed for
+  invocations run in the C locale, and the other feeds keep their edges in both. BSD tools were not tested; one that refuses such a byte
+  would select everything.
 - **Limit: if no file descriptor is free when a command substitution starts, bash returns status 0 and empty text.** No mark is set, and a
-  narrower record or selection can be stored. The same holds for the git reads that build the diff.
+  narrower record or selection can be stored. The same holds for the git reads that build the diff. Where an empty answer is never right
+  it is refused: the probe list of a record, the shell options in the key, the checksum, and the body of a stored selection.
 - **Decision 21, how a record is written.** `_adc_store` builds the body in a variable, takes the checksum from that variable and writes
   everything with one checked `printf`; before, the checksum came from the file, so a line lost in the write was certified as well. It
-  stores nothing once a feed has failed in that run. A key that cannot be computed turns the derive cache off.
+  stores nothing once a feed has failed in that run. A key whose code hash or shell options cannot be read turns the derive cache off.
 - **Limit 3 of that amendment, with its method.** The counts there are of that day. To take them again: collect every probed path from the
   derive records; drop those that start with `:`, `/`, `~` or `../` or that hold shell syntax; filter the rest with
   `git check-ignore -z --stdin` and read its exit status (it stops at a path that git reads as pathspec magic); then extract the edges

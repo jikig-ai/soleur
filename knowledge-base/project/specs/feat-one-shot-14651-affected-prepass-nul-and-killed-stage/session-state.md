@@ -39,6 +39,7 @@ run_health_dir: .soleur/runs/feat-one-shot-14651-affected-prepass-nul-and-killed
 - constraint: A push of a PR touching apps/web-platform/infra starts an automatic plan with Doppler reads, ask first.
 - constraint: No terraform apply, no plan against real state, no Hetzner resources and no Doppler secret reads without an explicit per-command go.
 - ci-is-the-gate: rely on CI for the full battery and keep local runs light
+- constraint: 2026-12-28, operator asked to rely on CI in place of local runs while the machine is contended: no more local suite runs; the scan gate and the review seats stay.
 
 ## Review Phase
 
@@ -63,8 +64,24 @@ run_health_dir: .soleur/runs/feat-one-shot-14651-affected-prepass-nul-and-killed
 | CQ5, A3, ANR-5 (P3) | the wait script ignores `status=` | code-quality, architecture, agent-native | per CTO ruling |
 | A1, PR-3, CQ4 (P3) | ADR-242 "What remains" leaves out three E8 limits | architecture, pattern, code-quality | ADR text |
 | A4, A5, S4 (P3) | ADR-242 and runner note: stale or missing pointers | architecture, simplicity | ADR text, one note |
-| S1, S2, S3, S5, S6 (P3) | simplifications | simplicity | S5 in the batch, others per CTO ruling |
+| S1, S2, S3, S5, S6 (P3) | simplifications | simplicity | S5: one of its four comments cut, the rest left; others per CTO ruling |
 | PR-4, SE-8, PR-7, SEC-2, SE-7 (P3, older) | small unread statuses outside the window | pattern, structural-enumeration, security | per CTO ruling |
 | TD4 to TD8, PR-5, PR-6, SC-1, ANR-6 (P3) | test rows, names, comments, label wording | test-design, pattern, shellcheck, agent-native | in the batch |
 | P3-1 to P3-3 (git history) | "again" in a pushed commit message; an old commit cites ADR-249; issue numbers to confirm | git-history-analyzer | no change: pushed history stays; the numbers are issues |
 | SEC-1, PERF-1 (P3) | cost of a large binary file; one extra subshell per lone-grep feed | security, performance | none: within the noise, no tracked file near the size |
+
+### Dedup ledger (fix round 1, head `4e9d751d81`, 9 of 9 seats, P1 0, P2 1)
+
+`class=several readers of one rule (the next step after extraction-failed) round=2 class-fix=landed run-time-binding=n/a`: the contract has one step per case, and every other text points to it.
+
+| raw finding | canonical defect key | reporting seat(s) | fix |
+|---|---|---|---|
+| ANR-F1 (P2), ANR-F2, ANR-F3, FR-3 | next step after `extraction-failed` contradicted between texts | agent-native, pattern | one list in the contract, pointers elsewhere |
+| SEF-1, SEC-F1 (P3, older) | probe list lost with status 0 still certified | structural-enumeration, security | refused, row T30. Narrows the limit of ruling SE-5 at one site by the test that ruling F2-r upheld; the limit itself stands |
+| SEC-F2 (P3, older) | shell options lost from the key | security | read without `tr`, empty turns the cache off, row T29c |
+| SEF-3, FR-1 (P3, older) | invalid byte: feed for invocations, path `sed` | structural-enumeration, pattern | C locale, rows NB3 and N13 |
+| FR-2 (P3) | a Unicode blank behind a load word | pattern | stated in the comment |
+| SEF-2, FA2, TF1, TF2 (P3) | B19 claims more than it sees | structural-enumeration, architecture, test-design | claim cut to what it finds; `((cmd); cmd)` seen again |
+| CQ3-r, CQ6, FS-2 (P3) | `-a` comment; staged line without a commit; form of the "goes on" sentence | code-quality, simplicity | text and one `elif` |
+| TF3, TF4, TF5, FS-3, FS-5, FS-6, FA1, FA3, FR-4 (P3) | test fixtures, names, records, ruling names | test-design, simplicity, architecture, pattern | corrected |
+| FS-1, FS-4 (P3) | three comments; the checked `cat` of the libs | simplicity | ledger cell corrected; both stay as they are (FS-4 is ruled, and harmless) |

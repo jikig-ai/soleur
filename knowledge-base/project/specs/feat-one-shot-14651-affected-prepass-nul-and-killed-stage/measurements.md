@@ -69,7 +69,7 @@ Each edit was made alone in a clone, then the suite named by the plan ran. 49 ed
 | 1, rows 1 to 3 | the arm of feeds 1 to 4, of the path `sed` and of the label `tr`, once dropped and once replaced by a silent true (12) | 21, 22, 24 (feed 1), B2, B3, 23 and 27 (feed 4), B10, B11, B12 |
 | 1, rows 4 and 5 | only the last status read; status 2 taken as "no match" | 21 and 24; B7 |
 | 1, row 6 | no check after the classify call | 21, 22, 23 |
-| 1, row 7 | no `unrecordable` mark | T27 |
+| 1, row 7 (as it was in commit 1; the review replaced the element, see "Review fixes") | no `unrecordable` mark | T27 |
 | 1, row 8 | the reason renamed in the runner | reason table of the refusal-wait suite |
 | 1, row 9 | a fifth feed; a here-string put back | B19 |
 | 1, row 10 | status of the last `awk` not read | 28 |
@@ -142,8 +142,8 @@ suite (an `awk` that ends with 0 and prints nothing is a miss), NB1, K19.
 | either key `awk` not checked (2), either `cat` not checked (2) | T29a, T29b |
 | `-a` dropped from the feed of the NUL row | NB1 |
 | "goes on" sentence printed in print mode, or under staged scope, or never (3) | 21 to 24; 29; the sibling row of the fan-out suite |
-| the variable name check, and the text of the mark | K19, B28 |
-| the `awk` stand-in fires more than once; an empty body served as a hit | 25; 30 |
+| only the first dot of a python module name replaced; the text of the mark | K19, B28 |
+| no `break` after a broken read, so the message comes more than once; an empty body served as a hit | 25; 30 |
 | the "do this first" line always, or never (2) | 11e; 11h |
 
 `LC_ALL=C` on the `sed` of feed 1: NB2 was red without it.

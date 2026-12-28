@@ -44,11 +44,18 @@ delegates `--affected` / `--full` and maps the runner's exit codes:
 | 3 | zero failed but ≥1 suite signal-killed or declined | rc 1 `runner-signal` |
 | 4 | refused — nothing ran (when the log shows `N sibling full-gate run(s) already in flight`, the bounded wait in [battery-refusal-wait.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/battery-refusal-wait.md) applies; every other cause stays stop-and-fix, except `extraction-failed`, see below) | rc 4 `runner-refused` |
 
-**`reason=extraction-failed`**: a command failed while the selection was derived. Stdout has `status=` and `at=`;
-the next step is on stderr, on the line starting `[affected] <file or label>:`. Any status: run the same command once
-more. Status 129 to 192 is a signal, probably memory. For any other status, if the same status and file come back, fix
-that file or tool. If the run goes on as the full battery, let it finish or stop it first. Do this before
-`SOLEUR_ALLOW_FULL_GATE=1`.
+**`reason=extraction-failed`**: a command failed while the selection was derived, so the run falls back to the full
+battery. Stdout has `status=` and `at=`; stderr explains them, from the line starting `[affected] <file or label>:`
+on. Take the one step that fits, before `SOLEUR_ALLOW_FULL_GATE=1`:
+
+- The full battery runs: let it finish, and no second run is needed; or stop it and run the same command once more.
+- A commit hook started the run: stop it and commit again, once.
+- Refused (rc 4), and the log shows a sibling full-gate run: use the bounded wait. Its relaunch is the second run, so
+  start no other one.
+- Refused (rc 4) without a sibling run (`SOLEUR_SUBAGENT=1`): run the same command once more.
+
+If the same status and file come back: 129 to 192 is a signal, probably memory, so wait for the other runs; for any
+other status fix that file or tool.
 
 `--print-selection` must print the affected selection and exit before any suite
 runs. A runner that cannot honour this table must not register the flag — the
