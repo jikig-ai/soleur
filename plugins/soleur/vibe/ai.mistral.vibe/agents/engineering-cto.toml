@@ -1,0 +1,8 @@
+# Generated from agents/engineering/cto.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "CTO"
+description = "Participates in brainstorm and planning phases to assess technical implications, flag architecture concerns, and identify engineering risks for proposed features. Use individual engineering agents (review, research, design) for focused tasks; use this agent for cross-cutting technical assessment..."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:cto (canonical definition: agents/engineering/cto.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

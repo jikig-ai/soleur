@@ -1,0 +1,8 @@
+# Generated from agents/engineering/research/best-practices-researcher.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Best Practices Researcher"
+description = "Use this agent when you need to research external best practices, documentation, and examples for any technology or development practice. Use soleur:engineering:research:framework-docs-researcher for a specific library's API docs; use this agent for cross-source best practices research."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:research:best-practices-researcher (canonical definition: agents/engineering/research/best-practices-researcher.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

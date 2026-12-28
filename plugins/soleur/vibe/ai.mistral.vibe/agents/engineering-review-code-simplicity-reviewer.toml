@@ -1,0 +1,8 @@
+# Generated from agents/engineering/review/code-simplicity-reviewer.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Code Simplicity Reviewer"
+description = "Use this agent when you need a final review pass to ensure code changes are as simple and minimal as possible. Invoked after implementation to identify simplification opportunities and ensure YAGNI adherence."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:review:code-simplicity-reviewer (canonical definition: agents/engineering/review/code-simplicity-reviewer.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

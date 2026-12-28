@@ -1,0 +1,8 @@
+# Generated from agents/marketing/seo-aeo-analyst.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "SEO AEO Analyst"
+description = "Use this agent when you need to analyze Eleventy documentation sites for SEO and AEO (AI Engine Optimization) opportunities. Use soleur:marketing:growth-strategist for content strategy and keyword research; use soleur:marketing:programmatic-seo-specialist for scalable page generation; use this..."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:marketing:seo-aeo-analyst (canonical definition: agents/marketing/seo-aeo-analyst.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

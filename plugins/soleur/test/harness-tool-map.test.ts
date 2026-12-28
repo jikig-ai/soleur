@@ -10,6 +10,7 @@ import {
   DEVIN_INSTRUCTIONS,
   DSH_INSTRUCTIONS,
   OPENCODE_INSTRUCTIONS,
+  VIBE_INSTRUCTIONS,
   isEmptyTranslation,
   parseToolsTable,
   readToolsTable,
@@ -25,7 +26,7 @@ import {
 // Guard 3 of the harness-parity hardening bundle (#8318, ADR-245, ADR-291).
 //
 // PROPERTY: every Claude Code tool name used in an agent-read doc has a row in ALL
-// the adapter `## Tools` tables (Codex, Devin, OpenCode).
+// the adapter `## Tools` tables (Codex, Devin, OpenCode, DSH, Mistral Vibe).
 //
 // ANCHOR (what can move together, and what cannot). The vocabulary and the tables
 // live in this repo and one diff can edit all of them, so the pin is consistency. The
@@ -38,6 +39,7 @@ const codex = readToolsTable(CODEX_INSTRUCTIONS);
 const devin = readToolsTable(DEVIN_INSTRUCTIONS);
 const opencode = readToolsTable(OPENCODE_INSTRUCTIONS);
 const dsh = readToolsTable(DSH_INSTRUCTIONS);
+const vibe = readToolsTable(VIBE_INSTRUCTIONS);
 
 /** Every adapter table, in one place, so a new harness cannot be added without joining the gate. */
 const TABLES: ReadonlyArray<{ harness: string; table: Map<string, string> }> = [
@@ -45,6 +47,7 @@ const TABLES: ReadonlyArray<{ harness: string; table: Map<string, string> }> = [
   { harness: "devin", table: devin },
   { harness: "opencode", table: opencode },
   { harness: "dsh", table: dsh },
+  { harness: "vibe", table: vibe },
 ];
 
 /** The agent-read corpus is the census population (skills, commands, shims, references, agent bodies). */
