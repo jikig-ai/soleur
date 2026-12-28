@@ -337,6 +337,24 @@
    }
   },
   {
+   "store": "hcloud_volume.web1_rehearsal_luks",
+   "kind": "guest-luks-volume",
+   "device_binding": {
+    "volume": "hcloud_volume.web1_rehearsal_luks",
+    "attachment": "hcloud_volume_attachment.web1_rehearsal_luks",
+    "mapper": "workspaces"
+   },
+   "at_rest": {
+    "mechanism": "luks",
+    "evidence": "infra/web1-luks-rehearsal/cloud-init-seed.sh and infra/web1-luks-rehearsal/cloud-init-adopt.sh, content anchors (cq-cite-content-anchor-not-line-number): `cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file` and `cryptsetup open --type luks2 --key-file` opening mapper `workspaces` (`/dev/mapper/workspaces`, mounted at `/mnt/data`) against the detached/re-attached volume `hcloud_volume.web1_rehearsal_luks` (`automount = false`). Key: ephemeral `random_password.web1_rehearsal_luks` (infra/web1-luks-rehearsal/rehearsal.tf) injected only into the throwaway rehearsal cloud-init userdata, never written to any Doppler config and never touching `hcloud_volume.workspaces_luks`.",
+    "defends_against": "a seized, detached, or snapshot-imaged disposable rehearsal volume holding only synthetic sentinel bytes between Phase A seed and workflow teardown: unreadable without the throwaway rehearsal passphrase",
+    "does_not_defend": "anything readable while the throwaway rehearsal host is up and `/dev/mapper/workspaces` is open, or the ephemeral passphrase in the disjoint rehearsal Terraform state key (`web1-luks-rehearsal/terraform.tfstate`) during the rehearsal window; the volume holds zero production or personal data and is destroyed by workflow teardown",
+    "disclosed_as": "not-publicly-claimed",
+    "live_verification": "unavailable:the rehearsal has not yet run — Gate G1 Layer 2 rehearsal remains HOLD pending separate verbatim operator authorization; Ref #14081",
+    "pqc_status": "unverified"
+   }
+  },
+  {
    "store": "hcloud_volume.workspaces",
    "kind": "guest-luks-volume",
    "device_binding": {
