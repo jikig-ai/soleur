@@ -2114,16 +2114,18 @@ service start. No row at all most likely means `dns` or `network`: the host coul
 First read `tls13_ok` in the health rows:
 
 - `tls13_ok=1`: the link serves on the preserved key and only a new start clears `fetch_rc`. Use the table. "Reinstall" there
-  means one thing: if the last install failed (`WEBHOOK_TLS_INSTALL_NOT_READY` or its `WEB2` form), it is tainted, so re-run
-  `apply-web-platform-infra.yml` with `apply_target=manual-rerun`, which starts no release. Otherwise bump
+  means one thing: if the last install failed (`WEBHOOK_TLS_INSTALL_NOT_READY` or its `WEB2` form), it is tainted, so run
+  `gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason='<why>'`, which starts no
+  release. Otherwise bump
   `reinstall_generation` on that host's resource (next sections). Constraint 1 there applies to both.
 - `tls13_ok=0`: with no valid preserved key the unit retries by itself about every 30 to 90 s. If it lasts three health rows
-  (15 minutes), or began with an install, `:9443` is down: go to constraint 6 (partial revert) and do not use the table.
+  (15 minutes), or began with an install, `:9443` is down. On web-1 go to constraint 6 (partial revert) and do not use the
+  table. On web-2 never run the partial revert, which moves only web-1's deploy route: use the table with web-2's reinstall.
 
 | `reason` | Meaning | Next action |
 |---|---|---|
-| `dns`, `network`, `timeout` | The host could not reach Doppler in time. `rc=137` can also be an out-of-memory kill. | Usually passes. Reinstall once. |
-| `tls` | The host refused the Doppler API's certificate (CA store or clock). It is not the `:9443` certificate. | Fix the CA store or clock through a PR to the install steps, then reinstall. |
+| `dns`, `network`, `timeout` | The host could not reach Doppler in time. `rc=137` can also be an out-of-memory kill. | Usually passes. Reinstall once. If it fails again, stop and find why the host cannot reach Doppler. |
+| `tls` | The host refused the Doppler API's certificate (CA store or clock). It is not the `:9443` certificate. | Fix the CA store or clock through a PR to the install steps, then reinstall (that merge already redoes a tainted install). |
 | `auth` | Doppler refused the host's read token. | Replace `doppler_service_token.webhook_tls_web` (`webhook-tls.tf`) through a PR that changes its `name`; the merge commit needs an `[ack-destroy]` line. The new token reinstalls both hosts, so do nothing else. |
 | `other` | Not classified. `rc=126` or `rc=127` is a broken or missing CLI. | Check that project `soleur-webhook-tls`, config `prd` and both secret names exist, then reinstall once. If it comes back, fix it in the repo. |
 

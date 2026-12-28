@@ -20,9 +20,9 @@ Both happened on PR #14804 (the git-data volume protection, merged 2026-12-28).
 
 ## 1. The hold comes before the question
 
-`.claude/hooks/pre-merge-rebase.sh` merges `origin/main` into the branch before it lets a `gh pr merge` run. It skips that
-sync in one case: a hold is recorded for the branch and the owner's latest message is a valid go for the exact command
-(`_SH_PASSED`). With no hold on record there is no go to match, so the hook syncs, the head moves, and a command pinned
+`.claude/hooks/pre-merge-rebase.sh` merges `origin/main` into the branch before it lets a `gh pr merge` run. For a
+held merge it skips that sync when the owner's latest message is a valid go for the exact command (`_SH_PASSED`). With no
+hold on record there is no go to match, so a branch that is behind main is synced, the head moves, and a command pinned
 with `--match-head-commit <sha>` no longer names the PR head. The owner has to be asked a second time.
 
 **Do this:** as soon as a merge is known to need the owner's go, run
