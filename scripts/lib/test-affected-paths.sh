@@ -1722,6 +1722,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   ".claude/hooks/ship-soak-followthrough-gate.sh"  # plugins/soleur/test/repo-hook-launchers.test.ts:37
   ".claude/settings.json"  # plugins/soleur/skills/verification-scaffold/test/generator.test.sh:8
   ".claude/hooks/opencode-dispositions.tsv"  # plugins/soleur/test/opencode-plugin.test.ts:987
+  ".claude/hooks/vibe-dispositions.tsv"  # plugins/soleur/test/vibe-hooks.test.ts
   ".github/workflows/cf-lb-overlay.yml"
   # #10540: terraform-target-parity.test.ts reads the dispatch-only key-rotation workflow at runtime (existsSync-guarded, then parses its jobs).
   ".github/workflows/infra-validation.yml"  # plugins/soleur/test/main-health-monitor-workflow.test.sh:48
@@ -6460,5 +6461,28 @@ AFFECTED_TESTS_SCRIPTS_WEB1_HOST_QUIESCE_WORKFLOW_PATHS=(
   "scripts/lib/command-manifest.py"
   "tests/scripts/lib/web1-quiesce-gate.sh"
   "tests/scripts/test-web1-host-quiesce-workflow.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-ac2-wire-proof.sh (Ref #14081, AC2 Layer 1 loopback hcloud wire-capture proof)
+AFFECTED_TESTS_SCRIPTS_WEB1_AC2_WIRE_PROOF_PATHS=(
+  "scripts/web1-ac2-hcloud-wire-proof.py"
+  "apps/web-platform/infra/.terraform.lock.hcl"
+  "apps/web-platform/infra/workspaces-luks.tf"
+  "tests/scripts/lib/web-host-replace-gate.sh"
+  "tests/scripts/test-web1-ac2-wire-proof.sh"
+  "tests/scripts/live-web1-ac2-wire-proof.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-host-replace-workflow.sh (Ref #14081, Gate G4 PR-2 replacement workflow prerequisite)
+AFFECTED_TESTS_SCRIPTS_WEB1_HOST_REPLACE_WORKFLOW_PATHS=(
+  ".github/workflows/web1-host-replace.yml"
+  "scripts/lib/command-manifest.py"
+  "tests/scripts/lib/plan-gate-preamble.sh"
+  "tests/scripts/lib/web-host-replace-gate.sh"
+  "tests/scripts/lib/web-host-birth-gate.sh"
+  "tests/scripts/lib/web1-quiesce-gate.sh"
+  "tests/scripts/test-web1-host-replace-workflow.sh"
   "scripts/lib/test-affected-paths.sh"
 )

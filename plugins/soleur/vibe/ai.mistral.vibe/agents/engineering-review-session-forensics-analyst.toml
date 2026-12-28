@@ -1,0 +1,8 @@
+# Generated from agents/engineering/review/session-forensics-analyst.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Session Forensics Analyst"
+description = "Use this agent when you need a fresh-context forensic analysis of a session transcript: it reads the raw transcript (and optional run-health ledger) and produces pending-operator-only improvement proposals (workflow/agent/skill changes, error-prevention rules, operator guidance, new-component..."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:review:session-forensics-analyst (canonical definition: agents/engineering/review/session-forensics-analyst.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

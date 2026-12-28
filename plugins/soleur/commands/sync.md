@@ -965,6 +965,14 @@ Generated files carry `__SOLEUR_PLUGIN_ROOT__` rather than an absolute path, so 
 
 **Removing the adapter** (no `--uninstall` today; tracked in #10591 item 4): the single authority is the **Uninstall / removal** section of [`plugins/soleur/opencode/INSTRUCTIONS.md`](../opencode/INSTRUCTIONS.md) — follow it rather than a second copy here, so the two cannot drift. In short: remove the generated `agents/`/`commands/` stubs whose body names the canonical path, `<configdir>/plugins/soleur-plugin.ts`, `<configdir>/soleur/`, and the `skills`/`instructions` entries the installer added to `<configdir>/opencode.json`. Leaving any of them behind leaves Soleur partly live — the section names the exact failure each one causes, including why a leftover plugin keeps enforcing guards rather than failing closed.
 
+## Mistral Vibe adapter tree
+
+The `vibe/` Agent Plugins 1.0 adapter — `plugin.json`, `ai.mistral.vibe/hooks.toml`, and the 70 subagent stubs under `ai.mistral.vibe/agents/` — is generated from the canonical tree. When a canonical agent changes, regenerate it by running bun "${CLAUDE_PLUGIN_ROOT}/scripts/sync-vibe-adapter.ts".
+
+Running bun "${CLAUDE_PLUGIN_ROOT}/scripts/sync-vibe-adapter.ts" --check exits non-zero when the committed tree drifts from the canonical one. Like the Cursor and OpenCode walks above, this does not run as part of `all`.
+
+Materialize the self-contained Vibe plugin bundle (with full inlined agent instructions and Vibe-native `go`/`help`/`sync` entry shims) once per machine with bun "${CLAUDE_PLUGIN_ROOT}/scripts/install-vibe-adapter.ts" (or `--project` / `--target DIR`; `--check` reports drift without writing).
+
 ## Limitations
 
 - No PR analysis (requires GitHub token - deferred)

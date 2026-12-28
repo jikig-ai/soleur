@@ -22,6 +22,12 @@ checks it. Steps 1 and 5 below are how the tag and the digest are kept in agreem
 
 Never fall back to `docker.io`. If a new digest is not on the mirror yet, wait and retry later.
 
+**The BuildKit pin has one more follower (#14436).** Every iron-proxy recipe records the BuildKit it was built with
+(`BUILDKIT_IMAGE` in `apps/web-platform/infra/iron-proxy-build/<tag>.env`), because another BuildKit can change the image
+digest. Do not edit an existing recipe in a rotation. After a rotation an unpublished candidate can no longer be
+published: it needs a new recipe, as in [iron-proxy-rebuild.md](iron-proxy-rebuild.md). Do not merge a rotation between an
+iron-proxy publishing run and the pull request that moves its pin.
+
 ## Resolve and confirm a digest (both pins)
 
 Docker Hub is the source of truth for which digest a tag names. The mirror is checked only for

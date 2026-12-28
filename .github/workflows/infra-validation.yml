@@ -49,6 +49,10 @@ on:
       # is re-run, just not via the standalone job. That is the coverage worth having here; do
       # not read this entry as re-running the full matrix.
       - ".github/workflows/infra-validation.yml"
+      # (Ref #14081, AC2 Layer 1) Live pinned hetznercloud/hcloud v1.63.0 loopback wire-capture proof
+      # runs inside deploy-script-tests-fixed (after setup-terraform).
+      - "scripts/web1-ac2-hcloud-wire-proof.py"
+      - "tests/scripts/live-web1-ac2-wire-proof.sh"
   pull_request:
     paths:
       - "apps/*/infra/**"
@@ -159,6 +163,12 @@ on:
       - "tests/scripts/lib/web1-quiesce-gate.sh"
       - "tests/scripts/test-web1-quiesce-gate.sh"
       - "tests/scripts/test-web1-host-quiesce-workflow.sh"
+      # (Ref #14081, AC2 Layer 1) Lockfile-pinned hetznercloud/hcloud v1.63.0 loopback wire-capture proof.
+      - "scripts/web1-ac2-hcloud-wire-proof.py"
+      - "tests/scripts/live-web1-ac2-wire-proof.sh"
+      # (Ref #14081, Gate G4 PR-2) Manual-only replacement gate verification workflow + its workflow suite.
+      - ".github/workflows/web1-host-replace.yml"
+      - "tests/scripts/test-web1-host-replace-workflow.sh"
       # (#11631) deadman-heartbeat-feeder.test.sh drives the feeder (scripts/deadman-heartbeat-feeder.sh) against a
       # fake tree and replays the shipping workflow's run block; neither file is under apps/*/infra/**, so a PR editing
       # only one of them would skip the suite whose job is to turn that edit red - the same defect class as the #6178
@@ -1042,6 +1052,13 @@ jobs:
       # infra-validate-required a real required context (#6480).
       - name: Fixture tests for validate-infra-templates.sh (#6454)
         run: bash .github/scripts/test/fixtures-validate-infra-templates.sh
+
+      # (Ref #14081, AC2 Layer 1) Deterministic lockfile-pinned hetznercloud/hcloud v1.63.0
+      # loopback HCLOUD_ENDPOINT wire-capture proof. Lives here (after setup-terraform) because
+      # CI/test-scripts is a bare-bash shard with no terraform binary; the pure-Python unit &
+      # mutation suite runs in tests/scripts/test-web1-ac2-wire-proof.sh.
+      - name: AC2 Layer 1 loopback hcloud provider wire-capture proof (Ref #14081)
+        run: bash tests/scripts/live-web1-ac2-wire-proof.sh
 
       # (#8097 / ADR-218) The Better Stack Logs alert that pages on SOLEUR_*_SEND_FAILED /
       # _REFUSED rows. Pins the predicate's three anchors + needle SET, discovers every

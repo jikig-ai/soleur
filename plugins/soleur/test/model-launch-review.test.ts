@@ -517,155 +517,19 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     rmSync(root, { recursive: true, force: true });
   }, SPAWN_TEST_TIMEOUT_MS);
 
-  test("[2b] distinguishes pin-matches-install, skew, and no-install", () => {
-    // The whole [2b] version-comparison block had ZERO coverage: inverting its
-    // `!=` to `==`, breaking the pin extraction, and deleting the block outright
-    // all left the suite green. The inverted form is the dangerous one — it
-    // prints "matches the package.json pin" on a genuine skew, the false-PASS
-    // direction the block's own comment calls out as worse.
-    const mk = (pinned: string, installed: string | null) => {
-      const root = mkdtempSync(join(tmpdir(), "mlr-2b-"));
-      const wp = join(root, "apps/web-platform");
-      mkdirSync(join(wp, "server/inngest/leader-prompts"), { recursive: true });
-      writeFileSync(
-        join(wp, "package.json"),
-        JSON.stringify({
-          dependencies: { "@anthropic-ai/claude-code": pinned },
-        }),
-      );
-      // The scanned registries the tier loop harvests ids from.
-      writeFileSync(
-        join(wp, "server/inngest/model-tiers.ts"),
-        `export const AUDIT_MODEL = "claude-opus-5" as const;\n`,
-      );
-      writeFileSync(
-        join(wp, "server/inngest/leader-prompts/constants.ts"),
-        `export const SONNET_MODEL = "claude-sonnet-5-5" as const;\n`,
-      );
-      if (installed !== null) {
-        const pkg = join(
-          wp,
-          "node_modules/@anthropic-ai/claude-code-linux-x64",
-        );
-        mkdirSync(pkg, { recursive: true });
-        writeFileSync(
-          join(pkg, "package.json"),
-          JSON.stringify({ version: installed }),
-        );
-        // The bundle: carries opus-5 but NOT sonnet-5-5, so the tier loop must
-        // report one ok and one DRIFT — proving the loop ran at all.
-        writeFileSync(join(pkg, "cli.blob"), `\0claude-opus-5\0filler\n`);
-      }
-      return root;
-    };
-
-    // (a) pin === installed -> the reassuring line is legitimate.
-    const same = mk("2.1.219", "2.1.219");
-    const sameOut = run([], same).stdout;
-    expect(sameOut).toContain("(matches the package.json pin)");
-    expect(sameOut).toContain("ok      claude-opus-5");
-    // Anchored presence probe: sonnet-5-5 is genuinely absent from this bundle.
-    expect(sameOut).toContain("DRIFT   claude-sonnet-5-5");
-    rmSync(same, { recursive: true, force: true });
-
-    // (b) skew -> must NOT claim a match, and must say which is which.
-    const skew = mk("2.1.219", "2.1.142");
-    const skewOut = run([], skew).stdout;
-    expect(skewOut).toContain("NOTE: measuring INSTALLED 2.1.142");
-    expect(skewOut).toContain("but package.json pins 2.1.219");
-    expect(skewOut).not.toContain("(matches the package.json pin)");
-    rmSync(skew, { recursive: true, force: true });
-
-    // (c) no install at all -> UNKNOWN, never a match. Guarding the reassuring
-    // branch on the pin alone printed "matches the package.json pin" here,
-    // directly above the UNKNOWN line contradicting it.
-    const none = mk("2.1.219", null);
-    const noneOut = run([], none).stdout;
-    expect(noneOut).not.toContain("(matches the package.json pin)");
-    expect(noneOut).toContain("installed: (none)");
-    expect(noneOut).toContain("NOT a pass");
-    rmSync(none, { recursive: true, force: true });
-  }, SPAWN_TEST_TIMEOUT_MS);
-
-  test("[2b] presence probe is anchored — a longer id does not vouch for its prefix", () => {
-    // The probe was `grep -raqF`, unanchored on both sides, so a bundle holding
-    // only `claude-opus-5-20260101` answered "ok present" for `claude-opus-5`
-    // and even for the bare tier `claude-opus`. That is this file's own
-    // prefix-shadowing class in the PRESENCE direction: the one tier whose id
-    // the pin genuinely lacks reports green.
-    const root = mkdtempSync(join(tmpdir(), "mlr-2b-anchor-"));
-    const wp = join(root, "apps/web-platform");
-    mkdirSync(join(wp, "server/inngest/leader-prompts"), { recursive: true });
-    writeFileSync(
-      join(wp, "package.json"),
-      JSON.stringify({ dependencies: { "@anthropic-ai/claude-code": "9.9.9" } }),
-    );
-    writeFileSync(
-      join(wp, "server/inngest/model-tiers.ts"),
-      `export const AUDIT_MODEL = "claude-opus-5" as const;\n`,
-    );
-    writeFileSync(
-      join(wp, "server/inngest/leader-prompts/constants.ts"),
-      `export const X = "claude-haiku-5-5" as const;\n`,
-    );
-    const pkg = join(wp, "node_modules/@anthropic-ai/claude-code-linux-x64");
+  test("[2b] says it measures nothing and names the test that does, whatever is installed", () => {
+    // It used to grep the installed bundle. The bundle is bytecode since 2.1.346, so that grep would call every id absent.
+    const root = mkdtempSync(join(tmpdir(), "mlr-2b-"));
+    const pkg = join(root, "apps/web-platform/node_modules/@anthropic-ai/claude-code-linux-x64");
     mkdirSync(pkg, { recursive: true });
     writeFileSync(join(pkg, "package.json"), JSON.stringify({ version: "9.9.9" }));
-    // Only the DATED opus id and the dated haiku id are in the bundle.
-    writeFileSync(
-      join(pkg, "cli.blob"),
-      `\0claude-opus-5-20260101\0claude-haiku-5-5\0\n`,
-    );
-
-    // A SIBLING package under the same @anthropic-ai scope that DOES carry the
-    // id. The probe used to grep the whole scope, so this package alone made
-    // the answer "ok present in the pinned CLI bundle" while claude-code lacked
-    // the id entirely — measured in this repo, where claude-agent-sdk and
-    // claude-agent-sdk-linux-x64 both contain `claude-sonnet-5`. A false PASS on
-    // the exact #6934 degradation [2b] exists to catch.
-    const sibling = join(wp, "node_modules/@anthropic-ai/claude-agent-sdk");
-    mkdirSync(sibling, { recursive: true });
-    writeFileSync(join(sibling, "index.js"), `const m = "claude-opus-5";\n`);
-
+    writeFileSync(join(pkg, "claude"), "\0claude-opus-5-5\0");
     const out = run([], root).stdout;
-    // The bare id is NOT vouched for by the longer one, NOR by the sibling package.
-    expect(out).toContain("DRIFT   claude-opus-5");
-    // Non-vacuity: an exact match in the same bundle still reports ok, so this
-    // is anchoring rather than a probe that has stopped matching anything.
-    expect(out).toContain("ok      claude-haiku-5-5");
-
-    rmSync(root, { recursive: true, force: true });
-  }, SPAWN_TEST_TIMEOUT_MS);
-
-  test("[2b] presence probe is left-anchored — a Bedrock-form token does not vouch for the id", () => {
-    // #8603: the CI twin (claude-cli-pin-knows-models.test.ts) rejects an id
-    // that appears only inside `us.anthropic.<id>`; the hand-run probe must
-    // agree, or the two report opposite answers for the same bundle.
-    const root = mkdtempSync(join(tmpdir(), "mlr-2b-left-"));
-    const wp = join(root, "apps/web-platform");
-    mkdirSync(join(wp, "server/inngest/leader-prompts"), { recursive: true });
-    writeFileSync(
-      join(wp, "package.json"),
-      JSON.stringify({ dependencies: { "@anthropic-ai/claude-code": "9.9.9" } }),
-    );
-    writeFileSync(
-      join(wp, "server/inngest/model-tiers.ts"),
-      `export const AUDIT_MODEL = "claude-opus-5" as const;\n`,
-    );
-    writeFileSync(
-      join(wp, "server/inngest/leader-prompts/constants.ts"),
-      `export const X = "claude-haiku-5-5" as const;\n`,
-    );
-    const pkg = join(wp, "node_modules/@anthropic-ai/claude-code-linux-x64");
-    mkdirSync(pkg, { recursive: true });
-    writeFileSync(join(pkg, "package.json"), JSON.stringify({ version: "9.9.9" }));
-    writeFileSync(
-      join(pkg, "cli.blob"),
-      `"us.anthropic.claude-opus-5"\0"claude-haiku-5-5"\n`,
-    );
-    const out = run([], root).stdout;
-    expect(out).toContain("DRIFT   claude-opus-5");
-    expect(out).toContain("ok      claude-haiku-5-5");
+    const block = out.slice(out.indexOf("[2b]"), out.indexOf("[3]"));
+    expect(block).toContain("not measured here");
+    const named = block.match(/test\/\S+\.test\.ts/)?.[0] ?? "";
+    expect(existsSync(join(REPO_ROOT, "apps/web-platform", named)), `${named} does not exist`).toBe(true);
+    expect(block).not.toMatch(/\bok\b|DRIFT|UNKNOWN|claude-opus-5-5/);
     rmSync(root, { recursive: true, force: true });
   }, SPAWN_TEST_TIMEOUT_MS);
 

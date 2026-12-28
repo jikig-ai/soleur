@@ -33,6 +33,8 @@ body below is not the thing to run:
   and do not use `run_subagent`; Grok's spawn tool is `spawn_subagent` with hyphenated agent ids.
 - **Codex** — `codex/skills/sync/SKILL.md` is the front door. Read `commands/sync.md` and act as
   its handler, translating tools through `codex/INSTRUCTIONS.md` §Tools.
+- **DSH** — `/sync` is a runtime command overlay reading `commands/sync.md` directly. Read
+  `commands/sync.md` and translate tools through `dsh/INSTRUCTIONS.md` §Tools.
 
 In every case the AUTHORITY is `commands/sync.md`; the harness shims differ only in how they
 address the operator and which tool names they use.

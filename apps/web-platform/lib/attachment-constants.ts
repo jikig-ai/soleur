@@ -7,6 +7,12 @@
  */
 
 /**
+ * Workspace folder that holds chat attachments. The attachment pipeline writes
+ * here and the attachment Read note (server/untrusted-content.ts) matches it.
+ */
+export const ATTACHMENTS_DIR = "attachments";
+
+/**
  * The one MIME -> file-extension map (storage path suffix, on-disk name, and
  * the preview tile label), keyed by CANONICAL type. Every other table in this
  * module is DERIVED from it, so adding a type here is the whole change.

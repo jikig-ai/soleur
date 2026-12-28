@@ -171,10 +171,18 @@ cat > "$FAKES/find" <<'EOS'
 [ ! -e "$GDL_FX/find_rc" ] || exit "$(cat "$GDL_FX/find_rc")"
 exec /usr/bin/find "$@"
 EOS
-# dd: one uncached block read of the LUKS mapper, to /dev/null.
+# dd / gnudd: one uncached block read of the LUKS mapper, to /dev/null (#14762: Ubuntu 26.04 prefers gnudd).
 cat > "$FAKES/dd" <<'EOS'
 #!/bin/bash
+printf 'dd\n' >> "$GDL_FX/dd.bin"
 [ "$*" = "if=/dev/mapper/git-data of=/dev/null bs=4096 count=1 iflag=direct" ] || { echo "dd $*" >> "$GDL_FX/fake.refused"; exit 64; }
+exit "$(cat "$GDL_FX/dd_rc" 2>/dev/null || echo 0)"
+EOS
+cat > "$FAKES/gnudd" <<'EOS'
+#!/bin/bash
+printf 'gnudd\n' >> "$GDL_FX/dd.bin"
+[ "$*" = "if=/dev/mapper/git-data of=/dev/null bs=4096 count=1 iflag=direct" ] || { echo "gnudd $*" >> "$GDL_FX/fake.refused"; exit 64; }
+if [ -e "$GDL_FX/gnudd_rc" ]; then exit "$(cat "$GDL_FX/gnudd_rc")"; fi
 exit "$(cat "$GDL_FX/dd_rc" 2>/dev/null || echo 0)"
 EOS
 cat > "$FAKES/curl" <<'EOS'
@@ -233,16 +241,47 @@ new_fixture() {  # <name>
   NOW_T=1000000
 }
 
+# Build a host-system bin view omitting gnudd so gnudd-absent fallback tests work identically
+# on Ubuntu 24.04 (no host gnudd) and Ubuntu 26.04 (host /usr/bin/gnudd present).
+NOGNUDD_SYSBIN="$SCRATCH/nognudd-sysbin"
+mkdir -p "$NOGNUDD_SYSBIN"
+python3 -I - "$NOGNUDD_SYSBIN" <<'PY'
+import os, sys
+dst = sys.argv[1]
+seen = set()
+for d in ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/sbin", "/usr/bin", "/bin"):
+    if not os.path.isdir(d):
+        continue
+    for name in os.listdir(d):
+        if name == "gnudd" or name in seen:
+            continue
+        seen.add(name)
+        os.symlink(os.path.join(d, name), os.path.join(dst, name))
+PY
+
 run_feeder() {  # [VAR=value ...] — sets RC, ELAPSED; output in $FX/out
   assert_fixture_dir "$FX"
-  local t0 t1
+  local t0 t1 base_path="/usr/bin:/bin" sut_run="$SUT"
+  if [ "${GDL_NO_GNUDD:-0}" = 1 ]; then
+    rm -f "$FX/bin/gnudd"
+    base_path="$NOGNUDD_SYSBIN"
+    # git-data-liveness.sh resets PATH to include /usr/local/sbin:.../bin; rewrite only that
+    # hardcoded system tail in a fixture copy so host /usr/bin/gnudd on Ubuntu 26.04 cannot leak.
+    sut_run="$FX/sut.nognudd.sh"
+    sed "s|/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin|${NOGNUDD_SYSBIN}|g" "$SUT" > "$sut_run"
+    if cmp -s "$SUT" "$sut_run"; then
+      echo "FAIL INSTRUMENT: GDL_NO_GNUDD PATH-tail substitution did not land in $SUT" >&2
+      exit 1
+    fi
+    chmod +x "$sut_run"
+  fi
   t0=$(date +%s)
   RC=0
-  env -i HOME="$FX" PATH=/usr/bin:/bin GDL_FX="$FX" GDL_REAL_SLEEP="$REAL_SLEEP" \
+  env -i HOME="$FX" PATH="$base_path" GDL_FX="$FX" GDL_REAL_SLEEP="$REAL_SLEEP" \
     GIT_DATA_LIVENESS_PATH_PREPEND="$FX/bin" GIT_DATA_LIVENESS_RUN="$FX/run" \
     GIT_DATA_LIVENESS_EMIT="$FX/bin/git-data-emit" GIT_DATA_LIVENESS_ROOT="$FX/store" \
     GIT_DATA_LIVENESS_SSH_PORT="$GOOD_PORT" GIT_DATA_DOPPLER_CONFIG="$CFG" \
-    GIT_DATA_LIVENESS_NOW="$NOW_T" "$@" bash "$SUT" > "$FX/out" 2>&1 || RC=$?
+    GIT_DATA_LIVENESS_NOW="$NOW_T" "$@" bash "$sut_run" > "$FX/out" 2>&1 || RC=$?
   t1=$(date +%s)
   ELAPSED=$((t1 - t0))
 }
@@ -311,6 +350,20 @@ ok "$(grep -qF 'code=store_unreadable' <<<"$(last_emit)"; echo $?)" "T3r …and 
 new_fixture t3r4; echo 1 > "$FX/dd_rc"; run_feeder
 ok "$(( $(pings) != 0 ))" "T3r a mapper whose uncached block read fails (a dead device behind a warm cache) withholds the ping"
 ok "$(grep -qF 'code=store_unreadable' <<<"$(last_emit)"; echo $?)" "T3r …and names store_unreadable"
+new_fixture t3r4g1; echo 1 > "$FX/dd_rc"; echo 0 > "$FX/gnudd_rc"; run_feeder
+ok "$(( $(pings) != 1 ))" "T3r-14762 when gnudd is present (Ubuntu 26.04) it is preferred over broken uutils dd and pings healthy (pings=$(pings) bin=$(cat "$FX/dd.bin" 2>/dev/null))"
+ok "$([ "$(cat "$FX/dd.bin" 2>/dev/null)" = "gnudd" ]; echo $?)" "T3r-14762 …and invokes gnudd (never falling back to dd; got $(cat "$FX/dd.bin" 2>/dev/null))"
+new_fixture t3r4g2; echo 0 > "$FX/dd_rc"; echo 1 > "$FX/gnudd_rc"; run_feeder
+ok "$(( $(pings) != 0 ))" "T3r-14762 a failing gnudd read fails closed without falling back to dd (pings=$(pings) bin=$(cat "$FX/dd.bin" 2>/dev/null))"
+ok "$([ "$(cat "$FX/dd.bin" 2>/dev/null)" = "gnudd" ]; echo $?)" "T3r-14762 …and invokes only gnudd on that failing read (got $(cat "$FX/dd.bin" 2>/dev/null))"
+ok "$(grep -qF 'code=store_unreadable' <<<"$(last_emit)"; echo $?)" "T3r-14762 …and names store_unreadable"
+new_fixture t3r4g3; echo 0 > "$FX/dd_rc"; GDL_NO_GNUDD=1 run_feeder
+ok "$(( $(pings) != 1 ))" "T3r-14762 when gnudd is absent (Ubuntu 24.04) it falls back to dd and pings healthy (pings=$(pings) bin=$(cat "$FX/dd.bin" 2>/dev/null))"
+ok "$([ "$(cat "$FX/dd.bin" 2>/dev/null)" = "dd" ]; echo $?)" "T3r-14762 …and invokes dd (got $(cat "$FX/dd.bin" 2>/dev/null))"
+new_fixture t3r4g4; echo 1 > "$FX/dd_rc"; GDL_NO_GNUDD=1 run_feeder
+ok "$(( $(pings) != 0 ))" "T3r-14762 when gnudd is absent and dd fails, it withholds the ping (pings=$(pings) bin=$(cat "$FX/dd.bin" 2>/dev/null))"
+ok "$([ "$(cat "$FX/dd.bin" 2>/dev/null)" = "dd" ]; echo $?)" "T3r-14762 …and invokes dd on that failing read (got $(cat "$FX/dd.bin" 2>/dev/null))"
+ok "$(grep -qF 'code=store_unreadable' <<<"$(last_emit)"; echo $?)" "T3r-14762 …and names store_unreadable"
 new_fixture t3r5; echo /dev/mapper/git-data > "$FX/findmnt_out"; : > "$FX/findmnt_nospace"; run_feeder
 ok "$(grep -qF 'code=unmeasured:mount_source' <<<"$(last_emit)"; echo $?)" "T3r a findmnt line with no options field is unmeasured, NOT store_readonly"
 
@@ -574,7 +627,7 @@ c_pause=$(sed -n 's/^readonly PING_PAUSE=\([0-9]*\)$/\1/p' "$SCRIPT_BODY")
 c_fetch=$(sed -n 's/.*FETCH_TIMEOUT="$(_num "${GIT_DATA_LIVENESS_FETCH_TIMEOUT:-}" \([0-9]*\))".*/\1/p' "$SCRIPT_BODY")
 c_emit=$(sed -n 's/.*EMIT_TIMEOUT="$(_num "${GIT_DATA_LIVENESS_EMIT_TIMEOUT:-}" \([0-9]*\))".*/\1/p' "$SCRIPT_BODY")
 c_kill=$(sed -n 's/^readonly INSTR_KILL_AFTER=\([0-9]*\)$/\1/p' "$SCRIPT_BODY")
-n_sites=$(grep -E '(^|[^[:alnum:]_])_i [a-z]' "$SCRIPT_BODY" | grep -vc '^_i()' || true)
+n_sites=$(grep -E '(^|[^[:alnum:]_])_i[[:space:]]+[^[:space:]]' "$SCRIPT_BODY" | grep -vc '^_i()' || true)
 # Repeats DERIVED from the script: the df site runs once per _pct call, the systemctl site once per
 # unit in the gate loop, every other site once.
 n_pct=$(grep -cE '(^|[^[:alnum:]_])_pct [a-z]' "$SCRIPT_BODY" || true)
@@ -860,6 +913,16 @@ p_instr_bound() {  # 25: a hung instrument is cut and recorded
   new_fixture p25; echo 8 > "$FX/df_hang"; run_feeder
   [ "$ELAPSED" -le 7 ] && grep -qF 'unmeasured:df_bytes' <<<"$(last_emit)"
 }
+p_gnudd_preferred() {  # 30: when gnudd is present, gnudd runs instead of failing uutils dd (#14762)
+  local SUT="$1"
+  new_fixture p30; echo 1 > "$FX/dd_rc"; echo 0 > "$FX/gnudd_rc"; run_feeder
+  [ "$(pings)" -eq 1 ] && [ "$(cat "$FX/dd.bin" 2>/dev/null)" = "gnudd" ]
+}
+p_dd_fallback() {  # 31: when gnudd is absent, dd fallback runs (#14762)
+  local SUT="$1"
+  new_fixture p31; echo 0 > "$FX/dd_rc"; GDL_NO_GNUDD=1 run_feeder
+  [ "$(pings)" -eq 1 ] && [ "$(cat "$FX/dd.bin" 2>/dev/null)" = "dd" ]
+}
 assert_red 19 p_unmounted_real_rc script 's@^    32\) miss store_unmounted ;;$@    1) miss store_unmounted ;;@'
 assert_red 20 p_readonly script          's@case ",\$opts," in \*,rw,\*\) : ;; \*\) miss store_readonly ;; esac@:@'
 assert_red 21 p_unit_missing script      's@^        \*\) miss "unit_missing:\$u" ;;$@        *) : ;;@'
@@ -870,7 +933,9 @@ assert_red 25 p_instr_bound script       's#^_i\(\) \{ timeout -k "\$INSTR_KILL_
 assert_red 26 p_selectors script         's@findmnt -n -o SOURCE,OPTIONS --target@findmnt -n -o SOURCE --target@' dispatch
 assert_red 27 p_selectors script         's@show -p LoadState -p ActiveState@show -p LoadState@' dispatch
 assert_red 28 p_term_bound script        's#^_i\(\) \{ timeout -k "\$INSTR_KILL_AFTER" #_i() { timeout #'
-assert_red 29 p_device_read script       's@^      _i dd if=.*$@      :@'
+assert_red 29 p_device_read script       's@^      _i "\$dd_bin" if=.*$@      :@'
+assert_red 30 p_gnudd_preferred script   's@^      if command -v gnudd >/dev/null 2>&1; then dd_bin="gnudd"; fi$@      :@'
+assert_red 31 p_dd_fallback script       's@^      dd_bin="dd"$@      dd_bin="gnudd"@'
 
 # Harness rows: the suite's own instruments must notice a broken instrument.
 new_fixture h1; cp "$FAKES/curl" "$SCRATCH/curl.orig"
@@ -894,7 +959,7 @@ if [ "$passes" -ne $((_can_p0 + 2)) ] || [ "$fails" -ne $((_can_f0 + 2)) ] || [ 
 fi
 passes=$_can_p0; fails=$_can_f0; cases=$_can_c0
 
-MIN_ASSERTIONS=285
+MIN_ASSERTIONS=297
 total=$((passes + fails))
 if [ "$cases" -lt "$MIN_ASSERTIONS" ]; then
   printf 'FAIL: ran only %s assertion call sites (floor %s) — suite did not execute fully\n' "$cases" "$MIN_ASSERTIONS" >&2
