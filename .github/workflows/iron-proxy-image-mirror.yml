@@ -1,38 +1,51 @@
-# Mirror the pinned iron-proxy image into GHCR and zot, and prove it landed (gate A-5 of the
-# 2026-11-18 DPIA re-screen, PR-2 of #11637, ADR-325).
+# Build our own iron-proxy image, publish it to GHCR and zot, and prove it landed (gate A-5 of the
+# 2026-11-18 DPIA re-screen, PR-2 of #11637, ADR-325; our own build since #14436).
 #
-# The pin lives in exactly one place: apps/web-platform/infra/iron-proxy-image.provenance.md.
-# This file carries no digest and no upstream name; the engine (scripts/iron-proxy-image-mirror.sh)
-# reads both from the pin. apps/web-platform/test/infra/iron-proxy-image-pin.test.ts asserts that.
+# Two images. The PIN (rows digest and mirror_tag of apps/web-platform/infra/iron-proxy-image.provenance.md)
+# is what releases use. The CANDIDATE (row candidate) names a recipe under
+# apps/web-platform/infra/iron-proxy-build/ and is what mode=mirror publishes. Publishing never moves the pin.
+# This file carries no digest and no upstream name; the engine (scripts/iron-proxy-image-mirror.sh) and the
+# build script (scripts/iron-proxy-build.sh) read them. apps/web-platform/test/infra/iron-proxy-image-pin.test.ts
+# asserts that, every job's shape, and every step list below.
 #
 # Jobs:
-#   rehearse  every pull request that touches the pin, engine, guard test, zot pin, the bearer
-#             library the engine sends its token through (scripts/lib/bearer-curl.sh), the cosign
-#             trusted root or this file.
-#             Copies the pinned index between two repos of a throwaway zot inside the runner and
-#             checks both copies the same way production is checked, then requires the real cosign
-#             to REFUSE each unsigned copy (no OIDC here, so nothing signs). Writes nothing outside
-#             the runner. Advisory (not a required check); the guard test is the required gate.
-#   mirror-ghcr  PRODUCTION WRITE. Dispatch from main with mode=mirror, only on the operator's
-#                go-ahead. docker.io -> GHCR (private), keyless-signed there with this workflow's
-#                identity unless a signature already verifies. The ONLY job with id-token: write; its
-#                steps are exactly checkout, crane, cosign, the engine and the completion check (no
-#                registry bridge, no Doppler install), pinned by the image-pin test (CTO F44).
-#   mirror-zot   PRODUCTION WRITE, after mirror-ghcr in the same dispatch; no id-token. Re-checks the
-#                GHCR copy and its signature, then copies the signature and then the image to zot (both
-#                by the digest just checked) through the cf-tunnel bridge and verifies both offline with
-#                the pinned identity. If only this job fails, `gh run rerun <run-id> --failed` repeats it.
-#   verify       Read-only. Dispatch from main with mode=verify, at least 3 hours after mirror, so zot
-#                retention (untagged after 2 h, gc every 1 h) has had its chance to prune. Re-verifies
-#                both copies and both signatures. The copies made on 2026-12-02, before signing landed,
-#                are unsigned: verify answers reason=unsigned until the first signing mirror run.
+#   rehearse      every pull request that touches a path listed below. Builds the candidate (else the pin's
+#                 recipe) from a checkout with other permissions and file times, runs the binary once, scans the
+#                 image, pushes it to a throwaway zot in the runner, copies it once more, checks both copies the
+#                 way production is checked, and requires the real cosign to REFUSE each unsigned copy. Holds no
+#                 token in any step: it also runs for pull requests from forks. Writes nothing outside the
+#                 runner. Advisory (not a required check); the guard test is the required gate.
+#   approve       first job of mode=mirror. Waits for the owner's click on the environment
+#                 iron-proxy-publish-approval, then checks that the environment is really protected and that the
+#                 digest the owner read is the recipe's.
+#   publish-ghcr  PRODUCTION WRITE. Checks the source commit against upstream's main, builds and scans again with
+#                 no token in any of those steps, removes the builder, reads main once more, then pushes to GHCR
+#                 (private). It never runs the binary it built. No id-token.
+#   sign-ghcr     PRODUCTION WRITE. Signs the GHCR digest with this workflow's identity, unless a signature
+#                 already verifies. The ONLY job with id-token: write; it builds nothing and runs no registry
+#                 bridge and no Doppler install (CTO F44).
+#   mirror-zot    PRODUCTION WRITE; no id-token. Re-checks the GHCR copy and its signature, then copies the
+#                 signature and then the image to zot (both by the digest just checked) through the cf-tunnel
+#                 bridge and verifies both offline with the pinned identity.
+#   verify        Read-only re-check of both copies and signatures: of the PIN with mode=verify, of the candidate
+#                 with mode=verify-candidate. Dispatch the second at least 3 hours after mode=mirror, so zot
+#                 retention (untagged after 2 h, gc every 1 h) has had its chance to prune.
 #
-# Reading a run: each job's step summary is written only when it succeeds. A failed job prints one
-# `IRON_PROXY_MIRROR_FAIL stage=<stage> [reason=<reason>] ...` line naming its remedy; read it with
-# `gh run view <run-id> --log-failed`. A skipped mirror-zot means mirror-ghcr failed first.
+# If one publishing job fails, `gh run rerun <run-id> --failed` repeats from there. A re-run does not ask for
+# the click again, so publish-ghcr and sign-ghcr each read main again and refuse a candidate that was withdrawn
+# or changed; mirror-zot does not, and copies what is already signed.
+# Steps for every failure: knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md
+#
+# Reading a run: each job's step summary is written only when it succeeds. A failed engine or build step prints
+# an `IRON_PROXY_MIRROR_FAIL stage=<stage> [reason=<reason>] ...` or `IRON_PROXY_BUILD_FAIL stage=<stage> ...`
+# line; any other step is known by its name. Read it with `gh run view <run-id> --log-failed`. This repository is public: the scan prints counts only.
 #
 # No schedule and no push trigger: nothing here runs against production as a side effect of a merge.
 name: iron-proxy image mirror
+
+# The mode and the digest are in the run's title, so the owner sees what the waiting click publishes. Empty for a
+# pull request, where GitHub then uses the pull request's title.
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('iron-proxy image {0} {1}', inputs.mode, inputs.index_digest) || '' }}
 
 on:
   pull_request:
@@ -44,16 +57,26 @@ on:
       - 'apps/web-platform/test/infra/iron-proxy-image-pin.test.ts'
       - 'scripts/lib/bearer-curl.sh'
       - 'apps/web-platform/infra/cosign-trusted-root.json'
+      - 'apps/web-platform/infra/iron-proxy-build/**'
+      - 'scripts/iron-proxy-build.sh'
+      - 'scripts/lib/injector-image-cve.jq'
+      - 'scripts/lib/injector-scan/**'
   workflow_dispatch:
     inputs:
       mode:
-        description: 'mirror writes and signs at GHCR, then copies signature and image to zot (operator go-ahead only); verify re-checks both copies and signatures, read-only, and counts as the retention check only when run at least 3 h after mirror.'
+        description: 'mirror builds the candidate, publishes and signs it at GHCR and copies it to zot (owner go-ahead and click only). verify re-checks the pin, verify-candidate the candidate; both are read-only.'
         type: choice
         required: true
         default: verify
         options:
           - verify
+          - verify-candidate
           - mirror
+      index_digest:
+        description: 'mode=mirror only: the INDEX_DIGEST of the candidate recipe, as the owner read it (sha256:...). Other modes ignore it.'
+        type: string
+        required: false
+        default: ''
 
 # Every job declares its own permissions.
 permissions: {}
@@ -63,23 +86,27 @@ defaults:
     shell: bash
 
 concurrency:
-  group: iron-proxy-image-mirror-${{ github.event_name }}-${{ github.ref }}
+  # The mode is part of the group, so a run that waits for the click never holds up a verify run.
+  group: iron-proxy-image-mirror-${{ github.event_name }}-${{ github.ref }}-${{ inputs.mode }}
   cancel-in-progress: false
 
 env:
   # go-containerregistry crane, release v0.20.2, linux x86_64 tarball.
   CRANE_VERSION: v0.20.2
   CRANE_SHA256: c14340087103ba9dadf61d45acd20675490fd0ccbd56ac7901fc1b502137f44b
+  # Kept identical to image-cve-scan.yml and scheduled-egress-injector-watch.yml (the watcher's own suite asserts it).
+  GRYPE_VERSION: "0.119.0"
+  GRYPE_SHA256: "3fa2dc4b924621ab65404cf08d0b8438d896d80ab949c9d5a4ca283c36004c9b"
 
 jobs:
   rehearse:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Above the sum of the steps' own limits for one pass without a retry (about 100 minutes, most of it never used).
+    timeout-minutes: 110
+    # contents: read and no token in any step: this job runs upstream build code, for forks too.
     permissions:
       contents: read
-      # Reads the visibility of an existing private package (the engine's self-test).
-      packages: read
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -100,7 +127,62 @@ jobs:
         with:
           cosign-release: v3.1.1
 
+      # Empty after a rollback to a pin that is not our own build; the engine prints that as a note, and the
+      # steps below have nothing to do.
+      - name: Name the recipe to rehearse
+        id: recipe
+        run: |
+          set -euo pipefail
+          tag="$(bash scripts/iron-proxy-image-mirror.sh --mode print-rehearsal)"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      # GitHub serves a commit that exists only in a fork through the parent's address, so the build's own
+      # fetch proves nothing about where the commit comes from. Uses its own clone.
+      - name: Check that the source commit is on upstream's main
+        if: steps.recipe.outputs.tag != ''
+        env:
+          RECIPE_TAG: ${{ steps.recipe.outputs.tag }}
+        run: |
+          set -euo pipefail
+          bash scripts/iron-proxy-build.sh --check-upstream "$RECIPE_TAG"
+
+      # The same pinned BuildKit as every other build here (build-image-pin-rotation.md) and as the recipe names:
+      # another BuildKit writes other index bytes.
+      - name: Set up Docker Buildx
+        id: buildx
+        if: steps.recipe.outputs.tag != ''
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+
+      - name: Build the recipe and run the binary once
+        if: steps.recipe.outputs.tag != ''
+        env:
+          RECIPE_TAG: ${{ steps.recipe.outputs.tag }}
+        run: |
+          set -euo pipefail
+          bash scripts/iron-proxy-build.sh --recipe "$RECIPE_TAG" --out "$RUNNER_TEMP/iron-proxy" --rehearse
+
+      - name: Install Grype and its database (pinned, sha256-checked)
+        if: steps.recipe.outputs.tag != ''
+        run: |
+          set -euo pipefail
+          url="https://github.com/anchore/grype/releases/download/v${GRYPE_VERSION}/grype_${GRYPE_VERSION}_linux_amd64.tar.gz"
+          curl --proto '=https' -fsSL --retry 3 --retry-all-errors -m 300 -o "$RUNNER_TEMP/grype.tgz" "$url"
+          echo "${GRYPE_SHA256}  $RUNNER_TEMP/grype.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/grype.tgz" -C "$RUNNER_TEMP/bin" grype
+          timeout -k 5 900 "$RUNNER_TEMP/bin/grype" db update >/dev/null
+
+      - name: Scan the built image
+        if: steps.recipe.outputs.tag != ''
+        env:
+          RECIPE_TAG: ${{ steps.recipe.outputs.tag }}
+        run: |
+          set -euo pipefail
+          bash scripts/iron-proxy-build.sh --scan "$RECIPE_TAG" --out "$RUNNER_TEMP/iron-proxy"
+
       - name: Start a throwaway zot (the production zot image pin)
+        if: steps.recipe.outputs.tag != ''
         run: |
           set -euo pipefail
           # Exactly one current-pin row: `| amd64 | `<ref:tag@digest>` |` (history rows carry no tag).
@@ -124,14 +206,14 @@ jobs:
           docker logs rehearse-zot | tail -n 50
           exit 1
 
-      - name: Rehearse the copy and checks
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Rehearse the push, the copy and the checks
+        if: steps.recipe.outputs.tag != ''
         run: |
           set -euo pipefail
           bash scripts/iron-proxy-image-mirror.sh --mode rehearse 2>&1 | tee "$RUNNER_TEMP/engine.log"
 
       - name: Require the engine's completion line
+        if: steps.recipe.outputs.tag != ''
         run: |
           set -euo pipefail
           grep -qx 'IRON_PROXY_MIRROR_DONE mode=rehearse targets=2 signed=0 unsigned_refused=2' "$RUNNER_TEMP/engine.log" \
@@ -144,7 +226,167 @@ jobs:
             || { echo "::error::engine did not print exactly one IRON_PROXY_MIRROR_UNSIGNED_REFUSED line for rehearse/b"; exit 1; }
           { echo '### iron-proxy image rehearsal'; echo '```'; grep -E '^IRON_PROXY_(MIRROR|VISIBILITY)' "$RUNNER_TEMP/engine.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
-  mirror-ghcr:
+  approve:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'mirror'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The run waits here, before any step, until the owner clicks. The click is never delegated.
+    environment: iron-proxy-publish-approval
+    permissions:
+      contents: read
+    steps:
+      # GitHub creates a missing environment without any protection when a job names it, so the click alone
+      # proves nothing. Read the live rules after it and fail closed (the inngest-key-rotate.yml check, plus
+      # the administrator bypass).
+      - name: Verify the approval environment is protected
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="$(gh api "repos/${GITHUB_REPOSITORY}/environments/iron-proxy-publish-approval")" \
+            || { echo "::error::IRON_PROXY_MIRROR_FAIL stage=approval the approval environment could not be read"; exit 1; }
+          jq -e '[.protection_rules[]? | .type] | index("required_reviewers") and index("branch_policy")' <<<"$out" >/dev/null \
+            || { echo "::error::IRON_PROXY_MIRROR_FAIL stage=approval the approval environment has no required reviewers or no branch policy"; exit 1; }
+          jq -e '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length > 0' <<<"$out" >/dev/null \
+            || { echo "::error::IRON_PROXY_MIRROR_FAIL stage=approval the approval environment lists no reviewer"; exit 1; }
+          jq -e '.can_admins_bypass == false' <<<"$out" >/dev/null \
+            || { echo "::error::IRON_PROXY_MIRROR_FAIL stage=approval can_admins_bypass is not false: an administrator can bypass, or GitHub did not return the field"; exit 1; }
+          pol="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/environments/iron-proxy-publish-approval/deployment-branch-policies")" \
+            || { echo "::error::IRON_PROXY_MIRROR_FAIL stage=approval the approval environment's branch policies could not be read"; exit 1; }
+          # --paginate prints one document per page: -s reads them all, so a rule on a later page counts too.
+          jq -es 'map(.branch_policies[]) as $p | ($p | length) > 0 and all($p[]; .type == "branch" and .name == "main")' <<<"$pol" >/dev/null \
+            || { echo "::error::IRON_PROXY_MIRROR_FAIL stage=approval the approval environment admits more than main"; exit 1; }
+          echo "IRON_PROXY_MIRROR_APPROVAL environment=protected"
+
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Check that main still names this candidate
+        env:
+          APPROVED_INDEX_DIGEST: ${{ inputs.index_digest }}
+        run: |
+          set -euo pipefail
+          bash scripts/iron-proxy-image-mirror.sh --mode check-candidate
+
+  publish-ghcr:
+    needs: approve
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'mirror'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    # No environment: this job runs upstream build code, and infra-privileged holds secrets it does not need.
+    # No id-token: a build must not be able to sign.
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Install crane (pinned, sha256-checked)
+        run: |
+          set -euo pipefail
+          url="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
+          curl --proto '=https' -fsSL --retry 3 --retry-all-errors -m 120 -o "$RUNNER_TEMP/crane.tgz" "$url"
+          echo "${CRANE_SHA256}  $RUNNER_TEMP/crane.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP/bin" crane
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Check that main still names this candidate
+        env:
+          APPROVED_INDEX_DIGEST: ${{ inputs.index_digest }}
+        run: |
+          set -euo pipefail
+          bash scripts/iron-proxy-image-mirror.sh --mode check-candidate
+
+      - name: Name the candidate
+        id: recipe
+        run: |
+          set -euo pipefail
+          tag="$(bash scripts/iron-proxy-image-mirror.sh --mode print-candidate)"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      # Again here, because rehearse is advisory and this run is the one that publishes. Uses its own clone.
+      - name: Check that the source commit is on upstream's main
+        env:
+          RECIPE_TAG: ${{ steps.recipe.outputs.tag }}
+        run: |
+          set -euo pipefail
+          bash scripts/iron-proxy-build.sh --check-upstream "$RECIPE_TAG"
+
+      # The same pinned BuildKit as every other build here (build-image-pin-rotation.md) and as the recipe names:
+      # another BuildKit writes other index bytes.
+      - name: Set up Docker Buildx
+        id: buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          # Removed by its own step below, before any step gets the token.
+          cleanup: false
+          driver-opts: image=mirror.gcr.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+
+      # No --rehearse: this job never runs the binary. Equal bytes should already have run in the
+      # pull request's rehearsal; nothing here checks that.
+      - name: Build the candidate
+        env:
+          RECIPE_TAG: ${{ steps.recipe.outputs.tag }}
+        run: |
+          set -euo pipefail
+          bash scripts/iron-proxy-build.sh --recipe "$RECIPE_TAG" --out "$RUNNER_TEMP/iron-proxy"
+
+      - name: Install Grype and its database (pinned, sha256-checked)
+        run: |
+          set -euo pipefail
+          url="https://github.com/anchore/grype/releases/download/v${GRYPE_VERSION}/grype_${GRYPE_VERSION}_linux_amd64.tar.gz"
+          curl --proto '=https' -fsSL --retry 3 --retry-all-errors -m 300 -o "$RUNNER_TEMP/grype.tgz" "$url"
+          echo "${GRYPE_SHA256}  $RUNNER_TEMP/grype.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/grype.tgz" -C "$RUNNER_TEMP/bin" grype
+          timeout -k 5 900 "$RUNNER_TEMP/bin/grype" db update >/dev/null
+
+      - name: Scan the built image
+        env:
+          RECIPE_TAG: ${{ steps.recipe.outputs.tag }}
+        run: |
+          set -euo pipefail
+          bash scripts/iron-proxy-build.sh --scan "$RECIPE_TAG" --out "$RUNNER_TEMP/iron-proxy"
+
+      - name: Remove the builder
+        env:
+          BUILDER: ${{ steps.buildx.outputs.name }}
+        run: |
+          set -euo pipefail
+          docker buildx rm --force "$BUILDER"
+
+      # Again right before the push: the build and the scan take long enough for a candidate to be withdrawn.
+      - name: Check that main still names this candidate
+        env:
+          APPROVED_INDEX_DIGEST: ${{ inputs.index_digest }}
+        run: |
+          set -euo pipefail
+          bash scripts/iron-proxy-image-mirror.sh --mode check-candidate
+
+      # The first step that gets the token. The engine hashes the layout again before it pushes.
+      - name: Push to GHCR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          bash scripts/iron-proxy-image-mirror.sh --mode publish-ghcr 2>&1 | tee "$RUNNER_TEMP/engine.log"
+
+      - name: Require the engine's completion line
+        run: |
+          set -euo pipefail
+          grep -qx 'IRON_PROXY_MIRROR_DONE mode=publish-ghcr targets=1 signed=0 unsigned_refused=0' "$RUNNER_TEMP/engine.log" \
+            || { echo "::error::engine did not print its completion line"; exit 1; }
+          [[ "$(grep -c '^IRON_PROXY_MIRROR ' "$RUNNER_TEMP/engine.log")" == "1" ]] \
+            || { echo "::error::engine did not print 1 IRON_PROXY_MIRROR line(s)"; exit 1; }
+          [[ "$(grep -c '^IRON_PROXY_MIRROR target=ghcr\.io/' "$RUNNER_TEMP/engine.log")" == "1" ]] \
+            || { echo "::error::engine did not print exactly one IRON_PROXY_MIRROR line for GHCR"; exit 1; }
+          { echo '### iron-proxy image publish (GHCR)'; echo '```'; grep -E '^IRON_PROXY_(MIRROR|VISIBILITY)' "$RUNNER_TEMP/engine.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  sign-ghcr:
+    needs: publish-ghcr
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'mirror'
     runs-on: ubuntu-24.04
     # Above the engine's per-call bounds for one healthy pass; a hung call ends as a cancelled job
@@ -178,26 +420,33 @@ jobs:
         with:
           cosign-release: v3.1.1
 
-      - name: Mirror to GHCR and sign
+      - name: Check that main still names this candidate
+        env:
+          APPROVED_INDEX_DIGEST: ${{ inputs.index_digest }}
+        run: |
+          set -euo pipefail
+          bash scripts/iron-proxy-image-mirror.sh --mode check-candidate
+
+      - name: Sign at GHCR
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          bash scripts/iron-proxy-image-mirror.sh --mode mirror-ghcr 2>&1 | tee "$RUNNER_TEMP/engine.log"
+          bash scripts/iron-proxy-image-mirror.sh --mode sign-ghcr 2>&1 | tee "$RUNNER_TEMP/engine.log"
 
       - name: Require the engine's completion line
         run: |
           set -euo pipefail
-          grep -qx 'IRON_PROXY_MIRROR_DONE mode=mirror-ghcr targets=1 signed=1 unsigned_refused=0' "$RUNNER_TEMP/engine.log" \
+          grep -qx 'IRON_PROXY_MIRROR_DONE mode=sign-ghcr targets=1 signed=1 unsigned_refused=0' "$RUNNER_TEMP/engine.log" \
             || { echo "::error::engine did not print its completion line"; exit 1; }
           [[ "$(grep -c '^IRON_PROXY_MIRROR_SIGNED ' "$RUNNER_TEMP/engine.log")" == "1" ]] \
             || { echo "::error::engine did not print 1 IRON_PROXY_MIRROR_SIGNED line(s)"; exit 1; }
           [[ "$(grep -c '^IRON_PROXY_MIRROR_SIGNED target=ghcr\.io/' "$RUNNER_TEMP/engine.log")" == "1" ]] \
             || { echo "::error::engine did not print exactly one IRON_PROXY_MIRROR_SIGNED line for GHCR"; exit 1; }
-          { echo '### iron-proxy image mirror (GHCR and signature)'; echo '```'; grep -E '^IRON_PROXY_(MIRROR|VISIBILITY)' "$RUNNER_TEMP/engine.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '### iron-proxy image signature (GHCR)'; echo '```'; grep -E '^IRON_PROXY_(MIRROR|VISIBILITY)' "$RUNNER_TEMP/engine.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   mirror-zot:
-    needs: mirror-ghcr
+    needs: sign-ghcr
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'mirror'
     runs-on: ubuntu-24.04
     # Above the engine's per-call bounds for one healthy pass; a hung tunnel ends as a cancelled
@@ -235,8 +484,8 @@ jobs:
         uses: ./.github/actions/cf-tunnel-registry-bridge
         with:
           doppler-token: ${{ secrets.DOPPLER_TOKEN_PRD }}
-          cloudflared-version: "2026.10.4"
-          cloudflared-sha256: "ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42"
+          cloudflared-version: "2026.12.0"
+          cloudflared-sha256: "55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef"
 
       - name: Copy the signature and the image to zot and verify
         env:
@@ -269,8 +518,9 @@ jobs:
           fi
           [[ -f /tmp/cloudflared-registry.log ]] && tail -n 200 /tmp/cloudflared-registry.log || true
 
+  # One job for both read-only modes; the mode decides between the pin and the candidate.
   verify:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'verify'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.mode == 'verify' || inputs.mode == 'verify-candidate')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -307,22 +557,25 @@ jobs:
         uses: ./.github/actions/cf-tunnel-registry-bridge
         with:
           doppler-token: ${{ secrets.DOPPLER_TOKEN_PRD }}
-          cloudflared-version: "2026.10.4"
-          cloudflared-sha256: "ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42"
+          cloudflared-version: "2026.12.0"
+          cloudflared-sha256: "55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef"
           skip-docker-login: 'true'
 
       - name: Verify both copies
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN_PRD }}
+          VERIFY_MODE: ${{ inputs.mode }}
         run: |
           set -euo pipefail
-          doppler run --only-secrets ZOT_PULL_USER --only-secrets ZOT_PULL_TOKEN -- env -u DOPPLER_TOKEN bash scripts/iron-proxy-image-mirror.sh --mode verify 2>&1 | tee "$RUNNER_TEMP/engine.log"
+          doppler run --only-secrets ZOT_PULL_USER --only-secrets ZOT_PULL_TOKEN -- env -u DOPPLER_TOKEN bash scripts/iron-proxy-image-mirror.sh --mode "$VERIFY_MODE" 2>&1 | tee "$RUNNER_TEMP/engine.log"
 
       - name: Require the engine's completion line
+        env:
+          VERIFY_MODE: ${{ inputs.mode }}
         run: |
           set -euo pipefail
-          grep -qx 'IRON_PROXY_MIRROR_DONE mode=verify targets=2 signed=2 unsigned_refused=0' "$RUNNER_TEMP/engine.log" \
+          grep -qx "IRON_PROXY_MIRROR_DONE mode=${VERIFY_MODE} targets=2 signed=2 unsigned_refused=0" "$RUNNER_TEMP/engine.log" \
             || { echo "::error::engine did not print its completion line"; exit 1; }
           [[ "$(grep -c '^IRON_PROXY_MIRROR_SIGNED ' "$RUNNER_TEMP/engine.log")" == "2" ]] \
             || { echo "::error::engine did not print 2 IRON_PROXY_MIRROR_SIGNED line(s)"; exit 1; }
@@ -330,7 +583,7 @@ jobs:
             || { echo "::error::engine did not print exactly one IRON_PROXY_MIRROR_SIGNED line for GHCR"; exit 1; }
           [[ "$(grep -c '^IRON_PROXY_MIRROR_SIGNED target=127\.0\.0\.1:5000/' "$RUNNER_TEMP/engine.log")" == "1" ]] \
             || { echo "::error::engine did not print exactly one IRON_PROXY_MIRROR_SIGNED line for zot"; exit 1; }
-          { echo '### iron-proxy image verify'; echo '```'; grep -E '^IRON_PROXY_(MIRROR|VISIBILITY)' "$RUNNER_TEMP/engine.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "### iron-proxy image ${VERIFY_MODE}"; echo '```'; grep -E '^IRON_PROXY_(MIRROR|VISIBILITY)' "$RUNNER_TEMP/engine.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Tear down cloudflared registry bridge
         if: always()
