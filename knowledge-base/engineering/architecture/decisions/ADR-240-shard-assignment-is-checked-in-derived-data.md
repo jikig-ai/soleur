@@ -117,7 +117,7 @@ code it has just replaced.
   extended because of a refusal. A refusal caused only by runner speed is not
   acknowledged: the suite is made faster and a new window is taken. Every
   suite of a leg shares that leg's runner, and in the nine runs of #14478 the
-  median suite of a light leg took 0.76 to 1.51 times its committed price, so a
+  median suite of a light leg took 0.74 to 1.27 times its final price, so a
   short window refuses rows that did not grow.
 - **Acknowledged growth.** Only a suite that gained coverage may be acknowledged,
   from a list fixed before the first dispatch. `--allow-growth` acknowledges

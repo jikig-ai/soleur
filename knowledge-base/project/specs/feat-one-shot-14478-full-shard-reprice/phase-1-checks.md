@@ -309,9 +309,10 @@ the one to `jump-flip-preflight`, would not have required it.)
   moment, and a checksum taken then would turn the suite red for no reason. That was never seen in a suite; the lock
   was there after the commit in 11 of 150 builds. It is now off before the first commit or push in the six suites that
   checksum or keep a built repository: `ship-unpushed-commits-gate`, `pre-push-ratchet-lane`, `token-sweep-registry`,
-  `sync-pr-behind`, `lint-legal-registers` and `test_lint_ratchet.py`. The same goes for the suites whose rows copy or
-  clone one: `changed-path-readers`, `test-git-data-birth-readiness-gate`, `trio-baseline-census`,
-  `learning-retrieval-bench` and `worktree-manager-bare`. A copy taken right after a commit failed in 1 of 150 and in
+  `sync-pr-behind`, `lint-legal-registers` and `test_lint_ratchet.py`. The same goes for the main fixture of five suites
+  whose rows copy or clone one: `changed-path-readers`, `test-git-data-birth-readiness-gate`, `trio-baseline-census`,
+  `learning-retrieval-bench` and `worktree-manager-bare`. One small repository in the birth-readiness gate (`_HCD`)
+  still has it on; a full gate run sits between its commit and its copy. A copy taken right after a commit failed in 1 of 150 and in
   14 of 100 stand-in tries, and in none with background git off.
 - `dev-ledger-reconcile.sh`: `check` and `scan` now share one decode-and-judge function.
 - `lint-workflow-errexit-capture.py` refuses a workflow nested too deep to walk (rc 2) instead of ending in a
@@ -343,6 +344,26 @@ Accepted as they are:
 
 The third window is nine runs, fixed here before the first dispatch, under the same R8 rules. The R3 list is
 unchanged: `r2-state-move`, `pre-push-ratchet-lane` and `lint-encryption-posture`.
+
+## Third nine-run window (S = `345b057ac2`): accepted
+
+Nine qualified: 52299849565, 52311984019, 52312074518, 52321587612, 52324736747, 52330819835, 52336950594,
+52342945983 and 52350394752. One replacement of the four allowed: 52299840441, whose `test-scripts (1/12)` runner
+stopped answering. Closed at 2026-12-28T18:37:07Z, before any price was read. The legs, totals and acknowledged rows are in the
+runbook's `#14478` entry.
+
+- **Heavy** was accepted without `--allow-growth`.
+- **Light** was refused on two rows, both on the R3 list, and written with `--allow-growth`:
+
+```text
+ERROR: weight drift refusal — committed durations table exceeds thresholds vs merge-base:
+  per-suite drift 'plugins/soleur/test/r2-state-move.test.sh': 28236ms → 99648ms (>1.5x AND >10000ms delta)
+  per-suite drift 'scripts/lint-encryption-posture': 24118ms → 43376ms (>1.5x AND >10000ms delta)
+```
+
+- The corpus budget and the fast tier pass. The consumer census is 342975 ms of 450000.
+- Run 52350394752 concluded `cancelled` because `detect-changes` hung and hit its 15 min limit. That skipped only the
+  critical-CSS check. All 15 scripts legs were green in all nine runs, which is what the qualifying list checks.
 
 ## One-off proofs
 

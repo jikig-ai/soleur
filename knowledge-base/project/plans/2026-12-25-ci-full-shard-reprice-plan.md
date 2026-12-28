@@ -176,7 +176,7 @@ fi
 
 The check on the refusal was tried on today's timings: it stops on the eight refused rows and passes on the three listed ones. A refused `--write` left the tables untouched. The heavy write never gets `--allow-growth`; no heavy suite is on the list. An unlisted row, or a total over 10%, means: no extra run, no dropped run and no acknowledgement. Make that suite faster, with any other suite whose cost corrected for leg speed is over 0.85 of its line, and take a new S and a new nine-run window. If a second window is voided too, ask for a new ruling with that data. If main lowered a suite's committed price after S and that alone causes the refusal, ask for a ruling as well. Both summaries must say `0 at floor`, except for suites that landed on main after S, which the commit message names.
 
-6. After S this PR may change only tables, ledgers, census rows, always-on selection with its pins, and docs. Any other edit by this PR to a suite or the script it tests voids the window. A suite that main changes after S keeps its price from S: that is accepted, listed in the commit message, and the same lag every re-price has.
+6. After S this PR may change only tables, ledgers, census rows, always-on selection with its pins, declared edges and the cases its own list suite needs, and docs (the full rule is ADR-240, "After S"). Any other edit by this PR to a suite or the script it tests voids the window. A suite that main changes after S keeps its price from S: that is accepted, listed in the commit message, and the same lag every re-price has.
 
 **Fallbacks.**
 

@@ -1076,7 +1076,7 @@ span to the NEXT registered mark.
     since `#14513`, see §Serial-only pricing; `W=2` inflates
     `BOUND_PERFECT` by `+18.2%`), and stripping comment-only `lock:test-all`
     derivations in `scripts/lib/test-suite-lanes.sh`.
-- **#14478 (full light and heavy re-price, 2026-12-27):**
+- **#14478 (full light and heavy re-price, 2026-12-28):**
   - **Growth acknowledged for this re-price (list fixed before any pricing run):**
     `plugins/soleur/test/r2-state-move.test.sh`, `scripts/pre-push-ratchet-lane`
     and `scripts/lint-encryption-posture`. Each one gained real coverage since its
@@ -1090,32 +1090,36 @@ span to the NEXT registered mark.
     | `pre-push-ratchet-lane` | duration-scaled bounds, host-overload sampling and the `origin/main` comparison (#14357, #14407, #14476, #14477) | 304 → 386 (1.27x) | 108 s → 185 s (1.7x) |
     | `lint-encryption-posture` | the stage-runner ledger rows (#14442) | 394 → 468 (1.19x) | 24 s → 43 s (1.8x) |
 
-  - **Runs.** Nine `workflow_dispatch` runs of one commit, `e4960b94e5`, on two workflows: `ci.yml`
-    52089540677, 52093831063, 52097729854, 52106278700 and `main-health-monitor.yml` (dry run)
-    52089545919, 52094451358, 52098407734, 52104546535, 52110451073. The count was fixed before the
-    first dispatch and no price was read before the last run ended. No run was replaced or dropped. An
-    earlier nine-run window on `d07c3142f6` was refused on five unlisted suites; those five and 13
-    others were made faster and the window was run again.
-  - **Light.** 896 suites, 895 measured, total 14958.1 s. The one floor row is
-    `plugins/soleur/test/worktree-manager-readonly-admin.test.sh`, which reached main in #14582 after the
-    priced commit. Predicted legs 1 to 12: 1270.8, 1249.1, 1234.5, 1231.5, 1237.8, 1265.4, 1239.7, 1276.4,
-    1175.5, 1262.5, 1239.1 and 1275.9 s. Spread **100.8 s**; 69 rows moved. The previous assignment at
-    these same prices has a slowest leg of 1715 s and a spread of 930 s, so moving the rows alone cuts
-    the slowest light leg by 26%. That is a model of the assignment, not a measurement of main before
-    this PR; the saving from the faster suites comes on top.
-  - **Heavy.** 4 suites, all measured, total 835.0 s. Predicted legs: 238.6, 296.0 and 300.3 s. Spread
-    **61.7 s**; `battery-tag-authorship-mutations` moved to leg 1/3. Accepted without `--allow-growth`.
-  - **Refused, then acknowledged** (both on the list above; these are the medians of the nine runs, after the
-    speed-ups): `r2-state-move` 28.2 s → 93.9 s (3.3x, for
-    2.15x the assertions) and `lint-encryption-posture` 24.1 s → 37.3 s (1.55x, for 1.19x).
-    `pre-push-ratchet-lane` priced at 133.8 s (1.24x) and was not refused.
-  - **Caps.** `test-all-infra-coverage-notice` prices at 201.0 s against the 600 s cap.
-    `registry-gate-mutation-battery` prices at 175.0 s, so its 961 s exemption row is gone (#11679). No
+  - **Runs.** Nine `workflow_dispatch` runs of one commit, `345b057ac2`, on two workflows: `ci.yml`
+    52312074518, 52324736747, 52336950594, 52350394752 and `main-health-monitor.yml` (dry run)
+    52299849565, 52311984019, 52321587612, 52330819835, 52342945983. The count was fixed before the first
+    dispatch and no price was read before the last run ended. One run was replaced: 52299840441, whose leg 1
+    lost its runner. Two earlier nine-run windows did not land: `d07c3142f6` was refused on five unlisted suites,
+    which were made faster together with 13 others, and `e4960b94e5` was accepted but voided when review fixes
+    edited priced suites.
+  - **Light.** 897 suites, all measured, total 15147.0 s (main's table: 16005.5 s). Predicted legs 1 to 12:
+    1280.7, 1245.9, 1263.1, 1247.2, 1239.0, 1286.4, 1293.0, 1286.0, 1239.9, 1238.1, 1238.3 and 1289.3 s. Spread
+    **54.9 s**; 100 rows sit on another leg than on main. Main's assignment at these same prices has a slowest
+    leg of 1788 s and a spread of 963 s, so moving the rows alone cuts the slowest light leg by 28%. That is a
+    model of the assignment, not a measurement of main before this PR; the saving from the faster suites comes
+    on top.
+  - **Heavy.** 4 suites, all measured, total 893.9 s. Predicted legs: 247.7, 292.1 and 354.1 s. Spread
+    **106.4 s**; `battery-tag-authorship-mutations` moved to leg 1/3. Leg 3/3 is one suite,
+    `.github/scripts/test/run-all.sh`, so no assignment can shorten it. Accepted without `--allow-growth`.
+  - **Refused, then acknowledged** (both on the list above; medians of the nine runs, after the speed-ups):
+    `r2-state-move` 28.2 s → 99.6 s (3.5x, for 2.15x the assertions) and `lint-encryption-posture` 24.1 s →
+    43.4 s (1.8x, for 1.19x). `pre-push-ratchet-lane` priced at 130.9 s (1.21x) and was not refused.
+  - **Priced before main's last edits.** Main edited these suites after `345b057ac2`, so they keep the price of
+    that commit: `jump-flip-preflight` (heavy), `context-sanitize`, `operator-script`, `seat-liveness`, `break-glass-git-data-refusal`,
+    `destroy-guard-counter-web-platform`, `git-data-host-replace-gate` and `infra-privileged-tier-census`. Main
+    added no suite, so no row is at the floor.
+  - **Caps.** `test-all-infra-coverage-notice` prices at 208.1 s against the 600 s cap.
+    `registry-gate-mutation-battery` prices at 189.6 s, so its 961 s exemption row is gone (#11679). No
     cap, bound or timeout was raised.
-  - **Reading a slow leg.** One leg of run 52097729854 took 58 min because `actions/checkout` hung for
-    1713 s; its suites took 1718 s, as usual. Read the step times before blaming a suite. In
-    these nine runs the median suite of a light leg took 0.76x to 1.51x its committed price (108 legs).
-    With five runs, resampling gave a 55 to 61% chance of a refusal caused by runner speed alone.
+  - **Reading a slow leg.** Runner speed alone moves a leg a lot: in these nine runs the median suite of a light
+    leg took 0.74x to 1.27x its final price (108 legs). In the second window one leg of run 52097729854 took
+    58 min because `actions/checkout` hung for 1713 s; its suites took 1718 s, as usual. Read the step times
+    before blaming a suite.
 
 ## Runner-availability data (why extra legs are not free)
 
