@@ -49,7 +49,7 @@ All five non-destructive web-1 replacement prerequisite vehicles have landed on 
 
 ## 3. Sanctioned Manual-Only Workflow Dispatch Contracts (AP-024 — Synthesized Templates, All HOLD)
 
-All three landed manual-only workflows enforce **AP-024 credential/step separation**:
+All four landed manual-only workflows enforce **AP-024 credential/step separation**:
 
 1. **Stage 1 (`mode=preview`):** Zero `environment:`, zero `secrets.*`, per-run concurrency group. Validates `soleur.command_manifest.v1` via RFC 8785 (JCS) (`scripts/lib/command-manifest.py`) and prints the exact 64-hex `command_manifest_sha256` and `VERDICT=PASS|HOLD`.
 2. **Stage 2 (`mode=verify` or `mode=actuate`):** Requires `refs/heads/main`, `run_attempt == 1`, `environment: web-platform-infra-apply`, and the exact verbatim `confirm_manifest_sha256` from Stage 1's `preview` run. Every dispatch requires separate verbatim authorization and same-turn terminal watch.
@@ -117,6 +117,29 @@ Inputs (Stage 1 preview / Stage 2 verify):
   reason: "Ref #14081 Q4 quiescence and freeze-containment verification"
 ```
 
+### 3.4 Gate G4 PR-2 — `.github/workflows/web1-host-replace.yml`
+
+- **Phases:** `F`, `R`, `IDENTITY_ATTEST`, `VERIFY`, `APEX_UPDATE`, `DEPLOY_FAILBACK`, `FINAL_RELEASE`, `POST_RELEASE_VERIFY`, `UNPAUSE` (`LISTENER_HANDOFF` stays explicitly fail-closed until post-replacement Gate G7 / PR `#14408`).
+- **Gate modes:** `standard` (runs `web1_replace_gate_phase_f` for `F`, `web1_replace_gate_phase_r` for `R`, and strict attestation/plan/evidence verification for post-create phases), `absent_create_recovery` (Phase `R` only, runs `web1_birth_gate_recovery_absent_create`), and `recovery_classify` (runs `web1_recovery_classify`).
+- **Modes:** `preview` (credential-free offline grade; zero `environment:`, zero `secrets.*`) and `verify` (reviewer-gated `environment: web-platform-infra-apply` with strictly read-only `contents/pull-requests/actions: read`, zero `secrets.*`, zero Terraform, zero SSH/TOFU, G8 arm-named `per_page=100` release/apply freeze-containment checks via `web1_quiesce_verify_live_freeze_containment`, phase re-gate, and `if: always()` scratch shredding).
+- **Live actuation & live `HCLOUD_TOKEN` stock preflight:** Remain **HOLD** — `web1-host-replace.yml` in Gate G4 PR-2 is strictly read-only verification. Live Tier-B actuation requires a separate authorized vehicle after Gate G1 Layer 2, Gate G2, Gate G5, and Gate G6 are discharged (Gate G3 discharged via PR `#14798`).
+- **Dispatch shape (HOLD — synthesized placeholder inputs):**
+
+```text
+Workflow: .github/workflows/web1-host-replace.yml
+Inputs (Stage 1 preview / Stage 2 verify):
+  phase: F | R | IDENTITY_ATTEST | VERIFY | APEX_UPDATE | DEPLOY_FAILBACK | FINAL_RELEASE | POST_RELEASE_VERIFY | UNPAUSE
+  gate_mode: standard | absent_create_recovery | recovery_classify
+  mode: preview | verify
+  manifest_json: <RFC 8785 soleur.command_manifest.v1 JSON targeting .github/workflows/web1-host-replace.yml>
+  confirm_manifest_sha256: <empty on preview; exact 64-hex digest from Stage 1 on verify>
+  plan_json: <required for F/R/APEX_UPDATE/DEPLOY_FAILBACK in standard/absent_create_recovery; SHA-256 bound to saved_plan_sha256>
+  evidence_json: <phase evidence JSON bound to evidence_bundle.bundle_sha256; carries freeze_started_at>
+  attestation_json: <required for post_create phases; read-only soleur.identity_attestation.v1 JSON>
+  gate_input_json: <q4_exit for F, f_unassigned for R, recovery_evidence for absent_create_recovery, or recovery_input for recovery_classify>
+  reason: "Ref #14081 replacement gate verification (<phase>/<gate_mode>)"
+```
+
 ---
 
 ## 4. Remaining Blocking Gates Before Any Live Cloud or Production Mutation
@@ -128,7 +151,7 @@ Every item below remains **OPEN / HOLD** and MUST be resolved before requesting 
 | G1 | **AC2 two-layer provider proof** (`hcloud_volume_attachment.workspaces_luks` `automount=false` wire + live server-side proof) | Engineering (CTO) + Operator (G5) | **PARTIAL — LAYER 1 VERIFIED / LAYER 2 HOLD** | Per CTO Ruling 2026-12-27 Item 2, AC2 requires two mandatory non-production-mutating layers: **(1) Layer 1 COMPLETE:** deterministic lockfile-pinned `hetznercloud/hcloud` `v1.63.0` loopback `HCLOUD_ENDPOINT` wire-capture proof (`scripts/web1-ac2-hcloud-wire-proof.py`, pure-Python unit/mutation suite `tests/scripts/test-web1-ac2-wire-proof.sh`, and Terraform-equipped live capture suite `tests/scripts/live-web1-ac2-wire-proof.sh` in `infra-validation.yml`) confirming `automount=false` emits `{"server":<id>}` with `"automount"` omitted, negative mutant `automount=true` emits `{"server":<id>,"automount":true}`, and attachment destroy emits `POST /actions/detach` with zero volume deletes; **(2) Layer 2 HOLD (under G5):** CFO-approved (`EUR 10.00` NTE / 72h cap) disposable Hetzner LUKS rehearsal on a fresh volume (never touching `hcloud_volume.workspaces_luks`) proving live Hetzner server-side no-automount/no-format/header-preservation/`<300s` attach/primary-mapper boot, paired with pre-F read-only volume metadata parity check |
 | G2 | **Tested GDPR Art. 32 personal-data restore** | Operations / Founder | **HOLD** | Mandatory tested restore evidence before live replacement (zero risk-acceptance waiver per 2026-12-22 operator ruling) |
 | G3 | **`soleur-web-platform` `fetch_rc=93` investigation** | Engineering (CTO) | **DISCHARGED (2026-12-27)** | Root-caused via read-only ClickHouse + Doppler checks as a `2026-12-25` transient `systemd-resolved` restart latch on a verified-healthy `:9443` terminator using the valid shared `webhook-tls-web-read` token; CTO Ruling Item 1 discharged G3 (fresh `web-1` boot clears `/run/soleur-webhook-tls/fetch.rc`) and deferred `_doppler_get` retry + `After=systemd-resolved.service` hardening to `#14797` so `apply-web-platform-infra.yml` does not fire during HOLD |
-| G4 | **Live actuation workflow (`web1-host-replace.yml` + Q4 actuation)** | Engineering (CTO) | **IN PROGRESS (PR-2 NEXT)** | Per CTO Ruling 2026-12-27 Item 3, split into PR-1 (AC2 Layer 1 wire proof + G3 discharge, this change) and PR-2 (manual-only AP-024 `.github/workflows/web1-host-replace.yml` read-only `preview`/`verify` arms + `APEX_UPDATE`/`DEPLOY_FAILBACK`/`FINAL_RELEASE`/`UNPAUSE` allowlists in `scripts/lib/command-manifest.py` + full workflow tests); live actuation remains HOLD after G1 Layer 2, G2, G5, and G6 |
+| G4 | **Replacement gate verification workflow & live actuation** (`web1-host-replace.yml` + Q4/R live actuation) | Engineering (CTO) | **READ-ONLY VERIFICATION LANDED / LIVE ACTUATION HOLD** | Per CTO Ruling 2026-12-27 Item 3, PR-1 (`#14798`) landed AC2 Layer 1 wire proof + G3 discharge, and PR-2 landed manual-only AP-024 `.github/workflows/web1-host-replace.yml` (`preview` + read-only `verify`, zero `secrets.*`, read-only verification only) and remaining replacement-lifecycle manifest allowlists (`APEX_UPDATE`, `DEPLOY_FAILBACK`, `FINAL_RELEASE`, `UNPAUSE`; `LISTENER_HANDOFF` remains fail-closed). Live Tier-B actuation + live `HCLOUD_TOKEN` stock preflight remain HOLD until G1 Layer 2, G2, G5, and G6 are discharged |
 | G5 | **Operator-reserved governance & money decisions** | Operator (Founder) | **HOLD** | (a) Replacement server size selection immediately before live replacement (`cx33`/`cx43` currently out of stock in `hel1`; `cpx22`/`cpx32` available, neither approved); (b) bounded Mon–Fri CET maintenance window + support user message copy & cadence; (c) verbatim per-command authorization immediately before each live dispatch or disposable rehearsal create |
 | G6 | **Same-day pre-dispatch CLO & legal gates** | Legal (`soleur:legal:clo`) | **ARMED** | Fresh same-day owner-typed account classification + D31/standing pre-dispatch legal audit, GDPR Art. 5(2) retained root-disk (`keep_disk=true`) / D38 (`#13365`) accountability, and same-day CLO compliance re-review of the exact live assembled dispatch manifest & evidence package |
 | G7 | **Post-replacement PR `#14408` handoff (`AC14` / `AC15`)** | Engineering (CTO) + CLO | **HOLD** | Only AFTER live web-1 replacement completes on still-wildcard `0.0.0.0:9000` config and produces an evidence-complete handoff: rebase PR `#14408` (max-11-file cap, `#14409`/`#14367` mandatory, deferred alert prose disclosed, zero `tunnel.tf` edits) and execute post-replacement Steps A–E + AC15 runtime verification before closing `Ref #14081` |
