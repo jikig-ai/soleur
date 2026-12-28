@@ -7,12 +7,9 @@
       "x": 0,
       "y": 0,
       "name": "01 Merge card - pending, checks passed (chat)",
-      "theme": {
-        "mode": "light"
-      },
       "clip": true,
       "width": 1440,
-      "height": 1499,
+      "height": 1493,
       "fill": "$bg",
       "children": [
         {
@@ -27,7 +24,7 @@
               "id": "BgcfD",
               "name": "Conversation header",
               "width": "fill_container",
-              "stroke": "$border",
+              "stroke": "$divider",
               "strokeWidth": {
                 "bottom": 1
               },
@@ -235,15 +232,10 @@
                           "type": "frame",
                           "id": "CC0xq",
                           "name": "Right label",
-                          "fill": "$amber-bg",
+                          "fill": "#00000000",
                           "cornerRadius": 6,
-                          "stroke": "$amber-bd",
-                          "strokeWidth": 1,
+                          "stroke": "#00000000",
                           "gap": 6,
-                          "padding": [
-                            4,
-                            10
-                          ],
                           "alignItems": "center",
                           "children": [
                             {
@@ -254,14 +246,14 @@
                               "height": 13,
                               "icon": "timer",
                               "library": "lucide",
-                              "fill": "$amber-fg"
+                              "fill": "$chip-gold"
                             },
                             {
                               "type": "text",
                               "id": "GQmH9",
-                              "name": "Expires in 47m",
-                              "fill": "$amber-fg",
-                              "content": "Expires in 47m",
+                              "name": "Expires in 23h 47m",
+                              "fill": "$chip-gold",
+                              "content": "Expires in 23h 47m",
                               "lineHeight": 1.5,
                               "fontFamily": "Inter",
                               "fontSize": 12,
@@ -371,6 +363,65 @@
                           "fontFamily": "Inter",
                           "fontSize": 14,
                           "fontWeight": "normal"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "h3f6k6",
+                          "name": "Saved as",
+                          "width": "fill_container",
+                          "gap": 16,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "JlMlO",
+                              "name": "SAVED AS",
+                              "fill": "$muted",
+                              "textGrowth": "fixed-width",
+                              "width": 138,
+                              "content": "SAVED AS",
+                              "lineHeight": 1.6,
+                              "fontFamily": "Inter",
+                              "fontSize": 11,
+                              "fontWeight": "500",
+                              "letterSpacing": 1.5
+                            },
+                            {
+                              "type": "frame",
+                              "id": "xk8aT",
+                              "name": "Saved as value",
+                              "width": "fill_container",
+                              "layout": "vertical",
+                              "gap": 4,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "BUimr",
+                                  "name": "Update the pricing page for Q4 (#218)",
+                                  "fill": "$text",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "Update the pricing page for Q4 (#218)",
+                                  "lineHeight": 1.5,
+                                  "fontFamily": "Inter",
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "nyqID",
+                                  "name": "All the work is combined into one saved change w",
+                                  "fill": "$muted",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "All the work is combined into one saved change with this title (a squash merge).",
+                                  "lineHeight": 1.5,
+                                  "fontFamily": "Inter",
+                                  "fontSize": 12,
+                                  "fontWeight": "normal"
+                                }
+                              ]
+                            }
+                          ]
                         }
                       ]
                     },
@@ -532,65 +583,6 @@
                                   "textGrowth": "fixed-width",
                                   "width": "fill_container",
                                   "content": "The version ID (commit ID), in full. Your approval covers only this version.",
-                                  "lineHeight": 1.5,
-                                  "fontFamily": "Inter",
-                                  "fontSize": 12,
-                                  "fontWeight": "normal"
-                                }
-                              ]
-                            }
-                          ]
-                        },
-                        {
-                          "type": "frame",
-                          "id": "h3f6k6",
-                          "name": "Saved as",
-                          "width": "fill_container",
-                          "gap": 16,
-                          "children": [
-                            {
-                              "type": "text",
-                              "id": "JlMlO",
-                              "name": "SAVED AS",
-                              "fill": "$muted",
-                              "textGrowth": "fixed-width",
-                              "width": 138,
-                              "content": "SAVED AS",
-                              "lineHeight": 1.6,
-                              "fontFamily": "Inter",
-                              "fontSize": 11,
-                              "fontWeight": "500",
-                              "letterSpacing": 1.5
-                            },
-                            {
-                              "type": "frame",
-                              "id": "xk8aT",
-                              "name": "Saved as value",
-                              "width": "fill_container",
-                              "layout": "vertical",
-                              "gap": 4,
-                              "children": [
-                                {
-                                  "type": "text",
-                                  "id": "BUimr",
-                                  "name": "Update the pricing page for Q4 (#218)",
-                                  "fill": "$text",
-                                  "textGrowth": "fixed-width",
-                                  "width": "fill_container",
-                                  "content": "Update the pricing page for Q4 (#218)",
-                                  "lineHeight": 1.5,
-                                  "fontFamily": "Inter",
-                                  "fontSize": 14,
-                                  "fontWeight": "normal"
-                                },
-                                {
-                                  "type": "text",
-                                  "id": "nyqID",
-                                  "name": "All the work is combined into one saved change w",
-                                  "fill": "$muted",
-                                  "textGrowth": "fixed-width",
-                                  "width": "fill_container",
-                                  "content": "All the work is combined into one saved change with this title (a squash merge).",
                                   "lineHeight": 1.5,
                                   "fontFamily": "Inter",
                                   "fontSize": 12,
@@ -1350,9 +1342,9 @@
                               "id": "P0wVQb",
                               "name": "Button: Deny",
                               "height": 44,
-                              "fill": "$well",
+                              "fill": "$bg",
                               "cornerRadius": 8,
-                              "stroke": "$border-strong",
+                              "stroke": "$border",
                               "strokeWidth": 1,
                               "gap": 8,
                               "padding": [
@@ -1430,8 +1422,8 @@
           "name": "Design notes",
           "width": 400,
           "height": "fill_container",
-          "fill": "$surface1",
-          "stroke": "$border",
+          "fill": "$notes-bg",
+          "stroke": "$divider",
           "strokeWidth": {
             "left": 1
           },
@@ -1461,7 +1453,7 @@
               "id": "zzakd",
               "name": "Note: 1 · Two voices, kept apart",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -1500,9 +1492,9 @@
             {
               "type": "frame",
               "id": "H5tt5x",
-              "name": "Note: 2 · Never says 'reviewed'",
+              "name": "Note: 2 · Checks are not a review",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -1513,11 +1505,11 @@
                 {
                   "type": "text",
                   "id": "KMHRr",
-                  "name": "2 · Never says 'reviewed'",
+                  "name": "2 · Checks are not a review",
                   "fill": "$gold-text",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "2 · Never says 'reviewed'",
+                  "content": "2 · Checks are not a review",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 13,
@@ -1526,11 +1518,11 @@
                 {
                   "type": "text",
                   "id": "wtSXx",
-                  "name": "Checks passing is not a review, and the card say",
+                  "name": "A person has not looked at the change just becau",
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Checks passing is not a review, and the card says so. No green card border while the request is pending.",
+                  "content": "A person has not looked at the change just because checks passed, and the card says so. No green card border while the request is pending.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -1543,7 +1535,7 @@
               "id": "Y4PNa",
               "name": "Note: 3 · Areas touched",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -1584,7 +1576,7 @@
               "id": "KjHDU",
               "name": "Note: 4 · The version is the promise",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -1625,7 +1617,7 @@
               "id": "izaPH",
               "name": "Note: 5 · Preview link",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -1666,7 +1658,7 @@
               "id": "eMMo6",
               "name": "Note: 6 · Members",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -1694,7 +1686,7 @@
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Only an Owner sees Approve merge. Members see the existing waiting card.",
+                  "content": "Only an Owner sees Approve merge. Members see the existing waiting card. If someone else asked, the card names them: 'Requested by maya@example.com'.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -1722,7 +1714,7 @@
           "id": "t8vu2",
           "name": "Mobile header",
           "width": "fill_container",
-          "stroke": "$border",
+          "stroke": "$divider",
           "strokeWidth": {
             "bottom": 1
           },
@@ -1827,15 +1819,10 @@
                       "type": "frame",
                       "id": "lBImL",
                       "name": "Right label",
-                      "fill": "$amber-bg",
+                      "fill": "#00000000",
                       "cornerRadius": 6,
-                      "stroke": "$amber-bd",
-                      "strokeWidth": 1,
+                      "stroke": "#00000000",
                       "gap": 6,
-                      "padding": [
-                        4,
-                        10
-                      ],
                       "alignItems": "center",
                       "children": [
                         {
@@ -1846,14 +1833,14 @@
                           "height": 13,
                           "icon": "timer",
                           "library": "lucide",
-                          "fill": "$amber-fg"
+                          "fill": "$chip-gold"
                         },
                         {
                           "type": "text",
                           "id": "TQtQn",
-                          "name": "Expires in 47m",
-                          "fill": "$amber-fg",
-                          "content": "Expires in 47m",
+                          "name": "Expires in 23h 47m",
+                          "fill": "$chip-gold",
+                          "content": "Expires in 23h 47m",
                           "lineHeight": 1.5,
                           "fontFamily": "Inter",
                           "fontSize": 12,
@@ -1963,6 +1950,66 @@
                       "fontFamily": "Inter",
                       "fontSize": 14,
                       "fontWeight": "normal"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "TfRP4",
+                      "name": "Saved as",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 5,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "qelBC",
+                          "name": "SAVED AS",
+                          "fill": "$muted",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "SAVED AS",
+                          "lineHeight": 1.5,
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "500",
+                          "letterSpacing": 1.5
+                        },
+                        {
+                          "type": "frame",
+                          "id": "iVaM7",
+                          "name": "Saved as value",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "e3pLXp",
+                              "name": "Update the pricing page for Q4 (#218)",
+                              "fill": "$text",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "Update the pricing page for Q4 (#218)",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "gyl1j",
+                              "name": "All the work is combined into one saved change w",
+                              "fill": "$muted",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "All the work is combined into one saved change with this title (a squash merge).",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
                     }
                   ]
                 },
@@ -2126,66 +2173,6 @@
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
                               "content": "The version ID (commit ID), in full. Your approval covers only this version.",
-                              "lineHeight": 1.5,
-                              "fontFamily": "Inter",
-                              "fontSize": 12,
-                              "fontWeight": "normal"
-                            }
-                          ]
-                        }
-                      ]
-                    },
-                    {
-                      "type": "frame",
-                      "id": "TfRP4",
-                      "name": "Saved as",
-                      "width": "fill_container",
-                      "layout": "vertical",
-                      "gap": 5,
-                      "children": [
-                        {
-                          "type": "text",
-                          "id": "qelBC",
-                          "name": "SAVED AS",
-                          "fill": "$muted",
-                          "textGrowth": "fixed-width",
-                          "width": "fill_container",
-                          "content": "SAVED AS",
-                          "lineHeight": 1.5,
-                          "fontFamily": "Inter",
-                          "fontSize": 11,
-                          "fontWeight": "500",
-                          "letterSpacing": 1.5
-                        },
-                        {
-                          "type": "frame",
-                          "id": "iVaM7",
-                          "name": "Saved as value",
-                          "width": "fill_container",
-                          "layout": "vertical",
-                          "gap": 4,
-                          "children": [
-                            {
-                              "type": "text",
-                              "id": "e3pLXp",
-                              "name": "Update the pricing page for Q4 (#218)",
-                              "fill": "$text",
-                              "textGrowth": "fixed-width",
-                              "width": "fill_container",
-                              "content": "Update the pricing page for Q4 (#218)",
-                              "lineHeight": 1.5,
-                              "fontFamily": "Inter",
-                              "fontSize": 14,
-                              "fontWeight": "normal"
-                            },
-                            {
-                              "type": "text",
-                              "id": "gyl1j",
-                              "name": "All the work is combined into one saved change w",
-                              "fill": "$muted",
-                              "textGrowth": "fixed-width",
-                              "width": "fill_container",
-                              "content": "All the work is combined into one saved change with this title (a squash merge).",
                               "lineHeight": 1.5,
                               "fontFamily": "Inter",
                               "fontSize": 12,
@@ -2949,9 +2936,9 @@
                           "id": "d2EQR",
                           "name": "Button: Deny",
                           "height": 44,
-                          "fill": "$well",
+                          "fill": "$bg",
                           "cornerRadius": 8,
-                          "stroke": "$border-strong",
+                          "stroke": "$border",
                           "strokeWidth": 1,
                           "gap": 8,
                           "padding": [
@@ -3181,15 +3168,10 @@
                                       "type": "frame",
                                       "id": "z14VWJ",
                                       "name": "Right label",
-                                      "fill": "$amber-bg",
+                                      "fill": "#00000000",
                                       "cornerRadius": 6,
-                                      "stroke": "$amber-bd",
-                                      "strokeWidth": 1,
+                                      "stroke": "#00000000",
                                       "gap": 6,
-                                      "padding": [
-                                        4,
-                                        10
-                                      ],
                                       "alignItems": "center",
                                       "children": [
                                         {
@@ -3200,14 +3182,14 @@
                                           "height": 13,
                                           "icon": "timer",
                                           "library": "lucide",
-                                          "fill": "$amber-fg"
+                                          "fill": "$chip-gold"
                                         },
                                         {
                                           "type": "text",
                                           "id": "FXaHC",
-                                          "name": "Expires in 47m",
-                                          "fill": "$amber-fg",
-                                          "content": "Expires in 47m",
+                                          "name": "Expires in 23h 47m",
+                                          "fill": "$chip-gold",
+                                          "content": "Expires in 23h 47m",
                                           "lineHeight": 1.5,
                                           "fontFamily": "Inter",
                                           "fontSize": 12,
@@ -3513,9 +3495,9 @@
                                           "id": "bNVBK",
                                           "name": "Button: Deny",
                                           "height": 44,
-                                          "fill": "$well",
+                                          "fill": "$bg",
                                           "cornerRadius": 8,
-                                          "stroke": "$border-strong",
+                                          "stroke": "$border",
                                           "strokeWidth": 1,
                                           "gap": 8,
                                           "padding": [
@@ -3669,15 +3651,10 @@
                                       "type": "frame",
                                       "id": "BudCy",
                                       "name": "Right label",
-                                      "fill": "$amber-bg",
+                                      "fill": "#00000000",
                                       "cornerRadius": 6,
-                                      "stroke": "$amber-bd",
-                                      "strokeWidth": 1,
+                                      "stroke": "#00000000",
                                       "gap": 6,
-                                      "padding": [
-                                        4,
-                                        10
-                                      ],
                                       "alignItems": "center",
                                       "children": [
                                         {
@@ -3688,14 +3665,14 @@
                                           "height": 13,
                                           "icon": "timer",
                                           "library": "lucide",
-                                          "fill": "$amber-fg"
+                                          "fill": "$chip-gold"
                                         },
                                         {
                                           "type": "text",
                                           "id": "Adw0v",
-                                          "name": "Expires in 58m",
-                                          "fill": "$amber-fg",
-                                          "content": "Expires in 58m",
+                                          "name": "Expires in 23h 58m",
+                                          "fill": "$chip-gold",
+                                          "content": "Expires in 23h 58m",
                                           "lineHeight": 1.5,
                                           "fontFamily": "Inter",
                                           "fontSize": 12,
@@ -3967,9 +3944,9 @@
                                           "id": "EdmLs",
                                           "name": "Button: Deny",
                                           "height": 44,
-                                          "fill": "$well",
+                                          "fill": "$bg",
                                           "cornerRadius": 8,
-                                          "stroke": "$border-strong",
+                                          "stroke": "$border",
                                           "strokeWidth": 1,
                                           "gap": 8,
                                           "padding": [
@@ -4057,7 +4034,7 @@
                                       "type": "frame",
                                       "id": "TjyLm",
                                       "name": "Badge",
-                                      "fill": "$red-bg",
+                                      "fill": "$red-chip",
                                       "cornerRadius": 6,
                                       "gap": 6,
                                       "padding": [
@@ -4094,15 +4071,10 @@
                                       "type": "frame",
                                       "id": "h8z3WV",
                                       "name": "Right label",
-                                      "fill": "$amber-bg",
+                                      "fill": "#00000000",
                                       "cornerRadius": 6,
-                                      "stroke": "$amber-bd",
-                                      "strokeWidth": 1,
+                                      "stroke": "#00000000",
                                       "gap": 6,
-                                      "padding": [
-                                        4,
-                                        10
-                                      ],
                                       "alignItems": "center",
                                       "children": [
                                         {
@@ -4113,14 +4085,14 @@
                                           "height": 13,
                                           "icon": "timer",
                                           "library": "lucide",
-                                          "fill": "$amber-fg"
+                                          "fill": "$chip-gold"
                                         },
                                         {
                                           "type": "text",
                                           "id": "hkVYI",
-                                          "name": "Expires in 47m",
-                                          "fill": "$amber-fg",
-                                          "content": "Expires in 47m",
+                                          "name": "Expires in 23h 47m",
+                                          "fill": "$chip-gold",
+                                          "content": "Expires in 23h 47m",
                                           "lineHeight": 1.5,
                                           "fontFamily": "Inter",
                                           "fontSize": 12,
@@ -4392,9 +4364,9 @@
                                           "id": "KDexu",
                                           "name": "Button: Deny",
                                           "height": 44,
-                                          "fill": "$well",
+                                          "fill": "$bg",
                                           "cornerRadius": 8,
-                                          "stroke": "$border-strong",
+                                          "stroke": "$border",
                                           "strokeWidth": 1,
                                           "gap": 8,
                                           "padding": [
@@ -5264,7 +5236,7 @@
                               "id": "ImROY",
                               "name": "Card 02H",
                               "width": "fill_container",
-                              "fill": "$card-pending",
+                              "fill": "$card-amber",
                               "cornerRadius": 12,
                               "stroke": "$amber-bd",
                               "strokeWidth": 2,
@@ -5574,7 +5546,7 @@
                                       "type": "frame",
                                       "id": "Syhmm",
                                       "name": "Badge",
-                                      "fill": "$well",
+                                      "fill": "$green-badge",
                                       "cornerRadius": 6,
                                       "gap": 6,
                                       "padding": [
@@ -6145,8 +6117,8 @@
           "name": "Design notes",
           "width": 360,
           "height": "fill_container",
-          "fill": "$surface1",
-          "stroke": "$border",
+          "fill": "$notes-bg",
+          "stroke": "$divider",
           "strokeWidth": {
             "left": 1
           },
@@ -6176,7 +6148,7 @@
               "id": "MCZ4o",
               "name": "Note: 1 · No checks is not a pass",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -6217,7 +6189,7 @@
               "id": "BiQxZ",
               "name": "Note: 2 · No Approve means no button",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -6258,7 +6230,7 @@
               "id": "G9sB36",
               "name": "Note: 3 · Out of date",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -6299,7 +6271,7 @@
               "id": "hfwQC",
               "name": "Note: 4 · Merge queue",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -6340,7 +6312,7 @@
               "id": "lyZTN",
               "name": "Note: 5 · Confirmed words only",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -6381,7 +6353,7 @@
               "id": "AjWih",
               "name": "Note: 6 · Expired",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -6429,7 +6401,7 @@
       "name": "03 Publishing card - public repository, pending (chat)",
       "clip": true,
       "width": 1440,
-      "height": 1147,
+      "height": 1214,
       "fill": "$bg",
       "children": [
         {
@@ -6444,7 +6416,7 @@
               "id": "wR3gQ",
               "name": "Conversation header",
               "width": "fill_container",
-              "stroke": "$border",
+              "stroke": "$divider",
               "strokeWidth": {
                 "bottom": 1
               },
@@ -6652,15 +6624,10 @@
                           "type": "frame",
                           "id": "h8GlE",
                           "name": "Right label",
-                          "fill": "$amber-bg",
+                          "fill": "#00000000",
                           "cornerRadius": 6,
-                          "stroke": "$amber-bd",
-                          "strokeWidth": 1,
+                          "stroke": "#00000000",
                           "gap": 6,
-                          "padding": [
-                            4,
-                            10
-                          ],
                           "alignItems": "center",
                           "children": [
                             {
@@ -6671,14 +6638,14 @@
                               "height": 13,
                               "icon": "timer",
                               "library": "lucide",
-                              "fill": "$amber-fg"
+                              "fill": "$chip-gold"
                             },
                             {
                               "type": "text",
                               "id": "mUVNy",
-                              "name": "Expires in 52m",
-                              "fill": "$amber-fg",
-                              "content": "Expires in 52m",
+                              "name": "Expires in 23h 52m",
+                              "fill": "$chip-gold",
+                              "content": "Expires in 23h 52m",
                               "lineHeight": 1.5,
                               "fontFamily": "Inter",
                               "fontSize": 12,
@@ -6721,7 +6688,7 @@
                       "fill": "$text2",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "If you approve, your agent can send its work to GitHub (a push) without asking each time. Merging still needs its own approval.",
+                      "content": "If you approve, your agent can send its work to GitHub (a push) without asking each time. You will not see each push before it goes out. Your agent still needs your approval to merge.",
                       "lineHeight": 1.5,
                       "fontFamily": "Inter",
                       "fontSize": 14,
@@ -6808,11 +6775,24 @@
                               "fill": "$text",
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
-                              "content": "This repository is public. People can read and copy a push right away. Deleting it later does not reliably take it back.",
+                              "content": "This repository is public. People can read and copy a push right away. Deleting it later does not reliably take it back. Commit messages (the notes saved with each change), file names, and the pull request's title and description are public too.",
                               "lineHeight": 1.5,
                               "fontFamily": "Inter",
                               "fontSize": 14,
                               "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "XEuS1",
+                              "name": "Do not approve if this work may contain customer data.",
+                              "fill": "$text",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "Do not approve if this work may contain customer data.",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "600"
                             }
                           ]
                         }
@@ -7038,7 +7018,7 @@
                                       "type": "frame",
                                       "id": "gbP6b",
                                       "name": "Chip Public",
-                                      "fill": "$red-bg",
+                                      "fill": "$red-chip",
                                       "cornerRadius": 4,
                                       "stroke": "$red-bd",
                                       "strokeWidth": 1,
@@ -7401,9 +7381,9 @@
                               "id": "MTBTP",
                               "name": "Button: Deny",
                               "height": 44,
-                              "fill": "$well",
+                              "fill": "$bg",
                               "cornerRadius": 8,
-                              "stroke": "$border-strong",
+                              "stroke": "$border",
                               "strokeWidth": 1,
                               "gap": 8,
                               "padding": [
@@ -7481,8 +7461,8 @@
           "name": "Design notes",
           "width": 400,
           "height": "fill_container",
-          "fill": "$surface1",
-          "stroke": "$border",
+          "fill": "$notes-bg",
+          "stroke": "$divider",
           "strokeWidth": {
             "left": 1
           },
@@ -7512,7 +7492,7 @@
               "id": "K662iE",
               "name": "Note: 1 · One warning per risk",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -7553,7 +7533,7 @@
               "id": "j1h2UR",
               "name": "Note: 2 · Workflows by name",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -7594,7 +7574,7 @@
               "id": "cZ98D",
               "name": "Note: 3 · Neutral branch name",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -7635,7 +7615,7 @@
               "id": "V1Huy5",
               "name": "Note: 4 · No workflow uses secrets",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -7676,7 +7656,7 @@
               "id": "cBs1v",
               "name": "Note: 5 · Visibility unknown",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -7704,7 +7684,7 @@
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "If Soleur can't read whether the repository is public, it uses this public card.",
+                  "content": "If Soleur can't read whether the repository is public, that card says: 'Soleur could not tell whether this repository is public. Treat it as public.' Its title and chip do not call the repository public.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -7717,7 +7697,7 @@
               "id": "uAw9K",
               "name": "Note: 6 · Limits are starting values",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -7752,6 +7732,47 @@
                   "fontWeight": "normal"
                 }
               ]
+            },
+            {
+              "type": "frame",
+              "id": "v3JAx",
+              "name": "Note: 7 · Who asked",
+              "width": "fill_container",
+              "fill": "$surface1",
+              "cornerRadius": 8,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 5,
+              "padding": 14,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "FVKpK",
+                  "name": "7 · Who asked",
+                  "fill": "$gold-text",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "7 · Who asked",
+                  "lineHeight": 1.5,
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "Nhlzt",
+                  "name": "If someone other than the Owner asked, the card ",
+                  "fill": "$text2",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "If someone other than the Owner asked, the card names them: 'Requested by maya@example.com'. 04 and 04B do the same.",
+                  "lineHeight": 1.5,
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "normal"
+                }
+              ]
             }
           ]
         }
@@ -7773,7 +7794,7 @@
           "id": "mXtaT",
           "name": "Mobile header",
           "width": "fill_container",
-          "stroke": "$border",
+          "stroke": "$divider",
           "strokeWidth": {
             "bottom": 1
           },
@@ -7878,15 +7899,10 @@
                       "type": "frame",
                       "id": "fz9Pq",
                       "name": "Right label",
-                      "fill": "$amber-bg",
+                      "fill": "#00000000",
                       "cornerRadius": 6,
-                      "stroke": "$amber-bd",
-                      "strokeWidth": 1,
+                      "stroke": "#00000000",
                       "gap": 6,
-                      "padding": [
-                        4,
-                        10
-                      ],
                       "alignItems": "center",
                       "children": [
                         {
@@ -7897,14 +7913,14 @@
                           "height": 13,
                           "icon": "timer",
                           "library": "lucide",
-                          "fill": "$amber-fg"
+                          "fill": "$chip-gold"
                         },
                         {
                           "type": "text",
                           "id": "Z3X0E",
-                          "name": "Expires in 52m",
-                          "fill": "$amber-fg",
-                          "content": "Expires in 52m",
+                          "name": "Expires in 23h 52m",
+                          "fill": "$chip-gold",
+                          "content": "Expires in 23h 52m",
                           "lineHeight": 1.5,
                           "fontFamily": "Inter",
                           "fontSize": 12,
@@ -7947,7 +7963,7 @@
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "If you approve, your agent can send its work to GitHub (a push) without asking each time. Merging still needs its own approval.",
+                  "content": "If you approve, your agent can send its work to GitHub (a push) without asking each time. You will not see each push before it goes out. Your agent still needs your approval to merge.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 14,
@@ -8034,11 +8050,24 @@
                           "fill": "$text",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "This repository is public. People can read and copy a push right away. Deleting it later does not reliably take it back.",
+                          "content": "This repository is public. People can read and copy a push right away. Deleting it later does not reliably take it back. Commit messages (the notes saved with each change), file names, and the pull request's title and description are public too.",
                           "lineHeight": 1.5,
                           "fontFamily": "Inter",
                           "fontSize": 14,
                           "fontWeight": "normal"
+                        },
+                        {
+                          "type": "text",
+                          "id": "flt7u",
+                          "name": "Do not approve if this work may contain customer data.",
+                          "fill": "$text",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Do not approve if this work may contain customer data.",
+                          "lineHeight": 1.5,
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "600"
                         }
                       ]
                     }
@@ -8263,7 +8292,7 @@
                                   "type": "frame",
                                   "id": "saPA6",
                                   "name": "Chip Public",
-                                  "fill": "$red-bg",
+                                  "fill": "$red-chip",
                                   "cornerRadius": 4,
                                   "stroke": "$red-bd",
                                   "strokeWidth": 1,
@@ -8631,9 +8660,9 @@
                           "id": "G9r1gH",
                           "name": "Button: Deny",
                           "height": 44,
-                          "fill": "$well",
+                          "fill": "$bg",
                           "cornerRadius": 8,
-                          "stroke": "$border-strong",
+                          "stroke": "$border",
                           "strokeWidth": 1,
                           "gap": 8,
                           "padding": [
@@ -8712,8 +8741,8 @@
       "y": 0,
       "name": "04 Publishing card - private repository, CI can use secrets (chat)",
       "clip": true,
-      "width": 1440,
-      "height": 1102,
+      "width": 2160,
+      "height": 1123,
       "fill": "$bg",
       "children": [
         {
@@ -8728,7 +8757,7 @@
               "id": "Sxwcn",
               "name": "Conversation header",
               "width": "fill_container",
-              "stroke": "$border",
+              "stroke": "$divider",
               "strokeWidth": {
                 "bottom": 1
               },
@@ -8936,15 +8965,10 @@
                           "type": "frame",
                           "id": "oI43I",
                           "name": "Right label",
-                          "fill": "$amber-bg",
+                          "fill": "#00000000",
                           "cornerRadius": 6,
-                          "stroke": "$amber-bd",
-                          "strokeWidth": 1,
+                          "stroke": "#00000000",
                           "gap": 6,
-                          "padding": [
-                            4,
-                            10
-                          ],
                           "alignItems": "center",
                           "children": [
                             {
@@ -8955,14 +8979,14 @@
                               "height": 13,
                               "icon": "timer",
                               "library": "lucide",
-                              "fill": "$amber-fg"
+                              "fill": "$chip-gold"
                             },
                             {
                               "type": "text",
                               "id": "yiMjv",
-                              "name": "Expires in 52m",
-                              "fill": "$amber-fg",
-                              "content": "Expires in 52m",
+                              "name": "Expires in 23h 52m",
+                              "fill": "$chip-gold",
+                              "content": "Expires in 23h 52m",
                               "lineHeight": 1.5,
                               "fontFamily": "Inter",
                               "fontSize": 12,
@@ -9005,7 +9029,7 @@
                       "fill": "$text2",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "If you approve, your agent can send its work to GitHub (a push) without asking each time. Merging still needs its own approval.",
+                      "content": "If you approve, your agent can send its work to GitHub (a push) without asking each time. You will not see each push before it goes out. Your agent still needs your approval to merge.",
                       "lineHeight": 1.5,
                       "fontFamily": "Inter",
                       "fontSize": 14,
@@ -9259,11 +9283,11 @@
                                 {
                                   "type": "text",
                                   "id": "JOEeJ",
-                                  "name": "Only people with access to this repository can r",
+                                  "name": "Only people and apps with access to this reposit",
                                   "fill": "$muted",
                                   "textGrowth": "fixed-width",
                                   "width": "fill_container",
-                                  "content": "Only people with access to this repository can read what is pushed.",
+                                  "content": "Only people and apps with access to this repository can read what is pushed.",
                                   "lineHeight": 1.5,
                                   "fontFamily": "Inter",
                                   "fontSize": 12,
@@ -9607,9 +9631,9 @@
                               "id": "NWLvV",
                               "name": "Button: Deny",
                               "height": 44,
-                              "fill": "$well",
+                              "fill": "$bg",
                               "cornerRadius": 8,
-                              "stroke": "$border-strong",
+                              "stroke": "$border",
                               "strokeWidth": 1,
                               "gap": 8,
                               "padding": [
@@ -9683,12 +9707,732 @@
         },
         {
           "type": "frame",
+          "id": "JLyRQ",
+          "name": "04B column",
+          "width": 720,
+          "height": "fill_container",
+          "stroke": "$divider",
+          "strokeWidth": {
+            "left": 1
+          },
+          "layout": "vertical",
+          "gap": 12,
+          "padding": [
+            24,
+            40,
+            40,
+            40
+          ],
+          "children": [
+            {
+              "type": "text",
+              "id": "J8Hcoo",
+              "name": "04B label",
+              "fill": "$muted",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "04B · AFTER A SECRET WAS FOUND, IN A PRIVATE REPOSITORY THAT NEEDED NO CARD BEFORE",
+              "lineHeight": 1.5,
+              "fontFamily": "Inter",
+              "fontSize": 11,
+              "fontWeight": "500",
+              "letterSpacing": 1.5
+            },
+            {
+              "type": "frame",
+              "id": "b1ip83",
+              "name": "Publishing card 04B",
+              "width": "fill_container",
+              "fill": "$card-pending",
+              "cornerRadius": 12,
+              "stroke": "$border-strong",
+              "strokeWidth": 2,
+              "layout": "vertical",
+              "gap": 14,
+              "padding": 22,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "I2NK4",
+                  "name": "Card header",
+                  "width": "fill_container",
+                  "justifyContent": "space_between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "JYBaq",
+                      "name": "Badge",
+                      "fill": "$gold",
+                      "cornerRadius": 6,
+                      "gap": 6,
+                      "padding": [
+                        5,
+                        10
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "pwauW",
+                          "name": "APPROVAL NEEDED",
+                          "fill": "$on-accent",
+                          "content": "APPROVAL NEEDED",
+                          "lineHeight": 1.5,
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "600",
+                          "letterSpacing": 1.6
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "xu8Fi",
+                      "name": "Right label",
+                      "fill": "#00000000",
+                      "cornerRadius": 6,
+                      "stroke": "#00000000",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "UzixO",
+                          "name": "Icon timer",
+                          "width": 13,
+                          "height": 13,
+                          "icon": "timer",
+                          "library": "lucide",
+                          "fill": "$chip-gold"
+                        },
+                        {
+                          "type": "text",
+                          "id": "QndYw",
+                          "name": "Expires in 23h 52m",
+                          "fill": "$chip-gold",
+                          "content": "Expires in 23h 52m",
+                          "lineHeight": 1.5,
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "500"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "q4ouP",
+                  "name": "Requested by you",
+                  "fill": "$text2",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Requested by you",
+                  "lineHeight": 1.5,
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "text",
+                  "id": "M2gkkD",
+                  "name": "Let this conversation publish to its own branch ",
+                  "fill": "$text",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Let this conversation publish to its own branch in this private repository",
+                  "lineHeight": 1.35,
+                  "fontFamily": "Inter",
+                  "fontSize": 19,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "text",
+                  "id": "Nce5w",
+                  "name": "If you approve, your agent can send its work to ",
+                  "fill": "$text2",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "If you approve, your agent can send its work to GitHub (a push) without asking each time. You will not see each push before it goes out. Your agent still needs your approval to merge.",
+                  "lineHeight": 1.5,
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "frame",
+                  "id": "hhcrj",
+                  "name": "Why this card asks",
+                  "width": "fill_container",
+                  "fill": "$surface2",
+                  "cornerRadius": 8,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "gap": 8,
+                  "padding": [
+                    12,
+                    14
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "hVpSp",
+                      "name": "Icon box",
+                      "width": 16,
+                      "padding": [
+                        3,
+                        0
+                      ],
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "c8ObA",
+                          "name": "Icon shield-check",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "shield-check",
+                          "library": "lucide",
+                          "fill": "$gold-text"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "yIByh",
+                      "name": "Why text",
+                      "fill": "$text",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Soleur is asking because it found what looked like a secret earlier in this conversation. A new check of the work found nothing.",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "gcFEi",
+                  "name": "Bound details",
+                  "width": "fill_container",
+                  "fill": "$well",
+                  "cornerRadius": 8,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 16,
+                  "padding": 18,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "Q2ypw",
+                      "name": "Repository",
+                      "width": "fill_container",
+                      "gap": 16,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "sP1uI",
+                          "name": "REPOSITORY",
+                          "fill": "$muted",
+                          "textGrowth": "fixed-width",
+                          "width": 138,
+                          "content": "REPOSITORY",
+                          "lineHeight": 1.6,
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "500",
+                          "letterSpacing": 1.5
+                        },
+                        {
+                          "type": "frame",
+                          "id": "juItH",
+                          "name": "Repository value",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "CmJSC",
+                              "name": "Repository name",
+                              "width": "fill_container",
+                              "gap": 10,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "cfvM5",
+                                  "name": "jikig-ai/customer-portal",
+                                  "fill": "$text",
+                                  "content": "jikig-ai/help-center",
+                                  "lineHeight": 1.5,
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 13,
+                                  "fontWeight": "normal"
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "u3vhN",
+                                  "name": "Chip Private",
+                                  "fill": "$surface2",
+                                  "cornerRadius": 4,
+                                  "stroke": "$border",
+                                  "strokeWidth": 1,
+                                  "padding": [
+                                    2,
+                                    7
+                                  ],
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "uWhBz",
+                                      "name": "PRIVATE",
+                                      "fill": "$gold-text",
+                                      "content": "PRIVATE",
+                                      "lineHeight": 1.5,
+                                      "fontFamily": "Inter",
+                                      "fontSize": 11,
+                                      "fontWeight": "600",
+                                      "letterSpacing": 1.2
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "U3o1rt",
+                              "name": "Only people and apps with access to this reposit",
+                              "fill": "$muted",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "Only people and apps with access to this repository can read what is pushed.",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "bCA30",
+                      "name": "Branch",
+                      "width": "fill_container",
+                      "gap": 16,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "LIc8b",
+                          "name": "BRANCH",
+                          "fill": "$muted",
+                          "textGrowth": "fixed-width",
+                          "width": 138,
+                          "content": "BRANCH",
+                          "lineHeight": 1.6,
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "500",
+                          "letterSpacing": 1.5
+                        },
+                        {
+                          "type": "frame",
+                          "id": "nVE7o",
+                          "name": "Branch value",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "P8Xrsu",
+                              "name": "soleur/conversation-c04e28",
+                              "fill": "$text",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "soleur/conversation-9b2d6f",
+                              "lineHeight": 1.5,
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 13,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "JVIAi",
+                              "name": "A branch is a separate line of work. Soleur chos",
+                              "fill": "$muted",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "A branch is a separate line of work. Soleur chose this name. Your approval covers no other branch.",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "W5VPY",
+                      "name": "Covers",
+                      "width": "fill_container",
+                      "gap": 16,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "w5W7V",
+                          "name": "COVERS",
+                          "fill": "$muted",
+                          "textGrowth": "fixed-width",
+                          "width": 138,
+                          "content": "COVERS",
+                          "lineHeight": 1.6,
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "500",
+                          "letterSpacing": 1.5
+                        },
+                        {
+                          "type": "frame",
+                          "id": "PDPv3",
+                          "name": "Covers value",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "gerso",
+                              "name": "Every later push to this branch from this conver",
+                              "fill": "$text",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "Every later push to this branch from this conversation, and opening one pull request from it into main.",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "dC1Jl",
+                              "name": "A pull request is a set of proposed changes that",
+                              "fill": "$muted",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "A pull request is a set of proposed changes that you can look at before they are merged.",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "VTUW3",
+                      "name": "Does not cover",
+                      "width": "fill_container",
+                      "gap": 16,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "XPdIn",
+                          "name": "DOES NOT COVER",
+                          "fill": "$muted",
+                          "textGrowth": "fixed-width",
+                          "width": 138,
+                          "content": "DOES NOT COVER",
+                          "lineHeight": 1.6,
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "500",
+                          "letterSpacing": 1.5
+                        },
+                        {
+                          "type": "frame",
+                          "id": "k9uci",
+                          "name": "Does not cover value",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "kLaIn",
+                              "name": "Merging, comments, other branches, or changes to",
+                              "fill": "$text",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "Merging, comments, other branches, or changes to workflows (automatic steps GitHub runs). Your agent has to ask, or Soleur refuses.",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "aZdG8",
+                      "name": "Ends",
+                      "width": "fill_container",
+                      "gap": 16,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "yQrSC",
+                          "name": "ENDS",
+                          "fill": "$muted",
+                          "textGrowth": "fixed-width",
+                          "width": 138,
+                          "content": "ENDS",
+                          "lineHeight": 1.6,
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "500",
+                          "letterSpacing": 1.5
+                        },
+                        {
+                          "type": "frame",
+                          "id": "l4JMF",
+                          "name": "Ends value",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "WrMll",
+                              "name": "After 7 days or 100 pushes, whichever comes firs",
+                              "fill": "$text",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "After 7 days or 100 pushes, whichever comes first.",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "cyBx3",
+                              "name": "Sooner if you stop it, if the pull request is me",
+                              "fill": "$muted",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "Sooner if you stop it, if the pull request is merged or closed, if the repository becomes public, or if Soleur finds a secret in a push.",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "CVHhF",
+                      "name": "How to stop it",
+                      "width": "fill_container",
+                      "gap": 16,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "y1b7Y",
+                          "name": "HOW TO STOP IT",
+                          "fill": "$muted",
+                          "textGrowth": "fixed-width",
+                          "width": 138,
+                          "content": "HOW TO STOP IT",
+                          "lineHeight": 1.6,
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "500",
+                          "letterSpacing": 1.5
+                        },
+                        {
+                          "type": "frame",
+                          "id": "hc3st",
+                          "name": "How to stop it value",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "M7T7W",
+                              "name": "Choose Stop at the top of this conversation. It ",
+                              "fill": "$text",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "Choose Stop at the top of this conversation. It applies from the next push. What is already on GitHub stays there.",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "dvhK8",
+                  "name": "Line: Before each push, Soleur looks",
+                  "width": "fill_container",
+                  "gap": 9,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "QCLtV",
+                      "name": "Icon box",
+                      "width": 16,
+                      "padding": [
+                        3,
+                        0
+                      ],
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "ImITc",
+                          "name": "Icon info",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "info",
+                          "library": "lucide",
+                          "fill": "$gold-text"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "PAW0N",
+                      "name": "Before each push, Soleur looks for known kinds o",
+                      "fill": "$text",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Before each push, Soleur looks for known kinds of passwords and keys and refuses the push if it finds one. It does not look for personal data or private text.",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "CwARM",
+                  "name": "Card footer",
+                  "width": "fill_container",
+                  "justifyContent": "space_between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "cnHc3",
+                      "name": "Buttons",
+                      "gap": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "gDdlg",
+                          "name": "Button: Deny",
+                          "height": 44,
+                          "fill": "$bg",
+                          "cornerRadius": 8,
+                          "stroke": "$border",
+                          "strokeWidth": 1,
+                          "gap": 8,
+                          "padding": [
+                            0,
+                            18
+                          ],
+                          "justifyContent": "center",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "aJHSS",
+                              "name": "Deny",
+                              "fill": "$text",
+                              "content": "Deny",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "500"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "E9W0T",
+                          "name": "Button: Approve publishing",
+                          "height": 44,
+                          "fill": "$gold",
+                          "cornerRadius": 8,
+                          "gap": 8,
+                          "padding": [
+                            0,
+                            18
+                          ],
+                          "justifyContent": "center",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "YiMFh",
+                              "name": "Approve publishing",
+                              "fill": "$on-accent",
+                              "content": "Approve publishing",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "500"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "l649Z",
+                      "name": "This conversation · this branch only",
+                      "fill": "$muted",
+                      "content": "This conversation · this branch only",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
           "id": "j0OTx7",
           "name": "Design notes",
           "width": 400,
           "height": "fill_container",
-          "fill": "$surface1",
-          "stroke": "$border",
+          "fill": "$notes-bg",
+          "stroke": "$divider",
           "strokeWidth": {
             "left": 1
           },
@@ -9718,7 +10462,7 @@
               "id": "WpAsT",
               "name": "Note: 1 · Same card, one block fewer",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -9759,7 +10503,7 @@
               "id": "YAYWi",
               "name": "Note: 2 · Why it still asks",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -9800,7 +10544,7 @@
               "id": "TVkxR",
               "name": "Note: 3 · When there is no card",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -9835,6 +10579,47 @@
                   "fontWeight": "normal"
                 }
               ]
+            },
+            {
+              "type": "frame",
+              "id": "N93IqR",
+              "name": "Note: 4 · 04B",
+              "width": "fill_container",
+              "fill": "$surface1",
+              "cornerRadius": 8,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 5,
+              "padding": 14,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "rf3xN",
+                  "name": "3 · When there is no card",
+                  "fill": "$gold-text",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "4 · 04B: after a secret was found",
+                  "lineHeight": 1.5,
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "A6e2oE",
+                  "name": "A private repository whose workflows can't use s",
+                  "fill": "$text2",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "The same card without the workflow warning, because these workflows can't use secrets. One line says why it asks. It appears only after a new check finds nothing.",
+                  "lineHeight": 1.5,
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "normal"
+                }
+              ]
             }
           ]
         }
@@ -9843,7 +10628,7 @@
     {
       "type": "frame",
       "id": "qTf0p",
-      "x": 7540,
+      "x": 8260,
       "y": 0,
       "name": "05 Conversation - quiet push lines and the Stop control",
       "clip": true,
@@ -10017,9 +10802,9 @@
                               "id": "a7S2ju",
                               "name": "Button: Stop",
                               "height": 44,
-                              "fill": "$well",
+                              "fill": "$bg",
                               "cornerRadius": 8,
-                              "stroke": "$border-strong",
+                              "stroke": "$border",
                               "strokeWidth": 1,
                               "gap": 8,
                               "padding": [
@@ -10524,7 +11309,7 @@
                           "id": "wLwaQ",
                           "name": "Conversation header",
                           "width": "fill_container",
-                          "stroke": "$border",
+                          "stroke": "$divider",
                           "strokeWidth": {
                             "bottom": 1
                           },
@@ -10958,8 +11743,8 @@
           "name": "Design notes",
           "width": 360,
           "height": "fill_container",
-          "fill": "$surface1",
-          "stroke": "$border",
+          "fill": "$notes-bg",
+          "stroke": "$divider",
           "strokeWidth": {
             "left": 1
           },
@@ -10989,7 +11774,7 @@
               "id": "J2OAVE",
               "name": "Note: 1 · One quiet line per push",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -11030,7 +11815,7 @@
               "id": "fvC14",
               "name": "Note: 2 · Only confirmed pushes",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -11071,7 +11856,7 @@
               "id": "wgo0d",
               "name": "Note: 3 · Stop is one click",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -11095,11 +11880,11 @@
                 {
                   "type": "text",
                   "id": "f3HEMR",
-                  "name": "No confirmation: stopping is always safe. The ba",
+                  "name": "No confirmation: stopping never sends anything. ",
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "No confirmation: stopping is always safe. The bar states the limits of Stop before the click, not after it.",
+                  "content": "No confirmation: stopping never sends anything. The bar states the limits of Stop before the click, not after it.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -11112,7 +11897,7 @@
               "id": "h045VL",
               "name": "Note: 4 · The bar goes away",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -11153,7 +11938,7 @@
               "id": "r5Jsn",
               "name": "Note: 5 · Where the bar shows",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -11196,12 +11981,12 @@
     {
       "type": "frame",
       "id": "ePoNz",
-      "x": 9480,
+      "x": 10200,
       "y": 0,
       "name": "06 Push refused - secret found",
       "clip": true,
       "width": 1440,
-      "height": 720,
+      "height": 782,
       "fill": "$bg",
       "children": [
         {
@@ -11216,7 +12001,7 @@
               "id": "cqKgy",
               "name": "Conversation header",
               "width": "fill_container",
-              "stroke": "$border",
+              "stroke": "$divider",
               "strokeWidth": {
                 "bottom": 1
               },
@@ -11364,7 +12149,7 @@
                           "type": "frame",
                           "id": "vAYF4",
                           "name": "Badge",
-                          "fill": "$red-bg",
+                          "fill": "$red-chip",
                           "cornerRadius": 6,
                           "gap": 6,
                           "padding": [
@@ -11474,7 +12259,7 @@
                                   "fill": "$text",
                                   "textGrowth": "fixed-width",
                                   "width": "fill_container",
-                                  "content": "Soleur checks each push before it leaves. In this one it found something that looks like a private key.",
+                                  "content": "Soleur checks each push before it leaves. In this one it found something that looks like a private key in config/checkout.ts.",
                                   "lineHeight": 1.5,
                                   "fontFamily": "Inter",
                                   "fontSize": 14,
@@ -11698,11 +12483,11 @@
                                     {
                                       "type": "text",
                                       "id": "Z4D240",
-                                      "name": "If it is not a secret, ask your agent to write i",
+                                      "name": "If it is not a secret, ask your agent to remove ",
                                       "fill": "$text",
                                       "textGrowth": "fixed-width",
                                       "width": "fill_container",
-                                      "content": "If it is not a secret, ask your agent to write it another way. This check can't be skipped.",
+                                      "content": "If it is not a secret, ask your agent to remove it or replace it with a placeholder. This check can't be skipped.",
                                       "lineHeight": 1.5,
                                       "fontFamily": "Inter",
                                       "fontSize": 14,
@@ -11752,7 +12537,7 @@
                           "fill": "$text",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "This conversation can no longer publish. When the work is clean, your agent will ask for your approval again.",
+                          "content": "Pushing is paused for this conversation. It starts again only after a new check finds nothing and you then approve a publishing card, even if this conversation did not need one before.",
                           "lineHeight": 1.5,
                           "fontFamily": "Inter",
                           "fontSize": 14,
@@ -11818,8 +12603,8 @@
           "name": "Design notes",
           "width": 400,
           "height": "fill_container",
-          "fill": "$surface1",
-          "stroke": "$border",
+          "fill": "$notes-bg",
+          "stroke": "$divider",
           "strokeWidth": {
             "left": 1
           },
@@ -11849,7 +12634,7 @@
               "id": "DCJON",
               "name": "Note: 1 · The secret is never shown",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -11888,9 +12673,9 @@
             {
               "type": "frame",
               "id": "PwnkD",
-              "name": "Note: 2 · No file name",
+              "name": "Note: 2 · When the file name shows",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -11901,11 +12686,11 @@
                 {
                   "type": "text",
                   "id": "p8V33",
-                  "name": "2 · No file name",
+                  "name": "2 · When the file name shows",
                   "fill": "$gold-text",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "2 · No file name",
+                  "content": "2 · When the file name shows",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 13,
@@ -11914,11 +12699,11 @@
                 {
                   "type": "text",
                   "id": "rKZ95",
-                  "name": "The spec stores only the scan result, so the car",
+                  "name": "The path is plain text, never a link, and appear",
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "The spec stores only the scan result, so the card can't name the file. Naming it would help the Owner. This is an open question for the spec.",
+                  "content": "The path is plain text, never a link, and appears only when the path itself gives nothing private away. Otherwise the line ends: '...looks like a private key in a file in this commit.' The value is never shown.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -11931,7 +12716,7 @@
               "id": "KiVDh",
               "name": "Note: 3 · No override",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -11972,7 +12757,7 @@
               "id": "Mv5om",
               "name": "Note: 4 · Publishing ends",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -11987,7 +12772,7 @@
                   "fill": "$gold-text",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "4 · Publishing ends",
+                  "content": "4 · Pushing is paused",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 13,
@@ -12000,7 +12785,7 @@
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "A hit ends the permission. In a repository that needed no card, the last line has to say what your agent must do instead.",
+                  "content": "It resumes only after a clean new check, and then an Owner approving a publishing card. This also applies to a private repository that needed no card before.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -12013,7 +12798,7 @@
               "id": "Jydi1",
               "name": "Note: 5 · The check could not run",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -12056,7 +12841,7 @@
     {
       "type": "frame",
       "id": "Q3745",
-      "x": 11020,
+      "x": 11740,
       "y": 0,
       "name": "07 Workspace setting - Let agents push without asking",
       "clip": true,
@@ -12220,7 +13005,7 @@
                                           "fill": "$text2",
                                           "textGrowth": "fixed-width",
                                           "width": "fill_container",
-                                          "content": "Agents can send work to their own branch on GitHub and open the pull request without a card each time. Merging still needs an Owner's approval. Off by default.",
+                                          "content": "Agents can send work to their own branch on GitHub and open the pull request without a card each time. Your agent still needs your approval to merge. Off by default.",
                                           "lineHeight": 1.5,
                                           "fontFamily": "Inter",
                                           "fontSize": 13,
@@ -12236,7 +13021,7 @@
                                       "height": 20,
                                       "fill": "$surface2",
                                       "cornerRadius": 10,
-                                      "stroke": "$border-strong",
+                                      "stroke": "$muted",
                                       "strokeWidth": 1,
                                       "padding": 2,
                                       "alignItems": "center",
@@ -12248,8 +13033,7 @@
                                           "fill": "$white",
                                           "width": 15,
                                           "height": 15,
-                                          "stroke": "$border-strong",
-                                          "strokeWidth": 1
+                                          "stroke": "$border-strong"
                                         }
                                       ]
                                     }
@@ -12343,7 +13127,7 @@
                                           "fill": "$text2",
                                           "textGrowth": "fixed-width",
                                           "width": "fill_container",
-                                          "content": "Agents can send work to their own branch on GitHub and open the pull request without a card each time. Merging still needs an Owner's approval. Off by default.",
+                                          "content": "Agents can send work to their own branch on GitHub and open the pull request without a card each time. Your agent still needs your approval to merge. Off by default.",
                                           "lineHeight": 1.5,
                                           "fontFamily": "Inter",
                                           "fontSize": 13,
@@ -12479,7 +13263,7 @@
                                           "fill": "$text2",
                                           "textGrowth": "fixed-width",
                                           "width": "fill_container",
-                                          "content": "Agents can send work to their own branch on GitHub and open the pull request without a card each time. Merging still needs an Owner's approval. Off by default. Owner-only — read-only for you.",
+                                          "content": "Agents can send work to their own branch on GitHub and open the pull request without a card each time. Your agent still needs an Owner's approval to merge. Off by default. Owner-only — read-only for you.",
                                           "lineHeight": 1.5,
                                           "fontFamily": "Inter",
                                           "fontSize": 13,
@@ -12626,7 +13410,7 @@
                                           "fill": "$text2",
                                           "textGrowth": "fixed-width",
                                           "width": "fill_container",
-                                          "content": "Agents can send work to their own branch on GitHub and open the pull request without a card each time. Merging still needs an Owner's approval. Off by default.",
+                                          "content": "Agents can send work to their own branch on GitHub and open the pull request without a card each time. Your agent still needs your approval to merge. Off by default.",
                                           "lineHeight": 1.5,
                                           "fontFamily": "Inter",
                                           "fontSize": 13,
@@ -12642,7 +13426,7 @@
                                       "height": 20,
                                       "fill": "$surface2",
                                       "cornerRadius": 10,
-                                      "stroke": "$border-strong",
+                                      "stroke": "$muted",
                                       "strokeWidth": 1,
                                       "padding": 2,
                                       "alignItems": "center",
@@ -12654,8 +13438,7 @@
                                           "fill": "$white",
                                           "width": 15,
                                           "height": 15,
-                                          "stroke": "$border-strong",
-                                          "strokeWidth": 1
+                                          "stroke": "$border-strong"
                                         }
                                       ]
                                     }
@@ -13055,9 +13838,9 @@
                                           "id": "Gfxdq",
                                           "name": "Button: Cancel",
                                           "height": 44,
-                                          "fill": "$well",
+                                          "fill": "$bg",
                                           "cornerRadius": 8,
-                                          "stroke": "$border-strong",
+                                          "stroke": "$border",
                                           "strokeWidth": 1,
                                           "gap": 8,
                                           "padding": [
@@ -13130,8 +13913,8 @@
           "name": "Design notes",
           "width": 360,
           "height": "fill_container",
-          "fill": "$surface1",
-          "stroke": "$border",
+          "fill": "$notes-bg",
+          "stroke": "$divider",
           "strokeWidth": {
             "left": 1
           },
@@ -13161,7 +13944,7 @@
               "id": "X5xMR",
               "name": "Note: 1 · Same shape as today",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -13202,7 +13985,7 @@
               "id": "rXFVJ",
               "name": "Note: 2 · On asks, off does not",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -13243,7 +14026,7 @@
               "id": "E8wIt",
               "name": "Note: 3 · Members see the state",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -13284,7 +14067,7 @@
               "id": "dhdVg",
               "name": "Note: 4 · No agent can change it",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -13325,7 +14108,7 @@
               "id": "YzLyH",
               "name": "Note: 5 · Customers",
               "width": "fill_container",
-              "fill": "$bg",
+              "fill": "$surface1",
               "cornerRadius": 8,
               "stroke": "$border",
               "strokeWidth": 1,
@@ -13366,420 +14149,126 @@
       ]
     }
   ],
-  "themes": {
-    "mode": [
-      "light",
-      "dark"
-    ]
-  },
   "variables": {
     "bg": {
       "type": "color",
-      "value": [
-        {
-          "value": "#FBF7EE",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#0A0A0A",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#0A0A0A"
     },
     "surface1": {
       "type": "color",
-      "value": [
-        {
-          "value": "#F4EEDF",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#141414",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#141414"
     },
     "surface2": {
       "type": "color",
-      "value": [
-        {
-          "value": "#EDE4CC",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#1C1C1C",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#1E1E1E"
     },
     "border": {
       "type": "color",
-      "value": [
-        {
-          "value": "#D8C9A6",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#2A2A2A",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#2A2A2A"
     },
     "border-strong": {
       "type": "color",
-      "value": [
-        {
-          "value": "#9B8857",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#C9A962",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#C9A962"
     },
     "text": {
       "type": "color",
-      "value": [
-        {
-          "value": "#1A1612",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#FFFFFF",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#F5F5F5"
     },
     "text2": {
       "type": "color",
-      "value": [
-        {
-          "value": "#5C5043",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#A3A3A3",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#A3A3A3"
     },
     "muted": {
       "type": "color",
-      "value": [
-        {
-          "value": "#6F6353",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#8A8A8A",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#8A8A8A"
     },
     "on-accent": {
       "type": "color",
-      "value": [
-        {
-          "value": "#1A1612",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#1A1612",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#1A1612"
     },
     "gold": {
       "type": "color",
-      "value": [
-        {
-          "value": "#C9A962",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#C9A962",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#C9A962"
     },
     "gold-text": {
       "type": "color",
-      "value": [
-        {
-          "value": "#7A5E1F",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#D4B36A",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#C9A962"
     },
     "card-pending": {
       "type": "color",
-      "value": [
-        {
-          "value": "#F8F1DF",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#181510",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#C9A96214"
     },
     "well": {
       "type": "color",
-      "value": [
-        {
-          "value": "#FDFAF3",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#0D0D0C",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#0A0A0AB3"
     },
     "amber-fg": {
       "type": "color",
-      "value": [
-        {
-          "value": "#8A5200",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#FBBF24",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#FBBF24"
     },
     "amber-bg": {
       "type": "color",
-      "value": [
-        {
-          "value": "#FBEBC8",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#2A2110",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#FBBF241F"
     },
     "amber-bd": {
       "type": "color",
-      "value": [
-        {
-          "value": "#D9A441",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#7A5A14",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#FBBF2459"
     },
     "red-fg": {
       "type": "color",
-      "value": [
-        {
-          "value": "#A8261C",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#F87171",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#F87171"
     },
     "red-bg": {
       "type": "color",
-      "value": [
-        {
-          "value": "#FBE6E0",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#2A1212",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#EF444414"
     },
     "red-bd": {
       "type": "color",
-      "value": [
-        {
-          "value": "#D9897E",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#8F2F2F",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#EF444499"
     },
     "green-fg": {
       "type": "color",
-      "value": [
-        {
-          "value": "#1F6338",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#4ADE80",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#4ADE80"
     },
     "green-bg": {
       "type": "color",
-      "value": [
-        {
-          "value": "#E8F0DC",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#0C1F13",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#0B1F12"
     },
     "green-bd": {
       "type": "color",
-      "value": [
-        {
-          "value": "#7DA783",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#1E7A3E",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#22C55E99"
     },
     "white": {
       "type": "color",
-      "value": [
-        {
-          "value": "#FFFFFF",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#FFFFFF",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#FFFFFF"
     },
     "gold-fg": {
       "type": "color",
-      "value": [
-        {
-          "value": "#9C7A2E",
-          "theme": {
-            "mode": "light"
-          }
-        },
-        {
-          "value": "#C9A962",
-          "theme": {
-            "mode": "dark"
-          }
-        }
-      ]
+      "value": "#C9A962"
+    },
+    "notes-bg": {
+      "type": "color",
+      "value": "#0E0E0E"
+    },
+    "divider": {
+      "type": "color",
+      "value": "#1E1E1E"
+    },
+    "chip-gold": {
+      "type": "color",
+      "value": "#D4B36A"
+    },
+    "card-amber": {
+      "type": "color",
+      "value": "#1A160D"
+    },
+    "red-chip": {
+      "type": "color",
+      "value": "#EF44441F"
+    },
+    "green-badge": {
+      "type": "color",
+      "value": "#22C55E26"
     }
   }
 }
