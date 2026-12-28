@@ -39,7 +39,7 @@ prints the installed version.
 
 ### FR2: open a pull request (PR 2)
 
-The agent text names the `gh api` command for `POST /repos/{owner}/{repo}/pulls`. The card shows repository, head and base. Approval
+The agent text names the `gh api` command for `POST /repos/{owner}/{repo}/pulls`, with the description read from a file. The card shows repository, head and base. Approval
 opens exactly one pull request.
 
 ### FR3: own-repository reads (PR 4)
@@ -49,13 +49,14 @@ These work through the real proxy with the image's gh: `gh pr list`, `gh pr view
 
 ### FR4: links to other repositories (PR 4)
 
-A link from an own issue or pull request can show only id, number, title, URL, state and repository or owner name. A link the token
-cannot see shows nothing and does not fail the command.
+A link from an own issue or pull request can show only id, number, title, URL, state and repository or owner name. A repository's `parent`
+also gives the settings that `gh repo clone` requests; a requested team gives name, slug and organization login. A link the token cannot see
+shows nothing and does not fail the command.
 
 ### FR5: refusals (PR 4)
 
 A query that names another repository, or that the hook cannot resolve, is refused and no credential is sent. The text names the refused
-form and its REST replacement, and never calls a filtered list complete.
+form and its REST replacement, and never calls a filtered list complete. The live prompt says that lists stop at 30 items.
 
 ### FR6: flag off
 
@@ -66,13 +67,14 @@ Nothing changes with the broker off.
 ### TR1: accepted request
 
 POST to exactly `/graphql`, no URL query, JSON content type, identity encoding. Body members only `query`, `variables`, `operationName`.
-Exactly one operation, of type `query`. Directives, unknown fields and unresolved variables are refused. Parsing is bounded in tokens and
-depth and stays inside the 4.5 s decision budget and the 3 MiB body cap.
+Exactly one operation, of type `query`. Directives, unknown fields and unresolved variables are refused. Limits: 16 KiB body, 1,000
+tokens, and after fragments are expanded depth 24, 2,000 selections and 64 KiB of output.
 
 ### TR2: field table
 
 A closed table keyed by path, deny by default. Root fields: `repository` with owner and name on the session's list, `__typename`, and
-`__type` with a literal name and field names only. Aliases, fragments and several root fields are each resolved and checked.
+`__type` with a literal name and field names only. Aliases, fragments and several root fields are each resolved and checked. The table names every
+link that leads to an own kind, and no `email` field. The hook adds `followRenames: false`.
 
 ### TR3: re-serialized body
 
@@ -82,8 +84,8 @@ This is for GraphQL reads only: an approved write still goes on byte for byte.
 ### TR4: later pages
 
 - `id` under an own pull request or issue is forwarded as `id: url`.
-- `node(id: $id)` is accepted only when the value is exactly `https://github.com/{own repository}/(pull|issues)/{number}`, and is
-  forwarded as `resource(url:)`.
+- `node(id: $id)` is accepted only when the value is exactly `https://github.com/{own repository}/(pull|issues)/{number}` in ASCII. Letter case of
+  the repository is ignored when comparing. It is forwarded as `resource(url:)` in the client's spelling.
 - `isRequired(pullRequestId: $id)` is forwarded as `isRequired(pullRequestNumber: {number})`: a URL fails there (measured).
 - Real node ids, `nodes` and client-sent `resource` are refused.
 - `--json id` then prints a URL; ADR-325 and the agent text say so.
@@ -93,14 +95,18 @@ This is for GraphQL reads only: an approved write still goes on byte for byte.
 With a repository-limited token:
 
 1. every promised query shape works on the own repository, `resource(url:)` included;
-2. another private repository in the organization returns nothing through `repository`, `resource`, `node`, a linked item, a count such as
-   `totalCount`, or `owner{repositories}`. An authorized account first confirms that each target exists;
+2. another private repository in the organization returns nothing through `repository`, `resource`, `node`, a linked item
+   or `owner{repositories}`. A field that gives away only a count leaves the table. An authorized account first confirms that each target exists;
 3. no private organization data is returned;
-4. `projectItems` returns data, or an error that gh ignores ("Resource not accessible by");
-5. whether `repository.issue(number:)` and `resource(url:)` follow an issue that was transferred to another repository. A form that follows is
-   refused or replaced by one that does not; if neither is possible, the CLO rules again before PR 4 merges.
+4. `projectItems` returns an error that gh ignores ("Resource not accessible by"). If it returns private data, the hook refuses it with a text that
+   gh ignores;
+5. whether `issue(number:)`, `issueOrPullRequest(number:)` and `resource(url:)` follow an issue that was transferred to another repository. A form that follows is
+   refused or replaced by one that does not; if neither is possible, the CLO rules again before PR 4 merges;
+6. whether a hidden linked item adds an `errors` entry;
+7. what `statusCheckRollup` gives without the `statuses` permission;
+8. whether `resource(url:)` follows an old repository name.
 
-A failure of 2 or 3 stops PR 4. The logs are public: record outcomes only, never the private repository's name. Before any
+A failure of 2 or 3 stops PR 4. The logs are public: record outcomes only, never private content, and no private name that is not already public. Before any
 flag-on, dev included, repeat with a Soleur App token that has the broker's own permissions, on a private own repository (recorded on #13946).
 Until then ADR-325 and section 19 call the App token's reach inferred.
 
@@ -123,10 +129,11 @@ text, variables, the URL value, repository or owner names, node ids, aliases, op
 
 ### TR9: legal records (PR 4)
 
-- DPIA memo section 19, with markers at B-6, B-10, R2, section 15 item 10 and section 18 items 1 to 3.
+- DPIA memo section 19, and every other record in the CLO's table in `plan-rulings.md`.
 - Section 19 has its own item for the rewritten query, and states that for r10 and section 6 "the vend decision" includes the rewriting.
 - Notice section 1.1, "Send with the token": Soleur rewrites the query, and the agent sees a URL as `id`.
 - Notice `b11-v4`, `B11_NOTICE_VERSION`, the PA-43 tokens and the LIA re-read note.
+- The merge author's email is removed from the query and never reaches GitHub.
 - ADR-325's R38 text.
 - CLO design ruling at plan time, and an attestation on the final head.
 
@@ -134,5 +141,5 @@ text, variables, the URL value, repository or owner names, node ids, aliases, op
 
 - [ ] FR1 to FR6 hold, shown by session rows on the real proxy where a command is named.
 - [ ] TR5's result is recorded in ADR-325 before PR 4's policy code is written.
-- [ ] The CPO approved PR 2's and PR 4's agent texts, and the CLO attested PR 4.
+- [ ] The CPO approved the agent texts of PRs 1, 2 and 4, and the CLO attested PR 4.
 - [ ] The flag reads 0 in dev and prd at every merge.

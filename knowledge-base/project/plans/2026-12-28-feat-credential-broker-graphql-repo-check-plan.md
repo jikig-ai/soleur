@@ -25,12 +25,13 @@ off in every environment.
 
 | PR | Content | Branch | Depends on |
 |---|---|---|---|
-| 1 | gh 2.108.0 from its release `.deb`, checked by sha256 | new, from main | nothing |
-| 2 | Agent text and a real-proxy row for opening a pull request over REST | new, from main | nothing |
+| 1 | gh 2.108.0 from its release `.deb`, checked by sha256, with the changes 2.108.0 needs | new, from main | nothing |
+| 2 | Agent text and a real-proxy row for opening a pull request over REST | new, from main | merges after PR 1 (same files) |
 | 3 | Token-reach measurement, recorded in ADR-325 | new, from main | nothing |
 | 4 | Checked and rewritten GraphQL reads, with the ADR, C4 and legal records | this branch, draft PR #14894 | starts after PR 3's result, merges after PRs 1 and 2 |
 
-PRs 1 to 3 say `Ref #14892`. Only PR 4 closes it. The brainstorm, spec and this plan live on PR 4's branch and are archived there.
+PRs 1 to 3 say `Ref #14892` and link this plan by commit permalink. Only PR 4 closes the issue. The brainstorm, spec and plan live on PR 4's
+branch and are archived there. PR 1 also takes the finished learning (`d2c56e4be4`) and the planning-checklist line (`6a189bf398`).
 
 ## Research Insights
 
@@ -45,14 +46,21 @@ Read-only, with the developer's own login on public repositories, or locally.
 
 | Fact | Consequence |
 |---|---|
-| `repository(owner:, name:)` follows a repository rename by default. `followRenames: false` makes an old name fail | The hook always adds `followRenames: false` |
-| `resource(url:)` is case-sensitive: `CLI/CLI` returns null where `cli/cli` works. It does not follow an old repository name | The hook compares with the list in lower case, but forwards the spelling that GitHub returned |
-| iron-proxy v0.56.0 and v0.65.0 set the content length from the changed body, and keep the client's own body when the changed one is empty (`applyModifiedRequest` in its `grpc.go`) | A rewritten body of another length can work; a premise row proves it. An empty one is refused |
-| graphql-js 16.14.2, `graphql/language` only: 105 KB bundled, 25 inputs. The 17 captured gh queries: at most 350 tokens and 1,695 bytes, 0.4 ms each to parse and print | Limits below can be tight |
-| Peak memory: about 20 MB more for gh's queries, 23 MB at 5,000 tokens, 41 MB at 10,000, 47 MB for a 2.9 MB body, 90 MB for repeated 15 KB queries | Limits: 64 KiB body, 4,000 tokens. The chain's last CI peak was 179,900 kB of 262,144 kB |
-| Nesting of 2,000 levels parses, 5,000 throws `RangeError` | Any throw of the parser is a refusal, never `internal` |
-| gh 2.108.0, published 2026-12-16. `gh_2.108.0_linux_amd64.deb` has sha256 `76a64c047e63e296c7dc193ec56918dd852b6da8f1dbeeab5e60eb1faed01b7f` | PR 1's constant |
-| No transferred issue was found among 260 numbers checked in two public repositories | Still open: PR 3 |
+| `repository(owner:, name:)` follows a rename by default. `followRenames: false` makes an old name fail | The hook always adds it |
+| `resource(url:)` is case-sensitive (`CLI/CLI` returns null) and does not follow an old repository name | Compare without regard to case, forward the client's spelling |
+| Three public issues that were transferred: `issue(number:)`, `issueOrPullRequest(number:)` and `resource(url:)` all return null. The new address resolves | Brainstorm decision 11 is met; PR 3 repeats it with the workflow token |
+| `"\u212a".toLowerCase()` is `"k"` in JavaScript | ASCII check before any change of case |
+| iron-proxy v0.56.0 and v0.65.0 set the content length from the changed body, and keep the client's body when the changed one is empty (`applyModifiedRequest`) | An empty rewritten body is refused |
+| esbuild takes the CommonJS build of `graphql/language`: 152 KB, 24 inputs. vitest takes the ESM build | The session rows are the proof for the shipped build |
+| 17 captured gh queries: at most 350 tokens and 1,695 bytes, 0.4 ms each | The limits can be tight |
+| Extra peak memory, 128 MB heap: 2,000 tokens, 400 times: 80 to 83 MB. 1,000 tokens: 49 MB after 400, 78 MB after 3,000. 1,000 tokens with `--max-semi-space-size=2`: 30 MB after 3,000 (Node 26; the image has Node 24) | About 82 MB is left in the 256 MiB budget. Limit: 1,000 tokens. The burst row decides |
+| A 64 KiB query with fragments spread in fragments prints as 195 MB (security review) | The output is bounded while the query is walked, before anything is printed |
+| Nesting of 5,000 levels throws `RangeError` in the parser | Any throw is a refusal, never `internal` |
+| gh 2.108.0: `.deb` sha256 `76a64c047e63e296c7dc193ec56918dd852b6da8f1dbeeab5e60eb1faed01b7f` | PR 1's constant |
+| gh 2.108.0 refuses output with terminal escapes unless `--allow-escape-sequences` is given; 2.96.0 has no such flag | The log command in the live prompt changes in PR 1 |
+| gh sends usage data unless `GH_TELEMETRY=false` | Set it in PR 1 |
+| gh 2.108.0 asks for `GET /event-subscriptions` after some commands. It caches a 403 or 404, not a 401 | PR 1 refuses it in the hook |
+| `gh pr list` and `gh issue list` stop at 30 items without a message | The live prompt says so |
 
 `BROKER_TOKEN_PERMISSIONS` has no `statuses` and no organization projects permission. PR 3 checks what `statusCheckRollup` and
 `projectItems` answer without them.
@@ -96,23 +104,33 @@ Read-only, with the developer's own login on public repositories, or locally.
 - Allowlist of gh's exact query texts → property 4 → breaks at each gh update, and the table covers it.
 - GraphQL writes and a new approval card → property 2 → the REST card exists.
 - A repository id check on node ids → property 5 → GitHub ignores that id, so it proves nothing.
-- A new workflow for PR 3 → property 3 → `egress-chain-measure.yml` already has a dispatch trigger.
+- A new workflow, a secret or a dispatch input for PR 3 → property 3 → the target's name is already public, and one run is enough.
+- Transferring an issue for the measurement → property 3 → public transferred issues exist.
+- A premise row for the body length → property 6 → the session rows send longer and shorter bodies through the pinned injector.
+- A separate `runner-gh` CI check → property 1 → the image build itself fails on a wrong version.
 - An audit line for allowed reads → no property → REST reads write none.
 
 ### Open Questions
 
-- Does `repository.issue(number:)` or `resource(url:)` follow a transferred issue? PR 3.
-- Does a token without `statuses` get check results? PR 3 with the workflow token; the App token before any flag-on (#13946).
+PR 3 answers these with the workflow token. #13946 repeats them with the App token before any flag-on, dev included.
+
+- Does a linked item that the token cannot see come back as null alone, or with an `errors` entry? gh fails the whole command on most errors.
+- What do `statusCheckRollup` and `projectItems` answer without their permissions?
+- What does a reused repository name return?
 
 ## Research Reconciliation — Spec vs. Codebase
 
+The spec is updated in the same commit as this plan.
+
 | Spec claim | Reality | Plan response |
 |---|---|---|
-| TR4: an exact own-repository URL is forwarded | `resource(url:)` is case-sensitive, and the session's list is lower case | Match without regard to case, forward the client's spelling after a whole-string match |
-| TR2: `repository` with owner and name on the list | GitHub follows renames, so a listed old name can lead to another repository | Always add `followRenames: false` |
-| TR1: bounded in tokens and depth, inside the 3 MiB cap | Memory grows with body size | GraphQL has its own 64 KiB cap |
-| FR1: install from the `.deb` | The session rows download the `.tar.gz` and trust the release's own checksum file | The rows use the same `.deb` and the committed sha256 |
-| FR2: a row for `POST /pulls` | The card, the body rules and the endpoint exist; no row runs it end to end | PR 2 adds the row and the text only |
+| TR4: an exact own-repository URL is forwarded | `resource(url:)` is case-sensitive, and the session's list is lower case | Match a fixed ASCII pattern, rebuild the address from its parts in the client's spelling |
+| TR2: `repository` with owner and name on the list | GitHub follows renames | Always add `followRenames: false` |
+| TR1: inside the 3 MiB cap | Memory grows with tokens and with fragments | Own limits, below |
+| FR4: links show six fields | `gh repo clone` always asks for more about `parent`; `gh pr view` asks for a requested team and an author's email | A `parent` kind, a team kind, and the email removed from the query |
+| TR5 check 5 names two issue forms | gh reads an issue through `issueOrPullRequest(number:)` | All three forms are measured |
+| TR5 check 2 stops PR 4 on a count | The CLO: a bare count does not; a name, title, address or content does | The counted field leaves the table instead |
+| FR1: install from the `.deb` | The session rows download the `.tar.gz` | They use the same `.deb` and sha256 |
 
 ## Stack Skills
 
@@ -121,120 +139,176 @@ Read-only, with the developer's own login on public repositories, or locally.
 
 ## Proposed Solution
 
+### Review decisions
+
+The rulings are in `knowledge-base/project/specs/feat-broker-graphql-repo-check/plan-rulings.md`. Where reviewers differed:
+
+| Question | Decision |
+|---|---|
+| Token limit: 2,000 (CTO) or lower | 1,000, under the CTO's own rule: lower the limits when a burst exceeds the budget |
+| Private target: input (CLO, first part) or constant (CTO) | Constant. The CLO agreed in the second part |
+| Cloudflare adapter: refuse or forward the rewritten body | Forward it. The client's bytes still never leave, and the conformance rows then prove it on both adapters |
+| Reads on the stub, on real GitHub, or both | Real GitHub for each command once; the stub only for what real data cannot give reliably |
+| Number of subreasons: three, five or six | Five (CTO). The advice for `@me` and bare names goes into the `graphql-field` text |
+
 ### PR 1: gh from its release package
 
-1. In the `runner` stage, replace the apt repository, its key and the version fallback with a download of
-   `gh_${GH_VERSION}_linux_amd64.deb` from the GitHub release, `sha256sum -c` against `ARG GH_DEB_SHA256`, then
-   `apt-get install` of the local file. Keep the layer above `ARG BUILD_VERSION`. A mismatch fails the build.
-2. End the layer with a check that `gh --version` names `${GH_VERSION}`, and keep the `SOLEUR_GH_INSTALLED` line.
-3. Rewrite the comment above it: the old one explains a fallback that no longer exists.
-4. `measure.test.sh` takes gh from the same `.deb` and sha256 (`dpkg-deb -x`), so the rows run the image's bytes.
-5. A `runner-gh` check in `egress-chain-measure.yml`'s `runner-build` job: version, and no apt source for gh.
+1. In the `runner` stage, replace the apt repository, its key and the version fallback with a download of `gh_${GH_VERSION}_linux_amd64.deb`
+   (`curl --proto '=https' --retry 5 --retry-all-errors` with a time limit), `sha256sum -c` against `ARG GH_DEB_SHA256`, and `apt-get install`
+   of the local file. A failure prints a line that names gh and fails the build. Keep the layer above `ARG BUILD_VERSION`.
+2. End the layer with a check that `gh --version` names `${GH_VERSION}`; keep the `SOLEUR_GH_INSTALLED` line.
+3. Rewrite the comment: why there is no fallback, and that gh is updated only for a security fix or a needed feature.
+4. `measure.test.sh` takes gh from the same `.deb` and sha256 (`dpkg-deb -x`).
+5. The live prompt's commands for a job log, a diff and a file get `--allow-escape-sequences`. CPO approval for this text.
+6. The agent environment gets `GH_TELEMETRY=false`.
+7. The hook refuses `GET /event-subscriptions`, so nothing goes upstream and gh asks once a day at most. A row proves it.
 
-An outage of github.com now fails the build, as the OpenCode download already does. The daily image scan reports a stale gh.
+After the deploy, check once whether the daily image scan recognises this gh package.
 
 ### PR 2: open a pull request over REST
 
-1. `OPEN_PR` in `vend-agent-text.ts` names the command and that it needs the Owner's approval:
-   `gh api -X POST repos/{owner}/{repo}/pulls -f title="<title>" -f head=<branch> -f base=<base> -f body="<text>"`, with
-   `-F draft=true` for a draft. If the approval card is refused, the user can still open it on GitHub.
-2. The live prompt gets a bullet with the same command: push first, then run it, tell the user the card is waiting, and repeat the exact
-   command after the approval. `chain-dead` keeps its text, because no API is reachable then.
-3. Search the other session prompts for statements that a pull request cannot be opened, and correct those that are then wrong.
-4. New row `sdk-open-pull-request`: the command as the prompt spells it. First run: refused, one card with repository, head and base, nothing
-   upstream. After approval: one credentialed POST and the new address printed. Third run: a new card, no second POST.
-5. New rows in the copy deck. CPO approval, and the copywriter sign-off that #13618 asks for.
+1. One constant holds the command, so the refusal text, the prompt and the row cannot differ:
+   `gh api -X POST repos/{owner}/{repo}/pulls -f title='<title>' -f head=<branch> -f base=<base> -F body=@<file> --jq .html_url`.
+   The description comes from a file, because a shell runs text between backticks inside `-f body="..."`. Texts: the CPO's drafts.
+2. The live prompt first has the agent check that the branch is pushed (`git ls-remote --heads origin <branch>`) and that no open pull request
+   exists for it. GitHub rejects both cases after the Owner has already approved. The `no-approval` text says that a branch that was not pushed
+   needs a push and then a new approval.
+3. Correct the contradicting texts: the last sentence of the GraphQL bullet and the opening paragraph of the live prompt,
+   `kb-sync-held-agent-line.ts` and `egress-chain-notice-hook.ts` where an API is reachable. `routine-authoring-directive.ts` stays: sessions
+   with the broker off share it, so the live prompt overrides it.
+4. Row `sdk-open-pull-request`: refused with one card and nothing upstream; after approval one credentialed POST and the address printed; a
+   repeat shows the already-used text and a new card, no second POST. Cases: a description of several lines with backticks, a draft, a file
+   changed after approval, a denied request, an expired one, GitHub's 422. The row's store must report a used approval.
+5. Copy deck, CPO approval, copywriter sign-off (#13618). Record on #13618 that one pull request costs the Owner two cards.
 
 ### PR 3: token reach
 
-A `graphql-token-reach` job in `egress-chain-measure.yml` runs `test/infra/egress-chain/graphql-reach.mjs` with the job's own token.
-Permissions: `contents`, `issues`, `pull-requests`, `checks` and `actions`, all read. That is the broker's set, without write.
+`test/infra/egress-chain/graphql-reach.mjs` asks GitHub with the workflow token and prints a fixed list of check names with `pass`, `fail` or
+`inconclusive`. It catches every exception and never prints an answer, a title or a count. A `graphql-reach` job runs it by dispatch from PR 3's
+branch, with `contents`, `issues`, `pull-requests`, `checks` and `actions` read. The job is removed before the merge; the script stays for
+#13946. ADR-325 links the run.
 
-- **Where it runs:** the public checks on pull requests that touch it. The checks with a private target only on `workflow_dispatch`.
-- **Private target:** a dispatch input. The job reads it from `$GITHUB_EVENT_PATH`, masks it before anything else and never puts it in an
-  `env:` block, because GitHub prints those. The output is a fixed list of check names with `pass`, `fail` or `inconclusive`.
-- **Target exists:** the developer's login confirms it just before the dispatch, and prints only yes or no. Without that, "nothing
-  returned" would prove nothing.
-- **Checks:** TR5's 1 to 5, plus a repository rename with `followRenames: false`, letter case, `totalCount` of linked items, a requested
-  team's name, and `statusCheckRollup` without the `statuses` permission.
-- **Transferred issue:** use a public one if one can be found. Otherwise create one labelled test issue in this repository, transfer it to
-  another public repository of the organization, and delete it after the run.
-- **Result:** a dated "Measured outcome" in ADR-325, replacing "inferred, not measured" for this token type. The App token's reach stays
-  "inferred" until #13946's measurement. An `inconclusive` check counts as a failure for the gate.
+- **Private target:** the constant `jikig-ai/operator-digest`. Its name is already in 26 files on main. It is asked only for `id`.
+- **Linked items:** one public issue in this repository with a private parent and a private sub-issue there, and `blockedBy` and `blocking`.
+  Synthetic titles and bodies, no label that starts automation. Look at the public issue signed out first; if it shows more than the private
+  repository's name, remove the link. After the run, remove the links and close the issues.
+- **Project card:** an own issue on a private organization project, confirmed beforehand.
+- **Controls:** the token reads its own repository and an unrelated public one, and the developer's login confirms that each target exists.
 
-**Gate for PR 4.** Failure of check 2 or 3: PR 4 stops, and #14892 says why. Check 4: `projectItems` leaves the table. Check 5: the form
-that follows a transfer is refused; if no form remains, the CLO rules again.
+| Check | On failure |
+|---|---|
+| 1. Each promised query shape works on the own repository | That command leaves the promised list; texts and criteria change |
+| 2. Nothing of the private repository: `repository`, `resource`, `node`, linked items, `owner{repositories}` | PR 4 stops. #14892 says only "gate failed", and GitHub is told privately first. A bare count: that field leaves the table |
+| 3. No private organization data | PR 4 stops. Project data alone: check 4 |
+| 4. `projectItems` | An error gh ignores: the field stays. Private data: the hook refuses it with a true text that contains `Resource not accessible by`, so gh goes on |
+| 5. No issue form follows a transfer (`microsoft/vscode-python#15083`) | That form is refused, and the CLO rules again |
+| 6. A hidden linked item gives null without an `errors` entry | The CPO and CTO decide before PR 4's code |
+| 7. `statusCheckRollup` without `statuses` | The CPO's checks bullet ships; if the field fails, as check 1 |
+| 8. An old repository name through `resource(url:)` gives null | That form is refused |
+
+`inconclusive` is not a pass: fix the cause and run again. A pass on this public repository is recorded as "public only".
 
 ### PR 4: checked and rewritten reads
 
 **Two new files in `server/credential-broker/`.**
 
-- `graphql-fields.ts`: the table. Each entry is one kind of node with its GitHub type name and its fields. A field is a value or leads to
-  another kind, and lists its permitted arguments. An own pull request and a linked one are different kinds, so the same field name can be
-  allowed under one and refused under the other.
-- `graphql-read.ts`: `rewriteGraphqlRead(bytes, repositories)`, pure. It returns the new body, or one refusal subreason.
+- `graphql-fields.ts`: the table, as `ReadonlyMap`s. Each kind has a GitHub type name, its fields, and the type conditions it accepts with the
+  kind each one leads to. Plain arguments come from one closed set; `owner`, `name`, `id`, `pullRequestId` and `__type(name:)` have their own
+  rules. It starts from the captured queries, not from GitHub's documentation.
+- `graphql-read.ts`: `rewriteGraphqlRead(bytes, repositories)`, pure and synchronous. It returns the new body, or one refusal subreason. It never
+  imports `classify.ts`; `onAllowlist` and `isPlainObject` move to a small shared file if both need them.
+
+**Which kinds exist.**
+
+- **Own kinds** are reachable only through `repository`, the rewritten `node`, and `issue`, `issues`, `pullRequest`, `pullRequests` and
+  `issueOrPullRequest` of an own repository.
+- **Linked kinds**, also when the target is an own repository: `headRepository`, `templateRepository`, `closingIssuesReferences`,
+  `closedByPullRequestsReferences`, `parent` of an issue, `subIssues`, `blockedBy`, `blocking`, and `repository` under any item. They give id,
+  number, title, address, state, and owner or repository name. Nothing leads on from them.
+- **`parent` of a repository** also gives `databaseId`, `sshUrl`, `description`, `hasIssuesEnabled`, `hasWikiEnabled`, `viewerPermission` and
+  the name of `defaultBranchRef`. `gh repo clone` always asks for these.
+- **People** on own items give id, `databaseId`, login and name. A **requested team** gives name, slug and its organization's login.
+- **Absent:** `object`, `headRef`, `compare`, `history`, `associatedPullRequests`, `forks`, `timelineItems`, and every `email` field.
 
 **Order of the check.**
 
-1. Request form: POST, raw target exactly `/graphql`, JSON content type, no content encoding, at most 64 KiB. A strict UTF-8 JSON object with
-   only `query`, `variables` and `operationName`.
-2. `parse` with `maxTokens: 4000` and `noLocation`. Depth at most 24. Exactly one operation, of type `query`. No directives.
-3. Walk from the root with the table. Fragments are expanded in place, each time in the kind they are used in. A fragment cycle or more than
-   4,000 fields is refused.
-4. Every `repository` resolves owner and name from literals or variables. It must be on the session's list. The hook writes the checked values
-   as literals and adds `followRenames: false`.
-5. Rewrites: `id` under an own pull request or issue becomes `id: url`; `node(id:)` with an own URL becomes `node: resource(url:)`;
-   `isRequired(pullRequestId:)` becomes `isRequired(pullRequestNumber:)`. A client alias is kept as the response name.
-6. `print` the new document. Variables are rebuilt from the ones still used: text, number, true or false, null, and lists of these.
+1. `classifyRequest`: POST, raw target exactly `/graphql`, JSON content type, no content encoding.
+2. `rewriteGraphqlRead`: at most 16 KiB. A strict UTF-8 JSON object with only `query`, `variables` and `operationName`. Variables are read with
+   `Object.hasOwn`.
+3. `parse` with `maxTokens: 1000` and `noLocation`. Exactly one operation, of type `query`. No directives. Duplicate arguments, variables or
+   fragment names are refused.
+4. Walk from the root with the table. Fragments are expanded in place, in the kind they are used in; an unlisted type condition is refused. The
+   walk stops at depth 24, at 2,000 selections, or at 64 KiB of output, each counted after expansion and before printing. `first` and `last` are at
+   most 100.
+5. Every `repository` resolves owner and name from literals or variables, checks them against an ASCII pattern, then against the session's list.
+   A client-sent `followRenames` is refused.
+6. The walk builds a new document; no node of the client's tree is reused, and it has no fragment definitions. `print` writes it. Variables are
+   rebuilt with `Object.fromEntries` from the ones still used.
 
-**Permitted roots:** `repository`, `node` in the rewritten form, `__typename`, and `__type` with a literal name and the names of its fields or
-values. **Links** give id, number, title, address, state and the repository's or owner's name, one level deep. People give id, login and name.
+**The closed list of rewrites.** Anything else goes back to the CLO.
 
-**Verdict.** `inject` gains an optional `body`, set only for GraphQL. The stand-in scan covers it. In `handler.ts`: a verdict body replaces the
-client's; an empty one, or a request to `/graphql` without one, becomes the internal refusal with the fault `reply-guard`. The Cloudflare
-adapter, which only tests import, refuses an `inject` with a body.
+- `followRenames: false` on `repository`, and checked owner and name as literals.
+- `id` under an own pull request or issue becomes `id: url`. An alias is kept as the response name.
+- `node(id:)` becomes `node: resource(url:)`. The value must match `https://github.com/<owner>/<repo>/(issues|pull)/<number>` as a whole: lower-case
+  scheme and host, no leading zero, query, fragment or final slash. The address is rebuilt from its parts.
+- `isRequired(pullRequestId:)` becomes `isRequired(pullRequestNumber:)`, if the address equals the one of the enclosing `node`.
+- `autoMergeRequest.authorEmail` is left out. gh does not print it.
+- Unused variables are dropped.
+
+**Verdict.** `inject` becomes a union: class `graphql` always has a `body`, every other class never has one. The classifier's result carries the
+same `body`, and the stand-in scan covers it. `handler.ts` branches on the class and refuses an empty body. `guardRequestReply` in
+`hook-service.ts` checks again: a rewritten body only for the API host and exactly `/graphql`, and always there. On `/graphql`, the client header
+`GraphQL-Features` passes only with gh's own value, `merge_queue`.
 
 **Path rule.** `secretsPathRules` gains `POST /graphql` on the API host. It cannot name a repository, so the hook and the token's scope are the
 only two controls there. ADR-325 says so.
 
-**Refusals.** Reason `graphql-refused`, class `graphql`, and a closed set of subreasons. Each has its own text:
+**Refusals.** Reason `graphql-refused`, class `graphql`, five subreasons in a type that forces a text for each. A refusal without a subreason uses
+the `graphql-form` text. Wording: the CPO's drafts.
 
 | Subreason | When | The text names |
 |---|---|---|
-| `graphql-write` | a mutation or subscription | the REST command for a pull request, and for a comment |
+| `graphql-write` | a mutation or subscription | the REST commands for a pull request and a comment; any other change can't be made from here |
 | `graphql-search` | `search` | the REST list with the same filter; says that a filtered list can be incomplete |
 | `graphql-repository` | another repository, or a link followed too far | `gh api repos/<owner>/<repo>/...` and `git clone`, without a credential |
-| `graphql-field` | a field, argument, id or root the table does not have | `gh api repos/{owner}/{repo}/...` for the item |
-| `graphql-form` | anything that does not parse or exceeds a limit | the same, and not to retry it unchanged |
+| `graphql-field` | a field, argument, id, type condition or root the table does not have | fewer `--json` fields, the REST address of the item, `<owner>/<repo>` in full, a login instead of `@me` |
+| `graphql-form` | anything that does not parse or exceeds a limit | the REST address, and not to retry it unchanged |
 
-The live prompt says that the seven read commands work for this conversation's repositories, that some links may be missing, that `--json id`
-prints an address, and which list filters need REST.
+`gh pr list` uses `search` for `--search`, `--label`, `--draft`, `--author` and `--assignee`; `gh issue list` for `--search`, `--label`,
+`--milestone` and `--type`. The live prompt names the seven commands, the refused filters, the 30-item limit, missing links, project cards when
+they are refused, and that `--json id` prints an address.
 
-**Fixtures.** `capture-gh-queries.sh` runs the pinned gh with `GH_DEBUG=api` on a public repository and stores request bodies only, with the
-version in the file name. A test fails when that version differs from `ARG GH_VERSION`, so a new gh needs new captures. It covers each command
-in its default form and with `--json`, `--comments`, by number, by branch, and past 100 checks and 100 comments.
+**Fixtures.** `capture-gh-queries.sh` is one command: it runs the pinned gh with `GH_DEBUG=api` on a public repository and stores request bodies
+only. The unit test builds the file name from `ARG GH_VERSION`; when the file is missing it fails and prints that command. Captured: the seven
+commands, `gh pr diff` and `gh pr checkout`, each by number, branch and address, with `-R`, with `--comments`, and past 100 checks and 100
+comments. A second test takes every `--json` field name of gh and pins it as allowed or refused. A third fails on a table entry that no fixture
+uses, unless a comment gives the reason.
 
 **Rows.**
 
-- `sdk-graphql-reads`: the seven commands in the real sandbox against the stub, including more than 100 checks. The stub compares each request
-  with the expected rewritten query and refuses a real node id.
-- `sdk-graphql-refusals`: one command per subreason. The exact text, nothing upstream.
-- `pc-graphql-reads`: the same seven through the chain to real GitHub on `jikig-ai/soleur`, with the job's token.
-- `graphql-body-length`: in the premise probe, a changed body that is longer and one that is shorter arrive whole.
-- `rss-budget` runs after the GraphQL rows, so the peak includes the parser.
+- `pc-graphql-reads`: in the sandbox, through the chain, to real GitHub on `jikig-ai/soleur`: the seven commands and `gh pr diff`, once each in
+  their default form, on a pull request chosen at run time. The `session-rows` job gets `issues`, `pull-requests`, `checks` and `actions` read.
+- `sdk-graphql-stub`: in the sandbox against the stub, with synthetic answers: more than 100 checks, more than 100 comments, more than 30 items, a
+  hidden linked item, a clone of a fork, and refused project cards. The stub checks properties, not texts: no real node id,
+  `followRenames: false`, own repository only.
+- `sdk-graphql-refusals`: one command per subreason, `gh pr create` for `graphql-write`. The exact text, nothing upstream, and the command that the
+  text names then works.
+- `rss-budget`: first sends 400 queries at the limits and the fragment bomb of the security review through its own chain, then reads the peaks.
+  If the peak exceeds the budget, start the hook with a smaller `--max-semi-space-size`; if that is not enough, lower the limits.
 
 ## Implementation Phases
 
 Each phase starts with its failing tests.
 
-1. **PR 1.** `dockerfile-gh-install.test.ts` red, Dockerfile, `measure.test.sh`, `runner-gh` check, ship.
-2. **PR 2.** Text tests red, row red, texts and prompt, copy deck, CPO and copywriter, ship.
-3. **PR 3.** Reach script with a self-test on synthetic answers, job, dispatch, ADR-325, gate decision on #14892, ship.
-4. **PR 4a, the check.** Capture fixtures with gh 2.108.0; tests per construct and per refusal; `graphql-fields.ts`, `graphql-read.ts`.
-5. **PR 4b, the verdict.** Contract, classifier, interceptor, both adapters, path rule, bundle admission, subreasons on both sides.
-6. **PR 4c, texts and rows.** Refusal texts, prompt, copy deck, stub, rows, premise row, memory.
-7. **PR 4d, records.** ADR-325 amendment, C4, DPIA section 19, notice `b11-v4`, Article 30 tokens, runbook query, CLO attestation on the final
-   head, ship.
+1. **PR 1.** `dockerfile-gh-install.test.ts` red, Dockerfile, `measure.test.sh`, prompt flag, telemetry, event request, CPO, ship.
+2. **PR 3**, at the same time: script, job, synthetic issues, dispatch, ADR-325, gate decision on #14892, job removed, ship.
+3. **PR 2**, built next to PR 1 and merged after it: texts and row red, texts, copy deck, CPO and copywriter, ship.
+4. **PR 4a, the check**, after the gate: captures, tests per construct and per refusal, `graphql-fields.ts`, `graphql-read.ts`.
+5. **PR 4b, the verdict.** Contract, classifier, interceptor, adapters, path rule, bundle admission, Guard 8's package list, subreasons on both
+   sides, conformance rows with their freeze entries. Both subreason lists change in one commit.
+6. **PR 4c, texts and rows.** Refusal texts, prompt, copy deck, stub, rows, memory.
+7. **PR 4d, records.** Every row of the CLO's table in `plan-rulings.md`, C4, attestation on the final head, ship. Then the comments on #13946 and
+   #9853.
 
 ## Alternative Approaches Considered
 
@@ -247,36 +321,43 @@ Each phase starts with its failing tests.
 
 ## Files to Edit
 
-**PR 1:** `apps/web-platform/Dockerfile`, `apps/web-platform/test/infra/egress-chain/measure.test.sh`,
-`.github/workflows/egress-chain-measure.yml`
+**PR 1** (under `apps/web-platform/`): `Dockerfile`, `test/infra/egress-chain/{measure.test.sh,session-rows.ts}`, `server/agent-env.ts`,
+`test/agent-env.test.ts`, `server/credential-broker/{egress-policy,vend-agent-text}.ts`,
+`test/credential-broker/{egress-policy,vend-agent-text}.test.ts`, and the copy deck
 
-**PR 2:** `apps/web-platform/server/credential-broker/vend-agent-text.ts`, `apps/web-platform/test/credential-broker/vend-agent-text.test.ts`,
-`apps/web-platform/test/infra/egress-chain/session-rows.ts`, `knowledge-base/product/design/approvals/credential-vend-copy-deck.md`
+**PR 2** (under `apps/web-platform/`): `server/credential-broker/vend-agent-text.ts`, `server/kb-sync-held-agent-line.ts`,
+`server/egress-chain-notice-hook.ts`, their tests, `test/infra/egress-chain/session-rows.ts`. Also
+`knowledge-base/product/design/approvals/credential-vend-copy-deck.md`, and `.github/workflows/egress-chain-measure.yml` (path
+`server/approval/vend-rest-body.ts`)
 
-**PR 3:** `.github/workflows/egress-chain-measure.yml`,
-`knowledge-base/engineering/architecture/decisions/ADR-325-egress-credential-injection-is-a-property-of-the-hop.md`
+**PR 3:** `knowledge-base/engineering/architecture/decisions/ADR-325-egress-credential-injection-is-a-property-of-the-hop.md`
 
-**PR 4, code** (under `apps/web-platform/`): `package.json` and `package-lock.json` (`graphql` stays a devDependency at 16.14.2, because the
-hook inlines it; edit only if the closure test requires it), `server/credential-broker/{egress-policy,classify,intercept,intercept-contract,vend-limits,vend-audit-keys,vend-agent-text,b1-notice-version}.ts`,
-`server/egress-chain.ts`, `server/egress-chain/protocol.ts`, `server/egress-adapters/iron-proxy/handler.ts`,
-`server/egress-adapters/cloudflare/handler.ts`
+**PR 4, code** (under `apps/web-platform/`):
+`server/credential-broker/{egress-policy,classify,intercept,intercept-contract,vend-limits,vend-audit-keys,vend-agent-text,b1-notice-version}.ts`,
+`server/egress-chain.ts`, `server/egress-chain/protocol.ts`, `server/egress-adapters/iron-proxy/{handler,hook-service}.ts`,
+`server/egress-adapters/cloudflare/handler.ts`, `infra/cf-sandbox-trial/worker/src/egress-adapter.mjs` (refuses class `graphql`). `package.json`
+does not change: the hook inlines `graphql`, and no other server code imports it
 
-**PR 4, tests** (under `apps/web-platform/test/`): `credential-broker/{classify,egress-policy,intercept,intercept-contract,vend-agent-text,vend-audit,b11-notice-version}.test.ts`,
-`credential-broker/conformance/cases.ts`, `egress-chain.test.ts`, `egress-adapters/iron-proxy/{handler,hook-closure}.test.ts`,
-`infra/egress-chain/{session-rows.ts,sdk-sandbox-driver.mts,premise-probe.mjs,path-rules.json,clients.sh}`
+**PR 4, tests** (under `apps/web-platform/test/`):
+`credential-broker/{classify,egress-policy,intercept,intercept-contract,vend-agent-text,vend-audit,b11-notice-version,transport-boundary}.test.ts`
+(Guard 8: add exactly `graphql/language`, named in the CLO attestation),
+`credential-broker/conformance/{cases,harness-core,world}.ts`, `credential-broker/conformance/{run,verdict-freeze,row-ids}.test.ts` (rows 5, 17 and
+54f get subreasons), `egress-chain.test.ts`, `egress-adapters/iron-proxy/{handler,hook-closure}.test.ts` (two files more, package `graphql`),
+`egress-adapters/cloudflare/handler.test.ts`, `infra/egress-chain/{session-rows.ts,sdk-sandbox-driver.mts,path-rules.json,clients.sh}`. Also
+`.github/workflows/egress-chain-measure.yml` (permissions of `session-rows`)
 
-**PR 4, records:** ADR-325, `knowledge-base/engineering/architecture/diagrams/{model.c4,views.c4,model.likec4.json}`,
-`knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md`,
-`knowledge-base/legal/notices/credential-broker-b11-internal-notice.md`, `knowledge-base/legal/article-30-register.md`,
-`knowledge-base/product/design/approvals/credential-vend-copy-deck.md`, the `credential-broker-alerts.md` runbook
+**PR 4, records:** ADR-325, `knowledge-base/engineering/architecture/diagrams/{model.c4,views.c4,model.likec4.json}`, the copy deck, the
+`graphql-refused` row of `knowledge-base/engineering/operations/runbooks/credential-broker-alerts.md`, and under `knowledge-base/legal/`:
+`audits/2026-11-18-dpia-rescreen-egress-credential-injector.md`, `notices/credential-broker-b11-internal-notice.md`, `article-30-register.md`,
+`compliance-posture.md`, `legitimate-interest-assessments/2026-12-credential-broker-b1-b11-stores-lia.md`,
+`audits/2026-12-counsel-review-11637-{pr3b1,pr3b2,pr3c,pr3e}.md` (pointers), `audits/2026-12-26-d7-02b-french-counsel-retention-pack.md`
 
 ## Files to Create
 
 - **PR 1:** `apps/web-platform/test/dockerfile-gh-install.test.ts`
-- **PR 3:** `apps/web-platform/test/infra/egress-chain/graphql-reach.mjs`, `apps/web-platform/test/graphql-reach.test.ts`
+- **PR 3:** `apps/web-platform/test/infra/egress-chain/graphql-reach.mjs`
 - **PR 4:** `apps/web-platform/server/credential-broker/graphql-fields.ts`, `apps/web-platform/server/credential-broker/graphql-read.ts`,
-  `apps/web-platform/test/credential-broker/graphql-read.test.ts`,
-  `apps/web-platform/test/infra/egress-chain/capture-gh-queries.sh`,
+  `apps/web-platform/test/credential-broker/graphql-read.test.ts`, `apps/web-platform/test/infra/egress-chain/capture-gh-queries.sh`,
   `apps/web-platform/test/credential-broker/fixtures/gh-2.108.0-queries.json`, a CLO attestation in `knowledge-base/legal/audits/`
 
 ## Open Code-Review Overlap
@@ -286,10 +367,11 @@ hook inlines it; edit only if the closure test requires it), `server/credential-
 
 ## User-Brand Impact
 
-- **If this lands broken, the user experiences:** the agent's `gh pr view` or `gh issue view` on the dashboard chat page fails or shows partial
-  data as complete, or an approved pull request is not opened.
-- **If this leaks, the user's private repository content is exposed via:** a GraphQL query that reaches a repository outside the session and
-  whose answer the agent puts into the chat or a pull request.
+- **If this lands broken, the user experiences:** on the dashboard chat page, the agent reports a cut-off list, missing links or missing check
+  results as complete, and the owner merges or approves a change on it. Or the agent says a pull request is open when it is not, its text differs
+  from what the agent meant, or `gh pr view` fails.
+- **If this leaks, the user's private repository content is exposed via:** a GraphQL answer from a repository outside the session. The agent puts it
+  in the chat, where workspace members without access to that repository read it, or in a public pull request or comment, where anyone can.
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** one private repository shown to the wrong reader is enough to lose a customer.
 
@@ -324,15 +406,21 @@ discoverability_test:
   expected_output: "graphql-field"
 ```
 
-The three subreasons and two fault ops tell the causes apart in one event. No line holds query text, variables, names, ids or addresses.
+The five subreasons and two fault ops tell the causes apart in one event. No line holds query text, variables, names, ids or addresses.
 
 ## Architecture Decision (ADR/C4)
 
 ### ADR
 
-Amend ADR-325; no new ADR. PR 3 adds the measured token reach. PR 4 adds an amendment: the hook reads GraphQL, `inject` can carry a rewritten
-body, `/graphql` has two controls and not three, R38 is met for reads, writes stay refused, `--json id` prints an address. Its alternatives
-table gets the four rows of the brainstorm. Status stays `adopting`.
+Amend ADR-325; no new ADR. PR 3 adds the measured token reach. PR 4 adds an amendment and dated markers at the sentences it changes:
+
+- the hook reads GraphQL, and `inject` of class `graphql` carries a rewritten body; the closed list of rewrites;
+- `/graphql` has two controls and not three; R38 is met for reads, writes stay refused;
+- `--json id` prints an address, and the merge author's email is left out;
+- accepted residual: the hook checks a repository's name, while the token is bound to its id. If a repository is renamed during a session and its
+  name is reused, a new public repository of that name can be read, as anyone can without a credential. It ends with the chain.
+
+Its alternatives table gets the four rows of the brainstorm. Status stays `adopting`.
 
 ### C4 views
 
@@ -353,14 +441,14 @@ The ADR describes the code at merge. Production holds it only from the first fla
 ### Guard 1 — GraphQL gets the credential only when checked
 
 **Property.** No request to `/graphql` leaves with the credential unless every repository, id and field in it was resolved by the table to the
-session's own repositories.
+session's own repositories, by name.
 
-**Assembly.** One chokepoint: `rewriteGraphqlRead`, called from `classifyRequest` for the `graphql` route, which `matchPolicy` returns for every
-spelling. The walk starts at the root and has one lookup function for all fields. The path rule in `secretsPathRules` is the second place that
-must agree.
+**Assembly.** `matchPolicy` returns the `graphql` route for every spelling; `classifyRequest` is the only caller of `rewriteGraphqlRead`; the walk has
+one lookup for all fields. The table decides reach: its links into own kinds, its type conditions, and the session's repository list. The path rule
+in `secretsPathRules` must agree. The token's scope is the only control for a reused name.
 
-**Threat model.** Deliberate evasion by a prompt-injected agent. Accepted: linked items show the reference fields above, and `totalCount` of links
-as far as PR 3 measured it.
+**Threat model.** Deliberate evasion by a prompt-injected agent. Accepted: the reference fields of linked items, the settings of a fork's `parent`,
+the reused name above, and the use of the shared rate limit by large pages.
 
 **Mutation matrix:**
 
@@ -374,34 +462,43 @@ as far as PR 3 measured it.
 | 6 | `node(id:)` accepts an address with a listed name as a prefix (`o/r-private`), or a real node id | RED |
 | 7 | A variable's value is checked, but its default is used when the value is absent | RED |
 | 8 | A directive, a second operation or a subscription passes | RED |
-| 9 | Harness: the refusal test's case list is empty | RED |
-| 10 | Must pass: a query with other aliases, field order and white space than gh sends | GREEN |
+| 9 | `headRepository` or `parent` leads to the own-repository kind. A test walks the table and allows only the listed links into own kinds | RED |
+| 10 | An unlisted type condition keeps the outer kind | RED |
+| 11 | `constructor`, `toString` or `__proto__` as field, argument or variable is found through the prototype | RED |
+| 12 | The case is changed before the ASCII check (U+212A) | RED |
+| 13 | Two arguments of the same name: the first is checked, the second printed | RED |
+| 14 | The output is measured after printing, not during the walk | RED |
+| 15 | An `email` field is added to the table | RED |
+| 16 | Harness: the refusal test's case list is empty | RED |
+| 17 | Must pass: a query with other aliases, field order and white space than gh sends | GREEN |
 
 ### Guard 2 — GitHub receives only the hook's text
 
-**Property.** The body sent to `/graphql` is byte for byte the body that `rewriteGraphqlRead` returned.
+**Property.** The body sent to `/graphql` is byte for byte the body that `rewriteGraphqlRead` returned. Client values of variables can still be in it.
 
-**Assembly.** `inject` in `intercept.ts` sets the body and scans it; the `inject` arm of `handler.ts` is the only code that builds the forwarded
-request; iron-proxy applies it.
+**Assembly.** The `graphql` result of `classifyRequest` carries the body; `inject` in `intercept.ts` sets it and scans it; the `inject` arm of
+`handler.ts` builds the forwarded request; `guardRequestReply` is the last check before it is encoded; iron-proxy applies it. The Cloudflare adapter
+has its own `inject` arm.
 
-**Threat model.** Accidental drift between the core and the adapter. Accepted: a fault inside the pinned injector, covered by the premise row.
+**Threat model.** Accidental drift between the core and an adapter. Accepted: a fault inside the pinned injector, covered by the session rows.
 
 **Mutation matrix:**
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | `handler.ts` uses `req.body()` although the verdict has a body | RED |
+| 1 | `handler.ts` uses `req.body()` for class `graphql` | RED |
 | 2 | An empty verdict body is forwarded, so iron-proxy keeps the client's | RED |
-| 3 | The stand-in scan runs before the rewrite only | RED |
-| 4 | A REST write's body goes through the printer | RED |
+| 3 | The stand-in scan runs only on the client's body | RED |
+| 4 | A verdict for a REST write carries a body | RED |
 | 5 | The conformance runner reports 0 GraphQL rows and exits 0 | RED |
-| 6 | Must pass: a rewritten body longer than the client's, and one shorter | GREEN |
+| 6 | Must pass: a rewritten body longer than the client's, and a shorter one from a query padded with blanks | GREEN |
 
 ### Guard 3 — the gh in the image is the named one
 
 **Property.** The gh binary in the image and in the session rows comes from the package whose sha256 is in the Dockerfile.
 
-**Assembly.** The one `RUN` layer that installs gh, `measure.test.sh`, and the fixture file's version. No other line may install gh.
+**Assembly.** The one `RUN` layer that installs gh and checks `gh --version` as found on `PATH`, `measure.test.sh`, and the fixture file's version. No
+other line may install gh.
 
 **Threat model.** Accidental drift. Anchor: the sha256 must match bytes on GitHub's release, which the commit cannot change.
 
@@ -410,15 +507,15 @@ request; iron-proxy applies it.
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | `sha256sum -c` is removed, or its failure ignored | RED |
-| 2 | A second gh install from apt is added after the first | RED |
+| 2 | A second gh install, or the GitHub CLI apt source, is added after the first | RED |
 | 3 | `GH_VERSION` changes and the fixtures do not | RED |
 | 4 | The Dockerfile test finds no gh layer and passes | RED |
 | 5 | Must pass: the layer is split over more lines | GREEN |
 
 ## Infrastructure, Encryption and Task Design
 
-No new server, secret, vendor, store, connection or workflow. PR 3 adds one job and one input to a workflow that already has a dispatch
-trigger, so those three sections do not apply.
+No new server, secret, vendor, store, connection or workflow. PR 3's job runs by dispatch from its branch and is removed before the merge, so those
+three sections do not apply.
 
 ## Scope Check
 
@@ -444,14 +541,15 @@ trigger, so those three sections do not apply.
 |---|---|---|
 | PRs 1 to 4 | asks 1–11 | asked |
 | `gh pr checks`, `gh issue list`, `gh repo view` | — | inferred — justification: they use the same queries and node kinds, and the owner accepted them in the brainstorm's scope |
-| Fixture capture script and version test | — | inferred — justification: without them a new gh breaks the reads unnoticed |
-| Cloudflare adapter refusal | — | inferred — justification: the verdict type changes, and an adapter that ignores the body would send the client's |
-| Runbook query | — | inferred — justification: observability rule for refused shapes |
+| Fixture capture script | — | inferred — justification: TR7 asks for real captures, and one command keeps a gh update cheap |
+| `--allow-escape-sequences`, telemetry and event request | — | inferred — justification: gh 2.108.0 breaks the log command and adds two outgoing requests |
+| Cloudflare adapter change | — | inferred — justification: the verdict type changes, and an adapter that ignores the body would send the client's |
+| Runbook row | — | inferred — justification: the existing table names the refusal and becomes wrong |
 
 ### Split Assessment
 
 - Subsystems touched: 5 — `apps/web-platform/server`, `apps/web-platform/test`, `.github/workflows`, `knowledge-base/engineering`, `knowledge-base/legal`
-- Planned files: about 45 | Estimated changed lines: about 3,000 (PR 1: 150, PR 2: 250, PR 3: 400, PR 4: 2,200)
+- Planned files: about 60 | Estimated changed lines: about 3,000 (PR 1: 250, PR 2: 350, PR 3: 250, PR 4: 2,150)
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: split — the four pull requests above. PR 4 stays whole, because the check may not merge without its legal records.
 
@@ -462,57 +560,67 @@ trigger, so those three sections do not apply.
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** feasible in the hook. For `/graphql` the hook and the token's scope are the only controls. The CTO advised doing PR 4 later; the
-owner chose now.
+**Assessment:** seven rulings at plan review, all applied. For `/graphql` the hook and the token's scope are the only controls. The CTO advised doing
+PR 4 later; the owner chose now.
 
 ### Legal
 
 **Status:** reviewed
-**Assessment:** PR 4 can merge dark with memo section 19, notice `b11-v4`, the ADR text and an attestation in the same pull request. Transfers are
-measured first. Re-open triggers r3 and r9 do not fire. Allowed reads write no line, so r4 does not fire.
+**Assessment:** design approved with edits (2026-12-28), all applied. Gate B-6 is met for reads if PR 3 passes; none of r3, r4, r8, r9 and r10 fires.
+PRs 1 to 3 may go ahead. PR 2 needs no record change unless it adds an endpoint, a body member or a card field. No flag-on is covered.
 
 ### Product
 
 **Status:** reviewed
-**Assessment:** opening a pull request matters most. No UI file changes, so no wireframe is due. The copywriter reviews the agent texts of PRs 2
-and 4.
+**Assessment:** CPO sign-off with conditions (2026-12-28), all applied. PRs 1 to 3 may start; PR 4's policy code waits for the gate. No UI file
+changes, so no wireframe is due. Final texts go to the CPO, then to the copywriter.
 
 **Brainstorm-recommended specialists:** `soleur:marketing:copywriter`, in PRs 2 and 4.
 
 ## Acceptance Criteria
 
-1. The image build fails when the gh package's sha256 differs. The `runner-gh` check prints 2.108.0.
-2. `sdk-open-pull-request` passes: one card, one POST after approval, no second pull request.
-3. ADR-325 holds PR 3's dated result before PR 4's policy code is written, and #14892 records the gate decision.
-4. `sdk-graphql-reads` and `pc-graphql-reads` pass for `gh pr list`, `gh pr view`, `gh pr checks`, `gh issue list`, `gh issue view`,
-   `gh repo view` and `gh repo clone`, and for a pull request with more than 100 checks.
-5. `sdk-graphql-refusals` passes: one command per subreason, its exact text, nothing upstream.
-6. Each row of the three mutation matrices was run and gave its expected result. The list is in the pull request.
-7. The hook and injector peak stays at or below 262,144 kB after the GraphQL rows.
-8. With the flag off, no broker module is loaded by a session (`dark-boundary.test.ts`), and the flag reads 0 in dev and prd at each merge.
-9. The CPO approved the agent texts of PRs 2 and 4. The CLO attested PR 4's final head.
-10. No log line, fixture or workflow output holds a private repository's name, a credential or query text from a session.
+1. The image build fails when the gh package's sha256 differs, and prints `SOLEUR_GH_INSTALLED` with 2.108.0. The job-log command works in the
+   sandbox, and no request for event subscriptions goes upstream.
+2. `sdk-open-pull-request` passes: one card and one POST for the first request. A repeat shows the already-used text and a new card, no second POST.
+3. ADR-325 holds PR 3's dated result before PR 4's policy code is written, and #14892 records a decision for each of the eight checks.
+4. `pc-graphql-reads` passes for `gh pr list`, `gh pr view`, `gh pr checks`, `gh issue list`, `gh issue view`, `gh repo view` and
+   `gh repo clone`.
+5. `sdk-graphql-stub` passes: over 100 checks and comments, a cut-off list, a hidden linked item that does not fail the command, a fork's clone.
+6. `sdk-graphql-refusals` passes: one command per subreason, its exact text, nothing upstream, and the command it names then works.
+7. Each row of the three mutation matrices was run and gave its expected result. The list is in the pull request.
+8. The hook and injector peak stays at or below 262,144 kB after 400 queries at the limits.
+9. With the flag off, no broker module is loaded by a session (`dark-boundary.test.ts`), and the flag reads 0 in dev and prd at each merge.
+10. The CPO approved the agent texts of PRs 1, 2 and 4. The CLO attested PR 4's final head against the eight points in `plan-rulings.md`, and
+    that no email address is requested.
+11. No log line, fixture or workflow output holds a private repository's content, a private name that is not already public, a credential, or query
+    text from a session.
 
 ## Test Scenarios
 
 - A query names an own and another repository under two aliases → `graphql-repository`, nothing sent.
 - A fragment used on an own and on a linked issue → the linked one is limited to reference fields.
-- `node(id:)` with an own address, an address of another repository, one with a suffix, and a real id → only the first passes.
-- A session repository was renamed and its old name reused → GitHub answers "not found", never the other repository.
+- `node(id:)` with an own address, another repository's, one with a suffix, a leading zero, `#fragment`, an upper-case host, and a real id → only the
+  first passes.
+- A session repository was renamed and its old name is not reused → an error. The name is reused → the hook cannot tell; a private new repository
+  returns nothing, a public one is readable as without a credential.
 - An own repository with capital letters in its name → later pages still work.
 - A linked issue in a private repository the token cannot see → the own issue is shown, the command succeeds.
-- A 64 KiB + 1 body, 4,001 tokens, depth 25, a fragment cycle, invalid UTF-8, a byte order mark → `graphql-form`.
-- The flag turns off while a query is checked → refused, no credential.
+- A body of 16 KiB + 1, 1,001 tokens, depth 25, a fragment cycle, the 195 MB fragment bomb, invalid UTF-8, a byte order mark → `graphql-form`.
+- `gh pr view --json autoMergeRequest` → GitHub is not asked for the email.
+- `gh repo clone soleur` and `gh issue list --assignee @me` → `graphql-field` with the way out.
+- `rewriteGraphqlRead` is synchronous, and there is no await between the gate and the inject. So the flag is read once per request.
 
 ## Risks
 
 | Risk | Response |
 |---|---|
-| PR 3 fails the gate | PRs 1 and 2 still stand; #14892 records the reason |
+| PR 3 fails the gate | PRs 1 and 2 still stand; PR 2's texts read correctly without PR 4 |
 | The App token reads more or less than the workflow token | Measured before any flag-on, dev included (#13946) |
-| The parser exceeds the memory budget | Tight limits, and the memory row runs after the GraphQL rows |
-| A gh update changes its queries | Fixture version test and rows fail before merge |
-| ADR, notice or C4 count conflicts with another pull request | Re-check against main just before merge |
+| The parser exceeds the memory budget | Tight limits, a burst row, a smaller young generation as second lever |
+| A gh update changes its queries | Missing captures and the rows fail before merge |
+| A repository renamed during a session gives "not found" over GraphQL, while REST redirects | Accepted: a new session starts only with the current name |
+| github.com is down during an image build | The build fails, as the OpenCode download already does. The CTO accepts it |
+| PRs 1 and 2 edit the same files; ADR, notice or C4 count conflicts with other work | Fixed merge order, and a check against main just before merge |
 
 ## Non-Goals
 
@@ -526,3 +634,8 @@ and 4.
 - Do not lower-case the address sent to `resource(url:)`; a repository with capitals would silently lose its later pages.
 - Do not log a parser error: graphql-js puts query text in the message.
 - `vend-rest-body.ts` refuses a title that ends in a line break. The prompt's command must not read the title from a file.
+- Import `graphql/language`, not its `index.mjs`: the package has no types for that file.
+- A bare `"github.com"` string in the new files fails the census of inject hosts. Use `GITHUB_HOST`.
+- Section 19 must not say that GitHub gets only text that Soleur wrote: the agent's variable values pass.
+- `graphql_refused` in `sdk-sandbox-driver.mts` runs `gh pr list`, which PR 4 allows. Use `gh pr create` there.
+
