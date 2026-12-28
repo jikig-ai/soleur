@@ -369,7 +369,7 @@ plugins/soleur/test/roadmap-reconcile.test.sh	6846	measured
 plugins/soleur/test/rtk-grammar-parity.test.sh	70	measured
 plugins/soleur/test/schedule-skill-once.test.sh	85	measured
 plugins/soleur/test/schedule-task-design.test.sh	96	measured
-plugins/soleur/test/scheduled-egress-injector-watch.test.sh	1740	floor
+plugins/soleur/test/scheduled-egress-injector-watch.test.sh	92000	measured
 plugins/soleur/test/scheduled-keyward-host-watch.test.sh	1746	floor
 plugins/soleur/test/scheduled-realtime-probe-guard.test.sh	424	measured
 plugins/soleur/test/scripts-shard-manifest.test.sh	739	measured
@@ -435,7 +435,6 @@ scripts/always-on-ledger	67	measured
 scripts/anthropic-admin-key-6297	1729	measured
 scripts/anthropic-double-bill-8611	78	measured
 scripts/approval-decide-ws-quiet-14596	1723	floor
-scripts/arm-token-revisit-12229	1340	measured
 scripts/assert-dependabot-drain-live	157	measured
 scripts/assert-dependabot-drain-unit	4717	measured
 scripts/audit-dev-scheduled-shapes	590	measured
@@ -888,7 +887,9 @@ tests/scripts/weakness-miner	7386	measured
 tests/scripts/web-host-birth-gate	1905	measured
 tests/scripts/web-host-replace-gate	6236	measured
 tests/scripts/web-platform-plan-time-data	991	measured
+tests/scripts/web1-ac2-wire-proof	1723	floor
 tests/scripts/web1-host-quiesce-workflow	1723	floor
+tests/scripts/web1-host-replace-workflow	1723	floor
 tests/scripts/web1-hostkey-gate	1723	floor
 tests/scripts/web1-hostkey-workflow	1723	floor
 tests/scripts/web1-mgmt-failover-gate	1723	floor

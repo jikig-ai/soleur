@@ -13,6 +13,7 @@ import hashlib
 import ipaddress
 import json
 import math
+import pathlib
 import re
 import sys
 from typing import Any
@@ -96,7 +97,31 @@ RFC5737_TEST_NETS = (
 
 # Canonical management-failover infrastructure constants (CTO rulings 2026-12-23).
 CANONICAL_MGMT_WORKFLOW = ".github/workflows/web1-mgmt-failover.yml"
+def _derive_primary_web_deploy_service() -> str:
+    """Derive primary web-host deploy service URL from apps/web-platform/infra/variables.tf (#12910 ratchet)."""
+    candidates = [
+        pathlib.Path(__file__).resolve().parents[2] / "apps/web-platform/infra/variables.tf",
+        pathlib.Path.cwd() / "apps/web-platform/infra/variables.tf",
+    ]
+    for vars_tf in candidates:
+        if not vars_tf.is_file():
+            continue
+        try:
+            for line in vars_tf.read_text(encoding="utf-8").splitlines():
+                if line.lstrip().startswith("#"):
+                    continue
+                if re.search(r'luks_monitor_profile\s*=\s*"primary"', line):
+                    m = re.search(r'private_ip\s*=\s*"(10\.0\.1\.[0-9]{1,3})"', line)
+                    if m:
+                        return f"https://{m.group(1)}:9443"
+                    return ""
+        except OSError:
+            return ""
+    return ""
+
+
 CANONICAL_BASTION_SSH_SERVICE = "ssh://10.0.1.70:22"
+CANONICAL_WEB1_DEPLOY_SERVICE = _derive_primary_web_deploy_service()
 CANONICAL_WEB2_DEPLOY_SERVICE = "https://10.0.1.11:9443"
 CANONICAL_DEPLOY_CA_POOL = "/etc/soleur/webhook-tls-ca.pem"
 
@@ -1145,6 +1170,183 @@ def check_semantic_allowlist(manifest: dict[str, Any]) -> None:
             raise ManifestError("semantic_allowlist", "R automount must be literal boolean false")
         if inputs["prevent_destroy"] is not True:
             raise ManifestError("semantic_allowlist", "R prevent_destroy must be literal boolean true")
+    elif phase == "APEX_UPDATE":
+        if cmd["workflow"] != CANONICAL_REPLACE_WORKFLOW:
+            raise ManifestError("semantic_allowlist", f"APEX_UPDATE workflow must be {CANONICAL_REPLACE_WORKFLOW}")
+        if cmd["kind"] != "terraform_saved_plan_apply":
+            raise ManifestError("semantic_allowlist", "APEX_UPDATE requires command.kind == 'terraform_saved_plan_apply'")
+        if targets != ["cloudflare_record.app"]:
+            raise ManifestError("semantic_allowlist", "APEX_UPDATE targets must be exactly ['cloudflare_record.app']")
+        if (
+            ident["identity_phase"] != "post_create"
+            or ident["new_server_id"] is None
+            or manifest["prior_attestation_sha256"] is None
+        ):
+            raise ManifestError(
+                "semantic_allowlist",
+                "APEX_UPDATE requires identity_phase == 'post_create', non-null new_server_id, and non-null prior_attestation_sha256",
+            )
+        want_keys = {"route", "proxied", "record_type", "target_host", "target_ipv4", "lb_exit_bundle_sha256"}
+        if set(inputs.keys()) != want_keys:
+            raise ManifestError("semantic_allowlist", f"APEX_UPDATE inputs must be exactly {sorted(want_keys)}")
+        if inputs["route"] != "apex_primary" or inputs["proxied"] is not True or inputs["record_type"] != "A":
+            raise ManifestError("semantic_allowlist", "APEX_UPDATE must be proxied A record for route 'apex_primary'")
+        if inputs["target_host"] != CANONICAL_WEB1_KEY:
+            raise ManifestError("semantic_allowlist", f"APEX_UPDATE target_host must be {CANONICAL_WEB1_KEY!r}")
+        _require_public_or_test_ipv4(inputs["target_ipv4"], "semantic_allowlist", "APEX_UPDATE target_ipv4")
+        lb_exit_sha = _require_regex(
+            inputs["lb_exit_bundle_sha256"], HEX64_RE, "semantic_allowlist", "APEX_UPDATE lb_exit_bundle_sha256"
+        )
+        if lb_exit_sha == manifest["evidence_bundle"]["bundle_sha256"]:
+            raise ManifestError(
+                "semantic_allowlist",
+                "APEX_UPDATE lb_exit_bundle_sha256 must be distinct from evidence_bundle.bundle_sha256",
+            )
+    elif phase == "DEPLOY_FAILBACK":
+        if cmd["workflow"] != CANONICAL_REPLACE_WORKFLOW:
+            raise ManifestError("semantic_allowlist", f"DEPLOY_FAILBACK workflow must be {CANONICAL_REPLACE_WORKFLOW}")
+        if cmd["kind"] != "terraform_saved_plan_apply":
+            raise ManifestError("semantic_allowlist", "DEPLOY_FAILBACK requires command.kind == 'terraform_saved_plan_apply'")
+        if targets != ["cloudflare_zero_trust_tunnel_cloudflared_config.web"]:
+            raise ManifestError("semantic_allowlist", "DEPLOY_FAILBACK targets must be exactly tunnel config")
+        if (
+            ident["identity_phase"] != "post_create"
+            or ident["new_server_id"] is None
+            or manifest["prior_attestation_sha256"] is None
+        ):
+            raise ManifestError(
+                "semantic_allowlist",
+                "DEPLOY_FAILBACK requires identity_phase == 'post_create', non-null new_server_id, and non-null prior_attestation_sha256",
+            )
+        want_keys = {
+            "route",
+            "target_service",
+            "ca_pool",
+            "no_tls_verify",
+            "allow_ssh_failback",
+            "restore_readback_bundle_sha256",
+        }
+        if set(inputs.keys()) != want_keys:
+            raise ManifestError("semantic_allowlist", f"DEPLOY_FAILBACK inputs must be exactly {sorted(want_keys)}")
+        if inputs["route"] != "deploy_failback":
+            raise ManifestError("semantic_allowlist", "DEPLOY_FAILBACK route must be 'deploy_failback'")
+        if not CANONICAL_WEB1_DEPLOY_SERVICE or inputs["target_service"] != CANONICAL_WEB1_DEPLOY_SERVICE:
+            raise ManifestError(
+                "semantic_allowlist",
+                f"DEPLOY_FAILBACK target_service must be canonical {CANONICAL_WEB1_DEPLOY_SERVICE or '<unresolved>'} (got {inputs['target_service']!r})",
+            )
+        if inputs["ca_pool"] != CANONICAL_DEPLOY_CA_POOL:
+            raise ManifestError("semantic_allowlist", f"DEPLOY_FAILBACK ca_pool must be {CANONICAL_DEPLOY_CA_POOL}")
+        if inputs["no_tls_verify"] is not False:
+            raise ManifestError("semantic_allowlist", "DEPLOY_FAILBACK no_tls_verify must be literal boolean false")
+        if inputs["allow_ssh_failback"] is not False:
+            raise ManifestError("semantic_allowlist", "DEPLOY_FAILBACK allow_ssh_failback must be literal boolean false")
+        rst_rb_sha = _require_regex(
+            inputs["restore_readback_bundle_sha256"],
+            HEX64_RE,
+            "semantic_allowlist",
+            "DEPLOY_FAILBACK restore_readback_bundle_sha256",
+        )
+        if rst_rb_sha == manifest["evidence_bundle"]["bundle_sha256"]:
+            raise ManifestError(
+                "semantic_allowlist",
+                "DEPLOY_FAILBACK restore_readback_bundle_sha256 must be distinct from evidence_bundle.bundle_sha256",
+            )
+    elif phase == "FINAL_RELEASE":
+        if cmd["workflow"] != CANONICAL_REPLACE_WORKFLOW:
+            raise ManifestError("semantic_allowlist", f"FINAL_RELEASE workflow must be {CANONICAL_REPLACE_WORKFLOW}")
+        if cmd["kind"] != "readback_verify":
+            raise ManifestError("semantic_allowlist", "FINAL_RELEASE requires command.kind == 'readback_verify'")
+        if targets != [] or cmd["saved_plan_sha256"] is not None or cmd["secret_refs"] != []:
+            raise ManifestError(
+                "semantic_allowlist",
+                "FINAL_RELEASE requires empty targets, saved_plan_sha256=null, and empty secret_refs",
+            )
+        if (
+            ident["identity_phase"] != "post_create"
+            or ident["new_server_id"] is None
+            or manifest["prior_attestation_sha256"] is None
+            or ident["rendered_template_sha256"] is None
+            or ident["app_image_digest"] is None
+            or ident["hetzner_image_id"] is None
+        ):
+            raise ManifestError(
+                "semantic_allowlist",
+                "FINAL_RELEASE requires post_create identity with non-null server/template/image/attestation bindings",
+            )
+        want_keys = {
+            "stage",
+            "expected_host",
+            "release_sha",
+            "allow_web2_exception",
+            "deploy_failback_readback_sha256",
+        }
+        if set(inputs.keys()) != want_keys:
+            raise ManifestError("semantic_allowlist", f"FINAL_RELEASE inputs must be exactly {sorted(want_keys)}")
+        if inputs["stage"] != "final_release_gate":
+            raise ManifestError("semantic_allowlist", "FINAL_RELEASE stage must be 'final_release_gate'")
+        if inputs["expected_host"] != CANONICAL_WEB1_KEY:
+            raise ManifestError("semantic_allowlist", f"FINAL_RELEASE expected_host must be {CANONICAL_WEB1_KEY!r}")
+        rel_sha = _require_regex(inputs["release_sha"], HEX40_RE, "semantic_allowlist", "FINAL_RELEASE release_sha")
+        if rel_sha != cmd["commit_sha"]:
+            raise ManifestError("semantic_allowlist", "FINAL_RELEASE release_sha must equal command.commit_sha")
+        if inputs["allow_web2_exception"] is not False:
+            raise ManifestError("semantic_allowlist", "FINAL_RELEASE allow_web2_exception must be literal boolean false")
+        df_rb_sha = _require_regex(
+            inputs["deploy_failback_readback_sha256"],
+            HEX64_RE,
+            "semantic_allowlist",
+            "FINAL_RELEASE deploy_failback_readback_sha256",
+        )
+        if df_rb_sha == manifest["evidence_bundle"]["bundle_sha256"]:
+            raise ManifestError(
+                "semantic_allowlist",
+                "FINAL_RELEASE deploy_failback_readback_sha256 must be distinct from evidence_bundle.bundle_sha256",
+            )
+    elif phase == "UNPAUSE":
+        if cmd["workflow"] != CANONICAL_REPLACE_WORKFLOW:
+            raise ManifestError("semantic_allowlist", f"UNPAUSE workflow must be {CANONICAL_REPLACE_WORKFLOW}")
+        if cmd["kind"] != "readback_verify":
+            raise ManifestError("semantic_allowlist", "UNPAUSE requires command.kind == 'readback_verify'")
+        if targets != [] or cmd["saved_plan_sha256"] is not None or cmd["secret_refs"] != []:
+            raise ManifestError(
+                "semantic_allowlist",
+                "UNPAUSE requires empty targets, saved_plan_sha256=null, and empty secret_refs",
+            )
+        if (
+            ident["identity_phase"] != "post_create"
+            or ident["new_server_id"] is None
+            or manifest["prior_attestation_sha256"] is None
+        ):
+            raise ManifestError(
+                "semantic_allowlist",
+                "UNPAUSE requires identity_phase == 'post_create', non-null new_server_id, and non-null prior_attestation_sha256",
+            )
+        want_keys = {
+            "stage",
+            "expected_host",
+            "b5_bundle_sha256",
+            "require_b5_inventory_match",
+            "allow_partial_unpause",
+        }
+        if set(inputs.keys()) != want_keys:
+            raise ManifestError("semantic_allowlist", f"UNPAUSE inputs must be exactly {sorted(want_keys)}")
+        if inputs["stage"] != "unpause_gate":
+            raise ManifestError("semantic_allowlist", "UNPAUSE stage must be 'unpause_gate'")
+        if inputs["expected_host"] != CANONICAL_WEB1_KEY:
+            raise ManifestError("semantic_allowlist", f"UNPAUSE expected_host must be {CANONICAL_WEB1_KEY!r}")
+        b5_sha = _require_regex(
+            inputs["b5_bundle_sha256"], HEX64_RE, "semantic_allowlist", "UNPAUSE b5_bundle_sha256"
+        )
+        if b5_sha == manifest["evidence_bundle"]["bundle_sha256"]:
+            raise ManifestError(
+                "semantic_allowlist",
+                "UNPAUSE b5_bundle_sha256 must be distinct from evidence_bundle.bundle_sha256",
+            )
+        if inputs["require_b5_inventory_match"] is not True:
+            raise ManifestError("semantic_allowlist", "UNPAUSE require_b5_inventory_match must be literal boolean true")
+        if inputs["allow_partial_unpause"] is not False:
+            raise ManifestError("semantic_allowlist", "UNPAUSE allow_partial_unpause must be literal boolean false")
     else:
         raise ManifestError(
             "semantic_allowlist",
@@ -1307,10 +1509,25 @@ def main(argv: list[str]) -> int:
                     mismatches.append("new_hetzner_image_id")
                 if att["provider_pins"] != ident["provider_pins"]:
                     mismatches.append("provider_pins")
-                if manifest["phase"] == "HOSTKEY_CAPTURE":
+                if manifest["phase"] in {
+                    "HOSTKEY_CAPTURE",
+                    "IDENTITY_ATTEST",
+                    "VERIFY",
+                    "LB_REPOINT",
+                    "APEX_UPDATE",
+                    "RESTORE",
+                    "DEPLOY_FAILBACK",
+                    "FINAL_RELEASE",
+                    "POST_RELEASE_VERIFY",
+                    "UNPAUSE",
+                }:
                     if att["host_name"] not in {'web-1', 'soleur-web-1'}:
                         mismatches.append("host_name")
+                if manifest["phase"] == "HOSTKEY_CAPTURE":
                     if att["primary_ip"]["address"] != manifest["command"]["inputs"]["admin_ips_vantage_ipv4"]:
+                        mismatches.append("primary_ip.address")
+                elif manifest["phase"] == "APEX_UPDATE":
+                    if att["primary_ip"]["address"] != manifest["command"]["inputs"]["target_ipv4"]:
                         mismatches.append("primary_ip.address")
                 if mismatches:
                     raise ManifestError(

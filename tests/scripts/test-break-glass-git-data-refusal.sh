@@ -505,6 +505,7 @@ if [[ -f "$GATE_LIB" ]]; then
   _p="$TMP/ts1-module-indexed-addr-only.json"
   _bg_mk_plan "$_p" "[$(_bg_rc_entry 'module.git_data.hcloud_volume.git_data_luks[0]' '' '' '["update"]')]"
   _bg_assert_gate "TS-1: address-only module-indexed protected resource refuses (contains arm)" "$_p" 1 "module.git_data.hcloud_volume.git_data_luks[0]"
+  _bg_assert_gate "TS-1: the refusal explains a pending volume update (#14762)" "$_p" 1 "A pending in-place UPDATE of hcloud_volume.git_data_luks"
 
   _p="$TMP/ts1-deposed.json"
   _bg_mk_plan "$_p" "[$(_bg_rc_entry 'hcloud_server.git_data' 'hcloud_server' 'git_data' '["no-op"]'),$(_bg_rc_entry 'hcloud_server.git_data' 'hcloud_server' 'git_data' '["delete"]' '' '"deposed":"abcd1234"')]"

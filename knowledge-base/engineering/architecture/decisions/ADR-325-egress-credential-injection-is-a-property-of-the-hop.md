@@ -330,3 +330,39 @@ Takes effect on the merge of PR #14745. Appended; the dated text above is edited
 | A check in the core that models the injector's path matching | A second copy of the injector's rules, which can drift. The stand-in makes it unnecessary; it survives only as the fallback above (CTO E7) |
 | Render two spellings of each path | Letter case has more than two spellings. Lowercasing the target gives one (CTO E6) |
 | Look up repository ids with a separate GitHub read at the mint | The mint reply already carries them (CTO E8) |
+
+## Amendment — 2026-12-27 (#14436): we build the injector image ourselves
+
+Takes effect on the merge of PR #14790 for the build and publish path, and on the merge of the re-pin pull request for production. Until then the pin stays upstream's v0.56.0 image. Appended; the dated text above is not edited. Rulings: `knowledge-base/project/specs/archive/20261227-192300-feat-one-shot-14436-iron-proxy-self-build/decision-challenges.md` (CTO and CLO, 2026-12-27). The owner decided on 2026-12-27 to build now, which ends the CTO's hold until 2027-01-25. Status stays `adopting`; `FLAG_CREDENTIAL_BROKER` stays off.
+
+**Why.** The bar for the image is a whole-image scan with no fixable critical, high or unknown finding. No upstream release meets it: v0.56.0 has 58 such findings and v0.65.0, the newest, has 23 (Grype 0.119.0, database of 2026-12-27). Our build from upstream commit `aa1d2c01`, three commits after v0.65.0, has none.
+
+**Decision.**
+
+1. **We publish the image; upstream still writes the code.** The source is an unmodified upstream commit, checked to be on upstream's main and after its release tag. We carry no patch and no fork.
+2. **The reviewed recipe is the root of trust.** One file per tag under `apps/web-platform/infra/iron-proxy-build/` names the commit, the build images and the BuildKit by digest, and the expected sha256 of the binary and digest of the index. The build is reproducible: another machine must reach the same digest, or it stops. So what the owner approves is a digest that was built and tested before, not whatever a run happens to produce. A published recipe is never edited and a tag is never reused.
+3. **Base image: distroless.** `gcr.io/distroless/static-debian13:nonroot`, by digest. It has no shell and no package manager, and it names its operating system, which the scan needs to be believed.
+4. **Publishing has an owner gate and is split by privilege.** `approve` waits for the owner's click and checks that the gate is real. `publish-ghcr` builds, scans and pushes; it cannot sign. `sign-ghcr` signs; it builds nothing. `mirror-zot` copies. The signing identity is unchanged, so nothing that verifies has to change.
+5. **Publishing and using are separate.** The pin file has a `candidate` row for what may be published and the pin for what releases read. Publishing never moves the pin.
+6. **A clean scan must be proven.** The scanner has to find a planted vulnerable package first, name the system and list Go modules and system packages. The daily watcher and the build share one classifier.
+7. **No separate build attestation now.** The reproducible digest and the signature carry the claim.
+
+**Consequences.**
+
+- Keeping the image free of known flaws is now our work. The rebuild times and steps are in `knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md`. There is no automatic rebuild; that is looked at again at flag-on or after the third rebuild.
+- The watcher also fails when an upstream release stays unreviewed too long, because our tag no longer follows upstream's.
+- `mode=mirror` cannot restore the v0.56.0 pin any more. The runbook has the restore steps.
+- A BuildKit rotation can make an unpublished recipe unpublishable; it then needs the next tag.
+- The owner's click is a rule, not a wall: an agent session that holds the owner's login could approve through the API. No setting prevents that.
+- The approval covers this workflow on `main`. Someone who can push a branch can also run a changed copy of a workflow there and push an image to our tag. So the claim is "no **signed** image without the approval", not "no image": the signing identity is this workflow on `main`, releases read by digest and check that signature, and a tag that holds other bytes stops the next publish.
+
+**Alternatives considered.**
+
+| Alternative | Why not |
+|---|---|
+| Upstream's newest image (v0.65.0) | 23 fixable critical, high or unknown findings |
+| Upstream's main at `423f947` | Scans clean, but a tunnel our hook refuses answers 503 there instead of 403, and two probe rows fail |
+| Alpine with `apk upgrade` | Reaches zero, but the result changes from day to day and cannot be reproduced |
+| `scratch` | Names no operating system, so the scan cannot be believed |
+| A second workflow for signing | A new signing identity that every verifier would have to accept |
+| Hand the image to the signing job as an Actions artifact | An artifact of a public repository is a public copy (CLO ruling L3) |

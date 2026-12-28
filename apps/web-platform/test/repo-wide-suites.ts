@@ -186,6 +186,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/server/watchdog-workflow-idempotence.test.ts",
   "test/service-tools.test.ts",
   "test/supabase-migrations/117-reconcile-ownership-rpc-comments-multi-owner.test.ts",
+  "test/untrusted-content-wiring.test.ts",
   "test/workspace-cleanup.test.ts",
   "test/workspace-resolver-id-shape-guard.test.ts",
   // PR #13387 review (E10): reads the flag-set-role flip map under plugins/ to pin the pause-flag wiring

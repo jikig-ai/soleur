@@ -1256,6 +1256,7 @@ CZ_CLASSES=(
   '*.test.js|non-production|test'
   '.github/scripts/test/*|non-production|test'
   'apps/factory-orchestrator/infra/tests/runner-closed-sets.sh|non-production|test (sourced by apps/factory-orchestrator/infra/main.test.sh; its init runs only in throwaway temp-dir copies and fixtures, never against real state)'
+  'scripts/web1-ac2-hcloud-wire-proof.py|non-production|test (AC2 Layer 1 loopback HCLOUD_ENDPOINT wire-capture harness; runs terraform init only in throwaway TemporaryDirectory with local state and zero remote/R2 backend; Ref #14081)'
   'apps/web-platform/test/fixtures/destroy-ask-corpus.json|non-production|fixture'
   'apps/web-platform/infra/sentry/README.md|non-production|doc'
   'plugins/soleur/skills/deploy/references/hetzner-setup.md|non-production|doc'

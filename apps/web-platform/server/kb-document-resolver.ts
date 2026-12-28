@@ -11,7 +11,6 @@
 // from this module so the document resolver and the agent sandbox cwd share
 // one source of truth for the active-workspace path.
 
-import { readFile } from "fs/promises";
 import path from "path";
 
 import * as Sentry from "@sentry/nextjs";
@@ -21,6 +20,7 @@ import {
 } from "@/lib/supabase/tenant";
 import { reportSilentFallback, mirrorWithDebounce } from "./observability";
 import { resolveActiveWorkspacePath } from "./workspace-resolver";
+import { readKbFile } from "./kb-open";
 import { isPathInWorkspace } from "./sandbox";
 import {
   extractPdfText,
@@ -208,6 +208,8 @@ export async function resolveConciergeDocumentContext(args: {
     // back into the prompt) and fall through to the bare router prompt.
     return {};
   }
+  // The same rule as for the page that shows this document.
+  const readDocument = () => readKbFile(path.join(workspacePath, "knowledge-base"), path.relative("knowledge-base", contextPath));
 
   if (isPdf) {
     // #3338 — server-side PDF text extraction. Read raw bytes (NOT utf-8)
@@ -217,7 +219,7 @@ export async function resolveConciergeDocumentContext(args: {
     // failure, fall through to the existing Read-directive branch and
     // mirror to Sentry so operators see the failure class.
     try {
-      const buffer = await readFile(fullPath);
+      const buffer = await readDocument();
       const result = await extractPdfText(buffer, CONCIERGE_INLINE_CAP_BYTES);
       // #3338 Phase 5.1 — observability breadcrumb. Captures the extractor's
       // outcome on every cold-Query construction so operators can correlate
@@ -453,7 +455,7 @@ export async function resolveConciergeDocumentContext(args: {
   }
 
   try {
-    const content = await readFile(fullPath, "utf-8");
+    const content = (await readDocument()).toString("utf-8");
     if (content.length <= CONCIERGE_INLINE_CAP_BYTES) {
       return {
         artifactPath: contextPath,
