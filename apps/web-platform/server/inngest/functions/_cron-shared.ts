@@ -16,6 +16,7 @@ import {
   isAnthropicCreditExhausted,
   reportAnthropicCreditExhausted,
 } from "@/server/anthropic-credit";
+import { refusalCategory } from "@/server/anthropic-stop-report";
 import { getSoleurRepoOwner } from "@/server/github/soleur-repo-owner";
 import type { SpawnResult } from "./_cron-claude-eval-substrate";
 import type { Octokit } from "@octokit/core";
@@ -643,7 +644,7 @@ export async function postDiscordWebhook(args: {
 // cron-weekly-release-digest (curateViaAnthropic) and cron-compound-promote
 // (anthropic-cluster step) duplicated this fetch + headers + non-ok-throw +
 // content-extraction shape. This helper owns ONLY the transport; it returns the
-// raw { text, stopReason } and makes NO decision about what an empty / truncated
+// { text, stopReason, refusalCategory } and makes NO decision about what an empty / truncated
 // / refused / shape-invalid response means — each caller keeps its own
 // stop_reason guard, empty-content guard, shape validation, logger.warn, and
 // reportSilentFallback at the call site (transport-only / postDiscordWebhook
@@ -683,7 +684,14 @@ export async function postAnthropicMessage(args: {
   maxTokens: number;
   messages: Array<{ role: "user"; content: string }>;
   timeoutMs?: number;
-  outputConfig?: { format: { type: "json_schema"; schema: unknown } };
+  /**
+   * `effort` is required so that no caller depends on the model's default, which differs
+   * between releases. Omit the whole object to send neither.
+   */
+  outputConfig?: {
+    effort: "low" | "medium" | "high" | "xhigh" | "max";
+    format?: { type: "json_schema"; schema: unknown };
+  };
   // #cost-attribution (plan Phase 2, choke point #3): the caller's cron name.
   // When set, a `cron:<name>` SOLEUR_CLAUDE_COST marker is emitted from the ok
   // response's `usage`/`model` — closing per-cron attribution for the HTTP-
@@ -697,7 +705,7 @@ export async function postAnthropicMessage(args: {
    * row could be joined to its `reportSilentFallback` only by wall clock (#8392).
    */
   markerRunId?: string;
-}): Promise<{ text: string; stopReason?: string }> {
+}): Promise<{ text: string; stopReason?: string; refusalCategory?: string }> {
   let resp: Response;
   try {
     resp = await fetch("https://api.anthropic.com/v1/messages", {
@@ -755,6 +763,7 @@ export async function postAnthropicMessage(args: {
   const data = (await resp.json()) as {
     content?: Array<{ type: string; text?: string }>;
     stop_reason?: string;
+    stop_details?: unknown;
     model?: string;
     usage?: {
       input_tokens?: number;
@@ -793,7 +802,8 @@ export async function postAnthropicMessage(args: {
   const text = Array.isArray(data.content)
     ? (data.content.find((b) => b.type === "text")?.text ?? "")
     : "";
-  return { text, stopReason: data.stop_reason };
+  const category = refusalCategory(data.stop_reason, data.stop_details);
+  return { text, stopReason: data.stop_reason, ...(category ? { refusalCategory: category } : {}) };
 }
 
 // #cost-attribution (plan Phase 3). GET transport for the Anthropic Admin Cost

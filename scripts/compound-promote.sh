@@ -261,7 +261,7 @@ REQUEST=$(jq -n \
   --argjson max_tokens 16384 \
   --arg prompt "$PROMPT" \
   --slurpfile corpus "$CORPUS_NDJSON" \
-  '{model: $model, max_tokens: $max_tokens, messages: [{role: "user", content: ($prompt + "\n\nCorpus:\n" + ($corpus | tostring))}]}')
+  '{model: $model, max_tokens: $max_tokens, output_config: {effort: "high"}, messages: [{role: "user", content: ($prompt + "\n\nCorpus:\n" + ($corpus | tostring))}]}')
 
 # The API key is delivered on a stdin config (`--config -`), never as an argument: an
 # argv header is readable by every local user in /proc/<pid>/cmdline and `ps` for the life
@@ -279,22 +279,28 @@ RESPONSE=$("$CURL_BIN" --disable --noproxy '*' -sS https://api.anthropic.com/v1/
   -d "$REQUEST" \
   --config - < <(printf 'header = "x-api-key: %s"\n' "$ANTHROPIC_API_KEY"))
 
+# A 401 or 529 body has no stop_reason: that is an API error, not an answer.
+STOP_REASON=$(echo "$RESPONSE" | jq -r '.stop_reason // empty' 2>/dev/null || echo "")
+if [[ -z "$STOP_REASON" ]]; then
+  echo "::error::Anthropic API response has no stop_reason" >&2
+  echo "$RESPONSE" | head -c 500 >&2
+  exit 1
+fi
+
+# Only `end_turn` is a finished answer. Any other stop (cut, refused, failed schema, or one
+# we do not know yet) is not parsed: emit an empty list rather than a partial one.
+if [[ "$STOP_REASON" != "end_turn" ]]; then
+  echo "::warning::Anthropic response did not finish (stop_reason: ${STOP_REASON//[^a-z_]/}) — emitting empty clusters" >&2
+  printf '::compound-promote-clusters-json::%s\n' "$(printf '%s' '[]' | base64 | tr -d '\n')"
+  exit 0
+fi
+
 # Extract the assistant's text reply.
 CLUSTERS_TEXT=$(echo "$RESPONSE" | jq -r 'first(.content[]? | select(.type == "text") | .text | strings) // empty' 2>/dev/null || echo "")
 if [[ -z "$CLUSTERS_TEXT" ]]; then
   echo "::error::Anthropic API returned empty content" >&2
   echo "$RESPONSE" | head -c 500 >&2
   exit 1
-fi
-
-# Defense against truncation: a `stop_reason: "max_tokens"` response means the
-# JSON array is almost certainly malformed (cut mid-cluster). Fail soft on
-# this — emit empty clusters rather than letting downstream jq fail loud.
-STOP_REASON=$(echo "$RESPONSE" | jq -r '.stop_reason // empty' 2>/dev/null || echo "")
-if [[ "$STOP_REASON" == "max_tokens" ]]; then
-  echo "::warning::Anthropic response truncated at max_tokens — emitting empty clusters" >&2
-  printf '::compound-promote-clusters-json::%s\n' "$(printf '%s' '[]' | base64 | tr -d '\n')"
-  exit 0
 fi
 
 # Defensive JSON-shape validation. Fail soft (emit empty array) so the caller

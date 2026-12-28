@@ -89,7 +89,7 @@ vi.mock("@/server/compound-promote-marker", async (importOriginal) => ({
 }));
 
 import { reportSilentFallback } from "@/server/observability";
-import { PROMOTION_QUORUM, cronCompoundPromoteHandler } from "@/server/inngest/functions/cron-compound-promote";
+import { ANTHROPIC_MODEL, CLUSTER_OUTPUT_SCHEMA, PROMOTION_QUORUM, cronCompoundPromoteHandler } from "@/server/inngest/functions/cron-compound-promote";
 import { REPO_NAME, REPO_OWNER } from "@/server/inngest/functions/_cron-shared";
 import { gitFixture, gitFixtureEnv } from "../../../../../plugins/soleur/test/lib/git-fixture-env";
 
@@ -319,6 +319,87 @@ describe("a refused draft is a counted, named refusal that skips the apply step"
     const { last } = await run();
     expect(last).toMatchObject({ clusters_opened: 0, refusals: ["target-path-refused"] });
     expect(phase2Calls()).toHaveLength(0);
+  });
+});
+
+describe("an unusable model answer is reported with its stop reason and never parsed (#14551)", () => {
+  const clusterReports = () =>
+    vi.mocked(reportSilentFallback).mock.calls.filter(([, o]) => String(o.op).startsWith("anthropic-cluster"));
+
+  it.each([
+    ["max_tokens", undefined, "max_tokens"],
+    ["schema_enforcement_failed", undefined, "schema_enforcement_failed"],
+    ["refusal", "bio", "refusal"],
+    ["SENTINEL-stop", undefined, "unknown"],
+    [undefined, undefined, "unknown"],
+  ])("VALID clusters that stopped at %s: nothing drafted, one tagged message-path report", async (stopReason, refusalCategory, stop) => {
+    h.post.mockResolvedValue({
+      text: JSON.stringify({ clusters: [{ ...AGENTS_CLUSTER, rationale: "SENTINEL-text" }] }),
+      stopReason,
+      ...(refusalCategory ? { refusalCategory } : {}),
+    });
+    const { result, last } = await run();
+    expect(result).toEqual({ ok: true, status: "anthropic-truncated" });
+    expect(last).toMatchObject({ status: "anthropic-truncated", cluster_unusable: stop, clusters_proposed: 0 });
+    expect(phase2Calls()).toHaveLength(0);
+    expect(reportSilentFallback).toHaveBeenCalledTimes(1);
+    const [err, ctx] = clusterReports()[0];
+    expect(err).toBeNull();
+    expect(ctx.op).toBe("anthropic-cluster");
+    expect(ctx.tags).toEqual({ stop_reason: stop, ...(refusalCategory ? { category: refusalCategory } : {}), model: ANTHROPIC_MODEL });
+    expect(JSON.stringify(ctx)).not.toContain("SENTINEL");
+  });
+
+  it.each([
+    ["empty text", "", "empty"],
+    ["malformed JSON", "{", "malformed"],
+    ["no clusters array", "{}", "malformed"],
+  ])("%s at end_turn is unusable too, and still reported once", async (_n, text, unusable) => {
+    h.post.mockResolvedValue({ text, stopReason: "end_turn" });
+    const { last } = await run();
+    expect(last).toMatchObject({ status: "anthropic-truncated", cluster_unusable: unusable });
+    expect(clusterReports()).toHaveLength(1);
+    expect(clusterReports()[0][0]).toBeNull();
+  });
+
+  it("a usable answer with no clusters keeps its status and carries no cluster_unusable key", async () => {
+    stubModel([], {});
+    const { last } = await run();
+    expect(last.status).toBe("no-qualifying-clusters");
+    expect(last).not.toHaveProperty("cluster_unusable");
+  });
+
+  it("a cluster step memoized before `unusable` existed reads as usable", async () => {
+    const { last } = await run(new Map<string, unknown>([["anthropic-cluster", { clusters: [], truncated: false }]]));
+    expect(last.status).toBe("no-qualifying-clusters");
+    expect(last).not.toHaveProperty("cluster_unusable");
+  });
+
+  it("the cluster call sends high effort with its schema", async () => {
+    stubModel([], {});
+    await run();
+    expect(h.post.mock.calls[0][0].outputConfig).toEqual({
+      effort: "high",
+      format: { type: "json_schema", schema: CLUSTER_OUTPUT_SCHEMA },
+    });
+  });
+
+  it("an unfinished draft edit is one draft-edit-refused report with the stop tags", async () => {
+    h.post.mockImplementation(async (a: { messages: Array<{ content: string }> }) =>
+      a.messages[0].content.includes("clustering agent")
+        ? { text: JSON.stringify({ clusters: [AGENTS_CLUSTER] }), stopReason: "end_turn" }
+        : { text: JSON.stringify(GOOD_AGENTS_EDIT), stopReason: "refusal", refusalCategory: "bio" },
+    );
+    const { last } = await run();
+    expect(last).toMatchObject({ clusters_opened: 0, refusals: ["edit-invalid"] });
+    expect(reportSilentFallback).toHaveBeenCalledTimes(1);
+    expect(reportSilentFallback).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({
+        op: "draft-edit-refused",
+        tags: { reason: "edit-invalid", cause: "refusal", stop_reason: "refusal", category: "bio", model: ANTHROPIC_MODEL },
+      }),
+    );
   });
 });
 

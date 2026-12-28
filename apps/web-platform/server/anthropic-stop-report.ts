@@ -47,10 +47,10 @@ const UNUSABLE_STOPS: ReadonlySet<string> = new Set([
   "server_timeout",
 ]);
 
-export function safeStopReason(value: unknown): string {
-  return typeof value === "string" && (KNOWN_STOP_REASONS as readonly string[]).includes(value)
-    ? value
-    : "unknown";
+export type SafeStopReason = (typeof KNOWN_STOP_REASONS)[number] | "unknown";
+
+export function safeStopReason(value: unknown): SafeStopReason {
+  return KNOWN_STOP_REASONS.find((known) => known === value) ?? "unknown";
 }
 
 /**
@@ -86,4 +86,25 @@ export function noTextBlockExtra(args: {
   if (args.text.trim() !== "" && !UNUSABLE_STOPS.has(stop)) return null;
   const category = refusalCategory(args.stopReason, args.stopDetails);
   return { stop_reason: stop, ...(category ? { category } : {}), model: args.model };
+}
+
+/** Every stop but `end_turn`, from the closed list. */
+export type UnfinishedStop = Exclude<SafeStopReason, "end_turn">;
+
+/**
+ * For callers that parse structured output: null when the turn ended on `end_turn`, else
+ * the stop and the Sentry TAGS to report it with. An unknown or missing stop is unfinished
+ * too, so the next stop reason the API adds is never parsed. `category` comes from
+ * `refusalCategory` above. Report with `err = null`: the error path loses tags (#8629).
+ */
+export function unfinishedTurn(args: {
+  stopReason: unknown;
+  category?: string;
+  model: string;
+}): { stop: UnfinishedStop; tags: Record<string, string> } | null {
+  const stop = safeStopReason(args.stopReason);
+  if (stop === "end_turn") return null;
+  const tags: Record<string, string> = { stop_reason: stop, model: args.model };
+  if (args.category) tags.category = args.category;
+  return { stop, tags };
 }

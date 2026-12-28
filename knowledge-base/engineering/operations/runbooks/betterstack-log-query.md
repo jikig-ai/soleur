@@ -1104,7 +1104,13 @@ invisible for ten weeks).
 
 Fields: `status` (closed union: `disabled` | `deduped` | `week-cap-reached` |
 `empty-corpus` | `anthropic-truncated` | `no-qualifying-clusters` | `completed`
-| `error` — eight values from seven return sites), `trigger` (`cron` for the
+| `error` — eight values from seven return sites), `cluster_unusable` (only with
+`anthropic-truncated`, which covers EVERY unusable clustering answer, not only a cut one;
+closed: a stop reason other than `end_turn` such as `max_tokens`, `refusal` or
+`schema_enforcement_failed`, `unknown` for a stop we do not know, or `empty` / `malformed` for a
+finished answer with no text or no valid cluster list; the Sentry event is op `anthropic-cluster`,
+or `anthropic-cluster-shape-invalid` when only the list is missing, and an unfinished answer
+carries the tags `stop_reason`, `category` and `model`), `trigger` (`cron` for the
 `0 0 * * 0` fire, `manual` for `cron/compound-promote.manual-trigger`; BOTH
 dispatch the same handler, so this field is the only thing that distinguishes
 them), `run_id` (join key to Sentry `inngest.run_id`), `corpus_count`,
@@ -1143,7 +1149,7 @@ doppler run -p soleur -c prd_terraform -- \
   bash scripts/betterstack-query.sh --since 30d --grep SOLEUR_COMPOUND_PROMOTE_OUTCOME --limit 50 \
   | jq -R -r 'fromjson? | . as $r | ($r.raw|fromjson?|objects).message
               | select(type == "object" and .SOLEUR_COMPOUND_PROMOTE_OUTCOME == true and .fn == "cron-compound-promote")
-              | [$r.dt, .trigger, .status, (.corpus_count//"-"), (.clusters_proposed//"-"),
+              | [$r.dt, .trigger, .status, (.cluster_unusable//"-"), (.corpus_count//"-"), (.clusters_proposed//"-"),
                  (.clusters_opened//"-"), ((.refusals//[])|join(",")),
                  ((.refusal_detail//[])
                     | map("\(.cluster_hash[0:8]):\(.reason)"
@@ -1205,7 +1211,7 @@ doppler run -p soleur -c prd_terraform -- \
 
 A row with `create_requested: true` and `-` in the `create_arm` column ended before the arm (read `status`: a saturated
 week cap ends `week-cap-reached`; `empty-corpus`, `deduped` and `disabled` are early exits too, and `anthropic-truncated`
-means the edit clustering answer was truncated, which skips the arm on that path). A `create_requested` of `false` on a row you expected to create means the
+means the edit clustering answer was unusable (read `cluster_unusable`), which skips the arm on that path). A `create_requested` of `false` on a row you expected to create means the
 `allow_create` event field did not reach the handler as the boolean `true`.
 
 Reading it:
@@ -1252,7 +1258,7 @@ Reading it:
   |---|---|---|
   | `edit-target-unreadable` | path not in HEAD, not a regular file, no trailing newline, or contains a carriage return | N (no proof) |
   | `edit-target-too-large` | base over 120,000 bytes (about 30k tokens); `review`, `work`, `ship`, `brainstorm` today (#10551) | N |
-  | `edit-invalid` | schema, empty, charset, length, credential shape, rule-bullet shape, frontmatter or fence anchor, or a `max_tokens` stop; the cause is the Sentry `cause` tag | N |
+  | `edit-invalid` | schema, empty, charset, length, credential shape, rule-bullet shape, frontmatter or fence anchor, or an answer that did not end on `end_turn`; the cause is the Sentry `cause` tag (for an unfinished answer, the stop reason, with the tags `stop_reason`, `category` and `model`) | N |
   | `edit-anchor-not-found` | the anchor line does not occur in the file | N |
   | `edit-anchor-ambiguous` | the anchor line occurs more than once | N |
   | `edit-target-duplicate` | a second cluster on a target already drafted this run (both PRs would fork from one base) | N |

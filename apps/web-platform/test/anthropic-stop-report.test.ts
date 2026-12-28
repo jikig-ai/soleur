@@ -10,6 +10,7 @@ import {
   noTextBlockExtra,
   refusalCategory,
   safeStopReason,
+  unfinishedTurn,
 } from "@/server/anthropic-stop-report";
 
 const MODEL = "claude-haiku-5-5";
@@ -57,6 +58,32 @@ describe("noTextBlockExtra — when a turn is an unusable answer", () => {
   it("a category on a non-refusal stop is dropped (stop_details is a refusal detail)", () => {
     expect(run("", "max_tokens", { category: "cyber" })).toEqual({
       stop_reason: "max_tokens",
+      model: MODEL,
+    });
+  });
+});
+
+describe("unfinishedTurn — the rule for callers that parse structured output", () => {
+  it("only end_turn is finished; every other, unknown or missing stop is not", () => {
+    expect(unfinishedTurn({ stopReason: "end_turn", model: MODEL })).toBeNull();
+    for (const stop of KNOWN_STOP_REASONS.filter((s) => s !== "end_turn")) {
+      expect(unfinishedTurn({ stopReason: stop, model: MODEL })).toEqual({
+        stop,
+        tags: { stop_reason: stop, model: MODEL },
+      });
+    }
+    for (const stop of ["SENTINEL-new-stop", undefined, null]) {
+      expect(unfinishedTurn({ stopReason: stop, model: MODEL })).toEqual({
+        stop: "unknown",
+        tags: { stop_reason: "unknown", model: MODEL },
+      });
+    }
+  });
+
+  it("the category is a tag when there is one", () => {
+    expect(unfinishedTurn({ stopReason: "refusal", category: "bio", model: MODEL })?.tags).toEqual({
+      stop_reason: "refusal",
+      category: "bio",
       model: MODEL,
     });
   });

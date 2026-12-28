@@ -1515,6 +1515,42 @@ describe("postAnthropicMessage (shared Anthropic transport)", () => {
     expect(init.signal).toBeInstanceOf(AbortSignal);
   });
 
+  it("sends an effort without a format", async () => {
+    fetchSpy.mockResolvedValue(okResponse({ content: [{ type: "text", text: "{}" }], stop_reason: "end_turn" }));
+    await postAnthropicMessage({
+      apiKey: "sk-ant-" + "synthetic-key",
+      model: ANY_MODEL,
+      maxTokens: 2048,
+      messages: [{ role: "user", content: "x" }],
+      outputConfig: { effort: "medium" },
+    });
+    const sent = JSON.parse((fetchSpy.mock.calls[0] as [string, RequestInit])[1].body as string);
+    expect(sent.output_config).toEqual({ effort: "medium" });
+  });
+
+  it("returns the refusal category from the closed list, never the explanation, and omits it otherwise", async () => {
+    const call = async (body: Record<string, unknown>) => {
+      fetchSpy.mockResolvedValue(okResponse({ content: [], ...body }));
+      return postAnthropicMessage({
+        apiKey: "sk-ant-" + "synthetic-key",
+        model: ANY_MODEL,
+        maxTokens: 2048,
+        messages: [{ role: "user", content: "x" }],
+      });
+    };
+    expect(
+      await call({ stop_reason: "refusal", stop_details: { category: "cryptanalysis", explanation: "SENTINEL" } }),
+    ).toEqual({ text: "", stopReason: "refusal", refusalCategory: "cryptanalysis" });
+    expect(await call({ stop_reason: "refusal", stop_details: { category: "SENTINEL" } })).toEqual({
+      text: "",
+      stopReason: "refusal",
+      refusalCategory: "unrecognized",
+    });
+    for (const body of [{ stop_reason: "refusal" }, { stop_reason: "end_turn", stop_details: null }]) {
+      expect(await call(body)).not.toHaveProperty("refusalCategory");
+    }
+  });
+
   it("passes output_config through to the request body when provided", async () => {
     fetchSpy.mockResolvedValue(okResponse({ content: [{ type: "text", text: "{}" }], stop_reason: "end_turn" }));
     const schema = { type: "object", additionalProperties: false, properties: {} };
@@ -1524,12 +1560,12 @@ describe("postAnthropicMessage (shared Anthropic transport)", () => {
       model: ANY_MODEL,
       maxTokens: 2048,
       messages: [{ role: "user", content: "x" }],
-      outputConfig: { format: { type: "json_schema", schema } },
+      outputConfig: { effort: "high", format: { type: "json_schema", schema } },
     });
 
     const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
     const sent = JSON.parse(init.body as string);
-    expect(sent.output_config).toEqual({ format: { type: "json_schema", schema } });
+    expect(sent.output_config).toEqual({ effort: "high", format: { type: "json_schema", schema } });
   });
 
   it("returns {text: ''} when content is empty — the caller decides that is an error", async () => {

@@ -183,7 +183,7 @@ make_mock_curl() {
   # consumed, the remainder appended literally), and the escaped form additionally
   # loses its quotes to quote removal. A separate statement avoids the whole class.
   if [[ -z "$body" ]]; then
-    body='{"content":[{"type":"text","text":"[]"}]}'
+    body='{"content":[{"type":"text","text":"[]"}],"stop_reason":"end_turn"}'
   fi
   cat > "$path" <<EOF
 #!/usr/bin/env bash
@@ -683,7 +683,7 @@ make_mock_curl_noread() { # <path> <capture>: records argv, never reads stdin, a
   cat > "$path" <<EOF
 #!/usr/bin/env bash
 printf '%s\0' "\$@" > "$capture.argv"
-printf '%s' '{"content":[{"type":"text","text":"[]"}]}'
+printf '%s' '{"content":[{"type":"text","text":"[]"}],"stop_reason":"end_turn"}'
 EOF
   chmod +x "$path"
 }
@@ -705,6 +705,45 @@ t12_stdin_config_is_not_a_pipe_into_curl() {
   assert_contains "T12 the run reached the clusters sentinel" "::compound-promote-clusters-json::" "$out"
 }
 
+# --- T13: the stop reason decides before the text is read (#14551) ---------------------------
+# Every body but the last carries a VALID non-empty cluster list, so a parse would be visible.
+t13_only_end_turn_is_parsed() {
+  local text='[{\"cluster_hash\":\"t13-unfinished-sentinel\"}]'
+  local content='"content":[{"type":"text","text":"'"$text"'"}]'
+  local -a names=(max_tokens refusal schema_enforcement_failed unknown empty-text no-stop-reason api-error)
+  local -a bodies=(
+    "{$content,\"stop_reason\":\"max_tokens\"}"
+    "{$content,\"stop_reason\":\"refusal\"}"
+    "{$content,\"stop_reason\":\"schema_enforcement_failed\"}"
+    "{$content,\"stop_reason\":\"brand_new_stop\"}"
+    '{"content":[],"stop_reason":"schema_enforcement_failed"}'
+    "{$content}"
+    '{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'
+  )
+  local -a want=(0 0 0 0 0 1 1)
+  local i
+  for i in "${!names[@]}"; do
+    local root; root=$(make_enabled_root)
+    local gh_bin="$root/gh"; make_mock_gh "$gh_bin"
+    local curl_bin="$root/curl"; make_mock_curl "$curl_bin" "$root/curl-capture.txt" "${bodies[$i]}"
+    local out exit_code=0
+    out=$(COMPOUND_PROMOTE_FIXTURE_ROOT="$root" GH_BIN="$gh_bin" CURL_BIN="$curl_bin" \
+          ANTHROPIC_API_KEY="fake-key-for-mock" bash "$SUT" 2>&1) || exit_code=$?
+    assert_eq "T13 [${names[$i]}] curl WAS called" "true" \
+              "$([[ -f "$root/curl-capture.txt" ]] && echo true || echo false)"
+    assert_eq "T13 [${names[$i]}] exit code" "${want[$i]}" "$exit_code"
+    if [[ "${want[$i]}" == 0 ]]; then
+      assert_contains "T13 [${names[$i]}] emits the EMPTY cluster list" \
+                      "::compound-promote-clusters-json::$(printf '[]' | base64)" "$out"
+    else
+      assert_not_contains "T13 [${names[$i]}] emits no cluster list" "::compound-promote-clusters-json::" "$out"
+    fi
+    assert_eq "T13 [${names[$i]}] the request asks for high effort" "high" \
+              "$(jq -r '.output_config.effort' "$root/curl-capture.txt")"
+    rm -rf "$root"
+  done
+}
+
 t1_no_config_returns_noop
 t2_disabled_config_returns_noop
 t3_gdpr_pre_pass_excludes_pii_files
@@ -717,6 +756,7 @@ t9_api_key_travels_on_stdin_not_argv
 t10_malformed_key_is_refused_before_any_call
 t11_guard_removal_is_caught
 t12_stdin_config_is_not_a_pipe_into_curl
+t13_only_end_turn_is_parsed
 
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
@@ -730,7 +770,7 @@ echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 # by slicing the floor block plus the CONTIGUOUS simple assignments above it, so a
 # threshold declared further up leaves the mutant unbound under `set -u` and the floor
 # scores as a construction failure instead of as a firing floor.
-MIN_ASSERTIONS=100
+MIN_ASSERTIONS=128
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: assertion floor breached (TOTAL=%s < %s) — cases did not dispatch\n' \
     "$TOTAL" "$MIN_ASSERTIONS" >&2
