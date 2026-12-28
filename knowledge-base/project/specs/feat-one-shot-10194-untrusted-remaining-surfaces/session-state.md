@@ -35,3 +35,11 @@ soleur:plan, soleur:deepen-plan, CTO, CPO, CLO, simplicity, typescript, architec
 - constraint: Technical questions go to the CTO agent, legal ones to the CLO agent.
 - constraint: After each merge, post a short dated comment on #9601. No public security claim, and never describe in public text how a check could be got around.
 - ci-is-the-gate: CI is the test gate, keep local runs small.
+
+## Work Phase
+
+- Status: complete (plan phases 1 to 6). Post-merge comments are left.
+- Checks run: typecheck rc 0; eslint on changed files, 0 errors; the named suites pass; 17 planned mutations all red; C4, drain and pin suites pass.
+- One timing test ("stays linear on adversarial 256 KB inputs") failed locally at machine load above 40; its code is not changed here. CI decides.
+- Affected gate: NOT run (operator: CI is the gate). The ratchet lane is owed before ready.
+- Follow-up message defect reproduced and filed as #14871. #14836 and #10195 updated.
