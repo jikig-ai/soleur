@@ -40,6 +40,7 @@ import net from "node:net";
 import { dirname, join } from "node:path";
 import tls from "node:tls";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { gunzipSync, gzipSync } from "node:zlib";
 
 import pino from "pino";
@@ -1290,37 +1291,47 @@ function plainHttp(port: number, head: string | null, payload: string): Promise<
 }
 
 /** A plain-HTTP request to an inject host is refused before the token exists for it, and nothing is dialled: not through the
- *  forwarder, not on the injector's own listener with the router's credential, with or without a CONNECT (#14436). It holds no
- *  server name, so the core reads it as `host-mismatch`. The control is the same read inside TLS. */
+ *  forwarder, not on the injector's own listener with the router's credential, with or without a CONNECT (#14436). Two layers
+ *  refuse it. Inside a CONNECT to :443 the injector reads a `Host` without a port as port 80 and answers 400 itself. With `:443`
+ *  in the `Host` that check passes and the hook answers 403: there is no server name, which the core reads as `host-mismatch`.
+ *  Without a CONNECT only the hook refuses. The control is the same read inside TLS. */
 ROWS["plain-http-refused"] = async ({ main: c }) => {
   const arm = c.arm;
   if (!arm) return { verdict: "error", error: "no arm captured" };
   const basic = (u: string) => `Basic ${Buffer.from(u, "utf8").toString("base64")}`;
   const connect = (auth: string) => `CONNECT api.github.com:443 HTTP/1.1\r\nHost: api.github.com:443\r\nProxy-Authorization: ${auth}\r\n\r\n`;
-  const read = (target: string, extra = "") => `GET ${target} HTTP/1.1\r\nHost: api.github.com\r\nUser-Agent: probe\r\nAuthorization: token ${c.standIn}\r\nConnection: close\r\n${extra}\r\n`;
+  const read = (target: string, extra = "", host = "api.github.com") => `GET ${target} HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: probe\r\nAuthorization: token ${c.standIn}\r\nConnection: close\r\n${extra}\r\n`;
   const tunnelListen = Number(arm.tunnelPath.split(":")[1]);
   const session = basic(`${c.workspaceId}:${c.forwarder.token}`);
   const router = basic(`router:${arm.routerCredential}`);
   resetRecords();
   const control = { statuses: await pipelined(c, "api.github.com", read("/repos/o/r")), upstream: seen(c) };
+  const ported = read("/repos/o/r", "", "api.github.com:443");
   const cases = {
     throughForwarder: () => plainHttp(c.forwarder.port, connect(session), read("/repos/o/r")),
+    throughForwarderPorted: () => plainHttp(c.forwarder.port, connect(session), ported),
     onTunnelListen: () => plainHttp(tunnelListen, connect(router), read("/repos/o/r")),
+    onTunnelListenPorted: () => plainHttp(tunnelListen, connect(router), ported),
     absoluteForm: () => plainHttp(tunnelListen, null, read("http://api.github.com/repos/o/r", `Proxy-Authorization: ${router}\r\n`)),
   };
-  const observed: Record<string, { connect: number | null; statuses: number[]; vended: number; gatewayDials: number; upstream: number }> = {};
+  const observed: Record<string, { connect: number | null; statuses: number[]; vended: number; refused: string[]; gatewayDials: number; upstream: number }> = {};
   for (const [name, send] of Object.entries(cases)) {
     resetRecords();
     resetStore(c);
     const r = await send();
-    observed[name] = { ...r, vended: c.store.vended.length, gatewayDials: S.gw.length, upstream: S.upstream.length };
+    observed[name] = { ...r, vended: c.store.vended.length, refused: c.store.refused.map((f) => f.subreason ?? ""), gatewayDials: S.gw.length, upstream: S.upstream.length };
   }
-  const { throughForwarder, onTunnelListen, absoluteForm } = observed;
-  const ok =
-    JSON.stringify(control) === JSON.stringify({ statuses: [200], upstream: ["GET api.github.com/repos/o/r credentialed"] }) &&
-    throughForwarder.connect === 200 && onTunnelListen.connect === 200 && absoluteForm.connect === null &&
-    Object.values(observed).every((o) => JSON.stringify(o.statuses) === "[403]" && o.vended === 0 && o.gatewayDials === 0 && o.upstream === 0);
-  return { verdict: verdict(ok), expected: { control: "200, one credentialed read upstream", plain: "the hook's 403; nothing vended, no gateway dial, nothing upstream" }, observed: { control, ...observed } };
+  const nothing = { vended: 0, gatewayDials: 0, upstream: 0 };
+  const byInjector = { connect: 200, statuses: [400], refused: [], ...nothing };
+  const byHook = { connect: 200, statuses: [403], refused: ["host-mismatch"], ...nothing };
+  const expected = {
+    control: { statuses: [200], upstream: ["GET api.github.com/repos/o/r credentialed"] },
+    throughForwarder: byInjector, throughForwarderPorted: byHook,
+    onTunnelListen: byInjector, onTunnelListenPorted: byHook,
+    absoluteForm: { ...byHook, connect: null },
+  };
+  const all = { control, ...observed };
+  return { verdict: verdict(isDeepStrictEqual(all, expected)), expected, observed: all };
 };
 
 /** AC-B23 / G8 (CTO Q5): `Host: github.com` inside an api.github.com tunnel: the injector's 400, no request reaches the core. */
