@@ -9,6 +9,12 @@
 #
 # Rendered by Terraform templatefile(): shell variable braces are written $${...}.
 set -uo pipefail
+case "$-" in
+  *x*)
+    printf '[FATAL] refusing to trace with a live credential set (see #7797)\n' >&2
+    exit 78
+    ;;
+esac
 umask 077
 
 unset SSLKEYLOGFILE CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR CURL_HOME HOSTALIASES LOCALDOMAIN RES_OPTIONS

@@ -8,26 +8,26 @@
 #   Closed resource set (8 resources + 1 optional read-only data source):
 #     - tls_private_key.rehearsal (tls_private_key)
 #     - hcloud_ssh_key.rehearsal (hcloud_ssh_key)
-#     - random_password.rehearsal_luks (random_password)
+#     - random_password.web1_rehearsal_luks (random_password)
 #     - random_id.rehearsal_sentinel (random_id)
 #     - hcloud_firewall.rehearsal (hcloud_firewall)
-#     - hcloud_volume.rehearsal_luks (hcloud_volume)
+#     - hcloud_volume.web1_rehearsal_luks (hcloud_volume)
 #     - hcloud_server.rehearsal[0] (hcloud_server)
-#     - hcloud_volume_attachment.rehearsal_luks[0] (hcloud_volume_attachment)
+#     - hcloud_volume_attachment.web1_rehearsal_luks[0] (hcloud_volume_attachment)
 #     - data.hcloud_server_type.rehearsal (hcloud_server_type, mode=="data", actions==["read"] only)
 #
-#   seed     Only creates/reads/no-ops on the closed set; MUST create hcloud_volume.rehearsal_luks
+#   seed     Only creates/reads/no-ops on the closed set; MUST create hcloud_volume.web1_rehearsal_luks
 #            (format=null, delete_protection=false, location=hel1, 10<=size<=20, rehearsal prefix),
 #            hcloud_firewall.rehearsal (apply_to empty, all rules direction=out),
 #            hcloud_server.rehearsal[0] (rehearsal *-seed, location=hel1, server_type in {cpx22,cpx32},
 #            image=ubuntu-24.04, empty network, placement_group_id=null), and
-#            hcloud_volume_attachment.rehearsal_luks[0] (automount=false, unknown server_id/volume_id).
-#   detach   Only deletes of hcloud_server.rehearsal[0] and hcloud_volume_attachment.rehearsal_luks[0];
+#            hcloud_volume_attachment.web1_rehearsal_luks[0] (automount=false, unknown server_id/volume_id).
+#   detach   Only deletes of hcloud_server.rehearsal[0] and hcloud_volume_attachment.web1_rehearsal_luks[0];
 #            zero volume mutations; both deletes required.
 #   adopt    Strictly actions==["create"] on hcloud_server.rehearsal[0] (*-adopt, hel1, cpx22|cpx32,
 #            ubuntu-24.04, empty network, placement_group_id=null) and
-#            hcloud_volume_attachment.rehearsal_luks[0] (automount=false, volume_id bound to
-#            hcloud_volume.rehearsal_luks before.id when present); zero volume mutations.
+#            hcloud_volume_attachment.web1_rehearsal_luks[0] (automount=false, volume_id bound to
+#            hcloud_volume.web1_rehearsal_luks before.id when present); zero volume mutations.
 #   destroy  Only delete/no-op/read on the closed 8-resource set; every deleted Hetzner resource's
 #            before.name (when present) must start with soleur-web1-luks-rehearsal- and never carry
 #            delete_protection=true.
@@ -86,22 +86,22 @@ else:
 CLOSED_MANAGED = {
     "tls_private_key.rehearsal": "tls_private_key",
     "hcloud_ssh_key.rehearsal": "hcloud_ssh_key",
-    "random_password.rehearsal_luks": "random_password",
+    "random_password.web1_rehearsal_luks": "random_password",
     "random_id.rehearsal_sentinel": "random_id",
     "hcloud_firewall.rehearsal": "hcloud_firewall",
-    "hcloud_volume.rehearsal_luks": "hcloud_volume",
+    "hcloud_volume.web1_rehearsal_luks": "hcloud_volume",
     "hcloud_server.rehearsal[0]": "hcloud_server",
-    "hcloud_volume_attachment.rehearsal_luks[0]": "hcloud_volume_attachment",
+    "hcloud_volume_attachment.web1_rehearsal_luks[0]": "hcloud_volume_attachment",
 }
 CLOSED_CONFIG_ADDRS = {
     "tls_private_key.rehearsal": ("managed", "tls_private_key"),
     "hcloud_ssh_key.rehearsal": ("managed", "hcloud_ssh_key"),
-    "random_password.rehearsal_luks": ("managed", "random_password"),
+    "random_password.web1_rehearsal_luks": ("managed", "random_password"),
     "random_id.rehearsal_sentinel": ("managed", "random_id"),
     "hcloud_firewall.rehearsal": ("managed", "hcloud_firewall"),
-    "hcloud_volume.rehearsal_luks": ("managed", "hcloud_volume"),
+    "hcloud_volume.web1_rehearsal_luks": ("managed", "hcloud_volume"),
     "hcloud_server.rehearsal": ("managed", "hcloud_server"),
-    "hcloud_volume_attachment.rehearsal_luks": ("managed", "hcloud_volume_attachment"),
+    "hcloud_volume_attachment.web1_rehearsal_luks": ("managed", "hcloud_volume_attachment"),
     "data.hcloud_server_type.rehearsal": ("data", "hcloud_server_type"),
 }
 ALLOWED_SERVER_TYPES = {"cpx22", "cpx32"}
@@ -192,7 +192,7 @@ for rc in rc_list:
 
     inert = all(a in ("no-op", "read") for a in actions) and len(actions) > 0
     if inert:
-        if addr == "hcloud_volume.rehearsal_luks" and before.get("id") is not None:
+        if addr == "hcloud_volume.web1_rehearsal_luks" and before.get("id") is not None:
             seen["volume_noop_id"] = before.get("id")
         continue
 
@@ -200,20 +200,20 @@ for rc in rc_list:
         if actions != ["create"]:
             errors.append(f"seed mode admits create/read/no-op only; got {actions} on {addr}")
             continue
-        if addr == "hcloud_volume.rehearsal_luks":
+        if addr == "hcloud_volume.web1_rehearsal_luks":
             seen["volume_create"] = True
             if after.get("format") is not None:
-                errors.append(f"hcloud_volume.rehearsal_luks must set format=null, got {after.get('format')!r}")
+                errors.append(f"hcloud_volume.web1_rehearsal_luks must set format=null, got {after.get('format')!r}")
             if after.get("delete_protection") is not False:
-                errors.append(f"hcloud_volume.rehearsal_luks must set delete_protection=false, got {after.get('delete_protection')!r}")
+                errors.append(f"hcloud_volume.web1_rehearsal_luks must set delete_protection=false, got {after.get('delete_protection')!r}")
             if after.get("location") != "hel1":
-                errors.append(f"hcloud_volume.rehearsal_luks must pin location=hel1, got {after.get('location')!r}")
+                errors.append(f"hcloud_volume.web1_rehearsal_luks must pin location=hel1, got {after.get('location')!r}")
             size = after.get("size")
             if not isinstance(size, int) or isinstance(size, bool) or size < 10 or size > 20:
-                errors.append(f"hcloud_volume.rehearsal_luks size must be integer 10..20, got {size!r}")
+                errors.append(f"hcloud_volume.web1_rehearsal_luks size must be integer 10..20, got {size!r}")
             vname = after.get("name", "")
             if not isinstance(vname, str) or not vname.startswith(REHEARSAL_PREFIX):
-                errors.append(f"hcloud_volume.rehearsal_luks name must start with {REHEARSAL_PREFIX}, got {vname!r}")
+                errors.append(f"hcloud_volume.web1_rehearsal_luks name must start with {REHEARSAL_PREFIX}, got {vname!r}")
         elif addr == "hcloud_firewall.rehearsal":
             seen["firewall_create"] = True
             if after.get("apply_to") not in (None, []):
@@ -224,7 +224,7 @@ for rc in rc_list:
         elif addr == "hcloud_server.rehearsal[0]":
             seen["server_create"] = True
             check_server_after(after, "-seed")
-        elif addr == "hcloud_volume_attachment.rehearsal_luks[0]":
+        elif addr == "hcloud_volume_attachment.web1_rehearsal_luks[0]":
             seen["att_create"] = True
             if after.get("automount") is not False:
                 errors.append(f"seed hcloud_volume_attachment must set automount=false, got {after.get('automount')!r}")
@@ -241,7 +241,7 @@ for rc in rc_list:
             continue
         if addr == "hcloud_server.rehearsal[0]":
             seen["server_delete"] = True
-        elif addr == "hcloud_volume_attachment.rehearsal_luks[0]":
+        elif addr == "hcloud_volume_attachment.web1_rehearsal_luks[0]":
             seen["att_delete"] = True
         else:
             errors.append(f"detach mode forbids deleting {addr} (only rehearsal server and attachment may delete)")
@@ -253,7 +253,7 @@ for rc in rc_list:
         if addr == "hcloud_server.rehearsal[0]":
             seen["server_create"] = True
             check_server_after(after, "-adopt")
-        elif addr == "hcloud_volume_attachment.rehearsal_luks[0]":
+        elif addr == "hcloud_volume_attachment.web1_rehearsal_luks[0]":
             seen["att_create"] = True
             if after.get("automount") is not False:
                 errors.append(f"adopt hcloud_volume_attachment must set automount=false, got {after.get('automount')!r}")
@@ -276,27 +276,27 @@ for rc in rc_list:
 
 if mode == "seed":
     if not seen["volume_create"]:
-        errors.append("seed plan missing required create of hcloud_volume.rehearsal_luks")
+        errors.append("seed plan missing required create of hcloud_volume.web1_rehearsal_luks")
     if not seen["firewall_create"]:
         errors.append("seed plan missing required create of hcloud_firewall.rehearsal")
     if not seen["server_create"]:
         errors.append("seed plan missing required create of hcloud_server.rehearsal[0]")
     if not seen["att_create"]:
-        errors.append("seed plan missing required create of hcloud_volume_attachment.rehearsal_luks[0]")
+        errors.append("seed plan missing required create of hcloud_volume_attachment.web1_rehearsal_luks[0]")
 elif mode == "detach":
     if not seen["server_delete"]:
         errors.append("detach plan missing required delete of hcloud_server.rehearsal[0]")
     if not seen["att_delete"]:
-        errors.append("detach plan missing required delete of hcloud_volume_attachment.rehearsal_luks[0]")
+        errors.append("detach plan missing required delete of hcloud_volume_attachment.web1_rehearsal_luks[0]")
 elif mode == "adopt":
     if not seen["server_create"]:
         errors.append("adopt plan missing required create of hcloud_server.rehearsal[0]")
     if not seen["att_create"]:
-        errors.append("adopt plan missing required create of hcloud_volume_attachment.rehearsal_luks[0]")
+        errors.append("adopt plan missing required create of hcloud_volume_attachment.web1_rehearsal_luks[0]")
     if seen["volume_noop_id"] is not None and seen["att_after_vol_id"] is not None:
         if str(seen["volume_noop_id"]) != str(seen["att_after_vol_id"]):
             errors.append(
-                f"adopt hcloud_volume_attachment volume_id ({seen['att_after_vol_id']}) != rehearsal_luks id ({seen['volume_noop_id']})"
+                f"adopt hcloud_volume_attachment volume_id ({seen['att_after_vol_id']}) != web1_rehearsal_luks id ({seen['volume_noop_id']})"
             )
 
 if errors:

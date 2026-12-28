@@ -37,12 +37,12 @@ run "default_seed_within_cfo_nte_and_pinned" {
   }
 
   assert {
-    condition     = hcloud_volume.rehearsal_luks.format == null && hcloud_volume.rehearsal_luks.delete_protection == false
+    condition     = hcloud_volume.web1_rehearsal_luks.format == null && hcloud_volume.web1_rehearsal_luks.delete_protection == false
     error_message = "Rehearsal volume must pin format=null and delete_protection=false."
   }
 
   assert {
-    condition     = hcloud_volume_attachment.rehearsal_luks[0].automount == false
+    condition     = hcloud_volume_attachment.web1_rehearsal_luks[0].automount == false
     error_message = "Rehearsal volume attachment must pin automount=false."
   }
 
@@ -80,7 +80,7 @@ run "detach_step_drops_server_and_keeps_volume" {
 
   assert {
     condition     = output.rehearsal_server_id == null
-    error_message = "attach_server=false must plan zero rehearsal servers while keeping rehearsal_luks."
+    error_message = "attach_server=false must plan zero rehearsal servers while keeping web1_rehearsal_luks."
   }
 }
 

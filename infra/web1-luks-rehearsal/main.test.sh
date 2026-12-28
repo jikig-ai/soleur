@@ -114,11 +114,13 @@ check_re "adopt script checks findmnt for zero automount" 'findmnt -rn -S ' "$DI
 check_re "adopt script checks blkid TYPE == crypto_LUKS" 'blkid -o value -s TYPE ' "$DIR/cloud-init-adopt.sh"
 check_re "adopt script checks cryptsetup luksUUID" 'cryptsetup luksUUID ' "$DIR/cloud-init-adopt.sh"
 check_re "adopt script checks cryptsetup luksHeaderBackup + sha256sum" 'cryptsetup luksHeaderBackup ' "$DIR/cloud-init-adopt.sh"
+check_re "seed script carries xtrace credential refusal preamble" '^case "\$-" in$' "$DIR/cloud-init-seed.sh"
+check_re "adopt script carries xtrace credential refusal preamble" '^case "\$-" in$' "$DIR/cloud-init-adopt.sh"
 check_absent_re "cloud-init scripts never enable xtrace or verbose/insecure curl" \
   '^[[:space:]]*set[[:space:]].*(-[a-z]*x|-o[[:space:]]+xtrace)|--verbose|--insecure|^[[:space:]]*curl[[:space:]].*[[:space:]]-[vk]([[:space:]]|$)' "$DIR"/cloud-init-*.sh
 
 # 6. Non-sensitive outputs check (never expose passphrase or tokens)
-check_absent_re "outputs.tf never outputs passphrases, private keys, or tokens" 'rehearsal_luks\.result|private_key_pem|betterstack_logs_token|hcloud_token' "$DIR/outputs.tf"
+check_absent_re "outputs.tf never outputs passphrases, private keys, or tokens" 'web1_rehearsal_luks\.result|rehearsal_luks\.result|private_key_pem|betterstack_logs_token|hcloud_token' "$DIR/outputs.tf"
 
 MIN_CASES=30
 if [[ "$cases" -lt "$MIN_CASES" ]]; then

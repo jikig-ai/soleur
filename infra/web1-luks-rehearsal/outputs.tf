@@ -8,12 +8,12 @@ output "rehearsal_host_name" {
 
 output "rehearsal_volume_name" {
   description = "Disposable synthetic LUKS volume name."
-  value       = hcloud_volume.rehearsal_luks.name
+  value       = hcloud_volume.web1_rehearsal_luks.name
 }
 
 output "rehearsal_volume_id" {
   description = "Disposable synthetic LUKS volume ID."
-  value       = hcloud_volume.rehearsal_luks.id
+  value       = hcloud_volume.web1_rehearsal_luks.id
 }
 
 output "rehearsal_server_id" {

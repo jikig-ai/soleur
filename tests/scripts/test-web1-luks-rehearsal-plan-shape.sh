@@ -72,9 +72,9 @@ cat > "$T/seed-valid.json" <<'JSON'
       "resources": [
         {"address": "data.hcloud_server_type.rehearsal", "mode": "data", "type": "hcloud_server_type"},
         {"address": "hcloud_firewall.rehearsal", "mode": "managed", "type": "hcloud_firewall"},
-        {"address": "hcloud_volume.rehearsal_luks", "mode": "managed", "type": "hcloud_volume"},
+        {"address": "hcloud_volume.web1_rehearsal_luks", "mode": "managed", "type": "hcloud_volume"},
         {"address": "hcloud_server.rehearsal", "mode": "managed", "type": "hcloud_server"},
-        {"address": "hcloud_volume_attachment.rehearsal_luks", "mode": "managed", "type": "hcloud_volume_attachment"}
+        {"address": "hcloud_volume_attachment.web1_rehearsal_luks", "mode": "managed", "type": "hcloud_volume_attachment"}
       ]
     }
   },
@@ -101,7 +101,7 @@ cat > "$T/seed-valid.json" <<'JSON'
       }
     },
     {
-      "address": "hcloud_volume.rehearsal_luks",
+      "address": "hcloud_volume.web1_rehearsal_luks",
       "mode": "managed",
       "type": "hcloud_volume",
       "change": {
@@ -132,7 +132,7 @@ cat > "$T/seed-valid.json" <<'JSON'
       }
     },
     {
-      "address": "hcloud_volume_attachment.rehearsal_luks[0]",
+      "address": "hcloud_volume_attachment.web1_rehearsal_luks[0]",
       "mode": "managed",
       "type": "hcloud_volume_attachment",
       "change": {
@@ -150,7 +150,7 @@ cat > "$T/detach-valid.json" <<'JSON'
   "format_version": "1.2",
   "resource_changes": [
     {
-      "address": "hcloud_volume.rehearsal_luks",
+      "address": "hcloud_volume.web1_rehearsal_luks",
       "mode": "managed",
       "type": "hcloud_volume",
       "change": { "actions": ["no-op"], "before": {"id": "9000001"}, "after": {"id": "9000001"} }
@@ -162,7 +162,7 @@ cat > "$T/detach-valid.json" <<'JSON'
       "change": { "actions": ["delete"], "before": {"name": "soleur-web1-luks-rehearsal-900001-seed"}, "after": null }
     },
     {
-      "address": "hcloud_volume_attachment.rehearsal_luks[0]",
+      "address": "hcloud_volume_attachment.web1_rehearsal_luks[0]",
       "mode": "managed",
       "type": "hcloud_volume_attachment",
       "change": { "actions": ["delete"], "before": {"volume_id": 9000001}, "after": null }
@@ -176,7 +176,7 @@ cat > "$T/adopt-valid.json" <<'JSON'
   "format_version": "1.2",
   "resource_changes": [
     {
-      "address": "hcloud_volume.rehearsal_luks",
+      "address": "hcloud_volume.web1_rehearsal_luks",
       "mode": "managed",
       "type": "hcloud_volume",
       "change": { "actions": ["no-op"], "before": {"id": 9000001}, "after": {"id": 9000001} }
@@ -198,7 +198,7 @@ cat > "$T/adopt-valid.json" <<'JSON'
       }
     },
     {
-      "address": "hcloud_volume_attachment.rehearsal_luks[0]",
+      "address": "hcloud_volume_attachment.web1_rehearsal_luks[0]",
       "mode": "managed",
       "type": "hcloud_volume_attachment",
       "change": {
@@ -216,7 +216,7 @@ cat > "$T/destroy-valid.json" <<'JSON'
   "format_version": "1.2",
   "resource_changes": [
     {
-      "address": "hcloud_volume.rehearsal_luks",
+      "address": "hcloud_volume.web1_rehearsal_luks",
       "mode": "managed",
       "type": "hcloud_volume",
       "change": { "actions": ["delete"], "before": {"name": "soleur-web1-luks-rehearsal-900001-luks", "delete_protection": false}, "after": null }
@@ -234,7 +234,7 @@ cat > "$T/destroy-valid.json" <<'JSON'
       "change": { "actions": ["delete"], "before": {"name": "soleur-web1-luks-rehearsal-900001-adopt", "delete_protection": false}, "after": null }
     },
     {
-      "address": "hcloud_volume_attachment.rehearsal_luks[0]",
+      "address": "hcloud_volume_attachment.web1_rehearsal_luks[0]",
       "mode": "managed",
       "type": "hcloud_volume_attachment",
       "change": { "actions": ["delete"], "before": {"volume_id": 9000001}, "after": null }
@@ -312,20 +312,20 @@ expect_rc "seed refuses disallowed server_type" 1 bash "$SCRIPT" "$T/seed-stype.
 
 # Detach negative mutations
 jq '.resource_changes[0].change.actions = ["delete"]' "$T/detach-valid.json" > "$T/detach-vol.json"
-expect_rc "detach refuses deleting rehearsal_luks volume" 1 bash "$SCRIPT" "$T/detach-vol.json" detach
+expect_rc "detach refuses deleting web1_rehearsal_luks volume" 1 bash "$SCRIPT" "$T/detach-vol.json" detach
 
 jq '.resource_changes = [.resource_changes[0], .resource_changes[1]]' "$T/detach-valid.json" > "$T/detach-missing-att.json"
 expect_rc "detach refuses plan missing attachment delete" 1 bash "$SCRIPT" "$T/detach-missing-att.json" detach
 
 # Adopt negative mutations
 jq '.resource_changes[0].change.actions = ["delete", "create"]' "$T/adopt-valid.json" > "$T/adopt-vol-replace.json"
-expect_rc "adopt refuses replacing rehearsal_luks volume" 1 bash "$SCRIPT" "$T/adopt-vol-replace.json" adopt
+expect_rc "adopt refuses replacing web1_rehearsal_luks volume" 1 bash "$SCRIPT" "$T/adopt-vol-replace.json" adopt
 
 jq '.resource_changes[1].change.actions = ["delete", "create"]' "$T/adopt-valid.json" > "$T/adopt-in-place-replace.json"
 expect_rc "adopt refuses in-place delete+create instead of post-detach create" 1 bash "$SCRIPT" "$T/adopt-in-place-replace.json" adopt
 
 jq '.resource_changes[2].change.after.volume_id = 999999' "$T/adopt-valid.json" > "$T/adopt-wrong-vol.json"
-expect_rc "adopt refuses attachment volume_id mismatch vs rehearsal_luks" 1 bash "$SCRIPT" "$T/adopt-wrong-vol.json" adopt
+expect_rc "adopt refuses attachment volume_id mismatch vs web1_rehearsal_luks" 1 bash "$SCRIPT" "$T/adopt-wrong-vol.json" adopt
 
 jq '.resource_changes[2].change.after.automount = true' "$T/adopt-valid.json" > "$T/adopt-automount.json"
 expect_rc "adopt refuses automount=true on volume attachment" 1 bash "$SCRIPT" "$T/adopt-automount.json" adopt

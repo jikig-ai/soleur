@@ -29,7 +29,7 @@ resource "hcloud_ssh_key" "rehearsal" {
 }
 
 # Synthetic throwaway LUKS2 passphrase scoped strictly to this disposable rehearsal.
-resource "random_password" "rehearsal_luks" {
+resource "random_password" "web1_rehearsal_luks" {
   length  = 48
   special = false
 }
@@ -79,7 +79,7 @@ resource "hcloud_firewall" "rehearsal" {
 
 # Synthetic disposable LUKS volume (format = null, delete_protection = false).
 # Survives across Phase A (seed) -> detach -> Phase B (adopt), then destroyed by teardown.
-resource "hcloud_volume" "rehearsal_luks" {
+resource "hcloud_volume" "web1_rehearsal_luks" {
   name              = local.rehearsal_volume_name
   size              = var.volume_size_gb
   location          = var.location
@@ -105,19 +105,19 @@ resource "hcloud_volume" "rehearsal_luks" {
 
 locals {
   rehearsal_user_data = var.rehearsal_phase == "seed" ? templatefile("${path.module}/cloud-init-seed.sh", {
-    volume_id              = tostring(hcloud_volume.rehearsal_luks.id)
+    volume_id              = tostring(hcloud_volume.web1_rehearsal_luks.id)
     host_name              = local.rehearsal_host_name
     betterstack_ingest_url = var.betterstack_ingest_url
     betterstack_logs_token = var.betterstack_logs_token
-    luks_passphrase        = random_password.rehearsal_luks.result
+    luks_passphrase        = random_password.web1_rehearsal_luks.result
     sentinel_hex           = random_id.rehearsal_sentinel.hex
     run_id                 = var.rehearsal_run_id
     }) : templatefile("${path.module}/cloud-init-adopt.sh", {
-    volume_id                = tostring(hcloud_volume.rehearsal_luks.id)
+    volume_id                = tostring(hcloud_volume.web1_rehearsal_luks.id)
     host_name                = local.rehearsal_host_name
     betterstack_ingest_url   = var.betterstack_ingest_url
     betterstack_logs_token   = var.betterstack_logs_token
-    luks_passphrase          = random_password.rehearsal_luks.result
+    luks_passphrase          = random_password.web1_rehearsal_luks.result
     expected_luks_uuid       = var.expected_luks_uuid
     expected_header_sha256   = var.expected_header_sha256
     expected_sentinel_sha256 = var.expected_sentinel_sha256
@@ -167,9 +167,9 @@ resource "hcloud_server" "rehearsal" {
 }
 
 # Attach the synthetic volume with explicit automount = false (mirroring production attachment contract).
-resource "hcloud_volume_attachment" "rehearsal_luks" {
+resource "hcloud_volume_attachment" "web1_rehearsal_luks" {
   count     = var.attach_server ? 1 : 0
-  volume_id = hcloud_volume.rehearsal_luks.id
+  volume_id = hcloud_volume.web1_rehearsal_luks.id
   server_id = hcloud_server.rehearsal[0].id
   automount = false
 }
