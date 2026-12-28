@@ -1,0 +1,8 @@
+# Generated from agents/sales/outbound-strategist.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Outbound Strategist"
+description = "Use this agent when you need to design outbound prospecting sequences, ICP targeting, lead scoring models, or multi-channel cadence strategies. Use soleur:marketing:copywriter for email copy and creative; use this agent for cadence strategy and audience targeting."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:sales:outbound-strategist (canonical definition: agents/sales/outbound-strategist.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

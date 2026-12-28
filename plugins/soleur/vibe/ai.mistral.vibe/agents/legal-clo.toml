@@ -1,0 +1,8 @@
+# Generated from agents/legal/clo.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "CLO"
+description = "Orchestrates the legal domain -- assesses legal document posture, recommends actions, and delegates to legal specialist agents. Use individual legal agents for focused tasks; use this agent for cross-cutting legal strategy and multi-agent coordination."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:legal:clo (canonical definition: agents/legal/clo.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

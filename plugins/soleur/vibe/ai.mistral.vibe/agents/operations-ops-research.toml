@@ -1,0 +1,8 @@
+# Generated from agents/operations/ops-research.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "OPS Research"
+description = "Use this agent when you need to research domains, hosting providers, tools, or find cost optimization opportunities. Use soleur:operations:ops-advisor for the expense ledger; use soleur:operations:ops-provisioner for account setup; use soleur:operations:coo for cross-cutting operations strategy..."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:operations:ops-research (canonical definition: agents/operations/ops-research.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

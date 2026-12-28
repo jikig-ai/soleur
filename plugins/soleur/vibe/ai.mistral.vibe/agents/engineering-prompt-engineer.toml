@@ -1,0 +1,8 @@
+# Generated from agents/engineering/prompt-engineer.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Prompt Engineer"
+description = "Use this agent to author, optimize, and test prompts and agent/skill definitions -- define expected output format and success criteria, write happy/edge/failure test cases, version prompts, and remove vague qualifiers."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:prompt-engineer (canonical definition: agents/engineering/prompt-engineer.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

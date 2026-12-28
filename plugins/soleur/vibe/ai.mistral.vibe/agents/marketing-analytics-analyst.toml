@@ -1,0 +1,8 @@
+# Generated from agents/marketing/analytics-analyst.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Analytics Analyst"
+description = "Designs analytics tracking implementations, event taxonomies, A/B test plans with statistical rigor, and attribution models for marketing measurement. Use soleur:sales:pipeline-analyst for post-MQL sales pipeline metrics; use this agent for marketing analytics."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:marketing:analytics-analyst (canonical definition: agents/marketing/analytics-analyst.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."
