@@ -2111,9 +2111,13 @@ Count only rows whose `SYSLOG_IDENTIFIER` is `webhook-tls-health`. `RECOVERED` m
 Both reads share 3 retries, so `attempts=1` on the certificate means the key used them. Widen `--since` to reach the last
 service start. No row at all most likely means `dns` or `network`: the host could not reach Better Stack either.
 
-Find that host's last install: `gh run list --workflow apply-web-platform-infra.yml --limit 10 --json
-databaseId,event,conclusion,createdAt`, then the marker grep in "Peer-host staging readback" on the run. Then read `tls13_ok`
-in that host's health rows:
+**First check the newest infra apply:** `gh run list --workflow apply-web-platform-infra.yml --limit 10 --json
+databaseId,event,conclusion,createdAt`. If it is red or its SSH stage was skipped, whatever marker it printed, the only way to
+apply anything is "Re-running" in `apply-web-platform-infra-red-run.md`. That covers every reinstall, bump and PR merge below,
+the partial revert included: each is then the one fix PR of that section and needs its typed go. Use the text below only to
+find the cause and the fix.
+
+Then read `tls13_ok` in that host's health rows:
 
 - `tls13_ok=1`: the link serves on the preserved key and only a new start clears `fetch_rc`. A reboot loses that key, so do
   not leave `auth` or `tls` unfixed. Use the table.
@@ -2122,15 +2126,13 @@ in that host's health rows:
   once `deploy.soleur.ai` serves again. On web-2 never run the partial revert, which moves only web-1's deploy route: use the
   table.
 
-"Reinstall" in the table means one of two things. If that host's last install printed `NOT_READY`, it is tainted and the next
-infra apply redoes it: go through "Re-running" in `apply-web-platform-infra-red-run.md`, and neither bump nor dispatch outside
-that section. Otherwise bump `reinstall_generation` on that host's resource (next sections, constraint 1 applies).
+"Reinstall" in the table means: bump `reinstall_generation` on that host's resource (next sections, constraint 1 applies).
 
 | `reason` | Meaning | Next action |
 |---|---|---|
 | `dns`, `network`, `timeout` | The host could not reach Doppler in time. `rc=137` can also be an out-of-memory kill. | Usually passes. Reinstall once. |
-| `tls` | The host refused the Doppler API's certificate (CA store or clock). It is not the `:9443` certificate. | Fix the CA store or clock through a PR to the install steps, then reinstall. The merge itself redoes a tainted install. |
-| `auth` | Doppler refused the host's read token. | Replace `doppler_service_token.webhook_tls_web` (`webhook-tls.tf`) through a PR that changes its `name`. If the plan deletes the old token, and only that, the merge commit needs an `[ack-destroy]` line. The apply reinstalls both hosts, so do not bump. If it goes red, do not rename again: finish it through "Re-running". |
+| `tls` | The host refused the Doppler API's certificate (CA store or clock). It is not the `:9443` certificate. | Fix the CA store or clock through a PR to the install steps, then reinstall. |
+| `auth` | Doppler refused the host's read token. | Replace `doppler_service_token.webhook_tls_web` (`webhook-tls.tf`) through a PR that changes its `name`. If the plan deletes the old token, and only that, the merge commit needs an `[ack-destroy]` line. The apply reinstalls both hosts, so do not bump, and do not rename again if it goes red. |
 | `other` | Not classified. `rc=126` or `rc=127` is a broken or missing CLI. | Check that project `soleur-webhook-tls`, config `prd` and both secret names exist, then reinstall once. |
 
 After any row, confirm `fetch_rc=0` in that host's next health row. If the same reason comes back, stop and fix the cause in
@@ -2329,8 +2331,8 @@ Constraints for the post-cutover procedure:
    `:9443` serves on the preserved key. If health rows from after the restart show `listener=1 tls13_ok=1` and
    `served_sha256` equal to `cert_sha256` (read the whole message, the pinned queries select fewer fields), do not revert.
    For `fetch_rc` 93 or 94 follow "When `fetch_rc` is 93 or 94". For any other code, fix the cause in the `fetch_rc` decode of
-   `monitor-send-failed-alert.md` first. The failed install is tainted, so the next infra apply reinstalls it and restarts
-   `:9443` again. The same holds for `WEBHOOK_TLS_INSTALL_WEB2_NOT_READY` on web-2.
+   `monitor-send-failed-alert.md` first. The run is red, so "Re-running" in `apply-web-platform-infra-red-run.md` is the only way
+   to apply again. The failed install is tainted, so that apply restarts `:9443` once more. The same holds for `WEBHOOK_TLS_INSTALL_WEB2_NOT_READY` on web-2.
 
 Post-cutover procedure:
 
@@ -2351,7 +2353,7 @@ Post-cutover procedure:
      with the pinned query above.
    - `WEBHOOK_TLS_INSTALL_NOT_READY` while fresh health rows show the link serving: do not revert (constraint 7).
    - `WEBHOOK_TLS_INSTALL_NOT_READY` otherwise, or a red run with neither marker and `tls13_ok=0` rows: revert (constraint 6).
-   - A red run with neither marker and `tls13_ok=1` rows: read the failed step's error before doing anything else.
+   - A red run with neither marker and `tls13_ok=1` rows: read the failed step's error, then follow "Re-running" (constraint 7).
    - A green run with neither marker: Leg 2 did not run, so nothing was reinstalled (see above).
 5. If the release's deploy went red, read the live state first (constraint 4). Re-run it only if the GET does not
    report the new tag with `exit_code` 0, and only after `WEBHOOK_TLS_INSTALL_OK`.
