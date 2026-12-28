@@ -33,7 +33,12 @@ import {
   unlinkSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { isPlainObject, writeBufferFull } from "./dsh-release-gate.ts";
+import {
+  FORBIDDEN_LIFECYCLE_HOOKS,
+  isContainedPackageRelative,
+  isPlainObject,
+  writeBufferFull,
+} from "./dsh-release-gate.ts";
 
 /** Canonical plugin subdirectories materialized into the `@soleur/dsh` tarball. */
 export const DSH_PAYLOAD_DIRS = [
@@ -82,22 +87,6 @@ const PACKAGE_RELATIVE = join("packages", "dsh-plugin");
 const DEFAULT_OUT_RELATIVE = join("packages", "dsh-plugin", "dist");
 
 const SKIPPED_SUBDIR_NAMES = new Set(["node_modules", "__pycache__"]);
-
-const FORBIDDEN_LIFECYCLE_HOOKS = new Set([
-  "preinstall",
-  "install",
-  "postinstall",
-  "prepare",
-  "prepublishOnly",
-  "preversion",
-  "version",
-  "postversion",
-  "prepack",
-  "postpack",
-  "prepublish",
-  "publish",
-  "postpublish",
-]);
 
 const DEP_FIELDS = [
   "dependencies",
@@ -160,16 +149,6 @@ function classifyDirent(
   if (st.isDirectory()) return "directory";
   if (st.isFile()) return "file";
   return "other";
-}
-
-function isContainedPackageRelative(target: unknown): boolean {
-  return (
-    typeof target === "string" &&
-    target.startsWith("./") &&
-    !target.includes("\\") &&
-    !target.includes("\0") &&
-    !target.split("/").includes("..")
-  );
 }
 
 function walkPayloadDirNoFollow(
@@ -516,6 +495,8 @@ function packageProblemsAgainst(
       problems.push(`DRIFT: ${rel} (invalid or symlinked ancestor directory)`);
       continue;
     }
+    const _ancestorOk: "ok" = ancestorStatus;
+    void _ancestorOk;
     const full = join(root, rel);
     let currentBuf: Buffer | undefined;
     let currentExec = false;
@@ -654,7 +635,7 @@ function main(): void {
       clean = true;
     } else if (arg === "--repo-root") {
       const next = argv[i + 1];
-      if (next === undefined || next.startsWith("-")) {
+      if (next === undefined || next.length === 0 || next.startsWith("-")) {
         process.stderr.write(`--repo-root requires a directory\n${USAGE}\n`);
         process.exit(2);
       }
@@ -662,7 +643,7 @@ function main(): void {
       i += 1;
     } else if (arg === "--out-dir") {
       const next = argv[i + 1];
-      if (next === undefined || next.startsWith("-")) {
+      if (next === undefined || next.length === 0 || next.startsWith("-")) {
         process.stderr.write(`--out-dir requires a directory\n${USAGE}\n`);
         process.exit(2);
       }

@@ -41,11 +41,11 @@ The run page also carries one `npm trusted publisher` error annotation naming th
 | `NPM_OIDC_VERDICT=not-exercised` | A green run that exited early because the version is already on npm; OIDC was **not** tested | Not proof; use the first-green-run checklist |
 | `DSH_NPM_PUBLISH_GATE=hold-pre-1.0` | `jobs.gate-dsh` observed `@deepseek-ai/dsh` `dist-tags.latest` `< 1.0.0` or prerelease (`ready=false`, exit 0) | Expected pre-1.0 holding state; `jobs.publish-dsh` is skipped cleanly |
 | `DSH_NPM_PUBLISH_GATE=ready` | `jobs.gate-dsh` observed stable `@deepseek-ai/dsh >= 1.0.0` (`ready=true`, exit 0) | Unlocks `jobs.publish-dsh`; see `@soleur/dsh` bootstrap below |
-| `DSH_NPM_PUBLISH_GATE=error` | `jobs.gate-dsh` failed closed after 3 retries (HTTP 5xx/429/timeout/redirect/parse error) | Re-run `npm-publish.yml`; sibling `jobs.publish` (`@soleur/opencode`) is unaffected |
+| `DSH_NPM_PUBLISH_GATE=error` | `jobs.gate-dsh` failed closed (HTTP 5xx/429/timeout after up to 3 retries, or fast-fail redirect/oversize/parse error) | Re-run `npm-publish.yml`; sibling `jobs.publish` (`@soleur/opencode`) is unaffected |
 | `DSH_MARKET_INDEX=skipped-unpublished` | `deploy-docs.yml` saw HTTP 404 for `@soleur/dsh` on npm (pre-1.0) | Expected pre-1.0 state; zero `_site/dsh/` files written |
 | `DSH_MARKET_INDEX=skipped-no-eligible-versions` | `deploy-docs.yml` saw only prerelease/bootstrap versions (e.g. `0.0.0-bootstrap`) | Expected during `OP-1` Branch B bootstrap; zero `_site/dsh/` files written |
 | `DSH_MARKET_INDEX=written versions=<N>` | `deploy-docs.yml` wrote validated Format 1 `_site/dsh/index.json` | Expected post-1.0 state once stable `@soleur/dsh` versions exist on npm |
-| `DSH_MARKET_INDEX=error reason=<...>` | `deploy-docs.yml` failed closed after 3 retries on non-200/404 or schema error | Re-run `deploy-docs.yml`; previous live Cloudflare Pages deployment stays active |
+| `DSH_MARKET_INDEX=error reason=<...>` | `deploy-docs.yml` failed closed (HTTP 5xx/429/timeout after up to 3 retries, or fast-fail non-200/404/schema error) | Re-run `deploy-docs.yml`; previous live Cloudflare Pages deployment stays active |
 
 A bad bearer also yields 401, so the verdict is worded "most likely". The values the
 entry must carry are printed in the run (`repository=`, `workflow=`, `environment=`) and are:
@@ -115,7 +115,7 @@ Completed for `@soleur/opencode` in `#11763` (`ADR-310` flipped from `adopting` 
 Complete all four checks before binding OIDC trust for `@soleur/dsh`:
 
 1. Confirm `npm view @deepseek-ai/dsh dist-tags.latest` is stable `>= 1.0.0` (`ADR-357` Criterion #1).
-2. Run `plugins/soleur/scripts/dsh-live-canary.sh` **and** a local non-egressing smoke check of the staged `packages/dsh-plugin/dist/` bundle (`node plugins/soleur/scripts/sync-dsh-package.ts && node packages/dsh-plugin/dist/scripts/dsh-check.ts && ( tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT; DSH_HOME="$tmp" env -u DEEPSEEK_API_KEY -u OPENAI_API_KEY -u ANTHROPIC_API_KEY dsh headless --patch ./packages/dsh-plugin/dist/cordis.patch.yml "noop" >/dev/null ) && node plugins/soleur/scripts/sync-dsh-package.ts --clean`) against at least two consecutive stable upstream `@deepseek-ai/dsh` releases with zero `dsh/cordis-host.ts` breaks (`ADR-357` Criterion #2).
+2. Run `plugins/soleur/scripts/dsh-live-canary.sh` and verify the staged `packages/dsh-plugin/dist/` bundle (`node plugins/soleur/scripts/sync-dsh-package.ts && node packages/dsh-plugin/dist/scripts/dsh-check.ts && node plugins/soleur/scripts/sync-dsh-package.ts --clean`), confirming the staged `dist/cordis.patch.yml` boots cleanly against at least two consecutive stable upstream `@deepseek-ai/dsh >= 1.0.0` releases with zero `dsh/cordis-host.ts` breaks (`ADR-357` Criterion #2).
 3. Confirm upstream `@deepseek-ai/dsh` provides a documented non-private session-log opt-out or defaults session-log upload OFF (`ADR-357` Criterion #3).
 4. Record explicit operator + CPO sign-off to lift the `#13980` off-ICP distribution hold (`ADR-357` Criterion #4).
 

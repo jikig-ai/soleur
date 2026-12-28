@@ -323,6 +323,19 @@ describe("Guard 1 — Upstream @deepseek-ai/dsh >= 1.0.0 release gate (dsh-relea
     if (streamRes.kind === "error") expect(streamRes.reason).toMatch(/stream exceeded/i);
 
     // Redirect rejection fails fast on attempt 1 (both direct message and Node/Undici err.cause shape)
+    let directRedirAttempts = 0;
+    const directRedirRes = await fetchUpstreamDshVersion({
+      fetchImpl: async () => {
+        directRedirAttempts += 1;
+        throw new TypeError("redirect mode is set to error");
+      },
+      maxAttempts: 3,
+      retryDelayMs: 0,
+    });
+    expect(directRedirAttempts).toBe(1);
+    expect(directRedirRes.kind).toBe("error");
+    if (directRedirRes.kind === "error") expect(directRedirRes.reason).toMatch(/redirect/i);
+
     let redirAttempts = 0;
     const redirRes = await fetchUpstreamDshVersion({
       fetchImpl: async () => {
@@ -475,7 +488,9 @@ describe("Guard 3 — Self-contained @soleur/dsh dist/ tarball staging (sync-dsh
       approvalPolicy: "never",
     });
     expect(denyRes.kind).toBe("deny");
-    expect(denyRes.code).toBe("GUARD_DENIED");
+    if (denyRes.kind === "deny") {
+      expect(denyRes.code).toBe("GUARD_DENIED");
+    }
 
     const allowRes = evaluateToolCall({
       pluginRoot: tempDist,
@@ -487,10 +502,24 @@ describe("Guard 3 — Self-contained @soleur/dsh dist/ tarball staging (sync-dsh
     });
     expect(allowRes.kind).toBe("allow");
 
-    // Standalone dsh-check.ts passes directly against staged dist/ even when repoRoot is the monorepo
+    // Standalone dsh-check.ts passes directly against staged dist/ even when repoRoot is the monorepo,
+    // AND non-vacuously fails if standalone package.json is tampered with private:true despite healthy REPO_ROOT.
     const standaloneReport = verifyDshAdapter({ repoRoot: REPO_ROOT, pluginRoot: tempDist });
     expect(standaloneReport.status).toBe("OK");
     expect(standaloneReport.errors).toEqual([]);
+
+    const badStandaloneDir = mkdtempSync(join(tmpdir(), "soleur-dsh-standalone-bad-"));
+    try {
+      cpSync(tempDist, badStandaloneDir, { recursive: true });
+      const badPkg = parseJsonObject(readFileSync(join(badStandaloneDir, "package.json"), "utf8"));
+      badPkg["private"] = true;
+      writeFileSync(join(badStandaloneDir, "package.json"), JSON.stringify(badPkg, null, 2));
+      const badStandaloneReport = verifyDshAdapter({ repoRoot: REPO_ROOT, pluginRoot: badStandaloneDir });
+      expect(badStandaloneReport.status).toBe("FAIL");
+      expect(badStandaloneReport.errors.join("; ")).toContain("must omit private");
+    } finally {
+      rmSync(badStandaloneDir, { recursive: true, force: true });
+    }
 
     // Standalone CLI runs cleanly under Node outside node_modules/
     const nodeStandalone = spawnSync("node", [join(tempDist, "scripts", "dsh-check.ts")], { encoding: "utf8" });

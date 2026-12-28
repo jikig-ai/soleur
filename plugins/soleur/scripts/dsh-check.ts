@@ -11,7 +11,11 @@
 import { accessSync, constants as fsConstants, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { loadCanonicalAuthority } from "../dsh/plugin.ts";
-import { isPlainObject } from "./dsh-release-gate.ts";
+import {
+  FORBIDDEN_LIFECYCLE_HOOKS,
+  isContainedPackageRelative,
+  isPlainObject,
+} from "./dsh-release-gate.ts";
 
 /** Structured result returned by {@link verifyDshAdapter}. */
 export interface DshCheckReport {
@@ -42,32 +46,6 @@ function checkReadable(targetPath: string): boolean {
     return false;
   }
 }
-
-function isContainedPackageRelative(target: unknown): boolean {
-  return (
-    typeof target === "string" &&
-    target.startsWith("./") &&
-    !target.includes("\\") &&
-    !target.includes("\0") &&
-    !target.split("/").includes("..")
-  );
-}
-
-const FORBIDDEN_LIFECYCLE_HOOKS = new Set([
-  "preinstall",
-  "install",
-  "postinstall",
-  "prepare",
-  "preprepare",
-  "postprepare",
-  "prepublish",
-  "prepublishOnly",
-  "prepack",
-  "postpack",
-  "preversion",
-  "version",
-  "postversion",
-]);
 
 function sameResolvedPath(a: string, b: string): boolean {
   try {
@@ -104,7 +82,7 @@ export function verifyDshAdapter(options: VerifyDshOptions = {}): DshCheckReport
     return {
       status: "UNVERIFIABLE",
       checksRun: 0,
-      errors: [`unreadable repoRoot (${repoRoot}) or pluginRoot (${pluginRoot})`],
+      errors: [`unreadable repoRoot (${repoRoot})`],
     };
   }
 
@@ -247,10 +225,14 @@ export function verifyDshAdapter(options: VerifyDshOptions = {}): DshCheckReport
       }
 
       const scriptsObj = pkg["scripts"];
-      if (isPlainObject(scriptsObj)) {
-        for (const key of Object.keys(scriptsObj)) {
-          if (FORBIDDEN_LIFECYCLE_HOOKS.has(key)) {
-            errors.push(`${pkgLabel} forbids npm lifecycle script '${key}'`);
+      if (scriptsObj !== undefined) {
+        if (!isPlainObject(scriptsObj)) {
+          errors.push(`${pkgLabel} scripts must be an object when present`);
+        } else {
+          for (const key of Object.keys(scriptsObj)) {
+            if (FORBIDDEN_LIFECYCLE_HOOKS.has(key)) {
+              errors.push(`${pkgLabel} forbids npm lifecycle script '${key}'`);
+            }
           }
         }
       }

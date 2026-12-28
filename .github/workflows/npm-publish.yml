@@ -111,7 +111,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
-            package.json
+            /package.json
             plugins/soleur/scripts/dsh-release-gate.ts
           sparse-checkout-cone-mode: false
 

@@ -28,6 +28,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
+  CONTROL_OR_WS_RE,
   STABLE_RELEASE_RE,
   appendNoFollow,
   fetchNpmPackument,
@@ -140,10 +141,8 @@ function isValidLocalizedText(v: unknown): v is LocalizedText {
   return true;
 }
 
-const URL_CONTROL_OR_WS_RE = /[\x00-\x20\x7f]/;
-
 function isValidHttpsUrl(v: unknown): v is string {
-  if (typeof v !== "string" || URL_CONTROL_OR_WS_RE.test(v)) return false;
+  if (typeof v !== "string" || CONTROL_OR_WS_RE.test(v)) return false;
   try {
     const parsed = new URL(v);
     return (
@@ -604,7 +603,7 @@ async function main(): Promise<void> {
       fromNpm = true;
     } else if (arg === "--out") {
       const next = argv[i + 1];
-      if (next === undefined || next.startsWith("-")) {
+      if (next === undefined || next.length === 0 || next.startsWith("-")) {
         process.stdout.write("DSH_MARKET_INDEX=error reason=missing value for --out\n");
         process.exit(2);
       }

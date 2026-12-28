@@ -210,7 +210,38 @@ async function readBoundedText(res: FetchResponseLike, maxBytes: number): Promis
   return text;
 }
 
-const CONTROL_OR_WS_RE = /[\x00-\x20\x7f]/;
+/** Matches ASCII control characters and space (rejected before WHATWG `new URL` parsing). */
+export const CONTROL_OR_WS_RE = /[\x00-\x20\x7f]/;
+
+/** Canonical set of npm lifecycle script names forbidden in `@soleur/dsh` (`dsh-check.ts` and `sync-dsh-package.ts`). */
+export const FORBIDDEN_LIFECYCLE_HOOKS: ReadonlySet<string> = new Set([
+  "preinstall",
+  "install",
+  "postinstall",
+  "prepare",
+  "preprepare",
+  "postprepare",
+  "prepublish",
+  "prepublishOnly",
+  "publish",
+  "postpublish",
+  "prepack",
+  "postpack",
+  "preversion",
+  "version",
+  "postversion",
+]);
+
+/** Return true iff `target` is a `./`-prefixed POSIX-relative path with no `..`, `\\`, or NUL segments. */
+export function isContainedPackageRelative(target: unknown): boolean {
+  return (
+    typeof target === "string" &&
+    target.startsWith("./") &&
+    !target.includes("\\") &&
+    !target.includes("\0") &&
+    !target.split("/").includes("..")
+  );
+}
 
 function validateRegistryUrl(url: string): string | undefined {
   if (CONTROL_OR_WS_RE.test(url)) {
@@ -394,7 +425,11 @@ export async function fetchUpstreamDshVersion(
 export function writeBufferFull(fd: number, buf: Buffer): void {
   let written = 0;
   while (written < buf.length) {
-    written += writeSync(fd, buf, written, buf.length - written);
+    const n = writeSync(fd, buf, written, buf.length - written);
+    if (n <= 0) {
+      throw new Error(`short write returned ${n} bytes at offset ${written}/${buf.length}`);
+    }
+    written += n;
   }
 }
 
