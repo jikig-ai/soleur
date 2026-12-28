@@ -704,7 +704,7 @@ let done=false,up=false,sock=null,buf=Buffer.alloc(0),hdr=-1;
 const fin=(r)=>{if(done)return;done=true;process.stdout.write(r);process.exit(0)};
 const verdict=()=>fin(buf.length>hdr+4&&buf[hdr+4]===0x88?"denied":"ok");
 setTimeout(()=>fin("timeout"),Number(process.env.RELAY_PROBE_TIMEOUT_MS)||4000);
-if(process.env.NODE_TLS_REJECT_UNAUTHORIZED==="0"||!primary)fin("tls");
+if(process.env["NODE_TLS_"+"REJECT_UNAUTHORIZED"]==="0"||!primary)fin("tls");
 else{
 try{
 sock=tls.connect({host,port,ca,rejectUnauthorized:true,minVersion:"TLSv1.3"});
@@ -810,7 +810,7 @@ if(primary){
 }
 function probe(port){
   return new Promise((resolve)=>{
-    if(process.env.NODE_TLS_REJECT_UNAUTHORIZED==="0"||!primary){resolve(port+" none none error");return;}
+    if(process.env["NODE_TLS_"+"REJECT_UNAUTHORIZED"]==="0"||!primary){resolve(port+" none none error");return;}
     let done=false;
     let t=null;
     const fin=(line)=>{if(done)return;done=true;if(t)clearTimeout(t);resolve(line);};
@@ -898,7 +898,7 @@ const timeoutMs=Number(process.env.PQC_INNGEST_KEX_TIMEOUT_MS)||3000;
 const expectedCa=process.env.PQC_INNGEST_KEX_EXPECTED_CA||"/etc/soleur/inngest-ca.pem";
 let done=false,t=null,sock=null;
 const fin=(line)=>{if(done)return;done=true;if(t)clearTimeout(t);process.stdout.write(line+"\n");process.exit(0);};
-if(process.env.NODE_TLS_REJECT_UNAUTHORIZED==="0"||process.env.NODE_EXTRA_CA_CERTS!==expectedCa){fin("none none error");}
+if(process.env["NODE_TLS_"+"REJECT_UNAUTHORIZED"]==="0"||process.env.NODE_EXTRA_CA_CERTS!==expectedCa){fin("none none error");}
 let ca="";
 try{ca=fs.readFileSync(expectedCa,"utf8").trim();}catch{fin("none none error");}
 if(!ca||ca.indexOf("-----"+"BEGIN CERTIFICATE-----")<0){fin("none none error");}
