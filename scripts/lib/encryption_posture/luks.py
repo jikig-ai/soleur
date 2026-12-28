@@ -51,9 +51,22 @@ def attachment_binds_volume(attach_code: str, attach_skel: str, volume_addr: str
 
 
 def file_has_secret_pair(text: str) -> bool:
-    return bool(re.search(r'resource\s+"random_password"', text)) and bool(
-        re.search(r'resource\s+"doppler_secret"', text)
-    )
+    if re.search(r'resource\s+"random_password"', text) and re.search(
+        r'resource\s+"doppler_secret"', text
+    ):
+        return True
+    # Doppler-free disposable LUKS rehearsal roots (e.g. infra/web1-luks-rehearsal/rehearsal.tf)
+    # deliberately avoid any doppler_secret resource and bind an ephemeral random_password directly
+    # into cloud-init via templatefile(..., luks_passphrase = random_password.<name>.result).
+    pw_names = re.findall(r'resource\s+"random_password"\s+"([A-Za-z0-9_-]+)"', text)
+    if pw_names and "templatefile(" in text:
+        for pw in pw_names:
+            if re.search(
+                rf'\bluks_passphrase\s*=\s*random_password\.{re.escape(pw)}\.result\b',
+                text,
+            ):
+                return True
+    return False
 
 
 def resolve_mapper_operand(file_text: str, raw_token: str) -> str | None:
