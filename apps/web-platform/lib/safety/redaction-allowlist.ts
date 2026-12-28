@@ -302,7 +302,8 @@ export function redactOutputForDisplay(output: string): string {
     if (!hideNext && !line.includes(ESC)) return line;
     const plain = line.replace(CODE_RE, "");
     if (plain.trim() === "") return plain;
-    const behind = text.slice(next, next + 2 * SECRET_START).replace(CODE_RE, "").slice(0, SECRET_START);
+    // The cut can fall inside a code: no ESC may stay, or the readings of the line would differ by it.
+    const behind = text.slice(next, next + 2 * SECRET_START).replace(CODE_RE, "").replaceAll(ESC, "").slice(0, SECRET_START);
     const hidden = line.includes(ESC) && cannotJudge(line, behind);
     if (!hidden && !hideNext) return plain;
     hideNext = hidden || runsOn(plain, behind);

@@ -273,6 +273,13 @@ describe("redactOutputForDisplay", () => {
     expect(redactOutputForDisplay(`${ESC}[H${ESC}[3J${ESC}[1B${ESC}[2C${ESC}[1Dready${ESC}[?25l`)).toBe("ready");
   });
 
+  test("a long densely coloured output keeps every line, wherever the text behind a line is cut", () => {
+    for (let width = 1; width <= 12; width++) {
+      const lines = Array.from({ length: 40 }, () => `${ESC}[1;34m"${"k".repeat(width)}"${ESC}[0m${ESC}[1;39m:${ESC}[0m ${ESC}[0;32m"v"${ESC}[0m`);
+      expect(redactOutputForDisplay(lines.join("\n"))).toBe(Array(40).fill(`"${"k".repeat(width)}": "v"`).join("\n"));
+    }
+  });
+
   test("text without codes is unchanged, bracketed words included", () => {
     const output = "[ERROR] a\n[1mb] c\r\n\td (B) é";
     expect(redactOutputForDisplay(output)).toBe(output);
