@@ -322,6 +322,8 @@ The review found states that the three tables did not cover. The amended rules a
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR
 
+<!-- no-test-scenarios: the change has no browser or API flow; `push-after-commit.test.sh` and a dry run of the instruction in a throwaway repository cover it -->
+
 ## Acceptance Criteria
 
 - [x] AC1: `bash plugins/soleur/test/push-after-commit.test.sh` passes, and every mutation and must-pass case of Guards 1 and 2 is covered by at least one row.
