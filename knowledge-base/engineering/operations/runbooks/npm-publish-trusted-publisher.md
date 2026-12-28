@@ -115,7 +115,7 @@ Completed for `@soleur/opencode` in `#11763` (`ADR-310` flipped from `adopting` 
 Complete all four checks before binding OIDC trust for `@soleur/dsh`:
 
 1. Confirm `npm view @deepseek-ai/dsh dist-tags.latest` is stable `>= 1.0.0` (`ADR-357` Criterion #1).
-2. Run `plugins/soleur/scripts/dsh-live-canary.sh` **and** a local smoke check of the staged `packages/dsh-plugin/dist/` bundle (`node plugins/soleur/scripts/sync-dsh-package.ts && node packages/dsh-plugin/dist/scripts/dsh-check.ts && dsh --profile headless --patch ./packages/dsh-plugin/dist/cordis.patch.yml`) against at least two consecutive stable upstream `@deepseek-ai/dsh` releases with zero `dsh/cordis-host.ts` breaks (`ADR-357` Criterion #2).
+2. Run `plugins/soleur/scripts/dsh-live-canary.sh` **and** a local non-egressing smoke check of the staged `packages/dsh-plugin/dist/` bundle (`node plugins/soleur/scripts/sync-dsh-package.ts && node packages/dsh-plugin/dist/scripts/dsh-check.ts && ( tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT; DSH_HOME="$tmp" env -u DEEPSEEK_API_KEY -u OPENAI_API_KEY -u ANTHROPIC_API_KEY dsh headless --patch ./packages/dsh-plugin/dist/cordis.patch.yml "noop" >/dev/null ) && node plugins/soleur/scripts/sync-dsh-package.ts --clean`) against at least two consecutive stable upstream `@deepseek-ai/dsh` releases with zero `dsh/cordis-host.ts` breaks (`ADR-357` Criterion #2).
 3. Confirm upstream `@deepseek-ai/dsh` provides a documented non-private session-log opt-out or defaults session-log upload OFF (`ADR-357` Criterion #3).
 4. Record explicit operator + CPO sign-off to lift the `#13980` off-ICP distribution hold (`ADR-357` Criterion #4).
 

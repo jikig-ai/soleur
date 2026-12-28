@@ -25,7 +25,6 @@ import {
   openSync,
   renameSync,
   unlinkSync,
-  writeSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -34,6 +33,7 @@ import {
   fetchNpmPackument,
   isPlainObject,
   sanitizeLogValue,
+  writeBufferFull,
   type FetchPackumentOptions,
 } from "./dsh-release-gate.ts";
 
@@ -108,7 +108,7 @@ export const DEFAULT_PACKAGE_META: DshMarketPackageMeta = {
   name: "@soleur/dsh",
   title: "Soleur for DSH",
   description:
-    "Soleur AI engineering workflows, skills, and safety guards for DSH (compatible with DeepSeek Harness).",
+    "Local Soleur plugin bundle (Developer Preview, compatible with DeepSeek Harness)",
   author: "Jikigai",
   homepage: "https://soleur.ai",
   repository: {
@@ -140,15 +140,17 @@ function isValidLocalizedText(v: unknown): v is LocalizedText {
   return true;
 }
 
+const URL_CONTROL_OR_WS_RE = /[\x00-\x20\x7f]/;
+
 function isValidHttpsUrl(v: unknown): v is string {
-  if (typeof v !== "string") return false;
+  if (typeof v !== "string" || URL_CONTROL_OR_WS_RE.test(v)) return false;
   try {
     const parsed = new URL(v);
     return (
       parsed.protocol === "https:" &&
-      parsed.hostname.length > 0 &&
-      parsed.username.length === 0 &&
-      parsed.password.length === 0
+      parsed.hostname !== "" &&
+      parsed.username === "" &&
+      parsed.password === ""
     );
   } catch {
     return false;
@@ -246,7 +248,8 @@ export function validateMarketIndex(doc: unknown): MarketIndexValidationResult {
       }
 
       const homepage = p["homepage"];
-      if (!isValidHttpsUrl(homepage)) {
+      const homepageOk = isValidHttpsUrl(homepage);
+      if (!homepageOk) {
         errors.push(`plugins[${i}].homepage must be an https:// URL`);
       }
 
@@ -340,7 +343,7 @@ export function validateMarketIndex(doc: unknown): MarketIndexValidationResult {
         isValidLocalizedText(title) &&
         typeof description === "string" &&
         typeof author === "string" &&
-        isValidHttpsUrl(homepage)
+        homepageOk
       ) {
         validatedPlugins.push({
           name,
@@ -408,11 +411,7 @@ function writeIndexAtomically(outPath: string, jsonText: string): void {
       fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
       0o644,
     );
-    const buf = Buffer.from(jsonText, "utf8");
-    let written = 0;
-    while (written < buf.length) {
-      written += writeSync(fd, buf, written, buf.length - written);
-    }
+    writeBufferFull(fd, Buffer.from(jsonText, "utf8"));
     fchmodSync(fd, 0o644);
     fsyncSync(fd);
     closeSync(fd);

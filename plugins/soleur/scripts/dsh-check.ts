@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 /**
  * Offline, read-only verifier for the Soleur DSH plugin adapter (Guard 4, AP-021, AP-023).
  *
@@ -8,7 +8,7 @@
  * @module plugins/soleur/scripts/dsh-check
  */
 
-import { accessSync, constants as fsConstants, readFileSync } from "node:fs";
+import { accessSync, constants as fsConstants, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { loadCanonicalAuthority } from "../dsh/plugin.ts";
 import { isPlainObject } from "./dsh-release-gate.ts";
@@ -53,6 +53,30 @@ function isContainedPackageRelative(target: unknown): boolean {
   );
 }
 
+const FORBIDDEN_LIFECYCLE_HOOKS = new Set([
+  "preinstall",
+  "install",
+  "postinstall",
+  "prepare",
+  "preprepare",
+  "postprepare",
+  "prepublish",
+  "prepublishOnly",
+  "prepack",
+  "postpack",
+  "preversion",
+  "version",
+  "postversion",
+]);
+
+function sameResolvedPath(a: string, b: string): boolean {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return resolve(a) === resolve(b);
+  }
+}
+
 /**
  * Verify DSH adapter manifests, canonical authorities, disposition ledger, and bundle policy.
  */
@@ -61,7 +85,22 @@ export function verifyDshAdapter(options: VerifyDshOptions = {}): DshCheckReport
   const repoRoot = options.repoRoot ?? resolve(pluginRoot, "../..");
 
   // AP-021 diagnostic honesty: distinguish unreadable/missing roots from integrity failures.
-  if (!checkReadable(repoRoot) || !checkReadable(pluginRoot)) {
+  if (!checkReadable(pluginRoot)) {
+    return {
+      status: "UNVERIFIABLE",
+      checksRun: 0,
+      errors: [`unreadable pluginRoot (${pluginRoot})`],
+    };
+  }
+
+  // Canonical monorepo plugins/soleur/ has no package.json, whereas every standalone installed
+  // @soleur/dsh package carries package.json at pluginRoot. Check standalone first so an unpacked
+  // package inside or beneath a monorepo checkout is never misclassified as monorepo mode.
+  const standalonePkgPath = join(pluginRoot, "package.json");
+  const monorepoPkgPath = join(repoRoot, "packages", "dsh-plugin", "package.json");
+  const isStandalonePackage = checkReadable(standalonePkgPath);
+
+  if (!isStandalonePackage && !checkReadable(repoRoot)) {
     return {
       status: "UNVERIFIABLE",
       checksRun: 0,
@@ -113,9 +152,6 @@ export function verifyDshAdapter(options: VerifyDshOptions = {}): DshCheckReport
   // Supports both monorepo layout (<repoRoot>/packages/dsh-plugin/package.json with private=true)
   // and standalone installed @soleur/dsh package layout (<pluginRoot>/package.json without private).
   checksRun += 1;
-  const monorepoPkgPath = join(repoRoot, "packages", "dsh-plugin", "package.json");
-  const standalonePkgPath = join(pluginRoot, "package.json");
-  const isStandalonePackage = !checkReadable(monorepoPkgPath) && checkReadable(standalonePkgPath);
   const pkgPath = isStandalonePackage ? standalonePkgPath : monorepoPkgPath;
   const pkgLabel = isStandalonePackage ? "package.json" : "packages/dsh-plugin/package.json";
   try {
@@ -182,17 +218,39 @@ export function verifyDshAdapter(options: VerifyDshOptions = {}): DshCheckReport
       const dshMeta = pkg["dsh"];
       const bundleMeta = isPlainObject(dshMeta) ? dshMeta["bundle"] : undefined;
       const patchTarget = isPlainObject(bundleMeta) ? bundleMeta["patch"] : undefined;
-      if (!isContainedPackageRelative(patchTarget)) {
-        errors.push(`${pkgLabel} dsh.bundle.patch must be './'-contained: ${String(patchTarget)}`);
+      if (patchTarget !== "./cordis.patch.yml") {
+        errors.push(`${pkgLabel} dsh.bundle.patch must equal './cordis.patch.yml': ${String(patchTarget)}`);
       }
 
-      for (const depField of ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"]) {
+      for (const depField of [
+        "dependencies",
+        "optionalDependencies",
+        "peerDependencies",
+        "devDependencies",
+        "bundledDependencies",
+        "bundleDependencies",
+      ]) {
         const deps = pkg[depField];
-        if (isPlainObject(deps)) {
+        if (Array.isArray(deps)) {
+          for (const depName of deps) {
+            if (typeof depName === "string" && depName.startsWith("@deepseek-ai/")) {
+              errors.push(`${pkgLabel} forbids @deepseek-ai/* dependency (${depName})`);
+            }
+          }
+        } else if (isPlainObject(deps)) {
           for (const depName of Object.keys(deps)) {
             if (depName.startsWith("@deepseek-ai/")) {
               errors.push(`${pkgLabel} forbids @deepseek-ai/* dependency (${depName})`);
             }
+          }
+        }
+      }
+
+      const scriptsObj = pkg["scripts"];
+      if (isPlainObject(scriptsObj)) {
+        for (const key of Object.keys(scriptsObj)) {
+          if (FORBIDDEN_LIFECYCLE_HOOKS.has(key)) {
+            errors.push(`${pkgLabel} forbids npm lifecycle script '${key}'`);
           }
         }
       }
@@ -262,18 +320,28 @@ export function verifyDshAdapter(options: VerifyDshOptions = {}): DshCheckReport
   };
 }
 
+const USAGE = [
+  "Usage: node|bun plugins/soleur/scripts/dsh-check.ts [--help|-h]",
+  "",
+  "Offline read-only verifier for the Soleur DSH adapter (supports monorepo checkout and installed @soleur/dsh package).",
+  "Exit codes: 0 OK, 1 FAIL, 2 UNVERIFIABLE or usage error.",
+].join("\n");
+
 const isMain =
   typeof process !== "undefined" &&
   Array.isArray(process.argv) &&
   typeof process.argv[1] === "string" &&
-  resolve(process.argv[1]) === resolve(import.meta.filename);
+  sameResolvedPath(process.argv[1], import.meta.filename);
 
 if (isMain) {
-  if (process.argv.includes("--help") || process.argv.includes("-h")) {
-    process.stdout.write(
-      "Usage: bun plugins/soleur/scripts/dsh-check.ts [--help]\n\nOffline read-only verifier for the Soleur DSH adapter (supports monorepo checkout and installed @soleur/dsh package).\n",
-    );
-    process.exit(0);
+  const cliArgs = process.argv.slice(2);
+  for (const arg of cliArgs) {
+    if (arg === "--help" || arg === "-h") {
+      process.stdout.write(`${USAGE}\n`);
+      process.exit(0);
+    }
+    process.stderr.write(`dsh-adapter: UNVERIFIABLE: unknown argument '${arg}'\n`);
+    process.exit(2);
   }
   const report = verifyDshAdapter();
   if (report.status === "OK") {

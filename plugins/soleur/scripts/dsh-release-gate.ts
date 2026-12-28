@@ -210,7 +210,12 @@ async function readBoundedText(res: FetchResponseLike, maxBytes: number): Promis
   return text;
 }
 
+const CONTROL_OR_WS_RE = /[\x00-\x20\x7f]/;
+
 function validateRegistryUrl(url: string): string | undefined {
+  if (CONTROL_OR_WS_RE.test(url)) {
+    return "packument URL must not contain whitespace or control characters";
+  }
   try {
     const parsed = new URL(url);
     if (
@@ -300,8 +305,12 @@ export async function fetchNpmPackument(
         return { kind: "error", reason: sanitizeLogValue(err.message) };
       }
       const message = err instanceof Error ? err.message : String(err);
-      if (err instanceof TypeError && /redirect/i.test(message)) {
-        return { kind: "error", reason: sanitizeLogValue(`registry redirect rejected: ${message}`) };
+      const cause = err instanceof Error ? err.cause : undefined;
+      const causeMessage =
+        cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "";
+      if (err instanceof TypeError && (/redirect/i.test(message) || /redirect/i.test(causeMessage))) {
+        const detail = causeMessage.length > 0 ? `${message}: ${causeMessage}` : message;
+        return { kind: "error", reason: sanitizeLogValue(`registry redirect rejected: ${detail}`) };
       }
       lastReason = `registry request failed: ${message}`;
       if (attempt < maxAttempts) {
@@ -377,6 +386,19 @@ export async function fetchUpstreamDshVersion(
 }
 
 /**
+ * Write an entire Buffer to an open file descriptor, looping on partial writes.
+ *
+ * @param fd - Open writable file descriptor.
+ * @param buf - Bytes to write completely.
+ */
+export function writeBufferFull(fd: number, buf: Buffer): void {
+  let written = 0;
+  while (written < buf.length) {
+    written += writeSync(fd, buf, written, buf.length - written);
+  }
+}
+
+/**
  * Append UTF-8 lines to a regular file opened with `O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK`.
  * Refuses symlinks and non-regular files (e.g., FIFOs/directories), and loops over short writes.
  *
@@ -399,11 +421,7 @@ export function appendNoFollow(targetPath: string, content: string): void {
     if (!fstatSync(fd).isFile()) {
       throw new Error(`refusing non-regular output file: ${targetPath}`);
     }
-    const buf = Buffer.from(content, "utf8");
-    let written = 0;
-    while (written < buf.length) {
-      written += writeSync(fd, buf, written, buf.length - written);
-    }
+    writeBufferFull(fd, Buffer.from(content, "utf8"));
   } finally {
     closeSync(fd);
   }
@@ -524,7 +542,7 @@ async function main(): Promise<void> {
       live = true;
     } else if (arg === "--check-version") {
       const next = argv[i + 1];
-      if (next === undefined) {
+      if (next === undefined || next.length === 0 || next.startsWith("-")) {
         process.stdout.write("DSH_NPM_PUBLISH_GATE=error reason=missing value for --check-version\n");
         process.exit(2);
       }
@@ -532,7 +550,7 @@ async function main(): Promise<void> {
       i += 1;
     } else if (arg === "--github-output") {
       const next = argv[i + 1];
-      if (next === undefined || next.startsWith("-")) {
+      if (next === undefined || next.length === 0 || next.startsWith("-")) {
         process.stdout.write("DSH_NPM_PUBLISH_GATE=error reason=missing value for --github-output\n");
         process.exit(2);
       }

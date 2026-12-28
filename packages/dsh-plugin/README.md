@@ -30,10 +30,10 @@ Or add `https://soleur.ai/dsh/index.json` as a DSH plugin-market source once `@s
 
 ### Offline Verification (Installed Package or Local Checkout)
 
-In an installed `@soleur/dsh` package (where `DSH_SOLEUR_PLUGIN_ROOT` points at the package root):
+In an installed `@soleur/dsh` package (`DSH_SOLEUR_PLUGIN_ROOT` is set automatically inside a DSH session's bash tool; from a host shell, export it to your installed `@soleur/dsh` package directory first — use `bun` when installed under `node_modules/`, where Node disables native `.ts` type stripping):
 
 ```bash
-node "${DSH_SOLEUR_PLUGIN_ROOT}/scripts/dsh-check.ts" # prints dsh-adapter: ok (offline)
+bun "${DSH_SOLEUR_PLUGIN_ROOT:?set to installed @soleur/dsh package root}/scripts/dsh-check.ts" # prints dsh-adapter: ok (offline)
 ```
 
 From a Soleur monorepo checkout (tarball staging and pre-1.0 release-gate inspection — all commands run offline with zero outbound network requests):

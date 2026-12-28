@@ -446,10 +446,14 @@ if want("dsh-gate"):
             and str(st.get("uses", "")).startswith("actions/checkout@")
             and isinstance(st.get("with"), dict)
             and st["with"].get("persist-credentials") is False
+            and (
+                not st["with"].get("sparse-checkout")
+                or st["with"].get("sparse-checkout-cone-mode") is False
+            )
             for st in gsteps
         )
         if not checkout_ok:
-            violations.append("dsh-gate: jobs.gate-dsh checkout must set persist-credentials: false")
+            violations.append("dsh-gate: jobs.gate-dsh checkout must set persist-credentials: false (and sparse-checkout-cone-mode: false when using file sparse-checkout)")
         gate_step_id = None
         gh_output_writers = []
         for idx, st in enumerate(gsteps):
@@ -697,6 +701,11 @@ elif variant == "m39":  # gate-dsh drops persist-credentials: false
         if str(st.get("uses", "")).startswith("actions/checkout@"):
             st.get("with", {}).pop("persist-credentials", None)
             break
+elif variant == "m40":  # gate-dsh uses single-file sparse-checkout without cone-mode: false
+    for st in doc["jobs"]["gate-dsh"]["steps"]:
+        if str(st.get("uses", "")).startswith("actions/checkout@"):
+            st.get("with", {}).pop("sparse-checkout-cone-mode", None)
+            break
 elif variant.startswith("d"):  # diagnose-on-failure mutations (Guard 1 matrix)
     steps = pub["steps"]
     didx = next((i for i, st in enumerate(steps)
@@ -838,7 +847,7 @@ expect_pass() { # expect_pass <label> <file>
   fi
 }
 
-for v in m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 m32 m33 m34 m35 m36 m37 m38 m39; do
+for v in m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 m32 m33 m34 m35 m36 m37 m38 m39 m40; do
   f="$SANDBOX/mutated-$v.yml"
   assert_fixture_dir "$(dirname "$f")"
   rc=0; mutate "$v" "$f" || rc=$?
@@ -884,6 +893,7 @@ expect_red "publish-dsh sync-dsh-package --clean"   "$SANDBOX/mutated-m36.yml"
 expect_red "publish-dsh deletes npm@11 step"        "$SANDBOX/mutated-m37.yml"
 expect_red "publish-dsh loses npm publish flags"    "$SANDBOX/mutated-m38.yml"
 expect_red "gate-dsh drops persist-credentials"     "$SANDBOX/mutated-m39.yml"
+expect_red "gate-dsh sparse-checkout omits cone=false" "$SANDBOX/mutated-m40.yml"
 
 # Structural .npmrc mutation fixtures under $SANDBOX/<case>/.github/workflows/npm-publish.yml
 for _npmrc_rel in "packages/dsh-plugin/.npmrc" "packages/dsh-plugin/dist/.npmrc"; do
@@ -1447,10 +1457,10 @@ if [[ "$CASES" -ne "$((PASS + FAIL))" ]]; then
   echo "FATAL: verdict accounting desync: $CASES call sites but $((PASS + FAIL)) verdicts — assertions ran and their verdicts were discarded." >&2
   exit 1
 fi
-# Exact count at the time of writing (342). Slack in a floor is attack budget: raise it in the
+# Exact count at the time of writing (343). Slack in a floor is attack budget: raise it in the
 # SAME edit that adds an assertion, never in a later tidy-up.
-if [[ "$((PASS + FAIL))" -lt 342 ]]; then
-  echo "FATAL: only $((PASS + FAIL)) assertions ran; expected >= 342." >&2
+if [[ "$((PASS + FAIL))" -lt 343 ]]; then
+  echo "FATAL: only $((PASS + FAIL)) assertions ran; expected >= 343." >&2
   exit 1
 fi
 echo "$PASS passed, $FAIL failed ($((PASS + FAIL)) assertions)"

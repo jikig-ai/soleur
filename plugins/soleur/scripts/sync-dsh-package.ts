@@ -18,6 +18,7 @@
 
 import { randomBytes } from "node:crypto";
 import {
+  type Dirent,
   closeSync,
   constants as fsConstants,
   fchmodSync,
@@ -30,10 +31,9 @@ import {
   renameSync,
   rmSync,
   unlinkSync,
-  writeSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { isPlainObject } from "./dsh-release-gate.ts";
+import { isPlainObject, writeBufferFull } from "./dsh-release-gate.ts";
 
 /** Canonical plugin subdirectories materialized into the `@soleur/dsh` tarball. */
 export const DSH_PAYLOAD_DIRS = [
@@ -139,6 +139,39 @@ function readRegularFileNoFollow(filePath: string): StagedFileEntry {
   }
 }
 
+function classifyDirent(
+  dirent: Dirent,
+  fullPath: string,
+): "symlink" | "directory" | "file" | "other" {
+  if (dirent.isSymbolicLink()) return "symlink";
+  if (dirent.isDirectory()) return "directory";
+  if (dirent.isFile()) return "file";
+  if (
+    dirent.isBlockDevice() ||
+    dirent.isCharacterDevice() ||
+    dirent.isFIFO() ||
+    dirent.isSocket()
+  ) {
+    return "other";
+  }
+  // DT_UNKNOWN fallback (NFSv3, FUSE, XFS ftype=0)
+  const st = lstatSync(fullPath);
+  if (st.isSymbolicLink()) return "symlink";
+  if (st.isDirectory()) return "directory";
+  if (st.isFile()) return "file";
+  return "other";
+}
+
+function isContainedPackageRelative(target: unknown): boolean {
+  return (
+    typeof target === "string" &&
+    target.startsWith("./") &&
+    !target.includes("\\") &&
+    !target.includes("\0") &&
+    !target.split("/").includes("..")
+  );
+}
+
 function walkPayloadDirNoFollow(
   baseRoot: string,
   relDir: string,
@@ -158,12 +191,13 @@ function walkPayloadDirNoFollow(
     }
     const relPath = `${relDir}/${dirent.name}`;
     const fullPath = join(baseRoot, relPath);
-    if (dirent.isSymbolicLink()) {
+    const kind = classifyDirent(dirent, fullPath);
+    if (kind === "symlink") {
       throw new Error(`refusing symlink inside canonical payload: ${fullPath}`);
     }
-    if (dirent.isDirectory()) {
+    if (kind === "directory") {
       walkPayloadDirNoFollow(baseRoot, relPath, out);
-    } else if (dirent.isFile()) {
+    } else if (kind === "file") {
       out.set(relPath, readRegularFileNoFollow(fullPath));
     } else {
       throw new Error(`refusing non-regular entry inside canonical payload: ${fullPath}`);
@@ -213,6 +247,25 @@ function buildStagedPackageJson(rawBuf: Buffer): Buffer {
     throw new Error("packages/dsh-plugin/package.json dsh.bundle.patch must equal './cordis.patch.yml'");
   }
 
+  const exportsObj = parsed["exports"];
+  if (!isPlainObject(exportsObj)) {
+    throw new Error("packages/dsh-plugin/package.json must declare an exports object");
+  }
+  for (const [key, target] of Object.entries(exportsObj)) {
+    if (!isContainedPackageRelative(target)) {
+      throw new Error(`packages/dsh-plugin/package.json exports['${key}'] escapes package root`);
+    }
+  }
+
+  const keywords = parsed["keywords"];
+  if (Array.isArray(keywords)) {
+    for (const kw of keywords) {
+      if (typeof kw === "string" && /deepseek\s*harness/i.test(kw)) {
+        throw new Error(`packages/dsh-plugin/package.json keywords must not contain 'DeepSeek Harness' (${kw})`);
+      }
+    }
+  }
+
   for (const depField of DEP_FIELDS) {
     const depVal = parsed[depField];
     if (depVal !== undefined) {
@@ -241,7 +294,7 @@ function buildStagedPackageJson(rawBuf: Buffer): Buffer {
   const enginesObj = parsed["engines"];
   const nodeEngine =
     isPlainObject(enginesObj) && typeof enginesObj["node"] === "string" && enginesObj["node"].trim().length > 0
-      ? enginesObj["node"]
+      ? enginesObj["node"].trim()
       : ">=22.18.0";
 
   const staged: Record<string, unknown> = {};
@@ -320,19 +373,28 @@ function assertNotSymlinkDir(targetDir: string): boolean {
   }
 }
 
-function verifyRealAncestors(rootDir: string, relPath: string): boolean {
+function verifyRealAncestors(
+  rootDir: string,
+  relPath: string,
+  verifiedDirs: Set<string>,
+): "ok" | "missing" | "invalid" {
   const parts = relPath.split("/").slice(0, -1);
   let cur = rootDir;
+  let relAcc = "";
   for (const seg of parts) {
     cur = join(cur, seg);
+    relAcc = relAcc.length === 0 ? seg : `${relAcc}/${seg}`;
+    if (verifiedDirs.has(relAcc)) continue;
     try {
       const st = lstatSync(cur);
-      if (st.isSymbolicLink() || !st.isDirectory()) return false;
-    } catch {
-      return false;
+      if (st.isSymbolicLink() || !st.isDirectory()) return "invalid";
+      verifiedDirs.add(relAcc);
+    } catch (err) {
+      const code = isPlainObject(err) ? err["code"] : undefined;
+      return code === "ENOENT" ? "missing" : "invalid";
     }
   }
-  return true;
+  return "ok";
 }
 
 function ensureRealSubdirNoFollow(rootDir: string, relDir: string, verifiedDirs: Set<string>): void {
@@ -374,7 +436,8 @@ function listAllMaterializedEntries(rootDir: string, prefix = ""): string[] {
   }
   for (const dirent of entries) {
     const rel = prefix.length === 0 ? dirent.name : `${prefix}/${dirent.name}`;
-    if (dirent.isSymbolicLink() || !dirent.isDirectory()) {
+    const kind = classifyDirent(dirent, join(rootDir, rel));
+    if (kind !== "directory") {
       found.push(rel);
     } else {
       found.push(...listAllMaterializedEntries(rootDir, rel));
@@ -405,10 +468,7 @@ function writeFileAtomically(
       fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
       mode,
     );
-    let written = 0;
-    while (written < content.length) {
-      written += writeSync(fd, content, written, content.length - written);
-    }
+    writeBufferFull(fd, content);
     fchmodSync(fd, mode);
     closeSync(fd);
     fd = undefined;
@@ -445,8 +505,14 @@ function packageProblemsAgainst(
   }
 
   const readFlags = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | (fsConstants.O_NONBLOCK ?? 0);
+  const verifiedDirs = new Set<string>();
   for (const [rel, entry] of expected) {
-    if (!verifyRealAncestors(root, rel)) {
+    const ancestorStatus = verifyRealAncestors(root, rel, verifiedDirs);
+    if (ancestorStatus === "missing") {
+      problems.push(`MISSING: ${rel}`);
+      continue;
+    }
+    if (ancestorStatus === "invalid") {
       problems.push(`DRIFT: ${rel} (invalid or symlinked ancestor directory)`);
       continue;
     }
@@ -504,7 +570,7 @@ function pruneEmptyDirs(rootDir: string, currentDir: string): void {
   const entries = readdirSync(currentDir, { withFileTypes: true });
   for (const dirent of entries) {
     const full = join(currentDir, dirent.name);
-    if (!dirent.isSymbolicLink() && dirent.isDirectory()) {
+    if (classifyDirent(dirent, full) === "directory") {
       pruneEmptyDirs(rootDir, full);
     }
   }

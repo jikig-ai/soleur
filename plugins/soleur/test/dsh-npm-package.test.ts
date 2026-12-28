@@ -42,7 +42,6 @@ import {
   isPlainObject,
   runLiveGate,
   sanitizeLogValue,
-  type FetchLike,
   type FetchResponseLike,
 } from "../scripts/dsh-release-gate.ts";
 import {
@@ -323,12 +322,12 @@ describe("Guard 1 — Upstream @deepseek-ai/dsh >= 1.0.0 release gate (dsh-relea
     expect(streamRes.kind).toBe("error");
     if (streamRes.kind === "error") expect(streamRes.reason).toMatch(/stream exceeded/i);
 
-    // Redirect rejection fails fast on attempt 1
+    // Redirect rejection fails fast on attempt 1 (both direct message and Node/Undici err.cause shape)
     let redirAttempts = 0;
     const redirRes = await fetchUpstreamDshVersion({
       fetchImpl: async () => {
         redirAttempts += 1;
-        throw new TypeError("redirect mode is set to error");
+        throw new TypeError("fetch failed", { cause: new Error("unexpected redirect") });
       },
       maxAttempts: 3,
       retryDelayMs: 0,
@@ -337,7 +336,7 @@ describe("Guard 1 — Upstream @deepseek-ai/dsh >= 1.0.0 release gate (dsh-relea
     expect(redirRes.kind).toBe("error");
     if (redirRes.kind === "error") expect(redirRes.reason).toMatch(/redirect/i);
 
-    // Non-npmjs.org URL rejected before fetchImpl is invoked
+    // Non-npmjs.org URL and control-char URLs rejected before fetchImpl is invoked
     let evilFetchCalled = false;
     const urlPinRes = await fetchNpmPackument("https://evil.example/@deepseek-ai%2fdsh", {
       fetchImpl: async () => {
@@ -348,6 +347,16 @@ describe("Guard 1 — Upstream @deepseek-ai/dsh >= 1.0.0 release gate (dsh-relea
     expect(evilFetchCalled).toBe(false);
     expect(urlPinRes.kind).toBe("error");
     if (urlPinRes.kind === "error") expect(urlPinRes.reason).toContain("registry.npmjs.org");
+
+    const ctrlUrlRes = await fetchNpmPackument("https://registry.npmjs.org/@deepseek-ai%2fdsh\n", {
+      fetchImpl: async () => {
+        evilFetchCalled = true;
+        return makeJsonResponse(200, "{}");
+      },
+    });
+    expect(evilFetchCalled).toBe(false);
+    expect(ctrlUrlRes.kind).toBe("error");
+    if (ctrlUrlRes.kind === "error") expect(ctrlUrlRes.reason).toMatch(/whitespace|control/i);
 
     // Malformed / injected version maps to sanitized DSH_NPM_PUBLISH_GATE=error
     const badVerRes = await runLiveGate({
@@ -375,6 +384,7 @@ describe("Guard 1 — Upstream @deepseek-ai/dsh >= 1.0.0 release gate (dsh-relea
         githubActions: false,
       });
       expect(symRes.exitCode).toBe(1);
+      expect(symRes.reason).toContain("failed writing github-output");
       expect(readFileSync(realTarget, "utf8")).toBe("untouched\n");
     } finally {
       rmSync(symTmp, { recursive: true, force: true });
@@ -400,6 +410,14 @@ describe("Guard 1 — Upstream @deepseek-ai/dsh >= 1.0.0 release gate (dsh-relea
     });
     expect(conflictRun.status).toBe(2);
     expect(conflictRun.stdout.trim()).toContain("--github-output is only valid with --live");
+
+    const missingVerFlag = spawnSync("node", [cli, "--check-version", "--live"], { encoding: "utf8" });
+    expect(missingVerFlag.status).toBe(2);
+    expect(missingVerFlag.stdout.trim()).toContain("missing value for --check-version");
+
+    const emptyOutFlag = spawnSync("node", [cli, "--live", "--github-output", ""], { encoding: "utf8" });
+    expect(emptyOutFlag.status).toBe(2);
+    expect(emptyOutFlag.stdout.trim()).toContain("missing value for --github-output");
 
     const clean = sanitizeLogValue("bad\n\r\u2028\u2029::error::boom");
     expect(clean).not.toContain("\n");
@@ -447,21 +465,37 @@ describe("Guard 3 — Self-contained @soleur/dsh dist/ tarball staging (sync-dsh
       expect(isPlainObject(mod["inject"])).toBe(true);
     }
 
-    // Prove destructive Bash guard executes and denies directly from staged dist/
+    // Prove destructive Bash guard executes and denies (GUARD_DENIED, not hook crash) while benign bash allows
     const denyRes = evaluateToolCall({
       pluginRoot: tempDist,
       toolName: "bash",
-      toolInput: { command: "git push --force origin main" },
+      toolInput: { command: "rm -rf /" },
       sessionDir: tempDist,
       agentPreset: "standard",
       approvalPolicy: "never",
     });
     expect(denyRes.kind).toBe("deny");
+    expect(denyRes.code).toBe("GUARD_DENIED");
 
-    // Standalone dsh-check.ts passes directly against staged dist/
-    const standaloneReport = verifyDshAdapter({ repoRoot: tempRoot, pluginRoot: tempDist });
+    const allowRes = evaluateToolCall({
+      pluginRoot: tempDist,
+      toolName: "bash",
+      toolInput: { command: "echo ok" },
+      sessionDir: tempDist,
+      agentPreset: "standard",
+      approvalPolicy: "never",
+    });
+    expect(allowRes.kind).toBe("allow");
+
+    // Standalone dsh-check.ts passes directly against staged dist/ even when repoRoot is the monorepo
+    const standaloneReport = verifyDshAdapter({ repoRoot: REPO_ROOT, pluginRoot: tempDist });
     expect(standaloneReport.status).toBe("OK");
     expect(standaloneReport.errors).toEqual([]);
+
+    // Standalone CLI runs cleanly under Node outside node_modules/
+    const nodeStandalone = spawnSync("node", [join(tempDist, "scripts", "dsh-check.ts")], { encoding: "utf8" });
+    expect(nodeStandalone.status, `stderr: ${nodeStandalone.stderr}`).toBe(0);
+    expect(nodeStandalone.stdout.trim()).toBe("dsh-adapter: ok");
 
     const stagedPkg = parseJsonObject(readFileSync(join(tempDist, "package.json"), "utf8"));
     expect(stagedPkg["name"]).toBe("@soleur/dsh");
@@ -497,6 +531,17 @@ describe("Guard 3 — Self-contained @soleur/dsh dist/ tarball staging (sync-dsh
 
       expect(resolvePluginRoot({}, join(linkedPkg, "dsh"))).toBe(realpathSync(storePkg));
       expect(loadCanonicalAuthority(linkedPkg).ok).toBe(true);
+
+      // Spawning dsh-check.ts through pnpm's symlinked install path under node_modules/ must execute and exit 0 (realpathSync isMain; bun required inside node_modules/)
+      const linkedCheck = spawnSync("bun", [join(linkedPkg, "scripts", "dsh-check.ts")], { encoding: "utf8" });
+      expect(linkedCheck.status, `stderr: ${linkedCheck.stderr}`).toBe(0);
+      expect(linkedCheck.stdout.trim()).toBe("dsh-adapter: ok");
+
+      const badArgCheck = spawnSync("bun", [join(linkedPkg, "scripts", "dsh-check.ts"), "--unknown"], {
+        encoding: "utf8",
+      });
+      expect(badArgCheck.status).toBe(2);
+      expect(badArgCheck.stderr).toContain("unknown argument");
 
       const tampered = join(pnpmRoot, "tampered");
       cpSync(tempDist, tampered, { recursive: true });
@@ -597,9 +642,10 @@ describe("Guard 3 — Self-contained @soleur/dsh dist/ tarball staging (sync-dsh
       expect(packageProblems(REPO_ROOT, mutDist)).toContain("DRIFT: package.json");
       writeFileSync(join(mutDist, "package.json"), origPkg);
 
-      // 7. Symlinked file inside dist/ -> detected
+      // 7. Symlinked file inside dist/ with IDENTICAL bytes & mode -> still detected via O_NOFOLLOW
       const outside = join(mutRoot, "outside.txt");
-      writeFileSync(outside, "nope");
+      writeFileSync(outside, origNotice);
+      chmodSync(outside, 0o644);
       rmSync(join(mutDist, "NOTICE"));
       symlinkSync(outside, join(mutDist, "NOTICE"));
       expect(packageProblems(REPO_ROOT, mutDist).some((p) => p.includes("NOTICE"))).toBe(true);
@@ -876,12 +922,15 @@ describe("Guard 4 — DSH Format 1 plugin-market index (dsh-market-index.ts)", (
   test("T5c: validateMarketIndex rejects invalid format/versions/timestamps/source/engines/URLs with specific reasons; DEFAULT_PACKAGE_META matches package.json", () => {
     const committedPkg = parseJsonObject(readFileSync(join(REPO_ROOT, "packages/dsh-plugin/package.json"), "utf8"));
     expect(DEFAULT_PACKAGE_META.name).toBe(committedPkg["name"]);
+    expect(DEFAULT_PACKAGE_META.description).toBe(committedPkg["description"]);
     expect(DEFAULT_PACKAGE_META.author).toBe(committedPkg["author"]);
     expect(DEFAULT_PACKAGE_META.homepage).toBe(committedPkg["homepage"]);
     const committedRepo = committedPkg["repository"];
     expect(isPlainObject(committedRepo) ? committedRepo["directory"] : undefined).toBe(
       DEFAULT_PACKAGE_META.repository.directory,
     );
+    const rawRepoUrl = isPlainObject(committedRepo) && typeof committedRepo["url"] === "string" ? committedRepo["url"] : "";
+    expect(rawRepoUrl.replace(/^git\+/, "").replace(/\.git$/, "")).toBe(DEFAULT_PACKAGE_META.repository.url);
 
     const good = buildMarketIndex(DEFAULT_PACKAGE_META, [
       {
@@ -943,6 +992,10 @@ describe("Guard 4 — DSH Format 1 plugin-market index (dsh-market-index.ts)", (
     );
     assertRejects(
       { ...good, plugins: [{ ...basePlugin, homepage: "https://" }] },
+      "homepage must be an https:// URL",
+    );
+    assertRejects(
+      { ...good, plugins: [{ ...basePlugin, homepage: "https://soleur.ai\n" }] },
       "homepage must be an https:// URL",
     );
     assertRejects(
