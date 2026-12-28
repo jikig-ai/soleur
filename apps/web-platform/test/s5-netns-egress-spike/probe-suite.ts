@@ -384,8 +384,8 @@ function redactStringLeaf(input: string): string {
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer [REDACTED_TOKEN]")
     .replace(/Basic\s+[A-Za-z0-9+/=]{8,}/gi, "Basic [REDACTED_TOKEN]")
     .replace(/sk-ant-[A-Za-z0-9_-]{8,}/g, "[REDACTED_ANTHROPIC_KEY]")
-    .replace(/github_pat_[A-Za-z0-9_]{20,}/g, "[REDACTED_GITHUB_TOKEN]")
-    .replace(/gh[pousr]_[A-Za-z0-9_]{8,}/g, "[REDACTED_GITHUB_TOKEN]")
+    .replace(/github_pat_[A-Za-z0-9._~+/=-]{20,}/g, "[REDACTED_GITHUB_TOKEN]")
+    .replace(/gh[pousr]_[A-Za-z0-9._~+/=-]{8,}/g, "[REDACTED_GITHUB_TOKEN]")
     .replace(/dp\.st\.[A-Za-z0-9._-]{8,}/g, "[REDACTED_DOPPLER_TOKEN]");
 }
 
@@ -605,16 +605,16 @@ async function startMockTlsUpstreams(hostMetricsPort: number): Promise<MockTlsUp
           const head = buf.subarray(0, sep).toString("latin1");
           const lines = head.split("\r\n");
           const [method = "GET", url = "/"] = lines[0].split(" ");
-          const hdrs: Record<string, string> = {};
+          const hdrs = new Map<string, string>();
           for (const l of lines.slice(1)) {
             const idx = l.indexOf(":");
-            if (idx > 0) hdrs[l.slice(0, idx).trim().toLowerCase()] = l.slice(idx + 1).trim();
+            if (idx > 0) hdrs.set(l.slice(0, idx).trim().toLowerCase(), l.slice(idx + 1).trim());
           }
-          const cl = Number.parseInt(hdrs["content-length"] ?? "0", 10) || 0;
+          const cl = Number.parseInt(hdrs.get("content-length") ?? "0", 10) || 0;
           if (buf.length < sep + 4 + cl) return;
           const body = buf.subarray(sep + 4, sep + 4 + cl).toString("utf8");
           buf = buf.subarray(sep + 4 + cl);
-          const reply = onReq(method, url, hdrs.host, body);
+          const reply = onReq(method, url, hdrs.get("host"), body);
           const bodyBuf = Buffer.from(reply.body, "utf8");
           const outHeaders: Record<string, string> = {
             "content-type": "application/json",

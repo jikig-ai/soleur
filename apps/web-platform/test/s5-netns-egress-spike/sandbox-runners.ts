@@ -444,8 +444,14 @@ export function materializeOciBundle(bundleDir: string, config: OciConfig): void
     if (m.destination === "/run/soleur-egress/proxy.sock" || m.destination === "/run/soleur-egress/ca-bundle.pem") {
       fs.mkdirSync(path.dirname(targetInRootfs), { recursive: true });
       fs.writeFileSync(targetInRootfs, "");
-    } else if (isBindMount(m) && fs.existsSync(m.source)) {
-      const lst = fs.lstatSync(m.source);
+    } else if (isBindMount(m)) {
+      let lst: fs.Stats;
+      try {
+        lst = fs.lstatSync(m.source);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw err;
+      }
       if (lst.isCharacterDevice() || lst.isBlockDevice()) {
         throw new DeviceNodeRejectedError(`bind source is a device node: ${m.source}`);
       }
@@ -461,7 +467,11 @@ export function materializeOciBundle(bundleDir: string, config: OciConfig): void
         fs.mkdirSync(targetInRootfs, { recursive: true });
       } else {
         fs.mkdirSync(path.dirname(targetInRootfs), { recursive: true });
-        if (!fs.existsSync(targetInRootfs)) fs.writeFileSync(targetInRootfs, "");
+        try {
+          fs.writeFileSync(targetInRootfs, "", { flag: "wx" });
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+        }
       }
     }
   }

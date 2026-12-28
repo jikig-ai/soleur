@@ -98,32 +98,33 @@ async function startMockTlsUpstream(
         const headerPart = buf.subarray(0, hdrEnd).toString("latin1");
         const lines = headerPart.split("\r\n");
         const [method = "GET", url = "/"] = lines[0].split(" ");
-        const headers: Record<string, string> = {};
+        const headerMap = new Map<string, string>();
         for (const line of lines.slice(1)) {
           const idx = line.indexOf(":");
           if (idx > 0) {
-            headers[line.slice(0, idx).trim().toLowerCase()] = line.slice(idx + 1).trim();
+            headerMap.set(line.slice(0, idx).trim().toLowerCase(), line.slice(idx + 1).trim());
           }
         }
-        const contentLength = Number.parseInt(headers["content-length"] ?? "0", 10) || 0;
+        const contentLength = Number.parseInt(headerMap.get("content-length") ?? "0", 10) || 0;
         const bodyStart = hdrEnd + 4;
         if (buf.length < bodyStart + contentLength) return;
         const body = buf.subarray(bodyStart, bodyStart + contentLength).toString("utf8");
         buf = buf.subarray(bodyStart + contentLength);
 
-        hits.push({ method, url, host: headers.host, body });
+        const headers: Record<string, string> = Object.fromEntries(headerMap);
+        hits.push({ method, url, host: headerMap.get("host"), body });
 
         const fakeReq = { method, url, headers } as unknown as http.IncomingMessage;
         let status = 200;
-        const respHeaders: Record<string, string> = {
-          "content-type": "application/json",
-          connection: "close",
-        };
+        const respHeaders = new Map<string, string>([
+          ["content-type", "application/json"],
+          ["connection", "close"],
+        ]);
         const fakeRes = {
           writeHead(code: number, h?: Record<string, string>) {
             status = code;
             if (h) {
-              for (const [k, v] of Object.entries(h)) respHeaders[k.toLowerCase()] = v;
+              for (const [k, v] of Object.entries(h)) respHeaders.set(k.toLowerCase(), v);
             }
             return fakeRes;
           },
@@ -131,10 +132,10 @@ async function startMockTlsUpstream(
             const bodyBuf = Buffer.isBuffer(payload)
               ? payload
               : Buffer.from(payload ?? "", "utf8");
-            respHeaders["content-length"] = String(bodyBuf.length);
+            respHeaders.set("content-length", String(bodyBuf.length));
             const headLines = [
               `HTTP/1.1 ${status} ${http.STATUS_CODES[status] ?? "OK"}`,
-              ...Object.entries(respHeaders).map(([k, v]) => `${k}: ${v}`),
+              ...Array.from(respHeaders.entries()).map(([k, v]) => `${k}: ${v}`),
               "",
               "",
             ].join("\r\n");
@@ -444,11 +445,12 @@ async function tlsThroughProxy(opts: {
   const lines = headText.split("\r\n");
   const statusMatch = lines[0].match(/^HTTP\/1\.[01]\s+(\d{3})/);
   const statusCode = statusMatch ? Number.parseInt(statusMatch[1], 10) : 0;
-  const headers: Record<string, string> = {};
+  const headerMap = new Map<string, string>();
   for (const l of lines.slice(1)) {
     const idx = l.indexOf(":");
-    if (idx > 0) headers[l.slice(0, idx).trim().toLowerCase()] = l.slice(idx + 1).trim();
+    if (idx > 0) headerMap.set(l.slice(0, idx).trim().toLowerCase(), l.slice(idx + 1).trim());
   }
+  const headers: Record<string, string> = Object.fromEntries(headerMap);
   return { statusCode, headers, body, protocol, ephemeralKeyInfo };
 }
 
