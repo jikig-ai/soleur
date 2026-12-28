@@ -111,6 +111,7 @@ const MAX_PASSES = 5;
 /** `lost+found` is none: a root is a plain directory of the volume, so one in here holds what a disk check recovered. */
 function isServiceEntry(name: string, copy: FlushCopy): boolean {
   if (name === GIT_DATA_MARKER_DIRNAME || EXPORT_TEMP_RE.test(name)) return true;
+  if (name === ".soleur-push") return true; // approvedPushRoot(): private copies of commits that the workspace itself has
   return name === ".cron" && copy.generation === "workspaces"; // the cron jobs' own clones
 }
 

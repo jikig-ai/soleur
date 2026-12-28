@@ -906,3 +906,19 @@ web-bash-synthetic.timer` line is reached (so no `|| soleur-boot-emit` was added
 - The ledger stamp changes from `sdk-bash-smoke` to `sdk-bash-smoke-shim`. The foreign-ledger guard then restarts the #10548 soak: the passes recorded so far never measured the shim. Until the first smoke after the change, deploy-status shows `foreign_ledger_stamp`.
 
 **Proof.** `infra/sandbox-masked-proc-docker.test.sh` (settings arms) runs the smoke through the real SDK under the production posture. Its controls remove the file, point it at the system `bwrap`, and break each evidence field and the second call alone. Measured on 2026-12-22 on the current pins: 74 of 74 assertions, locally with AppArmor unconfined; CI runs the AppArmor half.
+
+## Addendum — 2026-12-23 (#14551): a gate for a bypassed shim, shipped disarmed
+
+**Correction.** The addendum of 2026-12-22 says that blocking on a bypassed shim "comes with the pin bump". It does not. The pin bump ships the gate switched off; arming it is a separate change under #10548.
+
+**Decision (Ruled by CTO agent, 2026-12-23, H1/H7/J5).** `ci-deploy.sh` can roll back the canary for one smoke verdict: `sdk_bash_smoke_failed` with a reason that starts with `shim_bypassed`. No other verdict ever blocks.
+
+- The switch is the constant `SDK_BASH_GATE_ARMED`, 0 today. It is not read from the environment, so arming it is one reviewed line.
+- The decision comes from the verdict of the running deploy, never from the ledger. A failed ledger write does not disarm it, and an old entry cannot block a good image.
+- Every `SDK_BASH_SMOKE` row carries `gate_armed=` and `would_block=`, so the disarmed period shows what the gate would have done.
+- When it blocks, the rollback reason is `canary_shim_bypassed`, and the page says that the previous container still serves.
+- The ledger stamp stays `sdk-bash-smoke-shim`, so the soak is not restarted.
+
+**Arming (#10548, step 1).** The soak is complete on both hosts; each host has a pass with evidence on the new CLI with `gate_armed=0 would_block=0`; no `shim_bypassed` since the stamp changed. Only a `gate_armed=1` row from each host proves it. Promoting all other failures is step 2 and still needs the memory evidence.
+
+**Capture (J4).** `--capture` no longer puts an intercepting `bwrap` on `PATH`: from CLI 2.1.346 that is not used. In the throwaway deploy-base container, `scripts/lib/in-image-bwrap-recorder.sh` removes the real `bwrap` and writes an admin file that names a recorder as the sandbox binary; the capture checks this before a model turn and stops without it. It now also writes a second fixture, `infra/sandbox-captured-calls.json`: every sandbox call of one session without and one with web access, as the CLI passed it and as the shim passed it on. Only tests read that file; the deploy still replays `infra/sandbox-canary-argv.json`.

@@ -405,7 +405,9 @@ export interface S1aOverallVerdict {
 }
 
 function safeRatio(num: number, den: number): number {
-  if (den <= 0) return Number.POSITIVE_INFINITY;
+  if (!Number.isFinite(num) || !Number.isFinite(den) || num <= 0 || den <= 0) {
+    return Number.POSITIVE_INFINITY;
+  }
   return num / den;
 }
 
@@ -621,6 +623,91 @@ export function evaluateS1aResults(m: S1aMeasuredInputs): S1aOverallVerdict {
     overallPassed,
     flipFactF2Fired,
     goferDefaultEligible,
+    tightMarginCriteria,
+    criteria,
+  };
+}
+
+export interface S1aAmendedVerdict {
+  readonly overallPassed: boolean;
+  readonly flipFactF2Fired: boolean;
+  readonly directfsFalseEligible: false;
+  readonly tightMarginCriteria: readonly string[];
+  readonly criteria: readonly CriterionEvaluation[];
+}
+
+/**
+ * Evaluates S1a measurements against the post-S1b CTO R1 Stage-0 threshold amendment
+ * (2026-12-27, ADR-355) while preserving `evaluateS1aResults` (2026-12-26 pre-run thresholds)
+ * untouched for historical integrity:
+ *   - S1a-2 (`git clone`, 1,050 files): ratio <= 6.0x AND p95 <= 2,000 ms (was <= 4.0x / <= 8,000 ms)
+ *   - S1a-6 (streaming delta, 250 samples): p50 <= 5 ms AND total p95 <= 50 ms AND delta p95 <= 40 ms
+ *     (was delta p95 <= 25 ms AND total p95 <= 50 ms)
+ *   - `--directfs=false` (gofer-only): permanently ineligible (`directfsFalseEligible: false`)
+ */
+export function evaluateS1aAmendedResults(m: S1aMeasuredInputs): S1aAmendedVerdict {
+  const base = evaluateS1aResults(m);
+
+  const gitRatio = safeRatio(m.s1a2GitClone.runscDirectfs.p95Ms, m.s1a2GitClone.bare.p95Ms);
+  const s1a2Pass =
+    m.s1a2GitClone.bare.count >= 5 &&
+    m.s1a2GitClone.runscDirectfs.count >= 5 &&
+    gitRatio <= 6.0 &&
+    m.s1a2GitClone.runscDirectfs.p95Ms <= 2000;
+  const s1a2Tight =
+    s1a2Pass && (gitRatio > 4.8 || m.s1a2GitClone.runscDirectfs.p95Ms > 1600);
+
+  const bareStreamP95 = m.s1a6StreamingDelta.bare.p95Ms;
+  const runscStreamP50 = m.s1a6StreamingDelta.runscDirectfs.p50Ms;
+  const runscStreamP95 = m.s1a6StreamingDelta.runscDirectfs.p95Ms;
+  const streamFinite =
+    Number.isFinite(bareStreamP95) &&
+    Number.isFinite(runscStreamP50) &&
+    Number.isFinite(runscStreamP95) &&
+    bareStreamP95 >= 0 &&
+    runscStreamP50 >= 0 &&
+    runscStreamP95 >= 0;
+  const streamDelta = streamFinite ? runscStreamP95 - bareStreamP95 : Number.POSITIVE_INFINITY;
+  const s1a6Pass =
+    streamFinite &&
+    m.s1a6StreamingDelta.bare.count >= 250 &&
+    m.s1a6StreamingDelta.runscDirectfs.count >= 250 &&
+    runscStreamP50 <= 5 &&
+    runscStreamP95 <= 50 &&
+    streamDelta <= 40;
+  const s1a6Tight =
+    s1a6Pass && (runscStreamP50 > 4 || runscStreamP95 > 40 || streamDelta > 32);
+
+  const criteria: CriterionEvaluation[] = base.criteria.map((c) => {
+    if (c.id === "S1a-2") {
+      return {
+        id: "S1a-2",
+        passed: s1a2Pass,
+        isF2Gate: true,
+        tightMarginWarning: s1a2Tight,
+        summary: `CTO R1 amended: directfs=${m.s1a2GitClone.runscDirectfs.p95Ms.toFixed(1)}ms (${gitRatio.toFixed(2)}x <=6.0x, <=2000ms); gofer=permanently-ineligible`,
+      };
+    }
+    if (c.id === "S1a-6") {
+      return {
+        id: "S1a-6",
+        passed: s1a6Pass,
+        isF2Gate: false,
+        tightMarginWarning: s1a6Tight,
+        summary: `CTO R1 amended: p50=${m.s1a6StreamingDelta.runscDirectfs.p50Ms.toFixed(2)}ms (<=5ms), p95=${m.s1a6StreamingDelta.runscDirectfs.p95Ms.toFixed(2)}ms (<=50ms), delta=${streamDelta.toFixed(2)}ms (<=40ms)`,
+      };
+    }
+    return c;
+  });
+
+  const overallPassed = criteria.every((c) => c.passed);
+  const flipFactF2Fired = criteria.some((c) => c.isF2Gate && !c.passed);
+  const tightMarginCriteria = criteria.filter((c) => c.tightMarginWarning).map((c) => c.id);
+
+  return {
+    overallPassed,
+    flipFactF2Fired,
+    directfsFalseEligible: false,
     tightMarginCriteria,
     criteria,
   };

@@ -7,6 +7,7 @@ import path from "node:path";
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { buildReceiptRef, buildSnapshotRef, type FlushCopy, type FlushOutcome, type StoreListing } from "@/server/git-data-flush-refs";
+import { approvedPushRoot } from "@/server/git-hardened-env";
 import { countRoot, type CountDeps, type TreeRow } from "@/server/worktree-flush-count";
 import { WorktreeUnreadableError, type SnapshotUnit, type WorkspaceSnapshot } from "@/server/worktree-snapshot";
 
@@ -165,11 +166,12 @@ test("unreadable markers give no number, not zero pending saves", async () => {
 
 describe("what sits beside the workspaces", () => {
   test("known service entries are not trees; anything else is unflushed", async () => {
-    mk(".soleur-markers", "lost+found", `.dsar-export-${id(1)}-${id(2)}`, "notes", ".cron", "ABCDEF00-0000-4000-8000-000000000003");
+    expect(path.basename(approvedPushRoot())).toBe(".soleur-push");
+    mk(".soleur-markers", ".soleur-push", "lost+found", `.dsar-export-${id(1)}-${id(2)}`, "notes", ".cron", "ABCDEF00-0000-4000-8000-000000000003");
     fs.writeFileSync(path.join(root, id(4)), "a file");
     fs.symlinkSync("/etc", path.join(root, id(5)));
     const t = await totals();
-    expect(t).toMatchObject({ listed: 6, system: 2, unflushed: 6 });
+    expect(t).toMatchObject({ listed: 6, system: 3, unflushed: 6 });
     expect(new Set(rows.map((r) => r.reason))).toEqual(new Set(["unrecognised"]));
   });
 

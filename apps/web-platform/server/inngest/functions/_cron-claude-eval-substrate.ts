@@ -37,6 +37,7 @@ import {
   type CaptureStatus,
 } from "@/server/claude-cost-marker";
 import { budgetFlags } from "@/server/inngest/cron-budgets";
+import { SUBAGENT_LIMIT_ENV } from "@/server/agent-env";
 import { assertTrustedPluginPath, getPluginPath } from "@/server/plugin-path";
 import * as spawnFs from "./_cron-spawn-fs";
 import { deriveWriteRoots } from "../cron-bash-allowlist-hook.mjs";
@@ -926,6 +927,14 @@ export function buildClaudeArgv(
     ...flags,
     prompt,
   ];
+}
+
+/** True when the flags hold `--model <value>` before the `--` separator (after it, everything is prompt text). */
+function namesModel(flags: readonly string[]): boolean {
+  const end = flags.indexOf("--");
+  const options = end === -1 ? flags : flags.slice(0, end);
+  const value = options[options.indexOf("--model") + 1];
+  return options.includes("--model") && !!value && !value.startsWith("-");
 }
 
 /** True for a caller flag that names a plugin dir in either the `--plugin-dir X` or `--plugin-dir=X` form. */
@@ -1818,6 +1827,10 @@ async function spawnClaudeEvalUnguarded(args: {
         `so setup resolves the read-only plugin root before the clone`,
     );
   }
+  // Without a model the CLI picks its own default, so a pin bump would change the model and the price unseen.
+  if (!namesModel(flags)) {
+    throw new Error(`claude-eval ${cronName}: flags must name a model: --model <value> before the "--" separator`);
+  }
   // Before any side effect: a refused root reports once and throws NonRetriableError.
   const plugin = loadPlugin ? await resolveCronPluginRootOrFail(cronName) : null;
   // #12847 fix round 2 — a cron that runs plugin scripts without loading the plugin (community-monitor) gets
@@ -1952,6 +1965,7 @@ async function spawnClaudeEvalUnguarded(args: {
           HOME: home,
           TMPDIR: join(home, "tmp"),
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+          ...SUBAGENT_LIMIT_ENV,
           ...CRON_GIT_HARDENING,
           // #12757 — LAST, so a cron's buildSpawnEnv cannot replace it. Unlike spawnSimple this keeps no /dev/null:
           // the agent commits, and needs the identity the pinned file carries.

@@ -71,7 +71,8 @@ Accepted, and outside every number. `FLUSHED` means that nothing the count can s
   the prep helper and cloud-init create `worktrees` and `claude`, nothing else.
 - **`/mnt/data/lost+found`**, what a disk check recovered. Only root can read it. Before web-1's disk is destroyed (act 5 of the plan), it
   has to be proven empty, and each generation proven to hold only `worktrees` and `claude`.
-- **The service entries inside a root**, printed as `system`: the markers, unfinished data exports and the cron jobs' own clones.
+- **The service entries inside a root**, printed as `system`: the markers, unfinished data exports, the private copies of approved pushes
+  (`.soleur-push`, commits that the workspace itself has) and the cron jobs' own clones.
 - **The system disk, the app's `/tmp` and the containers' own layers.** #12871 decides about web-1's disk.
 - **Commits that only `refs/remotes/*` names.** That is git's note about a remote, not proof that the store has them.
 - **What the user threw away or git never tracked:** a dropped stash, staged content that was replaced, a commit that no branch, tag, stash or

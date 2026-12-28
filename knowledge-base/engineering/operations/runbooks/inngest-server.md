@@ -357,11 +357,10 @@ gates restored.** Do not hand-write `INNGEST_CUTOVER_FLIP` values in the Doppler
 approximate it: a malformed or mistimed value can drive the on-host FSM to `aborted`, which is
 terminal and has no CI exit. There is still no SSH anywhere in this path.
 
-**Removal of the arm token** (2026-12-26). #14722 deletes `doppler_service_token.inngest_arm_write` and its repo secret
-from config and keeps both arm `-target` lines, so that its merge apply plans the two destroys. The proof is the record on
-#12158; until that apply has logged 2 destroyed, the token is live. A later cleanup PR removes the `-target` lines and the
-#12229 probe. `op=rollback` and `op=resume` have their own write credential and do not depend on any of this. To see the
-present state, read both names (names only, no value is printed; no output, or an error, means the read failed):
+**Removal of the arm token** (2026-12-27). The merge apply of #14722 destroyed `doppler_service_token.inngest_arm_write` and its
+repo secret (run 52041368175, 2 destroyed; record on #12158). #14793 then removed both arm `-target` lines and the #12229 probe.
+`op=rollback` and `op=resume` have their own write credential and do not depend on any of this. To check that neither came
+back, read both names (names only, no value is printed; no output, or an error, means the read failed):
 
 ```bash
 gh secret list --repo jikig-ai/soleur --json name --jq '[.[]|select(.name=="DOPPLER_TOKEN_INNGEST_ARM")]|length'   # 0 = the secret is gone
@@ -4207,6 +4206,7 @@ ADR-100, amendment 2026-09-14.
    > **Superseded 2026-12-26 (#12158, #14722), as to the revoke and the recipe that stood here:** #14722 removed the
    > token and its repo secret from config (see "Removal of the arm token" above for whether they are live). The old recipe is
    > deleted, because the command as written would plan the whole root.
+   > **Done 2026-12-27 (#12158):** both are destroyed and #12229 is closed; see "Removal of the arm token" above.
 
 4. **App-repoint (2.4).** Merge the `INNGEST_BASE_URL` → `http://10.0.1.40:8288` change — all four
    places: `ci-deploy.sh` canary + prod sites, `cloud-init.yml`, and the watchdog's
