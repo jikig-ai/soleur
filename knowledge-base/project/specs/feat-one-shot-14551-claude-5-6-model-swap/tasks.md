@@ -50,7 +50,7 @@ There is no spec.md, so `lane` defaults to cross-domain. The plan holds the deta
 
 - [x] 5.1 [2.8] Amend ADR-053 and ADR-042; update `plugins/soleur/AGENTS.md`, the launch skill and the expense notes.
 - [x] 5.2 [2.9] Route the 2026-12-22 learning to the two review references, in its own commit.
-- [ ] 5.3 Rehearse the revert in a scratch worktree.
+- [x] 5.3 Rehearse the revert in a scratch worktree. (2026-12-28: squash onto `cd6b94f79c`, then revert. No conflict, tree identical to main, `--detect` 0, 6,664 tests passed.)
 - [ ] 5.4 File the follow-through tracker and its probe: the P16 rule and window for chat and leader, eight days for crons.
 - [ ] 5.5 Run the affected tests; CI's required `test` check passes on the pushed head.
 - [x] 5.6 Fresh CPO sign-off on the results, the chat copy, the 25% line and the rollback trigger as P16 changed it.
