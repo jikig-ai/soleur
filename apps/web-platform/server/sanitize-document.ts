@@ -19,11 +19,18 @@
  * `agent-runner.ts` and `soleur-go-runner.ts`; the case-variant gap (#3343)
  * was caused by the chained `replaceAll(...)` being case-sensitive at all
  * six places independently.
+ *
+ * `tag` names the wrapper the text goes into; the leader's chapter text uses `<chapter-content>` (#10194). Its pattern
+ * stops at the tag name, so what follows in the book text is kept as written. The live `document` output is unchanged.
  */
 // eslint-disable-next-line no-control-regex -- intentional: strip control chars + U+2028/U+2029
 const CONTROL_CHAR_STRIP = /[\x00-\x1f\x7f\u2028\u2029]/g;
-const DOCUMENT_CLOSE_TAG = /<\s*\/\s*document\s*>/gi;
+const CLOSE_TAG = {
+  document: { pattern: /<\s*\/\s*document\s*>/gi, escaped: "<\\/document>" },
+  "chapter-content": { pattern: /<\s*\/\s*chapter-content\b/gi, escaped: "<\\/chapter-content" },
+} as const;
 
-export function sanitizeDocumentBody(text: string): string {
-  return String(text).replace(CONTROL_CHAR_STRIP, "").replace(DOCUMENT_CLOSE_TAG, "<\\/document>");
+export function sanitizeDocumentBody(text: string, tag: keyof typeof CLOSE_TAG = "document"): string {
+  const { pattern, escaped } = CLOSE_TAG[tag];
+  return String(text).replace(CONTROL_CHAR_STRIP, "").replace(pattern, escaped);
 }

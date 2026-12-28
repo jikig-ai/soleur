@@ -94,10 +94,12 @@ const RUNTIME_FLAGS = {
   // checks. Keep the env mirror default-off because it is role-blind during
   // a Flagsmith outage. Fail-closed: FLAG_OPENCODE_ENGINE=0 mirror.
   "opencode-engine": "FLAG_OPENCODE_ENGINE",
-  // #4671 / ADR-287 — one flag, three annotate-only hooks (apps/web-platform/server/untrusted-content.ts):
-  // the WebFetch scan, and the static notes after `gh` Bash reads and chat-attachment reads (#11076).
-  // prd default OFF. Before enabling in prd: the ADR-287 preconditions (addenda 2026-11-08 item 8 and
-  // 2026-12-27), tracked on #10195, including the PA-8(c) register amendment. Read ONLY through `isUntrustedContentClassifyEnabled`.
+  // #4671 / ADR-287 — one flag, five annotate-only things (apps/web-platform/server/untrusted-content.ts):
+  // three hooks (the WebFetch scan, and the static notes after `gh` Bash reads and chat-attachment reads, #11076),
+  // the label on long-PDF text in prompts, and the label on board write results (#10194). The last two do not need web access.
+  // In the leader the document label also selects the shared sanitiser for the chapter text.
+  // prd default OFF. Before enabling in prd: the ADR-287 preconditions (addenda 2026-11-08 item 8,
+  // 2026-12-27 and 2026-12-28), tracked on #10195, including the PA-8(c) register amendment. Read ONLY through `isUntrustedContentClassifyEnabled`.
   // Fail-closed: FLAG_UNTRUSTED_CONTENT_CLASSIFY=0 mirror.
   "untrusted-content-classify": "FLAG_UNTRUSTED_CONTENT_CLASSIFY",
   // #4671 / ADR-287 — subordinate to the flag above: ALSO rewrites a flagged WebFetch
@@ -405,8 +407,7 @@ export async function isDebugModeAvailable(identity: Identity): Promise<boolean>
 
 /**
  * #4671 / ADR-287 — classify + annotate WebFetch results. Resolve with the session's REAL identity. The same flag also
- * gates the static notes after `gh` Bash reads and chat-attachment reads (#11076, ADR-287 addenda 2026-11-08 and 2026-12-27):
- * turning the scorer off removes those notes too.
+ * gates the notes and labels listed at `"untrusted-content-classify"` above: turning the scorer off removes those too.
  */
 export async function isUntrustedContentClassifyEnabled(identity: Identity): Promise<boolean> {
   return getRuntimeFlag("untrusted-content-classify", identity);
