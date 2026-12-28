@@ -14,6 +14,15 @@ brand_survival_threshold: none
 
 # fix: iron-proxy runbook asks for the CLO ruling after a deleted package, plus the small review gaps
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-28. **Agents used:** typescript-reviewer, code-simplicity-reviewer, spec-flow-analyzer, CLO.
+
+1. The item 10 edit first carried an escape that adds an ESLint finding, and `test/eslint-config.test.ts` ratchets those. It is gone, and AC2 runs that test.
+2. The runbook still had two ways past the ruling outside the issue's wording: an old go that covers a re-run, and a run that never read the package.
+   The CLO ruled the exact extra sentences on 2026-12-28.
+3. The item 3 tests use the helpers that are already there. AC1 no longer writes a shared temporary file.
+
 ## Overview
 
 The review of #14790 left ten small follow-ups in #14828. The iron-proxy rebuild runbook can lead a reader past the legal
@@ -48,7 +57,7 @@ So such an entry needs one or two more places, not always two. The new sentence 
 (`ARRAY_RE`), which R14b does not change, so the sentence is limited to shell form.
 
 **Property list.** (a) No reader of the runbook can reach a write to GHCR after a deletion for being public, or for an unknown reason,
-without meeting the CLO ruling. (b) A second image destination in the release turns a test red in any YAML spelling. (c) The build
+without meeting the CLO ruling. (b) A second image destination given through `docker_image`, `tags` or `outputs` turns a test red. (c) The build
 script gives its own git no `GIT_*` variable of the caller. (d) The build's scan never prints a binary/userland split that it cannot
 know. (e) Comments and ADR-207 say what the code does.
 
@@ -63,7 +72,7 @@ exclude by prefix and never by a list of names (`plugins/soleur/test/lib/git-cle
 
 | # | File | Edit | Mutation that must turn red |
 |---|---|---|---|
-| 1 | `knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md` | CLO wording in section 3 (before "Ask the owner") and in case 1 (three changes) | text; checked by AC1 |
+| 1 | `knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md` | the issue's CLO wording in section 3 (before "Ask the owner") and in case 1 (three changes); the CLO's added sentences of 2026-12-28 (table below) | text; checked by AC1 |
 | 2 | same file, "A lost copy of the pin" | CLO wording in the opening of step 4 and in step 5 | text; checked by AC1 |
 | 3 | `apps/web-platform/test/infra/iron-proxy-image-pin.test.ts` | `releaseCopyProblems` refuses `with.outputs` on any step; callers' `docker_image` is read from the parsed `jobs.*.with` | 3a an unquoted second `docker_image:` in `web-platform-release.yml`; 3b `outputs: type=registry,...` on "Build and push Docker image" in `reusable-release.yml` |
 | 4 | `scripts/iron-proxy-build.sh`, `plugins/soleur/test/scheduled-egress-injector-watch.test.sh` | both gating fields become `error` when the problem list has `unclassified_rows`; the `unclassified` row pins the whole ending, a `placement` row is new, `MIN_TESTS` 700 to 703 | 4a remove the new line; 4b turn only a 0 into `error`; 4c do it for every problem |
@@ -74,15 +83,28 @@ exclude by prefix and never by a list of names (`plugins/soleur/test/lib/git-cle
 | 9 | `scripts/battery-tag-authorship-mutations.test.sh`, comment above R4a/R4b | past tense, and it names `scripts/iron-proxy-build.sh` | comment |
 | 10 | `iron-proxy-image-pin.test.ts`, "the build script's own git never works in the caller's repository" | the stub prints every `GIT_*` name left except the three the script exports; the test also presets `GIT_COMMON_DIR` and the made-up `GIT_PLANTED` | 10a the unset loop becomes a list of the three names; 10b a list of four with `GIT_COMMON_DIR`; 10c no unset |
 
+### Runbook sentences added by the CLO ruling of 2026-12-28
+
+A flow review found paths that the issue's wording does not close. Before the change, a failed `publish-ghcr` could be run again under its old
+go after the package was deleted, because the engine accepts a 404 before the push.
+
+| Ruling | Place | Added |
+|---|---|---|
+| A | section 3, the "Re-run" sentence above the table | a go given before a deletion does not cover a write after it |
+| B | "Lost copy or tamper?", before "Take the first case that fits" | case 1 needs a run that read the package (the engine prints `visibility=private` or `visibility is 'public'`) |
+| C | last section, step 4 | an unknown reason is recorded too, and so is the ruling |
+| D | case 4; steps 3 and 4 of "A lost copy of the pin" | a `public` reading goes to the last section |
+| E | none | left out: the path of a never-published candidate after a deletion is longer than needed, but it meets the ruling. Note it on #14436 |
+
 Measured: 3a, 3b and 10a leave the **old** tests green and turn the **new** ones red. 4a, 4b, 4c, 5, 10b and 10c turn the new ones red.
 
 ### Exact edits
 
-This patch applies cleanly to this branch (`git apply --check`). Save it from the plan or make the same edits by hand.
+This patch applies cleanly to this branch (`git apply --check`).
 
 ````diff
 diff --git c/apps/web-platform/test/infra/iron-proxy-image-pin.test.ts w/apps/web-platform/test/infra/iron-proxy-image-pin.test.ts
-index 1503bf5e06..5e058068dc 100644
+index 1503bf5e06..da7a449d84 100644
 --- c/apps/web-platform/test/infra/iron-proxy-image-pin.test.ts
 +++ w/apps/web-platform/test/infra/iron-proxy-image-pin.test.ts
 @@ -1551,4 +1551,4 @@ describe("Engine refuses xtrace before any statement that could touch a credenti
@@ -101,7 +123,7 @@ index 1503bf5e06..5e058068dc 100644
 @@ -3306,3 +3307,3 @@ describe("Guard B1 — a recipe is complete and names what it builds (#14436)",
          path.join(bin, "git"),
 -        `#!/usr/bin/env bash\n[[ "$1" == init ]] || exec "${realGit}" "$@"\necho "INIT dir=\${GIT_DIR-unset} work=\${GIT_WORK_TREE-unset} index=\${GIT_INDEX_FILE-unset}" >&2\nexit 1\n`,
-+        `#!/usr/bin/env bash\n[[ "$1" == init ]] || exec "${realGit}" "$@"\necho "INIT left=\$(compgen -e | grep '^GIT_' | grep -vxE 'GIT_(CONFIG_GLOBAL|CONFIG_SYSTEM|TERMINAL_PROMPT)' | tr '\\n' ' ')" >&2\nexit 1\n`,
++        `#!/usr/bin/env bash\n[[ "$1" == init ]] || exec "${realGit}" "$@"\necho "INIT left=$(compgen -e | grep '^GIT_' | grep -vxE 'GIT_(CONFIG_GLOBAL|CONFIG_SYSTEM|TERMINAL_PROMPT)')" >&2\nexit 1\n`,
        );
 @@ -3313,5 +3314,5 @@ describe("Guard B1 — a recipe is complete and names what it builds (#14436)",
          timeout: 15_000,
@@ -115,21 +137,17 @@ index 1503bf5e06..5e058068dc 100644
      ...tags.filter((l) => !RELEASE_TAGS.includes(l)).map((l) => `${l}: not a reviewed tag`),
 +    ...steps.filter((s) => s.with?.outputs !== undefined).map((s) => `${s.name}: sets its own outputs, a second destination`),
      ...named.filter((n) => !RELEASE_FETCH_STEPS.includes(n)).map((n) => `${n}: names the fetched binary`),
-@@ -3736,4 +3738,13 @@ describe("Guard B3 — no public copy of the injector, and no other job that can
+@@ -3736,4 +3738,9 @@ describe("Guard B3 — no public copy of the injector, and no other job that can
      expect(release({ name: "x", with: { tags: `${RELEASE_TAGS[1]}\nghcr.io/jikig-ai/other:v1` } })).toEqual(["ghcr.io/jikig-ai/other:v1: not a reviewed tag"]);
 -    const callers = files.flatMap((f) => [...f.text.matchAll(/^ +docker_image: "(.*)"$/gm)].map((m) => `${f.path} ${m[1]}`));
 -    expect(callers).toEqual(["web-platform-release.yml ghcr.io/jikig-ai/soleur-web-platform"]);
-+    const build = withEdit("reusable-release.yml", (w) => void (w.jobs.release.steps!.find((s) => s.name === RELEASE_FETCH_STEPS[1])!.with!.outputs = "type=registry,name=ghcr.io/jikig-ai/other:v1"));
-+    expect(releaseCopyProblems(build.find((f) => f.path === "reusable-release.yml")!.text)).toEqual([`${RELEASE_FETCH_STEPS[1]}: sets its own outputs, a second destination`]);
++    expect(release({ name: "x", with: { outputs: "type=registry,name=ghcr.io/jikig-ai/other:v1" } })).toEqual(["x: sets its own outputs, a second destination"]);
 +    // Read from the parsed file, so every YAML spelling of the value counts.
 +    const images = (all: typeof files) =>
-+      all.flatMap((f) => Object.values((parseYaml(f.text) as Workflow | null)?.jobs ?? {}).flatMap((j) => { const v = (j as { with?: Record<string, unknown> }).with?.docker_image; return v === undefined ? [] : [`${f.path} ${v}`]; }));
-+    const reviewed = ["web-platform-release.yml ghcr.io/jikig-ai/soleur-web-platform"];
-+    expect(images(files)).toEqual(reviewed);
-+    for (const v of ["ghcr.io/jikig-ai/other", "'ghcr.io/jikig-ai/other'", '"ghcr.io/jikig-ai/other" # x']) {
-+      const text = `jobs:\n  a:\n    uses: ./.github/workflows/reusable-release.yml\n    with:\n      docker_image: ${v}\n`;
-+      expect(images([...files, { path: "other.yml", text }]), v).toEqual([...reviewed, "other.yml ghcr.io/jikig-ai/other"]);
-+    }
++      all.flatMap((f) => Object.values((parseYaml(f.text) as Workflow | null)?.jobs ?? {}).map((j) => (j as { with?: Record<string, unknown> }).with?.docker_image).filter((v) => v !== undefined).map((v) => `${f.path} ${v}`));
++    const reviewed = "web-platform-release.yml ghcr.io/jikig-ai/soleur-web-platform";
++    expect(images(files)).toEqual([reviewed]);
++    expect(images(other({ jobs: { a: { with: { docker_image: "ghcr.io/jikig-ai/other" } } } }))).toEqual([reviewed, "other.yml ghcr.io/jikig-ai/other"]);
      expect(release({ name: RELEASE_FETCH_STEPS[1], run: 'cp -R "$RUNNER_TEMP/egress-injector" .' })).toEqual([`${RELEASE_FETCH_STEPS[1]}: not found exactly once`]);
 diff --git c/knowledge-base/engineering/architecture/decisions/ADR-207-repo-write-boundary-harm-partition.md w/knowledge-base/engineering/architecture/decisions/ADR-207-repo-write-boundary-harm-partition.md
 index d654501f3e..90fd63ff6f 100644
@@ -145,7 +163,7 @@ index d654501f3e..90fd63ff6f 100644
 +carries neither. That is one or two more places.
  The point stands: a ceiling raised locally to make a run green is not a ceiling. A ceiling paired with the bijection can be loose; without the bijection
 diff --git c/knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md w/knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md
-index 3562e96ab9..0fe4a290fd 100644
+index 3562e96ab9..e284f85232 100644
 --- c/knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md
 +++ w/knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md
 @@ -179,2 +179,5 @@ gh api --paginate "$E/deployment-branch-policies" --jq '[.branch_policies[].name
@@ -154,7 +172,19 @@ index 3562e96ab9..0fe4a290fd 100644
 +go. Until then nothing is written to GHCR, by a run, a re-run or by hand.
 +
  Ask the owner with a plain summary: what is published, what can go wrong, how to undo it, the digest, and the link to the green
-@@ -254,5 +257,5 @@ Run `mode=verify` for the pin, or `mode=verify-candidate`, and read the lines of
+@@ -196,3 +199,5 @@ gh run view <run-id> --log-failed
+ A line with `reason=identity_mismatch`, `reason=not_verified` or `already holds` always goes to "Possible tamper". For every other line,
+-`reason=incomplete` included, the line's own instruction wins over this table. "Re-run" means `gh run rerun <run-id> --failed`; the same go covers it.
++`reason=incomplete` included, the line's own instruction wins over this table. "Re-run" means `gh run rerun <run-id> --failed`; the same go covers it,
++unless the GHCR package was deleted after that go: then do not re-run, but dispatch a new `mode=mirror` run, with a new go, after the deletion check
++at the start of this section.
+ 
+@@ -251,8 +256,9 @@ image is still at GHCR.
+ 
+-Run `mode=verify` for the pin, or `mode=verify-candidate`, and read the lines of both registries. Take the **first** case that fits:
++Run `mode=verify` for the pin, or `mode=verify-candidate`, and read the lines of both registries. Case 1 needs a run that read the package: if no
++line says `visibility=private` or `visibility is 'public'`, skip case 1. Take the **first** case that fits:
+ 
  1. **A candidate that was never published:** only for `mode=verify-candidate`, and only if no `mode=mirror` run of that candidate was green and
 -   no line says `identity_mismatch`, `not_verified` or another digest. Nothing is lost. If a line says `visibility is 'public'`, see the last
 +   no line says `identity_mismatch`, `not_verified` or another digest and no line says `reads absent` (that is case 4). Nothing of this candidate is lost; this says nothing about the pin. If a line says `visibility is 'public'`, see the last
@@ -162,18 +192,38 @@ index 3562e96ab9..0fe4a290fd 100644
 -   again: dispatch a new `mode=mirror` run, with a new go.
 +   again: dispatch a new `mode=mirror` run, with a new go, after the deletion check at the start of section 3.
  2. **Possible tamper:** `reason=identity_mismatch` or `reason=not_verified` at either registry, another digest at a tag
-@@ -301,4 +304,4 @@ GHCR, releases stop at `SOLEUR_IRON_PROXY_FETCH_FAILED stage=pull`; the running
-    package gets.
+@@ -263,3 +269,3 @@ Run `mode=verify` for the pin, or `mode=verify-candidate`, and read the lines of
+    access to it. Only an organisation owner's token tells them apart: `gh api --paginate /orgs/jikig-ai/packages/container/iron-proxy --jq .visibility`.
+-   An answer means that only the access is missing: do the last part of step 4 below. HTTP 404 **with that token** means that the package is
++   An answer means that only the access is missing: do the last part of step 4 below. If it says `public`, go to the last section instead. HTTP 404 **with that token** means that the package is
+    deleted: go on to case 6 or 7 and read GHCR as `reason=absent`. With any other token, 404 proves nothing.
+@@ -300,5 +306,5 @@ GHCR, releases stop at `SOLEUR_IRON_PROXY_FETCH_FAILED stage=pull`; the running
+    Then read the visibility before anything else; it must be `private`. GitHub does not document which visibility a restored
+-   package gets.
 -4. **Not restorable, or deleted because it was public:** copy it back from zot, on the owner's go. If it was public, the
 -   CLO ruling of the last section comes first. Open the bridge on port 15000 as in
++   package gets. If it says `public`, go to the last section.
 +4. **Not restorable, or deleted because it was public or for a reason nobody knows:** copy it back from zot, on the owner's go. If it was
 +   public, or nobody knows why it was deleted, the CLO ruling of the last section comes first. Open the bridge on port 15000 as in
     [zot-registry-revert.md](zot-registry-revert.md), with a GHCR login that may write the package
-@@ -318,3 +321,3 @@ GHCR, releases stop at `SOLEUR_IRON_PROXY_FETCH_FAILED stage=pull`; the running
+@@ -310,3 +316,4 @@ GHCR, releases stop at `SOLEUR_IRON_PROXY_FETCH_FAILED stage=pull`; the running
+ 
+-   If that created the package again, read its visibility now (the command of case 4 above). Only when it says `private`, copy the image:
++   If that created the package again, read its visibility now (the command of case 4 above). If it says `public`, copy nothing more and go to the last
++   section. Only when it says `private`, copy the image:
+ 
+@@ -318,3 +325,3 @@ GHCR, releases stop at `SOLEUR_IRON_PROXY_FETCH_FAILED stage=pull`; the running
     settings, "Manage Actions access", role Write). Without that, releases and `mode=verify` cannot read it.
 -5. **Gone from both, and step 3 does not apply or fails:** publish the next `-soleur.N` and move the pin. If the package was public, the CLO ruling of the last section comes first. Rebuilding the same recipe gives the same digest, but its
 +5. **Gone from both, and step 3 does not apply or fails:** publish the next `-soleur.N` and move the pin. If the package was public, or nobody knows why it was deleted, the CLO ruling of the last section comes first. Rebuilding the same recipe gives the same digest, but its
     tag may not be reused.
+@@ -354,4 +361,4 @@ releases stop until that is back.
+ 3. The owner deletes the package. If GitHub refuses, for example because of its download count, ask GitHub's support.
+-4. Record on #14436 that the package was deleted because it was public, and the time from the push to the deletion. Then get a CLO ruling under L6 (b) before anything is written to GHCR again, by a re-run or
+-   by hand ([dependency review](../../audits/2026-12-01-iron-proxy-dependency-review.md), ruling R-L8).
++4. Record on #14436 that the package was deleted because it was public, or that nobody knows why it was deleted, and the time from the push to the deletion, as far as it is known. Then get a CLO ruling under L6 (b) before anything is written to GHCR again, by a re-run or
++   by hand ([dependency review](../../audits/2026-12-01-iron-proxy-dependency-review.md), ruling R-L8). Record the ruling there too, before that write.
+ 5. Restore the pin, and a published candidate, with step 4 of "A lost copy of the pin", never with step 3: that could bring the public package back.
 diff --git c/plugins/soleur/test/scheduled-egress-injector-watch.test.sh w/plugins/soleur/test/scheduled-egress-injector-watch.test.sh
 index 8b87a90f97..faadf4ea89 100755
 --- c/plugins/soleur/test/scheduled-egress-injector-watch.test.sh
@@ -246,8 +296,8 @@ None. Of 103 open code-review issues, only #14828 itself names one of these file
 
 **Property.** A second image destination given through a caller's `docker_image`, or through a step's `tags` or `outputs`, turns a test red.
 
-**Threat model.** accidental drift. Accepted: an input name in another letter case, and a `run:` step that pushes an image by itself. Both need a
-deliberate edit that a review of the workflow sees; #14828 asks for the two spellings above.
+**Threat model.** accidental drift. Accepted, each outside what #14828 asks: an input name in another letter case; a `run:` step that pushes
+an image by itself; `cache-to: type=registry` on the build step; a default for `docker_image` in `reusable-release.yml`. A review of the workflow sees each.
 
 **Assembly.** Two chokepoints. Every `jobs.*.with.docker_image` in every file of `.github/workflows` (the name a caller hands to
 `reusable-release.yml`), and every step of every job in `reusable-release.yml` (its `tags`, its `outputs`, its action).
@@ -259,7 +309,7 @@ deliberate edit that a review of the workflow sees; #14828 asks for the two spel
 | a second caller after the reviewed one, `docker_image:` unquoted (3a) | red |
 | `outputs: type=registry,...` on the reviewed build step (3b) | red |
 | the reader of callers returns nothing (own dispatch) | red: the reviewed caller is missing |
-| harness: single quotes, and double quotes with a comment, name the same image | the caller is still found |
+| harness: the parsed read goes back to a text search for a double-quoted value | red: a second caller in JSON spelling is not found |
 | the committed workflows, which have job-level `outputs:` | pass: only a step's `with.outputs` counts |
 
 **Anchor.** The reviewed names are literals in the test; the workflows are other files. One pull request can edit both, so the
@@ -315,8 +365,28 @@ prefix, so no list of names is involved.
 
 ## Observability
 
-Not required: no file under `apps/*/server`, `apps/*/src`, `apps/*/infra` or `plugins/*/scripts`, and no new infrastructure. Item 4 makes one
-existing log line more honest.
+No server, infrastructure or plugin runtime code changes. The one runtime change makes an existing log line of the build's scan more honest.
+
+```yaml
+liveness_signal:
+  what: the scan's one IRON_PROXY_SCAN_DONE or IRON_PROXY_BUILD_FAIL line in the job log
+  cadence: every run of the rehearse job, and every publishing run
+  alert_target: the red job in the pull request or run
+  configured_in: .github/workflows/iron-proxy-image-mirror.yml
+error_reporting:
+  destination: the workflow log, as an ::error:: line with stage=scan
+  fail_loud: yes, exit 1
+failure_modes:
+  - mode: a finding has no known place, so the binary/userland split is unknown
+    detection: status=unclassified_rows with gating_binary=error gating_userland=error
+    alert_route: the job turns red; the runbook's table "When to rebuild" says what to do
+logs:
+  where: the GitHub Actions run log
+  retention: the repository's setting for Actions logs
+discoverability_test:
+  command: grep -c "gate_binary=error gate_userland=error" scripts/iron-proxy-build.sh
+  expected_output: "1"
+```
 
 ## Scope Check
 
@@ -337,37 +407,47 @@ existing log line more honest.
 | Plan item | User words cited (verbatim quote) | Verdict |
 |-----------|-----------------------------------|---------|
 | Changes 1 to 10 | asks 1 to 3 | asked |
+| CLO sentences A to D | — | inferred — justification: safety. Without A and B a reader can still reach a GHCR write past the ruling that items 1 and 2 are about; C and D make the ruling findable and close the `public` answers |
 | `placement` row and `MIN_TESTS` 703 | — | inferred — justification: the issue's own row covers only a 0; without this one, mutation 4b survives |
 | `GIT_PLANTED` in the test | — | inferred — justification: without a name that no list can hold, a script that lists four names passes (10b) |
 
 ### Split Assessment
 
 - Subsystems touched: 4 — `apps/web-platform/test`, `scripts`, `plugins/soleur/test`, `knowledge-base/engineering`
-- Planned files: 7 | Estimated changed lines: about 60
+- Planned files: 7 | Estimated changed lines: about 70
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR. The four roots are one issue's follow-ups on one script, its tests and its texts; the pin move is already a separate pull request.
 
 ## Acceptance Criteria
 
-- [ ] AC1. With line breaks collapsed to spaces, `iron-proxy-rebuild.md` holds each CLO sentence of the issue's "Wording" section, and no longer holds
-      "Nothing is lost." or "If it was public, the CLO ruling". Check:
+- [ ] AC1. With line breaks collapsed to spaces, `iron-proxy-rebuild.md` holds each CLO sentence of the issue's "Wording" section and of the
+      ruling of 2026-12-28, and the two old texts are gone. The check prints nothing:
 
       ```bash
-      tr -s '\n ' ' ' < knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md > "${TMPDIR:-/tmp}/rb.txt"
-      while IFS= read -r l; do grep -qF -- "$l" "${TMPDIR:-/tmp}/rb.txt" || echo "MISSING: $l"; done <<'W'
+      rb="$(tr -s '\n ' ' ' < knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md)"
+      while IFS= read -r l; do [[ "$rb" == *"$l"* ]] || echo "MISSING: $l"; done <<'W'
       If the GHCR package was deleted because it was public, or nobody knows why it was deleted, a CLO ruling (L6 (b), R-L8) comes before the go. Until then nothing is written to GHCR, by a run, a re-run or by hand. Ask the owner
       or another digest and no line says `reads absent` (that is case 4). Nothing of this candidate is lost; this says nothing about the pin.
       dispatch a new `mode=mirror` run, with a new go, after the deletion check at the start of section 3.
       **Not restorable, or deleted because it was public or for a reason nobody knows:** copy it back from zot, on the owner's go. If it was public, or nobody knows why it was deleted, the CLO ruling of the last section comes first.
       If the package was public, or nobody knows why it was deleted, the CLO ruling of the last section comes first.
+      the same go covers it, unless the GHCR package was deleted after that go: then do not re-run, but dispatch a new `mode=mirror` run, with a new go, after the deletion check at the start of this section.
+      Case 1 needs a run that read the package: if no line says `visibility=private` or `visibility is 'public'`, skip case 1. Take the **first** case that fits:
+      Record on #14436 that the package was deleted because it was public, or that nobody knows why it was deleted, and the time from the push to the deletion, as far as it is known.
+      Record the ruling there too, before that write.
+      do the last part of step 4 below. If it says `public`, go to the last section instead.
+      a restored package gets. If it says `public`, go to the last section.
+      If it says `public`, copy nothing more and go to the last section. Only when it says `private`, copy the image:
       W
-      grep -cE 'Nothing is lost\.|If it was public, the CLO ruling' "${TMPDIR:-/tmp}/rb.txt"   # 0
+      [[ "$rb" != *'Nothing is lost.'* && "$rb" != *'If it was public, the CLO ruling'* ]] || echo "OLD TEXT LEFT"
       ```
 
-- [ ] AC2. Mutations 3a, 3b, 10a and 10b each turn `iron-proxy-image-pin.test.ts` red, and the unmutated file passes 520 tests.
+- [ ] AC2. Mutations 3a, 3b, 10a and 10b each turn `iron-proxy-image-pin.test.ts` red, and the unmutated file passes 520 tests. `test/eslint-config.test.ts` passes
+      and `tsc` reports nothing for the file.
 - [ ] AC3. A build scan with `unclassified_rows` prints `gating_binary=error gating_userland=error`, for a 0 and for a real count;
       `scheduled-egress-injector-watch.test.sh` passes 703. Mutations 4a, 4b and 4c turn it red.
 - [ ] AC4. `battery-tag-authorship.test.sh` passes 15 and `battery-tag-authorship-mutations.test.sh` passes 20.
+      (Counts as of `cb6b2bebf1`. After a sync with `main`: every test passes and none is skipped.)
 - [ ] AC5. `git diff --name-only origin/main...HEAD` lists the seven files above and `knowledge-base/project/` only. No pin, recipe or workflow file.
 - [ ] AC6. No dispatch with `mode=mirror`, no write to GHCR, no flag change and no post to the upstream project happened in this work.
 - [ ] AC7. The pull request body has `Closes #14828`, and `Ref` for #14436, #11637 and #13946. It says that item 6 needs no change.
@@ -378,8 +458,9 @@ existing log line more honest.
 
 ### Legal
 
-**Status:** reviewed (carried forward from the issue)
-**Assessment:** Ruled by CLO agent, 2026-12-27: an unknown reason counts as public. The issue gives the wording; this plan copies it and adds none.
+**Status:** reviewed
+**Assessment:** Ruled by CLO agent, 2026-12-27: an unknown reason counts as public; the issue's wording is copied unchanged. Ruled by CLO agent,
+2026-12-28: add sentences A to D with the exact text of AC1, leave E.
 
 ### Engineering
 
@@ -388,10 +469,10 @@ existing log line more honest.
 
 ## Test Scenarios
 
-Run the slow suites in parallel; the longest takes about 3 minutes.
+Run the slow suites in parallel; the longest takes about 3 minutes. If a test times out on a busy machine, run that suite again alone before you call it a failure.
 
 ```bash
-(cd apps/web-platform && npx vitest run test/infra/iron-proxy-image-pin.test.ts 2>&1 | tail -8)
+(cd apps/web-platform && npx vitest run test/infra/iron-proxy-image-pin.test.ts test/eslint-config.test.ts 2>&1 | tail -8)
 bash plugins/soleur/test/scheduled-egress-injector-watch.test.sh 2>&1 | tail -5
 bash scripts/battery-tag-authorship.test.sh 2>&1 | tail -3
 bash scripts/battery-tag-authorship-mutations.test.sh 2>&1 | tail -3
@@ -403,6 +484,6 @@ The affected gate runs at the end of the work phase; CI's required `test` check 
 
 - `scripts/battery-tag-authorship-mutations.test.sh` is itself scanned when rows R4a and R4b lift its exclusion. A new comment there must not spell
   a git command that creates a tag.
-- In the item 10 stub, `\\n` in the TypeScript template gives `tr` its `\n`. One backslash writes a real line break into the stub.
+- In the item 10 stub, write `$(` without a backslash. `\$(` gives the same stub and one more ESLint finding under a ratchet.
 - Run mutations in a scratch copy, never in this worktree. The tests read the working tree, so a mutant needs no commit.
 - Items 1 and 2 must be on `main` before the owner is asked for the first `mode=mirror` run. This plan does not ask.
