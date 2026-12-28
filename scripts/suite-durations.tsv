@@ -1,7 +1,7 @@
 # suite-durations.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=light
 # generated-from-runs=local:49216741884,49206999248,49201971520,49195417995,49188793201
-# default-weight-ms=1723
+# default-weight-ms=1729
 # generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=7f7af42fe44528dc6feeb4a4733b0760e0e10062e3143e3a8af8609982870bbf
@@ -510,6 +510,7 @@ scripts/followthrough-varq-ban	99151	measured
 scripts/followthrough-varq-ban-live	3788	measured
 scripts/followthroughs/archive-kb-staged-rename-9136	1236	measured
 scripts/followthroughs/ci-push-dedupe-soak-9512	63588	measured
+scripts/followthroughs/claude-5-6-watch-14844	1729	floor
 scripts/followthroughs/debug-probe-residue-budget-13882	4093	measured
 scripts/followthroughs/discord-blog-webhook-fallback	392	measured
 scripts/followthroughs/dispatch-recovery-sweeper-11211	43546	measured
