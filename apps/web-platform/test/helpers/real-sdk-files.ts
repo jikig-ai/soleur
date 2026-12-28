@@ -21,6 +21,7 @@ export const REAL_SDK_FILES: Record<string, { class: Class; why?: string }> = {
   "test/sandbox-network-cache-verdict.test.ts": { class: "own admin file", why: "unit rows of the harness: they load a stand-in SDK" },
   "scripts/dev-probe-approval-gate.ts": { class: "unshimmed", why: "a developer's probe of the approval callback, run by hand" },
   "scripts/dev-probe-destroy-ask.ts": { class: "unshimmed", why: "a developer's probe of the approval callback, run by hand" },
+  "scripts/model-compare.ts": { class: "unshimmed", why: "the paid model comparison, run by hand on a developer machine; it needs the real sandbox" },
   "scripts/spike/cache-control-forwarding.ts": { class: "unshimmed", why: "measures request fields; it runs no Bash" },
   "test/canusertool-caching.test.ts": { class: "unshimmed", why: "asks for Read only: Bash is disallowed" },
   "test/model-relay-cli-traffic.test.ts": { class: "unshimmed", why: "watches where the CLI connects; the stub answers with text, so no Bash runs" },
