@@ -243,26 +243,31 @@ export function redactCommandForDisplay(command: string): string {
   return redactGithubSourcedText(command);
 }
 
-/** What follows ESC in a terminal code: a control sequence (colour, cursor), a character set, or a single letter. A mark a pass left is not one. */
-const AFTER_ESC_RE = /^(?!\[{1,2}redacted-)(?:\[[0-?]*[ -/]*[@-~]|[()][0-2AB]|[0-Z\\^-~])/;
-/** The end of a secret that was redacted, and what of it can follow behind a code. */
-const REDACTED_SECRET_RE = /\[redacted-(?:key|jwt|token|password)\]$/;
-const SECRET_REST_RE = /^[A-Za-z0-9._~+/=-]+/;
+/** What follows ESC in a terminal code: a control sequence (colour, cursor), a character set, or a single letter. */
+const AFTER_ESC_RE = /^(\[[0-?]*[ -/]*|[ -/]*)[0-~]/;
+
+/** The text behind a code. A cut code would take the first letter of a secret as its own last one: that letter stays. */
+function textAfterCode(part: string): string {
+  const code = AFTER_ESC_RE.exec(part);
+  if (!code) return part;
+  const fromLastLetter = part.slice(code[1].length);
+  return redactCommandForDisplay(fromLastLetter).startsWith("[redacted-") ? fromLastLetter : fromLastLetter.slice(1);
+}
 
 /**
  * `redactCommandForDisplay` for what a command PRINTED, without its terminal codes (#14892). A code hides a secret from the
- * patterns in two ways: its last letter takes the word boundary before a token, or it splits the token. So the patterns run on the
- * text as it is (nothing is shown that they would redact there), with each code as a boundary, and with the codes gone. What is
- * attached to a redacted secret behind a code goes with it. Left: a token that has a word before it AND a code inside it.
+ * patterns in two ways: its last letter takes the word boundary before a token, or it splits the token. No single reading finds
+ * both, so the text is redacted twice, with the codes gone and with each code as a boundary, and a line on which the two differ
+ * is not shown (its mark is not a `[redacted-*]` one: those name a kind of secret). Left open: a token that a code splits AND that a letter or digit touches (neither reading finds it).
  * Not for a command an approver reads: there a dropped code could hide a part of what runs.
  */
 export function redactOutputForDisplay(output: string): string {
-  const asIs = redactCommandForDisplay(output);
-  const [start, ...coded] = asIs.replaceAll("\u009b", "\u001b[").split("\u001b");
-  if (coded.length === 0) return asIs;
-  const bounded = redactCommandForDisplay([start, ...coded.map((part) => part.replace(AFTER_ESC_RE, ""))].join("\u001b"));
-  const joined = bounded
-    .split("\u001b")
-    .reduce((shown, part) => shown + (REDACTED_SECRET_RE.test(shown) ? part.replace(SECRET_REST_RE, "") : part));
-  return redactCommandForDisplay(joined);
+  if (typeof output !== "string") return "";
+  const [start, ...coded] = output.replaceAll("\u009b", "\u001b[").split("\u001b");
+  if (coded.length === 0) return redactCommandForDisplay(output);
+  const texts = [start, ...coded.map(textAfterCode)];
+  const joined = redactCommandForDisplay(texts.join("")).split("\n");
+  const bounded = redactCommandForDisplay(texts.join("\u001b")).replaceAll("\u001b", "").split("\n");
+  if (joined.length !== bounded.length) return "[output hidden]";
+  return joined.map((line, i) => (line === bounded[i] ? line : "[line hidden]")).join("\n");
 }

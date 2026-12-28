@@ -185,6 +185,18 @@ describe("run-log middleware — returned ok:false is terminal (#5674 P0 guard)"
 });
 
 describe("run-log middleware — error_summary scrubbing", () => {
+  it("redacts a token behind a colour code, for a returned and for a thrown failure (#14892)", async () => {
+    const line = `\u001b[31m${"ghs_"}${"B".repeat(36)}\u001b[0m failed`;
+    const returned = makeHooks({ attempt: 0, maxAttempts: 1 });
+    await returned.runComplete({ ok: false, errorSummary: line });
+    const thrown = makeHooks({ attempt: 0, maxAttempts: 1 });
+    await thrown.runError(new Error(line));
+    expect(rpcMock.mock.calls.map((call) => call[1].p_error_summary)).toEqual([
+      "[redacted-key] failed",
+      "[redacted-key] failed",
+    ]);
+  });
+
   it("redacts secrets/PII and truncates the first line of a failed run's error", async () => {
     const a = makeHooks({ attempt: 0, maxAttempts: 1 });
     await a.runError(

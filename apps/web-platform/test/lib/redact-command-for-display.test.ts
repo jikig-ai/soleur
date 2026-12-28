@@ -180,23 +180,43 @@ describe("redactOutputForDisplay", () => {
   const ESC = "\u001b";
   test.each([
     ["behind a colour code", `${ESC}[31m${GHS}${ESC}[0m`, "[redacted-key]"],
-    ["with a colour code inside", `${GHS.slice(0, 12)}${ESC}[0m${GHS.slice(12)}`, "[redacted-key]"],
     ["behind a character-set code", `${ESC}(B${GHS}`, "[redacted-key]"],
+    ["behind a rarer code of the same kind", `${ESC}%G${GHS}`, "[redacted-key]"],
     ["behind a cursor code", `${ESC}[?25h${GHS}`, "[redacted-key]"],
     ["behind a two-byte code", `${ESC}7${GHS}`, "[redacted-key]"],
     ["behind an 8-bit code", `\u009b31m${GHS}`, "[redacted-key]"],
-    ["behind a word and a code", `name${ESC}[20G${GHS}`, "name[redacted-key]"],
-    ["behind a cut code", `${ESC}[${GHS}`, "[[redacted-key]"],
+    ["behind a code that reads like an address", `${ESC}[38:2::255:100:0m${GHS}`, "[redacted-key]"],
+    ["behind a cut code", `${ESC}[${GHS}`, "[redacted-key]"],
     ["behind a bare ESC", `${ESC}${GHS}`, "[redacted-key]"],
-    ["split after a part that is a token by itself", `${GHS}${ESC}[0m${GHS.slice(4)}${ESC}[1m${GHS.slice(4)} end`, "[redacted-key] end"],
   ])("a token %s is redacted", (_name, output, shown) => {
     expect(redactOutputForDisplay(output)).toBe(shown);
   });
 
-  test("a value with a word right behind its code stays redacted", () => {
-    const awsId = `${"AKIA"}ABCDEFGHIJKLMNOP`;
-    expect(redactOutputForDisplay(`${awsId}${ESC}[0mactive now`)).toBe("[redacted-key] now");
-    expect(redactOutputForDisplay(`198.51.100.42${ESC}[0mactive`)).toBe("[redacted-ip]active");
+  const JWT_PARTS = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJ4In0", "c2lnbmF0dXJl-X2lzX3N5bnRoZXRpYw"];
+  const jwt = JWT_PARTS.join(".");
+  const slack = `${"xoxb"}-555123-4567-555-123-4567-abcDEFghiJKLmnoPQR`;
+  test.each([
+    ["a token with a code inside", `${GHS.slice(0, 12)}${ESC}[0m${GHS.slice(12)}`],
+    ["a token behind a word and a code", `name${ESC}[20G${GHS}`],
+    ["a token split after a part that is one by itself", `${GHS}${ESC}[0m${GHS.slice(4)}`],
+    ["a token of numbers split by a code", `${ESC}[31m${slack.slice(0, 4)}${ESC}[m${slack.slice(4)}`],
+    ["a JWT split behind the - of its signature", `${jwt.slice(0, jwt.indexOf("-") + 1)}${ESC}[0m${jwt.slice(jwt.indexOf("-") + 1)}`],
+    ["a header with a code before its value", `Authorization: ${ESC}[31mBearer ${GHS}`],
+    ["an address with a word right behind its code", `198.51.100.42${ESC}[0mactive`],
+  ])("%s: the two readings disagree, so only that line is hidden", (_name, line) => {
+    expect(redactOutputForDisplay(`before\n${line}\nafter`)).toBe("before\n[line hidden]\nafter");
+  });
+
+  test("a password with an address behind it does not survive", () => {
+    expect(redactOutputForDisplay(`${ESC}[31mpostgres://app:Secret#9xy@db.example.com/x`)).toBe(
+      "postgres://app:[redacted-password]@db.example.com/x",
+    );
+  });
+
+  test("coloured output without a secret keeps its words", () => {
+    expect(redactOutputForDisplay(`${ESC}[1mdiff --git a/x b/x${ESC}[m\n${ESC}[32m+${ESC}[m${ESC}[32mconst a = 1;${ESC}[m`)).toBe(
+      "diff --git a/x b/x\n+const a = 1;",
+    );
   });
 
   test("text without codes is unchanged, bracketed words included", () => {
