@@ -369,11 +369,12 @@ Takes effect on the merge of PR #14790 for the build and publish path, and on th
 
 ## Measured outcome — GraphQL token reach
 
-First run: 2026-12-28 for #14892 (PR #14903), dispatch run [52385909789](https://github.com/jikig-ai/soleur/actions/runs/52385909789) of
-`apps/web-platform/test/infra/egress-chain/graphql-reach.mjs` at commit `113113d67a`. The token was the workflow's own, limited to this public
-repository. **No row is proven for the App token.**
+Measured 2026-12-28 for #14892 (PR #14903): dispatch run [52395251052](https://github.com/jikig-ai/soleur/actions/runs/52395251052) of
+`apps/web-platform/test/infra/egress-chain/graphql-reach.mjs` at commit `0f712b7a00`. The token was the workflow's own, limited to this public
+repository. **No row is proven for the App token.** Before the run, the script's `--confirm` mode showed that a login that may see the private
+targets of check 2 does see each of them.
 
-| Check | First run |
+| Check | Result |
 |---|---|
 | 1. The default queries of ten gh 2.108.0 commands work on the own repository. Not sent: project cards, and the `--json` fields | pass |
 | 2. Nothing of a private repository: by name, address or node id, as a linked item, or in the owner's count of private repositories | no name, title, address or content; **one bare count** (below) |
@@ -384,11 +385,12 @@ repository. **No row is proven for the App token.**
 | 7. The checks query still shows commit statuses without the `statuses` permission | pass |
 | 8. A repository's old name in `resource(url:)` gives null | pass |
 
-**The gate is open until the second run passes; a bare sub-issue count does not stop it** (CTO and CLO, 2026-12-28). Review found that the first
-script took a missing field for a hidden one, and that nobody had confirmed that check 4's project is private.
+**The gate passes; a bare sub-issue count does not stop it** (CTO and CLO, 2026-12-28). This was the second run. The first,
+[52385909789](https://github.com/jikig-ai/soleur/actions/runs/52385909789), did not decide it: its script took a missing field for a hidden one,
+and nobody had confirmed that check 4's project is private.
 
-- **Sub-issue count.** A public issue with a hidden private sub-issue still showed a bare count. GitHub's page showed it to a signed-out visitor
-  too. PR 4's hook will drop `subIssues.totalCount` and `subIssuesSummary`.
+- **Sub-issue count.** For a public issue with a hidden private sub-issue, `subIssuesSummary` counted it. GitHub's page showed that count to a
+  signed-out visitor too. PR 4's hook will drop that field. `subIssues` gave no entry and a `totalCount` of 0, so it stays.
 - **Project cards.** PR 4's hook will refuse every query with `projectItems`, with a text that gh ignores. The commands go on without board names.
 - **Not measured:** `headRepository`, repository `parent`, requested team (kept); `closingIssuesReferences`, `closedByPullRequestsReferences`,
   `templateRepository` (left out). The #13946 run measures the three that are kept, or they leave PR 4's table before any flag-on, dev included.
