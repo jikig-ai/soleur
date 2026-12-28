@@ -893,3 +893,27 @@ hostname, so both must reach every web host.
 - **What would reopen the load balancer.** A measured Inngest step outage caused by the Cloudflare path.
 
 The plan is `knowledge-base/project/plans/archive/20261227-125544-2026-12-27-infra-per-host-deploy-hostnames-plan.md`.
+
+## Addendum — 2026-12-28 (#13918) — a bastion replace with no sent id needs proof
+
+Ruled by CTO agent, 2026-12-28. This amends "No replace takes the last connector" in the 2026-12-07 connector addendum. It is
+live at merge. The mechanics are in the F8 header of `tests/scripts/lib/bastion-host-replace-gate.sh`.
+
+- **No id is no evidence.** Until now, with two committed holders, one live connector and no bastion id, a bastion replace
+  passed: the bastion was taken to run no connector. Lost sends look the same. It now passes only when Hetzner reports the
+  bastion server off, or when the live connector started before that server was created.
+- **An off server runs no connector.** A bastion replace then passes even when a census entry has no `conns` array. A failed
+  census read still refuses.
+- **Connectors are counted by distinct id.** One connector listed twice is one. An entry without a `conns` array leaves the
+  census unreadable unless two other connectors are live.
+- **The window is 72 h**, was 48 h. The id is sent daily, up to an hour late, so one lost send leaves it at most 49 h old.
+- **Rejected: a plain refusal whenever there is no id.** A bastion whose sends are broken could then never be replaced, and
+  the replace is what repairs it. The two proofs leave a way out that a reader can check.
+- **Accepted residuals.** A dead connector that Cloudflare still lists counts as live, and as another host's when its id is
+  not the bastion's sent one. Vendor clocks are compared without a margin. Two lost sends in a row read as no id. With one
+  committed holder, a bastion replace with no id still passes unproven, so the drain has a precondition: just before that
+  replace, the census lists two distinct live ids, one of them the bastion's latest sent id (`bastion-host.md`, "The drain").
+- **Accepted false refusal.** web-2's connector restarted after the bastion was created, and the bastion has no id in 72 h.
+  The runbook's "Powering the bastion off to pass the guard" is the way out.
+
+No C4 change: the guard already read Cloudflare, Hetzner and Sentry.

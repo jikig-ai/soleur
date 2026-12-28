@@ -4,29 +4,29 @@ Plan: `knowledge-base/project/plans/2026-12-28-fix-bastion-replace-guard-limits-
 Rulings: `decision-challenges.md` beside this file. `Ref #13918`, never `Closes`.
 
 ## 1. Rows red
-- [ ] 1.1 Extend the stand-ins ("Stand-ins to extend first"): the state stub logs `state $*`; an opt-in clock log in `cglive` for bastion rows; `cg_at` logs `date`; `cgread` keeps stderr
-- [ ] 1.2 Add the F8 rows of "Test Scenarios"; rewrite F8-31; update the bastion call lists; F8-R1, F8-R3 and F8-T1-M7 to `72h`
-- [ ] 1.3 Confirm each new row fails on today's guard for its own reason
+- [x] 1.1 Extend the stand-ins ("Stand-ins to extend first"): the state stub logs `state $*`; an opt-in clock log in `cglive` for bastion rows; `cg_at` logs `date`; `cgread` keeps stderr
+- [x] 1.2 Add the F8 rows of "Test Scenarios"; rewrite F8-31; update the bastion call lists; F8-R1, F8-R3 and F8-T1-M7 to `72h`
+- [x] 1.3 Confirm each new row fails on today's guard for its own reason
 
 ## 2. Guard (`tests/scripts/lib/bastion-host-replace-gate.sh`)
-- [ ] 2.1 D1 `_bhrg_cg_count`, used by the verdict and the judge
-- [ ] 2.2 D2 `_bhrg_cg_server_state` and the shared server-list helper
-- [ ] 2.3 D3 the verdict order and the `<server-state>` argument; per-entry `run_at` check, `// empty` removed
-- [ ] 2.4 D5 `ra >= bt`
-- [ ] 2.5 D8 the `run_at` log line
-- [ ] 2.6 D4 `statsPeriod=72h` and `columns_missing`, with the row in `scripts/sentry-events-dataset-pins.test.sh`
-- [ ] 2.7 D7 guard messages and the F8 header
-- [ ] 2.8 Handle `conns_missing` above the unchanged line that G4-M1 anchors on
-- [ ] 2.9 D6 `id_timer_check`; the mutants marked S; `MIN_CASES` and the F8-H1 floor
+- [x] 2.1 D1 `_bhrg_cg_count`, used by the verdict and the judge
+- [x] 2.2 D2 `_bhrg_cg_server_state` and the shared server-list helper
+- [x] 2.3 D3 the verdict order and the `<server-state>` argument; per-entry `run_at` check, `// empty` removed
+- [x] 2.4 D5 `ra >= bt`
+- [x] 2.5 D8 the `run_at` log line
+- [x] 2.6 D4 `statsPeriod=72h` and `columns_missing`, with the row in `scripts/sentry-events-dataset-pins.test.sh`
+- [x] 2.7 D7 guard messages and the F8 header
+- [x] 2.8 Handle `conns_missing` above the unchanged line that G4-M1 anchors on
+- [x] 2.9 D6 `id_timer_check`; the mutants marked S; `MIN_CASES` and the F8-H1 floor
 
 ## 3. Wording outside the guard
-- [ ] 3.1 `scripts/lib/bastion-boot-verify.sh`: refused_connector_guard texts and the two "power off" texts, rows first; raise its `MIN_CASES`
-- [ ] 3.2 `scripts/jump-flip-preflight.sh` header and token; S1, S4 and the `columns_missing` row
+- [x] 3.1 `scripts/lib/bastion-boot-verify.sh`: refused_connector_guard texts and the two "power off" texts, rows first; raise its `MIN_CASES`
+- [x] 3.2 `scripts/jump-flip-preflight.sh` header and token; S1, S4 and the `columns_missing` row
 
 ## 4. Documents
-- [ ] 4.1 Find the documented read that returns the bastion's sent ids (`sentry-issue.sh` cannot)
-- [ ] 4.2 Runbook: both tables, the power-off paragraph, "Not-ready birth", "Cancelled mid-run", "The drain"
-- [ ] 4.3 ADR-327 addendum; ADR-289 dated note
+- [x] 4.1 Find the documented read that returns the bastion's sent ids (`sentry-issue.sh` cannot) Settled: the organization events read with `SENTRY_ISSUE_RO_TOKEN` over 90 days, now in the runbook (13 rows, two servers, read 2026-12-28)
+- [x] 4.2 Runbook: both tables, the power-off paragraph, "Not-ready birth", "Cancelled mid-run", "The drain"
+- [x] 4.3 ADR-327 addendum; ADR-289 dated note
 
 ## 5. Checks
 - [ ] 5.1 One at a time: gate suite (recorded 56 s; over 300 s at load 50), boot-verify (13 s), dataset pins (2 s), `shellcheck`, `c4-count-parity`
