@@ -389,8 +389,9 @@ targets of check 2 does see each of them.
 [52385909789](https://github.com/jikig-ai/soleur/actions/runs/52385909789), did not decide it: its script took a missing field for a hidden one,
 and nobody had confirmed that check 4's project is private.
 
-- **Sub-issue count.** For a public issue with a hidden private sub-issue, `subIssuesSummary` counted it. GitHub's page showed that count to a
-  signed-out visitor too. PR 4's hook will drop that field. `subIssues` gave no entry and a `totalCount` of 0, so it stays.
+- **Sub-issue counts.** For a public issue with a hidden private sub-issue, `subIssuesSummary` counted it. GitHub's page showed that count to a
+  signed-out visitor too. `subIssues` gave no entry and a `totalCount` of 0 in this run. PR 4's hook drops both counts from the query, as ruled
+  before this run: one reading of 0 does not show that the second count always hides the item.
 - **Project cards.** PR 4's hook will refuse every query with `projectItems`, with a text that gh ignores. The commands go on without board names.
 - **Not measured:** `headRepository`, repository `parent`, requested team (kept); `closingIssuesReferences`, `closedByPullRequestsReferences`,
   `templateRepository` (left out). The #13946 run measures the three that are kept, or they leave PR 4's table before any flag-on, dev included.
