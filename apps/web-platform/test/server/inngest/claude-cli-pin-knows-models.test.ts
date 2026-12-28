@@ -845,8 +845,8 @@ describe("AUTOFIX_PAIRS shared parser — synthetic rows", () => {
     }
   });
 
-  it("the distinct-target floor is separate from the pair floor: 11 pairs onto 3 targets reds only the target floor", () => {
-    const pairs = Array.from({ length: 11 }, (_, i) => [`claude-old-${i}`, `claude-new-${i % 3}`] as const);
+  it("the distinct-target floor is separate from the pair floor: enough pairs onto 3 targets reds only the target floor", () => {
+    const pairs = Array.from({ length: MIN_AUTOFIX_PAIRS }, (_, i) => [`claude-old-${i}`, `claude-new-${i % 3}`] as const);
     const msg = failureOf(() => assertPairFloors(pairs));
     expect(msg).toMatch(/AUTOFIX_PAIRS_TARGET_FLOOR 3 distinct/);
     expect(msg).not.toMatch(/AUTOFIX_PAIRS_FLOOR /);

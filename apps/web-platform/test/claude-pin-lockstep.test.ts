@@ -4,6 +4,8 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { parseHeld } from "../../../plugins/soleur/test/lib/autofix-pairs";
+
 // Lockstep guard (#12102): the claude runtime is pinned in several places that
 // have to move together when a Bun/CLI advisory forces a bump, and nothing but
 // a dated follow-through probe looked at them.
@@ -19,7 +21,9 @@ import path from "node:path";
 //     deliberately not which one); any other Dockerfile of this app that
 //     installs the CLI is listed in LAGGING_CLI_SITES with its own version;
 //   - every `@anthropic-ai/claude-agent-sdk*` entry in the pen-cli lock equals
-//     this app's SDK pin, and the pen-cli override names it.
+//     this app's SDK pin, and the pen-cli override names it;
+//   - the workflow files that audit-models.sh holds on Sonnet 5.5 (#12589) are
+//     held only while the pinned action bundles a CLI that does not know 5.6.
 //
 // POPULATION: the carriers are DISCOVERED (every .yml/.yaml/.template under
 // .github and plugins/soleur/skills that names the action) and compared with
@@ -65,10 +69,15 @@ const EXPECTED_CARRIERS: readonly string[] = [
 // Each SHA the repository may pin, with the tag it was verified to be (a tag
 // object resolved with `gh api repos/anthropics/claude-code-action/git/ref/tags/<tag>`).
 // A pin comment is otherwise just text: this ties it to the SHA offline, and a new
-// bump has to add its verified entry here deliberately.
-const KNOWN_ACTION_PINS: Readonly<Record<string, string>> = {
-  "3b7e1a45ca6f231c62605aabcf79e6a41b08c7da": "v1.0.263",
+// bump has to add its verified entry here deliberately. `cli` is the version that
+// release installs: `claudeCodeVersion` in its src/entrypoints/run.ts.
+const KNOWN_ACTION_PINS: Readonly<Record<string, { tag: string; cli: string }>> = {
+  "3b7e1a45ca6f231c62605aabcf79e6a41b08c7da": { tag: "v1.0.263", cli: "2.1.311" },
 };
+
+// The CLI measured to know both 5.6 ids (claude-cli-pin-knows-models.test.ts).
+const CLI_KNOWS_5_6: readonly [number, number, number] = [2, 1, 354];
+const AUDIT_SH = "plugins/soleur/skills/model-launch-review/scripts/audit-models.sh";
 
 // First release with Bun 1.4.4 and the 2.1.311 CLI (#12102). A coherent revert
 // of every carrier to an older pair would otherwise pass the one-pair check.
@@ -146,6 +155,8 @@ const atLeast = (have: number[], floor: readonly number[]): boolean => {
   }
   return true;
 };
+
+const knows56 = (cli: string): boolean => atLeast(cli.split(".").map(Number), CLI_KNOWS_5_6);
 
 // CLI <-> SDK pairing (#12514, ruling F2): the two pins move together because
 // @anthropic-ai/claude-agent-sdk 0.3.N ships the 2.1.N CLI as its own binary
@@ -225,8 +236,28 @@ describe("claude pin lockstep (#12102)", () => {
     expect(sites.length).toBeGreaterThan(0);
     for (const s of sites) {
       expect(KNOWN_ACTION_PINS[s.sha], `${s.file} pins ${s.sha}, which is not in KNOWN_ACTION_PINS (verify the tag object, then add it)`).toBeDefined();
-      expect(s.tag, `${s.file}: the comment names ${s.tag} but ${s.sha} is ${KNOWN_ACTION_PINS[s.sha]}`).toBe(KNOWN_ACTION_PINS[s.sha]);
+      const { tag, cli } = KNOWN_ACTION_PINS[s.sha];
+      expect(s.tag, `${s.file}: the comment names ${s.tag} but ${s.sha} is ${tag}`).toBe(tag);
+      expect(cli, `the CLI that ${tag} bundles`).toMatch(/^\d+\.\d+\.\d+$/);
     }
+  });
+
+  it("positive control: a hold expires at the first CLI known to have the 5.6 ids", () => {
+    expect(["2.1.311", "2.1.345", "2.1.353"].filter(knows56)).toEqual([]);
+    expect(["2.1.354", "2.1.1000", "2.2.0"].filter((v) => !knows56(v))).toEqual([]);
+  });
+
+  it("the #12589 holds are the five files that name a model, and end when the pinned action's CLI knows 5.6", () => {
+    const { sites } = collect(EXPECTED_CARRIERS);
+    expect(sites.length).toBeGreaterThan(0);
+    const expired = sites.some((s) => knows56(KNOWN_ACTION_PINS[s.sha].cli));
+    const held = parseHeld(read(AUDIT_SH)).filter((h) => h.issue === "#12589").map((h) => h.path);
+    expect(
+      held.sort(),
+      expired
+        ? "the pinned action bundles a CLI that knows the 5.6 ids: delete the #12589 entries from HELD in audit-models.sh and run --fix"
+        : "the pinned action's CLI does not know the 5.6 ids: these files stay held (the digest asset names no model)",
+    ).toEqual(expired ? [] : EXPECTED_CARRIERS.filter((f) => f !== DIGEST_ASSET).sort());
   });
 
   it(`the pinned action tag is at or above v${MIN_ACTION_TAG.join(".")} (the Bun 1.4.4 release)`, () => {
