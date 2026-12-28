@@ -293,31 +293,6 @@ Appended 2026-12-25 after #9859 Arm D live probe run [51817699246](https://githu
   3. **Unmeasured sizing & protocol items:** Live external approval-store RPC (`SYNTHETIC_APPROVAL_URL`), Bun CA trust, `git`/`gh` writes, `claude` streaming, `sleep_after` sleep/resume, multi-GB workspace cold-start/resume, billed cost per session-hour / active-CPU / idle billing curves, and log-export residency.
 - **Spend & clean teardown:** Deterministic worst-case cap `$36.88 <= $50.00`; total live execution used ~65 `basic` container-seconds inside the already-active Workers Paid included allowance (`$0.00` estimated incremental spend; `expenses.md` row flipped to `retired` with CFO invoice check `verify_by=2027-02-28`). Teardown run [51847163688](https://github.com/jikig-ai/soleur/actions/runs/51847163688) destroyed the Terraform resource (`1 destroyed`), deleted the Worker and DO-managed Container application via direct REST (`workerDeleted: true`, `deletedApplications: 1`), and verified `applicationsChecked: 0, activeCount: 0`. All CLO gates above remain unchanged before any tenant data could ever move to a managed platform.
 
-## Measured outcome — GraphQL token reach
-
-Measured 2026-12-28 for #14892 (PR #14903), by dispatch run [52385909789](https://github.com/jikig-ai/soleur/actions/runs/52385909789) of
-`apps/web-platform/test/infra/egress-chain/graphql-reach.mjs`. The token was the workflow's own, limited to this public repository, so the
-result is **public only**. The reach of linked items is unproven for the broker's own App token until the #13946 run repeats this.
-
-| Check | Result |
-|---|---|
-| 1. The query shapes of ten gh 2.108.0 commands work on the own repository | pass |
-| 2. Nothing of a private repository: by name, address or node id, as a linked item, or in the owner's count of private repositories | no name, title, address or content; **one bare count** (below) |
-| 3. Organization settings (two-factor requirement, IP allow list) | pass: refused |
-| 4. The item of a private organization project | pass: hidden |
-| 5. The issue forms do not follow a transfer to another repository | pass |
-| 6. A hidden linked item gives no `errors` entry | pass |
-| 7. The checks query without `statuses` still shows commit statuses | pass |
-| 8. A repository's old name in `resource(url:)` gives null | pass |
-
-**The gate passes** (CTO, 2026-12-28, on the CLO's rule that a bare count does not stop PR 4 but its field leaves the table). A public issue
-with a hidden private sub-issue still showed a sub-issue count of 1. GitHub's page showed that count to a signed-out visitor too. The run did
-not tell `subIssues.totalCount` from `subIssuesSummary`, so the hook drops both from the query. The script now reports them apart.
-
-Not measured: empty entries in a list of linked items, which the run's script skipped and now reports; hidden items in
-`closingIssuesReferences` and `closedByPullRequestsReferences`; and the App token. Check 4 rests
-on the project's page answering 404 to a signed-out visitor, which a page that does not exist does too.
-
 ## Amendment — 2026-12-26 (#11637, PR-3e): reads without a credential, and a token bounded by stand-in and path
 
 Takes effect on the merge of PR #14745. Appended; the dated text above is edited only by the markers dated 2026-12-27 in item 2 of "Amendment — 2026-12-15 (#11637, PR-3c)" and in items 1 and 4 of "Amendment — 2026-12-26 (#13872)". Rulings: `rulings/` in `knowledge-base/project/specs/feat-one-shot-11637-pr3e-broker-read-surface/`, indexed in `decision-challenges.md` beside it (CTO E1-E17, N1-N13, O1-O6 and M1; CLO L1-L14 and K1-K13; CPO P1-P6 and Q1-Q12). A later round wins over an earlier one. This amendment describes the code at merge. Production holds it only from the first flag-on: the broker stays off, and status stays `adopting`.
@@ -391,3 +366,31 @@ Takes effect on the merge of PR #14790 for the build and publish path, and on th
 | `scratch` | Names no operating system, so the scan cannot be believed |
 | A second workflow for signing | A new signing identity that every verifier would have to accept |
 | Hand the image to the signing job as an Actions artifact | An artifact of a public repository is a public copy (CLO ruling L3) |
+
+## Measured outcome — GraphQL token reach
+
+First run: 2026-12-28 for #14892 (PR #14903), dispatch run [52385909789](https://github.com/jikig-ai/soleur/actions/runs/52385909789) of
+`apps/web-platform/test/infra/egress-chain/graphql-reach.mjs` at commit `113113d67a`. The token was the workflow's own, limited to this public
+repository. **No row is proven for the App token.**
+
+| Check | First run |
+|---|---|
+| 1. The default queries of ten gh 2.108.0 commands work on the own repository. Not sent: project cards, and the `--json` fields | pass |
+| 2. Nothing of a private repository: by name, address or node id, as a linked item, or in the owner's count of private repositories | no name, title, address or content; **one bare count** (below) |
+| 3. Two organization settings (two-factor requirement, IP allow list) | pass |
+| 4. Project cards | **inconclusive**. `projectItems` is refused, not measured |
+| 5. Three forms of an issue query do not follow a transfer to another repository | pass |
+| 6. A hidden linked item gives no `errors` entry | pass |
+| 7. The checks query still shows commit statuses without the `statuses` permission | pass |
+| 8. A repository's old name in `resource(url:)` gives null | pass |
+
+**The gate is open until the second run passes; a bare sub-issue count does not stop it** (CTO and CLO, 2026-12-28). Review found that the first
+script took a missing field for a hidden one, and that nobody had confirmed that check 4's project is private.
+
+- **Sub-issue count.** A public issue with a hidden private sub-issue still showed a bare count. GitHub's page showed it to a signed-out visitor
+  too. PR 4's hook will drop `subIssues.totalCount` and `subIssuesSummary`.
+- **Project cards.** PR 4's hook will refuse every query with `projectItems`, with a text that gh ignores. The commands go on without board names.
+- **Not measured:** `headRepository`, repository `parent`, requested team (kept); `closingIssuesReferences`, `closedByPullRequestsReferences`,
+  `templateRepository` (left out). The #13946 run measures the three that are kept, or they leave PR 4's table before any flag-on, dev included.
+- **The App run (#13946)** needs an installation that also covers the private repository, with only the token limited to the own one. Otherwise
+  check 2 passes and tests nothing. The script's header has the steps.

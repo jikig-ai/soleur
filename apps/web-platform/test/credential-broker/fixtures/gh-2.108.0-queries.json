@@ -1,4 +1,5 @@
 {
+  "writtenBy": "test/infra/egress-chain/capture-gh-queries.sh",
   "gh": "2.108.0",
   "debSha256": "76a64c047e63e296c7dc193ec56918dd852b6da8f1dbeeab5e60eb1faed01b7f",
   "captures": {

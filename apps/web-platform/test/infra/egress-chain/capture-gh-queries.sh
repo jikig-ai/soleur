@@ -5,12 +5,14 @@
 # Usage: capture-gh-queries.sh [<version> <sha256 of the .deb>]
 #   The version and the sha256 come from ARG GH_VERSION and ARG GH_DEB_SHA256 in the Dockerfile. The arguments are used only
 #   while the Dockerfile has no GH_DEB_SHA256.
-#   GH_DEB=<path> takes a package that is already on disk instead of downloading it. Its sha256 is checked too.
+#   It is run by hand, when gh changes. graphql-reach.mjs and its test read the result.
 # Needs: node, git, curl, ar, tar, and the app's node_modules.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WP="$(cd "$HERE/../../.." && pwd)"
+# shellcheck source=../../../../../plugins/soleur/test/lib/git-fixture-env.sh
+source "$WP/../../plugins/soleur/test/lib/git-fixture-env.sh"
 die() { echo "capture-gh-queries.sh: $*" >&2; exit 1; }
 
 version="$(sed -n 's/^ARG GH_VERSION=\([0-9.]*\)$/\1/p' "$WP/Dockerfile")"
@@ -30,8 +32,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-deb="${GH_DEB:-$WORK/gh.deb}"
-[[ -n "${GH_DEB:-}" ]] || curl --proto '=https' -fsSL --retry 5 --retry-all-errors -m 300 -o "$deb" \
+deb="$WORK/gh.deb"
+curl --proto '=https' -fsSL --retry 5 --retry-all-errors -m 300 -o "$deb" \
   "https://github.com/cli/cli/releases/download/v${version}/gh_${version}_linux_amd64.deb" || die "cannot download gh $version"
 echo "$sha256  $deb" | sha256sum -c - >/dev/null || die "the gh package does not match the sha256"
 mkdir "$WORK/gh" "$WORK/home" "$WORK/config" "$WORK/captures" "$WORK/json"
@@ -52,8 +54,8 @@ SH
 chmod +x "$WORK/bin/git"
 PATH="$WORK/bin:$PATH"
 repo="$WORK/repo"
+git_fixture_env "$repo"
 export HOME="$WORK/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$WORK/home/.gitconfig" GIT_ALLOW_PROTOCOL=file GIT_TERMINAL_PROMPT=0
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 git config --global user.name example
 git config --global user.email example@example.invalid
 git config --global init.defaultBranch main
@@ -165,7 +167,7 @@ const read = (file) => {
 };
 const readAll = (dir) => Object.fromEntries(readdirSync(dir).sort().map((name) => [name, read(`${dir}/${name}`)]));
 const jsonFields = Object.fromEntries(readdirSync(`${work}/json`).sort().map((view) => [view, readAll(`${work}/json/${view}`)]));
-console.log(JSON.stringify({ gh: version, debSha256, captures: readAll(`${work}/captures`), jsonFields }, null, 2));
+console.log(JSON.stringify({ writtenBy: "test/infra/egress-chain/capture-gh-queries.sh", gh: version, debSha256, captures: readAll(`${work}/captures`), jsonFields }, null, 2));
 JS
 cp "$WORK/fixture.json" "$out"
 echo "wrote $out"
