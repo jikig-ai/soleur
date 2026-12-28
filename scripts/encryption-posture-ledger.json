@@ -829,7 +829,7 @@
   },
   {
    "connection": "web-2 cloudflared connector -> Cloudflare edge (soleur-web-platform tunnel)",
-   "enforced_at": "apps/web-platform/infra/soleur-host-bootstrap.sh (/etc/systemd/system/cloudflared.service.d/10-post-quantum.conf Environment=TUNNEL_POST_QUANTUM=true + TimeoutStartSec=60); apps/web-platform/infra/cloud-init.yml (pinned cloudflared 2026.10.4 .deb + web_tunnel_connector gate); apps/web-platform/infra/tunnel.tf; scripts/tunnel-connector-census.sh (classify_conn_pqc)",
+   "enforced_at": "apps/web-platform/infra/soleur-host-bootstrap.sh (/etc/systemd/system/cloudflared.service.d/10-post-quantum.conf Environment=TUNNEL_POST_QUANTUM=true + TimeoutStartSec=60); apps/web-platform/infra/cloud-init.yml (pinned cloudflared 2026.12.0 .deb + web_tunnel_connector gate); apps/web-platform/infra/tunnel.tf; scripts/tunnel-connector-census.sh (classify_conn_pqc)",
    "in_transit": {
     "tls": "TLS 1.3 PostQuantumStrict (TUNNEL_POST_QUANTUM=true: X25519MLKEM768 / P256Kyber768Draft00 only, no classical fallback, over QUIC UDP/7844 or HTTP/2 TCP/7844)",
     "cert_verification": "on",
@@ -842,7 +842,7 @@
   },
   {
    "connection": "bastion cloudflared connector -> Cloudflare edge (soleur-web-platform tunnel)",
-   "enforced_at": "apps/web-platform/infra/bastion-cloud-init.yml (soleur-cloudflared.service Environment=TUNNEL_POST_QUANTUM=true + EnvironmentFile=/etc/soleur/bastion-tunnel.env, pinned cloudflared 2026.10.4 .deb installed sha256-verified before egress lock, nft egress restricted to cloudflared uid udp/tcp 7844); apps/web-platform/infra/bastion-connector.sh (origin TLS 1.3 probe against pinned /etc/soleur/webhook-tls-ca.pem before start + /diag/tunnel id reporting to Sentry bastion-identity); apps/web-platform/infra/variables.tf (tunnel_connector_holders = [\"web-2\", \"bastion\"]); scripts/tunnel-connector-census.sh (classify_conn_pqc)",
+   "enforced_at": "apps/web-platform/infra/bastion-cloud-init.yml (soleur-cloudflared.service Environment=TUNNEL_POST_QUANTUM=true + EnvironmentFile=/etc/soleur/bastion-tunnel.env, pinned cloudflared 2026.12.0 .deb installed sha256-verified before egress lock, nft egress restricted to cloudflared uid udp/tcp 7844); apps/web-platform/infra/bastion-connector.sh (origin TLS 1.3 probe against pinned /etc/soleur/webhook-tls-ca.pem before start + /diag/tunnel id reporting to Sentry bastion-identity); apps/web-platform/infra/variables.tf (tunnel_connector_holders = [\"web-2\", \"bastion\"]); scripts/tunnel-connector-census.sh (classify_conn_pqc)",
    "in_transit": {
     "tls": "TLS 1.3 PostQuantumStrict (TUNNEL_POST_QUANTUM=true: X25519MLKEM768 / P256Kyber768Draft00 only, no classical fallback, over QUIC UDP/7844 or HTTP/2 TCP/7844)",
     "cert_verification": "on",

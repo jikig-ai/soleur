@@ -1,0 +1,11 @@
+# Cordis overlay fragment for Soleur on DSH (Developer Preview, ADR-357).
+# Resolves `./cordis-host.ts` relative to this patch file with zero hardcoded machine paths.
+# `cordis-host.ts` mounts canonical `plugins/soleur/skills/` via `ctx.skills.registerProvider`,
+# registers all 70 dynamic presets, and wires fail-closed Bash/review guards.
+#
+# Usage (without pnpm):
+#   dsh --profile web --patch plugins/soleur/dsh/cordis.patch.yml
+#   dsh --profile headless --patch plugins/soleur/dsh/cordis.patch.yml "<task>"
+- insert:
+    - id: soleur-dsh
+      name: ./cordis-host.ts

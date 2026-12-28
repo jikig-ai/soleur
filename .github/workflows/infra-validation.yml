@@ -166,6 +166,9 @@ on:
       # (Ref #14081, AC2 Layer 1) Lockfile-pinned hetznercloud/hcloud v1.63.0 loopback wire-capture proof.
       - "scripts/web1-ac2-hcloud-wire-proof.py"
       - "tests/scripts/live-web1-ac2-wire-proof.sh"
+      # (Ref #14081, Gate G4 PR-2) Manual-only replacement gate verification workflow + its workflow suite.
+      - ".github/workflows/web1-host-replace.yml"
+      - "tests/scripts/test-web1-host-replace-workflow.sh"
       # (#11631) deadman-heartbeat-feeder.test.sh drives the feeder (scripts/deadman-heartbeat-feeder.sh) against a
       # fake tree and replays the shipping workflow's run block; neither file is under apps/*/infra/**, so a PR editing
       # only one of them would skip the suite whose job is to turn that edit red - the same defect class as the #6178
