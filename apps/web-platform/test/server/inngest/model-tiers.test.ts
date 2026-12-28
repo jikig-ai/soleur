@@ -17,7 +17,7 @@
 //       reachable through that lookup, widen this assertion + add the
 //       opus pricing entry then.
 //   (d) identity: EXECUTION_MODEL === SONNET_MODEL and
-//       AUDIT_MODEL === "claude-opus-5-5".
+//       AUDIT_MODEL === "claude-opus-5-6".
 //   (e) #8603 audit-cron effort pin — "Guard 1", walks G1-a…G1-f below:
 //       every audit-tier argv routes its model AND effort through the one
 //       AUDIT_CLI_ARGS tuple, spread before the `"--"` end-of-options marker,
@@ -110,10 +110,10 @@ describe("model-tiers registry — #5106", () => {
   // keys to LITERAL ids as well: a Haiku id that silently reverts to 4.5 reds here.
   it("MODEL_PRICING keys are the two literal tier ids (no Haiku 4.5 row)", () => {
     expect(HAIKU_MODEL).toBe("claude-haiku-5-5");
-    expect(SONNET_MODEL).toBe("claude-sonnet-5-5");
+    expect(SONNET_MODEL).toBe("claude-sonnet-5-6");
     expect(Object.keys(MODEL_PRICING).sort()).toEqual([
       "claude-haiku-5-5",
-      "claude-sonnet-5-5",
+      "claude-sonnet-5-6",
     ]);
   });
 
@@ -131,11 +131,11 @@ describe("model-tiers registry — #5106", () => {
   // price and the Sep-1 rise will not occur. Committed and published rates
   // therefore agree again — this pins today's billed price.
   //
-  // Source: https://platform.claude.com/docs/en/about-claude/pricing.md (2026-10-08)
+  // Source: https://platform.claude.com/docs/en/about-claude/pricing.md (2026-12-28)
   //   Haiku 5.5, prompt up to 100,000 tokens   $0.10 / $0.50  cache-read $0.01  5m cache-write $0.125
   //   Haiku 5.5, prompt over 100,000 tokens    $0.50 / $2.50  cache-read $0.05  5m cache-write $0.625
-  //   Sonnet 5.5                               $2 / $10       cache-read $0.10  5m cache-write $2.50
-  // (Sonnet 5.5 cache hits are 0.05x base input, stated twice on the page; the
+  //   Sonnet 5.6                               $2 / $10       cache-read $0.10  5m cache-write $2.50
+  // (Sonnet 5.5 and 5.6 cache hits are 0.05x base input, stated twice on the page; the
   // row carried Sonnet 5's $0.20 until the 2026-10-08 correction.)
   it("MODEL_PRICING values match the committed per-MTok rates", () => {
     const M = 1_000_000;
@@ -160,14 +160,14 @@ describe("model-tiers registry — #5106", () => {
     });
   });
 
-  it("EXECUTION_MODEL is the sonnet SSOT and AUDIT_MODEL is opus-5-5", () => {
+  it("EXECUTION_MODEL is the sonnet SSOT and AUDIT_MODEL is opus-5-6", () => {
     expect(EXECUTION_MODEL).toBe(SONNET_MODEL);
-    expect(EXECUTION_MODEL).toBe("claude-sonnet-5-5");
+    expect(EXECUTION_MODEL).toBe("claude-sonnet-5-6");
     // Intentional model-bump tripwire: AUDIT_MODEL has no SSOT constant to
     // alias (opus is not an AnthropicModelId member), so it is pinned to the
-    // literal here. A deliberate re-tier (e.g. opus-5 → opus-5-5, a separate
+    // literal here. A deliberate re-tier (e.g. opus-5-5 → opus-5-6, a separate
     // model-bump PR per ADR-053) must update this assertion in lockstep.
-    expect(AUDIT_MODEL).toBe("claude-opus-5-5");
+    expect(AUDIT_MODEL).toBe("claude-opus-5-6");
   });
 });
 
@@ -277,7 +277,7 @@ describe("resolveTurnCostUsd — Haiku 5.5 two-card pricing (Guard 2)", () => {
     expect(cost(usage(0, 0, 0, 0))).toBe(0);
   });
 
-  it("Sonnet 5.5 has a single flat card: no prompt-length tier, cache read $0.10", () => {
+  it("Sonnet 5.6 has a single flat card: no prompt-length tier, cache read $0.10", () => {
     // 200000*2 + 1000*10 + 50000*0.10 + 4000*2.5 = 400000+10000+5000+10000 = 425000 per-million
     expect(resolveTurnCostUsd(SONNET_MODEL, usage(200_000, 1000, 50_000, 4000))).toBeCloseTo(
       0.425,

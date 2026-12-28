@@ -474,6 +474,8 @@ No change. Read `model.c4`, `views.c4` and `spec.c4`: the actors (founder, corre
 
 The second sign-off must see the results file, the committed ledger, the cost comparison, the leader effort with its `max_tokens` count, evidence of what a founder sees on a refused and a cut chat turn, and for a held surface its entry, issue and test. The CPO will not waive a "not measured" surface.
 
+**Second sign-off: yes, CPO, 2026-12-28, after the comparison.** Both surfaces move to 5.6. The CPO accepted the leader's 44% higher cost for this measured result, approved both chat texts as written, and accepted P16 in place of the 72-hour watch. Conditions before merge: the acceptance is recorded, #14847 (leader runs never get the diff or the log) is filed, and no request builder, prompt or tool changes after the measured commit. After merge: arm #14844 on merge day and confirm its first scheduled run, and fix #14847 before pull request review is promoted to founders.
+
 ### Legal
 
 **Status:** reviewed (by the planner, no CLO ruling needed)

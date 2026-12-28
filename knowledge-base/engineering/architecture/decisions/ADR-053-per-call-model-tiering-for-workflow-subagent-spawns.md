@@ -496,3 +496,40 @@ the [ADR-083 addendum](ADR-083-scoped-strong-model-consult-at-decision-gates.md)
 > still list prices; no spend figure is claimed.
 >
 > **Pin moved 2026-12-25 (#14551):** the pair is now 2.1.354 / 0.3.354 and `fable` still resolves to `claude-fable-5-2`.
+
+## Addendum — 2026-12-28 (Opus 5.6 / Sonnet 5.6 launch, #14551)
+
+**Outcome: both tiers move one version up, and no workload changes tier.** `EXECUTION_MODEL`, the hosted chat
+default, PDF chapter routing and the leader loop run on `claude-sonnet-5-6`. `AUDIT_MODEL` runs on
+`claude-opus-5-6`. Four CI workflows and the constraint-scaffold template stay on `claude-sonnet-5-5`, because the
+CLI that `claude-code-action` bundles does not know the 5.6 ids (#12589). They are `HELD` rows in `audit-models.sh`.
+
+Every row was re-read from `https://platform.claude.com/docs/en/about-claude/pricing` on 2026-12-28. $/MTok,
+Anthropic list price:
+
+| model | input | 5m write | 1h write | cache read | output |
+|---|---|---|---|---|---|
+| Opus 5.6 | 4 | 5 | 8 | 0.20 | 20 |
+| Opus 5.5 | 4 | 5 | 8 | 0.20 | 20 |
+| Sonnet 5.6 | 2 | 2.50 | 4 | 0.10 | 10 |
+| Sonnet 5.5 | 2 | 2.50 | 4 | 0.10 | 10 |
+
+The prices are equal, so `MODEL_PRICING` keeps its four Sonnet values under the new key. Cost per task can still
+move, because a model can use more tokens or more turns.
+
+**Measured before the swap.** Hosted chat and the leader loop act for a founder, so they moved only after a paid
+comparison of both models (38 runs, $2.87, [results](../../../project/specs/feat-one-shot-14551-claude-5-6-model-swap/comparison-results.md)).
+All runs passed. Chat cost the same (ratio 1.00). The leader loop cost 44% more over its four production-prompt runs
+($0.0256 to $0.0369), all of it in pull request review: 5.6 posts a comment that says the review was not performed,
+and 5.5 posted nothing. The cause is a gap that both models meet: the diff never reaches the prompt (#14847). The CPO accepted
+that cost on 2026-12-28, for this measurement only. The audit and execution crons were not compared.
+
+**Effort is explicit.** The leader loop sends `high`, and each direct API caller sends its own value. The audit crons
+keep `AUDIT_EFFORT = "high"`, and the execution crons stay on the CLI default, `medium` for both 5.6 models as it was
+for 5.5 (measured on CLI 2.1.354).
+
+**The CLI may answer with an older model.** After some refusals the bundled CLI retries the turn on the 5.5 model.
+Soleur leaves that behaviour as it is. Both chat runners report it to Sentry (feature `hosted-chat`, op
+`chat-turn-stop`), so a turn served by 5.5 is visible.
+
+**Rollback.** Revert the PR. The trigger, the window and the probe are in #14844.

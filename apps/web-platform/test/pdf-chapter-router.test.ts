@@ -196,7 +196,7 @@ describe("selectChapter", () => {
       | { options?: { model?: string } }
       | undefined;
     // Pin Sonnet 4.6 — DO NOT inherit runner's model (may be Opus on KB chats).
-    expect(callArgs?.options?.model).toBe("claude-sonnet-5-5");
+    expect(callArgs?.options?.model).toBe("claude-sonnet-5-6");
   });
 
   // #14551 — a comparison run passes another model, and must see which model really answered.

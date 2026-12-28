@@ -37,21 +37,21 @@ There is no spec.md, so `lane` defaults to cross-domain. The plan holds the deta
 - [x] 3.6 `--init` the ledger and commit it.
 - [x] 3.7 Paid run, chat arm. Commit the ledger.
 - [x] 3.8 Paid run, leader arm. Commit the ledger.
-- [ ] 3.9 Write `comparison-results.md`.
+- [x] 3.9 Write `comparison-results.md`.
 
 ## Phase 4: swap
 
-- [ ] 4.1 [2.3] If chat is held, add its `HELD` entry first.
-- [ ] 4.2 [2.3] If the leader loop is held, move its constant to `LEADER_SONNET_MODEL` in `leader-prompts/leader-model.ts`, and hold that file.
-- [ ] 4.3 [2.3] Run `--fix`, regenerate `models.generated.json`, fix the remaining comments, tests and fixtures, and sweep the "5.5" prose.
-- [ ] 4.4 For each held surface: tracking issue and expiry test.
+- [x] 4.1 (not needed: chat passed) [2.3] If chat is held, add its `HELD` entry first.
+- [x] 4.2 (not needed: the CPO accepted the cost) [2.3] If the leader loop is held, move its constant to `LEADER_SONNET_MODEL` in `leader-prompts/leader-model.ts`, and hold that file.
+- [x] 4.3 [2.3] Run `--fix`, regenerate `models.generated.json`, fix the remaining comments, tests and fixtures, and sweep the "5.5" prose.
+- [x] 4.4 (no surface is held) For each held surface: tracking issue and expiry test.
 
 ## Phase 5: records and close
 
-- [ ] 5.1 [2.8] Amend ADR-053 and ADR-042; update `plugins/soleur/AGENTS.md`, the launch skill and the expense notes.
+- [x] 5.1 [2.8] Amend ADR-053 and ADR-042; update `plugins/soleur/AGENTS.md`, the launch skill and the expense notes.
 - [x] 5.2 [2.9] Route the 2026-12-22 learning to the two review references, in its own commit.
 - [ ] 5.3 Rehearse the revert in a scratch worktree.
 - [ ] 5.4 File the follow-through tracker and its probe: the P16 rule and window for chat and leader, eight days for crons.
 - [ ] 5.5 Run the affected tests; CI's required `test` check passes on the pushed head.
-- [ ] 5.6 Fresh CPO sign-off on the results, the chat copy, the 25% line and the rollback trigger as P16 changed it.
+- [x] 5.6 Fresh CPO sign-off on the results, the chat copy, the 25% line and the rollback trigger as P16 changed it.
 - [ ] 5.7 PR body: `Closes #14551`, `Closes #9250`, #12589 as related, and the model each surface runs. Then mark ready.

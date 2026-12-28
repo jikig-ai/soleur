@@ -792,7 +792,7 @@ export async function postAnthropicMessage(args: {
     });
   }
 
-  // MEASURED on prd 2026-09-19 with EXECUTION_MODEL (then Sonnet 5 — #5849; now Sonnet 5.5):
+  // MEASURED on prd 2026-09-19 with EXECUTION_MODEL (then Sonnet 5 — #5849; now Sonnet 5.6):
   // position 0 held a thinking block and the structured-output text sat behind it, so
   // the old positional read returned "" while the answer was billed. Take the last
   // TEXT block (an earlier one can hold unfinished JSON on 5.6) — selection is an ALLOWLIST, since a `!== "thinking"` denylist returns

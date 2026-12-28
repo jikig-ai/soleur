@@ -1171,7 +1171,7 @@ describe("mintInstallationToken (least-privilege cron token)", () => {
 // tests pin the transport contract: request headers + body, return shape,
 // non-ok throw, optional timeout wiring, optional output_config passthrough.
 describe("postAnthropicMessage (shared Anthropic transport)", () => {
-  const ANY_MODEL = "claude-sonnet-5-5";
+  const ANY_MODEL = "claude-sonnet-5-6";
   let fetchSpy: ReturnType<typeof vi.fn>;
 
   function okResponse(body: unknown) {
@@ -1195,7 +1195,7 @@ describe("postAnthropicMessage (shared Anthropic transport)", () => {
       okResponse({
         content: [{ type: "text", text: "ok" }],
         stop_reason: "end_turn",
-        model: "claude-sonnet-5-5",
+        model: "claude-sonnet-5-6",
         usage: {
           input_tokens: 12,
           output_tokens: 3,
@@ -1216,7 +1216,7 @@ describe("postAnthropicMessage (shared Anthropic transport)", () => {
     expect(emitClaudeCostMarkerSpy).toHaveBeenCalledTimes(1);
     expect(emitClaudeCostMarkerSpy.mock.calls[0][0]).toMatchObject({
       source: "cron:cron-compound-promote",
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       input_tokens: 12,
       output_tokens: 3,
       cache_read_input_tokens: 4,
@@ -1751,7 +1751,7 @@ describe("AnthropicApiError (widened transport, #5674)", () => {
     );
     const err = await postAnthropicMessage({
       apiKey: "sk-ant-" + "synthetic",
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       maxTokens: 1,
       messages: [{ role: "user", content: "ping" }],
     }).catch((e: unknown) => e);
@@ -1767,7 +1767,7 @@ describe("AnthropicApiError (widened transport, #5674)", () => {
     await expect(
       postAnthropicMessage({
         apiKey: "sk-ant-" + "synthetic",
-        model: "claude-sonnet-5-5",
+        model: "claude-sonnet-5-6",
         maxTokens: 1,
         messages: [{ role: "user", content: "x" }],
       }),

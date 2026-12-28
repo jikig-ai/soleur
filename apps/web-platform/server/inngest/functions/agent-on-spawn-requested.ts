@@ -99,7 +99,7 @@ function uuidv5(name: string, namespace: string): string {
 }
 
 // Per-model unit pricing in USD per token. Cache-read tokens bill at 10% of
-// input (5% on Sonnet 5.5 and Opus 5.5); cache-creation tokens at 125% of input FOR THE 5-MINUTE TTL used by
+// input (5% on Sonnet and Opus 5.5 and 5.6); cache-creation tokens at 125% of input FOR THE 5-MINUTE TTL used by
 // buildLeaderTurnRequest — the 1-hour TTL bills at 200% instead. The code prices
 // the combined `usage.cache_creation_input_tokens` at the 5m rate (the SDK also
 // returns a per-TTL split in `usage.cache_creation.ephemeral_{5m,1h}_input_tokens`,
@@ -111,7 +111,7 @@ function uuidv5(name: string, namespace: string): string {
 // agent-on-spawn-requested-leader-loop.test.ts pins that.)
 // Verified against https://platform.claude.com/docs/en/about-claude/pricing.md
 // on 2026-07-24; sonnet row re-verified 2026-09-29 at the Sonnet 5.5 launch;
-// both rows re-verified 2026-10-08 at the Haiku 5.5 launch.
+// both rows re-verified 2026-10-08 at the Haiku 5.5 launch; sonnet row 2026-12-28 at the move to 5.6.
 //
 // VERIFY EACH ROW AGAINST ITS KEY, not against the previous row. The haiku
 // entry carried Haiku *3.5*'s retired table ($0.80/$4/$0.08/$1) under the
@@ -174,7 +174,8 @@ interface ModelPricing extends PricingCard {
 // through `MODEL_PRICING[…]`, so opus never reaches this lookup.
 // The `Partial<>` typing keeps the miss arm type-meaningful, not comment-guarded.
 export const MODEL_PRICING: Partial<Record<string, ModelPricing>> = {
-  // Claude Sonnet 5.5: $2 input / $10 output / $0.10 cache-read / $2.50 5m cache-write.
+  // Claude Sonnet 5.6: $2 input / $10 output / $0.10 cache-read / $2.50 5m cache-write.
+  // The pricing page lists the same four prices for Sonnet 5.5 (read 2026-12-28).
   // Input, output and cache-write carried over unchanged from Sonnet 5 at the 5.5
   // launch (2026-09-28; verified 2026-09-29 against
   // https://platform.claude.com/docs/en/about-claude/pricing.md and the launch

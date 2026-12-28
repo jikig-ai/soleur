@@ -1657,7 +1657,7 @@ describe("spawnClaudeEval — stdout tail capture (#4773 PR-A)", () => {
     costMarkerMock.mockReset();
     const resultLine = JSON.stringify({
       type: "result", subtype: "error_max_budget_usd", is_error: true, num_turns: 7,
-      result: "stopped", total_cost_usd: 2.5, modelUsage: { "claude-sonnet-5-5": {} }, permission_denials: [],
+      result: "stopped", total_cost_usd: 2.5, modelUsage: { "claude-sonnet-5-6": {} }, permission_denials: [],
     });
     const spawnCwd = installFakeClaudeBin(`process.stdout.write(${JSON.stringify(resultLine)} + "\\n");`);
     await runFakeEval(spawnCwd);
@@ -1912,7 +1912,7 @@ describe("parseClaudeResultLine (AC4 — result-event cost capture)", () => {
     result: "stopped: budget",
     total_cost_usd: 4.02,
     usage: { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 30, cache_creation_input_tokens: 40 },
-    modelUsage: { "claude-opus-5-5": { costUSD: 4.02 } },
+    modelUsage: { "claude-opus-5-6": { costUSD: 4.02 } },
   });
 
   it("#8611: parses is_error, subtype and num_turns from the result event", () => {

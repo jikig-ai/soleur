@@ -131,7 +131,7 @@ describe("cc-dispatcher — onResult wires persistTurnCost (#3626)", () => {
           };
         }) => {
           args.events.onResult?.({
-            model: "claude-sonnet-5-5",
+            model: "claude-sonnet-5-6",
             totalCostUsd: 0.0042,
             usage: {
               input_tokens: 521,
@@ -181,7 +181,7 @@ describe("cc-dispatcher — onResult wires persistTurnCost (#3626)", () => {
         },
       },
       // #14551: the marker carries the main model the runner read from the assistant messages.
-      { source: "cc-soleur-go", model: "claude-sonnet-5-5" },
+      { source: "cc-soleur-go", model: "claude-sonnet-5-6" },
       undefined,
     );
   });

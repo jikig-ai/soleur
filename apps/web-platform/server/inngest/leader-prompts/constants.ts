@@ -55,7 +55,7 @@ export const LEADER_MAX_TOKENS = 4096;
  * the CLI pin had to reach 2.1.293 first (earlier bundles do not know the id),
  * which claude-cli-pin-knows-models.test.ts enforces.
  */
-export const SONNET_MODEL = "claude-sonnet-5-5" as const;
+export const SONNET_MODEL = "claude-sonnet-5-6" as const;
 export const HAIKU_MODEL = "claude-haiku-5-5" as const;
 
 export type AnthropicModelId = typeof SONNET_MODEL | typeof HAIKU_MODEL;
