@@ -25,6 +25,9 @@ One query for each period, with `dt` compared only in the WHERE. `scripts/follow
 A count from hot storage plus an archive needs a control: count one known old marker alone first. A silent undercount in the "before"
 period makes a regression look normal.
 
+Still to measure: `scripts/followthroughs/hosted-destroy-ask-window-9776.sh` compares `dt` in its SELECT too, but filters `dt` inside each
+branch of the union. An undercount there ends in "CANNOT ESTABLISH", not in a false pass.
+
 ## Session Errors
 
 1. **The first version of the watch used the query that undercounts.** Recovery: found by comparing with a plain query for the same period.

@@ -20,7 +20,7 @@ handlers started empty, so the saved message lost everything written before the 
 ## Solution
 
 - **Decide by identity.** The SDK's result names the messages that it answered (`user_message_uuids`). The runner keeps a map of
-  unanswered messages and settles exactly those. `queued_turn_count` looked like the right field and was always 0 in our runs.
+  unanswered messages and settles those and any older sent one; a result without the list settles all that were sent. `queued_turn_count` looked like the right field and was always 0 in our runs.
 - **Hand state over when the handler changes.** The runner now passes the text so far to the new handlers (`onTextSoFar`).
 - **Say a side message beside the answer.** The "Which chapter?" replies share the bubble of a running answer. They now end their own
   bubble and put the answer's text back.
