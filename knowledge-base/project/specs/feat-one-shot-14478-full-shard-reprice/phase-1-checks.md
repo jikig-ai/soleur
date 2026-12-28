@@ -291,8 +291,8 @@ ERROR: weight drift refusal — committed durations table exceeds thresholds vs 
 
 ## Review fixes, and a third window
 
-The review panel found no lost check. Its smaller findings are all fixed in this PR, and the fixes touch priced
-suites. By the "After S" rule in ADR-240 that means a new S and a fresh window. (Main's own later edits, such as
+The review panel found no lost check. Its smaller findings are fixed in this PR or listed below as accepted, and
+the fixes touch priced suites. By the "After S" rule in ADR-240 that means a new S and a fresh window. (Main's own later edits, such as
 the one to `jump-flip-preflight`, would not have required it.)
 
 - `apply-delivery-gap-follower`: the control children now run under the early stop too. Arming it too early turns
@@ -301,10 +301,10 @@ the one to `jump-flip-preflight`, would not have required it.)
   far. 15 of 15 stopped runs did.
 - `apply-delivery-gap-follower`, `ship-unpushed-commits-gate`, `token-sweep-registry`, `pre-push-ratchet-lane`,
   `operator-agent-runnable` and `orphan-process-reaper`: the shared fixture template is checksummed (contents,
-  names, modes and links), and a change to it fails the suite. A planted change
-  turned each one red in a scratch copy: a stray file, a stray directory (`orphan-process-reaper`) or a changed mode
-  (`operator-agent-runnable`); for `pre-push-ratchet-lane` the check ran on its extracted code. `changed-path-readers` and `jump-flip-preflight` had unchecked templates before this
-  PR and still do.
+  names, modes and links), and a change to it fails the suite. A planted change turned each one red in a scratch
+  copy: a stray file, a stray directory (`orphan-process-reaper`) or a changed mode (`operator-agent-runnable`); for
+  `pre-push-ratchet-lane` the check ran on its extracted code. Background git maintenance is off in the templates that
+  are repositories, their bare origins included.
 - `dev-ledger-reconcile.sh`: `check` and `scan` now share one decode-and-judge function.
 - `lint-workflow-errexit-capture.py` refuses a workflow nested too deep to walk (rc 2) instead of ending in a
   traceback. Two rows are new there (floor 40) and one in `lint-workflow-local-action-checkout` (floor 126), for
@@ -313,11 +313,21 @@ the one to `jump-flip-preflight`, would not have required it.)
 - `jump-flip-preflight.sh`: up to eight run ids each get their own worker again; a longer list is split evenly.
 - `test-git-data-birth-readiness-gate`: each harness mutant (M0a to M0d) must now fail at the row it targets (R1, R12,
   S2, ILS). Before, any failure counted, on main too.
-- Known limit: a stop signal waits for the running command, so a suite stopped inside a nested `timeout` and then
-  killed by `timeout -k` still loses its last lines. The run is red either way.
-- The runbook entry keeps the run ids and leg predictions, because acceptance criterion AC11 asks for them there.
 - Reverted because they bought little: all of `lint-legal-registers.sh`, the parse cache of
   `cf-account-migration-scope`, and small guards in `trio-baseline-census` and `sync-pr-behind`.
+
+Accepted as they are:
+
+- A stop signal waits for the running command. A suite stopped inside a nested `timeout` and then killed by
+  `timeout -k` loses its last lines and leaves its temp directory. The run is red either way.
+- `changed-path-readers` and `jump-flip-preflight` had unchecked templates before this PR and still do. No row in them
+  was found to write to one.
+- `orphan-process-reaper-mutation` runs one control in the worker layout for all rows instead of one per row. When it is
+  red, every row that mutates the suite fails.
+- Four reductions are not named in the plan's Guard 3: that shared control, the smaller tree in
+  `hook-input-classification-mutation`, the census stop in `operator-9321-stages` and the `jq` memo in
+  `cloudflare-readonly`.
+- The runbook entry keeps the run ids and leg predictions, because acceptance criterion AC11 asks for them there.
 
 The third window is nine runs, fixed here before the first dispatch, under the same R8 rules. The R3 list is
 unchanged: `r2-state-move`, `pre-push-ratchet-lane` and `lint-encryption-posture`.

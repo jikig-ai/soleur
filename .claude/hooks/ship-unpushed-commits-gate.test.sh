@@ -62,7 +62,7 @@ command -v git >/dev/null 2>&1 || { echo "UNRESOLVED: git missing — this suite
 init_git_repo() {
   local dir="$1"
   assert_fixture_dir "$dir"
-  git -C "$dir" init -q; git -C "$dir" config maintenance.auto false  # nothing may touch a template after its commit returns
+  git -C "$dir" init -q; git -C "$dir" config maintenance.auto false  # no background git in a checksummed template
   git -C "$dir" symbolic-ref HEAD refs/heads/main
   git -C "$dir" config user.email test@test.local
   git -C "$dir" config user.name "Test User"
@@ -76,7 +76,7 @@ _build_synced_branch() {
   local work="$tmp/work" origin="$tmp/origin.git" incidents="$tmp/incidents"
   assert_fixture_dir "$tmp"
   mkdir -p "$work" "$incidents"
-  git init -q --bare "$origin"
+  git init -q --bare "$origin"; git -C "$origin" config receive.autogc false  # nor after a push into it
   init_git_repo "$work"
   echo "base" > "$work/file.txt"
   git -C "$work" add file.txt

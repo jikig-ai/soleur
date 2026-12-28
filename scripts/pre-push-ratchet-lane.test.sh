@@ -106,8 +106,8 @@ _fixture_build() {
   local d="$1"
   assert_fixture_dir "$d"
   mkdir -p "$d"
-  git init -q -b main "$d/repo"; git -C "$d/repo" config maintenance.auto false  # nothing may touch a template after its commit returns
-  git init -q --bare "$d/origin.git"
+  git init -q -b main "$d/repo"; git -C "$d/repo" config maintenance.auto false  # no background git in a checksummed template
+  git init -q --bare "$d/origin.git"; git -C "$d/origin.git" config receive.autogc false  # nor after a push into it
   g "$d/repo" remote add origin "$d/origin.git"
   printf 'seed\n' > "$d/repo/seed.txt"
   g "$d/repo" add seed.txt

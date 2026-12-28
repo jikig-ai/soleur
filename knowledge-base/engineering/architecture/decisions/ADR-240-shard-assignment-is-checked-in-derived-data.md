@@ -132,8 +132,8 @@ code it has just replaced.
   from S, the same lag every re-price has. A suite that main added is priced at
   the floor. The commit that carries the tables names both. If main changed a
   table, take main's table and regenerate from the same runs. That replaces every
-  row main priced after S, with the floor when S never ran the suite, so an
-  `estimate` row from main is put back after the write.
+  row main priced after S, with the floor when S never ran the suite, also
+  where main had an `estimate`. A suite known to be slow needs a new S that has it.
 - **The generator does not enforce this.** It checks that a window is serial.
   It does not check the commit or the event of a `--timings-dir`. So the commit
   that carries the tables must name S, the run ids and the generator's output.
