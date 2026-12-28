@@ -150,6 +150,10 @@ has "not a work tree: skipped" "skipped: not a git work tree"
 run GIT_INSTALLATION_TOKEN=t
 has "hosted token: skipped" "skipped: web platform session"; eq "hosted token: remote untouched" "$(tip feat)" none
 
+# A traced run would print whatever the token test expands, so it refuses before that test.
+OUT="$(cd "$W" && GIT_INSTALLATION_TOKEN=SYNTH-TOKEN bash -x "$SUT" 2>&1 </dev/null)"; RC=$?
+eq "traced run with a token: refuses" "$RC" 78; not "traced run with a token: never printed" "SYNTH-TOKEN"
+
 HOSTED="$(plugin_tree "$SANDBOX/hosted/app/plugin" "$STUB")"
 sed -i.bak "s|^HOSTED_PREFIX=/app/\$|HOSTED_PREFIX=$SANDBOX/hosted/app/|" "$HOSTED"
 eq "hosted path: the stand-in prefix landed" "$(grep -c "^HOSTED_PREFIX=$SANDBOX/hosted/app/\$" "$HOSTED")" 1
@@ -322,7 +326,7 @@ world; w checkout -q --detach; gate "detached HEAD: halt" 1
 
 echo "== $passes passed, $fails failed, $RUNS runs of the script"
 TOTAL=$((passes + fails))
-FLOOR=115
+FLOOR=117
 if (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d)\n' "$TOTAL" "$FLOOR" >&2
   exit 1

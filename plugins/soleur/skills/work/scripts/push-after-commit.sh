@@ -4,6 +4,7 @@
 # WHAT. Takes no arguments. Always exits 0 and prints exactly one line on stdout, starting with
 # `[work-push]` and then `pushed`, `skipped`, `NOT PUSHED`, `up to date` or `usage`. A push that
 # fails never blocks the build: the commit is still local and the next commit's push carries it.
+# The one exception is a debugging run (`bash -x`) with a hosted token set: it refuses with exit 78.
 #
 # NEVER: a push to the default branch, a force push, a merge, a push of a commit the secret scan
 # (ship's prepush-secret-scan.sh) rejected or did not see, or git's own error text and URLs in the
@@ -18,6 +19,15 @@
 # Works on bash 3.2 and creates no temporary files.
 
 set -uo pipefail
+
+case "$-" in
+  *x*)
+    if [ -n "${GIT_INSTALLATION_TOKEN:+x}" ]; then
+      printf '[FATAL] refusing to trace with a live credential set (see #7797)\n' >&2
+      exit 78
+    fi
+    ;;
+esac
 
 SHA_RE='^[0-9a-f]{40,64}$'
 # Same allowlist filter as prepush-secret-scan.sh: a branch name is the only outside text printed.
@@ -35,7 +45,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)" || HERE=""
 # Hosted web session: every push there asks the Owner for an approval. The path test is the one that
 # always holds, because some hosted sessions remove the token.
 HOSTED_PREFIX=/app/
-if [ -n "${GIT_INSTALLATION_TOKEN:-}" ]; then say "skipped: web platform session"; fi
+if [ -n "${GIT_INSTALLATION_TOKEN:+x}" ]; then say "skipped: web platform session"; fi
 case "$HERE/" in "$HOSTED_PREFIX"*) say "skipped: web platform session" ;; esac
 
 if [ -n "${GROK_HOME:-}${GROK_AGENT:-}" ] \
