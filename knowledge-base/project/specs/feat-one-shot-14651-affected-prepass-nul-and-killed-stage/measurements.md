@@ -61,8 +61,8 @@ In `scripts/test-affected-derive.test.sh`, B19 (now asks for `-a`), N1 to N5 (on
 
 ## Mutations
 
-Each edit was made alone in a clone, then the suite named by the plan ran. 49 edits: 48 turned their suite red, 1 is equivalent. Guard 1 and
-guards 3 and 4 ran on commit 1, guard 2 (the `-a` flags and the `cd` target) on commit 2.
+Each edit was made alone in a clone, then the suite named by the plan ran. 49 edits: 48 turned their suite red, 1 is equivalent. Guard 1 (rows 13 to
+15 excepted) and guards 3 and 4 ran on commit 1, guard 2 (the `-a` flags and the `cd` target) on commit 2, rows 13 to 15 of guard 1 on `c5f17afa7d`.
 
 | Guard | Edits | Red row |
 |---|---|---|
