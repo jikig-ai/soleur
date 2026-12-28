@@ -10,8 +10,8 @@
 #   - Sourced library ONLY: never exits caller shell, never installs caller-visible traps
 #     (ADR-129), writes zero disk scratch files, and refuses xtrace / BASH_XTRACEFD (rc 78).
 #   - Emits strictly factual operational verdict tokens (`VERDICT=PASS` or `VERDICT=HOLD` +
-#     reason tokens) without legal-compliance certification prose (PR #13531) and without
-#     echoing any rejected secret, email, UUID, or payload literal (LC-02).
+#     singular `reason=` tokens) without legal-compliance certification prose (PR #13531) and
+#     without echoing any rejected secret, email, UUID, untrusted key name, or payload literal (LC-02).
 #   - Runs `python3 -I` (isolated stdlib-only mode) with zero network or cloud API calls.
 
 _wg2_refuse_xtrace() {
@@ -28,7 +28,13 @@ _wg2_refuse_xtrace() {
   return 0
 }
 
-_wg2_refuse_xtrace || return $?
+if ! _wg2_refuse_xtrace; then
+  _wg2_rc=$?
+  if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+    return "$_wg2_rc"
+  fi
+  exit "$_wg2_rc"
+fi
 
 # Grade a Gate G2 restore-drill evidence bundle (schema: soleur.web1_g2_restore_evidence.v1).
 #
@@ -39,8 +45,8 @@ _wg2_refuse_xtrace || return $?
 #     [--expected-worm-count <int>]
 #
 # Returns:
-#   0  VERDICT=PASS (all Gate G2 structural, freshness, isolation, integrity, and LC-02 checks pass)
-#   1  VERDICT=HOLD (one or more fail-closed checks failed)
+#   0  VERDICT=PASS (all Gate G2 structural, freshness, isolation, integrity, C2/C3, and LC-02 checks pass)
+#   1  VERDICT=HOLD (one or more fail-closed input/parse/schema/LC-02/verification checks failed)
 #  64  usage error
 #  78  xtrace / BASH_XTRACEFD refused
 web1_g2_grade_restore_evidence() {
@@ -82,34 +88,57 @@ web1_g2_grade_restore_evidence() {
     esac
   done
 
-  if [[ -z "$evidence_path" || ! -f "$evidence_path" || ! -r "$evidence_path" ]]; then
-    printf 'VERDICT=HOLD stage=input reason=evidence_file_unreadable\n' >&2
-    return 1
-  fi
-
-  if [[ ! "$expected_worm_count" =~ ^[1-9][0-9]*$ ]]; then
+  # Locale-safe ASCII positive integer check before invoking Python.
+  if [[ ! "$expected_worm_count" =~ ^[123456789][0123456789]*$ ]]; then
     printf 'VERDICT=HOLD stage=usage reason=invalid_worm_count\n' >&2
     return 64
   fi
 
+  case "$evidence_path" in
+    "")
+      printf 'VERDICT=HOLD stage=input reason=evidence_file_unreadable\n' >&2
+      return 1
+      ;;
+    /proc/*|/sys/*|/dev/*)
+      printf 'VERDICT=HOLD stage=input reason=evidence_synthetic_fs_forbidden\n' >&2
+      return 1
+      ;;
+  esac
+
+  if [[ -L "$evidence_path" ]]; then
+    printf 'VERDICT=HOLD stage=input reason=evidence_symlink_forbidden\n' >&2
+    return 1
+  fi
+
+  if [[ ! -f "$evidence_path" || ! -r "$evidence_path" ]]; then
+    printf 'VERDICT=HOLD stage=input reason=evidence_file_unreadable\n' >&2
+    return 1
+  fi
+
   python3 -I - "$evidence_path" "$now_override" "$expected_mig_head" "$expected_worm_count" <<'PY'
 import datetime
+import errno
 import json
+import os
 import re
+import stat
 import sys
 
 evidence_path, now_arg, cli_mig_head, worm_count_arg = sys.argv[1:5]
+
+if not re.fullmatch(r"\A[1-9][0-9]*\Z", worm_count_arg):
+    sys.stderr.write("VERDICT=HOLD stage=usage reason=invalid_worm_count\n")
+    sys.exit(64)
 EXPECTED_WORM_COUNT = int(worm_count_arg)
 
 PROD_SUPABASE_REF = "ifsccnjhymdmidffkzhl"
 PROD_SOURCE_REGION = "eu-west-1"
+# Supabase AWS EEA regions only (domain-accurate for Postgres restore target).
 ALLOWED_EEA_REGIONS = frozenset({
     "eu-west-1",
+    "eu-west-3",
     "eu-central-1",
     "eu-north-1",
-    "hel1",
-    "fsn1",
-    "nbg1",
 })
 ALLOWED_WORM_SQLSTATES = frozenset({"P0001", "42501"})
 DRILL_MAX_AGE_SECONDS = 7 * 24 * 3600       # 7d (168h) matching rolling physical backup window
@@ -118,13 +147,20 @@ MAX_FUTURE_SKEW_SECONDS = 5 * 60            # 5m clock skew ceiling
 RTO_MAX_SECONDS = 14400                     # 4h hard ceiling
 RPO_MAX_SECONDS = 129600                    # 36h hard ceiling (24h daily backup + completion margin)
 MAX_TEARDOWN_DWELL_SECONDS = 14400          # 4h max non-prod personal-data lifetime
+MAX_EVIDENCE_BYTES = 262144                 # 256 KiB cap prevents OOM / raw dump ingestion
+MAX_JSON_DEPTH = 32
 
-ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$")
-MIG_HEAD_RE = re.compile(r"^\d{3}_[a-z0-9_]+$")
-HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
-HEX8_RE = re.compile(r"^[0-9a-f]{8}$")
-TARGET_REF_RE = re.compile(r"^[a-z][a-z0-9_-]{3,40}$")
-BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{8,64}$")
+# All grammar regexes strictly anchored with \A...\Z and ASCII [0-9] (never $ or Unicode \d).
+ISO_UTC_RE = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z\Z")
+MIG_HEAD_RE = re.compile(r"\A[0-9]{3}_[a-z0-9_]+\Z")
+HEX64_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+HEX8_RE = re.compile(r"\A[0-9a-f]{8}\Z")
+TARGET_REF_RE = re.compile(r"\A[a-z][a-z0-9_-]{3,40}\Z")
+BUNDLE_ID_RE = re.compile(r"\A[A-Za-z0-9._-]{8,64}\Z")
+PLACEHOLDER_BUNDLE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:example|placeholder|template)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
 
 # Closed schemas per object (rejects any unknown/extra key to block unredacted field smuggling).
 TOP_KEYS = frozenset({
@@ -148,6 +184,8 @@ SAME_DAY_KEYS = frozenset({
     "prd_latest_backup_age_seconds",
     "prd_migration_head",
     "r2_manifest_sha256",
+    "g6_owner_classification_verified",
+    "arms_length_customer_accounts",
 })
 PG_KEYS = frozenset({
     "source_project_ref",
@@ -231,32 +269,52 @@ SCOPE_KEYS = frozenset({
     "zero_risk_acceptance_waiver_used",
     "external_posture_claims_made",
 })
+ALL_KNOWN_KEYS = (
+    TOP_KEYS | SAME_DAY_KEYS | PG_KEYS | TEARDOWN_KEYS | R2_KEYS | SYNTH_KEYS | SCOPE_KEYS
+)
 
-# LC-02 redaction patterns (never echo offending values in diagnostics).
+# LC-02 redaction patterns (never echo offending values or untrusted key names in diagnostics).
+# Explicit lookarounds treat `_` as a boundary so underscore-prefixed tokens cannot bypass.
 LC02_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 LC02_UUID_RE = re.compile(
-    r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
+    r"(?<![0-9a-fA-F])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9a-fA-F])"
 )
-LC02_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+LC02_IPV4_RE = re.compile(r"(?<![0-9])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9])")
 LC02_IPV6_RE = re.compile(r"(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}")
-LC02_HEX64_RE = re.compile(r"\b[0-9a-fA-F]{64}\b")
+LC02_HEX64_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])")
+LC02_HETZNER_ID_RE = re.compile(r"(?<![0-9a-fA-F])[0-9]{9}(?![0-9a-fA-F])")
 LC02_B64_LONG_RE = re.compile(r"[A-Za-z0-9+/=_-]{129,}")
 LC02_SECRET_RE = re.compile(
-    r"(?:\bdp\.[A-Za-z0-9_.-]+|\bsbp_[A-Za-z0-9_]+|\bsb_secret_[A-Za-z0-9_]+"
-    r"|\beyJ[A-Za-z0-9_-]{10,}\.|\bsk-ant-[A-Za-z0-9_-]+|\bgh[ps]_[A-Za-z0-9]+"
-    r"|BEGIN [A-Z0-9 ]*PRIVATE KEY|\bBearer\s+\S+|postgres(?:ql)?://|WORKSPACES_LUKS_KEY)"
+    r"(?:(?<![A-Za-z0-9])dp\.[A-Za-z0-9_.-]+"
+    r"|(?<![A-Za-z0-9])sbp_[A-Za-z0-9_]+"
+    r"|(?<![A-Za-z0-9])sb_secret_[A-Za-z0-9_]+"
+    r"|(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{10,}\."
+    r"|(?<![A-Za-z0-9])sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{10,}"
+    r"|(?<![A-Za-z0-9])gh[opsu]_[A-Za-z0-9]+"
+    r"|(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]+"
+    r"|(?<![A-Za-z0-9])sntry[su]_[A-Za-z0-9_]+"
+    r"|(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![0-9A-Z])"
+    r"|(?<![A-Za-z0-9])whsec_[A-Za-z0-9_]+"
+    r"|BEGIN [A-Z0-9 ]*PRIVATE KEY"
+    r"|(?<![A-Za-z0-9])bearer\s+\S+"
+    r"|postgres(?:ql)?://"
+    r"|WORKSPACES_LUKS_KEY)",
+    re.IGNORECASE,
 )
 LC02_FORBIDDEN_DUMP_RE = re.compile(
     r"(?:scsi-0HC_Volume_|resource_changes|planned_values|PGDMP|MK digest|Keyslots:"
-    r"|\bssh\s+|\bdocker\s+exec\b|\bjournalctl\b)"
+    r"|(?<![A-Za-z0-9])pg_dump(?![A-Za-z0-9])|(?<![A-Za-z0-9])pg_restore(?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9])ssh\s+|(?<![A-Za-z0-9])docker\s+exec(?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9])journalctl(?![A-Za-z0-9]))",
+    re.IGNORECASE,
 )
-LC02_UUID_ALLOW_KEYS = frozenset({"bundle_id", "run_id"})
-LC02_HEX64_ALLOW_KEYS = frozenset({
-    "r2_manifest_sha256",
-    "manifest_sha256",
-    "pre_wipe_sentinel_sha256",
-    "post_restore_sentinel_sha256",
-    "commit_sha",
+# Exact full JSON path allowlists ONLY (never unanchored leaf keys).
+LC02_UUID_ALLOW_PATHS = frozenset({"bundle_id"})
+LC02_HEX64_ALLOW_PATHS = frozenset({
+    "same_day_recheck.r2_manifest_sha256",
+    "r2_header_proof.manifest_sha256",
+    "synthetic_luks_proof.pre_wipe_sentinel_sha256",
+    "synthetic_luks_proof.post_restore_sentinel_sha256",
 })
 
 
@@ -264,10 +322,12 @@ def fail_hold(stage: str, reasons: list[str]) -> None:
     deduped = []
     seen = set()
     for r in reasons:
-        if r not in seen:
-            seen.add(r)
-            deduped.append(r)
-    sys.stderr.write(f"VERDICT=HOLD stage={stage} reasons={','.join(deduped)}\n")
+        # Sanitize defensively so a reason token can never inject newlines or invalid UTF-8.
+        clean = r.replace("\r", "").replace("\n", "")
+        if clean not in seen:
+            seen.add(clean)
+            deduped.append(clean)
+    sys.stderr.write(f"VERDICT=HOLD stage={stage} reason={','.join(deduped)}\n")
     sys.exit(1)
 
 
@@ -279,8 +339,16 @@ def is_strict_bool(v) -> bool:
     return type(v) is bool
 
 
+def is_degenerate_hex64(v: str) -> bool:
+    return len(set(v)) == 1
+
+
+def safe_key_label(k: str) -> str:
+    return k if k in ALL_KNOWN_KEYS else "<unknown_key>"
+
+
 def parse_utc(val, field: str, errs: list[str]):
-    if not isinstance(val, str) or not ISO_UTC_RE.match(val):
+    if not isinstance(val, str) or not ISO_UTC_RE.fullmatch(val):
         errs.append(f"invalid_utc_timestamp:{field}")
         return None
     try:
@@ -306,47 +374,52 @@ def check_closed_keys(obj, expected_keys: frozenset, path: str, errs: list[str])
             errs.append(f"missing_key:{path}.{k}")
     if extra:
         for k in extra:
-            errs.append(f"unknown_key:{path}.{k}")
+            errs.append(f"unknown_key:{path}.{safe_key_label(k)}")
     return not missing and not extra
 
 
-def scan_lc02(node, path: str, leaf_key: str, errs: list[str]) -> None:
+def scan_lc02_str(val: str, path: str, is_key: bool, errs: list[str]) -> None:
+    suffix = "_key" if is_key else ""
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in val):
+        errs.append(f"lc02_lone_surrogate{suffix}:{path}")
+    if LC02_EMAIL_RE.search(val):
+        errs.append(f"lc02_email_detected{suffix}:{path}")
+    if LC02_SECRET_RE.search(val):
+        errs.append(f"lc02_secret_or_connstring_detected{suffix}:{path}")
+    if LC02_FORBIDDEN_DUMP_RE.search(val):
+        errs.append(f"lc02_forbidden_dump_or_exec_token{suffix}:{path}")
+    if LC02_B64_LONG_RE.search(val):
+        errs.append(f"lc02_long_encoded_blob{suffix}:{path}")
+    if LC02_IPV4_RE.search(val):
+        errs.append(f"lc02_ipv4_literal{suffix}:{path}")
+    # Check IPv6 while excluding strict ISO-8601 timestamps (which contain HH:MM:SS).
+    if not ISO_UTC_RE.fullmatch(val) and "::" in val and LC02_IPV6_RE.search(val):
+        errs.append(f"lc02_ipv6_literal{suffix}:{path}")
+    if not ISO_UTC_RE.fullmatch(val) and re.search(r"(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}", val):
+        errs.append(f"lc02_ipv6_literal{suffix}:{path}")
+    if (is_key or path not in LC02_UUID_ALLOW_PATHS) and LC02_UUID_RE.search(val):
+        errs.append(f"lc02_full_uuid_outside_allowlist{suffix}:{path}")
+    if (is_key or path not in LC02_HEX64_ALLOW_PATHS) and LC02_HEX64_RE.search(val):
+        errs.append(f"lc02_hex64_outside_allowlist{suffix}:{path}")
+    if (is_key or path not in LC02_HEX64_ALLOW_PATHS) and LC02_HETZNER_ID_RE.search(val):
+        errs.append(f"lc02_hetzner_numeric_id_detected{suffix}:{path}")
+
+
+def scan_lc02(node, path: str, depth: int, errs: list[str]) -> None:
+    if depth > MAX_JSON_DEPTH:
+        errs.append(f"lc02_max_nesting_depth_exceeded:{path or 'root'}")
+        return
     if isinstance(node, dict):
         for k, v in node.items():
-            kpath = f"{path}.{k}" if path else k
-            if not isinstance(k, str):
-                errs.append(f"lc02_non_string_key:{kpath}")
-                continue
-            if LC02_FORBIDDEN_DUMP_RE.search(k):
-                errs.append(f"lc02_forbidden_dump_key:{kpath}")
-            if LC02_EMAIL_RE.search(k) or LC02_SECRET_RE.search(k):
-                errs.append(f"lc02_sensitive_key:{kpath}")
-            scan_lc02(v, kpath, k, errs)
+            label = safe_key_label(k)
+            kpath = f"{path}.{label}" if path else label
+            scan_lc02_str(k, kpath, True, errs)
+            scan_lc02(v, kpath, depth + 1, errs)
     elif isinstance(node, list):
         for idx, item in enumerate(node):
-            scan_lc02(item, f"{path}[{idx}]", leaf_key, errs)
+            scan_lc02(item, f"{path}[{idx}]", depth + 1, errs)
     elif isinstance(node, str):
-        if any(0xD800 <= ord(ch) <= 0xDFFF for ch in node):
-            errs.append(f"lc02_lone_surrogate:{path}")
-        if LC02_EMAIL_RE.search(node):
-            errs.append(f"lc02_email_detected:{path}")
-        if LC02_SECRET_RE.search(node):
-            errs.append(f"lc02_secret_or_connstring_detected:{path}")
-        if LC02_FORBIDDEN_DUMP_RE.search(node):
-            errs.append(f"lc02_forbidden_dump_or_exec_token:{path}")
-        if LC02_B64_LONG_RE.search(node):
-            errs.append(f"lc02_long_encoded_blob:{path}")
-        if LC02_IPV4_RE.search(node):
-            errs.append(f"lc02_ipv4_literal:{path}")
-        # Check IPv6 while excluding strict ISO-8601 timestamps (which contain HH:MM:SS).
-        if not ISO_UTC_RE.match(node) and "::" in node and LC02_IPV6_RE.search(node):
-            errs.append(f"lc02_ipv6_literal:{path}")
-        if not ISO_UTC_RE.match(node) and re.search(r"(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}", node):
-            errs.append(f"lc02_ipv6_literal:{path}")
-        if leaf_key not in LC02_UUID_ALLOW_KEYS and LC02_UUID_RE.search(node):
-            errs.append(f"lc02_full_uuid_outside_allowlist:{path}")
-        if leaf_key not in LC02_HEX64_ALLOW_KEYS and LC02_HEX64_RE.search(node):
-            errs.append(f"lc02_hex64_outside_allowlist:{path}")
+        scan_lc02_str(node, path, False, errs)
 
 
 # 0. Determine evaluation timestamp (--now or UTC now)
@@ -359,16 +432,35 @@ if now_arg:
 else:
     now_dt = datetime.datetime.now(datetime.timezone.utc)
 
-if cli_mig_head and not MIG_HEAD_RE.match(cli_mig_head):
+if cli_mig_head and not MIG_HEAD_RE.fullmatch(cli_mig_head):
     sys.stderr.write("VERDICT=HOLD stage=usage reason=invalid_expected_migration_head\n")
     sys.exit(64)
 
-# 1. Strict raw-byte read + JSON decode (no BOM, strict UTF-8, no dup keys, no NaN/Inf, no surrogates)
+# 1. Safe open (O_NOFOLLOW, regular file, bounded size) + strict UTF-8 & JSON decode
+open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+fd = None
 try:
-    with open(evidence_path, "rb") as fh:
-        raw_bytes = fh.read()
-except OSError:
+    fd = os.open(evidence_path, open_flags)
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        fail_hold("input", ["evidence_not_regular_file"])
+    if st.st_size > MAX_EVIDENCE_BYTES:
+        fail_hold("input", ["evidence_file_too_large"])
+    with os.fdopen(fd, "rb") as fh:
+        fd = None
+        raw_bytes = fh.read(MAX_EVIDENCE_BYTES + 1)
+except OSError as exc:
+    if fd is not None:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    if exc.errno == errno.ELOOP:
+        fail_hold("input", ["evidence_symlink_forbidden"])
     fail_hold("input", ["evidence_file_unreadable"])
+
+if len(raw_bytes) > MAX_EVIDENCE_BYTES:
+    fail_hold("input", ["evidence_file_too_large"])
 
 if raw_bytes.startswith(b"\xef\xbb\xbf"):
     fail_hold("parse", ["utf8_bom_forbidden"])
@@ -378,9 +470,6 @@ try:
 except UnicodeDecodeError:
     fail_hold("parse", ["invalid_utf8"])
 
-if any(0xD800 <= ord(ch) <= 0xDFFF for ch in raw_text):
-    fail_hold("parse", ["lone_surrogate_forbidden"])
-
 dup_keys: list[str] = []
 
 
@@ -388,7 +477,7 @@ def no_dup_pairs(pairs):
     out = {}
     for k, v in pairs:
         if k in out:
-            dup_keys.append(k)
+            dup_keys.append(safe_key_label(k))
         out[k] = v
     return out
 
@@ -399,7 +488,7 @@ def reject_constant(token):
 
 try:
     data = json.loads(raw_text, object_pairs_hook=no_dup_pairs, parse_constant=reject_constant)
-except ValueError:
+except (ValueError, RecursionError):
     fail_hold("parse", ["malformed_or_nonstandard_json"])
 
 if dup_keys:
@@ -408,10 +497,10 @@ if dup_keys:
 if not isinstance(data, dict):
     fail_hold("schema", ["root_not_object"])
 
-# Run recursive LC-02 redaction scan FIRST so sensitive payloads fail closed with LC-02 reasons
-# even if schema fields also fail.
+# Run recursive LC-02 redaction scan FIRST so sensitive payloads (keys or values) fail closed
+# with LC-02 reasons without ever echoing rejected literals.
 lc02_errs: list[str] = []
-scan_lc02(data, "", "", lc02_errs)
+scan_lc02(data, "", 0, lc02_errs)
 if lc02_errs:
     fail_hold("lc02_redaction", lc02_errs)
 
@@ -456,13 +545,16 @@ if schema_errs:
 
 errs: list[str] = []
 
-# 3. Top-level invariants
+# 3. Top-level invariants (including Condition C3 anti-placeholder enforcement)
 if data["schema"] != "soleur.web1_g2_restore_evidence.v1":
     errs.append("invalid_schema_id")
 if not is_strict_int(data["ref_issue"]) or data["ref_issue"] != 14081:
     errs.append("invalid_ref_issue")
-if not isinstance(data["bundle_id"], str) or not BUNDLE_ID_RE.match(data["bundle_id"]):
+bid = data["bundle_id"]
+if not isinstance(bid, str) or not BUNDLE_ID_RE.fullmatch(bid):
     errs.append("invalid_bundle_id")
+elif PLACEHOLDER_BUNDLE_RE.search(bid):
+    errs.append("bundle_id_placeholder_forbidden")
 if data["execution_mode"] != "live_nonprod_drill":
     errs.append("invalid_execution_mode")
 if not is_strict_bool(data["ssh_used"]) or data["ssh_used"] is not False:
@@ -507,40 +599,54 @@ if ts_checked is not None:
     recheck_age = (now_dt - ts_checked).total_seconds()
     if recheck_age > SAME_DAY_MAX_AGE_SECONDS:
         errs.append("same_day_recheck_stale_over_24h")
+    if ts_teardown is not None and ts_checked < ts_teardown:
+        errs.append("same_day_checked_before_teardown")
+    if ts_generated is not None and ts_checked > ts_generated:
+        errs.append("same_day_checked_after_generated")
 
+measured_rto = None
+measured_rpo = None
 if None not in (ts_backup, ts_start, ts_done, ts_verify, ts_teardown, ts_generated):
     if not (ts_backup <= ts_start < ts_done <= ts_verify <= ts_teardown <= ts_generated):
         errs.append("non_monotonic_chronology")
     if (ts_teardown - ts_start).total_seconds() > MAX_TEARDOWN_DWELL_SECONDS:
         errs.append("teardown_dwell_exceeds_4h")
-    if (ts_done - ts_start).total_seconds() > RTO_MAX_SECONDS:
+    measured_rto = (ts_done - ts_start).total_seconds()
+    measured_rpo = (ts_start - ts_backup).total_seconds()
+    if measured_rto > RTO_MAX_SECONDS:
         errs.append("measured_restore_duration_exceeds_rto")
-    if (ts_start - ts_backup).total_seconds() > RPO_MAX_SECONDS:
+    if measured_rpo > RPO_MAX_SECONDS:
         errs.append("measured_backup_age_exceeds_rpo")
 
-# 5. Same-day pre-dispatch re-check invariants
+# 5. Same-day pre-dispatch re-check invariants (including CLO Condition C2)
 if sd["prd_latest_backup_status"] != "COMPLETED":
     errs.append("same_day_prd_backup_not_completed")
 if not is_strict_bool(sd["prd_latest_backup_is_physical"]) or sd["prd_latest_backup_is_physical"] is not True:
     errs.append("same_day_prd_backup_not_physical")
 if not is_strict_int(sd["prd_latest_backup_age_seconds"]) or not (0 <= sd["prd_latest_backup_age_seconds"] <= RPO_MAX_SECONDS):
     errs.append("same_day_prd_backup_age_out_of_bounds")
-if not isinstance(sd["prd_migration_head"], str) or not MIG_HEAD_RE.match(sd["prd_migration_head"]):
+if not isinstance(sd["prd_migration_head"], str) or not MIG_HEAD_RE.fullmatch(sd["prd_migration_head"]):
     errs.append("same_day_invalid_prd_migration_head")
 elif sd["prd_migration_head"] != pg["migration_head"]:
     errs.append("same_day_migration_head_drift")
-if not isinstance(sd["r2_manifest_sha256"], str) or not HEX64_RE.match(sd["r2_manifest_sha256"]):
+if not isinstance(sd["r2_manifest_sha256"], str) or not HEX64_RE.fullmatch(sd["r2_manifest_sha256"]):
     errs.append("same_day_invalid_r2_manifest_sha256")
+elif is_degenerate_hex64(sd["r2_manifest_sha256"]):
+    errs.append("same_day_degenerate_r2_manifest_sha256")
 elif sd["r2_manifest_sha256"] != r2["manifest_sha256"]:
     errs.append("same_day_r2_manifest_drift")
+if not is_strict_bool(sd["g6_owner_classification_verified"]) or sd["g6_owner_classification_verified"] is not True:
+    errs.append("same_day_g6_classification_unverified")
+if not is_strict_int(sd["arms_length_customer_accounts"]) or sd["arms_length_customer_accounts"] != 0:
+    errs.append("same_day_arms_length_customers_nonzero")
 
 # 6. Target isolation & Chapter V EU data residency
 if pg["source_project_ref"] != PROD_SUPABASE_REF:
     errs.append("invalid_source_project_ref")
 tref = pg["target_project_ref"]
-if not isinstance(tref, str) or not TARGET_REF_RE.match(tref):
+if not isinstance(tref, str) or not TARGET_REF_RE.fullmatch(tref):
     errs.append("invalid_target_project_ref_shape")
-elif tref == PROD_SUPABASE_REF or tref == pg["source_project_ref"]:
+elif tref == PROD_SUPABASE_REF or PROD_SUPABASE_REF in tref or tref == pg["source_project_ref"]:
     errs.append("target_project_ref_targets_production")
 if pg["target_environment"] != "isolated_nonprod":
     errs.append("target_environment_not_isolated_nonprod")
@@ -548,7 +654,7 @@ if not is_strict_bool(pg["production_mutated"]) or pg["production_mutated"] is n
     errs.append("production_mutated_forbidden")
 if pg["source_region"] != PROD_SOURCE_REGION:
     errs.append("invalid_source_region")
-if pg["target_region"] not in ALLOWED_EEA_REGIONS:
+if not isinstance(pg["target_region"], str) or pg["target_region"] not in ALLOWED_EEA_REGIONS:
     errs.append("target_region_outside_eea_allowlist")
 
 # 7. Arm (a): Isolated non-production Supabase Postgres restore checks
@@ -558,9 +664,9 @@ if pg["backup_status"] != "COMPLETED":
     errs.append("backup_status_not_completed")
 if not is_strict_bool(pg["pitr_enabled"]) or pg["pitr_enabled"] is not False:
     errs.append("pitr_enabled_mismatch_od12")
-if not isinstance(pg["migration_head"], str) or not MIG_HEAD_RE.match(pg["migration_head"]):
+if not isinstance(pg["migration_head"], str) or not MIG_HEAD_RE.fullmatch(pg["migration_head"]):
     errs.append("invalid_migration_head")
-if not isinstance(pg["expected_migration_head"], str) or not MIG_HEAD_RE.match(pg["expected_migration_head"]):
+if not isinstance(pg["expected_migration_head"], str) or not MIG_HEAD_RE.fullmatch(pg["expected_migration_head"]):
     errs.append("invalid_expected_migration_head")
 if pg["migration_head"] != pg["expected_migration_head"]:
     errs.append("migration_head_mismatch_expected")
@@ -585,7 +691,7 @@ if not is_strict_int(pg["worm_guarded_ledger_count"]) or pg["worm_guarded_ledger
     errs.append("worm_guarded_ledger_count_mismatch")
 if not is_strict_bool(pg["worm_negative_mutation_probe_blocked"]) or pg["worm_negative_mutation_probe_blocked"] is not True:
     errs.append("worm_negative_probe_not_blocked")
-if pg["worm_negative_mutation_sqlstate"] not in ALLOWED_WORM_SQLSTATES:
+if not isinstance(pg["worm_negative_mutation_sqlstate"], str) or pg["worm_negative_mutation_sqlstate"] not in ALLOWED_WORM_SQLSTATES:
     errs.append("worm_negative_probe_invalid_sqlstate")
 
 if not is_strict_int(pg["auth_users_count"]) or pg["auth_users_count"] <= 0:
@@ -603,8 +709,13 @@ if not is_strict_bool(pg["byok_ciphertext_rows_intact"]) or pg["byok_ciphertext_
 
 if not is_strict_int(pg["rto_seconds"]) or not (0 < pg["rto_seconds"] <= RTO_MAX_SECONDS):
     errs.append("rto_seconds_out_of_bounds")
+elif measured_rto is not None and abs(pg["rto_seconds"] - measured_rto) > 1:
+    errs.append("rto_seconds_timestamp_mismatch")
+
 if not is_strict_int(pg["rpo_seconds"]) or not (0 <= pg["rpo_seconds"] <= RPO_MAX_SECONDS):
     errs.append("rpo_seconds_out_of_bounds")
+elif measured_rpo is not None and abs(pg["rpo_seconds"] - measured_rpo) > 1:
+    errs.append("rpo_seconds_timestamp_mismatch")
 
 if not is_strict_bool(td["executed"]) or td["executed"] is not True:
     errs.append("teardown_not_executed")
@@ -644,9 +755,11 @@ if r2["neg_control"] != "refused":
     errs.append("r2_neg_control_not_refused")
 if not is_strict_bool(r2["tmpfs_shm_only"]) or r2["tmpfs_shm_only"] is not True:
     errs.append("r2_tmpfs_shm_only_required")
-if not isinstance(r2["manifest_sha256"], str) or not HEX64_RE.match(r2["manifest_sha256"]):
+if not isinstance(r2["manifest_sha256"], str) or not HEX64_RE.fullmatch(r2["manifest_sha256"]):
     errs.append("r2_invalid_manifest_sha256")
-if not isinstance(r2["uuid_prefix"], str) or not HEX8_RE.match(r2["uuid_prefix"]):
+elif is_degenerate_hex64(r2["manifest_sha256"]):
+    errs.append("r2_degenerate_manifest_sha256")
+if not isinstance(r2["uuid_prefix"], str) or not HEX8_RE.fullmatch(r2["uuid_prefix"]):
     errs.append("r2_invalid_uuid_prefix")
 
 # 9. Arm (c): Synthetic LUKS2 header-wipe / restore / sentinel readback proof
@@ -666,10 +779,14 @@ if not is_strict_bool(synth["reopen_ok"]) or synth["reopen_ok"] is not True:
     errs.append("synth_reopen_failed")
 pre_sha = synth["pre_wipe_sentinel_sha256"]
 post_sha = synth["post_restore_sentinel_sha256"]
-if not isinstance(pre_sha, str) or not HEX64_RE.match(pre_sha):
+if not isinstance(pre_sha, str) or not HEX64_RE.fullmatch(pre_sha):
     errs.append("synth_invalid_pre_wipe_sentinel_sha256")
-if not isinstance(post_sha, str) or not HEX64_RE.match(post_sha):
+elif is_degenerate_hex64(pre_sha):
+    errs.append("synth_degenerate_pre_wipe_sentinel_sha256")
+if not isinstance(post_sha, str) or not HEX64_RE.fullmatch(post_sha):
     errs.append("synth_invalid_post_restore_sentinel_sha256")
+elif is_degenerate_hex64(post_sha):
+    errs.append("synth_degenerate_post_restore_sentinel_sha256")
 if isinstance(pre_sha, str) and isinstance(post_sha, str) and pre_sha != post_sha:
     errs.append("synth_sentinel_sha256_mismatch")
 if not is_strict_bool(synth["sentinel_readback_match"]) or synth["sentinel_readback_match"] is not True:

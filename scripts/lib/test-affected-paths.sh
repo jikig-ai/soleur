@@ -6431,6 +6431,7 @@ AFFECTED_TESTS_SCRIPTS_WEB1_G2_RESTORE_EVIDENCE_GATE_PATHS=(
   "tests/scripts/lib/web1-g2-restore-evidence-gate.sh"
   "tests/scripts/test-web1-g2-restore-evidence-gate.sh"
   "knowledge-base/engineering/operations/runbooks/web1-g2-personal-data-restore-drill.md"
+  "scripts/check-tom4-rls-posture.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 
