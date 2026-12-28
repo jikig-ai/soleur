@@ -535,6 +535,7 @@ logs:
 discoverability_test:
   command: "bash scripts/worktree-flush-status.sh --self-test"
   expected_output: "FLUSH_STATUS_OK"
+  credentials_required: "Doppler soleur/prd_terraform BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}: the self-test reads the deploy script's log lines back from Better Stack Logs, which has no unauthenticated read surface, and no public endpoint shows them"
 ```
 
 Per-tree rows go to Better Stack only (the executor's container name is added to Vector's source, or they

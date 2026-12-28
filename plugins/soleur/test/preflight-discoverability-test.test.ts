@@ -3353,7 +3353,14 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // Logs via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform. NO SUBSTITUTE: Better Stack
   // Logs exposes no unauthenticated read surface, and no public endpoint proves live web-1/web-2 host-local private-network
   // TLS floor rows without SSH; a source grep proves only that the emitter exists. Genuine.
-  const BASELINE_DECLARED_PROBES = 131;
+  // 131 -> 132 on 2026-12-28 (Ref #12870, PR #14870; origin/main at 131): the new entry is
+  // `2026-12-27-feat-web1-worktree-flush-and-unflushed-count-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/worktree-flush-status.sh --self-test`) reads the deploy script's log lines from Better Stack Logs via
+  // BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform; run with them it prints FLUSH_STATUS_OK.
+  // NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read surface, and no public endpoint shows those lines.
+  // Genuine.
+  const BASELINE_DECLARED_PROBES = 132;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");
