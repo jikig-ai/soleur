@@ -376,6 +376,24 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     expect(factory).toHaveBeenCalledTimes(1);
   });
 
+  it("Case 6g: while the Query still answers an earlier message, a stopped routing turn does not make the next one close it", async () => {
+    const mock = createMockQuery();
+    const factory = vi.fn(() => mock.query);
+    const runner = createSoleurGoRunner({ queryFactory: factory, now: () => 0 });
+    readFileSpy.mockResolvedValueOnce(Buffer.from("pdf"));
+    extractPdfTextSpy.mockResolvedValueOnce({ text: "chapter text", truncated: false, pageCount: 12 });
+    selectChapterSpy.mockResolvedValueOnce({ kind: "selected", chapterIndex: 0, routingCostUsd: 0 });
+    selectChapterSpy.mockResolvedValueOnce(ownAccountStop("billing"));
+    selectChapterSpy.mockResolvedValueOnce({ kind: "ambiguous", routingCostUsd: 0 });
+    const second = makeEvents();
+    for (const [message, events] of [["one", makeEvents()], ["two", second], ["two again", makeEvents()]] as const) {
+      await runner.dispatch(baseDispatchArgs("c-answering", message, events));
+      await flushMicrotasks(12);
+    }
+    expect(second._text).toEqual([stoppedTurnCopy("errored")]);
+    expect(factory).toHaveBeenCalledTimes(1);
+  });
+
   it("Case 6f: a routing turn that stops after the next message was sent ends on its own events, as replaced", async () => {
     let stop!: (r: unknown) => void;
     const mock = createMockQuery();

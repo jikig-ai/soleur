@@ -1104,8 +1104,8 @@ async function startAgentSessionInner(
     sessionId: null,
   };
   registerSession(userId, conversationId, session, leaderId);
-  // Again here: the turn that registers last aborts the other one, so it is the newest even when its message came first.
-  if (turnId !== undefined) recordNewestTurn(conversationId, turnId);
+  // Again here: this turn has aborted the other one of its leader, so it is the newest even when its message came first.
+  if (existing && turnId !== undefined) recordNewestTurn(conversationId, turnId);
   // #14551: the row and the slot are then no longer this turn's. A turn of another leader does not abort this session.
   const replacedByNewerTurn = () => {
     const newest = newestTurn.get(conversationId);
@@ -2906,7 +2906,7 @@ are the requirements to implement.`;
           }
           // Idempotent keyed DELETE — safe even if archive-trigger or a
           // concurrent teardown already released the slot.
-          await releaseSlot(userId, conversationId);
+          if (!replacedByNewerTurn()) await releaseSlot(userId, conversationId);
           // Re-throw so the outer catch's existing side effects (client
           // `error` emit, sanitization, abort-vs-disconnect branching) still
           // fire. The outer catch's `failed`-status write is a no-op when

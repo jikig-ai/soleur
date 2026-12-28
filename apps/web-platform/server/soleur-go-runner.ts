@@ -3947,7 +3947,8 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
           });
           const replaced = state.events !== events;
           // The question never reached this Query. Without a session to resume, a cold start replays it from the saved messages.
-          if (!replaced && state.sessionId === null) state.nextDispatchCold = true;
+          // Not while the Query still answers an earlier message: the cold start would close it and cut that answer off.
+          if (!replaced && !state.turnOpen && state.sessionId === null) state.nextDispatchCold = true;
           const status = chatTurnEndStatus(stopped);
           try {
             events.onText(stoppedTurnCopy(stopped.outcome, stopped.stopReason) ?? "");

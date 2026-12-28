@@ -710,6 +710,22 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
     expect(slotReleases()).toEqual([]);
   });
 
+  test("a turn whose answer could not be saved, replaced during its status write, leaves the slot to the newer one", async () => {
+    const base = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => {
+      const chain = base(table);
+      if (table !== "conversations") return chain;
+      const update = (payload: { status?: string }) => {
+        if (payload.status === "failed") abortSession(USER, "conv-stop", "superseded");
+        return chain.update(payload);
+      };
+      return { ...chain, update };
+    });
+    mockMessagesInsert.mockImplementationOnce(() => ({ error: { message: "insert failed" } }) as never);
+    await run([f.init(), f.answer("the answer"), f.result()]);
+    expect(slotReleases()).toEqual([]);
+  });
+
   test("a founder who presses Stop while the turn is being finished gets no inbox item about it", async () => {
     await abortedWhileFinishing("user_requested_stop", f.apiError(529), f.API_ERRORS[529].text);
     expect(assistantRows()).toEqual([stoppedTurnCopy("errored")]);
@@ -803,6 +819,22 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
       await vi.waitFor(() => expect(slotReleases()).toHaveLength(1));
       expect(rowStatus(statusWrites)).toBe("failed");
       expect(stoppedCalls().map((c) => c.turnId)).toEqual([founderIds()[0]]);
+    });
+
+    test("a late start for another leader aborts nothing, so the turn of the later message is still the newest", async () => {
+      let go!: () => void;
+      let stop!: () => void;
+      plays({ ...overloaded, hold: new Promise<void>((r) => (stop = r)) }, { frames: [], hold: new Promise(() => {}) });
+      const slow = send(["cpo"], new Promise<void>((r) => (go = r)));
+      await vi.waitFor(() => expect(routeMessage).toHaveBeenCalledTimes(1));
+      await send(["cto"]);
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(1));
+      go();
+      await slow;
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(2));
+      stop();
+      await vi.waitFor(() => expect(stoppedCalls().map((c) => c.turnId)).toEqual([founderIds()[1]]));
+      abortSession(USER, team, "superseded");
     });
 
     test.each([
