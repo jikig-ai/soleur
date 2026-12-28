@@ -740,11 +740,13 @@ in_transit:
 - **5 mandatory v1 checks (`GDPR-Art-6`, `GDPR-Art-5e`, `GDPR-Art-17`, `GDPR-Art-17-caller`, `GDPR-Chapter-V`, `GDPR-Art-9`):** Zero Critical (Art. 9) findings; zero new PII columns, tables, FKs, or non-EEA vendors.
 - **Data-in-transit / Art. 32 check (`T-01`..`T-06`):** Net security strengthening (TLS 1.3 + `X25519MLKEM768` hybrid KEX on EU private-network scheduler link + zero-downtime cert rotation without plaintext `:8288` fallback). Advisory safeguard verified: `tls-health` new tokens (`tls_proto`, `tls_kex`) are closed-enum non-PII metadata (no payloads/headers/PEMs on the direct Better Stack phone-home channel), and `docs/legal/**` remains untouched pending Wave 4 `#13779`.
 
-## Operator Holds
+## Post-Merge Operator Sequence (Phase 6 — carried to PR 2)
 
-- Hold: Operator-authorizes: Live `inngest-host-replace` dispatch (`gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<live_id> -f reason="Wave 3.2 #13778: enable stunnel4 TLS 1.3 X25519MLKEM768 and KEX telemetry"`) after `plan_only=true` rehearsal succeeds (No Standing Delegation on Epic `#13780`; `confirm=` non-delegable).
-- Hold: Operator-authorizes: Live `cutover-inngest.yml -f op=resume` dispatch + human approval in `inngest-cutover` environment immediately after new `soleur-inngest` passes G3/G4 `bootstrap-done` (CPO-1).
-- Hold: Operator-authorizes: Post-resume web-platform release deploy (`gh workflow run web-platform-release.yml --ref main -f bump_type=patch`, or ride the next operator-authorized release) once `op=resume` completes so both `soleur-web-platform` and `soleur-web-2` emit post-`t_new_boot` `pqc_inngest_kex_probe` rows. (Zero production PQC benefit is live until Operator Holds 1–3 complete.)
+No pre-merge holds apply to PR 1 (zero live cloud/host mutations on merge; only in-place `proxy-tls.tf` `720 -> 0` + `apply-deploy-pipeline-fix.yml`). The three live acts below can only run AFTER PR 1 merges to `main` (per `operator-holds.md` §1, post-merge dispatches are carried to PR 2 rather than recorded as pre-merge holds on PR 1) and require explicit verbatim per-command operator authorization (No Standing Delegation on Epic `#13780`):
+
+1. Live `inngest-host-replace` dispatch (`gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<live_id> -f reason="Wave 3.2 #13778: enable stunnel4 TLS 1.3 X25519MLKEM768 and KEX telemetry"`) after `plan_only=true` rehearsal succeeds (`confirm=` non-delegable).
+2. Live `cutover-inngest.yml -f op=resume` dispatch + human approval in `inngest-cutover` environment immediately after new `soleur-inngest` passes G3/G4 `bootstrap-done` (CPO-1).
+3. Post-resume web-platform release deploy (`gh workflow run web-platform-release.yml --ref main -f bump_type=patch`, or ride the next operator-authorized release) once `op=resume` completes so both `soleur-web-platform` and `soleur-web-2` emit post-`t_new_boot` `pqc_inngest_kex_probe` rows. (Zero production PQC benefit is live until these post-merge acts complete.)
 
 ## Test Scenarios
 
