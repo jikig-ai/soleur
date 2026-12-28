@@ -1048,6 +1048,7 @@ This supersedes the 2026-10-01 bullet "Pre-existing, unchanged here" for the app
 - **Left open, tracked in #9914.** The PR plan job (`infra-validation.yml`) still reads `prd_terraform` under the tf-var layer for the
   `infra/github` root, and the root's README still carries stale local-apply recipes. Neither can write; a planted value shows up there as a
   plan difference.
+  > **Superseded 2026-12-28 (#14331):** the PR plan job now reads one name there, `HCLOUD_TOKEN_READONLY`. See the entry of that date.
 
 ### 2026-10-11 (#9454): `weakness-miner.yml::open-pr` is a fourth composite caller (narrow source, `infra-privileged`)
 
@@ -1844,8 +1845,8 @@ Appended; no status and no decision in this ADR changes, and **R2 stays open**. 
   `DOPPLER_TOKEN` (for `HCLOUD_TOKEN_READONLY`) and `pull-requests: write`.
 - **Accepted loss.** A replace or a destroy that only live state shows is no longer visible before the merge, and neither is a failed
   precondition on a value that is unknown until apply (for example the size of a server's `user_data`; the budget jobs measure that offline). The
-  comment says so. The destroy guard of the apply on `main` judges only the addresses that apply targets. The git-data, Inngest, registry
-  and bastion hosts are not among them: they are judged when their own dispatch runs, and until then the drift job is what shows a pending
+  comment says so. The destroy guard of the apply on `main` judges only the addresses that apply plans: its targets and what they
+  depend on. The git-data, Inngest, registry and bastion hosts are not among them: they are judged when their own dispatch runs, and until then the drift job is what shows a pending
   replace. `sentry-destroy-required` and `rundevoo-destroy-required` keep their stateful plans.
 - **The relays.** `relay-inngest-flip-read-token.sh` and `relay-inngest-write-token.sh` read the Terraform output with `TF_STATE_AWS_*` from
   `soleur-infra-privileged/prd`, under `--only-secrets`, in a clean shell. Neither uses `prd_terraform` for state any more. That pair can write state; the

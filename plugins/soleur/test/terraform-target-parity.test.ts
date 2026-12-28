@@ -84,7 +84,7 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // Exactly `grep -cE '^\s*test\(' plugins/soleur/test/terraform-target-parity.test.ts` (the final describe counts the
 // same pattern). Re-derive with that command and edit this constant in the same change as any added or removed test.
 // Only the latest step is kept here (git log has the rest): semgrep skips a file over 1,000,000 bytes.
-// 595 -> 597 (git-data volume protection, #14762, +2): GDV-1 and GDV-2 (hcloud_volume.git_data_luks carries both protections and the per-merge apply delivers them). Exact: grep -cE '^\s*test\(' = 597.
+// 597 -> 596 (#14331, net -1): the pins of the infra-validation plan job moved to pr-stateless-plan.test.sh and to TS18 of infra-validation-detect.test.sh. Exact: grep -cE '^\s*test\(' = 596.
 const TEST_FLOOR = 596;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(

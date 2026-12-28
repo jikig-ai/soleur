@@ -10,11 +10,11 @@
 # credential: do not add one here. A root that cannot be planned cold gets a .pr-plan-skip, never a state read.
 #
 # Exit 0: compared, or the base could not be planned (a ::warning:: says so). Exit 1: the head does not plan, or the
-# comparison did not finish; the named verdict is in the run log. From the moment the work directory exists, every exit
-# path writes a comment.md, except when the writing itself fails; then an old one is removed. HEAD must be the pull request's
-# merge commit (refs/pull/<n>/merge), whose first parent is the base.
+# comparison did not finish. The run log names a verdict, except after a signal or a failed shell command. From the moment
+# the work directory exists, every exit path writes a comment.md, except when the writing itself fails; then an old one is
+# removed. HEAD must be the pull request's merge commit (refs/pull/<n>/merge), whose first parent is the base.
 #
-# The caller supplies the five TF_VAR_* names in FORWARDED. Terraform sees those, a temporary HOME and nothing else.
+# The caller supplies the five TF_VAR_* names in FORWARDED. Terraform sees those, a temporary HOME and a few fixed settings.
 #
 # Guards: apps/web-platform/infra/pr-stateless-plan.test.sh (Guards 1 and 2).
 set -uo pipefail
@@ -135,7 +135,11 @@ terraform_closed() ( # <directory> <arguments...>
   exec timeout -k 10 "$((left > 1 ? left : 1))" terraform "$@"
 )
 in_time() { # <exit status of terraform_closed> <side>
-  [[ "$1" -ne 124 && "$1" -ne 137 ]] || refuse timed_out "terraform did not finish on the $2 within $TERRAFORM_BUDGET seconds in all"
+  # 137 is also what a child killed from outside gives, so the clock decides.
+  if [[ "$1" -eq 124 || ("$1" -eq 137 && $SECONDS -ge $TERRAFORM_BUDGET) ]]; then
+    refuse timed_out "terraform did not finish on the $2 within $TERRAFORM_BUDGET seconds in all. Run the job again; if it repeats, see above which call was slow"
+  fi
+  [[ "$1" -le 124 ]] || refuse terraform_stopped "terraform did not run to its end on the $2 (exit $1). Run the job again; if it repeats, see above"
 }
 
 side_dir() { printf '%s/%s/%s' "$WORK" "$1" "$ROOT"; }
@@ -158,6 +162,7 @@ extract_side() { # <side> <commit>
 strip_imports() { # <file>; appends to $WORK/imports.txt; non-zero when a block has an unexpected shape
   rm -f -- "$1.stripped" || return 1
   awk -v found="$WORK/imports.txt" '
+    !inside && /^[ \t]*\/\*.*\*\/[ \t]*import[ \t]*\{/ { bad = 1; exit }
     !inside && /^[ \t]*import[ \t]*\{[ \t]*((#|\/\/).*)?\r?$/ { match($0, /^[ \t]*/); indent = substr($0, 1, RLENGTH); inside = 1; to = 0; next }
     inside && index($0, indent "}") == 1 {
       if (!to || substr($0, length(indent) + 2) !~ /^[ \t]*((#|\/\/).*)?\r?$/) { bad = 1; exit }
@@ -229,7 +234,7 @@ plan_side() { # <side>: 0 planned, 2 the plan failed; everything else ends the r
   in_time "$rc" "$side"
   [[ $rc -eq 0 ]] || return 2
   log_fence_open
-  terraform_closed "$dir" show -json "$WORK/$side.tfplan" > "$WORK/$side.json" || rc=$?
+  { terraform_closed "$dir" show -json "$WORK/$side.tfplan" > "$WORK/$side.json"; } 2>&1 || rc=$?
   log_fence_close
   in_time "$rc" "$side"
   [[ $rc -eq 0 ]] || refuse show_failed "terraform show failed on the $side"
@@ -243,7 +248,7 @@ list_changed_files() {
   git diff -z --no-renames --ignore-submodules=none --name-only 'HEAD^1' HEAD -- "$ROOT/" "${READS[@]}" > "$WORK/changed" || return 1
   jq -Rs --arg prefix "$ROOT/" 'split("\u0000")[:-1] | map(ltrimstr($prefix))' "$WORK/changed" > "$WORK/changed.json" || return 1
   jq "$nested"'[.[] | select(nested | not)
-      | select(test("(^|/)(tests?|test-fixtures|__tests__)/|\\.(test|spec)\\.[^/]*$|\\.tftest\\.(hcl|json)$") | not)]' \
+      | select(test("(^|/)(tests?|test-fixtures|__tests__)/|\\.(test|spec)\\.(?!tf(\\.json)?$)[^/]*$|\\.tftest\\.(hcl|json)$") | not)]' \
     "$WORK/changed.json" > "$WORK/files.json" || return 1
   jq "$nested"'[.[] | select(nested) | sub("/[^/]*$"; "")] | unique' "$WORK/changed.json" > "$WORK/nested.json"
 }

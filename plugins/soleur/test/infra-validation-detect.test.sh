@@ -289,14 +289,23 @@ echo ""
 # --- TS18: the plan job's credentials and permissions (#14331 Guard 4) ---
 # PROPERTY. The job has exactly one way to a secret: one Doppler call that fetches HCLOUD_TOKEN_READONLY. The check allows
 # that and refuses every other form, instead of looking for forbidden names: `doppler run --name-transformer tf-var` or the
-# infra-credentials action would bring the Terraform state pair back without naming it. A secret or job token counts in every
-# expression form (`secrets.X`, `toJSON(secrets)`, `github['token']`, `toJSON(github)`), in a step or in the workflow's own
-# top-level keys. Accepted: the implicit token that a listed action reads by itself.
+# infra-credentials action would bring the Terraform state pair back without naming it. Every `${{ }}` in the job and in the
+# workflow's own top-level keys must be on a closed list, so no spelling of a secret or of the job token can pass. Comments in a
+# run block count too, because GitHub evaluates them. Accepted: the implicit token that a listed action reads by itself.
 echo "TS18: the plan job has one way to a secret, two permissions and a pull-request-only condition"
 plan_job_violations() { # <workflow>
-  python3 - "$1" <<'PY'
+  python3 - "$1" <<'PY' || echo "the check did not run"
 import re, sys, yaml
-TOKEN = re.compile(r"""\$\{\{[^}]*?(?:\bsecrets\b[^\s}]*|\bgithub\s*(?:\.\s*token\b|\[['"\s]*token|\)))""", re.I)
+TOP = {"github.workflow", "github.event_name == 'pull_request' && github.ref || github.sha", "github.event_name == 'pull_request'"}
+JOB = {"github.event.number || github.run_id", "matrix.directory", "env.TERRAFORM_VERSION", "secrets.DOPPLER_TOKEN", "runner.temp",
+       "fromJSON(needs.detect-changes.outputs.plan_directories)"}
+def expressions(value):
+    """Every expression in the raw strings of a YAML value. An opening without an end is returned as it stands."""
+    if isinstance(value, dict):
+        return [e for k, v in value.items() for e in expressions(k) + expressions(v)]
+    if isinstance(value, list):
+        return [e for v in value for e in expressions(v)]
+    return [e.strip() for e in re.findall(r"\$\{\{(.*?)(?:\}\}|\Z)", str(value), re.S)]
 try:
     workflow = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
     job = workflow["jobs"]["plan"]
@@ -318,10 +327,22 @@ for key in job:
     if key not in {"needs", "if", "runs-on", "timeout-minutes", "permissions", "strategy", "concurrency", "steps"}:
         print("job key: %s" % key)
 for key, value in workflow.items():
-    if key != "jobs" and TOKEN.search(yaml.safe_dump({"value": value})):
-        print("workflow %s: holds a secret" % key)
-calls, holders, scripts = [], [], 0
+    if key not in {"name", True, "permissions", "concurrency", "env", "jobs"}:
+        print("workflow key: %s" % key)
+    for expression in expressions(value) if key != "jobs" else []:
+        if expression not in TOP:
+            print("workflow %s: unlisted expression %s" % (key, expression))
+found = expressions(job)
+for expression in found:
+    if expression not in JOB:
+        print("unlisted expression: %s" % expression)
+if found.count("secrets.DOPPLER_TOKEN") != 1:
+    print("secrets.DOPPLER_TOKEN is used %d times" % found.count("secrets.DOPPLER_TOKEN"))
+calls, scripts = [], 0
 for index, step in enumerate(steps):
+    for key in step:
+        if key not in {"name", "id", "if", "uses", "with", "env", "run", "continue-on-error"}:
+            print("step key: %s" % key)
     uses = str(step.get("uses", "")).split("@")[0]
     if uses and uses not in {"actions/checkout", "hashicorp/setup-terraform", "DopplerHQ/cli-action", "marocchino/sticky-pull-request-comment"}:
         print("uses: %s" % uses)
@@ -329,17 +350,13 @@ for index, step in enumerate(steps):
         if step.get("with") != {"fetch-depth": 2, "persist-credentials": False}:
             print("checkout: %s" % step.get("with"))
     code = "\n".join(l for l in str(step.get("run", "")).split("\n") if not l.strip().startswith("#"))
-    code = re.sub(r'echo "::error[^\n]*', "", code)
+    code = re.sub(r'echo "::error[^"$`\n]*"', "", code)
     calls += re.findall(r"\bdoppler\b[^)\n]*", code)
     scripts += code.count("bash scripts/pr-stateless-plan.sh --root ")
     if re.search(r"\bterraform\b", code):
         print("run %d: calls terraform outside the script" % index)
-    rest = yaml.safe_dump({k: v for k, v in step.items() if k != "run"}) + code
-    holders += TOKEN.findall(rest)
 if [c.strip() for c in calls] != ["doppler secrets get HCLOUD_TOKEN_READONLY --plain 2>/dev/null"]:
     print("doppler calls: %s" % calls)
-if holders != ["${{ secrets.DOPPLER_TOKEN"]:
-    print("secret holders: %s" % holders)
 if scripts != 1:
     print("the comparison script is called %d times" % scripts)
 PY
@@ -365,9 +382,13 @@ job_mutant "a second doppler secrets get" "$STEP" $'      - run: KEY_ID=$(dopple
 job_mutant "doppler run with the tf-var transformer" "$STEP" $'      - run: doppler run --name-transformer tf-var -- true\n'"$STEP"
 job_mutant "the infra-credentials action" "$STEP" $'      - uses: ./.github/actions/infra-credentials\n'"$STEP"
 job_mutant "a second step with the Doppler token" "$STEP" $'      - run: "true"\n        env:\n          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}\n'"$STEP"
-for form in 'toJSON(secrets)' "github['token']" 'toJSON(github)' "secrets['ANY']" 'github.token'; do
+for form in 'toJSON(secrets)' "github['token']" 'toJSON(github)' "secrets['ANY']" 'github.token' 'secrets.DOPPLER_TOKEN || secrets.ANY' \
+  "format('{0}', secrets.ANY)" "format('}}', secrets.ANY)" 'toJSON(github.*)' 'github[env.K]'; do
   job_mutant "a step env with $form" "$STEP" $'      - run: "true"\n        env:\n          X: ${{ '"$form"$' }}\n'"$STEP"
 done
+job_mutant "a secret on an error line" "$STEP" $'      - run: echo "::error::${{ secrets.ANY }}"\n'"$STEP"
+job_mutant "a second fetch on an error line" "$STEP" $'      - run: echo "::error::$(doppler secrets get ANY --plain)"\n'"$STEP"
+job_mutant "a step shell that wraps the run in doppler" "$STEP" $'      - run: "true"\n        shell: doppler run -- bash {0}\n'"$STEP"
 workflow_env_mutant() { # <expression>: a secret in the workflow's top-level env reaches every step of the job
   python3 - "$WORKFLOW" "$FIX_PLAN/mutant.yml" "$1" <<'PY2'
 import sys
@@ -375,10 +396,13 @@ src, out, expression = sys.argv[1:4]
 text = open(src, encoding="utf-8").read()
 open(out, "w", encoding="utf-8").write(text.replace("\nenv:\n", "\nenv:\n  X: ${{ %s }}\n" % expression, 1) if text.count("\nenv:\n") == 1 else "")
 PY2
-  assert_eq "workflow env: holds a secret" "$(plan_job_violations "$FIX_PLAN/mutant.yml")" "top-level env with $1 RED"
+  assert_eq "workflow env: unlisted expression $1" "$(plan_job_violations "$FIX_PLAN/mutant.yml")" "top-level env with $1 RED"
 }
 workflow_env_mutant 'secrets.ANY'
 workflow_env_mutant 'github.token'
+workflow_env_mutant "format('{0}', secrets.ANY)"
+{ printf 'defaults:\n  run:\n    shell: doppler run -- bash {0}\n'; cat "$WORKFLOW"; } > "$FIX_PLAN/mutant.yml"
+assert_eq "workflow key: defaults" "$(plan_job_violations "$FIX_PLAN/mutant.yml")" "a workflow-level default shell RED"
 job_mutant "a Terraform call next to the script" "$STEP" $'      - run: terraform init\n'"$STEP"
 job_mutant "actions: read comes back" '      pull-requests: write' $'      pull-requests: write\n      actions: read'
 job_mutant "a second write scope" '      contents: read' '      contents: write'

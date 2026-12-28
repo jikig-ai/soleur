@@ -1637,7 +1637,7 @@ export function readPin(path: string): string | null {
     throw new AdminError(`cannot stat ${path}: ${e?.message ?? e}`);
   }
   const etag = normEtag(readSecretFile(path));
-  if (etag === "") throw new AdminError(`empty pin file: ${path}: refusing`);
+  if (etag === "") throw new AdminError(`empty pin file: ${path}: refusing. ${recoveryHint(path.replace(/\.pending$/, ""))}`);
   return etag;
 }
 

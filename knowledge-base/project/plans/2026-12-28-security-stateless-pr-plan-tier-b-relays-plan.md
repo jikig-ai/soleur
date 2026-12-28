@@ -743,7 +743,7 @@ new store. It narrows what a public comment can carry. No register entry changes
 
 | Risk | Handling |
 |---|---|
-| A change that forces a replace no longer shows before the merge | Accepted by the design ruling. The apply on main stops an unacknowledged destroy only for the addresses it targets. A host that only a dispatch applies (git-data, Inngest, registry, bastion) is judged when that dispatch runs; until then the drift job shows the pending replace. The comment says so, and its lists say where to look (ruling V1) |
+| A change that forces a replace no longer shows before the merge | Accepted by the design ruling. The apply on main stops an unacknowledged destroy only for the addresses it plans (its targets and their dependencies). A host that only a dispatch applies (git-data, Inngest, registry, bastion) is judged when that dispatch runs; until then the drift job shows the pending replace. The comment says so, and its lists say where to look (ruling V1) |
 | The owner's login cannot read `soleur-infra-privileged/prd`, so a relay fails during a recovery | An owner-authorized `verify` on 2026-12-22 read that config (archived plan of the flip-read cutover, `tierb_copy=equal`). The next owner-approved relay `preflight` measures it again. A relay names this cause as `tierb_unreadable` (rulings V4, V5) |
 | The real Hetzner catalogue answers differently from the stub | The PR's own `plan` run measures it (AC 1). If the web-platform root cannot plan cold in CI, stop and take it to the CTO agent; do not restore a state read |
 | A pin suite outside the affected set goes red only in CI | Files to Edit names the pins found by search; the full required checks run on the pushed head |

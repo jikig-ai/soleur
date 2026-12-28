@@ -670,7 +670,7 @@ login_refusal() {
 # The state read fails although the login works: every other cause is named, with the init that repairs a stale checkout.
 output_refusal() {
   has 'the output is not recorded yet' && has 'latest push run of apply-web-platform-infra.yml' && has 'state key pair was refused' && has 'initialised before the state bucket moved' \
-    && has 'network fault' && has 'terraform init -input=false -lockfile=readonly -reconfigure' && ! has tierb_unreadable && ! has 'doppler login' \
+    && has 'network fault' && has 'First run this init' && has 'If the init succeeds and this verdict comes back' && has 'terraform init -input=false -lockfile=readonly -reconfigure' && ! has tierb_unreadable && ! has 'doppler login' \
     && [[ "$(grep -c '^dp secrets --only-names' "$D/argv.log")" -eq 1 ]]
 }
 new_case pf-tiera; make_clone; assert_fixture_dir "$D"; tiera_only

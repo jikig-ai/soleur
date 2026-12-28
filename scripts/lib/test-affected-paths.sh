@@ -5973,10 +5973,11 @@ AFFECTED_APPS_WEB_PLATFORM_INFRA_INNGEST_LUKS_SOLE_COPY_PATHS=(
 )
 
 # apps/web-platform/infra/pr-stateless-plan-projection (#14331, Guard 1) — the suite runs the script pair and yaml-parses the
-# workflow through $REPO_TOP variables, which neither argv nor the name stem reaches.
+# workflow through $REPO_TOP variables, which neither argv nor the name stem reaches. Its census reads the code of every planned root.
 AFFECTED_APPS_WEB_PLATFORM_INFRA_PR_STATELESS_PLAN_PROJECTION_PATHS=(
   ".github/workflows/infra-validation.yml"
-  "apps/web-platform/infra/pr-stateless-plan.test.sh"
+  "apps/web-platform/infra/"
+  "infra/github/"
   "plugins/soleur/test/lib/git-fixture-env.sh"
   "scripts/pr-stateless-plan.sh"
   "scripts/lib/pr-stateless-plan.jq"

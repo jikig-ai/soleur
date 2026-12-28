@@ -2035,7 +2035,7 @@ export AWS_ACCESS_KEY_ID=$(doppler secrets get TF_STATE_AWS_ACCESS_KEY_ID -p sol
 export AWS_SECRET_ACCESS_KEY=$(doppler secrets get TF_STATE_AWS_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd --plain)
 ```
 
-For read-only invocations (`plan`, `init`, `state pull`, `refresh`) the `prd_terraform` `AWS_*`
+For read-only invocations (`plan`, `init`, `state pull`) the `prd_terraform` `AWS_*`
 pair suffices today. *Dated note, 2026-12-28 (#14331):* that ends when the pair loses its read of
 `soleur-terraform-state` (planned, on the owner's go). Write nothing new that depends on it; use the
 Tier-B pair above. One wrinkle worth naming so it is not mistaken for the credential path: the inner

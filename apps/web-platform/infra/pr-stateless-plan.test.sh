@@ -8,7 +8,7 @@
 #   code, against an empty local backend, with the same inputs and a closed environment.
 #
 # TWO MODES. Without an argument the whole suite runs (infra-validation.yml, job deploy-script-tests, which has Terraform).
-# `--projection-only` runs the rows that need jq and the workflow file only; scripts/test-all.sh runs it, so that part of
+# `--projection-only` runs the rows that need no Terraform (jq, python3, the workflow file and the code of the planned roots); scripts/test-all.sh runs it, so that part of
 # Guard 1 sits in the required `test` check. In the full mode a missing Terraform is a failure when CI=true, never a skip.
 #
 # HOW A LEAK IS SEEN. The planted secret uses only characters that the filter keeps and sorts before every address, so
@@ -348,7 +348,7 @@ echo "=== Guard 2: the files that a planned root reads from outside its director
 # ---------------------------------------------------------------------------------------------------------------------
 
 outside_reads() { # <script> <repository>: every path that leaves a planned root and is not in OUTSIDE, and every stale entry
-  python3 - "$1" "$2" <<'PY'
+  python3 - "$1" "$2" <<'PY' || echo "the census did not run"
 import os, re, sys
 script, top = sys.argv[1:3]
 text = open(script, encoding="utf-8").read()
@@ -370,11 +370,13 @@ for root in roots:
     for directory, _, names in os.walk(os.path.join(top, root, "modules")):
         files += [os.path.join(directory, f) for f in names]
     for path in sorted(files):
+        if os.path.islink(path) or path.endswith(".tf.json"):
+            print("%s is a link or JSON, which this check cannot follow" % os.path.relpath(path, top))
         if not path.endswith(".tf"):
             continue
         code = "\n".join(re.sub(r"^\s*(#|//).*", "", line) for line in open(path, encoding="utf-8").read().split("\n"))
         where = os.path.relpath(path, top)
-        for word in re.findall(r"\bpath\.(?:root|cwd)\b|\b(?:abspath|pathexpand)\(", code):
+        for word in re.findall(r'\bpath\.(?:root|cwd)\b|\b(?:abspath|pathexpand)\(|\bpath\.module\b(?!\}|\s*$)|[\x22]\./\.\./', code, re.M):
             print("%s uses %s, which this check cannot follow" % (where, word))
         for relative in re.findall(r'\$\{path\.module\}(/[^"$]*)', code) + re.findall(r'"(\.\./[^"]*)"', code):
             target = os.path.relpath(os.path.join(os.path.dirname(path), relative.lstrip("/")), top)
@@ -393,6 +395,18 @@ eq "G2.17 RED: an unlisted read" "$(outside_reads "$dir/$SH_REL" "$REPO_TOP")" "
 dir="$(mutant "G2.17-stale" sh $'apps/web-platform/infra apps/keyward/host/release-generation\n' $'apps/web-platform/infra apps/keyward/host/release-generation\ninfra/github gone\n')"
 landed "G2.17-stale" "$dir"
 eq "G2.17 RED: a stale entry" "$(outside_reads "$dir/$SH_REL" "$REPO_TOP")" "stale: infra/github gone"
+dir="$WORK/census"
+assert_fixture_dir "$dir"
+mkdir -p "$dir/apps/a/infra" "$dir/infra/b"
+printf 'locals {\n  a = file("./../../pin")\n  b = file("${ path.module }/../../pin")\n  c = file(format("%%s/../../pin", path.module))\n}\n' > "$dir/apps/a/infra/main.tf"
+printf 'locals {}\n' > "$dir/infra/b/main.tf" && ln -s main.tf "$dir/infra/b/link.tf" && printf '{}\n' > "$dir/infra/b/more.tf.json"
+printf 'OUTSIDE="\n"\n' > "$dir/none.sh"
+eq "G2.17: a read or a file that the census cannot follow is reported, not passed over" "$(outside_reads "$dir/none.sh" "$dir")" \
+  "apps/a/infra/main.tf uses \"./../, which this check cannot follow
+apps/a/infra/main.tf uses path.module, which this check cannot follow
+apps/a/infra/main.tf uses path.module, which this check cannot follow
+infra/b/link.tf is a link or JSON, which this check cannot follow
+infra/b/more.tf.json is a link or JSON, which this check cannot follow"
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Full mode: the real script on scratch repositories with a real merge commit
@@ -527,6 +541,7 @@ EOF
     printf 'terraform {\n  backend "s3" {\n    bucket = "%s"\n    key    = "k"\n    region = "auto"\n  }\n}\nresource "terraform_data" "a" {}\noutput "o" {\n  value = "%s"\n}\n' \
       "$side" "$side" > "$CASE_DIR/$side/$ROOT/main.tf"
   done
+  printf 'locals {\n  a = 1\n}\n' > "$CASE_DIR/head/$ROOT/named.test.tf" # Terraform loads it, whatever its name says
   build_case
 
   # --- a file outside the root that the root reads; the base does not have the second file ---
@@ -545,6 +560,7 @@ EOF
     for side in base head; do printf 'resource "terraform_data" "a" {}\n' > "$CASE_DIR/$side/$ROOT/main.tf"; done
     printf 'untouched\n' > "$WORK/$c.victim"
     ln -s "$WORK/$c.victim" "$CASE_DIR/head/$ROOT/zz_pr_stateless_override.tf"
+    ln -s "$WORK/$c.victim" "$CASE_DIR/head/$ROOT/main.tf.stripped"
     build_case
   done
 
@@ -597,13 +613,15 @@ EOF
   build_case
   # Import blocks: two shapes and a JSON file that are refused, then legal shapes (a provider argument, and comments on the
   # lines of the braces and of `to`).
-  for c in json-import one-line-import import-without-to import-shapes; do
+  for c in json-import one-line-import import-without-to import-tail import-comment import-shapes; do
     new_case "$c"
     for side in base head; do printf 'resource "terraform_data" "a" {}\n' > "$CASE_DIR/$side/$ROOT/main.tf"; done
     case "$c" in
       json-import) printf '{"import": [{"to": "terraform_data.a", "id": "x"}]}\n' > "$CASE_DIR/head/$ROOT/more.tf.json" ;;
       one-line-import) printf 'import { to = terraform_data.a }\n' >> "$CASE_DIR/head/$ROOT/main.tf" ;;
-      import-without-to) printf 'import {\n  id = "x"\n}\n' >> "$CASE_DIR/head/$ROOT/main.tf" ;;
+      import-without-to) printf 'import {\n  to = terraform_data.a\n  id = "x"\n}\nimport {\n  id = "x"\n}\n' >> "$CASE_DIR/head/$ROOT/main.tf" ;;
+      import-tail) printf 'import {\n  to = terraform_data.a\n  id = "x"\n} locals {}\n' >> "$CASE_DIR/head/$ROOT/main.tf" ;;
+      import-comment) printf '/* why */ import {\n  to = terraform_data.a\n  id = "x"\n}\n' >> "$CASE_DIR/head/$ROOT/main.tf" ;;
       import-shapes) printf 'import { # why\n  provider = terraform\n  to       = terraform_data.a # which\n  id       = "x"\n} # end\n' >> "$CASE_DIR/head/$ROOT/main.tf" ;;
     esac
     build_case
@@ -625,7 +643,8 @@ EOF
 printf '%s\n' "$*" >> "$record/argv"
 compgen -e >> "$record/names"
 printf '%s\n' "${TF_VAR_hcloud_token-unset}" >> "$record/token"
-if [[ -e "$record/slow" ]]; then sleep 60; fi
+if [[ -e "$record/slow" ]]; then sleep 4; fi
+if [[ -e "$record/killed" ]]; then kill -9 $$; fi
 if [[ "$1" == show ]]; then "$real" "$@" | tee -a "$record/show.json"; exit "${PIPESTATUS[0]}"; fi
 exec "$real" "$@"
 WRAP
@@ -689,8 +708,9 @@ base_exists=0 head_exists=0 base_planned=0'
   script_mutant "G2.18-link-followed" override-link-mutant 'rm -f -- "$dir/$OVERRIDE"' ':'
   # Not faults: the same script with a list and a budget that fit a scratch root.
   script_mutant "variant-outside" outside $'OUTSIDE="\n' $'OUTSIDE="\ninfra/demo shared/pin\ninfra/demo shared/late\n'
-  script_mutant "variant-budget" quiet 'TERRAFORM_BUDGET=420' 'TERRAFORM_BUDGET=2'
+  script_mutant "variant-budget" quiet 'TERRAFORM_BUDGET=420' 'TERRAFORM_BUDGET=7' # each call takes 4 seconds, so only a shared budget ends it
   mkdir -p "$WORK/run-variant-budget" && : > "$WORK/run-variant-budget/slow"
+  mkdir -p "$WORK/run-killed" && : > "$WORK/run-killed/killed"
 
   # Bounded parallel runs; every run writes its own directory.
   JOBS=4
@@ -701,7 +721,8 @@ base_exists=0 head_exists=0 base_planned=0'
     if [[ $running -ge $JOBS ]]; then wait -n; running=$((running - 1)); fi
   }
   for c in main quiet new deleted deleted-unplanned base-unplanned head-unplanned base-init empty second-state odd-import \
-    code-only outside override-link module-state json-import one-line-import import-without-to import-shapes; do start "$c" "$c" "$REPO_TOP"; done
+    code-only outside override-link module-state json-import one-line-import import-without-to import-tail import-comment import-shapes; do start "$c" "$c" "$REPO_TOP"; done
+  start killed quiet "$REPO_TOP"
   for m in "${!MUTANT_DIR[@]}"; do [[ -d "${MUTANT_DIR[$m]}" ]] && start "$m" "${MUTANT_CASE[$m]}" "${MUTANT_DIR[$m]}"; done
   wait
 
@@ -750,7 +771,7 @@ base_exists=0 head_exists=0 base_planned=0'
   C="$(comment_of code-only)"
   eq "code only: green" "$(rc_of code-only)" "0"
   has "code only: the headline warns" "$C" "no compared attribute of a managed resource changed. The files below may still change a host."
-  has "code only: the .tf file is listed" "$C" $'```text\nmain.tf\n```'
+  has "code only: the .tf file is listed" "$C" $'```text\nmain.tf\nnamed.test.tf\n```'
   C="$(comment_of variant-outside)"
   eq "outside file: green" "$(rc_of variant-outside)" "0"
   has "outside file: its content is compared" "$C" "terraform_data.a: input"
@@ -791,6 +812,9 @@ base_exists=0 head_exists=0 base_planned=0'
   refused odd-import import_not_stripped
   refused one-line-import import_not_stripped
   refused import-without-to import_not_stripped
+  refused import-tail import_not_stripped
+  refused import-comment import_not_stripped
+  refused killed terraform_stopped
   refused module-state undeclared_state_read
   refused json-import unread_tf_json
   refused variant-budget timed_out
@@ -840,7 +864,7 @@ echo
 # Measured counts, moved up by hand when rows are added: 65 rows in both modes, 137 more in the full mode.
 # FULL_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 FULL_RAN="${FULL_RAN:-0}"
-MIN_CASES=$((65 + 137 * FULL_RAN))
+MIN_CASES=$((66 + 146 * FULL_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'pr-stateless-plan: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1

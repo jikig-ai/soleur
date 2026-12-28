@@ -115,6 +115,7 @@ see what moved.
   infra-validation, a full untargeted apply) plans a destroy of the live flag.
   > **Amended 2026-12-28 (#14331):** the `infra-validation.yml` PR plan is no longer one of these. It plans against an empty state, so it can
   > propose no destroy. The drift detector and a full untargeted apply still can.
+
   The job plans with the value as an explicit `TF_VAR_inngest_link_tls`, so the gate is correct whichever way Doppler resolves, and a failed or cancelled apply restores the key to its prior state. `off` is
   idempotent and fails the job if the key survives the apply. The G1 phrase "the 30-minute lease is the real control" is superseded: the
   lease bounds only how long a stuck `pending` can make new deploys resolve https; the revert step and `action=off` are what move a running

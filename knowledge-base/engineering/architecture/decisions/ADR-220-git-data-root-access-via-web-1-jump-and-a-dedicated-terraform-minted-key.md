@@ -276,6 +276,8 @@ allow-set.
 - PR-branch `plan` runs can already read the web-platform root state. This is a pre-existing
   exposure: this ADR bounds it with the custody goal but does not remove it (D2 known gaps).
 
+  > **Amended 2026-12-28 (#14331):** the `plan` job no longer reads it. A branch still can, with the Tier-A pair, until that pair is revoked.
+
 ## Cost Impacts
 
 None. #8189 adds one Doppler config, a service token or OIDC identity, and one Hetzner SSH key

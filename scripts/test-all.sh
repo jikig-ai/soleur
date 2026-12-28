@@ -7485,7 +7485,7 @@ if want_scripts; then
   run_suite "tests/scripts/trio-baseline-census" bash tests/scripts/test-trio-baseline-census.sh
   # #11294: the random_* id redaction filter that keeps a random_id's key bytes out of every public terraform log, issue and comment.
   run_suite "tests/scripts/tf-redact-random-ids" bash tests/scripts/test-tf-redact-random-ids.sh
-  # #14331 Guard 1 (no value reaches the PR plan comment): the rows that need only jq and the workflow file, registered HERE so they
+  # #14331 Guard 1 (no value reaches the PR plan comment): the rows that need no Terraform, registered HERE so they
   # block merge through the required `test` context. The full suite, which needs Terraform, runs in infra-validation.yml
   # (deploy-script-tests), hence its DOUBLE_COVERED_ACK entry in scripts/lint-orphan-test-suites.sh.
   run_suite "apps/web-platform/infra/pr-stateless-plan-projection" bash apps/web-platform/infra/pr-stateless-plan.test.sh --projection-only

@@ -358,7 +358,7 @@ login_refusal() {
 # The state read fails although the login works: every other cause is named, with the init that repairs a stale checkout.
 output_refusal() {
   has 'the output is not recorded yet' && has 'check the latest push run of apply-' && has 'state key pair was refused' && has 'initialised before the state bucket moved' \
-    && has 'network fault' && has 'terraform init -input=false -lockfile=readonly -reconfigure' && ! has tierb_unreadable && ! has 'doppler login' && ! has SYNTH_LISTED_NAME \
+    && has 'network fault' && has 'First run this init' && has 'If the init succeeds and this verdict comes back' && has 'terraform init -input=false -lockfile=readonly -reconfigure' && ! has tierb_unreadable && ! has 'doppler login' && ! has SYNTH_LISTED_NAME \
     && [[ "$(grep -c '^dp secrets --only-names' "$D/argv.log")" -eq 1 ]]
 }
 for st in preflight relay-env-secret verify; do
@@ -436,7 +436,7 @@ for kind in differs empty shape; do
 done
 new_case late-unreadable; plan_only; : > "$D/tf-output.2"; apply_now
 r=1; refused_write output_shape && r=0
-check "$r" "w.8 the decision read failing inside the approved apply refuses, zero writes"
+check "$r" "w.8 the decision read coming back empty inside the approved apply refuses, zero writes"
 for want in output_unreadable tierb_unreadable; do
   new_case "late-$want"; plan_only; : > "$D/tf-fail.3"
   [[ "$want" == "output_unreadable" ]] || : > "$D/nolist"
