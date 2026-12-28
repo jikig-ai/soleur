@@ -92,7 +92,9 @@ cmd_fetch() {
   # 1. List. The exact-name filter only; the repo-wide listing is not used. A failed, hung or
   #    malformed listing is an unreadable store, never "no prior artifact", under either BOOTSTRAP value.
   local list_rc=0
-  timeout "$list_timeout" gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${STREAK_ARTIFACT_NAME}&per_page=100" \
+  #    Page 1 only: the API returns newest first and only the latest eligible artifact is read, so
+  #    paginating every retained artifact on every run grows without bound (#13699).
+  timeout "$list_timeout" gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${STREAK_ARTIFACT_NAME}&per_page=100" \
     > "$tmp/list.raw" 2> /dev/null || list_rc=$?
   [ "$list_rc" -ne 124 ] || die "artifact listing timed out after ${list_timeout}s; the streak store is unreadable"
   [ "$list_rc" -eq 0 ] || die "artifact listing failed (gh exited ${list_rc}); the streak store is unreadable, which is not the same as empty"
