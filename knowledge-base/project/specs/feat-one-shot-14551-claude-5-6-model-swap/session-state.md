@@ -44,3 +44,4 @@ Correction, 2026-12-28: the lead had filed the second row as "not data loss". Th
 
 - fix-round-cap: capped escalations=2 cap=2 source=tally shas=c5cabd92dc,1edf6d5324 post_cap=1
 - First capped seat, over `2df3ea29a4`: one P1. The first fix of the document path could still be passed; the second one strips the path before it is joined, so one path is checked, read and shown.
+- Second capped seat, over `c96335ffab`: no P1, three P3, added to #14878. 2000 random runs of messages, texts, results and chapter choices through the real dispatcher, runner and client lost no text.
