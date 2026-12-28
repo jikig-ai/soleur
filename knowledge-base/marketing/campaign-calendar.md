@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-21
+last_updated: 2026-12-28
 ---
 
 # Campaign Calendar
@@ -29,13 +29,9 @@ Rolling view of content distributions. Auto-generated from `distribution-content
 
 | Title | Type | Original Date | Channels | Status |
 |-------|------|---------------|----------|--------|
+| Production Readiness Checklist for Non-Technical Founders | pillar | 2026-12-17 | discord, x, bluesky, linkedin-company | stale |
+| Your Freelancer or Agency Just Handed Over the Codebase. Here Is What to Check First. | pillar | 2026-12-15 | discord, x, bluesky, linkedin-company | stale |
 | AI Agent Platform vs. AI Organization: Which One Runs Your Company? | pillar | 2026-12-08 | discord, x, bluesky, linkedin-company | stale |
-
-## Draft
-
-| Title | Type | Publish Date | Channels | Status |
-|-------|------|--------------|----------|--------|
-| A Static Scanner Can Pin a Corpus, Not Prove Runtime Confinement (#14410) | engineering-deep-dive | 2026-12-23 (tentative; reset after merge and exact-head verification) | github, discord, bluesky, hackernews | draft |
 
 ## Stale Draft — needs approval
 
@@ -45,13 +41,15 @@ Rolling view of content distributions. Auto-generated from `distribution-content
 
 | Title | Type | Age (days) | Channels | Status |
 |-------|------|------------|----------|--------|
-| Show HN: Soleur — open-source agents that call APIs, not browsers | hn-show | 241 | unknown | draft |
-| A CLI Hint on Stderr Can Switch Off Your Script's Branches | spoke | 22 | unknown | draft |
+| Show HN: Soleur — open-source agents that call APIs, not browsers | hn-show | 248 | unknown | draft |
+| A CLI Hint on Stderr Can Switch Off Your Script's Branches | spoke | 29 | unknown | draft |
 
 ## Published
 
 | Title | Type | Publish Date | Channels | Status |
 |-------|------|--------------|----------|--------|
+| Clearer recovery when a workspace GitHub connection is not enabled | feature-launch | 2026-12-24 | x, bluesky | published |
+| A Static Scanner Can Pin a Corpus, Not Prove Runtime Confinement | engineering-deep-dive | 2026-12-22 | github, discord, bluesky, hackernews | published |
 | Your AI Team Remembers Past Company Decisions by Meaning | announcement | 2026-12-11 | discord, x, linkedin-personal | published |
 | An Approval Only Covers the Version It Saw | pillar | 2026-12-09 | x, bluesky, linkedin-personal, discord | published |
 | Meaning-based knowledge recall right inside your workflow | feature-launch | 2026-12-08 | x, bluesky | published |

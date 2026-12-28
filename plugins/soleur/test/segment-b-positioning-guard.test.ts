@@ -84,6 +84,7 @@ import {
 } from "fs";
 import { tmpdir } from "os";
 import { attributeTexts, builtSite, ldBodies, REPO_ROOT, tagAttrs } from "./lib/built-site";
+import { DEFAULT_PACKAGE_META, buildMarketIndex } from "../scripts/dsh-market-index.ts";
 import {
   decodeEntities,
   elementEnd,
@@ -848,7 +849,7 @@ export function classify(rel: string, symlink = false): Classified {
   if (symlink) return { rel, kind: "red", reason: "symlink in the build (not followed; its target is unscanned)" };
   if (MUST_SCAN_NAMES.has(name)) return { rel, kind: "red", reason: `${name} configures what Cloudflare serves; it must be scanned by Guard 1 before it may ship` };
   if (rel.endsWith(".html")) return { rel, kind: "scanned", reason: "html" };
-  if (rel === "llms.txt" || rel === "blog/feed.xml") return { rel, kind: "scanned", reason: rel };
+  if (rel === "llms.txt" || rel === "blog/feed.xml" || rel === "dsh/index.json") return { rel, kind: "scanned", reason: rel };
   const ext = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
   if (ASSET_NAMES.has(rel) || ASSET_EXT.has(ext)) return { rel, kind: "asset", reason: `asset allowlist (${ASSET_NAMES.has(rel) ? rel : "." + ext})` };
   return { rel, kind: "red", reason: "unclassified file: add a scan for it or put it on the asset allowlist with a reason" };
@@ -916,6 +917,29 @@ export function scanSite(site: string): SiteScan {
       violations.push(...scanSentences(units, f.rel, { claims: true, caasAny: true }));
       continue;
     }
+    if (f.rel === "dsh/index.json") {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(readFileSync(f.abs, "utf8"));
+      } catch (err) {
+        violations.push({
+          where: f.rel,
+          rule: "invalid-json",
+          text: err instanceof Error ? err.message : String(err),
+        });
+        continue;
+      }
+      const strings: string[] = [];
+      walkJson(parsed, () => {}, strings);
+      const units = strings.flatMap((s) => sentencesOf(s));
+      violations.push(...scanSentences(units, f.rel, { claims: true, caasAny: true }));
+      for (const s of strings) {
+        if (OFFSITE_AI_ORG.test(s)) {
+          violations.push({ where: f.rel, rule: "offsite-ai-organization", text: s });
+        }
+      }
+      continue;
+    }
     const page = html.get(f.rel) as string;
     if (isPreCutoffPost(f.rel, page)) {
       c.reason = "html (pre-cutoff post: article body is a dated record; layout scanned)";
@@ -955,6 +979,8 @@ const OFFSITE_STATIC_FILES = [
   ".agents/plugins/marketplace.json",
   ".cursor-plugin/marketplace.json",
   "infra/github/soleur-marketplace-manifest.json",
+  "packages/dsh-plugin/package.json",
+  "packages/dsh-plugin/README.md",
   "packages/opencode-plugin/package.json",
   "packages/opencode-plugin/README.md",
   "plugins/soleur/commands/help.md",
@@ -1798,7 +1824,7 @@ describe("Guard 1 harness", () => {
     }
   });
 
-  test("off-site scanner mutation harness: rows 1-4 (retired prices incl .00, JSX/query/multi-line /pricing & AI org, exact missing roots/files, second-member component/manifest, entity-decoded template, symlinks, README)", () => {
+  test("off-site scanner mutation harness: rows 1-5 (retired prices incl .00, JSX/query/multi-line /pricing & AI org, exact missing roots/files, second-member component/manifest, entity-decoded template, symlinks, README, DSH package & market index)", () => {
     const seedCleanRoot = (dir: string) => {
       mkdirSync(join(dir, "apps/web-platform/app"), { recursive: true });
       mkdirSync(join(dir, "apps/web-platform/components"), { recursive: true });
@@ -1809,6 +1835,7 @@ describe("Guard 1 harness", () => {
       mkdirSync(join(dir, ".agents/plugins"), { recursive: true });
       mkdirSync(join(dir, ".cursor-plugin"), { recursive: true });
       mkdirSync(join(dir, "infra/github"), { recursive: true });
+      mkdirSync(join(dir, "packages/dsh-plugin"), { recursive: true });
       mkdirSync(join(dir, "packages/opencode-plugin"), { recursive: true });
       writeFileSync(join(dir, "apps/web-platform/app/layout.tsx"), 'export const desc = "AI Engineering Department";\n');
       writeFileSync(join(dir, "apps/web-platform/components/a-clean.tsx"), 'export const ok = "Beta Program";\n');
@@ -1818,6 +1845,8 @@ describe("Guard 1 harness", () => {
       writeFileSync(join(dir, ".agents/plugins/marketplace.json"), '{"name":"soleur"}\n');
       writeFileSync(join(dir, ".cursor-plugin/marketplace.json"), '{"name":"soleur"}\n');
       writeFileSync(join(dir, "infra/github/soleur-marketplace-manifest.json"), '{"name":"soleur-marketplace","description":"AI Engineering Department"}\n');
+      writeFileSync(join(dir, "packages/dsh-plugin/package.json"), '{"name":"@soleur/dsh","description":"Soleur plugin bundle for DSH"}\n');
+      writeFileSync(join(dir, "packages/dsh-plugin/README.md"), "# @soleur/dsh\n\nYour AI Engineering Department.\n");
       writeFileSync(join(dir, "packages/opencode-plugin/package.json"), '{"name":"@soleur/opencode","description":"AI Engineering Department"}\n');
       writeFileSync(join(dir, "packages/opencode-plugin/README.md"), "# @soleur/opencode\n\nYour AI Engineering Department.\n");
       writeFileSync(join(dir, "plugins/soleur/commands/help.md"), "Soleur - Your AI Engineering Department\n");
@@ -1923,6 +1952,70 @@ describe("Guard 1 harness", () => {
           "packages/opencode-plugin/package.json:offsite-ai-organization",
           "README.md:offsite-retired-readme-lead",
         ]),
+      );
+    });
+
+    // Row 5 (#14822): packages/dsh-plugin/{package.json,README.md} and built _site/dsh/index.json are scanned (clean passes, retired CaaS / AI org / invalid JSON fail RED)
+    withTempDir("segment-b-dsh-offsite-", (dir) => {
+      seedCleanRoot(dir);
+      writeFileSync(
+        join(dir, "packages/dsh-plugin/package.json"),
+        '{"name":"@soleur/dsh","description":"Soleur AI organization bundle"}\n',
+      );
+      writeFileSync(
+        join(dir, "packages/dsh-plugin/README.md"),
+        "# @soleur/dsh\n\nCompany-as-a-Service for solo founders.\n",
+      );
+      const byWhere = scanOffSiteSources(dir).violations.map((v) => `${v.where.split(":")[0]}:${v.rule}`);
+      expect(byWhere).toEqual(
+        expect.arrayContaining([
+          "packages/dsh-plugin/package.json:offsite-ai-organization",
+          "packages/dsh-plugin/README.md:offsite-caas",
+        ]),
+      );
+    });
+
+    withTempDir("segment-b-dsh-market-index-", (siteDir) => {
+      mkdirSync(join(siteDir, "dsh"), { recursive: true });
+      expect(classify("dsh/index.json")).toEqual({ rel: "dsh/index.json", kind: "scanned", reason: "dsh/index.json" });
+      expect(classify("dsh/other.json").kind).toBe("red");
+
+      writeFileSync(
+        join(siteDir, "dsh/index.json"),
+        JSON.stringify(
+          buildMarketIndex(DEFAULT_PACKAGE_META, [
+            {
+              version: "3.480.0",
+              publishTimestamp: 1798416000,
+              source: { type: "npm" },
+              engines: { dsh: ">=1.0.0" },
+            },
+          ]),
+        ),
+      );
+      const cleanScan = scanSite(siteDir);
+      expect(cleanScan.scanned).toContain("dsh/index.json");
+      expect(cleanScan.violations).toEqual([]);
+
+      writeFileSync(
+        join(siteDir, "dsh/index.json"),
+        JSON.stringify({
+          format: 1,
+          title: "Soleur AI organization",
+          plugins: [{ name: "@soleur/dsh", description: "Company-as-a-Service for solo founders." }],
+        }),
+      );
+      const dirtyRules = scanSite(siteDir).violations.map((v) => `${v.where}:${v.rule}`);
+      expect(dirtyRules).toEqual(
+        expect.arrayContaining([
+          "dsh/index.json:offsite-ai-organization",
+          "dsh/index.json:caas-as-current-offer",
+        ]),
+      );
+
+      writeFileSync(join(siteDir, "dsh/index.json"), "{not-valid-json");
+      expect(scanSite(siteDir).violations.map((v) => `${v.where}:${v.rule}`)).toContain(
+        "dsh/index.json:invalid-json",
       );
     });
   });
