@@ -1,6 +1,6 @@
 # Decisions: feat-one-shot-14651-affected-prepass-nul-and-killed-stage
 
-All rows are technical and were ruled during planning (2026-12-27). Nothing here waits on the operator. Earlier rulings this work rests on (D26, D31, D32) are in the archived decisions of #13221.
+All rows are technical. E1 to G2 were ruled during planning (2026-12-27), the rows below G2 after the review panel (2026-12-28). Nothing here waits on the operator. Earlier rulings this work rests on (D26, D31, D32) are in the archived decisions of #13221.
 
 ## Decision Classes
 
@@ -20,3 +20,21 @@ All rows are technical and were ruled during planning (2026-12-27). Nothing here
 | F4 the `unrecordable` marker in the broken mark | technical | Ruled by CTO agent, 2026-12-27: keep it, with a comment and a row in the derive-cache suite - `_ADC_REC_BAD` is reset for each registration, so without the marker a later change that lets the walk go on would store narrower records unseen |
 | G1 what the message says and which status is reported (amends F1) | technical | Ruled by CTO agent, 2026-12-27: two texts: status 129 to 192 says run once more, any other says fix it first; `status=` and a cleaned `at=` go on the stdout record; the last bad stage is reported - "commit again" is wrong for a permanent fault and would start the full battery each time, and a SIGPIPE in the first stage can hide the cause |
 | G2 what the declared list may hold (amends E6) | technical | Ruled by CTO agent, 2026-12-27: gained edges, probes and reads, order changes and a bit from 0 to 1; any loss, class change or bit from 1 to 0 is refused by the checker even when listed; both sides read one named tree with `SOLEUR_AFFECTED_DERIVE_CACHE=0` - a gained probe only makes a record go stale sooner |
+| SE-1 a failed write certifies a narrower derive record | technical | Ruled by CTO agent, 2026-12-28: fix here: build the body in a variable, take the sum from the variable, write body, sum and end with one checked `printf`, bytes unchanged - same property as Guard 1, whose assembly now names `_adc_store` |
+| E8-r `_infra_trigger_hit` | technical | Ruled by CTO agent, 2026-12-28: amended - string test in place of the here-string, since a failed one in the enumerate child can reach a stored selection; the other two E8 sites stay limits and ADR-242 names both |
+| PR-1 invalid byte in feed 1 | technical | Ruled by CTO agent, 2026-12-28: `LC_ALL=C sed` in its own commit with one row; nothing is added to the declared list, because 65,267 matching lines of tracked files give the same result in both locales |
+| SE-3 `webplat_related_files` | technical | Ruled by CTO agent, 2026-12-28: to #14837 - it narrows files inside one suite for one run and is never stored |
+| SE-5 no descriptor for a command substitution | technical | Ruled by CTO agent, 2026-12-28: a stated limit in ADR-242, with the git reads that build the diff - bash returns status 0 and empty text, so no check in the capture can see it |
+| SE-6 a cut-short declarations lib | technical | Ruled by CTO agent, 2026-12-28: to #14837 - the full fix needs the file that AC14 excludes |
+| TD-2 census row B19 | technical | Ruled by CTO agent, 2026-12-28: extend the scanner by a fixed list and narrow the claim in the comment, plan and ADR - a closed rule left about 60 false words and needs a shell parser |
+| G1-r text for a status outside 129 to 192 | technical | Ruled by CTO agent, 2026-12-28: amended - run once more, and only a repeat is a real fault, because a memory shortage also ends as status 2 or 127; the staged line follows |
+| CQ-2 this run goes on | technical | Ruled by CTO agent, 2026-12-28: a sentence at the walk's `echo` only, when no selection is printed and scope is not staged - in receipt mode and under `--print-selection` it would be false |
+| E4-r the wait script ignores `status=` | technical | Ruled by CTO agent, 2026-12-28: upheld - `battery-refusal-wait.sh:164` keeps the reason waitable, both texts advise one more run, and the wait is bounded; say "a tool died or failed" |
+| F4-r the `unrecordable` marker | technical | Ruled by CTO agent, 2026-12-28: amended - one test of the never-cleared mark in `_adc_store` replaces it and does not rely on the memo; the pair at the operand check stays |
+| S2 `pipefail` in place of `_affected_feed_rc` | technical | Ruled by CTO agent, 2026-12-28: not adopted - the result would depend on an option that `derive_run` does not set |
+| S3 the receipt line | technical | Ruled by CTO agent, 2026-12-28: not adopted - correct today and held by B16 and B17 |
+| F2-r the empty-body test in `_sc_lookup` | technical | Ruled by CTO agent, 2026-12-28: upheld - `scripts/lib/test-selection-cache.sh:311` stops an empty hit when the capture gets no descriptor; it gets a comment and a row |
+| PR-4 and SE-8 the derive-cache code hash | technical | Ruled by CTO agent, 2026-12-28: fix here with three statuses: both `awk` calls, the runner's fallback `cat` (its failure turns the cache off) and the libs' `cat` |
+| PR-7, SEC-2, SE-7 small older faults | technical | Ruled by CTO agent, 2026-12-28: to #14837 - bounded, or toward stopping; the issue says that `at=` widened the reach of SEC-2 and that `--print-selection` can store a short list |
+| ANR-2 next step not on stdout | technical | Ruled by CTO agent, 2026-12-28: correct the texts, no new field: `affected-gate-contract.md` owns the next step and the other texts point to it |
+| ANR-3 last advice under `SOLEUR_SUBAGENT=1` | technical | Ruled by CTO agent, 2026-12-28: repeat the advice after the override line for this reason only; the sibling refusal stays as it is |
