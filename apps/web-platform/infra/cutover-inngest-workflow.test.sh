@@ -3927,7 +3927,7 @@ lk_row "no answer, then an error page, then a frame" "free tries=3" "|<html>502<
 lk_row "no answer at all" "unreadable tries=3" "||"
 lk_row "a reason outside the word shape is not repeated" "busy unnamed web-platform <start> <end> tries=1" "$(lk_frame -1 '::error::x' 100)"
 lk_row "the host key that a count carries as its component" "busy running web-1 <start> <end> tries=1" "$(lk_frame -1 running 100 | sed 's/web-platform/web-1/')"
-LK_DEAD="$(awk '/^web1_lock_state\(\) \{$/,/^\}$/' "$BODY_SH" | grep -oE '(\.start_ts|\\\(\.) \+ [0-9]+' | grep -oE '[0-9]+$' | sort -u)"
+LK_DEAD="$(awk '/^web1_lock_state\(\) \{$/,/^\}$/' "$BODY_SH" | grep -oE '(\.start_ts|\\\(\.) \+ [0-9]+' | grep -oE '[0-9]+$' | sort -u || true)"
 read -r LK_AFTER LK_KILL <<< "$(sed -nE 's/^exec timeout --signal=TERM --kill-after=([0-9]+)s ([0-9]+)s .*/\1 \2/p' "$REPO_ROOT/apps/web-platform/infra/ci-deploy-wrapper.sh")"
 assert "#12870 lock: a frame counts as dead only after the wrapper has killed its run (dead at '$LK_DEAD', killed at '$LK_KILL' + '$LK_AFTER')" \
   "[[ '$LK_DEAD' =~ ^[0-9]+\$ && '$LK_KILL' =~ ^[0-9]+\$ && '$LK_AFTER' =~ ^[0-9]+\$ && $((10#${LK_DEAD//[^0-9]/} + 0)) -gt $((${LK_KILL:-999999} + ${LK_AFTER:-0})) ]]"
