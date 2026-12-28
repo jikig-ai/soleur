@@ -70,7 +70,7 @@ The root disk is never copied.
 
 **An empty repository** has no object, because git refuses to write an empty bundle. It counts as empty only if it has no loose and no packed refs.
 
-**A repository that is lost is an alarm. A normal removal is not.** Every normal removal goes through `git-data-remove.sh`, which notes the workspace id in a small removal log on the encrypted volume. The host also keeps a state file there: which repositories the last complete run found, whether each had at least one ref, and the date it was last found. Both cover the whole store, whatever list the switch holds.
+**A repository that is lost is an alarm. A normal removal is not.** Every normal removal goes through `git-data-remove.sh`, which notes the workspace id in a small removal log on the encrypted volume. The host also keeps a state file there: which repositories the last complete run found, whether each had at least one ref, and the date it was last found intact. Both cover the whole store, whatever list the switch holds.
 
 A run counts as failed if:
 
@@ -80,7 +80,7 @@ A run counts as failed if:
 - more repositories were removed since the last run than a small fixed limit; or
 - there is no state file, or an empty one, as on a new volume, on the first run or after 28 days without a run.
 
-The set is still uploaded. After every complete run the state file moves on and the used log entries are deleted. An unexplained loss stays in the state file, so every run fails until the repository is back or is removed in the normal way. Nobody can accept a loss to silence it. Only counts leave the host.
+The set is still uploaded. A log entry explains a missing repository only if it is newer than the start of the last run that found it. After every complete run the state file moves on; every log entry older than the start of that run is deleted. An unexplained loss stays in the state file, and a repository that lost all its refs keeps its mark and its date, so every run fails until the repository and its refs are back or it is removed in the normal way. Nobody can accept a loss to silence it. Only counts leave the host.
 
 **Time limit for names: 28 days.** At the start of every run, entries in either file older than 28 days are deleted, because no copy is left to restore by then. If the job does not run, both files are deleted by hand over the pinned root route, so that no name of a removed workspace is older than 30 days. The nightly alarm for a lost repository ends with its entry. That does not settle the loss: the issue in section 8 stays open until the record below is complete. With the switch `off`, the job deletes both files. The removal script writes only while a state file exists, so no name is kept before the legal texts are published (step 10).
 
@@ -89,6 +89,8 @@ The set is still uploaded. After every complete run the state file moves on and 
 **Which repository was lost** is written in the newest file list, which the owner can open with the recovery key. Until step 13 the lists name only the owner's workspaces. For any other repository there is no backup yet, and the name is read from the state file over the pinned root route, never into a run log.
 
 **A "good set"** is a complete set from a run with no failure. It decides the alarm. A restore looks at each repository separately: it uses the newest complete set whose list says that this repository was copied and passed its trial restore. One lost or failed repository therefore does not spoil the set for the others.
+
+**One set a night.** The job never starts a second set in one night, also after a repair: it runs again at its next normal time. A set that a broken run left unfinished fails the check for its own night only.
 
 **One failed repository never stops the others.** The set and its list are still uploaded, the list names the failure, and the run counts as failed.
 
@@ -225,10 +227,10 @@ The same conditions apply when file lists are opened (section 6). The computer i
 
 - the newest good set is at most 26 hours old, and the newest weekly set at most 8 days;
 - its object count and the `list.age` digest match the host's row;
-- each night has at most one set, every set has a row from the host, nothing lies outside `daily/`, `weekly/` and `handover/`, and the total size is below the committed limit;
+- each night has at most one set with a `list.age`, every set whose `list.age` was uploaded in the last 26 hours has a row from the host, nothing lies outside `daily/`, `weekly/` and `handover/`, and the total size is below the committed limit;
 - the live lock and expiry rules equal the committed ones.
 
-If a check fails, it pings the heartbeat's `/fail` address. If the job itself stops, the heartbeat times out. A missed run therefore pages at most about 29 hours after the last good run started. When the alarm starts, the job opens one GitHub issue, so that it does not rest on one email. A person closes it once the private record is complete; the job never does. The repository is public: the log and the issue say only "passed" or "failed", with a set id and a digest. They never show a cause or a count, and nobody adds one, or a workspace id, in a comment. The cause is in Better Stack and in the private record. A normal deletion opens no issue, unless one night has more of them than the limit in section 1. The host does not ping, and holds no heartbeat URL.
+If a check fails, it pings the heartbeat's `/fail` address. If the job itself stops, the heartbeat times out. A missed run therefore pages at most about 29 hours after the last good run started. When the alarm starts, the job opens one GitHub issue, so that it does not rest on one email. It opens another when the newest complete set passes 26 hours while the alarm is already on, because then the copies are running out. A person closes an issue once the private record is complete; the job never does. The repository is public: the log and the issue say only "passed" or "failed", with a set id and a digest. They never show a cause or a count, and nobody adds one, or a workspace id, in a comment. The cause is in Better Stack and in the private record. A normal deletion opens no issue, unless one night has more of them than the limit in section 1. The host does not ping, and holds no heartbeat URL.
 
 The host sends counts and a reason word through `git-data-emit`, never a repository name, because the name is the user id. The CLO refused sending the workspace id of a lost repository to Sentry. A shortened one-way code of the id through `git-data-emit`, matched against the live accounts, would be acceptable, but only after #14811 has one more sentence for it and the CLO has been asked. Until then, only counts leave the host. Better Stack sends **email only** unless the paid escalation policy is on (`var.betterstack_paid_tier`).
 
@@ -325,7 +327,7 @@ Prices read on **2026-12-27** from Cloudflare's R2 pricing page. Standard storag
 
 The public promise is not a step here. It is in list C on #14799, and it also needs C5.
 
-**The switch.** The host reads one value at run time: `off`, a list of workspace ids, or `all`. With `off` the run deletes the state file and the removal log, reports `off`, uploads nothing and ends. The owner supplies the ids of their own workspaces. A missing, empty, unreadable or unknown value, or an id with no repository in the store, fails the run and never counts as a position.
+**The switch.** The host reads one value at run time: `off`, a list of workspace ids, or `all`. With `off` the run deletes the state file and the removal log, reports `off`, uploads nothing and ends. The owner supplies the ids of their own workspaces. A missing, empty, unreadable or unknown value fails the run and never counts as a position. An id with no repository in the store also fails the run, but the others on the list are still copied.
 
 ### Conditions on the build
 
@@ -339,7 +341,7 @@ Set by the CTO on 2026-12-28. The missing numbers belonged to mechanisms that ar
 | **B1** | **New** | The removal script writes its log line before it deletes, also when the repository is already gone. A failed write never stops a removal. The extra line fits the boot configuration, measured after the archive change; if it does not, the CTO rules again. | Step 7 |
 | **B2** | **New** | The loss check also notices a repository that was lost and saved again between two runs, by its creation time in nanoseconds. A restore updates that entry. | Step 8 |
 | **B3** | **New** | The limit for removals in one night starts at two and is a constant in the archive. | Step 7 |
-| **B4** | **New** | Two tests: a removal during a run is not a loss, and a removal with a stopped backup job still works. | Step 8 |
+| **B4** | **New** | Three tests: a removal during a run is not a loss, a removal with a stopped backup job still works, and a real loss after a failed removal is still an alarm. | Step 8 |
 | **B5** | **New** | A repository that disappears from `handover/`, or does not match the list there, stops that restore and nothing else. | Step 8 |
 
 ## Rulings
