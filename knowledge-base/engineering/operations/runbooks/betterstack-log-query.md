@@ -2116,8 +2116,7 @@ First read `tls13_ok` in the health rows:
 - `tls13_ok=1`: the link serves on the preserved key and only a new start clears `fetch_rc`. Use the table. "Reinstall" there
   means one thing: if the last install failed (`WEBHOOK_TLS_INSTALL_NOT_READY` or its `WEB2` form), it is tainted, so run
   `gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason='<why>'`, which starts no
-  release. Otherwise bump
-  `reinstall_generation` on that host's resource (next sections). Constraint 1 there applies to both.
+  release. Otherwise bump `reinstall_generation` on that host's resource (next sections). Constraint 1 there applies to both.
 - `tls13_ok=0`: with no valid preserved key the unit retries by itself about every 30 to 90 s. If it lasts three health rows
   (15 minutes), or began with an install, `:9443` is down. On web-1 go to constraint 6 (partial revert) and do not use the
   table. On web-2 never run the partial revert, which moves only web-1's deploy route: use the table with web-2's reinstall.
