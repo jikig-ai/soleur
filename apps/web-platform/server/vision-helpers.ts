@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { FOUNDATION_MIN_CONTENT_BYTES } from "@/lib/kb-constants";
+import { assertWritesInKb } from "./kb-open";
 
 // reject bare @-mentions and /slash-commands that fall below this threshold
 const MIN_VISION_SEED_LENGTH = 10;
@@ -38,6 +39,7 @@ export async function tryCreateVision(
     ? content.slice(0, MAX_VISION_CHARS)
     : content;
 
+  assertWritesInKb(path.join(workspacePath, "knowledge-base"), "overview/vision.md");
   await fs.promises.mkdir(path.dirname(visionPath), { recursive: true });
 
   // O_EXCL: atomic create — fails if file already exists (no TOCTOU race)

@@ -6463,3 +6463,26 @@ AFFECTED_TESTS_SCRIPTS_WEB1_HOST_QUIESCE_WORKFLOW_PATHS=(
   "tests/scripts/test-web1-host-quiesce-workflow.sh"
   "scripts/lib/test-affected-paths.sh"
 )
+
+# tests/scripts/test-web1-ac2-wire-proof.sh (Ref #14081, AC2 Layer 1 loopback hcloud wire-capture proof)
+AFFECTED_TESTS_SCRIPTS_WEB1_AC2_WIRE_PROOF_PATHS=(
+  "scripts/web1-ac2-hcloud-wire-proof.py"
+  "apps/web-platform/infra/.terraform.lock.hcl"
+  "apps/web-platform/infra/workspaces-luks.tf"
+  "tests/scripts/lib/web-host-replace-gate.sh"
+  "tests/scripts/test-web1-ac2-wire-proof.sh"
+  "tests/scripts/live-web1-ac2-wire-proof.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-host-replace-workflow.sh (Ref #14081, Gate G4 PR-2 replacement workflow prerequisite)
+AFFECTED_TESTS_SCRIPTS_WEB1_HOST_REPLACE_WORKFLOW_PATHS=(
+  ".github/workflows/web1-host-replace.yml"
+  "scripts/lib/command-manifest.py"
+  "tests/scripts/lib/plan-gate-preamble.sh"
+  "tests/scripts/lib/web-host-replace-gate.sh"
+  "tests/scripts/lib/web-host-birth-gate.sh"
+  "tests/scripts/lib/web1-quiesce-gate.sh"
+  "tests/scripts/test-web1-host-replace-workflow.sh"
+  "scripts/lib/test-affected-paths.sh"
+)

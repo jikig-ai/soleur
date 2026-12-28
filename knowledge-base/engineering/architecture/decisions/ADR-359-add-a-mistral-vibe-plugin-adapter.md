@@ -8,17 +8,17 @@ tags: [harness, mistral-vibe, plugin]
 brand_survival_threshold: single-user incident
 ---
 
-# ADR-357: Add a Mistral Vibe plugin adapter
+# ADR-359: Add a Mistral Vibe plugin adapter
 
 ## Status
 
 **Adopting — 2026-12-27** (PR `#14815`, issue `#14819`). The native Mistral Vibe (`v3.2.9+`, Agent Plugins 1.0) adapter, fail-closed `pre_tool` / fail-soft `session_start` hook bridge, materializing installer, `Harness` union wiring, keyless CI discovery smoke, and C4 model entries land dark in PR 1 with **zero public support claims**.
 
-This record remains **`adopting`** (not `accepted`) until an operator-keyed (non-Jikigai-billed, per `#14491` D10) live Mistral Vibe session reproduces the two substituted ADR-274 points (`SHAPE-NOTE.md` §7.1.2 live pipeline skill gates and §7.1.3 live `task` subagent spawn) and records them in a dated `SHAPE-NOTE.md` §7.1.6 section. Public install documentation and measured capability-gap disclosure are deferred to `#14821` (blocked by `#14819`) and require both `ADR-357` reaching `accepted` and `soleur:legal:clo` review of the public copy.
+This record remains **`adopting`** (not `accepted`) until an operator-keyed (non-Jikigai-billed, per `#14491` D10) live Mistral Vibe session reproduces the two substituted ADR-274 points (`SHAPE-NOTE.md` §7.1.2 live pipeline skill gates and §7.1.3 live `task` subagent spawn) and records them in a dated `SHAPE-NOTE.md` §7.1.6 section. Public install documentation and measured capability-gap disclosure are deferred to `#14821` (blocked by `#14819`) and require both `ADR-359` reaching `accepted` and `soleur:legal:clo` review of the public copy.
 
 This decision **supersedes `#9650`** (October 2026 skills-only deferral when Vibe lacked plugin hooks and subagents) and stays **strictly decoupled from `#9648`** (Mistral Large 4 API dogfood / BYOK web-platform provider / self-hosting).
 
-Ordinal census on 2026-12-27 across `origin/main` and `refs/remotes/origin/*`: highest on `origin/main` is `ADR-355`, `ADR-356` is claimed on `origin/feat-14799-git-data-backup-adr`, so `ADR-357` is reserved cleanly with zero collisions.
+Ordinal census on 2026-12-28 across `origin/main` and `refs/remotes/origin/*`: highest on `origin/main` is `ADR-357` (DSH plugin adapter, `#14816`), `ADR-358` is claimed on a remote branch, so `ADR-359` is reserved cleanly with zero collisions.
 
 Every Mistral Vibe `v3.2.9` runtime fact below was measured locally against `mistral-vibe==3.2.9` and is recorded in `knowledge-base/project/specs/archive/20261227-151412-feat-mistral-vibe-harness/measurements.md`.
 

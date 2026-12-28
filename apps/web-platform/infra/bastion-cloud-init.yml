@@ -652,7 +652,7 @@ runcmd:
   # (#12867 C-a, F4) cloud-init.yml's pinned .deb pair, before egress_load; a failure is a warning, never fatal.
   - |
     STAGE=cloudflared_install
-    /usr/local/sbin/bastion-connector.sh install 2026.10.4 3d73cd9f085de5a947fce8a72d0acc34a6a18cb23f369549b1cd0efc51121e98 > $D 2>&1 || _emit "soleur-cloud-init boot stage" tunnel_connector_install warning
+    /usr/local/sbin/bastion-connector.sh install 2026.12.0 463f9762f77350d19cccfa2e8a518f7d69465af9532ef68427c6d1f740c5417d > $D 2>&1 || _emit "soleur-cloud-init boot stage" tunnel_connector_install warning
     rm -f $D
 %{ endif ~}
 %{ if !bastion_tunnel_connector ~}

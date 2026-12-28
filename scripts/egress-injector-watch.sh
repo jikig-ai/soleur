@@ -10,16 +10,31 @@
 #      version (a range with only a lower bound qualifies). Everything else is open. Rows in a state
 #      that is not live, or with a withdrawal date, are left out of both counts. Fails closed on
 #      API/JSON error, on a full page (100 rows, so more may exist) or on any open advisory
-#      (ghsa_open_count > 0). ghsa_published_count is for information.
+#      (ghsa_open_count > 0). ghsa_published_count is for information. Our own build's tag is
+#      vX.Y.Z-soleur.N: only its base vX.Y.Z is compared with upstream.
+#      It also reads the release list and fails (upstream_review=overdue) when any stable release newer
+#      than both that base and the pin table's upstream_reviewed row is more than 21 days old. The oldest
+#      such release decides, because upstream publishes too often for the newest to get that old. To clear
+#      it, review the releases and raise upstream_reviewed
+#      (knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md). upstream_unreviewed counts the
+#      releases that wait, overdue or not. A plain vX.Y.Z marked as a prerelease counts too. An
+#      upstream_reviewed that is not in the list fails the check: a mistyped, too high version would
+#      otherwise count every later release as reviewed.
+#      Limit: a patch release of an older line (v0.56.1 after v0.65.0 was reviewed) does not count as
+#      unreviewed. Upstream has published none so far; when it does, change this rule (CTO ruling, 2026-12-27).
+#      An advisory or a scanner finding against the pin still fails the check.
 #   2. Obligation 9 (pinned GHCR image CVE scan, counts-only): scans ghcr.io/<mirror_repo>@<digest>
 #      with Grype into a 0700 scratch dir under RUNNER_TEMP (deleted on EXIT). Parses severity counts
 #      only — NEVER prints CVE IDs, package names, versions, or raw Grype output on this public repo.
 #      A finding is gating when it is fixable and critical, high or of unknown severity. Any gating
 #      finding in the whole image fails the check, and so does a scanner/JSON error. For information,
 #      gating findings are split into binary (the one file we ship) and userland (the image's base
-#      packages). A row that is neither is unclassified: it fails the check, and it means the
-#      classifier here needs an update. So does a severity or split total that does not add up, and
-#      so does a report that names no operating system, because that system's advisories were not used.
+#      packages). The classifier is scripts/lib/injector-image-cve.jq, shared with our own build. It also
+#      fails the check on a row that is neither, on totals that do not add up, on a fix state it does not know, on
+#      hidden findings, on the scanner's warning that it has poor data for the system, on a report that names no
+#      operating system with its version, and on an image whose Go modules or system packages it could not list. First, the scanner must find one known-vulnerable
+#      package of each kind (cve_canary); without that a clean result proves nothing. The scanner's settings are
+#      scripts/lib/injector-scan/grype.yaml only: no other settings file and no GRYPE_* variable can change them.
 #   3. Obligation 11 / CLO L3, L24 (recurring GHCR private visibility on BOTH packages): verifies
 #      orgs/jikig-ai/packages/container/iron-proxy AND orgs/jikig-ai/packages/container/soleur-web-platform
 #      both answer HTTP 200 with .visibility == "private". Fails closed otherwise.
@@ -72,6 +87,10 @@ source "$BEARER_CURL_LIB" || fail_fatal setup "could not load scripts/lib/bearer
 command -v jq >/dev/null 2>&1 || fail_fatal setup "jq is not installed"
 command -v python3 >/dev/null 2>&1 || fail_fatal setup "python3 is not installed"
 command -v "$GRYPE_BIN" >/dev/null 2>&1 || fail_fatal setup "grype is not installed"
+command -v timeout >/dev/null 2>&1 || fail_fatal setup "timeout is not installed"
+# GRYPE_* variables override the settings file, so one could hide findings.
+STRAY="$(compgen -e | grep -E '^GRYPE_' | grep -vxE 'GRYPE_(VERSION|SHA256|DB_CACHE_DIR|BIN)' || true)"
+[[ -z "$STRAY" ]] || fail_fatal setup "a variable that changes the scanner is set (${STRAY//$'\n'/ })"
 
 # Resolve GitHub API token by variable name (value is never expanded into argv or error text).
 TOKEN_VAR=""
@@ -105,10 +124,14 @@ pin_field() {
 PIN_DIGEST="$(pin_field digest)"
 MIRROR_REPO="$(pin_field mirror_repo)"
 MIRROR_TAG="$(pin_field mirror_tag)"
+UPSTREAM_REVIEWED="$(pin_field upstream_reviewed)"
 
 [[ "$PIN_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || fail_fatal pin "digest has unexpected shape"
 [[ "$MIRROR_REPO" =~ ^[a-z0-9._-]+/[a-z0-9._-]+$ ]] || fail_fatal pin "mirror_repo has unexpected shape"
-[[ "$MIRROR_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail_fatal pin "mirror_tag has unexpected shape"
+[[ "$MIRROR_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-soleur\.[1-9][0-9]*)?$ ]] || fail_fatal pin "mirror_tag has unexpected shape"
+[[ "$UPSTREAM_REVIEWED" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail_fatal pin "upstream_reviewed has unexpected shape"
+# The upstream release our image is built from.
+BASE_TAG="${MIRROR_TAG%-soleur.*}"
 
 GHCR_ORG="${MIRROR_REPO%%/*}"
 INJECTOR_PACKAGE="${MIRROR_REPO#*/}"
@@ -185,6 +208,8 @@ gh_api_get() {
 # Check 1 — Obligation 9: upstream release & GHSA poll
 # ---------------------------------------------------------------------------
 UPSTREAM_RELEASE_STATUS="error"
+UPSTREAM_REVIEW="error"
+UPSTREAM_UNREVIEWED="error"
 GHSA_OPEN_COUNT="error"
 GHSA_PUBLISHED_COUNT="error"
 
@@ -213,7 +238,7 @@ print(int(dt.timestamp()))
 PY
 )"; then
       LATEST_NORM="${LATEST_TAG#v}"
-      PINNED_NORM="${MIRROR_TAG#v}"
+      PINNED_NORM="${BASE_TAG#v}"
       AGE_DAYS=$(( (NOW_EPOCH - PUBLISHED_EPOCH) / 86400 ))
       if [[ "$LATEST_NORM" != "$PINNED_NORM" ]]; then
         UPSTREAM_RELEASE_STATUS="newer_available"
@@ -232,6 +257,81 @@ else
   FAILURES=$((FAILURES + 1))
 fi
 
+# The review check. Pages of 100, newest first; the last page read must not be full, or older releases
+# could be hidden.
+readonly REVIEW_DAYS=21
+readonly RELEASE_PAGES=5
+RELEASES_REASON=""
+for (( page = 1; page <= RELEASE_PAGES; page++ )); do
+  RELEASES_JSON="${SCRATCH_DIR}/releases-${page}.json"
+  RELEASES_CODE="$(gh_api_get "${API_BASE}/repos/${UPSTREAM_GH_REPO}/releases?per_page=100&page=${page}" "$RELEASES_JSON")" || { RELEASES_REASON="reason=transport_error"; break; }
+  [[ "$RELEASES_CODE" == "200" ]] || { RELEASES_REASON="http_code=${RELEASES_CODE}"; break; }
+  ROWS="$(jq -es 'select(length == 1 and (.[0] | type) == "array") | .[0] | length' "$RELEASES_JSON" 2>/dev/null)" \
+    || { RELEASES_REASON="reason=invalid_json"; break; }
+  (( ROWS >= 100 )) || break
+  (( page < RELEASE_PAGES )) || RELEASES_REASON="reason=page_full"
+done
+if [[ -z "$RELEASES_REASON" ]]; then
+  # Prints how many releases are newer than both tags, and how many of those are past the limit, or `unlisted`
+  # when the reviewed tag is no published release of upstream.
+  if REVIEW_LINE="$(python3 -I - "$NOW_EPOCH" "$REVIEW_DAYS" "$BASE_TAG" "$UPSTREAM_REVIEWED" "${SCRATCH_DIR}"/releases-*.json 2>/dev/null <<'PY'
+import datetime, json, re, sys
+
+now, days = int(sys.argv[1]), int(sys.argv[2])
+
+
+def ver(s):
+    m = re.fullmatch(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)", s)
+    if m is None:
+        raise ValueError
+    return tuple(int(g) for g in m.groups())
+
+
+known = max(ver(sys.argv[3]), ver(sys.argv[4]))
+rows, waiting, overdue = [], 0, 0
+for path in sys.argv[5:]:
+    with open(path, encoding="utf-8") as f:
+        rows += json.load(f)
+if not rows:
+    raise ValueError
+# A plain vX.Y.Z counts even when upstream marked it a prerelease; an -rc tag does not.
+stable = [r for r in rows if r["draft"] is not True and (r["prerelease"] is not True or re.fullmatch(r"v\d+\.\d+\.\d+", r["tag_name"]))]
+if sys.argv[4] not in [r["tag_name"] for r in stable]:
+    print("unlisted")
+    sys.exit()
+for r in stable:
+    # A stable release this cannot read stops the check: it must not pass as reviewed.
+    if ver(r["tag_name"]) <= known:
+        continue
+    waiting += 1
+    at = datetime.datetime.fromisoformat(r["published_at"].replace("Z", "+00:00")).timestamp()
+    # A date in the future would keep a release from ever being overdue.
+    if at > now + 86400:
+        raise ValueError
+    overdue += now - at > days * 86400
+print(waiting, overdue)
+PY
+)" && [[ "$REVIEW_LINE" == "unlisted" ]]; then
+    RELEASES_REASON="reason=reviewed_not_a_release"
+  elif [[ "$REVIEW_LINE" =~ ^([0-9]+)\ ([0-9]+)$ ]]; then
+    UPSTREAM_UNREVIEWED="${BASH_REMATCH[1]}"
+    if (( BASH_REMATCH[2] > 0 )); then
+      UPSTREAM_REVIEW="overdue"
+      printf '::error::EGRESS_INJECTOR_WATCH_UPSTREAM check=review status=overdue unreviewed=%s overdue=%s limit_days=%s\n' \
+        "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "$REVIEW_DAYS" >&2
+      FAILURES=$((FAILURES + 1))
+    else
+      UPSTREAM_REVIEW="ok"
+    fi
+  else
+    RELEASES_REASON="reason=parse_error"
+  fi
+fi
+if [[ -n "$RELEASES_REASON" ]]; then
+  printf '::error::EGRESS_INJECTOR_WATCH_UPSTREAM check=review %s\n' "$RELEASES_REASON" >&2
+  FAILURES=$((FAILURES + 1))
+fi
+
 ADVISORIES_JSON="${SCRATCH_DIR}/advisories.json"
 ADVISORIES_CODE=""
 if ADVISORIES_CODE="$(gh_api_get "${API_BASE}/repos/${UPSTREAM_GH_REPO}/security-advisories?per_page=100" "$ADVISORIES_JSON")"; then
@@ -245,7 +345,7 @@ if ADVISORIES_CODE="$(gh_api_get "${API_BASE}/repos/${UPSTREAM_GH_REPO}/security
     # Python, not jq: re.fullmatch rejects a trailing newline and str.split never yields an empty list.
     # stderr is dropped because a traceback can quote the response.
     GHSA_LINE=""
-    if ! GHSA_LINE="$(python3 -I - "$ADVISORIES_JSON" "$MIRROR_TAG" 2>/dev/null <<'PY'
+    if ! GHSA_LINE="$(python3 -I - "$ADVISORIES_JSON" "$BASE_TAG" 2>/dev/null <<'PY'
 import json, re, sys
 
 NUM = r"(0|[1-9][0-9]*)"
@@ -319,7 +419,10 @@ fi
 # ---------------------------------------------------------------------------
 # The one file of the scanned image that we ship.
 readonly INJECTOR_BINARY_PATH="/usr/local/bin/iron-proxy"
+# The one reading of the report, shared with scripts/iron-proxy-build.sh.
+readonly CVE_CLASSIFIER="${ROOT}/scripts/lib/injector-image-cve.jq"
 
+CVE_CANARY="error"
 CVE_CRITICAL="error"
 CVE_HIGH="error"
 CVE_MEDIUM="error"
@@ -333,87 +436,76 @@ CVE_GATING_BINARY="error"
 CVE_GATING_USERLAND="error"
 
 assert_fixture_dir "$SCRATCH_DIR"
-GRYPE_JSON="${SCRATCH_DIR}/grype.json"
-GRYPE_RC=0
-if timeout 300 "$GRYPE_BIN" "registry:ghcr.io/${MIRROR_REPO}@${PIN_DIGEST}" -o json --file "$GRYPE_JSON" \
-  >"${SCRATCH_DIR}/grype.stdout" 2>"${SCRATCH_DIR}/grype.stderr"; then
-  GRYPE_RC=0
+# A scanner with an empty or broken database also reports nothing, so it must first find one known-vulnerable
+# package of each kind that an iron-proxy image can hold.
+readonly SCAN_LIB="${ROOT}/scripts/lib/injector-scan"
+CANARY_JSON="${SCRATCH_DIR}/canary.json"
+CANARY_RC=0
+timeout -k 5 300 "$GRYPE_BIN" "purl:${SCAN_LIB}/canary.purl" --config "${SCAN_LIB}/grype.yaml" -o json --file "$CANARY_JSON" \
+  >"${SCRATCH_DIR}/canary.stdout" 2>"${SCRATCH_DIR}/canary.stderr" || CANARY_RC=$?
+if [[ "$CANARY_RC" -ne 0 ]]; then
+  printf '::error::EGRESS_INJECTOR_WATCH_CVE status=canary_error rc=%s\n' "$CANARY_RC" >&2
+  FAILURES=$((FAILURES + 1))
+elif ! jq -es -f "${SCAN_LIB}/canary.jq" "$CANARY_JSON" >/dev/null 2>&1; then
+  printf '::error::EGRESS_INJECTOR_WATCH_CVE status=canary_silent\n' >&2
+  FAILURES=$((FAILURES + 1))
 else
-  GRYPE_RC=$?
+  CVE_CANARY="ok"
 fi
 
+GRYPE_JSON="${SCRATCH_DIR}/grype.json"
+LISTING_JSON="${SCRATCH_DIR}/listing.json"
+GRYPE_RC=0
+timeout -k 5 300 "$GRYPE_BIN" "registry:ghcr.io/${MIRROR_REPO}@${PIN_DIGEST}" --config "${SCAN_LIB}/grype.yaml" -o "json=${GRYPE_JSON}" -o "cyclonedx-json=${LISTING_JSON}" \
+  >"${SCRATCH_DIR}/grype.stdout" 2>"${SCRATCH_DIR}/grype.stderr" || GRYPE_RC=$?
+
+CVE_LINE=""
 if [[ "$GRYPE_RC" -ne 0 ]]; then
   printf '::error::EGRESS_INJECTOR_WATCH_CVE status=scan_error rc=%s\n' "$GRYPE_RC" >&2
   FAILURES=$((FAILURES + 1))
-elif [[ ! -r "$GRYPE_JSON" ]] \
-  || ! jq -es 'length == 1 and (.[0] | type == "object" and (.matches | type == "array"))' "$GRYPE_JSON" >/dev/null 2>&1; then
-  # Exactly one document: jq exits 0 on two when only the last is readable, which could hide a finding.
-  printf '::error::EGRESS_INJECTOR_WATCH_CVE status=invalid_json\n' >&2
+elif ! CVE_LINE="$(jq -rn --slurpfile report "$GRYPE_JSON" --slurpfile listing "$LISTING_JSON" --arg binary "$INJECTOR_BINARY_PATH" --arg go "" \
+  -f "$CVE_CLASSIFIER" 2>/dev/null)" || [[ ! "$CVE_LINE" =~ ^(refused\ [a-z_]+|read\ ([a-z_,]+|-)(\ [0-9]+){15})$ ]]; then
+  printf '::error::EGRESS_INJECTOR_WATCH_CVE status=jq_error\n' >&2
   FAILURES=$((FAILURES + 1))
-elif ! jq -e '.distro.name | type == "string" and test("\\A[a-z0-9._-]+\\z")' "$GRYPE_JSON" >/dev/null 2>&1; then
-  # Grype uses no advisory of the image's own system when it cannot name that system, and still exits 0.
-  printf '::error::EGRESS_INJECTOR_WATCH_CVE status=distro_unknown\n' >&2
+elif [[ "$CVE_LINE" == "refused "* ]]; then
+  printf '::error::EGRESS_INJECTOR_WATCH_CVE status=%s\n' "${CVE_LINE#refused }" >&2
   FAILURES=$((FAILURES + 1))
 else
-  COUNTS_LINE=""
-  if ! COUNTS_LINE="$(jq -r --arg binary "$INJECTOR_BINARY_PATH" '
-    def sev: (.vulnerability.severity // "" | ascii_downcase | if . == "" then "unknown" else . end);
-    def fixable: ((.vulnerability.fix.state // "" | ascii_downcase) == "fixed");
-    def place:
-      if .artifact.type == "apk" then "userland"
-      elif .artifact.type == "go-module"
-        and ((.artifact.locations // []) | length > 0 and all(.[]; .path == $binary)) then "binary"
-      else "unclassified" end;
-    (.matches | length) as $total
-    | [.matches[] | {sev: sev, fixable: fixable, place: place}]
-    | map(.gating = (.fixable and (.sev | IN("critical", "high", "unknown")))) as $rows
-    | def count(f): [$rows[] | select(f)] | length;
-    [
-      $total,
-      count(.sev == "critical"), count(.sev == "high"), count(.sev == "medium"),
-      count(.sev == "low"), count(.sev == "negligible"), count(.sev == "unknown"),
-      count(.fixable and .sev == "critical"), count(.fixable and .sev == "high"),
-      count(.fixable and .sev == "unknown"),
-      count(.place == "unclassified"),
-      count(.gating and .place == "binary"), count(.gating and .place == "userland")
-    ] | map(tostring) | join(" ")
-  ' "$GRYPE_JSON" 2>/dev/null)" || [[ ! "$COUNTS_LINE" =~ ^[0-9]+(\ [0-9]+){12}$ ]]; then
-    printf '::error::EGRESS_INJECTOR_WATCH_CVE status=jq_error\n' >&2
+  read -r _ CVE_PROBLEMS _ CVE_CRITICAL CVE_HIGH CVE_MEDIUM CVE_LOW CVE_NEGLIGIBLE CVE_UNKNOWN \
+    CVE_FIXABLE_CRITICAL CVE_FIXABLE_HIGH CVE_FIXABLE_UNKNOWN \
+    CVE_UNCLASSIFIED CVE_GATING_BINARY CVE_GATING_USERLAND _ _ <<<"$CVE_LINE"
+  # Every problem is reported: one failure must not hide another. A split that cannot be trusted reads error.
+  CVE_GATES=0 CVE_TRUSTED=1
+  if [[ "$CVE_PROBLEMS" != "-" ]]; then
     FAILURES=$((FAILURES + 1))
-  else
-    read -r CVE_TOTAL CVE_CRITICAL CVE_HIGH CVE_MEDIUM CVE_LOW CVE_NEGLIGIBLE CVE_UNKNOWN \
-      CVE_FIXABLE_CRITICAL CVE_FIXABLE_HIGH CVE_FIXABLE_UNKNOWN \
-      CVE_UNCLASSIFIED CVE_GATING_BINARY CVE_GATING_USERLAND <<<"$COUNTS_LINE"
-    CVE_GATING=$((CVE_FIXABLE_CRITICAL + CVE_FIXABLE_HIGH + CVE_FIXABLE_UNKNOWN))
-    # Not an elif chain: one failure must not hide another. The split total is compared only when every
-    # row has a place. No report can break it today; it guards against an edit to the program above.
-    CVE_SPLIT_OK=1
-    if (( CVE_UNCLASSIFIED > 0 )); then
-      printf '::error::EGRESS_INJECTOR_WATCH_CVE status=unclassified_rows count=%s\n' "$CVE_UNCLASSIFIED" >&2
-      FAILURES=$((FAILURES + 1))
-      CVE_SPLIT_OK=0
-    fi
-    if (( CVE_CRITICAL + CVE_HIGH + CVE_MEDIUM + CVE_LOW + CVE_NEGLIGIBLE + CVE_UNKNOWN != CVE_TOTAL )); then
-      printf '::error::EGRESS_INJECTOR_WATCH_CVE status=severity_sum_mismatch\n' >&2
-      FAILURES=$((FAILURES + 1))
-      CVE_SPLIT_OK=0
-    fi
-    if (( CVE_UNCLASSIFIED == 0 && CVE_GATING_BINARY + CVE_GATING_USERLAND != CVE_GATING )); then
-      printf '::error::EGRESS_INJECTOR_WATCH_CVE status=split_sum_mismatch\n' >&2
-      FAILURES=$((FAILURES + 1))
-      CVE_SPLIT_OK=0
-    fi
-    if (( CVE_SPLIT_OK == 0 )); then
-      CVE_GATING_BINARY="error"
-      CVE_GATING_USERLAND="error"
-    fi
-    if (( CVE_GATING > 0 )); then
-      printf '::error::EGRESS_INJECTOR_WATCH_CVE critical=%s high=%s medium=%s low=%s negligible=%s unknown=%s fixable_critical=%s fixable_high=%s fixable_unknown=%s gating_binary=%s gating_userland=%s\n' \
-        "$CVE_CRITICAL" "$CVE_HIGH" "$CVE_MEDIUM" "$CVE_LOW" "$CVE_NEGLIGIBLE" "$CVE_UNKNOWN" \
-        "$CVE_FIXABLE_CRITICAL" "$CVE_FIXABLE_HIGH" "$CVE_FIXABLE_UNKNOWN" \
-        "$CVE_GATING_BINARY" "$CVE_GATING_USERLAND" >&2
-      FAILURES=$((FAILURES + 1))
-    fi
+    IFS=',' read -ra CVE_PROBLEM_LIST <<<"$CVE_PROBLEMS"
+    for problem in "${CVE_PROBLEM_LIST[@]}"; do
+      case "$problem" in
+        gating) CVE_GATES=1 ;;
+        unclassified_rows)
+          printf '::error::EGRESS_INJECTOR_WATCH_CVE status=unclassified_rows count=%s\n' "$CVE_UNCLASSIFIED" >&2
+          CVE_GATING_BINARY="error" CVE_GATING_USERLAND="error"
+          ;;
+        *)
+          printf '::error::EGRESS_INJECTOR_WATCH_CVE status=%s\n' "$problem" >&2
+          CVE_TRUSTED=0
+          ;;
+      esac
+    done
+  fi
+  # Next to a scan or a canary that cannot be trusted, a 0 proves nothing and reads error; a higher count is still a
+  # finding and stays.
+  if [[ "$CVE_TRUSTED" == 0 || "$CVE_CANARY" != "ok" ]]; then
+    for count in CVE_CRITICAL CVE_HIGH CVE_MEDIUM CVE_LOW CVE_NEGLIGIBLE CVE_UNKNOWN \
+      CVE_FIXABLE_CRITICAL CVE_FIXABLE_HIGH CVE_FIXABLE_UNKNOWN CVE_GATING_BINARY CVE_GATING_USERLAND; do
+      [[ "${!count}" != "0" ]] || printf -v "$count" error
+    done
+  fi
+  if (( CVE_GATES == 1 )); then
+    printf '::error::EGRESS_INJECTOR_WATCH_CVE critical=%s high=%s medium=%s low=%s negligible=%s unknown=%s fixable_critical=%s fixable_high=%s fixable_unknown=%s gating_binary=%s gating_userland=%s\n' \
+      "$CVE_CRITICAL" "$CVE_HIGH" "$CVE_MEDIUM" "$CVE_LOW" "$CVE_NEGLIGIBLE" "$CVE_UNKNOWN" \
+      "$CVE_FIXABLE_CRITICAL" "$CVE_FIXABLE_HIGH" "$CVE_FIXABLE_UNKNOWN" \
+      "$CVE_GATING_BINARY" "$CVE_GATING_USERLAND" >&2
   fi
 fi
 
@@ -460,8 +552,8 @@ if (( FAILURES > 0 )); then
   OVERALL_STATUS="fail"
 fi
 
-printf 'EGRESS_INJECTOR_WATCH status=%s upstream_release_status=%s ghsa_open_count=%s ghsa_published_count=%s cve_critical=%s cve_high=%s cve_medium=%s cve_low=%s cve_negligible=%s cve_unknown=%s cve_fixable_critical=%s cve_fixable_high=%s cve_fixable_unknown=%s cve_gating_binary=%s cve_gating_userland=%s ghcr_visibility_iron_proxy=%s ghcr_visibility_web_platform=%s\n' \
-  "$OVERALL_STATUS" "$UPSTREAM_RELEASE_STATUS" "$GHSA_OPEN_COUNT" "$GHSA_PUBLISHED_COUNT" \
+printf 'EGRESS_INJECTOR_WATCH status=%s upstream_release_status=%s upstream_review=%s upstream_unreviewed=%s ghsa_open_count=%s ghsa_published_count=%s cve_canary=%s cve_critical=%s cve_high=%s cve_medium=%s cve_low=%s cve_negligible=%s cve_unknown=%s cve_fixable_critical=%s cve_fixable_high=%s cve_fixable_unknown=%s cve_gating_binary=%s cve_gating_userland=%s ghcr_visibility_iron_proxy=%s ghcr_visibility_web_platform=%s\n' \
+  "$OVERALL_STATUS" "$UPSTREAM_RELEASE_STATUS" "$UPSTREAM_REVIEW" "$UPSTREAM_UNREVIEWED" "$GHSA_OPEN_COUNT" "$GHSA_PUBLISHED_COUNT" "$CVE_CANARY" \
   "$CVE_CRITICAL" "$CVE_HIGH" "$CVE_MEDIUM" "$CVE_LOW" "$CVE_NEGLIGIBLE" "$CVE_UNKNOWN" \
   "$CVE_FIXABLE_CRITICAL" "$CVE_FIXABLE_HIGH" "$CVE_FIXABLE_UNKNOWN" "$CVE_GATING_BINARY" "$CVE_GATING_USERLAND" \
   "$VIS_IRON_PROXY" "$VIS_WEB_PLATFORM"

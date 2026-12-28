@@ -1203,7 +1203,7 @@ function resolveVibePython(vibeBin: string): string | undefined {
 }
 
 /**
- * Keyless Mistral Vibe discovery probe (ADR-357).
+ * Keyless Mistral Vibe discovery probe (ADR-359).
  *
  * Materializes the Soleur bundle via the user-facing `install-vibe-adapter.ts` into a hermetic
  * scratch `VIBE_HOME`, disables telemetry, and runs Vibe's own `NativePluginResolver` via the

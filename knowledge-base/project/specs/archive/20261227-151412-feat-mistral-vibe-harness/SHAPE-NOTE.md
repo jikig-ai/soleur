@@ -1,6 +1,6 @@
 # Mistral Vibe Adapter — Shape Note (ADR-274 Support Bar)
 
-This shape note records the four-point ADR-274 support bar measurements for the native Mistral Vibe (`v3.2.9+`, Agent Plugins 1.0) CLI harness adapter (`ADR-357`, PR `#14815`, issue `#14819`).
+This shape note records the four-point ADR-274 support bar measurements for the native Mistral Vibe (`v3.2.9+`, Agent Plugins 1.0) CLI harness adapter (`ADR-359`, PR `#14815`, issue `#14819`).
 
 > **No public claim disclaimer (ADR-274 / ADR-291 / `#14491` D10):** No public page (`README.md`, `plugins/soleur/docs/`, `docs/legal/`, or `knowledge-base/product/roadmap.md`) claims Mistral Vibe support in PR 1. Public install docs and capability-gap disclosure are tracked separately in `#14821` (blocked by `#14819`) and require live operator-keyed LLM capture plus CLO sign-off on copy. Zero Jikigai-billed Mistral keys or Jikigai-run Mistral sessions were used anywhere in this verification (`#14491` D10).
 
@@ -40,7 +40,7 @@ Measured against live `mistral-vibe==3.2.9` (`vibe/core/utils/shell.py`: `VIBE_S
   - `issues`: `[]` (zero manifest/schema/format issues)
 - Verified `vibe-hook-bridge.sh session-start` emits valid Vibe snake_case `{"hook_specific_output":{"additional_context":"..."}}` injecting `AGENTS.rules.md` + bare-root CWD guard + resolved plugin root hint, and emits `.soleur-vibe-source.json` staleness notices on `system_message`.
 
-**What this does not demonstrate yet:** A live model-driven `vibe -p` session executing a full `/soleur:go` → `plan` → `work` → `review` → `ship` run against a Mistral API endpoint. Because `#14491` D10 prohibits Jikigai-billed Mistral runs (including dev/CI) and no operator personal Mistral API key was loaded on this host, live LLM-turn reproduction is deferred to an operator-keyed session before flipping `ADR-357` from `adopting` to `accepted` and before unblocking `#14821` (mirroring OpenCode PR `#10571` → `#10745`).
+**What this does not demonstrate yet:** A live model-driven `vibe -p` session executing a full `/soleur:go` → `plan` → `work` → `review` → `ship` run against a Mistral API endpoint. Because `#14491` D10 prohibits Jikigai-billed Mistral runs (including dev/CI) and no operator personal Mistral API key was loaded on this host, live LLM-turn reproduction is deferred to an operator-keyed session before flipping `ADR-359` from `adopting` to `accepted` and before unblocking `#14821` (mirroring OpenCode PR `#10571` → `#10745`).
 
 ## 7.1.3 — One agent spawn runs, or is refused in words (never silently absent)
 
@@ -57,7 +57,7 @@ Measured against live `mistral-vibe==3.2.9` (`vibe/core/utils/shell.py`: `VIBE_S
 ```
 
 - Live `mistral-vibe==3.2.9` `NativePluginResolver` validated and registered **70/70** generated subagent TOMLs under `ai.mistral.vibe/agents/*.toml` as `agent_type="subagent"` with `disabled_tools = ["task"]` (depth-1 constraint), omitted `active_model` (session-model inheritance), compacted descriptions `<= 300` chars, and `0` validation issues.
-- **What this does not demonstrate yet:** A live wire-level `task` tool call in an API-backed `vibe` session (tracked alongside §7.1.2 for operator-keyed reproduction before `ADR-357` flips to `accepted`).
+- **What this does not demonstrate yet:** A live wire-level `task` tool call in an API-backed `vibe` session (tracked alongside §7.1.2 for operator-keyed reproduction before `ADR-359` flips to `accepted`).
 
 ## 7.1.4 — Both guards fire (credential and destructive-command)
 

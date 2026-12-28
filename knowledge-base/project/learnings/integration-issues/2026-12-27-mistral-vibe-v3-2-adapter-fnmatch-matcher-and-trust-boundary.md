@@ -3,7 +3,7 @@ title: "Mistral Vibe v3.2.9 Adapter: fnmatch Hook Matcher Trap, Materialized Lay
 date: 2026-12-27
 category: integration-issues
 tags: [mistral-vibe, harness, hooks, security, agent-plugins]
-related_adrs: [ADR-165, ADR-223, ADR-274, ADR-291, ADR-357]
+related_adrs: [ADR-165, ADR-223, ADR-274, ADR-291, ADR-359]
 related_issues: ["#14819", "#14821", "#14815"]
 ---
 
@@ -11,7 +11,7 @@ related_issues: ["#14819", "#14821", "#14815"]
 
 ## Problem
 
-When adding native Mistral Vibe (`v3.2.9`, Agent Plugins 1.0) support to Soleur (`ADR-357`, PR `#14815`), static schema validation (`NativePluginResolver` + `Bun.TOML.parse`) and unit tests initially passed while a 6-seat code review panel uncovered four runtime/security failure classes:
+When adding native Mistral Vibe (`v3.2.9`, Agent Plugins 1.0) support to Soleur (`ADR-359`, PR `#14815`), static schema validation (`NativePluginResolver` + `Bun.TOML.parse`) and unit tests initially passed while a 6-seat code review panel uncovered four runtime/security failure classes:
 
 1. **Silently dead `pre_tool` Bash matcher:** `ai.mistral.vibe/hooks.toml` emitted `match = "bash|file_system\\.bash"`. Vibe's `vibe.app_server._hook_matcher.match_predicate()` defaults to `fnmatch` glob syntax unless prefixed with `re:`. Both `selects_tool(..., "file_system.bash")` and `selects_tool(..., "bash")` returned `False`, leaving both Bash safety guards dark at runtime even though `NativePluginResolver` registered the hook with zero issues.
 2. **Provenance-file RCE & symlink TOCTOU:** Executing `${source_root}/scripts/install-vibe-adapter.ts` from a `.soleur-vibe-source.json` marker inside `session-start` allowed a tampered project-local `.vibe/plugins/soleur/` bundle to execute arbitrary code; `install-vibe-adapter.ts` also needed symlink/home/root/overlap target refusal and `O_NOFOLLOW` fd reads.

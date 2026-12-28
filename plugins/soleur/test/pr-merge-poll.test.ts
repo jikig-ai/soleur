@@ -121,11 +121,11 @@ describe("pr-merge-poll BEHIND contract", () => {
     // the allow-list is exact: the script and both fences carry it (a fence that lost it would run the flagless call)
     expect(withFence).toEqual([...ALLOWED_FENCE].sort());
     // generated instruction text, for every harness: never names it either
-    for (const h of ["grok", "claude", "codex", "devin", "opencode", "vibe", "cursor", "unknown"] as const) {
+    for (const h of ["grok", "claude", "codex", "devin", "opencode", "dsh", "vibe", "cursor", "unknown"] as const) {
       expect(behindSyncInstructions(h)).not.toContain("--fence");
       expect(pollInstructions(h)).not.toContain("--fence");
     }
-    for (const f of ["skills/drain-prs/SKILL.md", "lib/harness.ts", "codex/INSTRUCTIONS.md", "devin/INSTRUCTIONS.md"]) {
+    for (const f of ["skills/drain-prs/SKILL.md", "lib/harness.ts", "codex/INSTRUCTIONS.md", "devin/INSTRUCTIONS.md", "dsh/INSTRUCTIONS.md", "vibe/INSTRUCTIONS.md"]) {
       expect(readFileSync(resolve(PLUGIN_ROOT, f), "utf-8")).not.toContain("--fence");
     }
   });
@@ -170,7 +170,7 @@ describe("pr-merge-poll BEHIND contract", () => {
   test("behindSyncInstructions agrees with queue mode: a queue_wait heartbeat on BEHIND is not a reason to sync (#9710)", () => {
     // Every harness gets the exception: the default case is appended for codex, devin and unknown, and without it the
     // amended FORBIDDEN/resolve lines sit above an unconditional "BEHIND -> merge origin/main and push".
-    for (const h of ["grok", "claude", "codex", "devin", "opencode", "vibe", "cursor", "unknown"] as const) {
+    for (const h of ["grok", "claude", "codex", "devin", "opencode", "dsh", "vibe", "cursor", "unknown"] as const) {
       const md = behindSyncInstructions(h);
       if (h === "cursor") continue; // cursor prescribes no wait primitive and no sync at all
       expect(md).toContain("[ship.phase7.queue_wait]");
@@ -185,7 +185,7 @@ describe("pr-merge-poll BEHIND contract", () => {
     // The wait lifts on "any poll exit"; the disarm exit is the one exit after which a sync is wrong (nobody holds the arm).
     // Anchored on the clause that ends the wait, in the same bullet as the queue exception, not on the bare tag.
     const EXCEPT = /a dequeue or any poll exit except `\[ship\.phase7\.disarmed\]` \(a stop: never sync after it\)/;
-    for (const h of ["grok", "claude", "codex", "devin", "opencode", "vibe", "unknown"] as const) {
+    for (const h of ["grok", "claude", "codex", "devin", "opencode", "dsh", "vibe", "unknown"] as const) {
       const md = behindSyncInstructions(h);
       const bullet = md.split("\n").find((l) => l.includes("[ship.phase7.queue_wait_expired]")) ?? "";
       expect(bullet).toMatch(EXCEPT);
@@ -274,7 +274,7 @@ describe("pr-merge-poll BEHIND contract", () => {
       "devin/INSTRUCTIONS.md": readFileSync(resolve(PLUGIN_ROOT, "devin/INSTRUCTIONS.md"), "utf-8"),
       "drain-prs/SKILL.md": readFileSync(resolve(PLUGIN_ROOT, "skills/drain-prs/SKILL.md"), "utf-8"),
     };
-    for (const h of ["grok", "claude", "codex", "devin", "opencode", "unknown"] as const) {
+    for (const h of ["grok", "claude", "codex", "devin", "opencode", "dsh", "unknown"] as const) {
       surfaces[`behindSyncInstructions(${h})`] = behindSyncInstructions(h);
       surfaces[`pollInstructions(${h})`] = pollInstructions(h);
     }
