@@ -500,8 +500,8 @@ if [[ "$_p5a$_p5b" == "10" ]]; then pass "P5: a memo entry made without recordin
 # _affected_edge_token asks for a literal before it tries a pattern. One row per spelling behind each such test, driven on
 # the token itself with the file's directory set to `s`, and the expected edge written out: a test that became narrower
 # than its pattern leaves that spelling without its edge.
-mkdir -p "$FXW/s" "$FXW/pkg"
-: > "$FXW/s/h.sh"; : > "$FXW/pkg/mod.py"
+mkdir -p "$FXW/s" "$FXW/pkg/sub"
+: > "$FXW/s/h.sh"; : > "$FXW/pkg/mod.py"; : > "$FXW/pkg/sub/mod.py"
 tok_row() { # tok_row <id> <token> <expected edges>
   local _got
   _got="$(TK="$2" derive_run "$FXW" 'f() { local _fdir=s; _FE_BUF=(); _affected_edge_token "$TK"; printf "%s" "${_FE_BUF[*]-}"; }; f' 2>&1)"
@@ -524,6 +524,7 @@ cases=$((cases + 1)); tok_row K13 '$REPO_ROOT/lib/helper.sh' lib/helper.sh
 cases=$((cases + 1)); tok_row K14 '${REPO_ROOT}/lib/helper.sh' lib/helper.sh
 cases=$((cases + 1)); tok_row K15 '$ROOT_DIR/lib/helper.sh' lib/helper.sh
 cases=$((cases + 1)); tok_row K16 'pkg.mod' pkg/mod.py
+cases=$((cases + 1)); tok_row K19 'pkg.sub.mod' pkg/sub/mod.py
 
 # ---- the bench: compare logic and dispatch ----------------------------------------------------------
 # A stream is N AFFECTED_SELECTED rows (label, bit, class, edges) and a summary whose of= is N.
@@ -1806,32 +1807,47 @@ rcpt_row() { # rcpt_row <id> <on hit> <want status> <want text> <text that must 
   standin "$_d" grep "$_m_f1" "$2" || { fail "$1: no grep on PATH"; return 0; }
   _got="$(PATH="$_d:$PATH" DERIVE_BLOCK="$RCPT_SRC" derive_run "$FXB" "$_rcpt" 2>/dev/null)" || _rc=$?
   if [[ "$_rc" == 2 && -s "$_d/log" && "$_got" == "ERROR: affected derive failed: status $3 while reading nomatch.sh; the --print-affected-set flag is present and no classification is wrong; "*"$4"* \
-     && "$_got" != *"$5"* && "$_got" != *AFFECTED_CLASS* && "$_got" != *$'\n'* ]]; then
+     && "$_got" != *"$5"* && "$_got" != *"goes on as the full battery"* && "$_got" != *AFFECTED_CLASS* && "$_got" != *$'\n'* ]]; then
     pass "$1: receipt mode exits 2 and names the file, status $3 and the action"
   else fail "$1: rc=$_rc '${_got:0:400}'"; fi
 }
 cases=$((cases + 1)); rcpt_row B16 "$_kill" 137 'run the same command again, once' 'could not be read or processed'
-cases=$((cases + 1)); rcpt_row B17 'exit 2' 2 'Running again will probably not help' 'killed by signal'
+cases=$((cases + 1)); rcpt_row B17 'exit 2' 2 '(status 2); run the same command once more. If the same status and file come back, it is a real fault' 'killed by signal'
+# A shell can see any status up to 255; only 129 to 192 are signals.
+cases=$((cases + 1)); rcpt_row B28 'exit 255' 255 '(status 255); run the same command once more' 'killed by signal'
 cases=$((cases + 1))
 _b18r=0; _b18="$(RCPT_PRE='unset -f _affected_split' DERIVE_BLOCK="$RCPT_SRC" derive_run "$FXB" "$_rcpt" 2>/dev/null)" || _b18r=$?
 if [[ "$_b18r" == 2 && "$_b18" == "ERROR: affected derive failed: _affected_split is not defined" ]]; then pass "B18: receipt mode without the split helper exits 2 and prints no class"; else fail "B18: rc=$_b18r '${_b18:0:200}'"; fi
 
 # B19 census: every external command the block starts must report through the mark. The scan reads the block as shell text (quotes,
-# escapes and comments skipped) and lists each command substitution, process substitution, backtick, here-string and pipe, and
-# each text tool named outside one. Anything that is not on the reviewed list fails, whatever it is called.
+# escapes and comments skipped). It reports every substitution, pipe, here-string and input redirect, and the commands it names. It
+# does not see a command held in a variable, a tool outside its list, a helper defined outside the block, or a second command inside
+# a reviewed substitution.
 CENSUS="$TESTROOT/census.py"
 cat > "$CENSUS" <<'PY'
 import re, sys
 s = open(sys.argv[1], encoding="utf-8", errors="surrogateescape").read()
 need_a = len(sys.argv) > 2
-TOOLS = {"grep","sed","awk","sort","tr","cut","cat","head","tail","git","find","xargs","wc","uniq","python3","dirname","basename"}
+TOOLS = {"grep","sed","awk","sort","tr","cut","cat","head","tail","git","find","xargs","wc","uniq","python3","dirname","basename",
+         "jq","perl","rg","comm","eval","source",".","mapfile","readarray","coproc"}
 out, noarm = [], []
 stack = []            # one entry per open $( : [start index in out, saved double-quote state]
 i, n, dq, test = 0, len(s), False, False
 def word(k):
-    m = re.match(r"\s*([^\s\"'$|;)]+)", s[k:]); return m.group(1) if m else "?"
+    # The command's own name: assignments before it are skipped, and so are a leading backslash and a directory.
+    m = re.match(r"""\s*(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s"'$|;)]*)\s+)*([^\s"'$|;)]+)""", s[k:])
+    return name(m.group(1)) if m else "?"
+def name(w): return w.lstrip("\\").rsplit("/", 1)[-1]
+def arith_end(k):         # k is just behind `((`; returns the index behind the matching `))`
+    d = 2
+    while d: d += {"(": 1, ")": -1}.get(s[k], 0); k += 1
+    return k
 while i < n:
     c = s[i]
+    if not stack and not dq and not test and (i == 0 or s[i-1] in " \t\n;&!("):
+        m = re.match(r"\\?[A-Za-z0-9_./-]+", s[i:])
+        if m and name(m.group(0)) in TOOLS and s[i+m.end():i+m.end()+1] not in ("=", ")") and (m.group(0) != "." or s[i+1:i+2].isspace()):
+            out.append("bare:" + name(m.group(0))); i += m.end(); continue
     if c == "\\": i += 2; continue
     if not dq and c == "'":
         i = s.index("'", i + 1) + 1; continue
@@ -1840,7 +1856,10 @@ while i < n:
         while s[i] != "'": i += 2 if s[i] == "\\" else 1
         i += 1; continue
     if c == '"': dq = not dq; i += 1; continue
-    if s.startswith("$((", i): i += 3; continue
+    if s.startswith("$((", i) or (not dq and not test and s.startswith("((", i)):
+        e = arith_end(s.index("((", i) + 2)
+        if re.search(r"\$\((?!\()|`", s[i:e]): out.append("command-in-arithmetic")
+        i = e; continue
     if s.startswith("$(", i):
         out.append("$(" + word(i + 2)); stack.append([dq, word(i + 2)]); dq = False; i += 2; continue
     if c == "`": out.append("backtick"); i += 1; continue
@@ -1852,6 +1871,8 @@ while i < n:
     if test: i += 1; continue
     if s.startswith("<<<", i): out.append("<<<"); i += 3; continue
     if s.startswith("<(", i) or s.startswith(">(", i): out.append("<("); i += 2; continue
+    if s.startswith("<<", i): out.append("<<"); i += 2; continue
+    if c == "<": out.append("<"); i += 1; continue
     if s.startswith("||", i): i += 2; continue
     if c == "|":
         # `a|b)` in a `case` is a pattern: one word up to the `|`, counted from the line start, ` in ` or `;;`, and a `)` later on.
@@ -1869,9 +1890,7 @@ while i < n:
         continue
     if not stack:
         m = re.match(r"[A-Za-z0-9_]+", s[i:])
-        if m:
-            if m.group(0) in TOOLS and (i == 0 or s[i-1] in " \t\n;&!("): out.append("bare:" + m.group(0))
-            i += len(m.group(0)); continue
+        if m: i += len(m.group(0)); continue
     i += 1
 if stack or dq or test: print("UNBALANCED")
 if need_a:
@@ -1880,7 +1899,8 @@ if need_a:
 for x in noarm: print("no arm:", x)
 print(" ".join(out))
 PY
-_cen_want='$(printf |sed $(compgen $(compgen $(grep |sed $(grep $(grep $(grep |sort $(printf |tr'
+# The three `eval`s read one shell variable or array by its name; they start nothing.
+_cen_want='bare:eval $(printf |sed $(compgen $(compgen bare:eval bare:eval $(grep |sed $(grep $(grep $(grep |sort $(printf |tr'
 cases=$((cases + 1))
 _cen="$(python3 -I "$CENSUS" "$DERIVE_SRC" need-a 2>&1)"
 if [[ "$_cen" == "$_cen_want" ]]; then pass "B19: every command in the derive block is on the reviewed list and reports a failure, and each grep that reads a file has -a"; else fail "B19: $(printf '%s' "${_cen:0:900}" | head -20)"; fi
@@ -1900,8 +1920,24 @@ done <<'MUT'
   printf '%s' "$_f"|wc -c
   x=`cat "$_f"`
   if grep -q x "$_f"; then :; fi
+  if /usr/bin/grep -q x "$_f"; then :; fi
+  \grep -q x "$_f"
+  LC_ALL=C command grep -q x "$_f"
+  jq . "$_f"
+  perl -ne 1 "$_f"
+  rg x "$_f"
+  comm -12 a b
+  eval "$_f"
+  source "$_f"
+  . "$_f"
+  coproc wait
+  mapfile -t x
+  readarray -t x
+  while read -r l; do :; done < "$_f"
+  read -r x <"$_f"
+  read -r x <<EOT
 MUT
-if [[ -z "$_b20" && "$_b20n" == 8 ]]; then pass "B20: the scan reports a new command in each of eight spellings"; else fail "B20: unseen: '$_b20' (rows $_b20n)"; fi
+if [[ -z "$_b20" && "$_b20n" == 24 ]]; then pass "B20: the scan reports a new command in each of $_b20n spellings"; else fail "B20: unseen: '$_b20' (rows $_b20n)"; fi
 
 # B21: only an identifier enters the variable map on the fast path. The real grep lets no other line through, so a stand-in hands
 # them over and the regexes (which stay the definition) must refuse them.
@@ -1967,6 +2003,11 @@ cases=$((cases + 1)); nul_row N1 load.bats $'load \'lib/y.bash\'\n' '^lib/y.bash
 cases=$((cases + 1)); nul_row N2 imp.ts $'import { z } from \'./lib/z.ts\';\n' '^lib/z.ts '
 cases=$((cases + 1)); nul_row N4 run.sh $'bash lib/x.sh\n' '^lib/x.sh '
 cases=$((cases + 1)); nul_row N5 cat.sh $'cat "$HERE/lib/x.sh"\n' '^lib/x.sh '
+# N6: here the byte sits on the matched line itself. bash drops it and warns; the warning must not reach the user.
+cases=$((cases + 1))
+printf 'load "lib/y.bash" # \0\n' > "$FXN/same-line.bats"
+_n6="$(derive_run "$FXN" '_affected_reset_edges; _affected_file_edges same-line.bats; printf "%s|%s|END" "${_AC_EDGES[*]-}" "$_AFF_FEED_BROKEN"' 2>&1)"
+if [[ "$_n6" == '^lib/y.bash||END' ]]; then pass "N6: a NUL byte on the matched line keeps the edge and prints nothing"; else fail "N6: '${_n6:0:200}'"; fi
 # N3: the assignment feed only fills the variable map, and the feeds that use the map read the same file; so the row reads the map.
 cases=$((cases + 1))
 printf 'NV="lib/x.sh"\n# \0\n' > "$FXN/var.sh"
@@ -1992,7 +2033,7 @@ if (( PASS + FAIL != cases )); then
   echo "[FATAL] verdict mismatch: PASS($PASS)+FAIL($FAIL) != cases($cases) — a row was skipped" >&2
   exit 2
 fi
-MIN_CASES=228
+MIN_CASES=231
 if (( cases + SKIPPED < MIN_CASES )); then
   echo "[FATAL] only $cases cases ran (+$SKIPPED skipped) — below the $MIN_CASES floor" >&2
   exit 2

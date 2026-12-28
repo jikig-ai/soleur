@@ -391,6 +391,20 @@ build_tsb SB_BLANK ''
 receipt "$SB_BLANK" docs/zz-not-infra.md SOLEUR_INFRA_TRIGGER_PATHS=apps/
 check "G2 an empty lib file plus an exported SOLEUR_INFRA_TRIGGER_PATHS=apps/: INFRA_IN_DIFF 1 (not an array)" "0/1/1/1" "$RC/$R/$(errs)/$(grep -c 'unreadable (not an array)' <<<"$OUT")"
 
+# A here-string that cannot be written answers "no match" (status 1), and the runner would skip the infra suites (#14651). The list is
+# longer than a pipe holds, so bash has to write a file for it, and no file can be written. Run alone: only this function is under test.
+TRIG_FN="$(awk '/^_infra_trigger_hit\(\) \{/{f=1} f{print} f&&/^\}$/{exit}' "$RUNNER")"
+trig_answer() { # <name to look for in a long list of changed paths> ; prints hit, miss, or what went wrong
+  ( eval "$TRIG_FN"; _INFRA_TRIG_OK=1; SOLEUR_INFRA_TRIGGER_PATHS=("$SENTINEL")
+    printf -v _diff_names 'docs/%080d.md\n' $(seq 1 1000); _diff_names+="$1"
+    (( ${#_diff_names} > 65536 )) || { echo short; exit 0; }
+    trap '' XFSZ; ulimit -f 0
+    if cat <<<"$_diff_names" >/dev/null 2>&1; then echo here-string-works; exit 0; fi
+    if _infra_trigger_hit; then echo hit; else echo miss; fi ) 2>/dev/null | cat
+}
+check "G2 a long list with the trigger selects although no temp file can be written" "hit" "$(trig_answer "$SENTINEL")"
+check "G2 control: the same list without the trigger does not select" "miss" "$(trig_answer docs/last.md)"
+
 # Mutants of the SANDBOX COPY of test-all.sh (the real runner is never edited). Each must change the named row.
 mutant_runner() { # <id> <old> <new> ; prints the mutant path, or nothing when the edit did not land exactly once
   local m="$TMP_ROOT/runner-$1.sh"
@@ -409,8 +423,8 @@ mrow() { # <id> <label> <lib-contents|__NONE__> <path> <real-receipt> <old> <new
   receipt "$sb" "$4"
   if [[ "$R" != "$5" ]]; then pass "G3 mutant $1 ($2) is killed: receipt $R, real $5"; else fail "G3 mutant $1 ($2) survived: receipt $R"; fi
 }
-mrow TA1 "the block greps another variable" "$(lib_text "${REAL[@]}" "$SENTINEL")" "$SENTINEL" 1 \
-  'grep -qF -- "${SOLEUR_INFRA_TRIGGER_PATHS[$_ith_i]}" <<<"$_diff_names"' 'grep -qF -- "${SOLEUR_INFRA_TRIGGER_PATHS[$_ith_i]}" <<<"${_names_other:-}"'
+mrow TA1 "the block reads another variable" "$(lib_text "${REAL[@]}" "$SENTINEL")" "$SENTINEL" 1 \
+  '[[ "$_diff_names" == *"${SOLEUR_INFRA_TRIGGER_PATHS[$_ith_i]}"* ]]' '[[ "${_names_other:-}" == *"${SOLEUR_INFRA_TRIGGER_PATHS[$_ith_i]}"* ]]'
 mrow TA2 "the block assigns a renamed variable" "$(lib_text "${REAL[@]}" "$SENTINEL")" "$SENTINEL" 1 \
   $'if _infra_trigger_hit; then\n  _infra_in_diff=1\nfi' $'if _infra_trigger_hit; then\n  _infra_in_diff_x=1\nfi'
 mrow TA3 "a literal fallback beside the list" "$(lib_text "${REDUCED[@]}")" "$DROPPED" 0 \
@@ -430,7 +444,7 @@ mrow TA6 "the receipt prints a constant" "$(lib_text "${REAL[@]}" "$SENTINEL")" 
 # its CONTIGUOUS assignments into a mutant. The self-test asserts passes == 1, so the literal is proven, not chosen.
 SELFTEST_PASSES=1
 REAL_PASSES=$((passes - SELFTEST_PASSES))
-MIN_CASES=78
+MIN_CASES=80
 if [[ "$fails" -eq 0 && "$REAL_PASSES" -lt "$MIN_CASES" ]]; then
   printf 'FATAL: anti-vacuity floor — %s real assertions passed, expected at least %s\n' \
     "$REAL_PASSES" "$MIN_CASES" >&2

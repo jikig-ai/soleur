@@ -862,12 +862,12 @@ _r20="$( unset BASH_COMPAT
   [[ "$_a" != "$_c" ]] && echo differs || echo same )"
 if [[ "$_r20" == "differs" ]]; then pass "20: another BASH_COMPAT gives another selection key"; else fail "20: ${_r20:0:200}"; fi
 
-# ---- Rows 21-28 (#14651): a tool that dies under the affected walk ends in the full battery ---------------
+# ---- Rows 21-30 (#14651): a tool that dies under the affected walk ends in the full battery ---------------
 # The real runner, with its own errexit, in the mini repository. The stand-in kills itself ONCE, on the call that carries the
 # target feed's arguments, and says so in a log outside the repository; every other call reaches the real tool. A `grep` that
 # died on its very first call would be spent in the runner's bare-repository check.
 KB="$TESTROOT/kill-bin"
-standin() { # standin <tool> <match> <command to run on the one hit>
+standin_once() { # standin_once <tool> <match> <command to run on the one hit>
   local _real; _real="$(command -v "$1")" || return 1
   assert_fixture_dir "$KB"
   rm -rf "$KB"; mkdir -p "$KB"
@@ -889,26 +889,41 @@ assert_fixture_dir "$K_DIR"
 k_reset() { rm -rf "$K_DIR/.soleur" "$K_DIR/.git/soleur-cache"; }   # both caches of the fixture repository
 KO="$TESTROOT/k.out"; KE="$TESTROOT/k.err"
 kill_row() { # kill_row <id> <tool> <match> <on hit> <status> <text on stderr>
-  local _rc _rc2 _n _n2 _fb
+  local _rc _rc2 _n _n2 _fb _bad
   k_reset
-  standin "$2" "$3" "$4" || { fail "$1: no $2 on PATH"; return 0; }
+  standin_once "$2" "$3" "$4" || { fail "$1: no $2 on PATH"; return 0; }
   _rc="$(mini_sel "$KO" "$KE" "$K_DIR" PATH="$KB:$PATH")"; _n="$(rec_count "$K_DIR")"
   _fb="$(grep 'AFFECTED_FALLBACK' "$KO" || true)"
   _rc2="$(mini_sel "$KO.2" "$KE.2" "$K_DIR")"; _n2="$(rec_count "$K_DIR")"
-  if [[ -s "$KB/log" && "$_rc" == 0 && "$_fb" == $'AFFECTED_FALLBACK\treason=extraction-failed\tstatus='"$5"$'\tat=scripts/foo.test.sh' ]] \
-     && grep -qE '^AFFECTED_SUMMARY selected=all .*fallback=extraction-failed$' "$KO" && ! grep -q '^AFFECTED_SELECTED' "$KO" \
-     && grep -qF "scripts/foo.test.sh" "$KE" && grep -qF "$6" "$KE" \
-     && ! grep -qE 'AFFECTED_FALLBACK|AFFECTED_UNRESOLVED|\[FAIL\]|\[KILLED\]|command not found|mise ERROR' "$KE" \
-     && ! grep -qF 'commit' "$KE" \
-     && grep -qE '^SELECTION_CACHE.*stored=0.*reason=not-ready' "$KE" && [[ "$_n" == 0 ]] \
-     && [[ "$_rc2" == 0 && "$_n2" == 1 ]] && grep -qE '^SELECTION_CACHE.*result=miss.*stored=1' "$KE.2" \
-     && grep -qE '^AFFECTED_SUMMARY .*fallback=none$' "$KO.2" && grep -q '^AFFECTED_SELECTED' "$KO.2"; then
+  # Each condition has a name, so that a red row says which one failed.
+  _bad=""
+  ok() { local _w="$1"; shift; "$@" || _bad+=" $_w"; }
+  no() { local _w="$1"; shift; if "$@"; then _bad+=" $_w"; fi; }
+  ok stand-in-not-hit test -s "$KB/log"
+  ok status test "$_rc" == 0
+  ok fallback-line test "$_fb" == $'AFFECTED_FALLBACK\treason=extraction-failed\tstatus='"$5"$'\tat=scripts/foo.test.sh'
+  ok summary grep -qE '^AFFECTED_SUMMARY selected=all .*fallback=extraction-failed$' "$KO"
+  no selected-rows grep -q '^AFFECTED_SELECTED' "$KO"
+  ok file-on-stderr grep -qF "scripts/foo.test.sh" "$KE"
+  ok advice grep -qF "$6" "$KE"
+  # Words that battery-refusal-wait.sh reads as "do not wait".
+  no stop-words grep -qE 'AFFECTED_FALLBACK|AFFECTED_UNRESOLVED|\[FAIL\]|\[KILLED\]|command not found|mise ERROR' "$KE"
+  no staged-advice grep -qF 'commit again' "$KE"
+  no goes-on-advice grep -qF 'goes on as the full battery' "$KE"
+  ok selection-not-stored grep -qE '^SELECTION_CACHE.*stored=0.*reason=not-ready' "$KE"
+  ok record-stored test "$_n" == 0
+  ok next-status test "$_rc2" == 0
+  ok next-record test "$_n2" == 1
+  ok next-stored grep -qE '^SELECTION_CACHE.*result=miss.*stored=1' "$KE.2"
+  ok next-fallback grep -qE '^AFFECTED_SUMMARY .*fallback=none$' "$KO.2"
+  ok next-selected grep -q '^AFFECTED_SELECTED' "$KO.2"
+  if [[ -z "$_bad" ]]; then
     pass "$1: $2 ($4) degrades to the full battery, stores nothing, and the next run selects normally"
   else
-    fail "$1: rc=$_rc/$_rc2 records=$_n/$_n2 hits=$(cat "$KB/log" 2>/dev/null) out=[$(cat "$KO")] err=[$(tail -6 "$KE")] next=[$(tail -2 "$KE.2")]"
+    fail "$1: failed:$_bad; rc=$_rc/$_rc2 records=$_n/$_n2 out=[$(cat "$KO")] err=[$(tail -6 "$KE")] next=[$(tail -2 "$KE.2")]"
   fi
 }
-_t_sig='run the same command again, once'; _t_oth='could not be read or processed'
+_t_sig='run the same command again, once'; _t_oth='(status 2); run the same command once more. If the same status and file come back, it is a real fault'
 cases=$((cases + 1)); kill_row 21 grep 'load[[:space:]]+' "$_kill" 137 "$_t_sig"
 cases=$((cases + 1)); kill_row 22 sed '(require|import)' "$_kill" 137 "$_t_sig"
 cases=$((cases + 1)); kill_row 23 sort '-u' "$_kill" 137 "$_t_sig"
@@ -916,12 +931,12 @@ cases=$((cases + 1)); kill_row 24 grep 'load[[:space:]]+' 'exit 2' 2 "$_t_oth"
 
 # 25: the broken suite comes FIRST in the stream, so nothing is selected yet: that must not read as "zero selected" (exit 4).
 cases=$((cases + 1))
-k_reset; standin grep 'load[[:space:]]+' "$_kill"
+k_reset; standin_once grep 'load[[:space:]]+' "$_kill"
 _r25="$(mini_sel "$KO" "$KE" "$K_DIR" PATH="$KB:$PATH" MINI_FOO_FIRST=1)"
 _r25b="$(mini_sel "$KO.2" "$KE.2" "$K_DIR" MINI_FOO_FIRST=1)"
 if [[ -s "$KB/log" && "$_r25" == 0 && "$_r25b" == 0 ]] && grep -qF 'reason=extraction-failed' "$KO" && ! grep -q 'zero-selected' "$KO" \
-   && grep -qE 'fallback=none$' "$KO.2"; then
-  pass "25: a broken read before the first selected suite is a fallback, not a zero-selected refusal"
+   && [[ "$(grep -c '^\[affected\] scripts/foo.test.sh: ' "$KE")" == 1 ]] && grep -qE 'fallback=none$' "$KO.2"; then
+  pass "25: a broken read before the first selected suite is a fallback, not a zero-selected refusal, and is reported once"
 else
   fail "25: rc=$_r25/$_r25b out=[$(cat "$KO")] err=[$(tail -4 "$KE")]"
 fi
@@ -930,11 +945,11 @@ fi
 cases=$((cases + 1))
 _r26=""
 for _hit in "$_kill" 'exit 2'; do
-  k_reset; standin grep 'load[[:space:]]+' "$_hit"
+  k_reset; standin_once grep 'load[[:space:]]+' "$_hit"
   MINI_ARGV=--affected-scope=staged mini_sel "$KO" "$KE" "$K_DIR" PATH="$KB:$PATH" >/dev/null
-  _r26+="$(grep -oE 'nothing is wrong with the commit; stop this run and commit again|do not commit again before fixing it' "$KE" | tr '\n' ';')"
+  _r26+="$(grep -oE 'nothing is wrong with the commit; stop this run and commit again|stop this run and commit again, once; if the same status and file come back, fix that first' "$KE" | tr '\n' ';')"
 done
-if [[ "$_r26" == 'nothing is wrong with the commit; stop this run and commit again;do not commit again before fixing it;' ]]; then
+if [[ "$_r26" == 'nothing is wrong with the commit; stop this run and commit again;stop this run and commit again, once; if the same status and file come back, fix that first;' ]]; then
   pass "26: under the staged scope the message says what to do with the commit"
 else
   fail "26: '$_r26' err=[$(tail -4 "$KE")]"
@@ -942,7 +957,7 @@ fi
 
 # 27: both caches off changes nothing about the answer.
 cases=$((cases + 1))
-k_reset; standin sort '-u' "$_kill"
+k_reset; standin_once sort '-u' "$_kill"
 _r27="$(mini_sel "$KO" "$KE" "$K_DIR" PATH="$KB:$PATH" SOLEUR_SELECTION_CACHE=0 SOLEUR_AFFECTED_DERIVE_CACHE=0)"
 _r27b="$(mini_sel "$KO.2" "$KE.2" "$K_DIR" SOLEUR_SELECTION_CACHE=0 SOLEUR_AFFECTED_DERIVE_CACHE=0)"
 if [[ -s "$KB/log" && "$_r27" == 0 && "$_r27b" == 0 && "$(rec_count "$K_DIR")" == 0 ]] && grep -qF 'reason=extraction-failed' "$KO" && grep -qE 'fallback=none$' "$KO.2"; then
@@ -957,7 +972,7 @@ cases=$((cases + 1))
 k_reset
 mini_sel "$KO" "$KE" "$K_DIR" >/dev/null
 mini_sel "$KO.2" "$KE.2" "$K_DIR" >/dev/null
-standin awk '/^---BODY---$/ {p=1' "printf 'AFFECTED_SELECTED\\tpartial-row\\n'; $_kill"
+standin_once awk '/^---BODY---$/ {p=1' "printf 'AFFECTED_SELECTED\\tpartial-row\\n'; $_kill"
 _r28="$(mini_sel "$KO.3" "$KE.3" "$K_DIR" PATH="$KB:$PATH")"
 if [[ -s "$KB/log" && "$_r28" == 0 ]] && grep -qE '^SELECTION_CACHE.*result=hit' "$KE.2" && cmp -s "$KO" "$KO.2" && cmp -s "$KO" "$KO.3" \
    && grep -qE '^SELECTION_CACHE.*result=miss' "$KE.3"; then
@@ -966,10 +981,35 @@ else
   fail "28: rc=$_r28 hits=$(cat "$KB/log" 2>/dev/null) out=[$(cat "$KO.3")] err=[$(tail -3 "$KE.3")]"
 fi
 
+# 30: the same awk that ends well and prints nothing. bash can also hand back an empty text with status 0 when it gets no
+# descriptor for the capture, so an empty body is a miss, whatever the status says.
+cases=$((cases + 1))
+standin_once awk '/^---BODY---$/ {p=1' 'exit 0'
+_r30="$(mini_sel "$KO.4" "$KE.4" "$K_DIR" PATH="$KB:$PATH")"
+if [[ -s "$KB/log" && "$_r30" == 0 ]] && cmp -s "$KO" "$KO.4" && grep -qE '^SELECTION_CACHE.*result=miss' "$KE.4"; then
+  pass "30: a hit whose replay is empty is a miss"
+else
+  fail "30: rc=$_r30 hits=$(cat "$KB/log" 2>/dev/null) out=[$(cat "$KO.4")] err=[$(tail -3 "$KE.4")]"
+fi
+
+# 29: a commit hook runs the affected tests under the staged scope, without the print flag. There the advice is to stop this run,
+# so the sentence "let it finish" must be absent (the fan-out suite checks that a branch run has it).
+cases=$((cases + 1))
+k_reset; standin_once grep 'load[[:space:]]+' "$_kill"
+printf 'changed\n' >> "$K_DIR/README.md"; g "$K_DIR" add README.md
+_r29=0
+( cd "$K_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 PATH="$KB:$PATH" \
+    bash scripts/test-all.sh --affected --affected-scope=staged ) >"$KO" 2>"$KE" || _r29=$?
+if [[ -s "$KB/log" ]] && grep -qF 'nothing is wrong with the commit; stop this run and commit again' "$KE" && ! grep -qF 'goes on as the full battery' "$KE"; then
+  pass "29: under the staged scope the run is not told to finish"
+else
+  fail "29: rc=$_r29 hits=$(cat "$KB/log" 2>/dev/null) out=[$(tail -3 "$KO")] err=[$(tail -6 "$KE")]"
+fi
+
 printf '\n=== Results: %s passed, %s failed (%s cases) ===\n' "$PASS" "$FAIL" "$cases"
 
 # ANTI-VACUITY FLOOR (AP-023) — call-site `cases` count; raise in lockstep when adding rows.
-MIN_CASES=28
+MIN_CASES=30
 if (( cases < MIN_CASES )); then
   printf 'FAIL: only %s cases ran (expected >= %s)\n' "$cases" "$MIN_CASES" >&2
   exit 1

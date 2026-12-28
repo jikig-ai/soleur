@@ -636,7 +636,7 @@ cp "$REPO_ROOT"/scripts/lib/*.sh "$LOADFX/lib/"
 fake_run() { # fake_run <absent lib>: the flags when the caller exported a function named like the lib's entry point
   assert_fixture_dir "$LOADFX"
   rm -f "$LOADFX/lib/$1"
-  # shellcheck disable=SC2317 # exported for the child, never called here
+  # shellcheck disable=SC2317,SC2329 # exported for the child, never called here
   ( _affected_glob_split() { :; }; _affected_split() { :; }; _affected_classify_cached() { :; }
     export -f _affected_glob_split _affected_split _affected_classify_cached; load_run flags _NOOP=1 )
   cp "$REPO_ROOT/scripts/lib/$1" "$LOADFX/lib/"
@@ -660,9 +660,9 @@ cases=$((cases + 1))
 half_run() { # half_run <function the lib lacks>: the flags while the caller exports a function of that name
   assert_fixture_dir "$LOADFX"
   printf 'unset -f %s\n' "$1" >> "$LOADFX/lib/affected-glob.sh"
-  # shellcheck disable=SC2317 # exported for the child, never called here
+  # shellcheck disable=SC2317,SC2329 # exported for the child, never called here
   ( _affected_glob_split() { :; }; _affected_split() { :; }
-    # The exported one survives only if the runner forgets to unset it: the lib line above is what an old lib looks like.
+    # The appended line removes the exported one too, so these two arms show only that both names are asked for; _t26c holds the unset.
     export -f _affected_glob_split _affected_split; load_run flags _NOOP=1 )
   cp "$REPO_ROOT/scripts/lib/affected-glob.sh" "$LOADFX/lib/"
 }
@@ -670,7 +670,7 @@ _t26a="$(half_run _affected_glob_split)"; _t26b="$(half_run _affected_split)"
 # An old lib does not unset the name, it just never defines it: cut the function out of the copy.
 awk '/^_affected_split\(\) \{/ {s=1} !s {print} s && /^\}$/ {s=0}' "$REPO_ROOT/scripts/lib/affected-glob.sh" > "$LOADFX/lib/affected-glob.sh"
 _t26n="$(grep -c '^_affected_split()' "$REPO_ROOT/scripts/lib/affected-glob.sh" || true)/$(grep -c '^_affected_split()' "$LOADFX/lib/affected-glob.sh" || true)"
-# shellcheck disable=SC2317 # exported for the child, never called here
+# shellcheck disable=SC2317,SC2329 # exported for the child, never called here
 _t26c="$( _affected_split() { :; }; export -f _affected_split; load_run flags _NOOP=1 )"
 cp "$REPO_ROOT/scripts/lib/affected-glob.sh" "$LOADFX/lib/"
 if [[ "$_t26n" == "1/0" && "$_t26a" == "0 1 0" && "$_t26b" == "0 1 0" && "$_t26c" == "0 1 0" ]]; then
@@ -680,8 +680,8 @@ else
 fi
 
 # T27 (#14651): two suites in one process reach a file whose read was broken. The first extraction leaves its partial edges in the
-# per-file memo; the second replays them without touching the tool, so it must refuse to store as well. The third suite does not
-# reach the file and stores: without it a run that never stores anything would pass.
+# per-file memo; the second replays them without touching the tool, so it must refuse to store as well. Suite `three` is classified
+# before them and stores: without it a run that never stores anything would pass.
 cases=$((cases + 1))
 FX27="$TESTROOT/fx27"
 mk_cache_fx "$FX27"
@@ -695,11 +695,70 @@ printf 'source lib/leaf.sh\n' > "$FX27/lib/shared.sh"
 { printf '#!/usr/bin/env bash\ncase "$*" in *"load[[:space:]]+"*" lib/shared.sh") echo hit >> bin/log; kill -KILL $$ ;; esac\n'
   printf 'exec %q "$@"\n' "$(command -v grep)"; } > "$FX27/bin/grep"
 chmod +x "$FX27/bin/grep"
-_t27="$(PATH="$FX27/bin:$PATH" cache_run "$FX27" "$_RECN"'; for s in one two three; do _affected_classify_cached $s bash $s.test.sh; printf "%s;" "$(recn)"; done' 2>/dev/null)"
-if [[ "$_t27" == "0;0;1;" && "$(wc -l < "$FX27/bin/log" | tr -d ' ')" == 1 ]]; then
+_t27="$(PATH="$FX27/bin:$PATH" cache_run "$FX27" "$_RECN"'; for s in three one two; do _affected_classify_cached $s bash $s.test.sh; printf "%s;" "$(recn)"; done' 2>/dev/null)"
+if [[ "$_t27" == "1;1;1;" && "$(wc -l < "$FX27/bin/log" | tr -d ' ')" == 1 ]]; then
   pass "T27: a suite that replays a broken read stores no record, as the suite that read it"
 else
-  fail "T27: records after each suite '$_t27' (want '0;0;1;'), stand-in hits $(cat "$FX27/bin/log" 2>/dev/null | wc -l)"
+  fail "T27: records after each suite '$_t27' (want '1;1;1;'), stand-in hits $(cat "$FX27/bin/log" 2>/dev/null | wc -l)"
+fi
+
+# T28 (#14651): a write that fails while the record is written. The stand-in printf loses the line of one edge when its output is a
+# regular file (the record); a pipe gets every byte, so the checksum sees what was meant. <status> is what it returns then: a full
+# disk says 1, a lost write 0. The next run must miss and derive both edges again. Expected edges are written out here.
+FX28="$TESTROOT/fx28"
+mk_cache_fx "$FX28"
+assert_fixture_dir "$FX28"
+printf 'source lib/one.sh\nsource lib/two.sh\n' > "$FX28/s.test.sh"
+: > "$FX28/lib/one.sh"; : > "$FX28/lib/two.sh"
+t28() { # t28 <status of the lossy write>: <losses> <edges of the next run> <its counters>
+  rm -rf "$FX28/.soleur" "$FX28/lost.log"
+  cache_run "$FX28" 'printf() {
+      local _o="" _l=$'"'edge\\t^lib/one.sh\\n'"'
+      if [[ "$1" == -v || ! -f /dev/fd/1 ]]; then builtin printf "$@"; return; fi
+      builtin printf -v _o "$@"
+      case "$_o" in
+        *"$_l"*) builtin printf "%s" "${_o/"$_l"/}"; echo lost >> lost.log; return '"$1"' ;;
+      esac
+      builtin printf "%s" "$_o"
+    }
+    _affected_classify_cached s bash s.test.sh' >/dev/null 2>&1
+  builtin printf '%s|' "$(wc -l < "$FX28/lost.log" 2>/dev/null | tr -d ' ')"
+  cache_run "$FX28" '_affected_classify_cached s bash s.test.sh; printf "%s|H=%s" "${_AC_EDGES[*]-}" "${_ADC_HITS-0}"' 2>/dev/null
+}
+for _t28s in 0 1; do
+  cases=$((cases + 1))
+  _t28="$(t28 "$_t28s")"
+  if [[ "$_t28" == "1|^s.test.sh ^lib/one.sh ^lib/two.sh|H=0" ]]; then
+    pass "T28: a record that lost a line while it was written (status $_t28s) is not served"
+  else
+    fail "T28: lossy write with status $_t28s: '$_t28' (want '1|^s.test.sh ^lib/one.sh ^lib/two.sh|H=0')"
+  fi
+done
+
+# T29 (#14651): the key covers the derive code, so a tool that dies while that code is read must not give a key made of a part of it.
+# code_hash <pre-command> prints the hash of the derive code, or OFF. pipefail is off, as in a caller that does not set it.
+FX29="$TESTROOT/fx29"
+mk_cache_fx "$FX29"
+assert_fixture_dir "$FX29"
+printf '%s\n' '# head' '_AC_CLASS=""' '_affected_derive() {' '}' '_affected_classify() {' '}' '# tail' > "$FX29/scripts/test-all.sh"
+code_hash() { cache_run "$FX29" 'set +o pipefail; '"$1"'; if _adc_init; then echo "$_ADC_CODEHASH"; else echo OFF; fi' 2>/dev/null; }
+_t29ok="$(code_hash :)"
+_t29whole="$(code_hash 'awk() { return 0; }')"          # no anchor found: the whole file is the key
+cases=$((cases + 1))
+_t29a="$(code_hash 'awk() { command awk "$@" | head -n 1; case "$1" in *_AC_CLASS=*) return 137 ;; esac; }')"
+_t29b="$(code_hash 'awk() { command awk "$@" | head -n 1; case "$1" in *_affected_derive*) ;; *) return 137 ;; esac; }')"
+if [[ "$_t29ok" != "$_t29whole" && "$_t29whole" != OFF && -n "$_t29whole" && "$_t29a" == "$_t29whole" && "$_t29b" == "$_t29whole" ]]; then
+  pass "T29a: an awk that dies half way gives the key of the whole file, for either extraction"
+else
+  fail "T29a: healthy '$_t29ok', whole file '$_t29whole', first awk dead '$_t29a', second awk dead '$_t29b' (want the last two equal to the whole-file key)"
+fi
+cases=$((cases + 1))
+_t29c="$(code_hash 'awk() { return 0; }; cat() { case "$*" in *test-all.sh) echo part; return 137 ;; esac; command cat "$@"; }')"
+_t29d="$(code_hash 'cat() { case "$*" in *affected-glob.sh*) echo part; return 137 ;; esac; command cat "$@"; }')"
+if [[ "$_t29ok" != OFF && -n "$_t29ok" && "$_t29c" == OFF && "$_t29d" == OFF ]]; then
+  pass "T29b: a cat that dies while the runner or the libs are read turns the cache off"
+else
+  fail "T29b: healthy '$_t29ok', runner cat dead '$_t29c', libs cat dead '$_t29d' (want OFF twice)"
 fi
 
 echo
@@ -707,7 +766,7 @@ if (( PASS + FAIL != cases )); then
   echo "[FATAL] verdict mismatch: PASS($PASS)+FAIL($FAIL) != cases($cases) — a row was skipped" >&2
   exit 2
 fi
-MIN_CASES=42
+MIN_CASES=46
 if (( cases < MIN_CASES )); then
   echo "[FATAL] only $cases cases ran — below the $MIN_CASES floor" >&2
   exit 2

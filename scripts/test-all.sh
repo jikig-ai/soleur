@@ -452,6 +452,8 @@ RUNNER EDITS (a diff touching scripts/test-all.sh or scripts/lib/test-affected-p
   takes the bounded selection instead: the run prints AFFECTED_RUNNER_IN_SCOPE
   reason=registration-only and AFFECTED_SUMMARY ... fallback=none. Any other line, in
   either file, keeps the fallback.
+  reason=extraction-failed is another cause of the same fallback: a command failed while the
+  selection was derived, and the line [affected] <file or label>: on stderr says what to do.
   Preview what any diff selects, running nothing:
       bash scripts/test-all.sh --print-selection
   Scope an edit you have judged safe (selects on the INDEX only, so stage the new
@@ -1635,7 +1637,7 @@ export -n TEST_TIMING_LOG
 # construction and contends on nothing the full-battery measurement cares about;
 # `TEST_GROUP=affected` is its compat alias (#8621) and reaches this guard with
 # _AFFECTED already armed. When the `--affected` axis DEGRADES
-# to full (undecidable diff, missing index, runner-changed), the degraded run is
+# to full (undecidable diff, missing index, runner-changed, extraction-failed), the degraded run is
 # re-refused post-derivation at the sibling arm — this early site cannot see that
 # verdict yet because `_diff_names` does not exist this high in the file.
 if (( _ENUMERATE == 0 && _AFFECTED == 0 )) && [[ "${SOLEUR_SUBAGENT:-}" == "1" && "${SOLEUR_ALLOW_FULL_GATE:-}" != "1" ]]; then
@@ -3598,7 +3600,8 @@ _AC_CLASS=""
 shopt -u patsub_replacement 2>/dev/null || true
 # A command that feeds the derive and fails is NOT "no match" (#14651, ADR-242 decision 3): its file would lose edges and the
 # selection would narrow. Every such command ends in `|| _affected_feed_broken`; the first failure stays here as
-# "<status> <file or label>" and nothing clears it. The selection walk and _affected_emit_receipt read it after each classify.
+# "<status> <file or label>" and nothing clears it. The selection walk and _affected_emit_receipt read it after each classify, and
+# _adc_store stores no record once it is set.
 _AFF_FEED_BROKEN=""
 _affected_feed_broken() { # <file or label> <status>
   if [[ -z "$_AFF_FEED_BROKEN" ]]; then
@@ -3606,11 +3609,6 @@ _affected_feed_broken() { # <file or label> <status>
     _n="${1//[!A-Za-z0-9_.\/:-]/?}"   # the name is printed on a line that machines split at tabs
     _AFF_FEED_BROKEN="$2 ${_n:0:200}"
   fi
-  # The edges of this classify are incomplete: its record is never stored, nor that of a suite which replays the file from the
-  # per-file memo (the appended element is what the memo saves). The walk stops at the mark, so today no replay follows; the
-  # line keeps that true for a caller that goes on.
-  _ADC_REC_BAD=1
-  if (( ${_ADC_REC:-0} )); then _ADC_REC_PROBES+=("unrecordable"); fi
   return 0
 }
 _affected_feed_rc() { # <status of the first command> [<status of each later one>...]
@@ -3921,7 +3919,8 @@ _affected_edge_token() {
   # or `2>&1` there (the unwalked-SUT learning, 2026-11-02); any other spelling falls to the greedy arm.
   if (( _ET_NOD1 == 0 )) && [[ "$_p" == *'$(cd'* ]] && [[ "$_p" =~ \$\(cd[[:space:]]+\"?([^\"\&\)]+)\"?([[:space:]]+2[>](/dev/null|&1))?[[:space:]]*\&\&[[:space:]]*pwd([[:space:]]+-P)?\) ]]; then
     local _cdm="${BASH_REMATCH[0]}" _cdt="${BASH_REMATCH[1]}"
-    # An unquoted target comes with what stands between it and the `&&`: a blank, or a redirect.
+    # An unquoted target comes with what stands between it and the `&&`: blanks and at most one redirect. The strip below must
+    # know each redirect that the regex above accepts (`2>&1` cannot be in the capture, which stops at `&`): change both together.
     _cdt="${_cdt%"${_cdt##*[![:space:]]}"}"
     if [[ "$_cdt" == *[[:space:]]'2>/dev/null' ]]; then _cdt="${_cdt%2>/dev/null}"; _cdt="${_cdt%"${_cdt##*[![:space:]]}"}"; fi
     # Only a FULLY resolved target is normalised: `cd "$REPO_ROOT/.." && pwd` (a variable rebuilt from a
@@ -4142,8 +4141,8 @@ _affected_file_edges_uncached() {
   # stream. At ~440 registrations each fanning out through helpers, per-line
   # subshell+sed pairs were the pre-pass's dominant fork cost.
   # The same shape for all four passes: the output is captured, so the status of every stage is read before a line of it is used,
-  # and the split needs no temp file. The outer redirect hides grep's own messages. `-a`: without it GNU grep prints no line of a
-  # file that holds a NUL byte, or an invalid one in a UTF-8 locale.
+  # and the split needs no temp file. The outer redirect hides grep's own messages. `-a`: without it GNU grep stops printing
+  # lines when it finds a NUL byte (it looks ahead of the first line) or, in a UTF-8 locale, a matching line with an invalid byte.
   local _feed
   { _feed="$(grep -ahE '(^|[[:space:]])(source|\.)[[:space:]]+|from[[:space:]]+["'"'"']|require\(|import[[:space:]]+["'"'"']|import\(|load[[:space:]]+|^[[:space:]]*(import|from)[[:space:]]+[a-zA-Z0-9_.]' "$_f" | sed -E \
       -e "s/^.*(source|\.)[[:space:]]+['\"]?(\\\$\\(dirname[^)]*\\)[^'\"[:space:]]*).*/\2/" \
@@ -4507,8 +4506,9 @@ _affected_feed_advice() { # sets _AFA (what happened, what to do) and _AFA_STAGE
     _AFA="killed by signal $(( _st - 128 )); not caused by the diff; run the same command again, once. If it repeats, the machine is probably short of memory: wait for the other runs."
     _AFA_STAGED="nothing is wrong with the commit; stop this run and commit again"
   else
-    _AFA="could not be read or processed (status $_st); until this is fixed every run selects the full battery. Check that file, that grep, sed, sort and tr work, and that the temp directory has space. Running again will probably not help."
-    _AFA_STAGED="do not commit again before fixing it"
+    # Not called permanent: a shortage of memory can also end as status 2 (grep) or 127 (a tool that cannot load its libraries).
+    _AFA="could not be read or processed (status $_st); run the same command once more. If the same status and file come back, it is a real fault, and every run selects the full battery until it is fixed: check that file or label, that grep, sed, sort and tr work, free memory, and space in the temp directory."
+    _AFA_STAGED="stop this run and commit again, once; if the same status and file come back, fix that first"
   fi
 }
 # Print-mode receipt. Emitted from the enumerate arm of run_suite so the census
@@ -4542,15 +4542,13 @@ _affected_declined=0
 _relevance_declined=0
 
 # Answers "does the diff touch a local infra trigger?" from scripts/lib/infra-triggers.sh.
-# Fail-safe in both directions it can fail: an unreadable list, or a grep that errors (rc 2),
-# answers "hit", so the runner is selected rather than declined.
+# Fail-safe: an unreadable list answers "hit", so the runner is selected rather than declined. The
+# test is a string match in the shell: a here-string that cannot be written reads as "no match" (#14651).
 _infra_trigger_hit() {
-  local _ith_i _ith_rc
+  local _ith_i
   (( _INFRA_TRIG_OK == 1 )) || return 0
   for (( _ith_i=0; _ith_i<${#SOLEUR_INFRA_TRIGGER_PATHS[@]}; _ith_i++ )); do
-    _ith_rc=0
-    grep -qF -- "${SOLEUR_INFRA_TRIGGER_PATHS[$_ith_i]}" <<<"$_diff_names" || _ith_rc=$?
-    (( _ith_rc == 1 )) || return 0
+    if [[ "$_diff_names" == *"${SOLEUR_INFRA_TRIGGER_PATHS[$_ith_i]}"* ]]; then return 0; fi
   done
   return 1
 }
@@ -4787,7 +4785,7 @@ if (( _AFFECTED == 1 && _ENUMERATE == 0 )) && [[ "$TEST_GROUP" == "all" ]]; then
     # above still precedes it, so a gutted-but-parseable index refuses first.
     if [[ "${_AFF_SCOPE:-branch}" == "staged" ]] && (( _aff_runner_in_diff == 1 )); then
       printf 'AFFECTED_RUNNER_IN_SCOPE\treason=runner-changed\n'
-      echo "[affected] staged diff contains a runner/index path — bounded selection via self-edges + always-on battery (no full-corpus fallback under --affected-scope=staged)." >&2
+      echo "[affected] staged diff contains a runner/index path — bounded selection via self-edges + always-on battery (this scope runs the full battery only when the selection cannot be trusted)." >&2
     fi
     # The INFRA_IN_DIFF receipt precedes any served body: a cache hit prints the
     # stored AFFECTED_* rows right here, and the body format admits no other line.
@@ -4846,11 +4844,14 @@ if (( _AFFECTED == 1 && _ENUMERATE == 0 )) && [[ "$TEST_GROUP" == "all" ]]; then
             else
               _affected_classify "${_aff_fields[1]}" ${_aff_fields[@]+"${_aff_fields[@]:2}"}
             fi
-            # A read that failed leaves this suite's edges incomplete, so nothing derived from them may narrow the run.
             if [[ -n "$_AFF_FEED_BROKEN" ]]; then
               _aff_fallback="extraction-failed"
               _affected_feed_advice
-              echo "[affected] ${_AFF_FEED_BROKEN#* }: $_AFA" >&2
+              _aff_goes_on=""
+              if (( _PRINT_SELECTION == 0 )) && [[ "${_AFF_SCOPE:-branch}" != "staged" ]]; then
+                _aff_goes_on=" If this run goes on as the full battery, let it finish, or stop it before you run the command again."
+              fi
+              echo "[affected] ${_AFF_FEED_BROKEN#* }: ${_AFA}${_aff_goes_on}" >&2
               if [[ "${_AFF_SCOPE:-branch}" == "staged" ]]; then echo "[affected] $_AFA_STAGED" >&2; fi
               break
             fi
@@ -5209,7 +5210,7 @@ tc_capacity_line >&2
 # ordering guard stops identifying any statement at all.
 # Degraded-full re-check (#8322). The early SOLEUR_SUBAGENT arm exempts affected
 # runs, but an affected run that DEGRADED to full above (undecidable diff,
-# missing index, runner-changed, force-all) IS a full-gate run for contention
+# missing index, runner-changed, extraction-failed, force-all) IS a full-gate run for contention
 # purposes — so the refusal is re-evaluated HERE, post-derivation, where
 # `_aff_fallback` now carries the verdict. Fires before tc_acquire like the
 # primary arm, and for the same reason: a refused run must cost nothing.
@@ -5224,6 +5225,11 @@ if (( _AFFECTED == 1 && _ENUMERATE == 0 )) && [[ -n "$_aff_fallback" \
   echo "" >&2
   echo "If you are the lead and this IS the sanctioned gate run, override explicitly:" >&2
   echo "    SOLEUR_ALLOW_FULL_GATE=1 bash scripts/test-all.sh --full" >&2
+  # Said last, because the last line is what gets followed: a broken read usually clears, and then the selection is back.
+  if [[ "$_aff_fallback" == "extraction-failed" ]]; then
+    echo "" >&2
+    echo "For reason=extraction-failed, do this first, before either of the above: ${_AFF_FEED_BROKEN#* }: $_AFA" >&2
+  fi
   exit 4
 fi
 
