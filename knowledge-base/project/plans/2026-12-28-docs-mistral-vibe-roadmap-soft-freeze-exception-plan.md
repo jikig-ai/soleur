@@ -48,7 +48,7 @@ Pure-docs internal governance change (`knowledge-base/product/roadmap.md` only);
 - **No legal document edits:** Do NOT touch `docs/legal/**` or `knowledge-base/legal/**` (zero Jikigai-held Mistral credentials or runs per `#14491` D10).
 - **No Phase 4 Segment B table row:** Mistral Vibe is a secondary local CLI harness surface off the Phase 4 Segment B critical path (unlike `#14404` hosted OpenCode onboarding in row `4.4a`); it belongs exclusively in `Post-MVP / Later` (`L47`), not in `### Phase 4: Validate + Scale`.
 - **No `last_reviewed` bump or full CPO weekly audit:** Keep `last_reviewed: 2026-12-25` unchanged (per `L35` freshness honesty) and do not modify unrelated roadmap rows or frozen milestone counts.
-- **No `Closes #14819` / `Closes #14821`:** `#14819` is already closed by PR `#14815`, and `#14821` remains open until its blockers clear. Use `Refs #14815, #14819, #14821, #13980, #14491, #11833` in the PR body.
+- **No auto-close keywords for `#14819` or `#14821`:** `#14819` is already closed by PR `#14815`, and `#14821` remains open until its blockers clear. Use `Refs #14815, #14819, #14821, #13980, #14491, #11833` in the PR body.
 
 ## Exact Changes to `knowledge-base/product/roadmap.md`
 
@@ -92,7 +92,7 @@ Add row `L47` matching the 5-column table schema (`| # | Item | Priority | Issue
 Append one provenance sentence inside the existing closing `*...*` block (no internal `*` characters):
 
 ```markdown
-... BYOK model void for Segment B). Named #13980 soft-freeze exception recorded 2026-12-28: Mistral Vibe v3.2.9+ local CLI harness adapter (PR #14815 merged dark, closes #14819, ADR-359 adopting, zero public claims, zero Jikigai-billed Mistral credentials/runs per #14491 D10; follow-up #14821 tracked in Post-MVP / Later row L47).*
+... BYOK model void for Segment B). Named #13980 soft-freeze exception recorded 2026-12-28: Mistral Vibe v3.2.9+ local CLI harness adapter (PR #14815 merged dark, tracked in #14819, ADR-359 adopting, zero public claims, zero Jikigai-billed Mistral credentials/runs per #14491 D10; follow-up #14821 tracked in Post-MVP / Later row L47).*
 ```
 
 ## Acceptance Criteria

@@ -26,5 +26,5 @@ Rulings: `decision-challenges.md` in this folder. Target file: `knowledge-base/p
 
 ## 3. Review & Ship
 
-- [ ] 3.1 Run `soleur:review` (risk tier `none`, single-file governance docs).
-- [ ] 3.2 Run `soleur:ship` (archives plan + spec directory under `knowledge-base/project/{plans,specs}/archive/`, updates PR `#14887` body with `Refs #14815, #14819, #14821, #13980, #14491, #11833` — never `Closes #14821`).
+- [x] 3.1 Run `soleur:review` (risk tier `none`, single-file governance docs).
+- [ ] 3.2 Run `soleur:ship` (archives plan + spec directory under `knowledge-base/project/{plans,specs}/archive/`, updates PR `#14887` body with `Refs #14815, #14819, #14821, #13980, #14491, #11833` — no auto-close keywords).
