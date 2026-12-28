@@ -28,3 +28,26 @@
 - constraint: Do not touch PR #9051, #14805, #14803, #14811 or their worktrees.
 - constraint: Ref #14799 only, never a closing keyword.
 - constraint: Stay out of the test-gate paragraphs of work/SKILL.md, which PR #14833 edits.
+
+## Review ledger (panel at 5248d73e5f, 13 seats, 0 P1)
+
+| canonical defect key | reporting seats |
+|---|---|
+| merge advice proves only the tip | data-integrity-guardian, security-sentinel |
+| scan base is a local copy | security-sentinel, code-quality-analyst, git-history-analyzer (map: structural) |
+| no scan ran, `.env` published, note unreadable | security-sentinel, user-impact-reviewer |
+| `insteadOf` answers for another repository | security-sentinel, data-integrity-guardian |
+| no off switch, cost not told | user-impact-reviewer, performance-oracle |
+| deploy branch names | user-impact-reviewer |
+| Grok markers, `published=?` | pattern-recognition-specialist |
+| states relayed to nobody (deleted, several URLs) | code-simplicity-reviewer, architecture-strategist |
+| refused push reads as offline | user-impact-reviewer, architecture-strategist |
+| rebase text beside per-commit pushes | architecture-strategist |
+| bullet: no line printed, "then go on" | agent-native-reviewer |
+| no limit without `timeout` | performance-oracle |
+| `git replace`, branch switch | data-integrity-guardian |
+| caller, fetch URL and limits untested | test-design-reviewer |
+| other refs that hold HEAD as base | code-quality-analyst (map: structural) |
+| entry guard: wrong-base states, exit code 1 gone | git-history-analyzer (map: structural); accepted as named limits |
+
+Dedup: 78 raw, 16 unique groups acted on; the rest are wording fixes in the same files or limits named in the plan.

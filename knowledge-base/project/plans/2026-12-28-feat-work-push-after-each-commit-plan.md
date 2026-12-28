@@ -8,7 +8,8 @@ issue: 14799
 lane: cross-domain
 priority: p2
 domain: engineering
-brand_survival_threshold: aggregate pattern
+brand_survival_threshold: single-user incident
+requires_cpo_signoff: true
 ---
 
 # Push the feature branch after each incremental commit
@@ -27,11 +28,11 @@ brand_survival_threshold: aggregate pattern
 
 The change: one small script that pushes, one bullet in Phase 2 step 3 that calls it, and two corrections to places that assumed "nothing is pushed yet". All technical choices below are CTO rulings (R1 to R10), recorded in `knowledge-base/project/specs/feat-one-shot-14799-push-each-commit/decision-challenges.md`.
 
-**For the owner, in plain words.** You get what you asked for: a push after every commit, with no waiting window. When several commits are made in a row, one push carries them all. A push that fails is reported in one line and the build goes on. Uncommitted work is still only on the machine. In a project without a secret-scan setup, commits go out unscanned, as they already do at review; the build now tells you so once. There is no automatic push in web platform sessions, because each one would ask you for an approval, nor on Grok Build, where a long local check must run before any push.
+**For the owner, in plain words.** You get what you asked for: a push after every commit, with no waiting window. When several commits are made in a row, one push carries them all. A push that fails is reported in one line and the build goes on. Uncommitted work is still only on the machine. In a project without a secret-scan setup, commits go out unscanned, as they already do at review; the build tells you so, and it refuses files that usually hold passwords or keys, such as `.env`. In other people's repositories each push can start their own CI, previews and notifications, so there is a setting that turns it off. There is no automatic push in web platform sessions, because each one would ask you for an approval, nor on Grok Build, where a long local check must run before any push.
 
 ## Research Insights
 
-**Premise validation.** #14799 is open and postponed. #8050 is closed; its rule lives in `soleur:one-shot` Step 0c. PR #14833 is an open draft and edits only the test-gate paragraphs of `work/SKILL.md`. One premise did not hold: the secret scan is not slow. It took 1.8 s on 1 commit and 2.4 s on 43 commits, on a host at load 11. The 400 s in ship's text is its ceiling.
+**Premise validation.** #14799 is open and postponed. The lease rule for a first push lives in `soleur:one-shot` Step 0c, which cites #8050. PR #14833 is an open draft and edits only the test-gate paragraphs of `work/SKILL.md`. One premise did not hold: the secret scan is not slow. It took 1.8 s on 1 commit and 2.4 s on 43 commits, on a host at load 11. The 400 s in ship's text is its ceiling.
 
 **Properties wanted.** P1: every commit of the build phase reaches the remote within one step. P2: nothing about the push can stop or lose work. P3: no secret is published that the existing scan would catch. P4: no other step misreads "already pushed" as "no work" or "nothing changed".
 
@@ -48,7 +49,7 @@ The change: one small script that pushes, one bullet in Phase 2 step 3 that call
 | Push replaced within about 5 minutes | 4-16 | 2-9 |
 | Push replaced within 5-12 minutes | 17-37 | 14-44 |
 
-38 PRs merged in that window held 444 commits and 300 pushed heads. 156 commits were never a pushed head: 125 of them were followed by another commit or push in under 5 minutes, 13 in 5-10, 13 in 10-30, 5 later. Pushing all 156 costs roughly 2,000 extra runner-minutes in two days, about 10% more. That is an upper bound: commits made in a row share one push. A commit stayed on one machine for 2 minutes at the median, 20 at the 90th percentile, and 1,783 at worst. The worst case is the one the owner wants gone.
+38 PRs merged in that window held 444 commits and 300 pushed heads. 156 commits were never a pushed head: 125 of them were followed by another commit or push in under 5 minutes, 13 in 5-10, 13 in 10-30, 5 later. Pushing all 156 costs roughly 2,000 extra runner-minutes in two days, about 10% more. That is an upper bound: commits made in a row share one push. That is a middle estimate: with the highest figure of each row it is about 23%. All of this was measured in this repository only. In a repository whose CI has no cancel group, every push costs a full CI run; `SOLEUR_DISABLE_WORK_PUSH=1` turns the push off. A commit stayed on one machine for 2 minutes at the median, 20 at the 90th percentile, and 1,783 at worst. The worst case is the one the owner wants gone.
 
 **What scans a commit today.** In this repository the hook `.claude/hooks/git-commit-secret-scan.sh` and the `gitleaks-staged` pre-commit command. In a user's repository: nothing, unless they ran `soleur:verification-scaffold`; the plugin's own hooks hold no secret scan. So the push script runs `prepush-secret-scan.sh` itself.
 
@@ -72,9 +73,10 @@ The change: one small script that pushes, one bullet in Phase 2 step 3 that call
 ## User-Brand Impact
 
 - **If this lands broken, the user experiences:** a build that commits but whose branch on GitHub is behind, or a "tests passed" that tested nothing (the R9 case).
-- **If this leaks, the user's data is exposed via:** a secret in a commit that reaches the remote before review. The scan runs first and blocks on a finding. Where the scan cannot run (no gitleaks, no committed config) the commit is published unscanned, as `soleur:review` already does today, only earlier.
-- **Brand-survival threshold:** `aggregate pattern`
-- **Threshold decision (challengeable):** the same commits go to the same remote in the same run today; this moves the moment, not the destination.
+- **Also when it works as designed:** each push can start the user's own CI, previews and paid runs, and can notify people who watch the repository. Work in progress is visible to everyone who can read the repository, also from a build that stops before review. `SOLEUR_DISABLE_WORK_PUSH=1` turns the push off, the README says so, and the build relays the first line it prints. Branches named `staging`, `production`, `prod` or `gh-pages` are never pushed.
+- **If this leaks, the user's data is exposed via:** a secret in a commit that reaches the remote before review. The scan runs first and blocks on a finding. Where the scan cannot run (no gitleaks, no committed config) the commit is published unscanned, as `soleur:review` already does today, only earlier; a newly added `.env`, `.pem`, `.key` or private SSH key file is refused. A key inside an ordinary source file still goes out in that state.
+- **Brand-survival threshold:** `single-user incident`
+- **Threshold decision (challengeable):** raised from `aggregate pattern` at review (CTO, 2026-12-28). One user with a published key is one incident, and a build that stops before review now has its commits on the remote, which it did not before.
 
 ## Implementation
 
@@ -268,6 +270,21 @@ Must pass: work that is committed and fully pushed; work that is not pushed; a d
 
 Must pass: a branch with no upstream.
 
+### Added at review (2026-12-28)
+
+The review found states that the three tables did not cover. The amended rules are in `decision-challenges.md` ("Amendments at review"); where they differ from the text above, they win. Each line below was broken once on a copy and turned its suite red.
+
+- Guard 1: every traced run refuses; the switch; four Grok markers; deploy branch names; a second push URL and a read mirror (`insteadOf`); a push URL that is another repository; `git replace`; a branch switch between two reads; no prompt from ssh; time limits on the read, the push and on a host without `timeout`; the merge advice looks at every commit it would drop, merges included; the base of the scan is the remote's live commit, fetched when it is missing; the file-name refusal when no scan ran; "not published" needs a scan that could tell.
+- The bullet in `work/SKILL.md` that calls the script.
+- Guard 3: a pushed child branch, a detached HEAD at the pushed commit, and the same branch on another remote are not the base.
+
+**Named limits, accepted:**
+
+- Guard 2 passes a branch without own work when it is stacked on an unmerged parent, when the default is `develop` beside an old `origin/main` with `origin/HEAD` unset, and after a default branch was renamed while `origin/HEAD` is stale. An unresolved base is not checked. A second empty probe also exits 2, and the text decides the halt; nothing reads the exit codes.
+- Guard 3 still refuses on a default branch named neither `main` nor `master` when `origin/HEAD` is unset; `--base` is the way out.
+- The scan does not read merge commits or commit messages. A pre-push hook that needs more than 60 seconds makes every push fail, and the line says so. A user with a read mirror gets no push. `remote.pushDefault` is not read: the push goes to `origin`, like every other push of this plugin.
+- Without `timeout` and `gtimeout` the limits need `perl`; without that too, the caller's limit is the bound.
+
 ## Scope Check
 
 ### Ask Mapping
@@ -302,13 +319,13 @@ Must pass: a branch with no upstream.
 
 ## Acceptance Criteria
 
-- [ ] AC1: `bash plugins/soleur/test/push-after-commit.test.sh` passes, and every mutation and must-pass case of Guards 1 and 2 is covered by at least one row.
-- [ ] AC2: `bash plugins/soleur/scripts/affected-tests.test.sh` passes with the Guard 3 rows.
-- [ ] AC3: every mutation in the three tables was applied once on a copy and turned its suite red; the PR body says so in one sentence.
-- [ ] AC4: `wc -c < plugins/soleur/skills/work/SKILL.md` is at most 359,176 (today's size), and `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` passes.
-- [ ] AC5: `git diff origin/main...HEAD -- plugins/soleur/skills/work/SKILL.md` has hunks only in "Incremental Commits" and "Phase 4 Entry-Guard".
-- [ ] AC6: `work` itself uses the new step in this PR: after a commit on this branch, `git ls-remote origin refs/heads/feat-one-shot-14799-push-each-commit` shows the SHA that the `[work-push] pushed` line printed.
-- [ ] AC7: the PR body says `Ref #14799` with no closing keyword, and carries the "For the owner, in plain words" paragraph.
+- [x] AC1: `bash plugins/soleur/test/push-after-commit.test.sh` passes, and every mutation and must-pass case of Guards 1 and 2 is covered by at least one row.
+- [x] AC2: `bash plugins/soleur/scripts/affected-tests.test.sh` passes with the Guard 3 rows.
+- [x] AC3: every mutation in the three tables was applied once on a copy and turned its suite red; the PR body says so in one sentence.
+- [x] AC4: `wc -c < plugins/soleur/skills/work/SKILL.md` is at most 359,176 (today's size), and `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` passes.
+- [x] AC5: `git diff origin/main...HEAD -- plugins/soleur/skills/work/SKILL.md` has hunks only in "Incremental Commits", "Phase 4 Entry-Guard" and, since the review, two wordings that told the builder to rebase or reset commits that are now published (Phase 0.5 item 6 and the Push Protection note).
+- [x] AC6: `work` itself uses the new step in this PR: after a commit on this branch, `git ls-remote origin refs/heads/feat-one-shot-14799-push-each-commit` shows the SHA that the `[work-push] pushed` line printed.
+- [x] AC7: the PR body says `Ref #14799` with no closing keyword, and carries the "For the owner, in plain words" paragraph.
 - [ ] AC8: the affected gate passes, and CI's required `test` check passes on the pushed head.
 
 ## Domain Review

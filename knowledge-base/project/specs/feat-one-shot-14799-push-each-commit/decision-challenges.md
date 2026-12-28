@@ -22,3 +22,25 @@ Rulings by the CTO agent on 2026-12-28, during planning. Evidence and measuremen
 | R3a when the merge advice is safe | technical | Ruled by CTO agent, 2026-12-28: only for a remote tip whose reflog entry starts with `commit`, merged by SHA, and never after a rewrite that removed a secret - a pull or a fast-forward rebase also writes the reflog, and in a test the merge then discarded a colleague's file |
 | R8a ask the remote first | technical | Ruled by CTO agent, 2026-12-28: one read of the push URL gives the live default branch and the real tip; skip when the remote branch was deleted or there are several push URLs; push without tags and submodules - local copies are not refreshed by git, and user settings can publish more than the scanned commit |
 | R9 is wider than the request | operator (scope) | Adds a small fix to `plugins/soleur/scripts/affected-tests.sh` to a request for one small instruction change plus its test (technical row R9). It goes ahead unless the owner objects |
+
+## Amendments at review
+
+Rulings by the CTO agent on 2026-12-28 on the findings of the 13-seat review that contradicted or extended the rows above.
+
+| Item | Class | Ruling |
+|---|---|---|
+| R2, R2a: no scan could run (code 43) | technical | Ruled by CTO agent, 2026-12-28: still push, but refuse a newly added `.env`, `.env.*`, `*.pem`, `*.key` or private SSH key file, and say in plain words that nobody checked the commits - in a user's repository this is the normal result, and a committed `.env` was published in a test |
+| R3a: when the merge advice is safe | technical | Ruled by CTO agent, 2026-12-28: only when the remote tip and every commit the merge would drop were made here - a colleague's commit under our own tip was dropped in a test |
+| R2a, R8a: the base of the scan | technical | Ruled by CTO agent, 2026-12-28: the remote's live default-branch commit, fetched once when it is missing - a stale local copy republished a purged secret, and the advised `git fetch origin` did nothing in a bare or single-branch clone |
+| R8a: which address is asked | technical | Ruled by CTO agent, 2026-12-28: no push when git reads and pushes `origin` at two addresses (`insteadOf`) - the answer would come from another repository |
+| R6: tracing | technical | Ruled by CTO agent, 2026-12-28: refuse every traced run - any push URL can hold a credential |
+| R7: Grok Build | technical | Ruled by CTO agent, 2026-12-28: test the same four markers as the rest of the plugin |
+| Deploy branches | technical | Ruled by CTO agent, 2026-12-28: never push `staging`, `production`, `prod` or `gh-pages` - half-built commits could go live |
+| Off switch | technical | Ruled by CTO agent, 2026-12-28: `SOLEUR_DISABLE_WORK_PUSH=1`, named in the README; the build relays the first line the script prints |
+| R9: what is not a base | technical | Ruled by CTO agent, 2026-12-28: the same branch on any remote, and a ref that contains HEAD unless nothing else is left |
+| R4a: limits of the entry guard | technical | Ruled by CTO agent, 2026-12-28: accepted and named in the plan - the worst result is a review of a wrong or empty diff |
+| Hosts without `timeout` | technical | Ruled by CTO agent, 2026-12-28: use `perl` for the limits - a stock Mac would otherwise hang for 4 minutes per commit |
+| Threshold | technical | Ruled by CTO agent, 2026-12-28: `single-user incident`, with one CPO read before the PR is ready |
+| R1: cost for the plugin's users | operator (cost) | Pushing after every commit is on by default for everyone who uses the plugin and can raise their CI cost. It goes ahead unless the owner objects |
+
+Size: the CTO accepted the growth of the script because each addition closes a state that was reproduced or removes a hang, and ruled that a later finding is accepted as a named limit unless it is data loss, a leaked secret or a push to a default branch.
