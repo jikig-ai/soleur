@@ -193,3 +193,21 @@ before the comparison ran.
 | `base` against `n2` (the whole change) | equal to the declared list | equal to the declared list |
 
 `check-declared: EQUAL subjects=3503 declared=58 found=58 refused=0 undeclared=0 absent=0`. The files with a NUL byte are reached by the same eight suites as before.
+
+## After the merge of main, and after the last runner edit
+
+`main` at `9db08b09f9` added one line to `scripts/lib/test-affected-paths.sh`, a lib of the runner, so the comparison ran again, twice. Same method and
+path list. `base` is `main` at `9db08b09f9`; the other side is the branch. Both sides of both runs say `selected=638 of=924 fallback=none`.
+
+| Branch side, and the tree that both sides read | Result against `base` |
+|---|---|
+| `50f51ade88` (the merge) | `check-declared: EQUAL subjects=3504 declared=58 found=58 refused=0 undeclared=0 absent=0` |
+| `d28ac12e86` (one runner comment changed) | the same line |
+
+2,579 files; 84,365 records for `base` and 84,421 for the branch, in both runs. Between the two runs the whole streams are byte-identical on both sides. The
+per-file records differ in one row on each side: a probe that quotes the changed comment of `scripts/test-all.sh`, which is part of the tree that is read.
+The files with a NUL byte are reached by the same eight suites as before.
+
+`d28b8b248e` changes texts, one comment in `battery-refusal-wait.sh` and three suites, and neither the runner nor its libs. Its rows ran cut out of their
+suites: row 26, T30 and 20 derive rows are green. Row 26 is red when the words it holds are removed from the runner, and T30 is red 3 of 3 with its check
+removed.

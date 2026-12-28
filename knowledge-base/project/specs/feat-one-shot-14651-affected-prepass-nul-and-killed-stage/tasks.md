@@ -58,6 +58,7 @@ Local runs: `systemd-run --user --scope -q -p CPUQuota=200% -p MemoryMax=4G`, on
 - [x] 5.4d Comparison repeated on `ecc955c814`: class 1 and class 2 fixes change nothing, `main` against the final code shows exactly the 58 declared entries
 - [x] 5.4e Fix round 1: 9 of 9 seats, one P2 in the texts; `f94bcd9962` (class 1) and `d713210535` (class 2, declared effect none), rows T29c, T30, NB3 new and N13 changed
 - [x] 5.4f Comparison repeated on `d713210535`: both fix commits change nothing, `main` against the final code shows exactly the 58 declared entries
+- [x] 5.4g Verification pass (P3 4), 12-seat round (P3 9), one reviewer for the last commit; comparison repeated on `50f51ade88` and `d28ac12e86` against `main` at `9db08b09f9`: the 58 declared entries
 - [ ] 5.5 Any later edit to the runner or its libs, or a merge of `main` that touches them: compare the final head with the merge-base again
 - [ ] 5.6 Re-read #14826, #14800 and #14790 at each merge of `main`
 - [ ] 5.7 Pull request: `Closes #14651` only, Review-Evidence in the machine format, CI's `test` check green

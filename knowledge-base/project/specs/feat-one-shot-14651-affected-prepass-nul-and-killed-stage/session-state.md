@@ -114,3 +114,6 @@ After the round's attestation: `fix-round-cap: escalate escalations=1 cap=2 sour
 | TDE-1: T30 could stay green without its check when `printf` died of SIGPIPE | test-design | the stand-in reads its input; red 3 of 3 with the check removed |
 | TDE-2: no row held "If a commit hook started this run" | test-design | row 26, red with the words removed |
 | CS-1, CS-2: unused argument and a second locale search | simplicity | removed; 20 of 20 changed rows pass on their own |
+
+**Owner override, 2026-12-28:** the rule asks for another 12-seat panel on `d28b8b248e` (8 files, texts, comments and tests, no runner or library code). The operator
+approved one fresh reviewer instead. The round is attested as `escalated 1/12 agents`, never as full.
