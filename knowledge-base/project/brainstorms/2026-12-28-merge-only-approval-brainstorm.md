@@ -60,7 +60,8 @@ Three shapes were compared:
 | 14 | The secret scan is a condition of switching on, under GDPR Article 32, because it replaces a person's look. Only the verdict is stored. | CLO |
 | 15 | Customers keep their push cards until the live texts, terms and screening are updated and the workspace opts in. | CLO |
 | 16 | No announcement while it is off. | CMO |
-| 17 | Visual design: `knowledge-base/product/design/approvals/merge-and-publish-approval.pen`, screenshots 42 to 50 beside it. New copy needs a copywriter and a CLO check before it ships. | UX design lead |
+| 17 | Merge and publishing requests expire after 24 hours. A scan hit pauses the branch until a clean rescan and an Owner-approved publishing card. The message may name the file under strict limits, never the value. | CTO |
+| 18 | Visual design: `knowledge-base/product/design/approvals/merge-and-publish-approval.pen`, screenshots 42 to 50 beside it. New copy needs a copywriter and a CLO check before it ships. | UX design lead |
 
 ## User-Brand Impact
 

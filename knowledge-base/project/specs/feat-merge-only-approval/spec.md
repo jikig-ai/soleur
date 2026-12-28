@@ -88,10 +88,22 @@ fast-forwards from the last commit this conversation pushed. One ref per push. R
 A `publish_grant` table, opened in the transaction that consumes a single-use approval. Each push runs one atomic step that
 re-checks Owner and membership, counts the push and writes the audit row. Ending conditions: brainstorm decision 7.
 
+### TR3b: Expiry of requests
+
+Merge and publishing requests expire after 24 hours, as other ADR-309 requests do. The 7-day grant starts when the approval is
+used. Before use, a merge re-checks head, base and checks; publishing re-checks Owner, membership, visibility and workflows.
+
 ### TR4: Secret scan
 
 Runs on all new commits, messages, file names, and the pull request's title and body, before the push token is minted. Fails
 closed. Stores only the verdict and scanner version.
+
+After a hit, the conversation message and the tool result may name the file, as plain text, only when the path itself passes the
+scan, uses only `A-Z a-z 0-9 . _ / -` and has at most 200 characters. Otherwise they say "a file in this commit". The path never
+goes to the audit row, logs, Sentry, notifications or a card. The CLO confirms this against the storage rule at plan time.
+
+A hit pauses the conversation's branch, also where no publishing card was needed. Resuming needs a clean rescan and then an
+Owner-approved publishing card. The card never overrides a hit.
 
 ### TR5: CI check
 
