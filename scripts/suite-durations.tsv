@@ -1,7 +1,7 @@
 # suite-durations.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=light
 # generated-from-runs=local:49216741884,49206999248,49201971520,49195417995,49188793201
-# default-weight-ms=1723
+# default-weight-ms=1734
 # generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=7f7af42fe44528dc6feeb4a4733b0760e0e10062e3143e3a8af8609982870bbf
@@ -553,6 +553,7 @@ scripts/image-cve-verdict-consumers	1137	measured
 scripts/infra-config-red-alert	927	measured
 scripts/infra-credentials-loader	74884	measured
 scripts/infra-drift-autoclose	10748	measured
+scripts/injector-watch-routing-14436	1734	floor
 scripts/inngest-a5-a6-owner-ask-10136	7625	measured
 scripts/inngest-cutover-flip-rollout-7761	6873	measured
 scripts/inngest-flip-canary-retired-12878	572	measured

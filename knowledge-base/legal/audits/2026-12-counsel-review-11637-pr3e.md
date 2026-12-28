@@ -20,7 +20,8 @@ in_pr_conditions:
   - "C4 - The flag still reads 0 in dev and prd with no Flagsmith override at the merge, and main still pins v0.56.0. If a new pin reaches main first, the original order of ruling L13 applies again."
   - "C5 - The date of the notice and of its b11-v3 history entry is the UTC day of the merge. Changing those two dates and nothing else needs no new attestation."
 re_evaluation_triggers: "1. Any change of the iron-proxy version. It is answered by the CLO re-check recorded on #13946, as a dated addendum to this file. OR 2. A commit after the head read that changes the DPIA memo, the notice, the LIA, PA-43, or a file under apps/web-platform/server/credential-broker/, server/egress-adapters/, server/egress-chain*, server/cc-dispatcher.ts, server/agent-runner-sandbox-config.ts or infra/lfs-get.sh, if it refuses less, attaches the credential to more, sends more, logs more or changes a legal statement. This file, the three pointers, the two dates of C5 and a mechanical merge of main are excepted. OR 3. FLAG_CREDENTIAL_BROKER set to anything but 0, any Flagsmith override of credential-broker, or a first row in a PA-43 table. OR 4. A host added to BROKER_LIVE_UNCREDENTIALED_DOMAINS, ENTITLED_EGRESS_DOMAINS or the inject hosts, or a stage of OPEN in cc-dispatcher.ts that changes from closed to open. OR 5. A bound that drops, merges or samples the refusal line. OR 6. A measurement of a signed link that contradicts residual R7. OR 7. State C, a member of an enrolled workspace who is not Jikigai personnel, the first arms-length account, a deployment outside the EEA or a regulated-industry customer (external counsel)."
-later_review: "knowledge-base/legal/audits/2026-12-counsel-review-14436.md (2026-12-27, PR #14790 (#14436): trigger 2 above fires on the merge of that PR, for the licence header of `transform.proto` only, and is answered there)"
+later_review: "knowledge-base/legal/audits/2026-12-counsel-review-14436.md (2026-12-27, PR #14790 (#14436): trigger 2 above fires on the merge of that PR, for the licence header of `transform.proto` only, and is answered there); knowledge-base/legal/audits/2026-12-counsel-review-14436-repin.md (2026-12-28, PR #14883 (#14436): triggers 1 and 2 above fire on the merge of that PR; answered there and in the addendum of 2026-12-28 below)"
+addendum_2026_12_28: "PR #14883 (#14436), conditioned on its merge (void if unmerged): trigger 1 fires, because the injector moves from v0.56.0 to our own build v0.65.0-soleur.1. The CLO re-check recorded on #13946 is PART DONE. The green rows on the new version, the published and verified image and the deploy are owed. The signed body is unchanged. No flag-on is covered."
 ---
 
 # Counsel review audit - #11637 PR-3e (PR #14745): CLO Counsel Review Attestation
@@ -154,3 +155,24 @@ The lead agent's draft comment for #13946, as read on 2026-12-27, holds all seve
 - Retention at Better Stack and Sentry, and the visibility of the two container packages: not read again.
 
 **Overall: CLEAR for the merge of PR #14745 with the broker flag off, subject to C1 to C5.** It covers no flag-on.
+
+## Addendum, 2026-12-28 (#14436, PR #14883): the injector's version changes
+
+Ruled by CLO agent, 2026-12-28. Appended; the signed body above is not edited. It takes effect on the merge of PR #14883 and is void if that PR does not merge. The PR is a draft at this date.
+
+**Triggers.** Trigger 1 fires on that merge: the injector moves from v0.56.0 to `v0.65.0-soleur.1`, our own build of the unmodified upstream commit `aa1d2c01e931209b533f764acf0dc306b1143f90` (three commits after v0.65.0). Trigger 2 fires with it, on its last limb only: the DPIA memo gains markers and section 19, and the header of `transform.proto` names the new commit. Nothing is refused less, attached to more, sent or logged more. The one code change under `server/` adds `require_tls: true` to each `secrets` rule, which attaches the credential to less.
+
+**What section 3 now covers.** "Version proven" stands for v0.56.0 and for nothing else. It is no proof for the new version.
+
+**The re-check, against the list on #13946.**
+
+| Condition | State on 2026-12-28 |
+|---|---|
+| Memo section 18, its markers and the notice read against the new version | Done by reading, at head `688dacc64d8f1ce464793eca25449622750ff10f`. No sentence of the notice changes, so `b11-v3` stands. See memo section 19 item 3 |
+| `require_tls` on every rule, with a test | Done: `renderInjectorConfig`; the exact rules in `egress-chain.test.ts`; the rows `plain-http-refused` and `require-tls-plain-http` are written |
+| Every probe and session row green on the final head | Owed. No green run exists |
+| Gate A-5 again: mirror run, verify run at least three hours later, packages private, dependency and licence review | Part done. The review is written and has open corrections; no image is published |
+| The re-pin on main and deployed | Owed |
+| No open advisory and no fixable critical or high finding, or a written ruling | Owed on merge day. The `rehearse` run 52202035801 of 2026-12-28 is reported on #14436 as reading 0; the CLO did not read the scan itself |
+
+**What closes it.** Once all rows of the table are done, the CLO adds one dated line here with the run ids and says that the re-check is done. Until that line stands, trigger 1 is answered for the merge only, and no flag-on in production may rest on this attestation. VC-1 (section 6) and the other records of section 7 stay open.

@@ -2,7 +2,7 @@
 # n=12
 # generated-from-run=incremental
 # generated-from-runs=incremental
-# default-weight-ms=1723
+# default-weight-ms=1734
 # generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
@@ -555,6 +555,7 @@ scripts/image-cve-verdict-consumers	5
 scripts/infra-config-red-alert	6
 scripts/infra-credentials-loader	1
 scripts/infra-drift-autoclose	8
+scripts/injector-watch-routing-14436	8
 scripts/inngest-a5-a6-owner-ask-10136	4
 scripts/inngest-cutover-flip-rollout-7761	7
 scripts/inngest-flip-canary-retired-12878	12

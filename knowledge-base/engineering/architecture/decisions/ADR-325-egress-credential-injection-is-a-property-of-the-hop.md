@@ -366,3 +366,13 @@ Takes effect on the merge of PR #14790 for the build and publish path, and on th
 | `scratch` | Names no operating system, so the scan cannot be believed |
 | A second workflow for signing | A new signing identity that every verifier would have to accept |
 | Hand the image to the signing job as an Actions artifact | An artifact of a public repository is a public copy (CLO ruling L3) |
+
+## Amendment — 2026-12-28 (#14436): the pin moves to our own build, and every credential rule requires TLS
+
+Takes effect on the merge of the re-pin pull request (#14883); void if it does not merge. Appended; the dated text above is not edited. Status stays `adopting`; `FLAG_CREDENTIAL_BROKER` stays off.
+
+1. **The pin is `v0.65.0-soleur.1`.** No job reads upstream's v0.56.0 image any more. Its digest and sha256 stay in the provenance file under "Previous pin", for a rollback.
+2. **`require_tls: true` on every `secrets` rule.** The hook already refuses plain HTTP. With this key the injector's own rule also does not match a request that did not arrive inside TLS, so the credential stays out even if the hook is wrong. It does not stop the connection itself; that stays the hook's job, and gate B-9 must cover plain HTTP. It is a literal line of the rendered config, not a field of the path rules.
+3. **The measurement rebuilds the binary.** `runner-build`, `premise-probe` and `session-rows` build it from the pin's recipe and check the same sha256. So the rows can run before the image is published, and no job reads iron-proxy from Docker Hub. Release mode is unchanged: it reads only the signed copy at GHCR.
+
+**Consequences.** The recipe, the pin, the fetch script and the Dockerfile must move together; the guard test holds them equal. v0.56.0 refuses the `require_tls` key, so a rollback reverts the code and the pin together. The build image and BuildKit come from Google's registry mirror, which the measurement now needs on every run.
