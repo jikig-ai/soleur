@@ -43,6 +43,12 @@ vi.mock("@/server/workstream/get-workstream-issue-options", () => ({
     getWorkstreamIssueOptions(...a),
 }));
 
+const resolveUntrustedContentFlags = vi.fn();
+vi.mock("@/server/resolve-untrusted-content-flags", () => ({
+  resolveUntrustedContentFlags: (...a: unknown[]) => resolveUntrustedContentFlags(...a),
+}));
+
+import { UNTRUSTED_PREAMBLES } from "@/server/untrusted-content";
 import { buildWorkstreamTools } from "@/server/workstream/workstream-tools";
 
 type ToolStub = {
@@ -73,6 +79,7 @@ const ISSUE: WorkstreamIssue = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resolveUntrustedContentFlags.mockResolvedValue({ classify: false, wrap: false });
   createWorkstreamIssue.mockResolvedValue(ISSUE);
   updateWorkstreamIssueTitle.mockResolvedValue(ISSUE);
   setWorkstreamIssueStatus.mockResolvedValue(ISSUE);
@@ -199,5 +206,55 @@ describe("workstream write tools (AC6)", () => {
     expect(res.isError).toBe(true);
     const parsed = JSON.parse(res.content[0].text) as { error: string };
     expect(parsed.error).toBe("workstream_write_error");
+  });
+});
+
+describe("the untrusted-text label on a saved write (#10194)", () => {
+  const WRITES = [
+    ["workstream_issue_create", { title: "x" }, createWorkstreamIssue],
+    ["workstream_issue_set_status", { number: 42, status: "blocked" }, setWorkstreamIssueStatus],
+    ["workstream_issue_update_title", { number: 42, title: "x" }, updateWorkstreamIssueTitle],
+    ["workstream_issue_update_fields", { number: 42, body: "x" }, updateWorkstreamIssueFields],
+    ["workstream_issue_close", { number: 42 }, setWorkstreamIssueStatus],
+  ] as const;
+  const TODAY =
+    '{"issue":{"id":"77","title":"made","description":"","status":"backlog","priority":"none","assigneeRole":null,' +
+    '"createdAt":"2026-07-10T00:00:00Z","updatedAt":"2026-07-10T00:00:00Z"}}';
+
+  it("covers every write tool", () => {
+    const names = buildWorkstreamTools({ userId: "op-1" }).tools.map((t) => (t as unknown as ToolStub).name);
+    const reads = ["workstream_issues_list", "workstream_issue_options"];
+    expect(WRITES.map(([name]) => name).sort()).toEqual(names.filter((n) => !reads.includes(n)).sort());
+  });
+
+  it.each(WRITES)("%s: flag off, today's result", async (name, input) => {
+    expect(await tool(name).handler({ ...input })).toEqual({ content: [{ type: "text", text: TODAY }] });
+  });
+
+  it.each(WRITES)("%s: flag on, the label and then the same JSON", async (name, input) => {
+    resolveUntrustedContentFlags.mockResolvedValue({ classify: true, wrap: false });
+    expect(await tool(name).handler({ ...input })).toEqual({
+      content: [
+        { type: "text", text: UNTRUSTED_PREAMBLES.github },
+        { type: "text", text: TODAY },
+      ],
+    });
+    expect(resolveUntrustedContentFlags.mock.calls).toEqual([["op-1"]]);
+  });
+
+  it.each(WRITES)("%s: a failed write keeps its error shape and never reads the flag", async (name, input, accessor) => {
+    accessor.mockRejectedValueOnce(new Error("403 no write"));
+    expect(await tool(name).handler({ ...input })).toEqual({
+      content: [{ type: "text", text: '{"error":"workstream_write_error","message":"403 no write"}' }],
+      isError: true,
+    });
+    expect(resolveUntrustedContentFlags).not.toHaveBeenCalled();
+  });
+
+  it("a fault in the flag read never reports a saved write as failed", async () => {
+    resolveUntrustedContentFlags.mockRejectedValue(new Error("flag read broke"));
+    const res = await tool("workstream_issue_create").handler({ title: "x" });
+    expect(res).toEqual({ content: [{ type: "text", text: TODAY }] });
+    expect(createWorkstreamIssue).toHaveBeenCalledTimes(1);
   });
 });

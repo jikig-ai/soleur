@@ -2009,3 +2009,97 @@ describe("retired and unknown action classes fail closed (#14420)", () => {
     },
   );
 });
+
+// Every leader tool is a write, and its result carries ids, URLs, SHAs, a ref or the issue's label names: no issue or
+// pull-request body (#10194). The mocked responses carry an extra `body`, so passing one through unfiltered fails here.
+describe("leader tool results carry no third-party body (#10194)", () => {
+  const PR = { actionClass: "engineering.pr_review_pending", sourceRef: "pr-acme:repo:7" };
+  const ISSUE = { actionClass: "triage.p0p1_issue", sourceRef: "issue-acme:repo:42" };
+  const DRIFT = { actionClass: "knowledge.kb_drift", sourceRef: "issue-acme:repo:42" };
+  const repo = { owner: "acme", repo: "repo" };
+  const BODY = "CANARY_BODY_7f3a";
+  const TOOLS = [
+    {
+      name: "createComment",
+      ...PR,
+      route: "POST /repos/{owner}/{repo}/issues/{issue_number}/comments",
+      input: { ...repo, issue_number: 7, body: "ok" },
+      data: { id: 42, html_url: "u", body: BODY },
+      result: { id: 42, html_url: "u" },
+    },
+    {
+      name: "createPullRequestReviewComment",
+      ...PR,
+      route: "POST /repos/{owner}/{repo}/pulls/{pull_number}/comments",
+      input: { ...repo, pull_number: 7, body: "ok", path: "a.ts", line: 1 },
+      data: { id: 7, html_url: "u", body: BODY },
+      result: { id: 7, html_url: "u" },
+    },
+    {
+      name: "addLabels",
+      ...ISSUE,
+      route: "POST /repos/{owner}/{repo}/issues/{issue_number}/labels",
+      input: { ...repo, issue_number: 42, labels: ["a"] },
+      data: [
+        { name: "a", body: BODY },
+        { name: "b", body: BODY },
+      ],
+      result: { added: ["a", "b"] },
+    },
+    {
+      name: "createBranch",
+      ...DRIFT,
+      route: "POST /repos/{owner}/{repo}/git/refs",
+      input: { ...repo, branch_name: "soleur/x", sha: "s" },
+      data: { ref: "refs/heads/soleur/x", body: BODY },
+      result: { ref: "refs/heads/soleur/x" },
+    },
+    {
+      name: "createBlob",
+      ...DRIFT,
+      route: "POST /repos/{owner}/{repo}/git/blobs",
+      input: { ...repo, content: "x" },
+      data: { sha: "blob-sha", body: BODY },
+      result: { sha: "blob-sha" },
+    },
+    {
+      name: "createCommit",
+      ...DRIFT,
+      route: "POST /repos/{owner}/{repo}/git/commits",
+      input: { ...repo, message: "m", tree: "t" },
+      data: { sha: "commit-sha", body: BODY },
+      result: { sha: "commit-sha" },
+    },
+  ];
+
+  /** Runs one tool call through the handler and returns the tool_result in the second model request. */
+  async function toolResult(row: (typeof TOOLS)[number]) {
+    octokitResponses[row.route] = { data: row.data };
+    const responses = [endTurnResponse({ tools: [{ name: row.name, input: row.input }] }), endTurnResponse()];
+    const captured: Array<{ messages: Array<{ content: unknown }> }> = [];
+    anthropicCreateSpy.mockImplementation(async (params: (typeof captured)[number]) => {
+      captured.push(structuredClone(params));
+      return responses.shift();
+    });
+    const { agentOnSpawnRequestedHandler } = await import("@/server/inngest/functions/agent-on-spawn-requested");
+    await agentOnSpawnRequestedHandler({
+      event: makeEvent({ sourceRef: row.sourceRef, actionClass: row.actionClass }),
+      step: makeStep(),
+      logger,
+    });
+    expect(captured).toHaveLength(2);
+    const blocks = captured[1]!.messages.at(-1)!.content as Array<{ type: string; content: string; is_error?: boolean }>;
+    const results = blocks.filter((b) => b.type === "tool_result");
+    expect(results).toHaveLength(1);
+    return { payload: JSON.parse(results[0]!.content) as unknown, isError: results[0]!.is_error };
+  }
+
+  it.each(TOOLS)("$name: exactly the known fields", async (row) => {
+    expect(await toolResult(row)).toEqual({ payload: row.result, isError: false });
+  });
+
+  it.each(TOOLS)("$name: a failed call gives the error text and the status only", async (row) => {
+    octokitThrowFor = row.route;
+    expect(await toolResult(row)).toEqual({ payload: { error: "Bad credentials", status: 401 }, isError: true });
+  });
+});
