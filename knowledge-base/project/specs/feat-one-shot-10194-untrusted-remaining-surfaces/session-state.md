@@ -1,0 +1,37 @@
+# Session State
+
+## Plan Phase
+
+- Plan file: knowledge-base/project/plans/2026-12-28-feat-untrusted-remaining-surfaces-plan.md
+- Status: complete
+- Plan artifact: complete (selector=branch)
+- run_health_dir: .soleur/runs/feat-one-shot-10194-untrusted-remaining-surfaces-20261228T103241Z
+- cto_spawns=0 in the parent run (planning used three CTO rounds)
+
+### Errors
+
+- No blocking errors. No suites were run at plan time.
+- A first planning session stopped with nothing on disk; the research was redone.
+- The first CTO ruling on write results was wrong for the board write tools and was corrected (R9).
+- The settings deny reading .env files, so the flag comment in .env.example was not checked; the PR body must say so.
+- Delivery of the drain label in a real run is not verified.
+
+### Decisions
+
+- Every label and note is off after merge; the CTO agent ruled on all technical forks (F1 to F14, R1 to R11).
+- Ref, never Closes, for #10194 and #9601. One PR.
+- Before ready: update #14836 and #10195; reproduce and file the follow-up message defect.
+
+### Components Invoked
+
+soleur:plan, soleur:deepen-plan, CTO, CPO, CLO, simplicity, typescript, architecture, security, test-design, observability, learnings-researcher
+
+## Operator Constraints
+
+- constraint: Scope is the Work list in the 2026-12-27 comment on #10194 and the 2026-12-27 addendum of ADR-287. Dark or flag-gated, annotate-only. Widening the notes to more sessions waits for my answer on #14836.
+- constraint: Do not start #9543 or #10196. Operator-gated, report only: #9826 W3, #11237, #10111, #4672 flag-on, #9776, #9851. #14596 stays open; its first change is not a security boundary, never call it one.
+- constraint: no prod apply, workflow dispatch, flag flip or credential change without my typed go; never read secrets; never open doppler.json.
+- constraint: Stop before merging anything that carries a migration or new secret, or changes live approval behaviour.
+- constraint: Technical questions go to the CTO agent, legal ones to the CLO agent.
+- constraint: After each merge, post a short dated comment on #9601. No public security claim, and never describe in public text how a check could be got around.
+- ci-is-the-gate: CI is the test gate, keep local runs small.
