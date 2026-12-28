@@ -678,6 +678,8 @@ readonly RELAY_PROBE_JS='
 const tls=require("node:tls"),crypto=require("node:crypto");
 const host=process.env.RELAY_PROBE_PEER,port=Number(process.env.RELAY_PROBE_PORT);
 const norm=(v)=>{let s=(v||"").trim();if(s.indexOf("\n")<0&&s.indexOf("\\n")>=0)s=s.split("\\r\\n").join("\n").split("\\n").join("\n").trim();return s};
+const tlv=(b,o)=>{if(o>=b.length)return null;const t=b[o];let p=o+1;if(p>=b.length)return null;let l=b[p++];if(l&128){const n=l&127;if(!n||n>4||p+n>b.length)return null;l=0;for(let i=0;i<n;i++)l=(l<<8)|b[p++];}if(p+l>b.length)return null;return{t,s:p,e:p+l};};
+const leafOk=(raw)=>{const c=tlv(raw,0);if(!c||c.t!==48)return false;const tb=tlv(raw,c.s);if(!tb||tb.t!==48)return false;let ok=false,p=tb.s;while(p<tb.e){const f=tlv(raw,p);if(!f)return false;p=f.e;if(f.t!==163)continue;const es=tlv(raw,f.s);if(!es||es.t!==48)return false;let ep=es.s;while(ep<es.e){const ex=tlv(raw,ep);if(!ex||ex.t!==48)return false;ep=ex.e;const oid=tlv(raw,ex.s);if(!oid||oid.t!==6)return false;let nx=tlv(raw,oid.e);if(!nx)return false;if(nx.t===1)nx=tlv(raw,nx.e);if(!nx||nx.t!==4)return false;if(oid.e-oid.s===3&&raw[oid.s]===85&&raw[oid.s+1]===29){if(raw[oid.s+2]===19){const bc=tlv(raw,nx.s);if(!bc||bc.t!==48)return false;if(bc.s===bc.e)ok=true;else{const f0=tlv(raw,bc.s);if(f0&&f0.t===1&&f0.e-f0.s===1&&raw[f0.s]===0)ok=true;else return false;}}else if(raw[oid.s+2]===15){const ku=tlv(raw,nx.s);if(!ku||ku.t!==3)return false;const bl=ku.e-ku.s;if(bl>=2&&(bl>2||raw[ku.s]<=2)&&(raw[ku.s+1]&4))return false;}}}}return ok;};
 const primary=norm(process.env.PROXY_TLS_CERT);
 const ca=[];
 if(primary){
@@ -688,7 +690,12 @@ if(primary){
     const c1=also.split(h+"CERTIFICATE-----").length-1;
     const c2=also.split(h).length-1;
     if(c1===1&&c2===1&&also.indexOf("PRIVATE KEY")<0){
-      try{const x=new crypto.X509Certificate(also);if(!x.ca)ca.push(x.toString().trim());}catch{}
+      try{
+        const x=new crypto.X509Certificate(also);
+        let subjCollision=false;
+        try{const px=new crypto.X509Certificate(primary);if(px.fingerprint256!==x.fingerprint256&&px.subject===x.subject)subjCollision=true;}catch{}
+        if(!x.ca&&leafOk(x.raw)&&!subjCollision)ca.push(x.toString().trim());
+      }catch{}
     }
   }
 }
@@ -696,7 +703,7 @@ let done=false,up=false,sock=null,buf=Buffer.alloc(0),hdr=-1;
 const fin=(r)=>{if(done)return;done=true;process.stdout.write(r);process.exit(0)};
 const verdict=()=>fin(buf.length>hdr+4&&buf[hdr+4]===0x88?"denied":"ok");
 setTimeout(()=>fin("timeout"),Number(process.env.RELAY_PROBE_TIMEOUT_MS)||4000);
-if(process.env.NODE_TLS_REJECT_UNAUTHORIZED==="0"||!primary||!ca.length)fin("tls");
+if(process.env.NODE_TLS_REJECT_UNAUTHORIZED==="0"||!primary)fin("tls");
 else{
 try{
 sock=tls.connect({host,port,ca,rejectUnauthorized:true,minVersion:"TLSv1.3"});
@@ -778,6 +785,8 @@ const tls=require("node:tls"),crypto=require("node:crypto");
 const host=process.env.PQC_PEER_KEX_PEER;
 const timeoutMs=Number(process.env.PQC_PEER_KEX_TIMEOUT_MS)||3000;
 const norm=(v)=>{let s=(v||"").trim();if(s.indexOf("\n")<0&&s.indexOf("\\n")>=0)s=s.split("\\r\\n").join("\n").split("\\n").join("\n").trim();return s};
+const tlv=(b,o)=>{if(o>=b.length)return null;const t=b[o];let p=o+1;if(p>=b.length)return null;let l=b[p++];if(l&128){const n=l&127;if(!n||n>4||p+n>b.length)return null;l=0;for(let i=0;i<n;i++)l=(l<<8)|b[p++];}if(p+l>b.length)return null;return{t,s:p,e:p+l};};
+const leafOk=(raw)=>{const c=tlv(raw,0);if(!c||c.t!==48)return false;const tb=tlv(raw,c.s);if(!tb||tb.t!==48)return false;let ok=false,p=tb.s;while(p<tb.e){const f=tlv(raw,p);if(!f)return false;p=f.e;if(f.t!==163)continue;const es=tlv(raw,f.s);if(!es||es.t!==48)return false;let ep=es.s;while(ep<es.e){const ex=tlv(raw,ep);if(!ex||ex.t!==48)return false;ep=ex.e;const oid=tlv(raw,ex.s);if(!oid||oid.t!==6)return false;let nx=tlv(raw,oid.e);if(!nx)return false;if(nx.t===1)nx=tlv(raw,nx.e);if(!nx||nx.t!==4)return false;if(oid.e-oid.s===3&&raw[oid.s]===85&&raw[oid.s+1]===29){if(raw[oid.s+2]===19){const bc=tlv(raw,nx.s);if(!bc||bc.t!==48)return false;if(bc.s===bc.e)ok=true;else{const f0=tlv(raw,bc.s);if(f0&&f0.t===1&&f0.e-f0.s===1&&raw[f0.s]===0)ok=true;else return false;}}else if(raw[oid.s+2]===15){const ku=tlv(raw,nx.s);if(!ku||ku.t!==3)return false;const bl=ku.e-ku.s;if(bl>=2&&(bl>2||raw[ku.s]<=2)&&(raw[ku.s+1]&4))return false;}}}}return ok;};
 const primary=norm(process.env.PROXY_TLS_CERT);
 const ca=[];
 if(primary){
@@ -788,13 +797,18 @@ if(primary){
     const c1=also.split(h+"CERTIFICATE-----").length-1;
     const c2=also.split(h).length-1;
     if(c1===1&&c2===1&&also.indexOf("PRIVATE KEY")<0){
-      try{const x=new crypto.X509Certificate(also);if(!x.ca)ca.push(x.toString().trim());}catch{}
+      try{
+        const x=new crypto.X509Certificate(also);
+        let subjCollision=false;
+        try{const px=new crypto.X509Certificate(primary);if(px.fingerprint256!==x.fingerprint256&&px.subject===x.subject)subjCollision=true;}catch{}
+        if(!x.ca&&leafOk(x.raw)&&!subjCollision)ca.push(x.toString().trim());
+      }catch{}
     }
   }
 }
 function probe(port){
   return new Promise((resolve)=>{
-    if(process.env.NODE_TLS_REJECT_UNAUTHORIZED==="0"||!primary||!ca.length){resolve(port+" none none error");return;}
+    if(process.env.NODE_TLS_REJECT_UNAUTHORIZED==="0"||!primary){resolve(port+" none none error");return;}
     let done=false;
     let t=null;
     const fin=(line)=>{if(done)return;done=true;if(t)clearTimeout(t);resolve(line);};
@@ -899,6 +913,7 @@ sock.once("secureConnect",()=>{
   fin(proto+" "+kex+" ok");
 });
 sock.once("error",()=>{fin("none none error");});
+sock.once("close",()=>{fin("none none error");});
 '
 pqc_inngest_kex_probe() {
   local out p_tls p_kex p_res p_extra v_tls v_kex v_res
@@ -4931,18 +4946,16 @@ _inngest_link_snap_get() {
   return 0
 }
 
-# _inngest_link_validate_ca <base64>: decode and validate; the single certificate block is left in _IL_CERT (the caller
-# writes it to its own mktemp file). Returns 0 valid, 1 invalid (_IL_CERT empty) with _IL_WHY naming the first failed check (a
-# fixed token, so the ca_invalid event is diagnosable without SSH): tool|decode|size|empty|key|count|parse|expired|ca. Deliberately
-# small: <= 4 KiB, no PRIVATE KEY, EXACTLY ONE CERTIFICATE block (a second one would become a trust anchor for ALL outbound TLS of
-# the container), parses, not expired, and ONE deny-list grep over the basicConstraints and keyUsage lines: no CA:TRUE and no
-# `Certificate Sign` (why=ca for both: a v3 certificate WITHOUT basicConstraints and keyUsage=keyCertSign is a working issuing CA).
-# _inngest_link_validate_ca <b64>: validates 1 or 2 non-CA leaf certificates for NODE_EXTRA_CA_CERTS (#10136, #13778 CTO T5).
-# Enforces positive CA:FALSE, no CA:TRUE / Certificate Sign / keyCertSign, exact IP-only SAN matching INNGEST_LINK_HTTPS_URL,
-# distinct DER SHA-256 fingerprints when 2 certs are present, size caps (24000 b64 / 16384 decoded B for future ML-DSA),
-# NUL-byte rejection, strictly alternating BEGIN/END CERTIFICATE blocks, and canonical openssl x509 re-emission.
+# _inngest_link_validate_ca <base64>: decode and validate 1 or 2 non-CA leaf certificates for NODE_EXTRA_CA_CERTS
+# (#10136, #13778 CTO T5); the canonical PEM bundle is left in _IL_CERT (the caller writes it to its own mktemp file).
+# Returns 0 valid, 1 invalid (_IL_CERT empty) with _IL_WHY naming the first failed check (fixed token, diagnosable
+# without SSH): tool|decode|size|empty|key|count|parse|expired|ca|san|subject. Enforces positive CA:FALSE, no CA:TRUE /
+# Certificate Sign / keyCertSign, exact IP-only SAN matching INNGEST_LINK_HTTPS_URL, distinct DER SHA-256 fingerprints
+# and distinct Subject DNs when 2 certs are present (preventing OpenSSL X509_STORE DEPTH_ZERO_SELF_SIGNED_CERT collisions),
+# size caps (24000 b64 / 16384 decoded B for future ML-DSA), NUL-byte rejection, strictly alternating BEGIN/END
+# CERTIFICATE blocks, and canonical openssl x509 re-emission.
 _inngest_link_validate_ca() {
-  local b64="$1" wd raw raw_size no_nul_size n_begin n_end_any n_cert n_end x509 san_lines san_count expected_ip f i fp fp_prev rc=1
+  local b64="$1" wd raw raw_size no_nul_size n_begin n_end_any n_cert n_end x509 san_lines san_count expected_ip f i meta fp fp_prev subj subj_prev rc=1
   _IL_WHY=""; _IL_CERT=""
   command -v openssl >/dev/null 2>&1 || { _IL_WHY=tool; return 1; }
   # at most 16 KiB decoded is <= 21846 base64 characters; cap at 24000 b64 (accommodates 2 future ML-DSA certs)
@@ -4986,6 +4999,7 @@ _inngest_link_validate_ca() {
     fi
     : > "$wd/canon.pem"
     fp_prev=""
+    subj_prev=""
     i=1
     while [[ "$i" -le "$n_cert" ]]; do
       f="$wd/cert-$i.pem"
@@ -5007,12 +5021,18 @@ _inngest_link_validate_ca() {
       if [[ "$san_count" != 1 || "$san_lines" != "IP Address:${expected_ip}" ]]; then
         _IL_WHY=san; break
       fi
-      fp="$(timeout 10 openssl x509 -in "$f" -noout -fingerprint -sha256 2>/dev/null)" || fp=""
-      [[ -n "$fp" ]] || { _IL_WHY=parse; break; }
+      meta="$(timeout 10 openssl x509 -in "$f" -noout -subject -fingerprint -sha256 2>/dev/null)" || meta=""
+      subj="$(grep -m1 '^subject=' <<< "$meta" || true)"
+      fp="$(grep -m1 '^sha256 Fingerprint=' <<< "$meta" || true)"
+      [[ -n "$fp" && -n "$subj" ]] || { _IL_WHY=parse; break; }
       if [[ -n "$fp_prev" && "$fp" == "$fp_prev" ]]; then
         _IL_WHY=count; break
       fi
+      if [[ -n "$subj_prev" && "$subj" == "$subj_prev" ]]; then
+        _IL_WHY=subject; break
+      fi
       fp_prev="$fp"
+      subj_prev="$subj"
       timeout 10 openssl x509 -in "$f" >> "$wd/canon.pem" 2>/dev/null || { _IL_WHY=parse; break; }
       i=$((i + 1))
     done

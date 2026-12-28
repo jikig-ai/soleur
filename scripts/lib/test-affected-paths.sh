@@ -1771,6 +1771,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "apps/web-platform/infra/inngest-luks-sole-copy.test.sh"
   "apps/web-platform/infra/infra-config-apply.sh"
   "apps/web-platform/infra/infra-config-install.sh"
+  "apps/web-platform/infra/inngest-config-install.sh"
   "apps/web-platform/infra/inngest-archive-stale-apps.sh"
   "apps/web-platform/infra/inngest-bootstrap.sh"
   "apps/web-platform/infra/inngest-cutover-flip.sh"

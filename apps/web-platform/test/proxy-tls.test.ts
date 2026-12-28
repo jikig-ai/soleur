@@ -9,7 +9,7 @@
 
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -555,6 +555,8 @@ describe("PROXY_TLS_CA_ACCEPT_ALSO overlap, startup expiry, and live TLS 1.3 3-s
   let NEXT_KEY: string;
   let NEXT_CERT: string;
   let CA_TRUE_CERT: string;
+  let KCS_NOBC_CERT: string;
+  let SAME_SUBJ_CERT: string;
   let EXPIRED_CERT: string;
   const collapse = (pem: string) => pem.trim().replace(/\r?\n/g, "\\n");
 
@@ -605,11 +607,43 @@ describe("PROXY_TLS_CA_ACCEPT_ALSO overlap, startup expiry, and live TLS 1.3 3-s
       ],
       { stdio: "ignore" },
     );
+    // v3 cert with NO basicConstraints and keyUsage=keyCertSign (x509.ca===false yet issues leaves)
+    writeFileSync(join(dir, "kcs.ext"), "keyUsage=keyCertSign\nsubjectAltName=IP:127.0.0.1\n", "utf8");
+    execFileSync(
+      "openssl",
+      [
+        "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+        "-keyout", join(dir, "kcs.key"), "-out", join(dir, "kcs.csr"), "-subj", "/CN=proxy-rot-kcs",
+      ],
+      { stdio: "ignore" },
+    );
+    execFileSync(
+      "openssl",
+      [
+        "x509", "-req", "-in", join(dir, "kcs.csr"), "-signkey", join(dir, "kcs.key"),
+        "-out", join(dir, "kcs.crt"), "-days", "30", "-extfile", join(dir, "kcs.ext"),
+      ],
+      { stdio: "ignore" },
+    );
+    // Distinct key with SAME Subject DN (/CN=proxy-rot-old) as OLD_CERT (X509_STORE collision)
+    execFileSync(
+      "openssl",
+      [
+        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+        "-keyout", join(dir, "samesubj.key"), "-out", join(dir, "samesubj.crt"), "-days", "30",
+        "-subj", "/CN=proxy-rot-old",
+        "-addext", "basicConstraints=critical,CA:FALSE",
+        "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost",
+      ],
+      { stdio: "ignore" },
+    );
     OLD_KEY = readFileSync(join(dir, "old.key"), "utf8").trim();
     OLD_CERT = readFileSync(join(dir, "old.crt"), "utf8").trim();
     NEXT_KEY = readFileSync(join(dir, "next.key"), "utf8").trim();
     NEXT_CERT = readFileSync(join(dir, "next.crt"), "utf8").trim();
     CA_TRUE_CERT = readFileSync(join(dir, "ca.crt"), "utf8").trim();
+    KCS_NOBC_CERT = readFileSync(join(dir, "kcs.crt"), "utf8").trim();
+    SAME_SUBJ_CERT = readFileSync(join(dir, "samesubj.crt"), "utf8").trim();
     EXPIRED_CERT = readFileSync(join(dir, "exp.crt"), "utf8").trim();
   });
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -637,10 +671,11 @@ describe("PROXY_TLS_CA_ACCEPT_ALSO overlap, startup expiry, and live TLS 1.3 3-s
     }));
   });
 
-  test("PROXY_TLS_CA_ACCEPT_ALSO equal to primary emits accept-also-equals-primary warn once", () => {
-    vi.stubEnv("PROXY_TLS_CERT", OLD_CERT);
+  test("PROXY_TLS_CA_ACCEPT_ALSO equal to primary (including CRLF vs LF) emits accept-also-equals-primary warn once", () => {
+    vi.stubEnv("PROXY_TLS_CERT", OLD_CERT.replace(/\n/g, "\r\n"));
     vi.stubEnv("PROXY_TLS_CA_ACCEPT_ALSO", OLD_CERT);
-    expect(loadProxyTlsClientCa()).toEqual([OLD_CERT, OLD_CERT]);
+    expect(loadProxyTlsClientCa()).toEqual([OLD_CERT.replace(/\n/g, "\r\n"), OLD_CERT]);
+    expect(loadProxyTlsClientCa()).toEqual([OLD_CERT.replace(/\n/g, "\r\n"), OLD_CERT]);
     expect(mockWarnSilentFallback).toHaveBeenCalledTimes(1);
     expect(mockWarnSilentFallback).toHaveBeenCalledWith(null, expect.objectContaining({
       feature: "control_plane_route",
@@ -652,6 +687,8 @@ describe("PROXY_TLS_CA_ACCEPT_ALSO overlap, startup expiry, and live TLS 1.3 3-s
     ["malformed text", () => "not-a-cert"],
     ["multi-PEM bundle (smuggled 2nd cert)", () => `${NEXT_CERT}\n${CA_TRUE_CERT}`],
     ["CA:TRUE cert", () => CA_TRUE_CERT],
+    ["v3 keyUsage=keyCertSign without basicConstraints (issuing CA)", () => KCS_NOBC_CERT],
+    ["distinct cert sharing primary Subject DN (X509_STORE collision)", () => SAME_SUBJ_CERT],
     ["private key material", () => NEXT_KEY],
   ])("invalid PROXY_TLS_CA_ACCEPT_ALSO (%s) is dropped fail-safe while preserving primary, emitting reportSilentFallback(null, ...) once", (_label, getVal) => {
     vi.stubEnv("PROXY_TLS_CERT", OLD_CERT);
@@ -665,31 +702,54 @@ describe("PROXY_TLS_CA_ACCEPT_ALSO overlap, startup expiry, and live TLS 1.3 3-s
     }));
   });
 
-  test("logProxyCertExpiryAtStartup inspects both slots independently with err=null, 4 pairwise-distinct static messages, and emits log.warn on healthy certs", () => {
-    // Healthy primary + accept_also -> two log.warn calls with fingerprint256 & notAfter
+  test("logProxyCertExpiryAtStartup warms loadProxyTlsClientCa, refuses to log dropped accept_also as loaded, and inspects both slots with err=null + 4 distinct messages", () => {
+    // Healthy primary + accept_also -> two log.warn calls + Sentry accept-also-active emitted at boot (even on idle host)
     vi.stubEnv("PROXY_TLS_CERT", OLD_CERT);
     vi.stubEnv("PROXY_TLS_CA_ACCEPT_ALSO", NEXT_CERT);
     logProxyCertExpiryAtStartup();
     expect(mockReportSilentFallback).not.toHaveBeenCalled();
+    expect(mockWarnSilentFallback).toHaveBeenCalledWith(null, expect.objectContaining({
+      feature: "control_plane_route",
+      op: "loadProxyTlsClientCa.accept-also-active",
+    }));
     expect(mockLogWarn).toHaveBeenCalledTimes(2);
     expect(mockLogWarn.mock.calls[0]?.[0]).toMatchObject({ slot: "primary", fingerprint256: expect.stringMatching(/^[0-9A-F:]+$/) });
     expect(mockLogWarn.mock.calls[0]?.[1]).toBe("proxy-tls: cert loaded");
     expect(mockLogWarn.mock.calls[1]?.[0]).toMatchObject({ slot: "accept_also", fingerprint256: expect.stringMatching(/^[0-9A-F:]+$/) });
     expect(mockLogWarn.mock.calls[1]?.[1]).toBe("proxy-tls: cert loaded");
 
-    // Collect all 4 error messages across primary/accept_also x unparseable/expired
+    // Dropped accept_also (CA:TRUE, keyCertSign-no-BC, multi-PEM, same Subject DN) MUST NOT emit slot="accept_also" cert loaded
+    for (const badAlso of [CA_TRUE_CERT, KCS_NOBC_CERT, `${NEXT_CERT}\n${CA_TRUE_CERT}`, SAME_SUBJ_CERT]) {
+      __resetProxyTlsClientCaWarnForTests();
+      mockLogWarn.mockClear();
+      mockReportSilentFallback.mockClear();
+      vi.stubEnv("PROXY_TLS_CERT", OLD_CERT);
+      vi.stubEnv("PROXY_TLS_CA_ACCEPT_ALSO", badAlso);
+      logProxyCertExpiryAtStartup();
+      expect(mockLogWarn).toHaveBeenCalledTimes(1);
+      expect(mockLogWarn.mock.calls[0]?.[0]).toMatchObject({ slot: "primary" });
+      expect(mockReportSilentFallback).toHaveBeenCalledWith(null, expect.objectContaining({
+        op: "loadProxyTlsClientCa.accept-also-ignored",
+      }));
+    }
+
+    // Collect all 4 proxy_cert_expiry error messages across primary/accept_also x unparseable/expired
     const seenMessages = new Set<string>();
     const cases: Array<[string, string]> = [
       ["not-a-cert", EXPIRED_CERT], // primary unparseable + accept_also expired (proves continue, no early return)
       [EXPIRED_CERT, "not-a-cert"], // primary expired + accept_also unparseable
     ];
     for (const [p, a] of cases) {
+      __resetProxyTlsClientCaWarnForTests();
       mockReportSilentFallback.mockClear();
       vi.stubEnv("PROXY_TLS_CERT", p);
       vi.stubEnv("PROXY_TLS_CA_ACCEPT_ALSO", a);
       logProxyCertExpiryAtStartup();
-      expect(mockReportSilentFallback).toHaveBeenCalledTimes(2);
-      for (const call of mockReportSilentFallback.mock.calls) {
+      const expiryCalls = mockReportSilentFallback.mock.calls.filter(
+        (call) => call[1]?.op === "proxy_cert_expiry",
+      );
+      expect(expiryCalls).toHaveLength(2);
+      for (const call of expiryCalls) {
         expect(call[0]).toBeNull();
         expect(call[1]?.feature).toBe("control_plane_route");
         expect(call[1]?.op).toBe("proxy_cert_expiry");

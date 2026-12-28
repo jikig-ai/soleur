@@ -119,10 +119,12 @@ export function loadProxyTlsServerOptions(): ProxyTlsServerOptions | null {
 }
 
 const proxyTlsClientCaWarned = new Set<string>();
+let proxyTlsClientCaCache: { rawPrimary: string | undefined; rawAlso: string | undefined; cas: readonly string[] | null } | null = null;
 
-/** Test seam: clears the once-per-process Sentry/warn latch for `loadProxyTlsClientCa`. */
+/** Test seam: clears the once-per-process Sentry/warn latch and cache for `loadProxyTlsClientCa`. */
 export function __resetProxyTlsClientCaWarnForTests(): void {
   proxyTlsClientCaWarned.clear();
+  proxyTlsClientCaCache = null;
 }
 
 function emitProxyTlsClientCaOnce(
@@ -139,7 +141,94 @@ function emitProxyTlsClientCaOnce(
   }
 }
 
-function parseSingleNonCaCertPem(pem: string): { canonical: string; fingerprint256: string } | null {
+function readDerTlv(buf: Buffer, off: number): { tag: number; start: number; end: number } | null {
+  if (off >= buf.length) return null;
+  const tag = buf[off];
+  let pos = off + 1;
+  if (pos >= buf.length) return null;
+  let len = buf[pos++];
+  if (len & 0x80) {
+    const n = len & 0x7f;
+    if (n === 0 || n > 4 || pos + n > buf.length) return null;
+    len = 0;
+    for (let i = 0; i < n; i++) len = (len << 8) | buf[pos++];
+  }
+  if (pos + len > buf.length) return null;
+  return { tag, start: pos, end: pos + len };
+}
+
+/**
+ * Inspect X.509v3 DER extensions (`[3]`) directly: require positive `basicConstraints`
+ * (`2.5.29.19`) with `CA:FALSE` and reject `keyUsage` (`2.5.29.15`) bit 5 (`keyCertSign`).
+ * Closes the Node/OpenSSL gap where an extensionless v3 cert with `keyUsage=keyCertSign`
+ * reports `x509.ca === false` yet acts as an issuing CA in `tls.connect({ ca })`.
+ */
+function hasPositiveCaFalseAndNoKeyCertSign(raw: Buffer): boolean {
+  const cert = readDerTlv(raw, 0);
+  if (!cert || cert.tag !== 0x30) return false;
+  const tbs = readDerTlv(raw, cert.start);
+  if (!tbs || tbs.tag !== 0x30) return false;
+  let hasCaFalse = false;
+  let pos = tbs.start;
+  while (pos < tbs.end) {
+    const field = readDerTlv(raw, pos);
+    if (!field) return false;
+    pos = field.end;
+    if (field.tag !== 0xa3) continue;
+    const extsSeq = readDerTlv(raw, field.start);
+    if (!extsSeq || extsSeq.tag !== 0x30) return false;
+    let ep = extsSeq.start;
+    while (ep < extsSeq.end) {
+      const ext = readDerTlv(raw, ep);
+      if (!ext || ext.tag !== 0x30) return false;
+      ep = ext.end;
+      const oid = readDerTlv(raw, ext.start);
+      if (!oid || oid.tag !== 0x06) return false;
+      let next = readDerTlv(raw, oid.end);
+      if (!next) return false;
+      if (next.tag === 0x01) next = readDerTlv(raw, next.end);
+      if (!next || next.tag !== 0x04) return false;
+      const oidLen = oid.end - oid.start;
+      if (oidLen === 3 && raw[oid.start] === 0x55 && raw[oid.start + 1] === 0x1d) {
+        const arc = raw[oid.start + 2];
+        if (arc === 0x13) {
+          const bcSeq = readDerTlv(raw, next.start);
+          if (!bcSeq || bcSeq.tag !== 0x30) return false;
+          if (bcSeq.start === bcSeq.end) {
+            hasCaFalse = true;
+          } else {
+            const first = readDerTlv(raw, bcSeq.start);
+            if (!first) return false;
+            if (first.tag === 0x01 && first.end - first.start === 1 && raw[first.start] === 0x00) {
+              hasCaFalse = true;
+            } else {
+              return false;
+            }
+          }
+        } else if (arc === 0x0f) {
+          const ku = readDerTlv(raw, next.start);
+          if (!ku || ku.tag !== 0x03) return false;
+          const blen = ku.end - ku.start;
+          if (blen >= 2) {
+            const unused = raw[ku.start];
+            const b0 = raw[ku.start + 1];
+            if ((blen > 2 || unused <= 2) && (b0 & 0x04) !== 0) return false;
+          }
+        }
+      }
+    }
+  }
+  return hasCaFalse;
+}
+
+interface ParsedOverlapCert {
+  canonical: string;
+  fingerprint256: string;
+  subject: string;
+  x509: X509Certificate;
+}
+
+function parseSingleNonCaCertPem(pem: string): ParsedOverlapCert | null {
   const certCount = pem.match(/-----BEGIN CERTIFICATE-----/g)?.length ?? 0;
   const anyBeginCount = pem.match(/-----BEGIN /g)?.length ?? 0;
   if (certCount !== 1 || anyBeginCount !== 1 || pem.includes("PRIVATE KEY")) {
@@ -148,7 +237,13 @@ function parseSingleNonCaCertPem(pem: string): { canonical: string; fingerprint2
   try {
     const x509 = new X509Certificate(pem);
     if (x509.ca) return null;
-    return { canonical: x509.toString().trim(), fingerprint256: x509.fingerprint256 };
+    if (!hasPositiveCaFalseAndNoKeyCertSign(x509.raw)) return null;
+    return {
+      canonical: x509.toString().trim(),
+      fingerprint256: x509.fingerprint256,
+      subject: x509.subject,
+      x509,
+    };
   } catch {
     return null;
   }
@@ -163,16 +258,31 @@ function parseSingleNonCaCertPem(pem: string): { canonical: string; fingerprint2
  * dialling with verification disabled (never `rejectUnauthorized: false`).
  *
  * `PROXY_TLS_CA_ACCEPT_ALSO` is validated as a single non-CA X.509 certificate
- * and re-emitted canonically via `X509Certificate.toString()`; malformed,
- * multi-PEM, or CA-capable values are dropped fail-safe while keeping primary
- * trust intact and mirroring once per process to Sentry.
+ * (positive `CA:FALSE`, no `keyCertSign`, distinct Subject DN when distinct from
+ * primary to prevent OpenSSL `X509_STORE` `DEPTH_ZERO_SELF_SIGNED_CERT` collisions)
+ * and re-emitted canonically via `X509Certificate.toString()`; invalid values are
+ * dropped fail-safe while keeping primary trust intact and mirroring once per
+ * process to Sentry. Results are cached per `(PROXY_TLS_CERT, PROXY_TLS_CA_ACCEPT_ALSO)`.
  */
 export function loadProxyTlsClientCa(): string[] | null {
-  const primary = normalizeProxyPem(process.env.PROXY_TLS_CERT);
-  if (!primary) return null;
+  const rawPrimaryEnv = process.env.PROXY_TLS_CERT;
+  const rawAlsoEnv = process.env.PROXY_TLS_CA_ACCEPT_ALSO;
+  if (
+    proxyTlsClientCaCache &&
+    proxyTlsClientCaCache.rawPrimary === rawPrimaryEnv &&
+    proxyTlsClientCaCache.rawAlso === rawAlsoEnv
+  ) {
+    return proxyTlsClientCaCache.cas ? [...proxyTlsClientCaCache.cas] : null;
+  }
+
+  const primary = normalizeProxyPem(rawPrimaryEnv);
+  if (!primary) {
+    proxyTlsClientCaCache = { rawPrimary: rawPrimaryEnv, rawAlso: rawAlsoEnv, cas: null };
+    return null;
+  }
 
   const cas: string[] = [primary];
-  const rawAlso = normalizeProxyPem(process.env.PROXY_TLS_CA_ACCEPT_ALSO);
+  const rawAlso = normalizeProxyPem(rawAlsoEnv);
   if (rawAlso) {
     const parsedAlso = parseSingleNonCaCertPem(rawAlso);
     if (!parsedAlso) {
@@ -181,15 +291,30 @@ export function loadProxyTlsClientCa(): string[] | null {
         "loadProxyTlsClientCa.accept-also-ignored",
         "PROXY_TLS_CA_ACCEPT_ALSO is set but invalid — ignored",
       );
-      return cas;
+      proxyTlsClientCaCache = { rawPrimary: rawPrimaryEnv, rawAlso: rawAlsoEnv, cas };
+      return [...cas];
     }
     let equalsPrimary = parsedAlso.canonical === primary;
-    if (!equalsPrimary) {
-      try {
-        equalsPrimary = new X509Certificate(primary).fingerprint256 === parsedAlso.fingerprint256;
-      } catch {
-        // primary may be a non-X509 test fixture; fall back to string equality above
+    let sameSubjectDistinctCert = false;
+    try {
+      const primaryX509 = new X509Certificate(primary);
+      if (!equalsPrimary) {
+        equalsPrimary = primaryX509.fingerprint256 === parsedAlso.fingerprint256;
       }
+      if (!equalsPrimary && primaryX509.subject === parsedAlso.subject) {
+        sameSubjectDistinctCert = true;
+      }
+    } catch {
+      // primary may be a non-X509 test fixture; fall back to string equality above
+    }
+    if (sameSubjectDistinctCert) {
+      emitProxyTlsClientCaOnce(
+        "error",
+        "loadProxyTlsClientCa.accept-also-ignored",
+        "PROXY_TLS_CA_ACCEPT_ALSO shares Subject DN with distinct PROXY_TLS_CERT (X509_STORE collision) — ignored",
+      );
+      proxyTlsClientCaCache = { rawPrimary: rawPrimaryEnv, rawAlso: rawAlsoEnv, cas };
+      return [...cas];
     }
     if (equalsPrimary) {
       emitProxyTlsClientCaOnce(
@@ -206,7 +331,8 @@ export function loadProxyTlsClientCa(): string[] | null {
     }
     cas.push(parsedAlso.canonical);
   }
-  return cas;
+  proxyTlsClientCaCache = { rawPrimary: rawPrimaryEnv, rawAlso: rawAlsoEnv, cas };
+  return [...cas];
 }
 
 const HELLO_KEY_RE = /^[0-9a-f]{64}$/;
@@ -304,7 +430,7 @@ export function __resetProxyHelloKeyForTests(): void {
 
 /**
  * Parse a PEM cert's `notAfter` expiry, or `null` when the PEM is
- * absent/unparseable. Pure — used both by the startup expiry log and by tests.
+ * absent/unparseable. Pure helper exported for unit tests and tooling.
  */
 export function getProxyCertNotAfter(certPem: string): Date | null {
   try {
@@ -316,31 +442,42 @@ export function getProxyCertNotAfter(certPem: string): Date | null {
 }
 
 /**
- * Startup observability for the long-lived proxy cert(s): inspects `PROXY_TLS_CERT`
- * (`slot: "primary"`) and, when set, `PROXY_TLS_CA_ACCEPT_ALSO` (`slot: "accept_also"`)
- * independently. Emits once-per-boot `log.warn(..., "proxy-tls: cert loaded")`
- * (surviving `app_container_warn_filter` for no-SSH Better Stack convergence checks)
- * and mirrors expired/unparseable slots to Sentry with `err=null` (#8629 tag retention)
- * and pairwise-distinct static messages. No-op when `PROXY_TLS_CERT` is unset.
+ * Startup observability for the long-lived proxy cert(s): validates the client CA
+ * overlap via `loadProxyTlsClientCa()` (so idle hosts emit Sentry
+ * `loadProxyTlsClientCa.accept-also-*` telemetry at boot before PR 2) and inspects
+ * `PROXY_TLS_CERT` (`slot: "primary"`) and, when set, `PROXY_TLS_CA_ACCEPT_ALSO`
+ * (`slot: "accept_also"`) independently. Emits once-per-boot
+ * `log.warn(..., "proxy-tls: cert loaded")` ONLY for slots accepted into the active
+ * trust store (surviving `app_container_warn_filter` for no-SSH Better Stack
+ * convergence checks), and mirrors expired/unparseable slots to Sentry with
+ * `err=null` (#8629 tag retention) and pairwise-distinct static messages.
  */
 export function logProxyCertExpiryAtStartup(): void {
-  const primary = normalizeProxyPem(process.env.PROXY_TLS_CERT);
-  if (!primary) {
+  const activeCas = loadProxyTlsClientCa();
+  if (!activeCas) {
     log.info(
       "proxy-tls: no PROXY_TLS_CERT configured — host↔host proxy TLS disabled (single-host/dev)",
     );
     return;
   }
 
-  const slots: Array<{ slot: "primary" | "accept_also"; pem: string }> = [
-    { slot: "primary", pem: primary },
+  const now = Date.now();
+  const primary = activeCas[0];
+  const rawAlso = normalizeProxyPem(process.env.PROXY_TLS_CA_ACCEPT_ALSO);
+  const activeAlso = activeCas.length > 1 ? activeCas[1] : null;
+
+  const slots: Array<{ slot: "primary" | "accept_also"; pem: string; accepted: boolean }> = [
+    { slot: "primary", pem: primary, accepted: true },
   ];
-  const also = normalizeProxyPem(process.env.PROXY_TLS_CA_ACCEPT_ALSO);
-  if (also) {
-    slots.push({ slot: "accept_also", pem: also });
+  if (rawAlso) {
+    slots.push({
+      slot: "accept_also",
+      pem: activeAlso ?? rawAlso,
+      accepted: activeAlso !== null,
+    });
   }
 
-  for (const { slot, pem } of slots) {
+  for (const { slot, pem, accepted } of slots) {
     let x509: X509Certificate;
     let notAfter: Date;
     try {
@@ -362,7 +499,11 @@ export function logProxyCertExpiryAtStartup(): void {
       continue;
     }
 
-    if (notAfter.getTime() <= Date.now()) {
+    if (!accepted) {
+      continue;
+    }
+
+    if (notAfter.getTime() <= now) {
       reportSilentFallback(null, {
         feature: "control_plane_route",
         op: "proxy_cert_expiry",
@@ -375,7 +516,7 @@ export function logProxyCertExpiryAtStartup(): void {
       continue;
     }
 
-    const daysLeft = Math.floor((notAfter.getTime() - Date.now()) / 86_400_000);
+    const daysLeft = Math.floor((notAfter.getTime() - now) / 86_400_000);
     log.warn(
       {
         slot,

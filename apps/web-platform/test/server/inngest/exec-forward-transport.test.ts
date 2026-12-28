@@ -1092,4 +1092,34 @@ describe("startInngestExecReceiver", () => {
       await closeAll(keepAliveUpstream);
     }
   });
+
+  it("forwardStepCall fails closed on empty ca array and accepts readonly string[] multi-CA overlap (#13778)", async () => {
+    await expect(
+      forwardStepCall(
+        new Request("https://app.soleur.ai/api/inngest?fnId=empty-ca", { method: "POST", body: "{}" }),
+        { ca: [], target: "https://127.0.0.1:1/api/inngest" },
+      ),
+    ).rejects.toThrow(PlacementForwardError);
+
+    const upstream = createHttpsServer(
+      { key: tls.KEY, cert: tls.CERT, minVersion: "TLSv1.3" },
+      (_req, res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end('{"multiCa":true}');
+      },
+    );
+    await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
+    const port = (upstream.address() as AddressInfo).port;
+    try {
+      const frozenCas: readonly string[] = Object.freeze([tls.CERT]);
+      const res = await forwardStepCall(
+        new Request("https://app.soleur.ai/api/inngest?fnId=multi-ca", { method: "POST", body: "{}" }),
+        { ca: frozenCas, target: `https://127.0.0.1:${port}/api/inngest` },
+      );
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe('{"multiCa":true}');
+    } finally {
+      await closeAll(upstream);
+    }
+  });
 });

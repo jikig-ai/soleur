@@ -148,12 +148,22 @@ rc_ef=0; out_ef="$(run_probe "$PROBE" "$Q1_OK" "$Q2_EF" 2>&1)" || rc_ef=$?
 rc_hm=0; out_hm="$(run_probe "$PROBE" "$Q1_OK" "$Q2_HM" 2>&1)" || rc_hm=$?
 if [[ "$rc_ef" -eq 1 && "$rc_hm" -eq 2 ]]; then pass "C7: skipped=exec_failed exits 1 FAIL and skipped=http_mode exits 2 NOT YET"; else fail "C7: rc_ef=$rc_ef ($out_ef) rc_hm=$rc_hm ($out_hm)"; fi
 
-# C8: soleur-inngest served_sha256 != cert_sha256 or classical tls_kex -> exit 1 FAIL
+# C8: soleur-inngest unhealthy fields (served!=cert, classical tls_kex, TLSv1.2, unit!=active, listener=0, packets=0) -> exit 1 FAIL
 CASES=$((CASES + 1))
-Q1_MISMATCH="$WORK/q1_mis.jsonl"
-make_phone_row "2026-12-29T10:00:00Z" "SOLEUR_INNGEST_BOOT_STAGE" "tls-health" "cloud-init-phone-home" "soleur-inngest" "${GOOD_DETAIL/cert_sha256=$SHA_A/cert_sha256=$SHA_B}" > "$Q1_MISMATCH"
-rc=0; out="$(run_probe "$PROBE" "$Q1_MISMATCH" "$Q2_OK" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 && "$out" == FAIL:* ]]; then pass "C8: served_sha256 != cert_sha256 exits 1 FAIL"; else fail "C8: rc=$rc out='$out'"; fi
+c8_ok=1
+for mut_det in \
+  "${GOOD_DETAIL/cert_sha256=$SHA_A/cert_sha256=$SHA_B}" \
+  "${GOOD_DETAIL/tls_kex=X25519MLKEM768/tls_kex=X25519}" \
+  "${GOOD_DETAIL/tls_proto=TLSv1.3/tls_proto=TLSv1.2}" \
+  "${GOOD_DETAIL/unit=active/unit=failed}" \
+  "${GOOD_DETAIL/listener=1/listener=0}" \
+  "${GOOD_DETAIL/tls_8443_packets=42/tls_8443_packets=0}"; do
+  Q1_MISMATCH="$WORK/q1_mis.jsonl"
+  make_phone_row "2026-12-29T10:00:00Z" "SOLEUR_INNGEST_BOOT_STAGE" "tls-health" "cloud-init-phone-home" "soleur-inngest" "$mut_det" > "$Q1_MISMATCH"
+  rc=0; out="$(run_probe "$PROBE" "$Q1_MISMATCH" "$Q2_OK" 2>&1)" || rc=$?
+  if [[ "$rc" -ne 1 || "$out" != FAIL:* ]]; then c8_ok=0; fail "C8 ($mut_det): rc=$rc out='$out'"; break; fi
+done
+if [[ "$c8_ok" -eq 1 ]]; then pass "C8: unhealthy tls-health fields (sha mismatch, classical kex, TLSv1.2, unit, listener, packets=0) all exit 1 FAIL"; fi
 
 # C9: spoofed SSH_ORIGINAL_COMMAND quoting pqc_inngest_kex_probe mid-line rejected -> exit 2 NOT YET
 CASES=$((CASES + 1))
@@ -165,31 +175,52 @@ Q2_SPOOF="$WORK/q2_spoof.jsonl"
 rc=0; out="$(run_probe "$PROBE" "$Q1_OK" "$Q2_SPOOF" 2>&1)" || rc=$?
 if [[ "$rc" -eq 2 && "$out" == *"soleur-web-platform"* ]]; then pass "C9: unanchored SSH_ORIGINAL_COMMAND spoof rejected -> exit 2 NOT YET"; else fail "C9: rc=$rc out='$out'"; fi
 
-# C10: LIMIT 2000 saturation -> exit 3 CANNOT ESTABLISH; empty/query failure -> exit 2 NOT YET
+# C10: Q1 LIMIT 12000 & Q2 LIMIT 2000 saturation -> 3, BQ error -> 3, malformed outer_dt -> 3, empty -> 2, ClickHouse " UTC" dt -> 0
 CASES=$((CASES + 1))
-Q1_SAT="$WORK/q1_sat.jsonl"
+Q1_SAT="$WORK/q1_sat.jsonl"; Q2_SAT="$WORK/q2_sat.jsonl"
 Q_EMPTY="$WORK/q_empty.jsonl"; : > "$Q_EMPTY"
-yes "$(cat "$Q1_OK")" | head -n 2000 > "$Q1_SAT"
-rc_sat=0; run_probe "$PROBE" "$Q1_SAT" "$Q2_OK" >/dev/null 2>&1 || rc_sat=$?
+Q1_BADDT="$WORK/q1_baddt.jsonl"; Q1_UTC="$WORK/q1_utc.jsonl"; Q2_UTC="$WORK/q2_utc.jsonl"
+yes "$(cat "$Q1_OK")" | head -n 12000 > "$Q1_SAT"
+yes "$(head -n 1 "$Q2_OK")" | head -n 2000 > "$Q2_SAT"
+make_phone_row "not-a-timestamp" "SOLEUR_INNGEST_BOOT_STAGE" "tls-health" "cloud-init-phone-home" "soleur-inngest" "$GOOD_DETAIL" > "$Q1_BADDT"
+make_phone_row "2026-12-29 10:00:00 UTC" "SOLEUR_INNGEST_BOOT_STAGE" "tls-health" "cloud-init-phone-home" "soleur-inngest" "$GOOD_DETAIL" > "$Q1_UTC"
+{
+  make_web_row "2026-12-29 10:05:00 UTC" "ci-deploy" "soleur-web-platform" "pqc_inngest_kex_probe target=10.0.1.40 port=8443 tls=TLSv1.3 kex=X25519MLKEM768 result=ok"
+  make_web_row "2026-12-29 10:06:00 UTC" "ci-deploy" "soleur-web-2" "pqc_inngest_kex_probe target=10.0.1.40 port=8443 tls=TLSv1.3 kex=X25519MLKEM768 result=ok"
+} > "$Q2_UTC"
+rc_sat1=0; run_probe "$PROBE" "$Q1_SAT" "$Q2_OK" >/dev/null 2>&1 || rc_sat1=$?
+rc_sat2=0; run_probe "$PROBE" "$Q1_OK" "$Q2_SAT" >/dev/null 2>&1 || rc_sat2=$?
 rc_emp=0; run_probe "$PROBE" "$Q_EMPTY" "$Q_EMPTY" >/dev/null 2>&1 || rc_emp=$?
 rc_err=0; run_probe "$PROBE" "$Q1_OK" "$Q2_OK" STUB_BQ_RC=1 >/dev/null 2>&1 || rc_err=$?
-if [[ "$rc_sat" -eq 3 && "$rc_emp" -eq 2 && "$rc_err" -eq 2 ]]; then pass "C10: LIMIT 2000 saturation -> 3, empty/query error -> 2"; else fail "C10: sat=$rc_sat emp=$rc_emp err=$rc_err"; fi
+rc_bdt=0; run_probe "$PROBE" "$Q1_BADDT" "$Q2_OK" >/dev/null 2>&1 || rc_bdt=$?
+rc_utc=0; run_probe "$PROBE" "$Q1_UTC" "$Q2_UTC" >/dev/null 2>&1 || rc_utc=$?
+if [[ "$rc_sat1" -eq 3 && "$rc_sat2" -eq 3 && "$rc_emp" -eq 2 && "$rc_err" -eq 3 && "$rc_bdt" -eq 3 && "$rc_utc" -eq 0 ]]; then
+  pass "C10: Q1/Q2 LIMIT saturation, BQ error, malformed dt -> 3; empty -> 2; ClickHouse UTC dt -> 0"
+else
+  fail "C10: sat1=$rc_sat1 sat2=$rc_sat2 emp=$rc_emp err=$rc_err bdt=$rc_bdt utc=$rc_utc"
+fi
 
-# C11: CHECK-ISO-* self-mutation battery — deleting each isolation line must let its matching foreign row slip through to PASS (proving each line is load-bearing)
+# C11: CHECK-ISO-* self-mutation battery — every single CHECK-ISO-* line in $PROBE (exact cardinality check) must be load-bearing
 CASES=$((CASES + 1))
 mut_ok=1
+probe_iso_count="$(grep -cE '# CHECK-ISO-[A-Z]+' "$PROBE" || true)"
+tested_iso_count=0
 for spec in \
-  "CHECK-ISO-MARKER|phone|FOREIGN_MARKER|tls-health|cloud-init-phone-home|soleur-inngest" \
-  "CHECK-ISO-STAGE|phone|SOLEUR_INNGEST_BOOT_STAGE|foreign-stage|cloud-init-phone-home|soleur-inngest" \
-  "CHECK-ISO-SHIPPER|phone|SOLEUR_INNGEST_BOOT_STAGE|tls-health|foreign-shipper|soleur-inngest" \
-  "CHECK-ISO-HOST|phone|SOLEUR_INNGEST_BOOT_STAGE|tls-health|cloud-init-phone-home|foreign-host" \
-  "CHECK-ISO-SYSLOG|web|foreign-unit|soleur-web-platform|x|x"; do
-  IFS='|' read -r tag kind a b c d <<< "$spec"
+  "CHECK-ISO-MARKER|phone|FOREIGN_MARKER|tls-health|cloud-init-phone-home|soleur-inngest|ok" \
+  "CHECK-ISO-STAGE|phone|SOLEUR_INNGEST_BOOT_STAGE|foreign-stage|cloud-init-phone-home|soleur-inngest|ok" \
+  "CHECK-ISO-SHIPPER|phone|SOLEUR_INNGEST_BOOT_STAGE|tls-health|foreign-shipper|soleur-inngest|ok" \
+  "CHECK-ISO-HOST|phone|SOLEUR_INNGEST_BOOT_STAGE|tls-health|cloud-init-phone-home|foreign-host|ok" \
+  "CHECK-ISO-MSG|phone|SOLEUR_INNGEST_BOOT_STAGE|tls-health|cloud-init-phone-home|soleur-inngest|badmsg" \
+  "CHECK-ISO-SYSLOG|web|foreign-unit|soleur-web-platform|x|x|ok"; do
+  tested_iso_count=$((tested_iso_count + 1))
+  IFS='|' read -r tag kind a b c d mkind <<< "$spec"
   q1_f="$Q1_OK"; q2_f="$Q2_OK"
   if [[ "$kind" == "phone" ]]; then
     q1_f="$WORK/q1_${tag}.jsonl"
-    jq -nc --arg odt "2026-12-29T10:00:00Z" --arg m "$a" --arg s "$b" --arg sh "$c" --arg h "$d" --arg det "$GOOD_DETAIL" \
-      '{dt:$odt, raw:({message:("SOLEUR_INNGEST_BOOT_STAGE stage=tls-health "+$det), marker:$m, stage:$s, shipper:$sh, host:$h, detail:$det, dt:$odt} | tojson)}' > "$q1_f"
+    msg_prefix="SOLEUR_INNGEST_BOOT_STAGE stage=tls-health "
+    [[ "$mkind" == "badmsg" ]] && msg_prefix="FOREIGN_PREFIX "
+    jq -nc --arg odt "2026-12-29T10:00:00Z" --arg m "$a" --arg s "$b" --arg sh "$c" --arg h "$d" --arg det "$GOOD_DETAIL" --arg mp "$msg_prefix" \
+      '{dt:$odt, raw:({message:($mp+$det), marker:$m, stage:$s, shipper:$sh, host:$h, detail:$det, dt:$odt} | tojson)}' > "$q1_f"
   else
     q2_f="$WORK/q2_${tag}.jsonl"
     {
@@ -197,9 +228,7 @@ for spec in \
       make_web_row "2026-12-29T10:06:00Z" "ci-deploy" "soleur-web-2" "pqc_inngest_kex_probe target=10.0.1.40 port=8443 tls=TLSv1.3 kex=X25519MLKEM768 result=ok"
     } > "$q2_f"
   fi
-  # Pristine probe MUST reject foreign row (rc=2)
   rc_prist=0; run_probe "$PROBE" "$q1_f" "$q2_f" >/dev/null 2>&1 || rc_prist=$?
-  # Mutated probe deleting that CHECK-ISO-* line MUST flip to PASS (rc=0)
   mut_p="$WORK/probe_${tag}.sh"
   grep -vF "# $tag" "$PROBE" > "$mut_p"
   rc_mut=0; run_probe "$mut_p" "$q1_f" "$q2_f" >/dev/null 2>&1 || rc_mut=$?
@@ -209,9 +238,13 @@ for spec in \
     break
   fi
 done
-if [[ "$mut_ok" -eq 1 ]]; then pass "C11: all 5 CHECK-ISO-* isolation lines verified load-bearing by self-mutation"; fi
+if [[ "$mut_ok" -eq 1 && "$tested_iso_count" -eq "$probe_iso_count" ]]; then
+  pass "C11: all $tested_iso_count CHECK-ISO-* isolation lines verified load-bearing by self-mutation"
+elif [[ "$mut_ok" -eq 1 ]]; then
+  fail "C11: CHECK-ISO-* cardinality drift (tested=$tested_iso_count probe=$probe_iso_count)"
+fi
 
-# C12: real scripts/betterstack-query.sh exercised via shimmed curl — asserts BOTH remote($BS_TABLE) and s3Cluster(primary, $BS_TABLE_S3) with _row_type = 1
+# C12: real scripts/betterstack-query.sh exercised via shimmed curl — asserts EACH query carries remote($BS_TABLE) UNION ALL s3Cluster(primary, $BS_TABLE_S3) with _row_type = 1
 CASES=$((CASES + 1))
 SHIM_BIN="$WORK/real-bq-bin"
 mkdir -p "$SHIM_BIN"
@@ -224,31 +257,35 @@ for arg in "$@"; do
   prev="$arg"
 done
 if [[ "$body" == "@-" ]]; then body="$(cat)"; fi
-printf '%s\n===SQL_END===\n' "$body" >> "$SHIM_SQL_LOG"
 if [[ "$body" == *"SOLEUR_INNGEST_BOOT_STAGE"* ]]; then
+  printf '%s\n' "$body" > "$SHIM_SQL_Q1"
   cat "$SHIM_Q1"
 else
+  printf '%s\n' "$body" > "$SHIM_SQL_Q2"
   cat "$SHIM_Q2"
 fi
 exit 0
 EOF
 chmod 755 "$SHIM_BIN/curl"
-SQL_LOG="$WORK/real-bq-sql.log"; : > "$SQL_LOG"
+SQL_Q1="$WORK/real-bq-q1.sql"; SQL_Q2="$WORK/real-bq-q2.sql"; : > "$SQL_Q1"; : > "$SQL_Q2"
 rc=0
 out="$(env PATH="$SHIM_BIN:$PATH" \
   BETTERSTACK_QUERY_HOST="eu-fsn-3-connect.betterstackdata.com" \
   BETTERSTACK_QUERY_USERNAME="u" \
   BETTERSTACK_QUERY_PASSWORD="p" \
   PQC_13778_BQ_BIN="$REAL_BQ" \
-  SHIM_SQL_LOG="$SQL_LOG" SHIM_Q1="$Q1_OK" SHIM_Q2="$Q2_OK" \
+  SHIM_SQL_Q1="$SQL_Q1" SHIM_SQL_Q2="$SQL_Q2" SHIM_Q1="$Q1_OK" SHIM_Q2="$Q2_OK" \
   bash "$PROBE" 2>&1)" || rc=$?
 if [[ "$rc" -eq 0 && "$out" == PASS:* ]] \
-  && grep -qF 'remote(t520508_soleur_inngest_vector_prd_3_logs)' "$SQL_LOG" \
-  && grep -qF 's3Cluster(primary, t520508_soleur_inngest_vector_prd_3_s3)' "$SQL_LOG" \
-  && grep -qF '_row_type = 1' "$SQL_LOG"; then
-  pass "C12: real betterstack-query.sh transmits hot remote(\$BS_TABLE) UNION ALL s3Cluster(primary, \$BS_TABLE_S3) (_row_type = 1) and returns PASS"
+  && grep -qF 'remote(t520508_soleur_inngest_vector_prd_3_logs)' "$SQL_Q1" \
+  && grep -qF 's3Cluster(primary, t520508_soleur_inngest_vector_prd_3_s3)' "$SQL_Q1" \
+  && grep -qF '_row_type = 1' "$SQL_Q1" \
+  && grep -qF 'remote(t520508_soleur_inngest_vector_prd_3_logs)' "$SQL_Q2" \
+  && grep -qF 's3Cluster(primary, t520508_soleur_inngest_vector_prd_3_s3)' "$SQL_Q2" \
+  && grep -qF '_row_type = 1' "$SQL_Q2"; then
+  pass "C12: real betterstack-query.sh transmits hot remote(\$BS_TABLE) UNION ALL s3Cluster(primary, \$BS_TABLE_S3) (_row_type = 1) on BOTH queries and returns PASS"
 else
-  fail "C12: real betterstack-query.sh integration failed (rc=$rc out='$out' sql='$(head -c 300 "$SQL_LOG")')"
+  fail "C12: real betterstack-query.sh integration failed (rc=$rc out='$out')"
 fi
 
 echo ""

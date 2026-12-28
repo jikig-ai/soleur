@@ -82,7 +82,7 @@ BOOT_REL="apps/web-platform/infra/inngest-bootstrap.sh"
 VEC_REL="apps/web-platform/infra/vector.toml"
 CHECK_SH_REL=".github/scripts/check-inngest-bootstrap-build.sh"
 CHECK_YML_REL=".github/workflows/check-inngest-bootstrap-build.yml"
-INSTALL_REL="apps/web-platform/infra/infra-config-install.sh"
+INSTALL_REL="apps/web-platform/infra/inngest-config-install.sh"
 SERVER_TF_REL="apps/web-platform/infra/server.tf"
 FLIP_SH_REL="apps/web-platform/infra/inngest-cutover-flip.sh"
 FLIP_SVC_REL="apps/web-platform/infra/inngest-cutover-flip.service"
@@ -92,8 +92,8 @@ TMPL_REL="apps/web-platform/infra/cloud-init-inngest.yml"
 RECIPE_FILES=("$WF_REL" "$CHECK_SH_REL" "$CHECK_YML_REL" "$SET_REL")
 DELIVERY_FILES=(
   "apps/web-platform/infra/infra-config-apply.sh"
+  "apps/web-platform/infra/infra-config-install.sh"
   "$INSTALL_REL"
-  "apps/web-platform/infra/inngest-config-install.sh"
   "apps/web-platform/infra/push-infra-config.sh"
   "apps/web-platform/infra/hooks.json.tmpl"
   "$SERVER_TF_REL"
@@ -430,12 +430,12 @@ echo "inngest-carrier-vocabulary.test.sh: ${passes} passed, ${fails} failed (${t
 
 # Anti-vacuity floor (ADR-193): reports directly, never through pass/fail. Rows: 1 real tree + 1 needle-list pin + 1 delivery-set
 # pin (the user_data template) + 1 control + 4 negative controls + 2 wrapper controls + 13 needle rows + 4 recipe-needle rows +
-# 1 comment-needle + 5 carrier-set rows (second, empty, one-dropped, missing, unreadable) + 16 trio rows (4 recipe + 12
+# 1 comment-needle + 5 carrier-set rows (second, empty, one-dropped, missing, unreadable) + 17 trio rows (4 recipe + 13
 # delivery) + 2 payload spellings + 6 baked-carrier trio rows + 6 template rows (re-add, trailing comment, hash without space,
-# hash-bang, form-feed-led, luks-volumes write) + 1 install-script row + 5 must-pass = 69. The floor is the measured count,
+# hash-bang, form-feed-led, luks-volumes write) + 1 install-script row + 5 must-pass = 70. The floor is the measured count,
 # so deleting any generated row (or a needle, or the template from DELIVERY_FILES) reds it.
-if [[ "$total" -lt 69 ]]; then
-  printf '[FATAL] anti-vacuity floor: only %s assertions ran, floor is 69\n' "$total" >&2
+if [[ "$total" -lt 70 ]]; then
+  printf '[FATAL] anti-vacuity floor: only %s assertions ran, floor is 70\n' "$total" >&2
   exit 1
 fi
 if [[ "$fails" -ne 0 ]]; then exit 1; fi

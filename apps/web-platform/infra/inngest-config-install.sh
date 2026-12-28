@@ -64,6 +64,7 @@ dest="${DESTDIR}${dest_canonical}"
 dest_dir="$(dirname "$dest")"
 
 [[ -L "$dest" ]] && reject "dest_symlink"
+[[ -L "$dest_dir" ]] && reject "dest_dir_symlink"
 
 install_fail() {
   local reason="$1"
@@ -93,7 +94,7 @@ chmod "$mode" "$tmp" || install_fail "chmod"
 if [[ -z "$DESTDIR" ]]; then
   chown "$owner" "$tmp" || install_fail "chown"
 fi
-mv -f "$tmp" "$dest" || install_fail "mv"
+mv -fT "$tmp" "$dest" || install_fail "mv"
 
 logger -t "$LOG_TAG" "installed: $dest_canonical mode=$mode owner=$owner" 2>/dev/null || true
 exit 0

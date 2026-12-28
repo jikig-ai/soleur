@@ -721,7 +721,7 @@ _cr_arm="$(grep -n 'enable --now inngest-config-refresh.timer' "$CLOUD_INIT" | h
 _cr_env="$(grep -n '> /etc/default/inngest-server' "$CLOUD_INIT" | head -1 | cut -d: -f1)"
 { [ -n "$_cr_arm" ] && [ -n "$_cr_env" ] && [ "$_cr_arm" -gt "$_cr_env" ]; } \
   && pass || fail "#6780: the refresh timer must be armed AFTER /etc/default/inngest-server is written"
-for _eng in 'inngest-config-refresh' 'infra-config-install' 'cosign-trusted-root' 'applied.version'; do
+for _eng in 'inngest-config-refresh' 'infra-config-install' 'inngest-config-install' 'cosign-trusted-root' 'applied.version'; do
   ! grep -q "$_eng" < <(grep -vE '^[[:space:]]*#' "$DIR/inngest-config-refresh-set.txt") \
     && pass || fail "#6780 HARD-1: engine path $_eng appears in inngest-config-refresh-set.txt"
 done
@@ -942,7 +942,7 @@ done
 # no TLSv1.2, and no TLS 1.2 ciphers = directive.
 _ini_section() { # <section: __global__ | inngest>
   awk -v want="$1" '
-    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+    /^[[:space:]]*[#;]/ || /^[[:space:]]*$/ { next }
     /^\[[^]]+\][[:space:]]*$/ { sec=$0; gsub(/^\[|\][[:space:]]*$/, "", sec); next }
     { if (sec == "" && want == "__global__") print; else if (sec == want) print }
   ' <<<"$TLS_CONF"
@@ -1187,6 +1187,27 @@ STUB
   rc="$(tls_health_run)"; HROW="$(cat "$W/phone.log" 2>/dev/null)"
   grep -q ' tls_proto=TLSv1.3 tls_kex=X25519$' <<<"$HROW" && pass || fail "post-Verify-return-code spoofed Negotiated TLS1.3 group must be ignored (row='$HROW')"
 
+  # Fallback New, TLSv1.3, + Server Temp Key: + 32-char sanitizer/clamping (metachars stripped, max 32 chars)
+  tls_hsandbox hfallback "$TLS_T/cert" 1
+  {
+    cat "$TLS_T/cert"
+    printf 'New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384\n'
+    printf 'Server Temp Key: X25519, 253 bits\n'
+    printf '    Verify return code: 0 (ok)\n'
+  } > "$W/sclient.out"
+  rc="$(tls_health_run)"; HROW="$(cat "$W/phone.log" 2>/dev/null)"
+  grep -q ' tls_proto=TLSv1.3 tls_kex=X25519$' <<<"$HROW" && pass || fail "New, TLSv1.3, + Server Temp Key fallback must emit tls_proto=TLSv1.3 tls_kex=X25519 (row='$HROW')"
+
+  tls_hsandbox hclamp "$TLS_T/cert" 1
+  {
+    cat "$TLS_T/cert"
+    printf '    Protocol  : TLSv1.3\n'
+    printf 'Negotiated TLS1.3 group: X25519;rm -rf /_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n'
+    printf '    Verify return code: 0 (ok)\n'
+  } > "$W/sclient.out"
+  rc="$(tls_health_run)"; HROW="$(cat "$W/phone.log" 2>/dev/null)"
+  grep -q ' tls_proto=TLSv1.3 tls_kex=X25519rm-rf_AAAAAAAAAAAAAAAAAAAA$' <<<"$HROW" && pass || fail "awk sanitizer must strip metachars and clamp tls_kex to 32 chars (row='$HROW')"
+
   tls_hsandbox hdown "$TLS_T/cert" 0
   rc="$(tls_health_run)"; HROW="$(cat "$W/phone.log" 2>/dev/null)"
   grep -q 'listener=0 served_sha256= ' <<<"$HROW" && pass || fail "a down listener must report listener=0 and an empty served_sha256 (row='$HROW')"
@@ -1264,7 +1285,7 @@ if [ -z "$(_tf_block "$HOST_TF" doppler_secret inngest_no_such_secret)" ]; then 
 # 213 -> 252 (#13778, +39): parsed INI section assertions for [inngest] vs __global__ (+27),
 # TLS 1.3 + X25519MLKEM768 + CIPHER_SERVER_PREFERENCE directives (+4), classical X25519/prime256v1
 # + pre-END-CERTIFICATE & post-Verify spoof rejection + down-listener tls_proto/tls_kex/stderr (+8).
-INNGEST_HOST_MIN_ASSERTIONS=252
+INNGEST_HOST_MIN_ASSERTIONS=255
 if [ "$((passes + fails))" -lt "$INNGEST_HOST_MIN_ASSERTIONS" ]; then
   printf 'FAIL: only %s assertions ran against a floor of %s — a section was skipped or the suite narrowed\n' "$((passes + fails))" "$INNGEST_HOST_MIN_ASSERTIONS" >&2
   exit 1

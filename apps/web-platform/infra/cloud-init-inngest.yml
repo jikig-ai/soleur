@@ -471,7 +471,7 @@ write_files:
       cs=$(fp 2>/dev/null < $d/cert.pem)
       sc=$(echo | timeout 8 openssl s_client -connect ${inngest_private_ip}:8443 2>/dev/null)
       sv=; [ "$sc" ] && sv=$(printf '%s\n' "$sc" | fp 2>/dev/null)
-      read -r tp tk < <(printf '%s\n' "$sc" | LC_ALL=C awk '/-----END CERTIFICATE-----/{p=1;next}/Verify return code:/{exit}!p{next}!a&&/^ *Protocol *:/{sub(/.*: */,"");sub(/ .*/,"");a=$0}!a&&/^New, TLSv1\.[23],/{a=$2;sub(/,$/,"",a)}!g&&/^ *Negotiated TLS1\.3 group:/{sub(/.*: */,"");g=$0}!k&&/^ *(Peer|Server) Temp Key:/{sub(/.*: */,"");k=$0}END{k=g?g:k;sub(/^ECDH, */,"",k);sub(/, *[0-9]+ *bits.*/,"",k);gsub(/[^A-Za-z0-9._-]/,"",a);gsub(/[^A-Za-z0-9._-]/,"",k);print(a?substr(a,1,32):"unknown"),(k?substr(k,1,32):"unknown")}')
+      read -r tp tk < <(printf '%s\n' "$sc" | LC_ALL=C awk '/^-----END CERTIFICATE-----$/{p=1;next}/Verify return code:/{exit}!p{next}!a&&/^ *Protocol *:/{sub(/.*: */,"");sub(/ .*/,"");a=$0}!a&&/^New, TLSv1\.[23],/{a=$2;sub(/,$/,"",a)}!g&&/^ *Negotiated TLS1\.3 group:/{sub(/.*: */,"");g=$0}!k&&/^ *(Peer|Server) Temp Key:/{sub(/.*: */,"");k=$0}END{k=g?g:k;sub(/^ECDH, */,"",k);sub(/, *[0-9]+ *bits.*/,"",k);gsub(/[^A-Za-z0-9._-]/,"",a);gsub(/[^A-Za-z0-9._-]/,"",k);print(a?substr(a,1,32):"unknown"),(k?substr(k,1,32):"unknown")}')
       nd=$(( ($(date -d "$(openssl x509 -noout -enddate < $d/cert.pem | cut -d= -f2)" +%s) - $(date +%s)) / 86400 ))
       ch=$(nft list chain inet soleur_inngest input)
       /usr/local/bin/inngest-boot-phone-home.sh tls-health "unit=$st nrestarts=$nr fetch_rc=$rc bind=$b listener=$l served_sha256=$sv cert_sha256=$cs notafter_days=$nd legacy_8288_packets=$(cn legacy_8288) tls_8443_packets=$(cn tls_8443) nft8443_sha256=$(echo "$ch" | grep 8443 | sha256sum | cut -c1-64) nft_rules=$(echo "$ch" | grep -cE '^[[:space:]]+(iif|tcp)') boot_id=$(cut -c1-8 /proc/sys/kernel/random/boot_id) tls_proto=$tp tls_kex=$tk"
@@ -1912,7 +1912,7 @@ write_files:
             REFRESH_IDENTITY_REGEXP REFRESH_INSTALL_CMD REFRESH_LOGGER_CMD \
             REFRESH_NOOP_THROTTLE_S REFRESH_PHONE_HOME_CMD REFRESH_PULL_TIMEOUT_S \
             REFRESH_STATE_DIR REFRESH_TRUSTED_ROOT REFRESH_VERIFY_TIMEOUT_S \
-            REFRESH_ZOT_ENV_FILE; do
+            REFRESH_ZOT_ENV_FILE TEST_DESTDIR; do
           if [ -n "$${!_seam+x}" ]; then _seams_present=$((_seams_present + 1)); fi
           unset "$_seam"
         done

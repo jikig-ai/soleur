@@ -99,6 +99,7 @@ gen_cert() { # <name> <san ext> <basicConstraints> <eku or -> [subj]
 }
 gen_cert good  "IP:10.0.1.40"            "CA:FALSE" "serverAuth"
 gen_cert other "IP:10.0.1.40"            "CA:FALSE" "serverAuth" "/CN=another-server"
+gen_cert samesubj "IP:10.0.1.40"         "CA:FALSE" "serverAuth" "/CN=soleur-inngest-link"
 gen_cert catrue "IP:10.0.1.40"           "CA:TRUE"  "serverAuth"
 gen_cert loop  "IP:127.0.0.1"            "CA:FALSE" "serverAuth" "/CN=loopback-anchor"
 # loopalt: a DIFFERENT self-signed certificate that DOES carry the loopback IP SAN (H6 pinned-certificate mismatch: with a non-matching SAN real
@@ -165,6 +166,7 @@ cp "$FX/kcsmid.crt" "$FX/v-kcsmid.pem"
 cp "$FX/tfprofile.crt" "$FX/v-tfprofile.pem"
 cat "$FX/good.crt" "$FX/other.crt" "$FX/p384.crt" > "$FX/v-three.pem"
 cat "$FX/good.crt" "$FX/other.crt" > "$FX/v-two.pem"
+cat "$FX/good.crt" "$FX/samesubj.crt" > "$FX/v-two-samesubj.pem"
 cat "$FX/good.crt" "$FX/good.crt" > "$FX/v-two-dup.pem"
 cat "$FX/good.crt" "$FX/catrue.crt" > "$FX/v-two-ca.pem"
 cat "$FX/good.crt" "$FX/nobc.crt" > "$FX/v-two-nobc.pem"
@@ -689,6 +691,7 @@ row_C_two_ca_rejected() { BLK="$1" ca_rejected "$FX/v-two-ca.pem" "2nd cert CA:T
 row_C_two_nobc_rejected() { BLK="$1" ca_rejected "$FX/v-two-nobc.pem" "2nd cert omits basicConstraints CA:FALSE (X.509v1/extensionless)" "ca"; }
 row_C_two_san_rejected() { BLK="$1" ca_rejected "$FX/v-two-san.pem" "2nd cert carries external-domain SAN DNS:api.anthropic.com" "san"; }
 row_C_two_dup_rejected() { BLK="$1" ca_rejected "$FX/v-two-dup.pem" "2nd cert duplicates 1st cert DER SHA-256" "count"; }
+row_C_two_samesubj_rejected() { BLK="$1" ca_rejected "$FX/v-two-samesubj.pem" "2 distinct certs share identical Subject DN (X509_STORE collision)" "subject"; }
 row_C_two_expired_rejected() { BLK="$1" ca_rejected "$FX/v-two-expired.pem" "2nd cert expired" "expired"; }
 row_C_two_badpem_rejected() { BLK="$1" ca_rejected "$FX/v-two-badpem.pem" "2nd cert corrupt PEM" "parse"; }
 row_C_nonalt_rejected() { BLK="$1" ca_rejected "$FX/v-nonalt.pem" "nested BEGIN CERTIFICATE / non-alternating PEM" "parse"; }
@@ -712,23 +715,31 @@ row_C_rot_rehearsal() {
   validated_next="$(bash -c 'source "$1"; INNGEST_LINK_HTTPS_URL="https://127.0.0.1:8443"; _inngest_link_validate_ca "$2" && printf "%s\n" "$_IL_CERT"' _ "$1" "$b64_next" 2>/dev/null)" || rc_step=$?
   need "Step 3: _inngest_link_validate_ca rejected single P-384 cert" "$([ "$rc_step" = 0 ] && [ "$(grep -c '^-----BEGIN CERTIFICATE-----$' <<<"$validated_next")" = 1 ] && echo 0 || echo 1)" || return 1
   printf '%s\n' "$validated_next" > "$rdir/ca-next.pem"
-  if ! command -v node >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then return 0; fi
-  # Live loopback rehearsal: Step 1 (server=OLD P-256, client=overlap), Step 2 (server=NEXT P-384, client=overlap), Step 3 (server=NEXT P-384, client=NEXT only)
-  local step kpath cpath cfile
-  for step in "s1|$FX/loop.key|$FX/loop.crt|$rdir/ca-overlap.pem" "s2|$FX/loop_p384.key|$FX/loop_p384.crt|$rdir/ca-overlap.pem" "s3|$FX/loop_p384.key|$FX/loop_p384.crt|$rdir/ca-next.pem"; do
-    IFS='|' read -r _sn kpath cpath cfile <<< "$step"
+  if ! command -v node >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
+    [ -z "${CI:-}" ] && return 0
+    need "node and curl are required under CI for rotation rehearsal" 1
+    return 1
+  fi
+  # Live loopback rehearsal: Step 1 (server=OLD P-256, client=overlap), Step 2 (server=NEXT P-384, client=overlap),
+  # Step 3 (server=NEXT P-384, client=NEXT only), Step 3b negative control (server=OLD P-256, client=NEXT only -> MUST FAIL)
+  local step kpath cpath cfile want_ok
+  for step in "s1|$FX/loop.key|$FX/loop.crt|$rdir/ca-overlap.pem|1" "s2|$FX/loop_p384.key|$FX/loop_p384.crt|$rdir/ca-overlap.pem|1" "s3|$FX/loop_p384.key|$FX/loop_p384.crt|$rdir/ca-next.pem|1" "s3neg|$FX/loop.key|$FX/loop.crt|$rdir/ca-next.pem|0"; do
+    IFS='|' read -r _sn kpath cpath cfile want_ok <<< "$step"
     rm -f "$rdir/p"
-    node -e 'const https=require("node:https"),fs=require("node:fs");const s=https.createServer({key:fs.readFileSync(process.argv[1]),cert:fs.readFileSync(process.argv[2]),minVersion:"TLSv1.3"},(_q,r)=>{r.writeHead(200);r.end("ok");});s.listen(0,"127.0.0.1",()=>{fs.writeFileSync(process.argv[3],String(s.address().port));});' "$kpath" "$cpath" "$rdir/p" >/dev/null 2>&1 &
-    srv_pid=$!
-    port=""
-    for _ in $(seq 1 50); do [ -s "$rdir/p" ] && { port="$(cat "$rdir/p")"; break; }; sleep 0.05; done
-    local curl_ok=0 node_ok=0
-    if [ -n "$port" ]; then
+    local step_rc=0
+    (
+      _spid=""
+      trap '[ -z "${_spid:-}" ] || kill "$_spid" 2>/dev/null || true' EXIT
+      node -e 'const https=require("node:https"),fs=require("node:fs");const s=https.createServer({key:fs.readFileSync(process.argv[1]),cert:fs.readFileSync(process.argv[2]),minVersion:"TLSv1.3"},(_q,r)=>{r.writeHead(200);r.end("ok");});s.listen(0,"127.0.0.1",()=>{fs.writeFileSync(process.argv[3],String(s.address().port));});' "$kpath" "$cpath" "$rdir/p" >/dev/null 2>&1 &
+      _spid=$!
+      port=""
+      for _ in $(seq 1 50); do [ -s "$rdir/p" ] && { port="$(cat "$rdir/p")"; break; }; sleep 0.05; done
+      [ -n "$port" ] || exit 1
       timeout 5 /usr/bin/curl --disable --noproxy '*' --proto '=https' --proto-redir '=https' -fsS --cacert "$cfile" "https://127.0.0.1:${port}/health" >/dev/null 2>&1 && curl_ok=1 || curl_ok=0
       NODE_EXTRA_CA_CERTS="$cfile" timeout 5 node -e 'fetch(process.argv[1]).then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))' "https://127.0.0.1:${port}/health" >/dev/null 2>&1 && node_ok=1 || node_ok=0
-    fi
-    kill "$srv_pid" 2>/dev/null || true; wait "$srv_pid" 2>/dev/null || true
-    need "rehearsal $_sn failed (port=$port curl_ok=$curl_ok node_ok=$node_ok)" "$([ "$curl_ok" = 1 ] && [ "$node_ok" = 1 ] && echo 0 || echo 1)" || return 1
+      [ "$curl_ok" = "$want_ok" ] && [ "$node_ok" = "$want_ok" ]
+    ) || step_rc=$?
+    need "rehearsal $_sn failed (want_ok=$want_ok rc=$step_rc)" "$step_rc" || return 1
   done
   return 0
 }
@@ -1630,7 +1641,7 @@ ROW_IDS=(
   A7_selfgate_leads_with_disable_and_requires_200 A8_selfgate_retries_with_a_pause
   F2_selfgate_failure_leaves_previous_ca F2b_selfgate_failure_installs_nothing_when_no_previous F1_kcs_without_basicconstraints_rejected F1b_kcs_with_ca_false_rejected F1c_terraform_profile_accepted F1d_kcs_with_crl_sign_rejected F1e_kcs_mid_list_rejected
   B1_lease_expired_http B2_pending_too_far_ahead_fails B3_non_allowlisted_fail B4_snapshot_unreadable_fails B5_scope_guard_present_and_wrong_fails B5b_scope_lines_absent_flag_absent_warns_and_continues B5c_scope_lines_absent_flag_set_fails_closed B6_duplicate_flag_fails
-  C_privkey_concat C_privkey_prefixed C_privkey_only C_catrue C_expired C_three C_two C_two_ca_rejected C_two_nobc_rejected C_two_san_rejected C_two_dup_rejected C_two_expired_rejected C_two_badpem_rejected C_nonalt_rejected C_rot_rehearsal C_garbage C_oversize C_tool_missing_fails_closed C_empty_value C_bad_base64 C_huge_base64
+  C_privkey_concat C_privkey_prefixed C_privkey_only C_catrue C_expired C_three C_two C_two_ca_rejected C_two_nobc_rejected C_two_san_rejected C_two_dup_rejected C_two_samesubj_rejected C_two_expired_rejected C_two_badpem_rejected C_nonalt_rejected C_rot_rehearsal C_garbage C_oversize C_tool_missing_fails_closed C_empty_value C_bad_base64 C_huge_base64
   C9_flag_off_never_reads_or_installs_ca C9b_flag_off_replaces_a_stale_pinned_ca_only_after_the_container_started C9c_flag_off_lapsed_lease_never_installs_ca C9d_unverified_scope_never_resets_the_pinned_ca
   H2_noncanonical_passes H2b_unset_and_valid_pass
   D1_link_env_not_derived_from_text D3_dest_is_directory D4_install_failure_fails_strict D5_missing_dir_is_created
@@ -2206,6 +2217,12 @@ kill_mut M10i-keyusage-not-parsed "F1b_kcs_with_ca_false_rejected F1e_kcs_mid_li
   '-ext basicConstraints,keyUsage,subjectAltName' '-ext basicConstraints,subjectAltName'
 kill_mut M10k-positive-ca-false-dropped "C_two_nobc_rejected" \
   "|| ! grep -qE '^[[:space:]]*CA:FALSE\$' <<< \"\$x509\"" ""
+kill_mut M10l-same-subject-allowed "C_two_samesubj_rejected" \
+  'if [[ -n "$subj_prev" && "$subj" == "$subj_prev" ]]; then' 'if false; then'
+kill_mut M10m-dup-fp-allowed "C_two_dup_rejected" \
+  'if [[ -n "$fp_prev" && "$fp" == "$fp_prev" ]]; then' 'if false; then'
+kill_mut M10n-second-cert-loop-skipped "C_two_ca_rejected C_two_san_rejected C_two_samesubj_rejected" \
+  'while [[ "$i" -le "$n_cert" ]]; do' 'while [[ "$i" -le 1 ]]; do'
 kill_mut M10j-san-allowlist-dropped "C_two_san_rejected" \
   'if [[ "$san_count" != 1 || "$san_lines" != "IP Address:${expected_ip}" ]]; then' 'if false; then'
 kill_mut M10d-third-certificate-allowed "C_three" \
@@ -2518,8 +2535,8 @@ printf '\n=== inngest-link-resolver: %d passed, %d failed, %d skipped (%d rows) 
 # re-measured from the GREEN run after the fix: 249 rows ran (252 passes, 0 failures, 0 skips; the H6 harness row was changed, no row was added)
 # review round 1 (#10934): 249 -> 271 (+22: S4c, S4d, S6b, S10, S11, S12 = 6 rows; H9 one row -> five column flips = +4; M22u to M22af = 12 mutants), measured from the GREEN run
 # review round 2 (#10934): 271 -> 278 (+7: S6c, S13 = 2 rows; M23a to M23e = 5 mutants), measured from the GREEN run
-# #13778: 278 -> 288 (+10: C_two_ca_rejected, C_two_nobc_rejected, C_two_san_rejected, C_two_dup_rejected, C_two_expired_rejected, C_two_badpem_rejected, C_nonalt_rejected, C_rot_rehearsal = 8 rows; M10j-san-allowlist-dropped, M10k-positive-ca-false-dropped = 2 mutants)
-MIN_ROWS=288
+# #13778: 278 -> 292 (+14: C_two_ca_rejected, C_two_nobc_rejected, C_two_san_rejected, C_two_dup_rejected, C_two_samesubj_rejected, C_two_expired_rejected, C_two_badpem_rejected, C_nonalt_rejected, C_rot_rehearsal = 9 rows; M10j, M10k, M10l, M10m, M10n = 5 mutants)
+MIN_ROWS=292
 if [ "$ROWS" -lt "$MIN_ROWS" ]; then
   printf '[FATAL] anti-vacuity floor: only %s rows ran, floor is %s\n' "$ROWS" "$MIN_ROWS" >&2
   exit 1

@@ -68,7 +68,7 @@ The current Cloudflare Origin CA certificate is a 15-year ECC P-256 leaf (`MC_VA
 
   ```bash
   doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 2h --grep 'origin-tls: listening' --limit 50 \
-    | jq -R -r 'fromjson? | .dt as $t | .raw? | fromjson? | "\($t) \(.host_name // .host) \(.message // .)"'
+    | jq -R -r 'fromjson? | .dt as $t | .raw? | fromjson? | select(.CONTAINER_NAME == "soleur-web-platform") | "\($t) \(.host_name // .host) \(.message // .)"'
   ```
 
 - **ML-DSA / hybrid Origin CA switch checklist (when Cloudflare ships Origin CA PQC support):**

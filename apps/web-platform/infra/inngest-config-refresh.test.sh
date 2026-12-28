@@ -205,26 +205,35 @@ mkdir -p "$_INST_DIR"
 # rc=2 usage
 TEST_DESTDIR="$_INST_DIR" bash "$DIR/inngest-config-install.sh" >/dev/null 2>&1; _irc=$?
 [ "$_irc" -eq 2 ] && pass || fail "S7c: usage error expected rc=2, got $_irc"
-# rc=0 atomic install + identical-sha256 mtime preservation
+# rc=0 atomic install + byte/mode verification + identical-sha256 mtime preservation + changed-content update
 printf '#!/bin/sh\necho ok\n' | TEST_DESTDIR="$_INST_DIR" bash "$DIR/inngest-config-install.sh" /usr/local/bin/inngest-redis-bootstrap.sh 755 root:root >/dev/null 2>&1; _irc=$?
-[ "$_irc" -eq 0 ] && [ -f "$_INST_DIR/usr/local/bin/inngest-redis-bootstrap.sh" ] && pass || fail "S7c: allowlisted install failed (rc=$_irc)"
+[ "$_irc" -eq 0 ] && [ -f "$_INST_DIR/usr/local/bin/inngest-redis-bootstrap.sh" ] \
+  && [ "$(cat "$_INST_DIR/usr/local/bin/inngest-redis-bootstrap.sh")" = $'#!/bin/sh\necho ok' ] \
+  && [ "$(stat -c %a "$_INST_DIR/usr/local/bin/inngest-redis-bootstrap.sh")" = "755" ] \
+  && pass || fail "S7c: allowlisted install failed bytes/mode (rc=$_irc)"
 touch -d '2025-01-01T00:00:00Z' "$_INST_DIR/usr/local/bin/inngest-redis-bootstrap.sh"
 _mt_before="$(stat -c %Y "$_INST_DIR/usr/local/bin/inngest-redis-bootstrap.sh")"
 printf '#!/bin/sh\necho ok\n' | TEST_DESTDIR="$_INST_DIR" bash "$DIR/inngest-config-install.sh" /usr/local/bin/inngest-redis-bootstrap.sh 755 root:root >/dev/null 2>&1; _irc=$?
 _mt_after="$(stat -c %Y "$_INST_DIR/usr/local/bin/inngest-redis-bootstrap.sh")"
 [ "$_irc" -eq 0 ] && [ "$_mt_before" = "$_mt_after" ] && pass || fail "S7c: identical-sha256 mtime not preserved (rc=$_irc before=$_mt_before after=$_mt_after)"
-# rc=3 rejections: web-only dest, systemd drop-in, mode mismatch, owner mismatch, symlink dest
-for _bad in "/etc/systemd/system/webhook.service|644|root:root" \
-            "/etc/systemd/system/inngest-redis.service.d/10-inngest-redis-doppler-token.conf|644|root:root" \
-            "/usr/local/bin/inngest-redis-bootstrap.sh|644|root:root" \
-            "/usr/local/bin/inngest-redis-bootstrap.sh|755|deploy:deploy"; do
-  IFS='|' read -r _bd _bm _bo <<< "$_bad"
-  printf 'x\n' | TEST_DESTDIR="$_INST_DIR" bash "$DIR/inngest-config-install.sh" "$_bd" "$_bm" "$_bo" >/dev/null 2>&1; _irc=$?
-  [ "$_irc" -eq 3 ] && pass || fail "S7c: expected rc=3 for $_bad, got $_irc"
+printf '#!/bin/sh\necho updated\n' | TEST_DESTDIR="$_INST_DIR" bash "$DIR/inngest-config-install.sh" /usr/local/bin/inngest-redis-bootstrap.sh 755 root:root >/dev/null 2>&1; _irc=$?
+[ "$_irc" -eq 0 ] && [ "$(cat "$_INST_DIR/usr/local/bin/inngest-redis-bootstrap.sh")" = $'#!/bin/sh\necho updated' ] && pass || fail "S7c: changed-content update failed (rc=$_irc)"
+# rc=3 rejections: web-only dest, systemd drop-in, mode mismatch, owner mismatch, symlink dest, symlink dest_dir
+for _bad in "/etc/systemd/system/webhook.service|644|root:root|dest_not_allowlisted" \
+            "/etc/systemd/system/inngest-redis.service.d/10-inngest-redis-doppler-token.conf|644|root:root|dest_not_allowlisted" \
+            "/usr/local/bin/inngest-redis-bootstrap.sh|644|root:root|mode_mismatch" \
+            "/usr/local/bin/inngest-redis-bootstrap.sh|755|deploy:deploy|owner_mismatch"; do
+  IFS='|' read -r _bd _bm _bo _breason <<< "$_bad"
+  _ierr="$(printf 'x\n' | TEST_DESTDIR="$_INST_DIR" bash "$DIR/inngest-config-install.sh" "$_bd" "$_bm" "$_bo" 2>&1)"; _irc=$?
+  [ "$_irc" -eq 3 ] && grep -qF "$_breason" <<<"$_ierr" && pass || fail "S7c: expected rc=3 + $_breason for $_bad, got rc=$_irc err='$_ierr'"
 done
 ln -sf /tmp/elsewhere "$_INST_DIR/usr/local/bin/cat-inngest-cutover-state.sh"
-printf 'x\n' | TEST_DESTDIR="$_INST_DIR" bash "$DIR/inngest-config-install.sh" /usr/local/bin/cat-inngest-cutover-state.sh 755 root:root >/dev/null 2>&1; _irc=$?
-[ "$_irc" -eq 3 ] && pass || fail "S7c: symlink dest must exit 3, got $_irc"
+_ierr="$(printf 'x\n' | TEST_DESTDIR="$_INST_DIR" bash "$DIR/inngest-config-install.sh" /usr/local/bin/cat-inngest-cutover-state.sh 755 root:root 2>&1)"; _irc=$?
+[ "$_irc" -eq 3 ] && grep -qF "dest_symlink" <<<"$_ierr" && pass || fail "S7c: symlink dest must exit 3 + dest_symlink, got rc=$_irc err='$_ierr'"
+_SYM_DIR="$WORK/inngest-install-symdir"
+mkdir -p "$_SYM_DIR/usr/local" && ln -sf /tmp "$_SYM_DIR/usr/local/bin"
+_ierr="$(printf 'x\n' | TEST_DESTDIR="$_SYM_DIR" bash "$DIR/inngest-config-install.sh" /usr/local/bin/inngest-redis-bootstrap.sh 755 root:root 2>&1)"; _irc=$?
+[ "$_irc" -eq 3 ] && grep -qF "dest_dir_symlink" <<<"$_ierr" && pass || fail "S7c: symlink dest_dir must exit 3 + dest_dir_symlink, got rc=$_irc err='$_ierr'"
 
 # S8: the journald tag is shipped — vector.toml Source 4 allowlist contains it.
 # Scoped to the [sources.host_scripts_journald] include block — a file-wide grep
@@ -831,8 +840,8 @@ PYEOF
 
 # Anti-vacuity floor — the inngest.test.sh convention: a deleted block must red,
 # not silently pass fewer assertions. Raise it when adding rows.
-# 165 -> 174 (#13430 / #13778 CTO T3-Amended): S7b exact-set parity (+1) + S7c inngest-config-install.sh behavioral tests (+8).
-MIN_ASSERTIONS=174
+# 165 -> 176 (#13430 / #13778 CTO T3-Amended): S7b exact-set parity (+1) + S7c inngest-config-install.sh behavioral tests (+10).
+MIN_ASSERTIONS=176
 [ "$passes" -ge "$MIN_ASSERTIONS" ] \
   || { echo "FLOOR: ${passes} assertions < floor $MIN_ASSERTIONS — a block stopped running"; fails=$((fails+1)); }
 
