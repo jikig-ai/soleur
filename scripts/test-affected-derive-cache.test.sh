@@ -773,6 +773,7 @@ fi
 
 # T30 (#14651): the capture of the probe list comes back empty with status 0, as bash does when no descriptor is free. A record without
 # its probes would still be served after the missing file appeared. The healthy run before it stores one record, with the probe in it.
+# The stand-in reads its input first: else the `printf` in front of it can die of SIGPIPE and the status is not 0.
 cases=$((cases + 1))
 FX30="$TESTROOT/fx30"
 mk_cache_fx "$FX30"
@@ -780,7 +781,7 @@ assert_fixture_dir "$FX30"
 printf 'source lib/later.sh\n' > "$FX30/s.test.sh"
 _t30p="$(cache_run "$FX30" "$_RECN"'; _affected_classify_cached s bash s.test.sh; printf "%s " "$(recn)"; find .soleur -name "*.rec" -exec grep -c "^probe.*lib/later.sh" {} +' 2>/dev/null)"
 rm -rf "$FX30/.soleur"
-_t30="$(cache_run "$FX30" "$_RECN"'; awk() { case "$*" in *"print \"probe"*) echo lost >> lost.log; return 0 ;; esac; command awk "$@"; }
+_t30="$(cache_run "$FX30" "$_RECN"'; awk() { case "$*" in *"print \"probe"*) cat > /dev/null; echo lost >> lost.log; return 0 ;; esac; command awk "$@"; }
   _affected_classify_cached s bash s.test.sh; recn' 2>/dev/null)"
 : > "$FX30/lib/later.sh"
 _t30n="$(cache_run "$FX30" '_affected_classify_cached s bash s.test.sh; printf "%s" "${_AC_EDGES[*]-}"' 2>/dev/null)"

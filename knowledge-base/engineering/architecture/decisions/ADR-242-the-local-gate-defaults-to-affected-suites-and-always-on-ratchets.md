@@ -1550,7 +1550,8 @@ word.
 - **Decision 16, a third way to certify,** for a change whose whole effect on selection can be listed beforehand. All of these must hold:
   1. the list is committed before the comparison runs, and a script checks for exact equality with it, in both directions;
   2. the list covers ordered edges, probes and recorded reads, and only gained edges, gained probes or reads, changed order, and a selected
-     bit that goes from 0 to 1 may be on it;
+     bit that goes from 0 to 1 may be on it (`check-declared.sh` refuses that last one on the whole stream, because the count in the summary
+     row changes too; a change that needs it has to extend the script first);
   3. every file reached by either side is compared under both sets of functions;
   4. the whole `--print-selection` stream is compared raw, and again with the edges of each row sorted;
   5. both sides read identical tree text, of one commit that is written down, with each side's runner and libs copied outside that tree and
@@ -1572,13 +1573,14 @@ word.
   `grep -q`. That is accepted: the check runs only without `--paths` and the whole-selection cache stores only with it, so neither
   can put a narrower selection there. The feeds and the path `sed` read an invalid UTF-8 byte like any other: every `sed` of the
   derive and the feed for invocations run in the C locale, and the other feeds keep their lines in both. The price: a Unicode blank
-  (U+3000) behind a load word, or right before or behind an invocation word, can cost the line its edges. One place still loses such a
-  byte: in a UTF-8 locale bash's own regex refuses it in an assigned value, so an edge through that variable can be missing without a mark.
-  No tracked file has either. BSD tools were not tested; one that refuses such a byte would select everything.
+  (U+3000) behind a load word, or right before or behind an invocation word, can cost the line its edges. Such a byte can still cost
+  an edge without a mark outside those reads, for example in an assigned value or a `$(cd ...)` target in a UTF-8 locale (bash's own regex
+  refuses it), or in a `$VAR/path` token in any locale. No such line is known in a tracked file. BSD tools were not tested; one that refuses such a byte would select everything.
 - **Limit: if no file descriptor is free when a command substitution starts, bash returns status 0 and empty text.** No mark is set, and a
-  narrower record or selection can be stored. The same holds for the git reads that build the diff. Four places refuse an empty
-  answer: the probe list of a record, the shell options in the key, the checksum, and the body of a stored selection. Everywhere else the
-  limit stands.
+  narrower record or selection can be stored. The same holds for the git reads that build the diff. The same holds for a
+  redirect that gets no descriptor: the test for a declared list then answers "not declared", and on bash 3.2 a feed keeps the text of the
+  one before it. Some places refuse an empty answer, for example the probe list of a record and the shell options in the key; that narrows
+  the limit and does not lift it.
 - **Decision 21, how a record is written.** `_adc_store` builds the body in a variable, takes the checksum from that variable and writes
   everything with one checked `printf`; before, the checksum came from the file, so a line lost in the write was certified as well. It
   stores nothing once a feed has failed in that run. A key whose code hash or shell options cannot be read turns the derive cache off.

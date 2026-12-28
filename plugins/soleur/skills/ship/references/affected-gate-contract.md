@@ -49,13 +49,13 @@ battery. Stdout has `status=` and `at=`; stderr explains them, from the line sta
 on. Take the one step that fits, before `SOLEUR_ALLOW_FULL_GATE=1`:
 
 - The full battery runs: let it finish, and no second run is needed; or stop it and run the same command once more.
-- A commit hook started the run: stop it and commit again, once.
-- Refused (rc 4) with `sibling full-gate run(s) already in flight` in the refusal: use the bounded wait. Its relaunch is
+- A commit hook started the run: stop it if it still runs, and commit again, once, also when it was refused.
+- Refused (rc 4) outside a hook, with `sibling full-gate run(s) already in flight` in the refusal: use the bounded wait. Its relaunch is
   the second run, so start no other one.
-- Any other refusal (rc 4, such as `SOLEUR_SUBAGENT=1`), or a `--print-selection` run: run the same command once more.
+- Any other refusal outside a hook (rc 4, such as `SOLEUR_SUBAGENT=1`), or a `--print-selection` run: run the same command once more.
 
-If the same status and file come back: 129 to 192 is a signal, probably memory, so wait for the other runs; for any
-other status fix that file or tool.
+If a status of 129 to 192 comes back, at any file, it is a signal, probably memory: wait for the other runs. If any
+other status comes back at the same file, fix that file or tool.
 
 `--print-selection` must print the affected selection and exit before any suite
 runs. A runner that cannot honour this table must not register the flag — the

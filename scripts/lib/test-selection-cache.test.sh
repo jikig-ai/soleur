@@ -947,9 +947,9 @@ _r26=""
 for _hit in "$_kill" 'exit 2'; do
   k_reset; standin_once grep 'load[[:space:]]+' "$_hit"
   MINI_ARGV=--affected-scope=staged mini_sel "$KO" "$KE" "$K_DIR" PATH="$KB:$PATH" >/dev/null
-  _r26+="$(grep -oE 'nothing is wrong with the commit; stop this run and commit again|stop this run and commit again, once; if the same status and file come back, fix that first' "$KE" | tr '\n' ';')"
+  _r26+="$(grep -oE 'If a commit hook started this run: (nothing is wrong with the commit; stop this run and commit again|stop this run and commit again, once; if the same status and file come back, fix that first)' "$KE" | tr '\n' ';')"
 done
-if [[ "$_r26" == 'nothing is wrong with the commit; stop this run and commit again;stop this run and commit again, once; if the same status and file come back, fix that first;' ]]; then
+if [[ "$_r26" == 'If a commit hook started this run: nothing is wrong with the commit; stop this run and commit again;If a commit hook started this run: stop this run and commit again, once; if the same status and file come back, fix that first;' ]]; then
   pass "26: under the staged scope the message says what to do with the commit"
 else
   fail "26: '$_r26' err=[$(tail -4 "$KE")]"

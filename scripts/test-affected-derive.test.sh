@@ -321,16 +321,16 @@ _w6="$(cat "$RUNNER" "$CACHELIB" | grep -c '_ADC_REC_PSET' || true)"
 if [[ "$_w6" == "0" ]]; then pass "W6: the growing dedupe string _ADC_REC_PSET is gone from the runner and the cache lib"; else fail "W6: $_w6 line(s) still name _ADC_REC_PSET"; fi
 
 # ---- #13221: _affected_normpath equals the sed chain it replaced ------------------------------------------
-# Each row holds a literal expected value taken from the committed sed AND re-runs that sed, so neither an oracle that
+# Each `np_row` holds a literal expected value taken from the committed sed AND re-runs that sed, so neither an oracle that
 # drifts nor an oracle wired to the function under test can pass a fault. Three rows look wrong and are right: one sed
 # pass skips every second `..` of a run, and an empty segment is never removed. Selection depends on both.
 NP_ORACLE='old_np() { _OLD="$1"; _OLD="${_OLD#./}"; local _i
   for _i in 1 2 3 4 5 6; do case "$_OLD" in
     *../*|*/..) _OLD="$(printf "%s" "$_OLD" | command sed -e "s|^\./||" -e "s|/\./|/|g" -e "s|[^/][^/]*/\.\./||g" -e "s|[^/][^/]*/\.\.\$||")" ;;
     *) break ;; esac; done; }'
-np_row() { # np_row <id> <input> <expected> [locale]
+np_row() { # np_row <id> <input> <expected>
   local _got
-  _got="$(NPI="$2" LC_ALL="${4:-C}" derive_run "$FXW" "$NP_ORACLE"'; _affected_normpath "$NPI"; old_np "$NPI"; printf "%s\n%s" "$_NP" "$_OLD"' 2>&1)"
+  _got="$(NPI="$2" LC_ALL=C derive_run "$FXW" "$NP_ORACLE"'; _affected_normpath "$NPI"; old_np "$NPI"; printf "%s\n%s" "$_NP" "$_OLD"' 2>&1)"
   if [[ "$_got" == "$3"$'\n'"$3" ]]; then
     pass "$1: normpath $(printf '%q' "$2") -> $(printf '%q' "$3"), as sed did"
   else
@@ -2022,7 +2022,7 @@ _n6="$(derive_run "$FXN" '_affected_reset_edges; _affected_file_edges same-line.
 if [[ "$_n6" == '^lib/x.sh||END' ]]; then pass "NB1: a NUL byte on the matched line keeps the edge and prints nothing"; else fail "NB1: '${_n6:0:200}'"; fi
 # NB2: a byte that is no valid UTF-8 on the matched line. In a UTF-8 locale `.` in sed does not match it, so sed left the tail on the
 # name. The instrument is the locale: without one that reads UTF-8 the row proves nothing.
-_utf8="$(locale -a 2>/dev/null | grep -iE '^(C|en_US)\.utf-?8$' | head -n 1)" || true
+_utf8="$_r3d_loc"
 _n7c=""; [[ -z "$_utf8" ]] || _n7c="$(printf 'a\377\n' | LC_ALL="$_utf8" sed -E 's/a.*/x/' 2>/dev/null | od -An -tx1 | tr -d ' \n')" || _n7c=""
 _n8c=""; [[ -z "$_utf8" ]] || _n8c="$(printf 'a \377\n' | LC_ALL="$_utf8" grep -acE '[[:space:]][^[:space:]]' 2>/dev/null)" || true
 if [[ "$_n7c" != 78ff0a ]]; then

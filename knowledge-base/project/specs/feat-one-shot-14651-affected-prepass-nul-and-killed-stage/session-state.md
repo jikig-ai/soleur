@@ -98,3 +98,19 @@ run_health_dir: .soleur/runs/feat-one-shot-14651-affected-prepass-nul-and-killed
 | V4: the contract's list, `SOLEUR_SUBAGENT=1` together with a sibling run, and `--print-selection` | two bullets reworded |
 
 A fix after this pass gets the full class panel over the whole fix diff.
+
+### Escalated round (head `d28ac12e86`, 12 of 12 seats, P1 0, P2 0, nine distinct P3)
+
+After the round's attestation: `fix-round-cap: escalate escalations=1 cap=2 source=tally shas=cec59c0f6f post_cap=0`
+
+| finding | reporting seat(s) | fix (no runner or lib code) |
+|---|---|---|
+| CS-3, CQ7, PRE-2, SEC-E1, AS-1: more than four places refuse an empty answer | simplicity, code-quality, pattern, security, architecture | ADR-242 gives examples instead of a count |
+| PRE-1 (older): two more places lose an invalid byte | pattern | ADR-242 gives examples instead of a count |
+| SEE-1 (older): a redirect without a descriptor drops edges | structural-enumeration | named in the ADR's limit |
+| AS-2: `check-declared.sh` refuses a declared 0 to 1 bit | architecture | stated in ADR-242 decision 16; not used here |
+| ANR-G1, ANR-G2: a refused commit hook fits two steps; a second signal at another file fits none | agent-native | contract reworded |
+| ANR-G3: "whatever its status" is untrue with `command not found` in the log | agent-native | ADR-196 and the wait script's header |
+| TDE-1: T30 could stay green without its check when `printf` died of SIGPIPE | test-design | the stand-in reads its input; red 3 of 3 with the check removed |
+| TDE-2: no row held "If a commit hook started this run" | test-design | row 26, red with the words removed |
+| CS-1, CS-2: unused argument and a second locale search | simplicity | removed; 20 of 20 changed rows pass on their own |
