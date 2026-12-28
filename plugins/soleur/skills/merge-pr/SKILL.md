@@ -724,7 +724,7 @@ On a `[ship.phase7.sync_failed]` line ending `Stopping the poll.` (a `kind=fetch
 
 The `cleanup-merged` script skips the current working directory's worktree. Navigate to the main repo root first:
 
-Navigate to the main repository root directory (the parent of `.worktrees/`). Run `cd` to the repo root path, then verify with `pwd`.
+If this session entered the worktree with `EnterWorktree`, call `ExitWorktree` with `{"action": "keep"}` first. Navigate to the main repository root directory (the parent of `.worktrees/`). Run `cd` to the repo root path, then verify with `pwd`.
 
 ### 6.2 Run cleanup
 

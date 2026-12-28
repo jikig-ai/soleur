@@ -330,6 +330,8 @@ def resolve_import(spec: str, base: Path) -> Path | None:
         candidates.append(cand)
         if cand.suffix == ".js":
             candidates += [cand.with_suffix(".ts"), cand.with_suffix(".tsx")]
+        # A dotted module name without its extension (`../sentry.server.config`): the last part is not a file type.
+        candidates += [cand.with_name(cand.name + ext) for ext in (".ts", ".tsx", ".js", ".mjs")]
     else:
         candidates += [cand.with_suffix(ext) for ext in (".ts", ".tsx", ".js", ".mjs", ".mts", ".cts")]
         candidates += [cand / "index.ts", cand / "index.tsx", cand / "index.js"]

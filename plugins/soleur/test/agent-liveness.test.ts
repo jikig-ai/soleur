@@ -23,11 +23,12 @@ const ALL_HARNESSES: readonly Harness[] = [
   "cursor",
   "opencode",
   "antigravity",
+  "dsh",
   "unknown",
 ] as const;
 
 describe("getLivenessCapabilities (FR1)", () => {
-  test("covers all 8 Harness values with deterministic capability flags", () => {
+  test("covers all 9 Harness values with deterministic capability flags", () => {
     for (const h of ALL_HARNESSES) {
       const caps: LivenessCapabilities = getLivenessCapabilities(h);
       expect(caps.harness).toBe(h);
@@ -58,6 +59,13 @@ describe("getLivenessCapabilities (FR1)", () => {
     });
     expect(getLivenessCapabilities("antigravity")).toEqual({
       harness: "antigravity",
+      inBandNudge: true,
+      asyncWait: true,
+      childDiskHeartbeat: true,
+      subagentHooks: false,
+    });
+    expect(getLivenessCapabilities("dsh")).toEqual({
+      harness: "dsh",
       inBandNudge: true,
       asyncWait: true,
       childDiskHeartbeat: true,

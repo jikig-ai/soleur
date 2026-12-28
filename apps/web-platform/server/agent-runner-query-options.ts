@@ -55,8 +55,13 @@ import {
 import { createSandboxHook } from "./sandbox-hook";
 import { createContextQueriesHook } from "./context-queries-hook";
 import { createPhaseSurfaceHook } from "./phase-surface-hook";
-import { createGhBashFramingHook, createUntrustedContentHook } from "./untrusted-content";
+import {
+  createAttachmentReadFramingHook,
+  createGhBashFramingHook,
+  createUntrustedContentHook,
+} from "./untrusted-content";
 import { createGitLockMarkerHook } from "./git-lock-marker-telemetry";
+import { createWorktreeEnterHintHook, createWorktreeToolGuardHook } from "./worktree-tools";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("agent-query-options");
@@ -253,7 +258,7 @@ export interface AgentQueryOptionsArgs {
    * (`additionalContext`). Resolved per session from the `untrusted-content-classify`
    * Flagsmith flag by the cc dispatcher; crons never pass `webEgress`, so they are
    * untouched. Annotate-only: never blocks. The same flag (with web egress) also gates the
-   * static `gh` Bash framing note (#11076).
+   * static framing notes after `gh` Bash reads and chat-attachment reads (#11076): one flag, three hooks.
    */
   enableUntrustedContentClassify?: boolean;
   /**
@@ -261,10 +266,10 @@ export interface AgentQueryOptionsArgs {
    * it). When true the same hook also rewrites a FLAGGED WebFetch result into the
    * data-only envelope via `updatedToolOutput`. Resolved from the `untrusted-content-wrap`
    * flag. The single PostToolUse output rewriter (a second one would compete
-   * last-write-wins, ADR-287); the Bash framing note is additive and never rewrites.
+   * last-write-wins, ADR-287); the two framing notes are additive and never rewrite.
    */
   enableUntrustedContentWrap?: boolean;
-  /** Metadata-only telemetry context for the WebFetch and Bash framing hooks (never content). */
+  /** Metadata-only telemetry context for the WebFetch hook and the two framing hooks (never content). */
   untrustedContentTelemetry?: { workspaceId?: string; sessionId?: string };
   /**
    * TR3 tool-attempt telemetry (#5843, ADR-070 amendment). When set, this single
@@ -368,6 +373,7 @@ export function buildAgentQueryOptions(
   const sanitizeFn = subagentOverride?.sanitizer ?? defaultSubagentSanitize;
   const extraLogFields = subagentOverride?.extraLogFields ?? {};
   const logMessage = subagentOverride?.logMessage ?? "Subagent started";
+  const worktreeEnterHint = createWorktreeEnterHintHook(args.workspacePath);
 
   // Loaded-gun guard, computed ONCE (Slice A + Slice B). Both factories source
   // args.pluginPath from getPluginPath() (an absolute /app/ platform path).
@@ -542,6 +548,8 @@ export function buildAgentQueryOptions(
         ...(args.toolAttemptPreToolUseHook
           ? [{ hooks: [args.toolAttemptPreToolUseHook] }]
           : []),
+        // #14551: deny-only. `EnterWorktree({name})` never reaches canUseTool, so the verdict runs here too.
+        { matcher: "EnterWorktree|ExitWorktree", hooks: [createWorktreeToolGuardHook(args.workspacePath)] },
       ],
       // Defense-in-depth: log subagent spawns for audit visibility.
       // If a future SDK version stops routing subagent tool calls
@@ -574,20 +582,35 @@ export function buildAgentQueryOptions(
       //     "blind sandbox stdout, not mirrored to any queryable sink" gap. Path-agnostic
       //     (a wedge can happen on any dispatch), so it is unconditional, not opt-in.
       //   - Flag-gated (web egress AND the classify flag): a second matcher "Bash" entry that adds
-      //     the static github data-only note after read-style `gh` commands (#11076). Additive
-      //     `additionalContext` only; it never rewrites, so the single-rewriter rule below holds.
+      //     the static github data-only note after read-style `gh` commands, and a matcher "Read"
+      //     entry that adds the attachment note after a read under `attachments/` (#11076). Additive
+      //     `additionalContext` only; neither rewrites, so the single-rewriter rule below holds.
       //   - Per-caller opt-ins (matcher "Skill"), each additive `additionalContext`:
       //     the L3 phase-surface hint (#5772 lever 1, ADR-070) and the declarative
       //     context_queries injection (#6046, ADR-086). Both use matcher "Skill"; the SDK
       //     runs parallel matching hooks and delivers both values. Only the cc-soleur-go
       //     Concierge router opts in.
       PostToolUse: [
-        { matcher: "Bash", hooks: [createGitLockMarkerHook(args.workspacePath)] },
-        // #11076 / ADR-287 addendum — static data-only framing note after read-style `gh` commands
-        // run through Bash. A SEPARATE entry (the git-lock entry above is untouched), under the same
-        // predicate as the WebFetch hook below. Annotate-only: it never rewrites output.
+        // The second hook (#14551) names the EnterWorktree call that helps after a git command failed on the read-only
+        // .git/worktrees. Additive only.
+        { matcher: "Bash", hooks: [createGitLockMarkerHook(args.workspacePath), worktreeEnterHint] },
+        // #11076 / ADR-287 addenda — static data-only framing notes after read-style `gh` commands
+        // run through Bash and after reads of chat attachments. SEPARATE entries (the git-lock entry
+        // above is untouched), under the same predicate as the WebFetch hook below. Annotate-only:
+        // they never rewrite output.
         ...(args.webEgress && args.enableUntrustedContentClassify
-          ? [{ matcher: "Bash", hooks: [createGhBashFramingHook({ ...args.untrustedContentTelemetry })] }]
+          ? [
+              { matcher: "Bash", hooks: [createGhBashFramingHook({ ...args.untrustedContentTelemetry })] },
+              {
+                matcher: "Read",
+                hooks: [
+                  createAttachmentReadFramingHook({
+                    ...args.untrustedContentTelemetry,
+                    workspacePath: args.workspacePath,
+                  }),
+                ],
+              },
+            ]
           : []),
         ...(args.enablePhaseSurfaceHint
           ? [{ matcher: "Skill", hooks: [createPhaseSurfaceHook()] }]
@@ -616,7 +639,10 @@ export function buildAgentQueryOptions(
         ...(args.egressChainNoticeHook ? [{ matcher: "Bash", hooks: [args.egressChainNoticeHook] }] : []),
       ],
       // #11637 PR-3b2 (F1): a git or gh that failed because the chain died still reaches the notice. Same shared instance.
-      ...(args.egressChainNoticeHook ? { PostToolUseFailure: [{ matcher: "Bash", hooks: [args.egressChainNoticeHook] }] } : {}),
+      // #14551: the worktree hint is needed there too, on every session.
+      PostToolUseFailure: [
+        { matcher: "Bash", hooks: [worktreeEnterHint, ...(args.egressChainNoticeHook ? [args.egressChainNoticeHook] : [])] },
+      ],
     },
     canUseTool: args.canUseTool,
   };

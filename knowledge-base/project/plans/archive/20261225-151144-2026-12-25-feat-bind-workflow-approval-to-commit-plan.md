@@ -270,9 +270,9 @@ New members of `GRANT_REFUSED_REASONS`: `ref_moved`, `ref_unverified`, both 409,
 `approval-grant-refused`.
 
 **Texts when nothing was started and an approval was used.** The review changed several of these texts (rulings P4, P5, T31);
-`server/github-tools.ts` and `server/approval/grants.ts` hold the final wording, and a refusal by GitHub has its own two
-endings there. Each is an opening plus an ending. The shared ending (CPO
-wording) is used only when no start request was accepted or left unanswered:
+`server/github-tools.ts` and `server/approval/grants.ts` hold the final wording. Each is an opening plus an ending. The shared
+ending (CPO wording) is for a start that did not happen when the same call can work later, also after a 401, 403 or 429. After any
+other refusal by GitHub one of two other endings there is used. The shared ending is never used where a start may have happened:
 
 > "The approval is spent, but the card still says this was released to you. Tell the user that no workflow was started. Do
 > not call again unless the user asks. If they do, call with the same arguments: this asks for a new approval for the commit
@@ -309,8 +309,8 @@ The stored approved commit is not repeated to the agent (CLO condition). `note` 
 sentences (`NOTE` in `server/trigger-workflow.ts` holds the final wording, P4):
 
 - same: "GitHub reports that this run used the approved commit. Tell the user."
-- different: "GitHub reports that this run used a different commit than the approved one. Tell the user now and give them the run link. Do not start another run unless the user asks."
-- not confirmed: "The run was started, but the commit it used could not be confirmed. Give the user the run link if there is one; otherwise point to the workflow's runs on GitHub. They can compare the run's commit with COMMIT on the card."
+- different: tell the user now, with what they need to find the run and compare it; do not start another run unless the user asks.
+- not confirmed: the run was started, its commit could not be confirmed, and how the user can look it up.
 
 **When the approval flow did not run in the turn:** same single request with `return_run_details`, no commit check and no run
 read; the result is `{ runId, status: "dispatched", url }` from GitHub's own answer. `runs[0]` and the `readCiStatus` lookup
@@ -881,7 +881,7 @@ in would widen a change that needs a narrow review.
 
 - [x] AC12. No text in the diff says a run is certain to use the approved commit, makes a public security claim, or
       describes how a check could be avoided (read by the review seats).
-- [x] AC16. The two follow-up issues exist and are linked in the PR body.
+- [x] AC16. The three follow-up issues (#14689, #14690, #14695) exist and are linked in the PR body.
 - [ ] AC17. PR #14681 is not merged and auto-merge is not armed until the operator's typed go is in the session.
 
 ### Post-merge (automated)

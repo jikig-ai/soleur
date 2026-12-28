@@ -31,7 +31,9 @@ permissions:
 jobs:
   watch:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Above the script's own limits together (9 API reads, the scanner canary and the image scan), so a slow check
+    # ends with its own line and not as a cancelled job.
+    timeout-minutes: 30
     env:
       GRYPE_VERSION: "0.119.0"
       # sha256 of grype_0.119.0_linux_amd64.tar.gz (kept identical to image-cve-scan.yml)

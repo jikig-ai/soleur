@@ -141,7 +141,7 @@ function run(spawnCwd: string, extra: Partial<Parameters<typeof spawnClaudeEval>
     loadPlugin: false,
     spawnCwd,
     installationToken: "tok-test",
-    flags: ["--print", "--max-turns", "3", "--"],
+    flags: ["--print", "--model", "test-model", "--max-turns", "3", "--"],
     prompt: "/soleur:fix-issue 1",
     maxTurnDurationMs: 60_000,
     cronName: "cron-bug-fixer",
@@ -540,7 +540,7 @@ describe("Phase 0 pin", () => {
     const pkg = JSON.parse(readFileSync(resolve(__dirname, "../../../package.json"), "utf-8"));
     const pin = pkg.dependencies?.["@anthropic-ai/claude-code"] ?? pkg.devDependencies?.["@anthropic-ai/claude-code"];
     // knowledge-base/project/specs/archive/20261118-103123-feat-one-shot-12824-cron-spawn-isolation/measurements.md
-    expect(pin).toBe("2.1.321");
+    expect(pin).toBe("2.1.354"); // probe repeated 2026-12-24: same results on both versions (dated note in that file)
   });
 });
 

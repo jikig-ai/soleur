@@ -128,13 +128,13 @@ env:
   # The fleet the same-version redeploy must cover — the fan-out peers literal pinned by
   # web-hosts-fanout-parity.test.sh against var.web_hosts.
   WEB_HOST_PRIVATE_IPS: "10.0.1.10,10.0.1.11"
-  CLOUDFLARED_VERSION: "2026.10.4"
-  CLOUDFLARED_SHA256: "ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42"
+  CLOUDFLARED_VERSION: "2026.12.0"
+  CLOUDFLARED_SHA256: "55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef"
 
 jobs:
   cutover:
     if: inputs.mode != 'wipe' && inputs.mode != 'wipe_finish' && inputs.mode != 'wipe_check' && inputs.mode != 'snapshot_clear'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04 # OpenSSH >= 9.9 for mlkem768x25519-sha256 (#13777)
     timeout-minutes: 120
     environment: web-platform-infra-apply
     concurrency:
@@ -919,7 +919,7 @@ jobs:
   # reaches a child on STDIN (here-string), never as `NAME=value` on an env -i line.
   wipe:
     if: inputs.mode == 'wipe' || inputs.mode == 'wipe_finish' || inputs.mode == 'wipe_check' || inputs.mode == 'snapshot_clear'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04 # OpenSSH >= 9.9 for mlkem768x25519-sha256 (#13777)
     timeout-minutes: 30
     environment: web-platform-infra-apply
     concurrency:
@@ -1618,7 +1618,7 @@ jobs:
   notify-failure:
     needs: [cutover, wipe]
     if: always() && (((needs.cutover.result == 'failure' || needs.cutover.result == 'cancelled') && needs.cutover.outputs.started != 'false') || ((needs.wipe.result == 'failure' || needs.wipe.result == 'cancelled') && needs.wipe.outputs.started != 'false'))
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04 # aligned with cutover/wipe runner (#13777)
     timeout-minutes: 5
     permissions:
       contents: read

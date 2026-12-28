@@ -213,16 +213,18 @@ describe("buildAgentQueryOptions — tool-attempt telemetry per-caller opt-in (#
     });
     // The sandbox entry stays first + unchanged (its matcher is preserved), and
     // the telemetry entry is appended matcher-less (full-surface capture).
-    expect(on.hooks!.PreToolUse).toHaveLength(2);
+    expect(on.hooks!.PreToolUse).toHaveLength(3);
     expect(on.hooks!.PreToolUse![0].matcher).toContain("Bash");
     expect(on.hooks!.PreToolUse![1].matcher).toBeUndefined();
     expect(on.hooks!.PreToolUse![1].hooks).toEqual([telemetryHook]);
+    expect(on.hooks!.PreToolUse![2].matcher).toBe("EnterWorktree|ExitWorktree");
   });
 
-  it("legacy caller (hook absent) keeps exactly ONE PreToolUse entry — the sandbox hook (AC5 byte-unchanged)", () => {
+  it("legacy caller (hook absent) keeps the sandbox hook and the worktree guard (#14551), no telemetry entry (AC5)", () => {
     const off = buildAgentQueryOptions(minArgs);
-    expect(off.hooks!.PreToolUse).toHaveLength(1);
+    expect(off.hooks!.PreToolUse).toHaveLength(2);
     expect(off.hooks!.PreToolUse![0].matcher).toContain("Bash");
+    expect(off.hooks!.PreToolUse![1].matcher).toBe("EnterWorktree|ExitWorktree");
   });
 });
 

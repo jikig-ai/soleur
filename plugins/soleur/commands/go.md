@@ -423,7 +423,7 @@ else
     # releases it after the merge, or it expires).
     LEASE_BRANCH="$(git branch --show-current 2>/dev/null)"
     case "$(git rev-parse --show-toplevel 2>/dev/null)" in
-      */.worktrees/*)
+      */.worktrees/*|*/.claude/worktrees/*)
         if [ -n "$LEASE_BRANCH" ]; then
           LEASE_KEY="${LEASE_BRANCH//\//-}"
           if [ -f "${ROOT}/scripts/lib/session-state.sh" ]; then
@@ -593,13 +593,13 @@ See `knowledge-base/project/learnings/2026-05-11-bundle-brainstorm-deliberate-re
 
 ## Step 1: Worktree Context
 
-Run `pwd`. If the path contains `.worktrees/`, extract the feature name and mention it:
+Run `pwd`. If the path contains `worktrees/`, extract the feature name and mention it:
 
 "You're in worktree **feat-[name]**. Want to continue working on this, or start something new?"
 
 If the user wants to continue the current feature, delegate to `soleur:work`. **Claude:** Skill tool (`soleur:work`) with the user input as arguments. **Grok:** Read `plugins/soleur/skills/work/SKILL.md` in this process and run it to completion. Then stop.
 
-**Bare-repo CWD guard.** If `pwd` is NOT inside `.worktrees/` AND `git rev-parse --is-bare-repository` returns `true`, the CWD is a bare-repo root with no working tree. Any Edit/Write to files visible at this path lands on stray untracked content not on any branch, and `node_modules` is not hydrated so typecheck/dev-server commands fail. For file-touching intents (the `fix`/`implement`/`drain`/`review` rows in Step 2), do NOT edit in place — route through `soleur:one-shot` so a proper worktree is created via `worktree-manager.sh`. For read-only intents (questions, exploration, `clo-attestation`, `legal-threshold`), proceed without worktree creation. See `knowledge-base/project/learnings/2026-05-19-bare-repo-grep-and-subagent-infra-claim-verification.md`. Since #10383 an earlier layer exists: `session-rules-loader.sh` emits the `SOLEUR_BARE_ROOT_CWD` marker + `[bare-root-cwd]` redirect block at session start, before any routing — this Step-1 check remains the in-`go` backstop.
+**Bare-repo CWD guard.** If `pwd` is NOT inside a `worktrees/` directory AND `git rev-parse --is-bare-repository` returns `true`, the CWD is a bare-repo root with no working tree. Any Edit/Write to files visible at this path lands on stray untracked content not on any branch, and `node_modules` is not hydrated so typecheck/dev-server commands fail. For file-touching intents (the `fix`/`implement`/`drain`/`review` rows in Step 2), do NOT edit in place — route through `soleur:one-shot` so a proper worktree is created via `worktree-manager.sh`. For read-only intents (questions, exploration, `clo-attestation`, `legal-threshold`), proceed without worktree creation. See `knowledge-base/project/learnings/2026-05-19-bare-repo-grep-and-subagent-infra-claim-verification.md`. Since #10383 an earlier layer exists: `session-rules-loader.sh` emits the `SOLEUR_BARE_ROOT_CWD` marker + `[bare-root-cwd]` redirect block at session start, before any routing — this Step-1 check remains the in-`go` backstop.
 
 ## Step 1.5: Hold routing (pre-route)
 
@@ -630,6 +630,7 @@ Before applying the routing table, detect the active harness and use the correct
 | Devin CLI | **Slash command** — `/soleur:<skill>` | **run_subagent** with a profile — `subagent_explore` read-only (no exec/git/gh/webfetch), else `subagent_general` | `/soleur:go` |
 | Cursor CLI | Read the canonical file the stub names. Soleur names are `/go`, `/sync`, `/soleur-plan`, `/soleur-help`, and `/soleur-review` | Prefixed stem, for example `/soleur-engineering-cto` | `/go` |
 | OpenCode | **skill** tool with the **bare id** — `plan`, never `soleur:plan` (the id must equal its directory name) | **subagent** tool with the **path-derived id**, for example `engineering/cto` | `/go` |
+| DSH (Developer Preview) | **skill** tool with the **bare kebab-case id** (`plan`, `one-shot`); human UI uses `/soleur-plan` for planning (DSH's `/plan` is built-in) | **subagent** tool with canonical `agent_preset` (`soleur:engineering:cto`) | `/go` |
 
 **Codex harness:** read [Codex compatibility instructions](../codex/INSTRUCTIONS.md).
 Use the installed plugin root for plugin-owned paths. Reading the full named
@@ -648,6 +649,8 @@ Devin exposes Soleur skills as slash commands: `/soleur:<skill>` (e.g. `/soleur:
 **Cursor CLI harness:** Cursor's `/plan`, `/help`, `/review`, and `/shell` are built-ins, not Soleur. Do not call the Skill tool, the Task tool, `run_subagent`, or AwaitShell. Slice 1 does not run hooks and does not classify the session as cursor. A Cursor CLI session uses this row. The unknown-harness stop below is a different case. Read [Cursor compatibility instructions](../cursor/INSTRUCTIONS.md).
 
 **OpenCode harness:** entry is `/go`. Skills are invoked through the **skill** tool with a bare id (`plan`); OpenCode keys a skill by its directory name, so `soleur:plan` never resolves. Agents are spawned through the **subagent** tool with the path-derived id (`engineering/cto`) — a path id needs the generated `mode: subagent`, which the adapter tree carries. Guards are live: `deny`/`ask` are delivered with a message by the plugin's `permission.evaluate` hook. Read [OpenCode compatibility instructions](../opencode/INSTRUCTIONS.md).
+
+**DSH harness (Developer Preview, compatible with DeepSeek Harness):** entry is `/go`, `/sync`, `/help`, and `/soleur-plan` (DSH ships a built-in `/plan` mode; if triggered accidentally, exit plan mode and run `/soleur-plan`). Skills are invoked via the **skill** tool with bare kebab-case names (`plan`, `one-shot`). Agents are spawned via the **subagent** tool with canonical `agent_preset` IDs (`soleur:engineering:cto`). Read [DSH compatibility instructions](../dsh/INSTRUCTIONS.md).
 
 **Self-reference (Phase C #6323 / epic #6320):** This document + the eval-harness Grok arm were produced and shipped by invoking `/go 6320 implement and ship the next open feature` (next open = Phase C #6323) inside worktree `feat-one-shot-6323-grok-phase-c` (draft PR #6329). The routing contract above is the enforceable spec exercised by this very run. Edits to the go-routing block are gated by eval-harness (see `gated-skills.json` + `eval-gate:block:go-routing`).
 
@@ -699,6 +702,7 @@ If intent is clear, route without confirmation:
 - **Devin CLI:** invoke via the **`/soleur:<skill>` slash command** with args = original user input. Agents: **run_subagent** with a profile (`subagent_explore` for read-only tasks needing no exec/git/gh/webfetch, else `subagent_general`) and prompt = the agent's absolute definition path + original user input.
 - **Cursor CLI:** read the canonical file the stub names. `/go` and `/sync` stay bare. Every other skill uses the prefixed form, including `/soleur-plan`, `/soleur-help`, and `/soleur-review`. Do not call the Skill tool, the Task tool, `run_subagent`, or AwaitShell. Slice 1 does not run hooks and does not classify the session as cursor. A Cursor CLI session uses this bullet. The unknown-harness stop in Step 2.0 is not this bullet.
 - **OpenCode:** invoke via the **skill** tool with the bare skill id (`plan`, not `soleur:plan`) and args = original user input. Agents: **subagent** tool with the path id (`engineering/cto`) and prompt = original user input.
+- **DSH (Developer Preview):** invoke via the **skill** tool with the bare kebab-case skill id (`plan`, `one-shot`; human UI uses `/soleur-plan` to avoid DSH's built-in `/plan`) and args = original user input. Agents: **subagent** tool with canonical `agent_preset` (`soleur:engineering:cto`) and prompt = original user input.
 <!-- harness-forms:end -->
 
 On Grok Build only. Map `soleur:<skill>` cells in the table to the Grok skill name `/<skill>` (strip the `soleur:` prefix) and Read that SKILL.md — do not nested-invoke slash. **Exception:** rows whose `Routes To` cell names an agent (e.g., `soleur:legal:clo`) instead of a `soleur:<skill>` skill spawn that agent — never substitute a manual workflow. On Cursor CLI, do not apply that Grok mapping and do not call the Task tool; use the prefixed stem from the Cursor CLI row. When extending this table, prefer routing to a skill when one exists; route to an agent only when no skill wraps the desired behavior.
@@ -721,6 +725,7 @@ If intent is truly ambiguous, use the **AskUserQuestion tool** with 4 options: B
 - **Grok entry is `/go`, not `/soleur:go`.** If the operator typed `/soleur:go`, continue — that is Claude's slash; Grok's is `/go`. Do not refuse or re-prompt.
 - **Cursor CLI entry is `/go` and `/sync`.** Soleur plan, help, and review are `/soleur-plan`, `/soleur-help`, and `/soleur-review`. Cursor's `/plan`, `/help`, `/review`, and `/shell` are built-ins. Slice 1 does not run hooks and does not classify the session as cursor.
 - **OpenCode entry is `/go`; skill ids are bare.** The **skill** tool's key is `plan` — not `soleur:plan`, not `/soleur-plan` — and an agent takes its path id (`engineering/cto`), not the colon id. Do not call the Task tool or `run_subagent` here; OpenCode's spawn tool is **subagent**.
+- **DSH entry is `/go`, `/sync`, `/help`, and `/soleur-plan`.** DSH ships a built-in `/plan` mode; for Soleur planning use `/soleur-plan` (human UI) or `skill("plan")` (model turn). Agents spawn via **subagent** with canonical `agent_preset` (`soleur:engineering:cto`).
 <!-- harness-forms:end -->
 - **Grok Build bypass guard (#6325 class).** If you routed to `soleur:one-shot` and find yourself writing product code or running `git commit` before `soleur:review` and `soleur:ship` ran, STOP — you inlined the pipeline. Invoke `soleur:one-shot <args>` (or continue the active one-shot Steps 3–8), never "implement then report done."
 - **Brainstorm / plan / work bypass guard (#6320 lifecycle).** If you routed to `soleur:brainstorm` and wrote product code, or finished brainstorm/plan artifacts without invoking `soleur:plan` or `soleur:work`, or pushed from `soleur:work` without `soleur:review` → `soleur:ship`, STOP — invoke the mandated successor from `workflow-fidelity.ts` (`BRAINSTORM_CHILD_SKILLS`, `IMPLEMENTATION_TAIL`).
