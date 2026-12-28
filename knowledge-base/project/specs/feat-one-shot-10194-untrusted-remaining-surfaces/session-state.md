@@ -43,3 +43,23 @@ soleur:plan, soleur:deepen-plan, CTO, CPO, CLO, simplicity, typescript, architec
 - One timing test ("stays linear on adversarial 256 KB inputs") failed locally at machine load above 40; its code is not changed here. CI decides.
 - Affected gate: NOT run (operator: CI is the gate). The ratchet lane is owed before ready.
 - Follow-up message defect reproduced and filed as #14871. #14836 and #10195 updated.
+
+## Review Phase
+
+- Panel on `f2e0c32cf1`: 14 seats plus simplicity, all returned. P1 0, P2 4, P3 the rest. cto_spawns=1 (rulings D1, D2).
+
+| Key | Sev | Seats | Disposition |
+|---|---|---|---|
+| PAT-1 eval suite broken by the wrapped union | P2 | pattern | fixed |
+| CQ-1, CQ-2 failure semantics of the flag read misdescribed | P2 | code-quality | fixed in the runbook and three comments |
+| T1 timeout value unpinned; T2 user id unpinned | P2 | test-design | fixed |
+| T3, T4, T5 = ST-2 test gaps | P3 | test-design, structural | fixed |
+| TS-1 required `labelAsData`; PAT-2, PAT-3, PAT-4; CQ-3 | P3 | typescript, pattern, code-quality | fixed |
+| S1 chapter closing-tag pattern | P3 | security | fixed per D2 |
+| PERF-1 board flag read awaited alone | P3 | performance | fixed per D1 |
+| PERF-2, UI-2, AN-1, AN-2, ST-1 | P3 | performance, user-impact, agent-native, structural | recorded in the ADR addendum; #10195 to be commented |
+| ST-3 label words unpinned on older inline arms (pre-existing) | P3 | structural | fixed |
+| UI-1, UI-3, H1 plan wording | P3 | user-impact, git-history | fixed |
+| SIM-4, SIM-5, SIM-6 repeated fields, condition and flag list | P3 | simplicity | fixed |
+| SIM-1 merge the leader label suite into the chunked suite | P3 | simplicity | declined: separate suites with their own mocks are the pattern here, and the two need different resolver mocks |
+| SIM-2, SIM-3 trim test rows | P3 | simplicity | declined: the rows are the plan's test matrix |

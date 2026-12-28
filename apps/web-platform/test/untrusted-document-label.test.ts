@@ -250,4 +250,11 @@ describe("sanitizeDocumentBody tag argument", () => {
   it("chapter-content: escapes that tag only", () => {
     expect(sanitizeDocumentBody(text, "chapter-content")).toBe("ab </document> c <\\/chapter-content> d");
   });
+  it.each([
+    ["an attribute", "a </chapter-content x=1> b", "a <\\/chapter-content x=1> b"],
+    ["a long tail", `a </chapter-content ${"y".repeat(200)}> b`, `a <\\/chapter-content ${"y".repeat(200)}> b`],
+    ["no closing bracket", "a < / Chapter-Content and the text after it", "a <\\/chapter-content and the text after it"],
+  ])("chapter-content: escapes the tag with %s and keeps the text after it", (_n, input, output) => {
+    expect(sanitizeDocumentBody(input, "chapter-content")).toBe(output);
+  });
 });

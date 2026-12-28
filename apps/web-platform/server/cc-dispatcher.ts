@@ -6758,7 +6758,7 @@ async function dispatchSoleurGoInner(
   };
 
   // #10194 / ADR-287: label a long PDF's text as data. Read only when the document has chapters, and ahead of the status
-  // write below, which must stay next to `runner.dispatch`. Off on any error, 2 s cap.
+  // write below, which must stay next to `runner.dispatch`. Off if the read throws or takes over 2 s.
   const labelledExtractMeta = documentExtractMeta?.chapters?.length
     ? { ...documentExtractMeta, labelAsData: (await resolveUntrustedContentFlags(userId)).classify }
     : documentExtractMeta;

@@ -225,6 +225,7 @@ describe("resolveUntrustedContentFlags", () => {
   });
 
   it("a hung dependency cannot delay the turn: resolution times out to OFF and mirrors flag-unresolved", async () => {
+    expect(RESOLVE_TIMEOUT_MS).toBe(2000);
     vi.useFakeTimers();
     try {
       tenant.getFreshTenantClient.mockReturnValue(new Promise(() => {}));
@@ -242,6 +243,15 @@ describe("resolveUntrustedContentFlags", () => {
     expect(await resolveUntrustedContentFlags("u1")).toEqual({ classify: false, wrap: false });
     expect(obs.mirrorWithDebounce).toHaveBeenCalledTimes(1);
     expect(obs.mirrorWithDebounce.mock.calls[0]?.[1]).toMatchObject({ feature: "untrusted-content", op: "flag-unresolved" });
+  });
+
+  it("still resolves to OFF when the event itself cannot be sent", async () => {
+    tenant.getFreshTenantClient.mockRejectedValue(new Error("db down"));
+    obs.mirrorWithDebounce.mockImplementationOnce(() => {
+      throw new Error("mirror down");
+    });
+    expect(await resolveUntrustedContentFlags("u1")).toEqual({ classify: false, wrap: false });
+    expect(obs.mirrorWithDebounce).toHaveBeenCalledTimes(1);
   });
 
   it("flag-unresolved passes a null error (an Error would lose the event's tags, #8629) and a cause that tells a timeout from a database fault", async () => {

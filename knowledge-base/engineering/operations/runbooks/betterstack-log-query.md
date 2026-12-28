@@ -1935,8 +1935,9 @@ tracked with #10195.
 
 ## `op:"flag-unresolved"` (a read of `untrusted-content-classify` failed, ADR-287)
 
-A debounced Sentry event with its ERROR log line, when the flag could not be read within 2 seconds or at all; that read then counts as off. `cause` is
-an error class name: `UntrustedFlagTimeoutError` is a slow read, anything else a fault. Read:
+A debounced Sentry event with its ERROR log line, when the whole read took over 2 seconds or threw; that read then counts as off. No such line is
+not an all-clear: a Flagsmith failure logs op `flagsmith.getIdentityFlags` (feature `feature-flags`) and uses the env mirror, and a failed role
+query logs op `role-read` and uses the prd segment. `cause` is an error class name: `UntrustedFlagTimeoutError` is a slow read, anything else a fault. Read:
 `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 7d --grep untrusted-content`, then keep the rows whose `op` is
 exactly `flag-unresolved`: a grep for that word alone also returns `unix-deny-flag-unresolved`, which is a different flag.
 

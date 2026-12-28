@@ -164,7 +164,7 @@ Ruled by the CTO agent on 2026-12-28; rows in `knowledge-base/project/specs/feat
 | Leader chapter sanitiser | Dark | The shared one runs only in the flag-on branch; the current one stays until the flag is removed |
 | `gh` note on failed commands, `subagent` and `failed` fields | Dark | Same predicate as today's note: web access and the flag |
 | Board write results | Dark | Same flag. The issue data stays as it is; the label is a separate block ahead of it, as in the list tool |
-| The flag read after a successful board write | Live | One role query and a flag read, capped at 2 s, after the write is saved. A failed write does not pay it. No result changes while the flag is off |
+| The flag read with a board write | Live | A deny-list call, one role query and a flag read, capped at 2 s, started with the write and awaited once it is saved: in a Flagsmith outage a reply waits up to 2 s less the time of the write. A failed write costs one read and does not wait for it. No result changes while the flag is off |
 | `flag-unresolved` error event | Live | Telemetry only: the event gets its tags and a cause name (R10). No agent sees it |
 | Weekly machinery drain | Dark | Repository variable, unset; the arguments are unchanged until it is set. The label text sits in the workflow's environment from the merge on, and no step reads it |
 | Everything else | Unchanged | Recorded with a reason |
@@ -204,7 +204,7 @@ files, and rebase just before queueing.
 5. `server/pdf-chapter-router.ts`: optional `labelAsData` on `SelectChapterArgs`, passed to `buildRouterSystemPrompt`, which spreads `documentLabelLines(labelAsData, "document_outline")` directly before "Table of contents:".
 6. `server/agent-runner.ts`: inside `if (chapters && chapters.length > 0)` read the flag with the same resolver and keep it as a required `labelAsData: boolean` on `leaderChapterRouting`; spread the lines before "This PDF is too long to inline" and before the chapter heading; pass the value to `selectChapter`. In the flag-on branch use `sanitizeDocumentBody(text, "chapter-content")`; the current expression stays as the off branch, marked for removal with the flag. Do not write `PostToolUse` or `enableUntrustedContent` in this file, even in a comment: a source test forbids it (`PostToolUse` also in `cc-dispatcher.ts`).
 7. `server/sanitize-document.ts`: optional second argument `tag: "document" | "chapter-content" = "document"`. One-argument output does not change.
-8. `server/resolve-untrusted-content-flags.ts`, `flag-unresolved` only (R10): pass `null` instead of the Error, with the error's class name in `extra.cause`, as `mirrorOnce` does (#8629: the logger's own mirror takes an Error first and the tagged event is lost). Give the timeout its own error name, so that it differs from a database fault. New message: "untrusted-content flag resolve failed; this read treated as off" (no alert rule, runbook or test matches the old text). `role-read` stays: it passes a plain object and its tags already arrive. Test: the argument is null, and the two causes differ. Update the comment on when the resolver runs: a cold Concierge start with a chaptered PDF and web access resolves twice, once in the dispatcher and once in the query factory; the two can differ, and both fail to off (accepted).
+8. `server/resolve-untrusted-content-flags.ts`, `flag-unresolved` only (R10): pass `null` instead of the Error, with the error's class name in `extra.cause`, as the #8629 fix does in `apply.ts` and `route.ts` (#8629: the logger's own mirror takes an Error first and the tagged event is lost). Give the timeout its own error name, so that it differs from a database fault. New message: "untrusted-content flag resolve failed; this read treated as off" (no alert rule, runbook or test matches the old text). `role-read` stays: it passes a plain object and its tags already arrive. Test: the argument is null, and the two causes differ. Update the comment on when the resolver runs: a cold Concierge start with a chaptered PDF and web access resolves twice, once in the dispatcher and once in the query factory; the two can differ, and both fail to off (accepted).
 
 Tests. `vi.mock` applies to a whole file, so there are three new ones:
 
@@ -261,7 +261,7 @@ Tests, added to `apps/web-platform/test/server/inngest/cron-untrusted-preamble.t
 
 **4.1 Board write tools** (R9), `apps/web-platform/server/workstream/workstream-tools.ts`, `writeResult`: when the write has succeeded, read the classify flag with the shared resolver and, if it is on, return `untrustedRowsResponse("github", { issue })`, as the list tool does; if it is off, return today's response. The read and the label go after the write's `try`, never inside it: a fault there must not report a saved write as `workstream_write_error`, because a retry could create a second issue. The error path does not change. `writeResult` needs the user id, which `buildWorkstreamTools` already has.
 
-Tests in `apps/web-platform/test/workstream-write-tools.test.ts`, with the resolver mocked and off by default: for each of the five write tools, off equals today's literal and on is the label block followed by the same JSON; a failed write never calls the resolver and keeps its error shape. `workstream-tools.test.ts` and `approval/decide-boundary.test.ts` import this module too: run both, and add the same mock if they need it.
+Tests in `apps/web-platform/test/workstream-write-tools.test.ts`, with the resolver mocked and off by default: for each of the five write tools, off equals today's literal and on is the label block followed by the same JSON; a failed write does not wait for the resolver and keeps its error shape, and the read starts before the write settles. `workstream-tools.test.ts` and `approval/decide-boundary.test.ts` import this module too: run both, and add the same mock if they need it.
 
 **4.2 Leader loop.** In `apps/web-platform/test/server/inngest/agent-on-spawn-requested-leader-loop.test.ts`, which already mocks every GitHub route: one table-driven block at the end that runs each of the six tools through the handler and reads the `tool_result` from the second captured model request. It checks the exact keys of a success and `{error, status}` for a failed call. Classes: `engineering.pr_review_pending` for the review comment and the issue comment, `triage.p0p1_issue` for labels, `knowledge.kb_drift` for branch, blob and commit. The mocked responses carry an extra `body` field (for labels, on each array item, with `added` equal to the names), so passing a response through unfiltered turns the test red. An unknown tool never gets that far: the handler rejects it first, and the existing case "AC10 leader_tool_invalid" pins that. No source edit. Tests pin keys, not message text.
 
@@ -362,7 +362,7 @@ Built and switched off. It protects nobody yet.
 
 ## User-Brand Impact
 
-- **If this lands broken, the user experiences:** with the flag off, a changed answer to a question about a long PDF if a prompt changed by accident; with the flag on, a Concierge or leader that is over-cautious about the document, or that picks the wrong chapter. The off case is held by the byte-identity tests, the on case by the comparison owed on #10195.
+- **If this lands broken, the user experiences:** with the flag off, a changed answer to a question about a long PDF if a prompt changed by accident; with the flag on, a Concierge or leader that is over-cautious about the document, or that picks the wrong chapter. The off case is held by the byte-identity tests, the on case by the comparison owed on #10195. Live with the flag off: in a Flagsmith outage, a start on a long PDF or the reply after a board write can wait up to 2 s; and a saved issue reported as failed could be made twice, which the separate error handling and its tests prevent.
 - **If this leaks, the user's data is exposed via:** a log line that carries a command's error text or a document title. The closed field set and the canary test exist to prevent it; the document label logs nothing.
 - **Brand-survival threshold:** single-user incident
 - **Threshold decision (challengeable):** the edits sit in live prompt builders and the live options builder behind a runtime flag, as in the previous slices.
@@ -527,7 +527,7 @@ The two parity assertions for the drain extend an existing guard (`cron-untruste
 - **Under-action.** The label could make an agent hedge about a document the user wants used, or shift the chapter choice. The text says to use the document fully. The effect is unmeasured, and the comparison is a precondition on #10195.
 - **Reach.** Long PDFs with an outline are the only documents affected. In a live Concierge conversation the slice label normally reaches only the first turn, because follow-ups lose the chapter context today.
 - **A longer wait before a start with a chaptered PDF.** Normally one small query and a cached flag snapshot; 2 s at worst. The leader pays it on every message about such a PDF, because each message starts a session. In the Concierge it sits with the other setup reads before the status write, so it adds no gap between that write and the dispatch. It runs in sequence, not in parallel, so a refused turn spends no read.
-- **A longer reply after a board write.** The flag is read after the write is saved, normally from a cached snapshot plus one small query, 2 s at worst.
+- **A longer reply after a board write.** The flag read starts with the write and overlaps it (review ruling D1). Normally it is done first; in a Flagsmith outage the retries can hold the reply up to 2 s less the time of the write.
 - **Merge conflict with #14839.** Four shared source files. Edits are a few lines each; rebase before queueing.
 - **Failure notes mostly accompany sign-in errors.** In the registered sessions `gh` usually has no credentials. The note is harmless there, and the runbook says how to read the counts.
 - **Copied label in the workflow.** One more copy of the `github` text; the parity test pins it, like the cron copy.
@@ -535,7 +535,7 @@ The two parity assertions for the drain extend an existing guard (`cron-untruste
 
 ## Rollback
 
-Turn the flag off (the label and the notes stop at the next session start), unset the variable, or revert the PR. No database state.
+Turn the flag off (the label and the notes stop at the next session start), unset the variable, or revert the PR. The flag read itself is live and goes away only with a revert. No database state.
 
 ## Sharp Edges
 
@@ -556,7 +556,7 @@ Turn the flag off (the label and the notes stop at the next session start), unse
 - [x] AC6. No configuration has more than one hook that can emit `updatedToolOutput`; the test also drives a failure event.
 - [x] AC7. With `MACHINERY_DRAIN_GH_FRAMING` unset the drain's arguments are today's, `--model` and the model id, nothing else; the copied label equals the module's. `gh variable list` and `gh api orgs/jikig-ai/actions/variables` do not list the variable (if the second is not permitted, say so).
 - [x] AC8. The keys of the six leader tools' results and of the failed-call shape are pinned.
-- [x] AC8b. With the flag on, each of the five board write tools returns the label block and then the same JSON as today; with it off, today's literal. A failed write never reads the flag, and a fault in the read or label never turns a saved write into an error.
+- [x] AC8b. With the flag on, each of the five board write tools returns the label block and then the same JSON as today; with it off, today's literal. A failed write does not wait for the flag, and a fault in the read or label never turns a saved write into an error.
 - [x] AC8c. A failed flag read sends the `flag-unresolved` event with a null error and a cause name; a timeout and a database fault have different causes.
 - [x] AC9. The ADR-287 addendum holds the disposition table with no empty cell, the live-or-dark statement, the entries it changes, and the three enablement additions; the C4 render and count-parity checks pass.
 - [x] AC10. The #14836 row and comment and the #10195 comment are posted; the PR body says `Ref #10194` and `Ref #9601`, and `Closes` for neither.

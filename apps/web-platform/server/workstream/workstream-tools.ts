@@ -52,6 +52,9 @@ async function writeResult(
   userId: string,
   fn: () => Promise<unknown>,
 ): Promise<ToolTextResponse> {
+  // Started before the write so the two overlap: in a flag-service outage the read can take up to 2 s. The
+  // resolver reports its own faults and resolves to off; the catch keeps a failed write from leaving a rejection behind.
+  const flags = resolveUntrustedContentFlags(userId).catch(() => ({ classify: false }));
   let issue: unknown;
   try {
     issue = await fn();
@@ -65,9 +68,8 @@ async function writeResult(
     );
   }
   // Outside the write's try: the write is saved, and reporting it as failed
-  // could make the agent repeat it. The resolver reports its own faults and
-  // resolves to off, so there is nothing to report here.
-  const { classify } = await resolveUntrustedContentFlags(userId).catch(() => ({ classify: false }));
+  // could make the agent repeat it.
+  const { classify } = await flags;
   return classify
     ? untrustedRowsResponse("github", { issue })
     : textResponse({ issue });

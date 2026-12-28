@@ -448,25 +448,28 @@ Built and switched off. It protects nobody yet.
    `UNTRUSTED_PREAMBLES`, at five sites: the system prompt and the chapter text in the Concierge, the same two in the leader sessions
    (source `document`), and the routing step that picks the chapter (source `document_outline`, a shorter text, because that step must
    answer with a number). It is prompt text, not a hook, so it does not depend on web access. The flag also makes the leader use the shared
-   sanitiser for the chapter text in place of its own, so in the leader the change is more than a label.
+   sanitiser for the chapter text in place of its own, so in the leader the change is more than a label. For the leader's `chapter-content` tag
+   that sanitiser is stricter than for the live `document` tag, whose narrower pattern stays as it is (CTO ruling, 2026-12-28): a known residual.
 2. **Failed commands.** The `gh` note is also registered on `PostToolUseFailure` for Bash, under the same predicate as before: web egress and
    the flag. The error text is never read and never logged. The `untrusted-gh-frame` line gains two booleans, `subagent` and `failed`. Lines with
    `failed: true` are left out of any rate of annotated reads. The cron copy of the hook handles successful commands only (#12754).
 3. **Board write results.** The five board write tools return the saved issue, whose title and description can be somebody else's text. With the
-   flag on, the result carries the `github` label, as the list tool's result already does. The flag is read after the write is saved, and a fault
-   in that read never reports a saved write as failed.
+   flag on, the result carries the `github` label, as the list tool's result already does. The flag read starts with the write and is awaited
+   once the write is saved, so in an outage a reply waits up to 2 s less the time of the write. A failed write does not wait for it, and a fault in
+   the read never reports a saved write as failed.
 4. **Weekly machinery drain.** Its workflow holds a copy of the `github` text, added to the system prompt only when the repository variable
-   `MACHINERY_DRAIN_GH_FRAMING` is `on`. The variable is not set. Delivery in a real run is not verified.
+   `MACHINERY_DRAIN_GH_FRAMING` is `on`. The variable is not set. Delivery in a real run is not verified. The label is in
+   the main session's system prompt; whether a subagent gets it is not verified.
 5. **One flag, five things.** `untrusted-content-classify` now controls the three hooks, the document label (Concierge and leader sessions with a
    PDF long enough to be split into chapters) and the label on board write results (leader sessions). The last two reach sessions without web
-   access. The flag is off in prd. What is live after this change: the flag is read before a session starts on such a PDF and after a
-   board write is saved, and the `flag-unresolved` event now arrives with its tags and a `cause` (an error class name).
+   access. The flag is off in prd. What is live after this change: the flag is read before a session starts on such a PDF (one
+   after the other, up to 2 s, accepted) and with each board write, and the `flag-unresolved` event now arrives with its tags and a `cause` (an error class name).
 6. **Known gap, not caused by this change.** In a live Concierge conversation a follow-up message is sent without the document fields, so the
    runner drops the chapter context and the message gets no chapter text. Reproduced with a throwaway test on 2026-12-28 and filed as a bug of its own
    (#14871). The document label therefore normally reaches the first message of such a conversation only.
 7. **What this changes in earlier entries.** 2026-10-25: static framing is described there as unconditional; the labels added here are
    behind the flag, and error text, write results and the leader's `tool_result` now have a disposition. 2026-11-08, item 4 and item 8: failed
-   commands are covered and the `subagent` field exists. 2026-12-27, item 3: the flag still has three hooks, but controls five things; item 6: the
+   read-style commands are covered, within the limits of that item 4, and the `subagent` field exists. 2026-12-27, item 3: the flag still has three hooks, but controls five things; item 6: the
    remaining document text is covered, switched off.
 8. **More sessions** for the `gh` and attachment notes stays an owner decision (#14836). This change does not widen either.
 9. **Not measured.** The effect of any of these texts on what the model does is unmeasured: a label could make an agent under-act on a
@@ -506,6 +509,10 @@ Three preconditions are added to the prd enablement list. All are tracked on #10
    warnings, if the routing step picks a worse chapter than with the label off, or if it replies with anything but a number or AMBIGUOUS. If it
    fails, the flag stays off until the text is reworded and compared again, or until the document label is removed in a reviewed change. The gap in
    item 6 is settled first.
+
+Three things to watch when it is turned on, also on #10195: the rate of `flag-unresolved` and its effect on the prompt cache (a read that falls back
+to off changes the prompt of that start); in the on/off comparison, a request to create a board issue and then start on it; and, on the first labelled
+drain run, that each scope still carries its Proposed Fix and that the number of closed issues has not dropped.
 
 This is an addendum, not a new ADR: same module, flag and rule (CTO ruling, 2026-12-28). This ADR stays `adopting`. No public claim follows from
 this addendum.

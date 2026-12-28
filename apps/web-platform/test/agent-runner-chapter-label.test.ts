@@ -81,6 +81,7 @@ vi.mock("@/lib/supabase/tenant", () => ({
 vi.mock("@sentry/nextjs", () => ({ captureException: vi.fn() }));
 vi.mock("../server/ws-handler", () => ({ sendToClient: sendToClientSpy }));
 vi.mock("../server/logger", () => ({
+  default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   createChildLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 vi.mock("../server/byok", () => ({
@@ -237,6 +238,8 @@ ${SLICE}
 
 User question: ${QUESTION}`;
 
+const USER_ID = "11111111-1111-4111-8111-111111111111";
+
 /** Runs one leader turn on a PDF and returns both prompts of its SDK query. */
 async function run(opts: { slice?: string; chapters?: ChapterIndex[] } = {}) {
   resolveLeaderDocumentContextSpy.mockResolvedValueOnce({
@@ -247,7 +250,8 @@ async function run(opts: { slice?: string; chapters?: ChapterIndex[] } = {}) {
   selectChapterSpy.mockResolvedValueOnce({ kind: "selected", chapterIndex: 1, routingCostUsd: 0.001 });
   mockReadFile.mockResolvedValueOnce(Buffer.from("fake-pdf"));
   extractPdfTextSpy.mockResolvedValueOnce({ text: opts.slice ?? SLICE, truncated: false, pageCount: 35 });
-  await startAgentSession("11111111-1111-4111-8111-111111111111", "conv-label", "cpo", undefined, QUESTION, PDF_CONTEXT);
+  await startAgentSession(USER_ID, "conv-label", "cpo", undefined, QUESTION, PDF_CONTEXT);
+  expect(mockQuery).toHaveBeenCalled();
   const query = mockQuery.mock.calls.at(-1)![0] as { prompt: string; options: { systemPrompt: string } };
   return { system: query.options.systemPrompt, slice: query.prompt };
 }
@@ -282,10 +286,10 @@ describe("the document label at the two leader sites", () => {
 });
 
 describe("the leader's flag read", () => {
-  test.each([true, false])("once per session start, and the routing step gets the value (%s)", async (value) => {
+  test.each([true, false])("once per session start, for the session's own user, and the routing step gets the value (%s)", async (value) => {
     classifySpy.mockResolvedValue(value);
     await run();
-    expect(classifySpy).toHaveBeenCalledTimes(1);
+    expect(classifySpy.mock.calls).toEqual([[expect.objectContaining({ userId: USER_ID })]]);
     expect(selectChapterSpy.mock.calls[0]![0]).toMatchObject({ labelAsData: value });
   });
 
@@ -318,7 +322,7 @@ describe("the leader's chapter sanitiser", () => {
   test("label on: the shared sanitiser's output for this tag", async () => {
     classifySpy.mockResolvedValue(true);
     const body = bodyOf((await run({ slice: RAW })).slice);
-    expect(body).toBe("ab <\\/chapter-content> c <\\/chapter-content> d </document> e");
+    expect(body).toBe("ab <\\/chapter-content> c <\\/chapter-content > d </document> e");
     expect(body).toBe(sanitizeDocumentBody(RAW, "chapter-content"));
   });
 });

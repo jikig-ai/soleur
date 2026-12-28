@@ -257,10 +257,8 @@ export interface AgentQueryOptionsArgs {
    * classifies fetched content with the heuristic scorer and ANNOTATES flagged results
    * (`additionalContext`). Resolved per session from the `untrusted-content-classify`
    * Flagsmith flag by the cc dispatcher; crons never pass `webEgress`, so they are
-   * untouched. Annotate-only: never blocks. The same flag (with web egress) also gates the
-   * static framing notes after `gh` Bash reads, successful or failed, and chat-attachment reads (#11076,
-   * #10194): three hooks. Outside this builder, and without web egress, the same Flagsmith flag also
-   * labels long-PDF text in prompts and board write results (ADR-287 addendum 2026-12-28).
+   * untouched. Annotate-only: never blocks. With web egress it also gates the `gh` and
+   * chat-attachment notes. Everything the Flagsmith flag controls: `lib/feature-flags/server.ts`.
    */
   enableUntrustedContentClassify?: boolean;
   /**
@@ -606,9 +604,9 @@ export function buildAgentQueryOptions(
         // run through Bash and after reads of chat attachments. SEPARATE entries (the git-lock entry
         // above is untouched), under the same predicate as the WebFetch hook below. Annotate-only:
         // they never rewrite output.
+        ...ghFramingEntry,
         ...(args.webEgress && args.enableUntrustedContentClassify
           ? [
-              ...ghFramingEntry,
               {
                 matcher: "Read",
                 hooks: [

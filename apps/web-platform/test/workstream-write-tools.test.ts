@@ -242,13 +242,28 @@ describe("the untrusted-text label on a saved write (#10194)", () => {
     expect(resolveUntrustedContentFlags.mock.calls).toEqual([["op-1"]]);
   });
 
-  it.each(WRITES)("%s: a failed write keeps its error shape and never reads the flag", async (name, input, accessor) => {
+  it.each(WRITES)("%s: a failed write keeps its error shape and does not wait for the flag read", async (name, input, accessor) => {
+    resolveUntrustedContentFlags.mockReturnValue(new Promise(() => {}));
     accessor.mockRejectedValueOnce(new Error("403 no write"));
     expect(await tool(name).handler({ ...input })).toEqual({
       content: [{ type: "text", text: '{"error":"workstream_write_error","message":"403 no write"}' }],
       isError: true,
     });
-    expect(resolveUntrustedContentFlags).not.toHaveBeenCalled();
+  });
+
+  it("starts the flag read before the write settles, and waits for both", async () => {
+    let releaseWrite!: () => void;
+    let releaseFlag!: () => void;
+    const saved = await createWorkstreamIssue();
+    createWorkstreamIssue.mockReturnValueOnce(new Promise((resolve) => { releaseWrite = () => resolve(saved); }));
+    resolveUntrustedContentFlags.mockReturnValue(
+      new Promise((resolve) => { releaseFlag = () => resolve({ classify: true, wrap: false }); }),
+    );
+    const call = tool("workstream_issue_create").handler({ title: "x" });
+    await vi.waitFor(() => expect(resolveUntrustedContentFlags).toHaveBeenCalledTimes(1));
+    releaseWrite();
+    releaseFlag();
+    expect((await call).content.map((block) => block.text)).toEqual([UNTRUSTED_PREAMBLES.github, TODAY]);
   });
 
   it("a fault in the flag read never reports a saved write as failed", async () => {

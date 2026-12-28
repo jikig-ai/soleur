@@ -61,16 +61,18 @@ async function resolve(userId: string): Promise<UntrustedContentFlags> {
 /**
  * Resolve the two #4671 flags against the dispatch user's identity (role segment only: the
  * Flagsmith identifier is `role:<role>` and orgId is null, so this selects dev vs prd, not a
- * per-user canary). FAIL-OPEN to OFF: any resolution error or a 2 s timeout counts as off for that
- * read (the scan, notes and labels are annotate-only and best-effort, so "off" is the safe degraded
- * state) and emits ONE debounced Sentry event (`flag-unresolved`).
+ * per-user canary). FAIL-OPEN to OFF: a throw or a 2 s timeout counts as off for that read (the scan,
+ * notes and labels are annotate-only and best-effort, so "off" is the safe degraded state) and emits
+ * ONE debounced Sentry event (`flag-unresolved`). Two faults do not get here: a `users.role` query error
+ * (op `role-read`) resolves as the prd segment, and a Flagsmith error (op `flagsmith.getIdentityFlags`)
+ * uses the env mirror. Never rejects.
  *
  * Callers, each with its own read:
  *   - the Concierge query factory, once per COLD conversation with web access (skipped on warm reuse), so a
  *     flag flip reaches the next conversation start and a live conversation keeps its hooks until it is
  *     reaped (~10 min idle, ADR-287);
  *   - the Concierge dispatcher and the leader runner, before a start on a PDF with chapters (#10194);
- *   - the board write tools, after a write is saved (#10194).
+ *   - the board write tools, started with the write and awaited once it is saved (#10194).
  * A cold Concierge start on such a PDF with web access reads twice. The two reads can differ; each fails to off.
  */
 export async function resolveUntrustedContentFlags(
@@ -79,19 +81,23 @@ export async function resolveUntrustedContentFlags(
   try {
     return await withTimeout(resolve(userId), RESOLVE_TIMEOUT_MS);
   } catch (err) {
-    mirrorWithDebounce(
-      // null, never an Error (#8629): the logger's own Sentry mirror captures an Error first, and the tagged event is
-      // dropped. `cause` is the error CLASS NAME only.
-      null,
-      {
-        feature: "untrusted-content",
-        op: "flag-unresolved",
-        message: "untrusted-content flag resolve failed; this read treated as off",
-        extra: { cause: err instanceof Error ? err.name : "non-error" },
-      },
-      userId,
-      "untrusted-content-flag-unresolved",
-    );
+    try {
+      mirrorWithDebounce(
+        // null, never an Error (#8629): the logger's own Sentry mirror captures an Error first, and the tagged event is
+        // dropped. `cause` is the error CLASS NAME only.
+        null,
+        {
+          feature: "untrusted-content",
+          op: "flag-unresolved",
+          message: "untrusted-content flag resolve failed; this read treated as off",
+          extra: { cause: err instanceof Error ? err.name : "non-error" },
+        },
+        userId,
+        "untrusted-content-flag-unresolved",
+      );
+    } catch {
+      // review: swallowed -- the mirror itself failed; telemetry must never fail a session start or a saved write.
+    }
     return OFF;
   }
 }

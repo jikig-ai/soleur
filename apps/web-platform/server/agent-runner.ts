@@ -1473,7 +1473,7 @@ ${READ_TOOL_PDF_CAPABILITY_DIRECTIVE}`;
           // the chapter-chunked contract holds.
           const chapters = resolved.documentExtractMeta?.chapters;
           if (chapters && chapters.length > 0) {
-            // #10194 / ADR-287: off on any error, 2 s cap.
+            // #10194 / ADR-287: off if the read throws or takes over 2 s.
             const { classify: labelAsData } = await resolveUntrustedContentFlags(userId);
             // Capture for the pre-`query()` chapter-routing pass below
             // (single-callsite, no shared helper per parent plan §3.4).

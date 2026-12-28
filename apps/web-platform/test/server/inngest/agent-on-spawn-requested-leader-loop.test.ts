@@ -2094,6 +2094,11 @@ describe("leader tool results carry no third-party body (#10194)", () => {
     return { payload: JSON.parse(results[0]!.content) as unknown, isError: results[0]!.is_error };
   }
 
+  it("covers every leader tool", () => {
+    const names = Object.values(LEADER_PROMPTS).flatMap((prompt) => prompt.tools.map((tool) => tool.name));
+    expect(TOOLS.map((row) => row.name).sort()).toEqual([...new Set(names)].sort());
+  });
+
   it.each(TOOLS)("$name: exactly the known fields", async (row) => {
     expect(await toolResult(row)).toEqual({ payload: row.result, isError: false });
   });

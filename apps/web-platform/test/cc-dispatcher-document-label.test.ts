@@ -145,12 +145,19 @@ describe("dispatchSoleurGo: the document label flag", () => {
     expect(meta).toEqual(META);
   });
 
-  it("reads the flag once, with the user's id, ahead of the turn-start status write", async () => {
-    await run({ documentExtractMeta: META });
+  it("reads the flag once, with the user's id, and finishes before the turn-start status write", async () => {
+    const statusWrites = () =>
+      mockUpdateConversationFor.mock.calls.filter(([, , patch]) => (patch as { status?: string }).status === "active");
+    let release!: (value: boolean) => void;
+    mockClassify.mockReturnValue(new Promise<boolean>((resolve) => { release = resolve; }));
+    const turn = run({ documentExtractMeta: META });
+    await vi.waitFor(() => expect(mockClassify).toHaveBeenCalledTimes(1));
+    await flushMicrotasks(20);
+    expect(statusWrites()).toHaveLength(0);
+    release(true);
+    expect(await turn).toHaveLength(1);
+    expect(statusWrites()).toHaveLength(1);
     expect(mockResolve.mock.calls).toEqual([["u-label"]]);
-    const status = mockUpdateConversationFor.mock.calls.findIndex(([, , patch]) => (patch as { status?: string }).status === "active");
-    expect(status).toBeGreaterThanOrEqual(0);
-    expect(mockResolve.mock.invocationCallOrder[0]!).toBeLessThan(mockUpdateConversationFor.mock.invocationCallOrder[status]!);
   });
 
   it.each([

@@ -76,8 +76,8 @@ export interface SelectChapterArgs {
    * disambiguation already in place (and tests pinned).
    */
   candidateDocumentTitles?: string[];
-  /** Label the table of contents as data (#10194). The caller has read the flag. */
-  labelAsData?: boolean;
+  /** Label the table of contents as data (#10194). The caller has read the flag. Required, so a caller that forgets it does not compile. */
+  labelAsData: boolean;
 }
 
 export type SelectChapterResult =
@@ -280,7 +280,7 @@ function extractAssistantText(msg: SDKMessage): string {
   return out;
 }
 
-function buildRouterSystemPrompt(outline: ChapterIndex[], labelAsData: boolean | undefined): string {
+function buildRouterSystemPrompt(outline: ChapterIndex[], labelAsData: boolean): string {
   // Chapter titles come from the user-uploaded PDF's `/Outlines` tree.
   // pdfjs returns `item.title` raw — sanitize control chars + U+2028 /
   // U+2029 + 256-cap so a poisoned outline cannot escape into the
