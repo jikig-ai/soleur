@@ -162,7 +162,6 @@ extract_side() { # <side> <commit>
 strip_imports() { # <file>; appends to $WORK/imports.txt; non-zero when a block has an unexpected shape
   rm -f -- "$1.stripped" || return 1
   awk -v found="$WORK/imports.txt" '
-    !inside && /^[ \t]*\/\*.*\*\/[ \t]*import[ \t]*\{/ { bad = 1; exit }
     !inside && /^[ \t]*import[ \t]*\{[ \t]*((#|\/\/).*)?\r?$/ { match($0, /^[ \t]*/); indent = substr($0, 1, RLENGTH); inside = 1; to = 0; next }
     inside && index($0, indent "}") == 1 {
       if (!to || substr($0, length(indent) + 2) !~ /^[ \t]*((#|\/\/).*)?\r?$/) { bad = 1; exit }
@@ -186,7 +185,7 @@ prepare_side() { # <side>: strip imports, refuse an unknown remote state, write 
     [[ -f "$file" && ! -L "$file" ]] || continue
     strip_imports "$file" || refuse import_not_stripped "an import block of the $side has an unexpected shape"
   done
-  if grep -qE '^[[:space:]]*import[[:space:]]*(\{|/\*)' "$dir"/*.tf 2> /dev/null; then
+  if grep -qE '(^|\*/)[[:space:]]*import[[:space:]]*(\{|/\*)' "$dir"/*.tf 2> /dev/null; then
     refuse import_not_stripped "an import block of the $side is left"
   fi
   names="$(
@@ -248,7 +247,8 @@ list_changed_files() {
   git diff -z --no-renames --ignore-submodules=none --name-only 'HEAD^1' HEAD -- "$ROOT/" "${READS[@]}" > "$WORK/changed" || return 1
   jq -Rs --arg prefix "$ROOT/" 'split("\u0000")[:-1] | map(ltrimstr($prefix))' "$WORK/changed" > "$WORK/changed.json" || return 1
   jq "$nested"'[.[] | select(nested | not)
-      | select(test("(^|/)(tests?|test-fixtures|__tests__)/|\\.(test|spec)\\.(?!tf(\\.json)?$)[^/]*$|\\.tftest\\.(hcl|json)$") | not)]' \
+      | select(test("\\.(tf|auto\\.tfvars)(\\.json)?$") or
+          (test("(^|/)(tests?|test-fixtures|__tests__)/|\\.(test|spec)\\.[^/]*$|\\.tftest\\.(hcl|json)$") | not))]' \
     "$WORK/changed.json" > "$WORK/files.json" || return 1
   jq "$nested"'[.[] | select(nested) | sub("/[^/]*$"; "")] | unique' "$WORK/changed.json" > "$WORK/nested.json"
 }

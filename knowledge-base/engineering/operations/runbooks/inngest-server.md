@@ -403,11 +403,17 @@ secret. When the read does not show whether the token is good, it refuses `verdi
    **If the relay itself fails, do not replace the token:** a relay that delivered nothing says nothing about the token.
    Fix the relay first. Two verdicts say that it could not read the token from Terraform state:
    - `tierb_unreadable`: the Doppler login or the network. Run `doppler login` as the owner identity, then run the stage again.
+     If it comes back with the owner login, stop, do not replace the token, and escalate to the owner.
    - `output_unreadable`: the login works. Run the init command that the relay prints, then run the stage again. If the init
-     fails, its error is the cause. If it succeeds and the verdict comes back, the output is not in the state: read the last apply
+     fails, its error is the cause; if that error is a refused key pair, stop, do not replace the token, and escalate to the
+     owner. If it succeeds and the verdict comes back, the output is not in the state: read the last apply
      on `main` (`gh run list --workflow apply-web-platform-infra.yml --branch main --event push -L 1`). If it failed before it
      recorded the output, or skipped its apply step, fix that. If it applied, stop, do not replace the token, and find in a PR why
      the output is missing. A red run with an unrelated cause says nothing about an output that is already in the state.
+
+   If `relay-env-secret` prints `Nothing to change for this stage`, this checkout relayed the current token before. Dispatch the op
+   again. If it refuses with exit 4, or exit 5 and `rc=1`, run the stage from a new checkout of `main`: it has no record, so it
+   writes. Only a reported write counts for step 3.
 
    When the relay has reported its write, dispatch the op again. If it refuses with exit 3: stop, do not replace the token.
    The environment binding is at fault; fix it in a PR. If it refuses with exit 4, or with exit 5 and `rc=1`, dispatch once more.

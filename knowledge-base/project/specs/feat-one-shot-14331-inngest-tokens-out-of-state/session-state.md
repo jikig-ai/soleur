@@ -54,9 +54,9 @@ Panel of 14 seats on `45ca96e95b`, all returned: 0 P1. Rulings V1 to V9 are in `
 
 Class ledger (the suites declare accidental drift as their threat model):
 
-- B-1/B-2: `class=several readers round=2 class-fix=landed (round 1 matched secret names and missed 12 forms; round 2 refuses every expression that is not on a closed list) run-time-binding=no: GitHub evaluates the expressions, no local tool parses a workflow into its secrets`
+- B-1/B-2: `class=several readers round=3 class-fix=landed (round 1 matched secret names; round 2 refuses every expression that is not on a closed list; round 3 pins the step that holds the token, so code that it starts cannot come in unseen) run-time-binding=no: GitHub evaluates the expressions, no local tool parses a workflow into its secrets`
 - TD-1, TD-2, TD-3: `class=stand-in reader round=1 class-fix=landed run-time-binding=yes: the script itself refuses a backend that is not local, and prints the value it read`
-- CQ-1: `class=sibling shapes round=1 class-fix=landed run-time-binding=partly: Terraform fails the plan when a file() target is missing, but fileexists() only answers false; the census in the suite covers that, and refuses the forms it cannot follow`
+- CQ-1: `class=sibling shapes round=1 class-fix=landed run-time-binding=partly: Terraform fails the plan when a file() target is missing, but fileexists() only answers false; the census in the suite covers that, and reports every ../ that it cannot resolve; it does not see an absolute path or a read made by a script inside the root`
 
 Fix round 1 was reviewed by 11 report-only seats (the scan seat also covers shellcheck) on `45ca96e95b..87ea01ef8b`: 0 P1, 2 P2, the rest P3.
 
@@ -65,6 +65,13 @@ Fix round 1 was reviewed by 11 report-only seats (the scan seat also covers shel
 | the credential guard misses a second secret and `format()` in one expression (S1, R2-ARCH-1, SEC-1, TDR-1) | structural-enumeration, architecture-strategist, security-sentinel, test-design-reviewer | fix round 2 |
 | `output_unreadable` sends a recovery to an unrelated red apply first (UI-5, AN-10) | user-impact-reviewer, agent-native-reviewer | fix round 2 |
 
-Declined in round 2, with reason: a changed-hosts sentence beside a non-empty count (UI-6, UI-3: the header and the file list say it), `[ack-destroy]` releases every pending delete (UI-4: pre-existing, in the PR body), a nested `to` key in an import (CQ2-5: a wrong name in a list, nothing hidden), the suite weights (TDR-4, PERF-5: the generator owns the tables and measures them on its next run).
+Declined in round 2, with reason: a changed-hosts sentence beside a non-empty count (UI-6: the header and the file list say it), a drift reading that can be up to 12 hours old (UI-3: accepted in AC 14; the PR body gives the age of the run), `[ack-destroy]` releases every pending delete (UI-4: pre-existing, in the PR body), a nested `to` key in an import (CQ2-5: a wrong name in a list, nothing hidden), the suite weights (TDR-4, PERF-5: the generator owns the tables and measures them on its next run).
+
+Fix round 2 was reviewed by 8 report-only seats on `87ea01ef8b..8f19388bfb`: 0 P1, 1 P2, the rest P3. Rulings W1 to W6 (`decision-challenges.md`) put all of them into
+one third commit, which the full panel reads (escalated round).
+
+| canonical defect key | reporting seats | planned fix commit |
+|---|---|---|
+| code that the credentials step starts holds the token unseen (SEC-3, S5) | security-sentinel, structural-enumeration | fix round 3 |
 
 Declined, with reason: removing `continue-on-error` and "Fail job" (ADR-170 owns them), redundant pins (S3), `unread_tf_json` (kept as a refusal, now tested), `/usr/bin/bash` in the relays (Linux operator host, pinned text), the rest of S7. DI-5 and the scan gate's ignored semgrep timeout (security S4) predate this PR.

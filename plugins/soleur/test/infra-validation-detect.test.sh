@@ -291,14 +291,19 @@ echo ""
 # that and refuses every other form, instead of looking for forbidden names: `doppler run --name-transformer tf-var` or the
 # infra-credentials action would bring the Terraform state pair back without naming it. Every `${{ }}` in the job and in the
 # workflow's own top-level keys must be on a closed list, so no spelling of a secret or of the job token can pass. Comments in a
-# run block count too, because GitHub evaluates them. Accepted: the implicit token that a listed action reads by itself.
+# run block count too, because GitHub evaluates them. Code that the credentials step starts would hold the token unseen, so that
+# step and every `env:` are pinned as they stand: after an intended edit, read the step, then update the digest below.
+# THREAT MODEL. Accidental drift, not evasion. Not seen: `runs-on`, the refs of the listed actions, and the implicit token that a
+# listed action reads by itself.
 echo "TS18: the plan job has one way to a secret, two permissions and a pull-request-only condition"
 plan_job_violations() { # <workflow>
   python3 - "$1" <<'PY' || echo "the check did not run"
-import re, sys, yaml
+import hashlib, re, sys, yaml
 TOP = {"github.workflow", "github.event_name == 'pull_request' && github.ref || github.sha", "github.event_name == 'pull_request'"}
 JOB = {"github.event.number || github.run_id", "matrix.directory", "env.TERRAFORM_VERSION", "secrets.DOPPLER_TOKEN", "runner.temp",
        "fromJSON(needs.detect-changes.outputs.plan_directories)"}
+CREDENTIALS = {"DOPPLER_TOKEN": "${{ secrets.DOPPLER_TOKEN }}", "DOPPLER_PROJECT": "soleur", "DOPPLER_CONFIG": "prd_terraform"}
+DIGEST = "5253023f1fcfeb473cd328cab14233fa46384aa806baeac4ac500ed3a0d3072a"
 def expressions(value):
     """Every expression in the raw strings of a YAML value. An opening without an end is returned as it stands."""
     if isinstance(value, dict):
@@ -338,6 +343,12 @@ for expression in found:
         print("unlisted expression: %s" % expression)
 if found.count("secrets.DOPPLER_TOKEN") != 1:
     print("secrets.DOPPLER_TOKEN is used %d times" % found.count("secrets.DOPPLER_TOKEN"))
+if [s["env"] for s in steps if "env" in s] != [CREDENTIALS, {"ROOT": "${{ matrix.directory }}"}]:
+    print("step env: not the two listed blocks")
+if set(workflow.get("env", {})) != {"TERRAFORM_VERSION", "TF_VAR_terraform_version"}:
+    print("workflow env: names %s" % ", ".join(sorted(workflow.get("env", {}))))
+if [hashlib.sha256(str(s.get("run", "")).encode()).hexdigest() for s in steps if "DOPPLER_TOKEN" in s.get("env", {})] != [DIGEST]:
+    print("the credentials step changed: read it, then update the digest")
 calls, scripts = [], 0
 for index, step in enumerate(steps):
     for key in step:
@@ -388,19 +399,24 @@ for form in 'toJSON(secrets)' "github['token']" 'toJSON(github)' "secrets['ANY']
 done
 job_mutant "a secret on an error line" "$STEP" $'      - run: echo "::error::${{ secrets.ANY }}"\n'"$STEP"
 job_mutant "a second fetch on an error line" "$STEP" $'      - run: echo "::error::$(doppler secrets get ANY --plain)"\n'"$STEP"
+CONFIG='          DOPPLER_CONFIG: prd_terraform'
+job_mutant "a script started by the credentials step" "$CONFIG"$'\n        run: |\n' "$CONFIG"$'\n        run: |\n          bash scripts/fetch.sh\n'
+job_mutant "BASH_ENV in the credentials step" "$CONFIG" "$CONFIG"$'\n          BASH_ENV: scripts/fetch.sh'
 job_mutant "a step shell that wraps the run in doppler" "$STEP" $'      - run: "true"\n        shell: doppler run -- bash {0}\n'"$STEP"
-workflow_env_mutant() { # <expression>: a secret in the workflow's top-level env reaches every step of the job
+workflow_env_mutant() { # <value> <first violation>: the workflow's top-level env reaches every step of the job
   python3 - "$WORKFLOW" "$FIX_PLAN/mutant.yml" "$1" <<'PY2'
 import sys
-src, out, expression = sys.argv[1:4]
+src, out, value = sys.argv[1:4]
 text = open(src, encoding="utf-8").read()
-open(out, "w", encoding="utf-8").write(text.replace("\nenv:\n", "\nenv:\n  X: ${{ %s }}\n" % expression, 1) if text.count("\nenv:\n") == 1 else "")
+open(out, "w", encoding="utf-8").write(text.replace("\nenv:\n", "\nenv:\n  BASH_ENV: %s\n" % value, 1) if text.count("\nenv:\n") == 1 else "")
 PY2
-  assert_eq "workflow env: unlisted expression $1" "$(plan_job_violations "$FIX_PLAN/mutant.yml")" "top-level env with $1 RED"
+  local seen; seen="$(plan_job_violations "$FIX_PLAN/mutant.yml")"
+  assert_eq "$2" "${seen%%$'\n'*}" "top-level env with $1 RED"
 }
-workflow_env_mutant 'secrets.ANY'
-workflow_env_mutant 'github.token'
-workflow_env_mutant "format('{0}', secrets.ANY)"
+for form in 'secrets.ANY' 'github.token' "format('{0}', secrets.ANY)"; do
+  workflow_env_mutant "\${{ $form }}" "workflow env: unlisted expression $form"
+done
+workflow_env_mutant scripts/fetch.sh 'workflow env: names BASH_ENV, TERRAFORM_VERSION, TF_VAR_terraform_version'
 { printf 'defaults:\n  run:\n    shell: doppler run -- bash {0}\n'; cat "$WORKFLOW"; } > "$FIX_PLAN/mutant.yml"
 assert_eq "workflow key: defaults" "$(plan_job_violations "$FIX_PLAN/mutant.yml")" "a workflow-level default shell RED"
 job_mutant "a Terraform call next to the script" "$STEP" $'      - run: terraform init\n'"$STEP"

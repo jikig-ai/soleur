@@ -537,7 +537,7 @@ apply_relay_env_secret() {
   tokval="$(tf_output_value)" || rc=$?
   if (( rc != 0 )); then
     unset tokval
-    tf_read_failed "$rc" || { WHY_TEXT="${WHY_TEXT} Nothing was written, so leave --apply out when you do."; write_refusal; }
+    tf_read_failed "$rc" || { WHY_TEXT="${WHY_TEXT} Nothing was written. When you run the stage again, start without --apply."; write_refusal; }
   fi
   if [[ ! "$tokval" =~ ^dp\.st\.[A-Za-z0-9._-]+$ ]]; then
     unset tokval
