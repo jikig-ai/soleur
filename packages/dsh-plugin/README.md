@@ -18,12 +18,24 @@ dsh --profile web --patch /path/to/soleur/plugins/soleur/dsh/cordis.patch.yml
 dsh --profile web --patch /path/to/soleur/packages/dsh-plugin/cordis.patch.yml
 ```
 
-*(Published npm installation via `dsh plugin add @soleur/dsh` is deferred to `#14822` until upstream exits experimental preview.)*
+### Registry & Plugin-Market Install (Gated on `@deepseek-ai/dsh >= 1.0.0`)
 
-### Offline Verification
+Automated npm publication of `@soleur/dsh` (`npm-publish.yml`) and the DSH Format 1 plugin-market index (`https://soleur.ai/dsh/index.json`, served at HTTP 200 with zero redirects) are gated fail-closed until upstream `@deepseek-ai/dsh` reaches a stable `>= 1.0.0` release and completes the `ADR-357` Developer Preview graduation checklist. Once published (requires `pnpm` on `PATH` for `dsh plugin add`):
 
 ```bash
-bun plugins/soleur/scripts/dsh-check.ts
+dsh plugin --profile web add @soleur/dsh
+```
+
+Or add `https://soleur.ai/dsh/index.json` as a DSH plugin-market source once `@soleur/dsh` is published on npm.
+
+### Offline Verification & Local Tarball Staging
+
+```bash
+bun plugins/soleur/scripts/dsh-check.ts                                    # prints dsh-adapter: ok (offline)
+node plugins/soleur/scripts/dsh-release-gate.ts --check-version 0.4.0-rc.1 # prints DSH_NPM_PUBLISH_GATE=hold-pre-1.0
+node plugins/soleur/scripts/sync-dsh-package.ts                            # stages packages/dsh-plugin/dist/
+node plugins/soleur/scripts/sync-dsh-package.ts --check                    # verifies zero drift
+node plugins/soleur/scripts/sync-dsh-package.ts --clean                    # removes staged dist/
 ```
 
 Prints `dsh-adapter: ok` on exit 0 with zero outbound network requests.

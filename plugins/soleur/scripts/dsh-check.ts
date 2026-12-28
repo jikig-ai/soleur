@@ -11,6 +11,7 @@
 import { accessSync, constants as fsConstants, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { loadCanonicalAuthority } from "../dsh/plugin.ts";
+import { isPlainObject } from "./dsh-release-gate.ts";
 
 /** Structured result returned by {@link verifyDshAdapter}. */
 export interface DshCheckReport {
@@ -106,38 +107,79 @@ export function verifyDshAdapter(options: VerifyDshOptions = {}): DshCheckReport
     errors.push(`unreadable dsh/cordis.patch.yml: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  // Check 4: packages/dsh-plugin/package.json license, ESM type, contained exports/patch, zero @deepseek-ai/* deps.
+  // Check 4: packages/dsh-plugin/package.json license, ESM type, publish metadata, contained exports/patch, zero @deepseek-ai/* deps.
   checksRun += 1;
   try {
     const pkgRaw = readFileSync(join(repoRoot, "packages", "dsh-plugin", "package.json"), "utf8");
-    const pkg = JSON.parse(pkgRaw) as Record<string, unknown>;
-    if (pkg["type"] !== "module") errors.push("packages/dsh-plugin/package.json must set type=module");
-    if (pkg["license"] !== "BUSL-1.1") errors.push("packages/dsh-plugin/package.json must set license=BUSL-1.1");
-    if (pkg["private"] !== true) errors.push("packages/dsh-plugin/package.json must stay private=true until #14822");
-
-    const exportsObj = pkg["exports"];
-    if (typeof exportsObj !== "object" || exportsObj === null || Array.isArray(exportsObj)) {
-      errors.push("packages/dsh-plugin/package.json must declare an exports object");
+    const pkgParsed: unknown = JSON.parse(pkgRaw);
+    if (!isPlainObject(pkgParsed)) {
+      errors.push("packages/dsh-plugin/package.json root must be a JSON object");
     } else {
-      for (const [key, target] of Object.entries(exportsObj as Record<string, unknown>)) {
-        if (!isContainedPackageRelative(target)) {
-          errors.push(`packages/dsh-plugin/package.json exports['${key}'] escapes package root: ${String(target)}`);
+      const pkg = pkgParsed;
+      if (pkg["name"] !== "@soleur/dsh") {
+        errors.push(`packages/dsh-plugin/package.json name must be '@soleur/dsh', got '${String(pkg["name"])}'`);
+      }
+      if (typeof pkg["name"] === "string" && /deepseek\s*harness/i.test(pkg["name"])) {
+        errors.push("packages/dsh-plugin/package.json name must not contain 'DeepSeek Harness'");
+      }
+      if (pkg["type"] !== "module") errors.push("packages/dsh-plugin/package.json must set type=module");
+      if (pkg["license"] !== "BUSL-1.1") errors.push("packages/dsh-plugin/package.json must set license=BUSL-1.1");
+      if (pkg["private"] !== true) {
+        errors.push("packages/dsh-plugin/package.json must stay private=true (staged dist/ strips private at publish time)");
+      }
+      if (pkg["author"] !== "Jikigai") {
+        errors.push("packages/dsh-plugin/package.json must set author='Jikigai'");
+      }
+
+      const pubCfg = pkg["publishConfig"];
+      if (!isPlainObject(pubCfg) || pubCfg["access"] !== "public") {
+        errors.push("packages/dsh-plugin/package.json must set publishConfig.access='public'");
+      }
+
+      const repoObj = pkg["repository"];
+      if (
+        !isPlainObject(repoObj) ||
+        repoObj["type"] !== "git" ||
+        repoObj["url"] !== "git+https://github.com/jikig-ai/soleur.git" ||
+        repoObj["directory"] !== "packages/dsh-plugin"
+      ) {
+        errors.push("packages/dsh-plugin/package.json repository must point to git+https://github.com/jikig-ai/soleur.git (packages/dsh-plugin)");
+      }
+
+      const keywords = pkg["keywords"];
+      if (Array.isArray(keywords)) {
+        for (const kw of keywords) {
+          if (typeof kw === "string" && /deepseek\s*harness/i.test(kw)) {
+            errors.push(`packages/dsh-plugin/package.json keywords must not contain 'DeepSeek Harness' (${kw})`);
+          }
         }
       }
-    }
 
-    const dshMeta = pkg["dsh"] as Record<string, unknown> | undefined;
-    const bundleMeta = dshMeta?.["bundle"] as Record<string, unknown> | undefined;
-    if (!isContainedPackageRelative(bundleMeta?.["patch"])) {
-      errors.push(`packages/dsh-plugin/package.json dsh.bundle.patch must be './'-contained: ${String(bundleMeta?.["patch"])}`);
-    }
+      const exportsObj = pkg["exports"];
+      if (!isPlainObject(exportsObj)) {
+        errors.push("packages/dsh-plugin/package.json must declare an exports object");
+      } else {
+        for (const [key, target] of Object.entries(exportsObj)) {
+          if (!isContainedPackageRelative(target)) {
+            errors.push(`packages/dsh-plugin/package.json exports['${key}'] escapes package root: ${String(target)}`);
+          }
+        }
+      }
 
-    for (const depField of ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"]) {
-      const deps = pkg[depField];
-      if (typeof deps === "object" && deps !== null && !Array.isArray(deps)) {
-        for (const depName of Object.keys(deps as Record<string, unknown>)) {
-          if (depName.startsWith("@deepseek-ai/")) {
-            errors.push(`packages/dsh-plugin/package.json forbids @deepseek-ai/* dependency (${depName})`);
+      const dshMeta = pkg["dsh"];
+      const bundleMeta = isPlainObject(dshMeta) ? dshMeta["bundle"] : undefined;
+      const patchTarget = isPlainObject(bundleMeta) ? bundleMeta["patch"] : undefined;
+      if (!isContainedPackageRelative(patchTarget)) {
+        errors.push(`packages/dsh-plugin/package.json dsh.bundle.patch must be './'-contained: ${String(patchTarget)}`);
+      }
+
+      for (const depField of ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"]) {
+        const deps = pkg[depField];
+        if (isPlainObject(deps)) {
+          for (const depName of Object.keys(deps)) {
+            if (depName.startsWith("@deepseek-ai/")) {
+              errors.push(`packages/dsh-plugin/package.json forbids @deepseek-ai/* dependency (${depName})`);
+            }
           }
         }
       }

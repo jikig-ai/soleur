@@ -21,6 +21,9 @@
   "include": [
     "./index.ts",
     "../../plugins/soleur/dsh/**/*.ts",
-    "../../plugins/soleur/scripts/dsh-check.ts"
+    "../../plugins/soleur/scripts/dsh-check.ts",
+    "../../plugins/soleur/scripts/dsh-release-gate.ts",
+    "../../plugins/soleur/scripts/sync-dsh-package.ts",
+    "../../plugins/soleur/scripts/dsh-market-index.ts"
   ]
 }

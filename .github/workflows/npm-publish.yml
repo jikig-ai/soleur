@@ -85,3 +85,99 @@ jobs:
       - name: Diagnose npm OIDC trusted-publisher binding
         if: failure() && steps.publish.outcome == 'failure'
         run: bash .github/scripts/npm-oidc-diagnose.sh
+
+  gate-dsh:
+    if: >-
+      (github.event_name == 'release' &&
+       startsWith(github.ref_name, 'v') &&
+       !startsWith(github.ref_name, 'vinngest-') &&
+       !startsWith(github.ref_name, 'web-') &&
+       !startsWith(github.ref_name, 'zot-')) ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main') ||
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      ready: ${{ steps.gate.outputs.ready }}
+      upstream_version: ${{ steps.gate.outputs.upstream_version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - name: Check upstream @deepseek-ai/dsh >= 1.0.0 release gate
+        id: gate
+        run: node plugins/soleur/scripts/dsh-release-gate.ts --live --github-output "$GITHUB_OUTPUT"
+
+  publish-dsh:
+    needs: gate-dsh
+    if: needs.gate-dsh.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - name: Materialize @soleur/dsh npm package payload
+        run: |
+          set -euo pipefail
+          node plugins/soleur/scripts/sync-dsh-package.ts
+
+      - name: Install npm CLI >= 11.5.1 for trusted publishing
+        run: npm install -g npm@11.21.1
+
+      - name: Resolve version and publish @soleur/dsh to npm
+        id: publish_dsh
+        working-directory: packages/dsh-plugin/dist
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "release" ]]; then
+            RAW_TAG="$REF_NAME"
+          else
+            RAW_TAG=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname | sed -n '1p')
+          fi
+          VERSION="${RAW_TAG#v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Error: invalid semver version '$VERSION' (from '$RAW_TAG')" >&2
+            exit 1
+          fi
+          if npm view "@soleur/dsh@$VERSION" version >/dev/null 2>&1; then
+            echo "@soleur/dsh@$VERSION is already published on npm; skipping."
+            echo "NPM_OIDC_VERDICT=not-exercised"
+            echo "detail=version already on npm, so OIDC was not tested; confirm the trust entry with npm trust list"
+            exit 0
+          fi
+          npm version --no-git-tag-version -- "$VERSION"
+          if ! npm publish --access public --ignore-scripts; then
+            echo "npm publish failed. E404 or ENEEDAUTH can mean the OIDC trusted-publisher binding for @soleur/dsh + jikig-ai/soleur + npm-publish.yml is missing or mismatched (npm masks authz failures and swallows OIDC exchange errors); the next step prints NPM_OIDC_VERDICT. Runbook: knowledge-base/engineering/operations/runbooks/npm-publish-trusted-publisher.md" >&2
+            exit 1
+          fi
+
+      - name: Diagnose npm OIDC trusted-publisher binding (@soleur/dsh)
+        if: failure() && steps.publish_dsh.outcome == 'failure'
+        run: bash .github/scripts/npm-oidc-diagnose.sh @soleur/dsh

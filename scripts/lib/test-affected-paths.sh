@@ -1826,6 +1826,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "knowledge-base/overview/vision.md"
   "knowledge-base/project/specs/archive/20261013-051752-feat-one-shot-7586-7587-red-apply-no-channel-arm-deadline/"
   "lefthook.yml"  # plugins/soleur/test/gdpr-gate-glob-liveness.test.sh:8
+  "packages/dsh-plugin/"
   "packages/opencode-plugin/"
   "scripts/check-adr-ordinals.sh"
   # repo-hook-launchers.test.ts:31 devinBaseline pins it in the real hook-command set (wiring pin).
@@ -5587,6 +5588,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_NPM_PUBLISH_OIDC_TEST_SH_PATHS=(
   ".github/workflows/npm-publish.yml"
   "knowledge-base/engineering/operations/runbooks/npm-publish-trusted-publisher.md"
   "package.json"
+  "packages/dsh-plugin/package.json"
   "packages/opencode-plugin/package.json"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
