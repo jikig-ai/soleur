@@ -124,6 +124,10 @@ _bbv_lookup() {
   _BBV_SERVER_ID="$id"
 }
 
+# The advice when this run could not power the server off and the connector guard may not have judged it (#13918): the
+# server check, then web-2's connector, then the power-off. The errors printed after that guard passed do not need it.
+_BBV_BY_HAND="First identify this run's server (the soleur-bastion whose id is not in the pre-apply set), then confirm that web-2's connector is live (bastion-host.md 'Powering the bastion off to pass the guard'), and only then power that server off in the Hetzner console. If that cannot be confirmed, leave the server running and restore a second connector first."
+
 _bbv_poweroff() {  # <pre-ids>: power off the one soleur-bastion outside the pre-apply set; never guesses between two
   local resp code lrc=0 pre="${1:-}"
   _BBV_POWEROFF=failed
@@ -144,7 +148,7 @@ _bbv_poweroff() {  # <pre-ids>: power off the one soleur-bastion outside the pre
     return 0
   fi
   if [[ "$lrc" -ne 0 ]]; then
-    echo "::error::bastion-boot-verify: soleur-bastion could NOT be powered off (see the line above). Power it off in the Hetzner console now (Servers > soleur-bastion > Power > Power off)."
+    echo "::error::bastion-boot-verify: soleur-bastion could NOT be powered off (see the line above). ${_BBV_BY_HAND}"
     return 1
   fi
   if ! _bbv_connector_guard "$_BBV_SERVER_ID"; then
@@ -224,6 +228,8 @@ _bbv_connector_guard() {
   fi
   return 0
 }
+
+_BBV_CG_WHY="its connector may be the sole live tunnel connector, or the census or an identity did not read"
 
 # _bbv_file_alert <label> <poweroff_note> <route> [summary-tag]: file one action-required alert issue (#13127, #13915).
 _bbv_file_alert() {
@@ -368,10 +374,10 @@ bastion_boot_verify() {
       _bbv_record old_untouched "- boot-verify: **NOT READY** — the only soleur-bastion is the pre-apply server ${_BBV_PRE_ID} (it existed before this apply); it was left untouched, never powered off." ;;
     refused_no_preids) poweroff_note="the pre-apply id set was missing or malformed, so nothing was powered off"
       _bbv_record refused_no_preids "- boot-verify: **NOT READY and the power-off was REFUSED** — the pre-apply id set was missing or malformed, so this run could not tell the new server from the old. Check the Hetzner project now." ;;
-    refused_connector_guard) poweroff_note="connector guard REFUSED power-off — server ${_BBV_SERVER_ID} was left running to protect the sole live tunnel connector"; next_id="$_BBV_SERVER_ID"
-      _bbv_record refused_connector_guard "- boot-verify: **NOT READY and the power-off was REFUSED by the connector guard** — soleur-bastion (server ${_BBV_SERVER_ID}) was left running so deploy., ssh. and registry. stay online. Do NOT power it off until web-2's connector is confirmed live." ;;
+    refused_connector_guard) poweroff_note="connector guard REFUSED power-off — server ${_BBV_SERVER_ID} was left running: ${_BBV_CG_WHY}"; next_id="$_BBV_SERVER_ID"
+      _bbv_record refused_connector_guard "- boot-verify: **NOT READY and the power-off was REFUSED by the connector guard** — soleur-bastion (server ${_BBV_SERVER_ID}) was left running so deploy., ssh. and registry. stay online: ${_BBV_CG_WHY}. Do NOT power it off until web-2's connector is confirmed live." ;;
     *) poweroff_note="the power-off FAILED, soleur-bastion may still be running"
-      _bbv_record failed "- boot-verify: **NOT READY and the power-off FAILED** — soleur-bastion may still be running. Power it off in the Hetzner console now." ;;
+      _bbv_record failed "- boot-verify: **NOT READY and the power-off FAILED** — soleur-bastion may still be running. ${_BBV_BY_HAND}" ;;
   esac
   # The recovery is chosen on (label, verdict) and says what the bastion-host runbook says. On the birth
   # label, a partial birth with no server re-dispatches the birth, and a server that predates the birth is
@@ -387,7 +393,7 @@ bastion_boot_verify() {
     */absent)
       recovery="::error::Recovery: no soleur-bastion server exists, so there is no disk to keep. Read the apply log above, then dispatch the recovery arm: $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)" ;;
     */refused_connector_guard) route="Do NOT power off soleur-bastion until web-2's connector is live; then replace."
-      recovery="::error::Recovery: connector guard REFUSED power-off of server ${_BBV_SERVER_ID} to protect the sole live tunnel connector. Leave soleur-bastion running, restore web-2's connector first (bastion-host.md 'The replace guard (F8)'), then replace: $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)" ;;
+      recovery="::error::Recovery: connector guard REFUSED power-off of server ${_BBV_SERVER_ID}: ${_BBV_CG_WHY} (its ABORT line above says which). Leave soleur-bastion running, restore web-2's connector first (bastion-host.md 'The replace guard (F8)'), then replace: $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)" ;;
     *)
       recovery="::error::Recovery: read the boot-trail stage above, fix bastion-cloud-init.yml if it is a template fault, then replace (this destroys the kept disk): $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)"
       [[ "$label" == bastion-host-create ]] && recovery="${recovery} Do not re-run bastion-host-create: the server exists, so its gate refuses." ;;

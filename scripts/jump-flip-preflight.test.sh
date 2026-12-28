@@ -2326,7 +2326,7 @@ eq "census2 S1: the request is the guard's dataset=errors identity query for the
   "$(python3 -I -c 'import sys, urllib.parse as p
 u = p.urlsplit(sys.argv[1]); q = p.parse_qs(u.query)
 print(u.scheme, u.netloc, u.path, q.get("dataset"), q.get("statsPeriod"), q.get("query"))' "$(head -n 1 "$FX/sentry_calls" 2> /dev/null)" 2> /dev/null)" \
-  "https de.sentry.io /api/0/organizations/jikigai-eu/events/ ['errors'] ['48h'] ['project:bastion-identity stage:tunnel_connector host_name:soleur-bastion host_id:4242']"
+  "https de.sentry.io /api/0/organizations/jikigai-eu/events/ ['errors'] ['72h'] ['project:bastion-identity stage:tunnel_connector host_name:soleur-bastion host_id:4242']"
 eq "census2 S1: curl's own environ keys are within the allowlist, no fixture secret in its environ or argv, the RO bearer arrives on stdin" "$(cat "$FX/curl_iso" 2> /dev/null)" "$CENSUS2_ISO"
 eq "census2 S1: gh and cloudflare-readonly saw no Sentry value" "$(leaks)" ""
 ok "census2 S1: the reader's -o body sits in the preflight's trap-cleaned temp dir under TMPDIR (not RUNNER_TEMP, not TMPDIR itself)" \
@@ -2335,7 +2335,7 @@ eq "census2 S1: TMPDIR and RUNNER_TEMP are empty after the run" "$(find "$FX/tmp
 ok "census2 S1: the planted detail marker reaches neither stdout nor stderr" "$(! grep -qE 'MARKER-[a-z]+-7f3a' "$FX/err" && ! grep -qE 'MARKER-[a-z]+-7f3a' <<< "$OUT"; echo $?)"
 
 crow "S2 no SENTRY_ISSUE_RO_TOKEN" unverified "SENTRY_ISSUE_RO_TOKEN not in the environment (no-credential, add it to the header doppler --only-secrets list)" 0 m_touch no_sentry_cred
-crow "S4 no identity for the READY server in 48 h" bad "bastion_no_identity_48h server=4242 ready_run=9901 live=b0000000,c0000000" 1 \
+crow "S4 no identity for the READY server in 72 h" bad "bastion_no_identity_72h server=4242 ready_run=9901 live=b0000000,c0000000" 1 \
   m_ser "$(srow 2026-12-10T09:00:00+00:00 9999 "connector_id=$CB")"
 crow "S5a latest identity not live, a live connector opened after it (9-digit fraction)" bad \
   "bastion_identity_stale sent=d0000000 sent_at=2026-12-10T09:00:00Z live=b0000000,c0000000 opened_at=2026-12-10T08:00:00Z,2026-12-10T09:30:00Z server=4242" 1 \
@@ -2357,6 +2357,8 @@ crow "S8c no Better Stack query credentials" unverified "bastion server id unrea
 crow "S9 Sentry HTTP 500" unverified "bastion identity read failed cause=http_500_or_no_data_array" 1 \
   eval 'echo 500 > "$FX/sentry_code"; printf "{\"detail\":\"MARKER-body-7f3a\"}\n" > "$FX/sentry_body"'
 ok "census2 S9: the planted body marker reaches neither stdout nor stderr" "$(! grep -qE 'MARKER-[a-z]+-7f3a' "$FX/err" && ! grep -qE 'MARKER-[a-z]+-7f3a' <<< "$OUT"; echo $?)"
+crow "S9b an identity event without its detail column" unverified "bastion identity read failed cause=columns_missing" 1 \
+  eval 'm_ser "$(srow 2026-12-10T09:00:00+00:00 4242 "connector_id=$CB")" "$(srow 2026-12-10T08:00:00+00:00 4242 "connector_id=$CB" | jq -c "del(.detail)")"'
 crow "S10 the identity event time is unreadable (+01:00)" unverified "bastion identity event time unreadable" 1 \
   m_ser "$(srow 2026-12-10T09:00:00+01:00 4242 "connector_id=$CB")"
 crow "C2 one live connector" bad "live=1 expected=2 holders=bastion,web-2 main=@MAIN@ client_ids=11111111 opened_at=2026-12-10T09:00:00Z" 0 cf_tunnel_ok
@@ -2694,7 +2696,7 @@ ok "zero_drift parity mutant: with that exclude only in a dead heredoc, the scop
   "$([[ "$(zd_excl "$ZD_MUT")" != "$zd_wf" ]]; echo $?)"
 
 echo
-MIN_CASES=947
+MIN_CASES=950
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1
