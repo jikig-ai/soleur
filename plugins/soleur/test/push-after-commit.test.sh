@@ -308,7 +308,7 @@ gate() { # <label> <want rc> [subdirectory]
 }
 world; gate "work not pushed: passes" 0
 w push -q origin feat; w fetch -q origin; gate "work fully pushed: passes" 0
-gate "from a subdirectory: passes" 0 src
+mkdir -p "$W/elsewhere"; gate "from a subdirectory that did not change: passes" 0 elsewhere
 fresh() { world; w reset -q --hard main; w commit -q --allow-empty -m init; }
 fresh; gate "only an init commit: pause" 2
 for d in knowledge-base/project/plans knowledge-base/project/specs knowledge-base/project/brainstorms knowledge-base/product/design; do
