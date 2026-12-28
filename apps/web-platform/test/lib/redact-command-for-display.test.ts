@@ -216,6 +216,10 @@ describe("redactOutputForDisplay", () => {
     ["a split token whose first letter could end a rare code", `${ESC}[${GHS.slice(0, 12)}${ESC}[0m${GHS.slice(12)}`],
     ["an id whose first digits a cut code took", `${ESC}[1234A678-1234-4abc-8def-1234567890ab`],
     ["an address whose first digits a cut code took", `${ESC}[2001:0DB8:85a3:0000:0000:8a2e:0370:7334`],
+    ["an id behind a cut code that ends like no known one", `${ESC}[123e4567-e89b-42d3-a456-426614174000`],
+    ["a name behind a cut code with a digit", `${ESC}[1Authorization: Bearer hunter2hunter2`],
+    ["a name that a cut code starts and another code splits", `${ESC}[Auth${ESC}[31morization: Bearer hunter2hunter2`],
+    ["an unknown code inside a value", `API_KEY=${ESC}%Ghunter2hunter2`],
     ["a title code before a split token", `${ESC}]0;${GHS.slice(0, 12)}${ESC}[0m${GHS.slice(12)}`],
     ["a link code", `see ${ESC}]8;;https://a.example${ESC}\\\\here${ESC}]8;;${ESC}\\\\`],
   ])("%s: not safe to judge, so only that line is hidden", (_name, line) => {

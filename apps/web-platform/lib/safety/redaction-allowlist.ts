@@ -277,10 +277,11 @@ function redactLineWithCodes(line: string): string {
  * `redactCommandForDisplay` for what a command PRINTED, without its terminal codes (#14892). A code hides a secret from the
  * patterns: its last letter takes the word boundary before a token, or it splits the token; and a code that was cut off takes the
  * first letter of a name such as `Authorization:` as its own last one. So a line with codes is shown only if it has no unknown
- * code, it reads the same with the codes gone and with each code as a boundary, and no code took the start of a secret. (`[line hidden]` is not
- * a `[redacted-*]` mark: those name a kind of secret.) Cost: a coloured name with its value in another colour is hidden too.
- * Left open: a token that a code splits and that a letter, digit or `_` touches or whose first letter a cut code took; a token
- * behind the rest of a code whose start was cut away.
+ * code, it reads the same with the codes gone and with each code as a boundary, and no code took the start of a secret.
+ * (`[line hidden]` is not a `[redacted-*]` mark: those name a kind of secret.) Cost: a coloured name with its value in another
+ * colour can be hidden too.
+ * Left open: a token that a code splits and that a letter, digit or `_` touches, and a token behind the rest of a code whose
+ * start was cut away.
  * Not for a command an approver reads: there a dropped code could hide a part of what runs.
  */
 export function redactOutputForDisplay(output: string): string {
