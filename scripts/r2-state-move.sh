@@ -110,6 +110,7 @@ readonly -a SHARED_EXCLUDED_KEYS=(
 readonly -a SHARED_NATIVE_KEYS=(
   "factory-orchestrator/terraform.tfstate"
   "web-platform/cf-sandbox-trial/terraform.tfstate"
+  "web1-luks-rehearsal/terraform.tfstate"
 )
 # Any listed key under this prefix stops inventory and copy-and-prove before any body is read (CTO
 # P4-20). The broad prefix is matched, not the generators' slug shape, so a malformed tenant key cannot

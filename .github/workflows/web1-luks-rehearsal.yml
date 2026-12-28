@@ -1,0 +1,615 @@
+# web1-luks-rehearsal — Gate G1 Layer 2 disposable Hetzner LUKS rehearsal workflow
+# (Ref #14081, CFO 2026-12-27 EUR 10.00 NTE / 72h cap, AP-024 credential/step separation).
+#
+# BUILD IT, DO NOT FIRE IT:
+#   - workflow_dispatch ONLY (zero push, pull_request, schedule, or workflow_run triggers).
+#   - Workflow-level permissions: contents: read (never commits evidence directly; uploads
+#     a redacted JSON artifact).
+#   - `preview` holds ZERO environment and ZERO secrets.* (credential-free offline grade).
+#   - `rehearse`, `teardown` (if: always()), and `teardown_only` run under reviewer-gated
+#     environment `web-platform-infra-apply`, enforce refs/heads/main, run_attempt == 1,
+#     confirm == "REHEARSE-WEB1-LUKS", static zero-prod-address scan, and fail-closed
+#     scripts/web1-luks-rehearsal-plan-shape.sh on every saved JSON plan (seed, detach, adopt).
+#   - Disposable evidence is supplemental provider research ONLY (never attaches or mutates
+#     hcloud_volume.workspaces_luks; zero production private network or Doppler prd config;
+#     zero SSH). Separate verbatim per-command operator authorization is required before any
+#     live mode=rehearse dispatch.
+
+name: Web-1 LUKS Disposable Rehearsal (Gate G1 Layer 2, Manual Gated)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Execution mode: preview (credential-free offline grade), rehearse (reviewer-gated disposable run), or teardown_only (recovery destroy)"
+        required: true
+        default: preview
+        type: choice
+        options:
+          - preview
+          - rehearse
+          - teardown_only
+      confirm:
+        description: "Type REHEARSE-WEB1-LUKS to confirm mode=rehearse or mode=teardown_only (ignored in preview)"
+        required: false
+        default: ""
+        type: string
+      server_type:
+        description: "Disposable hel1 server type within CFO EUR 10.00 NTE cap (cpx22 or cpx32)"
+        required: true
+        default: cpx22
+        type: choice
+        options:
+          - cpx22
+          - cpx32
+      max_hours:
+        description: "Upper-bound wall-clock lifetime in hours (integer 1..72, CFO hard cap)"
+        required: true
+        default: "4"
+        type: string
+      reason:
+        description: "Operator audit reason for this dispatch"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  TERRAFORM_VERSION: "1.10.5"
+  REHEARSAL_DIR: infra/web1-luks-rehearsal
+  REHEARSAL_PREFIX: soleur-web1-luks-rehearsal-
+
+jobs:
+  preview:
+    if: inputs.mode == 'preview'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: web1-luks-rehearsal-preview-${{ github.run_id }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    outputs:
+      verdict: ${{ steps.grade.outputs.verdict }}
+      worst_case_vat_incl_eur: ${{ steps.grade.outputs.worst_case_vat_incl_eur }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        timeout-minutes: 3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Grade rehearsal inputs, budget cap, and offline Terraform guardrails (AP-024 preview)
+        id: grade
+        timeout-minutes: 8
+        env:
+          SERVER_TYPE: ${{ inputs.server_type }}
+          MAX_HOURS: ${{ inputs.max_hours }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${REASON// }" ]]; then
+            echo "verdict=HOLD" >> "$GITHUB_OUTPUT"
+            echo "VERDICT=HOLD reason=empty_reason"
+            exit 1
+          fi
+          COST_EUR="$(python3 - "$SERVER_TYPE" "$MAX_HOURS" <<'PY'
+          import sys
+          stype, mh_raw = sys.argv[1], sys.argv[2]
+          rates = {"cpx22": 0.0264, "cpx32": 0.0481}
+          if stype not in rates:
+              print("HOLD reason=invalid_server_type", file=sys.stderr)
+              sys.exit(1)
+          if not mh_raw.isdigit():
+              print("HOLD reason=invalid_max_hours", file=sys.stderr)
+              sys.exit(1)
+          mh = int(mh_raw)
+          if mh < 1 or mh > 72:
+              print("HOLD reason=max_hours_out_of_range", file=sys.stderr)
+              sys.exit(1)
+          net = (rates[stype] * mh) + (20 * 0.0572 + 0.50 + 20 * 0.0143) * (mh / 730.0)
+          vat_incl = net * 1.20
+          if vat_incl > 10.00:
+              print(f"HOLD reason=nte_cap_exceeded cost_eur={vat_incl:.2f}", file=sys.stderr)
+              sys.exit(1)
+          print(f"{vat_incl:.2f}")
+          PY
+          )"
+          echo "worst_case_vat_incl_eur=${COST_EUR}" >> "$GITHUB_OUTPUT"
+
+          bash infra/web1-luks-rehearsal/main.test.sh
+          terraform -chdir="${REHEARSAL_DIR}" fmt -check -recursive .
+          terraform -chdir="${REHEARSAL_DIR}" init -backend=false -input=false -lockfile=readonly
+          terraform -chdir="${REHEARSAL_DIR}" validate
+          terraform -chdir="${REHEARSAL_DIR}" test
+
+          echo "verdict=PASS" >> "$GITHUB_OUTPUT"
+          echo "VERDICT=PASS server_type=${SERVER_TYPE} max_hours=${MAX_HOURS} worst_case_vat_incl_eur=${COST_EUR}"
+
+  rehearse:
+    if: inputs.mode == 'rehearse'
+    runs-on: ubuntu-24.04
+    environment: web-platform-infra-apply
+    permissions:
+      contents: read
+    concurrency:
+      group: web1-luks-rehearsal-state
+      cancel-in-progress: false
+    # Step sum: 2 + 3 + 2 + 2 + 3 + 3 + 8 + 15 + 6 + 8 + 15 + 3 + 2 = 72m; ceiling = 85m (+13m margin).
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        timeout-minutes: 3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Load infra credentials (Tier-B)
+        timeout-minutes: 3
+        uses: ./.github/actions/infra-credentials
+        with:
+          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+
+      - name: Validate dispatch contract, confirm token, and budget cap
+        id: validate
+        timeout-minutes: 2
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          SERVER_TYPE: ${{ inputs.server_type }}
+          MAX_HOURS: ${{ inputs.max_hours }}
+          REASON: ${{ inputs.reason }}
+          GH_REF: ${{ github.ref }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          if [[ "$GH_REF" != "refs/heads/main" ]]; then
+            echo "::error::web1-luks-rehearsal: mode=rehearse requires refs/heads/main (got ${GH_REF})"
+            exit 1
+          fi
+          if [[ "$RUN_ATTEMPT" != "1" ]]; then
+            echo "::error::web1-luks-rehearsal: mode=rehearse requires run_attempt == 1 (got ${RUN_ATTEMPT})"
+            exit 1
+          fi
+          if [[ "$CONFIRM" != "REHEARSE-WEB1-LUKS" ]]; then
+            echo "::error::web1-luks-rehearsal: confirm must equal REHEARSE-WEB1-LUKS"
+            exit 1
+          fi
+          if [[ -z "${REASON// }" ]]; then
+            echo "::error::web1-luks-rehearsal: reason must be non-empty"
+            exit 1
+          fi
+          COST_EUR="$(python3 - "$SERVER_TYPE" "$MAX_HOURS" <<'PY'
+          import sys
+          stype, mh_raw = sys.argv[1], sys.argv[2]
+          rates = {"cpx22": 0.0264, "cpx32": 0.0481}
+          if stype not in rates or not mh_raw.isdigit():
+              sys.exit(1)
+          mh = int(mh_raw)
+          if mh < 1 or mh > 72:
+              sys.exit(1)
+          net = (rates[stype] * mh) + (20 * 0.0572 + 0.50 + 20 * 0.0143) * (mh / 730.0)
+          vat_incl = net * 1.20
+          if vat_incl > 10.00:
+              sys.exit(1)
+          print(f"{vat_incl:.2f}")
+          PY
+          )"
+          echo "worst_case_vat_incl_eur=${COST_EUR}" >> "$GITHUB_OUTPUT"
+
+      - name: Static zero-production-address and lockfile parity gate
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          bash infra/web1-luks-rehearsal/main.test.sh
+
+      - name: Init rehearsal Terraform root (lockfile-readonly)
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          terraform -chdir="${REHEARSAL_DIR}" init -input=false -lockfile=readonly
+
+      - name: Phase A (seed) — plan, grade plan-shape, and apply
+        id: seed_apply
+        timeout-minutes: 8
+        env:
+          SERVER_TYPE: ${{ inputs.server_type }}
+          MAX_HOURS: ${{ inputs.max_hours }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          PLAN_BIN="${RUNNER_TEMP}/seed.tfplan"
+          PLAN_JSON="${RUNNER_TEMP}/seed.plan.json"
+          doppler run --preserve-env -p soleur -c prd_terraform -- bash -euo pipefail -c '
+            export TF_VAR_hcloud_token="${HCLOUD_TOKEN:?}"
+            export TF_VAR_betterstack_logs_token="${BETTERSTACK_LOGS_TOKEN:?}"
+            terraform -chdir="${REHEARSAL_DIR}" plan -input=false \
+              -var="rehearsal_run_id=${RUN_ID}" \
+              -var="rehearsal_phase=seed" \
+              -var="attach_server=true" \
+              -var="server_type=${SERVER_TYPE}" \
+              -var="max_hours=${MAX_HOURS}" \
+              -out="${PLAN_BIN}"
+            terraform -chdir="${REHEARSAL_DIR}" show -json "${PLAN_BIN}" > "${PLAN_JSON}"
+            bash scripts/web1-luks-rehearsal-plan-shape.sh "${PLAN_JSON}" seed
+            terraform -chdir="${REHEARSAL_DIR}" apply -input=false "${PLAN_BIN}"
+            VOL_ID="$(terraform -chdir="${REHEARSAL_DIR}" output -raw rehearsal_volume_id)"
+            echo "volume_id=${VOL_ID}" >> "${GITHUB_OUTPUT}"
+          '
+
+      - name: Phase A (seed) — poll Better Stack ClickHouse for seed completion
+        id: seed_poll
+        timeout-minutes: 15
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          HOST_LABEL="${REHEARSAL_PREFIX}${RUN_ID}-seed"
+          SQL="SELECT JSONExtractString(raw, 'message') FROM remote(t520508_soleur_inngest_vector_prd_3_logs) WHERE dt >= now() - INTERVAL 25 MINUTE AND JSONExtractString(raw, 'host_name') = '${HOST_LABEL}' AND JSONExtractString(raw, 'message') LIKE 'SOLEUR_WEB1_LUKS_REHEARSAL phase=seed run_id=${RUN_ID} stage=complete status=ok%' ORDER BY dt DESC LIMIT 1"
+          LINE=""
+          for _i in $(seq 1 36); do
+            LINE="$(doppler run --preserve-env -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh "${SQL}" | tr -d '\r' | head -n 1 || true)"
+            if [[ -n "$LINE" ]]; then
+              break
+            fi
+            sleep 20
+          done
+          if [[ -z "$LINE" ]]; then
+            echo "::error::web1-luks-rehearsal: Phase A seed completion event not observed within 12 minutes"
+            exit 1
+          fi
+          python3 - "$LINE" >> "$GITHUB_OUTPUT" <<'PY'
+          import re, sys
+          msg = sys.argv[1]
+          fields = dict(re.findall(r'([a-z0-9_]+)=([A-Za-z0-9_.:/-]+)', msg))
+          for k in ("attach_seconds", "automount_observed", "luks_uuid", "header_sha256", "sentinel_sha256"):
+              if k not in fields:
+                  raise SystemExit(f"missing field {k} in seed marker")
+          if int(fields["attach_seconds"]) >= 300 or fields["automount_observed"] != "false":
+              raise SystemExit("seed marker invariant failed")
+          for k in ("attach_seconds", "automount_observed", "luks_uuid", "header_sha256", "sentinel_sha256"):
+              print(f"{k}={fields[k]}")
+          PY
+
+      - name: Intermediate Detach (Phase F mirror) — plan, grade, apply, and verify volume unassigned
+        timeout-minutes: 6
+        env:
+          SERVER_TYPE: ${{ inputs.server_type }}
+          MAX_HOURS: ${{ inputs.max_hours }}
+          RUN_ID: ${{ github.run_id }}
+          VOL_ID: ${{ steps.seed_apply.outputs.volume_id }}
+        run: |
+          set -euo pipefail
+          PLAN_BIN="${RUNNER_TEMP}/detach.tfplan"
+          PLAN_JSON="${RUNNER_TEMP}/detach.plan.json"
+          doppler run --preserve-env -p soleur -c prd_terraform -- bash -euo pipefail -c '
+            export TF_VAR_hcloud_token="${HCLOUD_TOKEN:?}"
+            export TF_VAR_betterstack_logs_token="${BETTERSTACK_LOGS_TOKEN:?}"
+            terraform -chdir="${REHEARSAL_DIR}" plan -input=false \
+              -var="rehearsal_run_id=${RUN_ID}" \
+              -var="rehearsal_phase=seed" \
+              -var="attach_server=false" \
+              -var="server_type=${SERVER_TYPE}" \
+              -var="max_hours=${MAX_HOURS}" \
+              -out="${PLAN_BIN}"
+            terraform -chdir="${REHEARSAL_DIR}" show -json "${PLAN_BIN}" > "${PLAN_JSON}"
+            bash scripts/web1-luks-rehearsal-plan-shape.sh "${PLAN_JSON}" detach
+            terraform -chdir="${REHEARSAL_DIR}" apply -input=false "${PLAN_BIN}"
+            python3 - "${VOL_ID}" << "PY"
+            import json, os, sys, urllib.request
+            vid = sys.argv[1]
+            req = urllib.request.Request(
+                f"https://api.hetzner.cloud/v1/volumes/{vid}",
+                headers={"Authorization": f"Bearer {os.environ[\"HCLOUD_TOKEN\"]}"},
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                vol = json.load(resp)["volume"]
+            if vol.get("server") is not None or vol.get("status") != "available":
+                raise SystemExit(f"volume not unassigned after detach: server={vol.get(\"server\")} status={vol.get(\"status\")}")
+            print(f"detach_readback=ok status={vol[\"status\"]} server=null")
+            PY
+          '
+
+      - name: Phase B (adopt) — plan, grade plan-shape, and apply
+        timeout-minutes: 8
+        env:
+          SERVER_TYPE: ${{ inputs.server_type }}
+          MAX_HOURS: ${{ inputs.max_hours }}
+          RUN_ID: ${{ github.run_id }}
+          EXPECTED_LUKS_UUID: ${{ steps.seed_poll.outputs.luks_uuid }}
+          EXPECTED_HEADER_SHA256: ${{ steps.seed_poll.outputs.header_sha256 }}
+          EXPECTED_SENTINEL_SHA256: ${{ steps.seed_poll.outputs.sentinel_sha256 }}
+        run: |
+          set -euo pipefail
+          PLAN_BIN="${RUNNER_TEMP}/adopt.tfplan"
+          PLAN_JSON="${RUNNER_TEMP}/adopt.plan.json"
+          doppler run --preserve-env -p soleur -c prd_terraform -- bash -euo pipefail -c '
+            export TF_VAR_hcloud_token="${HCLOUD_TOKEN:?}"
+            export TF_VAR_betterstack_logs_token="${BETTERSTACK_LOGS_TOKEN:?}"
+            terraform -chdir="${REHEARSAL_DIR}" plan -input=false \
+              -var="rehearsal_run_id=${RUN_ID}" \
+              -var="rehearsal_phase=adopt" \
+              -var="attach_server=true" \
+              -var="server_type=${SERVER_TYPE}" \
+              -var="max_hours=${MAX_HOURS}" \
+              -var="expected_luks_uuid=${EXPECTED_LUKS_UUID}" \
+              -var="expected_header_sha256=${EXPECTED_HEADER_SHA256}" \
+              -var="expected_sentinel_sha256=${EXPECTED_SENTINEL_SHA256}" \
+              -out="${PLAN_BIN}"
+            terraform -chdir="${REHEARSAL_DIR}" show -json "${PLAN_BIN}" > "${PLAN_JSON}"
+            bash scripts/web1-luks-rehearsal-plan-shape.sh "${PLAN_JSON}" adopt
+            terraform -chdir="${REHEARSAL_DIR}" apply -input=false "${PLAN_BIN}"
+          '
+
+      - name: Phase B (adopt) — poll Better Stack ClickHouse and assemble redacted evidence
+        id: adopt_poll
+        timeout-minutes: 15
+        env:
+          RUN_ID: ${{ github.run_id }}
+          SERVER_TYPE: ${{ inputs.server_type }}
+          MAX_HOURS: ${{ inputs.max_hours }}
+          COST_EUR: ${{ steps.validate.outputs.worst_case_vat_incl_eur }}
+          SEED_ATTACH_SECONDS: ${{ steps.seed_poll.outputs.attach_seconds }}
+        run: |
+          set -euo pipefail
+          HOST_LABEL="${REHEARSAL_PREFIX}${RUN_ID}-adopt"
+          SQL="SELECT JSONExtractString(raw, 'message') FROM remote(t520508_soleur_inngest_vector_prd_3_logs) WHERE dt >= now() - INTERVAL 25 MINUTE AND JSONExtractString(raw, 'host_name') = '${HOST_LABEL}' AND JSONExtractString(raw, 'message') LIKE 'SOLEUR_WEB1_LUKS_REHEARSAL phase=adopt run_id=${RUN_ID} stage=complete status=ok%' ORDER BY dt DESC LIMIT 1"
+          LINE=""
+          for _i in $(seq 1 36); do
+            LINE="$(doppler run --preserve-env -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh "${SQL}" | tr -d '\r' | head -n 1 || true)"
+            if [[ -n "$LINE" ]]; then
+              break
+            fi
+            sleep 20
+          done
+          if [[ -z "$LINE" ]]; then
+            echo "::error::web1-luks-rehearsal: Phase B adopt completion event not observed within 12 minutes"
+            exit 1
+          fi
+          EVIDENCE_OUT="${RUNNER_TEMP}/web1-luks-rehearsal-evidence.json"
+          python3 - "$LINE" "$EVIDENCE_OUT" "$SERVER_TYPE" "$MAX_HOURS" "$COST_EUR" "$SEED_ATTACH_SECONDS" <<'PY'
+          import json, re, sys
+          msg, out_path, stype, mh, cost, seed_sec = sys.argv[1:7]
+          fields = dict(re.findall(r'([a-z0-9_]+)=([A-Za-z0-9_.:/-]+)', msg))
+          required = ("profile", "mapper", "attach_seconds", "automount_observed", "blkid_type", "luks_uuid_match", "header_sha256_match", "sentinel_sha256_match")
+          for k in required:
+              if k not in fields:
+                  raise SystemExit(f"missing field {k} in adopt marker")
+          evidence = {
+              "schema": "soleur.web1_luks_rehearsal_evidence.v1",
+              "nonreusable_for_ac2_exact_tuple": True,
+              "server_type": stype,
+              "max_hours": int(mh),
+              "worst_case_vat_incl_eur": float(cost),
+              "seed": {
+                  "status": "ok",
+                  "attach_seconds": int(seed_sec),
+                  "automount_observed": False,
+              },
+              "detach": {
+                  "volume_unassigned_verified": True,
+              },
+              "adopt": {
+                  "status": "ok",
+                  "profile": fields["profile"],
+                  "mapper": fields["mapper"],
+                  "attach_seconds": int(fields["attach_seconds"]),
+                  "automount_observed": fields["automount_observed"] == "true",
+                  "blkid_type": fields["blkid_type"],
+                  "luks_uuid_match": fields["luks_uuid_match"] == "true",
+                  "header_sha256_match": fields["header_sha256_match"] == "true",
+                  "sentinel_sha256_match": fields["sentinel_sha256_match"] == "true",
+              },
+              "teardown": {
+                  "destroy_ok": False,
+                  "surviving_rehearsal_resources": -1,
+              },
+          }
+          with open(out_path, "w", encoding="utf-8") as fh:
+              json.dump(evidence, fh, indent=2, sort_keys=True)
+          PY
+          echo "evidence_path=${EVIDENCE_OUT}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload redacted Layer 2 rehearsal evidence artifact
+        timeout-minutes: 3
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: web1-luks-rehearsal-evidence-${{ github.run_id }}
+          path: ${{ steps.adopt_poll.outputs.evidence_path }}
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Shred runner temporary plan and evidence files
+        if: always()
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          for f in "${RUNNER_TEMP}/seed.tfplan" "${RUNNER_TEMP}/seed.plan.json" "${RUNNER_TEMP}/detach.tfplan" "${RUNNER_TEMP}/detach.plan.json" "${RUNNER_TEMP}/adopt.tfplan" "${RUNNER_TEMP}/adopt.plan.json" "${RUNNER_TEMP}/web1-luks-rehearsal-evidence.json"; do
+            if [[ -f "$f" ]]; then
+              shred -u "$f" 2>/dev/null || rm -f "$f"
+            fi
+          done
+
+  teardown:
+    needs: rehearse
+    if: always() && inputs.mode == 'rehearse'
+    runs-on: ubuntu-24.04
+    environment: web-platform-infra-apply
+    permissions:
+      contents: read
+    concurrency:
+      group: web1-luks-rehearsal-state
+      cancel-in-progress: false
+    # Step sum: 2 + 3 + 3 + 7 + 3 = 18m; ceiling = 28m (+10m margin).
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        timeout-minutes: 3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Load infra credentials (Tier-B)
+        timeout-minutes: 3
+        uses: ./.github/actions/infra-credentials
+        with:
+          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+
+      - name: Destroy disposable rehearsal Terraform state
+        timeout-minutes: 7
+        env:
+          GH_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [[ "$GH_REF" != "refs/heads/main" ]]; then
+            echo "::error::teardown requires refs/heads/main"
+            exit 1
+          fi
+          terraform -chdir="${REHEARSAL_DIR}" init -input=false -lockfile=readonly
+          doppler run --preserve-env -p soleur -c prd_terraform -- bash -euo pipefail -c '
+            export TF_VAR_hcloud_token="${HCLOUD_TOKEN:?}"
+            export TF_VAR_betterstack_logs_token="${BETTERSTACK_LOGS_TOKEN:?}"
+            terraform -chdir="${REHEARSAL_DIR}" destroy -auto-approve -input=false
+          '
+
+      - name: Read-only Hetzner API readback — prove zero surviving rehearsal resources
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          doppler run --preserve-env -p soleur -c prd_terraform -- python3 - "${REHEARSAL_PREFIX}" <<'PY'
+          import json, os, sys, urllib.request
+          prefix = sys.argv[1]
+          tok = os.environ["HCLOUD_TOKEN"]
+          endpoints = [
+              ("servers", "servers", "name"),
+              ("volumes", "volumes", "name"),
+              ("primary_ips", "primary_ips", "name"),
+              ("firewalls", "firewalls", "name"),
+              ("ssh_keys", "ssh_keys", "name"),
+              ("images?type=snapshot", "images", "description"),
+          ]
+          survivors = []
+          for path, key, field in endpoints:
+              req = urllib.request.Request(
+                  f"https://api.hetzner.cloud/v1/{path}",
+                  headers={"Authorization": f"Bearer {tok}"},
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  items = json.load(resp).get(key, [])
+              for item in items:
+                  val = item.get(field) or ""
+                  if isinstance(val, str) and val.startswith(prefix):
+                      survivors.append(f"{key}:{val}")
+          if survivors:
+              print("::error::surviving rehearsal resources found: " + ",".join(survivors), file=sys.stderr)
+              sys.exit(1)
+          print("teardown_readback=ok surviving_rehearsal_resources=0")
+          PY
+
+  teardown_only:
+    if: inputs.mode == 'teardown_only'
+    runs-on: ubuntu-24.04
+    environment: web-platform-infra-apply
+    permissions:
+      contents: read
+    concurrency:
+      group: web1-luks-rehearsal-state
+      cancel-in-progress: false
+    # Step sum: 2 + 3 + 2 + 3 + 7 + 3 = 20m; ceiling = 30m (+10m margin).
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        timeout-minutes: 3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Load infra credentials (Tier-B)
+        timeout-minutes: 3
+        uses: ./.github/actions/infra-credentials
+        with:
+          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+
+      - name: Validate recovery teardown dispatch
+        timeout-minutes: 2
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          GH_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [[ "$GH_REF" != "refs/heads/main" ]]; then
+            echo "::error::teardown_only requires refs/heads/main"
+            exit 1
+          fi
+          if [[ "$CONFIRM" != "REHEARSE-WEB1-LUKS" ]]; then
+            echo "::error::teardown_only requires confirm == REHEARSE-WEB1-LUKS"
+            exit 1
+          fi
+
+      - name: Destroy disposable rehearsal Terraform state (recovery arm)
+        timeout-minutes: 7
+        run: |
+          set -euo pipefail
+          terraform -chdir="${REHEARSAL_DIR}" init -input=false -lockfile=readonly
+          doppler run --preserve-env -p soleur -c prd_terraform -- bash -euo pipefail -c '
+            export TF_VAR_hcloud_token="${HCLOUD_TOKEN:?}"
+            export TF_VAR_betterstack_logs_token="${BETTERSTACK_LOGS_TOKEN:?}"
+            terraform -chdir="${REHEARSAL_DIR}" destroy -auto-approve -input=false
+          '
+
+      - name: Read-only Hetzner API readback — prove zero surviving rehearsal resources
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          doppler run --preserve-env -p soleur -c prd_terraform -- python3 - "${REHEARSAL_PREFIX}" <<'PY'
+          import json, os, sys, urllib.request
+          prefix = sys.argv[1]
+          tok = os.environ["HCLOUD_TOKEN"]
+          endpoints = [
+              ("servers", "servers", "name"),
+              ("volumes", "volumes", "name"),
+              ("primary_ips", "primary_ips", "name"),
+              ("firewalls", "firewalls", "name"),
+              ("ssh_keys", "ssh_keys", "name"),
+              ("images?type=snapshot", "images", "description"),
+          ]
+          survivors = []
+          for path, key, field in endpoints:
+              req = urllib.request.Request(
+                  f"https://api.hetzner.cloud/v1/{path}",
+                  headers={"Authorization": f"Bearer {tok}"},
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  items = json.load(resp).get(key, [])
+              for item in items:
+                  val = item.get(field) or ""
+                  if isinstance(val, str) and val.startswith(prefix):
+                      survivors.append(f"{key}:{val}")
+          if survivors:
+              print("::error::surviving rehearsal resources found: " + ",".join(survivors), file=sys.stderr)
+              sys.exit(1)
+          print("teardown_readback=ok surviving_rehearsal_resources=0")
+          PY

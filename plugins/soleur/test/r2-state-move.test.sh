@@ -126,6 +126,7 @@ S_EXCL=("telegram-bridge/terraform.tfstate")
 S_NATIVE=(
   "factory-orchestrator/terraform.tfstate"
   "web-platform/cf-sandbox-trial/terraform.tfstate"
+  "web1-luks-rehearsal/terraform.tfstate"
 )
 # The validator pins in index order 1-9, the suite's own literal (the oracle the wrapper's
 # SHARED_VALIDATORS is compared to), from the 09:47Z P2 inventory (confirmed 10:17Z after the re-pin):
@@ -2448,7 +2449,7 @@ import json, os, re, sys
 root, wrapper, listfile = sys.argv[1], sys.argv[2], sys.argv[3]
 expected_copy = sys.argv[4].split("\n") if sys.argv[4] else []
 BUCKET = "soleur-terraform-state"
-FLOOR = 11
+FLOOR = 12
 
 wtext = open(wrapper, encoding="utf-8").read()
 def warr(name):

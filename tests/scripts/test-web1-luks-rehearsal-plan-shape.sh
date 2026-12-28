@@ -1,0 +1,329 @@
+#!/usr/bin/env bash
+# tests/scripts/test-web1-luks-rehearsal-plan-shape.sh
+#
+# Offline unit and mutation test suite for:
+#   - scripts/web1-luks-rehearsal-plan-shape.sh (seed, detach, adopt modes)
+#   - tests/scripts/lib/web1-luks-rehearsal-gate.sh (pre-F volume parity + Layer 2 evidence grading)
+#
+# Ref #14081 (Gate G1 Layer 2). Zero cloud credentials, zero network calls, synthesized fixtures only.
+set -uo pipefail
+export TMPDIR="${TMPDIR:-/var/tmp}"
+export LC_ALL=C
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$DIR/../.." && pwd)"
+SCRIPT="$ROOT/scripts/web1-luks-rehearsal-plan-shape.sh"
+GATE_LIB="$ROOT/tests/scripts/lib/web1-luks-rehearsal-gate.sh"
+
+# Canonical copy of plugins/soleur/test/test-helpers.sh's guard.
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
+cases=0
+passes=0
+fails=0
+pass() { passes=$((passes + 1)); printf '  ok   %s\n' "$1"; }
+fail() { fails=$((fails + 1)); printf 'FAIL: %s\n' "$1" >&2; }
+
+# Positive control (ADR-193)
+_p=$passes; _f=$fails
+pass "self-check: pass() increments"
+fail "self-check: fail() increments (expected)"
+if [[ $((passes - _p)) -ne 1 || $((fails - _f)) -ne 1 ]]; then
+  printf '[FATAL] verdict helpers failed to count\n' >&2
+  exit 1
+fi
+passes=$_p; fails=$_f
+
+T="$(mktemp -d "${TMPDIR}/web1-luks-rehearsal-plan-shape.XXXXXX")"
+trap 'rm -rf "$T"' EXIT
+assert_fixture_dir "$T"
+
+# shellcheck source=tests/scripts/lib/web1-luks-rehearsal-gate.sh
+source "$GATE_LIB"
+
+expect_rc() {
+  local label="$1" want_rc="$2"
+  shift 2
+  local out="" got_rc=0
+  out="$("$@" 2>&1)" || got_rc=$?
+  cases=$((cases + 1))
+  if [[ "$got_rc" -eq "$want_rc" ]]; then
+    pass "$label"
+  else
+    fail "$label (expected rc=$want_rc got rc=$got_rc; output=$out)"
+  fi
+}
+
+# Build valid synthesized plans
+cat > "$T/seed-valid.json" <<'JSON'
+{
+  "format_version": "1.2",
+  "resource_changes": [
+    {
+      "address": "hcloud_volume.rehearsal_luks",
+      "type": "hcloud_volume",
+      "change": {
+        "actions": ["create"],
+        "after": {
+          "name": "soleur-web1-luks-rehearsal-900001-luks",
+          "location": "hel1",
+          "format": null,
+          "delete_protection": false
+        }
+      }
+    },
+    {
+      "address": "hcloud_server.rehearsal[0]",
+      "type": "hcloud_server",
+      "change": {
+        "actions": ["create"],
+        "after": {
+          "name": "soleur-web1-luks-rehearsal-900001-seed",
+          "location": "hel1",
+          "server_type": "cpx22"
+        }
+      }
+    },
+    {
+      "address": "hcloud_volume_attachment.rehearsal_luks[0]",
+      "type": "hcloud_volume_attachment",
+      "change": {
+        "actions": ["create"],
+        "after": {
+          "automount": false
+        }
+      }
+    }
+  ]
+}
+JSON
+
+cat > "$T/detach-valid.json" <<'JSON'
+{
+  "format_version": "1.2",
+  "resource_changes": [
+    {
+      "address": "hcloud_volume.rehearsal_luks",
+      "type": "hcloud_volume",
+      "change": { "actions": ["no-op"], "after": {} }
+    },
+    {
+      "address": "hcloud_server.rehearsal[0]",
+      "type": "hcloud_server",
+      "change": { "actions": ["delete"], "after": null }
+    },
+    {
+      "address": "hcloud_volume_attachment.rehearsal_luks[0]",
+      "type": "hcloud_volume_attachment",
+      "change": { "actions": ["delete"], "after": null }
+    }
+  ]
+}
+JSON
+
+cat > "$T/adopt-valid.json" <<'JSON'
+{
+  "format_version": "1.2",
+  "resource_changes": [
+    {
+      "address": "hcloud_volume.rehearsal_luks",
+      "type": "hcloud_volume",
+      "change": { "actions": ["no-op"], "after": {} }
+    },
+    {
+      "address": "hcloud_server.rehearsal[0]",
+      "type": "hcloud_server",
+      "change": {
+        "actions": ["create"],
+        "after": {
+          "name": "soleur-web1-luks-rehearsal-900001-adopt",
+          "location": "hel1",
+          "server_type": "cpx32"
+        }
+      }
+    },
+    {
+      "address": "hcloud_volume_attachment.rehearsal_luks[0]",
+      "type": "hcloud_volume_attachment",
+      "change": {
+        "actions": ["create"],
+        "after": { "automount": false }
+      }
+    }
+  ]
+}
+JSON
+
+# Positive controls
+expect_rc "seed mode admits valid rehearsal-only plan" 0 bash "$SCRIPT" "$T/seed-valid.json" seed
+expect_rc "detach mode admits valid server+attachment delete plan" 0 bash "$SCRIPT" "$T/detach-valid.json" detach
+expect_rc "adopt mode admits valid server+attachment create plan" 0 bash "$SCRIPT" "$T/adopt-valid.json" adopt
+
+# Usage & malformed JSON
+expect_rc "usage error on unknown mode" 64 bash "$SCRIPT" "$T/seed-valid.json" destroy
+printf '{not-json' > "$T/bad.json"
+expect_rc "unparseable JSON fails closed" 1 bash "$SCRIPT" "$T/bad.json" seed
+
+# Seed negative mutations
+jq '.resource_changes[0].change.importing = {"id": "999999"}' "$T/seed-valid.json" > "$T/seed-import.json"
+expect_rc "seed refuses plan carrying importing block" 1 bash "$SCRIPT" "$T/seed-import.json" seed
+
+jq '.resource_changes += [{"address":"hcloud_server_network.rehearsal","type":"hcloud_server_network","change":{"actions":["create"],"after":{}}}]' "$T/seed-valid.json" > "$T/seed-net.json"
+expect_rc "seed refuses hcloud_server_network (prod private-network join)" 1 bash "$SCRIPT" "$T/seed-net.json" seed
+
+jq '.resource_changes += [{"address":"doppler_config.rehearsal","type":"doppler_config","change":{"actions":["create"],"after":{}}}]' "$T/seed-valid.json" > "$T/seed-doppler.json"
+expect_rc "seed refuses doppler_config resource" 1 bash "$SCRIPT" "$T/seed-doppler.json" seed
+
+jq '.resource_changes[0].address = "hcloud_volume.workspaces_luks"' "$T/seed-valid.json" > "$T/seed-prod-addr.json"
+expect_rc "seed refuses non-rehearsal production address" 1 bash "$SCRIPT" "$T/seed-prod-addr.json" seed
+
+jq '.resource_changes[2].change.after.automount = true' "$T/seed-valid.json" > "$T/seed-automount.json"
+expect_rc "seed refuses automount=true on volume attachment" 1 bash "$SCRIPT" "$T/seed-automount.json" seed
+
+jq '.resource_changes[0].change.after.format = "ext4"' "$T/seed-valid.json" > "$T/seed-format.json"
+expect_rc "seed refuses non-null volume format" 1 bash "$SCRIPT" "$T/seed-format.json" seed
+
+jq '.resource_changes[0].change.after.delete_protection = true' "$T/seed-valid.json" > "$T/seed-prot.json"
+expect_rc "seed refuses delete_protection=true on disposable volume" 1 bash "$SCRIPT" "$T/seed-prot.json" seed
+
+jq '.resource_changes[1].change.after.server_type = "cx33"' "$T/seed-valid.json" > "$T/seed-stype.json"
+expect_rc "seed refuses disallowed server_type" 1 bash "$SCRIPT" "$T/seed-stype.json" seed
+
+# Detach negative mutations
+jq '.resource_changes[0].change.actions = ["delete"]' "$T/detach-valid.json" > "$T/detach-vol.json"
+expect_rc "detach refuses deleting rehearsal_luks volume" 1 bash "$SCRIPT" "$T/detach-vol.json" detach
+
+jq '.resource_changes = [.resource_changes[0], .resource_changes[1]]' "$T/detach-valid.json" > "$T/detach-missing-att.json"
+expect_rc "detach refuses plan missing attachment delete" 1 bash "$SCRIPT" "$T/detach-missing-att.json" detach
+
+# Adopt negative mutations
+jq '.resource_changes[0].change.actions = ["delete", "create"]' "$T/adopt-valid.json" > "$T/adopt-vol-replace.json"
+expect_rc "adopt refuses replacing rehearsal_luks volume" 1 bash "$SCRIPT" "$T/adopt-vol-replace.json" adopt
+
+jq '.resource_changes[2].change.after.automount = true' "$T/adopt-valid.json" > "$T/adopt-automount.json"
+expect_rc "adopt refuses automount=true on volume attachment" 1 bash "$SCRIPT" "$T/adopt-automount.json" adopt
+
+jq '.resource_changes[1].change.after.name = "soleur-web1-luks-rehearsal-900001-seed"' "$T/adopt-valid.json" > "$T/adopt-bad-name.json"
+expect_rc "adopt refuses server name without -adopt suffix" 1 bash "$SCRIPT" "$T/adopt-bad-name.json" adopt
+
+jq '.resource_changes[0].change.actions = ["forget"]' "$T/adopt-valid.json" > "$T/adopt-forget.json"
+expect_rc "adopt refuses unknown/forget action verb" 1 bash "$SCRIPT" "$T/adopt-forget.json" adopt
+
+# Pre-F read-only volume metadata parity verifier tests (synthetic IDs only)
+cat > "$T/parity-valid.json" <<'JSON'
+{
+  "schema": "soleur.web1_pref_volume_parity.v1",
+  "rehearsal_volume": {
+    "id": 9000001,
+    "name": "soleur-web1-luks-rehearsal-900001-luks",
+    "location": { "name": "hel1" },
+    "format": null,
+    "status": "available",
+    "linux_device": "/dev/disk/by-id/scsi-0HC_Volume_9000001",
+    "attachment_automount": false,
+    "protection": { "delete": false }
+  },
+  "production_volume": {
+    "id": 9000002,
+    "name": "soleur-web-platform-data-luks",
+    "location": { "name": "hel1" },
+    "format": null,
+    "status": "available",
+    "linux_device": "/dev/disk/by-id/scsi-0HC_Volume_9000002",
+    "attachment_automount": false,
+    "protection": { "delete": true }
+  }
+}
+JSON
+
+expect_rc "pre-F volume parity gate admits valid parity bundle" 0 web1_luks_rehearsal_grade_pref_volume_parity "$T/parity-valid.json"
+
+jq '.rehearsal_volume.id = 9000002 | .rehearsal_volume.linux_device = "/dev/disk/by-id/scsi-0HC_Volume_9000002"' "$T/parity-valid.json" > "$T/parity-same-id.json"
+expect_rc "pre-F parity refuses rehearsal/production ID collision" 1 web1_luks_rehearsal_grade_pref_volume_parity "$T/parity-same-id.json"
+
+jq '.production_volume.protection.delete = false' "$T/parity-valid.json" > "$T/parity-prod-unprot.json"
+expect_rc "pre-F parity refuses unprotected production volume" 1 web1_luks_rehearsal_grade_pref_volume_parity "$T/parity-prod-unprot.json"
+
+jq '.production_volume.format = "ext4"' "$T/parity-valid.json" > "$T/parity-format.json"
+expect_rc "pre-F parity refuses non-null production format" 1 web1_luks_rehearsal_grade_pref_volume_parity "$T/parity-format.json"
+
+jq '.production_volume.attachment_automount = true' "$T/parity-valid.json" > "$T/parity-automount.json"
+expect_rc "pre-F parity refuses production automount=true" 1 web1_luks_rehearsal_grade_pref_volume_parity "$T/parity-automount.json"
+
+jq '.rehearsal_volume.location.name = "fsn1"' "$T/parity-valid.json" > "$T/parity-loc.json"
+expect_rc "pre-F parity refuses non-hel1 location" 1 web1_luks_rehearsal_grade_pref_volume_parity "$T/parity-loc.json"
+
+# Layer 2 evidence artifact grader tests
+cat > "$T/evidence-valid.json" <<'JSON'
+{
+  "schema": "soleur.web1_luks_rehearsal_evidence.v1",
+  "nonreusable_for_ac2_exact_tuple": true,
+  "server_type": "cpx22",
+  "max_hours": 4,
+  "worst_case_vat_incl_eur": 0.14,
+  "seed": {
+    "status": "ok",
+    "attach_seconds": 15,
+    "automount_observed": false
+  },
+  "detach": {
+    "volume_unassigned_verified": true
+  },
+  "adopt": {
+    "status": "ok",
+    "profile": "primary",
+    "mapper": "/dev/mapper/workspaces",
+    "attach_seconds": 12,
+    "automount_observed": false,
+    "blkid_type": "crypto_LUKS",
+    "luks_uuid_match": true,
+    "header_sha256_match": true,
+    "sentinel_sha256_match": true
+  },
+  "teardown": {
+    "destroy_ok": true,
+    "surviving_rehearsal_resources": 0
+  }
+}
+JSON
+
+expect_rc "evidence grader admits complete Layer 2 evidence bundle" 0 web1_luks_rehearsal_grade_evidence "$T/evidence-valid.json"
+
+jq '.adopt.attach_seconds = 300' "$T/evidence-valid.json" > "$T/ev-slow.json"
+expect_rc "evidence grader refuses attach_seconds >= 300" 1 web1_luks_rehearsal_grade_evidence "$T/ev-slow.json"
+
+jq '.adopt.header_sha256_match = false' "$T/evidence-valid.json" > "$T/ev-hdr.json"
+expect_rc "evidence grader refuses mismatched LUKS2 header digest" 1 web1_luks_rehearsal_grade_evidence "$T/ev-hdr.json"
+
+jq '.teardown.surviving_rehearsal_resources = 1' "$T/evidence-valid.json" > "$T/ev-orphan.json"
+expect_rc "evidence grader refuses surviving rehearsal orphans" 1 web1_luks_rehearsal_grade_evidence "$T/ev-orphan.json"
+
+jq '.nonreusable_for_ac2_exact_tuple = false' "$T/evidence-valid.json" > "$T/ev-reuse.json"
+expect_rc "evidence grader refuses missing supplemental-research boundary flag" 1 web1_luks_rehearsal_grade_evidence "$T/ev-reuse.json"
+
+jq '.worst_case_vat_incl_eur = 10.01' "$T/evidence-valid.json" > "$T/ev-cap.json"
+expect_rc "evidence grader refuses spend above EUR 10.00 NTE cap" 1 web1_luks_rehearsal_grade_evidence "$T/ev-cap.json"
+
+MIN_CASES=30
+if [[ "$cases" -lt "$MIN_CASES" ]]; then
+  printf '[FATAL] case count %d below MIN_CASES %d\n' "$cases" "$MIN_CASES" >&2
+  exit 1
+fi
+if [[ $((passes + fails)) -ne "$cases" ]]; then
+  printf '[FATAL] accounting mismatch: passes(%d) + fails(%d) != cases(%d)\n' "$passes" "$fails" "$cases" >&2
+  exit 1
+fi
+if [[ "$fails" -gt 0 ]]; then
+  printf 'test-web1-luks-rehearsal-plan-shape: FAIL (%d/%d failed)\n' "$fails" "$cases" >&2
+  exit 1
+fi
+printf 'test-web1-luks-rehearsal-plan-shape: PASS (%d/%d)\n' "$passes" "$cases"
