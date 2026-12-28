@@ -5,9 +5,29 @@
   "private": true,
   "type": "module",
   "license": "BUSL-1.1",
+  "author": "Jikigai",
+  "homepage": "https://soleur.ai",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jikig-ai/soleur.git",
+    "directory": "packages/dsh-plugin"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "cordis",
+    "soleur",
+    "ai-agents",
+    "ai-cto",
+    "ai-engineering"
+  ],
   "exports": {
     ".": "./index.ts",
-    "./patch": "./cordis.patch.yml"
+    "./patch": "./cordis.patch.yml",
+    "./package.json": "./package.json"
   },
   "files": [
     "README.md",
