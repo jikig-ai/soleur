@@ -465,6 +465,19 @@ describe("classifyRequest: forward", () => {
     for (const [, host, requestTarget] of READS) expect(classify({ method, host, requestTarget }).outcome, requestTarget).toBe("deny");
   });
 
+  // #14892: gh asks this address once a day by itself. It names no repository and no command needs its answer.
+  it.each(["/event-subscriptions", "/event-subscriptions?per_page=1", "/event-subscriptions/", "/%65vent-subscriptions"])("%s never forwards", (requestTarget) => {
+    for (const method of ["GET", "HEAD"]) expect(classify({ host: API_HOST, method, requestTarget }), method).toEqual({ ...deny("not-allowlisted", "no-repository"), class: "unknown" });
+  });
+
+  it.each([
+    [API_HOST, "/event-subscriptions-x"],
+    [API_HOST, "/users/x/event-subscriptions"],
+    [GITHUB_HOST, "/event-subscriptions"],
+  ] as const)("%s %s is another address and still forwards", (host, requestTarget) => {
+    expect(classify({ host, requestTarget })).toEqual(FORWARD);
+  });
+
   // CLO L1 condition 4: receive-pack never forwards. Only the exact fetch shapes of git's endpoints have a route.
   it.each([
     "/info/refs?service=git-receive-pack",

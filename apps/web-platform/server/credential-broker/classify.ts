@@ -409,6 +409,8 @@ function readPaths(target: RequestTarget): readonly string[] {
 /** Git's pack endpoints and the Git LFS API (group 1): behind at most two segments, or three when the last one ends in `.git`. */
 const GIT_ENDPOINT = /^(?:\/[^/]+){0,2}(?:\/[^/]+\.git)?\/(?:git-(?:receive|upload)-pack|(info\/lfs(?:\/.*)?))$/s;
 const GIT_DISCOVERY = "/info/refs";
+/** gh asks this API address by itself, about once a day (#14892). It serves no command of the agent, so nothing is sent for it. */
+const GH_BACKGROUND_PATH = "/event-subscriptions";
 
 /**
  * Whether a request is on a repository's Git LFS API, so its refusal is written for the LFS client (CTO N2). A request-target
@@ -421,7 +423,8 @@ export function isGitLfsTarget(host: GithubInjectHost | null, requestTarget: unk
 }
 
 /**
- * Whether a github.com address keeps its refusal instead of being forwarded, whatever repository it names or fails to name
+ * Whether an address keeps its refusal instead of being forwarded. On the API host: the one gh asks in the background
+ * (`GH_BACKGROUND_PATH`). On github.com, whatever repository it names or fails to name
  * (CTO, review of PR #14745, row 6 as amended). Discovery (`info/refs`, at any depth) without exactly the query of a fetch: it
  * could be a push in another spelling, and receive-pack never forwards (PR-3e, CLO L1 condition 4). Git's pack endpoints, which
  * no GET reads. And the Git LFS API: GitHub answers a request without a credential 401 there (listing locks is a GET), and
@@ -429,6 +432,7 @@ export function isGitLfsTarget(host: GithubInjectHost | null, requestTarget: unk
  * endpoint is a page and still forwards.
  */
 function neverForwards(host: GithubInjectHost, target: RequestTarget): boolean {
+  if (host === API_HOST) return readPaths(target).includes(GH_BACKGROUND_PATH);
   if (host !== GITHUB_HOST) return false;
   return readPaths(target).some((path) => GIT_ENDPOINT.test(path) || (path.endsWith(GIT_DISCOVERY) && target.query !== "service=git-upload-pack"));
 }

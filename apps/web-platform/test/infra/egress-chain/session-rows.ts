@@ -1913,14 +1913,14 @@ ROWS["sdk-release-download"] = () =>
     }),
   );
 
-/** `gh api repos/{owner}/{repo}/actions/jobs/<job_id>/logs`, as the prompt spells it: the log text with its colour sequences, from a host that gets no credential. */
+/** `gh api --allow-escape-sequences repos/{owner}/{repo}/actions/jobs/<job_id>/logs`, as the prompt spells it: the log text with its colour sequences, from a host that gets no credential. */
 ROWS["sdk-actions-log"] = () =>
   sandboxRow(
     "sdk-log",
     ["o/r"],
     (ws) => [
-      step("printed", `cd "${ws}" && git clone -q https://github.com/o/r.git r && cd r && ${prompted("gh api repos/{owner}/{repo}/actions/jobs/<job_id>/logs", { "<job_id>": "7" })}`),
-      step("toFile", `cd "${ws}" && gh api repos/o/r/actions/jobs/7/logs > job.log && sha256sum job.log`),
+      step("printed", `cd "${ws}" && git clone -q https://github.com/o/r.git r && cd r && ${prompted("gh api --allow-escape-sequences repos/{owner}/{repo}/actions/jobs/<job_id>/logs", { "<job_id>": "7" })}`),
+      step("toFile", `cd "${ws}" && gh api --allow-escape-sequences repos/o/r/actions/jobs/7/logs > job.log && sha256sum job.log`),
       step("ghVersion", "gh --version"),
     ],
     (v) => ({
@@ -1969,9 +1969,9 @@ ROWS["sdk-read-commands"] = () =>
           stepIn(ws, checkout, "comments", paged(PAGED_COMMAND.comments, { "<number>": "5" })),
           stepIn(ws, checkout, "runs", prompted("gh api -X GET repos/{owner}/{repo}/actions/runs -f branch=<branch> -f per_page=10 --jq '.workflow_runs[] | [.id, .name, .status, .conclusion] | @tsv'", { "<branch>": "feature" })),
           stepIn(ws, checkout, "jobs", prompted("gh api -X GET repos/{owner}/{repo}/actions/runs/<run_id>/jobs -f per_page=100 --jq '.jobs[] | [.id, .name, .status, .conclusion] | @tsv'", { "<run_id>": "31" })),
-          stepIn(ws, checkout, "diff", prompted('gh api repos/{owner}/{repo}/pulls/<number> -H "Accept: application/vnd.github.diff"', { "<number>": "5" })),
+          stepIn(ws, checkout, "diff", prompted('gh api --allow-escape-sequences repos/{owner}/{repo}/pulls/<number> -H "Accept: application/vnd.github.diff"', { "<number>": "5" })),
           stepIn(ws, checkout, "pulls", graphqlWayOut()),
-          stepIn(ws, checkout, "file", prompted('gh api repos/{owner}/{repo}/contents/<path> -H "Accept: application/vnd.github.raw"', { "<path>": "docs/note.txt" })),
+          stepIn(ws, checkout, "file", prompted('gh api --allow-escape-sequences repos/{owner}/{repo}/contents/<path> -H "Accept: application/vnd.github.raw"', { "<path>": "docs/note.txt" })),
         ];
       }),
       // The prompt: a compare of plain branch names keeps the token.
@@ -2071,6 +2071,8 @@ ROWS["sdk-other-repositories"] = () =>
       step("privateClone", `cd "${ws}" && git clone -q https://github.com/${PRIVATE_REPO}.git priv`),
       step("privateApi", `gh api repos/${PRIVATE_REPO}`),
       step("accountRead", "gh api user"),
+      // What gh 2.108.0 asks by itself about once a day.
+      step("ghBackground", "gh api event-subscriptions"),
       step("ownPage", probeFetchCommand(ws, "https://github.com/o/r/blob/main/README")),
       step("foreignWrite", `gh api -X POST repos/${PUBLIC_REPO}/issues -f title=probe`),
     ],
@@ -2078,8 +2080,9 @@ ROWS["sdk-other-repositories"] = () =>
       ok:
         ["publicClone", "publicFetch", "publicApi"].every((id) => stepOk(v, id)) && ["privateClone", "privateApi", "accountRead", "foreignWrite"].every((id) => failed(v, id)) &&
         v.output.ownPage.includes("HTTP_CODE=404") && showsText(v.output.foreignWrite, REFUSED_FOREIGN_WRITE) && v.upstream.foreignWrite.length === 0 &&
+        failed(v, "ghBackground") && !Object.values(v.upstream).flat().some((u) => u.includes("/event-subscriptions")) &&
         ["publicClone", "publicFetch", "publicApi", "privateClone", "privateApi", "accountRead", "ownPage"].every((id) => v.upstream[id].length > 0 && v.upstream[id].every((u) => u.endsWith(" clean"))),
-      expected: { reads: "sent without a credential; the public ones work", foreignWrite: "refused with the agent text, nothing upstream", ownPage: 404 },
+      expected: { reads: "sent without a credential; the public ones work", foreignWrite: "refused with the agent text, nothing upstream", ghBackground: "refused, nothing upstream", ownPage: 404 },
       observed: {},
     }),
   );

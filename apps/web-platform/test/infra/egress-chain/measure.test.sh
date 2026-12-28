@@ -104,16 +104,16 @@ if [[ "$SUITE" == "session" ]]; then
   # The gh the runner image pins, not the host's: what the rows show about `gh` is what a session's own gh does.
   gh_version="$(sed -n 's/^ARG GH_VERSION=\([0-9.]*\)$/\1/p' "$WP/Dockerfile")"
   [[ "$gh_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup cannot read GH_VERSION from the Dockerfile" >&2; exit 2; }
-  gh_name="gh_${gh_version}_linux_amd64"
+  gh_sha256="$(sed -n 's/^ARG GH_DEB_SHA256=\([0-9a-f]\{64\}\)$/\1/p' "$WP/Dockerfile")"
+  [[ "$gh_sha256" =~ ^[0-9a-f]{64}$ ]] || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup cannot read GH_DEB_SHA256 from the Dockerfile" >&2; exit 2; }
+  gh_deb="gh_${gh_version}_linux_amd64.deb"
   mkdir -m 0755 "$WORK/gh"
-  for file in "$gh_name.tar.gz" "gh_${gh_version}_checksums.txt"; do
-    curl --proto '=https' -fsSL --retry 3 --retry-all-errors -m 120 -o "$WORK/gh/$file" "https://github.com/cli/cli/releases/download/v${gh_version}/$file" \
-      || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup cannot download $file" >&2; exit 2; }
-  done
-  (cd "$WORK/gh" && grep -E "^[0-9a-f]{64}  $gh_name\.tar\.gz\$" "gh_${gh_version}_checksums.txt" | sha256sum -c - >/dev/null) \
-    || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup the gh tarball does not match the release's checksum" >&2; exit 2; }
-  tar -xzf "$WORK/gh/$gh_name.tar.gz" -C "$WORK/gh" --strip-components=2 "$gh_name/bin/gh"
-  export PATH="$WORK/gh:$PATH"
+  curl --proto '=https' -fsSL --retry 5 --retry-all-errors -m 120 -o "$WORK/gh/$gh_deb" "https://github.com/cli/cli/releases/download/v${gh_version}/$gh_deb" \
+    || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup cannot download $gh_deb" >&2; exit 2; }
+  echo "$gh_sha256  $WORK/gh/$gh_deb" | sha256sum -c - >/dev/null \
+    || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup $gh_deb does not match the Dockerfile's sha256" >&2; exit 2; }
+  dpkg-deb -x "$WORK/gh/$gh_deb" "$WORK/gh/package" || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup cannot unpack $gh_deb" >&2; exit 2; }
+  export PATH="$WORK/gh/package/usr/bin:$PATH"
   # The constant spawn path (the hook spawns nothing else): the same bytes, root-owned 0755, as the runner image bakes them.
   inst="/app/bin/egress-injector"
   if [[ ! -f "$inst" ]] || [[ "$(sha256sum "$inst" | cut -d' ' -f1)" != "$want" ]]; then

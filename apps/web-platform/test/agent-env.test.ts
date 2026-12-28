@@ -65,6 +65,8 @@ const EXPECTED_OVERRIDES: Record<string, string> = {
   SOLEUR_DISABLE_REVIEW_SEAT_GUARD: "1",
   // launch-check refuses to file issues or write its report when unattended; a hosted session is unattended (ADR-314).
   LAUNCH_CHECK_HEADLESS: "1",
+  // gh sends usage data to GitHub unless this is set (#14892).
+  GH_TELEMETRY: "false",
   // #9600 git config-carrier pin, applied to every session (git-auth or not): see the describe below.
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: "/usr/local/share/soleur/agent.gitconfig",
@@ -172,6 +174,12 @@ describe("buildAgentEnv", () => {
     const oauthEnv = buildAgentEnv({ value: "oauth-test", scheme: "oauth_token" });
     expect(apiKeyEnv.LAUNCH_CHECK_HEADLESS).toBe("1");
     expect(oauthEnv.LAUNCH_CHECK_HEADLESS).toBe("1");
+  });
+
+  test("gh sends no usage data for both schemes, and an ambient value loses", () => {
+    vi.stubEnv("GH_TELEMETRY", "enabled");
+    expect(buildAgentEnv({ value: "sk-ant-test", scheme: "api_key" }).GH_TELEMETRY).toBe("false");
+    expect(buildAgentEnv({ value: "oauth-test", scheme: "oauth_token" }).GH_TELEMETRY).toBe("false");
   });
 
   test("omits allowlisted vars not present in process.env", () => {

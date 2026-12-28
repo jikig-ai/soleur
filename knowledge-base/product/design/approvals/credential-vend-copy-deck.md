@@ -190,13 +190,13 @@ System prompt text for the agent, in a session with the credential broker on. Ea
   - Open issues and pull requests: `gh api --paginate -X GET repos/{owner}/{repo}/issues -f state=open -f per_page=100 --jq '.[] | [.number, (if .pull_request then "PR" else "issue" end), .title] | @tsv'`
   - One issue: `gh api repos/{owner}/{repo}/issues/<number>`
   - Its comments: `gh api --paginate repos/{owner}/{repo}/issues/<number>/comments --jq '.[] | .user.login, .body'`
-  - Pull request diff: `gh api repos/{owner}/{repo}/pulls/<number> -H "Accept: application/vnd.github.diff"`
-  - One file: `gh api repos/{owner}/{repo}/contents/<path> -H "Accept: application/vnd.github.raw"`
+  - Pull request diff: `gh api --allow-escape-sequences repos/{owner}/{repo}/pulls/<number> -H "Accept: application/vnd.github.diff"`
+  - One file: `gh api --allow-escape-sequences repos/{owner}/{repo}/contents/<path> -H "Accept: application/vnd.github.raw"`
   - Source archive: `gh api repos/{owner}/{repo}/tarball/<ref> > <file>.tgz`
   - Release files: `gh release download <tag> -R <owner>/<repo>`
   - Newest workflow runs of a branch: `gh api -X GET repos/{owner}/{repo}/actions/runs -f branch=<branch> -f per_page=10 --jq '.workflow_runs[] | [.id, .name, .status, .conclusion] | @tsv'`
   - Jobs of a run: `gh api -X GET repos/{owner}/{repo}/actions/runs/<run_id>/jobs -f per_page=100 --jq '.jobs[] | [.id, .name, .status, .conclusion] | @tsv'`
-  - Workflow log of a job: `gh api repos/{owner}/{repo}/actions/jobs/<job_id>/logs`
+  - Workflow log of a job: `gh api --allow-escape-sequences repos/{owner}/{repo}/actions/jobs/<job_id>/logs`
 - The same commands, except the workflow log, read other public repositories without a credential; write that repository's names in place of `{owner}/{repo}`. There, leave out `--paginate`, which can use up a limit that all sessions share. You then get only the first page, so do not call the list complete. Nothing can be changed there.
 - To read with `-f` or `-F`, always add `-X GET`. Without it, `gh api` sends a change, which is refused or asks the Owner for an approval.
 - Every push needs the workspace Owner's approval. Use the `github_push_branch` tool if it is in your tool list, otherwise `git push origin <branch>`. Push to a feature branch only, and never force-push.
