@@ -10,7 +10,7 @@ Plan: `knowledge-base/project/plans/2026-12-28-feat-work-push-after-each-commit-
 
 ## 2. Script
 
-- [ ] 2.1 Create `plugins/soleur/skills/work/scripts/push-after-commit.sh` (skips, default branch, scan, push, rejected push)
+- [ ] 2.1 Create `plugins/soleur/skills/work/scripts/push-after-commit.sh` (skips, one question to the remote, scan, push, diverged remote)
 
 ## 3. `plugins/soleur/skills/work/SKILL.md`
 
