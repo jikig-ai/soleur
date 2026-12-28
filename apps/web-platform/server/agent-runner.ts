@@ -149,6 +149,14 @@ import {
   rewriteAgentAuthFailure,
   type AuthFailureFrame,
 } from "./agent-auth-user-message";
+import {
+  createChatTurnTracker,
+  isErrorResultEcho,
+  reportChatTurnStop,
+  stoppedTurnCopy,
+  withStoppedTurnCopy,
+  type ChatTurnEnd,
+} from "./chat-turn-stop";
 import { resolveSandboxUnixDeny } from "./resolve-sandbox-unix-deny";
 import {
   CREDENTIALS_PROMPT_DIRECTIVE,
@@ -1108,6 +1116,8 @@ async function startAgentSessionInner(
   let fullText = "";
   // #11086 — frame to send after this turn's `stream_end` when the CLI's sign-in failure reply was rewritten (terminal kinds).
   let pendingAuthFrame: AuthFailureFrame | null = null;
+  // #14551 — how the turn ended, for the catch: the SDK throws the vendor's text again after an error result.
+  let turnEnd: ChatTurnEnd | null = null;
   let messagePersisted = false;
   let accumulatedUsage: { input_tokens: number; output_tokens: number; cost_usd: number } = {
     input_tokens: 0,
@@ -2372,6 +2382,7 @@ are the requirements to implement.`;
     // callback (see startAgentSession declarations) so the outer
     // catch's abort branch can read them when the SDK iterator throws.
     let hasStreamedPartials = false;
+    const turnTracker = createChatTurnTracker();
     const streamLeaderId = effectiveLeaderId;
 
     // FR4 (#2861): per-tool_use_id debounce for SDKToolProgressMessage
@@ -2389,6 +2400,8 @@ are the requirements to implement.`;
     for await (const message of q) {
       if (controller.signal.aborted) break;
       void authProbe.observe(message);
+      // #14551 — true for the vendor's own text about a refused or cut turn; the result branch sends ours.
+      const isStopNotice = turnTracker.observe(message);
 
       // Capture session_id from the first message (available on every message)
       if (!session.sessionId && "session_id" in message && message.session_id) {
@@ -2465,6 +2478,8 @@ are the requirements to implement.`;
         }
         continue;
       }
+
+      if (isStopNotice) continue;
 
       if (message.type === "assistant") {
         // #11086 — `authProbe.observe(message)` above already saw the RAW message (this runner has no tap; the probe is called
@@ -2551,7 +2566,31 @@ are the requirements to implement.`;
         //     `failed` only via its own
         //     `updateConversationStatus(..., "failed").catch(...)` chain.
         let assistantPersisted = false;
+        const end = turnTracker.settle(message);
+        turnEnd = end;
         try {
+          if (end.outcome !== null) {
+            reportChatTurnStop({
+              outcome: end.outcome,
+              stopReason: end.stopReason,
+              category: end.category,
+              model: end.model,
+              runner: "agent-runner",
+              conversationId,
+            });
+          }
+          const stopCopy = stoppedTurnCopy(end.outcome);
+          if (stopCopy !== null) {
+            fullText = withStoppedTurnCopy(fullText, stopCopy);
+            // Always live, whatever `hasStreamedPartials` says: the client has not seen this text. It replaces the bubble with
+            // each frame, so the frame carries the whole answer, as it is saved below.
+            sendToClient(userId, {
+              type: "stream",
+              content: fullText,
+              partial: false,
+              leaderId: streamLeaderId,
+            });
+          }
           // Save the full assistant response with leader attribution.
           // PR-B (#3244 §1.5.1): saveMessage signature gained userId first
           // arg for tenant-scoped insert via getFreshTenantClient(userId).
@@ -2566,7 +2605,9 @@ are the requirements to implement.`;
             assistantPersisted = true;
           }
 
-          // Capture cost data from SDK result (per-turn delta). Cache
+          // Capture cost data from SDK result, booked as a per-turn delta
+          // (true for the tokens; `total_cost_usd` is a running total, see
+          // `ClaudeCostMarker.cost_usd`). Cache
           // tokens flow through too (NULL-coerced) — schema 041 added
           // the columns; RPC v2 (migration 042) accepts the 5-arg shape.
           // #9648 B-0 — absent/non-finite SDK cost rides NaN into the
@@ -2623,17 +2664,8 @@ are the requirements to implement.`;
                 cache_creation_input_tokens: cacheCreationDelta,
               },
             },
-            // Cost-attribution marker (plan Phase 1). The SDK result event
-            // reports the model as the key(s) of `modelUsage` (Phase-0 CLI
-            // probe: no top-level `model` field); surface the first, or null.
-            {
-              source: "agent-runner",
-              model:
-                Object.keys(
-                  (message as { modelUsage?: Record<string, unknown> })
-                    .modelUsage ?? {},
-                )[0] ?? null,
-            },
+            // From the assistant messages, not from `modelUsage`: that also lists helper and fallback models, in no useful order.
+            { source: "agent-runner", model: end.model },
             lease.delegationId
               ? {
                   delegationId: lease.delegationId,
@@ -2724,8 +2756,8 @@ are the requirements to implement.`;
           // Shared with the cc-soleur-go terminal via notifyTaskCompleted so the
           // two turn-boundary lineages cannot drift (arch review P1). Fire-and-
           // forget (never throws + self-mirroring).
-          // #11086: a turn that ended in a terminal sign-in failure is not a completion.
-          if (assistantPersisted && !authFailedTurn) {
+          // #11086, #14551: a turn that ended in a terminal sign-in failure, an error, a refusal or a cut answer is not a completion.
+          if (assistantPersisted && !authFailedTurn && !end.failed) {
             void notifyTaskCompleted({
               userId,
               conversationId,
@@ -2833,6 +2865,8 @@ are the requirements to implement.`;
     { resolveAuthMode: makeConversationAuthModeResolver(userId, conversationId) },
   );  // end runWithByokLease
   } catch (err) {
+    // #14551 — the outcome this turn's one event already carries, when `err` is only the SDK repeating its error result.
+    const reportedStop = isErrorResultEcho(err) ? ((turnEnd as ChatTurnEnd | null)?.outcome ?? null) : null;
     if (controller.signal.aborted) {
       // feat-abort-conversation-web PR1 (plan §1.3): the abort branch
       // splits three ways based on `controller.signal.reason`:
@@ -3033,6 +3067,9 @@ are the requirements to implement.`;
         streamEndSent = true;
       }
       throw err;
+    } else if (stoppedTurnCopy(reportedStop) !== null) {
+      // #14551 — the result branch finished this turn: our copy is sent and saved, and the conversation waits for the user.
+      log.info({ conversationId, outcome: reportedStop }, "SDK repeated the error result of a stopped turn");
     } else {
       // Sandbox-STARTUP failures surface as an SDK subprocess process.exit(1)
       // with the failure text merged into `err.message` (Phase-0 spike, #5875 /
@@ -3086,16 +3123,21 @@ are the requirements to implement.`;
         // workspace context.
         reportMissingByokKey(err);
         Sentry.captureException(err);
-      } else if (!isLeaseRefusalReported(err)) {
+      } else if (!isLeaseRefusalReported(err) && reportedStop === null) {
         // #11086/#11599: an unusable stored credential or an unresolved authentication mode was already reported by the lease
         // (feature byok-lease, closed class only); a second raw capture would double the Sentry count for one failed turn
         // (the cc path skips its mirror the same way).
         Sentry.captureException(err);
       }
-      logSessionFailure(log, err, { userId, conversationId }, {
-        refused: "Session refused: stored subscription credential is not usable by the CLI",
-        failed: "Session error",
-      });
+      if (reportedStop !== null) {
+        // WARN without `err`: an ERROR line with one is a second Sentry event.
+        log.warn({ userIdHash: hashUserId(userId), conversationId, outcome: reportedStop }, "Session ended by an error result");
+      } else {
+        logSessionFailure(log, err, { userId, conversationId }, {
+          refused: "Session refused: stored subscription credential is not usable by the CLI",
+          failed: "Session error",
+        });
+      }
       const leaseFrame = authFailureFrameFromLeaseError(err);
       if (leaseFrame !== null) {
         sendToClient(userId, leaseFrame);

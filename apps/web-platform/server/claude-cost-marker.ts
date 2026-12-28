@@ -52,6 +52,11 @@ export type CaptureStatus =
   // Better Stack sums do not read an unpriced turn as a free one.
   | "unpriced";
 
+// #14551 — what one marker means for the two hosted chat sources, `agent-runner` and `cc-soleur-go`: ONE TURN that reached a
+// result, whatever its outcome. To count turns, count markers. `model` is the turn's main model, the same value as the `model`
+// tag of its `chat-turn-stop` event. The token fields cover that turn. `cost_usd` does NOT: the SDK reports the running total
+// of its session, also across a resume (measured on agent-sdk 0.3.354), so never sum it; the maximum per `id` is the cost of
+// the conversation, as long as it stayed on one SDK session.
 export interface ClaudeCostMarker {
   source: ClaudeCostSource;
   model: string | null;

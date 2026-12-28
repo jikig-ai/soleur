@@ -505,4 +505,72 @@ describe("soleur-go-runner resumable cost cap (#9565)", () => {
     mock.finish();
     await flushMicrotasks(5);
   });
+
+  // #14551 — one "capped" event per crossing, although the raise prompt goes out again on every send over the cap.
+  const cappedEvents = () =>
+    mockWarnSilentFallback.mock.calls.filter((c) => c[1]?.op === "chat-turn-stop" && c[1]?.tags?.outcome === "capped");
+
+  async function startCapped(withPrompts = true, cap = 1.0) {
+    mockWarnSilentFallback.mockClear();
+    const mock = createMockQuery();
+    const runner = createSoleurGoRunner({
+      queryFactory: vi.fn<QueryFactory>((args) => {
+        args.setAuthScheme?.("api_key");
+        return mock.query;
+      }),
+      now: () => Date.now(),
+      defaultCostCaps: { perWorkflow: {}, default: cap },
+      ...(withPrompts ? { pendingPrompts: registry, emitInteractivePrompt } : {}),
+    });
+    await runner.dispatch(makeDispatchArgs());
+    const cost = async (totalCostUsd: number) => {
+      mock.emit(makeResult({ totalCostUsd }));
+      await flushMicrotasks(10);
+    };
+    return { mock, runner, cost };
+  }
+
+  it("a crossing is reported once: repeat sends and an invalid answer prompt again without a new event", async () => {
+    const { mock, runner, cost } = await startCapped();
+    await cost(0.5);
+    expect(cappedEvents()).toHaveLength(0);
+    await cost(1.5);
+    expect(cappedEvents()).toHaveLength(1);
+    await runner.dispatch(makeDispatchArgs({ userMessage: "again" }));
+    await runner.dispatch(makeDispatchArgs({ userMessage: "and again" }));
+    runner.applyCostCapRaise({ conversationId: "conv-cap", response: "yes please" });
+    await flushMicrotasks(10);
+    expect(promptEvents.length).toBeGreaterThanOrEqual(3);
+    expect(cappedEvents()).toHaveLength(1);
+    mock.finish();
+    await flushMicrotasks(5);
+  });
+
+  it("crossing the raised cap is a new crossing", async () => {
+    const { mock, runner, cost } = await startCapped();
+    await cost(1.5);
+    expect(runner.applyCostCapRaise({ conversationId: "conv-cap", response: "Raise to $10" })).toBe(true);
+    await cost(2);
+    expect(cappedEvents()).toHaveLength(1);
+    await cost(20);
+    expect(cappedEvents()).toHaveLength(2);
+    mock.finish();
+    await flushMicrotasks(5);
+  });
+
+  it("a crossing with no prompt machinery is reported once too", async () => {
+    const { cost } = await startCapped(false);
+    await cost(1.5);
+    expect(cappedEvents()).toHaveLength(1);
+  });
+
+  it("a conversation that starts over its cap is reported once", async () => {
+    const { mock, runner } = await startCapped(true, 0);
+    await flushMicrotasks(10);
+    await runner.dispatch(makeDispatchArgs({ userMessage: "again" }));
+    await flushMicrotasks(10);
+    expect(cappedEvents()).toHaveLength(1);
+    mock.finish();
+    await flushMicrotasks(5);
+  });
 });

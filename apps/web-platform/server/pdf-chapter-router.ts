@@ -75,17 +75,27 @@ export interface SelectChapterArgs {
    * disambiguation already in place (and tests pinned).
    */
   candidateDocumentTitles?: string[];
+  /** The model for the routing turn. Default: `PDF_ROUTING_MODEL`. */
+  model?: string;
+}
+
+/**
+ * The model that wrote the last assistant message, which after a CLI refusal fallback is not the one asked for. Absent when no
+ * message named one.
+ */
+interface ServedModel {
+  servedModel?: string;
 }
 
 export type SelectChapterResult =
-  | {
+  | ({
       kind: "selected";
       /** 0-based index into `outline`. The user-visible "chapter <N>"
        *  number is `chapterIndex + 1`. */
       chapterIndex: number;
       routingCostUsd: number;
-    }
-  | { kind: "ambiguous"; routingCostUsd: number }
+    } & ServedModel)
+  | ({ kind: "ambiguous"; routingCostUsd: number } & ServedModel)
   /**
    * KD-6 — multi-PDF active context AND the question text does not name
    * exactly one candidate document title. Caller surfaces a synthetic
@@ -96,13 +106,13 @@ export type SelectChapterResult =
    * coverage are wired now so the multi-PDF upgrade lands without a
    * silent-drop on the cross-document path.
    */
-  | {
+  | ({
       kind: "ambiguous-which-document";
       candidateTitles: string[];
       routingCostUsd: number;
-    }
+    } & ServedModel)
   | { kind: "cost-cap-hit"; cap: number; totalCostUsd: number }
-  | { kind: "router-error"; reason: string; routingCostUsd: number };
+  | ({ kind: "router-error"; reason: string; routingCostUsd: number } & ServedModel);
 
 export async function selectChapter(
   args: SelectChapterArgs,
@@ -140,6 +150,7 @@ export async function selectChapter(
 
   let routingCostUsd = 0;
   let assistantText = "";
+  const served: ServedModel = {};
 
   // Drive the SDK turn. Empty `allowedTools` + `maxTurns: 1` keeps the
   // routing turn a single request/response. Errors surface via try/catch
@@ -159,7 +170,7 @@ export async function selectChapter(
     const q = query({
       prompt: routerUserStream(userMessage),
       options: {
-        model: PDF_ROUTING_MODEL,
+        model: args.model ?? PDF_ROUTING_MODEL,
         env,
         systemPrompt,
         // `env` is the server environment (W1, ADR-272) with the model address set to the
@@ -178,6 +189,8 @@ export async function selectChapter(
     for await (const msg of q as AsyncIterable<SDKMessage>) {
       if (msg.type === "assistant") {
         assistantText += extractAssistantText(msg);
+        const model: unknown = msg.message?.model;
+        if (typeof model === "string" && model !== "<synthetic>") served.servedModel = model;
       } else if (msg.type === "result") {
         const cost = (msg as { total_cost_usd?: number }).total_cost_usd;
         if (typeof cost === "number" && cost >= 0) routingCostUsd = cost;
@@ -196,6 +209,7 @@ export async function selectChapter(
       kind: "router-error",
       reason: err instanceof Error ? err.message : String(err),
       routingCostUsd,
+      ...served,
     };
   }
 
@@ -221,11 +235,12 @@ export async function selectChapter(
       kind: "router-error",
       reason: "empty_reply",
       routingCostUsd,
+      ...served,
     };
   }
 
   if (reply.toUpperCase() === AMBIGUOUS_SENTINEL) {
-    return { kind: "ambiguous", routingCostUsd };
+    return { kind: "ambiguous", routingCostUsd, ...served };
   }
 
   // 1. Numeric parse — strict 1-based, must be in range.
@@ -241,6 +256,7 @@ export async function selectChapter(
         kind: "selected",
         chapterIndex: oneBased - 1,
         routingCostUsd,
+        ...served,
       };
     }
   }
@@ -252,11 +268,12 @@ export async function selectChapter(
       kind: "selected",
       chapterIndex: fuzzyHit,
       routingCostUsd,
+      ...served,
     };
   }
 
   // 3. Both parse strategies failed — ambiguous.
-  return { kind: "ambiguous", routingCostUsd };
+  return { kind: "ambiguous", routingCostUsd, ...served };
 }
 
 function extractAssistantText(msg: SDKMessage): string {

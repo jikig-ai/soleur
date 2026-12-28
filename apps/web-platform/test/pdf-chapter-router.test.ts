@@ -199,6 +199,65 @@ describe("selectChapter", () => {
     expect(callArgs?.options?.model).toBe("claude-sonnet-5-5");
   });
 
+  // #14551 — a comparison run passes another model, and must see which model really answered.
+  it("uses the caller's model when one is given", async () => {
+    mockQuery.mockReturnValue(fakeQuery({ text: "1", totalCostUsd: 0.001 }));
+    await selectChapter({
+      question: "anything",
+      outline: sampleOutline,
+      conversationCostState: { totalCostUsd: 0, perConvCap: 0.5 },
+      model: "claude-candidate",
+    });
+    expect(mockQuery.mock.calls[0]?.[0]?.options?.model).toBe("claude-candidate");
+  });
+
+  describe("servedModel", () => {
+    const assistant = (text: string, model?: string) => ({
+      type: "assistant",
+      message: { role: "assistant", model, content: [{ type: "text", text }] },
+    });
+    const run = (messages: unknown[], thrown?: Error) => {
+      mockQuery.mockReturnValue({
+        async *[Symbol.asyncIterator]() {
+          yield* messages;
+          if (thrown) throw thrown;
+          yield { type: "result", subtype: "success", total_cost_usd: 0.001, usage: {}, session_id: "s" };
+        },
+      });
+      return selectChapter({
+        question: "anything",
+        outline: sampleOutline,
+        conversationCostState: { totalCostUsd: 0, perConvCap: 0.5 },
+      });
+    };
+
+    it.each([
+      ["selected", "3"],
+      ["selected", "Deployment"],
+      ["ambiguous", "AMBIGUOUS"],
+      ["ambiguous", "no idea at all, sorry about that"],
+      ["router-error", ""],
+    ])("%s (%j) carries the model that answered", async (kind, text) => {
+      expect(await run([assistant(text, "claude-answered")])).toMatchObject({ kind, servedModel: "claude-answered" });
+    });
+
+    it("is the fallback model when the CLI fell back, and never the CLI's own <synthetic>", async () => {
+      const r = await run([assistant("", "claude-asked"), assistant("3", "claude-fallback"), assistant("", "<synthetic>")]);
+      expect(r).toMatchObject({ kind: "selected", servedModel: "claude-fallback" });
+    });
+
+    it("survives a throw after the answer", async () => {
+      expect(await run([assistant("3", "claude-answered")], new Error("boom"))).toMatchObject({
+        kind: "router-error",
+        servedModel: "claude-answered",
+      });
+    });
+
+    it("is absent when no message named a model", async () => {
+      expect(await run([assistant("3")])).not.toHaveProperty("servedModel");
+    });
+  });
+
   // This call passes no `env`/`sandbox`, so the CLI inherits the server
   // environment (W1, ADR-272). A routing turn needs no tool at all; `tools: []`
   // disables every built-in so a prompt-injected question cannot reach Bash/Read.

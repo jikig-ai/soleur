@@ -48,7 +48,9 @@ const {
   readFileSpy,
   extractPdfTextSpy,
   reportSilentFallbackSpy,
+  warnSilentFallbackSpy,
 } = vi.hoisted(() => ({
+  warnSilentFallbackSpy: vi.fn(),
   selectChapterSpy: vi.fn(),
   readFileSpy: vi.fn(),
   extractPdfTextSpy: vi.fn(),
@@ -76,7 +78,7 @@ vi.mock("@/server/pdf-text-extract", async (importOriginal) => {
 
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: reportSilentFallbackSpy,
-  warnSilentFallback: vi.fn(),
+  warnSilentFallback: warnSilentFallbackSpy,
 }));
 
 import {
@@ -261,6 +263,9 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
       expect(ceiling.cap).toBe(2.0);
       expect(ceiling.totalCostUsd).toBe(2.5);
     }
+    // #14551 — this path does not go through the result message, and reports its crossing too.
+    const capped = warnSilentFallbackSpy.mock.calls.filter((c) => c[1]?.tags?.outcome === "capped");
+    expect(capped).toHaveLength(1);
     expect(readFileSpy).not.toHaveBeenCalled();
   });
 

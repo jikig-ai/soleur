@@ -6372,8 +6372,9 @@ async function dispatchSoleurGoInner(
       // mirrors :3712). Shared helper so the two lineages cannot drift. Guarded
       // on workspacePath: an unresolved workspace can't attribute a workspace-
       // grain row, so skip the nudge rather than emit an unscoped one.
-      // #11086 — a turn that ended in a terminal sign-in failure is not a completion: no "finished" push or inbox card.
-      if (workspacePath && !turn?.authFailure) {
+      // #11086, #14551 — a turn that ended in a terminal sign-in failure, an error, a refusal or a cut answer is not a
+      // completion: no "finished" push or inbox card.
+      if (workspacePath && !turn?.authFailure && !turn?.failed) {
         void notifyTaskCompleted({
           userId,
           conversationId,
@@ -6516,10 +6517,10 @@ async function dispatchSoleurGoInner(
     },
     onResult: (result) => {
       // #3603 W4 — capture per-turn cost telemetry for attachment to the
-      // assistant row that `onTextTurnEnd` writes. `totalCostUsd` is a
-      // per-turn delta (`soleur-go-runner.ts` `handleResultMessage` —
-      // `delta = msg.total_cost_usd ?? 0`), not a cumulative running total,
-      // so the value is safe to attach verbatim. The `turnIndex` tag pins
+      // assistant row that `onTextTurnEnd` writes. `totalCostUsd` is booked
+      // as a per-turn delta, but the SDK reports the running total of its
+      // session, so every turn after the first is over-counted (measured, see
+      // `ClaudeCostMarker.cost_usd`). The `turnIndex` tag pins
       // capture to the active turn so a stale callback arriving after the
       // bump cannot misattribute to a later row.
       state.captureUsage(state.currentTurnIndex(), result.totalCostUsd);
@@ -6564,16 +6565,8 @@ async function dispatchSoleurGoInner(
         conversationId,
         CC_ROUTER_LEADER_ID,
         userId,
-        result,
-        // Cost-attribution marker (plan Phase 1). The cc-soleur-go onResult
-        // callback contract (soleur-go-runner) forwards only the accumulated
-        // `{ totalCostUsd, usage }` — the SDKResultMessage's `modelUsage` is
-        // available one layer up but is not threaded through this callback, so
-        // the marker rides `model: null` here. Attribution gap (not an SDK
-        // limitation): the Phase-3 Admin per-model report is the authoritative
-        // per-model reconciliation; threading the model through the onResult
-        // payload is a tracked follow-up.
-        { source: "cc-soleur-go", model: null },
+        { totalCostUsd: result.totalCostUsd, usage: result.usage },
+        { source: "cc-soleur-go", model: result.model },
         leaseDelegationCtx,
       );
     },

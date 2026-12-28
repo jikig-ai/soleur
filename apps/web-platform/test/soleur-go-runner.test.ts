@@ -589,6 +589,8 @@ describe("soleur-go-runner dispatch (Stage 2.2)", () => {
         cache_read_input_tokens: 0,
         cache_creation_input_tokens: 0,
       },
+      // #14551: no message of this turn named a model.
+      model: null,
     });
   });
 

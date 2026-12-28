@@ -310,4 +310,20 @@ describe("cc-dispatcher — runner events for a terminal sign-in failure (#11086
     await runTurn("command_center", false);
     expect(mockNotifyTaskCompleted).toHaveBeenCalledTimes(1);
   });
+
+  it("a refused or cut turn keeps its text and its stream_end, and is not announced as finished (#14551)", async () => {
+    __setCcRunnerForTests(
+      stubRunner(async ({ events }) => {
+        events.onText("partial\n\nour copy");
+        events.onResult({ totalCostUsd: 0, usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, model: null });
+        events.onTextTurnEnd({ authFailure: false, failed: true });
+      }),
+    );
+    const sendToClient = vi.fn().mockReturnValue(true);
+    await dispatchSoleurGo({ ...BASE, persona: "command_center", sendToClient });
+    expect(mockNotifyTaskCompleted).not.toHaveBeenCalled();
+    expect(frames(sendToClient).map((x) => x.type)).toEqual(expect.arrayContaining(["stream", "stream_end"]));
+    const assistantRows = mockMessagesInsert.mock.calls.map(([row]) => row).filter((r) => r?.role === "assistant");
+    expect(assistantRows.map((r) => r.content)).toEqual(["partial\n\nour copy"]);
+  });
 });
