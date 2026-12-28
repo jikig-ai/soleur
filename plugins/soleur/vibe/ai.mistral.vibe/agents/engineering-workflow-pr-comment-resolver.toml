@@ -1,0 +1,8 @@
+# Generated from agents/engineering/workflow/pr-comment-resolver.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "PR Comment Resolver"
+description = "Use this agent when you need to address comments on pull requests or code reviews by making the requested changes and reporting back on the resolution."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:workflow:pr-comment-resolver (canonical definition: agents/engineering/workflow/pr-comment-resolver.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

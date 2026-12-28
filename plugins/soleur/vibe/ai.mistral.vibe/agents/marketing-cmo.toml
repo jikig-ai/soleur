@@ -1,0 +1,8 @@
+# Generated from agents/marketing/cmo.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "CMO"
+description = "Orchestrates the marketing domain -- assesses marketing posture, creates unified strategy, and delegates to specialist agents (brand, SEO, content, conversion, paid, pricing, retention)."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:marketing:cmo (canonical definition: agents/marketing/cmo.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

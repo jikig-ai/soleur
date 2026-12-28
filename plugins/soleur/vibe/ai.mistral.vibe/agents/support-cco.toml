@@ -1,0 +1,8 @@
+# Generated from agents/support/cco.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "CCO"
+description = "Orchestrates the support domain -- assesses support posture, recommends actions, and delegates to support specialist agents. Use individual support agents for focused tasks; use this agent for cross-cutting support strategy and multi-agent coordination."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:support:cco (canonical definition: agents/support/cco.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

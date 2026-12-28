@@ -1,0 +1,8 @@
+# Generated from agents/engineering/review/observability-coverage-reviewer.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Observability Coverage Reviewer"
+description = "Use this agent when reviewing PRs that add server-side code (routes, server functions, Inngest functions, scripts, infra), code on a non-inspectable execution surface (agent sandbox, container readiness gate, cron worker), or code under `plugins/` that executes on a customer's self-hosted CLI..."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:review:observability-coverage-reviewer (canonical definition: agents/engineering/review/observability-coverage-reviewer.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

@@ -1,0 +1,8 @@
+# Generated from agents/marketing/fact-checker.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Fact Checker"
+description = "Verifies factual claims, statistics, and attributed quotes in drafts by fetching cited URLs and confirming source support. Use soleur:marketing:copywriter for marketing copy; use content-writer for blog articles; use this agent for citation verification."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:marketing:fact-checker (canonical definition: agents/marketing/fact-checker.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

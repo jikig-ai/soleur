@@ -703,13 +703,14 @@ soleur_op_barrier() {
 
 # soleur_op_in_agent_harness
 #   True when this process runs under an agent harness (Claude Code sets CLAUDECODE
-#   and CLAUDE_CODE_ENTRYPOINT, OpenCode sets OPENCODE, and DSH sets DSH_SESSION_ID /
-#   DSH_SHELL / DSH_SOLEUR_RUNTIME in every tool call's environment). A typed `yes` on
-#   a pseudo-terminal is accepted only when this is false. HONEST LIMIT: an agent that
-#   deliberately unsets these names and opens a pty defeats it; that is the
-#   hijacked-agent case the receipt threshold already excludes (ADR-264).
+#   and CLAUDE_CODE_ENTRYPOINT, OpenCode sets OPENCODE, DSH sets DSH_SESSION_ID /
+#   DSH_SHELL / DSH_SOLEUR_RUNTIME, and Mistral Vibe sets VIBE_SESSION in every tool
+#   call's environment). A typed `yes` on a pseudo-terminal is accepted only when this
+#   is false. HONEST LIMIT: an agent that deliberately unsets these names and opens a
+#   pty defeats it; that is the hijacked-agent case the receipt threshold already
+#   excludes (ADR-264).
 soleur_op_in_agent_harness() {
-  [[ -n "${CLAUDECODE:-}" || -n "${CLAUDE_CODE_ENTRYPOINT:-}" || -n "${OPENCODE:-}" || -n "${DSH_SOLEUR_RUNTIME:-}" || -n "${DSH_SESSION_ID:-}" || -n "${DSH_SHELL:-}" ]]
+  [[ -n "${CLAUDECODE:-}" || -n "${CLAUDE_CODE_ENTRYPOINT:-}" || -n "${OPENCODE:-}" || -n "${DSH_SOLEUR_RUNTIME:-}" || -n "${DSH_SESSION_ID:-}" || -n "${DSH_SHELL:-}" || -n "${VIBE_SESSION:-}" ]]
 }
 
 # soleur_op_ack_or_die <prompt>                       [class 2]

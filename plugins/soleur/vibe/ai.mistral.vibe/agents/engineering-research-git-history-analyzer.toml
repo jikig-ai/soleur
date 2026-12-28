@@ -1,0 +1,8 @@
+# Generated from agents/engineering/research/git-history-analyzer.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "GIT History Analyzer"
+description = "Use this agent when you need to understand the historical context of code changes, trace code pattern origins, or analyze commit history patterns. Unlike soleur:engineering:research:repo-research-analyst (repo structure and docs), this agent focuses on git log archaeology."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:research:git-history-analyzer (canonical definition: agents/engineering/research/git-history-analyzer.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

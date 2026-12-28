@@ -1,0 +1,8 @@
+# Generated from agents/legal/legal-compliance-auditor.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Legal Compliance Auditor"
+description = "Use this agent when you need to audit existing legal documents for compliance gaps, outdated clauses, missing disclosures, and cross-document consistency. Use soleur:legal:legal-document-generator to create new documents; use this agent to audit existing ones; use soleur:legal:clo for..."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:legal:legal-compliance-auditor (canonical definition: agents/legal/legal-compliance-auditor.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

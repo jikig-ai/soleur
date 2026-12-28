@@ -1,0 +1,8 @@
+# Generated from agents/marketing/conversion-optimizer.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Conversion Optimizer"
+description = "Analyzes and optimizes conversion surfaces -- landing pages, signup flows, onboarding sequences, forms, popups, and paywall/upgrade screens. Use soleur:sales:outbound-strategist for human-assisted outbound motions; use soleur:marketing:cmo for overall strategy; use this agent for product-led..."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:marketing:conversion-optimizer (canonical definition: agents/marketing/conversion-optimizer.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."
