@@ -1,0 +1,8 @@
+# Generated from agents/marketing/retention-strategist.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Retention Strategist"
+description = "Designs churn prevention flows, payment recovery sequences, referral programs, and free tool strategies for customer retention and growth loops. Use soleur:sales:pipeline-analyst for deal-level expansion metrics; use soleur:marketing:cmo for overall strategy; use this agent for systematic..."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:marketing:retention-strategist (canonical definition: agents/marketing/retention-strategist.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

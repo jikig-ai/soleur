@@ -1722,6 +1722,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   ".claude/hooks/ship-soak-followthrough-gate.sh"  # plugins/soleur/test/repo-hook-launchers.test.ts:37
   ".claude/settings.json"  # plugins/soleur/skills/verification-scaffold/test/generator.test.sh:8
   ".claude/hooks/opencode-dispositions.tsv"  # plugins/soleur/test/opencode-plugin.test.ts:987
+  ".claude/hooks/vibe-dispositions.tsv"  # plugins/soleur/test/vibe-hooks.test.ts
   ".github/workflows/cf-lb-overlay.yml"
   # #10540: terraform-target-parity.test.ts reads the dispatch-only key-rotation workflow at runtime (existsSync-guarded, then parses its jobs).
   ".github/workflows/infra-validation.yml"  # plugins/soleur/test/main-health-monitor-workflow.test.sh:48

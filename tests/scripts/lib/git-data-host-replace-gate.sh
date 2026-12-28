@@ -298,6 +298,9 @@ git_data_host_replace_gate() {
   if [[ "$mode" = rotate ]]; then
     echo "git_data_host_replace_gate: ABORT — plan is NOT the exact scoped git-data-host ROTATE (out-of-scope change, an INCOMPLETE LUKS rotation [volume/passphrase/key must all move together — a new passphrase on the retained volume cannot luksOpen], no server replace, stripped private NIC, an unmounted store, a stripped firewall, or an SSH host key/pin not rotated and re-published)"
   else
+    if [[ "$oos" -gt 0 ]]; then
+      echo "git_data_host_replace_gate: HINT — if the only extra change in the plan above is an in-place UPDATE of hcloud_volume.git_data_luks, a merged change to it has not been applied yet. Let the per-merge apply land it (or the owner-approved apply_target=manual-rerun), then dispatch this again. If that apply was refused, follow its message first."
+    fi
     echo "git_data_host_replace_gate: ABORT — plan is NOT the exact scoped git-data-host recreate (out-of-scope change, a LUKS volume destroy/forget, a LUKS passphrase rotation, no server replace, stripped private NIC, an unmounted store [the volume-attachment not re-created], a stripped firewall, or an SSH host key that was not rotated with the host / a pin that was not re-published)"
   fi
   return 1

@@ -1,0 +1,8 @@
+# Generated from agents/engineering/research/framework-docs-researcher.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Framework Docs Researcher"
+description = "Use this agent when you need to gather documentation and best practices for specific frameworks, libraries, or dependencies. Use soleur:engineering:research:best-practices-researcher for general industry best practices; use this agent for a specific library's docs and source."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:research:framework-docs-researcher (canonical definition: agents/engineering/research/framework-docs-researcher.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

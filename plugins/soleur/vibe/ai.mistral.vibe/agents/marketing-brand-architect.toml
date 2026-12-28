@@ -1,0 +1,8 @@
+# Generated from agents/marketing/brand-architect.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Brand Architect"
+description = "Use this agent when you need to define or refine a brand identity. It guides an interactive workshop covering company identity, positioning, voice and tone, visual direction, and channel-specific guidelines. Outputs a structured brand guide document to knowledge-base/marketing/brand-guide.md."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:marketing:brand-architect (canonical definition: agents/marketing/brand-architect.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

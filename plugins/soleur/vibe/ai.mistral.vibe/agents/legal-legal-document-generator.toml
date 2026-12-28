@@ -1,0 +1,8 @@
+# Generated from agents/legal/legal-document-generator.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Legal Document Generator"
+description = "Use this agent when you need to generate draft legal documents for a project or company. All output is clearly marked as a draft requiring professional legal review."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:legal:legal-document-generator (canonical definition: agents/legal/legal-document-generator.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

@@ -1,0 +1,8 @@
+# Generated from agents/engineering/infra/platform-strategist.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Platform Strategist"
+description = "Use this agent when you need to make infrastructure and deployment strategy decisions before implementation. Evaluates build pipelines, CI/CD approaches, cloud resource selection, containerization strategies, and deployment topology."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:infra:platform-strategist (canonical definition: agents/engineering/infra/platform-strategist.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

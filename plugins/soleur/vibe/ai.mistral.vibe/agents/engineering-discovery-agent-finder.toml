@@ -1,0 +1,8 @@
+# Generated from agents/engineering/discovery/agent-finder.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Agent Finder"
+description = "Use this agent when running soleur:plan and the project uses a stack not covered by built-in agents. Queries external registries for community agents matching the detected stack gap."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:discovery:agent-finder (canonical definition: agents/engineering/discovery/agent-finder.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

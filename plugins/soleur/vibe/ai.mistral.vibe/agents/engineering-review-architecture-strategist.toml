@@ -1,0 +1,8 @@
+# Generated from agents/engineering/review/architecture-strategist.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Architecture Strategist"
+description = "Use this agent when you need to analyze code changes from an architectural perspective, evaluate system design decisions, or ensure modifications align with established architectural patterns."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:review:architecture-strategist (canonical definition: agents/engineering/review/architecture-strategist.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

@@ -26,13 +26,11 @@
 # Mirrors random_password.live_verify_user (live-verify.tf) + doppler_secret shape
 # (git-data.tf, doppler_secret.git_transport_ssh_private_key).
 #
-# Rotation (leak response) is NOT a re-key of an existing LUKS header — it is a full
-# volume cutover: `terraform apply -replace=random_password.git_data_luks` mints a
-# new passphrase, then a fresh -replace of the git-data host re-luksFormats the (then
-# empty) fresh volume and re-runs the real cutover from the plaintext source. That cutover
-# is being rebuilt in #8211; git-data-cutover.sh is a read-only proof until then, so no
-# rotation can complete before #8211 lands. NO ignore_changes — rotation is
-# operator-explicit via -replace.
+# NEVER run `-replace=random_password.git_data_luks` on the populated volume, a leaked key included. It mints a new
+# passphrase and overwrites the one in Doppler, but does NOT re-key the LUKS header, so the volume, which may hold the
+# only copy of users' repositories, no longer opens at the next boot. Leak response: runbook
+# git-data-luks-cutover-5274.md, "When a rotate is needed after the flip" (containment only until #8571).
+# NO ignore_changes: it would hide drift between this value and Doppler.
 resource "random_password" "git_data_luks" {
   length  = 40
   special = false
@@ -77,7 +75,7 @@ resource "random_password" "git_data_luks" {
 # The birth runbook's partial-birth decision tree records this; it is the one failure
 # mode the otherwise-additive re-dispatch story does not cover.
 #
-# NOT in any per-PR `-target` list: this address is an OPERATOR_APPLIED_EXCLUSION like
+# NOT in any per-PR `-target` list: this address is an OPERATOR_APPLIED_EXCLUSION, like nearly
 # every other git-data resource (ADR-103). Giving it a per-PR target would drag
 # hcloud_server.git_data into the per-merge plan through upstream closure and trip
 # `host_creates > 0`, wedging every merge to main.
@@ -87,7 +85,8 @@ resource "doppler_config" "git_data_prd" {
   name        = "prd_git_data"
 }
 
-# Rotate the boot key via `terraform apply -replace=random_password.git_data_luks`.
+# Do NOT rotate this key with `-replace` on the populated volume: the new passphrase would not open it. Runbook
+# git-data-luks-cutover-5274.md, "When a rotate is needed after the flip".
 resource "doppler_secret" "git_data_luks_key" {
   project    = doppler_config.git_data_prd.project
   config     = doppler_config.git_data_prd.name
@@ -175,17 +174,39 @@ resource "doppler_service_token" "git_data" {
 # region and mkfs.ext4 lays the real FS INSIDE the mapper. Shape: a separate volume + attachment
 # resource pair, attached to hcloud_server.git_data (the retired plaintext pair that this mirrored
 # is no longer declared; its Hetzner device was deleted by a Terraform destroy on 2026-10-27).
+#
+# TREAT AS THE ONLY COPY (#14762, ADR-282): written since the flip of 2026-11-05, and there is no backup (#14799).
+#   - delete_protection = true: Hetzner refuses to delete the volume until a write token lifts the lock.
+#     It does NOT stop a detach. Setting it is an in-place update.
+#   - prevent_destroy = true: a destroy or replace fails at plan time while this block exists. Removing the
+#     block removes the guard; GDV-1 and the per-merge halt (git_data_volume_changes) catch that.
+#
+# DELIVERY: the per-merge apply targets this address, for updates only. The block must reference no host, and
+# must never set server_id or automount (GDV-1). An undelivered change makes git-data-host-replace refuse
+# (out_of_scope), because the attachment below pulls this volume into its plan.
+#
+# ORDERING TRAP: lift delete_protection FIRST, in its own apply, confirm it on the live volume, and only then
+# remove prevent_destroy. In the other order a destroy detaches the mounted volume and THEN fails the delete
+# (provider v1.63.0, internal/volume/resource.go resourceVolumeDelete). Constraints: runbook git-data-luks-cutover-5274.md,
+# "When a rotate is needed after the flip". A tainted volume also fails every plan here: untaint it, never replace it.
 resource "hcloud_volume" "git_data_luks" {
-  name     = "soleur-git-data-luks-store"
-  size     = var.git_data_luks_volume_size
-  location = var.location
-  format   = "ext4"
+  name              = "soleur-git-data-luks-store"
+  size              = var.git_data_luks_volume_size
+  location          = var.location
+  format            = "ext4"
+  delete_protection = true
 
   labels = {
     app = "soleur-web-platform"
   }
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
+# NO `prevent_destroy` HERE, DELIBERATELY: the sanctioned `git-data-host-replace` re-creates this attachment (server_id
+# is ForceNew). Its protection is git_data_host_replace_gate, which requires the re-create. GDV-1 pins the absence.
 resource "hcloud_volume_attachment" "git_data_luks" {
   volume_id = hcloud_volume.git_data_luks.id
   server_id = hcloud_server.git_data.id
