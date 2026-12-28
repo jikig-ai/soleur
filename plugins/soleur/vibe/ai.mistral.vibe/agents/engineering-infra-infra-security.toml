@@ -1,0 +1,8 @@
+# Generated from agents/engineering/infra/infra-security.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Infra Security"
+description = "Use this agent when you need to audit domain security posture, configure DNS records, or manage Cloudflare security features (WAF, Workers, Zero Trust) via the Cloudflare MCP server."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:infra:infra-security (canonical definition: agents/engineering/infra/infra-security.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

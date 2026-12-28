@@ -57,6 +57,7 @@ import { ensureScratchSession } from "../test/lib/scratch-session";
 import { gitCleanEnv } from "../test/lib/git-clean-env";
 import { agentIdToPath, pathToAgentId } from "../lib/agent-registry";
 import { PLUGIN_ROOT_TOKEN, walkAgents } from "./sync-opencode-adapter";
+import { agentIdToVibeSubagent } from "./sync-vibe-adapter";
 
 // Bind a per-process scratch session root (#7004, ADR-250) BEFORE anything
 // allocates: this script runs via `bun <file>` (ci.yml), where the bunfig
@@ -73,7 +74,7 @@ const PLUGIN_ROOT = resolve(REPO_ROOT, "plugins/soleur");
 /** Per-call wall-clock cap. A vendor CLI that hangs must not hold the CI job open. */
 export const CLI_TIMEOUT_MS = 90_000;
 
-export type Harness = "codex" | "devin" | "opencode";
+export type Harness = "codex" | "devin" | "opencode" | "vibe";
 
 /**
  * Scratch directories this process created, removed on the way out.
@@ -335,26 +336,171 @@ export function parseDevinSkillsList(raw: string): Map<string, number> {
   return counts;
 }
 
+/**
+ * Expected Vibe skills derived from canonical `skills/<name>/SKILL.md` directories.
+ * Mistral Vibe namespaces plugin skills as `soleur:<name>`.
+ */
+export function expectedVibeSkills(pluginRoot = PLUGIN_ROOT): Map<string, number> {
+  const skillsDir = resolve(pluginRoot, "skills");
+  if (!existsSync(skillsDir)) {
+    throw new Error(`expectedVibeSkills: skills directory does not exist at ${skillsDir}`);
+  }
+  const counts = new Map<string, number>();
+  for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    if (!existsSync(join(skillsDir, entry.name, "SKILL.md"))) continue;
+    counts.set(`soleur:${entry.name}`, 1);
+  }
+  if (counts.size === 0) {
+    throw new Error(`expectedVibeSkills: ${skillsDir} contains no SKILL.md`);
+  }
+  return counts;
+}
+
+/**
+ * Expected Vibe agent ids and types, derived from the canonical `agents/` tree.
+ * Vibe namespaces plugin subagents as `soleur:<hyphen-stem>` with type `"subagent"`.
+ */
+export function expectedVibeAgentModes(pluginRoot = PLUGIN_ROOT): Map<string, string> {
+  const modes = new Map<string, string>();
+  for (const agent of walkAgents(pluginRoot)) {
+    modes.set(agentIdToVibeSubagent(agent.id), "subagent");
+  }
+  return modes;
+}
+
+export interface VibeHookRegistration {
+  name: string;
+  event: string;
+  blocking: boolean;
+  matchesBash?: boolean;
+}
+
+export interface VibeDiscoveryListing {
+  parseable: boolean;
+  skills: Map<string, number>;
+  agents: Map<string, string>;
+  hooks: VibeHookRegistration[];
+  issues: string[];
+}
+
+/** Validate required Soleur Vibe hook registrations and live Bash matcher selection. */
+export function vibeRequiredHookIssues(hooks: readonly VibeHookRegistration[]): string[] {
+  const issues: string[] = [];
+  const preTool = hooks.find(
+    (h) => h.name === "soleur:pre-tool-bash" && h.event === "pre_tool" && h.blocking === true,
+  );
+  if (!preTool) {
+    issues.push("missing required blocking hook soleur:pre-tool-bash (pre_tool)");
+  } else if (preTool.matchesBash === false) {
+    issues.push("soleur:pre-tool-bash matcher does not select file_system.bash under Vibe match_predicate");
+  }
+  const hasSessionStart = hooks.some(
+    (h) => h.name === "soleur:session-start" && h.event === "session_start",
+  );
+  if (!hasSessionStart) {
+    issues.push("missing required hook soleur:session-start (session_start)");
+  }
+  return issues;
+}
+
+/** Parse JSON emitted by the keyless Mistral Vibe `NativePluginResolver` introspection probe. */
+export function parseVibeDiscoveryOutput(raw: string): VibeDiscoveryListing {
+  const empty: VibeDiscoveryListing = {
+    parseable: false,
+    skills: new Map(),
+    agents: new Map(),
+    hooks: [],
+    issues: [],
+  };
+  let payload: unknown;
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    return empty;
+  }
+  if (payload === null || typeof payload !== "object") return empty;
+  const obj = payload as {
+    skills?: unknown;
+    agents?: unknown;
+    hooks?: unknown;
+    issues?: unknown;
+  };
+  if (!Array.isArray(obj.skills) || !Array.isArray(obj.agents)) return empty;
+
+  const skills = new Map<string, number>();
+  for (const s of obj.skills) {
+    if (typeof s === "string" && s.startsWith("soleur:")) {
+      skills.set(s, (skills.get(s) ?? 0) + 1);
+    }
+  }
+
+  const agents = new Map<string, string>();
+  for (const entry of obj.agents as Array<{ name?: unknown; type?: unknown }>) {
+    if (entry === null || typeof entry !== "object") continue;
+    if (typeof entry.name !== "string" || entry.name === "") continue;
+    agents.set(entry.name, typeof entry.type === "string" && entry.type !== "" ? entry.type : "unknown");
+  }
+
+  const hooks: VibeHookRegistration[] = [];
+  if (Array.isArray(obj.hooks)) {
+    for (const h of obj.hooks as Array<{
+      name?: unknown;
+      event?: unknown;
+      blocking?: unknown;
+      matches_bash?: unknown;
+    }>) {
+      if (h === null || typeof h !== "object") continue;
+      if (typeof h.name === "string" && typeof h.event === "string") {
+        hooks.push({
+          name: h.name,
+          event: h.event,
+          blocking: Boolean(h.blocking),
+          ...(typeof h.matches_bash === "boolean" ? { matchesBash: h.matches_bash } : {}),
+        });
+      }
+    }
+  }
+
+  const issues: string[] = [];
+  if (Array.isArray(obj.issues)) {
+    for (const issue of obj.issues) {
+      if (typeof issue === "string" && issue.trim() !== "") issues.push(issue);
+    }
+  }
+
+  return { parseable: true, skills, agents, hooks, issues };
+}
+
 /** Did the listing carry the structure a parse depends on, at all? */
 export function isStructurallyParseable(harness: Harness, raw: string, discovered: Map<string, number>): boolean {
   if (discovered.size > 0) return true;
-  if (harness === "codex") return /<skills_instructions>/.test(raw);
-  if (harness === "opencode") {
-    // The marker is the payload's `data` array. An empty one is a READING, not an
-    // outage: a correct install answers `{location, data: []}` before a session
-    // exists (measurement §11.1), and a total loss must grade exit 1 naming the
-    // missing skills rather than `unparseable-output` (exit 3, UNRESOLVED) — the
-    // same AP-021 inversion the Devin arm below refuses.
-    return parseOpenCodeData(raw) !== undefined;
+  switch (harness) {
+    case "codex":
+      return /<skills_instructions>/.test(raw);
+    case "opencode":
+      // The marker is the payload's `data` array. An empty one is a READING, not an
+      // outage: a correct install answers `{location, data: []}` before a session
+      // exists (measurement §11.1), and a total loss must grade exit 1 naming the
+      // missing skills rather than `unparseable-output` (exit 3, UNRESOLVED) — the
+      // same AP-021 inversion the Devin arm below refuses.
+      return parseOpenCodeData(raw) !== undefined;
+    case "vibe":
+      return parseVibeDiscoveryOutput(raw).parseable;
+    case "devin":
+      // Devin has a structural marker too, and using it is what keeps the two arms
+      // honest. Without it, "the CLI answered and listed NOTHING" — a total loss of
+      // all 102 registrations, the worst regression this gate exists to catch —
+      // graded `unparseable-output` (exit 3, UNRESOLVED) on Devin while the
+      // identical Codex regression graded exit 1 with the names listed. That is the
+      // AP-021 inversion the exit taxonomy below forbids in the other direction,
+      // and it would have been the triage signal for #8574's soak.
+      return /^\s*Available skills:/m.test(raw);
+    default: {
+      const _exhaustive: never = harness;
+      return _exhaustive;
+    }
   }
-  // Devin has a structural marker too, and using it is what keeps the two arms
-  // honest. Without it, "the CLI answered and listed NOTHING" — a total loss of
-  // all 102 registrations, the worst regression this gate exists to catch —
-  // graded `unparseable-output` (exit 3, UNRESOLVED) on Devin while the
-  // identical Codex regression graded exit 1 with the names listed. That is the
-  // AP-021 inversion the exit taxonomy below forbids in the other direction,
-  // and it would have been the triage signal for #8574's soak.
-  return /^\s*Available skills:/m.test(raw);
 }
 
 /**
@@ -438,8 +584,10 @@ export interface ExitInput {
   verdict?: Verdict;
   /** The `GET /api/agent` payload was structurally unreadable (exit 3 UNRESOLVED). */
   agentParseable?: boolean;
-  /** Registered-vs-canonical comparison over `GET /api/agent`. */
+  /** Registered-vs-canonical comparison over `GET /api/agent` (OpenCode) or NativePluginResolver (Vibe). */
   agentVerdict?: AgentVerdict;
+  /** Plugin loader issues or missing required hook registrations (non-empty -> exit 1). */
+  issues?: string[];
 }
 
 export interface ExitResult {
@@ -477,6 +625,13 @@ export function resolveExit(input: ExitInput): ExitResult {
   if (input.probeFailed) return { code: 3, reason: "probe-failed" };
   if (!input.parseable) return { code: 3, reason: "unparseable-output" };
   if (input.agentParseable === false) return { code: 3, reason: "unparseable-agent-output" };
+  if (input.issues && input.issues.length > 0) {
+    // Keep reason strictly numeric/trusted; raw issue strings are emitted inside writeUntrusted().
+    return {
+      code: 1,
+      reason: `plugin-issues: ${input.issues.length}`,
+    };
+  }
   if (input.agentVerdict) {
     const { missing, wrongMode } = input.agentVerdict;
     if (missing.length + wrongMode.length > 0) {
@@ -997,7 +1152,126 @@ function driveOpenCode(pin?: string): { input: ExitInput; raw: string } {
   };
 }
 
-const USAGE = "usage: harness-discovery-smoke.ts --harness codex|devin|opencode [--pin <version>]\n";
+const VIBE_INTROSPECT_PY = [
+  "import json, sys",
+  "from pathlib import Path",
+  "from vibe.core.plugins._native import NativePluginResolver",
+  "from vibe.app_server._hook_matcher import match_predicate, selects_tool",
+  "root = Path(sys.argv[1])",
+  "res = NativePluginResolver(user_roots=(root,)).resolve()",
+  "def ev(v): return getattr(v, 'value', str(v))",
+  "def matches_bash(m): return bool(selects_tool(match_predicate(m), 'file_system.bash')) if m else False",
+  "out = {",
+  "    'plugins': sorted(p.name for p in res.plugins),",
+  "    'skills': sorted(res.skills.keys()),",
+  "    'agents': [{'name': a.name, 'type': ev(a.profile.agent_type)} for a in res.agents],",
+  "    'hooks': [{'name': h.config.name, 'event': ev(h.config.type), 'blocking': bool(h.config.strict), 'matches_bash': matches_bash(h.config.match)} for h in res.runtime_hooks],",
+  "    'issues': [f'{getattr(i, \"code\", \"issue\")}: {getattr(i, \"message\", str(i))}' for i in res.issues],",
+  "}",
+  "print(json.dumps(out))",
+].join("\n");
+
+function resolveVibePython(vibeBin: string): string | undefined {
+  // Check #! shebang first (works even if vibe is copied into /usr/local/bin pointing to a venv python).
+  try {
+    const firstLine = readFileSync(vibeBin, "utf8").split(/\r?\n/, 1)[0] ?? "";
+    if (firstLine.startsWith("#!")) {
+      const interp = firstLine.slice(2).trim().split(/\s+/)[0] ?? "";
+      if (interp && interp !== "/usr/bin/env" && isAbsolute(interp)) {
+        if (statSync(interp).isFile()) {
+          accessSync(interp, constants.X_OK);
+          return interp;
+        }
+      }
+    }
+  } catch {
+    // fall through to sibling lookup
+  }
+  const binDir = dirname(vibeBin);
+  for (const name of ["python", "python3"]) {
+    const candidate = join(binDir, name);
+    try {
+      if (statSync(candidate).isFile()) {
+        accessSync(candidate, constants.X_OK);
+        return candidate;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Keyless Mistral Vibe discovery probe (ADR-359).
+ *
+ * Materializes the Soleur bundle via the user-facing `install-vibe-adapter.ts` into a hermetic
+ * scratch `VIBE_HOME`, disables telemetry, and runs Vibe's own `NativePluginResolver` via the
+ * installed `vibe` package's Python runtime. Zero network calls, zero API keys (#14491 D10).
+ */
+function driveVibe(pin?: string): { input: ExitInput; raw: string } {
+  const bin = resolveBin("vibe");
+  if (!bin) return { input: { cliPresent: false, parseable: false }, raw: "" };
+  const home = scratchDir("harness-discovery-vibe-");
+  const vibeHome = join(home, ".vibe");
+  const pluginsDir = join(vibeHome, "plugins");
+  const targetDir = join(pluginsDir, "soleur");
+  mkdirSync(pluginsDir, { recursive: true });
+  writeFileSync(join(vibeHome, "config.toml"), "enable_telemetry = false\n", "utf8");
+
+  const env = gitCleanEnv({
+    HOME: home,
+    PATH: process.env.PATH ?? "",
+    VIBE_HOME: vibeHome,
+    VIBE_ENABLE_TELEMETRY: "false",
+  });
+  const version = cliVersion(bin, env);
+  if (pin && (!version || version !== pin)) {
+    return { input: { cliPresent: true, parseable: false, version, pin }, raw: "" };
+  }
+
+  const install = run(
+    process.execPath,
+    [resolve(PLUGIN_ROOT, "scripts/install-vibe-adapter.ts"), "--target", targetDir],
+    env,
+  );
+  if (!install.ok) {
+    return { input: { cliPresent: true, installFailed: true, parseable: false, version, pin }, raw: install.out };
+  }
+
+  const vibePython = resolveVibePython(bin);
+  if (!vibePython) {
+    return {
+      input: { cliPresent: true, probeFailed: true, parseable: false, version, pin },
+      raw: `could not locate sibling python interpreter next to ${bin}`,
+    };
+  }
+
+  const probe = run(vibePython, ["-c", VIBE_INTROSPECT_PY, pluginsDir], env, home);
+  const parsed = parseVibeDiscoveryOutput(probe.out);
+  const parseable = isStructurallyParseable("vibe", probe.out, parsed.skills);
+  const usable = probe.ok && parseable;
+  const expectedSkillsMap = expectedVibeSkills(PLUGIN_ROOT);
+  const expectedAgentsMap = expectedVibeAgentModes(PLUGIN_ROOT);
+
+  const issues = [...parsed.issues, ...(usable ? vibeRequiredHookIssues(parsed.hooks) : [])];
+
+  return {
+    input: {
+      cliPresent: true,
+      probeFailed: !probe.ok,
+      parseable,
+      version,
+      pin,
+      verdict: usable ? verdict(expectedSkillsMap, parsed.skills) : undefined,
+      agentParseable: parsed.parseable,
+      ...(usable ? { agentVerdict: agentVerdict(expectedAgentsMap, parsed.agents), issues } : {}),
+    },
+    raw: probe.out,
+  };
+}
+
+const USAGE = "usage: harness-discovery-smoke.ts --harness codex|devin|opencode|vibe [--pin <version>]\n";
 
 /**
  * Argument parsing, PURE and exported so the fail-open cases below are reachable from a unit test.
@@ -1017,8 +1291,8 @@ export function parseArgs(argv: readonly string[]): { harness: Harness; pin?: st
   const hIdx = argv.indexOf("--harness");
   if (hIdx === -1) return { error: "missing --harness" };
   const harness = argv[hIdx + 1];
-  if (harness !== "codex" && harness !== "devin" && harness !== "opencode") {
-    return { error: `--harness must be codex, devin or opencode, got ${JSON.stringify(harness ?? null)}` };
+  if (harness !== "codex" && harness !== "devin" && harness !== "opencode" && harness !== "vibe") {
+    return { error: `--harness must be codex, devin, opencode or vibe, got ${JSON.stringify(harness ?? null)}` };
   }
   const pIdx = argv.indexOf("--pin");
   if (pIdx === -1) return { harness };
@@ -1041,7 +1315,7 @@ function main(): void {
   let input: ExitInput;
   let raw: string;
   try {
-    const arms = { codex: driveCodex, devin: driveDevin, opencode: driveOpenCode } as const;
+    const arms = { codex: driveCodex, devin: driveDevin, opencode: driveOpenCode, vibe: driveVibe } as const;
     ({ input, raw } = arms[harness](pin));
     result = resolveExit(input);
   } finally {
@@ -1050,19 +1324,35 @@ function main(): void {
   }
 
   if (input.verdict) {
-    // Untrusted: `missing`/`extra` members come from directory names in the checkout.
+    // Untrusted: `missing`/`extra`/`issues` members can come from fork-PR directory names or manifests.
     writeUntrusted(
       JSON.stringify(
-        { harness, ...input.verdict, ...(input.agentVerdict ? { agents: input.agentVerdict } : {}) },
+        {
+          harness,
+          ...input.verdict,
+          ...(input.agentVerdict ? { agents: input.agentVerdict } : {}),
+          ...(input.issues && input.issues.length > 0 ? { issues: input.issues } : {}),
+        },
         null,
         2,
       ),
     );
-  } else if (input.agentVerdict) {
-    writeUntrusted(JSON.stringify({ harness, agents: input.agentVerdict }, null, 2));
+  } else if (input.agentVerdict || (input.issues && input.issues.length > 0)) {
+    writeUntrusted(
+      JSON.stringify(
+        {
+          harness,
+          ...(input.agentVerdict ? { agents: input.agentVerdict } : {}),
+          ...(input.issues && input.issues.length > 0 ? { issues: input.issues } : {}),
+        },
+        null,
+        2,
+      ),
+    );
   }
-  // Trusted: every field here is produced by this file.
-  process.stderr.write(`harness-discovery[${harness}]: exit=${result.code} reason=${result.reason}\n`);
+  // Trusted (defense-in-depth sanitized single-line): every field here is produced by this file.
+  const safeReason = sanitizeForLog(result.reason).replace(/\n/g, " ");
+  process.stderr.write(`harness-discovery[${harness}]: exit=${result.code} reason=${safeReason}\n`);
   if (result.code !== 0) {
     // The first 4 KB of raw vendor output, so a red job is diagnosable from the log
     // itself and needs no artifact upload. Untrusted — see `sanitizeForLog`.

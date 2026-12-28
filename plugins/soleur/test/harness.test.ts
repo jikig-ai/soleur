@@ -48,6 +48,8 @@ beforeEach(() => {
     DSH_SHELL: process.env.DSH_SHELL,
     DSH_HOME: process.env.DSH_HOME,
     SOLEUR_DSH_RUNTIME: process.env.SOLEUR_DSH_RUNTIME,
+    VIBE_SESSION: process.env.VIBE_SESSION,
+    VIBE_HOME: process.env.VIBE_HOME,
   };
   delete process.env.CLAUDECODE;
   delete process.env.CODEX_THREAD_ID;
@@ -67,6 +69,8 @@ beforeEach(() => {
   delete process.env.DSH_SHELL;
   delete process.env.DSH_HOME;
   delete process.env.SOLEUR_DSH_RUNTIME;
+  delete process.env.VIBE_SESSION;
+  delete process.env.VIBE_HOME;
 });
 
 afterEach(() => {
@@ -226,6 +230,7 @@ describe("formatSkillInvocation", () => {
       // `toContain("(args:")` still guards the display-form regression.
       ["OPENCODE", ""],
       ["DSH_SOLEUR_RUNTIME", "/"],
+      ["VIBE_SESSION", "/soleur:"],
     ] as const) {
       for (const k of [
         "CLAUDECODE",
@@ -234,6 +239,7 @@ describe("formatSkillInvocation", () => {
         "DEVIN",
         "OPENCODE",
         "DSH_SOLEUR_RUNTIME",
+        "VIBE_SESSION",
       ]) delete process.env[k];
       process.env[env] = "1";
       const out = formatSkillInvocation("plan", "#123");
@@ -558,7 +564,7 @@ describe("routingInstructions", () => {
 
 describe("pollInstructions", () => {
   test("every harness carries the queue-mode exception beside its BEHIND instruction (#9710)", () => {
-    for (const h of ["claude", "grok", "codex", "devin", "opencode", "dsh", "unknown"] as const) {
+    for (const h of ["claude", "grok", "codex", "devin", "opencode", "dsh", "vibe", "unknown"] as const) {
       expect(pollInstructions(h)).toContain("[ship.phase7.queue_wait]");
     }
   });

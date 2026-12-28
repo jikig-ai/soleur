@@ -1,0 +1,8 @@
+# Generated from agents/product/business-validator.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Business Validator"
+description = "Use this agent when you need to validate a business idea through structured market research, competitive analysis, and business model assessment. Use soleur:product:competitive-intelligence for ongoing competitor monitoring; use soleur:product:spec-flow-analyzer for spec gap analysis; use..."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:product:business-validator (canonical definition: agents/product/business-validator.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."
