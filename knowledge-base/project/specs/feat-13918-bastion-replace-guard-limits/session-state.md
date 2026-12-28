@@ -16,7 +16,7 @@ run_health_dir: .soleur/runs/feat-13918-bastion-replace-guard-limits-20261228T20
 - Plan file: knowledge-base/project/plans/2026-12-28-fix-bastion-replace-guard-limits-plan.md
 - Status: complete
 - Plan artifact: complete (selector=branch)
-- cto_spawns=2 (planning phase)
+- cto_spawns=3 (2 planning, 1 review; one over the cap of two, because the owner sends technical forks to the CTO agent)
 - Base: 36216b4000; main CI green there except Infra Validation 52380274205 (web-hosts-generic.test.sh, 294 web-1 IP literals against 292, added by #14832, being fixed on branch fix-s5-web1-ip-ratchet; do not raise the ceiling here)
 
 ### Errors

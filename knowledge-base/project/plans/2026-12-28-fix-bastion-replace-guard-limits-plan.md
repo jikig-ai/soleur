@@ -31,6 +31,11 @@ default (every agent, one per skill and learning) was not run: this is a guard-a
 
 **Checked by running it:** a prototype of D1 on 15 synthetic census bodies and of the `run_at` rule on 7 gave the planned results. No suite was changed or run to completion.
 
+> **Amended 2026-12-29 (review of #14902).** The review rulings change limits 2 and 5 and the power-off evidence below: two live
+> entries that do not show two readable ids refuse, a known id needs a start more than 120 s before the send, a cut connector
+> (`is_pending_reconnect`) is not live, and the runbook holds the power-off commands and proofs. Where this plan differs, the
+> `-r` rows of the branch's `decision-challenges.md` win.
+
 ## Overview
 
 The guard that stops a bastion or web-host replace from removing the only live tunnel connector can today pass in five
@@ -359,6 +364,8 @@ Hetzner call on the web route. `c4-count-parity` was green on this branch on 202
 `ssh.` and `registry.` are dark. A wrong PASS lets a bastion replace, or boot-verify's power-off, remove the host of the only live
 connector. A wrong message is as dangerous: advice that leads to a power-off on bad evidence darkens the tunnel. A wrong refusal blocks a needed replace until one of the ways out holds; on the power-off route it leaves an unproven bastion running and files an issue.
 **If this leaks, the user's data is exposed via:** no new vector. The new read reuses `_bbv_servers_doc`, whose token travels only on curl's stdin and whose body is never printed; the guard prints `off` or a creation time, and connector start times.
+
+**How long, and who notices first:** a wrong PASS stops `deploy.`, `ssh.` and `registry.` until a connector is back: about 3 minutes when the replace succeeds (2026-12-04), until the next good replace when it does not. Layer 3 (the `connector_census` job, every 15 minutes) pages `under_expected` first; a deploy that is waiting fails in its own run (layer 2). A wrong refusal shows in the dispatch's log and summary at once. A power-off on bad evidence is seen by the deploy dial the runbook orders right after it, and undone by the power-on approved beforehand.
 
 - **Brand-survival threshold:** aggregate pattern
 

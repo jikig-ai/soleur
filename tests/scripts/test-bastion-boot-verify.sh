@@ -309,12 +309,14 @@ t "an unreadable server lookup is named as failed (never 'nothing to power off')
 t "a failed lookup's summary says the power-off FAILED, never that the host was powered off" "$([[ "$SUM" == *"power-off FAILED"* && "$SUM" != *"was powered off"* ]]; echo $?)"
 # The connector guard has not judged this server, so the advice names the server check and web-2's connector, in that order,
 # before the power-off (#13918): a power-off on bad evidence darkens deploy., ssh. and registry.
-hand_off_order() { [[ "$1" == *"not in the pre-apply set"*"web-2's connector is live"*"Powering the bastion off to pass the guard"*"only then power that server off"*"leave the server running"* && "$1" != *"off in the Hetzner console now"* ]]; }
+hand_off_order() { [[ "$1" == *"not in the pre-apply set"*"web-2's connector is live"*"Powering the bastion off to pass the guard"*"only then power that server off, on the owner's typed go"*"leave the server running"* && "$1" != *"off in the Hetzner console now"* ]]; }
 t "a failed lookup's error names the server check and web-2's connector before the power-off" "$(hand_off_order "$(grep -F 'could NOT be powered off' <<<"$OUT")"; echo $?)"
 t "the failed summary names the server check and web-2's connector before the power-off" "$(hand_off_order "$(grep -F 'power-off FAILED' <<<"$SUM")"; echo $?)"
 run lookupnoarray 'verdict=not_ready\n' 1 failure BBV_LOOKUP_BODY='{}'
 t "a 200 lookup without a servers array is a failed lookup, not an absent server" "$(lookup_failed_shape; echo $?)"
 run poweroff500 'verdict=not_ready\n' 1 success BBV_POWEROFF_CODE=500
+guard_passed_advice() { local l; for l in "$(grep -F 'the poweroff call for server' <<<"$OUT")" "$(grep -F 'power-off FAILED' <<<"$SUM")"; do [[ "$l" == *"The connector guard passed for server 4242: read its status"*"on the owner's typed go"* && "$l" != *"pre-apply set"* ]] || return 1; done; }
+t "a power-off that failed after the guard passed: the log and the summary give the same advice" "$(guard_passed_advice; echo $?)"
 t "a failed poweroff call is an error naming the manual step, returns 1" "$([[ "$RC" -eq 1 && "$OUT" == *"::error::"*"poweroff"* && "$PO" == failed ]]; echo $?)"
 poweroff_failed_issue_shape() { body_is "bastion-host-create did not reach ready (the power-off FAILED, soleur-bastion may still be running). Run: $RUNU. Recovery is bastion-host-replace. Close when handled." && [[ "$SUM" == *"power-off FAILED"* ]]; }
 t "a failed poweroff: the issue and the summary say the power-off FAILED" "$(poweroff_failed_issue_shape; echo $?)"
@@ -700,8 +702,8 @@ run cg2pass 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WS2" BBV_GATE_RC=
 t "lock=2 + guard exit 0: connector-guard runs on server 4242 and poweroff proceeds" "$([[ "$RC" -eq 1 && "$PO" == powered_off && "$CURL" == *"$POWEROFF"* && "$GATE" == "connector-guard bastion 4242" ]]; echo $?)"
 run cg2refuse 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WS2" BBV_GATE_RC=1
 t "lock=2 + guard exit 1: poweroff is REFUSED (no POST), host left running, alert filed" "$(cg_refused_shape; echo $?)"
-t "lock=2 + guard refusal: alert body warns not to power off until web-2 connector is live" "$(body_is "bastion-host-create did not reach ready (connector guard REFUSED power-off — server 4242 was left running: its connector may be the sole live tunnel connector, or the census or an identity did not read). Run: $RUNU. Do NOT power off soleur-bastion until web-2's connector is live; then replace. Close when handled."; echo $?)"
-t "lock=2 + guard refusal: the recovery line and the summary name both causes" "$([[ "$(grep -F 'Recovery: connector guard REFUSED' <<<"$OUT")" == *"sole live tunnel connector, or the census or an identity did not read"*"restore web-2's connector first"* && "$SUM" == *"sole live tunnel connector, or the census or an identity did not read"*"Do NOT power it off until web-2's connector is confirmed live"* ]]; echo $?)"
+t "lock=2 + guard refusal: alert body warns not to power off until web-2 connector is live" "$(body_is "bastion-host-create did not reach ready (connector guard REFUSED power-off — server 4242 was left running: its connector may be the sole live tunnel connector, or the census, an identity or a file the guard needs did not read). Run: $RUNU. Do NOT power off soleur-bastion until web-2's connector is live; then replace. Close when handled."; echo $?)"
+t "lock=2 + guard refusal: the recovery line and the summary name both causes" "$([[ "$(grep -F 'Recovery: connector guard REFUSED' <<<"$OUT")" == *"sole live tunnel connector, or the census, an identity or a file the guard needs did not read"*"Fix the read that line names, or restore web-2's connector first"* && "$SUM" == *"sole live tunnel connector, or the census, an identity or a file the guard needs did not read"*"Do NOT power it off until web-2's connector is confirmed live"* ]]; echo $?)"
 run cgbadlock 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WSBAD" BBV_GATE_RC=0
 t "malformed holders lock fails closed as refused_connector_guard (no POST, alert filed)" "$(filed && [[ "$RC" -eq 1 && "$PO" == refused_connector_guard && "$CURL" != *POST* && -z "$GATE" ]]; echo $?)"
 run cgnolock 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WSNOLOCK" BBV_GATE_RC=0
@@ -717,11 +719,12 @@ t "non-numeric server id ('none') fails closed in _bbv_connector_guard" "$([[ "$
 BBV_WS="$WS2" BBV_GATE_RC=1 run_po cancelcg 4343
 t "cancel path (_bbv_poweroff direct): lock=2 + guard refusal returns 1, refused_connector_guard, no POST" "$([[ "$RC" -ne 0 && "$POR" == refused_connector_guard && "$CURL" != *POST* && "$GATE" == "connector-guard bastion 4242" ]]; echo $?)"
 BBV_WS="$WS1" BBV_GATE_RC=0
+mrow "the summary's advice ignores that the guard passed" 'may still be running. ${_BBV_ADVICE}' 'may still be running. ${_BBV_BY_HAND}' guard_passed_advice poweroff500 'verdict=not_ready\n' 1 success BBV_POWEROFF_CODE=500
 mrow "the connector guard call dropped from _bbv_poweroff" '  if ! _bbv_connector_guard "$_BBV_SERVER_ID"; then' '  if false; then' cg_refused_shape cg2refuse 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WS2" BBV_GATE_RC=1
 mrow "the expected >= 2 threshold raised to 3" '  if [[ "$expected" -lt 2 ]]; then' '  if [[ "$expected" -lt 3 ]]; then' cg_refused_shape cg2refuse 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WS2" BBV_GATE_RC=1
 
 echo
-MIN_CASES=184  # measured 2026-12-28 (#13918: 181 -> 184, the two hand power-off texts and both causes of a guard refusal); 2026-12-16 (#13915: 169 -> 181, +10 behavioral + 2 mutation rows for _bbv_connector_guard; earlier #13127: 105 -> 169)
+MIN_CASES=186  # measured 2026-12-28 (#13918: 181 -> 186, the hand power-off texts before and after the guard, and the causes of a guard refusal); 2026-12-16 (#13915: 169 -> 181, +10 behavioral + 2 mutation rows for _bbv_connector_guard; earlier #13127: 105 -> 169)
 if [[ "$cases" -lt "$MIN_CASES" ]]; then printf 'test-bastion-boot-verify: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1; fi
 if [[ $((passes + fails)) -ne "$cases" ]]; then printf 'test-bastion-boot-verify: FAIL (accounting: passes+fails=%d != cases=%d)\n' "$((passes + fails))" "$cases" >&2; exit 1; fi
 if [[ "$fails" -gt 0 ]]; then printf 'test-bastion-boot-verify: FAIL (%d of %d assertions failed)\n' "$fails" "$cases" >&2; exit 1; fi

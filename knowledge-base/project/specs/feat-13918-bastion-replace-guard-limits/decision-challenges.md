@@ -1,6 +1,6 @@
 # Decision challenges
 
-Full text: [cto-ruling-2026-12-28.md](./cto-ruling-2026-12-28.md).
+Full text: [cto-ruling-2026-12-28.md](./cto-ruling-2026-12-28.md); on the review findings (`-r` rows): [cto-ruling-2026-12-28-review.md](./cto-ruling-2026-12-28-review.md).
 
 | Item | Class | Ruling |
 |---|---|---|
@@ -24,3 +24,14 @@ Full text: [cto-ruling-2026-12-28.md](./cto-ruling-2026-12-28.md).
 | A non-array conns counted as live | technical | Ruled by CTO agent, 2026-12-28: the guard's count helper keeps only entries whose conns is an array, before the distinct-id step too; the shared classifier is unchanged - `4`, `"x"` and `{"k":1}` count as live today |
 | Boot-verify texts that say to power off at once | technical | Ruled by CTO agent, 2026-12-28: add the web-2 condition to the two boot-verify texts and the runbook sentence, and fix the workflow copies in #12868 PR 1 - the check costs one read, a wrong power-off darkens deploy., ssh. and registry. |
 | One server-state argument instead of status and created | taste | Planner, from the simplicity review: one word, `off`, the created epoch or `-` - an unreadable status then also refuses, which is closer to the ruling |
+| PEND-1-r, a cut connector still listed | technical | Ruled by CTO agent, 2026-12-28: amended - an entry whose conns are all is_pending_reconnect is neither live nor zero, in the guard only; all pending refuses |
+| SEC-2-r / DI-2-r / PAT-5-r, two live entries and an unreadable id | technical | Ruled by CTO agent, 2026-12-28: amended - refuse when fewer than two distinct readable ids serve and one did not read; they may be one connector |
+| SEC-1-r / DI-1-r, the sent time is a receipt time | technical | Ruled by CTO agent, 2026-12-28: amended - the live connector must have started more than 120 s before the send; a send in flight across a restart arrives late |
+| PAT-3-r, two ids sent in one second | technical | Ruled by CTO agent, 2026-12-28: upheld - no separate code; the 120 s margin refuses either pick |
+| UI-3-r, a web host replace beside an entry without conns | technical | Ruled by CTO agent, 2026-12-28: upheld - an accepted false refusal, named in the header and ADR-327 |
+| STR-1-r, the hand power-off runs outside the guard | technical | Ruled by CTO agent, 2026-12-28: upheld - an accepted path with written proofs, the owner's go and a deploy dial; the automated power-off runs the guard first |
+| AN-1-r / UI-1-r / OBS-1-r, the 90-day list | technical | Ruled by CTO agent, 2026-12-28: amended - one query for the one id plus a control query; a list can be cut at a full page |
+| AN-2-r, the power-off and power-on commands | technical | Ruled by CTO agent, 2026-12-28: amended - both are in the runbook under one go; a script would be a new production-write path |
+| UI-2-r / AN-3-r, proof after the power-off | technical | Ruled by CTO agent, 2026-12-28: amended - one successful canary-status.yml run dispatched after the power-off reads success; a census listing proves nothing for minutes |
+| ARCH-1-r, neither proof can hold | technical | Ruled by CTO agent, 2026-12-28: amended - an owner-accepted power-off trial, with the power-on approved beforehand |
+| UI-4-r, run summaries that say to power off now | technical | Ruled by CTO agent, 2026-12-28: amended - the runbook says to ignore them until #12868 PR 1 fixes the workflow texts |

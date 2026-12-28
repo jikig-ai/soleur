@@ -355,42 +355,50 @@ bastion_replace_next_dispatch() {
 #     (#13894 review, CTO rulings 2026-12-10.)
 #     - Recovery (bastion, pin none) is exempt: no bastion is live, so it holds no connector. Nothing else is.
 #     - An unreadable census REFUSES. Zero live connectors PASSES and two or more PASS (a replace then never removes
-#       the only one): neither reads Hetzner or Sentry, so a vendor outage blocks no such replace. Connectors are counted
-#       by distinct client_id (_bhrg_cg_count): one listed twice is one.
-#     - An entry without a conns array may or may not be live. With two or more live connectors beside it nothing
-#       changes; with fewer the census REFUSES as unreadable (#13918).
-#     - A bastion target whose server Hetzner reports `off` PASSES at one live connector, and at an entry without conns,
+#       the only one): neither reads Hetzner or Sentry, so a vendor outage blocks no such replace.
+#     - What counts as live (_bhrg_cg_count; CTO rulings 2026-12-28): an entry with at least one conn that Cloudflare does
+#       not mark is_pending_reconnect. Cloudflare lists a cut connection for several minutes with that mark, so a
+#       connector whose conns all carry it is neither live nor zero. Connectors are counted by distinct client_id: one
+#       listed twice is one. With two live connectors nothing else matters. With fewer, the census REFUSES as unreadable
+#       when an entry has no conns array, when two live entries do not show two readable ids, or when every listed
+#       connector is pending (#13918).
+#     - A bastion target whose server Hetzner reports `off` PASSES at one live connector and at each of those three,
 #       whatever the ids say: an off server runs no connector. A failed census or holders-lock read still refuses first.
 #     - Exactly one live connector: the target is judged. An unread bastion id, or a live entry without one readable
 #       client_id, REFUSES. No bastion id: inert PASS only while the lock reads 1 (the shape before the bastion is a
 #       holder). With the lock >= 2 it is no evidence of "no connector" (its sends may be lost), so it REFUSES as
 #       IDENTITY UNKNOWN, except a bastion target when the live connector started before the pinned server was created
 #       (run_at < created). A known id: the live id equal to it is the bastion's; a bastion target whose id is not live
-#       PASSES only when the live connector started before that send (run_at < sent time), else IDENTITY STALE refuses (a
-#       restart's new id whose send was lost). A connector listed twice counts from its latest start, and every one of its
-#       entries' run_at must read.
+#       PASSES only when the live connector started more than 120 s before that send, else IDENTITY STALE refuses (a
+#       restart's new id whose send was lost). The sent time is Sentry's receipt time: an old id still in flight across a
+#       restart arrives after the new connector's start, by as long as the sender's retry waits (_BHRG_SEND_MARGIN). Two
+#       ids sent in one second are not told apart; the margin refuses either pick. A connector listed twice counts from
+#       its latest start, and every one of its entries' run_at must read.
 #     - The census must not be older than the id: the live and plan forms read the clock before the census and take an id
 #       sent at or after that moment as `unread` (cause=sent_after_census). Otherwise a bastion connector that restarts
 #       between the two reads is judged as the old, already gone id and the guard PASSES (#13918 review). The sent
 #       time is Sentry's receipt time (the event carries none); Sentry's skew against the runner is not measured.
 #     - Lost sends: the id is sent daily (up to 1 h late), so one lost send leaves it at most 49 h old, inside the 72 h
-#       window. Two in a row do not fit: the id then reads as none, and only the proofs above pass.
-#     - Accepted residuals: the census is taken as current, so a dead connector that Cloudflare still lists (an earlier
-#       bastion's included) counts as live, and as another host's when its id is not the sent one; vendor clocks are
-#       compared without a margin; with the lock at 1 a bastion replace with no id passes unproven. Accepted false
-#       refusal: web-2's connector restarted after the bastion was created, and the bastion has no id in 72 h.
-#       Registered is not serving: the census counts registered connectors.
+#       window. Two in a row leave it up to 73 h old, so it can read as none for about an hour before the next send; three
+#       do not fit. It then reads as none, and only the proofs above pass.
+#     - Accepted residuals: a dead connector counts as live only while Cloudflare lists it without is_pending_reconnect
+#       (an earlier bastion's included), and then as another host's when its id is not the sent one; run_at and the
+#       server's creation time are compared without a margin; a sender's wait above about 100 s outlasts the 120 s; with
+#       the lock at 1 a replace with no id passes unproven; the hand power-off in bastion-host.md runs outside this
+#       guard, on written proofs, the owner's go and a deploy dial.
+#     - Accepted false refusals: web-2's connector restarted after the bastion was created, and the bastion has no id in
+#       72 h; a web host replace refuses on an entry without conns even when the one readable live connector is the
+#       bastion's.
 #   bastion_connector_guard_live <target> [pin|-]
 #     The reads, then the guard. Recovery reads nothing. The census first: CF_API_TOKEN (the caller's, else Doppler
 #     soleur/prd_terraform with the caller's DOPPLER_TOKEN) and the tunnel ids (TUNNEL_ACCOUNT_ID / TUNNEL_ID, else
 #     `terraform output` of apps/web-platform/infra), as DR-1 reads them. Only when it reads one live connector (or, for a
-#     bastion target, an entry without conns): the holders lock, for a bastion target the pinned server's state (a Hetzner
-#     read with HCLOUD_TOKEN; `off`, or an entry without conns, ends the reads there), the bastion's server id (the pin on
-#     the bastion route, which the replace gate has proved = API id =
-#     before.id; a Hetzner read with HCLOUD_TOKEN on the web route) and the sent id (Sentry's org events endpoint with
-#     SENTRY_ACTIONS_RO_TOKEN, the infra project, re-filtered client-side on stage, host_name and host_id; a full page
-#     reads as unread). Every read failure prints one `bastion_connector_guard_live: ... cause=<word>` line, never a
-#     credential.
+#     bastion target, an unknown count): the holders lock, for a bastion target the pinned server's state (a Hetzner
+#     read with HCLOUD_TOKEN; `off`, or an unknown count, ends the reads there), the bastion's server id (the pin on
+#     the bastion route, which the replace gate has proved = API id = before.id; a Hetzner read with HCLOUD_TOKEN on the
+#     web route) and the sent id (Sentry's org events endpoint with SENTRY_ACTIONS_RO_TOKEN, the infra project,
+#     re-filtered client-side on stage, host_name and host_id; a full page reads as unread). Every read failure prints one
+#     `bastion_connector_guard_live: ... cause=<word>` line, never a credential.
 #   Called from the plan step of bastion-host-replace.yml and the web_host_replace plan step of
 #   apply-web-platform-infra.yml; test-bastion-host-replace-gate.sh's route sweep requires every job that replaces
 #   hcloud_server.bastion or a web host to call it before its apply.
@@ -412,6 +420,11 @@ if ((_bhrg_o_e)); then set -e; fi
 if ((_bhrg_o_u)); then set -u; fi
 if ((_bhrg_o_p)); then set -o pipefail; fi
 unset _bhrg_o_e _bhrg_o_u _bhrg_o_p
+# How long before the bastion's send another host's connector must have started. Measured 2026-12-28: the sender's
+# `--retry 1` waits out a Retry-After that its `-m 8` does not cap, so 60 s of Retry-After make about 77 s.
+_BHRG_SEND_MARGIN=120
+# The entries that are live: at least one conn not marked is_pending_reconnect (an absent mark reads as live).
+_BHRG_SERVING='select((.conns | type) == "array" and any(.conns[]; (try .is_pending_reconnect catch null) != true))'
 _BHRG_UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 
 _bhrg_cg_abort() { echo "${1}: ABORT — ${2} NOTHING HAS BEEN DESTROYED — this guard runs before the apply."; }
@@ -422,25 +435,30 @@ _bhrg_cg_args_ok() {
   [[ "${1:-}" == bastion ]] && _bhrg_pin_ok "${2-}"
 }
 
-# _bhrg_cg_count <code> <body>: `<verdict> <n>`, the one count the verdict and the judge both use (#13918 limits 2 and 3).
-# The shared classifier counts entries, and any conns with a length; this counts connectors: only entries whose conns is an
-# array, and one client_id once when every id reads (never more than there are entries). `conns_missing -1`: fewer than two
-# are live and some entry has no conns array, so whether that one is live is unknown.
+# _bhrg_cg_count <code> <body>: `<verdict> <n> <serving> <pending>`, the one count the verdict and the judge both use; the
+# rules are in the header. serving and pending count listed entries, for the log. Every verdict but `ok` has n = -1, so no
+# count test can match it: census_unavailable, conns_missing, ids_unreadable, all_pending. The raw body goes through the
+# shared classifier first: `.result[]` also walks an object, which would read as an empty census, and that PASSES.
 _bhrg_cg_count() {
-  local code="${1-}" body="${2-}" v n kept ids k=0
+  local code="${1-}" body="${2-}" v n out
   read -r v n <<<"$(classify_connector_census "$code" "$body")"
   if [[ "$v" == census_unavailable ]]; then echo "$v $n"; return 0; fi
-  kept="$(jq -c '.result |= map(select((.conns | type) == "array"))' <<<"$body" 2>/dev/null)" || kept=""
-  read -r v n <<<"$(classify_connector_census "$code" "$kept")"
-  if ids="$(census_live_client_ids "$kept")" && [[ -n "$ids" ]]; then k="$(grep -c . <<<"$ids")"; fi
-  if [[ "$k" -ge 1 && "$k" -lt "$n" ]]; then n="$k"; fi
-  if [[ "$n" == 0 || "$n" == 1 ]] && ! jq -e 'all(.result[]; (.conns | type) == "array")' <<<"$body" >/dev/null 2>&1; then
-    v=conns_missing n=-1
-  fi
-  echo "$v $n"
+  out="$(jq -r 'def ids: [.[] | (try .client_id catch null)];
+    def readable: type == "string" and test("\\A[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\z");
+    ([.result[] | select((.conns | type) == "array" and (.conns | length) > 0)] | length) as $listed
+    | [.result[] | '"$_BHRG_SERVING"' | .conns] as $s | ($s | length) as $n
+    | ([$s[] | ids[] | select(readable)] | unique | length) as $k
+    | (if $k >= 2 and $n >= 2 then "ok \([$k, $n] | min)"
+       elif any(.result[]; (.conns | type) != "array") then "conns_missing -1"
+       elif $n >= 2 and any($s[]; any(ids[]; readable | not)) then "ids_unreadable -1"
+       elif $n == 0 and $listed > 0 then "all_pending -1"
+       else "ok \([$n, 1] | min)" end) + " \($n) \($listed - $n)"' <<<"$body" 2>/dev/null)" || out=""
+  [[ "$out" =~ ^[a-z_]+\ (-1|[0-9]+)\ [0-9]+\ [0-9]+$ ]] || out="census_unavailable -1"
+  echo "$out"
 }
 
-# _bhrg_cg_starts <body>: one `<client_id|?> <epoch|unread>` line per live entry, in the answer's order: when it started
+# _bhrg_cg_starts <body>: one `<client_id|?> <epoch|unread>` line per listed entry, pending ones too (a later start is the
+# refusing side), in the answer's order: when it started
 # (run_at). A missing, malformed or zero-date run_at is unread; `?` is an entry without exactly one readable client_id.
 _bhrg_cg_starts() {
   jq -r '.result[] | select((.conns | type) == "array" and (.conns | length) > 0)
@@ -452,7 +470,7 @@ _bhrg_cg_starts() {
 
 bastion_connector_guard() {
   local target="${1-}" pin="${2-}" code="${3-}" body="${4-}" bid="${5-}" expected="${6-}" bt="${7-}" st="${8--}" g=bastion_connector_guard
-  local v n ids k=0 short live ra starts created off=0 wayout=""
+  local v n serving pending ids k=0 short live ra starts reread="" wayout=""
   if ! _bhrg_cg_args_ok "$target" "$pin"; then
     _bhrg_cg_abort "$g" "argument malformed: the target is bastion with a pin (a server id or none) or web-<n> with the pin '-'."
     return 1
@@ -471,39 +489,41 @@ bastion_connector_guard() {
     _bhrg_cg_abort "$g" "CENSUS UNREADABLE: scripts/tunnel-connector-census.sh did not load, so the census cannot be judged."
     return 1
   fi
-  read -r v n <<<"$(_bhrg_cg_count "$code" "$body")"
-  if [[ "$target" == bastion && "$st" == off ]]; then off=1; fi
+  read -r v n serving pending <<<"$(_bhrg_cg_count "$code" "$body")"
   if [[ "$target" == bastion ]]; then
-    wayout=" Or, only once web-2's connector is confirmed to be the live one (bastion-host.md 'Powering the bastion off to pass the guard'), power soleur-bastion off: a bastion replace then passes."
+    wayout=" Or, only once web-2's connector is confirmed to be the live one (bastion-host.md 'Powering the bastion off to pass the guard'), power soleur-bastion off on the owner's typed go: a bastion replace then passes."
   fi
   starts=""; [[ "$v" == census_unavailable ]] || starts="$(_bhrg_cg_starts "$body")" || starts=""
   if [[ -n "$starts" ]]; then echo "${g}: run_at $(sed -E 's/^([^ ]{1,8})[^ ]* /\1=/' <<<"$starts" | paste -sd' ' -)"; fi
-  if [[ "$v" == conns_missing ]]; then
-    if ((off)); then  # conns_missing
-      echo "${g}: PASS — soleur-bastion (server ${pin}) is off, so it runs no connector and this replace removes none."
-      return 0
-    fi
-    _bhrg_cg_abort "$g" "CENSUS UNREADABLE: a listed entry has no conns array, so whether it is live is unknown, and fewer than two others are live. Re-dispatch; if it repeats, bring a second connector live, which passes whatever that entry is.${wayout} If it still repeats, take it to the owner."
-    return 1
-  fi
-  if [[ "$v" == census_unavailable || ! "$n" =~ ^[0-9]+$ ]]; then
+  if [[ "$v" == census_unavailable || ! "$n" =~ ^(-1|[0-9]+)$ ]]; then
     _bhrg_cg_abort "$g" "CENSUS UNREADABLE: the tunnel's connections did not read (http=${code//[^0-9]/}, verdict ${v:-none}), so whether ${target}'s connector is the only live one is unknown. An unreadable census is never zero connectors. With http=200 the body was cut or is not a census: re-dispatch. Otherwise fix the read the cause line above names, or wait if curl retries that cause, then re-dispatch."
     return 1
   fi
-  ids="$(census_live_client_ids "$body")" || ids=""
+  ids="$(census_live_client_ids "$(jq -c ".result |= map(${_BHRG_SERVING})" <<<"$body" 2>/dev/null)")" || ids=""
   [[ -z "$ids" ]] || k="$(grep -c . <<<"$ids" || true)"  # ids is non-empty here, so grep -c counts >= 1
   short="$(cut -c1-8 <<<"$ids" | paste -sd, -)"
-  echo "${g}: target=${target} live=${n} ids=${short} bastion_id=${bid:0:8} expected=${expected}"
+  echo "${g}: target=${target} live=${n/#-1/unknown} ids=${short} bastion_id=${bid:0:8} expected=${expected} serving=${serving} pending=${pending}"
+  if [[ "$target" == bastion && "$st" == off ]] && (( n == 1 || n == -1 )); then
+    echo "${g}: PASS — soleur-bastion (server ${pin}) is off, so it runs no connector and this replace removes none."
+    return 0
+  fi
+  case "$v" in
+    conns_missing)
+      _bhrg_cg_abort "$g" "CENSUS UNREADABLE: a listed entry has no conns array, so whether it is live is unknown, and fewer than two others are live. Re-dispatch; if it repeats, bring a second connector live, which passes whatever that entry is.${wayout} If it still repeats, take it to the owner."
+      return 1 ;;
+    ids_unreadable)
+      _bhrg_cg_abort "$g" "CENSUS UNREADABLE: two or more live entries but fewer than two readable client_ids, so they may be one connector. Re-dispatch; if it repeats, take it to the owner.${wayout}"
+      return 1 ;;
+    all_pending)
+      _bhrg_cg_abort "$g" "CENSUS UNREADABLE: every listed connector is disconnected and Cloudflare still tracks it (is_pending_reconnect). That is not zero connectors. Wait 10 minutes, re-dispatch; if it repeats, take it to the owner."
+      return 1 ;;
+  esac
   if [[ "$n" -eq 0 ]]; then
     echo "${g}: PASS — 0 live connectors: the tunnel is already dark, and this replace removes none."
     return 0
   fi
   if [[ "$n" -ge 2 ]]; then
     echo "${g}: PASS — ${target}'s connector is not the only live one (live=${n}); no identity read is needed."
-    return 0
-  fi
-  if ((off)); then
-    echo "${g}: PASS — soleur-bastion (server ${pin}) is off, so it runs no connector and this replace removes none."
     return 0
   fi
   if [[ "$bid" == unread ]]; then
@@ -532,11 +552,11 @@ bastion_connector_guard() {
         echo "${g}: PASS — bastion holds no live connector (the one live connector started before this server was created: run_at ${ra}, created ${st}), so this replace removes none."
         return 0
       fi
-      created="$st"; [[ "$created" != - ]] || created=unread
-      _bhrg_cg_abort "$g" "IDENTITY UNKNOWN: ${expected} committed holders, one live connector (client_id ${live:0:8}) and no bastion id in 72 h, so it may be the bastion's own with its id sends lost. It is provably another host's only if it started before this server was created: created ${created}, run_at ${ra}. Bring a second connector live, or wait for the bastion's next daily send (bastion-connector-id.timer), then re-dispatch.${wayout}"
+      [[ "$st" != - ]] || reread="The server's state did not read (the cause line above says why): fix that read if it names one, and re-dispatch first. Otherwise: "
+      _bhrg_cg_abort "$g" "IDENTITY UNKNOWN: ${expected} committed holders, one live connector (client_id ${live:0:8}) and no bastion id in 72 h, so it may be the bastion's own with its id sends lost. It is provably another host's only if it started before this server was created: created ${st/#-/unread}, run_at ${ra}. ${reread}Bring a second connector live, or wait for the bastion's next daily send (bastion-connector-id.timer), then re-dispatch.${wayout}"
       return 1
     fi
-    _bhrg_cg_abort "$g" "IDENTITY UNKNOWN: ${expected} committed holders, one live connector (client_id ${live:0:8}) and no bastion id in 72 h, so the live one is ${target}'s by elimination and the only one. Bring the bastion's connector up (bastion-host.md 'The tunnel connector'), then re-dispatch."
+    _bhrg_cg_abort "$g" "IDENTITY UNKNOWN: ${expected} committed holders, one live connector (client_id ${live:0:8}) and no bastion id in 72 h, so the live one is ${target}'s by elimination and the only one (or the bastion's, with its id sends lost: its next daily send then shows it). Bring the bastion's connector up (bastion-host.md 'The tunnel connector'), then re-dispatch."
     return 1
   fi
   if [[ "$target" != bastion ]]; then
@@ -544,18 +564,18 @@ bastion_connector_guard() {
       echo "${g}: PASS — ${target} holds no live connector (the one live connector is the bastion's), so this replace removes none."
       return 0
     fi
-    _bhrg_cg_abort "$g" "SOLE LIVE CONNECTOR: ${target}'s connector (client_id ${live:0:8}) is the only live tunnel connector; replacing ${target} would leave deploy., ssh. and registry. dark. Bring the bastion's connector up first (apply_target=bastion-host-replace, plan_only=true first), then re-dispatch."
+    _bhrg_cg_abort "$g" "SOLE LIVE CONNECTOR: ${target}'s connector (client_id ${live:0:8}) is the only live tunnel connector; replacing ${target} would leave deploy., ssh. and registry. dark. (After a bastion restart whose send was lost it is the bastion's: its next daily send then shows it.) Bring the bastion's connector up first (apply_target=bastion-host-replace, plan_only=true first), then re-dispatch."
     return 1
   fi
   if [[ "$live" == "$bid" ]]; then
     _bhrg_cg_abort "$g" "SOLE LIVE CONNECTOR: the bastion's connector (client_id ${live:0:8}) is the only live tunnel connector; replacing it would leave deploy., ssh. and registry. dark. Bring web-2's connector up first (apply_target=web-host-replace, plan_only=true first), then re-dispatch."
     return 1
   fi
-  if [[ "$bt" == - || "$ra" == unread ]] || (( ra >= bt )); then
-    _bhrg_cg_abort "$g" "IDENTITY STALE: the one live connector (client_id ${live:0:8}) is not the bastion's last sent id (${bid:0:8}), and it did not start before that send (run_at ${ra}, sent ${bt}), so it may be the bastion's own after a restart whose send was lost. Wait for the bastion's next send (bastion-connector-id.timer, daily) or re-dispatch once the census shows another connector."
+  if [[ "$bt" == - || "$ra" == unread ]] || (( ra + _BHRG_SEND_MARGIN >= bt )); then
+    _bhrg_cg_abort "$g" "IDENTITY STALE: the one live connector (client_id ${live:0:8}) is not the bastion's last sent id (${bid:0:8}), and it did not start more than ${_BHRG_SEND_MARGIN} s before that send (run_at ${ra}, sent ${bt}), so it may be the bastion's own after a restart whose send was lost. Wait for the bastion's next send (bastion-connector-id.timer, daily) or re-dispatch once the census shows another connector."
     return 1
   fi
-  echo "${g}: PASS — bastion holds no live connector (the one live connector started before its last send), so this replace removes none."
+  echo "${g}: PASS — bastion holds no live connector (the one live connector started more than ${_BHRG_SEND_MARGIN} s before its last send), so this replace removes none."
   return 0
 }
 
@@ -618,7 +638,7 @@ _bhrg_cg_server_state() {
       | if (.status | type) != "string" or .status == "" then error("no status") else . end
       | if .status == "off" then "off" else $created end' <<<"$doc" 2>/dev/null)" || st=""
   if [[ "$st" == off || "$st" =~ ^[1-9][0-9]{0,11}$ ]]; then echo "$st"; return 0; fi
-  echo "bastion_connector_guard_live: the state of server ${pin//[^0-9]/} did not read (no such soleur-bastion, or no status or created) cause=server_unreadable" >&2
+  echo "bastion_connector_guard_live: the state of server ${pin//[^0-9]/} did not read (no such soleur-bastion, or no status or created; re-dispatch, and if it repeats take it to the owner) cause=server_unreadable" >&2
   echo -; return 1
 }
 
@@ -637,9 +657,9 @@ _bhrg_cg_bastion_sid() {
 
 # _bhrg_cg_sent_id <server-id>: `<id> <epoch|->`, the bastion's latest sent connector id on that server within 72 h and
 # its time, `none` when it sent none, or `unread` and 1 (a failed read, a full page, or a row without one of its
-# columns). The newest event carrying a
-# well-formed connector_id wins; another server's never counts. The project is the infra-only identity project, whose
-# DSN is in no client bundle (#13894 review: the web-platform DSN is public, so its events can be forged).
+# columns). The newest event carrying a well-formed connector_id wins; another server's never counts. The project is the
+# infra-only identity project, whose DSN is in no client bundle (#13894 review: the web-platform DSN is public, so its
+# events can be forged).
 _BHRG_ID_PROJECT=bastion-identity
 _bhrg_cg_sent_id() {
   local sid="${1:-}" tmp code crc=0 enc id m="bastion_connector_guard_live: the Sentry read failed"
@@ -657,7 +677,7 @@ _bhrg_cg_sent_id() {
   # A full page may hide the real event under newer ones (anyone flooding the project): never read it as none.
   if ! jq -e '.data | length < 100' < "$tmp" >/dev/null 2>&1; then
     rm -f -- "$tmp"
-    echo "${m} cause=page_full (100 or more connector ids sent in 72 h, so the bastion's connector is most likely restarting in a loop. First confirm that web-2's connector is live (bastion-host.md 'Powering the bastion off to pass the guard'), then power soleur-bastion off: a bastion replace then passes; a web host replace does not)" >&2
+    echo "${m} cause=page_full (100 or more connector ids sent in 72 h, so the bastion's connector is most likely restarting in a loop. First confirm that web-2's connector is live (bastion-host.md 'Powering the bastion off to pass the guard'), then power soleur-bastion off on the owner's typed go: a bastion replace then passes; a web host replace does not)" >&2
     echo unread; return 1
   fi
   # A row without one of the asked columns (missing or null; an empty string is a value) is an answer that cannot be read
@@ -665,8 +685,8 @@ _bhrg_cg_sent_id() {
   if ! jq -e '[.data[] | (.stage, .host_name, .host_id, .timestamp, .detail)] | all(. != null)' < "$tmp" >/dev/null 2>&1; then
     rm -f -- "$tmp"; echo "${m} cause=columns_missing (a returned event lacks stage, host_name, host_id, timestamp or detail; re-dispatch, and if it repeats take it to the owner)" >&2; echo unread; return 1
   fi
-  id="$(jq -r --arg sid "$sid" '[.data[] | select(.stage == "tunnel_connector" and .host_name == "soleur-bastion" and ((.host_id // "") | tostring) == $sid)
-      | {t: (.timestamp // "" | tostring), id: ((.detail // "" | tostring) | capture("(^|[^A-Za-z0-9_])connector_id=(?<id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})($|[^0-9a-f-])")? | .id)}
+  id="$(jq -r --arg sid "$sid" '[.data[] | select(.stage == "tunnel_connector" and .host_name == "soleur-bastion" and (.host_id | tostring) == $sid)
+      | {t: (.timestamp | tostring), id: (.detail | tostring | capture("(^|[^A-Za-z0-9_])connector_id=(?<id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})($|[^0-9a-f-])")? | .id)}
       | select(.id != null)] | sort_by(.t) | reverse
       | if length == 0 then "none" else .[0] | .id + " " + ((.t | sub("\\.[0-9]+"; "") | sub("(\\+00:00|Z)$"; "Z") | fromdateiso8601 | floor | tostring)? // "-") end' < "$tmp" 2>/dev/null)" || id=""
   rm -f -- "$tmp"
@@ -682,12 +702,12 @@ _bhrg_cg_expected() {
 # _bhrg_cg_judge <g> <target> <pin> <code> <body-file> <epoch>: the verdict on a census already read; <epoch> is the time
 # just before that read. Only when exactly one connector is live does it read further: the holders lock, for a bastion
 # target the pinned server's state, then the bastion server id and the bastion's sent id. A server that is off needs no id.
-# An entry without conns (conns_missing) reads the lock and the state for a bastion target, and never an id. An id sent at
-# or after <epoch>, or an unreadable <epoch>, is unread (header).
+# An unknown count (n = -1 with a readable census) reads the lock and the state for a bastion target, and never an id. An id
+# sent at or after <epoch>, or an unreadable <epoch>, is unread (header).
 _bhrg_cg_judge() {
   local g="${1-}" target="${2-}" pin="${3-}" code="${4-}" body="${5-}" t0="${6-}" sid bid=- bt=- sent exp=- st=- v="" n="" rc=0
-  if declare -F classify_connector_census >/dev/null; then read -r v n <<<"$(_bhrg_cg_count "$code" "$(cat -- "$body" 2>/dev/null)")"; fi
-  if [[ "${n:-}" == 1 || "${v:-}" == conns_missing && "$target" == bastion ]]; then
+  if declare -F classify_connector_census >/dev/null; then read -r v n _ <<<"$(_bhrg_cg_count "$code" "$(cat -- "$body" 2>/dev/null)")"; fi
+  if [[ "$n" == 1 || "$n" == -1 && "$v" != census_unavailable && "$target" == bastion ]]; then
     if ! exp="$(_bhrg_cg_expected 2>&1)"; then
       _bhrg_cg_abort "$g" "HOLDERS LOCK UNREADABLE: ${exp//$'\n'/ }"; return 1
     fi
@@ -700,7 +720,7 @@ _bhrg_cg_judge() {
       esac
     fi
   fi
-  if [[ "${n:-}" == 1 && "$st" != off ]]; then
+  if [[ "$n" == 1 && "$st" != off ]]; then
     sid="$(_bhrg_cg_bastion_sid "$target" "$pin")" || rc=$?
     if [[ "$rc" -ne 0 ]]; then bid=unread
     elif [[ "$sid" == none ]]; then bid=none
@@ -737,13 +757,14 @@ bastion_connector_guard_live() {
 # bastion_connector_plan_targets <plan.json>: one "<target> <pin>" line per connector-holder candidate the plan deletes
 # (any actions holding "delete": a delete, or a replace in either order), module-prefixed addresses included:
 # hcloud_server.bastion -> `bastion <change.before.id>`, hcloud_server.web["web-<n>"] -> `web-<n> -`. Refuses (a
-# message and 1) a plan JSON without a resource_changes array, a bastion delete without a server id in its before
+# message and 1) a plan JSON without a resource_changes array or with one of these hosts lacking its actions, a bastion delete without a server id in its before
 # (a delete is never the `none` recovery), and a web key that is not web-<n>.
 bastion_connector_plan_targets() {
   local f="${1:-}" g=bastion_connector_guard_plan out line bad=""
   out="$(jq -r 'if (.resource_changes | type) != "array" then "NO_RESOURCE_CHANGES" else
       (.resource_changes[] | select(.mode == "managed" and .type == "hcloud_server" and (.name == "bastion" or .name == "web"))
-       | select(((.change.actions // []) | index("delete")) != null)
+       | if (.change.actions | type) != "array" then error("no actions") else . end
+       | select((.change.actions | index("delete")) != null)
        | if .name == "bastion" then "bastion " + ((.change.before.id // "") | tostring)
          else ((.index // "") | tostring) + " -" end) end' < "$f" 2>/dev/null)" \
     || { _bhrg_cg_abort "$g" "the plan JSON did not parse, so its deletes are unknown."; return 1; }

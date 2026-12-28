@@ -29,9 +29,9 @@ Rulings: `decision-challenges.md` beside this file. `Ref #13918`, never `Closes`
 - [x] 4.3 ADR-327 addendum; ADR-289 dated note
 
 ## 5. Checks
-- [ ] 5.1 One at a time: gate suite (recorded 56 s; over 300 s at load 50), boot-verify (13 s), dataset pins (2 s), `shellcheck`, `c4-count-parity`
+- [x] 5.1 One at a time: gate suite (recorded 56 s; over 300 s at load 50), boot-verify (13 s), dataset pins (2 s), `shellcheck`, `c4-count-parity`
 - [ ] 5.2 `scripts/jump-flip-preflight` (last measured 509 s): once, in the background, after its last edit; or CI's required `test` check on the pushed head
-- [ ] 5.3 The acceptance criteria greps (AC5 to AC7)
+- [x] 5.3 The acceptance criteria greps (AC5 to AC7)
 
 ## 6. At ship (owner's typed go for every merge)
 - [ ] 6.1 PR body: `Ref #13918`, no closing keyword
