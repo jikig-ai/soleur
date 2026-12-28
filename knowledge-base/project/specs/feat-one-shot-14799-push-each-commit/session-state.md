@@ -81,4 +81,11 @@ Five seats read the seven documents changed since the verification pass. No P1.
 | The learning said more than the code does (scan refusal, base of the test gate, empty change set) | code-quality-analyst, security-sentinel, user-impact-reviewer | corrected |
 | A new planning bullet separated two bullets that belong together | pattern-recognition-specialist | moved |
 
-The script changed after the verification pass, so the full panel reads the fix.
+The script changed after the verification pass, so the full panel read the fix: 13 of 13 seats, no P1. All agree that
+the check closes the gap and refuses no valid name.
+
+| Finding of the 13 seats | Seat | Result |
+|---|---|---|
+| A server that lies about its own commits can empty the scan's range | security, data-integrity, structural | named limit (CTO ruling); documents only |
+| The refusal line does not say that the commit is only on this machine; no row for a short target such as `main:heads/p1` | agent-native, user-impact, test-design | left for the next change of the script (CTO ruling) |
+| A fetch of `HEAD` would need no name check | simplicity | not taken; it departs from the ruling to refuse |

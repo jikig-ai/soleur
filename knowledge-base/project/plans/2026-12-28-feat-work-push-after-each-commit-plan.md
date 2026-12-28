@@ -292,6 +292,7 @@ The review found states that the three tables did not cover. The amended rules a
 - Guard 3 still selects too few tests when `main` itself follows another remote and was pushed to a fork, when a pushed child branch lies between the base and HEAD, and when an upstream under another name holds HEAD. CI's full run on the ready PR covers these.
 - A brand-new remote without any commit names no default branch, so the script reports that and never makes the first push: push the default branch once to start. Until then the commits are only on this machine.
 - In a clone of a shallow repository, `git fetch --unshallow origin` cannot bring the missing history, so the refusal for a shallow clone repeats.
+- A server that lies about its default branch or this branch's tip, or someone altering an unencrypted connection to it (`http://`, `git://`), can switch off the secret scan and the file-name check. SSH and HTTPS remotes with normal host checks are exposed only to the server itself, which would also be the one to receive the commits.
 
 ## Scope Check
 
