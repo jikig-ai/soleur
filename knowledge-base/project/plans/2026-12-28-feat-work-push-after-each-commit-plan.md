@@ -289,6 +289,7 @@ The review found states that the three tables did not cover. The amended rules a
 - A PR whose auto-merge is already on can merge between two commits of a build. Turn auto-merge off before building on it.
 - After a rebase that copies a colleague's commit, the script reports and does not advise. The advised `git fetch --prune` can remove the last local pointer to a colleague's commit that was fetched but never merged. Reusing a branch name from an old `main` gets the merge advice.
 - Guard 3 still selects too few tests when `main` itself follows another remote and was pushed to a fork, when a pushed child branch lies between the base and HEAD, and when an upstream under another name holds HEAD. CI's full run on the ready PR covers these.
+- A brand-new remote without any commit names no default branch, so the script reports that and never makes the first push. The name the remote gives for its default branch goes into the fetch unchecked, so a hostile `origin` could make that fetch write a local branch; pushing there is already a decision to trust it.
 
 ## Scope Check
 

@@ -62,3 +62,10 @@ Dedup: 78 raw, 16 unique groups acted on; the rest are wording fixes in the same
 | "not published yet" without `jq` | pattern-recognition-specialist | fixed |
 
 The P3 findings are fixed in the same commit or named in the plan. The consult named three classes: a slow or refusing pre-push hook and `pushDefault` were already named; a PR with auto-merge on is now named.
+
+## Ship gates (2026-12-28)
+
+- Completeness consult: COMPLETE, two leftovers, both named as limits in the plan (empty remote; unchecked default-branch name in the fetch).
+- CMO: schedule. One line in `content-strategy.md`; no issue, because the filing gate refuses one this small.
+- Owner rows (money, scope): #14905.
+- Net-issue-flow: override in the PR body. #14893 was filed at the owner's request, #14905 is the owner question.

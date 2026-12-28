@@ -89,6 +89,8 @@ Second proof point for the same explainer (PR #14646, CMO ship-gate 2026-12-24; 
 
 Scheduled proof point for *Four Approvals Every Non-Technical Founder Should Keep When Delegating Engineering* (PR #14747, CMO ship-gate 2026-12-26; release trigger #13946): approving a summary is not approving the message, so read all of what your AI sends in your name before you say yes. What is shown is what is approved, what cannot be shown in full is refused, and if the content is missing there is no Approve button. No standalone post, and no size limits or internal names. Blog, then X, LinkedIn personal, Bluesky and Discord. The guide need not wait for it. Hold until PR #14747 is merged, #13946 and #13871 are closed, and the feature is on in production.
 
+Scheduled proof point for *What Happens When You Leave Your Engineering Partner?* (PR #14891, CMO ship-gate 2026-12-28): ask that work reach your own code repository as it is made, not only at handover; the angle is "if your engineer's laptop died today, what would you still have?" Tell it as general advice, not as a Soleur capability: hosted sessions do not do this. No standalone post, no backup or security claim, no CI figure and no link to the PR. The guide need not wait for it. Hold until PR #14891 is merged.
+
 ### Pillar 4: Phase 2+ Vision & Secondary Technical Surfaces
 
 - **Phase 2+ Vision pages (`/vision/`, `/company-as-a-service/`, `/agents/`, `/skills/`):** Maintained as dated/badged long-term vision surfaces linking back to `/ai-cto/`. No new CaaS pillar posts are queued until Segment B validates.

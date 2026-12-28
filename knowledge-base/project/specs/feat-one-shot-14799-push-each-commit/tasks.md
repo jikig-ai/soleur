@@ -28,4 +28,4 @@ Plan: `knowledge-base/project/plans/2026-12-28-feat-work-push-after-each-commit-
 
 - [x] 5.1 Apply every mutation once on a copy and see its suite fail
 - [x] 5.2 Use the new step on this branch and compare the printed SHA with `git ls-remote` (AC6)
-- [ ] 5.3 PR body: `Ref #14799`, the plain-words paragraph for the owner, a `## Changelog` section
+- [x] 5.3 PR body: `Ref #14799`, the plain-words paragraph for the owner, a `## Changelog` section
