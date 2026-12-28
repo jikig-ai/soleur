@@ -741,7 +741,7 @@ describe("what cannot be read is never clean", () => {
 
   // git would open the pipe and wait for a writer until its time limit.
   test.each([".gitignore", ".gitattributes", ".git/HEAD.lock"])("a pipe named %s is refused at once", async (name) => {
-    execFileSync("mkfifo", [at(name)]);
+    execFileSync("mkfifo", [at(name)], { env: gitFixtureEnv(root) });
     await expect(snap()).rejects.toMatchObject({ reason: "special_file" });
   });
 
@@ -749,7 +749,7 @@ describe("what cannot be read is never clean", () => {
     for (const dir of ["", "n1/", "n2/", "n3/"]) {
       if (dir !== "") git(root, ["clone", "-q", `file://${path.join(root, "origin")}`, at(dir)]);
       fs.mkdirSync(at(dir, "x"));
-      execFileSync("mkfifo", [at(dir, "x/HEAD")]);
+      execFileSync("mkfifo", [at(dir, "x/HEAD")], { env: gitFixtureEnv(root) });
       write(`${dir}sub/.git`, "gitdir: ../x\n");
     }
     const started = Date.now();

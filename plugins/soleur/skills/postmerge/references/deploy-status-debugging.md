@@ -41,7 +41,7 @@ The `soleur:ship` Phase 5.5 "Deploy Pipeline Fix Drift Gate" surfaces this contr
 | `running` | -1 | ci-deploy.sh is in progress | Poll again |
 | `no_prior_deploy` | -2 | State file missing (fresh server) | Trigger deploy |
 | `insufficient_disk_space` | 1 | Less than 5GB free on server | Run disk-monitor, consider pruning docker images earlier |
-| `flush_count_running` | 1 | A read-only count of unsaved work holds the lock (about 40 min, 80 at the hard limit) | Nothing was deployed or restarted; dispatch again when the count on the host has ended: `bash scripts/worktree-flush-status.sh` shows its result, or the time by which the host will have stopped it |
+| `flush_count_running` | 1 | A read-only count of unsaved work holds the lock (about 40 min, 80 at the hard limit) | Nothing was deployed or restarted; dispatch again when the count on the host has ended: `scripts/worktree-flush-status.sh` shows its result, or the time by which the host will have stopped it |
 | `lock_contention` | 1 | Another ci-deploy.sh holds flock | Wait for prior run to finish; if stuck >10min, SSH to kill |
 | `doppler_unavailable` | 1 | doppler binary missing on server | Re-run terraform apply to reprovision |
 | `doppler_token_missing` | 1 | DOPPLER_TOKEN env var not set | Check `/etc/default/webhook-deploy` on server |
