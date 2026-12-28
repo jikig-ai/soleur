@@ -65,6 +65,8 @@ if [ -n "${CLAUDECODE:-}" ]; then
   harness="claude"
 elif [ -n "${OPENCODE:-}" ] || [ "${AI_AGENT:-}" = "opencode" ]; then
   harness="opencode"
+elif [ -n "${VIBE_SESSION:-}" ]; then
+  harness="vibe"
 elif [ -n "${GROK_HOME:-}" ] || [ -n "${GROK_AGENT:-}" ] || [ -n "${GROK_DEFAULT_MODEL:-}" ] || [ -n "${GROK_SUBAGENTS:-}" ]; then
   harness="grok"
 elif [ -n "${CODEX_THREAD_ID:-}" ]; then

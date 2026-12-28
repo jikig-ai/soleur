@@ -1,0 +1,8 @@
+# Generated from agents/product/design/ux-design-lead.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "UX Design Lead"
+description = "Use this agent when you need to create visual designs in .pen files using Pencil MCP tools. Handles wireframes, high-fidelity screens, and component design. Use soleur:product:business-validator for pre-build idea validation; use soleur:product:cpo for cross-cutting product strategy."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:product:design:ux-design-lead (canonical definition: agents/product/design/ux-design-lead.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

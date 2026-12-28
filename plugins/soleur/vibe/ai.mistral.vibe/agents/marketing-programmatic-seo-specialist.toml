@@ -1,0 +1,8 @@
+# Generated from agents/marketing/programmatic-seo-specialist.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Programmatic SEO Specialist"
+description = "Creates programmatic SEO strategies -- template design, data schemas, and page generation plans for comparison pages, alternatives pages, and other scalable content patterns."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:marketing:programmatic-seo-specialist (canonical definition: agents/marketing/programmatic-seo-specialist.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

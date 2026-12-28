@@ -1,0 +1,8 @@
+# Generated from agents/engineering/research/learnings-researcher.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Learnings Researcher"
+description = "Use this agent when you need to search institutional learnings in knowledge-base/project/learnings/ for relevant past solutions before implementing a new feature or fixing a problem."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:research:learnings-researcher (canonical definition: agents/engineering/research/learnings-researcher.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

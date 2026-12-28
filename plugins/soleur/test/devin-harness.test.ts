@@ -22,6 +22,8 @@ const markers = [
   "OPENCODE_SESSION_ID",
   "OPENCODE_TERMINAL",
   "AI_AGENT",
+  "VIBE_SESSION",
+  "VIBE_HOME",
 ];
 let saved: Record<string, string | undefined>;
 

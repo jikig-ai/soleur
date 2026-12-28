@@ -1,0 +1,8 @@
+# Generated from agents/finance/cfo.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "CFO"
+description = "Orchestrates the finance domain -- assesses financial posture, recommends budgeting and reporting actions, and delegates to finance specialist agents. Use individual finance agents for focused tasks; use this agent for cross-cutting financial strategy and multi-agent coordination."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:finance:cfo (canonical definition: agents/finance/cfo.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."
