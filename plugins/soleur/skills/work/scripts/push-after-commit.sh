@@ -18,8 +18,8 @@
 # them: they can be stale, and the fetch URL can name another repository. When the default branch's
 # commit is not here, one bounded fetch gets it.
 #
-# The decisions behind each arm (R1 to R10) are recorded in
-# knowledge-base/project/specs/feat-one-shot-14799-push-each-commit/decision-challenges.md.
+# The decisions behind each arm (R1 to R10) are recorded in decision-challenges.md, in the archived
+# spec folder of #14799 (knowledge-base/project/specs/archive/).
 # Works on bash 3.2.
 
 set -uo pipefail

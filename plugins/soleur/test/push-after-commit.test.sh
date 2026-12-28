@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Suite for plugins/soleur/skills/work/scripts/push-after-commit.sh (Guard 1) and for the Phase 4
 # Entry-Guard block of plugins/soleur/skills/work/SKILL.md (Guard 2), Ref #14799. The two mutation
-# tables are in knowledge-base/project/plans/2026-12-28-feat-work-push-after-each-commit-plan.md.
+# tables are in the archived plan of #14799 (knowledge-base/project/plans/archive/).
 #
 # THE WORLD. Every row gets a local bare repository as `origin` and a clone of it. The verdict of a
 # row is what the REMOTE holds afterwards, then the printed line; never the line alone.

@@ -89,3 +89,6 @@ the check closes the gap and refuses no valid name.
 | A server that lies about its own commits can empty the scan's range | security, data-integrity, structural | named limit (CTO ruling); documents only |
 | The refusal line does not say that the commit is only on this machine; no row for a short target such as `main:heads/p1` | agent-native, user-impact, test-design | left for the next change of the script (CTO ruling) |
 | A fetch of `HEAD` would need no name check | simplicity | not taken; it departs from the ruling to refuse |
+
+The archive step then could not carry the review forward: two code comments named the live paths of the plan and the
+rulings. Both now name the archive folder. No executable line changed. The CTO ruled that this, too, takes the full panel.

@@ -86,6 +86,9 @@ The dry run found these; none lets a file out or loses work, so the reviewed tex
    and the CTO then ruled on both. **Prevention:** copy the decision from the ruling's own text; when it is not there, ask.
 9. **The backup work this replaces was first argued with an overstated risk.** Recovery: the owner asked whether it was needed, the
    decision record was corrected and the work postponed. **Prevention:** say what is lost and how often before proposing a cost.
+10. **Two code comments named the live paths of the plan and the rulings, and the archive check refuses that.** It came up after
+    the last review pass, so two comment lines cost a second full panel. Recovery: the comments name the archive folder.
+    **Prevention:** before the first panel, search the changed code for the paths of this branch's own plan and spec folder.
 
 ## Tags
 
