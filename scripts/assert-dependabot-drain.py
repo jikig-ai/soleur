@@ -42,6 +42,8 @@ LOCKS = {
     # so one guard asserted its directories exist while this one asserted fewer were clean,
     # and a vulnerable copy here was asserted clear by nobody.
     "spike": "spike/package-lock.json",
+    # Local DSH plugin adapter bundle (ADR-357, zero runtime dependencies):
+    "dsh-plugin": "packages/dsh-plugin/package-lock.json",
 }
 
 # Deleting an entry from LOCKS exits 0. `packages[manifest]` is only reached for rows
@@ -49,8 +51,8 @@ LOCKS = {
 # covered by the completeness sweep rather than by the table -- removed a whole lockfile
 # from the scan in silence. That is the precise regression the comment above says was
 # fixed; repointing a path IS caught, deletion was not. Mirrors lint-dual-lockfile.sh's
-# MIN_PACKAGE_LOCK_DIRS=6.
-MIN_LOCKS = 6
+# MIN_PACKAGE_LOCK_DIRS=6 floor (plus packages/dsh-plugin/package-lock.json).
+MIN_LOCKS = 7
 
 # Every package this table is responsible for. Declared, not derived: substituting one
 # row's package name for another REAL package left len(REQUIRED) at 19 and both count
