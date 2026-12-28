@@ -305,6 +305,7 @@ Taken from every workflow's `on.push.paths` against the file list below.
 | `validate-vector-config.yml`, `codex-marketplace.yml` | `apps/web-platform/infra/*.sh`, `plugins/soleur/**` | green; checks only |
 | `apply-delivery-gap-follower.yml` | runs after the apply above | nothing to do; it can re-dispatch `apply-deploy-pipeline-fix.yml` if a run of that workflow was evicted |
 | `web-platform-release.yml`, `version-bump-and-release.yml` | `apps/web-platform/**`, `plugins/soleur/**` | the usual release |
+| `deploy-docs.yml` | `plugins/soleur/skills/**` | the usual docs build |
 | `infra-validation.yml`, `ci.yml` and the unfiltered checks | always | green |
 
 Not started, and checked before the merge (AC 11): `registry-host-replace-dispatch.yml`, `apply-rundevoo-infra.yml`,
@@ -666,38 +667,52 @@ for forbidden names, because `doppler run --name-transformer tf-var` or the `inf
 
 ### Before the merge
 
-- [ ] 1. On PR #14866 the `plan` job for `apps/web-platform/infra` is green, and its comment has the exact header text of Part 1 (amended by
+- [x] 1. On PR #14866 the `plan` job for `apps/web-platform/infra` is green, and its comment has the exact header text of Part 1 (amended by
   ruling V1) and non-zero resource counts for both sides.
-- [ ] 2. The run log of that job shows the backend check with `local` for both sides. The job makes one Doppler call, and its
+  Met on `65b6251c9c`: 414 resources on both sides.
+- [x] 2. The run log of that job shows the backend check with `local` for both sides. The job makes one Doppler call, and its
   permissions are exactly `contents: read` and `pull-requests: write` (Guard 4).
-- [ ] 3. `apps/web-platform/infra/pr-stateless-plan.test.sh`, `pr-plan-inert-tfvars.test.sh` and `plugins/soleur/test/infra-validation-detect.test.sh` pass, and
+  Met on `65b6251c9c`, run 52365644306.
+- [x] 3. `apps/web-platform/infra/pr-stateless-plan.test.sh`, `pr-plan-inert-tfvars.test.sh` and `plugins/soleur/test/infra-validation-detect.test.sh` pass, and
   every RED row of Guards 1 to 4 goes red for its own reason.
-- [ ] 4. Guard 1's jq-only rows run in the required `test` check on PR #14866, and `MAX_DEFERRED` is unchanged.
-- [ ] 5. Neither relay names `prd_terraform` or the `soleur` project as a source of state credentials, and `terraform output` runs only through the Tier-B
+  Met on `e761a84546`: the suites carry the mutant rows, and the test-design seat re-ran a sample by hand.
+- [x] 4. Guard 1's jq-only rows run in the required `test` check on PR #14866, and `MAX_DEFERRED` is unchanged.
+  Met: `MAX_DEFERRED` is 47.
+- [x] 5. Neither relay names `prd_terraform` or the `soleur` project as a source of state credentials, and `terraform output` runs only through the Tier-B
   read. Each suite has a row that sets `BASH_ENV`, `TF_DATA_DIR`, `TF_WORKSPACE` and `AWS_PROFILE` and shows that none takes effect. The write relay refuses when the
   second read differs from the first. Both relay suites pass, with stubs for `doppler`, `terraform` and `gh`. No relay stage was run.
-- [ ] 6. `git grep` for the old archive path of the write relay finds only plans, specs and archives. The relay's `--list` works from its new path in a clean
+  Met: 126 and 54 rows, with stubs.
+- [x] 6. `git grep` for the old archive path of the write relay finds only plans, specs and archives. The relay's `--list` works from its new path in a clean
   environment, and `git check-ignore` matches `.env` and `bootstrap-runs.jsonl` beside it.
-- [ ] 7. `keyward-admin.ts` has no `preflightStateCreds`; a preflight run in the tests makes exactly one Doppler call (`KEYWARD_CF_ACCOUNT_ID`) and opens no
+  Met.
+- [x] 7. `keyward-admin.ts` has no `preflightStateCreds`; a preflight run in the tests makes exactly one Doppler call (`KEYWARD_CF_ACCOUNT_ID`) and opens no
   store. No text names a preflight line as a record of the ETag. The deploy tests are unchanged and pass. `cd apps/keyward/worker && bun test` passes.
-- [ ] 8. ADR-228, ADR-241, ADR-320 and ADR-341 have their dated entries, and `git diff` shows no change of a status line.
-- [ ] 9. The stale passages in `inngest-arm-write-token.tf`, `inngest-server.md` (three `op=arm` passages, including step 3b) and `model.c4` are fixed. ADR-100 stays
+  Met on `8f19388bfb`; the files have not changed since.
+- [x] 8. ADR-228, ADR-241, ADR-320 and ADR-341 have their dated entries, and `git diff` shows no change of a status line.
+  Met.
+- [x] 9. The stale passages in `inngest-arm-write-token.tf`, `inngest-server.md` (three `op=arm` passages, including step 3b) and `model.c4` are fixed. ADR-100 stays
   listed on #12158. `c4-count-parity.test.sh` passes on the regenerated JSON.
-- [ ] 10. The diffs of `inngest-arm-write-token.tf`, `inngest-host.tf` and `main.tf` have comment lines only (amended by ruling V6), and no other `.tf` file is in the diff.
-- [ ] 11. The diff touches none of: `apps/web-platform/infra/variables.tf`, `zot-registry.tf`, `cloud-init-registry.yml`, `infra/github/**`, `infra/rundevoo-run/**`,
+  Met.
+- [x] 10. The diffs of `inngest-arm-write-token.tf`, `inngest-host.tf` and `main.tf` have comment lines only (amended by ruling V6), and no other `.tf` file is in the diff.
+  Met on `a77e35dd1a`.
+- [x] 11. The diff touches none of: `apps/web-platform/infra/variables.tf`, `zot-registry.tf`, `cloud-init-registry.yml`, `infra/github/**`, `infra/rundevoo-run/**`,
   `apps/web-platform/infra/sentry/**`, any `apply-*.yml`, and the infra-credentials loader's `action.yml`. On the final diff, no workflow
   in the "Not started" list matches a changed path.
+  Met on `a77e35dd1a`.
 - [ ] 12. `origin/main` is merged in before shipping. If #14800 or #14706 landed first, both their changes and ours are present.
 - [ ] 13. The first line of the PR body says that the merge starts the web-platform apply and that 0/0/0 is expected. The body uses Ref, never Closes, for #14331,
   #12158, #9927 and #10390.
 
-- [ ] 14. The latest drift run for `apps/web-platform/infra` is clean, read just before the merge. If it is not: report it and do not merge.
+- [ ] 14. (Amended by ruling Y1.) The latest drift run for `apps/web-platform/infra` started after the last green push apply finished, and lists no address
+  that the push apply plans (its targets and their dependencies). Every address that it lists is named in the PR body. Read just before the merge. Stop when the
+  run lists an address beyond the six of #10835 named in ruling Y1 or another action for one of the six, when an apply (push or dispatch) is red, queued, running or newer than the run, when `main` has a
+  newer commit on a path that starts the push apply, or when the marker that acknowledges a destroy is in the PR or the merge message.
 
 ### After the merge
 
 - [ ] 15. The push apply of `apply-web-platform-infra.yml` reads 0 added, 0 changed, 0 destroyed in both stages. If not: stop, report the numbers on #14331, and
   re-run nothing. `mint-inngest-bootstrap-tag.yml` reads `result=noop`.
-- [ ] 16. A comment on #14331 records the merge, both run links, and two lists. For PR C: replace the named rundevoo exclusion with `.pr-plan-skip` and fix
+- [ ] 16. A comment on #14331 records the merge, both run links, and four lists. The other readers of the old pair, which move before O3. The PR B list of `tasks.md`. For PR C: replace the named rundevoo exclusion with `.pr-plan-skip` and fix
   line 28 of its README. For the next PR that edits each file: the stale comments about `github.token` in the files under "Not edited", and the stale
   passages about the PR plan in `inngest-tls.tf`, `server.tf` and `apply-web-platform-infra.yml` (ruling V6).
 
@@ -725,7 +740,8 @@ for forbidden names, because `doppler run --name-transformer tf-var` or the `inf
 
 **Status:** reviewed, signed off 2026-12-28
 **Assessment:** The CPO agent signed off on the threshold and the two harms. It asked for two changes, both applied: name the production apply as a harm, and make a clean
-drift run a condition of the merge (AC 14).
+drift run a condition of the merge (AC 14). On 2026-12-28 it confirmed the sign-off for the amended AC 14 (ruling Y1): the drift run is not clean, but no
+pending change is one that this merge applies. The sign-off does not cover applying the six; #10835 stays open.
 
 No user interface is touched, so there is no Product/UX gate and no wireframe.
 
@@ -748,7 +764,7 @@ new store. It narrows what a public comment can carry. No register entry changes
 | The real Hetzner catalogue answers differently from the stub | The PR's own `plan` run measures it (AC 1). If the web-platform root cannot plan cold in CI, stop and take it to the CTO agent; do not restore a state read |
 | A pin suite outside the affected set goes red only in CI | Files to Edit names the pins found by search; the full required checks run on the pushed head |
 | PR #14800 changes the same workflow | Merge main before shipping; run Guards 3 and 4 again after the merge |
-| Drift already waiting in the web-platform root is applied by this merge | AC 14: the latest drift run must be clean, else report and do not merge |
+| Drift already waiting in the web-platform root is applied by this merge | AC 14 (amended by ruling Y1): the drift run may list only addresses that the push apply does not plan, each named in the PR body; else report and do not merge |
 
 ## Rollback
 

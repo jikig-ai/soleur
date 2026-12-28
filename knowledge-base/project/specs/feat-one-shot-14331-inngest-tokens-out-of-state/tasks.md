@@ -46,9 +46,9 @@ Lane: cross-domain. Export `PU_TIERB=0` for every local run. Never run a relay s
 ## Phase 6: verification
 
 - [ ] 6.1 Run the suites of AC 3 to AC 9 in separate parts, then the affected gate
-- [ ] 6.2 Check AC 10 and AC 11 on the final diff; merge `origin/main` again
+- [x] 6.2 Check AC 10 and AC 11 on the final diff; merge `origin/main` again
 - [ ] 6.3 PR body: first line names the production apply; Ref, never Closes
-- [ ] 6.4 Read the latest drift run (AC 14). If it is not clean, report it and do not merge
+- [ ] 6.4 Read the latest drift run (AC 14). Amended by ruling Y1: it may list only changes that the push apply does not plan
 - [ ] 6.5 After the merge: AC 15 and AC 16 (four lists: the two of AC 16, the other readers of the old pair, the PR B list)
 
 ## PR B list (rulings X1 to X3; also posted on #14331, because this folder is archived with PR A)
@@ -63,6 +63,7 @@ Checks, fixed by class, at the latest before PR C merges:
 
 Wording:
 
+- V-2: the TS18 header says that the credentials step is pinned by a digest; the digest covers its `run` only, and `continue-on-error` can be added unseen.
 - CQ4-3: the header of `scripts/pr-stateless-plan.sh` names PATH and the plugin cache as inputs, and exits 78 and 2.
 - UI-7: `inngest-server.md`, `Nothing to change for this stage`: cover a repeated exit 3 too.
 - AN-13: the keyward `readPin` recovery needs the live ETag, which this refusal does not print; correct the README sentence.
