@@ -4,6 +4,8 @@
 
 **CTO interface note:** an assessment prompt to `soleur:engineering:cto` says `Structured advisory only` and never the sentence "Do NOT use AskUserQuestion". That sentence selects the CTO's Rule interface (see the interface list in [the CTO agent definition](../../../agents/engineering/cto.md)), and a subagent cannot ask the operator anyway (#12517).
 
+**Shared brief check:** before the fan-out, verify each claim in the brief that every leader will inherit. For "X is off in production" or "nobody uses X", read live state (`soleur:flag-list`), not an ADR's decision text. For "the agent cannot do X", check platform tools, the broker or proxy, AND the credentials in the shell. **Why:** #14893, see `knowledge-base/project/learnings/2026-12-28-a-false-premise-in-a-shared-brief-reaches-every-reviewer.md`.
+
 Read the user's message or feature description and assess relevance against each domain in the table below. For each relevant domain, spawn the domain leader as a Task agent using the Task Prompt column, substituting `{desc}` with context. The Routing Prompt and Options columns are retained for workshop reference only -- they are not used during standard routing.
 
 | Domain | Assessment Question | Leader | Routing Prompt | Options | Task Prompt |
