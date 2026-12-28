@@ -2096,7 +2096,7 @@ Read fields as `key=` tokens. New fields are only ever added at the end of the l
 ### When `fetch_rc` is 93 or 94 (#14797)
 
 The key (93) or certificate (94) read from Doppler failed when the service last started. Each failed start logs one warning
-row under the same tag, on whichever web host failed (`host_name`: `soleur-web-platform` is web-1, `soleur-web-2` is web-2). It does not page:
+row under the same tag, on whichever web host failed (`host` and `host_name`: `soleur-web-platform` is web-1, `soleur-web-2` is web-2). It does not page:
 
 ```bash
 doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 7d --grep SOLEUR_WEBHOOK_TLS_FETCH_ --limit 20
@@ -2107,19 +2107,25 @@ SOLEUR_WEBHOOK_TLS_FETCH_FAILED item=<WEBHOOK_TLS_KEY|WEBHOOK_TLS_CERT> attempts
 SOLEUR_WEBHOOK_TLS_FETCH_RECOVERED item=<...> attempts=<n> reason=<word>
 ```
 
-`RECOVERED` means a retry worked: nothing to do. `rc` is the exit status of the Doppler CLI or of `timeout`, not `fetch_rc`.
+`RECOVERED` means a retry worked: nothing to do, unless a `FAILED` row follows it in the same start. `rc` is the exit status of the Doppler CLI or of `timeout`, not `fetch_rc`.
 Both reads share 3 retries, so `attempts=1` on the certificate means the key used them. Widen `--since` to reach the last
 service start. No row at all most likely means `dns` or `network`: the host could not reach Better Stack either.
 
-First read `tls13_ok` in the health rows. With `tls13_ok=1` the link serves on the preserved key and only a new start clears
-`fetch_rc`. With `tls13_ok=0` and no valid preserved key, the unit retries by itself about every 15 to 90 s.
+First read `tls13_ok` in the health rows:
+
+- `tls13_ok=1`: the link serves on the preserved key and only a new start clears `fetch_rc`. Use the table. "Reinstall" there
+  means one thing: if the last install failed (`WEBHOOK_TLS_INSTALL_NOT_READY` or its `WEB2` form), it is tainted, so re-run
+  `apply-web-platform-infra.yml` with `apply_target=manual-rerun`, which starts no release. Otherwise bump
+  `reinstall_generation` on that host's resource (next sections). Constraint 1 there applies to both.
+- `tls13_ok=0`: with no valid preserved key the unit retries by itself about every 30 to 90 s. If it lasts three health rows
+  (15 minutes), or began with an install, `:9443` is down: go to constraint 6 (partial revert) and do not use the table.
 
 | `reason` | Meaning | Next action |
 |---|---|---|
-| `dns`, `network`, `timeout` | The host could not reach Doppler in time. `rc=137` can also be an out-of-memory kill. | Usually passes. With `tls13_ok=1`, bump `reinstall_generation` (next sections) on that host's resource. With `tls13_ok=0`, read the next rows first. |
-| `tls` | The host refused the Doppler API's certificate (CA store or clock). It is not the `:9443` certificate. | Fix the host image or clock through a PR, then bump. |
-| `auth` | Doppler refused the host's read token. | Replace `doppler_service_token.webhook_tls_web` (`webhook-tls.tf`) through a PR. The new token reinstalls both hosts, so do not bump as well. |
-| `other` | Not classified. `rc=126` or `rc=127` is a broken or missing CLI. | Check that project `soleur-webhook-tls`, config `prd` and both secret names exist, then bump once. If it comes back, fix it in the repo. |
+| `dns`, `network`, `timeout` | The host could not reach Doppler in time. `rc=137` can also be an out-of-memory kill. | Usually passes. Reinstall once. |
+| `tls` | The host refused the Doppler API's certificate (CA store or clock). It is not the `:9443` certificate. | Fix the CA store or clock through a PR to the install steps, then reinstall. |
+| `auth` | Doppler refused the host's read token. | Replace `doppler_service_token.webhook_tls_web` (`webhook-tls.tf`) through a PR that changes its `name`; the merge commit needs an `[ack-destroy]` line. The new token reinstalls both hosts, so do nothing else. |
+| `other` | Not classified. `rc=126` or `rc=127` is a broken or missing CLI. | Check that project `soleur-webhook-tls`, config `prd` and both secret names exist, then reinstall once. If it comes back, fix it in the repo. |
 
 ### `peer_sessions` and `self_sessions` (the TLS-path proof, D12)
 
@@ -2309,10 +2315,12 @@ Constraints for the post-cutover procedure:
 6. A red run with no `WEBHOOK_TLS_INSTALL_OK` marker, while the health rows show `tls13_ok=0`, is treated like
    `WEBHOOK_TLS_INSTALL_NOT_READY`: `:9443` is down. Run the partial revert in ADR-346 "Rollback". Never bump again.
    This does not apply when the link still serves (constraint 7).
-7. `WEBHOOK_TLS_INSTALL_NOT_READY` is also printed when only the key fetch failed and `:9443` serves on the preserved key.
-   If health rows from after the restart show `listener=1 tls13_ok=1` and `served_sha256` equal to `cert_sha256`, do not
-   revert: follow "When `fetch_rc` is 93 or 94". The failed install is tainted, so the next infra apply reinstalls and
-   restarts `:9443` again without a bump.
+7. `WEBHOOK_TLS_INSTALL_NOT_READY` is also printed when only the fetch failed (`fetch_rc` in that line is not 0) and
+   `:9443` serves on the preserved key. If health rows from after the restart show `listener=1 tls13_ok=1` and
+   `served_sha256` equal to `cert_sha256` (read the whole message, the pinned queries select fewer fields), do not revert.
+   For `fetch_rc` 93 or 94 follow "When `fetch_rc` is 93 or 94". For any other code, fix the cause in the `fetch_rc` decode of
+   `monitor-send-failed-alert.md` first. The failed install is tainted, so the next infra apply reinstalls it and restarts
+   `:9443` again. The same holds for `WEBHOOK_TLS_INSTALL_WEB2_NOT_READY` on web-2.
 
 Post-cutover procedure:
 
