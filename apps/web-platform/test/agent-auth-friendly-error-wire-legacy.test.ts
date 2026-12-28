@@ -127,6 +127,7 @@ vi.mock("../server/domain-leaders", () => {
       title: "Chief Product Officer",
       description: "Product",
     },
+    { id: "cto", name: "CTO", title: "Chief Technology Officer", description: "Engineering" },
   ];
   return { DOMAIN_LEADERS: leaders, ROUTABLE_DOMAIN_LEADERS: leaders };
 });
@@ -172,7 +173,8 @@ vi.mock("../server/engine-binding-auth-mode", () => ({
 vi.mock("../server/leader-document-resolver", { spy: true });
 vi.mock("../server/pdf-chapter-router", { spy: true });
 
-import { startAgentSession } from "../server/agent-runner";
+import { sendUserMessage, startAgentSession } from "../server/agent-runner";
+import { routeMessage } from "../server/domain-router";
 import { resolveLeaderDocumentContext } from "../server/leader-document-resolver";
 import { selectChapter } from "../server/pdf-chapter-router";
 import { abortSession } from "../server/agent-session-registry";
@@ -597,21 +599,30 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
   test.each([
     ["billing", f.outOfCredit(), f.CREDIT_TEXT, 1],
     ["usage limit", f.usageLimit(), f.USAGE_LIMIT_TEXT, 0],
+    ["subscription", f.accountRefused(), f.ORG_TEXT, 1],
   ] as const)("%s: the message is kept, under the partial answer; the conversation failed", async (_name, ending, text, captures) => {
     const statusWrites = recordConversationUpdates();
     await run([f.init(), f.answer("partial answer"), ...ending], text);
     const full = `partial answer\n\n${text}`;
     expect(sent().filter((x) => x.type === "stream").at(-1)?.content).toBe(full);
     expect(assistantRows()).toEqual([full]);
-    expect(sent().filter((x) => x.type === "error")).toHaveLength(1);
+    // No card saying "something went wrong" beside a message that says what did.
+    expect(sent().filter((x) => x.type === "error")).toEqual([]);
     expect(rowStatus(statusWrites)).toBe("failed");
+    expect(slotReleases()).toHaveLength(1);
     expect(stopEvents()).toEqual([]);
     expect(mockNotifyTaskCompleted).not.toHaveBeenCalled();
     expect(stoppedCalls().map((c) => c.turnId)).toEqual(assistantIds());
     // The founder's own limit is not our incident, and its text stays out of Sentry.
     expect(vi.mocked(Sentry.captureException)).toHaveBeenCalledTimes(captures);
     expect(mockLogError).toHaveBeenCalledTimes(captures);
+    expectNoVendorText(text);
   });
+
+  const expectNoVendorText = (text: string) => {
+    const calls = [...vi.mocked(Sentry.captureException).mock.calls, ...mockLogError.mock.calls].flat();
+    expect(calls.map((c) => String((c as { err?: unknown })?.err ?? c)).join("\n")).not.toContain(text);
+  };
 
   test("a sign-in failure keeps its text, under the partial answer; the conversation failed, and no inbox item is made", async () => {
     const statusWrites = recordConversationUpdates();
@@ -622,6 +633,7 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
     expect(mockNotifyTaskStopped).not.toHaveBeenCalled();
     expect(mockNotifyTaskCompleted).not.toHaveBeenCalled();
     expect(stopEvents()).toEqual([]);
+    expectNoVendorText(f.SIGN_IN_TEXT);
   });
 
   test("after a capped turn the next message runs with the same limit and ends as usual", async () => {
@@ -641,25 +653,144 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
     expect(rowStatus(statusWrites, "completed")).toBe("completed");
   });
 
-  test("a turn that a newer one replaced writes no status and makes no inbox item", async () => {
-    const statusWrites = recordConversationUpdates();
+  const slotReleases = () => mockRpc.mock.calls.filter(([name]) => name === "release_conversation_slot");
+  /** The session is aborted while its answer is being saved. */
+  const abortedWhileFinishing = async (kind: "superseded" | "user_requested_stop", [notice, result]: readonly unknown[], echo: string) => {
     mockQuery.mockReturnValue({
       async *[Symbol.asyncIterator]() {
-        yield f.init();
-        yield f.refusalNotice();
-        // The newer turn takes the conversation over while this one is being finished.
+        yield* [f.init(), notice];
         mockMessagesInsert.mockImplementationOnce(() => {
-          abortSession(USER, "conv-stop", "superseded");
+          abortSession(USER, "conv-stop", kind);
           return { error: null };
         });
-        yield f.refusedResult();
-        throw f.errorResultEcho(f.VENDOR_REFUSAL_TEXT);
+        yield result;
+        throw f.errorResultEcho(echo);
       },
     } as never);
     await startAgentSession(USER, "conv-stop", "cpo", "session-s");
-    expect(assistantRows()).toEqual([stoppedTurnCopy("refused")]);
+  };
+
+  test.each([
+    ["refused", [f.refusalNotice(), f.refusedResult()], f.VENDOR_REFUSAL_TEXT],
+    ["errored", f.apiError(529), f.API_ERRORS[529].text],
+  ] as const)("%s: a turn that a newer one replaced writes no status, frees no slot and makes no inbox item", async (outcome, ending, echo) => {
+    const statusWrites = recordConversationUpdates();
+    await abortedWhileFinishing("superseded", ending, echo);
+    expect(assistantRows()).toEqual([stoppedTurnCopy(outcome)]);
     expect(rowStatus(statusWrites)).toBe("active");
+    expect(slotReleases()).toEqual([]);
     expect(mockNotifyTaskStopped).not.toHaveBeenCalled();
+  });
+
+  test("a founder who presses Stop while the turn is being finished gets no inbox item about it", async () => {
+    await abortedWhileFinishing("user_requested_stop", f.apiError(529), f.API_ERRORS[529].text);
+    expect(assistantRows()).toEqual([stoppedTurnCopy("errored")]);
+    expect(mockNotifyTaskStopped).not.toHaveBeenCalled();
+  });
+
+  describe("messages that Soleur sends to its leaders", () => {
+    /** Per leader, in the order they start: the frames, and what ends the stream. */
+    type Play = { frames: readonly unknown[]; hold?: Promise<void>; error?: Error };
+    const plays = (...list: Play[]) => {
+      for (const { frames, hold, error } of list) {
+        mockQuery.mockReturnValueOnce({
+          async *[Symbol.asyncIterator]() {
+            yield f.init();
+            await hold;
+            yield* frames;
+            if (error) throw error;
+          },
+        } as never);
+      }
+    };
+    const send = async (leaders: string[]) => {
+      vi.mocked(routeMessage).mockResolvedValueOnce({ leaders, source: "auto" } as never);
+      await sendUserMessage(USER, "conv-team", "hello");
+    };
+    const founderIds = () =>
+      (mockMessagesInsert.mock.calls as unknown as Array<[Record<string, unknown>]>)
+        .map((c) => c[0])
+        .filter((r) => r?.role === "user")
+        .map((r) => r.id);
+    beforeEach(() => {
+      const base = mockFrom.getMockImplementation()!;
+      mockFrom.mockImplementation((table: string) => {
+        const chain = base(table);
+        if (table !== "conversations") return chain;
+        const row = { data: { domain_leader: null, session_id: null, workspace_id: "ws-test" }, error: null };
+        const query: Record<string, unknown> = { single: () => row };
+        query.eq = () => query;
+        return { ...chain, select: () => query };
+      });
+    });
+    const overloaded = { frames: f.apiError(529), error: f.errorResultEcho(f.API_ERRORS[529].text) };
+
+    test("one request to several leaders that stop is one inbox item: they share the id of the founder's message", async () => {
+      plays(overloaded, overloaded);
+      await send(["cpo", "cto"]);
+      await vi.waitFor(() => expect(stoppedCalls()).toHaveLength(2));
+      expect(founderIds()).toHaveLength(1);
+      expect(stoppedCalls().map((c) => [c.userId, c.turnId])).toEqual([[USER, founderIds()[0]], [USER, founderIds()[0]]]);
+    });
+
+    test.each([
+      ["errored", overloaded],
+      ["out of credit", { frames: f.outOfCredit(), error: f.errorResultEcho(f.CREDIT_TEXT) }],
+      ["crashed", { frames: [], error: new Error("spawn EPIPE") }],
+    ] as const)("%s: a turn does not end the newer turn that another leader answers", async (_name, ending) => {
+      const statusWrites = recordConversationUpdates();
+      let go!: () => void;
+      const hold = new Promise<void>((r) => (go = r));
+      plays({ ...ending, hold }, { frames: [], hold: new Promise(() => {}) });
+      await send(["cpo"]);
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(1));
+      await send(["cto"]);
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(2));
+      go();
+      await vi.waitFor(() => expect(sent().filter((x) => x.type === "stream_end").length).toBeGreaterThan(0));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(rowStatus(statusWrites, "waiting_for_user")).toBe("active");
+      expect(slotReleases()).toEqual([]);
+      expect(mockNotifyTaskStopped).not.toHaveBeenCalled();
+      abortSession(USER, "conv-team", "superseded");
+    });
+
+    test("the newest turn does end the conversation", async () => {
+      const statusWrites = recordConversationUpdates();
+      plays({ frames: [f.answer("one"), f.result()] }, overloaded);
+      await send(["cpo"]);
+      await vi.waitFor(() => expect(rowStatus(statusWrites)).toBe("waiting_for_user"));
+      await send(["cto"]);
+      await vi.waitFor(() => expect(rowStatus(statusWrites)).toBe("failed"));
+      await vi.waitFor(() => expect(slotReleases()).toHaveLength(1));
+    });
+
+    test("a session without a message of its own, after an earlier turn, does end the conversation", async () => {
+      const statusWrites = recordConversationUpdates();
+      plays({ frames: [f.answer("one"), f.result()] }, overloaded);
+      await send(["cpo"]);
+      await vi.waitFor(() => expect(rowStatus(statusWrites)).toBe("waiting_for_user"));
+      const from = statusWrites.length;
+      await startAgentSession(USER, "conv-team", "cpo");
+      expect(rowStatus(statusWrites.slice(from))).toBe("failed");
+      // The id of the earlier message would hide this notice behind one for that message.
+      expect(stoppedCalls().map((c) => c.turnId)).toEqual([assistantIds().at(-1)]);
+    });
+
+    test("a session that started without a message is replaced by the first one", async () => {
+      const statusWrites = recordConversationUpdates();
+      let go!: () => void;
+      plays({ ...overloaded, hold: new Promise<void>((r) => (go = r)) }, { frames: [], hold: new Promise(() => {}) });
+      const boot = startAgentSession(USER, "conv-team", "cpo");
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(1));
+      await send(["cto"]);
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(2));
+      go();
+      await boot;
+      expect(rowStatus(statusWrites)).toBe("active");
+      expect(slotReleases()).toEqual([]);
+      abortSession(USER, "conv-team", "superseded");
+    });
   });
 
   test("a text that a retry withdrew is not kept: refused again without a new text", async () => {
@@ -744,9 +875,39 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
     });
     streamOf([f.init(), f.answer("the answer"), f.result()]);
     await startAgentSession(USER, "conv-stop", "cpo", undefined, "Which chapter?", { path: "knowledge-base/book.pdf", type: "kb-viewer" });
-    expect(stopEvents()).toEqual([tags("refused", "refusal", { category: "cyber" })]);
+    expect(stopEvents()).toEqual([tags("refused", "refusal", { category: "cyber", routing: "true" })]);
     expect(JSON.stringify(vi.mocked(reportSilentFallback).mock.calls)).not.toContain("safeguards flagged");
     expect(assistantRows()).toEqual(["the answer"]);
+  });
+
+  test.each([
+    ["usage_limit", f.usageLimit(), f.USAGE_LIMIT_TEXT, 0],
+    ["billing", f.outOfCredit(), f.CREDIT_TEXT, 1],
+    ["sign_in", f.signInFailure(), f.SIGN_IN_TEXT, 1],
+  ] as const)("%s in the routing turn: the answer turn runs, and the vendor's text stays out of Sentry", async (_account, frames, text, reports) => {
+    vi.mocked(resolveLeaderDocumentContext).mockResolvedValueOnce({
+      artifactPath: "knowledge-base/book.pdf",
+      documentKind: "pdf",
+      documentExtractMeta: { numPages: 9, chapters: [{ title: "One", startPage: 1, endPage: 9, depth: 0 }] },
+    } as never);
+    mockQuery.mockReturnValueOnce({
+      async *[Symbol.asyncIterator]() {
+        yield* [f.init(), ...frames];
+        throw f.errorResultEcho(text);
+      },
+    } as never);
+    mockQuery.mockReturnValueOnce({
+      async *[Symbol.asyncIterator]() {
+        yield* [f.init(), f.answer("the answer"), f.result()];
+      },
+    } as never);
+    await startAgentSession(USER, "conv-stop", "cpo", undefined, "Which chapter?", { path: "knowledge-base/book.pdf", type: "kb-viewer" });
+    expect(assistantRows()).toEqual(["the answer"]);
+    const routerReports = vi.mocked(reportSilentFallback).mock.calls.filter((c) => c[1].op === "chapter-router-error" || c[1].op === "selectChapter");
+    expect(routerReports).toHaveLength(reports);
+    const everything = [...vi.mocked(reportSilentFallback).mock.calls].map((c) => [(c[0] as Error | null)?.message, c[1]]);
+    expect(JSON.stringify(everything)).not.toContain(text);
+    expect(vi.mocked(Sentry.captureException)).not.toHaveBeenCalled();
   });
 
   test("a session that is gone is not a stopped turn: nothing is saved or reported, and the caller retries", async () => {

@@ -6026,7 +6026,7 @@ async function dispatchSoleurGoInner(
       userId,
       conversationId,
       { status },
-      { feature: "cc-dispatcher", op: "turn-end-status", onlyIfStatusIn: ["active"], expectMatch: false },
+      { feature: "cc-dispatcher", op: "turn-end-status", onlyIfStatusIn: ["active"], expectMatch: false, deadline: true },
     )
       .then(
         () => {},

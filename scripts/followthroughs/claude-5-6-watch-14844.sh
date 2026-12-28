@@ -71,16 +71,17 @@ if ((age_s <= 0)); then echo "NOT YET: the release is still deploying"; exit 2; 
 # 35 days, so that a monthly job has a run to compare with. One query per period: with a second comparison on `dt` in the
 # SELECT, the store leaves out archived rows without an error (measured 2026-12-28: 242 markers read as 1).
 # Rows are chosen by JSONExtract on fields of the message object, so a log line that only quotes a marker does not count. The
-# LIKE conditions just narrow the scan. The runner's runaway lines come back as one more source, `runaway`.
+# LIKE conditions just narrow the scan. A chat turn counts when the model answered: a founder without credit sends markers too. The runner's runaway lines come back as one more source, `runaway`.
 markers() { # $1: the period, as a condition on dt
   env -u SENTRY_ACTIONS_RO_TOKEN bash "$QUERY_SH" "SELECT s,
-    countIf(m = '${WATCHED_MODEL}') AS turns, uniqExactIf(id, m = '${WATCHED_MODEL}') AS ids,
+    countIf(m = '${WATCHED_MODEL}' AND answered) AS turns, uniqExactIf(id, m = '${WATCHED_MODEL}') AS ids,
     count() AS runs, countIf(bad) AS failed,
     countIf(m LIKE 'claude-sonnet-5-%' OR m LIKE 'claude-opus-5-%') AS moved
   FROM (SELECT if(JSONExtractString(raw, 'message', 'context') = 'soleur-go-runner', 'runaway',
                   JSONExtractString(raw, 'message', 'source')) AS s,
                JSONExtractString(raw, 'message', 'id') AS id,
                JSONExtractString(raw, 'message', 'model') AS m,
+               JSONExtractInt(raw, 'message', 'output_tokens') > 0 AS answered,
                (JSONExtractBool(raw, 'message', 'is_error')
                  OR JSONExtractString(raw, 'message', 'capture_status') != 'ok') AS bad
         FROM (SELECT dt, raw FROM remote(\$BS_TABLE)
@@ -129,7 +130,8 @@ START_ISO="$(utc "$floor_s")" END_ISO="$(utc "$now_s")"
 
 # Prints the value of tag $1 for each event that matches $2, one per line. One page: 100 events are past every threshold.
 # $1 can ask for a second tag, as in `outcome&field=api_status`: an event that has it prints as `errored:404`.
-# The server is the only sender of these events, in the org's one project, with NODE_ENV as the environment.
+# NODE_ENV is the environment. The browser code holds this project's address, so anyone can send such an event: the FAIL line
+# asks for a look at the events first.
 sentry_values() {
   local tag="$1" query_enc resp status body
   query_enc="$(jq -rn --arg q "$2 project:web-platform environment:production" '$q | @uri')" || return 1
@@ -148,8 +150,10 @@ kinds() { grep -xE ${3:+"$3"} "$2" <<<"$1" | grep . | sort | uniq -c | awk '{ pr
 CHAT="feature:hosted-chat op:chat-turn-stop"
 LEADER="feature:spawn-agent op:agent-on-spawn-requested"
 # Caps have a query of their own: they are normal use, and must not push failures off the page. A cap that was reached before
-# the turn ran has no model.
-chat_events="$(sentry_values 'outcome&field=api_status' "$CHAT model:${WATCHED_MODEL} !outcome:capped")" \
+# the turn ran has no model. So has the turn that picks a chapter of a large PDF: when it stops, the answer to the same message
+# often stops too, and that is one failure, not two.
+chat_events="$(sentry_values 'outcome&field=api_status' "$CHAT model:${WATCHED_MODEL} !outcome:capped !has:routing")" \
+  && routing_events="$(sentry_values 'outcome&field=api_status' "$CHAT model:${WATCHED_MODEL} !outcome:capped has:routing")" \
   && chat_caps="$(sentry_values outcome "$CHAT model:[${WATCHED_MODEL},unknown] outcome:capped")" \
   || cannot "the Sentry query for hosted chat failed"
 # A run that timed out or crashed is reported from outside the run, where its model is not known.
@@ -185,6 +189,8 @@ judge() {
 }
 judge "hosted chat" "$chat_bad" "$chat_n" "$CHAT_FLOOR" "$chat_events" "$CHAT_FAILED" "$CHAT_LOOK"
 judge "leader runs" "$leader_bad" "$leader_n" "$LEADER_FLOOR" "$leader_events" "$LEADER_FAILED" "$LEADER_LOOK"
+some="$(kinds "$routing_events" '.+')"
+if [[ -n "$some" ]]; then look+=" hosted chat, choosing a chapter of a PDF: $some."; fi
 if ((runaway > 0)); then look+=" hosted chat: $runaway turn(s) that the runner ended because they hung or ran too long."; fi
 if ((hung > 0)); then look+=" leader runs: $hung that timed out or crashed, on any model."; fi
 if [[ -n "$worse" ]]; then look+=" jobs that fail more often than before: $worse."; fi
@@ -194,10 +200,12 @@ elif [[ -n "$stopped" ]]; then
   look+=" jobs that ran in the 8 days before the merge and not since the deploy: $stopped."
 fi
 
-printf 'since=%s chat=%s/%s capped=%s leader=%s/%s jobs without a run since the deploy: %s\n' \
-  "$START_ISO" "$chat_bad" "$chat_n" "$capped" "$leader_bad" "$leader_n" "${idle:-none}"
+share="n/a"
+if ((chat_n > 0)); then share="$((capped * 100 / chat_n))%"; fi
+printf 'since=%s chat=%s/%s capped=%s (%s) leader=%s/%s jobs without a run since the deploy: %s\n' \
+  "$START_ISO" "$chat_bad" "$chat_n" "$capped" "$share" "$leader_bad" "$leader_n" "${idle:-none}"
 
-if [[ -n "$revert" ]]; then echo "FAIL: revert PR #14839.$revert"; exit 1; fi
+if [[ -n "$revert" ]]; then echo "FAIL: revert PR #14839.$revert First check the events against the server's own log lines."; exit 1; fi
 if ((all == 0 && age_s >= DAY)); then cannot "no SOLEUR_CLAUDE_COST marker since the deploy, so turns could not be counted"; fi
 if [[ -n "$look" ]]; then echo "ACTION REQUIRED: look into it.$look"; exit 5; fi
 if [[ -n "$waiting" ]]; then echo "NOT YET:$waiting"; exit 2; fi

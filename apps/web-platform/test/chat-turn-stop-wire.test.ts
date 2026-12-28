@@ -34,7 +34,9 @@ async function start(cap = 1000) {
   const texts: string[] = [];
   const turnEnds: unknown[] = [];
   const models: unknown[] = [];
+  const ended: unknown[] = [];
   const events = makeRecordingEvents();
+  events.onWorkflowEnded = (e) => void ended.push(e);
   events.onText = (t: string) => void (texts.push(t), order.push("onText"));
   events.onResult = (r) => void (models.push(r.model), order.push("onResult"));
   events.onTextTurnEnd = (t) => void (turnEnds.push(t), order.push("onTextTurnEnd"));
@@ -53,7 +55,7 @@ async function start(cap = 1000) {
     for (const m of messages) mock.emit(m);
     await flushMicrotasks(40);
   };
-  return { play, dispatch, factory, order, texts, turnEnds, models };
+  return { play, dispatch, factory, order, texts, turnEnds, models, ended, emitError: mock.emitError };
 }
 
 describe("cc runner — a turn that did not end normally (#14551)", () => {
@@ -182,6 +184,36 @@ describe("cc runner — a turn that did not end normally (#14551)", () => {
     expect(t.turnEnds).toEqual([{ authFailure: false, failed: true, status: "failed", stopped: true, replaced: true }]);
     await t.play(f.init(), f.refusalNotice(), f.refusedResult());
     expect(t.turnEnds.at(-1)).toEqual({ authFailure: false, failed: true, status: "waiting_for_user", stopped: true });
+  });
+
+  it("a queued second turn that a third message replaced says so too", async () => {
+    const t = await start();
+    await t.play(f.init(), f.answer("one"));
+    await t.dispatch();
+    await t.play(f.result(), f.init(), f.answer("two"));
+    await t.dispatch();
+    await t.play(...f.apiError(529));
+    expect(t.turnEnds.at(-1)).toEqual({ authFailure: false, failed: true, status: "failed", stopped: true, replaced: true });
+  });
+
+  it("the SDK repeating the error result ends the workflow without the vendor's text, for the founder and in Sentry", async () => {
+    const t = await start();
+    await t.play(f.init(), ...f.usageLimit());
+    t.emitError(f.errorResultEcho(f.USAGE_LIMIT_TEXT));
+    await flushMicrotasks(40);
+    expect(t.ended).toEqual([{ status: "internal_error", error: "the SDK repeated the error result of an earlier turn" }]);
+    const streamReports = mockReport.mock.calls.filter((c) => c[1]?.op === "consumeStream");
+    expect(streamReports.map((c) => [c[0], c[1].message])).toEqual([[null, "the SDK repeated the error result of an earlier turn"]]);
+    expect(JSON.stringify([mockReport.mock.calls, mockWarn.mock.calls])).not.toContain("API usage limits");
+  });
+
+  it("any other stream error keeps its own text", async () => {
+    const t = await start();
+    const err = new Error("socket hang up");
+    t.emitError(err);
+    await flushMicrotasks(40);
+    expect(t.ended).toEqual([{ status: "internal_error", error: "socket hang up" }]);
+    expect(mockReport.mock.calls.filter((c) => c[1]?.op === "consumeStream").map((c) => c[0])).toEqual([err]);
   });
 
   it("messages between two turns do not make the next turn look replaced", async () => {

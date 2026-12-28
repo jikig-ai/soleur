@@ -425,6 +425,12 @@ describe("cc-dispatcher: what a turn's end leaves behind (#14551)", () => {
     expect(row.status).toBe("active");
   });
 
+  it("only the status write at a turn's end has a deadline, because the next turn waits for it", async () => {
+    await runTurn({ authFailure: false, failed: true, status: "failed", stopped: true });
+    const writes = mockUpdateConversationFor.mock.calls.filter(([, , patch]) => patch.status).map(([, , patch, opts]) => [patch.status, opts.deadline]);
+    expect(writes).toEqual([["active", undefined], ["failed", true]]);
+  });
+
   it("a slow status write of one turn is over before the next turn makes the row active", async () => {
     let release = () => {};
     const slow = new Promise<void>((r) => {

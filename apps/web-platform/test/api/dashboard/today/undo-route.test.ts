@@ -434,6 +434,40 @@ describe("POST /api/dashboard/today/[id]/undo", () => {
     expect(body.elements[0].status).toBe("failed_4xx");
   });
 
+  test.each([
+    ["another installation than the run's proves nothing: the handle stays", 77, 207, "failed_4xx"],
+    ["the run's own installation means already deleted", 99, 200, "already_absent"],
+  ])("a 404 from %s", async (_name, installationId, httpStatus, status) => {
+    setupTenantChain(true);
+    const handle = { kind: "issue_comment", owner: "acme", repo: "repo", commentId: 100, installationId: 99 };
+    const captured = setupServiceChain({
+      actionSend: {
+        id: "as-7",
+        user_id: FOUNDER_ID,
+        message_id: MESSAGE_ID,
+        reversal_handles: [handle],
+        artifact_url: null,
+        undone_at: null,
+      },
+      installationId,
+    });
+    setupOctokit({
+      routes: { "DELETE /repos/{owner}/{repo}/issues/comments/{comment_id}": { throwStatus: 404 } },
+    });
+    const { POST } = await import("@/app/api/dashboard/today/[id]/undo/route");
+    const res = await POST(makeRequest(), { params: paramsPromise });
+    expect(res.status).toBe(httpStatus);
+    const body = (await res.json()) as { elements: { status: string; error?: string }[] };
+    expect(body.elements[0].status).toBe(status);
+    const patch = captured.updates[0].patch;
+    if (httpStatus === 207) {
+      expect(body.elements[0].error).toContain("Switch to the workspace");
+      expect(patch).toEqual({ reversal_handles: [handle] });
+    } else {
+      expect(patch.undone_at).toEqual(expect.any(String));
+    }
+  });
+
   test("owner mismatch → 403", async () => {
     setupTenantChain(false);
     const { POST } = await import("@/app/api/dashboard/today/[id]/undo/route");

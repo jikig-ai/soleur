@@ -70,7 +70,9 @@ import {
   chatTurnEndStatus,
   chatTurnStopped,
   createChatTurnTracker,
+  isErrorResultEcho,
   reportChatTurnStop,
+  sdkMessageText,
   stoppedTurnCopy,
   withStoppedTurnCopy,
   type ChatTurnEndStatus,
@@ -2947,6 +2949,23 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     );
   }
 
+  /**
+   * #11086 — the recovery frame goes out AFTER `stream_end` so the finalized bubble survives the client teardown.
+   * `authFailedTerminal` makes the next dispatch cold (see `dispatch`).
+   */
+  function sendAuthFrame(state: ActiveQuery, events: DispatchEvents, frame: AuthFailureFrame): void {
+    state.authFailedTerminal = true;
+    try {
+      events.onAgentAuthFailure?.(frame);
+    } catch (err) {
+      reportSilentFallback(err, {
+        feature: "soleur-go-runner",
+        op: "onAgentAuthFailure",
+        extra: { conversationId: state.conversationId },
+      });
+    }
+  }
+
   function handleResultMessage(state: ActiveQuery, msg: SDKResultMessage): void {
     // #9648 B-0 — absent/non-finite SDK cost rides NaN into onResult →
     // persistTurnCost (fail-closed + Sentry) instead of a silent 0.
@@ -3063,22 +3082,9 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         extra: { conversationId: state.conversationId },
       });
     }
-    // #11086 — the recovery frame goes out AFTER `stream_end` so the finalized bubble survives the client teardown. The
-    // latch resets here; `authFailedTerminal` makes the next dispatch cold (see `dispatch`).
     const authFrame = state.pendingAuthFrame;
-    if (authFrame !== null) {
-      state.pendingAuthFrame = null;
-      state.authFailedTerminal = true;
-      try {
-        state.events.onAgentAuthFailure?.(authFrame);
-      } catch (err) {
-        reportSilentFallback(err, {
-          feature: "soleur-go-runner",
-          op: "onAgentAuthFailure",
-          extra: { conversationId: state.conversationId },
-        });
-      }
-    }
+    state.pendingAuthFrame = null;
+    if (authFrame !== null) sendAuthFrame(state, state.events, authFrame);
     // #14551 — one event per turn: a failed turn that also crosses the cap is reported as the failure, a completed one as the
     // crossing.
     const crossedNow = overCap && !state.capReported;
@@ -3273,6 +3279,8 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       // the arm inside `!state.closed` never runs there, so without this
       // the error would leave zero telemetry of any tier.
       const wasClosed = state.closed;
+      // #14551: an echo holds the vendor's text, which is neither for the founder nor for Sentry.
+      const echo = isErrorResultEcho(err) ? "the SDK repeated the error result of an earlier turn" : null;
       if (!state.closed) {
         if (
           // #4440 follow-up to #4418 — JWT-deny propagation. The SDK
@@ -3367,14 +3375,15 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         } else {
           emitWorkflowEnded(state, {
             status: "internal_error",
-            error: err instanceof Error ? err.message : String(err),
+            error: echo ?? (err instanceof Error ? err.message : String(err)),
           });
         }
       }
       if (deadSessionId === null || wasClosed) {
-        reportSilentFallback(err, {
+        reportSilentFallback(echo === null ? err : null, {
           feature: "soleur-go-runner",
           op: "consumeStream",
+          ...(echo === null ? {} : { message: echo }),
           extra: { conversationId: state.conversationId },
         });
       }
@@ -3898,6 +3907,8 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     const cap = capEnforced(state)
       ? effectiveCap(state)
       : Number.POSITIVE_INFINITY;
+    // The next message can arrive while the routing turn runs, and re-arms `state.events` for itself.
+    const events = state.events;
     const result = await selectChapter({
       question: userMessage,
       outline: ctx.outline,
@@ -3923,22 +3934,42 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
 
     switch (result.kind) {
       case "router-error": {
-        // #14551: the routing turn was refused, cut or failed at the API: it ends like any other turn that stopped, and the
-        // conversation goes on.
-        const stopCopy = result.stopped ? stoppedTurnCopy(result.stopped.outcome, result.stopped.stopReason) : null;
-        if (result.stopped?.outcome && stopCopy !== null) {
+        // #14551: the routing turn was refused, cut or failed at the API, or the founder's account stopped it: it ends like any
+        // other turn that stopped, and the conversation goes on.
+        const { stopped, notice } = result;
+        if (stopped) {
           state.totalCostUsd += result.routingCostUsd;
-          reportChatTurnStop({
-            ...result.stopped,
-            outcome: result.stopped.outcome,
-            runner: "cc-soleur-go",
-            conversationId: state.conversationId,
-            also: { routing: true, ...(result.stopped.fellBack ? { fellBack: true } : {}) },
-          });
-          const status = chatTurnEndStatus(result.stopped);
+          if (stopped.outcome !== null) {
+            reportChatTurnStop({
+              ...stopped,
+              outcome: stopped.outcome,
+              runner: "cc-soleur-go",
+              conversationId: state.conversationId,
+              also: { routing: true, ...(stopped.fellBack ? { fellBack: true } : {}) },
+            });
+          } else if (stopped.account !== "usage_limit") {
+            // `reason` is a fixed text here.
+            reportSilentFallback(new Error(`chapter-router: ${result.reason}`), {
+              feature: "soleur-go-runner",
+              op: "chapter-router-error",
+              extra: { conversationId: state.conversationId },
+            });
+          }
+          const signIn = stopped.account === "sign_in" ? rewriteAgentAuthFailure(notice, state.authScheme) : null;
+          const accountText = signIn?.content.find((b) => b.type === "text")?.text || sdkMessageText(notice);
+          const text = stoppedTurnCopy(stopped.outcome, stopped.stopReason) ?? (accountText || stoppedTurnCopy("errored") || "");
+          const authFrame = signIn?.frame ?? null;
+          const status = chatTurnEndStatus(stopped);
           try {
-            state.events.onText(stopCopy);
-            state.events.onTextTurnEnd?.({ authFailure: false, failed: true, ...(status ? { status } : {}), stopped: true });
+            events.onText(text);
+            events.onTextTurnEnd?.({
+              authFailure: authFrame !== null,
+              failed: true,
+              ...(status !== null && authFrame === null ? { status } : {}),
+              ...(chatTurnStopped(stopped) ? { stopped: true } : {}),
+              ...(state.events !== events ? { replaced: true } : {}),
+            });
+            if (authFrame !== null) sendAuthFrame(state, events, authFrame);
           } catch (err) {
             reportSilentFallback(err, {
               feature: "soleur-go-runner",

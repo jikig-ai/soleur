@@ -76,6 +76,34 @@ describe("createChatTurnTracker", () => {
     expect(r.end).toMatchObject({ outcome: "errored", failed: true, apiStatus, account: null, vendorText: f.API_ERRORS[status].text });
   });
 
+  it.each([
+    ["the model, 404", f.apiError(404), "404"],
+    ["the model, 403", f.apiError(403), "403"],
+    ["another 403", f.otherForbidden(), "other"],
+    ["another 404", f.otherNotFound(), "other"],
+    ["a 403 that names another model", f.apiError(403, { text: `API Error: 403 no access to the model ${f.CLI_FALLBACK_MODEL}` }), "other"],
+    ["a 404 that only the result reports", [f.apiError(404)[1]], "other"],
+  ] as const)("only a lost model is a 403 or 404 in the event: %s", (_name, frames, apiStatus) => {
+    expect(end(f.init(), ...frames).end).toMatchObject({ outcome: "errored", apiStatus, account: null });
+  });
+
+  it("what one turn learned about its model does not reach the next", () => {
+    const tracker = createChatTurnTracker();
+    for (const m of [f.init(), f.apiError(404)[0]]) tracker.observe(m);
+    expect(tracker.settle(f.apiError(404)[1]).apiStatus).toBe("404");
+    expect(tracker.settle(f.apiError(404)[1]).apiStatus).toBe("other");
+  });
+
+  it.each(["oauth_org_not_allowed", "account_on_hold", "verification_required"])("%s is billing: a 403 that is not an outcome", (error) => {
+    const r = end(f.init(), ...f.accountRefused(error));
+    expect(r.hidden).toEqual([false, false]);
+    expect(r.end).toMatchObject({ outcome: null, account: "billing", apiStatus: null, vendorText: null });
+  });
+
+  it("a revoked token is a sign-in failure, although it is a 403", () => {
+    expect(end(f.init(), ...f.tokenRevoked()).end).toMatchObject({ outcome: null, account: "sign_in", apiStatus: null });
+  });
+
   it("an error result without an API status is errored too", () => {
     expect(end(f.init(), f.answer("x"), f.result({ is_error: true, subtype: "error_during_execution", stop_reason: null })).end).toMatchObject({
       outcome: "errored",
@@ -292,6 +320,15 @@ describe("reportChatTurnStop", () => {
     const tags = { outcome: "errored", stop_reason: "unknown", model: AGENT_DEFAULT_MODEL, runner: "cc-soleur-go" };
     expect(mockReport.mock.calls.map((c) => c[1].tags)).toEqual([{ ...tags, api_status: "403" }, { ...tags, api_status: "404" }]);
     expect(mockWarn.mock.calls.map((c) => c[1].tags)).toEqual([{ ...tags, api_status: "429" }, { ...tags, api_status: "5xx" }]);
+  });
+
+  it("a routing turn has its own tag, and any other turn has none", () => {
+    const turn = { ...base, outcome: "refused", runner: "cc-soleur-go", conversationId: "c" } as const;
+    reportChatTurnStop({ ...turn, also: { routing: true, fellBack: true } });
+    reportChatTurnStop({ ...turn, also: { fellBack: true } });
+    expect(mockReport.mock.calls.map((c) => c[1].tags.routing)).toEqual(["true", undefined]);
+    expect("routing" in mockReport.mock.calls[1][1].tags).toBe(false);
+    expect(mockReport.mock.calls.map((c) => c[1].extra)).toEqual([{ conversationId: "c", fellBack: true }, { conversationId: "c", fellBack: true }]);
   });
 
   it("the vendor's text goes to our log at INFO, cut to length, and never to Sentry", () => {

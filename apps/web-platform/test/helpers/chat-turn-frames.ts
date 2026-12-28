@@ -136,19 +136,33 @@ export const budgetResult = (stopReason: string | null = "end_turn") =>
 
 /** An API error that the CLI gave up on: the text and the `error` code it gives each status, then the result. */
 export const API_ERRORS = {
-  400: { error: "unknown", text: VENDOR_400_TEXT },
-  403: { error: "authentication_failed", text: "API Error: 403 no access" },
-  404: { error: "model_not_found", text: "There's an issue with the selected model (claude-sonnet-5-6). It may not exist or you may not have access to it." },
-  429: { error: "rate_limit", text: "API Error: Request rejected (429) \u00B7 slow down" },
-  529: { error: "server_error", text: "API Error: 529 Overloaded. This is a server-side issue, usually temporary \u2014 try again in a moment." },
+  400: { error: "unknown", type: "invalid_request_error", text: VENDOR_400_TEXT },
+  403: { error: "authentication_failed", type: "permission_error", text: "API Error: 403 Your API key does not have access to the model claude-sonnet-5-6" },
+  404: { error: "model_not_found", type: "not_found_error", text: "There's an issue with the selected model (claude-sonnet-5-6). It may not exist or you may not have access to it." },
+  429: { error: "rate_limit", type: "rate_limit_error", text: "API Error: Request rejected (429) \u00B7 slow down" },
+  529: { error: "server_error", type: "overloaded_error", text: "API Error: 529 Overloaded. This is a server-side issue, usually temporary \u2014 try again in a moment." },
 } as const;
-export const apiError = (status: keyof typeof API_ERRORS) => {
-  const { error, text } = API_ERRORS[status];
+export const apiError = (status: keyof typeof API_ERRORS, more: { text?: string; api_error_type?: string } = {}) => {
+  const { error, type } = API_ERRORS[status];
+  const { text = API_ERRORS[status].text, ...extra } = more;
   return [
-    synthetic(text, {}, { error, api_error_status: status }),
+    synthetic(text, {}, { error, api_error_status: status, api_error_type: type, ...extra }),
     result({ is_error: true, stop_reason: "stop_sequence", api_error_status: status, total_cost_usd: 0, result: text }),
   ];
 };
+/** A 403 and a 404 that are not about the model. For every 404 the CLI writes the same text, so only the type differs. */
+export const otherForbidden = () => apiError(403, { text: "API Error: 403 This workspace is not allowed to call the API" });
+export const otherNotFound = () => apiError(404, { api_error_type: "api_error" });
+/** 403 answers about the founder's account. */
+export const ORG_TEXT =
+  "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due \u00B7 Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly)";
+const account403 = (error: string, text: string, extra: Record<string, unknown> = {}) => [
+  synthetic(text, {}, { error, api_error_status: 403, api_error_type: "permission_error", ...extra }),
+  result({ is_error: true, stop_reason: "stop_sequence", api_error_status: 403, total_cost_usd: 0, result: text }),
+];
+export const accountRefused = (error = "oauth_org_not_allowed") => account403(error, ORG_TEXT);
+export const tokenRevoked = () =>
+  account403("authentication_failed", "Failed to authenticate: OAuth token revoked. Log in again.", { api_error: "token_revoked" });
 /** The founder's own monthly limit: a 400 like any other, but for its text. */
 export const USAGE_LIMIT_TEXT =
   "API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.";

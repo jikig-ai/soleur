@@ -63,6 +63,7 @@ interface ReversalHandle {
   issueNumber?: number;
   labelName?: string;
   branchRef?: string;
+  installationId?: number;
 }
 
 type ElementStatus =
@@ -194,7 +195,7 @@ export async function POST(
 
   for (let i = 0; i < send.reversal_handles.length; i++) {
     const handle = send.reversal_handles[i];
-    const outcome = await reverseHandle(octokit, handle);
+    const outcome = await reverseHandle(octokit, handle, installationId);
     ledger.push({
       index: i,
       kind: handle.kind,
@@ -270,9 +271,12 @@ interface ReverseOutcome {
   error?: string;
 }
 
+const OTHER_WORKSPACE = "Not found from this workspace. Switch to the workspace that ran this task, then undo again.";
+
 async function reverseHandle(
   octokit: OctokitLike,
   handle: ReversalHandle,
+  installationId: number,
 ): Promise<ReverseOutcome> {
   try {
     switch (handle.kind) {
@@ -373,6 +377,10 @@ async function reverseHandle(
     const status = (err as { status?: number } | null)?.status;
     const message = err instanceof Error ? err.message : String(err);
     if (status === 404) {
+      // Another installation also gets a 404 for a private repository that it cannot see, so this proves nothing.
+      if (handle.installationId !== undefined && handle.installationId !== installationId) {
+        return { status: "failed_4xx", error: OTHER_WORKSPACE };
+      }
       // Already deleted on GitHub side — idempotent absent.
       return { status: "already_absent" };
     }

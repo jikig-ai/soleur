@@ -44,7 +44,7 @@ import type {
 
 import { PDF_ROUTING_MODEL } from "./agent-model-defaults";
 import { AgentSessionsPausedError } from "./agent-shim-enforcement";
-import { createChatTurnTracker, isErrorResultEcho, stoppedTurnCopy, type ChatTurnEnd } from "./chat-turn-stop";
+import { createChatTurnTracker, isErrorResultEcho, stoppedTurnCopy, type ChatTurnAccountStop, type ChatTurnEnd } from "./chat-turn-stop";
 import { applyModelRelay } from "./model-relay";
 import { reportSilentFallback } from "./observability";
 import type { ChapterIndex } from "./pdf-text-extract";
@@ -116,7 +116,15 @@ export type SelectChapterResult =
       routingCostUsd: number;
     } & ServedModel)
   | { kind: "cost-cap-hit"; cap: number; totalCostUsd: number }
-  | ({ kind: "router-error"; reason: string; routingCostUsd: number; stopped?: ChatTurnEnd } & ServedModel);
+  /** `reason` may go to Sentry. `notice` is the CLI's own message about the founder's account: for the founder only. */
+  | ({ kind: "router-error"; reason: string; routingCostUsd: number; stopped?: ChatTurnEnd; notice?: SDKMessage } & ServedModel);
+
+/** `scripts/lib/model-compare-lib.ts` reads the status in these. */
+const ACCOUNT_REASONS: Readonly<Record<ChatTurnAccountStop, string>> = {
+  usage_limit: "API Error: 400 (the founder's own API usage limit)",
+  billing: "API Error: 402 (the founder's billing with Anthropic)",
+  sign_in: "API Error: 401 (the founder's sign-in to Anthropic)",
+};
 
 export async function selectChapter(
   args: SelectChapterArgs,
@@ -155,9 +163,16 @@ export async function selectChapter(
   let routingCostUsd = 0;
   const turnTracker = createChatTurnTracker();
   let assistantText = "";
-  let end: ChatTurnEnd | null = null;
   let stopped: ChatTurnEnd | null = null;
+  let notice: SDKMessage | undefined;
   const served: ServedModel = {};
+  const stoppedResult = (turn: ChatTurnEnd, reason: string): SelectChapterResult => ({
+    kind: "router-error",
+    routingCostUsd,
+    ...served,
+    stopped: turn,
+    ...(turn.account === null ? { reason } : { reason: ACCOUNT_REASONS[turn.account], ...(notice ? { notice } : {}) }),
+  });
 
   // Drive the SDK turn. Empty `allowedTools` + `maxTurns: 1` keeps the
   // routing turn a single request/response. Errors surface via try/catch
@@ -199,22 +214,19 @@ export async function selectChapter(
         turnTracker.addText(extractAssistantText(msg));
         assistantText = turnTracker.allText();
         const model: unknown = msg.message?.model;
-        if (typeof model === "string" && model !== "<synthetic>") served.servedModel = model;
+        if (model === "<synthetic>") notice = msg;
+        else if (typeof model === "string") served.servedModel = model;
       } else if (msg.type === "result") {
         const cost = (msg as { total_cost_usd?: number }).total_cost_usd;
         if (typeof cost === "number" && cost >= 0) routingCostUsd = cost;
         assistantText = turnTracker.allText();
-        end = turnTracker.settle(msg);
-        if (stoppedTurnCopy(end.outcome) !== null) stopped = end;
+        const end = turnTracker.settle(msg);
+        if (stoppedTurnCopy(end.outcome) !== null || end.account !== null) stopped = end;
       }
     }
   } catch (err) {
     if (stopped !== null && isErrorResultEcho(err)) {
-      return { kind: "router-error", reason: (err as Error).message, routingCostUsd, ...served, stopped };
-    }
-    if (end?.account === "usage_limit") {
-      // The founder's own limit: not our incident, and the callers send `reason` to Sentry, where the vendor's text must not go.
-      return { kind: "router-error", reason: "API Error: 400 (the founder's own API usage limit)", routingCostUsd, ...served };
+      return stoppedResult(stopped, (err as Error).message);
     }
     // A refusal has already sent its own event. The callers also report `router-error`; both check the relay when a session starts,
     // so a refusal here means that it stopped after that.
@@ -233,10 +245,7 @@ export async function selectChapter(
   }
 
   // The SDK threw nothing after the error result.
-  if (stopped !== null) {
-    const reason = stopped.vendorText ?? `routing turn ${stopped.outcome}`;
-    return { kind: "router-error", reason, routingCostUsd, ...served, stopped };
-  }
+  if (stopped !== null) return stoppedResult(stopped, stopped.vendorText ?? `routing turn ${stopped.outcome}`);
 
   const projectedTotal = conversationCostState.totalCostUsd + routingCostUsd;
   if (projectedTotal >= conversationCostState.perConvCap) {

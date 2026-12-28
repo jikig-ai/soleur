@@ -361,6 +361,7 @@ export async function cronRoadmapReviewHandler({
       heartbeatOk = await step.run("verify-output", async () =>
         resolveOutputAwareOk({
           spawnOk: spawnResult!.ok,
+          unfinishedStop: spawnResult!.unfinishedStop,
           label: SENTRY_MONITOR_SLUG,
           runStartedAt,
           cronName: "cron-roadmap-review",

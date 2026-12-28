@@ -116,17 +116,32 @@ describe("selectChapter: a routing turn that did not end normally", () => {
     expect(result).toMatchObject({ kind: "selected", chapterIndex: 1 });
   });
 
-  it("the founder's own usage limit is no incident, and its text goes nowhere", async () => {
-    const result = await route([f.init(), ...f.usageLimit()], f.USAGE_LIMIT_TEXT);
-    expect(result).toMatchObject({ kind: "router-error" });
-    expect(JSON.stringify(result)).not.toContain("specified API usage limits");
+  // The callers send `reason` to Sentry, so the vendor's text is only in the message for the founder.
+  it.each([
+    ["usage_limit", f.usageLimit(), f.USAGE_LIMIT_TEXT, "API Error: 400 (the founder's own API usage limit)"],
+    ["billing", f.outOfCredit(), f.CREDIT_TEXT, "API Error: 402 (the founder's billing with Anthropic)"],
+    ["sign_in", f.signInFailure(), f.SIGN_IN_TEXT, "API Error: 401 (the founder's sign-in to Anthropic)"],
+  ] as const)("%s: a fixed reason, the message for the founder, and no report here", async (account, frames, text, reason) => {
+    for (const echo of [text, undefined]) {
+      expect(await route([f.init(), f.answer("1"), ...frames], echo)).toMatchObject({
+        kind: "router-error",
+        reason,
+        stopped: { outcome: null, account },
+        notice: frames[0],
+      });
+    }
     expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
   });
 
-  it("a sign-in failure is a router error as before", async () => {
-    const result = await route([f.init(), ...f.signInFailure()], f.SIGN_IN_TEXT);
-    expect(result).toMatchObject({ kind: "router-error" });
-    expect(result).not.toHaveProperty("stopped");
+  it("an error after an account stop that is not the echo is still reported", async () => {
+    mockQuery.mockReturnValue({
+      async *[Symbol.asyncIterator]() {
+        yield* [f.init(), ...f.usageLimit()];
+        throw new Error("socket hang up");
+      },
+    });
+    const result = await selectChapter({ question: "Which one?", outline: sampleOutline, conversationCostState: { totalCostUsd: 0, perConvCap: 100 } });
+    expect(result).toMatchObject({ kind: "router-error", reason: "socket hang up" });
     expect(reportSilentFallbackSpy).toHaveBeenCalledTimes(1);
   });
 });

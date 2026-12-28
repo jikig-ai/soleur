@@ -36,6 +36,7 @@ import {
   emitClaudeCostMarker,
   type CaptureStatus,
 } from "@/server/claude-cost-marker";
+import { UNFINISHED_STOPS } from "@/server/anthropic-stop-report";
 import { budgetFlags } from "@/server/inngest/cron-budgets";
 import { SUBAGENT_LIMIT_ENV } from "@/server/agent-env";
 import { assertTrustedPluginPath, getPluginPath } from "@/server/plugin-path";
@@ -164,12 +165,10 @@ export interface ParsedEvalResult {
   finalMessage: string | undefined;
 }
 
-const UNFINISHED_STOPS = ["refusal", "max_tokens", "model_context_window_exceeded", "schema_enforcement_failed"];
-
 /** The CLI ends a cut run on `stop_sequence` and names the cut in `api_error`. Max turns is not in the list. */
 function unfinishedStopOf(r: { stop_reason?: unknown; api_error?: unknown }): string | null {
   if (r.api_error === "max_output_tokens") return "max_tokens";
-  return UNFINISHED_STOPS.find((stop) => stop === r.stop_reason) ?? null;
+  return typeof r.stop_reason === "string" && UNFINISHED_STOPS.has(r.stop_reason) ? r.stop_reason : null;
 }
 
 /**

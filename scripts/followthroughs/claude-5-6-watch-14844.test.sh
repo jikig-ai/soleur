@@ -21,11 +21,12 @@ while IFS= read -r need; do
   [[ "$sql" == *"$need"* ]] || { echo "the query lacks: $need" >&2; exit 92; }
 done <<'NEED'
 s3Cluster(primary, $BS_TABLE_S3) WHERE _row_type = 1
-countIf(m = 'claude-sonnet-5-6') AS turns, uniqExactIf(id, m = 'claude-sonnet-5-6') AS ids
+countIf(m = 'claude-sonnet-5-6' AND answered) AS turns, uniqExactIf(id, m = 'claude-sonnet-5-6') AS ids
 count() AS runs, countIf(bad) AS failed
 if(JSONExtractString(raw, 'message', 'context') = 'soleur-go-runner', 'runaway', JSONExtractString(raw, 'message', 'source')) AS s
 JSONExtractString(raw, 'message', 'id') AS id
 JSONExtractString(raw, 'message', 'model') AS m
+JSONExtractInt(raw, 'message', 'output_tokens') > 0 AS answered
 (JSONExtractBool(raw, 'message', 'is_error') OR JSONExtractString(raw, 'message', 'capture_status') != 'ok') AS bad
 raw LIKE '%"SOLEUR_CLAUDE_COST":true%' AND JSONExtractString(raw, 'message', 'component') = 'claude-cost'
 JSONExtractString(raw, 'message', 'context') = 'soleur-go-runner' AND startsWith(JSONExtractString(raw, 'message', 'msg'), 'runner_runaway fired')
@@ -59,8 +60,10 @@ query="${query%%&*}"
 fields="$(grep -oE 'field=[a-z_]+' <<<"$url" | cut -d= -f2 | tr '\n' ' ')"
 # The whole query, decoded: Sentry answers a mistyped one with an empty list, which reads as "no failures".
 case "$(printf '%b' "${query//%/\\x}") -> $fields" in
-  "feature:hosted-chat op:chat-turn-stop model:claude-sonnet-5-6 !outcome:capped project:web-platform environment:production -> outcome api_status timestamp ")
+  "feature:hosted-chat op:chat-turn-stop model:claude-sonnet-5-6 !outcome:capped !has:routing project:web-platform environment:production -> outcome api_status timestamp ")
     tag=outcome list="${MOCK_CHAT:-}" ;;
+  "feature:hosted-chat op:chat-turn-stop model:claude-sonnet-5-6 !outcome:capped has:routing project:web-platform environment:production -> outcome api_status timestamp ")
+    tag=outcome list="${MOCK_ROUTING:-}" ;;
   "feature:hosted-chat op:chat-turn-stop model:[claude-sonnet-5-6,unknown] outcome:capped project:web-platform environment:production -> outcome timestamp ")
     tag=outcome list="${MOCK_CAPS:-}" ;;
   "feature:spawn-agent op:agent-on-spawn-requested model:claude-sonnet-5-6 project:web-platform environment:production -> reason timestamp ")
@@ -122,7 +125,9 @@ check "two failures in 40 turns are 5%" 1 "hosted chat: 2 failures in 40" 9 MOCK
 check "two failures with no turn counted" 1 "hosted chat: 2 failures in 0" 9 MOCK_CHAT="cut cut" MOCK_ROWS="$LEADER"
 check "failures of the two surfaces do not add up" 5 "leader runs: 1 failure(s) in 5" 9 MOCK_CHAT="cut" MOCK_LEADER="leader_refused"
 check "a turn that the fallback model finished needs a look" 5 "hosted chat: 2 fallback." 9 MOCK_CHAT="fallback fallback"
-check "capped turns are normal use" 0 "capped=3 " 9 MOCK_CAPS="capped capped capped"
+check "capped turns are normal use" 0 "capped=3 (15%) " 9 MOCK_CAPS="capped capped capped"
+check "a stopped chapter choice is not a second failure" 5 \
+  "hosted chat: 1 failure(s) in 20. hosted chat, choosing a chapter of a PDF: 1 errored:404." 9 MOCK_CHAT="errored:404" MOCK_ROUTING="errored:404"
 check "a model the key cannot use is a failure" 1 "hosted chat: 2 failures in 20" 9 MOCK_CHAT="errored:404 errored:403"
 check "another API error needs a look" 5 "look into it. hosted chat: 1 errored:429, 2 errored:5xx, 1 errored:other." 9 \
   MOCK_CHAT="errored:5xx errored:other errored:429 errored:5xx"
@@ -195,6 +200,8 @@ same "the chat event" "$(sed -nE 's/^CHAT="(.*)"$/\1/p' "$PROBE")" \
   "feature:$(const chat-turn-stop.ts CHAT_TURN_STOP_FEATURE) op:$(const chat-turn-stop.ts CHAT_TURN_STOP_OP)"
 same "the leader event" "$(sed -nE 's/^LEADER="(.*)"$/\1/p' "$PROBE")" \
   "feature:$(const spawn-dead-letter.ts SPAWN_DEAD_LETTER_FEATURE) op:$(const spawn-dead-letter.ts SPAWN_DEAD_LETTER_OP)"
+same "the tag of a chapter choice" "$(grep -oE ' has:[a-z]+' "$PROBE" | sort -u | cut -d: -f2)" \
+  "$(sed -nE 's/.*\? \{ ([a-z]+): "true" \}.*/\1/p' "$SERVER/chat-turn-stop.ts")"
 same "the watched model is the model of hosted chat" "$(sed -nE 's/^readonly WATCHED_MODEL="(.*)"$/\1/p' "$PROBE")" \
   "$(const agent-model-defaults.ts AGENT_DEFAULT_MODEL)"
 same "and of the leader runs" "$(sed -nE 's/^readonly WATCHED_MODEL="(.*)"$/\1/p' "$PROBE")" \
@@ -211,7 +218,7 @@ same "every cost source exists" \
 same "jobs have the cron: prefix" "$(grep -oE 'startswith\("[a-z]+:"\)' "$PROBE" | cut -d'"' -f2)" \
   "$(sed -nE 's/^  \| `([a-z]+:)\$\{string\}`;$/\1/p' "$SERVER/claude-cost-marker.ts")"
 same "every marker field exists" \
-  "none:$(missing "$(printf '%s\n' source id model is_error capture_status)" \
+  "none:$(missing "$(printf '%s\n' source id model output_tokens is_error capture_status)" \
     "$(sed -n '/^export interface ClaudeCostMarker {/,/^}/p' "$SERVER/claude-cost-marker.ts" | sed -nE 's/^  ([a-z_]+)\??:.*/\1/p')")" "none:"
 same "the marker's component" "$(grep -oE "'component'\) = '[a-z-]+'" "$PROBE" | cut -d"'" -f4)" \
   "$(sed -nE 's/^const log = pino\(\{ base: \{ component: "([a-z-]+)" \} \}\);$/\1/p' "$SERVER/claude-cost-marker.ts")"
@@ -228,8 +235,8 @@ if [[ "$xtrace_rc" == 78 ]]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); e
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 TOTAL=$((PASS + FAIL))
-if [[ "$TOTAL" -lt 61 ]]; then
-  printf '[FATAL] anti-vacuity floor: only %d check(s) ran, expected >= 61.\n' "$TOTAL" >&2
+if [[ "$TOTAL" -lt 63 ]]; then
+  printf '[FATAL] anti-vacuity floor: only %d check(s) ran, expected >= 63.\n' "$TOTAL" >&2
   exit 1
 fi
 if [[ "$FAIL" -gt 0 ]]; then

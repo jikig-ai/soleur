@@ -304,6 +304,8 @@ interface ReversalHandle {
   issueNumber?: number;
   labelName?: string;
   branchRef?: string;
+  /** The run's installation: the undo route may be called from a workspace with another one. */
+  installationId?: number;
 }
 
 interface ToolUseBlock {
@@ -980,9 +982,8 @@ export async function agentOnSpawnRequestedHandler({
         content: result.content,
         is_error: result.isError,
       });
-      if (result.handle) {
-        reversalHandles.push(result.handle);
-      }
+      const made = result.handles ?? (result.handle ? [result.handle] : []);
+      reversalHandles.push(...made.map((handle) => ({ ...handle, installationId })));
     }
 
     // Loop control: end_turn → write artifact + ack. tool_use → next turn.
@@ -1063,6 +1064,8 @@ interface ToolExecResult {
   content: string;
   isError: boolean;
   handle?: ReversalHandle;
+  /** For a tool that leaves several things to undo, or none. */
+  handles?: ReversalHandle[];
 }
 
 async function executeTool(
@@ -1153,6 +1156,14 @@ async function executeTool(
           issue_number: number;
           labels: string[];
         };
+        // Undo must leave a label that was there before, so read first. Labels ignore case.
+        const { data: issue } = (await octokit.request(
+          "GET /repos/{owner}/{repo}/issues/{issue_number}",
+          { owner, repo, issue_number },
+        )) as { data: { labels?: (string | { name?: string })[] } };
+        const seen = new Set(
+          (issue.labels ?? []).map((l) => (typeof l === "string" ? l : (l.name ?? "")).toLowerCase()),
+        );
         const { data } = (await octokit.request(
           "POST /repos/{owner}/{repo}/issues/{issue_number}/labels",
           { owner, repo, issue_number, labels },
@@ -1160,13 +1171,9 @@ async function executeTool(
         return {
           content: JSON.stringify({ added: data.map((l) => l.name) }),
           isError: false,
-          handle: {
-            kind: "issue_label",
-            owner,
-            repo,
-            issueNumber: issue_number,
-            labelName: labels[0],
-          },
+          handles: labels
+            .filter((name) => !seen.has(name.toLowerCase()) && seen.add(name.toLowerCase()))
+            .map((labelName) => ({ kind: "issue_label", owner, repo, issueNumber: issue_number, labelName })),
         };
       }
       case "createBranch": {

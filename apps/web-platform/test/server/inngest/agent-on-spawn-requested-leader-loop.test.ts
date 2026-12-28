@@ -1251,6 +1251,37 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
     expect(kinds).toContain("issue_comment");
   });
 
+  it("addLabels stores a handle for every label it added, and none for a label the issue already had", async () => {
+    octokitResponses["GET /repos/{owner}/{repo}/issues/{issue_number}"] = {
+      data: { labels: ["bug", { name: "Priority/P1" }] },
+    };
+    octokitResponses["POST /repos/{owner}/{repo}/issues/{issue_number}/labels"] = { data: [{ name: "bug" }] };
+    const labels = ["bug", "priority/p1", "domain/legal", "soleur/triage", "Soleur/Triage"];
+    anthropicCreateSpy.mockResolvedValueOnce(
+      endTurnResponse({
+        tools: [{ name: "addLabels", input: { owner: "acme", repo: "repo", issue_number: 42, labels } }],
+      }),
+    );
+    anthropicCreateSpy.mockResolvedValueOnce(endTurnResponse());
+    const { agentOnSpawnRequestedHandler } = await import(
+      "@/server/inngest/functions/agent-on-spawn-requested"
+    );
+    await agentOnSpawnRequestedHandler({
+      event: makeEvent({ sourceRef: "issue-acme:repo:42", actionClass: "triage.p0p1_issue" }),
+      step: makeStep(),
+      logger,
+    });
+    const patch = updateCalls.find((u) => (u.patch as Record<string, unknown>).acknowledged_at !== undefined)!
+      .patch as Record<string, unknown>;
+    const handle = { kind: "issue_label", owner: "acme", repo: "repo", issueNumber: 42, installationId: 99 };
+    expect(patch.reversal_handles).toEqual([
+      { ...handle, labelName: "domain/legal" },
+      { ...handle, labelName: "soleur/triage" },
+    ]);
+    // What the model asked for is sent unchanged.
+    expect(toolInvocations.at(-1)?.params).toMatchObject({ labels });
+  });
+
   it("AC8: all Octokit calls route through createGitHubAppClient(installationId, founderId)", async () => {
     anthropicCreateSpy.mockResolvedValueOnce(
       endTurnResponse({
@@ -2113,7 +2144,7 @@ describe("a run that fails after it wrote to GitHub", () => {
     expect(out.value).toEqual({ acknowledged: false, failureReason: reason });
     const comments = toolInvocations.length;
     expect(comments).toBe(reason === "leader_max_turns_exceeded" ? 8 : 1);
-    const handle = { kind: "pr_comment", owner: "acme", repo: "repo", commentId: 42, issueNumber: 7 };
+    const handle = { kind: "pr_comment", owner: "acme", repo: "repo", commentId: 42, issueNumber: 7, installationId: 99 };
     expect(failureWrites()).toEqual([
       {
         failure_reason: reason,

@@ -112,19 +112,22 @@ The registry search found partial overlap (model-id scanners, eval runners). Non
 
 ## User-Brand Impact
 
-**If this lands broken, the user experiences:** a Command Center chat turn or a leader run that stops partway with an error card, after the founder's own API key has paid for it.
+**If this lands broken, the user experiences:** a Command Center chat turn or a leader run that stops partway, after the founder's own API key has paid for it.
+
+**What the founder sees when a chat turn stops:** Soleur's own text under the partial answer, for refused, cut, capped, rejected and failed turns, also when the stop comes while a chapter of a large PDF is chosen. A billing, usage-limit, account or sign-in failure keeps its own message there. The conversation then waits for the founder (refused, cut, capped) or shows as failed (all others), and stays usable. A founder who has left the conversation gets one inbox item per request, not for a sign-in failure or support chat. A leader run ends with its failure card.
 
 **If this leaks, the user's data is exposed via:** no new route. The processor, the data sent and the 30-day retention are as published. The comparison uses made-up inputs only.
 
 **New public comments:** pull request review on 5.6 posts a comment, visible to everyone who can read the repository, that says the pull request was not reviewed. 5.5 posted nothing for the same prompts. The cause is that the diff never reaches the prompt (#14847). The founder's approval is the send itself; there is no approval per comment. The CPO accepted this on 2026-12-28.
 
-**Undo limit:** a run that fails after it posted keeps its Undo when it was refused, cut, capped or rejected. A run that times out, is cancelled or crashes still has no Undo, because only the end of a run stores what it posted. The founder can delete the comment on GitHub.
+**Undo limit:** a run that fails after it posted keeps its Undo when it was refused, cut, capped or rejected. A run that times out, is cancelled, is stopped by our stop switch or crashes still has no Undo, because only the end of a run stores what it posted. The founder can delete the comment on GitHub. Undo removes only labels that the run added. When it is clicked from a workspace with another GitHub connection and GitHub finds nothing, it says so and stays available.
 
 **Founder's own key:** the vendor says Sonnet 5.6 costs about 10% more per task at default settings in Claude Code. That is not a measurement of our leader runs at `high`; the comparison records ours. The $2 chat, $5 session and $2.60 leader caps do not change, so a session may reach its cap sooner.
 
 **Rollback:** revert the PR. Leader runs and chats in flight at the deploy or the revert continue: the API drops reasoning that the new model cannot read, without an error. Sonnet 5.5 cannot read 5.6 reasoning, so a conversation that spans the revert keeps its text and loses that.
 
-- **Trigger (P16), per surface on 5.6:** one confirmed case of a gated tool that ran without approval; or two failures caused by the model (refused, cut or rejected, and for the leader also an invalid tool or running out of turns) that make up at least 5% of that surface's 5.6 turns or runs. A first failure, or any capped turn, means "look into it", not "revert": caps also depend on conversation length.
+- **Trigger (P16), per surface on 5.6:** one confirmed case of a gated tool that ran without approval; or two failures caused by the model (refused, cut or rejected, and for the leader also an invalid tool or running out of turns) that make up at least 5% of that surface's 5.6 turns or runs. A first failure means "look into it", not "revert".
+- **Trigger, as the CPO amended it on 2026-12-28:** a turn that failed because the key has no access to the model (API 403 or 404) counts as a failure caused by the model; no other 403 or 404 does, and no billing or account error. API 429, 5xx and other errors mean "look into it". So does a stop while a chapter of a PDF is chosen, which is never a second failure for the same message. Chat caps are normal use: the probe prints their number and share, and they do not change its verdict. A capped leader run means "look into it".
 - **Window:** until the surface has 20 chat turns or 5 leader runs on 5.6, at least 72 hours and at most 30 days. Traffic is thin: 29 hosted chat turns in the last 30 days and no leader run in 90, measured 2026-12-28. There is no 5.5 baseline, because neither chat runner records these outcomes today.
 - **Owner:** engineering, through a follow-through tracker whose probe runs daily from the deploy (Phase 5).
 - **Not monitored:** no signal detects an unapproved gated tool, so that trigger rests on founder reports or an investigation. The same holds for sessions where the approval flow never runs, and must-ask Bash commands. Only the comparison covers those. An `approval-grant-refused` event means a call was blocked, so look into it before reverting.
@@ -172,7 +175,7 @@ Order matters: the request shape lands first, the comparison measures it, and th
   - Such a turn sends no "finished" notice, as for a sign-in failure. Our copy replaces the vendor's text, as `rewriteAgentAuthFailure` does, is always sent live, and follows any partial answer. The vendor's text for a cut answer tells the founder to set an environment variable.
   - Draft copy, for the CPO's second sign-off. Refused: "Claude declined this request. Work done before this point is kept. Try rewording your message." Cut: "This answer was too long and was cut off. Work done before this point is kept. Ask for a smaller part of it."
   - A turn that the CLI's fallback model completed is finished as usual, and `model_refusal_fallback` is reported.
-  - One shared Sentry op, message path, tags `outcome` (refused, cut, rejected, capped, fallback), `stop_reason`, `category`, `model` and `runner`. A cap is reported once per crossing; `emitCostCapPrompt` also runs on repeat sends.
+  - One shared Sentry op, message path, tags `outcome` (refused, cut, rejected, capped, errored, fallback), `api_status` (for errored), `routing`, `stop_reason`, `category`, `model` and `runner`. A cap is reported once per crossing; `emitCostCapPrompt` also runs on repeat sends.
   - The cost marker carries the main model, taken from the assistant messages. Today it is null in Command Center, and the first `modelUsage` key elsewhere. First measure whether `total_cost_usd` is cumulative in a streaming session; if it is, readers take the maximum per conversation.
 - **2.6 Leader pin.** Right after the kill-switch check, a memoized step `pin-leader-prompt` returns `{ systemPrompt, tools, promptVersion, userPrompt }`.
   - The first message, the request, `allowedTools` and `prompt_version` all come from it. Model, effort and `max_tokens` stay live.
@@ -259,7 +262,7 @@ The two surfaces are independent. A held surface also gets a tracking issue, nam
 - **2.9** In its own commit, route the 2026-12-22 learning (`the-runbook-case-that-needed-no-deploy`) to `seat-brief-base.md` and `risk-tier-and-fix-rounds.md` in the review skill, as the archived `tasks.md` describes. Neither edit is there yet.
 - Revert the PR's commits in a scratch worktree and run `--detect` and the affected tests there, so the rollback is known to work.
 - File the follow-through tracker and its probe, modelled on `anthropic-double-bill-8611.sh` and `kb-semantic-oom-soak-13311.sh`. `earliest` is the deploy, so the daily sweep can fail early.
-  - Exit 1 at the revert rule; 5 for one failure, any capped turn, or a surface still short of its floor at day 30 ("not exercised", never a pass); 2 while the window is open; 3 when a query fails; 0 only with both floors met. Count Sentry events by `model` tag, and take the denominator from the cost markers (chat turns, distinct leader run ids). Failures with a zero denominator count as 100%.
+  - Exit 1 at the revert rule; 5 for one failure, a capped leader run, or a surface still short of its floor at day 30 ("not exercised", never a pass); 2 while the window is open; 3 when a query fails; 0 only with both floors met. Count Sentry events by `model` tag, and take the denominator from the cost markers (chat turns, distinct leader run ids). Failures with a zero denominator count as 100%.
   - Crons were not part of the comparison, and some report success after a failed eval. For eight days, count their cost markers with `is_error: true` or a `capture_status` other than `ok`, against the same crons' last runs on 5.5, and list the crons that did not run.
   - It uses the Sentry read token and the Better Stack query secrets that the sweeper workflow already passes.
 - Get the fresh CPO sign-off with the results file, then mark the PR ready.
@@ -299,8 +302,8 @@ failure_modes:
   - mode: a leader turn is refused, cut or rejected with a 400
     detection: spawn dead-letter event tagged reason, stop_reason, category and model, sent from inside the run
     alert_route: Sentry rule spawn-agent-dead-letter, plus the founder's failure card
-  - mode: a hosted chat turn is refused, cut, rejected, capped or served by the CLI's fallback model
-    detection: Sentry event under one shared op, tagged outcome, stop_reason, category, model and runner, sent from inside the runner
+  - mode: a hosted chat turn is refused, cut, rejected, capped, ends on an API error or is served by the CLI's fallback model
+    detection: Sentry event under one shared op, tagged outcome, api_status, stop_reason, category, model and runner, sent from inside the runner
     alert_route: the follow-through watch (3 to 30 days, P16), then Sentry's default alert; the founder sees our message
   - mode: a spawned cron is refused or cut on 5.6 but reports success
     detection: SOLEUR_CLAUDE_COST marker with is_error true or capture_status not ok, compared with its last 5.5 runs

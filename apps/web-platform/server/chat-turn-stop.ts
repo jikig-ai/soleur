@@ -48,7 +48,7 @@ export interface ChatTurnEnd {
   category: string | null;
   /** The CLI moved the turn to its fallback model, whatever the outcome. */
   fellBack: boolean;
-  /** Only for `errored`. */
+  /** Only for `errored`. 403 and 404 mean that the key has no access to the model; any other 403 or 404 is `other`. */
   apiStatus: ChatTurnApiStatus | null;
   /** The hidden text of a rejected or errored turn. For our log only: never for the founder or for Sentry. */
   vendorText: string | null;
@@ -90,26 +90,42 @@ const CUT_STOPS: ReadonlySet<string> = new Set(["max_tokens", "model_context_win
 
 /** The same match as `classifyLiveRejection` in agent-on-spawn-requested.ts. */
 const USAGE_LIMIT_TEXT = /specified API usage limits/i;
-const ACCOUNT_ERRORS: ReadonlySet<unknown> = new Set(["oauth_org_not_allowed", "account_on_hold", "verification_required"]);
+const BILLING_ERRORS: ReadonlySet<unknown> = new Set(["billing_error", "oauth_org_not_allowed", "account_on_hold", "verification_required"]);
 
 /** `msg` is a message or a result, `text` what the CLI itself wrote in it. */
 function accountStop(msg: Fields, text: string): ChatTurnAccountStop | null {
   const status = msg.api_error_status;
-  // The CLI gives every 403 the sign-in code. One without a sign-in text is a model or an API that the key may not use.
+  if (BILLING_ERRORS.has(msg.error) || status === 402) return "billing";
+  // The CLI gives every 403 the sign-in code. One without a sign-in text is a model or an API that the key may not use, but for
+  // a revoked token.
   const signIn = matchAgentAuthFailure(msg);
-  if ((signIn !== null && !(signIn === "structured" && status === 403)) || status === 401 || ACCOUNT_ERRORS.has(msg.error)) return "sign_in";
-  if (msg.error === "billing_error" || status === 402) return "billing";
+  const forbidden = signIn === "structured" && status === 403 && msg.api_error !== "token_revoked";
+  if ((signIn !== null && !forbidden) || status === 401) return "sign_in";
   return USAGE_LIMIT_TEXT.test(text) ? "usage_limit" : null;
 }
 
-function apiStatusTag(status: unknown): ChatTurnApiStatus {
-  if (status === 403 || status === 404 || status === 429) return `${status}`;
+/**
+ * True when the API refused the model itself. The text must name the model of the session. The CLI writes that text for every
+ * 404, also one from a proxy, and does not pass the API's own on; there the error type is what tells them apart.
+ */
+function modelRefused(msg: Fields, text: string, model: string | null): boolean {
+  const type = msg.api_error_status === 404 ? "not_found_error" : msg.api_error_status === 403 ? "permission_error" : null;
+  return type !== null && msg.api_error_type === type && model !== null && text.includes(model);
+}
+
+function apiStatusTag(status: unknown, lostModel: boolean): ChatTurnApiStatus {
+  if (status === 429 || (lostModel && (status === 403 || status === 404))) return `${status}`;
   return typeof status === "number" && status >= 500 ? "5xx" : "other";
 }
 
 function textOf(message: Fields): string {
   const blocks: unknown[] = Array.isArray(message.content) ? message.content : [];
   return blocks.map((b) => fields(b).text).filter((t) => typeof t === "string").join("");
+}
+
+/** The text of an SDK message. */
+export function sdkMessageText(message: unknown): string {
+  return textOf(fields(fields(message).message));
 }
 
 interface TurnFacts {
@@ -119,6 +135,7 @@ interface TurnFacts {
   /** The real stop reason, from the vendor message. */
   noticeStop: string | null;
   account: ChatTurnAccountStop | null;
+  lostModel: boolean;
   vendorText: string | null;
   texts: { uuid: unknown; messageId: unknown; text: string; goesOn: boolean }[];
   /** The next text goes on where the last one was cut. */
@@ -132,6 +149,7 @@ function newTurn(): TurnFacts {
     category: null,
     noticeStop: null,
     account: null,
+    lostModel: false,
     vendorText: null,
     texts: [],
     resumed: false,
@@ -180,6 +198,7 @@ export function createChatTurnTracker(): ChatTurnTracker {
     }
     if (msg.is_api_error_message !== true && typeof msg.error !== "string") return false;
     turn.vendorText = text;
+    turn.lostModel = modelRefused(msg, text, sessionModel);
     return true;
   }
 
@@ -219,7 +238,7 @@ export function createChatTurnTracker(): ChatTurnTracker {
     allText: () => turn.texts.map((t) => t.text).join(""),
     settle(result) {
       const res = fields(result);
-      const { answeredBy, fallbackFrom, category, noticeStop } = turn;
+      const { answeredBy, fallbackFrom, category, noticeStop, lostModel } = turn;
       const isError = res.is_error === true;
       const resultText = typeof res.result === "string" ? res.result : Array.isArray(res.errors) ? res.errors.join("; ") : "";
       const account = turn.account ?? (isError ? accountStop(res, resultText) : null);
@@ -237,7 +256,7 @@ export function createChatTurnTracker(): ChatTurnTracker {
         category: cat,
         fellBack,
         account: outcome === null ? account : null,
-        apiStatus: outcome === "errored" ? apiStatusTag(res.api_error_status) : null,
+        apiStatus: outcome === "errored" ? apiStatusTag(res.api_error_status, lostModel) : null,
         vendorText: outcome === "rejected" || outcome === "errored" ? vendorText : null,
       });
 
@@ -332,6 +351,7 @@ export function reportChatTurnStop(args: {
   also?: Readonly<{ capped?: boolean; fellBack?: boolean; /** The turn that picks a chapter of a large PDF. */ routing?: boolean }>;
 }): void {
   const { outcome, category, model, vendorText } = args;
+  const { routing, ...also } = args.also ?? {};
   const apiStatus = outcome === "errored" ? (args.apiStatus ?? "other") : null;
   if (vendorText) {
     createChildLogger("chat-turn-stop").info(
@@ -339,7 +359,7 @@ export function reportChatTurnStop(args: {
       "hosted chat turn stopped: the vendor's text",
     );
   }
-  // The key or the account lost access to the model: nothing gets better by itself, unlike a busy API.
+  // The key lost access to the model: nothing gets better by itself, unlike a busy API.
   const lostAccess = apiStatus === "403" || apiStatus === "404";
   const emit = OUTCOMES[outcome].level === "error" || lostAccess ? reportSilentFallback : warnSilentFallback;
   emit(null, {
@@ -353,8 +373,9 @@ export function reportChatTurnStop(args: {
       ...(apiStatus !== null ? { api_status: apiStatus } : {}),
       model: model === null ? "unknown" : model === AGENT_DEFAULT_MODEL ? AGENT_DEFAULT_MODEL : "other",
       runner: args.runner,
+      ...(routing ? { routing: "true" } : {}),
     },
-    extra: { conversationId: args.conversationId, ...args.also },
+    extra: { conversationId: args.conversationId, ...also },
   });
 }
 

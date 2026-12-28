@@ -53,14 +53,14 @@ const BEST_EFFORT_CRONS = [
   "cron-ux-audit.ts",
 ] as const;
 
-it("every cron that commits what the agent edited passes the stop of a refused or cut run", () => {
-  const committers = readdirSync(FN_DIR)
+it("every cron that checks its output passes on the stop of a refused or cut run", () => {
+  const callers = readdirSync(FN_DIR)
     // community-monitor commits only a draft that it validated.
     .filter((f) => /^cron-.*\.ts$/.test(f) && f !== "cron-community-monitor.ts")
     .map((f) => ({ f, src: stripComments(readFileSync(resolve(FN_DIR, f), "utf-8")) }))
-    .filter(({ src }) => src.includes("resolveOutputAwareOk(") && src.includes("safeCommitAndPr("));
-  expect(committers).toHaveLength(7);
-  for (const { f, src } of committers) expect(src, f).toMatch(/unfinishedStop: spawnResult!?\.unfinishedStop/);
+    .filter(({ src }) => src.includes("resolveOutputAwareOk("));
+  expect(callers).toHaveLength(8);
+  for (const { f, src } of callers) expect(src, f).toMatch(/unfinishedStop: spawnResult!?\.unfinishedStop/);
 });
 
 describe("output-aware heartbeat wiring (always-create producers)", () => {

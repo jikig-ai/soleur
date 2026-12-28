@@ -949,6 +949,16 @@ export function startStuckActiveReaper(): NodeJS.Timeout {
   return timer;
 }
 
+/** #14551: per conversation, the id of the founder's message that started its newest turn. Capped, oldest out first. */
+const newestTurn = new Map<string, string>();
+const MAX_NEWEST_TURNS = 10_000;
+
+function recordNewestTurn(conversationId: string, turnId: string): void {
+  newestTurn.delete(conversationId);
+  newestTurn.set(conversationId, turnId);
+  if (newestTurn.size > MAX_NEWEST_TURNS) newestTurn.delete(newestTurn.keys().next().value!);
+}
+
 // ---------------------------------------------------------------------------
 // Start agent session
 // ---------------------------------------------------------------------------
@@ -981,7 +991,10 @@ async function startAgentSessionInner(
   /** #13389 — optional sanitized `<prior-conversation>` block kept separate from
    *  `userMessage` so `selectChapter` routes on the clean live question. */
   replayPrefix?: string,
+  /** #14551: the id of the founder's message, which all leaders that answer it share. */
+  turnId?: string,
 ): Promise<void> {
+  const turnAtStart = turnId ?? newestTurn.get(conversationId);
   // #8211 / Vehicle #3 quiet-window — refuse a NEW agent session while the
   // kill-switch is on or unreadable. MUST be the first statement, ABOVE the
   // repo-readiness read and the supersede-abort below: a refusal never aborts
@@ -1081,6 +1094,11 @@ async function startAgentSessionInner(
     sessionId: null,
   };
   registerSession(userId, conversationId, session, leaderId);
+  // #14551: the row and the slot are then no longer this turn's. A turn of another leader does not abort this session.
+  const replacedByNewerTurn = () => {
+    const newest = newestTurn.get(conversationId);
+    return classifyAbortReason(controller.signal.reason).isSuperseded || (newest !== undefined && newest !== turnAtStart);
+  };
 
   // #5274 PR B — the worktree write-lease held for this session's lifetime, set
   // once the active workspace resolves (below) when the git-data store is
@@ -2197,11 +2215,14 @@ are the requirements to implement.`;
           also: { routing: true, ...(result.stopped.fellBack ? { fellBack: true } : {}) },
         });
       } else if (result.kind === "router-error") {
-        reportSilentFallback(new Error(`chapter-router: ${result.reason}`), {
-          feature: "agent-runner",
-          op: "chapter-router-error",
-          extra: { conversationId, userId },
-        });
+        // The founder's own usage limit is not our incident.
+        if (result.stopped?.account !== "usage_limit") {
+          reportSilentFallback(new Error(`chapter-router: ${result.reason}`), {
+            feature: "agent-runner",
+            op: "chapter-router-error",
+            extra: { conversationId, userId },
+          });
+        }
         // Fall through with the original prompt; the system-prompt
         // directive still names the TOC.
       } else if (result.kind === "ambiguous") {
@@ -2594,12 +2615,13 @@ are the requirements to implement.`;
         const end = turnTracker.settle(message);
         turnEnd = end;
         // #14551: an ordinary turn keeps the strict write. A stopped one writes only over an active row, and not when a newer
-        // turn has taken the conversation over: that row is active too, but not ours.
+        // turn has taken the conversation over: that row is active too, but not ours, and nor is the slot.
         const stopStatus = chatTurnEndStatus(end);
         const finishConversation = async () => {
           if (stopStatus === null) return updateConversationStatus(userId, conversationId, "waiting_for_user");
-          if (classifyAbortReason(controller.signal.reason).isSuperseded) return;
+          if (replacedByNewerTurn()) return;
           await updateConversationStatusIfActive(userId, conversationId, stopStatus);
+          if (stopStatus === "failed") await releaseSlot(userId, conversationId);
         };
         try {
           if (end.outcome !== null) {
@@ -2784,7 +2806,6 @@ are the requirements to implement.`;
           // Mark as waiting_for_user instead of completed -- conversation
           // continues until explicit close or inactivity timeout.
           await finishConversation();
-          if (stopStatus === "failed") await releaseSlot(userId, conversationId);
 
           // task_completed inbox nudge (feat-severity-ranked-inbox #6007): a
           // durable "your {leader} finished" item + push, targeted to the run's
@@ -2806,10 +2827,9 @@ are the requirements to implement.`;
               emit: sendToClient,
             });
           } else if (savedMessageId !== null && chatTurnStopped(end)) {
-            // The inbox item for a founder who has left the conversation. The id of the saved answer names the turn.
-            const { isUserRequested, isSuperseded } = classifyAbortReason(controller.signal.reason);
-            if (!isUserRequested && !isSuperseded) {
-              void notifyTaskStopped({ userId, conversationId, workspaceId: activeWorkspaceId, turnId: savedMessageId });
+            // The inbox item for a founder who has left the conversation: one for each message, however many leaders stopped.
+            if (!classifyAbortReason(controller.signal.reason).isUserRequested && !replacedByNewerTurn()) {
+              void notifyTaskStopped({ userId, conversationId, workspaceId: activeWorkspaceId, turnId: turnId ?? savedMessageId });
             }
           }
 
@@ -2832,6 +2852,7 @@ are the requirements to implement.`;
             { err: resultBranchErr, userId, conversationId, assistantPersisted },
             "result-branch finalization fallback firing (stuck-active prevention)",
           );
+          if (replacedByNewerTurn()) throw resultBranchErr;
           if (assistantPersisted) {
             // Assistant text was saved — natural terminal state is
             // `waiting_for_user`. If that write itself fails (the most
@@ -2911,7 +2932,10 @@ are the requirements to implement.`;
     // #14551 — the outcome this turn's one event already carries, when `err` is only the SDK repeating its error result.
     const echoedEnd = isErrorResultEcho(err) ? (turnEnd as ChatTurnEnd | null) : null;
     const reportedStop = echoedEnd?.outcome ?? null;
-    const usageLimitReached = echoedEnd?.account === "usage_limit";
+    const accountStop = echoedEnd?.account ?? null;
+    const usageLimitReached = accountStop === "usage_limit";
+    // What our log and Sentry get: never the vendor's text about the founder's account.
+    const reported = accountStop === null ? err : new Error(`the founder's Anthropic account stopped the turn: ${accountStop}`);
     if (controller.signal.aborted) {
       // feat-abort-conversation-web PR1 (plan §1.3): the abort branch
       // splits three ways based on `controller.signal.reason`:
@@ -3172,7 +3196,7 @@ are the requirements to implement.`;
         // #11086/#11599: an unusable stored credential or an unresolved authentication mode was already reported by the lease
         // (feature byok-lease, closed class only); a second raw capture would double the Sentry count for one failed turn
         // (the cc path skips its mirror the same way).
-        Sentry.captureException(err);
+        Sentry.captureException(reported);
       }
       if (usageLimitReached) {
         // WARN without `err`: an ERROR line with one is a Sentry event, with the vendor's text in it.
@@ -3185,7 +3209,7 @@ are the requirements to implement.`;
           "Session ended by the founder's own API usage limit",
         );
       } else {
-        logSessionFailure(log, err, { userId, conversationId }, {
+        logSessionFailure(log, reported, { userId, conversationId }, {
           refused: "Session refused: stored subscription credential is not usable by the CLI",
           failed: "Session error",
         });
@@ -3193,26 +3217,30 @@ are the requirements to implement.`;
       const leaseFrame = authFailureFrameFromLeaseError(err);
       if (leaseFrame !== null) {
         sendToClient(userId, leaseFrame);
-      } else {
+      } else if (accountStop !== "billing" && !usageLimitReached) {
+        // #14551: the bubble holds Anthropic's own message about those two.
         sendToClient(userId, {
           type: "error",
           message: sanitizeErrorForClient(err),
           errorCode: resolveSessionErrorCode(err),
         });
       }
-      await updateConversationStatusIfActive(
-        userId,
-        conversationId,
-        "failed",
-      ).catch((statusErr) => {
-        log.error(
-          { err: statusErr, conversationId },
-          "Failed to mark conversation as failed",
-        );
-      });
-      // Outer catch: result-branch wrap might not have run; release slot so the user isn't stuck for up to ~300s (the reaper poll cadence) waiting for the reaper.
-      // releaseSlot already swallows errors internally (concurrency.ts) — no extra .catch needed.
-      await releaseSlot(userId, conversationId);
+      // An account stop has had both from the result branch.
+      if (accountStop === null && !replacedByNewerTurn()) {
+        await updateConversationStatusIfActive(
+          userId,
+          conversationId,
+          "failed",
+        ).catch((statusErr) => {
+          log.error(
+            { err: statusErr, conversationId },
+            "Failed to mark conversation as failed",
+          );
+        });
+        // Outer catch: result-branch wrap might not have run; release slot so the user isn't stuck for up to ~300s (the reaper poll cadence) waiting for the reaper.
+        // releaseSlot already swallows errors internally (concurrency.ts) — no extra .catch needed.
+        await releaseSlot(userId, conversationId);
+      }
     }
   } finally {
     // Fallback stream_end emission. Covers: SDK iterator throws mid-stream,
@@ -3270,6 +3298,7 @@ async function dispatchToLeaders(
   context?: import("@/lib/types").ConversationContext,
   resumeSessionId?: string,
   routeSource?: "auto" | "mention",
+  turnId?: string,
 ): Promise<void> {
   // Fan-out cap: a single conversation cannot dispatch to more specialists
   // than the number of routable domain leaders. Beyond that is over-fan-out
@@ -3288,7 +3317,9 @@ async function dispatchToLeaders(
 
   if (leaders.length === 1) {
     // Single leader — use standard session flow
-    await startAgentSession(userId, conversationId, leaders[0], resumeSessionId, message, context, routeSource);
+    await startAgentSession(
+      userId, conversationId, leaders[0], resumeSessionId, message, context, routeSource, undefined, undefined, undefined, turnId,
+    );
     return;
   }
 
@@ -3299,7 +3330,9 @@ async function dispatchToLeaders(
   // streams prematurely when the first leader completes (see #2428).
   const results = await Promise.allSettled(
     leaders.map((leaderId) =>
-      startAgentSession(userId, conversationId, leaderId, undefined, message, context, routeSource, true),
+      startAgentSession(
+        userId, conversationId, leaderId, undefined, message, context, routeSource, true, undefined, undefined, turnId,
+      ),
     ),
   );
 
@@ -3465,8 +3498,9 @@ async function sendUserMessageInner(
   // row here would idle in the rail for the reaper window). `expectMatch:
   // true` mirrors the probe→update deletion race to Sentry without aborting
   // the turn — status is display-only, the session must proceed regardless.
-  const markTurnStarted = () =>
-    updateConversationFor(
+  const markTurnStarted = () => {
+    recordNewestTurn(conversationId, messageId);
+    return updateConversationFor(
       userId,
       conversationId,
       { status: "active", last_active: new Date().toISOString() },
@@ -3476,6 +3510,7 @@ async function sendUserMessageInner(
         expectMatch: true,
       },
     );
+  };
 
   // Check for an in-memory session with a captured session_id
   const activeSession = getSession(userId, conversationId);
@@ -3596,7 +3631,7 @@ async function sendUserMessageInner(
         // Fire-and-forget the dispatch — it has its own runWithByokLease
         // wrap inside startAgentSession (per §1.5.3), so the routing-side
         // lease can close before the per-leader lease bodies run.
-        dispatchToLeaders(userId, conversationId, route.leaders, augmentedContent, conversationContext, undefined, route.source)
+        dispatchToLeaders(userId, conversationId, route.leaders, augmentedContent, conversationContext, undefined, route.source, messageId)
           .catch(handleSessionError);
       },
     { restOnly: true },
@@ -3640,6 +3675,11 @@ async function sendUserMessageInner(
       resumeSessionId,
       augmentedContent,
       conversationContext, // Pass context so system prompt includes document (#2430)
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      messageId,
     ).catch(async (err) => {
       log.warn({ err }, "SDK resume failed, falling back to message replay");
       // Clear stale session_id (CAS-guarded on the failed session_id)
@@ -3688,6 +3728,7 @@ async function sendUserMessageInner(
         undefined,
         undefined,
         replayPrefix,
+        messageId,
       ).catch(handleSessionError);
     });
   } else {
@@ -3724,6 +3765,7 @@ async function sendUserMessageInner(
       undefined,
       undefined,
       replayPrefix,
+      messageId,
     ).catch(handleSessionError);
   }
 }
