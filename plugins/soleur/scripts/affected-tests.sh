@@ -94,8 +94,8 @@
 #                           armed=1 state=…`. Lib: content-trigger.sh
 #
 # Base-ref order (adapter arm only — a delegated runner resolves its own):
-# --base > @{upstream} > origin/HEAD > origin/main >
-# origin/master > merge-base over every remote-tracking ref (newest wins).
+# --base > @{upstream} > origin/HEAD > origin/main > origin/master > merge-base over every
+# remote-tracking ref (newest wins). Never the branch's own remote copy, origin/<branch>.
 # Changed set = committed-vs-base ∪ staged ∪ unstaged ∪ untracked. A shallow
 # clone gets ONE bounded deepen, then rc 4 reason=no-base-ref — never a silent
 # full, never a silent empty.
@@ -661,7 +661,13 @@ BASE=""
 BASE_SRC=""
 affected_resolve_base() {
   if [[ -n "$ARG_BASE" ]]; then BASE="$ARG_BASE"; BASE_SRC="--base"; return 0; fi
-  if git rev-parse --verify --quiet '@{upstream}' >/dev/null 2>&1; then
+  # The branch's own remote copy is not a base: once the branch is pushed it holds the very commits
+  # under test, and the changed set would read empty.
+  local own
+  own="$(git symbolic-ref -q HEAD 2>/dev/null || true)"
+  own="${own:+refs/remotes/origin/${own#refs/heads/}}"
+  if git rev-parse --verify --quiet '@{upstream}' >/dev/null 2>&1 \
+    && [[ "$(git rev-parse --symbolic-full-name '@{upstream}' 2>/dev/null || true)" != "$own" ]]; then
     BASE='@{upstream}'; BASE_SRC="upstream"; return 0
   fi
   if git rev-parse --verify --quiet 'origin/HEAD' >/dev/null 2>&1; then
@@ -676,6 +682,7 @@ affected_resolve_base() {
   # merge-base fallback: newest fork point over every remote-tracking ref.
   local best="" best_ts=0 ref mb ts
   while IFS= read -r ref; do
+    [[ "$ref" != "$own" ]] || continue
     mb="$(git merge-base HEAD "$ref" 2>/dev/null || true)"
     [[ -n "$mb" ]] || continue
     ts="$(git show -s --format=%ct "$mb" 2>/dev/null || true)"

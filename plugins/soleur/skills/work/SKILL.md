@@ -734,6 +734,8 @@ Run these checks before proceeding to Phase 1. A FAIL blocks execution with a re
    - **Never pass a commit message containing backticks via `git commit -m "…"` — bash command-substitutes them and the text is silently EATEN.** **The same trap has two more homes, and one of them is silent.** (a) A backtick inside a double-quoted BASH ARRAY ELEMENT is substituted the same way — `"path | reason <backtick>x.md<backtick> ..."` made a guard exit **127** with `x.md: No such file or directory`, which at least fails loudly. (b) A backtick inside an **unquoted** heredoc (`<<PY`, reached for whenever a shell variable must be interpolated into a Python/awk script) is substituted before the interpreter ever sees the file, so a backticked path inside a STRING LITERAL vanishes and leaves a sentence with a hole in it — measured, it ate a filename out of a GitHub issue body and nothing failed. Use `<<'PY'` and pass values through the environment (`export X=…` / `os.environ["X"]`); markdown backticks are safe in markdown and unsafe in every shell-quoted context that carries them. The message is double-quoted, so every `` `…` `` span runs as a command and is replaced by its stdout (usually empty). The commit still succeeds, the shell prints an unrelated-looking `command not found` you skim past, and the log carries a sentence with a hole in it — which is worse than a garbled one, because the remaining prose still reads as complete. Measured: three spans (`` `before` ``, `` `declare -F plan_gate_assert_readable` ``, `` `grep -L …` ``) vanished from a commit whose whole subject was that command's vacuity. Use `--file <path>` (Write the body first) or a quoted heredoc (`git commit -F - <<'EOF'` — note the quoted `'EOF'`, which is what disables substitution); verify with ``git log -1 --format=%B | grep '`'``. Same class as the `sed` replacement `&` trap: `&` expands to the whole match, so an unescaped `&` in a `sed` replacement silently duplicates the matched text. **Why:** #7035.
    - **When a commit needs a machine-readable trailer (`Allowlist-Widened-By:`, `Signed-off-by:`, `Reviewed-by:`, etc. — anything downstream parses via `git log --format='%(trailers:key=NAME,valueonly)'`), keep the FINAL paragraph as a pure contiguous block of `Token: value` lines.** Two silent-drop shapes: (a) blank line between the new trailer and `Co-Authored-By:` makes the former part of the body, not a trailer; (b) ANY non-key:value line in the final paragraph (e.g., `Closes #3877.`, `Refs #3874 (precedent).`) invalidates the WHOLE block — both legitimate trailer lines below it drop silently. Put `Closes`/`Refs`/`Fixes` in mid-body prose; GitHub auto-close still works anywhere in the body. Verify locally with `git interpret-trailers --parse < <(git log -1 --format=%B)` — empty output for a trailer that should exist is a hard fail. See `knowledge-base/project/learnings/2026-05-16-git-trailer-parser-requires-contiguous-key-value-block.md`.
 
+   - **After every commit this skill makes (this step, UX `wip:`, batch and integration commits), push it:** `bash "${CLAUDE_PLUGIN_ROOT}/skills/work/scripts/push-after-commit.sh"` ([script](./scripts/push-after-commit.sh); Bash `timeout: 240000`), once after the last of several. It always exits 0. Relay a `NOT PUSHED` line, and the first `secret scan not run` line, then go on. If it names a `git merge -s ours` command, run that once and call it again, unless the rewrite removed a secret: then stop and report. Once pushed, never amend, rebase or force-push: add a commit. Never call `github_push_branch` for this, and do not `incr ci_cycles`. Under Class R (standing-delegation.md section 9) do not run it; item 4 governs that push.
+
    **Heuristic:** "Can I write a commit message that describes a complete, valuable change? If yes, commit. If the message would be 'WIP' or 'partial X', wait."
 
    - **A mutation battery restores from a PRISTINE COPY, never from `git checkout` — and the fix it tests must be COMMITTED first.** `git checkout -- <file>` restores to HEAD, which is a different thing from "what I had a moment ago" in exactly the situation a battery runs in: a fix in flight. Measured: a P0 battery restored that way against an UNCOMMITTED fix, so row 1 reverted the fix and every later row scored the DEFECT against itself — two rows reported SURVIVED while measuring a file that no longer contained the thing under test. The only thing that caught it was the battery's own `diff pristine vs SUT` restore check at the end, which most batteries omit. Add that check, `cp` a pristine copy before row 1, and commit the unit before mutating it. **Why:** #7104 PR-B. See `knowledge-base/project/learnings/2026-08-19-my-battery-reverted-the-fix-it-was-testing.md`.
@@ -1347,40 +1349,27 @@ Drive the flow up to one of these gates, hand off the single interaction (e.g., 
 
 #### Phase 4 Entry-Guard
 
-Before emitting `## Work Phase Complete` (one-shot mode) or chaining into the post-implementation pipeline (direct mode), assert at least one commit exists beyond `origin/<branch>`. An empty diff hands review agents nothing to analyze and produces no signal. Run BEFORE the Invocation Mode branch so both paths are covered.
+Before emitting `## Work Phase Complete` (one-shot mode) or chaining into the post-implementation pipeline (direct mode), assert the branch changes something beyond its planning files. An empty diff hands review agents nothing to analyze. Compare with the default branch, never `origin/<branch>`: Phase 2 pushes each commit. Run BEFORE the Invocation Mode branch so both paths are covered.
 
-**Procedure (distinct exit codes signal distinct operator actions):**
+```bash
+BRANCH=$(git rev-parse --abbrev-ref HEAD)
+if [[ -z "$BRANCH" || "$BRANCH" == "HEAD" ]]; then
+  echo "[work-phase-4-guard] detached HEAD — checkout a feature branch before chaining to review." >&2
+  exit 1
+fi
+BASE=""
+for r in origin/HEAD origin/main origin/master main master; do
+  git rev-parse --verify --quiet "$r^{commit}" >/dev/null && { BASE=$r; break; }
+done
+if [[ -z "$BASE" ]] || ! CHANGED=$(git diff --name-only "$BASE...HEAD" -- ':/' ':(top,exclude)knowledge-base/project/plans' ':(top,exclude)knowledge-base/project/specs' ':(top,exclude)knowledge-base/project/brainstorms' ':(top,exclude)knowledge-base/product/design'); then
+  echo "[work-phase-4-guard] cannot compare with the default branch (base='${BASE}') — not checked, continuing." >&2
+elif [[ -z "$CHANGED" ]]; then
+  echo "[work-phase-4-guard] nothing changed vs ${BASE} beyond planning files — run Phase 2 step 3, then this guard again." >&2
+  exit 2
+fi
+```
 
-1. Probe the commit count:
-
-   ```bash
-   BRANCH=$(git rev-parse --abbrev-ref HEAD)
-   if [[ -z "$BRANCH" || "$BRANCH" == "HEAD" ]]; then
-     echo "[work-phase-4-guard] detached HEAD — checkout a feature branch before chaining to review." >&2
-     exit 1
-   fi
-   N=$(git rev-list "origin/${BRANCH}..HEAD" --count 2>/dev/null || echo 0)
-   ```
-
-2. If `N == 0`, **stop and run Phase 2 step 3** (stage logical-unit files, write conventional commit message). Do not chain through this block as a single bash invocation — the commit is an explicit action the agent must perform between probes:
-
-   ```bash
-   if [[ "$N" == "0" ]]; then
-     echo "[work-phase-4-guard] no commits beyond origin/${BRANCH} — pause and run Phase 2 step 3 incremental commit before continuing." >&2
-     exit 2  # PAUSE — orchestrator should re-enter Phase 4 after the commit lands
-   fi
-   ```
-
-3. After the incremental commit lands, re-enter the Phase 4 entry-guard. If `N == 0` on the second probe (commit failed silently or no diff exists), HALT:
-
-   ```bash
-   if [[ "$N" == "0" ]]; then
-     echo "[work-phase-4-guard] empty diff vs origin/${BRANCH} after Phase 2 step 3 — investigate before continuing." >&2
-     exit 1  # HALT — do NOT emit "## Work Phase Complete"
-   fi
-   ```
-
-**Form rationale.** `git rev-parse --abbrev-ref HEAD` matches `ship/SKILL.md:619` precedent and returns the literal `HEAD` on detached state (vs. `git branch --show-current` which returns empty), so the detached-HEAD guard catches both shapes. `git rev-list ... --count` returns a clean integer ready for `[[ "$N" == "0" ]]`; the `wc -l` shape requires a `tr -d` strip and is whitespace-padded. Precedent: `plugins/soleur/skills/ship/SKILL.md:619`, `.claude/hooks/ship-unpushed-commits-gate.sh`. **Distinct exit codes** (`2 = pause-and-commit`, `1 = halt-and-investigate`) let one-shot orchestrators distinguish the two recovery paths rather than treating both as opaque non-zero failures.
+Exit 2 means pause and commit; the commit is an explicit action between two probes. Still 2 after it: HALT and do NOT emit "## Work Phase Complete", unless the plan's Files to Edit/Create names an exact path under an excluded directory and that path is in the unfiltered diff.
 
 #### Post-Merge Section Self-Audit (HARD GATE)
 
