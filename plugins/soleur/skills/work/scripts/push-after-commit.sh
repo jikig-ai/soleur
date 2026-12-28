@@ -44,6 +44,8 @@ HERE="$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)" ||
 
 # A local `git replace` must not decide what counts as an ancestor of what is sent.
 export GIT_NO_REPLACE_OBJECTS=1
+# The scan inherits this: with an exported CDPATH its own `cd` prints a path and it stops.
+unset CDPATH
 
 # --- skips that need no network ---------------------------------------------------------------
 [ "${SOLEUR_DISABLE_WORK_PUSH:-}" != 1 ] || say "skipped: turned off by SOLEUR_DISABLE_WORK_PUSH"
@@ -77,7 +79,7 @@ esac
 
 HEAD_SHA="$(git rev-parse --verify --quiet "$REF^{commit}" 2>/dev/null)" || say "skipped: no commit yet"
 
-# --- remote calls: no prompt, no stdin, bounded -------------------------------------------------
+# --- remote calls: no terminal prompt, no stdin, bounded -------------------------------------------------
 export GIT_TERMINAL_PROMPT=0
 SSH_BASE="${GIT_SSH_COMMAND:-$(git config --get core.sshCommand 2>/dev/null || true)}"
 if [ -n "$SSH_BASE" ] || [ -z "${GIT_SSH:-}" ]; then
@@ -134,10 +136,11 @@ fi
 
 # --- the remote has commits HEAD does not contain: advise, never merge ---------------------------
 if [ -n "$R_TIP" ] && ! git merge-base --is-ancestor "$R_TIP" "$HEAD_SHA" 2>/dev/null; then
-  # The merge below drops the remote side's content, so every commit it would drop must be ours: made
-  # here (a reflog entry that starts with `commit`; a pull or a reset writes others) or still in HEAD.
+  # The merge below drops the remote side's content, so every commit it would drop must have been made
+  # here (a reflog entry that starts with `commit`; a pull or a reset writes others). An equal patch in
+  # HEAD's history is no proof that the content is still there: it can have been reverted.
   MINE=" $(git reflog show --no-abbrev-commit --format='%H %gs' "$REF" -- 2>/dev/null | sed -n 's/^\([0-9a-f]*\) commit.*/\1/p' | tr '\n' ' ')"
-  DROPS="$(git rev-list --cherry-pick --right-only "$HEAD_SHA...$R_TIP" 2>/dev/null)" || DROPS=unknown
+  DROPS="$(git rev-list --right-only "$HEAD_SHA...$R_TIP" 2>/dev/null)" || DROPS=unknown
   own=1
   for sha in $R_TIP $DROPS; do
     case "$MINE" in *" $sha "*) ;; *) own=0 ;; esac
@@ -169,11 +172,14 @@ case "$S_RC" in
     ;;
   43)
     [ -n "$REASON" ] || say "NOT PUSHED: the secret scan gave no reason for not running"
+    # A scan is set up here, but a shallow clone hides the commit it compares with.
+    [ "$REASON" != no-merge-base ] \
+      || say "NOT PUSHED: this is a shallow clone, so the secret scan has nothing to compare with; run \`git fetch --unshallow origin\`, then this script again"
     # A floor for a repository without a scan, by file name only: a second content scanner would drift.
-    NAMES="$(git log --no-merges --no-renames --ignore-submodules=none --diff-filter=A --name-only --format= -z "$HEAD_SHA" --not "$R_BASE" ${R_TIP:+"$R_TIP"} 2>/dev/null | tr '\0' '\n')" \
+    NAMES="$(git log --no-relative --no-renames --ignore-submodules=none --diff-filter=AT --name-only --format= -z "$HEAD_SHA" --not "$R_BASE" ${R_TIP:+"$R_TIP"} 2>/dev/null | tr '\0' '\n')" \
       || say "NOT PUSHED: could not list the files in the unpushed commits"
-    if printf '%s\n' "$NAMES" | LC_ALL=C grep -E '(^|/)(\.env(\.[^/]+)?|[^/]+\.(pem|key)|id_(rsa|dsa|ecdsa|ed25519))$' \
-      | LC_ALL=C grep -Ev '\.(example|sample|template|dist)$' >/dev/null; then
+    if printf '%s\n' "$NAMES" | LC_ALL=C grep -Ei '(^|/)(\.env(\.[^/]+)?|[^/]+\.(pem|key)|id_(rsa|dsa|ecdsa|ed25519))$' \
+      | LC_ALL=C grep -Eiv '\.(example|sample|template|dist)$' >/dev/null; then
       say "NOT PUSHED: no secret scan ran ($REASON) and an unpushed commit adds a file that usually holds passwords or keys (.env, .pem, .key, an SSH key); take it out of the unpushed commits"
     fi
     NOTE=" (secret scan not run: nobody checked these commits for passwords or keys; $REASON)"
@@ -182,10 +188,11 @@ case "$S_RC" in
     KEEP=""
     [ -z "$R_TIP" ] || KEEP="; rewrite only commits after $R_TIP"
     # The scan judges "published" from the local copy of the remote branch, so its word counts only
-    # when that copy is what the remote holds now, and not when the scan could not tell (`?`).
+    # when that copy is what the remote holds now, and not when the scan could not tell (`?`, or no
+    # jq: it then cannot see that a parent branch already published the commit).
     case "$S_OUT" in
       *"No finding commit is on origin"*)
-        if [ "$(field published)" != '?' ] && { [ -z "$R_TIP" ] || [ "$R_TIP" = "$TRACKED" ]; }; then
+        if command -v jq >/dev/null 2>&1 && [ "$(field published)" != '?' ] && { [ -z "$R_TIP" ] || [ "$R_TIP" = "$TRACKED" ]; }; then
           say "NOT PUSHED: the secret scan found a possible password or key; it is not published yet, so remove it from the commit$KEEP"
         fi
         ;;

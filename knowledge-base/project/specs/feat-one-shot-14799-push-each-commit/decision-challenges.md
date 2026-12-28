@@ -42,5 +42,7 @@ Rulings by the CTO agent on 2026-12-28 on the findings of the 13-seat review tha
 | Hosts without `timeout` | technical | Ruled by CTO agent, 2026-12-28: use `perl` for the limits - a stock Mac would otherwise hang for 4 minutes per commit |
 | Threshold | technical | Ruled by CTO agent, 2026-12-28: `single-user incident`, with one CPO read before the PR is ready |
 | R1: cost for the plugin's users | operator (cost) | Pushing after every commit is on by default for everyone who uses the plugin and can raise their CI cost. It goes ahead unless the owner objects |
+| R2: a shallow clone (`no-merge-base`) | technical | Changed in fix round 1 under the CTO's own exception for a leaked secret: refuse and name `git fetch --unshallow origin` - a working, configured scan was skipped there and a test token was published |
+| R3a: a commit that is "still in HEAD" | technical | Changed in fix round 1: only commits made here count - git calls an equal patch "still there" even after a revert, and a colleague's file was dropped in a test |
 
 Size: the CTO accepted the growth of the script because each addition closes a state that was reproduced or removes a hang, and ruled that a later finding is accepted as a named limit unless it is data loss, a leaked secret or a push to a default branch.

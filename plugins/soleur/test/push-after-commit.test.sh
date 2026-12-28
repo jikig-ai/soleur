@@ -34,6 +34,8 @@ for f in "$SUT_SRC" "$SCAN_SRC" "$WORK_MD"; do
   [[ -f "$f" ]] || { printf '[FATAL] missing: %s\n' "$f" >&2; exit 1; }
 done
 
+for t in perl jq; do command -v "$t" >/dev/null 2>&1 || { printf '[FATAL] this suite needs %s on PATH\n' "$t" >&2; exit 1; }; done
+
 assert_fixture_dir() {
   case "${1-}" in
     "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
@@ -263,14 +265,18 @@ echo "== Guard 1: a push that fails"
 # Hung remotes and hooks. The copies run with 1 second in place of 15 and 60; the stub sleeps 20.
 QUICK="$(plugin_tree "$SANDBOX/quick" "$STUB")"; sed -i.bak 's/bounded 15 /bounded 1 /; s/bounded 60 /bounded 1 /' "$QUICK"
 eq "the short limits landed" "$(grep -c 'bounded 1 git' "$QUICK")" 2
-script "$SANDBOX/slow-ssh.sh" <<<'#!/bin/sh
-printf "%s\n" "$*" >> "$SSH_LOG"; exec sleep 20'
+eq "every call to the remote is bounded" "$(grep -v '^ *#' "$SUT_SRC" | grep -E 'git (ls-remote --symref|fetch --no-tags|push --no)' | grep -vc 'bounded [0-9][0-9]* git')" 0
+script "$SANDBOX/slow-ssh.sh" <<'SSH'
+#!/bin/sh
+printf "%s\n" "$*" >> "$SSH_LOG"; exec sleep 20
+SSH
 PERL_BIN="$SANDBOX/perl-bin"; mkdir -p "$PERL_BIN"
 for t in bash sh git perl sleep tr cut grep sed head tail dirname cat sort; do p="$(command -v "$t")" && ln -s "$p" "$PERL_BIN/$t"; done
 hung() { # <label> [VAR=value ...] — the run ends well before the stub's 20 seconds
   local label="$1" t0=$SECONDS; shift
   KEEP="$SUT"; SUT="$QUICK"; run "$@"; SUT="$KEEP"
-  if (( SECONDS - t0 < 15 )); then pass "$label: cut off"; else fail "$label: took $((SECONDS - t0)) seconds"; fi
+  t0=$((SECONDS - t0))
+  if (( t0 >= 1 && t0 < 15 )); then pass "$label: hung, and cut off"; else fail "$label: took $t0 seconds"; fi
 }
 world; w remote set-url origin ssh://nobody@host.invalid/x.git; export SSH_LOG="$SANDBOX/ssh.log"; empty "$SSH_LOG"
 hung "hung ssh" GIT_SSH_COMMAND="$SANDBOX/slow-ssh.sh"; has "hung ssh: reported" "NOT PUSHED: no answer from the remote"
@@ -307,7 +313,7 @@ done
 world; run STUB_RC=43 STUB_REASON=gitleaks-missing STUB_HEAD=none
 has "scan could not run: pushed, and said" "to feat (secret scan not run: nobody checked these commits for passwords or keys; gitleaks-missing)"; eq "scan could not run: arrived" "$(tip feat)" "$(head_of)"
 world; run STUB_RC=43; has "43 without a reason: not pushed" "NOT PUSHED: the secret scan gave no reason"; eq "43 without a reason: untouched" "$(tip feat)" none
-for f in .env app/.env.local certs/server.pem deploy.key .ssh/id_ed25519; do
+for f in .env app/.env.local certs/server.pem deploy.key .ssh/id_ed25519 SERVER.KEY; do
   world; add "$W" "$f"; run STUB_RC=43 STUB_REASON=t
   has "no scan, new $f: not pushed" "adds a file that usually holds passwords or keys"; eq "no scan, new $f: untouched" "$(tip feat)" none
 done
@@ -318,6 +324,13 @@ world; add "$W" .env.example; add "$W" id_rsa.pub; add "$W" .envrc; run STUB_RC=
 eq "no scan, harmless look-alikes: pushed" "$(tip feat)" "$(head_of)"
 world; add "$W" .env; run; add "$W" .env "edit .env"; run STUB_RC=43 STUB_REASON=t
 eq "no scan, a .env the remote already has: pushed" "$(tip feat)" "$(head_of)"
+world; add "$W" .env; assert_fixture_dir "$W"; mkdir -p "$W/sub"; w config diff.relative true; D="$W/sub"; run STUB_RC=43 STUB_REASON=t; D=""
+has "no scan, diff.relative and a subdirectory: a .env above it is still seen" "adds a file that usually holds passwords or keys"
+world; assert_fixture_dir "$W"; ln -s base.txt "$W/.env"; w add .env; w commit -q -m link; run; w rm -q .env; script "$W/.env" <<<K=v; w add .env; w commit -q -m file; run STUB_RC=43 STUB_REASON=t
+has "no scan, a .env in place of a symlink: not pushed" "adds a file that usually holds passwords or keys"
+world; run STUB_RC=43 STUB_REASON=no-merge-base
+has "a shallow clone: not pushed, and told what to run" "NOT PUSHED: this is a shallow clone"; eq "a shallow clone: untouched" "$(tip feat)" none
+eq "the real scan still gives that reason" "$(grep -c 'finish NOT_RUN no-merge-base' "$SCAN_SRC")" 1
 world; run STUB_HEAD="$(w rev-parse HEAD~1)"
 has "the scan read another commit" "NOT PUSHED: the secret scan read another commit"; eq "another commit: untouched" "$(tip feat)" none
 
@@ -326,7 +339,7 @@ eq "the real scan still prints that sentence" "$(grep -c 'No finding commit is o
 world; run STUB_RC=1 STUB_ERR="$UNPUB" STUB_REASON="t published=?"
 has "finding, the scan could not tell whether it is published" "it may already be public"
 world; run STUB_RC=1 STUB_ERR="$UNPUB"
-has "finding, nothing published" "not published yet"; not "finding, nothing published: no tip to keep" "rewrite only"
+has "finding, nothing published" "not published yet"; run STUB_RC=1 STUB_ERR="$UNPUB" PATH="$PERL_BIN"; has "finding, no jq: a parent branch can hold it already" "it may already be public"; not "finding, nothing published: no tip to keep" "rewrite only"
 world; run; w fetch -q origin; t="$(tip feat)"; add "$W" src/two.txt; run STUB_RC=1 STUB_ERR="$UNPUB"
 has "finding after a push: keep the published part" "not published yet, so remove it from the commit; rewrite only commits after $t"
 w update-ref -d refs/remotes/origin/feat; run STUB_RC=1 STUB_ERR="$UNPUB"
@@ -379,7 +392,11 @@ not "HEAD behind its own push: no merge advice" "git merge"; has "HEAD behind it
 theirs_below() { world; run; other; x checkout -q feat; add "$X" theirs.txt; x push -q origin feat; w pull -q --ff-only origin feat; add "$W" src/two.txt; run; }
 theirs_below; w commit -q --amend -m amended; run; has "amend above a colleague's commit: the merge is advised" "git merge -s ours"
 theirs_below; add "$X" theirs2.txt; x checkout -q main; add "$X" main2.txt; x push -q origin main; w fetch -q origin; w rebase -q origin/main; run
-has "a rebase that keeps a colleague's commit: the merge is advised" "git merge -s ours"
+has "a rebase that copies a colleague's commit: look first" "commits that are not in this branch now"
+# An equal patch in the history is not the content: here main took the colleague's commit and reverted it.
+theirs_below; t="$(x rev-parse feat)"; x checkout -q main; add "$X" main2.txt; x cherry-pick "$t" >/dev/null; x revert --no-edit HEAD >/dev/null; x push -q origin main; t="$(tip feat)"; w fetch -q origin; w rebase -q origin/main 2>/dev/null; run
+if [[ -e "$W/theirs.txt" ]]; then fail "the rebase kept the file: the row proves nothing"; else pass "the rebase really dropped the colleague's file"; fi
+not "a colleague's commit reverted on main: no merge advice" "git merge"; eq "a colleague's commit reverted on main: untouched" "$(tip feat)" "$t"
 theirs_below; t="$(tip feat)"; w reset -q --hard HEAD~2; add "$W" src/redo.txt; run
 has "a colleague's commit under our tip: reported" "commits that are not in this branch now"; not "a colleague's commit under our tip: no merge advice" "git merge"
 eq "a colleague's commit under our tip: untouched" "$(tip feat)" "$t"
@@ -420,7 +437,7 @@ world; w checkout -q --detach; gate "detached HEAD: halt" 1
 
 echo "== $passes passed, $fails failed, $RUNS runs of the script"
 TOTAL=$((passes + fails))
-FLOOR=183
+FLOOR=195
 if (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d)\n' "$TOTAL" "$FLOOR" >&2
   exit 1

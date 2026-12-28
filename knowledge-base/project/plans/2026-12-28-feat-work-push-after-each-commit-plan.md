@@ -49,7 +49,7 @@ The change: one small script that pushes, one bullet in Phase 2 step 3 that call
 | Push replaced within about 5 minutes | 4-16 | 2-9 |
 | Push replaced within 5-12 minutes | 17-37 | 14-44 |
 
-38 PRs merged in that window held 444 commits and 300 pushed heads. 156 commits were never a pushed head: 125 of them were followed by another commit or push in under 5 minutes, 13 in 5-10, 13 in 10-30, 5 later. Pushing all 156 costs roughly 2,000 extra runner-minutes in two days, about 10% more. That is an upper bound: commits made in a row share one push. That is a middle estimate: with the highest figure of each row it is about 23%. All of this was measured in this repository only. In a repository whose CI has no cancel group, every push costs a full CI run; `SOLEUR_DISABLE_WORK_PUSH=1` turns the push off. A commit stayed on one machine for 2 minutes at the median, 20 at the 90th percentile, and 1,783 at worst. The worst case is the one the owner wants gone.
+38 PRs merged in that window held 444 commits and 300 pushed heads. 156 commits were never a pushed head: 125 of them were followed by another commit or push in under 5 minutes, 13 in 5-10, 13 in 10-30, 5 later. Pushing all 156 costs roughly 2,000 extra runner-minutes in two days, about 10% more. Commits made in a row share one push. That is a middle estimate: with the highest figure of each row it is about 23%. All of this was measured in this repository only. In a repository whose CI has no cancel group, every push costs a full CI run; `SOLEUR_DISABLE_WORK_PUSH=1` turns the push off. A commit stayed on one machine for 2 minutes at the median, 20 at the 90th percentile, and 1,783 at worst. The worst case is the one the owner wants gone.
 
 **What scans a commit today.** In this repository the hook `.claude/hooks/git-commit-secret-scan.sh` and the `gitleaks-staged` pre-commit command. In a user's repository: nothing, unless they ran `soleur:verification-scaffold`; the plugin's own hooks hold no secret scan. So the push script runs `prepush-secret-scan.sh` itself.
 
@@ -272,7 +272,7 @@ Must pass: a branch with no upstream.
 
 ### Added at review (2026-12-28)
 
-The review found states that the three tables did not cover. The amended rules are in `decision-challenges.md` ("Amendments at review"); where they differ from the text above, they win. Each line below was broken once on a copy and turned its suite red.
+The review found states that the three tables did not cover. The amended rules are in `decision-challenges.md` ("Amendments at review"); where they differ from the text above, they win. So do the script and its header, where Phase 2 above says "always exits 0" or names `base-unresolvable`. Each line below was broken once on a copy and turned its suite red.
 
 - Guard 1: every traced run refuses; the switch; four Grok markers; deploy branch names; a second push URL and a read mirror (`insteadOf`); a push URL that is another repository; `git replace`; a branch switch between two reads; no prompt from ssh; time limits on the read, the push and on a host without `timeout`; the merge advice looks at every commit it would drop, merges included; the base of the scan is the remote's live commit, fetched when it is missing; the file-name refusal when no scan ran; "not published" needs a scan that could tell.
 - The bullet in `work/SKILL.md` that calls the script.
@@ -283,7 +283,12 @@ The review found states that the three tables did not cover. The amended rules a
 - Guard 2 passes a branch without own work when it is stacked on an unmerged parent, when the default is `develop` beside an old `origin/main` with `origin/HEAD` unset, and after a default branch was renamed while `origin/HEAD` is stale. An unresolved base is not checked. A second empty probe also exits 2, and the text decides the halt; nothing reads the exit codes.
 - Guard 3 still refuses on a default branch named neither `main` nor `master` when `origin/HEAD` is unset; `--base` is the way out.
 - The scan does not read merge commits or commit messages. A pre-push hook that needs more than 60 seconds makes every push fail, and the line says so. A user with a read mirror gets no push. `remote.pushDefault` is not read: the push goes to `origin`, like every other push of this plugin.
-- Without `timeout` and `gtimeout` the limits need `perl`; without that too, the caller's limit is the bound.
+- Without `timeout` and `gtimeout` the limits need `perl`; without that too, the caller's limit is the bound. The scan has no `perl` arm, so there it has no limit of its own. After a `perl` cut-off, processes a pre-push hook started can keep running.
+- Without a scan, the refusal goes by file name only. `prod.env`, `.netrc`, `.git-credentials` and `terraform.tfstate` pass; `.env.test` and a public `ca.pem` are refused.
+- A deploying branch with another name, such as `live` or `release/*`, is pushed. `SOLEUR_DISABLE_WORK_PUSH=1` is the way out.
+- A PR whose auto-merge is already on can merge between two commits of a build. Turn auto-merge off before building on it.
+- After a rebase that copies a colleague's commit, the script reports and does not advise. The advised `git fetch --prune` can remove the last local pointer to a colleague's commit that was fetched but never merged. Reusing a branch name from an old `main` gets the merge advice.
+- Guard 3 still selects too few tests when `main` itself follows another remote and was pushed to a fork, when a pushed child branch lies between the base and HEAD, and when an upstream under another name holds HEAD. CI's full run on the ready PR covers these.
 
 ## Scope Check
 

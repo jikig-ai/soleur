@@ -51,3 +51,14 @@
 | entry guard: wrong-base states, exit code 1 gone | git-history-analyzer (map: structural); accepted as named limits |
 
 Dedup: 78 raw, 16 unique groups acted on; the rest are wording fixes in the same files or limits named in the plan.
+
+## Fix round 1 (at d1e5cecedf, 11 seats plus the coverage consult, 0 P1)
+
+| canonical defect key | reporting seat | result |
+|---|---|---|
+| shallow clone: configured scan skipped | code-quality-analyst | fixed |
+| equal patch taken for the content | data-integrity-guardian | fixed |
+| `.env` missed with `diff.relative` | security-sentinel | fixed |
+| "not published yet" without `jq` | pattern-recognition-specialist | fixed |
+
+The P3 findings are fixed in the same commit or named in the plan. The consult named three classes: a slow or refusing pre-push hook and `pushDefault` were already named; a PR with auto-merge on is now named.
