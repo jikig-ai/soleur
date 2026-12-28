@@ -1,0 +1,37 @@
+# Tasks: close the replace guard's known limits (#13918, PR #14902)
+
+Plan: `knowledge-base/project/plans/2026-12-28-fix-bastion-replace-guard-limits-plan.md`. Rows, texts and mutants are defined there.
+Rulings: `decision-challenges.md` beside this file. `Ref #13918`, never `Closes`.
+
+## 1. Rows red
+- [ ] 1.1 `cglive` stands in for `_bhrg_cg_server_state` and logs the call; `cg_at` logs each `date` call
+- [ ] 1.2 Add the F8 rows of "Test Scenarios"; rewrite F8-31; update the bastion call lists
+- [ ] 1.3 Confirm each new row fails on today's guard for its own reason
+
+## 2. Guard (`tests/scripts/lib/bastion-host-replace-gate.sh`)
+- [ ] 2.1 D1 `_bhrg_cg_count`, used by the verdict and the judge
+- [ ] 2.2 D2 `_bhrg_cg_server_state` and the shared server-list helper
+- [ ] 2.3 D3 the verdict order and the `<server-state>` argument; per-entry `run_at` check, `// empty` removed
+- [ ] 2.4 D5 `ra >= bt`
+- [ ] 2.5 D8 the `run_at` log line
+- [ ] 2.6 D4 `statsPeriod=72h` and `columns_missing`, with the row in `scripts/sentry-events-dataset-pins.test.sh`
+- [ ] 2.7 D7 guard messages and the F8 header
+- [ ] 2.8 D6 `id_timer_check`; the mutants marked S; `MIN_CASES` and the F8-H1 floor
+
+## 3. Wording outside the guard
+- [ ] 3.1 `scripts/lib/bastion-boot-verify.sh`: refused_connector_guard texts and the two "power off" texts, rows first
+- [ ] 3.2 `scripts/jump-flip-preflight.sh` header and token; S1, S4 and the `columns_missing` row
+
+## 4. Documents
+- [ ] 4.1 Find the documented read that returns the bastion's sent ids (`sentry-issue.sh` cannot)
+- [ ] 4.2 Runbook: both tables, the power-off paragraph, "Not-ready birth", "Cancelled mid-run", "The drain"
+- [ ] 4.3 ADR-327 addendum; ADR-289 dated note
+
+## 5. Checks
+- [ ] 5.1 One at a time: gate suite (recorded 56 s; over 300 s at load 50), boot-verify (13 s), dataset pins (2 s), `shellcheck`, `c4-count-parity`
+- [ ] 5.2 `scripts/jump-flip-preflight` (last measured 509 s): once, in the background, after its last edit; or CI's required `test` check on the pushed head
+- [ ] 5.3 The acceptance criteria greps (AC5 to AC7)
+
+## 6. At ship (owner's typed go for every merge)
+- [ ] 6.1 PR body: `Ref #13918`, no closing keyword
+- [ ] 6.2 One comment on #13918: what landed, the "Left out" list, the workflow texts due in #12868 PR 1, the census page text
