@@ -6,42 +6,42 @@ Lane: cross-domain. Export `PU_TIERB=0` for every local run. Never run a relay s
 ## Phase 0: preconditions
 
 - [ ] 0.1 Merge `origin/main`; re-read the file lists of PRs #14800 and #14706
-- [ ] 0.2 Check the planned files against every `on.push.paths`; no workflow of the plan's "Not started" list may match
+- [x] 0.2 Check the planned files against every `on.push.paths`; no workflow of the plan's "Not started" list may match
 
 ## Phase 1: the stateless comparison
 
-- [ ] 1.1 Write `apps/web-platform/infra/pr-stateless-plan.test.sh` (Guards 1 and 2), with a `--projection-only` mode; see it fail
-- [ ] 1.2 Write `scripts/lib/pr-stateless-plan.jq` and `scripts/pr-stateless-plan.sh`
-- [ ] 1.3 Extend `pr-plan-inert-tfvars.test.sh` (Guard 3), then `tests/pr-plan-inert.tfvars`
-- [ ] 1.4 Register the projection mode in `scripts/test-all.sh`; add its `DOUBLE_COVERED_ACK` entry; promote the suite in `scripts/guard-vacuity-floor.test.sh`; affected paths
+- [x] 1.1 Write `apps/web-platform/infra/pr-stateless-plan.test.sh` (Guards 1 and 2), with a `--projection-only` mode; see it fail
+- [x] 1.2 Write `scripts/lib/pr-stateless-plan.jq` and `scripts/pr-stateless-plan.sh`
+- [x] 1.3 Extend `pr-plan-inert-tfvars.test.sh` (Guard 3), then `tests/pr-plan-inert.tfvars`
+- [x] 1.4 Register the projection mode in `scripts/test-all.sh`; add its `DOUBLE_COVERED_ACK` entry; promote the suite in `scripts/guard-vacuity-floor.test.sh`; affected paths
 
 ## Phase 2: the workflow
 
-- [ ] 2.1 Extend `infra-validation-detect.test.sh` (Guard 4) and `changed-path-readers.test.sh` (deleted root); see them fail
-- [ ] 2.2 Edit the `dirs` step, the `plan` job, the header comment and `pull_request.paths`
-- [ ] 2.3 Update the pins in `infra-credentials.test.sh`, `terraform-target-parity.test.ts` and `r2-p4-fence.test.sh`
-- [ ] 2.4 Correct `apps/factory-orchestrator/infra/.pr-plan-skip` and the comment in `apps/web-platform/infra/main.tf`
-- [ ] 2.5 Push, then read the `plan` job and its comment on PR #14866 (AC 1). If the root does not plan cold, stop and ask the CTO agent
+- [x] 2.1 Extend `infra-validation-detect.test.sh` (Guard 4) and `changed-path-readers.test.sh` (deleted root); see them fail
+- [x] 2.2 Edit the `dirs` step, the `plan` job, the header comment and `pull_request.paths`
+- [x] 2.3 Update the pins in `infra-credentials.test.sh`, `terraform-target-parity.test.ts` and `r2-p4-fence.test.sh`
+- [x] 2.4 Correct `apps/factory-orchestrator/infra/.pr-plan-skip` and the comment in `apps/web-platform/infra/main.tf`
+- [x] 2.5 Push, then read the `plan` job and its comment on PR #14866 (AC 1). If the root does not plan cold, stop and ask the CTO agent
 
 ## Phase 3: the relays
 
-- [ ] 3.1 Tests first: both relay suites, `doppler-no-fallback.test.sh`
-- [ ] 3.2 Flip-read relay: Tier-B read, `tiera_read_check` removed, message and init remedy
-- [ ] 3.3 `git mv` the write relay; Tier-B read; `env_check`, `doppler_hygiene`, `init_check`, shape check, hash check before the write
-- [ ] 3.4 Update every reference to the old path; check that `.env` and `bootstrap-runs.jsonl` are git-ignored at the new one
+- [x] 3.1 Tests first: both relay suites, `doppler-no-fallback.test.sh`
+- [x] 3.2 Flip-read relay: Tier-B read, `tiera_read_check` removed, message and init remedy
+- [x] 3.3 `git mv` the write relay; Tier-B read; `env_check`, `doppler_hygiene`, `init_check`, shape check, hash check before the write
+- [x] 3.4 Update every reference to the old path; check that `.env` and `bootstrap-runs.jsonl` are git-ignored at the new one
 
 ## Phase 4: keyward
 
-- [ ] 4.1 Tests first: `admin-cli.test.js`, `account-census.test.js`
-- [ ] 4.2 Delete `preflightStateCreds`; local pending check; `pinnedEtag`; HELP
-- [ ] 4.3 Remove the preflight clause from `recoverySteps`, README line 52 and the `RECOVERY` pattern; the rest of the README
+- [x] 4.1 Tests first: `admin-cli.test.js`, `account-census.test.js`
+- [x] 4.2 Delete `preflightStateCreds`; local pending check; `pinnedEtag`; HELP
+- [x] 4.3 Remove the preflight clause from `recoverySteps`, README line 52 and the `RECOVERY` pattern; the rest of the README
 
 ## Phase 5: records
 
-- [ ] 5.1 ADR-228, ADR-241, ADR-320, ADR-341: dated entries, no status change
-- [ ] 5.2 `inngest-server.md` and `infra-credential-tiers-8209.md`, including the stale `op=arm` passages and the relay's `.env` record
-- [ ] 5.3 `inngest-arm-write-token.tf` comments
-- [ ] 5.4 `model.c4` (three edges) and the regenerated `model.likec4.json`; `c4-count-parity.test.sh`
+- [x] 5.1 ADR-228, ADR-241, ADR-320, ADR-341: dated entries, no status change
+- [x] 5.2 `inngest-server.md` and `infra-credential-tiers-8209.md`, including the stale `op=arm` passages and the relay's `.env` record
+- [x] 5.3 `inngest-arm-write-token.tf` comments
+- [x] 5.4 `model.c4` (three edges) and the regenerated `model.likec4.json`; `c4-count-parity.test.sh`
 
 ## Phase 6: verification
 
