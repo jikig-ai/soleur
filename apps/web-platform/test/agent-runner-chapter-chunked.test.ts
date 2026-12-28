@@ -289,7 +289,7 @@ describe("agent-runner leader chapter-chunked dispatch (Phase 3.B)", () => {
       put(join(root, OTHER, "knowledge-base/book.pdf"), "OTHER WORKSPACE");
       put(join(root, OWN, "knowledge-base/ab/book.pdf"), "OWN");
       fs.symlinkSync("..", join(root, OWN, "knowledge-base/link"));
-      fs.symlinkSync(join("../..", OTHER, "knowledge-base"), join(root, OWN, "knowledge-base/out"));
+      fs.symlinkSync(join(root, OTHER, "knowledge-base"), join(root, OWN, "knowledge-base/out"));
     });
     afterEach(() => {
       vi.mocked(isPathInWorkspace).mockImplementation(() => true);
