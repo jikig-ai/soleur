@@ -444,7 +444,7 @@ discoverability_test:
 
 - [ ] AC2. Mutations 3a, 3b, 10a and 10b each turn `iron-proxy-image-pin.test.ts` red, and the unmutated file passes 520 tests. `test/eslint-config.test.ts` passes
       and `tsc` reports nothing for the file.
-- [ ] AC3. A build scan with `unclassified_rows` prints `gating_binary=error gating_userland=error`, for a 0 and for a real count;
+- [x] AC3. A build scan with `unclassified_rows` prints `gating_binary=error gating_userland=error`, for a 0 and for a real count;
       `scheduled-egress-injector-watch.test.sh` passes 703. Mutations 4a, 4b and 4c turn it red.
 - [x] AC4. `battery-tag-authorship.test.sh` passes 15 and `battery-tag-authorship-mutations.test.sh` passes 20.
       (Counts as of `cb6b2bebf1`. After a sync with `main`: every test passes and none is skipped.)
