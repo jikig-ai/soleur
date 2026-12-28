@@ -118,14 +118,95 @@ export function loadProxyTlsServerOptions(): ProxyTlsServerOptions | null {
   return { key, cert };
 }
 
+const proxyTlsClientCaWarned = new Set<string>();
+
+/** Test seam: clears the once-per-process Sentry/warn latch for `loadProxyTlsClientCa`. */
+export function __resetProxyTlsClientCaWarnForTests(): void {
+  proxyTlsClientCaWarned.clear();
+}
+
+function emitProxyTlsClientCaOnce(
+  level: "error" | "warn",
+  op: string,
+  message: string,
+): void {
+  if (proxyTlsClientCaWarned.has(op)) return;
+  proxyTlsClientCaWarned.add(op);
+  if (level === "error") {
+    reportSilentFallback(null, { feature: "control_plane_route", op, message });
+  } else {
+    warnSilentFallback(null, { feature: "control_plane_route", op, message });
+  }
+}
+
+function parseSingleNonCaCertPem(pem: string): { canonical: string; fingerprint256: string } | null {
+  const certCount = pem.match(/-----BEGIN CERTIFICATE-----/g)?.length ?? 0;
+  const anyBeginCount = pem.match(/-----BEGIN /g)?.length ?? 0;
+  if (certCount !== 1 || anyBeginCount !== 1 || pem.includes("PRIVATE KEY")) {
+    return null;
+  }
+  try {
+    const x509 = new X509Certificate(pem);
+    if (x509.ca) return null;
+    return { canonical: x509.toString().trim(), fingerprint256: x509.fingerprint256 };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Load the pinned trust anchor for the PROXYING client (the same self-signed
- * cert the server presents). `null` when unset — the caller must then treat a
- * remote owner as unreachable rather than dialling with verification disabled
- * (never `rejectUnauthorized: false`).
+ * Load the pinned trust anchor(s) for the PROXYING client (`PROXY_TLS_CERT`, plus
+ * optional zero-downtime rotation overlap `PROXY_TLS_CA_ACCEPT_ALSO`).
+ *
+ * Returns a fresh mutable `string[]` or `null` when primary `PROXY_TLS_CERT` is
+ * absent — the caller must then treat a remote owner as unreachable rather than
+ * dialling with verification disabled (never `rejectUnauthorized: false`).
+ *
+ * `PROXY_TLS_CA_ACCEPT_ALSO` is validated as a single non-CA X.509 certificate
+ * and re-emitted canonically via `X509Certificate.toString()`; malformed,
+ * multi-PEM, or CA-capable values are dropped fail-safe while keeping primary
+ * trust intact and mirroring once per process to Sentry.
  */
-export function loadProxyTlsClientCa(): string | null {
-  return normalizeProxyPem(process.env.PROXY_TLS_CERT) || null;
+export function loadProxyTlsClientCa(): string[] | null {
+  const primary = normalizeProxyPem(process.env.PROXY_TLS_CERT);
+  if (!primary) return null;
+
+  const cas: string[] = [primary];
+  const rawAlso = normalizeProxyPem(process.env.PROXY_TLS_CA_ACCEPT_ALSO);
+  if (rawAlso) {
+    const parsedAlso = parseSingleNonCaCertPem(rawAlso);
+    if (!parsedAlso) {
+      emitProxyTlsClientCaOnce(
+        "error",
+        "loadProxyTlsClientCa.accept-also-ignored",
+        "PROXY_TLS_CA_ACCEPT_ALSO is set but invalid — ignored",
+      );
+      return cas;
+    }
+    let equalsPrimary = parsedAlso.canonical === primary;
+    if (!equalsPrimary) {
+      try {
+        equalsPrimary = new X509Certificate(primary).fingerprint256 === parsedAlso.fingerprint256;
+      } catch {
+        // primary may be a non-X509 test fixture; fall back to string equality above
+      }
+    }
+    if (equalsPrimary) {
+      emitProxyTlsClientCaOnce(
+        "warn",
+        "loadProxyTlsClientCa.accept-also-equals-primary",
+        "PROXY_TLS_CA_ACCEPT_ALSO equals PROXY_TLS_CERT — kept, but it adds no second trust anchor",
+      );
+    } else {
+      emitProxyTlsClientCaOnce(
+        "warn",
+        "loadProxyTlsClientCa.accept-also-active",
+        "PROXY_TLS_CA_ACCEPT_ALSO is set — proxy clients also trust a second CA (expected only during a rotation)",
+      );
+    }
+    cas.push(parsedAlso.canonical);
+  }
+  return cas;
 }
 
 const HELLO_KEY_RE = /^[0-9a-f]{64}$/;
@@ -235,36 +316,74 @@ export function getProxyCertNotAfter(certPem: string): Date | null {
 }
 
 /**
- * Startup observability for the long-lived proxy cert (no rotation cron — the
- * only expiry signal besides the Better Stack monitor). Logs `notAfter` +
- * days-left, and mirrors an ALREADY-EXPIRED cert to Sentry (fail-loud — an
- * expired cert silently breaks every cross-host proxy). No-op when TLS is not
- * configured (single-host/dev).
+ * Startup observability for the long-lived proxy cert(s): inspects `PROXY_TLS_CERT`
+ * (`slot: "primary"`) and, when set, `PROXY_TLS_CA_ACCEPT_ALSO` (`slot: "accept_also"`)
+ * independently. Emits once-per-boot `log.warn(..., "proxy-tls: cert loaded")`
+ * (surviving `app_container_warn_filter` for no-SSH Better Stack convergence checks)
+ * and mirrors expired/unparseable slots to Sentry with `err=null` (#8629 tag retention)
+ * and pairwise-distinct static messages. No-op when `PROXY_TLS_CERT` is unset.
  */
 export function logProxyCertExpiryAtStartup(): void {
-  const cert = loadProxyTlsClientCa();
-  if (!cert) {
+  const primary = normalizeProxyPem(process.env.PROXY_TLS_CERT);
+  if (!primary) {
     log.info(
       "proxy-tls: no PROXY_TLS_CERT configured — host↔host proxy TLS disabled (single-host/dev)",
     );
     return;
   }
-  const notAfter = getProxyCertNotAfter(cert);
-  if (!notAfter) {
-    reportSilentFallback(
-      new Error("PROXY_TLS_CERT present but unparseable — cannot determine expiry"),
-      { feature: "control_plane_route", op: "proxy_cert_expiry" },
+
+  const slots: Array<{ slot: "primary" | "accept_also"; pem: string }> = [
+    { slot: "primary", pem: primary },
+  ];
+  const also = normalizeProxyPem(process.env.PROXY_TLS_CA_ACCEPT_ALSO);
+  if (also) {
+    slots.push({ slot: "accept_also", pem: also });
+  }
+
+  for (const { slot, pem } of slots) {
+    let x509: X509Certificate;
+    let notAfter: Date;
+    try {
+      x509 = new X509Certificate(pem);
+      notAfter = new Date(x509.validTo);
+      if (Number.isNaN(notAfter.getTime())) {
+        throw new Error("invalid notAfter");
+      }
+    } catch {
+      reportSilentFallback(null, {
+        feature: "control_plane_route",
+        op: "proxy_cert_expiry",
+        message:
+          slot === "primary"
+            ? "PROXY_TLS_CERT present but unparseable — cannot determine expiry"
+            : "PROXY_TLS_CA_ACCEPT_ALSO present but unparseable — cannot determine expiry",
+        extra: { slot },
+      });
+      continue;
+    }
+
+    if (notAfter.getTime() <= Date.now()) {
+      reportSilentFallback(null, {
+        feature: "control_plane_route",
+        op: "proxy_cert_expiry",
+        message:
+          slot === "primary"
+            ? "proxy-tls primary cert is EXPIRED"
+            : "proxy-tls accept-also cert is EXPIRED",
+        extra: { slot, notAfter: notAfter.toISOString() },
+      });
+      continue;
+    }
+
+    const daysLeft = Math.floor((notAfter.getTime() - Date.now()) / 86_400_000);
+    log.warn(
+      {
+        slot,
+        notAfter: notAfter.toISOString(),
+        daysLeft,
+        fingerprint256: x509.fingerprint256,
+      },
+      "proxy-tls: cert loaded",
     );
-    return;
   }
-  if (notAfter.getTime() <= Date.now()) {
-    reportSilentFallback(new Error("proxy-tls server cert is EXPIRED"), {
-      feature: "control_plane_route",
-      op: "proxy_cert_expiry",
-      extra: { notAfter: notAfter.toISOString() },
-    });
-    return;
-  }
-  const daysLeft = Math.floor((notAfter.getTime() - Date.now()) / 86_400_000);
-  log.info({ notAfter: notAfter.toISOString(), daysLeft }, "proxy-tls: server cert loaded");
 }

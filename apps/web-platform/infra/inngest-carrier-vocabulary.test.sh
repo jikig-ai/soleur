@@ -93,6 +93,7 @@ RECIPE_FILES=("$WF_REL" "$CHECK_SH_REL" "$CHECK_YML_REL" "$SET_REL")
 DELIVERY_FILES=(
   "apps/web-platform/infra/infra-config-apply.sh"
   "$INSTALL_REL"
+  "apps/web-platform/infra/inngest-config-install.sh"
   "apps/web-platform/infra/push-infra-config.sh"
   "apps/web-platform/infra/hooks.json.tmpl"
   "$SERVER_TF_REL"

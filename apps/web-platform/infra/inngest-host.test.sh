@@ -934,9 +934,32 @@ TLS_HTIMER="$(tls_entry /etc/systemd/system/soleur-inngest-tls-health.timer)"
 grep -qE '^  - stunnel4( |$)' "$CLOUD_INIT" && pass || fail "stunnel4 must be in packages:"
 [[ -n "$TLS_CONF" && -n "$TLS_UNIT" && -n "$TLS_FETCH" && -n "$TLS_HUNIT" && -n "$TLS_HTIMER" ]] && pass || fail "all five TLS write_files entries must exist (conf, unit, script, health unit, health timer)"
 grep -qE '^  - path: /etc/stunnel/' "$CLOUD_INIT" && fail "the stunnel conf must live OUTSIDE /etc/stunnel/ so no packaged unit can glob it" || pass
-for _k in 'foreground = yes' 'setuid = stunnel4' 'setgid = stunnel4' 'sslVersionMin = TLSv1.2' 'ciphers = ECDHE+AESGCM:ECDHE+CHACHA20' 'options = NO_TICKET' 'renegotiation = no' 'accept = 10.0.1.40:8443' 'connect = 127.0.0.1:8288' 'cert = /run/soleur-inngest-tls/cert.pem' 'key = /run/soleur-inngest-tls/key.pem'; do
+for _k in 'foreground = yes' 'pid =' 'syslog = no' 'setuid = stunnel4' 'setgid = stunnel4' 'accept = 10.0.1.40:8443' 'connect = 127.0.0.1:8288' 'cert = /run/soleur-inngest-tls/cert.pem' 'key = /run/soleur-inngest-tls/key.pem' 'sslVersionMin = TLSv1.3' 'curves = X25519MLKEM768:X25519:prime256v1' 'ciphersuites = TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256' 'options = NO_TICKET' 'options = CIPHER_SERVER_PREFERENCE' 'renegotiation = no'; do
   grep -qxF "$_k" <<<"$TLS_CONF" && pass || fail "stunnel conf must carry exactly: $_k"
 done
+# Parsed INI section assertions (#13778 CTO T1 / security-sentinel M1): TLS 1.3 + PQC directives
+# MUST live inside [inngest] (not __global__), with single occurrences for curves/sslVersionMin/ciphersuites,
+# no TLSv1.2, and no TLS 1.2 ciphers = directive.
+_ini_section() { # <section: __global__ | inngest>
+  awk -v want="$1" '
+    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+    /^\[[^]]+\][[:space:]]*$/ { sec=$0; gsub(/^\[|\][[:space:]]*$/, "", sec); next }
+    { if (sec == "" && want == "__global__") print; else if (sec == want) print }
+  ' <<<"$TLS_CONF"
+}
+_TLS_GLOBAL="$(_ini_section __global__)"
+_TLS_SVC="$(_ini_section inngest)"
+[[ -n "$_TLS_GLOBAL" && -n "$_TLS_SVC" ]] && pass || fail "stunnel conf INI parser must find both __global__ and [inngest] sections"
+for _gk in 'foreground = yes' 'pid =' 'syslog = no' 'setuid = stunnel4' 'setgid = stunnel4'; do
+  grep -qxF "$_gk" <<<"$_TLS_GLOBAL" && pass || fail "stunnel conf __global__ must carry: $_gk"
+done
+grep -qE '^(sslVersionMin|curves|ciphersuites|ciphers|options|renegotiation)[[:space:]]*=' <<<"$_TLS_GLOBAL" && fail "stunnel conf __global__ must NOT hold service-level TLS/KEX directives" || pass
+for _sk in 'accept = 10.0.1.40:8443' 'connect = 127.0.0.1:8288' 'cert = /run/soleur-inngest-tls/cert.pem' 'key = /run/soleur-inngest-tls/key.pem' 'sslVersionMin = TLSv1.3' 'curves = X25519MLKEM768:X25519:prime256v1' 'ciphersuites = TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256' 'options = NO_TICKET' 'options = CIPHER_SERVER_PREFERENCE' 'renegotiation = no'; do
+  grep -qxF "$_sk" <<<"$_TLS_SVC" && pass || fail "stunnel conf [inngest] must carry: $_sk"
+done
+grep -qE 'TLSv1\.2|^ciphers[[:space:]]*=' <<<"$TLS_CONF" && fail "stunnel conf must NOT allow TLSv1.2 or TLS 1.2 ciphers =" || pass
+[[ "$(grep -cE '^curves[[:space:]]*=' <<<"$_TLS_SVC")" == 1 ]] && [[ "$(grep -cE '^sslVersionMin[[:space:]]*=' <<<"$_TLS_SVC")" == 1 ]] && [[ "$(grep -cE '^ciphersuites[[:space:]]*=' <<<"$_TLS_SVC")" == 1 ]] && pass || fail "stunnel conf [inngest] must carry exactly one curves, sslVersionMin, and ciphersuites line (no silent last-wins override)"
+grep -qE '^(debug|output)[[:space:]]*=' <<<"$TLS_CONF" && fail "stunnel conf must not set debug = or output = (vector terminator filter contract)" || pass
 grep -qE '^(chroot|verify|CAfile|sslVersion) ' <<<"$TLS_CONF" && fail "stunnel conf must not set chroot or client-verify keys" || pass
 grep -qE '^EnvironmentFile' <<<"$TLS_UNIT" && fail "the TLS unit must carry NO EnvironmentFile= (the Doppler token must not reach the network-facing process)" || pass
 grep -qxF 'ExecStartPre=+/usr/local/bin/soleur-inngest-tls fetch' <<<"$TLS_UNIT" && pass || fail "the key/cert fetch must run as ExecStartPre=+ (root) from the baked script"
@@ -1078,7 +1101,17 @@ STUB
 #!/bin/sh
 if [ "$1" = s_client ]; then
   [ -t 0 ] || timeout 2 cat >/dev/null
-  [ -f "$W/served.pem" ] && cat "$W/served.pem"
+  if [ -f "$W/sclient.out" ]; then
+    cat "$W/sclient.out"
+  elif [ -f "$W/served.pem" ]; then
+    cat "$W/served.pem"
+    printf 'New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384\n'
+    printf 'SSL-Session:\n'
+    printf '    Protocol  : TLSv1.3\n'
+    printf '    Cipher    : TLS_AES_256_GCM_SHA384\n'
+    printf '    Negotiated TLS1.3 group: X25519MLKEM768\n'
+    printf '    Verify return code: 0 (ok)\n'
+  fi
   exit 0
 fi
 exec /usr/bin/openssl "$@"
@@ -1095,8 +1128,8 @@ STUB
   tls_hsandbox hok "$TLS_T/cert" 1
   rc="$(tls_health_run)"
   HROW="$(cat "$W/phone.log" 2>/dev/null)"
-  HRE='^tls-health\|unit=active nrestarts=2 fetch_rc=0 bind=10\.0\.1\.40:8443 listener=1 served_sha256=[0-9a-f]{64} cert_sha256=[0-9a-f]{64} notafter_days=[0-9]+ legacy_8288_packets=6 tls_8443_packets=9 nft8443_sha256=[0-9a-f]{64} nft_rules=[0-9]+ boot_id=[0-9a-f]{8}$'
-  [[ "$rc" == 0 ]] && grep -qE "$HRE" <<<"$HROW" && pass || fail "healthy emit must be exactly one tls-health row with the planned field list in order (rc=$rc row='$HROW')"
+  HRE='^tls-health\|unit=active nrestarts=2 fetch_rc=0 bind=10\.0\.1\.40:8443 listener=1 served_sha256=[0-9a-f]{64} cert_sha256=[0-9a-f]{64} notafter_days=[0-9]+ legacy_8288_packets=6 tls_8443_packets=9 nft8443_sha256=[0-9a-f]{64} nft_rules=[0-9]+ boot_id=[0-9a-f]{8} tls_proto=TLSv1\.3 tls_kex=X25519MLKEM768$'
+  [[ "$rc" == 0 ]] && grep -qE "$HRE" <<<"$HROW" && pass || fail "healthy emit must be exactly one tls-health row with the planned field list in order incl. tls_proto/tls_kex (rc=$rc row='$HROW')"
   _s="$(printf '%s' "$HROW" | sed -n 's/.*served_sha256=\([0-9a-f]*\).*/\1/p')"; _c="$(printf '%s' "$HROW" | sed -n 's/.* cert_sha256=\([0-9a-f]*\).*/\1/p')"
   _real="$(openssl x509 -in "$TLS_T/cert" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d : | tr 'A-F' 'a-f')"
   [[ -n "$_s" && "$_s" == "$_c" && "$_c" == "$_real" ]] && pass || fail "served_sha256 and cert_sha256 must both equal the lowercase colon-free SHA-256 of the DER cert (served=$_s cert=$_c real=$_real)"
@@ -1104,14 +1137,61 @@ STUB
   ! grep -qE 'hs_fail|journalctl|SSL_accept' <<<"$TLS_HEALTH" && pass || fail "the tls-health script must not carry the removed hs_fail_15m field or its journald scan"
   [[ ! -s "$W/logger.log" ]] && pass || fail "a healthy host must not emit the crit refusal marker (logger: $(cat "$W/logger.log"))"
   [[ "$(printf '%s\n' "$HROW" | grep -c .)" == 1 ]] && pass || fail "exactly one phone-home row per run"
-  # The phone-home redaction pass must preserve the labelled sha256 fields and the 8-char boot_id.
+  # The phone-home redaction pass must preserve the labelled sha256 fields, 8-char boot_id, and tls_proto/tls_kex.
   _sedexpr="$(tls_entry /usr/local/bin/inngest-boot-phone-home.sh | grep -E "^detail=.*sed -E" | sed -E "s/.*sed -E '([^']*)'.*/\1/")"
   _detail="${HROW#tls-health|}"
-  if [[ -n "$_sedexpr" ]] && [[ "$(printf '%s' "$_detail" | sed -E "$_sedexpr")" == "$_detail" ]]; then pass; else fail "the phone-home redaction must leave the tls-health detail intact (labelled sha256 fields, 8-char boot_id)"; fi
+  if [[ -n "$_sedexpr" ]] && [[ "$(printf '%s' "$_detail" | sed -E "$_sedexpr")" == "$_detail" ]]; then pass; else fail "the phone-home redaction must leave the tls-health detail intact (labelled sha256 fields, 8-char boot_id, tls_proto, tls_kex)"; fi
+
+  # Classical OpenSSL 3.0/3.2 Peer Temp Key (X25519) fallback shape
+  tls_hsandbox hclassical "$TLS_T/cert" 1
+  {
+    cat "$TLS_T/cert"
+    printf 'New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384\n'
+    printf 'Peer Temp Key: X25519, 253 bits\n'
+    printf 'SSL-Session:\n    Protocol  : TLSv1.3\n    Verify return code: 0 (ok)\n'
+  } > "$W/sclient.out"
+  rc="$(tls_health_run)"; HROW="$(cat "$W/phone.log" 2>/dev/null)"
+  grep -q ' tls_proto=TLSv1.3 tls_kex=X25519$' <<<"$HROW" && pass || fail "OpenSSL classical Peer Temp Key X25519 must emit tls_proto=TLSv1.3 tls_kex=X25519 (row='$HROW')"
+
+  # Classical OpenSSL Peer Temp Key with ECDH prefix (prime256v1)
+  tls_hsandbox hecdh "$TLS_T/cert" 1
+  {
+    cat "$TLS_T/cert"
+    printf 'Peer Temp Key: ECDH, prime256v1, 256 bits\n'
+    printf 'SSL-Session:\n    Protocol  : TLSv1.3\n    Verify return code: 0 (ok)\n'
+  } > "$W/sclient.out"
+  rc="$(tls_health_run)"; HROW="$(cat "$W/phone.log" 2>/dev/null)"
+  grep -q ' tls_proto=TLSv1.3 tls_kex=prime256v1$' <<<"$HROW" && pass || fail "OpenSSL Peer Temp Key with ECDH prefix must strip ECDH, and bits -> prime256v1 (row='$HROW')"
+
+  # Pre-Verify cert-subject CN spoof (BEFORE -----END CERTIFICATE-----) must be ignored
+  tls_hsandbox hspoof_cn "$TLS_T/cert" 1
+  {
+    printf 'depth=0 CN = Negotiated TLS1.3 group: X25519MLKEM768\n'
+    printf 'subject=CN = Negotiated TLS1.3 group: X25519MLKEM768\n'
+    printf 'Negotiated TLS1.3 group: X25519MLKEM768\n'
+    cat "$TLS_T/cert"
+    printf 'Peer Temp Key: X25519, 253 bits\n'
+    printf 'SSL-Session:\n    Protocol  : TLSv1.3\n    Verify return code: 0 (ok)\n'
+  } > "$W/sclient.out"
+  rc="$(tls_health_run)"; HROW="$(cat "$W/phone.log" 2>/dev/null)"
+  grep -q ' tls_proto=TLSv1.3 tls_kex=X25519$' <<<"$HROW" && pass || fail "pre-END-CERTIFICATE spoofed Negotiated TLS1.3 group must be ignored (row='$HROW')"
+
+  # Post-Verify return code application data spoof (AFTER Verify return code:) must be ignored
+  tls_hsandbox hspoof_post "$TLS_T/cert" 1
+  {
+    cat "$TLS_T/cert"
+    printf 'Peer Temp Key: X25519, 253 bits\n'
+    printf 'SSL-Session:\n    Protocol  : TLSv1.3\n    Verify return code: 0 (ok)\n'
+    printf '    Negotiated TLS1.3 group: X25519MLKEM768\n'
+  } > "$W/sclient.out"
+  rc="$(tls_health_run)"; HROW="$(cat "$W/phone.log" 2>/dev/null)"
+  grep -q ' tls_proto=TLSv1.3 tls_kex=X25519$' <<<"$HROW" && pass || fail "post-Verify-return-code spoofed Negotiated TLS1.3 group must be ignored (row='$HROW')"
 
   tls_hsandbox hdown "$TLS_T/cert" 0
   rc="$(tls_health_run)"; HROW="$(cat "$W/phone.log" 2>/dev/null)"
   grep -q 'listener=0 served_sha256= ' <<<"$HROW" && pass || fail "a down listener must report listener=0 and an empty served_sha256 (row='$HROW')"
+  grep -q ' tls_proto=unknown tls_kex=unknown$' <<<"$HROW" && pass || fail "a down listener must report tls_proto=unknown tls_kex=unknown (row='$HROW')"
+  ! grep -q 'Could not read certificate' "$W/err" 2>/dev/null && pass || fail "a down listener must not leak openssl stdin error to stderr (err='$(cat "$W/err" 2>/dev/null)')"
   grep -qE '^-p user\.crit -t inngest-tls-health SOLEUR_INNGEST_TLS_REFUSED reason=listener_down unit=active fetch_rc=0 nrestarts=2 notafter_days=[0-9]+$' "$W/logger.log" 2>/dev/null && pass || fail "listener=0 must emit the crit SOLEUR_INNGEST_TLS_REFUSED reason=listener_down marker (logger: $(cat "$W/logger.log" 2>/dev/null))"
 
   tls_hsandbox hexp "$TLS_T/cert30" 1
@@ -1181,7 +1261,10 @@ if [ -z "$(_tf_block "$HOST_TF" doppler_secret inngest_no_such_secret)" ]; then 
 # old 191 let 23 assertions vanish unnoticed). It is now the UNCONDITIONAL count: 214 passing includes the one `nft -c`
 # row that only runs where nft and unprivileged user namespaces exist, so 213 holds on a runner without them. Still a
 # floor (never `-eq`): raise it in the same edit that adds an assertion.
-INNGEST_HOST_MIN_ASSERTIONS=213
+# 213 -> 252 (#13778, +39): parsed INI section assertions for [inngest] vs __global__ (+27),
+# TLS 1.3 + X25519MLKEM768 + CIPHER_SERVER_PREFERENCE directives (+4), classical X25519/prime256v1
+# + pre-END-CERTIFICATE & post-Verify spoof rejection + down-listener tls_proto/tls_kex/stderr (+8).
+INNGEST_HOST_MIN_ASSERTIONS=252
 if [ "$((passes + fails))" -lt "$INNGEST_HOST_MIN_ASSERTIONS" ]; then
   printf 'FAIL: only %s assertions ran against a floor of %s — a section was skipped or the suite narrowed\n' "$((passes + fails))" "$INNGEST_HOST_MIN_ASSERTIONS" >&2
   exit 1

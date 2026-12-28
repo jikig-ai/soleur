@@ -130,17 +130,17 @@ for pin in 'OnBootSec=' 'OnUnitActiveSec=60s' 'Persistent=true' 'WantedBy=timers
   grep -qF "$pin" <<<"$TMR" && pass || fail "S3: timer missing $pin"
 done
 
-# S4: payload byte-parity — baked installer == strip(repo file); trusted root == repo file.
+# S4: payload byte-parity — baked installer == strip(inngest-config-install.sh); trusted root == repo file.
 par_i="$(python3 - "$WORK" "$DIR" <<'PYEOF'
 import re, sys
 work, infra = sys.argv[1], sys.argv[2]
 strip = re.compile(r"^[ \t]*#([ \t][^\n]*)?\n", re.M)
 a = open(f"{work}/install.sh").read()
-b = strip.sub("", open(f"{infra}/infra-config-install.sh").read())
+b = strip.sub("", open(f"{infra}/inngest-config-install.sh").read())
 print("ok" if a == b else "BAD")
 PYEOF
 )"
-[ "$par_i" = "ok" ] && pass || fail "S4: baked infra-config-install != strip(repo file)"
+[ "$par_i" = "ok" ] && pass || fail "S4: baked infra-config-install != strip(inngest-config-install.sh)"
 par_r="$(python3 - "$WORK" "$DIR" <<'PYEOF'
 import sys
 work, infra = sys.argv[1], sys.argv[2]
@@ -182,15 +182,49 @@ while IFS= read -r m; do
   grep -qF "|/usr/local/bin/$base|" "$DIR/infra-config-apply.sh" || { missing=1; echo "  refresh-set member $base not in FILE_MAP" >&2; }
 done <<< "$members"
 [ "$missing" -eq 0 ] && pass || fail "S7: refresh-set member(s) absent from DEST_SPEC or FILE_MAP (AC18 lockstep)"
+# #13430 / #13778 CTO T3-Amended: inngest-config-install.sh DEST_SPEC must equal the exact refresh-set
+# (bidirectional lockstep: zero missing members, zero web-host dest leakage).
+_want_dests="$(while IFS= read -r m; do printf '/usr/local/bin/%s\n' "$(basename "$m")"; done <<< "$members" | sort)"
+_inngest_dests="$(awk '/^declare -rA DEST_SPEC=\(/{f=1;next} f&&/^\)/{exit} f{if(match($0, /\["([^"]+)"\]/, a)) print a[1]}' "$DIR/inngest-config-install.sh" | sort)"
+[ -n "$_inngest_dests" ] && [ "$_inngest_dests" = "$_want_dests" ] \
+  && pass || fail "S7b: inngest-config-install.sh DEST_SPEC must exactly equal inngest-config-refresh-set.txt (got='$_inngest_dests' want='$_want_dests')"
 # engine exclusion (HARD-1): no engine path may appear in the set, DEST_SPEC, or FILE_MAP.
 engine_ok=1
-for eng in inngest-config-refresh infra-config-install cosign-trusted-root applied.version \
+for eng in inngest-config-refresh infra-config-install inngest-config-install cosign-trusted-root applied.version \
            inngest-config-refresh.service inngest-config-refresh.timer; do
   grep -q "$eng" "$SET_FILE" 2>/dev/null && { grep -qE '^\s*[^#].*'"$eng" "$SET_FILE" && engine_ok=0; }
   grep -qF "\"/usr/local/bin/$eng" "$DIR/infra-config-install.sh" && engine_ok=0
+  grep -qF "\"/usr/local/bin/$eng" "$DIR/inngest-config-install.sh" && engine_ok=0
   grep -qF "|/usr/local/bin/$eng|" "$DIR/infra-config-apply.sh" && engine_ok=0
 done
 [ "$engine_ok" -eq 1 ] && pass || fail "S7: engine path present in refresh-set, DEST_SPEC, or FILE_MAP (HARD-1)"
+
+# S7c (#13430 / #13778 CTO T3-Amended): direct behavioral tests for inngest-config-install.sh under TEST_DESTDIR.
+_INST_DIR="$WORK/inngest-install-beh"
+mkdir -p "$_INST_DIR"
+# rc=2 usage
+TEST_DESTDIR="$_INST_DIR" bash "$DIR/inngest-config-install.sh" >/dev/null 2>&1; _irc=$?
+[ "$_irc" -eq 2 ] && pass || fail "S7c: usage error expected rc=2, got $_irc"
+# rc=0 atomic install + identical-sha256 mtime preservation
+printf '#!/bin/sh\necho ok\n' | TEST_DESTDIR="$_INST_DIR" bash "$DIR/inngest-config-install.sh" /usr/local/bin/inngest-redis-bootstrap.sh 755 root:root >/dev/null 2>&1; _irc=$?
+[ "$_irc" -eq 0 ] && [ -f "$_INST_DIR/usr/local/bin/inngest-redis-bootstrap.sh" ] && pass || fail "S7c: allowlisted install failed (rc=$_irc)"
+touch -d '2025-01-01T00:00:00Z' "$_INST_DIR/usr/local/bin/inngest-redis-bootstrap.sh"
+_mt_before="$(stat -c %Y "$_INST_DIR/usr/local/bin/inngest-redis-bootstrap.sh")"
+printf '#!/bin/sh\necho ok\n' | TEST_DESTDIR="$_INST_DIR" bash "$DIR/inngest-config-install.sh" /usr/local/bin/inngest-redis-bootstrap.sh 755 root:root >/dev/null 2>&1; _irc=$?
+_mt_after="$(stat -c %Y "$_INST_DIR/usr/local/bin/inngest-redis-bootstrap.sh")"
+[ "$_irc" -eq 0 ] && [ "$_mt_before" = "$_mt_after" ] && pass || fail "S7c: identical-sha256 mtime not preserved (rc=$_irc before=$_mt_before after=$_mt_after)"
+# rc=3 rejections: web-only dest, systemd drop-in, mode mismatch, owner mismatch, symlink dest
+for _bad in "/etc/systemd/system/webhook.service|644|root:root" \
+            "/etc/systemd/system/inngest-redis.service.d/10-inngest-redis-doppler-token.conf|644|root:root" \
+            "/usr/local/bin/inngest-redis-bootstrap.sh|644|root:root" \
+            "/usr/local/bin/inngest-redis-bootstrap.sh|755|deploy:deploy"; do
+  IFS='|' read -r _bd _bm _bo <<< "$_bad"
+  printf 'x\n' | TEST_DESTDIR="$_INST_DIR" bash "$DIR/inngest-config-install.sh" "$_bd" "$_bm" "$_bo" >/dev/null 2>&1; _irc=$?
+  [ "$_irc" -eq 3 ] && pass || fail "S7c: expected rc=3 for $_bad, got $_irc"
+done
+ln -sf /tmp/elsewhere "$_INST_DIR/usr/local/bin/cat-inngest-cutover-state.sh"
+printf 'x\n' | TEST_DESTDIR="$_INST_DIR" bash "$DIR/inngest-config-install.sh" /usr/local/bin/cat-inngest-cutover-state.sh 755 root:root >/dev/null 2>&1; _irc=$?
+[ "$_irc" -eq 3 ] && pass || fail "S7c: symlink dest must exit 3, got $_irc"
 
 # S8: the journald tag is shipped — vector.toml Source 4 allowlist contains it.
 # Scoped to the [sources.host_scripts_journald] include block — a file-wide grep
@@ -797,7 +831,8 @@ PYEOF
 
 # Anti-vacuity floor — the inngest.test.sh convention: a deleted block must red,
 # not silently pass fewer assertions. Raise it when adding rows.
-MIN_ASSERTIONS=165
+# 165 -> 174 (#13430 / #13778 CTO T3-Amended): S7b exact-set parity (+1) + S7c inngest-config-install.sh behavioral tests (+8).
+MIN_ASSERTIONS=174
 [ "$passes" -ge "$MIN_ASSERTIONS" ] \
   || { echo "FLOOR: ${passes} assertions < floor $MIN_ASSERTIONS — a block stopped running"; fails=$((fails+1)); }
 

@@ -13,20 +13,31 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { connect as tlsConnect, createServer as createTlsServer } from "node:tls";
 import { inspect } from "node:util";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { REDACT_PATHS, SENSITIVE_LOWER } from "@/server/sensitive-keys";
 
-// Named Sentry-mirror spies (#8211 accept-only slot): the loader's degraded states are asserted by op.
-const { mockReportSilentFallback, mockWarnSilentFallback } = vi.hoisted(() => ({
+// Named Sentry-mirror & logger spies: degraded states and startup cert-loaded logs are asserted directly.
+const { mockReportSilentFallback, mockWarnSilentFallback, mockLogInfo, mockLogWarn } = vi.hoisted(() => ({
   mockReportSilentFallback: vi.fn(),
   mockWarnSilentFallback: vi.fn(),
+  mockLogInfo: vi.fn(),
+  mockLogWarn: vi.fn(),
 }));
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: mockReportSilentFallback,
   warnSilentFallback: mockWarnSilentFallback,
   infoSilentFallback: vi.fn(),
+}));
+vi.mock("@/server/logger", () => ({
+  createChildLogger: () => ({
+    info: mockLogInfo,
+    warn: mockLogWarn,
+    error: vi.fn(),
+    debug: vi.fn(),
+  }),
 }));
 
 import {
@@ -36,7 +47,9 @@ import {
   loadProxyTlsServerOptions,
   loadProxyTlsClientCa,
   getProxyCertNotAfter,
+  logProxyCertExpiryAtStartup,
   __resetProxyHelloKeyForTests,
+  __resetProxyTlsClientCaWarnForTests,
   loadProxyHelloKeys,
 } from "@/server/proxy-tls";
 
@@ -57,6 +70,12 @@ beforeEach(() => {
   vi.unstubAllEnvs();
   vi.stubEnv("PROXY_TLS_KEY", "");
   vi.stubEnv("PROXY_TLS_CERT", "");
+  vi.stubEnv("PROXY_TLS_CA_ACCEPT_ALSO", "");
+  __resetProxyTlsClientCaWarnForTests();
+  mockReportSilentFallback.mockClear();
+  mockWarnSilentFallback.mockClear();
+  mockLogInfo.mockClear();
+  mockLogWarn.mockClear();
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -79,9 +98,9 @@ describe("loadProxyTlsServerOptions", () => {
 });
 
 describe("loadProxyTlsClientCa (pinned trust anchor, never rejectUnauthorized:false)", () => {
-  test("returns the cert when present", () => {
+  test("returns [cert] when present", () => {
     vi.stubEnv("PROXY_TLS_CERT", TEST_CERT);
-    expect(loadProxyTlsClientCa()).toBe(TEST_CERT);
+    expect(loadProxyTlsClientCa()).toEqual([TEST_CERT]);
   });
 
   test("returns null when absent (caller must treat remote owner as unreachable)", () => {
@@ -141,18 +160,18 @@ describe("collapsed (docker env-file) PEM is normalised on load", () => {
   test("collapsed client CA loads normalised, and getProxyCertNotAfter sees the normalised form", () => {
     vi.stubEnv("PROXY_TLS_CERT", collapse(CERT));
     const ca = loadProxyTlsClientCa();
-    expect(ca).toBe(CERT);
-    expect(getProxyCertNotAfter(ca!)).toBeInstanceOf(Date);
+    expect(ca).toEqual([CERT]);
+    expect(getProxyCertNotAfter(ca![0])).toBeInstanceOf(Date);
   });
 
   test("a trailing literal backslash-n (docker format artefact) is trimmed away", () => {
     vi.stubEnv("PROXY_TLS_CERT", `${collapse(CERT)}\\n`);
-    expect(loadProxyTlsClientCa()).toBe(CERT);
+    expect(loadProxyTlsClientCa()).toEqual([CERT]);
   });
 
   test("literal CRLF pairs collapse to the same PEM as LF pairs", () => {
     vi.stubEnv("PROXY_TLS_CERT", CERT.replace(/\n/g, "\\r\\n"));
-    expect(loadProxyTlsClientCa()).toBe(CERT);
+    expect(loadProxyTlsClientCa()).toEqual([CERT]);
   });
 
   test("a real multi-line PEM is untouched (inner text never rewritten)", () => {
@@ -161,7 +180,7 @@ describe("collapsed (docker env-file) PEM is normalised on load", () => {
     expect(loadProxyTlsServerOptions()).toEqual({ key: KEY, cert: CERT });
     const withBackslashN = `${CERT.split("\n")[0]}\nliteral\\ntext\n${CERT.split("\n").slice(1).join("\n")}`;
     vi.stubEnv("PROXY_TLS_CERT", withBackslashN);
-    expect(loadProxyTlsClientCa()).toBe(withBackslashN);
+    expect(loadProxyTlsClientCa()).toEqual([withBackslashN]);
   });
 
   test("a real multi-line CRLF PEM is accepted by node and left as-is", () => {
@@ -525,5 +544,223 @@ describe("INTERNAL_TLS_MIN_VERSION, formatTlsKexSummary, and createTlsKexReporte
     reporter.reset();
     reporter.report("peer-a", sock);
     expect(warn).toHaveBeenCalledTimes(3);
+  });
+});
+
+// #13778 — Zero-downtime crypto-agile proxy cert rotation (PROXY_TLS_CA_ACCEPT_ALSO + live TLS 1.3 rehearsal).
+describe("PROXY_TLS_CA_ACCEPT_ALSO overlap, startup expiry, and live TLS 1.3 3-step rotation rehearsal (#13778)", () => {
+  let dir: string;
+  let OLD_KEY: string;
+  let OLD_CERT: string;
+  let NEXT_KEY: string;
+  let NEXT_CERT: string;
+  let CA_TRUE_CERT: string;
+  let EXPIRED_CERT: string;
+  const collapse = (pem: string) => pem.trim().replace(/\r?\n/g, "\\n");
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "proxy-tls-rot-"));
+    // Synthesized OLD (ECDSA P-256) and NEXT (ECDSA P-384 — exercises cross-curve crypto-agile swap)
+    execFileSync(
+      "openssl",
+      [
+        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+        "-keyout", join(dir, "old.key"), "-out", join(dir, "old.crt"), "-days", "30",
+        "-subj", "/CN=proxy-rot-old",
+        "-addext", "basicConstraints=critical,CA:FALSE",
+        "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost",
+      ],
+      { stdio: "ignore" },
+    );
+    execFileSync(
+      "openssl",
+      [
+        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:secp384r1", "-nodes",
+        "-keyout", join(dir, "next.key"), "-out", join(dir, "next.crt"), "-days", "30",
+        "-subj", "/CN=proxy-rot-next",
+        "-addext", "basicConstraints=critical,CA:FALSE",
+        "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost",
+      ],
+      { stdio: "ignore" },
+    );
+    execFileSync(
+      "openssl",
+      [
+        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+        "-keyout", join(dir, "ca.key"), "-out", join(dir, "ca.crt"), "-days", "30",
+        "-subj", "/CN=proxy-rot-ca",
+        "-addext", "basicConstraints=critical,CA:TRUE",
+      ],
+      { stdio: "ignore" },
+    );
+    // Synthesized expired leaf cert using openssl ca-free -not_before/-not_after (OpenSSL 3.2+) or fallback
+    execFileSync(
+      "openssl",
+      [
+        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+        "-keyout", join(dir, "exp.key"), "-out", join(dir, "exp.crt"),
+        "-not_before", "20200101000000Z", "-not_after", "20200102000000Z",
+        "-subj", "/CN=proxy-rot-expired",
+        "-addext", "basicConstraints=critical,CA:FALSE",
+      ],
+      { stdio: "ignore" },
+    );
+    OLD_KEY = readFileSync(join(dir, "old.key"), "utf8").trim();
+    OLD_CERT = readFileSync(join(dir, "old.crt"), "utf8").trim();
+    NEXT_KEY = readFileSync(join(dir, "next.key"), "utf8").trim();
+    NEXT_CERT = readFileSync(join(dir, "next.crt"), "utf8").trim();
+    CA_TRUE_CERT = readFileSync(join(dir, "ca.crt"), "utf8").trim();
+    EXPIRED_CERT = readFileSync(join(dir, "exp.crt"), "utf8").trim();
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  test("primary absent returns null even when PROXY_TLS_CA_ACCEPT_ALSO is valid, and emits zero accept-also warnings", () => {
+    vi.stubEnv("PROXY_TLS_CERT", "");
+    vi.stubEnv("PROXY_TLS_CA_ACCEPT_ALSO", NEXT_CERT);
+    expect(loadProxyTlsClientCa()).toBeNull();
+    expect(mockWarnSilentFallback).not.toHaveBeenCalled();
+    expect(mockReportSilentFallback).not.toHaveBeenCalled();
+  });
+
+  test("valid distinct PROXY_TLS_CA_ACCEPT_ALSO returns [primary, canonicalAlso] and warns once per process", () => {
+    vi.stubEnv("PROXY_TLS_CERT", collapse(OLD_CERT));
+    vi.stubEnv("PROXY_TLS_CA_ACCEPT_ALSO", collapse(NEXT_CERT));
+    const first = loadProxyTlsClientCa();
+    const second = loadProxyTlsClientCa();
+    expect(first).toEqual([OLD_CERT, NEXT_CERT]);
+    expect(second).toEqual([OLD_CERT, NEXT_CERT]);
+    expect(first).not.toBe(second); // fresh mutable array per call
+    expect(mockWarnSilentFallback).toHaveBeenCalledTimes(1);
+    expect(mockWarnSilentFallback).toHaveBeenCalledWith(null, expect.objectContaining({
+      feature: "control_plane_route",
+      op: "loadProxyTlsClientCa.accept-also-active",
+    }));
+  });
+
+  test("PROXY_TLS_CA_ACCEPT_ALSO equal to primary emits accept-also-equals-primary warn once", () => {
+    vi.stubEnv("PROXY_TLS_CERT", OLD_CERT);
+    vi.stubEnv("PROXY_TLS_CA_ACCEPT_ALSO", OLD_CERT);
+    expect(loadProxyTlsClientCa()).toEqual([OLD_CERT, OLD_CERT]);
+    expect(mockWarnSilentFallback).toHaveBeenCalledTimes(1);
+    expect(mockWarnSilentFallback).toHaveBeenCalledWith(null, expect.objectContaining({
+      feature: "control_plane_route",
+      op: "loadProxyTlsClientCa.accept-also-equals-primary",
+    }));
+  });
+
+  test.each([
+    ["malformed text", () => "not-a-cert"],
+    ["multi-PEM bundle (smuggled 2nd cert)", () => `${NEXT_CERT}\n${CA_TRUE_CERT}`],
+    ["CA:TRUE cert", () => CA_TRUE_CERT],
+    ["private key material", () => NEXT_KEY],
+  ])("invalid PROXY_TLS_CA_ACCEPT_ALSO (%s) is dropped fail-safe while preserving primary, emitting reportSilentFallback(null, ...) once", (_label, getVal) => {
+    vi.stubEnv("PROXY_TLS_CERT", OLD_CERT);
+    vi.stubEnv("PROXY_TLS_CA_ACCEPT_ALSO", getVal());
+    expect(loadProxyTlsClientCa()).toEqual([OLD_CERT]);
+    expect(loadProxyTlsClientCa()).toEqual([OLD_CERT]);
+    expect(mockReportSilentFallback).toHaveBeenCalledTimes(1);
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(null, expect.objectContaining({
+      feature: "control_plane_route",
+      op: "loadProxyTlsClientCa.accept-also-ignored",
+    }));
+  });
+
+  test("logProxyCertExpiryAtStartup inspects both slots independently with err=null, 4 pairwise-distinct static messages, and emits log.warn on healthy certs", () => {
+    // Healthy primary + accept_also -> two log.warn calls with fingerprint256 & notAfter
+    vi.stubEnv("PROXY_TLS_CERT", OLD_CERT);
+    vi.stubEnv("PROXY_TLS_CA_ACCEPT_ALSO", NEXT_CERT);
+    logProxyCertExpiryAtStartup();
+    expect(mockReportSilentFallback).not.toHaveBeenCalled();
+    expect(mockLogWarn).toHaveBeenCalledTimes(2);
+    expect(mockLogWarn.mock.calls[0]?.[0]).toMatchObject({ slot: "primary", fingerprint256: expect.stringMatching(/^[0-9A-F:]+$/) });
+    expect(mockLogWarn.mock.calls[0]?.[1]).toBe("proxy-tls: cert loaded");
+    expect(mockLogWarn.mock.calls[1]?.[0]).toMatchObject({ slot: "accept_also", fingerprint256: expect.stringMatching(/^[0-9A-F:]+$/) });
+    expect(mockLogWarn.mock.calls[1]?.[1]).toBe("proxy-tls: cert loaded");
+
+    // Collect all 4 error messages across primary/accept_also x unparseable/expired
+    const seenMessages = new Set<string>();
+    const cases: Array<[string, string]> = [
+      ["not-a-cert", EXPIRED_CERT], // primary unparseable + accept_also expired (proves continue, no early return)
+      [EXPIRED_CERT, "not-a-cert"], // primary expired + accept_also unparseable
+    ];
+    for (const [p, a] of cases) {
+      mockReportSilentFallback.mockClear();
+      vi.stubEnv("PROXY_TLS_CERT", p);
+      vi.stubEnv("PROXY_TLS_CA_ACCEPT_ALSO", a);
+      logProxyCertExpiryAtStartup();
+      expect(mockReportSilentFallback).toHaveBeenCalledTimes(2);
+      for (const call of mockReportSilentFallback.mock.calls) {
+        expect(call[0]).toBeNull();
+        expect(call[1]?.feature).toBe("control_plane_route");
+        expect(call[1]?.op).toBe("proxy_cert_expiry");
+        expect(typeof call[1]?.message).toBe("string");
+        seenMessages.add(call[1].message);
+      }
+    }
+    expect(seenMessages.size).toBe(4);
+  });
+
+  test("live-loopback TLS 1.3 3-step zero-downtime rotation rehearsal (ECDSA P-256 -> P-384 on port 0)", async () => {
+    const startServer = (key: string, cert: string) =>
+      new Promise<{ port: number; close: () => Promise<void> }>((resolve, reject) => {
+        const srv = createTlsServer({ key, cert, minVersion: INTERNAL_TLS_MIN_VERSION }, (s) => s.end());
+        srv.once("error", reject);
+        srv.listen(0, "127.0.0.1", () => {
+          const addr = srv.address();
+          if (!addr || typeof addr === "string") return reject(new Error("no addr"));
+          resolve({
+            port: addr.port,
+            close: () => new Promise<void>((res) => srv.close(() => res())),
+          });
+        });
+      });
+
+    const dial = (port: number, ca: string[]) =>
+      new Promise<{ ok: boolean; proto: string | null }>((resolve) => {
+        const sock = tlsConnect({ host: "127.0.0.1", port, ca, rejectUnauthorized: true, minVersion: INTERNAL_TLS_MIN_VERSION }, () => {
+          const res = { ok: sock.authorized, proto: sock.getProtocol() };
+          sock.end();
+          resolve(res);
+        });
+        sock.once("error", () => resolve({ ok: false, proto: null }));
+      });
+
+    // Step 1 (PR 1): server serves OLD; client trusts [OLD, NEXT] (collapsed docker env-file format)
+    const s1 = await startServer(OLD_KEY, OLD_CERT);
+    try {
+      vi.stubEnv("PROXY_TLS_CERT", collapse(OLD_CERT));
+      vi.stubEnv("PROXY_TLS_CA_ACCEPT_ALSO", collapse(NEXT_CERT));
+      const ca1 = loadProxyTlsClientCa()!;
+      expect(ca1).toHaveLength(2);
+      expect(await dial(s1.port, ca1)).toEqual({ ok: true, proto: "TLSv1.3" });
+    } finally {
+      await s1.close();
+    }
+
+    // Step 2 (PR 2 rolling swap): server serves NEXT (P-384); BOTH rolling-behind [OLD, NEXT] and upgraded [NEXT, OLD] clients succeed
+    const s2 = await startServer(NEXT_KEY, NEXT_CERT);
+    try {
+      vi.stubEnv("PROXY_TLS_CERT", collapse(OLD_CERT));
+      vi.stubEnv("PROXY_TLS_CA_ACCEPT_ALSO", collapse(NEXT_CERT));
+      expect(await dial(s2.port, loadProxyTlsClientCa()!)).toEqual({ ok: true, proto: "TLSv1.3" });
+
+      vi.stubEnv("PROXY_TLS_CERT", collapse(NEXT_CERT));
+      vi.stubEnv("PROXY_TLS_CA_ACCEPT_ALSO", collapse(OLD_CERT));
+      expect(await dial(s2.port, loadProxyTlsClientCa()!)).toEqual({ ok: true, proto: "TLSv1.3" });
+
+      // Negative control: single-anchor OLD-only client is rejected by NEXT server
+      vi.stubEnv("PROXY_TLS_CERT", collapse(OLD_CERT));
+      vi.stubEnv("PROXY_TLS_CA_ACCEPT_ALSO", "");
+      expect((await dial(s2.port, loadProxyTlsClientCa()!)).ok).toBe(false);
+
+      // Step 3 (PR 3 cleanup): single-anchor NEXT client succeeds
+      vi.stubEnv("PROXY_TLS_CERT", collapse(NEXT_CERT));
+      vi.stubEnv("PROXY_TLS_CA_ACCEPT_ALSO", "");
+      const ca3 = loadProxyTlsClientCa()!;
+      expect(ca3).toEqual([NEXT_CERT]);
+      expect(await dial(s2.port, ca3)).toEqual({ ok: true, proto: "TLSv1.3" });
+    } finally {
+      await s2.close();
+    }
   });
 });

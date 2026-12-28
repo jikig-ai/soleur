@@ -142,6 +142,15 @@ gen_cert_ext tfprofile "basicConstraints=critical,CA:FALSE
 keyUsage=critical,digitalSignature,keyEncipherment
 extendedKeyUsage=serverAuth
 subjectAltName=IP:10.0.1.40"
+# #13778: X.509v3 omitting basicConstraints (no CA:FALSE), external-domain SAN smuggling, and P-384 next cert
+gen_cert_ext nobc "subjectAltName=IP:10.0.1.40"
+gen_cert foreignsan "DNS:api.anthropic.com" "CA:FALSE" "serverAuth" "/CN=evil-llm-spoof"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes -keyout "$FX/p384.key" -out "$FX/p384.crt" \
+  -days 3650 -subj "/CN=soleur-inngest-p384" \
+  -addext "subjectAltName=IP:10.0.1.40" -addext "basicConstraints=critical,CA:FALSE" -addext "extendedKeyUsage=serverAuth" >/dev/null 2>&1 || die "openssl req failed for p384"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes -keyout "$FX/loop_p384.key" -out "$FX/loop_p384.crt" \
+  -days 3650 -subj "/CN=loopback-p384" \
+  -addext "subjectAltName=IP:127.0.0.1" -addext "basicConstraints=critical,CA:FALSE" -addext "extendedKeyUsage=serverAuth" >/dev/null 2>&1 || die "openssl req failed for loop_p384"
 
 # Derived PEM variants (CA text delivered through Doppler, before the base64 the secret stores).
 cp "$FX/good.crt" "$FX/v-good.pem"
@@ -154,11 +163,18 @@ cp "$FX/kcsfalse.crt" "$FX/v-kcsfalse.pem"
 cp "$FX/kcscrl.crt" "$FX/v-kcscrl.pem"
 cp "$FX/kcsmid.crt" "$FX/v-kcsmid.pem"
 cp "$FX/tfprofile.crt" "$FX/v-tfprofile.pem"
-cat "$FX/good.crt" "$FX/good.crt" "$FX/good.crt" > "$FX/v-three.pem"
+cat "$FX/good.crt" "$FX/other.crt" "$FX/p384.crt" > "$FX/v-three.pem"
 cat "$FX/good.crt" "$FX/other.crt" > "$FX/v-two.pem"
+cat "$FX/good.crt" "$FX/good.crt" > "$FX/v-two-dup.pem"
+cat "$FX/good.crt" "$FX/catrue.crt" > "$FX/v-two-ca.pem"
+cat "$FX/good.crt" "$FX/nobc.crt" > "$FX/v-two-nobc.pem"
+cat "$FX/good.crt" "$FX/foreignsan.crt" > "$FX/v-two-san.pem"
+cat "$FX/good.crt" "$FX/expired.crt" > "$FX/v-two-expired.pem"
+{ cat "$FX/good.crt"; printf -- '-----BEGIN CERTIFICATE-----\nnot-valid-base64-der\n-----END CERTIFICATE-----\n'; } > "$FX/v-two-badpem.pem"
+{ printf -- '-----BEGIN CERTIFICATE-----\n'; cat "$FX/good.crt"; printf -- '-----END CERTIFICATE-----\n'; } > "$FX/v-nonalt.pem"
 printf 'this is not a certificate\n' > "$FX/v-garbage.pem"
 : > "$FX/v-empty.pem"
-{ cat "$FX/good.crt"; for _i in $(seq 1 54); do printf '# padding line %03d to push the PEM text just over four KiB of input\n' "$_i"; done; } > "$FX/v-oversize.pem"
+{ cat "$FX/good.crt"; for _i in $(seq 1 215); do printf '# padding line %03d to push the PEM text safely past the 16 KiB decoded cap\n' "$_i"; done; } > "$FX/v-oversize.pem"
 { cat "$FX/good.crt"; printf 'x-----BEGIN PRIVATE KEY-----\n'; sed '1d;$d' "$FX/good.key"; printf -- '-----END PRIVATE KEY-----\n'; } > "$FX/v-privkey-prefixed.pem"
 # non-canonical but valid: CRLF endings, trailing blanks, leading prose, extra blank lines, no final newline
 { printf 'Soleur Inngest link CA (comment, not PEM)\r\n\r\n'; sed 's/$/\r/' "$FX/good.crt"; printf '\r\n\r\n'; } | sed 's/-----$/----- /' > "$FX/v-noncanon.pem"
@@ -217,8 +233,18 @@ elif [ "$insecure" = 1 ]; then spec=ok200
 elif [ -z "$cacert" ]; then spec=verify18
 else
   want="$(openssl x509 -in "$FX_SERVER_CERT" -noout -fingerprint -sha256 2>/dev/null)"
-  got="$(openssl x509 -in "$cacert" -noout -fingerprint -sha256 2>/dev/null)"
-  if [ -n "$got" ] && [ "$got" = "$want" ]; then spec="$okspec"; else spec=verify18; fi
+  matched=0
+  if [ -n "$want" ] && [ -r "$cacert" ]; then
+    _cd="$(mktemp -d)"
+    awk -v d="$_cd" '/-----BEGIN CERTIFICATE-----/{n++;f=d"/c"n".pem";p=1} p{print > f} /-----END CERTIFICATE-----/{close(f);p=0}' "$cacert"
+    for _cf in "$_cd"/c*.pem; do
+      [ -f "$_cf" ] || continue
+      got="$(openssl x509 -in "$_cf" -noout -fingerprint -sha256 2>/dev/null)"
+      if [ -n "$got" ] && [ "$got" = "$want" ]; then matched=1; break; fi
+    done
+    rm -rf "$_cd"
+  fi
+  if [ "$matched" = 1 ]; then spec="$okspec"; else spec=verify18; fi
 fi
 curlw_print "$spec" "$fmt"
 exit $?
@@ -650,9 +676,64 @@ row_C_privkey_only() { BLK="$1" ca_rejected "$FX/v-privkey-only.pem" "PRIVATE KE
 row_C_catrue() { BLK="$1" ca_rejected "$FX/v-catrue.pem" "CA:TRUE" "ca"; }
 row_C_expired() { BLK="$1" ca_rejected "$FX/v-expired.pem" "expired" "expired"; }
 row_C_three() { BLK="$1" ca_rejected "$FX/v-three.pem" "three certificates" "count"; }
-row_C_two() { BLK="$1" ca_rejected "$FX/v-two.pem" "two certificates (a second trust anchor for every outbound TLS connection)" "count"; }
+row_C_two() {
+  # #13778 CTO T5: 2-cert overlap bundle (OLD + NEXT, both CA:FALSE, exact IP SAN 10.0.1.40, distinct fingerprints) MUST PASS
+  # and verify against BOTH OLD and NEXT server certs during zero-downtime rotation.
+  SNAP_EXTRA="$ONFLAG" CA_MODE=ok CA_FILE="$FX/v-two.pem" SERVER_CERT="$FX/good.crt" scenario "$1" "$ROW_ID-old"
+  need "2-cert overlap vs old: rc=$(val rc) reason=$(val reason)" "$([ "$(val rc)" = 0 ] && echo 0 || echo 1)" || return 1
+  need "2-cert overlap must install 2 PEM blocks" "$([ "$(grep -c '^-----BEGIN CERTIFICATE-----$' "$(caf)")" = 2 ] && echo 0 || echo 1)" || return 1
+  SNAP_EXTRA="$ONFLAG" CA_MODE=ok CA_FILE="$FX/v-two.pem" SERVER_CERT="$FX/other.crt" scenario "$1" "$ROW_ID-next"
+  need "2-cert overlap vs next: rc=$(val rc) reason=$(val reason)" "$([ "$(val rc)" = 0 ] && echo 0 || echo 1)" || return 1
+}
+row_C_two_ca_rejected() { BLK="$1" ca_rejected "$FX/v-two-ca.pem" "2nd cert CA:TRUE" "ca"; }
+row_C_two_nobc_rejected() { BLK="$1" ca_rejected "$FX/v-two-nobc.pem" "2nd cert omits basicConstraints CA:FALSE (X.509v1/extensionless)" "ca"; }
+row_C_two_san_rejected() { BLK="$1" ca_rejected "$FX/v-two-san.pem" "2nd cert carries external-domain SAN DNS:api.anthropic.com" "san"; }
+row_C_two_dup_rejected() { BLK="$1" ca_rejected "$FX/v-two-dup.pem" "2nd cert duplicates 1st cert DER SHA-256" "count"; }
+row_C_two_expired_rejected() { BLK="$1" ca_rejected "$FX/v-two-expired.pem" "2nd cert expired" "expired"; }
+row_C_two_badpem_rejected() { BLK="$1" ca_rejected "$FX/v-two-badpem.pem" "2nd cert corrupt PEM" "parse"; }
+row_C_nonalt_rejected() { BLK="$1" ca_rejected "$FX/v-nonalt.pem" "nested BEGIN CERTIFICATE / non-alternating PEM" "parse"; }
+row_C_rot_rehearsal() {
+  # #13778 AC2: hermetic 3-step zero-downtime rotation rehearsal (ECDSA P-256 -> P-384 on loopback port 0)
+  # exercising _inngest_link_validate_ca + real curl --cacert + real Node NODE_EXTRA_CA_CERTS + static inngest-tls.tf prevent_destroy check.
+  local rdir="$RUNS/rot-rehearsal" srv_pid="" port="" rc_step=0
+  rm -rf "$rdir"; mkdir -p "$rdir"
+  cat "$FX/loop.crt" "$FX/loop_p384.crt" > "$rdir/bundle.pem"
+  # Static check: inngest-tls.tf retains prevent_destroy = true and zero early_renewal_hours
+  local itf="$SCRIPT_DIR/inngest-tls.tf"
+  need "inngest-tls.tf missing prevent_destroy = true" "$(grep -q 'prevent_destroy[[:space:]]*=[[:space:]]*true' "$itf" && echo 0 || echo 1)" || return 1
+  need "inngest-tls.tf must not carry early_renewal_hours" "$(grep -qE '^[[:space:]]*early_renewal_hours[[:space:]]*=' "$itf" && echo 1 || echo 0)" || return 1
+  # Validate 2-cert P-256 + P-384 bundle via real _inngest_link_validate_ca (parameterized to 127.0.0.1)
+  local b64_overlap b64_next validated_overlap validated_next
+  b64_overlap="$(base64 -w0 < "$rdir/bundle.pem")"
+  b64_next="$(base64 -w0 < "$FX/loop_p384.crt")"
+  validated_overlap="$(bash -c 'source "$1"; INNGEST_LINK_HTTPS_URL="https://127.0.0.1:8443"; _inngest_link_validate_ca "$2" && printf "%s\n" "$_IL_CERT"' _ "$1" "$b64_overlap" 2>/dev/null)" || rc_step=$?
+  need "Step 1: _inngest_link_validate_ca rejected P-256+P-384 overlap (rc=$rc_step)" "$([ "$rc_step" = 0 ] && [ "$(grep -c '^-----BEGIN CERTIFICATE-----$' <<<"$validated_overlap")" = 2 ] && echo 0 || echo 1)" || return 1
+  printf '%s\n' "$validated_overlap" > "$rdir/ca-overlap.pem"
+  validated_next="$(bash -c 'source "$1"; INNGEST_LINK_HTTPS_URL="https://127.0.0.1:8443"; _inngest_link_validate_ca "$2" && printf "%s\n" "$_IL_CERT"' _ "$1" "$b64_next" 2>/dev/null)" || rc_step=$?
+  need "Step 3: _inngest_link_validate_ca rejected single P-384 cert" "$([ "$rc_step" = 0 ] && [ "$(grep -c '^-----BEGIN CERTIFICATE-----$' <<<"$validated_next")" = 1 ] && echo 0 || echo 1)" || return 1
+  printf '%s\n' "$validated_next" > "$rdir/ca-next.pem"
+  if ! command -v node >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then return 0; fi
+  # Live loopback rehearsal: Step 1 (server=OLD P-256, client=overlap), Step 2 (server=NEXT P-384, client=overlap), Step 3 (server=NEXT P-384, client=NEXT only)
+  local step kpath cpath cfile
+  for step in "s1|$FX/loop.key|$FX/loop.crt|$rdir/ca-overlap.pem" "s2|$FX/loop_p384.key|$FX/loop_p384.crt|$rdir/ca-overlap.pem" "s3|$FX/loop_p384.key|$FX/loop_p384.crt|$rdir/ca-next.pem"; do
+    IFS='|' read -r _sn kpath cpath cfile <<< "$step"
+    rm -f "$rdir/p"
+    node -e 'const https=require("node:https"),fs=require("node:fs");const s=https.createServer({key:fs.readFileSync(process.argv[1]),cert:fs.readFileSync(process.argv[2]),minVersion:"TLSv1.3"},(_q,r)=>{r.writeHead(200);r.end("ok");});s.listen(0,"127.0.0.1",()=>{fs.writeFileSync(process.argv[3],String(s.address().port));});' "$kpath" "$cpath" "$rdir/p" >/dev/null 2>&1 &
+    srv_pid=$!
+    port=""
+    for _ in $(seq 1 50); do [ -s "$rdir/p" ] && { port="$(cat "$rdir/p")"; break; }; sleep 0.05; done
+    local curl_ok=0 node_ok=0
+    if [ -n "$port" ]; then
+      timeout 5 /usr/bin/curl --disable --noproxy '*' --proto '=https' --proto-redir '=https' -fsS --cacert "$cfile" "https://127.0.0.1:${port}/health" >/dev/null 2>&1 && curl_ok=1 || curl_ok=0
+      NODE_EXTRA_CA_CERTS="$cfile" timeout 5 node -e 'fetch(process.argv[1]).then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))' "https://127.0.0.1:${port}/health" >/dev/null 2>&1 && node_ok=1 || node_ok=0
+    fi
+    kill "$srv_pid" 2>/dev/null || true; wait "$srv_pid" 2>/dev/null || true
+    need "rehearsal $_sn failed (port=$port curl_ok=$curl_ok node_ok=$node_ok)" "$([ "$curl_ok" = 1 ] && [ "$node_ok" = 1 ] && echo 0 || echo 1)" || return 1
+  done
+  return 0
+}
 row_C_garbage() { BLK="$1" ca_rejected "$FX/v-garbage.pem" "not PEM" "count"; }
-row_C_oversize() { BLK="$1" ca_rejected "$FX/v-oversize.pem" "over 4 KiB" "size"; }
+row_C_oversize() { BLK="$1" ca_rejected "$FX/v-oversize.pem" "over 16 KiB" "size"; }
 row_C_tool_missing_fails_closed() {
   # no openssl on PATH: a flag-on deploy must fail closed (never trust an unvalidated file) and say why=tool
   local farm="$RUNS/farm" t
@@ -675,7 +756,7 @@ row_C_bad_base64() {
   need "reason=$(val reason)" "$([ "$(val reason)" = inngest_link_ca_invalid ] && echo 0 || echo 1)" || return 1
 }
 row_C_huge_base64() {
-  SNAP_EXTRA="$ONFLAG" CA_MODE=raw CA_RAW="$(head -c 20000 /dev/zero | tr '\0' 'A')" scenario "$1" "$ROW_ID"
+  SNAP_EXTRA="$ONFLAG" CA_MODE=raw CA_RAW="$(head -c 26000 /dev/zero | tr '\0' 'A')" scenario "$1" "$ROW_ID"
   fails_closed || return 1
 }
 
@@ -1549,7 +1630,7 @@ ROW_IDS=(
   A7_selfgate_leads_with_disable_and_requires_200 A8_selfgate_retries_with_a_pause
   F2_selfgate_failure_leaves_previous_ca F2b_selfgate_failure_installs_nothing_when_no_previous F1_kcs_without_basicconstraints_rejected F1b_kcs_with_ca_false_rejected F1c_terraform_profile_accepted F1d_kcs_with_crl_sign_rejected F1e_kcs_mid_list_rejected
   B1_lease_expired_http B2_pending_too_far_ahead_fails B3_non_allowlisted_fail B4_snapshot_unreadable_fails B5_scope_guard_present_and_wrong_fails B5b_scope_lines_absent_flag_absent_warns_and_continues B5c_scope_lines_absent_flag_set_fails_closed B6_duplicate_flag_fails
-  C_privkey_concat C_privkey_prefixed C_privkey_only C_catrue C_expired C_three C_two C_garbage C_oversize C_tool_missing_fails_closed C_empty_value C_bad_base64 C_huge_base64
+  C_privkey_concat C_privkey_prefixed C_privkey_only C_catrue C_expired C_three C_two C_two_ca_rejected C_two_nobc_rejected C_two_san_rejected C_two_dup_rejected C_two_expired_rejected C_two_badpem_rejected C_nonalt_rejected C_rot_rehearsal C_garbage C_oversize C_tool_missing_fails_closed C_empty_value C_bad_base64 C_huge_base64
   C9_flag_off_never_reads_or_installs_ca C9b_flag_off_replaces_a_stale_pinned_ca_only_after_the_container_started C9c_flag_off_lapsed_lease_never_installs_ca C9d_unverified_scope_never_resets_the_pinned_ca
   H2_noncanonical_passes H2b_unset_and_valid_pass
   D1_link_env_not_derived_from_text D3_dest_is_directory D4_install_failure_fails_strict D5_missing_dir_is_created
@@ -2117,18 +2198,22 @@ kill_mut M09f-absent-scope-is-silent "B5b_scope_lines_absent_flag_absent_warns_a
 # Guard 1 row 10: CA validation weakened, one mutation per variant
 kill_mut M10a-private-key-allowed "C_privkey_prefixed" \
   "if grep -q 'PRIVATE KEY' \"\$raw\"; then _IL_WHY=key; break; fi" 'if false; then break; fi'
-kill_mut M10c-ca-true-allowed "C_catrue F1_kcs_without_basicconstraints_rejected" \
-  "if grep -qE 'CA:TRUE|Certificate Sign' <<< \"\$x509\"; then _IL_WHY=ca; break; fi" 'if false; then break; fi'
-kill_mut M10h-certificate-sign-allowed "F1_kcs_without_basicconstraints_rejected F1b_kcs_with_ca_false_rejected" \
-  "'CA:TRUE|Certificate Sign'" "'CA:TRUE'"
-kill_mut M10i-keyusage-not-parsed "F1_kcs_without_basicconstraints_rejected F1b_kcs_with_ca_false_rejected" \
-  '-ext basicConstraints,keyUsage' '-ext basicConstraints'
-kill_mut M10d-second-certificate-allowed "C_two C_three" \
-  '[[ "$n_begin" == 1 && "$n_cert" == 1 ]]' '[[ "$n_begin" -le 3 && "$n_begin" == "$n_cert" ]]'
-kill_mut M10e-expiry-unchecked "C_expired" \
+kill_mut M10c-ca-true-allowed "C_catrue F1_kcs_without_basicconstraints_rejected C_two_ca_rejected C_two_nobc_rejected" \
+  "if grep -qiE 'CA:TRUE|Certificate Sign|keyCertSign' <<< \"\$x509\" || ! grep -qE '^[[:space:]]*CA:FALSE\$' <<< \"\$x509\"; then" 'if false; then'
+kill_mut M10h-certificate-sign-allowed "F1b_kcs_with_ca_false_rejected F1e_kcs_mid_list_rejected" \
+  "'CA:TRUE|Certificate Sign|keyCertSign'" "'CA:TRUE'"
+kill_mut M10i-keyusage-not-parsed "F1b_kcs_with_ca_false_rejected F1e_kcs_mid_list_rejected" \
+  '-ext basicConstraints,keyUsage,subjectAltName' '-ext basicConstraints,subjectAltName'
+kill_mut M10k-positive-ca-false-dropped "C_two_nobc_rejected" \
+  "|| ! grep -qE '^[[:space:]]*CA:FALSE\$' <<< \"\$x509\"" ""
+kill_mut M10j-san-allowlist-dropped "C_two_san_rejected" \
+  'if [[ "$san_count" != 1 || "$san_lines" != "IP Address:${expected_ip}" ]]; then' 'if false; then'
+kill_mut M10d-third-certificate-allowed "C_three" \
+  '( "$n_cert" == 1 || "$n_cert" == 2 )' '( "$n_cert" -ge 1 && "$n_cert" -le 3 )'
+kill_mut M10e-expiry-unchecked "C_expired C_two_expired_rejected" \
   '*"will expire"*) _IL_WHY=expired; break ;;' '*"will expire"*) : ;;'
 kill_mut M10g-size-unbounded "C_oversize" \
-  '-le 4096 ]] || { _IL_WHY=size; break; }' '-le 4096000 ]] || { _IL_WHY=size; break; }'
+  '-le 16384 ]] || { _IL_WHY=size; break; }' '-le 16384000 ]] || { _IL_WHY=size; break; }'
 # Guard 1 row 11: the allowlist and the lease
 kill_mut M11a-non-allowlisted-treated-as-absent "B3_non_allowlisted_fail" \
   'INNGEST_LINK_REASON=inngest_link_flag_invalid; inngest_link_event flag_invalid error "len=${#flag}"; return 1' 'INNGEST_LINK_STATE=http_default'
@@ -2228,8 +2313,8 @@ kill_mut M18g-future-bound-one-second-early "A3b_pending_honoured_boundaries" \
   'if (( epoch > now + 1860 )); then' 'if (( epoch > now + 1859 )); then'
 kill_mut M18h-lease-ends-early "A3b_pending_honoured_boundaries" \
   'elif (( now >= epoch + 1800 )); then' 'elif (( now >= epoch + 1795 )); then'
-kill_mut M18i-certificate-sign-anchored-at-line-end "F1d_kcs_with_crl_sign_rejected F1e_kcs_mid_list_rejected" \
-  "'CA:TRUE|Certificate Sign'" "'CA:TRUE|Certificate Sign\$'"
+kill_mut M18i-certificate-sign-anchored-at-line-end "F1e_kcs_mid_list_rejected" \
+  "'CA:TRUE|Certificate Sign|keyCertSign'" "'CA:TRUE|Certificate Sign\$|keyCertSign'"
 kill_mut M18j-snapshot-takes-the-last-duplicate-ca "A6d_duplicate_snapshot_ca_lines_are_not_trusted" \
   'if [[ "$_IL_N" == 1 && -n "$_IL_VAL" ]]; then' 'if [[ "$_IL_N" -ge 1 && -n "$_IL_VAL" ]]; then'
 kill_mut M18k-negative-control-cause-unbounded "E7_canary_event_carries_check_and_cause" \
@@ -2433,7 +2518,8 @@ printf '\n=== inngest-link-resolver: %d passed, %d failed, %d skipped (%d rows) 
 # re-measured from the GREEN run after the fix: 249 rows ran (252 passes, 0 failures, 0 skips; the H6 harness row was changed, no row was added)
 # review round 1 (#10934): 249 -> 271 (+22: S4c, S4d, S6b, S10, S11, S12 = 6 rows; H9 one row -> five column flips = +4; M22u to M22af = 12 mutants), measured from the GREEN run
 # review round 2 (#10934): 271 -> 278 (+7: S6c, S13 = 2 rows; M23a to M23e = 5 mutants), measured from the GREEN run
-MIN_ROWS=278
+# #13778: 278 -> 288 (+10: C_two_ca_rejected, C_two_nobc_rejected, C_two_san_rejected, C_two_dup_rejected, C_two_expired_rejected, C_two_badpem_rejected, C_nonalt_rejected, C_rot_rehearsal = 8 rows; M10j-san-allowlist-dropped, M10k-positive-ca-false-dropped = 2 mutants)
+MIN_ROWS=288
 if [ "$ROWS" -lt "$MIN_ROWS" ]; then
   printf '[FATAL] anti-vacuity floor: only %s rows ran, floor is %s\n' "$ROWS" "$MIN_ROWS" >&2
   exit 1

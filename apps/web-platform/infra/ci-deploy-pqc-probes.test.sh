@@ -96,12 +96,12 @@ else
   fail "C1: missing $WRR_LIB"
 fi
 
-# Mint synthesized ECDSA certs for live TLS server tests (good cert + separate untrusted cert).
+# Mint synthesized ECDSA certs for live TLS server tests (good cert + separate untrusted leaf cert, both CA:FALSE matching proxy-tls.tf).
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-  -subj "/CN=pqc-g3" -addext "subjectAltName=IP:127.0.0.1" \
+  -subj "/CN=pqc-g3" -addext "basicConstraints=critical,CA:FALSE" -addext "subjectAltName=IP:127.0.0.1" \
   -keyout "$WORK/k.pem" -out "$WORK/c.pem" -days 2 >/dev/null 2>&1
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-  -subj "/CN=pqc-g3-other" -addext "subjectAltName=IP:127.0.0.1" \
+  -subj "/CN=pqc-g3-other" -addext "basicConstraints=critical,CA:FALSE" -addext "subjectAltName=IP:127.0.0.1" \
   -keyout "$WORK/k_other.pem" -out "$WORK/c_other.pem" -days 2 >/dev/null 2>&1
 CERT_PEM="$(cat "$WORK/c.pem")"
 OTHER_CERT_PEM="$(cat "$WORK/c_other.pem")"
@@ -220,8 +220,10 @@ run_probe_harness() { # <workdir> <fn_to_call> [extra env vars...]
     printf 'LOG_TAG=ci-deploy\n'
     extract_fn "$DEPLOY_SCRIPT" resolve_relay_peers
     extract_fn "$DEPLOY_SCRIPT" pqc_peer_kex_probe
+    extract_fn "$DEPLOY_SCRIPT" pqc_inngest_kex_probe
     extract_fn "$DEPLOY_SCRIPT" pqc_runtime_probe
     printf 'readonly PQC_PEER_KEX_JS="stub"\n'
+    printf 'readonly PQC_INNGEST_KEX_JS="stub"\n'
     printf '%s\n' "$fn"
   } > "$WORK/$rel/run.sh"
   env PATH="$WORK/$rel/bin:/usr/bin:/bin" "$@" bash "$WORK/$rel/run.sh"
@@ -458,10 +460,134 @@ else
   fail "C10: inner sh -c execution failed (ja=$(cat "$D10/ja.log") jb=$(cat "$D10/jb.log"))"
 fi
 
+# ---------------------------------------------------------------------------
+# Case 11 (#13778): PROXY_TLS_CA_ACCEPT_ALSO parity across RELAY_PROBE_JS & PQC_PEER_KEX_JS
+#   - live TLS 1.3 overlap handshake when server presents OTHER_CERT_PEM (in ACCEPT_ALSO) while primary is CERT_PEM
+#   - malformed ACCEPT_ALSO does NOT break valid primary CERT_PEM
+#   - multi-PEM / CA:TRUE ACCEPT_ALSO rejected (cannot smuggle 2nd cert or CA)
+#   - primary unset -> fails closed even when ACCEPT_ALSO is valid
+#   - NODE_TLS_REJECT_UNAUTHORIZED=0 -> fails closed
+# ---------------------------------------------------------------------------
+CASES=$((CASES + 1))
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+  -subj "/CN=pqc-g3-catrue" -addext "basicConstraints=critical,CA:TRUE" -addext "subjectAltName=IP:127.0.0.1" \
+  -keyout "$WORK/k_ca.pem" -out "$WORK/c_ca.pem" -days 2 >/dev/null 2>&1
+CA_TRUE_PEM="$(cat "$WORK/c_ca.pem")"
+cat > "$WORK/overlap_srv.js" <<'EOF'
+const https = require("node:https"), fs = require("node:fs");
+const dir = process.argv[2];
+const s = https.createServer({
+  key: fs.readFileSync(dir + "/k_other.pem"),
+  cert: fs.readFileSync(dir + "/c_other.pem"),
+  minVersion: "TLSv1.3",
+}, (_q, r) => { r.writeHead(200); r.end("ok"); });
+s.on("upgrade", (_q, sk) => {
+  sk.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n");
+});
+s.listen(0, "127.0.0.1", () => {
+  fs.writeFileSync(dir + "/ov.port.tmp", String(s.address().port) + "\n");
+  fs.renameSync(dir + "/ov.port.tmp", dir + "/ov.port");
+});
+EOF
+node "$WORK/overlap_srv.js" "$WORK" >/dev/null 2>"$WORK/ov.err" &
+OV_PID=$!
+BG_PIDS+=("$OV_PID")
+OV_PORT=""
+for _ in $(seq 1 100); do
+  [[ -s "$WORK/ov.port" ]] && { OV_PORT="$(cat "$WORK/ov.port")"; break; }
+  kill -0 "$OV_PID" 2>/dev/null || break
+  sleep 0.1
+done
+OTHER_COLLAPSED="${OTHER_CERT_PEM//$'\n'/\\n}"
+sed -e "s/probe(8443)/probe($OV_PORT)/" -e "s/probe(8445)/probe($OV_PORT)/" "$WORK/pqc_peer_kex.js" > "$WORK/pqc_peer_kex_ov.js"
+OV_RELAY_OK="$(RELAY_PROBE_PEER=127.0.0.1 RELAY_PROBE_PORT="$OV_PORT" PROXY_TLS_CERT="$CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="$OTHER_COLLAPSED" RELAY_PROBE_TIMEOUT_MS=2000 timeout 10 node "$WORK/relay_probe.js" 2>/dev/null || true)"
+OV_RELAY_MAL_KEEP="$(RELAY_PROBE_PEER=127.0.0.1 RELAY_PROBE_PORT="$OV_PORT" PROXY_TLS_CERT="$OTHER_CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="not-a-cert" RELAY_PROBE_TIMEOUT_MS=2000 timeout 10 node "$WORK/relay_probe.js" 2>/dev/null || true)"
+OV_RELAY_MULTI="$(RELAY_PROBE_PEER=127.0.0.1 RELAY_PROBE_PORT="$OV_PORT" PROXY_TLS_CERT="$CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="${OTHER_CERT_PEM}"$'\n'"${CA_TRUE_PEM}" RELAY_PROBE_TIMEOUT_MS=2000 timeout 10 node "$WORK/relay_probe.js" 2>/dev/null || true)"
+OV_RELAY_CATRUE="$(RELAY_PROBE_PEER=127.0.0.1 RELAY_PROBE_PORT="$OV_PORT" PROXY_TLS_CERT="$CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="$CA_TRUE_PEM" RELAY_PROBE_TIMEOUT_MS=2000 timeout 10 node "$WORK/relay_probe.js" 2>/dev/null || true)"
+OV_RELAY_NOPRI="$(RELAY_PROBE_PEER=127.0.0.1 RELAY_PROBE_PORT="$OV_PORT" PROXY_TLS_CERT="" PROXY_TLS_CA_ACCEPT_ALSO="$OTHER_CERT_PEM" RELAY_PROBE_TIMEOUT_MS=2000 timeout 10 node "$WORK/relay_probe.js" 2>/dev/null || true)"
+OV_RELAY_REJ0="$(NODE_TLS_REJECT_UNAUTHORIZED=0 RELAY_PROBE_PEER=127.0.0.1 RELAY_PROBE_PORT="$OV_PORT" PROXY_TLS_CERT="$OTHER_CERT_PEM" RELAY_PROBE_TIMEOUT_MS=2000 timeout 10 node "$WORK/relay_probe.js" 2>/dev/null || true)"
+OV_KEX_OK="$(PQC_PEER_KEX_PEER=127.0.0.1 PROXY_TLS_CERT="$CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="$OTHER_COLLAPSED" PQC_PEER_KEX_TIMEOUT_MS=2000 timeout 10 node "$WORK/pqc_peer_kex_ov.js" 2>/dev/null || true)"
+OV_KEX_MAL_KEEP="$(PQC_PEER_KEX_PEER=127.0.0.1 PROXY_TLS_CERT="$OTHER_CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="not-a-cert" PQC_PEER_KEX_TIMEOUT_MS=2000 timeout 10 node "$WORK/pqc_peer_kex_ov.js" 2>/dev/null || true)"
+OV_KEX_MULTI="$(PQC_PEER_KEX_PEER=127.0.0.1 PROXY_TLS_CERT="$CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="${OTHER_CERT_PEM}"$'\n'"${CA_TRUE_PEM}" PQC_PEER_KEX_TIMEOUT_MS=2000 timeout 10 node "$WORK/pqc_peer_kex_ov.js" 2>/dev/null || true)"
+OV_KEX_CATRUE="$(PQC_PEER_KEX_PEER=127.0.0.1 PROXY_TLS_CERT="$CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="$CA_TRUE_PEM" PQC_PEER_KEX_TIMEOUT_MS=2000 timeout 10 node "$WORK/pqc_peer_kex_ov.js" 2>/dev/null || true)"
+OV_KEX_REJ0="$(NODE_TLS_REJECT_UNAUTHORIZED=0 PQC_PEER_KEX_PEER=127.0.0.1 PROXY_TLS_CERT="$OTHER_CERT_PEM" PQC_PEER_KEX_TIMEOUT_MS=2000 timeout 10 node "$WORK/pqc_peer_kex_ov.js" 2>/dev/null || true)"
+if [[ "$OV_RELAY_OK" == "ok" && "$OV_RELAY_MAL_KEEP" == "ok" && "$OV_RELAY_MULTI" == "tls" && "$OV_RELAY_CATRUE" == "tls" && "$OV_RELAY_NOPRI" == "tls" && "$OV_RELAY_REJ0" == "tls" ]] \
+  && grep -qx "$OV_PORT TLSv1.3 X25519MLKEM768 ok" <<<"$OV_KEX_OK" \
+  && grep -qx "$OV_PORT TLSv1.3 X25519MLKEM768 ok" <<<"$OV_KEX_MAL_KEEP" \
+  && grep -qx "$OV_PORT none none error" <<<"$OV_KEX_MULTI" \
+  && grep -qx "$OV_PORT none none error" <<<"$OV_KEX_CATRUE" \
+  && grep -qx "$OV_PORT none none error" <<<"$OV_KEX_REJ0"; then
+  pass "C11: RELAY_PROBE_JS and PQC_PEER_KEX_JS honor PROXY_TLS_CA_ACCEPT_ALSO overlap, survive malformed also, reject multi-PEM/CA:TRUE/unset-primary/NODE_TLS_REJECT_UNAUTHORIZED=0"
+else
+  fail "C11: ACCEPT_ALSO parity mismatch (r_ok=$OV_RELAY_OK r_mal=$OV_RELAY_MAL_KEEP r_multi=$OV_RELAY_MULTI r_ca=$OV_RELAY_CATRUE r_nopri=$OV_RELAY_NOPRI r_rej0=$OV_RELAY_REJ0 k_ok='$OV_KEX_OK' k_mal='$OV_KEX_MAL_KEEP' k_multi='$OV_KEX_MULTI' k_ca='$OV_KEX_CATRUE' k_rej0='$OV_KEX_REJ0')"
+fi
+
+# ---------------------------------------------------------------------------
+# Case 12 (#13778): PQC_INNGEST_KEX_JS live TLS 1.3 X25519MLKEM768 probe (1-cert & 2-cert CA bundle)
+#   + negative controls (NODE_TLS_REJECT_UNAUTHORIZED=0, wrong NODE_EXTRA_CA_CERTS, empty CA, untrusted CA)
+# ---------------------------------------------------------------------------
+CASES=$((CASES + 1))
+extract_js "$DEPLOY_SCRIPT" PQC_INNGEST_KEX_JS > "$WORK/pqc_inngest_kex.js"
+cat "$WORK/c.pem" "$WORK/c_other.pem" > "$WORK/c_bundle2.pem"
+: > "$WORK/c_empty.pem"
+INN_OK_1="$(NODE_EXTRA_CA_CERTS="$WORK/c_other.pem" PQC_INNGEST_KEX_EXPECTED_CA="$WORK/c_other.pem" PQC_INNGEST_KEX_HOST=127.0.0.1 PQC_INNGEST_KEX_PORT="$OV_PORT" PQC_INNGEST_KEX_TIMEOUT_MS=2000 timeout 10 node "$WORK/pqc_inngest_kex.js" 2>/dev/null || true)"
+INN_OK_2="$(NODE_EXTRA_CA_CERTS="$WORK/c_bundle2.pem" PQC_INNGEST_KEX_EXPECTED_CA="$WORK/c_bundle2.pem" PQC_INNGEST_KEX_HOST=127.0.0.1 PQC_INNGEST_KEX_PORT="$OV_PORT" PQC_INNGEST_KEX_TIMEOUT_MS=2000 timeout 10 node "$WORK/pqc_inngest_kex.js" 2>/dev/null || true)"
+INN_REJ0="$(NODE_TLS_REJECT_UNAUTHORIZED=0 NODE_EXTRA_CA_CERTS="$WORK/c_other.pem" PQC_INNGEST_KEX_EXPECTED_CA="$WORK/c_other.pem" PQC_INNGEST_KEX_HOST=127.0.0.1 PQC_INNGEST_KEX_PORT="$OV_PORT" PQC_INNGEST_KEX_TIMEOUT_MS=2000 timeout 10 node "$WORK/pqc_inngest_kex.js" 2>/dev/null || true)"
+INN_WRONG_ENV="$(NODE_EXTRA_CA_CERTS="/tmp/wrong.pem" PQC_INNGEST_KEX_EXPECTED_CA="$WORK/c_other.pem" PQC_INNGEST_KEX_HOST=127.0.0.1 PQC_INNGEST_KEX_PORT="$OV_PORT" PQC_INNGEST_KEX_TIMEOUT_MS=2000 timeout 10 node "$WORK/pqc_inngest_kex.js" 2>/dev/null || true)"
+INN_EMPTY="$(NODE_EXTRA_CA_CERTS="$WORK/c_empty.pem" PQC_INNGEST_KEX_EXPECTED_CA="$WORK/c_empty.pem" PQC_INNGEST_KEX_HOST=127.0.0.1 PQC_INNGEST_KEX_PORT="$OV_PORT" PQC_INNGEST_KEX_TIMEOUT_MS=2000 timeout 10 node "$WORK/pqc_inngest_kex.js" 2>/dev/null || true)"
+INN_UNTRUSTED="$(NODE_EXTRA_CA_CERTS="$WORK/c.pem" PQC_INNGEST_KEX_EXPECTED_CA="$WORK/c.pem" PQC_INNGEST_KEX_HOST=127.0.0.1 PQC_INNGEST_KEX_PORT="$OV_PORT" PQC_INNGEST_KEX_TIMEOUT_MS=2000 timeout 10 node "$WORK/pqc_inngest_kex.js" 2>/dev/null || true)"
+kill "$OV_PID" 2>/dev/null || true
+wait "$OV_PID" 2>/dev/null || true
+if [[ "$INN_OK_1" == "TLSv1.3 X25519MLKEM768 ok" && "$INN_OK_2" == "TLSv1.3 X25519MLKEM768 ok" \
+  && "$INN_REJ0" == "none none error" && "$INN_WRONG_ENV" == "none none error" \
+  && "$INN_EMPTY" == "none none error" && "$INN_UNTRUSTED" == "none none error" ]]; then
+  pass "C12: PQC_INNGEST_KEX_JS negotiates TLSv1.3 X25519MLKEM768 on 1-cert & 2-cert bundles and rejects REJECT_UNAUTHORIZED=0, mismatched NODE_EXTRA_CA_CERTS, empty CA, and untrusted CA"
+else
+  fail "C12: PQC_INNGEST_KEX_JS mismatch (ok1='$INN_OK_1' ok2='$INN_OK_2' rej0='$INN_REJ0' wrong='$INN_WRONG_ENV' empty='$INN_EMPTY' untrusted='$INN_UNTRUSTED')"
+fi
+
+# ---------------------------------------------------------------------------
+# Case 13 (#13778): pqc_inngest_kex_probe shell wrapper + ADR-323 hygiene + static placement
+# ---------------------------------------------------------------------------
+CASES=$((CASES + 1))
+D13="$(make_stub_env c13)"
+write_logger_stub "$D13"
+cat > "$D13/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+case "${STUB_MODE:-ok}" in
+  ok) printf 'TLSv1.3 X25519MLKEM768 ok\n' ;;
+  multiline) printf 'TLSv1.3 X25519MLKEM768 ok\nextra line\n' ;;
+  extra) printf 'TLSv1.3 X25519MLKEM768 ok bonus\n' ;;
+  metachar) printf 'TLSv1.3 X25519;rm-rf/ ok\n' ;;
+  fail) exit 1 ;;
+esac
+EOF
+chmod 755 "$D13/bin/docker"
+run_probe_harness "$D13" pqc_inngest_kex_probe INNGEST_BASE_URL_RESOLVED="http://10.0.1.40:8288" STUB_LOG="$D13/j_http.log"
+run_probe_harness "$D13" pqc_inngest_kex_probe INNGEST_BASE_URL_RESOLVED="https://10.0.1.40:8443" STUB_MODE=ok STUB_LOG="$D13/j_ok.log"
+run_probe_harness "$D13" pqc_inngest_kex_probe INNGEST_BASE_URL_RESOLVED="https://10.0.1.40:8443" STUB_MODE=multiline STUB_LOG="$D13/j_ml.log"
+run_probe_harness "$D13" pqc_inngest_kex_probe INNGEST_BASE_URL_RESOLVED="https://10.0.1.40:8443" STUB_MODE=extra STUB_LOG="$D13/j_ex.log"
+run_probe_harness "$D13" pqc_inngest_kex_probe INNGEST_BASE_URL_RESOLVED="https://10.0.1.40:8443" STUB_MODE=metachar STUB_LOG="$D13/j_mc.log"
+run_probe_harness "$D13" pqc_inngest_kex_probe INNGEST_BASE_URL_RESOLVED="https://10.0.1.40:8443" STUB_MODE=fail STUB_LOG="$D13/j_fl.log"
+cd_call="$(grep -E '^[0-9]+:[[:space:]]+core_dump_posture_probe \|\| true$' <<<"$webplat_arm" | head -n 1 | cut -d: -f1 || true)"
+ik_call="$(grep -E '^[0-9]+:[[:space:]]+pqc_inngest_kex_probe \|\| true$' <<<"$webplat_arm" | head -n 1 | cut -d: -f1 || true)"
+ik_count="$(grep -cE '^[0-9]+:[[:space:]]+pqc_inngest_kex_probe \|\| true$' <<<"$webplat_arm" || true)"
+if grep -qF 'pqc_inngest_kex_probe target=10.0.1.40 port=8443 skipped=http_mode' "$D13/j_http.log" \
+  && grep -qF 'pqc_inngest_kex_probe target=10.0.1.40 port=8443 tls=TLSv1.3 kex=X25519MLKEM768 result=ok' "$D13/j_ok.log" \
+  && grep -qF 'pqc_inngest_kex_probe target=10.0.1.40 port=8443 skipped=exec_failed' "$D13/j_ml.log" \
+  && grep -qF 'pqc_inngest_kex_probe target=10.0.1.40 port=8443 skipped=exec_failed' "$D13/j_ex.log" \
+  && grep -qF 'pqc_inngest_kex_probe target=10.0.1.40 port=8443 tls=TLSv1.3 kex=unknown result=ok' "$D13/j_mc.log" \
+  && grep -qF 'pqc_inngest_kex_probe target=10.0.1.40 port=8443 skipped=exec_failed' "$D13/j_fl.log" \
+  && [[ -n "$cd_call" && -n "$ik_call" && "$ik_count" -eq 1 && "$cd_call" -lt "$ik_call" && "$ik_call" -lt "$done_line" ]]; then
+  pass "C13: pqc_inngest_kex_probe logs closed grammar, rejects multiline/extra/metachar, and runs once after core_dump_posture_probe before Deploy succeeded"
+else
+  fail "C13: pqc_inngest_kex_probe wrapper/placement failed (cd=$cd_call ik=$ik_call count=$ik_count done=$done_line)"
+fi
+
 echo
 echo "ci-deploy-pqc-probes.test.sh: $PASS passed, $FAIL failed ($CASES cases)"
 
-MIN_CASES=10
+MIN_CASES=13
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] assertion floor: ran %s cases, expected at least %s\n' "$CASES" "$MIN_CASES" >&2
   exit 1

@@ -1,7 +1,7 @@
 # suite-durations.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=light
 # generated-from-runs=local:49216741884,49206999248,49201971520,49195417995,49188793201
-# default-weight-ms=1723
+# default-weight-ms=1734
 # generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=7f7af42fe44528dc6feeb4a4733b0760e0e10062e3143e3a8af8609982870bbf
@@ -564,7 +564,7 @@ scripts/inngest-probe-heartbeat-feeder	12385	measured
 scripts/inngest-provision-unit-8562	769	measured
 scripts/inngest-restart-age-gate	55	measured
 scripts/inngest-restart-poll-classify	137	measured
-scripts/inngest-tls-soak-10136	7937	measured
+scripts/inngest-stunnel-pqc-13778	1734	floor
 scripts/inngest-write-token-revisit-12738	736	measured
 scripts/inngest-zot-boot-7462	300	measured
 scripts/inngest-zot-client-authz-6500	632	measured

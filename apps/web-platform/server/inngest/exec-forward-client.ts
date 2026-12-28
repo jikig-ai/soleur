@@ -343,8 +343,8 @@ export function buildForwardHeaders(req: Request): Record<string, string> {
 }
 
 export interface ExecForwardDeps {
-  /** Pinned CA — defaults to loadProxyTlsClientCa() (PROXY_TLS_CERT). */
-  ca?: string | null;
+  /** Pinned CA(s) — defaults to loadProxyTlsClientCa() (PROXY_TLS_CERT + optional PROXY_TLS_CA_ACCEPT_ALSO). */
+  ca?: string | readonly string[] | null;
   /** TEST seam only — prod code never passes this; the literal pin stands. */
   target?: string;
   connectTimeoutMs?: number;
@@ -361,8 +361,10 @@ export async function forwardStepCall(
   req: Request,
   deps: ExecForwardDeps = {},
 ): Promise<Response> {
-  const ca = deps.ca !== undefined ? deps.ca : loadProxyTlsClientCa();
-  if (!ca) {
+  const rawCa = deps.ca !== undefined ? deps.ca : loadProxyTlsClientCa();
+  const ca: string | string[] | null =
+    rawCa === null || typeof rawCa === "string" ? rawCa : [...rawCa];
+  if (!ca || (Array.isArray(ca) && ca.length === 0)) {
     throw new PlacementForwardError(
       "placement.forward_failed: no PROXY_TLS_CERT — cannot pin the exec-host TLS dial",
     );

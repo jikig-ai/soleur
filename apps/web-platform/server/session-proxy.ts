@@ -133,12 +133,12 @@ export async function proxyClientToOwner(params: {
   port?: number;
   dial?: (
     url: string,
-    opts: { ca: string; rejectUnauthorized: true; minVersion: typeof INTERNAL_TLS_MIN_VERSION },
+    opts: { ca: string | string[]; rejectUnauthorized: true; minVersion: typeof INTERNAL_TLS_MIN_VERSION },
   ) => WebSocket;
 }): Promise<void> {
   const { clientWs, ownerAddress, userId, workspaceId } = params;
   const ca = loadProxyTlsClientCa();
-  if (!ca) {
+  if (!ca || ca.length === 0) {
     denyReporter.record("no_ca");
     safeClose(clientWs, WS_CLOSE_CODES.ROUTING_UNAVAILABLE, "owner unreachable");
     return;

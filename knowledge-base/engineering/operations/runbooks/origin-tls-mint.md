@@ -59,3 +59,23 @@ Phase 5 covers it, in a session signed in to the old account.
 | `guard_stale` | The guard passed more than an hour before the apply step ran | untouched |
 
 If Cloudflare issued a certificate that was never stored, it is harmless (the key was shredded) and can be revoked by its `cert_id`.
+
+## Crypto-Agile PQC Rotation Readiness (ADR-343 / #13778)
+
+The current Cloudflare Origin CA certificate is a 15-year ECC P-256 leaf (`MC_VALIDITY_DAYS=5475`, `MC_MIN_DAYS_ISSUED=5000` in `scripts/mint-origin-ca-cert.sh`), which crosses the 2030–2035 NIST PQC signature deprecation window. Zero-downtime `replace=true` overlap rotation is already implemented and rehearsed offline by `plugins/soleur/test/mint-origin-ca-cert.test.sh` (exercising both `mode=plan` and `mode=apply -f replace=true` with restore-on-failure).
+
+- **No-SSH convergence gate before revoking old `cert_id`:** After running Step 3 (`replace=true`) and redeploying web hosts via `web-platform-release.yml`, verify in Better Stack Logs that **both** `soleur-web-platform` and `soleur-web-2` logged `"origin-tls: listening (Cloudflare strict-mode origin), certificate loaded"` with the new `fingerprint256` and `notAfter` matching the newly minted certificate before issuing `DELETE /client/v4/certificates/<old_cert_id>`:
+
+  ```bash
+  doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 2h --grep 'origin-tls: listening' --limit 50 \
+    | jq -R -r 'fromjson? | .dt as $t | .raw? | fromjson? | "\($t) \(.host_name // .host) \(.message // .)"'
+  ```
+
+- **ML-DSA / hybrid Origin CA switch checklist (when Cloudflare ships Origin CA PQC support):**
+  1. Update `request_type` and key generation in `scripts/mint-origin-ca-cert.sh` to the Cloudflare ML-DSA / hybrid type; if Cloudflare restricts PQC Origin CA validity below 15 years, lower `MC_VALIDITY_DAYS` and `MC_MIN_DAYS_ISSUED` together in `scripts/mint-origin-ca-cert.sh` and `plugins/soleur/test/mint-origin-ca-cert.test.sh`.
+  2. Rehearse with `mode=plan`, rotate zero-downtime via `mode=apply -f replace=true`, verify `fingerprint256`/`notAfter` convergence on both web hosts in Better Stack, then revoke the superseded ECC `cert_id`.
+- **Tracked certificate & token calendar triggers:**
+  - `2027-02-20`: `CF_API_TOKEN_ORIGIN_CA` (`soleur-infra-privileged/prd`, account-owned `433ca7e7`) expires — rotate the token before this date so emergency or PQC Origin CA rotation is never blocked by `cf_list_failed`.
+  - `2029-08-15`: `CLOUDFLARE_ORIGIN_CA_ROOTS` ECC root certificate in `apps/web-platform/server/origin-tls-kex-state.ts` expires — update the pinned Origin CA root bundle before rotating onto a new Cloudflare Origin CA root.
+- **Authenticated Origin Pulls coordination (`Ref #12743`):** If `#12743` enables Cloudflare Authenticated Origin Pulls (mTLS at `:3443`), configure a 2-CA client-certificate trust bundle on the origin listener so future Cloudflare AOP client-CA PQC rotations remain zero-downtime.
+- **Host-to-host internal proxy cert (`proxy-tls.tf`):** See [proxy-tls-rotation.md](./proxy-tls-rotation.md) for the canonical 3-PR `PROXY_TLS_CA_ACCEPT_ALSO` zero-downtime rotation runbook.
