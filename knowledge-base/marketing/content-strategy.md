@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-25
+last_updated: 2026-12-28
 last_reviewed: 2026-12-25
 review_cadence: weekly
 owner: CMO
@@ -86,6 +86,8 @@ Second proof point for the same piece (PR #14358, CMO ship-gate 2026-12-18): the
 Scheduled proof point for *"All Clear" From Your AI: Did It Actually Check, or Did It Just Not Look?* (PR #14418, CMO ship-gate 2026-12-21; brief #14494): passing rehearsed mock checks is not enough when live runtime behavior diverges from assumptions; pair the plain-language lesson with founder approval controls and keep technical details in the GitHub PR/ADR link. Hold publication until PR #14418 merges.
 
 Second proof point for the same explainer (PR #14646, CMO ship-gate 2026-12-24; brief #14494): a quiet error inbox can mean that nothing broke, or that nothing is listening, so make your alarm ring once on purpose. Tell it as a general founder example, not as our own incident. No standalone post, no security or privacy claim, and no link to the PR. Hold until PR #14646 is merged and its live check has passed.
+
+Third proof point for the same explainer (PR #14839, CMO ship-gate 2026-12-28; brief #14494): "finished" and "stopped halfway" are different answers, so ask whether your AI tells you which one you got. Soleur's chat now says in plain words when an answer was declined, cut off or failed, where it could be announced as finished. No standalone post, no model names or versions, no test counts or cost figures, no claim about pull request review (#14847), and no "never loses an answer". Hold until PR #14839 is merged and deployed, and the #14844 watch has not called for a revert.
 
 Scheduled proof point for *Four Approvals Every Non-Technical Founder Should Keep When Delegating Engineering* (PR #14747, CMO ship-gate 2026-12-26; release trigger #13946): approving a summary is not approving the message, so read all of what your AI sends in your name before you say yes. What is shown is what is approved, what cannot be shown in full is refused, and if the content is missing there is no Approve button. No standalone post, and no size limits or internal names. Blog, then X, LinkedIn personal, Bluesky and Discord. The guide need not wait for it. Hold until PR #14747 is merged, #13946 and #13871 are closed, and the feature is on in production.
 
