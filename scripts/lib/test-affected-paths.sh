@@ -6458,6 +6458,8 @@ AFFECTED_TESTS_SCRIPTS_WEB1_QUIESCE_GATE_PATHS=(
 
 # tests/scripts/test-web-worktree-flush-workflow.sh (#12870, ADR-358: the unflushed count's workflow and status script)
 AFFECTED_TESTS_SCRIPTS_WEB_WORKTREE_FLUSH_WORKFLOW_PATHS=(
+  "knowledge-base/engineering/architecture/decisions/ADR-358-unsaved-work-snapshots-in-git-data.md"
+  "glob:knowledge-base/engineering/architecture/decisions/*ADR-027-process-local-state-for-runners.md"  # names-as-data mention, one hop away in ci-deploy.sh
   ".github/workflows/web-worktree-flush.yml"
   "scripts/worktree-flush-status.sh"
   "scripts/lib/flush-count-render.sh"

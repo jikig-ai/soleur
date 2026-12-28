@@ -3940,8 +3940,8 @@ rb_arm() { # rb_arm <flip state> <answer of web1_lock_state> → the arm's outpu
   local tmpd rc=0; tmpd="$(mktemp -d)"; printf '%s\n' "$tmpd" >> "$RENDER_TMPDS"
   awk '/^    case "\$RB_CUR" in$/{f=1} f{print} f&&/^    esac$/{exit}' "$BODY_SH" > "$tmpd/arm.sh"
   {
-    printf 'set -euo pipefail\nRB_CUR=%q; LOCK=%q; TMPD=%q; DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE=stub\n' "$1" "$2" "$tmpd"
-    printf 'web1_lock_state() { printf "%%s" "$LOCK"; }\ndoppler() { cat >/dev/null; echo w >> "$TMPD/writes"; }\nconfirm_flip_state() { echo rolled-back; }\n'
+    printf 'set -euo pipefail\nRB_CUR=%q; LOCK=%q; DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE=stub\n' "$1" "$2"
+    printf 'web1_lock_state() { printf "%%s" "$LOCK"; }\ndoppler() { cat >/dev/null; echo w >> %q; }\nconfirm_flip_state() { echo rolled-back; }\n' "$tmpd/writes"
     printf 'source %q\necho __REACHED_HALF_B__\n' "$tmpd/arm.sh"
   } > "$tmpd/driver.sh"
   bash "$tmpd/driver.sh" 2>&1 || rc=$?

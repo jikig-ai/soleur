@@ -6325,8 +6325,8 @@ if [[ "$ACTION" == "flush-count" ]]; then
   fi
   verify_worktrees_luks_mount flush_scratch "$FLUSH_SCRATCH_ROOT/scratch" || exit 1
 
-  FLUSH_ENV_FILE="$(mktemp "${TMPDIR:-/tmp}/flush-env.XXXXXX")"
-  FLUSH_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/flush-err.XXXXXX")"
+  FLUSH_ENV_FILE="$(mktemp -t flush-env.XXXXXX)"
+  FLUSH_ERR_FILE="$(mktemp -t flush-err.XXXXXX)"
   ENV_FILE=$(resolve_env_file)
   grep -E "^(${FLUSH_ENV_NAMES})=" "$ENV_FILE" > "$FLUSH_ENV_FILE" || true
   rm -f "$ENV_FILE"
