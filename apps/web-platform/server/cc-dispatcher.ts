@@ -68,6 +68,7 @@ import { persistAndDownloadAttachments } from "./attachment-pipeline";
  * map flows through automatically.
  */
 const CONVERSATION_STATUS_VALUES = new Set(Object.keys(STATUS_LABELS));
+import type { ChatTurnEndStatus } from "./chat-turn-stop";
 import {
   createSoleurGoRunner,
   type SoleurGoRunner,
@@ -333,7 +334,7 @@ import {
 } from "./permission-callback";
 import { abortableReviewGate, type AgentSession } from "./review-gate";
 import { sendToClient as defaultSendToClient } from "./ws-handler";
-import { notifyOfflineUser, notifyTaskCompleted } from "./notifications";
+import { notifyOfflineUser, notifyTaskCompleted, notifyTaskStopped } from "./notifications";
 import { createChildLogger } from "./logger";
 import { requireModelRelay } from "./model-relay";
 
@@ -517,6 +518,8 @@ const TOOL_ORPHAN_PENDING_TTL_MS = 30 * 60 * 1_000;
 let _dispatchGenSeq = 0;
 const dispatchGeneration = new Map<string, number>();
 const _toolOrphanResetPending = new Map<string, number>();
+/** #14551: status writes of turns that ended, still on their way: the next turn's `active` must land after them. */
+const _turnEndStatusWrites = new Map<string, Promise<void>>();
 
 function setFifoCapped<V>(map: Map<string, V>, key: string, value: V): void {
   map.delete(key);
@@ -1200,6 +1203,7 @@ function buildRow(
   conversationId: string,
   workspaceId: string,
   leaderId: string = CC_ROUTER_LEADER_ID,
+  id: string = randomUUID(),
 ): Record<string, unknown> {
   // #3603 W4 — gated single-read site for `CC_PERSIST_USAGE`. The hot-path
   // env read is intentional: enables runtime rollback flip without a
@@ -1213,7 +1217,7 @@ function buildRow(
     flagOn && mode.usage ? { cost_usd: mode.usage.costUsd } : null;
 
   const row: Record<string, unknown> = {
-    id: randomUUID(),
+    id,
     conversation_id: conversationId,
     // mig 059: messages.workspace_id NOT NULL + member-keyed INSERT RLS.
     // Derived from the parent conversation by the caller; see saveAssistantMessage.
@@ -5973,6 +5977,7 @@ async function dispatchSoleurGoInner(
   async function saveAssistantMessage(
     mode: PersistMode,
     text: string,
+    id?: string,
   ): Promise<void> {
     // #3603 W1 — Cross-tenant write-boundary sentinel. Post-migration 059,
     // RLS on `messages` requires `workspace_id` to be a workspace the caller
@@ -5993,7 +5998,7 @@ async function dispatchSoleurGoInner(
     // future caller can't silently produce an empty assistant row.
     if (!text) return;
 
-    const row = buildRow(mode, text, conversationId, conversationWorkspaceId, args.crmLead ? "cro" : undefined);
+    const row = buildRow(mode, text, conversationId, conversationWorkspaceId, args.crmLead ? "cro" : undefined, id);
     // PR-C §2.11 (#3244): tenant-scoped assistant-row INSERT. Reuses
     // the `tenant` minted at function entry (above the user-row INSERT) and
     // the `conversationWorkspaceId` read once there (mig 059 member-keyed RLS).
@@ -6010,6 +6015,29 @@ async function dispatchSoleurGoInner(
   // separate tools don't share a window. Mirrors `agent-runner.ts:1864-1865`.
   const TOOL_PROGRESS_DEBOUNCE_MS = 5_000;
   const toolProgressLastSentAt = new Map<string, number>();
+
+  /**
+   * #14551: the conversation's status after a turn that stopped. Only over an active row, and only while this dispatch is the
+   * newest: a newer turn has set the row active for itself.
+   */
+  function writeTurnEndStatus(status: ChatTurnEndStatus): void {
+    if (args.persona === "support" || dispatchGeneration.get(conversationId) !== myGen) return;
+    const write = updateConversationFor(
+      userId,
+      conversationId,
+      { status },
+      { feature: "cc-dispatcher", op: "turn-end-status", onlyIfStatusIn: ["active"], expectMatch: false },
+    )
+      .then(
+        () => {},
+        // updateConversationFor has already mirrored a real error.
+        () => {},
+      )
+      .finally(() => {
+        if (_turnEndStatusWrites.get(conversationId) === write) _turnEndStatusWrites.delete(conversationId);
+      });
+    _turnEndStatusWrites.set(conversationId, write);
+  }
 
   const events: DispatchEvents = {
     onText: (text) => {
@@ -6357,11 +6385,15 @@ async function dispatchSoleurGoInner(
       // turn N's snapshot.
       const consumed = state.consumeForComplete();
       if (consumed === null) return;
+      const assistantMessageId = randomUUID();
       // Fire-and-forget — user already saw the streamed text; helper mirrors on failure.
       void saveAssistantMessage(
         { kind: "complete", usage: consumed.usage },
         consumed.text,
+        assistantMessageId,
       );
+      const endStatus = turn?.authFailure ? "failed" : turn?.status;
+      if (endStatus && !turn?.replaced) writeTurnEndStatus(endStatus);
       // task_completed inbox nudge (feat-severity-ranked-inbox #6007) — the
       // cc-soleur-go turn-boundary analog of the legacy startAgentSession emit
       // (arch review P1: this is the DOMINANT production path since #3270). Only
@@ -6387,6 +6419,14 @@ async function dispatchSoleurGoInner(
           // ring-stamps (ADR-059) and `delivered` means "OPEN chat socket,"
           // never "SSE enqueue succeeded."
           emit: defaultSendToClient,
+        });
+      } else if (workspacePath && turn?.stopped && !turn.replaced && args.persona !== "support") {
+        // The inbox item for a founder who has left the conversation. The id of the saved answer names the turn.
+        void notifyTaskStopped({
+          userId,
+          conversationId,
+          workspaceId: path.basename(workspacePath),
+          turnId: assistantMessageId,
         });
       }
       // Per-turn boundary → terminal stream event for the cc_router bubble.
@@ -6761,6 +6801,7 @@ async function dispatchSoleurGoInner(
   // session keeps the slot heartbeat fresh, so `find_stuck_active_…` would
   // never reap such a row). `expectMatch: false`: a mid-setup-deleted row is
   // silent-success; real errors still mirror inside the wrapper.
+  await _turnEndStatusWrites.get(conversationId);
   await updateConversationFor(
     userId,
     conversationId,

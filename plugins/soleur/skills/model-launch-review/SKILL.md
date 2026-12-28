@@ -82,6 +82,9 @@ Only item 1 is applied by `--fix`. Items 2–7 are reported in the PR body for a
    `REVIEWED_DEFAULT_EFFORT` in `apps/web-platform/test/server/inngest/claude-cli-pin-knows-models.test.ts`
    (for a Fable target, re-review the ADR-083 consult effort before writing it), and a pin bump needs a
    `REVIEWED_ALIASES` entry there: what `opus`, `sonnet`, `haiku` and `fable` resolve to on that pin.
+   Before a new Sonnet reaches hosted chat or the leader loop, compare it with the old one:
+   `apps/web-platform/scripts/model-compare.ts` in the Soleur repository, whose header has the conditions.
+   It spends money, so it needs an approved amount.
    The test takes its ids from the right-hand side of `AUTOFIX_PAIRS`, the tier literals, the hosted SDK
    default and those alias targets, runs BOTH pinned binaries (the CLI and the Agent SDK) against a local
    stand-in for the API, and reads the `model`, `max_tokens` and effort they send. So a retarget reds until

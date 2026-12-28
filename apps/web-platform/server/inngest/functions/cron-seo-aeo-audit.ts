@@ -415,6 +415,7 @@ export async function cronSeoAeoAuditHandler({
         resolveOutputAwareOk({
           spawnOk: spawnResult!.ok,
           pluginReseeded: spawnResult!.pluginReseeded,
+          unfinishedStop: spawnResult!.unfinishedStop,
           label: SENTRY_MONITOR_SLUG,
           runStartedAt,
           cronName: "cron-seo-aeo-audit",

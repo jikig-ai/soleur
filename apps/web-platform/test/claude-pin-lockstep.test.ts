@@ -247,7 +247,10 @@ describe("claude pin lockstep (#12102)", () => {
     expect(["2.1.354", "2.1.1000", "2.2.0"].filter((v) => !knows56(v))).toEqual([]);
   });
 
-  it("the #12589 holds are the five files that name a model, and end when the pinned action's CLI knows 5.6", () => {
+  // Skill texts whose model id ends up in a generated workflow. They pin no action, so the census does not find them.
+  const WORKFLOW_WRITERS = ["plugins/soleur/skills/drain-labeled-backlog/SKILL.md", "plugins/soleur/skills/schedule/SKILL.md"];
+
+  it("the #12589 holds are the files that name a model for the action, and end when the pinned action's CLI knows 5.6", () => {
     const { sites } = collect(EXPECTED_CARRIERS);
     expect(sites.length).toBeGreaterThan(0);
     const expired = sites.some((s) => knows56(KNOWN_ACTION_PINS[s.sha].cli));
@@ -257,7 +260,7 @@ describe("claude pin lockstep (#12102)", () => {
       expired
         ? "the pinned action bundles a CLI that knows the 5.6 ids: delete the #12589 entries from HELD in audit-models.sh and run --fix"
         : "the pinned action's CLI does not know the 5.6 ids: these files stay held (the digest asset names no model)",
-    ).toEqual(expired ? [] : EXPECTED_CARRIERS.filter((f) => f !== DIGEST_ASSET).sort());
+    ).toEqual(expired ? [] : [...EXPECTED_CARRIERS.filter((f) => f !== DIGEST_ASSET), ...WORKFLOW_WRITERS].sort());
   });
 
   it(`the pinned action tag is at or above v${MIN_ACTION_TAG.join(".")} (the Bun 1.4.4 release)`, () => {

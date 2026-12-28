@@ -33,6 +33,7 @@ vi.mock("@/server/observability", () => ({
 }));
 
 import { selectChapter } from "@/server/pdf-chapter-router";
+import * as f from "./helpers/chat-turn-frames";
 
 const sampleOutline: ChapterIndex[] = [
   { title: "Introduction", startPage: 1, endPage: 12, depth: 0 },
@@ -71,6 +72,64 @@ function fakeQuery(args: {
     },
   };
 }
+
+// #14551: the measured frames. With a finite input the SDK throws after an error result; the last row covers one that does not.
+describe("selectChapter: a routing turn that did not end normally", () => {
+  beforeEach(() => {
+    mockQuery.mockReset();
+    reportSilentFallbackSpy.mockReset();
+  });
+  const route = (frames: unknown[], echo?: string) => {
+    mockQuery.mockReturnValue({
+      async *[Symbol.asyncIterator]() {
+        yield* frames;
+        if (echo !== undefined) throw f.errorResultEcho(echo);
+      },
+    });
+    return selectChapter({
+      question: "Which one?",
+      outline: sampleOutline,
+      conversationCostState: { totalCostUsd: 0, perConvCap: 100 },
+    });
+  };
+
+  it.each([
+    ["refused", [f.refusalNotice(), f.refusedResult()], f.VENDOR_REFUSAL_TEXT],
+    ["cut", [f.answer("1"), f.cutNotice(), f.cutResult()], f.VENDOR_CUT_TEXT],
+    ["errored", f.apiError(529), f.API_ERRORS[529].text],
+    ["rejected", f.apiError(400), f.VENDOR_400_TEXT],
+    ["refused", [f.refusalNotice(), f.refusedResult()], undefined],
+  ] as const)("%s: the caller learns the outcome, and nothing is reported here", async (outcome, frames, echo) => {
+    const result = await route([f.init(), ...frames], echo);
+    expect(result).toMatchObject({ kind: "router-error", stopped: { outcome, failed: true } });
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+  });
+
+  it("a reply that a retry replaced does not count: 1, then 2, is chapter 2", async () => {
+    const result = await route([
+      f.init(),
+      f.namedAnswer("1", "1"),
+      f.retryInstruction("msg-1"),
+      f.namedAnswer("2", "2"),
+      f.result(),
+    ]);
+    expect(result).toMatchObject({ kind: "selected", chapterIndex: 1 });
+  });
+
+  it("the founder's own usage limit is no incident, and its text goes nowhere", async () => {
+    const result = await route([f.init(), ...f.usageLimit()], f.USAGE_LIMIT_TEXT);
+    expect(result).toMatchObject({ kind: "router-error" });
+    expect(JSON.stringify(result)).not.toContain("specified API usage limits");
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+  });
+
+  it("a sign-in failure is a router error as before", async () => {
+    const result = await route([f.init(), ...f.signInFailure()], f.SIGN_IN_TEXT);
+    expect(result).toMatchObject({ kind: "router-error" });
+    expect(result).not.toHaveProperty("stopped");
+    expect(reportSilentFallbackSpy).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("selectChapter", () => {
   beforeEach(() => {

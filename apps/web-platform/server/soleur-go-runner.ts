@@ -67,10 +67,13 @@ import {
 import { stripStopGateMarkup } from "./stop-gate-markup";
 import { isLeaseRefusalReported, rewriteAgentAuthFailure, type AuthFailureFrame } from "./agent-auth-user-message";
 import {
+  chatTurnEndStatus,
+  chatTurnStopped,
   createChatTurnTracker,
   reportChatTurnStop,
   stoppedTurnCopy,
   withStoppedTurnCopy,
+  type ChatTurnEndStatus,
   type ChatTurnTracker,
 } from "./chat-turn-stop";
 import { SDK_STALE_RESUME_SESSION_ID } from "./claude-error-signatures";
@@ -957,9 +960,18 @@ export interface DispatchEvents {
    * forever in the `streaming` branch which uses `whitespace-pre-wrap`
    * and shows raw markdown source. Optional so existing tests + non-cc
    * callers can ignore. `failed` (#14551): the turn ended in an error, a refusal
-   * or a cut answer, so it must not be announced as finished.
+   * or a cut answer, so it must not be announced as finished. `status`: what the
+   * conversation becomes, absent after an ordinary turn and after a sign-in failure
+   * (`authFailure` says it). `stopped`: tell a founder who has left the conversation.
+   * `replaced`: the next message was sent before this turn ended, so neither applies.
    */
-  onTextTurnEnd?: (turn?: { authFailure?: boolean; failed?: boolean }) => void;
+  onTextTurnEnd?: (turn?: {
+    authFailure?: boolean;
+    failed?: boolean;
+    status?: ChatTurnEndStatus;
+    stopped?: boolean;
+    replaced?: boolean;
+  }) => void;
   /**
    * #11086 — fires at most once per turn, AFTER `onTextTurnEnd` (the `stream_end`), when the CLI's own sign-in failure reply
    * was rewritten to friendly copy and the failure is terminal (everything but `session_expired`). The cc-dispatcher sends
@@ -1936,6 +1948,10 @@ interface ActiveQuery {
   turnTracker: ChatTurnTracker;
   /** #14551 — this crossing of the cap is reported; the prompt goes out again on every send. Cleared when the cap is raised. */
   capReported: boolean;
+  /** #14551: a message was sent, or the SDK is working on one, and its result has not come. */
+  turnOpen: boolean;
+  /** #14551: the next message was sent while a turn was open: the end of that turn says nothing about the conversation. */
+  turnReplaced: boolean;
   /** Persisted `conversations.cc_cost_cap_usd` override; takes precedence
    *  over `capFor(costCaps, workflow)` when set. */
   costCapOverrideUsd: number | null;
@@ -2912,7 +2928,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     try {
       // Select by block TYPE, never by position (lint-anthropic-content-position); the content is server-authored text.
       const friendlyText = friendly.content.find((b) => b.type === "text")?.text;
-      if (friendlyText !== undefined) state.events.onText(friendlyText);
+      if (friendlyText !== undefined) state.events.onText(state.turnTracker.addText(friendlyText));
     } catch (err) {
       reportSilentFallback(err, {
         feature: "soleur-go-runner",
@@ -2941,7 +2957,10 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     // reasons as the sign-in copy above.
     const turnText = state.turnTracker.bubble();
     const turnEnd = state.turnTracker.settle(msg);
-    const stopCopy = stoppedTurnCopy(turnEnd.outcome);
+    const replaced = state.turnReplaced;
+    state.turnOpen = false;
+    state.turnReplaced = false;
+    const stopCopy = stoppedTurnCopy(turnEnd.outcome, turnEnd.stopReason);
     if (stopCopy !== null) {
       try {
         state.events.onText(withStoppedTurnCopy(turnText, stopCopy));
@@ -3021,14 +3040,21 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         extra: { conversationId: state.conversationId },
       });
     }
+    const overCap = capEnforced(state) && state.totalCostUsd >= effectiveCap(state);
+    const authFailure = state.pendingAuthFrame !== null;
+    // A completed answer that crosses the cap waits for the founder too: the prompt below asks them.
+    const status = chatTurnEndStatus(turnEnd) ?? (overCap ? "waiting_for_user" : null);
     // Per-turn boundary: fire AFTER onResult so the cost telemetry settles
     // first. Optional callback — guarded by optional-chaining so non-cc
     // tests that ignore it stay green.
     try {
       // #11086 — tell the dispatcher this turn ended in a terminal auth failure so it does not announce "finished".
       state.events.onTextTurnEnd?.({
-        authFailure: state.pendingAuthFrame !== null,
+        authFailure,
         ...(turnEnd.failed ? { failed: true } : {}),
+        ...(status !== null && !authFailure ? { status } : {}),
+        ...(chatTurnStopped(turnEnd) ? { stopped: true } : {}),
+        ...(replaced ? { replaced } : {}),
       });
     } catch (err) {
       reportSilentFallback(err, {
@@ -3055,7 +3081,6 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     }
     // #14551 — one event per turn: a failed turn that also crosses the cap is reported as the failure, a completed one as the
     // crossing.
-    const overCap = capEnforced(state) && state.totalCostUsd >= effectiveCap(state);
     const crossedNow = overCap && !state.capReported;
     if (turnEnd.outcome !== null && !(crossedNow && turnEnd.outcome === "fallback")) {
       if (crossedNow) state.capReported = true;
@@ -3064,12 +3089,24 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         stopReason: turnEnd.stopReason,
         category: turnEnd.category,
         model: turnEnd.model,
+        apiStatus: turnEnd.apiStatus,
+        vendorText: turnEnd.vendorText,
         runner: "cc-soleur-go",
         conversationId: state.conversationId,
-        ...(crossedNow ? { also: { capped: true } } : {}),
+        also: {
+          ...(crossedNow ? { capped: true } : {}),
+          ...(turnEnd.fellBack && turnEnd.outcome !== "fallback" ? { fellBack: true } : {}),
+        },
       });
     } else if (crossedNow) {
       reportCapCrossing(state, turnEnd);
+    }
+    if (turnEnd.account === "usage_limit") {
+      // No event: the limit is the founder's own. Without the vendor's text, because a WARN line reaches Sentry.
+      log.warn(
+        { conversationId: state.conversationId, account: turnEnd.account },
+        "Turn ended by the founder's own API usage limit",
+      );
     }
     // feat-cc-cap-raise-resume — managed sessions skip enforcement
     // entirely (soft-warn telemetry instead); enforced sessions get the
@@ -3090,8 +3127,24 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       for await (const msg of state.query as AsyncIterable<SDKMessage>) {
         if (state.closed) break;
         state.lastActivityAt = now();
-        // #14551 — true for the vendor's own text about a refused or cut turn; `handleResultMessage` sends ours.
-        if (state.turnTracker.observe(msg)) continue;
+        if (msg.type === "assistant" || (msg.type === "system" && msg.subtype === "init")) state.turnOpen = true;
+        // #14551: true for the vendor's own text about a turn that stopped; `handleResultMessage` sends ours.
+        const bubbleBefore = state.turnTracker.bubble();
+        const isStopNotice = state.turnTracker.observe(msg);
+        const bubble = state.turnTracker.bubble();
+        if (bubble !== bubbleBefore) {
+          // A retry withdrew text: it leaves the chat, and what a Stop would save.
+          try {
+            state.events.onText(bubble);
+          } catch (err) {
+            reportSilentFallback(err, {
+              feature: "soleur-go-runner",
+              op: "onText",
+              extra: { conversationId: state.conversationId },
+            });
+          }
+        }
+        if (isStopNotice) continue;
 
         if (msg.type === "assistant") {
           // SDKAssistantMessage carries content in `message.content`.
@@ -3613,6 +3666,8 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         authFailedTerminal: false,
         turnTracker: createChatTurnTracker(),
         capReported: false,
+        turnOpen: false,
+        turnReplaced: false,
         costCapOverrideUsd: args.costCapOverrideUsd ?? null,
         managedWarnFired: false,
         capPromptId: null,
@@ -3644,6 +3699,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       // runaway-fire payload if the prior turn never produced a result
       // (e.g., dropped/delayed result + immediate user follow-up).
       state.events = events;
+      if (state.turnOpen) state.turnReplaced = true;
       // feat-cc-cap-raise-resume — the persist writer flows per-dispatch
       // like `events`; refresh it so a raise lands on the latest wiring.
       state.persistCostCapOverride = args.persistCostCapOverride ?? null;
@@ -3867,6 +3923,31 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
 
     switch (result.kind) {
       case "router-error": {
+        // #14551: the routing turn was refused, cut or failed at the API: it ends like any other turn that stopped, and the
+        // conversation goes on.
+        const stopCopy = result.stopped ? stoppedTurnCopy(result.stopped.outcome, result.stopped.stopReason) : null;
+        if (result.stopped?.outcome && stopCopy !== null) {
+          state.totalCostUsd += result.routingCostUsd;
+          reportChatTurnStop({
+            ...result.stopped,
+            outcome: result.stopped.outcome,
+            runner: "cc-soleur-go",
+            conversationId: state.conversationId,
+            also: { routing: true, ...(result.stopped.fellBack ? { fellBack: true } : {}) },
+          });
+          const status = chatTurnEndStatus(result.stopped);
+          try {
+            state.events.onText(stopCopy);
+            state.events.onTextTurnEnd?.({ authFailure: false, failed: true, ...(status ? { status } : {}), stopped: true });
+          } catch (err) {
+            reportSilentFallback(err, {
+              feature: "soleur-go-runner",
+              op: "onText.chapter-routing-stopped",
+              extra: { conversationId: state.conversationId },
+            });
+          }
+          return;
+        }
         // Review fix (silent-failure F1): mirror to Sentry — the Leader
         // path already does this; Concierge was missing it, producing
         // an asymmetric `internal_error` termination with no operator
@@ -4188,6 +4269,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       parent_tool_use_id: null,
       session_id: state.sessionId ?? "",
     };
+    state.turnOpen = true;
     state.inputQueue.push(sdkUserMessage);
   }
 

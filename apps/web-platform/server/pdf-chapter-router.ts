@@ -19,6 +19,9 @@
 //                      failed to produce an assistant reply. Mirrored
 //                      to Sentry via `reportSilentFallback` per
 //                      `cq-silent-fallback-must-mirror-to-sentry`.
+//                      With `stopped` (#14551) the model refused or cut
+//                      the turn, or the API failed it: the caller, which
+//                      knows its conversation, reports that instead.
 //
 // Per plan §Sharp Edges, the model is PINNED to Sonnet 4.6 / 200K — even
 // if the parent runner switches to Opus-1M for KB chats. Routing-turn
@@ -41,6 +44,7 @@ import type {
 
 import { PDF_ROUTING_MODEL } from "./agent-model-defaults";
 import { AgentSessionsPausedError } from "./agent-shim-enforcement";
+import { createChatTurnTracker, isErrorResultEcho, stoppedTurnCopy, type ChatTurnEnd } from "./chat-turn-stop";
 import { applyModelRelay } from "./model-relay";
 import { reportSilentFallback } from "./observability";
 import type { ChapterIndex } from "./pdf-text-extract";
@@ -112,7 +116,7 @@ export type SelectChapterResult =
       routingCostUsd: number;
     } & ServedModel)
   | { kind: "cost-cap-hit"; cap: number; totalCostUsd: number }
-  | ({ kind: "router-error"; reason: string; routingCostUsd: number } & ServedModel);
+  | ({ kind: "router-error"; reason: string; routingCostUsd: number; stopped?: ChatTurnEnd } & ServedModel);
 
 export async function selectChapter(
   args: SelectChapterArgs,
@@ -149,7 +153,10 @@ export async function selectChapter(
   const userMessage = buildRouterUserMessage(question);
 
   let routingCostUsd = 0;
+  const turnTracker = createChatTurnTracker();
   let assistantText = "";
+  let end: ChatTurnEnd | null = null;
+  let stopped: ChatTurnEnd | null = null;
   const served: ServedModel = {};
 
   // Drive the SDK turn. Empty `allowedTools` + `maxTurns: 1` keeps the
@@ -187,16 +194,28 @@ export async function selectChapter(
     });
 
     for await (const msg of q as AsyncIterable<SDKMessage>) {
+      if (turnTracker.observe(msg)) continue;
       if (msg.type === "assistant") {
-        assistantText += extractAssistantText(msg);
+        turnTracker.addText(extractAssistantText(msg));
+        assistantText = turnTracker.allText();
         const model: unknown = msg.message?.model;
         if (typeof model === "string" && model !== "<synthetic>") served.servedModel = model;
       } else if (msg.type === "result") {
         const cost = (msg as { total_cost_usd?: number }).total_cost_usd;
         if (typeof cost === "number" && cost >= 0) routingCostUsd = cost;
+        assistantText = turnTracker.allText();
+        end = turnTracker.settle(msg);
+        if (stoppedTurnCopy(end.outcome) !== null) stopped = end;
       }
     }
   } catch (err) {
+    if (stopped !== null && isErrorResultEcho(err)) {
+      return { kind: "router-error", reason: (err as Error).message, routingCostUsd, ...served, stopped };
+    }
+    if (end?.account === "usage_limit") {
+      // The founder's own limit: not our incident, and the callers send `reason` to Sentry, where the vendor's text must not go.
+      return { kind: "router-error", reason: "API Error: 400 (the founder's own API usage limit)", routingCostUsd, ...served };
+    }
     // A refusal has already sent its own event. The callers also report `router-error`; both check the relay when a session starts,
     // so a refusal here means that it stopped after that.
     if (!(err instanceof AgentSessionsPausedError)) {
@@ -211,6 +230,12 @@ export async function selectChapter(
       routingCostUsd,
       ...served,
     };
+  }
+
+  // The SDK threw nothing after the error result.
+  if (stopped !== null) {
+    const reason = stopped.vendorText ?? `routing turn ${stopped.outcome}`;
+    return { kind: "router-error", reason, routingCostUsd, ...served, stopped };
   }
 
   const projectedTotal = conversationCostState.totalCostUsd + routingCostUsd;

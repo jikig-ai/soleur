@@ -20,6 +20,7 @@ const {
   mockMessagesInsert,
   mockLogError,
   mockNotifyTaskCompleted,
+  mockNotifyTaskStopped,
 } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
@@ -34,6 +35,7 @@ const {
   mockMessagesInsert: vi.fn(() => ({ error: null })),
   mockLogError: vi.fn(),
   mockNotifyTaskCompleted: vi.fn(),
+  mockNotifyTaskStopped: vi.fn(),
 }));
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
@@ -79,6 +81,7 @@ vi.mock("../server/ws-handler", () => ({ sendToClient: mockSendToClient }));
 vi.mock("../server/notifications", () => ({
   notifyOfflineUser: vi.fn(),
   notifyTaskCompleted: mockNotifyTaskCompleted,
+  notifyTaskStopped: mockNotifyTaskStopped,
 }));
 vi.mock("../server/logger", () => ({
   createChildLogger: () => ({
@@ -166,7 +169,13 @@ vi.mock("../server/engine-binding-auth-mode", () => ({
   readConversationBindingAuthMode: async () => null,
 }));
 
+vi.mock("../server/leader-document-resolver", { spy: true });
+vi.mock("../server/pdf-chapter-router", { spy: true });
+
 import { startAgentSession } from "../server/agent-runner";
+import { resolveLeaderDocumentContext } from "../server/leader-document-resolver";
+import { selectChapter } from "../server/pdf-chapter-router";
+import { abortSession } from "../server/agent-session-registry";
 import { reportSilentFallback } from "../server/observability";
 import * as Sentry from "@sentry/nextjs";
 import { ByokLeaseError } from "../server/byok-lease";
@@ -182,7 +191,7 @@ import {
   createQueryMock,
 } from "./helpers/agent-runner-mocks";
 import { AGENT_DEFAULT_MODEL } from "../server/agent-model-defaults";
-import { CHAT_TURN_STOP_OP, stoppedTurnCopy } from "../server/chat-turn-stop";
+import { CHAT_TURN_STOP_OP, createChatTurnTracker, stoppedTurnCopy } from "../server/chat-turn-stop";
 import * as costMarker from "../server/claude-cost-marker";
 import { warnSilentFallback } from "../server/observability";
 import * as f from "./helpers/chat-turn-frames";
@@ -225,9 +234,19 @@ const stream = (text: string) => [
   { type: "result", session_id: "sess-1" },
 ];
 
+type ConversationWrite = { payload: unknown; onlyIf: unknown };
+
+/** The status that the row holds after these writes: one with a guard lands only when the guard allows the status before it. */
+const rowStatus = (writes: ConversationWrite[], before = "active") =>
+  writes.reduce((status, { payload, onlyIf }) => {
+    const next = (payload as { status?: string }).status;
+    const allowed = onlyIf === undefined || (onlyIf as [string, string[]])[1].includes(status);
+    return next !== undefined && allowed ? next : status;
+  }, before);
+
 /** Payloads of every `conversations` update from here on. */
-function recordConversationUpdates(): { payload: unknown; onlyIf: unknown }[] {
-  const writes: { payload: unknown; onlyIf: unknown }[] = [];
+function recordConversationUpdates(): ConversationWrite[] {
+  const writes: ConversationWrite[] = [];
   const base = mockFrom.getMockImplementation()!;
   mockFrom.mockImplementation((table: string) => {
     const chain = base(table);
@@ -387,6 +406,7 @@ describe("legacy runner — friendly CLI auth-failure reply (#11086)", () => {
     // The user can send again: the conversation is closed as failed and its concurrency slot is free.
     // Only if no other writer has moved it on.
     expect(statusWrites.at(-1)).toMatchObject({ payload: { status: "failed" }, onlyIf: ["status", ["active"]] });
+    expect(rowStatus(statusWrites)).toBe("failed");
     expect(mockRpc.mock.calls.filter(([name]) => name === "release_conversation_slot")).toEqual([
       ["release_conversation_slot", { p_user_id: USER, p_conversation_id: "conv-paused" }],
     ]);
@@ -530,15 +550,27 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
     ...more,
   });
 
+  const stoppedCalls = () => mockNotifyTaskStopped.mock.calls.map((c) => c[0] as Record<string, unknown>);
+  const assistantIds = () =>
+    (mockMessagesInsert.mock.calls as unknown as Array<[Record<string, unknown>]>)
+      .map((c) => c[0])
+      .filter((r) => r?.role === "assistant")
+      .map((r) => r.id);
+
   test.each([
-    ["refused", [f.fallbackNotice(), f.refusalNotice(), f.refusedResult()], f.VENDOR_REFUSAL_TEXT, "refusal", { category: "cyber" }],
-    ["cut", [f.cutNotice(), f.cutResult()], f.VENDOR_CUT_TEXT, "max_tokens", {}],
-    ["cut", [f.budgetResult("max_tokens")], "Reached maximum budget ($5)", "max_tokens", {}],
-  ] as const)("%s: our copy follows the partial answer, live and stored, with no error card", async (outcome, ending, echo, stop, more) => {
+    ["refused", [f.fallbackNotice(), f.refusalNotice(), f.refusedResult()], f.VENDOR_REFUSAL_TEXT, "refusal", { category: "cyber" }, "waiting_for_user"],
+    ["cut", [f.cutNotice(), f.cutResult()], f.VENDOR_CUT_TEXT, "max_tokens", {}, "waiting_for_user"],
+    ["cut", [f.budgetResult("max_tokens")], "Reached maximum budget ($5)", "max_tokens", {}, "waiting_for_user"],
+    ["cut", [f.cutNotice("context_window"), f.cutResult()], f.VENDOR_CONTEXT_TEXT, "model_context_window_exceeded", {}, "waiting_for_user"],
+    ["capped", [f.budgetResult()], "Reached maximum budget ($5)", "end_turn", {}, "waiting_for_user"],
+    ["rejected", f.apiError(400), f.VENDOR_400_TEXT, "unknown", {}, "failed"],
+    ["errored", f.apiError(403), f.API_ERRORS[403].text, "unknown", { api_status: "403" }, "failed"],
+    ["errored", f.apiError(529), f.API_ERRORS[529].text, "unknown", { api_status: "5xx" }, "failed"],
+  ] as const)("%s: our copy follows the partial answer, live and stored, with no error card", async (outcome, ending, echo, stop, more, status) => {
     const statusWrites = recordConversationUpdates();
     await run([f.init(), f.answer("partial answer"), ...ending], echo);
 
-    const full = `partial answer\n\n${stoppedTurnCopy(outcome)}`;
+    const full = `partial answer\n\n${stoppedTurnCopy(outcome, stop)}`;
     const frames = sent();
     // The client replaces the bubble with each frame, so the last one holds both.
     expect(frames.filter((x) => x.type === "stream").at(-1)?.content).toBe(full);
@@ -554,7 +586,125 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
     // One event per turn: the echo is neither captured nor logged as an error (the logger mirrors errors to Sentry).
     expect(vi.mocked(Sentry.captureException)).not.toHaveBeenCalled();
     expect(mockLogError).not.toHaveBeenCalled();
-    expect(statusWrites.at(-1)?.payload).toMatchObject({ status: "waiting_for_user" });
+    expect(rowStatus(statusWrites)).toBe(status);
+    // A failed conversation gives its slot back; one that waits for the founder keeps it.
+    expect(mockRpc.mock.calls.filter(([name]) => name === "release_conversation_slot")).toHaveLength(status === "failed" ? 1 : 0);
+    expect(stoppedCalls()).toEqual([
+      { userId: USER, conversationId: "conv-stop", workspaceId: expect.any(String), turnId: assistantIds()[0] },
+    ]);
+  });
+
+  test.each([
+    ["billing", f.outOfCredit(), f.CREDIT_TEXT, 1],
+    ["usage limit", f.usageLimit(), f.USAGE_LIMIT_TEXT, 0],
+  ] as const)("%s: the message is kept, under the partial answer; the conversation failed", async (_name, ending, text, captures) => {
+    const statusWrites = recordConversationUpdates();
+    await run([f.init(), f.answer("partial answer"), ...ending], text);
+    const full = `partial answer\n\n${text}`;
+    expect(sent().filter((x) => x.type === "stream").at(-1)?.content).toBe(full);
+    expect(assistantRows()).toEqual([full]);
+    expect(sent().filter((x) => x.type === "error")).toHaveLength(1);
+    expect(rowStatus(statusWrites)).toBe("failed");
+    expect(stopEvents()).toEqual([]);
+    expect(mockNotifyTaskCompleted).not.toHaveBeenCalled();
+    expect(stoppedCalls().map((c) => c.turnId)).toEqual(assistantIds());
+    // The founder's own limit is not our incident, and its text stays out of Sentry.
+    expect(vi.mocked(Sentry.captureException)).toHaveBeenCalledTimes(captures);
+    expect(mockLogError).toHaveBeenCalledTimes(captures);
+  });
+
+  test("a sign-in failure keeps its text, under the partial answer; the conversation failed, and no inbox item is made", async () => {
+    const statusWrites = recordConversationUpdates();
+    await run([f.init(), f.answer("partial answer"), ...f.signInFailure()], f.SIGN_IN_TEXT);
+    const copy = authFailureCopy("structured", "api_key");
+    expect(assistantRows()).toEqual([`partial answer\n\n${copy}`]);
+    expect(rowStatus(statusWrites)).toBe("failed");
+    expect(mockNotifyTaskStopped).not.toHaveBeenCalled();
+    expect(mockNotifyTaskCompleted).not.toHaveBeenCalled();
+    expect(stopEvents()).toEqual([]);
+  });
+
+  test("after a capped turn the next message runs with the same limit and ends as usual", async () => {
+    await run([f.init(), f.answer("full answer"), f.budgetResult()], "Reached maximum budget ($5)");
+    const statusWrites = recordConversationUpdates();
+    await run([f.init(), f.answer("the rest"), f.result()]);
+    expect(mockQuery.mock.calls.map((c) => (c[0] as { options: { maxBudgetUsd?: number } }).options.maxBudgetUsd)).toEqual([5, 5]);
+    expect(assistantRows().at(-1)).toBe("the rest");
+    expect(rowStatus(statusWrites, "waiting_for_user")).toBe("waiting_for_user");
+    expect(mockNotifyTaskCompleted).toHaveBeenCalledTimes(1);
+    expect(mockNotifyTaskStopped).toHaveBeenCalledTimes(1);
+  });
+
+  test("a stop does not overwrite a status that is no longer active", async () => {
+    const statusWrites = recordConversationUpdates();
+    await run([f.init(), f.refusalNotice(), f.refusedResult()], f.VENDOR_REFUSAL_TEXT);
+    expect(rowStatus(statusWrites, "completed")).toBe("completed");
+  });
+
+  test("a turn that a newer one replaced writes no status and makes no inbox item", async () => {
+    const statusWrites = recordConversationUpdates();
+    mockQuery.mockReturnValue({
+      async *[Symbol.asyncIterator]() {
+        yield f.init();
+        yield f.refusalNotice();
+        // The newer turn takes the conversation over while this one is being finished.
+        mockMessagesInsert.mockImplementationOnce(() => {
+          abortSession(USER, "conv-stop", "superseded");
+          return { error: null };
+        });
+        yield f.refusedResult();
+        throw f.errorResultEcho(f.VENDOR_REFUSAL_TEXT);
+      },
+    } as never);
+    await startAgentSession(USER, "conv-stop", "cpo", "session-s");
+    expect(assistantRows()).toEqual([stoppedTurnCopy("refused")]);
+    expect(rowStatus(statusWrites)).toBe("active");
+    expect(mockNotifyTaskStopped).not.toHaveBeenCalled();
+  });
+
+  test("a text that a retry withdrew is not kept: refused again without a new text", async () => {
+    await run([f.init(), f.namedAnswer("Partial A.", "1"), f.retryInstruction("msg-1"), f.refusalNotice(), f.refusedResult()], f.VENDOR_REFUSAL_TEXT);
+    expect(sent().filter((x) => x.type === "stream").at(-1)?.content).toBe(stoppedTurnCopy("refused"));
+    expect(assistantRows()).toEqual([stoppedTurnCopy("refused")]);
+  });
+
+  test("a text that a retry withdrew is not kept when the user presses Stop after it", async () => {
+    mockQuery.mockReturnValue({
+      async *[Symbol.asyncIterator]() {
+        yield* [f.init(), f.namedAnswer("Kept.", "0"), f.namedAnswer("Partial A.", "1"), f.retryInstruction("msg-1")];
+        abortSession(USER, "conv-stop", "user_requested_stop");
+        throw new Error("aborted by user");
+      },
+    } as never);
+    await startAgentSession(USER, "conv-stop", "cpo", "session-s");
+    expect(sent().filter((x) => x.type === "stream").at(-1)?.content).toBe("Kept.");
+    expect(assistantRows()).toEqual(["Kept."]);
+    expect(mockNotifyTaskStopped).not.toHaveBeenCalled();
+  });
+
+  test("the copy follows the last text live, as the bubble showed it, and all the text in the row", async () => {
+    await run([f.init(), f.answer("First. "), f.answer("Second."), f.cutNotice(), f.cutResult()], f.VENDOR_CUT_TEXT);
+    expect(sent().filter((x) => x.type === "stream").at(-1)?.content).toBe(`Second.\n\n${stoppedTurnCopy("cut")}`);
+    expect(assistantRows()).toEqual([`First. Second.\n\n${stoppedTurnCopy("cut")}`]);
+  });
+
+  test("a second result in the same session does not change the row of the first", async () => {
+    await run([f.init(), f.answer("one"), f.result(), f.answer("two"), f.result()]);
+    expect(assistantRows()).toEqual(["one"]);
+  });
+
+  test("a stop after a fallback carries it on the one event", async () => {
+    const extras = () =>
+      [...vi.mocked(reportSilentFallback).mock.calls, ...vi.mocked(warnSilentFallback).mock.calls]
+        .map((c) => c[1])
+        .filter((o) => o.op === CHAT_TURN_STOP_OP)
+        .map((o) => [o.tags?.outcome, o.extra]);
+    await run([f.init(), f.fallbackNotice(), f.answer("part", f.CLI_FALLBACK_MODEL), f.budgetResult()], "Reached maximum budget ($5)");
+    await run([f.init(), f.fallbackNotice(), f.refusalNotice(), f.refusedResult()], f.VENDOR_REFUSAL_TEXT);
+    expect(extras()).toEqual([
+      ["refused", { conversationId: "conv-stop", fellBack: true }],
+      ["capped", { conversationId: "conv-stop", fellBack: true }],
+    ]);
   });
 
   test.each([
@@ -578,25 +728,40 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
     });
   });
 
-  test.each([
-    ["rejected", [f.badRequestNotice(), f.badRequestResult()], f.VENDOR_400_TEXT, "unknown"],
-    ["capped", [f.answer("full answer"), f.budgetResult()], "Reached maximum budget ($5)", "end_turn"],
-  ] as const)("%s: keeps the error card and the failed status, is not 'finished', and is one event", async (outcome, ending, echo, stop) => {
-    const statusWrites = recordConversationUpdates();
-    await run([f.init(), ...ending], echo);
-    expect(sent().filter((x) => x.type === "error")).toHaveLength(1);
-    expect(statusWrites.at(-1)?.payload).toMatchObject({ status: "failed" });
-    expect(mockNotifyTaskCompleted).not.toHaveBeenCalled();
-    expect(stopEvents()).toEqual([tags(outcome, stop)]);
-    expect(vi.mocked(Sentry.captureException)).not.toHaveBeenCalled();
-    expect(mockLogError).not.toHaveBeenCalled();
+  test("a routing turn that the model refused is one event without the vendor's text, and the answer turn runs", async () => {
+    vi.mocked(resolveLeaderDocumentContext).mockResolvedValueOnce({
+      artifactPath: "knowledge-base/book.pdf",
+      documentKind: "pdf",
+      documentExtractMeta: { numPages: 9, chapters: [{ title: "One", startPage: 1, endPage: 9, depth: 0 }] },
+    } as never);
+    const tracker = createChatTurnTracker();
+    for (const m of [f.init(), f.refusalNotice()]) tracker.observe(m);
+    vi.mocked(selectChapter).mockResolvedValueOnce({
+      kind: "router-error",
+      reason: f.VENDOR_REFUSAL_TEXT,
+      routingCostUsd: 0.001,
+      stopped: tracker.settle(f.refusedResult()),
+    });
+    streamOf([f.init(), f.answer("the answer"), f.result()]);
+    await startAgentSession(USER, "conv-stop", "cpo", undefined, "Which chapter?", { path: "knowledge-base/book.pdf", type: "kb-viewer" });
+    expect(stopEvents()).toEqual([tags("refused", "refusal", { category: "cyber" })]);
+    expect(JSON.stringify(vi.mocked(reportSilentFallback).mock.calls)).not.toContain("safeguards flagged");
+    expect(assistantRows()).toEqual(["the answer"]);
   });
 
-  test("a failed turn that is none of these keeps its raw capture, and is not 'finished' either", async () => {
-    await run([f.init(), f.result({ is_error: true, api_error_status: 529 })], "API Error: 529 Overloaded");
+  test("a session that is gone is not a stopped turn: nothing is saved or reported, and the caller retries", async () => {
+    const statusWrites = recordConversationUpdates();
+    mockQuery.mockReturnValue({
+      async *[Symbol.asyncIterator]() {
+        yield f.staleResumeResult();
+        throw f.errorResultEcho("No conversation found with session ID: 0");
+      },
+    } as never);
+    await expect(startAgentSession(USER, "conv-stop", "cpo", "session-s")).rejects.toThrow(/No conversation found/);
     expect(stopEvents()).toEqual([]);
-    expect(mockNotifyTaskCompleted).not.toHaveBeenCalled();
-    expect(vi.mocked(Sentry.captureException)).toHaveBeenCalledTimes(1);
+    expect(assistantRows()).toEqual([]);
+    expect(mockNotifyTaskStopped).not.toHaveBeenCalled();
+    expect(rowStatus(statusWrites)).not.toBe("failed");
   });
 
   test("an error after a refused turn that is not the echo is still captured", async () => {
@@ -620,6 +785,7 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
     ]);
     expect(assistantRows()).toEqual(["ok"]);
     await vi.waitFor(() => expect(mockNotifyTaskCompleted).toHaveBeenCalledTimes(1));
+    expect(mockNotifyTaskStopped).not.toHaveBeenCalled();
     expect(stopEvents()).toEqual([tags("fallback", "refusal", { category: "cyber" })]);
     expect(marker.mock.calls.map(([m]) => [m.source, m.model])).toEqual([["agent-runner", AGENT_DEFAULT_MODEL]]);
   });

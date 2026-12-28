@@ -656,6 +656,29 @@ describe("resolveOutputAwareOk", () => {
     expect(ok).toBe(false);
   });
 
+  it.each([false, true])("a refused or cut run is not-ok even with the issue present, and is reported (spawnOk %s)", async (spawnOk) => {
+    const ok = await resolveOutputAwareOk({
+      spawnOk,
+      unfinishedStop: "refusal",
+      label: "scheduled-growth-audit",
+      runStartedAt: RUN_START,
+      cronName: "cron-growth-audit",
+      octokit: octokitReturning([{ updated_at: "2026-05-31T09:30:00.000Z" }]),
+    });
+    expect(ok).toBe(false);
+    expect(warnSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(reportSilentFallbackSpy.mock.calls).toEqual([
+      [
+        null,
+        expect.objectContaining({
+          feature: "cron-growth-audit",
+          op: "scheduled-run-unfinished",
+          tags: { stop_reason: "refusal" },
+        }),
+      ],
+    ]);
+  });
+
   it("issue present + spawn ok → ok:true, no event", async () => {
     const octokit = octokitReturning([
       { updated_at: "2026-05-31T09:30:00.000Z" },
@@ -1227,6 +1250,25 @@ describe("postAnthropicMessage (shared Anthropic transport)", () => {
     });
   });
 
+  it.each([
+    ["end_turn", 2048, false],
+    ["refusal", 2048, true],
+    ["max_tokens", 2048, true],
+    [undefined, 2048, true],
+    // The credit probe asks for one token, so its healthy answer is always cut.
+    ["max_tokens", 1, null],
+  ])("the marker of an answer that ended on %s (max_tokens %i) has is_error %s", async (stop_reason, maxTokens, isError) => {
+    fetchSpy.mockResolvedValue(okResponse({ content: [{ type: "text", text: "ok" }], stop_reason }));
+    await postAnthropicMessage({
+      apiKey: "sk-ant-" + "synthetic-key",
+      model: ANY_MODEL,
+      maxTokens,
+      messages: [{ role: "user", content: "ping" }],
+      markerSource: "cron-compound-promote",
+    });
+    expect(emitClaudeCostMarkerSpy.mock.calls[0][0]).toMatchObject({ is_error: isError, capture_status: "ok" });
+  });
+
   it("emits NO marker when markerSource is omitted (the two legacy callers)", async () => {
     fetchSpy.mockResolvedValue(
       okResponse({ content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" }),
@@ -1272,7 +1314,7 @@ describe("postAnthropicMessage (shared Anthropic transport)", () => {
     expect(sent).not.toHaveProperty("output_config");
   });
 
-  // #8392 — EXECUTION_MODEL has been a Sonnet since #5849 (5.5 today), and Sonnet runs
+  // #8392 — EXECUTION_MODEL has been a Sonnet since #5849 (5.6 today), and Sonnet runs
   // adaptive thinking when `thinking` is omitted, so content[0] is a thinking block
   // (display "omitted" → `thinking: ""`) and the structured-output text follows it.
   it("#8392 — returns the TEXT block when a thinking block precedes it", async () => {

@@ -116,6 +116,10 @@ The registry search found partial overlap (model-id scanners, eval runners). Non
 
 **If this leaks, the user's data is exposed via:** no new route. The processor, the data sent and the 30-day retention are as published. The comparison uses made-up inputs only.
 
+**New public comments:** pull request review on 5.6 posts a comment, visible to everyone who can read the repository, that says the pull request was not reviewed. 5.5 posted nothing for the same prompts. The cause is that the diff never reaches the prompt (#14847). The founder's approval is the send itself; there is no approval per comment. The CPO accepted this on 2026-12-28.
+
+**Undo limit:** a run that fails after it posted keeps its Undo when it was refused, cut, capped or rejected. A run that times out, is cancelled or crashes still has no Undo, because only the end of a run stores what it posted. The founder can delete the comment on GitHub.
+
 **Founder's own key:** the vendor says Sonnet 5.6 costs about 10% more per task at default settings in Claude Code. That is not a measurement of our leader runs at `high`; the comparison records ours. The $2 chat, $5 session and $2.60 leader caps do not change, so a session may reach its cap sooner.
 
 **Rollback:** revert the PR. Leader runs and chats in flight at the deploy or the revert continue: the API drops reasoning that the new model cannot read, without an error. Sonnet 5.5 cannot read 5.6 reasoning, so a conversation that spans the revert keeps its text and loses that.
@@ -136,7 +140,7 @@ Order matters: the request shape lands first, the comparison measures it, and th
 ### Phase 1: launch tooling (2.1, 2.2)
 
 - **2.1** In `audit-models.sh`, add `claude-opus-5-5=claude-opus-5-6` and `claude-sonnet-5-5=claude-sonnet-5-6`, and point every same-tier pair at the 5.6 id. Update the ids in `model-launch-review.test.ts`.
-- **2.2** Add a `HELD` list of `path=id` entries with a reason: the four workflows and `fix-constraints-stage-a.template`, all at `claude-sonnet-5-5`, all naming #12589. An entry matches its exact path and id.
+- **2.2** Add a `HELD` list of `path=id` entries with a reason: the four workflows and `fix-constraints-stage-a.template`, all at `claude-sonnet-5-5`, all naming #12589. (The review added two skills that write a model id into generated workflows: `schedule` and `drain-labeled-backlog`.) An entry matches its exact path and id.
   - `--detect`, `--fix` and the audit print `HELD <path> <id> <issue>` for them.
   - `--fix` never writes a held file. An older id in a held file still counts as drift and is reported as "fix by hand". A held file that no longer holds its id makes `--detect` exit 10; a test on the real tree checks that all held paths exist.
   - Reword the 2026-09-30 note in `fix-constraints-stage-a.emitted.sha256` to `sonnet-5-5`, as its older rows do. Only the hash field is read.
@@ -443,7 +447,7 @@ No change. Read `model.c4`, `views.c4` and `spec.c4`: the actors (founder, corre
 
 ## Acceptance Criteria
 
-- [ ] `audit-models.sh --detect` exits 0, prints `model-drift: none`, and lists as HELD the five #12589 files plus any surface held by the comparison, and nothing else.
+- [ ] `audit-models.sh --detect` exits 0, prints `model-drift: none`, and lists as HELD the #12589 files (five planned, two skills added in review) plus any surface held by the comparison, and nothing else.
 - [ ] Every direct Sonnet caller except the credit probe sends the effort in the 2.4 table (`medium` for the leader if the comparison chose it), and schema callers send `effort` and `format` together. Haiku leader requests carry no `output_config`.
 - [ ] For `schema_enforcement_failed`, `refusal`, `max_tokens` and an unknown stop, no schema caller in 2.5 parses the text, and each reports the reason to Sentry. `scripts/compound-promote.sh` emits an empty list, and still exits 1 on an API error body. The digest uses its deterministic fallback, and the create arm does not run.
 - [ ] On both runners, a refused or cut hosted chat turn shows our copy live, also after a partial answer, sends no "finished" notice, and sends one tagged Sentry event.

@@ -134,5 +134,46 @@ export const badRequestResult = () =>
 export const budgetResult = (stopReason: string | null = "end_turn") =>
   result({ is_error: true, subtype: "error_max_budget_usd", stop_reason: stopReason, total_cost_usd: 5.128 });
 
+/** An API error that the CLI gave up on: the text and the `error` code it gives each status, then the result. */
+export const API_ERRORS = {
+  400: { error: "unknown", text: VENDOR_400_TEXT },
+  403: { error: "authentication_failed", text: "API Error: 403 no access" },
+  404: { error: "model_not_found", text: "There's an issue with the selected model (claude-sonnet-5-6). It may not exist or you may not have access to it." },
+  429: { error: "rate_limit", text: "API Error: Request rejected (429) \u00B7 slow down" },
+  529: { error: "server_error", text: "API Error: 529 Overloaded. This is a server-side issue, usually temporary \u2014 try again in a moment." },
+} as const;
+export const apiError = (status: keyof typeof API_ERRORS) => {
+  const { error, text } = API_ERRORS[status];
+  return [
+    synthetic(text, {}, { error, api_error_status: status }),
+    result({ is_error: true, stop_reason: "stop_sequence", api_error_status: status, total_cost_usd: 0, result: text }),
+  ];
+};
+/** The founder's own monthly limit: a 400 like any other, but for its text. */
+export const USAGE_LIMIT_TEXT =
+  "API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.";
+export const usageLimit = () => [
+  synthetic(USAGE_LIMIT_TEXT, {}, { error: "unknown", api_error_status: 400 }),
+  result({ is_error: true, stop_reason: "stop_sequence", api_error_status: 400, total_cost_usd: 0, result: USAGE_LIMIT_TEXT }),
+];
+export const CREDIT_TEXT = "Credit balance is too low";
+export const outOfCredit = () => [
+  creditNotice(),
+  result({ is_error: true, stop_reason: "stop_sequence", api_error_status: 400, total_cost_usd: 0, result: CREDIT_TEXT }),
+];
+export const SIGN_IN_TEXT = "Invalid API key \u00B7 Fix external API key";
+export const signInFailure = () => [
+  synthetic(SIGN_IN_TEXT, {}, { error: "authentication_failed", api_error_status: 401 }),
+  result({ is_error: true, stop_reason: "stop_sequence", api_error_status: 401, total_cost_usd: 0, result: SIGN_IN_TEXT }),
+];
+/** `resume` named a session that is gone. No message comes before it, and the runners start the turn again. */
+export const staleResumeResult = () =>
+  result({
+    is_error: true,
+    subtype: "error_during_execution",
+    stop_reason: null,
+    errors: ["No conversation found with session ID: 00000000-0000-4000-8000-000000000000"],
+  });
+
 /** What the SDK iterator throws after an `is_error` result once the input is closed (always, for a string prompt). */
 export const errorResultEcho = (text: string) => new Error(`Claude Code returned an error result: ${text}`);

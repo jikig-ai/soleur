@@ -500,9 +500,10 @@ the [ADR-083 addendum](ADR-083-scoped-strong-model-consult-at-decision-gates.md)
 ## Addendum — 2026-12-28 (Opus 5.6 / Sonnet 5.6 launch, #14551)
 
 **Outcome: both tiers move one version up, and no workload changes tier.** `EXECUTION_MODEL`, the hosted chat
-default, PDF chapter routing and the leader loop run on `claude-sonnet-5-6`. `AUDIT_MODEL` runs on
-`claude-opus-5-6`. Four CI workflows and the constraint-scaffold template stay on `claude-sonnet-5-5`, because the
-CLI that `claude-code-action` bundles does not know the 5.6 ids (#12589). They are `HELD` rows in `audit-models.sh`.
+default, PDF chapter routing and the two Sonnet leader classes run on `claude-sonnet-5-6`. `AUDIT_MODEL` runs on
+`claude-opus-5-6`. The two Haiku leader classes stay on Haiku 5.5. Four CI workflows, the constraint-scaffold template
+and two skills that write a model id into a generated workflow stay on `claude-sonnet-5-5`, because the CLI that
+`claude-code-action` bundles does not know the 5.6 ids (#12589). They are `HELD` rows in `audit-models.sh`.
 
 Every row was re-read from `https://platform.claude.com/docs/en/about-claude/pricing` on 2026-12-28. $/MTok,
 Anthropic list price:
@@ -524,12 +525,14 @@ All runs passed. Chat cost the same (ratio 1.00). The leader loop cost 44% more 
 and 5.5 posted nothing. The cause is a gap that both models meet: the diff never reaches the prompt (#14847). The CPO accepted
 that cost on 2026-12-28, for this measurement only. The audit and execution crons were not compared.
 
-**Effort is explicit.** The leader loop sends `high`, and each direct API caller sends its own value. The audit crons
+**Effort is explicit.** The two Sonnet leader classes send `high`; the Haiku classes send none. Each direct API caller on
+Sonnet sends its own value, except `cron-anthropic-credit-probe`, which asks for one token. The audit crons
 keep `AUDIT_EFFORT = "high"`, and the execution crons stay on the CLI default, `medium` for both 5.6 models as it was
 for 5.5 (measured on CLI 2.1.354).
 
 **The CLI may answer with an older model.** After some refusals the bundled CLI retries the turn on the 5.5 model.
-Soleur leaves that behaviour as it is. Both chat runners report it to Sentry (feature `hosted-chat`, op
-`chat-turn-stop`), so a turn served by 5.5 is visible.
+Soleur leaves that behaviour as it is. Both chat runners report the turn that falls back to Sentry (feature
+`hosted-chat`, op `chat-turn-stop`). The swap can last for the session: later turns send no event, and only the model on
+their cost marker shows 5.5.
 
 **Rollback.** Revert the PR. The trigger, the window and the probe are in #14844.

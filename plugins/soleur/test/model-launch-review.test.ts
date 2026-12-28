@@ -706,6 +706,8 @@ describe("model-launch-review held ids", () => {
     ".github/workflows/scheduled-machinery-drain.yml",
     ".github/workflows/test-pretooluse-hooks.yml",
     "plugins/soleur/skills/constraint-scaffold/references/fix-constraints-stage-a.template",
+    "plugins/soleur/skills/drain-labeled-backlog/SKILL.md",
+    "plugins/soleur/skills/schedule/SKILL.md",
   ];
   const [REVIEW] = HELD_12589;
   const heldBody = (id: string): string => `          claude_args: '--model ${id}'\n`;
@@ -728,7 +730,7 @@ describe("model-launch-review held ids", () => {
   /** Without --root, as rule-audit.yml runs it: outside a git tree the scan root is the working directory. */
   const runWhole = (args: string[], cwd: string) => spawnSync("bash", [AUDIT_SH, ...args], { encoding: "utf8", cwd });
 
-  test("the table holds exactly the five #12589 files at claude-sonnet-5-5", () => {
+  test("the table holds exactly the seven #12589 files at claude-sonnet-5-5", () => {
     const rows = HELD.filter((h) => h.issue === "#12589");
     expect(rows.map((h) => h.path).sort()).toEqual(HELD_12589);
     expect([...new Set(rows.map((h) => h.id))]).toEqual(["claude-sonnet-5-5"]);

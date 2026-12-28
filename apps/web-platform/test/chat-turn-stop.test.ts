@@ -1,13 +1,17 @@
 // #14551 — how a hosted chat turn ended, read from the measured SDK frames (test/helpers/chat-turn-frames.ts).
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockReport, mockWarn } = vi.hoisted(() => ({ mockReport: vi.fn(), mockWarn: vi.fn() }));
+const { mockReport, mockWarn, mockLogInfo } = vi.hoisted(() => ({ mockReport: vi.fn(), mockWarn: vi.fn(), mockLogInfo: vi.fn() }));
 vi.mock("@/server/observability", () => ({ reportSilentFallback: mockReport, warnSilentFallback: mockWarn }));
+vi.mock("@/server/logger", () => ({ createChildLogger: () => ({ info: mockLogInfo, warn: vi.fn(), error: vi.fn() }) }));
 
 import { AGENT_DEFAULT_MODEL } from "@/server/agent-model-defaults";
 import {
   CHAT_TURN_STOP_FEATURE,
   CHAT_TURN_STOP_OP,
+  type ChatTurnOutcome,
+  chatTurnEndStatus,
+  chatTurnStopped,
   createChatTurnTracker,
   isErrorResultEcho,
   reportChatTurnStop,
@@ -25,7 +29,7 @@ describe("createChatTurnTracker", () => {
   it("an ordinary turn has no outcome, and its model comes from the assistant message", () => {
     const r = end(f.init("claude-init-model"), f.answer("hi"), f.result());
     expect(r.hidden).toEqual([false, false]);
-    expect(r.end).toEqual({ outcome: null, failed: false, model: AGENT_DEFAULT_MODEL, stopReason: "end_turn", category: null, fellBack: false });
+    expect(r.end).toEqual({ outcome: null, failed: false, model: AGENT_DEFAULT_MODEL, stopReason: "end_turn", category: null, fellBack: false, account: null, apiStatus: null, vendorText: null });
   });
 
   it("refused by both models: the notice is hidden, the refused model is the one asked for", () => {
@@ -55,19 +59,59 @@ describe("createChatTurnTracker", () => {
     expect(end(f.init(), f.answer("full"), f.budgetResult()).end).toMatchObject({ outcome: "capped", failed: true, stopReason: "end_turn" });
   });
 
-  it("an API 400 is rejected, its text is not hidden, and the model comes from the init message", () => {
+  it("an API 400 is rejected, its text is hidden and kept for our log, and the model comes from the init message", () => {
     const r = end(f.init(), f.badRequestNotice(), f.badRequestResult());
-    expect(r.hidden).toEqual([false, false]);
-    expect(r.end).toMatchObject({ outcome: "rejected", failed: true, stopReason: "unknown", model: AGENT_DEFAULT_MODEL });
+    expect(r.hidden).toEqual([false, true]);
+    expect(r.end).toMatchObject({ outcome: "rejected", failed: true, stopReason: "unknown", model: AGENT_DEFAULT_MODEL, vendorText: f.VENDOR_400_TEXT });
   });
 
-  it("an empty credit balance is also a 400, but not a rejected request", () => {
-    expect(end(f.init(), f.creditNotice(), f.badRequestResult()).end).toMatchObject({ outcome: null, failed: true });
+  it.each([
+    [403, "403"],
+    [404, "404"],
+    [429, "429"],
+    [529, "5xx"],
+  ] as const)("an API %i is errored, and its text is hidden", (status, apiStatus) => {
+    const r = end(f.init(), ...f.apiError(status));
+    expect(r.hidden).toEqual([false, true]);
+    expect(r.end).toMatchObject({ outcome: "errored", failed: true, apiStatus, account: null, vendorText: f.API_ERRORS[status].text });
+  });
+
+  it("an error result without an API status is errored too", () => {
+    expect(end(f.init(), f.answer("x"), f.result({ is_error: true, subtype: "error_during_execution", stop_reason: null })).end).toMatchObject({
+      outcome: "errored",
+      apiStatus: "other",
+      stopReason: "unknown",
+    });
+  });
+
+  it.each([
+    ["billing", f.outOfCredit()],
+    ["usage_limit", f.usageLimit()],
+    ["sign_in", f.signInFailure()],
+  ] as const)("%s is the founder's account: no outcome, and its text is shown", (account, frames) => {
+    const r = end(f.init(), ...frames);
+    expect(r.hidden).toEqual([false, false]);
+    expect(r.end).toMatchObject({ outcome: null, failed: true, account, vendorText: null });
+  });
+
+  it("a usage limit that only the result names is still the founder's account", () => {
+    expect(end(f.init(), f.usageLimit()[1]).end).toMatchObject({ outcome: null, account: "usage_limit" });
+  });
+
+  it("an answer that quotes the usage limit is an answer", () => {
+    expect(end(f.init(), f.answer(f.USAGE_LIMIT_TEXT), f.result()).end).toMatchObject({ outcome: null, account: null });
+  });
+
+  it("a session that is gone has no outcome: the runner starts the turn again", () => {
+    const r = end(f.staleResumeResult());
+    expect(r.end).toMatchObject({ outcome: null, failed: true, account: null });
+    expect(chatTurnEndStatus(r.end)).toBeNull();
+    expect(chatTurnStopped(r.end)).toBe(false);
   });
 
   it("a turn the fallback model completed is a fallback, under the model that refused", () => {
     const r = end(f.init(), f.fallbackNotice(), f.answer("ok", f.CLI_FALLBACK_MODEL), f.result());
-    expect(r.end).toEqual({ outcome: "fallback", failed: false, model: AGENT_DEFAULT_MODEL, stopReason: "refusal", category: "cyber", fellBack: true });
+    expect(r.end).toEqual({ outcome: "fallback", failed: false, model: AGENT_DEFAULT_MODEL, stopReason: "refusal", category: "cyber", fellBack: true, account: null, apiStatus: null, vendorText: null });
   });
 
   it("a subagent's fallback, notice and model say nothing about the turn", () => {
@@ -126,6 +170,12 @@ describe("the text of a turn that the CLI recovered", () => {
     expect(play(f.namedAnswer("Before.", "0"), first, retry, second, notice, last).t.allText()).toBe("Before.Answer B.");
   });
 
+  it("puts a message about the founder's account under the partial answer, and alone when there is none", () => {
+    expect(play(f.answer("intro."), f.answer("part"), f.usageLimit()[0]).t.bubble()).toBe(`part\n\n${f.USAGE_LIMIT_TEXT}`);
+    expect(play(f.answer("intro."), f.answer("part"), f.usageLimit()[0]).t.allText()).toBe(`intro.part\n\n${f.USAGE_LIMIT_TEXT}`);
+    expect(play(f.usageLimit()[0]).t.bubble()).toBe(f.USAGE_LIMIT_TEXT);
+  });
+
   it("starts empty after a result", () => {
     const { t } = play(f.answer("one"), f.resumeInstruction());
     t.settle(f.result());
@@ -151,15 +201,49 @@ describe("the text of a turn that the CLI recovered", () => {
   });
 });
 
+/** Every outcome, or the build fails. */
+const COPY: Record<ChatTurnOutcome, string | null> = {
+  refused: "Claude declined this request. Work done before this point is kept. Try rewording your message.",
+  cut: "This answer was too long and was cut off. Work done before this point is kept. Ask for a smaller part of it.",
+  capped:
+    "This request reached Soleur's cost limit and was stopped. Work done before this point is kept. Send a new message to go on, or ask for a smaller part.",
+  rejected:
+    "Something went wrong and this answer could not be finished. Work done before this point is kept. Try again. If it happens again, start a new conversation.",
+  errored:
+    "Something went wrong and this answer could not be finished. Work done before this point is kept. Try again. If it happens again, start a new conversation.",
+  fallback: null,
+};
+
 describe("stoppedTurnCopy", () => {
-  it("is the approved draft, word for word, and exists only for refused and cut", () => {
-    expect(stoppedTurnCopy("refused")).toBe(
-      "Claude declined this request. Work done before this point is kept. Try rewording your message.",
+  it("is the approved text, word for word", () => {
+    for (const [outcome, copy] of Object.entries(COPY)) expect(stoppedTurnCopy(outcome as ChatTurnOutcome), outcome).toBe(copy);
+    expect(stoppedTurnCopy(null)).toBeNull();
+  });
+
+  it("asks for a new conversation when the conversation is full", () => {
+    expect(stoppedTurnCopy("cut", "model_context_window_exceeded")).toBe(
+      "This conversation is now too long to continue, so the answer was cut off. Work done before this point is kept. Start a new conversation to go on.",
     );
-    expect(stoppedTurnCopy("cut")).toBe(
-      "This answer was too long and was cut off. Work done before this point is kept. Ask for a smaller part of it.",
-    );
-    for (const o of ["rejected", "capped", "fallback", null] as const) expect(stoppedTurnCopy(o)).toBeNull();
+    expect(stoppedTurnCopy("cut", "max_tokens")).toBe(COPY.cut);
+  });
+});
+
+describe("chatTurnEndStatus and chatTurnStopped", () => {
+  it.each([
+    ["refused", "waiting_for_user", true, [f.refusalNotice(), f.refusedResult()]],
+    ["cut", "waiting_for_user", true, [f.cutNotice(), f.cutResult()]],
+    ["capped", "waiting_for_user", true, [f.budgetResult()]],
+    ["rejected", "failed", true, f.apiError(400)],
+    ["errored", "failed", true, f.apiError(529)],
+    ["billing", "failed", true, f.outOfCredit()],
+    ["usage limit", "failed", true, f.usageLimit()],
+    ["sign-in", "failed", false, f.signInFailure()],
+    ["fallback", null, false, [f.fallbackNotice(), f.answer("ok", f.CLI_FALLBACK_MODEL), f.result()]],
+    ["ordinary", null, false, [f.answer("ok"), f.result()]],
+  ] as const)("%s: status %s, stopped %s", (_name, status, stopped, frames) => {
+    const turn = end(f.init(), ...frames).end;
+    expect(chatTurnEndStatus(turn)).toBe(status);
+    expect(chatTurnStopped(turn)).toBe(stopped);
   });
 });
 
@@ -192,12 +276,30 @@ describe("reportChatTurnStop", () => {
     ]);
   });
 
-  it("failures are errors; capped and fallback are warnings", () => {
-    for (const outcome of ["refused", "cut", "rejected", "capped", "fallback"] as const) {
+  it("failures are errors; capped, errored and fallback are warnings", () => {
+    for (const outcome of ["refused", "cut", "rejected", "capped", "errored", "fallback"] as const) {
       reportChatTurnStop({ ...base, outcome, runner: "agent-runner", conversationId: "c" });
     }
     expect(mockReport.mock.calls.map((c) => c[1].tags.outcome)).toEqual(["refused", "cut", "rejected"]);
-    expect(mockWarn.mock.calls.map((c) => c[1].tags.outcome)).toEqual(["capped", "fallback"]);
+    expect(mockWarn.mock.calls.map((c) => c[1].tags.outcome)).toEqual(["capped", "errored", "fallback"]);
+  });
+
+  it("errored carries api_status, and lost access is an error", () => {
+    for (const status of [403, 404, 429, 529] as const) {
+      const turn = end(f.init(), ...f.apiError(status)).end;
+      reportChatTurnStop({ ...turn, outcome: "errored", runner: "cc-soleur-go", conversationId: "c" });
+    }
+    const tags = { outcome: "errored", stop_reason: "unknown", model: AGENT_DEFAULT_MODEL, runner: "cc-soleur-go" };
+    expect(mockReport.mock.calls.map((c) => c[1].tags)).toEqual([{ ...tags, api_status: "403" }, { ...tags, api_status: "404" }]);
+    expect(mockWarn.mock.calls.map((c) => c[1].tags)).toEqual([{ ...tags, api_status: "429" }, { ...tags, api_status: "5xx" }]);
+  });
+
+  it("the vendor's text goes to our log at INFO, cut to length, and never to Sentry", () => {
+    const vendorText = `API Error: ${"x".repeat(2000)}`;
+    reportChatTurnStop({ ...base, outcome: "rejected", vendorText, runner: "agent-runner", conversationId: "c" });
+    expect(mockLogInfo).toHaveBeenCalledTimes(1);
+    expect(mockLogInfo.mock.calls[0][0].vendorText).toBe(vendorText.slice(0, 500));
+    expect(JSON.stringify([mockReport.mock.calls, mockWarn.mock.calls])).not.toContain("API Error");
   });
 });
 

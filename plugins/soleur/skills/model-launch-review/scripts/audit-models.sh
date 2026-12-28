@@ -85,6 +85,9 @@ HELD=(
   ".github/workflows/scheduled-machinery-drain.yml=claude-sonnet-5-5=#12589"
   ".github/workflows/test-pretooluse-hooks.yml=claude-sonnet-5-5=#12589"
   "plugins/soleur/skills/constraint-scaffold/references/fix-constraints-stage-a.template=claude-sonnet-5-5=#12589"
+  # Skill texts that put a model id into a generated workflow, which runs on the same CLI.
+  "plugins/soleur/skills/drain-labeled-backlog/SKILL.md=claude-sonnet-5-5=#12589"
+  "plugins/soleur/skills/schedule/SKILL.md=claude-sonnet-5-5=#12589"
 )
 for entry in "${HELD[@]}"; do
   if [[ ! "$entry" =~ ^[^=[:space:]]+=claude-[0-9a-z-]+=#[0-9]+$ ]]; then
@@ -187,7 +190,7 @@ collect_config_hits() {
   # and re-open the #5100 conflation this function exists to prevent. This form
   # satisfies the lint AND keeps the discrimination.
   if out="$(grep -rIEl "$re" "$ROOT" \
-    --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next \
+    --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next --exclude-dir=.soleur \
     --exclude-dir=test --exclude-dir=__tests__ --exclude-dir=spike --exclude-dir=archive \
     --exclude-dir=community \
     --exclude='*.test.*' --exclude='*.spec.*' 2>/dev/null)"; then
@@ -220,7 +223,7 @@ collect_content_position_readers() {
   local out rc
   if out="$(grep -rIEn 'content\[0\]|content\?\.\[0\]' "$ROOT" \
     --include='*.ts' --include='*.sh' --include='*.mjs' --include='*.js' \
-    --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next \
+    --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next --exclude-dir=.soleur \
     --exclude-dir=test --exclude-dir=__tests__ --exclude-dir=spike --exclude-dir=archive \
     --exclude-dir=community \
     --exclude='*.test.*' --exclude='*.spec.*' 2>/dev/null)"; then
@@ -383,7 +386,7 @@ elif (( hold_drift == 0 )); then
 fi
 # flag-only: very old families
 mapfile -t old < <(grep -rEl "$FLAG_ONLY_STALE_RE" "$ROOT" \
-  --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next 2>/dev/null \
+  --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next --exclude-dir=.soleur 2>/dev/null \
   | grep -vE "$EXCLUDE_RE" || true)
 if [[ ${#old[@]} -gt 0 ]]; then
   echo "  FLAG (manual, too old for blind swap):"

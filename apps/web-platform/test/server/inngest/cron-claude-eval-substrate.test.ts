@@ -1737,6 +1737,22 @@ describe("spawnClaudeEval — stdout tail capture (#4773 PR-A)", () => {
     expect(res.finalMessageTruncated).toBeUndefined();
   });
 
+  // The CLI ends a cut run on `stop_sequence` and names the cut in `api_error` (measured, #14551).
+  it.each([
+    [{ is_error: true, stop_reason: "refusal" }, "refusal"],
+    [{ is_error: true, stop_reason: "stop_sequence", api_error: "max_output_tokens" }, "max_tokens"],
+    [{ is_error: true, stop_reason: "max_tokens" }, "max_tokens"],
+    [{ is_error: true, stop_reason: "model_context_window_exceeded" }, "model_context_window_exceeded"],
+    [{ is_error: true, stop_reason: "schema_enforcement_failed" }, "schema_enforcement_failed"],
+    [{ is_error: true, subtype: "error_max_turns", stop_reason: "tool_use" }, undefined],
+    [{ stop_reason: "end_turn" }, undefined],
+    [{ stop_reason: "new_reason" }, undefined],
+    [{}, undefined],
+  ])("a result event with %j has unfinishedStop %s", async (extra, stop) => {
+    const res = await runFakeEval(installFakeClaudeBin(emitLine(resultEvent("x", extra))));
+    expect(res.unfinishedStop).toBe(stop);
+  });
+
   it("#7122: a result EVENT without a string `result` (error_max_turns) is also absent, not the two-character empty-string stand-in", async () => {
     const line = JSON.stringify({ type: "result", subtype: "error_max_turns", is_error: true, num_turns: 80, permission_denials: [] });
     const res = await runCapturing(installFakeClaudeBin(emitLine(line)));

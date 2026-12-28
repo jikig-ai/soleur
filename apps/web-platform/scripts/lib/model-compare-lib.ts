@@ -9,8 +9,9 @@
  * The ledger is an append-only JSONL file that is committed. It holds enums, numbers, model ids and a commit, never
  * error text, paths or model output; the strict schema below enforces that on every write and read.
  */
-import { appendFileSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { z } from "zod";
+import type { ChatTurnEnd } from "../../server/chat-turn-stop";
 import { applyCaseBudget } from "./probe-budget";
 
 // --- caps and rates ---------------------------------------------------------------------------------------------------
@@ -178,10 +179,15 @@ export class Ledger {
 
   append(line: LedgerLine): void {
     const text = `${JSON.stringify(LINE.parse(line))}\n`;
-    if (!existsSync(this.path)) throw new LedgerError("ledger is missing; refusing to run");
-    appendFileSync(this.path, text);
-    const fd = openSync(this.path, "r");
+    // Without O_CREAT: a deleted ledger must not come back empty.
+    let fd: number;
     try {
+      fd = openSync(this.path, constants.O_WRONLY | constants.O_APPEND);
+    } catch (err) {
+      throw new LedgerError(`cannot open the ledger: ${(err as NodeJS.ErrnoException).code}`);
+    }
+    try {
+      writeFileSync(fd, text);
       fsyncSync(fd);
     } finally {
       closeSync(fd);
@@ -189,28 +195,19 @@ export class Ledger {
   }
 }
 
-/** One run at a time: two would pay for the same cell and leave two results for it. Returns the release. */
+/**
+ * One run at a time: two would pay for the same cell and leave two results for it. Returns the release. A killed run leaves its
+ * lock, and a person removes it: two processes that both took over a stale one would both run.
+ */
 export function lockLedger(path: string): () => void {
   const lock = `${path}.lock`;
-  for (;;) {
-    try {
-      writeFileSync(lock, String(process.pid), { flag: "wx" });
-      return () => rmSync(lock, { force: true });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-    }
-    const owner = Number(readFileSync(lock, "utf8"));
-    if (!Number.isInteger(owner) || owner <= 0 || isAlive(owner)) throw new LedgerError(`another run holds ${lock}`);
-    rmSync(lock);
-  }
-}
-function isAlive(pid: number): boolean {
   try {
-    process.kill(pid, 0);
-    return true;
+    writeFileSync(lock, String(process.pid), { flag: "wx" });
   } catch (err) {
-    return (err as NodeJS.ErrnoException).code !== "ESRCH";
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    throw new LedgerError(`another run holds ${lock}, or was killed. If process ${readFileSync(lock, "utf8")} is gone, remove the file`);
   }
+  return () => rmSync(lock, { force: true });
 }
 
 /**
@@ -223,10 +220,14 @@ export function initLedger(
   historyHolds: () => boolean,
 ): Ledger {
   assertDistinctModels(init.from, init.to);
-  if (existsSync(path)) throw new LedgerError("ledger already exists");
   if (historyHolds()) throw new LedgerError("git history already holds this ledger");
   const line = LINE.parse({ t: "init", v: 1, ...init });
-  writeFileSync(path, `${JSON.stringify(line)}\n`, { flag: "wx" });
+  try {
+    writeFileSync(path, `${JSON.stringify(line)}\n`, { flag: "wx" });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    throw new LedgerError("ledger already exists");
+  }
   return new Ledger(path);
 }
 
@@ -445,7 +446,7 @@ export function failureOutcome(status: number | null | undefined): Outcome {
 }
 
 /** The parts of the production tracker's `ChatTurnEnd` that decide. */
-type TurnEnd = { outcome: "refused" | "cut" | "rejected" | "capped" | "fallback" | null; failed: boolean; fellBack: boolean };
+type TurnEnd = Pick<ChatTurnEnd, "outcome" | "failed" | "fellBack">;
 
 /** How an SDK turn failed, or null when it ended normally and the task's own check decides. */
 export function chatOutcome(end: TurnEnd | null, result: { subtype?: string; api_error_status?: number | null } | null): Outcome | null {
@@ -457,7 +458,7 @@ export function chatOutcome(end: TurnEnd | null, result: { subtype?: string; api
   if (!end.failed) return null;
   if (result.subtype === "error_max_turns") return "out-of-turns";
   if (result.subtype === "error_during_execution") return "error";
-  // The tracker names a request that the API rejected; a 400 that is left is the account's credit.
+  // What is left is `errored` or a stop on the account. The tracker names a request that the API rejected, so a 400 here is the account.
   return result.api_error_status === 400 ? "crashed" : failureOutcome(result.api_error_status);
 }
 

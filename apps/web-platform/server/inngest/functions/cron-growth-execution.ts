@@ -421,6 +421,7 @@ export async function cronGrowthExecutionHandler({
         resolveOutputAwareOk({
           spawnOk: spawnResult!.ok,
           pluginReseeded: spawnResult!.pluginReseeded,
+          unfinishedStop: spawnResult!.unfinishedStop,
           label: SENTRY_MONITOR_SLUG,
           runStartedAt,
           cronName: "cron-growth-execution",

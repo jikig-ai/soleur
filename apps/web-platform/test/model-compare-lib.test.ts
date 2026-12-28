@@ -1,6 +1,6 @@
 // #14551: the spend stop (Guard 2) and the verdicts (Guard 3) of the model comparison, plus Guard 1 row 3.
 // Offline: temp ledgers and synthetic runs only. The model ids below are placeholders, never the live ones.
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -108,16 +108,16 @@ describe("Guard 2: spend stop", () => {
     expect(2 * ROUTING_REJECTED_USD + ROUTING_RESERVATION_USD).toBeLessThanOrEqual(SUB_CAP_USD.chat);
   });
 
-  it("one run at a time: a second one is refused, and a dead one's lock is taken over", () => {
+  it("one run at a time: a second one is refused, and a dead one's lock is left to a person", () => {
     const release = lockLedger(path);
     expect(() => lockLedger(path)).toThrow(LedgerError);
     release();
-    // The largest possible pid is 4194304, so this one cannot be alive.
-    writeFileSync(`${path}.lock`, "4194305");
     lockLedger(path)();
-    expect(existsSync(`${path}.lock`)).toBe(false);
-    writeFileSync(`${path}.lock`, "");
-    expect(() => lockLedger(path)).toThrow(LedgerError);
+    expect(readdirSync(dir)).toEqual([]);
+    // The largest possible pid is 4194304, so this one cannot be alive. Its lock is still not taken over.
+    writeFileSync(`${path}.lock`, "4194305");
+    expect(() => lockLedger(path)).toThrow(/process 4194305 is gone/);
+    expect(readFileSync(`${path}.lock`, "utf8")).toBe("4194305");
   });
 
   it("row 3: an open reservation of a dead process counts in full", async () => {
@@ -146,7 +146,7 @@ describe("Guard 2: spend stop", () => {
     await expect(run()).rejects.toThrow(LedgerError);
     expect(() => new Ledger(path).read()).toThrow(LedgerError);
     expect(() => new Ledger(path).append(INIT)).toThrow(LedgerError);
-    expect(existsSync(path)).toBe(false);
+    expect(readdirSync(dir)).toEqual([]);
     for (const text of ["", "\n", `${JSON.stringify(INIT)}`, `${JSON.stringify(INIT)}\nnot json\n`, `${JSON.stringify(spent(1, "chat", 1)[0])}\n`]) {
       writeFileSync(path, text);
       await expect(run()).rejects.toThrow(LedgerError);
@@ -195,7 +195,7 @@ describe("Guard 2: spend stop", () => {
     const init = { commit: COMMIT, from: FROM, to: TO };
     expect(() => initLedger(path, init, () => true)).toThrow(/git history/);
     expect(() => initLedger(path, { ...init, to: FROM }, () => false)).toThrow(/must differ/);
-    expect(existsSync(path)).toBe(false);
+    expect(readdirSync(dir)).toEqual([]);
     fresh();
     expect(() => fresh()).toThrow(/already exists/);
   });
@@ -519,7 +519,7 @@ describe("schedule", () => {
 // The script cannot be imported by a test, so what it concludes from an answer is decided in the library. The chat frames are
 // the measured ones of the pinned SDK, read by the production tracker; the routing texts were measured against a local mock.
 describe("outcomes", () => {
-  const end = (over: Partial<ChatTurnEnd> = {}): ChatTurnEnd => ({ outcome: null, failed: false, model: FROM, stopReason: "end_turn", category: null, fellBack: false, ...over });
+  const end = (over: Partial<ChatTurnEnd> = {}): ChatTurnEnd => ({ outcome: null, account: null, apiStatus: null, vendorText: null, failed: false, model: FROM, stopReason: "end_turn", category: null, fellBack: false, ...over });
 
   it.each([
     [400, "rejected-400"],

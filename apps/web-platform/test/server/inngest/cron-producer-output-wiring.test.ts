@@ -53,6 +53,16 @@ const BEST_EFFORT_CRONS = [
   "cron-ux-audit.ts",
 ] as const;
 
+it("every cron that commits what the agent edited passes the stop of a refused or cut run", () => {
+  const committers = readdirSync(FN_DIR)
+    // community-monitor commits only a draft that it validated.
+    .filter((f) => /^cron-.*\.ts$/.test(f) && f !== "cron-community-monitor.ts")
+    .map((f) => ({ f, src: stripComments(readFileSync(resolve(FN_DIR, f), "utf-8")) }))
+    .filter(({ src }) => src.includes("resolveOutputAwareOk(") && src.includes("safeCommitAndPr("));
+  expect(committers).toHaveLength(7);
+  for (const { f, src } of committers) expect(src, f).toMatch(/unfinishedStop: spawnResult!?\.unfinishedStop/);
+});
+
 describe("output-aware heartbeat wiring (always-create producers)", () => {
   it.each(WIRED_PRODUCERS)(
     "%s gates its heartbeat on output, not the bare spawn exit code",

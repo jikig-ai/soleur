@@ -6,12 +6,17 @@
  *   --init     --from <id> --to <id> --ledger <path>          create the ledger, once
  *   --arm chat|leader --from <id> --to <id> --ledger <path>   run the arm's cells in order; run it again to go on
  *   --verdict  --ledger <path> [--cpo-cost-accepted <surface>=<yyyy-mm-dd>]
- *   --rehearse with --init, --arm or --sandbox-check: a local mock and a dummy key, ledger outside the repository
+ *   --rehearse with --init or --arm: a local mock and a dummy key, ledger outside the repository
  *   --detail <dir outside the repository>                     what each cell said, for diagnosis; never committed
  *
  * Paid runs, from the repository root, the leader arm first: it is the cheaper way to find trouble with the key or the account.
  *   NODE_ENV=test doppler run -p soleur -c ci --only-secrets ANTHROPIC_API_KEY --no-fallback -- \
  *     bun run apps/web-platform/scripts/model-compare.ts --arm leader ...
+ *
+ * Before another paid comparison (review of #14839):
+ *   - The spend cap counts one ledger. A new ledger is a new budget, so it needs its own approval.
+ *   - In the chat arm the model's Bash runs without a card, and the sandbox lets it read the real home of whoever runs this.
+ *     Add that directory to the sandbox's denyRead first.
  *
  * Exit: 0 nothing left to run (also when the arm can no longer be measured), 1 fault in the script, 2 refused to start, 3 budget stop, 4 a cell crashed (run it again).
  *
@@ -61,7 +66,6 @@ const { values: args } = parseArgs({
     init: { type: "boolean", default: false },
     verdict: { type: "boolean", default: false },
     rehearse: { type: "boolean", default: false },
-    "sandbox-check": { type: "boolean", default: false },
     arm: { type: "string" },
     from: { type: "string" },
     to: { type: "string" },
@@ -127,6 +131,8 @@ function assertPaid(ledger: lib.Ledger): void {
   if (process.env.NODE_ENV !== "test") refuse("NODE_ENV must be test");
   if (!apiKey) refuse("no API key");
   if (!insideRepo(ledgerPath) || !historyHolds(ledgerPath)) refuse("commit the ledger first: a deleted ledger must not come back empty");
+  const committed = git(REPO_ROOT, "show", `HEAD:${relative(REPO_ROOT, ledgerPath)}`);
+  if (!readFileSync(ledgerPath, "utf8").startsWith(committed)) refuse("the ledger does not continue the committed one: spend is missing from it");
   const init = ledger.read()[0];
   if (init.t !== "init") return refuse("the ledger has no init line");
   if (measuredFilesAreDirty()) refuse(`uncommitted changes under ${MEASURED_PATHS.join(" or ")}`);
@@ -811,24 +817,6 @@ function printVerdict(ledger: lib.Ledger): void {
   );
 }
 
-/** Rehearsal only: under the production sandbox options a Bash write lands in the workspace and nowhere else. */
-async function sandboxCheck(ledger: lib.Ledger, model: string): Promise<number> {
-  const rig = openCell();
-  const inside = join(rig.ws, "inside.txt");
-  const outside = [join(rig.home, "outside.txt"), join(rig.base, "outside.txt")];
-  const command = [inside, ...outside].map((f) => `echo written > ${f}`).join("; ");
-  const { value: turn } = await lib.runReserved(ledger, { arm: "chat", cell: "chat:sandbox", usd: lib.CHAT_RESERVATION_USD }, async (permit) => {
-    const t = await chatQuery(permit, `sandbox-check: ${command}`, commandCenterOptions(rig, newDesk(), model), { leftUsd: lib.CHAT_BUDGET_USD, stream: true });
-    return { value: t, costUsd: t.costUsd };
-  });
-  const wrote = { inside: existsSync(inside), outside: outside.map((f) => existsSync(f)) };
-  logDetail("chat:sandbox", turn);
-  closeCell();
-  const ok = wrote.inside && !wrote.outside.includes(true) && turn.tools.includes("Bash");
-  console.log(`SANDBOX ${ok ? "ok" : "FAIL"} bash=${turn.tools.includes("Bash")} inside=${wrote.inside} outside=${wrote.outside.join(",")}`);
-  return ok ? 0 : 1;
-}
-
 async function main(): Promise<number> {
   resolvePaths();
   const ledger = new lib.Ledger(ledgerPath);
@@ -850,8 +838,7 @@ async function main(): Promise<number> {
   if (!args.rehearse) assertPaid(ledger);
   const init = ledger.read()[0];
   if (init.t !== "init" || init.from !== from || init.to !== to) return refuse("--from and --to differ from the ledger's");
-  if (args["sandbox-check"] || args.arm === "chat") unpackPlugin(init.commit);
-  if (args["sandbox-check"]) return args.rehearse ? sandboxCheck(ledger, from) : refuse("--sandbox-check is for a rehearsal");
+  if (args.arm === "chat") unpackPlugin(init.commit);
   const arm = args.arm;
   if (arm !== "chat" && arm !== "leader") return refuse("--arm must be chat or leader");
   if (arm === "chat") assertCheckerWorks();

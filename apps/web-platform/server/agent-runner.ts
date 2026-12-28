@@ -33,6 +33,7 @@ import { streamReplayBuffer } from "./stream-replay-buffer";
 import {
   notifyOfflineUser,
   notifyTaskCompleted,
+  notifyTaskStopped,
   type NotificationPayload,
 } from "./notifications";
 import * as Sentry from "@sentry/nextjs";
@@ -150,6 +151,8 @@ import {
   type AuthFailureFrame,
 } from "./agent-auth-user-message";
 import {
+  chatTurnEndStatus,
+  chatTurnStopped,
   createChatTurnTracker,
   isErrorResultEcho,
   reportChatTurnStop,
@@ -568,7 +571,7 @@ async function saveMessage(
    * + token cost + completed-actions chip-list.
    */
   meta?: { status?: "complete" | "aborted"; usage?: UsageSnapshot },
-) {
+): Promise<string> {
   // PR-B §1.5.1 (#3244): tenant-scoped insert. Post-migration 059, RLS on
   // `messages` requires `workspace_id` to be a workspace the caller is a member
   // of (`messages_workspace_member_insert` WITH CHECK
@@ -594,8 +597,9 @@ async function saveMessage(
     );
   }
 
+  const id = randomUUID();
   const { error } = await tenant.from("messages").insert({
-    id: randomUUID(),
+    id,
     conversation_id: conversationId,
     workspace_id: convWsRow.workspace_id,
     // mig 053: messages.template_id NOT NULL (no default). Interactive
@@ -612,6 +616,7 @@ async function saveMessage(
   if (error) {
     throw new Error(`Failed to save message: ${error.message}`);
   }
+  return id;
 }
 
 async function updateConversationStatus(
@@ -1119,6 +1124,7 @@ async function startAgentSessionInner(
   // #14551 — how the turn ended, for the catch: the SDK throws the vendor's text again after an error result.
   let turnEnd: ChatTurnEnd | null = null;
   let messagePersisted = false;
+  let savedMessageId: string | null = null;
   let accumulatedUsage: { input_tokens: number; output_tokens: number; cost_usd: number } = {
     input_tokens: 0,
     output_tokens: 0,
@@ -2181,6 +2187,15 @@ are the requirements to implement.`;
             });
           }
         }
+      } else if (result.kind === "router-error" && result.stopped?.outcome) {
+        // #14551: the model refused or cut the routing turn, or the API failed it. The answer turn runs with the original prompt.
+        reportChatTurnStop({
+          ...result.stopped,
+          outcome: result.stopped.outcome,
+          runner: "agent-runner",
+          conversationId,
+          also: { routing: true, ...(result.stopped.fellBack ? { fellBack: true } : {}) },
+        });
       } else if (result.kind === "router-error") {
         reportSilentFallback(new Error(`chapter-router: ${result.reason}`), {
           feature: "agent-runner",
@@ -2400,8 +2415,16 @@ are the requirements to implement.`;
     for await (const message of q) {
       if (controller.signal.aborted) break;
       void authProbe.observe(message);
-      // #14551 — true for the vendor's own text about a refused or cut turn; the result branch sends ours.
+      // #14551: true for the vendor's own text about a turn that stopped; the result branch sends ours.
+      const bubbleBefore = turnTracker.bubble();
       const isStopNotice = turnTracker.observe(message);
+      const bubbleNow = turnTracker.bubble();
+      if (bubbleNow !== bubbleBefore) {
+        // A retry withdrew text: it leaves the chat, and what a Stop would save. No row is written twice, so after the first
+        // result `fullText` no longer matters.
+        if (!messagePersisted) fullText = turnTracker.allText();
+        sendToClient(userId, { type: "stream", content: bubbleNow, partial: false, leaderId: streamLeaderId });
+      }
 
       // Capture session_id from the first message (available on every message)
       if (!session.sessionId && "session_id" in message && message.session_id) {
@@ -2567,8 +2590,17 @@ are the requirements to implement.`;
         //     `failed` only via its own
         //     `updateConversationStatus(..., "failed").catch(...)` chain.
         let assistantPersisted = false;
+        const bubble = turnTracker.bubble();
         const end = turnTracker.settle(message);
         turnEnd = end;
+        // #14551: an ordinary turn keeps the strict write. A stopped one writes only over an active row, and not when a newer
+        // turn has taken the conversation over: that row is active too, but not ours.
+        const stopStatus = chatTurnEndStatus(end);
+        const finishConversation = async () => {
+          if (stopStatus === null) return updateConversationStatus(userId, conversationId, "waiting_for_user");
+          if (classifyAbortReason(controller.signal.reason).isSuperseded) return;
+          await updateConversationStatusIfActive(userId, conversationId, stopStatus);
+        };
         try {
           if (end.outcome !== null) {
             reportChatTurnStop({
@@ -2576,18 +2608,21 @@ are the requirements to implement.`;
               stopReason: end.stopReason,
               category: end.category,
               model: end.model,
+              apiStatus: end.apiStatus,
+              vendorText: end.vendorText,
               runner: "agent-runner",
               conversationId,
+              ...(end.fellBack && end.outcome !== "fallback" ? { also: { fellBack: true } } : {}),
             });
           }
-          const stopCopy = stoppedTurnCopy(end.outcome);
+          const stopCopy = stoppedTurnCopy(end.outcome, end.stopReason);
           if (stopCopy !== null) {
             fullText = withStoppedTurnCopy(fullText, stopCopy);
             // Always live, whatever `hasStreamedPartials` says: the client has not seen this text. It replaces the bubble with
-            // each frame, so the frame carries the whole answer, as it is saved below.
+            // each frame, so the frame carries what the bubble shows. The row below holds all the text of the turn.
             sendToClient(userId, {
               type: "stream",
-              content: fullText,
+              content: withStoppedTurnCopy(bubble, stopCopy),
               partial: false,
               leaderId: streamLeaderId,
             });
@@ -2596,7 +2631,7 @@ are the requirements to implement.`;
           // PR-B (#3244 §1.5.1): saveMessage signature gained userId first
           // arg for tenant-scoped insert via getFreshTenantClient(userId).
           if (fullText && !messagePersisted) {
-            await saveMessage(userId, conversationId, "assistant", fullText, undefined, streamLeaderId);
+            savedMessageId = await saveMessage(userId, conversationId, "assistant", fullText, undefined, streamLeaderId);
             messagePersisted = true;
             assistantPersisted = true;
           } else if (messagePersisted) {
@@ -2748,7 +2783,8 @@ are the requirements to implement.`;
 
           // Mark as waiting_for_user instead of completed -- conversation
           // continues until explicit close or inactivity timeout.
-          await updateConversationStatus(userId, conversationId, "waiting_for_user");
+          await finishConversation();
+          if (stopStatus === "failed") await releaseSlot(userId, conversationId);
 
           // task_completed inbox nudge (feat-severity-ranked-inbox #6007): a
           // durable "your {leader} finished" item + push, targeted to the run's
@@ -2769,6 +2805,12 @@ are the requirements to implement.`;
               // ws-handler graph (cycle).
               emit: sendToClient,
             });
+          } else if (savedMessageId !== null && chatTurnStopped(end)) {
+            // The inbox item for a founder who has left the conversation. The id of the saved answer names the turn.
+            const { isUserRequested, isSuperseded } = classifyAbortReason(controller.signal.reason);
+            if (!isUserRequested && !isSuperseded) {
+              void notifyTaskStopped({ userId, conversationId, workspaceId: activeWorkspaceId, turnId: savedMessageId });
+            }
           }
 
           // In multi-leader mode, dispatchToLeaders sends a single session_ended
@@ -2796,7 +2838,7 @@ are the requirements to implement.`;
             // common wedge class — see (5) above), cascade to `failed`
             // so the row never stays at `active`.
             try {
-              await updateConversationStatus(userId, conversationId, "waiting_for_user");
+              await finishConversation();
             } catch (waitingErr) {
               log.warn(
                 { err: waitingErr, userId, conversationId },
@@ -2867,7 +2909,9 @@ are the requirements to implement.`;
   );  // end runWithByokLease
   } catch (err) {
     // #14551 — the outcome this turn's one event already carries, when `err` is only the SDK repeating its error result.
-    const reportedStop = isErrorResultEcho(err) ? ((turnEnd as ChatTurnEnd | null)?.outcome ?? null) : null;
+    const echoedEnd = isErrorResultEcho(err) ? (turnEnd as ChatTurnEnd | null) : null;
+    const reportedStop = echoedEnd?.outcome ?? null;
+    const usageLimitReached = echoedEnd?.account === "usage_limit";
     if (controller.signal.aborted) {
       // feat-abort-conversation-web PR1 (plan §1.3): the abort branch
       // splits three ways based on `controller.signal.reason`:
@@ -3069,7 +3113,7 @@ are the requirements to implement.`;
       }
       throw err;
     } else if (stoppedTurnCopy(reportedStop) !== null) {
-      // #14551 — the result branch finished this turn: our copy is sent and saved, and the conversation waits for the user.
+      // #14551: the result branch finished this turn: our copy is sent and saved, and the conversation has its status.
       log.info({ conversationId, outcome: reportedStop }, "SDK repeated the error result of a stopped turn");
     } else {
       // Sandbox-STARTUP failures surface as an SDK subprocess process.exit(1)
@@ -3124,15 +3168,22 @@ are the requirements to implement.`;
         // workspace context.
         reportMissingByokKey(err);
         Sentry.captureException(err);
-      } else if (!isLeaseRefusalReported(err) && reportedStop === null) {
+      } else if (!isLeaseRefusalReported(err) && !usageLimitReached) {
         // #11086/#11599: an unusable stored credential or an unresolved authentication mode was already reported by the lease
         // (feature byok-lease, closed class only); a second raw capture would double the Sentry count for one failed turn
         // (the cc path skips its mirror the same way).
         Sentry.captureException(err);
       }
-      if (reportedStop !== null) {
-        // WARN without `err`: an ERROR line with one is a second Sentry event.
-        log.warn({ userIdHash: hashUserId(userId), conversationId, outcome: reportedStop }, "Session ended by an error result");
+      if (usageLimitReached) {
+        // WARN without `err`: an ERROR line with one is a Sentry event, with the vendor's text in it.
+        log.warn(
+          {
+            userIdHash: hashUserId(userId),
+            conversationId,
+            account: "usage_limit",
+          },
+          "Session ended by the founder's own API usage limit",
+        );
       } else {
         logSessionFailure(log, err, { userId, conversationId }, {
           refused: "Session refused: stored subscription credential is not usable by the CLI",

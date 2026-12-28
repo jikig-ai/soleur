@@ -285,6 +285,41 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     expect(err).toBeDefined();
   });
 
+  it("Case 6b: a routing turn that the model refused is our text and an ordinary turn end, not internal_error (#14551)", async () => {
+    selectChapterSpy.mockResolvedValueOnce({
+      kind: "router-error",
+      reason: "API Error: Sonnet 5's safeguards flagged this message.",
+      routingCostUsd: 0.001,
+      stopped: {
+        outcome: "refused",
+        account: null,
+        failed: true,
+        model: "claude-sonnet-4-6",
+        stopReason: "refusal",
+        category: "cyber",
+        fellBack: false,
+        apiStatus: null,
+        vendorText: null,
+      },
+    });
+    const mock = createMockQuery();
+    const factory: QueryFactory = () => mock.query;
+    const runner = createSoleurGoRunner({ queryFactory: factory, now: () => 0 });
+    const turnEnds: unknown[] = [];
+    const events = { ...makeEvents(), onTextTurnEnd: (t: unknown) => void turnEnds.push(t) };
+    await runner.dispatch(baseDispatchArgs("c-refused", "go", events));
+    await flushMicrotasks(12);
+    expect(events._ended).toEqual([]);
+    expect(events._text).toEqual([
+      "Claude declined this request. Work done before this point is kept. Try rewording your message.",
+    ]);
+    expect(turnEnds).toEqual([{ authFailure: false, failed: true, status: "waiting_for_user", stopped: true }]);
+    expect(runner.activeQueriesSize()).toBe(1);
+    const reported = reportSilentFallbackSpy.mock.calls.map((c) => [c[0], c[1].op, c[1].tags?.outcome, c[1].tags?.runner]);
+    expect(reported).toEqual([[null, "chat-turn-stop", "refused", "cc-soleur-go"]]);
+    expect(JSON.stringify(reportSilentFallbackSpy.mock.calls)).not.toContain("API Error");
+  });
+
   it("Case 8a — KD-5 path mismatch with new chapters: re-routes against new outline same turn", async () => {
     // Turn 1: set up state with chapterChunkedContext at old.pdf.
     selectChapterSpy.mockResolvedValueOnce({

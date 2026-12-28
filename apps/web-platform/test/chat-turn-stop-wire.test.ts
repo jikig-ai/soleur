@@ -64,7 +64,7 @@ describe("cc runner — a turn that did not end normally (#14551)", () => {
     await t.play(f.init(), f.fallbackNotice(), f.refusalNotice(), f.refusedResult());
     expect(t.texts).toEqual([stoppedTurnCopy("refused")]);
     expect(t.order).toEqual(["onText", "onResult", "onTextTurnEnd"]);
-    expect(t.turnEnds).toEqual([{ authFailure: false, failed: true }]);
+    expect(t.turnEnds).toEqual([{ authFailure: false, failed: true, status: "waiting_for_user", stopped: true }]);
     expect(stopEvents()).toEqual([
       { outcome: "refused", stop_reason: "refusal", category: "cyber", model: AGENT_DEFAULT_MODEL, runner: "cc-soleur-go" },
     ]);
@@ -77,7 +77,7 @@ describe("cc runner — a turn that did not end normally (#14551)", () => {
     const t = await start();
     await t.play(f.init(), f.answer("part one."), f.answer("part two."), f.cutNotice(), f.cutResult());
     expect(t.texts).toEqual(["part one.", "part two.", `part two.\n\n${stoppedTurnCopy("cut")}`]);
-    expect(t.turnEnds).toEqual([{ authFailure: false, failed: true }]);
+    expect(t.turnEnds).toEqual([{ authFailure: false, failed: true, status: "waiting_for_user", stopped: true }]);
     expect(stopEvents()).toEqual([{ outcome: "cut", stop_reason: "max_tokens", model: AGENT_DEFAULT_MODEL, runner: "cc-soleur-go" }]);
   });
 
@@ -132,14 +132,82 @@ describe("cc runner — a turn that did not end normally (#14551)", () => {
     ]);
   });
 
-  it("rejected: the text is as before, one event, no 'finished'", async () => {
+  it.each([
+    ["rejected", 400, {}],
+    ["errored", 403, { api_status: "403" }],
+    ["errored", 529, { api_status: "5xx" }],
+  ] as const)("%s (%i): our copy under the partial answer, one event, the conversation failed", async (outcome, status, more) => {
     const t = await start();
-    await t.play(f.init(), f.badRequestNotice(), f.badRequestResult());
-    expect(t.texts).toEqual([f.VENDOR_400_TEXT]);
-    expect(t.turnEnds).toEqual([{ authFailure: false, failed: true }]);
-    expect(stopEvents()).toEqual([
-      { outcome: "rejected", stop_reason: "unknown", model: AGENT_DEFAULT_MODEL, runner: "cc-soleur-go" },
-    ]);
+    await t.play(f.init(), f.answer("part"), ...f.apiError(status));
+    expect(t.texts.at(-1)).toBe(`part\n\n${stoppedTurnCopy(outcome)}`);
+    expect(JSON.stringify(t.texts)).not.toContain("API Error");
+    expect(t.turnEnds).toEqual([{ authFailure: false, failed: true, status: "failed", stopped: true }]);
+    expect(stopEvents()).toEqual([{ outcome, stop_reason: "unknown", model: AGENT_DEFAULT_MODEL, runner: "cc-soleur-go", ...more }]);
+  });
+
+  it.each([
+    ["billing", f.outOfCredit(), f.CREDIT_TEXT],
+    ["usage limit", f.usageLimit(), f.USAGE_LIMIT_TEXT],
+  ] as const)("%s: the message is kept, under the partial answer, with no event", async (_name, frames, text) => {
+    const t = await start();
+    await t.play(f.init(), f.answer("part"), ...frames);
+    expect(t.texts.at(-1)).toBe(`part\n\n${text}`);
+    expect(t.turnEnds).toEqual([{ authFailure: false, failed: true, status: "failed", stopped: true }]);
+    expect(stopEvents()).toEqual([]);
+    expect(JSON.stringify([mockReport.mock.calls, mockWarn.mock.calls])).not.toContain(text);
+  });
+
+  it("a sign-in failure keeps its text, under the partial answer, and the dispatcher learns that it is one", async () => {
+    const t = await start();
+    await t.play(f.init(), f.answer("part"), ...f.signInFailure());
+    expect(t.texts.at(-1)).toMatch(/^part\n\n\S/);
+    expect(t.texts.at(-1)).not.toContain(f.SIGN_IN_TEXT);
+    expect(t.turnEnds).toEqual([{ authFailure: true, failed: true }]);
+    expect(stopEvents()).toEqual([]);
+  });
+
+  it("a text that a retry withdrew leaves the bubble at once, and does not come back under our copy", async () => {
+    const t = await start();
+    await t.play(f.init(), f.namedAnswer("Partial A.", "1"), f.retryInstruction("msg-1"));
+    expect(t.texts).toEqual(["Partial A.", ""]);
+    await t.play(f.refusalNotice(), f.refusedResult());
+    expect(t.texts.at(-1)).toBe(stoppedTurnCopy("refused"));
+  });
+
+  it("a turn that ends after the next message was sent says so, and the next turn does not", async () => {
+    const t = await start();
+    await t.play(f.init(), f.answer("part"));
+    await t.dispatch();
+    await t.play(...f.apiError(529));
+    expect(t.turnEnds).toEqual([{ authFailure: false, failed: true, status: "failed", stopped: true, replaced: true }]);
+    await t.play(f.init(), f.refusalNotice(), f.refusedResult());
+    expect(t.turnEnds.at(-1)).toEqual({ authFailure: false, failed: true, status: "waiting_for_user", stopped: true });
+  });
+
+  it("messages between two turns do not make the next turn look replaced", async () => {
+    const t = await start();
+    await t.play(f.init(), f.answer("fine"), f.result(), { type: "system", subtype: "session_state_changed", session_id: "sess-1" } as never);
+    await t.dispatch();
+    await t.play(f.init(), f.refusalNotice(), f.refusedResult());
+    expect(t.turnEnds.at(-1)).toEqual({ authFailure: false, failed: true, status: "waiting_for_user", stopped: true });
+  });
+
+  it("a stop after a fallback carries it on the one event, beside the crossing of the cap", async () => {
+    const extras = () =>
+      [...mockReport.mock.calls, ...mockWarn.mock.calls].filter((c) => c[1]?.op === CHAT_TURN_STOP_OP).map((c) => [c[1].tags.outcome, c[1].extra]);
+    const refused = await start();
+    await refused.play(f.init(), f.fallbackNotice(), f.refusalNotice(), f.refusedResult());
+    expect(extras()).toEqual([["refused", { conversationId: "conv-stop", fellBack: true }]]);
+
+    vi.clearAllMocks();
+    const both = await start(0.01);
+    await both.play(f.init(), f.fallbackNotice(), f.refusalNotice(), f.refusedResult());
+    expect(extras()).toEqual([["refused", { conversationId: "conv-stop", capped: true, fellBack: true }]]);
+
+    vi.clearAllMocks();
+    const capped = await start(0.01);
+    await capped.play(f.init(), f.fallbackNotice(), f.answer("ok", f.CLI_FALLBACK_MODEL), f.result());
+    expect(extras()).toEqual([["capped", { conversationId: "conv-stop", fellBack: true }]]);
   });
 
   it("an ordinary turn reports nothing and hands the cost marker its model", async () => {
@@ -157,7 +225,8 @@ describe("cc runner — a turn that did not end normally (#14551)", () => {
     vi.clearAllMocks();
     const capped = await start(0.01);
     await capped.play(f.init(), f.answer("fine"), f.result());
-    expect(capped.turnEnds).toEqual([{ authFailure: false }]);
+    // The answer is complete, and the conversation waits for the founder's word on the cap.
+    expect(capped.turnEnds).toEqual([{ authFailure: false, status: "waiting_for_user" }]);
     expect(stopEvents()).toEqual([
       { outcome: "capped", stop_reason: "end_turn", model: AGENT_DEFAULT_MODEL, runner: "cc-soleur-go" },
     ]);

@@ -1988,7 +1988,9 @@ describe("pin-leader-prompt — one prompt for the whole run (ADR-042 §I4)", ()
   });
 
   it("a pinned tool that the live module dropped returns an error result and never runs", async () => {
-    const without = LEADER_PROMPTS[CLS].tools.filter((t) => t.name !== "createComment");
+    const kept = LEADER_PROMPTS[CLS].tools.filter((t) => t.name !== "createComment");
+    // The new tool is not in the pin, so the model must not be told about it.
+    const without = [...kept, { ...kept[0], name: "addLabels" }] as typeof kept;
     await withLiveModule({}, async () => {
       const captured = capture([endTurnResponse({ tools: [comment("1")] }), endTurnResponse()], (n) => {
         if (n === 1) LEADER_PROMPTS[CLS].tools = without;
@@ -1999,7 +2001,23 @@ describe("pin-leader-prompt — one prompt for the whole run (ADR-042 §I4)", ()
       expect(createGitHubAppClientSpy).not.toHaveBeenCalled();
       const results = captured[1].messages.at(-1)?.content as Record<string, unknown>[];
       expect(results).toEqual([
-        expect.objectContaining({ type: "tool_result", tool_use_id: "tu_0", is_error: true }),
+        {
+          type: "tool_result",
+          tool_use_id: "tu_0",
+          is_error: true,
+          content: JSON.stringify({
+            error:
+              "tool createComment was removed during this run and will not come back. Do not call it again. " +
+              "Still available: createPullRequestReviewComment",
+          }),
+        },
+      ]);
+      // Once per call, although the handler replays after every step.
+      const withdrawn = warnSilentFallbackSpy.mock.calls.filter(
+        (c) => (c[1] as { op?: string }).op === "leader-tool-withdrawn",
+      );
+      expect(withdrawn).toEqual([
+        [null, expect.objectContaining({ feature: "spawn-agent", tags: { tool: "createComment" } })],
       ]);
       // The model still sees the tool it was given, so the prefix does not change.
       expect(captured[1].tools).toEqual(captured[0].tools);
@@ -2032,6 +2050,129 @@ describe("pin-leader-prompt — one prompt for the whole run (ADR-042 §I4)", ()
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+});
+
+// --- A failure after a tool ran (Undo, and the model that answered) ---------------
+
+describe("a run that fails after it wrote to GitHub", () => {
+  const CLS = "engineering.pr_review_pending";
+  const COMMENT_TURN = endTurnResponse({
+    tools: [
+      { name: "createComment", input: { owner: "acme", repo: "repo", issue_number: 7, body: "hi" } },
+    ],
+  });
+  const stop = (stopReason: string) => ({ ...endTurnResponse(), stop_reason: stopReason });
+
+  /** Replays after every step, as Inngest does, so nothing kept outside a step's result survives. */
+  async function run(memo: StepMemo = new Map()) {
+    const { agentOnSpawnRequestedHandler } = await import(
+      "@/server/inngest/functions/agent-on-spawn-requested"
+    );
+    const out = await runLikeInngest(
+      ({ step }) =>
+        agentOnSpawnRequestedHandler({ event: makeEvent({ sourceRef: "pr-acme:repo:7" }), step, logger }),
+      { maxAttempts: 1, memo, maxInvocations: 100 },
+    );
+    return { out, memo, maxInvocations: 100 };
+  }
+
+  const failureWrites = () =>
+    updateCalls
+      .map((u) => u.patch as Record<string, unknown>)
+      .filter((p) => p.failure_reason !== undefined);
+
+  it.each<[string, () => void]>([
+    ["leader_refused", () => anthropicCreateSpy.mockResolvedValueOnce(stop("refusal"))],
+    ["leader_response_truncated", () => anthropicCreateSpy.mockResolvedValueOnce(stop("max_tokens"))],
+    ["anthropic_request_rejected", () => anthropicCreateSpy.mockRejectedValueOnce(apiError(400))],
+    ["anthropic_timeout", () => anthropicCreateSpy.mockRejectedValueOnce(apiError(529))],
+    [
+      "leader_tool_invalid",
+      () => anthropicCreateSpy.mockResolvedValueOnce(endTurnResponse({ tools: [{ name: "addLabels", input: {} }] })),
+    ],
+    ["byok_cap_exceeded", () => { capRpcResult = { cumulativeCents: 9999, killTripped: true }; }],
+    ["cap_check_unavailable", () => { capRpcThrows = new Error("db"); }],
+    ["cost_ceiling_exceeded", () => { cumulativeCostCents = 9999; }],
+    [
+      "cancelled_by_operator",
+      () => {
+        actionSendsSelectResult = {
+          data: { cancellation_requested_at: "2026-12-28T00:00:00Z", clicked_at: "2026-12-28T00:00:00Z" },
+          error: null,
+        };
+      },
+    ],
+    ["leader_max_turns_exceeded", () => anthropicCreateSpy.mockResolvedValue(COMMENT_TURN)],
+  ])("%s on turn 2 stores the comment's handle and its URL with the reason", async (reason, breakTurn2) => {
+    anthropicCreateSpy.mockImplementationOnce(async () => {
+      breakTurn2();
+      return COMMENT_TURN;
+    });
+    const { out } = await run();
+    expect(out.value).toEqual({ acknowledged: false, failureReason: reason });
+    const comments = toolInvocations.length;
+    expect(comments).toBe(reason === "leader_max_turns_exceeded" ? 8 : 1);
+    const handle = { kind: "pr_comment", owner: "acme", repo: "repo", commentId: 42, issueNumber: 7 };
+    expect(failureWrites()).toEqual([
+      {
+        failure_reason: reason,
+        reversal_handles: Array(comments).fill(handle),
+        artifact_url: "https://github.com/acme/repo/issues/7#issuecomment-42",
+      },
+    ]);
+    // What the Today card makes of that row.
+    const { deriveTodayCardState } = await import("@/components/dashboard/today-card-state-matrix");
+    const row = {
+      undone_at: null,
+      acknowledged_at: null,
+      cancellation_requested_at: null,
+      current_turn: 2,
+      ...failureWrites()[0],
+    };
+    expect(deriveTodayCardState(row as never)).toMatchObject({ kind: "failure_with_artifact", showUndo: true });
+  });
+
+  it("a failed acknowledgment write keeps the handle too", async () => {
+    const error = new StepError("mark-acknowledged", { name: "Error", message: "db" });
+    anthropicCreateSpy.mockResolvedValueOnce(COMMENT_TURN).mockResolvedValueOnce(endTurnResponse());
+    const { out } = await run(new Map([["mark-acknowledged", { ok: false, error }]]));
+    expect(out.value).toEqual({ acknowledged: false, failureReason: "acknowledgment_persist_failed" });
+    expect(failureWrites()).toEqual([
+      expect.objectContaining({ reversal_handles: [expect.objectContaining({ commentId: 42 })] }),
+    ]);
+  });
+
+  it("without a handle the write holds the reason only", async () => {
+    anthropicCreateSpy.mockResolvedValueOnce(stop("refusal"));
+    await run();
+    expect(failureWrites()).toEqual([{ failure_reason: "leader_refused" }]);
+  });
+
+  // A deploy between the answer and the report changes the live model. The report names the model that answered.
+  it.each<[string, unknown]>([
+    ["leader_refused", { ...stop("refusal"), model: "claude-haiku-5-5" }],
+    ["leader_tool_invalid", { ...endTurnResponse({ tools: [{ name: "addLabels", input: {} }] }), model: "claude-haiku-5-5" }],
+  ])("%s is reported with the model in the memoized response", async (reason, response) => {
+    anthropicCreateSpy.mockResolvedValueOnce(response);
+    await run();
+    expect(deadletterTags()).toMatchObject({ reason, model: "claude-haiku-5-5" });
+  });
+
+  it("a rejected request is reported with the model it asked for", async () => {
+    anthropicCreateSpy.mockRejectedValueOnce(apiError(400));
+    const { memo } = await run();
+    const live = LEADER_PROMPTS[CLS];
+    const before = live.model;
+    warnSilentFallbackSpy.mockClear();
+    reportSilentFallbackSpy.mockClear();
+    try {
+      live.model = LEADER_PROMPTS["triage.p0p1_issue"].model;
+      await run(memo);
+    } finally {
+      live.model = before;
+    }
+    expect(deadletterTags()).toMatchObject({ reason: "anthropic_request_rejected", model: before });
   });
 });
 

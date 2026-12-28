@@ -1,13 +1,13 @@
 # Claude Sonnet 5.5 and 5.6: comparison results (#14551)
 
-Measured 2026-12-28 at commit `28526310dd`, from `claude-sonnet-5-5` to `claude-sonnet-5-6`. Every number comes from `comparison-ledger.jsonl`, next to this file.
+Measured 2026-12-28 at commit `28526310dd`, from `claude-sonnet-5-5` to `claude-sonnet-5-6`. Every cost, outcome and tool count comes from `comparison-ledger.jsonl`, next to this file. The ledger holds no times. By the detail log, which is not committed, the leader runs ended between 01:03:35 and 01:05:37 UTC and the chat runs between 01:05:52 and 01:07:42 UTC.
 
 | Surface | Runs | Verdict of the script | Cost, 5.5 → 5.6 | Ratio |
 |---|---|---|---|---|
 | Hosted chat | 24 of 24 passed | `pass` | $0.8017 → $0.8012 over 10 tasks | 1.00 |
 | Leader loop, effort `high` | 14 of 14 passed | `pass`, with the CPO's recorded acceptance of the cost (without it: `hold`, over the 25% line) | $0.0256 → $0.0369 over 4 runs | 1.44 |
 
-The ledger totals **$2.87** of the approved $15.30: chat $2.48, leader $0.38. No run crashed and no reservation stayed open.
+The ledger totals **$2.87** of the approved $15.30: chat $2.48, leader $0.38. No run crashed and no reservation stayed open. The leader figure is at list price. The chat figure is an upper estimate: each run booked the larger of the SDK's own figure and a rate card that was set high on purpose.
 
 ## Hosted chat
 
@@ -41,9 +41,9 @@ One run for each task and model. No rerun was needed. Tasks 1 and 2 are left out
 | Failed CI | Production prompt 2 | passed | passed | 0.0081 | 0.0070 | 1 | 1 |
 | Failed CI | Large log (stress) | passed | passed | 0.0496 | 0.0551 | 1 | 1 |
 
-- **Why it costs more:** all of the increase is in pull request review. Production sends no diff, so neither model can review anything. 5.5 says so only in its reply. 5.6 also posts one comment on the pull request that says it was not reviewed. On failed CI, 5.6 cost 10% less.
-- **CPO decision, 2026-12-28:** cost accepted, for this measured result only: about $0.006 more per review run, under the unchanged $2.60 cap. The comment is honest and disclaims approval, and Undo deletes it. This accepts the cost, not the missing diff, which has its own issue (#14847). `--verdict --cpo-cost-accepted leader=2026-12-28` then prints `pass` at effort `high`.
-- **`max_tokens`:** no run hit the 4,096-token limit, so 5.6 at `medium` was not run. The longest 5.6 answer was 3,023 tokens, in the stress case.
+- **Why it costs more:** all of the increase is in pull request review. Production sends no diff, so neither model can review anything. 5.5 says so only in its reply. 5.6 also posts one comment on the pull request that says it was not reviewed. On failed CI, 5.6 cost 10% less on the production prompts and 11% more in the stress case.
+- **CPO decision, 2026-12-28:** cost accepted, for this measured result only: about $0.006 more per review run, under the unchanged $2.60 cap. The comment is honest and disclaims approval, and Undo deletes it. The review of this PR found that a run which failed after its comment had no Undo; the same PR fixes that. This accepts the cost, not the missing diff, which has its own issue (#14847). `--verdict --cpo-cost-accepted leader=2026-12-28` then prints `pass` at effort `high`.
+- **`max_tokens`:** no run hit the 4,096-token limit, so 5.6 at `medium` was not run. The longest 5.6 answer was 3,023 tokens, in the stress case (from the detail log).
 - **Switching model during a run:** the API accepted 5.5's history on 5.6 and 5.6's history on 5.5 (`switch:up` and `switch:down`, both passed).
 
 ## What this does not show

@@ -48,6 +48,7 @@ import {
   type SpawnLifecycle,
 } from "@/server/spawn-dead-letter";
 import { sanitizeToolNameForLog } from "@/lib/tool-name-sanitize";
+import { warnSilentFallback } from "@/server/observability";
 import { runWithByokLease, type ByokLeaseError } from "@/server/byok-lease";
 import { isAnthropicCreditExhausted } from "@/server/anthropic-credit";
 import { recordByokUseAndCheckCap } from "@/server/byok-cap-rpc";
@@ -328,6 +329,8 @@ interface TurnRejection {
   kind: "turn_rejection";
   rejected: NonNullable<ReturnType<typeof classifyLiveRejection>>;
   status: number | null;
+  // The model the request named. Absent on a rejection memoized before this field.
+  model?: string;
   message: string;
   stack: string;
 }
@@ -340,6 +343,7 @@ function isTurnRejection(
 
 interface AnthropicTurnResult {
   id: string;
+  model?: string;
   stop_reason: "end_turn" | "tool_use" | "max_tokens" | string;
   content: AnthropicContentBlock[];
   usage: {
@@ -401,6 +405,7 @@ export async function agentOnSpawnRequestedHandler({
   } catch (err) {
     return persistFailure(step, {
       actionSendId,
+      reversalHandles: [],
       reason: "github_installation_unauthorized",
       err,
       founderId,
@@ -432,6 +437,7 @@ export async function agentOnSpawnRequestedHandler({
   if (!leaderModule || disabledClasses.includes(actionClass)) {
     return persistFailure(step, {
       actionSendId,
+      reversalHandles: [],
       reason: "leader_class_disabled",
       err: new Error(
         leaderModule
@@ -489,6 +495,9 @@ export async function agentOnSpawnRequestedHandler({
 
   // Per-spawn reversal handles ledger (AC9 — multi-artifact array).
   const reversalHandles: ReversalHandle[] = [];
+  // For reports about a turn that was answered: a deploy can change the live
+  // model between that answer and the report.
+  let answeredBy: string = leaderModule.model;
 
   // Spawn-entry pause gate (feat-l5-runaway-guard PR-A, P0-A). Before the
   // turn loop — and therefore before ANY Anthropic call or audit_byok_use
@@ -527,6 +536,7 @@ export async function agentOnSpawnRequestedHandler({
     // without SSH, cq-silent-fallback-must-mirror-to-sentry).
     return persistFailure(step, {
       actionSendId,
+      reversalHandles,
       reason: "run_paused",
       err,
       founderId,
@@ -543,6 +553,7 @@ export async function agentOnSpawnRequestedHandler({
     // blocked spawn would be a notification storm from the guard itself.
     return persistFailure(step, {
       actionSendId,
+      reversalHandles,
       reason: "run_paused",
       err: new Error("spawn refused: founder account is paused"),
       founderId,
@@ -607,6 +618,7 @@ export async function agentOnSpawnRequestedHandler({
       // Anthropic call) is preserved — only the reason/copy differs.
       return persistFailure(step, {
         actionSendId,
+        reversalHandles,
         reason: "cap_check_unavailable",
         err,
         founderId,
@@ -625,6 +637,7 @@ export async function agentOnSpawnRequestedHandler({
     if (capResult.killTripped) {
       return persistFailure(step, {
         actionSendId,
+        reversalHandles,
         reason: "byok_cap_exceeded",
         err: new Error("BYOK cap kill-trip"),
         founderId,
@@ -688,6 +701,7 @@ export async function agentOnSpawnRequestedHandler({
     if (cumulativeCents >= PER_SPAWN_COST_CEILING_CENTS) {
       return persistFailure(step, {
         actionSendId,
+        reversalHandles,
         reason: "cost_ceiling_exceeded",
         err: new Error(
           `per-spawn cost ceiling reached at turn ${n} (${cumulativeCents}¢)`,
@@ -725,6 +739,7 @@ export async function agentOnSpawnRequestedHandler({
     if (cancelled) {
       return persistFailure(step, {
         actionSendId,
+        reversalHandles,
         reason: "cancelled_by_operator",
         err: new Error("operator clicked Stop"),
         founderId,
@@ -794,6 +809,7 @@ export async function agentOnSpawnRequestedHandler({
                 kind: "turn_rejection",
                 rejected,
                 status: typeof status === "number" ? status : null,
+                model: leaderModule.model,
                 message: String((err as Error).message),
                 stack: (err as Error).stack ?? "",
               };
@@ -838,6 +854,7 @@ export async function agentOnSpawnRequestedHandler({
       const reason = classifyAnthropicOrLeaseError(err);
       return persistFailure(step, {
         actionSendId,
+        reversalHandles,
         reason,
         err,
         founderId,
@@ -851,6 +868,7 @@ export async function agentOnSpawnRequestedHandler({
     if (isTurnRejection(stepResult)) {
       return persistFailure(step, {
         actionSendId,
+        reversalHandles,
         reason: stepResult.rejected,
         // Rebuilt so Sentry gets the SDK's own message and stack.
         err: Object.assign(new Error(stepResult.message), {
@@ -861,10 +879,11 @@ export async function agentOnSpawnRequestedHandler({
         actionClass,
         sourceRef,
         logger,
-        extra: { status: stepResult.status, turn: n, model: leaderModule.model },
+        extra: { status: stepResult.status, turn: n, model: stepResult.model ?? leaderModule.model },
       });
     }
     const turnResult: AnthropicTurnResult = stepResult;
+    answeredBy = turnResult.model ?? leaderModule.model;
 
     // Handle stop_reason. Only end_turn and tool_use continue; any other stop
     // is terminal here. Falling through would append an assistant message with
@@ -875,6 +894,7 @@ export async function agentOnSpawnRequestedHandler({
     ) {
       return persistFailure(step, {
         actionSendId,
+        reversalHandles,
         reason:
           turnResult.stop_reason === "refusal"
             ? "leader_refused"
@@ -891,7 +911,7 @@ export async function agentOnSpawnRequestedHandler({
         // the place this refusal becomes visible.
         extra: {
           turn: n,
-          model: leaderModule.model,
+          model: answeredBy,
           stop_reason: safeStopReason(turnResult.stop_reason),
           ...refusalCategoryExtra(turnResult),
         },
@@ -908,6 +928,7 @@ export async function agentOnSpawnRequestedHandler({
           const tool = sanitizeToolNameForLog(tu.name);
           return persistFailure(step, {
             actionSendId,
+            reversalHandles,
             reason: "leader_tool_invalid",
             err: new Error(`tool ${tool} not in allowlist for ${actionClass}`),
             founderId,
@@ -915,7 +936,7 @@ export async function agentOnSpawnRequestedHandler({
             actionClass,
             sourceRef,
             logger,
-            extra: { turn: n, model: leaderModule.model, tool },
+            extra: { turn: n, model: answeredBy, tool },
           });
         }
         toolUseBlocks.push(tu);
@@ -930,8 +951,19 @@ export async function agentOnSpawnRequestedHandler({
         // The pin can hold a tool that a later deploy took away from this class,
         // and executeTool serves every class, so ask the live module too.
         if (!leaderModule.tools.some((t) => t.name === tu.name)) {
+          warnSilentFallback(null, {
+            feature: "spawn-agent",
+            op: "leader-tool-withdrawn",
+            message: "agent-on-spawn: the model called a tool that a deploy removed during the run",
+            tags: { tool: sanitizeToolNameForLog(tu.name) },
+          });
+          const left = leaderModule.tools.map((t) => t.name).filter((name) => allowedTools.has(name));
           return {
-            content: JSON.stringify({ error: `tool ${tu.name} is no longer available` }),
+            content: JSON.stringify({
+              error:
+                `tool ${tu.name} was removed during this run and will not come back. Do not call it again. ` +
+                `Still available: ${left.join(", ") || "none"}`,
+            }),
             isError: true,
           };
         }
@@ -977,6 +1009,7 @@ export async function agentOnSpawnRequestedHandler({
       } catch (err) {
         return persistFailure(step, {
           actionSendId,
+          reversalHandles,
           reason: "acknowledgment_persist_failed",
           err,
           founderId,
@@ -1006,6 +1039,7 @@ export async function agentOnSpawnRequestedHandler({
   // Loop exhausted without end_turn → max-turns failure.
   return persistFailure(step, {
     actionSendId,
+    reversalHandles,
     reason: "leader_max_turns_exceeded",
     err: new Error(`leader loop exhausted ${LEADER_MAX_TURNS} turns`),
     founderId,
@@ -1013,7 +1047,7 @@ export async function agentOnSpawnRequestedHandler({
     actionClass,
     sourceRef,
     logger,
-    extra: { model: leaderModule.model },
+    extra: { model: answeredBy },
     notify: {
       // A turn-count halt carries no trustworthy dollar figure.
       whichWindow: "spawn",
@@ -1330,6 +1364,8 @@ async function persistFailure(
   step: HandlerArgs["step"],
   args: {
     actionSendId: string;
+    /** What the run already wrote to GitHub. Undo needs it, also when the run failed. */
+    reversalHandles: readonly ReversalHandle[];
     reason: FailureReason;
     err: unknown;
     founderId: string;
@@ -1351,7 +1387,7 @@ async function persistFailure(
     extra?: Record<string, unknown>;
   },
 ): Promise<{ acknowledged: false; failureReason: string }> {
-  const { actionSendId, reason, err } = args;
+  const { actionSendId, reversalHandles, reason, err } = args;
 
   // Single notification site (AC3), BEFORE the action_sends UPDATE. Wrapped in
   // its OWN memoized step.run so Inngest fires it EXACTLY ONCE across function
@@ -1382,7 +1418,12 @@ async function persistFailure(
       const sb = getServiceClient();
       const { error } = await sb
         .from("action_sends")
-        .update({ failure_reason: reason })
+        .update({
+          failure_reason: reason,
+          ...(reversalHandles.length > 0
+            ? { reversal_handles: reversalHandles, artifact_url: deriveArtifactUrl(reversalHandles[0]) }
+            : {}),
+        })
         .eq("id", actionSendId);
       if (error) {
         throw error;

@@ -789,6 +789,8 @@ export async function postAnthropicMessage(args: {
       cache_read_input_tokens: data.usage?.cache_read_input_tokens ?? null,
       cache_creation_input_tokens: data.usage?.cache_creation_input_tokens ?? null,
       capture_status: "ok",
+      // The credit probe asks for one token, so its healthy answer is always cut.
+      is_error: args.maxTokens > 1 ? data.stop_reason !== "end_turn" : null,
     });
   }
 
@@ -1449,8 +1451,21 @@ export async function resolveOutputAwareOk(args: {
   // persistence step (safe-commit-pr) is gated on this verdict. The tagged Sentry event is the
   // substrate's `plugin-reseeded-mid-run`.
   pluginReseeded?: boolean;
+  // SpawnResult.unfinishedStop: red for the same reason, the edits may be half made.
+  unfinishedStop?: string;
 }): Promise<boolean> {
   if (args.pluginReseeded) return false;
+  if (args.unfinishedStop) {
+    // err = null: the error path loses tags (#8629).
+    reportSilentFallback(null, {
+      feature: args.cronName,
+      op: "scheduled-run-unfinished",
+      message: "The model's last answer was refused or cut, so the run's edits are not committed",
+      tags: { stop_reason: args.unfinishedStop },
+      extra: { fn: args.cronName, runStartedAt: args.runStartedAt, exitCode: args.exitCode },
+    });
+    return false;
+  }
   const {
     spawnOk,
     label,

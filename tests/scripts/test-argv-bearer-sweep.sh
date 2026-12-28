@@ -754,7 +754,8 @@ SELFTEST_PASSES=0
 #   drop-the--I mutation row (02-s2a-hmac.sh loops `seq 1 20`). Measured (829 passed, 0 failed).
 # 829 -> 830 at #13311 (kb-semantic-oom-soak-13311 joins DELEGATED_MANIFEST, owned by its own .test.sh): one delegation row. Measured (830 passed, 0 failed).
 # 830 -> 831 at #13327 (the S4 manifest's image-mirror glob is pinned to exactly one tracked script): one cardinality row. Measured (831 passed, 0 failed).
-EXPECTED_TESTS=831
+# 831 -> 832 at #14551 (claude-5-6-watch-14844 joins DELEGATED_MANIFEST, owned by its own .test.sh): one delegation row. Measured (832 passed, 0 failed).
+EXPECTED_TESTS=832
 REAL=$((pass + fail - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$EXPECTED_TESTS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s rows ran, floor is %s -- rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$EXPECTED_TESTS" >&2
