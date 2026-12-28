@@ -7226,6 +7226,9 @@ if want_scripts; then
   run_suite "tests/scripts/web1-ac2-wire-proof" bash tests/scripts/test-web1-ac2-wire-proof.sh
   # (Ref #14081, Gate G4 PR-2) Manual-only AP-024 web1-host-replace verification workflow + real-step suite.
   run_suite "tests/scripts/web1-host-replace-workflow" bash tests/scripts/test-web1-host-replace-workflow.sh
+  # (Ref #14081, Gate G1 Layer 2) Disposable Hetzner LUKS rehearsal plan-shape/parity gate and AP-024 workflow suites.
+  run_suite "tests/scripts/web1-luks-rehearsal-plan-shape" bash tests/scripts/test-web1-luks-rehearsal-plan-shape.sh
+  run_suite "tests/scripts/web1-luks-rehearsal-workflow" bash tests/scripts/test-web1-luks-rehearsal-workflow.sh
   # (#13351, Guard 4) The serve-only pre-dispatch audit gate of cf-lb-overlay.yml and its workflow step body.
   # scripts/*.test.sh is not globbed, so this line is its only registration.
   run_suite "scripts/cf-lb-predispatch-audit-check" bash scripts/cf-lb-predispatch-audit-check.test.sh

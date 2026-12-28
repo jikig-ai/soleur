@@ -6525,3 +6525,21 @@ AFFECTED_TESTS_SCRIPTS_WEB1_HOST_REPLACE_WORKFLOW_PATHS=(
   "tests/scripts/test-web1-host-replace-workflow.sh"
   "scripts/lib/test-affected-paths.sh"
 )
+
+# tests/scripts/test-web1-luks-rehearsal-plan-shape.sh (Ref #14081, Gate G1 Layer 2 plan-shape & parity gate)
+AFFECTED_TESTS_SCRIPTS_WEB1_LUKS_REHEARSAL_PLAN_SHAPE_PATHS=(
+  "scripts/web1-luks-rehearsal-plan-shape.sh"
+  "tests/scripts/lib/web1-luks-rehearsal-gate.sh"
+  "tests/scripts/test-web1-luks-rehearsal-plan-shape.sh"
+  "infra/web1-luks-rehearsal/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-luks-rehearsal-workflow.sh (Ref #14081, Gate G1 Layer 2 AP-024 rehearsal workflow)
+AFFECTED_TESTS_SCRIPTS_WEB1_LUKS_REHEARSAL_WORKFLOW_PATHS=(
+  ".github/workflows/web1-luks-rehearsal.yml"
+  "scripts/web1-luks-rehearsal-plan-shape.sh"
+  "infra/web1-luks-rehearsal/"
+  "tests/scripts/test-web1-luks-rehearsal-workflow.sh"
+  "scripts/lib/test-affected-paths.sh"
+)

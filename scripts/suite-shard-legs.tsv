@@ -895,6 +895,8 @@ tests/scripts/web1-host-quiesce-workflow	8
 tests/scripts/web1-host-replace-workflow	8
 tests/scripts/web1-hostkey-gate	8
 tests/scripts/web1-hostkey-workflow	8
+tests/scripts/web1-luks-rehearsal-plan-shape	8
+tests/scripts/web1-luks-rehearsal-workflow	8
 tests/scripts/web1-mgmt-failover-gate	8
 tests/scripts/web1-mgmt-failover-workflow	8
 tests/scripts/web1-quiesce-gate	8
