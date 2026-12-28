@@ -259,7 +259,7 @@ RUN deb="/tmp/gh_${GH_VERSION}_linux_amd64.deb" \
          && echo "${GH_DEB_SHA256}  $deb" | sha256sum -c - \
          && apt-get install -y --no-install-recommends "$deb" \
          && gh --version | grep -F "gh version ${GH_VERSION} "; } \
-       || { echo "::error::SOLEUR_GH_INSTALL_FAILED requested=${GH_VERSION}: the GitHub CLI was not installed, see the error above"; exit 1; } \
+       || { echo "::error::SOLEUR_GH_INSTALL_FAILED requested=${GH_VERSION}: the GitHub CLI package failed to install or has another version"; exit 1; } \
     && echo "SOLEUR_GH_INSTALLED version=$(gh --version | head -1)" \
     && rm -rf "$deb" /var/lib/apt/lists/*
 
@@ -623,7 +623,7 @@ RUN set -eu; d=/etc/claude-code; f="$d/managed-settings.json"; \
 # identity is kept equal to it for any other process in the image (asserted in test/dockerfile-git-version-floor.test.ts).
 RUN git config --global user.name "github-actions[bot]" \
     && git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
-# The gh a session runs is still the one checked above: no later step put another one in its place or before it on PATH.
+# The gh a session runs still has the path and version checked above: no later step put another version in its place or one before it on PATH.
 RUN { test "$(command -v gh)" = /usr/bin/gh && gh --version | grep -F "gh version ${GH_VERSION} "; } \
     || { echo "::error::SOLEUR_GH_REPLACED expected=${GH_VERSION} found=$(command -v gh)"; exit 1; }
 

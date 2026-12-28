@@ -221,17 +221,17 @@ export function redactGithubSourcedText(
 }
 
 /**
- * Command-shaped redaction wrapper used at the `command_stream` emit
- * boundary (`server/cc-dispatcher.ts`) AND as the render-time gate in
- * `components/chat/message-bubble.tsx`. Thin over `redactGithubSourcedText`
+ * Command-shaped redaction wrapper used for the command at the
+ * `command_stream` emit boundary (`server/cc-dispatcher.ts`); what the
+ * command printed goes through `redactOutputForDisplay` below. Thin over `redactGithubSourcedText`
  * — the same allowlist that now covers GitHub PATs/OAuth tokens, Stripe/
  * Anthropic/OpenAI/AWS/Slack keys, JWTs, the `GH_TOKEN=`/`*_SECRET=`
  * env-assignment shape, and the `Authorization: <scheme> <value>` header
  * literal (feat-concierge-stream-commands TR4).
  *
  * Separate named export (rather than calling `redactGithubSourcedText`
- * directly at the emit site) so the command/output redaction surface has a
- * single, greppable name for the dual-gate invariant — and so a future
+ * directly at the emit site) so the command redaction surface has a
+ * single, greppable name — and so a future
  * command-specific shape (e.g. process-substitution `@<(printf …)`) has one
  * place to land without touching the third-party-ingest signature.
  *
@@ -243,46 +243,50 @@ export function redactCommandForDisplay(command: string): string {
   return redactGithubSourcedText(command);
 }
 
-/** The terminal codes that ordinary tools print, behind their ESC: colour, cursor and erase, modes, character set, save and restore. */
-const KNOWN_CODE_RE = /^(?:\[[0-9;:]*[A-DGHJKm]|\[\?[0-9;]+[hl]|\(B|[78])/;
+const ESC = "\u001b";
+/** The terminal codes that ordinary tools print: colour, cursor and erase, modes, character set, save and restore. */
+const CODE_RE = new RegExp(`${ESC}(?:\\[[0-9;:]*[A-DGHJKm]|\\[\\?[0-9;]+[hl]|\\(B|[78])`, "g");
+/** Enough of the text behind a code to recognise a secret that starts there. */
+const SECRET_START = 256;
 
-const redactionMarks = (text: string): number => text.split("[redacted-").length;
+const redactionMarks = (text: string): string[] => redactCommandForDisplay(text).match(/\[redacted-[a-z]+\]/g) ?? [];
+
+/** Whether a secret appears once the end of a code counts as the start of the text behind it. */
+function codeTookAStart(end: string, behind: string): boolean {
+  const without = redactionMarks(behind);
+  const kinds = redactionMarks(end + behind);
+  return kinds.some((kind) => kinds.filter((k) => k === kind).length > without.filter((k) => k === kind).length);
+}
+
+function redactLineWithCodes(line: string): string {
+  const plain = line.replace(CODE_RE, "");
+  const shown = redactCommandForDisplay(plain);
+  const bounded = redactCommandForDisplay(line.replace(CODE_RE, ESC)).replaceAll(ESC, "");
+  if (plain.includes(ESC) || shown !== bounded) return "[line hidden]";
+  for (const code of line.matchAll(CODE_RE)) {
+    const end = code.index + code[0].length;
+    const behind = line.slice(end, end + 2 * SECRET_START).replace(CODE_RE, "").slice(0, SECRET_START);
+    // A to D can also be a hex digit of an id or address, with the digits before it.
+    const ends = [code[0].slice(-1), ...(/[A-D]$/.test(code[0]) ? [code[0].slice(2)] : [])];
+    if (ends.some((text) => codeTookAStart(text, behind))) return "[line hidden]";
+  }
+  return shown;
+}
 
 /**
  * `redactCommandForDisplay` for what a command PRINTED, without its terminal codes (#14892). A code hides a secret from the
  * patterns: its last letter takes the word boundary before a token, or it splits the token; and a code that was cut off takes the
- * first letter of a name such as `AWS_SECRET=` as its own last one. No single reading finds all three, so the text is redacted
- * with the codes gone, with each code as a boundary, and with each code's last letter read as text. A line is shown only if it has
- * no unknown code, the first two agree, and the third finds nothing more behind any code. (`[line hidden]` is not a
- * `[redacted-*]` mark: those name a kind of secret.)
- * Left open: a token that a code splits and that a letter, digit or `_` touches or whose first letter a cut code took.
+ * first letter of a name such as `Authorization:` as its own last one. So a line with codes is shown only if it has no unknown
+ * code, it reads the same with the codes gone and with each code as a boundary, and no code took the start of a secret. (`[line hidden]` is not
+ * a `[redacted-*]` mark: those name a kind of secret.) Cost: a coloured name with its value in another colour is hidden too.
+ * Left open: a token that a code splits and that a letter, digit or `_` touches or whose first letter a cut code took; a token
+ * behind the rest of a code whose start was cut away.
  * Not for a command an approver reads: there a dropped code could hide a part of what runs.
  */
 export function redactOutputForDisplay(output: string): string {
   if (typeof output !== "string") return "";
-  const raw = output.replaceAll("\u009b", "\u001b[");
-  if (!raw.includes("\u001b")) return redactCommandForDisplay(output);
-  const parts = raw.split("\u001b");
-  const codeLengths = parts.map((part, i) => (i === 0 ? 0 : (KNOWN_CODE_RE.exec(part)?.[0].length ?? -1)));
-  const gone = parts.map((part, i) => part.slice(Math.max(codeLengths[i]!, 0)));
-  const letterKept = parts.map((part, i) => part.slice(Math.max(codeLengths[i]! - 1, 0)));
-
-  const lines = (texts: string[], code: string): string[] => redactCommandForDisplay(texts.join(code)).split("\n");
-  const joined = lines(gone, "");
-  const bounded = lines(gone, "\u001b");
-  const asText = lines(letterKept, "\u001b");
-  const known = parts.map((part, i) => (codeLengths[i] === -1 ? `\u001b${part}` : part)).join("").split("\n");
-  if ([bounded, asText, known].some((other) => other.length !== joined.length)) return "[output hidden]";
-  return joined
-    .map((line, i) => {
-      const read = bounded[i]!.split("\u001b");
-      const found = asText[i]!.split("\u001b");
-      const safe =
-        !known[i]!.includes("\u001b") &&
-        line === read.join("") &&
-        read.length === found.length &&
-        found.every((part, k) => redactionMarks(part) <= redactionMarks(read[k]!));
-      return safe ? line : "[line hidden]";
-    })
-    .join("\n");
+  const lines = output.replaceAll("\u009b", `${ESC}[`).split("\n");
+  const shown = lines.map((line) => (line.includes(ESC) ? redactLineWithCodes(line) : line));
+  // The whole text last: some patterns run over a line end.
+  return redactCommandForDisplay(shown.join("\n"));
 }

@@ -849,7 +849,7 @@ const isGhBodyCommand = (tokens) => tokens[0] === "gh" && tokens[1] !== "api";
 // #12847 escalation — the path value of every body-file spelling argumentInjectionReason refuses:
 // `--body-file X`, `--body-file=X`, `-F X` / `-F<X>` / `-F=<X>` / `-wF X` / `-wF<X>` (gh body commands),
 // `--input[=]X`, `--recover[=]X`, `--attach[=]X`. The off-host metric (classifyNewRuleDeny) judges these values, so a secret
-// body file counts as body-file-secret-path whichever check refused the command first.
+// body file counts as body-file-secret-path whichever check refused the command first (not `--attach .env#label`: refused, not counted).
 function bodyFileValues(tokens) {
   const ghBody = isGhBodyCommand(tokens);
   const values = [];

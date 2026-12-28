@@ -185,6 +185,7 @@ describe("redactOutputForDisplay", () => {
     ["behind a two-byte code", `${ESC}7${GHS}`, "[redacted-key]"],
     ["behind an 8-bit code", `\u009b31m${GHS}`, "[redacted-key]"],
     ["behind a code that reads like an address", `${ESC}[38:2::255:100:0m${GHS}`, "[redacted-key]"],
+    ["with a coloured name and a coloured value", `${ESC}[1mGH_TOKEN=${ESC}[0m${GHS} end`, "GH_TOKEN=[redacted-key] end"],
     ["with its name and a code between them", `GH_TOKEN=${ESC}[32m${GHS}${ESC}[0m`, "GH_TOKEN=[redacted-key]"],
   ])("a token %s is redacted", (_name, output, shown) => {
     expect(redactOutputForDisplay(output)).toBe(shown);
@@ -210,14 +211,25 @@ describe("redactOutputForDisplay", () => {
     ["a flag behind a bare ESC", `${ESC}--token hunter2hunter2`],
     ["a name behind a cut code, with a coloured token before it", `${ESC}[31m${GHS} ${ESC}[Authorization: Bearer hunter2hunter2`],
     ["a token split by a code that ends in a digit", `${slack.slice(0, 4)}${ESC}8${slack.slice(4)}`],
-    ["a coloured name with a coloured value: the readings have different pieces", `${ESC}[1mGH_TOKEN=${ESC}[0mhunter2hunter2 end`],
+    ["a name behind a cut code, with an address inside the value", `${ESC}[Authorization: Bearer Zq7Xw2Kp9Lm4-192.0.2.7-Zq7Xw2Kp9Lm4`],
+    ["a name behind a cut code, with a code in the value", `${ESC}[Authorization: Bearer ${GHS}${ESC}[0m,hunter2hunter2`],
+    ["a split token whose first letter could end a rare code", `${ESC}[${GHS.slice(0, 12)}${ESC}[0m${GHS.slice(12)}`],
+    ["an id whose first digits a cut code took", `${ESC}[1234A678-1234-4abc-8def-1234567890ab`],
+    ["an address whose first digits a cut code took", `${ESC}[2001:0DB8:85a3:0000:0000:8a2e:0370:7334`],
+    ["a title code before a split token", `${ESC}]0;${GHS.slice(0, 12)}${ESC}[0m${GHS.slice(12)}`],
     ["a link code", `see ${ESC}]8;;https://a.example${ESC}\\\\here${ESC}]8;;${ESC}\\\\`],
   ])("%s: not safe to judge, so only that line is hidden", (_name, line) => {
     expect(redactOutputForDisplay(`before\n${line}\nafter`)).toBe("before\n[line hidden]\nafter");
   });
 
-  test("a mark that runs over a line end hides the whole output", () => {
-    expect(redactOutputForDisplay(`Authorization:${ESC}[0m\n Bearer ${GHS}`)).toBe("[output hidden]");
+  test("a value on the next line is redacted, and a line after it is still judged by its own codes", () => {
+    expect(redactOutputForDisplay(`Authorization:${ESC}[0m\n Bearer ${GHS}`)).toBe("Authorization: [redacted-token]");
+    expect(redactOutputForDisplay(`Authorization:\n Bearer abc\n${ESC}[0mx ${ESC}%G${GHS}`)).toBe("Authorization: [redacted-token]\n[line hidden]");
+  });
+
+  test("a coloured empty name at a line end hides that line only", () => {
+    const name = `${ESC}[32m+${ESC}[m${ESC}[32mAPI_KEY=${ESC}[m`;
+    expect(redactOutputForDisplay(`${ESC}[1ma${ESC}[m\n${name}\nb\nc`)).toBe("a\n[line hidden]\nb\nc");
   });
 
   test("a password with an address behind it does not survive", () => {
@@ -231,6 +243,7 @@ describe("redactOutputForDisplay", () => {
       "diff --git a/x b/x\n+const a = 1;",
     );
     expect(redactOutputForDisplay(`${ESC}[2K${ESC}[1A${ESC}[2Kdone${ESC}[?25h\n${ESC}[38:2::255:100:0mok${ESC}(B${ESC}[m`)).toBe("done\nok");
+    expect(redactOutputForDisplay(`${ESC}[H${ESC}[3J${ESC}[1B${ESC}[2C${ESC}[1Dready${ESC}[?25l`)).toBe("ready");
   });
 
   test("text without codes is unchanged, bracketed words included", () => {

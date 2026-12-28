@@ -13,8 +13,8 @@ const MEASURE = readFileSync(path.join(APP, "test/infra/egress-chain/measure.tes
 
 /** The instructions of a Dockerfile text: comments dropped, continuations joined. */
 const instructionsOf = (text: string): string[] => text.replace(/^\s*#.*\n/gm, "").replace(/\\\n\s*/g, " ").split("\n").filter((l) => l.trim() !== "");
-/** The usual ways to get a gh: the release download, the CLI's apt source, or the package by name. Whatever a list like this misses,
- *  the image's own last check of its gh stops (`checksGh`). */
+/** The usual ways to get a gh: the release download, the CLI's apt source, or the package by name. What a list like this misses, the
+ *  image's own last check stops if its path or version differs (`checksGh`). */
 const INSTALLS_GH = /github\.com\/cli\/cli|cli\.github\.com|(?:apt-get|apt)\s[^&|;]*\s["']?gh(?:[=:/][^\s;]*)?["']?(?=\s|;|$)/;
 const ghInstalls = (text: string): string[] => instructionsOf(text).filter((l) => /^(?:RUN|ADD|COPY)\s/.test(l) && INSTALLS_GH.test(l));
 
