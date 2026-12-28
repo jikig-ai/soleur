@@ -42,6 +42,16 @@ Needs the owner's go to start and to switch on, and first a CLO ruling on the pu
       copy that PR 1's check calls unsaved or unreadable into the new generation. Cap the check at 60 s;
       unfinished means move. If the new container fails to start, skip the reap of that generation.
 - [ ] 1b.3 Measure the added swap time. Switch it off when the Phase 4 sweep goes on.
+- [ ] 1b.4 Messages of the count that promise too much (verification pass of PR 1, all P3):
+      a. `flush_count_next UNKNOWN` and the ADR-358 row: `root_missing` has no log line of its own and `generation_unrecognised` names no
+         entry. Give `root_missing` its own row ("a defect in `ci-deploy.sh`") and log the type of an unrecognised entry.
+      b. ADR-358 `executor_failed`: without a Sentry event it can also be Node out of heap. Log the scrubbed tail of the error file for it.
+      c. `reduce_failed`: `ci-deploy.sh` does not log the error of `jq`. Log it.
+      d. `flush_count_next UNFLUSHED`: put the sentence about the deploy before the command; its full stop sticks to the last search term.
+         `executor_absent`: "the next routine release brings it".
+      e. `op=rollback`, flip state `rollback`: the stop is not confirmed, so "NO scheduler does" is not certain. Goes with #14694.
+- [ ] 1b.5 `walkCopy`: except `objects` only directly below a git directory; today a branch named `HEAD` beside `objects/x` hides a change
+      of that branch during the read.
 
 ## Phase 2 (PR 2): writer and data export
 
