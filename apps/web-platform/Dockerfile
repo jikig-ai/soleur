@@ -240,7 +240,7 @@ RUN mkdir -p /usr/local/share/soleur \
 # decision (setuid is the only non-userns path upstream supports).
 
 # GitHub CLI (needed by cron-follow-through-monitor gh label/issue commands, event-ship-merge gh pr checkout and the
-# agent's sessions). Not in default Debian repos.
+# agent's sessions). Debian's own package is an older gh (2.46.0 in trixie).
 #
 # It comes from the package on gh's own release page, checked against GH_DEB_SHA256. Release files stay available, unlike
 # the CLI's apt source, which drops old versions: on 2026-07-25 that failed every image build for about 17 hours. So there
@@ -248,7 +248,8 @@ RUN mkdir -p /usr/local/share/soleur \
 #
 # gh is updated only for a security fix or a feature we need, and by hand: change both lines together, with the .deb's line
 # in the release's gh_<version>_checksums.txt. The session rows take the same package (measure.test.sh), so they show how
-# this gh behaves behind the credential broker. Guarded by test/dockerfile-gh-install.test.ts.
+# this gh behaves behind the credential broker. test/dockerfile-gh-install.test.ts guards the steps; that version and sha256
+# belong together shows only in an image build and in the session rows.
 ARG GH_VERSION=2.108.0
 ARG GH_DEB_SHA256=76a64c047e63e296c7dc193ec56918dd852b6da8f1dbeeab5e60eb1faed01b7f
 RUN deb="/tmp/gh_${GH_VERSION}_linux_amd64.deb" \
@@ -258,7 +259,7 @@ RUN deb="/tmp/gh_${GH_VERSION}_linux_amd64.deb" \
          && echo "${GH_DEB_SHA256}  $deb" | sha256sum -c - \
          && apt-get install -y --no-install-recommends "$deb" \
          && gh --version | grep -F "gh version ${GH_VERSION} "; } \
-       || { echo "::error::SOLEUR_GH_INSTALL_FAILED requested=${GH_VERSION}: the GitHub CLI did not download, match its sha256 or install"; exit 1; } \
+       || { echo "::error::SOLEUR_GH_INSTALL_FAILED requested=${GH_VERSION}: the GitHub CLI was not installed, see the error above"; exit 1; } \
     && echo "SOLEUR_GH_INSTALLED version=$(gh --version | head -1)" \
     && rm -rf "$deb" /var/lib/apt/lists/*
 
@@ -622,6 +623,9 @@ RUN set -eu; d=/etc/claude-code; f="$d/managed-settings.json"; \
 # identity is kept equal to it for any other process in the image (asserted in test/dockerfile-git-version-floor.test.ts).
 RUN git config --global user.name "github-actions[bot]" \
     && git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+# The gh a session runs is still the one checked above: no later step put another one in its place or before it on PATH.
+RUN { test "$(command -v gh)" = /usr/bin/gh && gh --version | grep -F "gh version ${GH_VERSION} "; } \
+    || { echo "::error::SOLEUR_GH_REPLACED expected=${GH_VERSION} found=$(command -v gh)"; exit 1; }
 
 EXPOSE 3000
 

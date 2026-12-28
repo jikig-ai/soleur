@@ -18,6 +18,7 @@
 import { describe, test, expect } from "vitest";
 import {
   redactCommandForDisplay,
+  redactOutputForDisplay,
   redactGithubSourcedText,
 } from "../../lib/safety/redaction-allowlist";
 
@@ -170,5 +171,28 @@ describe("connection-string userinfo redaction (Finding 3 — non-sentinel secre
   test("a benign `-var region=eu-west-1` and `--tokens-per-minute 60` are unchanged (retention control)", () => {
     expect(redactCommandForDisplay("terraform plan -var region=eu-west-1")).toBe("terraform plan -var region=eu-west-1");
     expect(redactCommandForDisplay("bench --tokens-per-minute 60")).toBe("bench --tokens-per-minute 60");
+  });
+});
+
+// #14892: `gh ... --allow-escape-sequences` prints a log with its colour codes. The letter that ends a code is a word character, so
+// a token right behind it had no word boundary and was shown.
+describe("redactOutputForDisplay", () => {
+  const ESC = "\u001b";
+  test.each([
+    ["behind a colour code", `${ESC}[31m${GHS}${ESC}[0m`, "[redacted-key]"],
+    ["with a colour code inside", `${GHS.slice(0, 12)}${ESC}[0m${GHS.slice(12)}`, "[redacted-key]"],
+    ["behind a character-set code", `${ESC}(B${GHS}`, "[redacted-key]"],
+    ["behind a cursor code", `${ESC}[?25h${GHS}`, "[redacted-key]"],
+  ])("a token %s is redacted", (_name, output, shown) => {
+    expect(redactOutputForDisplay(output)).toBe(shown);
+  });
+
+  test("text without codes is unchanged, bracketed words included", () => {
+    const output = "[ERROR] a\n[1mb] c\r\n\td (B) é";
+    expect(redactOutputForDisplay(output)).toBe(output);
+  });
+
+  test("a command keeps its codes: an approver sees what runs", () => {
+    expect(redactCommandForDisplay(`printf '${ESC}[31mx'`)).toBe(`printf '${ESC}[31mx'`);
   });
 });

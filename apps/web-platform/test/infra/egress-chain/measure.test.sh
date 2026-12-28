@@ -16,7 +16,7 @@
 #   --out     where to write the JSON results (default: printed)
 # The binary must hash to the fetch script's committed constant: the probe measures the bytes the release bakes.
 # Needs: node >= 18, git, gh, curl, openssl, bwrap (one row each suite). The session suite also needs the app's
-# node_modules (tsx, esbuild) and root (or passwordless sudo) to install the binary at /app/bin/egress-injector, git-lfs
+# node_modules (tsx, esbuild), dpkg-deb and root (or passwordless sudo) to install the binary at /app/bin/egress-injector, git-lfs
 # (downloaded and sha256-checked, or $EGRESS_MEASURE_LFS_TARBALL) and infra/lfs-get.sh at /usr/local/lib/soleur (removed on exit), and a
 # throwaway stub CA into the system trust store (the injector's Go TLS trusts the system roots only; removed on exit).
 # Limits of a session run cut short (deadline or kill): the harness's cleanup is skipped, so
@@ -107,6 +107,7 @@ if [[ "$SUITE" == "session" ]]; then
   gh_sha256="$(sed -n 's/^ARG GH_DEB_SHA256=\([0-9a-f]\{64\}\)$/\1/p' "$WP/Dockerfile")"
   [[ "$gh_sha256" =~ ^[0-9a-f]{64}$ ]] || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup cannot read GH_DEB_SHA256 from the Dockerfile" >&2; exit 2; }
   gh_deb="gh_${gh_version}_linux_amd64.deb"
+  command -v dpkg-deb >/dev/null || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup missing tool: dpkg-deb" >&2; exit 2; }
   mkdir -m 0755 "$WORK/gh"
   curl --proto '=https' -fsSL --retry 5 --retry-all-errors -m 120 -o "$WORK/gh/$gh_deb" "https://github.com/cli/cli/releases/download/v${gh_version}/$gh_deb" \
     || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup cannot download $gh_deb" >&2; exit 2; }

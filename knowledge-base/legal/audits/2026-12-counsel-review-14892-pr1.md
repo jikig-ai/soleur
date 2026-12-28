@@ -1,5 +1,5 @@
 ---
-title: "Counsel review audit - #14892 PR 1 (gh 2.108.0, no gh usage data from agent sessions, one more refused address): CLO Counsel Review Attestation"
+title: "Counsel review audit - #14892 PR 1 (gh 2.108.0, no gh usage data from hosted user sessions, one more refused address): CLO Counsel Review Attestation"
 type: counsel-review
 date: 2026-12-28
 issue: 14892
@@ -20,7 +20,13 @@ re_evaluation_triggers: "1. A commit after the head read that forwards or gives 
 
 **Disclaimer.** Internal CLO-agent attestation on draft material. It is not legal advice, and no outside counsel has reviewed it. The operator retains an optional veto.
 
-**What changes.** The image's gh goes from 2.96.0 to 2.108.0, from GitHub's release package, checked against a sha256. `buildAgentEnv` sets `GH_TELEMETRY=false`, with the broker on or off. With the broker on, the hook refuses a `GET` or `HEAD` to `/event-subscriptions` on `api.github.com`, which it forwarded without a credential before. The broker flag is off, so the refusal does not run in production.
+**What changes.** The image's gh goes from 2.96.0 to 2.108.0, from GitHub's release package, checked against a sha256. `buildAgentEnv` sets `GH_TELEMETRY=false`, with the broker on or off. With the broker on, the hook refuses a `GET` or `HEAD` to `/event-subscriptions` on `api.github.com`, which it forwarded without a credential before.
+
+**In production today the broker flag is off, so that refusal does not run.** gh 2.108.0 then sends the request to GitHub itself, with the GitHub credential of the session or job if it has one. GitHub is already the recorded recipient of these sessions' gh requests.
+
+**Text for agents.** Three commands in `server/credential-broker/vend-agent-text.ts` (broker on) and four sentences in `GH_AUTH_STATUS_GUIDANCE_DIRECTIVE` in `server/soleur-go-runner.ts` (broker on or off) say how to read output with terminal codes, and tell the agent not to run `gh event listen`. Nothing is refused less, sent more or logged more by them.
+
+**Display.** The live view of a command's output now drops terminal codes before the redaction, so that a token behind a colour code is redacted too (`redactOutputForDisplay`).
 
 **Not touched:** lawful basis, consent, retention periods, the LIA, the notice `b11-v3`, register PA-43 and every published document. There is no new recipient, processor, transfer or category of data.
 
@@ -30,7 +36,7 @@ It fires on the merge of PR #14898, on "logs more" and on "changes a legal state
 
 | Point | Checked against | Result |
 |---|---|---|
-| The address is refused, not forwarded | `neverForwards`, `forwardOr` | Less goes to GitHub, and nothing gets the credential |
+| The address is refused, not forwarded | `neverForwards`, `forwardOr` | With the broker on, less goes to GitHub, and nothing gets the credential |
 | A refusal writes a line; a forward writes none | `refuse` and `run` in `intercept.ts`; `reportVendRefusal` | One warn line per refused request, kept 90 days in Better Stack, and a debounced Sentry event |
 | Fields | `VEND_AUDIT_KEYS`, `safeVendFields` | No new field. No path, repository name or user id |
 | Memo section 9 | r3, r4 | Neither fires: no field is added, and the line records a refusal, not a read |
@@ -48,6 +54,6 @@ PR-3b1 trigger 2 and PR-3b2 trigger 1 do not fire: nothing is refused less or in
 
 - How often gh sends the request in a hosted session.
 - Whether gh's usage data left the sandbox before this change.
-- gh processes that do not take their environment from `buildAgentEnv`, such as those of `event-ship-merge.ts`. This file claims nothing about them.
+- gh processes that do not take their environment from `buildAgentEnv`: the scheduled agent jobs under `server/inngest/functions/`, and `event-ship-merge.ts`. They do not set `GH_TELEMETRY`, and this file claims nothing about them.
 
 **Overall: PENDING.**

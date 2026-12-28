@@ -465,8 +465,8 @@ describe("classifyRequest: forward", () => {
     for (const [, host, requestTarget] of READS) expect(classify({ method, host, requestTarget }).outcome, requestTarget).toBe("deny");
   });
 
-  // #14892: gh asks this address once a day by itself. It names no repository and no command needs its answer.
-  it.each(["/event-subscriptions", "/event-subscriptions?per_page=1", "/event-subscriptions/", "/%65vent-subscriptions"])("%s never forwards", (requestTarget) => {
+  // #14892: gh asks this address by itself (see GH_BACKGROUND_PATH).
+  it.each(["/event-subscriptions", "/event-subscriptions?per_page=1", "/event-subscriptions/", "/%65vent-subscriptions", "/Event-Subscriptions", "/event-subscriptions%3Bx"])("%s never forwards", (requestTarget) => {
     for (const method of ["GET", "HEAD"]) expect(classify({ host: API_HOST, method, requestTarget }), method).toEqual({ ...deny("not-allowlisted", "no-repository"), class: "unknown" });
   });
 

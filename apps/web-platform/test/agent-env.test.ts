@@ -65,7 +65,7 @@ const EXPECTED_OVERRIDES: Record<string, string> = {
   SOLEUR_DISABLE_REVIEW_SEAT_GUARD: "1",
   // launch-check refuses to file issues or write its report when unattended; a hosted session is unattended (ADR-314).
   LAUNCH_CHECK_HEADLESS: "1",
-  // gh sends usage data to GitHub unless this is set (#14892).
+  // gh sends usage data to GitHub unless this is false (#14892).
   GH_TELEMETRY: "false",
   // #9600 git config-carrier pin, applied to every session (git-auth or not): see the describe below.
   GIT_CONFIG_NOSYSTEM: "1",

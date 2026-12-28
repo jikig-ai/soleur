@@ -393,7 +393,7 @@ function onAllowlist(repository: string, repositories: readonly string[]): boole
 const gzipFailure = (tooLarge: boolean, cls: AuditClass): Deny => (tooLarge ? deny(cls, "body-too-large") : deny(cls, "invalid-action", "encoding"));
 
 /**
- * A github.com path in the two ways a server could read it, both decoded and in one case (CTO, 2026-12-27). Plain: as it is,
+ * A path in the two ways a server could read it, both decoded and in one case (CTO, 2026-12-27). Plain: as it is,
  * without one slash at the end. Lenient: each segment also without what a server can drop, which is an escaped `;`, `?`, `#` or
  * control character with all that follows, then blanks at the end; an empty segment goes. Both count, because the cut can also
  * take away the `.git` that makes the plain one a git address.
@@ -409,7 +409,8 @@ function readPaths(target: RequestTarget): readonly string[] {
 /** Git's pack endpoints and the Git LFS API (group 1): behind at most two segments, or three when the last one ends in `.git`. */
 const GIT_ENDPOINT = /^(?:\/[^/]+){0,2}(?:\/[^/]+\.git)?\/(?:git-(?:receive|upload)-pack|(info\/lfs(?:\/.*)?))$/s;
 const GIT_DISCOVERY = "/info/refs";
-/** gh asks this API address by itself, to choose a hint (#14892). Only `gh event` needs the answer, and without a credential it gets none. */
+/** gh asks this API address by itself, to choose a hint, and asks again after a 401 but not soon after our 403 (#14892). Only
+ *  `gh event` needs the answer, and it cannot get one without a credential. */
 const GH_BACKGROUND_PATH = "/event-subscriptions";
 
 /**

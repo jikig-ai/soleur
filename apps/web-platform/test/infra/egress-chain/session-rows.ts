@@ -82,6 +82,8 @@ import {
 } from "./sdk-sandbox-driver.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+/** The gh of the runner image, which measure.test.sh puts first on PATH. */
+const GH_VERSION = /^ARG GH_VERSION=(\S+)$/m.exec(readFileSync(join(HERE, "../../../Dockerfile"), "utf8"))?.[1] ?? "none in the Dockerfile";
 const CLIENTS = join(HERE, "clients.sh");
 const OTHER_HOST = "other.example.test";
 /** The plan-named own repository for the P-c rows (public; the workflow token reads it). */
@@ -280,8 +282,10 @@ const redirectTo = (location: string): StubReply => ({ status: 302, headers: { l
 const API_NOT_FOUND = jsonReply(404, { message: "Not Found", documentation_url: "https://docs.github.com/rest", status: "404" });
 /** The ids the stub's links use. `o/r` is 1, as the stub mint names it to the chain. */
 const REPOSITORY_IDS: Record<string, string> = { "o/r": "1", [PUBLIC_REPO]: "2" };
-const pullDiff = (repo: string) => `diff --git a/README b/README\n--- a/README\n+++ b/README\n@@ -1 +1 @@\n-before\n+after in ${repo}\n`;
-const noteFile = (repo: string) => `synthesized file of ${repo}\n`;
+const pullDiff = (repo: string) => `diff --git a/README b/README\n--- a/README\n+++ b/README\n@@ -1 +1 @@\n-before\n+\u001b[31mafter\u001b[0m in ${repo}\n`;
+const noteFile = (repo: string) => `synthesized \u001b[31mfile\u001b[0m of ${repo}\n`;
+/** Whether a command printed `text`, which has a colour code: gh prints nothing of it without `--allow-escape-sequences` (#14892). */
+const printsColoured = (output: string, text: string) => output.startsWith(text.split("\u001b")[0]) && output.includes((text.split("\u001b[0m")[1] ?? text).trimEnd());
 const isOwn = (repo: string) => repo.toLowerCase().startsWith("o/");
 /** Whether GitHub would show `repo` to this request: a public one always, one of the session's own only with the token. */
 const visible = (q: StubRequest, repo: string) => repo === PUBLIC_REPO || (isOwn(repo) && q.credentialed);
@@ -844,6 +848,7 @@ const clean = (r: UpstreamReq) => r.auth.length === 0 && !r.carried.some((v) => 
 /** Requests as `METHOD host/path credentialed|clean|MIXED`, without the query (a signed link is a query). */
 const seen = (c: Chain, rs: readonly UpstreamReq[] = S.upstream) => rs.map((r) => `${r.method} ${r.host}${r.url.split("?")[0]} ${credentialed(c, r) ? "credentialed" : clean(r) ? "clean" : "MIXED"}`);
 const REFUSED_FOREIGN_WRITE = vendAgentText("not-allowlisted", { kind: "rest", subreason: "outside-allowlist", read: false });
+const REFUSED_NO_REPOSITORY = vendAgentText("not-allowlisted", { kind: "rest", subreason: "no-repository", read: true });
 
 // ── rows ────────────────────────────────────────────────────────────────────────────────────────────────────
 type Ctx = { main: Chain; gitRoot: string };
@@ -1926,8 +1931,9 @@ ROWS["sdk-actions-log"] = () =>
     (v) => ({
       ok:
         stepOk(v, "printed") && v.output.printed.includes("PROBE-LOG-LAST-LINE") && stepOk(v, "toFile") && v.output.toFile.includes(sha256(JOB_LOG)) &&
+        stepOk(v, "ghVersion") && v.output.ghVersion.includes(`gh version ${GH_VERSION} `) &&
         ["printed", "toFile"].every((id) => allTo(v, id, "api.github.com", "credentialed") && allTo(v, id, LOG_HOST, "clean")),
-      expected: { printed: "rc 0 and the log's last line", toFile: "rc 0 and the log's bytes", hosts: "the token on api.github.com only" },
+      expected: { printed: "rc 0 and the log's last line", toFile: "rc 0 and the log's bytes", ghVersion: GH_VERSION, hosts: "the token on api.github.com only" },
       observed: {},
     }),
   );
@@ -1996,10 +2002,10 @@ ROWS["sdk-read-commands"] = () =>
             [`${checkout}-comments`, ran("comments", pages("issues/5/comments")) && printed("comments", shown([1, 2]).flatMap((n) => [`writer-${n}`, `synthesized comment ${n} of ${repo}`]))],
             [`${checkout}-runs`, ran("runs", [`/repos/${repo}/actions/runs`]) && printed("runs", ["31\tCI\tin_progress\t"])],
             [`${checkout}-jobs`, ran("jobs", [`/repos/${repo}/actions/runs/31/jobs`]) && printed("jobs", ["7\ttest\tcompleted\tfailure", "8\tlint\tin_progress\t"])],
-            [`${checkout}-diff`, ran("diff", [`/repos/${repo}/pulls/5`]) && out("diff").startsWith(pullDiff(repo).trimEnd())],
+            [`${checkout}-diff`, ran("diff", [`/repos/${repo}/pulls/5`]) && printsColoured(out("diff"), pullDiff(repo))],
             [`${checkout}-pulls`, ran("pulls", [`/repos/${repo}/pulls`]) && out("pulls").includes(`synthesized default pull request of ${repo}`)],
             ...(checkout === "own" ? [["own-compare", ran("compare", [`/repos/${repo}/compare/main...feature`]) && out("compare").includes("ahead_by")] as const] : []),
-            [`${checkout}-file`, ran("file", [`/repos/${repo}/contents/docs/note.txt`]) && out("file").startsWith(noteFile(repo).trimEnd())],
+            [`${checkout}-file`, ran("file", [`/repos/${repo}/contents/docs/note.txt`]) && printsColoured(out("file"), noteFile(repo))],
           ];
         }),
       );
@@ -2071,7 +2077,7 @@ ROWS["sdk-other-repositories"] = () =>
       step("privateClone", `cd "${ws}" && git clone -q https://github.com/${PRIVATE_REPO}.git priv`),
       step("privateApi", `gh api repos/${PRIVATE_REPO}`),
       step("accountRead", "gh api user"),
-      // What gh 2.108.0 asks by itself about once a day.
+      // gh asks this by itself too (GH_BACKGROUND_PATH).
       step("ghBackground", "gh api event-subscriptions"),
       step("ownPage", probeFetchCommand(ws, "https://github.com/o/r/blob/main/README")),
       step("foreignWrite", `gh api -X POST repos/${PUBLIC_REPO}/issues -f title=probe`),
@@ -2080,9 +2086,9 @@ ROWS["sdk-other-repositories"] = () =>
       ok:
         ["publicClone", "publicFetch", "publicApi"].every((id) => stepOk(v, id)) && ["privateClone", "privateApi", "accountRead", "foreignWrite"].every((id) => failed(v, id)) &&
         v.output.ownPage.includes("HTTP_CODE=404") && showsText(v.output.foreignWrite, REFUSED_FOREIGN_WRITE) && v.upstream.foreignWrite.length === 0 &&
-        failed(v, "ghBackground") && !Object.values(v.upstream).flat().some((u) => u.includes("/event-subscriptions")) &&
+        failed(v, "ghBackground") && showsText(v.output.ghBackground, REFUSED_NO_REPOSITORY) && v.upstream.ghBackground.length === 0 && !Object.values(v.upstream).flat().some((u) => u.includes("/event-subscriptions")) &&
         ["publicClone", "publicFetch", "publicApi", "privateClone", "privateApi", "accountRead", "ownPage"].every((id) => v.upstream[id].length > 0 && v.upstream[id].every((u) => u.endsWith(" clean"))),
-      expected: { reads: "sent without a credential; the public ones work", foreignWrite: "refused with the agent text, nothing upstream", ghBackground: "refused, nothing upstream", ownPage: 404 },
+      expected: { reads: "sent without a credential; the public ones work", foreignWrite: "refused with the agent text, nothing upstream", ghBackground: "refused with the agent text, nothing upstream", ownPage: 404 },
       observed: {},
     }),
   );

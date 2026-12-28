@@ -126,7 +126,7 @@ const AGENT_ENV_OVERRIDES = Object.freeze({
   // not a mechanical gate (a Bash call can set the variable inline; no hosted Bash deny is added for it, ADR-314 L9). With it a hosted session may scan,
   // render --dry-run and preview, and a hosted `render` that writes the report is refused too (headless-write-refused).
   LAUNCH_CHECK_HEADLESS: "1",
-  // gh sends usage data to GitHub unless this is set; DISABLE_TELEMETRY above is not read by gh (#14892).
+  // gh sends usage data to GitHub unless this is false; DISABLE_TELEMETRY above is not read by gh (#14892).
   GH_TELEMETRY: "false",
 } as const);
 

@@ -242,3 +242,17 @@ export function redactCommandForDisplay(command: string): string {
   if (typeof command !== "string" || command.length === 0) return "";
   return redactGithubSourcedText(command);
 }
+
+/** What follows ESC in a control sequence (colour, cursor) or a character-set code. */
+const AFTER_ESC_RE = /^(?:\[[0-?]*[ -/]*[@-~]|[ -/]+[0-~])/;
+
+/**
+ * `redactCommandForDisplay` for what a command PRINTED: its terminal codes go first. The letter that ends one is a word character,
+ * so the `\b` of a pattern does not match a token right behind it, and one inside a token splits it (#14892). Not for a command an
+ * approver reads: there a dropped code could hide a part of what runs.
+ */
+export function redactOutputForDisplay(output: string): string {
+  if (typeof output !== "string") return "";
+  const [first, ...rest] = output.split("\u001b");
+  return redactCommandForDisplay(first + rest.map((part) => part.replace(AFTER_ESC_RE, "")).join(""));
+}

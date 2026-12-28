@@ -38,6 +38,13 @@ describe("buildSoleurGoSystemPrompt — gh auth status guidance (item 2)", () =>
     expect(GH_AUTH_STATUS_GUIDANCE_DIRECTIVE).toContain("-R owner/repo");
   });
 
+  // #14892: gh 2.108.0 prints nothing of a diff or log with colour codes. An agent that drops gh's error output would report it as empty.
+  it("directive names the flag for coloured output, keeps the error output, and rules out gh event listen", () => {
+    expect(GH_AUTH_STATUS_GUIDANCE_DIRECTIVE).toContain("gh pr diff or gh api command again with --allow-escape-sequences");
+    expect(GH_AUTH_STATUS_GUIDANCE_DIRECTIVE).toContain("Do not discard gh's error output");
+    expect(GH_AUTH_STATUS_GUIDANCE_DIRECTIVE).toContain("Do not run gh event listen");
+  });
+
   it("baseline prompt itself contains both anchors (integration)", () => {
     const prompt = buildSoleurGoSystemPrompt();
     expect(prompt).toContain("gh auth status");
