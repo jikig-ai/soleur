@@ -10,3 +10,25 @@
 ## Run health
 
 run_health_dir: .soleur/runs/feat-13918-bastion-replace-guard-limits-20261228T205109Z
+
+## Plan Phase
+
+- Plan file: knowledge-base/project/plans/2026-12-28-fix-bastion-replace-guard-limits-plan.md
+- Status: complete
+- Plan artifact: complete (selector=branch)
+- cto_spawns=2 (planning phase)
+- Base: 36216b4000; main CI green there except Infra Validation 52380274205 (web-hosts-generic.test.sh, 294 web-1 IP literals against 292, added by #14832, being fixed on branch fix-s5-web1-ip-ratchet; do not raise the ceiling here)
+
+### Errors
+
+- The gate suite hit a 300 s limit at load above 50; no local baseline. CI on the base commit is the baseline.
+- run_at was not read from a live Cloudflare answer; the guard refuses without it and logs it, so plan_only will show it.
+
+### Decisions
+
+- See decision-challenges.md (20 rows).
+- Carry into #12868 PR 1: add the web-2 condition to the "power off" texts in bastion-host-replace.yml and bastion-host-create.yml, before the next replace.
+
+### Components Invoked
+
+- soleur:plan, soleur:deepen-plan; architecture-strategist, code-simplicity-reviewer, test-design-reviewer, cto (two rounds)
