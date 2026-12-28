@@ -308,6 +308,27 @@ capture needs more, the CTO's rule applies: twice that query, then the burst row
 - `rss-budget`: first sends 400 queries at the limits and the fragment bomb of the security review through its own chain, then reads the peaks.
   If the peak exceeds the budget, start the hook with a smaller `--max-semi-space-size`; if that is not enough, lower the limits.
 
+#### Changes to PR 4 after the token test and the reviews (2026-12-29)
+
+Where this list and the text above differ, this list holds. Source: ADR-325 "Measured outcome" (PR 3) and the rulings of the CTO, CLO and CPO.
+
+1. **Sub-issue counts leave.** GitHub counts private sub-issues in `subIssues.totalCount` and `subIssuesSummary`. The rewriter drops both fields and
+   puts them on the closed list of rewrites, which the CLO confirms before that code is written. The agent text says "Soleur leaves out sub-issue
+   counts; a 0 or blank does not mean there are none." A mutation row fails when either field is forwarded.
+2. **Project cards.** The hook refuses every query that has the field `projectItems`, by field and not by operation name, with a true text that
+   contains `Resource not accessible by` and names Soleur as its source. gh ignores that error and prints `[]`, so the prompt says that cards are not
+   shown, never that there are none. Show this with gh 2.108.0.
+3. **Out of the table:** `closingIssuesReferences`, `closedByPullRequestsReferences` and `templateRepository`. The CPO confirms the loss of these
+   three `--json` fields before PR 4 merges.
+4. **Kept but not measured:** `headRepository` (only id, name and owner), `parent` of a repository, and the requested team. The App run in #13946
+   measures them with an installation that covers the private repository and only the token narrowed, or they leave the table before the flag is on
+   anywhere, dev included.
+5. **Property 8 has a third change:** with the broker off, PR 1 also redacts command output, job output and run-log errors with their terminal codes
+   taken into account. Acceptance criterion 9 counts these three changes.
+6. **One copy of the rewriter:** `graphql-reach.mjs` uses the real one and its own copy is deleted.
+7. **Audit lines:** a refused `projectItems` query writes a refusal line and an injector line. Section 19 of the DPIA memo and the notice count both.
+8. **Order inside PR 4:** `gh pr checks` works end to end, memory row included, before the whole table is written.
+
 ## Implementation Phases
 
 Each phase starts with its failing tests.
@@ -388,7 +409,8 @@ does not change: the hook inlines `graphql`, and no other server code imports it
 
 - **If this lands broken, the user experiences:** on the dashboard chat page, the agent reports a cut-off list, missing links or missing check
   results as complete, and the owner merges or approves a change on it. Or the agent says a pull request is open when it is not, its text differs
-  from what the agent meant, or `gh pr view` fails.
+  from what the agent meant, or `gh pr view` fails. With PR 2 also: a second pull request for one change, a pull request into the wrong branch or
+  without the latest commits, or an approval of the Owner spent on a request that GitHub refuses.
 - **If this leaks, the user's private repository content is exposed via:** a GraphQL answer from a repository outside the session. The agent puts it
   in the chat, where workspace members without access to that repository read it, or in a public pull request or comment, where anyone can.
 - **Brand-survival threshold:** `single-user incident`

@@ -13,35 +13,35 @@ broker flag stays 0 in dev and prd. Rulings and draft texts: `plan-rulings.md` b
 
 ## PR 1: gh 2.108.0 (new branch from main)
 
-- [ ] 1.1 Failing tests: `dockerfile-gh-install.test.ts` (Guard 3), prompt flag, `GH_TELEMETRY`, refused `event-subscriptions`
-- [ ] 1.2 Dockerfile: `.deb` download, sha256, version check, comment with the update rule
-- [ ] 1.3 `measure.test.sh`: the same `.deb` and sha256
-- [ ] 1.4 Live prompt: `--allow-escape-sequences` on the log, diff and file commands; copy deck
-- [ ] 1.5 `agent-env.ts`: `GH_TELEMETRY=false`; `FLAG0_ENV_BASE` in `cc-dispatcher-real-factory.test.ts`
-- [ ] 1.6 Hook refuses `GET /event-subscriptions` (`classify.ts`); session row; CLO rules on the extra audit lines
-- [ ] 1.7 Bring over the two learnings of 2026-12-28 (`d2c56e4be4` and the one on query limits) and the checklist line (`6a189bf398`)
-- [ ] 1.8 CPO approves the prompt text
+- [x] 1.1 Failing tests: `dockerfile-gh-install.test.ts` (Guard 3), prompt flag, `GH_TELEMETRY`, refused `event-subscriptions`
+- [x] 1.2 Dockerfile: `.deb` download, sha256, version check, comment with the update rule
+- [x] 1.3 `measure.test.sh`: the same `.deb` and sha256
+- [x] 1.4 Live prompt: `--allow-escape-sequences` on the log, diff and file commands; copy deck
+- [x] 1.5 `agent-env.ts`: `GH_TELEMETRY=false`; `FLAG0_ENV_BASE` in `cc-dispatcher-real-factory.test.ts`
+- [x] 1.6 Hook refuses `GET /event-subscriptions` (`classify.ts`); session row; CLO rules on the extra audit lines
+- [x] 1.7 Bring over the two learnings of 2026-12-28 (`d2c56e4be4` and the one on query limits) and the checklist line (`6a189bf398`)
+- [x] 1.8 CPO approves the prompt text
 - [ ] 1.9 Guard 3 mutation rows, review, ship with `Ref #14892`
 - [ ] 1.10 After the deploy: does the daily image scan recognise this gh package?
 
 ## PR 2: pull requests over REST (new branch from main, merged after PR 1)
 
-- [ ] 2.1 Failing tests: texts, prompt, row `sdk-open-pull-request` with its six cases
-- [ ] 2.2 `OPEN_PR` constant, live-prompt bullet, the two checks before the command, `no-approval` text
-- [ ] 2.3 Correct `kb-sync-held-agent-line.ts` and `egress-chain-notice-hook.ts`
-- [ ] 2.4 Workflow path `vend-rest-body.ts`; copy deck
+- [x] 2.1 Failing tests: texts, prompt, row `sdk-open-pull-request` with its six cases
+- [x] 2.2 `OPEN_PR` constant, live-prompt bullet, the two checks before the command, `no-approval` text
+- [x] 2.3 Correct `kb-sync-held-agent-line.ts` and `egress-chain-notice-hook.ts`
+- [x] 2.4 Workflow path `vend-rest-body.ts`; copy deck
 - [ ] 2.5 CPO approval, then copywriter sign-off; two-cards note on #13618
 - [ ] 2.6 Review, ship with `Ref #14892`
 
 ## PR 3: token reach (new branch from main)
 
-- [ ] 3.1 `capture-gh-queries.sh` and the captures of gh 2.108.0; `graphql-reach.mjs`: eight checks on the rewritten captures, two controls, fixed
+- [x] 3.1 `capture-gh-queries.sh` and the captures of gh 2.108.0; `graphql-reach.mjs`: eight checks on the rewritten captures, two controls, fixed
       output, no answers printed
-- [ ] 3.2 Temporary dispatch job `graphql-reach`
-- [ ] 3.3 Synthetic public issue with private links; look at it signed out; project card
-- [ ] 3.4 Confirm the targets, dispatch from the branch, read the result
-- [ ] 3.5 Remove the links, close the issues, remove the job
-- [ ] 3.6 ADR-325 "Measured outcome"; a decision for each check on #14892
+- [x] 3.2 Temporary dispatch job `graphql-reach`
+- [x] 3.3 Synthetic public issue with private links; look at it signed out; project card
+- [x] 3.4 Confirm the targets, dispatch from the branch, read the result
+- [x] 3.5 Remove the links, close the issues, remove the job
+- [x] 3.6 ADR-325 "Measured outcome"; a decision for each check on #14892
 - [ ] 3.7 Review, ship with `Ref #14892`
 
 ## Gate
@@ -50,6 +50,7 @@ broker flag stays 0 in dev and prd. Rulings and draft texts: `plan-rulings.md` b
 
 ## PR 4: checked and rewritten reads (this branch, #14894)
 
+- [ ] 4.0 Read "Changes to PR 4 after the token test and the reviews" in the plan; the CLO confirms the closed list of rewrites
 - [ ] 4.1 Merge main (with PRs 1 and 3)
 - [ ] 4.2 `gh pr checks` end to end, tests first: rewriter, `request-checks.ts`, verdict union, classifier, interceptor, stand-in scan
 - [ ] 4.3 `handler.ts`, `guardRequestReply`, Cloudflare adapter, sandbox-trial adapter
