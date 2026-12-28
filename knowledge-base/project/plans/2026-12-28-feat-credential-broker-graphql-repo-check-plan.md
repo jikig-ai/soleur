@@ -96,7 +96,7 @@ Read-only, with the developer's own login on public repositories, or locally.
 5. No GraphQL request gets the credential unless the hook resolved every repository it names to the session's list.
 6. GitHub receives only query text that the hook wrote.
 7. A refused command tells the agent what to run instead.
-8. Nothing changes with the broker off.
+8. With the broker off, only two things change: the image's gh is 2.108.0, and hosted sessions get `GH_TELEMETRY=false`. No broker code runs.
 
 ### Cut List
 
@@ -149,6 +149,7 @@ The rulings are in `knowledge-base/project/specs/feat-broker-graphql-repo-check/
 | Private target: input (CLO, first part) or constant (CTO) | Constant. The CLO agreed in the second part |
 | Cloudflare adapter: refuse or forward the rewritten body | Forward it. The client's bytes still never leave, and the conformance rows then prove it on both adapters |
 | Reads on the stub, on real GitHub, or both | Real GitHub for each command once; the stub only for what real data cannot give reliably |
+| PR 1 before PR 3, because both edit the workflow (CTO) | Not needed: PR 3 removes its job before the merge, so it changes no workflow |
 | Number of subreasons: three, five or six | Five (CTO). The advice for `@me` and bare names goes into the `graphql-field` text |
 
 ### PR 1: gh from its release package
@@ -161,7 +162,8 @@ The rulings are in `knowledge-base/project/specs/feat-broker-graphql-repo-check/
 4. `measure.test.sh` takes gh from the same `.deb` and sha256 (`dpkg-deb -x`).
 5. The live prompt's commands for a job log, a diff and a file get `--allow-escape-sequences`. CPO approval for this text.
 6. The agent environment gets `GH_TELEMETRY=false`.
-7. The hook refuses `GET /event-subscriptions`, so nothing goes upstream and gh asks once a day at most. A row proves it.
+7. The hook refuses `GET /event-subscriptions` (`neverForwards` in `classify.ts`), so nothing goes upstream and gh asks once a day at most. A row
+   proves it. Each refusal writes one audit line, so the CLO rules on trigger 2 of the PR-3e attestation before PR 1 merges.
 
 After the deploy, check once whether the daily image scan recognises this gh package.
 
@@ -187,11 +189,17 @@ After the deploy, check once whether the daily image scan recognises this gh pac
 `inconclusive`. It catches every exception and never prints an answer, a title or a count. A `graphql-reach` job runs it by dispatch from PR 3's
 branch, with `contents`, `issues`, `pull-requests`, `checks` and `actions` read. The job is removed before the merge; the script stays for
 #13946. ADR-325 links the run.
+The script takes its token from the environment, so #13946 can repeat it with a token from the real mint.
+
+PR 3 also brings `capture-gh-queries.sh` and the captures of gh 2.108.0. Check 1 sends those queries in their rewritten form, not hand-written ones.
+Until the App-token run, ADR-325 says that the reach of linked items is unproven for the broker's own token.
 
 - **Private target:** the constant `jikig-ai/operator-digest`. Its name is already in 26 files on main. It is asked only for `id`.
+  For `owner{repositories}` the script asks only for a count of private repositories, never names.
 - **Linked items:** one public issue in this repository with a private parent and a private sub-issue there, and `blockedBy` and `blocking`.
   Synthetic titles and bodies, no label that starts automation. Look at the public issue signed out first; if it shows more than the private
-  repository's name, remove the link. After the run, remove the links and close the issues.
+  repository's name, remove the link. After the run, remove the links and close the issues. The pull request
+  records the issue numbers.
 - **Project card:** an own issue on a private organization project, confirmed beforehand.
 - **Controls:** the token reads its own repository and an unrelated public one, and the developer's login confirms that each target exists.
 
@@ -210,13 +218,13 @@ branch, with `contents`, `issues`, `pull-requests`, `checks` and `actions` read.
 
 ### PR 4: checked and rewritten reads
 
-**Two new files in `server/credential-broker/`.**
+**New files in `server/credential-broker/`.**
 
 - `graphql-fields.ts`: the table, as `ReadonlyMap`s. Each kind has a GitHub type name, its fields, and the type conditions it accepts with the
   kind each one leads to. Plain arguments come from one closed set; `owner`, `name`, `id`, `pullRequestId` and `__type(name:)` have their own
   rules. It starts from the captured queries, not from GitHub's documentation.
 - `graphql-read.ts`: `rewriteGraphqlRead(bytes, repositories)`, pure and synchronous. It returns the new body, or one refusal subreason. It never
-  imports `classify.ts`; `onAllowlist` and `isPlainObject` move to a small shared file if both need them.
+  imports `classify.ts`; `onAllowlist` and `isPlainObject` move to `request-checks.ts`, which both import.
 
 **Which kinds exist.**
 
@@ -256,9 +264,11 @@ branch, with `contents`, `issues`, `pull-requests`, `checks` and `actions` read.
 - Unused variables are dropped.
 
 **Verdict.** `inject` becomes a union: class `graphql` always has a `body`, every other class never has one. The classifier's result carries the
-same `body`, and the stand-in scan covers it. `handler.ts` branches on the class and refuses an empty body. `guardRequestReply` in
-`hook-service.ts` checks again: a rewritten body only for the API host and exactly `/graphql`, and always there. On `/graphql`, the client header
-`GraphQL-Features` passes only with gh's own value, `merge_queue`.
+same `body`, and the stand-in scan covers it. `handler.ts` branches on the class and refuses an empty body. `handleTransformRequest`
+returns the reply and, for class `graphql`, the verdict's body; `guardRequestReply` in `hook-service.ts` takes that body. For the API host and exactly
+`/graphql` it requires one and compares it byte for byte with the forwarded body; anywhere else it refuses one. The Cloudflare adapter drops the
+client's `Content-Length` when it replaces the body. On `/graphql`, any value of the client header `GraphQL-Features` other than gh's own,
+`merge_queue`, is refused as `graphql-form`.
 
 **Path rule.** `secretsPathRules` gains `POST /graphql` on the API host. It cannot name a repository, so the hook and the token's scope are the
 only two controls there. ADR-325 says so.
@@ -272,22 +282,24 @@ the `graphql-form` text. Wording: the CPO's drafts.
 | `graphql-search` | `search` | the REST list with the same filter; says that a filtered list can be incomplete |
 | `graphql-repository` | another repository, or a link followed too far | `gh api repos/<owner>/<repo>/...` and `git clone`, without a credential |
 | `graphql-field` | a field, argument, id, type condition or root the table does not have | fewer `--json` fields, the REST address of the item, `<owner>/<repo>` in full, a login instead of `@me` |
-| `graphql-form` | anything that does not parse or exceeds a limit | the REST address, and not to retry it unchanged |
+| `graphql-form` | anything that does not parse or exceeds a limit; a directive, a second operation; another method, address, content type or encoding | the REST address, and not to retry it unchanged |
 
 `gh pr list` uses `search` for `--search`, `--label`, `--draft`, `--author` and `--assignee`; `gh issue list` for `--search`, `--label`,
 `--milestone` and `--type`. The live prompt names the seven commands, the refused filters, the 30-item limit, missing links, project cards when
-they are refused, and that `--json id` prints an address.
+they are refused, that `--json id` prints an address, and that Soleur leaves out the email of the person who set auto-merge.
 
-**Fixtures.** `capture-gh-queries.sh` is one command: it runs the pinned gh with `GH_DEBUG=api` on a public repository and stores request bodies
+**Fixtures** (script and captures come from PR 3). `capture-gh-queries.sh` is one command: it runs the pinned gh with `GH_DEBUG=api` on a public repository and stores request bodies
 only. The unit test builds the file name from `ARG GH_VERSION`; when the file is missing it fails and prints that command. Captured: the seven
-commands, `gh pr diff` and `gh pr checkout`, each by number, branch and address, with `-R`, with `--comments`, and past 100 checks and 100
+commands, `gh pr diff`, `gh pr checkout`, and the reads that `gh pr create` sends before its mutation (if the table refuses one of them, its row
+expects `graphql-field`), each by number, branch and address, with `-R`, with `--comments`, and past 100 checks and 100
 comments. A second test takes every `--json` field name of gh and pins it as allowed or refused. A third fails on a table entry that no fixture
-uses, unless a comment gives the reason.
+uses, unless a comment gives the reason. A fourth requires every capture to stay under half the token limit, so a later cut fails there first. If a
+capture needs more, the CTO's rule applies: twice that query, then the burst row again.
 
 **Rows.**
 
 - `pc-graphql-reads`: in the sandbox, through the chain, to real GitHub on `jikig-ai/soleur`: the seven commands and `gh pr diff`, once each in
-  their default form, on a pull request chosen at run time. The `session-rows` job gets `issues`, `pull-requests`, `checks` and `actions` read.
+  their default form, on a pull request chosen at run time. It also sends `resource(url:)` with an old repository name and expects null. The `session-rows` job gets `issues`, `pull-requests`, `checks` and `actions` read.
 - `sdk-graphql-stub`: in the sandbox against the stub, with synthetic answers: more than 100 checks, more than 100 comments, more than 30 items, a
   hidden linked item, a clone of a fork, and refused project cards. The stub checks properties, not texts: no real node id,
   `followRenames: false`, own repository only.
@@ -303,10 +315,12 @@ Each phase starts with its failing tests.
 1. **PR 1.** `dockerfile-gh-install.test.ts` red, Dockerfile, `measure.test.sh`, prompt flag, telemetry, event request, CPO, ship.
 2. **PR 3**, at the same time: script, job, synthetic issues, dispatch, ADR-325, gate decision on #14892, job removed, ship.
 3. **PR 2**, built next to PR 1 and merged after it: texts and row red, texts, copy deck, CPO and copywriter, ship.
-4. **PR 4a, the check**, after the gate: captures, tests per construct and per refusal, `graphql-fields.ts`, `graphql-read.ts`.
-5. **PR 4b, the verdict.** Contract, classifier, interceptor, adapters, path rule, bundle admission, Guard 8's package list, subreasons on both
-   sides, conformance rows with their freeze entries. Both subreason lists change in one commit.
-6. **PR 4c, texts and rows.** Refusal texts, prompt, copy deck, stub, rows, memory.
+4. **PR 4a, one command end to end**, after the gate and with PR 1 merged. `gh pr checks` uses all three id rewrites. Build the rewriter for it, the
+   verdict union, the adapters, `guardRequestReply`, the path rule, bundle admission, Guard 8's package list and the subreasons (both lists in one
+   commit). Then run it against real GitHub, and run the memory row with the fragment bomb. Fix the limits here, before the table grows. Ship the
+   MIT notice of `graphql` in the image beside `infra/egress-hook.mjs`, with a test that it is there.
+5. **PR 4b, the whole table.** The other commands, tests per construct and per refusal, conformance rows with their freeze entries.
+6. **PR 4c, texts and rows.** Refusal texts, prompt, copy deck, stub, the other rows, memory again.
 7. **PR 4d, records.** Every row of the CLO's table in `plan-rulings.md`, C4, attestation on the final head, ship. Then the comments on #13946 and
    #9853.
 
@@ -322,29 +336,33 @@ Each phase starts with its failing tests.
 ## Files to Edit
 
 **PR 1** (under `apps/web-platform/`): `Dockerfile`, `test/infra/egress-chain/{measure.test.sh,session-rows.ts}`, `server/agent-env.ts`,
-`test/agent-env.test.ts`, `server/credential-broker/{egress-policy,vend-agent-text}.ts`,
-`test/credential-broker/{egress-policy,vend-agent-text}.test.ts`, and the copy deck
+`test/agent-env.test.ts`, `test/cc-dispatcher-real-factory.test.ts` (`FLAG0_ENV_BASE`, by hand),
+`server/credential-broker/{classify,vend-agent-text}.ts`, `test/credential-broker/{classify,vend-agent-text}.test.ts`. Also the copy deck,
+`plugins/soleur/skills/plan/references/plan-sharp-edges.md`, and the learning
+`knowledge-base/project/learnings/security-issues/2026-12-28-github-ignores-the-repository-id-inside-a-node-id.md`
 
 **PR 2** (under `apps/web-platform/`): `server/credential-broker/vend-agent-text.ts`, `server/kb-sync-held-agent-line.ts`,
 `server/egress-chain-notice-hook.ts`, their tests, `test/infra/egress-chain/session-rows.ts`. Also
 `knowledge-base/product/design/approvals/credential-vend-copy-deck.md`, and `.github/workflows/egress-chain-measure.yml` (path
 `server/approval/vend-rest-body.ts`)
 
-**PR 3:** `knowledge-base/engineering/architecture/decisions/ADR-325-egress-credential-injection-is-a-property-of-the-hop.md`
+**PR 3:** `knowledge-base/engineering/architecture/decisions/ADR-325-egress-credential-injection-is-a-property-of-the-hop.md`, and
+`.github/workflows/egress-chain-measure.yml` (temporary job `graphql-reach`, `if: github.event_name == 'workflow_dispatch'`, removed before the merge)
 
 **PR 4, code** (under `apps/web-platform/`):
 `server/credential-broker/{egress-policy,classify,intercept,intercept-contract,vend-limits,vend-audit-keys,vend-agent-text,b1-notice-version}.ts`,
 `server/egress-chain.ts`, `server/egress-chain/protocol.ts`, `server/egress-adapters/iron-proxy/{handler,hook-service}.ts`,
-`server/egress-adapters/cloudflare/handler.ts`, `infra/cf-sandbox-trial/worker/src/egress-adapter.mjs` (refuses class `graphql`). `package.json`
+`server/egress-adapters/cloudflare/handler.ts`, `infra/cf-sandbox-trial/worker/src/egress-adapter.mjs` (refuses class `graphql`), `Dockerfile` (the MIT notice). `package.json`
 does not change: the hook inlines `graphql`, and no other server code imports it
 
 **PR 4, tests** (under `apps/web-platform/test/`):
-`credential-broker/{classify,egress-policy,intercept,intercept-contract,vend-agent-text,vend-audit,b11-notice-version,transport-boundary}.test.ts`
+`credential-broker/{classify,egress-policy,intercept,intercept-contract,vend-agent-text,vend-audit,b11-notice-version,transport-boundary,b1-seam}.test.ts`
 (Guard 8: add exactly `graphql/language`, named in the CLO attestation),
 `credential-broker/conformance/{cases,harness-core,world}.ts`, `credential-broker/conformance/{run,verdict-freeze,row-ids}.test.ts` (rows 5, 17 and
-54f get subreasons), `egress-chain.test.ts`, `egress-adapters/iron-proxy/{handler,hook-closure}.test.ts` (two files more, package `graphql`),
+54f get subreasons), `egress-chain.test.ts`, `egress-adapters/iron-proxy/{handler,hook-service,hook-closure}.test.ts` (three files more, 32 in all, package
+`graphql`), `infra/cf-sandbox-trial/worker/test/trial.test.mjs` (under `apps/web-platform/`),
 `egress-adapters/cloudflare/handler.test.ts`, `infra/egress-chain/{session-rows.ts,sdk-sandbox-driver.mts,path-rules.json,clients.sh}`. Also
-`.github/workflows/egress-chain-measure.yml` (permissions of `session-rows`)
+`.github/workflows/egress-chain-measure.yml` (permissions of `session-rows`, and the comments that call `contents: read` the whole grant)
 
 **PR 4, records:** ADR-325, `knowledge-base/engineering/architecture/diagrams/{model.c4,views.c4,model.likec4.json}`, the copy deck, the
 `graphql-refused` row of `knowledge-base/engineering/operations/runbooks/credential-broker-alerts.md`, and under `knowledge-base/legal/`:
@@ -355,10 +373,11 @@ does not change: the hook inlines `graphql`, and no other server code imports it
 ## Files to Create
 
 - **PR 1:** `apps/web-platform/test/dockerfile-gh-install.test.ts`
-- **PR 3:** `apps/web-platform/test/infra/egress-chain/graphql-reach.mjs`
+- **PR 3:** `apps/web-platform/test/infra/egress-chain/graphql-reach.mjs`, `apps/web-platform/test/infra/egress-chain/capture-gh-queries.sh`,
+  `apps/web-platform/test/credential-broker/fixtures/gh-2.108.0-queries.json`
 - **PR 4:** `apps/web-platform/server/credential-broker/graphql-fields.ts`, `apps/web-platform/server/credential-broker/graphql-read.ts`,
-  `apps/web-platform/test/credential-broker/graphql-read.test.ts`, `apps/web-platform/test/infra/egress-chain/capture-gh-queries.sh`,
-  `apps/web-platform/test/credential-broker/fixtures/gh-2.108.0-queries.json`, a CLO attestation in `knowledge-base/legal/audits/`
+  `apps/web-platform/server/credential-broker/request-checks.ts`, `apps/web-platform/test/credential-broker/graphql-read.test.ts`, the MIT notice
+  of `graphql` beside the hook bundle, a CLO attestation in `knowledge-base/legal/audits/`
 
 ## Open Code-Review Overlap
 
@@ -470,14 +489,15 @@ the reused name above, and the use of the shared rate limit by large pages.
 | 14 | The output is measured after printing, not during the walk | RED |
 | 15 | An `email` field is added to the table | RED |
 | 16 | Harness: the refusal test's case list is empty | RED |
-| 17 | Must pass: a query with other aliases, field order and white space than gh sends | GREEN |
+| 17 | `GraphQL-Features` with another value than `merge_queue` passes | RED |
+| 18 | Must pass: a query with other aliases, field order and white space than gh sends | GREEN |
 
 ### Guard 2 — GitHub receives only the hook's text
 
 **Property.** The body sent to `/graphql` is byte for byte the body that `rewriteGraphqlRead` returned. Client values of variables can still be in it.
 
 **Assembly.** The `graphql` result of `classifyRequest` carries the body; `inject` in `intercept.ts` sets it and scans it; the `inject` arm of
-`handler.ts` builds the forwarded request; `guardRequestReply` is the last check before it is encoded; iron-proxy applies it. The Cloudflare adapter
+`handler.ts` builds the forwarded request; `guardRequestReply` compares the two before encoding; iron-proxy applies it. The Cloudflare adapter
 has its own `inject` arm.
 
 **Threat model.** Accidental drift between the core and an adapter. Accepted: a fault inside the pinned injector, covered by the session rows.
@@ -585,15 +605,17 @@ changes, so no wireframe is due. Final texts go to the CPO, then to the copywrit
 3. ADR-325 holds PR 3's dated result before PR 4's policy code is written, and #14892 records a decision for each of the eight checks.
 4. `pc-graphql-reads` passes for `gh pr list`, `gh pr view`, `gh pr checks`, `gh issue list`, `gh issue view`, `gh repo view` and
    `gh repo clone`.
-5. `sdk-graphql-stub` passes: over 100 checks and comments, a cut-off list, a hidden linked item that does not fail the command, a fork's clone.
+5. `sdk-graphql-stub` passes: over 100 checks, over 100 comments, more than 30 items, a hidden linked item that does not fail the command, a fork's
+   clone, and refused project cards if PR 3 found private data.
 6. `sdk-graphql-refusals` passes: one command per subreason, its exact text, nothing upstream, and the command it names then works.
 7. Each row of the three mutation matrices was run and gave its expected result. The list is in the pull request.
 8. The hook and injector peak stays at or below 262,144 kB after 400 queries at the limits.
-9. With the flag off, no broker module is loaded by a session (`dark-boundary.test.ts`), and the flag reads 0 in dev and prd at each merge.
+9. With the flag off, only the two changes of property 8 reach a session, no broker module is loaded (`dark-boundary.test.ts`), and the flag reads 0 in dev and prd at each merge.
 10. The CPO approved the agent texts of PRs 1, 2 and 4. The CLO attested PR 4's final head against the eight points in `plan-rulings.md`, and
     that no email address is requested.
 11. No log line, fixture or workflow output holds a private repository's content, a private name that is not already public, a credential, or query
     text from a session.
+12. After the deploy of PR 1, #14892 records whether the image scan recognises the gh package.
 
 ## Test Scenarios
 
@@ -638,4 +660,3 @@ changes, so no wireframe is due. Final texts go to the CPO, then to the copywrit
 - A bare `"github.com"` string in the new files fails the census of inject hosts. Use `GITHUB_HOST`.
 - Section 19 must not say that GitHub gets only text that Soleur wrote: the agent's variable values pass.
 - `graphql_refused` in `sdk-sandbox-driver.mts` runs `gh pr list`, which PR 4 allows. Use `gh pr create` there.
-

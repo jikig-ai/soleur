@@ -60,7 +60,7 @@ form and its REST replacement, and never calls a filtered list complete. The liv
 
 ### FR6: flag off
 
-Nothing changes with the broker off.
+With the broker off, only two things change: the image's gh is 2.108.0, and hosted sessions get `GH_TELEMETRY=false`. No broker code runs.
 
 ## Technical Requirements
 

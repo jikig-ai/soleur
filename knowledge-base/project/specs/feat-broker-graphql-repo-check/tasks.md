@@ -17,8 +17,8 @@ broker flag stays 0 in dev and prd. Rulings and draft texts: `plan-rulings.md` b
 - [ ] 1.2 Dockerfile: `.deb` download, sha256, version check, comment with the update rule
 - [ ] 1.3 `measure.test.sh`: the same `.deb` and sha256
 - [ ] 1.4 Live prompt: `--allow-escape-sequences` on the log, diff and file commands; copy deck
-- [ ] 1.5 `agent-env.ts`: `GH_TELEMETRY=false`
-- [ ] 1.6 Hook refuses `GET /event-subscriptions`; session row
+- [ ] 1.5 `agent-env.ts`: `GH_TELEMETRY=false`; `FLAG0_ENV_BASE` in `cc-dispatcher-real-factory.test.ts`
+- [ ] 1.6 Hook refuses `GET /event-subscriptions` (`classify.ts`); session row; CLO rules on the extra audit lines
 - [ ] 1.7 Bring over the learning (`d2c56e4be4`) and the checklist line (`6a189bf398`)
 - [ ] 1.8 CPO approves the prompt text
 - [ ] 1.9 Guard 3 mutation rows, review, ship with `Ref #14892`
@@ -35,7 +35,8 @@ broker flag stays 0 in dev and prd. Rulings and draft texts: `plan-rulings.md` b
 
 ## PR 3: token reach (new branch from main)
 
-- [ ] 3.1 `graphql-reach.mjs`: eight checks, two controls, fixed output, no answers printed
+- [ ] 3.1 `capture-gh-queries.sh` and the captures of gh 2.108.0; `graphql-reach.mjs`: eight checks on the rewritten captures, two controls, fixed
+      output, no answers printed
 - [ ] 3.2 Temporary dispatch job `graphql-reach`
 - [ ] 3.3 Synthetic public issue with private links; look at it signed out; project card
 - [ ] 3.4 Confirm the targets, dispatch from the branch, read the result
@@ -49,17 +50,17 @@ broker flag stays 0 in dev and prd. Rulings and draft texts: `plan-rulings.md` b
 
 ## PR 4: checked and rewritten reads (this branch, #14894)
 
-- [ ] 4.1 Merge main; `capture-gh-queries.sh` and the captures
-- [ ] 4.2 Failing tests: each construct, each refusal, table census, every `--json` field
-- [ ] 4.3 `graphql-fields.ts`
-- [ ] 4.4 `graphql-read.ts`
-- [ ] 4.5 Verdict union, classifier, interceptor, stand-in scan
-- [ ] 4.6 `handler.ts`, `guardRequestReply`, Cloudflare adapter, sandbox-trial adapter
-- [ ] 4.7 Path rule and its copy; bundle admission; Guard 8 package list
-- [ ] 4.8 Subreasons on both sides in one commit; conformance rows and freeze entries
+- [ ] 4.1 Merge main (with PRs 1 and 3)
+- [ ] 4.2 `gh pr checks` end to end, tests first: rewriter, `request-checks.ts`, verdict union, classifier, interceptor, stand-in scan
+- [ ] 4.3 `handler.ts`, `guardRequestReply`, Cloudflare adapter, sandbox-trial adapter
+- [ ] 4.4 Path rule and its copy; bundle admission; Guard 8 package list; MIT notice; subreasons on both sides in one commit
+- [ ] 4.5 That command on real GitHub, and `rss-budget` with the burst and the fragment bomb; fix the limits
+- [ ] 4.6 Failing tests: each construct, each refusal, table census, every `--json` field, token headroom
+- [ ] 4.7 The whole table in `graphql-fields.ts` and `graphql-read.ts`
+- [ ] 4.8 Conformance rows and freeze entries
 - [ ] 4.9 Refusal texts, live prompt, copy deck; CPO, then copywriter
 - [ ] 4.10 Rows `sdk-graphql-stub`, `sdk-graphql-refusals`, `pc-graphql-reads`; job permissions
-- [ ] 4.11 `rss-budget` burst; lower the limits if it exceeds the budget
+- [ ] 4.11 `rss-budget` again with the whole table
 - [ ] 4.12 Mutation rows of Guards 1 and 2
 - [ ] 4.13 ADR-325 amendment, C4 texts and generated model, runbook row
 - [ ] 4.14 Every legal record in the CLO's table; `b11-v4`
