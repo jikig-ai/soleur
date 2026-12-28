@@ -54,7 +54,7 @@ Panel of 14 seats on `45ca96e95b`, all returned: 0 P1. Rulings V1 to V9 are in `
 
 Class ledger (the suites declare accidental drift as their threat model):
 
-- B-1/B-2: `class=several readers round=3 class-fix=landed (round 1 matched secret names; round 2 refuses every expression that is not on a closed list; round 3 pins the step that holds the token, so code that it starts cannot come in unseen) run-time-binding=no: GitHub evaluates the expressions, no local tool parses a workflow into its secrets`
+- B-1/B-2: `class=several readers round=3 class-fix=landed (round 1 matched secret names; round 2 refuses every expression that is not on a closed list; round 3 pins the step that holds the token, so an edit of that step is red; what an earlier step writes to GITHUB_ENV or GITHUB_PATH is a stated residual) run-time-binding=no: GitHub evaluates the expressions, no local tool parses a workflow into its secrets`
 - TD-1, TD-2, TD-3: `class=stand-in reader round=1 class-fix=landed run-time-binding=yes: the script itself refuses a backend that is not local, and prints the value it read`
 - CQ-1: `class=sibling shapes round=1 class-fix=landed run-time-binding=partly: Terraform fails the plan when a file() target is missing, but fileexists() only answers false; the census in the suite covers that, and reports every ../ that it cannot resolve; it does not see an absolute path or a read made by a script inside the root`
 
@@ -75,3 +75,9 @@ one third commit, which the full panel reads (escalated round).
 | code that the credentials step starts holds the token unseen (SEC-3, S5) | security-sentinel, structural-enumeration | fix round 3 |
 
 Declined, with reason: removing `continue-on-error` and "Fail job" (ADR-170 owns them), redundant pins (S3), `unread_tf_json` (kept as a refusal, now tested), `/usr/bin/bash` in the relays (Linux operator host, pinned text), the rest of S7. DI-5 and the scan gate's ignored semgrep timeout (security S4) predate this PR.
+
+Fix round 3 was reviewed by the full panel (14 of 14 report-only seats, escalated round) on `45ca96e95b..65b6251c9c`: 0 P1, 0 P2, all "ready". Rulings X1 to X5 (`decision-challenges.md`) send its P3s to PR B (list in `tasks.md`) and put one comment-only commit in this PR.
+
+Deferred, with reason: the functions that both relays carry twice (simplicity S4, SIM-2): not merged before O4, because the relays are pinned by their suites until the owner has used them.
+
+The message of `65b6251c9c` says that the relays carry the rule "stop, keep the token, escalate". Only the write relay's runbook section does (AN-14, PAT-11).

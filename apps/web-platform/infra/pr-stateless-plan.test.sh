@@ -348,7 +348,9 @@ echo "=== Guard 2: the files that a planned root reads from outside its director
 # ---------------------------------------------------------------------------------------------------------------------
 
 # Every path that leaves a planned root through ../ and is not in OUTSIDE, every ../ in a shape that it cannot resolve, and every
-# stale entry. Not seen: an absolute path, and a read made by a script inside the root.
+# stale entry. Not seen: an absolute path, a read made by a script inside the root, a bare ../ in a module (Terraform resolves it
+# from the root), a local module outside modules/, a root with only .tf.json files, and a link below the top level outside modules/
+# (#14331).
 outside_reads() { # <script> <repository>
   python3 - "$1" "$2" <<'PY' || echo "the census did not run"
 import os, re, sys

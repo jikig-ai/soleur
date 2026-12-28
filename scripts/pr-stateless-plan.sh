@@ -159,6 +159,7 @@ extract_side() { # <side> <commit>
 
 # An import block makes a live provider read even without a refresh. Remove the blocks and record their `to` addresses.
 # The reader is a line pattern, not an HCL parser: what it does not recognise as a whole import block it refuses.
+# It reads the root's top level only. Not seen: a block after a byte order mark on the first line (#14331).
 strip_imports() { # <file>; appends to $WORK/imports.txt; non-zero when a block has an unexpected shape
   rm -f -- "$1.stripped" || return 1
   awk -v found="$WORK/imports.txt" '
@@ -174,6 +175,8 @@ strip_imports() { # <file>; appends to $WORK/imports.txt; non-zero when a block 
   mv -f -- "$1.stripped" "$1"
 }
 
+# The remote-state check reads lines. Not seen: a data block after a comment on its line, one that follows a module file without
+# a final newline, and a .tf.json file in a module. The closed environment holds no state credential (#14331).
 prepare_side() { # <side>: strip imports, refuse an unknown remote state, write the override
   local side="$1" dir file names
   dir="$(side_dir "$side")"

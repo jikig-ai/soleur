@@ -292,9 +292,10 @@ echo ""
 # infra-credentials action would bring the Terraform state pair back without naming it. Every `${{ }}` in the job and in the
 # workflow's own top-level keys must be on a closed list, so no spelling of a secret or of the job token can pass. Comments in a
 # run block count too, because GitHub evaluates them. Code that the credentials step starts would hold the token unseen, so that
-# step and every `env:` are pinned as they stand: after an intended edit, read the step, then update the digest below.
-# THREAT MODEL. Accidental drift, not evasion. Not seen: `runs-on`, the refs of the listed actions, and the implicit token that a
-# listed action reads by itself.
+# step is pinned by a digest, the step `env:` blocks as they stand, and the top-level `env:` by its names: after an intended edit,
+# read the step, then update the digest below.
+# THREAT MODEL. Accidental drift, not evasion. Not seen: `runs-on`, the refs of the listed actions, the implicit token that a
+# listed action reads by itself, and what an earlier step writes to `$GITHUB_ENV` or `$GITHUB_PATH`.
 echo "TS18: the plan job has one way to a secret, two permissions and a pull-request-only condition"
 plan_job_violations() { # <workflow>
   python3 - "$1" <<'PY' || echo "the check did not run"
