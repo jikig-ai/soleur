@@ -117,3 +117,15 @@ After the round's attestation: `fix-round-cap: escalate escalations=1 cap=2 sour
 
 **Owner override, 2026-12-28:** the rule asks for another 12-seat panel on `d28b8b248e` (8 files, texts, comments and tests, no runner or library code). The operator
 approved one fresh reviewer instead. The round is attested as `escalated 1/12 agents`, never as full.
+
+### Last fix commit and its record (`d28ac12e86..9f53eb4653`, 1 of 12 seats, P1 0, P2 0, P3 4)
+
+The trailer on `2382098907` says `degraded 1/12 agents` with `Reviewed-Fix-Panel: escalated`. After it: `fix-round-cap: capped escalations=2 cap=2 source=tally shas=2382098907,cec59c0f6f post_cap=0`
+
+| finding | what happens |
+|---|---|
+| R1, R2: a running commit hook fits two steps; status 2 at another file fits none | filed, #14837 items 8 and 9 (after the cap a P3 is filed) |
+| R3: "the shell options in the key" is true of the derive cache only | filed, #14837 item 10 |
+| R4: task 5.4g ticked before the report | settled by the report |
+
+QA: skipped, the plan has no test scenarios section. Learning written; the archive step is left to ship, which still reads this directory.

@@ -430,24 +430,26 @@ Rows 1, 2 and 6 live in `scripts/test-affected-derive.test.sh`. They extract the
 
 ### Pre-merge
 
-- [ ] AC1: with a `grep`, `sed` or `sort` that kills itself once inside a feed, the real runner prints `AFFECTED_FALLBACK` with `reason=extraction-failed`, the status and the file, and `selected=all`, stores no selection, and stores no derive record for that suite. The next run selects normally. The stderr action differs for a signal and for any other status, as in the table of Phase 2 step 7.
-- [ ] AC2: a file with a NUL byte gives the same edges as the same file without it, for each of the four feeds.
-- [ ] AC3: a line whose name part is not an identifier does not enter the variable map (shown with a stand-in, because `grep` stops such lines first).
-- [ ] AC4: `R="$(cd lib && pwd)"` and `R="$(cd lib 2>/dev/null && pwd)"` both lead to `lib/x.sh`.
-- [ ] AC5: a changed path is reported as touched when no temp file can be made, for both `glob:` forms.
-- [ ] AC6: the derive span and `_affected_classify` hold no `< <(` and no `<<<`, and every external command there has a broken-mark arm (census row).
-- [ ] AC7: `battery-refusal-wait.sh --classify-only` answers `class=contention` for a log made of the runner's own output from a killed-tool run plus the sibling refusal, and still `class=not-waitable` for an unknown reason.
-- [ ] AC8: in receipt mode a broken feed exits non-zero with an `ERROR:` line on stdout that names the file or label, the status and the action, and so does a missing split helper.
-- [ ] AC9: `soleur_scratch_session_begin` returns non-zero with one note when `BASHPID` is unset or bash is older than 4.2, and the runner still enumerates on 3.2.57.
-- [ ] AC10: on the code that ships, commit 1 against the merge-base shows no difference; commit 2 against commit 1 shows exactly the declared list, and `declared-differences.tsv` was committed before the first run. Both results are in `measurements.md`.
-- [ ] AC11: over all registrations the NUL files are reached by exactly the four suites named in Research Insights, or each extra suite is explained in `measurements.md`.
-- [ ] AC12: ADR-242 has the amendment and the `amended_by` entry; ADR-196's line names the new reason; ADR-250 has its sentence.
-- [ ] AC13: the five text corrections and the T23 comment are in. In the six corrected files `grep` finds none of `75 tracked files`, `five prefilters had no row`, `stops at the first path that starts with`, `each with a mutation`, or the old live paths of the #13221 plan and spec directory.
-- [ ] AC14: `git diff --name-only origin/main...HEAD` lists nothing under `apps/web-platform/infra/`, no `scripts/suite-durations*.tsv`, no `scripts/suite-shard-legs.tsv` and no `scripts/lib/test-affected-paths.sh`.
+Evidence: the rows and comparisons in `measurements.md`, and the commands of AC6, AC12 to AC14, AC16 and AC17 run on `2382098907`. The whole suites run in CI (AC15).
+
+- [x] AC1: with a `grep`, `sed` or `sort` that kills itself once inside a feed, the real runner prints `AFFECTED_FALLBACK` with `reason=extraction-failed`, the status and the file, and `selected=all`, stores no selection, and stores no derive record for that suite. The next run selects normally. The stderr action differs for a signal and for any other status, as in the table of Phase 2 step 7.
+- [x] AC2: a file with a NUL byte gives the same edges as the same file without it, for each of the four feeds.
+- [x] AC3: a line whose name part is not an identifier does not enter the variable map (shown with a stand-in, because `grep` stops such lines first).
+- [x] AC4: `R="$(cd lib && pwd)"` and `R="$(cd lib 2>/dev/null && pwd)"` both lead to `lib/x.sh`.
+- [x] AC5: a changed path is reported as touched when no temp file can be made, for both `glob:` forms.
+- [x] AC6: the derive span and `_affected_classify` hold no `< <(` and no `<<<`, and every external command there has a broken-mark arm (census row).
+- [x] AC7: `battery-refusal-wait.sh --classify-only` answers `class=contention` for a log made of the runner's own output from a killed-tool run plus the sibling refusal, and still `class=not-waitable` for an unknown reason.
+- [x] AC8: in receipt mode a broken feed exits non-zero with an `ERROR:` line on stdout that names the file or label, the status and the action, and so does a missing split helper.
+- [x] AC9: `soleur_scratch_session_begin` returns non-zero with one note when `BASHPID` is unset or bash is older than 4.2, and the runner still enumerates on 3.2.57.
+- [x] AC10: on the code that ships, commit 1 against the merge-base shows no difference; commit 2 against commit 1 shows exactly the declared list, and `declared-differences.tsv` was committed before the first run. Both results are in `measurements.md`.
+- [x] AC11: over all registrations the NUL files are reached by exactly the four suites named in Research Insights, or each extra suite is explained in `measurements.md`.
+- [x] AC12: ADR-242 has the amendment and the `amended_by` entry; ADR-196's line names the new reason; ADR-250 has its sentence.
+- [x] AC13: the five text corrections and the T23 comment are in. In the six corrected files `grep` finds none of `75 tracked files`, `five prefilters had no row`, `stops at the first path that starts with`, `each with a mutation`, or the old live paths of the #13221 plan and spec directory.
+- [x] AC14: `git diff --name-only origin/main...HEAD` lists nothing under `apps/web-platform/infra/`, no `scripts/suite-durations*.tsv`, no `scripts/suite-shard-legs.tsv` and no `scripts/lib/test-affected-paths.sh`.
 - [ ] AC15: CI's required `test` check is green on the final head. Review-Evidence is posted in the machine format.
-- [ ] AC16: the pull request body says `Closes #14651` and closes no other issue. The follow-up issue from E8 and F3 exists and is linked.
-- [ ] AC17: `scripts/lint-skill-body-budget.py` passes and `work/SKILL.md` has at least 50 bytes free.
-- [ ] AC18: when the last `awk` of a selection-cache hit dies, the lookup is a miss, a fresh selection is printed and no partial row appears.
+- [x] AC16: the pull request body says `Closes #14651` and closes no other issue. The follow-up issue from E8 and F3 exists and is linked.
+- [x] AC17: `scripts/lint-skill-body-budget.py` passes and `work/SKILL.md` has at least 50 bytes free.
+- [x] AC18: when the last `awk` of a selection-cache hit dies, the lookup is a miss, a fresh selection is printed and no partial row appears.
 
 ### Post-merge
 
