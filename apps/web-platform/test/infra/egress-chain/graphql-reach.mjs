@@ -20,12 +20,12 @@ export const TARGETS = {
   publicOther: "cli/cli",
   // A real private repository: it is asked for `id` only.
   private: "jikig-ai/operator-digest",
-  // Fill these in before the run.
-  linkedIssue: null, // own public issue; its parent, sub-issue, blockedBy and blocking are all private synthetic issues
-  privateIssue: null, // number of one of those private issues
-  privateIssueNodeId: null, // its GraphQL node id
-  projectIssue: null, // own issue on a private organization project
-  statusPull: null, // own pull request whose head commit has a commit status
+  // Set for the run of 2026-12-28. The synthetic issues are closed and unlinked after it: set new ones before the next run.
+  linkedIssue: 14904, // own public issue; its parent, sub-issue, blockedBy and blocking are all private synthetic issues
+  privateIssue: 27, // number of one of those private issues
+  privateIssueNodeId: "I_kwDOS4Yz5s8AAAABtapDaw", // its GraphQL node id
+  projectIssue: 11637, // own issue on a private organization project
+  statusPull: 14903, // own pull request whose head commit has a commit status
   // Transferred, and renamed inside the same account.
   transferred: { from: "microsoft/vscode-python", number: 15083, to: "https://github.com/microsoft/vscode-jupyter/issues/4289" },
   renamed: { from: "vuejs/vue-next", to: "vuejs/core", number: 1 },
