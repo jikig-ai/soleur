@@ -34,7 +34,7 @@ There is no spec.md, so `lane` defaults to cross-domain. The plan holds the deta
 - [x] 3.3 [2.7] Build `model-compare.ts`; add it to the two tests that list SDK scripts.
 - [x] 3.4 Have phases 1 to 3 code-reviewed and fix what the review finds.
 - [x] 3.5 Rehearse the whole matrix against the local mock with a dummy key and a scratch ledger, and show that a write outside the workspace fails.
-- [ ] 3.6 `--init` the ledger and commit it.
+- [x] 3.6 `--init` the ledger and commit it.
 - [ ] 3.7 Paid run, chat arm. Commit the ledger.
 - [ ] 3.8 Paid run, leader arm. Commit the ledger.
 - [ ] 3.9 Write `comparison-results.md`.
