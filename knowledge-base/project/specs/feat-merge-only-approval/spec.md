@@ -27,13 +27,16 @@ change in view.
 ## Non-Goals
 
 - Uncarded writes through the credential broker.
-- Auto-merge, and merging in repositories with a merge queue.
-- Adopting an existing branch or pull request without a card.
-- Editing a pull request's title or body without a card.
+- Auto-merge.
+- Merging in repositories with a merge queue, adopting an existing branch or pull request, and editing a pull request's title or
+  body without a card: deferred to #14896.
 - Closing #12668. It is separate work that comes first.
 - Detecting personal data or private text in a push.
 
 ## Functional Requirements
+
+Wireframes: `knowledge-base/product/design/approvals/merge-and-publish-approval.pen`. Frames by requirement: FR1 and FR5 frame 05, FR2
+frames 03 and 04, FR4 frames 01 and 02, FR6 frame 07, FR7 frames 02 and 06.
 
 ### FR1: Uncarded push
 

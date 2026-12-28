@@ -60,6 +60,7 @@ Three shapes were compared:
 | 14 | The secret scan is a condition of switching on, under GDPR Article 32, because it replaces a person's look. Only the verdict is stored. | CLO |
 | 15 | Customers keep their push cards until the live texts, terms and screening are updated and the workspace opts in. | CLO |
 | 16 | No announcement while it is off. | CMO |
+| 17 | Visual design: `knowledge-base/product/design/approvals/merge-and-publish-approval.pen`, screenshots 42 to 50 beside it. New copy needs a copywriter and a CLO check before it ships. | UX design lead |
 
 ## User-Brand Impact
 
@@ -83,12 +84,12 @@ Three shapes were compared:
 
 ## Open Questions
 
-- What does GitHub do when the head moves while a pull request is queued? This decides whether merge-queue support can follow.
+- What does GitHub do when the head moves while a pull request is queued? This decides whether merge-queue support can follow (#14896).
 - Does GitHub refuse a workflow-file push from an App without the `workflows` permission? Confirm with a test.
 - Can we tell that a branch push deploys through an outside service? The CI scan cannot see one.
 - When is an uncarded push "not consequential"? The validation plan requires zero unapproved consequential actions.
-- May one card adopt an existing branch or pull request? Parked for a later version.
-- Updating the pull request's title and body needs a new endpoint. Parked for a later version.
+- May one card adopt an existing branch or pull request? Deferred to #14896.
+- Updating the pull request's title and body needs a new endpoint. Deferred to #14896.
 
 ## Accepted Risks
 
