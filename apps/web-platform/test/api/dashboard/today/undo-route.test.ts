@@ -22,7 +22,9 @@ const {
   mockValidateOrigin,
   mockCreateGitHubAppClient,
   mockResolveInstallationId,
+  mockWarn,
 } = vi.hoisted(() => ({
+  mockWarn: vi.fn(),
   mockGetUser: vi.fn(),
   mockTenantFrom: vi.fn(),
   mockServiceFrom: vi.fn(),
@@ -59,6 +61,7 @@ vi.mock("@/server/resolve-installation-id", () => ({
 }));
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: vi.fn(),
+  warnSilentFallback: mockWarn,
 }));
 
 const FOUNDER_ID = "founder-123";
@@ -435,9 +438,11 @@ describe("POST /api/dashboard/today/[id]/undo", () => {
   });
 
   test.each([
-    ["another installation than the run's proves nothing: the handle stays", 77, 207, "failed_4xx"],
-    ["the run's own installation means already deleted", 99, 200, "already_absent"],
-  ])("a 404 from %s", async (_name, installationId, httpStatus, status) => {
+    ["another installation that cannot see the repository proves nothing: the handle stays", 77, { throwStatus: 404 }, 207, "failed_4xx"],
+    ["a new installation that can see the repository means already deleted", 77, { data: {} }, 200, "already_absent"],
+    ["the run's own installation means already deleted", 99, { throwStatus: 500 }, 200, "already_absent"],
+  ])("a 404 from %s", async (_name, installationId, repository, httpStatus, status) => {
+    mockWarn.mockClear();
     setupTenantChain(true);
     const handle = { kind: "issue_comment", owner: "acme", repo: "repo", commentId: 100, installationId: 99 };
     const captured = setupServiceChain({
@@ -452,7 +457,10 @@ describe("POST /api/dashboard/today/[id]/undo", () => {
       installationId,
     });
     setupOctokit({
-      routes: { "DELETE /repos/{owner}/{repo}/issues/comments/{comment_id}": { throwStatus: 404 } },
+      routes: {
+        "DELETE /repos/{owner}/{repo}/issues/comments/{comment_id}": { throwStatus: 404 },
+        "GET /repos/{owner}/{repo}": repository,
+      },
     });
     const { POST } = await import("@/app/api/dashboard/today/[id]/undo/route");
     const res = await POST(makeRequest(), { params: paramsPromise });
@@ -463,8 +471,12 @@ describe("POST /api/dashboard/today/[id]/undo", () => {
     if (httpStatus === 207) {
       expect(body.elements[0].error).toContain("Switch to the workspace");
       expect(patch).toEqual({ reversal_handles: [handle] });
+      expect(mockWarn.mock.calls.map((c) => c[1].extra)).toEqual([
+        { userId: FOUNDER_ID, messageId: MESSAGE_ID, elements: ["issue_comment:failed_4xx"] },
+      ]);
     } else {
       expect(patch.undone_at).toEqual(expect.any(String));
+      expect(mockWarn).not.toHaveBeenCalled();
     }
   });
 

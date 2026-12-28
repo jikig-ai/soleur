@@ -6420,7 +6420,14 @@ async function dispatchSoleurGoInner(
           // never "SSE enqueue succeeded."
           emit: defaultSendToClient,
         });
-      } else if (workspacePath && turn?.stopped && !turn.replaced && args.persona !== "support") {
+      } else if (
+        workspacePath &&
+        turn?.stopped &&
+        !turn.replaced &&
+        // `replaced` does not see a message that still waits for this dispatch to start.
+        dispatchGeneration.get(conversationId) === myGen &&
+        args.persona !== "support"
+      ) {
         // The inbox item for a founder who has left the conversation. The id of the saved answer names the turn.
         void notifyTaskStopped({
           userId,

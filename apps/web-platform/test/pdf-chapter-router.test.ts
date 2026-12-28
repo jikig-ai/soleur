@@ -116,19 +116,16 @@ describe("selectChapter: a routing turn that did not end normally", () => {
     expect(result).toMatchObject({ kind: "selected", chapterIndex: 1 });
   });
 
-  // The callers send `reason` to Sentry, so the vendor's text is only in the message for the founder.
+  // This turn runs on Soleur's own key, so the founder's account has nothing to do with it.
   it.each([
-    ["usage_limit", f.usageLimit(), f.USAGE_LIMIT_TEXT, "API Error: 400 (the founder's own API usage limit)"],
-    ["billing", f.outOfCredit(), f.CREDIT_TEXT, "API Error: 402 (the founder's billing with Anthropic)"],
-    ["sign_in", f.signInFailure(), f.SIGN_IN_TEXT, "API Error: 401 (the founder's sign-in to Anthropic)"],
-  ] as const)("%s: a fixed reason, the message for the founder, and no report here", async (account, frames, text, reason) => {
+    ["usage_limit", f.usageLimit(), f.USAGE_LIMIT_TEXT, "API Error: 400 (the usage limit of Soleur's own key)"],
+    ["billing", f.outOfCredit(), f.CREDIT_TEXT, "API Error: 402 (the billing of Soleur's own key)"],
+    ["sign_in", f.signInFailure(), f.SIGN_IN_TEXT, "API Error: 401 (Soleur's own key was not accepted)"],
+  ] as const)("%s of Soleur's own account: an ordinary failure without the vendor's text", async (ownAccount, frames, text, reason) => {
     for (const echo of [text, undefined]) {
-      expect(await route([f.init(), f.answer("1"), ...frames], echo)).toMatchObject({
-        kind: "router-error",
-        reason,
-        stopped: { outcome: null, account },
-        notice: frames[0],
-      });
+      const result = await route([f.init(), f.answer("1"), ...frames], echo);
+      expect(result).toMatchObject({ kind: "router-error", reason, ownAccount, stopped: { outcome: "errored", account: null } });
+      expect(JSON.stringify(result)).not.toContain(text);
     }
     expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
   });

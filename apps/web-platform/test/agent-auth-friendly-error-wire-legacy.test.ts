@@ -172,11 +172,15 @@ vi.mock("../server/engine-binding-auth-mode", () => ({
 
 vi.mock("../server/leader-document-resolver", { spy: true });
 vi.mock("../server/pdf-chapter-router", { spy: true });
+vi.mock("../server/quiet-window", { spy: true });
+vi.mock("../server/current-repo-url", { spy: true });
 
 import { sendUserMessage, startAgentSession } from "../server/agent-runner";
 import { routeMessage } from "../server/domain-router";
 import { resolveLeaderDocumentContext } from "../server/leader-document-resolver";
 import { selectChapter } from "../server/pdf-chapter-router";
+import { newAgentSessionsRefused } from "../server/quiet-window";
+import { getCurrentRepoStatus } from "../server/current-repo-url";
 import { abortSession } from "../server/agent-session-registry";
 import { reportSilentFallback } from "../server/observability";
 import * as Sentry from "@sentry/nextjs";
@@ -682,6 +686,30 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
     expect(mockNotifyTaskStopped).not.toHaveBeenCalled();
   });
 
+  test.each([
+    ["stopped", f.apiError(529), f.errorResultEcho(f.API_ERRORS[529].text)],
+    ["crashed", [], new Error("spawn EPIPE")],
+  ] as const)("a turn that %s and is replaced during its status write leaves the slot to the newer one", async (_name, frames, error) => {
+    const base = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => {
+      const chain = base(table);
+      if (table !== "conversations") return chain;
+      const update = (payload: { status?: string }) => {
+        if (payload.status === "failed") abortSession(USER, "conv-stop", "superseded");
+        return chain.update(payload);
+      };
+      return { ...chain, update };
+    });
+    mockQuery.mockReturnValue({
+      async *[Symbol.asyncIterator]() {
+        yield* [f.init(), ...frames];
+        throw error;
+      },
+    } as never);
+    await startAgentSession(USER, "conv-stop", "cpo", "session-s");
+    expect(slotReleases()).toEqual([]);
+  });
+
   test("a founder who presses Stop while the turn is being finished gets no inbox item about it", async () => {
     await abortedWhileFinishing("user_requested_stop", f.apiError(529), f.API_ERRORS[529].text);
     expect(assistantRows()).toEqual([stoppedTurnCopy("errored")]);
@@ -703,10 +731,16 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
         } as never);
       }
     };
-    const send = async (leaders: string[]) => {
-      vi.mocked(routeMessage).mockResolvedValueOnce({ leaders, source: "auto" } as never);
-      await sendUserMessage(USER, "conv-team", "hello");
+    // A conversation of its own per test: the runner remembers the newest message of each.
+    let team = "";
+    let teams = 0;
+    beforeEach(() => void (team = `conv-team-${++teams}`));
+    const send = async (leaders: string[], routed: Promise<void> = Promise.resolve()) => {
+      vi.mocked(routeMessage).mockImplementationOnce((async () => (await routed, { leaders, source: "auto" })) as never);
+      await sendUserMessage(USER, team, "hello");
     };
+    /** Every write and release of a finished session comes before this frame. */
+    const sessionEnded = () => vi.waitFor(() => expect(sent().filter((x) => x.type === "session_ended")).toHaveLength(1));
     const founderIds = () =>
       (mockMessagesInsert.mock.calls as unknown as Array<[Record<string, unknown>]>)
         .map((c) => c[0])
@@ -747,12 +781,49 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
       await send(["cto"]);
       await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(2));
       go();
-      await vi.waitFor(() => expect(sent().filter((x) => x.type === "stream_end").length).toBeGreaterThan(0));
-      await new Promise((r) => setTimeout(r, 20));
+      // A crash writes nothing after its last frame, `error`.
+      if (_name === "crashed") await vi.waitFor(() => expect(sent().filter((x) => x.type === "error")).toHaveLength(1));
+      else await sessionEnded();
       expect(rowStatus(statusWrites, "waiting_for_user")).toBe("active");
       expect(slotReleases()).toEqual([]);
       expect(mockNotifyTaskStopped).not.toHaveBeenCalled();
-      abortSession(USER, "conv-team", "superseded");
+      abortSession(USER, team, "superseded");
+    });
+
+    test("a turn that aborts the turn of a later message, because its own routing took longer, does end the conversation", async () => {
+      const statusWrites = recordConversationUpdates();
+      let go!: () => void;
+      plays({ frames: [], hold: new Promise(() => {}) }, overloaded);
+      const slow = send(["cpo"], new Promise<void>((r) => (go = r)));
+      await vi.waitFor(() => expect(routeMessage).toHaveBeenCalledTimes(1));
+      await send(["cpo"]);
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(1));
+      go();
+      await slow;
+      await vi.waitFor(() => expect(slotReleases()).toHaveLength(1));
+      expect(rowStatus(statusWrites)).toBe("failed");
+      expect(stoppedCalls().map((c) => c.turnId)).toEqual([founderIds()[0]]);
+    });
+
+    test.each([
+      // Paused after the message was accepted: the first check is the message's own, the second is the session's.
+      ["sessions are paused", () => void vi.mocked(newAgentSessionsRefused).mockResolvedValueOnce(false).mockResolvedValueOnce(true)],
+      ["the repository is not ready", () => void vi.mocked(getCurrentRepoStatus).mockResolvedValueOnce({ repoStatus: "cloning", repoError: null } as never)],
+      ["its routing fails", () => void vi.mocked(routeMessage).mockRejectedValueOnce(new Error("router down"))],
+    ])("a later message that never starts a turn does not replace the running one: %s", async (_name, refuse) => {
+      const statusWrites = recordConversationUpdates();
+      let go!: () => void;
+      plays({ ...overloaded, hold: new Promise<void>((r) => (go = r)) });
+      await send(["cpo"]);
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(1));
+      refuse();
+      if (_name === "its routing fails") await sendUserMessage(USER, team, "hello");
+      else await send(["cto"]);
+      await vi.waitFor(() => expect(sent().filter((x) => x.type === "error")).toHaveLength(1));
+      go();
+      await vi.waitFor(() => expect(slotReleases()).toHaveLength(1));
+      expect(rowStatus(statusWrites)).toBe("failed");
+      expect(stoppedCalls().map((c) => c.turnId)).toEqual([founderIds()[0]]);
     });
 
     test("the newest turn does end the conversation", async () => {
@@ -771,7 +842,7 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
       await send(["cpo"]);
       await vi.waitFor(() => expect(rowStatus(statusWrites)).toBe("waiting_for_user"));
       const from = statusWrites.length;
-      await startAgentSession(USER, "conv-team", "cpo");
+      await startAgentSession(USER, team, "cpo");
       expect(rowStatus(statusWrites.slice(from))).toBe("failed");
       // The id of the earlier message would hide this notice behind one for that message.
       expect(stoppedCalls().map((c) => c.turnId)).toEqual([assistantIds().at(-1)]);
@@ -781,7 +852,7 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
       const statusWrites = recordConversationUpdates();
       let go!: () => void;
       plays({ ...overloaded, hold: new Promise<void>((r) => (go = r)) }, { frames: [], hold: new Promise(() => {}) });
-      const boot = startAgentSession(USER, "conv-team", "cpo");
+      const boot = startAgentSession(USER, team, "cpo");
       await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(1));
       await send(["cto"]);
       await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(2));
@@ -789,7 +860,7 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
       await boot;
       expect(rowStatus(statusWrites)).toBe("active");
       expect(slotReleases()).toEqual([]);
-      abortSession(USER, "conv-team", "superseded");
+      abortSession(USER, team, "superseded");
     });
   });
 
@@ -871,7 +942,7 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
       kind: "router-error",
       reason: f.VENDOR_REFUSAL_TEXT,
       routingCostUsd: 0.001,
-      stopped: tracker.settle(f.refusedResult()),
+      stopped: { ...tracker.settle(f.refusedResult()), outcome: "refused" },
     });
     streamOf([f.init(), f.answer("the answer"), f.result()]);
     await startAgentSession(USER, "conv-stop", "cpo", undefined, "Which chapter?", { path: "knowledge-base/book.pdf", type: "kb-viewer" });
@@ -881,10 +952,10 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
   });
 
   test.each([
-    ["usage_limit", f.usageLimit(), f.USAGE_LIMIT_TEXT, 0],
-    ["billing", f.outOfCredit(), f.CREDIT_TEXT, 1],
-    ["sign_in", f.signInFailure(), f.SIGN_IN_TEXT, 1],
-  ] as const)("%s in the routing turn: the answer turn runs, and the vendor's text stays out of Sentry", async (_account, frames, text, reports) => {
+    ["usage_limit", f.usageLimit(), f.USAGE_LIMIT_TEXT],
+    ["billing", f.outOfCredit(), f.CREDIT_TEXT],
+    ["sign_in", f.signInFailure(), f.SIGN_IN_TEXT],
+  ] as const)("%s of Soleur's own account in the routing turn: one event without the vendor's text, and the answer turn runs", async (ownAccount, frames, text) => {
     vi.mocked(resolveLeaderDocumentContext).mockResolvedValueOnce({
       artifactPath: "knowledge-base/book.pdf",
       documentKind: "pdf",
@@ -904,8 +975,10 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
     await startAgentSession(USER, "conv-stop", "cpo", undefined, "Which chapter?", { path: "knowledge-base/book.pdf", type: "kb-viewer" });
     expect(assistantRows()).toEqual(["the answer"]);
     const routerReports = vi.mocked(reportSilentFallback).mock.calls.filter((c) => c[1].op === "chapter-router-error" || c[1].op === "selectChapter");
-    expect(routerReports).toHaveLength(reports);
-    const everything = [...vi.mocked(reportSilentFallback).mock.calls].map((c) => [(c[0] as Error | null)?.message, c[1]]);
+    expect(routerReports).toEqual([]);
+    expect(stopEvents()).toEqual([expect.objectContaining({ outcome: "errored", api_status: "other", routing: "true" })]);
+    expect(vi.mocked(warnSilentFallback).mock.calls.map((c) => c[1].extra)).toContainEqual({ conversationId: "conv-stop", ownAccount });
+    const everything = [...vi.mocked(reportSilentFallback).mock.calls, ...vi.mocked(warnSilentFallback).mock.calls].map((c) => [(c[0] as Error | null)?.message, c[1]]);
     expect(JSON.stringify(everything)).not.toContain(text);
     expect(vi.mocked(Sentry.captureException)).not.toHaveBeenCalled();
   });

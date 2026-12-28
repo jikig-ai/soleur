@@ -42,7 +42,7 @@ export const KNOWN_REFUSAL_CATEGORIES = [
  * Stops that mean the answer is unusable even when some text came back. Narrower than `UnfinishedStop`, which is every stop
  * but `end_turn`.
  */
-export const UNFINISHED_STOPS: ReadonlySet<string> = new Set([
+export const UNUSABLE_STOPS: ReadonlySet<string> = new Set([
   "max_tokens",
   "refusal",
   "model_context_window_exceeded",
@@ -74,7 +74,7 @@ export function refusalCategory(stopReason: unknown, stopDetails: unknown): stri
 
 /**
  * The `extra` for a "no usable answer" report, or null when the turn is fine. A turn is
- * unusable when its text is empty/whitespace OR it ended at one of UNFINISHED_STOPS
+ * unusable when its text is empty/whitespace OR it ended at one of UNUSABLE_STOPS
  * (non-empty text there is a fragment or a refusal message). The
  * caller owns `feature`/`op`/`message`; the key set is exactly stop_reason, [category],
  * model — never the user's message, subject, sender, body, or an error object.
@@ -86,7 +86,7 @@ export function noTextBlockExtra(args: {
   model: string;
 }): { stop_reason: string; category?: string; model: string } | null {
   const stop = safeStopReason(args.stopReason);
-  if (args.text.trim() !== "" && !UNFINISHED_STOPS.has(stop)) return null;
+  if (args.text.trim() !== "" && !UNUSABLE_STOPS.has(stop)) return null;
   const category = refusalCategory(args.stopReason, args.stopDetails);
   return { stop_reason: stop, ...(category ? { category } : {}), model: args.model };
 }

@@ -150,8 +150,8 @@ kinds() { grep -xE ${3:+"$3"} "$2" <<<"$1" | grep . | sort | uniq -c | awk '{ pr
 CHAT="feature:hosted-chat op:chat-turn-stop"
 LEADER="feature:spawn-agent op:agent-on-spawn-requested"
 # Caps have a query of their own: they are normal use, and must not push failures off the page. A cap that was reached before
-# the turn ran has no model. So has the turn that picks a chapter of a large PDF: when it stops, the answer to the same message
-# often stops too, and that is one failure, not two.
+# the turn ran has no model. The turn that picks a chapter of a large PDF has a query of its own too: on the legacy runner the
+# answer to the same message runs after it and often stops as well, and that is one failure, not two.
 chat_events="$(sentry_values 'outcome&field=api_status' "$CHAT model:${WATCHED_MODEL} !outcome:capped !has:routing")" \
   && routing_events="$(sentry_values 'outcome&field=api_status' "$CHAT model:${WATCHED_MODEL} !outcome:capped has:routing")" \
   && chat_caps="$(sentry_values outcome "$CHAT model:[${WATCHED_MODEL},unknown] outcome:capped")" \

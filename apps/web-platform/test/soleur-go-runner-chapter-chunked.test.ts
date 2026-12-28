@@ -89,7 +89,6 @@ import {
 } from "@/server/soleur-go-runner";
 import type { ConversationRouting } from "@/server/conversation-routing";
 import { stoppedTurnCopy } from "@/server/chat-turn-stop";
-import { CREDIT_TEXT, SIGN_IN_TEXT, USAGE_LIMIT_TEXT, outOfCredit, signInFailure, usageLimit } from "./helpers/chat-turn-frames";
 import {
   createMockQueryLean as createMockQuery,
   makeAssistant as sharedMakeAssistant,
@@ -157,6 +156,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     readFileSpy.mockReset();
     extractPdfTextSpy.mockReset();
     reportSilentFallbackSpy.mockReset();
+    warnSilentFallbackSpy.mockReset();
   });
 
   it("Case 1 — routed answer: prepends `[Answering from chapter N: \"title\"]` to first text block", async () => {
@@ -323,15 +323,15 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     expect(JSON.stringify(reportSilentFallbackSpy.mock.calls)).not.toContain("API Error");
   });
 
-  // #14551: the founder's account stopped the routing turn. `scheme` is unset here, as before the first lease.
-  const accountStop = (account: "billing" | "usage_limit" | "sign_in", message: unknown) => ({
+  // #14551: the routing turn runs on Soleur's own key, and that account stopped it.
+  const ownAccountStop = (ownAccount: "billing" | "usage_limit" | "sign_in") => ({
     kind: "router-error",
     reason: "API Error: 402 (fixed text)",
     routingCostUsd: 0,
-    stopped: { outcome: null, account, failed: true, model: "claude-sonnet-4-6", stopReason: "stop_sequence", category: null, fellBack: false, apiStatus: null, vendorText: null },
-    ...(message ? { notice: message } : {}),
+    ownAccount,
+    stopped: { outcome: "errored", account: null, failed: true, model: "claude-sonnet-4-6", stopReason: "stop_sequence", category: null, fellBack: false, apiStatus: null, vendorText: null },
   });
-  async function routeOnce(result: unknown) {
+  async function routeOnce(result: unknown, extra: { sessionId?: string } = {}) {
     selectChapterSpy.mockResolvedValueOnce(result);
     const mock = createMockQuery();
     const factory = vi.fn(() => mock.query);
@@ -342,41 +342,38 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
       onTextTurnEnd: (t: unknown) => void order.push(t),
       onAgentAuthFailure: (frame: { errorCode?: string }) => void order.push(frame.errorCode),
     };
-    await runner.dispatch(baseDispatchArgs("c-account", "go", events));
+    await runner.dispatch({ ...baseDispatchArgs("c-account", "go", events), ...extra });
     await flushMicrotasks(12);
     return { runner, factory, events, order };
   }
 
-  it.each([
-    ["billing", outOfCredit()[0], CREDIT_TEXT, 1],
-    ["usage_limit", usageLimit()[0], USAGE_LIMIT_TEXT, 0],
-  ] as const)("Case 6c: %s in the routing turn keeps its message, and the conversation goes on", async (account, notice, text, reports) => {
-    const { runner, events, order } = await routeOnce(accountStop(account, notice));
-    expect(events._ended).toEqual([]);
-    expect(events._text).toEqual([text]);
-    expect(order).toEqual([{ authFailure: false, failed: true, status: "failed", stopped: true }]);
-    expect(runner.activeQueriesSize()).toBe(1);
-    expect(reportSilentFallbackSpy).toHaveBeenCalledTimes(reports);
-    const errors = reportSilentFallbackSpy.mock.calls.map((c) => (c[0] as Error).message);
-    expect(JSON.stringify([errors, reportSilentFallbackSpy.mock.calls])).not.toContain(text);
-  });
+  it.each(["billing", "usage_limit", "sign_in"] as const)(
+    "Case 6c: %s of Soleur's own account is a failure of ours, never a message about the founder's account",
+    async (account) => {
+      const { events, order } = await routeOnce(ownAccountStop(account));
+      expect(events._ended).toEqual([]);
+      expect(events._text).toEqual([stoppedTurnCopy("errored")]);
+      expect(order).toEqual([{ authFailure: false, failed: true, status: "failed", stopped: true }]);
+      const [, report] = warnSilentFallbackSpy.mock.calls[0];
+      expect(warnSilentFallbackSpy).toHaveBeenCalledTimes(1);
+      expect(report).toMatchObject({ tags: { outcome: "errored", api_status: "other", routing: "true" }, extra: { ownAccount: account } });
+    },
+  );
 
-  it("Case 6d: a sign-in failure in the routing turn shows the sign-in card, and the next message starts a new Query", async () => {
-    const { runner, factory, events, order } = await routeOnce(accountStop("sign_in", signInFailure()[0]));
-    expect(events._ended).toEqual([]);
-    expect(events._text).toHaveLength(1);
-    expect(events._text[0]).not.toContain(SIGN_IN_TEXT);
-    expect(order).toEqual([{ authFailure: true, failed: true }, "key_invalid"]);
+  it("Case 6d: after a stopped routing turn the next message starts a new Query, which replays the question", async () => {
+    const { runner, factory } = await routeOnce(ownAccountStop("billing"));
     selectChapterSpy.mockResolvedValueOnce({ kind: "ambiguous", routingCostUsd: 0 });
     await runner.dispatch(baseDispatchArgs("c-account", "again", makeEvents()));
     await flushMicrotasks(12);
     expect(factory).toHaveBeenCalledTimes(2);
   });
 
-  it("Case 6e: an account stop without a message still says that something went wrong", async () => {
-    const { events, order } = await routeOnce(accountStop("billing", null));
-    expect(events._text).toEqual([stoppedTurnCopy("errored")]);
-    expect(order).toEqual([{ authFailure: false, failed: true, status: "failed", stopped: true }]);
+  it("Case 6e: with a session to resume, the Query stays", async () => {
+    const { runner, factory } = await routeOnce(ownAccountStop("billing"), { sessionId: "sess-1" });
+    selectChapterSpy.mockResolvedValueOnce({ kind: "ambiguous", routingCostUsd: 0 });
+    await runner.dispatch(baseDispatchArgs("c-account", "again", makeEvents()));
+    await flushMicrotasks(12);
+    expect(factory).toHaveBeenCalledTimes(1);
   });
 
   it("Case 6f: a routing turn that stops after the next message was sent ends on its own events, as replaced", async () => {
@@ -399,9 +396,9 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     void runner.dispatch(baseDispatchArgs("c-two", "two", second.events));
     await flushMicrotasks(12);
     expect(selectChapterSpy).toHaveBeenCalledTimes(3);
-    stop(accountStop("billing", outOfCredit()[0]));
+    stop(ownAccountStop("billing"));
     await pending;
-    expect(first.events._text).toEqual([CREDIT_TEXT]);
+    expect(first.events._text).toEqual([stoppedTurnCopy("errored")]);
     expect(first.ends).toEqual([{ authFailure: false, failed: true, status: "failed", stopped: true, replaced: true }]);
     expect([second.events._text, second.ends, second.events._ended]).toEqual([[], [], []]);
   });

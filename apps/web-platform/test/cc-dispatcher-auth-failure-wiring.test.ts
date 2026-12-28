@@ -409,6 +409,27 @@ describe("cc-dispatcher: what a turn's end leaves behind (#14551)", () => {
     expect(row.status).toBe("active");
   });
 
+  it("a stopped turn makes no inbox item when the next message is already waiting for it to start", async () => {
+    let next: Promise<unknown> | undefined;
+    let turns = 0;
+    const dispatch = () => dispatchSoleurGo({ ...BASE, persona: "command_center", sendToClient: vi.fn().mockReturnValue(true) });
+    __setCcRunnerForTests(
+      stubRunner(async ({ events }) => {
+        if (++turns > 1) return;
+        next = dispatch();
+        await vi.waitFor(() => expect(mockMessagesInsert.mock.calls.filter(([r]) => r?.role === "user").length).toBeGreaterThan(1));
+        await settle();
+        events.onText("copy");
+        events.onTextTurnEnd({ authFailure: false, failed: true, status: "failed", stopped: true });
+      }),
+    );
+    await dispatch();
+    await next;
+    await settle();
+    expect(mockNotifyTaskStopped).not.toHaveBeenCalled();
+    expect(row.status).toBe("active");
+  });
+
   it("the end of an older dispatch does not touch the row of a newer one", async () => {
     let older: Events | undefined;
     __setCcRunnerForTests(

@@ -72,7 +72,6 @@ import {
   createChatTurnTracker,
   isErrorResultEcho,
   reportChatTurnStop,
-  sdkMessageText,
   stoppedTurnCopy,
   withStoppedTurnCopy,
   type ChatTurnEndStatus,
@@ -1944,8 +1943,9 @@ interface ActiveQuery {
   /** #11086 — the frame to send after this turn's `stream_end`; set when a terminal auth failure was rewritten. Per-turn latch. */
   pendingAuthFrame: AuthFailureFrame | null;
   /** #11086 — a terminal auth failure ended a turn on this Query: the next dispatch builds a cold Query so it re-leases the
-   *  credential the user just fixed in Settings (a warm Query keeps the env it was built with). */
-  authFailedTerminal: boolean;
+   *  credential the user just fixed in Settings (a warm Query keeps the env it was built with). Also set when the turn that
+   *  picks a PDF chapter stopped, because this Query never got the question. */
+  nextDispatchCold: boolean;
   /** #14551 — reads how each turn ended from the SDK messages, and holds the text that the bubble shows: `onText` REPLACES it. */
   turnTracker: ChatTurnTracker;
   /** #14551 — this crossing of the cap is reported; the prompt goes out again on every send. Cleared when the cap is raised. */
@@ -2951,12 +2951,12 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
 
   /**
    * #11086 — the recovery frame goes out AFTER `stream_end` so the finalized bubble survives the client teardown.
-   * `authFailedTerminal` makes the next dispatch cold (see `dispatch`).
+   * `nextDispatchCold` makes the next dispatch cold (see `dispatch`).
    */
-  function sendAuthFrame(state: ActiveQuery, events: DispatchEvents, frame: AuthFailureFrame): void {
-    state.authFailedTerminal = true;
+  function sendAuthFrame(state: ActiveQuery, frame: AuthFailureFrame): void {
+    state.nextDispatchCold = true;
     try {
-      events.onAgentAuthFailure?.(frame);
+      state.events.onAgentAuthFailure?.(frame);
     } catch (err) {
       reportSilentFallback(err, {
         feature: "soleur-go-runner",
@@ -3084,7 +3084,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     }
     const authFrame = state.pendingAuthFrame;
     state.pendingAuthFrame = null;
-    if (authFrame !== null) sendAuthFrame(state, state.events, authFrame);
+    if (authFrame !== null) sendAuthFrame(state, authFrame);
     // #14551 — one event per turn: a failed turn that also crosses the cap is reported as the failure, a completed one as the
     // crossing.
     const crossedNow = overCap && !state.capReported;
@@ -3107,11 +3107,11 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     } else if (crossedNow) {
       reportCapCrossing(state, turnEnd);
     }
-    if (turnEnd.account === "usage_limit") {
-      // No event: the limit is the founder's own. Without the vendor's text, because a WARN line reaches Sentry.
+    if (turnEnd.account === "usage_limit" || turnEnd.account === "billing") {
+      // No event of its own: it is the founder's account. Without the vendor's text, because a WARN line reaches Sentry.
       log.warn(
         { conversationId: state.conversationId, account: turnEnd.account },
-        "Turn ended by the founder's own API usage limit",
+        "Turn ended by the founder's own Anthropic account",
       );
     }
     // feat-cc-cap-raise-resume — managed sessions skip enforcement
@@ -3415,7 +3415,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     // re-leases. Done at the NEXT dispatch (not at the result) so a message queued during the failing turn is never dropped,
     // and with the `auth-failed` close reason so the worktree lease stays held for the immediate re-acquire (same shape as
     // the dead-resume re-dispatch).
-    if (state && state.authFailedTerminal) {
+    if (state && state.nextDispatchCold) {
       state.closed = true;
       closeQuery(state, "auth-failed");
       state = undefined;
@@ -3672,7 +3672,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         closed: false,
         authScheme: capturedAuthScheme,
         pendingAuthFrame: null,
-        authFailedTerminal: false,
+        nextDispatchCold: false,
         turnTracker: createChatTurnTracker(),
         capReported: false,
         turnOpen: false,
@@ -3934,42 +3934,30 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
 
     switch (result.kind) {
       case "router-error": {
-        // #14551: the routing turn was refused, cut or failed at the API, or the founder's account stopped it: it ends like any
-        // other turn that stopped, and the conversation goes on.
-        const { stopped, notice } = result;
+        // #14551: the routing turn was refused, cut or failed at the API: it ends like any other turn that stopped, and the
+        // conversation goes on.
+        const { stopped, ownAccount } = result;
         if (stopped) {
           state.totalCostUsd += result.routingCostUsd;
-          if (stopped.outcome !== null) {
-            reportChatTurnStop({
-              ...stopped,
-              outcome: stopped.outcome,
-              runner: "cc-soleur-go",
-              conversationId: state.conversationId,
-              also: { routing: true, ...(stopped.fellBack ? { fellBack: true } : {}) },
-            });
-          } else if (stopped.account !== "usage_limit") {
-            // `reason` is a fixed text here.
-            reportSilentFallback(new Error(`chapter-router: ${result.reason}`), {
-              feature: "soleur-go-runner",
-              op: "chapter-router-error",
-              extra: { conversationId: state.conversationId },
-            });
-          }
-          const signIn = stopped.account === "sign_in" ? rewriteAgentAuthFailure(notice, state.authScheme) : null;
-          const accountText = signIn?.content.find((b) => b.type === "text")?.text || sdkMessageText(notice);
-          const text = stoppedTurnCopy(stopped.outcome, stopped.stopReason) ?? (accountText || stoppedTurnCopy("errored") || "");
-          const authFrame = signIn?.frame ?? null;
+          reportChatTurnStop({
+            ...stopped,
+            runner: "cc-soleur-go",
+            conversationId: state.conversationId,
+            also: { routing: true, ...(stopped.fellBack ? { fellBack: true } : {}), ...(ownAccount ? { ownAccount } : {}) },
+          });
+          const replaced = state.events !== events;
+          // The question never reached this Query. Without a session to resume, a cold start replays it from the saved messages.
+          if (!replaced && state.sessionId === null) state.nextDispatchCold = true;
           const status = chatTurnEndStatus(stopped);
           try {
-            events.onText(text);
+            events.onText(stoppedTurnCopy(stopped.outcome, stopped.stopReason) ?? "");
             events.onTextTurnEnd?.({
-              authFailure: authFrame !== null,
+              authFailure: false,
               failed: true,
-              ...(status !== null && authFrame === null ? { status } : {}),
+              ...(status !== null ? { status } : {}),
               ...(chatTurnStopped(stopped) ? { stopped: true } : {}),
-              ...(state.events !== events ? { replaced: true } : {}),
+              ...(replaced ? { replaced } : {}),
             });
-            if (authFrame !== null) sendAuthFrame(state, events, authFrame);
           } catch (err) {
             reportSilentFallback(err, {
               feature: "soleur-go-runner",

@@ -22,7 +22,7 @@ There is no spec.md, so `lane` defaults to cross-domain. The plan holds the deta
 - [x] 2.2 [2.5] Add the two stop reasons and two refusal categories; return `refusalCategory`.
 - [x] 2.3 [2.5] Parse only on `end_turn` in the digest, cluster call, draft edit and create arm; replace `truncated` with `unusable` and add the `cluster_unusable` marker key; document the new create-arm token in `compound-promote-runbook.md`.
 - [x] 2.4 [2.5] `scripts/compound-promote.sh`: exit 1 without a `stop_reason`, stop check before the empty-text check, empty list on any other stop than `end_turn`; fix the two mocks.
-- [x] 2.5 [2.5b] Both hosted chat runners: our copy and no "finished" notice on a refused or cut turn; one tagged Sentry op for refused, cut, rejected, capped and fallback turns; the main model on the cost marker (measure first whether the cost is cumulative).
+- [x] 2.5 [2.5b] Both hosted chat runners: our copy and no "finished" notice on a refused or cut turn; one tagged Sentry op for refused, cut, rejected, capped, errored and fallback turns; the main model on the cost marker (measure first whether the cost is cumulative).
 - [x] 2.6 [2.5] Tag `reportSpawnDeadLetter` with stop reason, category and model.
 - [x] 2.7 [2.6] Add the `pin-leader-prompt` step and use it for the request, `allowedTools` and `prompt_version`; refuse a pinned tool that the live module dropped.
 - [x] 2.8 [2.6] Extract `buildLeaderTurnRequest`; update the lifecycle and leader-loop tests.

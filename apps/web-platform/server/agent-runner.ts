@@ -949,6 +949,9 @@ export function startStuckActiveReaper(): NodeJS.Timeout {
   return timer;
 }
 
+/** The founder's message that a session answers. All leaders that answer it share it. An object, so no other string can take its place. */
+type FounderTurn = Readonly<{ id: string }>;
+
 /** #14551: per conversation, the id of the founder's message that started its newest turn. Capped, oldest out first. */
 const newestTurn = new Map<string, string>();
 const MAX_NEWEST_TURNS = 10_000;
@@ -957,6 +960,11 @@ function recordNewestTurn(conversationId: string, turnId: string): void {
   newestTurn.delete(conversationId);
   newestTurn.set(conversationId, turnId);
   if (newestTurn.size > MAX_NEWEST_TURNS) newestTurn.delete(newestTurn.keys().next().value!);
+}
+
+/** A turn that never started an agent does not replace the one that is still running. */
+function forgetTurn(conversationId: string, turnId: string | undefined): void {
+  if (turnId !== undefined && newestTurn.get(conversationId) === turnId) newestTurn.delete(conversationId);
 }
 
 // ---------------------------------------------------------------------------
@@ -991,9 +999,9 @@ async function startAgentSessionInner(
   /** #13389 — optional sanitized `<prior-conversation>` block kept separate from
    *  `userMessage` so `selectChapter` routes on the clean live question. */
   replayPrefix?: string,
-  /** #14551: the id of the founder's message, which all leaders that answer it share. */
-  turnId?: string,
+  turn?: FounderTurn,
 ): Promise<void> {
+  const turnId = turn?.id;
   const turnAtStart = turnId ?? newestTurn.get(conversationId);
   // #8211 / Vehicle #3 quiet-window — refuse a NEW agent session while the
   // kill-switch is on or unreadable. MUST be the first statement, ABOVE the
@@ -1012,6 +1020,7 @@ async function startAgentSessionInner(
       "quiet-window: refused a new agent session (new-sessions-paused)",
     );
     sendToClient(userId, { type: "error", message: QUIET_WINDOW_MESSAGE });
+    forgetTurn(conversationId, turnId);
     return;
   }
 
@@ -1072,6 +1081,7 @@ async function startAgentSessionInner(
       message: repoReadiness.message,
       ...(repoReadiness.errorCode ? { errorCode: repoReadiness.errorCode } : {}),
     });
+    forgetTurn(conversationId, turnId);
     return; // no lease, no agent, no clone, no session mutation
   }
 
@@ -1094,6 +1104,8 @@ async function startAgentSessionInner(
     sessionId: null,
   };
   registerSession(userId, conversationId, session, leaderId);
+  // Again here: the turn that registers last aborts the other one, so it is the newest even when its message came first.
+  if (turnId !== undefined) recordNewestTurn(conversationId, turnId);
   // #14551: the row and the slot are then no longer this turn's. A turn of another leader does not abort this session.
   const replacedByNewerTurn = () => {
     const newest = newestTurn.get(conversationId);
@@ -2205,24 +2217,24 @@ are the requirements to implement.`;
             });
           }
         }
-      } else if (result.kind === "router-error" && result.stopped?.outcome) {
+      } else if (result.kind === "router-error" && result.stopped) {
         // #14551: the model refused or cut the routing turn, or the API failed it. The answer turn runs with the original prompt.
         reportChatTurnStop({
           ...result.stopped,
-          outcome: result.stopped.outcome,
           runner: "agent-runner",
           conversationId,
-          also: { routing: true, ...(result.stopped.fellBack ? { fellBack: true } : {}) },
+          also: {
+            routing: true,
+            ...(result.stopped.fellBack ? { fellBack: true } : {}),
+            ...(result.ownAccount ? { ownAccount: result.ownAccount } : {}),
+          },
         });
       } else if (result.kind === "router-error") {
-        // The founder's own usage limit is not our incident.
-        if (result.stopped?.account !== "usage_limit") {
-          reportSilentFallback(new Error(`chapter-router: ${result.reason}`), {
-            feature: "agent-runner",
-            op: "chapter-router-error",
-            extra: { conversationId, userId },
-          });
-        }
+        reportSilentFallback(new Error(`chapter-router: ${result.reason}`), {
+          feature: "agent-runner",
+          op: "chapter-router-error",
+          extra: { conversationId, userId },
+        });
         // Fall through with the original prompt; the system-prompt
         // directive still names the TOC.
       } else if (result.kind === "ambiguous") {
@@ -2621,7 +2633,8 @@ are the requirements to implement.`;
           if (stopStatus === null) return updateConversationStatus(userId, conversationId, "waiting_for_user");
           if (replacedByNewerTurn()) return;
           await updateConversationStatusIfActive(userId, conversationId, stopStatus);
-          if (stopStatus === "failed") await releaseSlot(userId, conversationId);
+          // The next message can arrive during that write, and the slot is then its own.
+          if (stopStatus === "failed" && !replacedByNewerTurn()) await releaseSlot(userId, conversationId);
         };
         try {
           if (end.outcome !== null) {
@@ -3239,7 +3252,7 @@ are the requirements to implement.`;
         });
         // Outer catch: result-branch wrap might not have run; release slot so the user isn't stuck for up to ~300s (the reaper poll cadence) waiting for the reaper.
         // releaseSlot already swallows errors internally (concurrency.ts) — no extra .catch needed.
-        await releaseSlot(userId, conversationId);
+        if (!replacedByNewerTurn()) await releaseSlot(userId, conversationId);
       }
     }
   } finally {
@@ -3298,7 +3311,7 @@ async function dispatchToLeaders(
   context?: import("@/lib/types").ConversationContext,
   resumeSessionId?: string,
   routeSource?: "auto" | "mention",
-  turnId?: string,
+  turn?: FounderTurn,
 ): Promise<void> {
   // Fan-out cap: a single conversation cannot dispatch to more specialists
   // than the number of routable domain leaders. Beyond that is over-fan-out
@@ -3318,7 +3331,7 @@ async function dispatchToLeaders(
   if (leaders.length === 1) {
     // Single leader — use standard session flow
     await startAgentSession(
-      userId, conversationId, leaders[0], resumeSessionId, message, context, routeSource, undefined, undefined, undefined, turnId,
+      userId, conversationId, leaders[0], resumeSessionId, message, context, routeSource, undefined, undefined, undefined, turn,
     );
     return;
   }
@@ -3331,7 +3344,7 @@ async function dispatchToLeaders(
   const results = await Promise.allSettled(
     leaders.map((leaderId) =>
       startAgentSession(
-        userId, conversationId, leaderId, undefined, message, context, routeSource, true, undefined, undefined, turnId,
+        userId, conversationId, leaderId, undefined, message, context, routeSource, true, undefined, undefined, turn,
       ),
     ),
   );
@@ -3631,12 +3644,13 @@ async function sendUserMessageInner(
         // Fire-and-forget the dispatch — it has its own runWithByokLease
         // wrap inside startAgentSession (per §1.5.3), so the routing-side
         // lease can close before the per-leader lease bodies run.
-        dispatchToLeaders(userId, conversationId, route.leaders, augmentedContent, conversationContext, undefined, route.source, messageId)
+        dispatchToLeaders(userId, conversationId, route.leaders, augmentedContent, conversationContext, undefined, route.source, { id: messageId })
           .catch(handleSessionError);
       },
     { restOnly: true },
   );
     } catch (err) {
+      forgetTurn(conversationId, messageId);
       await handleSessionError(err);
     }
     return;
@@ -3679,7 +3693,7 @@ async function sendUserMessageInner(
       undefined,
       undefined,
       undefined,
-      messageId,
+      { id: messageId },
     ).catch(async (err) => {
       log.warn({ err }, "SDK resume failed, falling back to message replay");
       // Clear stale session_id (CAS-guarded on the failed session_id)
@@ -3728,7 +3742,7 @@ async function sendUserMessageInner(
         undefined,
         undefined,
         replayPrefix,
-        messageId,
+        { id: messageId },
       ).catch(handleSessionError);
     });
   } else {
@@ -3765,7 +3779,7 @@ async function sendUserMessageInner(
       undefined,
       undefined,
       replayPrefix,
-      messageId,
+      { id: messageId },
     ).catch(handleSessionError);
   }
 }

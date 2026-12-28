@@ -44,7 +44,7 @@ import type {
 
 import { PDF_ROUTING_MODEL } from "./agent-model-defaults";
 import { AgentSessionsPausedError } from "./agent-shim-enforcement";
-import { createChatTurnTracker, isErrorResultEcho, stoppedTurnCopy, type ChatTurnAccountStop, type ChatTurnEnd } from "./chat-turn-stop";
+import { createChatTurnTracker, isErrorResultEcho, stoppedTurnCopy, type ChatTurnAccountStop, type ChatTurnEnd, type ChatTurnOutcome } from "./chat-turn-stop";
 import { applyModelRelay } from "./model-relay";
 import { reportSilentFallback } from "./observability";
 import type { ChapterIndex } from "./pdf-text-extract";
@@ -116,14 +116,23 @@ export type SelectChapterResult =
       routingCostUsd: number;
     } & ServedModel)
   | { kind: "cost-cap-hit"; cap: number; totalCostUsd: number }
-  /** `reason` may go to Sentry. `notice` is the CLI's own message about the founder's account: for the founder only. */
-  | ({ kind: "router-error"; reason: string; routingCostUsd: number; stopped?: ChatTurnEnd; notice?: SDKMessage } & ServedModel);
+  /**
+   * `stopped`: how the routing turn ended, when it was refused, cut or failed. `ownAccount`: it failed because of SOLEUR's
+   * account with Anthropic, whose key this turn uses, so nothing about it may be shown as the founder's.
+   */
+  | ({
+      kind: "router-error";
+      reason: string;
+      routingCostUsd: number;
+      stopped?: ChatTurnEnd & { outcome: ChatTurnOutcome };
+      ownAccount?: ChatTurnAccountStop;
+    } & ServedModel);
 
-/** `scripts/lib/model-compare-lib.ts` reads the status in these. */
-const ACCOUNT_REASONS: Readonly<Record<ChatTurnAccountStop, string>> = {
-  usage_limit: "API Error: 400 (the founder's own API usage limit)",
-  billing: "API Error: 402 (the founder's billing with Anthropic)",
-  sign_in: "API Error: 401 (the founder's sign-in to Anthropic)",
+/** Instead of the vendor's text. `scripts/lib/model-compare-lib.ts` reads the status in these. */
+const OWN_ACCOUNT_REASONS: Readonly<Record<ChatTurnAccountStop, string>> = {
+  usage_limit: "API Error: 400 (the usage limit of Soleur's own key)",
+  billing: "API Error: 402 (the billing of Soleur's own key)",
+  sign_in: "API Error: 401 (Soleur's own key was not accepted)",
 };
 
 export async function selectChapter(
@@ -163,15 +172,15 @@ export async function selectChapter(
   let routingCostUsd = 0;
   const turnTracker = createChatTurnTracker();
   let assistantText = "";
-  let stopped: ChatTurnEnd | null = null;
-  let notice: SDKMessage | undefined;
+  let stopped: (ChatTurnEnd & { outcome: ChatTurnOutcome }) | null = null;
+  let ownAccount: ChatTurnAccountStop | null = null;
   const served: ServedModel = {};
-  const stoppedResult = (turn: ChatTurnEnd, reason: string): SelectChapterResult => ({
+  const stoppedResult = (turn: ChatTurnEnd & { outcome: ChatTurnOutcome }, reason: string): SelectChapterResult => ({
     kind: "router-error",
     routingCostUsd,
     ...served,
     stopped: turn,
-    ...(turn.account === null ? { reason } : { reason: ACCOUNT_REASONS[turn.account], ...(notice ? { notice } : {}) }),
+    ...(ownAccount === null ? { reason } : { reason: OWN_ACCOUNT_REASONS[ownAccount], ownAccount }),
   });
 
   // Drive the SDK turn. Empty `allowedTools` + `maxTurns: 1` keeps the
@@ -214,14 +223,16 @@ export async function selectChapter(
         turnTracker.addText(extractAssistantText(msg));
         assistantText = turnTracker.allText();
         const model: unknown = msg.message?.model;
-        if (model === "<synthetic>") notice = msg;
-        else if (typeof model === "string") served.servedModel = model;
+        if (typeof model === "string" && model !== "<synthetic>") served.servedModel = model;
       } else if (msg.type === "result") {
         const cost = (msg as { total_cost_usd?: number }).total_cost_usd;
         if (typeof cost === "number" && cost >= 0) routingCostUsd = cost;
         assistantText = turnTracker.allText();
         const end = turnTracker.settle(msg);
-        if (stoppedTurnCopy(end.outcome) !== null || end.account !== null) stopped = end;
+        ownAccount = end.account;
+        // The tracker calls these the founder's, which is true of an answer turn. This turn runs on the server's own key.
+        const outcome = end.account !== null ? "errored" : end.outcome;
+        if (outcome !== null && stoppedTurnCopy(outcome) !== null) stopped = { ...end, outcome, account: null };
       }
     }
   } catch (err) {
