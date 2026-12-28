@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # Follow-through probe: inngest write-token revisit (tracker #12738, Ref #9927, Ref #12158).
 #
-# NOTIFY-ONLY. The #12158 step D2-2 build adds a SECOND standing read/write credential on
+# NOTIFY-ONLY. The #12158 step D2-2 build added a standing read/write credential on
 # soleur-inngest/prd — doppler_service_token.inngest_cutover_write (Doppler name
 # inngest-cutover-write), delivered as the inngest-cutover environment secret
-# DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE. The arm-token probe (arm-token-revisit-12229.sh)
-# watches only the arm token; this probe is the new token's own revisit coverage, date-only
-# like its sibling: from 2027-01-08 (the tracker's earliest=, the same revisit point as
-# #12229) the sweeper runs it daily, and it stays loud while the token is still in config.
+# DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE. This probe is that token's revisit coverage, date-only:
+# from 2027-01-08 (the tracker's earliest=) the sweeper runs it daily, and it stays loud while
+# the token is still in config.
 #
 # Exit semantics (enforced by scripts/sweep-followthroughs.sh):
 #   2 = NOT YET / targets gone  (none of the two members is in config)

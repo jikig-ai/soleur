@@ -155,7 +155,17 @@ describe("GET /api/shared/[token]/c4 — public token-scoped diagram data", () =
     expect(body.code).toBe("MODEL_NOT_BUILT");
   });
 
-  it("returns 413 when the model is a symlink (O_NOFOLLOW → ELOOP)", async () => {
+  it("returns 403 when the knowledge base is a link", async () => {
+    writeModel(DIAGRAMS_DIR, { views: { index: {} } });
+    fs.renameSync(kbRoot, `${kbRoot}-moved`);
+    fs.symlinkSync(`${kbRoot}-moved`, kbRoot);
+    shareRow = { document_path: DOC_PATH, revoked: false };
+    const res = await callGET();
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "Access denied" });
+  });
+
+  it("returns 403 when the model is a symlink (O_NOFOLLOW → ELOOP)", async () => {
     const dirAbs = path.join(kbRoot, DIAGRAMS_DIR);
     fs.mkdirSync(dirAbs, { recursive: true });
     // Target is INSIDE the workspace so isPathInWorkspace (which resolves the
@@ -166,12 +176,12 @@ describe("GET /api/shared/[token]/c4 — public token-scoped diagram data", () =
     fs.symlinkSync(realTarget, path.join(dirAbs, "model.likec4.json"));
     shareRow = { document_path: DOC_PATH, revoked: false };
     const res = await callGET();
-    expect(res.status).toBe(413);
+    expect(res.status).toBe(403);
   });
 
-  it("positive control: a REGULAR model at the same path serves 200 (proves the 413 is caused by the symlink, not an incidental read failure)", async () => {
+  it("positive control: a REGULAR model at the same path serves 200 (proves the 403 is caused by the symlink, not an incidental read failure)", async () => {
     // Identical setup to the symlink test minus the symlink — a plain file at
-    // model.likec4.json must serve 200. This pins that the symlink case's 413
+    // model.likec4.json must serve 200. This pins that the symlink case's 403
     // comes from O_NOFOLLOW rejecting the link, not from the path/dir being
     // unreadable for some unrelated reason.
     writeModel(DIAGRAMS_DIR, { views: { context: {} } });
