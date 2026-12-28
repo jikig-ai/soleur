@@ -1373,6 +1373,44 @@ reset_fakes; run_gate "$R_DEV" gate
 want_rc 4 "D8f: only the own copy left is refused"
 want_out "D8f: no-base-ref reason" 'AFFECTED_GATE_REFUSED.*reason=no-base-ref'
 
+# D8g-D8j: other refs that hold the pushed commits (distinct dates: with equal ones the last ref wins
+# and hides the defect). Default branch `develop`, origin/HEAD unset, except in D8i.
+dated() { # <repo> <file> <hour> — one commit on the current branch
+  assert_fixture_dir "$1"
+  chg "$1" "$2" "export const v = $3;"
+  git -C "$1" add -- "$2"
+  GIT_AUTHOR_DATE="2030-01-01T0$3:00:00Z" GIT_COMMITTER_DATE="2030-01-01T0$3:00:00Z" git -C "$1" commit -q -m "add $2"
+}
+R_CHILD="$(mk_repo base-child develop)"; seed_js "$R_CHILD"; seal_base "$R_CHILD"
+dated "$R_CHILD" src/util.ts 1
+track "$R_CHILD" feature HEAD
+assert_fixture_dir "$R_CHILD"
+git -C "$R_CHILD" symbolic-ref --delete refs/remotes/origin/HEAD
+git -C "$R_CHILD" checkout -q -b child; dated "$R_CHILD" src/child.ts 2
+git -C "$R_CHILD" update-ref refs/remotes/origin/child HEAD
+git -C "$R_CHILD" checkout -q feature
+chg "$R_CHILD" NOTES.md 'stray'
+reset_fakes; run_gate "$R_CHILD" gate
+want_call "D8g: a pushed child branch is not the base" 'related.*util\.ts'
+git -C "$R_CHILD" checkout -q --detach
+reset_fakes; run_gate "$R_CHILD" gate
+want_call "D8h: detached at the pushed commit still selects it" 'related.*util\.ts'
+
+assert_fixture_dir "$R_PUSHED"
+git -C "$R_PUSHED" config remote.fork.url "$WORLD/remotes/definitely-missing-fork.git"
+git -C "$R_PUSHED" config remote.fork.fetch '+refs/heads/*:refs/remotes/fork/*'
+git -C "$R_PUSHED" update-ref refs/remotes/fork/feature HEAD
+git -C "$R_PUSHED" config branch.feature.remote fork
+reset_fakes; run_gate "$R_PUSHED" gate
+want_call "D8i: the same branch on another remote is not the base" 'related.*util\.ts'
+
+R_FRESH="$(mk_repo base-fresh develop)"; seed_js "$R_FRESH"; seal_base "$R_FRESH"
+assert_fixture_dir "$R_FRESH"; git -C "$R_FRESH" symbolic-ref --delete refs/remotes/origin/HEAD
+chg "$R_FRESH" src/util.ts 'export const u = 1;'
+reset_fakes; run_gate "$R_FRESH" gate
+want_rc 0 "D8j: a fresh branch with only uncommitted edits is not refused"
+want_call "D8j: the edit was selected" 'related.*util\.ts'
+
 # D9: shallow clone whose one bounded deepen cannot recover a base → rc 4
 # no-base-ref, never a silent full and never a silent empty.
 R_SHSRC="$(mk_repo shallow-src)"; seed_js "$R_SHSRC"
@@ -2814,7 +2852,7 @@ unset _kind _rc _of _xfail _badword
 # +28 for F4n/F4n2 (the contended runner-signal contract section, #13353 retro).
 # +26 for U0-U6 (the unmerged-index refusal, J-a Guard 4).
 # +30 for F4o-F4r3 (budget-expiry attribution and rc=137 deferral scoping, #12728).
-# +10 for D8c-D8f (the branch's own remote copy is not a base, #14799).
-print_results "${AFFECTED_TESTS_MIN_ASSERTIONS:-593}"
+# +10 for D8c-D8f and +5 for D8g-D8j (a ref that holds the pushed commits is not a base, #14799).
+print_results "${AFFECTED_TESTS_MIN_ASSERTIONS:-598}"
 
 
