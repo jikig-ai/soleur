@@ -183,8 +183,20 @@ describe("redactOutputForDisplay", () => {
     ["with a colour code inside", `${GHS.slice(0, 12)}${ESC}[0m${GHS.slice(12)}`, "[redacted-key]"],
     ["behind a character-set code", `${ESC}(B${GHS}`, "[redacted-key]"],
     ["behind a cursor code", `${ESC}[?25h${GHS}`, "[redacted-key]"],
+    ["behind a two-byte code", `${ESC}7${GHS}`, "[redacted-key]"],
+    ["behind an 8-bit code", `\u009b31m${GHS}`, "[redacted-key]"],
+    ["behind a word and a code", `name${ESC}[20G${GHS}`, "name[redacted-key]"],
+    ["behind a cut code", `${ESC}[${GHS}`, "[[redacted-key]"],
+    ["behind a bare ESC", `${ESC}${GHS}`, "[redacted-key]"],
+    ["split after a part that is a token by itself", `${GHS}${ESC}[0m${GHS.slice(4)}${ESC}[1m${GHS.slice(4)} end`, "[redacted-key] end"],
   ])("a token %s is redacted", (_name, output, shown) => {
     expect(redactOutputForDisplay(output)).toBe(shown);
+  });
+
+  test("a value with a word right behind its code stays redacted", () => {
+    const awsId = `${"AKIA"}ABCDEFGHIJKLMNOP`;
+    expect(redactOutputForDisplay(`${awsId}${ESC}[0mactive now`)).toBe("[redacted-key] now");
+    expect(redactOutputForDisplay(`198.51.100.42${ESC}[0mactive`)).toBe("[redacted-ip]active");
   });
 
   test("text without codes is unchanged, bracketed words included", () => {

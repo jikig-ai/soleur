@@ -97,7 +97,7 @@ describe("the gh of the runner image", () => {
     const users = instructions.flatMap((l, i) => (i > runnerAt && l.startsWith("USER ") ? [[i, l] as const] : []));
     expect(users.map(([, l]) => l)).toEqual(["USER soleur"]);
     expect(checksGh).toBeGreaterThan(users[0][0]);
-    expect(checksGh).toBeGreaterThan(instructions.findLastIndex((l) => /^(?:ADD|COPY)\s/.test(l)));
+    expect(checksGh).toBeGreaterThan(instructions.findLastIndex((l) => /^(?:ADD|COPY|ENV)\s/.test(l)));
   });
 
   it.each([

@@ -24,9 +24,11 @@ re_evaluation_triggers: "1. A commit after the head read that forwards or gives 
 
 **In production today the broker flag is off, so that refusal does not run.** gh 2.108.0 then sends the request to GitHub itself, with the GitHub credential of the session or job if it has one. GitHub is already the recorded recipient of these sessions' gh requests.
 
-**Text for agents.** Three commands in `server/credential-broker/vend-agent-text.ts` (broker on) and four sentences in `GH_AUTH_STATUS_GUIDANCE_DIRECTIVE` in `server/soleur-go-runner.ts` (broker on or off) say how to read output with terminal codes, and tell the agent not to run `gh event listen`. Nothing is refused less, sent more or logged more by them.
+**Text for agents.** Three commands in `server/credential-broker/vend-agent-text.ts` (broker on) and four sentences in `GH_AUTH_STATUS_GUIDANCE_DIRECTIVE` in `server/soleur-go-runner.ts` (broker on or off) say how to read output with terminal codes, and tell the agent not to run `gh event listen`. Nothing is refused less or logged more by them. A read that gh refused to print is sent once more, to the same recipient.
 
-**Display.** The live view of a command's output now drops terminal codes before the redaction, so that a token behind a colour code is redacted too (`redactOutputForDisplay`).
+**Display.** The live view of a command's output, and the job output kept in Sentry, in audit issues and in the run log, are now redacted with their terminal codes taken into account, so that a token behind a colour code is redacted too (`redactOutputForDisplay`). Less is kept, nothing new.
+
+**Scheduled agent jobs.** gh 2.108.0 can upload an image or video with `--attach`. The jobs' command guard refuses that flag (`argumentInjectionReason` in `server/inngest/cron-bash-allowlist-hook.mjs`).
 
 **Not touched:** lawful basis, consent, retention periods, the LIA, the notice `b11-v3`, register PA-43 and every published document. There is no new recipient, processor, transfer or category of data.
 
@@ -54,6 +56,6 @@ PR-3b1 trigger 2 and PR-3b2 trigger 1 do not fire: nothing is refused less or in
 
 - How often gh sends the request in a hosted session.
 - Whether gh's usage data left the sandbox before this change.
-- gh processes that do not take their environment from `buildAgentEnv`: the scheduled agent jobs under `server/inngest/functions/`, and `event-ship-merge.ts`. They do not set `GH_TELEMETRY`, and this file claims nothing about them.
+- gh processes that do not take their environment from `buildAgentEnv`: the scheduled jobs under `server/inngest/functions/` (agent and script jobs), `event-ship-merge.ts` among them. They do not set `GH_TELEMETRY`, and this file claims nothing about them.
 
 **Overall: PENDING.**
