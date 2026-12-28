@@ -147,9 +147,11 @@ for jname, exp_env in expected_env.items():
             res = subprocess.run(["bash", "-n"], input=run_body, text=True, capture_output=True)
             if res.returncode != 0:
                 errors.append(f"{jname} step[{idx}] bash -n failed: {res.stderr.strip()}")
-            # Compile-check every inline python3 heredoc
-            for pm in re.finditer(r"python3[^\n]*<<'PY'\n(.*?)\nPY\b", run_body, re.S):
-                py_src = textwrap.dedent(pm.group(1))
+            # Compile-check every inline python3 heredoc (single-quoted, double-quoted, or unquoted; no dedent so bad indentation fails)
+            for pm in re.finditer(r"python3[^\n]*<<-?\s*['\"]?PY['\"]?\n(.*?)\n([ \t]*)PY\b", run_body, re.S):
+                if pm.group(2):
+                    errors.append(f"{jname} step[{idx}] python heredoc closing PY is indented")
+                py_src = pm.group(1)
                 with tempfile.NamedTemporaryFile("w", suffix=".py", delete=True) as tf:
                     tf.write(py_src)
                     tf.flush()

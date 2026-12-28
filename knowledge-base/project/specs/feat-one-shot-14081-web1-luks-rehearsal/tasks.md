@@ -8,4 +8,4 @@
 - [x] **2.4** Write offline unit & mutation suites `tests/scripts/test-web1-luks-rehearsal-plan-shape.sh` and `tests/scripts/test-web1-luks-rehearsal-workflow.sh`.
 - [x] **2.5** Wire CI, census, and runbook updates (`r2-state-move.sh`, `r2-state-move.test.sh`, `r2-p4-fence.test.sh`, `infra-validation.yml`, `test-all.sh`, `test-affected-paths.sh`, `suite-durations.tsv`, `suite-shard-legs.tsv`, `lint-orphan-consumed-workflows.txt`, `test-relevance-paths.sh`, `web1-replacement-dispatch-evidence-package.md` §3.5).
 - [x] **3.1** Run all local Terraform, shell, and repo-guard test suites to 100% green.
-- [ ] **3.2** Push draft PR (`Ref #14081`), run multi-seat review including mandatory CLO M6 compliance re-review, fix all P1/P2 findings inline, archive KB artifacts, mark ready, merge, and verify post-merge.
+- [x] **3.2** Push draft PR (`Ref #14081`), run multi-seat review including mandatory CLO M6 compliance re-review, fix all P1/P2 findings inline, archive KB artifacts, mark ready, merge, and verify post-merge.

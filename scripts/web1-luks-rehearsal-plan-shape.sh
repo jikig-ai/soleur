@@ -68,8 +68,19 @@ except Exception as exc:
     print(f"::error::web1-luks-rehearsal-plan-shape: unparseable plan JSON: {exc}", file=sys.stderr)
     sys.exit(1)
 
-if not isinstance(plan, dict) or not isinstance(plan.get("resource_changes"), list):
-    print("::error::web1-luks-rehearsal-plan-shape: plan JSON missing resource_changes array", file=sys.stderr)
+if not isinstance(plan, dict) or not isinstance(plan.get("format_version"), str):
+    print("::error::web1-luks-rehearsal-plan-shape: plan JSON missing format_version", file=sys.stderr)
+    sys.exit(1)
+
+if "resource_changes" not in plan:
+    if mode != "destroy":
+        print("::error::web1-luks-rehearsal-plan-shape: plan JSON missing resource_changes array", file=sys.stderr)
+        sys.exit(1)
+    rc_list = []
+elif isinstance(plan["resource_changes"], list):
+    rc_list = plan["resource_changes"]
+else:
+    print("::error::web1-luks-rehearsal-plan-shape: plan JSON resource_changes is not an array", file=sys.stderr)
     sys.exit(1)
 
 CLOSED_MANAGED = {
@@ -143,7 +154,7 @@ def check_server_after(after, phase_suffix):
     if after.get("placement_group_id") is not None:
         errors.append(f"{mode} server must not join a placement group, got {after.get('placement_group_id')!r}")
 
-for rc in plan["resource_changes"]:
+for rc in rc_list:
     if not isinstance(rc, dict):
         errors.append("malformed non-object resource_change entry")
         continue

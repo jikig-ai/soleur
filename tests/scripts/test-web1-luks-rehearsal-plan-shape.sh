@@ -249,6 +249,16 @@ expect_rc "detach mode admits valid server+attachment delete plan" 0 bash "$SCRI
 expect_rc "adopt mode admits valid server+attachment create plan" 0 bash "$SCRIPT" "$T/adopt-valid.json" adopt
 expect_rc "destroy mode admits valid rehearsal-only destroy plan" 0 bash "$SCRIPT" "$T/destroy-valid.json" destroy
 
+printf '{"format_version": "1.2"}\n' > "$T/destroy-empty.json"
+expect_rc "destroy mode admits empty-state plan with omitted resource_changes" 0 bash "$SCRIPT" "$T/destroy-empty.json" destroy
+expect_rc "seed mode still refuses omitted resource_changes" 1 bash "$SCRIPT" "$T/destroy-empty.json" seed
+
+printf '{"format_version": "1.2", "resource_changes": null}\n' > "$T/destroy-null-rc.json"
+expect_rc "destroy mode refuses explicit null resource_changes" 1 bash "$SCRIPT" "$T/destroy-null-rc.json" destroy
+
+printf '{}\n' > "$T/destroy-no-fmt.json"
+expect_rc "destroy mode refuses plan missing format_version" 1 bash "$SCRIPT" "$T/destroy-no-fmt.json" destroy
+
 # Usage & malformed JSON
 expect_rc "usage error on unknown mode" 64 bash "$SCRIPT" "$T/seed-valid.json" bogus
 printf '{not-json' > "$T/bad.json"
