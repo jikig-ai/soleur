@@ -360,8 +360,13 @@ bastion_replace_next_dispatch() {
 #       sole one) REFUSES as IDENTITY UNKNOWN and a bastion target PASSES. A known id: the live id equal to it is the
 #       bastion's; a bastion target whose id is not live PASSES only when the live connector started before that send
 #       (run_at <= sent time), else IDENTITY STALE refuses (a restart's new id whose send was lost).
-#     - Residual: the identity rests on the bastion's own send; a bastion connector live and silent for 48 h reads as
-#       no id. Registered is not serving: the census counts registered connectors.
+#     - The census must not be older than the id: the live and plan forms read the clock before the census and take an id
+#       sent at or after that moment as `unread` (cause=sent_after_census). Otherwise a bastion connector that restarts
+#       between the two reads is judged as the old, already gone id and the guard PASSES (#13918 review). The sent
+#       time is Sentry's receipt time (the event carries none); Sentry's skew against the runner is not measured.
+#     - Residual: the census is taken as current: a dead connector that Cloudflare still lists counts as live.
+#     - Residual: the identity rests on the bastion's own send; a bastion connector live and silent for 48 h (one lost
+#       daily send can reach 49 h) reads as no id. Registered is not serving: the census counts registered connectors.
 #   bastion_connector_guard_live <target> [pin|-]
 #     The reads, then the guard. Recovery reads nothing. The census first: CF_API_TOKEN (the caller's, else Doppler
 #     soleur/prd_terraform with the caller's DOPPLER_TOKEN) and the tunnel ids (TUNNEL_ACCOUNT_ID / TUNNEL_ID, else
@@ -424,7 +429,7 @@ bastion_connector_guard() {
   fi
   read -r v n <<<"$(classify_connector_census "$code" "$body")"
   if [[ "$v" == census_unavailable || ! "$n" =~ ^[0-9]+$ ]]; then
-    _bhrg_cg_abort "$g" "CENSUS UNREADABLE: the tunnel's connections did not read (http=${code//[^0-9]/}, verdict ${v:-none}), so whether ${target}'s connector is the only live one is unknown. An unreadable census is never zero connectors."
+    _bhrg_cg_abort "$g" "CENSUS UNREADABLE: the tunnel's connections did not read (http=${code//[^0-9]/}, verdict ${v:-none}), so whether ${target}'s connector is the only live one is unknown. An unreadable census is never zero connectors. With http=200 the body was cut or is not a census: re-dispatch. Otherwise fix the read the cause line above names, or wait if curl retries that cause, then re-dispatch."
     return 1
   fi
   ids="$(census_live_client_ids "$body")" || ids=""
@@ -440,7 +445,7 @@ bastion_connector_guard() {
     return 0
   fi
   if [[ "$bid" == unread ]]; then
-    _bhrg_cg_abort "$g" "BASTION ID UNREAD: one live connector, and the bastion's latest sent connector id did not read (the cause line above names the Hetzner server read or the Sentry read). An unread id is never 'no id': fix that read, then re-dispatch."
+    _bhrg_cg_abort "$g" "BASTION ID UNREAD: one live connector, and the bastion's latest sent connector id did not read (the cause line above names it: the Hetzner server read, the Sentry read, the runner's clock, or an id sent after the census). An unread id is never 'no id': fix that read, or wait if curl retries that cause (cause=sent_after_census needs no fix), then re-dispatch."
     return 1
   fi
   if [[ "$bid" == - || "$expected" == - ]]; then
@@ -486,10 +491,19 @@ bastion_connector_guard() {
   return 0
 }
 
+# RETRIES (#13918): the two bc_curl reads below retry a transient failure twice (curl's --retry: a timeout, 408, 429, 500,
+# 502, 503 or 504; newer versions also 522 and 524). No attempt starts after 60 s and each lasts at most 20 s, so one read
+# ends within about 80 s. A 401, 403 or 520 is not retried, and neither is a 200 whose body was cut: never add
+# --retry-all-errors. A read that still fails refuses as before, naming the last status and curl's exit code. The Hetzner
+# read (_bhrg_cg_bastion_sid) is deliberately not retried. The census is read before Sentry, so a retry widens that gap;
+# _bhrg_cg_judge refuses an id sent inside it.
+# client_rc is bc_curl's exit code: curl's, or 2, 64 or 78 when bc_curl refused and sent nothing.
+_BHRG_RETRIED="(curl retries, up to twice, a timeout, 408, 429, 500, 502, 503 or 504, and in newer versions 522 and 524; client_rc 2, 64 or 78 with http_000: bc_curl may have refused before any request)"
+
 # _bhrg_cg_census <body-out>: the census read. The body goes to <body-out>; the HTTP code is printed (000 when no
 # transfer happened, with a cause line on stderr). The token stays in this function's local: bc_curl reads it by name.
 _bhrg_cg_census() {
-  local out="${1:-}" code root acct="${TUNNEL_ACCOUNT_ID:-}" tun="${TUNNEL_ID:-}" _bhrg_cf_tok="${CF_API_TOKEN:-}" m="bastion_connector_guard_live: census read failed"
+  local out="${1:-}" code crc=0 root acct="${TUNNEL_ACCOUNT_ID:-}" tun="${TUNNEL_ID:-}" _bhrg_cf_tok="${CF_API_TOKEN:-}" m="bastion_connector_guard_live: census read failed"
   case "$-" in *x*) echo "${m} cause=xtrace_on" >&2; echo 000; return 0 ;; esac
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
   if [[ -z "$_bhrg_cf_tok" ]]; then
@@ -505,10 +519,11 @@ _bhrg_cg_census() {
     echo "${m} cause=tunnel_ids_malformed" >&2; echo 000; return 0
   fi
   if ! declare -F bc_curl >/dev/null && ! source "$_BHRG_BC" >/dev/null 2>&1; then echo "${m} cause=bearer_curl_unloaded" >&2; echo 000; return 0; fi
-  code="$(bc_curl bastion-connector-guard 'Authorization:Bearer :_bhrg_cf_tok' -- -sS --max-time 20 -o "$out" -w '%{http_code}' \
-    "https://api.cloudflare.com/client/v4/accounts/${acct}/cfd_tunnel/${tun}/connections" 2>/dev/null)" || true
+  code="$(bc_curl bastion-connector-guard 'Authorization:Bearer :_bhrg_cf_tok' -- -sS --max-time 20 --retry 2 --retry-max-time 60 -o "$out" -w '%{http_code}' \
+    "https://api.cloudflare.com/client/v4/accounts/${acct}/cfd_tunnel/${tun}/connections" 2>/dev/null)" || crc=$?
   [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
-  [[ "$code" == 200 ]] || echo "${m} cause=http_${code}" >&2
+  if [[ "$code" != 200 ]]; then echo "${m} cause=http_${code} client_rc=${crc} ${_BHRG_RETRIED}" >&2
+  elif [[ "$crc" -ne 0 ]]; then echo "${m% failed} ended early cause=http_200 client_rc=${crc}; its body is judged as it is" >&2; fi
   echo "$code"
 }
 
@@ -535,17 +550,17 @@ _bhrg_cg_bastion_sid() {
 # DSN is in no client bundle (#13894 review: the web-platform DSN is public, so its events can be forged).
 _BHRG_ID_PROJECT=bastion-identity
 _bhrg_cg_sent_id() {
-  local sid="${1:-}" tmp code enc id m="bastion_connector_guard_live: the Sentry read failed"
+  local sid="${1:-}" tmp code crc=0 enc id m="bastion_connector_guard_live: the Sentry read failed"
   if [[ -z "${SENTRY_ACTIONS_RO_TOKEN:-}" ]]; then echo "${m} cause=SENTRY_ACTIONS_RO_TOKEN_unbound" >&2; echo unread; return 1; fi
   if ! (LC_ALL=C; [[ "$sid" =~ ^[1-9][0-9]{0,11}$ ]]); then echo "${m} cause=server_id_malformed" >&2; echo unread; return 1; fi
   if ! declare -F bc_curl >/dev/null && ! source "$_BHRG_BC" >/dev/null 2>&1; then echo "${m} cause=bearer_curl_unloaded" >&2; echo unread; return 1; fi
   tmp="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bhrg-sentry.XXXXXXXX")" || { echo "${m} cause=mktemp_failed" >&2; echo unread; return 1; }  # lint-trap-ownership: ok sourced lib (a trap would clobber the caller's); rm -f on every return path; RUNNER_TEMP is wiped at job end
   enc="$(printf '%s' "project:${_BHRG_ID_PROJECT} stage:tunnel_connector host_name:soleur-bastion host_id:${sid}" | jq -sRr @uri)"
-  code="$(bc_curl bastion-connector-guard 'Authorization:Bearer :SENTRY_ACTIONS_RO_TOKEN' -- -sS --max-time 20 -o "$tmp" -w '%{http_code}' \
-    "https://de.sentry.io/api/0/organizations/jikigai-eu/events/?query=${enc}&statsPeriod=48h&dataset=errors&per_page=100&sort=-timestamp&field=timestamp&field=stage&field=host_name&field=host_id&field=detail" 2>/dev/null)" || true
+  code="$(bc_curl bastion-connector-guard 'Authorization:Bearer :SENTRY_ACTIONS_RO_TOKEN' -- -sS --max-time 20 --retry 2 --retry-max-time 60 -o "$tmp" -w '%{http_code}' \
+    "https://de.sentry.io/api/0/organizations/jikigai-eu/events/?query=${enc}&statsPeriod=48h&dataset=errors&per_page=100&sort=-timestamp&field=timestamp&field=stage&field=host_name&field=host_id&field=detail" 2>/dev/null)" || crc=$?
   [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
   if [[ "$code" != 200 ]] || ! jq -e '.data | arrays' < "$tmp" >/dev/null 2>&1; then
-    rm -f -- "$tmp"; echo "${m} cause=http_${code}_or_no_data_array" >&2; echo unread; return 1
+    rm -f -- "$tmp"; echo "${m} cause=http_${code}_or_no_data_array client_rc=${crc} ${_BHRG_RETRIED}" >&2; echo unread; return 1
   fi
   # A full page may hide the real event under newer ones (anyone flooding the project): never read it as none.
   if ! jq -e '.data | length < 100' < "$tmp" >/dev/null 2>&1; then
@@ -565,10 +580,11 @@ _bhrg_cg_expected() {
   connector_holders_expected "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/apps/web-platform/infra/tunnel-connector-holders.lock"
 }
 
-# _bhrg_cg_judge <g> <target> <pin> <code> <body-file>: the verdict on a census already read. Only when exactly one
-# connector is live does it read further: the holders lock, the bastion server id and the bastion's sent id.
+# _bhrg_cg_judge <g> <target> <pin> <code> <body-file> <epoch>: the verdict on a census already read; <epoch> is the time
+# just before that read. Only when exactly one connector is live does it read further: the holders lock, the bastion
+# server id and the bastion's sent id. An id sent at or after <epoch>, or an unreadable <epoch>, is unread (header).
 _bhrg_cg_judge() {
-  local g="${1-}" target="${2-}" pin="${3-}" code="${4-}" body="${5-}" sid bid=- bt=- sent exp=- v n rc=0
+  local g="${1-}" target="${2-}" pin="${3-}" code="${4-}" body="${5-}" t0="${6-}" sid bid=- bt=- sent exp=- v n rc=0
   if declare -F classify_connector_census >/dev/null; then read -r v n <<<"$(classify_connector_census "$code" "$(cat -- "$body" 2>/dev/null)")"; fi
   if [[ "${v:-}" != census_unavailable && "${n:-}" == 1 ]]; then
     if ! exp="$(_bhrg_cg_expected 2>&1)"; then
@@ -580,20 +596,28 @@ _bhrg_cg_judge() {
     else
       sent="$(_bhrg_cg_sent_id "$sid")" || sent=unread
       read -r bid bt <<<"$sent"; bt="${bt:--}"
+      if [[ ! "$t0" =~ ^[1-9][0-9]{0,11}$ ]]; then
+        echo "bastion_connector_guard_live: the clock did not read before the census, so the bastion's id cannot be ordered against it cause=clock_unread" >&2
+        bid=unread; bt=-
+      elif [[ "$bt" != - ]] && (( bt >= t0 )); then
+        echo "bastion_connector_guard_live: the bastion's id was sent at ${bt}, not before the census read at ${t0}, so the census may still show its previous connector cause=sent_after_census" >&2
+        bid=unread; bt=-
+      fi
     fi
   fi
   bastion_connector_guard "$target" "$pin" "$code" "$(cat -- "$body" 2>/dev/null)" "$bid" "$exp" "$bt"
 }
 
 bastion_connector_guard_live() {
-  local target="${1-}" pin="${2:--}" g=bastion_connector_guard_live body code rc=0
+  local target="${1-}" pin="${2:--}" g=bastion_connector_guard_live body code t0 rc=0
   if ! _bhrg_cg_args_ok "$target" "$pin" || [[ "$target" == bastion && "$pin" == none ]]; then
     bastion_connector_guard "$target" "$pin" "" "" - - -   # a malformed argument refuses; recovery passes: no read either way
     return
   fi
   body="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bhrg-census.XXXXXXXX")" || { _bhrg_cg_abort "$g" "mktemp failed, so nothing was read."; return 1; }  # lint-trap-ownership: ok sourced lib (a trap would clobber the caller's); rm -f on every return path; RUNNER_TEMP is wiped at job end
+  t0="$(date +%s)" || t0=""
   code="$(_bhrg_cg_census "$body")" || code=000
-  _bhrg_cg_judge "$g" "$target" "$pin" "$code" "$body" || rc=$?
+  _bhrg_cg_judge "$g" "$target" "$pin" "$code" "$body" "$t0" || rc=$?
   rm -f -- "$body"
   return "$rc"
 }
@@ -634,7 +658,7 @@ bastion_connector_plan_targets() {
 # connector is live refuses too (each alone may be "not the only live" while together they are all of them): replace
 # them one at a time.
 bastion_connector_guard_plan() {
-  local plan="${1-}" g=bastion_connector_guard_plan doc targets t p code body v n k bad=0
+  local plan="${1-}" g=bastion_connector_guard_plan doc targets t p code body t0 v n k bad=0
   if [[ $# -ne 1 || -z "$plan" || "$plan" == -* ]]; then _bhrg_cg_abort "$g" "argument malformed: one saved plan file."; return 1; fi
   if [[ ! -f "$plan" ]]; then _bhrg_cg_abort "$g" "the saved plan ${plan} is not a file here, so its deletes are unknown."; return 1; fi
   # The plan JSON is held in memory and handed to the reader on stdin: no temp file, so no write to a path built
@@ -650,6 +674,7 @@ bastion_connector_guard_plan() {
   k="$(wc -l <<<"$targets")"; k="${k//[!0-9]/}"
   echo "${g}: ${plan} deletes ${k} connector-holder candidate(s): $(cut -d' ' -f1 <<<"$targets" | tr '\n' ' ')"
   body="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bhrg-census.XXXXXXXX")" || { _bhrg_cg_abort "$g" "mktemp failed, so nothing was read."; return 1; }  # lint-trap-ownership: ok sourced lib (a trap would clobber the caller's); rm -f on every return path; RUNNER_TEMP is wiped at job end
+  t0="$(date +%s)" || t0=""
   code="$(_bhrg_cg_census "$body")" || code=000
   if [[ "$k" -gt 1 ]] && declare -F classify_connector_census >/dev/null; then
     read -r v n <<<"$(classify_connector_census "$code" "$(cat -- "$body" 2>/dev/null)")"
@@ -660,7 +685,7 @@ bastion_connector_guard_plan() {
     fi
   fi
   while read -r t p; do
-    _bhrg_cg_judge "$g" "$t" "$p" "$code" "$body" || bad=1
+    _bhrg_cg_judge "$g" "$t" "$p" "$code" "$body" "$t0" || bad=1
   done <<<"$targets"
   rm -f -- "$body"
   return "$bad"
