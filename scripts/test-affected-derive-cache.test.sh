@@ -704,7 +704,8 @@ fi
 
 # T28 (#14651): a write that fails while the record is written. The stand-in printf loses the line of one edge when its output is a
 # regular file (the record); a pipe gets every byte, so the checksum sees what was meant. <status> is what it returns then: a full
-# disk says 1, a lost write 0. The next run must miss and derive both edges again. Expected edges are written out here.
+# disk says 1, a lost write 0. The sum refuses both, so this row does not hold the check of the status. The next run must miss and
+# derive both edges again. Expected edges are written out here.
 FX28="$TESTROOT/fx28"
 mk_cache_fx "$FX28"
 assert_fixture_dir "$FX28"
@@ -760,13 +761,41 @@ if [[ "$_t29ok" != OFF && -n "$_t29ok" && "$_t29c" == OFF && "$_t29d" == OFF ]];
 else
   fail "T29b: healthy '$_t29ok', runner cat dead '$_t29c', libs cat dead '$_t29d' (want OFF twice)"
 fi
+# The shell options are part of the key. Lost ones must not leave a key without them: no text turns the cache off.
+cases=$((cases + 1))
+_t29e="$(code_hash 'shopt() { case "$1" in -p) return 0 ;; esac; builtin shopt "$@"; }')"
+_t29f="$(cache_run "$FX29" 'tr() { return 137; }; _adc_init; printf "%s" "$_ADC_ENVFP"' 2>/dev/null)"
+if [[ "$_t29e" == OFF && "$_t29f" == *"shopt -u nullglob,"* ]]; then
+  pass "T29c: the shell options are in the key, need no second tool, and turn the cache off when they cannot be read"
+else
+  fail "T29c: options unreadable '$_t29e' (want OFF), key '$(printf '%q' "${_t29f:0:200}")' (want the options in it)"
+fi
+
+# T30 (#14651): the capture of the probe list comes back empty with status 0, as bash does when no descriptor is free. A record without
+# its probes would still be served after the missing file appeared. The healthy run before it stores one record, with the probe in it.
+cases=$((cases + 1))
+FX30="$TESTROOT/fx30"
+mk_cache_fx "$FX30"
+assert_fixture_dir "$FX30"
+printf 'source lib/later.sh\n' > "$FX30/s.test.sh"
+_t30p="$(cache_run "$FX30" "$_RECN"'; _affected_classify_cached s bash s.test.sh; printf "%s " "$(recn)"; find .soleur -name "*.rec" -exec grep -c "^probe.*lib/later.sh" {} +' 2>/dev/null)"
+rm -rf "$FX30/.soleur"
+_t30="$(cache_run "$FX30" "$_RECN"'; awk() { case "$*" in *"print \"probe"*) echo lost >> lost.log; return 0 ;; esac; command awk "$@"; }
+  _affected_classify_cached s bash s.test.sh; recn' 2>/dev/null)"
+: > "$FX30/lib/later.sh"
+_t30n="$(cache_run "$FX30" '_affected_classify_cached s bash s.test.sh; printf "%s" "${_AC_EDGES[*]-}"' 2>/dev/null)"
+if [[ "$_t30p" == "1 "[1-9]* && -s "$FX30/lost.log" && "$_t30" == 0 && "$_t30n" == "^s.test.sh ^lib/later.sh" ]]; then
+  pass "T30: a record whose probe list was lost with status 0 is not stored"
+else
+  fail "T30: healthy records and probes '$_t30p' (want '1 1' or more), records after the loss '$_t30' (want 0), edges once the file exists '$_t30n'"
+fi
 
 echo
 if (( PASS + FAIL != cases )); then
   echo "[FATAL] verdict mismatch: PASS($PASS)+FAIL($FAIL) != cases($cases) — a row was skipped" >&2
   exit 2
 fi
-MIN_CASES=46
+MIN_CASES=48
 if (( cases < MIN_CASES )); then
   echo "[FATAL] only $cases cases ran — below the $MIN_CASES floor" >&2
   exit 2

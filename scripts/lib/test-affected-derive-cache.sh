@@ -162,8 +162,16 @@ _adc_init() {
   # the full locale set (LC_ALL/COLLATE/CTYPE/MESSAGES/LANG reach `=~` classes and `sort -u`), and
   # glob/case shell options (noglob/nullglob/nocasematch/... change what the expansion arms and
   # [[ == ]] matches produce). An unkeyed env channel would let a record replay under different
-  # derive semantics with nothing to catch it.
-  _ADC_ENVFP="${BASH_VERSION}|${BASH_COMPAT-}|${LC_ALL:-}|${LC_COLLATE:-}|${LC_CTYPE:-}|${LC_MESSAGES:-}|${LANG:-}|$-|$(shopt -p nocasematch nullglob failglob dotglob nocaseglob 2>/dev/null | tr '\n' ',')|${IFS}"
+  # derive semantics with nothing to catch it. The options are read without a second tool, and an empty answer turns the cache off
+  # (`shopt -p` returns 1 when one of them is off, so its status says nothing).
+  local _opts _nl=$'\n'
+  _opts="$(shopt -p nocasematch nullglob failglob dotglob nocaseglob 2>/dev/null)" || true
+  if [[ -z "$_opts" ]]; then
+    _adc_note "shell options unreadable — cache off"
+    return 1
+  fi
+  _opts="${_opts//$_nl/,}"
+  _ADC_ENVFP="${BASH_VERSION}|${BASH_COMPAT-}|${LC_ALL:-}|${LC_COLLATE:-}|${LC_CTYPE:-}|${LC_MESSAGES:-}|${LANG:-}|$-|${_opts}|${IFS}"
   _ADC_READY=1
   return 0
 }
@@ -297,6 +305,8 @@ _adc_store() { # <label> <key>
         k in rc { if (rc[k] != $2) exit 1; next }
         { rc[k] = $2; print "probe\t" $0 }'
     } 2>/dev/null )" || return 0
+    # A list that is not empty prints at least one line. Without a free descriptor bash returns status 0 and no text here.
+    if [[ -z "$_plines" ]]; then return 0; fi
   fi
   # Writability first, once per process: hashing below is wasted work when the dir won't take
   # the file, and mkdir+chmod per record is ~1200 hoisted forks across a cold pass.

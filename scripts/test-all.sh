@@ -4142,7 +4142,7 @@ _affected_file_edges_uncached() {
   # subshell+sed pairs were the pre-pass's dominant fork cost.
   # The same shape for all four passes: the output is captured, so the status of every stage is read before a line of it is used,
   # and the split needs no temp file. The outer redirect hides grep's own messages. `-a`: without it GNU grep stops printing
-  # lines when it finds a NUL byte (it looks ahead of the first line) or, in a UTF-8 locale, a matching line with an invalid byte.
+  # lines when it finds a NUL byte (it looks ahead of the first line) and, in a UTF-8 locale, skips a matching line with an invalid byte.
   # `LC_ALL=C` for the same reason: in a UTF-8 locale `.` in sed does not match such a byte, and the tail would stay on the name.
   local _feed
   { _feed="$(grep -ahE '(^|[[:space:]])(source|\.)[[:space:]]+|from[[:space:]]+["'"'"']|require\(|import[[:space:]]+["'"'"']|import\(|load[[:space:]]+|^[[:space:]]*(import|from)[[:space:]]+[a-zA-Z0-9_.]' "$_f" | LC_ALL=C sed -E \
@@ -4848,12 +4848,12 @@ if (( _AFFECTED == 1 && _ENUMERATE == 0 )) && [[ "$TEST_GROUP" == "all" ]]; then
             if [[ -n "$_AFF_FEED_BROKEN" ]]; then
               _aff_fallback="extraction-failed"
               _affected_feed_advice
-              _aff_goes_on=""
-              if (( _PRINT_SELECTION == 0 )) && [[ "${_AFF_SCOPE:-branch}" != "staged" ]]; then
-                _aff_goes_on=" If this run goes on as the full battery, let it finish, or stop it before you run the command again."
+              echo "[affected] ${_AFF_FEED_BROKEN#* }: $_AFA" >&2
+              if [[ "${_AFF_SCOPE:-branch}" == "staged" ]]; then
+                echo "[affected] If a commit hook started this run: $_AFA_STAGED" >&2
+              elif (( _PRINT_SELECTION == 0 )); then
+                echo "[affected] If this run goes on as the full battery, let it finish, or stop it before you run the command again." >&2
               fi
-              echo "[affected] ${_AFF_FEED_BROKEN#* }: ${_AFA}${_aff_goes_on}" >&2
-              if [[ "${_AFF_SCOPE:-branch}" == "staged" ]]; then echo "[affected] $_AFA_STAGED" >&2; fi
               break
             fi
             _aff_cls[$_aff_ordinal]="$_AC_CLASS"

@@ -899,7 +899,7 @@ kill_row() { # kill_row <id> <tool> <match> <on hit> <status> <text on stderr>
   _bad=""
   ok() { local _w="$1"; shift; "$@" || _bad+=" $_w"; }
   no() { local _w="$1"; shift; if "$@"; then _bad+=" $_w"; fi; }
-  ok stand-in-not-hit test -s "$KB/log"
+  ok stand-in-hit test -s "$KB/log"
   ok status test "$_rc" == 0
   ok fallback-line test "$_fb" == $'AFFECTED_FALLBACK\treason=extraction-failed\tstatus='"$5"$'\tat=scripts/foo.test.sh'
   ok summary grep -qE '^AFFECTED_SUMMARY selected=all .*fallback=extraction-failed$' "$KO"
@@ -911,7 +911,7 @@ kill_row() { # kill_row <id> <tool> <match> <on hit> <status> <text on stderr>
   no staged-advice grep -qF 'commit again' "$KE"
   no goes-on-advice grep -qF 'goes on as the full battery' "$KE"
   ok selection-not-stored grep -qE '^SELECTION_CACHE.*stored=0.*reason=not-ready' "$KE"
-  ok record-stored test "$_n" == 0
+  ok no-record test "$_n" == 0
   ok next-status test "$_rc2" == 0
   ok next-record test "$_n2" == 1
   ok next-stored grep -qE '^SELECTION_CACHE.*result=miss.*stored=1' "$KE.2"
@@ -981,7 +981,7 @@ else
   fail "28: rc=$_r28 hits=$(cat "$KB/log" 2>/dev/null) out=[$(cat "$KO.3")] err=[$(tail -3 "$KE.3")]"
 fi
 
-# 30: the same awk that ends well and prints nothing. bash can also hand back an empty text with status 0 when it gets no
+# 30 (stands here because it uses the cache that 28 filled): the same awk that ends well and prints nothing. bash can also hand back an empty text with status 0 when it gets no
 # descriptor for the capture, so an empty body is a miss, whatever the status says.
 cases=$((cases + 1))
 standin_once awk '/^---BODY---$/ {p=1' 'exit 0'

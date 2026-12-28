@@ -400,7 +400,7 @@ trig_answer() { # <name to look for in a long list of changed paths> ; prints hi
     (( ${#_diff_names} > 65536 )) || { echo short; exit 0; }
     trap '' XFSZ; ulimit -f 0
     if cat <<<"$_diff_names" >/dev/null 2>&1; then echo here-string-works; exit 0; fi
-    if _infra_trigger_hit; then echo hit; else echo miss; fi ) 2>/dev/null | cat
+    if _infra_trigger_hit; then echo hit; else echo miss; fi ) 2>/dev/null
 }
 check "G2 a long list with the trigger selects although no temp file can be written" "hit" "$(trig_answer "$SENTINEL")"
 check "G2 control: the same list without the trigger does not select" "miss" "$(trig_answer docs/last.md)"
