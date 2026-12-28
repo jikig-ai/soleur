@@ -30,7 +30,7 @@ The exact edits are in the plan, "Exact edits".
 ## 4. Verify
 
 - [x] 4.1 Mutations 3a, 3b, 4a, 4b, 4c, 10a, 10b in a scratch copy, each red
-- [ ] 4.2 The four suites of the plan's "Test Scenarios", in parallel (about 3 minutes)
+- [x] 4.2 The four suites of the plan's "Test Scenarios", in parallel (about 3 minutes)
 - [ ] 4.3 `test/eslint-config.test.ts` and `tsc` for the changed test file
 - [ ] 4.4 The affected gate, and CI's required `test` check on the pushed head
 - [ ] 4.5 AC5: only the seven files and `knowledge-base/project/`

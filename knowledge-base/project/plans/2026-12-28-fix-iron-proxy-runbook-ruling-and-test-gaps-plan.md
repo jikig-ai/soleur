@@ -421,16 +421,16 @@ discoverability_test:
 
 ## Changes from the review
 
-The review of `cdab1eb574` (nine seats, no P1, three P2) changed this plan's result as follows. Where an earlier section differs, this one wins.
+Two review rounds changed this plan's result as follows: of `cdab1eb574` (nine seats, no P1, three P2) and of `4d36ae9429` (six seats, P3 only). Where an earlier section differs, this one wins.
 
 | Finding | Change |
 |---|---|
 | The runbook's "deletion check" named nothing to check (P2) | CLO text at the start of section 3, with the command and what each answer means |
-| A run still waiting for its click could publish after a deletion on the old go (P2) | CLO texts in section 3, case 4 and step 3 of the last section: cancel every run that has not ended. One narrow risk is accepted there: a deletion during the wait that nobody notices before the click |
+| A run still waiting for its click could publish after a deletion on the old go (P2) | CLO texts in section 3, case 4 and step 3 of the last section: cancel every run that has not ended. One narrow risk is accepted (`decision-challenges.md`): a deletion during the wait that nobody notices before the click |
 | `INIT left=` was also printed when the stub's own reading failed (P2) | the stub prints every `GIT_*` name with its value for init, fetch and checkout, and for the clone of `--check-upstream`; the test expects the three known ones each time |
 | Case 4 named the action before its `public` exception; the last section did not list that way in; step 3 could end at a zot with no copy | CLO texts |
 | No row had an unclassified row and an untrusted scan together | row `placement-ignored` |
-| Swapped counts in the build's printed line could stay unseen | `placement` and `gating` name every count; new row `medium`; `MIN_TESTS` 709 |
+| Swapped `medium`, `negligible` and `unknown`, or `fixable_high` and `fixable_unknown`, in the build's printed line could stay unseen | `placement` and `gating` name every count; new row `medium`; `MIN_TESTS` 709. No row tells six other pairs apart, so a swap of those stays unseen |
 | ADR-207 did not mention the array form | one sentence for both forms |
 | What the release guard does not read was not written at the guard | a comment there |
 | Small points | the traced shell gets no credential-named variable; `Job` has a `with`; an unnamed step is named as such; a ledger comment names the workflow |
@@ -480,7 +480,7 @@ are swapped where the script reads the counts.
       (Counts as of `cb6b2bebf1`. After a sync with `main`: every test passes and none is skipped.)
 - [ ] AC5. `git diff --name-only origin/main...HEAD` lists the seven files above and `knowledge-base/project/` only. No pin, recipe or workflow file.
 - [ ] AC6. No dispatch with `mode=mirror`, no write to GHCR, no flag change and no post to the upstream project happened in this work.
-- [ ] AC7. The pull request body has `Closes #14828`, and `Ref` for #14436, #11637 and #13946. It says that item 6 needs no change.
+- [x] AC7. The pull request body has `Closes #14828`, and `Ref` for #14436, #11637 and #13946. It says that item 6 needs no change.
 
 ## Domain Review
 
