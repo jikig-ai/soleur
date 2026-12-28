@@ -24,8 +24,10 @@ soleur:plan, soleur:deepen-plan, claude-api, soleur:engineering:cto, soleur:prod
 - constraint: Do not touch the primary checkout or its uncommitted files; use this worktree's plugin copy.
 - constraint: No cleanup-merged, and no removal of worktrees, branches, images or temporary directories during this run.
 - constraint: Comparison spend: hard stop at 15.30 USD.
+- ci-is-the-gate: shall we rely on CI given the machine is contended?
 
 ## Review Phase
+
 - Escalation 2 (last full panel) over `f6451370ea..e476efb7d5`: 14 of 14 seats, no P1.
 - fix-round-cap: capped escalations=2 cap=2 source=tally shas=c5cabd92dc,1edf6d5324 post_cap=0
 - class=which-turn-ends-a-conversation round=4 class-fix=landed run-time-binding=yes — the SDK result names the messages it answered (`user_message_uuids`)

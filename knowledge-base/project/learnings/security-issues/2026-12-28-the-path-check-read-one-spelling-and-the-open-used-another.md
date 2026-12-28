@@ -25,8 +25,8 @@ check.
 
 A path check is about one string. Every change of the string after the check (strip, decode, join, normalise) makes the check about
 something else. Move our own changes before the check; do not add a second check. When an outside program changes the string itself, check
-every form that it can open: `isPathInWorkspace` does so for the trim in the CLI. A test with only `..` spellings cannot see this: put a real
-symlink in the fixture.
+every form that it can open: `isPathInWorkspace` does so for the trim in the CLI. A test with only `..` spellings misses the paths that go
+through a link: put a real symlink in the fixture.
 
 ## Session Errors
 
