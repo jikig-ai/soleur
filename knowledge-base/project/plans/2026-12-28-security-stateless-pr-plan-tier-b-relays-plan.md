@@ -514,7 +514,7 @@ logs:
   retention: "90 days"
 
 discoverability_test:
-  command: "grep -c Not.compared.with.live.state scripts/pr-stateless-plan.sh"
+  command: "grep -c Not.compared.with.live.state scripts/lib/pr-stateless-plan.jq"
   expected_output: "1"
 ```
 
