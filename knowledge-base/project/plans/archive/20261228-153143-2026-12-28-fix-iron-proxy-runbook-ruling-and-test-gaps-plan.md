@@ -205,7 +205,7 @@ index 3562e96ab9..e284f85232 100644
 +   package gets. If it says `public`, go to the last section.
 +4. **Not restorable, or deleted because it was public or for a reason nobody knows:** copy it back from zot, on the owner's go. If it was
 +   public, or nobody knows why it was deleted, the CLO ruling of the last section comes first. Open the bridge on port 15000 as in
-    [zot-registry-revert.md](zot-registry-revert.md), with a GHCR login that may write the package
+    [zot-registry-revert.md](../zot-registry-revert.md), with a GHCR login that may write the package
 @@ -310,3 +316,4 @@ GHCR, releases stop at `SOLEUR_IRON_PROXY_FETCH_FAILED stage=pull`; the running
  
 -   If that created the package again, read its visibility now (the command of case 4 above). Only when it says `private`, copy the image:
@@ -220,9 +220,9 @@ index 3562e96ab9..e284f85232 100644
 @@ -354,4 +361,4 @@ releases stop until that is back.
  3. The owner deletes the package. If GitHub refuses, for example because of its download count, ask GitHub's support.
 -4. Record on #14436 that the package was deleted because it was public, and the time from the push to the deletion. Then get a CLO ruling under L6 (b) before anything is written to GHCR again, by a re-run or
--   by hand ([dependency review](../../audits/2026-12-01-iron-proxy-dependency-review.md), ruling R-L8).
+-   by hand ([dependency review](../../../audits/2026-12-01-iron-proxy-dependency-review.md), ruling R-L8).
 +4. Record on #14436 that the package was deleted because it was public, or that nobody knows why it was deleted, and the time from the push to the deletion, as far as it is known. Then get a CLO ruling under L6 (b) before anything is written to GHCR again, by a re-run or
-+   by hand ([dependency review](../../audits/2026-12-01-iron-proxy-dependency-review.md), ruling R-L8). Record the ruling there too, before that write.
++   by hand ([dependency review](../../../audits/2026-12-01-iron-proxy-dependency-review.md), ruling R-L8). Record the ruling there too, before that write.
  5. Restore the pin, and a published candidate, with step 4 of "A lost copy of the pin", never with step 3: that could bring the public package back.
 diff --git c/plugins/soleur/test/scheduled-egress-injector-watch.test.sh w/plugins/soleur/test/scheduled-egress-injector-watch.test.sh
 index 8b87a90f97..faadf4ea89 100755
