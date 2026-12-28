@@ -11,21 +11,21 @@ The exact edits are in the plan, "Exact edits".
 
 ## 1. Runbook (required)
 
-- [ ] 1.1 Items 1 and 2: the CLO wording in `iron-proxy-rebuild.md` (section 3, case 1, step 4, step 5), and the CLO sentences A to D of 2026-12-28
-- [ ] 1.2 Run the AC1 check: it prints nothing
+- [x] 1.1 Items 1 and 2: the CLO wording in `iron-proxy-rebuild.md` (section 3, case 1, step 4, step 5), and the CLO sentences A to D of 2026-12-28
+- [x] 1.2 Run the AC1 check: it prints nothing
 
 ## 2. Tests first, then the script
 
-- [ ] 2.1 Item 4: the `unclassified` and `placement` rows and `MIN_TESTS=703`; see them fail
-- [ ] 2.2 Item 4: the new line in `scripts/iron-proxy-build.sh`; see them pass
-- [ ] 2.3 Item 3: `with.outputs` and the parsed `docker_image` in `iron-proxy-image-pin.test.ts`
-- [ ] 2.4 Item 10: the stub prints every `GIT_*` name left
-- [ ] 2.5 Item 5: `childEnv()` in both xtrace variants
+- [x] 2.1 Item 4: the `unclassified` and `placement` rows and `MIN_TESTS=703`; see them fail
+- [x] 2.2 Item 4: the new line in `scripts/iron-proxy-build.sh`; see them pass
+- [x] 2.3 Item 3: `with.outputs` and the parsed `docker_image` in `iron-proxy-image-pin.test.ts`
+- [x] 2.4 Item 10: the stub prints every `GIT_*` name left
+- [x] 2.5 Item 5: `childEnv()` in both xtrace variants
 
 ## 3. Texts
 
-- [ ] 3.1 Item 7: ADR-207 section 5
-- [ ] 3.2 Items 8 and 9: the two comments
+- [x] 3.1 Item 7: ADR-207 section 5
+- [x] 3.2 Items 8 and 9: the two comments
 
 ## 4. Verify
 

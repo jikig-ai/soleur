@@ -420,7 +420,7 @@ discoverability_test:
 
 ## Acceptance Criteria
 
-- [ ] AC1. With line breaks collapsed to spaces, `iron-proxy-rebuild.md` holds each CLO sentence of the issue's "Wording" section and of the
+- [x] AC1. With line breaks collapsed to spaces, `iron-proxy-rebuild.md` holds each CLO sentence of the issue's "Wording" section and of the
       ruling of 2026-12-28, and the two old texts are gone. The check prints nothing:
 
       ```bash
@@ -446,7 +446,7 @@ discoverability_test:
       and `tsc` reports nothing for the file.
 - [ ] AC3. A build scan with `unclassified_rows` prints `gating_binary=error gating_userland=error`, for a 0 and for a real count;
       `scheduled-egress-injector-watch.test.sh` passes 703. Mutations 4a, 4b and 4c turn it red.
-- [ ] AC4. `battery-tag-authorship.test.sh` passes 15 and `battery-tag-authorship-mutations.test.sh` passes 20.
+- [x] AC4. `battery-tag-authorship.test.sh` passes 15 and `battery-tag-authorship-mutations.test.sh` passes 20.
       (Counts as of `cb6b2bebf1`. After a sync with `main`: every test passes and none is skipped.)
 - [ ] AC5. `git diff --name-only origin/main...HEAD` lists the seven files above and `knowledge-base/project/` only. No pin, recipe or workflow file.
 - [ ] AC6. No dispatch with `mode=mirror`, no write to GHCR, no flag change and no post to the upstream project happened in this work.

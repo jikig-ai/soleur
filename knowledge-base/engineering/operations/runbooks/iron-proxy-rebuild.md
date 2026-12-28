@@ -177,6 +177,9 @@ gh api --paginate "$E" --jq '{bypass: .can_admins_bypass, reviewers: [.protectio
 gh api --paginate "$E/deployment-branch-policies" --jq '[.branch_policies[].name]'
 ```
 
+If the GHCR package was deleted because it was public, or nobody knows why it was deleted, a CLO ruling (L6 (b), R-L8) comes before the
+go. Until then nothing is written to GHCR, by a run, a re-run or by hand.
+
 Ask the owner with a plain summary: what is published, what can go wrong, how to undo it, the digest, and the link to the green
 `rehearse` run of this recipe. That run is the only place where the binary was started. After the typed go:
 
@@ -194,7 +197,9 @@ gh run view <run-id> --log-failed
 ```
 
 A line with `reason=identity_mismatch`, `reason=not_verified` or `already holds` always goes to "Possible tamper". For every other line,
-`reason=incomplete` included, the line's own instruction wins over this table. "Re-run" means `gh run rerun <run-id> --failed`; the same go covers it.
+`reason=incomplete` included, the line's own instruction wins over this table. "Re-run" means `gh run rerun <run-id> --failed`; the same go covers it,
+unless the GHCR package was deleted after that go: then do not re-run, but dispatch a new `mode=mirror` run, with a new go, after the deletion check
+at the start of this section.
 
 | Job and stage | State at the registries | Do |
 |---|---|---|
@@ -249,19 +254,20 @@ image is still at GHCR.
 
 ## Lost copy or tamper?
 
-Run `mode=verify` for the pin, or `mode=verify-candidate`, and read the lines of both registries. Take the **first** case that fits:
+Run `mode=verify` for the pin, or `mode=verify-candidate`, and read the lines of both registries. Case 1 needs a run that read the package: if no
+line says `visibility=private` or `visibility is 'public'`, skip case 1. Take the **first** case that fits:
 
 1. **A candidate that was never published:** only for `mode=verify-candidate`, and only if no `mode=mirror` run of that candidate was green and
-   no line says `identity_mismatch`, `not_verified` or another digest. Nothing is lost. If a line says `visibility is 'public'`, see the last
+   no line says `identity_mismatch`, `not_verified` or another digest and no line says `reads absent` (that is case 4). Nothing of this candidate is lost; this says nothing about the pin. If a line says `visibility is 'public'`, see the last
    section. Otherwise finish section 3; if `publish-ghcr` was green and GHCR reads `reason=absent`, a re-run cannot push the image
-   again: dispatch a new `mode=mirror` run, with a new go.
+   again: dispatch a new `mode=mirror` run, with a new go, after the deletion check at the start of section 3.
 2. **Possible tamper:** `reason=identity_mismatch` or `reason=not_verified` at either registry, another digest at a tag
    (`digest at ... is ...`), or `reason=unsigned` at GHCR. If the run also says `visibility is 'public'`, tell the owner, the CTO agent
    and the CLO agent both facts at once.
 3. **Public:** `visibility is 'public'`. See the last section.
 4. **The package cannot be read:** `stage=visibility ... reads absent`, whatever the other GHCR lines say. It is deleted, or this repository has no
    access to it. Only an organisation owner's token tells them apart: `gh api --paginate /orgs/jikig-ai/packages/container/iron-proxy --jq .visibility`.
-   An answer means that only the access is missing: do the last part of step 4 below. HTTP 404 **with that token** means that the package is
+   An answer means that only the access is missing: do the last part of step 4 below. If it says `public`, go to the last section instead. HTTP 404 **with that token** means that the package is
    deleted: go on to case 6 or 7 and read GHCR as `reason=absent`. With any other token, 404 proves nothing.
 5. **No verdict yet:** `stage=bridge`, `stage=setup`, `reason=infra`, `reason=timeout`, `reason=incomplete`, or any other `stage=visibility` line.
    Run it again. `reason=incomplete` that repeats is a possible tamper; for another line that repeats, ask the CTO agent.
@@ -298,9 +304,9 @@ GHCR, releases stop at `SOLEUR_IRON_PROXY_FETCH_FAILED stage=pull`; the running 
    ```
 
    Then read the visibility before anything else; it must be `private`. GitHub does not document which visibility a restored
-   package gets.
-4. **Not restorable, or deleted because it was public:** copy it back from zot, on the owner's go. If it was public, the
-   CLO ruling of the last section comes first. Open the bridge on port 15000 as in
+   package gets. If it says `public`, go to the last section.
+4. **Not restorable, or deleted because it was public or for a reason nobody knows:** copy it back from zot, on the owner's go. If it was
+   public, or nobody knows why it was deleted, the CLO ruling of the last section comes first. Open the bridge on port 15000 as in
    [zot-registry-revert.md](zot-registry-revert.md), with a GHCR login that may write the package
    and a zot login that may read it (`ZOT_PULL_USER` and `ZOT_PULL_TOKEN`, same place). Copy the signature tag first:
 
@@ -308,7 +314,8 @@ GHCR, releases stop at `SOLEUR_IRON_PROXY_FETCH_FAILED stage=pull`; the running 
    crane copy 127.0.0.1:15000/jikig-ai/iron-proxy:sha256-<pin hex> ghcr.io/jikig-ai/iron-proxy:sha256-<pin hex>
    ```
 
-   If that created the package again, read its visibility now (the command of case 4 above). Only when it says `private`, copy the image:
+   If that created the package again, read its visibility now (the command of case 4 above). If it says `public`, copy nothing more and go to the last
+   section. Only when it says `private`, copy the image:
 
    ```bash
    crane copy 127.0.0.1:15000/jikig-ai/iron-proxy@sha256:<pin hex> ghcr.io/jikig-ai/iron-proxy:<mirror_tag>
@@ -316,7 +323,7 @@ GHCR, releases stop at `SOLEUR_IRON_PROXY_FETCH_FAILED stage=pull`; the running 
 
    Never sign by hand: only the mirror workflow's identity is accepted. For a package that was created again, the owner then gives the repository `jikig-ai/soleur` access to it (the package's
    settings, "Manage Actions access", role Write). Without that, releases and `mode=verify` cannot read it.
-5. **Gone from both, and step 3 does not apply or fails:** publish the next `-soleur.N` and move the pin. If the package was public, the CLO ruling of the last section comes first. Rebuilding the same recipe gives the same digest, but its
+5. **Gone from both, and step 3 does not apply or fails:** publish the next `-soleur.N` and move the pin. If the package was public, or nobody knows why it was deleted, the CLO ruling of the last section comes first. Rebuilding the same recipe gives the same digest, but its
    tag may not be reused.
 
 After steps 2 to 4, `mode=verify` must be green. Steps 2 to 4 have not been tried on this package.
@@ -352,6 +359,6 @@ releases stop until that is back.
    of step 2 of "A lost copy of the pin". Then run the check again. If GHCR has no good copy either, tell the owner that releases will
    stop until step 5 there is done.
 3. The owner deletes the package. If GitHub refuses, for example because of its download count, ask GitHub's support.
-4. Record on #14436 that the package was deleted because it was public, and the time from the push to the deletion. Then get a CLO ruling under L6 (b) before anything is written to GHCR again, by a re-run or
-   by hand ([dependency review](../../audits/2026-12-01-iron-proxy-dependency-review.md), ruling R-L8).
+4. Record on #14436 that the package was deleted because it was public, or that nobody knows why it was deleted, and the time from the push to the deletion, as far as it is known. Then get a CLO ruling under L6 (b) before anything is written to GHCR again, by a re-run or
+   by hand ([dependency review](../../audits/2026-12-01-iron-proxy-dependency-review.md), ruling R-L8). Record the ruling there too, before that write.
 5. Restore the pin, and a published candidate, with step 4 of "A lost copy of the pin", never with step 3: that could bring the public package back.

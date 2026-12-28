@@ -244,8 +244,11 @@ repo — same sandbox class as the boundary suite's entries, carrying a re-revie
 is the one AUTHORITY; the guard asserts its own constant equals this line, so the two cannot drift.
 Raising it is an edit to this ADR AND to the two `LEDGER_CEILING=<n>` sed patterns in
 `scripts/battery-tag-authorship-mutations.test.sh` (rows R7/R8), which would otherwise stop
-matching. An entry for a `fetch` or `pull` must also be dropped by rows R4b and R14b, where it would be an orphan (#14436). That second half is fail-CLOSED — a mutation that does not land is scored as a failed
+matching. That second half is fail-CLOSED — a mutation that does not land is scored as a failed
 row, never as a pass — but it is a four-place edit and calling it a one-place edit understates it.
+An entry for a `fetch` or `pull` in shell form must also be dropped in the mutation rows that hide its site, where it would be an
+orphan (#14436): always in R14b, in R4b when the command carries both `--no-tags` and a positive tag request, and in R15 when it
+carries neither. That is one or two more places.
 The point stands: a ceiling raised locally to make a run green is not a ceiling. A ceiling paired with the bijection can be loose; without the bijection
 it is satisfied equally by an empty ledger and by a ledger full of ghosts.
 

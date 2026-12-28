@@ -215,7 +215,8 @@ LEDGER=(
   '.claude/hooks/ship-unpushed-commits-gate.test.sh|git -C "$work" tag "origin/feat-merged-10" HEAD'
   # scripts/iron-proxy-build.sh — the build fetches upstream's release tag into the new repository it makes
   # under --out (#14436): Go stamps the module version from that tag, so --no-tags alone changes the binary.
-  # Not a test: no suite runs this line, but the closure walk reaches the file through the suites that name it.
+  # Not a test: the closure walk reaches the file through the suites that name it. The suites that run this line
+  # do so with a stub `git`; the real fetch runs only in the build workflow or by hand.
   # Re-review trigger: void if $SRC stops being that new repository, or the script stops unsetting every GIT_*
   # variable before its first git command.
   'scripts/iron-proxy-build.sh|timeout -k 5 180 git -C "$SRC" fetch -q --no-tags "${R[SOURCE_REPO]}" "${R[SOURCE_COMMIT]}" "refs/tags/${R[BASE_TAG]}:refs/tags/${R[BASE_TAG]}" && break'
