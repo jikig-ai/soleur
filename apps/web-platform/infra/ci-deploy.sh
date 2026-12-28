@@ -678,8 +678,9 @@ readonly RELAY_PROBE_JS='
 const tls=require("node:tls"),crypto=require("node:crypto");
 const host=process.env.RELAY_PROBE_PEER,port=Number(process.env.RELAY_PROBE_PORT);
 const norm=(v)=>{let s=(v||"").trim();if(s.indexOf("\n")<0&&s.indexOf("\\n")>=0)s=s.split("\\r\\n").join("\n").split("\\n").join("\n").trim();return s};
-const tlv=(b,o)=>{if(o>=b.length)return null;const t=b[o];let p=o+1;if(p>=b.length)return null;let l=b[p++];if(l&128){const n=l&127;if(!n||n>4||p+n>b.length)return null;l=0;for(let i=0;i<n;i++)l=(l<<8)|b[p++];}if(p+l>b.length)return null;return{t,s:p,e:p+l};};
-const leafOk=(raw)=>{const c=tlv(raw,0);if(!c||c.t!==48)return false;const tb=tlv(raw,c.s);if(!tb||tb.t!==48)return false;let ok=false,p=tb.s;while(p<tb.e){const f=tlv(raw,p);if(!f)return false;p=f.e;if(f.t!==163)continue;const es=tlv(raw,f.s);if(!es||es.t!==48)return false;let ep=es.s;while(ep<es.e){const ex=tlv(raw,ep);if(!ex||ex.t!==48)return false;ep=ex.e;const oid=tlv(raw,ex.s);if(!oid||oid.t!==6)return false;let nx=tlv(raw,oid.e);if(!nx)return false;if(nx.t===1)nx=tlv(raw,nx.e);if(!nx||nx.t!==4)return false;if(oid.e-oid.s===3&&raw[oid.s]===85&&raw[oid.s+1]===29){if(raw[oid.s+2]===19){const bc=tlv(raw,nx.s);if(!bc||bc.t!==48)return false;if(bc.s===bc.e)ok=true;else{const f0=tlv(raw,bc.s);if(f0&&f0.t===1&&f0.e-f0.s===1&&raw[f0.s]===0)ok=true;else return false;}}else if(raw[oid.s+2]===15){const ku=tlv(raw,nx.s);if(!ku||ku.t!==3)return false;const bl=ku.e-ku.s;if(bl>=2&&(bl>2||raw[ku.s]<=2)&&(raw[ku.s+1]&4))return false;}}}}return ok;};
+const tlv=(b,o,lim)=>{const L=lim===undefined?b.length:lim;if(o<0||o>=L||L>b.length)return null;const t=b[o];let p=o+1;if(p>=L)return null;let l=b[p++];if(l&128){const n=l&127;if(!n||n>4||n>L-p)return null;l=0;for(let i=0;i<n;i++)l=l*256+b[p++];}if(l>L-p)return null;return{t,s:p,e:p+l};};
+const normSubj=(s)=>String(s||"").trim().replace(/\s+/g," ").toLowerCase();
+const leafOk=(raw)=>{const c=tlv(raw,0,raw.length);if(!c||c.t!==48)return false;const tb=tlv(raw,c.s,c.e);if(!tb||tb.t!==48)return false;let ok=false,p=tb.s;while(p<tb.e){const f=tlv(raw,p,tb.e);if(!f)return false;p=f.e;if(f.t!==163)continue;const es=tlv(raw,f.s,f.e);if(!es||es.t!==48||es.e!==f.e)return false;let ep=es.s;while(ep<es.e){const ex=tlv(raw,ep,es.e);if(!ex||ex.t!==48)return false;ep=ex.e;const oid=tlv(raw,ex.s,ex.e);if(!oid||oid.t!==6)return false;let nx=tlv(raw,oid.e,ex.e);if(!nx)return false;if(nx.t===1)nx=tlv(raw,nx.e,ex.e);if(!nx||nx.t!==4||nx.e!==ex.e)return false;if(oid.e-oid.s===3&&raw[oid.s]===85&&raw[oid.s+1]===29){if(raw[oid.s+2]===19){const bc=tlv(raw,nx.s,nx.e);if(!bc||bc.t!==48||bc.e!==nx.e)return false;if(bc.s===bc.e)ok=true;else{const f0=tlv(raw,bc.s,bc.e);if(f0&&f0.e===bc.e&&f0.t===1&&f0.e-f0.s===1&&raw[f0.s]===0)ok=true;else return false;}}else if(raw[oid.s+2]===15){const ku=tlv(raw,nx.s,nx.e);if(!ku||ku.t!==3||ku.e!==nx.e)return false;const bl=ku.e-ku.s;if(bl<1||raw[ku.s]>7)return false;if(bl>=2&&(bl>2||raw[ku.s]<=2)&&(raw[ku.s+1]&4))return false;}}}}return ok;};
 const primary=norm(process.env.PROXY_TLS_CERT);
 const ca=[];
 if(primary){
@@ -693,7 +694,7 @@ if(primary){
       try{
         const x=new crypto.X509Certificate(also);
         let subjCollision=false;
-        try{const px=new crypto.X509Certificate(primary);if(px.fingerprint256!==x.fingerprint256&&px.subject===x.subject)subjCollision=true;}catch{}
+        try{const px=new crypto.X509Certificate(primary);if(px.fingerprint256!==x.fingerprint256&&normSubj(px.subject)===normSubj(x.subject))subjCollision=true;}catch{}
         if(!x.ca&&leafOk(x.raw)&&!subjCollision)ca.push(x.toString().trim());
       }catch{}
     }
@@ -785,8 +786,9 @@ const tls=require("node:tls"),crypto=require("node:crypto");
 const host=process.env.PQC_PEER_KEX_PEER;
 const timeoutMs=Number(process.env.PQC_PEER_KEX_TIMEOUT_MS)||3000;
 const norm=(v)=>{let s=(v||"").trim();if(s.indexOf("\n")<0&&s.indexOf("\\n")>=0)s=s.split("\\r\\n").join("\n").split("\\n").join("\n").trim();return s};
-const tlv=(b,o)=>{if(o>=b.length)return null;const t=b[o];let p=o+1;if(p>=b.length)return null;let l=b[p++];if(l&128){const n=l&127;if(!n||n>4||p+n>b.length)return null;l=0;for(let i=0;i<n;i++)l=(l<<8)|b[p++];}if(p+l>b.length)return null;return{t,s:p,e:p+l};};
-const leafOk=(raw)=>{const c=tlv(raw,0);if(!c||c.t!==48)return false;const tb=tlv(raw,c.s);if(!tb||tb.t!==48)return false;let ok=false,p=tb.s;while(p<tb.e){const f=tlv(raw,p);if(!f)return false;p=f.e;if(f.t!==163)continue;const es=tlv(raw,f.s);if(!es||es.t!==48)return false;let ep=es.s;while(ep<es.e){const ex=tlv(raw,ep);if(!ex||ex.t!==48)return false;ep=ex.e;const oid=tlv(raw,ex.s);if(!oid||oid.t!==6)return false;let nx=tlv(raw,oid.e);if(!nx)return false;if(nx.t===1)nx=tlv(raw,nx.e);if(!nx||nx.t!==4)return false;if(oid.e-oid.s===3&&raw[oid.s]===85&&raw[oid.s+1]===29){if(raw[oid.s+2]===19){const bc=tlv(raw,nx.s);if(!bc||bc.t!==48)return false;if(bc.s===bc.e)ok=true;else{const f0=tlv(raw,bc.s);if(f0&&f0.t===1&&f0.e-f0.s===1&&raw[f0.s]===0)ok=true;else return false;}}else if(raw[oid.s+2]===15){const ku=tlv(raw,nx.s);if(!ku||ku.t!==3)return false;const bl=ku.e-ku.s;if(bl>=2&&(bl>2||raw[ku.s]<=2)&&(raw[ku.s+1]&4))return false;}}}}return ok;};
+const tlv=(b,o,lim)=>{const L=lim===undefined?b.length:lim;if(o<0||o>=L||L>b.length)return null;const t=b[o];let p=o+1;if(p>=L)return null;let l=b[p++];if(l&128){const n=l&127;if(!n||n>4||n>L-p)return null;l=0;for(let i=0;i<n;i++)l=l*256+b[p++];}if(l>L-p)return null;return{t,s:p,e:p+l};};
+const normSubj=(s)=>String(s||"").trim().replace(/\s+/g," ").toLowerCase();
+const leafOk=(raw)=>{const c=tlv(raw,0,raw.length);if(!c||c.t!==48)return false;const tb=tlv(raw,c.s,c.e);if(!tb||tb.t!==48)return false;let ok=false,p=tb.s;while(p<tb.e){const f=tlv(raw,p,tb.e);if(!f)return false;p=f.e;if(f.t!==163)continue;const es=tlv(raw,f.s,f.e);if(!es||es.t!==48||es.e!==f.e)return false;let ep=es.s;while(ep<es.e){const ex=tlv(raw,ep,es.e);if(!ex||ex.t!==48)return false;ep=ex.e;const oid=tlv(raw,ex.s,ex.e);if(!oid||oid.t!==6)return false;let nx=tlv(raw,oid.e,ex.e);if(!nx)return false;if(nx.t===1)nx=tlv(raw,nx.e,ex.e);if(!nx||nx.t!==4||nx.e!==ex.e)return false;if(oid.e-oid.s===3&&raw[oid.s]===85&&raw[oid.s+1]===29){if(raw[oid.s+2]===19){const bc=tlv(raw,nx.s,nx.e);if(!bc||bc.t!==48||bc.e!==nx.e)return false;if(bc.s===bc.e)ok=true;else{const f0=tlv(raw,bc.s,bc.e);if(f0&&f0.e===bc.e&&f0.t===1&&f0.e-f0.s===1&&raw[f0.s]===0)ok=true;else return false;}}else if(raw[oid.s+2]===15){const ku=tlv(raw,nx.s,nx.e);if(!ku||ku.t!==3||ku.e!==nx.e)return false;const bl=ku.e-ku.s;if(bl<1||raw[ku.s]>7)return false;if(bl>=2&&(bl>2||raw[ku.s]<=2)&&(raw[ku.s+1]&4))return false;}}}}return ok;};
 const primary=norm(process.env.PROXY_TLS_CERT);
 const ca=[];
 if(primary){
@@ -800,7 +802,7 @@ if(primary){
       try{
         const x=new crypto.X509Certificate(also);
         let subjCollision=false;
-        try{const px=new crypto.X509Certificate(primary);if(px.fingerprint256!==x.fingerprint256&&px.subject===x.subject)subjCollision=true;}catch{}
+        try{const px=new crypto.X509Certificate(primary);if(px.fingerprint256!==x.fingerprint256&&normSubj(px.subject)===normSubj(x.subject))subjCollision=true;}catch{}
         if(!x.ca&&leafOk(x.raw)&&!subjCollision)ca.push(x.toString().trim());
       }catch{}
     }
@@ -828,6 +830,7 @@ function probe(port){
       fin(port+" "+proto+" "+kex+" ok");
     });
     sock.once("error",()=>{fin(port+" none none error");});
+    sock.once("close",()=>{fin(port+" none none error");});
   });
 }
 Promise.all([probe(8443),probe(8445)]).then((lines)=>{process.stdout.write(lines.join("\n")+"\n");process.exit(0);});
@@ -5023,8 +5026,10 @@ _inngest_link_validate_ca() {
       fi
       meta="$(timeout 10 openssl x509 -in "$f" -noout -subject -fingerprint -sha256 2>/dev/null)" || meta=""
       subj="$(grep -m1 '^subject=' <<< "$meta" || true)"
-      fp="$(grep -m1 '^sha256 Fingerprint=' <<< "$meta" || true)"
+      fp="$(grep -im1 -E '^sha(2-)?256 Fingerprint=' <<< "$meta" || true)"
       [[ -n "$fp" && -n "$subj" ]] || { _IL_WHY=parse; break; }
+      fp="${fp#*=}"
+      subj="$(printf '%s' "$subj" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
       if [[ -n "$fp_prev" && "$fp" == "$fp_prev" ]]; then
         _IL_WHY=count; break
       fi

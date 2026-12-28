@@ -464,7 +464,7 @@ fi
 # Case 11 (#13778): PROXY_TLS_CA_ACCEPT_ALSO parity across RELAY_PROBE_JS & PQC_PEER_KEX_JS
 #   - live TLS 1.3 overlap handshake when server presents OTHER_CERT_PEM (in ACCEPT_ALSO) while primary is CERT_PEM
 #   - malformed ACCEPT_ALSO does NOT break valid primary CERT_PEM
-#   - multi-PEM / CA:TRUE / keyCertSign-no-BC / same-Subject-DN ACCEPT_ALSO rejected (non-vacuous: server presents the CA:TRUE / kcs-issued / same-CN cert!)
+#   - multi-PEM / CA:TRUE / keyCertSign-no-BC / CA:FALSE+keyCertSign / same-Subject-DN ACCEPT_ALSO rejected
 #   - primary unset -> fails closed even when ACCEPT_ALSO is valid (for BOTH RELAY_PROBE_JS and PQC_PEER_KEX_JS)
 #   - NODE_TLS_REJECT_UNAUTHORIZED=0 -> fails closed
 # ---------------------------------------------------------------------------
@@ -482,6 +482,16 @@ KCS_NOBC_PEM="$(cat "$WORK/c_kcs.pem")"
 printf 'basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:127.0.0.1\n' > "$WORK/kcs_leaf.ext"
 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=pqc-g3-kcs-leaf" -keyout "$WORK/k_kcs_leaf.pem" -out "$WORK/r_kcs_leaf.csr" >/dev/null 2>&1
 openssl x509 -req -in "$WORK/r_kcs_leaf.csr" -CA "$WORK/c_kcs.pem" -CAkey "$WORK/k_kcs.pem" -CAcreateserial -out "$WORK/c_kcs_leaf.pem" -days 2 -extfile "$WORK/kcs_leaf.ext" >/dev/null 2>&1
+# v3 cert WITH CA:FALSE AND keyUsage=keyCertSign (isolates the 2.5.29.15 keyUsage OID check independently of basicConstraints)
+printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyCertSign\nsubjectAltName=IP:127.0.0.1\n' > "$WORK/cafalse_kcs.ext"
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=pqc-g3-cafalse-kcs" -keyout "$WORK/k_cfkcs.pem" -out "$WORK/r_cfkcs.csr" >/dev/null 2>&1
+openssl x509 -req -in "$WORK/r_cfkcs.csr" -signkey "$WORK/k_cfkcs.pem" -out "$WORK/c_cfkcs.pem" -days 2 -extfile "$WORK/cafalse_kcs.ext" >/dev/null 2>&1
+CAFALSE_KCS_PEM="$(cat "$WORK/c_cfkcs.pem")"
+# Distinct cert with SAME Subject DN as CERT_PEM (/CN=pqc-g3) + distinct SKI/AKI (so OpenSSL would accept it if subjCollision were absent!)
+printf 'basicConstraints=critical,CA:FALSE\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\nsubjectAltName=IP:127.0.0.1\n' > "$WORK/samesubj.ext"
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=pqc-g3" -keyout "$WORK/k_samesubj.pem" -out "$WORK/r_samesubj.csr" >/dev/null 2>&1
+openssl x509 -req -in "$WORK/r_samesubj.csr" -signkey "$WORK/k_samesubj.pem" -out "$WORK/c_samesubj.pem" -days 2 -extfile "$WORK/samesubj.ext" >/dev/null 2>&1
+SAMESUBJ_PEM="$(cat "$WORK/c_samesubj.pem")"
 cat > "$WORK/overlap_srv.js" <<'EOF'
 const https = require("node:https"), fs = require("node:fs");
 const dir = process.argv[2], keyName = process.argv[3] || "k_other.pem", certName = process.argv[4] || "c_other.pem", portFile = process.argv[5] || "ov.port";
@@ -498,31 +508,38 @@ s.listen(0, "127.0.0.1", () => {
   fs.renameSync(dir + "/" + portFile + ".tmp", dir + "/" + portFile);
 });
 EOF
-start_ov_srv() { # <key> <cert> <portfile> -> prints port, appends pid to BG_PIDS
-  node "$WORK/overlap_srv.js" "$WORK" "$1" "$2" "$3" >/dev/null 2>"$WORK/$3.err" &
-  local p=$!
+# Run in parent shell (never inside $(...)) so BG_PIDS+=("$p") reaches parent cleanup trap!
+start_ov_srv() { # <varname> <key> <cert> <portfile>
+  local _var="$1" _key="$2" _cert="$3" _pf="$4" p port=""
+  node "$WORK/overlap_srv.js" "$WORK" "$_key" "$_cert" "$_pf" >/dev/null 2>"$WORK/$_pf.err" &
+  p=$!
   BG_PIDS+=("$p")
-  local port=""
   for _ in $(seq 1 100); do
-    [[ -s "$WORK/$3" ]] && { port="$(cat "$WORK/$3")"; break; }
+    [[ -s "$WORK/$_pf" ]] && { port="$(cat "$WORK/$_pf")"; break; }
     kill -0 "$p" 2>/dev/null || break
     sleep 0.1
   done
-  printf '%s' "$port"
+  printf -v "$_var" '%s' "$port"
 }
-OV_PORT="$(start_ov_srv k_other.pem c_other.pem ov.port)"
-CA_PORT="$(start_ov_srv k_ca.pem c_ca.pem ca.port)"
-KCS_PORT="$(start_ov_srv k_kcs_leaf.pem c_kcs_leaf.pem kcs.port)"
+start_ov_srv OV_PORT k_other.pem c_other.pem ov.port
+start_ov_srv CA_PORT k_ca.pem c_ca.pem ca.port
+start_ov_srv KCS_PORT k_kcs_leaf.pem c_kcs_leaf.pem kcs.port
+start_ov_srv CFKCS_PORT k_cfkcs.pem c_cfkcs.pem cfkcs.port
+start_ov_srv SS_PORT k_samesubj.pem c_samesubj.pem ss.port
 OTHER_COLLAPSED="${OTHER_CERT_PEM//$'\n'/\\n}"
 sed -e "s/probe(8443)/probe($OV_PORT)/" -e "s/probe(8445)/probe($OV_PORT)/" "$WORK/pqc_peer_kex.js" > "$WORK/pqc_peer_kex_ov.js"
 sed -e "s/probe(8443)/probe($CA_PORT)/" -e "s/probe(8445)/probe($CA_PORT)/" "$WORK/pqc_peer_kex.js" > "$WORK/pqc_peer_kex_ca.js"
 sed -e "s/probe(8443)/probe($KCS_PORT)/" -e "s/probe(8445)/probe($KCS_PORT)/" "$WORK/pqc_peer_kex.js" > "$WORK/pqc_peer_kex_kcs.js"
+sed -e "s/probe(8443)/probe($CFKCS_PORT)/" -e "s/probe(8445)/probe($CFKCS_PORT)/" "$WORK/pqc_peer_kex.js" > "$WORK/pqc_peer_kex_cfkcs.js"
+sed -e "s/probe(8443)/probe($SS_PORT)/" -e "s/probe(8445)/probe($SS_PORT)/" "$WORK/pqc_peer_kex.js" > "$WORK/pqc_peer_kex_ss.js"
 OV_RELAY_OK="$(RELAY_PROBE_PEER=127.0.0.1 RELAY_PROBE_PORT="$OV_PORT" PROXY_TLS_CERT="$CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="$OTHER_COLLAPSED" RELAY_PROBE_TIMEOUT_MS=2000 timeout 10 node "$WORK/relay_probe.js" 2>/dev/null || true)"
 OV_RELAY_MAL_KEEP="$(RELAY_PROBE_PEER=127.0.0.1 RELAY_PROBE_PORT="$OV_PORT" PROXY_TLS_CERT="$OTHER_CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="not-a-cert" RELAY_PROBE_TIMEOUT_MS=2000 timeout 10 node "$WORK/relay_probe.js" 2>/dev/null || true)"
 OV_RELAY_MULTI="$(RELAY_PROBE_PEER=127.0.0.1 RELAY_PROBE_PORT="$OV_PORT" PROXY_TLS_CERT="$CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="${OTHER_CERT_PEM}"$'\n'"${CA_TRUE_PEM}" RELAY_PROBE_TIMEOUT_MS=2000 timeout 10 node "$WORK/relay_probe.js" 2>/dev/null || true)"
-# Non-vacuous: CA_PORT serves c_ca.pem itself; KCS_PORT serves leaf signed by c_kcs.pem!
+# Non-vacuous: CA_PORT serves c_ca.pem; KCS_PORT serves leaf signed by c_kcs.pem; CFKCS_PORT serves CA:FALSE+keyCertSign; SS_PORT serves distinct same-CN cert with SKI/AKI!
 OV_RELAY_CATRUE="$(RELAY_PROBE_PEER=127.0.0.1 RELAY_PROBE_PORT="$CA_PORT" PROXY_TLS_CERT="$CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="$CA_TRUE_PEM" RELAY_PROBE_TIMEOUT_MS=2000 timeout 10 node "$WORK/relay_probe.js" 2>/dev/null || true)"
 OV_RELAY_KCS="$(RELAY_PROBE_PEER=127.0.0.1 RELAY_PROBE_PORT="$KCS_PORT" PROXY_TLS_CERT="$CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="$KCS_NOBC_PEM" RELAY_PROBE_TIMEOUT_MS=2000 timeout 10 node "$WORK/relay_probe.js" 2>/dev/null || true)"
+OV_RELAY_CFKCS="$(RELAY_PROBE_PEER=127.0.0.1 RELAY_PROBE_PORT="$CFKCS_PORT" PROXY_TLS_CERT="$CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="$CAFALSE_KCS_PEM" RELAY_PROBE_TIMEOUT_MS=2000 timeout 10 node "$WORK/relay_probe.js" 2>/dev/null || true)"
+OV_RELAY_SAMESUBJ="$(RELAY_PROBE_PEER=127.0.0.1 RELAY_PROBE_PORT="$SS_PORT" PROXY_TLS_CERT="$CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="$SAMESUBJ_PEM" RELAY_PROBE_TIMEOUT_MS=2000 timeout 10 node "$WORK/relay_probe.js" 2>/dev/null || true)"
 OV_RELAY_NOPRI="$(RELAY_PROBE_PEER=127.0.0.1 RELAY_PROBE_PORT="$OV_PORT" PROXY_TLS_CERT="" PROXY_TLS_CA_ACCEPT_ALSO="$OTHER_CERT_PEM" RELAY_PROBE_TIMEOUT_MS=2000 timeout 10 node "$WORK/relay_probe.js" 2>/dev/null || true)"
 OV_RELAY_REJ0="$(NODE_TLS_REJECT_UNAUTHORIZED=0 RELAY_PROBE_PEER=127.0.0.1 RELAY_PROBE_PORT="$OV_PORT" PROXY_TLS_CERT="$OTHER_CERT_PEM" RELAY_PROBE_TIMEOUT_MS=2000 timeout 10 node "$WORK/relay_probe.js" 2>/dev/null || true)"
 OV_KEX_OK="$(PQC_PEER_KEX_PEER=127.0.0.1 PROXY_TLS_CERT="$CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="$OTHER_COLLAPSED" PQC_PEER_KEX_TIMEOUT_MS=2000 timeout 10 node "$WORK/pqc_peer_kex_ov.js" 2>/dev/null || true)"
@@ -530,19 +547,23 @@ OV_KEX_MAL_KEEP="$(PQC_PEER_KEX_PEER=127.0.0.1 PROXY_TLS_CERT="$OTHER_CERT_PEM" 
 OV_KEX_MULTI="$(PQC_PEER_KEX_PEER=127.0.0.1 PROXY_TLS_CERT="$CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="${OTHER_CERT_PEM}"$'\n'"${CA_TRUE_PEM}" PQC_PEER_KEX_TIMEOUT_MS=2000 timeout 10 node "$WORK/pqc_peer_kex_ov.js" 2>/dev/null || true)"
 OV_KEX_CATRUE="$(PQC_PEER_KEX_PEER=127.0.0.1 PROXY_TLS_CERT="$CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="$CA_TRUE_PEM" PQC_PEER_KEX_TIMEOUT_MS=2000 timeout 10 node "$WORK/pqc_peer_kex_ca.js" 2>/dev/null || true)"
 OV_KEX_KCS="$(PQC_PEER_KEX_PEER=127.0.0.1 PROXY_TLS_CERT="$CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="$KCS_NOBC_PEM" PQC_PEER_KEX_TIMEOUT_MS=2000 timeout 10 node "$WORK/pqc_peer_kex_kcs.js" 2>/dev/null || true)"
+OV_KEX_CFKCS="$(PQC_PEER_KEX_PEER=127.0.0.1 PROXY_TLS_CERT="$CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="$CAFALSE_KCS_PEM" PQC_PEER_KEX_TIMEOUT_MS=2000 timeout 10 node "$WORK/pqc_peer_kex_cfkcs.js" 2>/dev/null || true)"
+OV_KEX_SAMESUBJ="$(PQC_PEER_KEX_PEER=127.0.0.1 PROXY_TLS_CERT="$CERT_PEM" PROXY_TLS_CA_ACCEPT_ALSO="$SAMESUBJ_PEM" PQC_PEER_KEX_TIMEOUT_MS=2000 timeout 10 node "$WORK/pqc_peer_kex_ss.js" 2>/dev/null || true)"
 OV_KEX_NOPRI="$(PQC_PEER_KEX_PEER=127.0.0.1 PROXY_TLS_CERT="" PROXY_TLS_CA_ACCEPT_ALSO="$OTHER_CERT_PEM" PQC_PEER_KEX_TIMEOUT_MS=2000 timeout 10 node "$WORK/pqc_peer_kex_ov.js" 2>/dev/null || true)"
 OV_KEX_REJ0="$(NODE_TLS_REJECT_UNAUTHORIZED=0 PQC_PEER_KEX_PEER=127.0.0.1 PROXY_TLS_CERT="$OTHER_CERT_PEM" PQC_PEER_KEX_TIMEOUT_MS=2000 timeout 10 node "$WORK/pqc_peer_kex_ov.js" 2>/dev/null || true)"
-if [[ "$OV_RELAY_OK" == "ok" && "$OV_RELAY_MAL_KEEP" == "ok" && "$OV_RELAY_MULTI" == "tls" && "$OV_RELAY_CATRUE" == "tls" && "$OV_RELAY_KCS" == "tls" && "$OV_RELAY_NOPRI" == "tls" && "$OV_RELAY_REJ0" == "tls" ]] \
+if [[ "$OV_RELAY_OK" == "ok" && "$OV_RELAY_MAL_KEEP" == "ok" && "$OV_RELAY_MULTI" == "tls" && "$OV_RELAY_CATRUE" == "tls" && "$OV_RELAY_KCS" == "tls" && "$OV_RELAY_CFKCS" == "tls" && "$OV_RELAY_SAMESUBJ" == "tls" && "$OV_RELAY_NOPRI" == "tls" && "$OV_RELAY_REJ0" == "tls" ]] \
   && grep -qx "$OV_PORT TLSv1.3 X25519MLKEM768 ok" <<<"$OV_KEX_OK" \
   && grep -qx "$OV_PORT TLSv1.3 X25519MLKEM768 ok" <<<"$OV_KEX_MAL_KEEP" \
   && grep -qx "$OV_PORT none none error" <<<"$OV_KEX_MULTI" \
   && grep -qx "$CA_PORT none none error" <<<"$OV_KEX_CATRUE" \
   && grep -qx "$KCS_PORT none none error" <<<"$OV_KEX_KCS" \
+  && grep -qx "$CFKCS_PORT none none error" <<<"$OV_KEX_CFKCS" \
+  && grep -qx "$SS_PORT none none error" <<<"$OV_KEX_SAMESUBJ" \
   && grep -qx "$OV_PORT none none error" <<<"$OV_KEX_NOPRI" \
   && grep -qx "$OV_PORT none none error" <<<"$OV_KEX_REJ0"; then
-  pass "C11: RELAY_PROBE_JS and PQC_PEER_KEX_JS honor PROXY_TLS_CA_ACCEPT_ALSO overlap, survive malformed also, reject multi-PEM/CA:TRUE/keyCertSign-no-BC/unset-primary/NODE_TLS_REJECT_UNAUTHORIZED=0"
+  pass "C11: RELAY_PROBE_JS and PQC_PEER_KEX_JS honor PROXY_TLS_CA_ACCEPT_ALSO overlap, survive malformed also, reject multi-PEM/CA:TRUE/keyCertSign-no-BC/CA:FALSE+keyCertSign/same-Subject-DN/unset-primary/NODE_TLS_REJECT_UNAUTHORIZED=0"
 else
-  fail "C11: ACCEPT_ALSO parity mismatch (r_ok=$OV_RELAY_OK r_mal=$OV_RELAY_MAL_KEEP r_multi=$OV_RELAY_MULTI r_ca=$OV_RELAY_CATRUE r_kcs=$OV_RELAY_KCS r_nopri=$OV_RELAY_NOPRI r_rej0=$OV_RELAY_REJ0 k_ok='$OV_KEX_OK' k_ca='$OV_KEX_CATRUE' k_kcs='$OV_KEX_KCS' k_nopri='$OV_KEX_NOPRI')"
+  fail "C11: ACCEPT_ALSO parity mismatch (r_ok=$OV_RELAY_OK r_mal=$OV_RELAY_MAL_KEEP r_multi=$OV_RELAY_MULTI r_ca=$OV_RELAY_CATRUE r_kcs=$OV_RELAY_KCS r_cfkcs=$OV_RELAY_CFKCS r_ss=$OV_RELAY_SAMESUBJ r_nopri=$OV_RELAY_NOPRI r_rej0=$OV_RELAY_REJ0 k_ok='$OV_KEX_OK' k_cfkcs='$OV_KEX_CFKCS' k_ss='$OV_KEX_SAMESUBJ' k_nopri='$OV_KEX_NOPRI')"
 fi
 
 # ---------------------------------------------------------------------------

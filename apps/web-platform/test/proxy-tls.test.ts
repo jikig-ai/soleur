@@ -556,7 +556,9 @@ describe("PROXY_TLS_CA_ACCEPT_ALSO overlap, startup expiry, and live TLS 1.3 3-s
   let NEXT_CERT: string;
   let CA_TRUE_CERT: string;
   let KCS_NOBC_CERT: string;
+  let CA_FALSE_KCS_CERT: string;
   let SAME_SUBJ_CERT: string;
+  let SAME_SUBJ_CASE_CERT: string;
   let EXPIRED_CERT: string;
   const collapse = (pem: string) => pem.trim().replace(/\r?\n/g, "\\n");
 
@@ -637,13 +639,40 @@ describe("PROXY_TLS_CA_ACCEPT_ALSO overlap, startup expiry, and live TLS 1.3 3-s
       ],
       { stdio: "ignore" },
     );
+    // Case-variant Subject DN (/CN=PROXY-ROT-OLD) — OpenSSL subject_hash is case-insensitive
+    execFileSync(
+      "openssl",
+      [
+        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+        "-keyout", join(dir, "samesubj_case.key"), "-out", join(dir, "samesubj_case.crt"), "-days", "30",
+        "-subj", "/CN=PROXY-ROT-OLD",
+        "-addext", "basicConstraints=critical,CA:FALSE",
+        "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost",
+      ],
+      { stdio: "ignore" },
+    );
+    // Positive CA:FALSE WITH keyUsage=keyCertSign (exercises keyUsage OID 2.5.29.15 independently of basicConstraints)
+    execFileSync(
+      "openssl",
+      [
+        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+        "-keyout", join(dir, "cafalse_kcs.key"), "-out", join(dir, "cafalse_kcs.crt"), "-days", "30",
+        "-subj", "/CN=proxy-rot-cafalse-kcs",
+        "-addext", "basicConstraints=critical,CA:FALSE",
+        "-addext", "keyUsage=critical,digitalSignature,keyCertSign",
+        "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost",
+      ],
+      { stdio: "ignore" },
+    );
     OLD_KEY = readFileSync(join(dir, "old.key"), "utf8").trim();
     OLD_CERT = readFileSync(join(dir, "old.crt"), "utf8").trim();
     NEXT_KEY = readFileSync(join(dir, "next.key"), "utf8").trim();
     NEXT_CERT = readFileSync(join(dir, "next.crt"), "utf8").trim();
     CA_TRUE_CERT = readFileSync(join(dir, "ca.crt"), "utf8").trim();
     KCS_NOBC_CERT = readFileSync(join(dir, "kcs.crt"), "utf8").trim();
+    CA_FALSE_KCS_CERT = readFileSync(join(dir, "cafalse_kcs.crt"), "utf8").trim();
     SAME_SUBJ_CERT = readFileSync(join(dir, "samesubj.crt"), "utf8").trim();
+    SAME_SUBJ_CASE_CERT = readFileSync(join(dir, "samesubj_case.crt"), "utf8").trim();
     EXPIRED_CERT = readFileSync(join(dir, "exp.crt"), "utf8").trim();
   });
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -688,7 +717,9 @@ describe("PROXY_TLS_CA_ACCEPT_ALSO overlap, startup expiry, and live TLS 1.3 3-s
     ["multi-PEM bundle (smuggled 2nd cert)", () => `${NEXT_CERT}\n${CA_TRUE_CERT}`],
     ["CA:TRUE cert", () => CA_TRUE_CERT],
     ["v3 keyUsage=keyCertSign without basicConstraints (issuing CA)", () => KCS_NOBC_CERT],
+    ["v3 CA:FALSE with keyUsage=keyCertSign (isolates keyUsage OID check)", () => CA_FALSE_KCS_CERT],
     ["distinct cert sharing primary Subject DN (X509_STORE collision)", () => SAME_SUBJ_CERT],
+    ["distinct cert sharing primary Subject DN differing only by case", () => SAME_SUBJ_CASE_CERT],
     ["private key material", () => NEXT_KEY],
   ])("invalid PROXY_TLS_CA_ACCEPT_ALSO (%s) is dropped fail-safe while preserving primary, emitting reportSilentFallback(null, ...) once", (_label, getVal) => {
     vi.stubEnv("PROXY_TLS_CERT", OLD_CERT);

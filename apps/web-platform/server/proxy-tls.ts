@@ -141,19 +141,23 @@ function emitProxyTlsClientCaOnce(
   }
 }
 
-function readDerTlv(buf: Buffer, off: number): { tag: number; start: number; end: number } | null {
-  if (off >= buf.length) return null;
+function readDerTlv(
+  buf: Buffer,
+  off: number,
+  limit = buf.length,
+): { tag: number; start: number; end: number } | null {
+  if (off < 0 || off >= limit || limit > buf.length) return null;
   const tag = buf[off];
   let pos = off + 1;
-  if (pos >= buf.length) return null;
+  if (pos >= limit) return null;
   let len = buf[pos++];
   if (len & 0x80) {
     const n = len & 0x7f;
-    if (n === 0 || n > 4 || pos + n > buf.length) return null;
+    if (n === 0 || n > 4 || n > limit - pos) return null;
     len = 0;
-    for (let i = 0; i < n; i++) len = (len << 8) | buf[pos++];
+    for (let i = 0; i < n; i++) len = len * 256 + buf[pos++];
   }
-  if (pos + len > buf.length) return null;
+  if (len > limit - pos) return null;
   return { tag, start: pos, end: pos + len };
 }
 
@@ -164,41 +168,41 @@ function readDerTlv(buf: Buffer, off: number): { tag: number; start: number; end
  * reports `x509.ca === false` yet acts as an issuing CA in `tls.connect({ ca })`.
  */
 function hasPositiveCaFalseAndNoKeyCertSign(raw: Buffer): boolean {
-  const cert = readDerTlv(raw, 0);
+  const cert = readDerTlv(raw, 0, raw.length);
   if (!cert || cert.tag !== 0x30) return false;
-  const tbs = readDerTlv(raw, cert.start);
+  const tbs = readDerTlv(raw, cert.start, cert.end);
   if (!tbs || tbs.tag !== 0x30) return false;
   let hasCaFalse = false;
   let pos = tbs.start;
   while (pos < tbs.end) {
-    const field = readDerTlv(raw, pos);
+    const field = readDerTlv(raw, pos, tbs.end);
     if (!field) return false;
     pos = field.end;
     if (field.tag !== 0xa3) continue;
-    const extsSeq = readDerTlv(raw, field.start);
-    if (!extsSeq || extsSeq.tag !== 0x30) return false;
+    const extsSeq = readDerTlv(raw, field.start, field.end);
+    if (!extsSeq || extsSeq.tag !== 0x30 || extsSeq.end !== field.end) return false;
     let ep = extsSeq.start;
     while (ep < extsSeq.end) {
-      const ext = readDerTlv(raw, ep);
+      const ext = readDerTlv(raw, ep, extsSeq.end);
       if (!ext || ext.tag !== 0x30) return false;
       ep = ext.end;
-      const oid = readDerTlv(raw, ext.start);
+      const oid = readDerTlv(raw, ext.start, ext.end);
       if (!oid || oid.tag !== 0x06) return false;
-      let next = readDerTlv(raw, oid.end);
+      let next = readDerTlv(raw, oid.end, ext.end);
       if (!next) return false;
-      if (next.tag === 0x01) next = readDerTlv(raw, next.end);
-      if (!next || next.tag !== 0x04) return false;
+      if (next.tag === 0x01) next = readDerTlv(raw, next.end, ext.end);
+      if (!next || next.tag !== 0x04 || next.end !== ext.end) return false;
       const oidLen = oid.end - oid.start;
       if (oidLen === 3 && raw[oid.start] === 0x55 && raw[oid.start + 1] === 0x1d) {
         const arc = raw[oid.start + 2];
         if (arc === 0x13) {
-          const bcSeq = readDerTlv(raw, next.start);
-          if (!bcSeq || bcSeq.tag !== 0x30) return false;
+          const bcSeq = readDerTlv(raw, next.start, next.end);
+          if (!bcSeq || bcSeq.tag !== 0x30 || bcSeq.end !== next.end) return false;
           if (bcSeq.start === bcSeq.end) {
             hasCaFalse = true;
           } else {
-            const first = readDerTlv(raw, bcSeq.start);
-            if (!first) return false;
+            const first = readDerTlv(raw, bcSeq.start, bcSeq.end);
+            if (!first || first.end !== bcSeq.end) return false;
             if (first.tag === 0x01 && first.end - first.start === 1 && raw[first.start] === 0x00) {
               hasCaFalse = true;
             } else {
@@ -206,11 +210,13 @@ function hasPositiveCaFalseAndNoKeyCertSign(raw: Buffer): boolean {
             }
           }
         } else if (arc === 0x0f) {
-          const ku = readDerTlv(raw, next.start);
-          if (!ku || ku.tag !== 0x03) return false;
+          const ku = readDerTlv(raw, next.start, next.end);
+          if (!ku || ku.tag !== 0x03 || ku.end !== next.end) return false;
           const blen = ku.end - ku.start;
+          if (blen < 1) return false;
+          const unused = raw[ku.start];
+          if (unused > 7) return false;
           if (blen >= 2) {
-            const unused = raw[ku.start];
             const b0 = raw[ku.start + 1];
             if ((blen > 2 || unused <= 2) && (b0 & 0x04) !== 0) return false;
           }
@@ -221,11 +227,14 @@ function hasPositiveCaFalseAndNoKeyCertSign(raw: Buffer): boolean {
   return hasCaFalse;
 }
 
+function canonicalizeSubjectDn(subject: string): string {
+  return subject.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
 interface ParsedOverlapCert {
   canonical: string;
   fingerprint256: string;
-  subject: string;
-  x509: X509Certificate;
+  subjectNorm: string;
 }
 
 function parseSingleNonCaCertPem(pem: string): ParsedOverlapCert | null {
@@ -241,8 +250,7 @@ function parseSingleNonCaCertPem(pem: string): ParsedOverlapCert | null {
     return {
       canonical: x509.toString().trim(),
       fingerprint256: x509.fingerprint256,
-      subject: x509.subject,
-      x509,
+      subjectNorm: canonicalizeSubjectDn(x509.subject),
     };
   } catch {
     return null;
@@ -296,16 +304,16 @@ export function loadProxyTlsClientCa(): string[] | null {
     }
     let equalsPrimary = parsedAlso.canonical === primary;
     let sameSubjectDistinctCert = false;
-    try {
-      const primaryX509 = new X509Certificate(primary);
-      if (!equalsPrimary) {
+    if (!equalsPrimary) {
+      try {
+        const primaryX509 = new X509Certificate(primary);
         equalsPrimary = primaryX509.fingerprint256 === parsedAlso.fingerprint256;
+        if (!equalsPrimary && canonicalizeSubjectDn(primaryX509.subject) === parsedAlso.subjectNorm) {
+          sameSubjectDistinctCert = true;
+        }
+      } catch {
+        // primary may be a non-X509 test fixture; fall back to string equality above
       }
-      if (!equalsPrimary && primaryX509.subject === parsedAlso.subject) {
-        sameSubjectDistinctCert = true;
-      }
-    } catch {
-      // primary may be a non-X509 test fixture; fall back to string equality above
     }
     if (sameSubjectDistinctCert) {
       emitProxyTlsClientCaOnce(

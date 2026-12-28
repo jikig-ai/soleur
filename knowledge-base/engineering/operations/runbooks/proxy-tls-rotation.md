@@ -40,10 +40,12 @@ doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --si
 doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 2h --grep 'relay_peer_probe' --limit 50 \
   | jq -R -r 'fromjson? | .dt as $t | .raw? | fromjson? | select(.SYSLOG_IDENTIFIER == "ci-deploy") | "\($t) \(.host_name // .host) \(.message // .)"'
 
-# 3) Sentry control_plane_route overlap telemetry (read-only API):
-doppler run -p soleur -c prd_terraform -- bash -c 'curl -fsS -H "Authorization: Bearer $SENTRY_ISSUE_RO_TOKEN" \
-  "https://sentry.io/api/0/projects/jikig-ai/soleur/issues/?query=is:unresolved+feature:control_plane_route+loadProxyTlsClientCa" \
-  | jq -r ".[] | \"\(.shortId) \(.lastSeen) \(.title)\""'
+# 3) Sentry control_plane_route overlap telemetry (GET only; token in soleur/prd, passed via curl --config -):
+doppler run -p soleur -c prd -- bash -c 'curl --disable --noproxy "*" -sS --max-time 30 -G "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/" \
+  --data-urlencode "field=timestamp" --data-urlencode "field=message" --data-urlencode "field=host_name" --data-urlencode "field=op" \
+  --data-urlencode "query=feature:control_plane_route" --data-urlencode "statsPeriod=24h" --data-urlencode "dataset=errors" --data-urlencode "per_page=20" \
+  --config - < <(printf "header = \"Authorization: Bearer %s\"\n" "$SENTRY_ISSUE_RO_TOKEN") | jq -c "{n:(.data|length), err:(.detail // null), rows:.data}"'
+# positive control (must return rows, or a zero above is unverified): swap query for "has:feature"
 ```
 
 - Confirm both `soleur-web-platform` and `soleur-web-2` logged `proxy-tls: cert loaded` with `slot="accept_also"` and the new `fingerprint256`.
@@ -54,7 +56,7 @@ doppler run -p soleur -c prd_terraform -- bash -c 'curl -fsS -H "Authorization: 
 
 1. In `apps/web-platform/infra/proxy-tls.tf`, repoint `doppler_secret.proxy_tls_key` and `doppler_secret.proxy_tls_cert` to `proxy_server_next[0]` **and simultaneously repoint `doppler_secret.proxy_tls_ca_accept_also` from `proxy_server_next[0].cert_pem` to `proxy_server[0].cert_pem` (`OLD`)**. Keeping `OLD` in `ACCEPT_ALSO` during the rolling deploy guarantees mutual trust while one host serves `NEXT` and the other still serves `OLD`.
 2. Merge PR 2 (per-merge CI updates all three Doppler secrets in place), then roll web hosts via `web-platform-release.yml`.
-3. Re-run the three Better Stack queries above and confirm **both** `soleur-web-platform` and `soleur-web-2` logged `proxy-tls: cert loaded` with `slot="primary"` matching `NEXT`'s `fingerprint256`, plus `relay_peer_probe ... result=ok` and `pqc_peer_kex_probe ... tls=TLSv1.3 kex=X25519MLKEM768 result=ok`.
+3. Re-run the Better Stack queries and Sentry check above and confirm **both** `soleur-web-platform` and `soleur-web-2` logged `proxy-tls: cert loaded` with `slot="primary"` matching `NEXT`'s `fingerprint256`, plus `relay_peer_probe ... result=ok` and `pqc_peer_kex_probe ... tls=TLSv1.3 kex=X25519MLKEM768 result=ok`.
 
 ## PR 3a / PR 3b — Remove Overlap Slot & Retire Old State-Only Key/Cert
 

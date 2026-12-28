@@ -175,12 +175,13 @@ Q2_SPOOF="$WORK/q2_spoof.jsonl"
 rc=0; out="$(run_probe "$PROBE" "$Q1_OK" "$Q2_SPOOF" 2>&1)" || rc=$?
 if [[ "$rc" -eq 2 && "$out" == *"soleur-web-platform"* ]]; then pass "C9: unanchored SSH_ORIGINAL_COMMAND spoof rejected -> exit 2 NOT YET"; else fail "C9: rc=$rc out='$out'"; fi
 
-# C10: Q1 LIMIT 12000 & Q2 LIMIT 2000 saturation -> 3, BQ error -> 3, malformed outer_dt -> 3, empty -> 2, ClickHouse " UTC" dt -> 0
+# C10: Q1 LIMIT 12000 (with >2000 below-limit control) & Q2 LIMIT 2000 saturation -> 3, BQ error -> 3, malformed outer_dt -> 3, empty -> 2, ClickHouse " UTC" dt -> 0
 CASES=$((CASES + 1))
-Q1_SAT="$WORK/q1_sat.jsonl"; Q2_SAT="$WORK/q2_sat.jsonl"
+Q1_SAT="$WORK/q1_sat.jsonl"; Q1_UNDER="$WORK/q1_under.jsonl"; Q2_SAT="$WORK/q2_sat.jsonl"
 Q_EMPTY="$WORK/q_empty.jsonl"; : > "$Q_EMPTY"
 Q1_BADDT="$WORK/q1_baddt.jsonl"; Q1_UTC="$WORK/q1_utc.jsonl"; Q2_UTC="$WORK/q2_utc.jsonl"
 yes "$(cat "$Q1_OK")" | head -n 12000 > "$Q1_SAT"
+yes "$(cat "$Q1_OK")" | head -n 2500 > "$Q1_UNDER"
 yes "$(head -n 1 "$Q2_OK")" | head -n 2000 > "$Q2_SAT"
 make_phone_row "not-a-timestamp" "SOLEUR_INNGEST_BOOT_STAGE" "tls-health" "cloud-init-phone-home" "soleur-inngest" "$GOOD_DETAIL" > "$Q1_BADDT"
 make_phone_row "2026-12-29 10:00:00 UTC" "SOLEUR_INNGEST_BOOT_STAGE" "tls-health" "cloud-init-phone-home" "soleur-inngest" "$GOOD_DETAIL" > "$Q1_UTC"
@@ -189,15 +190,16 @@ make_phone_row "2026-12-29 10:00:00 UTC" "SOLEUR_INNGEST_BOOT_STAGE" "tls-health
   make_web_row "2026-12-29 10:06:00 UTC" "ci-deploy" "soleur-web-2" "pqc_inngest_kex_probe target=10.0.1.40 port=8443 tls=TLSv1.3 kex=X25519MLKEM768 result=ok"
 } > "$Q2_UTC"
 rc_sat1=0; run_probe "$PROBE" "$Q1_SAT" "$Q2_OK" >/dev/null 2>&1 || rc_sat1=$?
+rc_under=0; run_probe "$PROBE" "$Q1_UNDER" "$Q2_OK" >/dev/null 2>&1 || rc_under=$?
 rc_sat2=0; run_probe "$PROBE" "$Q1_OK" "$Q2_SAT" >/dev/null 2>&1 || rc_sat2=$?
 rc_emp=0; run_probe "$PROBE" "$Q_EMPTY" "$Q_EMPTY" >/dev/null 2>&1 || rc_emp=$?
 rc_err=0; run_probe "$PROBE" "$Q1_OK" "$Q2_OK" STUB_BQ_RC=1 >/dev/null 2>&1 || rc_err=$?
 rc_bdt=0; run_probe "$PROBE" "$Q1_BADDT" "$Q2_OK" >/dev/null 2>&1 || rc_bdt=$?
 rc_utc=0; run_probe "$PROBE" "$Q1_UTC" "$Q2_UTC" >/dev/null 2>&1 || rc_utc=$?
-if [[ "$rc_sat1" -eq 3 && "$rc_sat2" -eq 3 && "$rc_emp" -eq 2 && "$rc_err" -eq 3 && "$rc_bdt" -eq 3 && "$rc_utc" -eq 0 ]]; then
-  pass "C10: Q1/Q2 LIMIT saturation, BQ error, malformed dt -> 3; empty -> 2; ClickHouse UTC dt -> 0"
+if [[ "$rc_sat1" -eq 3 && "$rc_under" -eq 0 && "$rc_sat2" -eq 3 && "$rc_emp" -eq 2 && "$rc_err" -eq 3 && "$rc_bdt" -eq 3 && "$rc_utc" -eq 0 ]]; then
+  pass "C10: Q1(12000)/Q2(2000) saturation, BQ error, malformed dt -> 3; 2500-row Q1 under-limit & ClickHouse UTC dt -> 0; empty -> 2"
 else
-  fail "C10: sat1=$rc_sat1 sat2=$rc_sat2 emp=$rc_emp err=$rc_err bdt=$rc_bdt utc=$rc_utc"
+  fail "C10: sat1=$rc_sat1 under=$rc_under sat2=$rc_sat2 emp=$rc_emp err=$rc_err bdt=$rc_bdt utc=$rc_utc"
 fi
 
 # C11: CHECK-ISO-* self-mutation battery — every single CHECK-ISO-* line in $PROBE (exact cardinality check) must be load-bearing

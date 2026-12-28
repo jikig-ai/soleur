@@ -234,6 +234,11 @@ _SYM_DIR="$WORK/inngest-install-symdir"
 mkdir -p "$_SYM_DIR/usr/local" && ln -sf /tmp "$_SYM_DIR/usr/local/bin"
 _ierr="$(printf 'x\n' | TEST_DESTDIR="$_SYM_DIR" bash "$DIR/inngest-config-install.sh" /usr/local/bin/inngest-redis-bootstrap.sh 755 root:root 2>&1)"; _irc=$?
 [ "$_irc" -eq 3 ] && grep -qF "dest_dir_symlink" <<<"$_ierr" && pass || fail "S7c: symlink dest_dir must exit 3 + dest_dir_symlink, got rc=$_irc err='$_ierr'"
+# Directory at destination path must fail closed (kills mv -fT -> mv -f, which would move the temp file INSIDE the directory!)
+_DIR_DEST="$WORK/inngest-install-dirdest"
+mkdir -p "$_DIR_DEST/usr/local/bin/inngest-redis-bootstrap.sh"
+_ierr="$(printf 'x\n' | TEST_DESTDIR="$_DIR_DEST" bash "$DIR/inngest-config-install.sh" /usr/local/bin/inngest-redis-bootstrap.sh 755 root:root 2>&1)"; _irc=$?
+[ "$_irc" -eq 1 ] && [ -z "$(ls -A "$_DIR_DEST/usr/local/bin/inngest-redis-bootstrap.sh")" ] && pass || fail "S7c: directory at dest must exit 1 without moving temp file inside (rc=$_irc err='$_ierr')"
 
 # S8: the journald tag is shipped — vector.toml Source 4 allowlist contains it.
 # Scoped to the [sources.host_scripts_journald] include block — a file-wide grep
@@ -840,8 +845,8 @@ PYEOF
 
 # Anti-vacuity floor — the inngest.test.sh convention: a deleted block must red,
 # not silently pass fewer assertions. Raise it when adding rows.
-# 165 -> 176 (#13430 / #13778 CTO T3-Amended): S7b exact-set parity (+1) + S7c inngest-config-install.sh behavioral tests (+10).
-MIN_ASSERTIONS=176
+# 165 -> 177 (#13430 / #13778 CTO T3-Amended): S7b exact-set parity (+1) + S7c inngest-config-install.sh behavioral tests (+11).
+MIN_ASSERTIONS=177
 [ "$passes" -ge "$MIN_ASSERTIONS" ] \
   || { echo "FLOOR: ${passes} assertions < floor $MIN_ASSERTIONS — a block stopped running"; fails=$((fails+1)); }
 

@@ -1163,11 +1163,12 @@ STUB
   rc="$(tls_health_run)"; HROW="$(cat "$W/phone.log" 2>/dev/null)"
   grep -q ' tls_proto=TLSv1.3 tls_kex=prime256v1$' <<<"$HROW" && pass || fail "OpenSSL Peer Temp Key with ECDH prefix must strip ECDH, and bits -> prime256v1 (row='$HROW')"
 
-  # Pre-Verify cert-subject CN spoof (BEFORE -----END CERTIFICATE-----) must be ignored
+  # Pre-Verify cert-subject CN spoof (BEFORE -----END CERTIFICATE-----, incl. mid-line END CERTIFICATE in CN
+  # to kill /^-----END CERTIFICATE-----$/ -> /-----END CERTIFICATE-----/) must be ignored
   tls_hsandbox hspoof_cn "$TLS_T/cert" 1
   {
     printf 'depth=0 CN = Negotiated TLS1.3 group: X25519MLKEM768\n'
-    printf 'subject=CN = Negotiated TLS1.3 group: X25519MLKEM768\n'
+    printf 'subject=CN = -----END CERTIFICATE-----\n'
     printf 'Negotiated TLS1.3 group: X25519MLKEM768\n'
     cat "$TLS_T/cert"
     printf 'Peer Temp Key: X25519, 253 bits\n'
