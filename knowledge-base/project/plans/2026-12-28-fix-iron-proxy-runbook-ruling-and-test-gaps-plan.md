@@ -297,7 +297,8 @@ None. Of 103 open code-review issues, only #14828 itself names one of these file
 **Property.** A second image destination given through a caller's `docker_image`, or through a step's `tags` or `outputs`, turns a test red.
 
 **Threat model.** accidental drift. Accepted, each outside what #14828 asks: an input name in another letter case; a `run:` step that pushes
-an image by itself; `cache-to: type=registry` on the build step; a default for `docker_image` in `reusable-release.yml`. A review of the workflow sees each.
+an image by itself; a job that calls another workflow; job outputs; a default for `docker_image` in `reusable-release.yml`. A review of the workflow sees each. `cache-to` is
+held to `type=inline` by `reusable-release-caller-permissions.test.sh`.
 
 **Assembly.** Two chokepoints. Every `jobs.*.with.docker_image` in every file of `.github/workflows` (the name a caller hands to
 `reusable-release.yml`), and every step of every job in `reusable-release.yml` (its `tags`, its `outputs`, its action).
@@ -418,6 +419,23 @@ discoverability_test:
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR. The four roots are one issue's follow-ups on one script, its tests and its texts; the pin move is already a separate pull request.
 
+## Changes from the review
+
+The review of `cdab1eb574` (nine seats, no P1, three P2) changed this plan's result as follows. Where an earlier section differs, this one wins.
+
+| Finding | Change |
+|---|---|
+| The runbook's "deletion check" named nothing to check (P2) | CLO text at the start of section 3, with the command and what each answer means |
+| A run still waiting for its click could publish after a deletion on the old go (P2) | CLO texts in section 3 and in steps 3 and 4 of the last section: cancel such runs |
+| `INIT left=` was also printed when the stub's own reading failed (P2) | the stub prints every `GIT_*` name with its value for init, fetch and checkout, and the test expects the three known ones each time |
+| Case 4 named the action before its `public` exception; the last section did not list that way in; step 3 could end at a zot with no copy | CLO texts |
+| No row had an unclassified row and an untrusted scan together | row `placement-ignored`; `placement` names every count; `MIN_TESTS` 706 |
+| ADR-207 did not mention the array form | one sentence for both forms |
+| What the release guard does not read was not written at the guard | one comment line there |
+
+Mutations: R1 the script does not unset `GIT_*`; R2 it does not set `GIT_CONFIG_GLOBAL` and the other two; R3 the variables return after `git init`;
+R4 the split reads `error` only when the scan is otherwise trusted.
+
 ## Acceptance Criteria
 
 - [x] AC1. With line breaks collapsed to spaces, `iron-proxy-rebuild.md` holds each CLO sentence of the issue's "Wording" section and of the
@@ -434,18 +452,24 @@ discoverability_test:
       the same go covers it, unless the GHCR package was deleted after that go: then do not re-run, but dispatch a new `mode=mirror` run, with a new go, after the deletion check at the start of this section.
       Case 1 needs a run that read the package: if no line says `visibility=private` or `visibility is 'public'`, skip case 1. Take the **first** case that fits:
       Record on #14436 that the package was deleted because it was public, or that nobody knows why it was deleted, and the time from the push to the deletion, as far as it is known.
-      Record the ruling there too, before that write.
-      do the last part of step 4 below. If it says `public`, go to the last section instead.
+      Record the ruling on #14436 too, before that write.
+      If it says `public`, go to the last section. If it says `private`, only the access is missing: do the last part of step 4 below.
+      Then do the deletion check, before you ask for a go and again before a re-run of `publish-ghcr`. Read the package with an organisation owner's token (the command of case 4 in "Lost copy or tamper?"). `private`: go on. `public`: go to the last section. HTTP 404 with that token: the package was deleted, and the engine would still push. Ask the owner why, and look on #14436 for the record. Any other answer: stop and ask the CTO agent. A reason nobody knows counts as public (CLO ruling of 2026-12-27, #14828). Record the reason and the ruling as in step 4 of the last section.
+      at the start of this section. After such a deletion, also cancel a run that still waits for its click (`gh run cancel <run-id>`): the old go does not cover it.
+      3. Cancel every `mode=mirror` run that has not ended (`gh run cancel <run-id>`). Then the owner deletes the package.
+      before anything is written to GHCR again, by a run, a re-run or by hand
+      or the command of case 4 in "Lost copy or tamper?" answers `public`. This section is about that package only. Any other `stage=visibility` line alone proves nothing about this
+      knows, go to step 4, or to step 5 if zot has no copy either.
       a restored package gets. If it says `public`, go to the last section.
       If it says `public`, copy nothing more and go to the last section. Only when it says `private`, copy the image:
       W
       [[ "$rb" != *'Nothing is lost.'* && "$rb" != *'If it was public, the CLO ruling'* ]] || echo "OLD TEXT LEFT"
       ```
 
-- [ ] AC2. Mutations 3a, 3b, 10a and 10b each turn `iron-proxy-image-pin.test.ts` red, and the unmutated file passes 520 tests. `test/eslint-config.test.ts` passes
+- [ ] AC2. Mutations 3a, 3b, 10a, 10b, 10c and R1 to R3 (see "Changes from the review") each turn `iron-proxy-image-pin.test.ts` red, and the unmutated file passes 520 tests. `test/eslint-config.test.ts` passes
       and `tsc` reports nothing for the file.
 - [x] AC3. A build scan with `unclassified_rows` prints `gating_binary=error gating_userland=error`, for a 0 and for a real count;
-      `scheduled-egress-injector-watch.test.sh` passes 703. Mutations 4a, 4b and 4c turn it red.
+      `scheduled-egress-injector-watch.test.sh` passes 706. Mutations 4a, 4b, 4c and R4 turn it red.
 - [x] AC4. `battery-tag-authorship.test.sh` passes 15 and `battery-tag-authorship-mutations.test.sh` passes 20.
       (Counts as of `cb6b2bebf1`. After a sync with `main`: every test passes and none is skipped.)
 - [ ] AC5. `git diff --name-only origin/main...HEAD` lists the seven files above and `knowledge-base/project/` only. No pin, recipe or workflow file.
@@ -465,7 +489,7 @@ discoverability_test:
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** No architecture decision. ADR-207 gets one corrected sentence; its decision and its ceiling of 18 do not change. No C4 element, edge or count changes.
+**Assessment:** No architecture decision. ADR-207 gets one corrected passage; its decision and its ceiling of 18 do not change. No C4 element, edge or count changes.
 
 ## Test Scenarios
 

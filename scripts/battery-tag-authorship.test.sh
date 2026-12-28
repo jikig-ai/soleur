@@ -216,7 +216,8 @@ LEDGER=(
   # scripts/iron-proxy-build.sh — the build fetches upstream's release tag into the new repository it makes
   # under --out (#14436): Go stamps the module version from that tag, so --no-tags alone changes the binary.
   # Not a test: the closure walk reaches the file through the suites that name it. The suites that run this line
-  # do so with a stub `git`; the real fetch runs only in the build workflow or by hand.
+  # do so with a stub `git`; the real fetch runs only in
+  # iron-proxy-image-mirror.yml or by hand.
   # Re-review trigger: void if $SRC stops being that new repository, or the script stops unsetting every GIT_*
   # variable before its first git command.
   'scripts/iron-proxy-build.sh|timeout -k 5 180 git -C "$SRC" fetch -q --no-tags "${R[SOURCE_REPO]}" "${R[SOURCE_COMMIT]}" "refs/tags/${R[BASE_TAG]}:refs/tags/${R[BASE_TAG]}" && break'

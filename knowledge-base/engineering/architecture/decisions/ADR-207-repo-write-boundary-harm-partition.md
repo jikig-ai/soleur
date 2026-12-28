@@ -246,9 +246,9 @@ Raising it is an edit to this ADR AND to the two `LEDGER_CEILING=<n>` sed patter
 `scripts/battery-tag-authorship-mutations.test.sh` (rows R7/R8), which would otherwise stop
 matching. That second half is fail-CLOSED — a mutation that does not land is scored as a failed
 row, never as a pass — but it is a four-place edit and calling it a one-place edit understates it.
-An entry for a `fetch` or `pull` in shell form must also be dropped in the mutation rows that hide its site, where it would be an
-orphan (#14436): always in R14b, in R4b when the command carries both `--no-tags` and a positive tag request, and in R15 when it
-carries neither. That is one or two more places.
+An entry for a `fetch` or `pull` must also be dropped in the mutation rows that hide its site, where it would be an orphan (#14436):
+in R4b when the command carries both `--no-tags` and a positive tag request, in R15 when it carries neither, and always in R14b
+when it is in shell form (R14b leaves the array form alone).
 The point stands: a ceiling raised locally to make a run green is not a ceiling. A ceiling paired with the bijection can be loose; without the bijection
 it is satisfied equally by an empty ledger and by a ledger full of ghosts.
 
