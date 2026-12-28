@@ -1486,7 +1486,10 @@ delivered.
 **Seed and re-seed (owner-gated production write).** The seed uses the relay
 `apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh`, which copies the Terraform
 output `inngest_flip_read_token` over stdin. Run it from a fresh `main` checkout with the
-web-platform root initialised. The write stage runs only on the owner's explicit in-session go; a
+web-platform root initialised. The relay reads that output with the Tier-B pair `TF_STATE_AWS_*` from
+`soleur-infra-privileged/prd` (#14331), so the Doppler login on that machine must be able to read that
+project; in a fresh checkout `preflight` refuses with `root_uninitialised` and prints the exact
+`terraform init` command. The write stage runs only on the owner's explicit in-session go; a
 menu acknowledgement is not that go. Its preflight and write stage refuse until `main`'s loader carries the
 withhold, no queued or running run on `main` predates PR 1, and no finished Tier-B run on a pre-PR-1
 commit was re-run after PR 1 landed. Each refusal prints `SOLEUR_RELAY_VERDICT stage=<stage>

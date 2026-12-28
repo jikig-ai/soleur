@@ -13,9 +13,10 @@
 # PATH stubs that answer only the exact argv the SUT is meant to send and log everything else to
 # refused.log with exit 64; the suite ends with a "zero unmodelled stub calls" row. PATH is a
 # symlink farm of named system tools, so a real doppler, gh or terraform can never run. The
-# doppler `run` stub injects TF_LOG and TF_CLI_ARGS_output into its child exactly as a Doppler
-# config could, and the terraform stub refuses `output` while either is set, so the SUT's
-# `env -u` after `doppler run` is exercised on every output read.
+# doppler `run` stub compares the state read's argv element by element, injects the two TF_STATE_AWS_*
+# names plus TF_LOG and TF_CLI_ARGS_output into its child as a Doppler config could, and the terraform
+# stub refuses `output` unless it holds the Tier-B pair under the AWS_* names and none of the steering
+# variables, so the SUT's clean shell after `doppler run` is exercised on every output read.
 #
 # SECRETS. Token-shaped values are synthesized at run time (cq-test-fixtures-synthesized-only).
 # The leak rows assert that no 12-character window of a value, or of its sha256, sha1 or md5,
@@ -116,7 +117,7 @@ set -uo pipefail
 D="${STUB_DIR:?}" JQ="${STUB_JQ:?}" v=""
 if [[ " $* " == *" secrets set "* ]]; then v="$(cat; printf x)"; v="${v%x}"; fi
 no() { printf 'dp-refused %s\n' "$*" >> "$D/refused.log"; exit 64; }
-printf 'dp %s\n' "$*" >> "$D/argv.log"
+line="$*"; printf 'dp %s\n' "${line//$'\n'/ }" >> "$D/argv.log"
 if [[ $# -eq 6 && "$1 $2 $4 $5" == "configure get --plain --scope" ]]; then
   [[ "$6" == "${STUB_INFRA:?}" ]] || no "$@"
   case "$3" in
@@ -128,9 +129,6 @@ if [[ $# -eq 6 && "$1 $2 $4 $5" == "configure get --plain --scope" ]]; then
 fi
 if [[ $# -eq 7 && "$1 $2 $3 $4 $6" == "secrets --only-names --json -p -c" ]]; then
   case "$5/$7" in
-    soleur/prd_terraform)
-      [[ ! -f "$D/tiera-deny" ]] || exit 1
-      printf '{"AWS_ACCESS_KEY_ID":{}}\n'; exit 0 ;;
     soleur-infra-privileged/prd)
       [[ ! -f "$D/nolist" ]] || exit 1
       if [[ -f "$D/nolist-after-set" && -s "$D/writes.log" ]]; then exit 1; fi
@@ -155,11 +153,34 @@ if [[ "$*" == "secrets set DOPPLER_TOKEN_INNGEST_FLIP_READ -p soleur-infra-privi
   exit 0
 fi
 if [[ "${1:-}" == "run" ]]; then
-  [[ "$*" == "run --no-fallback -p soleur -c prd_terraform -- env -u TF_LOG -u TF_LOG_CORE -u TF_LOG_PROVIDER -u TF_LOG_PATH -u TF_CLI_ARGS -u TF_CLI_ARGS_output terraform output -no-color -raw inngest_flip_read_token" ]] || no "$@"
-  [[ ! -f "$D/run-deny" ]] || exit 1
-  shift 7
+  # A world whose login reads Tier A only: soleur/prd_terraform answers (any child), Tier B does not.
+  if [[ -f "$D/tiera-only" && " $* " == *" -p soleur -c prd_terraform "* ]]; then
+    while [[ "$1" != "--" ]]; do shift; done; shift
+    export AWS_ACCESS_KEY_ID=synth-tiera-state-id AWS_SECRET_ACCESS_KEY=synth-tiera-state-key
+    exec "$@"
+  fi
+  # The state read, pinned element by element (the -c body with newlines read as `;`): the
+  # Tier-B pair only, no fallback file, and a clean shell before Terraform starts.
+  want=(run --no-fallback -p soleur-infra-privileged -c prd
+    --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY --
+    /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4
+    -u TF_LOG -u TF_LOG_CORE -u TF_LOG_PROVIDER -u TF_LOG_PATH -u TF_CLI_ARGS -u TF_CLI_ARGS_output
+    -u TF_DATA_DIR -u TF_WORKSPACE -u AWS_SESSION_TOKEN -u AWS_PROFILE -u AWS_DEFAULT_PROFILE
+    /usr/bin/bash --noprofile --norc -p -c)
+  body='export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}"; unset TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY; exec terraform'
+  n=${#want[@]} i=0
+  for (( i = 0; i < n; i++ )); do [[ "${@:i+1:1}" == "${want[i]}" ]] || no "$@"; done
+  got="${@:n+1:1}"; got="${got//$'\n'/; }"; while [[ "$got" == *"  "* ]]; do got="${got//  / }"; done; got="${got#; }"
+  if [[ "$got" == "$body output -no-color -raw \"\$1\"" ]]; then
+    [[ $# -eq $((n + 3)) && "${@:n+2:1}" == "_" && "${@:n+3:1}" == "inngest_flip_read_token" ]] || no "$@"
+  else
+    [[ "$got" == "$body init -input=false -lockfile=readonly" && $# -eq $((n + 1)) ]] || no "$@"
+  fi
+  [[ ! -f "$D/run-deny" && ! -f "$D/tiera-only" ]] || exit 1
+  shift 9
   # A Doppler config can carry these; doppler run would inject them into the child.
   export TF_LOG=TRACE TF_CLI_ARGS_output=-json
+  export TF_STATE_AWS_ACCESS_KEY_ID=synth-tierb-state-id TF_STATE_AWS_SECRET_ACCESS_KEY=synth-tierb-state-key
   exec "$@"
 fi
 no "$@"
@@ -176,10 +197,23 @@ if [[ $# -eq 1 && "$1" == "version" ]]; then
   printf 'Terraform v%s\non linux_amd64\n' "$(cat "$D/tf-version" 2>/dev/null || printf '1.10.5')"
   exit 0
 fi
-if [[ "$*" == "output -no-color -raw inngest_flip_read_token" ]]; then
-  for e in TF_LOG TF_LOG_CORE TF_LOG_PROVIDER TF_LOG_PATH TF_CLI_ARGS TF_CLI_ARGS_output; do
-    [[ -z "$(printenv "$e")" ]] || no "output with $e set"
+# clean_state_env <what>: Terraform holds the state pair under the AWS_* names and nothing else that
+# steers it. In the Tier-A-only world the Tier-A pair is served too, so a relay that fell back to it
+# would read the output and turn its row red.
+clean_state_env() {
+  local e
+  for e in BASH_ENV ENV PS4 TF_LOG TF_LOG_CORE TF_LOG_PROVIDER TF_LOG_PATH TF_CLI_ARGS TF_CLI_ARGS_output TF_DATA_DIR TF_WORKSPACE \
+    AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY; do
+    [[ -z "$(printenv "$e")" ]] || no "$1 with $e set"
   done
+  case "$(printenv AWS_ACCESS_KEY_ID)/$(printenv AWS_SECRET_ACCESS_KEY)" in
+    synth-tierb-state-id/synth-tierb-state-key) : ;;
+    *) no "$1 without the Tier-B state pair" ;;
+  esac
+}
+if [[ "$*" == "init -input=false -lockfile=readonly" ]]; then clean_state_env init; printf 'init\n' >> "$D/tf-init.log"; exit 0; fi
+if [[ "$*" == "output -no-color -raw inngest_flip_read_token" ]]; then
+  [[ -f "$D/tiera-only" ]] || clean_state_env output
   [[ -f "$D/tf-output" ]] || exit 1
   cat "$D/tf-output"
   exit 0
@@ -611,11 +645,48 @@ run_relay --stage preflight
 r=1; refused_read preflight root_uninitialised && has 'terraform init' && ! grep -q '^dp run' "$D/argv.log" && r=0
 check "$r" "pf.8 an uninitialised root is a named verdict with the init command, before the output read"
 
-new_case pf-tiera; make_clone; assert_fixture_dir "$D"
-: > "$D/tiera-deny"
+# The root_uninitialised remedy is a command an agent copies: run the printed text itself, from the
+# clone's root, under a hostile environment. The stubs pin its argv and what reaches Terraform.
+fix="$(sed -n 's/^.*Fix, from the repository root: \((cd .*)\), then run the stage again\..*$/\1/p' "$D/out")"
+[[ -n "$fix" ]] || printf 'no printed init remedy\n' >> "$D/out"
+rc=0; ( cd "$D/clone" && env -i PATH="${BIN}:$SBX/sys" STUB_DIR="$D" STUB_JQ="$REAL_JQ" STUB_INFRA="$INFRA" \
+  TF_DATA_DIR=/nonexistent TF_WORKSPACE=other AWS_PROFILE=other bash -c "${fix:-exit 9}" ) >> "$D/out" 2>&1 || rc=$?
+r=1; [[ "$rc" -eq 0 && "$(cat "$D/tf-init.log" 2>/dev/null)" == "init" ]] && r=0
+check "$r" "pf.8b (#14331) the printed terraform init remedy runs as printed, with the Tier-B pair, the same unset list and the same clean shell"
+
+# (#14331) A login that reads soleur/prd_terraform but not soleur-infra-privileged/prd. The stubs WOULD
+# serve the output through Tier A, so a relay that still read it that way passes and reds the row.
+tiera_only() { assert_fixture_dir "$D"; : > "$D/tiera-only"; }
+tierb_only_refusal() { # the sentence names both causes, and Tier A was never asked
+  has 'cannot read soleur-infra-privileged/prd' && has 'run doppler login' && has 'the output is not recorded yet' && ! grep -qE '^dp .*-p soleur ' "$D/argv.log"
+}
+new_case pf-tiera; make_clone; assert_fixture_dir "$D"; tiera_only
 run_relay --stage preflight
-r=1; refused_read preflight prd_terraform_unreadable && ! grep -q '^dp run' "$D/argv.log" && r=0
-check "$r" "pf.9 a Doppler identity that cannot read soleur/prd_terraform is a named verdict"
+r=1; refused_read preflight output_unreadable && tierb_only_refusal && no_writes && r=0
+check "$r" "pf.9 (#14331) only the Tier-A read works: preflight refuses output_unreadable, names the login and the unrecorded output, and never asks Tier A"
+
+new_case w-tiera; make_clone; assert_fixture_dir "$D"; tiera_only
+plan_only
+r=1; refused_write output_unreadable && tierb_only_refusal && [[ -z "$DIG" ]] && r=0
+check "$r" "pf.9b (#14331) only the Tier-A read works: the write plan refuses, prints no digest and writes nothing"
+
+# hostile_env: the caller's shell and Terraform steering. The BASH_ENV file records, each time any
+# bash sources it, whether a state key is in that shell's environment.
+hostile_env() {
+  assert_fixture_dir "$D"
+  printf 'if [[ -n "${TF_STATE_AWS_SECRET_ACCESS_KEY:-}${AWS_SECRET_ACCESS_KEY:-}" ]]; then printf "with-key\\n"; else printf "no-key\\n"; fi >> %q\n' "$D/bashenv.log" > "$D/bashenv.sh"
+  EXTRA_ENV=("BASH_ENV=$D/bashenv.sh" "TF_DATA_DIR=$D/other-data" "TF_WORKSPACE=other" "AWS_PROFILE=other")
+}
+new_case pf-hostile; make_clone; assert_fixture_dir "$D"; hostile_env
+run_relay --stage preflight
+r=1; [[ "$RC" -eq 0 ]] && has 'SOLEUR_BOOTSTRAP_STAGE_OK stage=preflight changed=0' && [[ ! -s "$D/refused.log" ]] \
+  && grep -qxF 'tf output -no-color -raw inngest_flip_read_token' "$D/argv.log" && grep -qxF no-key "$D/bashenv.log" && ! grep -qxF with-key "$D/bashenv.log" && r=0
+check "$r" "pf.15 (#14331) BASH_ENV, TF_DATA_DIR, TF_WORKSPACE and AWS_PROFILE set by the caller: none reaches Terraform, and BASH_ENV never runs while a state key is in the environment"
+
+new_case pf-static-tiera; assert_fixture_dir "$D"
+r=1; ! grep -nE 'prd_terraform|TIERA_|tiera_read_check|-p soleur( |$)' "$SUT_SRC" > "$D/out" \
+  && [[ "$(grep -vE '^[[:space:]]*#' "$SUT_SRC" | grep -c 'terraform output')" -eq 1 ]] && r=0
+check "$r" "pf.16 (#14331) the relay names no Tier-A state source, and terraform output runs at exactly one place"
 
 new_case pf-empty; make_clone; assert_fixture_dir "$D"
 : > "$D/tf-output"
@@ -1187,7 +1258,7 @@ windows() { local s="$1" i; for (( i = 0; i + 12 <= ${#s}; i++ )); do printf '%s
 PAT="$SBX/leak-patterns.txt"
 assert_fixture_dir "$PAT"
 : > "$PAT"
-for v in "$S_V1" "$S_V2" "$S_OTHER"; do
+for v in "$S_V1" "$S_V2" "$S_OTHER" synth-tierb-state-key synth-tiera-state-key; do
   {
     windows "$v"
     windows "$(printf '%s' "$v" | sha256sum | cut -d' ' -f1)"
@@ -1238,9 +1309,9 @@ r=1; [[ -z "$refused" ]] && r=0
 check "$r" "lk.3 zero unmodelled stub calls across all runs (no -json, no TF_LOG reaching terraform)${refused:+ (refused:$refused)}"
 
 printf '\nrelay-inngest-flip-read-token: %d passed, %d failed\n' "$PASS" "$FAIL"
-# Measured: 113 cases (#12158 PR 2 added pf.13 x3, pf.14, v.2b, v.2c and v.3b to the 106 of #14383). Exact, no slack: a
+# Measured: 117 cases (#14331 added pf.8b, pf.9b, pf.15 and pf.16 to the 113 of #12158 PR 2). Exact, no slack: a
 # vanished row reds the floor. Raise it in the same edit that adds a row.
-MIN_CASES=113
+MIN_CASES=117
 if [[ "$((PASS + FAIL))" -lt "$MIN_CASES" ]]; then
   printf '[VACUITY] only %d cases ran, floor %d\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
   exit 1
