@@ -2,7 +2,7 @@
 
 lane: cross-domain
 
-Plan: [2026-12-25-ci-full-shard-reprice-plan.md](../../plans/2026-12-25-ci-full-shard-reprice-plan.md)
+Plan: [2026-12-25-ci-full-shard-reprice-plan.md](../../../plans/archive/20261228-201633-2026-12-25-ci-full-shard-reprice-plan.md)
 
 ## Phase 1: make the suites faster
 

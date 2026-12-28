@@ -2,7 +2,7 @@
 
 ## Plan Phase
 
-- Plan file: knowledge-base/project/plans/2026-12-25-ci-full-shard-reprice-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261228-201633-2026-12-25-ci-full-shard-reprice-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-14478-full-shard-reprice-20261225T210937Z
 - cto_spawns=2
@@ -35,3 +35,4 @@ run_health_dir: .soleur/runs/feat-one-shot-14478-full-shard-reprice-20261225T210
 - constraint: Prefer making suites faster over acknowledging growth.
 - constraint: Larger or self-hosted runners need the operator's explicit go-ahead.
 - constraint: After each merge, comment the before and after numbers on issue 11556, using the commands in issue 14345. Tick an epic box only when that lever is fully done.
+- ci-is-the-gate: shall we rely on CI instead given the machine is contended?
