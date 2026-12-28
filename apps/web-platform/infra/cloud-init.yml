@@ -596,8 +596,8 @@ runcmd:
   # 2026.10.2; unpinned apt can resurrect a below-floor binary). Ungated like webhook: only
   # registration is gated below, so a de-pooled host keeps the binary and stays promotable.
   - |
-    CLOUDFLARED_VERSION="2026.10.4"
-    CLOUDFLARED_SHA256="3d73cd9f085de5a947fce8a72d0acc34a6a18cb23f369549b1cd0efc51121e98"
+    CLOUDFLARED_VERSION="2026.12.0"
+    CLOUDFLARED_SHA256="463f9762f77350d19cccfa2e8a518f7d69465af9532ef68427c6d1f740c5417d"
     curl -fsSL "https://github.com/cloudflare/cloudflared/releases/download/$${CLOUDFLARED_VERSION}/cloudflared-linux-amd64.deb" -o /tmp/cloudflared.deb
     # #6090: checksum fail-CLOSED independent of H3 set +e (mismatch aborts).
     echo "$${CLOUDFLARED_SHA256}  /tmp/cloudflared.deb" | sha256sum -c - || { soleur-boot-emit cloudflared_checksum fatal; exit 1; }

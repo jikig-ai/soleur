@@ -1029,8 +1029,8 @@ jobs:
           # prd-scoped token the verify-doppler-secrets required check already uses (doppler run
           # -c prd). Available here via the caller's `secrets: inherit`.
           doppler-token: ${{ secrets.DOPPLER_TOKEN_PRD }}
-          cloudflared-version: "2026.10.4"
-          cloudflared-sha256: "ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42"
+          cloudflared-version: "2026.12.0"
+          cloudflared-sha256: "55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef"
           # The `|| 'unmeasured'` is LOAD-BEARING and is not made redundant by the
           # composite's own `default:`. A composite input default applies when the input is
           # OMITTED, not when it is passed as an explicitly-empty string — and
