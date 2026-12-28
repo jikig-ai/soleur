@@ -747,7 +747,7 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
         } as never);
       }
     };
-    // A conversation of its own per test: the runner remembers the newest message of each.
+    // A conversation of its own per test: a turn that a test leaves running is only the newest one of that conversation.
     let team = "";
     let teams = 0;
     beforeEach(() => void (team = `conv-team-${++teams}`));
@@ -797,9 +797,11 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
       await send(["cto"]);
       await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(2));
       go();
-      // A crash writes nothing after its last frame, `error`.
-      if (_name === "crashed") await vi.waitFor(() => expect(sent().filter((x) => x.type === "error")).toHaveLength(1));
-      else await sessionEnded();
+      // A crash writes its status and frees its slot between these two frames.
+      if (_name === "crashed") {
+        await vi.waitFor(() => expect(sent().filter((x) => x.type === "error")).toHaveLength(1));
+        await vi.waitFor(() => expect(sent().filter((x) => x.type === "stream_end")).toHaveLength(1));
+      } else await sessionEnded();
       expect(rowStatus(statusWrites, "waiting_for_user")).toBe("active");
       expect(slotReleases()).toEqual([]);
       expect(mockNotifyTaskStopped).not.toHaveBeenCalled();
@@ -842,6 +844,9 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
       ["sessions are paused", () => void vi.mocked(newAgentSessionsRefused).mockResolvedValueOnce(false).mockResolvedValueOnce(true)],
       ["the repository is not ready", () => void vi.mocked(getCurrentRepoStatus).mockResolvedValueOnce({ repoStatus: "cloning", repoError: null } as never)],
       ["its routing fails", () => void vi.mocked(routeMessage).mockRejectedValueOnce(new Error("router down"))],
+      ["its agent may not start", () => void vi.mocked(assertShimEnforced).mockImplementationOnce(() => {
+        throw new AgentSessionsPausedError("shim-missing" as never);
+      })],
     ])("a later message that never starts a turn does not replace the running one: %s", async (_name, refuse) => {
       const statusWrites = recordConversationUpdates();
       let go!: () => void;
@@ -853,9 +858,91 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
       else await send(["cto"]);
       await vi.waitFor(() => expect(sent().filter((x) => x.type === "error")).toHaveLength(1));
       go();
-      await vi.waitFor(() => expect(slotReleases()).toHaveLength(1));
+      // The inbox item comes after the status and the slot.
+      await vi.waitFor(() => expect(stoppedCalls().map((c) => c.turnId)).toEqual([founderIds()[0]]));
+      expect(slotReleases().length).toBeGreaterThan(0);
       expect(rowStatus(statusWrites)).toBe("failed");
+    });
+
+    test("a message whose routing takes longer than the whole turn of the next one does end the conversation", async () => {
+      const statusWrites = recordConversationUpdates();
+      let go!: () => void;
+      plays({ frames: [f.answer("two"), f.result()] }, overloaded);
+      const slow = send(["cpo"], new Promise<void>((r) => (go = r)));
+      await vi.waitFor(() => expect(routeMessage).toHaveBeenCalledTimes(1));
+      await send(["cto"]);
+      await sessionEnded();
+      const from = statusWrites.length;
+      go();
+      await slow;
+      await vi.waitFor(() => expect(slotReleases()).toHaveLength(1));
+      expect(rowStatus(statusWrites.slice(from))).toBe("failed");
       expect(stoppedCalls().map((c) => c.turnId)).toEqual([founderIds()[0]]);
+    });
+
+    test("a turn that aborts an older one is not the newest while a later message is being answered", async () => {
+      const statusWrites = recordConversationUpdates();
+      const forever = new Promise<void>(() => {});
+      let go!: () => void;
+      plays({ frames: [], hold: forever }, { frames: [], hold: forever }, overloaded);
+      await send(["cpo"]);
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(1));
+      const slow = send(["cpo"], new Promise<void>((r) => (go = r)));
+      await vi.waitFor(() => expect(routeMessage).toHaveBeenCalledTimes(2));
+      await send(["cto"]);
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(2));
+      go();
+      await slow;
+      await sessionEnded();
+      expect(mockQuery).toHaveBeenCalledTimes(3);
+      expect(rowStatus(statusWrites)).toBe("active");
+      expect(slotReleases()).toEqual([]);
+      expect(mockNotifyTaskStopped).not.toHaveBeenCalled();
+      abortSession(USER, team, "superseded");
+    });
+
+    test("a session without a message that aborts a running turn does end the conversation", async () => {
+      const statusWrites = recordConversationUpdates();
+      plays({ frames: [], hold: new Promise(() => {}) }, overloaded);
+      await send(["cpo"]);
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(1));
+      await startAgentSession(USER, team, "cpo");
+      expect(rowStatus(statusWrites)).toBe("failed");
+      expect(slotReleases()).toHaveLength(1);
+    });
+
+    test("a stopped older turn leaves the row and the slot to the newer one", async () => {
+      const statusWrites = recordConversationUpdates();
+      let go!: () => void;
+      plays({ frames: [], hold: new Promise<void>((r) => (go = r)), error: new Error("aborted by user") }, { frames: [], hold: new Promise(() => {}) });
+      await send(["cpo"]);
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(1));
+      await send(["cto"]);
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(2));
+      abortSession(USER, team, "user_requested_stop", "cpo");
+      go();
+      await vi.waitFor(() => expect(sent().filter((x) => x.type === "stream_end")).toHaveLength(1));
+      await sessionEnded();
+      expect(rowStatus(statusWrites)).toBe("active");
+      expect(slotReleases()).toEqual([]);
+      abortSession(USER, team, "superseded");
+    });
+
+    test("an older turn whose answer could not be saved leaves the row and the slot to the newer one", async () => {
+      const statusWrites = recordConversationUpdates();
+      let go!: () => void;
+      plays({ frames: [f.answer("the answer"), f.result()], hold: new Promise<void>((r) => (go = r)) }, { frames: [], hold: new Promise(() => {}) });
+      await send(["cpo"]);
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(1));
+      await send(["cto"]);
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(2));
+      mockMessagesInsert.mockImplementationOnce(() => ({ error: { message: "insert failed" } }) as never);
+      go();
+      await vi.waitFor(() => expect(sent().filter((x) => x.type === "error")).toHaveLength(1));
+      await vi.waitFor(() => expect(sent().filter((x) => x.type === "stream_end")).toHaveLength(1));
+      expect(rowStatus(statusWrites)).toBe("active");
+      expect(slotReleases()).toEqual([]);
+      abortSession(USER, team, "superseded");
     });
 
     test("the newest turn does end the conversation", async () => {

@@ -949,22 +949,23 @@ export function startStuckActiveReaper(): NodeJS.Timeout {
   return timer;
 }
 
-/** The founder's message that a session answers. All leaders that answer it share it. An object, so no other string can take its place. */
-type FounderTurn = Readonly<{ id: string }>;
+/** The founder's message that a session answers. All leaders that answer it share it. `order` rises with each message. */
+type FounderTurn = Readonly<{ id: string; order: number }>;
 
-/** #14551: per conversation, the id of the founder's message that started its newest turn. Capped, oldest out first. */
-const newestTurn = new Map<string, string>();
-const MAX_NEWEST_TURNS = 10_000;
+/** #14551: per conversation, the founder's messages that agents are still answering. A message is here until all its agents end. */
+const runningTurns = new Map<string, Set<FounderTurn>>();
+let turnCount = 0;
 
-function recordNewestTurn(conversationId: string, turnId: string): void {
-  newestTurn.delete(conversationId);
-  newestTurn.set(conversationId, turnId);
-  if (newestTurn.size > MAX_NEWEST_TURNS) newestTurn.delete(newestTurn.keys().next().value!);
+function beginTurn(conversationId: string, id: string): FounderTurn {
+  const turn = { id, order: ++turnCount };
+  runningTurns.set(conversationId, (runningTurns.get(conversationId) ?? new Set()).add(turn));
+  return turn;
 }
 
-/** A turn that never started an agent does not replace the one that is still running. */
-function forgetTurn(conversationId: string, turnId: string | undefined): void {
-  if (turnId !== undefined && newestTurn.get(conversationId) === turnId) newestTurn.delete(conversationId);
+function endTurn(conversationId: string, turn: FounderTurn): void {
+  const running = runningTurns.get(conversationId);
+  running?.delete(turn);
+  if (running?.size === 0) runningTurns.delete(conversationId);
 }
 
 // ---------------------------------------------------------------------------
@@ -1002,7 +1003,7 @@ async function startAgentSessionInner(
   turn?: FounderTurn,
 ): Promise<void> {
   const turnId = turn?.id;
-  const turnAtStart = turnId ?? newestTurn.get(conversationId);
+  const orderAtStart = turnCount;
   // #8211 / Vehicle #3 quiet-window — refuse a NEW agent session while the
   // kill-switch is on or unreadable. MUST be the first statement, ABOVE the
   // repo-readiness read and the supersede-abort below: a refusal never aborts
@@ -1020,7 +1021,6 @@ async function startAgentSessionInner(
       "quiet-window: refused a new agent session (new-sessions-paused)",
     );
     sendToClient(userId, { type: "error", message: QUIET_WINDOW_MESSAGE });
-    forgetTurn(conversationId, turnId);
     return;
   }
 
@@ -1081,7 +1081,6 @@ async function startAgentSessionInner(
       message: repoReadiness.message,
       ...(repoReadiness.errorCode ? { errorCode: repoReadiness.errorCode } : {}),
     });
-    forgetTurn(conversationId, turnId);
     return; // no lease, no agent, no clone, no session mutation
   }
 
@@ -1098,19 +1097,20 @@ async function startAgentSessionInner(
   // cc-soleur-go lineage has its own controller (`cc-dispatcher.ts`, reached by
   // `closeCcConversation`), not this one.
   const controller = new AbortController();
+  // #14551: this turn takes the place of the one it has just aborted, also when that one's message came later. A session without
+  // a message of the founder counts as older than every message that comes after its start.
+  const turnOrder = Math.max(turn?.order ?? orderAtStart, existing?.turnOrder ?? 0);
   const session: AgentSession = {
     abort: controller,
     reviewGateResolvers: new Map(),
     sessionId: null,
+    turnOrder,
   };
   registerSession(userId, conversationId, session, leaderId);
-  // Again here: this turn has aborted the other one of its leader, so it is the newest even when its message came first.
-  if (existing && turnId !== undefined) recordNewestTurn(conversationId, turnId);
   // #14551: the row and the slot are then no longer this turn's. A turn of another leader does not abort this session.
-  const replacedByNewerTurn = () => {
-    const newest = newestTurn.get(conversationId);
-    return classifyAbortReason(controller.signal.reason).isSuperseded || (newest !== undefined && newest !== turnAtStart);
-  };
+  const replacedByNewerTurn = () =>
+    classifyAbortReason(controller.signal.reason).isSuperseded ||
+    [...(runningTurns.get(conversationId) ?? [])].some((other) => other.order > turnOrder);
 
   // #5274 PR B — the worktree write-lease held for this session's lifetime, set
   // once the active workspace resolves (below) when the git-data store is
@@ -2867,16 +2867,16 @@ are the requirements to implement.`;
           );
           if (replacedByNewerTurn()) throw resultBranchErr;
           if (assistantPersisted) {
-            // Assistant text was saved — natural terminal state is
-            // `waiting_for_user`. If that write itself fails (the most
+            // Assistant text was saved — the terminal state is the one that
+            // the end of the turn calls for. If that write itself fails (the most
             // common wedge class — see (5) above), cascade to `failed`
             // so the row never stays at `active`.
             try {
               await finishConversation();
             } catch (waitingErr) {
               log.warn(
-                { err: waitingErr, userId, conversationId },
-                "result-branch fallback: waiting_for_user flip failed; cascading to failed",
+                { err: waitingErr, userId, conversationId, status: stopStatus ?? "waiting_for_user" },
+                "result-branch fallback: status write failed; cascading to failed",
               );
               await updateConversationStatusIfActive(
                 userId,
@@ -3053,21 +3053,24 @@ are the requirements to implement.`;
         // (the result branch's normal turn-end status, or a pending gate card's hold) is left untouched. A disconnect
         // or Stop while a review card is pending therefore leaves the row `waiting_for_user`: that state is resumable
         // and the 2-hour sweep completes it. The gate restore skips on abort, so nothing else writes either.
-        await updateConversationStatusIfActive(
-          userId,
-          conversationId,
-          nextConversationStatus,
-        ).catch((statusErr) => {
-          log.error(
-            { err: statusErr, conversationId, isUserRequested },
-            "Failed to write aborted-conversation status",
-          );
-          reportSilentFallback(statusErr, {
-            feature: "abort-turn",
-            op: "update-conversation-status",
-            extra: { userId, conversationId, isUserRequested, nextStatus: nextConversationStatus },
+        // #14551: nor over a newer turn, which can start during the checkpoint above.
+        if (!replacedByNewerTurn()) {
+          await updateConversationStatusIfActive(
+            userId,
+            conversationId,
+            nextConversationStatus,
+          ).catch((statusErr) => {
+            log.error(
+              { err: statusErr, conversationId, isUserRequested },
+              "Failed to write aborted-conversation status",
+            );
+            reportSilentFallback(statusErr, {
+              feature: "abort-turn",
+              op: "update-conversation-status",
+              extra: { userId, conversationId, isUserRequested, nextStatus: nextConversationStatus },
+            });
           });
-        });
+        }
 
         if (isUserRequested) {
           // Send the explicit user-aborted ack so the client can
@@ -3098,7 +3101,7 @@ are the requirements to implement.`;
         // slot so the user isn't stuck for up to ~300s (the reaper poll
         // cadence) waiting for the reaper. releaseSlot already swallows
         // errors internally (concurrency.ts) — no extra .catch needed.
-        await releaseSlot(userId, conversationId);
+        if (!replacedByNewerTurn()) await releaseSlot(userId, conversationId);
       }
     } else if (isInstallationNotBoundSessionError(err) || isInstallationNotBoundError(err)) {
       log.info(
@@ -3113,7 +3116,7 @@ are the requirements to implement.`;
         "session binding gate: refused legacy session (installation not bound)",
       );
       sendToClient(userId, { type: "error", message: INSTALLATION_NOT_BOUND_SESSION_MESSAGE });
-      await releaseSlot(userId, conversationId);
+      if (!replacedByNewerTurn()) await releaseSlot(userId, conversationId);
     } else if (err instanceof AgentSessionsPausedError) {
       // The gate already sent its own tagged event (op shim-not-enforced); WARN without `err` is not a second one.
       log.warn(
@@ -3128,10 +3131,12 @@ are the requirements to implement.`;
         "agent sessions paused: refused session",
       );
       sendToClient(userId, { type: "error", message: sanitizeErrorForClient(err), errorCode: "agent_sessions_paused" });
-      await updateConversationStatusIfActive(userId, conversationId, "failed").catch((statusErr) => {
-        log.error({ err: statusErr, conversationId }, "Failed to mark conversation as failed");
-      });
-      await releaseSlot(userId, conversationId);
+      if (!replacedByNewerTurn()) {
+        await updateConversationStatusIfActive(userId, conversationId, "failed").catch((statusErr) => {
+          log.error({ err: statusErr, conversationId }, "Failed to mark conversation as failed");
+        });
+      }
+      if (!replacedByNewerTurn()) await releaseSlot(userId, conversationId);
     } else if (
       resumeSessionId &&
       err instanceof Error &&
@@ -3511,9 +3516,10 @@ async function sendUserMessageInner(
   // row here would idle in the rail for the reaper window). `expectMatch:
   // true` mirrors the probe→update deletion race to Sentry without aborting
   // the turn — status is display-only, the session must proceed regardless.
-  const markTurnStarted = () => {
-    recordNewestTurn(conversationId, messageId);
-    return updateConversationFor(
+  // Every start below ends the turn when its last agent has ended, also one that never started an agent.
+  const markTurnStarted = async (): Promise<FounderTurn> => {
+    const turn = beginTurn(conversationId, messageId);
+    await updateConversationFor(
       userId,
       conversationId,
       { status: "active", last_active: new Date().toISOString() },
@@ -3523,6 +3529,7 @@ async function sendUserMessageInner(
         expectMatch: true,
       },
     );
+    return turn;
   };
 
   // Check for an in-memory session with a captured session_id
@@ -3611,7 +3618,7 @@ async function sendUserMessageInner(
     // Turn-start flip BEFORE the routing try so the branch's own
     // `handleSessionError` catch reverts it (guarded `failed` via
     // updateConversationStatusIfActive) on any lease/route failure.
-    await markTurnStarted();
+    const turn = await markTurnStarted();
     try {
       // Sentinel sweep site #2 (#4232 PR-A). Routing-side BYOK fetch;
       // workspace resolved against the caller's ACTIVE workspace inside
@@ -3644,13 +3651,14 @@ async function sendUserMessageInner(
         // Fire-and-forget the dispatch — it has its own runWithByokLease
         // wrap inside startAgentSession (per §1.5.3), so the routing-side
         // lease can close before the per-leader lease bodies run.
-        dispatchToLeaders(userId, conversationId, route.leaders, augmentedContent, conversationContext, undefined, route.source, { id: messageId })
-          .catch(handleSessionError);
+        dispatchToLeaders(userId, conversationId, route.leaders, augmentedContent, conversationContext, undefined, route.source, turn)
+          .catch(handleSessionError)
+          .finally(() => endTurn(conversationId, turn));
       },
     { restOnly: true },
   );
     } catch (err) {
-      forgetTurn(conversationId, messageId);
+      endTurn(conversationId, turn);
       await handleSessionError(err);
     }
     return;
@@ -3680,7 +3688,7 @@ async function sendUserMessageInner(
 
   // Legacy single-leader flow (conversation has explicit domain_leader)
   if (resumeSessionId) {
-    await markTurnStarted();
+    const turn = await markTurnStarted();
     // Try SDK resume first; fall back to message replay if it fails
     startAgentSession(
       userId,
@@ -3693,7 +3701,7 @@ async function sendUserMessageInner(
       undefined,
       undefined,
       undefined,
-      { id: messageId },
+      turn,
     ).catch(async (err) => {
       log.warn({ err }, "SDK resume failed, falling back to message replay");
       // Clear stale session_id (CAS-guarded on the failed session_id)
@@ -3731,7 +3739,7 @@ async function sendUserMessageInner(
           })?.block
         : undefined;
 
-      startAgentSession(
+      await startAgentSession(
         userId,
         conversationId,
         (conv.domain_leader as DomainLeaderId) ?? undefined,
@@ -3742,9 +3750,9 @@ async function sendUserMessageInner(
         undefined,
         undefined,
         replayPrefix,
-        { id: messageId },
+        turn,
       ).catch(handleSessionError);
-    });
+    }).finally(() => endTurn(conversationId, turn));
   } else {
     // No session to resume — first turn or history-only replay. The flip is
     // AFTER loadConversationHistory (the last awaited throw-eligible step in
@@ -3761,7 +3769,7 @@ async function sendUserMessageInner(
         historyResult,
       );
     }
-    await markTurnStarted();
+    const turn = await markTurnStarted();
     const replayPrefix = historyResult.ok
       ? formatConversationHistoryBlock(historyResult.messages, {
           hadMoreThanLimit: historyResult.hadMoreThanLimit,
@@ -3779,8 +3787,8 @@ async function sendUserMessageInner(
       undefined,
       undefined,
       replayPrefix,
-      { id: messageId },
-    ).catch(handleSessionError);
+      turn,
+    ).catch(handleSessionError).finally(() => endTurn(conversationId, turn));
   }
 }
 

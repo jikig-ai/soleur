@@ -41,7 +41,7 @@ import type {
   SDKResultMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 
-import { randomUUID } from "crypto";
+import { randomUUID, type UUID } from "crypto";
 import path from "path";
 import { readFile } from "node:fs/promises";
 import { mintPromptId, mintConversationId } from "@/lib/branded-ids";
@@ -963,8 +963,9 @@ export interface DispatchEvents {
    * callers can ignore. `failed` (#14551): the turn ended in an error, a refusal
    * or a cut answer, so it must not be announced as finished. `status`: what the
    * conversation becomes, absent after an ordinary turn and after a sign-in failure
-   * (`authFailure` says it). `stopped`: tell a founder who has left the conversation.
-   * `replaced`: the next message was sent before this turn ended, so neither applies.
+   * (`authFailure` says it), and while another message still waits for its answer.
+   * `stopped`: tell a founder who has left the conversation. `replaced`: a newer message
+   * still waits for its answer, so neither applies.
    */
   onTextTurnEnd?: (turn?: {
     authFailure?: boolean;
@@ -1943,17 +1944,16 @@ interface ActiveQuery {
   /** #11086 — the frame to send after this turn's `stream_end`; set when a terminal auth failure was rewritten. Per-turn latch. */
   pendingAuthFrame: AuthFailureFrame | null;
   /** #11086 — a terminal auth failure ended a turn on this Query: the next dispatch builds a cold Query so it re-leases the
-   *  credential the user just fixed in Settings (a warm Query keeps the env it was built with). Also set when the turn that
-   *  picks a PDF chapter stopped, because this Query never got the question. */
-  nextDispatchCold: boolean;
+   *  credential the user just fixed in Settings (a warm Query keeps the env it was built with). */
+  authFailedTerminal: boolean;
   /** #14551 — reads how each turn ended from the SDK messages, and holds the text that the bubble shows: `onText` REPLACES it. */
   turnTracker: ChatTurnTracker;
   /** #14551 — this crossing of the cap is reported; the prompt goes out again on every send. Cleared when the cap is raised. */
   capReported: boolean;
-  /** #14551: a message was sent, or the SDK is working on one, and its result has not come. */
-  turnOpen: boolean;
-  /** #14551: the next message was sent while a turn was open: the end of that turn says nothing about the conversation. */
-  turnReplaced: boolean;
+  /** #14551: the founder's messages that still wait for their answer, by the id each was sent with, oldest first. `routing`: a
+   *  PDF chapter is being picked, so the SDK does not have it yet. Ids and not a count, because the CLI may answer several
+   *  messages in one turn: its result names them (`user_message_uuids`). */
+  unanswered: Map<string, "routing" | "sent">;
   /** Persisted `conversations.cc_cost_cap_usd` override; takes precedence
    *  over `capFor(costCaps, workflow)` when set. */
   costCapOverrideUsd: number | null;
@@ -2950,20 +2950,13 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
   }
 
   /**
-   * #11086 — the recovery frame goes out AFTER `stream_end` so the finalized bubble survives the client teardown.
-   * `nextDispatchCold` makes the next dispatch cold (see `dispatch`).
+   * #14551: takes the messages off the list whose turn has ended. `waiting`: at least one other is left, so the conversation is
+   * not over and its status is not this turn's to write. `replaced`: one of those is newer.
    */
-  function sendAuthFrame(state: ActiveQuery, frame: AuthFailureFrame): void {
-    state.nextDispatchCold = true;
-    try {
-      state.events.onAgentAuthFailure?.(frame);
-    } catch (err) {
-      reportSilentFallback(err, {
-        feature: "soleur-go-runner",
-        op: "onAgentAuthFailure",
-        extra: { conversationId: state.conversationId },
-      });
-    }
+  function settleMessages(state: ActiveQuery, ended: readonly string[]): { waiting: boolean; replaced: boolean } {
+    const newest = [...state.unanswered.keys()].at(-1);
+    for (const id of ended) state.unanswered.delete(id);
+    return { waiting: state.unanswered.size > 0, replaced: newest !== undefined && state.unanswered.has(newest) };
   }
 
   function handleResultMessage(state: ActiveQuery, msg: SDKResultMessage): void {
@@ -2976,9 +2969,12 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     // reasons as the sign-in copy above.
     const turnText = state.turnTracker.bubble();
     const turnEnd = state.turnTracker.settle(msg);
-    const replaced = state.turnReplaced;
-    state.turnOpen = false;
-    state.turnReplaced = false;
+    // The CLI takes messages in order, so an older one that the result does not name will get no answer either. A result without
+    // the list comes from a CLI that failed at startup: nothing it was sent will be answered.
+    const sent = [...state.unanswered].filter(([, stage]) => stage === "sent").map(([id]) => id);
+    const answered: readonly string[] = msg.user_message_uuids ?? sent;
+    const ended = sent.slice(0, sent.findLastIndex((id) => answered.includes(id)) + 1);
+    const { waiting, replaced } = settleMessages(state, ended);
     const stopCopy = stoppedTurnCopy(turnEnd.outcome, turnEnd.stopReason);
     if (stopCopy !== null) {
       try {
@@ -3071,7 +3067,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       state.events.onTextTurnEnd?.({
         authFailure,
         ...(turnEnd.failed ? { failed: true } : {}),
-        ...(status !== null && !authFailure ? { status } : {}),
+        ...(status !== null && !authFailure && !waiting ? { status } : {}),
         ...(chatTurnStopped(turnEnd) ? { stopped: true } : {}),
         ...(replaced ? { replaced } : {}),
       });
@@ -3082,9 +3078,22 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         extra: { conversationId: state.conversationId },
       });
     }
+    // #11086 — the recovery frame goes out AFTER `stream_end` so the finalized bubble survives the client teardown. The
+    // latch resets here; `authFailedTerminal` makes the next dispatch cold (see `dispatch`).
     const authFrame = state.pendingAuthFrame;
-    state.pendingAuthFrame = null;
-    if (authFrame !== null) sendAuthFrame(state, authFrame);
+    if (authFrame !== null) {
+      state.pendingAuthFrame = null;
+      state.authFailedTerminal = true;
+      try {
+        state.events.onAgentAuthFailure?.(authFrame);
+      } catch (err) {
+        reportSilentFallback(err, {
+          feature: "soleur-go-runner",
+          op: "onAgentAuthFailure",
+          extra: { conversationId: state.conversationId },
+        });
+      }
+    }
     // #14551 — one event per turn: a failed turn that also crosses the cap is reported as the failure, a completed one as the
     // crossing.
     const crossedNow = overCap && !state.capReported;
@@ -3133,7 +3142,6 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       for await (const msg of state.query as AsyncIterable<SDKMessage>) {
         if (state.closed) break;
         state.lastActivityAt = now();
-        if (msg.type === "assistant" || (msg.type === "system" && msg.subtype === "init")) state.turnOpen = true;
         // #14551: true for the vendor's own text about a turn that stopped; `handleResultMessage` sends ours.
         const bubbleBefore = state.turnTracker.bubble();
         const isStopNotice = state.turnTracker.observe(msg);
@@ -3415,7 +3423,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     // re-leases. Done at the NEXT dispatch (not at the result) so a message queued during the failing turn is never dropped,
     // and with the `auth-failed` close reason so the worktree lease stays held for the immediate re-acquire (same shape as
     // the dead-resume re-dispatch).
-    if (state && state.nextDispatchCold) {
+    if (state && state.authFailedTerminal) {
       state.closed = true;
       closeQuery(state, "auth-failed");
       state = undefined;
@@ -3672,11 +3680,10 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         closed: false,
         authScheme: capturedAuthScheme,
         pendingAuthFrame: null,
-        nextDispatchCold: false,
+        authFailedTerminal: false,
         turnTracker: createChatTurnTracker(),
         capReported: false,
-        turnOpen: false,
-        turnReplaced: false,
+        unanswered: new Map(),
         costCapOverrideUsd: args.costCapOverrideUsd ?? null,
         managedWarnFired: false,
         capPromptId: null,
@@ -3708,7 +3715,6 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       // runaway-fire payload if the prior turn never produced a result
       // (e.g., dropped/delayed result + immediate user follow-up).
       state.events = events;
-      if (state.turnOpen) state.turnReplaced = true;
       // feat-cc-cap-raise-resume — the persist writer flows per-dispatch
       // like `events`; refresh it so a raise lands on the latest wiring.
       state.persistCostCapOverride = args.persistCostCapOverride ?? null;
@@ -3723,11 +3729,15 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         state.costCapOverrideUsd = args.costCapOverrideUsd;
       }
       state.lastActivityAt = now();
-      clearRunaway(state);
-      clearTurnHardCap(state);
-      state.firstToolUseAt = null;
-      state.lastBlockKind = null;
-      state.lastBlockToolName = null;
+      // #14551: picking a chapter can end without a turn. An answer that is still running then keeps its timers; its result
+      // clears them.
+      if (state.chapterChunkedContext === null || ![...state.unanswered.values()].includes("sent")) {
+        clearRunaway(state);
+        clearTurnHardCap(state);
+        state.firstToolUseAt = null;
+        state.lastBlockKind = null;
+        state.lastBlockToolName = null;
+      }
 
       // #3436 Phase 3.B KD-5 — stale-context check on reused sessions.
       // When `state.chapterChunkedContext` is set but the new turn's
@@ -3880,9 +3890,21 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
    * projected total) and the refund branches (ENOENT + slice-failure
    * up to the 3-failure cap).
    */
-  async function dispatchChapterRouted(
+  async function dispatchChapterRouted(state: ActiveQuery, userMessage: string): Promise<void> {
+    const messageId = randomUUID();
+    state.unanswered.set(messageId, "routing");
+    try {
+      await routeToChapter(state, userMessage, messageId);
+    } finally {
+      // Not sent: it was answered, or refused, without the SDK.
+      if (state.unanswered.get(messageId) === "routing") state.unanswered.delete(messageId);
+    }
+  }
+
+  async function routeToChapter(
     state: ActiveQuery,
     userMessage: string,
+    messageId: UUID,
   ): Promise<void> {
     const ctx = state.chapterChunkedContext;
     if (ctx === null) {
@@ -3945,20 +3967,20 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
             conversationId: state.conversationId,
             also: { routing: true, ...(stopped.fellBack ? { fellBack: true } : {}), ...(ownAccount ? { ownAccount } : {}) },
           });
-          const replaced = state.events !== events;
-          // The question never reached this Query. Without a session to resume, a cold start replays it from the saved messages.
-          // Not while the Query still answers an earlier message: the cold start would close it and cut that answer off.
-          if (!replaced && !state.turnOpen && state.sessionId === null) state.nextDispatchCold = true;
+          const { waiting, replaced } = settleMessages(state, [messageId]);
           const status = chatTurnEndStatus(stopped);
           try {
             events.onText(stoppedTurnCopy(stopped.outcome, stopped.stopReason) ?? "");
             events.onTextTurnEnd?.({
               authFailure: false,
               failed: true,
-              ...(status !== null ? { status } : {}),
+              ...(status !== null && !waiting ? { status } : {}),
               ...(chatTurnStopped(stopped) ? { stopped: true } : {}),
               ...(replaced ? { replaced } : {}),
             });
+            // The answer to an earlier message is still running, and our text took its bubble.
+            const bubble = state.turnTracker.bubble();
+            if (!replaced && bubble !== "") events.onText(bubble);
           } catch (err) {
             reportSilentFallback(err, {
               feature: "soleur-go-runner",
@@ -4015,7 +4037,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         state.totalCostUsd += result.routingCostUsd;
         consumeSynthRotation();
         try {
-          state.events.onText(
+          events.onText(
             `${synthRotationNotice}I can answer from multiple chapters — could you clarify which chapter you'd like me to use?`,
           );
         } catch (err) {
@@ -4033,7 +4055,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         const list = result.candidateTitles.map((t) => `- ${t}`).join("\n");
         consumeSynthRotation();
         try {
-          state.events.onText(
+          events.onText(
             `${synthRotationNotice}I see multiple chapter-chunked PDFs in this conversation:\n${list}\n\nWhich one would you like me to answer from?`,
           );
         } catch (err) {
@@ -4097,7 +4119,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
             });
             consumeSynthRotation();
             try {
-              state.events.onText(
+              events.onText(
                 `${synthRotationNotice}The source PDF for this conversation was deleted; please re-attach it to continue.`,
               );
             } catch (emitErr) {
@@ -4112,6 +4134,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
           // Any other read error → slice-failure branch.
           handleSliceFailure(
             state,
+            events,
             err,
             result.routingCostUsd,
             "chapter-readfile-other",
@@ -4129,6 +4152,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         if ("error" in sliceResult) {
           handleSliceFailure(
             state,
+            events,
             new Error(`extractPdfText ${sliceResult.error}`),
             result.routingCostUsd,
             `chapter-slice-${sliceResult.error}`,
@@ -4188,7 +4212,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
             text: userTurnText,
             cache_control: { type: "ephemeral" },
           },
-        ]);
+        ], messageId);
         return;
       }
       default: {
@@ -4208,6 +4232,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
    */
   function handleSliceFailure(
     state: ActiveQuery,
+    events: DispatchEvents,
     err: unknown,
     routingCostUsd: number,
     op: string,
@@ -4245,7 +4270,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       ? `${rotationNotice}I can't extract chapters from this PDF — please re-attach or pick a different document.`
       : `${rotationNotice}I have the TOC but that chapter failed to extract — try a different chapter or re-attach the PDF.`;
     try {
-      state.events.onText(copy);
+      events.onText(copy);
     } catch (emitErr) {
       reportSilentFallback(emitErr, {
         feature: "soleur-go-runner",
@@ -4271,6 +4296,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
   function pushStructuredUserMessage(
     state: ActiveQuery,
     content: MessageParam["content"],
+    messageId: UUID = randomUUID(),
   ): void {
     const replayPrefix = state.pendingReplayContext;
     state.pendingReplayContext = null;
@@ -4288,8 +4314,10 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       } as any,
       parent_tool_use_id: null,
       session_id: state.sessionId ?? "",
+      // For the CLI only: the request to the API is the same with and without it (measured on CLI 2.1.354).
+      uuid: messageId,
     };
-    state.turnOpen = true;
+    state.unanswered.set(messageId, "sent");
     state.inputQueue.push(sdkUserMessage);
   }
 
@@ -4298,7 +4326,8 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
   }
 
   function hasWarmQuery(conversationId: string): boolean {
-    return activeQueries.has(conversationId);
+    // Not warm after a terminal auth failure: the next dispatch closes this Query and builds one that needs the document again.
+    return activeQueries.get(conversationId)?.authFailedTerminal === false;
   }
 
   function isWarmQueryIdle(conversationId: string): boolean {

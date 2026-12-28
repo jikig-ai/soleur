@@ -1164,17 +1164,20 @@ async function executeTool(
         const seen = new Set(
           (issue.labels ?? []).map((l) => (typeof l === "string" ? l : (l.name ?? "")).toLowerCase()),
         );
-        const { data } = (await octokit.request(
-          "POST /repos/{owner}/{repo}/issues/{issue_number}/labels",
-          { owner, repo, issue_number, labels },
-        )) as { data: { name: string }[] };
-        return {
-          content: JSON.stringify({ added: data.map((l) => l.name) }),
-          isError: false,
-          handles: labels
-            .filter((name) => !seen.has(name.toLowerCase()) && seen.add(name.toLowerCase()))
-            .map((labelName) => ({ kind: "issue_label", owner, repo, issueNumber: issue_number, labelName })),
-        };
+        const handles = labels
+          .filter((name) => !seen.has(name.toLowerCase()) && seen.add(name.toLowerCase()))
+          .map((labelName): ReversalHandle => ({ kind: "issue_label", owner, repo, issueNumber: issue_number, labelName }));
+        try {
+          const { data } = (await octokit.request(
+            "POST /repos/{owner}/{repo}/issues/{issue_number}/labels",
+            { owner, repo, issue_number, labels },
+          )) as { data: { name: string }[] };
+          return { content: JSON.stringify({ added: data.map((l) => l.name) }), isError: false, handles };
+        } catch (err) {
+          // Without a clear no, GitHub may have added them, and a second try would then read them as there before.
+          const status = (err as { status?: number } | null)?.status ?? 0;
+          return { ...toolError(err), ...(status >= 400 && status < 500 ? {} : { handles }) };
+        }
       }
       case "createBranch": {
         const { owner, repo, branch_name, sha } = input as {
@@ -1233,13 +1236,14 @@ async function executeTool(
         };
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    const status = (err as { status?: number } | null)?.status;
-    return {
-      content: JSON.stringify({ error: message, status }),
-      isError: true,
-    };
+    return toolError(err);
   }
+}
+
+function toolError(err: unknown): ToolExecResult {
+  const message = err instanceof Error ? err.message : String(err);
+  const status = (err as { status?: number } | null)?.status;
+  return { content: JSON.stringify({ error: message, status }), isError: true };
 }
 
 function deriveArtifactUrl(handle: ReversalHandle): string {

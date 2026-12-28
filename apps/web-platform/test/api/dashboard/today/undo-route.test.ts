@@ -469,7 +469,7 @@ describe("POST /api/dashboard/today/[id]/undo", () => {
     expect(body.elements[0].status).toBe(status);
     const patch = captured.updates[0].patch;
     if (httpStatus === 207) {
-      expect(body.elements[0].error).toContain("Switch to the workspace");
+      expect(body.elements[0].error).toContain("undo from the workspace that ran this task");
       expect(patch).toEqual({ reversal_handles: [handle] });
       expect(mockWarn.mock.calls.map((c) => c[1].extra)).toEqual([
         { userId: FOUNDER_ID, messageId: MESSAGE_ID, elements: ["issue_comment:failed_4xx"] },

@@ -279,7 +279,7 @@ interface ReverseOutcome {
   error?: string;
 }
 
-const OTHER_WORKSPACE = "Not found from this workspace. Switch to the workspace that ran this task, then undo again.";
+const OTHER_WORKSPACE = "Not found from this workspace. Remove it on GitHub, or undo from the workspace that ran this task.";
 
 async function canSeeRepository(octokit: OctokitLike, handle: ReversalHandle): Promise<boolean> {
   try {

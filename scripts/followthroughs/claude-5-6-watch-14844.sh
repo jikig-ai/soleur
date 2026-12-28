@@ -8,6 +8,8 @@
 #
 # The revert rule and the window are ruling P16 in that PR's decision-challenges.md, and in the body of #14844.
 # A gated tool that ran without approval also means revert, but no signal shows it: this probe cannot see that case.
+# Nor does it count a conversation that ended with `internal_error` (the turn that picks a PDF chapter gave no text, or the CLI
+# died without a result). Sentry has those, without the tags that a query here needs.
 #
 # Exit codes (scripts/sweep-followthroughs.sh):
 #   0 = PASS              both surfaces met their floor, nothing failed, and the eight days for jobs are over
@@ -209,4 +211,4 @@ if [[ -n "$revert" ]]; then echo "FAIL: revert PR #14839.$revert First check the
 if ((all == 0 && age_s >= DAY)); then cannot "no SOLEUR_CLAUDE_COST marker since the deploy, so turns could not be counted"; fi
 if [[ -n "$look" ]]; then echo "ACTION REQUIRED: look into it.$look"; exit 5; fi
 if [[ -n "$waiting" ]]; then echo "NOT YET:$waiting"; exit 2; fi
-echo "PASS: hosted chat, leader runs and scheduled jobs held up on Claude 5.6."
+echo "PASS: hosted chat, leader runs and scheduled jobs held up on Claude 5.6. Not counted: conversations that ended with internal_error (see Sentry)."

@@ -11,7 +11,8 @@
 // So the vendor message is hidden when it arrives, and the runner sends our copy when the result does. Our log gets the text.
 //
 // Not hidden: what the founder must settle with Anthropic (sign-in, credit, their own usage limit). That text is shown under the
-// partial answer, and is not an outcome of the model.
+// partial answer, and is not an outcome of the model. With a shared key (`lease.delegationId`) the account is a colleague's in the
+// same workspace; the text is the same.
 //
 // Before it gives up, the CLI recovers inside the turn, up to three times after a cut and twice after a refusal. It puts its own
 // instruction to the model into the conversation as a synthetic user message, which must not be shown either. The next text goes
@@ -121,11 +122,6 @@ function apiStatusTag(status: unknown, lostModel: boolean): ChatTurnApiStatus {
 function textOf(message: Fields): string {
   const blocks: unknown[] = Array.isArray(message.content) ? message.content : [];
   return blocks.map((b) => fields(b).text).filter((t) => typeof t === "string").join("");
-}
-
-/** The text of an SDK message. */
-export function sdkMessageText(message: unknown): string {
-  return textOf(fields(fields(message).message));
 }
 
 interface TurnFacts {

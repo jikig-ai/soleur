@@ -23,7 +23,7 @@
 //                      the turn, or the API failed it: the caller, which
 //                      knows its conversation, reports that instead.
 //
-// Per plan §Sharp Edges, the model is PINNED to Sonnet 4.6 / 200K — even
+// Per plan §Sharp Edges, the model is PINNED (`PDF_ROUTING_MODEL`) — even
 // if the parent runner switches to Opus-1M for KB chats. Routing-turn
 // cost is reported via `routingCostUsd` so the caller can charge the
 // session cost ledger BEFORE deciding whether to fire the answer turn.

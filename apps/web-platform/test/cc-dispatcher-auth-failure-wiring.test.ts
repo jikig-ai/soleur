@@ -462,10 +462,16 @@ describe("cc-dispatcher: what a turn's end leaves behind (#14551)", () => {
       if (patch.status === "failed") await slow;
       return plain(user, conversation, patch, opts);
     });
+    const writes = () => mockUpdateConversationFor.mock.calls.map((c) => c[2].status).filter(Boolean);
     await runTurn({ authFailure: false, failed: true, status: "failed", stopped: true });
+    expect(writes()).toEqual(["active", "failed"]);
     __setCcRunnerForTests(stubRunner(async () => {}));
     const next = dispatchSoleurGo({ ...BASE, persona: "command_center", sendToClient: vi.fn().mockReturnValue(true) });
+    // The message is saved right before the write, so the dispatch has come that far.
+    const userRows = () => mockMessagesInsert.mock.calls.map(([r]) => r).filter((r) => r?.role === "user");
+    await vi.waitFor(() => expect(userRows()).toHaveLength(2));
     await new Promise((r) => setTimeout(r, 20));
+    expect(writes()).toEqual(["active", "failed"]);
     release();
     await next;
     expect(row.status).toBe("active");

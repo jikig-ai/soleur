@@ -152,11 +152,12 @@ interface ToolInvocation {
 const toolInvocations: ToolInvocation[] = [];
 let octokitResponses: Record<string, unknown> = {};
 let octokitThrowFor: string | null = null;
+let octokitThrowStatus: number | undefined = 401;
 
 const requestSpy = vi.fn(async (route: string, params: unknown) => {
   toolInvocations.push({ route, params });
   if (octokitThrowFor && route === octokitThrowFor) {
-    const err = Object.assign(new Error("Bad credentials"), { status: 401 });
+    const err = Object.assign(new Error("Bad credentials"), { status: octokitThrowStatus });
     throw err;
   }
   return octokitResponses[route] ?? { data: {} };
@@ -485,6 +486,7 @@ beforeEach(() => {
   cumulativeCostCents = 0;
   auditSelectError = null;
   gtFilters = [];
+  octokitThrowStatus = 401;
   octokitResponses = {
     "POST /repos/{owner}/{repo}/issues/{issue_number}/comments": {
       data: { id: 42, html_url: "https://github.com/acme/repo/pull/7#c-42" },
@@ -1280,6 +1282,30 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
     ]);
     // What the model asked for is sent unchanged.
     expect(toolInvocations.at(-1)?.params).toMatchObject({ labels });
+  });
+
+  it.each([
+    [502, 1],
+    [undefined, 1],
+    [422, 0],
+  ])("addLabels answered with %s: a handle only when GitHub may have added the label", async (status, handles) => {
+    octokitThrowFor = "POST /repos/{owner}/{repo}/issues/{issue_number}/labels";
+    octokitThrowStatus = status;
+    anthropicCreateSpy.mockResolvedValueOnce(
+      endTurnResponse({ tools: [{ name: "addLabels", input: { owner: "acme", repo: "repo", issue_number: 42, labels: ["domain/legal"] } }] }),
+    );
+    anthropicCreateSpy.mockResolvedValueOnce(endTurnResponse());
+    const { agentOnSpawnRequestedHandler } = await import("@/server/inngest/functions/agent-on-spawn-requested");
+    await agentOnSpawnRequestedHandler({
+      event: makeEvent({ sourceRef: "issue-acme:repo:42", actionClass: "triage.p0p1_issue" }),
+      step: makeStep(),
+      logger,
+    });
+    const patch = updateCalls.find((u) => (u.patch as Record<string, unknown>).acknowledged_at !== undefined)!
+      .patch as Record<string, unknown>;
+    expect(patch.reversal_handles).toHaveLength(handles);
+    // The model is told that the call failed.
+    expect(JSON.stringify(anthropicCreateSpy.mock.calls.at(-1))).toContain('"is_error":true');
   });
 
   it("AC8: all Octokit calls route through createGitHubAppClient(installationId, founderId)", async () => {

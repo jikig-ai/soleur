@@ -189,6 +189,24 @@ describe("LeaderLoopStatus — state-matrix integration (AC11)", () => {
     expect(screen.getByLabelText(/Undo agent action/)).toBeInTheDocument();
   });
 
+  it("a finished run that made no artifact says 'Done.', not that an artifact is still to come", async () => {
+    const row: FakeRow = {
+      failure_reason: null,
+      reversal_handles: [],
+      undone_at: null,
+      acknowledged_at: "2026-05-25T00:00:00Z",
+      artifact_url: "",
+      cancellation_requested_at: null,
+      current_turn: 1,
+    };
+    const channel = buildFakeChannel();
+    createClientMock.mockImplementation(() => buildSupabaseClient(row, channel));
+    const { LeaderLoopStatus } = await import("@/components/dashboard/leader-loop-status");
+    render(<LeaderLoopStatus messageId="msg-1" />, { wrapper: SwrTestProvider });
+    await waitFor(() => expect(screen.getByTestId("leader-loop-copy")).toHaveTextContent("Done."));
+    expect(screen.queryByTestId("acknowledged-pill")).toBeNull();
+  });
+
   it("renders 'failure_no_artifact' state with Retry when failure_reason is Retry-eligible", async () => {
     const row: FakeRow = {
       failure_reason: "anthropic_timeout",

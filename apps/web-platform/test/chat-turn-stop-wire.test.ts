@@ -15,7 +15,7 @@ vi.mock("@/server/observability", () => ({
 
 import { AGENT_DEFAULT_MODEL } from "@/server/agent-model-defaults";
 import { CHAT_TURN_STOP_OP, stoppedTurnCopy } from "@/server/chat-turn-stop";
-import { createSoleurGoRunner } from "@/server/soleur-go-runner";
+import { createSoleurGoRunner, type QueryFactory } from "@/server/soleur-go-runner";
 import * as f from "./helpers/chat-turn-frames";
 
 const stopEvents = () =>
@@ -23,7 +23,14 @@ const stopEvents = () =>
 
 async function start(cap = 1000) {
   const mock = createMockQueryScripted();
-  const factory = vi.fn(() => mock.query);
+  /** The id of each message that the SDK was sent, in order. */
+  const ids: Array<string | undefined> = [];
+  const factory = vi.fn(({ prompt }: Parameters<QueryFactory>[0]) => {
+    void (async () => {
+      for await (const m of prompt) ids.push(m.uuid);
+    })();
+    return mock.query;
+  });
   const runner = createSoleurGoRunner({
     queryFactory: factory,
     now: () => Date.now(),
@@ -55,7 +62,14 @@ async function start(cap = 1000) {
     for (const m of messages) mock.emit(m);
     await flushMicrotasks(40);
   };
-  return { play, dispatch, factory, order, texts, turnEnds, models, ended, emitError: mock.emitError };
+  /** Plays the frames; their result names these messages, counted from 0, as the ones it answers. */
+  const playFor = async (sent: number[], ...messages: Parameters<typeof play>) => {
+    await flushMicrotasks(10);
+    const answered = sent.map((n) => ids[n]);
+    expect(answered).not.toContain(undefined);
+    await play(...messages.map((m) => (m.type === "result" ? ({ ...m, user_message_uuids: answered } as never) : m)));
+  };
+  return { ids, play, playFor, dispatch, factory, order, texts, turnEnds, models, ended, emitError: mock.emitError };
 }
 
 describe("cc runner — a turn that did not end normally (#14551)", () => {
@@ -176,24 +190,52 @@ describe("cc runner — a turn that did not end normally (#14551)", () => {
     expect(t.texts.at(-1)).toBe(stoppedTurnCopy("refused"));
   });
 
-  it("a turn that ends after the next message was sent says so, and the next turn does not", async () => {
+  it("every message is sent with an id of its own", async () => {
+    const t = await start();
+    await t.dispatch();
+    await flushMicrotasks(10);
+    expect(new Set(t.ids).size).toBe(2);
+    expect(t.ids.every((id) => /^[0-9a-f]{8}-/.test(id ?? ""))).toBe(true);
+  });
+
+  // Which messages one result answers was measured on CLI 2.1.354: it answers a message that waits during a text answer on its
+  // own, takes one that comes during a tool round into the running turn, and answers two that wait together.
+  const stopped = { authFailure: false, failed: true, stopped: true };
+  it("a turn that ends while a newer message waits says so and names no status; the last one does", async () => {
     const t = await start();
     await t.play(f.init(), f.answer("part"));
     await t.dispatch();
-    await t.play(...f.apiError(529));
-    expect(t.turnEnds).toEqual([{ authFailure: false, failed: true, status: "failed", stopped: true, replaced: true }]);
-    await t.play(f.init(), f.refusalNotice(), f.refusedResult());
-    expect(t.turnEnds.at(-1)).toEqual({ authFailure: false, failed: true, status: "waiting_for_user", stopped: true });
+    await t.dispatch();
+    await t.playFor([0], ...f.apiError(529));
+    await t.playFor([1], f.init(), ...f.apiError(529));
+    await t.playFor([2], f.init(), f.refusalNotice(), f.refusedResult());
+    expect(t.turnEnds).toEqual([{ ...stopped, replaced: true }, { ...stopped, replaced: true }, { ...stopped, status: "waiting_for_user" }]);
   });
 
-  it("a queued second turn that a third message replaced says so too", async () => {
+  it.each([
+    ["the message was taken into the running turn", [0, 1]],
+    ["the CLI passed over the first one", [1]],
+  ])("one result ends both messages when %s", async (_name, answered) => {
     const t = await start();
-    await t.play(f.init(), f.answer("one"));
+    await t.play(f.init(), f.answer("part"));
     await t.dispatch();
-    await t.play(f.result(), f.init(), f.answer("two"));
+    await t.playFor(answered, ...f.apiError(529));
+    expect(t.turnEnds).toEqual([{ ...stopped, status: "failed" }]);
+  });
+
+  it("two messages that waited together end with one result, and the one after them is still to come", async () => {
+    const t = await start();
+    for (let i = 0; i < 2; i++) await t.dispatch();
+    await t.playFor([0, 1], f.init(), ...f.apiError(529));
+    await t.playFor([2], f.init(), ...f.apiError(529));
+    expect(t.turnEnds).toEqual([{ ...stopped, replaced: true }, { ...stopped, status: "failed" }]);
+  });
+
+  it("a result that names no message is the end of all of them: the CLI failed at startup", async () => {
+    const t = await start();
     await t.dispatch();
-    await t.play(...f.apiError(529));
-    expect(t.turnEnds.at(-1)).toEqual({ authFailure: false, failed: true, status: "failed", stopped: true, replaced: true });
+    await t.play(f.init(), ...f.apiError(529));
+    expect(t.turnEnds).toEqual([{ ...stopped, status: "failed" }]);
   });
 
   it("the SDK repeating the error result ends the workflow without the vendor's text, for the founder and in Sentry", async () => {
