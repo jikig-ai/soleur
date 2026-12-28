@@ -58,11 +58,13 @@ fails=0
 harness() { printf 'HARNESS: %s\n' "$1" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || harness "jq is required"
 command -v python3 >/dev/null 2>&1 || harness "python3 is required"
+REAL_CURL="$(command -v curl)" || harness "curl is required (the F8-N rows run the real one against loopback)"
 WORK="$(mktemp -d "${TMPDIR}/bhrg.XXXXXXXX")" || harness "mktemp failed"
 # shellcheck source=apps/web-platform/infra/lib/apt-bounded.sh
 source "${ROOT}/apps/web-platform/infra/lib/apt-bounded.sh"  # assert_fixture_dir (the P1b fixture ratchet's recognised guard)
 case "$WORK" in /*/bhrg.*) : ;; *) harness "mktemp returned '$WORK'" ;; esac
-trap 'rm -rf "${WORK:?}"' EXIT
+CG_SRV_PID=""  # the F8-N loopback server; the one EXIT trap stops it on every path
+trap '[[ -z "$CG_SRV_PID" ]] || kill "$CG_SRV_PID" 2>/dev/null; rm -rf "${WORK:?}"' EXIT
 # Every gate output any row captures is appended here, for the key-marker row at the end.
 ALL_OUT="$WORK/all-gate-output.txt"; : > "$ALL_OUT"
 
@@ -634,6 +636,8 @@ cgrow "F8-5 refuses on an unreadable census (success:false), even with the basti
 cgrow "F8-6 passes at zero live connectors, bastion id known [G4 mutation 3]" PASS "0 live" web-2 - 200 "$C_0" "$CID_B"
 cgrow "F8-7 passes at zero live connectors, bastion replace, no id" PASS "0 live" bastion "$PIN" 200 "$C_0" none
 cgrow "F8-8 passes a recovery (pin none) without judging anything, even on an unreadable census and Sentry read" PASS "recovery" bastion none 000 '' unread
+# F8-9 is also the "holders back to one, the bastion still live and sole" case (the former F8-24): cgrow appends `1 -` to a
+# five-argument call, so the two rows made the same call.
 cgrow "F8-9 the exemption is recovery ONLY: a pinned bastion replace whose connector is the sole live one refuses [G4 mutation 5]" RED "$SOLE" bastion "$PIN" 200 "$C_B" "$CID_B"
 cgrow "F8-10 bastion replace with web-2's connector live too passes (not the sole one)" PASS "not the only live" bastion "$PIN" 200 "$C_WB" "$CID_B"
 cgrow "F8-11 web-2 replace with the bastion's connector live too passes" PASS "not the only live" web-2 - 200 "$C_WB" "$CID_B"
@@ -649,8 +653,8 @@ cgrow "F8-20 a malformed bastion pin refuses" RED "argument malformed" bastion 1
 cgrow "F8-21 a malformed bastion id refuses (never read as none)" RED "argument malformed" web-2 - 200 "$C_W" "not-a-uuid"
 cgrow "F8-22 the web route's pin must be '-' (a pin there is a mis-wired call)" RED "argument malformed" web-2 "$PIN" 200 "$C_W" none
 # The committed holders count (the 6th argument): the inert pass holds only at 1 [ruling B].
+# F8-23 is not redundant with F8-1: it is the only cgrow refusal at holders 2, and r_f823 is the only row that kills G4-M2.
 cgrow "F8-23 C-b merged (holders 2), one live connector, no bastion id, web-2 replace: refuses [G4 mutation 2]" RED "IDENTITY UNKNOWN" web-2 - 200 "$C_W" none 2 -
-cgrow "F8-24 holders back to one, the bastion still live and sole, bastion replace: refuses [G4 mutation 2]" RED "$SOLE" bastion "$PIN" 200 "$C_B" "$CID_B" 1 -
 cgrow "F8-26 zero live, the bastion id unread, web-2 replace: passes (the census page's recovery) [ruling 1]" PASS "0 live" web-2 - 200 "$C_0" unread
 cgrow "F8-27 zero live, the bastion id unread, pinned bastion replace: passes [ruling 1]" PASS "0 live" bastion "$PIN" 200 "$C_0" unread
 cgrow "F8-28 one live entry without a readable client_id refuses" RED "IDENTITY UNREADABLE" bastion "$PIN" 200 "$C_NOID1" "$CID_B"
@@ -696,6 +700,22 @@ CG_BODY="$C_0" CG_SID_RC=1 CG_SID=unread cglive "F8-L10 zero live connectors: th
 CG_BODY="$C_W" CG_EXPECTED_RC=1 CG_EXPECTED="connector_holders_expected: lock absent" cglive "F8-L11 one live connector and the holders lock unreadable: refuses before any other read" 1 "HOLDERS LOCK UNREADABLE" "census|expected" web-2 -
 CG_BODY="$C_W" CG_EXPECTED=2 CG_SID="$PIN" cglive "F8-L12 the lock's count reaches the guard: holders 2, no bastion id, web-2 refuses" 1 "IDENTITY UNKNOWN" "census|expected|sid web-2 -|sent $PIN" web-2 -
 
+# The census must not be older than the id (#13918 review): a bastion connector that restarts between the two reads sends
+# a new id while the census still shows the old one, which would then read as another host's.
+# The clock is pinned and both sides of it are tested: a margin added to the comparison, or
+# where the clock is read (the stand-in answers `+%s` alone), would reopen the hole.
+CG_T0=1800000000
+cg_at() { date() { [[ "$*" == +%s ]] && echo "$CG_T0"; }; CG_BODY="$C_W" CG_EXPECTED=2 CG_SID="$PIN" CG_SENT="$CID_B $1" cglive "$2" "$3" "$4" "census|expected|sid bastion $PIN|sent $PIN" bastion "$PIN"; unset -f date; }
+r_f8l13() { cg_at "$CG_T0" "F8-L13 an id sent in the second the census read began is unread: the bastion route refuses" 1 "cause=sent_after_census"; }
+r_f8l13
+cg_at $((CG_T0 - 1)) "F8-L15 an id sent one second before the census read is judged (PASS)" 0 "started before its last send"
+CG_T0="" cg_at "$T_BEFORE" "F8-L16 an unread clock refuses under its own cause" 1 "cause=clock_unread"
+cases=$((cases + 1)); : > "$CG_CALLS"
+o="$(date() { echo clock >> "$CG_CALLS"; command date "$@"; }; _bhrg_cg_census() { echo census >> "$CG_CALLS"; printf '%s' "$C_WB" > "$1"; echo 200; }
+     bastion_connector_guard_live bastion "$PIN" 2>&1)"
+if [[ "$(paste -sd'|' "$CG_CALLS")" == "clock|census" && "$o" == *"not the only live"* ]]; then pass "F8-L14 the live form reads the clock before the census (F8-P17: the plan form too)"
+else fail "F8-L14 the live form reads the clock before the census (calls: $(paste -sd'|' "$CG_CALLS"))" "$o"; fi
+
 # The reads themselves, against stand-ins for bc_curl / doppler / terraform (no network).
 if declare -F _bhrg_cg_sent_id >/dev/null && declare -F _bhrg_cg_census >/dev/null && declare -F _bhrg_cg_bastion_sid >/dev/null; then CG_READS=1; else CG_READS=0; fi
 SENTRY_DOC() { # <host_id> <detail> [<host_id> <detail>]... newest first
@@ -708,14 +728,19 @@ cgread() {
   shift 6
   cases=$((cases + 1))
   if [[ "$CG_READS" != 1 ]]; then fail "$label (the read helpers are absent)"; return; fi
-  out="$(bc_curl() { local o="" a prev=""; for a in "$@"; do [[ "$prev" == -o ]] && o="$a"; prev="$a"; done; printf '%s\n' "${*: -1}" > "$WORK/cg-url"; printf '%s' "$CG_STUB_BODY" > "$o"; printf '%s' "$CG_STUB_CODE"; }
+  : > "$WORK/cg-url"  # an earlier row's URL never satisfies this one
+  out="$(bc_curl() { local o="" a prev=""; for a in "$@"; do [[ "$prev" == -o ]] && o="$a"; prev="$a"; done; printf '%s<end>\n' "${*: -1}" > "$WORK/cg-url"; printf '%s' "$CG_STUB_BODY" > "$o"; printf '%s' "$CG_STUB_CODE"; }
          CG_STUB_CODE="$code" CG_STUB_BODY="$body" SENTRY_ACTIONS_RO_TOKEN=synthetic0sentry0token _bhrg_cg_sent_id "$sid" 2>/dev/null)"; rc=$?
   for u in "$@"; do grep -qF -- "$u" "$WORK/cg-url" 2>/dev/null || ok=0; done
   if [[ "$out" == "$wout" && "$rc" -eq "$wrc" && "$ok" -eq 1 ]]; then pass "$label"; else fail "$label (want '$wout' rc=$wrc; got '$out' rc=$rc, url ok=$ok)" "$(cat "$WORK/cg-url" 2>/dev/null)"; fi
 }
+# Sentry answers only the columns field= asks for, and the stub answers all of them, so F8-R1 pins each: without stage,
+# host_name, host_id or detail the reader finds no id and a bastion replace PASSES; without timestamp it refuses.
+# per_page is the full-page check's 100 (F8-R11).
 cgread "F8-R1 the newest event of the current server names the id and its time; the query is the identity project, 48 h, dataset=errors, stage, host_name, host_id" "$CID_B $(date -ud 2026-12-09T10:20:00Z +%s)" 0 200 \
   "$(SENTRY_DOC "$PIN" "connector_id=$CID_B" "$PIN" "connector_id=$CID_X")" "$PIN" \
-  "https://de.sentry.io/api/0/organizations/jikigai-eu/events/" "statsPeriod=48h" "dataset=errors" "project%3Abastion-identity%20" "stage%3Atunnel_connector" "host_name%3Asoleur-bastion" "host_id%3A$PIN"
+  "https://de.sentry.io/api/0/organizations/jikigai-eu/events/" "statsPeriod=48h" "dataset=errors" "project%3Abastion-identity%20" "stage%3Atunnel_connector" "host_name%3Asoleur-bastion" "host_id%3A$PIN" \
+  "&per_page=100&sort=-timestamp&field=timestamp&field=stage&field=host_name&field=host_id&field=detail<end>"
 cgread "F8-R2 an event from another server id is never the current server's" "$CID_X $(date -ud 2026-12-09T10:19:00Z +%s)" 0 200 \
   "$(SENTRY_DOC "$OTHER" "connector_id=$CID_B" "$PIN" "connector_id=$CID_X")" "$PIN"
 cgread "F8-R3 no event within 48 h -> none (an unknown id: the bastion counts as holding no connector)" "none" 0 200 '{"data":[]}' "$PIN"
@@ -724,6 +749,8 @@ cgread "F8-R5 HTTP 500 -> unread, rc 1 (never none)" "unread" 1 500 '{"detail":"
 cgread "F8-R6 a 200 without a data array -> unread, rc 1" "unread" 1 200 '{"detail":"x"}' "$PIN"
 cgread "F8-R11 a full page (100 events) -> unread, rc 1: newer junk may hide the real event [ruling A]" "unread" 1 200 \
   "$(printf '{"data":[%s]}' "$(for _i in $(seq 100); do printf '%s{"stage":"x"}' "$([[ $_i -gt 1 ]] && echo ,)"; done)")" "$PIN"
+r_f8r12() { cgread "F8-R12 a 200 whose data is an object -> unread, rc 1, never none" "unread" 1 200 '{"data":{}}' "$PIN"; }
+r_f8r12
 cases=$((cases + 1))
 if [[ "$CG_READS" == 1 ]] && o="$(SENTRY_ACTIONS_RO_TOKEN="" _bhrg_cg_sent_id "$PIN" 2>&1)"; then fail "F8-R7 an unbound SENTRY_ACTIONS_RO_TOKEN must fail the read" "$o"
 elif [[ "$CG_READS" == 1 && "$o" == *"unread"* && "$o" == *"SENTRY_ACTIONS_RO_TOKEN"* ]]; then pass "F8-R7 an unbound SENTRY_ACTIONS_RO_TOKEN fails the read and names the cause"
@@ -766,28 +793,38 @@ r_f84() { cgrow "F8-4" RED "CENSUS UNREADABLE" web-2 - 503 'upstream' none; }
 r_f86() { cgrow "F8-6" PASS "0 live" web-2 - 200 "$C_0" "$CID_B"; }
 r_f89() { cgrow "F8-9" RED "$SOLE" bastion "$PIN" 200 "$C_B" "$CID_B"; }
 r_f823() { cgrow "F8-23" RED "IDENTITY UNKNOWN" web-2 - 200 "$C_W" none 2 -; }
-r_f824() { cgrow "F8-24" RED "$SOLE" bastion "$PIN" 200 "$C_B" "$CID_B" 1 -; }
 r_f813() { cgrow "F8-13" RED "IDENTITY STALE" bastion "$PIN" 200 "$C_W" "$CID_B" 1 "$T_BEFORE"; }
 r_f815() { cgrow "F8-15" PASS "not the only live" bastion "$PIN" 200 "$C_WB" unread; }
 r_f830() { cgrow "F8-30" PASS "not the only live" web-2 - 200 "$C_WBX" unread; }
 r_f826() { cgrow "F8-26" PASS "0 live" web-2 - 200 "$C_0" unread; }
+# cg_mut <src> <dst> <from> <to>: exactly one replacement, proven to have landed; a shell script stays well formed. A
+# wrong number of occurrences says on stderr which file and anchor, so a valid edit of that file shows what to change here.
+cg_mut() {
+  python3 -I - "$@" <<'PY' && ! cmp -s "$1" "$2" && { [[ "$(head -n 1 "$1")" != *bash* ]] || bash -n "$2" 2>/dev/null; }
+import sys
+s, d, a, b = sys.argv[1:]
+t = open(s).read()
+if t.count(a) != 1: sys.exit("mutation did not land: %d occurrences in %s of the anchor: %s" % (t.count(a), s, a.strip().splitlines()[0]))
+open(d, "w").write(t.replace(a, b))
+PY
+}
+# cg_tree <dir> <from> <to>: a scratch copy of the library with one mutation, beside every file it reads.
+cg_tree() {
+  local d="$1"
+  assert_fixture_dir "$d"
+  mkdir -p "$d/tests/scripts/lib" "$d/scripts/lib" "$d/apps/web-platform/infra"
+  cp "$ROOT"/tests/scripts/lib/{plan-gate-preamble.sh,bastion-gate-common.sh,jump-holder-gate.sh,bastion-resources.txt} "$d/tests/scripts/lib/"
+  cp "$ROOT"/scripts/lib/{jump-holder.sh,tunnel-config-read.sh,bearer-curl.sh,bastion-boot-verify.sh} "$d/scripts/lib/"
+  cp "$ROOT/scripts/tunnel-connector-census.sh" "$d/scripts/"
+  cp "$ROOT/apps/web-platform/infra/tunnel-connector-holders.lock" "$d/apps/web-platform/infra/"
+  cg_mut "$GATE" "$d/tests/scripts/lib/bastion-host-replace-gate.sh" "$2" "$3"
+}
 CGM=0
 cgmrow() { # <label> <from> <to> <row-fn>...
   local label="$1" from="$2" to="$3" d r b
   shift 3
   cases=$((cases + 1)); CGM=$((CGM + 1)); d="$WORK/cgm$CGM"
-  mkdir -p "$d/tests/scripts/lib" "$d/scripts/lib"
-  cp "$ROOT"/tests/scripts/lib/{plan-gate-preamble.sh,bastion-gate-common.sh,jump-holder-gate.sh,bastion-resources.txt} "$d/tests/scripts/lib/"
-  cp "$ROOT"/scripts/lib/{jump-holder.sh,tunnel-config-read.sh,bearer-curl.sh,bastion-boot-verify.sh} "$d/scripts/lib/"
-  cp "$ROOT/scripts/tunnel-connector-census.sh" "$d/scripts/"
-  if ! python3 -I - "$GATE" "$d/tests/scripts/lib/bastion-host-replace-gate.sh" "$from" "$to" <<'PY'
-import sys
-s, d, a, b = sys.argv[1:]
-t = open(s).read()
-if t.count(a) != 1: sys.exit(1)
-open(d, "w").write(t.replace(a, b))
-PY
-  then fail "F8 mutation did not land: $label"; return; fi
+  if ! cg_tree "$d" "$from" "$to"; then fail "F8 mutation did not land: $label"; return; fi
   r="$(source "$d/tests/scripts/lib/bastion-host-replace-gate.sh" >/dev/null 2>&1; CG_FN=bastion_connector_guard; passes=0; fails=0
        for f in "$@"; do "$f" >/dev/null 2>&1; done; printf '%s %s' "$passes" "$fails")"
   b="$(source "$d/tests/scripts/lib/bastion-host-replace-gate.sh" >/dev/null 2>&1; CG_FN=bastion_connector_guard; passes=0; fails=0
@@ -822,6 +859,337 @@ r="$(cg_neutered() { echo "neutered: PASS"; return 0; }; CG_FN=cg_neutered; pass
      for a in "${CG_RED_ARGS[@]}"; do eval "cgrow $a" >/dev/null 2>&1; done; printf '%s %s' "$passes" "$fails")"
 if [[ "${#CG_RED_ARGS[@]}" -ge 13 && "$r" == "0 ${#CG_RED_ARGS[@]}" ]]; then pass "F8-H1: all ${#CG_RED_ARGS[@]} RED rows fail against a neutered guard"
 else fail "F8-H1: RED rows=${#CG_RED_ARGS[@]} (floor 13), neutered passes/fails=$r"; fi
+
+# ── F8-T (#13918 items 1 and 2): the host's sender against this guard's reader, both read from their live files ────
+BC_CI="$ROOT/apps/web-platform/infra/bastion-cloud-init.yml"
+BC_SH="$ROOT/apps/web-platform/infra/bastion-connector.sh"
+# id_timer_check <cloud-init> <gate>: `ok ...` when the longest gap between two scheduled id sends is shorter than the
+# lookback the guard queries, else 1 and the reason. The template is not YAML until rendered, so the entries (literal
+# blocks) are cut out as text. Accepted: a host down, or sends lost, for longer than the lookback; one lost daily send
+# already leaves up to 49 h. The service's [Service] keys are a closed set: a User= there could not read the 0600 DSN file.
+id_timer_check() {
+  python3 -I - "$1" "$2" <<'PY'
+import re, sys
+ci, gate = (open(p).read() for p in sys.argv[1:])
+def no(why):
+    print(why); sys.exit(1)
+D = "/etc/systemd/system/bastion-connector-id."
+entries = re.findall(r"^  - path: (\S+)\n    content: \|\n((?:      .*\n|[ \t]*\n)+)", ci, re.M)
+every = re.findall(r"""^\s*(?:- )?["']?path["']?:\s*["']?([^\s"']+)""", ci, re.M)
+paths = [p for p in every if p.startswith(D)]
+drop = [p for p in every if re.search(r"/(?:bastion-(?:connector-)?\.)?(?:timer|service)\.d/", p)]
+if drop: no("a drop-in overrides the id units: " + " ".join(drop))
+if sorted(paths) != [D + "service", D + "timer"]:
+    no("id unit entries are not exactly one service and one timer: " + " ".join(p[len(D):] for p in paths))
+def section(path, name):
+    body = [b for p, b in entries if p == path]
+    if len(body) != 1: no("no `- path: <bare path>` entry followed by `content: |` for " + path)
+    out, cur = [], None
+    for line in (l.strip() for l in body[0].splitlines()):
+        if re.fullmatch(r"\[\w+\]", line): cur = line[1:-1]
+        elif line and line[0] not in "#;" and cur == name: out.append(line.split("=", 1) if "=" in line else [line, ""])
+    return out
+timer = section(D + "timer", "Timer")
+if sorted(k for k, _ in timer) != ["OnCalendar", "RandomizedDelaySec"]:
+    no("unexpected [Timer] keys: " + " ".join(k for k, _ in timer))
+if section(D + "timer", "Install") != [["WantedBy", "timers.target"]]: no("the timer is not wanted by timers.target: it would not start again after a reboot")
+timer = dict(timer)
+PERIOD = {"daily": 86400}
+if timer["OnCalendar"] not in PERIOD: no("unknown period OnCalendar=%s: add its seconds to PERIOD" % timer["OnCalendar"])
+m = re.fullmatch(r"([0-9]+)(s|min|m|h|d)", timer["RandomizedDelaySec"])
+if not m: no("unreadable RandomizedDelaySec=" + timer["RandomizedDelaySec"])
+period, delay = PERIOD[timer["OnCalendar"]], int(m[1]) * {"s": 1, "min": 60, "m": 60, "h": 3600, "d": 86400}[m[2]]
+look = re.findall(r"statsPeriod=([^&\"\s]*)", gate)
+if len(look) != 1 or not re.fullmatch(r"[1-9][0-9]*h", look[0]): no("the guard's lookback is not exactly one statsPeriod=<n>h: %s" % look)
+look = int(look[0][:-1]) * 3600
+if period + delay >= look: no("gap %ds is not shorter than the lookback %ds" % (period + delay, look))
+svc = section(D + "service", "Service")
+if sorted(svc) != [["ExecStart", "/usr/local/sbin/bastion-connector.sh id"], ["Type", "oneshot"]]: no("the service does not run exactly the id mode, as root: %s" % svc)
+on = re.findall(r"^\s+(?:timeout [0-9]+ )?systemctl enable --now ([\w.@ -]+)", ci, re.M)
+if sum("bastion-connector-id.timer" in l.split() for l in on) != 1: no("no runcmd line enables the timer")
+# The two path lines and the enable line, whatever directory or form another entry uses. A state read that ends in `|| :` is
+# fine; without it a unit that is not running would end the boot script (set -e).
+named = [l.strip() for l in ci.splitlines() if "bastion-connector-id" in l and not l.lstrip().startswith("#")
+         and not re.fullmatch(r"(?:timeout [0-9]+ )?systemctl (?:show|status|is-active|is-enabled) [\w.@=, -]+(?: 2>&1 \| tr '\\n' ' ' > \$D)? \|\| :", l.strip())]
+if len(named) != 3: no("another line names the id units: %s" % named)
+# The whole line: units only, no option and nothing appended.
+if not any(re.fullmatch(r'timeout [1-9][0-9]+ systemctl enable --now (?:[\w@][\w.@-]*\.(?:service|timer) )+> \$D 2>&1 \|\| _emit "[^"$`]*" \w+ warning', l) for l in named):
+    no("the enable line has another shape: %s" % named)
+for u, want in (("service", ["Service"]), ("timer", ["Install", "Timer"])):
+    got = sorted(re.findall(r"^\s*\[(\w+)\]", "".join(b for p, b in entries if p == D + u), re.M))
+    if got != want: no("bastion-connector-id.%s has sections %s, want %s" % (u, got, want))
+print("ok period=%d delay=%d lookback=%d" % (period, delay, look))
+PY
+}
+IDT=0
+IDT_SCHED=$'OnCalendar=daily\n      RandomizedDelaySec=1h'
+# idtrow <label> <ok|reason> [ci|gate <from> <to>]: the check on the live files, or with one of them mutated.
+idtrow() {
+  local label="$1" want="$2" which="${3:-}" ci="$BC_CI" g="$GATE" out rc=0 d
+  cases=$((cases + 1)); IDT=$((IDT + 1)); d="$WORK/idt$IDT"
+  case "$which" in
+    ci) cg_mut "$BC_CI" "$d" "$4" "$5" || { fail "$label (the mutation did not land)"; return; }; ci="$d" ;;
+    gate) cg_mut "$GATE" "$d" "$4" "$5" || { fail "$label (the mutation did not land)"; return; }; g="$d" ;;
+  esac
+  out="$(id_timer_check "$ci" "$g" 2>&1)" || rc=$?
+  if [[ "$want" == ok && "$rc" -eq 0 && "$out" == "ok "* ]] || [[ "$want" != ok && "$rc" -eq 1 && "$out" == *"$want"* ]]; then pass "$label ($out)"
+  else fail "$label (want $want, rc=$rc)" "$out"; fi
+}
+idtrow "F8-T1 the id timer fires within the guard's lookback" ok
+idtrow "F8-T1-M1 OnCalendar weekly is caught" "unknown period" ci "$IDT_SCHED" "${IDT_SCHED/=daily/=weekly}"
+idtrow "F8-T1-M2 RandomizedDelaySec 25h is caught" "is not shorter than the lookback" ci "$IDT_SCHED" "${IDT_SCHED/=1h/=25h}"
+idtrow "F8-T1-M3 an added AccuracySec is caught" "unexpected [Timer] keys" ci "$IDT_SCHED" "$IDT_SCHED"$'\n      AccuracySec=2d'
+idtrow "F8-T1-M4 the timer dropped from the enable line is caught" "no runcmd line enables the timer" ci \
+  "soleur-cloudflared.service bastion-connector-id.timer" "soleur-cloudflared.service"
+idtrow "F8-T1-M5 a service that runs probe is caught" "does not run exactly the id mode" ci \
+  "ExecStart=/usr/local/sbin/bastion-connector.sh id" "ExecStart=/usr/local/sbin/bastion-connector.sh probe"
+IDT_ENTRY="  - path: /etc/systemd/system/bastion-connector-id.timer"
+idtrow "F8-T1-M6 a second timer entry is caught" "not exactly one service and one timer" ci "$IDT_ENTRY" \
+  "$IDT_ENTRY"$'\n    content: |\n      [Timer]\n      OnCalendar=weekly\n'"$IDT_ENTRY"
+idtrow "F8-T1-M7 a gate without statsPeriod is caught, not read as zero" "not exactly one statsPeriod" gate "&statsPeriod=48h" ""
+idtrow "F8-T1-M9 a timer without its [Install] section is caught" "not wanted by timers.target" ci \
+  "$IDT_SCHED"$'\n      [Install]\n      WantedBy=timers.target' "$IDT_SCHED"
+idtrow "F8-T1-M10 User= on the id service is caught" "does not run exactly the id mode" ci \
+  "ExecStart=/usr/local/sbin/bastion-connector.sh id" $'ExecStart=/usr/local/sbin/bastion-connector.sh id\n      User=cloudflared'
+idtrow "F8-T1-M11 a second schedule after a blank line is caught" "unexpected [Timer] keys" ci "$IDT_SCHED" "$IDT_SCHED"$'\n\n      OnCalendar=weekly'
+idtrow "F8-T1-M12 a second timer entry under a quoted path is caught" "not exactly one service and one timer" ci "$IDT_ENTRY" \
+  $'  - path: "/etc/systemd/system/bastion-connector-id.timer"\n    content: |\n      [Timer]\n      OnCalendar=weekly\n'"$IDT_ENTRY"
+idtrow "F8-T1-M13 a drop-in for the timer's prefix is caught" "a drop-in overrides the id units" ci "$IDT_ENTRY" \
+  $'  - path: /etc/systemd/system/bastion-.timer.d/10-x.conf\n    content: |\n      [Timer]\n      OnCalendar=weekly\n'"$IDT_ENTRY"
+idtrow "F8-T1-M14 a later line that disables the timer is caught" "another line names the id units" ci \
+  "      timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer" \
+  $'      systemctl disable bastion-connector-id.timer\n      timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer'
+idtrow "F8-T1-M15 a copy of the timer in a directory systemd reads first is caught" "another line names the id units" ci "$IDT_ENTRY" \
+  $'  - path: /etc/systemd/system.control/bastion-connector-id.timer\n    content: |\n      [Timer]\n      OnCalendar=weekly\n'"$IDT_ENTRY"
+idtrow "F8-T1-M16 must-PASS: a line that only reads the timer's state" ok ci \
+  "      timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer" \
+  $'      timeout 10 systemctl show -p Result bastion-connector-id.timer 2>&1 | tr \'\\n\' \' \' > $D || :\n      timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer'
+idtrow "F8-T1-M17 a disable appended to the enable line is caught" "the enable line has another shape" ci \
+  "tunnel_connector_start warning" "tunnel_connector_start warning; systemctl disable --now bastion-connector-id.timer"
+idtrow "F8-T1-M18 a [Unit] condition on the id service is caught" "bastion-connector-id.service has sections" ci \
+  $'      Type=oneshot\n      ExecStart=/usr/local/sbin/bastion-connector.sh id' $'      Type=oneshot\n      ExecStart=/usr/local/sbin/bastion-connector.sh id\n      [Unit]\n      ConditionPathExists=/nope'
+idtrow "F8-T1-M19 --runtime on the enable line (lost at the next reboot) is caught" "the enable line has another shape" ci \
+  "bastion-connector-id.timer > \$D 2>&1" "bastion-connector-id.timer --runtime > \$D 2>&1"
+idtrow "F8-T1-M20 a state read that can end the boot script is caught" "another line names the id units" ci \
+  "      timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer" \
+  $'      systemctl is-active bastion-connector-id.timer\n      timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer'
+idtrow "F8-T1-M8 must-PASS: RandomizedDelaySec 2h" ok ci "$IDT_SCHED" "${IDT_SCHED/=1h/=2h}"
+
+# F8-T2: the real `id` mode's event, through the real reader. The fakes sit first on the script's PATH (its BCN_TEST
+# seam); the fake curl answers the loopback diag read, records the identity project's POST body and refuses anything else.
+ST="$WORK/st"; mkdir -p "$ST/bin" "$ST/bin-norecord"
+printf '%s\n' 'SENTRY_DSN=https://synthweb@web.sentry.invalid/1' 'SENTRY_ID_DSN=https://synthid@id.sentry.invalid/2' > "$ST/env"
+printf '%s\n' "$PIN" > "$ST/iid"
+cat > "$ST/bin/curl" <<SH
+#!/usr/bin/env bash
+url="" d="" prev=""
+for a in "\$@"; do case "\$a" in *://*) url="\$a" ;; esac; [[ "\$prev" != -d ]] || d="\$a"; prev="\$a"; done
+case "\$url" in
+  http://127.0.0.1:20241/diag/tunnel) printf '{"connectorID":"%s"}' "$CID_B" ;;
+  https://id.sentry.invalid/api/2/store/) printf '%s' "\$d" > "$ST/sent" ;;
+  *) exit 64 ;;
+esac
+SH
+# The host's name is the one bastion.tf gives the server, so a rename there that the reader's filter does not follow is red.
+ST_HOST="$(sed -nE 's/^ *bastion_host_name *= *"([a-z0-9-]+)"$/\1/p' "$ROOT/apps/web-platform/infra/bastion.tf")"
+[[ -n "$ST_HOST" && "$ST_HOST" != *$'\n'* ]] || harness "bastion.tf does not hold exactly one bastion_host_name literal"
+printf '#!/usr/bin/env bash\necho %s\n' "$ST_HOST" > "$ST/bin/hostname"
+chmod +x "$ST/bin/curl" "$ST/bin/hostname"
+cp "$ST/bin/hostname" "$ST/bin-norecord/hostname"
+# st_send <script> <fakes-dir> [extra-event]: the events body Sentry would answer for what the script sent (an extra
+# event goes first), and the sent stage in $ST/stage. 1 when there is no such event, with the reason in $ST/why.
+st_send() {
+  local o rc=0
+  : > "$ST/sent"; : > "$ST/stage"; echo "nothing was sent" > "$ST/why"
+  BCN_TEST=1 BCN_BIN="$2" BCN_ENV="$ST/env" BCN_IID="$ST/iid" BCN_NFT=/dev/null BCN_CA=/dev/null bash "$1" id > "$ST/out" 2>&1 || rc=$?
+  o="$(head -c 300 "$ST/out")"
+  if [[ "$rc" -ne 0 ]]; then echo "$1 id exited $rc: $o" > "$ST/why"; return 1; fi
+  [[ -s "$ST/sent" ]] || return 1
+  if ! jq -er '.tags.stage | strings | select(. != "")' < "$ST/sent" > "$ST/stage" 2>/dev/null; then
+    echo "$1 sent an event with no tags.stage: $(head -c 300 "$ST/sent")" > "$ST/why"; return 1
+  fi
+  jq -c --argjson extra "${3:-[]}" '{data: ($extra + [.tags | {timestamp: "2026-12-09T10:20:00+00:00", stage, host_name, host_id, detail}])}' < "$ST/sent"
+}
+ST_WANT="$CID_B $(date -ud 2026-12-09T10:20:00Z +%s)"
+# strow <label> <script> [fakes-dir] [extra-event]
+strow() {
+  local body
+  if ! body="$(st_send "$2" "${3:-$ST/bin}" "${4:-}")"; then cases=$((cases + 1)); fail "$1 ($(cat "$ST/why"))"; return; fi
+  cgread "$1" "$ST_WANT" 0 200 "$body" "$PIN" "stage%3A$(cat "$ST/stage")%20"
+}
+strow "F8-T2 the stage the host sends is the stage the guard reads" "$BC_SH"
+strow "F8-T2-M5 must-PASS: a newer event of another stage in the same body changes nothing" "$BC_SH" "$ST/bin" \
+  "$(jq -nc --arg h "$PIN" --arg d "connector_id=$CID_X" '[{timestamp: "2026-12-09T10:30:00+00:00", stage: "tunnel_connector_id", host_name: "soleur-bastion", host_id: $h, detail: $d}]')"
+# cg_flip <label> <row-fn> <signature-fn>: on a mutant, the row FAILS and the signature row (what the mutant answers
+# instead) passes, so the red is for the named reason.
+cg_flip() {
+  local r s o="$WORK/flip"
+  cases=$((cases + 1))
+  r="$(passes=0; fails=0; "$2" > "$o.row" 2>&1; printf '%s %s' "$passes" "$fails")"
+  s="$(passes=0; fails=0; "$3" > "$o.sig" 2>&1; printf '%s %s' "$passes" "$fails")"
+  if [[ "$r" == "0 1" && "$s" == "1 0" ]]; then pass "$1"; else fail "$1 (row passes/fails=$r, signature=$s)" "row: $(cat "$o.row") signature: $(cat "$o.sig")"; fi
+}
+if cg_mut "$BC_SH" "$WORK/stmut.sh" "send SENTRY_ID_DSN tunnel_connector info" "send SENTRY_ID_DSN tunnel_conn info"; then
+  st_row_mut() { strow "x" "$WORK/stmut.sh"; }
+  st_sig_mut() { local b; b="$(st_send "$WORK/stmut.sh" "$ST/bin")" && grep -qx tunnel_conn "$ST/stage" && cgread "x" "none" 0 200 "$b" "$PIN"; }
+  cg_flip "F8-T2-M1 a script that sends stage tunnel_conn is caught: the reader answers none" st_row_mut st_sig_mut
+else cases=$((cases + 1)); fail "F8-T2-M1 (the mutation did not land)"; fi
+if cg_mut "$ST/bin/curl" "$ST/bin-norecord/curl" "> \"$ST/sent\"" "> /dev/null" && chmod +x "$ST/bin-norecord/curl"; then
+  st_row_norec() { strow "x" "$BC_SH" "$ST/bin-norecord"; }
+  st_sig_norec() { if [[ "$(strow "x" "$BC_SH" "$ST/bin-norecord")" == *"(nothing was sent)"* ]]; then pass x; else fail x; fi; }
+  cg_flip "F8-T2-M4 a fake curl that records no body is caught: nothing was sent" st_row_norec st_sig_norec
+else cases=$((cases + 1)); fail "F8-T2-M4 (the mutation did not land)"; fi
+if cg_tree "$WORK/cgclock" '      elif [[ "$bt" != - ]] && (( bt >= t0 ))' '      elif false'; then
+  cg_clock_mut() { source "$WORK/cgclock/tests/scripts/lib/bastion-host-replace-gate.sh" >/dev/null 2>&1; r_f8l13; }
+  cg_clock_sig() { source "$WORK/cgclock/tests/scripts/lib/bastion-host-replace-gate.sh" >/dev/null 2>&1
+    cg_at "$CG_T0" "x" 0 "started before its last send"; }
+  cg_flip "F8-L13-M1 the sent-after-census refusal removed is caught by F8-L13: the mutant passes" cg_clock_mut cg_clock_sig
+else cases=$((cases + 1)); fail "F8-L13-M1 (the mutation did not land)"; fi
+
+# ── F8-N (#13918 item 8b): the two reads' retries, real curl through the real bc_curl against a loopback server ─────
+# Each run is `bastion_connector_guard_live bastion <pin>` with only the network replaced: one live connector (web-2's)
+# and the bastion's id sent after it started, so the guard passes only when BOTH reads succeed. The PATH shim maps the two
+# API hosts to loopback and exits 64 on any other URL; --connect-to sends whatever is left to loopback too, so no request
+# can leave this host. The 503 answers carry the 200's body: a guard that ignores the status cannot refuse by luck.
+# The runs are started together (the persistent-503 ones wait 3 s in curl's backoff) and judged after they end.
+NET="$WORK/net"; mkdir -p "$NET/bin"
+printf '%s' "$C_W" > "$NET/census.json"
+SENTRY_DOC "$PIN" "connector_id=$CID_B" > "$NET/sentry.json"
+cat > "$NET/server.py" <<'PY'
+import http.server, os, re, sys, threading
+d = sys.argv[1]
+BODY = {k: open("%s/%s.json" % (d, k), "rb").read() for k in ("census", "sentry")}
+KEY = r"/([a-z0-9-]+)\.(ok|flap|down|cut)\.(ok|flap|down|cut)"
+ROUTE = {"census": re.compile(KEY + r"/census/client/v4/accounts/[0-9a-f]{32}/cfd_tunnel/[0-9a-f-]{36}/connections"),
+         "sentry": re.compile(KEY + r"/sentry/api/0/organizations/jikigai-eu/events/\?query=\S+")}
+seen, lock = {}, threading.Lock()
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        for i, (kind, rx) in enumerate(ROUTE.items()):
+            m = rx.fullmatch(self.path)
+            if m: break
+        else:
+            self.send_error(404); return
+        run, mode = m[1], m[2 + i]
+        with lock:
+            n = seen[run, kind] = seen.get((run, kind), 0) + 1
+            with open("%s/%s.requests" % (d, run), "a") as f: f.write(kind + "\n")
+        body = BODY[kind]
+        self.send_response(503 if mode == "down" or (mode == "flap" and n == 1) else 200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body[:len(body) // 2] if mode == "cut" else body)
+    def log_message(self, *a): pass
+class S(http.server.ThreadingHTTPServer):
+    daemon_threads, request_queue_size = True, 64
+srv = S(("127.0.0.1", 0), H)
+t = threading.Timer(300, os._exit, (1,)); t.daemon = True; t.start()  # outlives a killed suite by at most 300 s
+with open(d + "/port.tmp", "w") as f: f.write(str(srv.server_address[1]))
+os.rename(d + "/port.tmp", d + "/port")
+srv.serve_forever()
+PY
+cat > "$NET/bin/curl" <<'SH'
+#!/usr/bin/env bash
+# The URL is not the last argument (bc_curl appends --config -), so every argument is looked at.
+a=() n=0
+for x in "$@"; do
+  case "$x" in
+    https://api.cloudflare.com/*) x="http://127.0.0.1:$CG_NET_PORT/$CG_NET_KEY/census/${x#https://api.cloudflare.com/}"; n=$((n + 1)) ;;
+    https://de.sentry.io/*) x="http://127.0.0.1:$CG_NET_PORT/$CG_NET_KEY/sentry/${x#https://de.sentry.io/}"; n=$((n + 1)) ;;
+    *://*) exit 64 ;;
+  esac
+  a+=("$x")
+done
+[[ "$n" -eq 1 ]] || exit 64
+exec "$CG_REAL_CURL" "${a[@]}" --connect-to "::127.0.0.1:$CG_NET_PORT"
+SH
+chmod +x "$NET/bin/curl"
+python3 -I "$NET/server.py" "$NET" > "$NET/server.log" 2>&1 &
+CG_SRV_PID=$!
+for _ in $(seq 1 300); do [[ -s "$NET/port" ]] && break; kill -0 "$CG_SRV_PID" 2>/dev/null || break; sleep 0.1; done
+CG_NET_PORT="$(cat "$NET/port" 2>/dev/null)"
+[[ "$CG_NET_PORT" =~ ^[0-9]+$ ]] || harness "the F8-N loopback server did not start within 30 s: $(tail -n 1 "$NET/server.log" 2>/dev/null)"
+export CG_NET_PORT CG_REAL_CURL="$REAL_CURL"
+for u in https://example.invalid/ http://api.cloudflare.com/client/v4/ api.cloudflare.com/client/v4/; do
+  rc=0; CG_NET_KEY=shim.ok.ok "$NET/bin/curl" -sS --max-time 5 "$u" >/dev/null 2>&1 || rc=$?
+  [[ "$rc" -eq 64 ]] || harness "the F8-N curl shim let $u through (rc=$rc, expected 64)"
+done
+CG_NET_PIDS=()
+# cgnet_run <run> <census-mode> <sentry-mode> [library]: start one guard run (ok 200 | flap 503 then 200 | down 503 | cut
+# 200 with half the body); its output, rc and requests land in $NET/<run>.*
+cgnet_run() {
+  ( if [[ -n "${4:-}" ]]; then source "$4" >/dev/null 2>&1; fi
+    rc=0
+    PATH="$NET/bin:$PATH" CG_NET_KEY="$1.$2.$3" CF_API_TOKEN=synthetic0cf0token SENTRY_ACTIONS_RO_TOKEN=synthetic0sentry0token \
+      TUNNEL_ACCOUNT_ID=0123456789abcdef0123456789abcdef TUNNEL_ID=7e570000-0000-4000-8000-000000000001 \
+      bastion_connector_guard_live bastion "$PIN" > "$NET/$1.out" 2>&1 || rc=$?
+    echo "$rc" > "$NET/$1.rc" ) &
+  CG_NET_PIDS+=("$!")
+}
+# cgnet <label> <run> <want-rc> <want-requests> <substring>...
+cgnet() {
+  local label="$1" run="$2" wrc="$3" wreq="$4" out rc req m ok=1
+  shift 4
+  cases=$((cases + 1))
+  out="$(cat "$NET/$run.out" 2>/dev/null)"; rc="$(cat "$NET/$run.rc" 2>/dev/null)"
+  req="$(awk '{ n[$1]++ } END { printf "census=%d sentry=%d", n["census"], n["sentry"] }' "$NET/$run.requests" 2>/dev/null)"
+  for m in "$@"; do [[ "$out" == *"$m"* ]] || ok=0; done
+  if [[ "$rc" == "$wrc" && "$req" == "$wreq" && "$ok" -eq 1 ]]; then pass "$label ($req)"; else fail "$label (want rc=$wrc $wreq naming '$*'; got rc=$rc $req)" "$out"; fi
+}
+# cgnet_mut <run> <census-mode> <sentry-mode> <from> <to>: the same run on a mutated library.
+cgnet_mut() {
+  local lib="$NET/$1.tree/tests/scripts/lib/bastion-host-replace-gate.sh"
+  cg_tree "$NET/$1.tree" "$4" "$5" || return 0   # no output files: cgnetm says the mutation did not land
+  cgnet_run "$1" "$2" "$3" "$lib"
+}
+# cgnetm <label> <run> <row-fn> <mutant-rc> <mutant-requests> <mutant-substring>: the row FAILS on the mutant's run, and
+# the mutant did exactly the named wrong thing.
+cgnetm() {
+  local label="$1" run="$2" row="$3" r s
+  shift 3
+  cases=$((cases + 1))
+  if [[ ! -f "$NET/$run.rc" ]]; then fail "$label (the mutation did not land)"; return; fi
+  r="$(passes=0; fails=0; "$row" "$run" >/dev/null 2>&1; printf '%s %s' "$passes" "$fails")"
+  s="$(passes=0; fails=0; cgnet x "$run" "$@" >/dev/null 2>&1; printf '%s %s' "$passes" "$fails")"
+  if [[ "$r" == "0 1" && "$s" == "1 0" ]]; then pass "$label (rc=$1 $2)"
+  else fail "$label (row passes/fails=$r, signature=$s)" "$(cat "$NET/$run.out" "$NET/$run.requests" 2>/dev/null)"; fi
+}
+NET_PASS="PASS — bastion holds no live connector (the one live connector started before its last send)"
+r_n1c() { cgnet "F8-N1 census: 503 then 200 is retried once and judged" "$1" 0 "census=2 sentry=1" "$NET_PASS"; }
+r_n1s() { cgnet "F8-N1 sentry: 503 then 200 is retried once and judged" "$1" 0 "census=1 sentry=2" "$NET_PASS"; }
+r_n2c() { cgnet "F8-N2 census: a persistent 503 with a valid body refuses after three requests" "$1" 1 "census=3 sentry=0" "CENSUS UNREADABLE" "cause=http_503 client_rc=0 (curl retries, up to twice"; }
+r_n2s() { cgnet "F8-N2 sentry: a persistent 503 with a valid body refuses after three requests" "$1" 1 "census=1 sentry=3" "BASTION ID UNREAD" "cause=http_503"; }
+r_n3c() { cgnet "F8-N3 census: a 200 with a cut body refuses after exactly one request" "$1" 1 "census=1 sentry=0" "CENSUS UNREADABLE" "(http=200," "cause=http_200 client_rc=18"; }
+r_n3s() { cgnet "F8-N3 sentry: a 200 with a cut body refuses after exactly one request" "$1" 1 "census=1 sentry=1" "BASTION ID UNREAD" "cause=http_200_or_no_data_array client_rc=18"; }
+r_n4() { cgnet "F8-N4 must-PASS: a first 200 is read with exactly one request each" "$1" 0 "census=1 sentry=1" "$NET_PASS"; }
+cgnet_run n1c flap ok; cgnet_run n1s ok flap
+cgnet_run n2c down ok; cgnet_run n2s ok down
+cgnet_run n3c cut ok;  cgnet_run n3s ok cut
+cgnet_run ok ok ok
+# --max-time bounds each attempt (--retry-max-time only the start of the last): dropped or changed, the anchor does not land.
+NC='--max-time 20 --retry 2 --retry-max-time 60 -o "$out"'; NS='--max-time 20 --retry 2 --retry-max-time 60 -o "$tmp"'
+cgnet_mut m1c flap ok "$NC" "${NC/--retry 2 /}"
+cgnet_mut m1s ok flap "$NS" "${NS/--retry 2 /}"
+cgnet_mut m2c cut ok "$NC" "--retry-all-errors $NC"
+cgnet_mut m2s ok cut "$NS" "--retry-all-errors $NS"
+cgnet_mut m3c down ok '  if [[ "$code" != 200 ]]; then echo' $'  code=200\n  if [[ "$code" != 200 ]]; then echo'
+NS_CODE='  if [[ "$code" != 200 ]] || ! jq -e '"'.data | arrays'"' < "$tmp" >/dev/null 2>&1; then'
+cgnet_mut m3s ok down "$NS_CODE" "${NS_CODE/'[[ "$code" != 200 ]] || '/}"
+wait "${CG_NET_PIDS[@]}"
+kill "$CG_SRV_PID" 2>/dev/null; wait "$CG_SRV_PID" 2>/dev/null; CG_SRV_PID=""
+r_n1c n1c; r_n1s n1s; r_n2c n2c; r_n2s n2s; r_n3c n3c; r_n3s n3s; r_n4 ok
+cgnetm "F8-N-M1 census: --retry 2 removed is caught (one request, refused)" m1c r_n1c 1 "census=1 sentry=0" "CENSUS UNREADABLE" "cause=http_503"
+cgnetm "F8-N-M1 sentry: --retry 2 removed is caught (one request, refused)" m1s r_n1s 1 "census=1 sentry=1" "BASTION ID UNREAD" "cause=http_503"
+cgnetm "F8-N-M2 census: --retry-all-errors is caught (the cut body asked for three times)" m2c r_n3c 1 "census=3 sentry=0" "CENSUS UNREADABLE"
+cgnetm "F8-N-M2 sentry: --retry-all-errors is caught (the cut body asked for three times)" m2s r_n3s 1 "census=1 sentry=3" "BASTION ID UNREAD"
+cgnetm "F8-N-M3 census: an ignored status is caught (a persistent 503 passes)" m3c r_n2c 0 "census=3 sentry=1" "$NET_PASS"
+cgnetm "F8-N-M3 sentry: an ignored status is caught (a persistent 503 passes)" m3s r_n2s 0 "census=1 sentry=3" "$NET_PASS"
+# The .data shape check: a cut body is refused further down anyway, so only an object shows its removal.
+if cg_tree "$WORK/cgdata" "$NS_CODE" '  if [[ "$code" != 200 ]]; then'; then
+  cg_data_mut() { source "$WORK/cgdata/tests/scripts/lib/bastion-host-replace-gate.sh" >/dev/null 2>&1; r_f8r12; }
+  cg_data_sig() { source "$WORK/cgdata/tests/scripts/lib/bastion-host-replace-gate.sh" >/dev/null 2>&1; cgread "x" "none" 0 200 '{"data":{}}' "$PIN"; }
+  cg_flip "F8-N-M4 the Sentry read's .data array check removed is caught by F8-R12: the mutant answers none" cg_data_mut cg_data_sig
+else cases=$((cases + 1)); fail "F8-N-M4 (the mutation did not land)"; fi
 
 # ── The route sweep (Guard 4 assembly; mutation 4): every workflow job that replaces hcloud_server.bastion or a
 # var.web_hosts server (hcloud_server.web[...]) calls bastion_connector_guard_live, or runs the library as the command
@@ -988,15 +1356,16 @@ prow "F8-P15 a plan that is not a file here refuses" 1 "is not a file here" 0
 pgsrc() { # <json> <census-code> <census-body> -> out: the guard's output plus CENSUS/JUDGE call lines
   local j="$1" c="$2" b="$3"
   out="$( cd "$PG/run" && source "$GATE" && PATH="$PG/bin:$PATH" && PG_LOG="$PG/log" && PG_JSON="$j" && export PG_LOG PG_JSON &&
+    date() { echo "CLOCK" >&2; [[ "$*" == +%s ]] && echo 1800000000; } &&
     _bhrg_cg_census() { printf '%s' "$b" > "$1"; echo "CENSUS" >&2; echo "$c"; } &&
-    _bhrg_cg_judge() { echo "JUDGE $2 $3 code=$4"; [[ "${PG_JUDGE_RC:-0}" -eq 0 ]]; } &&
+    _bhrg_cg_judge() { echo "JUDGE $2 $3 code=$4 epoch=${6:-missing}"; [[ "${PG_JUDGE_RC:-0}" -eq 0 ]]; } &&
     bastion_connector_guard_plan tfplan 2>&1 )"; rc=$?
 }
 J_MODB="$(pg_rc modb "$(pg_srv bastion - '["delete"]' 4242 module.edge)")"
 cases=$((cases + 1)); o="$( (source "$GATE" && bastion_connector_plan_targets "$J_MODB") 2>&1)"
 if [[ "$o" == "bastion 4242" ]]; then pass "F8-P16 a module-prefixed hcloud_server.bastion delete is a candidate, pinned to change.before.id"; else fail "F8-P16" "$o"; fi
 pgsrc "$J_W2" 200 "$C_WB"
-cases=$((cases + 1)); if [[ "$rc" -eq 0 && "$(grep -c '^CENSUS$' <<<"$out")" -eq 1 && "$(grep -c '^JUDGE ' <<<"$out")" -eq 1 && "$out" == *"JUDGE web-2 - code=200"* ]]; then pass "F8-P17 one candidate: the census read once, the host judged once as web-2 -"; else fail "F8-P17 rc=$rc" "$out"; fi
+cases=$((cases + 1)); if [[ "$rc" -eq 0 && "$(grep -c '^CENSUS$' <<<"$out")" -eq 1 && "$(grep -c '^JUDGE ' <<<"$out")" -eq 1 && "$out" == *"JUDGE web-2 - code=200 epoch=1800000000"* && "$(grep -xE 'CLOCK|CENSUS' <<<"$out" | paste -sd'|')" == "CLOCK|CENSUS" ]]; then pass "F8-P17 one candidate: the clock, then the census once, then the host judged once as web-2 - with that time"; else fail "F8-P17 rc=$rc" "$out"; fi
 PG_JUDGE_RC=1 pgsrc "$J_W2" 200 "$C_W"
 cases=$((cases + 1)); if [[ "$rc" -eq 1 ]]; then pass "F8-P18 a refusing judge refuses the plan"; else fail "F8-P18 rc=$rc" "$out"; fi
 J_TWO="$(pg_rc two "$(pg_srv bastion - '["delete","create"]' 4242),$(pg_srv web web-2 '["create","delete"]' 7)")"
@@ -1147,15 +1516,6 @@ if n == [1, 0]: print(g)
 elif n == [0, 1]: print(c)
 PY
 }
-gmut_apply() {
-  python3 - "$1" "$2" "$3" "$4" <<'PY'
-import sys
-s, d, a, b = sys.argv[1:]
-t = open(s).read()
-if t.count(a) != 1: sys.exit(1)
-open(d, "w").write(t.replace(a, b))
-PY
-}
 GMUT=0
 gmut_fn() { (source "$GMUT_DIR/bastion-host-replace-gate.sh" && bastion_host_replace_gate "$@"); }
 gmut_build() { # <from> <to> -> sets GMUT_D (scratch dir) or returns 1 (did not land)
@@ -1164,8 +1524,7 @@ gmut_build() { # <from> <to> -> sets GMUT_D (scratch dir) or returns 1 (did not 
   target=""
   [[ "$GATE_PRESENT" == 1 ]] && target="$(gmut_target "$from")"
   [[ -n "$target" ]] || return 1
-  gmut_apply "$target" "$WORK/gmut$GMUT.sh" "$from" "$to" || return 1
-  cmp -s "$target" "$WORK/gmut$GMUT.sh" && return 1   # the mutant must differ from its source
+  cg_mut "$target" "$WORK/gmut$GMUT.sh" "$from" "$to" || return 1
   if [[ "$target" == "$GATE" ]]; then scratch_gate "$GMUT_D" "$WORK/gmut$GMUT.sh"; else scratch_gate "$GMUT_D" "$GATE" "$WORK/gmut$GMUT.sh"; fi
   cp "$ROOT/tests/scripts/lib/bastion-resources.txt" "$GMUT_D/"
 }
@@ -1338,6 +1697,21 @@ control "cgrow: RED wanted, the guard passed" cgrow "ctl" RED "$SOLE" web-2 - 20
 control "cgrow: PASS wanted, the guard refused" cgrow "ctl" PASS "inert" web-2 - 503 x none
 control "cgrow: right verdict, wrong message" cgrow "ctl" RED "IDENTITY UNREADABLE" web-2 - 200 "$C_W" "$CID_B"
 control "cglive: the wanted calls differ" cglive "ctl" 0 "recovery" "census" bastion none
+# cgread checks three things, so each has its own line.
+control "cgread: a wanted URL substring is absent" cgread "ctl" "none" 0 200 '{"data":[]}' "$PIN" "NO-SUCH-URL-SUBSTRING"
+control "cgread: wrong output" cgread "ctl" "unread" 0 200 '{"data":[]}' "$PIN"
+control "cgread: wrong rc" cgread "ctl" "none" 1 200 '{"data":[]}' "$PIN"
+control "idtrow: ok wanted, the timer fires too rarely" idtrow "ctl" ok ci "$IDT_SCHED" "${IDT_SCHED/=daily/=weekly}"
+control "idtrow: a refusal for another reason" idtrow "ctl" "unknown period" ci "$IDT_SCHED" "${IDT_SCHED/=1h/=25h}"
+control "strow: the host sends another stage" strow "ctl" "$WORK/stmut.sh"
+control "cgnet: a request too many" cgnet "ctl" ok 0 "census=1 sentry=2" "$NET_PASS"
+control "cgnet: wrong rc" cgnet "ctl" ok 1 "census=1 sentry=1" "$NET_PASS"
+control "cgnet: right verdict, wrong message" cgnet "ctl" ok 0 "census=1 sentry=1" "NO-SUCH-SUBSTRING"
+control "cgnetm: a run on which the row still passes" cgnetm "ctl" ok r_n4 0 "census=1 sentry=1" "$NET_PASS"
+control "cgnetm: the row fails, but not in the named way" cgnetm "ctl" ok r_n2c 0 "census=9 sentry=9" "$NET_PASS"
+control "cg_flip: a mutant on which the row still passes" cg_flip "ctl" r_f8r12 r_f8r12
+ctl_red() { fail "ctl"; }
+control "cg_flip: the row fails, but not in the named way" cg_flip "ctl" ctl_red ctl_red
 control "cgmrow: a behaviour-identical mutant SURVIVES" cgmrow "ctl" '  if [[ "$n" -ge 2 ]]; then' \
   '  if [[ "$n" -gt 1 ]]; then' r_f815 r_f830
 control "swrow: a workflow without the call read as clean" swrow "ctl" "$SW/a" clean
@@ -1348,7 +1722,7 @@ if h1_ok "$(h1_replay "$GATE_FN")"; then
 fi
 
 echo
-MIN_CASES=339  # #13894 review round 2: 313 -> 339, F8-P1..P21 and F8-X1..X5 (ruling E, the plan guard and the executed rows); 300 -> 313, F8-I1..I5, the identity control and 7 identity mutations (ruling A); #13894 review: 280 -> 300, F8-O1 x3, F8-26..34, L9-L12, R11, G4-M6..M8; #12867 C-a: 223 -> 280, the F8 / Guard 4 rows (F8-1..25, L1-L8, R1-R10, G4-M1/M2/M3/M5, F8-H1, S1-S6, E1-E3); measured 2026-12-08 (#12867 J-a review D1: 233 -> 223, R10-4/R10-6, R10-T1..T6 and M50/M51 deleted); 2026-12-07 (#12867 J-a: 211 -> 233, the R10, TOCTOU re-check and DR-1 rows and M50/M51; 2026-11-29 #13113: 195 -> 211, the Guard 2 heartbeat rows and M44-M49; 2026-11-28 H3; round 3: 193, the live-binding rows and M28-M43; review: 121 -> 136, the Guard 2 grep rows moved to the workflow suite, Q-R1/Q-R2/B5/B6 rows and mutations added; round 2: 144, the before.firewall_id rows and M26/M27)
+MIN_CASES=383  # measured 2026-12-27 (#13918 review): 367 -> 383, F8-L13, F8-L13-M1, F8-L14..L16, F8-T1-M10..M20; (#13918 items 1, 2, 7, 8b): 339 -> 367, F8-T1 and its 9 mutants, F8-T2 and its 3, F8-N1..N4 (7 rows) and 7 mutants, F8-R12, less F8-24 (the same call as F8-9); #13894 review round 2: 313 -> 339, F8-P1..P21 and F8-X1..X5 (ruling E, the plan guard and the executed rows); 300 -> 313, F8-I1..I5, the identity control and 7 identity mutations (ruling A); #13894 review: 280 -> 300, F8-O1 x3, F8-26..34, L9-L12, R11, G4-M6..M8; #12867 C-a: 223 -> 280, the F8 / Guard 4 rows (F8-1..25, L1-L8, R1-R10, G4-M1/M2/M3/M5, F8-H1, S1-S6, E1-E3); measured 2026-12-08 (#12867 J-a review D1: 233 -> 223, R10-4/R10-6, R10-T1..T6 and M50/M51 deleted); 2026-12-07 (#12867 J-a: 211 -> 233, the R10, TOCTOU re-check and DR-1 rows and M50/M51; 2026-11-29 #13113: 195 -> 211, the Guard 2 heartbeat rows and M44-M49; 2026-11-28 H3; round 3: 193, the live-binding rows and M28-M43; review: 121 -> 136, the Guard 2 grep rows moved to the workflow suite, Q-R1/Q-R2/B5/B6 rows and mutations added; round 2: 144, the before.firewall_id rows and M26/M27)
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'test-bastion-host-replace-gate: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1
