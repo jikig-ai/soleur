@@ -426,15 +426,19 @@ The review of `cdab1eb574` (nine seats, no P1, three P2) changed this plan's res
 | Finding | Change |
 |---|---|
 | The runbook's "deletion check" named nothing to check (P2) | CLO text at the start of section 3, with the command and what each answer means |
-| A run still waiting for its click could publish after a deletion on the old go (P2) | CLO texts in section 3 and in steps 3 and 4 of the last section: cancel such runs |
-| `INIT left=` was also printed when the stub's own reading failed (P2) | the stub prints every `GIT_*` name with its value for init, fetch and checkout, and the test expects the three known ones each time |
+| A run still waiting for its click could publish after a deletion on the old go (P2) | CLO texts in section 3, case 4 and step 3 of the last section: cancel every run that has not ended. One narrow risk is accepted there: a deletion during the wait that nobody notices before the click |
+| `INIT left=` was also printed when the stub's own reading failed (P2) | the stub prints every `GIT_*` name with its value for init, fetch and checkout, and for the clone of `--check-upstream`; the test expects the three known ones each time |
 | Case 4 named the action before its `public` exception; the last section did not list that way in; step 3 could end at a zot with no copy | CLO texts |
-| No row had an unclassified row and an untrusted scan together | row `placement-ignored`; `placement` names every count; `MIN_TESTS` 706 |
+| No row had an unclassified row and an untrusted scan together | row `placement-ignored` |
+| Swapped counts in the build's printed line could stay unseen | `placement` and `gating` name every count; new row `medium`; `MIN_TESTS` 709 |
 | ADR-207 did not mention the array form | one sentence for both forms |
-| What the release guard does not read was not written at the guard | one comment line there |
+| What the release guard does not read was not written at the guard | a comment there |
+| Small points | the traced shell gets no credential-named variable; `Job` has a `with`; an unnamed step is named as such; a ledger comment names the workflow |
+| Left as they are | the runbook's loop when only the access is missing (nothing is written; the watcher and `mode=verify` lead to case 4); case 4 without a branch for other answers (section 3 and case 8 have one); the repeated words in case 1 |
 
-Mutations: R1 the script does not unset `GIT_*`; R2 it does not set `GIT_CONFIG_GLOBAL` and the other two; R3 the variables return after `git init`;
-R4 the split reads `error` only when the scan is otherwise trusted.
+Mutations: R1 the script does not unset `GIT_*` (10c again, on the new stub); R1b the unset loop's reader is missing; R2 it does not set `GIT_CONFIG_GLOBAL` and the other two; R3 the variables return after `git init`;
+R4 the split reads `error` only when the scan is otherwise trusted; R5 the unset and the export stand just above `git init`; R6 `medium` and `negligible`
+are swapped where the script reads the counts.
 
 ## Acceptance Criteria
 
@@ -454,8 +458,10 @@ R4 the split reads `error` only when the scan is otherwise trusted.
       Record on #14436 that the package was deleted because it was public, or that nobody knows why it was deleted, and the time from the push to the deletion, as far as it is known.
       Record the ruling on #14436 too, before that write.
       If it says `public`, go to the last section. If it says `private`, only the access is missing: do the last part of step 4 below.
-      Then do the deletion check, before you ask for a go and again before a re-run of `publish-ghcr`. Read the package with an organisation owner's token (the command of case 4 in "Lost copy or tamper?"). `private`: go on. `public`: go to the last section. HTTP 404 with that token: the package was deleted, and the engine would still push. Ask the owner why, and look on #14436 for the record. Any other answer: stop and ask the CTO agent. A reason nobody knows counts as public (CLO ruling of 2026-12-27, #14828). Record the reason and the ruling as in step 4 of the last section.
-      at the start of this section. After such a deletion, also cancel a run that still waits for its click (`gh run cancel <run-id>`): the old go does not cover it.
+      Then do the deletion check, before you ask for a go and again before a re-run of `publish-ghcr`. Read the package with an organisation owner's token (the command of case 4 in "Lost copy or tamper?"). `private`: go on. `public`: go to the last section. HTTP 404 with that token: the package was deleted, and the engine would still push. Ask the owner why, and look on #14436 for the record. Any other answer: stop and ask the CTO agent. A reason nobody knows counts as public (CLO ruling of 2026-12-27, #14828). A known reason other than "public" needs no ruling, but the pin's copy is gone too: do "A lost copy of the pin" first, unless its step 5 sent you here. Record the reason, and any ruling, as in step 4 of the last section.
+      at the start of this section. After such a deletion, also cancel every `mode=mirror` run that has not ended (`gh run cancel <run-id>`): the old go does not cover it.
+      deleted: cancel every `mode=mirror` run that has not ended (`gh run cancel <run-id>`), then go on to case 6 or 7
+      Only an organisation owner's token tells them apart, and read access to packages is enough:
       3. Cancel every `mode=mirror` run that has not ended (`gh run cancel <run-id>`). Then the owner deletes the package.
       before anything is written to GHCR again, by a run, a re-run or by hand
       or the command of case 4 in "Lost copy or tamper?" answers `public`. This section is about that package only. Any other `stage=visibility` line alone proves nothing about this
@@ -466,10 +472,10 @@ R4 the split reads `error` only when the scan is otherwise trusted.
       [[ "$rb" != *'Nothing is lost.'* && "$rb" != *'If it was public, the CLO ruling'* ]] || echo "OLD TEXT LEFT"
       ```
 
-- [ ] AC2. Mutations 3a, 3b, 10a, 10b, 10c and R1 to R3 (see "Changes from the review") each turn `iron-proxy-image-pin.test.ts` red, and the unmutated file passes 520 tests. `test/eslint-config.test.ts` passes
+- [ ] AC2. Mutations 3a, 3b, 10a, 10b, 10c, R1 to R3 and R5 (see "Changes from the review") each turn `iron-proxy-image-pin.test.ts` red, and the unmutated file passes 520 tests. `test/eslint-config.test.ts` passes
       and `tsc` reports nothing for the file.
 - [x] AC3. A build scan with `unclassified_rows` prints `gating_binary=error gating_userland=error`, for a 0 and for a real count;
-      `scheduled-egress-injector-watch.test.sh` passes 706. Mutations 4a, 4b, 4c and R4 turn it red.
+      `scheduled-egress-injector-watch.test.sh` passes 709. Mutations 4a, 4b, 4c, R4 and R6 turn it red.
 - [x] AC4. `battery-tag-authorship.test.sh` passes 15 and `battery-tag-authorship-mutations.test.sh` passes 20.
       (Counts as of `cb6b2bebf1`. After a sync with `main`: every test passes and none is skipped.)
 - [ ] AC5. `git diff --name-only origin/main...HEAD` lists the seven files above and `knowledge-base/project/` only. No pin, recipe or workflow file.

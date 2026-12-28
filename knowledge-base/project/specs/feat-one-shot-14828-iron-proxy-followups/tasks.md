@@ -16,7 +16,7 @@ The exact edits are in the plan, "Exact edits".
 
 ## 2. Tests first, then the script
 
-- [x] 2.1 Item 4: the `unclassified` and `placement` rows and `MIN_TESTS=703`; see them fail
+- [x] 2.1 Item 4: the `unclassified` and `placement` rows and `MIN_TESTS=703` (709 after the review); see them fail
 - [x] 2.2 Item 4: the new line in `scripts/iron-proxy-build.sh`; see them pass
 - [x] 2.3 Item 3: `with.outputs` and the parsed `docker_image` in `iron-proxy-image-pin.test.ts`
 - [x] 2.4 Item 10: the stub prints every `GIT_*` name left

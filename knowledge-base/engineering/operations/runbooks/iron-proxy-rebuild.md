@@ -180,7 +180,8 @@ gh api --paginate "$E/deployment-branch-policies" --jq '[.branch_policies[].name
 Then do the deletion check, before you ask for a go and again before a re-run of `publish-ghcr`. Read the package with an organisation owner's
 token (the command of case 4 in "Lost copy or tamper?"). `private`: go on. `public`: go to the last section. HTTP 404 with that token: the package
 was deleted, and the engine would still push. Ask the owner why, and look on #14436 for the record. Any other answer: stop and ask the CTO agent.
-A reason nobody knows counts as public (CLO ruling of 2026-12-27, #14828). Record the reason and the ruling as in step 4 of the last section.
+A reason nobody knows counts as public (CLO ruling of 2026-12-27, #14828). A known reason other than "public" needs no ruling, but the pin's
+copy is gone too: do "A lost copy of the pin" first, unless its step 5 sent you here. Record the reason, and any ruling, as in step 4 of the last section.
 
 If the GHCR package was deleted because it was public, or nobody knows why it was deleted, a CLO ruling (L6 (b), R-L8) comes before the
 go. Until then nothing is written to GHCR, by a run, a re-run or by hand.
@@ -204,7 +205,7 @@ gh run view <run-id> --log-failed
 A line with `reason=identity_mismatch`, `reason=not_verified` or `already holds` always goes to "Possible tamper". For every other line,
 `reason=incomplete` included, the line's own instruction wins over this table. "Re-run" means `gh run rerun <run-id> --failed`; the same go covers it,
 unless the GHCR package was deleted after that go: then do not re-run, but dispatch a new `mode=mirror` run, with a new go, after the deletion check
-at the start of this section. After such a deletion, also cancel a run that still waits for its click (`gh run cancel <run-id>`): the old go does not cover it.
+at the start of this section. After such a deletion, also cancel every `mode=mirror` run that has not ended (`gh run cancel <run-id>`): the old go does not cover it.
 
 | Job and stage | State at the registries | Do |
 |---|---|---|
@@ -271,9 +272,9 @@ line says `visibility=private` or `visibility is 'public'`, skip case 1. Take th
    and the CLO agent both facts at once.
 3. **Public:** `visibility is 'public'`. See the last section.
 4. **The package cannot be read:** `stage=visibility ... reads absent`, whatever the other GHCR lines say. It is deleted, or this repository has no
-   access to it. Only an organisation owner's token tells them apart: `gh api --paginate /orgs/jikig-ai/packages/container/iron-proxy --jq .visibility`.
+   access to it. Only an organisation owner's token tells them apart, and read access to packages is enough: `gh api --paginate /orgs/jikig-ai/packages/container/iron-proxy --jq .visibility`.
    If it says `public`, go to the last section. If it says `private`, only the access is missing: do the last part of step 4 below. HTTP 404 **with that token** means that the package is
-   deleted: go on to case 6 or 7 and read GHCR as `reason=absent`. With any other token, 404 proves nothing.
+   deleted: cancel every `mode=mirror` run that has not ended (`gh run cancel <run-id>`), then go on to case 6 or 7 and read GHCR as `reason=absent`. With any other token, 404 proves nothing.
 5. **No verdict yet:** `stage=bridge`, `stage=setup`, `reason=infra`, `reason=timeout`, `reason=incomplete`, or any other `stage=visibility` line.
    Run it again. `reason=incomplete` that repeats is a possible tamper; for another line that repeats, ask the CTO agent.
 6. **Lost copy:** one registry has the right digest with a valid signature, and the other reads `reason=absent`; or the other is zot and

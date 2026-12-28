@@ -3307,15 +3307,16 @@ describe("Guard B1 — a recipe is complete and names what it builds (#14436)", 
       );
       for (const t of ["docker", "git"]) chmodSync(path.join(bin, t), 0o755);
       const caller = path.join(dir, "caller");
-      const r = spawnSync("bash", [BUILD_SCRIPT, "--recipe", entries[0].name.replace(/\.env$/, ""), "--out", path.join(dir, "out")], {
-        encoding: "utf8",
-        timeout: 15_000,
-        env: cleanEnv({ PATH: `${bin}:${process.env.PATH}`, GIT_DIR: caller, GIT_WORK_TREE: caller, GIT_INDEX_FILE: path.join(caller, "index"), GIT_COMMON_DIR: caller, GIT_CONFIG_GLOBAL: path.join(caller, "gitconfig"), GIT_PLANTED: "x" }),
-      });
+      const env = cleanEnv({ PATH: `${bin}:${process.env.PATH}`, GIT_DIR: caller, GIT_WORK_TREE: caller, GIT_INDEX_FILE: path.join(caller, "index"), GIT_COMMON_DIR: caller, GIT_CONFIG_GLOBAL: path.join(caller, "gitconfig"), GIT_PLANTED: "x" });
+      const tag = entries[0].name.replace(/\.env$/, "");
+      const r = spawnSync("bash", [BUILD_SCRIPT, "--recipe", tag, "--out", path.join(dir, "out")], { encoding: "utf8", timeout: 15_000, env });
       const ours = "GITENV GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0";
       expect(r.stderr.split("\n").filter((l) => l.startsWith("GITENV")), "init, fetch and checkout").toEqual([ours, ours, ours]);
       expect(r.stderr).toMatch(/stage=source could not check out/);
-      expect(existsSync(caller)).toBe(false);
+      // The merge-base calls send stderr to /dev/null, so only the clone is seen.
+      const up = spawnSync("bash", [BUILD_SCRIPT, "--check-upstream", tag], { encoding: "utf8", timeout: 15_000, env });
+      expect(up.stderr.split("\n").filter((l) => l.startsWith("GITENV")), "the clone of --check-upstream").toEqual([ours]);
+      expect(up.stdout).toContain("IRON_PROXY_UPSTREAM_OK");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -3638,8 +3639,9 @@ const injectorActions = (file: string) => (file === path.basename(WORKFLOW) ? MI
 // The release job reads the published, private image. No step but the fetch, the build and the two failure notices may
 // name the folder or the fetch step, no step may use another action, and the one upload holds only the release-outputs file.
 const RELEASE_ACTIONS = ["./.github/actions/cf-tunnel-registry-bridge", "./.github/actions/notify-ops-email", "actions/checkout", "actions/upload-artifact", "docker/build-push-action", "docker/login-action", "docker/setup-buildx-action", "dopplerhq/cli-action", "sigstore/cosign-installer"];
-// The build puts the binary into the application image, so its tags are read too, and no step may set its own outputs.
-// Not read here: what a `run` line copies, a job that calls another workflow, job outputs, and the default of the docker_image input.
+// The build puts the binary into the application image, so its tags are read too, and no step may have a `with.outputs`.
+// Not read here: a `run` line that pushes an image by itself, an input name in another letter case, a job that calls another
+// workflow, job outputs, and the default of the docker_image input.
 const RELEASE_TAGS = ["${{ inputs.docker_image }}:v${{ steps.version.outputs.next }}", "${{ inputs.docker_image }}:${{ github.sha }}", "${{ github.ref == 'refs/heads/main' && format('{0}:latest', inputs.docker_image) || '' }}"];
 const RELEASE_FETCH_STEPS = ["Fetch and verify the egress injector binary", "Build and push Docker image", "Email notification (release FAILED)", "Post to Slack (release BLOCKED)"];
 function releaseCopyProblems(text: string): string[] {

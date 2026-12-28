@@ -1175,7 +1175,8 @@ cp -R "$REPO_ROOT/apps/web-platform/infra/iron-proxy-build" "${CHECKED_TREE}/app
 sed -i -E "s|^INDEX_DIGEST=.*|INDEX_DIGEST=${LAYOUT_INDEX}|" "${CHECKED_TREE}/apps/web-platform/infra/iron-proxy-build/${CANDIDATE}.env"
 BUILD_SCRIPT="${CHECKED_TREE}/scripts/iron-proxy-build.sh" \
   build_scan_case checked 0 "IRON_PROXY_SCAN_DONE tag=${CANDIDATE//./\\.} index=${LAYOUT_INDEX} digest=checked ${SCAN_ZERO} go_modules=1 system_packages=1"
-build_scan_case gating 1 "${SCAN_FAIL}gating total=5 critical=2 high=3 medium=0 .*" grype.json "$(cat "${PLANTED}/scan-split.json")"
+build_scan_case gating 1 "${SCAN_FAIL}gating total=5 critical=2 high=3 medium=0 low=0 negligible=0 unknown=0 fixable_critical=2 fixable_high=2 fixable_unknown=0 unclassified=0 gating_binary=2 gating_userland=2 go_modules=1 system_packages=1" grype.json "$(cat "${PLANTED}/scan-split.json")"
+build_scan_case medium 0 "IRON_PROXY_SCAN_DONE tag=${CANDIDATE//./\\.} index=${LAYOUT_INDEX} digest=not_checked total=3 critical=0 high=0 medium=2 low=0 negligible=1 unknown=0 fixable_critical=0 fixable_high=0 fixable_unknown=0 unclassified=0 gating_binary=0 gating_userland=0 go_modules=1 system_packages=1" grype.json "$(cat "${PLANTED}/scan-medium.json")"
 build_scan_case deb 1 "${SCAN_FAIL}gating total=1 .* gating_binary=0 gating_userland=1 .*" grype.json "$(cat "${PLANTED}/scan-deb.json")"
 build_scan_case unclassified 1 "${SCAN_FAIL}unclassified_rows total=1 .* unclassified=1 gating_binary=error gating_userland=error go_modules=1 system_packages=1" grype.json "$(cat "${PLANTED}/scan-unclassified.json")"
 # A real count in the split is no better: the fixable critical stays in its own count, and the split still reads error.
@@ -1439,6 +1440,7 @@ fi
 # 277 -> 491: the scanner canary, the package listing, the -soleur.N tag, the release review and the Grype pin (#14436).
 # 491 -> 642: the scanner's settings, unknown fix states, hidden findings, the unreviewed count and the build's refusals (#14436).
 # 642 -> 700: the scanner's own alert, Go's own library in the canary, a marked prerelease and more build refusals (#14436).
-# 700 -> 706: the build's scan with a fixable finding next to rows in no known place, alone and with a hidden finding (#14828).
-MIN_TESTS=706
+# 700 -> 709: the build's scan with a fixable finding next to rows in no known place, alone and with a hidden finding, and with
+# findings that do not gate (#14828).
+MIN_TESTS=709
 print_results "$MIN_TESTS"

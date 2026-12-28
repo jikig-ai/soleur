@@ -16,7 +16,7 @@
 
 - Runbook items 1 and 2 use the CLO wording of the issue word for word.
 - Ruled by CLO agent, 2026-12-28: four more runbook sentences (A to D); E is left out and noted on #14436.
-- Item 4 gets an extra placement row, so the watcher suite floor goes from 700 to 703.
+- Item 4 gets an extra placement row, so the watcher suite floor goes from 700 to 703 (709 after the review).
 - Item 7 says one or two more places, measured on the guard's own function.
 - Item 6 needs no change.
 
