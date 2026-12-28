@@ -210,6 +210,7 @@ describe("redactOutputForDisplay", () => {
     ["a flag behind a bare ESC", `${ESC}--token hunter2hunter2`],
     ["a name behind a cut code, with a coloured token before it", `${ESC}[31m${GHS} ${ESC}[Authorization: Bearer hunter2hunter2`],
     ["a token split by a code that ends in a digit", `${slack.slice(0, 4)}${ESC}8${slack.slice(4)}`],
+    ["a coloured name with a coloured value: the readings have different pieces", `${ESC}[1mGH_TOKEN=${ESC}[0mhunter2hunter2 end`],
     ["a link code", `see ${ESC}]8;;https://a.example${ESC}\\\\here${ESC}]8;;${ESC}\\\\`],
   ])("%s: not safe to judge, so only that line is hidden", (_name, line) => {
     expect(redactOutputForDisplay(`before\n${line}\nafter`)).toBe("before\n[line hidden]\nafter");
