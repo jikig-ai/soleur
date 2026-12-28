@@ -9,8 +9,8 @@
  *  2. EMIT-boundary transform (AC4/AC6): the dispatcher redacts the
  *     command/output AND byte-caps the output (per-chunk + per-command)
  *     with a `[… truncated]` marker. The transform is the composition of
- *     the exported `capUtf8Bytes` + `redactCommandForDisplay` used at the
- *     `command_stream` emit site. Asserts no secret substring survives and
+ *     the exported `capUtf8Bytes` + `redactCommandForDisplay` (command) or
+ *     `redactOutputForDisplay` (output) used at the `command_stream` emit site. Asserts no secret substring survives and
  *     the capped payload length ≤ cap + marker.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -32,7 +32,7 @@ import {
   COMMAND_STREAM_TOTAL_CAP_BYTES,
   COMMAND_STREAM_TRUNCATION_MARKER,
 } from "@/server/cc-dispatcher";
-import { redactCommandForDisplay } from "@/lib/safety/redaction-allowlist";
+import { redactCommandForDisplay, redactOutputForDisplay } from "@/lib/safety/redaction-allowlist";
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
@@ -247,7 +247,7 @@ describe("command_stream RUNNER forwarding (AC5)", () => {
 
 describe("command_stream EMIT-boundary transform (AC4/AC6)", () => {
   // The emit site applies: capUtf8Bytes(chunk) → capUtf8Bytes(total) →
-  // redactCommandForDisplay → marker. These assertions pin that contract.
+  // redactCommandForDisplay (command) or redactOutputForDisplay (output) → marker. These assertions pin that contract.
 
   it("AC4 — a command carrying a `ghs_` token is redacted before emit", () => {
     const raw = `git clone https://x-access-token:${GHS}@github.com/o/r`;
@@ -258,7 +258,7 @@ describe("command_stream EMIT-boundary transform (AC4/AC6)", () => {
 
   it("AC4 — output echoing a token (env) is redacted before emit", () => {
     const raw = `GH_TOKEN=${"p4t_synthetic_0123456789ABCDEF"}\n`;
-    const redacted = redactCommandForDisplay(raw);
+    const redacted = redactOutputForDisplay(raw);
     expect(redacted).toContain("GH_TOKEN=[redacted-key]");
     expect(redacted).not.toContain("p4t_synthetic_0123456789ABCDEF");
   });

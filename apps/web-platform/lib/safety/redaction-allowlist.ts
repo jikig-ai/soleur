@@ -246,48 +246,68 @@ export function redactCommandForDisplay(command: string): string {
 const ESC = "\u001b";
 /** The terminal codes that ordinary tools print: colour, cursor and erase, modes, character set, save and restore. */
 const CODE_RE = new RegExp(`${ESC}(?:\\[[0-9;:]*[A-DGHJKm]|\\[\\?[0-9;]+[hl]|\\(B|[78])`, "g");
-/** Enough of the text behind a code to recognise a secret that starts there. */
+/** Enough of the text behind a code or a line to recognise a secret that starts there. */
 const SECRET_START = 256;
 
 const redactionMarks = (text: string): string[] => redactCommandForDisplay(text).match(/\[redacted-[a-z]+\]/g) ?? [];
 
 /** Whether a secret appears once the end of a code counts as the start of the text behind it. */
-function codeTookAStart(end: string, behind: string): boolean {
+function codeTookAStart(code: string, behind: string): boolean {
   const without = redactionMarks(behind);
-  const kinds = redactionMarks(end + behind);
-  return kinds.some((kind) => kinds.filter((k) => k === kind).length > without.filter((k) => k === kind).length);
+  // A to D can also be a hex digit of an id or address, with the digits before it.
+  const digits = /[0-9:]*(?=[A-D]$)/.exec(code)?.[0].length ?? 0;
+  for (let taken = 1; taken <= digits + 1; taken++) {
+    const kinds = redactionMarks(code.slice(-taken) + behind);
+    if (kinds.some((kind) => kinds.filter((k) => k === kind).length > without.filter((k) => k === kind).length)) return true;
+  }
+  return false;
 }
 
-function redactLineWithCodes(line: string): string {
+/** Whether a line with codes, before the text `behind` it, can hold a secret that its text without codes does not show. */
+function cannotJudge(line: string, behind: string): boolean {
   const plain = line.replace(CODE_RE, "");
-  const shown = redactCommandForDisplay(plain);
-  const bounded = redactCommandForDisplay(line.replace(CODE_RE, ESC)).replaceAll(ESC, "");
-  if (plain.includes(ESC) || shown !== bounded) return "[line hidden]";
-  for (const code of line.matchAll(CODE_RE)) {
+  if (plain.includes(ESC)) return true;
+  const bounded = redactCommandForDisplay(`${line.replace(CODE_RE, ESC)}\n${behind}`).replaceAll(ESC, "");
+  if (redactCommandForDisplay(`${plain}\n${behind}`) !== bounded) return true;
+  return [...line.matchAll(CODE_RE)].some((code) => {
     const end = code.index + code[0].length;
-    const behind = line.slice(end, end + 2 * SECRET_START).replace(CODE_RE, "").slice(0, SECRET_START);
-    // A to D can also be a hex digit of an id or address, with the digits before it.
-    const ends = [code[0].slice(-1), ...(/[A-D]$/.test(code[0]) ? [code[0].slice(2)] : [])];
-    if (ends.some((text) => codeTookAStart(text, behind))) return "[line hidden]";
-  }
-  return shown;
+    const rest = line.slice(end, end + 2 * SECRET_START).replace(CODE_RE, "");
+    return codeTookAStart(code[0], `${rest}\n${behind}`.slice(0, SECRET_START));
+  });
 }
+
+/** Whether a secret that starts in a line without codes goes on in the text `behind` it. */
+const runsOn = (line: string, behind: string): boolean =>
+  !redactCommandForDisplay(`${line}\n${behind}`).endsWith(`\n${redactCommandForDisplay(behind)}`);
 
 /**
  * `redactCommandForDisplay` for what a command PRINTED, without its terminal codes (#14892). A code hides a secret from the
  * patterns: its last letter takes the word boundary before a token, or it splits the token; and a code that was cut off takes the
  * first letter of a name such as `Authorization:` as its own last one. So a line with codes is shown only if it has no unknown
- * code, it reads the same with the codes gone and with each code as a boundary, and no code took the start of a secret.
+ * code, it reads the same with the codes gone and with each code as a boundary, and no code took the start of a secret. A hidden
+ * line can hold the name of a value on the next line, so the next line with text is hidden too.
  * (`[line hidden]` is not a `[redacted-*]` mark: those name a kind of secret.) Cost: a coloured name with its value in another
- * colour can be hidden too.
- * Left open: a token that a code splits and that a letter, digit or `_` touches, and a token behind the rest of a code whose
- * start was cut away.
+ * colour can be hidden, with the line after it.
+ * Left open: a token that a code splits, or takes the start of, and that a letter, digit or `_` touches; a token behind the rest
+ * of a code whose start was cut away; a value two lines below a name in a hidden line.
  * Not for a command an approver reads: there a dropped code could hide a part of what runs.
  */
 export function redactOutputForDisplay(output: string): string {
   if (typeof output !== "string") return "";
-  const lines = output.replaceAll("\u009b", `${ESC}[`).split("\n");
-  const shown = lines.map((line) => (line.includes(ESC) ? redactLineWithCodes(line) : line));
-  // The whole text last: some patterns run over a line end.
+  const text = output.replaceAll("\u009b", `${ESC}[`);
+  let next = 0;
+  let hideNext = false;
+  const shown = text.split("\n").map((line) => {
+    next += line.length + 1;
+    if (!hideNext && !line.includes(ESC)) return line;
+    const plain = line.replace(CODE_RE, "");
+    if (plain.trim() === "") return plain;
+    const behind = text.slice(next, next + 2 * SECRET_START).replace(CODE_RE, "").slice(0, SECRET_START);
+    const hidden = line.includes(ESC) && cannotJudge(line, behind);
+    if (!hidden && !hideNext) return plain;
+    hideNext = hidden || runsOn(plain, behind);
+    return "[line hidden]";
+  });
+  // Once, over all of it: some patterns run over a line end.
   return redactCommandForDisplay(shown.join("\n"));
 }
