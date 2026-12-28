@@ -2,7 +2,7 @@
 
 ## Plan Phase
 
-- Plan file: knowledge-base/project/plans/2026-12-28-feat-untrusted-remaining-surfaces-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261228-151414-2026-12-28-feat-untrusted-remaining-surfaces-plan.md
 - Status: complete
 - Plan artifact: complete (selector=branch)
 - run_health_dir: .soleur/runs/feat-one-shot-10194-untrusted-remaining-surfaces-20261228T103241Z
@@ -87,3 +87,11 @@ soleur:plan, soleur:deepen-plan, CTO, CPO, CLO, simplicity, typescript, architec
 
 ## QA Phase
 - Skipped by rule: the plan has no `## Test Scenarios` section.
+
+## Ship Phase
+
+- Completeness check (advisor tier): COMPLETE against the nine criteria. One nit at about 10% confidence, not acted on: a board write result is now turned into JSON outside the write's own error handling.
+- Marketing disposition: skip (nothing is switched on; public wording stays "built and switched off").
+- Incident gate: matched two "what if" sentences in the plan about Flagsmith being unreachable. No event took place, so no report was written; the two sentences were reworded.
+- Pre-flight: the database-isolation check was not run (it needs a Doppler read). No environment setting changes here.
+- Net issue flow: +1 (#14871), override recorded in the PR body.

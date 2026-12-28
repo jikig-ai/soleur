@@ -2,7 +2,7 @@
 feature: feat-one-shot-10194-untrusted-remaining-surfaces
 issue: 10194
 lane: cross-domain
-plan: knowledge-base/project/plans/2026-12-28-feat-untrusted-remaining-surfaces-plan.md
+plan: knowledge-base/project/plans/archive/20261228-151414-2026-12-28-feat-untrusted-remaining-surfaces-plan.md
 ---
 
 # Tasks: untrusted-content labels for the remaining agent input surfaces

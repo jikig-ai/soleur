@@ -153,7 +153,7 @@ comparison on #10977, which also lists that work as a follow-up.
 
 ## Technical rulings
 
-Ruled by the CTO agent on 2026-12-28; rows in `knowledge-base/project/specs/feat-one-shot-10194-untrusted-remaining-surfaces/decision-challenges.md`. The main fork, live or dark: **every built item is dark**, because an unconditional label would have been live prompt text on the day of the merge.
+Ruled by the CTO agent on 2026-12-28; rows in `knowledge-base/project/specs/archive/20261228-151414-feat-one-shot-10194-untrusted-remaining-surfaces/decision-challenges.md`. The main fork, live or dark: **every built item is dark**, because an unconditional label would have been live prompt text on the day of the merge.
 
 ### Live or dark after merge
 
@@ -164,7 +164,7 @@ Ruled by the CTO agent on 2026-12-28; rows in `knowledge-base/project/specs/feat
 | Leader chapter sanitiser | Dark | The shared one runs only in the flag-on branch; the current one stays until the flag is removed |
 | `gh` note on failed commands, `subagent` and `failed` fields | Dark | Same predicate as today's note: web access and the flag |
 | Board write results | Dark | Same flag. The issue data stays as it is; the label is a separate block ahead of it, as in the list tool |
-| The flag read with a board write | Live | A deny-list call, one role query and a flag read, capped at 2 s, started with the write and awaited once it is saved: in a Flagsmith outage a reply waits up to 2 s less the time of the write. A failed write costs one read and does not wait for it. No result changes while the flag is off |
+| The flag read with a board write | Live | A deny-list call, one role query and a flag read, capped at 2 s, started with the write and awaited once it is saved: when Flagsmith cannot be reached a reply waits up to 2 s less the time of the write. A failed write costs one read and does not wait for it. No result changes while the flag is off |
 | `flag-unresolved` error event | Live | Telemetry only: the event gets its tags and a cause name (R10). No agent sees it |
 | Weekly machinery drain | Dark | Repository variable, unset; the arguments are unchanged until it is set. The label text sits in the workflow's environment from the merge on, and no step reads it |
 | Everything else | Unchanged | Recorded with a reason |
@@ -527,7 +527,7 @@ The two parity assertions for the drain extend an existing guard (`cron-untruste
 - **Under-action.** The label could make an agent hedge about a document the user wants used, or shift the chapter choice. The text says to use the document fully. The effect is unmeasured, and the comparison is a precondition on #10195.
 - **Reach.** Long PDFs with an outline are the only documents affected. In a live Concierge conversation the slice label normally reaches only the first turn, because follow-ups lose the chapter context today.
 - **A longer wait before a start with a chaptered PDF.** Normally one small query and a cached flag snapshot; 2 s at worst. The leader pays it on every message about such a PDF, because each message starts a session. In the Concierge it sits with the other setup reads before the status write, so it adds no gap between that write and the dispatch. It runs in sequence, not in parallel, so a refused turn spends no read.
-- **A longer reply after a board write.** The flag read starts with the write and overlaps it (review ruling D1). Normally it is done first; in a Flagsmith outage the retries can hold the reply up to 2 s less the time of the write.
+- **A longer reply after a board write.** The flag read starts with the write and overlaps it (review ruling D1). Normally it is done first; when Flagsmith cannot be reached the retries can hold the reply up to 2 s less the time of the write.
 - **Merge conflict with #14839.** Four shared source files. Edits are a few lines each; rebase before queueing.
 - **Failure notes mostly accompany sign-in errors.** In the registered sessions `gh` usually has no credentials. The note is harmless there, and the runbook says how to read the counts.
 - **Copied label in the workflow.** One more copy of the `github` text; the parity test pins it, like the cron copy.
