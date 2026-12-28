@@ -22,8 +22,9 @@ at the end of the look-ahead, and a run of digits that cost 3.7 s of CPU.
 hides the line when they differ, when a code is unknown, or when a code may have taken the start of a secret. The line after a hidden one is hidden
 too. The comment on the function names what stays open.
 
-From the third round on, each fix was also compared with all earlier versions on 150,000 to 250,000 generated inputs: a secret that any of them hid
-must stay hidden, outside the named rest.
+From the third round on, fixes were also compared with earlier versions on 150,000 to 250,000 generated inputs: a secret that one of them hid must
+stay hidden, outside the named rest. Not every commit records which versions it was compared with. The last review compared the final version with
+the original one.
 
 ## Key Insight
 
