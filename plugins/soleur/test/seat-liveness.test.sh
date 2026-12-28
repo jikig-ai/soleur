@@ -126,7 +126,7 @@ assert_contains "$out" "SOLEUR_SEAT_LIVENESS seat=seat-trunc-oc status=truncated
 # Every harness marker detect_active_harness reads BEFORE devin is blanked, so a host that runs the
 # suite under another harness (GROK_AGENT set, measured 2026-12-10) still detects devin.
 # childDiskHeartbeat=false harness (devin) degrades to parent-side deadline_at (legit_long_turn at 180s, crash at deadline_at)
-DEVIN=1 OPENCODE="" CLAUDECODE="" SOLEUR_HARNESS="" ANTIGRAVITY_CLI="" AGY_VERSION="" GEMINI_CLI="" GROK_HOME="" GROK_AGENT="" GROK_DEFAULT_MODEL="" GROK_SUBAGENTS="" CODEX_THREAD_ID="" bash "$SEAT_CLI" init --run-dir "$RUN_DIR" --seat "seat-devin-long" --role "soleur:engineering:research:repo-research-analyst" --idle-timeout-ms 120000 --deadline-ms 600000 --now-ms 1000000 >/dev/null
+DEVIN=1 VIBE_SESSION="" OPENCODE="" CLAUDECODE="" SOLEUR_HARNESS="" ANTIGRAVITY_CLI="" AGY_VERSION="" GEMINI_CLI="" GROK_HOME="" GROK_AGENT="" GROK_DEFAULT_MODEL="" GROK_SUBAGENTS="" CODEX_THREAD_ID="" bash "$SEAT_CLI" init --run-dir "$RUN_DIR" --seat "seat-devin-long" --role "soleur:engineering:research:repo-research-analyst" --idle-timeout-ms 120000 --deadline-ms 600000 --now-ms 1000000 >/dev/null
 rc=0
 out="$(bash "$SEAT_CLI" sweep --run-dir "$RUN_DIR" --seat "seat-devin-long" --now-ms 1180000 2>&1)" || rc=$?
 assert_eq "0" "$rc" "sweep in-flight devin seat past idle_timeout_ms exits 0"

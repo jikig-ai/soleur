@@ -1,0 +1,8 @@
+# Generated from agents/finance/budget-analyst.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Budget Analyst"
+description = "Use this agent when you need to create budget plans, analyze spending allocation, model burn rate scenarios, or review budget-to-actual variance. Use soleur:operations:ops-advisor for expense tracking and vendor cost research; use this agent for budget planning and allocation analysis."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:finance:budget-analyst (canonical definition: agents/finance/budget-analyst.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

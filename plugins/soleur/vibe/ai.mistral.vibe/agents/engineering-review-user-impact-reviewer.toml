@@ -1,0 +1,8 @@
+# Generated from agents/engineering/review/user-impact-reviewer.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "User Impact Reviewer"
+description = "Use when a plan declares Brand-survival threshold as `single-user incident`. Enumerates user-facing failure modes against the plan's `## User-Brand Impact` section; rejects generic boilerplate. Use soleur:engineering:review:security-sentinel for OWASP/CWE scanning."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:review:user-impact-reviewer (canonical definition: agents/engineering/review/user-impact-reviewer.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

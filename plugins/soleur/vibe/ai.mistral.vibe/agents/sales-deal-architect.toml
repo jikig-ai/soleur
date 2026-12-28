@@ -1,0 +1,8 @@
+# Generated from agents/sales/deal-architect.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Deal Architect"
+description = "Use this agent when you need to create proposals, SOWs, competitive battlecards, objection-handling playbooks, or deal negotiation frameworks. Use soleur:marketing:pricing-strategist for product pricing and tier design; use this agent for deal-level negotiation and sales collateral."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:sales:deal-architect (canonical definition: agents/sales/deal-architect.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

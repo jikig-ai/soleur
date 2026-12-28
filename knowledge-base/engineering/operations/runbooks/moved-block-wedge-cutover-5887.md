@@ -252,7 +252,7 @@ instance RECREATE re-runs first-boot. This is an autonomous, no-SSH menu-ack dis
 
 - **Scope A:** `terraform state push` the backed-up pre-`mv` state.
 - **Scope B:** flag-off + re-drain (plan §3.D-6). Pushed refs also live on GitHub `origin`
-  (rehydration), so only post-flip git-data writes are at risk — state this dependency
+  (rehydration), so only post-flip git-data writes (since 2026-11-05) are at risk — state this dependency
   before the window. The web-1 `for_each` addressing is the new steady state and is not
   reverted.
 

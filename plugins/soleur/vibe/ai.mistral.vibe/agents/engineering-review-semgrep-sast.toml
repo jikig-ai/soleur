@@ -1,0 +1,8 @@
+# Generated from agents/engineering/review/semgrep-sast.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Semgrep Sast"
+description = "Use this agent to report the review scan receipt that soleur:engineering:review:security-sentinel reads. The orchestrator already ran the deterministic scan. This seat quotes that receipt and its finding lines. It does not run semgrep or shellcheck."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:review:semgrep-sast (canonical definition: agents/engineering/review/semgrep-sast.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

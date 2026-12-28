@@ -48,6 +48,7 @@ detect_active_harness() {
   if [[ -n "${SOLEUR_HARNESS:-}" ]]; then printf '%s' "$SOLEUR_HARNESS"; return; fi
   if [[ -n "${CLAUDECODE:-}" ]]; then printf 'claude'; return; fi
   if [[ -n "${OPENCODE:-}" ]]; then printf 'opencode'; return; fi
+  if [[ -n "${VIBE_SESSION:-}" ]]; then printf 'vibe'; return; fi
   if [[ -n "${ANTIGRAVITY_CLI:-}${AGY_VERSION:-}${GEMINI_CLI:-}" ]]; then printf 'antigravity'; return; fi
   if [[ -n "${GROK_HOME:-}${GROK_AGENT:-}${GROK_DEFAULT_MODEL:-}${GROK_SUBAGENTS:-}" ]]; then printf 'grok'; return; fi
   if [[ -n "${CODEX_THREAD_ID:-}" ]]; then printf 'codex'; return; fi
@@ -190,10 +191,10 @@ SATURATION_RE = re.compile(
     r"\b(?:429|529|503)\b|rate[-_ ]?limit|resource[-_ ]?exhausted|overloaded|quota[-_ ]?exceeded|capacity|too many requests|usage[-_ ]?limit",
     re.IGNORECASE,
 )
-VALID_HARNESSES = {"claude", "grok", "codex", "devin", "cursor", "opencode", "antigravity", "unknown"}
+VALID_HARNESSES = {"claude", "grok", "codex", "devin", "cursor", "opencode", "antigravity", "vibe", "unknown"}
 VALID_TIERS = {"cheap", "standard", "strong", "advisor", "inherit"}
 IN_BAND_NUDGE_HARNESSES = {"claude", "codex", "antigravity"}
-CHILD_DISK_HEARTBEAT_HARNESSES = {"claude", "codex", "antigravity", "grok", "opencode"}
+CHILD_DISK_HEARTBEAT_HARNESSES = {"claude", "codex", "antigravity", "grok", "opencode", "vibe"}
 FALLBACK_GRAPH = {
     "cheap": None,
     "standard": "cheap",

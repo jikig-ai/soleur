@@ -1,0 +1,8 @@
+# Generated from agents/product/cpo.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "CPO"
+description = "Orchestrates the product domain -- assesses product strategy, validates business models, and delegates to specialist agents (soleur:product:spec-flow-analyzer, soleur:product:design:ux-design-lead, soleur:product:business-validator, soleur:product:competitive-intelligence)."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:product:cpo (canonical definition: agents/product/cpo.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

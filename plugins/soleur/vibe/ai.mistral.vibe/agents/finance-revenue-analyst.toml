@@ -1,0 +1,8 @@
+# Generated from agents/finance/revenue-analyst.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Revenue Analyst"
+description = "Use this agent when you need to track revenue, build financial forecasts, model P&L projections, or analyze revenue trends. Use soleur:sales:pipeline-analyst for deal-weighted pipeline forecasts from opportunity data; use this agent for company-level revenue analysis from aggregate data."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:finance:revenue-analyst (canonical definition: agents/finance/revenue-analyst.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."
