@@ -1477,7 +1477,8 @@ ${READ_TOOL_PDF_CAPABILITY_DIRECTIVE}`;
       const safeFullPath = fullPath
         // eslint-disable-next-line no-control-regex -- intentional: strip control chars + U+2028/U+2029
         .replace(/[\x00-\x1f\x7f\u2028\u2029]/g, "");
-      const pathSafe = isPathInWorkspace(fullPath, workspacePath);
+      // Both forms: the stripped path is the one that gets read, and stripping can turn a folder name into `..`.
+      const pathSafe = isPathInWorkspace(fullPath, workspacePath) && isPathInWorkspace(safeFullPath, workspacePath);
 
       if (!pathSafe) {
         // Path traversal attempt — inject nothing, log warning

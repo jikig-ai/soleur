@@ -172,6 +172,7 @@ vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
 }));
 
 import { startAgentSession } from "../server/agent-runner";
+import { isPathInWorkspace } from "../server/sandbox";
 import type { ConversationContext } from "../lib/types";
 import type { ChapterIndex } from "../server/pdf-text-extract";
 import {
@@ -263,6 +264,44 @@ describe("agent-runner leader chapter-chunked dispatch (Phase 3.B)", () => {
     const sysPrompt: string = mockQuery.mock.calls[0][0].options.systemPrompt;
     expect(sysPrompt).toContain("Do NOT invoke the Read tool on this PDF");
     expect(sysPrompt).toContain("Table of contents:");
+  });
+
+  // The path that is read has its control characters stripped, so a folder named `.\u0001.` becomes `..`.
+  test.each([
+    ["climbs out of the workspace once stripped", "knowledge-base/.\u0001./.\u0001./other-workspace/big-book.pdf", false],
+    ["stays in the workspace once stripped", "knowledge-base/a\u0001b/big-book.pdf", true],
+  ])("a document path that %s", async (_case, contextPath, read) => {
+    const { isPathInWorkspace: real } = await vi.importActual<typeof import("../server/sandbox")>("../server/sandbox");
+    vi.mocked(isPathInWorkspace).mockImplementation(real);
+    try {
+      expect(real(`${BASE_USER_DATA.workspace_path}/${contextPath}`, BASE_USER_DATA.workspace_path)).toBe(true);
+      resolveLeaderDocumentContextSpy.mockResolvedValue({
+        artifactPath: contextPath,
+        documentKind: "pdf",
+        documentExtractMeta: { numPages: 403, chapters: SAMPLE_CHAPTERS, fullExtractedText: "(extracted body)" },
+      });
+      selectChapterSpy.mockResolvedValue({ kind: "selected", chapterIndex: 1, routingCostUsd: 0.001 });
+      mockReadFile.mockResolvedValue(Buffer.from("fake-pdf"));
+      extractPdfTextSpy.mockResolvedValue({ text: "Chapter body.", truncated: false, pageCount: 35 });
+
+      await startAgentSession(
+        "11111111-1111-4111-8111-111111111111",
+        "conv-stripped-path",
+        "cpo",
+        undefined,
+        "Tell me about the architecture",
+        { path: contextPath, type: "kb-viewer" },
+      );
+
+      const { prompt, options } = mockQuery.mock.calls[0][0];
+      expect(mockReadFile.mock.calls.map(([file]) => file)).toEqual(
+        read ? [expect.stringMatching(/\/knowledge-base\/ab\/big-book\.pdf$/)] : [],
+      );
+      expect(prompt.includes("Chapter body.")).toBe(read);
+      expect(options.systemPrompt).not.toContain("other-workspace");
+    } finally {
+      vi.mocked(isPathInWorkspace).mockImplementation(() => true);
+    }
   });
 
   test("ambiguous: emits clarification text via stream + does NOT rewrite prompt", async () => {

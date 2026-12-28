@@ -24,3 +24,20 @@ soleur:plan, soleur:deepen-plan, claude-api, soleur:engineering:cto, soleur:prod
 - constraint: Do not touch the primary checkout or its uncommitted files; use this worktree's plugin copy.
 - constraint: No cleanup-merged, and no removal of worktrees, branches, images or temporary directories during this run.
 - constraint: Comparison spend: hard stop at 15.30 USD.
+
+## Review Phase
+- Escalation 2 (last full panel) over `f6451370ea..e476efb7d5`: 14 of 14 seats, no P1.
+- fix-round-cap: capped escalations=2 cap=2 source=tally shas=c5cabd92dc,1edf6d5324 post_cap=0
+- class=which-turn-ends-a-conversation round=4 class-fix=landed run-time-binding=yes — the SDK result names the messages it answered (`user_message_uuids`)
+
+| Cause | Seats that named it | Grade | Outcome |
+|---|---|---|---|
+| Leader document path is checked before its control characters are stripped, and read after | semgrep-sast | P2, security exposure, so P1 under the cap rule; before this PR | fixed here, with a test that fails without the check |
+| "Which chapter?" and three replies like it share the bubble of a running answer | user-impact, pattern-recognition, nextjs-react | P2, before this PR | issue (hosted chat) |
+| A turn whose status write throws stays in the list of running turns | git-history, typescript, data-integrity | P2 by one seat, P3 by two | issue (leader chat) |
+| Messages keep the order of asking, not of sending | architecture, performance, security, typescript, code-quality, data-integrity, agent-native, pattern-recognition | P3 | issue (hosted chat) |
+| A status held back for a running answer is never written | security, user-impact, architecture, code-quality, data-integrity, test-design | P3 | issue (hosted chat) |
+| Other single findings on turn ends, a silent hang and missing tests | several | P3 | the two chat issues |
+| A leader run whose only label call failed says "Done." | agent-native | P3, before this PR | issue (leader run) |
+
+The second row can replace a saved answer when our question lands between the last text of that answer and its end. Both seats that described this graded it P2 and not blocking; it is on main today, so it is filed and not treated as data loss.
