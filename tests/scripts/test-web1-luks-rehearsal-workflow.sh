@@ -184,9 +184,9 @@ for jname in ("rehearse", "teardown", "teardown_only"):
         code = strip_shell_comments(st.get("run") or "")
         if "terraform " in code and " apply " in code:
             for phase in ("seed", "detach", "adopt", "destroy"):
-                ps_idx = code.find(f'web1-luks-rehearsal-plan-shape.sh "${{PLAN_JSON}}" {phase}')
+                ps_m = re.search(rf'web1-luks-rehearsal-plan-shape\.sh"? "\$\{{PLAN_JSON\}}" {phase}\b', code)
                 ap_idx = code.find(' apply -input=false "${PLAN_BIN}"')
-                if ps_idx != -1 and ap_idx != -1 and ps_idx < ap_idx:
+                if ps_m is not None and ap_idx != -1 and ps_m.start() < ap_idx:
                     if (jname, phase) in phase_checks:
                         phase_checks[(jname, phase)] = True
 for key, ok in phase_checks.items():
@@ -264,7 +264,7 @@ run_mutant "drop plan-shape guard from seed only" 'txt = txt.replace("bash scrip
 # shellcheck disable=SC2016
 run_mutant "drop plan-shape guard from adopt only" 'txt = txt.replace("bash scripts/web1-luks-rehearsal-plan-shape.sh \"${PLAN_JSON}\" adopt", "true", 1)'
 # shellcheck disable=SC2016
-run_mutant "drop plan-shape guard from teardown destroy" 'txt = txt.replace("bash scripts/web1-luks-rehearsal-plan-shape.sh \"${PLAN_JSON}\" destroy", "true", 1)'
+run_mutant "drop plan-shape guard from teardown destroy" 'txt = txt.replace("bash \"${GITHUB_WORKSPACE}/scripts/web1-luks-rehearsal-plan-shape.sh\" \"${PLAN_JSON}\" destroy", "true", 1)'
 run_mutant "drop pagination per_page=50" 'txt = txt.replace("per_page=50", "per_page=25")'
 run_mutant "drop lockfile=readonly" 'txt = txt.replace("-lockfile=readonly", "")'
 run_mutant "shrink rehearse timeout below step sum" 'txt = txt.replace("timeout-minutes: 85", "timeout-minutes: 40", 1)'

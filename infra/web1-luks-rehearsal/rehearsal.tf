@@ -1,7 +1,7 @@
 # Disposable Hetzner LUKS rehearsal resources (Ref #14081, Gate G1 Layer 2).
 #
-# Every address carries the `.rehearsal` or `.rehearsal_*` name required by
-# scripts/web1-luks-rehearsal-plan-shape.sh.
+# Every address belongs to the closed 8-resource + 1 data-source allowlist in
+# scripts/web1-luks-rehearsal-plan-shape.sh (`.rehearsal`, `.rehearsal_sentinel`, `.web1_rehearsal_luks`).
 #
 # Isolation invariants:
 #   - ZERO hcloud_server_network attachments (never joins prod 10.0.1.0/24).

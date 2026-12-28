@@ -613,6 +613,7 @@ jobs:
 
       - name: Guarded destroy of disposable rehearsal Terraform state
         timeout-minutes: 7
+        working-directory: ${{ env.REHEARSAL_DIR }}
         env:
           GH_REF: ${{ github.ref }}
           CONFIRM: ${{ inputs.confirm }}
@@ -624,15 +625,17 @@ jobs:
             echo "::error::teardown requires refs/heads/main, run_attempt == 1, and confirm == REHEARSE-WEB1-LUKS"
             exit 1
           fi
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
           PLAN_BIN="${RUNNER_TEMP}/destroy.tfplan"
           PLAN_JSON="${RUNNER_TEMP}/destroy.plan.json"
           trap 'shred -u "${PLAN_BIN}" "${PLAN_JSON}" 2>/dev/null || rm -f "${PLAN_BIN}" "${PLAN_JSON}"' EXIT
           export TF_VAR_hcloud_token="${HCLOUD_TOKEN:?}"
-          terraform -chdir="${REHEARSAL_DIR}" init -input=false -lockfile=readonly
-          terraform -chdir="${REHEARSAL_DIR}" plan -destroy -input=false -out="${PLAN_BIN}"
-          terraform -chdir="${REHEARSAL_DIR}" show -json "${PLAN_BIN}" > "${PLAN_JSON}"
-          bash scripts/web1-luks-rehearsal-plan-shape.sh "${PLAN_JSON}" destroy
-          terraform -chdir="${REHEARSAL_DIR}" apply -input=false "${PLAN_BIN}"
+          terraform init -input=false -lockfile=readonly
+          terraform plan -destroy -input=false -out="${PLAN_BIN}" 2>&1 | tf_redact_random_ids
+          terraform show -json "${PLAN_BIN}" > "${PLAN_JSON}"
+          bash "${GITHUB_WORKSPACE}/scripts/web1-luks-rehearsal-plan-shape.sh" "${PLAN_JSON}" destroy
+          terraform apply -input=false "${PLAN_BIN}" 2>&1 | tf_redact_random_ids
 
       - name: Read-only Hetzner API readback — prove zero surviving rehearsal resources (paginated)
         timeout-minutes: 3
@@ -758,18 +761,21 @@ jobs:
 
       - name: Guarded destroy of disposable rehearsal Terraform state (recovery arm)
         timeout-minutes: 7
+        working-directory: ${{ env.REHEARSAL_DIR }}
         run: |
           set -euo pipefail
           umask 077
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
           PLAN_BIN="${RUNNER_TEMP}/destroy-recovery.tfplan"
           PLAN_JSON="${RUNNER_TEMP}/destroy-recovery.plan.json"
           trap 'shred -u "${PLAN_BIN}" "${PLAN_JSON}" 2>/dev/null || rm -f "${PLAN_BIN}" "${PLAN_JSON}"' EXIT
           export TF_VAR_hcloud_token="${HCLOUD_TOKEN:?}"
-          terraform -chdir="${REHEARSAL_DIR}" init -input=false -lockfile=readonly
-          terraform -chdir="${REHEARSAL_DIR}" plan -destroy -input=false -out="${PLAN_BIN}"
-          terraform -chdir="${REHEARSAL_DIR}" show -json "${PLAN_BIN}" > "${PLAN_JSON}"
-          bash scripts/web1-luks-rehearsal-plan-shape.sh "${PLAN_JSON}" destroy
-          terraform -chdir="${REHEARSAL_DIR}" apply -input=false "${PLAN_BIN}"
+          terraform init -input=false -lockfile=readonly
+          terraform plan -destroy -input=false -out="${PLAN_BIN}" 2>&1 | tf_redact_random_ids
+          terraform show -json "${PLAN_BIN}" > "${PLAN_JSON}"
+          bash "${GITHUB_WORKSPACE}/scripts/web1-luks-rehearsal-plan-shape.sh" "${PLAN_JSON}" destroy
+          terraform apply -input=false "${PLAN_BIN}" 2>&1 | tf_redact_random_ids
 
       - name: Read-only Hetzner API readback — prove zero surviving rehearsal resources (paginated)
         timeout-minutes: 3
