@@ -127,7 +127,7 @@ case "$ACTION" in
     fi
     ;;
   *)
-    echo "::error::dispatch-web-redeploy: TRACK_ACTION must be redeploy or flush-count. verdict=redeploy_usage"
+    echo "::error::dispatch-web-redeploy: TRACK_ACTION must be redeploy or flush-count. verdict=flush_count_usage"
     exit 2
     ;;
 esac
