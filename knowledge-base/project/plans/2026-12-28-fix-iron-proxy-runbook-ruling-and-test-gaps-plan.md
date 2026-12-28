@@ -472,14 +472,14 @@ are swapped where the script reads the counts.
       [[ "$rb" != *'Nothing is lost.'* && "$rb" != *'If it was public, the CLO ruling'* ]] || echo "OLD TEXT LEFT"
       ```
 
-- [ ] AC2. Mutations 3a, 3b, 10a, 10b, 10c, R1 to R3 and R5 (see "Changes from the review") each turn `iron-proxy-image-pin.test.ts` red, and the unmutated file passes 520 tests. `test/eslint-config.test.ts` passes
+- [x] AC2. Mutations 3a, 3b, 10a, 10b, 10c, R1 to R3 and R5 (see "Changes from the review") each turn `iron-proxy-image-pin.test.ts` red, and the unmutated file passes 520 tests. `test/eslint-config.test.ts` passes
       and `tsc` reports nothing for the file.
 - [x] AC3. A build scan with `unclassified_rows` prints `gating_binary=error gating_userland=error`, for a 0 and for a real count;
       `scheduled-egress-injector-watch.test.sh` passes 709. Mutations 4a, 4b, 4c, R4 and R6 turn it red.
 - [x] AC4. `battery-tag-authorship.test.sh` passes 15 and `battery-tag-authorship-mutations.test.sh` passes 20.
       (Counts as of `cb6b2bebf1`. After a sync with `main`: every test passes and none is skipped.)
-- [ ] AC5. `git diff --name-only origin/main...HEAD` lists the seven files above and `knowledge-base/project/` only. No pin, recipe or workflow file.
-- [ ] AC6. No dispatch with `mode=mirror`, no write to GHCR, no flag change and no post to the upstream project happened in this work.
+- [x] AC5. `git diff --name-only origin/main...HEAD` lists the seven files above and `knowledge-base/project/` only. No pin, recipe or workflow file.
+- [x] AC6. No dispatch with `mode=mirror`, no write to GHCR, no flag change and no post to the upstream project happened in this work.
 - [x] AC7. The pull request body has `Closes #14828`, and `Ref` for #14436, #11637 and #13946. It says that item 6 needs no change.
 
 ## Domain Review
