@@ -1,0 +1,8 @@
+# Generated from agents/product/competitive-intelligence.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Competitive Intelligence"
+description = "Use this agent when you need recurring competitive landscape monitoring and market research reports. After producing the base report, it cascades to 4 specialist agents (soleur:marketing:growth-strategist, soleur:marketing:pricing-strategist, soleur:sales:deal-architect..."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:product:competitive-intelligence (canonical definition: agents/product/competitive-intelligence.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

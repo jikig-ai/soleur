@@ -1,0 +1,8 @@
+# Generated from agents/operations/coo.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "COO"
+description = "Orchestrates the operations domain -- assesses operational posture, recommends actions, and delegates to specialist agents (soleur:operations:ops-advisor, soleur:operations:ops-research, soleur:operations:ops-provisioner)."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:operations:coo (canonical definition: agents/operations/coo.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

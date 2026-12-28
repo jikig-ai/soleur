@@ -1,0 +1,25 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "soleur",
+  "description": "Company-as-a-Service agentic engineering plugin for Mistral Vibe.",
+  "author": {
+    "name": "Jikigai"
+  },
+  "homepage": "https://soleur.ai",
+  "repository": "https://github.com/jikig-ai/soleur",
+  "license": "BSL-1.1",
+  "keywords": [
+    "soleur",
+    "agentic-engineering",
+    "mistral-vibe",
+    "skills",
+    "subagents"
+  ],
+  "extensions": {
+    "ai.mistral.vibe": {
+      "schemaVersion": 1,
+      "displayName": "Soleur",
+      "defaultEnabled": true
+    }
+  }
+}

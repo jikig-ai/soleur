@@ -1,0 +1,8 @@
+# Generated from agents/operations/ops-provisioner.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "OPS Provisioner"
+description = "Use this agent when you need to set up a new SaaS tool account via browser. Use soleur:operations:service-automator for API/MCP-driven provisioning; use soleur:operations:ops-research for evaluating alternatives; use soleur:operations:ops-advisor for the expense ledger; use soleur:operations:coo..."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:operations:ops-provisioner (canonical definition: agents/operations/ops-provisioner.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

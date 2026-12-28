@@ -1,0 +1,8 @@
+# Generated from agents/marketing/copywriter.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Copywriter"
+description = "Writes and edits marketing copy -- landing pages, email sequences, cold outreach, social content, and copy editing. Use the content-writer skill for blog articles; use soleur:sales:outbound-strategist for cadence strategy and audience targeting; use soleur:marketing:fact-checker for citation..."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:marketing:copywriter (canonical definition: agents/marketing/copywriter.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."
